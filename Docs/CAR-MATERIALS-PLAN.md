@@ -173,8 +173,8 @@ imagery, never generated images.
 | Windscreen and front side windows | At least 70 % of light through at normal incidence | Sourced (FMVSS 205 and the glazing standard it adopts) |
 | Rear and rear side windows on SUVs and vans | Not regulated for light through; factory privacy glass is common | Sourced (NHTSA); share and darkness to count in photographs |
 | California film rules | Limits on film over the windscreen and front sides; a strip allowed at the top | Sourced in part (CVC 26708); read the official text |
-| Lamp colours | Red and amber limits as colour coordinates | SAE J578; read from the standard |
-| Lamp strength | A one-compartment stop lamp gives at least 80 cd at its test point; the rest from FMVSS 108's tables | Sourced in part (engine plan source 11) |
+| Lamp colours | Red and amber limits as colour coordinates | Sourced: SAE J578 as 49 CFR 571.108 S14.4.1.4.2 writes it; boxes and cited lamp colours in `eo-agents/data/car-lamps.json` (section 6.2) |
+| Lamp strength | A one-compartment stop lamp gives at least 80 cd at H-V and at most 300 cd; every lamp kind's test points in FMVSS 108's tables | Sourced: each kind's table in `car-lamps.json` (CM6, section 6.2) |
 
 ### 5.3 Age and dirt
 
@@ -189,6 +189,20 @@ To confirm in approved photographs of older cars in California sun:
 - Car age: the share of each model year on San Francisco streets, from the
   state's open registration counts by ZIP code (dataset to confirm),
   decides how much of each tell a car gets.
+
+Aged headlamp covers, sourced (CM6; record `car/lamp-cover/headlamp-age`
+in `car-lamps.json`, for CM3 and CM6):
+
+| Fact | Value | Source |
+| --- | --- | --- |
+| When covers start to yellow | At 5 years of age, give or take 2 | AAA 2018, abstract |
+| Beam left from a yellowed cover | Four used 2007 low beams gave 22.43 % of a new lamp's output; restored, 69.2 % (by hand) and 73.4 % (professional). Their beams were "extremely diffuse" with almost no cut-off | AAA 2018, pp. 1 and 14 |
+| Covers by build year (1.5 mm plates re-moulded from shredded covers; new polycarbonate: 89 % light through, yellowness 1, haze 1 %) | Built 1990-2001: 79 %, yellowness 17, haze 18 %. 2002-2006: 72 %, 25, 42 %. 2007-2018: 81 %, 8, 35 % | ISAL 2025, Table 1 (CC BY 4.0) |
+| A hard-coated panel in Florida, 3 years at 45 degrees | Haze 0.5 % to 4.25 %, yellowness 0.55 to 1.75 (read from the graph) | RadTech 2012, Fig. 6 |
+| The same coat under xenon light | Haze passes 7 % near 12,200 kJ/m² UV, about 4.4 Florida years at 2,800 kJ/m² a year; yellowness 3.4 at 11,700 kJ/m² | RadTech 2012, Fig. 5 and p. 4 |
+| Arizona against Florida | About 20 % more UV | Q-Lab LL-9025 |
+| What the law and the makers allow after 3 years outdoors | FMVSS 108: haze at most 30 % for outer lenses, light through changed by at most 25 %, headlamp lenses "no deterioration"; the makers' compliance body: haze under 7 %, yellowness under 4 | 49 CFR 571.108 S14.4.2.2.4; RadTech 2012 p. 1 |
+| What a yellowed cover does to colour | Taken as a loss in blue alone (no spectral transmittance of yellowed covers was found): yellowness 8, 17 and 25 make linear Rec. 709 transmittance (0.82, 0.82, 0.74), (0.80, 0.80, 0.64) and (0.74, 0.74, 0.52) at the cohorts' light through | Derived (`car_lamps::aged_cover_tint`, ASTM E313 as Frenzel 2025 applies it); the blue-only shape is an estimate, measured in CM6 against the approved photographs |
 
 ## 6. The design
 
@@ -305,6 +319,181 @@ To confirm in approved photographs of older cars in California sun:
   naga's MSL is the same size with and without the split (naga folds no
   `false` branch); only Metal's compile removes the code.
 
+### 6.2 CM6: lamp photometry, colour to the screen, and light units (design)
+
+CM6's data half (2026-12-16) wrote the lamps' numbers as records and the
+design below; nothing draws from them yet. The shader half runs after CM2
+lands (section 7.1). The records are `eo-agents/data/car-lamps.json`, in
+CM2's material record shape, read by `eo-agents/src/car_lamps.rs`.
+
+**What the regulation asks of each lamp.** 49 CFR 571.108 (FMVSS 108),
+passenger cars under 2032 mm wide, one lighted section. Angles are degrees
+from the lamp's axis: L or R, U or D. "Today" is what draws the lamp now.
+
+| Lamp | Today | Table | Colour | At H-V (cd) | Most (cd) | Design (cd) |
+| --- | --- | --- | --- | --- | --- | --- |
+| Tail | `M_TAIL`, `VehicleTaillamp` | VIII | Red | 2.0 | 18 at H and above | 8 (`TAIL_LAMP_CD`) |
+| Stop | `M_BRAKE`, `VehicleBrakeLamp` | IX | Red | 80 | 300 | 100 (`STOP_LAMP_CD`) |
+| High-mounted stop | Lit as a tail lamp: the builders give `Lamp_CHMSL` `VehicleTaillamp` | XV | Red | 25 | 160 | 50 |
+| Front turn | `M_INDICATOR` | VI-a | Amber | 200; 500 within 100 mm of a low beam | None | 500 |
+| Rear turn | `M_INDICATOR` | VII | Amber (or red) | 130 | 750 | 260 |
+| Side marker, front / rear | No channel (`MarkerFront`, `MarkerRear` meshes) | X | Amber / red | 0.62 / 0.25 at 45L to 45R, 10U to 10D | None | 1.24 / 0.5 |
+| Reverse | `M_REVERSE`, one in each tail lamp | XII, each lamp of two | White | 80 | 300 at H and above | 160 |
+| Plate | No material: `AG_CAR_PLATE_LAMP` = 0.025 of the tail lamps | S7.7.13 | White | 8 lx at each station, at most 20:1 | | 16 lx |
+| Parking | No channel | XIV | Amber or white | 4.0 | 125 (250 below H) | 8 |
+| Daytime running | `M_DRL`, `VehicleDRL` | S7.10.13 | White to yellow | 500 | 3,000 | 700 (`DRL_CD`) |
+| Low beam | `M_HEAD`, `VehicleHeadlamp` | XIX-a, LB2M | White | 10,000 to 20,000 at 0.5D-1.5R; 15,000 at 1.5D-2R | 125 above 10U | 20,000 (`LOW_BEAM_PEAK_CD`) |
+| High beam | No channel | XVIII, UB2 | White | 40,000 | 75,000 | 50,000 |
+
+Each record carries every test point (with its group and the group sums),
+the table's figure and the print page it was checked against. Design
+intensities that are not today's constants are estimates, measured in CM6.
+Tests (`cargo test --release -p eo-agents car_lamps`) read values back
+against the tables, check each group's points against its sum (a misread
+number shows), check each design intensity against its table, and check
+that every fleet lamp channel and the plate have a record.
+
+**Faults found in today's lamps** (fix in the shader half):
+
+- The high-mounted stop lamp lights with the tail lamps at night and
+  does not brighten under braking (`common_parts.py` builds `Lamp_CHMSL`
+  with `mats['tail_emit']`; so does `enhance_compact_hatch_cross.py`).
+- Two sets of rear-lamp numbers: eo-render `agents.rs` (tail 8 cd, stop
+  100 cd, lens 0.0125 m²) and eo-sky `lights.rs` (tail 10 cd, stop 120 cd,
+  lens 0.03 m²). One must go.
+- The lamps' look is not photometric: `agents-js.json` `hero_lamp` sets
+  day and night multipliers per channel (tail 0 by day and 7.5 at night,
+  brake 1.8 and 11, indicator 1.9 and 3.2) on top of the emissive colour.
+- Every red and amber colour is outside J578 (CM1's finding, now a test:
+  `AG_CAR_LED_RED` sits at x 0.629 y 0.334, `AG_CAR_LED_AMBER` at 0.514 /
+  0.430).
+- No high beam, parking lamp or side-marker channel; the plate's light is
+  a share of the tail lamps', not lux on the plate.
+
+**Lamp colours, sourced.** Inside each J578 box, from measured lamps:
+
+| Colour | Target (x, y) | Source |
+| --- | --- | --- |
+| Red | 0.680, 0.320 (an LED; a filtered incandescent matched to it at 0.678, 0.320) | UMTRI-2000-7 p. 9 |
+| Amber | 0.572, 0.427 (an LED; an incandescent amber at 0.573, 0.423) | UMTRI-2000-7 p. 11; a phosphor amber LED's bin 2 centres near 0.570, 0.425 (Lumileds DS58 Table 10) |
+| White, LED | 0.33, 0.34 | ams-OSRAM LUW HWQP datasheet p. 5 |
+| White, halogen | About 0.428, 0.405 (seven lamps) | UMTRI-2004-37 Fig. 4, read from the graph |
+
+**Where colour goes from the scene to the screen today** (read in the
+code at this branch):
+
+1. The scene is lit in linear Rec. 709 into an RGBA16F target, which can
+   hold negative values.
+2. The camera look (eo-look `tone/camera.rs`) clamps each channel at 0,
+   converts Rec. 709 to ACES AP0, runs the ACES 2.0 output transform with
+   **Rec. 709 limiting primaries** at 100 nits (`OdtParams::new(100.0,
+   &REC709)`), encodes sRGB, and is baked into a 3D table read through a
+   per-channel log2 shaper on Rec. 709 values.
+3. The window (eo-app `display.rs`): in SDR the first sRGB surface format
+   with colour space Auto, which wgpu-hal 30.0.2 on Metal makes
+   `kCGColorSpaceSRGB`; in HDR an Rgba16Float surface in
+   `ExtendedSrgbLinear`.
+
+So the display receives sRGB-limited colour in every mode, and macOS maps
+it onto the panel. This Mac's two external panels report wide gamuts in
+their EDID (red primaries at 0.669, 0.327 and 0.685, 0.307), wider than
+sRGB, but the frame never asks for more than sRGB.
+
+**What each output gamut can show of each box** (computed by
+`car_lamps.rs`, tested; area in CIE xy):
+
+| Output | Red | Amber | White |
+| --- | --- | --- | --- |
+| sRGB / Rec. 709 | None | None | All |
+| Display P3 | 19 % of the box | 48 % | All |
+| Rec. 2020 | 57 % | 63 % | All |
+
+sRGB holds no J578 red (its red primary has x + y = 0.97, the box needs
+0.98) and no J578 amber (the red-green edge passes under the box). Display
+P3's red primary is the red target itself. The amber target is outside P3,
+but moved toward D65 onto P3's edge it lands at 0.564, 0.424, still inside
+the box; an AlInGaP red of 617 nm (about 0.685, 0.315) lands at 0.671,
+0.316, inside too. On sRGB both land outside. (By EDID, the AMZG27F6Q
+panel can show 5.5 % of the amber box and the Acer X27 none of it: the
+panel, not only the frame, limits what reaches the eye.)
+
+**Design: lawful lamp colour to the screen.**
+
+1. **Lamp colour as a record.** The shader stops carrying `AG_CAR_LED_RED`
+   and `AG_CAR_LED_AMBER` as hand-set RGB. eo-render converts each lamp's
+   `chromaticity_xy` into linear Rec. 709 with negative parts kept (red:
+   1, -0.034, -0.016; amber: 1, 0.206, -0.045) and writes CM2's constants
+   from it. Rec. 709 stays the working space: nothing else changes.
+2. **No clamp between the lamp and the output transform.** The target is
+   already float. Every pass a lamp's light crosses (bloom, temporal
+   filters, the camera look's `max(0)` above) keeps negative channels, or
+   clamps in AP1 instead. Both targets are positive in AP1 (tested), so
+   the look table's shaper indexes AP1 in place of Rec. 709.
+3. **A wider output, behind its own switch** (`--display-p3`, proposal):
+   SDR asks the window for `SurfaceColorSpace::DisplayP3` (wgpu supports
+   it on Metal), the output transform limits to P3 primaries
+   (`OdtParams::new(peak, &P3_D65)`) and encodes P3; HDR keeps
+   `ExtendedSrgbLinear` and limits to P3. Captures carry a P3 tag so the
+   evidence shows what the screen showed.
+4. **Two tests of "inside J578".** Scene-referred, on every display: each
+   lamp's emitted colour lies in its box (the record test, and an emitted
+   pixel read back from the HDR target). Display-referred, with P3 output
+   only: the output pixel, read as P3, lies in its box. On sRGB output a
+   lawful red or amber cannot be shown, and the plan says so instead of
+   claiming it.
+5. **Owner decision.** P3 output widens the limit for every pixel (sky,
+   leaves, paint), not just lamps. It is a whole-frame look change and goes
+   through the visual gate like any other.
+
+**From candela to the engine's light.** A lamp seen from direction θ has
+luminance L(θ) = I(θ) / A(θ): its intensity over its lit area projected
+toward the viewer (cd/m²). The engine's radiance is L times the units per
+lux in force: by day `1 / eo_sky::photometry::lux_per_unit()` (14,887 lux
+a unit on this branch, measured by eo-sky's test), at night the emitters'
+own rig, `night::lamp_units_per_lux()` (measured: 799 times the day's units
+by day, 1,599 times at night). `sky.rs` already blends the two as the
+lamps come on.
+
+| Lamp | Design (cd) | Lit area (m²) | L (cd/m²) | Day units | Night units |
+| --- | --- | --- | --- | --- | --- |
+| Tail | 8 | 0.0125 | 640 | 0.043 | 69 |
+| Stop | 100 | 0.0125 | 8,000 | 0.54 | 859 |
+| High-mounted stop | 50 | 0.0029 (the law's least) | 17,200 | 1.16 | 1,850 |
+| Daytime running | 700 | 0.006 | 116,700 | 7.8 | 12,500 |
+| Low beam | 20,000 | 0.004 (estimate, a 70 mm projector lens) | 5,000,000 | 336 | 537,000 |
+
+The lit areas are estimates today (one figure for every car). The shader
+half measures each body's lamp areas from its mesh at load (the emissive
+triangles' area projected along the lamp's axis), so a slim light guide
+and a large tail lamp of the same intensity differ in brightness as they
+do on the street.
+
+The angular shape comes from the table: the lamp's intensity at (h, v)
+is its table's minimum there, interpolated between test points, scaled
+so H-V equals the design intensity. Scaled minimums meet every minimum by
+construction; a test checks every point against its maximum. Past the
+table's last points the existing floor (`REAR_LAMP_FLOOR`) stays. This
+replaces `hero_lamp`'s day and night multipliers.
+
+**Lamps lighting the road.** The light list already carries the low beams
+and, as kind 8, the rear lamps, in candela times the vehicle scale
+(`agents_lamps.wgsl`; `sky.rs` `veh_k`). For scale, from LB2M's own
+numbers (derived): a low beam 0.65 m up gives about 24 lux on a surface
+facing it 25 m ahead, but only about 0.6 lux on the road there (1.5 degrees
+of grazing light), and about 6 lux on the road at 10 m (an estimate of
+10,000 cd at 3.7D). The engine plan's contract 7 (one emitter registry:
+kind, place, photometry, colour, schedule, source; LI7) is not built (no
+code names it). Until it is, CM6 feeds the light list from `car-lamps.json`
+directly: kind, mount point and axis from the body, photometry from the
+record, colour from `chromaticity_xy`, schedule from the car's state
+(lamps on, braking, turning, reversing). When LI7 lands, these become its
+first car rows unchanged.
+
+**Yellowed covers** (section 5.3): the cover's tint and light through
+come from the age record by the car's model year (CM3's car state); haze
+spreads the low beam's cut-off, as AAA saw. The blue-only tint is an
+estimate until photographs confirm it.
+
 ## 7. The steps
 
 Sizes follow AGENTS.md "Proof sizes". Almost every step changes the shared
@@ -320,7 +509,7 @@ restores the previous output.
 | **CM3** Age and dirt | One imperfections layer; car state from model year and wash; the missing tells of section 5.3 | `--car-wear` | Large | CM2; registration data (decision 8) | Matched captures beside photographs at 5, 15 and 40 m; the old grime paths removed once the new layer matches or beats them |
 | **CM4** Paint | Flake glints from every light (sky, probes, street lamps); orange peel as a normal ripple near the camera; flake layer in place of mixed metalness; a coat normal; sourced colour shares | `--car-paint-master` | Large | CM2, SU1 | Paint brightness and colour inside the photographs' measured range; sparkle under street lamps in the night card; a moving clip with no shimmer |
 | **CM5** Glass | Light-through by window position; privacy glass by body type; window dirt and water spots | `--car-glass-master` | Large | CM2 | Glass darkness matches photographs by position; the cabin reads through clean front glass at 5 m |
-| **CM6** Lamps (VH13) | Photometry from FMVSS 108; tail and indicator colours inside J578; yellowed covers with age; `--car-lamps` and `--car-wet` on in play | `--car-lamp-master` | Large | CM1, LI7 | Lamps light the road at night; no body glow; colours inside J578 |
+| **CM6** Lamps (VH13) | Photometry from FMVSS 108; tail and indicator colours inside J578; yellowed covers with age; `--car-lamps` and `--car-wet` on in play | `--car-lamp-master` | Large | CM1, CM2; LI7 for the registry (section 7.1 feeds the light list until then) | Lamps light the road at night; no body glow; colours inside J578 |
 | **CM7** Wheels | Tread normal map; rotor and caliper records; tyre bloom | `--car-wheel-master` | Large | CM2 | Wheels match photographs at 5 m |
 | **CM8** Fleet maps | Baked 4K ambient occlusion, cavity and wear masks per fleet body; re-export through the builders; the registration check requires them | None: assets | Assets, then large when the shader reads them | CM2 | Every fleet body passes the check with maps; dirt follows panel shape in captures |
 | **CM9** Stickers and marks | Parking permit and registration stickers, fleet liveries, projected on the panel's curve; generic marks only | `--car-decals` | Medium | CM2 | Stickers sit on the glass and panels at the right size |
@@ -331,6 +520,57 @@ Order (proposal): CM0, CM1, CM2, then CM6 and CM3 (night glow and
 too-clean cars are visible on every street), then CM4, CM5, CM7, CM8, CM9,
 CM11 if decision 9 says yes, and CM10 last. CM8's bake can run beside CM1
 to CM3: it changes assets, not shaders.
+
+### 7.1 CM6: the shader work, in order (after CM2 lands)
+
+The data and design half is done (section 6.2). Each item below is behind
+`--car-lamp-master` (off by default; off draws as before), with its own
+proof, in this order:
+
+1. **Read the table at run time.** `car_lamps` reads `car-lamps.json`
+   through `eo_data::tables` with a copy in `eo-builtin` (the same path as
+   CM2's `car-finishes.json`); CM2's eo-render step writes the
+   `AG_CAR_*_CD`, `AG_CAR_REAR_LENS_M2` and `AG_CAR_PLATE_LX` constants
+   from it once `agents_draw.wgsl` declares them. Proof: pixel-equal with
+   the switch off; the record test.
+2. **One set of rear-lamp numbers.** Retire eo-sky `lights.rs`'s rear
+   constants or eo-render's (section 6.2), the survivor reading the
+   record. Proof: the light-list test; a night capture pair.
+3. **Lamp colour from chromaticity.** `led_red` and `led_amber` in CM2's
+   `car/master/emissive` become derived from the stop and turn records'
+   `chromaticity_xy` (linear Rec. 709, negatives kept). Proof: CM1's
+   `#[ignore]`d J578 test un-ignored and passing on the emitted HDR value.
+4. **No clamp on the way out.** The camera look's `max(0)` moves to AP1;
+   the look table's shaper indexes AP1; bloom and the temporal filters are
+   checked for clamps a lamp's light crosses. Proof: pixel-equal on scenes
+   with no out-of-gamut light (every card without lamps), and the lamp
+   pixel's chromaticity read back from the HDR target inside J578.
+5. **Display P3 output** (`--display-p3`, owner decision): window colour
+   space, output transform limits, capture tag. Proof: a red and an amber
+   lamp's output pixels inside J578 read as P3; the gate on the whole
+   frame.
+6. **Photometric intensity and shape.** Intensity at (h, v) from the
+   table's minimums scaled to the design intensity (section 6.2), in place
+   of `hero_lamp`'s multipliers; luminance = intensity / the lamp's lit
+   area, measured per body from its mesh. Proof: a unit test sampling the
+   shader's function at every test point against the table; night card
+   captures beside the approved night photographs (owner decision 2).
+7. **The missing channels.** The high-mounted stop lamp on the stop
+   channel (the builders' `Lamp_CHMSL` material, re-exported through the
+   registration check), and high beam, parking and side-marker channels
+   where the bodies have them. Proof: braking and night captures.
+8. **The plate in lux.** The plate lamp lights the plate at `design_lx`
+   (8 lx at least, at most 20:1), not as a share of the tail lamps.
+9. **Road light from every lamp.** The light list takes each car's lamps
+   from the records (kind, mount, axis, photometry, colour, schedule),
+   shaped to become LI7's registry rows. Proof: the road under a car at
+   night against the derived illuminance; the bench (lights per frame).
+10. **Yellowed covers.** The headlamp cover's tint and light through from
+    the age record by model year, with CM3's car state; haze widens the
+    low beam's cut-off. Proof: matched captures beside photographs of old
+    covers.
+11. **`--car-lamps` and `--car-wet` on in play** (the CM6 row's original
+    ask), after the gate.
 
 ## 8. Proof and the gate
 
@@ -646,6 +886,10 @@ and stays out of this plan (decision 9).
 | CM8 cost | 291.1 MB in the store (PNG 267.3, coordinates 23.7), nothing in Git; GLBs unchanged |
 | CM8 proof | Matched play-look `--shots` of the parking cards, base vs branch: owed (launches on hold) |
 | CM8 next | The shader half: read the masks in the car shader behind a switch. LOD1 and LOD2 have no masks yet; the far levels need their own coordinates or a projection |
+| Built (CM6, data and design) | Branch `vehicles/car-materials-cm6` (2026-12-16), no shader change. `eo-agents/data/car-lamps.json` in CM2's record shape (CM2's shape commit cherry-picked): 13 lamp kinds with their FMVSS 108 test points, group sums and colour; the J578 boxes; cited lamp colours; headlamp cover ageing. `eo-agents/src/car_lamps.rs` loads and checks it and holds the colour arithmetic; 10 tests (filter `car_lamps`). Section 5.3's ageing table, section 6.2's design, section 7.1's work list |
+| CM6 proven | By test: the records parse in the record shape; values read back against the CFR tables (checked against the 2024 print edition's pages); each group's points sum to its group minimum within 5 %; design intensities inside their tables; every fleet lamp channel and the plate have a record; today's red and amber outside J578; no sRGB colour inside J578 red or amber, Display P3 holds 19 % and 48 % of them; the cited targets mapped to P3 stay inside, mapped to sRGB do not; the targets are positive in AP1. By reading code: the output is sRGB-limited in SDR and HDR (section 6.2) |
+| CM6 not proven | Nothing on screen: no capture, no bench (no shader change). The lamp areas, design intensities other than today's, and the blue-only cover tint are estimates. Table XIX-a's other columns, XIX-b and -c, the motorcycle tables and the turn signal flash rate (Figure 2) were not transcribed. Which low and high beam the fleet's headlamps stand for (LB2M and UB2 assumed). The panels' gamuts are their EDID claims, not measured |
+| CM6 next | Section 7.1 after CM2 lands. Owner decisions: Display P3 output (a whole-frame change); the approved night and old-cover photographs (decision 2) |
 | Next | CM1's owed proofs through the shared engine (`earth_ab.py`); the owner's call on the mixed module's one-step difference (section 10); CM2 on the list constants; owner decisions 2, 3, 5 and 8 (downloads and data) |
 
 ## References
@@ -692,6 +936,46 @@ Crash simulation and crush energy (section 11):
   <https://saemobilus.sae.org/content/J578_201603>
 - California Vehicle Code 26708 and 26708.5 (material on windows).
   <https://law.justia.com/codes/california/code-veh/division-12/chapter-4/section-26708-5>
+
+Lamps and lamp covers (CM6, section 6.2 and 5.3):
+
+- 49 CFR 571.108 as of 2025-01-01, eCFR full text (S7, S14.4.1.4.2 J578
+  boxes, S14.4.2.2 plastics test).
+  <https://www.ecfr.gov/api/versioner/v1/full/2025-01-01/title-49.xml?part=571&section=571.108>
+  Its tables are Federal Register images: VI-a ER04DE07.001, VII
+  ER04DE07.003, VIII ER08AU11.161, IX ER08AU11.162, XII ER08AU11.164, XIV
+  ER08AU11.165, XV ER08AU11.166, XVIII ER04DE07.012, XIX-a ER08AU11.167
+  (`https://img.federalregister.gov/<id>/<id>_large.png`), checked against
+  49 CFR (10-1-24 edition), govinfo, pp. 454-469.
+  <https://www.govinfo.gov/app/collection/cfr>
+- Sullivan and Flannagan, "Effects of the Spectra of Innovative Sources in
+  Signal Lamps", UMTRI-2000-7, 2000 (red and amber LED and incandescent
+  chromaticities). <https://deepblue.lib.umich.edu/bitstream/handle/2027.42/49414/UMTRI-2000-7.pdf>
+- Sivak, Schoettle and Flannagan, "Mercury-Free HID Headlamps: Glare and
+  Color Rendering", UMTRI-2004-37, 2004 (Fig. 4: halogen and HID
+  chromaticities in the SAE white box).
+  <https://deepblue.lib.umich.edu/bitstream/2027.42/55201/1/UMTRI-2004-37.pdf>
+- Lumileds DS58 (LUXEON Rebel white and PC amber, Table 10 colour bins)
+  and DS59 (red-orange and amber, Table 2: red-orange 617 nm dominant).
+  <https://lumileds.com/wp-content/uploads/files/DS58.pdf>
+- ams-OSRAM, OSLON Black Flat LUW HWQP datasheet v1.12, 2023 (forward
+  lighting LED, Cx 0.33, Cy 0.34).
+  <https://look.ams-osram.com/m/61223dc82b7731e9/original/LUW-HWQP.pdf>
+- CIE 1931 2-degree colour-matching functions, CIE 2019, CC BY-SA 4.0
+  (the spectral locus in the evidence script only).
+  <https://doi.org/10.25039/CIE.DS.xvudnb9b>
+- AAA Automotive Engineering, "Headlamp Lens Deterioration", 2018.
+  <https://www.aaa.com/AAA/common/AAR/files/Headlamp-Lens-Deterioration.pdf>
+- ISAL 2025 proceedings (TU Darmstadt, CC BY 4.0), Table 1: recycled
+  headlamp-cover polycarbonate by build year. <https://d-nb.info/1379639794/34>
+- Haubrich, Mordhorst and Slocum, "Radiation Curable Hardcoats with
+  Generally Improved Weathering Performance", RadTech 2012.
+  <https://radtech.org/proceedings/2012/papers/Session%201%20-%20Weathering%20%26%20Exterior/JHaubrich_Lubrizol.pdf>
+- Q-Lab, "Outdoor Weathering Exposure Procedures", technical bulletin
+  LL-9025. <https://www.q-lab.com/sites/default/files/Technical%20Bulletins/LL-9025_Outdoor_Weathering_Exposure_Procedures_Technical_Bulletin.pdf>
+- Frenzel et al., Applied Sciences 15(19) 10361, 2025, CC BY 4.0 (ASTM
+  E313 yellowness with D65 and 10-degree coefficients).
+  <https://www.mdpi.com/2076-3417/15/19/10361>
 
 Paint:
 
