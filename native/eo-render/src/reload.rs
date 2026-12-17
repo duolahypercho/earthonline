@@ -46,6 +46,7 @@ const MODULES: &[(&str, u8)] = &[
     (crate::car_records::MODULE, AGENTS),
     // (CM4) the layered paint's records (eo-agents car-paint.json, `records::SHADER_SETS`)
     ("car-paint.json", AGENTS),
+    ("agents_car_paint.wgsl", AGENTS),
     ("rooms.wgsl", CITY),
     ("weathering.wgsl", CITY),
     ("facade_age.wgsl", CITY),

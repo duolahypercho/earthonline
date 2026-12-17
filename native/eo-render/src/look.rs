@@ -4236,9 +4236,7 @@ fn sf_select_full(
         "WORLD_DECALS_STATION" => crate::cc0_decals::world_decals_enabled() && weather_fx_floor && (world_decals_mask & WD_STATION) != 0 && f.station,
         "WORLD_DECALS_PLAZA" => crate::cc0_decals::world_decals_enabled() && weather_fx_floor && (world_decals_mask & WD_PLAZA) != 0,
         "WORLD_DECALS_LANDMARK" => crate::cc0_decals::world_decals_enabled() && weather_fx_floor && (world_decals_mask & WD_LANDMARK) != 0,
-        // (`--car-paint-master`, CM4) the cars' layered paint (agents_car_paint.rs): look_light's
-        // and sky_light's lobes in the cars' copy alone, agents_draw's with the car materials
-        "CAR_PAINT" => crate::agents::car_paint::light_selected(),
+        // (`--car-paint-master`, CM4) the cars' layered paint, agents_draw's half (agents_car_paint.rs)
         "CAR_PAINT_DRAW" => crate::agents::car_paint::draw_selected(&f),
         _ => false,
     };

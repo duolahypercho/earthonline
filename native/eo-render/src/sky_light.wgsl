@@ -1327,11 +1327,6 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
 // sf:SUPERMARKET|INTERIOR_VOLUMES+
             }
 // sf:end
-// sf:CAR_PAINT+
-            // (`--car-paint-master`) the flakes' glints from this lamp (look_light.wgsl
-            // `lk_cp_sparkle`), its lens a disc of SKY_CINE_SRC_STREET as the coat's bound takes it
-            spec = spec * lk_cp_sparkle(n, v, l, LK_PI * SKY_CINE_SRC_STREET * SKY_CINE_SRC_STREET / max(d2, 1e-4), 2u + sky_clusters[base + k]);
-// sf:end
             if (LK_GLASS_COAT && LK_COAT && SKY_CINE_FULL && sky_coat > 0.0) {
                 // (stage L3) the paint's clearcoat (look_light), its lobe widened by the
                 // source as above, bounded as a mirror (the lens's luminance x Fresnel)

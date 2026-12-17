@@ -28,10 +28,15 @@ fn cut(src: &str, name: &str) -> String {
 const COAT_FRESNEL: &str = "        let fcc = 0.04 + 0.96 * pow(1.0 - nvc, 5.0);\n";
 const COAT_DFG: &str = "        let dfg_c = lk_dfg(nvc, ccr);\n";
 const COAT_LINE: &str = "        lit = lit * (1.0 - sky_coat * fcc) + sky_coat * (rad_c * (0.04 * dfg_c.x + dfg_c.y) * coat_occ + cc_dir + coat_l);\n";
-/// (CM4, `--car-paint-master`) the coat's lines with the layered paint (look_light.wgsl
-/// `// sf:CAR_PAINT+`): the base attenuated by the coat's directional albedo.
+/// (CM4, `--car-paint-master`) the coat's line with the layered paint (agents_car_paint.rs
+/// `COAT`, spliced into the cars' copy): the base attenuated by the coat's directional albedo.
+fn coat_line_paint() -> String {
+    use crate::agents::car_paint::{COAT, COAT_AT};
+    assert_eq!(COAT_LINE.matches(COAT_AT).count(), 1, "the paint's splice finds the coat's line");
+    COAT_LINE.replacen(COAT_AT, COAT, 1)
+}
+/// The coat's weight on the base with the paint (for the report).
 const COAT_E_PAINT: &str = "        let e_cc = select(fcc, 0.04 * dfg_c.x + dfg_c.y, lk_cp_on);\n";
-const COAT_LINE_PAINT: &str = "        lit = lit * (1.0 - sky_coat * e_cc) + sky_coat * (rad_c * (0.04 * dfg_c.x + dfg_c.y) * coat_occ + cc_dir + coat_l);\n";
 
 /// A white base coat under the lacquer, lit by unit radiance from every direction with
 /// nothing occluded, returns at most what it gets: the base's own lobe with its
@@ -49,9 +54,8 @@ fn car_paint_white_furnace_returns_no_more_than_it_gets() {
     for line in [COAT_FRESNEL, COAT_DFG] {
         assert!(raw.contains(line), "the coat's line in look_light.wgsl: {line}");
     }
-    for line in [COAT_LINE, COAT_E_PAINT, COAT_LINE_PAINT] {
-        assert_eq!(raw.matches(line).count(), 1, "the car coat's line in look_light.wgsl, once: {line}");
-    }
+    assert_eq!(raw.matches(COAT_LINE).count(), 1, "the car coat's line in look_light.wgsl, once: {COAT_LINE}");
+    let coat_line_paint = coat_line_paint();
     let light = with_shader_features(ShaderFeatures { surface_lighting: true, ..ShaderFeatures::NONE }, || sf_select(raw));
     let src = format!(
         "{}{}
@@ -71,7 +75,7 @@ fn furnace(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) gr
 {COAT_FRESNEL}{COAT_DFG}{COAT_LINE}    let off = lit;
     lit = base;
     let lk_cp_on = true;
-{COAT_E_PAINT}{COAT_LINE_PAINT}    let i = 2u * (id.y * grid.x + id.x);
+{COAT_E_PAINT}{coat_line_paint}    let i = 2u * (id.y * grid.x + id.x);
     results[i] = vec4f(lit.x, off.x, fcc, e_cc);
     results[i + 1u] = vec4f(base, 0.04 * dfg_c.x + dfg_c.y);
 }}
@@ -110,14 +114,14 @@ fn furnace(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) gr
     }
 }
 
-/// (CM4, `--car-paint-master`) The flakes' glints average to the plain lobe: look_light's
-/// `lk_cp_glint` (a cell's glinting flakes over their mean count `rate` x cell^2, two
+/// (CM4, `--car-paint-master`) The flakes' glints average to the plain lobe:
+/// agents_car_paint.wgsl's `lk_cp_glint` (a cell's glinting flakes over their mean count `rate` x cell^2, two
 /// octaves of cells blended by the pixel's footprint) over many cells of the body, for
 /// mean counts from under the gain's floor to thousands, near and past `AG_CP_GLINT_PX`;
 /// and every glint stays under the gain.
 #[test]
 fn car_paint_glints_average_to_the_plain_lobe() {
-    let light = crate::wgsl!("look_light.wgsl");
+    let light = crate::wgsl!("agents_car_paint.wgsl");
     let draw = crate::wgsl!("agents_draw.wgsl");
     let consts: String = ["AG_CP_GLINT_PX", "AG_CP_GLINT_GAIN"]
         .iter()
