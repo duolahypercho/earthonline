@@ -159,6 +159,7 @@
         "lens_area_min_m2": {
           "value": 0.005,
           "unit": "m^2",
+          "wgsl": "AG_CAR_STOP_LENS_MIN_M2",
           "source": "49 CFR 571.108 (FMVSS 108), eCFR as of 2025-01-01, Table IV-a: stop lamp, single compartment, 5000 sq mm"
         },
         "design_cd": {
@@ -206,6 +207,7 @@
         "lens_area_min_m2": {
           "value": 0.002903,
           "unit": "m^2",
+          "wgsl": "AG_CAR_HIGH_STOP_LENS_MIN_M2",
           "source": "49 CFR 571.108 (FMVSS 108), eCFR as of 2025-01-01, Table IV-b: high-mounted stop lamp, single lamp, 2903 sq mm"
         },
         "design_cd": {
@@ -252,6 +254,7 @@
         "lens_area_min_m2": {
           "value": 0.0022,
           "unit": "m^2",
+          "wgsl": "AG_CAR_TURN_FRONT_LENS_MIN_M2",
           "source": "49 CFR 571.108 (FMVSS 108), eCFR as of 2025-01-01, Table IV-a: front turn signal lamp, single compartment, 2200 sq mm"
         },
         "design_cd": {
@@ -300,6 +303,7 @@
         "lens_area_min_m2": {
           "value": 0.005,
           "unit": "m^2",
+          "wgsl": "AG_CAR_TURN_REAR_LENS_MIN_M2",
           "source": "49 CFR 571.108 (FMVSS 108), eCFR as of 2025-01-01, Table IV-a: rear turn signal lamp, single compartment, 5000 sq mm"
         },
         "design_cd": {
