@@ -196,7 +196,7 @@ fn car_damage_sedan_into_parked_sedan_writes_one_entry_per_car_over_the_bumper_t
             assert!((closing - kmh / 3.6).abs() < 0.02 * kmh / 3.6, "{place:?} {kmh}: closing {closing}");
             // The measured loss sits a little under the analytic one, never over it by more than
             // 2 %: the solver's position correction separates the cars a little faster than the
-            // chassis' restitution 0.05 (the 4 km/h impulse gives 0.18), and an off-centre hit
+            // chassis' restitution 0.05 (the 4 km/h front impulse, 1000 N s, gives about 0.19), and an off-centre hit
             // also loses to friction and to its contact moving as the cars turn (corners: 8 %).
             let low = match place { Place::Corner => 0.90, _ => 0.94 };
             let ratio = strike.energy_j / at_point;
