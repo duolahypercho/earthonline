@@ -1,0 +1,184 @@
+//! (`--car-lamp-master`, CM6 of Docs/CAR-MATERIALS-PLAN.md section 7.1) The cars' lamps
+//! from their records. CM1's frame (car_split.rs `shot`) keeps its cars' lamps dark (with
+//! `--car-lamps` the night is the sky's night rig, which the bare test sky leaves at
+//! zero), so this file draws its own: six vehicle bodies turned away from the camera,
+//! every other one braking, the play look's lamp stack (`--car-lamps` off, the night from
+//! the sun), with and without `--car-signals`; HDR target, 13 h and 21.5 h; the cars' own
+//! module and the mixed one. Needs a GPU and the agent library.
+//!
+//! - Off, the frames are the frames drawn before the switch, byte for byte:
+//!   `EO_CAR_LAMP_FRAMES_BEFORE=<dir>` compares with frames a build without the switch
+//!   saved (`EO_CAR_LAMP_FRAMES_SAVE=<dir>`); without it, two draws agree.
+//! - On, the lit lamps' pixels move, and the lit red pixels read back from the HDR target
+//!   inside SAE J578 red (49 CFR 571.108 S14.4.1.4.2), which none does without it.
+
+use super::car_split::{H, HOURS, ONE, W, differing, frame, library, slab, vehicles};
+use eo_agents::GpuAgent;
+use eo_render::camera::Camera;
+use eo_render::car_lamp_master::with_car_lamp_master;
+use eo_render::look::{self, LookOptions, ShaderFeatures};
+use eo_render::{GpuContext, GpuOptions, Renderer, wgpu};
+use glam::{Quat, Vec3};
+
+fn gpu() -> GpuContext {
+    let opts = GpuOptions::default();
+    GpuContext::new(GpuContext::create_instance(&opts), None, opts).expect("a GPU adapter is required")
+}
+
+/// The stacks drawn: (name, `--car-finish`, `--car-signals`).
+const STACKS: [(&str, bool, bool); 3] = [("cars-module", true, false), ("mixed-module", false, false), ("cars-module-signals", true, true)];
+
+/// The agent's braking flag (eo-sim `FLAG_BRAKING`, agents_types.wgsl `AG_FLAG_BRAKING`).
+const BRAKING: u32 = 1;
+
+/// One frame a time of day of six bodies seen from behind, half of them braking.
+fn rears(ctx: &GpuContext, car_finish: bool, car_signals: bool) -> Vec<Vec<u8>> {
+    let lib = library();
+    let bodies = vehicles(lib, 6);
+    assert!(!bodies.is_empty(), "the library draws vehicles");
+    let cam = Camera::new(Vec3::new(0.0, 1.2, 0.0), 0.0, -0.06, W as f32 / H as f32);
+    let features = ShaderFeatures { car_materials: true, car_reflections: true, car_finish, car_signals, car_lamps: false, car_wet: false, ..ShaderFeatures::ALL };
+    look::with_shader_features(features, || {
+        let (mut v, mut i, mut o) = (vec![], vec![], vec![]);
+        slab(&mut v, &mut i, &mut o);
+        let mut r = Renderer::from_parts(ctx, &v, &i, &o, wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
+        let options = LookOptions { car_materials: 1, car_finish: u8::from(car_finish), car_signals, car_lamps: 0, car_wet: 0, car_reflections: 1, ..r.look.options };
+        r.look.set_options(&ctx.device, options);
+        let scope = ctx.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        r.attach_agents(ctx, lib).unwrap_or_else(|e| panic!("attach_agents: {e:#}"));
+        let agents: Vec<GpuAgent> = bodies
+            .iter()
+            .enumerate()
+            .map(|(n, &model)| {
+                let x = (n as f32 - (bodies.len() as f32 - 1.0) * 0.5) * 3.0;
+                let z = -10.0 - (n % 2) as f32 * 6.0;
+                let rot = Quat::from_rotation_y(std::f32::consts::PI + (n as f32 - 2.5) * 0.12);
+                let flags = if n % 2 == 0 { BRAKING } else { 0 };
+                GpuAgent { pos: [x, 0.0, z], model, rot: rot.to_array(), color: 0xff6b6b6b + n as u32 * 0x0011_0f0d, flags, speed: 0.0, scale: 1.0, ..Default::default() }
+            })
+            .collect();
+        r.agents.get().unwrap().upload(&ctx.queue, &agents);
+        let imgs = HOURS
+            .iter()
+            .map(|&hour| {
+                r.look.set_time_of_day(hour);
+                frame(ctx, &r, &cam, 2)
+            })
+            .collect();
+        if let Some(e) = pollster::block_on(scope.pop()) {
+            panic!("{e}");
+        }
+        imgs
+    })
+}
+
+fn f16(h: u16) -> f32 {
+    let s = if h >> 15 != 0 { -1.0 } else { 1.0 };
+    let e = ((h >> 10) & 31) as i32;
+    let m = (h & 1023) as f32;
+    s * if e == 0 { m * 2f32.powi(-24) } else { (1.0 + m / 1024.0) * 2f32.powi(e - 15) }
+}
+
+/// The frame's pixels as linear Rec. 709 RGB.
+fn rgb(frame: &[u8]) -> Vec<[f32; 3]> {
+    frame.chunks(8).map(|p| std::array::from_fn(|k| f16(u16::from_le_bytes([p[2 * k], p[2 * k + 1]])))).collect()
+}
+
+fn lum(c: &[f32; 3]) -> f32 {
+    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+}
+
+/// CIE 1931 (x, y) of linear Rec. 709 (D65).
+fn xy(c: [f32; 3]) -> (f32, f32) {
+    let x = 0.4124 * c[0] + 0.3576 * c[1] + 0.1805 * c[2];
+    let y = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    let z = 0.0193 * c[0] + 0.1192 * c[1] + 0.9505 * c[2];
+    let s = x + y + z;
+    (x / s, y / s)
+}
+
+/// SAE J578 red as 49 CFR 571.108 S14.4.1.4.2.1 writes it: y <= 0.33, x + y >= 0.98.
+fn j578_red(c: [f32; 3]) -> bool {
+    let (x, y) = xy(c);
+    y <= 0.33 && x + y >= 0.98
+}
+
+/// The lamps' red pixels: red over green and blue fourfold, at least a fifth of the
+/// brightest such pixel's luminance (the lit lenses, not the grey paint round them).
+fn red_lit(f: &[u8]) -> Vec<[f32; 3]> {
+    let reds: Vec<[f32; 3]> = rgb(f).into_iter().filter(|c| c[0] > 4.0 * c[1].max(0.0) && c[0] > 4.0 * c[2].max(0.0) && lum(c) > 0.0).collect();
+    let top = reds.iter().map(lum).fold(0.0f32, f32::max);
+    reds.into_iter().filter(|c| lum(c) > 0.2 * top).collect()
+}
+
+fn sum(v: &[[f32; 3]]) -> [f32; 3] {
+    v.iter().fold([0.0f32; 3], |a, c| [a[0] + c[0], a[1] + c[1], a[2] + c[2]])
+}
+
+/// Off: each stack's frames are the same bytes twice and, given saved frames, the saved bytes.
+#[test]
+fn car_lamp_master_off_draws_the_frames_drawn_before_it() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let ctx = gpu();
+    for (stack, car_finish, car_signals) in STACKS {
+        let now = with_car_lamp_master(false, || rears(&ctx, car_finish, car_signals));
+        let again = with_car_lamp_master(false, || rears(&ctx, car_finish, car_signals));
+        for (n, hour) in HOURS.iter().enumerate() {
+            let name = format!("{stack}-{hour}h.hdr");
+            assert!(differing(&now[n], &again[n]).is_empty(), "{name}: one build draws the same bytes twice");
+            eprintln!("car lamp master off, {name}: {} red lit pixels", red_lit(&now[n]).len());
+            if let Ok(dir) = std::env::var("EO_CAR_LAMP_FRAMES_SAVE") {
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(std::path::Path::new(&dir).join(&name), &now[n]).unwrap();
+            }
+            if let Ok(dir) = std::env::var("EO_CAR_LAMP_FRAMES_BEFORE") {
+                let before = std::fs::read(std::path::Path::new(&dir).join(&name)).unwrap_or_else(|e| panic!("{dir}/{name}: {e}"));
+                let differ = differing(&before, &now[n]);
+                eprintln!("car lamp master off, {name}: {} of {} pixels differ from the saved frame", differ.len(), now[n].len() / 8);
+                assert!(differ.is_empty(), "{name}: the switch off draws the bytes drawn before it");
+            }
+        }
+    }
+}
+
+/// On: the lamps' pixels move; by night most lit red pixels are J578 red as the HDR target
+/// holds them (their negative parts kept), and none is without the switch.
+#[test]
+fn car_lamp_master_lamps_read_back_inside_j578_red() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let ctx = gpu();
+    for (stack, car_finish, car_signals) in STACKS {
+        let off = with_car_lamp_master(false, || rears(&ctx, car_finish, car_signals));
+        let on = with_car_lamp_master(true, || rears(&ctx, car_finish, car_signals));
+        let on2 = with_car_lamp_master(true, || rears(&ctx, car_finish, car_signals));
+        for (n, hour) in HOURS.iter().enumerate() {
+            let name = format!("{stack}-{hour}h");
+            assert!(differing(&on[n], &on2[n]).is_empty(), "{name}: on draws the same bytes twice");
+            if let Ok(dir) = std::env::var("EO_CAR_LAMP_FRAMES_SAVE") {
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(std::path::Path::new(&dir).join(format!("{name}-on.hdr")), &on[n]).unwrap();
+            }
+            let moved = differing(&off[n], &on[n]);
+            let (r_off, r_on) = (red_lit(&off[n]), red_lit(&on[n]));
+            let lawful = |v: &[[f32; 3]]| v.iter().filter(|c| j578_red(**c)).count();
+            let neg = r_on.iter().filter(|c| c[1] < 0.0 || c[2] < 0.0).count();
+            eprintln!(
+                "car lamp master, {name}: {} pixels moved; red lit pixels off {} ({} J578, xy {:?}, mean lum {:.3}), on {} ({} J578, {neg} with a negative part, xy {:?}, mean lum {:.3})",
+                moved.len(),
+                r_off.len(),
+                lawful(&r_off),
+                xy(sum(&r_off)),
+                lum(&sum(&r_off)) / r_off.len().max(1) as f32,
+                r_on.len(),
+                lawful(&r_on),
+                xy(sum(&r_on)),
+                lum(&sum(&r_on)) / r_on.len().max(1) as f32,
+            );
+            if *hour > 18.0 {
+                assert!(!moved.is_empty(), "{name}: the switch reaches the lit lamps");
+                assert_eq!(lawful(&r_off), 0, "{name}: no lit red pixel is J578 red without the switch");
+                assert!(!r_on.is_empty() && lawful(&r_on) * 2 > r_on.len(), "{name}: most lit red pixels are J578 red with it");
+            }
+        }
+    }
+}

@@ -44,6 +44,8 @@ const MODULES: &[(&str, u8)] = &[
     ("agents_common.wgsl", AGENTS),
     // (CM2) the car records: their look constants (eo-render car_records.rs)
     (crate::car_records::MODULE, AGENTS),
+    // (CM6) the lamp records: their constants in `--car-lamp-master`'s blocks (records::SHADER_SETS)
+    ("car-lamps.json", AGENTS),
     ("rooms.wgsl", CITY),
     ("weathering.wgsl", CITY),
     ("facade_age.wgsl", CITY),

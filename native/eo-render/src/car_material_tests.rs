@@ -305,12 +305,36 @@ fn car_lamp_colours_chromaticity_audit() {
     }
 }
 
+/// (CM6, `--car-lamp-master`) The colours the cars' material path emits with the switch:
+/// the red and amber LEDs as the assembled shader declares them (car_records sets them
+/// from the lamp records' chromaticity, negatives kept: plan 7.1 item 3), and the white
+/// channels' `HERO_LAMP` colours (head, reverse; `ag_car_prepare` keeps their hue). The
+/// red and amber channels' `HERO_LAMP` colours are not emitted on this path: the LEDs
+/// take their place (`ag_car_prepare`, tail, brake and indicator).
+fn lamp_master_colours() -> Vec<(&'static str, &'static str, [f32; 3])> {
+    let draw = crate::car_lamp_master::with_car_lamp_master(true, || crate::car_records::apply(crate::look::sf_select(crate::wgsl!("agents_draw.wgsl"))));
+    let constant = |name: &str| -> [f32; 3] {
+        let line = draw.lines().find(|l| l.starts_with(&format!("const {name}: vec3<f32> = vec3<f32>("))).unwrap_or_else(|| panic!("{name}"));
+        let v: Vec<f32> = line.split('(').nth(1).unwrap().trim_end_matches(");").split(',').map(|s| s.trim().parse().unwrap()).collect();
+        [v[0], v[1], v[2]]
+    };
+    let mut out = vec![("AG_CAR_LED_RED", "red", constant("AG_CAR_LED_RED")), ("AG_CAR_LED_AMBER", "amber", constant("AG_CAR_LED_AMBER"))];
+    if let Ok(js) = eo_agents::catalog::AgentsJs::load_fleet(false) {
+        let l = eo_agents::vehicles::LampColours::from_js(&js);
+        out.extend([("HERO_LAMP head", "white", l.head), ("HERO_LAMP reverse", "white", l.reverse)]);
+    }
+    out
+}
+
 /// CM2: every lamp colour inside its J578 box (needs a working space wider than Rec. 709
-/// for red and amber: `j578_boxes_hold_known_colours`).
+/// for red and amber: `j578_boxes_hold_known_colours`). CM6: with `--car-lamp-master`, the
+/// colours the shader emits (`lamp_master_colours`); without it the audit above shows
+/// today's red and amber outside.
 #[test]
-#[ignore = "CM6: the lamps' colours in a working space that holds J578 red and amber"]
 fn car_lamp_colours_are_inside_their_j578_boxes() {
-    for (name, kind, rgb) in lamp_colours() {
+    let colours = lamp_master_colours();
+    assert!(colours[0].2[1] < 0.0 && colours[0].2[2] < 0.0, "the red keeps its negative parts: {:?}", colours[0].2);
+    for (name, kind, rgb) in colours {
         let (x, y) = xy(rgb);
         let inside = match kind {
             "red" => j578_red(x, y),

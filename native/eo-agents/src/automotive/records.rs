@@ -35,7 +35,11 @@ pub const PATH: &str = "eo-agents/data/car-finishes.json";
 /// A constant such a set names that the shader does not declare yet is left for its
 /// step's shader pass; one it declares is set from the record, as the finishes' are,
 /// and no constant may be set by two sets.
-pub static SHADER_SETS: &[(&str, fn() -> &'static str)] = &[];
+pub static SHADER_SETS: &[(&str, fn() -> &'static str)] = &[
+    // (CM6) the lamps' photometry: `AG_CAR_*_CD`, `AG_CAR_REAR_LENS_M2`, `AG_CAR_PLATE_LX`
+    // (declared in agents_draw.wgsl's `--car-lamp-master` blocks only)
+    ("car-lamps.json", crate::car_lamps::text),
+];
 
 /// A checked table: its text, its records and the instances they give.
 #[derive(Debug)]
