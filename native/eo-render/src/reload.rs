@@ -46,6 +46,9 @@ const MODULES: &[(&str, u8)] = &[
     (crate::car_records::MODULE, AGENTS),
     // (CM8, `--car-wear`) the fleet bodies' baked masks, appended with the switch alone
     ("car_wear.wgsl", AGENTS),
+    // (CM9, `--car-decals`) the stickers' records (records::SHADER_SETS) and their code
+    ("car-decals.json", AGENTS),
+    ("car_decals.wgsl", AGENTS),
     ("rooms.wgsl", CITY),
     ("weathering.wgsl", CITY),
     ("facade_age.wgsl", CITY),

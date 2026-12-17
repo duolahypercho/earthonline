@@ -63,6 +63,15 @@ pub(crate) fn apply(src: String) -> String {
     .unwrap_or_else(|e| panic!("car records on agents_draw.wgsl: {e:#}"))
 }
 
+/// (`--car-decals`, car_decals.rs) One of `records::SHADER_SETS` on a text of its own (code
+/// appended to the agents' source with its switch): its constants declared there set from
+/// the set as this compile reads it (the preview's watched text inside its scope).
+pub(crate) fn apply_other(name: &str, src: String) -> String {
+    let sets = other_sets();
+    let (_, set) = sets.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("car records: {name} is not in records::SHADER_SETS"));
+    apply_sets(&[(name, set, false)], src).unwrap_or_else(|e| panic!("car records ({name}): {e:#}"))
+}
+
 /// A record parameter's value as the f32 components the shader reads.
 fn record_f32(v: &Value) -> Result<Vec<f32>> {
     Ok(match v {
