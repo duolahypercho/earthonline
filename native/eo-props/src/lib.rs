@@ -447,6 +447,10 @@ pub struct PropsWorld {
     /// Signalised plan nodes by tile.
     signal_nodes: HashMap<(i32, i32), Vec<u32>>,
     entry_cache: Mutex<HashMap<u32, Arc<EntryProps>>>,
+    /// (`overhead::Overhead::lamp_moves`) each ribbon's street lights moved onto support poles. Kept
+    /// here, not in the overhead index: the index is shared by every world on one street, and a move
+    /// names an item of this world's furniture, which differs between worlds (`with_structures`).
+    pub(crate) lamp_moves: Mutex<HashMap<u32, Arc<Vec<overhead::LampMove>>>>,
     snap_cells: std::sync::OnceLock<HashMap<(i32, i32), Vec<u32>>>,
     mouths: std::sync::OnceLock<HashMap<(u32, i8), Vec<[f64; 2]>>>,
     pub(crate) kerb_rules: std::sync::OnceLock<parking_rules::KerbRules>,
@@ -522,6 +526,7 @@ impl PropsWorld {
             sign_plate_start,
             signal_nodes,
             entry_cache: Mutex::new(HashMap::new()),
+            lamp_moves: Mutex::new(HashMap::new()),
             snap_cells: std::sync::OnceLock::new(),
             mouths: std::sync::OnceLock::new(),
             kerb_rules: std::sync::OnceLock::new(),
