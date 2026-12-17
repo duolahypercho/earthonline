@@ -903,6 +903,12 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
         if (lm_on && m.layer != -3 && m.layer != -4) {
             em = lm_em;
         }
+        if ((m.flags & AG_M_HEAD) != 0u) {
+            // (item 10) the light through the car's aged cover; the cover's own look, twice through
+            let cover = ag_lm_cover(a);
+            em = em * cover;
+            s.albedo = s.albedo * cover * cover;
+        }
 // sf:end
         m.emissive = vec4<f32>(em, 0.0);
     }
@@ -2177,6 +2183,17 @@ fn ag_lm_state(a: AgAgent, local_x: f32) -> vec4<f32> {
     );
 }
 
+// (item 10) A car's headlamp covers' light through against a new cover's: by its build
+// year's cohort (car/lamp-cover/headlamp-age), clear until the cover yellows. The build
+// year is a plain stand-in until CM3's car state: 1990 to 2025 by the car's paint and model.
+fn ag_lm_cover(a: AgAgent) -> vec3<f32> {
+    let year = 1990.0 + f32(((a.color * 2654435761u) ^ (a.model * 40503u)) >> 16u) % 36.0;
+    if (year > AG_LM_YEAR_NOW - AG_LM_COVER_ONSET || year > AG_LM_COVER_LAST.z) {
+        return vec3<f32>(1.0);
+    }
+    return AG_LM_COVER[select(select(2u, 1u, year <= AG_LM_COVER_LAST.y), 0u, year <= AG_LM_COVER_LAST.x)];
+}
+
 // A signal lens's emission toward the eye `v` (world): its lamps lit by `st` (`ag_lm_state`),
 // each its table's intensity toward the eye over the lit lens seen from there.
 fn ag_lm_emit(a: AgAgent, mflags: u32, local: vec3<f32>, v: vec3<f32>, st: vec4<f32>) -> vec3<f32> {
@@ -2936,6 +2953,12 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         if ((base.flags & AG_LM_SIGNAL) != 0u && (base.flags & (AG_M_HEAD | AG_M_DRL)) == 0u) {
             // (`--car-lamp-master`) the tables' colour and luminance, the LEDs' structure at unit mean
             (*g).m.emissive = vec4<f32>((*g).m.emissive.rgb * ag_lm_led(face, d.px), 0.0);
+            return k;
+        }
+        if ((base.flags & AG_M_HEAD) != 0u) {
+            // (item 10) the aged cover's hue kept through the LEDs' colour (its loss is in `i` already)
+            let cover = ag_lm_cover(a);
+            (*g).m.emissive = vec4<f32>(col * i * hold * ag_car_led(face, d.px) * (cover / max(max(cover.r, cover.g), cover.b)), 0.0);
             return k;
         }
 // sf:end

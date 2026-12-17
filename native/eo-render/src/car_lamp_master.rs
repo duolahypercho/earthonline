@@ -482,6 +482,20 @@ pub fn wgsl() -> String {
         v3(emitted(Kind::Reverse, 1.0)),
         led_mean() as f32,
     );
+    // (item 10) the headlamp covers by build cohort, light through against a new cover's
+    let (years, tints) = cover_cohorts();
+    s += &format!(
+        "// (item 10) headlamp covers by build year (car/lamp-cover/headlamp-age): the cohorts' last years, their light through\n\
+         // against a new cover's, the year the cars are seen in and the years before a cover yellows\n\
+         const AG_LM_COVER_LAST = vec3<f32>({:?}, {:?}, {:?});\nconst AG_LM_COVER = array<vec3<f32>, 3>({}, {}, {});\nconst AG_LM_YEAR_NOW: f32 = {SEEN_YEAR:?};\nconst AG_LM_COVER_ONSET: f32 = {:?};\n",
+        years[0] as f32,
+        years[1] as f32,
+        years[2] as f32,
+        v3(tints[0]),
+        v3(tints[1]),
+        v3(tints[2]),
+        cover_onset() as f32,
+    );
     let mut cases = String::new();
     for (k, &kind) in SHAPED.iter().enumerate() {
         let g = grid(kind);
@@ -511,6 +525,40 @@ pub fn wgsl() -> String {
 /// The table's own H-V minimum (the grid's scale is the design over it).
 fn grid_hv_min(kind: Kind) -> f64 {
     lamps().get(kind).points.iter().find(|p| p.h_deg == 0.0 && p.v_deg == 0.0).and_then(|p| p.min_cd).unwrap_or(1.0)
+}
+
+/// (item 10) The year the street's cars are seen in (the build years' stand-in counts back
+/// from it).
+pub const SEEN_YEAR: f64 = 2026.0;
+
+fn age_numbers(name: &str) -> Vec<f64> {
+    let r = lamps().set.get("car/lamp-cover/headlamp-age").expect("the age record");
+    r.age.get(name).and_then(|p| p.value.components().ok()).unwrap_or_else(|| panic!("car/lamp-cover/headlamp-age: {name}"))
+}
+
+fn cover_number(name: &str) -> f64 {
+    let r = lamps().set.get("car/lamp-cover/headlamp-age").expect("the age record");
+    r.param(name).and_then(|p| p.number()).unwrap_or_else(|e| panic!("car/lamp-cover/headlamp-age: {e:#}"))
+}
+
+/// The record's cohorts (Pupovac, Roppel and Helmig 2025): each one's last build year and
+/// its covers' light through (eo-agents `aged_cover_tint`, the loss in blue) over a new
+/// cover's, per channel.
+pub fn cover_cohorts() -> ([f64; 3], [[f64; 3]; 3]) {
+    let years = age_numbers("cohort_build_years");
+    let (t, yi) = (age_numbers("cohort_transmittance"), age_numbers("cohort_yellowness"));
+    let new = car_lamps::aged_cover_tint(cover_number("transmittance_new"), cover_number("yellowness_new"));
+    let tint = |k: usize| {
+        let c = car_lamps::aged_cover_tint(t[k], yi[k]);
+        [0, 1, 2].map(|i| c[i] / new[i])
+    };
+    ([years[1], years[3], years[5]], [tint(0), tint(1), tint(2)])
+}
+
+/// Years before a cover yellows: AAA's five (2018: five years, plus or minus two).
+pub fn cover_onset() -> f64 {
+    let y = age_numbers("yellowing_onset_years");
+    0.5 * (y[0] + y[1])
 }
 
 /// The mean of agents_draw.wgsl `ag_car_led`'s pattern, `0.25 + 2.4 led` with `led` a disc
@@ -654,5 +702,20 @@ mod tests {
         }
         assert!(!on.contains("select(160.0, 240.0, hazards)") && !on.contains("scale_cd * 340.0"));
         eprintln!("car lamp master light list: turn {} cd, hazards {} cd, reversing {} cd (were 160, 240, 340)", s.turn_cd, s.hazard_cd, s.reverse_cd);
+    }
+
+    /// (item 10) The covers by build cohort: each lets less light through than a new one,
+    /// blue least; the 2002-2006 cohort (YI 25) is the yellowest.
+    #[test]
+    fn car_lamp_master_covers_yellow_by_cohort() {
+        let (years, tints) = cover_cohorts();
+        assert_eq!(years, [2001.0, 2006.0, 2018.0]);
+        let yellow = |t: [f64; 3]| 1.0 - t[2] / t[1];
+        for (y, t) in years.iter().zip(&tints) {
+            assert!(t.iter().all(|&c| c > 0.0 && c <= 1.0) && t[2] < t[1] && (t[0] - t[1]).abs() < 1e-9, "{y}: {t:?}");
+            eprintln!("car lamp master covers built to {y}: light through {t:.3?} of a new cover's");
+        }
+        assert!(yellow(tints[1]) > yellow(tints[0]) && yellow(tints[0]) > yellow(tints[2]));
+        assert_eq!(cover_onset(), 5.0);
     }
 }
