@@ -1528,6 +1528,7 @@ fn ag_shade(in: AgOut) -> vec4<f32> {
         sky_coat_rough = g.s.rough;
     }
     // CAR_WEAR_SURFACE
+    // CAR_DECALS_SURFACE
     // (`--people-shading`) a person's skin, cloth and hair; compiled out without it.
     let is_person_model = ag_pipe_people() && ag_models[ag_agents[in.agent].model].model_class == AG_PERSON;
     let is_person = is_person_model && (g.m.flags & AG_M_ATLAS) != 0u; // (`AG_PIPE`)
@@ -2334,7 +2335,8 @@ fn ag_car_plate(uv: vec2<f32>, duv: vec2<f32>, h: f32, dirt: f32, rear: bool) ->
         c = mix(c, AG_CAR_PLATE_RED, mix(0.45, smoothstep(0.45, 0.7, wave), keep) * smoothstep(0.76, 0.79, uv.y) * (1.0 - smoothstep(0.87, 0.9, uv.y)));
     }
     // The registration sticker on the rear plate's top right corner (the year's colour).
-    if (rear && uv.x > 0.8 && uv.x < 0.93 && uv.y > 0.74 && uv.y < 0.92) {
+    // (`--car-decals`: its stickers in place of this box, car_decals.wgsl `ag_decal_plate`)
+    if (rear /* CAR_DECALS_YEAR_BOX */ && uv.x > 0.8 && uv.x < 0.93 && uv.y > 0.74 && uv.y < 0.92) {
         let yc = floor(h * 5.0);
         c = select(select(select(vec3<f32>(0.6, 0.25, 0.02), vec3<f32>(0.02, 0.18, 0.5), yc < 1.0), vec3<f32>(0.5, 0.42, 0.02), yc > 3.0), vec3<f32>(0.03, 0.3, 0.06), yc == 2.0);
         r = 0.35;

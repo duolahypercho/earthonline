@@ -6,6 +6,7 @@ mod authored;
 mod bounce_color;
 mod car_rt;
 mod car_split;
+mod car_decals;
 mod car_records;
 mod car_wear;
 mod car_wear_frames;
