@@ -539,6 +539,11 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--car-lamp-master" | "--no-car-lamp-master" => eo_render::car_lamp_master::set_car_lamp_master(s == "--car-lamp-master"),
             // (`--car-wheel-master`, render-only) the wheels from their records (eo-render `car_wheel_master`)
             "--car-wheel-master" | "--no-car-wheel-master" => eo_render::car_wheel_master::set_car_wheel_master(s == "--car-wheel-master"),
+            // (`--car-paint-master`, render and the fleet's colours) the cars' layered paint (main.rs)
+            "--car-paint-master" | "--no-car-paint-master" => {
+                eo_render::agents::set_car_paint_master(s == "--car-paint-master");
+                eo_agents::car_paint::set_colour_shares(s == "--car-paint-master");
+            }
             // (`--car-damage`) the server keeps the crash record and sends it (`--connect local`'s server too)
             "--car-damage" | "--no-car-damage" => eo_player::damage::set_car_damage(s == "--car-damage"),
             // (`--car-wear`, render-only) the fleet bodies' baked masks (eo-render `car_wear::set_car_wear`)

@@ -29,25 +29,34 @@ fn cut(src: &str, name: &str) -> String {
 const COAT_FRESNEL: &str = "        let fcc = 0.04 + 0.96 * pow(1.0 - nvc, 5.0);\n";
 const COAT_DFG: &str = "        let dfg_c = lk_dfg(nvc, ccr);\n";
 const COAT_LINE: &str = "        lit = lit * (1.0 - sky_coat * fcc) + sky_coat * (rad_c * (0.04 * dfg_c.x + dfg_c.y) * coat_occ + cc_dir + coat_l);\n";
+/// (CM4, `--car-paint-master`) the coat's line with the layered paint (agents_car_paint.rs
+/// `COAT`, spliced into the cars' copy): the base attenuated by the coat's directional albedo.
+fn coat_line_paint() -> String {
+    use crate::agents::car_paint::{COAT, COAT_AT};
+    assert_eq!(COAT_LINE.matches(COAT_AT).count(), 1, "the paint's splice finds the coat's line");
+    COAT_LINE.replacen(COAT_AT, COAT, 1)
+}
+/// The coat's weight on the base with the paint (for the report).
+const COAT_E_PAINT: &str = "        let e_cc = select(fcc, 0.04 * dfg_c.x + dfg_c.y, lk_cp_on);\n";
 
 /// A white base coat under the lacquer, lit by unit radiance from every direction with
 /// nothing occluded, returns at most what it gets: the base's own lobe with its
-/// multiple scattering (`lk_dfg`, `lk_metal_scatter`: 1 for white) under the coat's
-/// Fresnel, plus the coat's own reflection. Over the eye's angle and the lacquer's
-/// roughness as the cars' shader bounds it (0.03, ag_surface's floor, to 0.7,
-/// `ag_topcoat`'s ceiling). Measured in CM1: up to 1.0139 at roughness 0.03 and n.v
-/// 0.58, 1.0083 at 0.14, under 1 from 0.37 (the coat's split-sum reflectance over its
-/// Schlick weight). Left for CM4, which replaces the paint's layers (the flake layer and
-/// the coat's own normal) and brings it under the 1% stated here: a fix now changes
-/// pixels behind a switch whose code CM4 rewrites (the plan's section 12).
+/// multiple scattering (`lk_dfg`, `lk_metal_scatter`: 1 for white) under the coat,
+/// plus the coat's own reflection. Over the eye's angle and the lacquer's roughness as
+/// the cars' shader bounds it (0.03, ag_surface's floor, to 0.7, `ag_topcoat`'s
+/// ceiling). Without `--car-paint-master` (the coat's Schlick weight at the eye) CM1
+/// measured up to 1.0139 at roughness 0.03 and n.v 0.58, 1.0083 at 0.14, under 1 from
+/// 0.37: printed here, not held (that path's pixels stay as they were). With it (CM4:
+/// the coat takes its split-sum directional albedo out of the base) the paint returns
+/// what it gets within the 1% stated here, SU1's tolerance until SU1 states its own.
 #[test]
-#[ignore = "CM4: the lacquer over a white base returns up to 1.4% more than it gets at roughness 0.03"]
 fn car_paint_white_furnace_returns_no_more_than_it_gets() {
     let raw = crate::wgsl!("look_light.wgsl");
-    for line in [COAT_FRESNEL, COAT_DFG, COAT_LINE] {
+    for line in [COAT_FRESNEL, COAT_DFG] {
         assert!(raw.contains(line), "the coat's line in look_light.wgsl: {line}");
     }
-    assert_eq!(raw.matches(COAT_LINE).count(), 1, "one car coat");
+    assert_eq!(raw.matches(COAT_LINE).count(), 1, "the car coat's line in look_light.wgsl, once: {COAT_LINE}");
+    let coat_line_paint = coat_line_paint();
     let light = with_shader_features(ShaderFeatures { surface_lighting: true, ..ShaderFeatures::NONE }, || sf_select(raw));
     let src = format!(
         "{}{}
@@ -64,8 +73,11 @@ fn furnace(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) gr
     let coat_occ = 1.0;
     let cc_dir = vec3f(0.0);
     let coat_l = vec3f(0.0);
-{COAT_FRESNEL}{COAT_DFG}{COAT_LINE}    let i = 2u * (id.y * grid.x + id.x);
-    results[i] = vec4f(lit, fcc);
+{COAT_FRESNEL}{COAT_DFG}{COAT_LINE}    let off = lit;
+    lit = base;
+    let lk_cp_on = true;
+{COAT_E_PAINT}{coat_line_paint}    let i = 2u * (id.y * grid.x + id.x);
+    results[i] = vec4f(lit.x, off.x, fcc, e_cc);
     results[i + 1u] = vec4f(base, 0.04 * dfg_c.x + dfg_c.y);
 }}
 ",
@@ -75,27 +87,109 @@ fn furnace(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) gr
     const ROUGH: u32 = 25;
     const VIEWS: u32 = 50;
     let Some(got) = read_grid(src, ROUGH, VIEWS) else { return };
-    // estimate, measured in CM1: the split-sum fit's own error over this range
+    // SU1's tolerance (estimate, measured in CM1: the split-sum fit's own error over this range)
     const TOL: f32 = 0.01;
-    let (mut most, mut least, mut at) = (0.0f32, f32::MAX, (0, 0));
-    let mut by_rough = [0.0f32; ROUGH as usize];
-    for (i, row) in got.iter().enumerate() {
-        assert!(row.iter().all(|x| x.is_finite()), "non-finite at {i}: {row:?}");
-        let e = row[0];
-        assert!((row[4] - 1.0).abs() < 1e-4, "the white base returns all it gets: {row:?}");
-        by_rough[i % ROUGH as usize] = by_rough[i % ROUGH as usize].max(e);
-        if e > most {
-            most = e;
-            at = (i as u32 % ROUGH, i as u32 / ROUGH);
-        }
-        least = least.min(e);
-    }
     let rough = |s: u32| 0.03 + 0.67 * s as f32 / (ROUGH - 1) as f32;
-    eprintln!("car paint furnace: white base under the lacquer returns {least:.4} .. {most:.4} (most at roughness {:.3}, n.v {:.3})", rough(at.0), 0.02 + 0.98 * at.1 as f32 / (VIEWS - 1) as f32);
-    for (s, m) in by_rough.iter().enumerate().step_by(4) {
-        eprintln!("car paint furnace: lacquer roughness {:.3}: most {m:.4}", rough(s as u32));
+    let view = |s: u32| 0.02 + 0.98 * s as f32 / (VIEWS - 1) as f32;
+    for (col, label) in [(1usize, "without --car-paint-master"), (0, "with --car-paint-master")] {
+        let (mut most, mut least, mut at) = (0.0f32, f32::MAX, (0, 0));
+        let mut by_rough = [0.0f32; ROUGH as usize];
+        for (i, row) in got.iter().enumerate() {
+            assert!(row.iter().all(|x| x.is_finite()), "non-finite at {i}: {row:?}");
+            assert!((row[4] - 1.0).abs() < 1e-4, "the white base returns all it gets: {row:?}");
+            let e = row[col];
+            by_rough[i % ROUGH as usize] = by_rough[i % ROUGH as usize].max(e);
+            if e > most {
+                most = e;
+                at = (i as u32 % ROUGH, i as u32 / ROUGH);
+            }
+            least = least.min(e);
+        }
+        eprintln!("car paint furnace ({label}): white base under the lacquer returns {least:.4} .. {most:.4} (most at roughness {:.3}, n.v {:.3})", rough(at.0), view(at.1));
+        for (s, m) in by_rough.iter().enumerate().step_by(4) {
+            eprintln!("car paint furnace ({label}): lacquer roughness {:.3}: most {m:.4}", rough(s as u32));
+        }
+        if col == 0 {
+            assert!(most <= 1.0 + TOL, "the paint returns more than it gets: {most}");
+        }
     }
-    assert!(most <= 1.0 + TOL, "the paint returns more than it gets: {most}");
+}
+
+/// (CM4, `--car-paint-master`) The flakes' glints average to the plain lobe:
+/// agents_car_paint.wgsl's `lk_cp_glint` (a cell's glinting flakes over their mean count `rate` x cell^2, two
+/// octaves of cells blended by the pixel's footprint) over many cells of the body, for
+/// mean counts from under the gain's floor to thousands, near and past `AG_CP_GLINT_PX`;
+/// and every glint stays under the gain.
+#[test]
+fn car_paint_glints_average_to_the_plain_lobe() {
+    let light = crate::wgsl!("agents_car_paint.wgsl");
+    let draw = crate::wgsl!("agents_draw.wgsl");
+    let consts: String = ["AG_CP_GLINT_PX", "AG_CP_GLINT_GAIN"]
+        .iter()
+        .map(|c| format!("{}\n", draw.lines().find(|l| l.starts_with(&format!("const {c}: f32 = "))).unwrap_or_else(|| panic!("{c}"))))
+        .collect();
+    let src = format!(
+        "{consts}const LK_PI: f32 = 3.14159265;
+var<private> lk_cp_on: bool;
+var<private> lk_cp_spark: vec4<f32>;
+var<private> lk_cp_pos: vec3<f32>;
+var<private> lk_cp_gain: f32;
+{}{}{}{}
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) grid: vec3u) {{
+    var LAMS = array<f32, 12>(0.01, 0.05, 0.1, 0.3, 0.6, 1.0, 1.5, 2.5, 4.0, 20.0, 300.0, 5000.0);
+    var PXS = array<f32, 4>(0.1, 0.37, 0.8, 1.0);
+    let px = PXS[id.y] * AG_CP_GLINT_PX;
+    lk_cp_on = true;
+    lk_cp_gain = AG_CP_GLINT_GAIN;
+    lk_cp_spark = vec4f(px, 1.0, 0.18, AG_CP_GLINT_PX);
+    // a mean count `lam` in the footprint's own cell: rate x cell^2 at its octave
+    let c0 = exp2(floor(log2(px)));
+    let rate = LAMS[id.x] / (c0 * c0);
+    const N: u32 = 65536u;
+    var sum = 0.0;
+    var sum2 = 0.0;
+    var most = 0.0;
+    for (var j = 0u; j < N; j++) {{
+        lk_cp_pos = (vec3f(f32(j % 256u), f32(j / 256u), 3.0) + 0.5) * c0 + vec3f(1.7, -4.1, 0.3);
+        let g = lk_cp_glint(rate, 5u);
+        sum += g;
+        sum2 += g * g;
+        most = max(most, g);
+    }}
+    let mean = sum / f32(N);
+    let i = 2u * (id.y * grid.x + id.x);
+    results[i] = vec4f(mean, sqrt(max(sum2 / f32(N) - mean * mean, 0.0)), most, LAMS[id.x]);
+    results[i + 1u] = vec4f(px, c0, 0.0, 0.0);
+}}
+",
+        cut(&light, "lk_cp_hash"),
+        cut(&light, "lk_cp_count"),
+        cut(&light, "lk_cp_ratio"),
+        cut(&light, "lk_cp_glint"),
+    );
+    let Some(got) = read_grid(src, 12, 4) else { return };
+    let value = |c: &str| {
+        draw.lines()
+            .find_map(|l| l.strip_prefix(&format!("const {c}: f32 = ")))
+            .and_then(|v| v.trim_end_matches(';').parse::<f32>().ok())
+            .unwrap_or_else(|| panic!("{c}"))
+    };
+    let (gain, glint_px) = (value("AG_CP_GLINT_GAIN"), value("AG_CP_GLINT_PX"));
+    for row in &got {
+        let (mean, sd, most, lam, px) = (row[0], row[1], row[2], row[3], row[4]);
+        eprintln!("car paint glints: lam {lam:>7} px {:.4} m: mean {mean:.4} sd {sd:.3} most {most:.2}", px);
+        assert!(most <= gain * 1.0001, "lam {lam}: a glint over the gain ({most})");
+        // the mean of 65,536 cells (two octaves blended: about half as many draws each)
+        // within four of its standard errors, and 0.5% for the fold the count has under 3
+        let tol = 4.0 * sd / (65536.0f32 / 2.0).sqrt() + 0.005;
+        assert!((mean - 1.0).abs() <= tol, "lam {lam} px {px}: the glints' mean is the lobe's ({mean} +- {tol})");
+        // both octaves' cells under the gain's floor, or the footprint past the glints': the plain lobe, exactly
+        if 4.0 * lam * gain < 1.0 || px >= glint_px {
+            assert!(mean == 1.0 && sd == 0.0 && most == 1.0, "lam {lam} px {px}: the plain lobe, exactly ({mean}, {sd})");
+        }
+    }
 }
 
 /// The far lights' speckle (agents_draw.wgsl `ag_car_finish`): a fifth of a pixel's

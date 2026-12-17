@@ -60,6 +60,9 @@ const MODULES: &[(&str, u8)] = &[
     // (CM3, `--car-wear`) the age and dirt records (records::SHADER_SETS) and their code
     ("car-age.json", AGENTS),
     ("car_age.wgsl", AGENTS),
+    // (CM4) the layered paint's records (eo-agents car-paint.json, `records::SHADER_SETS`)
+    ("car-paint.json", AGENTS),
+    ("agents_car_paint.wgsl", AGENTS),
     ("rooms.wgsl", CITY),
     ("weathering.wgsl", CITY),
     ("facade_age.wgsl", CITY),

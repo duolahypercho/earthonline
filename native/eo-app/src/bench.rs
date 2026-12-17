@@ -2644,6 +2644,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     out["car_glass_master"] = serde_json::json!(eo_render::agents::car_glass_master()); // their windows by position and body type (`--car-glass-master`)
     out["car_lamp_master"] = serde_json::json!(eo_render::car_lamp_master::car_lamp_master()); // the lamps from their records (`--car-lamp-master`)
     out["car_wheel_master"] = serde_json::json!(eo_render::car_wheel_master::car_wheel_master()); // the wheels from their records (`--car-wheel-master`)
+    out["car_paint_master"] = serde_json::json!(eo_render::agents::car_paint_master()); // the layered paint (`--car-paint-master`)
     out["car_damage"] = serde_json::json!(eo_player::damage::car_damage()); // the cars' crash record (`--car-damage`)
     out["car_wear"] = serde_json::json!(eo_render::car_wear::active()); // the bodies' baked masks (`--car-wear`, on a device that has their features)
     out["car_decals"] = serde_json::json!(eo_render::car_decals::car_decals()); // the cars' stickers (`--car-decals`)
