@@ -12,13 +12,18 @@
 // footprint (m), the flakes per m^2 that can glint, their normals' rms slope
 // (Beckmann), the footprint past which a glint shows its mean; `lk_cp_pos`: the point
 // in the body's own frame (the flakes ride with the car); `lk_cp_gain`: the most a
-// glint shows over its mean (a fainter one shows the mean).
+// glint shows over the paint's mean; `lk_cp_cone`: the solid angle (sr) a flake sends
+// a light into (its own spread: most flakes are no perfect mirror), added to the
+// light's own; `lk_cp_mirror`: the share of the flakes (and of their light) that are
+// mirrors, sending a light into its own solid angle alone (the sparks).
 var<private> lk_cp_on: bool;
 var<private> lk_cp_flake: vec2<f32>;
 var<private> lk_cp_peel: vec3<f32>;
 var<private> lk_cp_spark: vec4<f32>;
 var<private> lk_cp_pos: vec3<f32>;
 var<private> lk_cp_gain: f32;
+var<private> lk_cp_cone: f32;
+var<private> lk_cp_mirror: f32;
 
 // The sun's solid angle (sr): its mean angular radius, 0.2666 degrees (IAU 2015
 // nominal solar radius over 1 au), as pi r^2.
@@ -45,38 +50,55 @@ fn lk_cp_count(lam: f32, u: f32) -> f32 {
     return select(select(0.0, 1.0, u < lam), lam + min(sqrt(lam), lam * 0.57735) * (u - 0.5) * 3.4641, lam >= 1.0);
 }
 
-// The glinting flakes of a cell over their mean: 1 where a cell's mean is under
-// 1 / `lk_cp_gain` (so no glint outshines its mean by more than the gain).
-fn lk_cp_ratio(lam: f32, u: f32) -> f32 {
-    if (lam * lk_cp_gain < 1.0) {
-        return 1.0;
+// Glinting flakes over their mean count `lam`. Under a mean of one, a glint or none
+// (as often as a flake is there); where that glint would outshine the mean by more
+// than `most`, only a share `w` of the mean glints and the rest is smooth, so the glint
+// shows `most`: no glint passes it, the mean holds, and the glints fade into the mean
+// as `lam` falls, with no edge where the cap starts to hold.
+fn lk_cp_ratio(lam: f32, u: f32, most: f32) -> f32 {
+    if (lam >= 1.0) {
+        return lk_cp_count(lam, u) / lam;
     }
-    return lk_cp_count(lam, u) / lam;
+    let w = min(lam * (most - 1.0) / (1.0 - lam), 1.0);
+    return 1.0 - w + select(0.0, w / max(lam, 1e-30), u < lam);
 }
 
-// The glints of `rate` flakes per m^2 that send a light to the eye, over their mean,
-// in the body's cells no wider than the pixel: the footprint's octave and the next
-// blended by where it lies between them (each octave keeps its own draw, so a car's
-// sparks hold as it nears or recedes), and the mean (1) past `lk_cp_spark.w`, where
-// the camera's filter and history show it.
-fn lk_cp_glint(rate: f32, salt: u32) -> f32 {
+// A cell's glints over the flakes' mean light, from one draw `u`: the flakes (`lam.x`
+// in the cell, each through its own cone; `u`'s low bits) and the mirrors among them
+// (`lam.y`, `lk_cp_mirror` of the light; `u`'s high bits). A mirror's spark lifts the
+// cell to `lk_cp_gain` at most; a cell where both glint at once is held to it.
+fn lk_cp_cell(lam: vec2<f32>, u: f32) -> f32 {
+    let g = lk_cp_mirror;
+    let fine = lk_cp_ratio(lam.x, fract(u * 4096.0), lk_cp_gain);
+    let spark = lk_cp_ratio(lam.y, u, (lk_cp_gain - 1.0 + g) / max(g, 1e-6));
+    return min(mix(fine, spark, g), lk_cp_gain);
+}
+
+// The glints of `rate` flakes per m^2 that send a light to the eye (x through their own
+// cones, y the mirrors), over their mean, in the body's cells no wider than the pixel:
+// the footprint's octave and the next blended by where it lies between them (each
+// octave keeps its own draw, so a car's sparks hold as it nears or recedes), and the
+// mean (1) past `lk_cp_spark.w`, where the camera's filter and history show it.
+fn lk_cp_glint(rate: vec2<f32>, salt: u32) -> f32 {
     let px = lk_cp_spark.x;
     let resolved = 1.0 - smoothstep(lk_cp_spark.w * 0.5, lk_cp_spark.w, px);
-    if (!lk_cp_on || resolved <= 0.0 || rate <= 0.0) {
+    if (!lk_cp_on || resolved <= 0.0 || rate.x <= 0.0) {
         return 1.0;
     }
     let o = log2(max(px, 1e-5));
     let k = floor(o);
     let c0 = exp2(k);
     let ok = u32(i32(k) + 64);
-    let r0 = lk_cp_ratio(rate * c0 * c0, lk_cp_hash(floor(lk_cp_pos / c0), salt * 131u + ok));
-    let r1 = lk_cp_ratio(rate * 4.0 * c0 * c0, lk_cp_hash(floor(lk_cp_pos / (2.0 * c0)), salt * 131u + ok + 1u));
+    let r0 = lk_cp_cell(rate * (c0 * c0), lk_cp_hash(floor(lk_cp_pos / c0), salt * 131u + ok));
+    let r1 = lk_cp_cell(rate * (4.0 * c0 * c0), lk_cp_hash(floor(lk_cp_pos / (2.0 * c0)), salt * 131u + ok + 1u));
     return mix(1.0, mix(r0, r1, o - k), resolved);
 }
 
-// A light of solid angle `sr` (sr) along `l`: the flakes whose normals (Beckmann,
-// rms slope `lk_cp_spark.z`) send it to the eye, D(h) (n.h) sr / (4 l.h) of them per
-// flake, their count over its mean (1 off the paint, on a solid colour and far off).
+// A light of solid angle `sr` (sr) along `l`: the flakes whose normals (GGX of alpha
+// `lk_cp_spark.z`, as the lobe they share out: `lk_ggx`'s at the flakes' roughness) send
+// it to the eye, D(h) (n.h) (sr + the flake's own cone) / (4 l.h) of them per flake,
+// and of the mirrors D(h) (n.h) sr / (4 l.h); their glints over the mean (1 off the
+// paint, on a solid colour and far off).
 fn lk_cp_sparkle(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, sr: f32, salt: u32) -> f32 {
     if (!lk_cp_on || lk_cp_spark.y <= 0.0) {
         return 1.0;
@@ -84,10 +106,10 @@ fn lk_cp_sparkle(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, sr: f32, salt: u32) -
     let h = normalize(l + v);
     let nh = max(dot(n, h), 1e-3);
     let lh = max(dot(l, h), 0.05);
-    let c2 = nh * nh;
-    let m2 = max(lk_cp_spark.z * lk_cp_spark.z, 1e-4);
-    let d = exp((c2 - 1.0) / (c2 * m2)) / (LK_PI * m2 * c2 * c2);
-    return lk_cp_glint(lk_cp_spark.y * d * nh * sr / (4.0 * lh), salt);
+    let a2 = max(lk_cp_spark.z * lk_cp_spark.z, 1e-4);
+    let t = nh * nh * (a2 - 1.0) + 1.0;
+    let d = a2 / (LK_PI * t * t);
+    return lk_cp_glint(lk_cp_spark.y * d * nh / (4.0 * lh) * vec2<f32>(sr + lk_cp_cone, sr * lk_cp_mirror), salt);
 }
 
 // The lacquer's normal `n0` tilted by its orange peel (`n0` off the paint).
