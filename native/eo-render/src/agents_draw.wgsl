@@ -2415,6 +2415,14 @@ const AG_CAR_LOW_BEAM_CD: f32 = 20000.0;
 const AG_CAR_HIGH_BEAM_CD: f32 = 50000.0;
 const AG_CAR_REAR_LENS_M2: f32 = 0.0125;
 const AG_CAR_PLATE_LX: f32 = 16.0;
+// FMVSS 108's least effective projected luminous lens per lamp (m^2; Tables IV-a and IV-b):
+// stop, high-mounted stop, front and rear turn. A body's measured lens is never taken under
+// its lamp's (`ag_lm_emit`): a mesh lens smaller than any lamp the table allows draws the
+// lens short, and I / A over it over-draws the luminance by that ratio.
+const AG_CAR_STOP_LENS_MIN_M2: f32 = 0.005;
+const AG_CAR_HIGH_STOP_LENS_MIN_M2: f32 = 0.002903;
+const AG_CAR_TURN_FRONT_LENS_MIN_M2: f32 = 0.0022;
+const AG_CAR_TURN_REAR_LENS_MIN_M2: f32 = 0.005;
 
 // (plan 7.1 item 6) The signal lamps (tail, stop, turn, reverse) photometric: a lens's
 // luminance toward the eye is its table's intensity there (`ag_lm_cd`, car_lamp_master.rs
@@ -2504,7 +2512,9 @@ fn ag_lm_emit(a: AgAgent, mflags: u32, local: vec3<f32>, v: vec3<f32>, st: vec4<
     let vd = degrees(asin(clamp(e.y, -1.0, 1.0)));
     let s2 = a.scale * a.scale;
     let r = ag_lm_area(a.model, 0u) * s2;
-    let tail_a = select(AG_CAR_REAR_LENS_M2, r.x, r.x > 0.0);
+    // each lens never under its lamp's least (`AG_CAR_STOP_LENS_MIN_M2` ..): the tail lens is
+    // the stop lamp's too where the body has no stop lens of its own
+    let tail_a = max(select(AG_CAR_REAR_LENS_M2, r.x, r.x > 0.0), select(0.0, AG_CAR_STOP_LENS_MIN_M2, r.y <= 0.0));
     // cd to radiance over 1 m^2 of lens seen from the eye (the lens never thinner than at 78 deg)
     let k = ag_lm_units() / max(along, 0.2);
     var out = vec3<f32>(0.0);
@@ -2512,7 +2522,7 @@ fn ag_lm_emit(a: AgAgent, mflags: u32, local: vec3<f32>, v: vec3<f32>, st: vec4<
     // (car_lamp_master.rs `lamp_areas`), lit with the stop only
     let c = ag_lm_area(a.model, 1u);
     if (!front && (mflags & AG_M_TAIL) != 0u && c.y > 0.0 && abs(local.x) <= c.w + 0.01 && local.y >= c.z - 0.01) {
-        return AG_LM_RED * (st.y * ag_lm_cd(5u, h, vd) * k / (c.y * s2));
+        return AG_LM_RED * (st.y * ag_lm_cd(5u, h, vd) * k / max(c.y * s2, AG_CAR_HIGH_STOP_LENS_MIN_M2));
     }
     if (!front && (mflags & AG_M_TAIL) != 0u) {
         // the tail lens lights for the stop where the body has no stop lens of its own
@@ -2520,11 +2530,11 @@ fn ag_lm_emit(a: AgAgent, mflags: u32, local: vec3<f32>, v: vec3<f32>, st: vec4<
         out = max(out, AG_LM_RED * (max(st.x * ag_lm_cd(0u, h, vd), stop) * k / tail_a));
     }
     if (!front && (mflags & AG_M_BRAKE) != 0u) {
-        out = max(out, AG_LM_RED * (st.y * ag_lm_cd(1u, h, vd) * k / select(tail_a, r.y, r.y > 0.0)));
+        out = max(out, AG_LM_RED * (st.y * ag_lm_cd(1u, h, vd) * k / max(select(tail_a, r.y, r.y > 0.0), AG_CAR_STOP_LENS_MIN_M2)));
     }
     if ((mflags & AG_M_INDICATOR) != 0u) {
         let fa = c.x * s2;
-        let ind_a = select(select(tail_a, r.z, r.z > 0.0), select(AG_CAR_REAR_LENS_M2, fa, fa > 0.0), front);
+        let ind_a = select(max(select(tail_a, r.z, r.z > 0.0), AG_CAR_TURN_REAR_LENS_MIN_M2), max(select(AG_CAR_REAR_LENS_M2, fa, fa > 0.0), AG_CAR_TURN_FRONT_LENS_MIN_M2), front);
         out = max(out, AG_LM_AMBER * (st.z * ag_lm_cd(select(3u, 2u, front), h, vd) * k / ind_a));
     }
     if (!front && (mflags & AG_M_REVERSE) != 0u) {

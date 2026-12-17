@@ -119,6 +119,128 @@ fn sum(v: &[[f32; 3]]) -> [f32; 3] {
     v.iter().fold([0.0f32; 3], |a, c| [a[0] + c[0], a[1] + c[1], a[2] + c[2]])
 }
 
+/// (item 6) `lamp_areas` takes the whole lens the mesh draws: each body's rear tail lens on
+/// its left side (x > 0, the high-mounted stop left out as the shader leaves it out), the
+/// triangles facing back projected along the axis, is the tail area within the left and
+/// right lamps' difference; printed with the lens's outline seen from behind and how much
+/// of it is lens.
+#[test]
+fn car_lamp_master_lit_lens_is_the_whole_mesh_lens() {
+    let lib = library();
+    let areas = eo_render::car_lamp_master::lamp_areas(lib);
+    let mut checked = 0;
+    for (m, model) in lib.models.iter().enumerate() {
+        if model.class != eo_agents::CLASS_VEHICLE || model.meshes[0] == eo_agents::NO_MESH || areas[2 * m][0] == 0.0 {
+            continue;
+        }
+        let c = areas[2 * m + 1];
+        let mesh = &lib.meshes[model.meshes[0] as usize];
+        let idx = &lib.indices[mesh.first_index as usize..(mesh.first_index + mesh.index_count) as usize];
+        let (mut sides, mut lo, mut hi) = ([0.0f64; 2], [f64::MAX; 2], [f64::MIN; 2]);
+        for t in idx.chunks_exact(3) {
+            let p: Vec<[f64; 3]> = t.iter().map(|&i| lib.vertices[(mesh.base_vertex + i as i32) as usize].pos.map(f64::from)).collect();
+            let mat = &lib.materials[(lib.vertices[(mesh.base_vertex + t[0] as i32) as usize].tag & 0xffff) as usize];
+            let q = [0, 1, 2].map(|k| (p[0][k] + p[1][k] + p[2][k]) / 3.0);
+            let high_stop = c[1] > 0.0 && q[0].abs() <= f64::from(c[3]) + 0.01 && q[1] >= f64::from(c[2]) - 0.01;
+            if mat.flags & eo_agents::M_TAIL == 0 || q[2] > f64::from(model.center[2]) || high_stop {
+                continue;
+            }
+            let back = -0.5 * ((p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) - (p[1][1] - p[0][1]) * (p[2][0] - p[0][0]));
+            if back <= 0.0 {
+                continue;
+            }
+            sides[usize::from(q[0] <= 0.0)] += back;
+            if q[0] > 0.0 {
+                for v in &p {
+                    for k in 0..2 {
+                        lo[k] = lo[k].min(v[k]);
+                        hi[k] = hi[k].max(v[k]);
+                    }
+                }
+            }
+        }
+        if sides[0] <= 0.0 {
+            continue;
+        }
+        let outline = (hi[0] - lo[0]) * (hi[1] - lo[1]);
+        eprintln!(
+            "car lamp master tail lens, model {m} {}: left {:.4} m^2, right {:.4}, lamp_areas {:.4}; left outline {:.3} x {:.3} m = {:.4} m^2, lens {:.0}% of it",
+            lib.meta.model_names.get(m).map(String::as_str).unwrap_or("?"),
+            sides[0],
+            sides[1],
+            areas[2 * m][0],
+            hi[0] - lo[0],
+            hi[1] - lo[1],
+            outline,
+            100.0 * sides[0] / outline
+        );
+        let (a, l, r) = (f64::from(areas[2 * m][0]), sides[0], sides[1]);
+        assert!(a >= 0.999 * l.min(r.max(l * 1e-3)) && a <= 1.001 * l.max(r), "model {m}: lamp_areas {a} outside the sides' {l} and {r}");
+        checked += 1;
+    }
+    assert!(checked >= 15, "{checked} bodies checked");
+}
+
+/// (item 6) Each body's lens luminance on the axis by lamp, cd/m^2: the record's design
+/// intensity over the body's measured lens, and over it floored at FMVSS 108's least lens for
+/// the lamp (agents_draw.wgsl `ag_lm_emit`, `AG_CAR_STOP_LENS_MIN_M2` ..); with the night's
+/// radiance units per cd/m^2 and the drawn red: printed. Floored, no stop, turn or
+/// high-mounted stop lens is over its design intensity over its least lens.
+#[test]
+fn car_lamp_master_lens_luminance_figures() {
+    use eo_agents::car_lamps::Kind;
+    let night = eo_sky::night::lamp_units_per_lux();
+    let red = eo_render::car_lamp_master::emitted(Kind::Stop, 1.0);
+    eprintln!(
+        "car lamp master units: night {night:.5e} per cd/m^2 (day x {:.1}); red at unit luminance {red:?}; the LEDs' peak over their mean {:.3}",
+        night * eo_sky::photometry::lux_per_unit(),
+        2.65 / eo_render::car_lamp_master::led_mean()
+    );
+    let l = eo_agents::car_lamps::current();
+    let cd = |k: Kind| l.number(k, "design_cd");
+    let min = |k: Kind| l.number(k, "lens_area_min_m2");
+    let lens = l.number(Kind::Tail, "lens_area_m2");
+    let lib = library();
+    let areas = eo_render::car_lamp_master::lamp_areas(lib);
+    let mut floored = 0;
+    for (m, model) in lib.models.iter().enumerate() {
+        let (r, f) = (areas[2 * m].map(f64::from), areas[2 * m + 1].map(f64::from));
+        if model.class != eo_agents::CLASS_VEHICLE || r.iter().chain(f.iter()).all(|&a| a == 0.0) {
+            continue;
+        }
+        let tail = if r[0] > 0.0 { r[0] } else { lens };
+        let tail_f = tail.max(if r[1] <= 0.0 { min(Kind::Stop) } else { 0.0 });
+        let stop = if r[1] > 0.0 { r[1] } else { tail };
+        let stop_f = (if r[1] > 0.0 { r[1] } else { tail_f }).max(min(Kind::Stop));
+        let turn = if r[2] > 0.0 { r[2] } else { tail };
+        let turn_f = (if r[2] > 0.0 { r[2] } else { tail_f }).max(min(Kind::TurnRear));
+        let front = if f[0] > 0.0 { f[0] } else { lens };
+        let front_f = front.max(min(Kind::TurnFront));
+        let mut line = format!(
+            "car lamp master luminance, model {m} {}: tail {:.0} -> {:.0}, stop {:.0} -> {:.0}, rear turn {:.0} -> {:.0}, front turn {:.0} -> {:.0}",
+            lib.meta.model_names.get(m).map(String::as_str).unwrap_or("?"),
+            cd(Kind::Tail) / tail,
+            cd(Kind::Tail) / tail_f,
+            cd(Kind::Stop) / stop,
+            cd(Kind::Stop) / stop_f,
+            cd(Kind::TurnRear) / turn,
+            cd(Kind::TurnRear) / turn_f,
+            cd(Kind::TurnFront) / front,
+            cd(Kind::TurnFront) / front_f
+        );
+        let mut worst = [cd(Kind::Stop) / stop_f / (cd(Kind::Stop) / min(Kind::Stop)), turn_f.recip() * min(Kind::TurnRear), front_f.recip() * min(Kind::TurnFront)];
+        if f[1] > 0.0 {
+            let chmsl_f = f[1].max(min(Kind::HighMountedStop));
+            line += &format!(", high-mounted stop {:.0} -> {:.0}", cd(Kind::HighMountedStop) / f[1], cd(Kind::HighMountedStop) / chmsl_f);
+            worst[0] = worst[0].max(min(Kind::HighMountedStop) / chmsl_f);
+        }
+        eprintln!("{line} cd/m^2");
+        assert!(worst.iter().all(|&w| w <= 1.0 + 1e-9), "model {m}: a lens over its design intensity over its least lens ({worst:?})");
+        floored += usize::from(stop_f > stop || turn_f > turn || front_f > front);
+    }
+    eprintln!("car lamp master luminance: {floored} bodies have a lens floored at FMVSS 108's least");
+}
+
 /// (item 6) Each vehicle body's lit lens per lamp, measured from its mesh (group 2 binding
 /// 17): printed for the plan, and where a body has a tail lens, one lamp's is between a
 /// thumbnail's and a light bar's (5 cm^2 to 0.15 m^2).
