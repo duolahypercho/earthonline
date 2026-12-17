@@ -3332,6 +3332,12 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
                 // the plate lamp, lit with the tail lamps.
                 let tail = mix(ag.lamp_tail.x, ag.lamp_tail.y, ag_lamp_night());
                 (*g).m.emissive = vec4<f32>(p.rgb * tail * AG_CAR_PLATE_LAMP, 0.0);
+// sf:CAR_LAMP_MASTER+
+                // (`--car-lamp-master`, item 8) the plate under its lamp's illuminance (the
+                // record's design, `AG_CAR_PLATE_LX`: twice FMVSS 108 S7.7.13.2's 8 lx), a diffuse
+                // face's luminance E rho / pi, lit with the tail lamps
+                (*g).m.emissive = vec4<f32>(p.rgb * (ag_lamp_night() * AG_CAR_PLATE_LX / 3.14159265 * ag_lm_units()), 0.0);
+// sf:end
             }
         }
         case 5u, 10u: {
