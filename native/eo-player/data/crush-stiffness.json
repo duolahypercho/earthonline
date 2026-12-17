@@ -1,0 +1,880 @@
+{
+ "generated_by": "scripts/assets/enhance-vehicles/fit_crush.py",
+ "model": "Campbell's linear crush model: F/w = A + B C; energy over a width w is w (A C + B C^2/2 + A^2/(2B))",
+ "units": {
+  "a_n_per_m": "N per metre of crush width",
+  "b_n_per_m2": "N per metre of width per metre of crush",
+  "b0_m_per_s": "barrier speed with no permanent crush",
+  "b1_per_s": "barrier speed per metre of crush",
+  "crush_width_m": "crush width L of the class's full-width tests (median)",
+  "max_crush_m": "deepest maximum static crush measured in the class's tests: the dent cap",
+  "edge_ratio": "median of (C1 + C6) / 2 over the maximum crush: how far the crush falls off at the edges of the width",
+  "test_mass_kg": "the mass A and B belong to (median mass per crush width times the median crush width); A and B scale with mass at the same b0 and b1"
+ },
+ "source": {
+  "database": "NHTSA Vehicle Crash Test Database, public API (US government work, public domain)",
+  "api": "https://nrd.api.nhtsa.dot.gov/nhtsa/vehicle/api/v1/vehicle-database-test-results",
+  "tests": "NCAP full frontal rigid barrier, vehicle into barrier, 0 degrees, no offset, model years 2012-2025"
+ },
+ "b0_m_per_s": 1.1176,
+ "b0_source": "49 CFR 581.5: passenger cars take 2.5 mph (4 km/h) front and rear barrier hits with no permanent change beyond the bumper face bar; multipurpose vehicles and trucks are outside the rule (581.3) and take it as an estimate",
+ "fit_method": "per test: b1 from the six-point crush profile's energy at b0 (CRASH3 integral, 1/2 m V^2 at the test speed); per class: median b1 and median mass per crush width, so A = (m/L) b0 b1 and B = (m/L) b1^2 are one consistent pair",
+ "two_speed_check": {
+  "method": "pairs of one model at two barrier speeds (same make and model, model years at most one apart; FMVSS 208 at 30-45 km/h against NCAP or FMVSS 208 at 50-60 km/h). Each pair's own (b0, b1) solves both tests' six-point energies; and the high-speed test's b1 at this table's b0 predicts the low-speed test's mean crush",
+  "pairs": 27,
+  "pair_b0_m_per_s": {
+   "median": 6.272,
+   "p10_p90": [
+    2.641,
+    9.289
+   ]
+  },
+  "low_speed_crush_predicted_over_measured": {
+   "median": 1.356,
+   "p10_p90": [
+    1.067,
+    2.528
+   ]
+  },
+  "sources": [
+   "NHTSA tests 7991 and 7983",
+   "NHTSA tests 8159 and 7564",
+   "NHTSA tests 8196 and 8189",
+   "NHTSA tests 8325 and 8204",
+   "NHTSA tests 8379 and 8217",
+   "NHTSA tests 8380 and 8035",
+   "NHTSA tests 8612 and 7931",
+   "NHTSA tests 8778 and 8290",
+   "NHTSA tests 8890 and 8446",
+   "NHTSA tests 8891 and 8537",
+   "NHTSA tests 8898 and 8316",
+   "NHTSA tests 8899 and 8000",
+   "NHTSA tests 9107 and 8030",
+   "NHTSA tests 9344 and 8539",
+   "NHTSA tests 9345 and 9059",
+   "NHTSA tests 9346 and 8588",
+   "NHTSA tests 9538 and 9080",
+   "NHTSA tests 9678 and 9030",
+   "NHTSA tests 9692 and 8545",
+   "NHTSA tests 15486 and 14080",
+   "NHTSA tests 15492 and 14283",
+   "NHTSA tests 15498 and 15092",
+   "NHTSA tests 15685 and 10971",
+   "NHTSA tests 15686 and 10993",
+   "NHTSA tests 15879 and 10993",
+   "NHTSA tests 15881 and 10971",
+   "NHTSA tests 15908 and 10342"
+  ]
+ },
+ "payload_kg": 202.0,
+ "classes": {
+  "sedan": {
+   "status": "measured",
+   "fleet": "sedan, sedanSport, sedanLuxe, taxi, patrolSedan, roboCab and the player's sedan",
+   "nhtsa_body_types": [
+    "FOUR DOOR SEDAN"
+   ],
+   "tests": 96,
+   "a_n_per_m": 49100.0,
+   "b_n_per_m2": 1534000.0,
+   "a_p10_p90": [
+    37020.0,
+    63970.0
+   ],
+   "b_p10_p90": [
+    992200.0,
+    2406000.0
+   ],
+   "b1_per_s": 34.91,
+   "b1_p10_p90": [
+    28.42,
+    43.97
+   ],
+   "test_mass_kg": 1748.0,
+   "test_mass_median_kg": 1732.0,
+   "crush_width_m": 1.389,
+   "max_crush_m": 0.738,
+   "max_crush_median_m": 0.4875,
+   "max_crush_p10_p90_m": [
+    0.3885,
+    0.575
+   ],
+   "edge_ratio": 0.6375,
+   "sources": [
+    "NHTSA test 7464",
+    "NHTSA test 7478",
+    "NHTSA test 7482",
+    "NHTSA test 7488",
+    "NHTSA test 7504",
+    "NHTSA test 7516",
+    "NHTSA test 7521",
+    "NHTSA test 7536",
+    "NHTSA test 7564",
+    "NHTSA test 7566",
+    "NHTSA test 7569",
+    "NHTSA test 7577",
+    "NHTSA test 7587",
+    "NHTSA test 7606",
+    "NHTSA test 7609",
+    "NHTSA test 7617",
+    "NHTSA test 7618",
+    "NHTSA test 7619",
+    "NHTSA test 7717",
+    "NHTSA test 7720",
+    "NHTSA test 7740",
+    "NHTSA test 7751",
+    "NHTSA test 7856",
+    "NHTSA test 7857",
+    "NHTSA test 7869",
+    "NHTSA test 7872",
+    "NHTSA test 7947",
+    "NHTSA test 7966",
+    "NHTSA test 7983",
+    "NHTSA test 7989",
+    "NHTSA test 7995",
+    "NHTSA test 8001",
+    "NHTSA test 8024",
+    "NHTSA test 8035",
+    "NHTSA test 8045",
+    "NHTSA test 8055",
+    "NHTSA test 8068",
+    "NHTSA test 8077",
+    "NHTSA test 8080",
+    "NHTSA test 8204",
+    "NHTSA test 8217",
+    "NHTSA test 8294",
+    "NHTSA test 8321",
+    "NHTSA test 8413",
+    "NHTSA test 8446",
+    "NHTSA test 8537",
+    "NHTSA test 8539",
+    "NHTSA test 8545",
+    "NHTSA test 9068",
+    "NHTSA test 9069",
+    "NHTSA test 9079",
+    "NHTSA test 9086",
+    "NHTSA test 9156",
+    "NHTSA test 9248",
+    "NHTSA test 9295",
+    "NHTSA test 9487",
+    "NHTSA test 9503",
+    "NHTSA test 9511",
+    "NHTSA test 9561",
+    "NHTSA test 9563",
+    "NHTSA test 9763",
+    "NHTSA test 9764",
+    "NHTSA test 9793",
+    "NHTSA test 9982",
+    "NHTSA test 9984",
+    "NHTSA test 9989",
+    "NHTSA test 9991",
+    "NHTSA test 9997",
+    "NHTSA test 10000",
+    "NHTSA test 10027",
+    "NHTSA test 10028",
+    "NHTSA test 10031",
+    "NHTSA test 10146",
+    "NHTSA test 10150",
+    "NHTSA test 10191",
+    "NHTSA test 10576",
+    "NHTSA test 10673",
+    "NHTSA test 10688",
+    "NHTSA test 10914",
+    "NHTSA test 10921",
+    "NHTSA test 10924",
+    "NHTSA test 10963",
+    "NHTSA test 10966",
+    "NHTSA test 10970",
+    "NHTSA test 10999",
+    "NHTSA test 11047",
+    "NHTSA test 11064",
+    "NHTSA test 11066",
+    "NHTSA test 11081",
+    "NHTSA test 11296",
+    "NHTSA test 11396",
+    "NHTSA test 11571",
+    "NHTSA test 11584",
+    "NHTSA test 14084",
+    "NHTSA test 15319",
+    "NHTSA test 15410"
+   ]
+  },
+  "hatchback": {
+   "status": "measured",
+   "fleet": "compactHatch, compactHatchSport, compactHatchCross",
+   "nhtsa_body_types": [
+    "FIVE DOOR HATCHBACK",
+    "THREE DOOR HATCHBACK"
+   ],
+   "tests": 28,
+   "a_n_per_m": 50540.0,
+   "b_n_per_m2": 1698000.0,
+   "a_p10_p90": [
+    38540.0,
+    66910.0
+   ],
+   "b_p10_p90": [
+    1039000.0,
+    3274000.0
+   ],
+   "b1_per_s": 37.54,
+   "b1_p10_p90": [
+    29.51,
+    57.96
+   ],
+   "test_mass_kg": 1571.0,
+   "test_mass_median_kg": 1570.0,
+   "crush_width_m": 1.304,
+   "max_crush_m": 0.655,
+   "max_crush_median_m": 0.445,
+   "max_crush_p10_p90_m": [
+    0.3034,
+    0.5417
+   ],
+   "edge_ratio": 0.7024,
+   "sources": [
+    "NHTSA test 7505",
+    "NHTSA test 7579",
+    "NHTSA test 7605",
+    "NHTSA test 7622",
+    "NHTSA test 7729",
+    "NHTSA test 7863",
+    "NHTSA test 8071",
+    "NHTSA test 8081",
+    "NHTSA test 8151",
+    "NHTSA test 8153",
+    "NHTSA test 8213",
+    "NHTSA test 8308",
+    "NHTSA test 8322",
+    "NHTSA test 8455",
+    "NHTSA test 8459",
+    "NHTSA test 9030",
+    "NHTSA test 9033",
+    "NHTSA test 9592",
+    "NHTSA test 9649",
+    "NHTSA test 10005",
+    "NHTSA test 10068",
+    "NHTSA test 10151",
+    "NHTSA test 10316",
+    "NHTSA test 10555",
+    "NHTSA test 10976",
+    "NHTSA test 11146",
+    "NHTSA test 14218",
+    "NHTSA test 14396"
+   ]
+  },
+  "coupe": {
+   "status": "measured",
+   "fleet": "coupe",
+   "nhtsa_body_types": [
+    "TWO DOOR COUPE",
+    "THREE DOOR COUPE"
+   ],
+   "tests": 16,
+   "a_n_per_m": 41910.0,
+   "b_n_per_m2": 1298000.0,
+   "a_p10_p90": [
+    35400.0,
+    56290.0
+   ],
+   "b_p10_p90": [
+    895000.0,
+    2441000.0
+   ],
+   "b1_per_s": 34.61,
+   "b1_p10_p90": [
+    28.24,
+    51.05
+   ],
+   "test_mass_kg": 1587.0,
+   "test_mass_median_kg": 1726.0,
+   "crush_width_m": 1.465,
+   "max_crush_m": 0.74,
+   "max_crush_median_m": 0.4775,
+   "max_crush_p10_p90_m": [
+    0.3525,
+    0.6385
+   ],
+   "edge_ratio": 0.6092,
+   "sources": [
+    "NHTSA test 7475",
+    "NHTSA test 7494",
+    "NHTSA test 7620",
+    "NHTSA test 7627",
+    "NHTSA test 8048",
+    "NHTSA test 8104",
+    "NHTSA test 8156",
+    "NHTSA test 8314",
+    "NHTSA test 8495",
+    "NHTSA test 8540",
+    "NHTSA test 9011",
+    "NHTSA test 9059",
+    "NHTSA test 9969",
+    "NHTSA test 10168",
+    "NHTSA test 10195",
+    "NHTSA test 14497"
+   ]
+  },
+  "wagon": {
+   "status": "measured",
+   "fleet": "wagon",
+   "nhtsa_body_types": [
+    "STATION WAGON"
+   ],
+   "tests": 4,
+   "a_n_per_m": 40370.0,
+   "b_n_per_m2": 1180000.0,
+   "a_p10_p90": [
+    36350.0,
+    50780.0
+   ],
+   "b_p10_p90": [
+    970900.0,
+    1765000.0
+   ],
+   "b1_per_s": 32.68,
+   "b1_p10_p90": [
+    28.06,
+    39.74
+   ],
+   "test_mass_kg": 1684.0,
+   "test_mass_median_kg": 1600.0,
+   "crush_width_m": 1.524,
+   "max_crush_m": 0.555,
+   "max_crush_median_m": 0.4995,
+   "max_crush_p10_p90_m": [
+    0.4185,
+    0.5532
+   ],
+   "edge_ratio": 0.669,
+   "sources": [
+    "NHTSA test 8106",
+    "NHTSA test 8189",
+    "NHTSA test 8590",
+    "NHTSA test 9553"
+   ]
+  },
+  "minivan": {
+   "status": "measured",
+   "fleet": "minivan",
+   "nhtsa_body_types": [
+    "MINIVAN"
+   ],
+   "tests": 4,
+   "a_n_per_m": 62850.0,
+   "b_n_per_m2": 1877000.0,
+   "a_p10_p90": [
+    54850.0,
+    67670.0
+   ],
+   "b_p10_p90": [
+    1515000.0,
+    2281000.0
+   ],
+   "b1_per_s": 33.38,
+   "b1_p10_p90": [
+    29.21,
+    38.47
+   ],
+   "test_mass_kg": 2375.0,
+   "test_mass_median_kg": 2268.0,
+   "crush_width_m": 1.409,
+   "max_crush_m": 0.546,
+   "max_crush_median_m": 0.499,
+   "max_crush_p10_p90_m": [
+    0.4269,
+    0.5382
+   ],
+   "edge_ratio": 0.702,
+   "sources": [
+    "NHTSA test 7460",
+    "NHTSA test 8487",
+    "NHTSA test 9114",
+    "NHTSA test 11096"
+   ]
+  },
+  "pickup": {
+   "status": "measured",
+   "fleet": "pickup",
+   "nhtsa_body_types": [
+    "FOUR DOOR PICKUP",
+    "4 DOOR PICKUP",
+    "EXTENDED CAB PICKUP",
+    "PICKUP TRUCK",
+    "TWO DOOR PICKUP"
+   ],
+   "tests": 35,
+   "a_n_per_m": 49710.0,
+   "b_n_per_m2": 1262000.0,
+   "a_p10_p90": [
+    42660.0,
+    72140.0
+   ],
+   "b_p10_p90": [
+    1002000.0,
+    2623000.0
+   ],
+   "b1_per_s": 28.38,
+   "b1_p10_p90": [
+    25.24,
+    39.72
+   ],
+   "test_mass_kg": 2429.0,
+   "test_mass_median_kg": 2410.0,
+   "crush_width_m": 1.55,
+   "max_crush_m": 0.796,
+   "max_crush_median_m": 0.564,
+   "max_crush_p10_p90_m": [
+    0.4048,
+    0.6686
+   ],
+   "edge_ratio": 0.651,
+   "sources": [
+    "NHTSA test 7502",
+    "NHTSA test 7527",
+    "NHTSA test 7585",
+    "NHTSA test 7625",
+    "NHTSA test 8049",
+    "NHTSA test 8316",
+    "NHTSA test 9080",
+    "NHTSA test 9508",
+    "NHTSA test 9591",
+    "NHTSA test 10034",
+    "NHTSA test 10049",
+    "NHTSA test 10050",
+    "NHTSA test 10175",
+    "NHTSA test 10310",
+    "NHTSA test 10725",
+    "NHTSA test 10732",
+    "NHTSA test 10807",
+    "NHTSA test 10816",
+    "NHTSA test 10831",
+    "NHTSA test 11075",
+    "NHTSA test 11129",
+    "NHTSA test 14071",
+    "NHTSA test 14127",
+    "NHTSA test 14248",
+    "NHTSA test 14262",
+    "NHTSA test 14294",
+    "NHTSA test 14353",
+    "NHTSA test 14427",
+    "NHTSA test 15050",
+    "NHTSA test 15087",
+    "NHTSA test 15244",
+    "NHTSA test 15311",
+    "NHTSA test 15324",
+    "NHTSA test 15347",
+    "NHTSA test 15424"
+   ],
+   "test_mass_range_kg": [
+    null,
+    3000.0
+   ],
+   "why_mass": "light duty: the 2500 and 3500 series pickups (test mass 3.2 to 4.0 t) are heavier than the fleet's half-ton pickup (2,025 kg curb)"
+  },
+  "van": {
+   "status": "measured",
+   "fleet": "deliveryVan",
+   "nhtsa_body_types": [
+    "VAN"
+   ],
+   "tests": 3,
+   "a_n_per_m": 69470.0,
+   "b_n_per_m2": 2100000.0,
+   "a_p10_p90": [
+    53960.0,
+    79560.0
+   ],
+   "b_p10_p90": [
+    1540000.0,
+    2508000.0
+   ],
+   "b1_per_s": 33.78,
+   "b1_p10_p90": [
+    31.74,
+    35.18
+   ],
+   "test_mass_kg": 2650.0,
+   "test_mass_median_kg": 2828.0,
+   "crush_width_m": 1.44,
+   "max_crush_m": 0.542,
+   "max_crush_median_m": 0.465,
+   "max_crush_p10_p90_m": [
+    0.4386,
+    0.5266
+   ],
+   "edge_ratio": 0.6531,
+   "sources": [
+    "NHTSA test 8993",
+    "NHTSA test 10974",
+    "NHTSA test 11291"
+   ]
+  },
+  "compactSuv": {
+   "status": "measured",
+   "fleet": "compactSuv",
+   "nhtsa_body_types": [
+    "UTILITY VEHICLE",
+    "4 DOOR UTILITY VEHICLE",
+    "FOUR DOOR UTILITY"
+   ],
+   "tests": 85,
+   "a_n_per_m": 52380.0,
+   "b_n_per_m2": 1686000.0,
+   "a_p10_p90": [
+    42130.0,
+    72630.0
+   ],
+   "b_p10_p90": [
+    1102000.0,
+    2977000.0
+   ],
+   "b1_per_s": 35.96,
+   "b1_p10_p90": [
+    28.98,
+    46.62
+   ],
+   "test_mass_kg": 1801.0,
+   "test_mass_median_kg": 1811.0,
+   "crush_width_m": 1.382,
+   "max_crush_m": 0.627,
+   "max_crush_median_m": 0.46,
+   "max_crush_p10_p90_m": [
+    0.3508,
+    0.5518
+   ],
+   "edge_ratio": 0.6857,
+   "sources": [
+    "NHTSA test 7481",
+    "NHTSA test 7573",
+    "NHTSA test 7574",
+    "NHTSA test 7588",
+    "NHTSA test 7612",
+    "NHTSA test 7614",
+    "NHTSA test 7626",
+    "NHTSA test 7732",
+    "NHTSA test 7734",
+    "NHTSA test 7744",
+    "NHTSA test 7931",
+    "NHTSA test 7941",
+    "NHTSA test 7978",
+    "NHTSA test 8000",
+    "NHTSA test 8030",
+    "NHTSA test 8036",
+    "NHTSA test 8515",
+    "NHTSA test 8521",
+    "NHTSA test 8526",
+    "NHTSA test 8588",
+    "NHTSA test 8660",
+    "NHTSA test 8949",
+    "NHTSA test 9010",
+    "NHTSA test 9047",
+    "NHTSA test 9048",
+    "NHTSA test 9077",
+    "NHTSA test 9136",
+    "NHTSA test 9350",
+    "NHTSA test 9494",
+    "NHTSA test 9512",
+    "NHTSA test 9762",
+    "NHTSA test 10075",
+    "NHTSA test 10149",
+    "NHTSA test 10159",
+    "NHTSA test 10174",
+    "NHTSA test 10185",
+    "NHTSA test 10189",
+    "NHTSA test 10342",
+    "NHTSA test 10346",
+    "NHTSA test 10647",
+    "NHTSA test 10648",
+    "NHTSA test 10672",
+    "NHTSA test 10675",
+    "NHTSA test 10681",
+    "NHTSA test 10682",
+    "NHTSA test 10704",
+    "NHTSA test 10713",
+    "NHTSA test 10763",
+    "NHTSA test 10768",
+    "NHTSA test 10830",
+    "NHTSA test 10836",
+    "NHTSA test 10865",
+    "NHTSA test 10925",
+    "NHTSA test 10971",
+    "NHTSA test 10986",
+    "NHTSA test 11056",
+    "NHTSA test 11298",
+    "NHTSA test 11347",
+    "NHTSA test 11383",
+    "NHTSA test 11491",
+    "NHTSA test 11496",
+    "NHTSA test 11597",
+    "NHTSA test 11668",
+    "NHTSA test 11819",
+    "NHTSA test 14056",
+    "NHTSA test 14062",
+    "NHTSA test 14075",
+    "NHTSA test 14080",
+    "NHTSA test 14096",
+    "NHTSA test 14282",
+    "NHTSA test 14283",
+    "NHTSA test 14292",
+    "NHTSA test 14316",
+    "NHTSA test 14362",
+    "NHTSA test 14366",
+    "NHTSA test 14386",
+    "NHTSA test 14506",
+    "NHTSA test 15045",
+    "NHTSA test 15046",
+    "NHTSA test 15064",
+    "NHTSA test 15237",
+    "NHTSA test 15302",
+    "NHTSA test 15310",
+    "NHTSA test 15337",
+    "NHTSA test 15480"
+   ],
+   "test_mass_range_kg": [
+    null,
+    2065.0
+   ]
+  },
+  "midSuv": {
+   "status": "measured",
+   "fleet": "patrolSuv",
+   "nhtsa_body_types": [
+    "UTILITY VEHICLE",
+    "4 DOOR UTILITY VEHICLE",
+    "FOUR DOOR UTILITY"
+   ],
+   "tests": 62,
+   "a_n_per_m": 57350.0,
+   "b_n_per_m2": 1729000.0,
+   "a_p10_p90": [
+    47100.0,
+    74230.0
+   ],
+   "b_p10_p90": [
+    1137000.0,
+    2709000.0
+   ],
+   "b1_per_s": 33.7,
+   "b1_p10_p90": [
+    26.67,
+    42.62
+   ],
+   "test_mass_kg": 2266.0,
+   "test_mass_median_kg": 2254.0,
+   "crush_width_m": 1.489,
+   "max_crush_m": 0.685,
+   "max_crush_median_m": 0.483,
+   "max_crush_p10_p90_m": [
+    0.3792,
+    0.6136
+   ],
+   "edge_ratio": 0.7256,
+   "sources": [
+    "NHTSA test 7471",
+    "NHTSA test 7495",
+    "NHTSA test 7525",
+    "NHTSA test 7531",
+    "NHTSA test 7567",
+    "NHTSA test 7755",
+    "NHTSA test 7871",
+    "NHTSA test 7873",
+    "NHTSA test 7977",
+    "NHTSA test 8091",
+    "NHTSA test 8125",
+    "NHTSA test 8158",
+    "NHTSA test 8293",
+    "NHTSA test 8457",
+    "NHTSA test 9009",
+    "NHTSA test 9250",
+    "NHTSA test 9761",
+    "NHTSA test 9946",
+    "NHTSA test 9973",
+    "NHTSA test 9987",
+    "NHTSA test 10007",
+    "NHTSA test 10156",
+    "NHTSA test 10165",
+    "NHTSA test 10309",
+    "NHTSA test 10642",
+    "NHTSA test 10652",
+    "NHTSA test 10709",
+    "NHTSA test 10733",
+    "NHTSA test 10737",
+    "NHTSA test 10778",
+    "NHTSA test 10837",
+    "NHTSA test 10918",
+    "NHTSA test 10961",
+    "NHTSA test 10977",
+    "NHTSA test 10988",
+    "NHTSA test 10993",
+    "NHTSA test 11053",
+    "NHTSA test 11095",
+    "NHTSA test 11149",
+    "NHTSA test 11299",
+    "NHTSA test 11377",
+    "NHTSA test 11378",
+    "NHTSA test 11660",
+    "NHTSA test 14065",
+    "NHTSA test 14086",
+    "NHTSA test 14091",
+    "NHTSA test 14243",
+    "NHTSA test 14252",
+    "NHTSA test 14271",
+    "NHTSA test 14433",
+    "NHTSA test 14470",
+    "NHTSA test 15044",
+    "NHTSA test 15047",
+    "NHTSA test 15124",
+    "NHTSA test 15250",
+    "NHTSA test 15330",
+    "NHTSA test 15335",
+    "NHTSA test 15339",
+    "NHTSA test 15358",
+    "NHTSA test 15359",
+    "NHTSA test 15406",
+    "NHTSA test 15473"
+   ],
+   "test_mass_range_kg": [
+    2065.0,
+    2517.0
+   ]
+  },
+  "fullSizeSuv": {
+   "status": "measured",
+   "fleet": "fullSizeSuv",
+   "nhtsa_body_types": [
+    "UTILITY VEHICLE",
+    "4 DOOR UTILITY VEHICLE",
+    "FOUR DOOR UTILITY"
+   ],
+   "tests": 24,
+   "a_n_per_m": 68520.0,
+   "b_n_per_m2": 1982000.0,
+   "a_p10_p90": [
+    51910.0,
+    96970.0
+   ],
+   "b_p10_p90": [
+    1173000.0,
+    3298000.0
+   ],
+   "b1_per_s": 32.34,
+   "b1_p10_p90": [
+    22.17,
+    44.82
+   ],
+   "test_mass_kg": 2889.0,
+   "test_mass_median_kg": 2882.0,
+   "crush_width_m": 1.524,
+   "max_crush_m": 0.976,
+   "max_crush_median_m": 0.5175,
+   "max_crush_p10_p90_m": [
+    0.3793,
+    0.747
+   ],
+   "edge_ratio": 0.7192,
+   "sources": [
+    "NHTSA test 7509",
+    "NHTSA test 7624",
+    "NHTSA test 8605",
+    "NHTSA test 8748",
+    "NHTSA test 9051",
+    "NHTSA test 10001",
+    "NHTSA test 10002",
+    "NHTSA test 10312",
+    "NHTSA test 10320",
+    "NHTSA test 10562",
+    "NHTSA test 11350",
+    "NHTSA test 14087",
+    "NHTSA test 14289",
+    "NHTSA test 14295",
+    "NHTSA test 14299",
+    "NHTSA test 14394",
+    "NHTSA test 14500",
+    "NHTSA test 15070",
+    "NHTSA test 15074",
+    "NHTSA test 15092",
+    "NHTSA test 15349",
+    "NHTSA test 15415",
+    "NHTSA test 15425",
+    "NHTSA test 15476"
+   ],
+   "test_mass_range_kg": [
+    2517.0,
+    null
+   ]
+  },
+  "midEngineCoupe": {
+   "status": "estimate",
+   "fleet": "exoticCoupe",
+   "nearest": "coupe",
+   "why": "no NCAP test of a mid-engine coupe; the two-door coupes are the nearest class",
+   "a_n_per_m": 43640.0,
+   "b_n_per_m2": 1352000.0,
+   "b1_per_s": 34.61,
+   "test_mass_kg": 1653.0,
+   "crush_width_m": 1.465,
+   "max_crush_m": 0.74,
+   "edge_ratio": 0.6092,
+   "sources": [
+    "class coupe (its tests)",
+    "fleet curb mass (eo-player traffic_contact.rs) plus the tests' median payload"
+   ],
+   "anchor": {
+    "test": "NHTSA test 5822",
+    "body": "TWO DOOR COUPE",
+    "year": 2006,
+    "kmh": 39.8,
+    "kg": 1509.0,
+    "crush_width_m": 1.216,
+    "max_crush_m": 0.236,
+    "b1_per_s": 54.91
+   }
+  },
+  "boxTruck": {
+   "status": "estimate",
+   "fleet": "boxTruck",
+   "nearest": "van",
+   "why": "no barrier test of a box truck; a cutaway box truck is built on a full-size van chassis",
+   "a_n_per_m": 109900.0,
+   "b_n_per_m2": 3323000.0,
+   "b1_per_s": 33.78,
+   "test_mass_kg": 4194.0,
+   "crush_width_m": 1.44,
+   "max_crush_m": 0.542,
+   "edge_ratio": 0.6531,
+   "sources": [
+    "class van (its tests)",
+    "fleet curb mass (eo-player traffic_contact.rs) plus the tests' median payload"
+   ]
+  },
+  "cityBus": {
+   "status": "estimate",
+   "fleet": "cityBus",
+   "nearest": "van",
+   "why": "no barrier test of a city bus in these years; its crush slope and width are the one bus barrier test's (a 1997 school bus, NHTSA 3161), its cap and edge ratio the full-size vans'",
+   "a_n_per_m": 437000.0,
+   "b_n_per_m2": 29170000.0,
+   "b1_per_s": 74.59,
+   "test_mass_kg": 12780.0,
+   "crush_width_m": 2.438,
+   "max_crush_m": 0.542,
+   "edge_ratio": 0.6531,
+   "sources": [
+    "NHTSA test 3161",
+    "class van (its tests)",
+    "fleet curb mass (eo-player traffic_contact.rs) plus the tests' median payload"
+   ],
+   "anchor": {
+    "test": "NHTSA test 3161",
+    "body": "BUS",
+    "year": 1997,
+    "kmh": 48.3,
+    "kg": 8056.0,
+    "crush_width_m": 2.438,
+    "max_crush_m": 0.206,
+    "b1_per_s": 74.59
+   }
+  }
+ }
+}

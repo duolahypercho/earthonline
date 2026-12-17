@@ -696,6 +696,28 @@ coordinate per triangle corner of that GLB, keyed by the GLB's SHA-256.
 version, script digests and fixed bake settings. No shader reads the masks
 yet.
 
+The same bodies have crash cages (Docs/CAR-MATERIALS-PLAN.md, CM11). A cage
+is a coarse set of control points; a dent moves them, and each drawn vertex
+follows its nearest ones by baked weights. Like the masks, they are kept in
+the asset store and pinned by `native/eo-agents/data/vehicle-cages.json`,
+every level of detail:
+- A body whose cages are not fetched is drawn undented, and the log says
+  `cages not fetched`.
+- Cages that are present but wrong fail registration.
+- `build_cages.py --fetch` copies and checks them into
+  `external/vehicle-cages/` (or `EO_VEHICLE_CAGES_ROOT`); `--push`, `--check`,
+  `--verify` and `--blender` work as for the masks.
+- `<set>/<body>-lod<k>.cage.bin` holds the cage points and eight unorm16
+  weights per vertex in the GLB's node order. Wheels are rigid (zero
+  weights).
+
+The dent maths is `eo-player`'s `crash_marks`: the depth from the hit's
+energy through Campbell's crush model, fitted per body class from NHTSA
+barrier tests (`native/eo-player/data/crush-stiffness.json`). To test,
+run `cargo test --release -p eo-player --lib crash_marks` and
+`cargo test --release -p eo-agents --lib cages`. No shader reads the
+cages yet.
+
 ## Command-line switches
 
 `--golden-gate-park-all` enables `--golden-gate-park` (at 1:1 human scale) together with all 26 companion `--park-*` layers in a single switch, in both `--play` and standard/bench modes. Any later `--no-park-*` or `--no-golden-gate-park` flag overrides an individual layer (for example, `--play --golden-gate-park-all --no-park-birds`), and `--no-golden-gate-park-all` clears all 28 switches. `--play` and `--play-look` draw the whole park by default since 2026-12-08 (a place in the map, AGENTS.md Kill switches); plain runs, tiers and `--play --bench` without the play look leave it off, so the layer notes below that say opt-in describe those runs.

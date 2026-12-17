@@ -127,3 +127,16 @@ The fleet bodies' 4K wear masks (Docs/CAR-MATERIALS-PLAN.md, CM8) are built into
 `python3 scripts/assets/enhance-vehicles/build_masks.py --push` uploads them and
 `--fetch` downloads and checks them. They are not owner-only. Without them the cars
 are drawn without masks.
+
+## Vehicle cages
+
+The fleet bodies' crash cages and cage weights (Docs/CAR-MATERIALS-PLAN.md, CM11)
+are built in the same way:
+- built into `external/vehicle-cages/` (or `EO_VEHICLE_CAGES_ROOT`);
+- pinned by `native/eo-agents/data/vehicle-cages.json`;
+- kept in the same store by SHA-256: `python3
+  scripts/assets/enhance-vehicles/build_cages.py --push` uploads them, and
+  `--fetch` downloads and checks them.
+
+They are 45 files, 73.9 MB, every level of detail of 15 bodies. They are not
+owner-only. Without them the cars are drawn undented.
