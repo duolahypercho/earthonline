@@ -1549,6 +1549,9 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // (`--car-wear`; off by default, in every tier and the play look) the fleet bodies'
             // baked masks in the car shader, their occlusion on the near cars (eo-render car_wear.rs)
             "--car-wear" | "--no-car-wear" => eo_render::car_wear::set_car_wear(s == "--car-wear"),
+            // (`--car-decals`; off by default, in every tier and the play look) the cars'
+            // stickers and liveries in the car shader (eo-render car_decals.rs)
+            "--car-decals" | "--no-car-decals" => eo_render::car_decals::set_car_decals(s == "--car-decals"),
             // (`--supermarket`; off by default) the walkable Bay Market (supermarket.rs).
             "--supermarket" | "--no-supermarket" => a.supermarket = s == "--supermarket",
             // (`--gas-station`; off by default) the hand-built fuel station on 19th Avenue (gas_station.rs).
@@ -2064,6 +2067,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --car-split          Each car pipeline (opaque list, glass list) compiled for the materials it draws, the same pixels (opt-in; with --car-finish; --no-car-split: one module, as before)\n\
     --car-damage         Each car's crash record: hits over the 49 CFR 581 bumper speeds and their dents, kept by the authoritative side and sent to every player; nothing drawn yet (opt-in; --no-car-damage: nothing measured)\n\
     --car-wear           The fleet bodies' baked masks in the car shader: their occlusion on the near cars, faded out over the finest level's range (opt-in; needs the masks fetched; --no-car-wear: as before)\n\
+    --car-decals         The cars' stickers in the car shader: plate registration stickers, old SF permits, toll tags, clean-air decals, bumper stickers, taxi and van liveries (opt-in; needs the sticker atlas fetched; --no-car-decals: as before)\n\
     --rt-contact         With a traced scene (--rt-shadows): traced near-field occlusion + contact-true RT sun shadows (on in --play/--play-look; opt-in in quality tiers; --no-rt-contact: off)\n\
     --photoreal          Unified photorealism lookdev pass (opt-in; bundles --light-balance, --air-lens, --camera-chroma, --cinematic-shaders, --grade-retune, --shade-fix; --no-photoreal restores baseline)\n\
     --rt-local-lights    Evaluate real per-frame lt_frame local lights inside RtScene at night (on when RT is active; --no-rt-local-lights restores legacy grid)\n\

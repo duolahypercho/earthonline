@@ -2543,6 +2543,8 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
             "agents": renderer.agents.get().map(|a| a.bytes), // reported beside
             // (`--car-wear`) the bodies' masks loaded so far and their corner table, beside `agents`
             "car_wear_masks": renderer.agents.get().map(|a| a.car_wear_loaded().0),
+            // (`--car-decals`) the sticker atlas from 2048 and its table, beside `agents`
+            "car_decals": renderer.agents.get().map(|a| a.car_decals_loaded().0),
             // (in `textures` above) the material arrays, the decal arrays, the tables + street decal grid and records.
             "cc0_material_arrays": renderer.cc0.bytes_by_part().0,
             "cc0_decal_arrays": renderer.cc0.bytes_by_part().1,
@@ -2630,6 +2632,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     out["car_split"] = serde_json::json!(eo_render::agents::car_split()); // their pipelines per list (`--car-split`)
     out["car_damage"] = serde_json::json!(eo_player::damage::car_damage()); // the cars' crash record (`--car-damage`)
     out["car_wear"] = serde_json::json!(eo_render::car_wear::active()); // the bodies' baked masks (`--car-wear`, on a device that has their features)
+    out["car_decals"] = serde_json::json!(eo_render::car_decals::car_decals()); // the cars' stickers (`--car-decals`)
     out["rt_shadows"] = serde_json::json!(args.look.rt_shadows); // primary hardware RT sun shadows (`--rt-shadows`)
     out["rt_local_lights"] = serde_json::json!(args.look.rt_local_lights); // real `lt_frame` local lights inside `RtScene` (`--rt-local-lights`)
     out["neon_lights"] = serde_json::json!(args.look.sky.neon_lights); // analytical neon sign local lights & wet streaks (`--neon-lights`)
