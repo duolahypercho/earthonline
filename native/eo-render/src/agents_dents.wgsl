@@ -33,33 +33,41 @@ fn ag_dent_in_tyre(q: vec3<f32>, c: vec4<f32>, h: f32) -> f32 {
 }
 
 // (CM11's second known fault: a panel next to a wheel passed through it; the wheels stay
-// rigid) The part of the move `d` from `p` that takes it no deeper into any tyre than it
-// lay at rest (eo-agents dent_stream `clamp_to_wheels`, per vertex).
-fn ag_dent_tyres(block: u32, p: vec3<f32>, d: vec3<f32>) -> f32 {
+// rigid) A move `d` from `p` that would take it deeper into a tyre than it lay at rest is
+// slid along the tyre's nearest face (its tread or side wall) until it is no deeper, keeping
+// the part of the move along that face (eo-agents dent_stream `clamp_to_wheels`, per vertex).
+fn ag_dent_tyres(block: u32, p: vec3<f32>, d: vec3<f32>) -> vec3<f32> {
     let half = bitcast<vec4<f32>>(ag_dent_cars[block + 5u]);
-    var t = 1.0;
-    for (var i = 0u; i < 4u; i = i + 1u) {
-        let c = bitcast<vec4<f32>>(ag_dent_cars[block + 1u + i]);
-        if (c.w <= 0.0) {
-            continue;
-        }
-        let rest = max(ag_dent_in_tyre(p, c, half[i]), 0.0);
-        if (ag_dent_in_tyre(p + d * t, c, half[i]) <= rest) {
-            continue;
-        }
-        var a = 0.0;
-        var b = t;
-        for (var k = 0u; k < 12u; k = k + 1u) {
-            let m = 0.5 * (a + b);
-            if (ag_dent_in_tyre(p + d * m, c, half[i]) <= rest) {
-                a = m;
+    var o = d;
+    // Two passes: sliding clear of one tyre can only meet another if the solids overlap.
+    for (var turn = 0u; turn < 2u; turn = turn + 1u) {
+        for (var i = 0u; i < 4u; i = i + 1u) {
+            let c = bitcast<vec4<f32>>(ag_dent_cars[block + 1u + i]);
+            if (c.w <= 0.0) {
+                continue;
+            }
+            let q = p + o;
+            let rest = max(ag_dent_in_tyre(p, c, half[i]), 0.0);
+            if (ag_dent_in_tyre(q, c, half[i]) <= rest) {
+                continue;
+            }
+            let r = q - c.xyz;
+            let radial = c.w - length(r.yz);
+            let side = half[i] - abs(r.x);
+            let excess = min(radial, side) - rest;
+            if (excess <= 0.0) {
+                continue;
+            }
+            let ryz = length(r.yz);
+            if (radial <= side && ryz > 1e-5) {
+                o += vec3<f32>(0.0, r.y, r.z) * (excess / ryz);
             } else {
-                b = m;
+                let push = max(side - rest, 0.0);
+                o.x += select(push, -push, r.x < 0.0);
             }
         }
-        t = a;
     }
-    return t;
+    return o;
 }
 
 fn ag_dent(entry: u32, vid: u32, p: ptr<function, vec3<f32>>, n: ptr<function, vec3<f32>>) {
@@ -103,7 +111,7 @@ fn ag_dent(entry: u32, vid: u32, p: ptr<function, vec3<f32>>, n: ptr<function, v
         return;
     }
     if (any(d != vec3<f32>(0.0))) {
-        d = d * ag_dent_tyres(block, *p, d);
+        d = ag_dent_tyres(block, *p, d);
     }
     *p = *p + d;
     // F = I + J by columns; cof(F) n = (f1 x f2) n.x + (f2 x f0) n.y + (f0 x f1) n.z, at n's length.

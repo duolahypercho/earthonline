@@ -191,6 +191,28 @@ fn same(what: &str, base: &[Vec<u8>], other: &[Vec<u8>]) {
     }
 }
 
+/// (CM11's second known fault) A panel next to a tyre that a dent pushes into it is slid along
+/// the tyre's nearest face rather than stopped: it stays no deeper in the tyre than at rest and
+/// keeps its move along the face (the old scaling clamp shortened the whole move to a third).
+/// Needs no GPU.
+#[test]
+fn car_dents_slide_panels_along_a_tyre_and_keep_the_dent() {
+    use eo_agents::automotive::dent_stream::{WheelSolid, clamp_to_wheels, wheel_depth};
+    let wheel = WheelSolid { centre: [0.0, 0.0, 0.0], radius: 0.3, half_width: 0.1 };
+    let wheels = [wheel, WheelSolid::default(), WheelSolid::default(), WheelSolid::default()];
+    let rest = [[0.2f32, 0.0, 0.0]];
+    let mut offsets = [[-0.15f32, 0.0, 0.05]];
+    assert_eq!(clamp_to_wheels(&rest, &mut offsets, &wheels, 0.02, 0.0), 1);
+    assert!((offsets[0][0] + 0.08).abs() < 1e-3, "held at the tyre's side wall: {:?}", offsets[0]);
+    assert!((offsets[0][2] - 0.05).abs() < 1e-5, "the dent along the tyre is kept: {:?}", offsets[0]);
+    let moved = Vec3::from(rest[0]) + Vec3::from(offsets[0]);
+    assert!(wheel_depth(&wheel, moved, 0.02) < 1e-5, "no deeper in the tyre than at rest");
+    // A move that stays clear of the tyre is unchanged to the bit.
+    let mut clear = [[-0.02f32, 0.0, 0.0]];
+    assert_eq!(clamp_to_wheels(&rest, &mut clear, &wheels, 0.02, 0.0), 0);
+    assert_eq!(clear[0][0], -0.02);
+}
+
 /// The library's dent weights, no car dented and every car's offsets zero: the same bytes as
 /// without them, by day and by night, in the cars' own module and in the mixed one.
 #[test]

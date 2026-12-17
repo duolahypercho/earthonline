@@ -6,8 +6,8 @@
 //! A car's dents are its damage record's (eo-player `damage::DamageBook`, keyed by the car: a
 //! local world's traffic id, `PLAYER_KEY` and the index for the player's own cars; online the
 //! network id, the server's copy). Its cage points' offsets are eo-player
-//! `crash_marks::cage_offsets` of its dents as drawn (`drawn_dents`), held off its tyres and
-//! their gradients fitted (eo-agents `dent_stream::draw_block`). A block is made again only when
+//! `crash_marks::cage_offsets` of its dents as drawn (`drawn_dents`), slid clear of its tyres
+//! and their gradients fitted (eo-agents `dent_stream::draw_block`). A block is made again only when
 //! its record's revision or its car's body changes; the GPU's copy only then too.
 //!
 //! The cars are found where they are drawn: the traffic by its slot in the feed's list as posed
@@ -28,17 +28,30 @@ use std::collections::HashMap;
 /// vertex stage cannot bend), and those show through the corner. It is not the cage: each
 /// vertex at its own depth shows as much, and so do the eight weights; nor the zone's
 /// squeeze: a zone kept at a quarter to three quarters of its length changed it by under a
-/// tenth. Estimate, measured in CM11 (`dent_layers_keep_their_order`, the 15 caged bodies at 4,
-/// 15 and 50 km/h; the rays along the dent where a surface a centimetre or more inside now
-/// shows in front): drawn at most 0.25 m, the 50 km/h corners show 0.3 to 7.8 in a hundred of
-/// their rays where the whole depth showed 8 to 28 (sedan 15.2 to 0.8), about what 15 km/h's
-/// 0.17 to 0.20 m dents show as they are (0 to 5.7). A clamp, not a fix: a crash past it is
-/// drawn no deeper (the plan's CM11 next step).
-pub const DRAWN_DEPTH_M: f64 = 0.25;
+/// tenth. The drawn depth is bounded by both `DRAWN_DEPTH_M` and the dent's own crush zone
+/// (`Dent::zone_m`, the class's deepest measured barrier crush): the parts show through when
+/// the drawn depth comes closest to the zone they were squeezed in. The van's 0.542 m and the
+/// compact SUV's 0.627 m zone sat nearest the limit at the old 0.25 m cap. Estimate, measured
+/// in CM11 (`dent_layers_keep_their_order`, the 15 caged bodies at 4, 15 and 50 km/h; the rays
+/// along the dent where a surface a centimetre or more inside now shows in front): at 0.35 of
+/// the zone the van and compact SUV draw at 0.19 and 0.22 m and the longer-zone bodies at
+/// 0.26 m (deeper than the old 0.25 m cap); the outer panels stay dented, and a crash past the
+/// bound is still drawn no deeper (a clamp for the inner parts, not a replacement for a finer
+/// cage; plan section 11.4).
+pub const DRAWN_DEPTH_M: f64 = 0.30;
 
-/// The dents as drawn: each at most `DRAWN_DEPTH_M` deep.
+/// The most of a dent's crush zone drawn as depth (see `DRAWN_DEPTH_M`).
+pub const DRAWN_CRUSH_FRACTION: f64 = 0.35;
+
+/// One dent's drawn depth: at most `DRAWN_DEPTH_M` and `DRAWN_CRUSH_FRACTION` of its crush zone.
+pub fn drawn_depth(d: &Dent) -> f64 {
+    let zone = if d.zone_m.is_finite() && d.zone_m > 0.0 { d.zone_m * DRAWN_CRUSH_FRACTION } else { 0.0 };
+    d.depth_m.min(DRAWN_DEPTH_M).min(zone)
+}
+
+/// The dents as drawn: each at `drawn_depth` deep.
 pub fn drawn_dents(dents: &[Dent]) -> Vec<Dent> {
-    dents.iter().map(|d| Dent { depth_m: d.depth_m.min(DRAWN_DEPTH_M), ..*d }).collect()
+    dents.iter().map(|d| Dent { depth_m: drawn_depth(d), ..*d }).collect()
 }
 
 /// A car's cage points' offsets as drawn, before the tyres hold them (`draw_block`).
@@ -60,7 +73,7 @@ pub(crate) fn record_marks(r: &DamageRecord, instance: u32, paint: impl Fn(Optio
         instance,
         kind: MARK_DENT,
         point: d.point.as_vec3().to_array(),
-        depth_m: d.depth_m.min(DRAWN_DEPTH_M) as f32,
+        depth_m: drawn_depth(d) as f32,
         dir: d.inward.as_vec3().to_array(),
         radius_m: d.radius_m as f32,
         energy_j: d.energy_j as f32,
@@ -367,6 +380,31 @@ mod tests {
             .zip(&b.wheel)
             .filter(|((p, o), wheel)| !**wheel && **o != Vec3::ZERO && b.wheels.iter().any(|w| wheel_depth(w, **p + **o, 0.0) > wheel_depth(w, **p, 0.0) + 0.001))
             .count()
+    }
+
+    /// A drawn dent follows its crush zone and stays dented: the short-zone van and compact SUV
+    /// are held below the old 0.25 m cap where inner parts came closest to showing, the
+    /// longer-zone bodies draw a little deeper, and a shallow hit is unchanged. The outer
+    /// cage still moves the corner at every speed.
+    #[test]
+    fn drawn_dents_follow_the_crush_zone_and_keep_the_shell_dented() {
+        let dent = |depth, zone| Dent { time_s: 0.0, point: DVec3::ZERO, inward: DVec3::NEG_Z, energy_j: 1.0, width_m: 0.5, depth_m: depth, radius_m: 0.5, zone_m: zone };
+        let van = drawn_depth(&dent(0.9, 0.542));
+        let suv = drawn_depth(&dent(0.9, 0.627));
+        let sedan = drawn_depth(&dent(0.9, 0.738));
+        assert!((van - 0.542 * DRAWN_CRUSH_FRACTION).abs() < 1e-9 && van < 0.25, "{van}");
+        assert!((suv - 0.627 * DRAWN_CRUSH_FRACTION).abs() < 1e-9 && suv < 0.25, "{suv}");
+        assert!((sedan - 0.738 * DRAWN_CRUSH_FRACTION).abs() < 1e-9 && sedan > 0.25, "{sedan}");
+        assert_eq!(drawn_depth(&dent(0.9, 1.2)), DRAWN_DEPTH_M, "the ceiling");
+        assert!((drawn_depth(&dent(0.17, 0.738)) - 0.17).abs() < 1e-9, "a 15 km/h dent is under both bounds");
+        assert_eq!(drawn_depth(&dent(0.9, 0.0)), 0.0);
+        let drawn = drawn_dents(&[dent(0.717, 0.738)]);
+        assert_eq!(drawn.len(), 1);
+        assert!((drawn[0].depth_m - sedan).abs() < 1e-9 && drawn[0].zone_m == 0.738);
+        // The drawn cage still moves the front corner.
+        let corner = drawn_dents(&[Dent { time_s: 0.0, point: DVec3::new(0.7, 0.5, 2.4), inward: DVec3::NEG_Z, energy_j: 1.0, width_m: 0.5, depth_m: 0.717, radius_m: 0.55, zone_m: 0.738 }]);
+        let moved = cage_offsets(&[[0.7, 0.5, 2.4], [0.0, 0.5, 0.0]], &corner);
+        assert!(moved[0][2] < -0.2 && moved[1] == [0.0; 3], "{moved:?}");
     }
 
     /// (CM11's two known faults, measured on every caged body at level 0, at 4, 15 and 50 km/h)

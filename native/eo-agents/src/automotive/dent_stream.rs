@@ -9,7 +9,7 @@
 //!   its (node, primitive) (`cook_to_cage`), and the four strongest weights are kept and
 //!   renormalised to a full set (`strongest`).
 //! - **A dented car's block** (binding 16, per frame, only for the dented cars drawn): each
-//!   cage point's offset (eo-player `crash_marks::cage_offsets`), held clear of the wheels
+//!   cage point's offset (eo-player `crash_marks::cage_offsets`), slid clear of the wheels
 //!   (`clamp_to_wheels`), with the offset's gradient there (`gradients`), from which the vertex
 //!   stage turns the normals; then the car's crash marks (eo-agents `feed::DamageMark`, dents and
 //!   scuffs: the fragment stage's hook for CM3 and CM5, unread yet) (`car_block`).
@@ -184,41 +184,56 @@ pub fn wheel_depth(w: &WheelSolid, p: Vec3, margin: f32) -> f32 {
 
 /// (CM11's second known fault: a panel next to a wheel passed through it) Each moved cage point
 /// held clear of the tyres: a point goes no deeper into a wheel's solid (with `margin`, and for
-/// the front wheels `steer_margin` more across the car for the tyre's swing) than it lay at rest;
-/// a move that would take it deeper is shortened along itself to where it would not. Returns how
-/// many points were held.
+/// the front wheels `steer_margin` more across the car for the tyre's swing) than it lay at rest.
+/// A move that would take it deeper is slid along the tyre's nearest face (its tread or side
+/// wall) until it is no deeper, keeping the part of the move along that face rather than
+/// shortening the whole dent. Returns how many points were held.
 pub fn clamp_to_wheels(rest: &[[f32; 3]], offsets: &mut [[f32; 3]], wheels: &[WheelSolid; 4], margin: f32, steer_margin: f32) -> usize {
     let mut held = 0;
     for (r, o) in rest.iter().zip(offsets.iter_mut()) {
-        let d = Vec3::from(*o);
-        if d == Vec3::ZERO {
+        let want = Vec3::from(*o);
+        if want == Vec3::ZERO {
             continue;
         }
         let r = Vec3::from(*r);
-        let mut t = 1.0f32;
-        for (i, w) in wheels.iter().enumerate() {
-            let mut w = *w;
-            if i < 2 {
-                w.half_width += steer_margin;
-            }
-            let allowed = wheel_depth(&w, r, margin);
-            if wheel_depth(&w, r + d * t, margin) <= allowed {
-                continue;
-            }
-            // The largest fraction of the move that keeps it out (the depth grows along the move).
-            let (mut a, mut b) = (0.0f32, t);
-            for _ in 0..20 {
-                let m = 0.5 * (a + b);
-                if wheel_depth(&w, r + d * m, margin) <= allowed {
-                    a = m;
+        let mut d = want;
+        // Two passes: sliding clear of one tyre can only meet another if the solids overlap.
+        for _ in 0..2 {
+            for (i, w0) in wheels.iter().enumerate() {
+                if w0.radius <= 0.0 {
+                    continue;
+                }
+                let mut w = *w0;
+                if i < 2 {
+                    w.half_width += steer_margin;
+                }
+                let allowed = wheel_depth(&w, r, margin);
+                let q = r + d;
+                if wheel_depth(&w, q, margin) <= allowed {
+                    continue;
+                }
+                let rel = q - Vec3::from(w.centre);
+                let radial = w.radius + margin - rel.y.hypot(rel.z);
+                let side = w.half_width + margin - rel.x.abs();
+                // The smaller depth is the nearer face; push only the excess over `allowed`
+                // out along that face, keeping the move along the face.
+                let excess = radial.min(side) - allowed;
+                if excess <= 0.0 {
+                    continue;
+                }
+                let ryz = rel.y.hypot(rel.z);
+                if radial <= side && ryz > 1e-5 {
+                    let k = excess / ryz;
+                    d.y += rel.y * k;
+                    d.z += rel.z * k;
                 } else {
-                    b = m;
+                    let push = (side - allowed).max(0.0);
+                    d.x += if rel.x < 0.0 { -push } else { push };
                 }
             }
-            t = a;
         }
-        if t < 1.0 {
-            *o = (d * t).to_array();
+        if d != want {
+            *o = d.to_array();
             held += 1;
         }
     }
@@ -385,6 +400,13 @@ mod tests {
         assert!((o[0][0] - 0.28).abs() < 1e-3, "{:?}", o[0]);
         let mut clear = vec![[0.0f32, 0.0, -0.3]];
         assert_eq!(clamp_to_wheels(&[[0.1, 0.0, 0.0]], &mut clear, &wheels, 0.02, 0.0), 0);
+        // A move into the side wall that also runs along the car keeps its run along the wall
+        // (the old scaling clamp shrank the whole move to the wall, losing a fifth of its z).
+        let mut slide = vec![[0.1f32, 0.0, 0.05]];
+        assert_eq!(clamp_to_wheels(&[[0.3, 0.0, 0.0]], &mut slide, &wheels, 0.02, 0.0), 1);
+        assert!((slide[0][0] - 0.08).abs() < 1e-3 && (slide[0][2] - 0.05).abs() < 1e-5, "{:?}", slide[0]);
+        let q = Vec3::new(0.3, 0.0, 0.0) + Vec3::from(slide[0]);
+        assert!(wheel_depth(&wheels[0], q, 0.02) < 1e-5, "no deeper in the tyre than at rest");
     }
 
     /// The dents survive the library's caches (`DNT1`, after the other sections), and a library
