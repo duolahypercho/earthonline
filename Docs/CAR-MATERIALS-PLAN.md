@@ -159,10 +159,10 @@ imagery, never generated images.
 
 | Fact | Value | Status |
 | --- | --- | --- |
-| Layer stack of factory paint | Clear coat about 45 µm, base colour 10-20 µm, primer about 25 µm, electrocoat about 20 µm | Sourced (NIST presentation); clear coat 30-76 µm in a patent's preferred range |
+| Layer stack of factory paint | Clear coat about 45 µm, base colour 10-20 µm, primer about 25 µm, electrocoat about 20 µm, phosphate about 5 µm | Sourced (NIST presentation); one patent's preferred clear coat is 1.8-2.3 mil, 46-58 µm (US 4,971,841) |
 | Clear coat reflectance face-on | About 4 % (refractive index about 1.5) | Physics |
-| Metal flakes | Aluminium, 0.1-2 µm thick, 0.5-200 µm across, near the top of the base coat. The shader assumes about 30 µm flakes covering a third of the area (`agents_draw.wgsl:3615-3622`) | Sourced range (patent); size per finish to measure |
-| Orange peel | Surface ripple from 0.1 to 30 mm. One published split: short wave 0.3-1.2 mm (seen at about 40 cm), long wave 1.2-12 mm (seen at about 3 m). The shader assumes about 4 mm | Sourced; strength per car to fit to photographs |
+| Metal flakes | Aluminium, 0.1-2 µm thick, 0.5-200 µm across; leafing flake, the kind that patent uses, sits near the top of the base coat. The shader assumes about 30 µm flakes covering a third of the area (`agents_draw.wgsl:3615-3622`) | Sourced range (patent); size per finish to measure |
+| Orange peel | Surface ripple from 0.1 to 30 mm. One published split: short wave 0.3-1.2 mm, long wave 1.2-12 mm. The paper gives no viewing distance for either band. The shader assumes about 4 mm | Wavebands sourced; viewing distances unsourced; strength per car to fit to photographs |
 | Colour shares, North America | White about 31 % (2025); about 2022: black 19, grey 20, silver 9 | Sourced (paint maker's yearly report); replaces `paint_sets` under VH1 |
 | Measured paint reflectance | Open datasets of real car paints (a university set from a car maker's samples, a lab's material database, a 100-material set, a national lab's grey metallic) | Licences to read first (decision 3) |
 
@@ -318,6 +318,14 @@ the play look (`--play-look`), with the same pose list in the same order.
 3. **Measured paint data.** Whether to use open measured car-paint
    reflectance, offline only, as fitting targets, once each dataset's
    licence is read. Nothing from them ships unless its licence allows.
+   Licences as read by CM0:
+   - MERL: re-released in 2023 under CC BY-SA 4.0, 25 paint-like
+     materials. Fitted parameters could ship only as a separate CC BY-SA
+     data file with attribution.
+   - EPFL RGL: CC0, but its only car paints are colour-shift aerosols.
+   - Cornell: no licence, so fit offline at most and ship nothing.
+   - NIST grey metallic: usable as cited facts, a sanity check on paint
+     energy.
 4. **Colour-shifting paint.** Keep as a control, off for every finish
    (recommended), or drop.
 5. **Stickers.** Whether drawn parking permits and registration stickers
@@ -475,13 +483,21 @@ and stays out of this plan (decision 9).
   take 2.5 mph (4 km/h) hits front and rear, and 1.5 mph (2.4 km/h) at the
   corners, with no paint coming away and no permanent change of shape
   30 minutes later, except on the bumper face bar (49 CFR 581.5).
-  Multipurpose vehicles (SUVs, vans, pickups) are outside the rule.
+  Only passenger cars are covered: multipurpose passenger vehicles (most
+  SUVs and vans), trucks (pickups) and low-speed vehicles are outside the
+  rule (581.3).
 - **A 35 mph (56 km/h) full-width hit on a rigid barrier crushes the front
-  by 0.35 to 0.66 m.** Nine federal new-car test reports (model years 2009
-  to 2021, cars, SUVs and a pickup) list maximum static crush from 350 mm
-  to 655 mm, median 475 mm. This is the deep end of the dent scale. The
-  federal crash test database holds the rest, per model; CM11 reads the
-  fleet's body types from it into a table before choosing caps.
+  by about 0.37 to 0.65 m.** Across 405 federal new-car full-frontal tests
+  with a recorded crush (model years 2012 to 2025; 178 SUVs, 98 sedans,
+  61 pickups and smaller groups; two clearly bad entries dropped), maximum
+  static crush is 366 mm at the 10th percentile, 487 mm at the median and
+  646 mm at the 90th. This is the deep end of the dent scale. The federal
+  crash test database's public API gives, per test, the test mass, speed,
+  body type, the six-point crush profile C1-C6 and the crush width, so no
+  bulk download is needed; CM11 reads the fleet's body types from it into
+  a table before choosing caps. It has no frontal barrier test of a
+  mid-engine coupe, a box truck or a city bus, so those three take
+  estimated A and B.
 - **Crush grows with absorbed energy.** Accident reconstruction models the
   crush force per unit width as linear in crush depth, F = A + B C, with
   A (the force before any permanent crush) and B (the stiffness) fitted
@@ -602,5 +618,6 @@ Measured reflectance datasets (licences to read, decision 3):
   <https://en-cg-web.coecis.cornell.edu/online/measurements/reflectance/carpaints/index.html>
 - EPFL Realistic Graphics Lab material database.
   <https://rgl.epfl.ch/pages/lab/material-database>
-- MERL BRDF database. <https://cfg.mit.edu/wojciech/brdfdatabase/>
+- MERL BRDF database. <https://cfg.mit.edu/wojciech/brdfdatabase/>;
+  2023 re-release under CC BY-SA 4.0: <https://doi.org/10.5281/zenodo.8101680>
 - NIST BRDF measurements rendered in Radiance. <https://math.nist.gov/~FHunt/brdf>
