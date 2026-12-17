@@ -3996,6 +3996,8 @@ fn sf_select_full(
         "CAR_LAMP_MASTER" => crate::car_lamp_master::car_lamp_master(),
         // (`--car-lamp-master` with `--car-materials`) the bodies' lit lens areas, group 2 binding 17
         "CAR_LAMP_AREAS" => f.car_materials && crate::car_lamp_master::car_lamp_master(),
+        // (`--car-lamp-master` with CM3's car state compiled, `--car-wear`) the covers' build year and haze from it
+        "CAR_LAMP_AGE" => crate::car_lamp_master::car_lamp_master() && crate::car_lamp_master::wear_state_compiled(),
         // (the CC0 set A uses, cc0.rs `SET_A_*`) each use's code out of every pipeline without it
         "ROOF_BITUMEN" => crate::cc0::set_a_uses() & crate::cc0::SET_A_ROOF_BITUMEN != 0,
         "STUCCO_WEAR" => crate::cc0::set_a_uses() & crate::cc0::SET_A_STUCCO_WEAR != 0,

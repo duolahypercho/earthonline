@@ -904,10 +904,8 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
             em = lm_em;
         }
         if ((m.flags & AG_M_HEAD) != 0u) {
-            // (item 10) the light through the car's aged cover; the cover's own look, twice through
-            let cover = ag_lm_cover(a);
-            em = em * cover;
-            s.albedo = s.albedo * cover * cover;
+            // (item 10) the light through the car's aged cover (its look is CM3's, `--car-wear`)
+            em = em * ag_lm_cover(a);
         }
 // sf:end
         m.emissive = vec4<f32>(em, 0.0);
@@ -2183,15 +2181,31 @@ fn ag_lm_state(a: AgAgent, local_x: f32) -> vec4<f32> {
     );
 }
 
-// (item 10) A car's headlamp covers' light through against a new cover's: by its build
-// year's cohort (car/lamp-cover/headlamp-age), clear until the cover yellows. The build
-// year is a plain stand-in until CM3's car state: 1990 to 2025 by the car's paint and model.
-fn ag_lm_cover(a: AgAgent) -> vec3<f32> {
-    let year = 1990.0 + f32(((a.color * 2654435761u) ^ (a.model * 40503u)) >> 16u) % 36.0;
-    if (year > AG_LM_YEAR_NOW - AG_LM_COVER_ONSET || year > AG_LM_COVER_LAST.z) {
+// (item 10) A headlamp cover's light through, against a new cover's, by its build year's
+// cohort (car/lamp-cover/headlamp-age); clear past the last cohort's years.
+fn ag_lm_cohort(year: f32) -> vec3<f32> {
+    if (year > AG_LM_COVER_LAST.z) {
         return vec3<f32>(1.0);
     }
     return AG_LM_COVER[select(select(2u, 1u, year <= AG_LM_COVER_LAST.y), 0u, year <= AG_LM_COVER_LAST.x)];
+}
+
+// (item 10) A car's headlamp covers' light through. CM3 draws the cover's own look.
+fn ag_lm_cover(a: AgAgent) -> vec3<f32> {
+// sf:CAR_LAMP_AGE+
+    // (`--car-wear`) the build year and the lens's haze level from the car's state
+    // (car_age.wgsl `ag_wear_state`, CM3), so the light through follows the look CM3 gives it
+    let st = ag_wear_state(a);
+    return mix(vec3<f32>(1.0), ag_lm_cohort(st.model_year), st.lv2.y);
+// sf:CAR_LAMP_MASTER&!CAR_LAMP_AGE+
+    // without it a stand-in build year, 1990 to 2025 by the car's paint and model, clear until
+    // the cover yellows (AAA's onset)
+    let year = 1990.0 + f32(((a.color * 2654435761u) ^ (a.model * 40503u)) >> 16u) % 36.0;
+    if (year > AG_LM_YEAR_NOW - AG_LM_COVER_ONSET) {
+        return vec3<f32>(1.0);
+    }
+    return ag_lm_cohort(year);
+// sf:CAR_LAMP_MASTER+
 }
 
 // A signal lens's emission toward the eye `v` (world): its lamps lit by `st` (`ag_lm_state`),
