@@ -11,11 +11,14 @@ use eo_render::{read_mapped, wgpu};
 
 /// The row's frames with `--car-wear` on (every masked body's masks loaded before the
 /// first frame) or off; `view` the masks' debug view (car_wear.rs `set_view`); `top` the
-/// finest level on the GPU (car_wear.rs `set_top_mip`). Also the masks' GPU bytes, the
-/// bodies loaded and the masked bodies, and the bodies that failed.
-fn shot(ctx: &eo_render::GpuContext, wear: bool, view: u32, top: u32, cars: Cars, size: (u32, u32), pose: Pose) -> (Vec<(Vec<u8>, Vec<u8>)>, (u64, usize, usize), Vec<String>) {
+/// finest level on the GPU (car_wear.rs `set_top_mip`); `age` CM3's layer with it
+/// (car_age.rs `set_layer`; its textures and table loaded first). Also the masks' GPU bytes,
+/// the bodies loaded and the masked bodies, and the bodies that failed.
+#[allow(clippy::too_many_arguments)]
+fn shot_with(ctx: &eo_render::GpuContext, wear: bool, age: bool, view: u32, top: u32, cars: Cars, size: (u32, u32), pose: Pose) -> (Vec<(Vec<u8>, Vec<u8>)>, (u64, usize, usize), Vec<String>) {
     use eo_render::car_wear::{set_car_wear, set_top_mip, set_view};
     set_car_wear(wear);
+    eo_render::car_age::set_layer(age);
     set_view(view);
     set_top_mip(top);
     let out = std::cell::RefCell::new(((0, 0, 0), vec![]));
@@ -24,17 +27,57 @@ fn shot(ctx: &eo_render::GpuContext, wear: bool, view: u32, top: u32, cars: Cars
             assert!(a.car_receiver_ready(), "the play look draws the cars' opaque surfaces through the G-buffer receiver");
         }
         let t0 = std::time::Instant::now();
-        let failed = if wear { a.car_wear_preload(queue) } else { vec![] };
+        let mut failed = if wear { a.car_wear_preload(queue) } else { vec![] };
         if wear {
             eprintln!("car wear: the masks loaded in {:.2} s ({:?})", t0.elapsed().as_secs_f64(), a.car_wear_loaded());
+            let t1 = std::time::Instant::now();
+            failed.extend(a.car_age_preload(queue));
+            eprintln!("car wear: the age layer's textures and table in {:.2} s ({:?})", t1.elapsed().as_secs_f64(), a.car_age_loaded());
         }
         *out.borrow_mut() = (a.car_wear_loaded(), failed);
     });
     set_car_wear(false);
+    eo_render::car_age::set_layer(true);
     set_view(0);
     set_top_mip(1);
     let (loaded, failed) = out.into_inner();
     (frames, loaded, failed)
+}
+
+/// [`shot_with`] for CM8's masks alone (CM3's layer off).
+fn shot(ctx: &eo_render::GpuContext, wear: bool, view: u32, top: u32, cars: Cars, size: (u32, u32), pose: Pose) -> (Vec<(Vec<u8>, Vec<u8>)>, (u64, usize, usize), Vec<String>) {
+    shot_with(ctx, wear, false, view, top, cars, size, pose)
+}
+
+/// CM3's layer reaches the frame: with the switch, the row with the layer differs from the
+/// masks alone, and the switch off draws the bytes of before.
+fn age_reaches_the_frame(cars: Cars) {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let ctx = gpu();
+    if !ctx.device.features().contains(eo_render::car_wear::FEATURES) {
+        return;
+    }
+    let size = (320, 180);
+    let module = module(cars);
+    let (masks, _, _) = shot_with(&ctx, true, false, 0, 1, cars, size, Pose::Row);
+    let (layer, _, failed) = shot_with(&ctx, true, true, 0, 1, cars, size, Pose::Row);
+    assert!(failed.is_empty(), "{module}: the layer's textures load: {failed:?}");
+    for (n, hour) in HOURS.iter().enumerate() {
+        let moved = differing(&masks[n].0, &layer[n].0);
+        let lighter = moved.iter().filter(|(_, _, a, b, _)| b[0] + b[1] + b[2] > a[0] + a[1] + a[2]).count();
+        eprintln!("car wear, {module} {hour} h: the age layer moves {} of {} pixels, {lighter} of them lighter", moved.len(), masks[n].0.len() / 8);
+        assert!(!moved.is_empty(), "{module} {hour} h: the age layer reaches the frame");
+    }
+}
+
+#[test]
+fn car_wear_age_reaches_the_cars_own_module() {
+    age_reaches_the_frame(Cars::Own);
+}
+
+#[test]
+fn car_wear_age_reaches_the_play_look() {
+    age_reaches_the_frame(Cars::Play);
 }
 
 fn save(name: &str, rgba: &[u8], (w, h): (u32, u32)) {
