@@ -170,6 +170,8 @@ impl super::Device {
         match *stage.module.source {
             ShaderModuleSource::Naga(ref naga_shader) => {
                 let stage_bit = map_naga_stage(naga_stage);
+                // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): timed.
+                let msl_start = std::time::Instant::now();
                 let (module, module_info) = naga::back::pipeline_constants::process_overrides(
                     &naga_shader.module,
                     &naga_shader.info,
@@ -268,6 +270,7 @@ impl super::Device {
                     naga_stage,
                     &source
                 );
+                super::pipeline_reuse::phase(0, msl_start);
 
                 let options = MTLCompileOptions::new();
                 options.setLanguageVersion(self.shared.private_caps.msl_version);
@@ -302,15 +305,26 @@ impl super::Device {
                             crate::PipelineError::Linkage(stage_bit, format!("Metal: {err}"))
                         })
                 };
-                let library = if naga_stage == naga::ShaderStage::Vertex {
-                    super::pipeline_threads::vertex_library(
-                        &stage.module.vertex_library,
-                        &source,
-                        compile,
-                    )?
-                } else {
-                    compile()?
-                };
+                // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): with
+                // `set_pipeline_reuse`, a library kept for the same MSL and math mode.
+                let library = self.shared.kept.library(
+                    naga_stage,
+                    stage.module.relaxed_math,
+                    &source,
+                    || {
+                        if naga_stage == naga::ShaderStage::Vertex
+                            && super::pipeline_reuse::pipeline_reuse() == 0
+                        {
+                            super::pipeline_threads::vertex_library(
+                                &stage.module.vertex_library,
+                                &source,
+                                compile,
+                            )
+                        } else {
+                            compile()
+                        }
+                    },
+                )?;
 
                 let ep_index = module
                     .entry_points
@@ -393,6 +407,8 @@ impl super::Device {
                     }
                 }
 
+                // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md).
+                super::pipeline_reuse::note_stage(translated_ep_name, immutable_buffer_mask);
                 Ok(CompiledShader {
                     library,
                     function,
@@ -403,6 +419,8 @@ impl super::Device {
                 })
             }
             ShaderModuleSource::Passthrough(ref shader) => {
+                // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): not reused.
+                super::pipeline_reuse::opaque();
                 let size = shader.num_workgroups[stage.entry_point];
                 Ok(CompiledShader {
                     library: shader.library.clone(),
@@ -1793,16 +1811,35 @@ impl crate::Device for super::Device {
             }
 
             // Create the pipeline from descriptor
-            let raw = match descriptor {
-                MetalGenericRenderPipelineDescriptor::Standard(d) => self
+            // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): with
+            // `set_pipeline_reuse`, a state kept for the same stages and descriptor.
+            let state = || {
+                let vertex_buffers = match desc.vertex_processor {
+                    crate::VertexProcessor::Standard { vertex_buffers, .. } => {
+                        format!("{vertex_buffers:?}")
+                    }
+                    crate::VertexProcessor::Mesh { .. } => "mesh".into(),
+                };
+                format!(
+                    "render {:?} {vertex_buffers} {:?} {:?} {:?} {:?} {:?} {supports_mutability}",
+                    desc.label,
+                    desc.primitive,
+                    desc.depth_stencil,
+                    desc.multisample,
+                    desc.color_targets,
+                    desc.multiview_mask,
+                )
+            };
+            let raw = self.shared.kept.render(state, || match descriptor {
+                MetalGenericRenderPipelineDescriptor::Standard(ref d) => self
                     .shared
                     .device
-                    .newRenderPipelineStateWithDescriptor_error(&d),
-                MetalGenericRenderPipelineDescriptor::Mesh(d) => self
+                    .newRenderPipelineStateWithDescriptor_error(d),
+                MetalGenericRenderPipelineDescriptor::Mesh(ref d) => self
                     .shared
                     .device
                     .newRenderPipelineStateWithMeshDescriptor_options_reflection_error(
-                        &d,
+                        d,
                         MTLPipelineOption::empty(),
                         None,
                     ),
@@ -1812,7 +1849,7 @@ impl crate::Device for super::Device {
                     wgt::ShaderStages::VERTEX | wgt::ShaderStages::FRAGMENT,
                     format!("new_render_pipeline_state: {e:?}"),
                 )
-            })?;
+            }))?;
 
             self.counters.render_pipelines.add(1);
 
@@ -1873,6 +1910,8 @@ impl crate::Device for super::Device {
 
             let module = desc.stage.module;
             let cs = if let ShaderModuleSource::Passthrough(passthrough_desc) = &*module.source {
+                // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): not reused.
+                super::pipeline_reuse::opaque();
                 let size = passthrough_desc.num_workgroups[desc.stage.entry_point];
                 CompiledShader {
                     library: passthrough_desc.library.clone(),
@@ -1920,21 +1959,24 @@ impl crate::Device for super::Device {
                 descriptor.setLabel(Some(&NSString::from_str(name)));
             }
 
-            let raw = self
-                .shared
-                .device
-                .newComputePipelineStateWithDescriptor_options_reflection_error(
-                    &descriptor,
-                    MTLPipelineOption::empty(),
-                    None,
-                );
-
+            // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): with
+            // `set_pipeline_reuse`, a state kept for the same stage and label.
+            let state = || format!("compute {:?}", desc.label);
             let raw: Retained<ProtocolObject<dyn MTLComputePipelineState>> =
-                raw.map_err(|e: Retained<NSError>| {
-                    crate::PipelineError::Linkage(
-                        wgt::ShaderStages::COMPUTE,
-                        format!("new_compute_pipeline_state: {e:?}"),
-                    )
+                self.shared.kept.compute(state, || {
+                    self.shared
+                        .device
+                        .newComputePipelineStateWithDescriptor_options_reflection_error(
+                            &descriptor,
+                            MTLPipelineOption::empty(),
+                            None,
+                        )
+                        .map_err(|e: Retained<NSError>| {
+                            crate::PipelineError::Linkage(
+                                wgt::ShaderStages::COMPUTE,
+                                format!("new_compute_pipeline_state: {e:?}"),
+                            )
+                        })
                 })?;
 
             self.counters.compute_pipelines.add(1);

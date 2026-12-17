@@ -5,6 +5,7 @@ mod ambient;
 mod authored;
 mod bounce_color;
 mod car_rt;
+mod car_split;
 mod cc0_set_a;
 mod cine_lamps;
 mod cine_wet;
@@ -55,6 +56,7 @@ mod enclosed_light;
 mod metal_bindings;
 mod metal_panel;
 mod rt_gi;
+mod lab_rebuild; // the resident lab: traced passes rebuilt in place
 mod rt_spike;
 mod shader_features;
 mod shop_fronts;

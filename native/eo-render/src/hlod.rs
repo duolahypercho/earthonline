@@ -465,6 +465,8 @@ pub struct HlodGpu {
     cull_hzb: wgpu::ComputePipeline,
     cull_bg: wgpu::BindGroup,
     draw_pipeline: wgpu::RenderPipeline,
+    /// (the resident lab) the draw pipeline's builder, kept.
+    lab_draw: Option<Box<dyn Fn() -> wgpu::RenderPipeline + Send + Sync>>,
     draw_bg: wgpu::BindGroup,
     /// (`--far-city`) the far height field (`FC_*`; none without the switch).
     pub fc_field: Option<wgpu::Texture>,
@@ -599,7 +601,7 @@ impl HlodGpu {
             "{CULL_WGSL}\nstruct HzbInfo {{ screen: vec4<f32> }};\n@group(1) @binding(0) var hzb: texture_2d<f32>;\n@group(1) @binding(1) var<uniform> hzb_info: HzbInfo;\n{}\nfn hl_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return hzb_occluded(mn, mx, hc.view_proj, hzb_info.screen.xy); }}\n",
             crate::occlusion::OCCLUSION_WGSL
         );
-        let module = |label: &str, src: String| d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(src.into()) });
+        let module = |label: &str, src: String| crate::pipeline_threads::module(&d, Some(label), &src);
         let (pm, hm) = (module("hlod_cull.wgsl", plain_src), module("hlod_cull.wgsl (hzb)", hzb_src));
         let lay_p = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("hlod-cull-layout"), bind_group_layouts: &[Some(&cull_bgl)], immediate_size: 0 });
         let lay_h = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("hlod-cull-hzb-layout"), bind_group_layouts: &[Some(&cull_bgl), Some(i.late_bgl)], immediate_size: 0 });
@@ -665,8 +667,12 @@ impl HlodGpu {
             bg_entries.push(wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(v) });
         }
         let draw_bg = d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("hlod-draw-bg"), layout: &draw_bgl, entries: &bg_entries });
-        let dm = module("hlod_draw.wgsl", format!("{}\n{}{}", crate::look::city_shader_source_far(), far_constants_wgsl(&i.opts), draw_wgsl())); // + the switches // the far layer's city shader (lighting: the ambient plane only)
         let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("hlod-draw-layout"), bind_group_layouts: &[Some(i.draw_bgl), Some(i.main_bgl), Some(&draw_bgl)], immediate_size: 0 });
+        // (the resident lab keeps this builder to build the far layer's draw again from other shaders)
+        let build_draw = {
+            let (d, layout, opts, sample_count, debug_ids) = (d.clone(), layout.clone(), i.opts, i.sample_count, i.debug_ids);
+            move || {
+        let dm = crate::pipeline_threads::module(&d, Some("hlod_draw.wgsl"), &format!("{}\n{}{}", crate::look::city_shader_source_far(), far_constants_wgsl(&opts), draw_wgsl())); // + the switches // the far layer's city shader (lighting: the ambient plane only)
         let attrs = [
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Uint32, offset: 12, shader_location: 1 },
@@ -678,7 +684,7 @@ impl HlodGpu {
         let ids = wgpu::ColorTargetState { format: crate::IDS_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
         let targets_ids = [Some(color.clone()), Some(ids)];
         let targets = [Some(color)];
-        let draw_pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("hlod-draw"),
             layout: Some(&layout),
             vertex: wgpu::VertexState {
@@ -695,16 +701,20 @@ impl HlodGpu {
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
-            multisample: wgpu::MultisampleState { count: i.sample_count, ..Default::default() },
+            multisample: wgpu::MultisampleState { count: sample_count, ..Default::default() },
             fragment: Some(wgpu::FragmentState {
                 module: &dm,
-                entry_point: Some(if i.debug_ids { "hlod_fs_ids" } else { "hlod_fs" }),
+                entry_point: Some(if debug_ids { "hlod_fs_ids" } else { "hlod_fs" }),
                 compilation_options: Default::default(),
-                targets: if i.debug_ids { &targets_ids } else { &targets },
+                targets: if debug_ids { &targets_ids } else { &targets },
             }),
             multiview_mask: None,
             cache: None,
-        });
+        })
+            }
+        };
+        let draw_pipeline = build_draw();
+        let lab_draw: Option<Box<dyn Fn() -> wgpu::RenderPipeline + Send + Sync>> = crate::lab::enabled().then(|| Box::new(build_draw) as _);
         let fc_bytes = fc_field.as_ref().map_or(0, |_| FC_SIZE[0] as u64 * FC_SIZE[1] as u64 * 2);
         let bytes = [vertex_buf.size(), index_buf.size(), page_bytes() * layers as u64, cell_buf.size() + cmd_buf.size() + count_buf.size() + params_buf.size() + fc_bytes];
         Self {
@@ -721,6 +731,7 @@ impl HlodGpu {
             cull_hzb,
             cull_bg,
             draw_pipeline,
+            lab_draw,
             draw_bg,
             fc_field,
             vertex_capacity: o.vertices,
@@ -735,6 +746,16 @@ impl HlodGpu {
             frame_live: AtomicU32::new(0),
             device: d.clone(),
         }
+    }
+
+    /// (the lab) The draw pipeline built again from the shader sources in force.
+    pub fn lab_draw_build(&self) -> Option<wgpu::RenderPipeline> {
+        self.lab_draw.as_ref().map(|b| b())
+    }
+
+    /// (the lab) Draw with `p` from now on; returns the pipeline drawn with until now.
+    pub fn lab_draw_swap(&mut self, p: wgpu::RenderPipeline) -> wgpu::RenderPipeline {
+        std::mem::replace(&mut self.draw_pipeline, p)
     }
 
     /// The most entries the cull can draw this frame: every entry written

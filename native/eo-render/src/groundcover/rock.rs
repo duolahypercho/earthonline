@@ -156,6 +156,8 @@ pub struct RockGpu {
     shadow_clip: wgpu::RenderPipeline,
     shadow_sloped: wgpu::RenderPipeline,
     shadow_clip_sloped: wgpu::RenderPipeline,
+    /// (the resident lab) the pipelines' builder, kept.
+    lab: crate::lab::Builder<LabRocks>,
     camera_late: AtomicBool,
     pub stats_on: bool,
     frames: AtomicU32,
@@ -472,28 +474,6 @@ impl RockGpu {
         };
         let cull_bg_s = cull_bg(&params_s, "gc-rock-cull-bg-pre");
         let cull_bg_c = cull_bg(&params_c, "gc-rock-cull-bg-camera");
-        // (`--rock-variety`) the scans' count and, past eight, the per-scan arrays widened; seven: the files as they are
-        let widen = |src: &str| -> String {
-            let s = src.replace("const GC_KINDS: u32 = 7u;", &format!("const GC_KINDS: u32 = {KINDS}u;"));
-            if slots > BASE_SLOTS { s.replace("array<GcKind, 8>", &format!("array<GcKind, {slots}>")).replace("lod: array<vec4<f32>, 8>", &format!("lod: array<vec4<f32>, {slots}>")) } else { s }
-        };
-        let types = widen(crate::wgsl!("rock_types.wgsl"));
-        let rock_cull = widen(crate::wgsl!("rock_cull.wgsl"));
-        let rock_draw = widen(crate::wgsl!("rock_draw.wgsl"));
-        let rock_shadow = widen(crate::wgsl!("rock_shadow.wgsl"));
-        let plain_src = format!("{types}\n{}\nfn gc_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return false; }}\n", rock_cull);
-        let hzb_src = format!(
-            "{types}\n{}\nstruct HzbInfo {{ screen: vec4<f32> }};\n@group(1) @binding(0) var hzb: texture_2d<f32>;\n@group(1) @binding(1) var<uniform> hzb_info: HzbInfo;\n{}\nfn gc_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return hzb_occluded(mn, mx, gc.view_proj, hzb_info.screen.xy); }}\n",
-            rock_cull,
-            crate::occlusion::OCCLUSION_WGSL
-        );
-        let plain_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rock_cull.wgsl"), source: wgpu::ShaderSource::Wgsl(plain_src.into()) });
-        let hzb_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rock_cull.wgsl (hzb)"), source: wgpu::ShaderSource::Wgsl(hzb_src.into()) });
-        let lay_s = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("gc-rock-cull"), bind_group_layouts: &[Some(&cull_bgl)], immediate_size: 0 });
-        let lay_c = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("gc-rock-cull-hzb"), bind_group_layouts: &[Some(&cull_bgl), Some(&hzb_bgl)], immediate_size: 0 });
-        let compute = |module: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout| d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("gc-rock-classify"), layout: Some(layout), module, entry_point: Some("classify"), compilation_options: Default::default(), cache: None });
-        let cull_s = compute(&plain_mod, &lay_s);
-        let cull_c = compute(&hzb_mod, &lay_c);
 
         // the pieces (group 2 of the colour and shadow pipelines)
         let data_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("gc-rock-data-bgl"), entries: &[entry(0, vf, sbuf(true)), entry(1, vf, sbuf(true)), entry(2, vf, ubuf)] });
@@ -543,48 +523,6 @@ impl RockGpu {
                 wgpu::BindGroupEntry { binding: 16, resource: probe_sh.as_entire_binding() },
             ],
         });
-        // This pass binds the scans' material arrays and a stand-in probe.
-        // Use the object shader: the city's house, pavement and facade paths
-        // cannot run here. Their inclusion exhausted Metal's compiler on the
-        // clipped coastal pieces, losing the entire rock library at runtime.
-        let lighting = crate::look::city_shader_source_variant_probes(crate::ambient::ShaderLevels::Full, crate::look::ShadowLevels::Full, false);
-        let draw_src = format!("{lighting}\n{types}\n{}", rock_draw);
-        let draw_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rock_draw.wgsl"), source: wgpu::ShaderSource::Wgsl(draw_src.into()) });
-        // the clipped scans (an open scan's frayed rim, a discard) take the props' lighter city shader
-        // (the ambient volume's plane, the cascades without the far map): with play mode's look
-        // compiled in, Apple's compiler service dies on the full one (XPC_ERROR_CONNECTION_INTERRUPTED,
-        // as it does on the props' cut-outs: look.rs `ShadowLevels`)
-        let clip_src = format!("{}\n{types}\n{}", crate::look::city_shader_source_variant_probes(crate::ambient::ShaderLevels::Plane, crate::look::ShadowLevels::Near, false), rock_draw);
-        let clip_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rock_draw.wgsl (clipped)"), source: wgpu::ShaderSource::Wgsl(clip_src.into()) });
-        let draw_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("gc-rock-draw"), bind_group_layouts: &[Some(&draw_bgl), Some(&setup.main_bgl), Some(&data_bgl)], immediate_size: 0 });
-        let attrs = [
-            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
-            wgpu::VertexAttribute { format: wgpu::VertexFormat::Snorm8x4, offset: 12, shader_location: 1 },
-            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 16, shader_location: 2 },
-        ];
-        let stride = std::mem::size_of::<GcVertex>() as u64;
-        let sample_count = setup.sample_count;
-        // the city pass's targets: colour, and the debug ids when the renderer writes them
-        let make = |label: &str, fs_entry: &str, draw_mod: &wgpu::ShaderModule| {
-            let color = wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
-            let ids = wgpu::ColorTargetState { format: IDS_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
-            let targets_ids = [Some(color.clone()), Some(ids)];
-            let targets = [Some(color)];
-            let entry_name = if setup.debug_ids { format!("{fs_entry}_ids") } else { fs_entry.to_string() };
-            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&draw_layout),
-                vertex: wgpu::VertexState { module: &draw_mod, entry_point: Some("rock_vs"), compilation_options: Default::default(), buffers: &[Some(wgpu::VertexBufferLayout { array_stride: stride, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attrs })] },
-                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
-                depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH_FORMAT, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Greater), stencil: Default::default(), bias: Default::default() }),
-                multisample: wgpu::MultisampleState { count: sample_count, ..Default::default() },
-                fragment: Some(wgpu::FragmentState { module: &draw_mod, entry_point: Some(&entry_name), compilation_options: Default::default(), targets: if setup.debug_ids { &targets_ids } else { &targets } }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let opaque = make("gc-rock-opaque", "rock_fs", &draw_mod);
-        let clipped = make("gc-rock-clipped", "rock_fs_clip", &clip_mod);
 
         // the sun casters (group 0: the look's cascade view at a dynamic offset)
         let view_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -596,8 +534,77 @@ impl RockGpu {
             layout: &view_bgl,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &setup.shadow_view, offset: 0, size: Some(std::num::NonZeroU64::new(80).unwrap()) }) }],
         });
+        // (the resident lab keeps this builder: the cull, the draws and the sun casters built again)
+        let (pipes, lab) = {
+            let (d, cull_bgl, hzb_bgl, draw_bgl, main_bgl, data_bgl, view_bgl) = (d.clone(), cull_bgl.clone(), hzb_bgl.clone(), draw_bgl.clone(), setup.main_bgl.clone(), data_bgl.clone(), view_bgl.clone());
+            let (sample_count, debug_ids) = (setup.sample_count, setup.debug_ids);
+            crate::lab::built(move || {
+        let d = &d;
+        // (`--rock-variety`) the scans' count and, past eight, the per-scan arrays widened; seven: the files as they are
+        let widen = |src: &str| -> String {
+            let s = src.replace("const GC_KINDS: u32 = 7u;", &format!("const GC_KINDS: u32 = {KINDS}u;"));
+            if slots > BASE_SLOTS { s.replace("array<GcKind, 8>", &format!("array<GcKind, {slots}>")).replace("lod: array<vec4<f32>, 8>", &format!("lod: array<vec4<f32>, {slots}>")) } else { s }
+        };
+        let types = widen(crate::wgsl!("rock_types.wgsl"));
+        let rock_cull = widen(crate::wgsl!("rock_cull.wgsl"));
+        let rock_draw = widen(crate::wgsl!("rock_draw.wgsl"));
+        let rock_shadow = widen(crate::wgsl!("rock_shadow.wgsl"));
+        let plain_src = format!("{types}\n{}\nfn gc_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return false; }}\n", rock_cull);
+        let hzb_src = format!(
+            "{types}\n{}\nstruct HzbInfo {{ screen: vec4<f32> }};\n@group(1) @binding(0) var hzb: texture_2d<f32>;\n@group(1) @binding(1) var<uniform> hzb_info: HzbInfo;\n{}\nfn gc_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return hzb_occluded(mn, mx, gc.view_proj, hzb_info.screen.xy); }}\n",
+            rock_cull,
+            crate::occlusion::OCCLUSION_WGSL
+        );
+        let plain_mod = crate::pipeline_threads::module(&d, Some("rock_cull.wgsl"), &plain_src);
+        let hzb_mod = crate::pipeline_threads::module(&d, Some("rock_cull.wgsl (hzb)"), &hzb_src);
+        let lay_s = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("gc-rock-cull"), bind_group_layouts: &[Some(&cull_bgl)], immediate_size: 0 });
+        let lay_c = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("gc-rock-cull-hzb"), bind_group_layouts: &[Some(&cull_bgl), Some(&hzb_bgl)], immediate_size: 0 });
+        let compute = |module: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout| d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("gc-rock-classify"), layout: Some(layout), module, entry_point: Some("classify"), compilation_options: Default::default(), cache: None });
+        let cull_s = compute(&plain_mod, &lay_s);
+        let cull_c = compute(&hzb_mod, &lay_c);
+        // This pass binds the scans' material arrays and a stand-in probe.
+        // Use the object shader: the city's house, pavement and facade paths
+        // cannot run here. Their inclusion exhausted Metal's compiler on the
+        // clipped coastal pieces, losing the entire rock library at runtime.
+        let lighting = crate::look::city_shader_source_variant_probes(crate::ambient::ShaderLevels::Full, crate::look::ShadowLevels::Full, false);
+        let draw_src = format!("{lighting}\n{types}\n{}", rock_draw);
+        let draw_mod = crate::pipeline_threads::module(&d, Some("rock_draw.wgsl"), &draw_src);
+        // the clipped scans (an open scan's frayed rim, a discard) take the props' lighter city shader
+        // (the ambient volume's plane, the cascades without the far map): with play mode's look
+        // compiled in, Apple's compiler service dies on the full one (XPC_ERROR_CONNECTION_INTERRUPTED,
+        // as it does on the props' cut-outs: look.rs `ShadowLevels`)
+        let clip_src = format!("{}\n{types}\n{}", crate::look::city_shader_source_variant_probes(crate::ambient::ShaderLevels::Plane, crate::look::ShadowLevels::Near, false), rock_draw);
+        let clip_mod = crate::pipeline_threads::module(&d, Some("rock_draw.wgsl (clipped)"), &clip_src);
+        let draw_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("gc-rock-draw"), bind_group_layouts: &[Some(&draw_bgl), Some(&main_bgl), Some(&data_bgl)], immediate_size: 0 });
+        let attrs = [
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Snorm8x4, offset: 12, shader_location: 1 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 16, shader_location: 2 },
+        ];
+        let stride = std::mem::size_of::<GcVertex>() as u64;
+                // the city pass's targets: colour, and the debug ids when the renderer writes them
+        let make = |label: &str, fs_entry: &str, draw_mod: &wgpu::ShaderModule| {
+            let color = wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
+            let ids = wgpu::ColorTargetState { format: IDS_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
+            let targets_ids = [Some(color.clone()), Some(ids)];
+            let targets = [Some(color)];
+            let entry_name = if debug_ids { format!("{fs_entry}_ids") } else { fs_entry.to_string() };
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&draw_layout),
+                vertex: wgpu::VertexState { module: &draw_mod, entry_point: Some("rock_vs"), compilation_options: Default::default(), buffers: &[Some(wgpu::VertexBufferLayout { array_stride: stride, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attrs })] },
+                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+                depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH_FORMAT, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Greater), stencil: Default::default(), bias: Default::default() }),
+                multisample: wgpu::MultisampleState { count: sample_count, ..Default::default() },
+                fragment: Some(wgpu::FragmentState { module: &draw_mod, entry_point: Some(&entry_name), compilation_options: Default::default(), targets: if debug_ids { &targets_ids } else { &targets } }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let opaque = make("gc-rock-opaque", "rock_fs", &draw_mod);
+        let clipped = make("gc-rock-clipped", "rock_fs_clip", &clip_mod);
         let shadow_src = format!("{types}\n{}", rock_shadow);
-        let shadow_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rock_shadow.wgsl"), source: wgpu::ShaderSource::Wgsl(shadow_src.into()) });
+        let shadow_mod = crate::pipeline_threads::module(&d, Some("rock_shadow.wgsl"), &shadow_src);
         let shadow_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("gc-rock-shadow"), bind_group_layouts: &[Some(&view_bgl), None, Some(&data_bgl)], immediate_size: 0 });
         let shadow_attrs = [attrs[0], attrs[1]];
         let shadow_pipe = |label: &str, clip: bool, bias: wgpu::DepthBiasState| {
@@ -618,6 +625,10 @@ impl RockGpu {
         let shadow_clip = shadow_pipe("gc-rock-shadow-clip", true, Default::default());
         let shadow_sloped = shadow_pipe("gc-rock-shadow (slope bias)", false, sloped_bias);
         let shadow_clip_sloped = shadow_pipe("gc-rock-shadow-clip (slope bias)", true, sloped_bias);
+        LabRocks { cull: [cull_s, cull_c], draw: [opaque, clipped], shadow: [shadow, shadow_clip, shadow_sloped, shadow_clip_sloped] }
+            })
+        };
+        let LabRocks { cull: [cull_s, cull_c], draw: [opaque, clipped], shadow: [shadow, shadow_clip, shadow_sloped, shadow_clip_sloped] } = pipes;
         let bytes = [&vbuf, &ibuf, &rocks_buf, &visible, &args, &args_template, &stats, &tris_buf, &kinds_buf, &params_s, &params_c, &frame].iter().map(|b| b.size()).sum::<u64>() + tex_bytes;
         let stats_on = false;
         let build_ms = t0.elapsed().as_secs_f64() * 1e3;
@@ -656,6 +667,7 @@ impl RockGpu {
             shadow_clip,
             shadow_sloped,
             shadow_clip_sloped,
+            lab,
             camera_late: AtomicBool::new(false),
             stats_on,
             frames: AtomicU32::new(0),
@@ -768,5 +780,31 @@ impl RockGpu {
         pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
         let (s, sc) = if sloped { (&self.shadow_sloped, &self.shadow_clip_sloped) } else { (&self.shadow, &self.shadow_clip) };
         self.draws(pass, 1 + cascade as u64, s, sc);
+    }
+}
+
+/// (the resident lab) The rocks' pipelines: the cull (plain, HZB), the draws (opaque, clipped),
+/// the sun casters (plain, clipped, each with the slope bias).
+pub(crate) struct LabRocks {
+    cull: [wgpu::ComputePipeline; 2],
+    draw: [wgpu::RenderPipeline; 2],
+    shadow: [wgpu::RenderPipeline; 4],
+}
+
+impl RockGpu {
+    /// (the resident lab) The pipelines built again from the shader sources in force.
+    pub(crate) fn lab_pipes_build(&self) -> Option<LabRocks> {
+        self.lab.as_ref().map(|b| b())
+    }
+
+    /// (the resident lab) Draw with `p` from now on; returns the pipelines drawn with until now.
+    pub(crate) fn lab_pipes_swap(&mut self, p: LabRocks) -> LabRocks {
+        use std::mem::replace as r;
+        let LabRocks { cull: [a, b], draw: [c, e], shadow: [f, g, h, k] } = p;
+        LabRocks {
+            cull: [r(&mut self.cull_s, a), r(&mut self.cull_c, b)],
+            draw: [r(&mut self.opaque, c), r(&mut self.clipped, e)],
+            shadow: [r(&mut self.shadow, f), r(&mut self.shadow_clip, g), r(&mut self.shadow_sloped, h), r(&mut self.shadow_clip_sloped, k)],
+        }
     }
 }

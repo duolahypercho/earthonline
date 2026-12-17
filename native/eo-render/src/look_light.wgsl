@@ -4036,13 +4036,15 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:SUPERMARKET+
     sky_loc_ng = ng;
 // sf:end
+    // Declared outside every switch block: `--restir-di` reads it (the pool terms below) even
+    // when `--pt-restir-di` is compiled out, where it stays 1 (raster keeps all its light).
+    var di_raster_keep = 1.0;
 // sf:PT_RESTIR_DI+
     // (`--pt-restir-di` / `--realtime-pt`) On opaque city G-buffer passes (`rtg_di_active`),
     // skip clustered per-light raster evaluation inside ReSTIR DI's 140 m reach and cross-fade
     // smoothly over 140..200 m. Eliminates `GSlot::L` (saving 8 B/px MRT bandwidth) and saves
     // fragment light-loop cost while keeping props, glass, agents, probes, and covered decks
     // 100% raster-lit.
-    var di_raster_keep = 1.0;
     if (rtg_di_active && frame.copy_step.z < 0.5 && look.ao_params.z < 9.5) {
         var di_skip_enc = glass && (m.flags & F_THIN_GLASS) != 0u;
 // sf:PT_RESTIR_DI&GARAGE_LIGHTS+

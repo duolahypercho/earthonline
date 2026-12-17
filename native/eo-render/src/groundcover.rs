@@ -59,6 +59,16 @@ fn waits_for_build() -> bool {
     std::env::args().any(|a| a == "--shots" || a == "--occlusion-check")
 }
 
+/// (the resident lab) The ground cover's pipelines: the lawn blades' and the sward's (draw,
+/// culls) and the rocks'.
+pub(crate) struct LabGround {
+    lawn: Option<(wgpu::RenderPipeline, [wgpu::ComputePipeline; 2])>,
+    sward: Option<(wgpu::RenderPipeline, [wgpu::ComputePipeline; 2])>,
+    rocks: Option<rock::LabRocks>,
+    /// the lawn blades' and the sward's velocity passes, once made.
+    vel: [Option<wgpu::RenderPipeline>; 2],
+}
+
 impl GroundCover {
     fn rock(&self) -> Option<&rock::RockGpu> {
         self.rock.get().and_then(|r| r.as_ref())
@@ -70,6 +80,38 @@ impl GroundCover {
 
     fn sward(&self) -> Option<&crate::lawn_blades::sward::SwardGpu> {
         self.sward.get().and_then(|l| l.as_ref())
+    }
+
+    /// (the resident lab) The lawn blades' and the sward's draws and culls, and the rocks'
+    /// pipelines, built again (those the ground cover has).
+    pub(crate) fn lab_draw_build(&self) -> LabGround {
+        LabGround {
+            lawn: self.lawn().and_then(|l| Some((l.lab_draw_build()?, l.lab_cull_build()))),
+            sward: self.sward().and_then(|l| Some((l.lab_draw_build()?, l.lab_cull_build()))),
+            rocks: self.rock().and_then(|r| r.lab_pipes_build()),
+            vel: [self.lawn().and_then(|l| l.lab_vel_build()), self.sward().and_then(|l| l.lab_vel_build())],
+        }
+    }
+
+    /// (the resident lab) Draw with `p` (those given) from now on; returns those drawn with
+    /// until now. The rocks are swapped only once no worker holds them.
+    pub(crate) fn lab_draw_swap(&mut self, p: LabGround) -> LabGround {
+        let LabGround { lawn, sward, rocks, vel: [lawn_vel, sward_vel] } = p;
+        LabGround {
+            lawn: lawn.and_then(|(d, c)| {
+                let l = self.lawn.get_mut()?.as_mut()?;
+                Some((l.lab_draw_swap(d), l.lab_cull_swap(c)))
+            }),
+            sward: sward.and_then(|(d, c)| {
+                let l = self.sward.get_mut()?.as_mut()?;
+                Some((l.lab_draw_swap(d), l.lab_cull_swap(c)))
+            }),
+            rocks: rocks.and_then(|p| Some(Arc::get_mut(&mut self.rock)?.get_mut()?.as_mut()?.lab_pipes_swap(p))),
+            vel: [
+                lawn_vel.and_then(|p| Some(self.lawn.get_mut()?.as_mut()?.lab_vel_swap(p))),
+                sward_vel.and_then(|p| Some(self.sward.get_mut()?.as_mut()?.lab_vel_swap(p))),
+            ],
+        }
     }
 
     /// Initialize the GPU near-field 3D manicured lawn blades from the static scene

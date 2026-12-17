@@ -1,6 +1,21 @@
 use super::*;
 
 #[test]
+fn a_restart_snapshot_gives_back_feet_and_yaw_and_rejects_bad_poses() {
+    let dir = std::env::temp_dir().join(format!("eo-resume-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("snap.json");
+    std::fs::write(&path, r#"{"player":{"feet":[1.5,20.25,-3],"yaw":0.75},"values":{}}"#).unwrap();
+    let (feet, yaw) = resume_pose(&path).unwrap();
+    assert_eq!((feet, yaw), (glam::DVec3::new(1.5, 20.25, -3.), 0.75));
+    std::fs::write(&path, r#"{"player":{"feet":[1,2],"yaw":0}}"#).unwrap();
+    assert!(resume_pose(&path).is_err());
+    std::fs::write(&path, r#"{"player":null}"#).unwrap();
+    assert!(resume_pose(&path).is_err());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn thirty_connections_share_one_socket_and_receive_their_own_reply() {
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixStream;

@@ -143,6 +143,7 @@ pub(crate) mod scene_cards; // the visual gate's eight scene cards (`--scene-car
 mod scale_card; // the scale check card (`--scale-card`)
 mod depth_probe; // the scale card's read of the scene depth
 mod clip; // moving clips along camera paths (`--clip FILE.json`)
+pub(crate) mod lab; // A/B jobs in one loaded world: the shared live game (`EO_LIVE_AB=1`) or a bench (`EO_LAB_DIR`)
 pub(crate) mod shots; // offscreen geo-referenced shots (`--shots FILE.json`); play.rs's tests read `look_digest`
 
 struct Segment {
@@ -608,10 +609,21 @@ fn summary(v: &[f64]) -> serde_json::Value {
     json!({ "median": percentile(v, 50.0), "p95": percentile(v, 95.0), "p99": percentile(v, 99.0), "min": percentile(v, 0.0), "max": percentile(v, 100.0), "n": v.len() })
 }
 
+// each pass's serial share: its end minus the previous pass's end in the frame's
+// order (Apple GPUs start a pass's clock while earlier passes still run, so
+// begin-to-end windows overlap; the serial shares add up to the frame). The lab reads it too.
+pub(crate) const SERIAL: [(&str, u32); 21] = [
+    ("cull", 0), ("shadow_cull", eo_render::look::Q_SHADOW_CULL), ("shadow_depth", eo_render::look::Q_SHADOW_DRAW), ("probe", eo_render::Q_PROBE),
+    ("cloud_shadow", eo_render::sky::Q_CLOUD_SHADOW), ("sky_lights", eo_render::sky::Q_SKY_LIGHTS), ("liquid_sim", eo_render::Q_LIQUID_SIM), ("city", 2), ("pyramid_late_cull", eo_render::Q_OCCLUSION),
+    ("late_city", eo_render::Q_LATE_DRAW), ("water_fft", eo_render::Q_WATER_FFT), ("water_copy_and_ppr", eo_render::Q_WATER_PPR), ("water_and_glass", eo_render::Q_WATER),
+    ("ao", eo_render::look::Q_AO), ("sky_fx_and_velocity", eo_render::sky::Q_SKY_FX), ("sky_volume", eo_render::sky::Q_SKY_VOLUME), ("sky_resolve", eo_render::sky::Q_SKY_RESOLVE),
+    ("sky_bloom", eo_render::sky::Q_SKY_BLOOM), ("wire_overlay", eo_render::Q_WIRE_OVERLAY), ("scene_meter", eo_render::Q_SCENE_METER), ("post", eo_render::look::Q_POST),
+];
+
 // The main timestamp set jumps from late opaque draws to the water passes.
 // Lighting timestamps share its GPU clock. Split that interval separately
 // so the original serial shares stay comparable with earlier builds.
-const LATE_TO_WATER: [&str; 6] = ["lighting_before_composite", "rt_composite", "city_rest", "water_fft", "water_copy_and_ppr", "water_and_glass"];
+pub(crate) const LATE_TO_WATER: [&str; 6] = ["lighting_before_composite", "rt_composite", "city_rest", "water_fft", "water_copy_and_ppr", "water_and_glass"];
 
 fn late_to_water(start: u64, lights: &[u64], frame: &[u64]) -> Option<[u64; LATE_TO_WATER.len()]> {
     use eo_render::lighting as l;
@@ -870,7 +882,8 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     let format = crate::display::capture_format(args.hdr && !args.perf.occlusion_check);
     let t_r = Instant::now();
     // the check renders object ids (ground truth).
-    let (renderer, bases) = make_renderer(&ctx, &mut world, args, format, args.perf.occlusion_check)?;
+    #[allow(unused_mut)] // (`EO_LAB_DIR`) the lab rebuilds passes in place
+    let (mut renderer, bases) = make_renderer(&ctx, &mut world, args, format, args.perf.occlusion_check)?;
     crate::perf_log::log_config("bench", &ctx, args, &renderer);
     eprintln!("startup: gpu ready at {:.0} ms, renderer {:.0} ms", t_r.duration_since(process_start).as_secs_f64() * 1e3, t_r.elapsed().as_secs_f64() * 1e3);
     crate::startup::phase("gpu: renderer", t_r);
@@ -1034,6 +1047,11 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     let first_settle_ms = settle_p(&ctx, &renderer, &world, &mut models, Some(&mut props), &first_cam, 600.0)?;
     if !agents.wait_ready(&ctx, &renderer, crate::agents::AgentRuntime::focus_of(first_cam.eye, first_cam.forward()), 300.0) {
         eprintln!("agents: not ready after 300 s ({:?}); paths run without them", agents.errors); // agents
+    }
+    // (`EO_LAB_DIR=<dir>`) the resident lab: the world loaded once, then shader A/B jobs from <dir>/queue (bench/lab.rs).
+    if let Some(dir) = lab::requested() {
+        let mut io = lab::Io { ctx: &ctx, renderer: &mut renderer, world: &world, models: &mut models, props: &mut props, agents: &mut agents, args, color: &color, attach, resolve, targets: &targets, segs: &segs, here: None, world_s: args.look.sky.world_time_s };
+        return lab::run(&mut io, &dir);
     }
     // matched captures (`EO_CAPTURE_POSES=<file>` renders a pose file; `--capture-park` renders the park cameras): each pose settled, then captured.
     let poses_env = std::env::var("EO_CAPTURE_POSES").ok();
@@ -1651,13 +1669,6 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         // each pass's serial share: its end minus the previous pass's end in the frame's
         // order (Apple GPUs start a pass's clock while earlier passes still run, so
         // begin-to-end windows overlap; the serial shares add up to the frame).
-        const SERIAL: [(&str, u32); 21] = [
-            ("cull", 0), ("shadow_cull", eo_render::look::Q_SHADOW_CULL), ("shadow_depth", eo_render::look::Q_SHADOW_DRAW), ("probe", eo_render::Q_PROBE),
-            ("cloud_shadow", eo_render::sky::Q_CLOUD_SHADOW), ("sky_lights", eo_render::sky::Q_SKY_LIGHTS), ("liquid_sim", eo_render::Q_LIQUID_SIM), ("city", 2), ("pyramid_late_cull", eo_render::Q_OCCLUSION),
-            ("late_city", eo_render::Q_LATE_DRAW), ("water_fft", eo_render::Q_WATER_FFT), ("water_copy_and_ppr", eo_render::Q_WATER_PPR), ("water_and_glass", eo_render::Q_WATER),
-            ("ao", eo_render::look::Q_AO), ("sky_fx_and_velocity", eo_render::sky::Q_SKY_FX), ("sky_volume", eo_render::sky::Q_SKY_VOLUME), ("sky_resolve", eo_render::sky::Q_SKY_RESOLVE),
-            ("sky_bloom", eo_render::sky::Q_SKY_BLOOM), ("wire_overlay", eo_render::Q_WIRE_OVERLAY), ("scene_meter", eo_render::Q_SCENE_METER), ("post", eo_render::look::Q_POST),
-        ];
         let mut serial: Vec<Vec<f64>> = vec![vec![]; SERIAL.len()];
         let mut water_detail = [const { Vec::new() }; LATE_TO_WATER.len()];
         let (mut occ_ms, mut late_draw, mut early_draw) = (vec![], vec![], vec![]); // occlusion
@@ -2625,6 +2636,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     out["traced_windows"] = serde_json::json!(eo_render::rt_reflect::traced_windows_from_args()); // the windows the traced glass meets (`--traced-windows`)
     out["car_rt"] = serde_json::json!(eo_render::agents::car_rt()); // the near cars' traced reflections (`--car-rt`)
     out["car_rt_maps"] = serde_json::json!(eo_render::agents::car_rt_maps()); // their paint from per-car traced maps (`--car-rt-maps`)
+    out["car_split"] = serde_json::json!(eo_render::agents::car_split()); // their pipelines per list (`--car-split`)
     out["rt_shadows"] = serde_json::json!(args.look.rt_shadows); // primary hardware RT sun shadows (`--rt-shadows`)
     out["rt_local_lights"] = serde_json::json!(args.look.rt_local_lights); // real `lt_frame` local lights inside `RtScene` (`--rt-local-lights`)
     out["neon_lights"] = serde_json::json!(args.look.sky.neon_lights); // analytical neon sign local lights & wet streaks (`--neon-lights`)
@@ -3175,6 +3187,9 @@ pub(crate) fn write_png(path: &std::path::Path, w: u32, h: u32, rgba: &[u8]) -> 
     let mut enc = png::Encoder::new(file, w, h);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
+    if lab::Host::requested() {
+        enc.set_compression(png::Compression::Fast); // (someone waits for it: larger files, the same pixels)
+    }
     enc.write_header()?.write_image_data(rgba)?;
     Ok(())
 }

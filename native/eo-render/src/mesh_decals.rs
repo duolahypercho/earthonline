@@ -63,6 +63,8 @@ struct Uniforms {
 
 pub struct MeshDecalsGpu {
     pipeline: wgpu::RenderPipeline,
+    /// (the resident lab) the draw's builder, kept.
+    lab: crate::lab::Builder<wgpu::RenderPipeline>,
     uniform_buf: wgpu::Buffer,
     instance_buf: wgpu::Buffer,
     bg: wgpu::BindGroup,
@@ -70,12 +72,17 @@ pub struct MeshDecalsGpu {
 }
 
 impl MeshDecalsGpu {
+    /// (the resident lab) The draw built again from the shader sources in force.
+    pub(crate) fn lab_pipe_build(&self) -> Option<wgpu::RenderPipeline> {
+        self.lab.as_ref().map(|b| b())
+    }
+
+    /// (the resident lab) Draw with `p` from now on; returns the pipeline drawn with until now.
+    pub(crate) fn lab_pipe_swap(&mut self, p: wgpu::RenderPipeline) -> wgpu::RenderPipeline {
+        std::mem::replace(&mut self.pipeline, p)
+    }
+
     pub fn new(device: &wgpu::Device, color_format: wgpu::TextureFormat, msaa: u32) -> Self {
-        let src = crate::wgsl!("mesh_decals.wgsl");
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("mesh_decals.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(src.into()),
-        });
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mesh-decals-bgl"),
             entries: &[
@@ -126,7 +133,17 @@ impl MeshDecalsGpu {
             bind_group_layouts: &[Some(&bgl)],
             immediate_size: 0,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        // (the resident lab keeps this builder to build the draw again)
+        let (pipeline, lab) = {
+            let (device, layout) = (device.clone(), layout.clone());
+            crate::lab::built(move || {
+        let device = &device;
+        let src = crate::wgsl!("mesh_decals.wgsl");
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("mesh_decals.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(src.into()),
+        });
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("mesh-decals-pipe"),
             layout: Some(&layout),
             vertex: wgpu::VertexState {
@@ -161,8 +178,10 @@ impl MeshDecalsGpu {
             multisample: wgpu::MultisampleState { count: msaa.max(1), mask: !0, alpha_to_coverage_enabled: false },
             multiview_mask: None,
             cache: None,
-        });
-        Self { pipeline, uniform_buf, instance_buf, bg, count: Mutex::new(0) }
+        })
+            })
+        };
+        Self { pipeline, lab, uniform_buf, instance_buf, bg, count: Mutex::new(0) }
     }
 
     pub fn set_decals(&self, queue: &wgpu::Queue, decals: &[MeshDecal]) {

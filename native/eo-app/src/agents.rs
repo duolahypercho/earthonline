@@ -2846,6 +2846,8 @@ pub struct AgentRuntime {
     traffic_obstacle: Option<TrafficObstacle>,
     on_foot_player: Option<TrafficObstacle>,
     pub lib: Option<Arc<Library>>,
+    /// What `lib` was loaded from (None until the load starts; remote and test runtimes too).
+    pub(crate) recipe: Option<LibraryRecipe>,
     traffic_models: Option<TrafficModels>,
     lib_rx: Option<Receiver<Result<(Library, TrafficModels, Option<String>, Option<crate::trains::Network>), String>>>,
     sim_rx: Option<Receiver<Result<(SimWorld, Arc<eo_sim::native::NativeSource>), String>>>,
@@ -3220,7 +3222,133 @@ fn greeting_target(slots: &[eo_agents::feed::WalkerSlot], feet: glam::DVec3, yaw
     }).min_by(|a,b|a.1.total_cmp(&b.1)).map(|(id,_)|id)
 }
 
+type Loaded = (Library, TrafficModels, Option<String>, Option<crate::trains::Network>);
+
+/// What the agent library was loaded from at start: the same cook again (the live A/B's second
+/// set, bench/lab/library.rs) gives the same models in the same order.
+#[derive(Clone)]
+pub(crate) struct LibraryRecipe {
+    repo: std::path::PathBuf,
+    cache: Option<std::path::PathBuf>,
+    people: eo_agents::library::PeopleSource,
+    cook: eo_agents::library::CookOptions,
+    opts: AgentOpts,
+    player_spec: Option<String>,
+    test_character: Option<eo_agents::test_characters::Selection>,
+    coupe: Option<eo_agents::library::local_coupe::LocalCoupe>,
+    rail_ground: Ground,
+}
+
+impl LibraryRecipe {
+    /// The library with `replaced`'s vehicle files in place (none: the start's own load), and
+    /// the vehicles' footprints handed to `footprints`.
+    /// The library alone, with `replaced`'s vehicle files in place.
+    pub(crate) fn library(&self, replaced: &std::collections::BTreeMap<String, std::path::PathBuf>) -> Result<Library> {
+        self.load(replaced, None).map(|l| l.0)
+    }
+
+    fn load(&self, replaced: &std::collections::BTreeMap<String, std::path::PathBuf>, footprints: Option<&Arc<FootprintSlot>>) -> Result<Loaded> {
+        // (`--people-contact`) the people's contact anchors, made at load (never cached);
+        // (`--people-capsules`) their body capsules in their place.
+        Library::load_replacing(&self.repo, self.cache.as_deref(), &self.people, self.cook, replaced).and_then(|mut lib| {
+            if let Some(seed) = self.opts.npc.human_generator {
+                let preset = self.player_spec.as_deref().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+                if let Some(&model) = lib.meta.people_models.get(preset) {
+                    lib.meta.player_model = model;
+                }
+                lib.generator = Some(eo_agents::wardrobe::Generator::new(seed));
+                eprintln!("startup: human generator {} {:.1} ms, {} original models, seed {seed}",
+                    if lib.from_cache { "warm" } else { "cold" }, lib.load_ms, lib.meta.people_models.len());
+            }
+            let traffic_models = TrafficModels::load(&lib)?;
+            let report = match scale_report_from_library(&lib, &traffic_models.catalog) {
+                Ok(r) => Some(Arc::new(r)),
+                Err(e) => {
+                    eprintln!("agents: live vehicle footprints unavailable: {e:#}");
+                    None
+                }
+            };
+            if let Some(slot) = footprints { slot.set(report); }
+            // Keep the private model out of traffic selection, scale reports and disk caches.
+            if let Some(coupe) = self.coupe.clone() {
+                coupe.install(&mut lib, self.cook)?;
+            }
+            // Attach ground shadow anchors unconditionally at library load so EVERY
+            // NPC (Embarcadero SubwayLife extra_people, Golden Gate Bridge corridor
+            // walkers, Bay Market shoppers, and city pedestrians) carries grounded
+            // soft contact anchors (or full 13-capsule anchors under `--people-capsules`).
+            if eo_render::agents::people_capsules() {
+                eo_agents::people::add_capsule_anchors(&mut lib);
+            } else {
+                eo_agents::people::add_contact_anchors(&mut lib);
+            }
+            let mut issue = self.test_character.as_ref().and_then(|selection| {
+                lib.install_test_player(selection).err().map(|e| format!("test character {}: {e:#}", selection.id))
+            });
+            if eo_agents::hero_locomotion::enabled() {
+                match lib.install_hero_locomotion(self.cache.as_deref()) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        eprintln!(
+                            "agents: --hero-locomotion unavailable: {}",
+                            eo_data::external::HERO_MOTIONS.looked_in()
+                        );
+                    }
+                    Err(e) => {
+                        let msg = format!("hero locomotion: {e:#}");
+                        eprintln!("agents: {msg}");
+                        if issue.is_none() {
+                            issue = Some(msg);
+                        }
+                    }
+                }
+            }
+            // Always attach the lightweight 55-joint live player rig when `hero_locomotion`
+            // isn't active so stair climbing/descending IK, door/button reach IK, and smooth
+            // sofa/chair sitting work with zero external motion-pack dependency.
+            if lib.hero_locomotion.is_none() {
+                let _ = lib.install_player_live_rig();
+            }
+            let trains = if crate::trains::enabled() {
+                Some(crate::trains::Network::load(&mut lib, &self.repo, self.cache.as_deref(), self.rail_ground.clone())?)
+            } else { None };
+            Ok((lib, traffic_models, issue, trains))
+        })
+    }
+}
+
+/// The shader features a library's pipelines are made with. Workshop maps are embedded in the
+/// agent atlas: specialize only this library, leaving the city's quality preset alone.
+pub(crate) fn library_features(lib: &Library) -> eo_render::look::ShaderFeatures {
+    let mut features = eo_render::look::shader_features();
+    if lib.meta.workshop_id.is_some() {
+        use eo_render::brdf::PbrFeatures;
+        if !lib.gltf_maps.is_empty() && !features.pbr.materials()
+            && !features.pbr.has(PbrFeatures::SKIP_MAPS)
+        {
+            features.pbr.0 |= PbrFeatures::GLTF;
+        }
+    }
+    features
+}
+
 impl AgentRuntime {
+    /// What the runtime sets on a new agent renderer: the heroes' budget, the bores' pipelines.
+    pub(crate) fn dress_gpu(&self, a: &eo_render::agents::AgentsGpu) {
+        if self.opts.npc.any_hero() {
+            let (radius_m, max_slots) = if self.opts.hero_hyper {
+                (eo_render::people_hero::HERO_DRAW_RADIUS_M, eo_render::people_hero::HERO_MAX_INSTANCES)
+            } else {
+                (eo_render::people_hero::HERO_PLAY_DRAW_RADIUS_M, eo_render::people_hero::HERO_PLAY_MAX_SLOTS)
+            };
+            a.set_hero_draw_budget(radius_m, max_slots);
+        }
+        // (`--tunnels`) the cars in a tunnel's bore lit by the bore: their pipelines
+        if self.structures.as_ref().is_some_and(|s| !s.bores().is_empty()) {
+            a.enable_bores();
+        }
+    }
+
     /// Start loading (library, simulation network) around `focus` = (x, z, yaw).
     pub fn start(world: &World, args: &Args, focus: [f64; 3]) -> Self {
         Self::start_mode(world, args, focus, false, None)
@@ -3378,6 +3506,7 @@ impl AgentRuntime {
             fauna: None,
             npc_interact: false,
             stolen_sim_vehicles: std::collections::HashSet::new(),
+            recipe: None,
         };
         if let Some(map) = &rt.walk_map {
             crate::dolores_visitors::register(&map.activities, &rt.ground, rt.decks.as_deref());
@@ -3443,79 +3572,15 @@ impl AgentRuntime {
             // (`--no-corridor-life`) SF outdoor human atlas calibration, slope/stair/carry gaits, and corridor props/dogs.
             corridor_life: eo_agents::corridor_life::enabled(),
         };
-        let rail_ground = rt.ground.clone();
+        let recipe = LibraryRecipe { repo, cache, people, cook, opts, player_spec, test_character, coupe, rail_ground: rt.ground.clone() };
+        rt.recipe = Some(recipe.clone());
         let footprints_slot = rt.model_footprints.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::Builder::new()
             .name("eo-agents-load".into())
             .spawn(move || {
                 let _fp_guard = FootprintGuard(footprints_slot.clone());
-                // (`--people-contact`) the people's contact anchors, made at load (never cached);
-                // (`--people-capsules`) their body capsules in their place.
-                let loaded = Library::load_opts(&repo, cache.as_deref(), &people, cook).and_then(|mut lib| {
-                    if let Some(seed) = opts.npc.human_generator {
-                        let preset = player_spec.as_deref().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
-                        if let Some(&model) = lib.meta.people_models.get(preset) {
-                            lib.meta.player_model = model;
-                        }
-                        lib.generator = Some(eo_agents::wardrobe::Generator::new(seed));
-                        eprintln!("startup: human generator {} {:.1} ms, {} original models, seed {seed}",
-                            if lib.from_cache { "warm" } else { "cold" }, lib.load_ms, lib.meta.people_models.len());
-                    }
-                    let traffic_models = TrafficModels::load(&lib)?;
-                    let report = match scale_report_from_library(&lib, &traffic_models.catalog) {
-                        Ok(r) => Some(Arc::new(r)),
-                        Err(e) => {
-                            eprintln!("agents: live vehicle footprints unavailable: {e:#}");
-                            None
-                        }
-                    };
-                    footprints_slot.set(report);
-                    // Keep the private model out of traffic selection, scale reports and disk caches.
-                    if let Some(coupe) = coupe {
-                        coupe.install(&mut lib, cook)?;
-                    }
-                    // Attach ground shadow anchors unconditionally at library load so EVERY
-                    // NPC (Embarcadero SubwayLife extra_people, Golden Gate Bridge corridor
-                    // walkers, Bay Market shoppers, and city pedestrians) carries grounded
-                    // soft contact anchors (or full 13-capsule anchors under `--people-capsules`).
-                    if eo_render::agents::people_capsules() {
-                        eo_agents::people::add_capsule_anchors(&mut lib);
-                    } else {
-                        eo_agents::people::add_contact_anchors(&mut lib);
-                    }
-                    let mut issue = test_character.as_ref().and_then(|selection| {
-                        lib.install_test_player(selection).err().map(|e| format!("test character {}: {e:#}", selection.id))
-                    });
-                    if eo_agents::hero_locomotion::enabled() {
-                        match lib.install_hero_locomotion(cache.as_deref()) {
-                            Ok(true) => {}
-                            Ok(false) => {
-                                eprintln!(
-                                    "agents: --hero-locomotion unavailable: {}",
-                                    eo_data::external::HERO_MOTIONS.looked_in()
-                                );
-                            }
-                            Err(e) => {
-                                let msg = format!("hero locomotion: {e:#}");
-                                eprintln!("agents: {msg}");
-                                if issue.is_none() {
-                                    issue = Some(msg);
-                                }
-                            }
-                        }
-                    }
-                    // Always attach the lightweight 55-joint live player rig when `hero_locomotion`
-                    // isn't active so stair climbing/descending IK, door/button reach IK, and smooth
-                    // sofa/chair sitting work with zero external motion-pack dependency.
-                    if lib.hero_locomotion.is_none() {
-                        let _ = lib.install_player_live_rig();
-                    }
-                    let trains = if crate::trains::enabled() {
-                        Some(crate::trains::Network::load(&mut lib, &repo, cache.as_deref(), rail_ground)?)
-                    } else { None };
-                    Ok((lib, traffic_models, issue, trains))
-                });
+                let loaded = recipe.load(&Default::default(), Some(&footprints_slot));
                 let _ = tx.send(loaded.map_err(|e| format!("{e:#}")));
             })
             .expect("spawn agent library loader");
@@ -4266,19 +4331,10 @@ impl AgentRuntime {
                             if let Some(body) = &lib.test_player {
                                 eprintln!("agents: loaded test character {} with {} clips", lib.meta.model_names[body.model as usize], body.rig.clip_count());
                             }
-                            // Workshop maps are embedded in the agent atlas. Specialize
-                            // only this library, leaving the city's quality preset alone.
-                            let mut features = eo_render::look::shader_features();
                             if let Some(id) = &lib.meta.workshop_id {
-                                use eo_render::brdf::PbrFeatures;
-                                if !lib.gltf_maps.is_empty() && !features.pbr.materials()
-                                    && !features.pbr.has(PbrFeatures::SKIP_MAPS)
-                                {
-                                    features.pbr.0 |= PbrFeatures::GLTF;
-                                }
-                                eprintln!("agents: registered workshop vehicle {id}, texture maps enabled: {}", features.pbr.maps());
+                                eprintln!("agents: registered workshop vehicle {id}, texture maps enabled: {}", library_features(&lib).pbr.maps());
                             }
-                            let attached = eo_render::look::with_shader_features(features, || {
+                            let attached = eo_render::look::with_shader_features(library_features(&lib), || {
                                 renderer.attach_agents_with(ctx, &lib, self.opts.car_detail)
                             });
                             if let Err(e) = attached {
@@ -4286,18 +4342,7 @@ impl AgentRuntime {
                                 eprintln!("agents: renderer failed: {e:#}");
                             }
                             if let Some(a) = renderer.agents.get() {
-                                if self.opts.npc.any_hero() {
-                                    let (radius_m, max_slots) = if self.opts.hero_hyper {
-                                        (eo_render::people_hero::HERO_DRAW_RADIUS_M, eo_render::people_hero::HERO_MAX_INSTANCES)
-                                    } else {
-                                        (eo_render::people_hero::HERO_PLAY_DRAW_RADIUS_M, eo_render::people_hero::HERO_PLAY_MAX_SLOTS)
-                                    };
-                                    a.set_hero_draw_budget(radius_m, max_slots);
-                                }
-                                // (`--tunnels`) the cars in a tunnel's bore lit by the bore: their pipelines
-                                if self.structures.as_ref().is_some_and(|s| !s.bores().is_empty()) {
-                                    a.enable_bores();
-                                }
+                                self.dress_gpu(a);
                             }
                             self.lib_ready_ms = Some(self.started.elapsed().as_secs_f64() * 1e3);
                             self.traffic_models = Some(traffic_models);
@@ -6624,6 +6669,7 @@ mod tests {
             fauna: None,
             npc_interact: false,
             stolen_sim_vehicles: std::collections::HashSet::new(),
+            recipe: None,
         };
 
         // Disabled runtime is immediately ready and never failed.

@@ -236,10 +236,55 @@ pub struct ProbeGpu {
     count_mapped: Arc<AtomicU8>,
     face_counts_on: bool,
     pipeline: wgpu::RenderPipeline,
+    /// the face pass's colour and depth formats (the resident lab builds it again).
+    formats: (wgpu::TextureFormat, wgpu::TextureFormat),
     pub sampler: wgpu::Sampler,
     state: Mutex<State>,
     object_count: u32,
     pub bytes: u64,
+}
+
+/// A probe's face pass: the city's draw (`module`, the probe's lean city shader), one sample,
+/// into a face of `format`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn face_pipeline(d: &wgpu::Device, label: &str, layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, stride: u64, attrs: &[wgpu::VertexAttribute], depth_format: wgpu::TextureFormat, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+    d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some("vs"),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout { array_stride: stride, step_mode: wgpu::VertexStepMode::Vertex, attributes: attrs })],
+        },
+        primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: depth_format,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Greater),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState { count: 1, ..Default::default() },
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some("fs"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// (the resident lab) What the city's probe face passes are made from: the lean city shader's
+/// features, the city's draw layout, its vertex stride and attributes.
+pub(crate) type LabFace = (crate::look::ShaderFeatures, wgpu::PipelineLayout, u64, Vec<wgpu::VertexAttribute>);
+
+/// (the resident lab) The scene probe's pipelines: cull, count, fill, levels, lobe; the face pass.
+pub(crate) struct LabProbe {
+    computes: [wgpu::ComputePipeline; 5],
+    face: wgpu::RenderPipeline,
 }
 
 pub struct ProbeInit<'a> {
@@ -258,6 +303,35 @@ pub struct ProbeInit<'a> {
 }
 
 impl ProbeGpu {
+    /// (the resident lab) The pipelines built again from the WGSL in force; the face pass with
+    /// `module` (the lean city shader made again) over `face`'s layout.
+    pub(crate) fn lab_pipes_build(&self, face: &LabFace, module: &wgpu::ShaderModule) -> LabProbe {
+        use crate::lab::compute_again as again;
+        let d = &self.device;
+        let cull = crate::wgsl!("probe_cull.wgsl").to_string();
+        let fill = format!("{}\n{}", crate::look::look_common_source(), crate::wgsl!("probe_fill.wgsl"));
+        LabProbe {
+            computes: [
+                again(d, &self.cull_pipeline, 1, "probe-cull", cull.clone(), "probe_cull"),
+                again(d, &self.count_pipeline, 1, "probe-cull", cull, "probe_count"),
+                again(d, &self.fill_pipeline, 1, "probe-fill", fill.clone(), "fill"),
+                again(d, &self.mip_pipeline, 1, "probe-fill", fill.clone(), "mip"),
+                again(d, &self.lobe_pipeline, 1, "probe-fill", fill, "lobe_sum"),
+            ],
+            face: face_pipeline(d, "probe-draw", &face.1, module, face.2, &face.3, self.formats.1, self.formats.0),
+        }
+    }
+
+    /// (the resident lab) Capture with `p` from now on; returns the pipelines used until now.
+    pub(crate) fn lab_pipes_swap(&mut self, p: LabProbe) -> LabProbe {
+        use std::mem::replace as r;
+        let [a, b, c, e, f] = p.computes;
+        LabProbe {
+            computes: [r(&mut self.cull_pipeline, a), r(&mut self.count_pipeline, b), r(&mut self.fill_pipeline, c), r(&mut self.mip_pipeline, e), r(&mut self.lobe_pipeline, f)],
+            face: r(&mut self.pipeline, p.face),
+        }
+    }
+
     pub fn new(d: &wgpu::Device, init: &ProbeInit) -> Self {
         let c = constants();
         let size = c.face_size;
@@ -310,7 +384,7 @@ impl ProbeGpu {
             label: Some("probe-cull-bgl"),
             entries: &[be(0, wgpu::BufferBindingType::Uniform), be(1, st(true)), be(2, st(true)), be(3, st(false)), be(4, st(false)), be(5, wgpu::BufferBindingType::Uniform)],
         });
-        let cull_module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("probe-cull"), source: wgpu::ShaderSource::Wgsl(crate::wgsl!("probe_cull.wgsl").into()) });
+        let cull_module = crate::pipeline_threads::module(d, Some("probe-cull"), crate::wgsl!("probe_cull.wgsl"));
         let cull_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("probe-cull-layout"), bind_group_layouts: &[Some(&cull_bgl)], immediate_size: 0 });
         let cull_pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("probe_cull"),
@@ -362,7 +436,7 @@ impl ProbeGpu {
             ],
         });
         let fill_src = format!("{}\n{}", crate::look::look_common_source(), crate::wgsl!("probe_fill.wgsl"));
-        let fill_module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("probe-fill"), source: wgpu::ShaderSource::Wgsl(fill_src.into()) });
+        let fill_module = crate::pipeline_threads::module(d, Some("probe-fill"), &fill_src);
         let fill_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("probe-fill-layout"), bind_group_layouts: &[Some(&fill_bgl)], immediate_size: 0 });
         let compute = |entry: &str| {
             d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -394,33 +468,7 @@ impl ProbeGpu {
         let lobe_bgs = [0, 1].map(|i| fbg(&level(i, 3), &level(i, MIPS - 1)));
 
         // The face pass: the city pipeline, single-sampled, into the HDR face.
-        let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("probe-draw"),
-            layout: Some(init.draw_layout),
-            vertex: wgpu::VertexState {
-                module: init.draw_module,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: init.vertex_stride, step_mode: wgpu::VertexStepMode::Vertex, attributes: init.attrs })],
-            },
-            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: init.depth_format,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Greater),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: wgpu::MultisampleState { count: 1, ..Default::default() },
-            fragment: Some(wgpu::FragmentState {
-                module: init.draw_module,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format: init.hdr_format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let pipeline = face_pipeline(d, "probe-draw", init.draw_layout, init.draw_module, init.vertex_stride, init.attrs, init.depth_format, init.hdr_format);
         let sampler = d.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("probe-sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -463,6 +511,7 @@ impl ProbeGpu {
             count_mapped: Arc::new(AtomicU8::new(COUNT_FREE)),
             face_counts_on: ProbeFaceCounts::wanted(),
             pipeline,
+            formats: (init.hdr_format, init.depth_format),
             sampler,
             state: Mutex::new(State { front_pos: None, front: 0, capturing: None, hour: f64::NAN, sky_up: f64::NAN, frame: 0, this_frame: None, lobe_pending: false, frozen: false, defer_run: 0, face_counts: None, count_asked: None, count_due: false, count_read_pos: None, last_written_face: None, stats: ProbeStats::default() }),
             object_count: init.object_count,

@@ -384,7 +384,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
     let (w, h) = (io.color.width(), io.color.height());
     let (tx, rx) = std::sync::mpsc::sync_channel::<(PathBuf, Vec<u8>)>(8);
     let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
-    let writers: Vec<_> = (0..4)
+    let writers: Vec<_> = (0..if super::lab::Host::requested() { 12 } else { 4 })
         .map(|_| {
             let rx = rx.clone();
             std::thread::spawn(move || -> Result<()> {

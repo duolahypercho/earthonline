@@ -1,0 +1,256 @@
+//! (CM1 of Docs/CAR-MATERIALS-PLAN.md) The cars' material harness: the shader's own
+//! code, cut from its sources, run on the GPU (compute, `metal_energy_tests::read_grid`),
+//! and the lamps' colours against the regulation's chromaticity boxes.
+//!
+//! - the paint's white furnace: a white base under the lacquer (look_light.wgsl, the
+//!   coat's own line) returns no more than the light it gets;
+//! - the flakes' glints: their count (agents_draw.wgsl `ag_cf_count`) averages to the plain
+//!   lobe's, and the far lights' speckle keeps its mean and is gone past the glint's pixel;
+//! - the lamps: CIE 1931 xy of each lamp colour against SAE J578's boxes as 49 CFR 571.108
+//!   S14.4.1.4.2 gives them. The working space (linear Rec. 709) cannot hold J578 red or
+//!   amber at all (asserted here); every lamp inside its box is CM2's (`#[ignore]`d test).
+//!
+//! Left for CM2: the glass's transmittance at normal incidence against its material value
+//! (look_light's thin-glass branch is not a function yet; see the plan's section 12).
+
+use crate::look::{ShaderFeatures, sf_select, with_shader_features};
+use crate::metal_energy_tests::read_grid;
+
+/// The function `name` as the source `src` writes it.
+fn cut(src: &str, name: &str) -> String {
+    let start = src.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("missing {name}"));
+    let body = &src[start..];
+    let end = body.find("\n}").unwrap_or_else(|| panic!("unterminated {name}"));
+    format!("{}\n", &body[..end + 2])
+}
+
+/// The lacquer over the base coat (look_light.wgsl, the cars' coat: `sky_coat`): its
+/// Fresnel at the eye and the line that lays it over what the base returned.
+const COAT_FRESNEL: &str = "        let fcc = 0.04 + 0.96 * pow(1.0 - nvc, 5.0);\n";
+const COAT_DFG: &str = "        let dfg_c = lk_dfg(nvc, ccr);\n";
+const COAT_LINE: &str = "        lit = lit * (1.0 - sky_coat * fcc) + sky_coat * (rad_c * (0.04 * dfg_c.x + dfg_c.y) * coat_occ + cc_dir + coat_l);\n";
+
+/// A white base coat under the lacquer, lit by unit radiance from every direction with
+/// nothing occluded, returns at most what it gets: the base's own lobe with its
+/// multiple scattering (`lk_dfg`, `lk_metal_scatter`: 1 for white) under the coat's
+/// Fresnel, plus the coat's own reflection. Over the eye's angle and the lacquer's
+/// roughness as the cars' shader bounds it (0.03, ag_surface's floor, to 0.7,
+/// `ag_topcoat`'s ceiling). Measured in CM1: up to 1.0139 at roughness 0.03 and n.v
+/// 0.58, 1.0083 at 0.14, under 1 from 0.37 (the coat's split-sum reflectance over its
+/// Schlick weight); CM2 brings it under the 1% stated here.
+#[test]
+#[ignore = "CM2: the lacquer over a white base returns up to 1.4% more than it gets at roughness 0.03"]
+fn car_paint_white_furnace_returns_no_more_than_it_gets() {
+    let raw = crate::wgsl!("look_light.wgsl");
+    for line in [COAT_FRESNEL, COAT_DFG, COAT_LINE] {
+        assert!(raw.contains(line), "the coat's line in look_light.wgsl: {line}");
+    }
+    assert_eq!(raw.matches(COAT_LINE).count(), 1, "one car coat");
+    let light = with_shader_features(ShaderFeatures { surface_lighting: true, ..ShaderFeatures::NONE }, || sf_select(raw));
+    let src = format!(
+        "{}{}
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) grid: vec3u) {{
+    let ccr = mix(0.03, 0.7, f32(id.x) / f32(grid.x - 1u));
+    let nvc = mix(0.02, 1.0, f32(id.y) / f32(grid.y - 1u));
+    let dfg_b = lk_dfg(nvc, 0.35);
+    var lit = vec3f(dfg_b.x + dfg_b.y) + lk_metal_scatter(vec3f(1.0), dfg_b);
+    let base = lit;
+    let sky_coat = 1.0;
+    let rad_c = vec3f(1.0);
+    let coat_occ = 1.0;
+    let cc_dir = vec3f(0.0);
+    let coat_l = vec3f(0.0);
+{COAT_FRESNEL}{COAT_DFG}{COAT_LINE}    let i = 2u * (id.y * grid.x + id.x);
+    results[i] = vec4f(lit, fcc);
+    results[i + 1u] = vec4f(base, 0.04 * dfg_c.x + dfg_c.y);
+}}
+",
+        cut(&light, "lk_dfg"),
+        cut(&light, "lk_metal_scatter"),
+    );
+    const ROUGH: u32 = 25;
+    const VIEWS: u32 = 50;
+    let Some(got) = read_grid(src, ROUGH, VIEWS) else { return };
+    // estimate, measured in CM1: the split-sum fit's own error over this range
+    const TOL: f32 = 0.01;
+    let (mut most, mut least, mut at) = (0.0f32, f32::MAX, (0, 0));
+    let mut by_rough = [0.0f32; ROUGH as usize];
+    for (i, row) in got.iter().enumerate() {
+        assert!(row.iter().all(|x| x.is_finite()), "non-finite at {i}: {row:?}");
+        let e = row[0];
+        assert!((row[4] - 1.0).abs() < 1e-4, "the white base returns all it gets: {row:?}");
+        by_rough[i % ROUGH as usize] = by_rough[i % ROUGH as usize].max(e);
+        if e > most {
+            most = e;
+            at = (i as u32 % ROUGH, i as u32 / ROUGH);
+        }
+        least = least.min(e);
+    }
+    let rough = |s: u32| 0.03 + 0.67 * s as f32 / (ROUGH - 1) as f32;
+    eprintln!("car paint furnace: white base under the lacquer returns {least:.4} .. {most:.4} (most at roughness {:.3}, n.v {:.3})", rough(at.0), 0.02 + 0.98 * at.1 as f32 / (VIEWS - 1) as f32);
+    for (s, m) in by_rough.iter().enumerate().step_by(4) {
+        eprintln!("car paint furnace: lacquer roughness {:.3}: most {m:.4}", rough(s as u32));
+    }
+    assert!(most <= 1.0 + TOL, "the paint returns more than it gets: {most}");
+}
+
+/// The far lights' speckle (agents_draw.wgsl `ag_car_finish`): a fifth of a pixel's
+/// flakes x4, the rest x0.25, the mean kept; past the glint's pixel the plain lobe.
+const SPECKLE_LINE: &str = "            far = far * mix(1.0, select(0.25, 4.0, u < 0.2), k.fx.w * ag_cf_resolved(px));\n";
+
+/// The flakes' glints average to the plain lobe: `ag_cf_count` (the glints a pixel
+/// holds, drawn from a uniform `u` about the lobe's mean count `lam`) over `u`, and the
+/// far lights' speckle over `u`, near and past `AG_CF_GLINT_PX`.
+#[test]
+fn car_flake_glints_average_to_the_plain_lobe() {
+    let draw = crate::wgsl!("agents_draw.wgsl");
+    assert_eq!(draw.matches(SPECKLE_LINE).count(), 1, "the speckle's line in agents_draw.wgsl");
+    let glint_px = draw.lines().find(|l| l.starts_with("const AG_CF_GLINT_PX: f32 = ")).expect("AG_CF_GLINT_PX");
+    let src = format!(
+        "{glint_px}\n{}{}
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) grid: vec3u) {{
+    var LAMS = array<f32, 12>(0.01, 0.1, 0.5, 0.9, 0.99, 1.0, 1.5, 2.0, 3.0, 10.0, 100.0, 1000.0);
+    var PXS = array<f32, 12>(0.0, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0, 1.5, 2.0, 4.0, 10.0, 100.0);
+    const N: u32 = 8192u;
+    var sum = 0.0;
+    var low = 1e9;
+    if (id.y == 0u) {{
+        let lam = LAMS[id.x];
+        for (var j = 0u; j < N; j++) {{
+            let c = ag_cf_count(lam, (f32(j) + 0.5) / f32(N));
+            sum += c;
+            low = min(low, c);
+        }}
+        let i = 2u * (id.y * grid.x + id.x);
+        results[i] = vec4f(sum / f32(N) / lam, lam, low, 0.0);
+        results[i + 1u] = vec4f(0.0);
+    }} else {{
+        let px = PXS[id.x] * AG_CF_GLINT_PX;
+        var far = vec3f(1.0);
+        let k = vec4f(0.0, 0.0, 0.0, 1.0);
+        for (var j = 0u; j < N; j++) {{
+            let u = (f32(j) + 0.5) / f32(N);
+            sum += mix(1.0, select(0.25, 4.0, u < 0.2), k.w * ag_cf_resolved(px));
+            low = min(low, mix(1.0, select(0.25, 4.0, u < 0.2), k.w * ag_cf_resolved(px)));
+        }}
+        let i = 2u * (id.y * grid.x + id.x);
+        results[i] = vec4f(sum / f32(N), px, low, ag_cf_resolved(px));
+        results[i + 1u] = vec4f(far, 0.0);
+    }}
+}}
+",
+        cut(draw, "ag_cf_resolved"),
+        cut(draw, "ag_cf_count"),
+    );
+    let Some(got) = read_grid(src, 12, 2) else { return };
+    for row in &got[..12] {
+        let (ratio, lam) = (row[0], row[1]);
+        eprintln!("car flake glints: lam {lam}: mean count / lam {ratio:.4}");
+        if !(1.0..3.0).contains(&lam) {
+            assert!((ratio - 1.0).abs() < 0.01, "lam {lam}: the glints' mean is the lobe's ({ratio})");
+        }
+    }
+    for row in &got[12..] {
+        let (mean, px, low, resolved) = (row[0], row[1], row[2], row[3]);
+        eprintln!("car far speckle: px {px:.5} m: mean {mean:.4}, least {low:.3}, resolved {resolved:.3}");
+        assert!((mean - 1.0).abs() < 1e-3, "px {px}: the speckle keeps its mean ({mean})");
+        if px >= 0.002 {
+            assert!(mean == 1.0 && low == 1.0, "past the glint's pixel: the plain lobe, exactly ({mean}, {low})");
+        }
+    }
+}
+
+/// CIE 1931 xy of a linear Rec. 709 (sRGB primaries, D65) colour: IEC 61966-2-1's matrix.
+fn xy(rgb: [f32; 3]) -> (f32, f32) {
+    let [r, g, b] = rgb;
+    let x = 0.4124 * r + 0.3576 * g + 0.1805 * b;
+    let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let z = 0.0193 * r + 0.1192 * g + 0.9505 * b;
+    let s = x + y + z;
+    (x / s, y / s)
+}
+
+/// SAE J578's boxes as 49 CFR 571.108 (FMVSS No. 108) S14.4.1.4.2.1-3 gives them.
+fn j578_red(x: f32, y: f32) -> bool {
+    y <= 0.33 && y >= 0.98 - x // yellow boundary, purple boundary
+}
+
+fn j578_amber(x: f32, y: f32) -> bool {
+    y >= 0.39 && y >= 0.79 - 0.67 * x && y <= x - 0.12 // red, white and green boundaries
+}
+
+/// White: the red boundary (y = 0.38) bounds the yellowish end and the purple one
+/// (y = 0.05 + 0.75x) the bluish end, so below it is whichever of the two is lower.
+fn j578_white(x: f32, y: f32) -> bool {
+    (0.31..=0.50).contains(&x) && y <= 0.44 && y <= 0.15 + 0.64 * x && y >= (0.05 + 0.75 * x).min(0.38)
+}
+
+#[test]
+fn j578_boxes_hold_known_colours() {
+    // Display P3's red primary (SMPTE EG 432-1) is J578 red; Rec. 709's (ITU-R BT.709) is not
+    assert!(j578_red(0.680, 0.320) && !j578_red(0.640, 0.330));
+    // the spectrum at 590 nm (CIE 1931 2-degree observer) is J578 amber; Rec. 709's red is not
+    assert!(j578_amber(0.5752, 0.4242) && !j578_amber(0.640, 0.330));
+    // CIE illuminant A is J578 white; the 590 nm amber and D65's blue side past x 0.31 are not
+    assert!(j578_white(0.4476, 0.4074) && !j578_white(0.5752, 0.4242) && !j578_white(0.300, 0.320));
+    let (wx, wy) = xy([1.0, 1.0, 1.0]);
+    assert!((wx - 0.3127).abs() < 1e-3 && (wy - 0.3290).abs() < 1e-3, "the matrix's white is D65");
+    // No linear Rec. 709 colour is J578 red or amber: the red primary is the gamut's
+    // most saturated red, and the red-green edge passes below the amber box.
+    assert!(!j578_red(0.640, 0.330));
+    for t in 0..=100 {
+        let t = t as f32 / 100.0;
+        let (x, y) = (0.64 - 0.34 * t, 0.33 + 0.27 * t);
+        assert!(!j578_amber(x, y), "the gamut's red-green edge at ({x}, {y})");
+    }
+}
+
+/// The lamps' colours: the shader's LED colours and each lamp channel's (`HERO_LAMP`).
+fn lamp_colours() -> Vec<(&'static str, &'static str, [f32; 3])> {
+    let draw = crate::wgsl!("agents_draw.wgsl");
+    let constant = |name: &str| -> [f32; 3] {
+        let line = draw.lines().find(|l| l.starts_with(&format!("const {name}: vec3<f32> = vec3<f32>("))).unwrap_or_else(|| panic!("{name}"));
+        let v: Vec<f32> = line.split('(').nth(1).unwrap().trim_end_matches(");").split(',').map(|s| s.trim().parse().unwrap()).collect();
+        [v[0], v[1], v[2]]
+    };
+    let mut out = vec![("AG_CAR_LED_RED", "red", constant("AG_CAR_LED_RED")), ("AG_CAR_LED_AMBER", "amber", constant("AG_CAR_LED_AMBER"))];
+    if let Ok(js) = eo_agents::catalog::AgentsJs::load_fleet(false) {
+        let l = eo_agents::vehicles::LampColours::from_js(&js);
+        out.extend([("HERO_LAMP tail", "red", l.tail), ("HERO_LAMP brake", "red", l.brake), ("HERO_LAMP indicator", "amber", l.indicator), ("HERO_LAMP head", "white", l.head), ("HERO_LAMP reverse", "white", l.reverse)]);
+    }
+    out
+}
+
+/// The lamp colours' chromaticity, printed for the plan (CM1: the audit, no verdict).
+#[test]
+fn car_lamp_colours_chromaticity_audit() {
+    for (name, kind, rgb) in lamp_colours() {
+        let (x, y) = xy(rgb);
+        let inside = match kind {
+            "red" => j578_red(x, y),
+            "amber" => j578_amber(x, y),
+            _ => j578_white(x, y),
+        };
+        eprintln!("car lamp {name} ({kind}): linear {rgb:?} -> x {x:.4} y {y:.4}: {} J578 {kind}", if inside { "inside" } else { "outside" });
+    }
+}
+
+/// CM2: every lamp colour inside its J578 box (needs a working space wider than Rec. 709
+/// for red and amber: `j578_boxes_hold_known_colours`).
+#[test]
+#[ignore = "CM2: the lamps' colours in a working space that holds J578 red and amber"]
+fn car_lamp_colours_are_inside_their_j578_boxes() {
+    for (name, kind, rgb) in lamp_colours() {
+        let (x, y) = xy(rgb);
+        let inside = match kind {
+            "red" => j578_red(x, y),
+            "amber" => j578_amber(x, y),
+            _ => j578_white(x, y),
+        };
+        assert!(inside, "{name} ({kind}) at x {x:.4} y {y:.4}");
+    }
+}

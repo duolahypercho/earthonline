@@ -53,6 +53,26 @@ const ATTRS: [wgpu::VertexAttribute; 3] = [
 ];
 
 impl CityRecipe {
+    /// The glass's pipelines, (`--glass-rt`) the traced one first over `rt` (its layout, and
+    /// whether the park's bindings are stripped from its source), then the plain blend.
+    pub(crate) fn blend(&self, d: &wgpu::Device, features: look::ShaderFeatures, rt: Option<(&PipelineLayout, bool)>) -> (Option<RenderPipeline>, RenderPipeline) {
+        let rt = rt.map(|(layout, strip)| {
+            let t0 = std::time::Instant::now();
+            let raw = look::with_shader_features(features, || look::city_shader_source_blend_rt(&crate::rt_scene::city_blend_trace_wgsl(2)));
+            let src = if strip { crate::strip_park_bindings_for_blend_rt(raw) } else { raw };
+            let module = crate::pipeline_threads::module(&d, Some("draw-blend-rt"), &src);
+            let pipe = self.pipeline(d, layout, &module, "draw-blend-rt", true, false);
+            perf_log::log_shader("draw-blend-rt", &src, t0.elapsed().as_secs_f64() * 1e3);
+            pipe
+        });
+        let t0 = std::time::Instant::now();
+        let src = look::with_shader_features(features, look::city_shader_source_blend);
+        let module = crate::pipeline_threads::module(&d, Some("draw-blend"), &src);
+        let pipe = self.pipeline(d, &self.layout, &module, "draw-blend", true, false);
+        perf_log::log_shader("draw-blend", &src, t0.elapsed().as_secs_f64() * 1e3);
+        (rt, pipe)
+    }
+
     /// One city pipeline (the start-up build's `make_with_layout`).
     pub fn pipeline(&self, d: &wgpu::Device, layout: &PipelineLayout, module: &ShaderModule, label: &str, blend: bool, rt: bool) -> RenderPipeline {
         let color = wgpu::ColorTargetState {
@@ -123,7 +143,7 @@ impl CityRecipe {
         // (`VolumeClasses`) the twin for the class's objects no volume reaches
         let raw_csrc = if free { look::volume_free(raw_csrc) } else { raw_csrc };
         let csrc = if self.rt_live { rt_composite::ensure_rt_gbuf_wgsl(raw_csrc, self.rt_gi, self.rt_refl_on, self.rt_shad_on) } else { raw_csrc };
-        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(csrc.as_str().into()) });
+        let module = crate::pipeline_threads::module(&d, Some(label), &csrc);
         let pipe = self.pipeline(d, &self.layout, &module, label, false, false);
         perf_log::log_shader(label, &csrc, ct0.elapsed().as_secs_f64() * 1e3);
         let rt_pipe = self.rt_live.then(|| {
@@ -142,7 +162,7 @@ impl CityRecipe {
                 if class != look::CITY_GENERAL {
                     rt_csrc = rt_csrc.replacen("const LK_FRAG_SSR_ANY: bool = true;", "const LK_FRAG_SSR_ANY: bool = false;", 1);
                 }
-                let rt_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(rt_label), source: wgpu::ShaderSource::Wgsl(rt_csrc.as_str().into()) });
+                let rt_mod = crate::pipeline_threads::module(&d, Some(rt_label), &rt_csrc);
                 let p = self.pipeline(d, &self.layout, &rt_mod, rt_label, false, true);
                 perf_log::log_shader(rt_label, &rt_csrc, rt0.elapsed().as_secs_f64() * 1e3);
                 p
@@ -211,8 +231,8 @@ pub(crate) struct LiveGame {
 }
 
 impl LiveGame {
-    pub fn new(recipe: CityRecipe, materials: &[crate::GpuMaterial]) -> Self {
-        Self { recipe: Arc::new(recipe), materials: Arc::new(materials.to_vec()), current: Mutex::new(None) }
+    pub fn new(recipe: Arc<CityRecipe>, materials: &[crate::GpuMaterial]) -> Self {
+        Self { recipe, materials: Arc::new(materials.to_vec()), current: Mutex::new(None) }
     }
     pub fn current(&self) -> Option<Arc<GamePipes>> {
         self.current.lock().unwrap().clone()
@@ -268,7 +288,30 @@ impl crate::Renderer {
         }
     }
 
+    /// (the A/B jobs) Take the watched version out of the frame; `set_live_game` puts it back.
+    pub fn take_live_game(&self) -> Option<Arc<GamePipes>> {
+        let pipes = self.live_game.as_ref()?.current();
+        self.set_live_game(None);
+        pipes
+    }
+
     pub fn live_game_active(&self) -> bool {
         self.live_game.as_ref().is_some_and(|l| l.current.lock().unwrap().is_some())
+    }
+}
+
+impl crate::Renderer {
+    /// The passes a shader rebuild does not make anew count their frames from 0 again, so two
+    /// pictures of one view draw the same dither and ray seeds (the lab, with `align_frame_phase`).
+    pub fn lab_restart_frames(&self) {
+        if let Some(c) = &self.rt_contact {
+            c.restart();
+        }
+        if let Some(t) = self.hlod_trees.get() {
+            t.restart_phase();
+        }
+        if let Some(h) = self.agents.get().and_then(|a| a.hero()) {
+            h.restart_frames();
+        }
     }
 }

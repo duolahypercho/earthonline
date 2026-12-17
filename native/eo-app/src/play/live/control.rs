@@ -122,6 +122,11 @@ impl Session {
         cw: &mut CollisionWorld,
         visual: &mut crate::agents::PlayerVisual,
     ) {
+        // EO_LIVE_RESUME: put the player back where the previous process left it.
+        if let Some((feet, yaw)) = self.resume.take() {
+            crate::fly::teleport(player, cw, feet, yaw);
+            eprintln!("Earth live RESUMED feet {feet:.2} yaw {yaw:.3}");
+        }
         for (model, obj) in self.vehicles.drain(..) {
             let pos = glam::Vec3::from(obj.position).as_dvec3();
             let y = cw.surface_below(pos.x, pos.z, pos.y + 0.5);

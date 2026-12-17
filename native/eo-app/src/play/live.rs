@@ -121,6 +121,24 @@ pub(super) struct Session {
     seen: VecDeque<(String, String, String, Value)>,
     started: Option<Instant>,
     test_seconds: Option<u64>,
+    /// (`EO_LIVE_RESUME`, opt-in) feet and yaw saved by the previous live process.
+    resume: Option<(glam::DVec3, f64)>,
+}
+
+/// Read a restart snapshot written by `tools/earth_perf` (`player.feet`, `player.yaw`).
+fn resume_pose(path: &std::path::Path) -> Result<(glam::DVec3, f64)> {
+    let snap: Value = serde_json::from_slice(&std::fs::read(path)?)?;
+    let feet = snap["player"]["feet"]
+        .as_array()
+        .filter(|a| a.len() == 3)
+        .and_then(|a| a.iter().map(Value::as_f64).collect::<Option<Vec<_>>>())
+        .context("snapshot needs player.feet [x,y,z]")?;
+    let yaw = snap["player"]["yaw"].as_f64().context("snapshot needs player.yaw")?;
+    ensure!(
+        feet.iter().chain([&yaw]).all(|v| v.is_finite()),
+        "snapshot pose is not finite"
+    );
+    Ok((glam::DVec3::new(feet[0], feet[1], feet[2]), yaw))
 }
 
 impl Session {
@@ -184,6 +202,10 @@ impl Session {
                 .ok()
                 .map(|n| n.parse())
                 .transpose()?,
+            resume: match std::env::var_os("EO_LIVE_RESUME") {
+                Some(p) if !p.is_empty() => Some(resume_pose(p.as_ref())?),
+                _ => None,
+            },
         }))
     }
 
@@ -201,6 +223,11 @@ impl Session {
 
     pub(super) fn recording_dt(&mut self, d: &wgpu::Device, dt: f64, frozen: bool) -> Option<f64> {
         self.recording.prepare(d, dt, frozen || self.paused())
+    }
+
+    /// A session records the game now: an A/B job would cut the film, so it waits.
+    pub(super) fn recording_now(&self) -> bool {
+        self.recording.busy()
     }
 
     pub(super) fn recording_interrupted(&mut self) {

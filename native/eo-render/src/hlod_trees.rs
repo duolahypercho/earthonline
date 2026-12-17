@@ -602,6 +602,8 @@ pub struct FarTrees {
     counted: std::sync::OnceLock<crate::counted::CountedLists>,
     cull_plain: wgpu::ComputePipeline,
     cull_hzb: wgpu::ComputePipeline,
+    /// (the resident lab) the culls' and the draw's builder, kept.
+    lab: crate::lab::Builder<LabFarTrees>,
     cull_bg: wgpu::BindGroup,
     /// Without multi-draw-indirect-count: the plain and HZB culls that list
     /// the kept trees, and the one draw (6 vertices, the kept trees) they fill (`draw`).
@@ -632,6 +634,43 @@ pub struct FarTrees {
     /// (`--tree-impostors`) the far sun map's casters changed (the impostors came up, or the
     /// estimates moved the trees): far_shadow.rs draws its rings again (`take_shadow_stale`).
     shadow_stale: std::sync::atomic::AtomicBool,
+}
+
+/// (the resident lab) The far trees' pipelines: the cull (plain, HZB), the list culls (no
+/// multi-draw count), the draw, and (`--tree-impostors`) the impostors'.
+pub(crate) struct LabFarTrees {
+    cull: [wgpu::ComputePipeline; 2],
+    list: Option<(wgpu::ComputePipeline, wgpu::ComputePipeline)>,
+    draw: wgpu::RenderPipeline,
+    impostors: Option<crate::tree_impostors::LabImpostors>,
+}
+
+impl FarTrees {
+    /// (the resident lab) The pipelines built again from the shader sources in force.
+    pub(crate) fn lab_pipes_build(&self) -> Option<LabFarTrees> {
+        let mut p = self.lab.as_ref()?();
+        p.impostors = self.impostors.as_ref().and_then(|t| t.lab_pipes_build());
+        Some(p)
+    }
+
+    /// (the resident lab) Draw with `p` from now on; returns the pipelines drawn with until now.
+    pub(crate) fn lab_pipes_swap(&mut self, p: LabFarTrees) -> LabFarTrees {
+        use std::mem::replace as r;
+        let [plain, hzb] = p.cull;
+        let list = match (p.list, self.list.as_mut()) {
+            (Some((a, b)), Some(l)) => Some((r(&mut l.0, a), r(&mut l.1, b))),
+            (n, _) => n,
+        };
+        LabFarTrees {
+            cull: [r(&mut self.cull_plain, plain), r(&mut self.cull_hzb, hzb)],
+            list,
+            draw: r(&mut self.pipeline, p.draw),
+            impostors: match (p.impostors, self.impostors.as_mut()) {
+                (Some(n), Some(t)) => Some(t.lab_pipes_swap(n)),
+                (n, _) => n,
+            },
+        }
+    }
 }
 
 /// (`--tree-impostors`) Which far tree a patch replaces: a street list tree by its index in the
@@ -769,6 +808,13 @@ impl FarTrees {
             cull_bind.extend([wgpu::BindGroupEntry { binding: 4, resource: l.as_entire_binding() }, wgpu::BindGroupEntry { binding: 5, resource: dr.as_entire_binding() }]);
         }
         let cull_bg = d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("hlod-far-tree-cull-bg"), layout: &cull_bgl, entries: &cull_bind });
+        // (the resident lab keeps this builder to build the culls and the draw again)
+        let has_list = draw_buf.is_some();
+        let (lab_pipes, lab) = {
+            let (d, cull_bgl, late_bgl, draw_bgl, main_bgl, bgl) = (d.clone(), cull_bgl.clone(), i.late_bgl.clone(), i.draw_bgl.clone(), i.main_bgl.clone(), bgl.clone());
+            let (fallback, late_discard, sample_count, debug_ids, ti) = (i.fallback, i.late_discard, i.sample_count, i.debug_ids, ti_flag.is_some());
+            crate::lab::built(move || {
+        let d = &d;
         let plain_tail = "fn tc_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool { return false; }\n";
         let hzb_tail = format!(
             "struct HzbInfo {{ screen: vec4<f32> }};\n@group(1) @binding(0) var hzb: texture_2d<f32>;\n@group(1) @binding(1) var<uniform> hzb_info: HzbInfo;\n{}\nfn tc_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return hzb_occluded(mn, mx, tc.view_proj, hzb_info.screen.xy); }}\n",
@@ -776,24 +822,24 @@ impl FarTrees {
         );
         let plain_src = format!("{CULL_WGSL}\n{plain_tail}");
         let hzb_src = format!("{CULL_WGSL}\n{hzb_tail}");
-        let cmod = |label: &str, src: String| d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(src.into()) });
+        let cmod = |label: &str, src: String| crate::pipeline_threads::module(&d, Some(label), &src);
         let (pm, hm) = (cmod("hlod_trees_cull.wgsl", plain_src), cmod("hlod_trees_cull.wgsl (hzb)", hzb_src));
         let lay_p = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("hlod-far-tree-cull-layout"), bind_group_layouts: &[Some(&cull_bgl)], immediate_size: 0 });
-        let lay_h = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("hlod-far-tree-cull-hzb-layout"), bind_group_layouts: &[Some(&cull_bgl), Some(i.late_bgl)], immediate_size: 0 });
+        let lay_h = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("hlod-far-tree-cull-hzb-layout"), bind_group_layouts: &[Some(&cull_bgl), Some(&late_bgl)], immediate_size: 0 });
         let compute = |m: &wgpu::ShaderModule, l: &wgpu::PipelineLayout, label: &str| {
             d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(label), layout: Some(l), module: m, entry_point: Some("tree_cull"), compilation_options: Default::default(), cache: None })
         };
         let cull_plain = compute(&pm, &lay_p, "hlod_tree_cull");
         let cull_hzb = compute(&hm, &lay_h, "hlod_tree_cull (hzb)");
-        let list = draw_buf.map(|dr| {
+        let list = has_list.then(|| {
             let lm = cmod("hlod_trees_list.wgsl", format!("{CULL_WGSL}\n{LIST_WGSL}\n{plain_tail}"));
             let lhm = cmod("hlod_trees_list.wgsl (hzb)", format!("{CULL_WGSL}\n{LIST_WGSL}\n{hzb_tail}"));
             let p = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("hlod_tree_cull (list)"), layout: Some(&lay_p), module: &lm, entry_point: Some("tree_cull_list"), compilation_options: Default::default(), cache: None });
             let ph = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("hlod_tree_cull (list hzb)"), layout: Some(&lay_h), module: &lhm, entry_point: Some("tree_cull_list"), compilation_options: Default::default(), cache: None });
-            (p, ph, dr)
+            (p, ph)
         });
-        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("hlod_trees.wgsl"), source: wgpu::ShaderSource::Wgsl(draw_shader_source_with(i.fallback, i.late_discard || local_only, ti_flag.is_some()).into()) });
-        let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("hlod-far-trees-layout"), bind_group_layouts: &[Some(i.draw_bgl), Some(i.main_bgl), Some(&bgl)], immediate_size: 0 });
+        let module = crate::pipeline_threads::module(&d, Some("hlod_trees.wgsl"), &draw_shader_source_with(fallback, late_discard || local_only, ti));
+        let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("hlod-far-trees-layout"), bind_group_layouts: &[Some(&draw_bgl), Some(&main_bgl), Some(&bgl)], immediate_size: 0 });
         let color = wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
         let ids = wgpu::ColorTargetState { format: crate::IDS_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
         let targets_ids = [Some(color.clone()), Some(ids)];
@@ -810,19 +856,25 @@ impl FarTrees {
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
-            multisample: wgpu::MultisampleState { count: i.sample_count, ..Default::default() },
+            multisample: wgpu::MultisampleState { count: sample_count, ..Default::default() },
             fragment: Some(wgpu::FragmentState {
                 module: &module,
-                entry_point: Some(if i.debug_ids { "far_tree_fs_ids" } else { "far_tree_fs" }),
+                entry_point: Some(if debug_ids { "far_tree_fs_ids" } else { "far_tree_fs" }),
                 compilation_options: Default::default(),
-                targets: if i.debug_ids { &targets_ids } else { &targets },
+                targets: if debug_ids { &targets_ids } else { &targets },
             }),
             multiview_mask: None,
             cache: None,
         });
+        LabFarTrees { cull: [cull_plain, cull_hzb], list, draw: pipeline, impostors: None }
+            })
+        };
+        let LabFarTrees { cull: [cull_plain, cull_hzb], list, draw: pipeline, .. } = lab_pipes;
+        let list = draw_buf.zip(list).map(|(dr, (p, ph))| (p, ph, dr));
         let bytes = size + block_bytes + MAX_BLOCKS as u64 * 16 + 16 + 32 + std::mem::size_of::<CullParams>() as u64 + if i.fallback { CAPACITY as u64 * 4 + 16 } else { 0 };
         Self {
             pipeline,
+            lab,
             bg,
             params,
             buf,
@@ -935,6 +987,11 @@ impl FarTrees {
             queue.write_buffer(&self.buf, first as u64 * size, bytemuck::cast_slice(&mirror[first as usize..=last as usize]));
             i += 1;
         }
+    }
+
+    /// The screen door's phase from frame 0 (the lab's matched pictures).
+    pub fn restart_phase(&self) {
+        self.frame.store(0, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Hold the fade dither's phase (no step a frame) while `on`, so frames

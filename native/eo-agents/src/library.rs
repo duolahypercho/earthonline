@@ -1136,6 +1136,14 @@ impl Library {
 
     /// `load_with` and the cook options (`--car-detail`: the far bodies).
     pub fn load_opts(repo_root: &Path, cache_dir: Option<&Path>, people: &PeopleSource, opts: CookOptions) -> Result<Self> {
+        Self::load_replacing(repo_root, cache_dir, people, opts, &BTreeMap::new())
+    }
+
+    /// `load_opts` with some vehicle files read from other paths (by their path in the tree,
+    /// `public/assets/...`), unverified: cooked whole and never cached (the cache is not read either).
+    /// A path no vehicle of the library reads is an error.
+    pub fn load_replacing(repo_root: &Path, cache_dir: Option<&Path>, people: &PeopleSource, opts: CookOptions, replaced: &BTreeMap<String, PathBuf>) -> Result<Self> {
+        let cache_dir = cache_dir.filter(|_| replaced.is_empty());
         let t = Instant::now();
         let mut js = AgentsJs::load_fleet(opts.fleet_v4)?;
         if opts.studio_cars {
@@ -1204,7 +1212,7 @@ impl Library {
                 }
             }
         }
-        let mut lib = cook_opts(repo_root, &js, people, &motions, opts)?;
+        let mut lib = cook_replacing(repo_root, &js, people, &motions, opts, replaced)?;
         // a library without its people is not cached (the next start tries them again).
         if let Some(dir) = cache_dir.filter(|_| !lib.meta.retry_vehicle_maps && lib.meta.people_fallback.is_none() && lib.meta.motion.fallback.is_empty()) {
             if lib.meta.people_source == "human-dna" {
@@ -1671,6 +1679,25 @@ pub fn cook_full(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions
 
 /// `cook_full` with the cook options (`--car-detail`: the far bodies).
 pub fn cook_opts(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &MotionRoots, opts: CookOptions) -> Result<Library> {
+    cook_replacing(repo_root, js, people, motions, opts, &BTreeMap::new())
+}
+
+/// `cook_opts` with the vehicle files `replaced` names (by path in the tree) read from their
+/// other paths, unverified; their textures are still looked for beside the tree's file.
+fn cook_replacing(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &MotionRoots, opts: CookOptions, replaced: &BTreeMap<String, PathBuf>) -> Result<Library> {
+    let read = |l: &crate::catalog::Lod| -> Result<Vec<u8>> {
+        let rel = format!("public{}", l.url);
+        match replaced.get(&rel) {
+            Some(file) => std::fs::read(file).with_context(|| format!("{rel} from {}", file.display())),
+            None => read_verified(repo_root, &l.asset()),
+        }
+    };
+    if let Some(rel) = replaced.keys().find(|rel| !js.vehicles.values().flat_map(|b| &b.lods).any(|l| format!("public{}", l.url) == **rel)) {
+        // (the same body may be drawn from another fleet's files: name the one in use)
+        let name = rel.rsplit('/').next().unwrap_or(rel);
+        let used = js.vehicles.values().flat_map(|b| &b.lods).map(|l| format!("public{}", l.url)).find(|u| u.rsplit('/').next() == Some(name));
+        bail!("{rel} is not a vehicle file of the agent library{}", used.map(|u| format!(": this body is drawn from {u}")).unwrap_or_default());
+    }
     let lamps = LampColours::from_js(js);
     // Vehicles: every LOD of every body, on worker threads.
     let jobs: Vec<(String, usize, crate::catalog::Lod)> =
@@ -1681,10 +1708,10 @@ pub fn cook_opts(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions
         let hs: Vec<_> = jobs
             .chunks(chunk)
             .map(|c| {
-                let lamps = &lamps;
+                let (lamps, read) = (&lamps, &read);
                 s.spawn(move || {
                     c.iter()
-                        .map(|(id, k, l)| (id.clone(), *k, read_verified(repo_root, &l.asset()).and_then(|bytes| {
+                        .map(|(id, k, l)| (id.clone(), *k, read(l).and_then(|bytes| {
                             let path = l.asset().path(repo_root);
                             let mut pins = Vec::new();
                             let body = crate::vehicles::cook_fleet(&bytes, lamps, opts, path.parent().context("missing vehicle directory")?, &mut pins)?;
@@ -1705,6 +1732,9 @@ pub fn cook_opts(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions
                 by_body.entry(id).or_default()[k.min(2)] = Some(c);
             }
             Err(e) => {
+                if replaced.contains_key(&format!("public{}", js.vehicles[&id].lods[k].url)) {
+                    return Err(e.context("the replaced file did not cook"));
+                }
                 // Missing GLBs already affect the cache key. A missing image beside
                 // a present GLB can be repaired without changing that key.
                 if opts.gltf_materials && !opts.gltf_factors_only && js.vehicles[&id].lods[k].asset().path(repo_root).is_file() {
@@ -3463,5 +3493,42 @@ mod tests {
 
         let k_on = hum1_cache_key("base", "manifest", CookOptions { human_dna: true, npc_hero_gait: true, ..Default::default() });
         assert_ne!(k_off_a, k_on, "enabling --npc-hero-gait must bust stale .hum1 cache");
+    }
+
+    /// (the live A/B's second set) A vehicle file read from elsewhere is cooked in its place, the
+    /// other bodies as before; a path no vehicle reads is refused.
+    #[test]
+    fn a_replaced_vehicle_file_is_cooked_in_its_place() {
+        let root = eo_data::DataPaths::discover().expect("repo root").repo_root;
+        let mut js = AgentsJs::load().unwrap();
+        js.vehicles.retain(|id, _| id == "sedan");
+        let rel = format!("public{}", js.vehicles["sedan"].lods[0].url);
+        let Ok(bytes) = std::fs::read(root.join(&rel)) else {
+            eprintln!("SKIP: no {rel} in this checkout");
+            return;
+        };
+        // its trim lime green
+        let glb = gltf::binary::Glb::from_slice(&bytes).unwrap();
+        let mut doc: serde_json::Value = serde_json::from_slice(&glb.json).unwrap();
+        for m in doc["materials"].as_array_mut().unwrap() {
+            if m["name"] == "VehicleTrimBlack" {
+                m["pbrMetallicRoughness"]["baseColorFactor"] = serde_json::json!([0.15, 0.85, 0.05, 1.0]);
+            }
+        }
+        let edited = gltf::binary::Glb { header: glb.header, json: serde_json::to_vec(&doc).unwrap().into(), bin: glb.bin.clone() }.to_vec().unwrap();
+        let file = std::env::temp_dir().join(format!("eo-replaced-sedan-{}.glb", std::process::id()));
+        std::fs::write(&file, &edited).unwrap();
+        let opts = CookOptions { gltf_materials: true, ..Default::default() };
+        let cook = |replaced: &BTreeMap<String, PathBuf>| cook_replacing(&root, &js, &PeopleSource::Off, &MotionRoots::default(), opts, replaced);
+        let own = cook(&BTreeMap::new()).unwrap();
+        let replaced = cook(&BTreeMap::from([(rel.clone(), file.clone())])).unwrap();
+        let wrong = cook(&BTreeMap::from([("public/assets/vehicles/none.glb".to_string(), file.clone())]));
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(own.meta.model_names, replaced.meta.model_names);
+        assert_eq!(own.vertices.len(), replaced.vertices.len());
+        let green = |l: &Library| l.materials.iter().filter(|m| m.base[1] > 0.8 && m.base[0] < 0.2).count();
+        assert_eq!(green(&own), 0);
+        assert!(green(&replaced) > 0, "the replaced file's trim is not in the cooked library");
+        assert!(format!("{:#}", wrong.err().unwrap()).contains("not a vehicle file"));
     }
 }

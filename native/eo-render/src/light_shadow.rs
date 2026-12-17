@@ -321,6 +321,74 @@ struct Gpu {
     atlas: wgpu::Texture,
 }
 
+/// (the resident lab) The lamp and headlight shadows' pipelines: the computes (vehicles, select,
+/// pads, the three culls, scan; the original atlas path's rank and cluster) and the casters
+/// (clear, city, props, agents: those made so far).
+pub(crate) struct LabLampShadow {
+    compute: [wgpu::ComputePipeline; 7],
+    legacy: Option<[wgpu::ComputePipeline; 2]>,
+    clear: wgpu::RenderPipeline,
+    city: wgpu::RenderPipeline,
+    props: Option<wgpu::RenderPipeline>,
+    agents: Option<wgpu::RenderPipeline>,
+}
+
+impl LightShadowGpu {
+    /// (the resident lab) The pipelines built again from the shader sources in force (None
+    /// before the maps are first made).
+    pub(crate) fn lab_pipes_build(&self) -> Option<LabLampShadow> {
+        let g = self.gpu.lock().unwrap();
+        let gpu = g.as_ref()?;
+        let d = &self.device;
+        let cm = crate::pipeline_threads::module(&d, Some("light_shadow.wgsl"), &compute_source());
+        let again = |old: &wgpu::ComputePipeline, e: &str, groups: u32| {
+            let bgls: Vec<wgpu::BindGroupLayout> = (0..groups).map(|i| old.get_bind_group_layout(i)).collect();
+            let refs: Vec<Option<&wgpu::BindGroupLayout>> = bgls.iter().map(Some).collect();
+            let l = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(e), bind_group_layouts: &refs, immediate_size: 0 });
+            d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(e), layout: Some(&l), module: &cm, entry_point: Some(e), compilation_options: Default::default(), cache: None })
+        };
+        let names = ["ls_vehicles", "ls_select", "ls_pads", "ls_cull_city", "ls_cull_props", "ls_cull_agents", "ls_scan"];
+        let compute = std::array::from_fn(|k| again(&gpu.pipes[k], names[k], if names[k] == "ls_select" { 2 } else { 1 }));
+        let legacy = gpu.legacy_clusters.as_ref().map(|[a, b]| [again(a, "ls_rank", 1), again(b, "ls_cluster", 1)]);
+        let clip = d.features().contains(wgpu::Features::CLIP_DISTANCES);
+        let caster = |old: &wgpu::RenderPipeline, label: &str, kind: &str, vs: &str, fs: &str| {
+            let data = old.get_bind_group_layout(2);
+            depth_pipeline(d, label, &draw_source(kind, clip), vs, fs, &[Some(&gpu.draw_bgl), None, Some(&data)], wgpu::CompareFunction::Less)
+        };
+        Some(LabLampShadow {
+            compute,
+            legacy,
+            clear: depth_pipeline(d, "light-shadow-clear", &draw_source("clear", clip), "ls_clear_vs", "ls_clear_fs", &[Some(&gpu.clear_bgl)], wgpu::CompareFunction::Always),
+            city: depth_pipeline(d, "light-shadow-city", &draw_source("city", clip), "ls_city_vs", "ls_cast_fs", &[Some(&gpu.draw_bgl)], wgpu::CompareFunction::Less),
+            props: gpu.props_pipe.as_ref().map(|p| caster(p, "light-shadow-props", "props", "ls_prop_vs", "ls_prop_fs")),
+            agents: gpu.agents_pipe.as_ref().map(|p| caster(p, "light-shadow-agents", "agents", "ls_agent_vs", "ls_cast_fs")),
+        })
+    }
+
+    /// (the resident lab) Draw with `p` from now on; returns the pipelines drawn with until now
+    /// (`p` itself when the maps are gone).
+    pub(crate) fn lab_pipes_swap(&self, p: LabLampShadow) -> LabLampShadow {
+        use std::mem::replace as r;
+        let mut g = self.gpu.lock().unwrap();
+        let Some(gpu) = g.as_mut() else { return p };
+        let keep = |slot: &mut Option<wgpu::RenderPipeline>, n: Option<wgpu::RenderPipeline>| match (n, slot.as_mut()) {
+            (Some(n), Some(s)) => Some(r(s, n)),
+            (n, _) => n,
+        };
+        LabLampShadow {
+            compute: r(&mut gpu.pipes, p.compute),
+            legacy: match (p.legacy, gpu.legacy_clusters.as_mut()) {
+                (Some(n), Some(s)) => Some(r(s, n)),
+                (n, _) => n,
+            },
+            clear: r(&mut gpu.clear_pipe, p.clear),
+            city: r(&mut gpu.city_pipe, p.city),
+            props: keep(&mut gpu.props_pipe, p.props),
+            agents: keep(&mut gpu.agents_pipe, p.agents),
+        }
+    }
+}
+
 pub struct LightShadowGpu {
     device: wgpu::Device,
     gpu: Mutex<Option<Gpu>>,
@@ -645,7 +713,7 @@ impl Gpu {
         });
         let args_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("light-shadow-dispatch-bgl"), entries: &[entry(0, cs, sbuf(false))] });
         let args_bg = d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("light-shadow-dispatch-bg"), layout: &args_bgl, entries: &[wgpu::BindGroupEntry { binding: 0, resource: args.as_entire_binding() }] });
-        let cm = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("light_shadow.wgsl"), source: wgpu::ShaderSource::Wgsl(compute_source().into()) });
+        let cm = crate::pipeline_threads::module(&d, Some("light_shadow.wgsl"), &compute_source());
         let cl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("light-shadow-compute"), bind_group_layouts: &[Some(&compute_bgl)], immediate_size: 0 });
         // ls_select alone writes the culls' dispatch arguments (group 1).
         let sl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("light-shadow-select"), bind_group_layouts: &[Some(&compute_bgl), Some(&args_bgl)], immediate_size: 0 });
@@ -796,7 +864,7 @@ impl Gpu {
 /// A depth-only pipeline into the atlas (no colour target; the fragment
 /// stage writes the linear depth, or the far plane for a clear).
 fn depth_pipeline(d: &wgpu::Device, label: &str, src: &str, vs: &str, fs: &str, groups: &[Option<&wgpu::BindGroupLayout>], compare: wgpu::CompareFunction) -> wgpu::RenderPipeline {
-    let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(src.into()) });
+    let module = crate::pipeline_threads::module(&d, Some(label), &src);
     let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: groups, immediate_size: 0 });
     let bias = if compare == wgpu::CompareFunction::Less {
         wgpu::DepthBiasState { constant: 1, slope_scale: crate::look::SLOPE_BIAS_SCALE, clamp: crate::look::SLOPE_BIAS_CLAMP }

@@ -52,7 +52,7 @@ pub const INTERIOR_SHADOW_FLAG: u32 = 0x10000;
 pub const INTERIOR_SHADOW_LIGHT_KIND: u32 = 11;
 
 /// WGSL definitions & evaluator (`interior_volumes.wgsl`).
-pub const WGSL: &str = include_str!("interior_volumes.wgsl");
+pub const WGSL: crate::shader_src::WgslSrc = crate::shader_src::WgslSrc(|| crate::wgsl!("interior_volumes.wgsl"));
 
 /// One oriented 3D interior lighting volume (128 bytes = 8 x `vec4<f32>`),
 /// matching `struct InteriorVolume` in `interior_volumes.wgsl`.

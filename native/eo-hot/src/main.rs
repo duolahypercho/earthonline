@@ -1,0 +1,263 @@
+//! `eo-hot start` (before the program runs), `eo-hot link` (after a build) and `eo-hot snapshot` (the
+//! build whose code the program has from then on): see lib.rs. `tools/earth_perf/ab.py` runs both.
+
+use anyhow::{Context, Result, bail, ensure};
+use eo_hot::{guard, link, macho};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn main() {
+    let a: Vec<String> = std::env::args().skip(1).collect();
+    let opt = |k: &str| a.iter().position(|x| x == k).and_then(|i| a.get(i + 1)).map(PathBuf::from);
+    let need = |k: &str| opt(k).with_context(|| format!("{k} is missing"));
+    let r = match a.first().map(String::as_str) {
+        Some("start") => (|| {
+            let (dir, program) = (need("--dir")?, need("--program")?);
+            for f in ["names.json", "room.json", "swap.json"] {
+                let _ = std::fs::remove_file(dir.join(f));
+            }
+            snapshot(&program, &need("--native")?, &dir.join("base"))?;
+            Ok(std::fs::copy(&program, dir.join("running")).map(|_| ())?)
+        })(),
+        Some("snapshot") => (|| snapshot(&need("--program")?, &need("--native")?, &need("--to")?))(),
+        Some("check") => (|| {
+            let p = macho::program(&need("--program")?)?;
+            let mut all = vec![];
+            for f in files(&p).iter().filter(|f| ours(&key(f))) {
+                all.extend(macho::objects(f)?);
+            }
+            let (good, bad) = link::check(&link::Pool::new(all)?, &p);
+            println!("{}", serde_json::to_string_pretty(&json!({ "references": good, "differ": bad }))?);
+            Ok(())
+        })(),
+        Some("link") => (|| make(&need("--dir")?, &need("--program")?, &need("--native")?, opt("--side").as_deref()))(),
+        _ => Err(anyhow::anyhow!("eo-hot start --dir DIR --program EXE --native DIR | eo-hot snapshot --program EXE --native DIR --to DIR | eo-hot link --dir DIR --program EXE --native DIR [--side DIR]")),
+    };
+    if let Err(e) = r {
+        eprintln!("eo-hot: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+/// `lib.rlib(member.o)` or `x.o`: the file.
+fn file_of(object: &str) -> &str {
+    object.strip_suffix(')').and_then(|o| o.rsplit_once('(')).map_or(object, |o| o.0)
+}
+
+fn files(p: &macho::Program) -> BTreeSet<PathBuf> {
+    p.objects.iter().map(|o| PathBuf::from(file_of(o))).filter(|p| p.is_file()).collect()
+}
+
+/// Keep what a program was built from: its object files, the program and the source (clones on APFS: no space, no time).
+fn snapshot(program: &Path, native: &Path, to: &Path) -> Result<()> {
+    if to.exists() {
+        std::fs::remove_dir_all(to)?;
+    }
+    std::fs::create_dir_all(to.join("objects"))?;
+    let p = macho::program(program)?;
+    ensure!(!p.objects.is_empty(), "{} names no object files: build it with debug = 1", program.display());
+    let mut kept = BTreeMap::new();
+    for (i, f) in files(&p).iter().enumerate() {
+        let name = format!("{i:03}-{}", f.file_name().unwrap().to_string_lossy());
+        std::fs::copy(f, to.join("objects").join(&name))?;
+        kept.insert(f.display().to_string(), name);
+    }
+    for f in guard::sources(native)?.into_iter().chain(guard::manifests(native)?) {
+        let d = to.join("source").join(&f);
+        std::fs::create_dir_all(d.parent().unwrap())?;
+        std::fs::copy(native.join(&f), d)?;
+    }
+    std::fs::write(to.join("objects.json"), serde_json::to_string_pretty(&kept)?)?;
+    Ok(())
+}
+
+fn same(a: &Path, b: &Path) -> bool {
+    let (Ok(x), Ok(y)) = (a.metadata(), b.metadata()) else { return false };
+    x.len() == y.len() && std::fs::read(a).ok() == std::fs::read(b).ok()
+}
+
+/// The name of a build product without what differs per build (`crate.part.1dnsxn9.rcgu.o`).
+fn key(p: &Path) -> String {
+    let n = p.file_name().unwrap().to_string_lossy().into_owned();
+    match n.strip_suffix(".rcgu.o").and_then(|n| n.rsplit_once('.')) {
+        Some((part, run)) if part.contains('.') && !run.bytes().all(|b| b.is_ascii_digit()) => part.to_string(),
+        _ => n,
+    }
+}
+
+/// The workspace's own code (all of it is compared: whoever refers to a changed piece must be known).
+fn ours(key: &str) -> bool {
+    key.starts_with("eo_") || key.starts_with("libeo_") || !key.ends_with(".rlib")
+}
+
+/// Changed functions that by their names make or load something: what they made stays as it was.
+fn starts_up(names: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = names.iter().map(|n| link::pretty(n)).filter(|n| n.rsplit("::").next().is_some_and(|l| ["new", "load", "cook", "bake", "build", "create"].iter().any(|k| l == *k || l.starts_with(&format!("{k}_"))))).collect();
+    out.dedup();
+    out
+}
+
+/// `<dir>/running` is the program file the process was started from (its addresses), `<dir>/base` the
+/// build its code is at now, `<dir>/room.json` the memory it reserved, `<dir>/names.json` where
+/// earlier swaps put things. Writes `<dir>/swap.bin` and `<dir>/swap.json`, or says why not.
+/// With `side` they go to that folder and the program's own code stays as it is: one side of an A/B.
+fn make(dir: &Path, program: &Path, native: &Path, side: Option<&Path>) -> Result<()> {
+    let t = std::time::Instant::now();
+    let say = |v: Value| println!("{v}");
+    let base = dir.join("base");
+    let why = guard::reasons(&base.join("source"), native)?;
+    if !why.is_empty() {
+        say(json!({ "state": "needs a restart", "why": why }));
+        return Ok(());
+    }
+    let read = |p: PathBuf| -> Result<Value> { Ok(serde_json::from_str(&std::fs::read_to_string(&p).with_context(|| p.display().to_string())?)?) };
+    let room = read(dir.join("room.json"))?;
+    let n = |k: &str| room[k].as_u64().with_context(|| format!("room.json: {k}"));
+    let slide = room["slide"].as_i64().context("room.json: slide")?;
+    let place = link::Room { at: n("at")?, len: n("len")?, used: n("used")?, island: n("island")?, island_len: n("island_len")?, island_used: n("island_used")? };
+
+    let (was, now) = (macho::program(&dir.join("running"))?, macho::program(program)?);
+    let kept: BTreeMap<String, String> = serde_json::from_value(read(base.join("objects.json"))?)?;
+    let kept: BTreeMap<String, PathBuf> = kept.into_iter().map(|(k, v)| (key(Path::new(&k)), base.join("objects").join(v))).collect();
+    let (mut old, mut new, mut rest) = (vec![], vec![], vec![]);
+    let mut differ = false;
+    let mut left: BTreeSet<&String> = kept.keys().collect();
+    for f in files(&now) {
+        let k = key(&f);
+        left.remove(&k);
+        match kept.get(&k) {
+            None if k.ends_with(".rlib") => {
+                say(json!({ "state": "needs a restart", "why": [format!("a new library: {k}")] }));
+                return Ok(());
+            }
+            // (a new part of the program)
+            None => {
+                differ = true;
+                new.extend(macho::objects(&f)?);
+            }
+            Some(was) => {
+                let same = same(was, &f);
+                differ |= !same;
+                if same && !ours(&k) {
+                    rest.push(f);
+                } else {
+                    old.extend(macho::objects(was)?);
+                    new.extend(macho::objects(&f)?);
+                }
+            }
+        }
+    }
+    for k in left {
+        old.extend(macho::objects(&kept[k])?);
+    }
+    if !differ {
+        say(json!({ "state": "nothing changed" }));
+        return Ok(());
+    }
+    let mut names: link::Names = HashMap::new();
+    for (n, a) in &was.symbols {
+        names.entry(link::plain(n).to_string()).or_default().push(a.wrapping_add_signed(slide));
+    }
+    if let Ok(v) = read(dir.join("names.json")) {
+        for (n, a) in v.as_object().into_iter().flatten() {
+            names.entry(n.clone()).or_default().extend(a.as_array().into_iter().flatten().filter_map(Value::as_u64));
+        }
+    }
+    let mut gone: BTreeSet<String> = BTreeSet::new();
+    if let Ok(v) = read(dir.join("names.json")) {
+        gone.extend(v["~gone"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string));
+    }
+    let imports: BTreeSet<String> = now.imports.iter().cloned().collect();
+    let index: std::cell::OnceCell<(Vec<PathBuf>, HashMap<String, (usize, usize)>)> = Default::default();
+    let libs = |name: &str| -> Option<macho::Object> {
+        if imports.contains(name) {
+            return None;
+        }
+        let (files, at) = index.get_or_init(|| {
+            let mut files = rest.clone();
+            let root = Command::new("rustc").args(["--print", "target-libdir"]).current_dir(native).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+            files.extend(std::fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "rlib")));
+            let mut at = HashMap::new();
+            for (i, f) in files.iter().enumerate() {
+                for (k, o) in macho::objects(f).into_iter().flatten().enumerate() {
+                    for s in o.symbols.iter().filter(|s| s.kind & 0xe0 == 0 && s.defined() && s.external()) {
+                        at.entry(link::plain(&s.name).to_string()).or_insert((i, k));
+                    }
+                }
+            }
+            (files, at)
+        });
+        let (f, k) = at.get(name)?;
+        macho::objects(&files[*f]).ok()?.into_iter().nth(*k)
+    };
+    let moved = link::realign(&old, &mut new);
+    let (mut old, mut new) = (link::Pool::new(old)?, link::Pool::new(new)?);
+    let Some(swap) = link::link(&mut old, &mut new, &libs, &names, &gone, &place)? else {
+        say(json!({ "state": "nothing changed" }));
+        return Ok(());
+    };
+
+    let mut bytes = vec![];
+    let mut blocks = vec![];
+    for (at, b, exec) in &swap.blocks {
+        blocks.push(json!([at, bytes.len(), b.len(), exec]));
+        bytes.extend(b);
+    }
+    let island = json!([[swap.island.0, bytes.len(), swap.island.1.len()]]);
+    bytes.extend(&swap.island.1);
+    let after = swap.room.context("no room")?;
+    let mut room_next = room.clone();
+    room_next["used"] = json!(after.used);
+    room_next["island_used"] = json!(after.island_used);
+    let mut names_next = read(dir.join("names.json")).unwrap_or(json!({}));
+    for (n, a) in &swap.names {
+        match names_next.get_mut(n).and_then(Value::as_array_mut) {
+            Some(l) => l.push(json!(a)),
+            None => names_next[n.as_str()] = json!([a]),
+        }
+    }
+    // (the next build knows a moved name by its new one)
+    for (n, o) in &moved {
+        let mut at = names.get(o).cloned().unwrap_or_default();
+        at.extend(swap.names.iter().filter(|(x, _)| x == o).map(|x| x.1));
+        names_next[n.as_str()] = json!(at);
+        gone.remove(n);
+        gone.insert(o.clone());
+    }
+    names_next["~gone"] = json!(gone);
+    let id = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as u64;
+    let what = link::summary(&swap.branched, 12);
+    let put = |f: PathBuf, b: &[u8]| -> Result<()> {
+        let tmp = f.with_extension("tmp");
+        std::fs::write(&tmp, b)?;
+        Ok(std::fs::rename(&tmp, f)?)
+    };
+    if swap.branches.is_empty() {
+        bail!("the change reaches no function the running program calls");
+    }
+    let to = side.unwrap_or(dir);
+    std::fs::create_dir_all(to)?;
+    put(to.join("swap.bin"), &bytes)?;
+    if side.is_some() {
+        // (its memory is taken from now on; its names are its own)
+        put(dir.join("room.json"), serde_json::to_string(&room_next)?.as_bytes())?;
+    } else {
+        put(dir.join("room.next.json"), serde_json::to_string(&room_next)?.as_bytes())?;
+        put(dir.join("names.next.json"), serde_json::to_string(&names_next)?.as_bytes())?;
+    }
+    // what each old function starts with, so the loader can tell a wrong address before it writes
+    let branches: Vec<Value> = swap.branches.iter().map(|(at, to, k)| json!([at, to, was.word(at.wrapping_add_signed(-slide)), k])).collect();
+    let v = json!({
+        "id": id, "pid": room["pid"], "bytes": "swap.bin", "blocks": blocks, "island": island, "imports": swap.imports, "branches": branches,
+        "frames": [swap.code.0, swap.code.1, swap.frames.0, swap.frames.1], "what": what,
+        "marks": swap.marks, "functions": swap.branched.iter().map(|n| link::pretty(n)).collect::<Vec<_>>(),
+    });
+    put(to.join("swap.json"), serde_json::to_string(&v)?.as_bytes())?;
+    say(json!({
+        "state": "ready", "id": id, "functions": swap.branched.len(), "starts_up": starts_up(&swap.branched), "loaded": swap.names.len(), "bytes": bytes.len(),
+        "what": what, "notes": swap.notes, "seconds": (t.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+    }));
+    Ok(())
+}

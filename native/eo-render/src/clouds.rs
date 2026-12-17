@@ -186,7 +186,7 @@ impl CloudNoise {
         };
 
         // The bake.
-        let nm = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("sky_cloud_noise.wgsl"), source: wgpu::ShaderSource::Wgsl(crate::wgsl!("sky_cloud_noise.wgsl").into()) });
+        let nm = crate::pipeline_threads::module(&d, Some("sky_cloud_noise.wgsl"), &crate::wgsl!("sky_cloud_noise.wgsl"));
         let gen_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("clouds-gen-bgl"), entries: &[entry(0, st3)] });
         let down_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("clouds-down-bgl"), entries: &[entry(0, st3), entry(1, t3(false))] });
         let curl_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("clouds-curl-bgl"), entries: &[entry(2, st2(wgpu::TextureFormat::Rgba8Unorm))] });
@@ -239,7 +239,7 @@ impl VolCloudNoise {
         let compute = |label: &str, l: &wgpu::PipelineLayout, m: &wgpu::ShaderModule, e: &str| {
             d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(label), layout: Some(l), module: m, entry_point: Some(e), compilation_options: Default::default(), cache: None })
         };
-        let nm = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("sky_cloud_noise.wgsl"), source: wgpu::ShaderSource::Wgsl(crate::wgsl!("sky_cloud_noise.wgsl").into()) });
+        let nm = crate::pipeline_threads::module(&d, Some("sky_cloud_noise.wgsl"), &crate::wgsl!("sky_cloud_noise.wgsl"));
         let gen3_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("vol-clouds-gen3-bgl"), entries: &[entry(0, st3)] });
         let down3_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("vol-clouds-down3-bgl"), entries: &[entry(0, st3), entry(1, t3)] });
         let gen2_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("vol-clouds-gen2-bgl"), entries: &[entry(2, st2)] });
@@ -278,6 +278,45 @@ impl VolCloudNoise {
 }
 
 impl CloudGpu {
+    /// (the resident lab) The pipelines made from the volume module `vm` (shadow, ground light,
+    /// reflection dome and its mips, the 3D radiance and its mips), each over its own layout.
+    pub(crate) fn lab_pipes_build(&self, d: &wgpu::Device, vm: &wgpu::ShaderModule) -> [wgpu::ComputePipeline; 10] {
+        let again = |old: &wgpu::ComputePipeline, label: &str, e: &str| {
+            let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: &[Some(&old.get_bind_group_layout(0))], immediate_size: 0 });
+            d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(label), layout: Some(&layout), module: vm, entry_point: Some(e), compilation_options: Default::default(), cache: None })
+        };
+        [
+            again(&self.shadow_pipe, "clouds-shadow", "cl_shadow_main"),
+            again(&self.shadow_full_pipe, "clouds-shadow-full", "cl_shadow_full_main"),
+            again(&self.ground_light_pipe, "clouds-ground-light", "cl_ground_light_main"),
+            again(&self.ground_light_full_pipe, "clouds-ground-light-full", "cl_ground_light_full_main"),
+            again(&self.refl_pipe, "clouds-refl", "cl_refl_main"),
+            again(&self.refl_full_pipe, "clouds-refl-full", "cl_refl_full_main"),
+            again(&self.refl_down_pipe, "clouds-refl-down", "cl_refl_down_main"),
+            again(&self.rad_pipe, "clouds-rad-3d", "cl_light3d_main"),
+            again(&self.rad_full_pipe, "clouds-rad-3d-full", "cl_light3d_full_main"),
+            again(&self.rad_down_pipe, "clouds-rad-3d-down", "cl_light3d_down_main"),
+        ]
+    }
+
+    /// (the resident lab) Draw with `p` from now on; returns the pipelines drawn with until now.
+    pub(crate) fn lab_pipes_swap(&mut self, p: [wgpu::ComputePipeline; 10]) -> [wgpu::ComputePipeline; 10] {
+        let [a, b, c, e, f, g, h, i, j, k] = p;
+        let r = std::mem::replace;
+        [
+            r(&mut self.shadow_pipe, a),
+            r(&mut self.shadow_full_pipe, b),
+            r(&mut self.ground_light_pipe, c),
+            r(&mut self.ground_light_full_pipe, e),
+            r(&mut self.refl_pipe, f),
+            r(&mut self.refl_full_pipe, g),
+            r(&mut self.refl_down_pipe, h),
+            r(&mut self.rad_pipe, i),
+            r(&mut self.rad_full_pipe, j),
+            r(&mut self.rad_down_pipe, k),
+        ]
+    }
+
     pub fn new(d: &wgpu::Device, inp: ShadowInputs) -> Self {
         // the renderer's sky is made: from now on the weather taken at the world clock
         // moves the live calendar's date (eo-look `sun::arm_calendar`)

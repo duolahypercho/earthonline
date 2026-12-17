@@ -105,6 +105,60 @@ pub fn pipeline_threads() -> usize {
 /// When a pipeline created in the scope failed to build, with each failure's
 /// label and Metal's message.
 pub fn defer_pipelines<R>(f: impl FnOnce() -> R) -> R {
+    let (result, started) = scoped(f);
+    let failed = started.failed();
+    if !failed.is_empty() {
+        panic!(
+            "{} Metal pipeline(s) failed to build on worker threads: {} \
+             (built where they are created instead, outside `defer_pipelines`, \
+             wgpu reports these as errors)",
+            failed.len(),
+            failed.join("; ")
+        );
+    }
+    result
+}
+
+/// [`defer_pipelines`] without the wait at its end: the builds go on while the
+/// caller does, and the second value says how many are left. A pipeline used
+/// before it is built is waited for at that use.
+pub fn defer_pipelines_detached<R>(f: impl FnOnce() -> R) -> (R, PendingPipelines) {
+    scoped(f)
+}
+
+/// Pipelines still being built ([`defer_pipelines_detached`]).
+#[derive(Default)]
+pub struct PendingPipelines(Vec<Arc<dyn Build>>);
+
+impl fmt::Debug for PendingPipelines {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "PendingPipelines({} of {} left)", self.left(), self.total())
+    }
+}
+
+impl PendingPipelines {
+    pub fn total(&self) -> usize {
+        self.0.len()
+    }
+
+    /// How many are not built yet.
+    pub fn left(&self) -> usize {
+        self.0.iter().filter(|b| !b.done()).count()
+    }
+
+    /// Wait for every build; each failure's label and Metal's message.
+    pub fn failed(&self) -> Vec<String> {
+        self.0.iter().filter_map(|b| b.wait()).collect()
+    }
+
+    /// How many of those built so far were kept ones (`set_pipeline_reuse`), not compiled.
+    pub fn reused(&self) -> usize {
+        self.0.iter().filter(|b| b.reused()).count()
+    }
+}
+
+/// Run `f` in a scope; the builds its outermost scope started (none for an inner one).
+fn scoped<R>(f: impl FnOnce() -> R) -> (R, PendingPipelines) {
     struct Exit;
     impl Drop for Exit {
         fn drop(&mut self) {
@@ -122,20 +176,11 @@ pub fn defer_pipelines<R>(f: impl FnOnce() -> R) -> R {
     let exit = Exit;
     let result = f();
     drop(exit);
+    let mut started = PendingPipelines::default();
     if DEFER_DEPTH.with(|d| d.get()) == 0 {
-        let started = STARTED.with(|s| core::mem::take(&mut *s.borrow_mut()));
-        let failed: Vec<String> = started.iter().filter_map(|b| b.wait()).collect();
-        if !failed.is_empty() {
-            panic!(
-                "{} Metal pipeline(s) failed to build on worker threads: {} \
-                 (built where they are created instead, outside `defer_pipelines`, \
-                 wgpu reports these as errors)",
-                failed.len(),
-                failed.join("; ")
-            );
-        }
+        started.0 = STARTED.with(|s| core::mem::take(&mut *s.borrow_mut()));
     }
-    result
+    (result, started)
 }
 
 /// Whether a pipeline created now is queued: inside a scope, with threads,
@@ -159,6 +204,12 @@ pub struct PipelineBuilt<'a> {
     /// Built as a deferred build (on a worker, or by its scope's end).
     pub deferred: bool,
     pub ok: bool,
+    /// A kept pipeline state was taken (`set_pipeline_reuse`): nothing was compiled.
+    pub reused: bool,
+    /// Milliseconds of the build in naga's MSL, Metal's libraries and the pipeline state.
+    pub msl_ms: f64,
+    pub library_ms: f64,
+    pub state_ms: f64,
 }
 
 static OBSERVER: OnceLock<fn(&PipelineBuilt<'_>)> = OnceLock::new();
@@ -182,6 +233,8 @@ pub(super) struct Deferred<T> {
     label: String,
     cell: OnceLock<Result<T, crate::PipelineError>>,
     job: Mutex<Option<Job<T>>>,
+    /// A kept pipeline state was taken (`set_pipeline_reuse`).
+    reused: core::sync::atomic::AtomicBool,
 }
 
 impl<T> Deferred<T> {
@@ -191,7 +244,11 @@ impl<T> Deferred<T> {
         self.cell.get_or_init(|| {
             let job = self.job.lock().unwrap_or_else(|e| e.into_inner()).take();
             match job {
-                Some(job) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(job))
+                Some(job) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let built = job();
+                    self.reused.store(super::pipeline_reuse::last_reused(), Ordering::Relaxed);
+                    built
+                }))
                     .unwrap_or_else(|_| {
                         Err(crate::PipelineError::Linkage(
                             wgt::ShaderStages::all(),
@@ -210,6 +267,10 @@ impl<T> Deferred<T> {
 trait Build: Send + Sync {
     /// Build it (or wait for the build); `Some` with the label and error if it failed.
     fn wait(&self) -> Option<String>;
+    /// Whether its build ended.
+    fn done(&self) -> bool;
+    /// Whether it ended with a kept pipeline state.
+    fn reused(&self) -> bool;
 }
 
 impl<T: Send + Sync> Build for Deferred<T> {
@@ -218,6 +279,14 @@ impl<T: Send + Sync> Build for Deferred<T> {
             .as_ref()
             .err()
             .map(|e| alloc::format!("{:?}: {e}", self.label))
+    }
+
+    fn done(&self) -> bool {
+        self.cell.get().is_some()
+    }
+
+    fn reused(&self) -> bool {
+        self.done() && self.reused.load(Ordering::Relaxed)
     }
 }
 
@@ -273,6 +342,7 @@ pub(super) fn spawn<T: Send + Sync + 'static>(
         label: label.unwrap_or_default().into(),
         cell: OnceLock::new(),
         job: Mutex::new(Some(job)),
+        reused: Default::default(),
     });
     STARTED.with(|s| s.borrow_mut().push(deferred.clone()));
     // (no pool: the scope's end builds it)
@@ -308,7 +378,9 @@ pub(super) fn timed<T>(
     build: impl FnOnce() -> Result<T, crate::PipelineError>,
 ) -> Result<T, crate::PipelineError> {
     let start = Instant::now();
+    super::pipeline_reuse::begin();
     let result = build();
+    let (reused, [msl_ms, library_ms, state_ms]) = super::pipeline_reuse::end();
     let queued = QUEUED.with(|q| q.get());
     observe(&PipelineBuilt {
         label: label.unwrap_or_default(),
@@ -317,6 +389,10 @@ pub(super) fn timed<T>(
         queued_ms: queued.map_or(0.0, |q| (start - q).as_secs_f64() * 1e3),
         deferred: queued.is_some(),
         ok: result.is_ok(),
+        reused,
+        msl_ms,
+        library_ms,
+        state_ms,
     });
     result
 }

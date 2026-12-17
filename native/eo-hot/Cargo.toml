@@ -1,0 +1,24 @@
+[package]
+name = "eo-hot"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+description = "Earth Online native: changed Rust code swapped into the running shared engine, without a restart"
+publish = false
+
+[features]
+# the tool that compares two builds (the game itself takes only the loader)
+tool = ["dep:syn", "dep:quote", "dep:proc-macro2"]
+
+[[bin]]
+name = "eo-hot"
+path = "src/main.rs"
+required-features = ["tool"]
+
+[dependencies]
+anyhow = "1.0.104"
+libc = "0.2"
+serde_json = "1.0.154"
+syn = { version = "2", features = ["full", "visit"], optional = true }
+quote = { version = "1", optional = true }
+proc-macro2 = { version = "1", features = ["span-locations"], optional = true }

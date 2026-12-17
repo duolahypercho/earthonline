@@ -218,6 +218,18 @@ pub fn stones(forms: &StoneForms, sampler: &Sampler, x: i32, z: i32) -> Vec<Ston
     out
 }
 
+impl OceanLife {
+    /// (the resident lab) The scene's draw built again from the shader sources in force.
+    pub(crate) fn lab_pipe_build(&self) -> Option<wgpu::RenderPipeline> {
+        self.lab.as_ref().map(|b| b())
+    }
+
+    /// (the resident lab) Draw with `p` from now on; returns the pipeline drawn with until now.
+    pub(crate) fn lab_pipe_swap(&mut self, p: wgpu::RenderPipeline) -> wgpu::RenderPipeline {
+        std::mem::replace(&mut self.pipeline, p)
+    }
+}
+
 pub struct OceanLife {
     reef: bool,
     materials: Option<materials::Materials>,
@@ -239,6 +251,8 @@ pub struct OceanLife {
     fish: Option<fish::FishLife>,
     sampler: Sampler,
     pipeline: wgpu::RenderPipeline,
+    /// (the resident lab) the scene's draw's builder, kept.
+    lab: crate::lab::Builder<wgpu::RenderPipeline>,
     group: wgpu::BindGroup,
     view: wgpu::Buffer,
     vertices: wgpu::Buffer,
@@ -444,23 +458,33 @@ impl OceanLife {
             immediate_size: 0,
         });
         let regions = reef_life_regions(env);
+        // (the resident lab keeps this builder to build the scene's draw again; the reef life,
+        // kelp and fish keep theirs)
+        let ((shader, pipeline), lab) = {
+            let (d, pl, mat_src, opts, piles_on, samples) = (d.clone(), pl.clone(), materials.as_ref().map(|m| m.shader.clone()), look.options, piles.is_some(), samples);
+            crate::lab::built(move || {
+        let d = &d;
         let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("marine life"),
             source: wgpu::ShaderSource::Wgsl(
-                (shader_source(materials.as_ref().map(|m| m.shader.as_str()), &look.options, piles.is_some(), kelp_on)
+                (shader_source(mat_src.as_deref(), &opts, piles_on, kelp_on)
                     + &if regions != 0 { reef_life::shader() } else { String::new() })
                     .into(),
             ),
         });
-        let pipeline=d.create_render_pipeline(&wgpu::RenderPipelineDescriptor{
+        let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor{
             label:Some("marine life in the opaque underwater scene"),layout:Some(&pl),
             vertex:wgpu::VertexState{module:&shader,entry_point:Some("vs"),compilation_options:Default::default(),
                 buffers:&[
                     Some(wgpu::VertexBufferLayout{array_stride:size_of::<Vertex>() as u64,step_mode:wgpu::VertexStepMode::Vertex,attributes:&wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Unorm8x4,6=>Float32x4]}),
                     Some(wgpu::VertexBufferLayout{array_stride:size_of::<Instance>() as u64,step_mode:wgpu::VertexStepMode::Instance,attributes:&wgpu::vertex_attr_array![3=>Float32x4,4=>Float32x4,5=>Float32x4]})]},
-            fragment:Some(wgpu::FragmentState{module:&shader,entry_point:Some("fs"),compilation_options:Default::default(),targets:&[Some(wgpu::ColorTargetState{format:look::HDR_FORMAT,blend:sediment_blend(&look.options),write_mask:wgpu::ColorWrites::ALL})]}),
+            fragment:Some(wgpu::FragmentState{module:&shader,entry_point:Some("fs"),compilation_options:Default::default(),targets:&[Some(wgpu::ColorTargetState{format:look::HDR_FORMAT,blend:sediment_blend(&opts),write_mask:wgpu::ColorWrites::ALL})]}),
             primitive:wgpu::PrimitiveState::default(),depth_stencil:Some(wgpu::DepthStencilState{format:crate::DEPTH_FORMAT,depth_write_enabled:Some(true),depth_compare:Some(wgpu::CompareFunction::GreaterEqual),stencil:Default::default(),bias:Default::default()}),
             multisample:wgpu::MultisampleState{count:samples,..Default::default()},multiview_mask:None,cache:None});
+        (shader, pipeline)
+            })
+        };
+        let lab = lab.map(|b| Box::new(move || b().1) as Box<dyn Fn() -> wgpu::RenderPipeline + Send + Sync>);
         let reef_life = (regions != 0)
             .then(|| -> Result<_> {
                 reef_life::ReefLife::new(ctx, &load("reef-life")?, &pl, &shader, samples, regions, stone_bounds)
@@ -503,6 +527,7 @@ impl OceanLife {
             fish,
             sampler,
             pipeline,
+            lab,
             group,
             view,
             vertices: fixed(

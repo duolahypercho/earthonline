@@ -70,16 +70,155 @@ pub fn defer<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// Pipelines still being built after [`detach`].
+#[cfg(target_vendor = "apple")]
+pub use wgpu_hal::metal::PendingPipelines as Pending;
+
+/// Pipelines still being built after [`detach`]: none, every one is built where it is made.
+#[cfg(not(target_vendor = "apple"))]
+#[derive(Default)]
+pub struct Pending;
+
+#[cfg(not(target_vendor = "apple"))]
+impl Pending {
+    pub fn total(&self) -> usize {
+        0
+    }
+    pub fn left(&self) -> usize {
+        0
+    }
+    pub fn failed(&self) -> Vec<String> {
+        vec![]
+    }
+    pub fn reused(&self) -> usize {
+        0
+    }
+}
+
+/// [`defer`] without the wait at its end (the shared engine compiles a job's shaders while the
+/// game goes on): `f`'s value, and the builds still running.
+pub fn detach<R>(f: impl FnOnce() -> R) -> (R, Pending) {
+    #[cfg(target_vendor = "apple")]
+    if pipeline_threads() && thread_count() > 0 {
+        wgpu_hal::metal::set_pipeline_threads(thread_count());
+        return wgpu_hal::metal::defer_pipelines_detached(f);
+    }
+    (f(), Pending::default())
+}
+
 /// Whether pipelines this thread creates now are built on a worker.
 pub fn deferring_here() -> bool {
     DEFERRING.with(|d| d.get() > 0)
 }
 
-/// Log every pipeline build under the `shader` perf tag (called when a device is made).
+/// Pipelines kept for reuse with [`set_reuse`] on: libraries and as many pipeline states. A
+/// renderer has about 200 pipelines; an A/B job's two sides add the ones they change.
+pub const REUSE_ENTRIES: usize = 1024;
+
+/// (the shared engine, the lab) A pipeline built again from the same input takes the Metal
+/// objects built the first time instead of compiling them again (vendor/wgpu-hal
+/// `metal::pipeline_reuse`). Off in the game: every pipeline is compiled as before.
+pub fn set_reuse(on: bool) {
+    REUSE.store(on, Ordering::Relaxed);
+    if !on {
+        *MODULES.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+    #[cfg(target_vendor = "apple")]
+    wgpu_hal::metal::set_pipeline_reuse(if on { REUSE_ENTRIES } else { 0 });
+    #[cfg(not(target_vendor = "apple"))]
+    let _ = on;
+}
+
+/// Whether [`set_reuse`] is on.
+pub fn reuse() -> bool {
+    REUSE.load(Ordering::Relaxed)
+}
+
+static REUSE: AtomicBool = AtomicBool::new(false);
+
+/// Entries kept for reuse now and their keys' bytes (mostly MSL text).
+pub fn reuse_kept() -> (usize, usize) {
+    #[cfg(target_vendor = "apple")]
+    return wgpu_hal::metal::pipeline_reuse_kept();
+    #[cfg(not(target_vendor = "apple"))]
+    (0, 0)
+}
+
+/// Shader modules kept with [`set_reuse`] on (the lab's sets make about 150).
+pub const REUSE_MODULES: usize = 384;
+
+type ModuleKey = (wgpu::Device, Option<String>, String);
+static MODULES: std::sync::Mutex<Option<std::collections::HashMap<ModuleKey, (wgpu::ShaderModule, u64)>>> = std::sync::Mutex::new(None);
+static MODULE_CLOCK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A shader module from WGSL. With [`set_reuse`] on, the module made before from the same text
+/// and label on this device, so the text is not parsed and validated again (most of a rebuild's
+/// time on the calling thread); a module with errors is not kept, so they are reported each time.
+pub fn module(d: &wgpu::Device, label: Option<&str>, wgsl: &str) -> wgpu::ShaderModule {
+    let make = || d.create_shader_module(wgpu::ShaderModuleDescriptor { label, source: wgpu::ShaderSource::Wgsl(wgsl.into()) });
+    if !reuse() {
+        return make();
+    }
+    let key = (d.clone(), label.map(str::to_string), wgsl.to_string());
+    let now = MODULE_CLOCK.fetch_add(1, Ordering::Relaxed);
+    if let Some((m, used)) = MODULES.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().get_mut(&key) {
+        *used = now;
+        STATS.lock().unwrap_or_else(|e| e.into_inner()).modules_reused += 1;
+        return m.clone();
+    }
+    let m = make();
+    STATS.lock().unwrap_or_else(|e| e.into_inner()).modules += 1;
+    let clean = pollster::block_on(m.get_compilation_info()).messages.is_empty();
+    if clean {
+        let mut kept = MODULES.lock().unwrap_or_else(|e| e.into_inner());
+        let kept = kept.get_or_insert_default();
+        while kept.len() >= REUSE_MODULES {
+            let Some(oldest) = kept.iter().min_by_key(|(_, (_, used))| *used).map(|(k, _)| k.clone()) else { break };
+            kept.remove(&oldest);
+        }
+        kept.insert(key, (m.clone(), now));
+    }
+    m
+}
+
+/// Pipelines built since [`take_stats`]: how many, how many were kept ones, and the
+/// milliseconds summed over them (the whole builds; naga's MSL, Metal's libraries, the states);
+/// shader modules made by [`module`] and taken kept.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BuildStats {
+    pub built: usize,
+    pub reused: usize,
+    pub modules: usize,
+    pub modules_reused: usize,
+    pub build_ms: f64,
+    pub msl_ms: f64,
+    pub library_ms: f64,
+    pub state_ms: f64,
+}
+
+static STATS: std::sync::Mutex<BuildStats> = std::sync::Mutex::new(BuildStats { built: 0, reused: 0, modules: 0, modules_reused: 0, build_ms: 0.0, msl_ms: 0.0, library_ms: 0.0, state_ms: 0.0 });
+
+/// The builds since the last call (every thread).
+pub fn take_stats() -> BuildStats {
+    std::mem::take(&mut *STATS.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// Log every pipeline build under the `shader` perf tag and count it (called when a device is made).
 pub(crate) fn observe_builds() {
+    if crate::lab::enabled() {
+        set_reuse(true);
+    }
     #[cfg(target_vendor = "apple")]
     wgpu_hal::metal::set_pipeline_observer(|b| {
-        crate::perf_log::log_pipeline_build(b.label, b.kind, b.build_ms, b.queued_ms, b.deferred, b.ok);
+        let mut s = STATS.lock().unwrap_or_else(|e| e.into_inner());
+        s.built += 1;
+        s.reused += b.reused as usize;
+        s.build_ms += b.build_ms;
+        s.msl_ms += b.msl_ms;
+        s.library_ms += b.library_ms;
+        s.state_ms += b.state_ms;
+        drop(s);
+        crate::perf_log::log_pipeline_build(b.label, b.kind, b.build_ms, b.queued_ms, b.deferred, b.ok, b.reused);
     });
 }
 

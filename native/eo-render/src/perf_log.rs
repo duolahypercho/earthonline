@@ -303,7 +303,7 @@ pub fn log_shader(label: &str, wgsl: &str, compile_ms: f64) {
 
 /// Emit `[PERF:SHADER] build` for one pipeline built (every render and compute pipeline,
 /// on Metal): how long its build took, how long it queued for a worker, and where it ran.
-pub fn log_pipeline_build(label: &str, kind: &str, build_ms: f64, queued_ms: f64, worker: bool, ok: bool) {
+pub fn log_pipeline_build(label: &str, kind: &str, build_ms: f64, queued_ms: f64, worker: bool, ok: bool, reused: bool) {
     if !tag_on(Tag::Shader) {
         return;
     }
@@ -311,7 +311,7 @@ pub fn log_pipeline_build(label: &str, kind: &str, build_ms: f64, queued_ms: f64
     emit(
         Tag::Shader,
         &format!(
-            "build pipeline={label} kind={kind} build_ms={build_ms:.1} queued_ms={queued_ms:.1} on={} thread={} ok={ok}",
+            "build pipeline={label} kind={kind} build_ms={build_ms:.1} queued_ms={queued_ms:.1} on={} thread={} ok={ok} reused={reused}",
             if worker { "worker" } else { "creator" },
             thread.name().unwrap_or("?")
         ),

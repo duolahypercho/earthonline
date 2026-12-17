@@ -26,6 +26,7 @@ mod conv;
 mod device;
 mod library_from_metallib;
 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): pipelines built on worker threads.
+mod pipeline_reuse;
 mod pipeline_threads;
 mod surface;
 mod time;
@@ -402,6 +403,9 @@ struct AdapterShared {
     private_texture_format_caps: PrivateTextureFormatCapabilities,
     settings: Settings,
     presentation_timer: time::PresentationTimer,
+    /// Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): the Metal
+    /// libraries and pipeline states kept for reuse (`set_pipeline_reuse`).
+    kept: pipeline_reuse::Kept,
 }
 
 #[cfg(send_sync)]
@@ -424,6 +428,7 @@ impl AdapterShared {
             device,
             settings: Settings::default(),
             presentation_timer: time::PresentationTimer::new(),
+            kept: Default::default(),
         }
     }
 
@@ -1170,8 +1175,10 @@ pub struct ShaderModule {
 /// fast math off), every other module as before.
 pub const RELAXED_MATH_LABEL_MARK: &str = "[relaxed-math]";
 
+pub use pipeline_reuse::{pipeline_reuse, pipeline_reuse_kept, set_pipeline_reuse};
 pub use pipeline_threads::{
-    defer_pipelines, pipeline_threads, set_pipeline_observer, set_pipeline_threads, PipelineBuilt,
+    defer_pipelines, defer_pipelines_detached, pipeline_threads, set_pipeline_observer,
+    set_pipeline_threads, PendingPipelines, PipelineBuilt,
 };
 
 impl crate::DynShaderModule for ShaderModule {}

@@ -347,6 +347,53 @@ fn prop_cutout_source_with(prop_types: &str) -> String {
     })
 }
 
+/// (lab toggle `prop_cut_prepass`) The cutout lists' depth prepass (`depth`, `depth_fade`: `pr_cut` alone,
+/// depth written) and their shading at equal depth (`shade`, `shade_fade`: `prop_fs_cut`, no
+/// depth write), all from `cut_prepass_source`.
+struct CutPrepass {
+    depth: wgpu::RenderPipeline,
+    depth_fade: wgpu::RenderPipeline,
+    shade: wgpu::RenderPipeline,
+    shade_fade: wgpu::RenderPipeline,
+}
+
+/// Whether the props build the cutout prepass pipelines: in the lab (`EO_LAB_DIR`), or with the
+/// toggle on at start (`EO_LAB_PROP_CUT_PREPASS`). Otherwise nothing is built: main's frame.
+pub fn cut_prepass_wanted() -> bool {
+    crate::lab::enabled() || cut_prepass()
+}
+
+/// Whether the cutout lists draw with the depth prepass (when its pipelines were built): the
+/// lab's `prop_cut_prepass` toggle, read every frame.
+pub fn cut_prepass() -> bool {
+    crate::lab::toggle_bool("prop_cut_prepass", false)
+}
+
+/// The cutout module with its position invariant (so a prepass and a shading pipeline of it
+/// rasterise the same depths) and the prepass's two entry points.
+fn cut_prepass_source(cutout: &str) -> String {
+    const POS: &str = "struct PrOut {\n    @builtin(position) clip: vec4<f32>,";
+    assert_eq!(cutout.matches(POS).count(), 1, "props cutout module has one PrOut position");
+    let mut src = cutout.replace(POS, "struct PrOut {\n    @builtin(position) @invariant clip: vec4<f32>,");
+    src.push_str(
+        r#"
+@fragment
+fn prop_fs_cut_depth(in: PrOut) -> @location(0) vec4<f32> {
+    pr_cut(in);
+    return vec4<f32>(0.0);
+}
+
+@fragment
+fn prop_fs_cut_fade_depth(in: PrOut) -> @location(0) vec4<f32> {
+    pr_fade_test(in);
+    pr_cut(in);
+    return vec4<f32>(0.0);
+}
+"#,
+    );
+    src
+}
+
 fn prop_receiver_source(opaque: &str) -> String {
     let mut src = crate::rt_composite::receiver_source(
         opaque,
@@ -480,6 +527,32 @@ fn prop_shader_validates_each_combination_using_tree_wind_weight() {
         wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
             .validate(&module)
             .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(&src)));
+    }
+}
+
+/// (lab toggle `prop_cut_prepass`) The prepass module validates, writes Metal with an invariant position,
+/// and differs from the cutout module only in that attribute and its two entry points.
+#[test]
+fn cut_prepass_source_validates() {
+    use crate::look::{ShaderFeatures, with_shader_features};
+    for features in [ShaderFeatures::NONE, ShaderFeatures::ALL] {
+        with_shader_features(features, || {
+            let cut = prop_cutout_source_with(&pr_types_src());
+            let src = cut_prepass_source(&cut);
+            assert_eq!(src.replace(" @invariant", "").split("\n@fragment\nfn prop_fs_cut_depth").next().unwrap().trim_end(), cut.trim_end());
+            let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+            let info = wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+            #[cfg(target_os = "macos")]
+            {
+                let opts = wgpu::naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
+                let (msl, _) = wgpu::naga::back::msl::write_string(&module, &info, &opts, &wgpu::naga::back::msl::PipelineOptions::default()).expect("msl");
+                assert!(msl.contains("[[position, invariant]]"));
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = info;
+        });
     }
 }
 
@@ -1191,7 +1264,20 @@ fn opaque_material_flags(lib: &PropLibrary) -> Option<(u32, bool)> {
     Some((flags, park_leaf))
 }
 
-fn pr_types_src_with(library: Option<&PropLibrary>) -> String {
+/// What the prop types' header takes from a library (`pr_types_src_with`): kept by the props'
+/// builders, so a pipeline built again composes the header from the sources in force.
+#[derive(Clone, Copy)]
+pub(crate) struct PrTypesFacts {
+    opaque_flags: u32,
+    park_leaf: bool,
+    sign_atlas: bool,
+    birds: bool,
+    bank_flowers: bool,
+    verge_life: bool,
+    mats: bool,
+}
+
+fn pr_types_facts(library: Option<&PropLibrary>) -> PrTypesFacts {
     let has_model = |id: u32| library.is_none_or(|lib| {
         lib.models.get(id as usize).is_some_and(|model| model.meshes[0] != crate::props_lib::NONE)
     });
@@ -1215,6 +1301,15 @@ fn pr_types_src_with(library: Option<&PropLibrary>) -> String {
     });
     // the chain-link fabric (props_lib2.rs `CHAIN_LINK_BASE`, `--underpass-dressing`): sheared along its length by its grade.
     // and switchback terrace botanicals (`SWITCHBACK_PLANT_BASE`, `--switchback-streets`): sheared to exact terrace slope via `pr_veg_grad`.
+    PrTypesFacts { opaque_flags, park_leaf, sign_atlas, birds, bank_flowers, verge_life, mats }
+}
+
+fn pr_types_src_with(library: Option<&PropLibrary>) -> String {
+    pr_types_src_from(pr_types_facts(library))
+}
+
+fn pr_types_src_from(f: PrTypesFacts) -> String {
+    let PrTypesFacts { opaque_flags, park_leaf, sign_atlas, birds, bank_flowers, verge_life, mats } = f;
     let (ferry_nw, ferry_u, ferry_n, _) = eo_props::embarcadero_props::ferry_frame();
     let emb_scale = eo_data::groundscale::scale() as f32;
     let chain = format!(
@@ -1880,6 +1975,72 @@ fn cascade_planes_from_vp(m: &[[f32; 4]; 4]) -> [[f32; 4]; 6] {
     [add(r3, r0), sub(r3, r0), add(r3, r1), sub(r3, r1), r2, sub(r3, r2)]
 }
 
+/// (the resident lab) The props' draw pipelines, built together.
+pub(crate) struct LabPropDraws {
+    opaque: wgpu::RenderPipeline,
+    cutout: wgpu::RenderPipeline,
+    opaque_fade: wgpu::RenderPipeline,
+    cutout_fade: wgpu::RenderPipeline,
+    receivers: Option<[wgpu::RenderPipeline; 2]>,
+    boat_glass: Option<(wgpu::RenderPipeline, u32)>,
+    cut_prepass: Option<CutPrepass>,
+    leaf_pbr: Option<LeafPbr>,
+    more: Option<LabPropMore>,
+}
+
+/// (the resident lab) The props' other pipelines: the cull (plain, HZB), the sun casters
+/// (plain, cutout, each with the slope bias), the wires' cull and draws, the falling leaves.
+pub(crate) struct LabPropMore {
+    cull_s: [wgpu::ComputePipeline; 3],
+    cull_c: [wgpu::ComputePipeline; 3],
+    shadow: [wgpu::RenderPipeline; 4],
+    wire_cull: [wgpu::ComputePipeline; 2],
+    wire: wgpu::RenderPipeline,
+    wire_overlay: Option<wgpu::RenderPipeline>,
+    leaf_fall: Option<wgpu::RenderPipeline>,
+    /// the velocity pass (props, falling leaves), when it has been made.
+    vel: Option<PropVel>,
+}
+
+impl PropsGpu {
+    /// (the lab) The draw pipelines built again from the shader sources in force.
+    pub(crate) fn lab_draws_build(&self) -> Option<LabPropDraws> {
+        let more = self.lab_more.as_ref().map(|m| LabPropMore { vel: self.vel.get().and_then(|v| v.as_ref()).and_then(|_| self.init_velocity()), ..m() });
+        self.lab_draws.as_ref().map(|b| LabPropDraws { more, ..b() })
+    }
+
+    /// (the lab) Draw with `p` from now on; returns the pipelines drawn with until now.
+    pub(crate) fn lab_draws_swap(&mut self, p: LabPropDraws) -> LabPropDraws {
+        use std::mem::replace as r;
+        LabPropDraws {
+            opaque: r(&mut self.opaque, p.opaque),
+            cutout: r(&mut self.cutout, p.cutout),
+            opaque_fade: r(&mut self.opaque_fade, p.opaque_fade),
+            cutout_fade: r(&mut self.cutout_fade, p.cutout_fade),
+            receivers: r(&mut self.receivers, p.receivers),
+            boat_glass: r(&mut self.boat_glass, p.boat_glass),
+            cut_prepass: r(&mut self.cut_prepass, p.cut_prepass),
+            leaf_pbr: r(&mut self.leaf_pbr, p.leaf_pbr),
+            more: p.more.map(|m| LabPropMore {
+                cull_s: r(&mut self.cull_s, m.cull_s),
+                cull_c: r(&mut self.cull_c, m.cull_c),
+                shadow: [r(&mut self.shadow, m.shadow[0].clone()), r(&mut self.shadow_cut, m.shadow[1].clone()), r(&mut self.shadow_sloped, m.shadow[2].clone()), r(&mut self.shadow_cut_sloped, m.shadow[3].clone())],
+                wire_cull: [r(&mut self.wire_cull_s, m.wire_cull[0].clone()), r(&mut self.wire_cull_c, m.wire_cull[1].clone())],
+                wire: r(&mut self.wire_pipe, m.wire),
+                wire_overlay: r(&mut self.wire_overlay_pipe, m.wire_overlay),
+                leaf_fall: match (m.leaf_fall, self.leaf_fall.as_mut()) {
+                    (Some(n), Some(lf)) => Some(r(&mut lf.pipe, n)),
+                    (n, _) => n,
+                },
+                vel: match (m.vel, self.vel.get_mut()) {
+                    (Some(n), Some(Some(v))) => Some(r(v, n)),
+                    (n, _) => n,
+                },
+            }),
+        }
+    }
+}
+
 pub struct PropsGpu {
     enabled: AtomicBool,
     active: AtomicBool,
@@ -1941,12 +2102,18 @@ pub struct PropsGpu {
     receivers: Option<[wgpu::RenderPipeline; 2]>,
     boat_glass: Option<(wgpu::RenderPipeline, u32)>,
     cutout_fade: wgpu::RenderPipeline,
+    /// (lab toggle `prop_cut_prepass`) the cutout lists' depth prepass and Equal-depth shading; None unless asked.
+    cut_prepass: Option<CutPrepass>,
     shadow: wgpu::RenderPipeline,
     shadow_cut: wgpu::RenderPipeline,
     shadow_sloped: wgpu::RenderPipeline,
     shadow_cut_sloped: wgpu::RenderPipeline,
     /// (`--leaf-pbr`) the arbor leaves' pipelines and the first routed mesh; None without.
     leaf_pbr: Option<LeafPbr>,
+    /// (the resident lab) the draw pipelines' builder, kept.
+    lab_draws: Option<Box<dyn Fn() -> LabPropDraws + Send + Sync>>,
+    /// (the resident lab) the cull's, sun casters', wires' and falling leaves' builder, kept.
+    lab_more: Option<Box<dyn Fn() -> LabPropMore + Send + Sync>>,
     /// (`--leaf-fall`) the falling leaves; None without.
     leaf_fall: Option<LeafFall>,
     // wires.
@@ -2540,23 +2707,8 @@ impl PropsGpu {
         let ti = lib.models.iter().any(|m| m.cast[2] != 0);
         let capacity = offsets_capacity(mesh_count, eo_props::survey_models::natural_leaves(), d.limits().max_compute_workgroup_storage_size);
         let (offsets, offsets_groups) = if capacity.is_some() { ("offsets", PROP_CULL_VIEWS) } else { ("offsets_large", 1) };
-        let prop_types = pr_types_src_with(Some(lib));
-        let cull_src = offsets_source(lp_first, ti, glass_commands > 0, capacity);
-        let plain_src = format!("{prop_types}\n{cull_src}\nfn pr_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return false; }}\n");
-        let hzb_tail = format!(
-            "struct HzbInfo {{ screen: vec4<f32> }};\n@group(1) @binding(0) var hzb: texture_2d<f32>;\n@group(1) @binding(1) var<uniform> hzb_info: HzbInfo;\n{}\nfn pr_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return hzb_occluded(mn, mx, pr.view_proj, hzb_info.screen.xy); }}\n",
-            crate::occlusion::OCCLUSION_WGSL
-        );
-        let hzb_src = format!("{prop_types}\n{cull_src}\n{hzb_tail}");
-        let plain_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("props_cull.wgsl"), source: wgpu::ShaderSource::Wgsl(plain_src.into()) });
-        let hzb_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("props_cull.wgsl (hzb)"), source: wgpu::ShaderSource::Wgsl(hzb_src.into()) });
-        let lay_s = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("prop-cull-layout"), bind_group_layouts: &[Some(&cull_bgl)], immediate_size: 0 });
-        let lay_c = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("prop-cull-hzb-layout"), bind_group_layouts: &[Some(&cull_bgl), Some(late_bgl)], immediate_size: 0 });
-        let compute = |module: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout, e: &str| {
-            d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(e), layout: Some(layout), module, entry_point: Some(e), compilation_options: Default::default(), cache: None })
-        };
-        let cull_s = [compute(&plain_mod, &lay_s, "classify"), compute(&plain_mod, &lay_s, offsets), compute(&plain_mod, &lay_s, "scatter")];
-        let cull_c = [compute(&hzb_mod, &lay_c, "classify"), compute(&hzb_mod, &lay_c, offsets), compute(&hzb_mod, &lay_c, "scatter")];
+        let pr_facts = pr_types_facts(Some(lib));
+        let prop_types = pr_types_src_from(pr_facts);
 
         let (hero_views, hero_layers, b_hero) = hero_bc7_arrays(d, q, lib);
         // Props data (group 2 of the colour and shadow pipelines).
@@ -2676,16 +2828,6 @@ impl PropsGpu {
             || lib.materials.iter().any(|m| {
                 crate::props_lib::surface_tag_of(m.flags) == crate::props_lib::SURFACE_TAG_BRUSHED_METAL
             });
-        let (opaque_src, cutout_src) = crate::look::with_shader_features(features, || {
-            (prop_opaque_source_with(&prop_types), prop_cutout_source_with(&prop_types))
-        });
-        let opaque_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("props_draw_opaque.wgsl"), source: wgpu::ShaderSource::Wgsl(opaque_src.as_str().into()) });
-        let cutout_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("props_draw_cutout.wgsl"), source: wgpu::ShaderSource::Wgsl(cutout_src.as_str().into()) });
-        let draw_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("prop-draw-layout"),
-            bind_group_layouts: &[Some(&draw_bgl), Some(&pi.main_bgl), Some(&data_bgl)],
-            immediate_size: 0,
-        });
         let attrs = [
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Snorm8x4, offset: 12, shader_location: 1 },
@@ -2695,6 +2837,22 @@ impl PropsGpu {
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32, offset: 28, shader_location: 5 }, // wind weight
         ];
         let stride = std::mem::size_of::<crate::props_lib::PropVertex>() as u64;
+        // (the resident lab keeps this builder to build the draws again from other shaders)
+        let build_draws = {
+            let (d, draw_bgl, main_bgl, data_bgl, rt_receivers) = (d.clone(), draw_bgl.clone(), pi.main_bgl.clone(), data_bgl.clone(), pi.rt_receivers);
+            move || {
+        let d = &d;
+        let prop_types = pr_types_src_from(pr_facts);
+        let (opaque_src, cutout_src) = crate::look::with_shader_features(features, || {
+            (prop_opaque_source_with(&prop_types), prop_cutout_source_with(&prop_types))
+        });
+        let opaque_mod = crate::pipeline_threads::module(&d, Some("props_draw_opaque.wgsl"), &opaque_src);
+        let cutout_mod = crate::pipeline_threads::module(&d, Some("props_draw_cutout.wgsl"), &cutout_src);
+        let draw_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("prop-draw-layout"),
+            bind_group_layouts: &[Some(&draw_bgl), Some(&main_bgl), Some(&data_bgl)],
+            immediate_size: 0,
+        });
         let make = |module: &wgpu::ShaderModule, label: &str, fs_entry: &str, glass: bool, mrt: Option<&[Option<wgpu::ColorTargetState>]>| {
             let color = wgpu::ColorTargetState {
                 format: crate::look::HDR_FORMAT,
@@ -2733,7 +2891,7 @@ impl PropsGpu {
                 cache: None,
             })
         };
-        let receivers = pi.rt_receivers.then(|| {
+        let receivers = rt_receivers.then(|| {
             let src = prop_receiver_source(&opaque_src);
             let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("props-receivers.wgsl"),
@@ -2759,19 +2917,67 @@ impl PropsGpu {
         }
         let opaque_fade = make_in(&opaque_mod, "prop-opaque-fade", "prop_fs_fade", false);
         let cutout_fade = make_in(&cutout_mod, "prop-cutout-fade", "prop_fs_cut_fade", false);
+        // (lab toggle `prop_cut_prepass`) the cutout lists' alpha-tested depth first, then their shading
+        // where the depth is equal: a discarding pipeline keeps Apple's hidden-surface removal from
+        // rejecting the leaves behind other leaves, so each covered pixel shaded the full `pr_shade`
+        // once per leaf over it. Both from one module with an invariant position, so the two
+        // passes' depths match to the bit.
+        let cut_prepass = (cut_prepass_wanted() && !debug_ids).then(|| {
+            let src = cut_prepass_source(&cutout_src);
+            let module = crate::pipeline_threads::module(&d, Some("props_draw_cutout_prepass.wgsl"), &src);
+            let build = |label: &str, fs: &str, depth: bool| {
+                let color = wgpu::ColorTargetState {
+                    format: crate::look::HDR_FORMAT,
+                    blend: None,
+                    write_mask: if depth { wgpu::ColorWrites::empty() } else { wgpu::ColorWrites::ALL },
+                };
+                d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&draw_layout),
+                    vertex: wgpu::VertexState {
+                        module: &module,
+                        entry_point: Some("prop_vs"),
+                        compilation_options: Default::default(),
+                        buffers: &[Some(wgpu::VertexBufferLayout { array_stride: stride, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attrs })],
+                    },
+                    primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: DEPTH_FORMAT,
+                        depth_write_enabled: Some(depth),
+                        depth_compare: Some(if depth { wgpu::CompareFunction::Greater } else { wgpu::CompareFunction::Equal }),
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: wgpu::MultisampleState { count: sample_count, ..Default::default() },
+                    fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some(fs), compilation_options: Default::default(), targets: &[Some(color)] }),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
+            CutPrepass {
+                depth: build("prop-cutout-depth", "prop_fs_cut_depth", true),
+                depth_fade: build("prop-cutout-fade-depth", "prop_fs_cut_fade_depth", true),
+                shade: build("prop-cutout-eq", "prop_fs_cut", false),
+                shade_fade: build("prop-cutout-fade-eq", "prop_fs_cut_fade", false),
+            }
+        });
         // (`--leaf-pbr`) the leaf pipeline and its fade pair, in a module of their own
         let leaf_pbr = lp_first.map(|first| {
             let lp_t0 = std::time::Instant::now();
             let lp_src = leaf_pbr_source();
-            let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("props_leaf_pbr.wgsl"), source: wgpu::ShaderSource::Wgsl(lp_src.as_str().into()) });
+            let module = crate::pipeline_threads::module(&d, Some("props_leaf_pbr.wgsl"), &lp_src);
             let lp = LeafPbr { first, cut: make_in(&module, "prop-leaf-pbr", "prop_fs_leaf_pbr", false), cut_fade: make_in(&module, "prop-leaf-pbr-fade", "prop_fs_leaf_pbr_fade", false) };
             crate::perf_log::log_shader("prop-leaf-pbr", &lp_src, lp_t0.elapsed().as_secs_f64() * 1e3);
             lp
         });
         // (`--leaf-fall`) the falling leaves: no vertex buffer (each slot's quad from its index),
         // the props' groups and the trees' uniform as the fourth
-        let leaf_fall = leaf_fall().then(|| {
-            let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("props_leaf_fall.wgsl"), source: wgpu::ShaderSource::Wgsl(leaf_fall_source().into()) });
+        LabPropDraws { opaque, cutout, opaque_fade, cutout_fade, receivers, boat_glass, cut_prepass, leaf_pbr, more: None }
+            }
+        };
+        let LabPropDraws { opaque, cutout, opaque_fade, cutout_fade, receivers, boat_glass, cut_prepass, leaf_pbr, .. } = build_draws();
+        let lab_draws: Option<Box<dyn Fn() -> LabPropDraws + Send + Sync>> = crate::lab::enabled().then(|| Box::new(build_draws) as _);
+        let leaf_fall_parts = leaf_fall().then(|| {
             let bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("prop-leaf-fall-bgl"),
                 entries: &[entry(0, wgpu::ShaderStages::VERTEX, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None })],
@@ -2779,33 +2985,7 @@ impl PropsGpu {
             let buf = d.create_buffer(&wgpu::BufferDescriptor { label: Some("prop-leaf-fall-trees"), size: 16 + (FALL_TREES * std::mem::size_of::<FallTree>()) as u64, usage: U::UNIFORM | U::COPY_DST, mapped_at_creation: false });
             let bg = d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("prop-leaf-fall-bg"), layout: &bgl, entries: &[wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() }] });
             let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("prop-leaf-fall-layout"), bind_group_layouts: &[Some(&draw_bgl), Some(&pi.main_bgl), Some(&data_bgl), Some(&bgl)], immediate_size: 0 });
-            let color = wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
-            let ids = wgpu::ColorTargetState { format: IDS_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
-            let targets_ids = [Some(color.clone()), Some(ids)];
-            let targets = [Some(color)];
-            let pipe = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("prop-leaf-fall"),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState { module: &module, entry_point: Some("lf_vs"), compilation_options: Default::default(), buffers: &[] },
-                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::Greater),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: wgpu::MultisampleState { count: sample_count, ..Default::default() },
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some(if debug_ids { "lf_fs_ids" } else { "lf_fs" }),
-                    compilation_options: Default::default(),
-                    targets: if debug_ids { &targets_ids } else { &targets },
-                }),
-                multiview_mask: None,
-                cache: None,
-            });
-            LeafFall { pipe, buf, bg, trees: AtomicU32::new(0) }
+            (buf, bg, layout)
         });
 
         // Sun casters.
@@ -2821,8 +3001,51 @@ impl PropsGpu {
                 resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &pi.shadow_views, offset: 0, size: Some(std::num::NonZeroU64::new(80).unwrap()) }),
             }],
         });
+
+        // wires (cull in the props' compute passes, draw in a pass of its own).
+        let wire_cull_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("prop-wire-cull-bgl"),
+            entries: &[entry(0, cs, ubuf), entry(1, cs, sbuf(true)), entry(2, cs, sbuf(false)), entry(3, cs, sbuf(false))],
+        });
+        let wire_cull_bg = |p: &wgpu::Buffer, label: &str| {
+            d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some(label), layout: &wire_cull_bgl, entries: &[bge(0, p), bge(1, &wires), bge(2, &wire_vis), bge(3, &wire_args)] })
+        };
+        let wire_cull_bg_s = wire_cull_bg(&params_s, "prop-wire-cull-bg-pre");
+        let wire_cull_bg_c = wire_cull_bg(&params_c, "prop-wire-cull-bg-camera");
+        let wire_draw_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("prop-wire-draw-bgl"),
+            entries: &[entry(0, vf, ubuf), entry(1, vf, sbuf(true)), entry(2, vf, sbuf(true))],
+        });
+        let wire_draw_bg = d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("prop-wire-draw-bg"), layout: &wire_draw_bgl, entries: &[bge(0, &params_c), bge(1, &wires), bge(2, &wire_vis)] });
+        // (the resident lab keeps this builder: the props' cull, sun casters, wires and falling
+        // leaves built again from other shaders)
+        let lf_layout = leaf_fall_parts.as_ref().map(|(_, _, l)| l.clone());
+        let build_more = {
+            let (d, cull_bgl, late_bgl, view_bgl, data_bgl, wire_cull_bgl, wire_draw_bgl, main_bgl, glass) =
+                (d.clone(), cull_bgl.clone(), late_bgl.clone(), view_bgl.clone(), data_bgl.clone(), wire_cull_bgl.clone(), wire_draw_bgl.clone(), pi.main_bgl.clone(), glass_commands > 0);
+            move || {
+        let d = &d;
+        let prop_types = pr_types_src_from(pr_facts);
+        let hzb_tail = format!(
+            "struct HzbInfo {{ screen: vec4<f32> }};\n@group(1) @binding(0) var hzb: texture_2d<f32>;\n@group(1) @binding(1) var<uniform> hzb_info: HzbInfo;\n{}\nfn pr_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return hzb_occluded(mn, mx, pr.view_proj, hzb_info.screen.xy); }}\n",
+            crate::occlusion::OCCLUSION_WGSL
+        );
+        let late_bgl = &late_bgl;
+        let pi_main_bgl = &main_bgl;
+        let compute = |module: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout, e: &str| {
+            d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(e), layout: Some(layout), module, entry_point: Some(e), compilation_options: Default::default(), cache: None })
+        };
+        let cull_src = offsets_source(lp_first, ti, glass, capacity);
+        let plain_src = format!("{prop_types}\n{cull_src}\nfn pr_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return false; }}\n");
+        let hzb_src = format!("{prop_types}\n{cull_src}\n{hzb_tail}");
+        let plain_mod = crate::pipeline_threads::module(&d, Some("props_cull.wgsl"), &plain_src);
+        let hzb_mod = crate::pipeline_threads::module(&d, Some("props_cull.wgsl (hzb)"), &hzb_src);
+        let lay_s = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("prop-cull-layout"), bind_group_layouts: &[Some(&cull_bgl)], immediate_size: 0 });
+        let lay_c = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("prop-cull-hzb-layout"), bind_group_layouts: &[Some(&cull_bgl), Some(late_bgl)], immediate_size: 0 });
+        let cull_s = [compute(&plain_mod, &lay_s, "classify"), compute(&plain_mod, &lay_s, offsets), compute(&plain_mod, &lay_s, "scatter")];
+        let cull_c = [compute(&hzb_mod, &lay_c, "classify"), compute(&hzb_mod, &lay_c, offsets), compute(&hzb_mod, &lay_c, "scatter")];
         let shadow_src = format!("{}\n{}", prop_types, crate::wgsl!("props_shadow.wgsl"));
-        let shadow_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("props_shadow.wgsl"), source: wgpu::ShaderSource::Wgsl(shadow_src.into()) });
+        let shadow_mod = crate::pipeline_threads::module(&d, Some("props_shadow.wgsl"), &shadow_src);
         let shadow_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("prop-shadow-layout"), bind_group_layouts: &[Some(&view_bgl), None, Some(&data_bgl)], immediate_size: 0 });
         let shadow_attrs = [attrs[0], attrs[2], attrs[4], attrs[5]];
         let shadow_pipe = |label: &str, cut: bool, bias: wgpu::DepthBiasState| {
@@ -2854,8 +3077,6 @@ impl PropsGpu {
         let shadow_cut = shadow_pipe("prop-shadow-cut", true, Default::default());
         let shadow_sloped = shadow_pipe("prop-shadow (slope bias)", false, sloped_bias);
         let shadow_cut_sloped = shadow_pipe("prop-shadow-cut (slope bias)", true, sloped_bias);
-
-        // wires (cull in the props' compute passes, draw in a pass of its own).
         let wsrc = crate::look::sf_select(crate::wgsl!("props_wires.wgsl"));
         let section = |tag: &str| -> String {
             let (open, close) = (format!("#ifdef_{tag}"), format!("#endif_{tag}"));
@@ -2867,28 +3088,14 @@ impl PropsGpu {
         let wire_cull_plain = format!("{}\n{head}\n{}\nfn pr_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return false; }}\n", prop_types, section("cull"));
         let wire_cull_hzb = format!("{}\n{head}\n{}\n{hzb_tail}", prop_types, section("cull"));
         let wire_draw_src = format!("{}\n{}\n{head}\n{}\n{}", crate::look::look_common_source(), prop_types, section("draw"), crate::look::LOOK_EXT_WGSL); // + group 1 bindings 12-18
-        let wire_cull_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("prop-wire-cull-bgl"),
-            entries: &[entry(0, cs, ubuf), entry(1, cs, sbuf(true)), entry(2, cs, sbuf(false)), entry(3, cs, sbuf(false))],
-        });
-        let wire_cull_bg = |p: &wgpu::Buffer, label: &str| {
-            d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some(label), layout: &wire_cull_bgl, entries: &[bge(0, p), bge(1, &wires), bge(2, &wire_vis), bge(3, &wire_args)] })
-        };
-        let wire_cull_bg_s = wire_cull_bg(&params_s, "prop-wire-cull-bg-pre");
-        let wire_cull_bg_c = wire_cull_bg(&params_c, "prop-wire-cull-bg-camera");
-        let wmod_p = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("props_wires.wgsl (cull)"), source: wgpu::ShaderSource::Wgsl(wire_cull_plain.into()) });
-        let wmod_h = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("props_wires.wgsl (cull, hzb)"), source: wgpu::ShaderSource::Wgsl(wire_cull_hzb.into()) });
+        let wmod_p = crate::pipeline_threads::module(&d, Some("props_wires.wgsl (cull)"), &wire_cull_plain);
+        let wmod_h = crate::pipeline_threads::module(&d, Some("props_wires.wgsl (cull, hzb)"), &wire_cull_hzb);
         let wlay_s = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("prop-wire-cull-layout"), bind_group_layouts: &[Some(&wire_cull_bgl)], immediate_size: 0 });
         let wlay_c = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("prop-wire-cull-hzb-layout"), bind_group_layouts: &[Some(&wire_cull_bgl), Some(late_bgl)], immediate_size: 0 });
         let wire_cull_s = compute(&wmod_p, &wlay_s, "wire_cull");
         let wire_cull_c = compute(&wmod_h, &wlay_c, "wire_cull");
-        let wire_draw_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("prop-wire-draw-bgl"),
-            entries: &[entry(0, vf, ubuf), entry(1, vf, sbuf(true)), entry(2, vf, sbuf(true))],
-        });
-        let wire_draw_bg = d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("prop-wire-draw-bg"), layout: &wire_draw_bgl, entries: &[bge(0, &params_c), bge(1, &wires), bge(2, &wire_vis)] });
-        let wmod_d = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("props_wires.wgsl (draw)"), source: wgpu::ShaderSource::Wgsl(wire_draw_src.into()) });
-        let wlay_d = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("prop-wire-draw-layout"), bind_group_layouts: &[Some(&wire_draw_bgl), Some(&pi.main_bgl)], immediate_size: 0 });
+        let wmod_d = crate::pipeline_threads::module(&d, Some("props_wires.wgsl (draw)"), &wire_draw_src);
+        let wlay_d = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("prop-wire-draw-layout"), bind_group_layouts: &[Some(&wire_draw_bgl), Some(pi_main_bgl)], immediate_size: 0 });
         let wire_pipe = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("prop-wires"),
             layout: Some(&wlay_d),
@@ -2935,6 +3142,42 @@ impl PropsGpu {
                 cache: None,
             })
         });
+        let leaf_fall = lf_layout.clone().map(|layout| {
+            let module = crate::pipeline_threads::module(&d, Some("props_leaf_fall.wgsl"), &leaf_fall_source());
+            let color = wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
+            let ids = wgpu::ColorTargetState { format: IDS_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
+            let targets_ids = [Some(color.clone()), Some(ids)];
+            let targets = [Some(color)];
+            let pipe = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("prop-leaf-fall"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState { module: &module, entry_point: Some("lf_vs"), compilation_options: Default::default(), buffers: &[] },
+                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Greater),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState { count: sample_count, ..Default::default() },
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(if debug_ids { "lf_fs_ids" } else { "lf_fs" }),
+                    compilation_options: Default::default(),
+                    targets: if debug_ids { &targets_ids } else { &targets },
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
+            pipe
+        });
+        LabPropMore { cull_s, cull_c, shadow: [shadow, shadow_cut, shadow_sloped, shadow_cut_sloped], wire_cull: [wire_cull_s, wire_cull_c], wire: wire_pipe, wire_overlay: wire_overlay_pipe, leaf_fall, vel: None }
+            }
+        };
+        let LabPropMore { cull_s, cull_c, shadow: [shadow, shadow_cut, shadow_sloped, shadow_cut_sloped], wire_cull: [wire_cull_s, wire_cull_c], wire: wire_pipe, wire_overlay: wire_overlay_pipe, leaf_fall: lf_pipe, .. } = build_more();
+        let leaf_fall = leaf_fall_parts.zip(lf_pipe).map(|((buf, bg, _), pipe)| LeafFall { pipe, buf, bg, trees: AtomicU32::new(0) });
+        let lab_more: Option<Box<dyn Fn() -> LabPropMore + Send + Sync>> = crate::lab::enabled().then(|| Box::new(build_more) as _);
         let bytes = [
             &vbuf, &ibuf, &meshes, &models, &materials, &faces, &lens, &objects, &instances, &lamps, &params_s, &params_c, &frame, &records, &visible, &counts, &cmds, &list_counts, &stats, &wires, &wire_vis, &wire_args, &lights, &light_count,
         ]
@@ -3037,11 +3280,14 @@ impl PropsGpu {
             receivers,
             boat_glass,
             cutout_fade,
+            cut_prepass,
             shadow,
             shadow_cut,
             shadow_sloped,
             shadow_cut_sloped,
             leaf_pbr,
+            lab_draws,
+            lab_more,
             leaf_fall,
             wires,
             wire_args,
@@ -3615,7 +3861,36 @@ impl PropsGpu {
     }
 
     fn draw_color(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, opaque: bool) {
-        self.draw_color_with(pass, look, opaque, [&self.opaque, &self.cutout, &self.opaque_fade, &self.cutout_fade]);
+        match self.cut_prepass.as_ref().filter(|_| cut_prepass()) {
+            Some(cp) => self.draw_color_prepass(pass, look, opaque, cp),
+            None => self.draw_color_with(pass, look, opaque, [&self.opaque, &self.cutout, &self.opaque_fade, &self.cutout_fade]),
+        }
+    }
+
+    /// (lab toggle `prop_cut_prepass`) As `draw_color_with`, the cutout lists' depth laid first: the
+    /// opaque lists as before, then every cutout list's alpha-tested depth, then their shading at
+    /// equal depth (its own test kept, so a pixel's survivor is the same fragment).
+    fn draw_color_prepass(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, opaque: bool, cp: &CutPrepass) {
+        if !self.active.load(Ordering::Relaxed) { return; }
+        self.bind_draw(pass, look);
+        if opaque {
+            pass.set_pipeline(&self.opaque);
+            self.draw_list(pass, 0);
+            pass.set_pipeline(&self.opaque_fade);
+            self.draw_list(pass, 8);
+            self.draw_list(pass, 10);
+        }
+        pass.set_pipeline(&cp.depth);
+        self.draw_list(pass, 1);
+        pass.set_pipeline(&cp.depth_fade);
+        self.draw_list(pass, 9);
+        self.draw_list(pass, 11);
+        pass.set_pipeline(&cp.shade);
+        self.draw_list(pass, 1);
+        pass.set_pipeline(&cp.shade_fade);
+        self.draw_list(pass, 9);
+        self.draw_list(pass, 11);
+        self.draw_leaves(pass);
     }
 
     fn draw_color_with(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, opaque: bool, pipes: [&wgpu::RenderPipeline; 4]) {
@@ -3636,6 +3911,11 @@ impl PropsGpu {
         pass.set_pipeline(pipes[3]);
         self.draw_list(pass, 9);
         self.draw_list(pass, 11);
+        self.draw_leaves(pass);
+    }
+
+    /// The leaf pipeline's lists and the falling leaves, after the props' own lists.
+    fn draw_leaves(&self, pass: &mut wgpu::RenderPass<'_>) {
         // (`--leaf-pbr`) the arbor leaves in the leaf pipeline
         if let Some(lp) = &self.leaf_pbr {
             pass.set_pipeline(&lp.cut);
@@ -3680,10 +3960,7 @@ impl PropsGpu {
             eo_props::survey_models::leaf_shapes::enabled(),
             eo_props::eztree::tree_crowns_enabled(),
         );
-        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("props_velocity.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(src.into()),
-        });
+        let module = crate::pipeline_threads::module(d, Some("props_velocity.wgsl"), &src);
         let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("prop-vel-layout"),
             bind_group_layouts: &[Some(&self.draw_parts.layout), Some(&self.main_bgl), Some(&self.data_bgl), Some(&prev_bgl)],
@@ -3743,10 +4020,7 @@ impl PropsGpu {
             )
         });
         let leaf_fall = self.leaf_fall.as_ref().map(|lf| {
-            let lf_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("props_leaf_fall_velocity.wgsl"),
-                source: wgpu::ShaderSource::Wgsl(leaf_fall_velocity_source().into()),
-            });
+            let lf_mod = crate::pipeline_threads::module(d, Some("props_leaf_fall_velocity.wgsl"), &leaf_fall_velocity_source());
             let lf_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("prop-leaf-fall-vel-bgl"),
                 entries: &[
@@ -4054,7 +4328,7 @@ mod survey_offsets {
             let cap = offsets_capacity(M as u32, opt_in, d.limits().max_compute_workgroup_storage_size);
             assert_eq!(cap.is_some(), opt_in);
             let src = source(Some(FIRST as u32), true, true, cap);
-            let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(src.into()) });
+            let module = crate::pipeline_threads::module(&d, None, &src);
             let pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: None, layout: None, module: &module, entry_point: Some(if opt_in { "offsets" } else { "offsets_large" }),
                 compilation_options: Default::default(), cache: None,
@@ -4563,7 +4837,7 @@ fn tv_main() {
         let input = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: &bytes, usage: wgpu::BufferUsages::STORAGE });
         let out = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: 128, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
         let read = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: 128, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(src.into()) });
+        let module = crate::pipeline_threads::module(&d, None, &src);
         let pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: None, layout: None, module: &module, entry_point: Some("tv_main"), compilation_options: Default::default(), cache: None });
         let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,

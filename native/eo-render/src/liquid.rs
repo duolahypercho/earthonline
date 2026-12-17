@@ -309,7 +309,42 @@ struct State {
 }
 
 /// Unified GPU Dual-Cascade liquid solver owned by `Renderer`.
+/// The step and the micro step, from the WGSL in force (`LiquidGpu::new`, and again in the
+/// resident lab: `lab_pipes_build`).
+fn sim_pipelines(device: &wgpu::Device, bgl: &wgpu::BindGroupLayout, micro_bgl: &wgpu::BindGroupLayout) -> [wgpu::ComputePipeline; 2] {
+    let module = crate::pipeline_threads::module(device, Some("liquid_sim.wgsl"), crate::wgsl!("liquid_sim.wgsl"));
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("liquid-sim-layout"),
+        bind_group_layouts: &[Some(bgl)],
+        immediate_size: 0,
+    });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("liquid_step"),
+        layout: Some(&layout),
+        module: &module,
+        entry_point: Some("liquid_step"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let micro_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("liquid-micro-layout"),
+        bind_group_layouts: &[Some(micro_bgl)],
+        immediate_size: 0,
+    });
+    let micro_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("liquid_micro_step"),
+        layout: Some(&micro_layout),
+        module: &module,
+        entry_point: Some("liquid_micro_step"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    [pipeline, micro_pipeline]
+}
+
 pub struct LiquidGpu {
+    /// (the resident lab) the step's and micro step's layouts, to build them again.
+    lab_bgls: Option<(wgpu::BindGroupLayout, wgpu::BindGroupLayout)>,
     pipeline: wgpu::ComputePipeline,
     micro_pipeline: wgpu::ComputePipeline,
     step_buf: wgpu::Buffer,
@@ -337,6 +372,16 @@ pub struct LiquidGpu {
 }
 
 impl LiquidGpu {
+    /// (the resident lab) The step and micro step built again from the WGSL in force (None outside the lab).
+    pub(crate) fn lab_pipes_build(&self, device: &wgpu::Device) -> Option<[wgpu::ComputePipeline; 2]> {
+        self.lab_bgls.as_ref().map(|(b, m)| sim_pipelines(device, b, m))
+    }
+
+    /// (the resident lab) Step with `p` from now on; returns the pipelines used until now.
+    pub(crate) fn lab_pipes_swap(&mut self, [a, b]: [wgpu::ComputePipeline; 2]) -> [wgpu::ComputePipeline; 2] {
+        [std::mem::replace(&mut self.pipeline, a), std::mem::replace(&mut self.micro_pipeline, b)]
+    }
+
     pub fn new(device: &wgpu::Device) -> Self {
         let fmt = wgpu::TextureFormat::Rgba16Float;
         let size = wgpu::Extent3d { width: GRID, height: GRID, depth_or_array_layers: 1 };
@@ -456,40 +501,13 @@ impl LiquidGpu {
         let micro_bg_ab = mk_micro_bg("liquid-micro-bg-ab", &micro_a_view, &micro_b_view);
         let micro_bg_ba = mk_micro_bg("liquid-micro-bg-ba", &micro_b_view, &micro_a_view);
 
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("liquid_sim.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(crate::wgsl!("liquid_sim.wgsl").into()),
-        });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("liquid-sim-layout"),
-            bind_group_layouts: &[Some(&bgl)],
-            immediate_size: 0,
-        });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("liquid_step"),
-            layout: Some(&layout),
-            module: &module,
-            entry_point: Some("liquid_step"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
-        let micro_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("liquid-micro-layout"),
-            bind_group_layouts: &[Some(&micro_bgl)],
-            immediate_size: 0,
-        });
-        let micro_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("liquid_micro_step"),
-            layout: Some(&micro_layout),
-            module: &module,
-            entry_point: Some("liquid_micro_step"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        let [pipeline, micro_pipeline] = sim_pipelines(device, &bgl, &micro_bgl);
+        let lab_bgls = crate::lab::enabled().then(|| (bgl.clone(), micro_bgl.clone()));
 
         let tex_bytes = 7 * (GRID as u64 * GRID as u64 * 8);
         let bytes = tex_bytes + STEP_STRIDE * MAX_SUBSTEPS as u64;
         Self {
+            lab_bgls,
             pipeline,
             micro_pipeline,
             step_buf,

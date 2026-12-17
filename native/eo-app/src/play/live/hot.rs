@@ -65,6 +65,8 @@ struct Build {
     anchor: [f32; 3],
     angle: f32,
     game: bool,
+    /// The bytes and digest of each file as last read: a save reads only the files it changed.
+    read: BTreeMap<String, (Stamp, Arc<Vec<u8>>, String)>,
 }
 
 // Worktree roots are known to the running checkout. Never execute anything
@@ -212,6 +214,7 @@ impl Build {
             anchor,
             angle,
             game,
+            read: BTreeMap::new(),
         })
     }
 
@@ -235,7 +238,7 @@ impl Build {
         Ok(stamps)
     }
 
-    fn compile(&self, compiler: &mut Compiler) -> Result<(Arc<Version>, String)> {
+    fn compile(&mut self, compiler: &mut Compiler) -> Result<(Arc<Version>, String)> {
         let mut data = BTreeMap::new();
         // Include file roles, order and overrides. The same bytes can be
         // bound to different passes or maps. Resolved poses join the key
@@ -243,16 +246,22 @@ impl Build {
         let mut hashes = format!("{:?}:{:?}", self.shaders, self.models);
         for (name, limit) in &self.files {
             use std::io::Read;
-            let mut bytes = Vec::new();
-            fs::File::open(file(&self.root, name)?)?
-                .take(limit + 1)
-                .read_to_end(&mut bytes)?;
-            ensure!(
-                !bytes.is_empty() && bytes.len() as u64 <= *limit,
-                "empty or oversized {name}"
-            );
-            hashes.push_str(&eo_assets::glb::sha256_hex(&bytes));
-            data.insert(name, Arc::new(bytes));
+            let path = file(&self.root, name)?;
+            let meta = path.metadata()?;
+            let stamp = Stamp(meta.ino(), meta.len(), meta.ctime(), meta.ctime_nsec());
+            if self.read.get(name).is_none_or(|r| r.0 != stamp) {
+                let mut bytes = Vec::new();
+                fs::File::open(&path)?.take(limit + 1).read_to_end(&mut bytes)?;
+                ensure!(
+                    !bytes.is_empty() && bytes.len() as u64 <= *limit,
+                    "empty or oversized {name}"
+                );
+                let digest = eo_assets::glb::sha256_hex(&bytes);
+                self.read.insert(name.clone(), (stamp, Arc::new(bytes), digest));
+            }
+            let (_, bytes, digest) = &self.read[name];
+            hashes.push_str(digest);
+            data.insert(name, bytes.clone());
         }
         let mut shaders = BTreeMap::new();
         for (name, path) in &self.shaders {

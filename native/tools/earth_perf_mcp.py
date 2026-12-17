@@ -8,11 +8,12 @@ import json
 import os
 import secrets
 import sqlite3
+import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from earth_perf import game, inventory, store, telemetry  # noqa: E402
+from earth_perf import ab, game, inventory, store, telemetry  # noqa: E402
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 ID = {"type": "string", "maxLength": 64, "minLength": 1}
@@ -52,7 +53,36 @@ def trial(name, description, **props):
                 tuple(props), **props)
 
 
+SIDE = {"type": "object", "additionalProperties": False, "properties": {
+    "worktree": {"type": "string", "description": "Absolute path of your Earth worktree. Its .wgsl and Rust changes (committed or not) are merged onto the engine's"},
+    "rust": {"type": "boolean", "description": "false: leave the worktree's Rust changes out (no build, quicker)"},
+    "since": {"type": "string", "description": "Commit your change starts from. Default: merge base with main"},
+    "files": {"type": "array", "items": {"type": "string"}, "description": "Only these shader files of the worktree, e.g. [\"agents_draw.wgsl\"]"},
+    "toggles": {"type": "object", "description": "Run-time toggles by name, e.g. {\"agent_split\": 1}"},
+    "assets": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Files drawn in place of the tree's on this side: {\"<path in the tree>\": \"<absolute file>\"}. A worktree's changed models and textures come along. The engine swaps the CC0 scanned sets and the vehicles' GLBs (public/assets/vehicles/..., a whole second agent library) live; the answer names the rest as NOT measured"}}}
+VEC = {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
+VIEW = {"anyOf": [{"type": "string"}, {"type": "object", "properties": {"name": {"type": "string"}, "eye": VEC, "target": VEC, "fov": {"type": "number"}},
+                                        "required": ["eye", "target"]}]}
+AB_WAIT = {"type": "integer", "minimum": 0, "maximum": 600, "description": "Seconds to wait for the answer. Default 60; 0 returns at once"}
+
+
 TOOLS = {t["name"]: t for t in (
+    tool("earth_ab", "A/B in the shared running engine, no launch and no reload: GPU frame time, matched pictures and, if asked, clips or a --shots file, for two sides. "
+         "Default: base is the engine as it runs, the view is the player's camera. Measures a worktree's .wgsl edits, its changed Rust functions (compiled and run on that side only), run-time toggles, CC0 textures and vehicle GLBs. What it cannot change while it runs (a type's fields, prop and tree models, data files) is named as NOT measured. "
+         "The answer gives a verdict per view against the engine's own repeat noise, and paths of the PNG and MP4 files.",
+         ("name", "new", "base", "segments", "timing", "captures", "clip", "shots", "frames", "rounds", "capture_frames", "null_test", "keep_new", "wait_s"),
+         name={"type": "string", "maxLength": 64}, new=SIDE, base=SIDE,
+         keep_new={"type": "boolean", "description": "after a job that went well, the engine keeps drawing the new side's vehicle files (until it restarts)"},
+         segments={"type": "array", "maxItems": 8, "items": VIEW, "description": "\"here\" (the player's camera), a bench path (kit_street, sidewalk_walk, elevated_sweep, ...) or {name, eye, target, fov}"},
+         timing={"type": "boolean", "description": "false: pictures only, the quickest answer"},
+         captures={"description": "false for none; default one picture set per view. Or a list of {segment, frame} / {eye, target, fov, aim_car}",
+                   "anyOf": [{"type": "boolean"}, {"type": "array", "maxItems": 8, "items": {"type": "object"}}]},
+         clip={"type": "object", "description": "{seconds, fps} along the first view, or {file}: a --clip file. Returns base, new and side-by-side MP4"},
+         shots={"type": "string", "description": "A --shots JSON file, drawn on both sides"},
+         frames={"type": "integer", "minimum": 10, "maximum": 400}, rounds={"type": "integer", "minimum": 1, "maximum": 20},
+         capture_frames={"type": "integer", "minimum": 8, "maximum": 600},
+         null_test={"type": "boolean", "description": "Allow two equal sides, to see the engine's own noise"}, wait_s=AB_WAIT),
+    tool("earth_ab_status", "State or answer of an earth_ab job.", ("wait_s",), job=ID, wait_s=AB_WAIT),
     tool("earth_benchmark_inventory", "Instant GLB scene counts, material modes and preview buffer estimate. No game or launch slot required. Relative file in the adapter's checkout. Use earth_watch and earth_benchmark_asset for GPU timings.", file=FILE),
     trial("asset", "Time one watched GLB or texture card against an empty pass in the live game. Zero-based model defaults to 0.", model=MODEL),
     trial("selection", "Time watched models together against an empty pass. Defaults to all. Shared geometry and maps count once in memory.",
@@ -85,6 +115,7 @@ TOOLS = {t["name"]: t for t in (
     tool("earth_hide_preview", "Return the shared window to play. Only the owner of the visible preview can hide it over MCP."),
     tool("earth_unwatch", "Release your watch, GPU resources and any window preview you own."),
     tool("earth_status", "Read this session, shared scene, revision, placement point, camera and latest presented CPU and GPU frame."),
+    tool("earth_restart", "After cargo build --release, restart the shared game on the newest eo-app and restore camera pose, player, hour, weather and editor fields. Needs a host started with --live-restart. Other sessions see a new launch id."),
     tool("earth_features", "Discover editor panels, field names and allowed values. Read before editing."),
     tool("earth_assets", "Page the loaded model catalog by prefix, e.g. vehicle/ or person/. Each page has up to 128 entries.",
          ("prefix", "offset"), prefix=ID, offset=SEQ),
@@ -137,6 +168,14 @@ def call(db, home, actor, name, args):
     props = schema["properties"]
     if not isinstance(args, dict) or args.keys() - props.keys() or set(schema["required"]) - args.keys():
         raise ValueError("Use only the arguments in the tool schema")
+    if name.startswith("earth_ab"):
+        try:
+            wait_s = min(600, max(0, float(args.get("wait_s", 60))))
+            if name == "earth_ab_status":
+                return ab.status(home, args["job"], wait_s)
+            return ab.run(home, {k: v for k, v in args.items() if k != "wait_s"}, wait_s)
+        except (TypeError, KeyError, AttributeError, subprocess.SubprocessError) as exc:
+            raise ValueError(f"earth_ab: {type(exc).__name__}: {exc}") from exc
     for key, value in args.items():
         p = props[key]
         if "enum" in p:
@@ -153,6 +192,25 @@ def call(db, home, actor, name, args):
             valid = isinstance(value, str) and p["minLength"] <= len(value) <= p["maxLength"]
         if not valid:
             raise ValueError(f"Invalid {key}")
+    if name == "earth_restart":
+        return game.request_restart(home, actor)
+    if name.startswith("earth_"):
+        value = call_game(db, home, actor, name, args)
+        launch = (game.launch_id(home) or {}).get("launch")
+        if launch and isinstance(value, dict):
+            prior = LAUNCHES.setdefault(actor, launch)
+            if prior != launch:
+                LAUNCHES[actor] = launch
+                value["launch_changed"] = dict(previous=prior, current=launch,
+                                               note="The game restarted on a new build. Refresh earth_status and re-watch previews.")
+        return value
+    return call_other(db, home, actor, name, args)
+
+
+LAUNCHES = {}
+
+
+def call_game(db, home, actor, name, args):
     if name == "earth_record_frame":
         return game.recorded_frame(home, actor, args["index"])
     if name == "earth_benchmark_inventory":
@@ -172,8 +230,10 @@ def call(db, home, actor, name, args):
         if not changes:
             return dict(revision=current["revision"], applied={})
         return game.request(home, actor, "earth_apply", dict(revision=args["revision"], request=args["request"], changes=changes))
-    if name.startswith("earth_"):
-        return game.request(home, actor, name, args)
+    return game.request(home, actor, name, args)
+
+
+def call_other(db, home, actor, name, args):
     if name == "benchmark.list":
         return dict(store.catalog(db), automatic_dispatch_configured=(home / "dispatch.sock").is_socket())
     if name == "benchmark.submit":
@@ -289,6 +349,12 @@ def main():
     parser.add_argument("--offscreen", action="store_true", help="Render the shared game into a GPU texture with the play window hidden")
     parser.add_argument("--allow-record-step", action="store_true", help="Allow 1/60 game-time steps during requested step recordings")
     parser.add_argument("--compact", action="store_true", help="Use smaller agent shaders for Metal play tests")
+    parser.add_argument("--live-restart", type=Path, metavar="WORKTREE",
+                        help="Opt-in: run that worktree's eo-app under a supervisor that restarts it on earth_restart and restores state")
+    parser.add_argument("--rebuild-on-change", action="store_true",
+                        help="With --live-restart, also restart when the worktree's release eo-app changes")
+    parser.add_argument("--no-live-restart", dest="live_restart", action="store_const", const=None,
+                        help="Default: exec eo-app directly")
     mode.add_argument("--register", metavar="CASE", help="Pin prebuilt worktrees for a comparison")
     mode.add_argument("--import-ab", type=Path, metavar="DIR", help="Read completed bench_ab results without running the game")
     mode.add_argument("--drain", action="store_true", help="Run queued A/B comparisons serially on this machine")
@@ -305,7 +371,10 @@ def main():
     try:
         if opts.play is not None:
             db.close()
-            game.play(home, opts.play, opts.read_only, opts.compact, opts.allow_record_step, opts.offscreen)
+            if opts.rebuild_on_change and opts.live_restart is None:
+                parser.error("--rebuild-on-change needs --live-restart WORKTREE")
+            return game.play(home, opts.play, opts.read_only, opts.compact, opts.allow_record_step, opts.offscreen,
+                             opts.live_restart, opts.rebuild_on_change)
         if not (opts.register or opts.import_ab or opts.drain or opts.watch):
             return serve(db, home)
         from earth_perf import reports, worker

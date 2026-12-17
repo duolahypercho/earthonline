@@ -202,6 +202,13 @@ fn target(device: &wgpu::Device, label: &str, size: (u32, u32), format: wgpu::Te
 }
 
 impl RtContact {
+    /// The ray seeds from frame 0 and no history, as a new pass starts (the lab's matched pictures).
+    pub fn restart(&self) {
+        let mut st = self.state.lock().unwrap();
+        st.frame = 0;
+        st.made = None;
+    }
+
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, scene: &RtScene) -> Self {
         let config = RtContactConfig::from_env();
         let uni_buf = device.create_buffer(&wgpu::BufferDescriptor {

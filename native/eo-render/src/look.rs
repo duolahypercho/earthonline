@@ -2098,7 +2098,9 @@ pub struct LookGpu {
 
 pub(crate) const DISPLAY_SHADER: crate::shader_src::WgslSrc = crate::shader_src::WgslSrc(|| {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    S.get_or_init(|| format!("{}\n{}\n{}", crate::wgsl!("photo_camera_response.wgsl"), crate::wgsl!("display_output.wgsl"), crate::wgsl!("look_finish.wgsl"))).as_str()
+    let compose = || format!("{}\n{}\n{}", crate::wgsl!("photo_camera_response.wgsl"), crate::wgsl!("display_output.wgsl"), crate::wgsl!("look_finish.wgsl"));
+    // (the resident lab) composed from the sources in force each time, so a rebuild reads an edit
+    if crate::lab::enabled() { crate::lab::intern(compose()) } else { S.get_or_init(compose).as_str() }
 });
 
 /// WGSL of the city shader: draw.wgsl + the look's shared code and lighting.
@@ -6107,6 +6109,189 @@ pub(crate) fn sky_dome_source() -> String {
     format!("{}\n{}\n{}{}", look_common_source(), crate::sky::urban_sky_wgsl(), sf_select(crate::shader_src::live_wgsl!("look_sky.wgsl")), crate::sky::night_sky_wgsl())
 }
 
+/// The dome's pipeline (inside the city pass: its targets and sample count), from the sources in force.
+fn sky_pipeline_make(device: &wgpu::Device, layout: &wgpu::PipelineLayout, sample_count: u32, debug_ids: bool) -> wgpu::RenderPipeline {
+    let sky_src = sky_dome_source(); // (`--urban-sky`) the stars' constants
+    let sky_module = crate::pipeline_threads::module(&device, Some("look_sky.wgsl"), &sky_src);
+    let hdr_target = wgpu::ColorTargetState { format: HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
+    let ids_target = wgpu::ColorTargetState { format: crate::IDS_FORMAT, blend: None, write_mask: wgpu::ColorWrites::empty() };
+    let sky_targets_ids = [Some(hdr_target.clone()), Some(ids_target)];
+    let sky_targets = [Some(hdr_target)];
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("sky"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState { module: &sky_module, entry_point: Some("sky_vs"), compilation_options: Default::default(), buffers: &[] },
+        primitive: Default::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: crate::DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState { count: sample_count, ..Default::default() },
+        fragment: Some(wgpu::FragmentState {
+            module: &sky_module,
+            entry_point: Some(if debug_ids { "sky_fs_ids" } else { "sky_fs" }),
+            compilation_options: Default::default(),
+            targets: if debug_ids { &sky_targets_ids } else { &sky_targets },
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// A full-screen pass writing the output format (post, the photo finish, the cinematic pass).
+fn screen_pipeline_make(device: &wgpu::Device, layout: &wgpu::PipelineLayout, label: &str, src: String, vs: &str, fs: &str, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+    let module = crate::pipeline_threads::module(&device, Some(label), &src);
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState { module: &module, entry_point: Some(vs), compilation_options: Default::default(), buffers: &[] },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some(fs),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// The post pass's pipeline, from the sources in force.
+fn post_pipeline_make(device: &wgpu::Device, layout: &wgpu::PipelineLayout, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+    let post_src = format!("{}\n{}\n{}\n{}", look_common_source(), DISPLAY_SHADER, camera_wgsl(), crate::wgsl!("look_post.wgsl"));
+    screen_pipeline_make(device, layout, "post", post_src, "post_vs", "post_fs", format)
+}
+
+/// look_shadow_cull.wgsl, as the sun casters' cull compiles it.
+fn shadow_cull_source() -> String {
+    crate::wgsl!("look_shadow_cull.wgsl").to_string()
+}
+
+/// The sun casters' depth pipelines (plain, slope bias) over `layout`, from the sources in force.
+fn shadow_depth_make(device: &wgpu::Device, layout: &wgpu::PipelineLayout, vertex_stride: u64) -> [wgpu::RenderPipeline; 2] {
+    let depth_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("look_shadow_draw.wgsl"),
+        source: wgpu::ShaderSource::Wgsl(crate::wgsl!("look_shadow_draw.wgsl").into()),
+    });
+    let pos_only = [wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 }];
+    let depth_with = |label: &str, bias: wgpu::DepthBiasState| {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: &depth_module,
+                entry_point: Some("shadow_vs"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: vertex_stride, step_mode: wgpu::VertexStepMode::Vertex, attributes: &pos_only })],
+            },
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: SHADOW_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias,
+            }),
+            multisample: Default::default(),
+            fragment: None,
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    [depth_with("shadow-depth", Default::default()), depth_with("shadow-depth (slope bias)", wgpu::DepthBiasState { constant: 0, slope_scale: SLOPE_BIAS_SCALE, clamp: SLOPE_BIAS_CLAMP })]
+}
+
+/// (the resident lab) The sky's and the full-screen passes' pipelines, built together: the
+/// dome, post, and (when the look has them) the photo finish's and the cinematic pass's.
+pub(crate) struct LabLookPipes {
+    sky: wgpu::RenderPipeline,
+    post: wgpu::RenderPipeline,
+    photo: Option<wgpu::RenderPipeline>,
+    cine: Option<wgpu::RenderPipeline>,
+    /// the occlusion and bounce compute, (`--screen-gi`) its gather and filter, the sky's own (sky.rs).
+    ao: wgpu::ComputePipeline,
+    ao_gi: Option<[wgpu::ComputePipeline; 2]>,
+    sky_gpu: Option<crate::sky::LabSkyPipes>,
+    /// the sun casters' cull and depth (plain, slope bias).
+    shadow_cull: wgpu::ComputePipeline,
+    shadow_depth: [wgpu::RenderPipeline; 2],
+}
+
+impl LookGpu {
+    /// (the resident lab) The sky's and the post passes' pipelines built again from the shader
+    /// sources in force, under the features the look was made with and over its own layouts.
+    pub(crate) fn lab_pipes_build(&self, device: &wgpu::Device, sample_count: u32, debug_ids: bool) -> LabLookPipes {
+        with_shader_features(self.compiled, || {
+            let layout = |p: &wgpu::RenderPipeline, label: &str| {
+                device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: &[Some(&p.get_bind_group_layout(0))], immediate_size: 0 })
+            };
+            let f = self.output_format;
+            let ao_gi;
+            LabLookPipes {
+                sky: sky_pipeline_make(device, &layout(&self.sky_pipeline, "sky-layout"), sample_count, debug_ids),
+                post: post_pipeline_make(device, &layout(&self.post_pipeline, "post-layout"), f),
+                photo: self.photo.as_ref().map(|p| screen_pipeline_make(device, &layout(&p.pipeline, "photo-layout"), "post-photo", crate::photo::shader_source(), "photo_vs", "photo_fs", f)),
+                cine: self.cine.as_ref().map(|c| screen_pipeline_make(device, &layout(&c.pipeline, "cine-layout"), "post-cine", crate::cine_post::shader_source(), "photo_vs", "cine_fs", f)),
+                ao: {
+                    let m = crate::pipeline_threads::module(&device, Some("surfaces_ao.wgsl"), &ao_shader_source());
+                    let compute = |bgl: &wgpu::BindGroupLayout, m: &wgpu::ShaderModule, e: &str| {
+                        let l = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(e), bind_group_layouts: &[Some(bgl)], immediate_size: 0 });
+                        device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(e), layout: Some(&l), module: m, entry_point: Some(e), compilation_options: Default::default(), cache: None })
+                    };
+                    ao_gi = self.ao_gi.as_ref().map(|g| {
+                        let fm = crate::pipeline_threads::module(&device, Some("surfaces_ao_gi_filter.wgsl"), &ao_gi_filter_source());
+                        [compute(&g.gather_bgl, &m, "ao_gi_main"), compute(&g.filter_bgl, &fm, "ao_gi_filter")]
+                    });
+                    compute(&self.ao_bgl, &m, "ao_main")
+                },
+                ao_gi,
+                sky_gpu: self.sky.lab_pipes_build(),
+                shadow_cull: crate::lab::compute_again(device, &self.cull_pipeline, 1, "look_shadow_cull.wgsl", shadow_cull_source(), "shadow_cull"),
+                shadow_depth: {
+                    let bgl = self.depth_pipeline.get_bind_group_layout(0);
+                    let l = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("shadow-depth-layout"), bind_group_layouts: &[Some(&bgl)], immediate_size: 0 });
+                    shadow_depth_make(device, &l, std::mem::size_of::<crate::scene::Vertex>() as u64)
+                },
+            }
+        })
+    }
+
+    /// (the resident lab) Draw with `p` from now on (a photo or cinematic pipeline only where the
+    /// look has that pass); returns the pipelines drawn with until now.
+    pub(crate) fn lab_pipes_swap(&mut self, p: LabLookPipes) -> LabLookPipes {
+        use std::mem::replace as r;
+        LabLookPipes {
+            sky: r(&mut self.sky_pipeline, p.sky),
+            post: r(&mut self.post_pipeline, p.post),
+            photo: match (p.photo, self.photo.as_mut()) {
+                (Some(n), Some(g)) => Some(r(&mut g.pipeline, n)),
+                _ => None,
+            },
+            cine: match (p.cine, self.cine.as_mut()) {
+                (Some(n), Some(g)) => Some(r(&mut g.pipeline, n)),
+                _ => None,
+            },
+            ao: r(&mut self.ao_pipeline, p.ao),
+            ao_gi: match (p.ao_gi, self.ao_gi.as_mut()) {
+                (Some([a, b]), Some(g)) => Some([r(&mut g.gather, a), r(&mut g.filter, b)]),
+                _ => None,
+            },
+            sky_gpu: p.sky_gpu.map(|s| self.sky.lab_pipes_swap(s)),
+            shadow_cull: r(&mut self.cull_pipeline, p.shadow_cull),
+            shadow_depth: {
+                let [a, b] = p.shadow_depth;
+                [r(&mut self.depth_pipeline, a), r(&mut self.depth_pipeline_sloped, b)]
+            },
+        }
+    }
+}
+
 /// look_common.wgsl with (surfaces) the street field's constants (GF_*), from
 /// eo-look's `GroundField` (data/ground-field.json, the JS DEFAULT_GROUND_FIELD).
 pub fn look_common_source() -> String {
@@ -6502,7 +6687,7 @@ impl LookGpu {
         let ao_src = ao_shader_source();
         let ao_sun = shader_features().sun_bounce;
         let ao_iv = shader_features().interior_volumes_active();
-        let ao_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("surfaces_ao.wgsl"), source: wgpu::ShaderSource::Wgsl(ao_src.into()) });
+        let ao_module = crate::pipeline_threads::module(&device, Some("surfaces_ao.wgsl"), &ao_src);
         let mut ao_entries = vec![
             entry(0, cs, ubuf),
             entry(1, cs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
@@ -6564,7 +6749,7 @@ impl LookGpu {
                 compilation_options: Default::default(),
                 cache: None,
             });
-            let filter_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("surfaces_ao_gi_filter.wgsl"), source: wgpu::ShaderSource::Wgsl(ao_gi_filter_source().into()) });
+            let filter_module = crate::pipeline_threads::module(&device, Some("surfaces_ao_gi_filter.wgsl"), &ao_gi_filter_source());
             let mut filter_entries = vec![
                 entry(0, cs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
                 entry(1, cs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
@@ -6592,7 +6777,7 @@ impl LookGpu {
         // Shadow cull.
         let cull_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("look_shadow_cull.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(crate::wgsl!("look_shadow_cull.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(shadow_cull_source().into()),
         });
         let cull_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("shadow-cull-bgl"),
@@ -6620,10 +6805,6 @@ impl LookGpu {
         });
 
         // Shadow depth.
-        let depth_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("look_shadow_draw.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(crate::wgsl!("look_shadow_draw.wgsl").into()),
-        });
         let depth_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("shadow-depth-bgl"),
             entries: &[
@@ -6643,37 +6824,9 @@ impl LookGpu {
             ],
         });
         let depth_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("shadow-depth-layout"), bind_group_layouts: &[Some(&depth_bgl)], immediate_size: 0 });
-        let pos_only = [wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 }];
-        let depth_with = |label: &str, bias: wgpu::DepthBiasState| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&depth_layout),
-                vertex: wgpu::VertexState {
-                    module: &depth_module,
-                    entry_point: Some("shadow_vs"),
-                    compilation_options: Default::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout { array_stride: init.vertex_stride, step_mode: wgpu::VertexStepMode::Vertex, attributes: &pos_only })],
-                },
-                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: SHADOW_FORMAT,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::Less),
-                    stencil: Default::default(),
-                    bias,
-                }),
-                multisample: Default::default(),
-                fragment: None,
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let depth_pipeline = depth_with("shadow-depth", Default::default());
-        let depth_pipeline_sloped = depth_with("shadow-depth (slope bias)", wgpu::DepthBiasState { constant: 0, slope_scale: SLOPE_BIAS_SCALE, clamp: SLOPE_BIAS_CLAMP });
+        let [depth_pipeline, depth_pipeline_sloped] = shadow_depth_make(device, &depth_layout, init.vertex_stride);
 
         // Sky (inside the city pass: same targets and sample count).
-        let sky_src = sky_dome_source(); // (`--urban-sky`) the stars' constants
-        let sky_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("look_sky.wgsl"), source: wgpu::ShaderSource::Wgsl(sky_src.into()) });
         // + the sky uniform (moon, stars).
         let look_only_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("look-only-bgl"), entries: &[entry(0, vf, ubuf), entry(1, vf, ubuf)] });
         let sky_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -6682,36 +6835,9 @@ impl LookGpu {
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: look_buf.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: sky.uniform.as_entire_binding() }],
         });
         let sky_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("sky-layout"), bind_group_layouts: &[Some(&look_only_bgl)], immediate_size: 0 });
-        let hdr_target = wgpu::ColorTargetState { format: HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
-        let ids_target = wgpu::ColorTargetState { format: crate::IDS_FORMAT, blend: None, write_mask: wgpu::ColorWrites::empty() };
-        let sky_targets_ids = [Some(hdr_target.clone()), Some(ids_target)];
-        let sky_targets = [Some(hdr_target)];
-        let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("sky"),
-            layout: Some(&sky_layout),
-            vertex: wgpu::VertexState { module: &sky_module, entry_point: Some("sky_vs"), compilation_options: Default::default(), buffers: &[] },
-            primitive: Default::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: crate::DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: wgpu::MultisampleState { count: init.sample_count, ..Default::default() },
-            fragment: Some(wgpu::FragmentState {
-                module: &sky_module,
-                entry_point: Some(if init.debug_ids { "sky_fs_ids" } else { "sky_fs" }),
-                compilation_options: Default::default(),
-                targets: if init.debug_ids { &sky_targets_ids } else { &sky_targets },
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let sky_pipeline = sky_pipeline_make(device, &sky_layout, init.sample_count, init.debug_ids);
 
         // Post.
-        let post_src = format!("{}\n{}\n{}\n{}", look_common_source(), DISPLAY_SHADER, camera_wgsl(), crate::wgsl!("look_post.wgsl"));
-        let post_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("look_post.wgsl"), source: wgpu::ShaderSource::Wgsl(post_src.into()) });
         let post_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("post-bgl"),
             entries: &[
@@ -6727,22 +6853,7 @@ impl LookGpu {
             ],
         });
         let post_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("post-layout"), bind_group_layouts: &[Some(&post_bgl)], immediate_size: 0 });
-        let post_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("post"),
-            layout: Some(&post_layout),
-            vertex: wgpu::VertexState { module: &post_module, entry_point: Some("post_vs"), compilation_options: Default::default(), buffers: &[] },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &post_module,
-                entry_point: Some("post_fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format: init.output_format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let post_pipeline = post_pipeline_make(device, &post_layout, init.output_format);
         let cam_lut = camera_look::CameraLut::new(device);
         let cam_switches = CameraSwitches::from_env();
         let meter = scene_meter::SceneMeter::new(device);

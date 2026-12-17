@@ -571,7 +571,6 @@ struct PrevHeroState {
 struct HeroVelocityGpu {
     bgl: wgpu::BindGroupLayout,
     bg: Mutex<wgpu::BindGroup>,
-    pipe: wgpu::RenderPipeline,
     params_buf: wgpu::Buffer,
     prev_instances_buf: wgpu::Buffer,
     prev_morph_weights_buf: wgpu::Buffer,
@@ -721,6 +720,38 @@ struct SsssTargets {
 }
 
 /// Complete LOD0 Hero NPC GPU renderer (constructed ONLY when `hero_features().any_enabled()`).
+/// The hero people's pipelines, made from their WGSL (`PeopleHeroGpu::new`, and again in the
+/// resident lab: `lab_pipes_build`).
+pub(crate) struct HeroPipes {
+    morph_pipe: wgpu::ComputePipeline,
+    gb_pipe: wgpu::ComputePipeline,
+    shadow_pipe: wgpu::RenderPipeline,
+    shadow_pipe_sloped: wgpu::RenderPipeline,
+    skin_pipe: wgpu::RenderPipeline,
+    sss_mask_pipe: Option<wgpu::RenderPipeline>,
+    eye_opaque_pipe: Option<wgpu::RenderPipeline>,
+    eye_cornea_pipe: Option<wgpu::RenderPipeline>,
+    /// Post-SSSS premultiplied cornea + 3D tear-meniscus/caruncle pipeline (`sample_count == 1 && features.sss`)
+    /// so the wet lower tear meniscus & pink inner caruncle sit cleanly OVER finished SSSS eyelid skin!
+    eye_cornea_post_pipe: Option<wgpu::RenderPipeline>,
+    hair_core_pipe: Option<wgpu::RenderPipeline>,
+    hair_fringe_pipe: Option<wgpu::RenderPipeline>,
+    /// Post-SSSS alpha-blended hair fringe pipeline (`sample_count == 1 && features.sss`)
+    /// so translucent hair wisps/temple tufts blend cleanly OVER finished SSSS+spec skin!
+    hair_fringe_post_pipe: Option<wgpu::RenderPipeline>,
+    /// Dedicated 6-shell volumetric fur/peach-fuzz/stubble/wool pipelines (`--people-fur`).
+    fur_pipe: Option<wgpu::RenderPipeline>,
+    fur_post_pipe: Option<wgpu::RenderPipeline>,
+    /// 2-pass Jimenez Separable SSS compute + render pipelines.
+    ssss_h_pipe: Option<wgpu::ComputePipeline>,
+    ssss_v_pipe: Option<wgpu::RenderPipeline>,
+    /// `people_hero_velocity.wgsl` (with `PeopleHeroGpu::velocity`).
+    vel_pipe: Option<wgpu::RenderPipeline>,
+}
+
+/// (the resident lab) The hero pipelines' builder and the shader features it ran under.
+type LabHeroBuild = (crate::look::ShaderFeatures, Box<dyn Fn() -> HeroPipes + Send + Sync>);
+
 pub struct PeopleHeroGpu {
     features: HeroPeopleFeatures,
     sample_count: u32,
@@ -770,32 +801,12 @@ pub struct PeopleHeroGpu {
     morph_bg: Mutex<wgpu::BindGroup>,
     draw_bgl: wgpu::BindGroupLayout,
     draw_bg: Mutex<wgpu::BindGroup>,
-    /// Dedicated Metal-safe pipelines.
-    morph_pipe: wgpu::ComputePipeline,
-    gb_pipe: wgpu::ComputePipeline,
+    /// The pipelines (`HeroPipes`) and, in the resident lab, their builder.
+    pipes: HeroPipes,
+    lab_pipes: Option<LabHeroBuild>,
     gb_bg: wgpu::BindGroup,
-    shadow_pipe: wgpu::RenderPipeline,
-    shadow_pipe_sloped: wgpu::RenderPipeline,
-    skin_pipe: wgpu::RenderPipeline,
-    sss_mask_pipe: Option<wgpu::RenderPipeline>,
-    eye_opaque_pipe: Option<wgpu::RenderPipeline>,
-    eye_cornea_pipe: Option<wgpu::RenderPipeline>,
-    /// Post-SSSS premultiplied cornea + 3D tear-meniscus/caruncle pipeline (`sample_count == 1 && features.sss`)
-    /// so the wet lower tear meniscus & pink inner caruncle sit cleanly OVER finished SSSS eyelid skin!
-    eye_cornea_post_pipe: Option<wgpu::RenderPipeline>,
-    hair_core_pipe: Option<wgpu::RenderPipeline>,
-    hair_fringe_pipe: Option<wgpu::RenderPipeline>,
-    /// Post-SSSS alpha-blended hair fringe pipeline (`sample_count == 1 && features.sss`)
-    /// so translucent hair wisps/temple tufts blend cleanly OVER finished SSSS+spec skin!
-    hair_fringe_post_pipe: Option<wgpu::RenderPipeline>,
-    /// Dedicated 6-shell volumetric fur/peach-fuzz/stubble/wool pipelines (`--people-fur`).
-    fur_pipe: Option<wgpu::RenderPipeline>,
-    fur_post_pipe: Option<wgpu::RenderPipeline>,
-    /// 2-pass Jimenez Separable SSS compute + render pipelines.
     ssss_h_bgl: Option<wgpu::BindGroupLayout>,
     ssss_v_bgl: Option<wgpu::BindGroupLayout>,
-    ssss_h_pipe: Option<wgpu::ComputePipeline>,
-    ssss_v_pipe: Option<wgpu::RenderPipeline>,
     ssss_targets: Mutex<Option<SsssTargets>>,
     /// Dedicated single-sample dynamic velocity pass (`people_hero_velocity.wgsl`, `None` on MSAA / debug_ids).
     velocity: Option<HeroVelocityGpu>,
@@ -2152,24 +2163,6 @@ impl PeopleHeroGpu {
             &jobs_buf,
             &skinned_vb,
         );
-        let sources = hero_shader_sources(features, debug_ids);
-        let morph_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("people_skin_morph.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(sources.morph.into()),
-        });
-        let morph_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("hero-morph-layout"),
-            bind_group_layouts: &[Some(&morph_bgl)],
-            immediate_size: 0,
-        });
-        let morph_pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("hero-skin-morph"),
-            layout: Some(&morph_layout),
-            module: &morph_mod,
-            entry_point: Some("hero_skin_morph"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
 
         // 1b. Per-Hero Hoisted Street Ground-Bounce Compute Pipeline (`people_hero_ground_bounce.wgsl`, 1 workgroup)
         let gb_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -2184,23 +2177,6 @@ impl PeopleHeroGpu {
                 wgpu::BindGroupEntry { binding: 1, resource: instances_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 2, resource: ground_bounce_buf.as_entire_binding() },
             ],
-        });
-        let gb_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("people_hero_ground_bounce.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(sources.ground_bounce.into()),
-        });
-        let gb_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("hero-ground-bounce-layout"),
-            bind_group_layouts: &[Some(&gb_bgl), Some(look.main_bind_group_layout())],
-            immediate_size: 0,
-        });
-        let gb_pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("hero-ground-bounce"),
-            layout: Some(&gb_layout),
-            module: &gb_mod,
-            entry_point: Some("hero_ground_bounce_cs"),
-            compilation_options: Default::default(),
-            cache: None,
         });
 
         // 2. Shared Group 0 layout for Hero Skin / Eye / Hair / Strand draw pipelines
@@ -2292,320 +2268,8 @@ impl PeopleHeroGpu {
             &dom_views.2,
             &ground_bounce_buf,
         );
-        let draw_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("hero-draw-layout"),
-            bind_group_layouts: &[Some(&draw_bgl), Some(look.main_bind_group_layout())],
-            immediate_size: 0,
-        });
-
-        let vbuf_layout = wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<HeroSkinnedVertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &Self::VERT_ATTRS,
-        };
-        let make_render_pipe = |label: &str, module: &wgpu::ShaderModule, vs: &str, fs_name: &str, blend: Option<wgpu::BlendState>, depth_write: bool, depth_cmp: wgpu::CompareFunction, a2c: bool| {
-            let entry_fs = if debug_ids { format!("{fs_name}_ids") } else { fs_name.to_string() };
-            let color = wgpu::ColorTargetState {
-                format: HDR_FORMAT,
-                blend,
-                write_mask: wgpu::ColorWrites::ALL,
-            };
-            let ids = wgpu::ColorTargetState { format: IDS_FORMAT, blend: None, write_mask: wgpu::ColorWrites::empty() };
-            let targets_ids = [Some(color.clone()), Some(ids)];
-            let targets = [Some(color)];
-            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&draw_layout),
-                vertex: wgpu::VertexState {
-                    module,
-                    entry_point: Some(vs),
-                    compilation_options: Default::default(),
-                    buffers: &[Some(vbuf_layout.clone())],
-                },
-                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(depth_write),
-                    depth_compare: Some(depth_cmp),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: wgpu::MultisampleState {
-                    count: sample_count,
-                    mask: !0,
-                    alpha_to_coverage_enabled: a2c && sample_count > 1,
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module,
-                    entry_point: Some(&entry_fs),
-                    compilation_options: Default::default(),
-                    targets: if debug_ids { &targets_ids } else { &targets },
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-
-        // 3. Dedicated Live-Pose Shadow Caster Pipeline (rides inside cascade 0 `agents-casters`,
-        // eliminating baked-vs-live pose self-shadowing blotches on slopes & turned heads!)
-        let shadow_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("people_hero_shadow.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(
-                "struct HeroShadowView { view_proj: mat4x4<f32>, copy_step: vec4<f32> };
-@group(0) @binding(0) var<uniform> sv: HeroShadowView;
-@vertex fn hero_shadow_vs(@location(0) world_thick: vec4<f32>) -> @builtin(position) vec4<f32> {
-    return sv.view_proj * vec4<f32>(world_thick.xyz, 1.0);
-}\n"
-                .into(),
-            ),
-        });
-        let shadow_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("hero-shadow-layout"),
-            bind_group_layouts: &[Some(shadow_view_bgl)],
-            immediate_size: 0,
-        });
-        let make_shadow = |label: &str, bias: wgpu::DepthBiasState| {
-            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&shadow_layout),
-                vertex: wgpu::VertexState {
-                    module: &shadow_mod,
-                    entry_point: Some("hero_shadow_vs"),
-                    compilation_options: Default::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: std::mem::size_of::<HeroSkinnedVertex>() as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &[wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 0, shader_location: 0 }],
-                    })],
-                },
-                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: crate::look::SHADOW_FORMAT,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::Less),
-                    stencil: Default::default(),
-                    bias,
-                }),
-                multisample: Default::default(),
-                fragment: None,
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let shadow_pipe = make_shadow("hero-shadow", Default::default());
-        let shadow_pipe_sloped = make_shadow(
-            "hero-shadow (slope bias)",
-            wgpu::DepthBiasState { constant: 1, slope_scale: crate::look::SLOPE_BIAS_SCALE, clamp: crate::look::SLOPE_BIAS_CLAMP },
-        );
-
-        // 4. Dedicated Skin Pipeline (`people_hero_skin.wgsl`) + SSSS Mask Pipeline
-        let skin_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("people_hero_skin.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(sources.skin.into()),
-        });
-        let skin_pipe = make_render_pipe("hero-skin", &skin_mod, "hero_skin_vs", "hero_skin_fs", None, true, wgpu::CompareFunction::Greater, false);
-        let sss_mask_pipe = features.sss.then(|| {
-            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("hero-sss-mask"),
-                layout: Some(&draw_layout),
-                vertex: wgpu::VertexState {
-                    module: &skin_mod,
-                    entry_point: Some("hero_skin_vs"),
-                    compilation_options: Default::default(),
-                    buffers: &[Some(vbuf_layout.clone())],
-                },
-                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(false),
-                    depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: wgpu::MultisampleState { count: sample_count, ..Default::default() },
-                fragment: Some(wgpu::FragmentState {
-                    module: &skin_mod,
-                    entry_point: Some("hero_sss_mask_fs"),
-                    compilation_options: Default::default(),
-                    targets: &[
-                        Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL }),
-                        Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL }),
-                    ],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        });
-
-        // 4. Dedicated Photoreal Eye Pipelines (`people_hero_eye.wgsl`, only if `eyes` or `hero_cast` on)
-        let (eye_opaque_pipe, eye_cornea_pipe, eye_cornea_post_pipe) = if features.eyes || features.hero_cast {
-            let eye_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("people_hero_eye.wgsl"),
-                source: wgpu::ShaderSource::Wgsl(sources.eye.into()),
-            });
-            let opaque = make_render_pipe("hero-eye-opaque", &eye_mod, "hero_eye_vs", "hero_eye_fs", None, true, wgpu::CompareFunction::Greater, false);
-            let cornea = make_render_pipe(
-                "hero-eye-cornea",
-                &eye_mod,
-                "hero_eye_vs",
-                "hero_eye_fs",
-                Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                false,
-                wgpu::CompareFunction::GreaterEqual,
-                false,
-            );
-            let cornea_post = (features.sss && sample_count == 1).then(|| {
-                d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some("hero-eye-cornea-post"),
-                    layout: Some(&draw_layout),
-                    vertex: wgpu::VertexState {
-                        module: &eye_mod,
-                        entry_point: Some("hero_eye_vs"),
-                        compilation_options: Default::default(),
-                        buffers: &[Some(vbuf_layout.clone())],
-                    },
-                    primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
-                    depth_stencil: Some(wgpu::DepthStencilState {
-                        format: DEPTH_FORMAT,
-                        depth_write_enabled: Some(false),
-                        depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-                        stencil: Default::default(),
-                        bias: Default::default(),
-                    }),
-                    multisample: Default::default(),
-                    fragment: Some(wgpu::FragmentState {
-                        module: &eye_mod,
-                        entry_point: Some("hero_eye_fs"),
-                        compilation_options: Default::default(),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format: HDR_FORMAT,
-                            blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                    }),
-                    multiview_mask: None,
-                    cache: None,
-                })
-            });
-            (Some(opaque), Some(cornea), cornea_post)
-        } else {
-            (None, None, None)
-        };
-
-        // 5. Dedicated Marschner Hair Pipelines (`people_hero_hair.wgsl`, 2-pass opaque core + smooth ALPHA_BLENDING fringe).
-        // When `features.sss && sample_count == 1`, `hair_fringe_post_pipe` draws smooth translucent wisps/lashes
-        // right AFTER `ssss_v_fs` directly over finished SSSS+spec skin (zero opaque IGN speckles & zero SSSS bleed!).
-        let (hair_core_pipe, hair_fringe_pipe, hair_fringe_post_pipe) = if features.hair_hq || features.hero_cast || features.hd_head {
-            let hair_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("people_hero_hair.wgsl"),
-                source: wgpu::ShaderSource::Wgsl(sources.hair.into()),
-            });
-            let core = make_render_pipe("hero-hair-core", &hair_mod, "hero_hair_vs", "hero_hair_core_fs", None, true, wgpu::CompareFunction::Greater, false);
-            let fringe = make_render_pipe(
-                "hero-hair-fringe",
-                &hair_mod,
-                "hero_hair_vs",
-                "hero_hair_fringe_fs",
-                Some(wgpu::BlendState::ALPHA_BLENDING),
-                false,
-                wgpu::CompareFunction::GreaterEqual,
-                false,
-            );
-            let fringe_post = (features.sss && sample_count == 1).then(|| {
-                d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some("hero-hair-fringe-post"),
-                    layout: Some(&draw_layout),
-                    vertex: wgpu::VertexState {
-                        module: &hair_mod,
-                        entry_point: Some("hero_hair_vs"),
-                        compilation_options: Default::default(),
-                        buffers: &[Some(vbuf_layout.clone())],
-                    },
-                    primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
-                    depth_stencil: Some(wgpu::DepthStencilState {
-                        format: DEPTH_FORMAT,
-                        depth_write_enabled: Some(false),
-                        depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-                        stencil: Default::default(),
-                        bias: Default::default(),
-                    }),
-                    multisample: Default::default(),
-                    fragment: Some(wgpu::FragmentState {
-                        module: &hair_mod,
-                        entry_point: Some("hero_hair_fringe_fs"),
-                        compilation_options: Default::default(),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format: HDR_FORMAT,
-                            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                    }),
-                    multiview_mask: None,
-                    cache: None,
-                })
-            });
-            (Some(core), Some(fringe), fringe_post)
-        } else {
-            (None, None, None)
-        };
-
-        // 5b. Dedicated Standalone 6-Shell Volumetric Fur / Peach-Fuzz / Stubble / Fuzzy Wool Pipelines
-        // (`people_hero_fur.wgsl`, only compiled when `--people-fur` is ON; composited post-SSSS on 1x TAA!)
-        let (fur_pipe, fur_post_pipe) = if features.fur {
-            let fur_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("people_hero_fur.wgsl"),
-                source: wgpu::ShaderSource::Wgsl(sources.fur.into()),
-            });
-            let pipe = make_render_pipe(
-                "hero-fur-shells",
-                &fur_mod,
-                "hero_fur_vs",
-                "hero_fur_fs",
-                Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                false,
-                wgpu::CompareFunction::GreaterEqual,
-                false,
-            );
-            let post = (features.sss && sample_count == 1).then(|| {
-                d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some("hero-fur-shells-post"),
-                    layout: Some(&draw_layout),
-                    vertex: wgpu::VertexState {
-                        module: &fur_mod,
-                        entry_point: Some("hero_fur_vs"),
-                        compilation_options: Default::default(),
-                        buffers: &[Some(vbuf_layout.clone())],
-                    },
-                    primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
-                    depth_stencil: Some(wgpu::DepthStencilState {
-                        format: DEPTH_FORMAT,
-                        depth_write_enabled: Some(false),
-                        depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-                        stencil: Default::default(),
-                        bias: Default::default(),
-                    }),
-                    multisample: Default::default(),
-                    fragment: Some(wgpu::FragmentState {
-                        module: &fur_mod,
-                        entry_point: Some("hero_fur_fs"),
-                        compilation_options: Default::default(),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format: HDR_FORMAT,
-                            blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                    }),
-                    multiview_mask: None,
-                    cache: None,
-                })
-            });
-            (Some(pipe), post)
-        } else {
-            (None, None)
-        };
-
         // 6. Dedicated Jimenez 2-Pass Separable SSS Pipelines (`people_hero_ssss.wgsl`, only when `sss` on)
-        let (ssss_h_bgl, ssss_v_bgl, ssss_h_pipe, ssss_v_pipe) = if features.sss {
+        let (ssss_h_bgl, ssss_v_bgl) = if features.sss {
             let tex_nf = |b, vis| entry(b, vis, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false });
             let h_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("hero-ssss-h-bgl"),
@@ -2620,43 +2284,9 @@ impl PeopleHeroGpu {
                 label: Some("hero-ssss-v-bgl"),
                 entries: &[entry(0, vf, ubuf), tex_nf(1, fs), tex_nf(2, fs), tex_nf(3, fs)],
             });
-            let h_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("people_hero_ssss.wgsl (H)"),
-                source: wgpu::ShaderSource::Wgsl(sources.ssss_h.into()),
-            });
-            let v_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("people_hero_ssss.wgsl (V)"),
-                source: wgpu::ShaderSource::Wgsl(sources.ssss_v.into()),
-            });
-            let h_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("hero-ssss-h-layout"), bind_group_layouts: &[Some(&h_bgl)], immediate_size: 0 });
-            let v_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("hero-ssss-v-layout"), bind_group_layouts: &[Some(&v_bgl)], immediate_size: 0 });
-            let h_pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("hero-ssss-h"),
-                layout: Some(&h_layout),
-                module: &h_mod,
-                entry_point: Some("ssss_h_cs"),
-                compilation_options: Default::default(),
-                cache: None,
-            });
-            let v_pipe = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("hero-ssss-v"),
-                layout: Some(&v_layout),
-                vertex: wgpu::VertexState { module: &v_mod, entry_point: Some("ssss_v_vs"), compilation_options: Default::default(), buffers: &[] },
-                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
-                depth_stencil: None,
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &v_mod,
-                    entry_point: Some("ssss_v_fs"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            });
-            (Some(h_bgl), Some(v_bgl), Some(h_pipe), Some(v_pipe))
+            (Some(h_bgl), Some(v_bgl))
         } else {
-            (None, None, None, None)
+            (None, None)
         };
 
         // 7. Dedicated Single-Sample Hero Dynamic Velocity Pipeline (`people_hero_velocity.wgsl`, ~405 KiB VRAM;
@@ -2696,54 +2326,9 @@ impl PeopleHeroGpu {
                 &prev_morph_weights_buf,
                 &prev_live_bones_buf,
             );
-            let vel_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("people_hero_velocity.wgsl"),
-                source: wgpu::ShaderSource::Wgsl(sources.velocity.into()),
-            });
-            let vel_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("hero-vel-layout"),
-                bind_group_layouts: &[Some(&bgl), Some(look.main_bind_group_layout())],
-                immediate_size: 0,
-            });
-            let pipe = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("hero-velocity"),
-                layout: Some(&vel_layout),
-                vertex: wgpu::VertexState {
-                    module: &vel_mod,
-                    entry_point: Some("hero_vel_vs"),
-                    compilation_options: Default::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: std::mem::size_of::<HeroSkinnedVertex>() as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &Self::VEL_VERT_ATTRS,
-                    })],
-                },
-                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(false),
-                    depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-                    stencil: Default::default(),
-                    bias: wgpu::DepthBiasState { constant: 4, slope_scale: 1.0, clamp: 0.0 },
-                }),
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &vel_mod,
-                    entry_point: Some("hero_vel_fs"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: crate::sky::vel_format(),
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            });
             HeroVelocityGpu {
                 bgl,
                 bg: Mutex::new(bg),
-                pipe,
                 params_buf,
                 prev_instances_buf,
                 prev_morph_weights_buf,
@@ -2751,6 +2336,447 @@ impl PeopleHeroGpu {
                 state: Mutex::new(PrevHeroState::default()),
             }
         });
+
+        // The pipelines, made from the hero WGSL in force: here and, in the resident lab, again
+        // (`lab_pipes_build`) over the same layouts.
+        let make_pipes = {
+            let (device, look_bgl, shadow_view_bgl) = (d.clone(), look.main_bind_group_layout().clone(), shadow_view_bgl.clone());
+            let (morph_bgl, gb_bgl, draw_bgl) = (morph_bgl.clone(), gb_bgl.clone(), draw_bgl.clone());
+            let (ssss_h_bgl, ssss_v_bgl) = (ssss_h_bgl.clone(), ssss_v_bgl.clone());
+            let vel_bgl = velocity.as_ref().map(|v| v.bgl.clone());
+            move || -> HeroPipes {
+            let d = &device;
+            let sources = hero_shader_sources(features, debug_ids);
+            let morph_mod = crate::pipeline_threads::module(d, Some("people_skin_morph.wgsl"), &sources.morph);
+            let morph_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("hero-morph-layout"),
+                bind_group_layouts: &[Some(&morph_bgl)],
+                immediate_size: 0,
+            });
+            let morph_pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("hero-skin-morph"),
+                layout: Some(&morph_layout),
+                module: &morph_mod,
+                entry_point: Some("hero_skin_morph"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+            let gb_mod = crate::pipeline_threads::module(d, Some("people_hero_ground_bounce.wgsl"), &sources.ground_bounce);
+            let gb_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("hero-ground-bounce-layout"),
+                bind_group_layouts: &[Some(&gb_bgl), Some(&look_bgl)],
+                immediate_size: 0,
+            });
+            let gb_pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("hero-ground-bounce"),
+                layout: Some(&gb_layout),
+                module: &gb_mod,
+                entry_point: Some("hero_ground_bounce_cs"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+            let draw_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("hero-draw-layout"),
+                bind_group_layouts: &[Some(&draw_bgl), Some(&look_bgl)],
+                immediate_size: 0,
+            });
+
+            let vbuf_layout = wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<HeroSkinnedVertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &Self::VERT_ATTRS,
+            };
+            let make_render_pipe = |label: &str, module: &wgpu::ShaderModule, vs: &str, fs_name: &str, blend: Option<wgpu::BlendState>, depth_write: bool, depth_cmp: wgpu::CompareFunction, a2c: bool| {
+                let entry_fs = if debug_ids { format!("{fs_name}_ids") } else { fs_name.to_string() };
+                let color = wgpu::ColorTargetState {
+                    format: HDR_FORMAT,
+                    blend,
+                    write_mask: wgpu::ColorWrites::ALL,
+                };
+                let ids = wgpu::ColorTargetState { format: IDS_FORMAT, blend: None, write_mask: wgpu::ColorWrites::empty() };
+                let targets_ids = [Some(color.clone()), Some(ids)];
+                let targets = [Some(color)];
+                d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&draw_layout),
+                    vertex: wgpu::VertexState {
+                        module,
+                        entry_point: Some(vs),
+                        compilation_options: Default::default(),
+                        buffers: &[Some(vbuf_layout.clone())],
+                    },
+                    primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: DEPTH_FORMAT,
+                        depth_write_enabled: Some(depth_write),
+                        depth_compare: Some(depth_cmp),
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: wgpu::MultisampleState {
+                        count: sample_count,
+                        mask: !0,
+                        alpha_to_coverage_enabled: a2c && sample_count > 1,
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module,
+                        entry_point: Some(&entry_fs),
+                        compilation_options: Default::default(),
+                        targets: if debug_ids { &targets_ids } else { &targets },
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
+
+            // 3. Dedicated Live-Pose Shadow Caster Pipeline (rides inside cascade 0 `agents-casters`,
+            // eliminating baked-vs-live pose self-shadowing blotches on slopes & turned heads!)
+            let shadow_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("people_hero_shadow.wgsl"),
+                source: wgpu::ShaderSource::Wgsl(
+                    "struct HeroShadowView { view_proj: mat4x4<f32>, copy_step: vec4<f32> };
+    @group(0) @binding(0) var<uniform> sv: HeroShadowView;
+    @vertex fn hero_shadow_vs(@location(0) world_thick: vec4<f32>) -> @builtin(position) vec4<f32> {
+        return sv.view_proj * vec4<f32>(world_thick.xyz, 1.0);
+    }\n"
+                    .into(),
+                ),
+            });
+            let shadow_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("hero-shadow-layout"),
+                bind_group_layouts: &[Some(&shadow_view_bgl)],
+                immediate_size: 0,
+            });
+            let make_shadow = |label: &str, bias: wgpu::DepthBiasState| {
+                d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&shadow_layout),
+                    vertex: wgpu::VertexState {
+                        module: &shadow_mod,
+                        entry_point: Some("hero_shadow_vs"),
+                        compilation_options: Default::default(),
+                        buffers: &[Some(wgpu::VertexBufferLayout {
+                            array_stride: std::mem::size_of::<HeroSkinnedVertex>() as u64,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes: &[wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 0, shader_location: 0 }],
+                        })],
+                    },
+                    primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: crate::look::SHADOW_FORMAT,
+                        depth_write_enabled: Some(true),
+                        depth_compare: Some(wgpu::CompareFunction::Less),
+                        stencil: Default::default(),
+                        bias,
+                    }),
+                    multisample: Default::default(),
+                    fragment: None,
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
+            let shadow_pipe = make_shadow("hero-shadow", Default::default());
+            let shadow_pipe_sloped = make_shadow(
+                "hero-shadow (slope bias)",
+                wgpu::DepthBiasState { constant: 1, slope_scale: crate::look::SLOPE_BIAS_SCALE, clamp: crate::look::SLOPE_BIAS_CLAMP },
+            );
+
+            // 4. Dedicated Skin Pipeline (`people_hero_skin.wgsl`) + SSSS Mask Pipeline
+            let skin_mod = crate::pipeline_threads::module(d, Some("people_hero_skin.wgsl"), &sources.skin);
+            let skin_pipe = make_render_pipe("hero-skin", &skin_mod, "hero_skin_vs", "hero_skin_fs", None, true, wgpu::CompareFunction::Greater, false);
+            let sss_mask_pipe = features.sss.then(|| {
+                d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("hero-sss-mask"),
+                    layout: Some(&draw_layout),
+                    vertex: wgpu::VertexState {
+                        module: &skin_mod,
+                        entry_point: Some("hero_skin_vs"),
+                        compilation_options: Default::default(),
+                        buffers: &[Some(vbuf_layout.clone())],
+                    },
+                    primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: DEPTH_FORMAT,
+                        depth_write_enabled: Some(false),
+                        depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: wgpu::MultisampleState { count: sample_count, ..Default::default() },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &skin_mod,
+                        entry_point: Some("hero_sss_mask_fs"),
+                        compilation_options: Default::default(),
+                        targets: &[
+                            Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL }),
+                            Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL }),
+                        ],
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            });
+
+            // 4. Dedicated Photoreal Eye Pipelines (`people_hero_eye.wgsl`, only if `eyes` or `hero_cast` on)
+            let (eye_opaque_pipe, eye_cornea_pipe, eye_cornea_post_pipe) = if features.eyes || features.hero_cast {
+                let eye_mod = crate::pipeline_threads::module(d, Some("people_hero_eye.wgsl"), &sources.eye);
+                let opaque = make_render_pipe("hero-eye-opaque", &eye_mod, "hero_eye_vs", "hero_eye_fs", None, true, wgpu::CompareFunction::Greater, false);
+                let cornea = make_render_pipe(
+                    "hero-eye-cornea",
+                    &eye_mod,
+                    "hero_eye_vs",
+                    "hero_eye_fs",
+                    Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    false,
+                    wgpu::CompareFunction::GreaterEqual,
+                    false,
+                );
+                let cornea_post = (features.sss && sample_count == 1).then(|| {
+                    d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                        label: Some("hero-eye-cornea-post"),
+                        layout: Some(&draw_layout),
+                        vertex: wgpu::VertexState {
+                            module: &eye_mod,
+                            entry_point: Some("hero_eye_vs"),
+                            compilation_options: Default::default(),
+                            buffers: &[Some(vbuf_layout.clone())],
+                        },
+                        primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+                        depth_stencil: Some(wgpu::DepthStencilState {
+                            format: DEPTH_FORMAT,
+                            depth_write_enabled: Some(false),
+                            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                            stencil: Default::default(),
+                            bias: Default::default(),
+                        }),
+                        multisample: Default::default(),
+                        fragment: Some(wgpu::FragmentState {
+                            module: &eye_mod,
+                            entry_point: Some("hero_eye_fs"),
+                            compilation_options: Default::default(),
+                            targets: &[Some(wgpu::ColorTargetState {
+                                format: HDR_FORMAT,
+                                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                                write_mask: wgpu::ColorWrites::ALL,
+                            })],
+                        }),
+                        multiview_mask: None,
+                        cache: None,
+                    })
+                });
+                (Some(opaque), Some(cornea), cornea_post)
+            } else {
+                (None, None, None)
+            };
+
+            // 5. Dedicated Marschner Hair Pipelines (`people_hero_hair.wgsl`, 2-pass opaque core + smooth ALPHA_BLENDING fringe).
+            // When `features.sss && sample_count == 1`, `hair_fringe_post_pipe` draws smooth translucent wisps/lashes
+            // right AFTER `ssss_v_fs` directly over finished SSSS+spec skin (zero opaque IGN speckles & zero SSSS bleed!).
+            let (hair_core_pipe, hair_fringe_pipe, hair_fringe_post_pipe) = if features.hair_hq || features.hero_cast || features.hd_head {
+                let hair_mod = crate::pipeline_threads::module(d, Some("people_hero_hair.wgsl"), &sources.hair);
+                let core = make_render_pipe("hero-hair-core", &hair_mod, "hero_hair_vs", "hero_hair_core_fs", None, true, wgpu::CompareFunction::Greater, false);
+                let fringe = make_render_pipe(
+                    "hero-hair-fringe",
+                    &hair_mod,
+                    "hero_hair_vs",
+                    "hero_hair_fringe_fs",
+                    Some(wgpu::BlendState::ALPHA_BLENDING),
+                    false,
+                    wgpu::CompareFunction::GreaterEqual,
+                    false,
+                );
+                let fringe_post = (features.sss && sample_count == 1).then(|| {
+                    d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                        label: Some("hero-hair-fringe-post"),
+                        layout: Some(&draw_layout),
+                        vertex: wgpu::VertexState {
+                            module: &hair_mod,
+                            entry_point: Some("hero_hair_vs"),
+                            compilation_options: Default::default(),
+                            buffers: &[Some(vbuf_layout.clone())],
+                        },
+                        primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+                        depth_stencil: Some(wgpu::DepthStencilState {
+                            format: DEPTH_FORMAT,
+                            depth_write_enabled: Some(false),
+                            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                            stencil: Default::default(),
+                            bias: Default::default(),
+                        }),
+                        multisample: Default::default(),
+                        fragment: Some(wgpu::FragmentState {
+                            module: &hair_mod,
+                            entry_point: Some("hero_hair_fringe_fs"),
+                            compilation_options: Default::default(),
+                            targets: &[Some(wgpu::ColorTargetState {
+                                format: HDR_FORMAT,
+                                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                                write_mask: wgpu::ColorWrites::ALL,
+                            })],
+                        }),
+                        multiview_mask: None,
+                        cache: None,
+                    })
+                });
+                (Some(core), Some(fringe), fringe_post)
+            } else {
+                (None, None, None)
+            };
+
+            // 5b. Dedicated Standalone 6-Shell Volumetric Fur / Peach-Fuzz / Stubble / Fuzzy Wool Pipelines
+            // (`people_hero_fur.wgsl`, only compiled when `--people-fur` is ON; composited post-SSSS on 1x TAA!)
+            let (fur_pipe, fur_post_pipe) = if features.fur {
+                let fur_mod = crate::pipeline_threads::module(d, Some("people_hero_fur.wgsl"), &sources.fur);
+                let pipe = make_render_pipe(
+                    "hero-fur-shells",
+                    &fur_mod,
+                    "hero_fur_vs",
+                    "hero_fur_fs",
+                    Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    false,
+                    wgpu::CompareFunction::GreaterEqual,
+                    false,
+                );
+                let post = (features.sss && sample_count == 1).then(|| {
+                    d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                        label: Some("hero-fur-shells-post"),
+                        layout: Some(&draw_layout),
+                        vertex: wgpu::VertexState {
+                            module: &fur_mod,
+                            entry_point: Some("hero_fur_vs"),
+                            compilation_options: Default::default(),
+                            buffers: &[Some(vbuf_layout.clone())],
+                        },
+                        primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+                        depth_stencil: Some(wgpu::DepthStencilState {
+                            format: DEPTH_FORMAT,
+                            depth_write_enabled: Some(false),
+                            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                            stencil: Default::default(),
+                            bias: Default::default(),
+                        }),
+                        multisample: Default::default(),
+                        fragment: Some(wgpu::FragmentState {
+                            module: &fur_mod,
+                            entry_point: Some("hero_fur_fs"),
+                            compilation_options: Default::default(),
+                            targets: &[Some(wgpu::ColorTargetState {
+                                format: HDR_FORMAT,
+                                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                                write_mask: wgpu::ColorWrites::ALL,
+                            })],
+                        }),
+                        multiview_mask: None,
+                        cache: None,
+                    })
+                });
+                (Some(pipe), post)
+            } else {
+                (None, None)
+            };
+
+            let (ssss_h_pipe, ssss_v_pipe) = match (&ssss_h_bgl, &ssss_v_bgl) {
+                (Some(h_bgl), Some(v_bgl)) => {
+                    let h_mod = crate::pipeline_threads::module(d, Some("people_hero_ssss.wgsl (H)"), &sources.ssss_h);
+                    let v_mod = crate::pipeline_threads::module(d, Some("people_hero_ssss.wgsl (V)"), &sources.ssss_v);
+                    let h_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("hero-ssss-h-layout"), bind_group_layouts: &[Some(&h_bgl)], immediate_size: 0 });
+                    let v_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("hero-ssss-v-layout"), bind_group_layouts: &[Some(&v_bgl)], immediate_size: 0 });
+                    let h_pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                        label: Some("hero-ssss-h"),
+                        layout: Some(&h_layout),
+                        module: &h_mod,
+                        entry_point: Some("ssss_h_cs"),
+                        compilation_options: Default::default(),
+                        cache: None,
+                    });
+                    let v_pipe = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                        label: Some("hero-ssss-v"),
+                        layout: Some(&v_layout),
+                        vertex: wgpu::VertexState { module: &v_mod, entry_point: Some("ssss_v_vs"), compilation_options: Default::default(), buffers: &[] },
+                        primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+                        depth_stencil: None,
+                        multisample: Default::default(),
+                        fragment: Some(wgpu::FragmentState {
+                            module: &v_mod,
+                            entry_point: Some("ssss_v_fs"),
+                            compilation_options: Default::default(),
+                            targets: &[Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                        }),
+                        multiview_mask: None,
+                        cache: None,
+                    });
+                    (Some(h_pipe), Some(v_pipe))
+                }
+                _ => (None, None),
+            };
+            let vel_pipe = vel_bgl.as_ref().map(|vel_bgl| {
+                let vel_mod = crate::pipeline_threads::module(d, Some("people_hero_velocity.wgsl"), &sources.velocity);
+                let vel_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("hero-vel-layout"),
+                    bind_group_layouts: &[Some(vel_bgl), Some(&look_bgl)],
+                    immediate_size: 0,
+                });
+                let pipe = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("hero-velocity"),
+                    layout: Some(&vel_layout),
+                    vertex: wgpu::VertexState {
+                        module: &vel_mod,
+                        entry_point: Some("hero_vel_vs"),
+                        compilation_options: Default::default(),
+                        buffers: &[Some(wgpu::VertexBufferLayout {
+                            array_stride: std::mem::size_of::<HeroSkinnedVertex>() as u64,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes: &Self::VEL_VERT_ATTRS,
+                        })],
+                    },
+                    primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: DEPTH_FORMAT,
+                        depth_write_enabled: Some(false),
+                        depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                        stencil: Default::default(),
+                        bias: wgpu::DepthBiasState { constant: 4, slope_scale: 1.0, clamp: 0.0 },
+                    }),
+                    multisample: Default::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: &vel_mod,
+                        entry_point: Some("hero_vel_fs"),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: crate::sky::vel_format(),
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                });
+                pipe
+            });
+            HeroPipes {
+                morph_pipe,
+                gb_pipe,
+                shadow_pipe,
+                shadow_pipe_sloped,
+                skin_pipe,
+                sss_mask_pipe,
+                eye_opaque_pipe,
+                eye_cornea_pipe,
+                eye_cornea_post_pipe,
+                hair_core_pipe,
+                hair_fringe_pipe,
+                hair_fringe_post_pipe,
+                fur_pipe,
+                fur_post_pipe,
+                ssss_h_pipe,
+                ssss_v_pipe,
+                vel_pipe,
+            }
+            }
+        };
+        let pipes = make_pipes();
+        let sf = crate::look::shader_features();
+        let lab_pipes: Option<LabHeroBuild> = crate::lab::enabled().then(|| (sf, Box::new(make_pipes) as _));
 
         let strand_bytes = strands.as_ref().map_or(0, |s| s.bytes);
         let vel_bytes = velocity.as_ref().map_or(0, |v| {
@@ -2801,25 +2827,11 @@ impl PeopleHeroGpu {
             morph_bg: Mutex::new(morph_bg),
             draw_bgl,
             draw_bg: Mutex::new(draw_bg),
-            morph_pipe,
-            gb_pipe,
+            pipes,
+            lab_pipes,
             gb_bg,
-            shadow_pipe,
-            shadow_pipe_sloped,
-            skin_pipe,
-            sss_mask_pipe,
-            eye_opaque_pipe,
-            eye_cornea_pipe,
-            eye_cornea_post_pipe,
-            hair_core_pipe,
-            hair_fringe_pipe,
-            hair_fringe_post_pipe,
-            fur_pipe,
-            fur_post_pipe,
             ssss_h_bgl,
             ssss_v_bgl,
-            ssss_h_pipe,
-            ssss_v_pipe,
             ssss_targets: Mutex::new(None),
             velocity,
             active_draws: Mutex::new(Vec::new()),
@@ -2838,6 +2850,18 @@ impl PeopleHeroGpu {
             claimed_agents: Mutex::new(Vec::new()),
             bytes: buf_bytes + tex_bytes + strand_bytes,
         })
+    }
+
+    /// (the resident lab) The pipelines built again from the hero WGSL in force, over the
+    /// layouts they were made with (None outside the lab).
+    pub(crate) fn lab_pipes_build(&self) -> Option<HeroPipes> {
+        let (sf, build) = self.lab_pipes.as_ref()?;
+        Some(crate::look::with_shader_features(*sf, build))
+    }
+
+    /// (the resident lab) Draw with `p` from now on; returns the pipelines drawn with until now.
+    pub(crate) fn lab_pipes_swap(&mut self, p: HeroPipes) -> HeroPipes {
+        std::mem::replace(&mut self.pipes, p)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3355,6 +3379,12 @@ impl PeopleHeroGpu {
         self.update_inner(queue, cam, key_dir, wind_xy_gust, screen_wh, seconds);
     }
 
+    /// The frame count and clock from the start (the lab's matched pictures).
+    pub fn restart_frames(&self) {
+        self.frame_counter.store(0, Ordering::Relaxed);
+        *self.last_time_sec.lock().unwrap() = None;
+    }
+
     fn update_inner(&self, queue: &wgpu::Queue, cam: &Camera, key_dir: Vec3, wind_xy_gust: [f32; 3], screen_wh: (u32, u32), seconds: f64) {
         *self.cam_eye.lock().unwrap() = cam.eye;
         *self.cam_planes.lock().unwrap() = Some(crate::camera::frustum_planes(cam.view_proj()));
@@ -3440,13 +3470,13 @@ impl PeopleHeroGpu {
                 timestamp_writes: None,
             });
             if verts > 0 {
-                pass.set_pipeline(&self.morph_pipe);
+                pass.set_pipeline(&self.pipes.morph_pipe);
                 pass.set_bind_group(0, &*bg, &[]);
                 pass.dispatch_workgroups(verts.div_ceil(64), 1, 1);
             }
             if let Some(look) = look {
                 if heroes > 0 {
-                    pass.set_pipeline(&self.gb_pipe);
+                    pass.set_pipeline(&self.pipes.gb_pipe);
                     pass.set_bind_group(0, &self.gb_bg, &[]);
                     look.bind_main_compute(&mut pass);
                     pass.dispatch_workgroups(1, 1, 1);
@@ -3468,7 +3498,7 @@ impl PeopleHeroGpu {
             return;
         }
         let ibuf = self.hero_ibuf.lock().unwrap();
-        pass.set_pipeline(if sloped { &self.shadow_pipe_sloped } else { &self.shadow_pipe });
+        pass.set_pipeline(if sloped { &self.pipes.shadow_pipe_sloped } else { &self.pipes.shadow_pipe });
         pass.set_bind_group(0, shadow_view_bg, &[0]);
         pass.set_vertex_buffer(0, self.skinned_vb.slice(..));
         pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
@@ -3563,7 +3593,7 @@ impl PeopleHeroGpu {
             return;
         }
         let cam_eye = *self.cam_eye.lock().unwrap();
-        let post_after_ssss = self.sample_count == 1 && self.sss_mask_pipe.is_some() && self.needs_ssss_blur_locked(&draws, cam_eye);
+        let post_after_ssss = self.sample_count == 1 && self.pipes.sss_mask_pipe.is_some() && self.needs_ssss_blur_locked(&draws, cam_eye);
         let cornea_max_sq = HERO_EYE_CORNEA_MAX_DIST_M * HERO_EYE_CORNEA_MAX_DIST_M;
         let fringe_max_sq = HERO_HAIR_FRINGE_MAX_DIST_M * HERO_HAIR_FRINGE_MAX_DIST_M;
         let micro_max_sq = HERO_HAIR_MICRO_MAX_DIST_M * HERO_HAIR_MICRO_MAX_DIST_M;
@@ -3576,7 +3606,7 @@ impl PeopleHeroGpu {
         pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
 
         // 1. Hero Skin / Face / Lips / Teeth / Cloth
-        pass.set_pipeline(&self.skin_pipe);
+        pass.set_pipeline(&self.pipes.skin_pipe);
         for d in draws.iter() {
             if d.split.skin_count > 0 {
                 pass.draw_indexed(d.split.skin_first..d.split.skin_first + d.split.skin_count, d.dst_base, 0..1);
@@ -3584,7 +3614,7 @@ impl PeopleHeroGpu {
         }
 
         // 2. Photoreal Anatomical Eyes (Opaque Iris/Sclera -> Alpha-Blended Wet Cornea Shell <= 8 m)
-        if let Some(eye_op) = &self.eye_opaque_pipe {
+        if let Some(eye_op) = &self.pipes.eye_opaque_pipe {
             let mut bound = false;
             for d in draws.iter() {
                 if d.split.eye_opaque_count > 0 {
@@ -3596,8 +3626,8 @@ impl PeopleHeroGpu {
                 }
             }
         }
-        if !(post_after_ssss && self.eye_cornea_post_pipe.is_some())
-            && let Some(eye_co) = &self.eye_cornea_pipe
+        if !(post_after_ssss && self.pipes.eye_cornea_post_pipe.is_some())
+            && let Some(eye_co) = &self.pipes.eye_cornea_pipe
         {
             let mut bound = false;
             for d in draws.iter() {
@@ -3613,7 +3643,7 @@ impl PeopleHeroGpu {
 
         // 3. Physically-Based Marschner Hair: Pass 1 Opaque Core draws `hair_card` ONLY
         //    (scalp cards & micro-groom whiskers/brows/lashes/flyaways live in fringe only!).
-        if let Some(hair_core) = &self.hair_core_pipe {
+        if let Some(hair_core) = &self.pipes.hair_core_pipe {
             let mut bound = false;
             for d in draws.iter() {
                 if d.split.hair_card_count > 0 {
@@ -3633,8 +3663,8 @@ impl PeopleHeroGpu {
             pass.set_vertex_buffer(0, self.skinned_vb.slice(..));
             pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
         }
-        if !(post_after_ssss && self.fur_post_pipe.is_some())
-            && let Some(fur_pipe) = &self.fur_pipe
+        if !(post_after_ssss && self.pipes.fur_post_pipe.is_some())
+            && let Some(fur_pipe) = &self.pipes.fur_pipe
         {
             let mut bound = false;
             for d in draws.iter() {
@@ -3648,8 +3678,8 @@ impl PeopleHeroGpu {
                 }
             }
         }
-        if !(post_after_ssss && self.hair_fringe_post_pipe.is_some())
-            && let Some(hair_fringe) = &self.hair_fringe_pipe
+        if !(post_after_ssss && self.pipes.hair_fringe_post_pipe.is_some())
+            && let Some(hair_fringe) = &self.pipes.hair_fringe_pipe
         {
             let mut bound = false;
             for d in draws.iter() {
@@ -3674,7 +3704,7 @@ impl PeopleHeroGpu {
                 }
             }
         }
-        if !(post_after_ssss && self.hair_fringe_post_pipe.is_some())
+        if !(post_after_ssss && self.pipes.hair_fringe_post_pipe.is_some())
             && let Some(strands) = &self.strands
         {
             strands.draw_fringe(pass, &*draw_bg, look, self.debug_ids);
@@ -3694,7 +3724,8 @@ impl PeopleHeroGpu {
         let cam_eye = *self.cam_eye.lock().unwrap();
         let vel_bg = vel.bg.lock().unwrap();
         let ibuf = self.hero_ibuf.lock().unwrap();
-        pass.set_pipeline(&vel.pipe);
+        let Some(vel_pipe) = &self.pipes.vel_pipe else { return };
+        pass.set_pipeline(vel_pipe);
         pass.set_bind_group(0, &*vel_bg, &[]);
         look.bind_main(pass);
         pass.set_vertex_buffer(0, self.skinned_vb.slice(..));
@@ -3704,10 +3735,10 @@ impl PeopleHeroGpu {
             if d.split.skin_count > 0 {
                 pass.draw_indexed(d.split.skin_first..d.split.skin_first + d.split.skin_count, d.dst_base, 0..1);
             }
-            if self.eye_opaque_pipe.is_some() && d.split.eye_opaque_count > 0 {
+            if self.pipes.eye_opaque_pipe.is_some() && d.split.eye_opaque_count > 0 {
                 pass.draw_indexed(d.split.eye_opaque_first..d.split.eye_opaque_first + d.split.eye_opaque_count, d.dst_base, 0..1);
             }
-            if self.hair_core_pipe.is_some()
+            if self.pipes.hair_core_pipe.is_some()
                 && d.split.hair_card_count > 0
                 && !(d.is_dna && self.features.strand_hair && d.world_pos.distance_squared(cam_eye) < dna_card_min_sq)
             {
@@ -3788,7 +3819,7 @@ impl PeopleHeroGpu {
             return;
         }
         let (Some(mask_pipe), Some(h_bgl), Some(_), Some(h_pipe), Some(v_pipe)) =
-            (&self.sss_mask_pipe, &self.ssss_h_bgl, &self.ssss_v_bgl, &self.ssss_h_pipe, &self.ssss_v_pipe)
+            (&self.pipes.sss_mask_pipe, &self.ssss_h_bgl, &self.ssss_v_bgl, &self.pipes.ssss_h_pipe, &self.pipes.ssss_v_pipe)
         else {
             return;
         };
@@ -3957,11 +3988,11 @@ impl PeopleHeroGpu {
         let fringe_max_sq = HERO_HAIR_FRINGE_MAX_DIST_M * HERO_HAIR_FRINGE_MAX_DIST_M;
         let micro_max_sq = HERO_HAIR_MICRO_MAX_DIST_M * HERO_HAIR_MICRO_MAX_DIST_M;
 
-        let draw_fur = self.fur_post_pipe.is_some()
+        let draw_fur = self.pipes.fur_post_pipe.is_some()
             && draws.iter().any(|d| d.split.skin_count > 0 && Self::fur_shells_for(d, d.world_pos.distance_squared(cam_eye)) > 0);
-        let draw_cornea = self.eye_cornea_post_pipe.is_some()
+        let draw_cornea = self.pipes.eye_cornea_post_pipe.is_some()
             && draws.iter().any(|d| d.split.eye_cornea_count > 0 && d.world_pos.distance_squared(cam_eye) <= cornea_max_sq);
-        let draw_fringe = self.hair_fringe_post_pipe.is_some()
+        let draw_fringe = self.pipes.hair_fringe_post_pipe.is_some()
             && draws.iter().any(|d| {
                 let d2 = d.world_pos.distance_squared(cam_eye);
                 (d.split.hair_card_count > 0 && (d2 <= fringe_max_sq || self.features.strand_hair))
@@ -3997,7 +4028,7 @@ impl PeopleHeroGpu {
             look.bind_main(&mut pass);
             pass.set_vertex_buffer(0, self.skinned_vb.slice(..));
             pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
-            if draw_fur && let Some(fur_post) = &self.fur_post_pipe {
+            if draw_fur && let Some(fur_post) = &self.pipes.fur_post_pipe {
                 pass.set_pipeline(fur_post);
                 for d in draws.iter() {
                     let shells = Self::fur_shells_for(d, d.world_pos.distance_squared(cam_eye));
@@ -4006,7 +4037,7 @@ impl PeopleHeroGpu {
                     }
                 }
             }
-            if draw_cornea && let Some(cornea_post) = &self.eye_cornea_post_pipe {
+            if draw_cornea && let Some(cornea_post) = &self.pipes.eye_cornea_post_pipe {
                 pass.set_pipeline(cornea_post);
                 for d in draws.iter() {
                     if d.split.eye_cornea_count > 0 && d.world_pos.distance_squared(cam_eye) <= cornea_max_sq {
@@ -4014,7 +4045,7 @@ impl PeopleHeroGpu {
                     }
                 }
             }
-            if draw_fringe && let Some(fringe_post) = &self.hair_fringe_post_pipe {
+            if draw_fringe && let Some(fringe_post) = &self.pipes.hair_fringe_post_pipe {
                 pass.set_pipeline(fringe_post);
                 for d in draws.iter() {
                     let d2 = d.world_pos.distance_squared(cam_eye);

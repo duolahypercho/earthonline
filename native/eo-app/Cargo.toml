@@ -38,6 +38,11 @@ pollster = "1.0.1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 winit = "0.30.13"
+eo-hot = { path = "../eo-hot", optional = true } # the shared engine: changed Rust code without a restart
+
+[features]
+# what the shared engine is built with (tools/engine_build.sh)
+engine = ["eo-render/disk-shaders", "dep:eo-hot"]
 
 [[test]]
 name = "integration"

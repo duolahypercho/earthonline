@@ -71,8 +71,27 @@ struct Hzb {
     active: (u32, u32),
     first_bg: wgpu::BindGroup,
     down_bgs: Vec<wgpu::BindGroup>,
+    /// The chained dispatches: (from the depth, bind group, workgroups).
+    chains: Vec<(bool, wgpu::BindGroup, (u32, u32))>,
     late_bg: wgpu::BindGroup,
     bytes: u64,
+}
+
+/// The pyramid's levels grouped into dispatches of up to four: a chain's next
+/// level is added only while the level before it is at least 2 x 2 (its 2 x 2
+/// reads stay inside it, as one dispatch a level reads them).
+fn hzb_chains(dims: &[(u32, u32)]) -> Vec<std::ops::Range<usize>> {
+    let mut out = vec![];
+    let mut s = 0;
+    while s < dims.len() {
+        let mut e = s + 1;
+        while e < dims.len() && e - s < 4 && dims[e - 1].0 >= 2 && dims[e - 1].1 >= 2 {
+            e += 1;
+        }
+        out.push(s..e);
+        s = e;
+    }
+    out
 }
 
 pub struct OcclusionGpu {
@@ -82,6 +101,13 @@ pub struct OcclusionGpu {
     down_pipeline: wgpu::ComputePipeline,
     first_bgl: wgpu::BindGroupLayout,
     down_bgl: wgpu::BindGroupLayout,
+    /// Up to four levels a dispatch (`hzb_first4`, `hzb_down4`).
+    first4_pipeline: wgpu::ComputePipeline,
+    down4_pipeline: wgpu::ComputePipeline,
+    first4_bgl: wgpu::BindGroupLayout,
+    down4_bgl: wgpu::BindGroupLayout,
+    /// The outputs past a chain's last level.
+    stand_in: wgpu::TextureView,
     /// Group 1 of `cull_late` (and of any other cull using the pyramid): binding 0, the pyramid.
     pub late_bgl: wgpu::BindGroupLayout,
     msaa: bool,
@@ -158,7 +184,56 @@ impl OcclusionGpu {
         };
         let first_pipeline = pipeline("hzb_first", &first_bgl);
         let down_pipeline = pipeline("hzb_down", &down_bgl);
-        Self { vis_buf, first_pipeline, down_pipeline, first_bgl, down_bgl, late_bgl, msaa, hzb: Mutex::new(None), device: device.clone(), resets: Default::default() }
+        // up to four levels a dispatch: the same layouts plus three more level outputs.
+        let extra = |binding| wgpu::BindGroupLayoutEntry { binding, ..storage_out };
+        let first4_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("hzb-first4-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: if msaa { 2 } else { 0 },
+                    visibility: cs,
+                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: msaa },
+                    count: None,
+                },
+                storage_out,
+                first_info_entry,
+                extra(5),
+                extra(6),
+                extra(7),
+            ],
+        });
+        let down4_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("hzb-down4-bgl"), entries: &[float_tex(3), storage_out, extra(5), extra(6), extra(7)] });
+        let first4_pipeline = pipeline("hzb_first4", &first4_bgl);
+        let down4_pipeline = pipeline("hzb_down4", &down4_bgl);
+        let stand_in = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("hzb-stand-in"),
+                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: HZB_FORMAT,
+                usage: wgpu::TextureUsages::STORAGE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        Self {
+            vis_buf,
+            first_pipeline,
+            down_pipeline,
+            first_bgl,
+            down_bgl,
+            first4_pipeline,
+            down4_pipeline,
+            first4_bgl,
+            down4_bgl,
+            stand_in,
+            late_bgl,
+            msaa,
+            hzb: Mutex::new(None),
+            device: device.clone(),
+            resets: Default::default(),
+        }
     }
 
     /// Make the pyramid for `depth` unless it exists (first frame, or the
@@ -180,7 +255,8 @@ impl OcclusionGpu {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: HZB_FORMAT,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+            // (tests) read back to compare the chained build with one dispatch a level
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING | if cfg!(test) { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() },
             view_formats: &[],
         });
         let level = |m: u32| tex.create_view(&wgpu::TextureViewDescriptor { base_mip_level: m, mip_level_count: Some(1), ..Default::default() });
@@ -216,8 +292,30 @@ impl OcclusionGpu {
                 })
             })
             .collect();
+        let chains = hzb_chains(&dims)
+            .into_iter()
+            .map(|r| {
+                let out = |j: usize| wgpu::BindingResource::TextureView(if r.start + j < r.end { &levels[r.start + j] } else { &self.stand_in });
+                let mut entries = vec![
+                    wgpu::BindGroupEntry { binding: 1, resource: out(0) },
+                    wgpu::BindGroupEntry { binding: 5, resource: out(1) },
+                    wgpu::BindGroupEntry { binding: 6, resource: out(2) },
+                    wgpu::BindGroupEntry { binding: 7, resource: out(3) },
+                ];
+                let first = r.start == 0;
+                if first {
+                    entries.push(wgpu::BindGroupEntry { binding: if self.msaa { 2 } else { 0 }, resource: wgpu::BindingResource::TextureView(depth) });
+                    entries.push(wgpu::BindGroupEntry { binding: 4, resource: info.as_entire_binding() });
+                } else {
+                    entries.push(wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&levels[r.start - 1]) });
+                }
+                let bg = d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("hzb-chain-bg"), layout: if first { &self.first4_bgl } else { &self.down4_bgl }, entries: &entries });
+                let (x, y) = dims[r.start];
+                (first, bg, (x.div_ceil(8), y.div_ceil(8)))
+            })
+            .collect();
         let view = tex.create_view(&Default::default());
-        let late_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+        let late_bg =d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("hzb-test-bg"),
             layout: &self.late_bgl,
             entries: &[
@@ -226,7 +324,7 @@ impl OcclusionGpu {
             ],
         });
         let bytes = dims.iter().map(|(x, y)| *x as u64 * *y as u64 * 4).sum::<u64>() + 16;
-        *g = Some(Hzb { depth: depth.clone(), view, dims, info, alloc: (w, h), active: (w, h), first_bg, down_bgs, late_bg, bytes });
+        *g = Some(Hzb { depth: depth.clone(), view, dims, info, alloc: (w, h), active: (w, h), first_bg, down_bgs, chains, late_bg, bytes });
     }
 
     /// Update the active DRS sub-rectangle for `depth` without reallocating the pyramid or any bind group.
@@ -246,9 +344,24 @@ impl OcclusionGpu {
     /// Build the pyramid from `depth` (inside an open compute pass), then run
     /// `then` with the pyramid's test bind group (the late cull).
     pub fn build(&self, pass: &mut wgpu::ComputePass<'_>, depth: &wgpu::TextureView, then: impl FnOnce(&mut wgpu::ComputePass<'_>, &wgpu::BindGroup)) {
+        // (lab toggle `hzb_chain`, default off) up to four levels a dispatch.
+        self.build_with(pass, depth, crate::lab::toggle_bool("hzb_chain", false), then)
+    }
+
+    fn build_with(&self, pass: &mut wgpu::ComputePass<'_>, depth: &wgpu::TextureView, chained: bool, then: impl FnOnce(&mut wgpu::ComputePass<'_>, &wgpu::BindGroup)) {
         self.ensure(depth);
         let g = self.hzb.lock().unwrap();
         let h = g.as_ref().unwrap();
+        if chained {
+            // up to four levels a dispatch: the same texels, fewer barriers.
+            for (first, bg, (x, y)) in &h.chains {
+                pass.set_pipeline(if *first { &self.first4_pipeline } else { &self.down4_pipeline });
+                pass.set_bind_group(0, bg, &[]);
+                pass.dispatch_workgroups(*x, *y, 1);
+            }
+            then(pass, &h.late_bg);
+            return;
+        }
         pass.set_pipeline(&self.first_pipeline);
         pass.set_bind_group(0, &h.first_bg, &[]);
         pass.dispatch_workgroups(h.dims[0].0.div_ceil(8), h.dims[0].1.div_ceil(8), 1);
@@ -305,6 +418,105 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{label}: MSL 2.4 failed: {e}"));
         }
         let _ = info;
+    }
+
+    /// The chained build (`hzb_chain`: up to four levels a dispatch) writes the same bytes in
+    /// every level as one dispatch a level, over a depth of hashed values (and some 0 and 1).
+    #[test]
+    fn hzb_chain_matches_one_dispatch_a_level_on_the_gpu() {
+        let opts = crate::GpuOptions::default();
+        let ctx = match crate::GpuContext::new(crate::GpuContext::create_instance(&opts), None, opts) {
+            Ok(ctx) => ctx,
+            Err(e) if e.to_string().contains("no GPU adapter") => {
+                eprintln!("SKIP hzb chain GPU test: {e}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        let d = &ctx.device;
+        let src = "
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+}
+fn h(x: u32) -> u32 { var v = x * 747796405u + 2891336453u; v = ((v >> ((v >> 28u) + 4u)) ^ v) * 277803737u; return (v >> 22u) ^ v; }
+@fragment fn fs(@builtin(position) p: vec4<f32>) -> @builtin(frag_depth) f32 {
+    let k = h(u32(p.x) * 7919u + u32(p.y) * 104729u);
+    if (k % 11u == 0u) { return 0.0; }
+    if (k % 13u == 0u) { return 1.0; }
+    return f32(k >> 8u) / 16777216.0;
+}";
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("hzb-test-depth"), source: wgpu::ShaderSource::Wgsl(src.into()) });
+        let pipe = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("hzb-test-depth"),
+            layout: None,
+            vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState { format: crate::DEPTH_FORMAT, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Always), stencil: Default::default(), bias: Default::default() }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[] }),
+            multiview_mask: None,
+            cache: None,
+        });
+        for (w, h) in [(1920u32, 1080u32), (1366, 767), (333, 1000)] {
+            let depth = d.create_texture(&wgpu::TextureDescriptor {
+                label: Some("hzb-test-depth"),
+                size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: crate::DEPTH_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let dv = depth.create_view(&Default::default());
+            let mut levels_of = |chained: bool| -> Vec<Vec<u8>> {
+                let occ = OcclusionGpu::new(d, 1, 1);
+                let mut enc = d.create_command_encoder(&Default::default());
+                {
+                    let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: None,
+                        color_attachments: &[],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &dv, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.5), store: wgpu::StoreOp::Store }), stencil_ops: None }),
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    pass.set_pipeline(&pipe);
+                    pass.draw(0..3, 0..1);
+                }
+                {
+                    let mut pass = enc.begin_compute_pass(&Default::default());
+                    occ.build_with(&mut pass, &dv, chained, |_, _| {});
+                }
+                let g = occ.hzb.lock().unwrap();
+                let hz = g.as_ref().unwrap();
+                let tex = hz.view.texture();
+                let mut bufs = vec![];
+                for (m, &(lw, lh)) in hz.dims.iter().enumerate() {
+                    let row = (lw * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+                    let buf = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: row as u64 * lh as u64, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+                    enc.copy_texture_to_buffer(
+                        wgpu::TexelCopyTextureInfo { texture: tex, mip_level: m as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                        wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(lh) } },
+                        wgpu::Extent3d { width: lw, height: lh, depth_or_array_layers: 1 },
+                    );
+                    bufs.push((buf, row, lw));
+                }
+                ctx.queue.submit([enc.finish()]);
+                bufs.iter()
+                    .map(|(b, row, lw)| crate::read_mapped(&ctx, b).unwrap().chunks(*row as usize).flat_map(|r| r[..(*lw * 4) as usize].to_vec()).collect())
+                    .collect()
+            };
+            let one = levels_of(false);
+            let chained = levels_of(true);
+            assert_eq!(one.len(), chained.len());
+            assert!(one[0].iter().any(|&b| b != 0), "{w}x{h}: level 0 holds the depth");
+            for (m, (a, b)) in one.iter().zip(&chained).enumerate() {
+                assert!(a == b, "{w}x{h}: level {m} differs in {} of {} bytes", a.iter().zip(b).filter(|(x, y)| x != y).count(), a.len());
+            }
+            println!("{w}x{h}: {} levels byte-equal", one.len());
+        }
     }
 
     #[test]

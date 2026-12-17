@@ -2525,7 +2525,34 @@ fn resolve_fs_tsr(@builtin(position) pos: vec4<f32>) -> ResolveOut {
     let color = rs_resolve_impl(pos, &conf, false);
     return ResolveOut(color, vec4<f32>(conf, 0.0, 1.0));
 }
+
+struct ResolveOutPost {
+    @location(0) color: vec4<f32>,
+    @location(1) conf: vec4<f32>,
+    @location(2) post: vec4<f32>,
+};
+
+/// (`needs_post_hdr`) the history and the non-history post target in one pass.
+@fragment
+fn resolve_fs_tsr_post(@builtin(position) pos: vec4<f32>) -> ResolveOutPost {
+    var conf = vec2<f32>(0.0, 0.0);
+    let color = rs_resolve_impl(pos, &conf, false);
+    return ResolveOutPost(color, vec4<f32>(conf, 0.0, 1.0), color);
+}
 // sf:end
+
+struct ResolvePost {
+    @location(0) color: vec4<f32>,
+    @location(1) post: vec4<f32>,
+};
+
+/// (`needs_post_hdr`) the history and the non-history post target in one pass.
+@fragment
+fn resolve_fs_post(@builtin(position) pos: vec4<f32>) -> ResolvePost {
+    var conf = vec2<f32>(0.0, 0.0);
+    let color = rs_resolve_impl(pos, &conf, false);
+    return ResolvePost(color, color);
+}
 // sf:METALFX|TSR|TAA_POLISH+
 
 @fragment

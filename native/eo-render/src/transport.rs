@@ -197,23 +197,33 @@ const rt_in_a = 0;
 const rt_in_b = 1;
 const rt_in_c = 2;
 const rt_direction = 3;
+const rt_in_sky = 4;
 const rt_out_a = 0;
 const rt_out_c = 1;
+const rt_out_var = 2;
+const rt_in_var = 5;
 fn lk_smooth(a: f32, b: f32, x: f32) -> f32 { return smoothstep(a,b,x); }
 fn lk_lobe_support(a: f32,b: f32) -> f32 { return 1.-abs(a-b); }
 fn rt_direction_ratio(a: vec2f) -> f32 { return a.x/max(1.e-6,a.y); }
-fn rt_guide(c: vec4f, n: vec3f) -> f32 { return c.y + n.z * c.w; }
+fn rt_guide(c: vec4f, sky_luma: f32) -> f32 { return c.y + sky_luma * c.w; }
 fn load_input(slot:i32, q:vec2i, level:i32) -> vec4f {
     let t = f32((q.x * 17 + q.y * 31) % 113) / 113.;
+    let n = normalize(vec3f((t - 0.5) * 0.3, 0., 1.));
     if (slot == 1) {
         let z = select(4.,7.,q.x >= 14) + t * .09;
-        return vec4f(0.,0.,1.,select(z,-1.,q.x == 8 || q.y == 17));
+        return vec4f(n,select(z,-1.,q.x == 8 || q.y == 17));
     }
+    // A spatially varying f32 sky cache exercises all three strides
+    // and the direct path used at the borders of the tiled dispatch.
+    if (slot == rt_in_sky) { return vec4f(0.5 + 2. * n.x, 0., 0., 0.); }
+    // The first pass's 3 x 3 variance sum of the moments below.
+    if (slot == rt_in_var) { return vec4f(9. * (.09 - .2 * .2)); }
     if (slot == 2) { return vec4f(7.,.2,.09,t*.5); }
     return vec4f(t, 1.-t,t*t,1.);
 }
 @group(0) @binding(0) var<storage,read_write> results: array<vec4f>;
 fn record(slot:i32, p:vec2i, c:vec4f) {
+    if (slot > 1) { return; }
     results[2*(p.y*43 + p.x)+slot] = c;
 }
 "#);

@@ -28,6 +28,21 @@
 pub(crate) const REFLECT_MIPS: u32 = 8;
 
 /// The pyramid's pipelines (made once).
+impl ReflectPyramid {
+    /// (the resident lab) The levels' pipelines built again from the shader sources in force.
+    pub(crate) fn lab_pipes_build(&self, d: &wgpu::Device) -> [wgpu::ComputePipeline; 2] {
+        let src = pyramid_shader(crate::cine_post::cinematic_surfaces());
+        let m = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("sky_reflect.wgsl"), source: wgpu::ShaderSource::Wgsl(src.into()) });
+        let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("sky-reflect-pyramid-layout"), bind_group_layouts: &[Some(&self.bgl)], immediate_size: 0 });
+        ["rp_first", "rp_down"].map(|e| d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(e), layout: Some(&layout), module: &m, entry_point: Some(e), compilation_options: Default::default(), cache: None }))
+    }
+
+    /// (the resident lab) Use `p` from now on; returns the pipelines used until now.
+    pub(crate) fn lab_pipes_swap(&mut self, p: [wgpu::ComputePipeline; 2]) -> [wgpu::ComputePipeline; 2] {
+        std::mem::replace(&mut self.pipes, p)
+    }
+}
+
 pub(crate) struct ReflectPyramid {
     bgl: wgpu::BindGroupLayout,
     /// level 1 (the taps held to the bloom's ceiling), and the levels after it.

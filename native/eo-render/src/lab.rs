@@ -1,0 +1,531 @@
+//! The resident shader lab (eo-app `EO_LAB_DIR`, bench/lab.rs): run-time toggles a
+//! job sets per side, and rebuilding the traced passes from the shader sources
+//! now in force (`shader_src::set_overlay`), without reloading the world.
+//!
+//! Nothing here runs unless the lab calls it: a normal run reads no toggle
+//! (each falls back to its `EO_LAB_<NAME>` variable, unset: the caller's default).
+
+use std::collections::{BTreeSet, HashMap};
+use std::sync::RwLock;
+
+/// The toggles the lab set for the side being drawn (None outside the lab).
+static TOGGLES: RwLock<Option<HashMap<String, String>>> = RwLock::new(None);
+
+/// The toggle names code has asked for since `take_asked`, while the lab draws.
+static ASKED: RwLock<BTreeSet<String>> = RwLock::new(BTreeSet::new());
+
+/// (the lab) The names asked for since the last call: a job's toggle outside them did nothing.
+pub fn take_asked() -> BTreeSet<String> {
+    std::mem::take(&mut *ASKED.write().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// (the lab) The toggles in force from the next frame: `name=value` pairs of a job's side.
+pub fn set_toggles(toggles: Option<HashMap<String, String>>) {
+    *TOGGLES.write().unwrap_or_else(|e| e.into_inner()) = toggles;
+}
+
+/// A run-time toggle: the lab's value for this side, else the variable
+/// `EO_LAB_<NAME>` (uppercased), else None. Cheap enough to read every frame.
+pub fn toggle(name: &str) -> Option<String> {
+    if let Some(map) = TOGGLES.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if !ASKED.read().unwrap_or_else(|e| e.into_inner()).contains(name) {
+            ASKED.write().unwrap_or_else(|e| e.into_inner()).insert(name.to_string());
+        }
+        return map.get(name).cloned();
+    }
+    std::env::var(format!("EO_LAB_{}", name.to_ascii_uppercase())).ok()
+}
+
+/// `toggle` read as a number (decimal, or hex with `0x`); `default` when unset or unreadable.
+pub fn toggle_u32(name: &str, default: u32) -> u32 {
+    toggle(name)
+        .and_then(|v| {
+            let v = v.trim();
+            match v.strip_prefix("0x") {
+                Some(h) => u32::from_str_radix(h, 16).ok(),
+                None => v.parse().ok(),
+            }
+        })
+        .unwrap_or(default)
+}
+
+/// `toggle` read as on / off (`1`, `true`, `on`, `yes`); `default` when unset.
+pub fn toggle_bool(name: &str, default: bool) -> bool {
+    toggle(name).map_or(default, |v| matches!(v.trim(), "1" | "true" | "on" | "yes"))
+}
+
+/// Whether this process is the resident lab (`EO_LAB_DIR`): the renderer then keeps what it
+/// needs to build its city pipelines again.
+pub fn enabled() -> bool {
+    KEEP_BUILDERS.load(std::sync::atomic::Ordering::Relaxed) || std::env::var_os("EO_LAB_DIR").is_some()
+}
+
+static KEEP_BUILDERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// (tests) Renderers made from now on keep their builders as the lab's do (`enabled`).
+/// Pipelines built again from the same input are reused too (`pipeline_threads::set_reuse`).
+pub fn keep_builders(on: bool) {
+    KEEP_BUILDERS.store(on, std::sync::atomic::Ordering::Relaxed);
+    crate::pipeline_threads::set_reuse(on);
+}
+
+/// A part's pipelines' builder, kept only in the lab (`enabled`): what it builds again from the
+/// shader sources in force.
+pub(crate) type Builder<T> = Option<Box<dyn Fn() -> T + Send + Sync>>;
+
+/// `s` kept for the process, once per distinct text (sources composed again in the lab).
+pub(crate) fn intern(s: String) -> &'static str {
+    static KEPT: std::sync::Mutex<Option<std::collections::HashSet<&'static str>>> = std::sync::Mutex::new(None);
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    let kept = kept.get_or_insert_default();
+    if let Some(&k) = kept.get(s.as_str()) {
+        return k;
+    }
+    let k: &'static str = Box::leak(s.into_boxed_str());
+    kept.insert(k);
+    k
+}
+
+/// Build with `f` once; keep `f` (the lab) to build again.
+pub(crate) fn built<T>(f: impl Fn() -> T + Send + Sync + 'static) -> (T, Builder<T>) {
+    let v = f();
+    (v, enabled().then(|| Box::new(f) as Box<dyn Fn() -> T + Send + Sync>))
+}
+
+/// A compute pipeline built again from `src` at `entry`, over the first `groups` bind group
+/// layouts of `old` (the pipeline it replaces).
+pub(crate) fn compute_again(d: &wgpu::Device, old: &wgpu::ComputePipeline, groups: u32, label: &str, src: String, entry: &str) -> wgpu::ComputePipeline {
+    let bgls: Vec<wgpu::BindGroupLayout> = (0..groups).map(|i| old.get_bind_group_layout(i)).collect();
+    let refs: Vec<Option<&wgpu::BindGroupLayout>> = bgls.iter().map(Some).collect();
+    let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: &refs, immediate_size: 0 });
+    let module = crate::pipeline_threads::module(&d, Some(label), &src);
+    d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(label), layout: Some(&layout), module: &module, entry_point: Some(entry), compilation_options: Default::default(), cache: None })
+}
+
+/// The city's class pipelines' builder (lib.rs `city_classes`): plain and G-buffer sets.
+pub(crate) type CityBuild = Box<dyn Fn() -> (Option<crate::ClassPipelines>, Option<crate::ClassPipelines>, Glass) + Send + Sync>;
+
+/// The glass's pipelines: (`--glass-rt`) the traced one, the plain blend.
+type Glass = (Option<wgpu::RenderPipeline>, wgpu::RenderPipeline);
+
+/// One build of the city's class pipelines, the far layer's (HLOD) draw, the lawn blades' and
+/// sward's draws, the props' draws, the agents' pipelines (cars, people, trains: colour, the
+/// traced G-buffer receiver, velocity, shadow, cull, bores, traced cars), the sky's and post
+/// passes' (dome, post, photo finish, cinematic, the cloud volume and its reconstruction, the
+/// clouds' passes, the resolve, the bloom, the screen occlusion and its gather and filter), the
+/// glass's blend draws and the water's pipelines, and (`More`) the far trees, lamp shadows, far
+/// shore, decals, ocean life, the city's cull, the hybrid rooms, the far shadow map, the far
+/// lamps, the liquid, the landmarks' wires, the probes and photo mode, swapped in and out whole. A part the renderer
+/// did not have when the set was built (agents attached later) is None and leaves the
+/// renderer's own in place.
+pub struct CitySet(
+    Option<crate::ClassPipelines>,
+    Option<crate::ClassPipelines>,
+    Option<wgpu::RenderPipeline>,
+    crate::groundcover::LabGround,
+    Option<crate::props::LabPropDraws>,
+    Option<crate::agents::LabAgentDraws>,
+    Option<crate::look::LabLookPipes>,
+    Glass,
+    Option<crate::water::LabWaterPipes>,
+    More,
+);
+
+/// (stage 2) The set's other parts: each None where the renderer has not got it.
+#[derive(Default)]
+pub(crate) struct More {
+    far_trees: Option<crate::hlod_trees::LabFarTrees>,
+    /// the city's cull: its levels, the cull, the late cull.
+    city_cull: Option<[wgpu::ComputePipeline; 3]>,
+    lamp_shadow: Option<crate::light_shadow::LabLampShadow>,
+    far_shore: Option<wgpu::RenderPipeline>,
+    mesh_decals: Option<wgpu::RenderPipeline>,
+    ocean_life: Option<wgpu::RenderPipeline>,
+    hybrid_rooms: Option<crate::hybrid_rooms::HrPipes>,
+    far_shadow: Option<crate::far_shadow::FarPipes>,
+    far_lamps: Option<wgpu::RenderPipeline>,
+    liquid: Option<[wgpu::ComputePipeline; 2]>,
+    wires: Option<(wgpu::RenderPipeline, Option<wgpu::RenderPipeline>)>,
+    /// the scene probe, (`--npc-hero`) the hero probe, (`--probe-sky`) the probe grid's sky.
+    probes: Option<Probes>,
+    photo_mode: Option<[wgpu::ComputePipeline; 5]>,
+}
+
+type Probes = (crate::probe::LabProbe, Option<([wgpu::ComputePipeline; 4], wgpu::RenderPipeline)>, Option<[wgpu::ComputePipeline; 2]>);
+
+/// The traced passes a renderer has (`lab_rebuild_traced`): radiance cache, ReSTIR DI, the
+/// G-buffer and composite, the diffuse light, the reflections, the sun shadows.
+pub(crate) type TracedPasses = [bool; 6];
+
+impl crate::Renderer {
+    /// (the lab) The city's class pipelines built again from the shader sources in force
+    /// (None: this renderer has no classes, or is not the lab's). Every part is built before
+    /// anything is swapped: a compile error (the caller's error scope) or a panic leaves the
+    /// pipelines in use as they are.
+    pub fn lab_city_build(&self) -> Option<CitySet> {
+        self.lab_city.as_ref().map(|b| {
+            let (p, rt, glass) = b();
+            CitySet(
+                p,
+                rt,
+                self.hlod.get().and_then(|h| h.lab_draw_build()),
+                self.groundcover.lab_draw_build(),
+                self.props.get().and_then(|p| p.lab_draws_build()),
+                self.agents.get().and_then(|a| a.lab_draws_build()),
+                Some(self.look.lab_pipes_build(self.gpu_device(), self.sample_count, self.debug_ids)),
+                glass,
+                self.water.get().and_then(|w| w.lab_pipes_build()),
+                More {
+                    far_trees: self.hlod_trees.get().and_then(|t| t.lab_pipes_build()),
+                    lamp_shadow: self.light_shadow.lab_pipes_build(),
+                    far_shore: self.farshore.get().and_then(|f| f.lab_pipe_build()),
+                    mesh_decals: self.mesh_decals.get().and_then(|m| m.lab_pipe_build()),
+                    ocean_life: self.ocean_life.get().and_then(|o| o.lab_pipe_build()),
+                    hybrid_rooms: self.hybrid_rooms.as_ref().and_then(|h| h.lab_pipes_build()),
+                    far_shadow: self.far_shadow.lab_pipes_build(),
+                    far_lamps: self.hlod_lights.get().and_then(|l| l.lab_pipe_build()),
+                    liquid: self.liquid.lab_pipes_build(self.gpu_device()),
+                    wires: self.landmarks.get().and_then(|l| l.lab_pipes_build()),
+                    photo_mode: Some(self.photo_mode.lab_pipes_build()),
+                    probes: self.lab_probe_face.as_ref().map(|face| {
+                        let src = crate::look::with_shader_features(face.0, crate::look::city_shader_source_probe);
+                        let module = crate::pipeline_threads::module(self.gpu_device(), Some("draw-probe.wgsl"), &src);
+                        (self.probe.lab_pipes_build(face, &module), self.hero_probe.as_ref().map(|h| h.lab_pipes_build(self.gpu_device(), face, &module)), self.probe_grid.lab_pipes_build())
+                    }),
+                    city_cull: self.lab_cull.map(|(c, v)| {
+                        let (d, src) = (self.gpu_device(), crate::city_cull_source(c, v));
+                        [
+                            compute_again(d, &self.lod_pipeline, 1, "cull.wgsl", src.clone(), "lod"),
+                            compute_again(d, &self.cull_pipeline, 1, "cull.wgsl", src.clone(), "cull"),
+                            compute_again(d, &self.late_pipeline, 2, "cull.wgsl", src, "cull_late"),
+                        ]
+                    }),
+                },
+            )
+        })
+    }
+
+    /// (the lab) Draw the city with `set` from now on; returns the set it drew with.
+    pub fn lab_city_swap(&mut self, set: CitySet) -> CitySet {
+        let hlod = match (set.2, self.hlod.get_mut()) {
+            (Some(p), Some(h)) => Some(h.lab_draw_swap(p)),
+            _ => None,
+        };
+        let lawn = self.groundcover.lab_draw_swap(set.3);
+        let props = match (set.4, self.props.get_mut()) {
+            (Some(p), Some(g)) => Some(g.lab_draws_swap(p)),
+            _ => None,
+        };
+        let agents = match (set.5, self.agents.get_mut()) {
+            (Some(p), Some(a)) => Some(a.lab_draws_swap(p)),
+            _ => None,
+        };
+        let look = set.6.map(|p| self.look.lab_pipes_swap(p));
+        let glass = (std::mem::replace(&mut self.blend_rt_pipeline, set.7.0), std::mem::replace(&mut self.blend_pipeline, set.7.1));
+        let water = match (set.8, self.water.get_mut()) {
+            (Some(p), Some(w)) => Some(w.lab_pipes_swap(p)),
+            _ => None,
+        };
+        let m = set.9;
+        let more = More {
+            far_trees: match (m.far_trees, self.hlod_trees.get_mut()) {
+                (Some(p), Some(t)) => Some(t.lab_pipes_swap(p)),
+                _ => None,
+            },
+            lamp_shadow: m.lamp_shadow.map(|p| self.light_shadow.lab_pipes_swap(p)),
+            far_shore: match (m.far_shore, self.farshore.get_mut()) {
+                (Some(p), Some(f)) => Some(f.lab_pipe_swap(p)),
+                _ => None,
+            },
+            ocean_life: match (m.ocean_life, self.ocean_life.get_mut()) {
+                (Some(p), Some(o)) => Some(o.lab_pipe_swap(p)),
+                _ => None,
+            },
+            mesh_decals: match (m.mesh_decals, self.mesh_decals.get_mut()) {
+                (Some(p), Some(f)) => Some(f.lab_pipe_swap(p)),
+                _ => None,
+            },
+            hybrid_rooms: match (m.hybrid_rooms, self.hybrid_rooms.as_mut()) {
+                (Some(p), Some(h)) => Some(h.lab_pipes_swap(p)),
+                _ => None,
+            },
+            far_shadow: m.far_shadow.map(|p| self.far_shadow.lab_pipes_swap(p)),
+            far_lamps: match (m.far_lamps, self.hlod_lights.get_mut()) {
+                (Some(p), Some(l)) => Some(l.lab_pipe_swap(p)),
+                _ => None,
+            },
+            liquid: m.liquid.map(|p| self.liquid.lab_pipes_swap(p)),
+            photo_mode: m.photo_mode.map(|p| self.photo_mode.lab_pipes_swap(p)),
+            probes: m.probes.map(|(p, h, g)| {
+                (
+                    self.probe.lab_pipes_swap(p),
+                    match (h, self.hero_probe.as_mut()) {
+                        (Some(n), Some(hp)) => Some(hp.lab_pipes_swap(n)),
+                        (n, _) => n,
+                    },
+                    g.map(|g| self.probe_grid.lab_pipes_swap(g)),
+                )
+            }),
+            wires: match (m.wires, self.landmarks.get_mut()) {
+                (Some(p), Some(l)) => Some(l.lab_pipes_swap(p)),
+                _ => None,
+            },
+            city_cull: m.city_cull.map(|[a, b, c]| {
+                use std::mem::replace as r;
+                [r(&mut self.lod_pipeline, a), r(&mut self.cull_pipeline, b), r(&mut self.late_pipeline, c)]
+            }),
+        };
+        CitySet(std::mem::replace(&mut self.class_pipelines, set.0), std::mem::replace(&mut self.class_rt_pipelines, set.1), hlod, lawn, props, agents, look, glass, water, more)
+    }
+
+    /// (the lab) Build the traced passes again from the shader sources in force:
+    /// the radiance cache, ReSTIR DI, the G-buffer and composite, the diffuse
+    /// light, the reflections and the sun shadows; only those this renderer has.
+    /// Their targets and histories start empty, as on a first frame; the traced
+    /// scene (acceleration structures and its own pipelines) is kept. The names rebuilt.
+    /// The passes the renderer had the first time are remembered (`lab_traced`): a rebuild
+    /// that panicked half-way, with the later passes taken and not made, brings them back.
+    pub fn lab_rebuild_traced(&mut self) -> anyhow::Result<Vec<&'static str>> {
+        let d = self.gpu_device().clone();
+        let q = self.queue.clone();
+        let Some(scene) = self.rt_scene.as_ref() else {
+            return Ok(vec![]);
+        };
+        let f = crate::look::shader_features();
+        let rt_refl_on = (f.rt_reflect || f.glass_rt) && !f.pt_specular;
+        let mut rebuilt = vec![];
+        let now = [self.radiance_cache.is_some(), self.restir_di.is_some(), self.rt_composite.is_some(), self.rt_gi.is_some(), self.rt_reflect.is_some(), self.rt_shadow.is_some()];
+        let known = self.lab_traced.unwrap_or(now);
+        let had: TracedPasses = std::array::from_fn(|i| known[i] || now[i]);
+        self.lab_traced = Some(had);
+        // the old objects go first: their targets are freed before the new ones are made.
+        (self.radiance_cache, self.restir_di, self.rt_composite, self.rt_gi, self.rt_reflect, self.rt_shadow) = (None, None, None, None, None, None);
+        // (tests, lab toggle `traced_stop_after`) a rebuild that stops half-way: a panic once this many are made.
+        let stop_after = toggle_u32("traced_stop_after", u32::MAX) as usize;
+        let step = |rebuilt: &Vec<&str>| assert!(rebuilt.len() < stop_after, "(lab toggle traced_stop_after) the rebuild stopped after {rebuilt:?}");
+        if had[0] {
+            self.radiance_cache = Some(crate::radiance_cache::RadianceCache::new(&d, scene));
+            rebuilt.push("radiance_cache");
+            step(&rebuilt);
+        }
+        self.rc_frame.store(0, std::sync::atomic::Ordering::Relaxed);
+        if had[1] {
+            let pass = crate::restir_di::RestirDi::new(&d, 1, 1, scene, self.look.main_bind_group_layout());
+            self.restir_di = Some(std::sync::Mutex::new(crate::RestirState { pass, device: d.clone(), prev_vp: glam::Mat4::IDENTITY.to_cols_array_2d(), frame_idx: 0 }));
+            rebuilt.push("restir_di");
+            step(&rebuilt);
+        }
+        let rc_bgl = self.radiance_cache.as_ref().map(|rc| rc.sample_bind_group_layout());
+        if had[2] {
+            self.rt_composite = Some(crate::rt_composite::RtComposite::new_with_interiors_and_rc(
+                &d,
+                &q,
+                self.look.look_buffer(),
+                Some(self.look.interior_volumes_buffer()),
+                rc_bgl,
+                f.rt_gi || f.path_trace || f.pt_restir_di,
+                rt_refl_on || f.path_trace || f.pt_restir_di,
+                f.rt_shadows,
+            ));
+            rebuilt.push("rt_composite");
+            step(&rebuilt);
+        }
+        if had[3] {
+            self.rt_gi = Some(crate::rt_gi::RtGi::new_with_radiance_cache(&d, &q, scene, rc_bgl));
+            rebuilt.push("rt_gi");
+            step(&rebuilt);
+        }
+        if had[4] {
+            let r = crate::rt_reflect::RtReflect::new_with_cache(&d, &q, scene, self.radiance_cache.as_ref());
+            if f.glass_rt {
+                r.set_glass_rt(true);
+            }
+            self.rt_reflect = Some(r);
+            rebuilt.push("rt_reflect");
+            step(&rebuilt);
+        }
+        if had[5] {
+            self.rt_shadow = Some(crate::rt_shadow::RtShadow::new(&d, &q, scene));
+            rebuilt.push("rt_shadow");
+        }
+        Ok(rebuilt)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toggles_read_the_lab_map_then_nothing_else() {
+        set_toggles(Some(HashMap::from([("rest_skip".to_string(), "0x21".to_string()), ("on".to_string(), "yes".to_string())])));
+        assert_eq!(toggle_u32("rest_skip", 0), 0x21);
+        assert!(toggle_bool("on", false));
+        assert_eq!(toggle_u32("missing", 7), 7);
+        set_toggles(None);
+        assert_eq!(toggle("rest_skip"), std::env::var("EO_LAB_REST_SKIP").ok());
+    }
+}
+
+/// .wgsl files (relative to src/) and the parts of the frame that read them but are not built
+/// again by `lab_city_build` or `lab_rebuild_traced`: an edit to one is only partly applied.
+/// Kept by hand; `every_shader_file_is_rebuilt_or_listed` (tests/lab_rebuild.rs) checks that
+/// no file is forgotten, not that a shared file lists every reader.
+pub const NOT_REBUILT: &[(&str, &[&str])] = &[
+    // read by the rebuilt pipelines and by these too (look.rs `look_common_source`)
+    ("look_common.wgsl", COMMON),
+    ("sky_common.wgsl", SKY_COMMON),
+    ("sky_atmo.wgsl", COMMON),
+    ("finish.wgsl", COMMON),
+    ("surface_frame.wgsl", COMMON),
+    ("cladding.wgsl", COMMON),
+    // the city's material (look.rs `city_shader_source`)
+    ("draw.wgsl", CITY),
+    ("look_light.wgsl", CITY),
+    ("sky_light_core.wgsl", CITY),
+    ("brushed.wgsl", CITY),
+    ("tree_tone.wgsl", CITY),
+    // compiled into the program (include_str!): no edit reaches any part
+    ("rt_sharc.wgsl", &["the SHaRC radiance cache"]),
+    ("rt_sharc_sample.wgsl", &["the SHaRC radiance cache"]),
+    ("lab_smoke.wgsl", &["the lab's depth inspector"]),
+    // parts left out of the lab
+    ("sky_cloud_noise.wgsl", &["the clouds' noise volumes"]),
+    ("sky_fx.wgsl", &["the lamps' sprites, glare, glitter and rain"]),
+    ("occlusion_hzb.wgsl", &["the depth pyramid"]),
+    ("cluster_draw.wgsl", &["the city's cluster draw"]),
+    ("dof.wgsl", &["depth of field"]),
+    ("motion_blur.wgsl", &["motion blur"]),
+    ("cmaa2.wgsl", &["CMAA2 anti-aliasing"]),
+    ("metalfx_prep.wgsl", &["the MetalFX prep"]),
+    ("lit_fog.wgsl", &["the lit fog"]),
+    ("look_meter.wgsl", &["the scene meter"]),
+    ("preview_model.wgsl", &["the model preview"]),
+    ("people_hero_common.wgsl", STRANDS),
+    ("people_hero_strands.wgsl", STRANDS),
+    ("ocean_life/fish.wgsl", &["the fish"]),
+    ("ocean_life/fish_light.wgsl", &["the fish"]),
+    ("ocean_life/reef_life.wgsl", &["the reef life"]),
+    ("rt_path_trace.wgsl", &["the path tracer"]),
+    ("rt_contact.wgsl", &["the traced contact shadows"]),
+];
+
+const STRANDS: &[&str] = &["the hero people's strand hair (`--strand-hair`)"];
+const COMMON: &[&str] = &["the hero people's strand hair", "motion blur", "the lit fog", "the MetalFX prep", "the model preview"];
+const SKY_COMMON: &[&str] = &["the hero people's strand hair", "motion blur", "the lit fog", "the MetalFX prep", "the model preview", "depth of field", "the lamps' sprites, glare, glitter and rain"];
+const CITY: &[&str] = &["the model preview"];
+
+/// .wgsl files read only by pipelines the lab builds again, but by parts or under switches
+/// the test scenes (tests/lab_rebuild.rs) do not have: agents, far trees, rocks, lawns, the far
+/// layer, ocean life, far shore, decals, lamp shadows, the cinematic look, traced extras.
+pub const REBUILT_ELSEWHERE: &[&str] = &[
+    "agents_common.wgsl",
+    "agents_types.wgsl",
+    "agents_draw.wgsl",
+    "agents_cull.wgsl",
+    "agents_shadow.wgsl",
+    "agents_contact.wgsl",
+    "agents_rt.wgsl",
+    "agents_rt_maps.wgsl",
+    "agents_rt_common.wgsl",
+    "agents_rt_probe.wgsl",
+    "people_contact.wgsl",
+    "people_contact_depth.wgsl",
+    "people_capsules.wgsl",
+    "wardrobe.wgsl",
+    "sky_velocity.wgsl",
+    "hlod_trees.wgsl",
+    "hlod_trees_list.wgsl",
+    "hlod_trees_cull.wgsl",
+    "tree_impostors.wgsl",
+    "tree_impostors_common.wgsl",
+    "tree_impostors_shadow.wgsl",
+    "hlod_cull.wgsl",
+    "hlod_draw.wgsl",
+    "groundcover/rock_types.wgsl",
+    "groundcover/rock_cull.wgsl",
+    "groundcover/rock_draw.wgsl",
+    "groundcover/rock_shadow.wgsl",
+    "lawn_blades_shared.wgsl",
+    "lawn_blades_cull.wgsl",
+    "lawn_blades_draw.wgsl",
+    "lawn_blades_clump_draw.wgsl",
+    "lawn_blades_sward_cull.wgsl",
+    "lawn_blades_sward_draw.wgsl",
+    "turf_sward.wgsl",
+    "clump_sward.wgsl",
+    "grass_field.wgsl",
+    "terrain_cover.wgsl",
+    "farshore.wgsl",
+    "mesh_decals.wgsl",
+    "ocean_life/habitat.wgsl",
+    "ocean_life/kelp_blade.wgsl",
+    "ocean_life/kelp_forest.wgsl",
+    "ocean_life/materials.wgsl",
+    "ocean_life/canopy.wgsl",
+    "light_shadow.wgsl",
+    "light_shadow_draw.wgsl",
+    "light_shadow_props.wgsl",
+    "light_shadow_agents.wgsl",
+    "look_cine.wgsl",
+    "look_cine_camera.wgsl",
+    "look_cine_flare.wgsl",
+    "look_cine_anamorphic.wgsl",
+    "look_cine_adapt_glare.wgsl",
+    "cine_camera.wgsl",
+    "cine_shadow.wgsl",
+    "anamorphic.wgsl",
+    "scene_response.wgsl",
+    "hyper_tonemap.wgsl",
+    "look_photo.wgsl",
+    "night_sky.wgsl",
+    "props_leaf_pbr.wgsl",
+    "props_leaf_vein.wgsl",
+    "props_leaf_shapes.wgsl",
+    "props_leaf_fall.wgsl",
+    "props_yards.wgsl",
+    "props_offsets_large.wgsl",
+    "yards.wgsl",
+    "pbr_glass.wgsl",
+    "gltf_maps.wgsl",
+    "gi_visible_bilinear.wgsl",
+    "surf.wgsl",
+    "water_velocity.wgsl",
+    "rt_shadow.wgsl",
+    "rt_restir_di.wgsl",
+    "restir_di.wgsl",
+    "cache_visibility.wgsl",
+    // the hero people (`--npc-hero`), their probe; the hybrid rooms; the far shadow map, the
+    // landmarks' wires and the far lamps (attached with the far layer); the probe grid's sky
+    // (`--probe-sky`); the velocity passes (made on the first moving frame)
+    "people_hero_skin.wgsl",
+    "people_hero_hair.wgsl",
+    "people_hero_eye.wgsl",
+    "people_hero_fur.wgsl",
+    "people_hero_ssss.wgsl",
+    "people_hero_ground_bounce.wgsl",
+    "people_hero_velocity.wgsl",
+    "people_hero_probe.wgsl",
+    "people_skin_morph.wgsl",
+    "hybrid_rooms_draw.wgsl",
+    "hybrid_rooms_cull.wgsl",
+    "far_shadow_cull.wgsl",
+    "far_shadow_albedo.wgsl",
+    "hlod_far_shadow.wgsl",
+    "landmarks_wire.wgsl",
+    "hlod_lights.wgsl",
+    "probe_sky.wgsl",
+    "props_velocity.wgsl",
+    "props_leaf_fall_velocity.wgsl",
+    "lawn_blades_velocity.wgsl",
+    "lawn_blades_sward_velocity.wgsl",
+];
+
+/// .wgsl files that never reach the frame.
+pub const NEVER_IN_FRAME: &[&str] = &[];
+
+/// The plain names of the parts of the frame that read `file` (relative to src/, as
+/// "look_light.wgsl") and are not built again by `lab_city_build` or `lab_rebuild_traced`.
+pub fn not_rebuilt(file: &str) -> Vec<&'static str> {
+    NOT_REBUILT.iter().filter(|(f, _)| *f == file).flat_map(|(_, parts)| parts.iter().copied()).collect()
+}
