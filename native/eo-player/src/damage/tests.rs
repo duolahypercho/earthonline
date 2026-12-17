@@ -427,3 +427,58 @@ fn car_damage_dents_match_the_crush_anchor() {
         assert!(d.depth_m > 0.075 && d.depth_m < 0.125, "{d:?}");
     }
 }
+
+/// The striker at `kmh` into a fixed box (`MovableBox`: the world's layer, on no body) 2.4 m
+/// tall and `half_x` wide each side of its line, its face `GAP_M` ahead. Returns the scene once
+/// the window has closed and the striker's mass.
+fn into_the_world(half_x: f64, kmh: f64) -> (Scene, f64) {
+    let mut s = scene(Place::Away, DamageMode::Record, false);
+    let car = &s.player.vehicles[0];
+    let face = car.datum(&s.world).z + car.spec.length / 2.0 + GAP_M;
+    let half_z = half_x.min(0.25);
+    let _wall = MovableBox::new(&mut s.world, DVec3::new(half_x, 1.2, half_z), DVec3::new(0.0, 1.2, face + half_z), 0.0);
+    let body = s.player.vehicles[0].body;
+    let mass = f64::from(s.world.physics.bodies[body].mass());
+    let v = s.linvel(body);
+    s.world.physics.bodies[body].set_linvel([0.0, v.y as f32, (kmh / 3.6) as f32].into(), true);
+    for _ in 0..240 {
+        s.step(StepInput::default());
+    }
+    assert!(!s.world.damage.book.gathering(), "the window closed");
+    (s, mass)
+}
+
+#[test]
+fn car_damage_a_wall_hit_writes_one_entry_and_dents_as_the_barrier_anchor() {
+    // The fixed world is the crush table's barrier: the car takes the whole loss, `mu` is its
+    // own mass, and 15 km/h full width dents about 0.1 m (crash_marks' anchor).
+    let crush = Crush::for_model(SEDAN);
+    let mut depths = vec![];
+    for (what, half_x) in [("wall", 2.0), ("pole, 0.254 m", 0.127)] {
+        let (s, mass) = into_the_world(half_x, 15.0);
+        let book = &s.world.damage.book;
+        assert_eq!(book.len(), 1, "{what}: only the car keeps a record");
+        let r = book.get(STRIKER).expect("the car's record");
+        assert_eq!(r.hits.len(), 1, "{what}: one entry: {r:?}");
+        let (hit, dent) = (r.hits[0], *r.dents.first().expect("15 km/h into the world dents"));
+        let central = loss(mass, 15.0 / 3.6);
+        println!(
+            "{what}: {:.0} J lost at {:.2} m/s ({:.3} of the central {central:.0} J); dent {:.3} m over {:.2} m (the maths: {:.3} m); hit at {:?} pushing {:?}",
+            hit.energy_j,
+            hit.closing_mps,
+            f64::from(hit.energy_j) / central,
+            dent.depth_m,
+            dent.width_m,
+            crush.depth_m(dent.energy_j, dent.width_m),
+            hit.point,
+            hit.dir
+        );
+        assert!((f64::from(hit.closing_mps) - 15.0 / 3.6).abs() < 0.05, "{what}: closing {}", hit.closing_mps);
+        assert!(f64::from(hit.energy_j) / central > 0.9 && f64::from(hit.energy_j) / central < 1.02, "{what}");
+        assert!(hit.point[2] > 2.0 && hit.dir[2] < -0.95, "{what}: on the front, pushed back: {hit:?}");
+        assert!((dent.energy_j - f64::from(hit.energy_j)).abs() < 1e-3 * dent.energy_j, "{what}: the car takes it all");
+        depths.push(dent.depth_m);
+    }
+    assert!(depths[0] > 0.075 && depths[0] < 0.125, "the wall: about the 0.1 m anchor: {}", depths[0]);
+    assert!(depths[1] > depths[0], "a narrow pole dents deeper than a wall: {depths:?}");
+}

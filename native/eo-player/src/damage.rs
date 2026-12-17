@@ -1,8 +1,9 @@
 //! Crash marks, the damage record (Docs/CAR-MATERIALS-PLAN.md, CM11, section 11.4). With
-//! `--car-damage` (off by default) the authoritative side measures every contact between two
-//! cars that the solver resolves, and keeps per car a bounded record that travels with the car
-//! (by its id, beside the drawn instance: `GpuAgent` has no room) to the renderer and to every
-//! other player. Off, nothing is measured, kept or sent.
+//! `--car-damage` (off by default) the authoritative side measures every contact the solver
+//! resolves between two cars, or between a car's body and the fixed world (`is_fixed_world`),
+//! and keeps per car a bounded record that travels with the car (by its id, beside the drawn
+//! instance: `GpuAgent` has no room) to the renderer and to every other player. Off, nothing
+//! is measured, kept or sent.
 //!
 //! - **Energy lost.** Read after Rapier's step, without touching the solver: each contact's
 //!   normal impulse `P` (`ContactData::impulse`, the step's total over its substeps) and the
@@ -22,6 +23,12 @@
 //!   writes one entry in that car's record; under it, nothing. Off-centre hits lose less than a
 //!   central one at the same speed and so need more speed. Sides are outside part 581 and take
 //!   the corner speed (estimate, measured in CM11).
+//! - **The fixed world** (walls, building faces, poles, props, kerb faces, the ground) is the
+//!   barrier the crush table was measured on: infinite mass, so `mu` is the car's own mass and
+//!   the car takes the whole loss (and every dent). Only a push across the car counts: a
+//!   contact pushing within 45 degrees of straight up or down is the ground or a deck carrying
+//!   the body, not a hit (estimate, measured in CM11). Wheels are rays, not colliders, so a
+//!   tyre on a kerb is no contact at all.
 //! - **One hit per window.** A pair's contacts within `crash_marks::SETTLE_S` of its first are
 //!   one hit, judged once on its total, as the dent maths gathers them; a long push is a run of
 //!   windows, each judged alone, so kerb strikes, nudges and pushes never add up.
@@ -69,7 +76,9 @@ pub const MPH_MPS: f64 = 0.447_04;
 pub const FACE_SPEED_MPS: f64 = 2.5 * MPH_MPS;
 /// 49 CFR 581.5(a), 581.7(b): the corner pendulum speed.
 pub const CORNER_SPEED_MPS: f64 = 1.5 * MPH_MPS;
-/// The sides are outside part 581: the corner speed. Estimate, measured in CM11.
+/// The sides are outside part 581: the corner speed. Estimate, measured in CM11. (49 CFR
+/// 571.214, the side standard, sets no speed without damage: its tests are occupant crash
+/// tests, a moving barrier at 53 km/h and a rigid pole at up to 32 km/h.)
 pub const SIDE_SPEED_MPS: f64 = CORNER_SPEED_MPS;
 /// A face hit centred this close to the car's side, m, is a corner hit: a hit overlapping the
 /// face by up to about twice this. Estimate, measured in CM11 (581.7(b) places the corner
@@ -99,6 +108,12 @@ pub const SETTLE_STEPS: u32 = (crash_marks::SETTLE_S / FIXED_STEP_S + 0.5) as u3
 /// The keys of the player's own cars in a world's record: this bit and the car's index
 /// (`Player::vehicles`). Traffic keeps its id (`TrafficPose::id`), which never sets it.
 pub const PLAYER_KEY: u64 = 1 << 61;
+/// The fixed world's key in a pair. It keeps no record.
+pub const WORLD_KEY: u64 = u64::MAX;
+/// A contact with the fixed world whose push on the car is nearer vertical than this (the
+/// cosine of 45 degrees) is the ground or a deck carrying the body, not a hit. Estimate,
+/// measured in CM11.
+pub const CARRY_COS: f64 = std::f64::consts::FRAC_1_SQRT_2;
 
 /// Where on the car a hit lands, for the bumper threshold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -277,6 +292,25 @@ impl CarRef {
         let half = DVec3::from(half.to_array().map(f64::from));
         Some(Self { key, mass_kg: f64::from(body.mass()), min: centre - half, max: centre + half, crush })
     }
+
+    /// The fixed world: no finite mass, no box, no crush.
+    pub fn world() -> Self {
+        Self { key: WORLD_KEY, mass_kg: 0.0, min: DVec3::ZERO, max: DVec3::ZERO, crush: None }
+    }
+}
+
+/// Whether `collider` is the fixed world a car's body can hit: on no body or a fixed one, and
+/// in the world's or the street's layers (the ground and street tiles, their kerb and wall
+/// faces, building prisms, the drawn solids: landmark meshes, kit parts, street props and
+/// poles, `MovableBox`es; and the landmark decks), not a car, a person, a dog or a boat (those
+/// are bodies: car against car is measured as a pair, the rest is left out).
+pub fn is_fixed_world(physics: &PhysicsWorld, collider: &Collider) -> bool {
+    use crate::world::layer;
+    let groups = collider.collision_groups().memberships;
+    let fixed = collider.parent().is_none_or(|b| physics.bodies.get(b).is_none_or(|b| b.is_fixed()));
+    fixed
+        && groups.intersects(layer::WORLD | layer::STREET)
+        && !groups.intersects(layer::VEHICLE | layer::CHARACTER | layer::PEDESTRIAN | layer::BOAT | layer::BOAT_HULL)
 }
 
 /// One step of contact between two cars: what the record and the dent maths are fed.
@@ -409,9 +443,14 @@ impl DamageBook {
         for k in 0..2 {
             let (me, other) = (step.cars[k], step.cars[1 - k]);
             let Some(crush) = me.crush else { continue };
-            // A body with no fitted stiffness meets the other as its twin (estimate).
-            let other_crush = other.crush.unwrap_or(crush);
-            let share = crash_marks::energy_shares(step.energy_j, &crush, step.width_m, &other_crush, step.width_m)[0];
+            let share = if other.key == WORLD_KEY {
+                // The fixed world takes none of it.
+                step.energy_j
+            } else {
+                // A body with no fitted stiffness meets the other as its twin (estimate).
+                let other_crush = other.crush.unwrap_or(crush);
+                crash_marks::energy_shares(step.energy_j, &crush, step.width_m, &other_crush, step.width_m)[0]
+            };
             self.marks.entry(me.key).or_insert_with(|| (CrashMarks::new(crush), me.mass_kg)).0.contact(&Contact {
                 time_s,
                 point: step.point[k],
@@ -466,6 +505,9 @@ impl DamageBook {
         }
         for k in 0..2 {
             let (me, other) = (e.cars[k], e.cars[1 - k]);
+            if me.key == WORLD_KEY {
+                continue;
+            }
             let point = e.weighted_point[k] / e.energy_j;
             let dir = e.weighted_inward[k].normalize_or_zero();
             let zone = Zone::of(point, dir, me.min, me.max);
@@ -637,10 +679,22 @@ impl CarDamage {
         for (&key, n) in &self.named {
             let Some(b1) = &n.before else { continue };
             for pair in physics.narrow_phase.contact_pairs_with(n.collider) {
-                let other = if pair.collider1 == n.collider { pair.collider2 } else { pair.collider1 };
-                let Some(&other_key) = self.by_collider.get(&other) else { continue };
+                if !pair.has_any_active_contact() {
+                    continue;
+                }
+                let first = pair.collider1 == n.collider;
+                let other = if first { pair.collider2 } else { pair.collider1 };
+                let Some(&other_key) = self.by_collider.get(&other) else {
+                    // Not a named car: the fixed world, or a body the record leaves out.
+                    if physics.colliders.get(other).is_some_and(|c| is_fixed_world(physics, c))
+                        && let Some(step) = measure_world(physics, pair, (n, b1), first)
+                    {
+                        self.steps.push(step);
+                    }
+                    continue;
+                };
                 // Each pair once, from its lower key.
-                if other_key <= key || !pair.has_any_active_contact() {
+                if other_key <= key {
                     continue;
                 }
                 let m = &self.named[&other_key];
@@ -728,6 +782,64 @@ fn measure(physics: &PhysicsWorld, pair: &ContactPair, (n1, s1): (&Named, &Befor
         point: [p1, p2],
         inward: [d1, d2],
         width_m: width,
+        impulse_ns: p,
+        closing_mps: u,
+        energy_j: energy,
+    })
+}
+
+/// One step of a car's body against the fixed world (`first`: the car is Rapier's first
+/// collider), from Rapier's impulses after it and the car before it. Only the manifolds that
+/// push the car across, not up (`CARRY_COS`), count. The world is immovable: the pair's
+/// inverse mass is the car's alone.
+fn measure_world(physics: &PhysicsWorld, pair: &ContactPair, (n, s): (&Named, &Before), first: bool) -> Option<PairStep> {
+    let c1 = physics.colliders.get(pair.collider1)?;
+    let (mut impulse, mut at, mut push) = (0.0_f32, Vector::ZERO, Vector::ZERO);
+    let mut points: Vec<Vector> = Vec::new();
+    for manifold in pair.solver_manifolds() {
+        // The first collider is pushed along -normal.
+        let on_car = if first { -manifold.data.normal } else { manifold.data.normal };
+        if f64::from(on_car.y.abs()) > CARRY_COS {
+            continue;
+        }
+        for p in &manifold.points {
+            let j = p.data.impulse;
+            if !(j > 0.0) {
+                continue;
+            }
+            let world = *c1.position() * p.local_p1;
+            impulse += j;
+            at += world * j;
+            push += on_car * j;
+            points.push(world);
+        }
+    }
+    if !(impulse > 0.0) {
+        return None;
+    }
+    let at = at / impulse;
+    let push = push.normalize_or_zero();
+    if push == Vector::ZERO {
+        return None;
+    }
+    let com = s.mprops.world_com;
+    // Closing: the car's velocity into the push (the world does not move).
+    let closing = -(s.linvel + s.angvel.cross(at - com)).dot(push);
+    let k = inverse_mass_at(&s.mprops, com, at, push);
+    let (p, u, k) = (f64::from(impulse), f64::from(closing), f64::from(k));
+    let energy = if u > PRESS_SPEED_MPS { (p * u - 0.5 * k * p * p).max(0.0) } else { 0.0 };
+    let across = push.cross(Vector::Y).try_normalize().unwrap_or(Vector::X);
+    let (lo, hi) = points.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), q| (lo.min(q.dot(across)), hi.max(q.dot(across))));
+    let b = physics.bodies.get(n.body)?;
+    let t = DVec3::from(b.translation().to_array().map(f64::from));
+    let r = DQuat::from_array(b.rotation().to_array().map(f64::from)).inverse();
+    let at = DVec3::from(at.to_array().map(f64::from));
+    let push = DVec3::from(push.to_array().map(f64::from));
+    Some(PairStep {
+        cars: [n.car, CarRef::world()],
+        point: [model_point(r * (at - t), n.half_height), DVec3::ZERO],
+        inward: [r * push, DVec3::ZERO],
+        width_m: f64::from((hi - lo).max(0.0)),
         impulse_ns: p,
         closing_mps: u,
         energy_j: energy,
