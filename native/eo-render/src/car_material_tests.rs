@@ -30,11 +30,13 @@ const COAT_FRESNEL: &str = "        let fcc = 0.04 + 0.96 * pow(1.0 - nvc, 5.0);
 const COAT_DFG: &str = "        let dfg_c = lk_dfg(nvc, ccr);\n";
 const COAT_LINE: &str = "        lit = lit * (1.0 - sky_coat * fcc) + sky_coat * (rad_c * (0.04 * dfg_c.x + dfg_c.y) * coat_occ + cc_dir + coat_l);\n";
 /// (CM4, `--car-paint-master`) the coat's line with the layered paint (agents_car_paint.rs
-/// `COAT`, spliced into the cars' copy): the base attenuated by the coat's directional albedo.
+/// `COAT`, spliced into the cars' copy before the coat's occlusion and its line): the base
+/// attenuated by the coat's directional albedo.
 fn coat_line_paint() -> String {
     use crate::agents::car_paint::{COAT, COAT_AT};
-    assert_eq!(COAT_LINE.matches(COAT_AT).count(), 1, "the paint's splice finds the coat's line");
-    COAT_LINE.replacen(COAT_AT, COAT, 1)
+    let raw = crate::wgsl!("look_light.wgsl");
+    assert_eq!(raw.matches(&format!("{COAT_AT}{COAT_LINE}")).count(), 1, "the paint's splice stands before the coat's line");
+    format!("{COAT}{COAT_LINE}")
 }
 /// The coat's weight on the base with the paint (for the report).
 const COAT_E_PAINT: &str = "        let e_cc = select(fcc, 0.04 * dfg_c.x + dfg_c.y, lk_cp_on);\n";

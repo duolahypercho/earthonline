@@ -21,8 +21,12 @@
 //! With the switch off look_light.wgsl and sky_light.wgsl are untouched and
 //! agents_draw.wgsl's text is byte for byte the one before.
 //!
-//! Read when a pipeline is built, so it switches at a restart or a pipeline rebuild,
-//! not live.
+//! Read when a pipeline is built, so it switches at a restart or a pipeline rebuild:
+//! the resident lab's toggle `car_paint_master` rebuilds the agents' pipelines with it
+//! for one side (`earth_ab --toggle car_paint_master=1`). The paint loads nothing of its
+//! own (no binding, no texture): its records are constants in the WGSL. The fleet's
+//! colour shares (eo-agents car_paint.rs) are drawn when the library is built, so they
+//! follow the command-line switch alone, not the lab's toggle.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -33,12 +37,14 @@ pub fn set_car_paint_master(on: bool) {
     ON.store(on, Ordering::Relaxed);
 }
 
+/// The switch: the resident lab's toggle `car_paint_master` for the side being drawn
+/// (`earth_ab --toggle car_paint_master=1`), else the process's.
 pub fn car_paint_master() -> bool {
     #[cfg(test)]
     if let Some(on) = tests::SCOPED_ON.with(|s| s.get()) {
         return on;
     }
-    ON.load(Ordering::Relaxed)
+    crate::lab::toggle_bool("car_paint_master", ON.load(Ordering::Relaxed))
 }
 
 /// `// sf:CAR_PAINT_DRAW` (agents_draw.wgsl): the switch, with the car materials.
@@ -69,9 +75,14 @@ pub(crate) const COAT_N_AT: [&str; 2] = ["let coat_n = select(ng, n, lk_no_conta
 const COAT_N: [&str; 2] = ["let coat_n = lk_cp_tilt(select(ng, n, lk_no_contact_shadow && !lk_coupe_lacquer)); // (`--car-paint-master`) its orange peel", "let coat_n = lk_cp_tilt(pbr_coat_n); // (`--car-paint-master`) its orange peel"];
 /// The lacquer takes out of the base what it reflects (look_light): its directional
 /// albedo (the split sum's), not Schlick's F at the view, so a white base under it
-/// returns what it gets (car_material_tests.rs, the white furnace).
-pub(crate) const COAT_AT: &str = "lit = lit * (1.0 - sky_coat * fcc) + sky_coat * (";
-pub(crate) const COAT: &str = "lit = lit * (1.0 - sky_coat * select(fcc, 0.04 * dfg_c.x + dfg_c.y, lk_cp_on)) + sky_coat * (";
+/// returns what it gets (car_material_tests.rs, the white furnace). The base is scaled
+/// on the line before the coat's occlusion, so the coat's own line (`(1 - sky_coat x
+/// fcc)`) then leaves `(1 - sky_coat x E)`; the coat's two lines stay as written, and
+/// `--car-rt`'s splice (agents.rs `CAR_RT_COAT_OCC_AT`, which takes both) still finds
+/// them. Under the traced coat (F0 0.054) the base keeps that coat's Fresnel over the
+/// plain coat's in the same ratio (within 1.5 % of its own albedo's).
+pub(crate) const COAT_AT: &str = "        let coat_occ = select(ao, mix(mix(0.32, 1.0, spec_occ), 1.0, ssr.a), SF_REF_LOOKDEV);\n";
+pub(crate) const COAT: &str = "        lit = lit * select(1.0, (1.0 - sky_coat * (0.04 * dfg_c.x + dfg_c.y)) / max(1.0 - sky_coat * fcc, 1e-4), lk_cp_on); // (`--car-paint-master`) the lacquer takes its directional albedo out of the base\n";
 /// The lamps' glints (sky_light, the clusters' loop), before the coat's gather: each
 /// lamp's lens a disc of SKY_CINE_SRC_STREET as the coat's bound takes it.
 pub(crate) const LAMP_AT: &str = "            if (LK_GLASS_COAT && LK_COAT && SKY_CINE_FULL && sky_coat > 0.0) {\n";
@@ -83,7 +94,7 @@ pub(crate) fn splices() -> Vec<(&'static str, &'static str, String)> {
         ("the flake layer", FLAKE_AT, format!("{FLAKE_AT}{FLAKE}")),
         ("the sun's glints", SUN_AT, format!("{SUN}{SUN_AT}")),
         ("the sky's glints", SKY_AT, format!("{SKY_AT}{SKY}")),
-        ("the lacquer's energy", COAT_AT, COAT.to_owned()),
+        ("the lacquer's energy", COAT_AT, format!("{COAT}{COAT_AT}")),
         ("the lamps' glints", LAMP_AT, format!("{LAMP}{LAMP_AT}")),
     ]
 }
@@ -154,7 +165,7 @@ pub(crate) mod tests {
     /// agents' module holds none either.
     #[test]
     fn car_paint_compiles_into_the_cars_module_alone() {
-        let lobes = ["fn lk_cp_sparkle(", "fn ag_cp_paint(", "f0 = s.albedo * lk_cp_flake.x;", "lk_cp_sparkle(n, v, l, LK_CP_SUN_SR, 0u)", "lk_cp_glint(lk_cp_spark.y, 1u)", "lk_cp_tilt(", "select(fcc, 0.04 * dfg_c.x + dfg_c.y, lk_cp_on)", "2u + sky_clusters[base + k]"];
+        let lobes = ["fn lk_cp_sparkle(", "fn ag_cp_paint(", "f0 = s.albedo * lk_cp_flake.x;", "lk_cp_sparkle(n, v, l, LK_CP_SUN_SR, 0u)", "lk_cp_glint(lk_cp_spark.y, 1u)", "lk_cp_tilt(", "(1.0 - sky_coat * (0.04 * dfg_c.x + dfg_c.y)) / max(1.0 - sky_coat * fcc, 1e-4), lk_cp_on)", "2u + sky_clusters[base + k]"];
         with_car_paint_master(true, || {
             for pbr in [ShaderFeatures::ALL.pbr, ShaderFeatures::NONE.pbr] {
                 with_shader_features(ShaderFeatures { pbr, ..ShaderFeatures::ALL }, || {
@@ -181,6 +192,46 @@ pub(crate) mod tests {
         });
         with_car_paint_master(false, || {
             assert!(!with_shader_features(ShaderFeatures::ALL, super::super::physical_materials_test_source).contains("lk_cp_"));
+        });
+    }
+
+    /// With the paint the cars' traced reflections (`--car-rt`, `--car-rt-maps`, on in the
+    /// play look) still find every splice point in the cars' module, keep the paint's
+    /// lobes and validate: a paint splice that moved one of theirs turned the traced cars
+    /// off at start and failed the lab's rebuild.
+    #[test]
+    fn car_paint_keeps_the_traced_cars() {
+        let f = ShaderFeatures {
+            car_materials: true,
+            car_reflections: true,
+            car_finish: true,
+            structures: true,
+            tunnels: true,
+            glass_rt: true,
+            rt_reflect: true,
+            unified_reflect: true,
+            window_sunlight: true,
+            rt_shadows: true,
+            aaa_buildings: crate::look::AAA_ALL,
+            car_rt: true,
+            ..ShaderFeatures::ALL
+        };
+        with_car_paint_master(true, || {
+            with_shader_features(f, || {
+                let cars = super::super::physical_materials_test_source().replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 1u;", 1);
+                assert!(cars.contains("lk_cp_on)"), "the cars' module holds the paint");
+                let traced = [("--car-rt", super::super::car_rt_source(&cars)), ("--car-rt-maps", super::super::car_rt_maps_source(&cars))];
+                for (what, src) in traced {
+                    let src = src.unwrap_or_else(|| panic!("{what}: every splice point found with the paint"));
+                    for part in ["/ max(1.0 - sky_coat * fcc, 1e-4), lk_cp_on)", "lk_cp_sparkle(n, v, l, LK_CP_SUN_SR, 0u)", "rad_c = ag_rt_coat("] {
+                        assert_eq!(src.matches(part).count(), 1, "{what}: {part}");
+                    }
+                    let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{what}: {}", e.emit_to_string(&src)));
+                    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                        .validate(&module)
+                        .unwrap_or_else(|e| panic!("{what} with the paint: {e:?}"));
+                }
+            })
         });
     }
 }
