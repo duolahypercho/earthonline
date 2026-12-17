@@ -1,0 +1,891 @@
+{
+ "schemaVersion": 1,
+ "asset": "vehicle-cages",
+ "name": "Crash cages and cage weights of every fleet-v4 body and studio car (every level of detail)",
+ "licence": "Same as the bodies they are built from (original work of the Earth Online contributors)",
+ "thirdPartyContent": false,
+ "method": "Kenwright 2023, real-time vehicle deformation with a cage of control points (arXiv 2304.05045): control points spread over the finest GLB's convex hull and on a grid inside it; each vertex weighted to its nearest K points by modified Shepard inverse distance (Franke and Nielson 1980), the wheels rigid",
+ "sourcePixels": "none: built from the shipped GLBs' geometry alone",
+ "location": "not in the repository: external/vehicle-cages/<set>/ (or EO_VEHICLE_CAGES_ROOT), from the asset store by SHA-256 (--fetch)",
+ "generator": "scripts/assets/enhance-vehicles/build_cages.py",
+ "generatorSha256": "4c44413a63ffd942ea1f55dc3081426289bc40d68fe50c59b133b8f94c17153c",
+ "recipeSha256": {
+  "scripts/assets/enhance-vehicles/bake_cages.py": "6b456dd8569b9f989de06e21623cf8403bad2edbcfe8f35f9afeb69cc1a6ff22",
+  "scripts/assets/enhance-vehicles/bake_masks.py": "63df8e00316e60937d77dfe2b30006402bfab89de8228d82f687add87dd57022"
+ },
+ "blender": "Blender 4.5.3 LTS",
+ "settings": {
+  "SPACING_M": "0.2",
+  "INTERIOR_SPACING_M": "0.3",
+  "SAMPLES_PER_M2": "4000",
+  "SEED": "0",
+  "K": "8",
+  "ALPHA": "4.0",
+  "HULL_SKIP": "(\"Mirror_\", \"RoofAntenna\", \"Spotlight\")",
+  "WHEEL": "\"Wheel_\""
+ },
+ "packing": {
+  "file": "<body>-lod<k>.cage.bin, little-endian: b'EOCAGE01', u32 version 1, u32 cage points P, u32 vertices N, u32 K, u32 primitives M, u32 rigid vertices, the GLB's SHA-256 (32 bytes), the cage's SHA-256 (of its P x 3 f32; the same at every level of a body); M x (u32 node index, u32 primitive index, u32 vertex count); P x (f32 x, y, z) cage points in the glTF scene frame (metres, +Y up, +Z forward); N x K x u32: cage index in the low 16 bits, unorm16 weight in the high 16 bits, nearest first",
+  "vertices": "every POSITION row of every mesh node of the default scene: nodes by node index, each mesh's primitives in order, each primitive's rows in order",
+  "weights": "modified Shepard (Franke and Nielson) over the K nearest cage points, power ALPHA (Kenwright 2023: 3 to 4), zero at the (K+1)th; each vertex's weights sum to exactly 65535, or are all 0 for a rigid vertex (at or under a Wheel_* node)",
+  "deformation": "v' = v + sum_i w_i (c_i' - c_i) / 65535, in the scene frame, before any node's animation"
+ },
+ "consumer": "native/eo-agents/data/vehicle-cages.json (eo-agents automotive/cages.rs, vehicle registration); no shader reads the cages yet",
+ "bodies": {
+  "/assets/vehicles/fleet-v4/compactHatch-lod0.glb": {
+   "set": "fleet-v4",
+   "body": "compactHatch",
+   "glbs": [
+    {
+     "url": "/assets/vehicles/fleet-v4/compactHatch-lod0.glb",
+     "sha256": "4effeb2d3cbd8bafa41ddc9da66d14fbcc7b5cf1657a6e7ac1ef3e4fe6d43c49",
+     "bytes": 3923396
+    },
+    {
+     "url": "/assets/vehicles/fleet-v4/compactHatch-lod1.glb",
+     "sha256": "ba5ff8ff72cd71d742001b4b5889a105bbe07dba9ff6d6d79927da9feb5a46a6",
+     "bytes": 841656
+    },
+    {
+     "url": "/assets/vehicles/fleet-v4/compactHatch-lod2.glb",
+     "sha256": "eea851e370e77d97c4c18e23236268ea3bd6cc93533ba8b52f3606695bb4c19b",
+     "bytes": 293676
+    }
+   ],
+   "outputs": [
+    {
+     "path": "fleet-v4/compactHatch-lod0.cage.bin",
+     "sha256": "ec7c6589e740e260aea4182ab22fb032304809edf1670baa6bb41ef58d8a226c",
+     "bytes": 4111116
+    },
+    {
+     "path": "fleet-v4/compactHatch-lod1.cage.bin",
+     "sha256": "1afe7c7921dd7b7cb19f2d52d8ba0830721e9cd4cd6fe59e246d883dac3bdc47",
+     "bytes": 782044
+    },
+    {
+     "path": "fleet-v4/compactHatch-lod2.cage.bin",
+     "sha256": "bebf2330e80e78527443c03f4f9e3fed81f0f0e577390d4c2b7fbea77258acf9",
+     "bytes": 264956
+    }
+   ],
+   "cage": {
+    "points": 597,
+    "surface_points": 377,
+    "interior_points": 220,
+    "hull_area_m2": 22.4783,
+    "hull_triangles": 6498,
+    "extent_m": [
+     [
+      -0.9261,
+      0.1794,
+      -2.0355
+     ],
+     [
+      0.926,
+      1.4561,
+      2.0339
+     ]
+    ]
+   }
+  },
+  "/assets/vehicles/fleet-v4/compactHatchCross-lod0.glb": {
+   "set": "fleet-v4",
+   "body": "compactHatchCross",
+   "glbs": [
+    {
+     "url": "/assets/vehicles/fleet-v4/compactHatchCross-lod0.glb",
+     "sha256": "d6da80a2ff81589109ba5a4f04d759ce24f5e3c579ab41f7eb6ee97dbf4a2d7c",
+     "bytes": 3745188
+    },
+    {
+     "url": "/assets/vehicles/fleet-v4/compactHatchCross-lod1.glb",
+     "sha256": "8b71f05cffae8bb229cbfbdc4ef9e919178cb8a0d3eb5ff8092ed9ef929b76fb",
+     "bytes": 843988
+    },
+    {
+     "url": "/assets/vehicles/fleet-v4/compactHatchCross-lod2.glb",
+     "sha256": "ed22b8389e6f734a02db1188fa9240714fc9937eb328e7aab6c254d10815a437",
+     "bytes": 305056
+    }
+   ],
+   "outputs": [
+    {
+     "path": "fleet-v4/compactHatchCross-lod0.cage.bin",
+     "sha256": "b726bb7ec2a0dd046d640c25fd16abcd2fea7da097fbbb53f21724d5f808d613",
+     "bytes": 3882696
+    },
+    {
+     "path": "fleet-v4/compactHatchCross-lod1.cage.bin",
+     "sha256": "abae2e9736e53f2975da3a564f4e242ae9727ba71666697ed02a348b64a47eac",
+     "bytes": 776916
+    },
+    {
+     "path": "fleet-v4/compactHatchCross-lod2.cage.bin",
+     "sha256": "1adbaccdfe5b1ffc9ebacef6f81ecb5d12450d64f33bb96b9ef41a77f67b4fac",
+     "bytes": 267780
+    }
+   ],
+   "cage": {
+    "points": 612,
+    "surface_points": 390,
+    "interior_points": 222,
+    "hull_area_m2": 23.0315,
+    "hull_triangles": 2346,
+    "extent_m": [
+     [
+      -0.9258,
+      0.1538,
+      -2.0582
+     ],
+     [
+      0.9258,
+      1.488,
+      2.0463
+     ]
+    ]
+   }
+  },
+  "/assets/vehicles/fleet-v4/compactHatchSport-lod0.glb": {
+   "set": "fleet-v4",
+   "body": "compactHatchSport",
+   "glbs": [
+    {
+     "url": "/assets/vehicles/fleet-v4/compactHatchSport-lod0.glb",
+     "sha256": "713cd7c1a8d25148430bfb2648c5ca33f92257e74c0cffe60ff515679e09da9e",
+     "bytes": 3703120
+    },
+    {
+     "url": "/assets/vehicles/fleet-v4/compactHatchSport-lod1.glb",
+     "sha256": "f5a842b7768c154a0a07c8c4e533df2e2c2896ae5087ef38e87d1ec5f0606287",
+     "bytes": 824968
+    },
+    {
+     "url": "/assets/vehicles/fleet-v4/compactHatchSport-lod2.glb",
+     "sha256": "07c0359d937ca70957db64aa32d1f689ae47610d26e5f43ee5e001882ff28c6a",
+     "bytes": 291180
+    }
+   ],
+   "outputs": [
+    {
+     "path": "fleet-v4/compactHatchSport-lod0.cage.bin",
+     "sha256": "8d2528ef2b0ced2d5009f4f75482b29800eb8d3ae09bbd2bd78b9eab177ae025",
+     "bytes": 3843540
+    },
+    {
+     "path": "fleet-v4/compactHatchSport-lod1.cage.bin",
+     "sha256": "29befa20863cc4aeedebdffc9df89ef7f41de7ec59e9b4d74b822c0ff5f9e8cb",
+     "bytes": 762432
+    },
+    {
+     "path": "fleet-v4/compactHatchSport-lod2.cage.bin",
+     "sha256": "cb5c02a1b8064ecf8ee4ac9f16f745d7d8dfaf7c6a7330fdc93bc82d19286d77",
+     "bytes": 261232
+    }
+   ],
+   "cage": {
+    "points": 602,
+    "surface_points": 378,
+    "interior_points": 224,
+    "hull_area_m2": 22.8018,
+    "hull_triangles": 3542,
+    "extent_m": [
+     [
+      -0.9221,
+      0.1538,
+      -2.0427
+     ],
+     [
+      0.9197,
+      1.4336,
+      2.0607
+     ]
+    ]
+   }
+  },
+  "/assets/vehicles/fleet-v4/compactSuv-lod0.glb": {
+   "set": "fleet-v4",
+   "body": "compactSuv",
+   "glbs": [
+    {
+     "url": "/assets/vehicles/fleet-v4/compactSuv-lod0.glb",
+     "sha256": "b501a44fad3f85fdc0cb5be89f15fa6f3f2521277e0de51a210fdb1c42c16964",
+     "bytes": 3900944
+    },
+    {
+     "url": "/assets/vehicles/fleet-v4/compactSuv-lod1.glb",
+     "sha256": "ebba82cd4e0ce0da5967b97512d77751e27b98243aac03653645a3c4f0df3a7e",
+     "bytes": 861320
+    },
+    {
+     "url": "/assets/vehicles/fleet-v4/compactSuv-lod2.glb",
+     "sha256": "fae2801d9c19236def591c05a883924e08afe783e65d52d3daaf1d0c22e7073d",
+     "bytes": 319520
+    }
+   ],
+   "outputs": [
+    {
+     "path": "fleet-v4/compactSuv-lod0.cage.bin",
+     "sha256": "39a5af6f4117a62a7c2bb1ba3c266fd69804fda8e775e16c69db271a46f3cd09",
+     "bytes": 4038428
+    },
+    {
+     "path": "fleet-v4/compactSuv-lod1.cage.bin",
+     "sha256": "d12346ee4c654d3d673922d3ada49738104d2b3cb33e89f70aa9bdbdcf49ccc7",
+     "bytes": 787520
+    },
+    {
+     "path": "fleet-v4/compactSuv-lod2.cage.bin",
+     "sha256": "6a5a6639bcef8934933f6295c456e92b04520056d64e3afb984fdf9bdc5ac7a5",
+     "bytes": 272972
+    }
+   ],
+   "cage": {
+    "points": 736,
+    "surface_points": 458,
+    "interior_points": 278,
+    "hull_area_m2": 27.5119,
+    "hull_triangles": 3622,
+    "extent_m": [
+     [
+      -0.952,
+      0.22,
+      -2.2952
+     ],
+     [
+      0.952,
+      1.6664,
+      2.2808
+     ]
+    ]
+   }
+  },
+  "/assets/vehicles/fleet-v4/coupe-lod0.glb": {
+   "set": "fleet-v4",
+   "body": "coupe",
+   "glbs": [
+    {
+     "url": "/assets/vehicles/fleet-v4/coupe-lod0.glb",
+     "sha256": "9617b53e0537196af13d1b83fba891a3749d0ba639eca02f7eee4708480ed0d3",
+     "bytes": 4031792
+    },
+    {
+     "url": "/assets/vehicles/fleet-v4/coupe-lod1.glb",
+     "sha256": "b636ced54c3d07e0ed32e14be04fa203cbe8171b99f3d54d93e2a0538336070b",
+     "bytes": 859720
+    },
+    {
+     "url": "/assets/vehicles/fleet-v4/coupe-lod2.glb",
+     "sha256": "d20f69090372cb6b2ae835a317abe509df03590d4d66abf981fd1a5e9b5ae85d",
+     "bytes": 266188
+    }
+   ],
+   "outputs": [
+    {
+     "path": "fleet-v4/coupe-lod0.cage.bin",
+     "sha256": "4e2f1e50e50bfe3c05719419876944db9d83b53aba6b46df5483c4d558d2bf3a",
+     "bytes": 4280472
+    },
+    {
+     "path": "fleet-v4/coupe-lod1.cage.bin",
+     "sha256": "bb2202d93a37c58938113e5fa966553a62c2a2733646160f8420ee7a38ab15dc",
+     "bytes": 843212
+    },
+    {
+     "path": "fleet-v4/coupe-lod2.cage.bin",
+     "sha256": "b89bff60b0b5f7fc814aa45b6d37d41de801f76a603a8935766de8f6afd1ef7d",
+     "bytes": 237588
+    }
+   ],
+   "cage": {
+    "points": 607,
+    "surface_points": 400,
+    "interior_points": 207,
+    "hull_area_m2": 23.6402,
+    "hull_triangles": 5350,
+    "extent_m": [
+     [
+      -0.9343,
+      0.2097,
+      -2.2733
+     ],
+     [
+      0.9342,
+      1.3401,
+      2.2421
+     ]
+    ]
+   }
+  },
+  "/assets/vehicles/fleet-v4/deliveryVan-lod0.glb": {
+   "set": "fleet-v4",
+   "body": "deliveryVan",
+   "glbs": [
+    {
+     "url": "/assets/vehicles/fleet-v4/deliveryVan-lod0.glb",
+     "sha256": "297d59a247d0ae098d8383eceeaa37c8f8a214d653824614ecf10b4e60c6d763",
+     "bytes": 2781900
+    },
+    {
+     "url": "/assets/vehicles/fleet-v4/deliveryVan-lod1.glb",
+     "sha256": "c3656dfb8d16aec88c70a128a9cba07acabeb2d602fd70b7cd620e1042d45622",
+     "bytes": 717324
+    },
+    {
+     "url": "/assets/vehicles/fleet-v4/deliveryVan-lod2.glb",
+     "sha256": "578d5ddcf1b73bfc6bc7b3cae9ae6ee49b0aa6f2a719fcc84a94ee6c2a2400b4",
+     "bytes": 268352
+    }
+   ],
+   "outputs": [
+    {
+     "path": "fleet-v4/deliveryVan-lod0.cage.bin",
+     "sha256": "ab445e840e22a58884cc0532c8b6c26bfa2d54538897b7194baa31efb8df292a",
+     "bytes": 2905912
+    },
+    {
+     "path": "fleet-v4/deliveryVan-lod1.cage.bin",
+     "sha256": "2ac5f8a00046daf794df62d442310fe508a3c1382564572af301c8ae601f9548",
+     "bytes": 652708
+    },
+    {
+     "path": "fleet-v4/deliveryVan-lod2.cage.bin",
+     "sha256": "062cb476051470e8454ec729a3451492934e16f171a6ba30352996958a47931a",
+     "bytes": 248980
+    }
+   ],
+   "cage": {
+    "points": 1436,
+    "surface_points": 826,
+    "interior_points": 610,
+    "hull_area_m2": 48.6882,
+    "hull_triangles": 3496,
+    "extent_m": [
+     [
+      -1.0381,
+      0.215,
+      -2.845
+     ],
+     [
+      1.0342,
+      2.5539,
+      2.8078
+     ]
+    ]
+   }
+  },
+  "/assets/vehicles/fleet-v4/patrolSuv-lod0.glb": {
+   "set": "fleet-v4",
+   "body": "patrolSuv",
+   "glbs": [
+    {
+     "url": "/assets/vehicles/fleet-v4/patrolSuv-lod0.glb",
+     "sha256": "a4b0b7cba4d5456af45d0876c573e50d4d76d886c8e496340c9567a3999f979c",
+     "bytes": 4212456
+    },
+    {
+     "url": "/assets/vehicles/fleet-v4/patrolSuv-lod1.glb",
+     "sha256": "83b5617e3d678dbe8f6638e140765b078821c6315491c7c251af786032cd4ea3",
+     "bytes": 861488
+    },
+    {
+     "url": "/assets/vehicles/fleet-v4/patrolSuv-lod2.glb",
+     "sha256": "d37970469c6469a22226bd0211d7b1273d750977998c2f3c10de4ef9a63ecfe5",
+     "bytes": 336756
+    }
+   ],
+   "outputs": [
+    {
+     "path": "fleet-v4/patrolSuv-lod0.cage.bin",
+     "sha256": "88f408f5c26d7b2abc773a5933ab3826a2edb9c67028ca043e45921b230b3237",
+     "bytes": 4357312
+    },
+    {
+     "path": "fleet-v4/patrolSuv-lod1.cage.bin",
+     "sha256": "364352035635245aed7264ecb02ca2c3f66bcc5e24b4329821fb06625919bf66",
+     "bytes": 773712
+    },
+    {
+     "path": "fleet-v4/patrolSuv-lod2.cage.bin",
+     "sha256": "1eeeba55b7bc1203b1d3bab76f198a35de92d9a0a80f825558d56597ef7d9189",
+     "bytes": 274352
+    }
+   ],
+   "cage": {
+    "points": 754,
+    "surface_points": 456,
+    "interior_points": 298,
+    "hull_area_m2": 27.5594,
+    "hull_triangles": 3344,
+    "extent_m": [
+     [
+      -0.9522,
+      0.22,
+      -2.2936
+     ],
+     [
+      0.9521,
+      1.7188,
+      2.321
+     ]
+    ]
+   }
+  },
+  "/assets/vehicles/fleet-v4/sedan-lod0.glb": {
+   "set": "fleet-v4",
+   "body": "sedan",
+   "glbs": [
+    {
+     "url": "/assets/vehicles/fleet-v4/sedan-lod0.glb",
+     "sha256": "042cd729d88173570d5042d1d10099240064b3f1f908669a1ba0df5dd6a96be5",
+     "bytes": 4326032
+    },
+    {
+     "url": "/assets/vehicles/fleet-v4/sedan-lod1.glb",
+     "sha256": "40f055d7937f0f39851edd0d0207732b791e37c322ebebea27cf8260122de972",
+     "bytes": 800572
+    },
+    {
+     "url": "/assets/vehicles/fleet-v4/sedan-lod2.glb",
+     "sha256": "094d19e782d9a7b188252d16549938b6413648dd696a40b3004bf52ab387f1dc",
+     "bytes": 285932
+    }
+   ],
+   "outputs": [
+    {
+     "path": "fleet-v4/sedan-lod0.cage.bin",
+     "sha256": "c15f609fe34579352a6c7cead974a9fc0628381b600e3d302e874dfbdeaa6e1f",
+     "bytes": 4478972
+    },
+    {
+     "path": "fleet-v4/sedan-lod1.cage.bin",
+     "sha256": "e01e593668c0813f84da0af3c27f2f5b0ecb4d3ad6777a4a3cc3059bf243be63",
+     "bytes": 724452
+    },
+    {
+     "path": "fleet-v4/sedan-lod2.cage.bin",
+     "sha256": "fcb29695dd03296eee8eae807cfbcae958624e6ea0e91fc39cb411225f78ddc2",
+     "bytes": 250352
+    }
+   ],
+   "cage": {
+    "points": 709,
+    "surface_points": 465,
+    "interior_points": 244,
+    "hull_area_m2": 26.9142,
+    "hull_triangles": 8064,
+    "extent_m": [
+     [
+      -0.952,
+      0.15,
+      -2.4378
+     ],
+     [
+      0.952,
+      1.4402,
+      2.4358
+     ]
+    ]
+   }
+  },
+  "/assets/vehicles/fleet-v4/sedanLuxe-lod0.glb": {
+   "set": "fleet-v4",
+   "body": "sedanLuxe",
+   "glbs": [
+    {
+     "url": "/assets/vehicles/fleet-v4/sedanLuxe-lod0.glb",
+     "sha256": "07c648f598be6ecab152f082efd052ae77800d1aa643273229385d279622136f",
+     "bytes": 4369920
+    },
+    {
+     "url": "/assets/vehicles/fleet-v4/sedanLuxe-lod1.glb",
+     "sha256": "a97bd3b566a882aab0a1380a3d01938ef77fe08ebdc310ac1717768a7abb8946",
+     "bytes": 802632
+    },
+    {
+     "url": "/assets/vehicles/fleet-v4/sedanLuxe-lod2.glb",
+     "sha256": "10427bf7f55efa1aa255ea51e926f891a4227d6b838c1787c4a99d3c320ece6a",
+     "bytes": 286904
+    }
+   ],
+   "outputs": [
+    {
+     "path": "fleet-v4/sedanLuxe-lod0.cage.bin",
+     "sha256": "3b548d2f5cc3a526871d17d4101a9bac0f433c41e2a523d94f0d6d49caee8796",
+     "bytes": 4536036
+    },
+    {
+     "path": "fleet-v4/sedanLuxe-lod1.cage.bin",
+     "sha256": "0daae92e91b52fda97ade229ffd55f7852c6612ac182fc19b4cb9fbee9c54517",
+     "bytes": 722680
+    },
+    {
+     "path": "fleet-v4/sedanLuxe-lod2.cage.bin",
+     "sha256": "b5d941cd4fc7da22b06473609633d836da187584edba2b4b65aecc78967c1783",
+     "bytes": 252124
+    }
+   ],
+   "cage": {
+    "points": 703,
+    "surface_points": 456,
+    "interior_points": 247,
+    "hull_area_m2": 26.9275,
+    "hull_triangles": 8310,
+    "extent_m": [
+     [
+      -0.952,
+      0.15,
+      -2.4313
+     ],
+     [
+      0.952,
+      1.4623,
+      2.4368
+     ]
+    ]
+   }
+  },
+  "/assets/vehicles/fleet-v4/sedanSport-lod0.glb": {
+   "set": "fleet-v4",
+   "body": "sedanSport",
+   "glbs": [
+    {
+     "url": "/assets/vehicles/fleet-v4/sedanSport-lod0.glb",
+     "sha256": "77761c55b8f225e0c848d33d7430ebe0f3b8c60a3bae01f758ab609a9cd1b566",
+     "bytes": 4331936
+    },
+    {
+     "url": "/assets/vehicles/fleet-v4/sedanSport-lod1.glb",
+     "sha256": "bf0340e9c4e6805e655e99fd51dcf84620efea6147499ecd07cf9fbabb4d345a",
+     "bytes": 810676
+    },
+    {
+     "url": "/assets/vehicles/fleet-v4/sedanSport-lod2.glb",
+     "sha256": "6bd62ebe323f676ab45d766dcaef7524fd77a578d491874b613f7f4f980b9cc1",
+     "bytes": 287648
+    }
+   ],
+   "outputs": [
+    {
+     "path": "fleet-v4/sedanSport-lod0.cage.bin",
+     "sha256": "96ea9187258db31a5acabcf9a45687ed3c529f6aa9abe2d3cf7b846823c575b9",
+     "bytes": 4505784
+    },
+    {
+     "path": "fleet-v4/sedanSport-lod1.cage.bin",
+     "sha256": "77a95fba29381e57d728b3e819ea508b5f08b625283bb87707644822cb040318",
+     "bytes": 735916
+    },
+    {
+     "path": "fleet-v4/sedanSport-lod2.cage.bin",
+     "sha256": "0dfc93ed4749b1c2618bbec23afb4f8c1a1be1cbae08c44f24f1404e53aac5cd",
+     "bytes": 252916
+    }
+   ],
+   "cage": {
+    "points": 713,
+    "surface_points": 454,
+    "interior_points": 259,
+    "hull_area_m2": 27.0441,
+    "hull_triangles": 6504,
+    "extent_m": [
+     [
+      -0.952,
+      0.15,
+      -2.4337
+     ],
+     [
+      0.952,
+      1.4046,
+      2.4393
+     ]
+    ]
+   }
+  },
+  "/assets/vehicles/studio-cars/compactHatch-lod0.glb": {
+   "set": "studio-cars",
+   "body": "compactHatch",
+   "glbs": [
+    {
+     "url": "/assets/vehicles/studio-cars/compactHatch-lod0.glb",
+     "sha256": "43e08c13b72aca41f9c4192cbf140d684dedde9be729f8061ece2839388a50c2",
+     "bytes": 5491208
+    },
+    {
+     "url": "/assets/vehicles/studio-cars/compactHatch-lod1.glb",
+     "sha256": "9dc33a222bc63cd789cfdf48f89587fbd0ba08b7ce1e0747a04174aaac59e318",
+     "bytes": 1192232
+    },
+    {
+     "url": "/assets/vehicles/studio-cars/compactHatch-lod2.glb",
+     "sha256": "690fa046be13cd96ea35f842a3823edadc457ca3495584e061a574266b2310ac",
+     "bytes": 330392
+    }
+   ],
+   "outputs": [
+    {
+     "path": "studio-cars/compactHatch-lod0.cage.bin",
+     "sha256": "83a391b181b75b65eaaccf1d03ff6341bea68422f0ccc20f3d020de907c75c77",
+     "bytes": 4509904
+    },
+    {
+     "path": "studio-cars/compactHatch-lod1.cage.bin",
+     "sha256": "a2ea2819ac3be5a7e80d1701d66fec1a3fe61c21d4b01e91ad2da4f713b348bb",
+     "bytes": 964880
+    },
+    {
+     "path": "studio-cars/compactHatch-lod2.cage.bin",
+     "sha256": "22e93cdda47c15ebef083902895103e8eb8690e1b82042d8feb3d353edbab4d1",
+     "bytes": 239396
+    }
+   ],
+   "cage": {
+    "points": 610,
+    "surface_points": 395,
+    "interior_points": 215,
+    "hull_area_m2": 23.2108,
+    "hull_triangles": 2934,
+    "extent_m": [
+     [
+      -1.0067,
+      0.1615,
+      -2.0752
+     ],
+     [
+      1.0078,
+      1.475,
+      2.0092
+     ]
+    ]
+   }
+  },
+  "/assets/vehicles/studio-cars/compactHatchSport-lod0.glb": {
+   "set": "studio-cars",
+   "body": "compactHatchSport",
+   "glbs": [
+    {
+     "url": "/assets/vehicles/studio-cars/compactHatchSport-lod0.glb",
+     "sha256": "7ca9a88178dd03ab88201478d7c628e529e1a966d7a85260735f62b2f99b784c",
+     "bytes": 5575612
+    },
+    {
+     "url": "/assets/vehicles/studio-cars/compactHatchSport-lod1.glb",
+     "sha256": "323deaa919a3672af5f2c6ac76fd7bacf89841dbb2e69301095b190776703a79",
+     "bytes": 1050788
+    },
+    {
+     "url": "/assets/vehicles/studio-cars/compactHatchSport-lod2.glb",
+     "sha256": "b84689bce93905ad8afecbe686ea6d587ef4f46358135826cd6646485aa3e01f",
+     "bytes": 288872
+    }
+   ],
+   "outputs": [
+    {
+     "path": "studio-cars/compactHatchSport-lod0.cage.bin",
+     "sha256": "ce39b05df301b3b4a625887239492ed362cda57d44c5ac248d9ecd8ea9e99a94",
+     "bytes": 4617116
+    },
+    {
+     "path": "studio-cars/compactHatchSport-lod1.cage.bin",
+     "sha256": "04da376a1f2a03ae230d75df3bcdf7956196d462641af9b930ab4314875850c0",
+     "bytes": 840256
+    },
+    {
+     "path": "studio-cars/compactHatchSport-lod2.cage.bin",
+     "sha256": "8294fe61061746de2a999666fc779808f58ede983dbffafc57df308ec880c6f0",
+     "bytes": 201156
+    }
+   ],
+   "cage": {
+    "points": 648,
+    "surface_points": 412,
+    "interior_points": 236,
+    "hull_area_m2": 25.2748,
+    "hull_triangles": 2816,
+    "extent_m": [
+     [
+      -1.0835,
+      0.1143,
+      -2.043
+     ],
+     [
+      1.0815,
+      1.5493,
+      2.0779
+     ]
+    ]
+   }
+  },
+  "/assets/vehicles/studio-cars/coupe-lod0.glb": {
+   "set": "studio-cars",
+   "body": "coupe",
+   "glbs": [
+    {
+     "url": "/assets/vehicles/studio-cars/coupe-lod0.glb",
+     "sha256": "50820f2f38f2d7da0eb2717c9dcc626361103d69431b358c1641a4a8b56ad848",
+     "bytes": 3250960
+    },
+    {
+     "url": "/assets/vehicles/studio-cars/coupe-lod1.glb",
+     "sha256": "37dc092be86b9f69f0d1945d99d4b194f753f1cc1d8f7bfb600313a5eedc1668",
+     "bytes": 609644
+    },
+    {
+     "url": "/assets/vehicles/studio-cars/coupe-lod2.glb",
+     "sha256": "8b20dfd0bccb73039bd2e258da030967b542123e17d951ec688c3616c0769b76",
+     "bytes": 204012
+    }
+   ],
+   "outputs": [
+    {
+     "path": "studio-cars/coupe-lod0.cage.bin",
+     "sha256": "295f063f6d85dbdaa2f598498064299a1733b38bb30d4bded612241be46d88e2",
+     "bytes": 3096232
+    },
+    {
+     "path": "studio-cars/coupe-lod1.cage.bin",
+     "sha256": "245259b60d87c4b70d854d977555c93cdc53d930823eeba7980a6ba109f8b00e",
+     "bytes": 559848
+    },
+    {
+     "path": "studio-cars/coupe-lod2.cage.bin",
+     "sha256": "b62817c9a2059bd325b29b8dc8a035bb75f69f05a4a2ae4ea6038bd8c06220e5",
+     "bytes": 166584
+    }
+   ],
+   "cage": {
+    "points": 571,
+    "surface_points": 382,
+    "interior_points": 189,
+    "hull_area_m2": 23.1808,
+    "hull_triangles": 5576,
+    "extent_m": [
+     [
+      -0.9479,
+      0.1207,
+      -2.0958
+     ],
+     [
+      0.9508,
+      1.3059,
+      2.2355
+     ]
+    ]
+   }
+  },
+  "/assets/vehicles/studio-cars/sedanLuxe-lod0.glb": {
+   "set": "studio-cars",
+   "body": "sedanLuxe",
+   "glbs": [
+    {
+     "url": "/assets/vehicles/studio-cars/sedanLuxe-lod0.glb",
+     "sha256": "9e8d2617e758200e75152284042ee16193f9e3acb2cb2836d6eb0cf981e0e4eb",
+     "bytes": 3428204
+    },
+    {
+     "url": "/assets/vehicles/studio-cars/sedanLuxe-lod1.glb",
+     "sha256": "fd4be92afb90d166e89a66bace4a9c53539f2bbf3f11cc70919676c490ec9a30",
+     "bytes": 665060
+    },
+    {
+     "url": "/assets/vehicles/studio-cars/sedanLuxe-lod2.glb",
+     "sha256": "7480b5b5d9d2a81142266f95b78308e6f8599aa08395198f2fea0d0905fe7d74",
+     "bytes": 236784
+    }
+   ],
+   "outputs": [
+    {
+     "path": "studio-cars/sedanLuxe-lod0.cage.bin",
+     "sha256": "22c45c477a89765c0670ebabbdca43e64de8bc08a3118ab84bd6d8c48060354b",
+     "bytes": 3131016
+    },
+    {
+     "path": "studio-cars/sedanLuxe-lod1.cage.bin",
+     "sha256": "c1d57376467b042d74d2734dcfd235f59346bc0908a0b57880da4dc09c7a30de",
+     "bytes": 584012
+    },
+    {
+     "path": "studio-cars/sedanLuxe-lod2.cage.bin",
+     "sha256": "0ad051709473a6398d3afb1ad983ecf5afbebf92d93aa6213084e40f19d48127",
+     "bytes": 182516
+    }
+   ],
+   "cage": {
+    "points": 670,
+    "surface_points": 436,
+    "interior_points": 234,
+    "hull_area_m2": 25.7045,
+    "hull_triangles": 5432,
+    "extent_m": [
+     [
+      -0.9803,
+      0.145,
+      -2.3355
+     ],
+     [
+      0.9777,
+      1.4797,
+      2.3532
+     ]
+    ]
+   }
+  },
+  "/assets/vehicles/studio-cars/sedanSport-lod0.glb": {
+   "set": "studio-cars",
+   "body": "sedanSport",
+   "glbs": [
+    {
+     "url": "/assets/vehicles/studio-cars/sedanSport-lod0.glb",
+     "sha256": "baaf83347929f88fecd560a8e44ccd5d2a555052465bb68b451c1f2a862c3e11",
+     "bytes": 3193608
+    },
+    {
+     "url": "/assets/vehicles/studio-cars/sedanSport-lod1.glb",
+     "sha256": "21837d86553467951008905e363bd8a0841f23c5985526a89aea7de573f15f37",
+     "bytes": 574916
+    },
+    {
+     "url": "/assets/vehicles/studio-cars/sedanSport-lod2.glb",
+     "sha256": "e0e0af87dd234a9eb872662acc0e0a1863b8532f6bc1edff927c242f6a55fdb8",
+     "bytes": 198572
+    }
+   ],
+   "outputs": [
+    {
+     "path": "studio-cars/sedanSport-lod0.cage.bin",
+     "sha256": "c05c929396324c7f8e95289acf42dd33611612d410911e5c49945e4e0e1469c1",
+     "bytes": 3013756
+    },
+    {
+     "path": "studio-cars/sedanSport-lod1.cage.bin",
+     "sha256": "7cd289d7137a383c7a4b33148ae26c2f4ab907f4f1858faa6f60e80f352b2a12",
+     "bytes": 525392
+    },
+    {
+     "path": "studio-cars/sedanSport-lod2.cage.bin",
+     "sha256": "8dba391e6ac8bf706415fe029dff0b3e162c6082e124d4e114af9808e0bf6492",
+     "bytes": 171096
+    }
+   ],
+   "cage": {
+    "points": 765,
+    "surface_points": 473,
+    "interior_points": 292,
+    "hull_area_m2": 28.7539,
+    "hull_triangles": 4508,
+    "extent_m": [
+     [
+      -1.1318,
+      0.153,
+      -2.4182
+     ],
+     [
+      1.1389,
+      1.4832,
+      2.4468
+     ]
+    ]
+   }
+  }
+ }
+}
