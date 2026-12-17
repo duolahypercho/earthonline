@@ -422,6 +422,20 @@ the play look (`--play-look`), with the same pose list in the same order.
    damage that changes driving (a bent wheel, a dead engine, a door that
    will not shut) gets its own physics plan. Recommended: CM11 after CM3,
    CM5 and CM6; a physics plan only if the owner wants damage in play.
+   - **9a. The no-damage speed b0** (section 11.3), raised by CM11.
+     - Keep 2.5 mph from the bumper rule (now): every hit over 4 km/h
+       dents, and slow dents run deep.
+     - Or take the two-speed pairs' median, 6.3 m/s: hits under about
+       23 km/h leave no dent, which needs CM3's scuffs to show them.
+     - Or fit b0 per class from the pairs, where a class has enough.
+
+     Recommended: the pairs' median once CM3's scuffs draw the slow hits.
+     Until then, keep the rule, so a slow hit still shows.
+   - **9b. Cage size** (section 11.4). The cages hold 571 to 1,436 points,
+     more than the plan's "a few hundred", because a hull-only cage let
+     the parts behind a panel show through a dent. A finer inside grid
+     (0.2 m, 1,143 points on the sedan) looked slightly better in the
+     evidence sheet but was not kept.
 
 ## 10. Risks
 
@@ -589,6 +603,58 @@ and stays out of this plan (decision 9).
   w (A C + B C^2 / 2 + A^2 / (2 B)). Published class averages carry large
   errors, so CM11 fits A and B per fleet body type from that body type's
   own tests.
+- **The fitted table (CM11, 2026-12-16).** `scripts/assets/enhance-vehicles/fit_crush.py`
+  pulled the database's NCAP full-frontal rigid-barrier tests (model years
+  2012 to 2025). It kept 357 tests with a plausible six-point profile:
+  tests whose maximum crush disagrees with the measured shortening of the
+  car are dropped. The table is `native/eo-player/data/crush-stiffness.json`
+  (every row lists its test ids; the raw pulls stay in the evidence
+  folder). Method:
+  - Per test, b1 comes from the six-point energy (the CRASH3 integral) at
+    b0.
+  - Per class, the median b1 and the median mass per crush width give A
+    and B as one pair.
+  - The cap is the deepest static crush measured in the class.
+
+  The rows below are at each class's test mass. `Crush::for_model` scales
+  them to the fleet body's own mass.
+
+  | Class | Tests | A (kN/m) | B (MN/m²) | Cap (m) | Median crush (m) |
+  | --- | --- | --- | --- | --- | --- |
+  | sedan | 96 | 49.1 | 1.534 | 0.738 | 0.488 |
+  | hatchback | 28 | 50.5 | 1.698 | 0.655 | 0.445 |
+  | coupe | 16 | 41.9 | 1.298 | 0.740 | 0.478 |
+  | wagon | 4 | 40.4 | 1.180 | 0.555 | 0.500 |
+  | minivan | 4 | 62.9 | 1.877 | 0.546 | 0.499 |
+  | pickup (light duty) | 35 | 49.7 | 1.262 | 0.796 | 0.564 |
+  | van | 3 | 69.5 | 2.100 | 0.542 | 0.465 |
+  | compact SUV | 85 | 52.4 | 1.686 | 0.627 | 0.460 |
+  | mid SUV | 62 | 57.4 | 1.729 | 0.685 | 0.483 |
+  | full-size SUV | 24 | 68.5 | 1.982 | 0.976 | 0.518 |
+  | mid-engine coupe | estimate | 43.6 | 1.352 | 0.740 | - |
+  | box truck | estimate | 109.9 | 3.323 | 0.542 | - |
+  | city bus | estimate | 437.0 | 29.17 | 0.542 | - |
+
+  The three estimates have no frontal barrier test in the database:
+  - mid-engine coupe: the coupe row at its own mass;
+  - box truck: the van row at its own mass;
+  - city bus: a slope from NHTSA test 3161, with the van's cap.
+
+  Fed back the class's own tests at 56.3 km/h, the table lands inside the
+  class's measured 10th to 90th percentile crush; the median predicted
+  over measured crush is 0.94 to 1.13 per class.
+- **b0 is taken from the bumper rule, and it over-predicts slow crush.**
+  b0 is the speed with no permanent crush: 2.5 mph (1.118 m/s), from 49 CFR
+  581.5. The table has a check, `two_speed_check`, built from 27 pairs of
+  one model tested at two barrier speeds:
+  - Fitted on their own, the pairs give a median b0 of 6.27 m/s (10th to
+    90th percentile 2.64 to 9.29).
+  - With this table's b0, the high-speed test predicts the low-speed test's
+    crush at a median 1.36 times what was measured (1.07 to 2.53).
+
+  So the table dents low-speed hits deeper than the pair tests show. It
+  also marks every hit over 4 km/h, where the pairs would leave hits under
+  about 23 km/h unmarked. This is decision 9a (section 9).
 - **Glass breaks in two ways.** Windshields are laminated: they crack in a
   web and stay in the frame. Side and rear windows are commonly tempered
   and fall out in small pieces (FMVSS 205 and Z26.1).
@@ -611,6 +677,107 @@ and stays out of this plan (decision 9).
   move spreads from the contact with a falloff, and it settles once, so
   driving over kerbs never adds up to damage. An undamaged car reads no
   cage and costs nothing.
+- **Built (CM11's data, cage and maths half, 2026-12-16).** These parts
+  are built; the drawing is not.
+  - **The maths** is `native/eo-player/src/crash_marks.rs`: pure f64 with
+    15 unit tests.
+    - The contact step feeds each tick's `Contact` (point and direction
+      in the body's GLB frame, the energy this body absorbed, the engaged
+      width) to the car's `CrashMarks`.
+    - `energy_shares` splits a pair's lost energy as equal force does.
+    - Contacts within `SETTLE_S` (1 s) and one width of each other are
+      one hit.
+    - `settle` closes a hit once. Under `w A^2 / (2 B)` (a barrier hit at
+      b0) it leaves nothing and no state, so kerbs, nudges and slow pushes
+      never add up. Over it, it becomes one `Dent`: depth from Campbell,
+      capped; footprint radius from the class's edge ratio; crush zone the
+      class's deepest measured crush.
+    - `cage_offsets(rest, dents)` moves the cage. It pushes the body's
+      face near the hit back by the depth, with a biweight falloff across
+      the footprint, and shortens the crush zone behind the face evenly.
+      Points only move inward, and the deepest dent wins, so the same hit
+      twice changes nothing.
+    - `Crush::for_model` gives every fleet model its class's row at its
+      own mass.
+  - **The cages** are built by `scripts/assets/enhance-vehicles/build_cages.py`
+    (Blender 4.5.3, headless; `bake_cages.py`) from each body's
+    finest GLB:
+    - points spread at least 0.2 m apart over the convex hull (wheels,
+      mirrors, antennae and spotlights left out);
+    - a 0.3 m grid inside the hull, which keeps a dented panel from
+      passing the parts behind it;
+    - 571 to 1,436 points per body (decision 9b).
+    - For every level of detail, each vertex is weighted to its nearest 8
+      points by modified Shepard inverse distance, power 4 (Franke and
+      Nielson). Weights are unorm16 summing to exactly 65535; a vertex at
+      or under a `Wheel_*` node has all-zero weights (rigid).
+    - Storage is off-repo, like CM8's masks: `external/vehicle-cages/`
+      (or `EO_VEHICLE_CAGES_ROOT`), 45 files, 73.9 MB in the asset store,
+      pinned by `native/eo-agents/data/vehicle-cages.json` with
+      provenance.
+    - Registration (`native/eo-agents/src/automotive/cages.rs`) refuses
+      wrong files and draws a car whose cages are not fetched undented,
+      with a note.
+  - **Proven**:
+    - Every level's weights sum to one per vertex.
+    - A still cage moves no vertex, and a cage moved as one moves every
+      vertex but the wheels by exactly that much.
+    - A 0.2 m dent at the front left corner moves no vertex a metre or
+      more away, in the rear half or on a wheel, on all 15 bodies.
+    - The bake reproduces byte for byte.
+    - The evidence sheet (`~/Code/earth/car-materials-evidence/cm11/sheet/`,
+      Workbench renders, not the game) shows a front-corner hit at 4, 15
+      and 50 km/h on every body: about 2 cm, about 0.2 m and the class's
+      cap (sedan 0.72 m).
+  - **Known limits**:
+    - At 50 km/h some inner parts still show through the crushed corner.
+    - Panels next to a wheel can pass through it, because wheels are
+      rigid.
+    - The hit's frame is the GLB's (+Y up, +Z forward); the contact step
+      must move its contact into that frame.
+- **Drawing work list** (waits for CM3, CM5 and CM6):
+  1. **Cook-order mapping.** The cage files list vertices by node index,
+     every mesh node of the scene. The vehicle cook walks the node tree
+     depth first, skips `shadow-proxy` nodes and may filter panels
+     (`--car-panels`). At cook time:
+     - map each `(node, primitive)` row of the cage file to the cooked
+       vertex range;
+     - write a per-vertex cage stream in cook order, or none for a body
+       without cages.
+     Test: every cooked vertex finds its row, and the stream is empty when
+     the cages are not fetched.
+  2. **A compact weight stream.** Eight u32 words a vertex is 4.5 MB for
+     the sedan's LOD0. Options:
+     - keep the 4 largest weights, renormalised to 65535 (8 bytes a
+       vertex), and measure the change on the evidence dents against all
+       8 (target: under 1 mm);
+     - or keep 8 for LOD0 and 4 for LOD1 and LOD2.
+  3. **Per-car offsets.** A car with dents gets a slot in a storage
+     buffer of cage offsets (P x 3 f32, at most 1,436 points: 17 KB). It
+     is filled from `cage_offsets` when a dent settles, and found by car id
+     through the damage record's side list (`GpuAgent` stays 64 bytes).
+     An undented car reads no slot and does no extra work: the shader
+     branches on a slot of none.
+  4. **The vertex shader.** It adds `sum w_i offset_i` to the rest
+     position in the body's scene frame, before the wheel, steer, spin and
+     driver-door transforms, so an open door keeps its dent. Rigid
+     vertices read zero weights and do not move.
+  5. **Normals.** The normal is rebuilt from the offset field's
+     derivative:
+     - each vertex carries the gradient of its weights, or
+     - the shader differences the offset at two tangent-side points along
+       the stored tangent frame.
+     Cheaper fallback: rotate the rest normal by the offset's change
+     across the triangle in the fragment shader, using screen
+     derivatives. Test: an undented car's normals are byte-equal with and
+     without the switch.
+  6. **The far levels and shadows.** LOD1 and LOD2 carry their own
+     weights to the same cage, so a dent reads at every level, and the
+     shadow and depth passes must use the same offset. The far impostors
+     and HLOD draw undented.
+  7. **Switch and cost.** `--car-damage` stays off by default. Bench the
+     undamaged city with and without the switch (no cost above noise is
+     the gate), then 20 dented cars in view.
 - **What is drawn.** Under the bumper threshold: scuffs and paint transfer
   on the bumper, through CM3's imperfections layer. Above it: the vertex
   shader offsets the car by its cage, with normals rebuilt from the
@@ -646,6 +813,10 @@ and stays out of this plan (decision 9).
 | CM8 cost | 291.1 MB in the store (PNG 267.3, coordinates 23.7), nothing in Git; GLBs unchanged |
 | CM8 proof | Matched play-look `--shots` of the parking cards, base vs branch: owed (launches on hold) |
 | CM8 next | The shader half: read the masks in the car shader behind a switch. LOD1 and LOD2 have no masks yet; the far levels need their own coordinates or a projection |
+| CM11 built (data, cage and maths half) | Branch `vehicles/car-materials-cm11` (2026-12-16). Crush table from 357 NHTSA NCAP barrier tests (`eo-player/data/crush-stiffness.json`, three classes estimated). The maths in `eo-player/src/crash_marks.rs` (`CrashMarks`, `Dent`, `cage_offsets`, `Crush::for_model`). Cages and weights for all 15 bodies at every level of detail, off-repo (`build_cages.py`, pinned by `eo-agents/data/vehicle-cages.json`), with registration in `eo-agents/src/automotive/cages.rs` and the eo-data set `VEHICLE_CAGES`. Section 11.4 has the details. The per-car damage record is a separate task (worktree `car-materials-cm11-record`). Nothing draws a dent: the game draws as before |
+| CM11 cost | 73.9 MB in the store (45 cage files), nothing in Git but the pins (21 KB list, 25 KB provenance) and the 20 KB crush table. GLBs unchanged |
+| CM11 proof | Unit tests: crash_marks (15), cages (7, on the fetched files), the fleet_v4 cage registration test, eo-data `VEHICLE_CAGES`. Byte-for-byte `--verify` of the bake; `--fetch` into an empty folder passes `--check`. Dent sheets at 4, 15 and 50 km/h per body (Workbench, not the game) in `~/Code/earth/car-materials-evidence/cm11/sheet/renders/`. No play-build proof: nothing is drawn yet |
+| CM11 next | The drawing work list of section 11.4, after CM3, CM5 and CM6. Decisions 9a (b0) and 9b (cage size). Crash fixture photographs (decision 2) |
 | Next | CM1's owed proofs through the shared engine (`earth_ab.py`); the owner's call on the mixed module's one-step difference (section 10); CM2 on the list constants; owner decisions 2, 3, 5 and 8 (downloads and data) |
 
 ## References
