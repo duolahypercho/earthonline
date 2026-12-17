@@ -222,7 +222,9 @@ def cells(recs: dict) -> list[tuple[str, Svg, dict]]:
     s.text(words, 2, cap + 2, cap, WHITE)
     out.append(("taxi-words", s, {"record": tx["id"], "density": 2, "tint": True}))
     cap = val(tx, "scheme_height") * 1000
-    words = "FOGLIGHT CAB"
+    # An invented scheme name, echoing none on SFMTA's taxi company list (sfmta.com/TaxiApp,
+    # checked 2026-12-16) and none of the local Fog, Bay, Golden or City prefixes.
+    words = "KESTREL CAB"
     wd = glyphs.width(words, cap, weight=0.2)
     s = Svg(wd + 8, cap + 8)
     s.text(words, 4, cap + 4, cap, WHITE, weight=0.2)

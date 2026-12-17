@@ -15,13 +15,13 @@
  "files": {
   "albedo": {
    "path": "car-decals-albedo.png",
-   "sha256": "d2f0788d8f370dda9b9e58c44f25fccd00c17030483aa38e04189f8c90707ad8",
-   "bytes": 678915
+   "sha256": "61c731eb2b5c28c91a84a5ef7eecaf25a76b1b95300a4cc55971c8286eaf7d86",
+   "bytes": 675892
   },
   "aux": {
    "path": "car-decals-aux.png",
-   "sha256": "0379217a1b9c4eca2ec30b1e72d38ad59b254b7394748a34f0922cac1980387f",
-   "bytes": 838498
+   "sha256": "ad2b0f1226816cc10c06fd979a3dc7b9cec6d75c62957d3bcda62dae9b92b797",
+   "bytes": 835753
   }
  },
  "cells": [
@@ -687,11 +687,11 @@
    "rect": [
     2320,
     2064,
-    1528,
+    1437,
     154
    ],
    "size_mm": [
-    1272.8,
+    1196.8,
     128.0
    ],
    "density": 1.2,
