@@ -17,11 +17,12 @@
 //!   permanent crush (`Crush::no_crush_energy_j`: Campbell's `w A^2 / (2 B)`, a barrier hit
 //!   at the no-damage speed `b0`) leaves nothing, and leaves no state behind: kerb strikes,
 //!   nudges and a long slow push (a run of such windows) never add up to a dent.
-//! - **The cage moves inward only** (`cage_offsets`). A dent pushes the cage points that lie
-//!   in front of its depth back along its direction, with a falloff across the hit from its
-//!   centre; a point is never pulled back out, and a hit that would crush no deeper than the
-//!   dent already there changes nothing (a reload follows the same force line: the energy
-//!   that made a dent is the energy needed to deepen it).
+//! - **The cage moves inward only** (`cage_offsets`). A dent pushes the body's face back by
+//!   its depth along its direction, with a falloff across the hit from its centre, and
+//!   shortens the crush zone behind the face evenly; a point is never pulled back out, and a
+//!   hit that would crush no deeper than the dent already there changes nothing (a reload
+//!   follows the same force line: the energy that made a dent is the energy needed to deepen
+//!   it).
 
 use crate::traffic_contact::TrafficModel;
 use crate::vehicle::VehicleModel;
@@ -248,6 +249,10 @@ pub struct Dent {
     pub depth_m: f64,
     /// The footprint radius across the hit, m (`Crush::radius_m`).
     pub radius_m: f64,
+    /// How deep behind the face the body gives, m: the crush zone the dent compresses
+    /// (`Crush::max_crush_m`, the deepest crush the class's tests measured, so never less than
+    /// `depth_m`).
+    pub zone_m: f64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -348,6 +353,7 @@ impl CrashMarks {
                 width_m: h.width_m,
                 depth_m: depth,
                 radius_m: self.crush.radius_m(h.width_m),
+                zone_m: self.crush.max_crush_m,
             });
         }
         &self.dents[before..]
@@ -365,13 +371,16 @@ fn falloff(t: f64) -> f64 {
 }
 
 /// How far each cage point moves for a body's dents, in the cage's frame (metres), from the
-/// cage's rest points. Dents apply in record order. A dent is a press of its depth along its
-/// direction: the cage's outermost point near the dent's axis marks the body's face there,
-/// and every point closer to that face than the dent's depth (with the falloff across the
-/// hit) is pushed back along the direction to it. Points deeper than the press, or outside
-/// its footprint, stay. A point only ever moves inward: a dent that would press a point no
-/// further along its direction than it already is leaves it, so the same hit twice, or a
-/// smaller one after it, changes nothing.
+/// cage's rest points. Dents apply in record order. A dent compresses its crush zone along its
+/// direction: the cage's outermost point near the dent's axis marks the body's face there;
+/// the face goes back by the dent's depth (with the falloff across the hit), and every point
+/// within the zone (`Dent::zone_m`) behind the face goes back in proportion, less the deeper
+/// it lies, so the zone shortens evenly and no point passes another. Points behind the zone,
+/// or outside the footprint, stay. Pressing the zone rather than flattening the front onto the
+/// depth keeps the move smooth across neighbouring cage points, which the vertices' weights
+/// average. A point only ever moves inward: a dent that would press a point no further along
+/// its direction than it already is leaves it, so the same hit twice, or a smaller one after
+/// it, changes nothing.
 pub fn cage_offsets(rest: &[[f32; 3]], dents: &[Dent]) -> Vec<[f32; 3]> {
     let pts: Vec<DVec3> = rest.iter().map(|p| DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)).collect();
     let mut moved = vec![DVec3::ZERO; pts.len()];
@@ -392,8 +401,10 @@ pub fn cage_offsets(rest: &[[f32; 3]], dents: &[Dent]) -> Vec<[f32; 3]> {
         let Some(face) = geo.iter().filter(|(_, across)| *across < d.radius_m).map(|(along, _)| *along).min_by(f64::total_cmp) else {
             continue;
         };
+        let zone = d.zone_m.max(d.depth_m);
         for (m, (along, across)) in moved.iter_mut().zip(&geo) {
-            let target = d.depth_m * falloff(across / d.radius_m) - (along - face);
+            let behind = along - face;
+            let target = if behind < zone { d.depth_m * falloff(across / d.radius_m) * (1.0 - behind.max(0.0) / zone) } else { 0.0 };
             let now = m.dot(n);
             if target > now {
                 *m += n * (target - now);
@@ -577,7 +588,30 @@ mod tests {
     }
 
     fn dent_at(point: DVec3, inward: DVec3, depth: f64, radius: f64) -> Dent {
-        Dent { time_s: 0.0, point, inward, energy_j: 1.0, width_m: 0.5, depth_m: depth, radius_m: radius }
+        Dent { time_s: 0.0, point, inward, energy_j: 1.0, width_m: 0.5, depth_m: depth, radius_m: radius, zone_m: 0.6 }
+    }
+
+    #[test]
+    fn crash_marks_the_crush_zone_shortens_evenly() {
+        // Points on the dent's axis, 5 cm apart from the face back past the zone.
+        let line: Vec<[f32; 3]> = (0..20).map(|k| [0.0, 0.5, 2.3 - 0.05 * k as f32]).collect();
+        let d = dent_at(DVec3::new(0.0, 0.5, 2.3), DVec3::NEG_Z, 0.4, 0.6);
+        let moved = cage_offsets(&line, &[d]);
+        let z: Vec<f64> = line.iter().zip(&moved).map(|(p, m)| (p[2] + m[2]) as f64).collect();
+        // The face goes back by the depth; behind the zone nothing moves; between, the zone
+        // shortens from 0.6 m to 0.2 m evenly, every point keeping its place in the order.
+        assert!((z[0] - (2.3 - 0.4)).abs() < 1e-6, "{}", z[0]);
+        for k in 12..20 {
+            assert_eq!(moved[k], [0.0; 3], "{k}");
+        }
+        for k in 0..12 {
+            let behind = 0.05 * k as f64;
+            assert!((moved[k][2] as f64 + 0.4 * (1.0 - behind / 0.6)).abs() < 1e-6, "{k}");
+        }
+        assert!(z.windows(2).all(|w| w[1] < w[0]), "{z:?}");
+        // A dent as deep as its zone flattens the zone onto the back of it, and no further.
+        let full = cage_offsets(&line, &[Dent { depth_m: 0.6, ..d }]);
+        assert!(line.iter().zip(&full).all(|(p, m)| p[2] + m[2] >= p[2].min(2.3 - 0.6) - 1e-5));
     }
 
     #[test]
