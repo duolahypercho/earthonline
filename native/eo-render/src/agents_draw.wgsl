@@ -201,6 +201,18 @@ fn agent_vs(
 const AG_CM7_RUBBER_NEW: vec3<f32> = vec3<f32>(0.0376, 0.0379, 0.0386);
 const AG_CM7_RUBBER_ROUGH: f32 = 0.7;
 const AG_CM7_TYRE_BLOOM: vec3<f32> = vec3<f32>(0.0532, 0.0432, 0.0315);
+// (car-wheels.json car/tread/wear-bars, car/tread/<type> new_depth_mm as their records)
+// The wear bars rise AG_CM7_TWI_MM above the groove floor on AG_CM7_TWI_COUNT tiles a
+// turn; the recorded height is a share AG_CM7_TWI_MM / depth of a type's new tread depth.
+const AG_CM7_TWI_MM: f32 = 1.6;
+const AG_CM7_TWI_COUNT: f32 = 6.0;
+const AG_CM7_TREAD_DEPTH_PASSENGER: f32 = 7.94;
+const AG_CM7_TREAD_DEPTH_LIGHT_TRUCK: f32 = 9.52;
+const AG_CM7_TREAD_DEPTH_BUS_TRUCK: f32 = 16.67;
+// Set in a record-rubber tyre fragment while CM3's age layer runs (see `case 3u` and
+// `CAR_WEAR_SURFACE`): its role is held at brake's during that call, which has the tyre's
+// dirt and mark weights but no sun-fade bloom, and restored to tyre afterward.
+var<private> ag_cm7_bloom_guard: bool = false;
 const AG_CM7_ROTOR_TRACK_IN: vec2<f32> = vec2<f32>(0.57, 0.653);
 const AG_CM7_ROTOR_TRACK_OUT: f32 = 0.984;
 const AG_CM7_ROTOR_IRON: vec3<f32> = vec3<f32>(0.53, 0.513, 0.494);
@@ -252,19 +264,27 @@ fn ag_cm7_caliper(g: ptr<function, AgSurf>, a: AgAgent, dust: f32, grain: f32, r
 
 // What the maps found at a tyre's pixel: `part` 0 none (drawn as before), 1 the tread's
 // face, 2 a sidewall; `walled` the body's tyre is in the table (its sidewall lettering is
-// the map's, not `ag_car_glyph`'s).
+// the map's, not `ag_car_glyph`'s). `height` hao R (sidewall 0..1 over its relief range,
+// tread 0 groove floor..1 top); `ink` hao B (tread void / sidewall size-code lettering);
+// `rib` hao A (sidewall ribs / tread wear-bar footprint gated to the TWI tiles); `bar_lift`
+// a wear bar's height as a share of the type's new tread depth.
 struct AgCm7Tyre {
     part: u32,
     walled: bool,
+    height: f32,
+    ink: f32,
+    rib: f32,
+    bar_lift: f32,
 };
 
 // (`--car-wheel-master`) A tyre pixel's maps: which measured tyre of the wheel `wi` it is on
 // (the table, by model and level of detail), where on that tyre's tread or sidewall map it
 // lies (projected per pixel in the wheel's frame: `q` from the pivot, the steer undone,
-// `tw` the angle with the spin undone), its occlusion (levels 0 and 1) and its normal
-// (level 0, fading out from 15 to 22 m). Level 2 and the box: nothing.
+// `tw` the angle with the spin undone), its occlusion (levels 0 and 1), the hao masks
+// (level 0 for the wear bars) and its normal (level 0, fading out from 15 to 22 m).
+// Level 2 and the box: nothing.
 fn ag_cm7_tyre(g: ptr<function, AgSurf>, a: AgAgent, lod: u32, q: vec3f, piv: vec3f, wi: u32, tw: f32, dist: f32) -> AgCm7Tyre {
-    var t = AgCm7Tyre(0u, false);
+    var t = AgCm7Tyre(0u, false, 1.0, 0.0, 0.0, 0.0);
     let dir = ag_cm7_texel(a.model * 5u + min(lod, 1u) * 2u + (wi >> 1u));
     let pair = select(dir.xy, dir.zw, (wi & 1u) != 0u);
     let count = u32(pair.y);
@@ -362,7 +382,35 @@ fn ag_cm7_tyre(g: ptr<function, AgSurf>, a: AgAgent, lod: u32, q: vec3f, piv: ve
     let widest = max(max(length(gx), length(gy)) * side_px, 1e-6);
     let grow = select(1., max(1., 4. / widest), lod == 1u);
     let hao = textureSampleGrad(ag_cm7_maps, kit_sampler, uv, layer + 1, gx * grow, gy * grow);
-    (*g).s.ao = (*g).s.ao * hao.g;
+    t.height = hao.r;
+    if (t.part == 1u) {
+        // tread: B is the void mask and A the wear-bar footprint, shown on the TWI count
+        // tiles nearest equal spacing a turn (every tread_tiles / count tile); the bars are
+        // resolved at level 0 only (level 1 is the occlusion alone)
+        let nt = max(round(head.z), AG_CM7_TWI_COUNT);
+        let tile_i = floor(fract(tw / 6.2831853) * nt);
+        let j = clamp(floor((tile_i + 0.5) * AG_CM7_TWI_COUNT / nt), 0., AG_CM7_TWI_COUNT - 1.);
+        let twi = select(0., 1., tile_i == floor((j + 0.5) * nt / AG_CM7_TWI_COUNT));
+        let bar = select(0., 1., lod == 0u) * saturate(hao.a) * twi;
+        let kind = u32(head.x + 0.5) / 4u;
+        var depth = AG_CM7_TREAD_DEPTH_PASSENGER;
+        if (kind == 1u) {
+            depth = AG_CM7_TREAD_DEPTH_LIGHT_TRUCK;
+        } else if (kind >= 2u) {
+            depth = AG_CM7_TREAD_DEPTH_BUS_TRUCK;
+        }
+        t.ink = saturate(hao.b);
+        t.rib = bar;
+        t.bar_lift = clamp(AG_CM7_TWI_MM / depth, 0., 1.);
+        // a bar standing bar_lift of the depth above the groove floor takes that share of
+        // the floor's baked occlusion away (the map's G was baked with the bar flat)
+        let raised = 1. - (1. - hao.g) * (1. - t.bar_lift);
+        (*g).s.ao = (*g).s.ao * mix(hao.g, raised, bar);
+    } else {
+        t.ink = saturate(hao.b); // sidewall: the size code's letters
+        t.rib = saturate(hao.a); // sidewall: the raised ribs
+        (*g).s.ao = (*g).s.ao * hao.g;
+    }
     let fade = select(1. - smoothstep(15., 22., dist), 0., lod != 0u);
     if (fade > 0.) {
         let m = textureSampleGrad(ag_cm7_maps, kit_sampler, uv, layer, gx, gy).xyz * 2. - 1.;
@@ -1828,6 +1876,14 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         sky_coat_rough = g.s.rough;
     }
     // CAR_WEAR_SURFACE
+// sf:CAR_WHEEL_MASTER+
+    if (ag_cm7_bloom_guard) {
+        // (`--car-wheel-master`) the tyre's role back after CM3's age layer (above)
+        let role_bits = 15u << AG_ROLE_SHIFT;
+        g.m.flags = (g.m.flags & ~role_bits) | (AG_ROLE_TYRE << AG_ROLE_SHIFT);
+        ag_cm7_bloom_guard = false;
+    }
+// sf:end
     // CAR_DECALS_SURFACE
     // CAR_DAMAGE_SURFACE
     // (`--people-shading`) a person's skin, cloth and hair; compiled out without it.
@@ -3715,6 +3771,34 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             if (base.layer != -2) {
                 c = mix(AG_CM7_RUBBER_NEW, AG_CM7_TYRE_BLOOM, select(age, 0., tread_face));
                 ro = AG_CM7_RUBBER_ROUGH;
+            }
+            // the hao masks (build_treads.py: height, occlusion, void or lettering, wear bar or
+            // rib), estimate, measured in CM7: the tread's void floor and groove walls (B and
+            // the height's low relief) go to the carbon-black base rubber and a duller
+            // roughness; the raised TWI bars (A on the selected tiles) keep new rubber and
+            // its roughness; the sidewall's own-compound letters and ribs (B and A,
+            // car/tyre/rubber lettering_same_compound) read a little darker and rougher (0.85,
+            // the old lettering roughness) than the moulded surface
+            if (cm7.part == 1u) {
+                let void_m = saturate(max(cm7.ink, (1.0 - cm7.height) * 0.5));
+                c = mix(c, AG_CAR_RUBBER, void_m * 0.6);
+                ro = mix(ro, 0.9, void_m * 0.4);
+                c = mix(c, AG_CM7_RUBBER_NEW, cm7.rib * 0.5);
+                ro = mix(ro, AG_CM7_RUBBER_ROUGH, cm7.rib * 0.5);
+            } else if (cm7.part == 2u) {
+                let ink = max(cm7.ink, cm7.rib);
+                c = mix(c, AG_CAR_RUBBER, ink * 0.35);
+                ro = mix(ro, 0.85, ink * 0.5);
+            }
+            if (base.layer != -2) {
+                // (`--car-wheel-master`) CM3's age layer (car_age.wgsl) blooms every tyre
+                // surface toward AG_WEAR_TYRE_BLOOM; the wheels' records own the sidewall's
+                // bloom and keep the tread new, so lend CM3 the brake role for its call (its
+                // role weights equal the tyre's for every tell but sun fade, which is 0) and
+                // give the tyre's role back after `CAR_WEAR_SURFACE`
+                let role_bits = 15u << AG_ROLE_SHIFT;
+                (*g).m.flags = ((*g).m.flags & ~role_bits) | (AG_ROLE_BRAKE << AG_ROLE_SHIFT);
+                ag_cm7_bloom_guard = true;
             }
 // sf:end
 // sf:CAR_WHEEL_MASTER-

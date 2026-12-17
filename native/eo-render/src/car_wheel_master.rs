@@ -17,15 +17,22 @@
 //!   (eo-agents `automotive::treads`, data/vehicle-treads.json) gets its type's sidewall
 //!   map, and its tread map where the list lays one on the tread face (`tread_face` "on":
 //!   12 bodies today), projected per pixel in the wheel's frame (the fleet has no UV0) by
-//!   the measured radii, band, tiles and knots. Level of detail 0 takes the normal and the
-//!   occlusion, the normal fading out from 15 to 22 m; level 1 the occlusion only, from
-//!   the 4096 map's mip 4 down; level 2 and the box nothing. The maps are bound from their
-//!   mip 2 (1024 x 1024, 0.2 mm a texel across a passenger tread) as BC7 where the device
-//!   has it, built once and kept in the cache (`<cache>/vehicle-treads/`). A type whose
-//!   maps are not fetched draws its tyres without them, with one line saying so.
+//!   the measured radii, band, tiles and knots. The maps' hao channels are read too:
+//!   R height (the tread's low relief and the wear bars' lift), B void on the tread and
+//!   the size code's lettering on the sidewall, A the wear-bar footprint (on
+//!   `AG_CM7_TWI_COUNT` tiles a turn, rising `AG_CM7_TWI_MM` over the type's new depth) and
+//!   the sidewall ribs. Level of detail 0 takes the normal, the hao channels and the
+//!   occlusion, the normal fading out from 15 to 22 m; level 1 the occlusion and hao
+//!   channels, from the 4096 map's mip 4 down; level 2 and the box nothing. The maps are
+//!   bound from their mip 2 (1024 x 1024, 0.2 mm a texel across a passenger tread) as BC7
+//!   where the device has it, built once and kept in the cache (`<cache>/vehicle-treads/`).
+//!   A type whose maps are not fetched draws its tyres without them, with one line saying so.
 //! - The rubber: car-wheels.json car/tyre/rubber's new colour and roughness, the sidewall
 //!   browned toward the bloom by the car's age (a plain per-car input until CM3's car
-//!   state lands); the tread's face stays new.
+//!   state lands); the tread's face stays new. With CM3's age layer compiled, the record
+//!   tyre lends its role to the brake's for that one call: `car-age.json`'s role vectors
+//!   agree between them for every tell but sun fade (0 for brake), so CM3's tyre bloom
+//!   does not stack on the records' sidewall-only bloom or brown the tread.
 //! - The brakes: the rotor's swept track from 0.57 R in front and 0.653 R behind to
 //!   0.984 R (the bake's B channel raw, the shader clearing its own track), its rust the
 //!   records' colour at roughness 1, the swept face the records' iron, and a car parked
@@ -458,5 +465,51 @@ mod tests {
         assert_eq!(level_bytes(4, true), 16);
         assert_eq!(level_bytes(4, false), 64);
         assert_eq!(MAP_SIZE >> (MAP_LEVELS - 1), 4);
+    }
+
+    /// The tyre masks' constants (the wear bars and each type's new tread depth) are the
+    /// wheels' records' values, and the masks and the bloom guard are in the switch's
+    /// `// sf:CAR_WHEEL_MASTER+` blocks only (off: every line stripped).
+    #[test]
+    fn car_wheel_master_tyre_masks_are_recorded_and_behind_the_switch() {
+        use crate::look::{ShaderFeatures, sf_select, with_shader_features};
+        let raw = include_str!("agents_draw.wgsl");
+        let set = treads::wheel_records().unwrap();
+        for name in [
+            "AG_CM7_TWI_MM",
+            "AG_CM7_TWI_COUNT",
+            "AG_CM7_TREAD_DEPTH_PASSENGER",
+            "AG_CM7_TREAD_DEPTH_LIGHT_TRUCK",
+            "AG_CM7_TREAD_DEPTH_BUS_TRUCK",
+        ] {
+            let line = raw.lines().find(|l| l.starts_with(&format!("const {name}: f32 = "))).unwrap_or_else(|| panic!("{name}: declared in agents_draw.wgsl"));
+            let value: f32 = line.split('=').nth(1).unwrap().trim().trim_end_matches(';').parse().unwrap();
+            let (_, _, param) = set.shader_constants().find(|(w, _, _)| *w == name).unwrap_or_else(|| panic!("{name}: no car-wheels.json record"));
+            assert_eq!(value.to_bits(), (param.number().unwrap() as f32).to_bits(), "{name}: the shader's value is its record's");
+        }
+        let features = ShaderFeatures { car_materials: true, ..ShaderFeatures::NONE };
+        for (on, kept) in [(false, false), (true, true)] {
+            let src = with_car_wheel_master(on, || with_shader_features(features, || sf_select(raw)));
+            for needle in ["fn ag_cm7_tyre(", "AG_CM7_TWI_MM", "ag_cm7_bloom_guard", "cm7.ink", "cm7.rib"] {
+                assert_eq!(src.contains(needle), kept, "switch {on}: {needle}");
+            }
+        }
+    }
+
+    /// The bloom guard lends CM3's age layer the brake role: `car-age.json`'s role vectors
+    /// must match the tyre's for every tell except sun fade, which is 0 for the brake (no
+    /// `AG_WEAR_TYRE_BLOOM` mixed over the records' rubber).
+    #[test]
+    fn car_wheel_master_bloom_guard_keeps_cm3_tyre_dirt_without_bloom() {
+        let set = eo_assets::material_record::RecordSet::parse(eo_agents::automotive::wear::CAR_AGE).unwrap();
+        let roles = set.get("car/wear/roles").unwrap();
+        for tell in ["dust", "film", "spots", "prints", "swirls", "chips", "dings", "clearcoat", "mask_trust"] {
+            let v = roles.param(tell).unwrap().value.components().unwrap();
+            assert_eq!(v.len(), 16, "{tell}: a role vector");
+            assert_eq!(v[3], v[12], "{tell}: the brake role's weight equals the tyre's");
+        }
+        let fade = roles.param("sun_fade").unwrap().value.components().unwrap();
+        assert_eq!(fade[3], 1.0, "the old CM3 tyre bloom");
+        assert_eq!(fade[12], 0.0, "no CM3 bloom under the wheels' records");
     }
 }
