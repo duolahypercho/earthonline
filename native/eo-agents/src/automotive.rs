@@ -222,6 +222,7 @@ pub static INSTANCES: [Instance;164] = [
 pub mod masks;
 pub(crate) mod registration;
 mod surface;
+pub mod wear; // (CM3, `--car-wear`) each car's age and dirt, from its id
 pub use surface::*;
 
 pub fn find(name: &str) -> Option<&'static Instance> {
