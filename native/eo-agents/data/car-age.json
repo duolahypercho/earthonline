@@ -1,0 +1,219 @@
+{
+ "schema": "eo-material-records/1",
+ "set": "car-age",
+ "about": "CM3 (Docs/CAR-MATERIALS-PLAN.md): how old San Francisco's cars are, how often they are washed, and how fast each tell of age and dirt grows. Read by eo-agents automotive/wear.rs, which turns a car's id into its state and its state into one level per tell. Values marked wgsl are read by the imperfections layer of agents_draw.wgsl (after CM2). Role vectors: 16 slots, 0 the painted body, 1-14 the vehicle roles (1 glass, 2 tint, 3 tyre, 4 plate, 5 chrome and mirrors, 6 lens, 7 interior, 8 wheel, 9 trim, 10 reflector, 11 emergency, 12 brake, 13 livery, 14 badge), 15 an unpainted body part. Today's grime constants stay in car-finishes.json (car/look/imperfections) until this layer replaces their paths behind --car-wear.",
+ "records": [
+  {
+   "id": "car/wear/fleet",
+   "master": "imperfections",
+   "note": "The model-year mix of San Francisco's light-duty vehicles. Data in ~/Code/earth/car-materials-evidence/downloads/cm3-dmv/ (SOURCES.md); tables made by cm3/tools/dmv_sf.py and dmv_table.py. The mix is taken as the fleet's at any game date (a steady state): a car's age does not grow with the game's calendar.",
+   "params": {
+    "model_year_first": {"value": 1975, "source": "derived: the geometric tail below is cut at 1975, where its share is under 0.06 % a year; the rest of the bucket (0.51 %) is counted as 1975"},
+    "model_year_last": {"value": 2026, "source": "measured: the newest model year in the 1/1/2026 DMV snapshot for ZIP codes 941xx, Duty Light"},
+    "snapshot_year": {"value": 2026.0, "unit": "year", "source": "measured: the snapshot's date, as of 1/1/2026 (Date column 12/31/2025)"},
+    "model_year_shares": {
+     "value": [0.005121,0.000589,0.000657,0.000733,0.000817,0.000911,0.001016,0.001133,0.001264,0.001409,0.001571,0.001752,0.001954,0.002179,0.00243,0.002709,0.003021,0.003369,0.003757,0.004189,0.004671,0.005209,0.005809,0.006477,0.007223,0.008054,0.008981,0.010015,0.011168,0.012453,0.013887,0.015485,0.017267,0.019255,0.021471,0.023943,0.026699,0.033514,0.041109,0.041165,0.051347,0.051464,0.055748,0.057505,0.055337,0.048175,0.054989,0.05216,0.065981,0.063632,0.057579,0.011645],
+     "bounds": [0, 1],
+     "source": "derived: California DMV, Vehicle Fuel Type Count by Zip Code (data.ca.gov), snapshot as of 1/1/2026, ZIP 941xx, Duty Light, 410,813 vehicles. Model years 2012-2026 are the snapshot's own counts; its <2012 bucket (106,257) is split as count(2011 - k) = c q^k with c = 13,768 x 17,777 / 22,315 (the 2012-to-2011 step of the 1/1/2019 snapshot, which lists those years one by one) = 10,968 and q = 1 - c / 106,257 = 0.8968. Shares of model years 1975 to 2026 in order",
+     "note": "The tail's shape is an assumption: the 1/1/2019 snapshot had 29.8 % of San Francisco's vehicles in its <2006 bucket, far above the national survival curve (NHTSA DOT HS 809 952), so old cars survive longer here than that curve says"
+    },
+    "sale_start_years_before": {"value": 0.5, "unit": "year", "source": "estimate, measured in CM3: a model year goes on sale about mid-way through the year before its name; 40 CFR 85.2304 lets it start on 2 January of that year"},
+    "sale_end_years_after": {"value": 1.0, "unit": "year", "source": "estimate, measured in CM3: the last of a model year sells by the end of its named year"}
+   }
+  },
+  {
+   "id": "car/wear/washing",
+   "master": "imperfections",
+   "note": "Wash intervals. Text extract in cm3/research-tools/text/ica-2018-au.txt, page 8.",
+   "params": {
+    "interval_days": {"value": [7, 10, 30, 60, 182, 365, 730], "unit": "day", "source": "derived: the survey's answers as intervals: once a week or more, a few times a month (three), once a month, every couple of months, every six months or so, only once a year; the last bin (not washed in a year) is an estimate, measured in CM3"},
+    "interval_shares": {"value": [0.057, 0.1996, 0.2471, 0.3042, 0.1141, 0.038, 0.04], "bounds": [0, 1], "source": "derived: International Carwash Association, 2018 Australian Car Wash Consumer Study, United States PRO washers (N = 1281): 6, 21, 26, 32, 12 and 4 % (sum 101) scaled to 0.96, and 0.04 not washed in the past year (the study: over 95 % washed at least once in the past year)"},
+    "home_share": {"value": 0.3, "bounds": [0, 1], "source": "International Carwash Association, 2018 Australian Car Wash Consumer Study, page 6: 30 % of United States respondents washed at home most often"}
+   }
+  },
+  {
+   "id": "car/wear/rain",
+   "master": "imperfections",
+   "note": "San Francisco's rain calendar: each game day rains (or not) by a hash of the date shared by every client, with each month's odds from the normals. Files in downloads/cm3-dirt/noaa-normals/.",
+   "params": {
+    "wet_days": {"value": [11.2, 10.8, 10.8, 6.8, 4.0, 1.6, 0.7, 1.1, 1.2, 3.5, 7.9, 11.6], "unit": "days a month", "source": "NOAA NCEI U.S. Climate Normals 1991-2020, SAN FRANCISCO DWTN (USW00023272): days with at least 0.01 in of precipitation, January to December"},
+    "cleaning_days": {"value": [8.0, 7.9, 6.7, 4.2, 2.1, 0.6, 0.0, 0.1, 0.3, 2.0, 4.8, 8.0], "unit": "days a month", "source": "NOAA NCEI U.S. Climate Normals 1991-2020, SAN FRANCISCO DWTN (USW00023272): days with at least 0.10 in of precipitation, January to December"},
+    "cleaning_mm": {"value": 2.5, "unit": "mm", "source": "Mejia and Kleissl 2013, Solar Energy 95, 357-363: a rain of 0.1 in (2.5 mm) or more cleans soiled panels"},
+    "too_light_mm": {"value": 0.3, "unit": "mm", "source": "Micheli and Muller 2017, Progress in Photovoltaics 25, 291-307: rain of 0.3 mm or less does not clean"},
+    "resistant_share": {"value": 0.2, "bounds": [0, 1], "source": "derived: Cuddihy and Willis 1984, JPL Publication 84-72, Table 1: at the coastal Point Vicente site the rain-resistant layers (A and B) to the rain-removable layer (C) are 1 : 4, so a cleaning rain leaves 1/5 of the dust"}
+   }
+  },
+  {
+   "id": "car/wear/dust",
+   "master": "imperfections",
+   "note": "Airborne dust on the car's tops and sides. Coverage = 1 - exp(-rate x effective days), where the effective days count every day since the wash for the rain-resistant share and only the days since the last cleaning rain for the rest. Dust and road film are drawn as a density (opacity = level x (1 - grain / 2 + grain x mask), so the mean is the level and the scan only varies it); spots, prints, chips and swirls as thresholds (the texels at or above 1 - level). Texture: wear-scan.png R (ambientCG SurfaceImperfections015, CC0).",
+   "params": {
+    "colour": {"value": [0.2855, 0.238, 0.188], "unit": "linear reflectance", "bounds": [0, 1], "wgsl": "AG_WEAR_DUST_COLOUR", "source": "derived: USGS data release doi:10.5066/P9LSN4W3 (Katoski, Gellis, Cashman 2021), street dust sieved below 63 um, mean reflectance 18.2, 19.4, 22.2, 25.4, 27.6, 29.5 % in 50 nm bands from 400 to 700 nm; blue 400-500, green 500-600, red 600-700 band means"},
+    "tile_m": {"value": 1.0, "unit": "m", "wgsl": "AG_WEAR_DUST_TILE_M", "source": "estimate, measured in CM3: the scan's grain (patches of 1-3 cm) against close photographs of dusty paint"},
+    "soft": {"value": 0.15, "bounds": [0.01, 0.5], "wgsl": "AG_WEAR_DUST_SOFT", "source": "estimate, measured in CM3: the width of a threshold's edge on the rank-equalised masks (spots, prints)"},
+    "grain": {"value": 0.8, "bounds": [0, 2], "wgsl": "AG_WEAR_DUST_GRAIN", "source": "estimate, measured in CM3: opacity = level x (1 - grain / 2 + grain x mask), so the mean is the level; the first preview's saturate(2 x level x mask) drew 5-10 cm blotches where photographs show a fine, even haze"}
+   },
+   "wet": {
+    "darken": {"value": 0.55, "bounds": [0, 1], "wgsl": "AG_WEAR_DUST_WET", "source": "estimate, measured in CM3: wet dust's reflectance over dry (water fills the pores)"}
+   },
+   "age": {
+    "rate_top": {"value": 0.006, "unit": "1/day", "source": "derived: Mejia and Kleissl 2013, Table 1: California panels tilted under 5 degrees lose 0.18 % a day (0.0018) between rains; Smestad et al. 2020, Scientific Reports 10:58: after 8 weeks at San Jose, CA, 0.06 of the glass covered (100x) for a 0.018 loss, 3.33 coverage a unit of loss; 0.0018 x 3.33"},
+    "side_factor": {"value": 0.033, "bounds": [0, 1], "source": "derived: Garg (cited by Mejia and Kleissl 2013): 30 days took horizontal glass from 90 to 30 % transmittance and vertical glass from 90 to 88 %, 2 / 60"}
+   }
+  },
+  {
+   "id": "car/wear/road-film",
+   "master": "imperfections",
+   "note": "Tyre spray and road dirt: heaviest low on the body, behind each wheel and on a square back. Level = 1 - exp(-(days since the wash + wet_day_weight x wet days since the wash) / days_to_form); rain does not clean it. Textures: wear-scan.png G specks (SurfaceImperfections019) and B run-off streaks (SurfaceImperfections003), both ambientCG CC0.",
+   "params": {
+    "colour": {"value": [0.217, 0.1865, 0.1585], "unit": "linear reflectance", "bounds": [0, 1], "wgsl": "AG_WEAR_FILM_COLOUR", "source": "derived: USGS data release doi:10.5066/P9LSN4W3, street dust unsieved, mean reflectance 15.6, 16.1, 17.6, 19.7, 21.1, 22.3 % in 50 nm bands from 400 to 700 nm; band means as for dust"},
+    "full_below_m": {"value": 0.4, "unit": "m", "wgsl": "AG_WEAR_FILM_LOW_M", "source": "Karbasi 2018 (stone-chip dissertation, Cuvillier): the stone-chip zone SZ2 reaches 400 mm above the ground"},
+    "none_above_m": {"value": 0.95, "unit": "m", "wgsl": "AG_WEAR_FILM_TOP_M", "source": "estimate, measured in CM3: Gaylard et al. 2017 (Proc. IMechE D 231(9)) put body-side soiling below the door handles; the handles' height is estimated"},
+    "behind_wheel_m": {"value": [0.5, 1.0], "unit": "m", "wgsl": "AG_WEAR_FILM_BEHIND_M", "source": "Karbasi 2018: thrown stones land 0.5-1 m behind the tyre"},
+    "square_back": {"value": 1.5, "bounds": [1, 3], "wgsl": "AG_WEAR_FILM_SQUARE_BACK", "source": "estimate, measured in CM3: Gaylard et al. 2017 find square-backed bodies soil their rear worst; the factor is estimated"},
+    "specks_tile_m": {"value": 0.5, "unit": "m", "wgsl": "AG_WEAR_SPECKS_TILE_M", "source": "estimate, measured in CM3: specks of 0.5-2 mm"},
+    "streaks_tile_m": {"value": 1.0, "unit": "m", "wgsl": "AG_WEAR_STREAKS_TILE_M", "source": "estimate, measured in CM3: run-off streaks a panel tall"},
+    "falloff_power": {"value": 2, "bounds": [1, 4], "wgsl": "AG_WEAR_FILM_FALLOFF", "source": "estimate, measured in CM3: the film's thinning between full_below_m and none_above_m, as a power of the smooth ramp (heavier low)"},
+    "max_cover": {"value": 0.6, "bounds": [0, 1], "source": "estimate, measured in CM3: the most the film hides of the paint below full_below_m (the first preview, at 1, read grey to the door handles where photographs keep the paint's colour)"},
+    "grain": {"value": 0.8, "bounds": [0, 2], "wgsl": "AG_WEAR_FILM_GRAIN", "source": "estimate, measured in CM3: opacity = level x (1 - grain / 2 + grain x mask), so the mean is the level"}
+   },
+   "wet": {
+    "darken": {"value": 0.6, "bounds": [0, 1], "wgsl": "AG_WEAR_FILM_WET", "source": "estimate, measured in CM3: wet road film's reflectance over dry"}
+   },
+   "age": {
+    "days_to_form": {"value": 45, "unit": "day", "source": "derived: Cuddihy and Willis 1984: a rain-resistant film forms in 30 to 60 days; the middle"},
+    "wet_day_weight": {"value": 5, "source": "estimate, measured in CM3: one day of tyre spray in the wet against dry days"}
+   }
+  },
+  {
+   "id": "car/wear/water-spots",
+   "master": "imperfections",
+   "note": "Spots left where drops dried. Level (the share of the texture's spots shown, by rank) = 1 - exp(-wet days since the wash / events_to_cover); a home wash left to dry leaves tap-water spots. Spots hide while the car is wet. Texture: wear-scan.png A, generated discs of spot_mm covering max_cover of the tile at level 1 (the scanned spots of ambientCG SurfaceImperfections001 merged into centimetre blotches when thresholded, in the first preview).",
+   "params": {
+    "spot_mm": {"value": [1.4, 2.7], "unit": "mm", "source": "derived: drops of 1-2 mm (Cann and White 2021, J. Hydrometeorology 22, 1783: coastal Northern California rain has few drops over 1 mm) resting at the clear coat's 76-82 degree contact angle (US 6,562,903) spread to 1.37-2.74 mm (spherical cap of the same volume)"},
+    "tile_m": {"value": 0.25, "unit": "m", "wgsl": "AG_WEAR_SPOTS_TILE_M", "source": "derived: make_wear_textures.py draws the spots in a 0.25 m tile"},
+    "tap_over_rain": {"value": 27, "source": "derived: SFPUC 2025 water quality report: San Francisco tap water 95 mg/L dissolved solids; Bay Area rain about 3.5 mg/L (5 uS/cm); 95 / 3.5"},
+    "tap_level": {"value": 0.3, "bounds": [0, 1], "source": "estimate, measured in CM3: the spot level a home wash left to dry leaves"},
+    "max_cover": {"value": 0.25, "bounds": [0, 1], "source": "estimate, measured in CM3: the share of a panel dried spots cover at most; make_wear_textures.py draws that many spots"}
+   },
+   "age": {
+    "events_to_cover": {"value": 3, "unit": "wet days", "source": "estimate, measured in CM3"}
+   }
+  },
+  {
+   "id": "car/wear/fingerprints",
+   "master": "imperfections",
+   "note": "Prints and smudges round the handles, the boot lid's edge and the side glass, on faces steeper than 45 degrees (the first preview put them on the bonnet, which sits in the same height band). Level = 1 - exp(-days since the wash / days_to_cover). Texture: wear-marks.png R (ambientCG Fingerprints002, CC0; ridge period 7.72 texels).",
+   "params": {
+    "tile_m": {"value": 0.244, "unit": "m", "wgsl": "AG_WEAR_PRINTS_TILE_M", "source": "derived: a ridge period of 0.46 mm (an estimate, measured in CM3) over the scan's measured 7.72 texels, times 4096 texels"},
+    "band_m": {"value": [0.8, 1.15], "unit": "m", "wgsl": "AG_WEAR_PRINTS_BAND_M", "source": "estimate, measured in CM3: the height of door handles and of hands on a boot lid"},
+    "max_cover": {"value": 0.35, "bounds": [0, 1], "source": "estimate, measured in CM3: the share of the handle band that prints and smudges cover at most"}
+   },
+   "age": {
+    "days_to_cover": {"value": 14, "unit": "day", "source": "estimate, measured in CM3"}
+   }
+  },
+  {
+   "id": "car/wear/swirls",
+   "master": "imperfections",
+   "note": "Fine wash scratches that show as rings round the sun's reflection. Each wash keeps (retained ^ (1 / cycles)) of the gloss the lab test leaves, less what sun-warmed clear coat flows back; the level is the gloss lost. Texture: wear-marks.png B, A (generated: arcs, direction and rank).",
+   "params": {
+    "tile_m": {"value": 1.0, "unit": "m", "wgsl": "AG_WEAR_SWIRL_TILE_M", "source": "derived: make_wear_textures.py draws the scratches in a 1 m tile"}
+   },
+   "age": {
+    "lab_retained": {"value": 0.68, "bounds": [0, 1], "source": "Covestro 2021 clear-coat benchmark: standard 2K polyurethane clear coat keeps 68 % (51-87) of its 20-degree gloss after the ISO 20566 laboratory car wash"},
+    "lab_cycles": {"value": 10, "source": "ISO 20566 (Amtec-Kistler laboratory car wash): 10 wash cycles"},
+    "reflow": {"value": 0.4375, "bounds": [0, 1], "source": "derived: Covestro 2021: after 2 h at 60 C the same coat is back to 82 %, (82 - 68) / (100 - 68) of the loss"},
+    "washes_per_cycle": {"value": 1.0, "source": "estimate, measured in CM3: one real wash for one laboratory cycle"}
+   }
+  },
+  {
+   "id": "car/wear/chips",
+   "master": "imperfections",
+   "note": "Stone chips on the bonnet's front, the front bumper and low behind the wheels, growing with miles driven. Level = density / the texture's density at rank 1. Texture: wear-marks.png G (generated: 4000 chips a square metre at rank 1, 0.25-3 mm).",
+   "params": {
+    "tile_m": {"value": 1.0, "unit": "m", "wgsl": "AG_WEAR_CHIP_TILE_M", "source": "derived: make_wear_textures.py draws the chips in a 1 m tile"},
+    "texture_per_dm2": {"value": 40, "unit": "1/dm2", "source": "derived: make_wear_textures.py, 4000 chips in its 1 m tile"},
+    "front_m": {"value": 0.15, "unit": "m", "wgsl": "AG_WEAR_CHIP_FRONT_M", "source": "estimate, measured in CM3: the depth of the bonnet's chipped front edge"},
+    "low_m": {"value": 0.4, "unit": "m", "wgsl": "AG_WEAR_CHIP_LOW_M", "source": "Karbasi 2018: the stone-chip zone SZ2 reaches 400 mm above the ground; half the stones fly below 200 mm"},
+    "diameter_mm": {"value": [0.25, 3.0], "unit": "mm", "source": "Karbasi 2018 (chips up to 1500 um) and SAE J400 (the gravelometer rates chips of 1-3 mm)"}
+   },
+   "age": {
+    "miles_by_age": {"value": [13533, 12989, 12466, 11964, 11482, 11020, 10577, 10151, 9742, 9350, 8974, 8613, 8266, 7933, 7614, 7308, 7014, 6731, 6460, 6200], "unit": "miles a year", "source": "NHTSA DOT HS 809 952 (Lu 2006), Table 1: passenger cars' yearly miles at ages 1 to 20; past 20 the last year's ratio (6200 / 6460) continues"},
+    "lifetime_per_dm2": {"value": 20, "unit": "1/dm2", "source": "estimate, measured in CM3: chips on the bonnet's front edge at 20 years' miles (Karbasi 2018: 200 km of chip track stands for a car's life)"},
+    "mileage_spread": {"value": [0.5, 1.5], "source": "estimate, measured in CM3: each car's miles against the table, uniform"}
+   }
+  },
+  {
+   "id": "car/wear/dings",
+   "master": "imperfections",
+   "note": "Door dings and bumper scuffs from parking, counted per car (a Poisson draw from its seed). CM11 adds its contact marks to the same count.",
+   "params": {
+    "bumper_band_m": {"value": [0.406, 0.508], "unit": "m", "wgsl": "AG_WEAR_BUMPER_BAND_M", "source": "49 CFR 581 (bumper standard): the impact line 16 to 20 in above the ground"},
+    "door_band_m": {"value": [0.75, 1.0], "unit": "m", "wgsl": "AG_WEAR_DOOR_BAND_M", "source": "estimate, measured in CM3: a door's widest point, where the next car's door strikes"}
+   },
+   "age": {
+    "reported_share": {"value": 0.6, "bounds": [0, 1], "source": "ValuePenguin 2022 survey: about 60 % of owners report damage to their parked car (low-quality survey; a floor only)"},
+    "ding_rate": {"value": 0.3, "unit": "1/year", "source": "estimate, measured in CM3: above the survey's floor of 0.115 a year (derived: -ln(1 - 0.6) over an 8-year ownership, itself an estimate)"},
+    "scuff_rate": {"value": 0.5, "unit": "1/year", "source": "estimate, measured in CM3: bumper corner scuffs from parallel parking on San Francisco streets"}
+   }
+  },
+  {
+   "id": "car/wear/clearcoat",
+   "master": "imperfections",
+   "note": "Clear coat that cracks, whitens and peels, on tops first. A car's onset age is a Weibull draw whose scale gives the share failed at 10 years; dark paint fails sooner (photo-oxidation), light metallic and blue paint of the 1989-2004 era sooner (UV through to the e-coat). After onset the failed area grows to max_area over spread_years; all of it chalks (an even matte, lighter, greyer coat) and peel_share of it peels in large patches. The first preview drew the failure as centimetre speckles, which no photograph shows.",
+   "params": {
+    "peel_share": {"value": 0.5, "bounds": [0, 1], "wgsl": "AG_WEAR_PEEL_SHARE", "source": "estimate, measured in CM3: of the failed area, the share that has peeled (the rest only chalks: matte, lighter, greyer), from the 2009 and 2011 photographs of one bonnet"},
+    "peel_tile_m": {"value": 4.0, "unit": "m", "wgsl": "AG_WEAR_PEEL_TILE_M", "source": "estimate, measured in CM3: the dust scan's large blotches at this tile give peeled patches of 10-40 cm, as in the 2011 photograph"},
+    "peel_mip": {"value": 4, "bounds": [0, 8], "wgsl": "AG_WEAR_PEEL_MIP", "source": "estimate, measured in CM3: the patches read from this mip of the dust channel, so their edges are smooth (at mip 0 the scan's fine grain broke them into speckles in the second preview)"},
+    "peel_contrast": {"value": 1.765, "bounds": [1, 4], "wgsl": "AG_WEAR_PEEL_CONTRAST", "source": "measured: wear-scan.png R box-filtered to mip 4 has standard deviation 0.1635 against 0.2887 for rank-uniform values; 0.2887 / 0.1635. After (v - 0.5) x contrast + 0.5, a threshold at 1 - c shows 0.074 of the surface at c = 0.1 and 0.268 at c = 0.3. Measure again whenever wear-scan.png changes"}
+   },
+   "age": {
+    "shape": {"value": 3, "source": "estimate, measured in CM3: a wear-out failure (Weibull shape above 1)"},
+    "era_model_years": {"value": [1989, 2004], "unit": "model year", "source": "Schoff 2004 (CoatingsTech): the delamination outbreaks of about 1989-2004 at the basecoat / e-coat interface, cured by a primer-surfacer"},
+    "era_fail_10y": {"value": 0.05, "bounds": [0, 1], "source": "Bauer 2002 (J. Coatings Technology): a system lasting 8 Florida years fails on about 5 % of US cars by 10 years"},
+    "modern_fail_10y": {"value": 0.015, "bounds": [0, 1], "source": "Bauer 2002: when the weakest colour meets 8 Florida years, 1-2 % fail"},
+    "dark_factor": {"value": 1.75, "bounds": [1, 3], "source": "Bauer 2002: dark colours photo-oxidise 1.5 to 2 times faster"},
+    "light_metallic_factor": {"value": 1.5, "bounds": [1, 3], "source": "estimate, measured in CM3: US patent 8,865,262 and BASF 2010 say light metallic, silver, blue and white pearl paints let more UV through to the e-coat; the factor is estimated (era cars only)"},
+    "climate_factor": {"value": 1.0, "source": "estimate, measured in CM3: San Francisco against the US mean; derived Florida-years per San Francisco year are 0.6-0.7, but the US mean is unknown"},
+    "dark_below": {"value": 0.11, "unit": "linear luminance", "bounds": [0, 1], "source": "estimate, measured in CM3: a dark colour is one under L* 40 (Y = ((40 + 16) / 116)^3 = 0.11)"},
+    "light_above": {"value": 0.3, "unit": "linear luminance", "bounds": [0, 1], "source": "estimate, measured in CM3: a light metallic is a metallic over L* 62 (Y 0.3), or a blue metallic"},
+    "spread_years": {"value": 3, "unit": "year", "source": "estimate, measured in CM3: dated photographs of one failing car"},
+    "max_area": {"value": 0.6, "bounds": [0, 1], "source": "estimate, measured in CM3"}
+   }
+  },
+  {
+   "id": "car/wear/sun-fade",
+   "master": "imperfections",
+   "note": "Sunlight ageing of unpainted plastics: black trim greys, lens covers yellow and haze. Level = 1 - exp(-UV dose x fade_per_dose / max_change). Tyre sidewalls bloom brown between washes instead.",
+   "params": {
+    "trim_grey": {"value": [0.153, 0.153, 0.153], "unit": "linear reflectance", "bounds": [0, 1], "wgsl": "AG_WEAR_TRIM_FADED", "source": "estimate, measured in CM3: fully faded black trim at L* 26 + max_change = 46 (black SMC starts at L* about 26), Y = ((46 + 16) / 116)^3"}
+   },
+   "age": {
+    "uv_per_year": {"value": 318, "unit": "MJ/m2 a year", "source": "derived: Habte (NREL) annual UV 295-385 nm at Miami, 325 MJ/m2, times the global horizontal irradiance of San Francisco over Miami (NREL 1994 Solar Radiation Data Manual: 4.7 / 4.8 kWh/m2 a day)"},
+    "fade_per_dose": {"value": 0.00774, "unit": "L* per MJ/m2", "source": "derived: SPE, black SMC after 24 months in South Florida (659 MJ/m2 UV): L* changed by up to 5.1; a proxy (not polypropylene or TPO)"},
+    "max_change": {"value": 20, "unit": "L*", "source": "estimate, measured in CM3: weathered unpainted trim reads mid-grey"},
+    "lens_years": {"value": 8, "unit": "year", "source": "estimate, measured in CM3: years in the sun for a polycarbonate lens cover to yellow and haze to 63 %"},
+    "tyre_bloom_days": {"value": 60, "unit": "day", "source": "estimate, measured in CM3: days since the wash for a sidewall to bloom brown to 63 %"}
+   }
+  },
+  {
+   "id": "car/wear/roles",
+   "master": "imperfections",
+   "note": "How much of each tell each role takes (16 slots: 0 painted body, 1 glass, 2 tint, 3 tyre, 4 plate, 5 chrome and mirrors, 6 lens, 7 interior, 8 wheel, 9 trim, 10 reflector, 11 emergency, 12 brake, 13 livery, 14 badge, 15 unpainted body). Interior takes nothing: no weather reaches it. Glass and lenses have no clear coat to fail and are too hard for wash swirls. mask_trust says how far the body's baked masks (CM8) steer a role: recessed glass, mirrors, lenses and camera pods bake dark occlusion and heavy dirt that real ones do not show, so they take the projection only.",
+   "source": "estimate, measured in CM3: per role against approved photographs of older cars",
+   "params": {
+    "dust": {"value": [1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1], "bounds": [0, 1], "wgsl": "AG_WEAR_ROLE_DUST"},
+    "film": {"value": [1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 0.5, 1, 1, 1, 1], "bounds": [0, 1], "wgsl": "AG_WEAR_ROLE_FILM"},
+    "spots": {"value": [1, 1, 1, 0, 0.5, 1, 1, 0, 0.5, 0.5, 0.5, 1, 0, 1, 1, 0.5], "bounds": [0, 1], "wgsl": "AG_WEAR_ROLE_SPOTS"},
+    "prints": {"value": [1, 1, 1, 0, 0, 1, 0.5, 0, 0, 0.5, 0, 0, 0, 1, 0.5, 0.5], "bounds": [0, 1], "wgsl": "AG_WEAR_ROLE_PRINTS"},
+    "swirls": {"value": [1, 0, 0, 0, 0, 0.5, 0, 0, 0.5, 0, 0, 0, 0, 1, 0.5, 0], "bounds": [0, 1], "wgsl": "AG_WEAR_ROLE_SWIRLS"},
+    "chips": {"value": [1, 0.5, 0.5, 0, 0.5, 0, 0.5, 0, 0.5, 0.5, 0.5, 0, 0, 1, 0, 0.5], "bounds": [0, 1], "wgsl": "AG_WEAR_ROLE_CHIPS"},
+    "dings": {"value": [1, 0, 0, 0, 0.5, 0.5, 0, 0, 1, 1, 0, 0, 0, 1, 0, 1], "bounds": [0, 1], "wgsl": "AG_WEAR_ROLE_DINGS"},
+    "clearcoat": {"value": [1, 0, 0, 0, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 0, 0, 0], "bounds": [0, 1], "wgsl": "AG_WEAR_ROLE_CLEARCOAT"},
+    "sun_fade": {"value": [0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0.5, 0.5, 0, 1, 0, 1], "bounds": [0, 1], "wgsl": "AG_WEAR_ROLE_SUN_FADE"},
+    "mask_trust": {"value": [1, 0, 0, 1, 1, 0, 0, 0, 1, 1, 0, 0, 1, 1, 0, 1], "bounds": [0, 1], "wgsl": "AG_WEAR_ROLE_MASK_TRUST"}
+   }
+  }
+ ]
+}

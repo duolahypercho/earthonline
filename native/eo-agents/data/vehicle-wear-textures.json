@@ -1,0 +1,34 @@
+{
+ "generated_by": "scripts/assets/enhance-vehicles/build_wear.py",
+ "root": "external/vehicle-masks",
+ "root_env": "EO_VEHICLE_MASKS_ROOT",
+ "store": "Not in the repository. Get the textures from the asset store that EO_ASSET_REMOTE names (a local folder or an rclone remote; Docs/ASSET-STORE.md), where each file is kept by its SHA-256 at sha256/<sha256>: `EO_ASSET_REMOTE=<store> python3 scripts/assets/enhance-vehicles/build_wear.py --fetch` copies and checks them into EO_VEHICLE_MASKS_ROOT (else external/vehicle-masks), under wear/. Or make them again with `--build`. Without them every car is drawn without the imperfections layer's textures",
+ "size": 4096,
+ "packing": {
+  "file": "4096 x 4096 RGBA, 8 bits per channel, linear (not sRGB); each tiles; read by object-space projection from three sides",
+  "wear-scan.png": {
+   "R": "dust (ambientCG SurfaceImperfections015 Opacity), rank-equalised: a threshold at 1 - c shows a share c",
+   "G": "road-spray specks (ambientCG SurfaceImperfections019 Opacity), rank-equalised",
+   "B": "run-off streaks, vertical in the tile (ambientCG SurfaceImperfections003 Opacity), rank-equalised",
+   "A": "dried rain spots (generated): 0 none, else 1 - 0.99 x the spot's rank; discs of 1.37-2.74 mm covering 0.25 of the tile at rank 1"
+  },
+  "wear-marks.png": {
+   "R": "fingerprints and smudges (ambientCG Fingerprints002 Opacity), rank-equalised",
+   "G": "stone chips (generated): 0 none, else 1 - 0.99 x the chip's rank",
+   "B": "swirl scratch direction (generated): 0.5 + 0.5 x cos(2t) x m, t the scratch's direction, m = 1 - 0.9 x its rank",
+   "A": "swirl scratch direction (generated): 0.5 + 0.5 x sin(2t) x m; no scratch is (0.5, 0.5)"
+  }
+ },
+ "files": {
+  "scan": {
+   "path": "wear/wear-scan.png",
+   "sha256": "78843447249e39a610cd1db8b5a96fd90d00e93064d7a6b4148cc3ab4f3d1c64",
+   "bytes": 51171515
+  },
+  "marks": {
+   "path": "wear/wear-marks.png",
+   "sha256": "23a592f30aa34f81686d80eae1349cade1efa58e5037a419c1fa058b27ab6ec0",
+   "bytes": 21279800
+  }
+ }
+}
