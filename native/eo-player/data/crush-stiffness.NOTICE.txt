@@ -1,0 +1,10 @@
+crush-stiffness.json: Campbell crush stiffness (A, B), b0, crush width and the dent cap per fleet crush class (eo-player crash_marks).
+Fitted by scripts/assets/enhance-vehicles/fit_crush.py from NHTSA's Vehicle Crash Test Database (public API,
+https://nrd.api.nhtsa.dot.gov/nhtsa/vehicle/api/v1/vehicle-database-test-results): NCAP full frontal rigid barrier tests of model years 2012-2025; FMVSS 208 rigid barrier tests as the
+two-speed check. b0 is the bumper standard's 2.5 mph (49 CFR 581.5).
+Every measured row lists the NHTSA test numbers it comes from; rows marked "estimate" take the nearest class's
+crush slope (the city bus the one bus barrier test's) at the fleet body's own mass.
+Output sha256: 537dbf4d43fc8b16baa6d7d4731b2d21e9b5e80743f69b9a4997a21be44d70ce (crush-stiffness.json)
+
+Licence: the test data is a work of the US government (NHTSA), in the public domain. The fit is original work of the
+Earth Online contributors, Apache-2.0.
