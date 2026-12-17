@@ -57,7 +57,7 @@
         "plate_centre": {"value": [0.111, 0.851], "bounds": [0.0, 1.0], "source": "measured: Commons 'Californian 2024 license plate', the sticker's centre as fractions of the plate (u across as read, v up)"},
         "plate_rect": {"value": [0.04, 0.768, 0.182, 0.934], "bounds": [0.0, 1.0], "wgsl": "AG_CAR_DECAL_MONTH_RECT", "source": "derived: plate_centre -+ size / 2 over the 12 x 6 in plate (HPM 82.5 section 6.a); u0 v0 u1 v1"},
         "ground": {"value": "#E5F0F5", "source": "measured: Commons 'Californian 2024 license plate', median sRGB of the month sticker's ground"},
-        "ink": {"value": "#587DBF", "source": "measured: Commons 'California 2018 license plate (USA)', median sRGB of the AUG letters; DEC and NOV in the 2025 Commons photographs are also blue"},
+        "ink": {"value": "#4070B2", "source": "measured: Commons 2025 'VOTE' plate photograph, median sRGB of the N's stem core in the NOV sticker (5 x 26 px); the 2018 AUG letters' median over all letter pixels, edges included, is #587DBF"},
         "share": {"value": 0.9, "bounds": [0.0, 1.0], "source": "estimate, measured in CM9: 6 of 6 Commons rear plates carry one; too few to give a share"}
       }
     },

@@ -118,7 +118,7 @@ def cells(recs: dict) -> list[tuple[str, Svg, dict]]:
         s = Svg(w, h)
         s.rect(0, 0, w, h, g, rx=1.0, cls="ground fast" if g == val(yr, "blue") else "ground")
         cap = 0.5 * h
-        s.text(f"{year % 100:02d}", 2.4, 0.5 * h + cap / 2, cap, ink, weight=0.17)
+        s.text(f"{year % 100:02d}", 2.4, 0.5 * h + cap / 2, cap, ink, weight=0.2)
         s.poly(star(w - 5.2, 5.6, 3.0), ink)
         bars(s, w - 15.5, h - 6.2, 12.5, 3.2, year, ink)
         s.rect(1.0, h - 1.9, w - 2.0, 0.45, ink, cls="ink")
@@ -126,13 +126,16 @@ def cells(recs: dict) -> list[tuple[str, Svg, dict]]:
     # --- registration month stickers (rear plate, upper left)
     mo = recs["car/decal/registration-month"]
     w, h = (v * 1000 for v in val(mo, "size"))
+    # Letters as photographed (2025 Commons NOV): cap 0.59 of the sticker's height, stems
+    # 0.24 of the cap; one size for every month, shrunk only as far as the widest month needs.
+    weight = 0.24
+    cap = min([0.59 * h] + [0.59 * h * (w - 4.0) / glyphs.width(m, 0.59 * h, weight, 0.22) for m in MONTHS])
     for m in MONTHS:
         s = Svg(w, h)
         s.rect(0, 0, w, h, val(mo, "ground"), rx=1.0)
         s.rect(0.9, 0.9, w - 1.8, h - 1.8, val(mo, "ink"), rx=0.6, cls="ink")
         s.rect(1.4, 1.4, w - 2.8, h - 2.8, val(mo, "ground"), rx=0.4)
-        cap = 0.46 * h
-        s.text(m, w / 2, h / 2 + cap / 2, cap, val(mo, "ink"), weight=0.16, anchor="middle")
+        s.text(m, w / 2, h / 2 + cap / 2, cap, val(mo, "ink"), weight=weight, anchor="middle")
         out.append((f"reg-month-{m.lower()}", s, {"record": mo["id"], "density": 8, "tint": False}))
     # --- SF residential permit relics (left rear bumper or lower left rear window)
     pp = recs["car/decal/parking-permit"]
