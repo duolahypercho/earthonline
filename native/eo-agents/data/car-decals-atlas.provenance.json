@@ -9,10 +9,10 @@
  },
  "inputs": {
   "native/eo-agents/data/car-decals.json": "341dc338625f9baec044ab1c4647341fb17c115c396423e3f307f7d6ff439e79",
-  "scripts/assets/car-decals/make_art.py": "5b24e050d986ceab6c182093aa73f99d06ed75ec2c7f3c0fdddd4a76228dccef",
+  "scripts/assets/car-decals/make_art.py": "dab22e0cc765d89c999f74830346c263ecc9b9bcee74dda8cdb54b06203d5767",
   "scripts/assets/car-decals/glyphs.py": "ad532ede5ebb802a66e9d0bf084121cd526a6d41852bf77ef673efef5eb0d285",
   "scripts/assets/car-decals/build_atlas.py": "0471f664fe563b70949e82ed7b25f50d2b456fd7aa44d769191b0fd652613cba",
-  "scripts/assets/car-decals/art/cells.json": "2ff419292ddea62e09aaf65a511fd32cddc8c7c0ed86ff8bcc72627ccb6ccd0b",
+  "scripts/assets/car-decals/art/cells.json": "f02a3ee21985a3a5ea6e54330095f8ccf1953d5a3fc71e3bed97413f96b515f6",
   "scripts/assets/car-decals/art/bumper-coast-trail.svg": "adad283092bcb2851042bc995cb7fd0c5c1409f4722b6e625e8b9544ad5affe2",
   "scripts/assets/car-decals/art/bumper-fog-city.svg": "40c961bb0516c5b3db68efcf01ac0ecacd00ab7e589c8a3ddad81164e27f748f",
   "scripts/assets/car-decals/art/bumper-student-driver.svg": "fde779627262125a9837d244224077e6d12aa470c5903d4b29a86ddc62b11ba6",
@@ -55,14 +55,14 @@
   "scripts/assets/car-decals/art/reg-year-2026.svg": "c04e329cb5e69c915483fde0b7a664ff1b82de37ebfff0fa1be51c9e30a9f846",
   "scripts/assets/car-decals/art/reg-year-2027.svg": "afe46c6eafeec566e38d61f8a952a5654fa40a8507cd58c675fd8609752f3b07",
   "scripts/assets/car-decals/art/service-reminder.svg": "3399c5e26a1b1315dd4a8448538076ec5ffd7a6f9633b22cd0cbc0ef19d0b3cb",
-  "scripts/assets/car-decals/art/taxi-scheme.svg": "3cff4edbca95637e5a2bb5c15ee233a0183e8142e59b545648b1e4df87d034e1",
+  "scripts/assets/car-decals/art/taxi-scheme.svg": "4b02ef22a291ae6d8cf8542fb9b9242c605cf8d0685a70d63058fe13e558b9cb",
   "scripts/assets/car-decals/art/taxi-words.svg": "20b404a67467a2dbcbad2fc24298d35824c09c8bd8ab4d4c926496f6b74d06e8",
   "scripts/assets/car-decals/art/toll-tag.svg": "66880464ba2747e421c5b62bc9ad818d39b0ebae519435507a73ea22e68d2a6c",
   "scripts/assets/car-decals/art/trade-electric.svg": "7e2d905589831130f42bd0157166b28285dbdc46a01a71ba4a5f3e6f3575b1e4",
   "scripts/assets/car-decals/art/trade-plumbing.svg": "8d609d48038886b5cc936fa21b640bbcd181835cd4fb831f692b8103bef53241"
  },
  "outputs": {
-  "car-decals-albedo.png": "d2f0788d8f370dda9b9e58c44f25fccd00c17030483aa38e04189f8c90707ad8",
-  "car-decals-aux.png": "0379217a1b9c4eca2ec30b1e72d38ad59b254b7394748a34f0922cac1980387f"
+  "car-decals-albedo.png": "61c731eb2b5c28c91a84a5ef7eecaf25a76b1b95300a4cc55971c8286eaf7d86",
+  "car-decals-aux.png": "ad2b0f1226816cc10c06fd979a3dc7b9cec6d75c62957d3bcda62dae9b92b797"
  }
 }

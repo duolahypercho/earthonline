@@ -525,6 +525,13 @@ The owner's answers so far (2026-12-16):
 - **Decision 5, stickers.** Yes: generic parking permits and registration
   stickers, with no real numbers. They sit behind `--car-decals`, off until
   the owner keeps them.
+  - The coordinator's reading for CM9 (2026-12-16), which the owner can
+    override: a taxi's or carrier's number is drawn from invented digits,
+    seeded per car, only on invented companies, and copies no real
+    vehicle's identity, so it counts as no real number. The taxi's "San
+    Francisco Taxicab" words stay, since the Transportation Code requires
+    them and they are generic text, not a mark. The taxi scheme's name is
+    invented ("Kestrel Cab") and echoes none on SFMTA's taxi company list.
 - **CM1's split.** The mixed module's difference is accepted: at most 2 of
   57,600 test pixels, each by one f16 step (section 10).
 
@@ -784,7 +791,7 @@ and stays out of this plan (decision 9).
 | CM9 built (before the shader) | Branch `vehicles/car-materials-cm9` (from `19eb06dfd`, CM2's record shape `c1bbd219f` cherry-picked): the sticker records `native/eo-agents/data/car-decals.json` in CM2's shape; 47 original SVG stickers and the 4096 x 4096 albedo and aux atlases drawn from them (`scripts/assets/car-decals/`), off-repo in `external/car-decals/` and the store, pinned with provenance; per-body frames for 31 fleet bodies; `eo_agents::automotive::decals` (records, rotation, ageing, atlas pin and registration check, frames); `eo_data::external::CAR_DECALS`. Section 6.2 has the design and the shader work list. No shader, switch or game pixel changes |
 | CM9 cost | 1.52 MB in the store (albedo 678,915 B, aux 838,498 B; the first build's two blobs, 1.50 MB, are left unreferenced in the local store); in Git about 155 KB of SVG, 81 KB of frames, 22 KB of records and 12 KB of pin; GLBs unchanged |
 | CM9 proof | `cargo test --release -p eo-agents --test integration car_decals` (8 tests: the records through `RecordSet::parse`; plate rectangles from the measured centres and sizes; the year rotation against the photographs; ageing; the pin's grid, gutters and sizes; the atlas drawn from today's records, art and scripts; registration refusing a changed or half atlas; every frame within 4 mm of its surface on the very GLB in the checkout). The push and fetch round trip through the local store. The Blender preview (section 6.2) with what is wrong |
-| CM9 open | 55 values are CM9 estimates owed street photographs (permit, tag, cling and clean-air sizes; every share; fade and lift rates). Owner: may a drawn taxi or USDOT number be any invented digits, given one could match a real vehicle's; may the taxi's "San Francisco Taxicab" words be drawn as the code requires them. CM2: `car/look/plate`'s three colours say "estimate, measured in CM9"; CM9 measured the stickers, not the plate's sheeting, so they stay for CM2 or a later pass. `rear_window_left` is missing on 8 bodies. The shader half (section 6.2 list) waits for CM2 |
+| CM9 open | 55 values are CM9 estimates owed street photographs (permit, tag, cling and clean-air sizes; every share; fade and lift rates). Invented taxi and USDOT digits and the "San Francisco Taxicab" words: the coordinator's call (section 9, decision 5), the owner's to override. CM2: `car/look/plate`'s three colours say "estimate, measured in CM9"; CM9 measured the stickers, not the plate's sheeting, so the coordinator passes them to CM2. `rear_window_left` is missing on 8 bodies. The shader half (section 6.2 list) waits for CM2 |
 | Next | CM1's owed proofs through the shared engine (`earth_ab.py`); the owner's call on the mixed module's one-step difference (section 10); CM2 on the list constants; owner decisions 2, 3, 5 and 8 (downloads and data) |
 
 ## References
