@@ -38,9 +38,16 @@ pub fn set_car_decals(on: bool) {
     CAR_DECALS.store(on, Ordering::Relaxed);
 }
 
-/// The switch.
+/// The switch: the resident lab's toggle `car_decals` for the side being drawn (`earth_ab
+/// --toggle car_decals=1`), else the process's.
 pub fn car_decals() -> bool {
-    CAR_DECALS.load(Ordering::Relaxed)
+    crate::lab::toggle_bool("car_decals", CAR_DECALS.load(Ordering::Relaxed))
+}
+
+/// Whether the atlas and table are made: with the switch, or in the resident lab (whose
+/// sides turn it on with the toggle). Without either, group 2 keeps its stand-ins.
+fn loads() -> bool {
+    CAR_DECALS.load(Ordering::Relaxed) || crate::lab::enabled()
 }
 
 static SHOW_ALL: AtomicBool = AtomicBool::new(false);
@@ -478,7 +485,7 @@ impl DecalsGpu {
             bytes: 0,
             state: Mutex::new(State { filled: true, note, ..Default::default() }),
         };
-        if !car_decals() {
+        if !loads() {
             return off(None);
         }
         let (texels, rows, notes) = match table(lib) {
