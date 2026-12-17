@@ -1,6 +1,6 @@
 {
  "step": "CM9 (Docs/CAR-MATERIALS-PLAN.md)",
- "date": "2026-12-16",
+ "date": "2026-12-17",
  "generator": "none: every texel is rasterised by build_atlas.py from the SVGs in scripts/assets/car-decals/art, which make_art.py draws from car-decals.json with glyphs.py's own stroke font; no image generator, font file, photograph or tracing",
  "licence": "Earth Online's own artwork, under the repository's licence",
  "tools": {
@@ -8,7 +8,7 @@
   "numpy": "1.26.4"
  },
  "inputs": {
-  "native/eo-agents/data/car-decals.json": "341dc338625f9baec044ab1c4647341fb17c115c396423e3f307f7d6ff439e79",
+  "native/eo-agents/data/car-decals.json": "4a7f610970f6cf5756fcb5b6c1d24483430aa5da6e8602eec45bd4dc563a2c61",
   "scripts/assets/car-decals/make_art.py": "dab22e0cc765d89c999f74830346c263ecc9b9bcee74dda8cdb54b06203d5767",
   "scripts/assets/car-decals/glyphs.py": "ad532ede5ebb802a66e9d0bf084121cd526a6d41852bf77ef673efef5eb0d285",
   "scripts/assets/car-decals/build_atlas.py": "0471f664fe563b70949e82ed7b25f50d2b456fd7aa44d769191b0fd652613cba",

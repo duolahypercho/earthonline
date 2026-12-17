@@ -72,8 +72,10 @@ pub fn active() -> bool {
 }
 
 /// The agents' draw source (agents_draw.wgsl after its own substitutions) with the switch:
-/// the markers filled and car_wear.wgsl appended. Unchanged without it.
+/// the markers filled and car_wear.wgsl appended. Unchanged without it. (Every place the
+/// agents' draw text is made comes through here: `--car-decals`' code too, car_decals.rs.)
 pub(crate) fn source(src: String) -> String {
+    let src = crate::car_decals::source(src);
     if !active() {
         return src;
     }
@@ -521,7 +523,7 @@ fn bc7_chain(rgba: Vec<u8>) -> Vec<Vec<u8>> {
     levels
 }
 
-fn bc7_strips(rgba: &[u8], side: usize) -> Vec<u8> {
+pub(crate) fn bc7_strips(rgba: &[u8], side: usize) -> Vec<u8> {
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8);
     let rows = (side / 4).div_ceil(threads) * 4;
     if side < 64 || rows >= side {
