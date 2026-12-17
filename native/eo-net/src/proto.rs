@@ -388,6 +388,8 @@ pub mod msg {
     /// Server to client: u16 viewpoint, u8 `TravelResult`, then f32 x, z,
     /// yaw of the arrival and u32 the server tick it lands on.
     pub const TRAVEL_REPLY: u8 = 6;
+    /// Server to client (`--car-damage`): one car's crash record (`car_damage`).
+    pub const CAR_DAMAGE: u8 = 7;
 }
 
 /// The server's answer to a fast-travel request.

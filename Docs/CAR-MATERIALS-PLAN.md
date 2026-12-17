@@ -1,0 +1,1424 @@
+# Car materials: paint, glass, lamps, wheels and cabins
+
+Status: plan only, written 2026-12-16 at the owner's request. Nothing here
+is built. The code was read on `main` at `50bdb2622`. This is the detailed
+plan for the material half of two items in
+[EARTH-ENGINE-PLAN.md](EARTH-ENGINE-PLAN.md) section 5.14: **VH2** (cars
+to the bar) and **VH13** (cars at night and in rain). It builds on
+**SU1** (one surface model) and the material library (part 4, row 6). Where
+this plan and those items disagree, the engine plan wins until the owner
+says otherwise. The visual gate's recorded verdict is **REJECT**, and
+nothing in this plan changes it.
+
+How to read the numbers:
+
+- **Measured** means read in the code or data at that commit.
+- **Sourced** means taken from a standard, a paper or a publisher's own
+  page, cited in [References](#references).
+- **Estimate** or **proposal** means a design figure of this plan. Each one
+  names the step that measures it. None becomes a default before it is
+  measured (engine plan, law 2).
+
+## Contents
+
+1. [Goal](#1-goal)
+2. [The reference library](#2-the-reference-library)
+3. [Where we start](#3-where-we-start)
+4. [What we are missing](#4-what-we-are-missing)
+5. [What a real car looks like](#5-what-a-real-car-looks-like)
+6. [The design](#6-the-design)
+7. [The steps](#7-the-steps)
+8. [Proof and the gate](#8-proof-and-the-gate)
+9. [Decisions for the owner](#9-decisions-for-the-owner)
+10. [Risks](#10-risks)
+11. [Crashes](#11-crashes)
+12. [Status and handoff](#12-status-and-handoff)
+13. [References](#references)
+
+## 1. Goal
+
+1. **A car in the game holds up beside a photograph of a car on a San
+   Francisco street** at arm's length, across the street and down the
+   block, in sun, shade, night and rain. The judge is the visual gate.
+2. **Every number that sets a car's look lives in a record with its
+   source**, is shared by Blender and the game, and can be tuned while the
+   game runs.
+3. **Cars look their age.** Most cars on the street are years old, dusty
+   and unwashed. Clean showroom paint on every car is a tell.
+4. **The frame stays inside the 10 ms budget**, with car shading on a line
+   of its own inside part 7's "Cars and props" line.
+
+## 2. The reference library
+
+The owner pointed at a commercial engine's automotive material library
+(documentation read 2026-12-16; the link stays out of the repository under
+AGENTS.md "Quality claims"). It is built for showroom renders: one car under
+studio light. It has **10 master materials and 164 instances** made from
+them, 4K scanned textures on every material, and either the model's own UVs
+or a projection from three sides in the object's local space.
+
+Its files ship under a marketplace licence we have not cleared for this
+engine. **This plan uses none of its files, textures or graphs**, only the
+published description of what each master does.
+
+### 2.1 Its masters, beside ours
+
+Our registry already copies its structure: the same ten masters
+(`eo-agents/src/automotive.rs:12-23`) and 164 instances
+(`automotive.rs:55`). The gap is in what each master does and where its
+numbers come from.
+
+| Master | What the reference does | What ours does today |
+| --- | --- | --- |
+| Car paint | Clear coat; metal flakes; orange peel as a surface ripple; a second colour at grazing angles; fingerprints and dust | Clear coat at 4 % face-on, roughness 0.04 new to 0.12 old (`agents_draw.wgsl:1811-1816`); flakes as extra metalness plus sun-only glints (`:2825-2830`, `:3868-3890`); orange peel as a roughness widening on traffic (`:3623-3624`), a normal ripple on the player's car only (`:2427-2429`); pearl as a hue shift (`:2799-2800`); chalk and failed lacquer (`:2840`, `:3769-3779`) |
+| Opaque | Metal, carbon fibre, leather, plastic, wood, rubber, reflectors; optional clear coat | Brushed metal with an anisotropic lobe (`brushed.wgsl`); leather, perforation, suede and carbon twill as procedural detail on bound slots only (`agents_draw.wgsl:2361-2412`) |
+| Glass | Inner and outer windscreen shells; edge darkening; a dark band at the edge; dust, fingerprints, stains | One blended list for glass and lenses (`vehicles.rs:7`); thin glass, no refraction; a two-interface windscreen with an edge band and top shade band (`agents_draw.wgsl:1601-1615`); the cabin seen through it, dimmed green-grey as float glass is (`:3563-3564`); dust haze (`:3796-3816`) |
+| Tint | Lamp colour layer, shifting at grazing angles | Tinted lens covers with pillow optics (`:2010-2050`, `:3008-3045`) |
+| Emissive | Brighter face-on | Lamp channels set by material name (`vehicles.rs:202-209`); strength is a multiplier, no photometry; LED dots (`agents_draw.wgsl:2122-2128`) |
+| Additive | Screens brighter face-on | Cabin screens dark when parked (`:3158-3174`) |
+| Textile | Softness, wear, perforation | A grazing brightening plus a CC0 fabric scan on bound slots (`:2366-2374`) |
+| Masked | Cut-out grilles | An open-area percentage in the instance (`automotive.rs:32-34`) |
+| Brake rotor | Radial rings, cracks, rust, stains | Machined rings and rust (`:2970-2984`); `--rotor-pbr` swept band and drilled holes (`:2477-2553`) |
+| Decal | Projected images that follow the panel | A procedural plate with characters, frame, bolts and the year sticker (`:2303`); incident soot and scrape marks under `--car-signals` (`:218`, `:341`) |
+
+### 2.2 Its rules, and whether we keep them
+
+| Its rule | Keep? | Why |
+| --- | --- | --- |
+| Every material is fully metal or fully non-metal | Keep | AGENTS.md's metallic rules; SU1's validator. Our paint mixes metalness 0.55 to stand in for flakes (`agents_draw.wgsl:1821`); CM4 replaces that with a flake layer |
+| The non-metal reflectance is never tuned | Keep | A clear coat's refractive index of about 1.5 gives 4 % face-on. The Blender builder set glass `specular=0.85` (`scripts/assets/enhance-vehicles/common_parts.py:131-148`); CM2 removed that (the records' slots draw at 0.5, section 6.4) |
+| Roughness carries the finish and the wear | Keep | Our roughness ranges (ASSET-PBR-UV-SHADERS.md section 4) |
+| One imperfections layer on every master | Keep, extend | Ours has three grime paths (`ag_weather`, `ag_car_grime`, `ag_cf_grime`); fingerprints and wash marks only on the player's car (`:2435-2447`). CM3 makes one layer for every car |
+| Object-space projection from three sides | For the imperfections layer | Dust stays on the panel as the car moves and keeps one size on every body |
+| A cheap second ray bounce | Not needed | Our traced hit already uses the scene's cheap hit light, the sun with a shadow ray and a sky share (`agents_rt.wgsl:9-31`) |
+| 4K scanned maps on every material | Keep | AGENTS.md requires 4K vehicle maps; the fleet bodies carry none (`vehicles.rs:12`). CM8 bakes them |
+| Face-on brightening for lamps and screens | Replace | The lamp's measured light distribution (FMVSS 108) instead (CM6) |
+| A second colour at grazing angles | A control, off by default | Colour-shifting paint is rare on San Francisco streets |
+
+## 3. Where we start
+
+Measured on `main` at `50bdb2622`; paths under `native/`.
+
+| Area | Today | Where |
+| --- | --- | --- |
+| Bodies | fleet-v4 (10 bodies, 3 levels of detail each), fleet-v3, 5 studio cars; glTF factors only, no images. A private workshop car must carry 4K maps | `public/assets/vehicles/`; `eo-agents/src/vehicles.rs:12`; `library/local_coupe/workshop.rs:7-30` |
+| Roles | Material names map to roles and Blender slot names, with `@preset` overrides; 63 named slots | `vehicles.rs:187-219`, `:281-313`; `automotive/surface.rs:20-66`; `automotive.rs:276-340` |
+| Instances | 164 static instances (colour, roughness, metalness, one detail byte); 48 paints; four paint finishes | `automotive.rs:53-229` |
+| Shader | One car shader of 4,788 lines with 154 module-level constants, 112 of them float or vector look values (CM0 recount; the first draft said 129). A few name a source (skin scattering from Jensen et al. 2001, the bus livery from a photograph); none is marked as an estimate (the one "estimate" in the file is a comment on diffuse irradiance, `:1249`). It sits near Metal's compiler limit: features are stripped to fit, and `--car-lamps` and `--car-wet` crash the compiler in the play set | `eo-render/src/agents_draw.wgsl` (`rg '^const '`); `agents.rs:954-958`, `:1064-1066`, `:2509-2511`; `eo-app/src/play.rs:2023` |
+| Lighting | The shared GGX with a multi-scatter term and a clear coat layer | `look_light.wgsl:964-982`, `:4437-4538` |
+| Reflections | Probes and screen-space reflections; the 32 brightest street lamps mirrored (`--car-reflections`); traced reflections (`--car-rt`) and per-car traced maps (`--car-rt-maps`). **Both traced switches are on in the play look** since PR #138 (`4e6fa01c1`, 2026-12-14; asserted by a test), so play draws the maps: the nearest 48 cars within 60 m each get a 64 x 64 octahedral map traced in a compute pass, full within 40 m, none past 60 m, and paint, glass and bare metal read it with no ray per pixel. `--no-car-rt-maps` gives the per-pixel mode: one ray a pixel, full within 30 m, none past 46 m (the first draft's "within 46 m" is this mode only). The traced scene is there because `--glass-rt` is on in play too. **But in the play look the traced pipelines draw only the cars' glass and lenses:** with `--physical-materials` and a traced reflection on (`--rt-reflect` or `--glass-rt`, both on in play) the renderer draws every car's opaque surfaces (paint, bare metal, trim) with the untraced receiver and gives them the shared traced reflection pass, so `draw_rest` skips the cars and only `draw_glass_rt` uses the car-rt pipelines. CM0's card agrees: with `--no-car-rt` the subject car's pixels change no more than between two runs of the same build, except a small change at 5 m in midday sun (mean 0.29 of 255 against 0.09; section 12). So a step that changes the paint's reflection works in the receiver and the shared pass, not in `agents_rt*.wgsl`. Five comments said "off" in the play look (the first draft counted two): CM0 fixed the four in eo-app (`main.rs`, `play.rs`); the fifth, `eo-render/src/agents.rs:317-320`, which also says glass and bare metal still trace a ray per pixel with the maps (`agents_rt_maps.wgsl:1-4`, `:121` say no fragment ray), is left to CM1, which owns that file | `play.rs:2034-2036`, `:2210`, test `:8067-8094`; `agents_car_rt.rs:23-27`; `agents_rt_maps.wgsl:44-45`; `agents_rt.wgsl:26-27`; `main.rs:1533-1540`; `eo-render/src/lib.rs:2618`, `:4867-4875`, `:4954-4968`; `agents.rs:3648-3665`, `:3800-3830`; `rt_composite.rs:244-247` |
+| Cost | `--car-rt` with its maps, as play runs it: CM0's re-bench (2026-12-16; play look, 1920 x 1080, two runs a side, a busy machine) finds no GPU cost above noise on the five standard paths and `drive`. With it on, the GPU serial sums run from 19.2 ms (`elevated_sweep`) to 28.2 ms (`kit_street`); `sidewalk_walk` and `drive` read 1.13 and 0.54 ms lower than with `--no-car-rt`. The first draft's "4.33 ms off, 7.51 on" was PR #83's medium-quality bench of `--glass-rt --car-finish --car-rt` against the defaults, which is not this comparison. No other car switch has a bench | Engine plan 5.14 "Traced paint"; section 12 |
+| Blender | The fleet builders set their own numbers: paint coat roughness 0.025 (the game's new coat 0.04), glass `specular` 0.85-0.90 | `scripts/assets/enhance-vehicles/common_parts.py:23-152` |
+| Tests | Roles, plates, rigs, normals, compatible presets, switch parsing. **No test reads a shaded pixel or a reflectance value** | `eo-agents/tests/car_materials.rs`, `studio_cars.rs`; `automotive.rs:517-653`; `eo-render/tests/car_rt.rs` |
+| Paint colours | 19 colours with no source (white 16 %, silver 10, black 9, mid-grey 9 ...) | `eo-agents/data/agents-js.json` `paint_sets` |
+| Free textures | `Fabric030`, `Plastic006`, `Plastic018B`, `Rubber004`; no leather, carbon fibre, smudge or fingerprint set | `assets/cc0-manifest.json` |
+
+## 4. What we are missing
+
+Ranked by how much it blocks the rest, then by what a player sees.
+
+1. **The shader is at the compiler's ceiling.** Every new car feature
+   competes for room, and lamps and wet roads cannot be turned on in play.
+   The reference library splits by master; we draw every master through
+   one pipeline.
+2. **The numbers are not records.** 164 instances are compiled in, 112 look
+   constants (154 constants in all) are written in the shader, Blender
+   uses different values, and almost none name a source. Law 2 needs each
+   to be measured or cited, and the owner's live-editing goal needs them
+   tunable while playing.
+3. **The fleet bodies have no maps.** No ambient occlusion, cavity, wear
+   mask or tread. Everything is procedural from position hashes, so dirt
+   does not follow the shape of the panel.
+4. **Age is half there.** Chalk, failed lacquer, faded trim, brake dust and
+   disc rust exist. Missing: yellowed headlamp covers, swirl scratches
+   around the sun's reflection, chips, scratches and door dings, water
+   spots after rain, tyre browning, and fingerprints on traffic. The three
+   grime paths are separate and seeded by hashes, not by a car's age.
+5. **Paint is close but not complete.** Flakes sparkle only in the sun, so
+   paint at night under street lamps is flat. Orange peel on traffic is a
+   blur, so the reflection of a straight facade edge in a near car's door
+   is too straight. The pearl is a hue shift, not an interference layer.
+6. **Lamps have no photometry** and are off in play (VH13).
+7. **Glass is one darkness everywhere.** The law sets at least 70 % light
+   through the windscreen and front side windows; rear windows on SUVs and
+   vans are often dark privacy glass. We use about 75 % on every window.
+8. **Tyres have no tread.**
+9. **No pixel tests.** A change can break paint energy or lamp colour and
+   every test still passes.
+10. **Paint colour shares have no source.**
+
+## 5. What a real car looks like
+
+Every row is a fact to confirm against approved photographs or a cited
+source before it sets a number. Photographs follow the engine plan's rules:
+openly licensed, approved per file by the owner, kept outside the
+repository with URL, author, licence and capture time; never map-service
+imagery, never generated images.
+
+### 5.1 Paint
+
+| Fact | Value | Status |
+| --- | --- | --- |
+| Layer stack of factory paint | Clear coat about 45 µm, base colour 10-20 µm, primer about 25 µm, electrocoat about 20 µm, phosphate about 5 µm | Sourced (NIST presentation); one patent's preferred clear coat is 1.8-2.3 mil, 46-58 µm (US 4,971,841) |
+| Clear coat reflectance face-on | About 4 % (refractive index about 1.5) | Physics |
+| Metal flakes | Aluminium, 0.1-2 µm thick, 0.5-200 µm across; leafing flake, the kind that patent uses, sits near the top of the base coat. The shader assumes about 30 µm flakes covering a third of the area (`agents_draw.wgsl:3615-3622`) | Sourced range (patent); size per finish to measure |
+| Orange peel | Surface ripple from 0.1 to 30 mm. One published split: short wave 0.3-1.2 mm, long wave 1.2-12 mm. The paper gives no viewing distance for either band. The shader assumes about 4 mm | Wavebands sourced; viewing distances unsourced; strength per car to fit to photographs |
+| Colour shares, North America | White about 31 % (2025); about 2022: black 19, grey 20, silver 9 | Sourced (paint maker's yearly report); replaces `paint_sets` under VH1 |
+| Measured paint reflectance | Open datasets of real car paints (a university set from a car maker's samples, a lab's material database, a 100-material set, a national lab's grey metallic) | Licences to read first (decision 3) |
+
+### 5.2 Glass and lamps
+
+| Fact | Value | Status |
+| --- | --- | --- |
+| Windscreen and front side windows | At least 70 % of light through at normal incidence | Sourced (FMVSS 205 and the glazing standard it adopts) |
+| Rear and rear side windows on SUVs and vans | Not regulated for light through; factory privacy glass is common | Sourced (NHTSA); share and darkness to count in photographs |
+| California film rules | Limits on film over the windscreen and front sides; a strip allowed at the top | Sourced in part (CVC 26708); read the official text |
+| Lamp colours | Red and amber limits as colour coordinates | Sourced: SAE J578 as 49 CFR 571.108 S14.4.1.4.2 writes it; boxes and cited lamp colours in `eo-agents/data/car-lamps.json` (section 6.2) |
+| Lamp strength | A one-compartment stop lamp gives at least 80 cd at H-V and at most 300 cd; every lamp kind's test points in FMVSS 108's tables | Sourced: each kind's table in `car-lamps.json` (CM6, section 6.2) |
+
+### 5.3 Age and dirt
+
+To confirm in approved photographs of older cars in California sun:
+
+- Yellowed, hazy headlamp covers that scatter the beam.
+- Swirl scratches: fine rings around the sun's reflection.
+- Chips on the bonnet front, scratches and door dings at bumper height.
+- Water spots where rain dried; road film heaviest low and behind the
+  wheels.
+- Brown bloom on tyre sidewalls; dust in the sidewall lettering.
+- Car age: the share of each model year on San Francisco streets, from the
+  state's open registration counts by ZIP code (dataset to confirm),
+  decides how much of each tell a car gets.
+
+Aged headlamp covers, sourced (CM6; record `car/lamp-cover/headlamp-age`
+in `car-lamps.json`, for CM3 and CM6):
+
+| Fact | Value | Source |
+| --- | --- | --- |
+| When covers start to yellow | At 5 years of age, give or take 2 | AAA 2018, abstract |
+| Beam left from a yellowed cover | Four used 2007 low beams gave 22.43 % of a new lamp's output; restored, 69.2 % (by hand) and 73.4 % (professional). Their beams were "extremely diffuse" with almost no cut-off | AAA 2018, pp. 1 and 14 |
+| Covers by build year (1.5 mm plates re-moulded from shredded covers; new polycarbonate: 89 % light through, yellowness 1, haze 1 %) | Built 1990-2001: 79 %, yellowness 17, haze 18 %. 2002-2006: 72 %, 25, 42 %. 2007-2018: 81 %, 8, 35 % | ISAL 2025, Table 1 (CC BY 4.0) |
+| A hard-coated panel in Florida, 3 years at 45 degrees | Haze 0.5 % to 4.25 %, yellowness 0.55 to 1.75 (read from the graph) | RadTech 2012, Fig. 6 |
+| The same coat under xenon light | Haze passes 7 % near 12,200 kJ/m² UV, about 4.4 Florida years at 2,800 kJ/m² a year; yellowness 3.4 at 11,700 kJ/m² | RadTech 2012, Fig. 5 and p. 4 |
+| Arizona against Florida | About 20 % more UV | Q-Lab LL-9025 |
+| What the law and the makers allow after 3 years outdoors | FMVSS 108: haze at most 30 % for outer lenses, light through changed by at most 25 %, headlamp lenses "no deterioration"; the makers' compliance body: haze under 7 %, yellowness under 4 | 49 CFR 571.108 S14.4.2.2.4; RadTech 2012 p. 1 |
+| What a yellowed cover does to colour | Taken as a loss in blue alone (no spectral transmittance of yellowed covers was found): yellowness 8, 17 and 25 make linear Rec. 709 transmittance (0.82, 0.82, 0.74), (0.80, 0.80, 0.64) and (0.74, 0.74, 0.52) at the cohorts' light through | Derived (`car_lamps::aged_cover_tint`, ASTM E313 as Frenzel 2025 applies it); the blue-only shape is an estimate, measured in CM6 against the approved photographs |
+
+## 6. The design
+
+- **Keep the ten masters and the roles.** They are the artists'
+  vocabulary and already match the reference.
+- **Split the car shader by master family**: paint; opaque (trim, metal,
+  rubber, rotor); glass and tint; emissive and additive; textile. Each
+  becomes its own pipeline built from shared pieces, so each stays well
+  under the compiler's limit. Pixel-equal to today before anything else
+  changes.
+- **Finishes become records** in the material library (engine plan part 4,
+  row 6): master, parameters, measured bounds, how it wets, how it ages,
+  and each number's source and status. The 164 instances and the shader's
+  look constants move into them. `automotive.rs` maps roles to records;
+  `eo-render` sets the shader's constants from them (built in CM2 as
+  compile-time constants, not an uploaded table: section 6.4); the
+  `play/live` editor reloads them while the game runs; a Blender script
+  applies the same records to the Principled BSDF in place of
+  `common_parts.py`'s own numbers.
+- **One surface model.** Every master's lobes come from SU1's shared
+  library (GGX with multi-scatter, clear coat, sheen, anisotropy). If SU1
+  has not landed, the car work lands its lobes there, not in the car
+  shader.
+- **One imperfections layer** for every master and every car: object-space
+  masks from three sides, plus each body's baked wear mask (CM8), weighted
+  by the car's state.
+- **Each car carries a small state**: model year, days since a wash,
+  wetness and a seed, all derived from its id so clients and the server
+  agree.
+- **Distance.** Today's level-of-detail tiers stay (22, 60, 160, 400 m by
+  default, `agents.rs:1122-1133`). Fine detail keeps fading by pixel
+  footprint, as glints and procedural detail already do. A new feature
+  states which tier drops it.
+
+### 6.1 CM1: how the car shader is built and drawn (measured)
+
+- **Source.** `agents.rs` `AgentsGpu::new` builds one WGSL string per
+  module: `agents_city_source_for` (the city's `look_light.wgsl` and its
+  helpers with the interior, station and people features stripped), the
+  generated constants (`car_wgsl`), `agents_types.wgsl`,
+  `agents_common.wgsl`, `agents_draw.wgsl` through `look::sf_select`
+  (`// sf:` blocks; `const SF_*` from `ShaderFeatures`), and
+  `sky_velocity.wgsl`. `AG_PIPE` picks the agents a module serves: 0 all
+  (the mixed module, also the velocity, contact and bore pipelines), 1 the
+  cars, 2 the people. The cars' module exists only when `--car-finish`,
+  `--car-signals`, a traced receiver or the workshop's `--car-rt` asks for
+  it (`split_pipes`) and the library's vehicle meshes all come before the
+  people's (`person_mesh_split`) or it has no people; without it every
+  agent draws with the mixed module. **Measured in CM1: the play look's
+  city library has no such split**, so the play look draws its cars with
+  the mixed module: its Metal log (`EO_PERF_LOG`, tag `shader`) builds one
+  `agent-opaque` and one `agent-glass` and no `agent-opaque-people`,
+  `agent-car-receiver` or `agent-*-car-rt` pipeline. `--car-rt` is on in
+  the play look but builds nothing there; the traced car pipelines only
+  build in the workshop and in libraries without people (tests).
+- **Car pipelines from the cars' module.** `agent-opaque` and `agent-glass`
+  (`build`), `agent-car-receiver` (the traced composite's G-buffer, which
+  draws the opaque cars in the play look), and `agent-opaque-car-rt` /
+  `agent-glass-car-rt` (`enable_car_rt`: the module with `car_rt_source`
+  or `car_rt_maps_source` spliced in at `CAR_RT_*_AT`; the glass one draws
+  the cars' glass in the play look).
+- **Families in the shader.** Material is per vertex (`AgentVertex::tag &
+  0xffff`), so one draw shades every family of a body. `ag_surface` loads
+  the material and its per-car overrides (`ag_vehicle_instance`: base,
+  `params`, emissive, `rough_flatten`, `thin_absorption`; never `flags` or
+  `layer`), lamps' emission; `ag_car_prepare` then branches by flags and
+  role: lamps (early return), the bus sign, paint (`AG_M_PAINT` or the
+  livery role: muni livery, custom paint, chalking, `ag_cf_paint`), the
+  wheel finish (wheel and brake roles), the master-family detail
+  (`params.w` 4/5/6/9) and `switch role` (glass/tint/lens, tyre, plate,
+  chrome/reflector, cabin, wheel, trim, emergency, badge, brake). One
+  `look_light` call lights every family; `ag_car_finish` adds the
+  finish's light and the far lamps' reflections; the AAA window and lamp
+  branches follow.
+- **Draws.** GPU-driven: `agents_cull.wgsl` `offsets` writes one
+  `DrawIndexedIndirect` per mesh and list (camera opaque, camera glass,
+  three cascades); each colour pipeline draws its mesh range with one
+  `multi_draw_indexed_indirect`. A mesh is one LOD of a body with an opaque
+  and a blended index range (vehicles.rs: glTF `BLEND` materials go to the
+  glass range).
+- **The cut taken (and why not the family pipelines of the list above).**
+  Splitting a body's opaque range into family draws changes the order its
+  triangles are drawn in (exact depth ties then resolve differently) and
+  the glass list cannot be reordered at all (blending), so neither is
+  pixel-equal by construction. The cut that is: each list keeps its own
+  draws and order, and its pipelines compile only the families its draws
+  hold. `--car-split` scans the vehicle meshes' two index ranges at attach
+  (every index, the material its vertex names) and sets the module's
+  `AG_FAM_*` constants (`agents_car_split.rs` `Kinds`: paint, lamp, glass,
+  thin glass, blended, opaque, the 16 roles; a flag the shader itself adds,
+  roles 1/2/6 and the coupe cover's layer -5, counts as held). Guards are
+  `AG_FAM_X && <the test that was there>`, so a guard is false only where
+  its test was false for every pixel. In the cars' library (`--car-materials`
+  cook) the opaque list holds paint, lamps and roles 0, 3-5, 7-13 and no
+  glass or blend; the glass list holds glass, thin glass, blend and roles
+  0, 1, 2, 6, no paint, lamps or opaque. Without a car-only module (the
+  play look) the mixed module's two colour pipelines are specialised the
+  same way over every agent mesh; velocity, contact and bore keep the one
+  module. Per-family pipelines inside the opaque list (the list above)
+  stay possible later on the same constants, with a reordered copy of the
+  vehicle indices and family commands from `offsets`; they need their own
+  pixel proof (depth ties).
+- **Measured limits of the proof** (eo-render test `car_split`, six bodies
+  by day and night, HDR target bytes). The cars' own module, split: byte-
+  equal. The mixed module, split: the glass list alone is byte-equal; with
+  the opaque list split, 2 of 57,600 pixels move by one f16 step by day and
+  1 by night, while two unsplit frames agree exactly. The moved pixels sit
+  in adjacent pairs (quad edges), and compiling out a different set of
+  dead branches (a bisection: the roles alone) moved six other paired
+  pixels by up to 202 f16 steps. Not yet explained; likely Metal's code
+  shape (relaxed math, `agents_draw.wgsl [relaxed-math]`) acting through
+  screen derivatives of values computed per material (`dpdx(g.n)` after
+  `ag_surface`) at quad edges. A guard that is exact can still move them;
+  the difference is the owner's to accept (section 10) or CM2's to find.
+  naga's MSL is the same size with and without the split (naga folds no
+  `false` branch); only Metal's compile removes the code.
+
+### 6.2 CM6: lamp photometry, colour to the screen, and light units (design)
+
+CM6's data half (2026-12-16) wrote the lamps' numbers as records and the
+design below; nothing draws from them yet. The shader half runs after CM2
+lands (section 7.1). The records are `eo-agents/data/car-lamps.json`, in
+CM2's material record shape, read by `eo-agents/src/car_lamps.rs`.
+
+**What the regulation asks of each lamp.** 49 CFR 571.108 (FMVSS 108),
+passenger cars under 2032 mm wide, one lighted section. Angles are degrees
+from the lamp's axis: L or R, U or D. "Today" is what draws the lamp now.
+
+| Lamp | Today | Table | Colour | At H-V (cd) | Most (cd) | Design (cd) |
+| --- | --- | --- | --- | --- | --- | --- |
+| Tail | `M_TAIL`, `VehicleTaillamp` | VIII | Red | 2.0 | 18 at H and above | 8 (`TAIL_LAMP_CD`) |
+| Stop | `M_BRAKE`, `VehicleBrakeLamp` | IX | Red | 80 | 300 | 100 (`STOP_LAMP_CD`) |
+| High-mounted stop | Lit as a tail lamp: the builders give `Lamp_CHMSL` `VehicleTaillamp` | XV | Red | 25 | 160 | 50 |
+| Front turn | `M_INDICATOR` | VI-a | Amber | 200; 500 within 100 mm of a low beam | None | 500 |
+| Rear turn | `M_INDICATOR` | VII | Amber (or red) | 130 | 750 | 260 |
+| Side marker, front / rear | No channel (`MarkerFront`, `MarkerRear` meshes) | X | Amber / red | 0.62 / 0.25 at 45L to 45R, 10U to 10D | None | 1.24 / 0.5 |
+| Reverse | `M_REVERSE`, one in each tail lamp | XII, each lamp of two | White | 80 | 300 at H and above | 160 |
+| Plate | No material: `AG_CAR_PLATE_LAMP` = 0.025 of the tail lamps | S7.7.13 | White | 8 lx at each station, at most 20:1 | | 16 lx |
+| Parking | No channel | XIV | Amber or white | 4.0 | 125 (250 below H) | 8 |
+| Daytime running | `M_DRL`, `VehicleDRL` | S7.10.13 | White to yellow | 500 | 3,000 | 700 (`DRL_CD`) |
+| Low beam | `M_HEAD`, `VehicleHeadlamp` | XIX-a, LB2M | White | 10,000 to 20,000 at 0.5D-1.5R; 15,000 at 1.5D-2R | 125 above 10U | 20,000 (`LOW_BEAM_PEAK_CD`) |
+| High beam | No channel | XVIII, UB2 | White | 40,000 | 75,000 | 50,000 |
+
+Each record carries every test point (with its group and the group sums),
+the table's figure and the print page it was checked against. Design
+intensities that are not today's constants are estimates, measured in CM6.
+Tests (`cargo test --release -p eo-agents car_lamps`) read values back
+against the tables, check each group's points against its sum (a misread
+number shows), check each design intensity against its table, and check
+that every fleet lamp channel and the plate have a record.
+
+**Faults found in today's lamps** (fix in the shader half):
+
+- The high-mounted stop lamp lights with the tail lamps at night and
+  does not brighten under braking (`common_parts.py` builds `Lamp_CHMSL`
+  with `mats['tail_emit']`; so does `enhance_compact_hatch_cross.py`).
+- Two sets of rear-lamp numbers: eo-render `agents.rs` (tail 8 cd, stop
+  100 cd, lens 0.0125 m²) and eo-sky `lights.rs` (tail 10 cd, stop 120 cd,
+  lens 0.03 m²). One must go.
+- The lamps' look is not photometric: `agents-js.json` `hero_lamp` sets
+  day and night multipliers per channel (tail 0 by day and 7.5 at night,
+  brake 1.8 and 11, indicator 1.9 and 3.2) on top of the emissive colour.
+- Every red and amber colour is outside J578 (CM1's finding, now a test:
+  `AG_CAR_LED_RED` sits at x 0.629 y 0.334, `AG_CAR_LED_AMBER` at 0.514 /
+  0.430).
+- No high beam, parking lamp or side-marker channel; the plate's light is
+  a share of the tail lamps', not lux on the plate.
+
+**Lamp colours, sourced.** Inside each J578 box, from measured lamps:
+
+| Colour | Target (x, y) | Source |
+| --- | --- | --- |
+| Red | 0.680, 0.320 (an LED; a filtered incandescent matched to it at 0.678, 0.320) | UMTRI-2000-7 p. 9 |
+| Amber | 0.572, 0.427 (an LED; an incandescent amber at 0.573, 0.423) | UMTRI-2000-7 p. 11; a phosphor amber LED's bin 2 centres near 0.570, 0.425 (Lumileds DS58 Table 10) |
+| White, LED | 0.33, 0.34 | ams-OSRAM LUW HWQP datasheet p. 5 |
+| White, halogen | About 0.428, 0.405 (seven lamps) | UMTRI-2004-37 Fig. 4, read from the graph |
+
+**Where colour goes from the scene to the screen today** (read in the
+code at this branch):
+
+1. The scene is lit in linear Rec. 709 into an RGBA16F target, which can
+   hold negative values.
+2. The camera look (eo-look `tone/camera.rs`) clamps each channel at 0,
+   converts Rec. 709 to ACES AP0, runs the ACES 2.0 output transform with
+   **Rec. 709 limiting primaries** at 100 nits (`OdtParams::new(100.0,
+   &REC709)`), encodes sRGB, and is baked into a 3D table read through a
+   per-channel log2 shaper on Rec. 709 values.
+3. The window (eo-app `display.rs`): in SDR the first sRGB surface format
+   with colour space Auto, which wgpu-hal 30.0.2 on Metal makes
+   `kCGColorSpaceSRGB`; in HDR an Rgba16Float surface in
+   `ExtendedSrgbLinear`.
+
+So the display receives sRGB-limited colour in every mode, and macOS maps
+it onto the panel. This Mac's two external panels report wide gamuts in
+their EDID (red primaries at 0.669, 0.327 and 0.685, 0.307), wider than
+sRGB, but the frame never asks for more than sRGB.
+
+**What each output gamut can show of each box** (computed by
+`car_lamps.rs`, tested; area in CIE xy):
+
+| Output | Red | Amber | White |
+| --- | --- | --- | --- |
+| sRGB / Rec. 709 | None | None | All |
+| Display P3 | 19 % of the box | 48 % | All |
+| Rec. 2020 | 57 % | 63 % | All |
+
+sRGB holds no J578 red (its red primary has x + y = 0.97, the box needs
+0.98) and no J578 amber (the red-green edge passes under the box). Display
+P3's red primary is the red target itself. The amber target is outside P3,
+but moved toward D65 onto P3's edge it lands at 0.564, 0.424, still inside
+the box; an AlInGaP red of 617 nm (about 0.685, 0.315) lands at 0.671,
+0.316, inside too. On sRGB both land outside. (By EDID, the AMZG27F6Q
+panel can show 5.5 % of the amber box and the Acer X27 none of it: the
+panel, not only the frame, limits what reaches the eye.)
+
+**Design: lawful lamp colour to the screen.**
+
+1. **Lamp colour as a record.** The shader stops carrying `AG_CAR_LED_RED`
+   and `AG_CAR_LED_AMBER` as hand-set RGB. eo-render converts each lamp's
+   `chromaticity_xy` into linear Rec. 709 with negative parts kept (red:
+   1, -0.034, -0.016; amber: 1, 0.206, -0.045) and writes CM2's constants
+   from it. Rec. 709 stays the working space: nothing else changes.
+2. **No clamp between the lamp and the output transform.** The target is
+   already float. Every pass a lamp's light crosses (bloom, temporal
+   filters, the camera look's `max(0)` above) keeps negative channels, or
+   clamps in AP1 instead. Both targets are positive in AP1 (tested), so
+   the look table's shaper indexes AP1 in place of Rec. 709.
+3. **A wider output, behind its own switch** (`--display-p3`, proposal):
+   SDR asks the window for `SurfaceColorSpace::DisplayP3` (wgpu supports
+   it on Metal), the output transform limits to P3 primaries
+   (`OdtParams::new(peak, &P3_D65)`) and encodes P3; HDR keeps
+   `ExtendedSrgbLinear` and limits to P3. Captures carry a P3 tag so the
+   evidence shows what the screen showed.
+4. **Two tests of "inside J578".** Scene-referred, on every display: each
+   lamp's emitted colour lies in its box (the record test, and an emitted
+   pixel read back from the HDR target). Display-referred, with P3 output
+   only: the output pixel, read as P3, lies in its box. On sRGB output a
+   lawful red or amber cannot be shown, and the plan says so instead of
+   claiming it.
+5. **Owner decision.** P3 output widens the limit for every pixel (sky,
+   leaves, paint), not just lamps. It is a whole-frame look change and goes
+   through the visual gate like any other.
+
+**From candela to the engine's light.** A lamp seen from direction θ has
+luminance L(θ) = I(θ) / A(θ): its intensity over its lit area projected
+toward the viewer (cd/m²). The engine's radiance is L times the units per
+lux in force: by day `1 / eo_sky::photometry::lux_per_unit()` (14,887 lux
+a unit on this branch, measured by eo-sky's test), at night the emitters'
+own rig, `night::lamp_units_per_lux()` (measured: 799 times the day's units
+by day, 1,599 times at night). `sky.rs` already blends the two as the
+lamps come on.
+
+| Lamp | Design (cd) | Lit area (m²) | L (cd/m²) | Day units | Night units |
+| --- | --- | --- | --- | --- | --- |
+| Tail | 8 | 0.0125 | 640 | 0.043 | 69 |
+| Stop | 100 | 0.0125 | 8,000 | 0.54 | 859 |
+| High-mounted stop | 50 | 0.0029 (the law's least) | 17,200 | 1.16 | 1,850 |
+| Daytime running | 700 | 0.006 | 116,700 | 7.8 | 12,500 |
+| Low beam | 20,000 | 0.004 (estimate, a 70 mm projector lens) | 5,000,000 | 336 | 537,000 |
+
+The lit areas are estimates today (one figure for every car). The shader
+half measures each body's lamp areas from its mesh at load (the emissive
+triangles' area projected along the lamp's axis), so a slim light guide
+and a large tail lamp of the same intensity differ in brightness as they
+do on the street.
+
+The angular shape comes from the table: the lamp's intensity at (h, v)
+is its table's minimum there, interpolated between test points, scaled
+so H-V equals the design intensity. Scaled minimums meet every minimum by
+construction; a test checks every point against its maximum. Past the
+table's last points the existing floor (`REAR_LAMP_FLOOR`) stays. This
+replaces `hero_lamp`'s day and night multipliers.
+
+**Lamps lighting the road.** The light list already carries the low beams
+and, as kind 8, the rear lamps, in candela times the vehicle scale
+(`agents_lamps.wgsl`; `sky.rs` `veh_k`). For scale, from LB2M's own
+numbers (derived): a low beam 0.65 m up gives about 24 lux on a surface
+facing it 25 m ahead, but only about 0.6 lux on the road there (1.5 degrees
+of grazing light), and about 6 lux on the road at 10 m (an estimate of
+10,000 cd at 3.7D). The engine plan's contract 7 (one emitter registry:
+kind, place, photometry, colour, schedule, source; LI7) is not built (no
+code names it). Until it is, CM6 feeds the light list from `car-lamps.json`
+directly: kind, mount point and axis from the body, photometry from the
+record, colour from `chromaticity_xy`, schedule from the car's state
+(lamps on, braking, turning, reversing). When LI7 lands, these become its
+first car rows unchanged.
+
+**Yellowed covers** (section 5.3): the cover's tint and light through
+come from the age record by the car's model year (CM3's car state); haze
+spreads the low beam's cut-off, as AAA saw. The blue-only tint is an
+estimate until photographs confirm it.
+### 6.3 CM9: stickers and marks
+
+Built before the shader (branch `vehicles/car-materials-cm9`); no shader
+or game pixel changes yet.
+
+- **Facts, with sources.** California plates are 12 x 6 in with two
+  stickers on the rear plate, month upper left and year upper right; the
+  year colour rotates blue, yellow, red, green, orange (CHP HPM 82.5 ch. 2,
+  Feb 2023, sections 6 and 7; DMV VR manual 10.050). Measured on
+  Wikimedia Commons plate photographs: the year sticker 1.72 x 0.95 in,
+  centred at 0.878, 0.817 of the plate (u across as read, v up); the month
+  sticker 1.70 x 1.00 in at 0.111, 0.851; the year colours as
+  photographed (2018 orange through 2026 red), which confirm the rotation
+  from a blue 2024. SF residential permits went on the left rear bumper or
+  the lower left rear window (SFMTA) and became virtual on 2022-04-01, so
+  any still on a car is a relic at least that old. Clean-air decals came
+  in sets of four (rear quarters behind the wheel wells, front bumper
+  sides; 13 CCR 156.00) and ended on 2025-09-30 (CARB). Toll tags sit
+  above or right of the mirror (Bay Area FasTrak). SF taxis show their
+  number in 4 in numerals under the front door windows and on the trunk,
+  San Francisco Taxicab in 2 in letters on the rear quarters and trunk, and
+  their scheme's name on the doors (Transportation Code 1113(c), 2009
+  text). Carriers show USDOT and a number on both sides, legible at 50 ft
+  (49 CFR 390.21). Cut vinyl lasts 6 years on a vertical face, metallic
+  4, brilliant blue 3 (ORACAL 651 data sheet, 05/2026). Sources and
+  downloads: `~/Code/earth/car-materials-evidence/downloads/cm9-stickers/SOURCES.md`.
+- **Records.** `native/eo-agents/data/car-decals.json`, CM2's shape
+  (`eo_assets::material_record`, set `car-decals`, 13 records under
+  `car/decal/` and `car/livery/`, master `decal`): sizes, places, colours,
+  shares and ageing. 26 of 81 values are cited, measured or derived; the
+  other 55 are `estimate, measured in CM9`, owed street photographs (sizes
+  of the permit, tag, cling, clean-air decals; every share; the fade and
+  lift rates). Nothing in `car-finishes.json` changes (CM2 owns it).
+- **Art.** Original vector art per sticker at its real size
+  (`scripts/assets/car-decals/make_art.py` writes 47 SVGs from the records,
+  lettering in its own stroke font, `glyphs.py`): no state name, seal,
+  agency or company mark, no real plate, serial or permit number; invented
+  words; telephone numbers from 555-0100..0199. `build_atlas.py` draws
+  them with its own exact-coverage rasteriser into a 4096 x 4096 sRGB
+  albedo atlas (colours as photographed times the film record's albedo
+  scale; liveries white, tinted per car) and an aux atlas (R ink, G edge
+  band 0 to 3 mm, B fade class, A coverage), each cell on a 16-texel grid
+  with a 16-texel bled gutter (mip-safe to 16 x 16). No image generator
+  was used. The atlas is off-repo like CM8's masks: `external/car-decals/`
+  or `EO_CAR_DECALS_ROOT`, the store by SHA-256, `--push`/`--fetch`/`--check`,
+  pinned by `car-decals-atlas.json` with provenance.
+- **Age.** `decals::Ageing::wear(years, exposure, fast)`: chroma falls
+  exponentially to the record's share at the ink's life (vertical 6 years,
+  blue inks 3, a flat face half, inside the windscreen four times), and
+  the edge band lifts only past the life. It takes a plain number of years
+  today; CM3's car state (model year, months since registration) feeds it
+  later. A renewed year sticker goes over last year's (the record's
+  `stack_keep`, `stack_offset`).
+- **Places.** Plate stickers use the plate's own coordinates (vehicles.rs
+  gives every plate them under `--car-materials`). Everything else uses
+  per-body frames (`car-decal-frames.json`, `frames.py`): origin on the
+  surface, across, up and outward normal in body space, for the rear plate,
+  rear window lower left, windscreen top and driver's top corner, bumpers,
+  rear quarters, doors, trunk and van sides, on all 31 fleet-v3 and fleet-v4
+  bodies. `rear_window_left` is missing on 8 bodies whose rear pane a level
+  ray does not meet (coupes, vans, box truck, patrol sedan): the permit
+  goes to the bumper there. A few bumper frames land on lamps or chrome;
+  `decals::PLACES` names the surface each sticker needs and skips the rest.
+
+Shader work list, after CM2's records land (behind `--car-decals`, off
+until the owner keeps it; off is pixel-equal):
+
+1. Declare the records' constants in `agents_draw.wgsl` from
+   `car-decals.json` (`AG_CAR_DECAL_ROUGH`, `_LIFE`, `_LIFE_BLUE`,
+   `_CHROMA_AT_LIFE`, `_LIFT_RATE`, `_FLAT_LIFE`, `_GLASS_LIFE`,
+   `_YEAR_RECT`, `_MONTH_RECT`) the way CM2 generates its own.
+2. Bind the two atlas textures (mipmapped, sRGB and linear) with the cell
+   table (one `vec4` rectangle per cell, under 64 cells) in the agents' bind
+   group, beside CM8's masks; a body draws no sticker when
+   `decals::atlas_state` says not fetched.
+3. Per car: from its seed and the records' shares, pick its stickers
+   (year and month from CM3's months since registration, age from its model
+   year), at most 6 frames, packed into the model's spare words.
+4. Plate: replace `ag_car_plate`'s hash-coloured year box
+   (`agents_draw.wgsl:2307`, u 0.8..0.93, v 0.74..0.92) with the atlas cells
+   at `AG_CAR_DECAL_YEAR_RECT` and `_MONTH_RECT`, last year's beneath.
+5. Panels and glass: object-space projection. For a fragment of the frame's
+   surface within the frame's box (half width, half height, 3 cm deep),
+   uv = (d . across / w + 0.5, d . up / h + 0.5) from the body-space
+   position, faded out where the surface normal turns more than 60 degrees
+   from the frame's, so the card follows the panel's curve and stops at its
+   edges. Needs a body-space position varying if the vertex stage does not
+   pass one.
+6. Blend onto the surface before lighting: base colour by the albedo's
+   coverage, roughness to `AG_CAR_DECAL_ROUGH`, the clear coat off under
+   film; on glass the film is opaque where covered. No discard and no cut-out,
+   so the depth pass and `ag_holes` stay as they are; a sticker that ever
+   needs a hole adds it to `ag_holes` too. Cabin-side art (toll tag,
+   reminder) is read mirrored through the glass, under its tint.
+7. Age: chroma toward the luminance by `Wear.chroma`; past the life, the
+   aux edge band below `Wear.lift` turns rough and pale (a lifting edge).
+8. Distance: plate and glass stickers stop past the 60 m tier (a 44 mm
+   sticker is under a pixel there at 1080p), liveries at 160 m.
+9. Proof: matched play-look captures with and without `--car-decals` at 1,
+   5 and 15 m beside the real photographs, and the cost within CM3 to CM9's
+   0.3 ms line.
+
+Blender preview (offline, `scripts/assets/car-decals/preview_blender.py`,
+Blender 4.5.3, Cycles, sedan, compact SUV and delivery van at 1, 5 and
+15 m in sun, beside Commons photographs; renders in
+`~/Code/earth/car-materials-evidence/cm9/preview/`). What is wrong:
+the plate in the GLB is blank, so the stickers sit on an empty plate (the
+game draws the plate's characters); the first render's month letters were
+thinner, smaller and paler than the 2025 Commons NOV sticker's, so they now
+follow its measure (cap 0.59 of the sticker's height, stems 0.24 of the
+cap, ink `#4070B2` from a stem's core) and the year digits are heavier; the
+year sticker still shows two digits where the real one has four and a
+serial (no real serials, by decision 5), and the stacked older sticker
+shows at its edge as in that photograph; the plate
+frame band's lower words sit partly under the sedan's modelled frame lip;
+the clean-air decal and bumper sticker frames are estimates, and the bumper
+sticker sits tilted where the compact SUV's bumper curves; nothing is dirty or worn
+at 0.1 years, and lift is not shown; at 15 m only the van's lettering
+reads, as in the photographs. Sizes and places on the plate match the
+photographs.
+### 6.4 CM2: the finish records (built)
+
+- **The shape** is the material library's (engine plan contract 6: owner
+  eo-assets, built by SU1): `native/eo-assets/src/material_record.rs`,
+  schema `eo-material-records/1`. SU1 has no record on main or any branch
+  (only eo-render `surface_ranges.rs`, its class validator), so CM2
+  defined it for SU1 to adopt: a record is an id, a master, an optional
+  SU1 class (`surface_ranges::PBR_CLASSES`), a source, and three groups of
+  parameters, `params`, `wet` and `age` (SU5's "wets, ages"). A parameter
+  is a bare value or one with bounds, unit, the shader constant it sets
+  (`wgsl`), source and note; a value is a number, a vector or an sRGB
+  `#RRGGBB`. Every parameter answers to a source, its own or its
+  record's: a citation, `measured: ...`, `derived: ...`, or
+  `estimate, measured in CM<n>`. Unsourced values, values outside their
+  bounds, duplicate ids and a constant set twice are refused.
+- **The cars' set**: `native/eo-agents/data/car-finishes.json`, read
+  through `eo_data::tables` (eo-builtin carries the binaries' copy).
+  `car/finish/<name>` holds the reference library's 164 instances and
+  `car/finish-extra/<name>` the five extras: colour, roughness,
+  metalness and one detail parameter by master (a paint's `finish`; glass
+  and tint `absorption`; rotor `rings`; opaque `grain`; textile `weave`;
+  emissive and additive `gain`; decal `coverage`; masked `open_area`).
+  `car/master/<paint|glass|emissive|rotor>` and `car/look/<topic>` (Muni
+  livery, lamp cover, bus sign, tyre, caliper, cabin, plate, badge,
+  imperfections, shading) hold the 94 look constants of agents_draw.wgsl
+  and car_wgsl's running lamp (two numbers). Every value is today's; each is sourced or
+  `estimate, measured in CM<n>` for the step that measures it (paint CM4,
+  glass and cabin CM5, lamps CM6, wheels CM7, grime CM3). The plate's
+  three colours are CM2's own estimates, not yet measured (CM9 measured
+  the stickers, not the sheeting): each record's note says what
+  measurement settles it.
+- **Roles to records.** eo-agents `automotive/records.rs` loads the set
+  (`current`, `reload`); `automotive.rs` `SLOTS` maps each of the 63 roles
+  to its default finish, and a role whose finish has no record is refused
+  by name. The compiled tables are gone; the bound GPU rows are
+  byte-identical (6,727 rows, one digest, test pinned). The cook cache key
+  holds the instances as read, so an edited value re-cooks the library.
+- **Look constants stay compile-time** (not a uniform-buffer material
+  table, as this section first said). CM1 found Metal's compile sensitive
+  to the code's shape, so literals moved into a buffer would likely not
+  be pixel-equal (not tried), and the shared engine's text A/B would lose
+  those lines. agents_draw.wgsl keeps each declaration with today's value;
+  eo-render `car_records.rs` rewrites a constant's literal from its record
+  when the cars' shader is assembled, only where the two differ (as the
+  f32 naga reads). With today's records the assembled sources are
+  byte-identical. A step that changes a value edits the record (behind its
+  switch); a step that adds a constant declares it in the shader and names
+  it in a record (`wgsl`). A car look constant with no record fails a
+  test.
+- **Other car record sets.** CM6's `car-lamps.json` (13 `AG_CAR_*_CD`
+  and plate-lamp constants) and CM9's `car-decals.json` (9
+  `AG_CAR_DECAL_*` constants) are sets of the same shape. Each joins the
+  rewriter by one line in eo-agents `records::SHADER_SETS` (its file name
+  and its text, e.g. `automotive::decals::CAR_DECALS`); the live preview
+  takes it once reload.rs lists the same name. A finishes constant must be
+  declared in agents_draw.wgsl; another set's constant that the shader
+  does not declare yet is left for that step's shader pass, and one it
+  declares is set from the record; no constant may be named by two sets
+  (eo-render test `car_records_take_the_other_car_record_sets`). The three
+  files name 116 constants with none twice (read 2026-12-16 from
+  `vehicles/car-materials` and `vehicles/car-materials-cm6`).
+- **Live.** The records are the live preview's module
+  `car-finishes.json`: `earth_watch` on
+  `native/eo-agents/data/car-finishes.json` rebuilds the agents' preview
+  pipelines with the edited look constants (eo-render test
+  `car_records_follow_the_watched_text_in_a_preview`; not yet run in the
+  shared engine, which needs the Rust joined). An edited instance (a
+  finish's colour or roughness) applies at the next launch (the cook key);
+  rewriting the GPU rows live needs each row's pre-bind material and slot,
+  which the cooked library does not keep (decision 10).
+- **Blender.** `scripts/assets/enhance-vehicles/car_records.py` gives the
+  Principled inputs that draw a slot as `Bindings::bind` does;
+  `common_parts.ensure_vehicle_material` takes them in place of its own
+  numbers (29 of the 31 calibrated materials change; VehicleVoid and
+  VehiclePlate have no slot). Paint keeps the caller's colour with the
+  paint master's coat roughness (0.04, was 0.025); dielectrics reflect 4 %
+  (Specular IOR Level 0.5, was 0.85-0.90 on glass and lenses); no coat but
+  the paint's. The shipped GLBs are not re-exported.
+- **Where car code lives.** Finish data in eo-agents (`data/` and
+  `automotive/`), the record shape in eo-assets, the shader's use of it in
+  eo-render `car_records.rs`; shader code stays in agents_draw.wgsl and
+  look_light.wgsl.
+
+## 7. The steps
+
+Sizes follow AGENTS.md "Proof sizes". Almost every step changes the shared
+car shader, so almost every step is large: benches, matched captures, and
+the owner's gate before it becomes a default. Every switch's `--no-` form
+restores the previous output.
+
+| Step | What | Switch | Size | Depends on | Done when |
+| --- | --- | --- | --- | --- | --- |
+| **CM0** References and baseline | The photograph set (section 5); a fixed car card in the game (a parked car at a surveyed kerb, in sun, shade, night and rain); matching offline renders; today's captures of that card and the engine plan's cards 5 and 6; a quiet re-bench of `--car-rt`; the engine plan's 5.14 rows corrected (traced reflections are on in play) | None | Docs and tools | Owner approves each photograph | Every row of section 5 has a source or a named photograph; a fresh critic read says which car tells remain with `--car-rt` on |
+| **CM1** Split the shader | Section 6's pipelines; a pixel-test harness (white furnace, glint average, transmittance, lamp colour, switch off equals before) | None: pixel-equal to today | Large | None | Pixel-equal on every card; each pipeline's compiled size logged; `--car-lamps` and `--car-wet` compile in the play set |
+| **CM2** Finish records | Instances and look constants into sourced records; live reload; Blender reads the same records | None: pixel-equal; values change only in later steps | Large | CM1; SU1's record shape | Pixel-equal; the registry refuses a role with no record; every record names a source or "estimate, measured in CMn" |
+| **CM3** Age and dirt | One imperfections layer; car state from model year and wash; the missing tells of section 5.3 | `--car-wear` | Large | CM2; registration data (decision 8) | Matched captures beside photographs at 5, 15 and 40 m; the old grime paths removed once the new layer matches or beats them |
+| **CM4** Paint | Flake glints from every light (sky, probes, street lamps); orange peel as a normal ripple near the camera; flake layer in place of mixed metalness; a coat normal; sourced colour shares | `--car-paint-master` | Large | CM2, SU1 | Paint brightness and colour inside the photographs' measured range; sparkle under street lamps in the night card; a moving clip with no shimmer |
+| **CM5** Glass | Light-through by window position; privacy glass by body type; window dirt and water spots | `--car-glass-master` | Large | CM2 | Glass darkness matches photographs by position; the cabin reads through clean front glass at 5 m |
+| **CM6** Lamps (VH13) | Photometry from FMVSS 108; tail and indicator colours inside J578; yellowed covers with age; `--car-lamps` and `--car-wet` on in play | `--car-lamp-master` | Large | CM1, CM2; LI7 for the registry (section 7.1 feeds the light list until then) | Lamps light the road at night; no body glow; colours inside J578 |
+| **CM7** Wheels | Tread normal map; rotor and caliper records; tyre bloom | `--car-wheel-master` | Large | CM2 | Wheels match photographs at 5 m |
+| **CM8** Fleet maps | Baked 4K ambient occlusion, cavity and wear masks per fleet body; re-export through the builders; the registration check requires them | None: assets | Assets, then large when the shader reads them | CM2 | Every fleet body passes the check with maps; dirt follows panel shape in captures |
+| **CM9** Stickers and marks | Parking permit and registration stickers, fleet liveries, projected on the panel's curve; generic marks only. Records, art, atlas and per-body frames built; the shader half follows CM2 ([6.3](#63-cm9-stickers-and-marks)) | `--car-decals` | Medium | CM2 | Stickers sit on the glass and panels at the right size |
+| **CM11** Crash marks (section 11) | A per-car damage record written by the contact step; scuffs and paint transfer, dents, broken lamps and glass drawn from it; collision shapes unchanged | `--car-damage` | Large | CM3, CM5, CM6; decision 9 | The crash fixture of section 11.4 matches photographs of real damage at each speed |
+| **CM10** Defaults | The gate's review; the kept steps on in the play look | Each step's switch | Large | The gate | The owner keeps each one after playing it |
+
+Order (proposal): CM0, CM1, CM2, then CM6 and CM3 (night glow and
+too-clean cars are visible on every street), then CM4, CM5, CM7, CM8, CM9,
+CM11 if decision 9 says yes, and CM10 last. CM8's bake can run beside CM1
+to CM3: it changes assets, not shaders.
+
+### 7.1 CM6: the shader work, in order (after CM2 lands)
+
+The data and design half is done (section 6.2). Each item below is behind
+`--car-lamp-master` (off by default; off draws as before), with its own
+proof, in this order:
+
+1. **Read the table at run time.** `car_lamps` reads `car-lamps.json`
+   through `eo_data::tables` with a copy in `eo-builtin` (the same path as
+   CM2's `car-finishes.json`); CM2's eo-render step writes the
+   `AG_CAR_*_CD`, `AG_CAR_REAR_LENS_M2` and `AG_CAR_PLATE_LX` constants
+   from it once `agents_draw.wgsl` declares them. Proof: pixel-equal with
+   the switch off; the record test.
+2. **One set of rear-lamp numbers.** Retire eo-sky `lights.rs`'s rear
+   constants or eo-render's (section 6.2), the survivor reading the
+   record. Proof: the light-list test; a night capture pair.
+3. **Lamp colour from chromaticity.** `led_red` and `led_amber` in CM2's
+   `car/master/emissive` become derived from the stop and turn records'
+   `chromaticity_xy` (linear Rec. 709, negatives kept). Proof: CM1's
+   `#[ignore]`d J578 test un-ignored and passing on the emitted HDR value.
+4. **No clamp on the way out.** The camera look's `max(0)` moves to AP1;
+   the look table's shaper indexes AP1; bloom and the temporal filters are
+   checked for clamps a lamp's light crosses. Proof: pixel-equal on scenes
+   with no out-of-gamut light (every card without lamps), and the lamp
+   pixel's chromaticity read back from the HDR target inside J578.
+5. **Display P3 output** (`--display-p3`, owner decision): window colour
+   space, output transform limits, capture tag. Proof: a red and an amber
+   lamp's output pixels inside J578 read as P3; the gate on the whole
+   frame.
+6. **Photometric intensity and shape.** Intensity at (h, v) from the
+   table's minimums scaled to the design intensity (section 6.2), in place
+   of `hero_lamp`'s multipliers; luminance = intensity / the lamp's lit
+   area, measured per body from its mesh. Proof: a unit test sampling the
+   shader's function at every test point against the table; night card
+   captures beside the approved night photographs (owner decision 2).
+7. **The missing channels.** The high-mounted stop lamp on the stop
+   channel (the builders' `Lamp_CHMSL` material, re-exported through the
+   registration check), and high beam, parking and side-marker channels
+   where the bodies have them. Proof: braking and night captures.
+8. **The plate in lux.** The plate lamp lights the plate at `design_lx`
+   (8 lx at least, at most 20:1), not as a share of the tail lamps.
+9. **Road light from every lamp.** The light list takes each car's lamps
+   from the records (kind, mount, axis, photometry, colour, schedule),
+   shaped to become LI7's registry rows. Proof: the road under a car at
+   night against the derived illuminance; the bench (lights per frame).
+10. **Yellowed covers.** The headlamp cover's tint and light through from
+    the age record by model year, with CM3's car state; haze widens the
+    low beam's cut-off. Proof: matched captures beside photographs of old
+    covers.
+11. **`--car-lamps` and `--car-wet` on in play** (the CM6 row's original
+    ask), after the gate.
+
+## 8. Proof and the gate
+
+- **Matched captures** per step: the car card, cards 5 and 6, and a drive
+  clip, with the step's switch on and off, same build, fresh start each
+  side.
+- **Photographs beside captures** in the same light. A step with no
+  photograph is not judged.
+- **Tests that survive a rewrite** (CM1's harness): paint energy in a white
+  furnace within SU1's tolerance; glints averaging to the plain lobe at
+  distance; glass light-through at normal incidence equal to its record;
+  lamp colours inside the J578 boxes; every role resolving to a record;
+  every switch's off form pixel-equal to before.
+- **Cost** from `tools/bench_ab.py` per step on the play look's paths plus
+  `drive`, and the bench bot's comment on each pull request. Proposal for
+  the car-shading line: CM3 to CM9 together add at most 0.3 ms GPU at
+  1920 x 1080 on `street_walk`, `authored_street` and `drive`.
+- **Where the cars' time goes** (the FPS session, 2026-12-16 and 17):
+  - The cost is hidden layers, not paint shading. A `discard` anywhere in the opaque
+    agents' shader makes Apple's GPU shade every layer of a car, including the layers
+    hidden behind the body.
+  - The engine lab toggle `agent_solid=2` (a depth pre-pass, byte-identical by day, off
+    by default; job `solid2-225805-ae8b`) took GPU ms at High, 1080p, from 28.11 to
+    22.55 at `kit_street` and from 25.26 to 20.81 at `sidewalk_walk`.
+  - The rule for new holes: no mid-shader `discard`. Set `ag_hole = true`; `ag_shade` and
+    `ag_shade_bore` discard once, at the end; each hole's condition also goes into
+    `ag_holes`, or the depth pre-pass closes it. Mid-shader discards left black, alpha-0
+    pixels in holes: 17,183 in one close-up, against 0 with the discard at the end.
+  - So a step's cost is read with `agent_solid` both off and on once it ships, and no
+    step adds a hole it can blend instead.
+- **Reports** use AGENTS.md's completion report and carry the REJECT
+  verdict.
+
+### 8.1 The car card
+
+`native/tools/critic/cards/sf-cars.shots.json` (CM0), 14 shots in eo-app's
+`--shots` format. Every step captures it unchanged, before and after, in
+the play look (`--play-look`), with the same pose list in the same order.
+
+- **Where.** Capp Street between 16th and 17th Street (Mission). The
+  subject is a car the game parks there itself (eo-props `parking.rs`; a
+  `vehicles` pin would draw as a moving car, not a parked one): the east
+  kerb, 23 m south of 16th Street, a `sedan` body in pearl white
+  (`#d4d5cd`, `paint_sets`), nose north, 2.6 m from a planned street lamp.
+  Found from the run's plan with a throwaway eo-props probe (not
+  committed); its listing and the card's generator are in the CM0
+  evidence folder.
+- **Distances.** About 5 m at eye level from the east footway (the kerb
+  side and the nose), 15 m from the west footway (the street side and the
+  nose) and 40 m from the west footway down the block (the tail and the
+  parked row, seen between a street tree and a sign pole; an eye at the
+  kerb's edge was tried and dropped: passing traffic hid the car,
+  differently in each run). Eye 1.7 m above the drawn footway (the
+  gate's), the game's 52 degree field of view.
+- **Light.** Midday sun (13:00, cloudless), open shade (17:00, cloudless:
+  the low sun behind the west-side buildings), night (card 6: 21:00,
+  clear) and wet (card 5: 16:00, drizzle); day 265 throughout. Twelve
+  shots: three distances by four lights.
+- **The player's car.** `car-player-05m-midday`: the play sedan in its red
+  (`#a8332b`, `PLAYER_CAR_BODY`, `PLAYER_CAR_PAINT`) pinned at the west
+  kerb, 5 m from the west footway. Pinned cars draw without the player
+  flag (the flag changes culling and detail level, not shading) and
+  without a paint-shop tuning (`eo-app/src/agents/paint.rs`; none by default).
+- **Driving.** `car-drive-chase-midday`: the drive camera's resting chase
+  pose behind that sedan going south (4.58 m back, 1.81 m up, -4.7
+  degrees, field of view 55: an estimate worked out from eo-player
+  `camera.rs`'s constants, not read from a running drive camera), the
+  parked row ahead on the left.
+- **Not in it yet.** Photographs: each shot's light is the game's, until
+  the owner approves photographs (decision 2); a photographed shot then
+  takes the photograph's pose and METAR in a new card, and this one stays
+  as the regression card.
+
+## 9. Decisions for the owner
+
+The owner's answers so far (2026-12-16):
+
+- Decisions 1, 4, 6, 7 and 9 were taken with the recommended option.
+- **Downloads (decisions 2, 3 and 8).** The owner approved downloading
+  whatever the work needs, so long as nothing is malware. Photographs and data
+  stay outside the repository with their sources and licences.
+- **Decision 3, measured paint data.** MERL is an offline fitting target only.
+  Nothing fitted from it ships, so no CC BY-SA file enters the game.
+- **Decision 5, stickers.** Yes: generic parking permits and registration
+  stickers, with no real numbers. They sit behind `--car-decals`, off until
+  the owner keeps them.
+  - The coordinator's reading for CM9 (2026-12-16), which the owner can
+    override: a taxi's or carrier's number is drawn from invented digits,
+    seeded per car, only on invented companies, and copies no real
+    vehicle's identity, so it counts as no real number. The taxi's "San
+    Francisco Taxicab" words stay, since the Transportation Code requires
+    them and they are generic text, not a mark. The taxi scheme's name is
+    invented ("Kestrel Cab") and echoes none on SFMTA's taxi company list.
+- **CM1's split.** The mixed module's difference is accepted: at most 2 of
+  57,600 test pixels, each by one f16 step (section 10).
+
+1. **Home of this plan.** Keep it as the detailed plan under VH2 and VH13
+   with a pointer from the engine plan (recommended), or fold it in.
+2. **Photographs.** Approve the car photographs per file: a car under 5 m
+   at eye level in known light, a night street, a wet street, older cars
+   with clear coat failure and yellowed headlamps.
+3. **Measured paint data.** Whether to use open measured car-paint
+   reflectance, offline only, as fitting targets, once each dataset's
+   licence is read. Nothing from them ships unless its licence allows.
+   Licences as read by CM0:
+   - MERL: re-released in 2023 under CC BY-SA 4.0, 25 paint-like
+     materials. Fitted parameters could ship only as a separate CC BY-SA
+     data file with attribution.
+   - EPFL RGL: CC0, but its only car paints are colour-shift aerosols.
+   - Cornell: no licence, so fit offline at most and ship nothing.
+   - NIST grey metallic: usable as cited facts, a sanity check on paint
+     energy.
+4. **Colour-shifting paint.** Keep as a control, off for every finish
+   (recommended), or drop.
+5. **Stickers.** Whether drawn parking permits and registration stickers
+   are wanted, generic with no real numbers.
+6. **Cabins on traffic cars.** Near cars only (recommended) or the
+   player's car only.
+7. **Order.** Night lamps and age first (recommended), or paint first.
+8. **Car age data.** Whether to add the state's open registration counts
+   as a data source for model years.
+9. **Crash damage.** Whether a hit should mark the car (CM11), and whether
+   damage that changes driving (a bent wheel, a dead engine, a door that
+   will not shut) gets its own physics plan. Recommended: CM11 after CM3,
+   CM5 and CM6; a physics plan only if the owner wants damage in play.
+   - **9a. The no-damage speed b0** (section 11.3), raised by CM11.
+     - Keep 2.5 mph from the bumper rule (now): every hit over 4 km/h
+       dents, and slow dents run deep.
+     - Or take the two-speed pairs' median, 6.3 m/s: hits under about
+       23 km/h leave no dent, which needs CM3's scuffs to show them.
+     - Or fit b0 per class from the pairs, where a class has enough.
+
+     Recommended: the pairs' median once CM3's scuffs draw the slow hits.
+     Until then, keep the rule, so a slow hit still shows.
+   - **9b. Cage size** (section 11.4). The cages hold 571 to 1,436 points,
+     more than the plan's "a few hundred", because a hull-only cage let
+     the parts behind a panel show through a dent. A finer inside grid
+     (0.2 m, 1,143 points on the sedan) looked slightly better in the
+     evidence sheet but was not kept.
+10. **Live finish edits** (CM2). Look constants reload while the game runs
+    (section 6.4); an edited finish (a role's colour, roughness) applies
+    at the next launch. Rewriting the GPU rows live needs the cook to keep
+    each row's pre-bind material and slot (a cook-format change).
+    Recommended: build it with the first editor panel that edits finishes;
+    next launch until then.
+
+## 10. Risks
+
+- **The split may not be pixel-equal at first.** Shared helpers inlined
+  differently can change rounding. CM1 holds until it is equal, or the
+  owner accepts a stated difference.
+- **SU1 timing.** If SU1 slips, CM4 lands its lobes into SU1 itself.
+- **Shimmer.** Glints and orange peel can flicker under temporal
+  upscaling. Every step that adds fine detail shows a moving clip.
+- **Cost.** `--car-rt` is on in play. CM0's re-bench found no cost above
+  noise, but the machine was busy (other sessions' runs set aside two to
+  five paths a side for GPU interference). Sub-millisecond claims, CM3 to
+  CM9's 0.3 ms line included, need a quieter run than CM0 had.
+- **Re-export time.** Ten fleet-v4 bodies and five studio cars at 4K, each
+  through the registration check.
+- **Licences.** The reference library's files and the measured paint
+  datasets are not cleared. The plan uses neither until cleared.
+- **Damage in multiplayer.** Two players must see the same dent. CM11
+  writes damage only where the contact is authoritative and sends the
+  record with the car, like the pose.
+
+## 11. Crashes
+
+The owner asked how car crashes work. This section records what the code
+does at `50bdb2622`, what the reference engine publishes about its vehicle
+damage, and what a real crash leaves on a car. The marks on the car belong
+to this plan (CM11). Damage that changes how a car drives does not:
+decision 9 asks whether it gets its own plan.
+
+### 11.1 How a crash works today (measured)
+
+1. **Traffic is scripted until it is near the player.** Traffic cars follow
+   their routes as poses. `ContactTraffic::sync`
+   (`native/eo-player/src/traffic_contact.rs:504`) turns a car into a full
+   physics vehicle with wheels when it comes within 3.5 m plus half its
+   length plus 0.3 s of the two speeds (`:521-523`). `approaching_traffic`
+   (`vehicle/peer.rs:47`) first checks that the two bodies are closing.
+2. **The hit is between two rigid boxes.** Each chassis is a rounded box
+   (corner radius `CHASSIS_BORDER_RADIUS_M` 0.16 m, `vehicle.rs:367`) with
+   friction 0.4 and restitution 0.05 (`vehicle.rs:492-493`). The physics
+   solver trades momentum by mass and inertia. Traffic masses are curb
+   weights per model, from 1,277 kg for the coupe to 12,578 kg for the city
+   bus (`traffic_contact.rs:73-88`). Tests:
+   `traffic_impact_conserves_horizontal_momentum_under_gravity`
+   (`:717`) and `native/eo-player/tests/high_speed_impacts.rs`.
+3. **Two players' cars** in different streaming worlds meet in
+   `resolve_peer_contact` (`vehicle/peer.rs:74-119`): one impulse at the
+   contact centre, with the effective mass at that point, the lower of the
+   two restitutions and friction capped by the contact force.
+4. **After the hit, the traffic driver brakes and waits.** It brakes to a
+   stop and parks while something blocks its front
+   (`traffic_contact.rs:341-344`). The car goes back to its scripted route
+   once it is 8 m beyond reach, quiet for 0.5 s, untouched, and within
+   0.20 m, 0.5 m/s and about 2.6 degrees of its route pose (`:11-16`,
+   `:530-550`). If it cannot get back, it is returned to the route once
+   both it and the route are 25 m away. A pushed parked car stays where it
+   was pushed (`:555-560`).
+5. **People.** With `--pedestrian-physics`, a walker near a car becomes a
+   75 kg capsule that trades impulses with it, can fall and gets up again
+   ([VEHICLE-PHYSICS.md](VEHICLE-PHYSICS.md#contact-with-a-pedestrian)).
+6. **Nothing marks the car.** There is no damage state: no scuff, dent,
+   broken lamp or broken glass, and no part comes off. No sound plays from
+   a real hit, and the camera does not react (the drive camera's shake was
+   never ported, `native/eo-player/src/camera.rs:13-15`). A car looks new
+   after a hit at any speed.
+7. **Scripted incidents are a separate system.** `--traffic-incidents`
+   (off by default, `native/eo-sim/src/incidents.rs`) stages fender
+   benders, severe crashes, breakdowns and lane blocks on a seeded timer
+   (45 s mean, `:40`). Drivers get out, argue or wait; police, ambulance
+   and tow come with `--traffic-emergencies`. With `--car-signals` the
+   cars show smoke, debris and scrape marks
+   (`native/eo-render/src/agents_draw.wgsl:341-366`; `--no-injury-fx`
+   hides them). A real hit raises none of this. The crash cue plays the car
+   door sample (`native/eo-audio/src/city.rs:1136`).
+
+### 11.2 How games and papers do it (sourced)
+
+Read 2026-12-16. Papers are cited in [References](#references). Commercial
+engines, games and studios are described, not named (AGENTS.md); their
+pages stay out of the repository, as in section 2.
+
+There are five families, from cheapest to most expensive.
+
+1. **Rigid bodies, no marks.** Our state today (section 11.1).
+2. **Rigid physics, deformed drawing.** The collision shape stays a rigid
+   body. Hits write to a damage store, and the drawn mesh moves. The
+   reference engine's sample city does this with a rig: physics bodies
+   around the car body detect hits, joints locked to one axis push parts
+   of the body inward, and joint plasticity keeps the push once it passes
+   a set threshold. One rig serves every drivable car. Its constraint
+   settings expose that threshold directly, as a percentage of distance
+   for sliding and degrees for turning. A trade article on racing games
+   describes two layers: morph targets for large damage (a folded bonnet,
+   a crushed roof) and vertex offsets for 15 to 30 cm dents at the
+   contact point, with the collision mesh kept separate. Add-ons sold for
+   the reference engine work the same way.
+3. **A coarse simulated cage drives the drawn mesh.** A low-resolution
+   cage of control points encloses the car. Each drawn vertex follows its
+   nearest points by inverse-distance weights computed once, with the
+   power at about 3 to 4 so a dent stays local (Kenwright 2023). The cage
+   is solved with position-based constraints; past a yield strain a
+   constraint takes its deformed length as its new rest length. Free-form
+   lattice deformation did the same in 2005 (Rodrigues, Pires and Dias).
+   A corotational tetrahedral finite-element version with an embedded
+   drawn mesh and fracture shipped in a console game in 2009 (Parker and
+   O'Brien).
+4. **The whole car is a soft body.** A soft-body driving simulator builds
+   every car from mass nodes and massless beams. Each beam has a strain
+   past which its rest length changes for good and a strength past which
+   it breaks. It steps at 2,000 Hz (0.5 ms of simulated time per step) to
+   keep beams stiff, and is CPU heavy. A demolition racing game uses its
+   own soft-body engine with no authored damage states; dents form where
+   and as large as the hit, and damage changes handling. A 2026 developer
+   write-up runs a few hundred nodes per car at 100 Hz on an open physics
+   engine, skinning each drawn vertex to its four nearest nodes. Its
+   lesson: plasticity must be gated. When every strained spring
+   re-rested, cars sagged over a session from kerbs and nudges alone. The
+   fix was an impact-energy threshold, yield that spreads outward from
+   the contact point, a settling window of about a second, and rest
+   lengths that only ever shorten.
+5. **Offline finite elements and learned stand-ins.** Engineering crash
+   solvers are too slow for play. Neural networks trained on their runs
+   now predict a full-vehicle side-pole crash's deformation to 3.2 mm mean
+   error (a 2026 preprint), but they are built to speed up design studies,
+   not to run inside a frame. For us they are a way to bake damage
+   examples offline, not to run a crash live.
+
+Stiff soft bodies need small steps. One iteration in each of n small
+steps beats n iterations in one large step (Macklin et al. 2019). Our
+physics runs a fixed 60 Hz step with rigid bodies; family 4 would need its
+own solver beside the physics engine, sub-stepped, for every car near the
+player, and would have to agree between server and clients.
+
+The lesson for us: keep the rigid boxes for collision and handling
+(family 2) and draw dents from a small cage per car (family 3, solved only
+when a hit lands). Damage that changes handling is family 4's territory
+and stays out of this plan (decision 9).
+
+### 11.3 What a real crash leaves (sourced)
+
+- **Small knocks mark only the bumper cover.** A US passenger car must
+  take 2.5 mph (4 km/h) hits front and rear, and 1.5 mph (2.4 km/h) at the
+  corners, with no paint coming away and no permanent change of shape
+  30 minutes later, except on the bumper face bar (49 CFR 581.5).
+  Only passenger cars are covered: multipurpose passenger vehicles (most
+  SUVs and vans), trucks (pickups) and low-speed vehicles are outside the
+  rule (581.3).
+- **A 35 mph (56 km/h) full-width hit on a rigid barrier crushes the front
+  by about 0.37 to 0.65 m.** Across 405 federal new-car full-frontal tests
+  with a recorded crush (model years 2012 to 2025; 178 SUVs, 98 sedans,
+  61 pickups and smaller groups; two clearly bad entries dropped), maximum
+  static crush is 366 mm at the 10th percentile, 487 mm at the median and
+  646 mm at the 90th. This is the deep end of the dent scale. The federal
+  crash test database's public API gives, per test, the test mass, speed,
+  body type, the six-point crush profile C1-C6 and the crush width, so no
+  bulk download is needed; CM11 reads the fleet's body types from it into
+  a table before choosing caps. It has no frontal barrier test of a
+  mid-engine coupe, a box truck or a city bus, so those three take
+  estimated A and B.
+- **Crush grows with absorbed energy.** Accident reconstruction models the
+  crush force per unit width as linear in crush depth, F = A + B C, with
+  A (the force before any permanent crush) and B (the stiffness) fitted
+  per vehicle from barrier tests in the same database (Campbell's model).
+  Energy absorbed over a width w is then
+  w (A C + B C^2 / 2 + A^2 / (2 B)). Published class averages carry large
+  errors, so CM11 fits A and B per fleet body type from that body type's
+  own tests.
+- **The fitted table (CM11, 2026-12-16).** `scripts/assets/enhance-vehicles/fit_crush.py`
+  pulled the database's NCAP full-frontal rigid-barrier tests (model years
+  2012 to 2025). It kept 357 tests with a plausible six-point profile:
+  tests whose maximum crush disagrees with the measured shortening of the
+  car are dropped. The table is `native/eo-player/data/crush-stiffness.json`
+  (every row lists its test ids; the raw pulls stay in the evidence
+  folder). Method:
+  - Per test, b1 comes from the six-point energy (the CRASH3 integral) at
+    b0.
+  - Per class, the median b1 and the median mass per crush width give A
+    and B as one pair.
+  - The cap is the deepest static crush measured in the class.
+
+  The rows below are at each class's test mass. `Crush::for_model` scales
+  them to the fleet body's own mass.
+
+  | Class | Tests | A (kN/m) | B (MN/m²) | Cap (m) | Median crush (m) |
+  | --- | --- | --- | --- | --- | --- |
+  | sedan | 96 | 49.1 | 1.534 | 0.738 | 0.488 |
+  | hatchback | 28 | 50.5 | 1.698 | 0.655 | 0.445 |
+  | coupe | 16 | 41.9 | 1.298 | 0.740 | 0.478 |
+  | wagon | 4 | 40.4 | 1.180 | 0.555 | 0.500 |
+  | minivan | 4 | 62.9 | 1.877 | 0.546 | 0.499 |
+  | pickup (light duty) | 35 | 49.7 | 1.262 | 0.796 | 0.564 |
+  | van | 3 | 69.5 | 2.100 | 0.542 | 0.465 |
+  | compact SUV | 85 | 52.4 | 1.686 | 0.627 | 0.460 |
+  | mid SUV | 62 | 57.4 | 1.729 | 0.685 | 0.483 |
+  | full-size SUV | 24 | 68.5 | 1.982 | 0.976 | 0.518 |
+  | mid-engine coupe | estimate | 43.6 | 1.352 | 0.740 | - |
+  | box truck | estimate | 109.9 | 3.323 | 0.542 | - |
+  | city bus | estimate | 437.0 | 29.17 | 0.542 | - |
+
+  The three estimates have no frontal barrier test in the database:
+  - mid-engine coupe: the coupe row at its own mass;
+  - box truck: the van row at its own mass;
+  - city bus: a slope from NHTSA test 3161, with the van's cap.
+
+  Fed back the class's own tests at 56.3 km/h, the table lands inside the
+  class's measured 10th to 90th percentile crush; the median predicted
+  over measured crush is 0.94 to 1.13 per class.
+- **b0 is taken from the bumper rule, and it over-predicts slow crush.**
+  b0 is the speed with no permanent crush: 2.5 mph (1.118 m/s), from 49 CFR
+  581.5. The table has a check, `two_speed_check`, built from 27 pairs of
+  one model tested at two barrier speeds:
+  - Fitted on their own, the pairs give a median b0 of 6.27 m/s (10th to
+    90th percentile 2.64 to 9.29).
+  - With this table's b0, the high-speed test predicts the low-speed test's
+    crush at a median 1.36 times what was measured (1.07 to 2.53).
+
+  So the table dents low-speed hits deeper than the pair tests show. It
+  also marks every hit over 4 km/h, where the pairs would leave hits under
+  about 23 km/h unmarked. This is decision 9a (section 9).
+- **Glass breaks in two ways.** Windshields are laminated: they crack in a
+  web and stay in the frame. Side and rear windows are commonly tempered
+  and fall out in small pieces (FMVSS 205 and Z26.1).
+
+### 11.4 CM11 crash marks (proposal)
+
+- **The record.** When a contact passes the bumper threshold of 11.3, the
+  contact step writes the point, direction, the energy lost in the hit
+  and the time into a per-car damage record. Drawn cars carry no room for
+  it (`GpuAgent` is 64 bytes), so it travels in a side list by car id, as
+  the incident marks already do (`vehicle_incident_fx`,
+  `native/eo-sim/src/output.rs:562`). Only the authoritative side writes
+  it, so every player sees the same dent.
+- **The cage.** Each fleet body gets a coarse cage of control points,
+  built in Blender with the body and exported with it, with each vertex's
+  weights to its nearest points baked in (11.2, family 3). A hit moves the
+  cage points near the contact inward along the hit direction. The depth
+  comes from the hit's energy through that body type's A and B (11.3),
+  capped at its measured barrier crush. Points only ever move inward, the
+  move spreads from the contact with a falloff, and it settles once, so
+  driving over kerbs never adds up to damage. An undamaged car reads no
+  cage and costs nothing.
+- **Built (CM11's data, cage and maths half, 2026-12-16).** These parts
+  are built; the drawing is not.
+  - **The maths** is `native/eo-player/src/crash_marks.rs`: pure f64 with
+    15 unit tests.
+    - The contact step feeds each tick's `Contact` (point and direction
+      in the body's GLB frame, the energy this body absorbed, the engaged
+      width) to the car's `CrashMarks`.
+    - `energy_shares` splits a pair's lost energy as equal force does.
+    - Contacts within `SETTLE_S` (1 s) and one width of each other are
+      one hit.
+    - `settle` closes a hit once. Under `w A^2 / (2 B)` (a barrier hit at
+      b0) it leaves nothing and no state, so kerbs, nudges and slow pushes
+      never add up. Over it, it becomes one `Dent`: depth from Campbell,
+      capped; footprint radius from the class's edge ratio; crush zone the
+      class's deepest measured crush.
+    - `cage_offsets(rest, dents)` moves the cage. It pushes the body's
+      face near the hit back by the depth, with a biweight falloff across
+      the footprint, and shortens the crush zone behind the face evenly.
+      Points only move inward, and the deepest dent wins, so the same hit
+      twice changes nothing.
+    - `Crush::for_model` gives every fleet model its class's row at its
+      own mass.
+  - **The cages** are built by `scripts/assets/enhance-vehicles/build_cages.py`
+    (Blender 4.5.3, headless; `bake_cages.py`) from each body's
+    finest GLB:
+    - points spread at least 0.2 m apart over the convex hull (wheels,
+      mirrors, antennae and spotlights left out);
+    - a 0.3 m grid inside the hull, which keeps a dented panel from
+      passing the parts behind it;
+    - 571 to 1,436 points per body (decision 9b).
+    - For every level of detail, each vertex is weighted to its nearest 8
+      points by modified Shepard inverse distance, power 4 (Franke and
+      Nielson). Weights are unorm16 summing to exactly 65535; a vertex at
+      or under a `Wheel_*` node has all-zero weights (rigid).
+    - Storage is off-repo, like CM8's masks: `external/vehicle-cages/`
+      (or `EO_VEHICLE_CAGES_ROOT`), 45 files, 73.9 MB in the asset store,
+      pinned by `native/eo-agents/data/vehicle-cages.json` with
+      provenance.
+    - Registration (`native/eo-agents/src/automotive/cages.rs`) refuses
+      wrong files and draws a car whose cages are not fetched undented,
+      with a note.
+  - **Proven**:
+    - Every level's weights sum to one per vertex.
+    - A still cage moves no vertex, and a cage moved as one moves every
+      vertex but the wheels by exactly that much.
+    - A 0.2 m dent at the front left corner moves no vertex a metre or
+      more away, in the rear half or on a wheel, on all 15 bodies.
+    - The bake reproduces byte for byte.
+    - The evidence sheet (`~/Code/earth/car-materials-evidence/cm11/sheet/`,
+      Workbench renders, not the game) shows a front-corner hit at 4, 15
+      and 50 km/h on every body: about 2 cm, about 0.2 m and the class's
+      cap (sedan 0.72 m).
+  - **Known limits**:
+    - At 50 km/h some inner parts still show through the crushed corner.
+    - Panels next to a wheel can pass through it, because wheels are
+      rigid.
+    - The hit's frame is the GLB's (+Y up, +Z forward); the contact step
+      must move its contact into that frame.
+- **Drawing work list** (waits for CM3, CM5 and CM6):
+  1. **Cook-order mapping.** The cage files list vertices by node index,
+     every mesh node of the scene. The vehicle cook walks the node tree
+     depth first, skips `shadow-proxy` nodes and may filter panels
+     (`--car-panels`). At cook time:
+     - map each `(node, primitive)` row of the cage file to the cooked
+       vertex range;
+     - write a per-vertex cage stream in cook order, or none for a body
+       without cages.
+     Test: every cooked vertex finds its row, and the stream is empty when
+     the cages are not fetched.
+  2. **A compact weight stream.** Eight u32 words a vertex is 4.5 MB for
+     the sedan's LOD0. Options:
+     - keep the 4 largest weights, renormalised to 65535 (8 bytes a
+       vertex), and measure the change on the evidence dents against all
+       8 (target: under 1 mm);
+     - or keep 8 for LOD0 and 4 for LOD1 and LOD2.
+  3. **Per-car offsets.** A car with dents gets a slot in a storage
+     buffer of cage offsets (P x 3 f32, at most 1,436 points: 17 KB). It
+     is filled from `cage_offsets` when a dent settles, and found by car id
+     through the damage record's side list (`GpuAgent` stays 64 bytes).
+     An undented car reads no slot and does no extra work: the shader
+     branches on a slot of none.
+  4. **The vertex shader.** It adds `sum w_i offset_i` to the rest
+     position in the body's scene frame, before the wheel, steer, spin and
+     driver-door transforms, so an open door keeps its dent. Rigid
+     vertices read zero weights and do not move.
+  5. **Normals.** The normal is rebuilt from the offset field's
+     derivative:
+     - each vertex carries the gradient of its weights, or
+     - the shader differences the offset at two tangent-side points along
+       the stored tangent frame.
+     Cheaper fallback: rotate the rest normal by the offset's change
+     across the triangle in the fragment shader, using screen
+     derivatives. Test: an undented car's normals are byte-equal with and
+     without the switch.
+  6. **The far levels and shadows.** LOD1 and LOD2 carry their own
+     weights to the same cage, so a dent reads at every level, and the
+     shadow and depth passes must use the same offset. The far impostors
+     and HLOD draw undented.
+  7. **Switch and cost.** `--car-damage` stays off by default. Bench the
+     undamaged city with and without the switch (no cost above noise is
+     the gate), then 20 dented cars in view.
+- **What is drawn.** Under the bumper threshold: scuffs and paint transfer
+  on the bumper, through CM3's imperfections layer. Above it: the vertex
+  shader offsets the car by its cage, with normals rebuilt from the
+  offset. Broken lamps through CM6 (lens dark, cover cracked); a cracked
+  windshield and missing tempered side glass through CM5.
+- **Unchanged.** Collision shapes, handling, traffic behaviour and the
+  scripted incident system.
+- **Proof.** A fixture drives a sedan into a parked sedan at 4, 15 and
+  50 km/h at the front, corner and side, on and off, with captures beside
+  approved photographs of real damage at those severities (decision 2).
+- **Outside this plan, listed for decision 9.** A hit sound from the
+  real impulse instead of the door sample; a camera kick; a real hit
+  starting the scripted incident so the other driver gets out.
+
+## 12. Status and handoff
+
+| Item | State |
+| --- | --- |
+| Branch | `vehicles/car-materials` (from main `50bdb2622`), not pushed. CM1 (`vehicles/car-materials-cm1`) and CM8 (`vehicles/car-materials-cm8`) merged into it on 2026-12-16; each step works in its own worktree and merges here |
+| Built (CM0) | CM0, the in-repo half (2026-12-16): the car card (section 8.1); baseline captures; the `--car-rt` re-bench; the stale rows and comments fixed. CM0's photographs and offline renders are a separate task with no repo change |
+| Baseline captures | Play look (`--play-look`; every manifest records `cine_camera`, `screen_gi`, `car_rt` and `car_rt_maps` on, or the last two off with `--no-car-rt`), 1920 x 1080, binary from `faefb08ec` (code equal to main `50bdb2622`). The car card, all 14 shots in one launch, every shot settled, no panic; the card again in a second launch for the 10 shots outside 40 m (run-to-run noise); the card with `--no-car-rt`, all but the four 40 m shots (that launch used a 40 m eye since dropped, and the re-take was withdrawn to free the shared run slots: owed); engine plan cards 5 and 6. Kept outside the repo in `~/Code/earth/car-materials-evidence/cm0/` with each run's command, binary hash, load and log |
+| What the card shows | `--car-rt` barely shows on a parked car in the play look. Over the subject car at 5 m (an 840 x 460 crop), the mean change with `--no-car-rt` is 0.29 of 255 at midday (0.09 between two runs of one build), and at or near run-to-run noise in shade (0.13 against 0.12), at night (3.0 to 4.1 against 2.5, with one noise pair only) and in the wet (1.5 to 1.9 against 2.8). Section 3 "Reflections" has the reason. Card 5 (wet Embarcadero) shows no car, and card 6 (night) only cars in the middle distance, so the car card carries the wet and night car looks. In the wet shots the road reads wet and the car paint reads dry (`--car-wet` is off in play) |
+| Bench | `tools/bench_ab.py run --rounds 2` on `street_walk`, `elevated_sweep`, `authored_street`, `kit_street`, `sidewalk_walk` and `drive` with `--bench --play-look`. Play against `--no-car-rt`, and play against `--no-car-rt-maps`; numbers in the engine plan's 5.14 "Traced paint" row. A busy machine (one-minute load 8 to 58; each four-run phase took about 90 minutes of GPU-turn queueing): the GPU serial sums are the measure, and frame medians are load-sensitive |
+| Stale facts fixed | Engine plan 5.14 "Traced paint" and "Cost", and the VH2 (3), measured, cost, VHO9 and RK22 notes: `--car-rt` was "off in the play look" with "several GPU ms"; it has been on since PR #138, and CM0 measures no cost above noise. Four eo-app comments (`main.rs:1533-1540`, `play.rs:1565-1567`). Section 3 of this plan (constant count, line references, the 46 m reach, the five comments) |
+| Left from CM0 | The `agents.rs` comment on the maps was fixed by CM1 (`b875b7bae`). `native/README.md:1895` credits the maps with "+0.14 ms against +4.8 to 8.2 ms" per pixel; CM0 measured per-pixel against maps within 0.75 ms on five paths in the play look |
+| Built (CM1) | CM1 stage 1: `--car-split` (opt-in, off by default): the agents' colour pipelines compiled per list (section 6.1), the cars' own module when there is one and the mixed module otherwise (the play look); the material harness `eo-render/src/car_material_tests.rs`; the eo-render test `car_split` (the cars' module byte-equal split and unsplit, day and night; the mixed module within 2 pixels of one f16 step) |
+| CM1 finding | The play look draws its cars with the mixed module: its library has no vehicle range before the people, so the car-only module, the agents' traced receiver and `--car-rt`'s car pipelines were not built in a play-look capture's Metal log (section 6.1; one card, `park-soma-7th-harrison`, base 50bdb2622). With no car-only module the receiver is `None`, so `draw_rest` draws the vehicles with the mixed `agent-opaque` (its comment: a library with interleaved people and vehicles keeps the ordinary draw) and `draw_glass_rt` falls back to the mixed `agent-glass` (`car_rt_pipes` is `None`). CM0 read the play look as the receiver plus `--car-rt` glass path; its `--no-car-rt` pair at 5 m differs over about as many pixels as its own repeat pair (1.40 M vs 1.29 M of 2.07 M), so that pair does not show `--car-rt` acting. Whether `--car-rt` changes any car pixel in the city needs a pair below the run-to-run noise. CM2 should decide where car code lives before adding to it |
+| CM1 measured | Paint white furnace: a white base under the lacquer returns up to 1.0139 at lacquer roughness 0.03 (1.0083 at 0.14, under 1 from 0.37); test `#[ignore]`d for CM2. Flake glints: `ag_cf_count`'s mean is the lobe's within 1% except near one glint a pixel (+7.7% at 1, +3% at 1.5, +1% at 2); the far lights' speckle keeps its mean and is exactly 1 past `AG_CF_GLINT_PX`. Lamps against SAE J578 (49 CFR 571.108 S14.4.1.4.2): every red and amber lamp colour is outside its box (`AG_CAR_LED_RED` x 0.629 y 0.334, `AG_CAR_LED_AMBER` 0.514/0.430, the fleet's tail 0.619/0.337, brake 0.625/0.336, indicator 0.507/0.425); head and reverse (white, D65) are inside. Linear Rec. 709 holds no J578 red (its red primary has x + y 0.97 < 0.98) and no J578 amber (the red-green edge passes below the box), so CM6 needs a wider working space or output gamut for lamps |
+| CM1 not done | Per-family pipelines inside the opaque list (section 6.1, last bullet); every lamp inside J578 (`#[ignore]`d test, CM6). The glass transmittance test was CM2's (done) |
+| Built (CM2) | Branch `vehicles/car-materials-cm2` (from `vehicles/car-materials` 9d045aa45), not merged. The record shape (eo-assets `material_record.rs`), the cars' set (`eo-agents/data/car-finishes.json`: 169 finishes, 14 look records, 94 shader constants and the running lamp's two numbers), the loader and role check (eo-agents `automotive/records.rs`), the shader's constants from the records (eo-render `car_records.rs`), the live preview module, the Blender module (`car_records.py`), and look_light's thin-glass branch as a function (`lk_thin_glass_alpha`). Section 6.4 |
+| CM2 proof | Bound GPU rows: 6,727 rows over every role, start material and finish, byte-identical to the compiled table's (sha256 23f09db9..., eo-agents test pinned). Assembled sources: `physical_materials_test_source`, `compact_agent_source` (mixed, cars-only) and `car_wgsl` byte-identical to 9d045aa45 (sha256 ab6317c5..., 007faa80..., 0956dbe6..., 423d4f72...). Frames: eo-render `tests/car_records.rs`, CM1's six bodies through the cars' own and the mixed module, 13 h and 21.5 h, HDR bytes: 0 of 57,600 pixels differ from 9d045aa45's frames in all four, before and after the thin-glass cut and after the other record sets joined the rewriter; a planted coat roughness (0.2 for 0.04) moves 6,184 and 6,559 pixels and the table put back draws the first bytes again. Glass: every glass and tint finish transmits (1 - 0.04)(1 - absorption) head-on, with and without the conserving switches. Shared engine (`earth_ab.py --files look_light.wgsl`, the thin-glass cut; the records' Rust is not joined and changes no shader text): `kit_street` pictures the same within the engine's repeat noise, GPU 28.78 to 28.70 ms (no change above 0.77 ms), main thread 5.91 to 5.76 ms (none above 0.32); `here` (a park, no cars) GPU 25.75 to 25.10 ms (none above 3.56 ms), pictures the same but for four small areas on foliage the base-vs-base pair also moves and a black blotch already in the base frame; a pictures-only re-run of `here` read the same within the repeat noise (mean 0.011 against the repeat's 0.033). The engine's model preview kept its own look_light text, so the preview path is not in this A/B. Evidence in `~/Code/earth/car-materials-evidence/cm2/` |
+| CM2 not done | Live rewrite of the finishes' GPU rows (decision 10; edits apply at the next launch). The white furnace's 1.4 % is left for CM4: its fix changes pixels in the paint layer CM4 replaces (the flake layer, the coat normal), so a switch now would carry code CM4 rewrites; the test stays `#[ignore]`d with CM4's name. Lamps inside J578 stay CM6's. The mixed module's one-step split difference (section 6.1) was not looked into. `records::SHADER_SETS` is empty on this branch: the merge with CM6 and CM9 adds their two lines (and their names to reload.rs for the live preview) |
+| Not reproduced | The plan's "`--car-lamps` / `--car-wet` abort the compiler with the play look" did not happen on main 50bdb2622 on this Mac (M-series, 256 GB): both compile and draw in the play look, with and without `--car-split` (Metal log: every agent pipeline `ok=true`; `agent-opaque` 3036 ms one module, 2561 ms split; `agent-glass` 1858 ms, 2486 ms; one sample each on a loaded machine, no verdict on compile time) |
+| CM1 proof state | Pixels: the byte-level proof is the GPU test above. Play-look captures (parking cards, day and night, 1280 x 720) are not deterministic run to run: CM0's base-vs-base repeat of the car card differs on the subject car (hood up to 3/255, side up to 26/255) and in the sky (1/255), which no agent pipeline draws. Base vs `--car-split` on `park-soma-7th-harrison` differs on the near parked cars by at most 9/255 in under 2% of their pixels, inside that noise; whole frames differ mostly in building windows. A same-session base-vs-base pair of the parking cards and the new binary's default-path capture were withdrawn or killed by the RAM guard and are owed. Cost: the bench A/Bs (default vs base, split vs default) were stopped on an overloaded machine (every segment logged GPU contention; base reps killed by the memory guard); only one rep finished, so no cost number is claimed. Owed: two runs a side on `street_walk`, `authored_street`, `kit_street`, `drive`, `sidewalk_walk` on a quiet machine, and one `--bench --check-max` |
+| CM8 built (asset half) | Every fleet-v4 body and studio car (15) has a 4096 x 4096 RGBA mask PNG (R occlusion, G cavity, B edge wear, A dirt) and a per-corner coordinate file, baked by `scripts/assets/enhance-vehicles/build_masks.py` in Blender 4.5.3 from the unchanged LOD0 GLB. The masks are off-repo (owner decision): in `external/vehicle-masks/` (or `EO_VEHICLE_MASKS_ROOT`), kept in the asset store by SHA-256, fetched with `build_masks.py --fetch` (`--push` uploads). `native/eo-agents/data/vehicle-masks.json` pins them, with provenance beside it. A clean clone draws every car without masks and logs `masks not fetched`; masks present but wrong fail registration. No shader reads them: the game draws as before |
+| CM8 cost | 291.1 MB in the store (PNG 267.3, coordinates 23.7), nothing in Git; GLBs unchanged |
+| CM8 proof | Matched play-look `--shots` of the parking cards, base vs branch: owed (launches on hold) |
+| CM8 next | The shader half: read the masks in the car shader behind a switch. LOD1 and LOD2 have no masks yet; the far levels need their own coordinates or a projection |
+| Built (CM6, data and design) | Branch `vehicles/car-materials-cm6` (2026-12-16), no shader change. `eo-agents/data/car-lamps.json` in CM2's record shape (CM2's shape commit cherry-picked): 13 lamp kinds with their FMVSS 108 test points, group sums and colour; the J578 boxes; cited lamp colours; headlamp cover ageing. `eo-agents/src/car_lamps.rs` loads and checks it and holds the colour arithmetic; 10 tests (filter `car_lamps`). Section 5.3's ageing table, section 6.2's design, section 7.1's work list |
+| CM6 proven | By test: the records parse in the record shape; values read back against the CFR tables (checked against the 2024 print edition's pages); each group's points sum to its group minimum within 5 %; design intensities inside their tables; every fleet lamp channel and the plate have a record; today's red and amber outside J578; no sRGB colour inside J578 red or amber, Display P3 holds 19 % and 48 % of them; the cited targets mapped to P3 stay inside, mapped to sRGB do not; the targets are positive in AP1. By reading code: the output is sRGB-limited in SDR and HDR (section 6.2) |
+| CM6 not proven | Nothing on screen: no capture, no bench (no shader change). The lamp areas, design intensities other than today's, and the blue-only cover tint are estimates. Table XIX-a's other columns, XIX-b and -c, the motorcycle tables and the turn signal flash rate (Figure 2) were not transcribed. Which low and high beam the fleet's headlamps stand for (LB2M and UB2 assumed). The panels' gamuts are their EDID claims, not measured |
+| CM6 next | Section 7.1 after CM2 lands. Owner decisions: Display P3 output (a whole-frame change); the approved night and old-cover photographs (decision 2) |
+| CM11 built (data, cage and maths half) | Branch `vehicles/car-materials-cm11` (2026-12-16). Crush table from 357 NHTSA NCAP barrier tests (`eo-player/data/crush-stiffness.json`, three classes estimated). The maths in `eo-player/src/crash_marks.rs` (`CrashMarks`, `Dent`, `cage_offsets`, `Crush::for_model`). Cages and weights for all 15 bodies at every level of detail, off-repo (`build_cages.py`, pinned by `eo-agents/data/vehicle-cages.json`), with registration in `eo-agents/src/automotive/cages.rs` and the eo-data set `VEHICLE_CAGES`. Section 11.4 has the details. The per-car damage record is a separate task (worktree `car-materials-cm11-record`). Nothing draws a dent: the game draws as before |
+| CM11 cost | 73.9 MB in the store (45 cage files), nothing in Git but the pins (21 KB list, 25 KB provenance) and the 20 KB crush table. GLBs unchanged |
+| CM11 proof | Unit tests: crash_marks (15), cages (7, on the fetched files), the fleet_v4 cage registration test, eo-data `VEHICLE_CAGES`. Byte-for-byte `--verify` of the bake; `--fetch` into an empty folder passes `--check`. Dent sheets at 4, 15 and 50 km/h per body (Workbench, not the game) in `~/Code/earth/car-materials-evidence/cm11/sheet/renders/`. No play-build proof: nothing is drawn yet |
+| CM11 next | The drawing work list of section 11.4, after CM3, CM5 and CM6. Decisions 9a (b0) and 9b (cage size). Crash fixture photographs (decision 2) |
+| CM11 record | Built on `vehicles/car-materials-cm11-record` (from `9d045aa45`, with the dent maths `0ffc7815b`, `0222174f6`, `0003b31e4` cherry-picked), not pushed. `--car-damage` is opt-in and off by default. Every eo-app parser and `eo-server` take it. Section 11.4's record is in eo-player `damage.rs`. After each Rapier step it reads the normal impulses `P` of each car pair, and of each car's body against the fixed world, with the bodies' state before the step, and takes the loss as `P u - k P^2 / 2`. The solver is unchanged. The fixed world is a collider on no body or a fixed one, in the WORLD or STREET layer: ground and street tiles, kerb and wall faces, building prisms, the drawn solids (landmark meshes, kit parts, street props and poles, and parked-car boxes under `--no-contact-physics`), decks, underwater rocks and `MovableBox`. It is the crush table's barrier, with infinite mass: `k` is the car's alone, `mu` is the car's mass, and the car takes the whole loss and every dent. A push within 45 degrees of vertical is the ground or a deck carrying the body, not a hit (estimate). Wheels are rays, not colliders, so a tyre on a kerb is no contact. Left out: walkers, dogs and bikes (PEDESTRIAN and CHARACTER layers) and boats. A step that closes slower than 0.33 m/s is two cars pressing and counts nothing (estimate). Contacts within 1 s (`crash_marks::SETTLE_S`) of a pair's first make one hit. The hit writes one entry per car when it loses more than `mu v^2 (1 - e^2) / 2` at 2.5 mph (front, rear) or 1.5 mph (corner, within 0.4 m of a side, estimate) (49 CFR 581.5(a); 581.6(b)(3) makes the pendulum's mass the car's own). Sides take the corner speed (estimate). 49 CFR 571.214 (the side standard) gives no speed without damage: its tests are occupant crash tests, a moving barrier at 53 km/h and a rigid 254 mm pole at up to 32 km/h. Every step also feeds `CrashMarks` each car's share (`energy_shares`). The bumper threshold and the dent gate both use 2.5 mph. The record applies it to the pair's closing speed. The gate applies it to one car's barrier-equivalent speed over the engaged width. So a full-width hit between equal cars writes an entry from 4.0 km/h and dents from about 8 km/h. Bounds: 8 entries and 6 dents per car (later ones merge into the nearest) and 1024 cars (the stalest goes). A full record is 375 bytes on the wire (eo-net `car_damage`; the reliable budget is 396). Keys: in local play, traffic keeps its id and the player's cars are `PLAYER_KEY` + index; on a server, network ids. A takeover (`TrafficBodies::handoff`, eo-app `Choice::claim`) moves the record from the traffic id to `PLAYER_KEY` + the new car's index (`CarDamage::adopt`), with its open windows and gathering dents. No path hands a player's car back to traffic. A server has no takeover, so its keys never change. Crush: traffic uses its `TrafficModel`. The player's cars, peers' cars and the server's players use `TrafficModel::Road` of their `VehicleModel`. Parked cars use their target's model. A taken-over contact-traffic car keeps its traffic model. |
+| CM11 record measured | Sedan into a parked sedan, by tests and logs only (no launch; logs in `~/Code/earth/car-materials-evidence/cm11-record/logs/`). Measured loss against the at-point analytic loss `(1 - e^2) u^2 / 2k`: front 447 / 6,645 / 74,021 J against 465 / 6,708 / 74,545 J at 4, 15 and 50 km/h (0.96 to 0.99); corner 382 / 5,028 / 55,985 J against 398 / 5,455 / 60,026 J (0.92 to 0.96); side 432 / 6,615 / 74,077 J against 455 / 6,687 / 74,588 J (0.95 to 0.99). Entries: at 4 km/h (2.49 mph) the front writes none, the corner writes both cars and the side writes the parked car only; every faster hit writes one entry per car. Dents: 0.031 m at 15 km/h and 0.187 m at 50 km/h, front (each car takes half, a barrier hit at half the speed). The 30 km/h dent is 0.098 m, as the 15 km/h barrier anchor predicts. Under the threshold (corner 2, front 3.5, side 2 km/h): nothing. Ten 15 km/h kerb strikes, 20 nudges at 1.5 km/h and a 4 s push: nothing. The record survives the parked car going back to its route and coming back, and a second hit merges into it. Off: poses bit-identical to on, with nothing named, measured or kept. Momentum tests still pass. Server: 36 km/h into stopped traffic loses 38,262 J (0.967 of central), and a 50 km/h closing head-on between two players loses 76,318 J (0.976). Both clients decode the same record, equal to the server's. Fixed world, 15 km/h full width into a wall: 13,449 J lost at 4.15 m/s (0.986 of central), one entry, a 0.098 m dent over 1.39 m (the 0.1 m barrier anchor). The same into a 254 mm pole: 12,716 J (0.932) and 0.269 m over 0.26 m. The kerb strikes still write nothing. The server's session world: a wall at 15 km/h gives 13,534 J (0.977), other mass 0, and a 0.098 m dent under the car's network id, and the client holds the same record. Takeover: a parked sedan dented at 30 km/h and taken over keeps its record, unchanged, as the player's car 1 |
+| CM11 record owed | In game: a drive into parked and driving traffic in local play and through `--connect local`, with the mesh chassis, kerbs and slopes; the frame cost with the switch on (Measure is one branch a step when off). Not recorded: walkers, dogs, bikes and boats, and friction's work. A ghost contact on a trimesh's inner edge with a sideways normal would count as a world hit if it closes faster than 0.33 m/s and passes the bumper threshold; none was seen in the tests. Owed: a drive along walls, bollards and poles in play with the mesh chassis. The 45 degree carry cut is an estimate. The player's own cars and other players' cars are not in the side list (they are not vehicle slots). The draw step must look them up by `PLAYER_KEY` + index (local) or network id (online). Nothing draws the marks yet |
+| CM9 built (before the shader) | Branch `vehicles/car-materials-cm9` (from `19eb06dfd`, CM2's record shape `c1bbd219f` cherry-picked): the sticker records `native/eo-agents/data/car-decals.json` in CM2's shape; 47 original SVG stickers and the 4096 x 4096 albedo and aux atlases drawn from them (`scripts/assets/car-decals/`), off-repo in `external/car-decals/` and the store, pinned with provenance; per-body frames for 31 fleet bodies; `eo_agents::automotive::decals` (records, rotation, ageing, atlas pin and registration check, frames); `eo_data::external::CAR_DECALS`. Section 6.3 has the design and the shader work list. No shader, switch or game pixel changes |
+| CM9 cost | 1.52 MB in the store (albedo 678,915 B, aux 838,498 B; the first build's two blobs, 1.50 MB, are left unreferenced in the local store); in Git about 155 KB of SVG, 81 KB of frames, 22 KB of records and 12 KB of pin; GLBs unchanged |
+| CM9 proof | `cargo test --release -p eo-agents --test integration car_decals` (8 tests: the records through `RecordSet::parse`; plate rectangles from the measured centres and sizes; the year rotation against the photographs; ageing; the pin's grid, gutters and sizes; the atlas drawn from today's records, art and scripts; registration refusing a changed or half atlas; every frame within 4 mm of its surface on the very GLB in the checkout). The push and fetch round trip through the local store. The Blender preview (section 6.3) with what is wrong |
+| CM9 open | 55 values are CM9 estimates owed street photographs (permit, tag, cling and clean-air sizes; every share; fade and lift rates). Invented taxi and USDOT digits and the "San Francisco Taxicab" words: the coordinator's call (section 9, decision 5), the owner's to override. CM2: `car/look/plate`'s three colours say "estimate, measured in CM9"; CM9 measured the stickers, not the plate's sheeting, so the coordinator passes them to CM2. `rear_window_left` is missing on 8 bodies. The shader half (section 6.3 list) waits for CM2 |
+| Next | The shader halves now that CM2's records are in: CM3 (age and dirt), CM4 (paint), CM5 (glass), CM6 (lamps, section 7.1), CM7 (wheels), CM8's masks in the shader, CM9 (stickers, section 6.3) and CM11's drawing (section 11.4), each behind its switch and pixel-equal when off. CM1's owed `car_split` A/B once the shared engine's build-reads probe records builder toggles. Owner decisions 2, 3, 8 and 10, and Display P3 output (CM6). The switch registry is rebuilt once, before any PR |
+
+## References
+
+Standards and rules:
+
+- 49 CFR 571.205, FMVSS 205 (glazing materials), and the ANSI/SAE Z26.1-1996
+  glazing standard it adopts; NHTSA interpretations on the 70 % luminous
+  transmittance test.
+  <https://www.ecfr.gov/current/title-49/subtitle-B/chapter-V/part-571/subpart-B/section-571.205>
+- 49 CFR 571.108, FMVSS 108 (lamps), and NHTSA interpretations (engine plan
+  source 11).
+- 49 CFR 581, bumper standard: 581.3 (which vehicles), 581.5 (speeds and
+  damage limits), 581.7 (pendulum, barrier and corner tests).
+  <https://www.law.cornell.edu/cfr/text/49/581.5>
+- NHTSA Vehicle Crash Test Database, NCAP frontal barrier test reports
+  (maximum static crush per test).
+  <https://catalog.data.gov/dataset/vehicle-crash-test-database>
+  Report files: <https://nrd-static.nhtsa.dot.gov/reports/vehdb/>
+  (for example `v10000/v10700/v10768R001.pdf`).
+
+Crash simulation and crush energy (section 11):
+
+- Kenwright, "Scalable Real-Time Vehicle Deformation for Interactive
+  Environments", 2023. <https://arxiv.org/abs/2304.05045>
+- Rodrigues, Pires and Dias, "D4MD: deformation system for a vehicle
+  simulation game", ACE 2005.
+  <https://www.researchgate.net/publication/220982525_D4MD_deformation_system_for_a_vehicle_simulation_game>
+- Parker and O'Brien, "Real-Time Deformation and Fracture in a Game
+  Environment", SCA 2009. <https://diglib.eg.org/handle/10.2312/14973>
+- Macklin et al., "Small Steps in Physics Simulation", SCA 2019.
+  <https://diglib.eg.org/handle/10.1145/3309486-3340247>
+- "Crash Assessment via Mesh-Based Graph Neural Networks and
+  Physics-Aware Attention", 2026 preprint. <https://arxiv.org/abs/2605.11784>
+- Campbell, "Energy Basis for Collision Severity", SAE 740565, 1974 (the
+  linear crush model); a short derivation:
+  <https://arxiv.org/abs/physics/0511127>; class trends in frontal
+  stiffness coefficients:
+  <https://www.jsheld.com/uploads/Vehicle-Frontal-Crush-Stiffness-Coefficients-Trends.pdf>
+- Trade article on vehicle damage in arcade racing (morph targets plus
+  vertex offsets).
+  <https://www.gameindustry.com/news-industry-happenings/wrecked-car-ongoing-race-how-vehicle-damage-systems-work-in-arcade-racing/>
+- SAE J578, colour specification for vehicle lamps.
+  <https://saemobilus.sae.org/content/J578_201603>
+- California Vehicle Code 26708 and 26708.5 (material on windows).
+  <https://law.justia.com/codes/california/code-veh/division-12/chapter-4/section-26708-5>
+
+Lamps and lamp covers (CM6, section 6.2 and 5.3):
+
+- 49 CFR 571.108 as of 2025-01-01, eCFR full text (S7, S14.4.1.4.2 J578
+  boxes, S14.4.2.2 plastics test).
+  <https://www.ecfr.gov/api/versioner/v1/full/2025-01-01/title-49.xml?part=571&section=571.108>
+  Its tables are Federal Register images: VI-a ER04DE07.001, VII
+  ER04DE07.003, VIII ER08AU11.161, IX ER08AU11.162, XII ER08AU11.164, XIV
+  ER08AU11.165, XV ER08AU11.166, XVIII ER04DE07.012, XIX-a ER08AU11.167
+  (`https://img.federalregister.gov/<id>/<id>_large.png`), checked against
+  49 CFR (10-1-24 edition), govinfo, pp. 454-469.
+  <https://www.govinfo.gov/app/collection/cfr>
+- Sullivan and Flannagan, "Effects of the Spectra of Innovative Sources in
+  Signal Lamps", UMTRI-2000-7, 2000 (red and amber LED and incandescent
+  chromaticities). <https://deepblue.lib.umich.edu/bitstream/handle/2027.42/49414/UMTRI-2000-7.pdf>
+- Sivak, Schoettle and Flannagan, "Mercury-Free HID Headlamps: Glare and
+  Color Rendering", UMTRI-2004-37, 2004 (Fig. 4: halogen and HID
+  chromaticities in the SAE white box).
+  <https://deepblue.lib.umich.edu/bitstream/2027.42/55201/1/UMTRI-2004-37.pdf>
+- Lumileds DS58 (LUXEON Rebel white and PC amber, Table 10 colour bins)
+  and DS59 (red-orange and amber, Table 2: red-orange 617 nm dominant).
+  <https://lumileds.com/wp-content/uploads/files/DS58.pdf>
+- ams-OSRAM, OSLON Black Flat LUW HWQP datasheet v1.12, 2023 (forward
+  lighting LED, Cx 0.33, Cy 0.34).
+  <https://look.ams-osram.com/m/61223dc82b7731e9/original/LUW-HWQP.pdf>
+- CIE 1931 2-degree colour-matching functions, CIE 2019, CC BY-SA 4.0
+  (the spectral locus in the evidence script only).
+  <https://doi.org/10.25039/CIE.DS.xvudnb9b>
+- AAA Automotive Engineering, "Headlamp Lens Deterioration", 2018.
+  <https://www.aaa.com/AAA/common/AAR/files/Headlamp-Lens-Deterioration.pdf>
+- ISAL 2025 proceedings (TU Darmstadt, CC BY 4.0), Table 1: recycled
+  headlamp-cover polycarbonate by build year. <https://d-nb.info/1379639794/34>
+- Haubrich, Mordhorst and Slocum, "Radiation Curable Hardcoats with
+  Generally Improved Weathering Performance", RadTech 2012.
+  <https://radtech.org/proceedings/2012/papers/Session%201%20-%20Weathering%20%26%20Exterior/JHaubrich_Lubrizol.pdf>
+- Q-Lab, "Outdoor Weathering Exposure Procedures", technical bulletin
+  LL-9025. <https://www.q-lab.com/sites/default/files/Technical%20Bulletins/LL-9025_Outdoor_Weathering_Exposure_Procedures_Technical_Bulletin.pdf>
+- Frenzel et al., Applied Sciences 15(19) 10361, 2025, CC BY 4.0 (ASTM
+  E313 yellowness with D65 and 10-degree coefficients).
+  <https://www.mdpi.com/2076-3417/15/19/10361>
+
+Paint:
+
+- Nichols, "Paint materials and processes from an automotive OEM
+  perspective", NIST presentation (layer thicknesses).
+  <https://www.nist.gov/document/nichols-paintmaterialsandprocessesfromanautomotiveoempersppdf>
+- US patent 4,971,841, reflective automotive coating compositions (flake
+  size range). <https://image-ppubs.uspto.gov/dirsearch-public/print/downloadPdf/4971841>
+- Journal of Coatings Technology and Research, 2023 (short- and long-wave
+  bins). <https://link.springer.com/article/10.1007/s11998-023-00775-6>
+- Paint maker's 2025 global automotive colour popularity report.
+  <https://www.pcimag.com/articles/114283-axalta-releases-2025-global-automotive-color-popularity-report>
+
+Measured reflectance datasets (licences to read, decision 3):
+
+- Cornell Program of Computer Graphics, automotive paints.
+  <https://en-cg-web.coecis.cornell.edu/online/measurements/reflectance/carpaints/index.html>
+- EPFL Realistic Graphics Lab material database.
+  <https://rgl.epfl.ch/pages/lab/material-database>
+- MERL BRDF database. <https://cfg.mit.edu/wojciech/brdfdatabase/>;
+  2023 re-release under CC BY-SA 4.0: <https://doi.org/10.5281/zenodo.8101680>
+- NIST BRDF measurements rendered in Radiance. <https://math.nist.gov/~FHunt/brdf>

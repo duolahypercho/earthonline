@@ -156,7 +156,7 @@ impl Tuning {
             } else {
                 &mut self.stripes
             };
-            let list = &automotive::INSTANCES[..PAINT_COUNT / automotive::FINISHES.len()];
+            let list = &automotive::instances()[..PAINT_COUNT / automotive::FINISHES.len()];
             let old = rgb
                 .as_ref()
                 .and_then(|s| list.iter().position(|v| &v.color[1..] == s))

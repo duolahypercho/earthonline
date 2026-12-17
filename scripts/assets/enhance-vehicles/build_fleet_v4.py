@@ -23,13 +23,18 @@ Writes (from the repository root):
   public/assets/vehicles/fleet-v4/<body>-lod{0,1,2}.glb
   public/assets/vehicles/fleet-v4/fleet-v4.provenance.json
   native/eo-agents/data/fleet-v4.json
+and then, through build_masks.py, each body's baked wear masks (not in the
+repository: external/vehicle-masks/fleet-v4/<body>-lod0.masks.png and
+.mask-uv.bin, pinned by native/eo-agents/data/vehicle-masks.json, with their
+provenance beside it).
 
 Usage:
   python3 scripts/assets/enhance-vehicles/build_fleet_v4.py --blender <Blender 4.5.3> [--staging DIR]
   python3 scripts/assets/enhance-vehicles/build_fleet_v4.py --check
 
 `--check` builds nothing: it verifies the GLBs, the provenance and the overlay
-against each other and against fleet-v3's source LOD0s, and exits 1 on drift.
+against each other and against fleet-v3's source LOD0s, then the masks
+(`build_masks.py --check`), and exits 1 on drift.
 """
 
 from __future__ import annotations
@@ -299,7 +304,7 @@ def main() -> int:
         prov["generatorSha256"] = previous["generatorSha256"]
         ok = prov == previous and ov == json.loads(OVERLAY.read_text())
         print("fleet-v4: " + ("in step" if ok else "DRIFT between the GLBs, the provenance and the overlay"))
-        return 0 if ok else 1
+        return 0 if ok and masks(["--check"]) == 0 else 1
     if not a.blender:
         ap.error("--blender is required to build (or pass --check)")
     authoring = authoring_report(previous)
@@ -311,7 +316,12 @@ def main() -> int:
     write_json(PROVENANCE, prov, 2)
     write_json(OVERLAY, ov, 1)
     print(f"wrote {rel(PROVENANCE)} and {rel(OVERLAY)}; Blender logs in {staging}")
-    return 0
+    # Each body's wear masks, baked from the LOD0 just written (registration requires them).
+    return masks(["--blender", a.blender, "--set", "fleet-v4", "--staging", str(staging / "masks")])
+
+
+def masks(args: list[str]) -> int:
+    return subprocess.run([sys.executable, str(HERE / "build_masks.py"), *args], cwd=ROOT).returncode
 
 
 if __name__ == "__main__":

@@ -1,0 +1,457 @@
+[
+  {
+    "name": "car-parked-05m-midday",
+    "time_of_day": 13.0,
+    "day_of_year": 265,
+    "weather": "clear",
+    "sky": "cloudless",
+    "what": "A parked car on the east kerb of Capp Street, 23 m south of 16th Street, about 5 m, eye level from the east footway: the kerb-side flank and the nose.",
+    "_subject": "the kerb car the game parks there (eo-props parking.rs plan): a 'sedan' body, paint #d4d5cd (paint_sets 'pearl-white'), nose 354.6 deg",
+    "_where": "Capp Street between 16th and 17th Street, Mission District, San Francisco",
+    "_light": "Midday sun: 13:00 game time (fixed UTC-7) on the game's day 265, about solar noon; cloudless so no drawn cumulus shadow lands on the car between steps.",
+    "_distance_m": 5.0,
+    "_subject_points": [
+      {
+        "what": "the parked sedan",
+        "lat": 37.76482801,
+        "lon": -122.41865812,
+        "height_m": [
+          0.2,
+          1.4
+        ]
+      }
+    ],
+    "geo_eye": {
+      "lat": 37.76486625,
+      "lon": -122.41862805,
+      "height_m": 1.7,
+      "heading": 212.0,
+      "pitch": -12.0,
+      "fov": 52
+    }
+  },
+  {
+    "name": "car-parked-15m-midday",
+    "time_of_day": 13.0,
+    "day_of_year": 265,
+    "weather": "clear",
+    "sky": "cloudless",
+    "what": "A parked car on the east kerb of Capp Street, 23 m south of 16th Street, about 15 m, from the west footway across the street: the street-side flank and the nose.",
+    "_subject": "the kerb car the game parks there (eo-props parking.rs plan): a 'sedan' body, paint #d4d5cd (paint_sets 'pearl-white'), nose 354.6 deg",
+    "_where": "Capp Street between 16th and 17th Street, Mission District, San Francisco",
+    "_light": "Midday sun: 13:00 game time (fixed UTC-7) on the game's day 265, about solar noon; cloudless so no drawn cumulus shadow lands on the car between steps.",
+    "_distance_m": 15.3,
+    "_subject_points": [
+      {
+        "what": "the parked sedan",
+        "lat": 37.76482801,
+        "lon": -122.41865812,
+        "height_m": [
+          0.2,
+          1.4
+        ]
+      }
+    ],
+    "geo_eye": {
+      "lat": 37.7649292,
+      "lon": -122.41877702,
+      "height_m": 1.7,
+      "heading": 136.9,
+      "pitch": -4.0,
+      "fov": 52
+    }
+  },
+  {
+    "name": "car-parked-40m-midday",
+    "time_of_day": 13.0,
+    "day_of_year": 265,
+    "weather": "clear",
+    "sky": "cloudless",
+    "what": "A parked car on the east kerb of Capp Street, 23 m south of 16th Street, about 40 m, from the west footway down the block, between a street tree and a sign pole: the tail and the parked row.",
+    "_subject": "the kerb car the game parks there (eo-props parking.rs plan): a 'sedan' body, paint #d4d5cd (paint_sets 'pearl-white'), nose 354.6 deg",
+    "_where": "Capp Street between 16th and 17th Street, Mission District, San Francisco",
+    "_light": "Midday sun: 13:00 game time (fixed UTC-7) on the game's day 265, about solar noon; cloudless so no drawn cumulus shadow lands on the car between steps.",
+    "_distance_m": 40.1,
+    "_subject_points": [
+      {
+        "what": "the parked sedan",
+        "lat": 37.76482801,
+        "lon": -122.41865812,
+        "height_m": [
+          0.2,
+          1.4
+        ]
+      }
+    ],
+    "geo_eye": {
+      "lat": 37.76446949,
+      "lon": -122.41873001,
+      "height_m": 1.7,
+      "heading": 9.1,
+      "pitch": -2.0,
+      "fov": 52
+    }
+  },
+  {
+    "name": "car-parked-05m-shade",
+    "time_of_day": 17.0,
+    "day_of_year": 265,
+    "weather": "clear",
+    "sky": "cloudless",
+    "what": "A parked car on the east kerb of Capp Street, 23 m south of 16th Street, about 5 m, eye level from the east footway: the kerb-side flank and the nose.",
+    "_subject": "the kerb car the game parks there (eo-props parking.rs plan): a 'sedan' body, paint #d4d5cd (paint_sets 'pearl-white'), nose 354.6 deg",
+    "_where": "Capp Street between 16th and 17th Street, Mission District, San Francisco",
+    "_light": "Open shade: 17:00, the sun low in the west-south-west behind the west-side buildings, so the east kerb is in their shadow under a clear sky (checked in the CM0 baseline capture).",
+    "_distance_m": 5.0,
+    "_subject_points": [
+      {
+        "what": "the parked sedan",
+        "lat": 37.76482801,
+        "lon": -122.41865812,
+        "height_m": [
+          0.2,
+          1.4
+        ]
+      }
+    ],
+    "geo_eye": {
+      "lat": 37.76486625,
+      "lon": -122.41862805,
+      "height_m": 1.7,
+      "heading": 212.0,
+      "pitch": -12.0,
+      "fov": 52
+    }
+  },
+  {
+    "name": "car-parked-15m-shade",
+    "time_of_day": 17.0,
+    "day_of_year": 265,
+    "weather": "clear",
+    "sky": "cloudless",
+    "what": "A parked car on the east kerb of Capp Street, 23 m south of 16th Street, about 15 m, from the west footway across the street: the street-side flank and the nose.",
+    "_subject": "the kerb car the game parks there (eo-props parking.rs plan): a 'sedan' body, paint #d4d5cd (paint_sets 'pearl-white'), nose 354.6 deg",
+    "_where": "Capp Street between 16th and 17th Street, Mission District, San Francisco",
+    "_light": "Open shade: 17:00, the sun low in the west-south-west behind the west-side buildings, so the east kerb is in their shadow under a clear sky (checked in the CM0 baseline capture).",
+    "_distance_m": 15.3,
+    "_subject_points": [
+      {
+        "what": "the parked sedan",
+        "lat": 37.76482801,
+        "lon": -122.41865812,
+        "height_m": [
+          0.2,
+          1.4
+        ]
+      }
+    ],
+    "geo_eye": {
+      "lat": 37.7649292,
+      "lon": -122.41877702,
+      "height_m": 1.7,
+      "heading": 136.9,
+      "pitch": -4.0,
+      "fov": 52
+    }
+  },
+  {
+    "name": "car-parked-40m-shade",
+    "time_of_day": 17.0,
+    "day_of_year": 265,
+    "weather": "clear",
+    "sky": "cloudless",
+    "what": "A parked car on the east kerb of Capp Street, 23 m south of 16th Street, about 40 m, from the west footway down the block, between a street tree and a sign pole: the tail and the parked row.",
+    "_subject": "the kerb car the game parks there (eo-props parking.rs plan): a 'sedan' body, paint #d4d5cd (paint_sets 'pearl-white'), nose 354.6 deg",
+    "_where": "Capp Street between 16th and 17th Street, Mission District, San Francisco",
+    "_light": "Open shade: 17:00, the sun low in the west-south-west behind the west-side buildings, so the east kerb is in their shadow under a clear sky (checked in the CM0 baseline capture).",
+    "_distance_m": 40.1,
+    "_subject_points": [
+      {
+        "what": "the parked sedan",
+        "lat": 37.76482801,
+        "lon": -122.41865812,
+        "height_m": [
+          0.2,
+          1.4
+        ]
+      }
+    ],
+    "geo_eye": {
+      "lat": 37.76446949,
+      "lon": -122.41873001,
+      "height_m": 1.7,
+      "heading": 9.1,
+      "pitch": -2.0,
+      "fov": 52
+    }
+  },
+  {
+    "name": "car-parked-05m-night",
+    "time_of_day": 21.0,
+    "day_of_year": 265,
+    "weather": "clear",
+    "what": "A parked car on the east kerb of Capp Street, 23 m south of 16th Street, about 5 m, eye level from the east footway: the kerb-side flank and the nose.",
+    "_subject": "the kerb car the game parks there (eo-props parking.rs plan): a 'sedan' body, paint #d4d5cd (paint_sets 'pearl-white'), nose 354.6 deg",
+    "_where": "Capp Street between 16th and 17th Street, Mission District, San Francisco",
+    "_light": "Night: the engine plan's card 6 settings (21:00, clear; scene_cards.rs NIGHT_H). The subject is 2.6 m from a street lamp the game plans.",
+    "_distance_m": 5.0,
+    "_subject_points": [
+      {
+        "what": "the parked sedan",
+        "lat": 37.76482801,
+        "lon": -122.41865812,
+        "height_m": [
+          0.2,
+          1.4
+        ]
+      }
+    ],
+    "geo_eye": {
+      "lat": 37.76486625,
+      "lon": -122.41862805,
+      "height_m": 1.7,
+      "heading": 212.0,
+      "pitch": -12.0,
+      "fov": 52
+    }
+  },
+  {
+    "name": "car-parked-15m-night",
+    "time_of_day": 21.0,
+    "day_of_year": 265,
+    "weather": "clear",
+    "what": "A parked car on the east kerb of Capp Street, 23 m south of 16th Street, about 15 m, from the west footway across the street: the street-side flank and the nose.",
+    "_subject": "the kerb car the game parks there (eo-props parking.rs plan): a 'sedan' body, paint #d4d5cd (paint_sets 'pearl-white'), nose 354.6 deg",
+    "_where": "Capp Street between 16th and 17th Street, Mission District, San Francisco",
+    "_light": "Night: the engine plan's card 6 settings (21:00, clear; scene_cards.rs NIGHT_H). The subject is 2.6 m from a street lamp the game plans.",
+    "_distance_m": 15.3,
+    "_subject_points": [
+      {
+        "what": "the parked sedan",
+        "lat": 37.76482801,
+        "lon": -122.41865812,
+        "height_m": [
+          0.2,
+          1.4
+        ]
+      }
+    ],
+    "geo_eye": {
+      "lat": 37.7649292,
+      "lon": -122.41877702,
+      "height_m": 1.7,
+      "heading": 136.9,
+      "pitch": -4.0,
+      "fov": 52
+    }
+  },
+  {
+    "name": "car-parked-40m-night",
+    "time_of_day": 21.0,
+    "day_of_year": 265,
+    "weather": "clear",
+    "what": "A parked car on the east kerb of Capp Street, 23 m south of 16th Street, about 40 m, from the west footway down the block, between a street tree and a sign pole: the tail and the parked row.",
+    "_subject": "the kerb car the game parks there (eo-props parking.rs plan): a 'sedan' body, paint #d4d5cd (paint_sets 'pearl-white'), nose 354.6 deg",
+    "_where": "Capp Street between 16th and 17th Street, Mission District, San Francisco",
+    "_light": "Night: the engine plan's card 6 settings (21:00, clear; scene_cards.rs NIGHT_H). The subject is 2.6 m from a street lamp the game plans.",
+    "_distance_m": 40.1,
+    "_subject_points": [
+      {
+        "what": "the parked sedan",
+        "lat": 37.76482801,
+        "lon": -122.41865812,
+        "height_m": [
+          0.2,
+          1.4
+        ]
+      }
+    ],
+    "geo_eye": {
+      "lat": 37.76446949,
+      "lon": -122.41873001,
+      "height_m": 1.7,
+      "heading": 9.1,
+      "pitch": -2.0,
+      "fov": 52
+    }
+  },
+  {
+    "name": "car-parked-05m-wet",
+    "time_of_day": 16.0,
+    "day_of_year": 265,
+    "weather": "drizzle",
+    "what": "A parked car on the east kerb of Capp Street, 23 m south of 16th Street, about 5 m, eye level from the east footway: the kerb-side flank and the nose.",
+    "_subject": "the kerb car the game parks there (eo-props parking.rs plan): a 'sedan' body, paint #d4d5cd (paint_sets 'pearl-white'), nose 354.6 deg",
+    "_where": "Capp Street between 16th and 17th Street, Mission District, San Francisco",
+    "_light": "Wet: the engine plan's card 5 settings (16:00, drizzle; scene_cards.rs DRIZZLE_H).",
+    "_distance_m": 5.0,
+    "_subject_points": [
+      {
+        "what": "the parked sedan",
+        "lat": 37.76482801,
+        "lon": -122.41865812,
+        "height_m": [
+          0.2,
+          1.4
+        ]
+      }
+    ],
+    "geo_eye": {
+      "lat": 37.76486625,
+      "lon": -122.41862805,
+      "height_m": 1.7,
+      "heading": 212.0,
+      "pitch": -12.0,
+      "fov": 52
+    }
+  },
+  {
+    "name": "car-parked-15m-wet",
+    "time_of_day": 16.0,
+    "day_of_year": 265,
+    "weather": "drizzle",
+    "what": "A parked car on the east kerb of Capp Street, 23 m south of 16th Street, about 15 m, from the west footway across the street: the street-side flank and the nose.",
+    "_subject": "the kerb car the game parks there (eo-props parking.rs plan): a 'sedan' body, paint #d4d5cd (paint_sets 'pearl-white'), nose 354.6 deg",
+    "_where": "Capp Street between 16th and 17th Street, Mission District, San Francisco",
+    "_light": "Wet: the engine plan's card 5 settings (16:00, drizzle; scene_cards.rs DRIZZLE_H).",
+    "_distance_m": 15.3,
+    "_subject_points": [
+      {
+        "what": "the parked sedan",
+        "lat": 37.76482801,
+        "lon": -122.41865812,
+        "height_m": [
+          0.2,
+          1.4
+        ]
+      }
+    ],
+    "geo_eye": {
+      "lat": 37.7649292,
+      "lon": -122.41877702,
+      "height_m": 1.7,
+      "heading": 136.9,
+      "pitch": -4.0,
+      "fov": 52
+    }
+  },
+  {
+    "name": "car-parked-40m-wet",
+    "time_of_day": 16.0,
+    "day_of_year": 265,
+    "weather": "drizzle",
+    "what": "A parked car on the east kerb of Capp Street, 23 m south of 16th Street, about 40 m, from the west footway down the block, between a street tree and a sign pole: the tail and the parked row.",
+    "_subject": "the kerb car the game parks there (eo-props parking.rs plan): a 'sedan' body, paint #d4d5cd (paint_sets 'pearl-white'), nose 354.6 deg",
+    "_where": "Capp Street between 16th and 17th Street, Mission District, San Francisco",
+    "_light": "Wet: the engine plan's card 5 settings (16:00, drizzle; scene_cards.rs DRIZZLE_H).",
+    "_distance_m": 40.1,
+    "_subject_points": [
+      {
+        "what": "the parked sedan",
+        "lat": 37.76482801,
+        "lon": -122.41865812,
+        "height_m": [
+          0.2,
+          1.4
+        ]
+      }
+    ],
+    "geo_eye": {
+      "lat": 37.76446949,
+      "lon": -122.41873001,
+      "height_m": 1.7,
+      "heading": 9.1,
+      "pitch": -2.0,
+      "fov": 52
+    }
+  },
+  {
+    "name": "car-player-05m-midday",
+    "time_of_day": 13.0,
+    "day_of_year": 265,
+    "weather": "clear",
+    "sky": "cloudless",
+    "what": "The player's car (the play sedan in its red) parked on the west kerb of Capp Street, about 5 m from the west footway, eye level.",
+    "_subject": "eo-app agents.rs PLAYER_CAR_BODY 'sedan', PLAYER_CAR_PAINT #a8332b, pinned by the card (`vehicles`: drawn as a stopped car without the player flag)",
+    "_where": "Capp Street between 16th and 17th Street, west kerb, 45 m south of 16th Street",
+    "_light": "Midday sun: 13:00 game time (fixed UTC-7) on the game's day 265, about solar noon; cloudless so no drawn cumulus shadow lands on the car between steps.",
+    "_distance_m": 4.9,
+    "_subject_points": [
+      {
+        "what": "the player's sedan",
+        "lat": 37.76462522,
+        "lon": -122.41870717,
+        "height_m": [
+          0.2,
+          1.4
+        ]
+      }
+    ],
+    "vehicles": [
+      {
+        "body": "sedan",
+        "lat": 37.76462522,
+        "lon": -122.41870717,
+        "heading": 175.35,
+        "paint": "#a8332b"
+      }
+    ],
+    "geo_eye": {
+      "lat": 37.76458703,
+      "lon": -122.41873633,
+      "height_m": 1.7,
+      "heading": 31.3,
+      "pitch": -12.0,
+      "fov": 52
+    }
+  },
+  {
+    "name": "car-drive-chase-midday",
+    "time_of_day": 13.0,
+    "day_of_year": 265,
+    "weather": "clear",
+    "sky": "cloudless",
+    "what": "Driving south on Capp Street from 16th Street: the chase camera behind the player's sedan, the parked row on the left.",
+    "_subject": "the player's sedan (as car-player-05m-midday) in the southbound half of the street, and the parked cars of the east kerb ahead",
+    "_where": "Capp Street just south of 16th Street, southbound",
+    "_light": "Midday sun: 13:00 game time (fixed UTC-7) on the game's day 265, about solar noon; cloudless so no drawn cumulus shadow lands on the car between steps.",
+    "_camera": "the drive camera's resting chase pose for the sedan (eo-player camera.rs drive: distance 4.6 m, height 1.3 m, pivot 1.2 m, pitch 0.10 rad, REST_FOV 55): an estimate worked out from those constants, not read from a running drive camera",
+    "_subject_points": [
+      {
+        "what": "the player's sedan",
+        "lat": 37.76492348,
+        "lon": -122.41872512,
+        "height_m": [
+          0.2,
+          1.4
+        ]
+      },
+      {
+        "what": "the parked sedan",
+        "lat": 37.76482801,
+        "lon": -122.41865812,
+        "height_m": [
+          0.2,
+          1.4
+        ]
+      }
+    ],
+    "vehicles": [
+      {
+        "body": "sedan",
+        "lat": 37.76492348,
+        "lon": -122.41872512,
+        "heading": 175.35,
+        "paint": "#a8332b"
+      }
+    ],
+    "geo_eye": {
+      "lat": 37.76496477,
+      "lon": -122.41872935,
+      "height_m": 1.81,
+      "heading": 175.35,
+      "pitch": -4.7,
+      "fov": 55
+    }
+  }
+]

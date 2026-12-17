@@ -2866,6 +2866,8 @@ pub struct AgentRuntime {
     structures: Option<Arc<eo_structures::StructureWorld>>,
     pub(crate) physical_traffic: eo_agents::feed::TrafficPoses,
     vehicle_slots: Vec<eo_agents::feed::VehicleSlot>,
+    /// (`--car-damage`) the drawn cars' crash marks, by draw instance (`publish_damage`).
+    pub damage_marks: Vec<eo_agents::feed::DamageMark>,
     traffic_observations: Option<Vec<eo_sim::vehicles::TrafficObservation>>,
     model_footprints: Arc<FootprintSlot>,
     walker_slots: Vec<eo_agents::feed::WalkerSlot>,
@@ -3142,6 +3144,33 @@ fn apply_dog_poses(
                 *dst = *src;
             }
         }
+    }
+}
+
+/// (`--car-damage`) the crash marks of the drawn cars: each slot's record in `book`, which
+/// is keyed by the slot's car id (a local world's traffic id; online, the network id, which
+/// for a fleet car is its id), as the side list beside the instances.
+fn damage_marks(slots: &[eo_agents::feed::VehicleSlot], book: &eo_player::damage::DamageBook, out: &mut Vec<eo_agents::feed::DamageMark>) {
+    use eo_agents::feed::{DamageMark, MARK_DENT, MARK_SCUFF};
+    out.clear();
+    if book.is_empty() {
+        return;
+    }
+    for slot in slots {
+        let Some(r) = book.get(slot.id) else { continue };
+        let instance = slot.index as u32;
+        out.extend(r.hits.iter().map(|h| DamageMark { instance, kind: MARK_SCUFF, point: h.point, dir: h.dir, energy_j: h.energy_j, ..Default::default() }));
+        out.extend(r.dents.iter().map(|d| DamageMark {
+            instance,
+            kind: MARK_DENT,
+            point: d.point.as_vec3().to_array(),
+            depth_m: d.depth_m as f32,
+            dir: d.inward.as_vec3().to_array(),
+            radius_m: d.radius_m as f32,
+            energy_j: d.energy_j as f32,
+            zone_m: d.zone_m as f32,
+            _pad: [0; 4],
+        }));
     }
 }
 
@@ -3424,6 +3453,7 @@ impl AgentRuntime {
             structures: world.structures.clone(),
             physical_traffic: Default::default(),
             vehicle_slots: Vec::new(),
+            damage_marks: Vec::new(),
             traffic_observations: None,
             model_footprints: Arc::new(FootprintSlot::default()),
             remote_traffic: Default::default(),
@@ -4257,6 +4287,12 @@ impl AgentRuntime {
                 }
             }
         }
+    }
+
+    /// (`--car-damage`) the drawn cars' crash marks from `book` (`damage_marks`), each frame
+    /// the record is kept (the play world's own, or the server's copy online).
+    pub fn publish_damage(&mut self, book: &eo_player::damage::DamageBook) {
+        damage_marks(&self.vehicle_slots, book, &mut self.damage_marks);
     }
 
     /// Set (or clear) the on-foot position the fauna layer reacts to (used by `--clip` flushes).
@@ -6599,6 +6635,7 @@ mod tests {
             structures: None,
             physical_traffic: Default::default(),
             vehicle_slots: Vec::new(),
+            damage_marks: Vec::new(),
             traffic_observations: None,
             model_footprints: Arc::new(FootprintSlot::default()),
             remote_traffic: Default::default(),
@@ -6706,6 +6743,35 @@ mod tests {
         assert!(traffic_street_plan_from(&["--traffic-street-plan"], Some(false)));
         assert!(traffic_street_plan_from(&["--no-traffic-street-plan", "--traffic-street-plan"], Some(false)));
         assert!(!traffic_street_plan_from(&["--traffic-street-plan", "--no-traffic-street-plan"], Some(true)));
+    }
+
+    #[test]
+    fn car_damage_marks_ride_beside_the_instances_by_car_id() {
+        use eo_agents::feed::{DamageMark, MARK_DENT, MARK_SCUFF, VehicleSlot};
+        use eo_player::damage::{DamageBook, DamageHit, DamageRecord};
+        assert_eq!(std::mem::size_of::<DamageMark>(), 64, "a GPU-friendly stride");
+        let hit = DamageHit { point: [0.1, 0.5, 2.4], dir: [0.0, 0.0, -1.0], energy_j: 6645.0, closing_mps: 4.15, other_kg: 1575.0, tick: 61, hits: 1 };
+        let dent = eo_player::crash_marks::Dent {
+            time_s: 1.0,
+            point: glam::DVec3::new(0.1, 0.5, 2.4),
+            inward: glam::DVec3::NEG_Z,
+            energy_j: 3322.0,
+            width_m: 1.39,
+            depth_m: 0.031,
+            radius_m: 1.55,
+            zone_m: 0.71,
+        };
+        let mut book = DamageBook::default();
+        book.put(17, DamageRecord { mass_kg: 1575.0, hits: vec![hit], dents: vec![dent], rev: 2, touched: 61 });
+        let slots = [VehicleSlot { id: 18, index: 0 }, VehicleSlot { id: 17, index: 3 }];
+        let mut marks = vec![DamageMark::default(); 5];
+        damage_marks(&slots, &book, &mut marks);
+        assert_eq!(marks.len(), 2, "the hit and the dent of car 17, nothing for car 18");
+        assert_eq!((marks[0].instance, marks[0].kind, marks[0].point, marks[0].energy_j), (3, MARK_SCUFF, hit.point, 6645.0));
+        assert_eq!((marks[1].instance, marks[1].kind, marks[1].depth_m, marks[1].radius_m, marks[1].zone_m), (3, MARK_DENT, 0.031, 1.55, 0.71));
+        assert_eq!(marks[1].dir, [0.0, 0.0, -1.0]);
+        damage_marks(&slots, &DamageBook::default(), &mut marks);
+        assert!(marks.is_empty(), "no record, no marks");
     }
 
     #[test]

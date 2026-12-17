@@ -416,6 +416,11 @@ impl ContactTraffic {
         self.drivers.is_empty()
     }
 
+    /// Each driven body: its id, chassis and model (the crash record names them, damage.rs).
+    pub(crate) fn cars(&self) -> impl Iterator<Item = (u64, &Vehicle, TrafficModel)> {
+        self.drivers.iter().map(|(&id, d)| (id, &d.car, d.target.model))
+    }
+
     /// The traffic body whose chassis is `collider` (a report): its id, whether
     /// it is parked, and its target speed (m/s).
     pub fn driver_of(&self, collider: rapier3d::prelude::ColliderHandle) -> Option<(u64, bool, f32)> {
@@ -669,10 +674,10 @@ mod tests {
         let original = world.contact_traffic.body(id).unwrap();
         let collider = world.physics.bodies[original].colliders()[0];
         let groups = world.physics.colliders[collider].collision_groups();
-        assert!(!scripted.handoff(&mut world, id, |_| false));
+        assert!(!scripted.handoff(&mut world, id, |_| None));
         assert_eq!(world.contact_traffic.body(id), Some(original));
         assert_eq!(world.physics.colliders[collider].collision_groups(), groups);
-        assert!(scripted.handoff(&mut world, id, |_| true));
+        assert!(scripted.handoff(&mut world, id, |_| Some(0)));
         assert!(world.contact_traffic.body(id).is_none());
         assert!(world.physics.bodies.get(original).is_none());
         assert!(world.physics.colliders.get(collider).is_none());

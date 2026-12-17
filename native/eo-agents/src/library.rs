@@ -101,6 +101,9 @@ pub struct Meta {
     pub reserved: BTreeMap<String, Vec<String>>,
     /// pool avatars left out by the mesh budget, and tiers replaced.
     pub people_notes: Vec<String>,
+    /// (CM8) vehicle bodies drawn without something optional, one line each: "masks not
+    /// fetched: ..." for a masked body whose baked masks are not in this checkout.
+    pub vehicle_notes: Vec<String>,
     /// first-run cook of the people, ms (0 when read from the cache).
     pub people_cook_ms: f64,
     /// bytes of the people's joint-matrix tables.
@@ -671,8 +674,45 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
     }
     // Registration also runs when material rendering is switched off.
     h.update(include_bytes!("automotive/registration.rs"));
+    // (CM8) a masked body's baked masks: the check, the list, the masks' folder, and each listed
+    // file's presence, size and modification time there (a fetch or a bake changes the key).
+    h.update(include_bytes!("automotive/masks.rs"));
+    h.update(crate::automotive::masks::VEHICLE_MASKS.as_bytes());
+    let masks = crate::automotive::masks::Masks::compiled().unwrap_or_default();
+    let masks_root = crate::automotive::masks::root(repo_root);
+    h.update(masks_root.as_deref().map(|r| r.to_string_lossy().into_owned()).unwrap_or_default().as_bytes());
+    for b in js.vehicles.values() {
+        for f in b.lods.first().map(|l| masks.files(&l.url)).unwrap_or_default() {
+            let meta = masks_root.as_deref().and_then(|r| f.at(r)).and_then(|p| std::fs::metadata(p).ok());
+            let stamp = meta.map(|m| {
+                let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+                (m.len(), t)
+            });
+            h.update(format!("{stamp:?}").as_bytes());
+        }
+    }
+    // (CM11) a caged body's crash cages, the same way, every level of detail.
+    h.update(include_bytes!("automotive/cages.rs"));
+    h.update(crate::automotive::cages::VEHICLE_CAGES.as_bytes());
+    let cages = crate::automotive::cages::Cages::compiled().unwrap_or_default();
+    let cages_root = crate::automotive::cages::root(repo_root);
+    h.update(cages_root.as_deref().map(|r| r.to_string_lossy().into_owned()).unwrap_or_default().as_bytes());
+    for b in js.vehicles.values() {
+        for f in b.lods.first().map(|l| cages.files(&l.url)).unwrap_or_default() {
+            let meta = cages_root.as_deref().and_then(|r| f.at(r)).and_then(|p| std::fs::metadata(p).ok());
+            let stamp = meta.map(|m| {
+                let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+                (m.len(), t)
+            });
+            h.update(format!("{stamp:?}").as_bytes());
+        }
+    }
     h.update(include_bytes!("automotive.rs"));
     h.update(include_bytes!("automotive/surface.rs"));
+    h.update(include_bytes!("automotive/records.rs"));
+    // (CM2) the finishes the roles bind, as this run reads them (eo-agents/data/car-finishes.json):
+    // an edited value re-cooks; an edit to a master's shared look (a shader constant) does not.
+    h.update(format!("{:?}", crate::automotive::records::current().catalog).as_bytes());
     h.update(include_bytes!("vehicles.rs"));
     if let Some(set) = opts.vehicle_materials {
         h.update(b"vehicle-materials-v1");
@@ -1181,6 +1221,7 @@ impl Library {
                         lib.load_ms = t.elapsed().as_secs_f64() * 1e3;
                         lib.cache_path = Some(p);
                         say_people(&lib, people, &motions);
+                        say_vehicles(&lib);
                         return Ok(lib);
                     }
                     Err(e) => eprintln!("agents: HUM1 cache {} refused ({e:#}); cooking again", p.display()),
@@ -1206,6 +1247,7 @@ impl Library {
                         lib.load_ms = t.elapsed().as_secs_f64() * 1e3;
                         lib.cache_path = Some(p);
                         say_people(&lib, people, &motions);
+                        say_vehicles(&lib);
                         return Ok(lib);
                     }
                     Err(e) => eprintln!("agents: cache {} refused ({e:#}); cooking again", p.display()),
@@ -1245,6 +1287,7 @@ impl Library {
         }
         lib.load_ms = t.elapsed().as_secs_f64() * 1e3;
         say_people(&lib, people, &motions);
+        say_vehicles(&lib);
         Ok(lib)
     }
 
@@ -1620,6 +1663,13 @@ impl Library {
     }
 }
 
+/// (CM8) One line per vehicle body drawn without something optional (its masks not fetched).
+fn say_vehicles(lib: &Library) {
+    for note in &lib.meta.vehicle_notes {
+        eprintln!("agents: {note}");
+    }
+}
+
 /// One line when the people are drawn: which folders they came from.
 fn say_people(lib: &Library, people: &PeopleSource, motions: &MotionRoots) {
     if lib.meta.people_source == "human-dna" {
@@ -1699,9 +1749,74 @@ fn cook_replacing(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motion
         bail!("{rel} is not a vehicle file of the agent library{}", used.map(|u| format!(": this body is drawn from {u}")).unwrap_or_default());
     }
     let lamps = LampColours::from_js(js);
+    // Registration (CM8): a body of a masked set whose baked masks are present but wrong (or not
+    // listed for its GLB) is not drawn at any level of detail, and the reason joins the missing
+    // list. One whose masks are not fetched is drawn without them, with a note.
+    use crate::automotive::masks::{MaskState, Masks, not_fetched_note};
+    let masks = Masks::compiled()?;
+    let masks_root = crate::automotive::masks::root(repo_root);
+    let mut vehicle_notes = vec![];
+    let unmasked: BTreeMap<String, String> = std::thread::scope(|s| {
+        let hs: Vec<_> = js
+            .vehicles
+            .iter()
+            .filter_map(|(id, b)| b.lods.first().filter(|l| Masks::required(&l.url)).map(|l| (id, l)))
+            .map(|(id, l)| {
+                let (masks, root) = (&masks, masks_root.as_deref());
+                s.spawn(move || (id.clone(), l.url.clone(), masks.verify(root, repo_root, l)))
+            })
+            .collect();
+        let mut refused = BTreeMap::new();
+        for h in hs {
+            match h.join().expect("vehicle mask check thread") {
+                (id, _, Err(e)) => {
+                    refused.insert(id, format!("{e:#}"));
+                }
+                (_, url, Ok(MaskState::NotFetched)) => vehicle_notes.push(not_fetched_note(&url, masks_root.as_deref())),
+                (_, _, Ok(MaskState::Present | MaskState::NotRequired)) => {}
+            }
+        }
+        refused
+    });
+    // Registration (CM11): the same for a caged body's crash cages, every level of detail. One
+    // whose cages are not fetched is drawn undented, with a note.
+    use crate::automotive::cages::{self, CageState, Cages};
+    let cages = Cages::compiled()?;
+    let cages_root = cages::root(repo_root);
+    let uncaged: BTreeMap<String, String> = std::thread::scope(|s| {
+        let hs: Vec<_> = js
+            .vehicles
+            .iter()
+            .filter(|(_, b)| b.lods.first().is_some_and(|l| Cages::required(&l.url)))
+            .map(|(id, b)| {
+                let (cages, root) = (&cages, cages_root.as_deref());
+                s.spawn(move || (id.clone(), b.lods[0].url.clone(), cages.verify(root, repo_root, &b.lods)))
+            })
+            .collect();
+        let mut refused = BTreeMap::new();
+        for h in hs {
+            match h.join().expect("vehicle cage check thread") {
+                (id, _, Err(e)) => {
+                    refused.insert(id, format!("{e:#}"));
+                }
+                (_, url, Ok(CageState::NotFetched)) => vehicle_notes.push(cages::not_fetched_note(&url, cages_root.as_deref())),
+                (_, _, Ok(CageState::Present | CageState::NotRequired)) => {}
+            }
+        }
+        refused
+    });
+    let mut unmasked = unmasked;
+    for (id, e) in uncaged {
+        unmasked.entry(id).and_modify(|m| *m = format!("{m}; {e}")).or_insert(e);
+    }
+    vehicle_notes.sort();
     // Vehicles: every LOD of every body, on worker threads.
-    let jobs: Vec<(String, usize, crate::catalog::Lod)> =
-        js.vehicles.iter().flat_map(|(id, b)| b.lods.iter().enumerate().map(move |(k, l)| (id.clone(), k, l.clone()))).collect();
+    let jobs: Vec<(String, usize, crate::catalog::Lod)> = js
+        .vehicles
+        .iter()
+        .filter(|(id, _)| !unmasked.contains_key(*id))
+        .flat_map(|(id, b)| b.lods.iter().enumerate().map(move |(k, l)| (id.clone(), k, l.clone())))
+        .collect();
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 12);
     let chunk = jobs.len().div_ceil(threads).max(1);
     let cooked: Vec<(String, usize, Result<(CookedBody, Vec<ExternalImage>)>)> = std::thread::scope(|s| {
@@ -1725,6 +1840,11 @@ fn cook_replacing(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motion
     });
     let mut by_body: BTreeMap<String, [Option<CookedBody>; 3]> = BTreeMap::new();
     let mut b = Builder { lib: Library::default(), mat_ids: HashMap::new() };
+    for (id, e) in unmasked {
+        b.lib.meta.missing.push(e);
+        by_body.entry(id).or_default();
+    }
+    b.lib.meta.vehicle_notes = vehicle_notes;
     for (id, k, r) in cooked {
         match r {
             Ok((c, pins)) => {
@@ -3530,5 +3650,59 @@ mod tests {
         assert_eq!(green(&own), 0);
         assert!(green(&replaced) > 0, "the replaced file's trim is not in the cooked library");
         assert!(format!("{:#}", wrong.err().unwrap()).contains("not a vehicle file"));
+    }
+
+    /// (CM8) The cache key changes when a body's masks are fetched, and comes back when they go.
+    #[test]
+    fn cache_key_follows_the_vehicle_masks() {
+        if std::env::var_os(eo_data::external::VEHICLE_MASKS.env).is_some_and(|v| !v.is_empty()) {
+            eprintln!("{} is set; skipped", eo_data::external::VEHICLE_MASKS.env);
+            return;
+        }
+        let js = AgentsJs::load_fleet(true).unwrap();
+        let opts = CookOptions { fleet_v4: true, ..Default::default() };
+        let repo = std::env::temp_dir().join(format!("eo-agents-cm8-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(&repo).unwrap();
+        let key = || cache_key(&repo, &js, &PeopleSource::Off, &crate::motion::MotionRoots::default(), opts);
+        let none = key();
+        let masks = crate::automotive::masks::Masks::compiled().unwrap();
+        let file = masks.files("/assets/vehicles/fleet-v4/sedan-lod0.glb")[0];
+        let at = file.at(&repo.join("external/vehicle-masks")).unwrap();
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(&at, b"fetched").unwrap();
+        let some = key();
+        std::fs::remove_file(&at).unwrap();
+        let gone = key();
+        std::fs::remove_dir_all(&repo).ok();
+        assert_ne!(none, some, "fetching masks must cook again");
+        assert_eq!(none, gone, "the key without masks is stable");
+    }
+
+    /// (CM11) The cache key changes when a body's cages are fetched, and comes back when they go.
+    #[test]
+    fn cache_key_follows_the_vehicle_cages() {
+        if std::env::var_os(eo_data::external::VEHICLE_CAGES.env).is_some_and(|v| !v.is_empty()) {
+            eprintln!("{} is set; skipped", eo_data::external::VEHICLE_CAGES.env);
+            return;
+        }
+        let js = AgentsJs::load_fleet(true).unwrap();
+        let opts = CookOptions { fleet_v4: true, ..Default::default() };
+        let repo = std::env::temp_dir().join(format!("eo-agents-cm11-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(&repo).unwrap();
+        let key = || cache_key(&repo, &js, &PeopleSource::Off, &crate::motion::MotionRoots::default(), opts);
+        let none = key();
+        let cages = crate::automotive::cages::Cages::compiled().unwrap();
+        let file = cages.files("/assets/vehicles/fleet-v4/sedan-lod0.glb")[2];
+        let at = file.at(&repo.join("external/vehicle-cages")).unwrap();
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(&at, b"fetched").unwrap();
+        let some = key();
+        std::fs::remove_file(&at).unwrap();
+        let gone = key();
+        std::fs::remove_dir_all(&repo).ok();
+        assert_ne!(none, some, "fetching cages must cook again");
+        assert_eq!(none, gone, "the key without cages is stable");
     }
 }

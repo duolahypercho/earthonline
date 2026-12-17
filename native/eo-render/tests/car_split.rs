@@ -54,7 +54,7 @@ fn f16(h: u16) -> f32 {
 }
 
 /// The pixels two HDR frames differ in: (x, y, before, after, largest step in f16 units).
-fn differing(a: &[u8], b: &[u8]) -> Vec<(u32, u32, [f32; 4], [f32; 4], u16)> {
+pub(crate) fn differing(a: &[u8], b: &[u8]) -> Vec<(u32, u32, [f32; 4], [f32; 4], u16)> {
     let half = |p: &[u8], k: usize| u16::from_le_bytes([p[2 * k], p[2 * k + 1]]);
     a.chunks(8)
         .zip(b.chunks(8))
@@ -137,15 +137,15 @@ fn every_vehicle_role_resolves_to_a_list_that_draws_it() {
     eprintln!("car split: opaque list {}; glass list {}", opaque.describe(), glass.describe());
 }
 
-const HOURS: [f64; 2] = [13.0, 21.5];
+pub(crate) const HOURS: [f64; 2] = [13.0, 21.5];
 
 /// `set_car_split` is one switch for the process: one test at a time sets it.
-static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(crate) static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// One frame a time of day (by night the lamps are lit) of a row of vehicle bodies, with
 /// `--car-split` on or off, and how long the agents took to attach. `car_finish`: the
 /// cars' own module (`--car-finish`); without it the mixed module draws them.
-fn shot(ctx: &GpuContext, car_finish: bool, split: bool) -> (Vec<Vec<u8>>, f64) {
+pub(crate) fn shot(ctx: &GpuContext, car_finish: bool, split: bool) -> (Vec<Vec<u8>>, f64) {
     let lib = library();
     let bodies = vehicles(lib, 6);
     assert!(!bodies.is_empty(), "the library draws vehicles");

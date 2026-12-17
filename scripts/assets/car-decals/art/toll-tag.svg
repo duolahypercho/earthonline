@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="60mm" viewBox="0 0 100 60">
+  <!-- Earth Online CM9: original generic sticker art, millimetres at real size (scripts/assets/car-decals/make_art.py) -->
+  <rect class="ground" x="0" y="0" width="100" height="60" rx="6" fill="#C9CCCF"/>
+  <rect class="ink" x="50" y="10.8" width="40" height="38.4" rx="3" fill="#8E9398"/>
+  <path class="ink" d="M14 19.2 L30 30 L14 40.8" fill="none" stroke="#8E9398" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect class="ink" x="8" y="51.6" width="30" height="1" rx="0" fill="#8E9398"/>
+</svg>

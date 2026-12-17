@@ -651,6 +651,7 @@ impl Player {
             for v in &mut self.vehicles {
                 v.park_with_weather(world, &self.weather);
             }
+            world.damage.name_player_cars(&world.physics, &self.vehicles);
             world.step_physics();
             for bike in &mut self.bicycles { bike.sync(world); }
             self.ticks += 1;
@@ -721,6 +722,7 @@ impl Player {
                 self.steer_boat(world, input, i);
             }
         }
+        world.damage.name_player_cars(&world.physics, &self.vehicles);
         world.step_physics();
         for bike in &mut self.bicycles { bike.sync(world); }
         if let Some(floor) = floor { floor.finish(&mut self.character, world); }

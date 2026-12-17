@@ -533,6 +533,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--car-rt-maps" | "--no-car-rt-maps" => eo_render::agents::set_car_rt_maps(s == "--car-rt-maps"),
             // (`--car-split`, render-only) the cars' pipelines per list (eo-render `agents::set_car_split`)
             "--car-split" | "--no-car-split" => eo_render::agents::set_car_split(s == "--car-split"),
+            // (`--car-damage`) the server keeps the crash record and sends it (`--connect local`'s server too)
+            "--car-damage" | "--no-car-damage" => eo_player::damage::set_car_damage(s == "--car-damage"),
             "--no-vsync" => a.vsync = false,
             "--hdr" => a.hdr = true,
             "--no-hdr" => a.hdr = false,
@@ -774,6 +776,7 @@ impl NetOpts {
     fn server_sky(&self, hour: f64, day_rate: f64, weather: u8) -> eo_server::ServerConfig {
         eo_server::ServerConfig { hour, day_rate, weather, weather_seed: self.weather_seed,
             traffic_contact: crate::last_switch("traffic-contact").unwrap_or(false),
+            car_damage: eo_player::damage::car_damage(),
             weather_start_tick: self.weather_start_tick, weather_physics: self.weather_physics, ..Default::default() }
     }
 }
@@ -873,6 +876,8 @@ pub struct NetSession {
     pub presence: Presence,
     /// Player names from the server's roster.
     pub names: HashMap<u32, String>,
+    /// (`--car-damage` on the server) the cars' crash records as the server sent them, by network id.
+    pub damage: eo_player::damage::DamageBook,
     bodies: HashMap<u32, RemoteBody>,
     /// The other players drawn this frame (feet, facing, emote), for the name tags.
     pub others: Vec<Other>,
@@ -983,6 +988,7 @@ impl NetSession {
             step_ms: 0.0,
             presence: Presence::default(),
             names: HashMap::new(),
+            damage: Default::default(),
             bodies: HashMap::new(),
             others: vec![],
             tag_alpha: HashMap::new(),
@@ -1032,6 +1038,10 @@ impl NetSession {
     }
 
     fn on_reliable(&mut self, m: &[u8]) {
+        if let Some((id, record)) = eo_net::car_damage::read(m) {
+            self.damage.put(u64::from(id), record);
+            return;
+        }
         if let Some((joined, id, name)) = read_roster(m) {
             if joined {
                 self.names.insert(id, name);
@@ -1350,6 +1360,9 @@ impl NetSession {
         }
         agents.set_remote_viewer(self.pred.as_ref().map(|_| me.to_array()));
         agents.remote = Some(self.frame.clone());
+        if !self.damage.is_empty() {
+            agents.publish_damage(&self.damage); // (`--car-damage` on the server) the records beside the cars
+        }
         agents.remap_people.clear();
         if let (true, Some(lib)) = (self.presence.bodies, lib.as_ref()) {
             // Each player body to the next one in the pool, of the same

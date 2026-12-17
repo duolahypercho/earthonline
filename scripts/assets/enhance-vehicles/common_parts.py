@@ -13,10 +13,16 @@ Strict engine contract compliance (eo-agents + eo-render + Blender Cycles):
     Wheel_XX_Caliper on non-spinning Wheel_XX, Door_XX, Hood, Trunk, Seat_XX, SteeringWheel)
 """
 import math
+import sys
+from pathlib import Path
+
 import bmesh
 import bpy
 from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import car_records  # noqa: E402  (CM2: the game's finish records)
 
 
 # ---------------------------------------------------------------------------
@@ -36,8 +42,23 @@ def ensure_vehicle_material(
     emit_strength=0.0,
     sheen=0.0,
 ):
-    """Create or recalibrate a canonical Vehicle* PBR material."""
+    """Create or recalibrate a canonical Vehicle* PBR material.
+
+    (CM2) A material the game binds to a finish record (car_records.py) takes the record's
+    numbers in place of the ones passed here: the records win, as in the game.
+    """
     assert name.startswith('Vehicle'), f'Material name must start with Vehicle: {name}'
+    rec = car_records.principled(name, emit=emit, emit_strength=emit_strength)
+    if rec is not None:
+        base_color = rec.get('base_color', base_color)
+        metallic = rec['metallic']
+        roughness = rec['roughness']
+        coat = rec['coat']
+        coat_rough = rec.get('coat_rough', coat_rough)
+        specular = rec['specular']
+        alpha = rec.get('alpha', alpha)
+        emit = rec.get('emit', emit)
+        emit_strength = rec.get('emit_strength', emit_strength)
     mat = bpy.data.materials.get(name) or bpy.data.materials.new(name)
     mat.use_nodes = True
     mat.use_backface_culling = False  # glTF doubleSided: true (required by contract)
@@ -110,6 +131,10 @@ def calibrate_standard_materials(
     caliper_rough=0.32,
 ):
     """Calibrate the full canonical Vehicle* material library.
+
+    (CM2) Every slot the game binds to a finish record (all but VehicleVoid and
+    VehiclePlate here) takes the record's numbers (car_records.py), not the ones below:
+    the paint's colour stays the caller's, its coat roughness is the paint master's.
 
     Every factor is chosen to satisfy BOTH:
       1. Blender Cycles studio/daylight photorealism (zero milky glass, rich clearcoat,

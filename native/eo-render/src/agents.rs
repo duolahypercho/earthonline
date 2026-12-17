@@ -422,7 +422,7 @@ fn rail_variant(src: String, has_rail: bool) -> String {
 // Specialize only the pipelines which can draw generated people. The atlas
 // reserves separate swatches for skin, hair, upper layers, bottoms and shoes.
 fn draw_source(generated: bool) -> String {
-    let mut src = crate::look::sf_select(crate::shader_src::live_wgsl!("agents_draw.wgsl"));
+    let mut src = crate::car_records::apply(crate::look::sf_select(crate::shader_src::live_wgsl!("agents_draw.wgsl")));
     if generated {
         // (`--shared-skeleton`, eo-agents `humans::refit`) a generated person
         // refitted onto a crowd skeleton carries its head's move in
@@ -698,10 +698,10 @@ pub fn car_panels() -> bool {
 
 /// The vehicles' generated constants agents_draw.wgsl reads: `SF_CAR_PANELS`
 /// (`--car-panels`), and (`--car-lamps`) a daytime running lamp's luminance in
-/// the rig's radiance units (`DRL_CD` over `DRL_LENS_M2`, eo-sky
-/// `photometry::cd_m2`'s scale).
+/// the rig's radiance units (its intensity over its lens, from the car records:
+/// `car_records::drl_cd_m2`; eo-sky `photometry::cd_m2`'s scale).
 pub fn car_wgsl() -> String {
-    let drl = DRL_CD / DRL_LENS_M2 / eo_sky::photometry::lux_per_unit();
+    let drl = crate::car_records::drl_cd_m2() / eo_sky::photometry::lux_per_unit();
     format!("const SF_CAR_PANELS: bool = {};\nconst AG_CAR_DRL_DAY: f32 = {:.6};\n", car_panels() && crate::look::shader_features().car_materials, drl)
 }
 
@@ -760,12 +760,11 @@ pub const REAR_LAMP_FLOOR: f64 = 0.06;
 /// its lobe's reach. Degrees.
 pub const REAR_LAMP_FULL_DEG: f64 = 5.0;
 pub const REAR_LAMP_EDGE_DEG: f64 = 40.0;
-/// (`--car-lamps`) A daytime running lamp's intensity on its axis, cd (UN ECE
-/// R87: 400-1200 cd), and its lit lens, m^2 (a 30 x 2 cm LED light guide):
-/// a moving car's running lamps by day at their luminance (~1.2e5 cd/m^2, a
-/// bright strip in sunlight; agents_draw.wgsl `ag_lamp`).
-pub const DRL_CD: f64 = 700.0;
-pub const DRL_LENS_M2: f64 = 0.006;
+// (`--car-lamps`) A daytime running lamp's intensity on its axis (UN ECE R87: 400-1200 cd)
+// and its lit lens (a 30 x 2 cm LED light guide) are car records now (CM2:
+// car/master/emissive `drl_cd`, `drl_lens_m2`; `car_records::drl_cd_m2`): a moving car's
+// running lamps by day at their luminance (~1.2e5 cd/m^2, a bright strip in sunlight;
+// agents_draw.wgsl `ag_lamp`).
 
 /// (`--car-lamps`) A rear lamp's lit lens, m^2 (a 25 x 5 cm LED light guide).
 pub const REAR_LAMP_LENS_M2: f64 = 0.0125;
@@ -2637,7 +2636,7 @@ impl AgentsGpu {
                             car_wgsl(),
                             crate::wgsl!("agents_types.wgsl"),
                             crate::wgsl!("agents_common.wgsl"),
-                            crate::look::with_shader_features(car_sf, || rail_variant(crate::look::sf_select(crate::wgsl!("agents_draw.wgsl")), has_rail)),
+                            crate::look::with_shader_features(car_sf, || rail_variant(crate::car_records::apply(crate::look::sf_select(crate::wgsl!("agents_draw.wgsl"))), has_rail)),
                             crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")),
                         );
                         if npc_fade() {
@@ -2694,7 +2693,7 @@ impl AgentsGpu {
                         ppl_sf.car_wet = false;
                         ppl_sf.car_finish = false;
                         ppl_sf.car_signals = false;
-                        let drl = DRL_CD / DRL_LENS_M2 / eo_sky::photometry::lux_per_unit();
+                        let drl = crate::car_records::drl_cd_m2() / eo_sky::photometry::lux_per_unit();
                         let mut src = format!(
                             "{}\n{}\nconst SF_CAR_PANELS: bool = false;\nconst AG_CAR_DRL_DAY: f32 = {drl:.6};\n{}\n{}\n{}\n{}",
                             crate::look::with_shader_features(people_features, || agents_city_source_for(sf.interior_volumes, true)),
@@ -4522,7 +4521,7 @@ mod tests {
         }
         super::set_car_panels(false);
         // a white card in the noon sun (90 klx) is ~2.9e4 cd/m^2; a running lamp's strip four times that
-        let drl = super::DRL_CD / super::DRL_LENS_M2;
+        let drl = crate::car_records::drl_cd_m2();
         let card = 90_000.0 / std::f64::consts::PI;
         assert!(drl > 3.0 * card && drl < 1e6, "{drl:.0} cd/m^2");
     }
