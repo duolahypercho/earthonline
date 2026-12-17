@@ -30,6 +30,9 @@ type FileUv4kSpec = crate::gas_station::GasUv4kSpec;
 pub const FILLMORE_GEARY_PBR4K_PROVENANCE: &str =
     "public/assets/landmarks/fillmore-geary/fillmore-geary-pbr4k.provenance.json";
 
+/// Tracked provenance manifest for the image-generated 4K PBR roof sets (`--lidar-roofs`).
+pub const ROOF_PBR4K_PROVENANCE: &str = "public/assets/roofs/roof-pbr4k.provenance.json";
+
 #[derive(Debug, Deserialize)]
 struct FillmoreGearyProvenance {
     sets: Vec<FillmoreGearySet>,
@@ -76,12 +79,10 @@ fn decode_uv4k_rgba(root: &Path, asset: &AssetRef) -> Result<(usize, Vec<u8>)> {
     crate::gas_station::decode_rgba_asset(root, asset)
 }
 
-/// Load and hash-verify the 4K PBR `uv4k` specs for Fillmore St / Geary Expressway
-/// (`geary-concrete`, `geary-asphalt`, `fillmore-blue-glass`, `geary-aged-sign`).
-/// Every texture's SHA-256 and byte length are verified against
-/// `fillmore-geary-pbr4k.provenance.json` via `eo_assets::glb::verify_bytes`.
-pub fn fillmore_geary_uv4k_specs(repo_root: &Path) -> Result<Vec<FileUv4kSpec>> {
-    let prov_path = repo_root.join(FILLMORE_GEARY_PBR4K_PROVENANCE);
+/// Load and hash-verify a `fillmore-geary-pbr4k`-schema triplets manifest into `uv4k` specs.
+/// Every texture's SHA-256 and byte length are verified via `eo_assets::glb::verify_bytes`.
+fn load_uv4k_provenance_specs(repo_root: &Path, rel_path: &str) -> Result<Vec<FileUv4kSpec>> {
+    let prov_path = repo_root.join(rel_path);
     let raw = std::fs::read(&prov_path)
         .with_context(|| format!("reading {}", prov_path.display()))?;
     let prov: FillmoreGearyProvenance = serde_json::from_slice(&raw)
@@ -112,6 +113,20 @@ pub fn fillmore_geary_uv4k_specs(repo_root: &Path) -> Result<Vec<FileUv4kSpec>> 
         });
     }
     Ok(specs)
+}
+
+/// Load and hash-verify the 4K PBR `uv4k` specs for Fillmore St / Geary Expressway
+/// (`geary-concrete`, `geary-asphalt`, `fillmore-blue-glass`, `geary-aged-sign`).
+/// Every texture's SHA-256 and byte length are verified against
+/// `fillmore-geary-pbr4k.provenance.json` via `eo_assets::glb::verify_bytes`.
+pub fn fillmore_geary_uv4k_specs(repo_root: &Path) -> Result<Vec<FileUv4kSpec>> {
+    load_uv4k_provenance_specs(repo_root, FILLMORE_GEARY_PBR4K_PROVENANCE)
+}
+
+/// Load and hash-verify the image-generated 4K PBR roof sets for `--lidar-roofs`
+/// (`composition-shingle`, `standing-seam-metal`, `membrane-roof`, `clay-tile`).
+pub fn roof_pbr_uv4k_specs(repo_root: &Path) -> Result<Vec<FileUv4kSpec>> {
+    load_uv4k_provenance_specs(repo_root, ROOF_PBR4K_PROVENANCE)
 }
 
 /// Upload job tag (below the other streams' bits 58-62).
@@ -420,6 +435,30 @@ impl Cc0Runtime {
                 }
             }
         }
+        // (`--lidar-roofs`) The generated 4K PBR roof sets registered in `UV4K_MATERIALS`
+        // are loaded and SHA-256-verified automatically if not passed explicitly.
+        let need_roof = rc::ROOF_PBR_UV4K_KEYS
+            .iter()
+            .any(|k| rc::uv4k_layer_of(k).is_some() && !seen_keys.contains(*k));
+        if need_roof {
+            if let Ok(paths) = eo_data::DataPaths::discover() {
+                match roof_pbr_uv4k_specs(&paths.repo_root) {
+                    Ok(specs) => {
+                        for spec in specs {
+                            if let Some(layer) = rc::uv4k_layer_of(&spec.material_key) {
+                                if seen_keys.insert(spec.material_key.clone()) {
+                                    items.push(CookItem::Uv4kAsset(layer, spec));
+                                    total += 1;
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("cc0: roof-pbr 4K PBR unavailable ({e:#})");
+                    }
+                }
+            }
+        }
         let items = Arc::new(items);
         let (tx, rx) = std::sync::mpsc::sync_channel::<Arrival>(2);
         let next = Arc::new(AtomicUsize::new(0));
@@ -575,7 +614,10 @@ impl Cc0Runtime {
                     }
                     self.stats.longest_set_ms = self.stats.longest_set_ms.max(set.ms);
                     self.stats.gpu_block_bytes += set.bytes();
-                    let info = rc::LayerInfo::from_set(&set);
+                    let mut info = rc::LayerInfo::from_set(&set);
+                    if let Some(size_m) = rc::uv4k_layer_size_m(&set.id) {
+                        info.size_m = size_m;
+                    }
                     match kind {
                         ac::SetKind::Material => self.mats[layer as usize] = info,
                         ac::SetKind::Decal => self.decals[layer as usize] = info,
@@ -723,6 +765,39 @@ mod tests {
                 assert!(bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xD8, "{} must be JPEG", asset.url);
             }
         }
+    }
+
+    #[test]
+    fn roof_pbr_uv4k_specs_load_verify_and_decode_4k() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("repo root")
+            .to_path_buf();
+        let specs = roof_pbr_uv4k_specs(&root).expect("load & verify roof-pbr specs");
+        let keys: Vec<&str> = specs.iter().map(|s| s.material_key.as_str()).collect();
+        assert_eq!(keys, rc::ROOF_PBR_UV4K_KEYS);
+        for spec in &specs {
+            assert!(!spec.has_alpha, "{} must be opaque", spec.material_key);
+            let normal = spec.normal.as_ref().expect("normal map");
+            let orm = spec.orm.as_ref().expect("orm map");
+            for asset in [&spec.albedo, normal, orm] {
+                let bytes = eo_assets::glb::read_verified(&asset.path(&spec.root), asset)
+                    .unwrap_or_else(|e| panic!("verify {} failed: {e:#}", asset.url));
+                assert!(bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xD8, "{} must be JPEG", asset.url);
+            }
+            let size_m = rc::uv4k_layer_size_m(&spec.material_key).expect("physical tile size");
+            assert!(size_m[0] > 0.5 && size_m[1] > 0.5, "{} tile size", spec.material_key);
+        }
+        // Verify baseline JPEG decoding at full 4096x4096 for the first set.
+        let s0 = &specs[0];
+        let (ar, alb) = decode_uv4k_rgba(&s0.root, &s0.albedo).expect("decode albedo");
+        let (nr, nrm) = decode_uv4k_rgba(&s0.root, s0.normal.as_ref().unwrap()).expect("decode normal");
+        let (or_, orm) = decode_uv4k_rgba(&s0.root, s0.orm.as_ref().unwrap()).expect("decode orm");
+        assert_eq!((ar, nr, or_), (4096, 4096, 4096));
+        assert_eq!(alb.len(), 4096 * 4096 * 4);
+        assert_eq!(nrm.len(), 4096 * 4096 * 4);
+        assert_eq!(orm.len(), 4096 * 4096 * 4);
     }
 
     #[test]

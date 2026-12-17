@@ -1007,6 +1007,20 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     eo_render::cc0::set_vehicle_scans(args.game.vehicle_materials);
     eo_render::cc0::set_kit_scan_gaps(args.look.kit_scan_gaps); // (`--kit-scan-gaps`) before the material table
     eo_render::cc0::set_cladding_grain(features.continuous_surfaces);
+    // (`--lidar-roofs`) the generated 4K PBR roof sets replace the placeholder roof scans;
+    // set before the shaders and material table are made, and only when their manifest verifies.
+    let roof_pbr_specs = if eo_kit::roof_plan::enabled() {
+        match crate::cc0_runtime::roof_pbr_uv4k_specs(&world.paths.repo_root) {
+            Ok(specs) => specs,
+            Err(e) => {
+                eprintln!("roof-pbr: 4K roof PBR sets unavailable ({e:#}); keeping the previous roof mappings");
+                Vec::new()
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    eo_render::cc0::set_roof_pbr(!roof_pbr_specs.is_empty());
     eo_render::look::set_aged_signs(args.aged_signs && world.gas_station.is_some());
     let mut uv4k_keys: Vec<String> = world
         .gas_station
@@ -1020,6 +1034,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
                 .map(|s| s.material_key),
         );
     }
+    uv4k_keys.extend(roof_pbr_specs.iter().map(|s| s.material_key.clone()));
     if house_cycles_pbr
         && let Some(sh) = &world.stucco_house
     {
@@ -2345,6 +2360,12 @@ impl ModelRuntime {
                         .into_iter()
                         .map(crate::cc0_runtime::Uv4kSpec::Asset),
                 );
+            }
+            if eo_render::cc0::roof_pbr() {
+                match crate::cc0_runtime::roof_pbr_uv4k_specs(&world.paths.repo_root) {
+                    Ok(specs) => uv4k.extend(specs.into_iter().map(crate::cc0_runtime::Uv4kSpec::Asset)),
+                    Err(e) => eprintln!("roof-pbr: 4K roof PBR sets unavailable ({e:#})"),
+                }
             }
             if eo_render::look::shader_features().house_cycles_pbr
                 && let Some(sh) = &world.stucco_house

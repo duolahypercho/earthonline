@@ -245,6 +245,15 @@ source, licence and SHA-256; the program refuses a file that does not match.
   built in Blender by `scripts/blender-buildings/` from open data (DataSF
   footprints, LiDAR heights, the assessor roll). Per-building provenance
   beside each model.
+- **Generated 4K roof PBR sets** (`public/assets/roofs/`, `--lidar-roofs`):
+  asphalt composition shingle, standing-seam metal, TPO/EPDM flat membrane
+  and terracotta clay tile albedo, normal and ORM maps. The source albedo
+  plates were generated with `opencode/muse-image-2.0` (AI-generated, not
+  photographs or scans) and up-scaled and baked deterministically at
+  4096 x 4096 by `scripts/assets/bake_roof_pbr4k.py`; the AI-generated label,
+  source-plate hashes and file digests are in
+  `public/assets/roofs/roof-pbr4k.provenance.json`. No third-party scans or
+  photographs are included.
 - **Vehicles** (`public/assets/vehicles/fleet-v3/`): hand-built in Blender
   for this project; see `build-report.json` beside them. The fleet-v4 bodies
   (`public/assets/vehicles/fleet-v4/`, drawn only with `--fleet-v4`) are those

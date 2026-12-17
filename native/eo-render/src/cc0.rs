@@ -419,6 +419,34 @@ pub const FILLMORE_GEARY_UV4K_KEYS: [&str; 8] = [
     UV4K_PARKING_ASPHALT,
 ];
 
+/// (`--lidar-roofs`) Image-generated 4K PBR roof sets
+/// (`public/assets/roofs/roof-pbr4k.provenance.json`; AI-generated plates + deterministic 4K baker).
+pub const UV4K_ROOF_SHINGLE: &str = "roof-pbr/composition-shingle";
+pub const UV4K_ROOF_STANDING_SEAM: &str = "roof-pbr/standing-seam-metal";
+pub const UV4K_ROOF_MEMBRANE: &str = "roof-pbr/membrane-roof";
+pub const UV4K_ROOF_CLAY_TILE: &str = "roof-pbr/clay-tile";
+pub const ROOF_PBR_UV4K_KEYS: [&str; 4] = [
+    UV4K_ROOF_SHINGLE,
+    UV4K_ROOF_STANDING_SEAM,
+    UV4K_ROOF_MEMBRANE,
+    UV4K_ROOF_CLAY_TILE,
+];
+
+static ROOF_PBR_ON: AtomicBool = AtomicBool::new(false);
+
+/// (`--lidar-roofs`) When on, the kit's roof finishes draw the generated 4K PBR roof sets
+/// instead of the placeholder scans (`composition-shingle`, `standing-seam-metal`,
+/// `membrane-roof`, `clay-barrel-tile`). Set before the material table and shaders are made;
+/// off restores the previous mappings exactly.
+pub fn set_roof_pbr(on: bool) {
+    ROOF_PBR_ON.store(on, Ordering::Relaxed);
+}
+
+/// Whether the generated 4K roof PBR mappings are on.
+pub fn roof_pbr() -> bool {
+    ROOF_PBR_ON.load(Ordering::Relaxed)
+}
+
 /// Register opt-in 4K UV0 PBR material keys (e.g. `gas-station-uv/...`, `fillmore-geary-uv/...`)
 /// whose layers append after `GAS_STATION_SETS` in the 4K BC7/BC5 CC0 material arrays.
 /// Deduplicates while preserving registration order. Empty by default (zero VRAM / shader cost).
@@ -460,6 +488,18 @@ pub fn uv4k_layer_of(name: &str) -> Option<u32> {
     let list = UV4K_MATERIALS.read().ok()?;
     let idx = list.iter().position(|n| n == name)?;
     Some((uv4k_base_layer() + idx) as u32)
+}
+
+/// Physical tile size in metres for opt-in 4K UV0 layers whose source sets are authored at a
+/// physical roof-material scale (the shared `uv4k` cook stores a nominal 1 m tile).
+pub fn uv4k_layer_size_m(name: &str) -> Option<[f32; 2]> {
+    match name {
+        UV4K_ROOF_SHINGLE => Some([1.2, 1.2]),
+        UV4K_ROOF_STANDING_SEAM => Some([1.8, 1.8]),
+        UV4K_ROOF_MEMBRANE => Some([4.0, 4.0]),
+        UV4K_ROOF_CLAY_TILE => Some([2.2, 2.2]),
+        _ => None,
+    }
 }
 
 /// Material array layers: the shared sets, then the terrain's when on, then set A's loaded ones,
@@ -683,6 +723,11 @@ pub fn kit_class(name: &str) -> Option<ClassUse> {
         "painted-clapboard" | "wood-siding" => cu("WoodSiding009", Some("Planks010"), MODE_PAINTED, DRIVE_PAINT, 1.25, 0.011, 0.55, 0.98),
         "cedar-shingle" => cu("WoodSiding011", None, MODE_NATURAL, DRIVE_NONE, 1.18, 0.011, 0.55, 0.95),
         "painted-shingle" => cu("WoodSiding011", None, MODE_PAINTED, DRIVE_NONE, 1.15, 0.009, 0.48, 0.85),
+        // (`--lidar-roofs`) generated 4K PBR roof sets replace the placeholder roof mappings
+        "composition-shingle" if roof_pbr() => cu(UV4K_ROOF_SHINGLE, None, MODE_NATURAL, DRIVE_NONE, 1.10, 0.0, 0.18, 0.92),
+        "standing-seam-metal" if roof_pbr() => cu(UV4K_ROOF_STANDING_SEAM, None, MODE_NATURAL, DRIVE_NONE, 1.10, 0.0, 0.22, 0.90),
+        "membrane-roof" if roof_pbr() => cu(UV4K_ROOF_MEMBRANE, None, MODE_NATURAL, DRIVE_NONE, 0.80, 0.0, 0.18, 0.85),
+        "clay-barrel-tile" if roof_pbr() => cu(UV4K_ROOF_CLAY_TILE, None, MODE_NATURAL, DRIVE_NONE, 1.15, 0.0, 0.25, 0.95),
         "composition-shingle" => cu("WoodSiding011", None, MODE_PAINTED, DRIVE_NONE, 1.08, 0.009, 0.35, 0.88),
         // (The worn plaster scan's peeled patches read as camouflage under the paint: one stucco set.)
         "painted-stucco" | "float-finish-stucco" | "scanned-painted-plaster" => cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 1.15, 0.005, 0.36, 1.00),
@@ -1374,8 +1419,8 @@ pub fn material_table(mt: &MaterialTable, kit_means: &[[f32; 3]], layers: &[Laye
         } else {
             continue;
         };
-        let Some(la) = layer_of(c.a) else { continue };
-        let lb = c.b.and_then(layer_of);
+        let Some(la) = layer_of(c.a).or_else(|| uv4k_layer_of(c.a)) else { continue };
+        let lb = c.b.and_then(|b| layer_of(b).or_else(|| uv4k_layer_of(b)));
         let mul = |l: u32| -> [f32; 3] {
             let li = &layers[l as usize];
             match c.mode {
@@ -1604,6 +1649,16 @@ pub fn wgsl_constants(scoring_m: f32) -> String {
             let l = uv4k_layer_of(key).map_or(-1, |i| i as i32);
             s.push_str(&format!("const CC0_L_CLUMP_SWARD_{c_name}: i32 = {l};\n"));
         }
+    }
+    // (`--lidar-roofs`) generated 4K PBR roof layers; -1 when off or unloaded.
+    for (const_name, key) in [
+        ("CC0_L_ROOF_SHINGLE", UV4K_ROOF_SHINGLE),
+        ("CC0_L_ROOF_STANDING_SEAM", UV4K_ROOF_STANDING_SEAM),
+        ("CC0_L_ROOF_MEMBRANE", UV4K_ROOF_MEMBRANE),
+        ("CC0_L_ROOF_CLAY_TILE", UV4K_ROOF_CLAY_TILE),
+    ] {
+        let l = if roof_pbr() { uv4k_layer_of(key).map_or(-1, |i| i as i32) } else { -1 };
+        s.push_str(&format!("const {const_name}: i32 = {l};\n"));
     }
     // Opt-in Fillmore/Geary 4K PBR `uv4k` layer indices (`0xFFFFFFFFu` when unloaded: zero regression).
     for (const_name, key) in [
@@ -2616,6 +2671,79 @@ mod tests {
 
         set_uv4k_materials(vec![]);
         assert_eq!(material_layers(), base_layers);
+    }
+
+    #[test]
+    fn roof_pbr_opt_in_maps_roof_finishes_to_uv4k_layers() {
+        let _switches = crate::garage_lights::SWITCHES.lock().unwrap_or_else(|e| e.into_inner());
+        let saved_uv4k = uv4k_materials();
+        let saved_roof = roof_pbr();
+        set_gas_station_sets(false);
+        set_roof_pbr(false);
+        set_uv4k_materials(vec![]);
+
+        let off = wgsl_constants(0.914);
+        for name in ["CC0_L_ROOF_SHINGLE", "CC0_L_ROOF_STANDING_SEAM", "CC0_L_ROOF_MEMBRANE", "CC0_L_ROOF_CLAY_TILE"] {
+            assert!(off.contains(&format!("const {name}: i32 = -1;")), "{name} must be -1 while off");
+        }
+        assert_eq!(kit_class("composition-shingle").unwrap().a, "WoodSiding011");
+        assert_eq!(kit_class("standing-seam-metal").unwrap().a, "box_profile_metal_sheet");
+        assert_eq!(kit_class("membrane-roof").unwrap().a, "concrete_floor_worn_001");
+        assert_eq!(kit_class("clay-barrel-tile").unwrap().a, "clay_roof_tiles_02");
+
+        set_roof_pbr(true);
+        set_uv4k_materials(ROOF_PBR_UV4K_KEYS.iter().map(|s| (*s).to_string()).collect());
+        let base = uv4k_base_layer() as i32;
+        let on = wgsl_constants(0.914);
+        for (i, (const_name, key)) in [
+            ("CC0_L_ROOF_SHINGLE", UV4K_ROOF_SHINGLE),
+            ("CC0_L_ROOF_STANDING_SEAM", UV4K_ROOF_STANDING_SEAM),
+            ("CC0_L_ROOF_MEMBRANE", UV4K_ROOF_MEMBRANE),
+            ("CC0_L_ROOF_CLAY_TILE", UV4K_ROOF_CLAY_TILE),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let l = uv4k_layer_of(key).expect(key);
+            assert_eq!(l, (base + i as i32) as u32);
+            assert!(on.contains(&format!("const {const_name}: i32 = {l};")), "{const_name} -> {l}");
+            assert!(uv4k_layer_size_m(key).is_some(), "{key} needs a physical tile size");
+        }
+        for (finish, key) in [
+            ("composition-shingle", UV4K_ROOF_SHINGLE),
+            ("standing-seam-metal", UV4K_ROOF_STANDING_SEAM),
+            ("membrane-roof", UV4K_ROOF_MEMBRANE),
+            ("clay-barrel-tile", UV4K_ROOF_CLAY_TILE),
+        ] {
+            let c = kit_class(finish).unwrap();
+            assert_eq!(c.a, key);
+            assert_eq!(c.mode, MODE_NATURAL);
+            assert_eq!(uv4k_layer_of(c.a), uv4k_layer_of(key));
+        }
+
+        // The material table resolves a roof finish to its uv4k layer and its physical repeat.
+        let lib = eo_assets::kit::KitLibrary::load().expect("kit specs");
+        let mut mt = MaterialTable::new();
+        mt.register_kit_palette(&lib);
+        let idx = mt.by_name("composition-shingle").expect("composition-shingle") as usize;
+        let kit_means = vec![[0.07f32; 3]; mt.layers.len()];
+        let l = uv4k_layer_of(UV4K_ROOF_SHINGLE).unwrap() as usize;
+        let mut infos = vec![LayerInfo { mean_rgb: [0.3; 3], size_m: [1.0, 1.0], ..Default::default() }; material_layers()];
+        infos[l] = LayerInfo {
+            mean_rgb: [0.07, 0.07, 0.07],
+            mean_rough: 0.85,
+            mean_ao: 0.9,
+            mean_height: 0.5,
+            size_m: uv4k_layer_size_m(UV4K_ROOF_SHINGLE).unwrap(),
+        };
+        let (table, mapped) = material_table(&mt, &kit_means, &infos);
+        assert!(mapped >= 1);
+        assert_eq!(table[idx * MAT_VEC4][0] as u32, l as u32);
+        assert!((table[idx * MAT_VEC4][2] - 1.0 / 1.2).abs() < 1e-5);
+        assert!((table[idx * MAT_VEC4][3] - 1.0 / 1.2).abs() < 1e-5);
+
+        set_uv4k_materials(saved_uv4k);
+        set_roof_pbr(saved_roof);
     }
 
     /// (`--kit-scan-gaps`) off: signal-red draws its kit bake; on: painted-white's class.

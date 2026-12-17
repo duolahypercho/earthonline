@@ -231,6 +231,10 @@ fn cc0_is_coursed_layer(layer: i32) -> bool {
         || layer == CC0_L_CONCRETE_BLOCK_WALL
         || layer == CC0_L_PAINTED_METAL_SHUTTER
         || layer == CC0_L_CLAY_ROOF_TILES_02
+        || (CC0_L_ROOF_SHINGLE >= 0 && layer == CC0_L_ROOF_SHINGLE)
+        || (CC0_L_ROOF_STANDING_SEAM >= 0 && layer == CC0_L_ROOF_STANDING_SEAM)
+        || (CC0_L_ROOF_MEMBRANE >= 0 && layer == CC0_L_ROOF_MEMBRANE)
+        || (CC0_L_ROOF_CLAY_TILE >= 0 && layer == CC0_L_ROOF_CLAY_TILE)
         || layer == CC0_L_HERRINGBONE_PAVEMENT
         || layer == CC0_L_PATTERNED_CONCRETE_PAVERS
         || layer == CC0_L_SOLARPANEL001;
@@ -352,7 +356,8 @@ fn cc0_hex_tap(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32) -> Cc0Ta
 // sampled from the 8 substrate-matched 1K high-pass BC5/BC7 slices in `cc0_dnormal`/`cc0_drhm`,
 // composed with Reoriented Normal Mapping (RNM) so surfaces stay razor-sharp at arm's length.
 fn cc0_detail_slot(layer: i32) -> i32 {
-    if (layer == CC0_L_WORN_ASPHALT || layer == CC0_L_ROAD_DAMAGED || layer == CC0_L_CLEAN_ASPHALT || layer == CC0_L_TARRED_GRAVEL) {
+    if (layer == CC0_L_WORN_ASPHALT || layer == CC0_L_ROAD_DAMAGED || layer == CC0_L_CLEAN_ASPHALT || layer == CC0_L_TARRED_GRAVEL
+        || (CC0_L_ROOF_SHINGLE >= 0 && layer == CC0_L_ROOF_SHINGLE)) {
         return 1; // asphalt mineral grit
     }
     if (layer == CC0_L_WHITE_STUCCO) {
@@ -361,13 +366,15 @@ fn cc0_detail_slot(layer: i32) -> i32 {
     if (layer == CC0_L_GRANITE_WALL || layer == CC0_L_WHITE_SANDSTONE_BLOCKS_02 || layer == CC0_L_COBBLESTONE_FLOOR_08) {
         return 3; // granite / stone crystal grain
     }
-    if (layer == CC0_L_RED_BRICKS_04 || layer == CC0_L_BRICK_WALL_006 || layer == CC0_L_YELLOW_BRICKS || layer == CC0_L_HERRINGBONE_PAVEMENT || layer == CC0_L_CLAY_ROOF_TILES_02) {
+    if (layer == CC0_L_RED_BRICKS_04 || layer == CC0_L_BRICK_WALL_006 || layer == CC0_L_YELLOW_BRICKS || layer == CC0_L_HERRINGBONE_PAVEMENT
+        || layer == CC0_L_CLAY_ROOF_TILES_02 || (CC0_L_ROOF_CLAY_TILE >= 0 && layer == CC0_L_ROOF_CLAY_TILE)) {
         return 4; // clay brick grain
     }
     if (layer == CC0_L_WOODSIDING009 || layer == CC0_L_PLANKS010 || layer == CC0_L_WOODSIDING011) {
         return 5; // wood fiber grain
     }
-    if (layer == CC0_L_BLUE_METAL_PLATE || layer == CC0_L_CORRUGATED_IRON_02 || layer == CC0_L_BOX_PROFILE_METAL_SHEET || layer == CC0_L_PAINTED_METAL_SHUTTER) {
+    if (layer == CC0_L_BLUE_METAL_PLATE || layer == CC0_L_CORRUGATED_IRON_02 || layer == CC0_L_BOX_PROFILE_METAL_SHEET || layer == CC0_L_PAINTED_METAL_SHUTTER
+        || (CC0_L_ROOF_STANDING_SEAM >= 0 && layer == CC0_L_ROOF_STANDING_SEAM)) {
         return 6; // brushed metal micro-grain
     }
     if (layer == CC0_L_LEAFY_GRASS || layer == CC0_L_WITHERED_GRASS || layer == CC0_L_PARK_DIRT || layer == CC0_L_FOREST_FLOOR || layer == CC0_L_COAST_SAND_04 || layer == CC0_L_DAMP_BEACH_SAND || layer == CC0_L_GRASS004) {
@@ -1014,7 +1021,8 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
 // sf:CLUMP_SWARD+
     // Global 4K patchy park/yard turf on residential front lawns (`front_yard::Finish::Lawn`,
     // `0x7a9050` linear g ~ 0.278 > 0.20) and any `:grass` / `:park` surface drawn in `CITY_GENERAL`.
-    let is_front_yard_lawn = !vertex_colour && n.y > 0.90 && layer == CC0_L_CONCRETE_FLOOR_WORN_001
+    let is_front_yard_lawn = !vertex_colour && n.y > 0.90
+        && (layer == CC0_L_CONCRETE_FLOOR_WORN_001 || (CC0_L_ROOF_MEMBRANE >= 0 && layer == CC0_L_ROOF_MEMBRANE))
         && vcol.g > 0.20 && vcol.g > vcol.r * 1.25 && vcol.g > vcol.b * 2.2;
     if (CC0_L_CLUMP_SWARD_LUSH >= 0 && (is_front_yard_lawn || (cc0_is_grass(layer) && n.y > 0.35))) {
         cc0_clump_sward_apply(s, world, n, dpx, dpy, vfade, 1.0, select(0.0, -0.18, is_front_yard_lawn));
@@ -1058,11 +1066,17 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     let tap_uv = select(uv, uv * 0.78, gl_floor_swap);
     let tap_gx = select(gx, gx * 0.78, gl_floor_swap);
     let tap_gy = select(gy, gy * 0.78, gl_floor_swap);
+    // Roof PBR finishes map continuously in their own slope plane (courses level along the
+    // eave/ridge, seams running downslope) rather than blending top and side projections.
+    let roof_pbr_layer = !vertex_colour && ((CC0_L_ROOF_SHINGLE >= 0 && tap_layer == CC0_L_ROOF_SHINGLE)
+        || (CC0_L_ROOF_STANDING_SEAM >= 0 && tap_layer == CC0_L_ROOF_STANDING_SEAM)
+        || (CC0_L_ROOF_MEMBRANE >= 0 && tap_layer == CC0_L_ROOF_MEMBRANE)
+        || (CC0_L_ROOF_CLAY_TILE >= 0 && tap_layer == CC0_L_ROOF_CLAY_TILE));
 // sf:CONTINUOUS_SURFACES-
     var t: Cc0Tap;
 // sf:!CONTINUOUS_SURFACES&SMOOTH_UV+
     let smooth_slope = (abs(n.y) > 0.08 && abs(n.y) < 0.96) || (cc0_n_curv > 0.015 && !gl_floor_swap);
-    if (smooth_slope) {
+    if (smooth_slope && !roof_pbr_layer) {
         t = cc0_biplanar_smooth(world, dpx, dpy, n, inv, off, tap_layer, fr);
     } else {
         t = cc0_tap(tap_uv, tap_gx, tap_gy, tap_layer);
@@ -1104,7 +1118,7 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
 // sf:CONTINUOUS_SURFACES&SMOOTH_UV+
         // Seam-free height-weighted biplanar mapping on all slopes, chamfers, arches, and curved corners.
         let smooth_slope = (abs(n.y) > 0.08 && abs(n.y) < 0.96) || (cc0_n_curv > 0.015 && !gl_floor_swap);
-        if (smooth_slope) {
+        if (smooth_slope && !roof_pbr_layer) {
             t = cc0_biplanar_smooth(world, dpx, dpy, n, inv, off, tap_layer, fr);
         } else {
             t = cc0_tap(tap_uv, tap_gx, tap_gy, tap_layer);
@@ -1732,6 +1746,41 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         let gutter = 1.0 - smoothstep(0.0, 0.45, d_edge);
         alb = alb * (1.0 - 0.24 * flash - 0.20 * gutter);
         micro_ao = micro_ao * (1.0 - 0.42 * gutter);
+    }
+    // (`--lidar-roofs`) Single-ply TPO/EPDM membrane flat roofs (generated 4K PBR set): light
+    // 2.4 m heat-welded sheet seams with cross-laps, subtle panel tone, sun-fade/ponding dust
+    // mottling and inward parapet flashing/gutter AO; the scan carries the 4K membrane wear.
+    if (!vertex_colour && bldg_ext && n.y > 0.65 && CC0_L_ROOF_MEMBRANE >= 0 && layer == CC0_L_ROOF_MEMBRANE) {
+        let fw = max(length(dpx), length(dpy));
+        let keep_seam = 1.0 - smoothstep(0.04, 0.28, fw);
+        let keep_mid = 1.0 - smoothstep(0.35, 1.45, fw);
+        let roof_rot = select(0.0, 1.5707963, fract(seed * 0.731) > 0.5);
+        let cs = cos(roof_rot);
+        let sn = sin(roof_rot);
+        let r_uv = vec2<f32>(world.x * cs - world.z * sn, world.x * sn + world.z * cs);
+        let sheet_p = fract(r_uv.x / 2.4 + fract(seed * 0.27));
+        let seam_d = min(sheet_p, 1.0 - sheet_p) * 2.4;
+        let weld = (1.0 - smoothstep(0.012, 0.045, seam_d)) * keep_seam;
+        let cross_p = fract(r_uv.y / 6.0 + floor(r_uv.x / 2.4) * 0.41);
+        let cross_seam = (1.0 - smoothstep(0.012, 0.040, min(cross_p, 1.0 - cross_p) * 6.0)) * keep_seam;
+        let seam = max(weld, cross_seam);
+        let panel_tone = (st_hash(floor(vec2<f32>(r_uv.x / 2.4, r_uv.y / 6.0)) + vec2<f32>(seed * 3.1, 1.7)) - 0.5) * 0.07 * keep_mid;
+        let macro_p = st_noise(world.xz / 5.2 + seed * 3.7);
+        let drain_p = st_noise(world.xz / 11.0 + seed * 1.3);
+        let stain = smoothstep(0.56, 0.86, macro_p * 0.58 + drain_p * 0.42);
+        let dust = smoothstep(0.52, 0.82, st_noise(world.xz / 2.9 + seed * 5.9));
+        alb = alb * (1.0 + panel_tone - 0.08 * seam - 0.10 * stain + 0.06 * dust);
+        micro_ao = micro_ao * (1.0 - 0.10 * seam - 0.08 * stain);
+        micro_rough = mix(micro_rough, 0.96, stain * 0.35);
+        let seam_s = select(-1.0, 1.0, sheet_p < 0.5) * weld;
+        micro_tn.x = micro_tn.x + seam_s * 0.22;
+        let edge_x = min(world.x - ob.min.x, ob.max.x - world.x);
+        let edge_z = min(world.z - ob.min.z, ob.max.z - world.z);
+        let d_edge = max(min(edge_x, edge_z), 0.0);
+        let flash = 1.0 - smoothstep(0.10, 0.95, d_edge);
+        let gutter = 1.0 - smoothstep(0.0, 0.45, d_edge);
+        alb = alb * (1.0 - 0.10 * flash - 0.16 * gutter);
+        micro_ao = micro_ao * (1.0 - 0.34 * gutter);
     }
     // (`--garage-patina`) Garage painted-concrete soffits (plywood-formwork panel tone & mineral damp
     // mottling) and floor markings (traffic-scuffed, lightly weathered yellow/white paint).
@@ -6001,6 +6050,10 @@ fn cc0_global_patina(
         || layer == CC0_L_PARK_DIRT || layer == CC0_L_GRAVEL_FLOOR_03 || layer == CC0_L_FOREST_FLOOR
         || layer == CC0_L_COAST_SAND_04 || layer == CC0_L_DAMP_BEACH_SAND || mode == CC0_MODE_SAND
         || layer == CC0_L_TARRED_GRAVEL || layer == CC0_L_CLAY_ROOF_TILES_02
+        || (CC0_L_ROOF_SHINGLE >= 0 && layer == CC0_L_ROOF_SHINGLE)
+        || (CC0_L_ROOF_STANDING_SEAM >= 0 && layer == CC0_L_ROOF_STANDING_SEAM)
+        || (CC0_L_ROOF_MEMBRANE >= 0 && layer == CC0_L_ROOF_MEMBRANE)
+        || (CC0_L_ROOF_CLAY_TILE >= 0 && layer == CC0_L_ROOF_CLAY_TILE)
         || layer == CC0_L_WORN_ASPHALT || layer == CC0_L_ROAD_DAMAGED || layer == CC0_L_CLEAN_ASPHALT;
     if (is_excluded_layer) {
         return;
