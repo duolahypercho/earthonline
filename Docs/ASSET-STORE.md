@@ -118,3 +118,12 @@ python3 scripts/assets/animals/build-animal-sounds-v1.py --fetch   # download an
 refuses a mismatch. Without the store, `--blender <Blender 5.3.0>` rebuilds
 them from the locked originals. The remote holding an owner-only set must
 stay private.
+
+## Vehicle masks
+
+The fleet bodies' 4K wear masks (Docs/CAR-MATERIALS-PLAN.md, CM8) are built into
+`external/vehicle-masks/` (or `EO_VEHICLE_MASKS_ROOT`), pinned by
+`native/eo-agents/data/vehicle-masks.json`, and kept in the same store by SHA-256:
+`python3 scripts/assets/enhance-vehicles/build_masks.py --push` uploads them and
+`--fetch` downloads and checks them. They are not owner-only. Without them the cars
+are drawn without masks.
