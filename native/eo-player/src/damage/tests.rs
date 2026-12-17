@@ -1,0 +1,429 @@
+//! The crash record's fixture (Docs/CAR-MATERIALS-PLAN.md 11.4): the player's sedan driven
+//! into a parked sedan through the game's own contact path (`Player::fixed_step`,
+//! `ContactTraffic::sync`), each hit's measured loss against the analytic one.
+use super::*;
+use crate::traffic::{TrafficBodies, TrafficChassis, TrafficPose};
+use crate::traffic_contact::{ContactTraffic, TrafficTarget};
+use crate::vehicle::{VehicleConfig, VehicleModel};
+use crate::world::MovableBox;
+use crate::{BuildingSet, CollisionWorld, GroundProvider, Player, StepInput, WeatherPhysics};
+use std::f64::consts::{FRAC_PI_2, PI};
+use std::sync::Arc;
+
+struct LevelRoad;
+
+impl GroundProvider for LevelRoad {
+    fn ground_y(&self, _: f64, _: f64) -> f64 {
+        0.0
+    }
+}
+
+const PARKED: u64 = 17;
+const STRIKER: u64 = PLAYER_KEY;
+const SEDAN: TrafficModel = TrafficModel::Road(VehicleModel::Sedan);
+/// The parked car's place on the striker's line, its front face 5 cm ahead of the striker's.
+const GAP_M: f64 = 0.05;
+/// How far into the parked car's width the corner hit overlaps, m.
+const CORNER_OVERLAP_M: f64 = 0.5;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Place {
+    /// Head-on into the parked car's front.
+    Front,
+    /// Front corner to front corner, `CORNER_OVERLAP_M` overlapping.
+    Corner,
+    /// Into the middle of the parked car's side.
+    Side,
+    /// No parked car on the striker's line.
+    Away,
+}
+
+struct Scene {
+    world: CollisionWorld,
+    player: Player,
+    scripted: TrafficBodies,
+    target: TrafficTarget,
+}
+
+/// GLB-frame bounds of a drawn sedan (the catalogue's `physical_chassis`), for the frame test.
+const MESH_MIN: [f32; 3] = [-0.92, 0.2, -2.42];
+const MESH_MAX: [f32; 3] = [0.92, 1.45, 2.43];
+
+fn scene(place: Place, mode: DamageMode, mesh: bool) -> Scene {
+    let mut world = CollisionWorld::new(Arc::new(LevelRoad), Arc::new(BuildingSet::empty()), 1);
+    world.load_blocking(DVec3::ZERO, 78.0);
+    world.damage.set_mode(mode);
+    let mut player = Player::new(DVec3::new(-3.0, 0.0, 0.0), 0.0);
+    player.spawn_config = VehicleConfig { model: VehicleModel::Sedan, ..Default::default() };
+    let car = player.spawn_vehicle(&mut world, 0.0, 0.0, 0.0);
+    player.enter_vehicle(car);
+    let (length, width) = (player.vehicles[car].spec.length, player.vehicles[car].spec.width);
+    let (front, rear) = if mesh { (f64::from(MESH_MAX[2]), f64::from(-MESH_MIN[2])) } else { (length / 2.0, length / 2.0) };
+    let reach = length / 2.0 + GAP_M;
+    let (datum, yaw) = match place {
+        Place::Front => ([0.0, 0.0, reach + front], PI),
+        Place::Corner => ([width - CORNER_OVERLAP_M, 0.0, reach + front], PI),
+        Place::Side => ([0.0, 0.0, reach + width / 2.0], FRAC_PI_2),
+        // Parked in the next street: out of reach, never physical.
+        Place::Away => ([40.0, 0.0, 0.0], 0.0),
+    };
+    let _ = rear;
+    let chassis = if mesh {
+        TrafficChassis::Mesh {
+            min: glam::Vec3::from_array(MESH_MIN),
+            max: glam::Vec3::from_array(MESH_MAX),
+            wheels: [[0.79, 1.46], [-0.79, 1.46], [0.79, -1.37], [-0.79, -1.37]],
+            wheel_radius: 0.33,
+        }
+    } else {
+        TrafficChassis::Class { length: length as f32, width: width as f32 }
+    };
+    let target = TrafficTarget {
+        model: SEDAN,
+        speed: 0.0,
+        parked: true,
+        pose: TrafficPose { id: PARKED, datum: datum.map(|v| v as f32), yaw: yaw as f32, pitch: 0.0, chassis },
+    };
+    let mut s = Scene { world, player, scripted: TrafficBodies::default(), target };
+    for _ in 0..60 {
+        s.step(StepInput::default());
+    }
+    assert_eq!(s.world.contact_traffic.body(PARKED).is_some(), place != Place::Away, "the parked car is physical when near");
+    assert!(s.world.damage.book.is_empty() && !s.world.damage.book.gathering(), "settling touches nothing");
+    s
+}
+
+impl Scene {
+    fn step(&mut self, input: StepInput) {
+        let car = &self.player.vehicles[0];
+        let near = car.datum(&self.world);
+        let speed = car.forward_speed(&self.world);
+        ContactTraffic::sync(&mut self.world, &mut self.scripted, near, speed, WeatherPhysics::default(), [self.target]);
+        self.player.fixed_step(&mut self.world, &input);
+    }
+
+    fn linvel(&self, body: RigidBodyHandle) -> DVec3 {
+        DVec3::from(self.world.physics.bodies[body].linvel().to_array().map(f64::from))
+    }
+
+    /// Drive the striker at `kmh` along +z into the parked car; the closing velocity at the
+    /// step of first contact, and the first window's measured loss once it has closed.
+    fn strike(&mut self, kmh: f64, steps: usize) -> Strike {
+        let body = self.player.vehicles[0].body;
+        let v = self.linvel(body);
+        let go = DVec3::new(0.0, v.y, kmh / 3.6);
+        self.world.physics.bodies[body].set_linvel(go.as_vec3().to_array().into(), true);
+        let mut out = Strike { closing: None, energy_j: 0.0, at: [DVec3::ZERO; 2], dir: [DVec3::ZERO; 2] };
+        let pair = (PARKED, STRIKER);
+        let mut first = None;
+        for _ in 0..steps {
+            let parked = self.world.contact_traffic.body(PARKED).map_or(DVec3::ZERO, |b| self.linvel(b));
+            let rel = self.linvel(body) - parked;
+            self.step(StepInput::default());
+            if let Some(e) = self.world.damage.book.open.get(&pair) {
+                if first.is_none() {
+                    first = Some(e.first);
+                    out.closing = Some(rel);
+                }
+                if Some(e.first) == first && e.energy_j > 0.0 {
+                    out.energy_j = e.energy_j;
+                    // The pair is keyed low first: the parked car, then the striker.
+                    out.at = [e.weighted_point[1] / e.energy_j, e.weighted_point[0] / e.energy_j];
+                    out.dir = [e.weighted_inward[1].normalize(), e.weighted_inward[0].normalize()];
+                }
+            }
+        }
+        out
+    }
+}
+
+struct Strike {
+    /// Striker minus parked velocity, the step before first contact.
+    closing: Option<DVec3>,
+    /// The first window's loss, J.
+    energy_j: f64,
+    /// Its centre and push in each car's own frame (striker, parked).
+    at: [DVec3; 2],
+    dir: [DVec3; 2],
+}
+
+/// The inverse effective mass of `body` along `dir` at `point` (both in the car's own frame).
+fn inverse_mass(body: &RigidBody, half_height: f64, point: DVec3, dir: DVec3) -> f64 {
+    let m = &body.mass_properties().local_mprops;
+    let com = model_point(DVec3::from(m.local_com.to_array().map(f64::from)), half_height);
+    let arm = (point - com).cross(dir.normalize());
+    let frame = DQuat::from_array(m.principal_inertia_local_frame.to_array().map(f64::from));
+    let a = frame.inverse() * arm;
+    let inv = DVec3::from(m.inv_principal_inertia.to_array().map(f64::from));
+    f64::from(m.inv_mass) + a.x * a.x * inv.x + a.y * a.y * inv.y + a.z * a.z * inv.z
+}
+
+fn loss(mu: f64, v: f64) -> f64 {
+    0.5 * mu * v * v * (1.0 - CHASSIS_RESTITUTION * CHASSIS_RESTITUTION)
+}
+
+#[test]
+fn car_damage_sedan_into_parked_sedan_writes_one_entry_per_car_over_the_bumper_threshold() {
+    println!("place   km/h  closing m/s  measured J  central J  at-point J  meas/pt  striker  parked  dents (striker, parked) m");
+    for kmh in [4.0, 15.0, 50.0] {
+        for place in [Place::Front, Place::Corner, Place::Side] {
+            let mut s = scene(place, DamageMode::Record, false);
+            // Long enough for the cars to come to rest and the last window to close.
+            let strike = s.strike(kmh, 360);
+            let closing = strike.closing.expect("the cars met").z;
+            let book = &s.world.damage.book;
+            let (striker, parked) = (book.get(STRIKER), book.get(PARKED));
+            let body = |key| if key == STRIKER { s.player.vehicles[0].body } else { s.world.contact_traffic.body(PARKED).unwrap() };
+            let (ms, mp) = (f64::from(s.world.physics.bodies[body(STRIKER)].mass()), f64::from(s.world.physics.bodies[body(PARKED)].mass()));
+            let central = loss(ms * mp / (ms + mp), closing);
+            let h = s.player.vehicles[0].spec.height / 2.0;
+            // The analytic loss at the measured point: each car's effective mass there along the push.
+            let k = inverse_mass(&s.world.physics.bodies[body(STRIKER)], h, strike.at[0], strike.dir[0])
+                + inverse_mass(&s.world.physics.bodies[body(PARKED)], h, strike.at[1], strike.dir[1]);
+            let at_point = loss(1.0 / k, closing);
+            let depth = |r: Option<&DamageRecord>| r.and_then(|r| r.dents.first()).map_or(0.0, |d| d.depth_m);
+            println!(
+                "{place:<7?} {kmh:>4.0}  {closing:>11.3}  {:>10.1}  {central:>9.1}  {at_point:>10.1}  {:>7.4}  {:>7}  {:>6}  ({:.3}, {:.3})",
+                strike.energy_j,
+                strike.energy_j / at_point,
+                striker.map_or(0, |r| r.hits.len()),
+                parked.map_or(0, |r| r.hits.len()),
+                depth(striker),
+                depth(parked),
+            );
+            // The window closed: nothing gathers, and the measured loss matches the analytic one.
+            assert!(!book.gathering(), "{place:?} {kmh}: a window is still open");
+            assert!((closing - kmh / 3.6).abs() < 0.02 * kmh / 3.6, "{place:?} {kmh}: closing {closing}");
+            // The measured loss sits a little under the analytic one, never over it by more than
+            // 2 %: the solver's position correction separates the cars a little faster than the
+            // chassis' restitution 0.05 (the 4 km/h impulse gives 0.18), and an off-centre hit
+            // also loses to friction and to its contact moving as the cars turn (corners: 8 %).
+            let low = match place { Place::Corner => 0.90, _ => 0.94 };
+            let ratio = strike.energy_j / at_point;
+            assert!(ratio > low && ratio < 1.02, "{place:?} {kmh}: {} J against {at_point} J", strike.energy_j);
+            // Each car over its zone's threshold holds one entry of one hit; under it, none.
+            let expect = |zone: Zone, mass: f64, other: f64| strike.energy_j > threshold_j(zone, mass, other);
+            let (zone_striker, zone_parked) = match place {
+                Place::Front => (Zone::Front, Zone::Front),
+                Place::Corner => (Zone::Corner, Zone::Corner),
+                Place::Side => (Zone::Front, Zone::Side),
+                Place::Away => unreachable!(),
+            };
+            for (key, record, zone, mass, other) in [(STRIKER, striker, zone_striker, ms, mp), (PARKED, parked, zone_parked, mp, ms)] {
+                if expect(zone, mass, other) {
+                    let r = record.unwrap_or_else(|| panic!("{place:?} {kmh}: no record for {key:#x}"));
+                    assert_eq!(r.hits.len(), 1, "{place:?} {kmh}: {r:?}");
+                    let hit = r.hits[0];
+                    assert_eq!(hit.hits, 1);
+                    assert_eq!(hit.energy_j, strike.energy_j as f32);
+                    assert_eq!(Zone::of(DVec3::from(hit.point.map(f64::from)), DVec3::from(hit.dir.map(f64::from)), DVec3::splat(-9.0), DVec3::splat(9.0)) != Zone::Side, zone != Zone::Side);
+                    assert!((r.mass_kg - mass as f32).abs() < 1.0);
+                } else {
+                    assert!(record.is_none_or(|r| r.hits.is_empty()), "{place:?} {kmh}: {key:#x} under its threshold wrote {record:?}");
+                }
+            }
+            // 4 km/h is 2.49 mph: under the face threshold, over the corner's.
+            let entry = |r: Option<&DamageRecord>| r.is_some_and(|r| !r.hits.is_empty());
+            if kmh == 4.0 {
+                assert_eq!((entry(striker), entry(parked)), match place {
+                    Place::Front => (false, false),
+                    Place::Corner => (true, true),
+                    Place::Side => (false, true),
+                    Place::Away => unreachable!(),
+                });
+            } else {
+                assert!(entry(striker) && entry(parked), "{place:?} {kmh}");
+            }
+        }
+    }
+}
+
+#[test]
+fn car_damage_measures_each_step_and_counts_no_pressing() {
+    // Measuring only (a server's worlds): each step's contact comes out for the owner. The
+    // impact is one step; the coasting striker then presses on the braked car, steps whose
+    // closing speed is a tyre impulse's (under `PRESS_SPEED_MPS`) and which count nothing.
+    let mut s = scene(Place::Front, DamageMode::Measure, false);
+    let body = s.player.vehicles[0].body;
+    let v = s.linvel(body);
+    s.world.physics.bodies[body].set_linvel([0.0, v.y as f32, 15.0 / 3.6].into(), true);
+    let mut steps = vec![];
+    for i in 0..120 {
+        s.step(StepInput::default());
+        steps.extend(s.world.damage.take_steps().into_iter().map(|st| (i, st)));
+    }
+    for (i, st) in steps.iter().take(6) {
+        println!("step {i}: closing {:.3} m/s, impulse {:.1} N s, lost {:.1} J over {:.2} m", st.closing_mps, st.impulse_ns, st.energy_j, st.width_m);
+    }
+    assert!(s.world.damage.book.is_empty(), "measuring keeps nothing");
+    let (strikes, pressing): (Vec<_>, Vec<_>) = steps.iter().partition(|(_, st)| st.closing_mps > PRESS_SPEED_MPS);
+    println!("{} striking step(s), {} pressing; the most a pressing step closed at: {:.3} m/s", strikes.len(), pressing.len(), pressing.iter().map(|(_, st)| st.closing_mps).fold(0.0, f64::max));
+    assert_eq!(strikes.len(), 1);
+    assert!(strikes[0].1.energy_j > 6000.0);
+    assert!(!pressing.is_empty() && pressing.iter().all(|(_, st)| st.energy_j == 0.0 && st.closing_mps < 0.5 * PRESS_SPEED_MPS));
+    assert_eq!([strikes[0].1.cars[0].key, strikes[0].1.cars[1].key], [STRIKER, PARKED], "Rapier's own pair order");
+}
+
+#[test]
+fn car_damage_under_the_bumper_threshold_writes_nothing() {
+    // 1.5 mph is 2.41 km/h at a corner, 2.5 mph is 4.02 km/h head-on.
+    for (place, kmh) in [(Place::Corner, 2.0), (Place::Front, 3.5), (Place::Side, 2.0)] {
+        let mut s = scene(place, DamageMode::Record, false);
+        let strike = s.strike(kmh, 120);
+        assert!(strike.closing.is_some() && strike.energy_j > 0.0, "{place:?} {kmh}: the cars met");
+        println!("{place:?} at {kmh} km/h: {:.1} J lost, nothing written", strike.energy_j);
+        assert!(s.world.damage.book.is_empty(), "{place:?} {kmh}: {:?}", s.world.damage.book.iter().collect::<Vec<_>>());
+        assert!(!s.world.damage.book.gathering());
+    }
+}
+
+#[test]
+fn car_damage_kerb_strikes_nudges_and_pushes_never_write() {
+    // Kerb strikes: a 15 cm kerb across the striker's lane, run into ten times at 15 km/h.
+    let mut s = scene(Place::Away, DamageMode::Record, false);
+    let start = s.player.vehicles[0].state(&s.world);
+    let kerb = MovableBox::new(&mut s.world, DVec3::new(2.0, 0.075, 0.15), DVec3::new(0.0, 0.075, 3.6), 0.0);
+    let rest_y = s.player.vehicles[0].pose(&s.world).0.y;
+    let mut rise = 0.0_f64;
+    for _ in 0..10 {
+        s.player.vehicles[0].set_state(&mut s.world, &start);
+        let body = s.player.vehicles[0].body;
+        s.world.physics.bodies[body].set_linvel([0.0, 0.0, 15.0 / 3.6].into(), true);
+        for _ in 0..45 {
+            s.step(StepInput::default());
+            rise = rise.max(s.player.vehicles[0].pose(&s.world).0.y - rest_y);
+        }
+    }
+    kerb.remove(&mut s.world);
+    println!("ten kerb strikes at 15 km/h: the chassis rose {rise:.3} m, nothing written");
+    // The suspension takes most of the 15 cm: the chassis itself rises a couple of centimetres.
+    assert!(rise > 0.015, "the striker met the kerb: rose {rise} m");
+    assert!(s.world.damage.book.is_empty(), "kerb strikes wrote {:?}", s.world.damage.book.iter().collect::<Vec<_>>());
+
+    // Nudges: twenty 1.5 km/h taps on the parked car's front (each its own window), then a
+    // push of four seconds.
+    let mut s = scene(Place::Front, DamageMode::Record, false);
+    let mut met = 0.0;
+    for _ in 0..20 {
+        met += s.strike(1.5, 70).energy_j;
+    }
+    let push = StepInput { throttle: 0.35, ..Default::default() };
+    for _ in 0..240 {
+        s.step(push);
+    }
+    for _ in 0..90 {
+        s.step(StepInput::default());
+    }
+    println!("20 nudges lost {met:.1} J between them, then a 4 s push: nothing written");
+    assert!(met > 0.0, "the nudges met the parked car");
+    assert!(s.world.damage.book.is_empty(), "{:?}", s.world.damage.book.iter().collect::<Vec<_>>());
+}
+
+#[test]
+fn car_damage_record_survives_the_return_to_the_route_and_back() {
+    let mut s = scene(Place::Front, DamageMode::Record, false);
+    s.strike(15.0, 90);
+    let first = s.world.damage.book.get(PARKED).cloned().expect("the hit wrote the parked car's record");
+    let first_body = s.world.contact_traffic.body(PARKED).unwrap();
+    // The striker drives off: the parked car is released to its scripted pose, its body freed.
+    let away = s.player.vehicles[0].state(&s.world);
+    let mut gone = away;
+    gone.translation[2] -= 40.0;
+    (gone.linvel, gone.angvel) = ([0.0; 3], [0.0; 3]);
+    s.player.vehicles[0].set_state(&mut s.world, &gone);
+    let mut released = false;
+    for _ in 0..240 {
+        s.step(StepInput::default());
+        if s.world.contact_traffic.body(PARKED).is_none() {
+            released = true;
+            break;
+        }
+    }
+    assert!(released, "the parked car went back to the route");
+    assert!(s.world.physics.bodies.get(first_body).is_none());
+    assert_eq!(s.world.damage.book.get(PARKED), Some(&first), "the record outlives the body");
+    // It comes back (a new body) and is hit again in the same place: one entry, two hits.
+    s.player.vehicles[0].set_state(&mut s.world, &away);
+    for _ in 0..60 {
+        s.step(StepInput::default());
+    }
+    let again = s.world.contact_traffic.body(PARKED).expect("promoted again");
+    assert_ne!(again, first_body);
+    assert_eq!(s.world.damage.book.get(PARKED), Some(&first), "promotion keeps the record");
+    let body = s.player.vehicles[0].body;
+    let v = s.linvel(body);
+    s.world.physics.bodies[body].set_linvel([0.0, v.y as f32, 15.0 / 3.6].into(), true);
+    for _ in 0..120 {
+        s.step(StepInput::default());
+    }
+    let second = s.world.damage.book.get(PARKED).unwrap();
+    println!("parked record before: {first:?}\nafter the second hit: {second:?}");
+    assert_ne!(second.rev, first.rev);
+    assert_eq!(second.hits.len(), 1, "the second hit landed on the first: {second:?}");
+    assert_eq!(second.hits[0].hits, 2);
+    assert!(second.hits[0].energy_j > first.hits[0].energy_j);
+}
+
+#[test]
+fn car_damage_off_measures_nothing_and_measuring_moves_nothing() {
+    let run = |mode| {
+        let mut s = scene(Place::Corner, mode, false);
+        s.strike(50.0, 120);
+        let parked = s.world.contact_traffic.body(PARKED).unwrap();
+        let pose = |b: RigidBodyHandle| {
+            let b = &s.world.physics.bodies[b];
+            (b.translation().to_array(), b.rotation().to_array(), b.linvel().to_array(), b.angvel().to_array())
+        };
+        (pose(s.player.vehicles[0].body), pose(parked), s.world.damage.book.len(), s.world.damage.named.len(), s.world.damage.clock)
+    };
+    let (on_striker, on_parked, on_cars, _, on_clock) = run(DamageMode::Record);
+    let (off_striker, off_parked, off_cars, off_named, off_clock) = run(DamageMode::Off);
+    assert_eq!(on_cars, 2);
+    assert_eq!((off_cars, off_named, off_clock), (0, 0, 0), "off: no record, no names, no clock");
+    assert!(on_clock > 0);
+    // Reading the impulses after the step changes nothing in the solve.
+    assert_eq!(on_striker, off_striker);
+    assert_eq!(on_parked, off_parked);
+}
+
+#[test]
+fn car_damage_points_are_in_the_drawn_models_frame() {
+    // A parked car with a drawn model's chassis (GLB bounds): the head-on hit lands on its
+    // front face, in that model's own frame (the frame `crash_marks::Contact::point` takes).
+    let mut s = scene(Place::Front, DamageMode::Record, true);
+    s.strike(15.0, 90);
+    let r = s.world.damage.book.get(PARKED).unwrap();
+    let hit = r.hits[0];
+    let p = DVec3::from(hit.point.map(f64::from));
+    let (min, max) = (DVec3::from(MESH_MIN.map(f64::from)), DVec3::from(MESH_MAX.map(f64::from)));
+    println!("parked hit at {p:?} pushing {:?}; model bounds {min:?}..{max:?}; dent {:?}", hit.dir, r.dents.first());
+    assert!((p.z - max.z).abs() < 0.05, "on the front face: {p:?}");
+    assert!(p.x.abs() < 0.3 && p.y > min.y && p.y < max.y, "{p:?}");
+    assert!(hit.dir[2] < -0.95, "pushed back: {:?}", hit.dir);
+    let dent = r.dents.first().expect("15 km/h head-on dents");
+    assert!((dent.point - p).length() < 0.05 && dent.inward.z < -0.95, "{dent:?}");
+    // The drawn pose (`ContactTraffic::poses`) puts the point back where the cars met.
+    let (_, datum, rot, _) = s.world.contact_traffic.poses(&s.world).next().unwrap();
+    let world = DVec3::from(datum.map(f64::from)) + DQuat::from_array(rot.map(f64::from)) * p;
+    let striker_nose = s.player.vehicles[0].datum(&s.world).z + s.player.vehicles[0].spec.length / 2.0;
+    println!("the point in the world {world:?}; the striker's nose at z {striker_nose:.3}");
+    assert!((world.z - striker_nose).abs() < 0.1, "{world:?} against {striker_nose}");
+}
+
+#[test]
+fn car_damage_dents_match_the_crush_anchor() {
+    // Two equal sedans meeting head-on at 30 km/h each take what a 15 km/h barrier hit gives
+    // one (half the loss each): about 0.1 m of crush across the full width (crash_marks' anchor).
+    let mut s = scene(Place::Front, DamageMode::Record, false);
+    let strike = s.strike(30.0, 100);
+    let book = &s.world.damage.book;
+    let crush = Crush::for_model(SEDAN);
+    for key in [STRIKER, PARKED] {
+        let d = *book.get(key).unwrap().dents.first().expect("30 km/h head-on dents");
+        let expect = crush.depth_m(0.5 * strike.energy_j, d.width_m);
+        println!("{key:#x}: dent {:.3} m over {:.2} m from {:.0} J (half the pair's {:.0} J); the maths gives {expect:.3} m", d.depth_m, d.width_m, d.energy_j, strike.energy_j);
+        assert!((d.energy_j / (0.5 * strike.energy_j) - 1.0).abs() < 1e-6);
+        assert!((d.depth_m - expect).abs() < 1e-9);
+        assert!(d.depth_m > 0.075 && d.depth_m < 0.125, "{d:?}");
+    }
+}

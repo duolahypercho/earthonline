@@ -416,6 +416,11 @@ impl ContactTraffic {
         self.drivers.is_empty()
     }
 
+    /// Each driven body: its id, chassis and model (the crash record names them, damage.rs).
+    pub(crate) fn cars(&self) -> impl Iterator<Item = (u64, &Vehicle, TrafficModel)> {
+        self.drivers.iter().map(|(&id, d)| (id, &d.car, d.target.model))
+    }
+
     /// The traffic body whose chassis is `collider` (a report): its id, whether
     /// it is parked, and its target speed (m/s).
     pub fn driver_of(&self, collider: rapier3d::prelude::ColliderHandle) -> Option<(u64, bool, f32)> {
