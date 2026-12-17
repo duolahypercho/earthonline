@@ -38,6 +38,7 @@ pub const PAINT_COUNT: usize = 48;
 
 pub mod cages;
 pub mod decals;
+pub mod glass; // (CM5, `--car-glass-master`) the windows: light-through by position and body type
 pub mod masks;
 pub mod records;
 pub(crate) mod registration;
