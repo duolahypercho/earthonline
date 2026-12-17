@@ -9,8 +9,9 @@
 //! - Off, the frames are the frames drawn before the switch, byte for byte:
 //!   `EO_CAR_LAMP_FRAMES_BEFORE=<dir>` compares with frames a build without the switch
 //!   saved (`EO_CAR_LAMP_FRAMES_SAVE=<dir>`); without it, two draws agree.
-//! - On, the lit lamps' pixels move, and the lit red pixels read back from the HDR target
-//!   inside SAE J578 red (49 CFR 571.108 S14.4.1.4.2), which none does without it.
+//! - On, the lit lamps' pixels move; no pixel of the HDR target has a negative channel
+//!   (every lamp colour enters the shaders inside Rec. 709, the records' colour as drawn),
+//!   and by night the lit red pixels sit at that colour's Oklab hue.
 
 use super::car_split::{H, HOURS, ONE, W, differing, frame, library, slab, vehicles};
 use eo_agents::GpuAgent;
@@ -97,10 +98,13 @@ fn xy(c: [f32; 3]) -> (f32, f32) {
     (x / s, y / s)
 }
 
-/// SAE J578 red as 49 CFR 571.108 S14.4.1.4.2.1 writes it: y <= 0.33, x + y >= 0.98.
-fn j578_red(c: [f32; 3]) -> bool {
-    let (x, y) = xy(c);
-    y <= 0.33 && x + y >= 0.98
+/// Pixels with a negative channel.
+fn negative(f: &[u8]) -> usize {
+    rgb(f).iter().filter(|c| c.iter().any(|&v| v < 0.0)).count()
+}
+
+fn hue(c: [f32; 3]) -> f64 {
+    eo_agents::car_lamps::oklab_hue(c.map(f64::from)).0
 }
 
 /// The lamps' red pixels: red over green and blue fourfold, at least a fifth of the
@@ -141,12 +145,14 @@ fn car_lamp_master_off_draws_the_frames_drawn_before_it() {
     }
 }
 
-/// On: the lamps' pixels move; by night most lit red pixels are J578 red as the HDR target
-/// holds them (their negative parts kept), and none is without the switch.
+/// On: the lamps' pixels move; no pixel is negative; by night the lit red pixels' mean
+/// sits at the stop record's drawn colour's Oklab hue.
 #[test]
-fn car_lamp_master_lamps_read_back_inside_j578_red() {
+fn car_lamp_master_lamps_read_back_at_the_records_hue() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let ctx = gpu();
+    let lamps = eo_agents::car_lamps::current();
+    let drawn = lamps.get(eo_agents::car_lamps::Kind::Stop).rec709_drawn().map(|v| v as f32);
     for (stack, car_finish, car_signals) in STACKS {
         let off = with_car_lamp_master(false, || rears(&ctx, car_finish, car_signals));
         let on = with_car_lamp_master(true, || rears(&ctx, car_finish, car_signals));
@@ -160,24 +166,24 @@ fn car_lamp_master_lamps_read_back_inside_j578_red() {
             }
             let moved = differing(&off[n], &on[n]);
             let (r_off, r_on) = (red_lit(&off[n]), red_lit(&on[n]));
-            let lawful = |v: &[[f32; 3]]| v.iter().filter(|c| j578_red(**c)).count();
-            let neg = r_on.iter().filter(|c| c[1] < 0.0 || c[2] < 0.0).count();
+            let (neg_off, neg_on) = (negative(&off[n]), negative(&on[n]));
             eprintln!(
-                "car lamp master, {name}: {} pixels moved; red lit pixels off {} ({} J578, xy {:?}, mean lum {:.3}), on {} ({} J578, {neg} with a negative part, xy {:?}, mean lum {:.3})",
+                "car lamp master, {name}: {} pixels moved; negative pixels off {neg_off}, on {neg_on}; red lit pixels off {} (xy {:?}, Oklab hue {:.2}, mean lum {:.3}), on {} (xy {:?}, hue {:.2}, mean lum {:.3}); drawn hue {:.2}",
                 moved.len(),
                 r_off.len(),
-                lawful(&r_off),
                 xy(sum(&r_off)),
+                hue(sum(&r_off)),
                 lum(&sum(&r_off)) / r_off.len().max(1) as f32,
                 r_on.len(),
-                lawful(&r_on),
                 xy(sum(&r_on)),
+                hue(sum(&r_on)),
                 lum(&sum(&r_on)) / r_on.len().max(1) as f32,
+                hue(drawn),
             );
+            assert_eq!(neg_on, 0, "{name}: every lamp colour in Rec. 709, no pixel goes negative");
             if *hour > 18.0 {
                 assert!(!moved.is_empty(), "{name}: the switch reaches the lit lamps");
-                assert_eq!(lawful(&r_off), 0, "{name}: no lit red pixel is J578 red without the switch");
-                assert!(!r_on.is_empty() && lawful(&r_on) * 2 > r_on.len(), "{name}: most lit red pixels are J578 red with it");
+                assert!(!r_on.is_empty() && (hue(sum(&r_on)) - hue(drawn)).abs() < 2.0, "{name}: the lit red at the record's drawn hue");
             }
         }
     }

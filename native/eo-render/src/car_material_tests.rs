@@ -8,7 +8,8 @@
 //!   lobe's, and the far lights' speckle keeps its mean and is gone past the glint's pixel;
 //! - the lamps: CIE 1931 xy of each lamp colour against SAE J578's boxes as 49 CFR 571.108
 //!   S14.4.1.4.2 gives them. The working space (linear Rec. 709) cannot hold J578 red or
-//!   amber at all (asserted here); every lamp inside its box is CM6's (`#[ignore]`d test);
+//!   amber at all (asserted here); every lamp inside its box waits on Display P3 output
+//!   (`#[ignore]`d test), CM6 draws each at its measured Oklab hue on Rec. 709's edge;
 //! - (CM2) the glass: a thin pane's transmittance at normal incidence (look_light.wgsl
 //!   `lk_thin_glass_alpha`) against its material value, for every glass and tint finish.
 
@@ -307,7 +308,7 @@ fn car_lamp_colours_chromaticity_audit() {
 
 /// (CM6, `--car-lamp-master`) The colours the cars' material path emits with the switch:
 /// the red and amber LEDs as the assembled shader declares them (car_records sets them
-/// from the lamp records' chromaticity, negatives kept: plan 7.1 item 3), and the white
+/// from the lamp records' colours as drawn: plan 7.1 items 3 and 4), and the white
 /// channels' `HERO_LAMP` colours (head, reverse; `ag_car_prepare` keeps their hue). The
 /// red and amber channels' `HERO_LAMP` colours are not emitted on this path: the LEDs
 /// take their place (`ag_car_prepare`, tail, brake and indicator).
@@ -327,13 +328,14 @@ fn lamp_master_colours() -> Vec<(&'static str, &'static str, [f32; 3])> {
 }
 
 /// CM2: every lamp colour inside its J578 box (needs a working space wider than Rec. 709
-/// for red and amber: `j578_boxes_hold_known_colours`). CM6: with `--car-lamp-master`, the
-/// colours the shader emits (`lamp_master_colours`); without it the audit above shows
-/// today's red and amber outside.
+/// for red and amber: `j578_boxes_hold_known_colours`). CM6: the records' measured colours
+/// are (eo-agents `car_lamps::load` checks them); the colours drawn are Rec. 709's nearest
+/// at the same Oklab hue (`car_lamp_master_draws_the_records_colours`) until the output
+/// can show more (Display P3, an owner decision).
 #[test]
+#[ignore = "Display P3 output (owner decision): Rec. 709 holds no J578 red or amber"]
 fn car_lamp_colours_are_inside_their_j578_boxes() {
     let colours = lamp_master_colours();
-    assert!(colours[0].2[1] < 0.0 && colours[0].2[2] < 0.0, "the red keeps its negative parts: {:?}", colours[0].2);
     for (name, kind, rgb) in colours {
         let (x, y) = xy(rgb);
         let inside = match kind {
@@ -342,5 +344,31 @@ fn car_lamp_colours_are_inside_their_j578_boxes() {
             _ => j578_white(x, y),
         };
         assert!(inside, "{name} ({kind}) at x {x:.4} y {y:.4}");
+    }
+}
+
+/// (CM6, `--car-lamp-master`) The shader's red and amber are the records' colours as drawn
+/// (`chromaticity_xy_rec709`, at the measured colour's Oklab hue, no negative part); the
+/// white channels inside J578 white.
+#[test]
+fn car_lamp_master_draws_the_records_colours() {
+    use eo_agents::car_lamps::{Kind, REC709, current, oklab_hue};
+    let l = current();
+    for (name, kind, rgb) in lamp_master_colours() {
+        let (x, y) = xy(rgb);
+        assert!(rgb.iter().all(|&v| v >= 0.0), "{name}: {rgb:?} has no negative part");
+        let lamp = match kind {
+            "red" => l.get(Kind::Stop),
+            "amber" => l.get(Kind::TurnRear),
+            _ => {
+                assert!(j578_white(x, y), "{name} at x {x:.4} y {y:.4}");
+                continue;
+            }
+        };
+        let drawn = REC709.xy(lamp.rec709_drawn());
+        assert!((x as f64 - drawn[0]).abs() < 1e-3 && (y as f64 - drawn[1]).abs() < 1e-3, "{name}: x {x:.4} y {y:.4}, the record's drawn {drawn:?}");
+        let (h, m) = (oklab_hue(rgb.map(f64::from)).0, oklab_hue(lamp.rec709_unit()).0);
+        assert!((h - m).abs() < 0.1, "{name}: Oklab hue {h:.2}, measured {m:.2}");
+        eprintln!("car lamp master {name}: linear {rgb:?} -> x {x:.4} y {y:.4}, Oklab hue {h:.2} (measured {m:.2})");
     }
 }

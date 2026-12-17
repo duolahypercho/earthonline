@@ -24,16 +24,20 @@
 //! with each body's lit area measured from its mesh. With the switch the other two read
 //! it; without it each keeps its own (removing them waits for the switch's default).
 //!
-//! Item 3, lamp colours. `AG_CAR_LED_RED` and `AG_CAR_LED_AMBER` (CM2's
-//! car/master/emissive) are worked out from the stop and rear-turn records'
-//! `chromaticity_xy` as linear Rec. 709 with the negative parts kept, at the luminance
-//! today's constants carry (so the step changes the hue; item 6 sets the brightness
-//! photometrically). The light list's lamp colours (what lamps throw on the street) are
-//! the same chromaticities moved toward D65 onto Rec. 709's edge (`Gamut::toward_d65`):
-//! a surface multiplies light per channel, and a negative channel there would make a
-//! lit surface negative, not more saturated.
+//! Items 3 and 4, lamp colours. Every lamp colour the switch puts into the shaders
+//! (`AG_CAR_LED_RED` and `AG_CAR_LED_AMBER`, CM2's car/master/emissive, at the luminance
+//! today's constants carry; the light list's colours, what lamps throw on the street) is
+//! its record's colour as drawn (eo-agents `Lamp::rec709_drawn`, the records'
+//! `chromaticity_xy_rec709`): the measured `chromaticity_xy` brought onto Rec. 709's edge
+//! once, when the records are read, at its own Oklab lightness and hue. A J578 red or amber
+//! lies outside Rec. 709 (plan 6.2), and a negative channel in an input is the only way a
+//! pixel goes negative: lighting, blending and the probes are sums of non-negative terms
+//! times their inputs. So no shader changes for it, and no pixel meets a per-channel clamp
+//! with a lamp's colour; clamping one there lifted J578 red's luminance 14% and turned
+//! J578 amber's hue 7 degrees to orange. Display P3 output (an owner decision) would draw
+//! nearer the measured colours.
 
-use eo_agents::car_lamps::{self, Kind, REC709};
+use eo_agents::car_lamps::{self, Kind};
 use eo_assets::material_record::{RecordSet, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -71,17 +75,10 @@ fn luminance(c: [f64; 3]) -> f64 {
     0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
 }
 
-/// `kind`'s colour in linear Rec. 709, negatives kept, at luminance `y`.
+/// `kind`'s colour as the shaders draw it (`Lamp::rec709_drawn`: inside Rec. 709, at the
+/// measured colour's Oklab hue), linear Rec. 709 at luminance `y`.
 pub fn emitted(kind: Kind, y: f64) -> [f64; 3] {
-    lamps().get(kind).rec709_unit().map(|c| c * y)
-}
-
-/// `kind`'s colour as the light list carries it: on Rec. 709's edge toward D65, unit luminance.
-pub fn thrown(kind: Kind) -> [f64; 3] {
-    let xy = REC709.toward_d65(lamps().get(kind).xy);
-    let c = REC709.rgb(xy, 1.0).map(|v| v.max(0.0));
-    let y = luminance(c).max(1e-6);
-    c.map(|v| v / y)
+    lamps().get(kind).rec709_drawn().map(|c| c * y)
 }
 
 /// The finishes' constants this compile writes: with the switch, `AG_CAR_LED_RED` and
@@ -126,7 +123,7 @@ impl Rear {
             tail_cd: l.number(Kind::Tail, "design_cd"),
             stop_cd: l.number(Kind::Stop, "design_cd"),
             lens_m2: l.number(Kind::Tail, "lens_area_m2"),
-            red: thrown(Kind::Tail),
+            red: emitted(Kind::Tail, 1.0),
         }
     }
 }
@@ -140,30 +137,46 @@ pub fn rear(legacy: Rear) -> Rear {
 mod tests {
     use super::*;
 
-    /// The derived colours sit inside their J578 boxes and keep today's luminance;
-    /// the thrown ones are inside Rec. 709 (no negative part) on the same hue line.
+    /// The measured colours are J578's and outside Rec. 709 (plan 6.2's figures); the
+    /// colours drawn keep today's luminance, have no negative part, sit on Rec. 709's edge
+    /// at the measured colour's Oklab hue, and are the records' `chromaticity_xy_rec709`.
     #[test]
     fn car_lamp_master_colours_come_from_the_records() {
+        use eo_agents::car_lamps::{REC709, oklab, oklab_hue};
         let l = lamps();
-        for (kind, today) in [(Kind::Stop, [1.0, 0.012, 0.004]), (Kind::TurnRear, [1.0, 0.32, 0.0])] {
+        for (kind, today) in [(Kind::Stop, [1.0, 0.012, 0.004]), (Kind::TurnRear, [1.0, 0.32, 0.0]), (Kind::Tail, [1.0, 0.012, 0.004])] {
+            let lamp = l.get(kind);
+            assert!(l.inside(lamp.colour, lamp.xy), "{kind:?}: measured {:?} J578", lamp.xy);
+            let measured = lamp.rec709_unit();
+            assert!(measured[2] < 0.0, "{kind:?} {measured:?}: J578 red and amber lie outside Rec. 709");
             let c = emitted(kind, luminance(today));
             // (the primaries' own Y row against BT.709's rounded weights: within 1e-4)
             assert!((luminance(c) / luminance(today) - 1.0).abs() < 1e-3, "{kind:?} {c:?}");
-            assert!(c[1].min(c[2]) < 0.0 || kind == Kind::TurnRear, "{kind:?} {c:?}: J578 red lies outside Rec. 709");
-            assert!(c[2] < 0.0, "{kind:?} {c:?}: blue negative");
-            assert!(l.inside(l.get(kind).colour, REC709.xy(c)), "{kind:?} {:?}", REC709.xy(c));
-            let t = thrown(kind);
-            assert!(t.iter().all(|&v| v >= 0.0) && (luminance(t) - 1.0).abs() < 1e-9, "{kind:?} {t:?}");
-            let (tx, cx) = (REC709.xy(t), REC709.xy(c));
-            let d65 = [0.3127, 0.3290];
-            let cross = (tx[0] - d65[0]) * (cx[1] - d65[1]) - (tx[1] - d65[1]) * (cx[0] - d65[0]);
-            assert!(cross.abs() < 1e-6, "{kind:?}: the thrown colour on the emitted one's hue line through D65");
+            let top = c.iter().cloned().fold(0.0, f64::max);
+            assert!(c.iter().all(|&v| v >= 0.0) && c.iter().cloned().fold(f64::MAX, f64::min) < 1e-9 * top, "{kind:?} {c:?}: on Rec. 709's edge");
+            let ((hc, cc), (hm, cm)) = (oklab_hue(c), oklab_hue(measured));
+            let (lc, lm) = (oklab(c)[0], oklab(measured)[0]);
+            assert!((hc - hm).abs() < 1e-3 && cc / lc < cm / lm, "{kind:?}: drawn at the measured Oklab hue {hm} with less chroma ({hc} {cc} {cm})");
+            let rec = l.set.get(kind.id()).and_then(|r| r.param("chromaticity_xy_rec709").ok()).and_then(|p| p.value.components().ok()).expect("the record names the colour drawn");
+            let xy = REC709.xy(c);
+            assert!((xy[0] - rec[0]).abs() < 5e-4 && (xy[1] - rec[1]).abs() < 5e-4, "{kind:?}: drawn {xy:?}, record {rec:?}");
         }
+        // white is drawn as measured
+        let w = l.get(Kind::Reverse);
+        assert_eq!(w.rec709_drawn().map(|v| (v * 1e9).round()), w.rec709_unit().map(|v| (v * 1e9).round()));
         // plan 6.2's figures: red (1, -0.034, -0.016), amber (1, 0.206, -0.045) at R = 1
         let r = l.get(Kind::Stop).rec709();
         let a = l.get(Kind::TurnRear).rec709();
         assert!((r[1] + 0.034).abs() < 2e-3 && (r[2] + 0.016).abs() < 2e-3, "{r:?}");
         assert!((a[1] - 0.206).abs() < 2e-3 && (a[2] + 0.045).abs() < 2e-3, "{a:?}");
+    }
+
+    /// (item 4) The colour map is made where the records are read: the switch leaves the
+    /// resolve's text alone (every view runs it).
+    #[test]
+    fn car_lamp_master_leaves_the_resolve_alone() {
+        let pick = |on| with_car_lamp_master(on, || crate::look::sf_select(crate::wgsl!("sky_resolve.wgsl")));
+        assert!(pick(true) == pick(false));
     }
 
     #[test]
