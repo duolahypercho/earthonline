@@ -5041,6 +5041,43 @@ mod window {
             Ok(())
         }
 
+        #[cfg(unix)]
+        fn editor_pointer_click(&mut self) -> bool {
+            if self.photo.as_ref().is_some_and(|p| p.on) {
+                return false;
+            }
+            let cursor = self.cursor;
+            let vp = self.gfx.as_ref().map(|g| [g.config.width, g.config.height]);
+            let (Some(live), Some(vp)) = (self.live.as_mut(), vp) else {
+                return false;
+            };
+            live.pointer_click(cursor, vp)
+        }
+
+        #[cfg(not(unix))]
+        fn editor_pointer_click(&mut self) -> bool {
+            false
+        }
+
+        #[cfg(unix)]
+        fn editor_pointer_wheel(&mut self, delta: winit::event::MouseScrollDelta) -> bool {
+            let cursor = self.cursor;
+            let vp = self.gfx.as_ref().map(|g| [g.config.width, g.config.height]);
+            let (Some(live), Some(vp)) = (self.live.as_mut(), vp) else {
+                return false;
+            };
+            let steps = match delta {
+                winit::event::MouseScrollDelta::LineDelta(_, y) => y as f64,
+                winit::event::MouseScrollDelta::PixelDelta(p) => p.y / 40.0,
+            };
+            live.pointer_wheel(cursor, vp, steps)
+        }
+
+        #[cfg(not(unix))]
+        fn editor_pointer_wheel(&mut self, _delta: winit::event::MouseScrollDelta) -> bool {
+            false
+        }
+
         fn set_looking(&mut self, on: bool) {
             self.looking = on;
             if let Some(g) = &self.gfx {
@@ -6328,9 +6365,7 @@ mod window {
                     }
                     if button == MouseButton::Left
                         && state == ElementState::Pressed
-                        && !self.photo.as_ref().is_some_and(|p| p.on)
-                        && let (Some(live), Some(g)) = (self.live.as_mut(), self.gfx.as_ref())
-                        && live.pointer_click(self.cursor, [g.config.width, g.config.height])
+                        && self.editor_pointer_click()
                     {
                         return;
                     }
@@ -6369,16 +6404,7 @@ mod window {
                             winit::event::MouseScrollDelta::PixelDelta(p) => p.y / 40.0,
                         };
                         ph.wheel(n);
-                    } else if let (Some(live), Some(g)) = (self.live.as_mut(), self.gfx.as_ref())
-                        && live.pointer_wheel(
-                            self.cursor,
-                            [g.config.width, g.config.height],
-                            match delta {
-                                winit::event::MouseScrollDelta::LineDelta(_, y) => y as f64,
-                                winit::event::MouseScrollDelta::PixelDelta(p) => p.y / 40.0,
-                            },
-                        )
-                    {
+                    } else if self.editor_pointer_wheel(delta) {
                         return;
                     } else if let Some(fl) = self.fly.as_mut().filter(|f| f.on) {
                         fl.wheel(match delta {
