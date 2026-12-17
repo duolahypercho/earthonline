@@ -2659,7 +2659,8 @@ impl AgentsGpu {
             // Keep station shading out of this pipeline if every train is
             // drawn in the separate range after the first person mesh.
             let (_, car_rail) = agent_material_features(lib, 0..split.unwrap_or(mesh_count), draw_features);
-            let src = rail_variant(crate::rt_composite::receiver_source(cars, "AgOut", "ag_shade(in)"), car_rail);
+            let (input, shade) = crate::car_wear::receiver_entry(); // (`--car-wear`) the masks in `fs_rtg` too
+            let src = rail_variant(crate::rt_composite::receiver_source(cars, input, shade), car_rail);
             let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(draw_module_label()),
                 source: wgpu::ShaderSource::Wgsl(src.into()),
@@ -3043,6 +3044,12 @@ impl AgentsGpu {
     /// bodies that failed, with why.
     pub fn car_wear_preload(&self, queue: &wgpu::Queue) -> Vec<String> {
         self.wear.preload(queue)
+    }
+
+    /// (tests) Whether the cars' opaque surfaces have the G-buffer receiver's pipeline
+    /// (rt_composite.rs `fs_rtg`), which draws them when the traced composite runs.
+    pub fn car_receiver_ready(&self) -> bool {
+        self.receiver.is_some()
     }
 
     pub(super) fn bind_cc0(&self, d: &wgpu::Device, mat: &[wgpu::TextureView; 3], sampler: &wgpu::Sampler, layers: &wgpu::Buffer) {

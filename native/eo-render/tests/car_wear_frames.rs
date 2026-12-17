@@ -105,6 +105,15 @@ pub(crate) enum Pose {
     Close,
 }
 
+/// Where a frame set's time went, said when it ends.
+struct Timing(std::time::Instant, f64, f64);
+
+impl Drop for Timing {
+    fn drop(&mut self) {
+        eprintln!("car wear frames: renderer {:.1} s, agents {:.1} s, frames {:.1} s", self.1, self.2 - self.1, self.0.elapsed().as_secs_f64() - self.2);
+    }
+}
+
 /// How the cars are drawn.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Cars {
@@ -112,26 +121,32 @@ pub(crate) enum Cars {
     Mixed,
     /// The cars' own module (`--car-finish`).
     Own,
-    /// As the play look draws them: their own module traced (`--car-rt`, `--car-rt-maps`:
-    /// group 2 is the maps' layout), with the traced scene.
+    /// Their own module traced (`--car-rt`, `--car-rt-maps`: group 2 is the maps'
+    /// layout), with the traced scene.
     Traced,
+    /// The play look's path for the cars: traced, with the traced glass on (`--glass-rt`),
+    /// so the traced composite runs and the G-buffer receiver (rt_composite.rs `fs_rtg`)
+    /// draws the cars' opaque surfaces. (The rest of the play look's set compiles the city's
+    /// whole cinematic shader, over a minute a frame set here.)
+    Play,
 }
 
 /// The row's frames at `HOURS`: (HDR, displayed) each. `ready` runs once the cars are
 /// uploaded, before the first frame.
 pub(crate) fn draw(ctx: &GpuContext, cars: Cars, size: (u32, u32), pose: Pose, ready: &dyn Fn(&AgentsGpu, &wgpu::Queue)) -> Vec<(Vec<u8>, Vec<u8>)> {
-    let traced = cars == Cars::Traced;
+    let traced = matches!(cars, Cars::Traced | Cars::Play);
     eo_render::rt_scene::set_wanted(traced);
     eo_render::agents::set_car_rt(traced);
     eo_render::agents::set_car_rt_maps(traced);
-    let frames = draw_with(ctx, cars != Cars::Mixed, traced, size, pose, ready);
+    let frames = draw_with(ctx, cars, size, pose, ready);
     eo_render::rt_scene::set_wanted(false);
     eo_render::agents::set_car_rt(false);
     eo_render::agents::set_car_rt_maps(false);
     frames
 }
 
-fn draw_with(ctx: &GpuContext, car_finish: bool, traced: bool, size: (u32, u32), pose: Pose, ready: &dyn Fn(&AgentsGpu, &wgpu::Queue)) -> Vec<(Vec<u8>, Vec<u8>)> {
+fn draw_with(ctx: &GpuContext, cars: Cars, size: (u32, u32), pose: Pose, ready: &dyn Fn(&AgentsGpu, &wgpu::Queue)) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let (car_finish, traced) = (cars != Cars::Mixed, matches!(cars, Cars::Traced | Cars::Play));
     let lib = library();
     let bodies: Vec<u32> = BODIES.iter().map(|id| *lib.meta.vehicle_models.get(*id).unwrap_or_else(|| panic!("the library draws {id}"))).collect();
     let aspect = size.0 as f32 / size.1 as f32;
@@ -139,16 +154,21 @@ fn draw_with(ctx: &GpuContext, car_finish: bool, traced: bool, size: (u32, u32),
         Pose::Row => Camera::new(Vec3::new(0.0, 1.6, 0.0), 0.0, -0.1, aspect),
         Pose::Close => Camera::new(Vec3::new(-6.0, 1.3, -5.6), -0.53, -0.15, aspect),
     };
-    let features = ShaderFeatures { car_materials: true, car_reflections: true, car_finish, car_signals: false, car_lamps: true, car_wet: true, car_rt: traced, ..ShaderFeatures::ALL };
+    let glass_rt = cars == Cars::Play;
+    let features = ShaderFeatures { car_materials: true, car_reflections: true, car_finish, car_signals: false, car_lamps: true, car_wet: true, car_rt: traced, glass_rt, ..ShaderFeatures::ALL };
     look::with_shader_features(features, || {
+        let t0 = std::time::Instant::now();
         let (mut v, mut i, mut o) = (vec![], vec![], vec![]);
         ground(&mut v, &mut i, &mut o);
         let mut r = Renderer::from_parts(ctx, &v, &i, &o, wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
-        let options = LookOptions { car_materials: 1, car_finish: u8::from(car_finish), car_lamps: 1, car_wet: 1, car_reflections: 1, ..r.look.options };
+        let options = LookOptions { car_materials: 1, car_finish: u8::from(car_finish), car_lamps: 1, car_wet: 1, car_reflections: 1, glass_rt, ..r.look.options };
         r.look.set_options(&ctx.device, options);
+        let t_city = t0.elapsed().as_secs_f64();
         let scope = ctx.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let internal = ctx.device.push_error_scope(wgpu::ErrorFilter::Internal);
         r.attach_agents(ctx, lib).unwrap_or_else(|e| panic!("attach_agents: {e:#}"));
+        let t_agents = t0.elapsed().as_secs_f64();
+        let _timing = Timing(t0, t_city, t_agents);
         if traced {
             assert!(ctx.ray_query, "the adapter has ray queries");
             assert!(r.agents.get().unwrap().car_rt_ready(), "the cars' traced pipelines are made");
@@ -192,6 +212,7 @@ pub(crate) fn module(cars: Cars) -> &'static str {
         Cars::Own => "cars-module",
         Cars::Mixed => "mixed-module",
         Cars::Traced => "traced-cars",
+        Cars::Play => "play-look",
     }
 }
 
@@ -236,4 +257,9 @@ fn car_wear_off_frames_of_the_mixed_module() {
 #[test]
 fn car_wear_off_frames_of_the_traced_cars() {
     off_frames_match_a_saved_set(Cars::Traced);
+}
+
+#[test]
+fn car_wear_off_frames_of_the_play_look() {
+    off_frames_match_a_saved_set(Cars::Play);
 }

@@ -20,6 +20,9 @@ fn shot(ctx: &eo_render::GpuContext, wear: bool, view: u32, top: u32, cars: Cars
     set_top_mip(top);
     let out = std::cell::RefCell::new(((0, 0, 0), vec![]));
     let frames = draw(ctx, cars, size, pose, &|a, queue| {
+        if cars == Cars::Play {
+            assert!(a.car_receiver_ready(), "the play look draws the cars' opaque surfaces through the G-buffer receiver");
+        }
         let failed = if wear { a.car_wear_preload(queue) } else { vec![] };
         *out.borrow_mut() = (a.car_wear_loaded(), failed);
     });
@@ -104,10 +107,17 @@ fn car_wear_masks_reach_the_mixed_module() {
     masks_reach_the_frame(Cars::Mixed);
 }
 
-/// `masks_reach_the_frame` in the play look's traced cars (`--car-rt-maps`' group 2).
+/// `masks_reach_the_frame` in the traced cars (`--car-rt-maps`' group 2).
 #[test]
 fn car_wear_masks_reach_the_traced_cars() {
     masks_reach_the_frame(Cars::Traced);
+}
+
+/// `masks_reach_the_frame` in the play look, where the G-buffer receiver draws the cars'
+/// opaque surfaces (car_wear.rs `receiver_entry`).
+#[test]
+fn car_wear_masks_reach_the_play_look() {
+    masks_reach_the_frame(Cars::Play);
 }
 
 /// Evidence (`EO_CAR_WEAR_SAVE`): the row and a close view, off, on, the masks themselves
