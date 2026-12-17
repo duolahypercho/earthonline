@@ -54,6 +54,7 @@ reviewable on its own.
 | `eo-net`, `eo-server` | Transport, snapshots, prediction; the authoritative server | Map truth, rendering |
 | `eo-app` | The binary: composition, modes, command-line switches, benches | Crate internals |
 | `eo-builtin` | The binaries' built-in copies of the data tables the crates read at run time (`eo_data::tables`) | Reading or parsing the tables |
+| `eo-hot` | The shared engine's live patch link and runtime: comparing rebuilt object files, laying out changed functions for reserved addresses, refusing type-layout changes, loading them between frames | Rendering, simulation, deciding what changed |
 
 ## What to work on
 
