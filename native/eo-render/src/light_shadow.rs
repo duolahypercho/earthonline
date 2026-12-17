@@ -745,7 +745,9 @@ impl Gpu {
             }
         }
         if let (Some(c), None) = (agents, &self.agents_pipe) {
-            self.agents_pipe = Some(depth_pipeline(d, "light-shadow-agents", &draw_source("agents", clip), "ls_agent_vs", "ls_cast_fs", &[Some(&self.draw_bgl), None, Some(&c.data_bgl)], wgpu::CompareFunction::Less));
+            // (`--car-damage`) the lamps' shadows follow the dents (agents_dents.rs)
+            let dents = r.agents.get().is_some_and(|a| a.dents_on());
+            self.agents_pipe = Some(depth_pipeline(d, "light-shadow-agents", &crate::agents_dents::splice_if(draw_source("agents", clip), dents), "ls_agent_vs", "ls_cast_fs", &[Some(&self.draw_bgl), None, Some(&c.data_bgl)], wgpu::CompareFunction::Less));
             for list in [2, 5] {
                 self.list_bgs[list] = Some(self.list_bg(d, list as u32, &c.vertices, &c.indices));
             }

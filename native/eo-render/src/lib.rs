@@ -20,6 +20,7 @@ pub mod agents; // agents
 pub mod shader_src; // WGSL shader source loader (`--features disk-shaders`)
 pub mod reload;
 mod agents_contact; // (`--car-contact`) the cars' occlusion of the street round them
+pub mod agents_dents; // (`--car-damage`, CM11) the dented cars' vertices follow their crash cages
 pub mod alloc;
 pub mod gpu_turn; // EO_GPU_GATE: processes take turns on the GPU (benches side by side)
 pub mod ambient; // the ambient volume (lighting)
