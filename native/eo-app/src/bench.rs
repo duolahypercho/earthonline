@@ -2626,6 +2626,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     out["car_rt"] = serde_json::json!(eo_render::agents::car_rt()); // the near cars' traced reflections (`--car-rt`)
     out["car_rt_maps"] = serde_json::json!(eo_render::agents::car_rt_maps()); // their paint from per-car traced maps (`--car-rt-maps`)
     out["car_split"] = serde_json::json!(eo_render::agents::car_split()); // their pipelines per list (`--car-split`)
+    out["car_lamp_master"] = serde_json::json!(eo_render::car_lamp_master::car_lamp_master()); // the lamps from their records (`--car-lamp-master`)
     out["car_damage"] = serde_json::json!(eo_player::damage::car_damage()); // the cars' crash record (`--car-damage`)
     out["rt_shadows"] = serde_json::json!(args.look.rt_shadows); // primary hardware RT sun shadows (`--rt-shadows`)
     out["rt_local_lights"] = serde_json::json!(args.look.rt_local_lights); // real `lt_frame` local lights inside `RtScene` (`--rt-local-lights`)

@@ -146,6 +146,14 @@ fn ag_lamp_night() -> f32 {
     return ag.lamp_misc.x;
 }
 
+// sf:CAR_LAMP_MASTER+
+// (`--car-lamp-master`) The brighter of two lamp colours by luminance: a per-channel max
+// would clip a lawful red's or amber's negative parts (linear Rec. 709, plan 7.1 item 3).
+fn ag_lamp_brighter(a: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
+    let w = vec3<f32>(0.2126, 0.7152, 0.0722);
+    return select(a, b, dot(b, w) > dot(a, w));
+}
+// sf:end
 // The lamp channels (`heroLampState` with `HERO_LAMP`): intensity for the
 // agent's state between the day and night values (`--car-lamps`: none on a
 // parked car).
@@ -276,7 +284,11 @@ fn ag_sig_lamp_eval(agent_idx: u32, mflags: u32, local_x: f32, base_em: vec3<f32
         select(0.0, max(select(0.0, tail_i, auto_head), select(0.0, brake_i, braking)), (mflags & AG_M_TAIL) != 0u && !parked),
         select(0.0, brake_i * 1.15, (mflags & AG_M_BRAKE) != 0u && braking),
     );
+// sf:CAR_SIGNALS&!CAR_LAMP_MASTER+
     out = max(out, AG_CAR_LED_RED * red_i);
+// sf:CAR_SIGNALS&CAR_LAMP_MASTER+
+    out = ag_lamp_brighter(out, AG_CAR_LED_RED * red_i);
+// sf:CAR_SIGNALS+
     let white_i = max(
         select(0.0, head_i, (mflags & AG_M_HEAD) != 0u && auto_head),
         max(
@@ -284,10 +296,17 @@ fn ag_sig_lamp_eval(agent_idx: u32, mflags: u32, local_x: f32, base_em: vec3<f32
             select(0.0, mix(ag.lamp_head.x * 0.48, ag.lamp_head.y * 0.42, night), (mflags & AG_M_REVERSE) != 0u && reversing),
         ),
     );
+// sf:CAR_SIGNALS&!CAR_LAMP_MASTER+
     out = max(out, vec3<f32>(0.93, 0.97, 1.10) * white_i);
     if ((mflags & AG_M_INDICATOR) != 0u && ind_on) {
         out = max(out, AG_CAR_LED_AMBER * (ind_i * 1.25 * ag_sig_blink(flags, ag_agents[agent_idx].color, ag_agents[agent_idx].model)));
     }
+// sf:CAR_SIGNALS&CAR_LAMP_MASTER+
+    out = ag_lamp_brighter(out, vec3<f32>(0.93, 0.97, 1.10) * white_i);
+    if ((mflags & AG_M_INDICATOR) != 0u && ind_on) {
+        out = ag_lamp_brighter(out, AG_CAR_LED_AMBER * (ind_i * 1.25 * ag_sig_blink(flags, ag_agents[agent_idx].color, ag_agents[agent_idx].model)));
+    }
+// sf:CAR_SIGNALS+
     let typed = (mflags & (AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE)) != 0u;
     return select(select(vec3<f32>(0.0), base_em, !parked), out, typed);
 }
@@ -2089,6 +2108,24 @@ const AG_CAR_PLATE_RED: vec3<f32> = vec3<f32>(0.42, 0.02, 0.02);
 const AG_CAR_PLATE_NAVY: vec3<f32> = vec3<f32>(0.012, 0.02, 0.09);
 // The rear plate's lamp: the plate's luminance a share of the tail lamps' intensity.
 const AG_CAR_PLATE_LAMP: f32 = 0.025;
+// sf:CAR_LAMP_MASTER+
+// (`--car-lamp-master`, CM6) The lamps from their records (eo-agents data/car-lamps.json,
+// eo-render car_records sets each from its record): FMVSS 108 design intensities on the
+// lamp's axis (cd), the rear lamps' lit lens (m^2) and the plate lamp's illuminance (lx).
+const AG_CAR_TAIL_CD: f32 = 8.0;
+const AG_CAR_STOP_CD: f32 = 100.0;
+const AG_CAR_HIGH_STOP_CD: f32 = 50.0;
+const AG_CAR_TURN_FRONT_CD: f32 = 500.0;
+const AG_CAR_TURN_REAR_CD: f32 = 260.0;
+const AG_CAR_MARKER_FRONT_CD: f32 = 1.24;
+const AG_CAR_MARKER_REAR_CD: f32 = 0.5;
+const AG_CAR_REVERSE_CD: f32 = 160.0;
+const AG_CAR_PARKING_CD: f32 = 8.0;
+const AG_CAR_LOW_BEAM_CD: f32 = 20000.0;
+const AG_CAR_HIGH_BEAM_CD: f32 = 50000.0;
+const AG_CAR_REAR_LENS_M2: f32 = 0.0125;
+const AG_CAR_PLATE_LX: f32 = 16.0;
+// sf:end
 
 struct AgCarD {
     // the normal's squared change across the pixel (specular anti-aliasing)

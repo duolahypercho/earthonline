@@ -332,8 +332,15 @@ impl RtDynamicLightsExtractor {
         let head_cos_inner = HEADLIGHT_INNER_RAD.cos();
         let tail_cos_outer = (eo_sky::lights::REAR_OUTER_DEG as f32).to_radians().cos();
         let tail_cos_inner = (eo_sky::lights::REAR_INNER_DEG as f32).to_radians().cos();
-        let tail_col = taillight_color();
-        let tail_lens = eo_sky::lights::REAR_LENS_AREA_M2 as f32;
+        // (`--car-lamp-master`) the records' rear set in eo-sky's place (car_lamp_master.rs, item 2)
+        let rear = crate::car_lamp_master::rear(crate::car_lamp_master::Rear {
+            tail_cd: eo_sky::lights::REAR_TAIL_CD,
+            stop_cd: eo_sky::lights::REAR_STOP_CD,
+            lens_m2: eo_sky::lights::REAR_LENS_AREA_M2,
+            red: eo_sky::lights::rear_lamp_color(),
+        });
+        let tail_col = [rear.red[0] as f32, rear.red[1] as f32, rear.red[2] as f32];
+        let tail_lens = rear.lens_m2 as f32;
         let low_beam_cd = eo_sky::photometry::LOW_BEAM_PEAK_CD as f32;
 
         for idx in 0..self.ranked_len {
@@ -385,9 +392,9 @@ impl RtDynamicLightsExtractor {
                 let rear_pos = pos + q * (Vec3::new(0.0, 0.82, -2.10) * sc);
                 let rear_dir = (q * Vec3::new(0.0, -0.05, -1.0)).normalize_or_zero();
                 let tail_cd = if braking {
-                    (eo_sky::lights::REAR_STOP_CD * 2.0) as f32
+                    (rear.stop_cd * 2.0) as f32
                 } else {
-                    (eo_sky::lights::REAR_TAIL_CD * 2.0) as f32
+                    (rear.tail_cd * 2.0) as f32
                 };
                 let tail_intensity = units_per_cd * tail_cd * weight;
                 let tail_range = (eo_sky::lights::rear_lamp_reach_m(tail_cd as f64) as f32).clamp(10.0, 28.0);

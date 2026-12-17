@@ -348,19 +348,26 @@ pub fn lamp_units_wgsl_with(on: bool) -> String {
 /// features of this process), and the luminaires' compile flag there.
 pub fn lamp_units_wgsl() -> String {
     let f = crate::look::shader_features();
-    let red = eo_sky::lights::rear_lamp_color();
+    // (`--car-lamp-master`) the records' rear set in eo-sky's place (car_lamp_master.rs, item 2)
+    let rear = crate::car_lamp_master::rear(crate::car_lamp_master::Rear {
+        tail_cd: eo_sky::lights::REAR_TAIL_CD,
+        stop_cd: eo_sky::lights::REAR_STOP_CD,
+        lens_m2: eo_sky::lights::REAR_LENS_AREA_M2,
+        red: eo_sky::lights::rear_lamp_color(),
+    });
+    let red = rear.red;
     format!(
         "{}const LUM_ON: bool = {};\nconst SG_ON: bool = {};\nconst SG_BIT: u32 = {SKY_SIGNAL_SPILL_BIT}u;\nconst SG_MARK: f32 = {SIGNAL_MARK:?};\nconst LT_REGISTERED: f32 = {REGISTERED_MARK:?};\n// (`--rear-lamps`) eo-sky lights `REAR_*`\nconst RL_ON: bool = {};\nconst RL_BIT: u32 = {SKY_REAR_LAMPS_BIT}u;\nconst RL_TAIL_CD: f32 = {:.3};\nconst RL_STOP_CD: f32 = {:.3};\nconst RL_REACH_LUX: f32 = {:.4};\nconst RL_INNER_DEG: f32 = {:.2};\nconst RL_OUTER_DEG: f32 = {:.2};\nconst RL_LENS_AREA_M2: f32 = {:.4};\nconst RL_LOW_BEAM_PEAK_CD: f32 = {:.1};\nconst RL_RED: vec3<f32> = vec3<f32>({:.5}, {:.5}, {:.5});\n",
         lamp_units_wgsl_with(f.lamp_units),
         f.luminaires,
         f.signal_spill,
         f.rear_lamps,
-        eo_sky::lights::REAR_TAIL_CD,
-        eo_sky::lights::REAR_STOP_CD,
+        rear.tail_cd,
+        rear.stop_cd,
         eo_sky::lights::REAR_REACH_LUX,
         eo_sky::lights::REAR_INNER_DEG,
         eo_sky::lights::REAR_OUTER_DEG,
-        eo_sky::lights::REAR_LENS_AREA_M2,
+        rear.lens_m2,
         eo_sky::photometry::LOW_BEAM_PEAK_CD,
         red[0],
         red[1],
