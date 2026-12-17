@@ -9,6 +9,7 @@ pub mod facade_detail; // facade
 pub mod glb;
 pub mod extension_atlas;
 pub mod material_extensions;
+pub mod material_record; // contract 6: one sourced record per material (SU1, SU5; the cars' first, CM2)
 pub mod interiors;
 pub mod jpeg;
 pub mod kit;
