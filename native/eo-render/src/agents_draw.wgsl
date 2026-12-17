@@ -75,6 +75,10 @@ struct AgOut {
 // sf:PBR_MAPS+
     @location(6) material_uv: vec4f,
 // sf:end
+// sf:CAR_WHEEL_MASTER+
+    // (`--car-wheel-master`) the drawn level of detail (the cull's `ag_visible` entry): the tyres' maps by level
+    @location(7) @interpolate(flat) wheel_lod: u32,
+// sf:end
 };
 
 @vertex
@@ -110,6 +114,9 @@ fn agent_vs(
     }
 // sf:end
     out.local = pose.local;
+// sf:CAR_WHEEL_MASTER+
+    out.wheel_lod = ag_visible[inst] >> 28u;
+// sf:end
     // WARDROBE_VERTEX
     out.material = tag & 0xffffu;
     out.agent = pose.agent;
@@ -117,6 +124,168 @@ fn agent_vs(
 }
 
 @group(2) @binding(9) var ag_coupe: texture_2d_array<f32>;
+// sf:CAR_WHEEL_MASTER+
+// (`--car-wheel-master`, CM7 of Docs/CAR-MATERIALS-PLAN.md; eo-render car_wheel_master.rs) The
+// tyres' baked maps (type x {tread, sidewall} x {normal, height-occlusion-mask}, from their
+// mip 2) and the table of the measured tyres, and the wheels' records (car-wheels.json,
+// car-calipers.json; car_records sets these literals from them).
+@group(2) @binding(23) var ag_cm7_maps: texture_2d_array<f32>;
+@group(2) @binding(24) var ag_cm7_table: texture_2d<f32>;
+const AG_CM7_RUBBER_NEW: vec3<f32> = vec3<f32>(0.0376, 0.0379, 0.0386);
+const AG_CM7_RUBBER_ROUGH: f32 = 0.7;
+const AG_CM7_TYRE_BLOOM: vec3<f32> = vec3<f32>(0.0532, 0.0432, 0.0315);
+const AG_CM7_ROTOR_TRACK_IN: vec2<f32> = vec2<f32>(0.57, 0.653);
+const AG_CM7_ROTOR_TRACK_OUT: f32 = 0.984;
+const AG_CM7_ROTOR_IRON: vec3<f32> = vec3<f32>(0.53, 0.513, 0.494);
+const AG_CM7_ROTOR_RUST: vec3<f32> = vec3<f32>(0.181, 0.057, 0.017);
+const AG_CM7_ROTOR_RUST_ROUGH: f32 = 1.0;
+const AG_CM7_ROTOR_PARKED_WET: f32 = 1.0;
+const AG_CM7_CALIPER_ZINC: vec3<f32> = vec3<f32>(0.808, 0.844, 0.865);
+const AG_CM7_CALIPER_ZINC_ROUGH: f32 = 0.5;
+const AG_CM7_CALIPER_BLACK: vec3<f32> = vec3<f32>(0.027, 0.026, 0.026);
+const AG_CM7_CALIPER_BLACK_ROUGH: f32 = 0.45;
+const AG_CM7_CALIPER_WHITE_RUST: vec3<f32> = vec3<f32>(0.3, 0.3, 0.29);
+const AG_CM7_CALIPER_PLATED_SHARE: f32 = 0.5;
+
+// One texel of the tyre table (car_wheel_master.rs `TABLE_WIDTH` 64 a row).
+fn ag_cm7_texel(i: u32) -> vec4f {
+    return textureLoad(ag_cm7_table, vec2u(i & 63u, i >> 6u), 0);
+}
+
+// A wheel-frame vector (the steer undone: `case 3u`'s q) back in the body's frame.
+fn ag_cm7_unsteer(v: vec3f, cs: f32, sn: f32) -> vec3f {
+    return vec3f(v.x * cs + v.z * sn, v.y, -v.x * sn + v.z * cs);
+}
+
+// What the maps found at a tyre's pixel: `part` 0 none (drawn as before), 1 the tread's
+// face, 2 a sidewall; `walled` the body's tyre is in the table (its sidewall lettering is
+// the map's, not `ag_car_glyph`'s).
+struct AgCm7Tyre {
+    part: u32,
+    walled: bool,
+};
+
+// (`--car-wheel-master`) A tyre pixel's maps: which measured tyre of the wheel `wi` it is on
+// (the table, by model and level of detail), where on that tyre's tread or sidewall map it
+// lies (projected per pixel in the wheel's frame: `q` from the pivot, the steer undone,
+// `tw` the angle with the spin undone), its occlusion (levels 0 and 1) and its normal
+// (level 0, fading out from 15 to 22 m). Level 2 and the box: nothing.
+fn ag_cm7_tyre(g: ptr<function, AgSurf>, a: AgAgent, lod: u32, q: vec3f, piv: vec3f, wi: u32, tw: f32, dist: f32) -> AgCm7Tyre {
+    var t = AgCm7Tyre(0u, false);
+    let dir = ag_cm7_texel(a.model * 5u + min(lod, 1u) * 2u + (wi >> 1u));
+    let pair = select(dir.xy, dir.zw, (wi & 1u) != 0u);
+    let count = u32(pair.y);
+    t.walled = count > 0u;
+    if (count == 0u || lod > 1u) {
+        return t;
+    }
+    let sx = select(-1., 1., piv.x > 0.);
+    let ax = q.x * sx * 1000.;
+    let rho_m = max(length(q.yz), 1e-4);
+    let rho = rho_m * 1000.;
+    // the tyre on this hub whose axial span holds the pixel (duals: inboard, then outboard)
+    var at = 0u;
+    var found = false;
+    for (var i = 0u; i < count; i = i + 1u) {
+        let b = u32(pair.x) + i * 8u;
+        let span = ag_cm7_texel(b + 1u);
+        if (!found && ax > span.x - 3. && ax < span.y + 3.) {
+            at = b;
+            found = true;
+        }
+    }
+    if (!found) {
+        return t;
+    }
+    let head = ag_cm7_texel(at);
+    let span = ag_cm7_texel(at + 1u);
+    let radii = ag_cm7_texel(at + 2u);
+    let front = wi < 2u;
+    let cs = select(1., cos(a.steer), front);
+    let sn = select(0., sin(a.steer), front);
+    // the normal and the position's change across the pixel in the wheel's frame
+    let nb = ag_rotate(vec4<f32>(-a.rot.xyz, a.rot.w), (*g).n);
+    let nw = vec3f(nb.x * cs - nb.z * sn, nb.y, nb.x * sn + nb.z * cs);
+    let qx = vec3f(ag_body_dx.x * cs - ag_body_dx.z * sn, ag_body_dx.y, ag_body_dx.x * sn + ag_body_dx.z * cs);
+    let qy = vec3f(ag_body_dy.x * cs - ag_body_dy.z * sn, ag_body_dy.y, ag_body_dy.x * sn + ag_body_dy.z * cs);
+    let dtw = vec2f(q.y * qx.z - q.z * qx.y, q.y * qy.z - q.z * qy.y) / (rho_m * rho_m);
+    let dax = vec2f(qx.x, qy.x) * sx * 1000.;
+    let drho = vec2f(dot(q.yz, qx.yz), dot(q.yz, qy.yz)) / rho_m * 1000.;
+    let radial = vec3f(0., q.y, q.z) / rho_m;
+    let around = vec3f(0., -q.z, q.y) / rho_m; // the angle's growth
+    let mid = 0.5 * (span.z + span.w);
+    let side = abs(nw.x) > 0.55;
+    let radial_face = abs(dot(nw, radial)) > 0.5;
+    var uv = vec2f(0.);
+    var gx = vec2f(0.);
+    var gy = vec2f(0.);
+    var tu = vec3f(0.);
+    var tv = vec3f(0.);
+    var layer = i32(head.x);
+    if (head.y > 0.5 && !side && radial_face && ax >= span.z && ax <= span.w) {
+        // the tread: columns across it through the knots (map mm from mesh mm), rows round it
+        let k0 = ag_cm7_texel(at + 4u);
+        let k1 = ag_cm7_texel(at + 5u);
+        let k2 = ag_cm7_texel(at + 6u);
+        let kmap = array<f32, 6>(k0.x, k0.y, k0.z, k0.w, k1.x, k1.y);
+        let kmesh = array<f32, 6>(k1.z, k1.w, k2.x, k2.y, k2.z, k2.w);
+        var um = kmap[0];
+        var slope = 1.;
+        for (var i = 1u; i < 6u; i = i + 1u) {
+            let w = kmesh[i] - kmesh[i - 1u];
+            if (ax > kmesh[i - 1u] && w > 1e-3) {
+                slope = (kmap[i] - kmap[i - 1u]) / w;
+                um = mix(kmap[i - 1u], kmap[i], clamp((ax - kmesh[i - 1u]) / w, 0., 1.));
+            }
+        }
+        let tiles = head.z / 6.2831853;
+        uv = vec2f(um / head.w + 0.5, fract(tw * tiles));
+        gx = vec2f(dax.x * slope / head.w, dtw.x * tiles);
+        gy = vec2f(dax.y * slope / head.w, dtw.y * tiles);
+        tu = vec3f(sx, 0., 0.); // +column: outboard
+        tv = -around; // image up: the rows' way back
+        t.part = 1u;
+    } else {
+        let outboard = ax >= mid;
+        let sh = select(radii.z, radii.w, outboard);
+        if (side && rho >= radii.y - 1. && rho <= sh + 1. && sh > radii.y + 1.) {
+            // a sidewall: columns round it (clockwise seen from its own side), rows from the shoulder to the bead
+            let s = select(1., -1., outboard) / 3.1415927;
+            let h = sh - radii.y;
+            uv = vec2f(fract(tw * s), clamp((sh - rho) / h, 0., 1.));
+            gx = vec2f(dtw.x * s, -drho.x / h);
+            gy = vec2f(dtw.y * s, -drho.y / h);
+            tu = around * select(1., -1., outboard);
+            tv = radial; // image up: toward the shoulder
+            layer = layer + 2;
+            t.part = 2u;
+        }
+    }
+    if (t.part == 0u) {
+        return t;
+    }
+    // level 1: the occlusion only, from the 4096 map's mip 4 (the bound array's mip 2) down
+    let side_px = f32(textureDimensions(ag_cm7_maps).x);
+    let widest = max(max(length(gx), length(gy)) * side_px, 1e-6);
+    let grow = select(1., max(1., 4. / widest), lod == 1u);
+    let hao = textureSampleGrad(ag_cm7_maps, kit_sampler, uv, layer + 1, gx * grow, gy * grow);
+    (*g).s.ao = (*g).s.ao * hao.g;
+    let fade = select(1. - smoothstep(15., 22., dist), 0., lod != 0u);
+    if (fade > 0.) {
+        let m = textureSampleGrad(ag_cm7_maps, kit_sampler, uv, layer, gx, gy).xyz * 2. - 1.;
+        // the map's tilt on the mesh's own normal, its frame from the wheel's (steer and body undone)
+        let n0 = (*g).n;
+        let bu = ag_rotate(a.rot, ag_cm7_unsteer(tu, cs, sn));
+        let bv = ag_rotate(a.rot, ag_cm7_unsteer(tv, cs, sn));
+        let eu = normalize(bu - n0 * dot(bu, n0));
+        let ev = normalize(bv - n0 * dot(bv, n0) - eu * dot(bv, eu));
+        let n = normalize(eu * (m.x * fade) + ev * (m.y * fade) + n0 * max(m.z, 0.05));
+        (*g).s.n = n;
+        (*g).n = n;
+    }
+    return t;
+}
+// sf:end
 
 fn ag_unpack_srgb(c: u32) -> vec3<f32> {
     let s = vec3<f32>(f32(c & 255u), f32((c >> 8u) & 255u), f32((c >> 16u) & 255u)) / 255.0;
@@ -2525,6 +2694,13 @@ fn ag_wheel_finish(g: ptr<function, AgSurf>, a: AgAgent, local: vec3f, pivot: ve
             texel = textureSampleGrad(ag_coupe,kit_sampler,uv,i32(textureNumLayers(ag_coupe))-1,dx,dy);
             track = smoothstep(0.51-aa,0.535+aa,rr/rim)*(1.-smoothstep(0.964-aa,0.988+aa,rr/rim))
                 * select(smoothstep(0.18,0.75,abs(facing)),1.,atlas);
+// sf:CAR_WHEEL_MASTER+
+            // (`--car-wheel-master`) the records' swept track per axle (car/brake/rotor-texture
+            // track_inner, track_outer; the bake's B raw, so this clears it)
+            let t_in = select(AG_CM7_ROTOR_TRACK_IN.y, AG_CM7_ROTOR_TRACK_IN.x, front);
+            track = smoothstep(t_in-0.0125-aa,t_in+0.0125+aa,rr/rim)*(1.-smoothstep(AG_CM7_ROTOR_TRACK_OUT-0.02-aa,AG_CM7_ROTOR_TRACK_OUT+0.004+aa,rr/rim))
+                * select(smoothstep(0.18,0.75,abs(facing)),1.,atlas);
+// sf:end
         }
         let strength = abs(mat.rough_flatten);
         var steel = (*g).s.albedo;
@@ -2555,17 +2731,43 @@ fn ag_wheel_finish(g: ptr<function, AgSurf>, a: AgAgent, local: vec3f, pivot: ve
             let tangent = ag_rotate(a.rot, z*dir.x - vec3f(0.,dir.y,0.));
             lip = -(spoke*q.x + tangent*q.y) / max(dist, 0.0001);
         }
+// sf:CAR_WHEEL_MASTER-
         let corrosion = select(wear * wear * (1.-track*0.94),
             texel.b * (0.12 + wear*0.88),polar);
         let hat = mix(steel * 0.32, vec3f(0.125,0.056,0.024),corrosion);
+// sf:end
+// sf:CAR_WHEEL_MASTER+
+        // (`--car-wheel-master`) the raw oxide, cleared on the swept track to the bake's share
+        // (oxide_on_track 0.07); a car parked wet rusts its ring like the hat (parked_wet_oxide)
+        // until its first stops, so never while it drives; the records' rust colour
+        let wet_now = select(0.0, skyu.wet.x, sky_on(skyu.flags.x, SKY_WET));
+        let parked_wet = select(0., saturate(wet_now), ag_car_parked(a)) * AG_CM7_ROTOR_PARKED_WET;
+        let ring = mix(1.-0.93*track, 1., parked_wet);
+        let corrosion = select(wear * wear * (1.-track*0.94),
+            texel.b * ring * (0.12 + wear*0.88),polar);
+        let hat = mix(steel * 0.32, AG_CM7_ROTOR_RUST,corrosion);
+// sf:end
         let grain = select(machining*0.145,(texel.a-0.5)*strength*0.92,polar);
+// sf:CAR_WHEEL_MASTER-
         let swept = steel * (1.+grain) * select(1.,1.14,polar);
+// sf:end
+// sf:CAR_WHEEL_MASTER+
+        // the swept face the records' iron (iron_f0; an atlas disc keeps its own), rusting with its ring
+        let swept = mix(select(steel * select(1.,1.14,polar), AG_CM7_ROTOR_IRON, polar && !atlas) * (1.+grain), AG_CM7_ROTOR_RUST, corrosion);
+// sf:end
         (*g).s.albedo = mix(hat,swept,track)*(1.-0.91*recess);
         (*g).s.ao *= (0.52 + 0.32*track) * (1.-0.88*recess);
         (*g).s.metal = mat.params.y * (1.-corrosion) * (1.-recess);
         let relief = select(machining*0.038, (texel.g-0.5)*0.40*strength-0.055,polar);
+// sf:CAR_WHEEL_MASTER-
         let rough = mix(0.49,mat.params.x+0.015+relief,track);
         (*g).s.rough = ag_car_aa(clamp(rough + 0.32*recess - 0.08*bevel,0.17,0.92),d.dn*(1.-track));
+// sf:end
+// sf:CAR_WHEEL_MASTER+
+        // rust at the records' roughness (rust_rough), on the hat and on a rusted ring
+        let rough = mix(mix(0.49,mat.params.x+0.015+relief,track), AG_CM7_ROTOR_RUST_ROUGH, corrosion);
+        (*g).s.rough = ag_car_aa(clamp(rough + 0.32*recess - 0.08*bevel,0.17,1.),d.dn*(1.-track));
+// sf:end
         // Tangential machining broadens the reflected highlight across the
         // grain. Project the view into the radial plane of the turning tool.
         let lobe = dot((*g).v,spoke)*strength*select(0.22,0.58,polar)*track;
@@ -2614,6 +2816,29 @@ fn ag_wheel_finish(g: ptr<function, AgSurf>, a: AgAgent, local: vec3f, pivot: ve
             // the scene separately from the broader pigmented base lobe.
             let dust = saturate(0.07 + 0.38*wear + 0.28*(1.-face) + 0.44*crown*crown);
             let relief = (coat.b-0.40)*close;
+// sf:CAR_WHEEL_MASTER+
+            // (`--car-wheel-master`) A floating caliper (every rear one, and the front of a brake
+            // class without front_fixed: car-wheels.json car/brake/*): plated or black cast iron,
+            // no enamel and no clear coat (car-calipers.json); the plate whitens as it corrodes with
+            // the car's age (ag_car_prepare's per-car input). The enamel stays on fixed calipers.
+            if (!(front && ag_cm7_texel(a.model * 5u + 4u).x > 0.5)) {
+                let hs = vec2f(f32(a.color & 0xfffu), f32(a.model) + f32((a.color >> 12u) & 0xfffu) * 0.37);
+                let plated = st_hash(hs + vec2f(5.3, 9.1)) < AG_CM7_CALIPER_PLATED_SHARE;
+                let age = select(smoothstep(0.25, 1.0, st_hash(hs + vec2f(7.7, 2.1))), 0., lk_coupe_lacquer);
+                let white = select(0., saturate(age * (0.6 + 0.8 * (coat.a - 0.8))), plated);
+                let body = select(AG_CM7_CALIPER_BLACK, mix(AG_CM7_CALIPER_ZINC, AG_CM7_CALIPER_WHITE_RUST, white), plated);
+                (*g).s.albedo = mix(body, AG_CAR_BRAKE_DUST, dust);
+                (*g).s.ao *= 0.93 - 0.38*dust;
+                (*g).s.metal = select(0., (1. - white) * (1. - dust), plated);
+                let bare = select(AG_CM7_CALIPER_BLACK_ROUGH, mix(AG_CM7_CALIPER_ZINC_ROUGH, 1., white), plated);
+                (*g).s.rough = ag_car_aa(clamp(bare + 0.5*relief + 0.3*dust, 0.2, 1.), d.dn);
+                (*g).s.env = ENV_PAINTED_METAL;
+                sky_coat = 0.;
+                k.far = select(0u, 2u, plated);
+                k.far_rough = (*g).s.rough;
+                return k;
+            }
+// sf:end
             (*g).s.albedo = saturate((*g).s.albedo * (1.+0.66*(coat.a-0.80)) * (1.27-0.96*dust));
             (*g).s.ao *= 0.93 - 0.38*dust;
             (*g).s.metal = mat.params.y;
@@ -3124,7 +3349,23 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             let side = abs(nb.x) > 0.55;
             var c = select(AG_CAR_RUBBER, (*g).s.albedo, family == 5.);
             var ro = select(0.72, (*g).s.rough, family == 5.);
+// sf:CAR_WHEEL_MASTER+
+            // (`--car-wheel-master`) the tyre's maps, and the records' rubber (car/tyre/rubber, not an
+            // authored atlas's): the sidewall browned toward the bloom by the car's age (a plain
+            // per-car input until CM3's car state lands), the tread's face new
+            let cm7 = ag_cm7_tyre(g, a, in.wheel_lod, q, piv, wi, tw, distance(in.world, frame.cam_pos.xyz));
+            let tread_face = select(!side, cm7.part == 1u, cm7.part != 0u);
+            if (base.layer != -2) {
+                c = mix(AG_CM7_RUBBER_NEW, AG_CM7_TYRE_BLOOM, select(age, 0., tread_face));
+                ro = AG_CM7_RUBBER_ROUGH;
+            }
+// sf:end
+// sf:CAR_WHEEL_MASTER-
             if (side && outer && rr > 0.76 && rr < 0.9) {
+// sf:end
+// sf:CAR_WHEEL_MASTER+
+            if (side && outer && rr > 0.76 && rr < 0.9 && !cm7.walled) {
+// sf:end
                 let cells = max(round(6.2831853 * r / 0.035), 8.0);
                 let t = th / 6.2831853 * cells;
                 let ci = floor(t);

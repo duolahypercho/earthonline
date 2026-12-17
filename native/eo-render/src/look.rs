@@ -3992,6 +3992,8 @@ fn sf_select_full(
         "AGED_SIGNS" => f.street & AGED_SIGNS != 0,
         "STRUCTURE_WEATHER" => f.structure_weather && weather_fx_floor,
         "CAR_SIGNALS" => f.car_signals,
+        // (`--car-wheel-master`, CM7) the wheels from their records and the tyres' maps: the shader as before without it
+        "CAR_WHEEL_MASTER" => crate::car_wheel_master::car_wheel_master(),
         // (the CC0 set A uses, cc0.rs `SET_A_*`) each use's code out of every pipeline without it
         "ROOF_BITUMEN" => crate::cc0::set_a_uses() & crate::cc0::SET_A_ROOF_BITUMEN != 0,
         "STUCCO_WEAR" => crate::cc0::set_a_uses() & crate::cc0::SET_A_STUCCO_WEAR != 0,

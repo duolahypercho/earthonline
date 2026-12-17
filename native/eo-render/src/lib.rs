@@ -78,6 +78,7 @@ mod metal_energy_tests;
 #[cfg(test)]
 mod car_material_tests; // (CM1) the cars' material harness: paint furnace, glints, lamp chromaticity
 pub mod car_records; // (CM2) the car shader's look constants from the car records (eo-agents data/car-finishes.json)
+pub mod car_wheel_master; // (CM7, `--car-wheel-master`) the wheels from their records and the tyres' maps
 #[cfg(test)]
 mod shade_tone_tests;
 #[cfg(test)]
