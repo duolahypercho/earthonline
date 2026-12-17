@@ -1,0 +1,647 @@
+{
+  "schema": "eo-material-records/1",
+  "set": "car-lamps",
+  "about": "The cars' lamps (Docs/CAR-MATERIALS-PLAN.md CM6): what FMVSS 108 asks of each lamp kind the fleet carries (test points, minimum and maximum candela, colour), the SAE J578 colour boxes as 49 CFR 571.108 writes them, a cited chromaticity per lamp, a design intensity inside the regulation's bounds, and how headlamp covers age. Passenger cars under 2032 mm wide, one lighted section. Angles: L and D negative. A test point is (h, v, min cd, max cd, group), 0 for none; a group meeting its sum may let single points fall under their minimums, as far as each table's footnotes allow. Read by eo-agents car_lamps; the shader reads the wgsl-named values after CM2 (plan 6.2).",
+  "records": [
+    {
+      "id": "car/j578/red",
+      "master": "emissive",
+      "source": "49 CFR 571.108 (FMVSS 108), eCFR as of 2025-01-01, S14.4.1.4.2.1 (SAE J578 red as the regulation writes it)",
+      "note": "Each edge is a half-plane [a, b, c]: a x + b y <= c in CIE 1931 (x, y). Every edge_ must hold; the spectral locus closes the box",
+      "params": {
+        "edge_yellow": {
+          "value": [0.0, 1.0, 0.33],
+          "note": "y = 0.33 (yellow boundary): y <= 0.33"
+        },
+        "edge_purple": {
+          "value": [-1.0, -1.0, -0.98],
+          "note": "y = 0.98 - x (purple boundary): x + y >= 0.98"
+        }
+      }
+    },
+    {
+      "id": "car/j578/amber",
+      "master": "emissive",
+      "source": "49 CFR 571.108 (FMVSS 108), eCFR as of 2025-01-01, S14.4.1.4.2.2 (SAE J578 yellow, amber)",
+      "note": "Half-planes as car/j578/red",
+      "params": {
+        "edge_red": {
+          "value": [0.0, -1.0, -0.39],
+          "note": "y = 0.39 (red boundary): y >= 0.39"
+        },
+        "edge_white": {
+          "value": [-0.67, -1.0, -0.79],
+          "note": "y = 0.79 - 0.67x (white boundary): y >= 0.79 - 0.67x"
+        },
+        "edge_green": {
+          "value": [-1.0, 1.0, -0.12],
+          "note": "y = x - 0.12 (green boundary): y <= x - 0.12"
+        }
+      }
+    },
+    {
+      "id": "car/j578/white",
+      "master": "emissive",
+      "source": "49 CFR 571.108 (FMVSS 108), eCFR as of 2025-01-01, S14.4.1.4.2.3 (SAE J578 white, achromatic)",
+      "note": "Half-planes as car/j578/red; at least one either_ must hold as well as every edge_",
+      "params": {
+        "edge_blue": {
+          "value": [-1.0, 0.0, -0.31],
+          "note": "x = 0.31 (blue boundary): x >= 0.31"
+        },
+        "edge_yellow": {
+          "value": [1.0, 0.0, 0.5],
+          "note": "x = 0.50 (yellow boundary): x <= 0.50"
+        },
+        "edge_green_top": {
+          "value": [0.0, 1.0, 0.44],
+          "note": "y = 0.44 (green boundary): y <= 0.44"
+        },
+        "edge_green": {
+          "value": [-0.64, 1.0, 0.15],
+          "note": "y = 0.15 + 0.64x (green boundary): y <= 0.15 + 0.64x"
+        },
+        "either_red": {
+          "value": [0.0, -1.0, -0.38],
+          "note": "y = 0.38 (red boundary): y >= 0.38, the lower edge right of x = 0.44",
+          "source": "derived: S14.4.1.4.2.3 lists six boundary lines; the region they bound has y = 0.38 as its lower edge right of x = 0.44 and the purple line left of it, so a colour lies above one of the two (UMTRI-2004-37 Fig. 4 p. 13 draws the SAE white box so)"
+        },
+        "either_purple": {
+          "value": [0.75, -1.0, -0.05],
+          "note": "y = 0.05 + 0.75x (purple boundary): y >= 0.05 + 0.75x, the lower edge left of x = 0.44",
+          "source": "derived: S14.4.1.4.2.3 lists six boundary lines; the region they bound has y = 0.38 as its lower edge right of x = 0.44 and the purple line left of it, so a colour lies above one of the two (UMTRI-2004-37 Fig. 4 p. 13 draws the SAE white box so)"
+        }
+      }
+    },
+    {
+      "id": "car/lamp/tail",
+      "master": "emissive",
+      "source": "49 CFR 571.108 (FMVSS 108), eCFR as of 2025-01-01, Table VIII (taillamp), one lighted section, passenger car; the table's graphic, Federal Register image ER08AU11.161 (eCFR serves it at /graphics/er08au11.161.gif)",
+      "note": "Channel M_TAIL (VehicleTaillamp). Red. Footnote 4: the maximum holds at H and above",
+      "params": {
+        "colour_box": {
+          "value": 1.0,
+          "source": "derived: 1 = car/j578/red (Table I-a: taillamps red)",
+          "note": "1 red, 2 amber, 3 white"
+        },
+        "chromaticity_xy": {
+          "value": [0.68, 0.32],
+          "source": "Sullivan and Flannagan, UMTRI-2000-7 (2000), p. 9: a red LED at (.680, .320), a filtered incandescent matched to it at (.678, .320)",
+          "note": "J578 red; inside the box (y 0.01 under 0.33, x + y 0.02 over 0.98) and the Display P3 red primary itself. An AlInGaP lamp of 617 nm dominant (Lumileds DS59 Table 2) converts to about (0.685, 0.315), also inside"
+        },
+        "test_points": {
+          "value": [-20, 5, 0.3, 18, 1, -20, -5, 0.3, 0, 1, -5, 10, 0.4, 18, 1, -5, -10, 0.4, 0, 1, -10, 5, 0.8, 18, 2, -10, 0, 0.8, 18, 2, -10, -5, 0.8, 0, 2, 0, 5, 1.8, 18, 3, -5, 0, 2.0, 18, 3, 0, 0, 2.0, 18, 3, 5, 0, 2.0, 18, 3, 0, -5, 1.8, 0, 3, 10, 5, 0.8, 18, 4, 10, 0, 0.8, 18, 4, 10, -5, 0.8, 0, 4, 5, 10, 0.4, 18, 5, 5, -10, 0.4, 0, 5, 20, 5, 0.3, 18, 5, 20, -5, 0.3, 0, 5],
+          "note": "(h, v, min cd, max cd, group), 0 = none"
+        },
+        "groups_min_cd": {
+          "value": [1.4, 2.4, 9.6, 2.4, 1.4],
+          "unit": "cd",
+          "note": "each group's sum, groups 1 to 5"
+        },
+        "design_cd": {
+          "value": 8.0,
+          "bounds": [2.0, 18.0],
+          "unit": "cd",
+          "wgsl": "AG_CAR_TAIL_CD",
+          "source": "estimate, measured in CM6: eo-render agents.rs TAIL_LAMP_CD (an LED tail lamp near the middle of 2-18 cd); eo-sky lights.rs REAR_TAIL_CD says 10",
+          "note": "on the axis (H-V); bounds: the table's H-V minimum and maximum"
+        },
+        "lens_area_m2": {
+          "value": 0.0125,
+          "unit": "m^2",
+          "wgsl": "AG_CAR_REAR_LENS_M2",
+          "source": "estimate, measured in CM6: eo-render agents.rs REAR_LAMP_LENS_M2, a 25 x 5 cm light guide; eo-sky lights.rs REAR_LENS_AREA_M2 says 0.03"
+        }
+      }
+    },
+    {
+      "id": "car/lamp/stop",
+      "master": "emissive",
+      "source": "49 CFR 571.108 (FMVSS 108), eCFR as of 2025-01-01, Table IX (stop lamp), one lighted section, passenger car; the table's graphic, Federal Register image ER08AU11.162 (eCFR serves it at /graphics/er08au11.162.gif); as printed in 49 CFR (10-1-24 edition, govinfo) p. 458",
+      "note": "Channel M_BRAKE (VehicleBrakeLamp), and M_TAIL while braking on bodies with one rear lens. Red",
+      "params": {
+        "colour_box": {
+          "value": 1.0,
+          "source": "derived: 1 = car/j578/red (Table I-a: stop lamps red)"
+        },
+        "chromaticity_xy": {
+          "value": [0.68, 0.32],
+          "source": "Sullivan and Flannagan, UMTRI-2000-7 (2000), p. 9: a red LED at (.680, .320), a filtered incandescent matched to it at (.678, .320)",
+          "note": "J578 red; inside the box (y 0.01 under 0.33, x + y 0.02 over 0.98) and the Display P3 red primary itself. An AlInGaP lamp of 617 nm dominant (Lumileds DS59 Table 2) converts to about (0.685, 0.315), also inside"
+        },
+        "test_points": {
+          "value": [-20, 5, 10, 0, 1, -20, -5, 10, 0, 1, -5, 10, 16, 0, 1, -5, -10, 16, 0, 1, -10, 5, 30, 0, 2, -10, 0, 40, 0, 2, -10, -5, 30, 0, 2, 0, 5, 70, 0, 3, -5, 0, 80, 0, 3, 0, 0, 80, 0, 3, 5, 0, 80, 0, 3, 0, -5, 70, 0, 3, 10, 5, 30, 0, 4, 10, 0, 40, 0, 4, 10, -5, 30, 0, 4, 5, 10, 16, 0, 5, 5, -10, 16, 0, 5, 20, 5, 10, 0, 5, 20, -5, 10, 0, 5],
+          "note": "(h, v, min cd, max cd, group), 0 = none; the maximum is max_cd"
+        },
+        "groups_min_cd": {
+          "value": [50, 100, 380, 100, 50],
+          "unit": "cd"
+        },
+        "max_cd": {
+          "value": 300.0,
+          "unit": "cd",
+          "note": "maximum photometric intensity, one lighted section"
+        },
+        "ratio_to_tail": {
+          "value": [3, 3, 3, 3, 3, 3, 3, 5, 5, 5, 5, 3, 3, 3, 3, 3, 3, 3, 3],
+          "note": "combined with a taillamp: stop over tail at each test point, in test_points' order (5L H and 5R H: 5 for passenger cars, the 3 before the slash being for vehicles 2032 mm or wider)"
+        },
+        "lens_area_min_m2": {
+          "value": 0.005,
+          "unit": "m^2",
+          "source": "49 CFR 571.108 (FMVSS 108), eCFR as of 2025-01-01, Table IV-a: stop lamp, single compartment, 5000 sq mm"
+        },
+        "design_cd": {
+          "value": 100.0,
+          "bounds": [80.0, 300.0],
+          "unit": "cd",
+          "wgsl": "AG_CAR_STOP_CD",
+          "source": "estimate, measured in CM6: eo-render agents.rs STOP_LAMP_CD (a single LED lamp, low in 80-300 cd); eo-sky lights.rs REAR_STOP_CD says 120"
+        }
+      }
+    },
+    {
+      "id": "car/lamp/high-mounted-stop",
+      "master": "emissive",
+      "source": "49 CFR 571.108 (FMVSS 108), eCFR as of 2025-01-01, Table XV (high-mounted stop lamp); the table's graphic, Federal Register image ER08AU11.166 (eCFR serves it at /graphics/er08au11.166.gif); as printed in 49 CFR (10-1-24 edition, govinfo) p. 465",
+      "note": "The fleet builder draws it (Lamp_CHMSL) with VehicleTaillamp, so today it lights as a tail lamp: CM6 gives it its own channel. Red",
+      "params": {
+        "colour_box": {
+          "value": 1.0,
+          "source": "derived: 1 = car/j578/red (Table I-a: high mounted stop lamp red)"
+        },
+        "chromaticity_xy": {
+          "value": [0.68, 0.32],
+          "source": "Sullivan and Flannagan, UMTRI-2000-7 (2000), p. 9: a red LED at (.680, .320), a filtered incandescent matched to it at (.678, .320)",
+          "note": "J578 red; inside the box (y 0.01 under 0.33, x + y 0.02 over 0.98) and the Display P3 red primary itself. An AlInGaP lamp of 617 nm dominant (Lumileds DS59 Table 2) converts to about (0.685, 0.315), also inside"
+        },
+        "test_points": {
+          "value": [0, 5, 25, 0, 1, -5, 0, 25, 0, 1, 0, 0, 25, 0, 1, 5, 0, 25, 0, 1, 0, -5, 25, 0, 1, 5, 5, 25, 0, 2, 10, 5, 16, 0, 2, 10, 0, 16, 0, 2, 10, -5, 16, 0, 2, 5, -5, 25, 0, 2, -5, 5, 25, 0, 3, -10, 5, 16, 0, 3, -10, 0, 16, 0, 3, -10, -5, 16, 0, 3, -5, -5, 25, 0, 3, -10, 10, 8, 0, 4, 0, 10, 16, 0, 4, 10, 10, 8, 0, 4],
+          "note": "(h, v, min cd, max cd, group), 0 = none"
+        },
+        "groups_min_cd": {
+          "value": [125, 98, 98, 32],
+          "unit": "cd"
+        },
+        "max_cd": {
+          "value": 160.0,
+          "unit": "cd",
+          "note": "footnote 4: not over any area larger than a 0.25 deg radius inside the rectangle 10U-10L, 10U-10R, 5D-10L, 5D-10R"
+        },
+        "lens_area_min_m2": {
+          "value": 0.002903,
+          "unit": "m^2",
+          "source": "49 CFR 571.108 (FMVSS 108), eCFR as of 2025-01-01, Table IV-b: high-mounted stop lamp, single lamp, 2903 sq mm"
+        },
+        "design_cd": {
+          "value": 50.0,
+          "bounds": [25.0, 160.0],
+          "unit": "cd",
+          "wgsl": "AG_CAR_HIGH_STOP_CD",
+          "source": "estimate, measured in CM6: twice the H-V minimum, inside the maximum"
+        }
+      }
+    },
+    {
+      "id": "car/lamp/turn-front",
+      "master": "emissive",
+      "source": "49 CFR 571.108 (FMVSS 108), eCFR as of 2025-01-01, Table VI-a (front turn signal lamp), base requirements, one lighted section; the table's graphic, Federal Register image ER04DE07.001 (eCFR serves it at /graphics/er04de07.001.gif); as printed in 49 CFR (10-1-24 edition, govinfo) p. 454",
+      "note": "Channel M_INDICATOR on the front half (VehicleIndicator), side repeaters too. Amber. No maximum in the table",
+      "params": {
+        "colour_box": {
+          "value": 2.0,
+          "source": "derived: 2 = car/j578/amber (Table I-a: front turn signal lamps amber)"
+        },
+        "chromaticity_xy": {
+          "value": [0.572, 0.427],
+          "source": "Sullivan and Flannagan, UMTRI-2000-7 (2000), p. 11: an amber LED at [.572, .427], an incandescent amber at [.573, .423]",
+          "note": "J578 amber; outside Display P3 and Rec. 2020 (near the spectral locus): mapped toward D65 onto P3 it lands at about (0.564, 0.424), still inside J578 (CM6 design, plan 6.2)"
+        },
+        "test_points": {
+          "value": [-20, 5, 25, 0, 1, -20, -5, 25, 0, 1, -5, 10, 40, 0, 1, -5, -10, 40, 0, 1, -10, 5, 75, 0, 2, -10, 0, 100, 0, 2, -10, -5, 75, 0, 2, 0, 5, 175, 0, 3, -5, 0, 200, 0, 3, 0, 0, 200, 0, 3, 5, 0, 200, 0, 3, 0, -5, 175, 0, 3, 10, 5, 75, 0, 4, 10, 0, 100, 0, 4, 10, -5, 75, 0, 4, 5, 10, 40, 0, 5, 5, -10, 40, 0, 5, 20, 5, 25, 0, 5, 20, -5, 25, 0, 5],
+          "note": "(h, v, min cd, max cd, group), 0 = none; base values, times the spacing multiplier"
+        },
+        "groups_min_cd": {
+          "value": [130, 250, 950, 250, 130],
+          "unit": "cd"
+        },
+        "spacing_multiplier_near_low_beam": {
+          "value": 2.5,
+          "source": "49 CFR 571.108 (FMVSS 108), eCFR as of 2025-01-01, S7.1.1.10.4(a): under 100 mm from a lower beam's lighted edge, the multiplier is 2.5 (Table VI-a's 2.5x columns)"
+        },
+        "lens_area_min_m2": {
+          "value": 0.0022,
+          "unit": "m^2",
+          "source": "49 CFR 571.108 (FMVSS 108), eCFR as of 2025-01-01, Table IV-a: front turn signal lamp, single compartment, 2200 sq mm"
+        },
+        "design_cd": {
+          "value": 500.0,
+          "bounds": [200.0, 2000.0],
+          "unit": "cd",
+          "wgsl": "AG_CAR_TURN_FRONT_CD",
+          "source": "estimate, measured in CM6: the base H-V minimum (200 cd) times the 2.5 a lamp within 100 mm of a low beam needs, as the fleet's corner lamps sit",
+          "note": "upper bound: an estimate, the table sets no maximum"
+        }
+      }
+    },
+    {
+      "id": "car/lamp/turn-rear",
+      "master": "emissive",
+      "source": "49 CFR 571.108 (FMVSS 108), eCFR as of 2025-01-01, Table VII (rear turn signal lamp), amber lamps, one lighted section, passenger car; the table's graphic, Federal Register image ER04DE07.003 (eCFR serves it at /graphics/er04de07.003.gif); as printed in 49 CFR (10-1-24 edition, govinfo) p. 456",
+      "note": "Channel M_INDICATOR on the rear half. Amber (red is allowed, Table I-a; a red one meets the stop lamp's numbers, Table VII's red columns)",
+      "params": {
+        "colour_box": {
+          "value": 2.0,
+          "source": "derived: 2 = car/j578/amber (Table I-a: rear turn signal lamps amber or red; amber recorded)"
+        },
+        "chromaticity_xy": {
+          "value": [0.572, 0.427],
+          "source": "Sullivan and Flannagan, UMTRI-2000-7 (2000), p. 11: an amber LED at [.572, .427], an incandescent amber at [.573, .423]",
+          "note": "J578 amber; outside Display P3 and Rec. 2020 (near the spectral locus): mapped toward D65 onto P3 it lands at about (0.564, 0.424), still inside J578 (CM6 design, plan 6.2)"
+        },
+        "test_points": {
+          "value": [-20, 5, 15, 0, 1, -20, -5, 15, 0, 1, -5, 10, 26, 0, 1, -5, -10, 26, 0, 1, -10, 5, 50, 0, 2, -10, 0, 65, 0, 2, -10, -5, 50, 0, 2, 0, 5, 110, 0, 3, -5, 0, 130, 0, 3, 0, 0, 130, 0, 3, 5, 0, 130, 0, 3, 0, -5, 110, 0, 3, 10, 5, 50, 0, 4, 10, 0, 65, 0, 4, 10, -5, 50, 0, 4, 5, 10, 26, 0, 5, 5, -10, 26, 0, 5, 20, 5, 15, 0, 5, 20, -5, 15, 0, 5],
+          "note": "(h, v, min cd, max cd, group), 0 = none; passenger-car values (before the slash)"
+        },
+        "groups_min_cd": {
+          "value": [80, 165, 610, 165, 80],
+          "unit": "cd"
+        },
+        "max_cd": {
+          "value": 750.0,
+          "unit": "cd",
+          "note": "amber, one lighted section"
+        },
+        "lens_area_min_m2": {
+          "value": 0.005,
+          "unit": "m^2",
+          "source": "49 CFR 571.108 (FMVSS 108), eCFR as of 2025-01-01, Table IV-a: rear turn signal lamp, single compartment, 5000 sq mm"
+        },
+        "design_cd": {
+          "value": 260.0,
+          "bounds": [130.0, 750.0],
+          "unit": "cd",
+          "wgsl": "AG_CAR_TURN_REAR_CD",
+          "source": "estimate, measured in CM6: twice the H-V minimum, inside the maximum"
+        }
+      }
+    },
+    {
+      "id": "car/lamp/side-marker-front",
+      "master": "emissive",
+      "source": "49 CFR 571.108 (FMVSS 108), eCFR as of 2025-01-01, Table X (side marker lamp), amber lamps",
+      "note": "No channel of its own today (the fleet's MarkerFront meshes, the cross-over's SideMarker_ in a lens material); lit with the tail lamps (Table I-a). Amber. Angles about the lamp's outward axis",
+      "params": {
+        "colour_box": {
+          "value": 2.0,
+          "source": "derived: 2 = car/j578/amber (Table I-a: front side marker lamps amber)"
+        },
+        "chromaticity_xy": {
+          "value": [0.572, 0.427],
+          "source": "Sullivan and Flannagan, UMTRI-2000-7 (2000), p. 11: an amber LED at [.572, .427], an incandescent amber at [.573, .423]",
+          "note": "J578 amber; outside Display P3 and Rec. 2020 (near the spectral locus): mapped toward D65 onto P3 it lands at about (0.564, 0.424), still inside J578 (CM6 design, plan 6.2)"
+        },
+        "test_points": {
+          "value": [-45, 10, 0.62, 0, 0, 0, 10, 0.62, 0, 0, 45, 10, 0.62, 0, 0, -45, 0, 0.62, 0, 0, 0, 0, 0.62, 0, 0, 45, 0, 0.62, 0, 0, -45, -10, 0.62, 0, 0, 0, -10, 0.62, 0, 0, 45, -10, 0.62, 0, 0],
+          "note": "(h, v, min cd, max cd, group): 45L, V, 45R at 10U, H, 10D"
+        },
+        "design_cd": {
+          "value": 1.24,
+          "bounds": [0.62, 10.0],
+          "unit": "cd",
+          "wgsl": "AG_CAR_MARKER_FRONT_CD",
+          "source": "estimate, measured in CM6: twice the minimum",
+          "note": "upper bound: an estimate, the table sets no maximum"
+        }
+      }
+    },
+    {
+      "id": "car/lamp/side-marker-rear",
+      "master": "emissive",
+      "source": "49 CFR 571.108 (FMVSS 108), eCFR as of 2025-01-01, Table X (side marker lamp), red lamps",
+      "note": "No channel of its own today (MarkerRear); lit with the tail lamps. Red",
+      "params": {
+        "colour_box": {
+          "value": 1.0,
+          "source": "derived: 1 = car/j578/red (Table I-a: rear side marker lamps red)"
+        },
+        "chromaticity_xy": {
+          "value": [0.68, 0.32],
+          "source": "Sullivan and Flannagan, UMTRI-2000-7 (2000), p. 9: a red LED at (.680, .320), a filtered incandescent matched to it at (.678, .320)",
+          "note": "J578 red; inside the box (y 0.01 under 0.33, x + y 0.02 over 0.98) and the Display P3 red primary itself. An AlInGaP lamp of 617 nm dominant (Lumileds DS59 Table 2) converts to about (0.685, 0.315), also inside"
+        },
+        "test_points": {
+          "value": [-45, 10, 0.25, 0, 0, 0, 10, 0.25, 0, 0, 45, 10, 0.25, 0, 0, -45, 0, 0.25, 0, 0, 0, 0, 0.25, 0, 0, 45, 0, 0.25, 0, 0, -45, -10, 0.25, 0, 0, 0, -10, 0.25, 0, 0, 45, -10, 0.25, 0, 0],
+          "note": "(h, v, min cd, max cd, group): 45L, V, 45R at 10U, H, 10D"
+        },
+        "design_cd": {
+          "value": 0.5,
+          "bounds": [0.25, 10.0],
+          "unit": "cd",
+          "wgsl": "AG_CAR_MARKER_REAR_CD",
+          "source": "estimate, measured in CM6: twice the minimum",
+          "note": "upper bound: an estimate, the table sets no maximum"
+        }
+      }
+    },
+    {
+      "id": "car/lamp/reverse",
+      "master": "emissive",
+      "source": "49 CFR 571.108 (FMVSS 108), eCFR as of 2025-01-01, Table XII (backup lamp), two lamp systems, each lamp; the table's graphic, Federal Register image ER08AU11.164 (eCFR serves it at /graphics/er08au11.164.gif); as printed in 49 CFR (10-1-24 edition, govinfo) p. 461",
+      "note": "Channel M_REVERSE (VehicleReverse), one in each tail lamp (the fleet builders' Lamp_Tail_<side> optics). White. A single-lamp system needs twice each minimum and may reach 600 cd",
+      "params": {
+        "colour_box": {
+          "value": 3.0,
+          "source": "derived: 3 = car/j578/white (Table I-a: backup lamp white)"
+        },
+        "chromaticity_xy": {
+          "value": [0.33, 0.34],
+          "source": "estimate, measured in CM6: an LED reverse lamp taken as the LED forward-lighting emitter's white (LUW HWQP p. 5)"
+        },
+        "test_points": {
+          "value": [-45, 5, 15, 300, 1, -45, 0, 15, 300, 1, -45, -5, 15, 0, 1, -30, 0, 25, 300, 2, -30, -5, 25, 0, 2, -10, 10, 10, 300, 3, -10, 5, 20, 300, 3, 0, 10, 15, 300, 3, 0, 5, 25, 300, 3, 10, 10, 10, 300, 3, 10, 5, 20, 300, 3, -10, 0, 50, 300, 4, -10, -5, 50, 0, 4, 0, 0, 80, 300, 4, 0, -5, 80, 0, 4, 10, 0, 50, 300, 4, 10, -5, 50, 0, 4, 30, 0, 25, 300, 5, 30, -5, 25, 0, 5, 45, 5, 15, 300, 6, 45, 0, 15, 300, 6, 45, -5, 15, 0, 6],
+          "note": "(h, v, min cd, max cd, group), 0 = none; the maximum (300, the value before the slash) holds at H and above"
+        },
+        "groups_min_cd": {
+          "value": [45, 50, 100, 360, 50, 45],
+          "unit": "cd"
+        },
+        "design_cd": {
+          "value": 160.0,
+          "bounds": [80.0, 300.0],
+          "unit": "cd",
+          "wgsl": "AG_CAR_REVERSE_CD",
+          "source": "estimate, measured in CM6: twice a two-lamp system's H-V minimum (80 cd), inside its 300 cd maximum"
+        }
+      }
+    },
+    {
+      "id": "car/lamp/plate",
+      "master": "emissive",
+      "source": "49 CFR 571.108 (FMVSS 108), eCFR as of 2025-01-01, S7.7.13 (license plate lamp photometry, tested per S14.2.2 at the Figure 19 stations)",
+      "note": "No material today: agents_draw.wgsl lights the rear plate as AG_CAR_PLATE_LAMP x the tail lamps' intensity. White. The regulation sets illuminance on the plate, not intensity",
+      "params": {
+        "colour_box": {
+          "value": 3.0,
+          "source": "derived: 3 = car/j578/white (Table I-a: license plate lamp white)"
+        },
+        "chromaticity_xy": {
+          "value": [0.33, 0.34],
+          "source": "estimate, measured in CM6: an LED plate lamp taken as the LED emitter's white; a W5W bulb would sit near CIE illuminant A (0.4476, 0.4074)"
+        },
+        "illuminance_min_lx": {
+          "value": 8.0,
+          "unit": "lx",
+          "source": "49 CFR 571.108 (FMVSS 108), eCFR as of 2025-01-01, S7.7.13.2: no less than 8 lx at each test station"
+        },
+        "uniformity_max": {
+          "value": 20.0,
+          "source": "49 CFR 571.108 (FMVSS 108), eCFR as of 2025-01-01, S7.7.13.3: the mean of the two highest stations over the mean of the two lowest, at most 20:1"
+        },
+        "design_lx": {
+          "value": 16.0,
+          "bounds": [8.0, 160.0],
+          "unit": "lx",
+          "wgsl": "AG_CAR_PLATE_LX",
+          "source": "estimate, measured in CM6: twice the minimum at the plate's centre",
+          "note": "upper bound: the 20:1 uniformity over the 8 lx floor"
+        }
+      }
+    },
+    {
+      "id": "car/lamp/parking",
+      "master": "emissive",
+      "source": "49 CFR 571.108 (FMVSS 108), eCFR as of 2025-01-01, Table XIV (parking lamp); the table's graphic, Federal Register image ER08AU11.165 (eCFR serves it at /graphics/er08au11.165.gif)",
+      "note": "No channel of its own today (front position light, often the DRL dimmed). Amber or white (Table I-a); amber recorded",
+      "params": {
+        "colour_box": {
+          "value": 2.0,
+          "source": "derived: 2 = car/j578/amber (Table I-a: parking lamps amber or white)"
+        },
+        "chromaticity_xy": {
+          "value": [0.572, 0.427],
+          "source": "Sullivan and Flannagan, UMTRI-2000-7 (2000), p. 11: an amber LED at [.572, .427], an incandescent amber at [.573, .423]",
+          "note": "J578 amber; outside Display P3 and Rec. 2020 (near the spectral locus): mapped toward D65 onto P3 it lands at about (0.564, 0.424), still inside J578 (CM6 design, plan 6.2)"
+        },
+        "test_points": {
+          "value": [-20, 5, 0.4, 125, 1, -20, -5, 0.4, 250, 1, -5, 10, 0.8, 125, 1, -5, -10, 0.8, 250, 1, -10, 5, 0.8, 125, 2, -10, 0, 1.4, 125, 2, -10, -5, 0.8, 250, 2, 0, 5, 2.8, 125, 3, -5, 0, 3.6, 125, 3, 0, 0, 4.0, 125, 3, 5, 0, 3.6, 125, 3, 0, -5, 2.8, 250, 3, 10, 5, 0.8, 125, 4, 10, 0, 1.4, 125, 4, 10, -5, 0.8, 250, 4, 5, 10, 0.8, 125, 5, 5, -10, 0.8, 250, 5, 20, 5, 0.4, 125, 5, 20, -5, 0.4, 250, 5],
+          "note": "(h, v, min cd, max cd, group), 0 = none"
+        },
+        "groups_min_cd": {
+          "value": [2.4, 3.0, 16.8, 3.0, 2.4],
+          "unit": "cd"
+        },
+        "design_cd": {
+          "value": 8.0,
+          "bounds": [4.0, 125.0],
+          "unit": "cd",
+          "wgsl": "AG_CAR_PARKING_CD",
+          "source": "estimate, measured in CM6: twice the H-V minimum"
+        }
+      }
+    },
+    {
+      "id": "car/lamp/drl",
+      "master": "emissive",
+      "source": "49 CFR 571.108 (FMVSS 108), eCFR as of 2025-01-01, S7.10.13 (daytime running lamp photometry, tested per S14.2.4)",
+      "note": "Channel M_DRL (VehicleDRL). White, white to yellow, selective yellow or yellow (Table I-a); white recorded. A lower beam run as a DRL, or an upper beam of at most 7,000 cd at H-V mounted at most 864 mm high, is exempt",
+      "params": {
+        "colour_box": {
+          "value": 3.0,
+          "source": "derived: 3 = car/j578/white (Table I-a: DRL white to yellow; white recorded)"
+        },
+        "chromaticity_xy": {
+          "value": [0.33, 0.34],
+          "source": "estimate, measured in CM6: an LED DRL taken as the LED forward-lighting emitter's white (LUW HWQP p. 5)"
+        },
+        "test_points": {
+          "value": [0, 0, 500, 3000, 0],
+          "note": "H-V: at least 500 cd; no more than 3,000 cd anywhere in the beam (max_cd)"
+        },
+        "max_cd": {
+          "value": 3000.0,
+          "unit": "cd"
+        },
+        "design_cd": {
+          "value": 700.0,
+          "bounds": [500.0, 3000.0],
+          "unit": "cd",
+          "source": "UN ECE R87: a daytime running lamp gives 400-1200 cd on its axis; 700 is inside (eo-render agents.rs DRL_CD, CM2's car/master/emissive drl_cd)",
+          "note": "no wgsl: CM2's car/master/emissive drl_cd already carries the value the shader reads"
+        }
+      }
+    },
+    {
+      "id": "car/lamp/low-beam",
+      "master": "emissive",
+      "source": "49 CFR 571.108 (FMVSS 108), eCFR as of 2025-01-01, Table XIX-a (headlamp lower beam), column LB2M (the lower beam Tables II-c and II-d pair with UB2 in a two-lamp system); the table's graphic, Federal Register image ER08AU11.167 (eCFR serves it at /graphics/er08au11.167.gif); as printed in 49 CFR (10-1-24 edition, govinfo) p. 469",
+      "note": "Channel M_HEAD (VehicleHeadlamp). White. A range (1R to 3R, 1.5L to L) is recorded by its ends, L or R alone as 90; the zone 10U to 90U, 90L to 90R by its lower corners and centre",
+      "params": {
+        "colour_box": {
+          "value": 3.0,
+          "source": "derived: 3 = car/j578/white (Table I-a: lower beam headlamps white)"
+        },
+        "chromaticity_xy": {
+          "value": [0.33, 0.34],
+          "source": "ams-OSRAM LUW HWQP (OSLON Black Flat, forward lighting) datasheet v1.12, p. 5: typical Cx 0.33, Cy 0.34",
+          "note": "about 5,600 K; inside J578 white. Seven tungsten-halogen sources average about (0.428, 0.405) (UMTRI-2004-37 Fig. 4 p. 13, read from the graph)"
+        },
+        "test_points": {
+          "value": [-90, 10, 0, 125, 0, 0, 10, 0, 125, 0, 90, 10, 0, 125, 0, -8, 4, 64, 0, 0, 8, 4, 64, 0, 0, -4, 2, 135, 0, 0, 1, 1.5, 200, 0, 0, 3, 1.5, 200, 0, 0, 1, 1.5, 0, 1400, 0, 90, 1.5, 0, 1400, 0, -1.5, 1, 0, 700, 0, -90, 1, 0, 700, 0, -1.5, 0.5, 0, 1000, 0, -90, 0.5, 0, 1000, 0, 1, 0.5, 500, 2700, 0, 3, 0.5, 500, 2700, 0, -4, 0, 135, 0, 0, -8, 0, 64, 0, 0, -1.5, -0.5, 0, 3000, 0, -90, -0.5, 0, 3000, 0, 1.5, -0.5, 10000, 20000, 0, -6, -1, 1000, 0, 0, 2, -1.5, 15000, 0, 0, -9, -1.5, 1000, 0, 0, 9, -1.5, 1000, 0, 0, -15, -2, 850, 0, 0, 15, -2, 850, 0, 0, 4, -4, 0, 12500, 0],
+          "note": "(h, v, min cd, max cd, group), 0 = none"
+        },
+        "design_cd": {
+          "value": 20000.0,
+          "bounds": [15000.0, 20000.0],
+          "unit": "cd",
+          "wgsl": "AG_CAR_LOW_BEAM_CD",
+          "source": "UN ECE Regulation 112 class B low beams, 15,000-30,000 cd at the hot spot, as eo-sky photometry::LOW_BEAM_PEAK_CD cites it",
+          "note": "the hot spot near 0.5D-1.5D, 1.5R-2R; bounds: LB2M's 1.5D 2R minimum and 0.5D 1.5R maximum"
+        }
+      }
+    },
+    {
+      "id": "car/lamp/high-beam",
+      "master": "emissive",
+      "source": "49 CFR 571.108 (FMVSS 108), eCFR as of 2025-01-01, Table XVIII (headlamp upper beam), column UB2 (the upper beam of the two-lamp systems of Tables II-c and II-d); the table's graphic, Federal Register image ER04DE07.012 (eCFR serves it at /graphics/er04de07.012.gif); as printed in 49 CFR (10-1-24 edition, govinfo) p. 468",
+      "note": "No channel of its own today (M_HEAD is the low beam). White",
+      "params": {
+        "colour_box": {
+          "value": 3.0,
+          "source": "derived: 3 = car/j578/white (Table I-a: upper beam headlamps white)"
+        },
+        "chromaticity_xy": {
+          "value": [0.33, 0.34],
+          "source": "ams-OSRAM LUW HWQP (OSLON Black Flat, forward lighting) datasheet v1.12, p. 5: typical Cx 0.33, Cy 0.34",
+          "note": "about 5,600 K; inside J578 white. Seven tungsten-halogen sources average about (0.428, 0.405) (UMTRI-2004-37 Fig. 4 p. 13, read from the graph)"
+        },
+        "test_points": {
+          "value": [0, 2, 1500, 0, 0, -3, 1, 5000, 0, 0, 3, 1, 5000, 0, 0, 0, 0, 40000, 75000, 0, -3, 0, 15000, 0, 0, 3, 0, 15000, 0, 0, -6, 0, 5000, 0, 0, 6, 0, 5000, 0, 0, -9, 0, 3000, 0, 0, 9, 0, 3000, 0, 0, -12, 0, 1500, 0, 0, 12, 0, 1500, 0, 0, 0, -1.5, 5000, 0, 0, -9, -1.5, 2000, 0, 0, 9, -1.5, 2000, 0, 0, 0, -2.5, 2500, 0, 0, -12, -2.5, 1000, 0, 0, 12, -2.5, 1000, 0, 0, 0, -4, 0, 12000, 0],
+          "note": "(h, v, min cd, max cd, group), 0 = none"
+        },
+        "design_cd": {
+          "value": 50000.0,
+          "bounds": [40000.0, 75000.0],
+          "unit": "cd",
+          "wgsl": "AG_CAR_HIGH_BEAM_CD",
+          "source": "estimate, measured in CM6: inside UB2's H-V 40,000-75,000 cd"
+        }
+      }
+    },
+    {
+      "id": "car/lamp-cover/headlamp-age",
+      "master": "glass",
+      "source": "Pupovac, Roppel and Helmig, ISAL 2025 proceedings (TU Darmstadt, CC BY 4.0, doi 10.26083/tuprints-00030855), Table 1 p. 5: 1.5 mm plates re-moulded from shredded coated headlamp covers",
+      "note": "How a polycarbonate headlamp cover with its hard coat yellows and hazes. Haze and transmittance as fractions; YI is ASTM E313's yellowness index. A cohort is the cars' build years",
+      "params": {
+        "transmittance_new": {
+          "value": 0.89,
+          "bounds": [0.0, 1.0],
+          "note": "primary polycarbonate, 1.5 mm"
+        },
+        "yellowness_new": {
+          "value": 1.0
+        },
+        "haze_new": {
+          "value": 0.01,
+          "bounds": [0.0, 1.0]
+        }
+      },
+      "age": {
+        "cohort_build_years": {
+          "value": [1990, 2001, 2002, 2006, 2007, 2018],
+          "note": "three cohorts, first and last build year each"
+        },
+        "cohort_transmittance": {
+          "value": [0.79, 0.72, 0.81],
+          "bounds": [0.0, 1.0],
+          "note": "covers built 1990-2001, 2002-2006, 2007-2018 (the coating partly delaminated in the older two)"
+        },
+        "cohort_yellowness": {
+          "value": [17.0, 25.0, 8.0]
+        },
+        "cohort_haze": {
+          "value": [0.18, 0.42, 0.35],
+          "bounds": [0.0, 1.0]
+        },
+        "florida_years": {
+          "value": [0, 1, 1.5, 2, 2.5, 3],
+          "unit": "years",
+          "source": "Haubrich, Mordhorst and Slocum, RadTech 2012, 'Radiation Curable Hardcoats with Generally Improved Weathering Performance', Fig. 6 p. 5: the standard three-year hard coat (STDHC) on polycarbonate panels, Florida, 45 deg"
+        },
+        "florida_haze": {
+          "value": [0.005, 0.014, 0.025, 0.031, 0.029, 0.0425],
+          "bounds": [0.0, 1.0],
+          "source": "measured: read from the graph of Haubrich, Mordhorst and Slocum, RadTech 2012, 'Radiation Curable Hardcoats with Generally Improved Weathering Performance', Fig. 6 p. 5, STDHC (about 0.002)"
+        },
+        "florida_yellowness": {
+          "value": [0.55, 0.6, 1.1, 1.15, 1.45, 1.75],
+          "source": "measured: read from the graph of Haubrich, Mordhorst and Slocum, RadTech 2012, 'Radiation Curable Hardcoats with Generally Improved Weathering Performance', Fig. 6 p. 5, STDHC (about 0.1)"
+        },
+        "xenon_kj_m2": {
+          "value": [0, 2000, 3000, 4200, 5500, 6600, 8400, 9500, 10800, 11700, 12900],
+          "unit": "kJ/m^2",
+          "source": "Haubrich, Mordhorst and Slocum, RadTech 2012, 'Radiation Curable Hardcoats with Generally Improved Weathering Performance', Fig. 5 p. 5: STDHC under the modified ASTM G155 xenon cycle (Gmod), UV dose"
+        },
+        "xenon_haze": {
+          "value": [0.005, 0.009, 0.0095, 0.0165, 0.021, 0.0165, 0.02, 0.0305, 0.0385, 0.0525, 0.098],
+          "bounds": [0.0, 1.0],
+          "source": "measured: read from the graph of Haubrich, Mordhorst and Slocum, RadTech 2012, 'Radiation Curable Hardcoats with Generally Improved Weathering Performance', Fig. 5 p. 5, STDHC (about 0.002)"
+        },
+        "xenon_yellowness": {
+          "value": [0.4, 0.55, 0.6, 0.75, 1.05, 1.2, 1.65, 1.95, 2.8, 3.4, 3.4],
+          "source": "measured: read from the graph of Haubrich, Mordhorst and Slocum, RadTech 2012, 'Radiation Curable Hardcoats with Generally Improved Weathering Performance', Fig. 5 p. 5, STDHC (about 0.1); the last point repeats 11,700's, as the paper says haze and cracks spoiled the reading past it"
+        },
+        "florida_uv_kj_m2_per_year": {
+          "value": 2800.0,
+          "unit": "kJ/m^2",
+          "source": "Haubrich, Mordhorst and Slocum, RadTech 2012, 'Radiation Curable Hardcoats with Generally Improved Weathering Performance', p. 4: Gmod correlates with Florida weathering by dose, 1 year = 2,800 kJ/m^2, at least over three years"
+        },
+        "arizona_over_florida_uv": {
+          "value": 1.2,
+          "source": "Q-Lab LL-9025, Outdoor Weathering Exposure Procedures, p. 1: Arizona's solar and UV about 20 % over Florida's"
+        },
+        "haze_7pct_at_kj_m2": {
+          "value": 12200.0,
+          "unit": "kJ/m^2",
+          "source": "derived: Haubrich, Mordhorst and Slocum, RadTech 2012, 'Radiation Curable Hardcoats with Generally Improved Weathering Performance', Fig. 5 (xenon, STDHC): haze 5.25 % at 11,700 and 9.8 % at 12,900 kJ/m^2, 7 % between by a straight line, about 4.4 Florida years"
+        },
+        "ameca_haze_max": {
+          "value": 0.07,
+          "bounds": [0.0, 1.0],
+          "source": "Haubrich, Mordhorst and Slocum, RadTech 2012, 'Radiation Curable Hardcoats with Generally Improved Weathering Performance', p. 1: AMECA's headlamp coating limit after 3 years in Florida or Arizona, haze under 7 %"
+        },
+        "ameca_yellowness_max": {
+          "value": 4.0,
+          "source": "Haubrich, Mordhorst and Slocum, RadTech 2012, 'Radiation Curable Hardcoats with Generally Improved Weathering Performance', p. 1: and yellowness index under 4"
+        },
+        "fmvss_haze_max": {
+          "value": 0.3,
+          "bounds": [0.0, 1.0],
+          "source": "49 CFR 571.108 (FMVSS 108), eCFR as of 2025-01-01, S14.4.2.2.4.1(a): after 3 years outdoors, haze at most 30 % for outer lenses"
+        },
+        "fmvss_transmittance_change_max": {
+          "value": 0.25,
+          "bounds": [0.0, 1.0],
+          "source": "49 CFR 571.108 (FMVSS 108), eCFR as of 2025-01-01, S14.4.2.2.4.4: luminous transmittance changed by at most 25 % (CIE illuminant A)"
+        },
+        "yellowing_onset_years": {
+          "value": [3, 7],
+          "unit": "years",
+          "source": "AAA Automotive Research Center, Headlamp Lens Deterioration (2018), abstract p. 1: polycarbonate covers begin to yellow at five years of age, plus or minus two"
+        },
+        "beam_output_deteriorated": {
+          "value": 0.2243,
+          "bounds": [0.0, 1.0],
+          "source": "AAA, Headlamp Lens Deterioration (2018), p. 14: four used low beams from 2007 Chevrolet Malibus and Nissan Altimas, deteriorated, averaged 22.43 % of the new (OEM) lamp's output",
+          "note": "beam output, not the cover's transmittance: yellowing, haze and lost cut-off together"
+        },
+        "beam_output_restored": {
+          "value": [0.692, 0.734],
+          "bounds": [0.0, 1.0],
+          "source": "AAA, Headlamp Lens Deterioration (2018), p. 1: after restoration, 69.2 % (do it yourself) and 73.4 % (professional)"
+        }
+      }
+    }
+  ]
+}
