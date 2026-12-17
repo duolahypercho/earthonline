@@ -1740,13 +1740,13 @@
   {
    "layer": "native/eo-agents/data/car-age.json",
    "files": 1,
-   "bytes": 36947,
-   "sha256": "299862a02028c5b26f200cfde6f0ea5983d566955d60f73fb9b4fe8e451059fd",
+   "bytes": 43170,
+   "sha256": "73b23d1f20f490f947fd03002a6a6c8e7e125aae9922b532be9a14d23d0a6a7e",
    "notice": "native/eo-agents/data/car-age.NOTICE.txt",
    "licences": [
     "Apache-2.0"
    ],
-   "recorded_output_sha256": "299862a02028c5b26f200cfde6f0ea5983d566955d60f73fb9b4fe8e451059fd",
+   "recorded_output_sha256": "73b23d1f20f490f947fd03002a6a6c8e7e125aae9922b532be9a14d23d0a6a7e",
    "digest_matches_notice": true,
    "retrieved": null,
    "builder": null,
@@ -1785,13 +1785,13 @@
   {
    "layer": "native/eo-agents/data/car-decal-frames.json",
    "files": 1,
-   "bytes": 83044,
-   "sha256": "cfbf666cdd5782a921c87381c1e0b797337171bc0f80f6f2ed578fafebc19a57",
+   "bytes": 83766,
+   "sha256": "640bdb1eb03b298cc5963f40539374e65ed68529e27cc78c75378bc192c88ad0",
    "notice": "native/eo-agents/data/car-decal-frames.NOTICE.txt",
    "licences": [
     "Apache-2.0"
    ],
-   "recorded_output_sha256": "cfbf666cdd5782a921c87381c1e0b797337171bc0f80f6f2ed578fafebc19a57",
+   "recorded_output_sha256": "640bdb1eb03b298cc5963f40539374e65ed68529e27cc78c75378bc192c88ad0",
    "digest_matches_notice": true,
    "retrieved": null,
    "builder": null,
