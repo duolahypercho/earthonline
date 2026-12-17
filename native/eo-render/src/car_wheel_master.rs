@@ -1,11 +1,16 @@
 //! (`--car-wheel-master`; CM7 of Docs/CAR-MATERIALS-PLAN.md, section 7.2) The wheels from
 //! their records and the tyres' baked tread and sidewall maps.
 //!
-//! Off by default; off, every shader text and every resource this module touches is as
-//! before, byte for byte: the shader's additions sit in `// sf:CAR_WHEEL_MASTER+` blocks
-//! (look.rs `sf_select` strips them), the `AG_CM7_*` constants they declare are left
-//! undeclared (car_records skips them), the agents' group 2 keeps its bindings, and the
-//! rotor bake is `rotor::bake`.
+//! Off by default; off, every shader text is as before, byte for byte, and so is every
+//! frame: the shader's additions sit in `// sf:CAR_WHEEL_MASTER+` blocks (look.rs
+//! `sf_select` strips them, and keeps them only in modules with `--car-materials`, as
+//! `CAR_GLASS`), the `AG_CM7_*` constants they declare are left undeclared (car_records
+//! skips them), and the rotor bake is `rotor::bake`. The tyres' maps and table (group 2,
+//! 23 and 24) are bound whenever the cars draw with materials, the switch on or off, so
+//! a running game can turn the switch on by building its pipelines again, with no
+//! restart: off, that is their GPU bytes (about 16 MB, BC7) and their load from the cache
+//! (about 15 ms), and nothing reads them. The rotor bake follows the switch at load only:
+//! pipelines turned on later keep the off bake's cleared track.
 //!
 //! On:
 //! - The tyres (agents_draw.wgsl `ag_cm7_tyre`): each body the tread list measured
@@ -30,7 +35,7 @@
 //!
 //! Group 2 bindings 23 (the maps: a 12-layer array, type x {tread, sidewall} x {normal,
 //! occlusion}) and 24 (the table: `TABLE_WIDTH` RGBA32F texels a row; per model
-//! `MODEL_TEXELS` directory texels, then `TYRE_TEXELS` per tyre). Only with the switch.
+//! `MODEL_TEXELS` directory texels, then `TYRE_TEXELS` per tyre). With `--car-materials`.
 
 use anyhow::{Context, Result, anyhow};
 use eo_agents::automotive::treads::{self, TYPES, TreadState, Treads};
@@ -197,10 +202,11 @@ fn repo_root() -> PathBuf {
     native.parent().map(Path::to_path_buf).unwrap_or(native)
 }
 
-/// With the switch, the tyres' maps and table for `lib` (None without it). Maps that are
-/// not fetched, or that fail, leave their tyres drawn without them and one line saying so.
-pub(crate) fn wheel_maps(d: &wgpu::Device, q: &wgpu::Queue, lib: &Library) -> Option<WheelMaps> {
-    if !car_wheel_master() {
+/// With `car_materials` (the cars drawn with materials, the switch on or off), the tyres'
+/// maps and table for `lib`; None without (no binding, the layouts as before). Maps that
+/// are not fetched, or that fail, leave their tyres drawn without them and one line saying so.
+pub(crate) fn wheel_maps(d: &wgpu::Device, q: &wgpu::Queue, lib: &Library, car_materials: bool) -> Option<WheelMaps> {
+    if !car_materials {
         return None;
     }
     let t0 = std::time::Instant::now();
@@ -256,10 +262,12 @@ pub(crate) fn wheel_maps(d: &wgpu::Device, q: &wgpu::Queue, lib: &Library) -> Op
     let bytes = map_bytes + table.texels.len() as u64 * 16;
     let kinds: Vec<&str> = TYPES.iter().zip(present).filter(|(_, p)| *p).map(|(k, _)| *k).collect();
     eprintln!(
-        "car wheel master: on: tyre maps of {} ({} bodies measured, {} tyres mapped; {:.1} MB {}, {} in {:.0} ms){}",
+        "car wheel master ({}): tyre maps of {} bound ({} bodies measured, {} tyres mapped; {} bytes, {:.1} MB {}, {} in {:.0} ms){}",
+        if car_wheel_master() { "on" } else { "off, bound for the lab" },
         if kinds.is_empty() { "no type".to_string() } else { kinds.join(", ") },
         table.bodies,
         table.tyres,
+        bytes,
         bytes as f64 / 1048576.0,
         if bc { "BC7" } else { "RGBA8" },
         if from_cache { "from the cache" } else { "built" },

@@ -2545,8 +2545,9 @@ impl AgentsGpu {
             view_dimension: wgpu::TextureViewDimension::D2, multisampled: false,
         });
         let glass_binding = glass_frames.as_ref().map(|v| wgpu::BindGroupEntry { binding: 21, resource: wgpu::BindingResource::TextureView(v) });
-        // (`--car-wheel-master`, CM7) the tyres' maps and table at 23 and 24; no binding without it
-        let wheel_maps = crate::car_wheel_master::wheel_maps(d, q, lib);
+        // (`--car-wheel-master`, CM7) the tyres' maps and table at 23 and 24 with `--car-materials`,
+        // the switch on or off (the lab turns it on live); no binding without materials
+        let wheel_maps = crate::car_wheel_master::wheel_maps(d, q, lib, look.options.car_materials > 0);
         tex_bytes += wheel_maps.as_ref().map_or(0, |w| w.bytes);
         let wheel_slots: Vec<_> = wheel_maps.iter().flat_map(|_| crate::car_wheel_master::WheelMaps::layout_entries()).collect();
         let wheel_binds: Vec<_> = wheel_maps.iter().flat_map(|w| w.entries()).collect();
