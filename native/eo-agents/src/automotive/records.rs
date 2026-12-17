@@ -14,8 +14,11 @@
 //!
 //! Read once, at first use, through `eo_data::tables` (inside the build's folder the
 //! checkout's file, else the binary's copy in eo-builtin). [`reload`] swaps in an edited
-//! table while the game runs, after the same checks; it may change values, not which
-//! instances there are or their order (a cooked binding indexes them).
+//! table after the same checks; it may change values, not which instances there are or
+//! their order (a cooked binding indexes them). What reads the table after a reload
+//! sees it (the car shader's constants when its pipelines are next built); rows an
+//! already-cooked library bound keep their values (the plan's decision 10). The live
+//! preview reads a watched copy instead (eo-render `car_records`).
 
 use super::{Instance, Master, SLOTS};
 use anyhow::{Context, Result, anyhow, bail, ensure};

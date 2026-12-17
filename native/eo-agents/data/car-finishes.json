@@ -44,7 +44,7 @@
       "master": "decal",
       "note": "(--muni-livery) the city bus's livery, silver with red bands",
       "params": {
-        "silver": {"value": "#A6ABAF", "wgsl": "AG_MUNI_SILVER_SRGB", "source": "measured: the catalogue's own silver paint (eo-agents/data/agents-js.json paint_sets, #a6abaf)", "note": "sRGB, byte / 255"},
+        "silver": {"value": "#A6ABAF", "wgsl": "AG_MUNI_SILVER_SRGB", "source": "derived: the catalogue's own silver paint (eo-agents/data/agents-js.json paint_sets, #a6abaf)", "note": "sRGB, byte / 255"},
         "red_chroma": {
           "value": [1.0, 0.149, 0.2],
           "wgsl": "AG_MUNI_RED_CHROMA",
@@ -104,7 +104,7 @@
         "drl_cd": {
           "value": 700.0,
           "unit": "cd",
-          "source": "UN ECE R87: a daytime running lamp gives 400-1200 cd on its axis; 700 is inside",
+          "source": "estimate, measured in CM6: inside UN ECE R87's 400-1200 cd for a daytime running lamp on its axis",
           "note": "agents.rs car_wgsl: AG_CAR_DRL_DAY = drl_cd / drl_lens_m2, in the rig's radiance units"
         },
         "drl_lens_m2": {"value": 0.006, "unit": "m^2", "source": "estimate, measured in CM6", "note": "a 30 x 2 cm LED light guide"}
@@ -213,7 +213,7 @@
       "note": "(--car-panels) pressed chrome badges",
       "params": {
         "flat": {"value": 0.86, "wgsl": "AG_CAR_BADGE_FLAT", "source": "estimate, measured in CM4", "note": "a pressed emblem's face is flat to this share of its radius"},
-        "bevel_rad": {"value": 1.05, "wgsl": "AG_CAR_BADGE_BEVEL", "source": "derived: the rim's tilt at the edge, 60 degrees (1.05 rad)"},
+        "bevel_rad": {"value": 1.05, "wgsl": "AG_CAR_BADGE_BEVEL", "source": "estimate, measured in CM4", "note": "the rim's tilt at the edge, 60 degrees (1.05 rad)"},
         "polish_rough": {"value": 0.06, "wgsl": "AG_CAR_BADGE_POLISH", "source": "estimate, measured in CM4", "note": "the polished chrome's roughness"},
         "satin_rough": {"value": 0.3, "wgsl": "AG_CAR_BADGE_SATIN", "source": "estimate, measured in CM4", "note": "the satin field's roughness"}
       }
@@ -254,7 +254,7 @@
         "far_map_min": {"value": 0.002, "wgsl": "AG_CAR_FAR_MAP_MIN", "source": "estimate, measured in CM4", "note": "a far light's reflection under this share of the exposure's white skips its map"},
         "far_aa": {"value": 4.0, "wgsl": "AG_CAR_FAR_AA", "source": "estimate, measured in CM4", "note": "the far lights' lobe's anti-aliasing variance on paint, x aa_variance"},
         "far_tail": {"value": 316.0, "wgsl": "AG_CAR_FAR_TAIL", "source": "derived: sqrt(1e5) = 316, where the widened GGX lobe falls under 1e-5 of its peak"},
-        "glint_px_m": {"value": 0.002, "wgsl": "AG_CF_GLINT_PX", "source": "derived: a pixel's footprint ~2.5 m from the 1080-line camera at the game's 52 degree field of view (2 tan 26 deg x 2.5 m / 1080 = 0.0023 m)"}
+        "glint_px_m": {"value": 0.002, "wgsl": "AG_CF_GLINT_PX", "source": "estimate, measured in CM4", "note": "a flake's glint is drawn one by one where a pixel's footprint is under this, m (~2.5 m from the 1080-line camera)"}
       }
     },
     {
