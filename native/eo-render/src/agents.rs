@@ -5171,9 +5171,25 @@ mod tests {
             });
             assert!(src.contains("fn ag_lm_emit") && src.contains("fn ag_lm_cd"), "{label}");
             assert_eq!(src.contains("@binding(17) var ag_lm_areas"), f.car_materials, "{label}: binding 17 with --car-materials only");
+            assert!(!src.contains("ag_wear_state"), "{label}: no CM3 car state without it");
             let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(&src)));
             wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all()).validate(&module).unwrap_or_else(|e| panic!("{label}: {e:?}"));
         }
+        // (item 10) with CM3's car state compiled (`CAR_LAMP_AGE`, `--car-wear`): its block in
+        // place of the stand-in build year, against a stand-in of car_age.wgsl's
+        // `ag_wear_state` with CM3's field layout (vehicles/car-materials-sh-surface 4a92b2233)
+        let draw = crate::wgsl!("agents_draw.wgsl").replace("// sf:CAR_LAMP_AGE+", "// sf:CAR_LAMP_MASTER+").replace("// sf:CAR_LAMP_MASTER&!CAR_LAMP_AGE+", "// sf:CAR_LAMP_AGE_TEST_OFF+");
+        let wear = "struct AgWearState { lv0: vec4<f32>, lv1: vec4<f32>, lv2: vec4<f32>, coat: vec3<f32>, dings: u32, scuffs: u32, seed: u32, days_since_wash: f32, age_years: f32, model_year: f32 };\nfn ag_wear_state(a: AgAgent) -> AgWearState { return AgWearState(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec3<f32>(0.0), 0u, 0u, a.model, 0.0, 0.0, 2005.0); }\n";
+        let f = ShaderFeatures { car_materials: true, car_lamps: true, car_finish: true, ..none };
+        let src = crate::car_lamp_master::with_car_lamp_master(true, || {
+            with_shader_features(f, || {
+                let s = format!("{}\n{}\n{}\n{}\n{}\n{}\n{}\n{wear}", super::agents_city_source(), super::people_shading_wgsl(), super::car_wgsl(), crate::wgsl!("agents_types.wgsl"), crate::wgsl!("agents_common.wgsl"), crate::look::sf_select(&draw), crate::wgsl!("sky_velocity.wgsl"));
+                crate::car_records::apply(s)
+            })
+        });
+        assert!(src.contains("let st = ag_wear_state(a);") && !src.contains("1990.0 + f32("), "the car state's year and haze in place of the stand-in");
+        let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("with the car state: {}", e.emit_to_string(&src)));
+        wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all()).validate(&module).unwrap_or_else(|e| panic!("with the car state: {e:?}"));
         // (item 9) the light gather's module, its turn and reversing lights from the records
         let f = ShaderFeatures { car_materials: true, car_lamps: true, car_signals: true, cinematic: true, rear_lamps: true, lamp_units: true, ..none };
         let src = crate::car_lamp_master::with_car_lamp_master(true, || {

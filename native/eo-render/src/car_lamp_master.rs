@@ -80,6 +80,14 @@ pub fn with_car_lamp_master<T>(on: bool, f: impl FnOnce() -> T) -> T {
     out
 }
 
+/// (item 10) Whether CM3's car state (car_age.wgsl `ag_wear_state`, which car_wear.rs appends
+/// to the cars' draw text with `--car-wear`) is in the cars' draw text; the covers then take
+/// their build year and haze from it (`CAR_LAMP_AGE`): `car_wear::active()`, the guard car_wear.rs
+/// appends car_age.wgsl under.
+pub fn wear_state_compiled() -> bool {
+    crate::car_wear::active()
+}
+
 fn lamps() -> &'static car_lamps::Lamps {
     car_lamps::current()
 }
