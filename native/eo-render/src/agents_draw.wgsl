@@ -4531,7 +4531,10 @@ fn ag_cp_paint(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, a: AgAgent, lo
     lk_cp_gain = AG_CP_GLINT_GAIN;
     lk_cp_cone = AG_CP_FLAKE_CONE;
     lk_cp_mirror = AG_CP_FLAKE_MIRROR;
-    let keep = ag_cf_keep(AG_CP_PEEL_M, d.px);
+    // Orange peel is a wave AG_CP_PEEL_M across: keep its normal ripple until a pixel
+    // spans most of a wave (fading 35 % to 85 % of it), wider than the generic 2-3 px
+    // pattern fade; past it the lacquer's wider lobe (ag_cf_paint) carries its mean.
+    let keep = 1.0 - smoothstep(AG_CP_PEEL_M * 0.35, AG_CP_PEEL_M * 0.85, d.px);
     if (keep > 0.0) {
         // two value noises across the panel (st_noise's rms about its mean, 0.18 each)
         let uv = select(local.xy, local.zy, abs(nb.x) > abs(nb.z));

@@ -103,6 +103,12 @@ fn lk_cp_sparkle(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, sr: f32, salt: u32) -
     if (!lk_cp_on || lk_cp_spark.y <= 0.0) {
         return 1.0;
     }
+    // Past the footprint where a glint shows its mean, lk_cp_glint returns 1: skip
+    // the lobe's normal, dot and GGX work first (the lamp loop pays it per light).
+    let resolved = 1.0 - smoothstep(lk_cp_spark.w * 0.5, lk_cp_spark.w, lk_cp_spark.x);
+    if (resolved <= 0.0) {
+        return 1.0;
+    }
     let h = normalize(l + v);
     let nh = max(dot(n, h), 1e-3);
     let lh = max(dot(l, h), 0.05);
