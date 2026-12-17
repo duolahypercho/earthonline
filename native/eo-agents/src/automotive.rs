@@ -219,6 +219,7 @@ pub static INSTANCES: [Instance;164] = [
     instance(Additive, "ambient", "#83CAEB", 28, 0, 42),
 ];
 
+pub mod decals;
 pub mod masks;
 pub(crate) mod registration;
 mod surface;
