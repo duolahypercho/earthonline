@@ -23,7 +23,11 @@ fn shot(ctx: &eo_render::GpuContext, on: bool, all: bool, cars: Cars, size: (u32
     set_show_all(all);
     let out = std::cell::RefCell::new((None, 0));
     let frames = draw_scene(ctx, cars, size, scene, &|a, queue| {
+        let t0 = std::time::Instant::now();
         let note = if on { a.car_decals_preload(queue) } else { None };
+        if on {
+            eprintln!("car decals: the atlas on the GPU {:.2} s after the agents", t0.elapsed().as_secs_f64());
+        }
         *out.borrow_mut() = (note, a.car_decals_loaded().0);
     });
     set_car_decals(false);
