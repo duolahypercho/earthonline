@@ -202,9 +202,9 @@
       "master": "decal",
       "note": "The California licence plate",
       "params": {
-        "sheeting": {"value": [0.62, 0.62, 0.6], "wgsl": "AG_CAR_PLATE_WHITE", "source": "estimate, measured in CM9", "note": "a California plate's retroreflective white sheeting"},
-        "script": {"value": [0.42, 0.02, 0.02], "wgsl": "AG_CAR_PLATE_RED", "source": "estimate, measured in CM9", "note": "the red script"},
-        "characters": {"value": [0.012, 0.02, 0.09], "wgsl": "AG_CAR_PLATE_NAVY", "source": "estimate, measured in CM9", "note": "the navy characters"}
+        "sheeting": {"value": [0.62, 0.62, 0.6], "wgsl": "AG_CAR_PLATE_WHITE", "source": "estimate, measured in CM2", "note": "a California plate's retroreflective white sheeting; settled by the sheeting's measured reflectance (a retroreflective sheeting data sheet, or a photographed plate beside a grey card in known light). CM9's two Commons plate photographs read its white at linear 0.80 as photographed, not as albedo"},
+        "script": {"value": [0.42, 0.02, 0.02], "wgsl": "AG_CAR_PLATE_RED", "source": "estimate, measured in CM2", "note": "the red script; settled by a photographed plate beside a grey card in known light"},
+        "characters": {"value": [0.012, 0.02, 0.09], "wgsl": "AG_CAR_PLATE_NAVY", "source": "estimate, measured in CM2", "note": "the navy characters; settled by a photographed plate beside a grey card in known light"}
       }
     },
     {
