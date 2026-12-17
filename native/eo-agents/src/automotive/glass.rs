@@ -22,12 +22,23 @@
 //!   the light twice through the glass; the shader takes the face toward the eye as the
 //!   pane's first surface and the other as its second.
 //!
+//! With `--car-glass-master` on, [`tag_vertices`] also classifies each connected glass pane
+//! of every vehicle mesh from its own geometry (outward mean normal, centroid and z extent)
+//! into a windscreen, front side, rear side or rear window class, and packs the class into
+//! the unused vertex tag bits 24..27 of the draw's vertex copy. The shader reads that class
+//! directly, so a wrapped windscreen or rear-window edge, a quarter pane that slightly
+//! overlaps the B-pillar or a body whose driver's window straddles the front door's glass
+//! is classified by its pane rather than by each fragment's normal and z. The off path
+//! leaves the vertices untouched (bits 0, the shader's normal/split fallback).
+//!
 //! A frame's w is left for CM11's broken glass.
 
 use crate::library::Library;
+use crate::vehicles::{ROLE_GLASS, ROLE_GLASS_TINT, role_of_flags, unpack_normal_fine};
 use crate::{AgentMaterial, AgentVertex, CLASS_VEHICLE, GpuMesh, GpuModel, NO_MESH, PART_DRIVER_DOOR};
 use anyhow::{Context, Result, ensure};
 use eo_assets::material_record::RecordSet;
+use std::collections::HashMap;
 
 /// The records, under `native/`.
 pub const PATH: &str = "eo-agents/data/car-glass.json";
@@ -95,7 +106,6 @@ pub fn frames(lib: &Library, rules: FrameRules) -> Vec<[f32; 4]> {
 /// The frame of one model from its finest level's glass (materials with the glass or tint
 /// role: a library cooked with `--car-materials`).
 pub fn frame(m: &GpuModel, meshes: &[GpuMesh], indices: &[u32], vertices: &[AgentVertex], materials: &[AgentMaterial], rules: FrameRules) -> [f32; 4] {
-    use crate::vehicles::{ROLE_GLASS, ROLE_GLASS_TINT, role_of_flags, unpack_normal_fine};
     let fallback_split = m.wheel[0][2] - rules.wheelbase_share * (m.wheel[0][2] - m.wheel[2][2]);
     if m.class != CLASS_VEHICLE || m.meshes[0] == NO_MESH {
         return [0.0; 4];
@@ -137,10 +147,212 @@ pub fn frame(m: &GpuModel, meshes: &[GpuMesh], indices: &[u32], vertices: &[Agen
     [split, top, if double { 1.0 } else { 0.0 }, 0.0]
 }
 
+/// The vertex-tag field [`tag_vertices`] writes while the switch is on: bits 24..27, the
+/// role field people's vertices use and vehicle vertices leave zero. 1 windscreen, 2 front
+/// side, 3 rear side, 4 rear window; 0 leaves the shader's normal/split fallback.
+const PANE_SHIFT: u32 = 24;
+const PANE_MASK: u32 = 0xf << PANE_SHIFT;
+
+fn find(parent: &mut [usize], mut x: usize) -> usize {
+    while parent[x] != x {
+        parent[x] = parent[parent[x]];
+        x = parent[x];
+    }
+    x
+}
+
+fn union(parent: &mut [usize], a: usize, b: usize) {
+    let (ra, rb) = (find(parent, a), find(parent, b));
+    if ra != rb {
+        parent[rb] = ra;
+    }
+}
+
+struct PaneTri {
+    corners: [usize; 3],
+    weld: usize,
+    area: f64,
+    normal: glam::Vec3,
+    centroid: glam::Vec3,
+    zmin: f32,
+    zmax: f32,
+}
+
+struct PaneComp {
+    normal: glam::Vec3,
+    area: f64,
+    centroid: glam::Vec3,
+    zmin: f32,
+    zmax: f32,
+}
+
+/// Classify each connected glass pane of every vehicle mesh and pack the class into its
+/// vertices' tag bits 24..27 (see [`PANE_SHIFT`]). The connected components are welded by
+/// position within one material, part and cooked index block (so adjacent primitives that
+/// meet along a seam keep their own panes); a pane's class comes from its whole geometry,
+/// not a single fragment: side panes are those whose outward mean normal leans more out
+/// than fore-aft, and they are behind the B-pillar unless their centroid is ahead of the
+/// split or (a bus's driver window) they span the tagged front-door glass's z range.
+pub fn tag_vertices(vertices: &mut [AgentVertex], lib: &Library, rules: FrameRules) {
+    for m in &lib.models {
+        if m.class != CLASS_VEHICLE || m.skeleton != 0 || m.meshes[0] == NO_MESH {
+            continue;
+        }
+        let f = frame(m, &lib.meshes, &lib.indices, &lib.vertices, &lib.materials, rules);
+        if !f[0].is_finite() || f[1] <= 0.0 {
+            continue;
+        }
+        let mut seen = [NO_MESH; 4];
+        for (slot, &mi) in m.meshes.iter().enumerate() {
+            if mi == NO_MESH || seen[..slot].contains(&mi) {
+                continue;
+            }
+            seen[slot] = mi;
+            let Some(mesh) = lib.meshes.get(mi as usize) else { continue };
+            tag_mesh_glass(vertices, mesh, f[0], m.center, &lib.indices, &lib.materials);
+        }
+    }
+}
+
+fn tag_mesh_glass(vertices: &mut [AgentVertex], mesh: &GpuMesh, split: f32, center: [f32; 3], indices: &[u32], materials: &[AgentMaterial]) {
+    let first = mesh.glass_first as usize;
+    let Some(tris) = indices.get(first..first + mesh.glass_count as usize) else { return };
+    let glass = |v: &AgentVertex| materials.get((v.tag & 0xffff) as usize).is_some_and(|mat| matches!(role_of_flags(mat.flags), ROLE_GLASS | ROLE_GLASS_TINT));
+    let (cy, cz) = (center[1], center[2]);
+    // The cooked index list keeps each glTF primitive's triangles together, its vertices in
+    // one contiguous, ascending index block. A split where every earlier triangle's largest
+    // index is below every later triangle's smallest therefore never cuts a primitive (an
+    // internal split only separates double faces or panes inside one body primitive), and
+    // keeps two primitives that meet along a seam (a door and the body's rear glass) from
+    // welding into one pane. `seg` is the resulting block id per triangle.
+    let tri_count = tris.len() / 3;
+    let mut pref = Vec::with_capacity(tri_count);
+    let mut mx = 0u32;
+    for t in tris.chunks_exact(3) {
+        mx = mx.max(t[0].max(t[1]).max(t[2]));
+        pref.push(mx);
+    }
+    let mut suf = vec![0u32; tri_count];
+    let mut mn = u32::MAX;
+    for i in (0..tri_count).rev() {
+        let t = &tris[i * 3..i * 3 + 3];
+        mn = mn.min(t[0].min(t[1]).min(t[2]));
+        suf[i] = mn;
+    }
+    let mut seg_at = vec![0u32; tri_count];
+    let mut seg = 0u32;
+    for i in 0..tri_count {
+        seg_at[i] = seg;
+        if i + 1 < tri_count && pref[i] < suf[i + 1] {
+            seg += 1;
+        }
+    }
+    let mut parent: Vec<usize> = Vec::new();
+    let mut welds: HashMap<(i64, i64, i64, u64), usize> = HashMap::new();
+    let mut out: Vec<PaneTri> = Vec::new();
+    let mut door: Option<(f32, f32)> = None;
+    for (ti, t) in tris.chunks_exact(3).enumerate() {
+        let mut corners = [0usize; 3];
+        let mut valid = true;
+        for (k, &raw) in t.iter().enumerate() {
+            match usize::try_from(mesh.base_vertex + raw as i32).ok().filter(|&i| i < vertices.len()) {
+                Some(i) => corners[k] = i,
+                None => {
+                    valid = false;
+                    break;
+                }
+            }
+        }
+        if !valid || !glass(&vertices[corners[0]]) {
+            continue;
+        }
+        let v = corners.map(|i| vertices[i]);
+        let p = v.map(|v| glam::Vec3::from(v.pos));
+        let mut normal = (p[1] - p[0]).cross(p[2] - p[0]);
+        let area = 0.5 * normal.length() as f64;
+        if area <= 1e-10 {
+            continue;
+        }
+        let centroid = (p[0] + p[1] + p[2]) / 3.0;
+        if normal.dot(centroid - glam::Vec3::new(0.0, cy, cz)) < 0.0 {
+            normal = -normal;
+        }
+        let mut ids = [0usize; 3];
+        for k in 0..3 {
+            let vk = v[k];
+            let pos = vk.pos;
+            let quant = |x: f32| (x * 1e4).round() as i64;
+            let id = (vk.tag & 0xffff) | (((vk.tag >> 16) & 0xff) << 16);
+            let key = (quant(pos[0]), quant(pos[1]), quant(pos[2]), (u64::from(seg_at[ti]) << 32) | u64::from(id));
+            ids[k] = *welds.entry(key).or_insert_with(|| {
+                let id = parent.len();
+                parent.push(id);
+                id
+            });
+            if (vk.tag >> 16) & 0xff == PART_DRIVER_DOOR {
+                door = Some(door.map_or((pos[2], pos[2]), |(lo, hi)| (lo.min(pos[2]), hi.max(pos[2]))));
+            }
+        }
+        union(&mut parent, ids[0], ids[1]);
+        union(&mut parent, ids[0], ids[2]);
+        let zmin = p[0].z.min(p[1].z).min(p[2].z);
+        let zmax = p[0].z.max(p[1].z).max(p[2].z);
+        out.push(PaneTri { corners, weld: ids[0], area, normal, centroid, zmin, zmax });
+    }
+    if out.is_empty() {
+        return;
+    }
+    let mut roots: HashMap<usize, usize> = HashMap::new();
+    let mut comps: Vec<PaneComp> = Vec::new();
+    for tri in &out {
+        let root = find(&mut parent, tri.weld);
+        let ci = *roots.entry(root).or_insert_with(|| {
+            let ci = comps.len();
+            comps.push(PaneComp { normal: glam::Vec3::ZERO, area: 0.0, centroid: glam::Vec3::ZERO, zmin: f32::INFINITY, zmax: f32::NEG_INFINITY });
+            ci
+        });
+        let c = &mut comps[ci];
+        c.normal += tri.normal;
+        c.area += tri.area;
+        c.centroid += tri.centroid * tri.area as f32;
+        c.zmin = c.zmin.min(tri.zmin);
+        c.zmax = c.zmax.max(tri.zmax);
+    }
+    let mut classes: HashMap<usize, u32> = HashMap::new();
+    for (&root, &ci) in &roots {
+        let c = &comps[ci];
+        if c.normal.length_squared() == 0.0 {
+            continue;
+        }
+        let n = c.normal.normalize();
+        let centroid = c.centroid / c.area as f32;
+        let side = n.x.abs() > n.z.abs();
+        let cls = if side {
+            let front = centroid.z >= split || door.is_some_and(|(lo, hi)| c.zmin <= lo && c.zmax >= hi);
+            if front { 1 } else { 2 }
+        } else if n.z > 0.0 {
+            0
+        } else {
+            3
+        };
+        classes.insert(root, cls);
+    }
+    for tri in &out {
+        let root = find(&mut parent, tri.weld);
+        let Some(&cls) = classes.get(&root) else { continue };
+        let code = (cls + 1) << PANE_SHIFT;
+        for &i in &tri.corners {
+            if let Some(v) = vertices.get_mut(i) {
+                v.tag = (v.tag & !PANE_MASK) | code;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vehicles::{M_ROLE_SHIFT, ROLE_GLASS, pack_normal_fine};
+    use crate::vehicles::{M_ROLE_SHIFT, pack_normal_fine};
     use glam::Vec3;
 
     #[test]
@@ -165,6 +377,66 @@ mod tests {
         assert!((got - want).abs() < 0.005, "{t0} at {deg} degrees: {got:.4}, the example {want}");
         assert!((seen(t0, 1.0, n) - t0).abs() < 1e-9, "head-on the stated value");
         assert!(seen(t0, 0.2, n) < seen(t0, 0.5, n), "less at a grazing angle");
+    }
+
+    fn push_pane(vertices: &mut Vec<AgentVertex>, indices: &mut Vec<u32>, pts: &[[f32; 3]], tris: &[[u32; 3]], part: u32) -> usize {
+        let base = vertices.len() as u32;
+        vertices.extend(pts.iter().map(|p| AgentVertex { pos: *p, tag: part << 16, ..Default::default() }));
+        indices.extend(tris.iter().flatten().map(|i| base + *i));
+        base as usize
+    }
+
+    /// Each connected pane is tagged as a whole from its geometry, so wrapped edges, a
+    /// quarter pane that overlaps the split, a tumblehome quarter and a bus driver window
+    /// straddling its front door's z range keep their pane's class; two panes meeting at a
+    /// seam (separate cooked primitives) stay distinct.
+    #[test]
+    fn car_glass_tags_panes_as_whole_components() {
+        let glass = AgentMaterial { flags: ROLE_GLASS << M_ROLE_SHIFT, ..Default::default() };
+        let mut vertices: Vec<AgentVertex> = Vec::new();
+        let mut indices: Vec<u32> = Vec::new();
+        // a windscreen whose wrapped edge turns to the side (same connected pane)
+        let screen = push_pane(&mut vertices, &mut indices,
+            &[[-0.4, 1.1, 0.8], [0.4, 1.1, 0.8], [0.4, 1.4, 0.7], [-0.4, 1.4, 0.7], [0.8, 1.1, 0.5], [0.8, 1.4, 0.45]],
+            &[[0, 1, 2], [0, 2, 3], [1, 2, 5], [1, 5, 4]], 0);
+        // the minivan's front quarter ahead of the split, leaning inward
+        let quarter = push_pane(&mut vertices, &mut indices,
+            &[[0.75, 1.1, 0.9], [0.75, 1.1, 1.1], [0.75, 1.4, 1.1], [0.75, 1.4, 0.9]],
+            &[[0, 1, 2], [0, 2, 3]], 0);
+        // the coupe's quarter: its front 2 cm cross the split, the pane's centroid is behind
+        let coupe = push_pane(&mut vertices, &mut indices,
+            &[[0.75, 1.0, -0.9], [0.75, 1.0, -0.18], [0.75, 1.3, -0.18], [0.75, 1.3, -0.9]],
+            &[[0, 1, 2], [0, 2, 3]], 0);
+        // two seam-sharing side panes, each its own cooked block: front ahead, rear behind
+        let front = push_pane(&mut vertices, &mut indices,
+            &[[0.8, 0.9, -0.2], [0.8, 0.9, 0.8], [0.8, 1.2, 0.8], [0.8, 1.2, -0.2]],
+            &[[0, 1, 2], [0, 2, 3]], 0);
+        let rear = push_pane(&mut vertices, &mut indices,
+            &[[0.8, 0.9, -0.8], [0.8, 0.9, -0.2], [0.8, 1.2, -0.2], [0.8, 1.2, -0.8]],
+            &[[0, 1, 2], [0, 2, 3]], 0);
+        let car_indices = indices.len() as u32;
+        // the city bus: its driver window spans the tagged front-door glass range
+        let bus_driver = push_pane(&mut vertices, &mut indices,
+            &[[1.25, 1.2, 4.8], [1.25, 1.2, 5.7], [1.25, 2.3, 5.7], [1.25, 2.3, 4.8]],
+            &[[0, 1, 2], [0, 2, 3]], 0);
+        let bus_door = push_pane(&mut vertices, &mut indices,
+            &[[-1.26, 0.5, 5.258], [-1.26, 0.5, 5.59], [-1.26, 2.2, 5.59], [-1.26, 2.2, 5.258]],
+            &[[0, 1, 2], [0, 2, 3]], PART_DRIVER_DOOR);
+        let mesh = GpuMesh { glass_first: 0, glass_count: indices.len() as u32, ..Default::default() };
+        // the bus panes live far ahead, so classify them with the bus's split; the rest with -0.2
+        let code = |vertices: &[AgentVertex], base: usize, n: usize| vertices[base..base + n].iter().map(|v| (v.tag >> 24) & 0xf).collect::<Vec<_>>();
+        let mut car = vertices.clone();
+        let car_mesh = GpuMesh { glass_first: 0, glass_count: car_indices, ..mesh };
+        tag_mesh_glass(&mut car, &car_mesh, -0.2, [0.0, 0.7, 0.0], &indices, &[glass]);
+        assert!(code(&car, screen, 6).iter().all(|&c| c == 1), "wrapped windscreen edge stays windscreen: {:?}", code(&car, screen, 6));
+        assert!(code(&car, quarter, 4).iter().all(|&c| c == 2), "tumblehome quarter is front side: {:?}", code(&car, quarter, 4));
+        assert!(code(&car, coupe, 4).iter().all(|&c| c == 3), "quarter crossing the split is whole rear side: {:?}", code(&car, coupe, 4));
+        assert!(code(&car, front, 4).iter().all(|&c| c == 2), "front side: {:?}", code(&car, front, 4));
+        assert!(code(&car, rear, 4).iter().all(|&c| c == 3), "seam-sharing rear side stays behind: {:?}", code(&car, rear, 4));
+        assert!(vertices[bus_driver..bus_driver + 4].iter().all(|v| ((v.tag >> 24) & 0xf) == 0), "off path: untagged");
+        tag_mesh_glass(&mut car, &mesh, 5.258, [0.0, 1.7, 0.0], &indices, &[glass]);
+        assert!(code(&car, bus_driver, 4).iter().all(|&c| c == 2), "bus driver window contains the door glass's z range: {:?}", code(&car, bus_driver, 4));
+        assert!(code(&car, bus_door, 4).iter().all(|&c| c == 2), "tagged front door is front side: {:?}", code(&car, bus_door, 4));
     }
 
     /// One pane as one face or two; the B-pillar from the driver's door glass, else the wheelbase.

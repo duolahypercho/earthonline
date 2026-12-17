@@ -2320,7 +2320,19 @@ impl AgentsGpu {
         // and as BLAS input when hardware RT is enabled)
         let rt_on = crate::rt_scene::wanted() && d.features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
         let blas_input = if rt_on { U::BLAS_INPUT } else { U::empty() };
-        let vbuf = init("agent-vertices", bytemuck::cast_slice(&lib.vertices), U::VERTEX | U::STORAGE | blas_input);
+        // (`--car-glass-master`) on, the draw's vertex copy carries each glass pane's class
+        // in tag bits 24..27 (eo-agents automotive/glass.rs `tag_vertices`); off, the library's
+        // vertices upload as before.
+        let mut tagged_vertices: Vec<eo_agents::AgentVertex> = Vec::new();
+        let vertex_bytes: &[u8] = if look.options.car_materials > 0 && car_glass_master() {
+            let rules = eo_agents::automotive::glass::FrameRules::from_records().unwrap_or_else(|e| panic!("car glass records: {e:#}"));
+            tagged_vertices = lib.vertices.clone();
+            eo_agents::automotive::glass::tag_vertices(&mut tagged_vertices, lib, rules);
+            bytemuck::cast_slice(&tagged_vertices)
+        } else {
+            bytemuck::cast_slice(&lib.vertices)
+        };
+        let vbuf = init("agent-vertices", vertex_bytes, U::VERTEX | U::STORAGE | blas_input);
         let ibuf = init("agent-indices", bytemuck::cast_slice(&lib.indices), U::INDEX | U::STORAGE | blas_input);
         let (rt_lib, rt_vehicle_models) = if rt_on { build_vehicle_rt_library(lib) } else { (None, Vec::new()) };
         let (rt_person_lib, rt_person_models) = if rt_on { build_person_rt_library(lib) } else { (None, Vec::new()) };

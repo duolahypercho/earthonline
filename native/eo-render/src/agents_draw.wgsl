@@ -83,6 +83,12 @@ struct AgOut {
     // (`--car-wheel-master`) the drawn level of detail (the cull's `ag_visible` entry): the tyres' maps by level
     @location(7) @interpolate(flat) wheel_lod: u32,
 // sf:end
+// sf:CAR_GLASS+
+    // (`--car-glass-master`) the pane class from the body's glass components (glass.rs
+    // `tag_vertices`): 0 the old normal/split rule, 1 windscreen, 2 front side, 3 rear side,
+    // 4 rear window.
+    @location(8) @interpolate(flat) glass_pane: u32,
+// sf:end
 };
 
 // Whether a fragment of material `mi` on this agent can be discarded (`ag_surface`,
@@ -177,6 +183,9 @@ fn agent_vs(
     // WARDROBE_VERTEX
     out.material = tag & 0xffffu;
     out.agent = pose.agent;
+// sf:CAR_GLASS+
+    out.glass_pane = (tag >> 24u) & 15u;
+// sf:end
     // CAR_WEAR_VERTEX
     return out;
 }
@@ -4611,8 +4620,15 @@ fn ag_cg_pane(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, in: AgOut, a: A
     // the face's own normal in the body's frame, turned out of the body
     let nraw = ag_rotate(vec4<f32>(-a.rot.xyz, a.rot.w), normalize(in.normal));
     let nout = select(-nraw, nraw, dot(nraw, local - vec3<f32>(0.0, md.center.y, md.center.z)) >= 0.0);
-    let side = abs(nout.x) > AG_CG_SIDE_NX;
-    let front = select(nout.z > 0.0, local.z >= fr.x, side);
+    var side = abs(nout.x) > AG_CG_SIDE_NX;
+    var front = select(nout.z > 0.0, local.z >= fr.x, side);
+    if (in.glass_pane >= 1u && in.glass_pane <= 4u) {
+        // (`--car-glass-master`) the pane's class from the body's glass components: every
+        // fragment of a wrapped edge, quarter pane or stretched driver's window stays in it.
+        let pane = in.glass_pane - 1u;
+        side = pane == 1u || pane == 2u;
+        front = pane == 0u || pane == 1u;
+    }
     let screen = front && !side;
     let t0 = select(ag_cg_behind(fr, hs), select(AG_CG_T_FRONT, AG_CG_T_WINDSCREEN, screen), front);
     let nv = saturate(dot((*g).n, (*g).v));
