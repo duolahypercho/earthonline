@@ -127,3 +127,13 @@ The fleet bodies' 4K wear masks (Docs/CAR-MATERIALS-PLAN.md, CM8) are built into
 `python3 scripts/assets/enhance-vehicles/build_masks.py --push` uploads them and
 `--fetch` downloads and checks them. They are not owner-only. Without them the cars
 are drawn without masks.
+
+## Vehicle tread maps
+
+The tyres' 4K tread and sidewall maps (Docs/CAR-MATERIALS-PLAN.md, CM7), one set
+for each tyre type, are built into `external/vehicle-treads/` (or
+`EO_VEHICLE_TREADS_ROOT`), pinned by `native/eo-agents/data/vehicle-treads.json`,
+and kept in the same store by SHA-256:
+`python3 scripts/assets/enhance-vehicles/build_treads.py --push` uploads them and
+`--fetch` downloads and checks them. They are not owner-only. Without them the
+tyres are drawn without tread maps.

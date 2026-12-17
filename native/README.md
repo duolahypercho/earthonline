@@ -696,6 +696,34 @@ coordinate per triangle corner of that GLB, keyed by the GLB's SHA-256.
 version, script digests and fixed bake settings. No shader reads the masks
 yet.
 
+Every shipped car's tyres (fleet-v3, fleet-v4 and the studio cars) are
+measured, and three generic tyre types (passenger, light truck, bus and
+truck) have baked 4K tread and sidewall maps, kept out of the repository in
+the same store (Docs/CAR-MATERIALS-PLAN.md, CM7). The wheels' sourced figures
+(tread and sidewall designs, wear bars, the rubber new and bloomed, brake
+rotors and calipers per body class, and the numbers of the procedural rotor
+and caliper textures in `eo-render/src/agents/` with their measured
+replacements) are records in
+`native/eo-agents/data/car-wheels.json`, in the material record shape.
+`native/eo-agents/data/vehicle-treads.json` pins the maps (bytes and SHA-256
+per file) and keeps each body's tyres by the URL of its finest GLB: type,
+brake record, whether the tread map lies on the tread face, and for LOD0 and
+LOD1 each tyre's radii, band, modelled grooves, tiles and knots. A type whose
+maps are not fetched leaves its tyres drawn without them, and the log says
+`treads not fetched` once per type; maps present but wrong, or tyres measured
+on another build, fail registration: the body is not drawn. From the
+repository root,
+`EO_ASSET_REMOTE=<store> python3 scripts/assets/enhance-vehicles/build_treads.py --fetch`
+copies and checks them into `external/vehicle-treads/` (or the folder
+`EO_VEHICLE_TREADS_ROOT` names), and `--push` uploads them; `--blender
+<Blender 4.5.3>` measures and bakes again (the same bytes), and `--check`
+verifies without baking. Per type, `<type>/tread.normal.png` and
+`<type>/sidewall.normal.png` are 4096 × 4096 RGB tangent-space normals and
+`<type>/tread.hao.png` and `<type>/sidewall.hao.png` 4096 × 4096 RGBA, linear
+(height, occlusion, void or lettering, wear bar or rib); the list's `packing`
+says how each is laid. No shader reads them yet. Run
+`cargo test --release -p eo-agents --lib treads` for their tests.
+
 ## Command-line switches
 
 `--golden-gate-park-all` enables `--golden-gate-park` (at 1:1 human scale) together with all 26 companion `--park-*` layers in a single switch, in both `--play` and standard/bench modes. Any later `--no-park-*` or `--no-golden-gate-park` flag overrides an individual layer (for example, `--play --golden-gate-park-all --no-park-birds`), and `--no-golden-gate-park-all` clears all 28 switches. `--play` and `--play-look` draw the whole park by default since 2026-12-08 (a place in the map, AGENTS.md Kill switches); plain runs, tiers and `--play --bench` without the play look leave it off, so the layer notes below that say opt-in describe those runs.
