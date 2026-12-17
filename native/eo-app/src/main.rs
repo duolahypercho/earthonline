@@ -1542,6 +1542,14 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // compiled for the materials its list draws (eo-render agents_car_split.rs; with the
             // cars' own pipelines, `--car-finish`; the same pixels, `--no-car-split`: one module)
             "--car-split" | "--no-car-split" => eo_render::agents::set_car_split(s == "--car-split"),
+            // (`--car-paint-master`; off by default, in every tier and the play look; CM4) the
+            // cars' paint as layers: the lacquer conserving, pigment and flakes, orange peel
+            // near the camera, the flakes' glints from every light, the fleet's colours by
+            // their sourced shares (eo-render agents_car_paint.rs, eo-agents car_paint.rs)
+            "--car-paint-master" | "--no-car-paint-master" => {
+                eo_render::agents::set_car_paint_master(s == "--car-paint-master");
+                eo_agents::car_paint::set_colour_shares(s == "--car-paint-master");
+            }
             // (`--car-damage`; off by default, in every tier and the play look) the per-car crash
             // record the authoritative contact step writes (eo-player damage.rs; online, the
             // server's, eo-server damage.rs); `--no-car-damage`: nothing measured, kept or sent

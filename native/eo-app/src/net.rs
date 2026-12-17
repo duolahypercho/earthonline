@@ -533,6 +533,11 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--car-rt-maps" | "--no-car-rt-maps" => eo_render::agents::set_car_rt_maps(s == "--car-rt-maps"),
             // (`--car-split`, render-only) the cars' pipelines per list (eo-render `agents::set_car_split`)
             "--car-split" | "--no-car-split" => eo_render::agents::set_car_split(s == "--car-split"),
+            // (`--car-paint-master`, render and the fleet's colours) the cars' layered paint (main.rs)
+            "--car-paint-master" | "--no-car-paint-master" => {
+                eo_render::agents::set_car_paint_master(s == "--car-paint-master");
+                eo_agents::car_paint::set_colour_shares(s == "--car-paint-master");
+            }
             // (`--car-damage`) the server keeps the crash record and sends it (`--connect local`'s server too)
             "--car-damage" | "--no-car-damage" => eo_player::damage::set_car_damage(s == "--car-damage"),
             "--no-vsync" => a.vsync = false,

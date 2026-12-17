@@ -1,0 +1,102 @@
+{
+  "schema": "eo-material-records/1",
+  "set": "car-paint",
+  "about": "The cars' layered paint (Docs/CAR-MATERIALS-PLAN.md CM4, `--car-paint-master`): the base coat's flakes and pigment under the lacquer, the flakes' glints, the lacquer's orange peel, and the fleet's colours by their sourced shares. The flake values are fitted offline (car-materials-evidence/cm4/tools/paint_fit.py) to the EPFL RGL BRDF database (CC0); MERL BRDF fits were run as offline targets only and nothing fitted from them is in this file (the plan's decision 3). The wgsl-named values set agents_draw.wgsl's AG_CP_ constants (eo-render car_records, through eo-agents automotive::records::SHADER_SETS). Read by eo-agents car_paint.rs.",
+  "records": [
+    {
+      "id": "car/paint/flake-layer",
+      "master": "paint",
+      "note": "A metallic base coat as pigment (Lambert) and flakes (a GGX lobe of their own, F0 the paint's colour x share / albedo) under the lacquer; a solid colour is all pigment. The binder under the lacquer reflects nothing (their indices match).",
+      "params": {
+        "flake_share": {
+          "value": 0.7,
+          "bounds": [0.0, 1.0],
+          "wgsl": "AG_CP_FLAKE_SHARE",
+          "source": "derived: fit to the EPFL RGL BRDF database (CC0), entry id 37 (a metallic paint swatch): flakes F0 0.35 at roughness 0.17 and a broad lobe F0 0.17 at 0.56 over a pigment albedo of 0.18; the flakes' share of the reflectance at n.v 0.7 (0.52 x 0.76 / (0.52 x 0.76 + 0.18)). MERL metallic paints fit 0.53 to 1.0 (offline target only)",
+          "note": "the share of a metallic colour's reflectance its flakes carry"
+        },
+        "flake_albedo": {
+          "value": 0.76,
+          "bounds": [0.0, 1.0],
+          "wgsl": "AG_CP_FLAKE_ALBEDO",
+          "source": "derived: look_light.wgsl lk_dfg's directional albedo per unit F0 (its x term) at the flakes' roughness 0.42 and n.v 0.7: 0.761",
+          "note": "so the flakes' F0 returns their share of the colour at a typical view"
+        },
+        "flake_rough": {
+          "value": 0.42,
+          "bounds": [0.05, 1.0],
+          "wgsl": "AG_CP_FLAKE_ROUGH",
+          "source": "derived: fit to EPFL RGL entry id 37 (CC0), its two flake lobes (roughness 0.17 at F0 0.35, 0.56 at 0.17) as one lobe of the same second moment (GGX alpha squared weighted by F0: alpha 0.179). MERL metallic paints fit 0.13 to 0.57, median 0.44 (offline target only)"
+        },
+        "flake_slope": {
+          "value": 0.18,
+          "bounds": [0.01, 1.0],
+          "wgsl": "AG_CP_FLAKE_SLOPE",
+          "source": "derived: AG_CP_FLAKE_ROUGH squared (the lobe's alpha, 0.176), read as the Beckmann rms slope of the glints' flakes"
+        },
+        "flake_density": {
+          "value": 470000000.0,
+          "unit": "1/m^2",
+          "bounds": [1000000.0, 10000000000.0],
+          "wgsl": "AG_CP_FLAKE_DENSITY",
+          "source": "estimate, measured in CM4: flakes 30 um across covering a third of the base coat (the plan's 5.1; flakes are 0.5 to 200 um across there), (1/3) / (pi x (15 um)^2)"
+        },
+        "glint_px": {
+          "value": 0.006,
+          "unit": "m",
+          "bounds": [0.0005, 0.05],
+          "wgsl": "AG_CP_GLINT_PX",
+          "source": "estimate, measured in CM4: the footprint past which a frame shows the glints' mean, held to what the moving clip shows without shimmer"
+        },
+        "glint_gain": {
+          "value": 16.0,
+          "bounds": [1.0, 1000.0],
+          "wgsl": "AG_CP_GLINT_GAIN",
+          "source": "estimate, measured in CM4: the most a cell's glint shows over the flakes' mean lobe (a cell whose mean count is under its inverse shows the mean)"
+        }
+      },
+      "source": "estimate, measured in CM4"
+    },
+    {
+      "id": "car/paint/orange-peel",
+      "master": "paint",
+      "note": "The lacquer's ripple drawn as a tilt of its normal where a pixel resolves it (agents_draw.wgsl ag_cp_paint, ag_cf_keep); further out the lacquer's wider lobe (AG_CF_PEEL_ROUGH) stands for it.",
+      "params": {
+        "wave_m": {
+          "value": 0.004,
+          "unit": "m",
+          "bounds": [0.0003, 0.03],
+          "wgsl": "AG_CP_PEEL_M",
+          "source": "estimate, measured in CM4: inside orange peel's long-wave band, 1.2 to 12 mm (the plan's 5.1); the plan's shader assumption of 4 mm"
+        },
+        "slope": {
+          "value": 0.001,
+          "unit": "rad",
+          "bounds": [0.0, 0.02],
+          "wgsl": "AG_CP_PEEL_SLOPE",
+          "source": "estimate, measured in CM4: a ripple about 0.5 um deep over the 4 mm wave (2 pi x 0.5 um / 4 mm = 0.0008 rad), its rms tilt"
+        }
+      },
+      "source": "estimate, measured in CM4"
+    },
+    {
+      "id": "car/fleet-colours/on-street",
+      "master": "paint",
+      "note": "The civilian fleet's colours by family, % of cars on a street. Each family's share is split over its palette colours as agents-js.json's civilian weights split it (eo-agents car_paint.rs FAMILIES). Red here is LA's RD (4.8 %); maroon (MR, 0.8 %) is burgundy's. An SF check: iSeeCars counts 16.9 % 'colourful' (not white, black, grey or silver) among used cars sold in the San Francisco-Oakland-San Jose metro (January 2025 to May 2026); these shares give 19.2 %.",
+      "source": "measured: City of Los Angeles parking citations 2025 (data.lacity.org dataset 4f5p-udkv, CC0), the officer-coded colour of 2,036,717 citations, unknown and garbled codes left out (1.2 %), codes grouped into families as car-materials-evidence refs-tools/colour_la_shares.py groups them; the only on-street colour count found for a large California city (SFMTA's citations have no colour)",
+      "params": {
+        "white": { "value": 24.7, "unit": "%", "bounds": [0.0, 100.0] },
+        "black": { "value": 22.8, "unit": "%", "bounds": [0.0, 100.0] },
+        "grey": { "value": 22.5, "unit": "%", "bounds": [0.0, 100.0] },
+        "silver": { "value": 10.8, "unit": "%", "bounds": [0.0, 100.0] },
+        "blue": { "value": 7.7, "unit": "%", "bounds": [0.0, 100.0] },
+        "red": { "value": 4.8, "unit": "%", "bounds": [0.0, 100.0] },
+        "maroon": { "value": 0.8, "unit": "%", "bounds": [0.0, 100.0] },
+        "brown": { "value": 1.9, "unit": "%", "bounds": [0.0, 100.0], "note": "brown, beige and tan" },
+        "green": { "value": 1.6, "unit": "%", "bounds": [0.0, 100.0] },
+        "gold": { "value": 1.0, "unit": "%", "bounds": [0.0, 100.0], "note": "yellow and gold" },
+        "other": { "value": 1.4, "unit": "%", "bounds": [0.0, 100.0] }
+      }
+    }
+  ]
+}

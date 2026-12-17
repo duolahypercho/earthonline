@@ -340,6 +340,11 @@ mod car_rt_maps;
 pub mod car_split;
 pub use car_split::{car_split, set_car_split};
 
+/// (`--car-paint-master`) the cars' layered paint (CM4).
+#[path = "agents_car_paint.rs"]
+pub mod car_paint;
+pub use car_paint::{car_paint_master, set_car_paint_master};
+
 /// (`--car-rt`) Where `car_rt_source` splices the traced reflections into the
 /// cars' module: before the one `look_light` (agents_draw.wgsl `ag_shade`), the
 /// base layer's indirect specular, the lacquer's environment and the base layer's
