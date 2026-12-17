@@ -68,12 +68,15 @@ const AG_WEAR_FILM_OPACITY: f32 = 0.9;
 const AG_WEAR_DIRT_ROUGH: f32 = 0.9;
 const AG_WEAR_DIRT_COAT: f32 = 0.9;
 const AG_WEAR_STREAKS: f32 = 0.9;
-const AG_WEAR_COAT_TOPS: vec2<f32> = vec2<f32>(0.3, 0.7);
-const AG_WEAR_CHALK_SOFT: f32 = 0.08;
+const AG_WEAR_COAT_TOPS: vec2<f32> = vec2<f32>(0.0, 1.0);
+const AG_WEAR_CHALK_SOFT: f32 = 0.15;
+const AG_WEAR_CHALK_MIP: f32 = 6.0;
+const AG_WEAR_CHALK_CONTRAST: f32 = 2.214;
 const AG_WEAR_CHALK_TINT: vec3<f32> = vec3<f32>(0.75, 0.74, 0.7);
 const AG_WEAR_CHALK_SCREEN: f32 = 0.12;
 const AG_WEAR_CHALK_COAT: f32 = 0.5;
 const AG_WEAR_CHALK_COAT_ROUGH: f32 = 0.4;
+const AG_WEAR_PEEL_BAND: f32 = 0.3;
 const AG_WEAR_PEEL_SOFT: f32 = 0.01;
 const AG_WEAR_PEEL_TINT: vec3<f32> = vec3<f32>(0.62, 0.58, 0.52);
 const AG_WEAR_PEEL_SCREEN: f32 = 0.6;
@@ -264,6 +267,7 @@ fn ag_age_surface(g: ptr<function, AgSurf>, in: AgOut, a: AgAgent, cm8: AgWear) 
     var chips_v = 0.0;
     var swirl_v = 0.0;
     var peel_v = 0.5;
+    var region_v = 0.5;
     if (textured) {
         dust_v = ag_age_sample(p, w, AG_WEAR_DUST_TILE_M, 0).r;
         film_v = max(ag_age_sample(p, w, AG_WEAR_SPECKS_TILE_M, 0).g, AG_WEAR_STREAKS * ag_age_sample(p, w, AG_WEAR_STREAKS_TILE_M, 0).b);
@@ -274,6 +278,7 @@ fn ag_age_surface(g: ptr<function, AgSurf>, in: AgOut, a: AgAgent, cm8: AgWear) 
         let sw = ag_age_sample(p, w, AG_WEAR_SWIRL_TILE_M, 1).ba * 2.0 - 1.0;
         swirl_v = length(sw);
         peel_v = ag_age_sample_level(p, w, AG_WEAR_PEEL_TILE_M, 0, max(AG_WEAR_PEEL_MIP - f32(AG_AGE_TOP), 0.0)).r;
+        region_v = ag_age_sample_level(p, w, AG_WEAR_PEEL_TILE_M, 0, max(AG_WEAR_CHALK_MIP - f32(AG_AGE_TOP), 0.0)).r;
     }
     let wet = select(0.0, skyu.wet.x, sky_on(skyu.flags.x, SKY_WET));
     // CM8's dirt mask where the bake is trusted (1 at its mean)
@@ -288,12 +293,17 @@ fn ag_age_surface(g: ptr<function, AgSurf>, in: AgOut, a: AgAgent, cm8: AgWear) 
         s.rough = mix(s.rough, AG_WEAR_LENS_ROUGH.x, fade * AG_WEAR_LENS_ROUGH.y);
     }
 
-    // failed clear coat, tops first (the paint's class from the car's paint code): all of
-    // it chalks, a share peels to the base coat
+    // failed clear coat on the sun-facing tops (the paint's class from the car's paint code):
+    // one broad region read from a coarse mip, soft-edged, all of it chalked; the base coat
+    // bared only in a ragged band along its edge (the finer mip), by the peel share
     let coat_c = ag_age_coat(st, ag_unpack_srgb(a.color), s.metal > 0.1) * (AG_WEAR_COAT_TOPS.x + AG_WEAR_COAT_TOPS.y * top) * ag_wear_role(AG_WEAR_ROLE_CLEARCOAT, slot);
+    let rv = saturate(0.5 + (region_v - 0.5) * AG_WEAR_CHALK_CONTRAST);
     let pv = saturate(0.5 + (peel_v - 0.5) * AG_WEAR_PEEL_CONTRAST);
-    let chalk = select(coat_c, smoothstep(1.0 - coat_c - AG_WEAR_CHALK_SOFT, 1.0 - coat_c + AG_WEAR_CHALK_SOFT, pv), textured) * step(1e-4, coat_c);
-    let peel_c = coat_c * AG_WEAR_PEEL_SHARE;
+    let chalk = select(coat_c, smoothstep(1.0 - coat_c - AG_WEAR_CHALK_SOFT, 1.0 - coat_c + AG_WEAR_CHALK_SOFT, rv), textured) * step(1e-4, coat_c);
+    // the edge band: 1 mid-edge, 0 well inside and outside (its mean past the tier: the
+    // share of a field at 1 - c that lies in the band, about 2 c (1 - c))
+    let edge = select(2.0 * coat_c * (1.0 - coat_c), 4.0 * chalk * (1.0 - chalk), textured);
+    let peel_c = AG_WEAR_PEEL_BAND * edge;
     let peel = select(peel_c, smoothstep(1.0 - peel_c - AG_WEAR_PEEL_SOFT, 1.0 - peel_c + AG_WEAR_PEEL_SOFT, pv), textured) * step(1e-4, peel_c);
     s.albedo = mix(s.albedo, ag_age_screen(s.albedo, AG_WEAR_CHALK_TINT, AG_WEAR_CHALK_SCREEN), chalk);
     s.albedo = mix(s.albedo, ag_age_screen(s.albedo, AG_WEAR_PEEL_TINT, AG_WEAR_PEEL_SCREEN), peel);
@@ -333,8 +343,8 @@ fn ag_age_surface(g: ptr<function, AgSurf>, in: AgOut, a: AgAgent, cm8: AgWear) 
     sky_coat_rough = mix(sky_coat_rough, AG_WEAR_SWIRL_COAT_ROUGH.x, swirl * AG_WEAR_SWIRL_COAT_ROUGH.y);
     sky_coat_rough = mix(sky_coat_rough, AG_WEAR_CHALK_COAT_ROUGH, chalk);
     if (AG_AGE_VIEW == 1u) {
-        // (car_age.rs `set_view`) the peel channel, the failed coat, the dust as colour
-        s.albedo = vec3<f32>(pv, chalk, dust);
+        // (car_age.rs `set_view`) the region channel, the failed coat, the bared base coat
+        s.albedo = vec3<f32>(rv, chalk, peel);
         s.metal = 0.0;
         s.rough = 1.0;
         sky_coat = 0.0;
@@ -342,5 +352,6 @@ fn ag_age_surface(g: ptr<function, AgSurf>, in: AgOut, a: AgAgent, cm8: AgWear) 
     (*g).s = s;
 }
 
-// (car_age.rs `set_view`; evidence) 0 the layer, 1 a debug view of its channels.
+// (car_age.rs `set_view`; evidence) 0 the layer, 1 a debug view: red the region channel,
+// green the failed coat, blue the bared base coat.
 const AG_AGE_VIEW: u32 = 0u;

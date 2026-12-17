@@ -42,7 +42,7 @@ pub(crate) fn layer() -> bool {
 static VIEW: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// (evidence) A debug view of the layer's channels in pipelines made after this: 0 none, 1
-/// red the peel channel, green the failed clear coat, blue the dust.
+/// red the region channel, green the failed clear coat, blue the bared base coat.
 pub fn set_view(view: u32) {
     VIEW.store(view, std::sync::atomic::Ordering::Relaxed);
 }
