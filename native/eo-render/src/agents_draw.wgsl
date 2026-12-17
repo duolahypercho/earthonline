@@ -157,6 +157,32 @@ fn ag_cm7_unsteer(v: vec3f, cs: f32, sn: f32) -> vec3f {
     return vec3f(v.x * cs + v.z * sn, v.y, -v.x * sn + v.z * cs);
 }
 
+// Whether a caliper floats: every rear one, and the front where the body's brake class has
+// no `front_fixed` (car-wheels.json car/brake/*; the table's brake texel).
+fn ag_cm7_floating(a: AgAgent, front: bool) -> bool {
+    return !(front && ag_cm7_texel(a.model * 5u + 4u).x > 0.5);
+}
+
+// A floating caliper's finish (car-calipers.json): plated or black cast iron by the car's own
+// lottery, with no enamel and no clear coat; the plate whitens as it corrodes with the car's
+// age (ag_car_prepare's per-car input), the casting's grain (`grain`, about -0.3 to 0.2) and
+// `relief` from the caliper texture where it is drawn. Returns the far reflection's kind.
+fn ag_cm7_caliper(g: ptr<function, AgSurf>, a: AgAgent, dust: f32, grain: f32, relief: f32, dn: f32) -> u32 {
+    let hs = vec2f(f32(a.color & 0xfffu), f32(a.model) + f32((a.color >> 12u) & 0xfffu) * 0.37);
+    let plated = st_hash(hs + vec2f(5.3, 9.1)) < AG_CM7_CALIPER_PLATED_SHARE;
+    let age = select(smoothstep(0.25, 1.0, st_hash(hs + vec2f(7.7, 2.1))), 0., lk_coupe_lacquer);
+    let white = select(0., saturate(age * (0.6 + 0.8 * grain)), plated);
+    let body = select(AG_CM7_CALIPER_BLACK, mix(AG_CM7_CALIPER_ZINC, AG_CM7_CALIPER_WHITE_RUST, white), plated);
+    (*g).s.albedo = mix(body, AG_CAR_BRAKE_DUST, dust);
+    (*g).s.ao *= 0.93 - 0.38 * dust;
+    (*g).s.metal = select(0., (1. - white) * (1. - dust), plated);
+    let bare = select(AG_CM7_CALIPER_BLACK_ROUGH, mix(AG_CM7_CALIPER_ZINC_ROUGH, 1., white), plated);
+    (*g).s.rough = ag_car_aa(clamp(bare + 0.5 * relief + 0.3 * dust, 0.2, 1.), dn);
+    (*g).s.env = ENV_PAINTED_METAL;
+    sky_coat = 0.;
+    return select(0u, 2u, plated);
+}
+
 // What the maps found at a tyre's pixel: `part` 0 none (drawn as before), 1 the tread's
 // face, 2 a sidewall; `walled` the body's tyre is in the table (its sidewall lettering is
 // the map's, not `ag_car_glyph`'s).
@@ -2817,24 +2843,9 @@ fn ag_wheel_finish(g: ptr<function, AgSurf>, a: AgAgent, local: vec3f, pivot: ve
             let dust = saturate(0.07 + 0.38*wear + 0.28*(1.-face) + 0.44*crown*crown);
             let relief = (coat.b-0.40)*close;
 // sf:CAR_WHEEL_MASTER+
-            // (`--car-wheel-master`) A floating caliper (every rear one, and the front of a brake
-            // class without front_fixed: car-wheels.json car/brake/*): plated or black cast iron,
-            // no enamel and no clear coat (car-calipers.json); the plate whitens as it corrodes with
-            // the car's age (ag_car_prepare's per-car input). The enamel stays on fixed calipers.
-            if (!(front && ag_cm7_texel(a.model * 5u + 4u).x > 0.5)) {
-                let hs = vec2f(f32(a.color & 0xfffu), f32(a.model) + f32((a.color >> 12u) & 0xfffu) * 0.37);
-                let plated = st_hash(hs + vec2f(5.3, 9.1)) < AG_CM7_CALIPER_PLATED_SHARE;
-                let age = select(smoothstep(0.25, 1.0, st_hash(hs + vec2f(7.7, 2.1))), 0., lk_coupe_lacquer);
-                let white = select(0., saturate(age * (0.6 + 0.8 * (coat.a - 0.8))), plated);
-                let body = select(AG_CM7_CALIPER_BLACK, mix(AG_CM7_CALIPER_ZINC, AG_CM7_CALIPER_WHITE_RUST, white), plated);
-                (*g).s.albedo = mix(body, AG_CAR_BRAKE_DUST, dust);
-                (*g).s.ao *= 0.93 - 0.38*dust;
-                (*g).s.metal = select(0., (1. - white) * (1. - dust), plated);
-                let bare = select(AG_CM7_CALIPER_BLACK_ROUGH, mix(AG_CM7_CALIPER_ZINC_ROUGH, 1., white), plated);
-                (*g).s.rough = ag_car_aa(clamp(bare + 0.5*relief + 0.3*dust, 0.2, 1.), d.dn);
-                (*g).s.env = ENV_PAINTED_METAL;
-                sky_coat = 0.;
-                k.far = select(0u, 2u, plated);
+            // (`--car-wheel-master`) a floating caliper: bare plated or black iron, the casting's grain kept
+            if (ag_cm7_floating(a, front)) {
+                k.far = ag_cm7_caliper(g, a, dust, coat.a - 0.8, relief, d.dn);
                 k.far_rough = (*g).s.rough;
                 return k;
             }
@@ -2865,6 +2876,16 @@ fn ag_wheel_finish(g: ptr<function, AgSurf>, a: AgAgent, local: vec3f, pivot: ve
             k.far_rough = sky_coat_rough;
             return k;
         }
+// sf:CAR_WHEEL_MASTER+
+        // (`--car-wheel-master`) a floating caliper here too (the play look draws its calipers
+        // without `--caliper-pbr`'s texture): bare plated or black iron, no enamel, no coat
+        if (mat.params.w == -5. && ag_cm7_floating(a, front)) {
+            (*g).s.ao *= 0.79;
+            k.far = ag_cm7_caliper(g, a, saturate(0.07 + 0.38*wear), 0., 0., d.dn);
+            k.far_rough = (*g).s.rough;
+            return k;
+        }
+// sf:end
         // The caliper sits inside the barrel, with its own enamel and clear coat.
         (*g).s.ao *= 0.79;
         (*g).s.rough = ag_car_aa(mat.params.x + 0.035*wear,d.dn);
