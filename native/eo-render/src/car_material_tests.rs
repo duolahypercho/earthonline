@@ -121,12 +121,12 @@ fn furnace(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) gr
 /// agents_car_paint.wgsl's `lk_cp_glint` (a cell's glinting flakes over their mean count `rate` x cell^2, two
 /// octaves of cells blended by the pixel's footprint) over many cells of the body, for
 /// mean counts from under the gain's floor to thousands, near and past `AG_CP_GLINT_PX`;
-/// and every glint stays under the gain.
+/// every glint stays under the gain, and under the gain's floor the glints still draw.
 #[test]
 fn car_paint_glints_average_to_the_plain_lobe() {
     let light = crate::wgsl!("agents_car_paint.wgsl");
     let draw = crate::wgsl!("agents_draw.wgsl");
-    let consts: String = ["AG_CP_GLINT_PX", "AG_CP_GLINT_GAIN"]
+    let consts: String = ["AG_CP_GLINT_PX", "AG_CP_GLINT_GAIN", "AG_CP_FLAKE_MIRROR"]
         .iter()
         .map(|c| format!("{}\n", draw.lines().find(|l| l.starts_with(&format!("const {c}: f32 = "))).unwrap_or_else(|| panic!("{c}"))))
         .collect();
@@ -136,7 +136,8 @@ var<private> lk_cp_on: bool;
 var<private> lk_cp_spark: vec4<f32>;
 var<private> lk_cp_pos: vec3<f32>;
 var<private> lk_cp_gain: f32;
-{}{}{}{}
+var<private> lk_cp_mirror: f32;
+{}{}{}{}{}
 @group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
 @compute @workgroup_size(1)
 fn furnace(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) grid: vec3u) {{
@@ -145,6 +146,7 @@ fn furnace(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) gr
     let px = PXS[id.y] * AG_CP_GLINT_PX;
     lk_cp_on = true;
     lk_cp_gain = AG_CP_GLINT_GAIN;
+    lk_cp_mirror = AG_CP_FLAKE_MIRROR;
     lk_cp_spark = vec4f(px, 1.0, 0.18, AG_CP_GLINT_PX);
     // a mean count `lam` in the footprint's own cell: rate x cell^2 at its octave
     let c0 = exp2(floor(log2(px)));
@@ -155,7 +157,8 @@ fn furnace(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) gr
     var most = 0.0;
     for (var j = 0u; j < N; j++) {{
         lk_cp_pos = (vec3f(f32(j % 256u), f32(j / 256u), 3.0) + 0.5) * c0 + vec3f(1.7, -4.1, 0.3);
-        let g = lk_cp_glint(rate, 5u);
+        // the mirrors' count under the sun: the sun's solid angle over the flakes' cone, of the mirrors' share
+        let g = lk_cp_glint(rate * vec2f(1.0, 6.8e-5 / 0.1 * AG_CP_FLAKE_MIRROR), 5u);
         sum += g;
         sum2 += g * g;
         most = max(most, g);
@@ -169,6 +172,7 @@ fn furnace(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) gr
         cut(&light, "lk_cp_hash"),
         cut(&light, "lk_cp_count"),
         cut(&light, "lk_cp_ratio"),
+        cut(&light, "lk_cp_cell"),
         cut(&light, "lk_cp_glint"),
     );
     let Some(got) = read_grid(src, 12, 4) else { return };
@@ -187,9 +191,13 @@ fn furnace(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) gr
         // within four of its standard errors, and 0.5% for the fold the count has under 3
         let tol = 4.0 * sd / (65536.0f32 / 2.0).sqrt() + 0.005;
         assert!((mean - 1.0).abs() <= tol, "lam {lam} px {px}: the glints' mean is the lobe's ({mean} +- {tol})");
-        // both octaves' cells under the gain's floor, or the footprint past the glints': the plain lobe, exactly
-        if 4.0 * lam * gain < 1.0 || px >= glint_px {
+        // the footprint past the glints': the plain lobe, exactly
+        if px >= glint_px {
             assert!(mean == 1.0 && sd == 0.0 && most == 1.0, "lam {lam} px {px}: the plain lobe, exactly ({mean}, {sd})");
+        } else if 4.0 * lam * gain < 1.0 {
+            // both octaves' cells under the gain's floor: glints still draw (the gain's,
+            // blended between the octaves), the mean kept (above), no edge where the floor starts
+            assert!(most > 1.0 && sd > 0.0, "lam {lam} px {px}: under the floor the glints draw ({most}, {sd})");
         }
     }
 }

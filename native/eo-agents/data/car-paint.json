@@ -32,14 +32,29 @@
           "value": 0.18,
           "bounds": [0.01, 1.0],
           "wgsl": "AG_CP_FLAKE_SLOPE",
-          "source": "derived: AG_CP_FLAKE_ROUGH squared (the lobe's alpha, 0.176), read as the Beckmann rms slope of the glints' flakes"
+          "source": "derived: AG_CP_FLAKE_ROUGH squared (the lobe's alpha, 0.176), the GGX alpha of the glints' flakes' normals: the lobe the glints share out (lk_ggx at the flakes' roughness), so the count follows its tails (a Beckmann count, 30x thinner than the lobe 25 degrees off its peak, drew the lobe's tails as a coarse grain the photographs do not show, CM4)"
         },
         "flake_density": {
-          "value": 470000000.0,
+          "value": 2200000000.0,
           "unit": "1/m^2",
           "bounds": [1000000.0, 10000000000.0],
           "wgsl": "AG_CP_FLAKE_DENSITY",
-          "source": "estimate, measured in CM4: flakes 30 um across covering a third of the base coat (the plan's 5.1; flakes are 0.5 to 200 um across there), (1/3) / (pi x (15 um)^2)"
+          "source": "estimate, measured in CM4: flakes 14 um across covering a third of the base coat (the plan's 5.1; flakes are 0.5 to 200 um across there), (1/3) / (pi x (7 um)^2), fitted to photographs (car-materials-evidence/cm4-sparkle, SOURCES.md): a mirror's spark carries one flake's light, so its peak over the mean falls with the density. Sun at 1.46 mm a pixel (the game's at 1 m, 1080p): the photograph resampled there (s08, CC0) peaks at 1.6x and shows a grain of 7 %; 30 um flakes (4.7e8) drew 3.6x and 20 um (1.06e9) 2.4 to 3x"
+        },
+        "flake_cone": {
+          "value": 0.1,
+          "unit": "sr",
+          "bounds": [0.0, 2.0],
+          "wgsl": "AG_CP_FLAKE_CONE",
+          "source": "measured: fitted in CM4 to photographs (car-materials-evidence/cm4-sparkle, SOURCES.md): a factory metallic in the sun's flake lobe at 0.8 mm a pixel shows a grain of 6 to 9 % about its surround and no dark pixels (s08, CC0); with the sun's 6.8e-5 sr alone a 1.5 mm cell held under one glinting flake, so the lobe drew as on-off pixels (half of them black). The solid angle each flake sends a light into, so a cell's count gives a grain of 3 to 6 % at 1.5 mm a pixel (the photographs' scaled by footprint: 6 to 9 % x 0.8 / 1.5)",
+          "note": "a flake is no perfect mirror: its own spread, added to the light's solid angle in the glints' count"
+        },
+        "flake_mirror": {
+          "value": 0.0033,
+          "bounds": [0.0, 0.5],
+          "wgsl": "AG_CP_FLAKE_MIRROR",
+          "source": "measured: fitted in CM4 to photographs (car-materials-evidence/cm4-sparkle, SOURCES.md): a factory maroon metallic in the sun (s08, CC0) shows 0.11 sparks per cm^2 over 1.5x and 0.04 over 2x its surround at 0.8 mm a pixel; the flakes' density (flake_density) x the sun's solid angle x the lobe's peak, D = 1 / (pi slope^2), / 4 puts 37 sun glints per cm^2 at the lobe's peak, so a third of a percent of the flakes as mirrors gives 0.12",
+          "note": "the share of the flakes, and of their light, that are flat enough to send a light into its own solid angle alone: the sparks; the rest spread it over flake_cone"
         },
         "glint_px": {
           "value": 0.006,
@@ -52,7 +67,7 @@
           "value": 16.0,
           "bounds": [1.0, 1000.0],
           "wgsl": "AG_CP_GLINT_GAIN",
-          "source": "estimate, measured in CM4: the most a cell's glint shows over the flakes' mean lobe (a cell whose mean count is under its inverse shows the mean)"
+          "source": "estimate, measured in CM4: the most a cell's glint shows over the flakes' mean lobe (a cell whose mean count is under its inverse draws a glint of the gain, that much more often, the mean kept)"
         }
       },
       "source": "estimate, measured in CM4"

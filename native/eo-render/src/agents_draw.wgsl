@@ -4488,14 +4488,18 @@ fn ag_cf_glass(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, local: vec3<f3
 // their own (roughness AG_CP_FLAKE_ROUGH, AG_CP_FLAKE_ALBEDO its directional albedo per
 // unit F0), the pigment the rest; a solid colour is all pigment. The flakes glint in
 // look_light (`lk_cp_sparkle`) from AG_CP_FLAKE_DENSITY of them per m^2, their normals'
-// rms slope AG_CP_FLAKE_SLOPE, out to a footprint of AG_CP_GLINT_PX. The lacquer's
+// GGX alpha AG_CP_FLAKE_SLOPE, each sending a light into AG_CP_FLAKE_CONE (sr) but for
+// AG_CP_FLAKE_MIRROR of them, mirrors (the sparks), out to a footprint of
+// AG_CP_GLINT_PX. The lacquer's
 // orange peel (AG_CP_PEEL_M across, AG_CP_PEEL_SLOPE its rms tilt) is drawn where a
 // pixel resolves it; further out the lacquer's wider lobe (`ag_cf_paint`) is its mean.
 const AG_CP_FLAKE_SHARE: f32 = 0.7;
 const AG_CP_FLAKE_ALBEDO: f32 = 0.76;
 const AG_CP_FLAKE_ROUGH: f32 = 0.42;
 const AG_CP_FLAKE_SLOPE: f32 = 0.18;
-const AG_CP_FLAKE_DENSITY: f32 = 4.7e8;
+const AG_CP_FLAKE_DENSITY: f32 = 2.2e9;
+const AG_CP_FLAKE_CONE: f32 = 0.1;
+const AG_CP_FLAKE_MIRROR: f32 = 0.0033;
 const AG_CP_GLINT_PX: f32 = 0.006;
 const AG_CP_GLINT_GAIN: f32 = 16.0;
 const AG_CP_PEEL_M: f32 = 0.004;
@@ -4515,6 +4519,8 @@ fn ag_cp_paint(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, a: AgAgent, lo
     lk_cp_spark = vec4<f32>(d.px, AG_CP_FLAKE_DENSITY * c, AG_CP_FLAKE_SLOPE, AG_CP_GLINT_PX);
     lk_cp_pos = local;
     lk_cp_gain = AG_CP_GLINT_GAIN;
+    lk_cp_cone = AG_CP_FLAKE_CONE;
+    lk_cp_mirror = AG_CP_FLAKE_MIRROR;
     let keep = ag_cf_keep(AG_CP_PEEL_M, d.px);
     if (keep > 0.0) {
         // two value noises across the panel (st_noise's rms about its mean, 0.18 each)
