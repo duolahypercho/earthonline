@@ -1675,6 +1675,62 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
 // sf:end
         }
     }
+    // (`--lidar-roofs`) Weathered built-up tar-and-gravel roofs (`asphalt-roof`), replacing the rigid
+    // grid look with staggered cap-sheet laps, mineral granule relief, sparse tar mastic repair
+    // patches, drainage/ponding staining, gravel drift and a parapet edge flashing strip.
+    if (!vertex_colour && bldg_ext && n.y > 0.65 && CC0_ROOF_PBR && layer == CC0_L_TARRED_GRAVEL) {
+        let fw = max(length(dpx), length(dpy));
+        let keep_mid = 1.0 - smoothstep(0.28, 1.15, fw);
+        let keep_fine = 1.0 - smoothstep(0.003, 0.026, fw);
+        let roof_rot = select(0.0, 1.5707963, fract(seed * 0.731) > 0.5);
+        let cs = cos(roof_rot);
+        let sn = sin(roof_rot);
+        let r_uv = vec2<f32>(world.x * cs - world.z * sn, world.x * sn + world.z * cs);
+        let r_kind = fract(seed * 0.4173);
+        let r_tint = select(
+            select(vec3<f32>(0.88, 0.86, 0.83), vec3<f32>(1.06, 0.99, 0.89), r_kind > 0.42),
+            vec3<f32>(1.18, 1.17, 1.14),
+            r_kind > 0.82,
+        );
+        alb = alb * r_tint * (0.90 + 0.16 * fract(seed * 0.893));
+        // No rigid parallel seam grid: asymmetric organic roll tone, granular mineral speckle,
+        // sparse tar-mastic repair patches with dark edges, drainage/ponding stains, ballast drifts.
+        let tone_a = st_noise(r_uv / 1.75 + vec2<f32>(seed * 4.3, 2.7));
+        let tone_b = st_noise(r_uv / 0.68 + vec2<f32>(seed * 1.9, 7.3));
+        let g_coarse = st_noise(r_uv * 7.0 + vec2<f32>(seed * 5.3, 1.7));
+        let g_fine = st_noise(r_uv * 19.0 + vec2<f32>(3.1, seed * 13.7));
+        let gran = smoothstep(0.54, 0.86, g_fine * 0.62 + g_coarse * 0.38);
+        let grit = (g_fine - 0.5) * 0.14 * keep_mid + (g_coarse - 0.5) * 0.09 * keep_mid;
+        let macro_p = st_noise(world.xz / 5.8 + vec2<f32>(seed * 3.7, 1.3));
+        let drain_p = st_noise(world.xz / 13.0 + vec2<f32>(seed * 1.3, 5.8));
+        let damp_mix = macro_p * 0.58 + drain_p * 0.42;
+        let stain = smoothstep(0.46, 0.80, damp_mix);
+        let ring = smoothstep(0.52, 0.66, damp_mix) * (1.0 - smoothstep(0.66, 0.82, damp_mix));
+        let patch_field = st_noise(world.xz / 4.2 + vec2<f32>(seed * 6.1, 2.9)) * 0.62
+            + st_noise(world.xz / 1.55 + vec2<f32>(seed * 2.3, 8.1)) * 0.38;
+        let repair = smoothstep(0.665, 0.700, patch_field);
+        let repair_edge = smoothstep(0.625, 0.665, patch_field) * (1.0 - smoothstep(0.665, 0.700, patch_field));
+        let gravel_drift = smoothstep(0.56, 0.82, st_noise(world.xz / 3.1 + vec2<f32>(seed * 5.9, 3.4))) * (0.35 + 0.65 * gran);
+        let dirt_tint = vec3<f32>(0.80, 0.77, 0.70);
+        alb = alb * (1.0 + (tone_a - 0.5) * 0.105 * keep_mid + (tone_b - 0.5) * 0.05 * keep_fine)
+            * (1.0 + grit) * (1.0 + 0.26 * gran * keep_mid)
+            * mix(vec3<f32>(1.0), dirt_tint, clamp(stain * 0.36 + ring * 0.22, 0.0, 0.55))
+            * (1.0 - 0.13 * repair - 0.24 * repair_edge)
+            * (1.0 + 0.24 * gravel_drift);
+        micro_ao = micro_ao * (1.0 - 0.12 * repair - 0.24 * repair_edge) * (1.0 - 0.07 * stain);
+        micro_rough = clamp(micro_rough + 0.08 * gran * keep_mid + 0.13 * repair + 0.08 * repair_edge + 0.06 * stain, 0.62, 1.14);
+        micro_tn.x = micro_tn.x + (g_coarse - 0.5) * 0.09 * keep_mid + (tone_a - 0.5) * 0.05 * keep_mid;
+        micro_tn.y = micro_tn.y + (g_fine - 0.5) * 0.06 * keep_fine + (tone_b - 0.5) * 0.04 * keep_mid;
+        // Perimeter elastomeric flashing strip (0.34 m) & damp parapet gutter grime.
+        let edge_x = min(world.x - ob.min.x, ob.max.x - world.x);
+        let edge_z = min(world.z - ob.min.z, ob.max.z - world.z);
+        let d_edge = max(min(edge_x, edge_z), 0.0);
+        let flash = 1.0 - smoothstep(0.26, 0.40, d_edge);
+        let gutter = 1.0 - smoothstep(0.0, 0.58, d_edge);
+        alb = alb * (1.0 - 0.05 * flash) * (1.0 - 0.10 * gutter * (0.5 + 0.5 * macro_p));
+        micro_rough = mix(micro_rough, 0.78, flash * 0.35);
+        micro_ao = micro_ao * (1.0 - 0.30 * gutter);
+    }
     // Lived-in SF built-up flat-roof PBR articulation (`05a_hills_vista`, kit & exterior Blender roofs):
     // rolled torch-down bitumen cap-sheet seams (1.05 m near + 3.4 m architectural panel joints mid-range),
     // tar-mastic repair patches, gravel/ballast drift, drainage ponding soot, rubber service walkways,
@@ -1689,11 +1745,11 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         && (layer == CC0_L_WHITE_STUCCO || layer == CC0_L_PLASTERED_WALL_02 || layer == CC0_L_CONCRETE_WALL_008 || layer == CC0_L_WOOD_TEXTURED_CONCRETE);
 // sf:end
 // sf:ROOF_BITUMEN-
-    if (!vertex_colour && bldg_ext && n.y > 0.65 && (layer == CC0_L_TARRED_GRAVEL || layer == CC0_L_CONCRETE_FLOOR_WORN_001 || roof_deck_cap)) {
+    if (!vertex_colour && bldg_ext && n.y > 0.65 && !(CC0_ROOF_PBR && layer == CC0_L_TARRED_GRAVEL) && (layer == CC0_L_TARRED_GRAVEL || layer == CC0_L_CONCRETE_FLOOR_WORN_001 || roof_deck_cap)) {
 // sf:end
 // sf:ROOF_BITUMEN+
     // (`--roof-bitumen`) a flat roof's bitumen membrane takes the same seams, mastic, ballast and ponding
-    if (!vertex_colour && bldg_ext && n.y > 0.65 && (layer == CC0_L_TARRED_GRAVEL || layer == CC0_L_BITUMEN || layer == CC0_L_CONCRETE_FLOOR_WORN_001 || roof_deck_cap)) {
+    if (!vertex_colour && bldg_ext && n.y > 0.65 && !(CC0_ROOF_PBR && layer == CC0_L_TARRED_GRAVEL) && (layer == CC0_L_TARRED_GRAVEL || layer == CC0_L_BITUMEN || layer == CC0_L_CONCRETE_FLOOR_WORN_001 || roof_deck_cap)) {
 // sf:end
         let fw = max(length(dpx), length(dpy));
         let keep_seam = 1.0 - smoothstep(0.04, 0.28, fw);
@@ -1747,40 +1803,76 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         alb = alb * (1.0 - 0.24 * flash - 0.20 * gutter);
         micro_ao = micro_ao * (1.0 - 0.42 * gutter);
     }
-    // (`--lidar-roofs`) Single-ply TPO/EPDM membrane flat roofs (generated 4K PBR set): light
-    // 2.4 m heat-welded sheet seams with cross-laps, subtle panel tone, sun-fade/ponding dust
-    // mottling and inward parapet flashing/gutter AO; the scan carries the 4K membrane wear.
+    // (`--lidar-roofs`) Single-ply TPO/EPDM membrane flat roofs (generated 4K PBR set): the new
+    // embossed membrane scan carries fine orange-peel relief; this adds 2.44 m heat-welded sheet
+    // beads with staggered roll-end laps, gentle billow ripples, organic sun-fade/damp staining,
+    // scuffs/dust, and parapet runoff grime/gutter AO without repeating tile-scale patterns.
     if (!vertex_colour && bldg_ext && n.y > 0.65 && CC0_L_ROOF_MEMBRANE >= 0 && layer == CC0_L_ROOF_MEMBRANE) {
         let fw = max(length(dpx), length(dpy));
-        let keep_seam = 1.0 - smoothstep(0.04, 0.28, fw);
-        let keep_mid = 1.0 - smoothstep(0.35, 1.45, fw);
+        // Heat-weld beads are only drawn where a pixel resolves them (close roof views); at
+        // distance they fade to soft tone instead of aliasing into corrugated-looking stripes.
+        let keep_seam = 1.0 - smoothstep(0.012, 0.055, fw);
+        let keep_mid = 1.0 - smoothstep(0.28, 1.15, fw);
         let roof_rot = select(0.0, 1.5707963, fract(seed * 0.731) > 0.5);
         let cs = cos(roof_rot);
         let sn = sin(roof_rot);
         let r_uv = vec2<f32>(world.x * cs - world.z * sn, world.x * sn + world.z * cs);
-        let sheet_p = fract(r_uv.x / 2.4 + fract(seed * 0.27));
-        let seam_d = min(sheet_p, 1.0 - sheet_p) * 2.4;
-        let weld = (1.0 - smoothstep(0.012, 0.045, seam_d)) * keep_seam;
-        let cross_p = fract(r_uv.y / 6.0 + floor(r_uv.x / 2.4) * 0.41);
-        let cross_seam = (1.0 - smoothstep(0.012, 0.040, min(cross_p, 1.0 - cross_p) * 6.0)) * keep_seam;
-        let seam = max(weld, cross_seam);
-        let panel_tone = (st_hash(floor(vec2<f32>(r_uv.x / 2.4, r_uv.y / 6.0)) + vec2<f32>(seed * 3.1, 1.7)) - 0.5) * 0.07 * keep_mid;
-        let macro_p = st_noise(world.xz / 5.2 + seed * 3.7);
-        let drain_p = st_noise(world.xz / 11.0 + seed * 1.3);
-        let stain = smoothstep(0.56, 0.86, macro_p * 0.58 + drain_p * 0.42);
-        let dust = smoothstep(0.52, 0.82, st_noise(world.xz / 2.9 + seed * 5.9));
-        alb = alb * (1.0 + panel_tone - 0.08 * seam - 0.10 * stain + 0.06 * dust);
-        micro_ao = micro_ao * (1.0 - 0.10 * seam - 0.08 * stain);
-        micro_rough = mix(micro_rough, 0.96, stain * 0.35);
-        let seam_s = select(-1.0, 1.0, sheet_p < 0.5) * weld;
-        micro_tn.x = micro_tn.x + seam_s * 0.22;
+        let sheet_w = 2.44;
+        let sheet_f = r_uv.x / sheet_w + fract(seed * 0.27);
+        let sheet_id = floor(sheet_f);
+        let sheet_p = fract(sheet_f);
+        let bead_d = min(sheet_p, 1.0 - sheet_p) * sheet_w;
+        let weld = (1.0 - smoothstep(0.008, 0.055, bead_d)) * keep_seam;
+        let weld_core = (1.0 - smoothstep(0.004, 0.028, bead_d)) * keep_seam;
+        let end_len = 7.2;
+        let end_f = r_uv.y / end_len + sheet_id * 0.41 + fract(seed * 0.19);
+        let end_p = fract(end_f);
+        let end_weld = (1.0 - smoothstep(0.007, 0.045, min(end_p, 1.0 - end_p) * end_len)) * keep_seam;
+        let seam = max(weld_core, end_weld * 0.65 * keep_seam);
+        let sheet_tone = (st_hash(vec2<f32>(sheet_id, 7.3 + floor(seed * 91.0))) - 0.5) * 0.055 * (1.0 - smoothstep(0.15, 1.1, fw));
+        // Soft organic membrane billow/wrinkle relief at two wavy scales (catches raking sun).
+        let w_off = vec2<f32>(seed * 1.7, 3.1);
+        let w1 = st_noise(r_uv / 2.1 + w_off);
+        let w1x = st_noise((r_uv + vec2<f32>(0.09, 0.0)) / 2.1 + w_off);
+        let w1y = st_noise((r_uv + vec2<f32>(0.0, 0.09)) / 2.1 + w_off);
+        let w2 = st_noise(r_uv / 0.86 + vec2<f32>(seed * 2.3, 7.7));
+        let w2x = st_noise((r_uv + vec2<f32>(0.05, 0.0)) / 0.86 + vec2<f32>(seed * 2.3, 7.7));
+        let w2y = st_noise((r_uv + vec2<f32>(0.0, 0.05)) / 0.86 + vec2<f32>(seed * 2.3, 7.7));
+        // Organic weathering: sun-faded zones, damp/ponding dirt halos, scuffs, dust, edge runoff.
+        let macro_p = st_noise(world.xz / 6.4 + vec2<f32>(seed * 3.7, seed * 1.9));
+        let mid_p = st_noise(world.xz / 2.1 + vec2<f32>(seed * 5.3, seed * 2.1));
+        let drain_p = st_noise(world.xz / 12.5 + vec2<f32>(seed * 1.3, seed * 4.2));
+        let fine_p = st_noise(world.xz / 0.78 + vec2<f32>(seed * 9.1, 2.7));
+        let damp_mix = macro_p * 0.55 + drain_p * 0.30 + mid_p * 0.15;
+        let stain = smoothstep(0.44, 0.57, damp_mix);
+        // Ring/edge dirt left by seasonal ponding (dark halo around shallow damp patches).
+        let ring = smoothstep(0.36, 0.44, damp_mix) * (1.0 - smoothstep(0.44, 0.54, damp_mix));
+        let sun_fade = smoothstep(0.50, 0.78, macro_p * 0.6 + mid_p * 0.4);
+        let scuff = smoothstep(0.48, 0.66, mid_p) * (0.35 + 0.65 * smoothstep(0.35, 0.75, w1));
+        let dust = smoothstep(0.48, 0.68, fine_p * 0.55 + mid_p * 0.45);
+        let specks = smoothstep(0.78, 0.92, st_noise(r_uv * 23.0 + vec2<f32>(seed * 4.1, 7.7))) * keep_mid;
         let edge_x = min(world.x - ob.min.x, ob.max.x - world.x);
         let edge_z = min(world.z - ob.min.z, ob.max.z - world.z);
         let d_edge = max(min(edge_x, edge_z), 0.0);
-        let flash = 1.0 - smoothstep(0.10, 0.95, d_edge);
-        let gutter = 1.0 - smoothstep(0.0, 0.45, d_edge);
-        alb = alb * (1.0 - 0.10 * flash - 0.16 * gutter);
-        micro_ao = micro_ao * (1.0 - 0.34 * gutter);
+        let border = 1.0 - smoothstep(0.52, 0.86, d_edge);
+        let edge_dirt = 1.0 - smoothstep(0.0, 1.55, d_edge);
+        let gutter = 1.0 - smoothstep(0.0, 0.42, d_edge);
+        let edge_grime = edge_dirt * (0.22 + 0.78 * mid_p) * (0.45 + 0.55 * drain_p);
+        let dirt_tint = vec3<f32>(0.73, 0.69, 0.60);
+        let border_tint = vec3<f32>(0.43, 0.40, 0.35);
+        let fade_tint = vec3<f32>(1.07, 1.06, 1.04);
+        alb = alb * (1.0 + sheet_tone)
+            * mix(vec3<f32>(1.0), fade_tint, sun_fade * 0.55)
+            * mix(vec3<f32>(1.0), dirt_tint, clamp(stain * 0.62 + ring * 0.45 + edge_grime * 0.55, 0.0, 0.86))
+            * mix(vec3<f32>(1.0), border_tint, border * (0.50 + 0.22 * mid_p))
+            * (1.0 - 0.095 * scuff * keep_mid + 0.045 * dust * keep_mid - 0.07 * specks
+               - 0.09 * edge_grime - 0.08 * seam - 0.04 * weld);
+        micro_ao = micro_ao * (1.0 - 0.11 * seam - 0.12 * stain - 0.08 * ring - 0.20 * gutter - 0.08 * edge_grime - 0.16 * border);
+        micro_rough = clamp(micro_rough + 0.15 * stain + 0.10 * ring + 0.16 * edge_grime + 0.07 * dust + 0.08 * specks
+            - 0.03 * sun_fade - 0.08 * seam - 0.10 * border, 0.68, 1.15);
+        micro_tn = micro_tn
+            + vec2<f32>((w1x - w1) * 4.0 + (w2x - w2) * 2.0, (w1y - w1) * 4.0 + (w2y - w2) * 2.0)
+            + vec2<f32>(select(-1.0, 1.0, sheet_p < 0.5) * weld * 0.17, 0.0);
     }
     // (`--garage-patina`) Garage painted-concrete soffits (plywood-formwork panel tone & mineral damp
     // mottling) and floor markings (traffic-scuffed, lightly weathered yellow/white paint).
@@ -2628,7 +2720,14 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     }
     let is_urban_bldg = (kind == 0u || kind == 4u || kind == 5u || lm_kind(m.flags) == 7u);
 // sf:AGE_MODEL+
-    if (is_urban_bldg) {
+    // (`--lidar-roofs`) Roof finishes carry their own generated PBR weathering; the wall-oriented
+    // age model's upward "ledge" moss/grime streaks read as parallel corrugated stripes on roofs.
+    let roof_pbr_surface = CC0_ROOF_PBR && (layer == CC0_L_TARRED_GRAVEL || layer == CC0_L_BITUMEN
+        || (CC0_L_ROOF_SHINGLE >= 0 && layer == CC0_L_ROOF_SHINGLE)
+        || (CC0_L_ROOF_STANDING_SEAM >= 0 && layer == CC0_L_ROOF_STANDING_SEAM)
+        || (CC0_L_ROOF_MEMBRANE >= 0 && layer == CC0_L_ROOF_MEMBRANE)
+        || (CC0_L_ROOF_CLAY_TILE >= 0 && layer == CC0_L_ROOF_CLAY_TILE));
+    if (is_urban_bldg && !roof_pbr_surface) {
         age_apply(s, world, n, dpx, dpy, t.h, lx.z, age_base_y, seed, mode == CC0_MODE_PAINTED);
     }
 // sf:end

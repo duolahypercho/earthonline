@@ -221,14 +221,13 @@ def scharr_grad(h: np.ndarray, wrap_x: bool = True, wrap_y: bool = True) -> tupl
     return gx.astype(np.float32), gy.astype(np.float32)
 
 
-def height_to_normal_gl(h_macro, h_mid, h_micro, w_macro, w_mid, w_micro, wrap_x=True, wrap_y=True):
+def height_to_normal_gl(h_macro, h_mid, h_micro, w_macro, w_mid, w_micro, wrap_x=True, wrap_y=True, max_s=1.65):
     gx0, gy0 = scharr_grad(h_macro, wrap_x, wrap_y)
     gx1, gy1 = scharr_grad(h_mid, wrap_x, wrap_y)
     gx2, gy2 = scharr_grad(h_micro, wrap_x, wrap_y)
     nx = -(w_macro * gx0 + w_mid * gx1 + w_micro * gx2)
     ny = +(w_macro * gy0 + w_mid * gy1 + w_micro * gy2)
     slope2 = nx * nx + ny * ny
-    max_s = 1.65
     scale = np.where(slope2 > max_s * max_s, max_s / np.sqrt(np.maximum(slope2, 1e-8)), 1.0)
     nx *= scale
     ny *= scale
@@ -248,21 +247,31 @@ def bake_composition_shingle(src: np.ndarray):
     lum_mid = gaussian_approx(lum0, 4)
     # dark shingle gaps and tab edges from the generated rows/tabs
     gap = smoothstep(0.16, 0.55, np.clip((lum_macro - lum0) / np.maximum(lum_macro, 0.05), 0.0, 1.0))
-    edge = smoothstep(0.10, 0.45, np.clip((lum0 - lum_mid) / np.maximum(lum_mid, 0.05), 0.0, 1.0))
+    edge = smoothstep(0.08, 0.40, np.clip((lum0 - lum_mid) / np.maximum(lum_mid, 0.05), 0.0, 1.0))
+    # Raised lower lip of each overlapping course (sits directly above the dark gap line).
+    gap_s = gaussian_approx(gap, 2)
+    lip = np.clip(np.roll(gap_s, 4, axis=0) - gap_s, 0.0, 1.0)
     # 4K mineral granules (fine and mid scale, periodic) + macro weathering
     n_g1 = tileable_noise(TARGET_RES, 1024, seed=501)
     n_g2 = tileable_noise(TARGET_RES, 512, seed=502)
     n_macro = tileable_noise(TARGET_RES, 24, seed=503)
-    granules = smoothstep(0.62, 0.95, n_g1) * (0.6 + 0.4 * n_g2)
-    srgb4 = np.clip(srgb4 * (1.0 + (n_g1 - 0.5) * 0.10 + (n_g2 - 0.5) * 0.06 + (n_macro - 0.5) * 0.08 - gap * 0.16)[..., None], 0.0, 1.0)
-    lin, alb_srgb = calibrate_linear_albedo(srgb4, lo=0.035, hi=0.62)
+    granules = smoothstep(0.60, 0.94, n_g1) * (0.6 + 0.4 * n_g2)
+    srgb4 = np.clip(
+        srgb4
+        * (1.0 + (n_g1 - 0.5) * 0.14 + (n_g2 - 0.5) * 0.08 + (n_macro - 0.5) * 0.09
+           - gap * 0.18 - edge * 0.06 + lip * 0.05)[..., None],
+        0.0,
+        1.0,
+    )
+    lin, alb_srgb = calibrate_linear_albedo(srgb4, lo=0.035, hi=0.60)
     lum = luma_rgb(lin)
-    h_macro = gaussian_approx(lum - gap * 0.18, 12)
-    h_mid = gaussian_approx(lum - gap * 0.22 - edge * 0.03, 3)
-    h_micro = lum + (n_g1 - 0.5) * 0.075 + granules * 0.055 - gap * 0.12
-    normal = height_to_normal_gl(h_macro, h_mid, h_micro, 13.0, 10.5, 6.0)
-    ao = np.clip(1.0 - 0.55 * gap - 0.18 * granules * 0.3, 0.42, 1.0)
-    rough = np.clip(0.83 + 0.07 * (n_g2 - 0.5) + 0.07 * gap + 0.05 * (n_macro - 0.5) - 0.04 * granules, 0.74, 0.96)
+    # Strong visible course steps: dark gap trough, raised lip above it, cut tab edges, granular tooth.
+    h_macro = gaussian_approx(lum - gap * 0.36 + lip * 0.10, 11)
+    h_mid = gaussian_approx(lum - gap * 0.34 - edge * 0.05 + lip * 0.16, 2)
+    h_micro = lum + (n_g1 - 0.5) * 0.11 + (n_g2 - 0.5) * 0.05 + granules * 0.08 - gap * 0.22 + lip * 0.10
+    normal = height_to_normal_gl(h_macro, h_mid, h_micro, 18.0, 16.0, 5.4, max_s=1.95)
+    ao = np.clip(1.0 - 0.62 * gap - 0.16 * edge - 0.05 * granules, 0.34, 1.0)
+    rough = np.clip(0.84 + 0.07 * (n_g2 - 0.5) + 0.06 * gap + 0.04 * (n_macro - 0.5) - 0.03 * granules, 0.74, 0.96)
     metal = np.zeros_like(ao, dtype=np.float32)
     return alb_srgb, normal, np.stack([ao, rough, metal], axis=-1)
 
@@ -299,24 +308,37 @@ def bake_standing_seam_metal(src: np.ndarray):
 
 
 def bake_membrane_roof(src: np.ndarray):
+    """Seamless fine TPO/EPDM embossed membrane: no baked sheet seams, no tile-scale clouds."""
     srgb4 = upscale_plate_4k(src)
     lin0 = srgb_to_linear(srgb4)
     lum0 = luma_rgb(lin0)
-    lum_macro = gaussian_approx(lum0, 26)
-    lum_mid = gaussian_approx(lum0, 5)
-    crease = smoothstep(0.12, 0.36, np.clip((lum_macro - lum0) / np.maximum(lum_macro, 0.05), 0.0, 1.0))
-    grime = smoothstep(0.52, 0.86, tileable_noise(TARGET_RES, 28, seed=521))
-    n_fine = tileable_noise(TARGET_RES, 1024, seed=522)
-    n_mid = tileable_noise(TARGET_RES, 128, seed=523)
-    srgb4 = np.clip(srgb4 * (1.0 + (n_fine - 0.5) * 0.025 + (n_mid - 0.5) * 0.035 - crease * 0.04 - grime * 0.08)[..., None], 0.0, 1.0)
-    lin, alb_srgb = calibrate_linear_albedo(srgb4, lo=0.06, hi=0.82)
+    # Remove any residual broad tone drift so the tile repeats invisibly; keep fine mottling.
+    lum_low = gaussian_approx(lum0, 180)
+    mean_low = max(float(lum_low.mean()), 1e-4)
+    srgb4 = np.clip(srgb4 * (mean_low / np.maximum(lum_low, 0.02))[..., None] ** 0.72, 0.0, 1.0)
+    # 4K embossed orange-peel grain (fine + mid) + sparse light scuffs / dust / aging mottle
+    n_e1 = tileable_noise(TARGET_RES, 1024, seed=522)
+    n_e2 = tileable_noise(TARGET_RES, 512, seed=523)
+    n_e3 = tileable_noise(TARGET_RES, 128, seed=524)
+    n_macro = tileable_noise(TARGET_RES, 28, seed=525)
+    peb = (n_e1 - 0.5) * 0.55 + (n_e2 - 0.5) * 0.45
+    scuff = smoothstep(0.70, 0.94, n_e3) * (0.55 + 0.45 * n_macro)
+    dust = smoothstep(0.58, 0.88, n_e2) * smoothstep(0.35, 0.75, n_macro)
+    srgb4 = np.clip(
+        srgb4
+        * (1.0 + peb * 0.05 + (n_e3 - 0.5) * 0.022 + (n_macro - 0.5) * 0.028
+           - scuff * 0.018 - dust * 0.028)[..., None],
+        0.0,
+        1.0,
+    )
+    lin, alb_srgb = calibrate_linear_albedo(srgb4, lo=0.10, hi=0.86)
     lum = luma_rgb(lin)
-    h_macro = gaussian_approx(lum - crease * 0.10, 16)
-    h_mid = gaussian_approx(lum - crease * 0.16, 4)
-    h_micro = lum + (n_fine - 0.5) * 0.018 + (n_mid - 0.5) * 0.026 - crease * 0.06
-    normal = height_to_normal_gl(h_macro, h_mid, h_micro, 8.0, 7.0, 3.8)
-    ao = np.clip(1.0 - 0.28 * crease - 0.10 * grime, 0.66, 1.0)
-    rough = np.clip(0.76 + 0.08 * grime + 0.06 * crease + 0.04 * (n_mid - 0.5), 0.62, 0.92)
+    h_macro = gaussian_approx(lum + (n_macro - 0.5) * 0.02, 18)
+    h_mid = gaussian_approx(lum + peb * 0.035 + (n_macro - 0.5) * 0.02, 3)
+    h_micro = lum + peb * 0.065 + (n_e3 - 0.5) * 0.02
+    normal = height_to_normal_gl(h_macro, h_mid, h_micro, 2.6, 5.4, 5.2, max_s=1.1)
+    ao = np.clip(1.0 - 0.06 * smoothstep(0.64, 0.92, n_e1) - 0.05 * scuff - 0.04 * dust, 0.82, 1.0)
+    rough = np.clip(0.84 + 0.06 * (n_e3 - 0.5) + 0.05 * (n_e2 - 0.5) + 0.04 * dust - 0.025 * scuff, 0.74, 0.94)
     metal = np.zeros_like(ao, dtype=np.float32)
     return alb_srgb, normal, np.stack([ao, rough, metal], axis=-1)
 

@@ -724,9 +724,9 @@ pub fn kit_class(name: &str) -> Option<ClassUse> {
         "cedar-shingle" => cu("WoodSiding011", None, MODE_NATURAL, DRIVE_NONE, 1.18, 0.011, 0.55, 0.95),
         "painted-shingle" => cu("WoodSiding011", None, MODE_PAINTED, DRIVE_NONE, 1.15, 0.009, 0.48, 0.85),
         // (`--lidar-roofs`) generated 4K PBR roof sets replace the placeholder roof mappings
-        "composition-shingle" if roof_pbr() => cu(UV4K_ROOF_SHINGLE, None, MODE_NATURAL, DRIVE_NONE, 1.10, 0.0, 0.18, 0.92),
-        "standing-seam-metal" if roof_pbr() => cu(UV4K_ROOF_STANDING_SEAM, None, MODE_NATURAL, DRIVE_NONE, 1.10, 0.0, 0.22, 0.90),
-        "membrane-roof" if roof_pbr() => cu(UV4K_ROOF_MEMBRANE, None, MODE_NATURAL, DRIVE_NONE, 0.80, 0.0, 0.18, 0.85),
+        "composition-shingle" if roof_pbr() => cu(UV4K_ROOF_SHINGLE, None, MODE_NATURAL, DRIVE_NONE, 1.25, 0.0, 0.16, 0.96),
+        "standing-seam-metal" if roof_pbr() => cu(UV4K_ROOF_STANDING_SEAM, None, MODE_NATURAL, DRIVE_NONE, 1.15, 0.0, 0.22, 0.92),
+        "membrane-roof" if roof_pbr() => cu(UV4K_ROOF_MEMBRANE, None, MODE_NATURAL, DRIVE_NONE, 0.85, 0.0, 0.15, 0.88),
         "clay-barrel-tile" if roof_pbr() => cu(UV4K_ROOF_CLAY_TILE, None, MODE_NATURAL, DRIVE_NONE, 1.15, 0.0, 0.25, 0.95),
         "composition-shingle" => cu("WoodSiding011", None, MODE_PAINTED, DRIVE_NONE, 1.08, 0.009, 0.35, 0.88),
         // (The worn plaster scan's peeled patches read as camouflage under the paint: one stucco set.)
@@ -1660,6 +1660,7 @@ pub fn wgsl_constants(scoring_m: f32) -> String {
         let l = if roof_pbr() { uv4k_layer_of(key).map_or(-1, |i| i as i32) } else { -1 };
         s.push_str(&format!("const {const_name}: i32 = {l};\n"));
     }
+    s.push_str(&format!("const CC0_ROOF_PBR: bool = {};\n", roof_pbr()));
     // Opt-in Fillmore/Geary 4K PBR `uv4k` layer indices (`0xFFFFFFFFu` when unloaded: zero regression).
     for (const_name, key) in [
         ("CC0_L_GEARY_CONCRETE", UV4K_GEARY_CONCRETE),
@@ -2683,6 +2684,7 @@ mod tests {
         set_uv4k_materials(vec![]);
 
         let off = wgsl_constants(0.914);
+        assert!(off.contains("const CC0_ROOF_PBR: bool = false;"));
         for name in ["CC0_L_ROOF_SHINGLE", "CC0_L_ROOF_STANDING_SEAM", "CC0_L_ROOF_MEMBRANE", "CC0_L_ROOF_CLAY_TILE"] {
             assert!(off.contains(&format!("const {name}: i32 = -1;")), "{name} must be -1 while off");
         }
@@ -2695,6 +2697,7 @@ mod tests {
         set_uv4k_materials(ROOF_PBR_UV4K_KEYS.iter().map(|s| (*s).to_string()).collect());
         let base = uv4k_base_layer() as i32;
         let on = wgsl_constants(0.914);
+        assert!(on.contains("const CC0_ROOF_PBR: bool = true;"));
         for (i, (const_name, key)) in [
             ("CC0_L_ROOF_SHINGLE", UV4K_ROOF_SHINGLE),
             ("CC0_L_ROOF_STANDING_SEAM", UV4K_ROOF_STANDING_SEAM),
