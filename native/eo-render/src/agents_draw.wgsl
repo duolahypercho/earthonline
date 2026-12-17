@@ -2976,7 +2976,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             ag_topcoat(g,a,local,nb,d,flake);
             k.far_rough = ag_car_aa(sky_coat_rough, AG_CAR_FAR_AA * d.dn);
         }
-// sf:CAR_PAINT+
+// sf:CAR_PAINT_DRAW+
         // (`--car-paint-master`) the base coat as pigment and flakes (the fleet's metallic
         // share is AG_CAR_FLAKE_METAL x its flakes; a custom, coupe or livery finish's is its coverage)
         ag_cp_paint(g, &k, a, local, nb, d, select((*g).s.metal / AG_CAR_FLAKE_METAL, (*g).s.metal, (custom_paint && !muni) || coupe_paint || role == AG_ROLE_LIVERY));
@@ -3424,9 +3424,9 @@ fn ag_car_finish(c_in: vec4<f32>, k: AgCar, world: vec3<f32>, g: AgSurf, local: 
     if (SF_CAR_REFLECTIONS && k.far != 0u) {
         let far_occ = g.s.ao * smoothstep(-0.28, 0.08, g.s.n.y);
         if (k.far == 1u) {
-// sf:CAR_PAINT-
+// sf:CAR_PAINT_DRAW-
             far = sky_coat * far_occ * ag_car_far_lights(world, g.n, g.v, vec3<f32>(0.04), k.far_rough);
-// sf:CAR_PAINT+
+// sf:CAR_PAINT_DRAW+
             far = sky_coat * far_occ * ag_car_far_lights(world, lk_cp_tilt(g.n), g.v, vec3<f32>(0.04), k.far_rough); // (`--car-paint-master`) the lacquer's orange peel
 // sf:end
         } else {
@@ -3884,7 +3884,7 @@ fn ag_cf_glass(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, local: vec3<f3
     }
     (*k).fx.z = haze;
 }
-// sf:CAR_PAINT+
+// sf:CAR_PAINT_DRAW+
 
 // (`--car-paint-master`, CM4 of Docs/CAR-MATERIALS-PLAN.md; eo-render
 // agents_car_paint.rs) The paint as layers, every value from car-paint.json: the base

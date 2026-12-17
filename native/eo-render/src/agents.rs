@@ -1067,9 +1067,11 @@ fn agents_city_source_for(with_interior_volumes: bool, strip_car_features: bool)
     } else {
         crate::look::ShadowLevels::Full
     };
-    let mut src = crate::look::with_shader_features(ag_f, || {
+    // (`--car-paint-master`, CM4) the paint's lobes in the cars' copy of the light alone
+    let cars_light = !strip_car_features && f.car_materials;
+    let mut src = car_paint::with_cars_light(cars_light, || crate::look::with_shader_features(ag_f, || {
         crate::look::city_shader_source_variant_probes(ambient, shadows, false)
-    });
+    }));
     // Keep `SF_INTERIOR_VOLUMES` & `iv_eval` available for people (`people_contact.wgsl`,
     // `people_capsules.wgsl`, `agent-opaque-people`) whenever `with_interior_volumes` is true,
     // while cars (`AG_PIPE = 1u`, `with_interior_volumes = false`) omit the `iv_eval` loop
