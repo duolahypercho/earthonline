@@ -272,14 +272,17 @@ impl Session {
                 json!({"assets":&keys[start..end],"total":keys.len(),"next":(end<keys.len()).then_some(end),"missing":self.scene.catalog.missing})
             }
             Command::Features {} => {
-                json!({"panels":PAGES,"boolean":editor::FLAGS,"hour":"0 <= hour < 24","fov":"25-110 degrees or null",
+                json!({"panels":PAGES,"boolean":crate::flags::names().collect::<Vec<_>>(),"hour":"0 <= hour < 24","fov":"25-110 degrees or null",
                 "weather":WEATHER_CYCLE.map(weather_label),"panel":"page name or null to close",
+                "flags":{"actions":["on","off","toggle"],"prefix":"optional name prefix matching live fields or CLI parameters, e.g. cloud, lamp, wet; empty, all or * selects every flag",
+                    "controller":"set flags to on, off or toggle, or {action, prefix}; expands to the live boolean fields in one undoable change",
+                    "parameters":"actual CLI parameter keys are accepted too: --fog / --no-fog, --contact-shadows / --no-contact-shadows, ... with a boolean value"},
                 "paused":"boolean, suspend local simulation while editing","master":"0-1","music":"0-1",
                 "model_options":{"hidden":"boolean","clip":"person only, walk/idle/talk/phone","phase":"person only, 0 to 1 freezes clip, null to play"},
                 "light.<id>":{"position":"[x,y,z] metres","candela":"0-100000","kelvin":"2000-12000","range":"0.5-100 metres","limit":self.scene.light_limit,
                     "kind":"point, existing night-light gather. Delete with null."},
                 "object.<id>":{"asset":"exact earth_assets key","position":"[x,y,z] metres, see placement_m","yaw":"optional degrees +/-360","scale":"optional 0.1 .. 10","color":"optional RRGGBB"},
-                "delete":"set object.<id> to null","instances":"visual, session only, up to 512","change_limit":64,
+                "delete":"set object.<id> to null","instances":"visual, session only, up to 512","change_limit":128,
                 "activation":"earth_activate transfers one stock-size sedan, sedanLuxe, deliveryVan or compactHatch to gameplay for the rest of this run. Walk up and press F to drive.",
                 "play":"earth_play accepts forward and right inputs (-1..1), turn (degrees/s, positive left), duration_ms up to 1000. Local input takes priority.",
                 "recording":{"enabled":self.enabled,"step_enabled":self.recording.allow_step,
@@ -391,13 +394,13 @@ impl Session {
                         Patch::from([(key.to_owned(), Value::Null)])
                     }
                     Action::Apply | Action::Preview => {
-                        let patch = changes.as_ref().context("missing changes")?;
+                        let raw = changes.as_ref().context("missing changes")?;
                         if *action == Action::Preview {
-                            self.scene.check(revision, patch)?;
+                            let patch = self.scene.resolve_patch(raw)?;
+                            self.scene.check(revision, &patch)?;
                             return Ok(json!({"valid":true,"would_change":patch}));
                         }
-                        self.scene.apply(actor, revision, patch)?;
-                        patch.clone()
+                        self.scene.apply(actor, revision, raw)?
                     }
                     Action::Undo | Action::Redo => {
                         self.scene
@@ -470,6 +473,9 @@ impl Session {
                     .navigate(key, look, position)
                     .err()
                     .map(|e| e.to_string());
+            }
+            if !frozen {
+                self.pointer_actions(look, position);
             }
             let mut next = first;
             for _ in 0..40 {

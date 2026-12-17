@@ -695,6 +695,7 @@ impl PhotoMode {
             dock_left: self.dock_left,
             alpha: self.panel_alpha(),
             reticle: self.reticle(aspect),
+            nav: false,
         }
     }
 

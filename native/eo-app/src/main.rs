@@ -75,6 +75,7 @@ mod structures; // grade-separated roads (`--structures`): build and attach
 mod solids; // play's drawn solids for collision: landmark meshes, kit prisms and parts, props (eo-player solids.rs)
 mod cluster_scene;
 mod shader_lab;
+mod flags;
 mod display;
 mod window;
 mod game_lane; // the game lane's switches (GA): one table, read by every parser into `Args::game`
@@ -1793,6 +1794,12 @@ Quality tiers (--quality low|medium|high|hyper; default medium, explicit switche
                           --rcas, --auto-exposure-v2, --dof, --motion-blur, --bloom-karis, --motion-vectors)\n\
   hyper  33.3 ms budget  (high at level 2, --shadow-map 4096, --sky-quality high, --probe-grid 2, --light-shadows 48, --light-shadow-moving)\n\
 \n\
+Live flag controller (CLI, MCP changes.flags and the in-game F2 Flags panel):\n\
+  --flags on|off|toggle  Set or toggle every live sky flag (same as MCP changes {{\"flags\": ...}})\n\
+  --flags-prefix PREFIX  Restrict --flags to live names or CLI parameters starting with PREFIX (cloud, lamp, wet, all)\n\
+  --no-flags             Same as --flags off; --flags-on / --flags-off / --flags-toggle are short forms\n\
+  Actual parameter forms of the live flags work too: --clouds / --no-clouds, --fog / --no-fog, --contact-shadows / --no-contact-shadows, ...\n\
+\n\
 Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
   Lighting & Sky:\n\
     --soft-shadows       Soft sun penumbra & distant shadow refinements (--shadow-slope-bias, --cascade-blend, --far-shadows)\n\
@@ -2118,6 +2125,7 @@ Display, world, capture, streaming & hardware:\n\
             flag if eo_render::light_balance::is_switch(flag) => {}
             flag if eo_render::transport::is_switch(flag) => {}
             flag if test_character.parse(flag, &mut val)? => {}
+            s if crate::flags::parse_switch(s).is_some() => {}
             other => anyhow::bail!("unknown argument {other} (try --help)"),
         }
     }
@@ -2219,6 +2227,7 @@ Display, world, capture, streaming & hardware:\n\
     eo_render::agents::set_people_depth_contact(people_depth_contact_from_args(raw));
     eo_agents::motion::set_player_stance(player_stance_from_args(raw));
     if a.game.vehicle_materials { a.look.car_materials = 1; }
+    flags::resolve_cli(raw, &mut a.look.sky);
     Ok(a)
 }
 

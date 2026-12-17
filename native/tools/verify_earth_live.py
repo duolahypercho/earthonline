@@ -74,7 +74,21 @@ def check(clients, pool, command):
     assert s["editable"]
     assert subprocess.run(command + ["--drain"], cwd=NATIVE).returncode == 2
     features = a.call("earth_features")
+    assert "flags" in features and features["boolean"]
     print("Panels", len(features["panels"]), "memory", a.call("earth_memory"), flush=True)
+    flags_off = a.call("earth_apply", revision=s["revision"], request="flags-cloud-off",
+                       changes={"flags": {"action": "off", "prefix": "cloud"}})
+    assert flags_off["applied"]["clouds"] is False and flags_off["applied"]["cloud_shadows"] is False, flags_off
+    flags_on = a.call("earth_apply", revision=flags_off["revision"], request="flags-cloud-on",
+                      changes={"flags": {"action": "on", "prefix": "cloud"}})
+    assert flags_on["applied"]["clouds"] is True and flags_on["applied"]["cloud_shadows"] is True, flags_on
+    flag_param = a.call("earth_apply", revision=flags_on["revision"], request="flags-param-off",
+                        changes={"--no-fog": True})
+    assert flag_param["applied"]["fog"] is False, flag_param
+    flag_restore = a.call("earth_apply", revision=flag_param["revision"], request="flags-toggle",
+                          changes={"flags": "toggle"})
+    assert flag_restore["applied"]["fog"] is True, flag_restore
+    s = a.call("earth_status")
     a.call("earth_frame", revision=s["revision"], save="play.png")
     args = dict(revision=s["revision"], changes={"hour": 18.5, "weather": "clear"})
     a.call("earth_preview", **args, request="preview")

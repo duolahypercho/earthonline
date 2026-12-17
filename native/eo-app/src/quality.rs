@@ -824,6 +824,9 @@ impl Switches {
     /// tier then leaves what they set) and left to the caller.
     pub fn take(&mut self, flag: &str, next: Option<&str>) -> Result<Option<usize>> {
         use eo_render::brdf::PbrFeatures as Pbr;
+        if let Some((_, consumed)) = crate::flags::parse_control(flag, next)? {
+            return Ok(Some(consumed));
+        }
         let (on, name) = match flag.strip_prefix("--no-") {
             Some(s) => (false, s),
             None => (true, flag.strip_prefix("--").unwrap_or("")),

@@ -83,7 +83,7 @@ TOOLS = {t["name"]: t for t in (
     tool("earth_hide_preview", "Return the shared window to play. Only the owner of the visible preview can hide it over MCP."),
     tool("earth_unwatch", "Release your watch, GPU resources and any window preview you own."),
     tool("earth_status", "Read this session, shared scene, revision, placement point, camera and latest presented CPU and GPU frame."),
-    tool("earth_features", "Discover editor panels, field names and allowed values. Read before editing."),
+    tool("earth_features", "Discover editor panels, field names, allowed values and the flags controller (on/off/toggle with an optional name prefix). Read before editing."),
     tool("earth_assets", "Page the loaded model catalog by prefix, e.g. vehicle/ or person/. Each page has up to 128 entries.",
          ("prefix", "offset"), prefix=ID, offset=SEQ),
     tool("earth_events", "Read recent edit events across sessions. Pass next back as after. Refresh status on gap.", ("after",), after=SEQ),
@@ -106,7 +106,7 @@ TOOLS = {t["name"]: t for t in (
          ("revision",), revision=ID),
     *(tool("earth_" + verb, desc + " Use the latest revision and a unique request ID. Retry with the same ID only for the same action.",
            revision=ID, request=ID, changes={"type": "object", "minProperties": 1, "maxProperties": 64})
-      for verb, desc in [("apply", "Atomically edit live fields. Consult earth_features. Set object.my_id to {asset,position} to place a model, null to remove it."),
+      for verb, desc in [("apply", "Atomically edit live fields. Consult earth_features. Set object.my_id to {asset,position} to place a model, null to remove it. Set flags to on/off/toggle or {action,prefix} to control all live booleans; actual --flag/--no-flag keys are also accepted."),
                          ("preview", "Validate changes and detect conflicts without modifying the scene.")]),
     *(tool("earth_" + verb, verb.title() + " your own edit. Optional original change id. Use a fresh request ID and current revision.",
            ("id",), revision=ID, request=ID, id=SEQ) for verb in ("undo", "redo")),

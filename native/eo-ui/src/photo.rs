@@ -72,6 +72,8 @@ pub struct PhotoPanel {
     /// The column's opacity (it fades back while the camera moves).
     pub alpha: f32,
     pub reticle: Option<Reticle>,
+    /// Draw previous/next page arrows in the header (the live editor's drawer).
+    pub nav: bool,
 }
 
 impl Default for PhotoPanel {
@@ -92,8 +94,100 @@ impl Default for PhotoPanel {
             dock_left: false,
             alpha: 1.0,
             reticle: None,
+            nav: false,
         }
     }
+}
+
+/// What a pointer press on the photo/editor drawer hit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanelHit {
+    /// A row: its index, and -1 on the left half (step back) or 1 on the right
+    /// (step forward / toggle / activate).
+    Row { index: usize, side: i8 },
+    /// A tab in the segmented strip.
+    Tab(usize),
+    /// The header's previous (-1) or next (1) page arrow.
+    Nav(i8),
+    /// Inside the drawer, outside a control.
+    Blank,
+}
+
+/// Hit-test the drawer drawn by [`draw`] at window-pixel `pos`. None when the
+/// panel is hidden/closed or the point is outside the drawer.
+pub fn hit_test(panel: &PhotoPanel, vp: Viewport, pos: [f32; 2]) -> Option<PanelHit> {
+    if !panel.visible || panel.alpha <= 0.0 {
+        return None;
+    }
+    let edge = (vp.h * 0.042).clamp(16.0, 36.0);
+    let w = PANEL_W.px(vp, theme::REM_PX);
+    let px0 = if panel.dock_left { edge } else { vp.w - edge - w };
+    // (the same constants as `draw`: value 14.5 px, note 11.5 px, one hint line)
+    let row_h = |row: &PhotoRow| {
+        9.0 + 14.5 * 1.15
+            + if row.frac.is_some() { 15.0 } else { 2.0 }
+            + if row.note.is_some() { 3.0 + 11.5 * 1.25 } else { 0.0 }
+            + 9.0
+    };
+    let total: f32 = panel.rows.iter().map(row_h).sum();
+    let pad = 18.0;
+    let iw = w - 2.0 * pad;
+    let foot_h = 12.0 + 1.0 * (20.0 + 6.0);
+    let head_h = 26.0;
+    let tabs_h = if panel.tabs.is_empty() { 0.0 } else { 30.0 + 10.0 };
+    let head_total = head_h + 12.0 + tabs_h + 1.0 + 8.0;
+    let h = (2.0 * pad + head_total + total + foot_h + 6.0).min(vp.h - 2.0 * edge);
+    let drawer = Rect::new(px0, edge, w, h);
+    if !drawer.contains(pos) {
+        return None;
+    }
+    let x = drawer.x + pad;
+    if panel.nav {
+        let cy = drawer.y + pad + (head_h - 18.0) * 0.5;
+        let right = Rect::new(x + iw - 18.0, cy, 18.0, 18.0);
+        let left = Rect::new(right.x - 26.0, cy, 18.0, 18.0);
+        if left.contains(pos) {
+            return Some(PanelHit::Nav(-1));
+        }
+        if right.contains(pos) {
+            return Some(PanelHit::Nav(1));
+        }
+    }
+    let tabs_y = drawer.y + pad + head_h + 12.0;
+    if !panel.tabs.is_empty() {
+        let strip = Rect::new(x, tabs_y, iw, 30.0);
+        if strip.contains(pos) {
+            let inner_pad = 3.0;
+            let seg_w = (iw - 2.0 * inner_pad) / panel.tabs.len() as f32;
+            let i = ((pos[0] - strip.x - inner_pad) / seg_w).floor();
+            if i >= 0.0 && (i as usize) < panel.tabs.len() {
+                return Some(PanelHit::Tab(i as usize));
+            }
+            return Some(PanelHit::Blank);
+        }
+    }
+    let rows_y = drawer.y + pad + head_h + 12.0 + tabs_h + 9.0;
+    let rows_bottom = drawer.bottom() - pad - foot_h;
+    let avail = (rows_bottom - rows_y).max(40.0);
+    let mut scroll = 0.0;
+    if total > avail {
+        let before: f32 = panel.rows.iter().take(panel.selected).map(row_h).sum();
+        let sel_h = panel.rows.get(panel.selected).map(row_h).unwrap_or(0.0);
+        scroll = (before + sel_h * 0.5 - avail * 0.5).clamp(0.0, total - avail);
+    }
+    if pos[1] >= rows_y && pos[1] < rows_bottom {
+        let mut ry = rows_y - scroll;
+        for (i, row) in panel.rows.iter().enumerate() {
+            let rh = row_h(row);
+            let rr = Rect::new(x - 6.0, ry, iw + 12.0, rh - 2.0);
+            if rr.contains(pos) {
+                let side = if pos[0] < x + iw * 0.5 { -1 } else { 1 };
+                return Some(PanelHit::Row { index: i, side });
+            }
+            ry += rh;
+        }
+    }
+    Some(PanelHit::Blank)
 }
 
 /// Side studio drawer width.
@@ -321,6 +415,20 @@ pub(crate) fn draw(p: &mut Painter, vp: Viewport, panel: &PhotoPanel) {
     icons::camera_aperture(p, Rect::new(x, y + (head_h - 18.0) * 0.5, 18.0, 18.0), ds::ACCENT);
     let hb = p.text.baseline(ts, y + (head_h - ts.size * 1.15) * 0.5, 1.15);
     p.text(x + 26.0, hb, panel.title.as_deref().unwrap_or("Photo mode"), ts, ds::INK);
+    if panel.nav {
+        let cy = r.y + pad + (head_h - 18.0) * 0.5;
+        let right = Rect::new(x + iw - 18.0, cy, 18.0, 18.0);
+        let left = Rect::new(right.x - 26.0, cy, 18.0, 18.0);
+        for (box_r, forward) in [(left, false), (right, true)] {
+            p.rrect(box_r, 6.0, ds::WELL);
+            let chev = Rect::new(box_r.x + 4.0, box_r.y + 3.0, 12.0, 12.0);
+            if forward {
+                icons::chevron_right(p, chev, ds::INK);
+            } else {
+                icons::chevron_left(p, chev, ds::INK);
+            }
+        }
+    }
     y += head_h + 12.0;
 
     // Segmented 3-Tab Strip (CAMERA | LOOK | FRAME).
@@ -447,6 +555,30 @@ pub(crate) fn draw(p: &mut Painter, vp: Viewport, panel: &PhotoPanel) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hit_test_finds_rows_nav_and_blank_inside_the_drawer() {
+        let vp = Viewport { w: 1920.0, h: 1080.0 };
+        let panel = PhotoPanel {
+            rows: vec![
+                PhotoRow::new("first", "On".into(), None),
+                PhotoRow::new("second", "Off".into(), None),
+            ],
+            dock_left: true,
+            nav: true,
+            ..Default::default()
+        };
+        assert_eq!(hit_test(&panel, vp, [5.0, 5.0]), None);
+        assert_eq!(hit_test(&panel, vp, [100.0, 110.0]), Some(PanelHit::Row { index: 0, side: -1 }));
+        assert_eq!(hit_test(&panel, vp, [300.0, 110.0]), Some(PanelHit::Row { index: 0, side: 1 }));
+        assert_eq!(hit_test(&panel, vp, [100.0, 150.0]), Some(PanelHit::Row { index: 1, side: -1 }));
+        assert_eq!(hit_test(&panel, vp, [405.0, 67.0]), Some(PanelHit::Nav(1)));
+        assert_eq!(hit_test(&panel, vp, [379.0, 67.0]), Some(PanelHit::Nav(-1)));
+        assert_eq!(hit_test(&panel, vp, [100.0, 200.0]), Some(PanelHit::Blank));
+        assert_eq!(hit_test(&panel, vp, [100.0, 1000.0]), None);
+        let hidden = PhotoPanel { visible: false, ..panel };
+        assert_eq!(hit_test(&hidden, vp, [100.0, 110.0]), None);
+    }
 
     #[test]
     fn the_picture_is_the_letterbox_opening() {
