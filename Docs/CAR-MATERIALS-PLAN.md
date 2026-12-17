@@ -86,7 +86,7 @@ numbers come from.
 | Its rule | Keep? | Why |
 | --- | --- | --- |
 | Every material is fully metal or fully non-metal | Keep | AGENTS.md's metallic rules; SU1's validator. Our paint mixes metalness 0.55 to stand in for flakes (`agents_draw.wgsl:1821`); CM4 replaces that with a flake layer |
-| The non-metal reflectance is never tuned | Keep | A clear coat's refractive index of about 1.5 gives 4 % face-on. The Blender builder set glass `specular=0.85` (`scripts/assets/enhance-vehicles/common_parts.py:131-148`); CM2 removed that (the records' slots draw at 0.5, section 6.4) |
+| The non-metal reflectance is never tuned | Keep | A clear coat's refractive index of about 1.5 gives 4 % face-on. The Blender builder set glass `specular=0.85` (`scripts/assets/enhance-vehicles/common_parts.py:131-148`); a build that opts into the records (`car_records.install`) draws them at 0.5 (section 6.4) |
 | Roughness carries the finish and the wear | Keep | Our roughness ranges (ASSET-PBR-UV-SHADERS.md section 4) |
 | One imperfections layer on every master | Keep, extend | Ours has three grime paths (`ag_weather`, `ag_car_grime`, `ag_cf_grime`); fingerprints and wash marks only on the player's car (`:2435-2447`). CM3 makes one layer for every car |
 | Object-space projection from three sides | For the imperfections layer | Dust stays on the panel as the car moves and keeps one size on every body |
@@ -231,7 +231,7 @@ in `car-lamps.json`, for CM3 and CM6):
   compile-time constants, not an uploaded table: section 6.4); the
   `play/live` editor reloads them while the game runs; a Blender script
   applies the same records to the Principled BSDF in place of
-  `common_parts.py`'s own numbers.
+  `common_parts.py`'s own numbers, in a build that opts in.
 - **One surface model.** Every master's lobes come from SU1's shared
   library (GGX with multi-scatter, clear coat, sheen, anisotropy). If SU1
   has not landed, the car work lands its lobes there, not in the car
@@ -695,10 +695,14 @@ photographs.
   rewriting the GPU rows live needs each row's pre-bind material and slot,
   which the cooked library does not keep (decision 10).
 - **Blender.** `scripts/assets/enhance-vehicles/car_records.py` gives the
-  Principled inputs that draw a slot as `Bindings::bind` does;
-  `common_parts.ensure_vehicle_material` takes them in place of its own
+  Principled inputs that draw a slot as `Bindings::bind` does. A build
+  that calls `car_records.install(common_parts)` first has
+  `common_parts.ensure_vehicle_material` take them in place of its own
   numbers (29 of the 31 calibrated materials change; VehicleVoid and
-  VehiclePlate have no slot). Paint keeps the caller's colour with the
+  VehiclePlate have no slot). It is opt-in: the fleet's provenance pins
+  `common_parts.py`'s bytes (eo-agents `tests/fleet_v4.rs`), and the first
+  version edited that file, which broke that test from the CM2 merge until
+  2026-12-17. Adopting it in a fleet rebuild makes new models: the owner's call. Paint keeps the caller's colour with the
   paint master's coat roughness (0.04, was 0.025); dielectrics reflect 4 %
   (Specular IOR Level 0.5, was 0.85-0.90 on glass and lenses); no coat but
   the paint's. The shipped GLBs are not re-exported.
