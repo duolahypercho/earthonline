@@ -90,9 +90,17 @@ pub(crate) fn source_on(src: String) -> String {
         .replace("in: AgOut /* CAR_WEAR_IN */", "in: AgOut, @builtin(primitive_index) wear_prim: u32, @builtin(barycentric) wear_bary: vec3<f32>")
         .replace("// CAR_WEAR_FS", "ag_wear_begin(in, wear_prim, wear_bary);")
         .replacen("// CAR_WEAR_SURFACE", "ag_wear_surface(&g, in, ag_is_car);", 1);
-    // (CM3, car_age.rs) its layer in place of the old grime and the old chalk
+    // (CM3, car_age.rs) its layer in place of the old grime, the old chalk and car-finish's
+    // failed lacquer
     let age = crate::car_age::layer();
-    let src = if age { src.replacen("/* CAR_WEAR_GRIME */", "false && ", 1).replacen("age /* CAR_WEAR_AGE */", "0.0", 1) } else { src };
+    let src = if age {
+        src.replacen("/* CAR_WEAR_GRIME */", "false && ", 1)
+            .replacen("age /* CAR_WEAR_AGE */", "0.0", 1)
+            // car-finish's failed lacquer: CM3's failed clear coat in its place
+            .replacen("/* CAR_WEAR_FAIL */ ", "0.0 * ", 1)
+    } else {
+        src
+    };
     let wear = crate::shader_src::live_wgsl!("car_wear.wgsl");
     let view = VIEW.load(Ordering::Relaxed);
     let wear = if view == 0 { wear.to_owned() } else { wear.replacen("const AG_WEAR_VIEW: u32 = 0u;", &format!("const AG_WEAR_VIEW: u32 = {view}u;"), 1) };

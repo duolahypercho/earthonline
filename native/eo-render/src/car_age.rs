@@ -351,6 +351,7 @@ mod tests {
             let on = crate::car_wear::source_on(cars.clone());
             assert_eq!(on.matches("if (false &&  wx_level() != 0u").count(), 1, "the old grime is out");
             assert_eq!(on.matches("mix(vec3<f32>(1.0), AG_CAR_CHALK, 0.0)").count(), 1, "the old chalk is out");
+            assert_eq!(on.matches("let fail_car = 0.0 * select(").count(), 1, "car-finish's failed lacquer is out");
             assert_eq!(on.matches("fn ag_age_surface(").count(), 1);
             let validate = |label: &str, src: &str| {
                 let src = format!("enable primitive_index;\n{src}");
