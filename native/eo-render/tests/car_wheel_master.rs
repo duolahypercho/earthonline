@@ -2,8 +2,10 @@
 //! their records and the tyres' maps. CM1's frame (car_split.rs `shot`) sees its cars from
 //! 9 to 14 m at an angle, so this file draws its own: parked bodies side on, a camera 5 m
 //! from a front wheel (a long lens, the wheel filling the frame) and a row 15 m off, HDR
-//! target, 13 h and 21.5 h, the cars' own module and the mixed one. Needs a GPU and the
-//! agent library.
+//! target, 13 h and 21.5 h: CM1's library in the cars' own module and the mixed one, and
+//! the play look's library (its vehicle materials, fleet-v4 and studio bodies, and the
+//! wheels' finish, rotor and caliper textures, so the brakes' paths draw). Needs a GPU and
+//! the agent library.
 //!
 //! - Off, the frames are the frames drawn before the switch, byte for byte:
 //!   `EO_CAR_WHEEL_FRAMES_BEFORE=<dir>` compares with frames a build without the switch
@@ -15,9 +17,9 @@
 //!   at 5 m, and from the side at 15 m, the sun low and high.
 //! - The tyre table's measured radii are the cooked bodies' wheels (the same frame and scale).
 
-use super::car_split::{H, HOURS, ONE, W, differing, frame, library, slab};
+use super::car_split::{H, HOURS, ONE, W, differing, frame, slab};
 use eo_agents::GpuAgent;
-use eo_agents::library::Library;
+use eo_agents::library::{CookOptions, Library, PeopleSource};
 use eo_render::camera::Camera;
 use eo_render::car_wheel_master::with_car_wheel_master;
 use eo_render::look::{self, LookOptions, ShaderFeatures};
@@ -29,8 +31,22 @@ fn gpu() -> GpuContext {
     GpuContext::new(GpuContext::create_instance(&opts), None, opts).expect("a GPU adapter is required")
 }
 
-/// The stacks drawn: (name, `--car-finish`).
-const STACKS: [(&str, bool); 2] = [("cars-module", true), ("mixed-module", false)];
+/// CM1's library (`play` false: car_split.rs's) or the play look's (its vehicle materials,
+/// fleet-v4 and studio bodies, as agent_solid.rs cooks it), each loaded once.
+fn library(play: bool) -> &'static Library {
+    if !play {
+        return super::car_split::library();
+    }
+    static PLAY: std::sync::OnceLock<Library> = std::sync::OnceLock::new();
+    PLAY.get_or_init(|| {
+        let paths = eo_data::DataPaths::discover().expect("repo data");
+        let cook = CookOptions { gltf_materials: true, car_materials: true, car_panels: true, fleet_v4: true, studio_cars: true, vehicle_materials: Some(Default::default()), ..Default::default() };
+        Library::load_opts(&paths.repo_root, Some(&eo_assets::default_cache_dir()), &PeopleSource::Off, cook).expect("agent library")
+    })
+}
+
+/// The stacks drawn: (name, `--car-finish`, the play look's library).
+const STACKS: [(&str, bool, bool); 3] = [("cars-module", true, false), ("mixed-module", false, false), ("play-library", true, true)];
 
 /// The bodies the byte tests draw, by catalogue id: a midsize sedan (a sidewall map, a
 /// floating caliper), a box truck (dual rear tyres, tread maps) and a sports coupe (a
@@ -88,14 +104,15 @@ fn shots(lib: &Library, ids: &[&str], aspect: f32, quarter: bool, far: bool) -> 
     out
 }
 
-/// A renderer with the agents attached, in the play look's car stack.
-fn renderer(ctx: &GpuContext, car_finish: bool) -> Renderer {
+/// A renderer with the agents attached, in the play look's car stack (its rotor and caliper
+/// textures, `--rotor-pbr` and `--caliper-pbr`, included).
+fn renderer(ctx: &GpuContext, car_finish: bool, play: bool) -> Renderer {
     let (mut v, mut i, mut o) = (vec![], vec![], vec![]);
     slab(&mut v, &mut i, &mut o);
     let mut r = Renderer::from_parts(ctx, &v, &i, &o, wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
-    let options = LookOptions { car_materials: 1, car_finish: u8::from(car_finish), car_signals: false, car_lamps: 0, car_wet: 0, car_reflections: 1, ..r.look.options };
+    let options = LookOptions { car_materials: 1, car_finish: u8::from(car_finish), car_signals: false, car_lamps: 0, car_wet: 0, car_reflections: 1, wheel_finish: true, rotor_pbr: true, caliper_pbr: true, ..r.look.options };
     r.look.set_options(&ctx.device, options);
-    r.attach_agents(ctx, library()).unwrap_or_else(|e| panic!("attach_agents: {e:#}"));
+    r.attach_agents(ctx, library(play)).unwrap_or_else(|e| panic!("attach_agents: {e:#}"));
     r
 }
 
@@ -104,12 +121,12 @@ fn features(car_finish: bool) -> ShaderFeatures {
 }
 
 /// Every byte-test shot at each time of day (HDR bytes), with the switch as the caller scoped it.
-fn wheels(ctx: &GpuContext, car_finish: bool) -> Vec<(String, Vec<u8>)> {
+fn wheels(ctx: &GpuContext, car_finish: bool, play: bool) -> Vec<(String, Vec<u8>)> {
     look::with_shader_features(features(car_finish), || {
         let scope = ctx.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let mut r = renderer(ctx, car_finish);
+        let mut r = renderer(ctx, car_finish, play);
         let mut out = vec![];
-        for (name, cam, agents) in shots(library(), &TESTED, W as f32 / H as f32, false, false) {
+        for (name, cam, agents) in shots(library(play), &TESTED, W as f32 / H as f32, false, false) {
             r.agents.get().unwrap().upload(&ctx.queue, &agents);
             for &hour in &HOURS {
                 r.look.set_time_of_day(hour);
@@ -128,10 +145,10 @@ fn wheels(ctx: &GpuContext, car_finish: bool) -> Vec<(String, Vec<u8>)> {
 fn car_wheel_master_off_draws_the_frames_drawn_before_it() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let ctx = gpu();
-    for (stack, car_finish) in STACKS {
-        let now = with_car_wheel_master(false, || wheels(&ctx, car_finish));
+    for (stack, car_finish, play) in STACKS {
+        let now = with_car_wheel_master(false, || wheels(&ctx, car_finish, play));
         // the repeat once (the cars' module): the scene's own draws are deterministic
-        let again = if car_finish { Some(with_car_wheel_master(false, || wheels(&ctx, car_finish))) } else { None };
+        let again = if car_finish && !play { Some(with_car_wheel_master(false, || wheels(&ctx, car_finish, play))) } else { None };
         for (n, (shot, a)) in now.iter().enumerate() {
             let name = format!("{stack}-{shot}.hdr");
             if let Some(again) = &again {
@@ -157,11 +174,11 @@ fn car_wheel_master_off_draws_the_frames_drawn_before_it() {
 fn car_wheel_master_on_moves_the_wheels() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let ctx = gpu();
-    for (stack, car_finish) in STACKS {
-        let off = with_car_wheel_master(false, || wheels(&ctx, car_finish));
-        let on = with_car_wheel_master(true, || wheels(&ctx, car_finish));
+    for (stack, car_finish, play) in STACKS {
+        let off = with_car_wheel_master(false, || wheels(&ctx, car_finish, play));
+        let on = with_car_wheel_master(true, || wheels(&ctx, car_finish, play));
         // the repeat once (the cars' module): the switch's own draws are deterministic
-        let on2 = if car_finish { Some(with_car_wheel_master(true, || wheels(&ctx, car_finish))) } else { None };
+        let on2 = if car_finish && !play { Some(with_car_wheel_master(true, || wheels(&ctx, car_finish, play))) } else { None };
         let mut moved_day = 0;
         for (n, ((shot, a), (_, b))) in off.iter().zip(&on).enumerate() {
             let name = format!("{stack}-{shot}");
@@ -229,8 +246,8 @@ fn car_wheel_master_close_ups() {
     for on in [false, true] {
         with_car_wheel_master(on, || {
             look::with_shader_features(features(true), || {
-                let mut r = renderer(&ctx, true);
-                for (name, cam, agents) in shots(library(), &ids, w as f32 / h as f32, true, true) {
+                let mut r = renderer(&ctx, true, true);
+                for (name, cam, agents) in shots(library(true), &ids, w as f32 / h as f32, true, true) {
                     r.agents.get().unwrap().upload(&ctx.queue, &agents);
                     for &hour in &hours {
                         r.look.set_time_of_day(hour);
@@ -253,7 +270,7 @@ fn car_wheel_master_close_ups() {
 /// body the library draws.
 #[test]
 fn car_wheel_master_table_matches_the_cooked_wheels() {
-    let lib = library();
+    let lib = library(true);
     let list = eo_agents::automotive::treads::Treads::compiled().unwrap();
     let t = eo_render::car_wheel_master::table(lib, &list, [true; 3]).unwrap();
     assert!(t.bodies >= 20 && t.tyres > 0, "{} bodies, {} tyres", t.bodies, t.tyres);
