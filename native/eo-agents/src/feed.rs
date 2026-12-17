@@ -1142,6 +1142,37 @@ pub struct VehicleSlot {
     pub index: usize,
 }
 
+/// `DamageMark::kind`: an entry of the car's crash record (a hit over the bumper threshold).
+pub const MARK_SCUFF: u32 = 0;
+/// `DamageMark::kind`: a settled dent.
+pub const MARK_DENT: u32 = 1;
+
+/// One crash mark on a drawn car (`--car-damage`, CM11; eo-player damage.rs), in a side list
+/// beside the cars' `GpuAgent`s, which have no room for it: the car's draw instance, then the
+/// mark in the car's own frame (the drawn model's: datum on the road under its centre, +x
+/// left, +y up, +z forward, m). Built from the record by car id; empty when off. Nothing
+/// draws it yet.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct DamageMark {
+    /// The car's draw instance (`VehicleSlot::index`).
+    pub instance: u32,
+    /// `MARK_SCUFF` or `MARK_DENT`.
+    pub kind: u32,
+    pub point: [f32; 3],
+    /// A dent's crush at its centre, m (0 for a scuff).
+    pub depth_m: f32,
+    /// The unit direction it pushed the car.
+    pub dir: [f32; 3],
+    /// A dent's footprint radius, m (0 for a scuff).
+    pub radius_m: f32,
+    /// A scuff: the pair's loss; a dent: this car's share, J.
+    pub energy_j: f32,
+    /// A dent's crush zone, m (`crash_marks::Dent::zone_m`; 0 for a scuff).
+    pub zone_m: f32,
+    pub _pad: [u32; 4],
+}
+
 /// A simulation identity and its draw instance in this particular feed result.
 #[derive(Clone, Copy, Debug)]
 pub struct WalkerSlot {
