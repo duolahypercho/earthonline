@@ -9,6 +9,7 @@
 //!   NHTSA barrier tests (`data/crush-stiffness.json`). A hit crushes most at its centre and
 //!   less towards the edges of the width it engages, as the tests' six-point profiles do
 //!   (`Crush::edge_ratio`), and never deeper than the class's deepest measured static crush.
+//!   `Crush::for_model` gives a fleet body its class's row at the body's own mass.
 //! - **One dent per hit.** The contact step feeds every tick's contact to `CrashMarks`; the
 //!   contacts near one another within `SETTLE_S` of the first are one hit, which settles once
 //!   into one `Dent`.
@@ -22,7 +23,79 @@
 //!   dent already there changes nothing (a reload follows the same force line: the energy
 //!   that made a dent is the energy needed to deepen it).
 
+use crate::traffic_contact::TrafficModel;
+use crate::vehicle::VehicleModel;
 use glam::DVec3;
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
+
+/// The fitted crush table: Campbell's A and B, the crush width, the edge ratio and the dent cap
+/// per fleet crush class, each measured row with the NHTSA barrier tests it comes from.
+/// Written by `scripts/assets/enhance-vehicles/fit_crush.py`; sources in its NOTICE.
+pub const CRUSH_STIFFNESS: &str = include_str!("../data/crush-stiffness.json");
+
+/// One crush class of `data/crush-stiffness.json`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct CrushRow {
+    /// "measured" (fitted from the class's own barrier tests) or "estimate" (no test: the nearest class).
+    pub status: String,
+    pub a_n_per_m: f64,
+    pub b_n_per_m2: f64,
+    pub max_crush_m: f64,
+    pub crush_width_m: f64,
+    pub edge_ratio: f64,
+    /// The mass A and B belong to (the class's mass per crush width times its crush width).
+    pub test_mass_kg: f64,
+    /// The 10th and 90th percentile of the class's measured maximum crush (measured rows).
+    #[serde(default)]
+    pub max_crush_p10_p90_m: Option<[f64; 2]>,
+    pub sources: Vec<String>,
+}
+
+impl CrushRow {
+    pub fn crush(&self) -> Crush {
+        Crush {
+            a_n_per_m: self.a_n_per_m,
+            b_n_per_m2: self.b_n_per_m2,
+            max_crush_m: self.max_crush_m,
+            full_width_m: self.crush_width_m,
+            edge_ratio: self.edge_ratio,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct CrushTable {
+    /// The barrier speed under which a hit leaves no permanent crush, m/s (the bumper standard's 2.5 mph).
+    pub b0_m_per_s: f64,
+    pub classes: BTreeMap<String, CrushRow>,
+}
+
+/// The tracked crush table, parsed once.
+pub fn crush_table() -> &'static CrushTable {
+    static TABLE: OnceLock<CrushTable> = OnceLock::new();
+    TABLE.get_or_init(|| serde_json::from_str(CRUSH_STIFFNESS).expect("eo-player/data/crush-stiffness.json"))
+}
+
+/// The crush class (the table's key) of a fleet body.
+pub fn crush_class(model: TrafficModel) -> &'static str {
+    match model {
+        TrafficModel::Road(VehicleModel::Hatchback | VehicleModel::MetroSport) => "hatchback",
+        TrafficModel::Road(VehicleModel::DeliveryVan) => "van",
+        TrafficModel::Road(VehicleModel::LocalCoupe) | TrafficModel::Coupe => "coupe",
+        TrafficModel::Road(_) | TrafficModel::Taxi | TrafficModel::PatrolSedan => "sedan",
+        TrafficModel::Wagon => "wagon",
+        TrafficModel::MidEngineCoupe => "midEngineCoupe",
+        TrafficModel::CompactSuv => "compactSuv",
+        TrafficModel::PatrolSuv => "midSuv",
+        TrafficModel::FullSizeSuv => "fullSizeSuv",
+        TrafficModel::Minivan => "minivan",
+        TrafficModel::Pickup => "pickup",
+        TrafficModel::BoxTruck => "boxTruck",
+        TrafficModel::CityBus => "cityBus",
+    }
+}
 
 /// Seconds from a hit's first contact during which contacts join it; then it settles once.
 /// The settling window of about a second of the 2026 soft-body write-up (plan section 11.2,
@@ -55,6 +128,12 @@ pub struct Crush {
 }
 
 impl Crush {
+    /// A fleet body's crush: its class's row of the fitted table at the body's own mass.
+    pub fn for_model(model: TrafficModel) -> Self {
+        let row = &crush_table().classes[crush_class(model)];
+        row.crush().at_mass(row.test_mass_kg, model.reference().mass_kg)
+    }
+
     /// The same class at another mass: A and B scale with mass per width at the class's own
     /// no-damage speed and crush slope (`A = m b0 b1 / L`, `B = m b1^2 / L`), so a barrier
     /// hit at a given speed crushes a heavier car of the class as deep as a lighter one.
@@ -557,5 +636,90 @@ mod tests {
         let moved = cage_offsets(&box_cage(), marks.dents());
         let deepest = moved.iter().map(|m| DVec3::new(m[0] as f64, m[1] as f64, m[2] as f64).length()).fold(0.0, f64::max);
         assert!(deepest > 0.15 && deepest <= 0.2 + 1e-6, "{deepest}");
+    }
+
+    const MODELS: [TrafficModel; 19] = [
+        TrafficModel::Road(VehicleModel::CatalogueSedan),
+        TrafficModel::Road(VehicleModel::Sedan),
+        TrafficModel::Road(VehicleModel::Hatchback),
+        TrafficModel::Road(VehicleModel::DeliveryVan),
+        TrafficModel::Road(VehicleModel::EmeraldLuxe),
+        TrafficModel::Road(VehicleModel::MetroSport),
+        TrafficModel::Road(VehicleModel::LocalCoupe),
+        TrafficModel::Wagon,
+        TrafficModel::Coupe,
+        TrafficModel::MidEngineCoupe,
+        TrafficModel::CompactSuv,
+        TrafficModel::FullSizeSuv,
+        TrafficModel::Minivan,
+        TrafficModel::Pickup,
+        TrafficModel::Taxi,
+        TrafficModel::PatrolSedan,
+        TrafficModel::PatrolSuv,
+        TrafficModel::BoxTruck,
+        TrafficModel::CityBus,
+    ];
+
+    #[test]
+    fn crash_marks_table_covers_every_fleet_body() {
+        let table = crush_table();
+        // The bumper standard's 2.5 mph.
+        assert!((table.b0_m_per_s - 2.5 * 0.447_04).abs() < 1e-3, "{}", table.b0_m_per_s);
+        for model in MODELS {
+            let row = &table.classes[crush_class(model)];
+            let c = Crush::for_model(model);
+            assert!(c.a_n_per_m > 0.0 && c.b_n_per_m2 > 0.0 && c.max_crush_m > 0.0 && c.full_width_m > 0.0, "{model:?}");
+            assert!(c.edge_ratio > 0.0 && c.edge_ratio < 1.0, "{model:?}");
+            assert!(!row.sources.is_empty(), "{model:?} has no source");
+            match row.status.as_str() {
+                "measured" => assert!(row.sources.iter().all(|s| s.starts_with("NHTSA test ")) && row.max_crush_p10_p90_m.is_some(), "{model:?}"),
+                "estimate" => {}
+                other => panic!("{model:?}: status {other}"),
+            }
+            // The table's b0 holds for every row: A / B = b0 / b1 at any mass.
+            let b1 = row.b_n_per_m2 / row.a_n_per_m * table.b0_m_per_s;
+            assert!(((c.a_n_per_m / c.b_n_per_m2) * b1 - table.b0_m_per_s).abs() < 1e-6, "{model:?}");
+        }
+        // The three bodies without a barrier test are labelled estimates.
+        for model in [TrafficModel::MidEngineCoupe, TrafficModel::BoxTruck, TrafficModel::CityBus] {
+            assert_eq!(table.classes[crush_class(model)].status, "estimate", "{model:?}");
+        }
+        for name in ["sedan", "hatchback", "coupe", "wagon", "minivan", "pickup", "van", "compactSuv", "midSuv", "fullSizeSuv"] {
+            assert_eq!(table.classes[name].status, "measured", "{name}");
+        }
+    }
+
+    #[test]
+    fn crash_marks_ncap_barrier_hit_lands_in_the_measured_crush() {
+        // A 56 km/h full-width barrier hit at the class's own mass: the dent's centre lands inside
+        // the class's measured maximum crush, 10th to 90th percentile.
+        let v = 56.3 / 3.6;
+        for (name, row) in &crush_table().classes {
+            let Some([p10, p90]) = row.max_crush_p10_p90_m else { continue };
+            let c = row.crush();
+            let depth = c.depth_m(0.5 * row.test_mass_kg * v * v, c.full_width_m);
+            assert!(depth >= p10 && depth <= p90, "{name}: {depth:.3} m outside {p10:.3}..{p90:.3}");
+        }
+        // Across the full width, b0 (the bumper standard's 2.5 mph) is the gate: just under it
+        // leaves no dent, just over it leaves one (the table's 4 significant figures apart).
+        let b0 = crush_table().b0_m_per_s;
+        for model in MODELS {
+            let c = Crush::for_model(model);
+            let m = model.reference().mass_kg;
+            assert_eq!(c.depth_m(0.5 * m * (0.995 * b0).powi(2), c.full_width_m), 0.0, "{model:?}");
+            assert!(c.depth_m(0.5 * m * (1.005 * b0).powi(2), c.full_width_m) > 0.0, "{model:?}");
+        }
+    }
+
+    #[test]
+    fn crash_marks_heavier_bodies_crush_no_deeper_at_one_speed() {
+        // Mass rescales A and B together: the same barrier speed gives the same depth.
+        let sedan = &crush_table().classes["sedan"];
+        let light = sedan.crush();
+        let heavy = light.at_mass(sedan.test_mass_kg, 2.0 * sedan.test_mass_kg);
+        let v: f64 = 40.0 / 3.6;
+        let e = |m: f64| 0.5 * m * v * v;
+        let (d1, d2) = (light.depth_m(e(sedan.test_mass_kg), 1.0), heavy.depth_m(e(2.0 * sedan.test_mass_kg), 1.0));
+        assert!((d1 - d2).abs() < 1e-9 && d1 > 0.0, "{d1} {d2}");
     }
 }
