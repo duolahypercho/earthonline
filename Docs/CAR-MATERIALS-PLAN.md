@@ -86,7 +86,7 @@ numbers come from.
 | Its rule | Keep? | Why |
 | --- | --- | --- |
 | Every material is fully metal or fully non-metal | Keep | AGENTS.md's metallic rules; SU1's validator. Our paint mixes metalness 0.55 to stand in for flakes (`agents_draw.wgsl:1821`); CM4 replaces that with a flake layer |
-| The non-metal reflectance is never tuned | Keep | A clear coat's refractive index of about 1.5 gives 4 % face-on. The Blender builder set glass `specular=0.85` (`scripts/assets/enhance-vehicles/common_parts.py:131-148`); CM2 removed that (the records' slots draw at 0.5, section 6.4) |
+| The non-metal reflectance is never tuned | Keep | A clear coat's refractive index of about 1.5 gives 4 % face-on. The Blender builder set glass `specular=0.85` (`scripts/assets/enhance-vehicles/common_parts.py:131-148`); a build that opts into the records (`car_records.install`) draws them at 0.5 (section 6.4) |
 | Roughness carries the finish and the wear | Keep | Our roughness ranges (ASSET-PBR-UV-SHADERS.md section 4) |
 | One imperfections layer on every master | Keep, extend | Ours has three grime paths (`ag_weather`, `ag_car_grime`, `ag_cf_grime`); fingerprints and wash marks only on the player's car (`:2435-2447`). CM3 makes one layer for every car |
 | Object-space projection from three sides | For the imperfections layer | Dust stays on the panel as the car moves and keeps one size on every body |
@@ -178,17 +178,27 @@ imagery, never generated images.
 
 ### 5.3 Age and dirt
 
-To confirm in approved photographs of older cars in California sun:
+CM3 sourced how fast each tell grows (2026-12-16). The numbers are records
+in `native/eo-agents/data/car-age.json` (set `car-age`, CM2's record shape),
+each with its source, or labelled "estimate, measured in CM3". In short:
 
-- Yellowed, hazy headlamp covers that scatter the beam.
-- Swirl scratches: fine rings around the sun's reflection.
-- Chips on the bonnet front, scratches and door dings at bumper height.
-- Water spots where rain dried; road film heaviest low and behind the
-  wheels.
-- Brown bloom on tyre sidewalls; dust in the sidewall lettering.
-- Car age: the share of each model year on San Francisco streets, from the
-  state's open registration counts by ZIP code (dataset to confirm),
-  decides how much of each tell a car gets.
+| Tell | How it grows | Sourced from |
+| --- | --- | --- |
+| Car age | Model year drawn from San Francisco's light-duty fleet: 410,813 vehicles in ZIP codes 941xx on 1/1/2026; model years 2012-2026 counted, the older bucket split as a geometric tail fitted to the 2019 snapshot's 2012-to-2011 step. Mean age 11.2 years; 42.6 % older than 10, 23.2 % than 15, 13.5 % than 20 (the tail is derived) | California DMV, Vehicle Fuel Type Count by Zip Code (data.ca.gov) |
+| Washing | Interval drawn from the US answers: weekly 6 %, a few times a month 21 %, monthly 26 %, every couple of months 32 %, twice a year 12 %, yearly 4 %, plus 4 % not in a year; 30 % wash at home (tap-water spots) | International Carwash Association, 2018 consumer study (US, N = 1281) |
+| Rain | Wet days a month (at least 0.01 in) and cleaning rains (at least 0.10 in), by month; a rain of 2.5 mm cleans, 0.3 mm does not; a cleaning rain leaves a fifth of the dust | NOAA 1991-2020 normals, San Francisco Downtown; Mejia and Kleissl 2013; Micheli and Muller 2017; Cuddihy and Willis 1984 |
+| Dust | Tops gain 0.006 of cover a day between cleaning rains, sides 1/30 of that; colour from sieved street dust | Mejia and Kleissl 2013 with Smestad et al. 2020 (San Jose); Garg; USGS street-dust reflectance |
+| Road film | Full below 0.4 m, none above 0.95 m (estimate), behind the wheels; a rain-resistant film forms in 30-60 days | Karbasi 2018 (stone-chip zones); Cuddihy and Willis 1984; USGS unsieved dust colour |
+| Water spots | Rain drops of 1-2 mm dry to spots of 1.4-2.7 mm; tap water leaves 27 times the solids of rain | Cann and White 2021; clear-coat contact angle (US 6,562,903); SFPUC 2025 |
+| Swirls | A laboratory wash of 10 cycles keeps 68 % of the gloss; 44 % of the loss reflows; so about 2 % of the gloss per wash | Covestro 2021; ISO 20566 |
+| Chips | Grow with miles driven (miles by age 1-20), in the front 0.15 m and the low 0.4 m; 0.25-3 mm across | NHTSA DOT HS 809 952; Karbasi 2018; SAE J400 |
+| Dings and scuffs | In the bumper band 16-20 in and the door band; about 60 % of owners report parking damage (a floor) | 49 CFR 581; ValuePenguin 2022 |
+| Clear coat | A Weibull onset: about 5 % of 1989-2004 model years fail by 10 years, 1-2 % of others; dark paint 1.5-2 times sooner | Schoff 2004; Bauer 2002 |
+| Sun fade | Black trim greys, lenses yellow, tyres bloom brown; San Francisco takes about 318 MJ/m2 of UV a year | NREL (Habte; 1994 data manual); SPE (black SMC in Florida) |
+
+Approved photographs of older cars in San Francisco (CC0 and CC BY, outside
+the repository with their sources) show what the levels must look like:
+`~/Code/earth/car-materials-evidence/downloads/cm3-photos/` and CM0's set.
 
 Aged headlamp covers, sourced (CM6; record `car/lamp-cover/headlamp-age`
 in `car-lamps.json`, for CM3 and CM6):
@@ -221,17 +231,17 @@ in `car-lamps.json`, for CM3 and CM6):
   compile-time constants, not an uploaded table: section 6.4); the
   `play/live` editor reloads them while the game runs; a Blender script
   applies the same records to the Principled BSDF in place of
-  `common_parts.py`'s own numbers.
+  `common_parts.py`'s own numbers, in a build that opts in.
 - **One surface model.** Every master's lobes come from SU1's shared
   library (GGX with multi-scatter, clear coat, sheen, anisotropy). If SU1
   has not landed, the car work lands its lobes there, not in the car
   shader.
 - **One imperfections layer** for every master and every car: object-space
   masks from three sides, plus each body's baked wear mask (CM8), weighted
-  by the car's state.
+  by the car's state (section 6.2).
 - **Each car carries a small state**: model year, days since a wash,
   wetness and a seed, all derived from its id so clients and the server
-  agree.
+  agree (`eo-agents/src/automotive/wear.rs`, section 6.5).
 - **Distance.** Today's level-of-detail tiers stay (22, 60, 160, 400 m by
   default, `agents.rs:1122-1133`). Fine detail keeps fading by pixel
   footprint, as glints and procedural detail already do. A new feature
@@ -685,10 +695,14 @@ photographs.
   rewriting the GPU rows live needs each row's pre-bind material and slot,
   which the cooked library does not keep (decision 10).
 - **Blender.** `scripts/assets/enhance-vehicles/car_records.py` gives the
-  Principled inputs that draw a slot as `Bindings::bind` does;
-  `common_parts.ensure_vehicle_material` takes them in place of its own
+  Principled inputs that draw a slot as `Bindings::bind` does. A build
+  that calls `car_records.install(common_parts)` first has
+  `common_parts.ensure_vehicle_material` take them in place of its own
   numbers (29 of the 31 calibrated materials change; VehicleVoid and
-  VehiclePlate have no slot). Paint keeps the caller's colour with the
+  VehiclePlate have no slot). It is opt-in: the fleet's provenance pins
+  `common_parts.py`'s bytes (eo-agents `tests/fleet_v4.rs`), and the first
+  version edited that file, which broke that test from the CM2 merge until
+  2026-12-17. Adopting it in a fleet rebuild makes new models: the owner's call. Paint keeps the caller's colour with the
   paint master's coat roughness (0.04, was 0.025); dielectrics reflect 4 %
   (Specular IOR Level 0.5, was 0.85-0.90 on glass and lenses); no coat but
   the paint's. The shipped GLBs are not re-exported.
@@ -696,6 +710,100 @@ photographs.
   `automotive/`), the record shape in eo-assets, the shader's use of it in
   eo-render `car_records.rs`; shader code stays in agents_draw.wgsl and
   look_light.wgsl.
+### 6.5 CM3: the imperfections layer (built up to the shader)
+
+CM3's first stage builds everything except the shader, because CM2 is
+moving the shader's constants into records. Nothing the game draws changes
+yet. The shader stage (the work list below) lands behind `--car-wear`
+after CM2.
+
+- **Car state from the id** (`CarState::from_id`, `automotive/wear.rs`).
+  A hash of the car's id draws its model year from the DMV shares, a sale
+  date within that model year's sale window, a wash interval from the
+  survey's bins and a phase within it, whether it is washed at home, a
+  mileage factor, a clear-coat draw, and a seed. Clients and the server
+  get the same car from the same id. The day comes from the game's date;
+  a rain calendar (`RainCalendar`) draws each date's rain against the
+  monthly normals, the same on every client. Wetness comes from the
+  weather. CM11's scuff count enters through `CarState::scuffs`.
+- **Levels** (`Wear::of`): dust on tops and on sides, road film, water
+  spots, prints, swirls, chips, dings, scuffs, failed clear coat, trim
+  fade, lens haze, tyre bloom and wetness, each from 0 to its cap. Dust
+  grows between cleaning rains and only its rain-resistant share stays
+  through them; film and spots grow with wet days since the wash; swirls
+  with washes; chips with miles; dings and scuffs are counts drawn by age;
+  clear coat fails after the car's onset age. `Wear::pack` puts them in
+  16 bytes (unorm8 levels, 4-bit counts, the seed's low 16 bits, one byte
+  kept for CM11's paint transfer). `GpuAgent` is full at 64 bytes, so the
+  16 bytes go in a side list, one entry a car.
+- **Textures, shared by every car.** Two tileable 4096 x 4096 RGBA PNGs
+  made by `scripts/assets/enhance-vehicles/make_wear_textures.py`:
+  `wear-scan.png` (R dust, G road-spray specks, B run-off streaks: CC0
+  ambientCG scans; A dried rain spots, generated) and `wear-marks.png`
+  (R prints: a CC0 scan; G stone chips and B, A swirl-scratch directions,
+  generated). Every channel is rank-equalised, or for the generated marks
+  holds each mark's rank, so a threshold at 1 - c shows a share c. Off-repo
+  like CM8's masks, under `wear/` beside them, pinned in
+  `native/eo-agents/data/vehicle-wear-textures.json` with provenance
+  (`build_wear.py --build`, `--check`, `--push`, `--fetch`). Seams checked:
+  the mean step across the wrap over the mean step inside is 0.68 to 1.38
+  for every channel (generated marks wrap by construction).
+- **Projection.** Object space, from three sides blended by the normal
+  (no UVs; the wear stays put as the car moves; the same on every level of
+  detail), at each tell's tile size from the records. CM8's dirt mask (A)
+  through its mask coordinates weights dust and film where the body holds
+  dirt, by each role's `mask_trust` (0 where the bake is not trusted, as on
+  glass).
+- **Roles.** Every tell has a weight for each of 16 slots (paint, the 14
+  roles, unpainted body), record `car/wear/roles`: dust on everything but
+  the cabin; swirls on paint, chrome, wheels and livery; clear-coat failure
+  on paint (and half on wheels); sun fade on tyres, lenses, trim and
+  badges.
+- **How each tell draws.** Dust and road film as a density: opacity =
+  level x (1 - grain / 2 + grain x mask), so the mean is the level and the
+  scan only varies it. Spots, prints, chips and swirls as thresholds on
+  their channel. Film full below 0.4 m, thinning as a power to none at
+  0.95 m. Prints in the handle band, on faces steeper than 45 degrees.
+  Chips in the front 0.15 m and the low 0.4 m, showing primer grey. Spots
+  hidden while wet. Swirls raise the coat's roughness along each scratch
+  and glint across the sun's reflection by the scratch's direction. Failed
+  clear coat chalks (matte, lighter, greyer) over its area, and a share of
+  it peels in patches read from a coarse mip of the dust channel. Trim
+  greys, lenses yellow and haze, tyres bloom brown.
+- **Distance (proposal, measured in the shader stage).** Within 22 m every
+  tell. To 60 m: drop prints, spots, chips and dings (under a pixel) and
+  keep their mean as roughness. Past 60 m: no texture reads; each tell's
+  mean colour and roughness from its level.
+- **What it replaces.** `ag_weather`, `ag_car_grime`, `ag_cf_grime`, the
+  failed lacquer in `ag_cf_paint`, `AG_CAR_CHALK` and the fingerprints in
+  `ag_topcoat`, once the layer matches or beats them in matched captures.
+  CM2's `car/look/imperfections` constants stay until then. Values change
+  only behind `--car-wear`.
+
+**The shader stage, after CM2** (in order):
+
+1. Declare the `AG_WEAR_` constants (39) from `car-age.json` through CM2's
+   record-to-WGSL path (`RecordSet::shader_constants`).
+2. Fill the per-car side list from `CarState` and `Wear::pack`, one 16-byte
+   entry a car, indexed by the agent's instance.
+3. Bind `wear-scan.png` and `wear-marks.png` with mips, CM8's masks and
+   mask coordinates. Call `WearTextures::verify` and the mask registration
+   at library load; with the files absent, draw without the layer and log
+   it, as CM8 does.
+4. Sample from three sides in object space: three projections of each
+   texture near, fewer far, and the peel patches at a fixed coarse mip
+   (`AG_WEAR_PEEL_MIP`).
+5. Draw each tell as above, masked by role.
+6. Swirl glints from the direction channels: an anisotropic highlight
+   across each scratch, around the sun's reflection.
+7. Dings and scuffs placed from the seed in the bumper and door bands,
+   their count from the side list; CM11 adds its own.
+8. The distance tiers above.
+9. Remove the old grime paths behind `--car-wear`; `--no-car-wear` stays
+   pixel-equal to before.
+10. Cost inside the 0.3 ms line shared by CM3 to CM9 (section 8) on
+    `street_walk`, `authored_street` and `drive`; the car card on and off
+    beside the photographs at 5, 15 and 40 m.
 
 ## 7. The steps
 
@@ -709,7 +817,7 @@ restores the previous output.
 | **CM0** References and baseline | The photograph set (section 5); a fixed car card in the game (a parked car at a surveyed kerb, in sun, shade, night and rain); matching offline renders; today's captures of that card and the engine plan's cards 5 and 6; a quiet re-bench of `--car-rt`; the engine plan's 5.14 rows corrected (traced reflections are on in play) | None | Docs and tools | Owner approves each photograph | Every row of section 5 has a source or a named photograph; a fresh critic read says which car tells remain with `--car-rt` on |
 | **CM1** Split the shader | Section 6's pipelines; a pixel-test harness (white furnace, glint average, transmittance, lamp colour, switch off equals before) | None: pixel-equal to today | Large | None | Pixel-equal on every card; each pipeline's compiled size logged; `--car-lamps` and `--car-wet` compile in the play set |
 | **CM2** Finish records | Instances and look constants into sourced records; live reload; Blender reads the same records | None: pixel-equal; values change only in later steps | Large | CM1; SU1's record shape | Pixel-equal; the registry refuses a role with no record; every record names a source or "estimate, measured in CMn" |
-| **CM3** Age and dirt | One imperfections layer; car state from model year and wash; the missing tells of section 5.3 | `--car-wear` | Large | CM2; registration data (decision 8) | Matched captures beside photographs at 5, 15 and 40 m; the old grime paths removed once the new layer matches or beats them |
+| **CM3** Age and dirt | One imperfections layer; car state from model year and wash; the missing tells of section 5.3. Stage 1 (records, car state, textures, offline preview) is built; stage 2 is the shader (section 6.5) | `--car-wear` | Large | CM2 for stage 2; registration data (decision 8, answered by the downloads approval) | Matched captures beside photographs at 5, 15 and 40 m; the old grime paths removed once the new layer matches or beats them |
 | **CM4** Paint | Flake glints from every light (sky, probes, street lamps); orange peel as a normal ripple near the camera; flake layer in place of mixed metalness; a coat normal; sourced colour shares | `--car-paint-master` | Large | CM2, SU1 | Paint brightness and colour inside the photographs' measured range; sparkle under street lamps in the night card; a moving clip with no shimmer |
 | **CM5** Glass | Light-through by window position; privacy glass by body type; window dirt and water spots | `--car-glass-master` | Large | CM2 | Glass darkness matches photographs by position; the cabin reads through clean front glass at 5 m |
 | **CM6** Lamps (VH13) | Photometry from FMVSS 108; tail and indicator colours inside J578; yellowed covers with age; `--car-lamps` and `--car-wet` on in play | `--car-lamp-master` | Large | CM1, CM2; LI7 for the registry (section 7.1 feeds the light list until then) | Lamps light the road at night; no body glow; colours inside J578 |
@@ -775,6 +883,80 @@ proof, in this order:
 11. **`--car-lamps` and `--car-wet` on in play** (the CM6 row's original
     ask), after the gate.
 
+### 7.2 CM7 shader work (after CM2)
+
+CM7's asset half is built (section 12): three tyre types' 4K tread and
+sidewall maps, every fleet tyre measured, and the wheels' records in
+`native/eo-agents/data/car-wheels.json` (CM2's record shape; constants
+`AG_CM7_*`). The shader half, behind `--car-wheel-master` (off: pixel-equal
+to today), is:
+
+1. **Bind the maps.** One `texture_2d_array` for each of the four maps
+   (tread normal, tread height/occlusion, sidewall normal, sidewall
+   height/occlusion), three layers (passenger, light truck, bus and truck).
+   Upload from mip 2 (1024 x 1024) down: at 0.5 m on a 4K screen a pixel
+   covers about 0.27 mm of tyre and a 1024 texel 0.2 mm, so the top two mips
+   are never sampled in play; the 4096 files stay the source for offline
+   renders. Normals as BC5 (x, y; z rebuilt), the other maps as BC7: 12
+   layers x 1.33 MB with mips, about 16 MB. The cook converts them; the
+   registration check (`automotive/treads.rs`) already proves the files.
+2. **Per-tyre table.** The cook writes, for each body, level and tyre, from
+   `vehicle-treads.json`: the type layer, `tread_face`, the band, the outer,
+   bead and two shoulder radii, `tread_tiles` and up to six knots, into a
+   storage buffer indexed by the instance's body and level. No GLB changes:
+   no shipped tyre has usable UVs (fleet-v3 and fleet-v4 have none; the two
+   studio hatches have UV0, but their tread faces are off), so every tyre
+   uses the cylindrical projection below.
+3. **Projection** (in `case 3u` of `agents_draw.wgsl`, in the wheel frame it
+   already builds: `q` from the pivot with steer undone, `tw` the spin
+   angle). Tread face (not `side`, inside the band, `rr` at the shoulder or
+   above): column = the knots' inverse of `q.x * sign(piv.x)` (mm), row =
+   `fract(tw * tread_tiles / 2pi)`. Sidewall (`side`, between bead and
+   shoulder): column = `fract(-tw / pi)` outboard and `fract(tw / pi)`
+   inboard (the size code reads left to right on both), row = (shoulder -
+   r) / (shoulder - bead). Tangent frame: tread x across the tyre, y around
+   it, z radial; sidewall x around the tyre, y radial out, z axial out.
+4. **Shade.** The normal map tilts `nb` (strength 1); occlusion (G) scales
+   the diffuse and specular of the rubber; the void mask (B) on the tread
+   adds no colour of its own (it gates wet water in grooves, CM3).
+   `ag_car_glyph`'s procedural lettering gives way to the sidewall's
+   lettering mask (B) when the switch is on.
+5. **Which level drops them.** LOD0 (to 22 m): both maps, normals fading
+   to none between 15 and 22 m. LOD1 (to 60 m): occlusion only, from mip
+   4 and below (a 200 mm tile covers about 9 pixels at 22 m in 1080p), no
+   normals. LOD2 and the box: none (the tyre is a few pixels).
+6. **Wear and wear bars.** CM3's car state gives tread left (mm). The
+   height map is cut to it: `h' = min(h, left / new_depth)`, flattening the
+   land into the grooves; the bars (A) rise to `AG_CM7_TWI_MM` on
+   `AG_CM7_TWI_COUNT` tiles a turn (every `tread_tiles / 6`th tile). At
+   1.6 mm left the bars meet the land.
+7. **Bloom.** The sidewall's albedo moves from `AG_CM7_RUBBER_NEW` to
+   `AG_CM7_TYRE_BLOOM` with CM3's age; the tread's contact band stays new
+   (the road wears bloom off).
+8. **Brakes.** `car/brake/<class>` (each body's in the list) holds sourced
+   rotor and caliper sizes. The fleet's discs are modelled (fleet-v4 sedan:
+   400 mm front, a midsize car's is 305 mm), so the shader cannot fix their
+   size: rebuilding the discs is an asset change for the owner to approve
+   (section 9). The shader reads the records' finish only. It extends the
+   procedural 4K rotor and caliper textures already on main
+   (`native/eo-render/src/agents/rotor.rs`, `caliper.rs`) and their branch
+   in `ag_wheel_finish`; it does not redraw them. Their numbers are
+   `car/brake/rotor-texture` and `car/brake/caliper-texture`, each with
+   today's value in its note. Behind `--car-wheel-master` the measured ones
+   replace today's: the swept track starts at 0.57 of the disc radius at
+   the front and 0.653 at the rear (`AG_CM7_ROTOR_TRACK_IN`; today 0.514 for
+   every disc), rust is 0.181, 0.057, 0.017 at roughness 1.0
+   (`AG_CM7_ROTOR_RUST`, `AG_CM7_ROTOR_RUST_ROUGH`; today 0.125, 0.056,
+   0.024 and only 0.21 of stain added), and iron's F0 is
+   `AG_CM7_ROTOR_IRON`. The bake keeps the swept ring clean (a driven car);
+   a parked-and-wet input rusts it like the hat (`AG_CM7_ROTOR_PARKED_WET`)
+   until the first stops. Floating calipers, most of the fleet, are plated
+   cast iron, not enamel: a second caliper finish beside the enamel, which
+   stays for fixed aluminium calipers.
+9. **Proof.** Pixel-equal with the switch off; the contact sheet's views
+   matched in game at 1, 5 and 15 m beside approved tyre photographs; a
+   bench of the tyre branch (two extra samples a tyre pixel at LOD0).
+
 ## 8. Proof and the gate
 
 - **Matched captures** per step: the car card, cards 5 and 6, and a drive
@@ -791,6 +973,19 @@ proof, in this order:
   `drive`, and the bench bot's comment on each pull request. Proposal for
   the car-shading line: CM3 to CM9 together add at most 0.3 ms GPU at
   1920 x 1080 on `street_walk`, `authored_street` and `drive`.
+- **Where the cars' time goes** (the FPS session, 2026-12-16 and 17):
+  - The cost is hidden layers, not paint shading. A `discard` anywhere in the opaque
+    agents' shader makes Apple's GPU shade every layer of a car, including the layers
+    hidden behind the body.
+  - The engine lab toggle `agent_solid=2` (a depth pre-pass, byte-identical by day, off
+    by default; job `solid2-225805-ae8b`) took GPU ms at High, 1080p, from 28.11 to
+    22.55 at `kit_street` and from 25.26 to 20.81 at `sidewalk_walk`.
+  - The rule for new holes: no mid-shader `discard`. Set `ag_hole = true`; `ag_shade` and
+    `ag_shade_bore` discard once, at the end; each hole's condition also goes into
+    `ag_holes`, or the depth pre-pass closes it. Mid-shader discards left black, alpha-0
+    pixels in holes: 17,183 in one close-up, against 0 with the discard at the end.
+  - So a step's cost is read with `agent_solid` both off and on once it ships, and no
+    step adds a hole it can blend instead.
 - **Reports** use AGENTS.md's completion report and carry the REJECT
   verdict.
 
@@ -1282,6 +1477,7 @@ and stays out of this plan (decision 9).
 | CM2 not done | Live rewrite of the finishes' GPU rows (decision 10; edits apply at the next launch). The white furnace's 1.4 % is left for CM4: its fix changes pixels in the paint layer CM4 replaces (the flake layer, the coat normal), so a switch now would carry code CM4 rewrites; the test stays `#[ignore]`d with CM4's name. Lamps inside J578 stay CM6's. The mixed module's one-step split difference (section 6.1) was not looked into. `records::SHADER_SETS` is empty on this branch: the merge with CM6 and CM9 adds their two lines (and their names to reload.rs for the live preview) |
 | Not reproduced | The plan's "`--car-lamps` / `--car-wet` abort the compiler with the play look" did not happen on main 50bdb2622 on this Mac (M-series, 256 GB): both compile and draw in the play look, with and without `--car-split` (Metal log: every agent pipeline `ok=true`; `agent-opaque` 3036 ms one module, 2561 ms split; `agent-glass` 1858 ms, 2486 ms; one sample each on a loaded machine, no verdict on compile time) |
 | CM1 proof state | Pixels: the byte-level proof is the GPU test above. Play-look captures (parking cards, day and night, 1280 x 720) are not deterministic run to run: CM0's base-vs-base repeat of the car card differs on the subject car (hood up to 3/255, side up to 26/255) and in the sky (1/255), which no agent pipeline draws. Base vs `--car-split` on `park-soma-7th-harrison` differs on the near parked cars by at most 9/255 in under 2% of their pixels, inside that noise; whole frames differ mostly in building windows. A same-session base-vs-base pair of the parking cards and the new binary's default-path capture were withdrawn or killed by the RAM guard and are owed. Cost: the bench A/Bs (default vs base, split vs default) were stopped on an overloaded machine (every segment logged GPU contention; base reps killed by the memory guard); only one rep finished, so no cost number is claimed. Owed: two runs a side on `street_walk`, `authored_street`, `kit_street`, `drive`, `sidewalk_walk` on a quiet machine, and one `--bench --check-max` |
+| CM1 in the shared engine | 2026-12-17, `earth_ab.py --toggle car_split=1` on the engine that carries the car branch and the depth pre-pass (`agent_solid`), 1920 x 1080, High. Pictures: the same within the engine's own repeat noise at `kit_street` (mean 0.031 against a repeat of 0.080) and `here` (0.0037 against 0.0071) (job ab-002957-541c). GPU over 3 rounds (job ab-005522-76e0): `kit_street` 24.32 -> 23.57 ms, **0.75 ms faster** (0.55 ms provable; city_rest -0.28, water_and_glass -0.10); `sidewalk_walk` -0.34 ms, not proven (0.72 provable); `here` +0.22 ms, not proven (one round). Main-thread CPU unchanged. Before the depth pre-pass the same toggle saved 1.46 ms at `kit_street` (the main thread's job fix-car-split-001530-df47): the pre-pass took part of the cost the split removes. Earlier toggle answers from before 00:15 on 12-17 compared a side with itself (a lab probe bug, fixed) and do not count |
 | CM8 built (asset half) | Every fleet-v4 body and studio car (15) has a 4096 x 4096 RGBA mask PNG (R occlusion, G cavity, B edge wear, A dirt) and a per-corner coordinate file, baked by `scripts/assets/enhance-vehicles/build_masks.py` in Blender 4.5.3 from the unchanged LOD0 GLB. The masks are off-repo (owner decision): in `external/vehicle-masks/` (or `EO_VEHICLE_MASKS_ROOT`), kept in the asset store by SHA-256, fetched with `build_masks.py --fetch` (`--push` uploads). `native/eo-agents/data/vehicle-masks.json` pins them, with provenance beside it. A clean clone draws every car without masks and logs `masks not fetched`; masks present but wrong fail registration. No shader reads them: the game draws as before |
 | CM8 cost | 291.1 MB in the store (PNG 267.3, coordinates 23.7), nothing in Git; GLBs unchanged |
 | CM8 proof | Matched play-look `--shots` of the parking cards, base vs branch: owed (launches on hold) |
@@ -1301,7 +1497,18 @@ and stays out of this plan (decision 9).
 | CM9 cost | 1.52 MB in the store (albedo 678,915 B, aux 838,498 B; the first build's two blobs, 1.50 MB, are left unreferenced in the local store); in Git about 155 KB of SVG, 81 KB of frames, 22 KB of records and 12 KB of pin; GLBs unchanged |
 | CM9 proof | `cargo test --release -p eo-agents --test integration car_decals` (8 tests: the records through `RecordSet::parse`; plate rectangles from the measured centres and sizes; the year rotation against the photographs; ageing; the pin's grid, gutters and sizes; the atlas drawn from today's records, art and scripts; registration refusing a changed or half atlas; every frame within 4 mm of its surface on the very GLB in the checkout). The push and fetch round trip through the local store. The Blender preview (section 6.3) with what is wrong |
 | CM9 open | 55 values are CM9 estimates owed street photographs (permit, tag, cling and clean-air sizes; every share; fade and lift rates). Invented taxi and USDOT digits and the "San Francisco Taxicab" words: the coordinator's call (section 9, decision 5), the owner's to override. CM2: `car/look/plate`'s three colours say "estimate, measured in CM9"; CM9 measured the stickers, not the plate's sheeting, so the coordinator passes them to CM2. `rear_window_left` is missing on 8 bodies. The shader half (section 6.3 list) waits for CM2 |
-| Next | The shader halves now that CM2's records are in: CM3 (age and dirt), CM4 (paint), CM5 (glass), CM6 (lamps, section 7.1), CM7 (wheels), CM8's masks in the shader, CM9 (stickers, section 6.3) and CM11's drawing (section 11.4), each behind its switch and pixel-equal when off. CM1's owed `car_split` A/B once the shared engine's build-reads probe records builder toggles. Owner decisions 2, 3, 8 and 10, and Display P3 output (CM6). The switch registry is rebuilt once, before any PR |
+| Built (CM3, stage 1) | Branch `vehicles/car-materials-cm3` (2026-12-16/17, from `19eb06dfd`; CM2's record shape cherry-picked as `d82e952ea`). The age and dirt records `native/eo-agents/data/car-age.json` (13 records, 39 `AG_WEAR_` constants, every value sourced or "estimate, measured in CM3"); `eo-agents/src/automotive/wear.rs` (records, car state from the id, rain calendar, levels, 16-byte pack, texture registration; 10 tests `car_wear_*`); the two wear textures and their scripts, pin and provenance (section 6.5). No shader reads any of it: the game draws as before, and no switch exists yet |
+| CM3 cost | Store: `wear-scan.png` 51.2 MB and `wear-marks.png` 20.3 MB (71.5 MB); nothing in Git but the scripts, records and pins. An earlier `wear-scan.png` (57.3 MB, `56b224ac`, pinned only by `8e66fc5eb`) is orphaned in the local store, to prune with the owner's OK |
+| CM3 proof | Tests: `cargo test --release -p eo-agents --lib car_wear` (10 with `--include-ignored`): records parse with `RecordSet::parse` and an unsourced role vector is refused; the same id gives the same car; over 200,000 ids the model-year and wash shares match their tables within 5 sigma, the mean age within 0.6 years, washes a year within 20 % of the survey's; levels grow with days and years; clear coat fails at 10 years on 1.5 % of modern and 5 % of 1989-2004 cars; each role masks its tells; the rain calendar's wet days a month are within 0.6 of the normals over 400 years; pack and unpack agree; the textures register, or are refused when wrong. `build_wear.py --check` and `build_masks.py --check` in step. Offline: Blender 4.5.3 Cycles previews of the sedan, compact SUV and hatch with CM8's masks at ages 0, 3, 8 and 15 years and 1, 30 and 180 days since a wash, at 1, 5 and 15 m, beside the approved photographs (`~/Code/earth/car-materials-evidence/cm3/preview/`). No game capture: stage 1 changes no pixel |
+| CM3 preview, what is wrong | Three rounds; the first two led to the record changes in `70d9d2e54` (blotchy dust, prints on the bonnet, centimetre spot blotches, speckled clear-coat failure). Still wrong beside the photographs: (1) failed clear coat reads as grey patches spread over the whole top; photographs show a uniform chalky fade on single-stage paint and peel starting at edges, so chalk should be stronger and peel rarer and edge-led. (2) Headlamp lenses go opaque brown; photographs keep them translucent and glossy while yellow. (3) No wiper arcs on the windscreen, and dust on glass catches the sky as a bright band. (4) No run-off streaks under windows and door seams; the streaks sit only in the low film band. (5) Swirls and dings do not show (no anisotropic glint, no placed dents: both are shader work). (6) The preview's sky is flat, so paint sheen differences read weakly. The preview forces a failing clear coat on every 15-year car (draw 0.02); in the fleet, among paint that is not dark, about 16 % of 1989-2004 cars and 5 % of later ones have failed by 15 years. The visual gate's verdict stays **REJECT** |
+| CM3 open | Estimates to measure in the shader stage: the role vectors, tiles, film top and falloff, spot and print caps, chip lifetime density, ding and scuff rates, peel share, clear-coat spread, trim and lens fade. The DMV tail before 2012 is a geometric fit. The wash model gives about 15 washes a year against the survey's 13.6. Swirls reach 0.54 at 3 years, likely fast (one wash a cycle is an estimate). Rain spots and prints may read strong at 30 days. Nothing was generated with an image model |
+| CM3 next | The shader stage (section 6.5's list) after CM2 lands its record-to-WGSL path |
+| CM7 built (asset half) | Branch `vehicles/car-materials-cm7`. The wheels' records in `native/eo-agents/data/car-wheels.json` (CM2's record shape, 23 records: the three tyre types' tread and sidewall designs, the wear bars, the rubber new and bloomed, 13 brake classes, and the numbers of main's procedural rotor and caliper textures with measured replacements; every number cited or "estimate, measured in CM7"). Three generic tyre types (passenger, light truck, bus and truck), each with a 4096 x 4096 tread map and sidewall map (normal; height, occlusion, void or lettering, wear bar or rib), drawn from those records (original patterns, no maker's tread; the sidewall carries ribs and the size code only) and baked by `scripts/assets/enhance-vehicles/build_treads.py` in Blender 4.5.3. Every shipped body (fleet-v3 21, fleet-v4 10, studio 5) has its tyres measured on LOD0 and LOD1 into `vehicle-treads.json`: radii, band, modelled grooves, tiles around and the knots that lay the map's grooves on the modelled ones. Off-repo as CM8: `external/vehicle-treads/` (or `EO_VEHICLE_TREADS_ROOT`), the asset store by SHA-256. Registration (`automotive/treads.rs`) refuses a body measured on another build or a type's maps present but wrong; unfetched maps leave one note a type. No shader reads them: the game draws as before |
+| CM7 measured | The tread face takes the map on 12 bodies: fleet-v4's ten (3 modelled grooves about 3.2 to 3.8 mm deep, 49 mm apart, laid on the map's 3) and fleet-v3's bus and box truck (4 grooves, the map's 4). It stays off on the other 24: fleet-v3's cars and van model 4 grooves 44 mm wide and 8 mm deep (the passenger and light-truck maps have 3), the pickup and the studio cars model a tread pattern. Void ratio: passenger 23.9 %, light truck 34.6 %, bus 22.0 %, inside the sourced ranges (20 to 45 % all-season, 20 to 25 % rib truck) |
+| CM7 cost | 18.0 MB in the store (12 PNGs), nothing large in Git (the list 0.18 MB, provenance 0.02 MB, the records 0.06 MB); GLBs unchanged; a bake takes about 5 minutes (two Blender jobs of 16 threads) and gives the same bytes each time |
+| CM7 proof | A Blender contact sheet (Cycles; sun 35 degrees up, raking the outboard sidewall; the front wheel turned out 20 degrees as parked; rubber at the records' new colour and roughness 0.7): each type on a fleet body (fleet-v4 sedan, fleet-v4 van, fleet-v3 bus) with and without the maps, the sidewall at 1.2 m and the tread at 1, 5 and 15 m (`~/Code/earth/car-materials-evidence/cm7/sheet/cm7-contact-sheet.png`). At 1 m the maps lay the notches, blocks and sipes on the modelled grooves, and the sidewall's ribs, serrations and size code reading round the tyre with the letters' tops outward; at 5 m only the lateral grooves show; at 15 m nothing differs, which is why LOD1 keeps occlusion only and LOD2 nothing. Seen wrong: the rubber reads mid-grey, near the asphalt (the sheet's flat sky lights the rough lobe; its light is not the game's); diagonal strokes on the bus's ribs come from the render's per-corner coordinates on its 32-sided tyre (the shader projects per pixel); the zig-zag sipes read as bent lines (4 segments); the sidewall's texels are 0.23 mm round the tyre and 0.02 mm across it. Maps from three bakes are byte-identical. No game capture: no shader reads the maps. REJECT stands until CM7's shader half matches tyre photographs |
+| CM7 next | The shader work of section 7.2 after CM2; the owner's call on rebuilding the fleet's brake discs at the recorded sizes and on fleet-v3's four-groove tyres (a four-groove passenger map, or tread off as now) |
+| Next | The shader halves now that CM2's records are in: CM3 (age and dirt), CM4 (paint), CM5 (glass), CM6 (lamps, section 7.1), CM7 (wheels, section 7.2), CM8's masks in the shader, CM9 (stickers, section 6.3) and CM11's drawing (section 11.4), each behind its switch and pixel-equal when off. CM1's owed `car_split` A/B once the shared engine's build-reads probe records builder toggles. Owner decisions 2, 3, 8 and 10, and Display P3 output (CM6). The switch registry is rebuilt once, before any PR |
 
 ## References
 
@@ -1409,3 +1616,45 @@ Measured reflectance datasets (licences to read, decision 3):
 - MERL BRDF database. <https://cfg.mit.edu/wojciech/brdfdatabase/>;
   2023 re-release under CC BY-SA 4.0: <https://doi.org/10.5281/zenodo.8101680>
 - NIST BRDF measurements rendered in Radiance. <https://math.nist.gov/~FHunt/brdf>
+
+Age and dirt (CM3; each value's own citation is in `car-age.json`):
+
+- California DMV, Vehicle Fuel Type Count by Zip Code, snapshots as of
+  1/1/2019 and 1/1/2026. <https://data.ca.gov/dataset/vehicle-fuel-type-count-by-zip-code>
+- International Carwash Association, 2018 Australian Car Wash Consumer
+  Study (United States respondents).
+- NOAA NCEI U.S. Climate Normals 1991-2020, San Francisco Downtown
+  (USW00023272).
+  <https://www.ncei.noaa.gov/data/normals-monthly/1991-2020/access/USW00023272.csv>
+- Mejia and Kleissl, "Soiling losses for solar photovoltaic systems in
+  California", Solar Energy 95, 357-363, 2013.
+- Micheli and Muller, "An investigation of the key parameters for
+  predicting PV soiling losses", Progress in Photovoltaics 25, 291-307,
+  2017. <https://iris.uniroma1.it/retrieve/e383532e-94dc-15e8-e053-a505fe0a3de9/Micheli_postprint_An-investigation_2017.pdf>
+- Smestad et al., Scientific Reports 10:58, 2020 (soiling at San Jose).
+  <https://www.nature.com/articles/s41598-019-56868-z.pdf>
+- Cuddihy and Willis, JPL Publication 84-72, 1984 (dust layers on
+  photovoltaic modules).
+- Katoski, Gellis and Cashman, USGS data release, 2021 (street-dust
+  reflectance). <https://doi.org/10.5066/P9LSN4W3>
+- Karbasi, stone-chip dissertation, Cuvillier, 2018.
+  <https://cuvillier.de/get/ebook/5637/9783736988460_eBook.pdf>
+- Cann and White, Journal of Hydrometeorology 22, 1783, 2021 (drop sizes
+  in coastal Northern California rain).
+- US patent 6,562,903 (clear-coat contact angle).
+  <https://image-ppubs.uspto.gov/dirsearch-public/print/downloadPdf/6562903>
+- SFPUC 2025 water quality report.
+  <https://www.sfpuc.gov/sites/default/files/accounts-and-services/water-quality/water-quality-en-SF-2025.pdf>
+- Covestro, automotive clear coats benchmark study, 2021, and ISO 20566
+  (laboratory car wash).
+  <https://web.archive.org/web/2025id_/https://solutions.covestro.com/-/media/covestro/solution-center/story/brochures/automotive-clearcoats-benchmark-study.pdf>
+- NHTSA DOT HS 809 952 (Lu, 2006), vehicle survivability and travel
+  mileage schedules.
+- SAE J400 (gravelometer chip test); 49 CFR 581 (bumper height).
+- ValuePenguin parked-car damage survey, 2022.
+- Schoff, CoatingsTech, 2004 (clear-coat delamination, 1989-2004); Bauer,
+  Journal of Coatings Technology, 2002 (weathering service life).
+- NREL: Habte, UV irradiance at Miami; 1994 Solar Radiation Data Manual.
+- SPE, black SMC after 24 months of South Florida exposure.
+- ambientCG (Lennart Demes), CC0 scans SurfaceImperfections003, 015, 019
+  and Fingerprints002. <https://ambientcg.com/view?id=SurfaceImperfections015>
