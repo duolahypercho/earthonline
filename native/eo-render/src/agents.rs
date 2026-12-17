@@ -2687,7 +2687,10 @@ impl AgentsGpu {
         let receive = ctx.ray_query && !debug_ids && sample_count == 1 && crate::rt_composite::receivers_enabled();
         let split_pipes = sf.car_finish || sf.car_signals || receive || (sf.car_rt && lib.meta.workshop_id.is_some());
         let split_mode = agent_split_mode();
-        let split = if split_pipes { person_mesh_split_with(lib, split_mode != 0) } else { None };
+        // (`--car-split`) the opt-in split keeps the dog's ground marks in the people's
+        // range too, so the play look's library builds the car-only module, the receiver
+        // and the traced car pipelines; the default path stays as before.
+        let split = if split_pipes { person_mesh_split_with(lib, split_mode != 0 || car_split::car_split()) } else { None };
         eprintln!("agents: person split {split:?} (mode {split_mode}, plain {:?}, meshes {mesh_count})", person_mesh_split(lib));
         let fs = if debug_ids { "agent_fs_ids" } else { "agent_fs" };
         let generated = lib.generator.is_some();
