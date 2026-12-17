@@ -23,7 +23,11 @@ fn shot(ctx: &eo_render::GpuContext, wear: bool, view: u32, top: u32, cars: Cars
         if cars == Cars::Play {
             assert!(a.car_receiver_ready(), "the play look draws the cars' opaque surfaces through the G-buffer receiver");
         }
+        let t0 = std::time::Instant::now();
         let failed = if wear { a.car_wear_preload(queue) } else { vec![] };
+        if wear {
+            eprintln!("car wear: the masks loaded in {:.2} s ({:?})", t0.elapsed().as_secs_f64(), a.car_wear_loaded());
+        }
         *out.borrow_mut() = (a.car_wear_loaded(), failed);
     });
     set_car_wear(false);
