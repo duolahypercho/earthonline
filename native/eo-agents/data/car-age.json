@@ -214,6 +214,44 @@
     "sun_fade": {"value": [0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0.5, 0.5, 0, 1, 0, 1], "bounds": [0, 1], "wgsl": "AG_WEAR_ROLE_SUN_FADE"},
     "mask_trust": {"value": [1, 0, 0, 1, 1, 0, 0, 0, 1, 1, 0, 0, 1, 1, 0, 1], "bounds": [0, 1], "wgsl": "AG_WEAR_ROLE_MASK_TRUST"}
    }
+  },
+  {
+   "id": "car/wear/look",
+   "master": "imperfections",
+   "note": "How the shader stage draws each tell where it shows (car_age.wgsl): the films' and marks' colour, cover and roughness, failed clear coat, faded trim, yellowed lenses, bloomed tyres, and the distances it reads the textures at. The levels and textures are the records above. The values are the CM3 data half's Blender preview (preview_wear.py), the look set beside the CM3 photographs.",
+   "params": {
+    "top_ramp": {"value": [0.35, 0.8], "wgsl": "AG_WEAR_TOP_RAMP", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: a face counts as a top as the up component of its normal rises between these"},
+    "dirt_mask": {"value": [0.6, 0.8], "wgsl": "AG_WEAR_DIRT_MASK", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: where CM8's bake is trusted, dust and film scale by first + second x its dirt mask (1 at the mask's mean 0.5)"},
+    "dust_opacity": {"value": 0.85, "wgsl": "AG_WEAR_DUST_OPACITY", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: settled dust hides this share of the surface under it at full cover"},
+    "film_opacity": {"value": 0.9, "wgsl": "AG_WEAR_FILM_OPACITY", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: dried road film hides this share at full cover"},
+    "dirt_rough": {"value": 0.9, "wgsl": "AG_WEAR_DIRT_ROUGH", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: dust and road film are matte"},
+    "dirt_coat": {"value": 0.9, "wgsl": "AG_WEAR_DIRT_COAT", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: the clear coat's reflection lost under full dust or film"},
+    "streaks": {"value": 0.9, "wgsl": "AG_WEAR_STREAKS", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: the run-off streaks' weight beside the specks in the film's grain"},
+    "coat_tops": {"value": [0.3, 0.7], "wgsl": "AG_WEAR_COAT_TOPS", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: failed clear coat by sun dose, tops first: the level x (first + second x top)"},
+    "chalk_soft": {"value": 0.08, "wgsl": "AG_WEAR_CHALK_SOFT", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: the failed area's edge, in the stretched peel channel"},
+    "chalk_tint": {"value": [0.75, 0.74, 0.7], "unit": "linear reflectance", "wgsl": "AG_WEAR_CHALK_TINT", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: chalked coat screens the base with this grey"},
+    "chalk_screen": {"value": 0.12, "wgsl": "AG_WEAR_CHALK_SCREEN", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: by this share"},
+    "chalk_coat": {"value": 0.5, "wgsl": "AG_WEAR_CHALK_COAT", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: the clear coat's reflection lost where it has chalked"},
+    "chalk_coat_rough": {"value": 0.4, "wgsl": "AG_WEAR_CHALK_COAT_ROUGH", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: the chalked coat's roughness"},
+    "peel_soft": {"value": 0.01, "wgsl": "AG_WEAR_PEEL_SOFT", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: the peeled patches' edge"},
+    "peel_tint": {"value": [0.62, 0.58, 0.52], "unit": "linear reflectance", "wgsl": "AG_WEAR_PEEL_TINT", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: the bared base coat screens the colour with this"},
+    "peel_screen": {"value": 0.6, "wgsl": "AG_WEAR_PEEL_SCREEN", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: by this share"},
+    "peel_rough": {"value": 0.75, "wgsl": "AG_WEAR_PEEL_ROUGH", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: the bared base coat and a chip's primer"},
+    "chip_colour": {"value": [0.22, 0.22, 0.21], "unit": "linear reflectance", "wgsl": "AG_WEAR_CHIP_COLOUR", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: the primer a stone chip shows"},
+    "spot_colour": {"value": [0.35, 0.33, 0.3], "unit": "linear reflectance", "wgsl": "AG_WEAR_SPOT_COLOUR", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: a dried spot's mineral ring"},
+    "spot_opacity": {"value": 0.45, "wgsl": "AG_WEAR_SPOT_OPACITY", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: its share over the surface"},
+    "spot_tops": {"value": [0.5, 0.5], "wgsl": "AG_WEAR_SPOT_TOPS", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: spots by face: the level x (first + second x top)"},
+    "print_colour": {"value": [0.3, 0.3, 0.3], "unit": "linear reflectance", "wgsl": "AG_WEAR_PRINT_COLOUR", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: a fingerprint's oil and grime"},
+    "print_opacity": {"value": 0.12, "wgsl": "AG_WEAR_PRINT_OPACITY", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: its share over the surface"},
+    "print_rough": {"value": [0.5, 0.5], "wgsl": "AG_WEAR_PRINT_ROUGH", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: the surface's roughness goes toward the first by the second's share under a print"},
+    "swirl_reach": {"value": 0.9, "wgsl": "AG_WEAR_SWIRL_REACH", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: the swirl marks shown: those whose rank is over 1 - reach x the level"},
+    "swirl_coat_rough": {"value": [0.3, 0.7], "wgsl": "AG_WEAR_SWIRL_COAT_ROUGH", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: the clear coat's roughness goes toward the first by the second's share on a swirl mark"},
+    "fade_share": {"value": 0.85, "wgsl": "AG_WEAR_FADE_SHARE", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: sun-faded trim, lenses and tyres go toward their faded colour by this share of the level"},
+    "lens_yellow": {"value": [0.75, 0.62, 0.35], "unit": "linear reflectance", "wgsl": "AG_WEAR_LENS_YELLOW", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: a fully yellowed polycarbonate cover"},
+    "lens_rough": {"value": [0.35, 0.8], "wgsl": "AG_WEAR_LENS_ROUGH", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: a hazed cover's roughness goes toward the first by the second's share of the level"},
+    "tyre_bloom": {"value": [0.06, 0.045, 0.03], "unit": "linear reflectance", "wgsl": "AG_WEAR_TYRE_BLOOM", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: a sidewall's brown bloom"},
+    "tiers_m": {"value": [22.0, 60.0], "unit": "m", "wgsl": "AG_WEAR_TIERS_M", "source": "estimate, measured in CM3: section 6.5's distance proposal (every tell within 22 m; marks under a pixel past it; no texture past 60 m)"}
+   }
   }
  ]
 }

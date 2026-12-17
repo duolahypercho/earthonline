@@ -35,7 +35,7 @@ pub const PATH: &str = "eo-agents/data/car-finishes.json";
 /// A constant such a set names that the shader does not declare yet is left for its
 /// step's shader pass; one it declares is set from the record, as the finishes' are,
 /// and no constant may be set by two sets.
-pub static SHADER_SETS: &[(&str, fn() -> &'static str)] = &[("car-decals.json", || super::decals::CAR_DECALS)];
+pub static SHADER_SETS: &[(&str, fn() -> &'static str)] = &[("car-decals.json", || super::decals::CAR_DECALS), ("car-age.json", || super::wear::CAR_AGE)];
 
 /// A checked table: its text, its records and the instances they give.
 #[derive(Debug)]
