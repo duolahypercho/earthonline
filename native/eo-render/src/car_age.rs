@@ -342,6 +342,12 @@ mod tests {
             )
             .replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 1u;", 1);
             assert!(!crate::wgsl!("car_age.wgsl").lines().any(|l| l.trim_start().starts_with("discard")), "no discard in car_age.wgsl");
+            // an array indexed per pixel costs the agents' pipelines by being compiled in
+            // (about 15 ms at kit_street, run or not): arrays only as the records' constants
+            assert!(
+                crate::wgsl!("car_age.wgsl").lines().filter(|l| l.contains("array<") && !l.contains("texture_2d_array")).all(|l| l.starts_with("const AG_WEAR_ROLE_")),
+                "no array outside the role records in car_age.wgsl"
+            );
             let on = crate::car_wear::source_on(cars.clone());
             assert_eq!(on.matches("if (false &&  wx_level() != 0u").count(), 1, "the old grime is out");
             assert_eq!(on.matches("mix(vec3<f32>(1.0), AG_CAR_CHALK, 0.0)").count(), 1, "the old chalk is out");

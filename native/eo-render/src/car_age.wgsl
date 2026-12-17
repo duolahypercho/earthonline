@@ -178,9 +178,32 @@ fn ag_age_coat(st: AgWearState, lin: vec3<f32>, metallic: bool) -> f32 {
 }
 
 // A role vector's weight for slot `slot` (0 paint, 1-14 the roles, 15 unpainted body).
-fn ag_wear_role(t: array<f32, 16>, slot: u32) -> f32 {
-    var v = t;
-    return v[min(slot, 15u)];
+// A role table's 16 slots as four vectors, taken from the record's array with constant
+// indices (no array lives in the shader: a local array indexed per pixel cost the agents'
+// pipelines about 15 ms at kit_street by being compiled in, run or not).
+struct AgWearRole {
+    a: vec4<f32>,
+    b: vec4<f32>,
+    c: vec4<f32>,
+    d: vec4<f32>,
+}
+
+const AG_WEAR_ROLE_DUST_V: AgWearRole = AgWearRole(vec4<f32>(AG_WEAR_ROLE_DUST[0], AG_WEAR_ROLE_DUST[1], AG_WEAR_ROLE_DUST[2], AG_WEAR_ROLE_DUST[3]), vec4<f32>(AG_WEAR_ROLE_DUST[4], AG_WEAR_ROLE_DUST[5], AG_WEAR_ROLE_DUST[6], AG_WEAR_ROLE_DUST[7]), vec4<f32>(AG_WEAR_ROLE_DUST[8], AG_WEAR_ROLE_DUST[9], AG_WEAR_ROLE_DUST[10], AG_WEAR_ROLE_DUST[11]), vec4<f32>(AG_WEAR_ROLE_DUST[12], AG_WEAR_ROLE_DUST[13], AG_WEAR_ROLE_DUST[14], AG_WEAR_ROLE_DUST[15]));
+const AG_WEAR_ROLE_FILM_V: AgWearRole = AgWearRole(vec4<f32>(AG_WEAR_ROLE_FILM[0], AG_WEAR_ROLE_FILM[1], AG_WEAR_ROLE_FILM[2], AG_WEAR_ROLE_FILM[3]), vec4<f32>(AG_WEAR_ROLE_FILM[4], AG_WEAR_ROLE_FILM[5], AG_WEAR_ROLE_FILM[6], AG_WEAR_ROLE_FILM[7]), vec4<f32>(AG_WEAR_ROLE_FILM[8], AG_WEAR_ROLE_FILM[9], AG_WEAR_ROLE_FILM[10], AG_WEAR_ROLE_FILM[11]), vec4<f32>(AG_WEAR_ROLE_FILM[12], AG_WEAR_ROLE_FILM[13], AG_WEAR_ROLE_FILM[14], AG_WEAR_ROLE_FILM[15]));
+const AG_WEAR_ROLE_SPOTS_V: AgWearRole = AgWearRole(vec4<f32>(AG_WEAR_ROLE_SPOTS[0], AG_WEAR_ROLE_SPOTS[1], AG_WEAR_ROLE_SPOTS[2], AG_WEAR_ROLE_SPOTS[3]), vec4<f32>(AG_WEAR_ROLE_SPOTS[4], AG_WEAR_ROLE_SPOTS[5], AG_WEAR_ROLE_SPOTS[6], AG_WEAR_ROLE_SPOTS[7]), vec4<f32>(AG_WEAR_ROLE_SPOTS[8], AG_WEAR_ROLE_SPOTS[9], AG_WEAR_ROLE_SPOTS[10], AG_WEAR_ROLE_SPOTS[11]), vec4<f32>(AG_WEAR_ROLE_SPOTS[12], AG_WEAR_ROLE_SPOTS[13], AG_WEAR_ROLE_SPOTS[14], AG_WEAR_ROLE_SPOTS[15]));
+const AG_WEAR_ROLE_PRINTS_V: AgWearRole = AgWearRole(vec4<f32>(AG_WEAR_ROLE_PRINTS[0], AG_WEAR_ROLE_PRINTS[1], AG_WEAR_ROLE_PRINTS[2], AG_WEAR_ROLE_PRINTS[3]), vec4<f32>(AG_WEAR_ROLE_PRINTS[4], AG_WEAR_ROLE_PRINTS[5], AG_WEAR_ROLE_PRINTS[6], AG_WEAR_ROLE_PRINTS[7]), vec4<f32>(AG_WEAR_ROLE_PRINTS[8], AG_WEAR_ROLE_PRINTS[9], AG_WEAR_ROLE_PRINTS[10], AG_WEAR_ROLE_PRINTS[11]), vec4<f32>(AG_WEAR_ROLE_PRINTS[12], AG_WEAR_ROLE_PRINTS[13], AG_WEAR_ROLE_PRINTS[14], AG_WEAR_ROLE_PRINTS[15]));
+const AG_WEAR_ROLE_SWIRLS_V: AgWearRole = AgWearRole(vec4<f32>(AG_WEAR_ROLE_SWIRLS[0], AG_WEAR_ROLE_SWIRLS[1], AG_WEAR_ROLE_SWIRLS[2], AG_WEAR_ROLE_SWIRLS[3]), vec4<f32>(AG_WEAR_ROLE_SWIRLS[4], AG_WEAR_ROLE_SWIRLS[5], AG_WEAR_ROLE_SWIRLS[6], AG_WEAR_ROLE_SWIRLS[7]), vec4<f32>(AG_WEAR_ROLE_SWIRLS[8], AG_WEAR_ROLE_SWIRLS[9], AG_WEAR_ROLE_SWIRLS[10], AG_WEAR_ROLE_SWIRLS[11]), vec4<f32>(AG_WEAR_ROLE_SWIRLS[12], AG_WEAR_ROLE_SWIRLS[13], AG_WEAR_ROLE_SWIRLS[14], AG_WEAR_ROLE_SWIRLS[15]));
+const AG_WEAR_ROLE_CHIPS_V: AgWearRole = AgWearRole(vec4<f32>(AG_WEAR_ROLE_CHIPS[0], AG_WEAR_ROLE_CHIPS[1], AG_WEAR_ROLE_CHIPS[2], AG_WEAR_ROLE_CHIPS[3]), vec4<f32>(AG_WEAR_ROLE_CHIPS[4], AG_WEAR_ROLE_CHIPS[5], AG_WEAR_ROLE_CHIPS[6], AG_WEAR_ROLE_CHIPS[7]), vec4<f32>(AG_WEAR_ROLE_CHIPS[8], AG_WEAR_ROLE_CHIPS[9], AG_WEAR_ROLE_CHIPS[10], AG_WEAR_ROLE_CHIPS[11]), vec4<f32>(AG_WEAR_ROLE_CHIPS[12], AG_WEAR_ROLE_CHIPS[13], AG_WEAR_ROLE_CHIPS[14], AG_WEAR_ROLE_CHIPS[15]));
+const AG_WEAR_ROLE_DINGS_V: AgWearRole = AgWearRole(vec4<f32>(AG_WEAR_ROLE_DINGS[0], AG_WEAR_ROLE_DINGS[1], AG_WEAR_ROLE_DINGS[2], AG_WEAR_ROLE_DINGS[3]), vec4<f32>(AG_WEAR_ROLE_DINGS[4], AG_WEAR_ROLE_DINGS[5], AG_WEAR_ROLE_DINGS[6], AG_WEAR_ROLE_DINGS[7]), vec4<f32>(AG_WEAR_ROLE_DINGS[8], AG_WEAR_ROLE_DINGS[9], AG_WEAR_ROLE_DINGS[10], AG_WEAR_ROLE_DINGS[11]), vec4<f32>(AG_WEAR_ROLE_DINGS[12], AG_WEAR_ROLE_DINGS[13], AG_WEAR_ROLE_DINGS[14], AG_WEAR_ROLE_DINGS[15]));
+const AG_WEAR_ROLE_CLEARCOAT_V: AgWearRole = AgWearRole(vec4<f32>(AG_WEAR_ROLE_CLEARCOAT[0], AG_WEAR_ROLE_CLEARCOAT[1], AG_WEAR_ROLE_CLEARCOAT[2], AG_WEAR_ROLE_CLEARCOAT[3]), vec4<f32>(AG_WEAR_ROLE_CLEARCOAT[4], AG_WEAR_ROLE_CLEARCOAT[5], AG_WEAR_ROLE_CLEARCOAT[6], AG_WEAR_ROLE_CLEARCOAT[7]), vec4<f32>(AG_WEAR_ROLE_CLEARCOAT[8], AG_WEAR_ROLE_CLEARCOAT[9], AG_WEAR_ROLE_CLEARCOAT[10], AG_WEAR_ROLE_CLEARCOAT[11]), vec4<f32>(AG_WEAR_ROLE_CLEARCOAT[12], AG_WEAR_ROLE_CLEARCOAT[13], AG_WEAR_ROLE_CLEARCOAT[14], AG_WEAR_ROLE_CLEARCOAT[15]));
+const AG_WEAR_ROLE_SUN_FADE_V: AgWearRole = AgWearRole(vec4<f32>(AG_WEAR_ROLE_SUN_FADE[0], AG_WEAR_ROLE_SUN_FADE[1], AG_WEAR_ROLE_SUN_FADE[2], AG_WEAR_ROLE_SUN_FADE[3]), vec4<f32>(AG_WEAR_ROLE_SUN_FADE[4], AG_WEAR_ROLE_SUN_FADE[5], AG_WEAR_ROLE_SUN_FADE[6], AG_WEAR_ROLE_SUN_FADE[7]), vec4<f32>(AG_WEAR_ROLE_SUN_FADE[8], AG_WEAR_ROLE_SUN_FADE[9], AG_WEAR_ROLE_SUN_FADE[10], AG_WEAR_ROLE_SUN_FADE[11]), vec4<f32>(AG_WEAR_ROLE_SUN_FADE[12], AG_WEAR_ROLE_SUN_FADE[13], AG_WEAR_ROLE_SUN_FADE[14], AG_WEAR_ROLE_SUN_FADE[15]));
+const AG_WEAR_ROLE_MASK_TRUST_V: AgWearRole = AgWearRole(vec4<f32>(AG_WEAR_ROLE_MASK_TRUST[0], AG_WEAR_ROLE_MASK_TRUST[1], AG_WEAR_ROLE_MASK_TRUST[2], AG_WEAR_ROLE_MASK_TRUST[3]), vec4<f32>(AG_WEAR_ROLE_MASK_TRUST[4], AG_WEAR_ROLE_MASK_TRUST[5], AG_WEAR_ROLE_MASK_TRUST[6], AG_WEAR_ROLE_MASK_TRUST[7]), vec4<f32>(AG_WEAR_ROLE_MASK_TRUST[8], AG_WEAR_ROLE_MASK_TRUST[9], AG_WEAR_ROLE_MASK_TRUST[10], AG_WEAR_ROLE_MASK_TRUST[11]), vec4<f32>(AG_WEAR_ROLE_MASK_TRUST[12], AG_WEAR_ROLE_MASK_TRUST[13], AG_WEAR_ROLE_MASK_TRUST[14], AG_WEAR_ROLE_MASK_TRUST[15]));
+
+fn ag_wear_role(t: AgWearRole, slot: u32) -> f32 {
+    let s = min(slot, 15u);
+    let hi = s >> 2u;
+    let q = select(select(select(t.d, t.c, hi == 2u), t.b, hi == 1u), t.a, hi == 0u);
+    return q[s & 3u];
 }
 
 // A texture's layer `layer` from three sides at tile `tile` m, by weights `w` (sum 1).
@@ -282,11 +305,11 @@ fn ag_age_surface(g: ptr<function, AgSurf>, in: AgOut, a: AgAgent, cm8: AgWear) 
     }
     let wet = select(0.0, skyu.wet.x, sky_on(skyu.flags.x, SKY_WET));
     // CM8's dirt mask where the bake is trusted (1 at its mean)
-    let held = mix(1.0, AG_WEAR_DIRT_MASK.x + AG_WEAR_DIRT_MASK.y * cm8.m.a, ag_wear_role(AG_WEAR_ROLE_MASK_TRUST, slot) * cm8.w);
+    let held = mix(1.0, AG_WEAR_DIRT_MASK.x + AG_WEAR_DIRT_MASK.y * cm8.m.a, ag_wear_role(AG_WEAR_ROLE_MASK_TRUST_V, slot) * cm8.w);
     var s = (*g).s;
 
     // sun: trim greys, lens covers yellow and haze, tyres bloom brown
-    let fade = select(select(st.lv2.x, st.lv2.y, role == AG_ROLE_LENS), st.lv2.z, role == AG_ROLE_TYRE) * ag_wear_role(AG_WEAR_ROLE_SUN_FADE, slot);
+    let fade = select(select(st.lv2.x, st.lv2.y, role == AG_ROLE_LENS), st.lv2.z, role == AG_ROLE_TYRE) * ag_wear_role(AG_WEAR_ROLE_SUN_FADE_V, slot);
     let faded = select(select(AG_WEAR_TRIM_FADED, AG_WEAR_LENS_YELLOW, role == AG_ROLE_LENS), AG_WEAR_TYRE_BLOOM, role == AG_ROLE_TYRE);
     s.albedo = mix(s.albedo, faded, fade * AG_WEAR_FADE_SHARE);
     if (role == AG_ROLE_LENS) {
@@ -296,7 +319,7 @@ fn ag_age_surface(g: ptr<function, AgSurf>, in: AgOut, a: AgAgent, cm8: AgWear) 
     // failed clear coat on the sun-facing tops (the paint's class from the car's paint code):
     // one broad region read from a coarse mip, soft-edged, all of it chalked; the base coat
     // bared only in a ragged band along its edge (the finer mip), by the peel share
-    let coat_c = ag_age_coat(st, ag_unpack_srgb(a.color), s.metal > 0.1) * (AG_WEAR_COAT_TOPS.x + AG_WEAR_COAT_TOPS.y * top) * ag_wear_role(AG_WEAR_ROLE_CLEARCOAT, slot);
+    let coat_c = ag_age_coat(st, ag_unpack_srgb(a.color), s.metal > 0.1) * (AG_WEAR_COAT_TOPS.x + AG_WEAR_COAT_TOPS.y * top) * ag_wear_role(AG_WEAR_ROLE_CLEARCOAT_V, slot);
     let rv = saturate(0.5 + (region_v - 0.5) * AG_WEAR_CHALK_CONTRAST);
     let pv = saturate(0.5 + (peel_v - 0.5) * AG_WEAR_PEEL_CONTRAST);
     let chalk = select(coat_c, smoothstep(1.0 - coat_c - AG_WEAR_CHALK_SOFT, 1.0 - coat_c + AG_WEAR_CHALK_SOFT, rv), textured) * step(1e-4, coat_c);
@@ -311,22 +334,22 @@ fn ag_age_surface(g: ptr<function, AgSurf>, in: AgOut, a: AgAgent, cm8: AgWear) 
     // stone chips: the front's faces ahead of the front axle, and low on the body
     let front = max(max(md.wheel[0].z, md.wheel[1].z), max(md.wheel[2].z, md.wheel[3].z));
     let zone = max(select(0.0, 1.0, p.z > front && nb.z > 0.3), 1.0 - smoothstep(0.6 * AG_WEAR_CHIP_LOW_M, AG_WEAR_CHIP_LOW_M, y));
-    let chip = ag_age_mark(chips_v, st.lv1.z * zone * ag_wear_role(AG_WEAR_ROLE_CHIPS, slot), 0.01) * fine;
+    let chip = ag_age_mark(chips_v, st.lv1.z * zone * ag_wear_role(AG_WEAR_ROLE_CHIPS_V, slot), 0.01) * fine;
     s.albedo = mix(s.albedo, AG_WEAR_CHIP_COLOUR, chip);
 
     // road film low on the body and dust over it, as densities whose mean is the level
     let film_h = pow(1.0 - smoothstep(AG_WEAR_FILM_LOW_M, AG_WEAR_FILM_TOP_M, y), AG_WEAR_FILM_FALLOFF);
-    let film = saturate(saturate(st.lv0.z * film_h * held * ag_wear_role(AG_WEAR_ROLE_FILM, slot)) * (1.0 - 0.5 * AG_WEAR_FILM_GRAIN + AG_WEAR_FILM_GRAIN * film_v));
-    let dust = saturate(saturate(mix(st.lv0.y, st.lv0.x, top) * held * ag_wear_role(AG_WEAR_ROLE_DUST, slot)) * (1.0 - 0.5 * AG_WEAR_DUST_GRAIN + AG_WEAR_DUST_GRAIN * dust_v));
+    let film = saturate(saturate(st.lv0.z * film_h * held * ag_wear_role(AG_WEAR_ROLE_FILM_V, slot)) * (1.0 - 0.5 * AG_WEAR_FILM_GRAIN + AG_WEAR_FILM_GRAIN * film_v));
+    let dust = saturate(saturate(mix(st.lv0.y, st.lv0.x, top) * held * ag_wear_role(AG_WEAR_ROLE_DUST_V, slot)) * (1.0 - 0.5 * AG_WEAR_DUST_GRAIN + AG_WEAR_DUST_GRAIN * dust_v));
     s.albedo = mix(s.albedo, AG_WEAR_FILM_COLOUR * mix(1.0, AG_WEAR_FILM_WET, wet), film * AG_WEAR_FILM_OPACITY);
     s.albedo = mix(s.albedo, AG_WEAR_DUST_COLOUR * mix(1.0, AG_WEAR_DUST_WET, wet), dust * AG_WEAR_DUST_OPACITY);
 
     // dried spots (gone while wet) and prints in the handles' band on steep faces
-    let spot = ag_age_mark(spots_v, st.lv0.w * (AG_WEAR_SPOT_TOPS.x + AG_WEAR_SPOT_TOPS.y * top) * (1.0 - wet) * ag_wear_role(AG_WEAR_ROLE_SPOTS, slot), 0.02) * fine;
+    let spot = ag_age_mark(spots_v, st.lv0.w * (AG_WEAR_SPOT_TOPS.x + AG_WEAR_SPOT_TOPS.y * top) * (1.0 - wet) * ag_wear_role(AG_WEAR_ROLE_SPOTS_V, slot), 0.02) * fine;
     s.albedo = mix(s.albedo, AG_WEAR_SPOT_COLOUR, spot * AG_WEAR_SPOT_OPACITY);
     let b = AG_WEAR_PRINTS_BAND_M;
     let band = smoothstep(b.x - 0.05, b.x + 0.05, y) * (1.0 - smoothstep(b.y - 0.05, b.y + 0.05, y)) * (1.0 - smoothstep(0.6, 0.8, abs(nb.y)));
-    let print = ag_age_mark(prints_v, st.lv1.x * band * ag_wear_role(AG_WEAR_ROLE_PRINTS, slot), AG_WEAR_DUST_SOFT) * fine;
+    let print = ag_age_mark(prints_v, st.lv1.x * band * ag_wear_role(AG_WEAR_ROLE_PRINTS_V, slot), AG_WEAR_DUST_SOFT) * fine;
     s.albedo = mix(s.albedo, AG_WEAR_PRINT_COLOUR, print * AG_WEAR_PRINT_OPACITY);
 
     let dirty = max(dust, film);
@@ -338,7 +361,7 @@ fn ag_age_surface(g: ptr<function, AgSurf>, in: AgOut, a: AgAgent, cm8: AgWear) 
     // the clear coat over it: hidden by dirt, gone where peeled or chipped, dulled where
     // chalked, rougher on wash swirls (their share past the fine tier)
     sky_coat = sky_coat * (1.0 - AG_WEAR_DIRT_COAT * dirty) * (1.0 - max(peel, chip)) * (1.0 - AG_WEAR_CHALK_COAT * chalk);
-    let sw_c = st.lv1.y * ag_wear_role(AG_WEAR_ROLE_SWIRLS, slot) * AG_WEAR_SWIRL_REACH;
+    let sw_c = st.lv1.y * ag_wear_role(AG_WEAR_ROLE_SWIRLS_V, slot) * AG_WEAR_SWIRL_REACH;
     let swirl = mix(sw_c, select(0.0, 1.0, swirl_v > 1.0 - sw_c && sw_c > 0.001), fine);
     sky_coat_rough = mix(sky_coat_rough, AG_WEAR_SWIRL_COAT_ROUGH.x, swirl * AG_WEAR_SWIRL_COAT_ROUGH.y);
     sky_coat_rough = mix(sky_coat_rough, AG_WEAR_CHALK_COAT_ROUGH, chalk);
