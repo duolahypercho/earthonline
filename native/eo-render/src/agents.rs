@@ -2504,7 +2504,8 @@ impl AgentsGpu {
                 } else if caliper_enabled && layer == maps.len() {
                     filtered_mips(&caliper::bake(), rotor::SIZE, MipFilter::Linear)
                 } else {
-                    filtered_mips(&rotor::bake(), rotor::SIZE, MipFilter::Linear)
+                    // (`--car-wheel-master`) the oxide raw: the shader clears its own track per axle
+                    filtered_mips(&rotor::bake_with(crate::car_wheel_master::car_wheel_master()), rotor::SIZE, MipFilter::Linear)
                 };
                 for (mip, bytes) in chain.iter().enumerate() {
                     let side = w >> mip;
@@ -2534,18 +2535,23 @@ impl AgentsGpu {
             view_dimension: wgpu::TextureViewDimension::D2, multisampled: false,
         });
         let glass_binding = glass_frames.as_ref().map(|v| wgpu::BindGroupEntry { binding: 21, resource: wgpu::BindingResource::TextureView(v) });
+        // (`--car-wheel-master`, CM7) the tyres' maps and table at 23 and 24; no binding without it
+        let wheel_maps = crate::car_wheel_master::wheel_maps(d, q, lib);
+        tex_bytes += wheel_maps.as_ref().map_or(0, |w| w.bytes);
+        let wheel_slots: Vec<_> = wheel_maps.iter().flat_map(|_| crate::car_wheel_master::WheelMaps::layout_entries()).collect();
+        let wheel_binds: Vec<_> = wheel_maps.iter().flat_map(|w| w.entries()).collect();
         // Agent data (group 2 of the colour and shadow pipelines).
         let vs = wgpu::ShaderStages::VERTEX;
         let data_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("agent-data-bgl"),
             // Bindings 3..=5 (`ag_meshes`, `ag_bones`, `ag_visible`) are vertex-only; keeping them
             // out of FRAGMENT preserves headroom for `agent-car-rt-layout` under Metal's 29-buffer cap.
-            entries: &[&[entry(0, vf, ubuf), entry(1, vf, sbuf(true)), entry(2, vf, sbuf(true)), entry(3, vs, sbuf(true)), entry(4, vs, sbuf(true)), entry(5, vs, sbuf(true)), coupe_slot][..], glass_frames.as_ref().map(|_| glass_slot).as_slice()].concat(),
+            entries: &[&[entry(0, vf, ubuf), entry(1, vf, sbuf(true)), entry(2, vf, sbuf(true)), entry(3, vs, sbuf(true)), entry(4, vs, sbuf(true)), entry(5, vs, sbuf(true)), coupe_slot][..], glass_frames.as_ref().map(|_| glass_slot).as_slice(), &wheel_slots[..]].concat(),
         });
         let data_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("agent-data-bg"),
             layout: &data_bgl,
-            entries: &[&[bge(0, &params), bge(1, &agents), bge(2, &models), bge(3, &meshes), bge(4, &bones), bge(5, &visible), coupe_binding.clone()][..], glass_binding.clone().as_slice()].concat(),
+            entries: &[&[bge(0, &params), bge(1, &agents), bge(2, &models), bge(3, &meshes), bge(4, &bones), bge(5, &visible), coupe_binding.clone()][..], glass_binding.clone().as_slice(), &wheel_binds[..]].concat(),
         });
         // Group 0 in draw.wgsl's layout, with the agents' own resources.
         let tex = |binding| {
@@ -3068,13 +3074,13 @@ impl AgentsGpu {
                 label: Some("agent-data-car-rt-maps-bgl"),
                 // 3..=5 vertex-only as in `agent-data-bgl` (Metal's 29-buffer fragment cap)
                 // (`--car-glass-master`) and 21, the glass frames, as in `agent-data-bgl`
-                entries: &[&[entry(0, vf, ubuf), entry(1, vf, sbuf(true)), entry(2, vf, sbuf(true)), entry(3, vs, sbuf(true)), entry(4, vs, sbuf(true)), entry(5, vs, sbuf(true)), tex(6, wgpu::TextureSampleType::Uint), tex(7, unfiltered), tex(8, unfiltered), coupe_slot][..], glass_frames.as_ref().map(|_| glass_slot).as_slice()].concat(),
+                entries: &[&[entry(0, vf, ubuf), entry(1, vf, sbuf(true)), entry(2, vf, sbuf(true)), entry(3, vs, sbuf(true)), entry(4, vs, sbuf(true)), entry(5, vs, sbuf(true)), tex(6, wgpu::TextureSampleType::Uint), tex(7, unfiltered), tex(8, unfiltered), coupe_slot][..], glass_frames.as_ref().map(|_| glass_slot).as_slice(), &wheel_slots[..]].concat(),
             });
             let view = |binding, v| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(v) };
             let data_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("agent-data-car-rt-maps-bg"),
                 layout: &maps_bgl,
-                entries: &[&[bge(0, &params), bge(1, &agents), bge(2, &models), bge(3, &meshes), bge(4, &bones), bge(5, &visible), view(6, &probes.slots_view), view(7, &probes.hi_view), view(8, &probes.lo_view), coupe_binding][..], glass_binding.as_slice()].concat(),
+                entries: &[&[bge(0, &params), bge(1, &agents), bge(2, &models), bge(3, &meshes), bge(4, &bones), bge(5, &visible), view(6, &probes.slots_view), view(7, &probes.hi_view), view(8, &probes.lo_view), coupe_binding][..], glass_binding.as_slice(), &wheel_binds[..]].concat(),
             });
             CarRtInit { cars: cars_src, glass, layouts: [draw_bgl.clone(), look.main_bind_group_layout().clone(), maps_bgl], maps: Some(CarRtMaps { data_bg, probes }) }
         });

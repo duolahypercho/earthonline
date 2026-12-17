@@ -41,6 +41,10 @@ pub static SHADER_SETS: &[(&str, fn() -> &'static str)] = &[
     // (CM6) the lamps' photometry: `AG_CAR_*_CD`, `AG_CAR_REAR_LENS_M2`, `AG_CAR_PLATE_LX`
     // (declared in agents_draw.wgsl's `--car-lamp-master` blocks only)
     ("car-lamps.json", crate::car_lamps::text),
+    // (CM7) the wheels' rubber, bloom and brake discs, and the floating calipers: `AG_CM7_*`
+    // (declared in agents_draw.wgsl's `--car-wheel-master` blocks only)
+    ("car-wheels.json", super::treads::wheels_text),
+    ("car-calipers.json", super::treads::calipers_text),
 ];
 
 /// A checked table: its text, its records and the instances they give.

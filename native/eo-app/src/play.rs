@@ -1572,6 +1572,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--car-glass-master" | "--no-car-glass-master" => eo_render::agents::set_car_glass_master(s == "--car-glass-master"),
             // (`--car-lamp-master`; off in the play look too) the cars' lamps from their records (main.rs)
             "--car-lamp-master" | "--no-car-lamp-master" => eo_render::car_lamp_master::set_car_lamp_master(s == "--car-lamp-master"),
+            // (`--car-wheel-master`; off in the play look too) the wheels from their records (main.rs)
+            "--car-wheel-master" | "--no-car-wheel-master" => eo_render::car_wheel_master::set_car_wheel_master(s == "--car-wheel-master"),
             // (`--car-damage`; off in the play look too) the per-car crash record (main.rs)
             "--car-damage" | "--no-car-damage" => eo_player::damage::set_car_damage(s == "--car-damage"),
             "--people-idles" => g.people_idles = Some(true),

@@ -4000,6 +4000,8 @@ fn sf_select_full(
         "CAR_GLASS" => f.car_materials && crate::agents::car_glass_master(),
         // (`--car-lamp-master`, CM6) the cars' lamps from their records: the shader as before without it
         "CAR_LAMP_MASTER" => crate::car_lamp_master::car_lamp_master(),
+        // (`--car-wheel-master`, CM7) the wheels from their records and the tyres' maps: the shader as before without it
+        "CAR_WHEEL_MASTER" => crate::car_wheel_master::car_wheel_master(),
         // (the CC0 set A uses, cc0.rs `SET_A_*`) each use's code out of every pipeline without it
         "ROOF_BITUMEN" => crate::cc0::set_a_uses() & crate::cc0::SET_A_ROOF_BITUMEN != 0,
         "STUCCO_WEAR" => crate::cc0::set_a_uses() & crate::cc0::SET_A_STUCCO_WEAR != 0,

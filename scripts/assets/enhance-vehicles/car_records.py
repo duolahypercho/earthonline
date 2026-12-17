@@ -3,9 +3,13 @@
 The game binds every `Vehicle*` material slot to a finish record
 (native/eo-agents/data/car-finishes.json; eo-agents automotive.rs `SLOTS` maps each
 slot to its default finish, `Bindings::bind` sets it). `principled` gives the Principled
-BSDF inputs that draw a slot as the game does, so `common_parts.ensure_vehicle_material`
-takes the records' numbers in place of its own: the records win, and the builders'
-offline output follows them.
+BSDF inputs that draw a slot as the game does. A build that calls `install(common_parts)`
+first has `common_parts.ensure_vehicle_material` take the records' numbers in place of its
+own: the records win, and that build's output follows them.
+
+It is opt-in on purpose: the fleet bodies on disk were built without it, and their
+provenance pins common_parts.py's bytes (eo-agents tests/fleet_v4.rs), so the hook lives
+here. A fleet rebuild that adopts it makes new models: the owner's call.
 
 As `bind` does, by the finish's master:
   - every master: Roughness and Metallic from the record;
@@ -24,6 +28,7 @@ Stdlib only (no bpy), so it can be checked outside Blender:
   python3 -I car_records.py   prints each slot's inputs.
 """
 import functools
+import inspect
 import json
 import re
 from pathlib import Path
@@ -108,6 +113,28 @@ def principled(name, emit=None, emit_strength=0.0):
     elif master != "decal":
         out["base_color"] = color
     return out
+
+
+def install(common_parts):
+    """Make `common_parts.ensure_vehicle_material` take the records' numbers for every slot the
+    game binds (the records win, as in the game). Call it once, before building."""
+    original = getattr(common_parts.ensure_vehicle_material, "__wrapped__", common_parts.ensure_vehicle_material)
+    signature = inspect.signature(original)
+
+    @functools.wraps(original)
+    def ensure_vehicle_material(*args, **kwargs):
+        bound = signature.bind(*args, **kwargs)
+        bound.apply_defaults()
+        a = bound.arguments
+        rec = principled(a["name"], emit=a.get("emit"), emit_strength=a.get("emit_strength", 0.0))
+        if rec is not None:
+            for key in ("base_color", "metallic", "roughness", "coat", "coat_rough", "specular", "alpha", "emit", "emit_strength"):
+                if key in rec and key in a:
+                    a[key] = rec[key]
+        return original(*bound.args, **bound.kwargs)
+
+    common_parts.ensure_vehicle_material = ensure_vehicle_material
+    return common_parts
 
 
 if __name__ == "__main__":

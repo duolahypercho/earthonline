@@ -102,8 +102,13 @@ pub struct Meta {
     /// pool avatars left out by the mesh budget, and tiers replaced.
     pub people_notes: Vec<String>,
     /// (CM8) vehicle bodies drawn without something optional, one line each: "masks not
-    /// fetched: ..." for a masked body whose baked masks are not in this checkout.
+    /// fetched: ..." for a masked body whose baked masks are not in this checkout; (CM7)
+    /// "treads not fetched: ..." once for each tyre type whose tread maps are not.
     pub vehicle_notes: Vec<String>,
+    /// (CM7) each vehicle body's levels of detail as this run's catalogue names them (its
+    /// overlays applied): the tyres' measurements key on these very files. Not cached.
+    #[serde(skip)]
+    pub vehicle_lods: BTreeMap<String, Vec<crate::catalog::Lod>>,
     /// first-run cook of the people, ms (0 when read from the cache).
     pub people_cook_ms: f64,
     /// bytes of the people's joint-matrix tables.
@@ -707,6 +712,22 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
             h.update(format!("{stamp:?}").as_bytes());
         }
     }
+    // (CM7) the tyres' measurements and tread maps: the check, the list, the records, the maps'
+    // folder, and each listed map's presence, size and modification time there.
+    h.update(include_bytes!("automotive/treads.rs"));
+    h.update(crate::automotive::treads::VEHICLE_TREADS.as_bytes());
+    h.update(crate::automotive::treads::CAR_WHEELS.as_bytes());
+    let treads = crate::automotive::treads::Treads::compiled().unwrap_or_default();
+    let treads_root = crate::automotive::treads::root(repo_root);
+    h.update(treads_root.as_deref().map(|r| r.to_string_lossy().into_owned()).unwrap_or_default().as_bytes());
+    for f in treads.files() {
+        let meta = treads_root.as_deref().and_then(|r| f.at(r)).and_then(|p| std::fs::metadata(p).ok());
+        let stamp = meta.map(|m| {
+            let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+            (m.len(), t)
+        });
+        h.update(format!("{stamp:?}").as_bytes());
+    }
     h.update(include_bytes!("automotive.rs"));
     h.update(include_bytes!("automotive/surface.rs"));
     h.update(include_bytes!("automotive/records.rs"));
@@ -1200,8 +1221,10 @@ impl Library {
             let raw = std::fs::read(gr.join("manifest.json")).ok()?;
             Some(hum1_cache_key(&key, &eo_assets::glb::sha256_hex(&raw), opts))
         });
-        let verify_maps = |lib: Self| -> Result<Self> {
+        let lods = || js.vehicles.iter().map(|(id, b)| (id.clone(), b.lods.clone())).collect();
+        let verify_maps = |mut lib: Self| -> Result<Self> {
             lib.meta.verify_vehicle_images(repo_root, &js)?;
+            lib.meta.vehicle_lods = lods();
             Ok(lib)
         };
         if let (Some(dir), Some(dk)) = (cache_dir, dna_key.as_deref()) {
@@ -1255,6 +1278,7 @@ impl Library {
             }
         }
         let mut lib = cook_replacing(repo_root, &js, people, &motions, opts, replaced)?;
+        lib.meta.vehicle_lods = lods();
         // a library without its people is not cached (the next start tries them again).
         if let Some(dir) = cache_dir.filter(|_| !lib.meta.retry_vehicle_maps && lib.meta.people_fallback.is_none() && lib.meta.motion.fallback.is_empty()) {
             if lib.meta.people_source == "human-dna" {
@@ -1663,7 +1687,8 @@ impl Library {
     }
 }
 
-/// (CM8) One line per vehicle body drawn without something optional (its masks not fetched).
+/// (CM8) One line per vehicle body drawn without something optional (its masks not fetched),
+/// (CM7) and one per tyre type drawn without its tread maps.
 fn say_vehicles(lib: &Library) {
     for note in &lib.meta.vehicle_notes {
         eprintln!("agents: {note}");
@@ -1756,7 +1781,7 @@ fn cook_replacing(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motion
     let masks = Masks::compiled()?;
     let masks_root = crate::automotive::masks::root(repo_root);
     let mut vehicle_notes = vec![];
-    let unmasked: BTreeMap<String, String> = std::thread::scope(|s| {
+    let mut unmasked: BTreeMap<String, String> = std::thread::scope(|s| {
         let hs: Vec<_> = js
             .vehicles
             .iter()
@@ -1809,6 +1834,17 @@ fn cook_replacing(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motion
     for (id, e) in uncaged {
         unmasked.entry(id).and_modify(|m| *m = format!("{m}; {e}")).or_insert(e);
     }
+    // Registration (CM7): a body whose tyres are not measured for its GLBs, or whose type's tread
+    // maps are present but wrong, is refused the same way; a type whose maps are not fetched
+    // leaves one note.
+    let treads = crate::automotive::treads::Treads::compiled()?;
+    let treads_root = crate::automotive::treads::root(repo_root);
+    let (untread, tread_notes) =
+        crate::automotive::treads::register(&treads, treads_root.as_deref(), js.vehicles.iter().map(|(id, b)| (id, &b.lods[..])));
+    for (id, e) in untread {
+        unmasked.entry(id).and_modify(|m| *m = format!("{m}; {e}")).or_insert(e);
+    }
+    vehicle_notes.extend(tread_notes);
     vehicle_notes.sort();
     // Vehicles: every LOD of every body, on worker threads.
     let jobs: Vec<(String, usize, crate::catalog::Lod)> = js
@@ -3704,5 +3740,31 @@ mod tests {
         std::fs::remove_dir_all(&repo).ok();
         assert_ne!(none, some, "fetching cages must cook again");
         assert_eq!(none, gone, "the key without cages is stable");
+    }
+
+    /// (CM7) The cache key changes when a type's tread maps are fetched, and comes back when they go.
+    #[test]
+    fn cache_key_follows_the_tread_maps() {
+        if std::env::var_os(eo_data::external::VEHICLE_TREADS.env).is_some_and(|v| !v.is_empty()) {
+            eprintln!("{} is set; skipped", eo_data::external::VEHICLE_TREADS.env);
+            return;
+        }
+        let js = AgentsJs::load_fleet(true).unwrap();
+        let opts = CookOptions { fleet_v4: true, ..Default::default() };
+        let repo = std::env::temp_dir().join(format!("eo-agents-cm7-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(&repo).unwrap();
+        let key = || cache_key(&repo, &js, &PeopleSource::Off, &crate::motion::MotionRoots::default(), opts);
+        let none = key();
+        let treads = crate::automotive::treads::Treads::compiled().unwrap();
+        let at = treads.types["passenger"].tread.normal.at(&repo.join("external/vehicle-treads")).unwrap();
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(&at, b"fetched").unwrap();
+        let some = key();
+        std::fs::remove_file(&at).unwrap();
+        let gone = key();
+        std::fs::remove_dir_all(&repo).ok();
+        assert_ne!(none, some, "fetching tread maps must cook again");
+        assert_eq!(none, gone, "the key without tread maps is stable");
     }
 }
