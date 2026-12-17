@@ -697,6 +697,62 @@ pub fn car_panels() -> bool {
     CAR_PANELS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// (`--car-glass-master`, CM5 of Docs/CAR-MATERIALS-PLAN.md) The windows' glass by
+/// position and body type (agents_draw.wgsl `// sf:CAR_GLASS+`, look.rs `CAR_GLASS`, with
+/// `--car-materials`), compiled into the agents' pipelines made after this is set; off,
+/// compiled out and the frame as before. The models' glass frames (group 2 binding 21,
+/// eo-agents `automotive::glass::frames`) are bound with `--car-materials` either way.
+static CAR_GLASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_car_glass_master(on: bool) {
+    CAR_GLASS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn car_glass_master() -> bool {
+    CAR_GLASS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// (tests) Whether the agents attached from now on bind the glass frames (binding 21) with
+/// `--car-materials`: on, as a run does; off, the layouts as before the switch existed.
+static CAR_GLASS_FRAMES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_car_glass_frames(on: bool) {
+    CAR_GLASS_FRAMES.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// (`--car-glass-master`) Group 2 binding 21: each model's glass frame (eo-agents
+/// `automotive::glass::frames`), `FRAMES_WIDE` models a row, read by agents_draw.wgsl
+/// `ag_cg_frame`; None without `--car-materials` (the layouts as before).
+fn car_glass_frames(d: &wgpu::Device, q: &wgpu::Queue, lib: &eo_agents::library::Library, car_materials: bool) -> Option<wgpu::TextureView> {
+    use eo_agents::automotive::glass;
+    if !car_materials || !CAR_GLASS_FRAMES.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    let rules = glass::FrameRules::from_records().unwrap_or_else(|e| panic!("car glass records: {e:#}"));
+    let mut frames = glass::frames(lib, rules);
+    let wide = glass::FRAMES_WIDE as usize;
+    let rows = frames.len().div_ceil(wide).max(1);
+    frames.resize(rows * wide, [0.0; 4]);
+    let size = wgpu::Extent3d { width: wide as u32, height: rows as u32, depth_or_array_layers: 1 };
+    let tex = d.create_texture(&wgpu::TextureDescriptor {
+        label: Some("agent-car-glass-frames"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba32Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    q.write_texture(
+        wgpu::TexelCopyTextureInfo { texture: &tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+        bytemuck::cast_slice(&frames),
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(16 * wide as u32), rows_per_image: Some(rows as u32) },
+        size,
+    );
+    Some(tex.create_view(&Default::default()))
+}
+
 /// The vehicles' generated constants agents_draw.wgsl reads: `SF_CAR_PANELS`
 /// (`--car-panels`), and (`--car-lamps`) a daytime running lamp's luminance in
 /// the rig's radiance units (its intensity over its lens, from the car records:
@@ -833,7 +889,16 @@ pub fn car_lamps_wgsl() -> String {
         let lum = (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]).max(1e-4);
         [c[0] / lum, c[1] / lum, c[2] / lum]
     };
-    let red = unit_lum([1.0, 0.012, 0.004]);
+    // (`--car-lamp-master`) the records' rear set and colour (car_lamp_master.rs, items 2 and 3)
+    let rear = crate::car_lamp_master::rear(crate::car_lamp_master::Rear {
+        tail_cd: TAIL_LAMP_CD,
+        stop_cd: STOP_LAMP_CD,
+        lens_m2: REAR_LAMP_LENS_M2,
+        red: unit_lum([1.0, 0.012, 0.004]),
+    });
+    let red = rear.red;
+    // an emergency strobe's red is not a FMVSS 108 lamp's: as before either way
+    let strobe_red = unit_lum([1.0, 0.012, 0.004]);
     let blue = unit_lum([0.04, 0.24, 1.0]);
     let amber = unit_lum([1.0, 0.34, 0.01]);
     let white = unit_lum([0.92, 0.97, 1.08]);
@@ -853,8 +918,8 @@ const LT_FLAG_EMERGENCY_STROBE: u32 = {FLAG_EMERGENCY_STROBE}u;\n\
 const LT_FLAG_PARKED: u32 = {FLAG_PARKED}u;\n\
 const LT_AGENT_BLINK_ON: u32 = {}u;\n\
 const LT_AGENT_IN_BORE: u32 = {}u;\n\
-const LT_TAIL_LAMP_CD: f32 = {TAIL_LAMP_CD:?};\n\
-const LT_STOP_LAMP_CD: f32 = {STOP_LAMP_CD:?};\n\
+const LT_TAIL_LAMP_CD: f32 = {:?};\n\
+const LT_STOP_LAMP_CD: f32 = {:?};\n\
 const LT_LOW_BEAM_PEAK_CD: f32 = {:?};\n\
 const LT_REAR_RED: vec3<f32> = vec3<f32>({:.6}, {:.6}, {:.6});\n\
 const LT_STROBE_RED: vec3<f32> = vec3<f32>({:.6}, {:.6}, {:.6});\n\
@@ -865,7 +930,7 @@ const LT_REAR_REACH_LUX: f32 = {REAR_LAMP_REACH_LUX:?};\n\
 const LT_REAR_COS_OUTER: f32 = {:.6};\n\
 const LT_REAR_COS_INNER: f32 = {:.6};\n\
 const LT_REAR_KIND: u32 = {REAR_LAMP_KIND}u;\n\
-const LT_REAR_LENS_M2: f32 = {REAR_LAMP_LENS_M2:?};\n\
+const LT_REAR_LENS_M2: f32 = {:?};\n\
 const LT_REAR_PACK: f32 = {:?};\n\
 // a body without its own lamps: above the rear axle by this, behind it by this (m)\n\
 const LT_REAR_STAND_IN: vec3<f32> = vec3<f32>(0.0, 0.55, 0.95);\n\
@@ -875,14 +940,17 @@ const LT_REAR_OUT_M: f32 = 0.05;\n\
 const LT_HEAD_LENS_SHARE: f32 = 0.06;\n{}{}",
         eo_agents::AGENT_BLINK_ON,
         eo_agents::AGENT_IN_BORE,
+        rear.tail_cd,
+        rear.stop_cd,
         eo_sky::photometry::LOW_BEAM_PEAK_CD,
         red[0], red[1], red[2],
-        red[0], red[1], red[2],
+        strobe_red[0], strobe_red[1], strobe_red[2],
         blue[0], blue[1], blue[2],
         amber[0], amber[1], amber[2],
         white[0], white[1], white[2],
         REAR_LAMP_EDGE_DEG.to_radians().cos(),
         REAR_LAMP_FULL_DEG.to_radians().cos(),
+        rear.lens_m2,
         eo_agents::vehicles::REAR_LAMP_PACK,
         rear_lamp_shape_fn("lt"),
         crate::wgsl!("agents_lamps.wgsl")
@@ -2466,18 +2534,25 @@ impl AgentsGpu {
         let wear_slots = crate::car_wear::layout_entries();
         let wear_stand_in = crate::car_wear::WearGpu::stand_ins(d);
         let wear_bindings = [10, 11].map(|b| wgpu::BindGroupEntry { binding: b, resource: wgpu::BindingResource::TextureView(&wear_stand_in[b as usize - 10]) });
+        // (`--car-glass-master`) binding 21, the models' glass frames, with `--car-materials`
+        let glass_frames = car_glass_frames(d, q, lib, look.options.car_materials > 0);
+        let glass_slot = entry(21, fs, wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+            view_dimension: wgpu::TextureViewDimension::D2, multisampled: false,
+        });
+        let glass_binding = glass_frames.as_ref().map(|v| wgpu::BindGroupEntry { binding: 21, resource: wgpu::BindingResource::TextureView(v) });
         // Agent data (group 2 of the colour and shadow pipelines).
         let vs = wgpu::ShaderStages::VERTEX;
         let data_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("agent-data-bgl"),
             // Bindings 3..=5 (`ag_meshes`, `ag_bones`, `ag_visible`) are vertex-only; keeping them
             // out of FRAGMENT preserves headroom for `agent-car-rt-layout` under Metal's 29-buffer cap.
-            entries: &[entry(0, vf, ubuf), entry(1, vf, sbuf(true)), entry(2, vf, sbuf(true)), entry(3, vs, sbuf(true)), entry(4, vs, sbuf(true)), entry(5, vs, sbuf(true)), coupe_slot, wear_slots[0], wear_slots[1]],
+            entries: &[&[entry(0, vf, ubuf), entry(1, vf, sbuf(true)), entry(2, vf, sbuf(true)), entry(3, vs, sbuf(true)), entry(4, vs, sbuf(true)), entry(5, vs, sbuf(true)), coupe_slot, wear_slots[0], wear_slots[1]][..], glass_frames.as_ref().map(|_| glass_slot).as_slice()].concat(),
         });
         let data_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("agent-data-bg"),
             layout: &data_bgl,
-            entries: &[bge(0, &params), bge(1, &agents), bge(2, &models), bge(3, &meshes), bge(4, &bones), bge(5, &visible), coupe_binding.clone(), wear_bindings[0].clone(), wear_bindings[1].clone()],
+            entries: &[&[bge(0, &params), bge(1, &agents), bge(2, &models), bge(3, &meshes), bge(4, &bones), bge(5, &visible), coupe_binding.clone(), wear_bindings[0].clone(), wear_bindings[1].clone()][..], glass_binding.clone().as_slice()].concat(),
         });
         // Group 0 in draw.wgsl's layout, with the agents' own resources.
         let tex = |binding| {
@@ -3002,13 +3077,14 @@ impl AgentsGpu {
             let maps_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("agent-data-car-rt-maps-bgl"),
                 // 3..=5 vertex-only as in `agent-data-bgl` (Metal's 29-buffer fragment cap)
-                entries: &[entry(0, vf, ubuf), entry(1, vf, sbuf(true)), entry(2, vf, sbuf(true)), entry(3, vs, sbuf(true)), entry(4, vs, sbuf(true)), entry(5, vs, sbuf(true)), tex(6, wgpu::TextureSampleType::Uint), tex(7, unfiltered), tex(8, unfiltered), coupe_slot, wear_slots[0], wear_slots[1]],
+                // (`--car-glass-master`) and 21, the glass frames, as in `agent-data-bgl`
+                entries: &[&[entry(0, vf, ubuf), entry(1, vf, sbuf(true)), entry(2, vf, sbuf(true)), entry(3, vs, sbuf(true)), entry(4, vs, sbuf(true)), entry(5, vs, sbuf(true)), tex(6, wgpu::TextureSampleType::Uint), tex(7, unfiltered), tex(8, unfiltered), coupe_slot, wear_slots[0], wear_slots[1]][..], glass_frames.as_ref().map(|_| glass_slot).as_slice()].concat(),
             });
             let view = |binding, v| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(v) };
             let data_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("agent-data-car-rt-maps-bg"),
                 layout: &maps_bgl,
-                entries: &[bge(0, &params), bge(1, &agents), bge(2, &models), bge(3, &meshes), bge(4, &bones), bge(5, &visible), view(6, &probes.slots_view), view(7, &probes.hi_view), view(8, &probes.lo_view), coupe_binding, wear_bindings[0].clone(), wear_bindings[1].clone()],
+                entries: &[&[bge(0, &params), bge(1, &agents), bge(2, &models), bge(3, &meshes), bge(4, &bones), bge(5, &visible), view(6, &probes.slots_view), view(7, &probes.hi_view), view(8, &probes.lo_view), coupe_binding, wear_bindings[0].clone(), wear_bindings[1].clone()][..], glass_binding.as_slice()].concat(),
             });
             CarRtInit { cars: cars_src, glass, layouts: [draw_bgl.clone(), look.main_bind_group_layout().clone(), maps_bgl], maps: Some(CarRtMaps { data_bg, probes }) }
         });
@@ -3018,6 +3094,7 @@ impl AgentsGpu {
             use crate::car_wear::{Res, Target};
             let mut base: Vec<(u32, Res)> = [&params, &agents, &models, &meshes, &bones, &visible].into_iter().enumerate().map(|(i, b)| (i as u32, Res::Buffer(b.clone()))).collect();
             base.push((9, Res::View(coupe_view.clone())));
+            base.extend(glass_frames.iter().map(|v| (21, Res::View(v.clone())))); // (`--car-glass-master`) with `--car-materials`
             let mut targets = vec![Target { layout: data_bgl.clone(), base: base.clone(), label: "agent-data-bg-wear" }];
             if let Some((layout, m)) = car_rt_init.as_ref().and_then(|i| Some((i.layouts[2].clone(), i.maps.as_ref()?))) {
                 base.extend([(6, &m.probes.slots_view), (7, &m.probes.hi_view), (8, &m.probes.lo_view)].map(|(b, v)| (b, Res::View(v.clone()))));
@@ -4575,6 +4652,85 @@ mod tests {
         let drl = crate::car_records::drl_cd_m2();
         let card = 90_000.0 / std::f64::consts::PI;
         assert!(drl > 3.0 * card && drl < 1e6, "{drl:.0} cd/m^2");
+    }
+
+    /// agents_draw.wgsl with its `// sf:CAR_GLASS` blocks taken out as text: what the
+    /// shader was before `--car-glass-master` (cm5/tools/off_text.py checks it against the
+    /// commit the step started from). `on`: the switch's blocks kept (and its `-` blocks
+    /// dropped), whatever the switch says, by their markers' negation.
+    fn car_glass_text(on: bool) -> String {
+        let raw = crate::wgsl!("agents_draw.wgsl");
+        if on {
+            return raw.replace("// sf:CAR_GLASS+", "// sf:!CAR_GLASS+").replace("// sf:CAR_GLASS-", "// sf:!CAR_GLASS-");
+        }
+        let mut out = String::new();
+        let mut drop = false;
+        let mut after_drop = false;
+        for line in raw.split_inclusive('\n') {
+            let t = line.trim();
+            if t.starts_with("// sf:") {
+                let was = std::mem::replace(&mut after_drop, false);
+                drop = false;
+                if t == "// sf:CAR_GLASS+" {
+                    drop = true;
+                    after_drop = true;
+                    continue;
+                }
+                if t == "// sf:CAR_GLASS-" || (was && t == "// sf:end") {
+                    continue;
+                }
+            }
+            if !drop {
+                out.push_str(line);
+            }
+        }
+        out
+    }
+
+    /// (`--car-glass-master`) Off, the shader is its text without the switch's blocks (the
+    /// sf-selected texts agree byte for byte, in the play look's features and the cars-only
+    /// module's); on, it validates (the cars' module and the mixed one, and the traced maps'
+    /// variant) and every constant it reads is the glass records'.
+    #[test]
+    fn the_car_glass_compiles_in_and_out() {
+        let f = crate::look::ShaderFeatures { car_materials: true, car_reflections: true, car_finish: true, car_lamps: true, car_wet: true, ..crate::look::ShaderFeatures::ALL };
+        crate::look::with_shader_features(f, || {
+            assert!(!super::car_glass_master(), "off by default");
+            let shipped = crate::look::sf_select(crate::wgsl!("agents_draw.wgsl"));
+            assert_eq!(shipped, crate::look::sf_select(&car_glass_text(false)), "off: the shader as it was");
+            assert!(!shipped.contains("ag_cg_") && !shipped.contains("@binding(21)"), "off: none of it compiled in");
+            for pipe in ["0u", "1u"] {
+                let draw = crate::car_records::apply(crate::look::sf_select(&car_glass_text(true)));
+                let src = format!(
+                    "{}\n{}\n{}\n{}\n{}\n{}\n{}",
+                    super::agents_city_source(),
+                    super::people_shading_wgsl(),
+                    super::car_wgsl(),
+                    crate::wgsl!("agents_types.wgsl"),
+                    crate::wgsl!("agents_common.wgsl"),
+                    draw,
+                    crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")),
+                )
+                .replacen("const AG_PIPE: u32 = 0u;", &format!("const AG_PIPE: u32 = {pipe};"), 1);
+                assert!(src.contains("ag_cg_pane(g, &k, in, a, md, hs, d)") && src.contains("@group(2) @binding(21) var ag_cg_frames"));
+                let validate = |what: &str, src: &str| {
+                    let module = wgpu::naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("car glass ({what}): {}", e.emit_to_string(src)));
+                    wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+                        .validate(&module)
+                        .unwrap_or_else(|e| panic!("car glass ({what}): {e:?}"));
+                };
+                validate(&format!("AG_PIPE {pipe}"), &src);
+                if pipe == "1u" {
+                    let maps = super::car_rt_maps_source(&src).expect("the maps' splice points with the glass in");
+                    validate("car-rt maps", &maps);
+                }
+            }
+        });
+        let glass = eo_agents::automotive::glass::records().unwrap();
+        let raw = car_glass_text(true);
+        for (name, _, _) in glass.shader_constants() {
+            assert!(raw.contains(&format!("\nconst {name}:")), "{name}: declared in the switch's block");
+        }
     }
 
     /// (`--car-rt`) the cars' traced module: every splice point found once, the module

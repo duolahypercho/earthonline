@@ -1542,6 +1542,13 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // compiled for the materials its list draws (eo-render agents_car_split.rs; with the
             // cars' own pipelines, `--car-finish`; the same pixels, `--no-car-split`: one module)
             "--car-split" | "--no-car-split" => eo_render::agents::set_car_split(s == "--car-split"),
+            // (`--car-glass-master`; off by default, in every tier and the play look; CM5) the
+            // windows' light-through by position and body type (eo-render agents_draw.wgsl
+            // `// sf:CAR_GLASS+`, with `--car-materials`); off, compiled out, the frame as before
+            "--car-glass-master" | "--no-car-glass-master" => eo_render::agents::set_car_glass_master(s == "--car-glass-master"),
+            // (`--car-lamp-master`; off by default, in every tier and the play look; CM6) the cars'
+            // lamps from their records (eo-render car_lamp_master.rs; `--no-car-lamp-master`: as before)
+            "--car-lamp-master" | "--no-car-lamp-master" => eo_render::car_lamp_master::set_car_lamp_master(s == "--car-lamp-master"),
             // (`--car-damage`; off by default, in every tier and the play look) the per-car crash
             // record the authoritative contact step writes (eo-player damage.rs; online, the
             // server's, eo-server damage.rs); `--no-car-damage`: nothing measured, kept or sent
@@ -2062,6 +2069,8 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --muni-livery        The city bus in the Muni livery measured on a real Muni bus: silver with red bands (opt-in; off: the bus's own paint, as before)\n\
     --car-rt-maps        With --car-rt: near cars' paint, glass & bare metal sample each car's traced octahedral map with zero fragment rays (on in --play/--play-look; --no-car-rt-maps: per-pixel --car-rt)\n\
     --car-split          Each car pipeline (opaque list, glass list) compiled for the materials it draws, the same pixels (opt-in; with --car-finish; --no-car-split: one module, as before)\n\
+    --car-glass-master   The cars' windows pass light by position and body type (privacy glass on SUVs, vans and pickups, film), at the angle seen, with the film and water spots of days since a wash (opt-in; with --car-materials; --no-car-glass-master: as before)\n\
+    --car-lamp-master    The cars' lamps from their FMVSS 108 records: one set of rear-lamp numbers, J578 lamp colours (opt-in; --no-car-lamp-master: as before)\n\
     --car-damage         Each car's crash record: hits over the 49 CFR 581 bumper speeds and their dents, kept by the authoritative side and sent to every player; nothing drawn yet (opt-in; --no-car-damage: nothing measured)\n\
     --car-wear           The fleet bodies' baked masks in the car shader: their occlusion on the near cars, faded out over the finest level's range (opt-in; needs the masks fetched; --no-car-wear: as before)\n\
     --rt-contact         With a traced scene (--rt-shadows): traced near-field occlusion + contact-true RT sun shadows (on in --play/--play-look; opt-in in quality tiers; --no-rt-contact: off)\n\

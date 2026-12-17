@@ -533,6 +533,10 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--car-rt-maps" | "--no-car-rt-maps" => eo_render::agents::set_car_rt_maps(s == "--car-rt-maps"),
             // (`--car-split`, render-only) the cars' pipelines per list (eo-render `agents::set_car_split`)
             "--car-split" | "--no-car-split" => eo_render::agents::set_car_split(s == "--car-split"),
+            // (`--car-glass-master`, render-only) the windows by position and body type (eo-render `agents::set_car_glass_master`)
+            "--car-glass-master" | "--no-car-glass-master" => eo_render::agents::set_car_glass_master(s == "--car-glass-master"),
+            // (`--car-lamp-master`, render-only) the cars' lamps from their records (eo-render `car_lamp_master`)
+            "--car-lamp-master" | "--no-car-lamp-master" => eo_render::car_lamp_master::set_car_lamp_master(s == "--car-lamp-master"),
             // (`--car-damage`) the server keeps the crash record and sends it (`--connect local`'s server too)
             "--car-damage" | "--no-car-damage" => eo_player::damage::set_car_damage(s == "--car-damage"),
             // (`--car-wear`, render-only) the fleet bodies' baked masks (eo-render `car_wear::set_car_wear`)

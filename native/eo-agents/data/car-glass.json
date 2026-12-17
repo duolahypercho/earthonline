@@ -1,0 +1,142 @@
+{
+  "schema": "eo-material-records/1",
+  "set": "car-glass",
+  "about": "The cars' window glass (Docs/CAR-MATERIALS-PLAN.md CM5, behind --car-glass-master): how much light each window passes by its position and the body's type, the pane's optics over its angle, and the film and water spots a car's days since its wash leave. Transmittances are luminous (visible) transmittances of the whole pane at normal incidence, both faces and the glass between, as the law and the meters state them. Positions: the windscreen, the front side windows (the front doors' glass and any glass ahead of it), and the glass behind the front doors (rear side windows, quarter windows and the rear window), where the law lets multipurpose vehicles (SUVs, minivans, vans, pickups) carry privacy glass (CARB 2009 defines privacy glass as glazing to the rear of the B-pillar). A body's type and where its front doors' glass ends are read from its mesh (eo-agents automotive/glass.rs `frames`). Sources in ~/Code/earth/car-materials-evidence/cm5-glass.md and downloads/glass/ (SOURCES.md). Read by eo-agents automotive/glass.rs and, through records::SHADER_SETS, by agents_draw.wgsl's `// sf:CAR_GLASS+` blocks.",
+  "records": [
+    {
+      "id": "car-glass/optics",
+      "master": "glass",
+      "source": "derived: the pane's optics over its view angle",
+      "note": "A pane's internal transmittance at normal incidence is its luminous transmittance over (1 - F0)^2 (two faces, F0 0.04); seen at an angle the light's path through the glass grows as 1 / cos of the refracted angle (Snell), and each face reflects Schlick's Fresnel (look_light's glass_schlick, F0 0.04, power 5)",
+      "params": {
+        "n": {
+          "value": 1.5,
+          "bounds": [1.45, 1.55],
+          "wgsl": "AG_CG_N",
+          "source": "derived: the F0 0.04 of look_light's glass Fresnel is ((n - 1) / (n + 1))^2 at n = 1.5 (soda-lime float glass is about 1.52)"
+        },
+        "f0": {
+          "value": 0.04,
+          "bounds": [0.03, 0.05],
+          "source": "derived: ((1.5 - 1) / (1.5 + 1))^2 = 0.04, look_light's glass_schlick(0.04, nv, 5)"
+        },
+        "rake_check_deg": {
+          "value": 60.0,
+          "unit": "degree",
+          "source": "NHTSA, 63 FR 37821 (1998-07-14, Docket NHTSA-98-4028): a windscreen of 73 % at normal incidence gives about 65 % at a 60 degree rake"
+        },
+        "rake_check_t": {
+          "value": 0.65,
+          "bounds": [0.6, 0.7],
+          "source": "NHTSA, 63 FR 37821 (1998-07-14): about 65 % at a 60 degree rake for 73 % at normal incidence",
+          "note": "eo-agents glass.rs tests the optics against it: 0.73 at 60 degrees comes out at 0.650"
+        }
+      }
+    },
+    {
+      "id": "car-glass/position/windscreen",
+      "master": "glass",
+      "source": "NHTSA, 63 FR 37821 (1998-07-14): the worked example's windscreen, 73 % at normal incidence",
+      "note": "Laminated. FMVSS 205 (49 CFR 571.205 S5.1, ANSI/SAE Z26.1-1996 AS-1) asks at least 70 % at normal incidence; most windscreens measured close to 60 % along the driver's line of sight (63 FR 37822), which the rake gives (car-glass/optics)",
+      "params": {
+        "transmittance": {"value": 0.73, "bounds": [0.7, 0.9], "wgsl": "AG_CG_T_WINDSCREEN", "source": "NHTSA, 63 FR 37821 (1998-07-14): 73 % at normal incidence"}
+      }
+    },
+    {
+      "id": "car-glass/position/front-side",
+      "master": "glass",
+      "source": "measured: owner tint-meter readings of factory front side windows, a 2020 Mercedes-Benz GLE 77 % and a 2018 Toyota Tacoma about 72 % (downloads/glass/forum-mbworld-gle-tint-meter-values.html, forum-tacomaworld-2018-factory-tint-p3.html post #55); their mean, 0.745, to two places",
+      "note": "Tempered. At least 70 % in every vehicle (FMVSS 205, windows to the immediate left and right of the driver); California allows only clear film here, 88 % alone and 70 % with the glass (CVC 26708(d))",
+      "params": {
+        "transmittance": {"value": 0.75, "bounds": [0.7, 0.9], "wgsl": "AG_CG_T_FRONT", "source": "measured: the mean of 77 % and about 72 % (two owners' meter readings), to two places"}
+      }
+    },
+    {
+      "id": "car-glass/position/behind",
+      "master": "glass",
+      "source": "derived: in passenger cars every window is requisite for driving visibility, so none may pass under 70 % as built (NHTSA, 63 FR 37820-37821); taken as the front side windows' 0.75",
+      "note": "The glass behind the front doors of a passenger car, and of a multipurpose vehicle without privacy glass. Tempered, laminated in about 5 % of vehicles (CARB 2009 Cool Cars appendix C p3)",
+      "params": {
+        "transmittance": {"value": 0.75, "bounds": [0.7, 0.9], "wgsl": "AG_CG_T_REAR", "source": "derived: the front side windows' value (car-glass/position/front-side); the law asks the same 70 % of a passenger car's rear glass"}
+      }
+    },
+    {
+      "id": "car-glass/body/privacy",
+      "master": "tint",
+      "source": "CARB, Cool Cars staff report 2009, appendix B p9 (page B-6): an estimate that 65 % of SUVs and pickups use privacy glazing where the vehicle allows it (the estimate's basis is not given)",
+      "note": "Multipurpose vehicles, trucks and buses need 70 % only in the windscreen, the windows beside the driver and rear windows requisite for driving visibility (63 FR 37820-37821); California allows such factory-tinted safety glass (CVC 26708.5(b)). Each such car takes privacy glass behind its front doors with this share, at a transmittance between the two meter readings. Makers' ranges: AGC dark grey 5-25 % (ISO 9050), AGC ultra-dark grey 8 % at 3.85 mm, PPG patents under 35-40 % at 3.9 mm, Pilkington Sundym 26-45 %",
+      "params": {
+        "share": {"value": 0.65, "bounds": [0.0, 1.0], "wgsl": "AG_CG_PRIVACY_SHARE", "source": "CARB 2009 Cool Cars appendix B p9 (page B-6): 65 % of SUVs and pickups, a staff estimate"},
+        "transmittance": {
+          "value": [0.16, 0.29],
+          "bounds": [0.05, 0.45],
+          "wgsl": "AG_CG_T_PRIVACY",
+          "source": "measured: owner tint-meter readings of factory rear windows, a 2020 Mercedes-Benz GLE 16 % and a 2018 Toyota Tacoma about 29 % (forum-mbworld-gle-tint-meter-values.html, forum-tacomaworld-2018-factory-tint-p3.html post #55); each car draws its value between them",
+          "note": "bounds: AGC 5 % to Pilkington Sundym 45 %"
+        }
+      }
+    },
+    {
+      "id": "car-glass/body/film",
+      "master": "tint",
+      "source": "Virginia report RD375 (2012), Table 1 p10: aftermarket film over factory glass on its two test cars, rear windows and rear sides 30-34 %",
+      "note": "Aftermarket film is legal in California only on the side windows behind the driver and the rear window (CVC 26708(b)(4), (b)(8)); each car without privacy glass takes it there with this share",
+      "params": {
+        "share": {"value": 0.12, "bounds": [0.0, 1.0], "wgsl": "AG_CG_FILM_SHARE", "source": "estimate, measured in CM5: no count of filmed cars was found (cm5-glass.md, 'Where I looked'); a first value for the street, to be matched to the photo sheets"},
+        "transmittance": {"value": 0.32, "bounds": [0.05, 0.7], "wgsl": "AG_CG_T_FILM", "source": "measured: Virginia report RD375 (2012) Table 1 p10, film over factory glass, rear windows 34 % and 30 %, rear sides 34 % and 30 %; their mean"}
+      }
+    },
+    {
+      "id": "car-glass/body/type",
+      "master": "glass",
+      "source": "measured: the top of each fleet body's glass (cm5/tools/door_hinges.py on public/assets/vehicles: fleet-v3, fleet-v4 and studio-cars LOD 0): passenger cars 1.26-1.45 m (the taxis and the patrol sedan 1.44-1.45 under their roof lamps), SUVs, minivans and pickups 1.57-1.88 m, vans and trucks 2.22-2.36 m, the bus 2.86 m",
+      "note": "A body's type for the law from its glass's top (eo-agents glass.rs `frames`, y): a passenger car to mpv_top, a multipurpose vehicle, van or truck above it, a bus above bus_top (no privacy share found for buses: their glass is drawn clear)",
+      "params": {
+        "mpv_top": {"value": 1.5, "unit": "m", "bounds": [1.45, 1.57], "wgsl": "AG_CG_MPV_TOP", "source": "measured: between the highest passenger-car glass (1.45 m, the patrol sedan) and the lowest SUV glass (1.57 m, compactSuv)"},
+        "bus_top": {"value": 2.5, "unit": "m", "bounds": [2.36, 2.86], "wgsl": "AG_CG_BUS_TOP", "source": "measured: between the highest van glass (2.36 m, deliveryVan) and the bus's (2.86 m, cityBus)"}
+      }
+    },
+    {
+      "id": "car-glass/position/side",
+      "master": "glass",
+      "source": "measured: the outward normals of each fleet body's glass, by pane and area (cm5/tools/classify_check.py on fleet-v3, fleet-v4 and studio-cars LOD 0): the side windows' faces lie at |x| 0.45-0.99 (most above 0.75), the windscreens' and rear windows' middles at 0.0-0.37, their wrapped edges up to 1.0",
+      "note": "A window's face is side glass where its outward normal's |x| passes this, and then front or behind by the B-pillar; otherwise the windscreen facing forward, the rear window facing back. A side pane's face under it is classed by the way it faces: on every fleet pane the class it lands in has the same light-through (cm5/tools/classify_check.py: no front pane's face lands behind the B-pillar)",
+      "params": {
+        "side_nx": {"value": 0.6, "bounds": [0.4, 0.75], "wgsl": "AG_CG_SIDE_NX", "source": "measured: between the windscreens' and rear windows' middles (|x| at most 0.37) and most side glass (above 0.75); cm5/tools/classify_check.py"}
+      }
+    },
+    {
+      "id": "car-glass/body/split",
+      "master": "glass",
+      "source": "measured: where each fleet body's front doors' glass ends and the glass behind begins, z in the body frame (cm5/tools/door_hinges.py, side_edges.py): the driver's door glass ends 0.3-12 cm ahead of the next glass back on every 4-door body",
+      "note": "The B-pillar: the front side windows are the glass at or ahead of the driver's door glass's rearmost point (the cooked door's part, eo-agents PART_DRIVER_DOOR). A body without a hinged driver's door falls back to a fraction of its wheelbase behind the front axle",
+      "params": {
+        "wheelbase_share": {
+          "value": 0.6,
+          "bounds": [0.45, 0.67],
+          "source": "measured: the front doors' glass's rear end and the next glass's front end as fractions of the wheelbase behind the front axle, fleet-v4 sedan 0.595/0.638, compactSuv 0.561/0.623, compactHatchCross 0.613/0.648, studio sedanLuxe 0.583/0.599, compactHatch 0.610/0.633; the larger fleet-v3 bodies lower (pickup 0.448/0.490, fullSizeSuv 0.468/0.491)",
+          "note": "the fallback only: no fleet body lacks the hinged door"
+        },
+        "double_share": {
+          "value": 0.25,
+          "bounds": [0.0, 0.9],
+          "source": "measured: glass facing into the cabin over glass facing out, by area (cm5/tools/drop_check.py): 0.96-1.02 on the double-layer bodies (fleet-v3, fleet-v4 sedan and hatch families, deliveryVan), 0 on the single-layer ones (studio cars, fleet-v4 compactSuv, patrolSuv, coupe)",
+          "note": "a body above this share draws its panes as two faces (the outer takes the glass's absorption, the inner its second face's reflection); below, each face is the whole pane"
+        }
+      }
+    },
+    {
+      "id": "car-glass/film-and-spots",
+      "master": "imperfections",
+      "source": "estimate, measured in CM5: the glass's own tells of the days since its wash, a plain per-car input until the CM3 wear layer gives each car its state",
+      "note": "Days since the wash: exponential, per car (a hash of its id). An organic film (vinyl off-gassing inside, road film outside) widens the glass's reflection lobe; dried water spots (minerals left where drops of rain, dew or a home wash dried) scatter as the dust film does (CM3's haze, car/master/glass haze). Both grow toward their full value with the days",
+      "params": {
+        "wash_days": {"value": 30.0, "unit": "day", "bounds": [7.0, 365.0], "wgsl": "AG_CG_WASH_DAYS", "source": "derived: CM3's car-age.json car/wear/washing puts half of the cars on a wash interval of 30 days or less (cumulative shares 0.057, 0.257, 0.504 at 7, 10 and 30 days); a car is on average half way through its interval, so its mean days since the wash is taken as 30, the heavier tail left to the wear layer"},
+        "film_days": {"value": 60.0, "unit": "day", "bounds": [10.0, 365.0], "wgsl": "AG_CG_FILM_DAYS", "source": "estimate, measured in CM5: the film's e-folding time; not yet matched to photographs"},
+        "film_rough": {"value": 0.04, "bounds": [0.0, 0.2], "wgsl": "AG_CG_FILM_ROUGH", "source": "estimate, measured in CM5: the roughness a full film adds to the glass's reflection lobe (the clean lobe 0.02, car/master/glass coat_rough); not yet matched to photographs"},
+        "spot_days": {"value": 20.0, "unit": "day", "bounds": [1.0, 365.0], "wgsl": "AG_CG_SPOT_DAYS", "source": "estimate, measured in CM5: the spots' e-folding time (San Francisco's dew and fog wet a parked car on most nights); not yet matched to photographs"},
+        "spot_haze": {"value": 0.02, "bounds": [0.0, 0.1], "wgsl": "AG_CG_SPOT_HAZE", "source": "estimate, measured in CM5: the spots' scattering at full cover, against the dust film's 0.05 at full dirt (car/master/glass haze); not yet matched to photographs"}
+      }
+    }
+  ]
+}
