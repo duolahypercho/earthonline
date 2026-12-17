@@ -7,6 +7,11 @@
 //! one's first instruction becomes a branch to it. Everything else the new code refers to is the
 //! running program's own: its functions, and its statics with the values they have now.
 //!
+//! A name counts only when it stands for one thing ([`Many`]). The compiler gives each part of the
+//! program its own copy of small functions (`format` has 93) and fits a copy to its few callers, so
+//! one copy may not do for another. Of those the content counts, as for a constant without a name:
+//! the new code brings its own copy, and a changed copy changes the functions that call it.
+//!
 //! When a branch is not safe, whoever refers to the changed atom is loaded anew as well, up to a
 //! function that can be branched:
 //! - a closure whose parent changed too (the closure's captures may be laid out differently, and
@@ -22,6 +27,7 @@ use crate::unwind::Frame;
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 
 const PAGE: u64 = 16384;
 
@@ -45,8 +51,24 @@ pub struct Atom {
     pub names: Vec<String>,
 }
 
+/// Names that stand for several things in the program or in a build: none of them is found by name.
+pub type Many = Rc<HashSet<String>>;
+
+/// The names several symbols of a build have.
+pub fn repeated(objects: &[Object]) -> HashSet<String> {
+    let (mut one, mut many) = (HashSet::new(), HashSet::new());
+    for s in objects.iter().flat_map(|o| &o.symbols).filter(|s| s.kind & 0xe0 == 0 && s.defined()) {
+        let n = plain(&s.name);
+        if !numbered(n) && !one.insert(n) {
+            many.insert(n.to_string());
+        }
+    }
+    many
+}
+
 /// The objects of one build, cut into atoms.
 pub struct Pool {
+    many: Many,
     pub objects: Vec<Object>,
     pub atoms: Vec<Atom>,
     /// object, then symbol: the atom that defines it and the offset in it
@@ -114,7 +136,7 @@ pub fn realign(old: &[Object], new: &mut [Object]) -> HashMap<String, String> {
 }
 
 impl Pool {
-    pub fn new(objects: Vec<Object>) -> Result<Self> {
+    pub fn new(objects: Vec<Object>, many: &Many) -> Result<Self> {
         let (mut atoms, mut defs): (Vec<Atom>, Vec<_>) = (vec![], vec![]);
         let mut named: HashMap<String, Vec<u32>> = HashMap::new();
         for (oi, o) in objects.iter().enumerate() {
@@ -145,7 +167,7 @@ impl Pool {
                     let a = first + starts.partition_point(|x| x <= at) - 1;
                     def[*i] = Some((a as u32, at - atoms[a].start));
                     let name = plain(&o.symbols[*i].name);
-                    if !numbered(name) && *at == atoms[a].start {
+                    if !numbered(name) && *at == atoms[a].start && !(many.contains(name) && matches!(atoms[a].kind, Kind::Code | Kind::Const)) {
                         atoms[a].names.push(name.to_string());
                         named.entry(name.to_string()).or_default().push(a as u32);
                     }
@@ -153,24 +175,25 @@ impl Pool {
             }
             defs.push(def);
         }
-        // (a numbered constant another part of the crate defines: found by its whole name)
+        // (a numbered constant, or one of many functions, that another part of the crate defines: found by its whole name)
+        let whole = |s: &macho::Symbol| s.external() && (numbered(plain(&s.name)) || many.contains(plain(&s.name)));
         let mut shared: HashMap<&str, (u32, u64)> = HashMap::new();
         for (o, d) in objects.iter().zip(&defs) {
             for (s, d) in o.symbols.iter().zip(d) {
-                if let (Some(d), true, true) = (d, s.external(), numbered(plain(&s.name))) {
+                if let (Some(d), true) = (d, whole(s)) {
                     shared.insert(&s.name, *d);
                 }
             }
         }
         for (o, d) in objects.iter().zip(&mut defs) {
             for (s, d) in o.symbols.iter().zip(d) {
-                if d.is_none() && s.kind & 0xe0 == 0 && s.external() && numbered(plain(&s.name)) {
+                if d.is_none() && s.kind & 0xe0 == 0 && whole(s) {
                     *d = shared.get(s.name.as_str()).copied();
                 }
             }
         }
         let hashes = vec![None; atoms.len()];
-        let mut p = Pool { objects, atoms, defs, named, hashes, frames: vec![] };
+        let mut p = Pool { many: many.clone(), objects, atoms, defs, named, hashes, frames: vec![] };
         p.frames = (0..p.objects.len() as u32).map(|o| crate::unwind::records(&p, o).with_context(|| p.objects[o as usize].name.clone())).collect::<Result<_>>()?;
         Ok(p)
     }
@@ -199,7 +222,8 @@ impl Pool {
     /// The name a symbol of an object is known by everywhere, or None when only its content counts.
     fn name_of(&self, obj: u32, sym: u32) -> Option<&str> {
         let n = plain(&self.objects[obj as usize].symbols[sym as usize].name);
-        (!numbered(n)).then_some(n)
+        let own = || self.defs[obj as usize][sym as usize].is_some_and(|(a, _)| matches!(self.atoms[a as usize].kind, Kind::Code | Kind::Const));
+        (!numbered(n) && !(self.many.contains(n) && own())).then_some(n)
     }
 
     /// The atom an address of an object is in.
@@ -230,48 +254,117 @@ impl Pool {
         })
     }
 
+    /// The atoms an atom refers to that no name stands for.
+    fn parts(&self, i: u32) -> Vec<u32> {
+        let a = &self.atoms[i as usize];
+        let mut out: Vec<u32> = vec![];
+        for (_, r) in self.relocs(a) {
+            for t in [Some(r.target), r.minus.map(Target::Symbol)].into_iter().flatten() {
+                if let (None, Some((d, _))) = (self.target_name(a.obj, t), self.def(a.obj, t)) {
+                    out.push(d);
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    fn target_name(&self, obj: u32, t: Target) -> Option<&str> {
+        match t {
+            Target::Symbol(s) => self.name_of(obj, s),
+            Target::Address(_) => None,
+        }
+    }
+
+    /// What an atom is: its bytes, the names it refers to and the hashes of what has no name.
     pub fn hash(&mut self, i: u32) -> u128 {
         if let Some(h) = self.hashes[i as usize] {
             return h;
         }
-        self.hashes[i as usize] = Some(1); // (a constant that refers to itself)
-        let a = &self.atoms[i as usize];
+        // atoms without a name can refer to each other in a ring: such a ring is found as a whole (Tarjan),
+        // and each of its atoms gets the hash of the ring as seen from it
+        let (mut low, mut open): (HashMap<u32, (usize, usize)>, Vec<u32>) = (HashMap::from([(i, (0, 0))]), vec![i]);
+        let mut walk = vec![(i, self.parts(i), 0)];
+        while let Some((a, parts, next)) = walk.last_mut() {
+            let a = *a;
+            if let Some(d) = parts.get(*next).copied() {
+                *next += 1;
+                if self.hashes[d as usize].is_some() {
+                    continue;
+                }
+                match low.get(&d).map(|l| l.0) {
+                    Some(at) => {
+                        let l = low.get_mut(&a).unwrap();
+                        l.1 = l.1.min(at);
+                    }
+                    None => {
+                        low.insert(d, (low.len(), low.len()));
+                        open.push(d);
+                        walk.push((d, self.parts(d), 0));
+                    }
+                }
+                continue;
+            }
+            walk.pop();
+            let (at, lowest) = low[&a];
+            if let Some((up, ..)) = walk.last() {
+                let l = low.get_mut(up).unwrap();
+                l.1 = l.1.min(lowest);
+            }
+            if at == lowest {
+                let ring = open.split_off(open.iter().rposition(|x| *x == a).unwrap());
+                let inside: HashSet<u32> = ring.iter().copied().collect();
+                let hashes: Vec<u128> = ring.iter().map(|m| self.seen_from(*m, &inside)).collect();
+                for (m, h) in ring.into_iter().zip(hashes) {
+                    self.hashes[m as usize] = Some(h);
+                }
+            }
+        }
+        self.hashes[i as usize].unwrap()
+    }
+
+    /// The hash of an atom whose parts outside its own ring have theirs.
+    fn seen_from(&self, i: u32, ring: &HashSet<u32>) -> u128 {
         let (mut h1, mut h2) = (std::hash::DefaultHasher::new(), std::hash::DefaultHasher::new());
         h2.write_u64(0x9e37_79b9_7f4a_7c15);
         let mut put = |x: &[u8]| {
             x.hash(&mut h1);
             x.hash(&mut h2);
         };
-        let bytes = self.bytes(a);
-        // (data ends where the next piece starts: the gap between them is not part of it)
-        let used = if a.kind == Kind::Code { bytes.len() } else { bytes.len() - bytes.iter().rev().take_while(|b| **b == 0).count() };
-        put(if self.is_source_place(a) { &bytes[..16] } else { &bytes[..used] });
-        let obj = a.obj;
-        let refs: Vec<(u64, Reloc)> = self.relocs(a).map(|(o, r)| (o, *r)).collect();
-        for (o, r) in refs {
-            put(&o.to_le_bytes());
-            put(&[r.kind, r.len]);
-            put(&r.addend.to_le_bytes());
-            for t in [Some(r.target), r.minus.map(Target::Symbol)].into_iter().flatten() {
-                let name = match t {
-                    Target::Symbol(s) => self.name_of(obj, s).map(str::to_string),
-                    _ => None,
-                };
-                match (name, self.def(obj, t)) {
-                    (Some(n), _) => put(n.as_bytes()),
-                    (None, Some((d, off))) if d != i => {
-                        let h = self.hash(d);
-                        put(&h.to_le_bytes());
-                        put(&off.to_le_bytes());
+        let (mut met, mut k) = (vec![i], 0);
+        while let Some(m) = met.get(k).copied() {
+            k += 1;
+            let a = &self.atoms[m as usize];
+            let bytes = self.bytes(a);
+            // (data ends where the next piece starts: the gap between them is not part of it)
+            let used = if a.kind == Kind::Code { bytes.len() } else { bytes.len() - bytes.iter().rev().take_while(|b| **b == 0).count() };
+            put(if self.is_source_place(a) { &bytes[..16] } else { &bytes[..used] });
+            for (o, r) in self.relocs(a) {
+                put(&o.to_le_bytes());
+                put(&[r.kind, r.len]);
+                put(&r.addend.to_le_bytes());
+                for t in [Some(r.target), r.minus.map(Target::Symbol)].into_iter().flatten() {
+                    match (self.target_name(a.obj, t), self.def(a.obj, t)) {
+                        (Some(n), _) => put(n.as_bytes()),
+                        (None, Some((d, off))) if ring.contains(&d) => {
+                            let at = met.iter().position(|x| *x == d).unwrap_or_else(|| {
+                                met.push(d);
+                                met.len() - 1
+                            });
+                            put(&at.to_le_bytes());
+                            put(&off.to_le_bytes());
+                        }
+                        (None, Some((d, off))) => {
+                            put(&self.hashes[d as usize].expect("a part is hashed before what refers to it").to_le_bytes());
+                            put(&off.to_le_bytes());
+                        }
+                        (None, None) => put(b"?"),
                     }
-                    (None, Some((_, off))) => put(&off.to_le_bytes()),
-                    (None, None) => put(b"?"),
                 }
             }
         }
-        let h = (h1.finish() as u128) << 64 | h2.finish() as u128;
-        self.hashes[i as usize] = Some(h);
-        h
+        (h1.finish() as u128) << 64 | h2.finish() as u128
     }
 
     /// The names an atom refers to, also through constants without a name.
@@ -340,20 +433,25 @@ pub struct Swap {
 }
 
 /// Compare the instructions this module writes for a reference with the ones the system's linker wrote
-/// into the finished program: every reference from a function to a name, both with one address.
+/// into the finished program: every reference from a function to a name. And that the program's function
+/// of a name is the one in the object file, instruction by instruction, or a name would stand for another copy.
 /// How many of each kind agree, and the first that do not.
-pub fn check(pool: &Pool, program: &macho::Program) -> (BTreeMap<String, usize>, Vec<String>) {
-    let mut at: HashMap<&str, Vec<u64>> = HashMap::new();
-    for (n, a) in &program.symbols {
-        let l = at.entry(plain(n)).or_default();
-        if !l.contains(a) {
-            l.push(*a);
-        }
-    }
-    let one = |n: &str| at.get(n).filter(|l| l.len() == 1 && pool.named.get(n).is_none_or(|d| d.len() == 1)).map(|l| l[0]);
+pub fn check(pool: &Pool, program: &macho::Program, at: &Names) -> (BTreeMap<String, usize>, Vec<String>) {
+    let one = |n: &str| at.get(n).filter(|l| l.len() == 1 && !pool.many.contains(n)).map(|l| l[0]);
     let (mut good, mut bad) = (BTreeMap::new(), vec![]);
     for a in pool.atoms.iter().filter(|a| a.kind == Kind::Code) {
         let Some(base) = a.names.iter().find_map(|n| one(n)) else { continue };
+        let filled: HashSet<u64> = pool.relocs(a).map(|(o, _)| o).collect();
+        // (data between functions, and what the linker made shorter beside a reference, are not compared)
+        let off = pool.bytes(a).chunks_exact(4).enumerate().filter(|(i, w)| {
+            let o = *i as u64 * 4;
+            !filled.contains(&o) && program.word(base + o).is_some_and(|is| is != u32_at(w, 0) && is != 0xd503_201f && is & 0x9f00_0000 != 0x1000_0000)
+        });
+        let n = off.count();
+        *good.entry(if n == 0 { "functions, whole".to_string() } else { "functions that DIFFER".to_string() }).or_default() += 1;
+        if n > 0 && bad.len() < 12 {
+            bad.push(format!("{}: {n} instructions are not the object file's", a.names[0]));
+        }
         for (o, r) in pool.relocs(a) {
             let Target::Symbol(s) = r.target else { continue };
             let Some(to) = pool.name_of(a.obj, s).and_then(one) else { continue };
@@ -437,7 +535,8 @@ enum Place {
 /// Lay out what changed from `old` to `new`. `libs` are the other libraries of the program, for
 /// functions the running one left out because nothing called them. `gone` are names that moved
 /// ([`realign`]): the same functions, known by another name since.
-pub fn link(old: &mut Pool, new: &mut Pool, libs: &dyn Fn(&str) -> Option<macho::Object>, host: &Names, gone: &BTreeSet<String>, room: &Room) -> Result<Option<Swap>> {
+/// `crowd`: where the running program has the functions whose names say nothing ([`Many`]).
+pub fn link(old: &mut Pool, new: &mut Pool, libs: &dyn Fn(&str) -> Option<macho::Object>, host: &Names, crowd: &HashSet<u64>, gone: &BTreeSet<String>, room: &Room) -> Result<Option<Swap>> {
     let mut notes = vec![];
     // what changed
     let mut changed: BTreeSet<String> = BTreeSet::new();
@@ -497,7 +596,7 @@ pub fn link(old: &mut Pool, new: &mut Pool, libs: &dyn Fn(&str) -> Option<macho:
     let safe = |n: &str, changed: &BTreeSet<String>| {
         code(n)
             && !(closure(n) && referrers.get(n).unwrap_or(&none).iter().any(|r| changed.contains(*r)))
-            && host[n].iter().all(|a| at[a].iter().all(|o| *o == n || (changed.contains(*o) && hash.get(*o) == hash.get(n))))
+            && host[n].iter().all(|a| !crowd.contains(a) && at[a].iter().all(|o| *o == n || (changed.contains(*o) && hash.get(*o) == hash.get(n))))
     };
     let mut up: HashSet<String> = HashSet::new();
     loop {
@@ -517,7 +616,7 @@ pub fn link(old: &mut Pool, new: &mut Pool, libs: &dyn Fn(&str) -> Option<macho:
     let branched: Vec<String> = changed.iter().filter(|n| !up.contains(*n) && referrers.get(n.as_str()).is_none_or(|r| r.iter().any(|r| !changed.contains(*r)))).cloned().collect();
 
     // everything the branched functions need
-    let mut lib_pool = Pool::new(vec![])?;
+    let mut lib_pool = Pool::new(vec![], &new.many)?;
     let mut imports: Vec<String> = vec![];
     let mut import_at: HashMap<String, u32> = HashMap::new();
     let mut load: Vec<(u8, u32)> = vec![];
@@ -563,6 +662,9 @@ pub fn link(old: &mut Pool, new: &mut Pool, libs: &dyn Fn(&str) -> Option<macho:
                         Target::Address(a) => format!("{a:#x}"),
                     };
                     bail!("{} refers to {what}, which is nowhere", o.name)
+                }
+                (Some(n), Some((d, _))) if p.many.contains(&n) => {
+                    bail!("the program has several statics called {}, and {} uses one", pretty(&n), p.atoms[i as usize].names.first().map(|n| pretty(n)).unwrap_or_else(|| p.objects[p.atoms[d as usize].obj as usize].name.clone()))
                 }
                 (Some(n), own) => {
                     if let (true, Some(d)) = (changed.contains(&n), new.named.get(&n)) {
@@ -820,7 +922,7 @@ pub fn link(old: &mut Pool, new: &mut Pool, libs: &dyn Fn(&str) -> Option<macho:
 
 impl Pool {
     fn add(&mut self, o: Object) -> Result<()> {
-        let mut one = Pool::new(vec![o])?;
+        let mut one = Pool::new(vec![o], &self.many)?;
         let (obj, first) = (self.objects.len() as u32, self.atoms.len() as u32);
         for a in &mut one.atoms {
             a.obj = obj;

@@ -284,6 +284,8 @@ def code(home, spec, label, say):
         # (the same change against the same engine is laid out already)
         digest = hashlib.sha256(json.dumps(json.loads((Path(home) / "hot/base/objects.json").read_text())).encode() + str(status["pid"]).encode())
         digest.update(str((Path(home) / "hot/base/objects.json").stat().st_mtime_ns).encode())
+        # (and by the same tool: what another version of it laid out is not used again)
+        digest.update(str(hot.tool(source).stat().st_mtime_ns if hot.tool(source).is_file() else 0).encode())
         for name in sorted(plan):
             digest.update(name.encode() + b"\0" + plan[name][1] + b"\0")
         folder = Path(home) / "ab" / "code" / digest.hexdigest()[:24]

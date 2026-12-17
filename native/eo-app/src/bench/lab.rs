@@ -344,7 +344,7 @@ impl Lab {
         renderer.lab_rebuild_traced()?;
         drop(eo_render::pipeline_threads::defer(|| renderer.lab_city_build()));
         self.build_reads = Some(eo_render::lab::take_asked());
-        eprintln!("lab: toggles the pipelines' builders read: {:?}", self.build_reads);
+        eprintln!("lab: toggles the pipelines' builders read: {}", self.build_reads.iter().flatten().cloned().collect::<Vec<_>>().join(", "));
         Ok(())
     }
 
@@ -489,6 +489,24 @@ fn stay_awake() {
 
 #[cfg(not(target_os = "macos"))]
 fn stay_awake() {}
+
+/// Whether everything the game draws is loaded: the people and cars, and no new part of the renderer for
+/// 3 s. A job before that would build its pipelines without the late ones, and call a change to them "same".
+fn settled(renderer: &Renderer, agents: &AgentRuntime) -> bool {
+    static SEEN: std::sync::Mutex<Option<(u32, Instant)>> = std::sync::Mutex::new(None);
+    if !agents.ready() && !agents.startup_failed() {
+        return false;
+    }
+    let parts = renderer.lab_parts();
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    match *seen {
+        Some((p, since)) if p == parts => since.elapsed().as_secs_f64() > 3.0,
+        _ => {
+            *seen = Some((parts, Instant::now()));
+            false
+        }
+    }
+}
 
 impl Host {
     /// The next job that can run without waiting for Metal's compiler. A job whose shaders it has not
@@ -640,6 +658,9 @@ impl Host {
         // (tools/earth_perf) the engine is about to restart, or is putting the game's state back: jobs wait.
         // A hold left behind by a tool that died ends by itself.
         if std::fs::metadata(self.lab.dir.join("hold")).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() < 600)) {
+            return false;
+        }
+        if !settled(renderer, agents) {
             return false;
         }
         let Some(file) = self.ready(ctx, renderer, agents) else { return false };

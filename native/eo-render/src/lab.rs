@@ -205,6 +205,27 @@ impl crate::Renderer {
         })
     }
 
+    /// (the lab) Which of the parts that arrive while the game loads are here: a bit each. What
+    /// `lab_city_build` builds without one of them says nothing about it.
+    pub fn lab_parts(&self) -> u32 {
+        [
+            self.hlod.get().is_some(),
+            self.props.get().is_some(),
+            self.agents.get().is_some(),
+            self.water.get().is_some(),
+            self.hlod_trees.get().is_some(),
+            self.farshore.get().is_some(),
+            self.mesh_decals.get().is_some(),
+            self.ocean_life.get().is_some(),
+            self.hlod_lights.get().is_some(),
+            self.landmarks.get().is_some(),
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, on)| (*on as u32) << i)
+        .sum()
+    }
+
     /// (the lab) Draw the city with `set` from now on; returns the set it drew with.
     pub fn lab_city_swap(&mut self, set: CitySet) -> CitySet {
         let hlod = match (set.2, self.hlod.get_mut()) {

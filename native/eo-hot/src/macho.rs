@@ -233,7 +233,8 @@ pub fn objects(path: &Path) -> Result<Vec<Object>> {
 
 /// The addresses (before the slide) of the program's own symbols, and the object files it was linked from.
 pub struct Program {
-    pub symbols: Vec<(String, u64)>,
+    /// (name, link address, whether other files knew it too)
+    pub symbols: Vec<(String, u64, bool)>,
     pub objects: Vec<String>,
     /// what it takes from system libraries
     pub imports: Vec<String>,
@@ -269,7 +270,9 @@ pub fn program(path: &Path) -> Result<Program> {
                 objects.push(s.name);
             }
         } else if s.defined() {
-            symbols.push((s.name, s.value));
+            // (what the linker made private to the program was shared between its files)
+            let shared = s.kind & 0x11 != 0;
+            symbols.push((s.name, s.value, shared));
         } else {
             imports.push(s.name);
         }

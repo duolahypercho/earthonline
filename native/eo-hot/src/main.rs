@@ -28,7 +28,9 @@ fn main() {
             for f in files(&p).iter().filter(|f| ours(&key(f))) {
                 all.extend(macho::objects(f)?);
             }
-            let (good, bad) = link::check(&link::Pool::new(all)?, &p);
+            let (at, _) = places(&p);
+            let many = link::repeated(&all).into_iter().chain(at.iter().filter(|(_, a)| a.len() > 1).map(|(n, _)| n.clone())).collect();
+            let (good, bad) = link::check(&link::Pool::new(all, &std::rc::Rc::new(many))?, &p, &at);
             println!("{}", serde_json::to_string_pretty(&json!({ "references": good, "differ": bad }))?);
             Ok(())
         })(),
@@ -76,6 +78,20 @@ fn snapshot(program: &Path, native: &Path, to: &Path) -> Result<()> {
 fn same(a: &Path, b: &Path) -> bool {
     let (Ok(x), Ok(y)) = (a.metadata(), b.metadata()) else { return false };
     x.len() == y.len() && std::fs::read(a).ok() == std::fs::read(b).ok()
+}
+
+/// Where a program has its names, all of them and those that several of its files knew. Each place once.
+fn places(p: &macho::Program) -> (link::Names, link::Names) {
+    let (mut all, mut shared) = (link::Names::new(), link::Names::new());
+    for (n, a, s) in &p.symbols {
+        for m in [Some(&mut all), s.then_some(&mut shared)].into_iter().flatten() {
+            let l = m.entry(link::plain(n).to_string()).or_default();
+            if !l.contains(a) {
+                l.push(*a);
+            }
+        }
+    }
+    (all, shared)
 }
 
 /// The name of a build product without what differs per build (`crate.part.1dnsxn9.rcgu.o`).
@@ -156,19 +172,27 @@ fn make(dir: &Path, program: &Path, native: &Path, side: Option<&Path>) -> Resul
         say(json!({ "state": "nothing changed" }));
         return Ok(());
     }
-    let mut names: link::Names = HashMap::new();
-    for (n, a) in &was.symbols {
-        names.entry(link::plain(n).to_string()).or_default().push(a.wrapping_add_signed(slide));
+    let kept_names = read(dir.join("names.json")).unwrap_or(json!({}));
+    let list = |k: &str| -> BTreeSet<String> { kept_names[k].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect() };
+    let mut gone = list("~gone");
+    let moved = link::realign(&old, &mut new);
+    // names that stand for several things, here or in an earlier swap: never looked up
+    let mut many = list("~many");
+    many.extend(link::repeated(&old).into_iter().chain(link::repeated(&new)));
+    let (mut names, shared) = places(&was);
+    many.extend(names.iter().filter(|(_, a)| a.len() > 1).map(|(n, _)| n.clone()));
+    for (n, a) in kept_names.as_object().into_iter().flatten().filter(|(n, _)| !n.starts_with('~')) {
+        names.entry(n.clone()).or_default().extend(a.as_array().into_iter().flatten().filter_map(Value::as_u64).map(|a| a.wrapping_add_signed(-slide)));
     }
-    if let Ok(v) = read(dir.join("names.json")) {
-        for (n, a) in v.as_object().into_iter().flatten() {
-            names.entry(n.clone()).or_default().extend(a.as_array().into_iter().flatten().filter_map(Value::as_u64));
-        }
+    let crowd = many.iter().filter_map(|n| names.get(n)).flatten().map(|a| a.wrapping_add_signed(slide)).collect();
+    // (but for the one other files knew: that is the one a file without its own means)
+    for n in &many {
+        match shared.get(n).map(Vec::as_slice) {
+            Some([a]) => names.insert(n.clone(), vec![*a]),
+            _ => names.remove(n),
+        };
     }
-    let mut gone: BTreeSet<String> = BTreeSet::new();
-    if let Ok(v) = read(dir.join("names.json")) {
-        gone.extend(v["~gone"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string));
-    }
+    names.values_mut().flatten().for_each(|a| *a = a.wrapping_add_signed(slide));
     let imports: BTreeSet<String> = now.imports.iter().cloned().collect();
     let index: std::cell::OnceCell<(Vec<PathBuf>, HashMap<String, (usize, usize)>)> = Default::default();
     let libs = |name: &str| -> Option<macho::Object> {
@@ -192,9 +216,9 @@ fn make(dir: &Path, program: &Path, native: &Path, side: Option<&Path>) -> Resul
         let (f, k) = at.get(name)?;
         macho::objects(&files[*f]).ok()?.into_iter().nth(*k)
     };
-    let moved = link::realign(&old, &mut new);
-    let (mut old, mut new) = (link::Pool::new(old)?, link::Pool::new(new)?);
-    let Some(swap) = link::link(&mut old, &mut new, &libs, &names, &gone, &place)? else {
+    let rc: link::Many = std::rc::Rc::new(many.iter().cloned().collect());
+    let (mut old, mut new) = (link::Pool::new(old, &rc)?, link::Pool::new(new, &rc)?);
+    let Some(swap) = link::link(&mut old, &mut new, &libs, &names, &crowd, &gone, &place)? else {
         say(json!({ "state": "nothing changed" }));
         return Ok(());
     };
@@ -211,7 +235,7 @@ fn make(dir: &Path, program: &Path, native: &Path, side: Option<&Path>) -> Resul
     let mut room_next = room.clone();
     room_next["used"] = json!(after.used);
     room_next["island_used"] = json!(after.island_used);
-    let mut names_next = read(dir.join("names.json")).unwrap_or(json!({}));
+    let mut names_next = kept_names;
     for (n, a) in &swap.names {
         match names_next.get_mut(n).and_then(Value::as_array_mut) {
             Some(l) => l.push(json!(a)),
@@ -222,11 +246,16 @@ fn make(dir: &Path, program: &Path, native: &Path, side: Option<&Path>) -> Resul
     for (n, o) in &moved {
         let mut at = names.get(o).cloned().unwrap_or_default();
         at.extend(swap.names.iter().filter(|(x, _)| x == o).map(|x| x.1));
-        names_next[n.as_str()] = json!(at);
+        if many.contains(o) {
+            many.insert(n.clone());
+        } else if !at.is_empty() {
+            names_next[n.as_str()] = json!(at);
+        }
         gone.remove(n);
         gone.insert(o.clone());
     }
     names_next["~gone"] = json!(gone);
+    names_next["~many"] = json!(many);
     let id = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as u64;
     let what = link::summary(&swap.branched, 12);
     let put = |f: PathBuf, b: &[u8]| -> Result<()> {

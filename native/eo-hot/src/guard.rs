@@ -174,7 +174,7 @@ fn items(text: &str, file: &Path) -> Result<Items> {
     Ok(i)
 }
 
-/// Every `.rs` file of the workspace's crates, relative to it.
+/// Every `.rs` file of the workspace's crates, relative to it (but not this tool's own: the program has none of it).
 pub fn sources(native: &Path) -> Result<Vec<PathBuf>> {
     fn walk(dir: &Path, root: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         for e in std::fs::read_dir(dir)?.flatten() {
@@ -197,6 +197,8 @@ pub fn sources(native: &Path) -> Result<Vec<PathBuf>> {
             out.push(Path::new(&e.file_name()).join("build.rs"));
         }
     }
+    let tool = Path::new("eo-hot/src");
+    out.retain(|p| !p.starts_with(tool) || p.ends_with("runtime.rs") || p.ends_with("lib.rs"));
     for dir in ["vendor"] {
         if native.join(dir).is_dir() {
             walk(&native.join(dir), native, &mut out)?;
