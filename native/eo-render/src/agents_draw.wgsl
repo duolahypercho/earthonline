@@ -3430,6 +3430,15 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         drop = ag_cf_drop(local, nb, d.px, select(AG_CF_BEAD_M, AG_CF_DROP_M, glassy), select(AG_CF_BEAD_COVER, AG_CF_DROP_COVER, glassy) * rain);
         drop = ag_rotate(a.rot, drop);
     }
+// sf:CAR_GLASS+
+    // (`--car-glass-master`) the inside of the body's shell (its faces turned from the eye, seen
+    // only through an opening, the windows; not round the wheel arches) sees the cabin, not the
+    // sky: its light is scaled to the cabin's sky share through the cabin's glass (`ag_shade_all`)
+    if (paint || role == 0u || role == AG_ROLE_TRIM) {
+        let inside = smoothstep(0.05, 0.25, -dot(normalize(in.normal), (*g).v)) * smoothstep(1.3, 1.6, arch);
+        k.cg = mix(1.0, AG_CAR_CABIN_AO * ag_cg_cabin(ag_cg_frame(a.model), hs, local.z), inside);
+    }
+// sf:end
     if (paint) {
         // The base coat (flake in a binder) under the lacquer, at the environment's physical strength.
         if (wet > 0.02) {
@@ -3578,16 +3587,6 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             (*g).s.rough = clamp((*g).s.rough + 0.055 * grain, 0.04, 1.);
         }
     }
-// sf:CAR_GLASS+
-    // (`--car-glass-master`) the inside of the body's shell (its faces turned from the eye,
-    // seen only through an opening: the windows) is in the cabin's shade and lit through the
-    // cabin's glass, as the cabin is (case 7)
-    if (role == 0u || role == AG_ROLE_TRIM || role == AG_ROLE_LIVERY) {
-        let inside = smoothstep(0.05, 0.25, -dot(normalize(in.normal), (*g).v));
-        (*g).s.ao = (*g).s.ao * mix(1.0, AG_CAR_CABIN_AO, inside);
-        k.cg = mix(1.0, ag_cg_cabin(ag_cg_frame(a.model), hs, local.z), inside);
-    }
-// sf:end
     switch role {
         case 1u, 2u, 6u: {
             if (!ag_fam_role(1u) && !ag_fam_role(2u) && !ag_fam_role(6u)) {
