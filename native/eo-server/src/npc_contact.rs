@@ -873,6 +873,43 @@ mod tests {
     }
 
     #[test]
+    fn car_damage_a_players_wall_hit_is_kept_by_network_id_and_sent() {
+        // The fixed world in a session's own world (a wall: eo-player `MovableBox`) is a
+        // barrier: the player's car keeps a record under its network id, the world none.
+        let (base, source) = crate::load(false).unwrap();
+        let game = Arc::new(GameWorld::from_parts(base.city.clone(), base.elevation.clone(), Arc::new(Flat), Arc::new(BuildingSet::empty()), false, None));
+        let cfg = ServerConfig { bind: "127.0.0.1:0".into(), player_threads: 1, sim_threads: 1, tile_threads: 1, car_damage: true, ..Default::default() };
+        let mut server = Server::start(cfg, game, source).unwrap();
+        let client = join(&mut server, 10, [64.4, 42.0, 0.0]);
+        let s = &mut server.sessions[0];
+        let car = &s.player.vehicles[0];
+        let (body, datum, length) = (car.body, car.datum(&s.cw), car.spec.length);
+        let face = datum.z + length / 2.0 + 0.05;
+        let _wall = eo_player::world::MovableBox::new(&mut s.cw, DVec3::new(2.0, 1.2, 0.25), DVec3::new(datum.x, datum.y + 1.2, face + 0.25), 0.0);
+        s.cw.physics.bodies[body].set_linvel([0.0, 0.0, (15.0 / 3.6) as f32].into(), true);
+        // A session steps on its client's inputs: one step a tick, as an input packet would.
+        for _ in 0..150 {
+            let s = &mut server.sessions[0];
+            s.player.fixed_step(&mut s.cw, &eo_player::StepInput::default());
+            server.tick();
+        }
+        let mine = crate::damage::player_car(server.sessions[0].player_id, 0).unwrap();
+        let ids: Vec<u64> = server.damage.iter().map(|(k, _)| k).collect();
+        assert_eq!(ids, [mine], "only the player's car keeps a record");
+        let held = server.damage.get(mine).unwrap();
+        assert_eq!(held.hits.len(), 1, "one wall hit, one entry: {held:?}");
+        let hit = held.hits[0];
+        let central = 0.5 * f64::from(held.mass_kg) * (15.0_f64 / 3.6).powi(2) * (1.0 - 0.05_f64.powi(2));
+        println!("wall: {:.0} J at {:.2} m/s ({:.3} of the central {central:.0} J), other {} kg, dents {:?}", hit.energy_j, hit.closing_mps, f64::from(hit.energy_j) / central, hit.other_kg, held.dents.iter().map(|d| d.depth_m).collect::<Vec<_>>());
+        assert_eq!(hit.other_kg, 0.0, "the world has no finite mass");
+        assert!(f64::from(hit.energy_j) / central > 0.9 && f64::from(hit.energy_j) <= central * 1.02);
+        assert!(held.dents.first().is_some_and(|d| d.depth_m > 0.075 && d.depth_m < 0.125), "about the 0.1 m anchor: {:?}", held.dents);
+        let (book, _) = client_book(&reliables(&client, 10, &mut Connection::new()));
+        let sent = eo_net::car_damage::read(&eo_net::car_damage::write(mine as u32, held)).unwrap().1;
+        assert_eq!(book.get(mine), Some(&sent), "the player holds the server's record");
+    }
+
+    #[test]
     fn car_damage_off_keeps_and_sends_nothing() {
         let (mut server, driver, witness, _) = damage_impact(false);
         for _ in 0..150 {
