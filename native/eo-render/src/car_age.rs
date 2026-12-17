@@ -2,11 +2,13 @@
 //! age and dirt in the car shader, beside CM8's masks (car_wear.rs) and behind the same switch.
 //!
 //! - Group 2's slot 25 is the state table (`Rgba32Uint`): 4096 keys of 3 texels each, 64 keys
-//!   a row. A car's key is its paint code and model hashed (car_age.wgsl `ag_age_key`); key k
-//!   holds eo-agents `CarState::from_id(k)` on the game's date: `Wear::pack`, then [days since
-//!   the wash, years, the seed's low 32 bits, model year], then the failed clear coat for each
-//!   paint class. The row after the keys is the header [dark paint below, light metallic
-//!   above, snapshot year, textures in]. The table depends on the date alone: it is made
+//!   a row, twice: private cars, then fleet cars (`FLEET`: police, taxis, delivery vans, washed
+//!   on the fleet's intervals). A car's key is its paint code and model hashed (car_age.wgsl
+//!   `ag_age_key`); private key k holds eo-agents `CarState::from_id(k)` on the game's date,
+//!   fleet key k `CarState::fleet_from_id(KEYS + k)`: `Wear::pack`, then [days since the wash,
+//!   years, the seed's low 32 bits, model year], then the failed clear coat for each paint
+//!   class. The row after the keys is the header [dark paint below, light metallic above,
+//!   snapshot year, textures in], then one bit a model: a fleet body (`fleet_body`). The table depends on the date alone: it is made
 //!   again when the day changes, never per frame. Wetness is the frame's weather.
 //! - Slot 26 is the two imperfection textures (wear-scan.png, wear-marks.png), one BC7 array
 //!   from 2048 with mips, cooked on a thread and cached like the masks.
@@ -22,7 +24,17 @@ pub const KEYS: u32 = 4096;
 const KEYS_ROW: u32 = 64;
 const KEY_TEXELS: u32 = 3;
 const WIDTH: u32 = KEYS_ROW * KEY_TEXELS;
-const HEIGHT: u32 = KEYS / KEYS_ROW + 1;
+/// The private cars' keys, then the fleet's.
+const CLASSES: u32 = 2;
+const HEIGHT: u32 = CLASSES * KEYS / KEYS_ROW + 1;
+/// Models the header row can mark (one bit each after its first texel).
+const MODELS: usize = (WIDTH as usize - 1) * 128;
+
+/// A fleet body: police, taxi and delivery van models, washed on the fleet's intervals
+/// (car-age.json `car/wear/washing` `fleet_interval_days`).
+pub fn fleet_body(id: &str) -> bool {
+    id.starts_with("taxi") || id.starts_with("patrol") || id.starts_with("police") || id == "deliveryVan"
+}
 
 /// The textures' finest level on the GPU, as a step down their 4096 chain (2048).
 const TOP: usize = 1;
@@ -44,7 +56,7 @@ pub(crate) fn layer() -> bool {
 static VIEW: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// (evidence) A debug view of the layer's channels in pipelines made after this: 0 none, 1
-/// red the peel channel, green the failed clear coat, blue the dust.
+/// red the region channel, green the failed clear coat, blue the bared base coat.
 pub fn set_view(view: u32) {
     VIEW.store(view, std::sync::atomic::Ordering::Relaxed);
 }
@@ -99,21 +111,27 @@ pub fn game_day(d: &WearData) -> i64 {
     epoch_day(d.snapshot_year.floor() as i64, 1, 1) + eo_look::sun::day_of_year().floor() as i64 - 1
 }
 
-/// The state table on day `day` (texels, `WIDTH` x `HEIGHT`, row-major).
-pub fn table(d: &WearData, day: i64, textures_in: bool) -> Vec<[u32; 4]> {
+/// The state table on day `day` (texels, `WIDTH` x `HEIGHT`, row-major); `fleet` marks the
+/// models (by index) that are fleet bodies.
+pub fn table(d: &WearData, day: i64, textures_in: bool, fleet: &[bool]) -> Vec<[u32; 4]> {
     let rain = RainCalendar::new(day, d);
     let mut t = vec![[0u32; 4]; (WIDTH * HEIGHT) as usize];
-    for key in 0..KEYS {
-        let s = CarState::from_id(key, d);
+    for slot in 0..CLASSES * KEYS {
+        let key = slot % KEYS;
+        let s = if slot < KEYS { CarState::from_id(key, d) } else { CarState::fleet_from_id(KEYS + key, d) };
         let i = s.inputs(day, &rain, 0.0, PaintClass::Other);
         let w = Wear::of(&i, d);
         let coat = [PaintClass::Dark, PaintClass::LightMetallic, PaintClass::Other].map(|paint| Wear::of(&WearInputs { paint, ..i }, d).clearcoat);
-        let at = ((key / KEYS_ROW) * WIDTH + (key % KEYS_ROW) * KEY_TEXELS) as usize;
+        let at = ((slot / KEYS_ROW) * WIDTH + (slot % KEYS_ROW) * KEY_TEXELS) as usize;
         t[at] = w.pack(s.seed);
         t[at + 1] = [(i.days_since_wash as f32).to_bits(), s.age_years.to_bits(), s.seed as u32, u32::from(s.model_year)];
         t[at + 2] = [coat[0].to_bits(), coat[1].to_bits(), coat[2].to_bits(), 0];
     }
-    t[((HEIGHT - 1) * WIDTH) as usize] = [(d.dark_below as f32).to_bits(), (d.light_above as f32).to_bits(), (d.snapshot_year as f32).to_bits(), f32::from(u8::from(textures_in)).to_bits()];
+    let head = ((HEIGHT - 1) * WIDTH) as usize;
+    t[head] = [(d.dark_below as f32).to_bits(), (d.light_above as f32).to_bits(), (d.snapshot_year as f32).to_bits(), f32::from(u8::from(textures_in)).to_bits()];
+    for (m, _) in fleet.iter().enumerate().take(MODELS).filter(|(_, f)| **f) {
+        t[head + 1 + m / 128][m / 32 % 4] |= 1 << (m % 32);
+    }
     t
 }
 
@@ -147,13 +165,21 @@ pub(crate) struct AgeGpu {
     maps: wgpu::Texture,
     views: [wgpu::TextureView; 2],
     data: Option<WearData>,
+    /// The fleet bodies, by model index.
+    fleet: Vec<bool>,
     bytes: u64,
     state: Mutex<State>,
 }
 
 impl AgeGpu {
-    pub(crate) fn new(d: &wgpu::Device) -> Self {
-        let on = crate::car_wear::loads();
+    pub(crate) fn new(d: &wgpu::Device, lib: &eo_agents::library::Library) -> Self {
+        let mut fleet = vec![false; lib.models.len()];
+        for (id, &model) in &lib.meta.vehicle_models {
+            if let Some(f) = fleet.get_mut(model as usize) {
+                *f = fleet_body(id);
+            }
+        }
+        let on = crate::car_wear::loads(); // (the engine copy) with the switch or in the lab
         let data = on.then(WearData::compiled).transpose().unwrap_or_else(|e| panic!("car wear: car-age.json: {e:#}"));
         let side = (4096usize >> TOP) as u32;
         let levels = if on { (side / 4).ilog2() + 1 } else { 1 };
@@ -206,7 +232,7 @@ impl AgeGpu {
                 eprintln!("car wear: {n}");
             }
         }
-        Self { state_tex, maps, views, data, bytes, state: Mutex::new(state) }
+        Self { state_tex, maps, views, data, fleet, bytes, state: Mutex::new(state) }
     }
 
     /// Slots 25 and 26's views (the stand-ins without the switch).
@@ -275,7 +301,7 @@ impl AgeGpu {
     }
 
     fn write_table(&self, queue: &wgpu::Queue, data: &WearData, day: i64, textures_in: bool) {
-        let t = table(data, day, textures_in);
+        let t = table(data, day, textures_in, &self.fleet);
         queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: &self.state_tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
             bytemuck::cast_slice(&t),
@@ -312,8 +338,9 @@ mod tests {
     fn car_age_table_is_the_cars_state() {
         let d = WearData::compiled().unwrap();
         let day = epoch_day(d.snapshot_year as i64, 6, 1);
-        let t = table(&d, day, true);
-        assert_eq!(t, table(&d, day, true));
+        let fleet = [false, true, false, true];
+        let t = table(&d, day, true, &fleet);
+        assert_eq!(t, table(&d, day, true, &fleet));
         assert_eq!(t.len(), (WIDTH * HEIGHT) as usize);
         let s = CarState::from_id(7, &d);
         let at = (7 * KEY_TEXELS) as usize;
@@ -324,6 +351,17 @@ mod tests {
         assert_eq!(f32::from_bits(header[3]), 1.0);
         let dusty = (0..KEYS as usize).filter(|k| t[k / 64 * WIDTH as usize + k % 64 * 3][0] & 0xff > 0).count();
         assert!(dusty > KEYS as usize / 2, "most cars carry some dust ({dusty})");
+        // the fleet's half: washed on the fleet's intervals; the header marks models 1 and 3
+        let f = CarState::fleet_from_id(KEYS + 7, &d);
+        let at = ((KEYS / KEYS_ROW) * WIDTH + 7 * KEY_TEXELS) as usize;
+        assert_eq!(t[at + 1][3], u32::from(f.model_year));
+        assert!(d.fleet_wash_days.contains(&f64::from(f.wash_interval_days)) && !f.home_wash);
+        assert!((0..KEYS).all(|k| CarState::fleet_from_id(KEYS + k, &d).model_year + d.fleet_years as u16 > d.last_year), "fleet bodies are of the last {} model years", d.fleet_years);
+        let washed = |half: u32| (0..KEYS).map(|k| f32::from_bits(t[(((half * KEYS + k) / KEYS_ROW) * WIDTH + (k % KEYS_ROW) * KEY_TEXELS) as usize + 1][0])).sum::<f32>() / KEYS as f32;
+        assert!(washed(1) < washed(0) / 2.0, "fleet cars are washed more often ({} against {} days)", washed(1), washed(0));
+        let head = ((HEIGHT - 1) * WIDTH) as usize;
+        assert_eq!(t[head + 1][0], 0b1010);
+        assert!(fleet_body("patrolSuv") && fleet_body("taxiCheckered") && fleet_body("deliveryVan") && !fleet_body("sedan"));
     }
 
     /// With `--car-wear` the cars' own, receiver, traced and traced-maps modules carry the
@@ -344,9 +382,16 @@ mod tests {
             )
             .replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 1u;", 1);
             assert!(!crate::wgsl!("car_age.wgsl").lines().any(|l| l.trim_start().starts_with("discard")), "no discard in car_age.wgsl");
+            // an array indexed per pixel costs the agents' pipelines by being compiled in
+            // (about 15 ms at kit_street, run or not): arrays only as the records' constants
+            assert!(
+                crate::wgsl!("car_age.wgsl").lines().filter(|l| l.contains("array<") && !l.contains("texture_2d_array")).all(|l| l.starts_with("const AG_WEAR_ROLE_")),
+                "no array outside the role records in car_age.wgsl"
+            );
             let on = crate::car_wear::source_on(cars.clone());
             assert_eq!(on.matches("if (false &&  wx_level() != 0u").count(), 1, "the old grime is out");
             assert_eq!(on.matches("mix(vec3<f32>(1.0), AG_CAR_CHALK, 0.0)").count(), 1, "the old chalk is out");
+            assert_eq!(on.matches("let fail_car = 0.0 * select(").count(), 1, "car-finish's failed lacquer is out");
             assert_eq!(on.matches("fn ag_age_surface(").count(), 1);
             let validate = |label: &str, src: &str| {
                 let src = format!("enable primitive_index;\n{src}");

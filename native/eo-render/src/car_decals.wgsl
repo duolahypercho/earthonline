@@ -194,80 +194,90 @@ fn ag_decal_plate(c: ptr<function, vec3<f32>>, r: ptr<function, f32>, uv: vec2<f
 
 // ---- the body's stickers and liveries (after `ag_car_prepare`, before the light)
 
-// What a car carries in each slot this frame: the cell's step from the slot's first, and
-// its years on the car.
-var<private> ag_decal_variant: array<u32, 20>;
-var<private> ag_decal_years: array<f32, 20>;
+// A car's years since first sold (5 in the evidence view).
+fn ag_decal_car_age(h: f32) -> f32 {
+    return select(ag_decal_age(ag_decal_draw(h, 0u)), 5.0, AG_DECAL_ALL);
+}
 
-// The slots a car carries of those its body has (`have`), with their cells and years.
-fn ag_decal_pick(h: f32, have: u32, liveries: u32, dist: f32) -> u32 {
-    let snapshot = ag_decal_f(144u, AG_DECAL_CELL_ROW).x;
-    let age = select(ag_decal_age(ag_decal_draw(h, 0u)), 5.0, AG_DECAL_ALL);
+// The year of a car's SF permit, and of its clean-air decals: one it was on the road.
+fn ag_decal_permit_year(h: f32, model_year: f32) -> f32 {
+    return max(2019.0 + floor(ag_decal_draw(h, 2u) * 4.0), ceil(model_year));
+}
+
+fn ag_decal_clean_year(h: f32, model_year: f32) -> f32 {
+    return max(2022.0 + floor(ag_decal_draw(h, 9u) * 4.0), ceil(model_year));
+}
+
+// What a car carries in slot `s`: the cell's step from the slot's first, and its years on
+// the car. Recomputed from the hash per slot (no array indexed per pixel: compiled in, one
+// costs the agents' pipelines whether it runs or not).
+fn ag_decal_slot(h: f32, s: u32, snapshot: f32, age: f32) -> vec2<f32> {
+    let model_year = snapshot - age;
+    if (s <= AG_DECAL_PERMIT_BUMPER) {
+        let year = ag_decal_permit_year(h, model_year);
+        return vec2<f32>(year - 2019.0, snapshot - year + 0.5);
+    }
+    if (s == AG_DECAL_TOLL) {
+        return vec2<f32>(0.0, age * ag_decal_draw(h, 5u));
+    }
+    if (s == AG_DECAL_REMINDER) {
+        return vec2<f32>(0.0, 0.4 * ag_decal_draw(h, 7u));
+    }
+    if (s < AG_DECAL_BUMPER) {
+        let year = ag_decal_clean_year(h, model_year);
+        return vec2<f32>(year - 2022.0, snapshot - year + 0.5);
+    }
+    if (s == AG_DECAL_BUMPER) {
+        return vec2<f32>(f32(min(u32(ag_decal_draw(h, 11u) * 3.0), 2u)), age * ag_decal_draw(h, 12u));
+    }
+    if (s >= AG_DECAL_TRADE && s < AG_DECAL_DELIVERY) {
+        return vec2<f32>(f32(min(u32(ag_decal_draw(h, 14u) * 2.0), 1u)), age);
+    }
+    // the taxi's and the delivery van's
+    return vec2<f32>(0.0, age);
+}
+
+// The slots a car carries of those its body has (`have`) (their cells and years:
+// `ag_decal_slot`).
+fn ag_decal_pick(h: f32, have: u32, liveries: u32, dist: f32, snapshot: f32, age: f32) -> u32 {
     let model_year = snapshot - age;
     var on = 0u;
     let small = dist < AG_CAR_DECAL_CUT_NEAR;
     if (small) {
         // an SF permit (virtual since 2022-04-01): a relic of a year the car was on the road
         if (ag_decal_has(h, 1u, AG_CAR_DECAL_PERMIT_SHARE)) {
-            let year = max(2019.0 + floor(ag_decal_draw(h, 2u) * 4.0), ceil(model_year));
-            if (year <= 2022.0) {
+            if (ag_decal_permit_year(h, model_year) <= 2022.0) {
                 let bumper = (!AG_DECAL_ALL && ag_decal_draw(h, 3u) < AG_CAR_DECAL_PERMIT_BUMPER) || (have & (1u << AG_DECAL_PERMIT_WINDOW)) == 0u;
-                let s = select(AG_DECAL_PERMIT_WINDOW, AG_DECAL_PERMIT_BUMPER, bumper);
-                on |= 1u << s;
-                ag_decal_variant[s] = u32(year - 2019.0);
-                ag_decal_years[s] = snapshot - year + 0.5;
+                on |= 1u << select(AG_DECAL_PERMIT_WINDOW, AG_DECAL_PERMIT_BUMPER, bumper);
             }
         }
         if (ag_decal_has(h, 4u, AG_CAR_DECAL_TOLL_SHARE)) {
             on |= 1u << AG_DECAL_TOLL;
-            ag_decal_variant[AG_DECAL_TOLL] = 0u;
-            ag_decal_years[AG_DECAL_TOLL] = age * ag_decal_draw(h, 5u);
         }
         if (ag_decal_has(h, 6u, AG_CAR_DECAL_REMINDER_SHARE)) {
             on |= 1u << AG_DECAL_REMINDER;
-            ag_decal_variant[AG_DECAL_REMINDER] = 0u;
-            ag_decal_years[AG_DECAL_REMINDER] = 0.4 * ag_decal_draw(h, 7u);
         }
         // clean-air decals: a plug-in car's set of four, of a year it was on the road (to 2025)
         if (ag_decal_has(h, 8u, AG_CAR_DECAL_PLUGIN_SHARE * AG_CAR_DECAL_CLEAN_AIR_SHARE)) {
-            let year = max(2022.0 + floor(ag_decal_draw(h, 9u) * 4.0), ceil(model_year));
-            if (year <= 2025.0) {
-                for (var s = AG_DECAL_CLEAN_AIR; s < AG_DECAL_CLEAN_AIR + 4u; s = s + 1u) {
-                    on |= 1u << s;
-                    ag_decal_variant[s] = u32(year - 2022.0);
-                    ag_decal_years[s] = snapshot - year + 0.5;
-                }
+            if (ag_decal_clean_year(h, model_year) <= 2025.0) {
+                on |= 15u << AG_DECAL_CLEAN_AIR;
             }
         }
         // a bumper sticker where no permit took the bumper
         if (ag_decal_has(h, 10u, AG_CAR_DECAL_BUMPER_SHARE) && (on & (1u << AG_DECAL_PERMIT_BUMPER)) == 0u) {
             on |= 1u << AG_DECAL_BUMPER;
-            ag_decal_variant[AG_DECAL_BUMPER] = min(u32(ag_decal_draw(h, 11u) * 3.0), 2u);
-            ag_decal_years[AG_DECAL_BUMPER] = age * ag_decal_draw(h, 12u);
         }
     }
     // liveries reach further
     if ((liveries & AG_DECAL_IS_TAXI) != 0u) {
-        for (var s = AG_DECAL_TAXI; s < AG_DECAL_TAXI + 7u; s = s + 1u) {
-            on |= 1u << s;
-            ag_decal_variant[s] = 0u;
-            ag_decal_years[s] = age;
-        }
+        on |= 127u << AG_DECAL_TAXI;
     }
     if ((liveries & AG_DECAL_IS_VAN) != 0u) {
         let u = select(ag_decal_draw(h, 13u), 0.0, AG_DECAL_ALL);
         if (u < AG_CAR_DECAL_TRADE_SHARE) {
-            for (var s = AG_DECAL_TRADE; s < AG_DECAL_TRADE + 2u; s = s + 1u) {
-                on |= 1u << s;
-                ag_decal_variant[s] = min(u32(ag_decal_draw(h, 14u) * 2.0), 1u);
-                ag_decal_years[s] = age;
-            }
+            on |= 3u << AG_DECAL_TRADE;
         } else if (u < AG_CAR_DECAL_TRADE_SHARE + AG_CAR_DECAL_DELIVERY_SHARE) {
-            for (var s = AG_DECAL_DELIVERY; s < AG_DECAL_DELIVERY + 2u; s = s + 1u) {
-                on |= 1u << s;
-                ag_decal_variant[s] = 0u;
-                ag_decal_years[s] = age;
-            }
+            on |= 3u << AG_DECAL_DELIVERY;
         }
     }
     return on & have;
@@ -302,7 +312,9 @@ fn ag_decal_surface(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, in: AgOut
     }
     let hs = vec2<f32>(f32(a.color & 0xfffu), f32(a.model) + f32((a.color >> 12u) & 0xfffu) * 0.37);
     let h = st_hash(hs + vec2<f32>(11.7, 4.3)); // `ag_car_prepare`'s: the plate's too
-    var live = ag_decal_pick(h, head.x, head.y, dist);
+    let snapshot = ag_decal_f(144u, AG_DECAL_CELL_ROW).x;
+    let age = ag_decal_car_age(h);
+    var live = ag_decal_pick(h, head.x, head.y, dist, snapshot, age);
     let nb = ag_rotate(vec4<f32>(-a.rot.xyz, a.rot.w), (*g).n);
     let lum = dot((*g).s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
     let letter = ag_decal_linear(select(AG_CAR_DECAL_LETTER_LIGHT, AG_CAR_DECAL_LETTER_DARK, lum > 0.18));
@@ -319,7 +331,8 @@ fn ag_decal_surface(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, in: AgOut
         }
         let t1 = ag_decal_texel(2u + 4u * s, a.model + 1u);
         let t3 = ag_decal_f(4u + 4u * s, a.model + 1u);
-        let cell = t1.w + ag_decal_variant[s];
+        let slot = ag_decal_slot(h, s, snapshot, age);
+        let cell = t1.w + u32(slot.x);
         let digits = (flags >> AG_DECAL_DIGITS_SHIFT) & 15u;
         // the cell's art at its real size times the slot's scale; a number its digits' run
         let cell_size = ag_decal_f(64u + cell, AG_DECAL_CELL_ROW).xy * t3.w;
@@ -374,7 +387,7 @@ fn ag_decal_surface(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, in: AgOut
         }
         let inside = (flags & AG_DECAL_INSIDE) != 0u;
         let exposure = select(select(1.0, AG_CAR_DECAL_FLAT_LIFE, (flags & AG_DECAL_FLAT) != 0u), AG_CAR_DECAL_GLASS_LIFE, inside);
-        let look = ag_decal_aged(col, aux, ag_decal_years[s], exposure);
+        let look = ag_decal_aged(col, aux, slot.y, exposure);
         if (glass) {
             // the film opaque where it covers; inside the glass, seen through its tint
             // under the glass's own reflection

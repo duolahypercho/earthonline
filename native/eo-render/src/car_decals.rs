@@ -774,6 +774,12 @@ mod tests {
             assert_eq!(source(cars.clone()), cars, "off (the default): the same text");
             // the hole rule: no discard in the stickers' code (agents.rs `ag_holes`)
             assert!(!crate::wgsl!("car_decals.wgsl").lines().any(|l| l.trim_start().starts_with("discard")), "no discard in car_decals.wgsl");
+            // no array indexed per pixel: compiled in, one cost the agents' pipelines about
+            // 9 ms at kit_street whether it ran or not
+            assert!(
+                !crate::wgsl!("car_decals.wgsl").lines().any(|l| l.contains("array<") && !l.contains("texture_2d")),
+                "no array in car_decals.wgsl"
+            );
             let validate = |label: &str, src: &str| {
                 let module = wgpu::naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
                 wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())

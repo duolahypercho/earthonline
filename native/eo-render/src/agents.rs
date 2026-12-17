@@ -2569,7 +2569,7 @@ impl AgentsGpu {
         let lamp_slot: Vec<_> = lamp_areas.iter().map(|_| crate::car_lamp_master::area_layout_entry()).collect();
         let lamp_binding: Vec<_> = lamp_areas.iter().map(|v| wgpu::BindGroupEntry { binding: 17, resource: wgpu::BindingResource::TextureView(v) }).collect();
         // (`--car-wear`, CM3, car_age.rs) slots 25 and 26: the cars' state table and the imperfection textures (stand-ins without it)
-        let age = crate::car_age::AgeGpu::new(d);
+        let age = crate::car_age::AgeGpu::new(d, lib);
         let age_slots = crate::car_age::layout_entries();
         let age_bindings = [25, 26].map(|b| wgpu::BindGroupEntry { binding: b, resource: wgpu::BindingResource::TextureView(&age.views()[b as usize - 25]) });
         // Agent data (group 2 of the colour and shadow pipelines).
