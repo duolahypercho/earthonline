@@ -140,3 +140,13 @@ are built in the same way:
 
 They are 45 files, 73.9 MB, every level of detail of 15 bodies. They are not
 owner-only. Without them the cars are drawn undented.
+
+## Car decals
+
+The cars' sticker atlas (Docs/CAR-MATERIALS-PLAN.md, CM9: two 4096 x 4096 PNGs,
+1.5 MB) is drawn into `external/car-decals/` (or `EO_CAR_DECALS_ROOT`) from the SVG
+art in `scripts/assets/car-decals/art/`, pinned by
+`native/eo-agents/data/car-decals-atlas.json`, and kept in the same store by
+SHA-256: `python3 scripts/assets/car-decals/build_atlas.py --push` uploads it and
+`--fetch` downloads and checks it. It is the project's own art, not owner-only.
+Without it no sticker is drawn.

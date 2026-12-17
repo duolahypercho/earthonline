@@ -718,6 +718,21 @@ run `cargo test --release -p eo-player --lib crash_marks` and
 `cargo test --release -p eo-agents --lib cages`. No shader reads the
 cages yet.
 
+The cars' stickers and marks (Docs/CAR-MATERIALS-PLAN.md, CM9) are records in
+CM2's shape, `native/eo-agents/data/car-decals.json`: each sticker's size, place,
+colours, how common it is and how it ages, every number sourced. Their art is
+original SVG (`scripts/assets/car-decals/art/`, drawn by `make_art.py` from the
+records with its own stroke font: no seal, agency mark or real number), drawn by
+`build_atlas.py --build` (numpy; Blender 4.5.3's Python has it) into a 4096 × 4096
+albedo atlas and an aux atlas (R ink, G edge band, B fade class, A coverage), kept
+in the asset store and pinned by `car-decals-atlas.json` with provenance beside it;
+`EO_ASSET_REMOTE=<store> python3 scripts/assets/car-decals/build_atlas.py --fetch`
+copies and checks them into `external/car-decals/` (or `EO_CAR_DECALS_ROOT`).
+`car-decal-frames.json` holds, per fleet body, where each sticker goes, found in the
+GLBs by `frames.py`. `eo_agents::automotive::decals` reads all three; an atlas not
+fetched is a note, a wrong one is refused. No shader draws the stickers yet:
+`cargo test --release -p eo-agents --test integration car_decals` runs their tests.
+
 ## Command-line switches
 
 `--golden-gate-park-all` enables `--golden-gate-park` (at 1:1 human scale) together with all 26 companion `--park-*` layers in a single switch, in both `--play` and standard/bench modes. Any later `--no-park-*` or `--no-golden-gate-park` flag overrides an individual layer (for example, `--play --golden-gate-park-all --no-park-birds`), and `--no-golden-gate-park-all` clears all 28 switches. `--play` and `--play-look` draw the whole park by default since 2026-12-08 (a place in the map, AGENTS.md Kill switches); plain runs, tiers and `--play --bench` without the play look leave it off, so the layer notes below that say opt-in describe those runs.

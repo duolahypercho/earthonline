@@ -220,6 +220,7 @@ pub static INSTANCES: [Instance;164] = [
 ];
 
 pub mod cages;
+pub mod decals;
 pub mod masks;
 pub(crate) mod registration;
 mod surface;

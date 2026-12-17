@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""Find where each fleet body carries its stickers (Docs/CAR-MATERIALS-PLAN.md, step CM9).
+
+For every finest GLB of fleet-v4 and fleet-v3 this reads the meshes (the default
+scene's nodes, their transforms, each primitive's material) and writes a frame per
+place a sticker or mark goes: an origin on the surface, `across` (up x normal: the
+right hand of someone outside looking at it), `up` (+y laid on the surface) and the
+outward normal, in body space (glTF: +y up, +z forward, +x the car's left, the
+driver's side). The rear plate's frame is its face's centre and size; the others are
+found by casting a ray at the body from outside and keeping the first surface hit.
+native/eo-agents/data/car-decal-frames.json is the result; eo-agents' tests check
+that each origin lies on a surface of the material it names in the cooked body.
+
+    <Blender 4.5.3 python> scripts/assets/car-decals/frames.py   # numpy
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import struct
+import sys
+from pathlib import Path
+
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[2]
+OUT = REPO / "native/eo-agents/data/car-decal-frames.json"
+SETS = ["public/assets/vehicles/fleet-v4", "public/assets/vehicles/fleet-v3"]
+GLASS = {"VehicleGlass", "VehicleGlassTint", "VehicleWindshield"}
+COMP = {5120: np.int8, 5121: np.uint8, 5122: np.int16, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}
+NCOMP = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
+
+
+def kind(material: str) -> str:
+    m = material.split("@")[0]
+    if m in GLASS:
+        return "glass"
+    if m == "VehicleWindshieldInner":
+        return "glass-inner"
+    if m == "VehiclePlate":
+        return "plate"
+    if m.startswith("VehiclePaint") or m.startswith("VehicleLivery") or m == "VehicleBody":
+        return "paint"
+    if m.startswith("VehicleTrim"):
+        return "trim"
+    return "other:" + m
+
+
+def read_glb(path: Path):
+    data = path.read_bytes()
+    n = struct.unpack("<I", data[12:16])[0]
+    js = json.loads(data[20:20 + n])
+    binc = data[20 + n + 8:]
+
+    def acc(i):
+        a = js["accessors"][i]
+        v = js["bufferViews"][a["bufferView"]]
+        dt = np.dtype(COMP[a["componentType"]])
+        k = NCOMP[a["type"]]
+        off = v.get("byteOffset", 0) + a.get("byteOffset", 0)
+        stride = v.get("byteStride", 0) or dt.itemsize * k
+        raw = np.frombuffer(binc, dtype=np.uint8, count=stride * (a["count"] - 1) + dt.itemsize * k, offset=off)
+        out = np.lib.stride_tricks.as_strided(raw, shape=(a["count"], dt.itemsize * k), strides=(stride, 1)).copy()
+        return out.view(dt).reshape(a["count"], k)
+
+    def local(node):
+        if "matrix" in node:
+            return np.array(node["matrix"], dtype=np.float64).reshape(4, 4).T
+        t = np.array(node.get("translation", [0, 0, 0]), dtype=np.float64)
+        x, y, z, w = node.get("rotation", [0, 0, 0, 1])
+        r = np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                      [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                      [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+        s = np.array(node.get("scale", [1, 1, 1]), dtype=np.float64)
+        m = np.eye(4)
+        m[:3, :3] = r * s
+        m[:3, 3] = t
+        return m
+
+    tris, mats, nodes_at = [], [], {}
+    scene = js["scenes"][js.get("scene", 0)]
+
+    def walk(i, parent):
+        node = js["nodes"][i]
+        m = parent @ local(node)
+        nodes_at[node.get("name", str(i))] = m[:3, 3]
+        if "mesh" in node:
+            for p in js["meshes"][node["mesh"]]["primitives"]:
+                if p.get("mode", 4) != 4:
+                    continue
+                pos = acc(p["attributes"]["POSITION"]).astype(np.float64)
+                pos = pos @ m[:3, :3].T + m[:3, 3]
+                idx = acc(p["indices"]).reshape(-1) if "indices" in p else np.arange(len(pos))
+                t = pos[idx.reshape(-1, 3)]
+                if np.linalg.det(m[:3, :3]) < 0:
+                    t = t[:, [0, 2, 1]]
+                name = js["materials"][p["material"]].get("name", "") if "material" in p else ""
+                tris.append(t)
+                mats.extend([kind(name)] * len(t))
+        for c in node.get("children", []):
+            walk(c, m)
+
+    for i in scene["nodes"]:
+        walk(i, np.eye(4))
+    return np.concatenate(tris), np.array(mats), nodes_at
+
+
+def cast(tris, origin, direction):
+    """The first triangle the ray meets: (t, triangle index) or None (Moller-Trumbore)."""
+    v0, e1, e2 = tris[:, 0], tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0]
+    p = np.cross(direction, e2)
+    det = (e1 * p).sum(1)
+    ok = np.abs(det) > 1e-12
+    inv = np.where(ok, 1.0 / np.where(ok, det, 1), 0)
+    s = origin - v0
+    u = (s * p).sum(1) * inv
+    q = np.cross(s, e1)
+    v = (direction * q).sum(1) * inv
+    t = (e2 * q).sum(1) * inv
+    hit = ok & (u >= 0) & (v >= 0) & (u + v <= 1) & (t > 1e-6)
+    if not hit.any():
+        return None
+    i = np.where(hit)[0][np.argmin(t[hit])]
+    return float(t[i]), int(i)
+
+
+def frame(tris, mats, origin, direction, want=None):
+    """Cast from outside; the frame on the first surface met (skipping kinds not in `want`'s
+    family only when `want` lists them as see-through)."""
+    got = cast(tris, origin, direction)
+    if got is None:
+        return None
+    t, i = got
+    tri = tris[i]
+    n = np.cross(tri[1] - tri[0], tri[2] - tri[0])
+    n /= np.linalg.norm(n)
+    if n @ direction > 0:
+        n = -n
+    return make(origin + t * direction, n, mats[i])
+
+
+def make(at, n, on):
+    up = np.array([0.0, 1.0, 0.0]) - n * n[1]
+    if np.linalg.norm(up) < 1e-3:  # a face looking straight up: up points forward
+        up = np.array([0.0, 0.0, 1.0]) - n * n[2]
+    up /= np.linalg.norm(up)
+    across = np.cross(up, n)
+    r = lambda v: [round(float(x), 4) for x in v]  # noqa: E731
+    return {"origin": r(at), "across": r(across), "up": r(up), "normal": r(n), "on": on}
+
+
+def body_frames(path: Path) -> dict:
+    tris, mats, nodes = read_glb(path)
+    lo, hi = tris.reshape(-1, 3).min(0), tris.reshape(-1, 3).max(0)
+    mid = (lo + hi) / 2
+    far = 10.0
+    out: dict[str, dict] = {}
+    # rear plate: the plate faces behind the body's middle; its face is the box's rear side
+    plate = mats == "plate"
+    rear = plate & (tris[:, :, 2].mean(1) < mid[2])
+    if rear.any():
+        pts = tris[rear].reshape(-1, 3)
+        plo, phi = pts.min(0), pts.max(0)
+        c = (plo + phi) / 2
+        f = frame(tris, mats, np.array([c[0], c[1], lo[2] - 1.0]), np.array([0.0, 0.0, 1.0]))
+        if f:
+            a, u = np.array(f["across"]), np.array(f["up"])
+            f["size"] = [round(float(np.ptp(pts @ a)), 4), round(float(np.ptp(pts @ u)), 4)]
+            out["rear_plate"] = f
+    # rear window: the rear-facing glass; its lower corner on the car's left (+x)
+    g = (mats == "glass")
+    nz = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+    nz /= np.maximum(np.linalg.norm(nz, axis=1, keepdims=True), 1e-12)
+    area = np.linalg.norm(np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0]), axis=1)
+
+    def on_glass(corner, inward_x, nbar, down):
+        """Step in from a glass corner (toward the middle, then along the glass) until a ray
+        down the glass's mean normal meets glass first."""
+        up = np.array([0.0, 1.0, 0.0]) - nbar * nbar[1]
+        up /= np.linalg.norm(up)
+        for step in (0.04, 0.07, 0.1, 0.14):
+            target = corner + np.array([inward_x * step, 0.0, 0.0]) + up * (-step if down else step)
+            f = frame(tris, mats, target + nbar * 1.0, -nbar)
+            if f and f["on"] == "glass":
+                return f
+        return None
+
+    def panel(toward: float):
+        """The glass pane a level ray from in front (toward = -1) or behind (+1) meets first
+        along the middle, grown across glass triangles that touch it and face the same way."""
+        gi = np.where(g)[0]
+        key = lambda p: tuple(np.round(p * 2000).astype(int))  # noqa: E731  (half-millimetre)
+        at: dict = {}
+        for i in gi:
+            for p in tris[i]:
+                at.setdefault(key(p), []).append(i)
+        for frac in np.linspace(0.95, 0.45, 18):
+            o = np.array([mid[0], lo[1] + frac * (hi[1] - lo[1]), (lo[2] - 1.0) if toward > 0 else (hi[2] + 1.0)])
+            got = cast(tris, o, np.array([0.0, 0.0, toward]))
+            if got is None or mats[got[1]] != "glass" or abs(nz[got[1], 2]) < 0.3:
+                continue
+            seed = got[1]
+            want = nz[seed] if nz[seed] @ np.array([0, 0, toward]) < 0 else -nz[seed]
+            keep, todo = {seed}, [seed]
+            while todo:
+                i = todo.pop()
+                for p in tris[i]:
+                    for j in at.get(key(p), []):
+                        if j not in keep and abs(nz[j] @ want) > 0.93 and abs(nz[j, 2]) > 0.2:
+                            keep.add(j)
+                            todo.append(j)
+            sel = np.zeros(len(tris), dtype=bool)
+            sel[list(keep)] = True
+            return sel
+        return None
+
+    for name, sel in [("rear", panel(1.0)), ("front", panel(-1.0))]:
+        if sel is None:
+            continue
+        nn = nz[sel].copy()
+        nn[nn @ np.array([0.0, 0.0, -1.0 if name == "rear" else 1.0]) < 0] *= -1
+        nbar = (nn * area[sel, None]).sum(0)
+        nbar /= np.linalg.norm(nbar)
+        pts = tris[sel].reshape(-1, 3)
+        span = pts[:, 0].max() - pts[:, 0].min()
+        if name == "rear":
+            # the lowest glass across the left third (+x), at its outermost point
+            left = pts[pts[:, 0] > pts[:, 0].max() - 0.33 * span]
+            f = on_glass(left[np.argmin(left[:, 1] - 0.3 * left[:, 0])], -1.0, nbar, down=False)
+            if f:
+                out["rear_window_left"] = f
+        else:
+            top = pts[np.abs(pts[:, 0]) < 0.08]
+            if len(top):
+                f = on_glass(top[np.argmax(top[:, 1])], 0.0, nbar, down=True)
+                if f:
+                    f["inside"] = True
+                    out["windscreen_top"] = f
+            f = on_glass(pts[np.argmax(pts[:, 0] + pts[:, 1])], -1.0, nbar, down=True)
+            if f:
+                f["inside"] = True
+                out["windscreen_driver_top"] = f
+    # bumpers, quarters, doors, trunk: rays from outside at proportions of the body
+    W, H, L = hi - lo
+    plate_y = out["rear_plate"]["origin"][1] if "rear_plate" in out else lo[1] + 0.45 * H
+    rays = {
+        "rear_bumper_left": ([lo[0] + 0.68 * W, plate_y - 0.05, lo[2] - far], [0, 0, 1]),
+        "front_bumper_left": ([lo[0] + 0.8 * W, lo[1] + 0.32 * H, hi[2] + far], [0, 0, -1]),
+        "front_bumper_right": ([lo[0] + 0.2 * W, lo[1] + 0.32 * H, hi[2] + far], [0, 0, -1]),
+        "rear_quarter_left": ([hi[0] + far, lo[1] + 0.42 * H, lo[2] + 0.08 * L], [-1, 0, 0]),
+        "rear_quarter_right": ([lo[0] - far, lo[1] + 0.42 * H, lo[2] + 0.08 * L], [1, 0, 0]),
+        "door_left": ([hi[0] + far, lo[1] + 0.48 * H, lo[2] + 0.56 * L], [-1, 0, 0]),
+        "door_right": ([lo[0] - far, lo[1] + 0.48 * H, lo[2] + 0.56 * L], [1, 0, 0]),
+        "trunk": ([mid[0], min(plate_y + 0.2, lo[1] + 0.7 * H), lo[2] - far], [0, 0, 1]),
+        "side_left": ([hi[0] + far, lo[1] + 0.55 * H, lo[2] + 0.4 * L], [-1, 0, 0]),
+        "side_right": ([lo[0] - far, lo[1] + 0.55 * H, lo[2] + 0.4 * L], [1, 0, 0]),
+    }
+    for name, (o, d) in rays.items():
+        f = frame(tris, mats, np.array(o, dtype=np.float64), np.array(d, dtype=np.float64))
+        if f:
+            out[name] = f
+    seat = nodes.get("Seat_FL")
+    return {"frames": out, "bounds": [[round(float(v), 4) for v in lo], [round(float(v), 4) for v in hi]],
+            "driver_seat_x": None if seat is None else round(float(seat[0]), 4)}
+
+
+def main() -> int:
+    bodies = {}
+    for s in SETS:
+        for p in sorted((REPO / s).glob("*-lod0.glb")):
+            b = body_frames(p)
+            b = {"glb_sha256": hashlib.sha256(p.read_bytes()).hexdigest(), **b}
+            bodies["/" + str(p.relative_to(REPO / "public"))] = b
+            found = ", ".join(f"{k}({v['on']})" for k, v in b["frames"].items())
+            print(f"{p.relative_to(REPO)}: {found}; driver seat x {b['driver_seat_x']}", flush=True)
+    doc = {
+        "generated_by": "scripts/assets/car-decals/frames.py",
+        "about": "Where each fleet body carries stickers and marks (Docs/CAR-MATERIALS-PLAN.md, step CM9). Body space of the GLB: +y up, +z forward, +x the car's left (the driver's side). across = up x normal (the right hand of someone outside looking at the surface), up = +y laid on the surface, normal outward; 'inside' frames carry art read from the cabin. rear_plate is the plate face's centre with its size; the others are the first surface a ray from outside meets, 'on' naming its material kind.",
+        "bodies": bodies,
+    }
+    # one line per frame: the file stays short enough to read
+    lines = ["{", f' "generated_by": {json.dumps(doc["generated_by"])},', f' "about": {json.dumps(doc["about"])},', ' "bodies": {']
+    for i, (url, b) in enumerate(bodies.items()):
+        lines.append(f'  {json.dumps(url)}: {{"glb_sha256": {json.dumps(b["glb_sha256"])}, "bounds": {json.dumps(b["bounds"])}, "driver_seat_x": {json.dumps(b["driver_seat_x"])}, "frames": {{')
+        fr = list(b["frames"].items())
+        for j, (k, v) in enumerate(fr):
+            lines.append(f'   {json.dumps(k)}: {json.dumps(v)}' + ("," if j + 1 < len(fr) else ""))
+        lines.append("  }}" + ("," if i + 1 < len(bodies) else ""))
+    lines += [" }", "}"]
+    OUT.write_text("\n".join(lines) + "\n")
+    json.loads(OUT.read_text())
+    print(f"wrote {OUT.relative_to(REPO)}: {len(bodies)} bodies")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
