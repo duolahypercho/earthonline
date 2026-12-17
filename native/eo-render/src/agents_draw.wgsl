@@ -3067,6 +3067,16 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             (*g).s.rough = clamp((*g).s.rough + 0.055 * grain, 0.04, 1.);
         }
     }
+// sf:CAR_GLASS+
+    // (`--car-glass-master`) the inside of the body's shell (its faces turned from the eye,
+    // seen only through an opening: the windows) is in the cabin's shade and lit through the
+    // cabin's glass, as the cabin is (case 7)
+    if (role == 0u || role == AG_ROLE_TRIM || role == AG_ROLE_LIVERY) {
+        let inside = smoothstep(0.05, 0.25, -dot(normalize(in.normal), (*g).v));
+        (*g).s.ao = (*g).s.ao * mix(1.0, AG_CAR_CABIN_AO, inside);
+        k.cg = mix(1.0, ag_cg_cabin(ag_cg_frame(a.model), hs, local.z), inside);
+    }
+// sf:end
     switch role {
         case 1u, 2u, 6u: {
             if (!ag_fam_role(1u) && !ag_fam_role(2u) && !ag_fam_role(6u)) {
@@ -3257,9 +3267,9 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
 // sf:CAR_GLASS+
             // (`--car-glass-master`) the cabin's light comes in through the glass: the
             // front glass's ahead of the B-pillar, the glass behind's (privacy, film or
-            // clear) behind it (`ag_shade` scales the lit colour)
-            let fr = ag_cg_frame(a.model);
-            k.cg = mix(ag_cg_behind(fr, hs), AG_CG_T_FRONT, smoothstep(fr.x - 0.3, fr.x + 0.3, local.z));
+            // clear) behind it (`ag_shade` scales the lit colour); with `--car-finish` the
+            // cabin's colour (`AG_CF_CABIN`) already holds float glass's light-through once
+            k.cg = ag_cg_cabin(ag_cg_frame(a.model), hs, local.z) / select(1.0, dot(AG_CF_GLASS_T, vec3<f32>(0.2126, 0.7152, 0.0722)), k.fx.y > 0.0);
 // sf:end
         }
         case 8u: {
@@ -3965,6 +3975,12 @@ fn ag_cg_behind(fr: vec4<f32>, hs: vec2<f32>) -> f32 {
         return AG_CG_T_FILM;
     }
     return AG_CG_T_REAR;
+}
+
+// The light-through of the glass the cabin's light comes in by at `z` along the body: the
+// front glass's ahead of the B-pillar, the glass behind's aft of it.
+fn ag_cg_cabin(fr: vec4<f32>, hs: vec2<f32>, z: f32) -> f32 {
+    return mix(ag_cg_behind(fr, hs), AG_CG_T_FRONT, smoothstep(fr.x - 0.3, fr.x + 0.3, z));
 }
 
 // (CM11, not drawn yet) A pane's damage from the car's damage record: x a laminated
