@@ -2,16 +2,17 @@
 //! their records and the tyres' maps. CM1's frame (car_split.rs `shot`) sees its cars from
 //! 9 to 14 m at an angle, so this file draws its own: parked bodies side on, a camera 5 m
 //! from a front wheel (a long lens, the wheel filling the frame) and a row 15 m off, HDR
-//! target, 13 h and 21.5 h: CM1's library in the cars' own module and the mixed one, and
-//! the play look's library (its vehicle materials, fleet-v4 and studio bodies, and the
-//! wheels' finish, rotor and caliper textures, so the brakes' paths draw). Needs a GPU and
-//! the agent library.
+//! target, 13 h and 21.5 h: CM1's library in the cars' own module and the mixed one, the
+//! play look's library (its vehicle materials, fleet-v4 and studio bodies, and the
+//! wheels' finish, rotor and caliper textures, so the brakes' paths draw), and the cars
+//! without `--car-materials`. Needs a GPU and the agent library.
 //!
 //! - Off, the frames are the frames drawn before the switch, byte for byte:
 //!   `EO_CAR_WHEEL_FRAMES_BEFORE=<dir>` compares with frames a build without the switch
-//!   saved (`EO_CAR_WHEEL_FRAMES_SAVE=<dir>`); without it, two draws agree.
+//!   saved (`EO_CAR_WHEEL_FRAMES_SAVE=<dir>`); without it, two draws agree. The agents'
+//!   GPU bytes grow by the tyres' maps with materials (bound for the lab) and not without.
 //! - On, the wheels' pixels move, the frames are the same bytes twice, and nothing fails
-//!   validation.
+//!   validation; without materials nothing moves.
 //! - With `EO_CAR_WHEEL_CLOSE_UPS=<dir>`, close-ups for the eye (PNG, the tone-mapped
 //!   output, off and on): each body's front wheel from the side and from the front quarter
 //!   at 5 m, and from the side at 15 m, the sun low and high.
@@ -28,7 +29,10 @@ use glam::{Quat, Vec3};
 
 fn gpu() -> GpuContext {
     let opts = GpuOptions::default();
-    GpuContext::new(GpuContext::create_instance(&opts), None, opts).expect("a GPU adapter is required")
+    let ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts).expect("a GPU adapter is required");
+    // group 2 grows with each car step's textures: the device's own cap a stage (the adapter's)
+    eprintln!("car wheel master: the device samples {} textures a shader stage", ctx.device.limits().max_sampled_textures_per_shader_stage);
+    ctx
 }
 
 /// CM1's library (`play` false: car_split.rs's) or the play look's (its vehicle materials,
@@ -45,8 +49,27 @@ fn library(play: bool) -> &'static Library {
     })
 }
 
-/// The stacks drawn: (name, `--car-finish`, the play look's library).
-const STACKS: [(&str, bool, bool); 3] = [("cars-module", true, false), ("mixed-module", false, false), ("play-library", true, true)];
+/// One stack drawn.
+#[derive(Clone, Copy)]
+struct Stack {
+    name: &'static str,
+    /// `--car-finish` (the cars' own module)
+    car_finish: bool,
+    /// the play look's library
+    play: bool,
+    /// `--car-materials`: without, the tyres' maps are not bound and the switch draws nothing
+    materials: bool,
+}
+
+const STACKS: [Stack; 4] = [
+    Stack { name: "cars-module", car_finish: true, play: false, materials: true },
+    Stack { name: "mixed-module", car_finish: false, play: false, materials: true },
+    Stack { name: "play-library", car_finish: true, play: true, materials: true },
+    Stack { name: "no-materials", car_finish: false, play: false, materials: false },
+];
+
+/// The play look's stack (the close-ups').
+const PLAY: Stack = STACKS[2];
 
 /// The bodies the byte tests draw, by catalogue id: a midsize sedan (a sidewall map, a
 /// floating caliper), a box truck (dual rear tyres, tread maps) and a sports coupe (a
@@ -104,29 +127,31 @@ fn shots(lib: &Library, ids: &[&str], aspect: f32, quarter: bool, far: bool) -> 
     out
 }
 
-/// A renderer with the agents attached, in the play look's car stack (its rotor and caliper
-/// textures, `--rotor-pbr` and `--caliper-pbr`, included).
-fn renderer(ctx: &GpuContext, car_finish: bool, play: bool) -> Renderer {
+/// A renderer with the agents attached, in the play look's car stack (its wheel finish,
+/// rotor and caliper textures, `--rotor-pbr` and `--caliper-pbr`, included).
+fn renderer(ctx: &GpuContext, s: Stack) -> Renderer {
     let (mut v, mut i, mut o) = (vec![], vec![], vec![]);
     slab(&mut v, &mut i, &mut o);
     let mut r = Renderer::from_parts(ctx, &v, &i, &o, wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
-    let options = LookOptions { car_materials: 1, car_finish: u8::from(car_finish), car_signals: false, car_lamps: 0, car_wet: 0, car_reflections: 1, wheel_finish: true, rotor_pbr: true, caliper_pbr: true, ..r.look.options };
+    let options = LookOptions { car_materials: u8::from(s.materials), car_finish: u8::from(s.car_finish), car_signals: false, car_lamps: 0, car_wet: 0, car_reflections: u8::from(s.materials), wheel_finish: true, rotor_pbr: true, caliper_pbr: true, ..r.look.options };
     r.look.set_options(&ctx.device, options);
-    r.attach_agents(ctx, library(play)).unwrap_or_else(|e| panic!("attach_agents: {e:#}"));
+    r.attach_agents(ctx, library(s.play)).unwrap_or_else(|e| panic!("attach_agents: {e:#}"));
     r
 }
 
-fn features(car_finish: bool) -> ShaderFeatures {
-    ShaderFeatures { car_materials: true, car_reflections: true, car_finish, car_signals: false, car_lamps: false, car_wet: false, ..ShaderFeatures::ALL }
+fn features(s: Stack) -> ShaderFeatures {
+    ShaderFeatures { car_materials: s.materials, car_reflections: s.materials, car_finish: s.car_finish, car_signals: false, car_lamps: false, car_wet: false, ..ShaderFeatures::ALL }
 }
 
-/// Every byte-test shot at each time of day (HDR bytes), with the switch as the caller scoped it.
-fn wheels(ctx: &GpuContext, car_finish: bool, play: bool) -> Vec<(String, Vec<u8>)> {
-    look::with_shader_features(features(car_finish), || {
+/// Every byte-test shot at each time of day (HDR bytes), with the switch as the caller
+/// scoped it, and the agents' GPU bytes.
+fn wheels(ctx: &GpuContext, s: Stack) -> (Vec<(String, Vec<u8>)>, u64) {
+    look::with_shader_features(features(s), || {
         let scope = ctx.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let mut r = renderer(ctx, car_finish, play);
+        let mut r = renderer(ctx, s);
+        let bytes = r.agents.get().unwrap().bytes;
         let mut out = vec![];
-        for (name, cam, agents) in shots(library(play), &TESTED, W as f32 / H as f32, false, false) {
+        for (name, cam, agents) in shots(library(s.play), &TESTED, W as f32 / H as f32, false, false) {
             r.agents.get().unwrap().upload(&ctx.queue, &agents);
             for &hour in &HOURS {
                 r.look.set_time_of_day(hour);
@@ -136,19 +161,40 @@ fn wheels(ctx: &GpuContext, car_finish: bool, play: bool) -> Vec<(String, Vec<u8
         if let Some(e) = pollster::block_on(scope.pop()) {
             panic!("{e}");
         }
-        out
+        (out, bytes)
     })
 }
 
-/// Off: each stack's frames are the same bytes twice and, given saved frames, the saved bytes.
+/// Off: each stack's frames are the same bytes twice and, given saved frames, the saved
+/// bytes. The agents' GPU bytes are the saved ones plus the tyres' maps where the cars draw
+/// with materials, and the saved ones without (the off cost, printed).
 #[test]
 fn car_wheel_master_off_draws_the_frames_drawn_before_it() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let ctx = gpu();
-    for (stack, car_finish, play) in STACKS {
-        let now = with_car_wheel_master(false, || wheels(&ctx, car_finish, play));
+    for s in STACKS {
+        let stack = s.name;
+        let (now, bytes) = with_car_wheel_master(false, || wheels(&ctx, s));
         // the repeat once (the cars' module): the scene's own draws are deterministic
-        let again = if car_finish && !play { Some(with_car_wheel_master(false, || wheels(&ctx, car_finish, play))) } else { None };
+        let again = if s.car_finish && !s.play { Some(with_car_wheel_master(false, || wheels(&ctx, s)).0) } else { None };
+        let bytes_name = format!("{stack}-agent-bytes.txt");
+        if let Ok(dir) = std::env::var("EO_CAR_WHEEL_FRAMES_SAVE") {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(std::path::Path::new(&dir).join(&bytes_name), bytes.to_string()).unwrap();
+        }
+        if let Ok(dir) = std::env::var("EO_CAR_WHEEL_FRAMES_BEFORE") {
+            // a saved set from before the byte count was saved has none: no check
+            if let Ok(before) = std::fs::read_to_string(std::path::Path::new(&dir).join(&bytes_name)) {
+                let before: u64 = before.trim().parse().unwrap();
+                let more = bytes as i64 - before as i64;
+                eprintln!("car wheel master off, {stack}: the agents' GPU bytes {before} before, {bytes} now ({more:+} bytes, {:+.2} MB)", more as f64 / 1048576.0);
+                if s.materials {
+                    assert!(more > 0, "{stack}: the tyres' maps are bound with materials");
+                } else {
+                    assert_eq!(more, 0, "{stack}: nothing more bound without materials");
+                }
+            }
+        }
         for (n, (shot, a)) in now.iter().enumerate() {
             let name = format!("{stack}-{shot}.hdr");
             if let Some(again) = &again {
@@ -169,16 +215,19 @@ fn car_wheel_master_off_draws_the_frames_drawn_before_it() {
     }
 }
 
-/// On: the wheels' pixels move, the frames are the same bytes twice, nothing fails validation.
+/// On: the wheels' pixels move, the frames are the same bytes twice, nothing fails
+/// validation; without materials the switch draws nothing.
 #[test]
 fn car_wheel_master_on_moves_the_wheels() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let ctx = gpu();
-    for (stack, car_finish, play) in STACKS {
-        let off = with_car_wheel_master(false, || wheels(&ctx, car_finish, play));
-        let on = with_car_wheel_master(true, || wheels(&ctx, car_finish, play));
+    for s in STACKS {
+        let stack = s.name;
+        let (off, off_bytes) = with_car_wheel_master(false, || wheels(&ctx, s));
+        let (on, on_bytes) = with_car_wheel_master(true, || wheels(&ctx, s));
+        assert_eq!(off_bytes, on_bytes, "{stack}: the switch binds nothing of its own");
         // the repeat once (the cars' module): the switch's own draws are deterministic
-        let on2 = if car_finish && !play { Some(with_car_wheel_master(true, || wheels(&ctx, car_finish, play))) } else { None };
+        let on2 = if s.car_finish && !s.play { Some(with_car_wheel_master(true, || wheels(&ctx, s)).0) } else { None };
         let mut moved_day = 0;
         for (n, ((shot, a), (_, b))) in off.iter().zip(&on).enumerate() {
             let name = format!("{stack}-{shot}");
@@ -191,7 +240,11 @@ fn car_wheel_master_on_moves_the_wheels() {
                 moved_day += moved.len();
             }
         }
-        assert!(moved_day > 0, "{stack}: the switch reaches the wheels by day");
+        if s.materials {
+            assert!(moved_day > 0, "{stack}: the switch reaches the wheels by day");
+        } else {
+            assert_eq!(moved_day, 0, "{stack}: without materials the switch draws nothing");
+        }
     }
 }
 
@@ -245,8 +298,8 @@ fn car_wheel_master_close_ups() {
     std::fs::create_dir_all(&dir).unwrap();
     for on in [false, true] {
         with_car_wheel_master(on, || {
-            look::with_shader_features(features(true), || {
-                let mut r = renderer(&ctx, true, true);
+            look::with_shader_features(features(PLAY), || {
+                let mut r = renderer(&ctx, PLAY);
                 for (name, cam, agents) in shots(library(true), &ids, w as f32 / h as f32, true, true) {
                     r.agents.get().unwrap().upload(&ctx.queue, &agents);
                     for &hour in &hours {
