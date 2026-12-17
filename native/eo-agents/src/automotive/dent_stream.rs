@@ -23,8 +23,11 @@ use std::collections::HashMap;
 pub const DENT_WEIGHTS: usize = 4;
 /// A mesh without dent weights (`DentStream::meshes`).
 pub const NO_STREAM: u32 = u32::MAX;
-/// Rows of a car block's header, and of each cage point, and of each mark (`car_block`).
-pub const BLOCK_HEADER_ROWS: usize = 1;
+/// Rows of a car block's header (with its tyres), and of each cage point, and of each mark (`car_block`).
+pub const BLOCK_HEADER_ROWS: usize = 1 + WHEEL_ROWS;
+/// The tyres the vertex stage holds each vertex off: a row per wheel (centre, radius with the
+/// air kept round it), then their half widths (with the air and the front tyres' swing).
+pub const WHEEL_ROWS: usize = 5;
 pub const POINT_ROWS: usize = 3;
 pub const MARK_ROWS: usize = 4;
 
@@ -169,7 +172,7 @@ pub fn wheel_solids(vertices: &[crate::AgentVertex]) -> [WheelSolid; 4] {
 
 /// How deep `p` lies inside wheel `w` (0 outside): the lesser of its depths through the tread
 /// and through the side wall, with `margin` of air kept round the tyre.
-fn wheel_depth(w: &WheelSolid, p: Vec3, margin: f32) -> f32 {
+pub fn wheel_depth(w: &WheelSolid, p: Vec3, margin: f32) -> f32 {
     if w.radius <= 0.0 {
         return 0.0;
     }
@@ -274,14 +277,48 @@ pub fn gradients(rest: &[[f32; 3]], offsets: &[[f32; 3]]) -> Vec<[f32; 9]> {
     out
 }
 
+/// Air kept round a tyre when a dent's panels are held off it (`clamp_to_wheels`), metres.
+/// Estimate, measured in CM11 (the cooked bodies' wheel-arch gaps run 15 to 40 mm round the tread).
+pub const WHEEL_MARGIN_M: f32 = 0.015;
+/// More across the car for a front tyre's swing when it steers, metres. Estimate, measured in
+/// CM11: a 0.33 m tyre at 6 degrees of lock (the street's turns) moves its tread's ends 35 mm across.
+pub const STEER_MARGIN_M: f32 = 0.035;
+
+/// A dented car's block from its cage points' `offsets` (in the cage's frame): held clear of its
+/// tyres, the offsets' gradients fitted, its crash marks after them. Returns the block and how
+/// many cage points the tyres held.
+pub fn draw_block(model: &DentModel, offsets: &mut [[f32; 3]], marks: &[crate::feed::DamageMark]) -> (Vec<[u32; 4]>, usize) {
+    let held = clamp_to_wheels(&model.points, offsets, &model.wheels, WHEEL_MARGIN_M, STEER_MARGIN_M);
+    let grads = gradients(&model.points, offsets);
+    (car_block(offsets, &grads, &held_tyres(&model.wheels), marks), held)
+}
+
+/// The tyres as the vertex stage holds a vertex off them (`clamp_to_wheels`' solids): each with
+/// `WHEEL_MARGIN_M` of air, the front ones `STEER_MARGIN_M` wider.
+pub fn held_tyres(wheels: &[WheelSolid; 4]) -> [WheelSolid; 4] {
+    std::array::from_fn(|i| {
+        let w = wheels[i];
+        if w.radius <= 0.0 {
+            return w;
+        }
+        WheelSolid { centre: w.centre, radius: w.radius + WHEEL_MARGIN_M, half_width: w.half_width + WHEEL_MARGIN_M + if i < 2 { STEER_MARGIN_M } else { 0.0 } }
+    })
+}
+
 /// One dented car's block (binding 16): the header row (cage points, marks, the marks' first
-/// row from the block's start, 0), `POINT_ROWS` rows per cage point (offset x y z and J00; J01
-/// J02 J10 J11; J12 J20 J21 J22, f32 bits), then `MARK_ROWS` rows per mark (`feed::DamageMark`).
-pub fn car_block(offsets: &[[f32; 3]], grads: &[[f32; 9]], marks: &[crate::feed::DamageMark]) -> Vec<[u32; 4]> {
+/// row from the block's start, 0), `WHEEL_ROWS` of its tyres as held (`held_tyres`: centre and
+/// radius a row, then the four half widths), `POINT_ROWS` rows per cage point (offset x y z and
+/// J00; J01 J02 J10 J11; J12 J20 J21 J22, f32 bits), then `MARK_ROWS` rows per mark
+/// (`feed::DamageMark`).
+pub fn car_block(offsets: &[[f32; 3]], grads: &[[f32; 9]], tyres: &[WheelSolid; 4], marks: &[crate::feed::DamageMark]) -> Vec<[u32; 4]> {
     let p = offsets.len();
     let first_mark = BLOCK_HEADER_ROWS + POINT_ROWS * p;
     let mut out = Vec::with_capacity(first_mark + MARK_ROWS * marks.len());
     out.push([p as u32, marks.len() as u32, first_mark as u32, 0]);
+    for t in tyres {
+        out.push([t.centre[0].to_bits(), t.centre[1].to_bits(), t.centre[2].to_bits(), t.radius.to_bits()]);
+    }
+    out.push(tyres.map(|t| t.half_width.to_bits()));
     for (o, j) in offsets.iter().zip(grads) {
         let f = |x: f32| x.to_bits();
         out.push([f(o[0]), f(o[1]), f(o[2]), f(j[0])]);
@@ -421,6 +458,8 @@ mod tests {
                         let dir = l.asset().path(repo);
                         let body = crate::vehicles::cook_fleet(&glb, lamps, CookOptions::default(), dir.parent().unwrap(), &mut vec![]).unwrap();
                         let cage = Cage::parse(&cages.bodies[url].lods[*k].read(r).unwrap()).unwrap();
+                        let first = Cage::parse(&cages.bodies[url].lods[0].read(r).unwrap()).unwrap();
+                        assert!(cage.points == first.points, "{} level {k}: one block of offsets serves every level, its cage points as level 0's", l.url);
                         let map = cook_to_cage(&body.prims, &cage.primitives).unwrap_or_else(|e| panic!("{} level {k}: {e:#}", l.url));
                         assert_eq!(map.len(), body.vertices.len(), "{}", l.url);
                         let rest = rest_vertices(&glb).unwrap();

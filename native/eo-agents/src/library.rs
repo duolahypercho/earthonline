@@ -434,6 +434,14 @@ impl Builder {
             });
         let boxed = box_body(min, max);
         let mut meshes = [NO_MESH; LODS];
+        // One block of cage offsets serves every level (agents_dents.wgsl): their cages' points must agree.
+        let cages = match cages {
+            Some(c) if c.iter().any(|l| l.points != c[0].points) => {
+                self.lib.meta.vehicle_notes.push(format!("{id}: drawn undented (its levels' cages differ)"));
+                None
+            }
+            c => c,
+        };
         let mut caged = cages.is_some();
         for k in 0..3 {
             let (mesh, remap) = match &lods[k] {
