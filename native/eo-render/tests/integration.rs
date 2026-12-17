@@ -10,6 +10,7 @@ mod car_split;
 mod car_age;
 mod car_decals;
 mod car_records;
+mod car_marks;
 mod car_wear;
 mod car_wear_frames;
 mod car_lamp_master;

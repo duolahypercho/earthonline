@@ -19,7 +19,7 @@ use glam::{Quat, Vec3};
 
 const HOURS: [f64; 2] = [13.0, 21.5];
 
-fn slab(verts: &mut Vec<Vertex>, idx: &mut Vec<u32>, objects: &mut Vec<GpuObject>) {
+pub(crate) fn slab(verts: &mut Vec<Vertex>, idx: &mut Vec<u32>, objects: &mut Vec<GpuObject>) {
     let (min, max) = (Vec3::new(-200.0, -1.0, -200.0), Vec3::new(200.0, 0.0, 200.0));
     for i in 0..8 {
         let p = Vec3::new(if i & 1 != 0 { max.x } else { min.x }, if i & 2 != 0 { max.y } else { min.y }, if i & 4 != 0 { max.z } else { min.z });
@@ -33,7 +33,7 @@ fn slab(verts: &mut Vec<Vertex>, idx: &mut Vec<u32>, objects: &mut Vec<GpuObject
 
 /// The library as the play look cooks its cars (the studio cars and fleet v4, their panels and
 /// materials), with `--car-damage`'s dent weights or without; loaded once each.
-fn library(damage: bool) -> &'static Library {
+pub(crate) fn library(damage: bool) -> &'static Library {
     static LIBS: [std::sync::OnceLock<Library>; 2] = [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
     LIBS[damage as usize].get_or_init(|| {
         let paths = eo_data::DataPaths::discover().expect("repo data");
@@ -46,7 +46,7 @@ fn library(damage: bool) -> &'static Library {
 }
 
 /// The HDR target's bytes and the picture (sRGB) after `frames` frames.
-fn frame(ctx: &GpuContext, r: &Renderer, cam: &Camera, (w, h): (u32, u32), frames: usize) -> (Vec<u8>, Vec<u8>) {
+pub(crate) fn frame(ctx: &GpuContext, r: &Renderer, cam: &Camera, (w, h): (u32, u32), frames: usize) -> (Vec<u8>, Vec<u8>) {
     let d = &ctx.device;
     let out = d.create_texture(&wgpu::TextureDescriptor {
         label: None,
@@ -84,7 +84,7 @@ fn frame(ctx: &GpuContext, r: &Renderer, cam: &Camera, (w, h): (u32, u32), frame
 }
 
 /// The pixels two HDR frames differ in, and the largest step in f16 units.
-fn differing(a: &[u8], b: &[u8]) -> (usize, u16) {
+pub(crate) fn differing(a: &[u8], b: &[u8]) -> (usize, u16) {
     let half = |p: &[u8], k: usize| u16::from_le_bytes([p[2 * k], p[2 * k + 1]]);
     let steps: Vec<u16> = a.chunks(8).zip(b.chunks(8)).filter(|(p, q)| p != q).map(|(p, q)| (0..4).map(|k| half(p, k).abs_diff(half(q, k))).max().unwrap_or(0)).collect();
     (steps.len(), steps.iter().copied().max().unwrap_or(0))

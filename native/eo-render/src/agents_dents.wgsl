@@ -16,8 +16,8 @@
 // 0: not dented), then the blocks (eo-agents dent_stream `car_block`): a header row, the
 // tyres (a row each: centre and radius; then their half widths), three rows a cage point
 // (offset xyz and J00; J01 J02 J10 J11; J12 J20 J21 J22), then the car's crash marks
-// (eo-agents feed::DamageMark, four rows each: the fragment stage's hook for scuffs and
-// paint transfer, unread yet).
+// (eo-agents feed::DamageMark, four rows each: read by the colour stage, agents_marks.wgsl). A
+// car scuffed but not dented has a block of no cage points.
 @group(2) @binding(16) var<storage, read> ag_dent_cars: array<vec4<u32>>;
 
 // agents.rs `AgParams::misc.z` bit 24: some drawn car is dented this frame (none: no load at all).
@@ -69,6 +69,10 @@ fn ag_dent(entry: u32, vid: u32, p: ptr<function, vec3<f32>>, n: ptr<function, v
     let agent = entry & 0x0fffffffu;
     let block = ag_dent_cars[agent >> 2u][agent & 3u];
     if (block == 0u) {
+        return;
+    }
+    // (CM11's marks) a scuffed car with no dent: a block of no cage points
+    if (ag_dent_cars[block].x == 0u) {
         return;
     }
     let mesh = ag_models[ag_agents[agent].model].meshes[entry >> 28u];

@@ -1820,6 +1820,7 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     }
     // CAR_WEAR_SURFACE
     // CAR_DECALS_SURFACE
+    // CAR_DAMAGE_SURFACE
     // (`--people-shading`) a person's skin, cloth and hair; compiled out without it.
     let is_person_model = ag_pipe_people() && ag_models[ag_agents[in.agent].model].model_class == AG_PERSON;
     let is_person = is_person_model && (g.m.flags & AG_M_ATLAS) != 0u; // (`AG_PIPE`)
@@ -4587,10 +4588,10 @@ fn ag_cg_cabin(fr: vec4<f32>, hs: vec2<f32>, z: f32) -> f32 {
     return mix(ag_cg_behind(fr, hs), AG_CG_T_FRONT, smoothstep(fr.x - 0.3, fr.x + 0.3, z));
 }
 
-// (CM11, not drawn yet) A pane's damage from the car's damage record: x a laminated
-// windscreen's cracks (it cracks in place: its gloss broken, still there), y where a
-// tempered side or rear pane has fallen out (gone: `ag_shade` writes nothing for it, a
-// blend of zero, no hole). Damage photographs 39-43.
+// (CM11) A pane's damage from the car's damage record: x a laminated windscreen's cracks (it
+// cracks in place: its gloss broken, still there), y where a tempered side or rear pane has
+// fallen out (gone: `ag_shade` writes nothing for it, a blend of zero, no hole). Damage
+// photographs 39-43. None here: `--car-damage` splices agents_marks.wgsl's `ag_mk_glass` in.
 fn ag_cg_damage(a: AgAgent, local: vec3<f32>, screen: bool) -> vec2<f32> {
     return vec2<f32>(0.0);
 }

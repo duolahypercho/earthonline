@@ -9,6 +9,11 @@
 //! before. A car with no dent costs nothing more when no drawn car is dented (a uniform bit), and
 //! one load when one is.
 //!
+//! (CM11's marks) The colour stage reads the same blocks (binding 16 is seen by the fragment
+//! stage too): `ag_shade` is spliced to call agents_marks.wgsl's `ag_mk_surface` after the cars'
+//! own layers, and CM5's `ag_cg_damage` (with `--car-glass-master`) to `ag_mk_glass`. The
+//! shadow, depth and velocity stages draw no marks.
+//!
 //! Not moved: the cars' traced copy (`--car-rt`'s scene holds LOD 1 rigid: a dented car would
 //! need its own bottom-level structure rebuilt per dent), the far slot (LOD 3: the boxes or the
 //! far body, at a distance a dent cannot be seen) and the impostors.
@@ -82,15 +87,16 @@ impl DentGpu {
         (self.weights.size(), self.cars.size())
     }
 
-    /// The group 2 layout entries (both vertex-only).
+    /// The group 2 layout entries: the weights vertex-only, the cars' blocks the fragment stage's
+    /// too (CM11's marks, agents_marks.wgsl).
     pub fn layout_entries() -> [wgpu::BindGroupLayoutEntry; 2] {
-        let e = |binding| wgpu::BindGroupLayoutEntry {
+        let e = |binding, visibility| wgpu::BindGroupLayoutEntry {
             binding,
-            visibility: wgpu::ShaderStages::VERTEX,
+            visibility,
             ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
             count: None,
         };
-        [e(15), e(16)]
+        [e(15, wgpu::ShaderStages::VERTEX), e(16, wgpu::ShaderStages::VERTEX_FRAGMENT)]
     }
 
     pub fn bind_entries(&self) -> [wgpu::BindGroupEntry<'_>; 2] {
@@ -201,16 +207,28 @@ pub fn splice(src: &str) -> Option<String> {
         "    var ag_dent_p = p;\n    var ag_dent_n = n;\n    ag_dent(rec.payload, iv.x, &ag_dent_p, &ag_dent_n);\n    let pose = ag_pose(rec.payload, ag_dent_p, ag_dent_n, joints, weights, ls_vtx[w + 7u]);",
         true,
     )];
-    let stages: [(&str, &[Cut]); 4] = [("fn agent_vs(", VS), ("fn agent_shadow_vs(", SHADOW), ("fn agent_vel_vs(", VEL), ("fn ls_agent_vs(", LIGHTS)];
+    // (CM11's marks, agents_marks.wgsl) the colour stage's: the scuffs, the other car's paint and
+    // the broken lamps after the cars' own surface (CM3's and CM9's layers), and the glass's
+    // damage through CM5's hook (`--car-glass-master`: its pane code is compiled out without it)
+    const MARKS: &[Cut] = &[
+        ("    // CAR_DAMAGE_SURFACE\n", "    ag_mk_surface(&g, &car, in, cd, ag_is_car);\n", false),
+        ("    let dmg = ag_cg_damage(a, local, screen);", "    let dmg = ag_mk_glass(k, in.agent, local, screen, fr, max(d.px, 0.0015 * distance(in.world, frame.cam_pos.xyz)));", false),
+    ];
+    // (entry point, its cuts, whether they are the marks')
+    let stages: [(&str, &[Cut], bool); 5] = [("fn agent_vs(", VS, false), ("fn agent_shadow_vs(", SHADOW, false), ("fn agent_vel_vs(", VEL, false), ("fn ls_agent_vs(", LIGHTS, false), ("fn ag_shade(", MARKS, true)];
     let mut out = src.to_owned();
     let mut spliced = 0;
-    for (stage, cuts) in stages {
+    let mut marks = false;
+    for (stage, cuts, of_marks) in stages {
         if !src.contains(stage) {
             continue;
         }
         for (from, to, required) in cuts {
             match out.matches(from).count() {
-                1 => out = out.replacen(from, to, 1),
+                1 => {
+                    out = out.replacen(from, to, 1);
+                    marks |= of_marks;
+                }
                 0 if !required => {}
                 n => {
                     eprintln!("car dents: {stage}..) has {n} of a splice point; that pass draws the cars undented");
@@ -218,13 +236,17 @@ pub fn splice(src: &str) -> Option<String> {
                 }
             }
         }
-        spliced += 1;
+        spliced += usize::from(!of_marks);
     }
     if spliced == 0 {
         return None;
     }
     out.push('\n');
     out.push_str(&crate::wgsl!("agents_dents.wgsl"));
+    if marks {
+        out.push('\n');
+        out.push_str(&crate::wgsl!("agents_marks.wgsl"));
+    }
     Some(out)
 }
 
@@ -265,6 +287,17 @@ mod tests {
         }
         let head = format!("const AG_DENT_HEAD: u32 = {BLOCK_HEADER_ROWS}u;");
         assert!(crate::wgsl!("agents_dents.wgsl").contains(&head), "the shader reads the block's header as eo-agents writes it: {head}");
+        // (CM11's marks) the colour stage's call after the cars' surface, CM5's glass hook (with
+        // `--car-glass-master`'s code in the module), and the marks as eo-agents writes them
+        let draw = crate::wgsl!("agents_draw.wgsl");
+        let out = splice(draw).unwrap();
+        assert!(out.contains("    // CAR_DECALS_SURFACE\n    ag_mk_surface(&g, &car, in, cd, ag_is_car);\n"), "after CM9's layer");
+        assert!(out.contains("let dmg = ag_mk_glass(k, in.agent, local, screen, fr, max(d.px, 0.0015 * distance(in.world, frame.cam_pos.xyz)));") && !out.contains("ag_cg_damage(a, local, screen)"));
+        assert_eq!(out.matches("fn ag_mk_surface(").count(), 1);
+        let marks = crate::wgsl!("agents_marks.wgsl");
+        assert!(marks.contains(&format!("const AG_MK_ROWS: u32 = {MARK_ROWS}u;")) && marks.contains(&format!("const AG_MK_MAX: u32 = {MAX_MARKS}u;")));
+        assert!(marks.contains(&format!("const AG_MK_DENT: u32 = {}u;", eo_agents::feed::MARK_DENT)));
+        assert!(!splice(&shadow).unwrap().contains("fn ag_mk_surface("), "no colour stage: no marks");
         assert!(splice("fn other_vs() {}").is_none(), "no agent stage: nothing to splice");
         assert_eq!(splice_if(shadow.clone(), false), shadow, "off: the module's text as before");
     }
