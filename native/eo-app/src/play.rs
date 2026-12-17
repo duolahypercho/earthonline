@@ -1672,6 +1672,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             // Underground stations (opt-in; initialized once at startup by main.rs `subway_flags()`).
             s if crate::SUBWAY_SWITCHES.contains(&s) => {}
             flag if test_character.parse(flag, &mut val)? => {}
+            s if crate::flags::parse_switch(s).is_some() => {}
             other => anyhow::bail!("--play: unknown argument {other} (see native/eo-app/src/play.rs)"),
         }
     }
@@ -1780,6 +1781,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
     }
     if a.game.vehicle_materials { a.look.car_materials = 1; }
     o.vehicle.validated()?;
+    crate::flags::resolve_cli(raw, &mut a.look.sky);
     Ok((a, o, g))
 }
 
@@ -4251,6 +4253,7 @@ mod window {
         clipper_kiosk_open: bool,
         ui_input: eo_ui::Input,
         ui_mouse_down: bool,
+        cursor: [f32; 2],
         last_time_pref: (Option<f64>, Option<bool>),
         last_weather_pref: Option<String>,
         gfx: Option<Gfx>,
@@ -4456,6 +4459,7 @@ mod window {
             clipper_kiosk_open: false,
             ui_input: eo_ui::Input::default(),
             ui_mouse_down: false,
+            cursor: [0.0, 0.0],
             last_time_pref: (None, None),
             last_weather_pref: None,
             gfx: None,
@@ -4724,7 +4728,11 @@ mod window {
             }
             #[cfg(unix)]
             if state == ElementState::Pressed && !self.paused && !self.photo.as_ref().is_some_and(|p| p.on)
-                && self.live.as_mut().is_some_and(|live| live.key(code, repeat)) { return; }
+                && self.live.as_mut().is_some_and(|live| live.key(code, repeat))
+            {
+                self.set_looking(false);
+                return;
+            }
             let name = format!("{code:?}");
             if self.paused || self.clipper_kiosk_open {
                 if state == ElementState::Pressed {
@@ -5081,6 +5089,43 @@ mod window {
                     eo_ui::contrast::WCAG_TEXT_MIN, c["ratio_p90"], c["pale_in_margin"]);
             }
             Ok(())
+        }
+
+        #[cfg(unix)]
+        fn editor_pointer_click(&mut self) -> bool {
+            if self.photo.as_ref().is_some_and(|p| p.on) {
+                return false;
+            }
+            let cursor = self.cursor;
+            let vp = self.gfx.as_ref().map(|g| [g.config.width, g.config.height]);
+            let (Some(live), Some(vp)) = (self.live.as_mut(), vp) else {
+                return false;
+            };
+            live.pointer_click(cursor, vp)
+        }
+
+        #[cfg(not(unix))]
+        fn editor_pointer_click(&mut self) -> bool {
+            false
+        }
+
+        #[cfg(unix)]
+        fn editor_pointer_wheel(&mut self, delta: winit::event::MouseScrollDelta) -> bool {
+            let cursor = self.cursor;
+            let vp = self.gfx.as_ref().map(|g| [g.config.width, g.config.height]);
+            let (Some(live), Some(vp)) = (self.live.as_mut(), vp) else {
+                return false;
+            };
+            let steps = match delta {
+                winit::event::MouseScrollDelta::LineDelta(_, y) => y as f64,
+                winit::event::MouseScrollDelta::PixelDelta(p) => p.y / 40.0,
+            };
+            live.pointer_wheel(cursor, vp, steps)
+        }
+
+        #[cfg(not(unix))]
+        fn editor_pointer_wheel(&mut self, _delta: winit::event::MouseScrollDelta) -> bool {
+            false
         }
 
         fn set_looking(&mut self, on: bool) {
@@ -6364,6 +6409,7 @@ mod window {
                 }
                 WindowEvent::CursorMoved { position, .. } if self.paused || self.clipper_kiosk_open => {
                     let p = [position.x as f32, position.y as f32];
+                    self.cursor = p;
                     if self.ui_mouse_down {
                         if let Some(old) = self.ui_input.mouse {
                             self.ui_input.drag[0] += p[0] - old[0];
@@ -6372,6 +6418,9 @@ mod window {
                         self.ui_input.held = true;
                     }
                     self.ui_input.mouse = Some(p);
+                }
+                WindowEvent::CursorMoved { position, .. } => {
+                    self.cursor = [position.x as f32, position.y as f32];
                 }
                 WindowEvent::MouseInput { state, button, .. } => {
                     if self.paused || self.clipper_kiosk_open {
@@ -6383,6 +6432,12 @@ mod window {
                                 self.ui_input.release = true; // (the pause map's click-to-mark / kiosk NFC release)
                             }
                         }
+                        return;
+                    }
+                    if button == MouseButton::Left
+                        && state == ElementState::Pressed
+                        && self.editor_pointer_click()
+                    {
                         return;
                     }
                     if state == ElementState::Pressed && !self.looking {
@@ -6420,6 +6475,8 @@ mod window {
                             winit::event::MouseScrollDelta::PixelDelta(p) => p.y / 40.0,
                         };
                         ph.wheel(n);
+                    } else if self.editor_pointer_wheel(delta) {
+                        return;
                     } else if let Some(fl) = self.fly.as_mut().filter(|f| f.on) {
                         fl.wheel(match delta {
                             winit::event::MouseScrollDelta::LineDelta(_, y) => y as f64,

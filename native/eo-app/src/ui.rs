@@ -1092,6 +1092,7 @@ impl Flags {
                 "--cc0-res" => {
                     val()?;
                 }
+                s if crate::flags::parse_switch(s).is_some() => {}
                 other => anyhow::bail!("unknown argument {other} with --ui (see native/eo-app/src/ui.rs)"),
             }
         }
@@ -1107,6 +1108,7 @@ impl Flags {
                 None => crate::display::apply_settings(&mut args, raw, &Default::default()),
             }
         }
+        crate::flags::resolve_cli(raw, &mut args.look.sky);
         Ok(Flags { mode, args, raw: raw.to_vec(), apply })
     }
 }

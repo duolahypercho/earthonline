@@ -83,6 +83,22 @@ revision in this edit.
 {"revision":"launch-0","request":"evening-1","changes":{"hour":18.5,"weather":"clear","panel":"Lighting"}}
 ```
 
+The live boolean flags (`earth_features.boolean`) also have one controller:
+set `changes.flags` to `"on"`, `"off"` or `"toggle"` to act on all of them,
+or to `{"action":"toggle","prefix":"cloud"}` to act on the matching names.
+An empty prefix, `all` or `*` selects every flag; prefixes match both the
+live field names (`cloud_shadows`) and the actual CLI parameter names
+(`cloud-shadows`, `contact-shadows`, ...). The actual CLI parameter forms
+(`--fog` / `--no-fog`, `--clouds` / `--no-clouds`, ...) are also accepted
+as change keys whose boolean value is applied through the form, e.g.
+`{"--no-fog": true}` turns fog off. The controller is one undoable change
+and expands to the concrete boolean fields in the response and events.
+The same controller is on the command line (`--flags on|off|toggle`,
+`--flags-prefix PREFIX`, `--no-flags`, `--flags-on` / `--flags-off` /
+`--flags-toggle`, plus the per-flag `--flag` / `--no-flag` forms) and in
+the in-game F2 **Flags** panel (prefix picker plus Turn all on / Turn all
+off / Toggle all).
+
 To place a model, set `object.my_id` to an object with the exact `asset`
 key and a `position` array in metres. Start with `placement_m` from status.
 Optional fields are `yaw` in degrees, `scale`, `hidden` and six-digit `color` in RGB.
@@ -91,7 +107,8 @@ to resume animation. Use `light.my_id` for point lights with a position,
 `candela`, `kelvin` and `range` in metres. The night gather shares space
 with static and signal lights. Read the current limit in `earth_features`.
 Replace the whole object to update it or set it to null to remove it.
-Each batch of up to 64 fields succeeds or fails together. Concurrent edits
+Each batch of up to 64 fields succeeds or fails together (a `flags` controller
+entry expands to the matching live booleans, up to the 128-field scene limit). Concurrent edits
 to distinct fields can share a revision. A conflict, old launch or expired
 history requires a fresh read. A retry with the same request ID and
 arguments returns the original result within the last 256 writes.
@@ -101,7 +118,7 @@ last 128 events. Specify the original change number as `id` if needed.
 `earth_save` takes a new name and the current revision. `earth_checkpoints`
 lists the last 64 saved overlays. `earth_restore` uses the checkpoint
 name, current revision and a request ID to apply a single undoable batch.
-It rejects more than 64 differences or a missing model. Checkpoints
+It rejects more than 128 differences or a missing model. Checkpoints
 preserve editor fields, excluding the panel, active vehicles, character
 position and simulation history.
 

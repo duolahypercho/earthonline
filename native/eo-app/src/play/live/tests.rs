@@ -70,6 +70,53 @@ fn thirty_connections_share_one_socket_and_receive_their_own_reply() {
 }
 
 #[test]
+fn flag_controller_resolves_all_prefix_and_actual_parameter_forms() {
+    let flags: Vec<&str> = crate::flags::names().collect();
+    let mut scene = Scene::new("test".into());
+    for name in &flags {
+        scene.values.insert((*name).into(), json!(false));
+    }
+    let toggle = Patch::from([(
+        "flags".into(),
+        json!({"action": "toggle", "prefix": "cloud"}),
+    )]);
+    let resolved = scene.resolve_patch(&toggle).unwrap();
+    let cloud = crate::flags::matching("cloud").len();
+    assert!(cloud >= 2);
+    assert_eq!(resolved.get("clouds"), Some(&json!(true)));
+    assert_eq!(resolved.get("cloud_shadows"), Some(&json!(true)));
+    assert_eq!(resolved.len(), cloud);
+    let applied = scene.apply("actor", "test-0", &toggle).unwrap();
+    assert_eq!(applied.len(), cloud);
+    assert_eq!(scene.values["clouds"], json!(true));
+    assert_eq!(scene.values["fog"], json!(false));
+
+    let all = Patch::from([("flags".into(), json!("on"))]);
+    let resolved = scene.resolve_patch(&all).unwrap();
+    assert_eq!(resolved.len(), flags.len());
+    assert!(resolved.values().all(|v| v == &json!(true)));
+
+    let params = Patch::from([
+        ("--no-fog".into(), json!(true)),
+        ("--clouds".into(), json!(true)),
+        ("--no-cloud-shadows".into(), json!(false)),
+    ]);
+    let resolved = scene.resolve_patch(&params).unwrap();
+    assert_eq!(resolved.get("fog"), Some(&json!(false)));
+    assert_eq!(resolved.get("clouds"), Some(&json!(true)));
+    assert_eq!(resolved.get("cloud_shadows"), Some(&json!(true)));
+
+    let off = Patch::from([("flags".into(), json!("off"))]);
+    let applied_off = scene.apply("actor", &scene.revision(), &off).unwrap();
+    assert_eq!(applied_off.len(), flags.len());
+    assert!(flags.iter().all(|f| scene.values[*f] == json!(false)));
+    let patch = scene.revert("actor", &scene.revision(), false, None).unwrap();
+    assert_eq!(patch.len(), flags.len());
+    assert_eq!(scene.values["clouds"], json!(true));
+    assert_eq!(scene.values["fog"], json!(false));
+}
+
+#[test]
 fn game_frame_preview_preserves_colour_across_padded_rows() {
     use eo_render::{GpuContext, GpuOptions};
     let opts = GpuOptions::default();

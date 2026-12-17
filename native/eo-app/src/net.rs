@@ -712,6 +712,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             // the map's marks over its cartography (map_pois.rs): on by default, `--no-map-pois` leaves the map as before
             "--map-pois" | "--no-map-pois" | "--map-places" | "--no-map-places" | "--map-rail-lines" | "--no-map-rail-lines" | "--map-station-icons" | "--no-map-station-icons" | "--map-layers" | "--no-map-layers" | "--map-hide-lines" | "--no-map-hide-lines" | "--map-declutter" | "--no-map-declutter" | "--map-walk-time" | "--no-map-walk-time" | "--map-palette" | "--no-map-palette" | "--map-palette-harbor" | "--map-palette-signal" | "--map-palette-glass" => {}
             flag if eo_render::transport::is_switch(flag) => {}
+            s if crate::flags::parse_switch(s).is_some() => {}
             other => anyhow::bail!("--connect: unknown argument {other} (see native/eo-app/src/net.rs)"),
         }
     }
@@ -748,6 +749,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
     {
         a.studio_cars = true;
     }
+    crate::flags::resolve_cli(raw, &mut a.look.sky);
     o.weather_physics = a.look.sky.weather_fx;
     Ok((a, o))
 }

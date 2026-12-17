@@ -171,59 +171,48 @@ impl Object {
     }
 }
 
-macro_rules! sky_controls {
-    ($($f:ident),*) => {
-        pub const FLAGS: &[&str] = &[$(stringify!($f)),*];
-        fn sky_fields(look:&LookGpu) -> Patch {
-            let sky=look.sky.options();
-            let mut fields=Patch::from([("hour".into(),json!(look.time_of_day())),
-                ("weather".into(),json!(weather_label(sky.weather)))]);
-            $(fields.insert(stringify!($f).into(),json!(sky.$f));)*
-            fields
-        }
-        pub fn send(look:&LookGpu, patch:&Patch) {
-            let mut sky=look.sky.options();
-            let mut changed=false;
-            for (k,v) in patch {
-                match k.as_str() {
-                    "hour" => {look.set_time_of_day(v.as_f64().unwrap()); continue;},
-                    "weather" => sky.weather=WEATHER_CYCLE.iter().copied().find(|w|weather_label(*w)==v).unwrap(),
-                    $(stringify!($f) => sky.$f=v.as_bool().unwrap(),)*
-                    _ => continue,
-                }
-                changed=true;
-            }
-            if changed { look.set_sky_options(sky); }
-        }
-    };
+fn sky_fields(look: &LookGpu) -> Patch {
+    let sky = look.sky.options();
+    let mut fields = Patch::from([
+        ("hour".into(), json!(look.time_of_day())),
+        ("weather".into(), json!(weather_label(sky.weather))),
+    ]);
+    for spec in crate::flags::SPECS {
+        fields.insert(spec.name.into(), json!((spec.get)(&sky)));
+    }
+    fields
 }
 
-sky_controls!(
-    clouds,
-    cloud_shadows,
-    fog,
-    shafts,
-    moon_stars,
-    lights,
-    sprites,
-    wet,
-    rain,
-    ssr,
-    taa,
-    bloom,
-    adaptation,
-    contact,
-    wet_surfaces,
-    lamp_streaks,
-    weather_fx,
-    night_shaping,
-    lamp_bounce,
-    room_depth,
-    vehicle_signal_lights,
-    lit_rooms,
-    marine_fog,
-    god_rays
-);
+pub fn send(look: &LookGpu, patch: &Patch) {
+    let mut sky = look.sky.options();
+    let mut changed = false;
+    for (k, v) in patch {
+        match k.as_str() {
+            "hour" => {
+                look.set_time_of_day(v.as_f64().unwrap());
+                continue;
+            }
+            "weather" => {
+                sky.weather = WEATHER_CYCLE
+                    .iter()
+                    .copied()
+                    .find(|w| weather_label(*w) == v)
+                    .unwrap()
+            }
+            _ => {
+                let Some(i) = crate::flags::field_index(k) else {
+                    continue;
+                };
+                let spec = &crate::flags::SPECS[i];
+                (spec.set)(&mut sky, v.as_bool().unwrap());
+            }
+        }
+        changed = true;
+    }
+    if changed {
+        look.set_sky_options(sky);
+    }
+}
 
 #[derive(Clone)]
 struct Change {
@@ -327,7 +316,7 @@ impl Scene {
             .and_then(|(_, n)| n.parse::<u64>().ok())
             .filter(|v| (self.floor..=self.version).contains(v))
             .ok_or_else(|| anyhow::anyhow!("expired revision, read earth_status"))?;
-        ensure!((1..=64).contains(&patch.len()), "provide 1 to 64 changes");
+        ensure!((1..=128).contains(&patch.len()), "provide 1 to 128 changes");
         let mut count = self.objects.len();
         let mut lights = self.lights.len();
         for (key, v) in patch {
@@ -342,7 +331,7 @@ impl Scene {
                 "paused" => v.is_boolean(),
                 "master" | "music" => v.as_f64().is_some_and(|n| (0.0..=1.).contains(&n)),
                 "panel" => v.is_null() || PAGES.iter().any(|(name, _)| *name == v),
-                key if FLAGS.contains(&key) => v.is_boolean(),
+                key if crate::flags::is_live(key) => v.is_boolean(),
                 key if key.starts_with("light.") => {
                     let id = &key[6..];
                     ensure!(
@@ -412,13 +401,55 @@ impl Scene {
         self.record(actor, patch, "activate");
     }
 
-    pub fn apply(&mut self, actor: &str, revision: &str, patch: &Patch) -> Result<()> {
-        self.check(revision, patch)?;
+    /// Expand the flag controller (`"flags": "on" | "off" | "toggle" |
+    /// {"action": ..., "prefix": ...}`) and actual parameter keys (`"--fog"`,
+    /// `"--no-fog"`, ...) into the concrete boolean fields a transaction holds.
+    pub fn resolve_patch(&self, patch: &Patch) -> Result<Patch> {
+        let mut resolved = Patch::new();
+        let mut controller = None;
+        for (key, value) in patch {
+            if key == "flags" {
+                ensure!(controller.is_none(), "provide the flags controller once");
+                controller = Some(crate::flags::request_from_value(value)?);
+                continue;
+            }
+            if key.starts_with("--") {
+                let (i, negated) = crate::flags::parse_parameter(key)
+                    .with_context(|| format!("unknown flag parameter {key}"))?;
+                let value = value
+                    .as_bool()
+                    .with_context(|| format!("{key} needs a boolean value"))?;
+                let target = if negated { !value } else { value };
+                resolved.insert(
+                    crate::flags::SPECS[i].name.to_owned(),
+                    json!(target),
+                );
+                continue;
+            }
+            resolved.insert(key.clone(), value.clone());
+        }
+        if let Some((action, prefix)) = controller {
+            let mut state = self.values.clone();
+            for (key, value) in &resolved {
+                if crate::flags::is_live(key) {
+                    state.insert(key.clone(), value.clone());
+                }
+            }
+            for (key, value) in crate::flags::action_fields(&state, action, &prefix)? {
+                resolved.insert(key, json!(value));
+            }
+        }
+        Ok(resolved)
+    }
+
+    pub fn apply(&mut self, actor: &str, revision: &str, patch: &Patch) -> Result<Patch> {
+        let patch = self.resolve_patch(patch)?;
+        self.check(revision, &patch)?;
         let before = patch
             .keys()
             .map(|k| (k.clone(), self.values.get(k).cloned().unwrap_or_default()))
             .collect();
-        self.record(actor, patch, "edit");
+        self.record(actor, &patch, "edit");
         self.history.push_back(Change {
             id: self.version,
             actor: actor.to_owned(),
@@ -426,7 +457,7 @@ impl Scene {
             after: patch.clone(),
             undone: false,
         });
-        Ok(())
+        Ok(patch)
     }
 
     pub fn revert(
