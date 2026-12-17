@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1570.667mm" height="208mm" viewBox="0 0 1570.667 208">
+  <!-- Earth Online CM9: original generic sticker art, millimetres at real size (scripts/assets/car-decals/make_art.py) -->
+  <path class="ink" d="M66.667 184 L24 184 L24 24 L66.667 24 L81.082 25.748 L94.867 30.916 L107.42 39.279 L118.191 50.47 L126.711 64 L132.607 79.279 L135.62 95.638 L135.62 112.362 L132.607 128.721 L126.711 144 L118.191 157.53 L107.42 168.721 L94.867 177.084 L81.082 182.252 L66.667 184" fill="none" stroke="#FFFFFF" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/>
+  <path class="ink" d="M321.333 24 L220 24 L220 184 L321.333 184" fill="none" stroke="#FFFFFF" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/>
+  <path class="ink" d="M220 104 L300 104" fill="none" stroke="#FFFFFF" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/>
+  <path class="ink" d="M405.333 24 L405.333 184 L501.333 184" fill="none" stroke="#FFFFFF" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/>
+  <path class="ink" d="M585.333 184 L585.333 24" fill="none" stroke="#FFFFFF" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/>
+  <path class="ink" d="M669.333 24 L728 184 L786.667 24" fill="none" stroke="#FFFFFF" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/>
+  <path class="ink" d="M972 24 L870.667 24 L870.667 184 L972 184" fill="none" stroke="#FFFFFF" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/>
+  <path class="ink" d="M870.667 104 L950.667 104" fill="none" stroke="#FFFFFF" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/>
+  <path class="ink" d="M1056 184 L1056 24 L1120 24 L1128.871 24.932 L1137.354 27.689 L1145.079 32.149 L1151.708 38.117 L1156.95 45.333 L1160.578 53.482 L1162.433 62.207 L1162.433 71.127 L1160.578 79.851 L1156.95 88 L1151.708 95.216 L1145.079 101.185 L1137.354 105.645 L1128.871 108.401 L1120 109.333 L1056 109.333" fill="none" stroke="#FFFFFF" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/>
+  <path class="ink" d="M1114.667 109.333 L1165.333 184" fill="none" stroke="#FFFFFF" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/>
+  <path class="ink" d="M1249.333 24 L1308 104 L1366.667 24" fill="none" stroke="#FFFFFF" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/>
+  <path class="ink" d="M1308 104 L1308 184" fill="none" stroke="#FFFFFF" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/>
+  <polygon class="ink" points="1394.667,64 1484.667,64 1484.667,4 1564.667,104 1484.667,204 1484.667,144 1394.667,144" fill="#FFFFFF"/>
+</svg>

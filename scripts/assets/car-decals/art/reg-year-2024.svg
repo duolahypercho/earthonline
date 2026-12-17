@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="43.7mm" height="24.1mm" viewBox="0 0 43.7 24.1">
+  <!-- Earth Online CM9: original generic sticker art, millimetres at real size (scripts/assets/car-decals/make_art.py) -->
+  <rect class="ground fast" x="0" y="0" width="43.7" height="24.1" rx="1" fill="#0198F3"/>
+  <path class="ink" d="M3.782 9.023 L4.078 8.451 L4.494 7.951 L5.013 7.546 L5.61 7.253 L6.259 7.087 L6.931 7.054 L7.594 7.156 L8.221 7.388 L8.781 7.741 L9.25 8.197 L9.606 8.737 L9.834 9.337 L9.924 9.968 L9.871 10.603 L9.677 11.213 L3.424 17.051 L10.092 17.051" fill="none" stroke="#17191F" stroke-width="2.049" stroke-linecap="round" stroke-linejoin="round"/>
+  <path class="ink" d="M19.792 17.051 L19.792 7.049 L14.791 14.05 L21.792 14.05" fill="none" stroke="#17191F" stroke-width="2.049" stroke-linecap="round" stroke-linejoin="round"/>
+  <polygon class="ink" points="38.5,2.6 37.759,4.581 35.647,4.673 37.302,5.989 36.737,8.027 38.5,6.86 40.263,8.027 39.698,5.989 41.353,4.673 39.241,4.581" fill="#17191F"/>
+  <rect class="ink" x="28.2" y="17.9" width="0.69" height="3.2" rx="0" fill="#17191F"/>
+  <rect class="ink" x="29.19" y="17.9" width="0.69" height="3.2" rx="0" fill="#17191F"/>
+  <rect class="ink" x="30.18" y="17.9" width="0.69" height="3.2" rx="0" fill="#17191F"/>
+  <rect class="ink" x="31.42" y="17.9" width="0.69" height="3.2" rx="0" fill="#17191F"/>
+  <rect class="ink" x="32.41" y="17.9" width="0.47" height="3.2" rx="0" fill="#17191F"/>
+  <rect class="ink" x="33.18" y="17.9" width="0.69" height="3.2" rx="0" fill="#17191F"/>
+  <rect class="ink" x="34.42" y="17.9" width="0.25" height="3.2" rx="0" fill="#17191F"/>
+  <rect class="ink" x="34.97" y="17.9" width="0.25" height="3.2" rx="0" fill="#17191F"/>
+  <rect class="ink" x="35.77" y="17.9" width="0.69" height="3.2" rx="0" fill="#17191F"/>
+  <rect class="ink" x="37.01" y="17.9" width="0.69" height="3.2" rx="0" fill="#17191F"/>
+  <rect class="ink" x="38.25" y="17.9" width="0.25" height="3.2" rx="0" fill="#17191F"/>
+  <rect class="ink" x="39.05" y="17.9" width="0.47" height="3.2" rx="0" fill="#17191F"/>
+  <rect class="ink" x="39.82" y="17.9" width="0.47" height="3.2" rx="0" fill="#17191F"/>
+  <rect class="ink" x="1" y="22.2" width="41.7" height="0.45" rx="0" fill="#17191F"/>
+</svg>

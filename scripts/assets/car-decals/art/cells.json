@@ -1,0 +1,525 @@
+{
+ "generated_by": "scripts/assets/car-decals/make_art.py",
+ "records": "native/eo-agents/data/car-decals.json",
+ "cells": [
+  {
+   "cell": "reg-year-2015",
+   "svg": "reg-year-2015.svg",
+   "size_mm": [
+    43.7,
+    24.1
+   ],
+   "record": "car/decal/registration-year",
+   "density": 8,
+   "tint": false
+  },
+  {
+   "cell": "reg-year-2016",
+   "svg": "reg-year-2016.svg",
+   "size_mm": [
+    43.7,
+    24.1
+   ],
+   "record": "car/decal/registration-year",
+   "density": 8,
+   "tint": false
+  },
+  {
+   "cell": "reg-year-2017",
+   "svg": "reg-year-2017.svg",
+   "size_mm": [
+    43.7,
+    24.1
+   ],
+   "record": "car/decal/registration-year",
+   "density": 8,
+   "tint": false
+  },
+  {
+   "cell": "reg-year-2018",
+   "svg": "reg-year-2018.svg",
+   "size_mm": [
+    43.7,
+    24.1
+   ],
+   "record": "car/decal/registration-year",
+   "density": 8,
+   "tint": false
+  },
+  {
+   "cell": "reg-year-2019",
+   "svg": "reg-year-2019.svg",
+   "size_mm": [
+    43.7,
+    24.1
+   ],
+   "record": "car/decal/registration-year",
+   "density": 8,
+   "tint": false
+  },
+  {
+   "cell": "reg-year-2020",
+   "svg": "reg-year-2020.svg",
+   "size_mm": [
+    43.7,
+    24.1
+   ],
+   "record": "car/decal/registration-year",
+   "density": 8,
+   "tint": false
+  },
+  {
+   "cell": "reg-year-2021",
+   "svg": "reg-year-2021.svg",
+   "size_mm": [
+    43.7,
+    24.1
+   ],
+   "record": "car/decal/registration-year",
+   "density": 8,
+   "tint": false
+  },
+  {
+   "cell": "reg-year-2022",
+   "svg": "reg-year-2022.svg",
+   "size_mm": [
+    43.7,
+    24.1
+   ],
+   "record": "car/decal/registration-year",
+   "density": 8,
+   "tint": false
+  },
+  {
+   "cell": "reg-year-2023",
+   "svg": "reg-year-2023.svg",
+   "size_mm": [
+    43.7,
+    24.1
+   ],
+   "record": "car/decal/registration-year",
+   "density": 8,
+   "tint": false
+  },
+  {
+   "cell": "reg-year-2024",
+   "svg": "reg-year-2024.svg",
+   "size_mm": [
+    43.7,
+    24.1
+   ],
+   "record": "car/decal/registration-year",
+   "density": 8,
+   "tint": false
+  },
+  {
+   "cell": "reg-year-2025",
+   "svg": "reg-year-2025.svg",
+   "size_mm": [
+    43.7,
+    24.1
+   ],
+   "record": "car/decal/registration-year",
+   "density": 8,
+   "tint": false
+  },
+  {
+   "cell": "reg-year-2026",
+   "svg": "reg-year-2026.svg",
+   "size_mm": [
+    43.7,
+    24.1
+   ],
+   "record": "car/decal/registration-year",
+   "density": 8,
+   "tint": false
+  },
+  {
+   "cell": "reg-year-2027",
+   "svg": "reg-year-2027.svg",
+   "size_mm": [
+    43.7,
+    24.1
+   ],
+   "record": "car/decal/registration-year",
+   "density": 8,
+   "tint": false
+  },
+  {
+   "cell": "reg-month-jan",
+   "svg": "reg-month-jan.svg",
+   "size_mm": [
+    43.2,
+    25.4
+   ],
+   "record": "car/decal/registration-month",
+   "density": 8,
+   "tint": false
+  },
+  {
+   "cell": "reg-month-feb",
+   "svg": "reg-month-feb.svg",
+   "size_mm": [
+    43.2,
+    25.4
+   ],
+   "record": "car/decal/registration-month",
+   "density": 8,
+   "tint": false
+  },
+  {
+   "cell": "reg-month-mar",
+   "svg": "reg-month-mar.svg",
+   "size_mm": [
+    43.2,
+    25.4
+   ],
+   "record": "car/decal/registration-month",
+   "density": 8,
+   "tint": false
+  },
+  {
+   "cell": "reg-month-apr",
+   "svg": "reg-month-apr.svg",
+   "size_mm": [
+    43.2,
+    25.4
+   ],
+   "record": "car/decal/registration-month",
+   "density": 8,
+   "tint": false
+  },
+  {
+   "cell": "reg-month-may",
+   "svg": "reg-month-may.svg",
+   "size_mm": [
+    43.2,
+    25.4
+   ],
+   "record": "car/decal/registration-month",
+   "density": 8,
+   "tint": false
+  },
+  {
+   "cell": "reg-month-jun",
+   "svg": "reg-month-jun.svg",
+   "size_mm": [
+    43.2,
+    25.4
+   ],
+   "record": "car/decal/registration-month",
+   "density": 8,
+   "tint": false
+  },
+  {
+   "cell": "reg-month-jul",
+   "svg": "reg-month-jul.svg",
+   "size_mm": [
+    43.2,
+    25.4
+   ],
+   "record": "car/decal/registration-month",
+   "density": 8,
+   "tint": false
+  },
+  {
+   "cell": "reg-month-aug",
+   "svg": "reg-month-aug.svg",
+   "size_mm": [
+    43.2,
+    25.4
+   ],
+   "record": "car/decal/registration-month",
+   "density": 8,
+   "tint": false
+  },
+  {
+   "cell": "reg-month-sep",
+   "svg": "reg-month-sep.svg",
+   "size_mm": [
+    43.2,
+    25.4
+   ],
+   "record": "car/decal/registration-month",
+   "density": 8,
+   "tint": false
+  },
+  {
+   "cell": "reg-month-oct",
+   "svg": "reg-month-oct.svg",
+   "size_mm": [
+    43.2,
+    25.4
+   ],
+   "record": "car/decal/registration-month",
+   "density": 8,
+   "tint": false
+  },
+  {
+   "cell": "reg-month-nov",
+   "svg": "reg-month-nov.svg",
+   "size_mm": [
+    43.2,
+    25.4
+   ],
+   "record": "car/decal/registration-month",
+   "density": 8,
+   "tint": false
+  },
+  {
+   "cell": "reg-month-dec",
+   "svg": "reg-month-dec.svg",
+   "size_mm": [
+    43.2,
+    25.4
+   ],
+   "record": "car/decal/registration-month",
+   "density": 8,
+   "tint": false
+  },
+  {
+   "cell": "permit-a-2019",
+   "svg": "permit-a-2019.svg",
+   "size_mm": [
+    76.0,
+    51.0
+   ],
+   "record": "car/decal/parking-permit",
+   "density": 8,
+   "tint": false
+  },
+  {
+   "cell": "permit-j-2020",
+   "svg": "permit-j-2020.svg",
+   "size_mm": [
+    76.0,
+    51.0
+   ],
+   "record": "car/decal/parking-permit",
+   "density": 8,
+   "tint": false
+  },
+  {
+   "cell": "permit-n-2021",
+   "svg": "permit-n-2021.svg",
+   "size_mm": [
+    76.0,
+    51.0
+   ],
+   "record": "car/decal/parking-permit",
+   "density": 8,
+   "tint": false
+  },
+  {
+   "cell": "permit-s-2022",
+   "svg": "permit-s-2022.svg",
+   "size_mm": [
+    76.0,
+    51.0
+   ],
+   "record": "car/decal/parking-permit",
+   "density": 8,
+   "tint": false
+  },
+  {
+   "cell": "toll-tag",
+   "svg": "toll-tag.svg",
+   "size_mm": [
+    100.0,
+    60.0
+   ],
+   "record": "car/decal/toll-tag",
+   "density": 6,
+   "tint": false
+  },
+  {
+   "cell": "service-reminder",
+   "svg": "service-reminder.svg",
+   "size_mm": [
+    50.0,
+    50.0
+   ],
+   "record": "car/decal/service-reminder",
+   "density": 8,
+   "tint": false
+  },
+  {
+   "cell": "bumper-fog-city",
+   "svg": "bumper-fog-city.svg",
+   "size_mm": [
+    254.0,
+    76.2
+   ],
+   "record": "car/decal/bumper-sticker",
+   "density": 4,
+   "tint": false
+  },
+  {
+   "cell": "bumper-student-driver",
+   "svg": "bumper-student-driver.svg",
+   "size_mm": [
+    254.0,
+    76.2
+   ],
+   "record": "car/decal/bumper-sticker",
+   "density": 4,
+   "tint": false
+  },
+  {
+   "cell": "bumper-coast-trail",
+   "svg": "bumper-coast-trail.svg",
+   "size_mm": [
+    254.0,
+    76.2
+   ],
+   "record": "car/decal/bumper-sticker",
+   "density": 4,
+   "tint": false
+  },
+  {
+   "cell": "clean-air-2022",
+   "svg": "clean-air-2022.svg",
+   "size_mm": [
+    100.0,
+    70.0
+   ],
+   "record": "car/decal/clean-air",
+   "density": 6,
+   "tint": false
+  },
+  {
+   "cell": "clean-air-2023",
+   "svg": "clean-air-2023.svg",
+   "size_mm": [
+    100.0,
+    70.0
+   ],
+   "record": "car/decal/clean-air",
+   "density": 6,
+   "tint": false
+  },
+  {
+   "cell": "clean-air-2024",
+   "svg": "clean-air-2024.svg",
+   "size_mm": [
+    100.0,
+    70.0
+   ],
+   "record": "car/decal/clean-air",
+   "density": 6,
+   "tint": false
+  },
+  {
+   "cell": "clean-air-2025",
+   "svg": "clean-air-2025.svg",
+   "size_mm": [
+    100.0,
+    70.0
+   ],
+   "record": "car/decal/clean-air",
+   "density": 6,
+   "tint": false
+  },
+  {
+   "cell": "plate-frame-bottom",
+   "svg": "plate-frame-bottom.svg",
+   "size_mm": [
+    304.8,
+    21.336
+   ],
+   "record": "car/decal/plate-frame",
+   "density": 4,
+   "tint": false
+  },
+  {
+   "cell": "plate-frame-top",
+   "svg": "plate-frame-top.svg",
+   "size_mm": [
+    304.8,
+    9.144
+   ],
+   "record": "car/decal/plate-frame",
+   "density": 4,
+   "tint": false
+  },
+  {
+   "cell": "taxi-words",
+   "svg": "taxi-words.svg",
+   "size_mm": [
+    927.4424,
+    54.8
+   ],
+   "record": "car/livery/taxi-marks",
+   "density": 2,
+   "tint": true
+  },
+  {
+   "cell": "taxi-scheme",
+   "svg": "taxi-scheme.svg",
+   "size_mm": [
+    1272.8,
+    128.0
+   ],
+   "record": "car/livery/taxi-marks",
+   "density": 1.2,
+   "tint": true
+  },
+  {
+   "cell": "digits",
+   "svg": "digits.svg",
+   "size_mm": [
+    959.04,
+    105.6
+   ],
+   "record": "car/livery/taxi-marks",
+   "density": 2,
+   "tint": true,
+   "glyph_pitch_mm": 95.504,
+   "first_glyph_mm": 2.0
+  },
+  {
+   "cell": "carrier-usdot",
+   "svg": "carrier-usdot.svg",
+   "size_mm": [
+    240.1184,
+    54.8
+   ],
+   "record": "car/livery/carrier-marks",
+   "density": 3,
+   "tint": true
+  },
+  {
+   "cell": "trade-plumbing",
+   "svg": "trade-plumbing.svg",
+   "size_mm": [
+    892.25,
+    328.0
+   ],
+   "record": "car/livery/trade-van",
+   "density": 1.2,
+   "tint": true
+  },
+  {
+   "cell": "trade-electric",
+   "svg": "trade-electric.svg",
+   "size_mm": [
+    870.65,
+    328.0
+   ],
+   "record": "car/livery/trade-van",
+   "density": 1.2,
+   "tint": true
+  },
+  {
+   "cell": "delivery-word",
+   "svg": "delivery-word.svg",
+   "size_mm": [
+    1570.6667,
+    208.0
+   ],
+   "record": "car/livery/delivery-van",
+   "density": 1,
+   "tint": true
+  }
+ ]
+}

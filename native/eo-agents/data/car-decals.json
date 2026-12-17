@@ -1,0 +1,196 @@
+{
+  "schema": "eo-material-records/1",
+  "set": "car-decals",
+  "about": "The stickers and marks an SF car carries (Docs/CAR-MATERIALS-PLAN.md, step CM9; decision 5: drawn, generic, no real numbers, behind --car-decals, off until the owner keeps them). Sizes are metres, places are fractions of the 12 x 6 in plate (u across as read, v up) or the body frames in car-decal-frames.json, colours are sRGB as photographed (the atlas multiplies them by car/decal/film albedo_scale), shares are the fraction of cars of the kind that carry the mark. The art is original: no seal, agency logo or real number. Read by eo_agents::automotive::decals; the shader pass after CM2 declares the wgsl constants in agents_draw.wgsl.",
+  "records": [
+    {
+      "id": "car/decal/film",
+      "master": "decal",
+      "source": "estimate, measured in CM9",
+      "note": "What every sticker and lettered mark shares: the film it is printed or cut on and how it ages in the sun.",
+      "params": {
+        "albedo_scale": {"value": 0.78, "bounds": [0.5, 1.0], "source": "derived: CM2's plate sheeting white (car/look/plate, linear 0.62) over the plate white in the 2018 and 2024 Commons plate photos (sRGB 227,230,238 and 227,236,241, linear 0.80): photographed colours to albedo"},
+        "roughness": {"value": 0.35, "bounds": [0.05, 0.9], "wgsl": "AG_CAR_DECAL_ROUGH", "source": "estimate, measured in CM9: gloss calendered film; ORAFOL's ORACAL 651 data sheet (05/2026) sells it gloss or matte"},
+        "thickness": {"value": 0.0000635, "unit": "m", "bounds": [0.00002, 0.0003], "source": "ORAFOL, ORACAL 651 technical data sheet 05/2026: 2.5 mil film without liner and adhesive"}
+      },
+      "age": {
+        "life_colour": {"value": 6.0, "unit": "year", "bounds": [1, 15], "wgsl": "AG_CAR_DECAL_LIFE", "source": "ORAFOL, ORACAL 651 technical data sheet 05/2026: minimum life expectancy on vertical surfaces, colours and transparent, climate zone 1"},
+        "life_metallic": {"value": 4.0, "unit": "year", "bounds": [1, 15], "source": "ORAFOL, ORACAL 651 technical data sheet 05/2026: minimum life expectancy on vertical surfaces, metallic"},
+        "life_blue": {"value": 3.0, "unit": "year", "bounds": [1, 15], "wgsl": "AG_CAR_DECAL_LIFE_BLUE", "source": "ORAFOL, ORACAL 651 technical data sheet 05/2026: minimum life expectancy on vertical surfaces, brilliant blue"},
+        "chroma_at_life": {"value": 0.6, "bounds": [0.0, 1.0], "wgsl": "AG_CAR_DECAL_CHROMA_AT_LIFE", "source": "estimate, measured in CM9: the share of an ink's chroma left at the end of its life; owed a faded-sticker street photograph"},
+        "lift_at_life": {"value": 0.0, "bounds": [0.0, 1.0], "source": "derived: the data sheet's life is a minimum life expectancy, so no edge lifts before it"},
+        "lift_rate": {"value": 0.12, "unit": "1/year", "bounds": [0.0, 1.0], "wgsl": "AG_CAR_DECAL_LIFT_RATE", "source": "estimate, measured in CM9: the share of a sticker's edge band (aux atlas G) that lifts and dulls each year past its life"},
+        "flat_life_factor": {"value": 0.5, "bounds": [0.1, 1.0], "wgsl": "AG_CAR_DECAL_FLAT_LIFE", "source": "estimate, measured in CM9: life on a face turned more than 10 degrees from vertical (roof, hood, sloped rear glass); the data sheet rates vertical faces only"},
+        "behind_glass_factor": {"value": 4.0, "bounds": [1.0, 10.0], "wgsl": "AG_CAR_DECAL_GLASS_LIFE", "source": "estimate, measured in CM9: how much longer a sticker inside laminated glass lasts (the glass stops most ultraviolet)"}
+      }
+    },
+    {
+      "id": "car/decal/registration-year",
+      "master": "decal",
+      "source": "California Highway Patrol, HPM 82.5 chapter 2 (Feb 2023), section 7.b: two stickers, one month and one year; year colours rotate blue, yellow, red, green, orange, then blue again",
+      "note": "The year sticker on the rear plate's upper right corner (DMV VR manual 10.050: stickers on the rear plate). Generic art: a coloured ground, the two-digit year and plain bars; no state name, seal or serial.",
+      "params": {
+        "size": {"value": [0.0437, 0.0241], "unit": "m", "bounds": [0.02, 0.06], "source": "measured: Commons 'Californian 2024 license plate' (CA DMV, public domain), sticker 159 x 88 px on a 1111 px (12 in) plate; the 2018 Commons plate gives 1.72 x 1.02 in"},
+        "plate_centre": {"value": [0.878, 0.817], "bounds": [0.0, 1.0], "source": "measured: Commons 'Californian 2024 license plate', the sticker's centre as fractions of the plate (u across as read, v up)"},
+        "plate_rect": {"value": [0.806, 0.738, 0.95, 0.896], "bounds": [0.0, 1.0], "wgsl": "AG_CAR_DECAL_YEAR_RECT", "source": "derived: plate_centre -+ size / 2 over the 12 x 6 in plate (HPM 82.5 section 6.a); u0 v0 u1 v1"},
+        "rotation_base_year": {"value": 2024, "bounds": [2000, 2100], "source": "measured: the Commons 2024 plate shows a blue 2024 sticker; orange 2018, red 2021, green 2022, yellow 2025 and red 2026 stickers in the other Commons photographs agree with the five-colour rotation"},
+        "blue": {"value": "#0198F3", "source": "measured: Commons 'Californian 2024 license plate', median sRGB of the 2024 sticker"},
+        "yellow": {"value": "#F0CA3B", "source": "measured: Commons 'VOTE - January 2025 - Sarah Stierch', median sRGB of the 2025 sticker"},
+        "red": {"value": "#C9666B", "source": "measured: Commons 'California License Plate (2026)', median sRGB of the 2026 sticker; the 2021 sticker in 'CA Registration' (2022) reads 183,69,72"},
+        "green": {"value": "#14B8B4", "source": "measured: Commons 'CA Registration' (2022), median sRGB of the 2022 sticker"},
+        "orange": {"value": "#FE8451", "source": "measured: Commons 'California 2018 license plate (USA)', median sRGB of the 2018 sticker"},
+        "ink": {"value": "#17191F", "source": "estimate, measured in CM9: the year digits print near black on every Commons sticker; not measured apart from the ground"},
+        "share": {"value": 0.97, "bounds": [0.0, 1.0], "source": "estimate, measured in CM9: every registered car must carry it (HPM 82.5 section 7); the share of lapsed registrations is not found"}
+      },
+      "age": {
+        "stack_keep": {"value": 0.7, "bounds": [0.0, 1.0], "source": "estimate, measured in CM9: the share of owners who put the new sticker over last year's (the 2022 Commons photograph shows 2022 over 2021)"},
+        "stack_offset": {"value": 0.0015, "unit": "m", "bounds": [0.0, 0.006], "source": "estimate, measured in CM9: how far an older sticker's edge shows past the one over it"}
+      }
+    },
+    {
+      "id": "car/decal/registration-month",
+      "master": "decal",
+      "source": "California Highway Patrol, HPM 82.5 chapter 2 (Feb 2023), section 7.b: one month sticker beside the year sticker",
+      "note": "The month sticker on the rear plate's upper left corner: a white ground, a three-letter month and a thin border. Generic art, no state name.",
+      "params": {
+        "size": {"value": [0.0432, 0.0254], "unit": "m", "bounds": [0.02, 0.06], "source": "measured: Commons 2018 and 2024 California plates, 1.67 to 1.84 by 0.97 to 1.02 in; the middle"},
+        "plate_centre": {"value": [0.111, 0.851], "bounds": [0.0, 1.0], "source": "measured: Commons 'Californian 2024 license plate', the sticker's centre as fractions of the plate (u across as read, v up)"},
+        "plate_rect": {"value": [0.04, 0.768, 0.182, 0.934], "bounds": [0.0, 1.0], "wgsl": "AG_CAR_DECAL_MONTH_RECT", "source": "derived: plate_centre -+ size / 2 over the 12 x 6 in plate (HPM 82.5 section 6.a); u0 v0 u1 v1"},
+        "ground": {"value": "#E5F0F5", "source": "measured: Commons 'Californian 2024 license plate', median sRGB of the month sticker's ground"},
+        "ink": {"value": "#587DBF", "source": "measured: Commons 'California 2018 license plate (USA)', median sRGB of the AUG letters; DEC and NOV in the 2025 Commons photographs are also blue"},
+        "share": {"value": 0.9, "bounds": [0.0, 1.0], "source": "estimate, measured in CM9: 6 of 6 Commons rear plates carry one; too few to give a share"}
+      }
+    },
+    {
+      "id": "car/decal/parking-permit",
+      "master": "decal",
+      "source": "SFMTA, 'What You Need to Know About Residential Permit Parking' (sfmta.com/media/10261): permits go on the left rear bumper or the lower left rear window, outside, plainly visible",
+      "note": "An SF residential permit sticker, now a relic: SFMTA made annual permits virtual from 2022-04-01 (Virtual Permit Transition Summary, 2022-03-15), so a sticker still on a car is at least that old. Generic art: a coloured ground, an area letter and a two-digit year.",
+      "params": {
+        "size": {"value": [0.076, 0.051], "unit": "m", "bounds": [0.03, 0.15], "source": "estimate, measured in CM9: no SFMTA size found; owed a street photograph"},
+        "window_corner_inset": {"value": [0.05, 0.04], "unit": "m", "bounds": [0.0, 0.3], "source": "estimate, measured in CM9: the sticker's centre in from the rear window's lower left corner (car-decal-frames.json rear_window_left)"},
+        "bumper_share": {"value": 0.5, "bounds": [0.0, 1.0], "source": "estimate, measured in CM9: the share put on the bumper, not the window"},
+        "last_year": {"value": 2022, "bounds": [2000, 2030], "source": "SFMTA, Virtual Permit Transition Summary (2022-03-15): annual RPP permits virtual from 2022-04-01"},
+        "y2019": {"value": "#3C8D5A", "source": "estimate, measured in CM9: a generic colour per year; the real sequence is not found"},
+        "y2020": {"value": "#D0533C", "source": "estimate, measured in CM9: as y2019"},
+        "y2021": {"value": "#6B4C9A", "source": "estimate, measured in CM9: as y2019"},
+        "y2022": {"value": "#2F6DB5", "source": "estimate, measured in CM9: as y2019"},
+        "share": {"value": 0.12, "bounds": [0.0, 1.0], "source": "estimate, measured in CM9: SF cars that still carry an old permit sticker"}
+      }
+    },
+    {
+      "id": "car/decal/toll-tag",
+      "master": "decal",
+      "source": "Bay Area FasTrak, 'Mount a toll tag' (bayareafastrak.org, interior): above or to the right of the rear-view mirror, horizontal; else a lower corner of the windscreen",
+      "note": "A toll transponder inside the windscreen, seen through the glass: a plain grey box with a small window, no operator mark.",
+      "params": {
+        "size": {"value": [0.1, 0.06], "unit": "m", "bounds": [0.03, 0.15], "source": "estimate, measured in CM9: no tag size published on the FasTrak pages read"},
+        "mirror_offset": {"value": [0.12, 0.0], "unit": "m", "bounds": [-0.3, 0.3], "source": "estimate, measured in CM9: from the windscreen frame windscreen_top (top centre, under the mirror mount) toward the passenger side"},
+        "housing": {"value": "#C9CCCF", "source": "estimate, measured in CM9: a light grey plastic housing"},
+        "window": {"value": "#8E9398", "source": "estimate, measured in CM9: the housing's darker face"},
+        "share": {"value": 0.35, "bounds": [0.0, 1.0], "source": "estimate, measured in CM9: Bay Area cars with a visible tag"}
+      }
+    },
+    {
+      "id": "car/decal/service-reminder",
+      "master": "decal",
+      "source": "estimate, measured in CM9",
+      "note": "A shop's oil-change reminder cling inside the windscreen's upper driver-side corner: a white square with a printed band and pen marks. Generic: no shop name.",
+      "params": {
+        "size": {"value": [0.05, 0.05], "unit": "m", "bounds": [0.02, 0.1], "source": "estimate, measured in CM9: owed a street photograph"},
+        "corner_inset": {"value": [0.06, 0.05], "unit": "m", "bounds": [0.0, 0.3], "source": "estimate, measured in CM9: in from the windscreen frame windscreen_driver_top corner"},
+        "band": {"value": "#2E6FB7", "source": "estimate, measured in CM9: a generic printed band"},
+        "pen": {"value": "#1F2A5C", "source": "estimate, measured in CM9: ballpoint ink"},
+        "share": {"value": 0.15, "bounds": [0.0, 1.0], "source": "estimate, measured in CM9"}
+      }
+    },
+    {
+      "id": "car/decal/bumper-sticker",
+      "master": "decal",
+      "source": "estimate, measured in CM9",
+      "note": "Generic bumper stickers with invented words, on the rear bumper or the rear glass's lower corner.",
+      "params": {
+        "size": {"value": [0.254, 0.0762], "unit": "m", "bounds": [0.05, 0.4], "source": "estimate, measured in CM9: the common 3 x 10 in print size"},
+        "navy": {"value": "#23395B", "source": "estimate, measured in CM9: a design colour of the invented stickers"},
+        "yellow": {"value": "#F2D03B", "source": "estimate, measured in CM9: as navy"},
+        "green": {"value": "#2F6B3F", "source": "estimate, measured in CM9: as navy"},
+        "light": {"value": "#F4F1E8", "source": "estimate, measured in CM9: as navy"},
+        "dark": {"value": "#16171A", "source": "estimate, measured in CM9: as navy"},
+        "share": {"value": 0.1, "bounds": [0.0, 1.0], "source": "estimate, measured in CM9"}
+      }
+    },
+    {
+      "id": "car/decal/clean-air",
+      "master": "decal",
+      "source": "13 CCR 156.00 (Cornell LII): decals in sets of four; the two larger on the rear quarter panels behind the wheel wells, the two smaller on the front bumper's sides",
+      "note": "A relic since the programme ended on 2025-09-30 (CARB Clean Air Vehicle Decal fact sheet), kept on plug-in cars. Generic art: a coloured ground, a leaf and plain words; no seal.",
+      "params": {
+        "size_large": {"value": [0.1, 0.07], "unit": "m", "bounds": [0.03, 0.2], "source": "estimate, measured in CM9: no size in the regulation or the CARB page"},
+        "size_small": {"value": [0.06, 0.04], "unit": "m", "bounds": [0.02, 0.12], "source": "estimate, measured in CM9"},
+        "y2022": {"value": "#E8C640", "source": "estimate, measured in CM9: CARB names 2022 yellow; the shade is not measured"},
+        "y2023": {"value": "#3E9A4E", "source": "estimate, measured in CM9: CARB names 2023 green"},
+        "y2024": {"value": "#7A2236", "source": "estimate, measured in CM9: CARB names 2024 burgundy"},
+        "y2025": {"value": "#1F8C8C", "source": "estimate, measured in CM9: CARB names decals issued from 2025-01-01 teal"},
+        "share": {"value": 0.4, "bounds": [0.0, 1.0], "source": "estimate, measured in CM9: plug-in cars that still carry them"}
+      }
+    },
+    {
+      "id": "car/decal/plate-frame",
+      "master": "decal",
+      "source": "estimate, measured in CM9",
+      "note": "A dealer's plate frame drawn as a band inside the plate's edge (the frame's lower band covers the plate's bottom line): plain words, no dealer's name.",
+      "params": {
+        "band_bottom": {"value": 0.14, "bounds": [0.0, 0.3], "source": "estimate, measured in CM9: the frame's lower band as a fraction of plate height, read by eye from the 2025 Commons 'VOTE' photograph"},
+        "band_top": {"value": 0.06, "bounds": [0.0, 0.3], "source": "estimate, measured in CM9: as band_bottom, the upper band"},
+        "band": {"value": "#1A1A1C", "source": "estimate, measured in CM9: black plastic"},
+        "letters": {"value": "#B8BCC2", "source": "estimate, measured in CM9: silver print"},
+        "share": {"value": 0.6, "bounds": [0.0, 1.0], "source": "estimate, measured in CM9: 3 of 4 cars in the 2025 Commons photographs carry a frame"}
+      }
+    },
+    {
+      "id": "car/livery/taxi-marks",
+      "master": "decal",
+      "source": "SF Transportation Code Article 1100, section 1113(c) (SFMTA archive of the 2009 amendment, marked not current)",
+      "note": "What an SF taxi shows: its vehicle number under the front door windows and on the trunk lid, the words San Francisco Taxicab on the rear quarters and trunk, and its colour scheme's name on the side doors. The scheme name is invented; numbers are drawn from the digit cells per car.",
+      "params": {
+        "number_height": {"value": 0.1016, "unit": "m", "bounds": [0.1016, 0.3], "source": "SF Transportation Code 1113(c)(1)(A): numerals at least four inches high"},
+        "trunk_number_length": {"value": 0.4572, "unit": "m", "bounds": [0.4572, 1.5], "source": "SF Transportation Code 1113(c)(1)(B): at least 18 inches long"},
+        "words_height": {"value": 0.0508, "unit": "m", "bounds": [0.0508, 0.2], "source": "SF Transportation Code 1113(c)(2): San Francisco Taxicab in letters at least two inches high"},
+        "scheme_height": {"value": 0.12, "unit": "m", "bounds": [0.0508, 0.4], "source": "estimate, measured in CM9: the code's minimum is two inches (1113(c)(4)); door names are larger"},
+        "share": {"value": 1.0, "bounds": [0.0, 1.0], "source": "SF Transportation Code 1113(c): every taxi"}
+      }
+    },
+    {
+      "id": "car/livery/trade-van",
+      "master": "decal",
+      "source": "estimate, measured in CM9",
+      "note": "A tradesperson's van: a trade word, a plain icon and a telephone number from 555-0100 to 555-0199, the range NANPA keeps for fiction. No company name.",
+      "params": {
+        "word_height": {"value": 0.1, "unit": "m", "bounds": [0.03, 0.3], "source": "estimate, measured in CM9"},
+        "phone_height": {"value": 0.06, "unit": "m", "bounds": [0.03, 0.2], "source": "estimate, measured in CM9: legible at 50 ft, the federal marking test (49 CFR 390.21(c)(3))"},
+        "share": {"value": 0.5, "bounds": [0.0, 1.0], "source": "estimate, measured in CM9: delivery-van bodies painted for a trade"}
+      }
+    },
+    {
+      "id": "car/livery/delivery-van",
+      "master": "decal",
+      "source": "estimate, measured in CM9",
+      "note": "A parcel van: a side band and the word DELIVERY. No company name or mark.",
+      "params": {
+        "band_height": {"value": 0.3, "unit": "m", "bounds": [0.05, 0.8], "source": "estimate, measured in CM9"},
+        "word_height": {"value": 0.2, "unit": "m", "bounds": [0.05, 0.5], "source": "estimate, measured in CM9"},
+        "share": {"value": 0.4, "bounds": [0.0, 1.0], "source": "estimate, measured in CM9"}
+      }
+    },
+    {
+      "id": "car/livery/carrier-marks",
+      "master": "decal",
+      "source": "49 CFR 390.21 (Cornell LII): a self-propelled commercial vehicle shows its carrier's name and 'USDOT' with its number on both sides, in sharply contrasting letters legible at 50 ft in daylight",
+      "note": "On box trucks: the letters USDOT and a number drawn from the digit cells per truck (an open question for the owner: an invented number could match a real carrier's).",
+      "params": {
+        "letter_height": {"value": 0.0508, "unit": "m", "bounds": [0.03, 0.15], "source": "estimate, measured in CM9: two inches reads at 50 ft (49 CFR 390.21(c)(3))"},
+        "share": {"value": 1.0, "bounds": [0.0, 1.0], "source": "49 CFR 390.21(a): every self-propelled commercial vehicle it covers"}
+      }
+    }
+  ]
+}

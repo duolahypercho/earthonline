@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="43.7mm" height="24.1mm" viewBox="0 0 43.7 24.1">
+  <!-- Earth Online CM9: original generic sticker art, millimetres at real size (scripts/assets/car-decals/make_art.py) -->
+  <rect class="ground" x="0" y="0" width="43.7" height="24.1" rx="1" fill="#FE8451"/>
+  <path class="ink" d="M3.782 9.023 L4.078 8.451 L4.494 7.951 L5.013 7.546 L5.61 7.253 L6.259 7.087 L6.931 7.054 L7.594 7.156 L8.221 7.388 L8.781 7.741 L9.25 8.197 L9.606 8.737 L9.834 9.337 L9.924 9.968 L9.871 10.603 L9.677 11.213 L3.424 17.051 L10.092 17.051" fill="none" stroke="#17191F" stroke-width="2.049" stroke-linecap="round" stroke-linejoin="round"/>
+  <path class="ink" d="M15.527 8.258 L15.895 7.849 L16.362 7.511 L16.905 7.258 L17.501 7.102 L18.125 7.049 L18.749 7.102 L19.346 7.258 L19.889 7.511 L20.355 7.849 L20.724 8.258 L20.979 8.719 L21.109 9.214 L21.109 9.719 L20.979 10.213 L20.724 10.675 L20.355 11.084 L19.889 11.422 L19.346 11.674 L18.749 11.83 L18.125 11.883 L18.818 11.94 L19.481 12.107 L20.085 12.377 L20.603 12.738 L21.012 13.175 L21.296 13.669 L21.441 14.197 L21.441 14.737 L21.296 15.265 L21.012 15.759 L20.603 16.196 L20.085 16.557 L19.481 16.827 L18.818 16.994 L18.125 17.051 L17.432 16.994 L16.769 16.827 L16.166 16.557 L15.648 16.196 L15.238 15.759" fill="none" stroke="#17191F" stroke-width="2.049" stroke-linecap="round" stroke-linejoin="round"/>
+  <polygon class="ink" points="38.5,2.6 37.759,4.581 35.647,4.673 37.302,5.989 36.737,8.027 38.5,6.86 40.263,8.027 39.698,5.989 41.353,4.673 39.241,4.581" fill="#17191F"/>
+  <rect class="ink" x="28.2" y="17.9" width="0.69" height="3.2" rx="0" fill="#17191F"/>
+  <rect class="ink" x="29.19" y="17.9" width="0.69" height="3.2" rx="0" fill="#17191F"/>
+  <rect class="ink" x="30.43" y="17.9" width="0.47" height="3.2" rx="0" fill="#17191F"/>
+  <rect class="ink" x="31.45" y="17.9" width="0.25" height="3.2" rx="0" fill="#17191F"/>
+  <rect class="ink" x="32.25" y="17.9" width="0.47" height="3.2" rx="0" fill="#17191F"/>
+  <rect class="ink" x="33.27" y="17.9" width="0.47" height="3.2" rx="0" fill="#17191F"/>
+  <rect class="ink" x="34.04" y="17.9" width="0.69" height="3.2" rx="0" fill="#17191F"/>
+  <rect class="ink" x="35.28" y="17.9" width="0.25" height="3.2" rx="0" fill="#17191F"/>
+  <rect class="ink" x="35.83" y="17.9" width="0.25" height="3.2" rx="0" fill="#17191F"/>
+  <rect class="ink" x="36.38" y="17.9" width="0.47" height="3.2" rx="0" fill="#17191F"/>
+  <rect class="ink" x="37.15" y="17.9" width="0.69" height="3.2" rx="0" fill="#17191F"/>
+  <rect class="ink" x="38.14" y="17.9" width="0.25" height="3.2" rx="0" fill="#17191F"/>
+  <rect class="ink" x="38.94" y="17.9" width="0.25" height="3.2" rx="0" fill="#17191F"/>
+  <rect class="ink" x="39.74" y="17.9" width="0.25" height="3.2" rx="0" fill="#17191F"/>
+  <rect class="ink" x="1" y="22.2" width="41.7" height="0.45" rx="0" fill="#17191F"/>
+</svg>
