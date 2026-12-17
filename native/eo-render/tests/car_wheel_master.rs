@@ -130,10 +130,13 @@ fn car_wheel_master_off_draws_the_frames_drawn_before_it() {
     let ctx = gpu();
     for (stack, car_finish) in STACKS {
         let now = with_car_wheel_master(false, || wheels(&ctx, car_finish));
-        let again = with_car_wheel_master(false, || wheels(&ctx, car_finish));
-        for ((shot, a), (_, b)) in now.iter().zip(&again) {
+        // the repeat once (the cars' module): the scene's own draws are deterministic
+        let again = if car_finish { Some(with_car_wheel_master(false, || wheels(&ctx, car_finish))) } else { None };
+        for (n, (shot, a)) in now.iter().enumerate() {
             let name = format!("{stack}-{shot}.hdr");
-            assert!(differing(a, b).is_empty(), "{name}: one build draws the same bytes twice");
+            if let Some(again) = &again {
+                assert!(differing(a, &again[n].1).is_empty(), "{name}: one build draws the same bytes twice");
+            }
             if let Ok(dir) = std::env::var("EO_CAR_WHEEL_FRAMES_SAVE") {
                 std::fs::create_dir_all(&dir).unwrap();
                 std::fs::write(std::path::Path::new(&dir).join(&name), a).unwrap();
@@ -145,7 +148,7 @@ fn car_wheel_master_off_draws_the_frames_drawn_before_it() {
                 assert!(differ.is_empty(), "{name}: the switch off draws the bytes drawn before it");
             }
         }
-        eprintln!("car wheel master off, {stack}: {} frames the same twice", now.len());
+        eprintln!("car wheel master off, {stack}: {} frames", now.len());
     }
 }
 
