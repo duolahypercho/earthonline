@@ -42,6 +42,8 @@ const MODULES: &[(&str, u8)] = &[
     ("props_yards.wgsl", PROPS),
     ("agents_draw.wgsl", AGENTS),
     ("agents_common.wgsl", AGENTS),
+    // (CM2) the car records: their look constants (eo-render car_records.rs)
+    (crate::car_records::MODULE, AGENTS),
     ("rooms.wgsl", CITY),
     ("weathering.wgsl", CITY),
     ("facade_age.wgsl", CITY),

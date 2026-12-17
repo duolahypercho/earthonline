@@ -164,6 +164,23 @@ fn furnace(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) gr
     }
 }
 
+/// The cars' assembled module sources, as digests (CM2's evidence: the records leave the
+/// text the pipelines compile unchanged). `--ignored --nocapture` prints them.
+#[test]
+#[ignore = "evidence: prints the assembled car sources' digests"]
+fn car_sources_digest() {
+    use sha2::{Digest, Sha256};
+    let hex = |s: &str| Sha256::digest(s.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>();
+    for (name, src) in [
+        ("physical_materials_test_source", crate::agents::physical_materials_test_source()),
+        ("compact_agent_source(false,false)", crate::agents::compact_agent_source(false, false)),
+        ("compact_agent_source(false,true)", crate::agents::compact_agent_source(false, true)),
+        ("car_wgsl", crate::agents::car_wgsl()),
+    ] {
+        eprintln!("car source {name}: {} bytes sha256 {}", src.len(), hex(&src));
+    }
+}
+
 /// CIE 1931 xy of a linear Rec. 709 (sRGB primaries, D65) colour: IEC 61966-2-1's matrix.
 fn xy(rgb: [f32; 3]) -> (f32, f32) {
     let [r, g, b] = rgb;
