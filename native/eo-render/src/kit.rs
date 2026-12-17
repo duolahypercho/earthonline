@@ -3554,7 +3554,9 @@ pub fn shared_kit_city(spawn_wait: std::time::Duration, build_wait: std::time::D
 
 /// Build the planner's city off the render thread (load time). `street_tag`:
 /// the street world's `structures_tag` (empty without the structures' joins).
-pub fn spawn_kit_city(city: Arc<eo_data::City>, repo_root: PathBuf, palette: Vec<String>, streets: bool, street_tag: String) -> Receiver<Result<(Arc<KitCity>, String), String>> {
+/// `cache_dir`: where the measured LiDAR massing table is read and cooked
+/// (`eo_data::lidar_buildings::install`, for `--lidar-roofs`; None with `--no-cache`).
+pub fn spawn_kit_city(city: Arc<eo_data::City>, repo_root: PathBuf, palette: Vec<String>, streets: bool, street_tag: String, cache_dir: Option<PathBuf>) -> Receiver<Result<(Arc<KitCity>, String), String>> {
     let (tx, rx) = std::sync::mpsc::channel();
     SHARED_STATE.store(1, std::sync::atomic::Ordering::Release);
     // (stage S1) the shop signs' words drawn meanwhile (with `--facade-clutter`; the renderer waits for them).
@@ -3562,6 +3564,12 @@ pub fn spawn_kit_city(city: Arc<eo_data::City>, repo_root: PathBuf, palette: Vec
     std::thread::spawn(move || {
         let r = (|| {
             eo_data::roof_colours::install(&repo_root); // before the planner and the cache key read it
+            // (`--lidar-roofs`) the measured LiDAR massing, before the planner and the cache key
+            // read `roof_plan::cache_tag` (in `eo_kit::rules_cache_tag`). Off, the far layer
+            // installs the table where it always did.
+            if eo_kit::roof_plan::enabled() {
+                eo_data::lidar_buildings::install(&repo_root, cache_dir.as_deref());
+            }
             let tenancy = eo_kit::tenancy::Tenancy::load(&repo_root)?;
             let kc = Arc::new(KitCity::build(&city, &tenancy, &eo_kit::city::load_exclusions()));
             let _ = SHARED_CITY.set(kc.clone());

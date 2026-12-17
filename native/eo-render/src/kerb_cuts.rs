@@ -118,8 +118,13 @@ pub fn build_table(kc: &eo_kit::city::KitCity, bi: &BuildingIndex, threads: usiz
 
 /// The table's cache key: the kit's inputs key (no palette, no streets), the
 /// row-front rule and the authored exclusions.
-pub fn table_key(repo_root: &Path) -> String {
+pub fn table_key(repo_root: &Path, cache_dir: Option<&Path>) -> String {
     eo_data::roof_colours::install(repo_root); // as the kit city's thread does, before the key reads it
+    // (`--lidar-roofs`) as the kit city's thread does: the planner and `inputs_key_with`'s
+    // `rules_cache_tag` (which carries `roof_plan::cache_tag`) read the LiDAR massing table.
+    if eo_kit::roof_plan::enabled() {
+        eo_data::lidar_buildings::install(repo_root, cache_dir);
+    }
     let mut h = Sha256::new();
     h.update(TABLE_VERSION.as_bytes());
     h.update(crate::kit::inputs_key_with(repo_root, &[], false, "").as_bytes());
@@ -182,7 +187,7 @@ fn table_path(cache_dir: &Path, key: &str) -> PathBuf {
 /// the city loaded here) and written. `(doors, warm, ms)`.
 pub fn load_or_build(repo_root: &Path, cache_dir: Option<&Path>, city: Option<&eo_data::City>) -> anyhow::Result<(Vec<GarageDoor>, bool, f64)> {
     let t = std::time::Instant::now();
-    let key = table_key(repo_root);
+    let key = table_key(repo_root, cache_dir);
     if let Some(dir) = cache_dir {
         if let Some(doors) = std::fs::read(table_path(dir, &key)).ok().and_then(|b| decode(&b)) {
             return Ok((doors, true, t.elapsed().as_secs_f64() * 1e3));

@@ -34,6 +34,7 @@ use eo_render::look as lk;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Family {
     Vegetation,
+    Buildings,
 }
 
 /// A row's own feature, or a roll-up of other rows.
@@ -157,6 +158,9 @@ impl Switch {
     }
     const fn calls(self, c: &'static [&'static str]) -> Self {
         Switch { calls: c, ..self }
+    }
+    const fn in_family(self, family: Family) -> Self {
+        Switch { family, ..self }
     }
 }
 
@@ -614,6 +618,10 @@ pub const SWITCHES: &[Switch] = &[
     row("", "--no-flora-flowers", C::CommandLine, L::Leaves, true, true, "eo-landmarks flora::flora (flowers)", "the season's flowers by species")
         .group("--no-flora")
         .probe(|_, r| Some(eo_landmarks::flora::Flora::from_args(r).flowers)),
+    // ---- the kit's measured roofs (eo-kit roof_plan, eo-data lidar_buildings) ----
+    row("--lidar-roofs", "--no-lidar-roofs", C::Global, L::Leaves, false, false, "eo-kit roof_plan::set_enabled (eo-app main.rs kit_look_switch; eo-data lidar_buildings installs the external/lidar table)", "the kit's near-field roofs planned from the measured LiDAR building massing (external/lidar; opt-in, off by default in every run and tier)")
+        .in_family(Family::Buildings)
+        .calls(&["roof_plan::set_enabled("]),
     // ---- the city's hill parks (eo-app props/vegetation.rs, props/lidar_trees.rs) ----
     row("", "--no-lidar-trees", C::CommandLine, L::Leaves, true, true, "eo-app props/lidar_trees.rs", "the hill parks' trees as the USGS 3DEP lidar measured them, not the greens' 14 m lattice")
         .calls(&["lidar_trees::placed_in("]),
@@ -934,6 +942,7 @@ mod tests {
         render: [bool; 8],
         pbr_pipeline: (u32, u32),
         agents: [bool; 3],
+        roof_plan: bool,
     }
 
     impl Globals {
@@ -966,6 +975,7 @@ mod tests {
                 ],
                 pbr_pipeline: eo_render::pbr_pipeline::snapshot(),
                 agents: [ag::npc_fade(), ag::people_contact(), ag::people_capsules()],
+                roof_plan: eo_kit::roof_plan::enabled(),
             }
         }
     }
@@ -1009,6 +1019,7 @@ mod tests {
             ag::set_npc_fade(self.agents[0]);
             ag::set_people_contact(self.agents[1]);
             ag::set_people_capsules(self.agents[2]);
+            eo_kit::roof_plan::set_enabled(self.roof_plan);
         }
     }
 

@@ -8232,6 +8232,34 @@ mod play_defaults_tests {
     }
 
     #[test]
+    fn lidar_roofs_parses_in_every_mode_and_is_off_by_default() {
+        // `--lidar-roofs` (eo-kit roof_plan.rs) goes through kit_look_switch, so every parser
+        // sets it before any kit tile is planned or keyed. `--no-lidar-roofs` keeps the
+        // process-wide switch at its default (off) for the other tests.
+        assert!(!eo_kit::roof_plan::enabled(), "off by default");
+        let tag_off = eo_kit::rules_cache_tag();
+        assert!(!tag_off.contains("lidar-roofs"), "{tag_off}");
+        for forms in [&["--no-lidar-roofs"][..], &["--lidar-roofs", "--no-lidar-roofs"][..]] {
+            let with = |base: &[&str]| -> Vec<String> { base.iter().map(|s| s.to_string()).chain(forms.iter().map(|s| s.to_string())).collect() };
+            let line = raw(forms);
+            assert!(crate::parse_args_from(&line).is_ok(), "free camera {line:?}");
+            assert!(crate::parse_args_from(&with(&["--play-look"])).is_ok(), "--play-look {line:?}");
+            assert!(crate::parse_args_from(&with(&["--bench", "--play-look"])).is_ok(), "--bench --play-look {line:?}");
+            assert!(crate::parse_args_from(&with(&["--scene-cards", "--play-look"])).is_ok(), "--scene-cards {line:?}");
+            assert!(parse_full(&with(&["--play"])).is_ok(), "--play {line:?}");
+            assert!(crate::net::parse_connect_for_test(&with(&["--connect", "local"])).is_ok(), "--connect {line:?}");
+            assert!(!eo_kit::roof_plan::enabled(), "off after {line:?}");
+        }
+        assert!(crate::kit_look_switch("--lidar-roofs") && eo_kit::roof_plan::enabled());
+        let tag_on = eo_kit::rules_cache_tag();
+        assert!(tag_on.contains("lidar-roofs-v1"), "{tag_on}");
+        assert_ne!(tag_off, tag_on, "the roof plan tag joins the kit rules cache tag");
+        assert!(crate::kit_look_switch("--no-lidar-roofs") && !eo_kit::roof_plan::enabled());
+        assert!(!eo_kit::rules_cache_tag().contains("lidar-roofs"));
+        assert!(!play_look_switches().iter().any(|s| s.contains("lidar-roofs")), "opt-in, not part of the play look");
+    }
+
+    #[test]
     fn npc_hero_is_on_in_play_and_player_dna_stays_opt_in() {
         use crate::quality::{NPC_HERO_MASK, NPC_HERO_PROBE, NPC_LIFE_SIM_MASK, NPC_PLAYER_DNA_MASK, NPC_PORTRAIT_DOF, NPC_SSS};
         // `--play` and `--play-look` enable `--npc-hero` by default; `--player-dna` and `--portrait-dof` stay opt-in.

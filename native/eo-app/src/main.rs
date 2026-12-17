@@ -1810,6 +1810,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --aaa-buildings      AAA building & skyline shaders, facade detail & glazing (--kit-detail, --facade-clutter)\n\
     --stucco-variety     Stucco row houses vary their fronts within their style, house to house (off in all presets)\n\
     --kit-relief         Kit roofs and copings in relief: plant as equipment on curbs, flashing, drips and bevels (off in all presets)\n\
+    --lidar-roofs        Near-field roofs planned from the measured LiDAR building massing (external/lidar; off in all presets; --no-lidar-roofs: as before)\n\
     --wall-palette-v2    The stucco wall palette measured from the street: fewer near-white rows (off in all presets)\n\
     --stucco-storey-heights Stucco rows as tall as SF Planning's measured garage + living storey + roof zone (on; --no-stucco-storey-heights: the old stack)\n\
     --real-doors         Door leaves at least the standard 2.03 m; base plinths stop at doors, garages & shop fronts (on; --no-real-doors: as before)\n\
@@ -2289,7 +2290,9 @@ pub fn street_pbr() -> bool {
 /// restores the pre-upgrade 512px non-RT look),
 /// `--doelger-blueprint` (with `--enterable-houses` + `--house-interior-detail`, on: 1940s Outer Sunset
 /// Henry Doelger barrel-bay/open-stair facade, swinging iron tunnel gate & open-sky roof cutouts;
-/// `--no-doelger-blueprint` restores legacy `sunset-classic` + `stucco_row` 1:1).
+/// `--no-doelger-blueprint` restores legacy `sunset-classic` + `stucco_row` 1:1),
+/// `--lidar-roofs` (off everywhere: the kit's near-field roofs planned from the measured
+/// LiDAR building massing, eo-kit `roof_plan`; `--no-lidar-roofs` restores the previous roofs).
 /// Every argument parser (this one, `--play`, `--ui`, `--connect`) passes its flags here before
 /// any kit tile is cooked; their tags join the tile cache key, so with a switch off its tiles
 /// are as before.
@@ -2305,6 +2308,7 @@ pub(crate) fn kit_look_switch(flag: &str) -> bool {
         "--ground-level" | "--no-ground-level" => eo_render::ground_level::set(flag == "--ground-level"),
         "--low-frontage-floor" | "--no-low-frontage-floor" => eo_render::low_frontage::set(flag == "--low-frontage-floor"),
         "--kit-relief" | "--no-kit-relief" => eo_kit::relief::set_enabled(flag == "--kit-relief"),
+        "--lidar-roofs" | "--no-lidar-roofs" => eo_kit::roof_plan::set_enabled(flag == "--lidar-roofs"),
         "--street-dress" | "--no-street-dress" => eo_street::street_dress::set_street_dress(flag == "--street-dress"),
         "--enterable-houses" | "--no-enterable-houses" => eo_render::kit::set_enterable_houses(flag == "--enterable-houses"),
         "--house-plans" | "--no-house-plans" => eo_render::enterable::set_house_plans(flag == "--house-plans"),
@@ -3049,9 +3053,18 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     if !use_site_driveways {
         eo_street::set_site_driveways(vec![]);
     }
+    let paths = DataPaths::discover()?;
+    // Measured LiDAR building massing (`--lidar-roofs` reads it; `eo_data::lidar_buildings`
+    // installs `None` cleanly when external/lidar is absent). Install it before any thread
+    // plans kit buildings or computes a kit cache key: the street plan's street-dress table
+    // plans the same city (`kerb_cuts`), and `kit::spawn_kit_city` keys its tiles on
+    // `rules_cache_tag`, which carries `roof_plan::cache_tag`. With the switch off the
+    // far layer installs it where it always did, so startup is as before.
+    if eo_kit::roof_plan::enabled() {
+        eo_data::lidar_buildings::install(&paths.repo_root, cache_dir(args).as_deref());
+    }
     let mut street_plan = (args.streets && !use_site_driveways)
         .then(|| streets::spawn_plan(args.golden_gate_park && args.park_widths));
-    let paths = DataPaths::discover()?;
     load_bus_sign(&paths.repo_root);
     let street_maps_job = args.streets.then(|| spawn_street_maps(paths.repo_root.clone(), cache_dir(args)));
     // the detail sheet, decoded (or read from the cache) beside the load.
@@ -3544,7 +3557,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         eo_kit::clutter::set_level(args.facade_clutter);
         eo_kit::typology::set_detail(args.kit_detail);
     eo_street::options::set_urban_curb_edges(args.urban_curb_edges);
-        kit_city_rx = Some(eo_render::kit::spawn_kit_city(city.clone(), paths.repo_root.clone(), set.palette.clone(), args.streets, street_tag));
+        kit_city_rx = Some(eo_render::kit::spawn_kit_city(city.clone(), paths.repo_root.clone(), set.palette.clone(), args.streets, street_tag, cache_dir(args)));
         set.streets = street_world.clone();
         kit_set = Some(Arc::new(set));
         // (`--shop-light`, `--neon-lights`) the shop windows' & neon signs' lights are placed
