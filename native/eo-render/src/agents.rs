@@ -897,7 +897,8 @@ const LT_HEAD_LENS_SHARE: f32 = 0.06;\n{}{}",
         rear.lens_m2,
         eo_agents::vehicles::REAR_LAMP_PACK,
         rear_lamp_shape_fn("lt"),
-        crate::wgsl!("agents_lamps.wgsl")
+        // (`--car-lamp-master`, item 9) the turn, hazard and reversing lights from the records
+        crate::car_lamp_master::signal_lights_wgsl(crate::wgsl!("agents_lamps.wgsl"))
     )
 }
 
@@ -4655,6 +4656,16 @@ mod tests {
             let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(&src)));
             wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all()).validate(&module).unwrap_or_else(|e| panic!("{label}: {e:?}"));
         }
+        // (item 9) the light gather's module, its turn and reversing lights from the records
+        let f = ShaderFeatures { car_materials: true, car_lamps: true, car_signals: true, cinematic: true, rear_lamps: true, lamp_units: true, ..none };
+        let src = crate::car_lamp_master::with_car_lamp_master(true, || {
+            with_shader_features(f, || {
+                format!("{}\n{}\nconst LT_TILE_M: f32 = 1.0;\n{}{}", crate::wgsl!("sky_common.wgsl"), crate::sky::sea_wgsl(), crate::shop_lights::wgsl() + &crate::sky::cine_lamps_wgsl(f.cinematic) + &crate::sky::night_photometry_wgsl() + &crate::sky::lamp_bounce_wgsl() + &crate::sky::lamp_units_wgsl(), crate::look::sf_select(crate::wgsl!("sky_lights.wgsl")))
+            })
+        });
+        assert!(src.contains("const LT_LM_AMBER") && src.contains("l.color = LT_LM_WHITE;"), "the gather takes the records' lights");
+        let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("the gather: {}", e.emit_to_string(&src)));
+        wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all()).validate(&module).unwrap_or_else(|e| panic!("the gather: {}", e.emit_to_string(&src)));
     }
 
     #[test]

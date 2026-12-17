@@ -145,6 +145,51 @@ pub fn rear(legacy: Rear) -> Rear {
     if car_lamp_master() { Rear::records() } else { legacy }
 }
 
+/// (item 9) The light list's turn, hazard and reversing lights from the records (agents_lamps.wgsl
+/// `lt_signal_lights`: one light each at the rear, its intensity in cd): one rear turn lamp's
+/// design intensity, both for the hazards, both reversing lamps', their colours as drawn at
+/// unit luminance. The tail and stop lamps' lights are the records' already (`rear`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SignalLights {
+    pub turn_cd: f64,
+    pub hazard_cd: f64,
+    pub reverse_cd: f64,
+    pub amber: [f64; 3],
+    pub white: [f64; 3],
+}
+
+impl SignalLights {
+    pub fn records() -> Self {
+        let l = lamps();
+        let turn = l.number(Kind::TurnRear, "design_cd");
+        SignalLights { turn_cd: turn, hazard_cd: 2.0 * turn, reverse_cd: 2.0 * l.number(Kind::Reverse, "design_cd"), amber: emitted(Kind::TurnRear, 1.0), white: emitted(Kind::Reverse, 1.0) }
+    }
+}
+
+/// The light list's text (agents.rs `car_lamps_wgsl`): with the switch, agents_lamps.wgsl's
+/// turn, hazard and reversing lights at `SignalLights::records`; off, the text as it is.
+/// (Its own figures stand until then: 160 and 240 cd amber, 340 cd white.)
+pub fn signal_lights_wgsl(lamps_wgsl: &str) -> String {
+    if !car_lamp_master() {
+        return lamps_wgsl.to_string();
+    }
+    let s = SignalLights::records();
+    let v3 = |c: [f64; 3]| format!("vec3<f32>({:.6}, {:.6}, {:.6})", c[0], c[1], c[2]);
+    let mut text = format!(
+        "// (`--car-lamp-master`, item 9) the turn and reversing lights' colours from the records (car_lamp_master.rs)\nconst LT_LM_AMBER = {};\nconst LT_LM_WHITE = {};\n",
+        v3(s.amber),
+        v3(s.white)
+    ) + lamps_wgsl;
+    for (from, to) in [
+        ("l.intensity = scale_cd * select(160.0, 240.0, hazards) * blink;\n            l.color = LT_STROBE_AMBER;", format!("l.intensity = scale_cd * select({:?}, {:?}, hazards) * blink;\n            l.color = LT_LM_AMBER;", s.turn_cd as f32, s.hazard_cd as f32)),
+        ("l.intensity = scale_cd * 340.0;\n        l.color = LT_STROBE_WHITE;", format!("l.intensity = scale_cd * {:?};\n        l.color = LT_LM_WHITE;", s.reverse_cd as f32)),
+    ] {
+        assert_eq!(text.matches(from).count(), 1, "agents_lamps.wgsl: `{from}` once");
+        text = text.replace(from, &to);
+    }
+    text
+}
+
 /// (item 6) The lamps the shader shapes from their tables, in `ag_lm_cd`'s order.
 pub const SHAPED: [Kind; 6] = [Kind::Tail, Kind::Stop, Kind::TurnFront, Kind::TurnRear, Kind::Reverse, Kind::HighMountedStop];
 
@@ -590,5 +635,24 @@ mod tests {
         assert_eq!((r.tail_cd, r.stop_cd, r.lens_m2), (crate::agents::TAIL_LAMP_CD, crate::agents::STOP_LAMP_CD, crate::agents::REAR_LAMP_LENS_M2), "agents.rs's set is the records'");
         let legacy = Rear { tail_cd: 10.0, stop_cd: 120.0, lens_m2: 0.03, red: [1.0; 3] };
         assert_eq!(rear(legacy), legacy, "off: the caller's own set");
+    }
+
+    /// (item 9) The light list's turn, hazard and reversing lights: the records' design
+    /// intensities in their drawn colours with the switch; off, the text unchanged.
+    #[test]
+    fn car_lamp_master_signal_lights_are_the_records() {
+        let src = crate::wgsl!("agents_lamps.wgsl");
+        assert_eq!(with_car_lamp_master(false, || signal_lights_wgsl(src)), src, "off: the text as it is");
+        let on = with_car_lamp_master(true, || signal_lights_wgsl(src));
+        let s = SignalLights::records();
+        let l = lamps();
+        assert_eq!(s.turn_cd, l.number(Kind::TurnRear, "design_cd"));
+        assert_eq!((s.hazard_cd, s.reverse_cd), (2.0 * s.turn_cd, 2.0 * l.number(Kind::Reverse, "design_cd")));
+        assert!(s.amber == emitted(Kind::TurnRear, 1.0) && s.white == emitted(Kind::Reverse, 1.0));
+        for x in [s.turn_cd, s.hazard_cd, s.reverse_cd] {
+            assert!(on.contains(&format!("{:?}", x as f32)), "{x} cd in the light list");
+        }
+        assert!(!on.contains("select(160.0, 240.0, hazards)") && !on.contains("scale_cd * 340.0"));
+        eprintln!("car lamp master light list: turn {} cd, hazards {} cd, reversing {} cd (were 160, 240, 340)", s.turn_cd, s.hazard_cd, s.reverse_cd);
     }
 }
