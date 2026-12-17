@@ -89,6 +89,11 @@
           "source": "Sullivan and Flannagan, UMTRI-2000-7 (2000), p. 9: a red LED at (.680, .320), a filtered incandescent matched to it at (.678, .320)",
           "note": "J578 red; inside the box (y 0.01 under 0.33, x + y 0.02 over 0.98) and the Display P3 red primary itself. An AlInGaP lamp of 617 nm dominant (Lumileds DS59 Table 2) converts to about (0.685, 0.315), also inside"
         },
+        "chromaticity_xy_rec709": {
+          "value": [0.6386, 0.3292],
+          "source": "derived: chromaticity_xy brought onto Rec. 709's edge at its own Oklab lightness and hue (Ottosson 2020), its chroma cut to the most the edge holds; eo-agents car_lamps.rs into_rec709 works it out at read and checks this figure",
+          "note": "the colour the renderer draws (--car-lamp-master; plan 7.1 item 4): no Rec. 709 colour is J578 red or amber, and with every lamp colour that enters the shaders inside the working gamut no light sum makes a pixel negative. The measured colour stays chromaticity_xy; Display P3 output (an owner decision) would draw nearer it"
+        },
         "test_points": {
           "value": [-20, 5, 0.3, 18, 1, -20, -5, 0.3, 0, 1, -5, 10, 0.4, 18, 1, -5, -10, 0.4, 0, 1, -10, 5, 0.8, 18, 2, -10, 0, 0.8, 18, 2, -10, -5, 0.8, 0, 2, 0, 5, 1.8, 18, 3, -5, 0, 2.0, 18, 3, 0, 0, 2.0, 18, 3, 5, 0, 2.0, 18, 3, 0, -5, 1.8, 0, 3, 10, 5, 0.8, 18, 4, 10, 0, 0.8, 18, 4, 10, -5, 0.8, 0, 4, 5, 10, 0.4, 18, 5, 5, -10, 0.4, 0, 5, 20, 5, 0.3, 18, 5, 20, -5, 0.3, 0, 5],
           "note": "(h, v, min cd, max cd, group), 0 = none"
@@ -128,6 +133,11 @@
           "value": [0.68, 0.32],
           "source": "Sullivan and Flannagan, UMTRI-2000-7 (2000), p. 9: a red LED at (.680, .320), a filtered incandescent matched to it at (.678, .320)",
           "note": "J578 red; inside the box (y 0.01 under 0.33, x + y 0.02 over 0.98) and the Display P3 red primary itself. An AlInGaP lamp of 617 nm dominant (Lumileds DS59 Table 2) converts to about (0.685, 0.315), also inside"
+        },
+        "chromaticity_xy_rec709": {
+          "value": [0.6386, 0.3292],
+          "source": "derived: chromaticity_xy brought onto Rec. 709's edge at its own Oklab lightness and hue (Ottosson 2020), its chroma cut to the most the edge holds; eo-agents car_lamps.rs into_rec709 works it out at read and checks this figure",
+          "note": "the colour the renderer draws (--car-lamp-master; plan 7.1 item 4): no Rec. 709 colour is J578 red or amber, and with every lamp colour that enters the shaders inside the working gamut no light sum makes a pixel negative. The measured colour stays chromaticity_xy; Display P3 output (an owner decision) would draw nearer it"
         },
         "test_points": {
           "value": [-20, 5, 10, 0, 1, -20, -5, 10, 0, 1, -5, 10, 16, 0, 1, -5, -10, 16, 0, 1, -10, 5, 30, 0, 2, -10, 0, 40, 0, 2, -10, -5, 30, 0, 2, 0, 5, 70, 0, 3, -5, 0, 80, 0, 3, 0, 0, 80, 0, 3, 5, 0, 80, 0, 3, 0, -5, 70, 0, 3, 10, 5, 30, 0, 4, 10, 0, 40, 0, 4, 10, -5, 30, 0, 4, 5, 10, 16, 0, 5, 5, -10, 16, 0, 5, 20, 5, 10, 0, 5, 20, -5, 10, 0, 5],
@@ -175,6 +185,11 @@
           "source": "Sullivan and Flannagan, UMTRI-2000-7 (2000), p. 9: a red LED at (.680, .320), a filtered incandescent matched to it at (.678, .320)",
           "note": "J578 red; inside the box (y 0.01 under 0.33, x + y 0.02 over 0.98) and the Display P3 red primary itself. An AlInGaP lamp of 617 nm dominant (Lumileds DS59 Table 2) converts to about (0.685, 0.315), also inside"
         },
+        "chromaticity_xy_rec709": {
+          "value": [0.6386, 0.3292],
+          "source": "derived: chromaticity_xy brought onto Rec. 709's edge at its own Oklab lightness and hue (Ottosson 2020), its chroma cut to the most the edge holds; eo-agents car_lamps.rs into_rec709 works it out at read and checks this figure",
+          "note": "the colour the renderer draws (--car-lamp-master; plan 7.1 item 4): no Rec. 709 colour is J578 red or amber, and with every lamp colour that enters the shaders inside the working gamut no light sum makes a pixel negative. The measured colour stays chromaticity_xy; Display P3 output (an owner decision) would draw nearer it"
+        },
         "test_points": {
           "value": [0, 5, 25, 0, 1, -5, 0, 25, 0, 1, 0, 0, 25, 0, 1, 5, 0, 25, 0, 1, 0, -5, 25, 0, 1, 5, 5, 25, 0, 2, 10, 5, 16, 0, 2, 10, 0, 16, 0, 2, 10, -5, 16, 0, 2, 5, -5, 25, 0, 2, -5, 5, 25, 0, 3, -10, 5, 16, 0, 3, -10, 0, 16, 0, 3, -10, -5, 16, 0, 3, -5, -5, 25, 0, 3, -10, 10, 8, 0, 4, 0, 10, 16, 0, 4, 10, 10, 8, 0, 4],
           "note": "(h, v, min cd, max cd, group), 0 = none"
@@ -216,6 +231,11 @@
           "value": [0.572, 0.427],
           "source": "Sullivan and Flannagan, UMTRI-2000-7 (2000), p. 11: an amber LED at [.572, .427], an incandescent amber at [.573, .423]",
           "note": "J578 amber; outside Display P3 and Rec. 2020 (near the spectral locus): mapped toward D65 onto P3 it lands at about (0.564, 0.424), still inside J578 (CM6 design, plan 6.2)"
+        },
+        "chromaticity_xy_rec709": {
+          "value": [0.5271, 0.4197],
+          "source": "derived: chromaticity_xy brought onto Rec. 709's edge at its own Oklab lightness and hue (Ottosson 2020), its chroma cut to the most the edge holds; eo-agents car_lamps.rs into_rec709 works it out at read and checks this figure",
+          "note": "the colour the renderer draws (--car-lamp-master; plan 7.1 item 4): no Rec. 709 colour is J578 red or amber, and with every lamp colour that enters the shaders inside the working gamut no light sum makes a pixel negative. The measured colour stays chromaticity_xy; Display P3 output (an owner decision) would draw nearer it"
         },
         "test_points": {
           "value": [-20, 5, 25, 0, 1, -20, -5, 25, 0, 1, -5, 10, 40, 0, 1, -5, -10, 40, 0, 1, -10, 5, 75, 0, 2, -10, 0, 100, 0, 2, -10, -5, 75, 0, 2, 0, 5, 175, 0, 3, -5, 0, 200, 0, 3, 0, 0, 200, 0, 3, 5, 0, 200, 0, 3, 0, -5, 175, 0, 3, 10, 5, 75, 0, 4, 10, 0, 100, 0, 4, 10, -5, 75, 0, 4, 5, 10, 40, 0, 5, 5, -10, 40, 0, 5, 20, 5, 25, 0, 5, 20, -5, 25, 0, 5],
@@ -259,6 +279,11 @@
           "source": "Sullivan and Flannagan, UMTRI-2000-7 (2000), p. 11: an amber LED at [.572, .427], an incandescent amber at [.573, .423]",
           "note": "J578 amber; outside Display P3 and Rec. 2020 (near the spectral locus): mapped toward D65 onto P3 it lands at about (0.564, 0.424), still inside J578 (CM6 design, plan 6.2)"
         },
+        "chromaticity_xy_rec709": {
+          "value": [0.5271, 0.4197],
+          "source": "derived: chromaticity_xy brought onto Rec. 709's edge at its own Oklab lightness and hue (Ottosson 2020), its chroma cut to the most the edge holds; eo-agents car_lamps.rs into_rec709 works it out at read and checks this figure",
+          "note": "the colour the renderer draws (--car-lamp-master; plan 7.1 item 4): no Rec. 709 colour is J578 red or amber, and with every lamp colour that enters the shaders inside the working gamut no light sum makes a pixel negative. The measured colour stays chromaticity_xy; Display P3 output (an owner decision) would draw nearer it"
+        },
         "test_points": {
           "value": [-20, 5, 15, 0, 1, -20, -5, 15, 0, 1, -5, 10, 26, 0, 1, -5, -10, 26, 0, 1, -10, 5, 50, 0, 2, -10, 0, 65, 0, 2, -10, -5, 50, 0, 2, 0, 5, 110, 0, 3, -5, 0, 130, 0, 3, 0, 0, 130, 0, 3, 5, 0, 130, 0, 3, 0, -5, 110, 0, 3, 10, 5, 50, 0, 4, 10, 0, 65, 0, 4, 10, -5, 50, 0, 4, 5, 10, 26, 0, 5, 5, -10, 26, 0, 5, 20, 5, 15, 0, 5, 20, -5, 15, 0, 5],
           "note": "(h, v, min cd, max cd, group), 0 = none; passenger-car values (before the slash)"
@@ -301,6 +326,11 @@
           "source": "Sullivan and Flannagan, UMTRI-2000-7 (2000), p. 11: an amber LED at [.572, .427], an incandescent amber at [.573, .423]",
           "note": "J578 amber; outside Display P3 and Rec. 2020 (near the spectral locus): mapped toward D65 onto P3 it lands at about (0.564, 0.424), still inside J578 (CM6 design, plan 6.2)"
         },
+        "chromaticity_xy_rec709": {
+          "value": [0.5271, 0.4197],
+          "source": "derived: chromaticity_xy brought onto Rec. 709's edge at its own Oklab lightness and hue (Ottosson 2020), its chroma cut to the most the edge holds; eo-agents car_lamps.rs into_rec709 works it out at read and checks this figure",
+          "note": "the colour the renderer draws (--car-lamp-master; plan 7.1 item 4): no Rec. 709 colour is J578 red or amber, and with every lamp colour that enters the shaders inside the working gamut no light sum makes a pixel negative. The measured colour stays chromaticity_xy; Display P3 output (an owner decision) would draw nearer it"
+        },
         "test_points": {
           "value": [-45, 10, 0.62, 0, 0, 0, 10, 0.62, 0, 0, 45, 10, 0.62, 0, 0, -45, 0, 0.62, 0, 0, 0, 0, 0.62, 0, 0, 45, 0, 0.62, 0, 0, -45, -10, 0.62, 0, 0, 0, -10, 0.62, 0, 0, 45, -10, 0.62, 0, 0],
           "note": "(h, v, min cd, max cd, group): 45L, V, 45R at 10U, H, 10D"
@@ -329,6 +359,11 @@
           "value": [0.68, 0.32],
           "source": "Sullivan and Flannagan, UMTRI-2000-7 (2000), p. 9: a red LED at (.680, .320), a filtered incandescent matched to it at (.678, .320)",
           "note": "J578 red; inside the box (y 0.01 under 0.33, x + y 0.02 over 0.98) and the Display P3 red primary itself. An AlInGaP lamp of 617 nm dominant (Lumileds DS59 Table 2) converts to about (0.685, 0.315), also inside"
+        },
+        "chromaticity_xy_rec709": {
+          "value": [0.6386, 0.3292],
+          "source": "derived: chromaticity_xy brought onto Rec. 709's edge at its own Oklab lightness and hue (Ottosson 2020), its chroma cut to the most the edge holds; eo-agents car_lamps.rs into_rec709 works it out at read and checks this figure",
+          "note": "the colour the renderer draws (--car-lamp-master; plan 7.1 item 4): no Rec. 709 colour is J578 red or amber, and with every lamp colour that enters the shaders inside the working gamut no light sum makes a pixel negative. The measured colour stays chromaticity_xy; Display P3 output (an owner decision) would draw nearer it"
         },
         "test_points": {
           "value": [-45, 10, 0.25, 0, 0, 0, 10, 0.25, 0, 0, 45, 10, 0.25, 0, 0, -45, 0, 0.25, 0, 0, 0, 0, 0.25, 0, 0, 45, 0, 0.25, 0, 0, -45, -10, 0.25, 0, 0, 0, -10, 0.25, 0, 0, 45, -10, 0.25, 0, 0],
@@ -422,6 +457,11 @@
           "value": [0.572, 0.427],
           "source": "Sullivan and Flannagan, UMTRI-2000-7 (2000), p. 11: an amber LED at [.572, .427], an incandescent amber at [.573, .423]",
           "note": "J578 amber; outside Display P3 and Rec. 2020 (near the spectral locus): mapped toward D65 onto P3 it lands at about (0.564, 0.424), still inside J578 (CM6 design, plan 6.2)"
+        },
+        "chromaticity_xy_rec709": {
+          "value": [0.5271, 0.4197],
+          "source": "derived: chromaticity_xy brought onto Rec. 709's edge at its own Oklab lightness and hue (Ottosson 2020), its chroma cut to the most the edge holds; eo-agents car_lamps.rs into_rec709 works it out at read and checks this figure",
+          "note": "the colour the renderer draws (--car-lamp-master; plan 7.1 item 4): no Rec. 709 colour is J578 red or amber, and with every lamp colour that enters the shaders inside the working gamut no light sum makes a pixel negative. The measured colour stays chromaticity_xy; Display P3 output (an owner decision) would draw nearer it"
         },
         "test_points": {
           "value": [-20, 5, 0.4, 125, 1, -20, -5, 0.4, 250, 1, -5, 10, 0.8, 125, 1, -5, -10, 0.8, 250, 1, -10, 5, 0.8, 125, 2, -10, 0, 1.4, 125, 2, -10, -5, 0.8, 250, 2, 0, 5, 2.8, 125, 3, -5, 0, 3.6, 125, 3, 0, 0, 4.0, 125, 3, 5, 0, 3.6, 125, 3, 0, -5, 2.8, 250, 3, 10, 5, 0.8, 125, 4, 10, 0, 1.4, 125, 4, 10, -5, 0.8, 250, 4, 5, 10, 0.8, 125, 5, 5, -10, 0.8, 250, 5, 20, 5, 0.4, 125, 5, 20, -5, 0.4, 250, 5],

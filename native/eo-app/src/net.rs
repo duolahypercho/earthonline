@@ -543,6 +543,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--car-damage" | "--no-car-damage" => eo_player::damage::set_car_damage(s == "--car-damage"),
             // (`--car-wear`, render-only) the fleet bodies' baked masks (eo-render `car_wear::set_car_wear`)
             "--car-wear" | "--no-car-wear" => eo_render::car_wear::set_car_wear(s == "--car-wear"),
+            // (`--car-decals`, render-only) the cars' stickers (eo-render `car_decals::set_car_decals`)
+            "--car-decals" | "--no-car-decals" => eo_render::car_decals::set_car_decals(s == "--car-decals"),
             "--no-vsync" => a.vsync = false,
             "--hdr" => a.hdr = true,
             "--no-hdr" => a.hdr = false,

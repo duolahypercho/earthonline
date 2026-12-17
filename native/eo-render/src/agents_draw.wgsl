@@ -399,14 +399,6 @@ fn ag_lamp_night() -> f32 {
     return ag.lamp_misc.x;
 }
 
-// sf:CAR_LAMP_MASTER+
-// (`--car-lamp-master`) The brighter of two lamp colours by luminance: a per-channel max
-// would clip a lawful red's or amber's negative parts (linear Rec. 709, plan 7.1 item 3).
-fn ag_lamp_brighter(a: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
-    let w = vec3<f32>(0.2126, 0.7152, 0.0722);
-    return select(a, b, dot(b, w) > dot(a, w));
-}
-// sf:end
 // The lamp channels (`heroLampState` with `HERO_LAMP`): intensity for the
 // agent's state between the day and night values (`--car-lamps`: none on a
 // parked car).
@@ -537,11 +529,7 @@ fn ag_sig_lamp_eval(agent_idx: u32, mflags: u32, local_x: f32, base_em: vec3<f32
         select(0.0, max(select(0.0, tail_i, auto_head), select(0.0, brake_i, braking)), (mflags & AG_M_TAIL) != 0u && !parked),
         select(0.0, brake_i * 1.15, (mflags & AG_M_BRAKE) != 0u && braking),
     );
-// sf:CAR_SIGNALS&!CAR_LAMP_MASTER+
     out = max(out, AG_CAR_LED_RED * red_i);
-// sf:CAR_SIGNALS&CAR_LAMP_MASTER+
-    out = ag_lamp_brighter(out, AG_CAR_LED_RED * red_i);
-// sf:CAR_SIGNALS+
     let white_i = max(
         select(0.0, head_i, (mflags & AG_M_HEAD) != 0u && auto_head),
         max(
@@ -549,17 +537,10 @@ fn ag_sig_lamp_eval(agent_idx: u32, mflags: u32, local_x: f32, base_em: vec3<f32
             select(0.0, mix(ag.lamp_head.x * 0.48, ag.lamp_head.y * 0.42, night), (mflags & AG_M_REVERSE) != 0u && reversing),
         ),
     );
-// sf:CAR_SIGNALS&!CAR_LAMP_MASTER+
     out = max(out, vec3<f32>(0.93, 0.97, 1.10) * white_i);
     if ((mflags & AG_M_INDICATOR) != 0u && ind_on) {
         out = max(out, AG_CAR_LED_AMBER * (ind_i * 1.25 * ag_sig_blink(flags, ag_agents[agent_idx].color, ag_agents[agent_idx].model)));
     }
-// sf:CAR_SIGNALS&CAR_LAMP_MASTER+
-    out = ag_lamp_brighter(out, vec3<f32>(0.93, 0.97, 1.10) * white_i);
-    if ((mflags & AG_M_INDICATOR) != 0u && ind_on) {
-        out = ag_lamp_brighter(out, AG_CAR_LED_AMBER * (ind_i * 1.25 * ag_sig_blink(flags, ag_agents[agent_idx].color, ag_agents[agent_idx].model)));
-    }
-// sf:CAR_SIGNALS+
     let typed = (mflags & (AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE)) != 0u;
     return select(select(vec3<f32>(0.0), base_em, !parked), out, typed);
 }
@@ -1113,12 +1094,27 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
         if (SF_CAR_SIGNALS && ag_car_signals_on() && ag_pipe_cars()) {
             em = ag_sig_lamp_eval(in.agent, m.flags, in.local.x, m.emissive.rgb);
         }
+// sf:CAR_LAMP_MASTER+
+        // (`--car-lamp-master`, item 6) a signal lens from its tables
+        let lm_on = (m.flags & AG_LM_SIGNAL) != 0u && (m.flags & (AG_M_HEAD | AG_M_DRL)) == 0u;
+        if (lm_on) {
+            var st = ag_lm_state(a, in.local.x);
+// sf:CAR_SIGNALS&CAR_LAMP_MASTER+
+            if (SF_CAR_SIGNALS && ag_car_signals_on() && ag_pipe_cars()) {
+                st = ag_lm_state_signals(in.agent, in.local.x);
+            }
+// sf:CAR_LAMP_MASTER+
+            em = ag_lm_emit(a, m.flags, in.local, v, st);
+        }
 // sf:end
         // (`--garage-enclosure`) Parked vehicles inside covered parking garages keep tail/brake/head
         // lamps off at night even when `--car-lamps` is off or `--car-signals` is active.
         if (look.lx[17].w > 0.0 && ((a.flags & AG_FLAG_PARKED) != 0u || ag_car_parked(a))) {
             em = vec3<f32>(0.0);
         }
+// sf:CAR_LAMP_MASTER+
+        let lm_em = em; // the tables' luminance, kept past the looks' recolours below
+// sf:end
         if (SF_AAA_BRDF) {
             let night_l = max(1.0 - smoothstep(-0.04, 0.08, look.sun.y), ag_lamp_night());
             if (night_l > 0.02) {
@@ -1160,6 +1156,17 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
                 em *= exp(-vec3f(0.04,0.61,0.87)*(1.-facing));
             }
         }
+// sf:CAR_LAMP_MASTER+
+        if (lm_on && m.layer != -3 && m.layer != -4) {
+            em = lm_em;
+        }
+        if ((m.flags & AG_M_HEAD) != 0u) {
+            // (item 10) the light through the car's aged cover; the cover's own look, twice through
+            let cover = ag_lm_cover(a);
+            em = em * cover;
+            s.albedo = s.albedo * cover * cover;
+        }
+// sf:end
         m.emissive = vec4<f32>(em, 0.0);
     }
 // sf:BRUSHED_METAL+
@@ -1814,6 +1821,7 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         sky_coat_rough = g.s.rough;
     }
     // CAR_WEAR_SURFACE
+    // CAR_DECALS_SURFACE
     // (`--people-shading`) a person's skin, cloth and hair; compiled out without it.
     let is_person_model = ag_pipe_people() && ag_models[ag_agents[in.agent].model].model_class == AG_PERSON;
     let is_person = is_person_model && (g.m.flags & AG_M_ATLAS) != 0u; // (`AG_PIPE`)
@@ -2409,6 +2417,126 @@ const AG_CAR_LOW_BEAM_CD: f32 = 20000.0;
 const AG_CAR_HIGH_BEAM_CD: f32 = 50000.0;
 const AG_CAR_REAR_LENS_M2: f32 = 0.0125;
 const AG_CAR_PLATE_LX: f32 = 16.0;
+
+// (plan 7.1 item 6) The signal lamps (tail, stop, turn, reverse) photometric: a lens's
+// luminance toward the eye is its table's intensity there (`ag_lm_cd`, car_lamp_master.rs
+// `wgsl`) over its lit lens seen from there, `I(h, v) / (A cos)`, in the frame's radiance
+// units (`ag_lm_units`, the street signals' day-to-night scale), in its record's colour as
+// drawn. `A` is the body's own lens (`ag_lm_area`, measured from its mesh at load, group 2
+// binding 17 with `--car-materials`), else the records' rear lens. Headlamps and running
+// lamps keep `ag_lamp`'s.
+const AG_LM_SIGNAL: u32 = AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_REVERSE;
+// sf:CAR_LAMP_AREAS+
+@group(2) @binding(17) var ag_lm_areas: texture_2d<f32>;
+// The model's lit lens per lamp (m^2, 0 where its mesh has none): texel 0 tail, stop, rear
+// turn, reverse; texel 1 front turn.
+fn ag_lm_area(model: u32, k: u32) -> vec4<f32> {
+    let t = model * 2u + k;
+    return textureLoad(ag_lm_areas, vec2<i32>(i32(t % AG_LM_AREAS_WIDE), i32(t / AG_LM_AREAS_WIDE)), 0);
+}
+// sf:CAR_LAMP_MASTER&!CAR_LAMP_AREAS+
+fn ag_lm_area(model: u32, k: u32) -> vec4<f32> {
+    return vec4<f32>(0.0);
+}
+// sf:CAR_LAMP_MASTER+
+
+// Radiance units per cd/m^2: the day's, rising to the night rig's (props_draw.wgsl `pr_sl_units`).
+fn ag_lm_units() -> f32 {
+    let w = clamp(max(skyu.night.x, skyu.night.z), 0.0, 1.0);
+    return AG_LM_DAY_UNITS * pow(max(skyu.bloom_w2.z / AG_LM_DAY_UNITS, 1.0), w);
+}
+
+// The LEDs' structure (`ag_car_led`) at unit mean, so the lens keeps its luminance.
+fn ag_lm_led(p: vec2<f32>, px: f32) -> f32 {
+    let keep = 1.0 - smoothstep(0.3, 0.7, px / AG_CAR_LED_PITCH);
+    return ag_car_led(p, px) / mix(1.0, AG_LM_LED_MEAN, keep);
+}
+
+// How far each signal is lit (0 to 1) as `ag_lamp` works them: x the tail lamps (with the
+// night), y the stop, z this side's indicator, w the reversing lamps; none on a parked car.
+fn ag_lm_state(a: AgAgent, local_x: f32) -> vec4<f32> {
+    if (SF_CAR_LAMPS && ag_lamps_off) {
+        return vec4<f32>(0.0);
+    }
+    let left = local_x > 0.0; // +x is the body's left flank
+    let side = (left && (a.flags & AG_FLAG_TURN_LEFT) != 0u) || (!left && (a.flags & AG_FLAG_TURN_RIGHT) != 0u);
+    return vec4<f32>(
+        ag_lamp_night(),
+        select(0.0, 1.0, (a.flags & AG_FLAG_BRAKING) != 0u),
+        select(0.0, 1.0, (a.flags & AG_BLINK_ON) != 0u && side),
+        select(0.0, 1.0, (a.flags & AG_FLAG_REVERSE) != 0u),
+    );
+}
+
+// (item 10) A car's headlamp covers' light through against a new cover's: by its build
+// year's cohort (car/lamp-cover/headlamp-age), clear until the cover yellows. The build
+// year is a plain stand-in until CM3's car state: 1990 to 2025 by the car's paint and model.
+fn ag_lm_cover(a: AgAgent) -> vec3<f32> {
+    let year = 1990.0 + f32(((a.color * 2654435761u) ^ (a.model * 40503u)) >> 16u) % 36.0;
+    if (year > AG_LM_YEAR_NOW - AG_LM_COVER_ONSET || year > AG_LM_COVER_LAST.z) {
+        return vec3<f32>(1.0);
+    }
+    return AG_LM_COVER[select(select(2u, 1u, year <= AG_LM_COVER_LAST.y), 0u, year <= AG_LM_COVER_LAST.x)];
+}
+
+// A signal lens's emission toward the eye `v` (world): its lamps lit by `st` (`ag_lm_state`),
+// each its table's intensity toward the eye over the lit lens seen from there.
+fn ag_lm_emit(a: AgAgent, mflags: u32, local: vec3<f32>, v: vec3<f32>, st: vec4<f32>) -> vec3<f32> {
+    let md = ag_models[a.model];
+    let front = local.z > md.center.z;
+    let e = ag_rotate(vec4<f32>(-a.rot.xyz, a.rot.w), v); // the eye's direction in the body's frame
+    let along = select(-e.z, e.z, front); // the cosine off the lamp's axis (rear -z, front +z)
+    let h = degrees(atan2(e.x, max(along, 1e-4)));
+    let vd = degrees(asin(clamp(e.y, -1.0, 1.0)));
+    let s2 = a.scale * a.scale;
+    let r = ag_lm_area(a.model, 0u) * s2;
+    let tail_a = select(AG_CAR_REAR_LENS_M2, r.x, r.x > 0.0);
+    // cd to radiance over 1 m^2 of lens seen from the eye (the lens never thinner than at 78 deg)
+    let k = ag_lm_units() / max(along, 0.2);
+    var out = vec3<f32>(0.0);
+    // (item 7) the high-mounted stop lamp: a tail lens on the centre line above the others
+    // (car_lamp_master.rs `lamp_areas`), lit with the stop only
+    let c = ag_lm_area(a.model, 1u);
+    if (!front && (mflags & AG_M_TAIL) != 0u && c.y > 0.0 && abs(local.x) <= c.w + 0.01 && local.y >= c.z - 0.01) {
+        return AG_LM_RED * (st.y * ag_lm_cd(5u, h, vd) * k / (c.y * s2));
+    }
+    if (!front && (mflags & AG_M_TAIL) != 0u) {
+        // the tail lens lights for the stop where the body has no stop lens of its own
+        let stop = select(0.0, st.y * ag_lm_cd(1u, h, vd), r.y <= 0.0);
+        out = max(out, AG_LM_RED * (max(st.x * ag_lm_cd(0u, h, vd), stop) * k / tail_a));
+    }
+    if (!front && (mflags & AG_M_BRAKE) != 0u) {
+        out = max(out, AG_LM_RED * (st.y * ag_lm_cd(1u, h, vd) * k / select(tail_a, r.y, r.y > 0.0)));
+    }
+    if ((mflags & AG_M_INDICATOR) != 0u) {
+        let fa = c.x * s2;
+        let ind_a = select(select(tail_a, r.z, r.z > 0.0), select(AG_CAR_REAR_LENS_M2, fa, fa > 0.0), front);
+        out = max(out, AG_LM_AMBER * (st.z * ag_lm_cd(select(3u, 2u, front), h, vd) * k / ind_a));
+    }
+    if (!front && (mflags & AG_M_REVERSE) != 0u) {
+        out = max(out, AG_LM_WHITE * (st.w * ag_lm_cd(4u, h, vd) * k / select(tail_a, r.w, r.w > 0.0)));
+    }
+    return out;
+}
+// sf:CAR_SIGNALS&CAR_LAMP_MASTER+
+
+// `ag_lm_state` as `--car-signals` works the lamps (`ag_sig_lamp_eval`'s rules): parked cars
+// dark but for the hazards, the tail lamps with the automatic headlamps, the flasher's blink.
+fn ag_lm_state_signals(agent_idx: u32, local_x: f32) -> vec4<f32> {
+    let a = ag_agents[agent_idx];
+    let parked = ag_sig_parked(a.flags, a.speed, a.anim);
+    let hazards = (a.flags & (AG_FLAG_TURN_LEFT | AG_FLAG_TURN_RIGHT)) == (AG_FLAG_TURN_LEFT | AG_FLAG_TURN_RIGHT);
+    let rain_head = sky_on(skyu.flags.x, SKY_WET) && skyu.wet.x > 0.15;
+    let auto_head = !parked && (((a.flags & AG_FLAG_HEADLAMPS) != 0u) || (skyu.night.w > 0.0) || (a.flags & AG_IN_BORE) != 0u || rain_head);
+    let left = local_x > 0.0;
+    let ind_on = hazards || (!parked && ((left && (a.flags & AG_FLAG_TURN_LEFT) != 0u) || (!left && (a.flags & AG_FLAG_TURN_RIGHT) != 0u)));
+    return vec4<f32>(
+        select(0.0, 1.0, auto_head),
+        select(0.0, 1.0, !parked && (a.flags & AG_FLAG_BRAKING) != 0u),
+        select(0.0, ag_sig_blink(a.flags, a.color, a.model), ind_on),
+        select(0.0, 1.0, !parked && (a.flags & AG_FLAG_REVERSE) != 0u),
+    );
+}
 // sf:end
 
 struct AgCarD {
@@ -2658,7 +2786,8 @@ fn ag_car_plate(uv: vec2<f32>, duv: vec2<f32>, h: f32, dirt: f32, rear: bool) ->
         c = mix(c, AG_CAR_PLATE_RED, mix(0.45, smoothstep(0.45, 0.7, wave), keep) * smoothstep(0.76, 0.79, uv.y) * (1.0 - smoothstep(0.87, 0.9, uv.y)));
     }
     // The registration sticker on the rear plate's top right corner (the year's colour).
-    if (rear && uv.x > 0.8 && uv.x < 0.93 && uv.y > 0.74 && uv.y < 0.92) {
+    // (`--car-decals`: its stickers in place of this box, car_decals.wgsl `ag_decal_plate`)
+    if (rear /* CAR_DECALS_YEAR_BOX */ && uv.x > 0.8 && uv.x < 0.93 && uv.y > 0.74 && uv.y < 0.92) {
         let yc = floor(h * 5.0);
         c = select(select(select(vec3<f32>(0.6, 0.25, 0.02), vec3<f32>(0.02, 0.18, 0.5), yc < 1.0), vec3<f32>(0.5, 0.42, 0.02), yc > 3.0), vec3<f32>(0.03, 0.3, 0.06), yc == 2.0);
         r = 0.35;
@@ -3171,6 +3300,19 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             hold = min(1.0, white / max(ag.lamp_tail.w * look.key.w, 1e-4));
         }
         let face = select(local.zy, local.xy, abs(nb.z) > 0.5);
+// sf:CAR_LAMP_MASTER+
+        if ((base.flags & AG_LM_SIGNAL) != 0u && (base.flags & (AG_M_HEAD | AG_M_DRL)) == 0u) {
+            // (`--car-lamp-master`) the tables' colour and luminance, the LEDs' structure at unit mean
+            (*g).m.emissive = vec4<f32>((*g).m.emissive.rgb * ag_lm_led(face, d.px), 0.0);
+            return k;
+        }
+        if ((base.flags & AG_M_HEAD) != 0u) {
+            // (item 10) the aged cover's hue kept through the LEDs' colour (its loss is in `i` already)
+            let cover = ag_lm_cover(a);
+            (*g).m.emissive = vec4<f32>(col * i * hold * ag_car_led(face, d.px) * (cover / max(max(cover.r, cover.g), cover.b)), 0.0);
+            return k;
+        }
+// sf:end
         (*g).m.emissive = vec4<f32>(col * i * hold * ag_car_led(face, d.px), 0.0);
         return k;
     }
@@ -3594,6 +3736,12 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
                 // the plate lamp, lit with the tail lamps.
                 let tail = mix(ag.lamp_tail.x, ag.lamp_tail.y, ag_lamp_night());
                 (*g).m.emissive = vec4<f32>(p.rgb * tail * AG_CAR_PLATE_LAMP, 0.0);
+// sf:CAR_LAMP_MASTER+
+                // (`--car-lamp-master`, item 8) the plate under its lamp's illuminance (the
+                // record's design, `AG_CAR_PLATE_LX`: twice FMVSS 108 S7.7.13.2's 8 lx), a diffuse
+                // face's luminance E rho / pi, lit with the tail lamps
+                (*g).m.emissive = vec4<f32>(p.rgb * (ag_lamp_night() * AG_CAR_PLATE_LX / 3.14159265 * ag_lm_units()), 0.0);
+// sf:end
             }
         }
         case 5u, 10u: {

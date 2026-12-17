@@ -45,6 +45,8 @@ pub static SHADER_SETS: &[(&str, fn() -> &'static str)] = &[
     // (declared in agents_draw.wgsl's `--car-wheel-master` blocks only)
     ("car-wheels.json", super::treads::wheels_text),
     ("car-calipers.json", super::treads::calipers_text),
+    // (CM9) the stickers: `AG_CAR_DECAL_*` (declared in car_decals.wgsl, appended with `--car-decals` alone)
+    ("car-decals.json", || super::decals::CAR_DECALS),
 ];
 
 /// A checked table: its text, its records and the instances they give.

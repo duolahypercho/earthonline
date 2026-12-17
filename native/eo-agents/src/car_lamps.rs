@@ -176,6 +176,76 @@ impl Lamp {
     pub fn rec709_unit(&self) -> [f64; 3] {
         REC709.rgb(self.xy, 1.0)
     }
+
+    /// (`--car-lamp-master`) The colour the renderer draws: `rec709_unit` brought into
+    /// Rec. 709 once, here (`into_rec709`: onto the gamut's edge at its own Oklab lightness
+    /// and hue), at unit luminance again. Every lamp colour entering the shaders is in the
+    /// working gamut, so no light sum turns a pixel negative; the record keeps both
+    /// (`chromaticity_xy` measured, `chromaticity_xy_rec709` drawn). White is as it is.
+    pub fn rec709_drawn(&self) -> [f64; 3] {
+        let c = into_rec709(self.rec709_unit());
+        let row = REC709.to_xyz()[1];
+        let y = row[0] * c[0] + row[1] * c[1] + row[2] * c[2];
+        c.map(|v| v / y)
+    }
+}
+
+/// Linear Rec. 709 to Oklab (Ottosson 2020, his matrices).
+pub fn oklab(c: [f64; 3]) -> [f64; 3] {
+    let lms = [
+        0.4122214708 * c[0] + 0.5363325363 * c[1] + 0.0514459929 * c[2],
+        0.2119034982 * c[0] + 0.6806995451 * c[1] + 0.1073969566 * c[2],
+        0.0883024619 * c[0] + 0.2817188376 * c[1] + 0.6299787005 * c[2],
+    ];
+    let [l, m, s] = lms.map(f64::cbrt);
+    [
+        0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+        1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+        0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+    ]
+}
+
+/// Oklab to linear Rec. 709.
+pub fn oklab_inv(lab: [f64; 3]) -> [f64; 3] {
+    let [ll, a, b] = lab;
+    let l = (ll + 0.3963377774 * a + 0.2158037573 * b).powi(3);
+    let m = (ll - 0.1055613458 * a - 0.0638541728 * b).powi(3);
+    let s = (ll - 0.0894841775 * a - 1.2914855480 * b).powi(3);
+    [
+        4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+        -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+        -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s,
+    ]
+}
+
+/// Oklab hue (degrees) and chroma.
+pub fn oklab_hue(c: [f64; 3]) -> (f64, f64) {
+    let [_, a, b] = oklab(c);
+    (b.atan2(a).to_degrees(), a.hypot(b))
+}
+
+/// A linear Rec. 709 colour brought onto the gamut's edge at its own Oklab lightness and
+/// hue, the chroma cut to the most the edge holds (a colour inside comes back as it is).
+/// Clamping each channel at 0 instead lifts J578 red's luminance 14% and turns J578
+/// amber's hue 7 degrees to orange; a straight line to the white point turns the red pink.
+pub fn into_rec709(c: [f64; 3]) -> [f64; 3] {
+    if c.iter().all(|&v| v >= 0.0) {
+        return c;
+    }
+    let lab = oklab(c);
+    if lab[0] <= 0.0 {
+        return [0.0; 3];
+    }
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..60 {
+        let s = 0.5 * (lo + hi);
+        if oklab_inv([lab[0], lab[1] * s, lab[2] * s]).iter().all(|&v| v >= 0.0) {
+            lo = s;
+        } else {
+            hi = s;
+        }
+    }
+    oklab_inv([lab[0], lab[1] * lo, lab[2] * lo]).map(|v| v.max(0.0))
 }
 
 /// The checked table.
@@ -245,6 +315,19 @@ pub fn load(text: &str) -> Result<Lamps> {
     for l in &out.lamps {
         let b = J578::read(&out.set, l.colour)?;
         ensure!(b.contains(l.xy), "{}: chromaticity {:?} outside J578 {:?}", l.kind.id(), l.xy, l.colour);
+        // the colour drawn: a measured colour outside Rec. 709 carries the drawn one, and it is `rec709_drawn`'s
+        let r = out.set.get(l.kind.id()).expect("read above");
+        let drawn = REC709.xy(l.rec709_drawn());
+        if REC709.contains(l.xy) {
+            ensure!(!r.params.contains_key("chromaticity_xy_rec709"), "{}: chromaticity_xy is inside Rec. 709, drawn as it is", r.id);
+        } else {
+            let rec = numbers(r, "chromaticity_xy_rec709").with_context(|| format!("{}: outside Rec. 709, the record names the colour drawn", r.id))?;
+            ensure!(
+                rec.len() == 2 && (rec[0] - drawn[0]).abs() < 5e-4 && (rec[1] - drawn[1]).abs() < 5e-4,
+                "{}: chromaticity_xy_rec709 {rec:?}, into_rec709 gives {drawn:?}",
+                r.id
+            );
+        }
     }
     Ok(out)
 }

@@ -23,7 +23,11 @@ fn shot(ctx: &eo_render::GpuContext, wear: bool, view: u32, top: u32, cars: Cars
         if cars == Cars::Play {
             assert!(a.car_receiver_ready(), "the play look draws the cars' opaque surfaces through the G-buffer receiver");
         }
+        let t0 = std::time::Instant::now();
         let failed = if wear { a.car_wear_preload(queue) } else { vec![] };
+        if wear {
+            eprintln!("car wear: the masks loaded in {:.2} s ({:?})", t0.elapsed().as_secs_f64(), a.car_wear_loaded());
+        }
         *out.borrow_mut() = (a.car_wear_loaded(), failed);
     });
     set_car_wear(false);
@@ -253,4 +257,77 @@ struct VOut { @builtin(position) p: vec4f, @location(0) @interpolate(flat) inst:
             assert!(p[2].abs_diff(411) <= 3 && p[3].abs_diff(554) <= 3, "barycentrics weigh the corners in index order: {p:?}");
         }
     }
+}
+
+/// (the resident lab) The lab's switches on for one test (`lab::keep_builders`: builders kept,
+/// pipelines and shader modules reused), so the masks and the sticker atlas load with their
+/// toggles off. Off again at the end, which drops the kept modules too: they are this test's
+/// device's, and the next test's device, from a new instance, can carry the same id.
+struct InTheLab;
+
+impl InTheLab {
+    fn on() -> Self {
+        eo_render::lab::keep_builders(true);
+        InTheLab
+    }
+}
+
+impl Drop for InTheLab {
+    fn drop(&mut self) {
+        eo_render::lab::keep_builders(false);
+    }
+}
+
+/// In the lab with `car_wear` and `car_decals` off, every masked body's masks and the atlas
+/// are on the GPU and the frames are the bytes drawn outside it. One test at a time (`ONE`):
+/// the lab's switches are the process's.
+fn off_frames_in_the_lab(cars: Cars) {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let outside = draw(&gpu(), cars, (320, 180), Pose::Row, &|_, _| {});
+    let _lab = InTheLab::on();
+    let ctx = gpu();
+    let inside = draw(&ctx, cars, (320, 180), Pose::Row, &|a, queue| {
+        let t0 = std::time::Instant::now();
+        let failed = a.car_wear_preload(queue);
+        let wear = t0.elapsed().as_secs_f64();
+        let note = a.car_decals_preload(queue);
+        let (wear_bytes, layers, bodies) = a.car_wear_loaded();
+        let (decal_bytes, atlas) = a.car_decals_loaded();
+        eprintln!(
+            "car wear, {} in the lab: masks {layers} of {bodies} bodies, {:.1} MB in {wear:.2} s; stickers {:.1} MB in {:.2} s",
+            module(cars),
+            wear_bytes as f64 / 1e6,
+            decal_bytes as f64 / 1e6,
+            t0.elapsed().as_secs_f64() - wear
+        );
+        assert!(failed.is_empty(), "every body's masks load: {failed:?}");
+        assert!(layers > 0 && layers == bodies, "the lab loads every masked body's masks");
+        assert!(atlas, "the lab loads the sticker atlas: {note:?}");
+    });
+    for (n, hour) in HOURS.iter().enumerate() {
+        let name = format!("{}-{hour}h.hdr", module(cars));
+        let differ = differing(&outside[n].0, &inside[n].0);
+        eprintln!("car wear, {name}: {} of {} pixels differ in the lab", differ.len(), inside[n].0.len() / 8);
+        assert!(differ.is_empty(), "{name}: the lab with the toggles off draws the bytes drawn outside it");
+    }
+}
+
+#[test]
+fn car_wear_off_frames_in_the_lab_of_the_cars_own_module() {
+    off_frames_in_the_lab(Cars::Own);
+}
+
+#[test]
+fn car_wear_off_frames_in_the_lab_of_the_mixed_module() {
+    off_frames_in_the_lab(Cars::Mixed);
+}
+
+#[test]
+fn car_wear_off_frames_in_the_lab_of_the_traced_cars() {
+    off_frames_in_the_lab(Cars::Traced);
+}
+
+#[test]
+fn car_wear_off_frames_in_the_lab_of_the_play_look() {
+    off_frames_in_the_lab(Cars::Play);
 }

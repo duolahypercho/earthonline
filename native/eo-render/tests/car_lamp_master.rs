@@ -9,8 +9,9 @@
 //! - Off, the frames are the frames drawn before the switch, byte for byte:
 //!   `EO_CAR_LAMP_FRAMES_BEFORE=<dir>` compares with frames a build without the switch
 //!   saved (`EO_CAR_LAMP_FRAMES_SAVE=<dir>`); without it, two draws agree.
-//! - On, the lit lamps' pixels move, and the lit red pixels read back from the HDR target
-//!   inside SAE J578 red (49 CFR 571.108 S14.4.1.4.2), which none does without it.
+//! - On, the lit lamps' pixels move; no pixel of the HDR target has a negative channel
+//!   (every lamp colour enters the shaders inside Rec. 709, the records' colour as drawn),
+//!   and by night the lit red pixels sit at that colour's Oklab hue.
 
 use super::car_split::{H, HOURS, ONE, W, differing, frame, library, slab, vehicles};
 use eo_agents::GpuAgent;
@@ -97,10 +98,13 @@ fn xy(c: [f32; 3]) -> (f32, f32) {
     (x / s, y / s)
 }
 
-/// SAE J578 red as 49 CFR 571.108 S14.4.1.4.2.1 writes it: y <= 0.33, x + y >= 0.98.
-fn j578_red(c: [f32; 3]) -> bool {
-    let (x, y) = xy(c);
-    y <= 0.33 && x + y >= 0.98
+/// Pixels with a negative channel.
+fn negative(f: &[u8]) -> usize {
+    rgb(f).iter().filter(|c| c.iter().any(|&v| v < 0.0)).count()
+}
+
+fn hue(c: [f32; 3]) -> f64 {
+    eo_agents::car_lamps::oklab_hue(c.map(f64::from)).0
 }
 
 /// The lamps' red pixels: red over green and blue fourfold, at least a fifth of the
@@ -113,6 +117,56 @@ fn red_lit(f: &[u8]) -> Vec<[f32; 3]> {
 
 fn sum(v: &[[f32; 3]]) -> [f32; 3] {
     v.iter().fold([0.0f32; 3], |a, c| [a[0] + c[0], a[1] + c[1], a[2] + c[2]])
+}
+
+/// (item 6) Each vehicle body's lit lens per lamp, measured from its mesh (group 2 binding
+/// 17): printed for the plan, and where a body has a tail lens, one lamp's is between a
+/// thumbnail's and a light bar's (5 cm^2 to 0.15 m^2).
+#[test]
+fn car_lamp_master_lit_lens_areas_come_from_the_meshes() {
+    let lib = library();
+    let areas = eo_render::car_lamp_master::lamp_areas(lib);
+    let mut tails = vec![];
+    for (m, model) in lib.models.iter().enumerate() {
+        let (r, f) = (areas[2 * m], areas[2 * m + 1]);
+        if r.iter().chain(f.iter()).all(|&a| a == 0.0) {
+            continue;
+        }
+        eprintln!(
+            "car lamp master lit lens, model {m} (radius {:.2} m): tail {:.4} stop {:.4} rear turn {:.4} reverse {:.4} front turn {:.4} m^2",
+            model.radius, r[0], r[1], r[2], r[3], f[0]
+        );
+        if r[0] > 0.0 {
+            tails.push(r[0]);
+        }
+    }
+    // (item 7) each body's high-mounted stop lamp: a tail lens on the centre line above the others.
+    // Bodies whose CHMSL is not a tail lens (or that have none) keep the stop on the tail lenses:
+    // flagging theirs is a re-export (plan 7.1 item 7).
+    let mut chmsl = 0;
+    for (m, model) in lib.models.iter().enumerate() {
+        let f = areas[2 * m + 1];
+        if model.class != eo_agents::CLASS_VEHICLE || areas[2 * m][0] == 0.0 {
+            continue;
+        }
+        let name = lib.meta.model_names.get(m).map(String::as_str).unwrap_or("?");
+        if f[1] > 0.0 {
+            chmsl += 1;
+            eprintln!("car lamp master CHMSL, model {m} {name}: {:.4} m^2, from {:.2} m up, half width {:.2} m (body centre y {:.2})", f[1], f[2], f[3], model.center[1]);
+            assert!(f[3] < 0.5 && f[1] < 0.05 && f[2] > model.center[1], "model {m} {name}: a CHMSL {f:?}");
+        } else {
+            eprintln!("car lamp master CHMSL, model {m} {name}: none among its tail lenses");
+        }
+    }
+    eprintln!("car lamp master: {chmsl} of {} bodies with a tail lens have a CHMSL among them", tails.len());
+    assert!(chmsl >= 8, "the bodies with a CHMSL among their tail lenses keep it found");
+    assert!(!tails.is_empty(), "the library's vehicles have tail lenses");
+    for a in &tails {
+        assert!((5e-4..0.15).contains(a), "a tail lens of {a} m^2");
+    }
+    let mut sorted = tails.clone();
+    sorted.sort_by(f32::total_cmp);
+    eprintln!("car lamp master: {} bodies with a tail lens, median {:.4} m^2 (the records' 0.0125)", sorted.len(), sorted[sorted.len() / 2]);
 }
 
 /// Off: each stack's frames are the same bytes twice and, given saved frames, the saved bytes.
@@ -141,12 +195,14 @@ fn car_lamp_master_off_draws_the_frames_drawn_before_it() {
     }
 }
 
-/// On: the lamps' pixels move; by night most lit red pixels are J578 red as the HDR target
-/// holds them (their negative parts kept), and none is without the switch.
+/// On: the lamps' pixels move; no pixel is negative; by night the lit red pixels' mean
+/// sits at the stop record's drawn colour's Oklab hue.
 #[test]
-fn car_lamp_master_lamps_read_back_inside_j578_red() {
+fn car_lamp_master_lamps_read_back_at_the_records_hue() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let ctx = gpu();
+    let lamps = eo_agents::car_lamps::current();
+    let drawn = lamps.get(eo_agents::car_lamps::Kind::Stop).rec709_drawn().map(|v| v as f32);
     for (stack, car_finish, car_signals) in STACKS {
         let off = with_car_lamp_master(false, || rears(&ctx, car_finish, car_signals));
         let on = with_car_lamp_master(true, || rears(&ctx, car_finish, car_signals));
@@ -160,24 +216,24 @@ fn car_lamp_master_lamps_read_back_inside_j578_red() {
             }
             let moved = differing(&off[n], &on[n]);
             let (r_off, r_on) = (red_lit(&off[n]), red_lit(&on[n]));
-            let lawful = |v: &[[f32; 3]]| v.iter().filter(|c| j578_red(**c)).count();
-            let neg = r_on.iter().filter(|c| c[1] < 0.0 || c[2] < 0.0).count();
+            let (neg_off, neg_on) = (negative(&off[n]), negative(&on[n]));
             eprintln!(
-                "car lamp master, {name}: {} pixels moved; red lit pixels off {} ({} J578, xy {:?}, mean lum {:.3}), on {} ({} J578, {neg} with a negative part, xy {:?}, mean lum {:.3})",
+                "car lamp master, {name}: {} pixels moved; negative pixels off {neg_off}, on {neg_on}; red lit pixels off {} (xy {:?}, Oklab hue {:.2}, mean lum {:.3}), on {} (xy {:?}, hue {:.2}, mean lum {:.3}); drawn hue {:.2}",
                 moved.len(),
                 r_off.len(),
-                lawful(&r_off),
                 xy(sum(&r_off)),
+                hue(sum(&r_off)),
                 lum(&sum(&r_off)) / r_off.len().max(1) as f32,
                 r_on.len(),
-                lawful(&r_on),
                 xy(sum(&r_on)),
+                hue(sum(&r_on)),
                 lum(&sum(&r_on)) / r_on.len().max(1) as f32,
+                hue(drawn),
             );
+            assert_eq!(neg_on, 0, "{name}: every lamp colour in Rec. 709, no pixel goes negative");
             if *hour > 18.0 {
                 assert!(!moved.is_empty(), "{name}: the switch reaches the lit lamps");
-                assert_eq!(lawful(&r_off), 0, "{name}: no lit red pixel is J578 red without the switch");
-                assert!(!r_on.is_empty() && lawful(&r_on) * 2 > r_on.len(), "{name}: most lit red pixels are J578 red with it");
+                assert!(!r_on.is_empty() && (hue(sum(&r_on)) - hue(drawn)).abs() < 2.0, "{name}: the lit red at the record's drawn hue");
             }
         }
     }
