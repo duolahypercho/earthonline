@@ -86,7 +86,7 @@ numbers come from.
 | Its rule | Keep? | Why |
 | --- | --- | --- |
 | Every material is fully metal or fully non-metal | Keep | AGENTS.md's metallic rules; SU1's validator. Our paint mixes metalness 0.55 to stand in for flakes (`agents_draw.wgsl:1821`); CM4 replaces that with a flake layer |
-| The non-metal reflectance is never tuned | Keep | A clear coat's refractive index of about 1.5 gives 4 % face-on. The Blender builder sets glass `specular=0.85` (`scripts/assets/enhance-vehicles/common_parts.py:131-148`); CM2 removes that |
+| The non-metal reflectance is never tuned | Keep | A clear coat's refractive index of about 1.5 gives 4 % face-on. The Blender builder set glass `specular=0.85` (`scripts/assets/enhance-vehicles/common_parts.py:131-148`); CM2 removed that (the records' slots draw at 0.5, section 6.2) |
 | Roughness carries the finish and the wear | Keep | Our roughness ranges (ASSET-PBR-UV-SHADERS.md section 4) |
 | One imperfections layer on every master | Keep, extend | Ours has three grime paths (`ag_weather`, `ag_car_grime`, `ag_cf_grime`); fingerprints and wash marks only on the player's car (`:2435-2447`). CM3 makes one layer for every car |
 | Object-space projection from three sides | For the imperfections layer | Dust stays on the panel as the car moves and keeps one size on every body |
@@ -203,10 +203,11 @@ To confirm in approved photographs of older cars in California sun:
   row 6): master, parameters, measured bounds, how it wets, how it ages,
   and each number's source and status. The 164 instances and the shader's
   look constants move into them. `automotive.rs` maps roles to records;
-  `eo-render` uploads them as a material table; the `play/live` editor
-  reloads them while the game runs; a Blender script applies the same
-  records to the Principled BSDF in place of `common_parts.py`'s own
-  numbers.
+  `eo-render` sets the shader's constants from them (built in CM2 as
+  compile-time constants, not an uploaded table: section 6.2); the
+  `play/live` editor reloads them while the game runs; a Blender script
+  applies the same records to the Principled BSDF in place of
+  `common_parts.py`'s own numbers.
 - **One surface model.** Every master's lobes come from SU1's shared
   library (GGX with multi-scatter, clear coat, sheen, anisotropy). If SU1
   has not landed, the car work lands its lobes there, not in the car
@@ -304,6 +305,75 @@ To confirm in approved photographs of older cars in California sun:
   the difference is the owner's to accept (section 10) or CM2's to find.
   naga's MSL is the same size with and without the split (naga folds no
   `false` branch); only Metal's compile removes the code.
+
+### 6.2 CM2: the finish records (built)
+
+- **The shape** is the material library's (engine plan contract 6: owner
+  eo-assets, built by SU1): `native/eo-assets/src/material_record.rs`,
+  schema `eo-material-records/1`. SU1 has no record on main or any branch
+  (only eo-render `surface_ranges.rs`, its class validator), so CM2
+  defined it for SU1 to adopt: a record is an id, a master, an optional
+  SU1 class (`surface_ranges::PBR_CLASSES`), a source, and three groups of
+  parameters, `params`, `wet` and `age` (SU5's "wets, ages"). A parameter
+  is a bare value or one with bounds, unit, the shader constant it sets
+  (`wgsl`), source and note; a value is a number, a vector or an sRGB
+  `#RRGGBB`. Every parameter answers to a source, its own or its
+  record's: a citation, `measured: ...`, `derived: ...`, or
+  `estimate, measured in CM<n>`. Unsourced values, values outside their
+  bounds, duplicate ids and a constant set twice are refused.
+- **The cars' set**: `native/eo-agents/data/car-finishes.json`, read
+  through `eo_data::tables` (eo-builtin carries the binaries' copy).
+  `car/finish/<name>` holds the reference library's 164 instances and
+  `car/finish-extra/<name>` the five extras: colour, roughness,
+  metalness and one detail parameter by master (a paint's `finish`; glass
+  and tint `absorption`; rotor `rings`; opaque `grain`; textile `weave`;
+  emissive and additive `gain`; decal `coverage`; masked `open_area`).
+  `car/master/<paint|glass|emissive|rotor>` and `car/look/<topic>` (Muni
+  livery, lamp cover, bus sign, tyre, caliper, cabin, plate, badge,
+  imperfections, shading) hold the 96 look constants of agents_draw.wgsl
+  and car_wgsl's running lamp. Every value is today's; each is sourced or
+  `estimate, measured in CM<n>` for the step that measures it (paint CM4,
+  glass and cabin CM5, lamps CM6, wheels CM7, plates and stickers CM9,
+  grime CM3).
+- **Roles to records.** eo-agents `automotive/records.rs` loads the set
+  (`current`, `reload`); `automotive.rs` `SLOTS` maps each of the 63 roles
+  to its default finish, and a role whose finish has no record is refused
+  by name. The compiled tables are gone; the bound GPU rows are
+  byte-identical (6,727 rows, one digest, test pinned). The cook cache key
+  holds the instances as read, so an edited value re-cooks the library.
+- **Look constants stay compile-time** (not a uniform-buffer material
+  table, as this section first said). CM1 found Metal's compile sensitive
+  to the code's shape, so literals moved into a buffer would likely not
+  be pixel-equal (not tried), and the shared engine's text A/B would lose
+  those lines. agents_draw.wgsl keeps each declaration with today's value;
+  eo-render `car_records.rs` rewrites a constant's literal from its record
+  when the cars' shader is assembled, only where the two differ (as the
+  f32 naga reads). With today's records the assembled sources are
+  byte-identical. A step that changes a value edits the record (behind its
+  switch); a step that adds a constant declares it in the shader and names
+  it in a record (`wgsl`). A car look constant with no record fails a
+  test.
+- **Live.** The records are the live preview's module
+  `car-finishes.json`: `earth_watch` on
+  `native/eo-agents/data/car-finishes.json` rebuilds the agents' preview
+  pipelines with the edited look constants (eo-render test
+  `car_records_follow_the_watched_text_in_a_preview`; not yet run in the
+  shared engine, which needs the Rust joined). An edited instance (a
+  finish's colour or roughness) applies at the next launch (the cook key);
+  rewriting the GPU rows live needs each row's pre-bind material and slot,
+  which the cooked library does not keep (decision 10).
+- **Blender.** `scripts/assets/enhance-vehicles/car_records.py` gives the
+  Principled inputs that draw a slot as `Bindings::bind` does;
+  `common_parts.ensure_vehicle_material` takes them in place of its own
+  numbers (29 of the 31 calibrated materials change; VehicleVoid and
+  VehiclePlate have no slot). Paint keeps the caller's colour with the
+  paint master's coat roughness (0.04, was 0.025); dielectrics reflect 4 %
+  (Specular IOR Level 0.5, was 0.85-0.90 on glass and lenses); no coat but
+  the paint's. The shipped GLBs are not re-exported.
+- **Where car code lives.** Finish data in eo-agents (`data/` and
+  `automotive/`), the record shape in eo-assets, the shader's use of it in
+  eo-render `car_records.rs`; shader code stays in agents_draw.wgsl and
+  look_light.wgsl.
 
 ## 7. The steps
 
@@ -422,6 +492,12 @@ the play look (`--play-look`), with the same pose list in the same order.
    damage that changes driving (a bent wheel, a dead engine, a door that
    will not shut) gets its own physics plan. Recommended: CM11 after CM3,
    CM5 and CM6; a physics plan only if the owner wants damage in play.
+10. **Live finish edits** (CM2). Look constants reload while the game runs
+    (section 6.2); an edited finish (a role's colour, roughness) applies
+    at the next launch. Rewriting the GPU rows live needs the cook to keep
+    each row's pre-bind material and slot (a cook-format change).
+    Recommended: build it with the first editor panel that edits finishes;
+    next launch until then.
 
 ## 10. Risks
 
@@ -639,14 +715,17 @@ and stays out of this plan (decision 9).
 | Built (CM1) | CM1 stage 1: `--car-split` (opt-in, off by default): the agents' colour pipelines compiled per list (section 6.1), the cars' own module when there is one and the mixed module otherwise (the play look); the material harness `eo-render/src/car_material_tests.rs`; the eo-render test `car_split` (the cars' module byte-equal split and unsplit, day and night; the mixed module within 2 pixels of one f16 step) |
 | CM1 finding | The play look draws its cars with the mixed module: its library has no vehicle range before the people, so the car-only module, the agents' traced receiver and `--car-rt`'s car pipelines were not built in a play-look capture's Metal log (section 6.1; one card, `park-soma-7th-harrison`, base 50bdb2622). With no car-only module the receiver is `None`, so `draw_rest` draws the vehicles with the mixed `agent-opaque` (its comment: a library with interleaved people and vehicles keeps the ordinary draw) and `draw_glass_rt` falls back to the mixed `agent-glass` (`car_rt_pipes` is `None`). CM0 read the play look as the receiver plus `--car-rt` glass path; its `--no-car-rt` pair at 5 m differs over about as many pixels as its own repeat pair (1.40 M vs 1.29 M of 2.07 M), so that pair does not show `--car-rt` acting. Whether `--car-rt` changes any car pixel in the city needs a pair below the run-to-run noise. CM2 should decide where car code lives before adding to it |
 | CM1 measured | Paint white furnace: a white base under the lacquer returns up to 1.0139 at lacquer roughness 0.03 (1.0083 at 0.14, under 1 from 0.37); test `#[ignore]`d for CM2. Flake glints: `ag_cf_count`'s mean is the lobe's within 1% except near one glint a pixel (+7.7% at 1, +3% at 1.5, +1% at 2); the far lights' speckle keeps its mean and is exactly 1 past `AG_CF_GLINT_PX`. Lamps against SAE J578 (49 CFR 571.108 S14.4.1.4.2): every red and amber lamp colour is outside its box (`AG_CAR_LED_RED` x 0.629 y 0.334, `AG_CAR_LED_AMBER` 0.514/0.430, the fleet's tail 0.619/0.337, brake 0.625/0.336, indicator 0.507/0.425); head and reverse (white, D65) are inside. Linear Rec. 709 holds no J578 red (its red primary has x + y 0.97 < 0.98) and no J578 amber (the red-green edge passes below the box), so CM6 needs a wider working space or output gamut for lamps |
-| CM1 not done | Per-family pipelines inside the opaque list (section 6.1, last bullet); the glass transmittance test (look_light's thin-glass branch is inline, not a function: CM2 cuts it out); every lamp inside J578 (`#[ignore]`d test, CM6) |
+| CM1 not done | Per-family pipelines inside the opaque list (section 6.1, last bullet); every lamp inside J578 (`#[ignore]`d test, CM6). The glass transmittance test was CM2's (done) |
+| Built (CM2) | Branch `vehicles/car-materials-cm2` (from `vehicles/car-materials` 9d045aa45), not merged. The record shape (eo-assets `material_record.rs`), the cars' set (`eo-agents/data/car-finishes.json`: 169 finishes, 14 look records, 96 shader constants and the running lamp's two numbers), the loader and role check (eo-agents `automotive/records.rs`), the shader's constants from the records (eo-render `car_records.rs`), the live preview module, the Blender module (`car_records.py`), and look_light's thin-glass branch as a function (`lk_thin_glass_alpha`). Section 6.2 |
+| CM2 proof | Bound GPU rows: 6,727 rows over every role, start material and finish, byte-identical to the compiled table's (sha256 23f09db9..., eo-agents test pinned). Assembled sources: `physical_materials_test_source`, `compact_agent_source` (mixed, cars-only) and `car_wgsl` byte-identical to 9d045aa45 (sha256 ab6317c5..., 007faa80..., 0956dbe6..., 423d4f72...). Frames: eo-render `tests/car_records.rs`, CM1's six bodies through the cars' own and the mixed module, 13 h and 21.5 h, HDR bytes: 0 of 57,600 pixels differ from 9d045aa45's frames in all four, before and after the thin-glass cut; a planted coat roughness (0.2 for 0.04) moves 6,184 and 6,559 pixels and the table put back draws the first bytes again. Glass: every glass and tint finish transmits (1 - 0.04)(1 - absorption) head-on, with and without the conserving switches. Evidence in `~/Code/earth/car-materials-evidence/cm2/` |
+| CM2 not done | Live rewrite of the finishes' GPU rows (decision 10; edits apply at the next launch). The white furnace's 1.4 % is left for CM4: its fix changes pixels in the paint layer CM4 replaces (the flake layer, the coat normal), so a switch now would carry code CM4 rewrites; the test stays `#[ignore]`d with CM4's name. Lamps inside J578 stay CM6's. The mixed module's one-step split difference (section 6.1) was not looked into |
 | Not reproduced | The plan's "`--car-lamps` / `--car-wet` abort the compiler with the play look" did not happen on main 50bdb2622 on this Mac (M-series, 256 GB): both compile and draw in the play look, with and without `--car-split` (Metal log: every agent pipeline `ok=true`; `agent-opaque` 3036 ms one module, 2561 ms split; `agent-glass` 1858 ms, 2486 ms; one sample each on a loaded machine, no verdict on compile time) |
 | CM1 proof state | Pixels: the byte-level proof is the GPU test above. Play-look captures (parking cards, day and night, 1280 x 720) are not deterministic run to run: CM0's base-vs-base repeat of the car card differs on the subject car (hood up to 3/255, side up to 26/255) and in the sky (1/255), which no agent pipeline draws. Base vs `--car-split` on `park-soma-7th-harrison` differs on the near parked cars by at most 9/255 in under 2% of their pixels, inside that noise; whole frames differ mostly in building windows. A same-session base-vs-base pair of the parking cards and the new binary's default-path capture were withdrawn or killed by the RAM guard and are owed. Cost: the bench A/Bs (default vs base, split vs default) were stopped on an overloaded machine (every segment logged GPU contention; base reps killed by the memory guard); only one rep finished, so no cost number is claimed. Owed: two runs a side on `street_walk`, `authored_street`, `kit_street`, `drive`, `sidewalk_walk` on a quiet machine, and one `--bench --check-max` |
 | CM8 built (asset half) | Every fleet-v4 body and studio car (15) has a 4096 x 4096 RGBA mask PNG (R occlusion, G cavity, B edge wear, A dirt) and a per-corner coordinate file, baked by `scripts/assets/enhance-vehicles/build_masks.py` in Blender 4.5.3 from the unchanged LOD0 GLB. The masks are off-repo (owner decision): in `external/vehicle-masks/` (or `EO_VEHICLE_MASKS_ROOT`), kept in the asset store by SHA-256, fetched with `build_masks.py --fetch` (`--push` uploads). `native/eo-agents/data/vehicle-masks.json` pins them, with provenance beside it. A clean clone draws every car without masks and logs `masks not fetched`; masks present but wrong fail registration. No shader reads them: the game draws as before |
 | CM8 cost | 291.1 MB in the store (PNG 267.3, coordinates 23.7), nothing in Git; GLBs unchanged |
 | CM8 proof | Matched play-look `--shots` of the parking cards, base vs branch: owed (launches on hold) |
 | CM8 next | The shader half: read the masks in the car shader behind a switch. LOD1 and LOD2 have no masks yet; the far levels need their own coordinates or a projection |
-| Next | CM1's owed proofs through the shared engine (`earth_ab.py`); the owner's call on the mixed module's one-step difference (section 10); CM2 on the list constants; owner decisions 2, 3, 5 and 8 (downloads and data) |
+| Next | CM1's owed proofs through the shared engine (`earth_ab.py`); the owner's call on the mixed module's one-step difference (section 10); CM3 to CM7 and CM9 change values in `car-finishes.json` behind their switches (section 6.2); owner decisions 2, 3, 5, 8 and 10 |
 
 ## References
 
