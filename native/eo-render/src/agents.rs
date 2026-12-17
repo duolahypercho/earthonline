@@ -708,8 +708,10 @@ pub fn set_car_glass_master(on: bool) {
     CAR_GLASS.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The switch: the resident lab's toggle `car_glass_master` for the side being drawn
+/// (`earth_ab --toggle car_glass_master=1`), else the process's.
 pub fn car_glass_master() -> bool {
-    CAR_GLASS.load(std::sync::atomic::Ordering::Relaxed)
+    crate::lab::toggle_bool("car_glass_master", CAR_GLASS.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 /// (tests) Whether the agents attached from now on bind the glass frames (binding 21) with
