@@ -791,6 +791,19 @@ proof, in this order:
   `drive`, and the bench bot's comment on each pull request. Proposal for
   the car-shading line: CM3 to CM9 together add at most 0.3 ms GPU at
   1920 x 1080 on `street_walk`, `authored_street` and `drive`.
+- **Where the cars' time goes** (the FPS session, 2026-12-16 and 17):
+  - The cost is hidden layers, not paint shading. A `discard` anywhere in the opaque
+    agents' shader makes Apple's GPU shade every layer of a car, including the layers
+    hidden behind the body.
+  - The engine lab toggle `agent_solid=2` (a depth pre-pass, byte-identical by day, off
+    by default; job `solid2-225805-ae8b`) took GPU ms at High, 1080p, from 28.11 to
+    22.55 at `kit_street` and from 25.26 to 20.81 at `sidewalk_walk`.
+  - The rule for new holes: no mid-shader `discard`. Set `ag_hole = true`; `ag_shade` and
+    `ag_shade_bore` discard once, at the end; each hole's condition also goes into
+    `ag_holes`, or the depth pre-pass closes it. Mid-shader discards left black, alpha-0
+    pixels in holes: 17,183 in one close-up, against 0 with the discard at the end.
+  - So a step's cost is read with `agent_solid` both off and on once it ships, and no
+    step adds a hole it can blend instead.
 - **Reports** use AGENTS.md's completion report and carry the REJECT
   verdict.
 
