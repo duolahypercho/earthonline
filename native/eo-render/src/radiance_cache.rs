@@ -94,8 +94,6 @@ const SCROLL_DEADBAND_CELLS: f32 = 0.25;
 /// Reusable DDGI sampling WGSL library (`@group(3)` bindings by default).
 pub const SAMPLE_WGSL: &str = include_str!("radiance_cache_sample.wgsl");
 
-/// Core DDGI compute update WGSL (expects `sample_wgsl_at(1)` prepended + `RtScene::module_source`).
-const UPDATE_WGSL: &str = include_str!("radiance_cache.wgsl");
 
 // RcProbe carries a second vec4 only for the queued relocation.
 fn probe_state_bytes() -> u64 {
@@ -108,14 +106,15 @@ fn probe_state_bytes() -> u64 {
 /// Use `group = 3` for `rt_gi.wgsl` / `rt_reflect.wgsl` and `group = 1` for
 /// `radiance_cache.wgsl` / `rt_composite.wgsl`.
 pub fn sample_wgsl_at(group: u32) -> String {
-    let source = crate::look::sf_select(SAMPLE_WGSL);
+    // read through `wgsl!` so a disk-shaders build takes the file from EO_SHADER_DIR
+    let source = crate::look::sf_select(crate::wgsl!("radiance_cache_sample.wgsl"));
     if group == 3 { source } else { source.replace("@group(3)", &format!("@group({group})")) }
 }
 
 /// Full compute shader source for `radiance_cache.wgsl`, composed through
 /// `rt_scene::module_source(...)` (ray-query extension, `Look`, `RtScene`, `sf_select`).
 pub fn shader_source() -> String {
-    let body = format!("{}\n{}", sample_wgsl_at(1), UPDATE_WGSL);
+    let body = format!("{}\n{}", sample_wgsl_at(1), crate::wgsl!("radiance_cache.wgsl"));
     crate::rt_scene::module_source(&body)
 }
 
@@ -1763,7 +1762,7 @@ mod tests {
         let run = |dynamic_lighting| {
             let features = ShaderFeatures { dynamic_lighting, radiance_cache: true, ..ShaderFeatures::NONE };
             let src = look::with_shader_features(features, || {
-                let update = look::sf_select(UPDATE_WGSL);
+                let update = look::sf_select(crate::wgsl!("radiance_cache.wgsl"));
                 let begin = update.find("fn rc_trace_state(").unwrap();
                 let end = update[begin..].find("@compute").unwrap() + begin;
                 sample_wgsl_at(1) + "\n" + &update[begin..end] + r#"

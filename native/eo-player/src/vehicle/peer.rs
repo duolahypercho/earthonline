@@ -19,7 +19,7 @@ fn contact(
     pb: &Pose,
     sb: &dyn Shape,
     reach: f32,
-) -> Option<(Vector, Vector, f32)> {
+) -> Option<(Vector, Vector, f32, f32)> {
     let mut contacts = ContactManifold::<(), ()>::new();
     DefaultQueryDispatcher
         .contact_manifold_convex_convex(&pa.inv_mul(pb), sa, sb, None, None, reach, &mut contacts)
@@ -40,7 +40,11 @@ fn contact(
         return None;
     }
     let at = pts.iter().copied().fold(Vector::ZERO, |a, b| a + b) / pts.len() as f32;
-    Some((pa.rotation * contacts.local_n1, at, gap))
+    let normal = pa.rotation * contacts.local_n1;
+    // The points' spread along the level line across the normal (the engaged width).
+    let across = normal.cross(Vector::Y).try_normalize().unwrap_or(Vector::X);
+    let (lo, hi) = pts.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| (lo.min(p.dot(across)), hi.max(p.dot(across))));
+    Some((normal, at, gap, (hi - lo).max(0.0)))
 }
 
 /// Test the scripted body against a real chassis before spending a dynamic body on it.
@@ -62,7 +66,7 @@ pub(crate) fn approaching_traffic(
     );
     let bounds = chassis_round_cuboid(half);
     let reach = (body.linvel() - velocity).length() * dt + 0.004;
-    contact(collider.position(), collider.shape(), &pose, &bounds, reach).is_some_and(|(normal, at, gap)| {
+    contact(collider.position(), collider.shape(), &pose, &bounds, reach).is_some_and(|(normal, at, gap, _)| {
         let closing = (body.velocity_at_point(at) - velocity).dot(normal);
         closing > 0.01 && closing * dt >= gap
     })
@@ -77,6 +81,42 @@ pub fn resolve_peer_contact(
     b: &Vehicle,
     wb: &mut CollisionWorld,
 ) -> bool {
+    resolve_peer_contact_hit(a, wa, b, wb).is_some()
+}
+
+/// The impulse `resolve_peer_contact_hit` applied (the crash record's measure of it).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PeerHit {
+    /// The contact's centre, world.
+    pub at: Vector,
+    /// From `a` to `b`: `a` is pushed along -normal, `b` along +normal.
+    pub normal: Vector,
+    /// The normal impulse, N s.
+    pub magnitude: f32,
+    /// The closing speed along the normal before it, m/s.
+    pub closing: f32,
+    /// The pair's inverse effective mass along the normal at `at`, 1/kg.
+    pub normal_mass: f32,
+    /// The contact points' spread across the normal, m.
+    pub width_m: f32,
+}
+
+impl PeerHit {
+    /// The kinetic energy the normal impulse took from the pair, J:
+    /// `P u - k P^2 / 2` (`(1 - e^2) u^2 / 2k` for this one impulse).
+    pub fn energy_j(&self) -> f64 {
+        let (p, u, k) = (f64::from(self.magnitude), f64::from(self.closing), f64::from(self.normal_mass));
+        (p * u - 0.5 * k * p * p).max(0.0)
+    }
+}
+
+/// `resolve_peer_contact`, returning the impulse it applied.
+pub fn resolve_peer_contact_hit(
+    a: &Vehicle,
+    wa: &mut CollisionWorld,
+    b: &Vehicle,
+    wb: &mut CollisionWorld,
+) -> Option<PeerHit> {
     let (ca, cb) = (
         &wa.physics.colliders[a.collider],
         &wb.physics.colliders[b.collider],
@@ -86,22 +126,20 @@ pub fn resolve_peer_contact(
         &mut wb.physics.bodies[b.body],
     );
     if !ba.is_enabled() || !bb.is_enabled() {
-        return false;
+        return None;
     }
     let dt = crate::tuning::FIXED_STEP_S as f32;
     let approach = (ba.linvel() - bb.linvel()).length() * dt + 0.004;
-    let Some((normal, at, gap)) = contact(ca.position(), ca.shape(), cb.position(), cb.shape(), approach) else {
-        return false;
-    };
+    let (normal, at, gap, width_m) = contact(ca.position(), ca.shape(), cb.position(), cb.shape(), approach)?;
     let relative = bb.velocity_at_point(at) - ba.velocity_at_point(at);
     let closing = -relative.dot(normal);
     // A resting overlap at a shared spawn cannot create kinetic energy.
     if closing <= 0.01 || closing * dt < gap {
-        return false;
+        return None;
     }
     let normal_mass = inverse_mass_at(ba, at, normal) + inverse_mass_at(bb, at, normal);
     if normal_mass <= 0.0 {
-        return false;
+        return None;
     }
     let magnitude = (1.0 + ca.restitution().min(cb.restitution())) * closing / normal_mass;
     let tangent = (relative + normal * closing).normalize_or_zero();
@@ -115,5 +153,5 @@ pub fn resolve_peer_contact(
     let impulse = normal * magnitude - tangent * friction;
     ba.apply_impulse_at_point(-impulse, at, true);
     bb.apply_impulse_at_point(impulse, at, true);
-    true
+    Some(PeerHit { at, normal, magnitude, closing, normal_mass, width_m })
 }

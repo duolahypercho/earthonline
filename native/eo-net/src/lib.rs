@@ -2,6 +2,7 @@
 //!
 //!   `link`      UDP on `std::net`, plus a link conditioner (latency, jitter, loss, duplicates)
 //!   `conn`      packet sequence, acks, round-trip time, the reliable ordered channel
+//!   `car_damage` a car's crash record as a reliable message (`--car-damage`)
 //!   `proto`     framing and the handshake (padded requests, stateless cookie, session token)
 //!   `auth`      the session token interface an account system plugs into
 //!   `wire`      quantised inputs (resent until run) and the exact player state of a correction
@@ -18,6 +19,7 @@
 
 pub mod auth;
 pub mod bits;
+pub mod car_damage;
 pub mod client;
 pub mod conn;
 pub mod game;

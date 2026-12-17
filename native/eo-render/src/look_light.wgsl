@@ -1463,6 +1463,16 @@ fn finish_coast(xz: vec2f) -> f32 {
 }
 // sf:end
 
+// A thin pane's coverage (`F_THIN_GLASS`: one sheet, no refraction): what it does not
+// pass, from its reflectance at the eye `fv` (Schlick, F0 0.04) and the absorption its
+// material states. It passes (1 - F)(1 - absorption): at normal incidence 0.96 x the
+// material's transmission. `conserve` (`--glass-rt`, `--aaa-brdf`, `--optics-pbr`) takes
+// the reflectance the specular lobe returned (`fss_luma`, its luminance) when larger.
+fn lk_thin_glass_alpha(fv: f32, fss_luma: f32, absorption: f32, conserve: bool) -> f32 {
+    let fv_t = select(fv, clamp(fss_luma, fv, 1.0), conserve);
+    return clamp(1.0 - (1.0 - fv_t) * (1.0 - absorption), 0.04, 1.0);
+}
+
 fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: vec3<f32>, object: u32) -> vec4<f32> {
     var s = s_in; // sky
 // sf:PALACE_LAGOON+
@@ -4036,13 +4046,15 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:SUPERMARKET+
     sky_loc_ng = ng;
 // sf:end
+    // Declared outside every switch block: `--restir-di` reads it (the pool terms below) even
+    // when `--pt-restir-di` is compiled out, where it stays 1 (raster keeps all its light).
+    var di_raster_keep = 1.0;
 // sf:PT_RESTIR_DI+
     // (`--pt-restir-di` / `--realtime-pt`) On opaque city G-buffer passes (`rtg_di_active`),
     // skip clustered per-light raster evaluation inside ReSTIR DI's 140 m reach and cross-fade
     // smoothly over 140..200 m. Eliminates `GSlot::L` (saving 8 B/px MRT bandwidth) and saves
     // fragment light-loop cost while keeping props, glass, agents, probes, and covered decks
     // 100% raster-lit.
-    var di_raster_keep = 1.0;
     if (rtg_di_active && frame.copy_step.z < 0.5 && look.ao_params.z < 9.5) {
         var di_skip_enc = glass && (m.flags & F_THIN_GLASS) != 0u;
 // sf:PT_RESTIR_DI&GARAGE_LIGHTS+
@@ -4588,8 +4600,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:end
         if ((m.flags & F_THIN_GLASS) != 0u) {
             let thin_conserve = SF_GLASS_RT || SF_AAA_BRDF || SF_OPTICS_PBR;
-            let fv_t = select(fv, clamp(lk_luma(fss), fv, 1.0), thin_conserve);
-            alpha = clamp(1.0 - (1.0 - fv_t) * (1.0 - m.thin_absorption), 0.04, 1.0);
+            alpha = lk_thin_glass_alpha(fv, lk_luma(fss), m.thin_absorption, thin_conserve);
             lit = select(indirect_s + direct_s, (indirect_s + direct_s) / alpha, thin_conserve && (m.flags & F_BLEND) != 0u);
 // sf:RT_SHADOWS+
             lk_sun_u = vec3<f32>(0.0);

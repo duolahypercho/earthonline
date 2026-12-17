@@ -1539,6 +1539,39 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // the near cars' paint from each car's own traced environment map (eo-render
             // agents_car_rt.rs, agents_rt_maps.wgsl) instead of `--car-rt`'s mirror ray per pixel
             "--car-rt-maps" | "--no-car-rt-maps" => eo_render::agents::set_car_rt_maps(s == "--car-rt-maps"),
+            // (`--car-split`; off by default, in every tier and the play look) each car pipeline
+            // compiled for the materials its list draws (eo-render agents_car_split.rs; with the
+            // cars' own pipelines, `--car-finish`; the same pixels, `--no-car-split`: one module)
+            "--car-split" | "--no-car-split" => eo_render::agents::set_car_split(s == "--car-split"),
+            // (`--car-glass-master`; off by default, in every tier and the play look; CM5) the
+            // windows' light-through by position and body type (eo-render agents_draw.wgsl
+            // `// sf:CAR_GLASS+`, with `--car-materials`); off, compiled out, the frame as before
+            "--car-glass-master" | "--no-car-glass-master" => eo_render::agents::set_car_glass_master(s == "--car-glass-master"),
+            // (`--car-lamp-master`; off by default, in every tier and the play look; CM6) the cars'
+            // lamps from their records (eo-render car_lamp_master.rs; `--no-car-lamp-master`: as before)
+            "--car-lamp-master" | "--no-car-lamp-master" => eo_render::car_lamp_master::set_car_lamp_master(s == "--car-lamp-master"),
+            // (`--car-wheel-master`; off by default, in every tier and the play look; CM7) the
+            // wheels from their records and the tyres' maps (eo-render car_wheel_master.rs;
+            // `--no-car-wheel-master`: as before)
+            "--car-wheel-master" | "--no-car-wheel-master" => eo_render::car_wheel_master::set_car_wheel_master(s == "--car-wheel-master"),
+            // (`--car-paint-master`; off by default, in every tier and the play look; CM4) the
+            // cars' paint as layers: the lacquer conserving, pigment and flakes, orange peel
+            // near the camera, the flakes' glints from every light, the fleet's colours by
+            // their sourced shares (eo-render agents_car_paint.rs, eo-agents car_paint.rs)
+            "--car-paint-master" | "--no-car-paint-master" => {
+                eo_render::agents::set_car_paint_master(s == "--car-paint-master");
+                eo_agents::car_paint::set_colour_shares(s == "--car-paint-master");
+            }
+            // (`--car-damage`; off by default, in every tier and the play look) the per-car crash
+            // record the authoritative contact step writes (eo-player damage.rs; online, the
+            // server's, eo-server damage.rs); `--no-car-damage`: nothing measured, kept or sent
+            "--car-damage" | "--no-car-damage" => eo_player::damage::set_car_damage(s == "--car-damage"),
+            // (`--car-wear`; off by default, in every tier and the play look) the fleet bodies'
+            // baked masks in the car shader, their occlusion on the near cars (eo-render car_wear.rs)
+            "--car-wear" | "--no-car-wear" => eo_render::car_wear::set_car_wear(s == "--car-wear"),
+            // (`--car-decals`; off by default, in every tier and the play look) the cars'
+            // stickers and liveries in the car shader (eo-render car_decals.rs)
+            "--car-decals" | "--no-car-decals" => eo_render::car_decals::set_car_decals(s == "--car-decals"),
             // (`--supermarket`; off by default) the walkable Bay Market (supermarket.rs).
             "--supermarket" | "--no-supermarket" => a.supermarket = s == "--supermarket",
             // (`--gas-station`; off by default) the hand-built fuel station on 19th Avenue (gas_station.rs).
@@ -2057,6 +2090,13 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --bus-sign-route R   --bus-sign with the feed route whose route_short_name is R\n\
     --muni-livery        The city bus in the Muni livery measured on a real Muni bus: silver with red bands (opt-in; off: the bus's own paint, as before)\n\
     --car-rt-maps        With --car-rt: near cars' paint, glass & bare metal sample each car's traced octahedral map with zero fragment rays (on in --play/--play-look; --no-car-rt-maps: per-pixel --car-rt)\n\
+    --car-split          Each car pipeline (opaque list, glass list) compiled for the materials it draws, the same pixels (opt-in; with --car-finish; --no-car-split: one module, as before)\n\
+    --car-glass-master   The cars' windows pass light by position and body type (privacy glass on SUVs, vans and pickups, film), at the angle seen, with the film and water spots of days since a wash (opt-in; with --car-materials; --no-car-glass-master: as before)\n\
+    --car-lamp-master    The cars' lamps from their FMVSS 108 records: one set of rear-lamp numbers, J578 lamp colours (opt-in; --no-car-lamp-master: as before)\n\
+    --car-wheel-master   The wheels from their records: tyre tread and sidewall maps, new rubber and its bloom, the rotor's swept track and rust, floating calipers (opt-in; --no-car-wheel-master: as before)\n\
+    --car-damage         Each car's crash record: hits over the 49 CFR 581 bumper speeds and their dents, kept by the authoritative side and sent to every player; nothing drawn yet (opt-in; --no-car-damage: nothing measured)\n\
+    --car-wear           The fleet bodies' baked masks in the car shader: their occlusion on the near cars, faded out over the finest level's range (opt-in; needs the masks fetched; --no-car-wear: as before)\n\
+    --car-decals         The cars' stickers in the car shader: plate registration stickers, old SF permits, toll tags, clean-air decals, bumper stickers, taxi and van liveries (opt-in; needs the sticker atlas fetched; --no-car-decals: as before)\n\
     --rt-contact         With a traced scene (--rt-shadows): traced near-field occlusion + contact-true RT sun shadows (on in --play/--play-look; opt-in in quality tiers; --no-rt-contact: off)\n\
     --photoreal          Unified photorealism lookdev pass (opt-in; bundles --light-balance, --air-lens, --camera-chroma, --cinematic-shaders, --grade-retune, --shade-fix; --no-photoreal restores baseline)\n\
     --rt-local-lights    Evaluate real per-frame lt_frame local lights inside RtScene at night (on when RT is active; --no-rt-local-lights restores legacy grid)\n\
@@ -4989,6 +5029,9 @@ fn palace_walk_width(sw: &eo_street::StreetWorld) -> Option<f64> {
 }
 
 fn main() -> Result<()> {
+    // the place for code that is swapped in later: first, while the memory near the program is free
+    #[cfg(feature = "engine")]
+    eo_hot::runtime::reserve();
     // the data tables' built-in copies, before anything reads a table (eo_data::tables; `--no-live-data`)
     eo_builtin::install();
     // SAFETY: the environment file is applied before startup reads settings or starts workers.

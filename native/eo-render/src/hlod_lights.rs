@@ -117,8 +117,42 @@ pub(crate) fn shader_source() -> String {
     format!("{}\n{}", crate::look::city_shader_source_far(), crate::look::sf_select(&WGSL))
 }
 
+/// The far lamps' draw, from the WGSL in force (`FarLights::new`, and again in the resident
+/// lab: `lab_pipe_build`).
+fn pipeline(d: &wgpu::Device, draw_bgl: &wgpu::BindGroupLayout, main_bgl: &wgpu::BindGroupLayout, bgl: &wgpu::BindGroupLayout, sample_count: u32, debug_ids: bool) -> wgpu::RenderPipeline {
+    let module = crate::pipeline_threads::module(d, Some("hlod_lights.wgsl"), &shader_source());
+    let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("hlod-far-lamps-layout"), bind_group_layouts: &[Some(draw_bgl), Some(main_bgl), Some(bgl)], immediate_size: 0 });
+    let add = wgpu::BlendState {
+        color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+        alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+    };
+    let color = wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: Some(add), write_mask: wgpu::ColorWrites::ALL };
+    let ids = wgpu::ColorTargetState { format: crate::IDS_FORMAT, blend: None, write_mask: wgpu::ColorWrites::empty() };
+    let targets_ids = [Some(color.clone()), Some(ids)];
+    let targets = [Some(color)];
+    d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("hlod-far-lamps"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState { module: &module, entry_point: Some("far_lamp_vs"), compilation_options: Default::default(), buffers: &[] },
+        primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: crate::DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState { count: sample_count, ..Default::default() },
+        fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("far_lamp_fs"), compilation_options: Default::default(), targets: if debug_ids { &targets_ids } else { &targets } }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 pub struct FarLights {
     pipeline: wgpu::RenderPipeline,
+    /// (the resident lab) the draw's builder.
+    lab: Option<Box<dyn Fn() -> wgpu::RenderPipeline + Send + Sync>>,
     bg: wgpu::BindGroup,
     fallback: Option<wgpu::BindGroup>,
     params: wgpu::Buffer,
@@ -172,37 +206,23 @@ impl FarLights {
         };
         let bg = bind(claim_window(true));
         let fallback = claims.then(|| bind(claim_window(false)));
-        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("hlod_lights.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(shader_source().into()),
-        });
-        let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("hlod-far-lamps-layout"), bind_group_layouts: &[Some(i.draw_bgl), Some(i.main_bgl), Some(&bgl)], immediate_size: 0 });
-        let add = wgpu::BlendState {
-            color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
-            alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+        let make = {
+            let (d, draw_bgl, main_bgl, sample_count, debug_ids) = (d.clone(), i.draw_bgl.clone(), i.main_bgl.clone(), i.sample_count, i.debug_ids);
+            move || pipeline(&d, &draw_bgl, &main_bgl, &bgl, sample_count, debug_ids)
         };
-        let color = wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: Some(add), write_mask: wgpu::ColorWrites::ALL };
-        let ids = wgpu::ColorTargetState { format: crate::IDS_FORMAT, blend: None, write_mask: wgpu::ColorWrites::empty() };
-        let targets_ids = [Some(color.clone()), Some(ids)];
-        let targets = [Some(color)];
-        let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("hlod-far-lamps"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState { module: &module, entry_point: Some("far_lamp_vs"), compilation_options: Default::default(), buffers: &[] },
-            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: crate::DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: wgpu::MultisampleState { count: i.sample_count, ..Default::default() },
-            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("far_lamp_fs"), compilation_options: Default::default(), targets: if i.debug_ids { &targets_ids } else { &targets } }),
-            multiview_mask: None,
-            cache: None,
-        });
-        Self { pipeline, bg, fallback, params, count: lamps.len() as u32, bytes: (data.len() * std::mem::size_of::<FarLamp>()) as u64 }
+        let pipeline = make();
+        let lab: Option<Box<dyn Fn() -> wgpu::RenderPipeline + Send + Sync>> = crate::lab::enabled().then(|| Box::new(make) as _);
+        Self { pipeline, lab, bg, fallback, params, count: lamps.len() as u32, bytes: (data.len() * std::mem::size_of::<FarLamp>()) as u64 }
+    }
+
+    /// (the resident lab) The draw built again from the WGSL in force (None outside the lab).
+    pub(crate) fn lab_pipe_build(&self) -> Option<wgpu::RenderPipeline> {
+        self.lab.as_ref().map(|b| b())
+    }
+
+    /// (the resident lab) Draw with `p` from now on; returns the draw used until now.
+    pub(crate) fn lab_pipe_swap(&mut self, p: wgpu::RenderPipeline) -> wgpu::RenderPipeline {
+        std::mem::replace(&mut self.pipeline, p)
     }
 
     /// The frame's pixel scale (2 tan(fov/2) / output height).

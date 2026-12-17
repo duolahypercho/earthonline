@@ -78,6 +78,144 @@ fn every_fleet_v4_file_matches_its_provenance() {
     assert_eq!(n, outputs.len(), "every output is a catalogue file");
 }
 
+/// Registration (CM8): a fleet-v4 body whose baked masks are not fetched is drawn without
+/// them, with a note; with them it is drawn and leaves none; with wrong ones it is not drawn,
+/// and says why. The masks' folder is the copy's `external/vehicle-masks`.
+#[test]
+fn a_fleet_v4_body_draws_without_its_masks_and_refuses_wrong_ones() {
+    use eo_agents::automotive::masks::{self, Masks};
+    if std::env::var_os(eo_data::external::VEHICLE_MASKS.env).is_some_and(|v| !v.is_empty()) {
+        eprintln!("{} is set: the copy's masks' folder would not be read; skipped", eo_data::external::VEHICLE_MASKS.env);
+        return;
+    }
+    let root = root();
+    let mut js = AgentsJs::load_fleet(true).expect("catalogue with fleet-v4");
+    js.vehicles.retain(|id, _| id == "sedan");
+    let copy = std::env::temp_dir().join(format!("eo-agents-cm8-masks-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&copy);
+    std::fs::create_dir_all(copy.join("public/assets/vehicles/fleet-v4")).unwrap();
+    for l in &js.vehicles["sedan"].lods {
+        let rel = l.url.trim_start_matches('/');
+        std::fs::copy(root.join("public").join(rel), copy.join("public").join(rel)).unwrap();
+    }
+    let cook = || {
+        let opts = CookOptions { fleet_v4: true, ..Default::default() };
+        eo_agents::library::cook_opts(&copy, &js, &PeopleSource::Off, &eo_agents::motion::MotionRoots::default(), opts).expect("library")
+    };
+    // Nothing fetched: drawn, with one masks note and nothing blocked (the copy has no cages
+    // or tread maps either: their notes are the CM11 and CM7 tests').
+    let masks_notes = |l: &eo_agents::library::Library| l.meta.vehicle_notes.iter().filter(|n| n.starts_with("masks")).cloned().collect::<Vec<_>>();
+    let without = cook();
+    assert!(without.model("sedan").is_some(), "{:?}", without.meta.missing);
+    assert!(without.meta.missing.is_empty(), "{:?}", without.meta.missing);
+    assert_eq!(masks_notes(&without).len(), 1, "{:?}", without.meta.vehicle_notes);
+    assert!(masks_notes(&without)[0].starts_with("masks not fetched: /assets/vehicles/fleet-v4/sedan-lod0.glb"));
+    assert!(
+        without.meta.vehicle_notes.iter().any(|n| n.starts_with("treads not fetched: the passenger tyres of 1 body are")),
+        "{:?}",
+        without.meta.vehicle_notes
+    );
+    let Some(fetched) = masks::root(&root).filter(|r| r.join("fleet-v4/sedan-lod0.masks.png").is_file() && r.join("fleet-v4/coupe-lod0.masks.png").is_file()) else {
+        std::fs::remove_dir_all(&copy).ok();
+        eprintln!("vehicle masks are not fetched in this checkout; the present and wrong cases skipped");
+        return;
+    };
+    let list = Masks::compiled().unwrap();
+    let to = copy.join("external/vehicle-masks");
+    let place = |src: &masks::MaskFile, dst: &masks::MaskFile| {
+        let d = dst.at(&to).unwrap();
+        std::fs::create_dir_all(d.parent().unwrap()).unwrap();
+        std::fs::copy(src.at(&fetched).unwrap(), d).unwrap();
+    };
+    let mine = &list.bodies[&js.vehicles["sedan"].lods[0].url];
+    let theirs = &list.bodies["/assets/vehicles/fleet-v4/coupe-lod0.glb"];
+    // Fetched: drawn, no note.
+    place(&mine.maps, &mine.maps);
+    place(&mine.uv, &mine.uv);
+    let with = cook();
+    assert!(with.model("sedan").is_some(), "{:?}", with.meta.missing);
+    assert!(with.meta.missing.is_empty() && masks_notes(&with).is_empty(), "{:?} {:?}", with.meta.missing, with.meta.vehicle_notes);
+    // The coupe's masks under the sedan's names: not drawn, blocked with the reason.
+    place(&theirs.maps, &mine.maps);
+    place(&theirs.uv, &mine.uv);
+    let wrong = cook();
+    std::fs::remove_dir_all(&copy).ok();
+    assert!(wrong.model("sedan").is_none(), "drawn with another body's masks");
+    assert!(
+        wrong.meta.missing.iter().any(|m| m.contains("Vehicle registration blocked") && m.contains("/assets/vehicles/fleet-v4/sedan-lod0.glb")),
+        "{:?}",
+        wrong.meta.missing
+    );
+    assert!(masks_notes(&wrong).is_empty(), "{:?}", wrong.meta.vehicle_notes);
+}
+
+/// Registration (CM11): a fleet-v4 body whose crash cages are not fetched is drawn undented,
+/// with a note; with them it is drawn and leaves none; with wrong ones it is not drawn, and
+/// says why. The cages' folder is the copy's `external/vehicle-cages`.
+#[test]
+fn a_fleet_v4_body_draws_without_its_cages_and_refuses_wrong_ones() {
+    use eo_agents::automotive::cages::{self, Cages};
+    if std::env::var_os(eo_data::external::VEHICLE_CAGES.env).is_some_and(|v| !v.is_empty()) {
+        eprintln!("{} is set: the copy's cages' folder would not be read; skipped", eo_data::external::VEHICLE_CAGES.env);
+        return;
+    }
+    let root = root();
+    let mut js = AgentsJs::load_fleet(true).expect("catalogue with fleet-v4");
+    js.vehicles.retain(|id, _| id == "sedan");
+    let copy = std::env::temp_dir().join(format!("eo-agents-cm11-cages-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&copy);
+    std::fs::create_dir_all(copy.join("public/assets/vehicles/fleet-v4")).unwrap();
+    for l in &js.vehicles["sedan"].lods {
+        let rel = l.url.trim_start_matches('/');
+        std::fs::copy(root.join("public").join(rel), copy.join("public").join(rel)).unwrap();
+    }
+    let cook = || {
+        let opts = CookOptions { fleet_v4: true, ..Default::default() };
+        eo_agents::library::cook_opts(&copy, &js, &PeopleSource::Off, &eo_agents::motion::MotionRoots::default(), opts).expect("library")
+    };
+    let cages_notes = |l: &eo_agents::library::Library| l.meta.vehicle_notes.iter().filter(|n| n.starts_with("cages")).cloned().collect::<Vec<_>>();
+    // Nothing fetched: drawn, with one cages note and nothing blocked.
+    let without = cook();
+    assert!(without.model("sedan").is_some(), "{:?}", without.meta.missing);
+    assert!(without.meta.missing.is_empty(), "{:?}", without.meta.missing);
+    assert_eq!(cages_notes(&without).len(), 1, "{:?}", without.meta.vehicle_notes);
+    assert!(cages_notes(&without)[0].starts_with("cages not fetched: /assets/vehicles/fleet-v4/sedan-lod0.glb"));
+    let list = Cages::compiled().unwrap();
+    let Some(fetched) = cages::root(&root).filter(|r| list.bodies.values().flat_map(|b| &b.lods).all(|f| f.at(r).is_some_and(|p| p.is_file()))) else {
+        std::fs::remove_dir_all(&copy).ok();
+        eprintln!("vehicle cages are not fetched in this checkout; the present and wrong cases skipped");
+        return;
+    };
+    let to = copy.join("external/vehicle-cages");
+    let place = |src: &cages::CageFile, dst: &cages::CageFile| {
+        let d = dst.at(&to).unwrap();
+        std::fs::create_dir_all(d.parent().unwrap()).unwrap();
+        std::fs::copy(src.at(&fetched).unwrap(), d).unwrap();
+    };
+    let mine = &list.bodies[&js.vehicles["sedan"].lods[0].url];
+    let theirs = &list.bodies["/assets/vehicles/fleet-v4/coupe-lod0.glb"];
+    // Fetched: drawn, no note.
+    for f in &mine.lods {
+        place(f, f);
+    }
+    let with = cook();
+    assert!(with.model("sedan").is_some(), "{:?}", with.meta.missing);
+    assert!(with.meta.missing.is_empty() && cages_notes(&with).is_empty(), "{:?} {:?}", with.meta.missing, with.meta.vehicle_notes);
+    // The coupe's cages under the sedan's names: not drawn, blocked with the reason.
+    for (t, m) in theirs.lods.iter().zip(&mine.lods) {
+        place(t, m);
+    }
+    let wrong = cook();
+    std::fs::remove_dir_all(&copy).ok();
+    assert!(wrong.model("sedan").is_none(), "drawn with another body's cages");
+    assert!(
+        wrong.meta.missing.iter().any(|m| m.contains("Vehicle registration blocked") && m.contains("build_cages.py")),
+        "{:?}",
+        wrong.meta.missing
+    );
+    assert!(cages_notes(&wrong).is_empty(), "{:?}", wrong.meta.vehicle_notes);
+}
+
 fn cook(root: &std::path::Path, js: &AgentsJs, id: &str, k: usize) -> CookedBody {
     let l = &js.vehicles[id].lods[k];
     let bytes = read_verified(root, &l.asset()).unwrap_or_else(|e| panic!("{}: {e:#}", l.url));

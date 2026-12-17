@@ -132,6 +132,75 @@ to avoid reusing a different scene. For `earth_events` and `earth_logs`,
 use `next` as the next `after` cursor. `earth_memory` reports process
 memory, including physical footprint on macOS.
 
+#### A/B in the shared engine
+
+`tools/one_engine.sh` starts one live game for every session (`EO_LIVE_AB=1`;
+`log`, `stop`). `tools/earth_ab.py`, or the MCP tool `earth_ab`, then runs A/B
+jobs inside it, between two frames: GPU frame time, matched pictures, and clips
+or a `--shots` file if asked. No job launches a game or reloads the city, and
+the game, its traffic and its camera are put back after each one.
+
+- A worktree's `.wgsl` edits are merged onto the engine's text. Metal compiles
+  a new text in the background first; the game and the other jobs go on.
+- A worktree's changed Rust code runs on its own side only. The parts of the
+  crates that changed are compiled (`target/side`), `eo-hot` compares the new
+  object files with the running build's and lays out the functions that differ,
+  and the engine branches to them for that side's runs. No restart, no toggle,
+  and nobody else's base moves. A changed type (fields, variants), trait,
+  `static` type, library or build script is refused with the reason: the city
+  in memory holds values of the old layout. Statics keep their values.
+- The answer says which changed functions ran. Code that only runs while the
+  city loads, and boxed closures made before the swap, stay the old ones.
+- `earth_ab.py --join` makes a change part of the engine for everyone, also
+  while it runs. Put it behind a toggle that is off
+  (`eo_render::lab::toggle_bool("my_change", false)`): what is on by default
+  moves everyone's base. A failed build, or pipelines that do not build with
+  the change, leave the engine as it was. `--restart` is for what is refused.
+- Build the engine with `tools/engine_build.sh`: feature `engine`, incremental
+  (a crate's unchanged parts are not compiled again), statics under their own
+  names. Its frame times are the engine's own, for comparing two sides; a
+  release number still comes from a plain release build.
+- Assets: `earth_ab.py --asset <path in the tree>=<file>` (or a side's
+  `assets`; a `--worktree`'s changed models and textures come along) draws the
+  file in place of the engine's on that side. The engine swaps the CC0 scanned
+  sets live: the set is cooked again with the file in its place while the game
+  goes on, both versions stay on the GPU for the job, and the engine's own come
+  back after it, also when it fails. Vehicle GLBs (`public/assets/vehicles/...`)
+  go the same way, a library at a time: the whole agent library is cooked again
+  with them in place (a few seconds, worker threads), its renderer is built
+  between two frames before the job, and a side is drawn by swapping the two
+  complete sets; the traffic is the same on both sides. `--keep` leaves the new
+  side's set as the engine's own after the job (until it restarts). Models of
+  the props and trees library still need a restart; the answer names them as
+  NOT measured.
+- An answer names what it did not measure: Rust files that differ, parts of the
+  frame that kept the engine's text, toggles that nothing reads, assets it
+  cannot swap live.
+- `proves_ms` is the smallest change a job's runs can prove. Run a verdict just
+  past it a second time.
+
+#### Restart on a Rust rebuild (opt-in)
+
+For Rust changes the running engine refuses (above). Start the shared game under a supervisor
+that runs one worktree's `target/release/eo-app` (flags before `--play`):
+
+```sh
+python3 -I tools/earth_perf_mcp.py --live-restart ~/Code/earth/my-wt \
+  --rebuild-on-change --offscreen --play --devlogs --no-audio
+```
+
+After `cargo build --release` in that worktree, call `earth_restart` (or
+let `--rebuild-on-change` see the new binary). The supervisor saves
+`earth_status` (editor values: hour, weather, switches, lights, objects;
+player feet and yaw; camera) to `restart-snapshot.json`, stops the game,
+starts the new binary with `EO_LIVE_RESUME` pointing at the snapshot (the
+player lands on the saved feet and yaw on the first frame), re-applies
+the changed editor fields and waits for one frame. Each restart appends
+its timings to `restart.log`. Other sessions keep working: their next
+reply carries `launch_changed`; refresh `earth_status` and re-watch
+previews. A driven car is not restored, the player stands at its spot.
+The new process queues in `EO_RUN_WRAPPER` again like any launch.
+
 #### Hot reload from separate worktrees
 
 Build the host once and start one live game in edit mode as above.
@@ -203,6 +272,37 @@ instance with no collision, animation or changes to the shipped catalog.
 The preview does not replace all instances of a cooked asset. Changes
 to Rust, GPU interfaces, simulation, world generation or shaders outside
 the reported list require a normal build. Use trusted local code only.
+
+#### Reload into the real play frame
+
+Start the game with `EO_LIVE=edit EO_LIVE_GAME=1` (the adapter sets
+`EO_LIVE`; put `EO_LIVE_GAME=1` in its environment). It is off by
+default; `EO_LIVE_GAME=0` or leaving it unset keeps the game exactly as
+before, with nothing kept and nothing read per frame. Check
+`hot_reload.game_target.enabled` in `earth_features`, then add
+`"target":"game"` to the watch list:
+
+```json
+{"sources":{"shaders":["tmp/draw.wgsl","look_sky.wgsl"],"target":"game"}}
+```
+
+The worker compiles the city's class pipelines with the recipe the game
+started with (the same class split, materials, volume twins and the
+traced G-buffer `fs_rtg` twins), plus the sky and post. A complete version
+replaces those pipelines in the play frame itself at a frame boundary,
+so `earth_frame` shows the change with ray tracing, water, the temporal
+history and every other pass. `earth_preview_status` reports
+`"target":"game"`, `in_game` and `read_to_swap_ms`. A compile error
+leaves the last good version drawing; `earth_unwatch` (or the watch
+expiring) puts the host's pipelines back. One session owns the game
+frame at a time: the last ready game version wins.
+
+Covered today: `draw.wgsl`, `cc0.wgsl`, `look_common.wgsl`,
+`look_light.wgsl` and the other city modules (all city classes), the
+sky, and post when the play look draws the plain post pass (not the
+cinematic or photo finish). Agents, props and preview models still
+draw in the preview only. Feature switches compiled as WGSL constants
+cannot flip live yet.
 
 #### Benchmark a worktree preview
 

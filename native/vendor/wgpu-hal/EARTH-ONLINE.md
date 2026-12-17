@@ -14,10 +14,11 @@ workspace uses it in place of the crates.io release through
 
 ## What was changed
 
-Two changes, both in the Metal backend: the shader compile options, so that one
-shader module can be compiled in Metal's relaxed math mode instead of Apple's
-default, fast math (below), and pipelines built on worker threads (the next
-section). First, the math mode:
+Three changes, all in the Metal backend: the shader compile options, so that
+one shader module can be compiled in Metal's relaxed math mode instead of
+Apple's default, fast math (below), pipelines built on worker threads, and
+(off unless asked for) unchanged pipelines kept for the resident lab (the next
+sections). First, the math mode:
 
 - `src/metal/mod.rs`: `ShaderModule` has a `relaxed_math` field, and the
   constant `RELAXED_MATH_LABEL_MARK` (`"[relaxed-math]"`) is added.
@@ -80,6 +81,9 @@ compile in turn: 139 s of `startup: gpu: renderer` in a play-look launch on
   started), and panics with Metal's message if one failed. Outside the scope,
   or with no threads, nothing changes. `set_pipeline_observer` reports each
   build's time.
+  `defer_pipelines_detached(f)` returns without the wait, with the builds still
+  running (`PendingPipelines`): the shared engine compiles an A/B job's shaders
+  with it while the game goes on.
 - `src/metal/mod.rs`: `RenderPipeline` and `ComputePipeline` hold a handle to
   the built pipeline (`BuiltRenderPipeline`, `BuiltComputePipeline`, upstream's
   structs renamed) and deref to it, so the command encoders read them as
@@ -100,11 +104,48 @@ scope (eo-app around the renderer's construction and the props' and rocks'
 builder threads); `eo-app --no-pipeline-threads` builds every pipeline where it
 is made, as upstream.
 
+## Unchanged pipelines kept (the resident lab)
+
+For the resident lab only: when a shader file is edited, the engine builds its
+pipelines again, and most of them come out exactly as before.
+`set_pipeline_reuse(entries)` (eo-render `pipeline_threads::set_reuse`, on only
+while `lab::keep_builders` is) keeps each Metal library and pipeline state it
+builds, keyed by what Metal is given, and hands back the kept one for the same
+input. With it off (the default, the normal game) nothing is kept or looked up.
+
+- `src/metal/pipeline_reuse.rs` (new): the stores. A library's key is the MSL
+  text and the math mode. A pipeline state's key is, per stage, the kept
+  library, the function's name and the immutable buffer mask, then every field
+  of the descriptor's fixed state (topology, depth and stencil, blend, write
+  masks, sample count, vertex layout, multiview, mutability) and its label.
+  Passthrough shaders (no MSL text to compare) are never kept. A failed build
+  is not kept. Bounded: `entries` libraries and pipeline states each, least
+  recently used dropped first, and 256 MiB of key text at most
+  (`pipeline_reuse_kept` reports what is held). Two threads building the same
+  key at once build it once. Per-build timing of the MSL translation, the
+  library and the pipeline state is recorded for the observer.
+- `src/metal/device.rs`: `load_shader` times naga's MSL and takes its library
+  through the store; `create_render_pipeline` and `create_compute_pipeline`
+  take their state through it. The build code inside is upstream's.
+- `src/metal/mod.rs`: `AdapterShared` holds the stores (`kept`); exports
+  `set_pipeline_reuse`, `pipeline_reuse`, `pipeline_reuse_kept`.
+- `src/metal/pipeline_threads.rs`: `PipelineBuilt` reports `reused` and the
+  three timings; `PendingPipelines::reused()` counts the kept ones in a
+  detached scope; `PendingPipelines` is `Debug`.
+
+A kept object is one Metal built from the same MSL text and the same state, so
+pictures are unchanged. naga still translates every pipeline's WGSL to MSL (the
+key is the MSL); eo-render keeps the parsed `wgpu::ShaderModule` for unchanged
+WGSL text (`pipeline_threads::module`) so the parse is skipped too. Test:
+`cargo test --release -p eo-render --features disk-shaders --test integration
+-- lab_rebuild::an_unchanged_pipeline_is_reused_and_a_changed_one_is_not`.
+
 ## Updating wgpu
 
 On a wgpu upgrade, copy the new `wgpu-hal` release here, apply the same changes
 (search the old copy for "Earth Online change"; `src/metal/pipeline_threads.rs`
-moves as it is), record the new crate's SHA-256 above, and run `cargo test
+and `src/metal/pipeline_reuse.rs` move as they are), record the new crate's
+SHA-256 above, and run `cargo test
 --release -p eo-render --test agents_relaxed_math` and `cargo test --release -p
 eo-render --lib pipeline_threads`. Drop this folder and the `[patch.crates-io]`
 entry if wgpu gains its own option for the Metal math mode and builds Metal

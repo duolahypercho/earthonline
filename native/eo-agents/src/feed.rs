@@ -1142,6 +1142,48 @@ pub struct VehicleSlot {
     pub index: usize,
 }
 
+/// `DamageMark::kind`: an entry of the car's crash record (a hit over the bumper threshold).
+pub const MARK_SCUFF: u32 = 0;
+/// `DamageMark::kind`: a settled dent.
+pub const MARK_DENT: u32 = 1;
+
+/// One crash mark on a drawn car (`--car-damage`, CM11; eo-player damage.rs), in a side list
+/// beside the cars' `GpuAgent`s, which have no room for it: the car's draw instance, then the
+/// mark in the car's own frame (the drawn model's: datum on the road under its centre, +x
+/// left, +y up, +z forward, m). Built from the record by car id; empty when off. The dented
+/// and scuffed cars' blocks carry them to the fragment stage (eo-render agents_marks.wgsl).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct DamageMark {
+    /// The car's draw instance (`VehicleSlot::index`).
+    pub instance: u32,
+    /// `MARK_SCUFF` or `MARK_DENT`.
+    pub kind: u32,
+    pub point: [f32; 3],
+    /// A dent's crush at its centre, m (0 for a scuff).
+    pub depth_m: f32,
+    /// The unit direction it pushed the car.
+    pub dir: [f32; 3],
+    /// A dent's footprint radius; a scuff's half length across the face (half the width of a
+    /// dent of the same hit; 0 when none), m.
+    pub radius_m: f32,
+    /// A scuff: the pair's loss; a dent: this car's share, J.
+    pub energy_j: f32,
+    /// A dent's crush zone, m (`crash_marks::Dent::zone_m`; 0 for a scuff).
+    pub zone_m: f32,
+    /// A scuff: how far the other surface slid across the car (`DamageHit::slide`), m; its
+    /// scratches run along it.
+    pub slide: [f32; 3],
+    /// A scuff: the other car's paint as it is drawn (`GpuAgent::color`'s sRGB bytes) in the
+    /// low 24 bits, bit 24 set; 0: none known (the fixed world, or a car not drawn).
+    pub paint: u32,
+}
+
+/// `DamageMark::paint` of a car drawn in `color` (`GpuAgent::color`).
+pub fn mark_paint(color: u32) -> u32 {
+    (color & 0x00ff_ffff) | 1 << 24
+}
+
 /// A simulation identity and its draw instance in this particular feed result.
 #[derive(Clone, Copy, Debug)]
 pub struct WalkerSlot {

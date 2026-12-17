@@ -1,0 +1,6 @@
+Pin and provenance of the two wear and imperfection textures (eo-agents automotive/wear.rs; Docs/CAR-MATERIALS-PLAN.md CM3). Original work of Earth Online contributors.
+
+Licence: Apache-2.0 (original work of Earth Online contributors; see each record and provenance file for cited sources).
+
+Output sha256: b6704f5c1627e369db8fc216510b312344b21cbcef7632e6471591cfa8adaf81 (vehicle-wear-textures.json)
+Output sha256: df3663ece19fa29bce4ca625a0ab1a0c814e595edcea430479bf52718a8e0a2c (vehicle-wear-textures.provenance.json)

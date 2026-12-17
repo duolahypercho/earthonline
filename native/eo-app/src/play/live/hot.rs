@@ -20,6 +20,17 @@ pub(super) struct Sources {
     shaders: Vec<String>,
     #[serde(default)]
     models: Vec<Model>,
+    /// `"game"` (`EO_LIVE_GAME=1`): also swap the play frame's own pipelines.
+    #[serde(default)]
+    target: Target,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Target {
+    #[default]
+    Preview,
+    Game,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -53,6 +64,9 @@ struct Build {
     models: Vec<Model>,
     anchor: [f32; 3],
     angle: f32,
+    game: bool,
+    /// The bytes and digest of each file as last read: a save reads only the files it changed.
+    read: BTreeMap<String, (Stamp, Arc<Vec<u8>>, String)>,
 }
 
 // Worktree roots are known to the running checkout. Never execute anything
@@ -187,6 +201,11 @@ impl Build {
             !files.is_empty() && files.len() <= 64,
             "specify 1 to 64 distinct files"
         );
+        let game = sources.target == Target::Game;
+        ensure!(
+            !game || !shaders.is_empty(),
+            "target game reloads shaders; models stay in the preview"
+        );
         Ok(Self {
             root,
             files,
@@ -194,6 +213,8 @@ impl Build {
             models: sources.models,
             anchor,
             angle,
+            game,
+            read: BTreeMap::new(),
         })
     }
 
@@ -217,7 +238,7 @@ impl Build {
         Ok(stamps)
     }
 
-    fn compile(&self, compiler: &mut Compiler) -> Result<(Arc<Version>, String)> {
+    fn compile(&mut self, compiler: &mut Compiler) -> Result<(Arc<Version>, String)> {
         let mut data = BTreeMap::new();
         // Include file roles, order and overrides. The same bytes can be
         // bound to different passes or maps. Resolved poses join the key
@@ -225,16 +246,22 @@ impl Build {
         let mut hashes = format!("{:?}:{:?}", self.shaders, self.models);
         for (name, limit) in &self.files {
             use std::io::Read;
-            let mut bytes = Vec::new();
-            fs::File::open(file(&self.root, name)?)?
-                .take(limit + 1)
-                .read_to_end(&mut bytes)?;
-            ensure!(
-                !bytes.is_empty() && bytes.len() as u64 <= *limit,
-                "empty or oversized {name}"
-            );
-            hashes.push_str(&eo_assets::glb::sha256_hex(&bytes));
-            data.insert(name, Arc::new(bytes));
+            let path = file(&self.root, name)?;
+            let meta = path.metadata()?;
+            let stamp = Stamp(meta.ino(), meta.len(), meta.ctime(), meta.ctime_nsec());
+            if self.read.get(name).is_none_or(|r| r.0 != stamp) {
+                let mut bytes = Vec::new();
+                fs::File::open(&path)?.take(limit + 1).read_to_end(&mut bytes)?;
+                ensure!(
+                    !bytes.is_empty() && bytes.len() as u64 <= *limit,
+                    "empty or oversized {name}"
+                );
+                let digest = eo_assets::glb::sha256_hex(&bytes);
+                self.read.insert(name.clone(), (stamp, Arc::new(bytes), digest));
+            }
+            let (_, bytes, digest) = &self.read[name];
+            hashes.push_str(digest);
+            data.insert(name, bytes.clone());
         }
         let mut shaders = BTreeMap::new();
         for (name, path) in &self.shaders {
@@ -253,7 +280,7 @@ impl Build {
                 scale: m.scale.unwrap_or(1.),
             })
             .collect::<Vec<_>>();
-        let version = compiler.build(shaders, &models)?;
+        let version = compiler.build_for(shaders, &models, self.game)?;
         Ok((
             Arc::new(version),
             eo_assets::glb::sha256_hex(hashes.as_bytes()),
@@ -412,6 +439,9 @@ struct Slot {
     auto: Option<bench::Auto>,
     baseline: Option<bench::Baseline>,
     inventory: Value,
+    game: bool,
+    /// Milliseconds from the save's read to the version's install in the frame.
+    swapped: Option<u64>,
 }
 
 #[derive(Default)]
@@ -424,6 +454,8 @@ pub(super) struct Previews {
     requested: Option<Arc<Version>>,
     private: Option<wgpu::Texture>,
     scratch: Arc<Scratch>,
+    /// The session whose version draws in the play frame (`"target":"game"`).
+    in_game: Option<String>,
 }
 
 impl Previews {
@@ -452,8 +484,23 @@ impl Previews {
         self.visible.take().is_some()
     }
 
-    pub(super) fn poll(&mut self, device: &wgpu::Device) {
+    /// At a frame boundary: the play frame takes a ready game version whole,
+    /// or the host's pipelines back. A failed compile changes nothing.
+    fn install(&mut self, renderer: &eo_render::Renderer, actor: Option<&str>) {
+        let pipes = actor
+            .and_then(|a| self.slots.get(a))
+            .and_then(|s| s.version.as_ref())
+            .and_then(|v| v.game.clone());
+        let on = pipes.is_some();
+        if renderer.set_live_game(pipes) {
+            self.in_game = actor.filter(|_| on).map(str::to_owned);
+        }
+    }
+
+    pub(super) fn poll(&mut self, renderer: &eo_render::Renderer) {
+        let device = renderer.gpu_device();
         let Some(worker) = &self.worker else { return };
+        let mut install = None;
         self.trials.collect();
         while let Ok((actor, id, event)) = worker.events.try_recv() {
             let Some(slot) = self.slots.get_mut(&actor).filter(|s| s.id == id) else {
@@ -476,6 +523,10 @@ impl Previews {
                     slot.version = Some(version);
                     slot.hash = Some(hash);
                     slot.ms = ms;
+                    if slot.game {
+                        slot.swapped = Some(ms as u64);
+                        install = Some(actor.clone());
+                    }
                     if let Some(auto) = slot.auto {
                         self.trials.automatic(device, &actor, slot, auto);
                     }
@@ -493,6 +544,11 @@ impl Previews {
             self.trials.forget(actor);
             false
         });
+        if let Some(actor) = install {
+            self.install(renderer, Some(&actor));
+        } else if self.in_game.as_ref().is_some_and(|a| !self.slots.contains_key(a)) {
+            self.install(renderer, None);
+        }
         if self.slots.is_empty() {
             *self = Self::default();
         }
@@ -518,6 +574,7 @@ impl Previews {
             );
             let root = worktree.clone().context("specify worktree")?;
             let files = sources.clone().context("specify sources")?;
+            let game = files.target == Target::Game;
             if self.worker.is_none() {
                 self.worker = Some(Worker::start(Compiler::new(renderer)?)?);
             }
@@ -547,7 +604,10 @@ impl Previews {
                 auto: None,
                 baseline: None,
                 inventory: Value::Null,
+                game: false,
+                swapped: None,
             });
+            slot.game = game;
             slot.auto = benchmark;
             slot.id = self.next;
             slot.phase = "queued";
@@ -562,6 +622,9 @@ impl Previews {
             }
             if show {
                 self.hide();
+            }
+            if self.in_game.as_deref() == Some(actor) {
+                self.install(renderer, None);
             }
             self.slots.remove(actor);
             self.trials.forget(actor);
@@ -621,7 +684,9 @@ impl Previews {
             "has_preview":v.is_some(),"visible":self.visible.as_deref()==Some(actor),
             "source_sha256":slot.hash,"compile_and_upload_ms":slot.ms,
             "models":slot.inventory, "benchmark":self.trials.status(actor, slot),
-            "rebuilt":v.map(|v|&v.rebuilt),"triangles":v.map(|v|v.triangles)}),
+            "rebuilt":v.map(|v|&v.rebuilt),"triangles":v.map(|v|v.triangles),
+            "target":if slot.game {"game"} else {"preview"},
+            "in_game":self.in_game.as_deref()==Some(actor),"read_to_swap_ms":slot.swapped}),
         )
     }
 

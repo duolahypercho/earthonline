@@ -30,6 +30,7 @@ pub(crate) fn shared_city() -> &'static SharedCity {
 }
 
 mod bores;
+mod car_decals;
 mod car_materials;
 mod crowd_bodies;
 mod crowd_floors;

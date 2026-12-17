@@ -33,195 +33,26 @@ pub struct Instance {
     /// weave contrast, light gain, decal coverage or open area in percent.
     pub detail: u8,
 }
-const fn instance(
-    master: Master,
-    name: &'static str,
-    color: &'static str,
-    roughness: u8,
-    metalness: u8,
-    detail: u8,
-) -> Instance {
-    Instance {
-        master,
-        name,
-        color,
-        roughness,
-        metalness,
-        detail,
-    }
-}
+/// The paints come first in the records (`car/finish/`), then the other finishes.
 pub const PAINT_COUNT: usize = 48;
-#[rustfmt::skip]
-pub static INSTANCES: [Instance;164] = [
-    instance(Paint, "metallic-ruby", "#CF353B", 39, 46, 1),
-    instance(Paint, "metallic-cobalt", "#235DBA", 39, 46, 1),
-    instance(Paint, "metallic-evergreen", "#17634C", 39, 46, 1),
-    instance(Paint, "metallic-amber", "#DF9C36", 39, 46, 1),
-    instance(Paint, "metallic-snow", "#EAECEE", 39, 46, 1),
-    instance(Paint, "metallic-carbon", "#1A1B20", 39, 46, 1),
-    instance(Paint, "metallic-silver", "#AAB2BA", 39, 46, 1),
-    instance(Paint, "metallic-violet", "#653F92", 39, 46, 1),
-    instance(Paint, "metallic-copper", "#B66039", 39, 46, 1),
-    instance(Paint, "metallic-slate", "#545E68", 39, 46, 1),
-    instance(Paint, "metallic-lagoon", "#188D95", 39, 46, 1),
-    instance(Paint, "metallic-burgundy", "#792037", 39, 46, 1),
-    instance(Paint, "gloss-ruby", "#CF353B", 38, 0, 2),
-    instance(Paint, "gloss-cobalt", "#235DBA", 38, 0, 2),
-    instance(Paint, "gloss-evergreen", "#17634C", 38, 0, 2),
-    instance(Paint, "gloss-amber", "#DF9C36", 38, 0, 2),
-    instance(Paint, "gloss-snow", "#EAECEE", 38, 0, 2),
-    instance(Paint, "gloss-carbon", "#1A1B20", 38, 0, 2),
-    instance(Paint, "gloss-silver", "#AAB2BA", 38, 0, 2),
-    instance(Paint, "gloss-violet", "#653F92", 38, 0, 2),
-    instance(Paint, "gloss-copper", "#B66039", 38, 0, 2),
-    instance(Paint, "gloss-slate", "#545E68", 38, 0, 2),
-    instance(Paint, "gloss-lagoon", "#188D95", 38, 0, 2),
-    instance(Paint, "gloss-burgundy", "#792037", 38, 0, 2),
-    instance(Paint, "pearl-ruby", "#CF353B", 37, 24, 3),
-    instance(Paint, "pearl-cobalt", "#235DBA", 37, 24, 3),
-    instance(Paint, "pearl-evergreen", "#17634C", 37, 24, 3),
-    instance(Paint, "pearl-amber", "#DF9C36", 37, 24, 3),
-    instance(Paint, "pearl-snow", "#EAECEE", 37, 24, 3),
-    instance(Paint, "pearl-carbon", "#1A1B20", 37, 24, 3),
-    instance(Paint, "pearl-silver", "#AAB2BA", 37, 24, 3),
-    instance(Paint, "pearl-violet", "#653F92", 37, 24, 3),
-    instance(Paint, "pearl-copper", "#B66039", 37, 24, 3),
-    instance(Paint, "pearl-slate", "#545E68", 37, 24, 3),
-    instance(Paint, "pearl-lagoon", "#188D95", 37, 24, 3),
-    instance(Paint, "pearl-burgundy", "#792037", 37, 24, 3),
-    instance(Paint, "satin-ruby", "#CF353B", 51, 12, 4),
-    instance(Paint, "satin-cobalt", "#235DBA", 51, 12, 4),
-    instance(Paint, "satin-evergreen", "#17634C", 51, 12, 4),
-    instance(Paint, "satin-amber", "#DF9C36", 51, 12, 4),
-    instance(Paint, "satin-snow", "#EAECEE", 51, 12, 4),
-    instance(Paint, "satin-carbon", "#1A1B20", 51, 12, 4),
-    instance(Paint, "satin-silver", "#AAB2BA", 51, 12, 4),
-    instance(Paint, "satin-violet", "#653F92", 51, 12, 4),
-    instance(Paint, "satin-copper", "#B66039", 51, 12, 4),
-    instance(Paint, "satin-slate", "#545E68", 51, 12, 4),
-    instance(Paint, "satin-lagoon", "#188D95", 51, 12, 4),
-    instance(Paint, "satin-burgundy", "#792037", 51, 12, 4),
-    instance(Glass, "clear-glass", "#E5EFF0", 6, 0, 9),
-    instance(Glass, "low-iron", "#E8EFEF", 4, 0, 6),
-    instance(Glass, "windscreen", "#C5DEDC", 6, 0, 14),
-    instance(Glass, "laminated", "#B7D1CE", 8, 0, 16),
-    instance(Glass, "blue-glass", "#AAC6D5", 7, 0, 19),
-    instance(Glass, "heat-glass", "#AFBBA7", 9, 0, 21),
-    instance(Glass, "head-lens", "#E7EDF1", 5, 0, 11),
-    instance(Glass, "rear-lens", "#C82524", 8, 0, 34),
-    instance(Glass, "amber-lens", "#DD7119", 7, 0, 32),
-    instance(Glass, "frosted-lens", "#E6E4DE", 14, 0, 28),
-    instance(Tint, "privacy", "#323943", 8, 0, 68),
-    instance(Tint, "smoke", "#61656A", 8, 0, 38),
-    instance(Tint, "smoke-light", "#9DA3A5", 7, 0, 24),
-    instance(Tint, "smoke-dark", "#343537", 8, 0, 78),
-    instance(Tint, "bronze-film", "#926D49", 9, 0, 42),
-    instance(Tint, "green-film", "#4C8173", 8, 0, 35),
-    instance(Tint, "blue-film", "#536D90", 7, 0, 40),
-    instance(Tint, "graphite-film", "#4C4C51", 10, 0, 54),
-    instance(Tint, "solar-film", "#567F82", 8, 0, 56),
-    instance(Tint, "roof-film", "#252630", 9, 0, 84),
-    instance(Rotor, "iron-disc", "#909297", 36, 94, 74),
-    instance(Rotor, "turned-steel", "#B5B6BA", 24, 98, 96),
-    instance(Rotor, "ventilated-iron", "#797775", 41, 89, 78),
-    instance(Rotor, "brushed-disc", "#ABAEAF", 30, 96, 90),
-    instance(Rotor, "ceramic-disc", "#636569", 43, 0, 49),
-    instance(Rotor, "carbon-disc", "#494A4C", 44, 0, 36),
-    instance(Rotor, "zinc-disc", "#A6ABB0", 33, 87, 68),
-    instance(Rotor, "seasoned-disc", "#7B7168", 44, 86, 54),
-    instance(Rotor, "performance-disc", "#969A9D", 28, 96, 98),
-    instance(Rotor, "alloy-disc", "#BBBDBD", 32, 91, 62),
-    instance(Opaque, "tire", "#272729", 79, 0, 16),
-    instance(Opaque, "abs-black", "#2E3032", 55, 0, 6),
-    instance(Opaque, "piano-black", "#222329", 21, 0, 2),
-    instance(Opaque, "satin-trim", "#4B4D50", 45, 0, 6),
-    instance(Opaque, "dash", "#33363B", 68, 0, 18),
-    instance(Opaque, "console", "#454649", 52, 0, 8),
-    instance(Opaque, "leather", "#393332", 58, 0, 21),
-    instance(Opaque, "tan-leather", "#AC7953", 54, 0, 22),
-    instance(Opaque, "ivory-leather", "#D0C3AF", 52, 0, 16),
-    instance(Opaque, "chrome", "#D3D4D6", 15, 100, 0),
-    instance(Opaque, "mirror", "#D9DCDE", 16, 100, 0),
-    instance(Opaque, "reflector", "#CDCFD3", 18, 99, 0),
-    instance(Opaque, "bright-alloy", "#ADB2B8", 26, 96, 6),
-    instance(Opaque, "gunmetal", "#62676D", 35, 94, 7),
-    instance(Opaque, "wheel-steel", "#86898F", 39, 95, 9),
-    instance(Opaque, "cast-metal", "#7D7C7A", 45, 91, 14),
-    instance(Opaque, "dark-metal", "#4F5154", 37, 92, 9),
-    instance(Opaque, "steel", "#9FA3A6", 29, 99, 5),
-    instance(Opaque, "bronze", "#B78B53", 30, 96, 8),
-    instance(Opaque, "brass", "#C09E63", 25, 98, 4),
-    instance(Opaque, "copper-metal", "#BD785B", 32, 98, 4),
-    instance(Opaque, "caliper", "#B42B22", 38, 0, 4),
-    instance(Opaque, "underbody", "#2A2C2D", 81, 0, 22),
-    instance(Opaque, "rubber-seal", "#262523", 67, 0, 10),
-    instance(Opaque, "silver-trim", "#B8BCBE", 28, 90, 7),
-    instance(Opaque, "walnut", "#75462E", 39, 0, 13),
-    instance(Opaque, "white-enamel", "#D9D8D3", 41, 0, 4),
-    instance(Opaque, "grey-plastic", "#727479", 58, 0, 11),
-    instance(Opaque, "graphite-abs", "#4A4C51", 61, 0, 11),
-    instance(Opaque, "ceramic", "#CCC9BF", 29, 0, 3),
-    instance(Textile, "seat-charcoal", "#37383D", 84, 0, 58),
-    instance(Textile, "seat-grey", "#67696E", 82, 0, 55),
-    instance(Textile, "seat-ash", "#979995", 78, 0, 52),
-    instance(Textile, "seat-sand", "#AF9A79", 82, 0, 41),
-    instance(Textile, "seat-navy", "#2A3449", 84, 0, 56),
-    instance(Textile, "seat-wine", "#652D3B", 81, 0, 45),
-    instance(Textile, "seat-olive", "#585D47", 83, 0, 62),
-    instance(Textile, "suede", "#56483F", 91, 0, 22),
-    instance(Textile, "suede-black", "#2C2D30", 90, 0, 21),
-    instance(Textile, "suede-camel", "#9C7255", 89, 0, 27),
-    instance(Textile, "carpet", "#323237", 95, 0, 92),
-    instance(Textile, "headliner", "#B7B6AE", 86, 0, 46),
-    instance(Textile, "belt", "#2C2E31", 75, 0, 68),
-    instance(Textile, "belt-red", "#AE3432", 74, 0, 67),
-    instance(Textile, "canvas", "#998D78", 85, 0, 86),
-    instance(Textile, "tweed", "#625951", 88, 0, 94),
-    instance(Emissive, "led-white", "#F3F6FF", 24, 0, 100),
-    instance(Emissive, "led-cool", "#DBE9FF", 20, 0, 105),
-    instance(Emissive, "led-warm", "#FFE0B7", 26, 0, 90),
-    instance(Emissive, "halogen", "#FFD298", 25, 0, 83),
-    instance(Emissive, "xenon", "#DAE2FF", 20, 0, 112),
-    instance(Emissive, "tail-red", "#FF2413", 28, 0, 94),
-    instance(Emissive, "brake-red", "#FF190E", 24, 0, 106),
-    instance(Emissive, "turn-amber", "#FF9B21", 26, 0, 100),
-    instance(Emissive, "reverse-white", "#FFF7E7", 25, 0, 98),
-    instance(Emissive, "sign-amber", "#FFAF36", 34, 0, 88),
-    instance(Emissive, "screen-cyan", "#5DAED0", 12, 0, 36),
-    instance(Emissive, "screen-white", "#E4E8EE", 14, 0, 45),
-    instance(Emissive, "cabin-ivory", "#F4DAAA", 31, 0, 56),
-    instance(Emissive, "marker-orange", "#FF771A", 26, 0, 68),
-    instance(Decal, "vinyl-white", "#E2E1DC", 42, 0, 97),
-    instance(Decal, "vinyl-black", "#27282A", 45, 0, 98),
-    instance(Decal, "vinyl-yellow", "#E4B533", 43, 0, 96),
-    instance(Decal, "vinyl-red", "#C93734", 39, 0, 92),
-    instance(Decal, "vinyl-blue", "#315995", 41, 0, 95),
-    instance(Decal, "vinyl-green", "#267454", 40, 0, 96),
-    instance(Decal, "vinyl-orange", "#DF752E", 42, 0, 95),
-    instance(Decal, "vinyl-cream", "#D6C6A6", 47, 0, 93),
-    instance(Decal, "vinyl-charcoal", "#4C4D52", 52, 0, 94),
-    instance(Decal, "vinyl-silver", "#A3A6A8", 39, 0, 90),
-    instance(Masked, "grille", "#393A3E", 35, 88, 58),
-    instance(Masked, "mesh-fine", "#333336", 42, 91, 42),
-    instance(Masked, "mesh-open", "#3E4044", 39, 92, 72),
-    instance(Masked, "mesh-silver", "#A5A7AB", 30, 95, 55),
-    instance(Masked, "speaker", "#343538", 64, 0, 38),
-    instance(Masked, "vent", "#282C30", 57, 0, 62),
-    instance(Masked, "diffuser", "#404248", 44, 0, 48),
-    instance(Masked, "insert", "#6E7276", 45, 89, 32),
-    instance(Additive, "daylight", "#EBF4FF", 22, 0, 100),
-    instance(Additive, "running-warm", "#FFF0D6", 24, 0, 86),
-    instance(Additive, "running-blue", "#D2E6FF", 20, 0, 102),
-    instance(Additive, "beacon-red", "#FF2015", 24, 0, 98),
-    instance(Additive, "beacon-blue", "#3876FF", 24, 0, 98),
-    instance(Additive, "halo", "#CCDFFF", 21, 0, 65),
-    instance(Additive, "courtesy", "#FFE1AF", 25, 0, 54),
-    instance(Additive, "ambient", "#83CAEB", 28, 0, 42),
-];
 
+pub mod cages;
+pub mod decals;
+pub mod glass; // (CM5, `--car-glass-master`) the windows: light-through by position and body type
+pub mod dent_stream;
+pub mod masks;
+pub mod records;
 pub(crate) mod registration;
 mod surface;
+pub mod wear; // (CM3, `--car-wear`) each car's age and dirt, from its id
+pub mod treads;
 pub use surface::*;
+
+/// The reference library's 164 instances, from the car records (CM2).
+pub fn instances() -> &'static [Instance] {
+    let l = records::current();
+    &l.catalog[..l.library]
+}
 
 pub fn find(name: &str) -> Option<&'static Instance> {
     catalog().find(|p| p.name == name)
@@ -235,14 +66,14 @@ pub struct PaintChoice {
 }
 impl PaintChoice {
     pub fn preset(i: usize) -> Self {
-        let p = &INSTANCES[i % PAINT_COUNT];
+        let p = &instances()[i % PAINT_COUNT];
         Self {
             rgb: hex_packed(p.color),
             finish: p.detail,
         }
     }
     pub fn parse(s: &str) -> Result<Self> {
-        if let Some(i) = INSTANCES[..PAINT_COUNT].iter().position(|p| p.name == s) {
+        if let Some(i) = instances()[..PAINT_COUNT].iter().position(|p| p.name == s) {
             return Ok(Self::preset(i));
         }
         let hex = s.strip_prefix('#').unwrap_or(s);
@@ -563,7 +394,7 @@ mod tests {
         let mut families = [0usize; 10];
         let mut ids = std::collections::HashSet::new();
         let mut unique = std::collections::HashSet::new();
-        for (i, p) in INSTANCES.iter().enumerate() {
+        for (i, p) in instances().iter().enumerate() {
             families[p.master as usize - 1] += 1;
             assert!(
                 ids.insert(p.name)
@@ -604,6 +435,51 @@ mod tests {
         }
         assert_eq!(families, [48, 10, 10, 10, 30, 16, 14, 10, 8, 8]);
     }
+    /// Every row the registry can bind: each slot with its default and with every instance
+    /// of its master, from a plain material and from an atlas one. CM2 moved the instances
+    /// into the car records; the digest is the one the compiled-in table gave
+    /// (9d045aa45), so the records draw the same rows. A record change moves it on purpose.
+    pub(crate) fn bind_table() -> Vec<AgentMaterial> {
+        let mut rows = vec![];
+        for (slot, _) in SLOTS.iter() {
+            let master = find(SLOTS.iter().find(|s| s.0 == *slot).unwrap().1).unwrap().master;
+            let mut names = vec![None];
+            names.extend(catalog().filter(|p| p.master == master && master != Paint).map(|p| Some(p.name)));
+            for name in names {
+                let mut b = Bindings::default();
+                if let Some(n) = name {
+                    b.assign(&format!("{slot}={n}")).unwrap();
+                }
+                for start in [
+                    AgentMaterial { base: [0.5, 0.4, 0.3, 1.], emissive: [0.2, 0.3, 0.4, 0.], params: [0.3, 0.2, 0.7, 0.], ..Default::default() },
+                    AgentMaterial { layer: crate::library::local_coupe::COUPE_ATLAS, ..Default::default() },
+                ] {
+                    let mut m = start;
+                    b.bind(slot, &mut m);
+                    rows.push(m);
+                    let mut w = start;
+                    b.bind_workshop(slot, &mut w, true);
+                    rows.push(w);
+                }
+            }
+        }
+        for slot in 1..SLOTS.len() {
+            for p in catalog().filter(|p| p.master == find(SLOTS[slot].1).unwrap().master) {
+                rows.push(surface::part_override(slot, p.name).unwrap());
+            }
+        }
+        rows
+    }
+
+    #[test]
+    fn automotive_records_bind_the_rows_the_compiled_table_bound() {
+        use sha2::{Digest, Sha256};
+        let rows = bind_table();
+        let digest: String = Sha256::digest(bytemuck::cast_slice::<_, u8>(&rows)).iter().map(|b| format!("{b:02x}")).collect();
+        println!("bind table: {} rows, sha256 {digest}", rows.len());
+        assert_eq!(digest, "23f09db9d6aed1eff3938f56538b5a5af6592fd7e03e54786c00552c166ec282", "the bound rows changed");
+    }
+
     #[test]
     fn automotive_preserves_atlas_colors_until_reassigned() {
         let mut set = Bindings::default();

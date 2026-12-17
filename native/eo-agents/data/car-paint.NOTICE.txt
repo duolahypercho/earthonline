@@ -1,0 +1,5 @@
+Layered car paint records (eo-agents car_paint.rs; Docs/CAR-MATERIALS-PLAN.md CM4). Original work of Earth Online contributors; every value cites its source or is marked estimate, measured in CM4.
+
+Licence: Apache-2.0 (original work of Earth Online contributors; see each record and provenance file for cited sources).
+
+Output sha256: e83926c8606af91dc4935e7914697ec9ec1e058892227a5d39ead99960113d77 (car-paint.json)

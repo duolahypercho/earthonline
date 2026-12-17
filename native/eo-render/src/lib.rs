@@ -19,7 +19,10 @@
 pub mod agents; // agents
 pub mod shader_src; // WGSL shader source loader (`--features disk-shaders`)
 pub mod reload;
+pub mod live_game; // (`EO_LIVE_GAME=1`) watched shaders in the real play frame
+pub mod lab; // the resident shader lab: run-time toggles, the traced passes rebuilt (eo-app bench/lab.rs)
 mod agents_contact; // (`--car-contact`) the cars' occlusion of the street round them
+pub mod agents_dents; // (`--car-damage`, CM11) the dented cars' vertices follow their crash cages
 pub mod alloc;
 pub mod gpu_turn; // EO_GPU_GATE: processes take turns on the GPU (benches side by side)
 pub mod ambient; // the ambient volume (lighting)
@@ -74,7 +77,17 @@ pub mod lab_smoke;
 pub mod lit_fog; // the lit fog hook (lighting)
 pub mod look;
 #[cfg(test)]
+mod agents_swap_test;
+#[cfg(test)]
 mod metal_energy_tests;
+#[cfg(test)]
+mod car_material_tests; // (CM1) the cars' material harness: paint furnace, glints, lamp chromaticity
+pub mod car_records; // (CM2) the car shader's look constants from the car records (eo-agents data/car-finishes.json)
+pub mod car_wear; // (`--car-wear`, CM8) the fleet bodies' baked masks in the car shader
+pub mod car_age; // (`--car-wear`, CM3) each car's age and dirt in the car shader
+pub mod car_lamp_master; // (CM6, `--car-lamp-master`) the cars' lamps from their records (eo-agents data/car-lamps.json)
+pub mod car_wheel_master; // (CM7, `--car-wheel-master`) the wheels from their records and the tyres' maps
+pub mod car_decals; // (`--car-decals`, CM9) the cars' stickers and liveries in the car shader
 #[cfg(test)]
 mod shade_tone_tests;
 #[cfg(test)]
@@ -527,6 +540,11 @@ impl GpuContext {
         if adapter_features.contains(wgpu::Features::CLIP_DISTANCES) {
             wanted |= wgpu::Features::CLIP_DISTANCES;
         }
+        // (`--car-wear`, car_wear.rs) a car's baked masks are found per triangle corner: the
+        // triangle's index in its draw and the fragment's barycentrics. Without both the
+        // switch stays off and the cars draw as before.
+        wanted |= adapter_features & crate::car_wear::FEATURES;
+        crate::car_wear::set_supported(adapter_features.contains(crate::car_wear::FEATURES));
         // (`--rt-gi`) inline ray queries, asked for only with the option, on
         // Metal only (no other backend has been tested); without them the
         // option is off and the frame is as before.
@@ -982,6 +1000,15 @@ pub struct Renderer {
     /// (`CityClasses` + `--rt-gi`/`--rt-reflect`/`--glass-rt`/`--rt-shadows`) matching class
     /// pipelines writing the traced passes' G-buffer, avoiding monolithic uber-shader draws when RT is active.
     class_rt_pipelines: Option<ClassPipelines>,
+    /// (`EO_LIVE_GAME=1`) the class recipe and the installed real-frame reload, if any.
+    live_game: Option<live_game::LiveGame>,
+    /// (the resident lab, `EO_LAB_DIR`) the city's class pipelines' builder, kept (lab.rs).
+    lab_city: Option<lab::CityBuild>,
+    /// (the resident lab) the traced passes this renderer had when `lab_rebuild_traced` first
+    /// ran, so a rebuild that stopped half-way brings the rest back the next time (lab.rs).
+    lab_traced: Option<lab::TracedPasses>,
+    /// (the resident lab) what the city's cull compiled in (clusters, the virtual plan).
+    lab_cull: Option<(bool, bool)>,
     /// (`--rt-gi`, `--rt-reflect`, `--glass-rt`, `--rt-shadows`) `opaque_pipeline` writing the traced passes' G-buffer (fallback when `CityClasses` is off).
     opaque_rt_pipeline: Option<wgpu::RenderPipeline>,
     /// one per probe front cube (made with the renderer and when the street
@@ -1096,6 +1123,8 @@ pub struct Renderer {
     pub liquid: liquid::LiquidGpu,
     /// the probe grid (`--probe-grid`), attached once (`attach_probe_grid`).
     pub probe_grid: probe_grid::ProbeGridGpu,
+    /// (the resident lab) what the probes' face passes are made from.
+    lab_probe_face: Option<probe::LabFace>,
     pub light_shadow: light_shadow::LightShadowGpu,
     pub lit_fog: lit_fog::LitFogGpu,
     lighting_ts: lighting::LightingTimer,
@@ -1322,10 +1351,16 @@ fn make_draw_bg(
     d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("draw-bg"), layout, entries: &entries })
 }
 
+/// cull.wgsl with (clusters, the virtual plan) their parts, the pyramid test, the set's near
+/// rule, the far layer's switch and band and the city's classes.
+pub(crate) fn city_cull_source(clusters: bool, virtual_plan: bool) -> String {
+    format!("{}\n{}{}{}{}", cluster_draw::cull_source(crate::wgsl!("cull.wgsl"), clusters, virtual_plan), occlusion::OCCLUSION_WGSL, landmarks::cull_constants_wgsl(), hlod::cull_constants_wgsl(), CityClasses::cull_wgsl())
+}
+
 /// Strip opaque-ground-only `yd_map` (binding 31), `park_margins` (bindings 33-34), and
 /// `park_aerial` (bindings 35-36) declarations from the `draw-blend-rt` shader source so its
 /// Group 0 layout omits those fragment buffers and stays within Apple Metal's 29-buffer limit.
-fn strip_park_bindings_for_blend_rt(mut src: String) -> String {
+pub(crate) fn strip_park_bindings_for_blend_rt(mut src: String) -> String {
     let yards_src = crate::wgsl!("yards.wgsl");
     if src.contains(yards_src) {
         src = src.replacen(yards_src, yards::YD_STUB_WGSL, 1);
@@ -1703,8 +1738,9 @@ impl Renderer {
         let cull_module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cull.wgsl"),
             // + the pyramid test
-            source: wgpu::ShaderSource::Wgsl(format!("{}\n{}{}{}{}", cluster_draw::cull_source(crate::wgsl!("cull.wgsl"), cluster_draw.is_some(), virtual_plan.is_some()), occlusion::OCCLUSION_WGSL, landmarks::cull_constants_wgsl(), hlod::cull_constants_wgsl(), CityClasses::cull_wgsl()).into()), // + the set's near rule // hlod: + the far layer's switch and band // + the city's classes
+            source: wgpu::ShaderSource::Wgsl(city_cull_source(cluster_draw.is_some(), virtual_plan.is_some()).into()),
         });
+        let lab_cull = lab::enabled().then_some((cluster_draw.is_some(), virtual_plan.is_some()));
         let occlusion_gpu = occlusion::OcclusionGpu::new(d, object_count, init.sample_count); // occlusion
         // Only compile the monolithic `draw.wgsl` uber-module when needed (no city-class split
         // or `debug_ids`), skipping ~12-28 s of unused Metal compilation even when RT is active.
@@ -1975,61 +2011,25 @@ impl Renderer {
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Snorm8x4, offset: 12, shader_location: 1 },
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Unorm8x4, offset: 16, shader_location: 2 },
         ];
-        let make_with_layout = |layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, label: &str, blend: bool, rt: bool| {
-            let color = wgpu::ColorTargetState {
-                format: look::HDR_FORMAT, // the city renders HDR; post writes init.color_format
-                blend: blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
-                write_mask: wgpu::ColorWrites::ALL,
-            };
-            let ids = wgpu::ColorTargetState {
-                format: IDS_FORMAT,
-                blend: None,
-                write_mask: if blend { wgpu::ColorWrites::empty() } else { wgpu::ColorWrites::ALL },
-            };
-            let targets_ids = [Some(color.clone()), Some(ids)];
-            // (`--rt-gi`, `--rt-reflect`, `--path-trace`, `--pt-restir-di`, `--restir-di`, `--glass-rt`, `--rt-shadows`, `--radiance-cache`) the traced passes' G-buffer beside the colour (rt_composite.rs `use_wgsl`).
-            let targets_rt: Vec<_> = std::iter::once(Some(color.clone()))
-                .chain(rt_composite::gbuffer_layout_full(rt_gi_or_rc || rt_features.path_trace || rt_features.pt_restir_di, rt_refl_flag, rt_shad_on, compact_ab, rt_features.pt_restir_di).into_iter().map(|(_, format)| Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })))
-                .collect();
-            let targets = [Some(color)];
-            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(layout),
-                vertex: wgpu::VertexState {
-                    module,
-                    entry_point: Some("vs"),
-                    compilation_options: Default::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: std::mem::size_of::<Vertex>() as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &attrs,
-                    })],
-                },
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    // Footprint rings come in both windings, the GLBs are double
-                    // sided and drawn under a mirror: draw both faces.
-                    cull_mode: None,
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(!blend),
-                    depth_compare: Some(if blend { wgpu::CompareFunction::GreaterEqual } else { wgpu::CompareFunction::Greater }),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: wgpu::MultisampleState { count: init.sample_count, ..Default::default() },
-                fragment: Some(wgpu::FragmentState {
-                    module,
-                    entry_point: Some(if rt { "fs_rtg" } else if init.debug_ids { "fs_ids" } else { "fs" }),
-                    compilation_options: Default::default(),
-                    targets: if rt { &targets_rt } else if init.debug_ids { &targets_ids } else { &targets },
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
+        // (`EO_LIVE_GAME=1`) the recipe is also how a watched source rebuilds the classes.
+        let strip_frag_ssr_rt = rt_live && rt_refl_on && !crate::light_balance::enabled();
+        let city_recipe = live_game::CityRecipe {
+            layout: draw_layout.clone(),
+            sample_count: init.sample_count,
+            debug_ids: init.debug_ids,
+            rt_targets: rt_composite::gbuffer_layout_full(rt_gi_or_rc || rt_features.path_trace || rt_features.pt_restir_di, rt_refl_flag, rt_shad_on, compact_ab, rt_features.pt_restir_di).into_iter().map(|(_, format)| format).collect(),
+            features: city_features,
+            glass_active,
+            special_active,
+            volume_classes,
+            rt_live,
+            rt_gi: rt_features.rt_gi,
+            rt_refl_on,
+            rt_shad_on,
+            strip_frag_ssr_rt,
         };
+        let city_recipe = std::sync::Arc::new(city_recipe);
+        let make_with_layout = |layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, label: &str, blend: bool, rt: bool| city_recipe.pipeline(d, layout, module, label, blend, rt);
         let make_with = |module: &wgpu::ShaderModule, label: &str, blend: bool, rt: bool| make_with_layout(&draw_layout, module, label, blend, rt);
         // (`--rt-gi`, `--rt-reflect`, `--glass-rt`) build the traced scene's GPU shell early so
         // `draw-blend-rt` can be queued onto `pipeline_threads` workers before the opaque classes;
@@ -2102,43 +2102,21 @@ impl Renderer {
         // Longest-compile-first pipeline submission (`pipeline_threads::defer`): `draw-blend-rt`,
         // `draw-blend`, and `probe-draw` are the heaviest Metal compiles (~26–35 s cold), so queue
         // them onto workers immediately before the 14 opaque class pipelines to avoid 7–9 s queue tail.
-        let blend_rt_pipeline = rt_scene.as_ref().filter(|_| rt_features.glass_rt).map(|scene| {
-            let rt_t0 = std::time::Instant::now();
+        let blend_rt_layout = rt_scene.as_ref().filter(|_| rt_features.glass_rt).map(|scene| {
             let group0_bgl = blend_rt_draw_bgl.as_ref().unwrap_or(&draw_bgl);
-            let blend_rt_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("draw-blend-rt-layout"),
                 bind_group_layouts: &[Some(group0_bgl), Some(look_gpu.main_bind_group_layout()), Some(scene.city_blend_bind_group_layout()), glass_hit_bgl.as_ref()],
                 immediate_size: 0,
-            });
-            let raw_blend_rt_src = look::with_shader_features(blend_features, || look::city_shader_source_blend_rt(&rt_scene::city_blend_trace_wgsl(2)));
-            let blend_rt_src = if blend_rt_draw_bgl.is_some() {
-                strip_park_bindings_for_blend_rt(raw_blend_rt_src)
-            } else {
-                raw_blend_rt_src
-            };
-            let blend_rt_module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("draw-blend-rt"),
-                source: wgpu::ShaderSource::Wgsl(blend_rt_src.as_str().into()),
-            });
-            let pipe = make_with_layout(&blend_rt_layout, &blend_rt_module, "draw-blend-rt", true, false);
-            perf_log::log_shader("draw-blend-rt", &blend_rt_src, rt_t0.elapsed().as_secs_f64() * 1e3);
-            pipe
+            })
         });
-        let blend_t0 = std::time::Instant::now();
-        let blend_src = look::with_shader_features(blend_features, look::city_shader_source_blend);
-        let blend_module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("draw-blend"),
-            source: wgpu::ShaderSource::Wgsl(blend_src.as_str().into()),
-        });
-        let blend_pipeline = make_with(&blend_module, "draw-blend", true, false);
-        perf_log::log_shader("draw-blend", &blend_src, blend_t0.elapsed().as_secs_f64() * 1e3);
+        let blend_rt = blend_rt_layout.map(|l| (l, blend_rt_draw_bgl.is_some()));
+        let (blend_rt_pipeline, blend_pipeline) = city_recipe.blend(d, blend_features, blend_rt.as_ref().map(|(l, strip)| (l, *strip)));
         // the scene probe (its face pass draws with a lean probe-specialized city shader).
         let probe_t0 = std::time::Instant::now();
         let probe_draw_src = look::with_shader_features(city_features, look::city_shader_source_probe);
-        let probe_draw_module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("draw-probe.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(probe_draw_src.as_str().into()),
-        });
+        let probe_draw_module = pipeline_threads::module(d, Some("draw-probe.wgsl"), &probe_draw_src);
+        let lab_probe_face: Option<probe::LabFace> = lab::enabled().then(|| (city_features, draw_layout.clone(), std::mem::size_of::<Vertex>() as u64, attrs.to_vec()));
         let probe_gpu = probe::ProbeGpu::new(
             d,
             &probe::ProbeInit {
@@ -2172,105 +2150,20 @@ impl Renderer {
         // (and when `rt_live`, matching G-buffer `fs_rtg` pipelines from the same modules),
         // ordered longest-compile-first (landmark -> special -> glass -> general -> street).
         let (class_pipelines, class_rt_pipelines) = if classes {
-            let strip_frag_ssr_rt = rt_live && rt_refl_on && !crate::light_balance::enabled();
-            let build_class = |class: u32, label: &str, rt_label: &str, free: bool| {
-                let ct0 = std::time::Instant::now();
-                let mut class_features = city_features;
-                class_features.brushed_metal = city_features.brushed_metal
-                    && finish::city_uses_brushing(init.materials, class);
-                let raw_csrc = look::with_shader_features(class_features, || {
-                    look::city_material_source(init.materials, class, glass_active)
-                });
-                if class == look::CITY_LANDMARK && look::landmark_trim_on() {
-                    let on = raw_csrc.contains("const SF_LANDMARK_TRIM: bool = true;");
-                    eprintln!("landmark trim: {label} compiled with SF_LANDMARK_TRIM {} (--landmark-trim)", if on { "on" } else { "off (the look has no AAA detail)" });
-                }
-                // (`VolumeClasses`) the twin for the class's objects no volume reaches
-                let raw_csrc = if free { look::volume_free(raw_csrc) } else { raw_csrc };
-                let csrc = if rt_live {
-                    rt_composite::ensure_rt_gbuf_wgsl(raw_csrc, rt_features.rt_gi, rt_refl_on, rt_shad_on)
-                } else {
-                    raw_csrc
-                };
-                let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(csrc.as_str().into()) });
-                let pipe = make_with(&module, label, false, false);
-                perf_log::log_shader(label, &csrc, ct0.elapsed().as_secs_f64() * 1e3);
-                let rt_pipe = rt_live.then(|| {
-                    let rt0 = std::time::Instant::now();
-                    // When hardware compute `rt_reflect` replaces opaque reflections (`!light_balance`),
-                    // compile-time strip unreachable 650-line Hi-Z fragment SSR from `fs_rtg` to cut AGX
-                    // register pressure (keeping `CITY_GENERAL` park-lake SSR and `CITY_SPECIAL` interior
-                    // SSR intact, while `fs` above preserves full SSR for >420 m non-RT fallback).
-                    // Under `--garage-lights` with `--ref-lookdev` (or active `EO_*` light env), covered
-                    // garage decks skip RT reflection replacement (`rg_gl_skip`) and use full Hi-Z
-                    // `sky_sr_ssr` / `sky_sr_brushed` on `CITY_GENERAL`, so keep complex SSR intact.
-                    let keep_garage_ssr = class == look::CITY_GENERAL
-                        && look::shader_features().garage_lights
-                        && (crate::garage_lights::ref_lookdev() || crate::light_env::current().shader_active());
-                    let can_strip = strip_frag_ssr_rt && class != look::CITY_SPECIAL && !keep_garage_ssr;
-                    if can_strip {
-                        let mut rt_csrc = csrc
-                            .replacen("const LK_FRAG_SSR_COMPLEX: bool = true;", "const LK_FRAG_SSR_COMPLEX: bool = false;", 1)
-                            .replacen("const LK_RT_OPAQUE_REFL: bool = false;", "const LK_RT_OPAQUE_REFL: bool = true;", 1);
-                        if class != look::CITY_GENERAL {
-                            rt_csrc = rt_csrc.replacen("const LK_FRAG_SSR_ANY: bool = true;", "const LK_FRAG_SSR_ANY: bool = false;", 1);
-                        }
-                        let rt_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(rt_label), source: wgpu::ShaderSource::Wgsl(rt_csrc.as_str().into()) });
-                        let p = make_with(&rt_mod, rt_label, false, true);
-                        perf_log::log_shader(rt_label, &rt_csrc, rt0.elapsed().as_secs_f64() * 1e3);
-                        p
-                    } else {
-                        let p = make_with(&module, rt_label, false, true);
-                        perf_log::log_shader(rt_label, &csrc, rt0.elapsed().as_secs_f64() * 1e3);
-                        p
-                    }
-                });
-                (pipe, rt_pipe)
-            };
-            let (landmark, rt_landmark) = build_class(look::CITY_LANDMARK, "draw-opaque-landmark", "draw-opaque-rt-landmark", false);
-            let (special, rt_special) = if special_active {
-                let (s, rs) = build_class(look::CITY_SPECIAL, "draw-opaque-special", "draw-opaque-rt-special", false);
-                (Some(s), rs)
-            } else {
-                (None, None)
-            };
-            let (glass, rt_glass) = if glass_active {
-                let (g, rg) = build_class(look::CITY_GLASS, "draw-opaque-glass", "draw-opaque-rt-glass", false);
-                (Some(g), rg)
-            } else {
-                (None, None)
-            };
-            let (general, rt_general) = build_class(look::CITY_GENERAL, "draw-opaque-general", "draw-opaque-rt-general", false);
-            // (`VolumeClasses`) general and street as they are for objects a volume can reach,
-            // and their volume-free twins for the rest of each class.
-            let (general, rt_general, general_near, rt_general_near) = if volume_classes {
-                let (gf, rgf) = build_class(look::CITY_GENERAL, "draw-opaque-general-free", "draw-opaque-rt-general-free", true);
-                (gf, rgf, Some(general), rt_general)
-            } else {
-                (general, rt_general, None, None)
-            };
-            let (street, rt_street, street_near, rt_street_near) = if volume_classes {
-                let (sf, rsf) = build_class(look::CITY_STREET, "draw-opaque-street-free", "draw-opaque-rt-street-free", true);
-                let (sn, rsn) = build_class(look::CITY_STREET, "draw-opaque-street", "draw-opaque-rt-street", false);
-                (sf, rsf, Some(sn), rsn)
-            } else {
-                let (st, rst) = build_class(look::CITY_STREET, "draw-opaque-street", "draw-opaque-rt-street", false);
-                (st, rst, None, None)
-            };
-            let std_cp = ClassPipelines { general, street, landmark, special, glass, general_near, street_near };
-            let rt_cp = rt_live.then(|| ClassPipelines {
-                general: rt_general.expect("rt general"),
-                street: rt_street.expect("rt street"),
-                landmark: rt_landmark.expect("rt landmark"),
-                special: rt_special,
-                glass: rt_glass,
-                general_near: rt_general_near,
-                street_near: rt_street_near,
-            });
+            let (std_cp, rt_cp) = city_recipe.classes(d, init.materials);
             (Some(std_cp), rt_cp)
         } else {
             (None, None)
         };
+        // (the A/B lab, in a `--bench` or in the shared live game) the same recipe kept, to
+        // build the classes again from other shaders.
+        let lab_city: Option<lab::CityBuild> = (classes && lab::enabled()).then(|| {
+            let (recipe, d, materials, blend_rt) = (city_recipe.clone(), d.clone(), init.materials.to_vec(), blend_rt.clone());
+            Box::new(move || {
+                let (p, rt) = recipe.classes(&d, &materials);
+                (Some(p), rt, recipe.blend(&d, blend_features, blend_rt.as_ref().map(|(l, strip)| (l, *strip))))
+            }) as lab::CityBuild
+        });
         // (`--rt-gi`, `--rt-reflect`, `--glass-rt`, `--rt-shadows`) monolithic G-buffer fallback when `CityClasses` is off.
         let opaque_rt_pipeline = (rt_live && !classes).then(|| {
             let (draw_src, _, draw_module) = uber_module.as_ref().expect("uber_module built when !classes");
@@ -2486,6 +2379,7 @@ impl Renderer {
             }
             bytes.textures += liquid_gpu.bytes;
         }
+        let live_game = live_game::enabled().then(|| live_game::LiveGame::new(city_recipe, init.materials));
         Ok(Self {
             object_count,
             base_object_count: init.objects.len() as u32,
@@ -2544,6 +2438,10 @@ impl Renderer {
             class_pipelines,
             volume_classes,
             class_rt_pipelines,
+            live_game,
+            lab_city,
+            lab_traced: None,
+            lab_cull,
             draw_bg: std::sync::Mutex::new(draw_bg),
             blend_rt_draw_bg,
             blend_rt_draw_bgl,
@@ -2605,6 +2503,7 @@ impl Renderer {
             skyline_field: std::sync::OnceLock::new(),
             liquid: liquid_gpu,
             probe_grid: probe_grid::ProbeGridGpu::new(d), // lighting
+            lab_probe_face,
             light_shadow: light_shadow::LightShadowGpu::new(d),
             lit_fog: lit_fog::LitFogGpu::new(d),
             lighting_ts: Default::default(),
@@ -3457,6 +3356,33 @@ impl Renderer {
             self.bind_instance_cc0();
         }
         Ok(())
+    }
+
+    /// (the live A/B) A second agent renderer over `lib`, made as `attach_agents_with` makes the
+    /// first, for `swap_agents`. The ray-traced scene is not told: its pool keeps the first's models.
+    pub fn agents_set(&self, ctx: &GpuContext, lib: &eo_agents::library::Library, car_detail: u8) -> Result<agents::AgentsGpu> {
+        let a = agents::AgentsGpu::new(ctx, &self.look, lib, self.sample_count, self.debug_ids, &self.occlusion.late_bgl, car_detail)?;
+        if let Some(s) = &self.rt_scene {
+            a.enable_car_rt(s.bind_group_layout());
+        }
+        if let Some(hp) = &self.hero_probe {
+            a.bind_hero_probe(hp.cube_view.clone(), hp.sh_buf.clone());
+        }
+        if self.cc0.is_on() {
+            let b = self.cc0.bind();
+            a.bind_cc0(&self.look.device, &b.mat, &self.cc0.sampler, &b.layers);
+        }
+        Ok(a)
+    }
+
+    /// (the live A/B) Draw the agents with `set` from the next frame; `set` gets the one drawn
+    /// until now. False (nothing swapped) before the first is attached.
+    pub fn swap_agents(&mut self, set: &mut agents::AgentsGpu) -> bool {
+        let Some(a) = self.agents.get_mut() else { return false };
+        std::mem::swap(a, set);
+        // the light gather's bind group holds the other set's buffers
+        self.look.sky.bind_agents(None);
+        true
     }
 
     /// (`--npc-hero`) The hero probe (None without it).
@@ -4523,14 +4449,16 @@ impl Renderer {
             self.far_shadow.encode(enc, self, lts); // the far sun shadow map (lighting)
         }
         self.ambient.encode(enc, &self.look, lts); // the ambient volume's uploads (lighting)
-        if let Some(a) = self.agents.get() {
+        // TEMP (rest track, measurement only): `rest_meas` bits leave parts of the frame out.
+        let rest_meas = lab::toggle_u32("rest_meas", 0);
+        if let Some(a) = self.agents.get().filter(|_| rest_meas & 1 == 0) {
             a.encode(enc, &self.look); // cull + LOD compute, casters into the refreshed cascades
         }
-        if let Some(p) = self.props.get() {
+        if let Some(p) = self.props.get().filter(|_| rest_meas & 2 == 0) {
             p.encode_pre(enc, &self.look); // cascade cull + casters (and the camera cull with occlusion off)
         }
         if !ug.no_sky_portal {
-            self.groundcover.encode_pre(enc, &self.look);
+            if rest_meas & 4 == 0 { self.groundcover.encode_pre(enc, &self.look); }
             if let Some(hr) = &self.hybrid_rooms {
                 hr.encode_pre(enc, self.compact && self.occlusion_frame.load(std::sync::atomic::Ordering::Relaxed));
             }
@@ -4626,6 +4554,9 @@ impl Renderer {
             }
             _ => None,
         };
+        // (`EO_LIVE_GAME=1`) the installed real-frame reload, read once for the whole frame.
+        let live_game = self.live_game.as_ref().and_then(live_game::LiveGame::current);
+        let live_city = live_game.as_ref().and_then(|g| g.city.as_ref());
         let opaque_city: &wgpu::RenderPipeline = match (&rt, &self.opaque_rt_pipeline, &self.class_rt_pipelines) {
             (Some(_), Some(p), _) => p,
             (Some(_), None, Some(cp)) => &cp.general,
@@ -4794,39 +4725,56 @@ impl Renderer {
             // class in its place, then the street's, landmarks', and optional special lists
             // (for both the standard 1-MRT path and the traced passes' G-buffer path).
             let classes = match part {
-                CityPart::All => self.class_pipelines.as_ref(),
-                CityPart::Opaque => self.class_rt_pipelines.as_ref(),
+                CityPart::All => live_city.map(|c| &c.0).or(self.class_pipelines.as_ref()),
+                CityPart::Opaque => live_city.map_or(self.class_rt_pipelines.as_ref(), |c| c.1.as_ref()),
                 CityPart::Rest => None,
             };
+            // (perf lab `city_skip`) a bit per class list left out, to time it by subtraction:
+            // 0 general, 1 general near a volume, 2 street, 3 street near a volume, 4 landmark,
+            // 5 special, 6 glass. 0 (default): all drawn.
+            let city_skip = lab::toggle_u32("city_skip", 0);
+            let keep = |bit: u32| city_skip & (1 << bit) == 0;
             let mut lists: Vec<(&wgpu::RenderPipeline, u64, u64)> = Vec::with_capacity(base_lists.len() + if classes.is_some() { 6 } else { 0 });
             for &(pipeline, offset, counter) in base_lists {
                 match classes {
                     Some(cp) if std::ptr::eq(pipeline, opaque_city) => {
                         let later = (counter == 40) as u64; // the late opaque list: each class's late list
                         let region = n * DRAW_ARGS_BYTES;
-                        lists.push((&cp.general, offset, counter));
-                        if let Some(near) = &cp.general_near {
+                        if keep(0) {
+                            lists.push((&cp.general, offset, counter));
+                        }
+                        if let Some(near) = cp.general_near.as_ref().filter(|_| keep(1)) {
                             // (`VolumeClasses`) the general objects a volume can reach
                             lists.push((near, (11 + later) * region, 4 * (NEAR_WORD as u64 + later)));
                         }
-                        lists.push((&cp.street, (3 + later) * region, 4 * (CLASS_WORD as u64 + later)));
-                        if let Some(near) = &cp.street_near {
+                        if keep(2) {
+                            lists.push((&cp.street, (3 + later) * region, 4 * (CLASS_WORD as u64 + later)));
+                        }
+                        if let Some(near) = cp.street_near.as_ref().filter(|_| keep(3)) {
                             lists.push((near, (13 + later) * region, 4 * (NEAR_WORD as u64 + 2 + later)));
                         }
-                        lists.push((&cp.landmark, (5 + later) * region, 4 * (CLASS_WORD as u64 + 2 + later)));
-                        if let Some(special) = &cp.special {
+                        if keep(4) {
+                            lists.push((&cp.landmark, (5 + later) * region, 4 * (CLASS_WORD as u64 + 2 + later)));
+                        }
+                        if let Some(special) = cp.special.as_ref().filter(|_| keep(5)) {
                             lists.push((special, (7 + later) * region, 4 * (CLASS_WORD as u64 + 4 + later)));
                         }
-                        if let Some(glass) = &cp.glass {
+                        if let Some(glass) = cp.glass.as_ref().filter(|_| keep(6)) {
                             lists.push((glass, (9 + later) * region, 4 * (CLASS_WORD as u64 + 6 + later)));
                         }
                     }
                     _ => lists.push((pipeline, offset, counter)),
                 }
             }
+            // (perf lab `rest_skip`) a bit per draw group of the rest pass, left out to time it by
+            // subtraction: 0 far layer, 1 far trees, 2 props, 3 ocean life, 4 ground cover,
+            // 5 agents, 6 hybrid rooms, 7 far shore, 8 mesh decals, 9 sky. 0 (default): all drawn.
+            let skip = if part == CityPart::Rest { lab::toggle_u32("rest_skip", 0) } else { 0 };
+            let on = |bit: u32| skip & (1 << bit) == 0;
             for &(pipeline, offset, counter) in &lists {
                 if std::ptr::eq(pipeline, active_blend) {
                     if !ug.no_sky_portal
+                        && on(0)
                         && let Some(h) = self.hlod.get()
                     {
                         // the far layer after the opaque city (the late pass with occlusion), before the sky.
@@ -4835,11 +4783,14 @@ impl Renderer {
                         pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
                     }
                     if !ug.no_sky_portal
+                        && on(1)
                         && let Some(t) = self.hlod_trees.get()
                     {
                         t.draw(&mut pass, fb.map(|m| m.trees.unwrap_or(0))); // stage 4, the distant trees (the bounded draws: their bound)
                     }
-                    if let Some(p) = self.props.get() {
+                    if on(2)
+                        && let Some(p) = self.props.get()
+                    {
                         // the street props after the opaque city (late pass with occlusion).
                         if let Some(pipes) = preview.and_then(reload::Version::props) {
                             p.draw_with(&mut pass, &self.look, pipes.each_ref());
@@ -4852,6 +4803,7 @@ impl Renderer {
                         pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
                     }
                     if !ug.below_street
+                        && on(3)
                         && let Some(ocean) = self.ocean_life.get()
                         && ocean.draw(&mut pass, &self.look)
                     {
@@ -4859,12 +4811,14 @@ impl Renderer {
                         pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
                         pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
                     }
-                    if !ug.no_sky_portal && self.groundcover.draw(&mut pass, &self.look) {
+                    if !ug.no_sky_portal && on(4) && self.groundcover.draw(&mut pass, &self.look) {
                         // the ground cover after the props; the city buffers again if it bound its own.
                         pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
                         pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
                     }
-                    if let Some(a) = self.agents.get() {
+                    if on(5)
+                        && let Some(a) = self.agents.get()
+                    {
                         // moving things after the opaque city, then the city buffers again.
                         if let Some(pipes) = preview.and_then(reload::Version::agents) {
                             a.draw_preview(&mut pass, &self.look, &pipes[0], false);
@@ -4877,6 +4831,7 @@ impl Renderer {
                         pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
                     }
                     if !ug.no_sky_portal
+                        && on(6)
                         && let Some(hr) = &self.hybrid_rooms
                     {
                         // (`--hybrid-rooms`) Tier A real 3D interior rooms after opaque city, ahead of sky & glass.
@@ -4885,6 +4840,7 @@ impl Renderer {
                         pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
                     }
                     if !ug.no_sky_portal
+                        && on(7)
                         && let Some(f) = self.farshore.get().filter(|_| self.farshore_active())
                     {
                         // the far terrain behind the city (its depth past the far plane), before the sky and the sea.
@@ -4892,7 +4848,7 @@ impl Renderer {
                         pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
                         pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
                     }
-                    if let Some(md) = self.mesh_decals.get().filter(|m| m.count() > 0 && pbr_pipeline::decals_by_cause()) {
+                    if let Some(md) = self.mesh_decals.get().filter(|m| on(8) && m.count() > 0 && pbr_pipeline::decals_by_cause()) {
                         md.draw(&mut pass);
                         pass.set_bind_group(0, &draw_bg, &[]);
                         pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
@@ -4904,7 +4860,9 @@ impl Renderer {
                         v.draw_models(&mut pass, &draw_bg, &self.look);
                         pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
                         pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
-                    } else {
+                    } else if let Some(sky) = live_game.as_ref().and_then(|g| g.sky.as_ref()) {
+                        self.look.draw_sky_with(&mut pass, sky);
+                    } else if on(9) {
                         self.look.draw_sky(&mut pass);
                     }
                     pass.set_bind_group(0, &draw_bg, &[]);
@@ -5260,7 +5218,8 @@ impl Renderer {
                 if let Some(g) = &glass_hit {
                     pass.set_bind_group(3, &g.bg, &[]); // (`--glass-reproject`) the panes' mirror-image distances
                 }
-                if self.compact {
+                if rest_meas & 8 != 0 {
+                } else if self.compact {
                     draw_compacted(pass, fb.map(|m| m.city[2]).or_else(|| city_bounds.as_ref().map(|b| b[1])), self.main_lists.as_ref(), 1, &self.draw_buf, self.object_count as u64 * DRAW_ARGS_BYTES, &self.counter_buf, 4, self.object_count);
                 } else if let Some(fr) = &frame_ranges {
                     draw_ranges::draw(pass, &self.draw_buf, self.object_count as u64 * DRAW_ARGS_BYTES, &fr.1); // the glass list's fillable blocks
@@ -5268,23 +5227,23 @@ impl Renderer {
                     // without the count, the glass list's slots from `blend_first` on (as the city pass draws it)
                     pass.multi_draw_indexed_indirect(&self.draw_buf, self.object_count as u64 * DRAW_ARGS_BYTES, self.object_count - self.blend_first);
                 }
-                if let Some(a) = self.agents.get() {
+                if let Some(a) = self.agents.get().filter(|_| rest_meas & 16 == 0) {
                     a.draw_glass_rt(pass, &self.look, car_rt_bg);
                 }
                 if let Some(p) = self.props.get() { p.draw_boat_glass(pass, &self.look); }
-                if let Some(l) = self.landmarks.get().filter(|_| !wire_overlay) {
+                if let Some(l) = self.landmarks.get().filter(|_| !wire_overlay && rest_meas & 32 == 0) {
                     // the wire members over the water, with the glass.
                     pass.set_bind_group(0, &draw_bg, &[]);
                     self.look.bind_main(pass);
                     l.draw_wires(pass);
                 }
-                if let Some(l) = far_lights {
+                if let Some(l) = far_lights.filter(|_| rest_meas & 64 == 0) {
                     // stage 3, the far lamps after the water.
                     pass.set_bind_group(0, &draw_bg, &[]);
                     self.look.bind_main(pass);
                     l.draw(pass, active_depth);
                 }
-                if fold_wires {
+                if fold_wires && rest_meas & 32 == 0 {
                     if let Some(p) = self.props.get() {
                         p.draw_wires_in_pass(pass, &self.look);
                     }

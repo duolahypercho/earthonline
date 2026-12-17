@@ -153,8 +153,30 @@ struct Upload {
     bytes: Vec<u8>,
 }
 
+/// (the resident lab) The impostors' draw and far shadow casters (plain, `--bounce-color` albedo).
+pub(crate) struct LabImpostors {
+    draw: wgpu::RenderPipeline,
+    shadow: wgpu::RenderPipeline,
+    albedo: Option<wgpu::RenderPipeline>,
+}
+
+impl TreeImpostors {
+    /// (the resident lab) The pipelines built again from the shader sources in force.
+    pub(crate) fn lab_pipes_build(&self) -> Option<LabImpostors> {
+        self.lab.as_ref().map(|b| b())
+    }
+
+    /// (the resident lab) Draw with `p` from now on; returns the pipelines drawn with until now.
+    pub(crate) fn lab_pipes_swap(&mut self, p: LabImpostors) -> LabImpostors {
+        use std::mem::replace as r;
+        LabImpostors { draw: r(&mut self.pipeline, p.draw), shadow: r(&mut self.shadow.pipeline, p.shadow), albedo: r(&mut self.shadow.albedo_pipeline, p.albedo) }
+    }
+}
+
 pub struct TreeImpostors {
     pipeline: wgpu::RenderPipeline,
+    /// (the resident lab) the draw's and the casters' builder, kept.
+    lab: crate::lab::Builder<LabImpostors>,
     bgl: wgpu::BindGroupLayout,
     params: wgpu::Buffer,
     fallback: bool,
@@ -199,23 +221,6 @@ impl TreeImpostors {
         }
         let bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("tree-impostors-bgl"), entries: &entries });
         let params = d.create_buffer(&wgpu::BufferDescriptor { label: Some("tree-impostors-params"), size: std::mem::size_of::<Params>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("tree_impostors.wgsl"), source: wgpu::ShaderSource::Wgsl(shader_source(i.fallback, i.late_discard).into()) });
-        let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("tree-impostors-layout"), bind_group_layouts: &[Some(i.draw_bgl), Some(i.main_bgl), Some(&bgl)], immediate_size: 0 });
-        let color = wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
-        let ids = wgpu::ColorTargetState { format: crate::IDS_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
-        let targets_ids = [Some(color.clone()), Some(ids)];
-        let targets = [Some(color)];
-        let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("tree-impostors"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState { module: &module, entry_point: Some("ti_vs"), compilation_options: Default::default(), buffers: &[] },
-            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
-            depth_stencil: Some(wgpu::DepthStencilState { format: crate::DEPTH_FORMAT, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Greater), stencil: Default::default(), bias: Default::default() }),
-            multisample: wgpu::MultisampleState { count: i.sample_count, ..Default::default() },
-            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some(if i.debug_ids { "ti_fs_ids" } else { "ti_fs" }), compilation_options: Default::default(), targets: if i.debug_ids { &targets_ids } else { &targets } }),
-            multiview_mask: None,
-            cache: None,
-        });
         // the far shadow casters
         let e = |binding, visibility, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
         let vs = wgpu::ShaderStages::VERTEX;
@@ -230,7 +235,30 @@ impl TreeImpostors {
                 e(4, fs, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
             ],
         });
-        let smod = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("tree_impostors_shadow.wgsl"), source: wgpu::ShaderSource::Wgsl(shadow_source().into()) });
+        // (the resident lab keeps this builder to build the draw and the casters again)
+        let (pipes, lab) = {
+            let (d, draw_bgl, main_bgl, bgl, sbgl) = (d.clone(), i.draw_bgl.clone(), i.main_bgl.clone(), bgl.clone(), sbgl.clone());
+            let (fallback, late_discard, sample_count, debug_ids) = (i.fallback, i.late_discard, i.sample_count, i.debug_ids);
+            crate::lab::built(move || {
+        let d = &d;
+        let module = crate::pipeline_threads::module(&d, Some("tree_impostors.wgsl"), &shader_source(fallback, late_discard));
+        let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("tree-impostors-layout"), bind_group_layouts: &[Some(&draw_bgl), Some(&main_bgl), Some(&bgl)], immediate_size: 0 });
+        let color = wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
+        let ids = wgpu::ColorTargetState { format: crate::IDS_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
+        let targets_ids = [Some(color.clone()), Some(ids)];
+        let targets = [Some(color)];
+        let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("tree-impostors"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState { module: &module, entry_point: Some("ti_vs"), compilation_options: Default::default(), buffers: &[] },
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState { format: crate::DEPTH_FORMAT, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Greater), stencil: Default::default(), bias: Default::default() }),
+            multisample: wgpu::MultisampleState { count: sample_count, ..Default::default() },
+            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some(if debug_ids { "ti_fs_ids" } else { "ti_fs" }), compilation_options: Default::default(), targets: if debug_ids { &targets_ids } else { &targets } }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let smod = crate::pipeline_threads::module(&d, Some("tree_impostors_shadow.wgsl"), &shadow_source());
         let slay = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("tree-impostor-shadow-layout"), bind_group_layouts: &[Some(&sbgl)], immediate_size: 0 });
         let bias = wgpu::DepthBiasState { constant: 0, slope_scale: crate::far_shadow::CASTER_SLOPE_SCALE, clamp: crate::far_shadow::CASTER_BIAS_CLAMP };
         let spipe = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -263,9 +291,13 @@ impl TreeImpostors {
                 cache: None,
             })
         });
+        LabImpostors { draw: pipeline, shadow: spipe, albedo: albedo_pipeline }
+            })
+        };
+        let LabImpostors { draw: pipeline, shadow: spipe, albedo: albedo_pipeline } = pipes;
         let sampler = d.create_sampler(&wgpu::SamplerDescriptor { label: Some("tree-impostor-shadow-sampler"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, mipmap_filter: wgpu::MipmapFilterMode::Linear, ..Default::default() });
         let shadow = Shadow { pipeline: spipe, albedo_pipeline, bgl: sbgl, sampler, bg: OnceLock::new() };
-        Some(Self { pipeline, bgl, params, fallback: i.fallback, atlas: OnceLock::new(), pending: Default::default(), ready: AtomicBool::new(false), layout: OnceLock::new(), shadow, bytes: std::mem::size_of::<Params>() as u64 })
+        Some(Self { pipeline, lab, bgl, params, fallback: i.fallback, atlas: OnceLock::new(), pending: Default::default(), ready: AtomicBool::new(false), layout: OnceLock::new(), shadow, bytes: std::mem::size_of::<Params>() as u64 })
     }
 
     /// The baked set (once; a later one is ignored): its layers' textures and the forms'

@@ -1,0 +1,384 @@
+{
+  "schema": "eo-material-records/1",
+  "set": "car-wheels",
+  "about": "The cars' wheels (Docs/CAR-MATERIALS-PLAN.md CM7): the tyre tread and sidewall design figures the tread maps are baked from (scripts/assets/enhance-vehicles/bake_treads.py reads car/tread/* and car/sidewall/*), the rubber and its bloom, brake rotor and drum sizes by body class, and the numbers of the procedural rotor and caliper textures (native/eo-render/src/agents/rotor.rs, caliper.rs) with measured replacements. Every value is cited (a URL and where on it), measured, derived, or an estimate CM7's shader half measures against photographs. Shader constants (wgsl) are declared in agents_draw.wgsl by CM7's shader half behind --car-wheel-master; CM2's car/look/tyre, car/look/caliper and car/master/rotor are not changed here. Written by CM7's make_wheel_records.py from its research rows.",
+  "records": [
+    {
+      "id": "car/tread/wear-bars",
+      "master": "tyre",
+      "note": "Tread-wear indicators: raised bars across the floor of the main grooves. The tread maps carry each bar's footprint (hao A); the shader raises it on the TWI_COUNT tiles nearest equal spacing, not on every tile",
+      "params": {
+        "height_mm": {"value": 1.6, "bounds": [1.6, 2.2], "unit": "mm", "wgsl": "AG_CM7_TWI_MM", "source": "https://www.ecfr.gov/current/title-49/subtitle-B/chapter-V/part-571/subpart-B/section-571.139 (S5.4); 1/16 in; FMVSS 119 S6.4 the same for truck and bus", "note": "bounds: UNECE R30 para 6.3.3, 1.6 mm +0.60/-0.00"},
+        "count": {"value": 6, "unit": "per tyre", "wgsl": "AG_CM7_TWI_COUNT", "source": "https://www.ecfr.gov/current/title-49/subtitle-B/chapter-V/part-571/subpart-B/section-571.139 (S5.4); approximately equally spaced"},
+        "length_mm": {"value": 10.0, "bounds": [5, 15], "unit": "mm", "source": "estimate, measured in CM7: no maker or standard gives the bar's length along the groove (research row 'TWI bar length' not sourced; a search snippet of US 8453689 said 5-10 mm)"}
+      }
+    },
+    {
+      "id": "car/tread/passenger",
+      "master": "tyre",
+      "note": "An original generic all-season passenger tread (3 main grooves, 4 ribs, shoulder lugs, notched centre ribs with sipes), designed from the measured ranges below; it copies no maker's pattern. Read by scripts/assets/enhance-vehicles/bake_treads.py",
+      "params": {
+        "tread_width_mm": {"value": 200.0, "unit": "mm", "source": "derived: tread widths 7.4 in (188 mm, 225/40R18) to 8.0 in (203 mm, 245/40R19) on https://www.yokohamatire.com/tires/advan-sport-a-s-1 (Size & Specs table ('View All Specs'), row 245/40R19 98Y XL); fleet-v4 LOD0 tread bands measured 196-224 mm", "note": "the tile is square: as long around the tyre as it is wide"},
+        "new_depth_mm": {"value": 7.94, "bounds": [6, 9], "unit": "mm", "wgsl": "AG_CM7_TREAD_DEPTH_PASSENGER", "source": "https://www.michelinman.com/auto/tires/michelin-pilot-sport-a-s-4 (embedded per-size spec data (articles[], displaySize 245/40ZR19 98Y XL)); 10/32 in", "note": "bounds: EP3670211B1 claim 12, passenger new tread 6-9 mm"},
+        "main_grooves": {"value": 3, "unit": "count", "source": "measured: fleet-v4 sedan-lod0.glb and every fleet-v4 body: 3 modelled circumferential grooves (tyre_profile.py); https://patents.google.com/patent/US10864775B2/en (Description, main grooves section); a four-rib (3-groove) tread"},
+        "main_groove_spacing_mm": {"value": 49.0, "unit": "mm", "source": "measured: fleet-v4 sedan-lod0.glb tyre, modelled groove centres at -35, +14, +63 mm from the wheel centre (deliveryVan-lod0 -37, +12, +61)", "note": "so the map's grooves land on the modelled ones"},
+        "main_groove_width_mm": {"value": 9.0, "bounds": [5.6, 14.0], "unit": "mm", "source": "https://patents.google.com/patent/US8316902B2/en (Detailed Description, embodiment of FIGS. 1-3 (groove 3))", "note": "bounds: 5.6 mm (US6640858B2 Table 9) to 14 mm (US11872848B2 Wg3)"},
+        "groove_wall_deg": {"value": 5.0, "unit": "deg", "source": "estimate, measured in CM7: inside https://patents.google.com/patent/US6640858B2/en (Description, central groove 9 (angle of main portion 21A); secondary groove inner wall delta2 also 2-8 deg)"},
+        "groove_bottom_radius_mm": {"value": 1.0, "unit": "mm", "source": "estimate, measured in CM7: inside https://patents.google.com/patent/US6640858B2/en (Description, central groove 9 (corner C1))"},
+        "chamfer_mm": {"value": 1.0, "unit": "mm", "source": "https://patents.google.com/patent/KR20140064627A/en (Examples, common specifications); 1.0 mm deep x 1.0 mm wide"},
+        "lug_width_mm": {"value": 3.8, "unit": "mm", "source": "https://patents.google.com/patent/KR20140064627A/en (Examples, common specifications)"},
+        "lug_depth_ratio": {"value": 0.8, "unit": "of new depth", "source": "derived: lateral groove 6.0 mm under main grooves 7.5 mm, https://patents.google.com/patent/KR20140064627A/en (Examples, common specifications)"},
+        "lug_angle_deg": {"value": 12.0, "unit": "deg", "source": "estimate, measured in CM7: shoulder lug angle to the axle; inside 0-15 deg of https://patents.google.com/patent/US11760133B2/en (Detailed Description; center lug angle 45-70 deg is claimed in claims 1-2) (a light-truck patent; no passenger row)"},
+        "lug_gap_mm": {"value": 7.0, "unit": "mm", "source": "estimate, measured in CM7: the shoulder lugs stop short of the outer main groove (a semi-closed shoulder); no row gives the gap"},
+        "notch_width_mm": {"value": 3.5, "unit": "mm", "source": "estimate, measured in CM7: blind notch into each centre rib; https://patents.google.com/patent/AU2007335551B2/en (Table 1, Example 1); same groove 3-3.5 mm wide at 10-25 deg"},
+        "notch_depth_ratio": {"value": 0.7, "unit": "of new depth", "source": "estimate, measured in CM7: inside https://patents.google.com/patent/US10864775B2/en (Description, inboard crown lateral grooves (d3, d4 vs d1))"},
+        "notch_angle_deg": {"value": 25.0, "unit": "deg", "source": "estimate, measured in CM7: the steep lateral groove's 10-25 deg (AU2007335551B2 Table 1)"},
+        "notch_length_mm": {"value": 11.0, "unit": "mm", "source": "estimate, measured in CM7: about a quarter of the centre rib's 40 mm"},
+        "sipe_width_mm": {"value": 0.7, "unit": "mm", "source": "https://patents.google.com/patent/AU2007335551B2/en (Table 1, Example 1)"},
+        "sipe_depth_ratio": {"value": 0.6, "unit": "of new depth", "source": "derived: between 0.48 (https://patents.google.com/patent/AU2007335551B2/en (Table 1, Example 1)) and 0.71 (https://patents.google.com/patent/AU2012201175A1/en (Comparison Tests (D3, D4 as % of D2)))"},
+        "pitch_lengths_mm": {"value": [24.0, 30.0, 36.0], "unit": "mm", "source": "https://patents.google.com/patent/EP3383672B1/en (Description, one possible embodiment); L1 23-26, L2 28-32, L3 34-38 mm", "note": "scaled together so a whole sequence fills the tile"},
+        "pitch_sequence": {"value": [0, 1, 2, 2, 1, 0, 1], "unit": "index into pitch_lengths_mm", "source": "derived: no shortest pitch next to the longest (https://patents.google.com/patent/US5743974A/en (claim 1(d); claim 1(e))), at most 2 alike in a row (https://patents.google.com/patent/US5314551A/en (claim 1; claim 3; Summary; Abstract))"}
+      }
+    },
+    {
+      "id": "car/tread/light_truck",
+      "master": "tyre",
+      "note": "An original generic highway light-truck and van tread (3 main grooves, shoulder lugs, centre ribs cut into blocks with sipes); it copies no maker's pattern. Read by bake_treads.py",
+      "params": {
+        "tread_width_mm": {"value": 190.0, "unit": "mm", "source": "derived: LT245/75R16 tread widths 7.3-7.6 in (185-193 mm), https://www.yokohamatire.com/tires/geolandar-h-t-g056 (Size & Specs table ('View All Specs'), row LT245/75R16 120/116S E)"},
+        "new_depth_mm": {"value": 9.52, "bounds": [9.13, 13.49], "unit": "mm", "wgsl": "AG_CM7_TREAD_DEPTH_LIGHT_TRUCK", "source": "https://continentaltire.com/tires/vancontact-as/specs (size panel '225/75 R 16 C' (article 04517030000)); 12/32 in, a commercial van tyre; highway LT 14/32", "note": "bounds: 11.5/32 (Michelin Agilis CrossClimate 195/75R16C) to 17/32 (an all-terrain LT245/75R16)"},
+        "main_grooves": {"value": 3, "unit": "count", "source": "measured: fleet-v4 deliveryVan-lod0.glb, 3 modelled circumferential grooves (tyre_profile.py)"},
+        "main_groove_spacing_mm": {"value": 49.0, "unit": "mm", "source": "measured: fleet-v4 deliveryVan-lod0.glb, modelled groove centres -37, +12, +61 mm"},
+        "main_groove_width_mm": {"value": 10.5, "unit": "mm", "source": "estimate, measured in CM7: no highway or van worked example (research row 'commercial van worked-example groove width' not sourced); between the passenger 9 mm and https://patents.google.com/patent/US11951776B2/en (Detailed Description, paragraph on main grooves 10 (Google page shows no [00xx] numbers))"},
+        "groove_wall_deg": {"value": 8.0, "unit": "deg", "source": "estimate, measured in CM7: between the passenger 2-8 deg (US6640858B2) and the truck 15-18 deg (US8408260B2)"},
+        "groove_bottom_radius_mm": {"value": 1.5, "unit": "mm", "source": "estimate, measured in CM7: between the passenger 0.5-2.0 mm and https://patents.google.com/patent/US20130139936A1/en (Detailed Description (groove bottom shape))"},
+        "chamfer_mm": {"value": 0.0, "unit": "mm", "source": "estimate, measured in CM7: no light-truck chamfer was sourced (research row 'LT groove-edge chamfer size' not sourced)"},
+        "lug_width_mm": {"value": 6.0, "unit": "mm", "source": "estimate, measured in CM7: a highway lug, under the off-road 9-20 mm of US11951776B2"},
+        "lug_depth_ratio": {"value": 0.85, "unit": "of new depth", "source": "estimate, measured in CM7: inside https://patents.google.com/patent/US11760133B2/en (Detailed Description (d2/d1))"},
+        "lug_angle_deg": {"value": 8.0, "unit": "deg", "source": "estimate, measured in CM7: inside https://patents.google.com/patent/US11760133B2/en (Detailed Description; center lug angle 45-70 deg is claimed in claims 1-2)"},
+        "lug_gap_mm": {"value": 6.0, "unit": "mm", "source": "estimate, measured in CM7: the lugs stop short of the outer groove"},
+        "block_groove_width_mm": {"value": 5.0, "unit": "mm", "source": "estimate, measured in CM7: lateral grooves that cut the centre ribs into blocks; narrower than the off-road centre lugs 7-13 mm (US11951776B2)"},
+        "block_groove_depth_ratio": {"value": 0.7, "unit": "of new depth", "source": "estimate, measured in CM7: inside the off-road centre lug's 70-95 % of the shoulder lug (US11760133B2)"},
+        "block_groove_angle_deg": {"value": 20.0, "unit": "deg", "source": "estimate, measured in CM7: an inclined block edge"},
+        "sipe_width_mm": {"value": 0.8, "unit": "mm", "source": "estimate, measured in CM7: inside https://patents.google.com/patent/US11718130B2/en (Detailed Description, sipe 40 paragraph)"},
+        "sipe_depth_ratio": {"value": 0.6, "unit": "of new depth", "source": "estimate, measured in CM7: inside the sipe depths 2.5-15 mm of US11718130B2"},
+        "sipes_per_block": {"value": 2, "unit": "count", "source": "estimate, measured in CM7: two sipes a block"},
+        "pitch_lengths_mm": {"value": [31.35, 37.06, 42.75], "unit": "mm", "source": "https://patents.google.com/patent/US5743974A/en (Detailed Description, 'For a tire of the size P195/65R15'); the three shorter of 31.35/37.06/42.75/48.46 mm; the patent's claims cover light trucks", "note": "scaled together so a whole sequence fills the tile"},
+        "pitch_sequence": {"value": [0, 1, 2, 1, 0, 1], "unit": "index into pitch_lengths_mm", "source": "derived: no shortest pitch next to the longest (US5743974A claim 1(e))"}
+      }
+    },
+    {
+      "id": "car/tread/bus_truck",
+      "master": "tyre",
+      "note": "An original generic urban bus and regional truck rib tread (4 main grooves, 5 ribs, rib sipes, stone ejectors); it copies no maker's pattern. Read by bake_treads.py",
+      "params": {
+        "tread_width_mm": {"value": 220.0, "unit": "mm", "source": "https://patents.google.com/patent/US7878228B2/en (Comparison Tests, common specifications); 11R22.5, TW 220 mm"},
+        "new_depth_mm": {"value": 16.67, "bounds": [14.29, 21.43], "unit": "mm", "wgsl": "AG_CM7_TREAD_DEPTH_BUS_TRUCK", "source": "https://cxf-prod.azureedge.net/b2b-experience-production/attachments/clrjfn0vw0aus01mxumy813jn-databook-ca-jan2024.pdf (PDF p.28 (printed p.26), X INCITY Z table); 21/32 in, an urban transit bus tyre of the city bus's size", "note": "bounds: 18/32 (regional and coach) to 27/32 (a deep transit tread); a 255/70R22.5 box-truck tyre is 18/32"},
+        "main_grooves": {"value": 4, "unit": "count", "source": "https://patents.google.com/patent/US7878228B2/en (Detailed description (FIG. 2); claim 1 requires at least 2); measured: fleet-v3 boxTruck-lod0 and cityBus-lod0 model 4"},
+        "rib_widths_mm": {"value": [43.0, 30.0, 30.0, 30.0, 43.0], "unit": "mm", "source": "https://patents.google.com/patent/US7878228B2/en (Comparison Tests (LW3)); LW1 30, LW2 30, LW3 43 mm on TW 220 mm", "note": "shoulder, middle, centre, middle, shoulder"},
+        "main_groove_width_mm": {"value": 11.0, "unit": "mm", "source": "https://patents.google.com/patent/US7878228B2/en (Comparison Tests, common specifications)"},
+        "groove_wall_deg": {"value": 15.0, "unit": "deg", "source": "https://patents.google.com/patent/US8408260B2/en (Detailed Description (groove wall 26W); claim 2 (15-20 deg))"},
+        "groove_bottom_radius_mm": {"value": 1.0, "unit": "mm", "source": "https://patents.google.com/patent/US6488064B1/en (Description, Detailed Embodiments); a minimum"},
+        "chamfer_mm": {"value": 0.0, "unit": "mm", "source": "estimate, measured in CM7: no truck chamfer sourced; rib tyres show square edges"},
+        "ejector_height_mm": {"value": 4.9, "bounds": [3, 8], "unit": "mm", "source": "https://patents.google.com/patent/JP2001055013A/en ([0053]; preferred 3-6 mm in [0052])"},
+        "ejector_length_mm": {"value": 8.0, "unit": "mm", "source": "estimate, measured in CM7: stone ejector length along the groove; not sourced"},
+        "edge_sipe_width_mm": {"value": 0.6, "unit": "mm", "source": "https://patents.google.com/patent/US7878228B2/en (Table 1; claim 1 range 0.3-1.0 mm)"},
+        "edge_sipe_length_ratio": {"value": 0.25, "unit": "of rib width", "source": "estimate, measured in CM7: rib-edge sipes a quarter of the rib's width (US7878228B2 Ex. 1 uses 10 %)"},
+        "sipe_depth_ratio": {"value": 0.8, "unit": "of new depth", "source": "https://patents.google.com/patent/US7836926B2/en (Example; claim 6 range 0.5-1.0)"},
+        "shoulder_relief_width_mm": {"value": 2.0, "unit": "mm", "source": "estimate, measured in CM7: a narrow decoupling groove inside each tread edge (US20090065115A1 describes one; width not sourced)"},
+        "shoulder_relief_inset_mm": {"value": 9.0, "unit": "mm", "source": "estimate, measured in CM7: the decoupling groove's distance inside the tread edge"},
+        "shoulder_relief_depth_ratio": {"value": 0.5, "unit": "of new depth", "source": "estimate, measured in CM7: the decoupling groove's depth"},
+        "pitch_mm": {"value": 44.0, "unit": "mm", "source": "derived: 5 equal pitches fill the 220 mm tile; https://patents.google.com/patent/US20140149071A1/en (Preferred Embodiments, TBR example) (constant pitch is normal on truck and bus tyres)"}
+      }
+    },
+    {
+      "id": "car/sidewall/passenger",
+      "master": "tyre",
+      "note": "The passenger sidewall map: generic ribs and the size designation only (245/40R19, twice around the tyre), no maker's name or mark. Read by bake_treads.py",
+      "params": {
+        "radial_span_mm": {"value": 85.0, "unit": "mm", "source": "measured: fleet-v4 bodies' sidewalls, bead to tread 82-114 mm (sedan 82, compactHatch 85, coupe 99, compactHatchCross 103, compactSuv 114); a 245/40R19's section height is 98 mm", "note": "the map's bead-to-shoulder height; a body's own span stretches it"},
+        "outer_radius_mm": {"value": 340.0, "unit": "mm", "source": "measured: fleet-v4 sedan-lod0.glb tyre, outer radius 340 mm", "note": "sets the map's length around the tyre: half the circumference at mid-sidewall"},
+        "letter_height_mm": {"value": 12.0, "bounds": [2.0, 30.0], "unit": "mm", "source": "estimate, measured in CM7: no maker publishes its size-code height; FMVSS sets a 2 mm floor; https://www.ecfr.gov/current/title-49/subtitle-B/chapter-V/part-569 (569.9(a)); a moulded legend 9.7-12.7 mm high"},
+        "relief_mm": {"value": 0.6, "bounds": [0.38, 1.02], "unit": "mm", "source": "estimate, measured in CM7: raised; the floor is https://www.ecfr.gov/current/title-49/subtitle-B/chapter-V/part-571/subpart-B/section-571.139 (S5.5); moulded legends 0.64-1.02 mm (49 CFR 569.9(a))"},
+        "rim_rib_height_mm": {"value": 1.5, "unit": "mm", "source": "estimate, measured in CM7: a rounded rim-protector rib (passenger, light truck); its size is not sourced (EP2135753 gives shape only)"},
+        "serration_pitch_mm": {"value": 1.0, "unit": "mm", "source": "estimate, measured in CM7: a fine concentric band below the shoulder, as on most new tyres"},
+        "serration_height_mm": {"value": 0.2, "unit": "mm", "source": "estimate, measured in CM7: the band's ridge height"},
+        "buttress_rib_height_mm": {"value": 1.0, "unit": "mm", "source": "estimate, measured in CM7: radial ribs where the sidewall meets the tread shoulder"},
+        "relief_range_mm": {"value": 2.0, "unit": "mm", "wgsl": "AG_CM7_SIDEWALL_RELIEF_MM", "source": "estimate, measured in CM7: the sidewall height map spans 0-2 mm above the moulded surface's floor"}
+      }
+    },
+    {
+      "id": "car/sidewall/light_truck",
+      "master": "tyre",
+      "note": "The light truck sidewall map: generic ribs and the size designation only (LT245/65R17, twice around the tyre), no maker's name or mark. Read by bake_treads.py",
+      "params": {
+        "radial_span_mm": {"value": 150.0, "unit": "mm", "source": "measured: fleet-v4 deliveryVan-lod0 sidewall, bead 222 mm to tread 375 mm", "note": "the map's bead-to-shoulder height; a body's own span stretches it"},
+        "outer_radius_mm": {"value": 375.0, "unit": "mm", "source": "measured: fleet-v4 deliveryVan-lod0.glb tyre, outer radius 375 mm", "note": "sets the map's length around the tyre: half the circumference at mid-sidewall"},
+        "letter_height_mm": {"value": 16.0, "bounds": [2.0, 30.0], "unit": "mm", "source": "estimate, measured in CM7: no maker publishes its size-code height; FMVSS sets a 2 mm floor; https://www.ecfr.gov/current/title-49/subtitle-B/chapter-V/part-569 (569.9(a)); a moulded legend 9.7-12.7 mm high"},
+        "relief_mm": {"value": 0.6, "bounds": [0.38, 1.02], "unit": "mm", "source": "estimate, measured in CM7: raised; the floor is https://www.ecfr.gov/current/title-49/subtitle-B/chapter-V/part-571/subpart-B/section-571.139 (S5.5); moulded legends 0.64-1.02 mm (49 CFR 569.9(a))"},
+        "rim_rib_height_mm": {"value": 1.5, "unit": "mm", "source": "estimate, measured in CM7: a rounded rim-protector rib (passenger, light truck); its size is not sourced (EP2135753 gives shape only)"},
+        "serration_pitch_mm": {"value": 1.0, "unit": "mm", "source": "estimate, measured in CM7: a fine concentric band below the shoulder, as on most new tyres"},
+        "serration_height_mm": {"value": 0.2, "unit": "mm", "source": "estimate, measured in CM7: the band's ridge height"},
+        "buttress_rib_height_mm": {"value": 1.0, "unit": "mm", "source": "estimate, measured in CM7: radial ribs where the sidewall meets the tread shoulder"},
+        "relief_range_mm": {"value": 2.0, "unit": "mm", "source": "estimate, measured in CM7: the sidewall height map spans 0-2 mm above the moulded surface's floor"}
+      }
+    },
+    {
+      "id": "car/sidewall/bus_truck",
+      "master": "tyre",
+      "note": "The bus truck sidewall map: generic ribs and the size designation only (275/70R22.5, twice around the tyre), no maker's name or mark. Read by bake_treads.py",
+      "params": {
+        "radial_span_mm": {"value": 200.0, "unit": "mm", "source": "measured: fleet-v3 cityBus-lod0 and boxTruck-lod0 sidewalls, bead 282 mm to tread 461-482 mm", "note": "the map's bead-to-shoulder height; a body's own span stretches it"},
+        "outer_radius_mm": {"value": 482.0, "unit": "mm", "source": "measured: fleet-v3 cityBus-lod0.glb tyre, outer radius 482 mm", "note": "sets the map's length around the tyre: half the circumference at mid-sidewall"},
+        "letter_height_mm": {"value": 20.0, "bounds": [2.0, 30.0], "unit": "mm", "source": "estimate, measured in CM7: no maker publishes its size-code height; FMVSS sets a 2 mm floor; https://www.ecfr.gov/current/title-49/subtitle-B/chapter-V/part-569 (569.9(a)); a moulded legend 9.7-12.7 mm high"},
+        "relief_mm": {"value": 0.6, "bounds": [0.38, 1.02], "unit": "mm", "source": "estimate, measured in CM7: raised; the floor is https://www.ecfr.gov/current/title-49/subtitle-B/chapter-V/part-571/subpart-B/section-571.139 (S5.5); moulded legends 0.64-1.02 mm (49 CFR 569.9(a))"},
+        "rim_rib_height_mm": {"value": 0.0, "unit": "mm", "source": "estimate, measured in CM7: a rounded rim-protector rib (passenger, light truck); its size is not sourced (EP2135753 gives shape only)"},
+        "serration_pitch_mm": {"value": 1.0, "unit": "mm", "source": "estimate, measured in CM7: a fine concentric band below the shoulder, as on most new tyres"},
+        "serration_height_mm": {"value": 0.2, "unit": "mm", "source": "estimate, measured in CM7: the band's ridge height"},
+        "buttress_rib_height_mm": {"value": 1.0, "unit": "mm", "source": "estimate, measured in CM7: radial ribs where the sidewall meets the tread shoulder"},
+        "relief_range_mm": {"value": 2.0, "unit": "mm", "source": "estimate, measured in CM7: the sidewall height map spans 0-2 mm above the moulded surface's floor"}
+      }
+    },
+    {
+      "id": "car/tyre/rubber",
+      "master": "tyre",
+      "note": "A new tyre's black sidewall, measured. CM2's car/look/tyre rubber (0.028, 'estimate, measured in CM7') is the value this measures; CM2 owns that record",
+      "params": {
+        "new_sidewall_lab": {"value": [22.95, 0.02, -0.36], "unit": "CIELAB", "source": "https://patents.google.com/patent/US7977422B2/en (Examples, Table 4 (tyres on drum, 25 pphm ozone, readings at 0/52/116/170/216/280 h))", "note": "Minolta CM2600D; illuminant and observer not stated (read as D65/2 deg)"},
+        "new_sidewall": {"value": "#373737", "source": "derived: CIELAB (D65) of new_sidewall_lab to sRGB", "note": "sRGB"},
+        "new_sidewall_linear": {"value": [0.0376, 0.0379, 0.0386], "unit": "linear albedo", "wgsl": "AG_CM7_RUBBER_NEW", "source": "derived: CIELAB (D65) of new_sidewall_lab to linear Rec. 709", "note": "includes the gloss a spectrophotometer reads; the diffuse share is a little lower"},
+        "base_pbr": {"value": [0.023, 0.023, 0.023], "unit": "linear sRGB", "source": "https://api.physicallybased.info/v2/materials (entry 'Tire': color srgb-linear 0.023, ior 1.5, roughness 0.7, metalness 0)", "note": "a second measurement, the diffuse base a renderer uses: lower than new_sidewall_linear, which carries gloss"},
+        "roughness": {"value": 0.7, "bounds": [0.0, 1.0], "wgsl": "AG_CM7_RUBBER_ROUGH", "source": "https://api.physicallybased.info/v2/materials (entry 'Tire': color srgb-linear 0.023, ior 1.5, roughness 0.7, metalness 0)", "note": "a new tyre; CM7's contact sheet used 0.85, an estimate"},
+        "lettering_same_compound": {"value": 1, "unit": "flag", "source": "derived: the size code is moulded in the sidewall's own rubber (49 CFR 571.139 S5.5: 'raised above or sunk below the tire surface')", "note": "raised letters have the sidewall's colour; they read by relief, dust and bloom, not by a lighter rubber"}
+      },
+      "age": {
+        "bloom_lab": {"value": [25.11, 1.1, 6.62], "unit": "CIELAB", "source": "https://patents.google.com/patent/US7977422B2/en (Examples, Table 4 (tyres on drum, 25 pphm ozone, readings at 0/52/116/170/216/280 h))", "note": "after 170 h at 25 pphm ozone on a drum; the browned sidewall"},
+        "bloom": {"value": "#413B32", "source": "derived: CIELAB (D65) of bloom_lab to sRGB", "note": "sRGB"},
+        "bloom_linear": {"value": [0.0532, 0.0432, 0.0315], "unit": "linear albedo", "wgsl": "AG_CM7_TYRE_BLOOM", "source": "derived: CIELAB (D65) of bloom_lab to linear Rec. 709"},
+        "bloom_onset_days": {"value": 60, "unit": "days", "source": "https://patents.google.com/patent/US6201049B1/en (Examples; brown-discoloration test; Tables 1-2); 2 months outdoors browned the PPD-only compounds"},
+        "bloom_on_tread": {"value": 0, "unit": "share", "source": "https://patents.google.com/patent/US9403959B2/en (Description, Background Art)", "note": "the tread stays black on a car in use; sidewalls and groove floors of parked cars brown"},
+        "bloom_parked_more": {"value": 1, "unit": "flag", "source": "https://patents.google.com/patent/US9403959B2/en (Description, Background Art, 4th paragraph ('Moreover, on sidewalls...') and the paragraph before it)"}
+      }
+    },
+    {
+      "id": "car/brake/compact",
+      "master": "rotor",
+      "note": "A compact car's brakes (a current compact sedan). Bodies: compactHatch, compactHatchCross. the model fleet-v4/compactHatch draws front 348.0 x 26.0 mm, rear 332.0 x 26.0 mm (measured: its LOD0 VehicleBrakeDisc)",
+      "params": {
+        "front_rotor_d_mm": {"value": 281.9, "unit": "mm", "source": "https://www.summitracing.com/part/brembo/09-d881-11/7543114?selectedVehicle=year:2023__make:honda__model:civic (Overview section, spec rows, 'Rotor Outside Diameter (in.)')"},
+        "front_rotor_t_mm": {"value": 23.0, "unit": "mm", "source": "https://www.summitracing.com/part/brembo/09-d881-11/7543114?selectedVehicle=year:2023__make:honda__model:civic (Overview section, spec rows, 'Nominal Thickness (mm)')"},
+        "front_vented": {"value": 1, "unit": "flag", "source": "https://www.summitracing.com/part/brembo/09-d881-11/7543114?selectedVehicle=year:2023__make:honda__model:civic (Overview section, spec rows, 'Rotor Construction')"},
+        "rear_rotor_d_mm": {"value": 260.1, "unit": "mm", "source": "https://www.summitracing.com/part/brembo/08-d698-11/8463487?selectedVehicle=year:2023__make:honda__model:civic (Overview section, spec rows, 'Rotor Outside Diameter (in.)')"},
+        "rear_rotor_t_mm": {"value": 9.0, "unit": "mm", "source": "https://www.summitracing.com/part/brembo/08-d698-11/8463487?selectedVehicle=year:2023__make:honda__model:civic (Overview section, spec rows, 'Nominal Thickness (mm)')"},
+        "rear_vented": {"value": 0, "unit": "flag", "source": "https://www.summitracing.com/part/brembo/08-d698-11/8463487?selectedVehicle=year:2023__make:honda__model:civic (Overview section, spec rows, 'Rotor Construction')"},
+        "front_pistons": {"value": 1, "unit": "count", "source": "https://www.summitracing.com/part/powerstop/l15288/8937799?selectedVehicle=year:2023__make:honda__model:civic (spec rows, 'Caliper Piston Quantity: One')"},
+        "front_fixed": {"value": 0, "unit": "flag", "source": "estimate, measured in CM7: a single-piston caliper is a floating (sliding) one"}
+      }
+    },
+    {
+      "id": "car/brake/midsize",
+      "master": "rotor",
+      "note": "A midsize sedan's brakes. Bodies: sedan, sedanLuxe, taxi, taxiAdBoard, taxiCheckered, wagon. the model fleet-v4/sedan draws front 400.0 x 26.0 mm, rear 384.0 x 26.0 mm (measured: its LOD0 VehicleBrakeDisc)",
+      "params": {
+        "front_rotor_d_mm": {"value": 305.1, "unit": "mm", "source": "https://www.summitracing.com/part/brembo/09-d979-11/7543117?selectedVehicle=year:2021__make:toyota__model:rav4 (Overview section, spec rows, 'Rotor Outside Diameter (in.)')"},
+        "front_rotor_t_mm": {"value": 28.0, "unit": "mm", "source": "https://www.summitracing.com/part/brembo/09-d979-11/7543117?selectedVehicle=year:2021__make:toyota__model:rav4 (Overview section, spec rows, 'Nominal Thickness (mm)')"},
+        "front_vented": {"value": 1, "unit": "flag", "source": "https://www.summitracing.com/part/brembo/09-d979-11/7543117?selectedVehicle=year:2021__make:toyota__model:rav4 (Overview section, spec rows, 'Rotor Construction')"},
+        "rear_rotor_d_mm": {"value": 280.9, "unit": "mm", "source": "https://www.summitracing.com/part/brembo/08-e300-11/8463936?selectedVehicle=year:2023__make:toyota__model:camry (Overview section, spec rows, 'Rotor Outside Diameter (in.)')"},
+        "rear_rotor_t_mm": {"value": 10.0, "unit": "mm", "source": "https://www.summitracing.com/part/brembo/08-e300-11/8463936?selectedVehicle=year:2023__make:toyota__model:camry (Overview section, spec rows, 'Nominal Thickness (mm)')"},
+        "rear_vented": {"value": 0, "unit": "flag", "source": "https://www.summitracing.com/part/brembo/08-e300-11/8463936?selectedVehicle=year:2023__make:toyota__model:camry (Overview section, spec rows, 'Rotor Construction')"},
+        "front_pistons": {"value": 1, "unit": "count", "source": "estimate, measured in CM7: a midsize sedan's floating single-piston caliper (the compact row's Civic has one)"},
+        "front_fixed": {"value": 0, "unit": "flag", "source": "estimate, measured in CM7: floating"}
+      }
+    },
+    {
+      "id": "car/brake/sport",
+      "master": "rotor",
+      "note": "A sports car's brakes (a current V8 coupe, standard brakes). Bodies: compactHatchSport, coupe, sedanSport. the model fleet-v4/sedanSport draws front 410.0 x 26.0 mm, rear 392.0 x 26.0 mm (measured: its LOD0 VehicleBrakeDisc)",
+      "params": {
+        "front_rotor_d_mm": {"value": 352.0, "unit": "mm", "source": "https://www.fromtheroad.ford.com/content/dam/fordmediasite/us/en/library/2026/specs/2026_Mustang_Technical_Specs.pdf (page 4, BRAKES, Front Specifications, Rotor Size (diameter x thickness; mm))"},
+        "front_rotor_t_mm": {"value": 32.0, "unit": "mm", "source": "https://www.fromtheroad.ford.com/content/dam/fordmediasite/us/en/library/2026/specs/2026_Mustang_Technical_Specs.pdf (page 4, BRAKES, Front Specifications, Rotor Size (diameter x thickness; mm))"},
+        "front_vented": {"value": 1, "unit": "flag", "source": "estimate, measured in CM7: a 32 mm front disc is vented"},
+        "rear_rotor_d_mm": {"value": 350.0, "unit": "mm", "source": "https://www.fromtheroad.ford.com/content/dam/fordmediasite/us/en/library/2026/specs/2026_Mustang_Technical_Specs.pdf (page 4, BRAKES, Rear Specifications, Rotor Size (diameter x thickness; mm))"},
+        "rear_rotor_t_mm": {"value": 26.0, "unit": "mm", "source": "https://www.fromtheroad.ford.com/content/dam/fordmediasite/us/en/library/2026/specs/2026_Mustang_Technical_Specs.pdf (page 4, BRAKES, Rear Specifications, Rotor Size (diameter x thickness; mm))"},
+        "rear_vented": {"value": 1, "unit": "flag", "source": "estimate, measured in CM7: a 26 mm rear disc is vented"},
+        "front_pistons": {"value": 4, "unit": "count", "source": "https://www.fromtheroad.ford.com/content/dam/fordmediasite/us/en/library/2026/specs/2026_Mustang_Technical_Specs.pdf (page 4, BRAKES, Front Specifications, Caliper Type)"},
+        "front_fixed": {"value": 1, "unit": "flag", "source": "https://www.fromtheroad.ford.com/content/dam/fordmediasite/us/en/library/2026/specs/2026_Mustang_Technical_Specs.pdf (page 4, BRAKES, Front Specifications, Caliper Type)"}
+      }
+    },
+    {
+      "id": "car/brake/exotic",
+      "master": "rotor",
+      "note": "A mid-engine exotic's brakes. Bodies: exoticCoupe. the model fleet-v3/exoticCoupe draws front 426.8 x 50.0 mm, rear 416.0 x 50.0 mm (measured: its LOD0 VehicleBrakeDisc)",
+      "params": {
+        "front_rotor_d_mm": {"value": 398.0, "unit": "mm", "source": "https://autointernational.com.my/WebNews/News/Year%202022/July%2022/Ferrari%20296%20GTS%20Makes%20its%20Southeast%20Asian%20Debut%20in%20Malaysia%20-%2017%20July%2022/Ferrari%20296%20GTS%20Specification.pdf (page 1, BRAKES: 'Front Rear 398 x 223 x 38 mm / 360 x 233 x 32 mm')"},
+        "front_rotor_t_mm": {"value": 38.0, "unit": "mm", "source": "https://autointernational.com.my/WebNews/News/Year%202022/July%2022/Ferrari%20296%20GTS%20Makes%20its%20Southeast%20Asian%20Debut%20in%20Malaysia%20-%2017%20July%2022/Ferrari%20296%20GTS%20Specification.pdf (page 1, BRAKES: 'Front Rear 398 x 223 x 38 mm / 360 x 233 x 32 mm')"},
+        "rear_rotor_d_mm": {"value": 360.0, "unit": "mm", "source": "https://autointernational.com.my/WebNews/News/Year%202022/July%2022/Ferrari%20296%20GTS%20Makes%20its%20Southeast%20Asian%20Debut%20in%20Malaysia%20-%2017%20July%2022/Ferrari%20296%20GTS%20Specification.pdf (page 1, BRAKES: 'Front Rear 398 x 223 x 38 mm / 360 x 233 x 32 mm')"},
+        "rear_rotor_t_mm": {"value": 32.0, "unit": "mm", "source": "https://autointernational.com.my/WebNews/News/Year%202022/July%2022/Ferrari%20296%20GTS%20Makes%20its%20Southeast%20Asian%20Debut%20in%20Malaysia%20-%2017%20July%2022/Ferrari%20296%20GTS%20Specification.pdf (page 1, BRAKES: 'Front Rear 398 x 223 x 38 mm / 360 x 233 x 32 mm')"},
+        "carbon_ceramic": {"value": 1, "unit": "flag", "source": "https://www.carsales.com.au/editorial/details/ferrari-296-gtb-2023-review-142601 (review text)", "note": "grey, no rust"},
+        "front_fixed": {"value": 1, "unit": "flag", "source": "estimate, measured in CM7: a fixed monobloc caliper on an exotic"}
+      }
+    },
+    {
+      "id": "car/brake/police_sedan",
+      "master": "rotor",
+      "note": "A police sedan's brakes. Bodies: patrolSedan. the model fleet-v3/patrolSedan draws front 365.8 x 50.0 mm, rear 356.6 x 50.0 mm (measured: its LOD0 VehicleBrakeDisc)",
+      "params": {
+        "front_rotor_d_mm": {"value": 370.0, "unit": "mm", "source": "https://pfc.parts/webcat/product/370-057-01/ (product 370.057.01 spec block and fitment table (Dodge Charger Pursuit 2014-2020 Front; Charger Police Pursuit 2014-2023 Front))"},
+        "front_rotor_min_t_mm": {"value": 30.5, "unit": "mm", "source": "https://pfc.parts/webcat/product/370-057-01/ (product 370.057.01 spec block and fitment table (Dodge Charger Pursuit 2014-2020 Front; Charger Police Pursuit 2014-2023 Front))"},
+        "rear_rotor_d_mm": {"value": 348.0, "unit": "mm", "source": "https://pfc.parts/webcat/product/348-067-01/ (product 348.067.01 spec block and fitment table (Dodge Charger Pursuit 2012-2020 Rear; Charger Police Pursuit 2006-2023 Rear))"},
+        "rear_rotor_min_t_mm": {"value": 24.5, "unit": "mm", "source": "https://pfc.parts/webcat/product/348-067-01/ (product 348.067.01 spec block and fitment table (Dodge Charger Pursuit 2012-2020 Rear; Charger Police Pursuit 2006-2023 Rear))"},
+        "front_vented": {"value": 1, "unit": "flag", "source": "https://pfc.parts/webcat/product/370-057-01/ (product 370.057.01 spec block and fitment table (Dodge Charger Pursuit 2014-2020 Front; Charger Police Pursuit 2014-2023 Front))"},
+        "rear_vented": {"value": 1, "unit": "flag", "source": "https://pfc.parts/webcat/product/348-067-01/ (product 348.067.01 spec block and fitment table (Dodge Charger Pursuit 2012-2020 Rear; Charger Police Pursuit 2006-2023 Rear))"}
+      }
+    },
+    {
+      "id": "car/brake/police_suv",
+      "master": "rotor",
+      "note": "A police SUV's brakes. Bodies: patrolSuv. the model fleet-v4/patrolSuv draws front 408.2 x 26.0 mm, rear 408.2 x 26.0 mm (measured: its LOD0 VehicleBrakeDisc)",
+      "params": {
+        "front_rotor_d_mm": {"value": 363.0, "unit": "mm", "source": "https://pfc.parts/webcat/?p=14970 (product 363.057.01 spec block and fitment table (Ford Police Interceptor Utility 2020-2027, Front))"},
+        "front_rotor_t_mm": {"value": 32.0, "unit": "mm", "source": "https://urotuning.com/products/dynamic-friction-2020-2025-ford-police-interceptor-utility-front-geospec-coated-rotor-363x32-vented (product title); from a product title"},
+        "rear_rotor_d_mm": {"value": 350.0, "unit": "mm", "source": "https://pfc.parts/webcat/product/350-039-01/ (product 350.039.01 spec block and fitment table (Ford Police Interceptor Utility 2020-2027, Rear))"},
+        "rear_rotor_min_t_mm": {"value": 24.5, "unit": "mm", "source": "https://pfc.parts/webcat/product/350-039-01/ (product 350.039.01 spec block and fitment table (Ford Police Interceptor Utility 2020-2027, Rear))"},
+        "front_vented": {"value": 1, "unit": "flag", "source": "https://pfc.parts/webcat/?p=14970 (product 363.057.01 spec block and fitment table (Ford Police Interceptor Utility 2020-2027, Front))"},
+        "rear_vented": {"value": 1, "unit": "flag", "source": "https://pfc.parts/webcat/product/350-039-01/ (product 350.039.01 spec block and fitment table (Ford Police Interceptor Utility 2020-2027, Rear))"}
+      }
+    },
+    {
+      "id": "car/brake/compact_suv",
+      "master": "rotor",
+      "note": "A compact SUV's brakes. Bodies: compactSuv. the model fleet-v4/compactSuv draws front 350.0 x 26.0 mm, rear 330.0 x 26.0 mm (measured: its LOD0 VehicleBrakeDisc)",
+      "params": {
+        "front_rotor_d_mm": {"value": 305.1, "unit": "mm", "source": "https://www.summitracing.com/part/brembo/09-d979-11/7543117?selectedVehicle=year:2021__make:toyota__model:rav4 (Overview section, spec rows, 'Rotor Outside Diameter (in.)')"},
+        "front_rotor_t_mm": {"value": 28.0, "unit": "mm", "source": "https://www.summitracing.com/part/brembo/09-d979-11/7543117?selectedVehicle=year:2021__make:toyota__model:rav4 (Overview section, spec rows, 'Nominal Thickness (mm)')"},
+        "rear_rotor_d_mm": {"value": 280.9, "unit": "mm", "source": "https://www.summitracing.com/part/brembo/08-d418-11/7468567?selectedVehicle=year:2021__make:toyota__model:rav4 (Overview section, spec rows, 'Rotor Outside Diameter (in.)')"},
+        "rear_rotor_t_mm": {"value": 12.0, "unit": "mm", "source": "https://www.summitracing.com/part/brembo/08-d418-11/7468567?selectedVehicle=year:2021__make:toyota__model:rav4 (Overview section, spec rows, 'Nominal Thickness (mm)')"},
+        "front_vented": {"value": 1, "unit": "flag", "source": "https://www.summitracing.com/part/brembo/09-d979-11/7543117?selectedVehicle=year:2021__make:toyota__model:rav4 (Overview section, spec rows, 'Rotor Construction')"},
+        "rear_vented": {"value": 0, "unit": "flag", "source": "https://www.summitracing.com/part/brembo/08-d418-11/7468567?selectedVehicle=year:2021__make:toyota__model:rav4 (Overview section, spec rows, 'Rotor Construction')"}
+      }
+    },
+    {
+      "id": "car/brake/full_size_suv",
+      "master": "rotor",
+      "note": "A full-size SUV's brakes. Bodies: fullSizeSuv. the model fleet-v3/fullSizeSuv draws front 447.0 x 50.0 mm, rear 435.8 x 50.0 mm (measured: its LOD0 VehicleBrakeDisc)",
+      "params": {
+        "front_rotor_d_mm": {"value": 343.0, "unit": "mm", "source": "https://www.americantrucks.com/dynamic-friction-tahoe-oe-replacement-premium-vented-6-lug-rotor-front-600-47080.html (Specifications block; fitment 'Fits 21-27 Tahoe, Excluding Police')"},
+        "front_rotor_t_mm": {"value": 30.0, "unit": "mm", "source": "https://www.americantrucks.com/dynamic-friction-tahoe-oe-replacement-premium-vented-6-lug-rotor-front-600-47080.html (Specifications block; fitment 'Fits 21-27 Tahoe, Excluding Police')"},
+        "rear_rotor_d_mm": {"value": 345.0, "unit": "mm", "source": "https://www.americantrucks.com/dynamic-friction-tahoe-oe-replacement-premium-vented-6-lug-rotor-rear-600-47081.html (Specifications block; fitment 'Fits 19-27 Tahoe')"},
+        "rear_rotor_t_mm": {"value": 20.0, "unit": "mm", "source": "https://www.americantrucks.com/dynamic-friction-tahoe-oe-replacement-premium-vented-6-lug-rotor-rear-600-47081.html (Specifications block; fitment 'Fits 19-27 Tahoe')"},
+        "front_vented": {"value": 1, "unit": "flag", "source": "https://www.americantrucks.com/dynamic-friction-tahoe-oe-replacement-premium-vented-6-lug-rotor-front-600-47080.html (Specifications block; fitment 'Fits 21-27 Tahoe, Excluding Police')"},
+        "rear_vented": {"value": 1, "unit": "flag", "source": "https://www.americantrucks.com/dynamic-friction-tahoe-oe-replacement-premium-vented-6-lug-rotor-rear-600-47081.html (Specifications block; fitment 'Fits 19-27 Tahoe')"}
+      }
+    },
+    {
+      "id": "car/brake/minivan",
+      "master": "rotor",
+      "note": "A minivan's brakes. Bodies: minivan. the model fleet-v3/minivan draws front 365.8 x 50.0 mm, rear 356.6 x 50.0 mm (measured: its LOD0 VehicleBrakeDisc)",
+      "params": {
+        "front_rotor_d_mm": {"value": 320.0, "unit": "mm", "source": "https://hondanews.com/en-US/honda-automobiles/releases/release-5f9c753ac34573a2867fe50f480e53b1-2026-honda-odyssey-specifications-features (CHASSIS table, 'Power-Assisted Ventilated Front Disc / Solid Rear Disc Brakes (in.)' row)"},
+        "rear_rotor_d_mm": {"value": 330.2, "unit": "mm", "source": "https://hondanews.com/en-US/honda-automobiles/releases/release-5f9c753ac34573a2867fe50f480e53b1-2026-honda-odyssey-specifications-features (CHASSIS table, brakes row)"},
+        "front_vented": {"value": 1, "unit": "flag", "source": "https://hondanews.com/en-US/honda-automobiles/releases/release-5f9c753ac34573a2867fe50f480e53b1-2026-honda-odyssey-specifications-features (CHASSIS table, brakes row)"},
+        "rear_vented": {"value": 0, "unit": "flag", "source": "https://hondanews.com/en-US/honda-automobiles/releases/release-5f9c753ac34573a2867fe50f480e53b1-2026-honda-odyssey-specifications-features (CHASSIS table, brakes row)"}
+      }
+    },
+    {
+      "id": "car/brake/pickup",
+      "master": "rotor",
+      "note": "A half-ton pickup's brakes. Bodies: pickup. the model fleet-v3/pickup draws front 345.4 x 50.0 mm, rear 336.8 x 50.0 mm (measured: its LOD0 VehicleBrakeDisc)",
+      "params": {
+        "front_rotor_d_mm": {"value": 350.0, "unit": "mm", "source": "https://www.fromtheroad.ford.com/content/dam/fordmediasite/us/en/library/2026/specs/2026_Ford_F150_Specs.pdf (page 4, BRAKES, Front Specifications, 'Rotor Size (diameter x thickness; mm) 350 x 34')"},
+        "front_rotor_t_mm": {"value": 34.0, "unit": "mm", "source": "https://www.fromtheroad.ford.com/content/dam/fordmediasite/us/en/library/2026/specs/2026_Ford_F150_Specs.pdf (page 4, BRAKES, Front Specifications, 'Rotor Size (diameter x thickness; mm) 350 x 34')"},
+        "rear_rotor_d_mm": {"value": 336.0, "unit": "mm", "source": "https://www.fromtheroad.ford.com/content/dam/fordmediasite/us/en/library/2026/specs/2026_Ford_F150_Specs.pdf (page 4, BRAKES, Rear Specifications, 'Rotor Size (diameter x thickness; mm) 336 x 20')"},
+        "rear_rotor_t_mm": {"value": 20.0, "unit": "mm", "source": "https://www.fromtheroad.ford.com/content/dam/fordmediasite/us/en/library/2026/specs/2026_Ford_F150_Specs.pdf (page 4, BRAKES, Rear Specifications, 'Rotor Size (diameter x thickness; mm) 336 x 20')"},
+        "front_vented": {"value": 1, "unit": "flag", "source": "https://www.fromtheroad.ford.com/content/dam/fordmediasite/us/en/library/2026/specs/2026_Ford_F150_Specs.pdf (page 4, BRAKES, System Type)"},
+        "rear_vented": {"value": 1, "unit": "flag", "source": "https://www.fromtheroad.ford.com/content/dam/fordmediasite/us/en/library/2026/specs/2026_Ford_F150_Specs.pdf (page 4, BRAKES, System Type)"},
+        "front_pistons": {"value": 2, "unit": "count", "source": "https://www.fromtheroad.ford.com/content/dam/fordmediasite/us/en/library/2026/specs/2026_Ford_F150_Specs.pdf (page 4, BRAKES, Front Specifications, Caliper Type)"},
+        "front_fixed": {"value": 0, "unit": "flag", "source": "https://www.fromtheroad.ford.com/content/dam/fordmediasite/us/en/library/2026/specs/2026_Ford_F150_Specs.pdf (page 4, BRAKES, Front Specifications, Caliper Type)"}
+      }
+    },
+    {
+      "id": "car/brake/van",
+      "master": "rotor",
+      "note": "A large van's brakes. Bodies: deliveryVan. the model fleet-v4/deliveryVan draws front 336.0 x 26.0 mm, rear 324.0 x 26.0 mm (measured: its LOD0 VehicleBrakeDisc)",
+      "params": {
+        "front_rotor_d_mm": {"value": 308.0, "unit": "mm", "source": "https://www.bremboparts.com/america/en/catalogue/ford-transit-v363-van-fcd-fdd-2-2-tdci-rwd/000101102-1 (Front brake disc 09.C243.10 (Prime), technical data)"},
+        "front_rotor_t_mm": {"value": 33.0, "unit": "mm", "source": "https://www.bremboparts.com/america/en/catalogue/ford-transit-v363-van-fcd-fdd-2-2-tdci-rwd/000101102-1 (Front brake disc 09.C243.10, technical data)"},
+        "rear_rotor_d_mm": {"value": 308.0, "unit": "mm", "source": "https://www.bremboparts.com/america/en/catalogue/ford-transit-v363-van-fcd-fdd-2-2-tdci-rwd/000101102-1 (Rear brake disc 08.C540.11 (Prime), technical data)"},
+        "rear_rotor_t_mm": {"value": 18.0, "unit": "mm", "source": "https://www.bremboparts.com/america/en/catalogue/ford-transit-v363-van-fcd-fdd-2-2-tdci-rwd/000101102-1 (Rear brake disc 08.C540.11, Thickness)"},
+        "front_vented": {"value": 1, "unit": "flag", "source": "https://www.bremboparts.com/america/en/catalogue/ford-transit-v363-van-fcd-fdd-2-2-tdci-rwd/000101102-1 (Front brake disc 09.C243.10, Type)"},
+        "rear_vented": {"value": 0, "unit": "flag", "source": "https://www.bremboparts.com/america/en/catalogue/ford-transit-v363-van-fcd-fdd-2-2-tdci-rwd/000101102-1 (Rear brake disc 08.C540.11, Type)"},
+        "front_calipers": {"value": 2, "unit": "count", "source": "https://www.fromtheroad.ford.com/content/dam/fordmediasite/us/en/library/2025/specs/2025%20Ford%20Transit%20Technical%20Specifications.pdf (page 2, BRAKES table, Caliper configuration row, Front)", "note": "the US van lists two front caliper pistons"}
+      }
+    },
+    {
+      "id": "car/brake/box_truck",
+      "master": "rotor",
+      "note": "A class 6-7 box truck's brakes: air drums (S-cam) or hydraulic discs. Bodies: boxTruck. fleet-v3/boxTruck models no disc",
+      "params": {
+        "front_drum_d_mm": {"value": 381.0, "unit": "mm", "source": "https://pictures.dealer.com/hinocentraltc/5a955cec0a0d028a013d7254aefbdff1.pdf (page 2, BRAKES, Drum diameter x lining width x thickness, Front)"},
+        "rear_drum_d_mm": {"value": 419.1, "unit": "mm", "source": "https://pictures.dealer.com/hinocentraltc/5a955cec0a0d028a013d7254aefbdff1.pdf (page 2, BRAKES, Drum diameter x lining width x thickness, Rear)"},
+        "hydraulic_rotor_d_mm": {"value": 390.5, "unit": "mm", "source": "https://pictures.dealer.com/hinocentraltc/5a95851a0a0d028a013d72548e7537e5.pdf (page 2, BRAKES, Disc diameter x pad area (cm2) x thickness, Front)"},
+        "hydraulic_rotor_t_mm": {"value": 39.15, "unit": "mm", "source": "https://cf.finditparts.com/products/1727343 (product specification list (search-engine excerpt))"},
+        "air_disc_rotor_d_mm": {"value": 430.0, "unit": "mm", "source": "https://static.nhtsa.gov/odi/tsbs/2018/MC-10146195-9999.pdf (page 3, Air Disc Brake Option, item 3)"},
+        "air_disc_rotor_t_mm": {"value": 45.0, "unit": "mm", "source": "https://zips.com/files/attachments/attachment_5122.pdf (page 7 section 2.1; page 12 Figure 22 item E)"}
+      }
+    },
+    {
+      "id": "car/brake/city_bus",
+      "master": "rotor",
+      "note": "A 40 ft transit bus's brakes: air discs on most new buses, S-cam drums as one maker's base. Bodies: cityBus. fleet-v3/cityBus models no disc",
+      "params": {
+        "rotor_d_mm": {"value": 430.0, "unit": "mm", "source": "https://www.wheelerfleet.com/Website%20Catalogs/Air_Disk_Brake_Product_Catalog.pdf (page 5, Rotor Identification table, row 'NOVA Bus, BCI Drive Axle Bendix Knorr SB-7, SN-7')"},
+        "rotor_t_mm": {"value": 45.0, "unit": "mm", "source": "https://www.wheelerfleet.com/Website%20Catalogs/Air_Disk_Brake_Product_Catalog.pdf (page 5, Rotor Identification table, Nova Bus row)"},
+        "air_disc": {"value": 1, "unit": "flag", "source": "https://www.truckinginfo.com/news/meritor-projects-slow-steady-growth-for-nafta-market-air-disc-brakes (article body, quote from Meritor's Chad Mitts)"},
+        "drum_d_mm": {"value": 419.0, "unit": "mm", "source": "https://www.cummins.com/sites/default/files/2025-08/2025-cummins-axle-product-guide.pdf (page 4, specifications table, 79000 row)", "note": "the drum option"}
+      }
+    },
+    {
+      "id": "car/brake/rotor-texture",
+      "master": "rotor",
+      "note": "The brake discs' shared texture (rotor.rs: angle by radius, RGBA radial slope, roughness, oxide, steel reflectance) and the shader's disc branch. Radii are fractions of the disc's outer radius unless a note says the wheel's",
+      "params": {
+        "disc_d_mm": {"value": 296.0, "unit": "mm", "source": "https://www.bremboparts.com/europe/en/catalogue/toyota-rav-4-iii-a3-2-2-d-ala35/000034938-1 (brake discs, front 09.A417.11 'Diameter' 296mm, 'Brake disc type' Ventilated)", "note": "a compact SUV's vented front disc, the class of car/brake/midsize and car/brake/compact_suv"},
+        "pad_height_mm": {"value": 57.0, "unit": "mm", "source": "https://www.bremboparts.com/europe/en/catalogue/toyota-rav-4-iii-a3-2-2-d-ala35/000034938-1 (brake pads, front P 83 071 'Height' 57mm, FMSI D1211)", "note": "the same page's 275 mm disc takes a 56 mm pad (P 83 082)"},
+        "band_inner_d_in": {"value": [6.5, 7.9], "unit": "in (front, rear)", "source": "https://www.fromtheroad.ford.com/content/dam/fordmediasite/us/en/library/2025/specs/2025%20Ford%20Transit%20Technical%20Specifications.pdf (page 2, BRAKES table, Rotor diameter row, Front); rear 7.9 in, both inside a 12.1 in disc (the Rotor diameter row's second figure)", "note": "the swept band's inner diameter: pi (6.05^2 - 3.25^2) x 2 faces x 2 wheels = 163.6 in2 against the sheet's front axle swept area 163, and 131.9 against the rear's 133"},
+        "track_inner": {"value": [0.57, 0.653], "bounds": [0.45, 0.75], "unit": "of the disc radius (front, rear)", "wgsl": "AG_CM7_ROTOR_TRACK_IN", "source": "derived: front, the mean of 6.5/12.1 = 0.537 (band_inner_d_in) and (148 - 2.4 - 57)/148 = 0.599 (disc_d_mm and pad_height_mm inside track_outer's lip); rear, 7.9/12.1 = 0.653", "note": "today 0.514 for every disc (rotor.rs bake, the oxide-free track) and 0.51-0.535 (the shader's polar branch): the swept ring reaches 8 to 20 mm too far toward the hub; a 2-door's or SUV's own pad height can set it per class later"},
+        "track_outer": {"value": 0.984, "bounds": [0.95, 1.0], "unit": "of the disc radius", "wgsl": "AG_CM7_ROTOR_TRACK_OUT", "source": "estimate, measured in CM7: the unswept lip at the disc's edge, 2.4 mm on a 148 mm radius; today's value. The Transit's swept areas check with the band reaching the full diameter, so the lip is small", "note": "today 0.984 (rotor.rs) and 0.964-0.988 (the shader's polar branch)"},
+        "iron_f0": {"value": [0.53, 0.513, 0.494], "bounds": [0.0, 1.0], "unit": "linear sRGB", "wgsl": "AG_CM7_ROTOR_IRON", "source": "https://api.physicallybased.info/v2/materials (entry 'Iron': color srgb-linear, metalness 1, roughness 0)", "note": "the swept face's metal colour. Today rotor.rs's A channel centres on 0.5 (0.5 + 0.45 cut - 0.15 stain), which agrees; the atlas branch uses 0.485, 0.50, 0.515 times the material's base"},
+        "face_ra_um": {"value": [0.76, 1.52], "unit": "um Ra", "source": "https://www.aa1car.com/library/brake_rotors.htm (surface finish paragraph); 30-60 microinch Ra = 0.76-1.52 um", "note": "a new disc face; no shader roughness is measured, so the scoring octaves stay estimates"},
+        "rust": {"value": [0.181, 0.057, 0.017], "bounds": [0.0, 1.0], "unit": "linear sRGB", "wgsl": "AG_CM7_ROTOR_RUST", "source": "https://api.physicallybased.info/v2/materials (entry 'Rust': color srgb-linear)", "note": "today the hat's rust is 0.125, 0.056, 0.024 (ag_wheel_finish: hat = mix(steel * 0.32, rust, corrosion))"},
+        "rust_rough": {"value": 1.0, "bounds": [0.0, 1.0], "wgsl": "AG_CM7_ROTOR_RUST_ROUGH", "source": "https://api.physicallybased.info/v2/materials (entry 'Rust': roughness)", "note": "today rust adds only 0.21 x stain to rotor.rs's roughness (B 0.5 + 0.38 cut + 0.21 stain)"},
+        "parked_wet_oxide": {"value": 1.0, "bounds": [0.0, 1.0], "unit": "of the hat's oxide on the swept ring", "wgsl": "AG_CM7_ROTOR_PARKED_WET", "source": "https://www.motor1.com/features/802891/why-brake-rotors-rust-overnight/ (article body)", "note": "a car parked wet overnight: the swept ring rusts like the hat, and the first stops wipe it (PowerStop says the same). Today the bake fixes the ring at oxide_on_track; the shader half drives it from a parked-and-wet input"},
+        "scoring_rows": {"value": [69.0, 23.0, 7.0, 2.0], "unit": "texels of 4096 across the disc radius", "source": "estimate, measured in CM7: today's value; CM7's shader half compares it with photographs of used discs", "note": "rotor.rs's concentric scoring periods: 2.5, 0.83, 0.25 and 0.07 mm on a 148 mm radius"},
+        "scoring_weights": {"value": [0.43, 0.37, 0.27, 0.18], "source": "estimate, measured in CM7: today's value; CM7's shader half compares it with photographs of used discs", "note": "rotor.rs, the weights of those four periods"},
+        "oxide_on_track": {"value": 0.07, "bounds": [0.0, 0.1], "unit": "of the hat's oxide", "source": "https://www.motor1.com/features/802891/why-brake-rotors-rust-overnight/ (article body); a driven car's swept ring keeps almost none of the hat's rust; 0.07 is today's value, inside that", "note": "rotor.rs: oxide * (1 - 0.93 * track)"},
+        "oxide_bias_gain": {"value": [0.18, 1.65], "source": "estimate, measured in CM7: today's value; CM7's shader half compares it with photographs of used discs", "note": "rotor.rs: oxide = ramp((stain + grit + 0.18) * 1.65)"},
+        "stain_texels": {"value": [128.0, 256.0, 32.0, 64.0], "unit": "texels (angle, radius) of two octaves", "source": "estimate, measured in CM7: today's value; CM7's shader half compares it with photographs of used discs", "note": "rotor.rs: weights 0.66 and 0.34"},
+        "grit": {"value": 0.08, "source": "estimate, measured in CM7: today's value; CM7's shader half compares it with photographs of used discs", "note": "rotor.rs: per-texel noise in every channel"},
+        "hat_steel": {"value": 0.32, "unit": "of the steel albedo", "source": "estimate, measured in CM7: today's value; CM7's shader half compares it with photographs of used discs", "note": "ag_wheel_finish: the unswept hat's bare steel"},
+        "off_track_rough": {"value": 0.49, "source": "estimate, measured in CM7: today's value; CM7's shader half compares it with photographs of used discs", "note": "ag_wheel_finish: roughness off the swept track"},
+        "swept_gain": {"value": 1.14, "source": "estimate, measured in CM7: today's value; CM7's shader half compares it with photographs of used discs", "note": "ag_wheel_finish: the polar texture's swept steel brightness"},
+        "turned_rad_per_m": {"value": [1710.0, 513.0, 338.0], "unit": "rad/m", "source": "estimate, measured in CM7: today's value; CM7's shader half compares it with photographs of used discs", "note": "ag_wheel_finish without the texture: turned rings 3.7, 12.2 and 18.6 mm apart, weights 0.42, 0.63, 0.38"},
+        "drilled_holes": {"value": [16.0, 3.0, 0.289, 0.058, 0.089, 0.01, 0.0115], "source": "estimate, measured in CM7: fitted to the workshop disc's atlas artwork (the shader's comment), not measured", "note": "ag_wheel_finish's atlas disc: holes a row, rows, first row's radius, row step, stagger (rad), hole radius, bevel radius; radii of the wheel's radius"}
+      }
+    },
+    {
+      "id": "car/brake/caliper-texture",
+      "master": "opaque",
+      "note": "The calipers' shared enamel texture (caliper.rs: a repeating patch, RG tangent slopes, B paint roughness, A pigment and cavity) and the shader's caliper branch. The paint colours stay CM2's car/look/caliper and car/finish/caliper. Enamel fits the fixed (aluminium) calipers; the fleet's many floating calipers are plated cast iron, so the shader half adds that finish beside the enamel",
+      "params": {
+        "floating_plated": {"value": 1, "unit": "flag", "source": "https://saemobilus.sae.org/papers/advanced-finishes-brake-components-castings-2016-01-1951 (abstract); floating calipers are spheroidal graphite cast iron (bremboparts.com caliper insights, floating calipers section); a reman example is zinc plated (summitracing.com agb-frc11754c)", "note": "a floating caliper: zinc or zinc-nickel plate, no enamel; it whitens as it corrodes"},
+        "fixed_aluminium": {"value": 1, "unit": "flag", "source": "https://www.bremboparts.com/america/en/support/insights/brake-caliper-technology-and-operation-324333 (fixed calipers section)", "note": "a fixed caliper: painted aluminium, the enamel this texture draws"},
+        "patch_mm": {"value": 256.0, "unit": "mm", "source": "estimate, measured in CM7: today's value; the shader half compares the grain's scale with photographs of calipers", "note": "caliper.rs's patch; ag_wheel_finish projects it at uv = position / 0.256 m"},
+        "grain_texels": {"value": [256.0, 64.0, 16.0, 4.0], "unit": "texels of 4096", "source": "estimate, measured in CM7: today's value", "note": "caliper.rs's cast, ripple, peel and tooth octaves: 16, 4, 1 and 0.25 mm"},
+        "grain_slopes": {"value": [0.1, 0.12, 0.16, 0.09], "source": "estimate, measured in CM7: today's value", "note": "caliper.rs: each octave's normal slope"},
+        "roughness": {"value": 0.4, "bounds": [0.35, 0.55], "source": "estimate, measured in CM7: today's enamel roughness; CM2's car/finish/caliper has 0.38", "note": "caliper.rs: 0.40 plus grain, clamped 0.35-0.55 there and in ag_wheel_finish"},
+        "pits": {"value": [-0.65, 0.18, 0.32], "source": "estimate, measured in CM7: today's value", "note": "caliper.rs: casting pits below -0.65, +0.18 roughness, -0.32 pigment"},
+        "tone": {"value": 0.8, "source": "estimate, measured in CM7: today's value", "note": "caliper.rs: the pigment modulation's mean (A)"},
+        "slope_scale": {"value": 0.088, "source": "estimate, measured in CM7: today's value", "note": "ag_wheel_finish: (coat.rg - 0.5) * 0.088"},
+        "coat_rough": {"value": [0.1, 0.11], "source": "estimate, measured in CM7: today's value", "note": "ag_wheel_finish: clear coat roughness 0.10 plus 0.11 per unit of dust"},
+        "dust": {"value": [0.07, 0.38, 0.28, 0.44], "source": "estimate, measured in CM7: today's value", "note": "ag_wheel_finish: dust = 0.07 + 0.38 wear + 0.28 off the face + 0.44 on the crown"}
+      }
+    }
+  ]
+}

@@ -951,7 +951,7 @@ impl SkyFill {
             ],
         });
         let src = sky_source();
-        let m = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("probe-sky"), source: wgpu::ShaderSource::Wgsl(src.into()) });
+        let m = crate::pipeline_threads::module(d, Some("probe-sky"), &src);
         let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("probe-sky-layout"), bind_group_layouts: &[Some(&bgl)], immediate_size: 0 });
         let pipe = |e: &str| d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(e), layout: Some(&layout), module: &m, entry_point: Some(e), compilation_options: Default::default(), cache: None });
         let lin = d.create_sampler(&wgpu::SamplerDescriptor {
@@ -1004,6 +1004,25 @@ pub struct ProbeGridGpu {
 impl ProbeGridGpu {
     pub fn new(device: &wgpu::Device) -> Self {
         Self { device: device.clone(), res: OnceLock::new(), state: Mutex::new(State::default()) }
+    }
+
+    /// (the resident lab, `--probe-sky`) The sky fill and GGX levels built again from the WGSL
+    /// in force (None without them).
+    pub(crate) fn lab_pipes_build(&self) -> Option<[wgpu::ComputePipeline; 2]> {
+        let sky = self.res.get()?.sky.as_ref()?;
+        let src = sky_source();
+        Some([
+            crate::lab::compute_again(&self.device, &sky.fill, 1, "probe-sky", src.clone(), "ps_fill"),
+            crate::lab::compute_again(&self.device, &sky.prefilter, 1, "probe-sky", src, "ps_prefilter"),
+        ])
+    }
+
+    /// (the resident lab) Fill with `p` from now on; returns the pipelines used until now.
+    pub(crate) fn lab_pipes_swap(&mut self, [a, b]: [wgpu::ComputePipeline; 2]) -> [wgpu::ComputePipeline; 2] {
+        match self.res.get_mut().and_then(|r| r.sky.as_mut()) {
+            Some(sky) => [std::mem::replace(&mut sky.fill, a), std::mem::replace(&mut sky.prefilter, b)],
+            None => [a, b],
+        }
     }
 
     /// Whether the cubes exist (`Renderer::attach_probe_grid`).

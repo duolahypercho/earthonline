@@ -1562,10 +1562,29 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-people-evening" => g.people_evening = Some(false),
             "--people-motion" => g.people_motion = Some(true),
             "--no-people-motion" => g.people_motion = Some(false),
-            // (`--car-rt`; off in the play look too) traced reflections on the near cars (main.rs)
+            // (`--car-rt`; on in the play look, below) traced reflections on the near cars (main.rs)
             "--car-rt" | "--no-car-rt" => eo_render::agents::set_car_rt(s == "--car-rt"),
-            // (`--car-rt-maps`; off in the play look too) the near cars' traced maps (main.rs)
+            // (`--car-rt-maps`; on with `--car-rt` in the play look, below) the near cars' traced maps (main.rs)
             "--car-rt-maps" | "--no-car-rt-maps" => eo_render::agents::set_car_rt_maps(s == "--car-rt-maps"),
+            // (`--car-split`; off in the play look too) the cars' pipelines per list (main.rs)
+            "--car-split" | "--no-car-split" => eo_render::agents::set_car_split(s == "--car-split"),
+            // (`--car-glass-master`; off in the play look too) the windows by position and body type (main.rs)
+            "--car-glass-master" | "--no-car-glass-master" => eo_render::agents::set_car_glass_master(s == "--car-glass-master"),
+            // (`--car-lamp-master`; off in the play look too) the cars' lamps from their records (main.rs)
+            "--car-lamp-master" | "--no-car-lamp-master" => eo_render::car_lamp_master::set_car_lamp_master(s == "--car-lamp-master"),
+            // (`--car-wheel-master`; off in the play look too) the wheels from their records (main.rs)
+            "--car-wheel-master" | "--no-car-wheel-master" => eo_render::car_wheel_master::set_car_wheel_master(s == "--car-wheel-master"),
+            // (`--car-paint-master`; off in the play look too) the cars' layered paint (main.rs)
+            "--car-paint-master" | "--no-car-paint-master" => {
+                eo_render::agents::set_car_paint_master(s == "--car-paint-master");
+                eo_agents::car_paint::set_colour_shares(s == "--car-paint-master");
+            }
+            // (`--car-damage`; off in the play look too) the per-car crash record (main.rs)
+            "--car-damage" | "--no-car-damage" => eo_player::damage::set_car_damage(s == "--car-damage"),
+            // (`--car-wear`; off in the play look too) the fleet bodies' baked masks (main.rs)
+            "--car-wear" | "--no-car-wear" => eo_render::car_wear::set_car_wear(s == "--car-wear"),
+            // (`--car-decals`; off in the play look too) the cars' stickers (main.rs)
+            "--car-decals" | "--no-car-decals" => eo_render::car_decals::set_car_decals(s == "--car-decals"),
             "--people-idles" => g.people_idles = Some(true),
             "--no-people-idles" => g.people_idles = Some(false),
             "--people-gait" => g.people_gait = Some(true),
@@ -2440,6 +2459,10 @@ fn collision_world(
     }
     let ground = crate::ocean_habitat::swim_ground(world, ground);
     let mut collision = CollisionWorld::new(ground, Arc::new(buildings.with_decks(decks).with_solids(solids)), threads);
+    // (`--car-damage`) play's own world is authoritative: it keeps the cars' crash record
+    if eo_player::damage::car_damage() {
+        collision.damage.set_mode(eo_player::damage::DamageMode::Record);
+    }
     // play's own world takes the late solids (kit, props) as they arrive; a lockstep one shuts them out
     collision.buildings.open_late_solids();
     // (the door's leaf is cut from the scene's vertices: once the renderer has taken them, as
@@ -4160,6 +4183,8 @@ mod window {
     struct Gfx {
         window: Arc<Window>,
         offscreen: Option<wgpu::Texture>,
+        /// (the shared engine) what a frame is drawn into while its window is covered or on another space.
+        covered: Option<wgpu::Texture>,
         surface: wgpu::Surface<'static>,
         config: wgpu::SurfaceConfiguration,
         display: crate::display::Display,
@@ -4177,6 +4202,26 @@ mod window {
         fade: crate::fade::Fade, // the landmark lift's fade
         perf: crate::perf_log::LivePerfTracker,
         devlogs_seq: u64,
+        /// (`EO_LIVE_AB=1`) the shared live game's A/B jobs (bench/lab.rs).
+        ab: Option<crate::bench::lab::Host>,
+    }
+
+    /// A frame's output with no swapchain behind it, the size of the window.
+    fn off_screen(ctx: &GpuContext, config: &wgpu::SurfaceConfiguration) -> wgpu::Texture {
+        ctx.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("live game offscreen output"),
+            size: wgpu::Extent3d { width: config.width, height: config.height, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+            format: config.format, usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &config.view_formats,
+        })
+    }
+
+    impl Gfx {
+        /// The next A/B job, if one waits, between two frames; true when one ran.
+        fn run_ab(&mut self, world: &World, args: &Args, cam: &Camera, recording: bool) -> bool {
+            !recording && self.ab.as_mut().is_some_and(|ab| ab.poll(&self.ctx, &mut self.renderer, world, &mut self.models, &mut self.props, &mut self.agents, args, cam))
+        }
     }
 
     struct App {
@@ -4368,7 +4413,12 @@ mod window {
         player.character.smooth_curb_step = opts.smooth_curb_step;
         player.latch_taps = args.game.latch_taps; // (`--latch-taps`, game_lane.rs)
         player.character.jump_assist = args.game.jump_assist; // (`--jump-assist`, game_lane.rs)
-        let event_loop = EventLoop::new()?;
+        let mut event_loop = EventLoop::builder();
+        #[cfg(target_os = "macos")]
+        if crate::bench::lab::Host::requested() {
+            winit::platform::macos::EventLoopBuilderExtMacOS::with_activate_ignoring_other_apps(&mut event_loop, false);
+        }
+        let event_loop = event_loop.build()?;
         let swim_feed = swim_water::SwimWaterFeed::new(opts.swim, &world);
         let house_interact = (eo_render::kit::enterable_houses() && eo_render::enterable::house_interior_detail())
             .then(|| world.stucco_house_dynamic.clone().map(crate::house_interact::HouseInteraction::new))
@@ -4463,7 +4513,10 @@ mod window {
             let hidden = self.live.as_ref().is_some_and(|s| s.offscreen);
             #[cfg(not(unix))]
             let hidden = false;
-            let attrs = Window::default_attributes().with_visible(!hidden).with_title("Earth Online native - play").with_inner_size(PhysicalSize::new(self.args.width, self.args.height));
+            // (the shared engine's window comes up behind what the user works in: a restart takes no focus)
+            let engine = crate::bench::lab::Host::requested();
+            let title = if engine { "Earth Online - shared engine" } else { "Earth Online native - play" };
+            let attrs = Window::default_attributes().with_visible(!hidden).with_active(!engine).with_title(title).with_inner_size(PhysicalSize::new(self.args.width, self.args.height));
             let window = Arc::new(el.create_window(attrs)?);
             let scripted = self.tap_script.is_some();
             #[cfg(unix)]
@@ -4477,23 +4530,20 @@ mod window {
             let opts = GpuOptions { indirect_validation: self.args.indirect_validation, force_no_indirect_count: self.args.no_indirect_count, force_no_count_emulation: self.args.no_count_emulation, bounded_draws: self.args.bounded_draws, ..Default::default() };
             let instance = GpuContext::create_instance(&opts);
             let surface = instance.create_surface(window.clone())?;
+            let ab = crate::bench::lab::Host::requested();
+            if ab {
+                eo_render::lab::keep_builders(true);
+            }
             let ctx = GpuContext::new(instance, Some(&surface), opts)?;
             let size = window.inner_size();
             let (config, display) = crate::display::Display::configure(&ctx, &surface, size, &self.args, crate::display::Overlay::Backdrop)?;
             let format = config.format;
-            let offscreen = if hidden {
-                Some(ctx.device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("live game offscreen output"),
-                    size: wgpu::Extent3d { width: config.width, height: config.height, depth_or_array_layers: 1 },
-                    mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
-                    format, usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-                    view_formats: &config.view_formats,
-                }))
-            } else {
-                None
-            };
+            let offscreen = hidden.then(|| off_screen(&ctx, &config));
             let t_r = Instant::now();
             let (renderer, base) = make_renderer(&ctx, &mut self.world, &self.args, format, false)?;
+            let ab = ab.then(|| crate::bench::lab::Host::new(&ctx, format, &self.args)).and_then(|h| {
+                h.inspect_err(|e| eprintln!("live A/B: off: {e:#}")).ok()
+            });
             crate::startup::phase("gpu: renderer", t_r);
             crate::perf_log::log_config("play", &ctx, &self.args, &renderer);
             crate::perf_log::log_window("init", config.width, config.height, window.scale_factor(), self.args.msaa, config.present_mode);
@@ -4536,7 +4586,7 @@ mod window {
                     "local coupe failed to load: {:?}", agents.errors);
             }
             let fade = crate::fade::Fade::new(&ctx.device, format);
-            self.gfx = Some(Gfx { window, surface, offscreen, config, display, ctx, renderer, targets, models, agents, visual: crate::agents::PlayerVisual::interactive_paint(&self.args.game), audio, props, pacer, ui: None, fade, perf, devlogs_seq: 0 });
+            self.gfx = Some(Gfx { window, surface, offscreen, covered: None, config, display, ctx, renderer, targets, models, agents, visual: crate::agents::PlayerVisual::interactive_paint(&self.args.game), audio, props, pacer, ui: None, fade, perf, devlogs_seq: 0, ab });
             eo_render::devlog_msg!(
                 eo_render::devlog::Channel::Sim,
                 eo_render::devlog::Level::Info,
@@ -5421,6 +5471,9 @@ mod window {
             }
             if let Some(g) = &mut self.gfx {
                 g.agents.publish_physical_poses(&self.cw, self.player.step_alpha());
+                if self.cw.damage.measuring() {
+                    g.agents.publish_damage(&self.cw.damage.book); // (`--car-damage`) the record beside the cars
+                }
                 if self.npc_interact {
                     let p = self.player.position(&self.cw);
                     g.agents.drain_player_bumps(&mut self.cw, p); // (`--npc-interact`) the walkers bumped, to the residents
@@ -5540,15 +5593,23 @@ mod window {
             let surf = match acquired {
                 Some(wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t)) => Some(t),
                 None => None,
+                // (the shared engine goes on behind other windows: sessions watch, record and test in it)
+                Some(wgpu::CurrentSurfaceTexture::Occluded | wgpu::CurrentSurfaceTexture::Timeout) if g.ab.is_some() => {
+                    if g.covered.as_ref().is_none_or(|t| (t.width(), t.height(), t.format()) != (g.config.width, g.config.height, g.config.format)) {
+                        g.covered = Some(off_screen(&g.ctx, &g.config));
+                    }
+                    None
+                }
                 _ => {
                     self.counters.unpresented_frames += 1; // (a covered window: wgpu Occluded)
                     #[cfg(unix)]
                     if let Some(s) = &mut self.live { s.recording_interrupted(); }
                     g.surface.configure(&g.ctx.device, &g.config);
+                    if g.run_ab(&self.world, &self.args, &cam, false) { self.last = Instant::now(); } // (a covered window still serves A/B jobs)
                     return;
                 }
             };
-            let frame_texture = g.offscreen.as_ref().or_else(|| surf.as_ref().map(|s| &s.texture)).unwrap();
+            let frame_texture = g.offscreen.as_ref().or_else(|| surf.as_ref().map(|s| &s.texture)).or(g.covered.as_ref()).unwrap();
             self.counters.presented_frames += 1;
             #[cfg(unix)]
             if let Some(live) = &mut self.live {
@@ -5983,6 +6044,16 @@ mod window {
             #[cfg(unix)]
             if self.live.as_mut().is_some_and(|s| s.presented(self.counters.presented_frames, &cam, &g.config, &g.perf)) {
                 el.exit();
+            }
+            #[cfg(unix)]
+            let recording = self.live.as_ref().is_some_and(|s| s.recording_now());
+            #[cfg(not(unix))]
+            let recording = false;
+            if !photo_on && g.run_ab(&self.world, &self.args, &cam, recording) {
+                // the job's wall time is not the game's: no jump, no hitch logged as play's.
+                self.last = Instant::now();
+                self.fps_t = Instant::now();
+                self.fps_frames = 0;
             }
             if let Some(ph) = self.photo.as_mut() {
                 if let Some(scale) = ph.request.take() {

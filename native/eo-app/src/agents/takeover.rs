@@ -107,13 +107,13 @@ impl Choice {
             if !accepted {
                 let car = player.vehicles.pop().unwrap();
                 cw.physics.remove_body(car.body);
-                return false;
+                return None;
             }
             let [r, g, b, _] = self.car.color.to_le_bytes();
             visual.set_vehicle_override(idx, body.clone(), format!("#{r:02x}{g:02x}{b:02x}"));
             visual.paint.bind(idx, format!("traffic/{body}/{:016x}", self.id));
             visual.mark_fitted_chassis(idx, body.clone());
-            true
+            Some(idx)
         })
     }
 }

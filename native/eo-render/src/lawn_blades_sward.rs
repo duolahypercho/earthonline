@@ -891,6 +891,8 @@ pub struct SwardGpu {
     draw_bg: wgpu::BindGroup,
     data_bg: wgpu::BindGroup,
     draw_pipe: wgpu::RenderPipeline,
+    /// (the resident lab) the draw pipeline's builder, kept.
+    lab_draw: Option<Box<dyn Fn() -> wgpu::RenderPipeline + Send + Sync>>,
     device: wgpu::Device,
     draw_layout: wgpu::PipelineLayout,
     sample_count: u32,
@@ -902,6 +904,42 @@ pub struct SwardGpu {
 
 impl SwardGpu {
     #[allow(clippy::too_many_arguments)]
+    /// (the lab) The draw pipeline built again from the shader sources in force.
+    pub fn lab_draw_build(&self) -> Option<wgpu::RenderPipeline> {
+        self.lab_draw.as_ref().map(|b| b())
+    }
+
+    /// (the lab) Draw with `p` from now on; returns the pipeline drawn with until now.
+    pub fn lab_draw_swap(&mut self, p: wgpu::RenderPipeline) -> wgpu::RenderPipeline {
+        std::mem::replace(&mut self.draw_pipe, p)
+    }
+
+    /// (the lab) The velocity pass built again from the shader sources in force (None: not made yet).
+    pub fn lab_vel_build(&self) -> Option<wgpu::RenderPipeline> {
+        self.vel.get().and_then(|v| v.as_ref()).and_then(|_| self.init_velocity())
+    }
+
+    /// (the lab) Write velocity with `p` from now on; returns the pipeline used until now.
+    pub fn lab_vel_swap(&mut self, p: wgpu::RenderPipeline) -> wgpu::RenderPipeline {
+        match self.vel.get_mut() {
+            Some(Some(v)) => std::mem::replace(v, p),
+            _ => p,
+        }
+    }
+
+    /// (the lab) The culls (plain, HZB) built again from the shader sources in force.
+    pub fn lab_cull_build(&self) -> [wgpu::ComputePipeline; 2] {
+        [
+            crate::lab::compute_again(&self.device, &self.cull_plain, 1, "lawn_blades_sward_cull.wgsl", cull_plain_wgsl(), "cull"),
+            crate::lab::compute_again(&self.device, &self.cull_hzb, 2, "lawn_blades_sward_cull.wgsl (hzb)", cull_hzb_wgsl(), "cull"),
+        ]
+    }
+
+    /// (the lab) Cull with `p` from now on; returns the pipelines culled with until now.
+    pub fn lab_cull_swap(&mut self, [a, b]: [wgpu::ComputePipeline; 2]) -> [wgpu::ComputePipeline; 2] {
+        [std::mem::replace(&mut self.cull_plain, a), std::mem::replace(&mut self.cull_hzb, b)]
+    }
+
     pub fn new(
         device: &wgpu::Device,
         main_bgl: &wgpu::BindGroupLayout,
@@ -1018,8 +1056,8 @@ impl SwardGpu {
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(aerial) },
             ],
         });
-        let plain_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("lawn_blades_sward_cull.wgsl"), source: wgpu::ShaderSource::Wgsl(cull_plain_wgsl().into()) });
-        let hzb_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("lawn_blades_sward_cull.wgsl (hzb)"), source: wgpu::ShaderSource::Wgsl(cull_hzb_wgsl().into()) });
+        let plain_mod = crate::pipeline_threads::module(&d, Some("lawn_blades_sward_cull.wgsl"), &cull_plain_wgsl());
+        let hzb_mod = crate::pipeline_threads::module(&d, Some("lawn_blades_sward_cull.wgsl (hzb)"), &cull_hzb_wgsl());
         let plain_lay = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("sw-cull-plain"), bind_group_layouts: &[Some(&cull_bgl)], immediate_size: 0 });
         let hzb_lay = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("sw-cull-hzb"), bind_group_layouts: &[Some(&cull_bgl), Some(&hzb_bgl)], immediate_size: 0 });
         let cull_plain = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -1074,18 +1112,23 @@ impl SwardGpu {
             entries: &[entry(0, wgpu::ShaderStages::VERTEX, sbuf(true)), entry(1, wgpu::ShaderStages::VERTEX, ubuf)],
         });
         let data_bg = d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("sw-data-bg"), layout: &data_bgl, entries: &[bge(0, &clumps_buf), bge(1, &draw_u)] });
-        let draw_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("lawn_blades_sward_draw.wgsl"), source: wgpu::ShaderSource::Wgsl(draw_wgsl().into()) });
         let draw_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("sw-draw"),
             bind_group_layouts: &[Some(&draw_bgl), Some(main_bgl), Some(&data_bgl)],
             immediate_size: 0,
         });
+        // (the resident lab keeps this builder to build the draw again from other shaders)
+        let build_draw = {
+            let (d, draw_layout) = (d.clone(), draw_layout.clone());
+            move || {
+        let d = &d;
+        let draw_mod = crate::pipeline_threads::module(&d, Some("lawn_blades_sward_draw.wgsl"), &draw_wgsl());
         let color = wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
         let ids = wgpu::ColorTargetState { format: IDS_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
         let targets_ids = [Some(color.clone()), Some(ids)];
         let targets = [Some(color)];
         let fs_entry = if debug_ids { "sward_fs_ids" } else { "sward_fs" };
-        let draw_pipe = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("sw-draw"),
             layout: Some(&draw_layout),
             vertex: wgpu::VertexState { module: &draw_mod, entry_point: Some("sward_vs"), compilation_options: Default::default(), buffers: &[] },
@@ -1106,7 +1149,11 @@ impl SwardGpu {
             }),
             multiview_mask: None,
             cache: None,
-        });
+        })
+            }
+        };
+        let draw_pipe = build_draw();
+        let lab_draw: Option<Box<dyn Fn() -> wgpu::RenderPipeline + Send + Sync>> = crate::lab::enabled().then(|| Box::new(build_draw) as _);
 
         let bytes = [&grid_buf, &verts_buf, &mask_buf, &slots_buf, &trees_buf, &clumps_buf, &args_template, &args, &params, &frame, &draw_u, &objects_buf, &materials_buf, &probe_sh]
             .iter()
@@ -1137,6 +1184,7 @@ impl SwardGpu {
             draw_bg,
             data_bg,
             draw_pipe,
+            lab_draw,
             device: d.clone(),
             draw_layout,
             sample_count,
@@ -1287,10 +1335,7 @@ impl SwardGpu {
         if self.sample_count != 1 || self.debug_ids {
             return None;
         }
-        let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("lawn_blades_sward_velocity.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(velocity_wgsl().into()),
-        });
+        let module = crate::pipeline_threads::module(&self.device, Some("lawn_blades_sward_velocity.wgsl"), &velocity_wgsl());
         let targets = [Some(wgpu::ColorTargetState {
             format: crate::sky::vel_format(),
             blend: None,

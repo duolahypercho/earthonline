@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="43.2mm" height="25.4mm" viewBox="0 0 43.2 25.4">
+  <!-- Earth Online CM9: original generic sticker art, millimetres at real size (scripts/assets/car-decals/make_art.py) -->
+  <rect class="ground" x="0" y="0" width="43.2" height="25.4" rx="1" fill="#E5F0F5"/>
+  <rect class="ink" x="0.9" y="0.9" width="41.4" height="23.6" rx="0.6" fill="#4070B2"/>
+  <rect class="ground" x="1.4" y="1.4" width="40.4" height="22.6" rx="0.4" fill="#E5F0F5"/>
+  <path class="ink" d="M11.68 9.056 L11.322 8.589 L10.847 8.191 L10.276 7.883 L9.634 7.677 L8.952 7.583 L8.261 7.606 L7.591 7.744 L6.973 7.991 L6.436 8.336 L6.004 8.763 L5.696 9.252 L5.527 9.782 L5.505 10.329 L5.629 10.866 L5.896 11.371 L6.292 11.819 L6.799 12.191 L7.395 12.469 L8.052 12.642 L8.74 12.7 L9.465 12.758 L10.156 12.931 L10.783 13.209 L11.317 13.581 L11.734 14.029 L12.014 14.534 L12.146 15.071 L12.122 15.618 L11.944 16.148 L11.62 16.637 L11.165 17.064 L10.6 17.409 L9.95 17.656 L9.245 17.794 L8.517 17.817 L7.799 17.723 L7.124 17.517 L6.522 17.209 L6.022 16.811 L5.645 16.344" fill="none" stroke="#4070B2" stroke-width="3.235" stroke-linecap="round" stroke-linejoin="round"/>
+  <path class="ink" d="M24.844 7.578 L18.356 7.578 L18.356 17.822 L24.844 17.822" fill="none" stroke="#4070B2" stroke-width="3.235" stroke-linecap="round" stroke-linejoin="round"/>
+  <path class="ink" d="M18.356 12.7 L23.478 12.7" fill="none" stroke="#4070B2" stroke-width="3.235" stroke-linecap="round" stroke-linejoin="round"/>
+  <path class="ink" d="M31.045 17.822 L31.045 7.578 L35.143 7.578 L35.711 7.637 L36.254 7.814 L36.749 8.099 L37.173 8.482 L37.509 8.944 L37.741 9.465 L37.86 10.024 L37.86 10.595 L37.741 11.154 L37.509 11.676 L37.173 12.138 L36.749 12.52 L36.254 12.805 L35.711 12.982 L35.143 13.041 L31.045 13.041" fill="none" stroke="#4070B2" stroke-width="3.235" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -177,6 +177,18 @@ impl TileTable {
 }
 
 /// GPU runtime for Tier A instanced 3D interior rooms (`--hybrid-rooms`).
+/// The rooms' pipelines (cull: clear, plain, occlusion, clamp; draw: shell, furniture both
+/// windings), made from their WGSL at start and, in the resident lab, again.
+pub(crate) struct HrPipes {
+    clear_pipeline: wgpu::ComputePipeline,
+    cull_plain_pipeline: wgpu::ComputePipeline,
+    cull_hzb_pipeline: wgpu::ComputePipeline,
+    clamp_pipeline: wgpu::ComputePipeline,
+    shell_pipeline: wgpu::RenderPipeline,
+    furn_pipeline: wgpu::RenderPipeline,
+    furn_flip_pipeline: wgpu::RenderPipeline,
+}
+
 pub struct HybridRoomsGpu {
     vertex_buf: wgpu::Buffer,
     index_buf: wgpu::Buffer,
@@ -187,14 +199,10 @@ pub struct HybridRoomsGpu {
     _stats_buf: wgpu::Buffer,
     cull_params_buf: wgpu::Buffer,
     cull_bg: wgpu::BindGroup,
-    clear_pipeline: wgpu::ComputePipeline,
-    cull_plain_pipeline: wgpu::ComputePipeline,
-    cull_hzb_pipeline: wgpu::ComputePipeline,
-    clamp_pipeline: wgpu::ComputePipeline,
+    /// The pipelines and, in the resident lab, their builder.
+    pipes: HrPipes,
+    lab_pipes: Option<Box<dyn Fn() -> HrPipes + Send + Sync>>,
     data_bg: wgpu::BindGroup,
-    shell_pipeline: wgpu::RenderPipeline,
-    furn_pipeline: wgpu::RenderPipeline,
-    furn_flip_pipeline: wgpu::RenderPipeline,
     kit_bounds: [Option<([f32; 3], [f32; 3])>; ARCHETYPE_COUNT],
     kits_loaded: u32,
     table: Mutex<TileTable>,
@@ -1157,38 +1165,6 @@ impl HybridRoomsGpu {
             ],
         });
 
-        let plain_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("hybrid_rooms_cull_plain.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(cull_source(false).into()),
-        });
-        let hzb_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("hybrid_rooms_cull_hzb.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(cull_source(true).into()),
-        });
-        let plain_lay = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("hybrid-rooms-cull-plain-lay"),
-            bind_group_layouts: &[Some(&cull_bgl)],
-            immediate_size: 0,
-        });
-        let hzb_lay = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("hybrid-rooms-cull-hzb-lay"),
-            bind_group_layouts: &[Some(&cull_bgl), Some(hzb_bgl)],
-            immediate_size: 0,
-        });
-        let mk_cs = |label, module, layout, entry_point| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(label),
-                layout: Some(layout),
-                module,
-                entry_point: Some(entry_point),
-                compilation_options: Default::default(),
-                cache: None,
-            })
-        };
-        let clear_pipeline = mk_cs("hybrid-rooms-clear", &plain_mod, &plain_lay, "hr_clear");
-        let cull_plain_pipeline = mk_cs("hybrid-rooms-cull-plain", &plain_mod, &plain_lay, "hr_cull_rooms");
-        let cull_hzb_pipeline = mk_cs("hybrid-rooms-cull-hzb", &hzb_mod, &hzb_lay, "hr_cull_rooms");
-        let clamp_pipeline = mk_cs("hybrid-rooms-clamp", &plain_mod, &plain_lay, "hr_clamp");
 
         // 4. Draw bind group (Group 2) + 3 lean render pipelines sharing one shader module.
         let tex_arr = |binding| {
@@ -1228,67 +1204,103 @@ impl HybridRoomsGpu {
             ],
         });
 
-        let draw_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("hybrid_rooms_draw.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(draw_source().into()),
-        });
-        let draw_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("hybrid-rooms-draw-layout"),
-            bind_group_layouts: &[Some(draw_bgl), Some(look_bgl), Some(&data_bgl)],
-            immediate_size: 0,
-        });
-        let attrs = [
-            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
-            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 12, shader_location: 1 },
-            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 24, shader_location: 2 },
-            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 32, shader_location: 3 },
-        ];
-        let vlayout = wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<HybridRoomVertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &attrs,
-        };
-        let mk_rp = |label, cull_mode| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&draw_layout),
-                vertex: wgpu::VertexState {
-                    module: &draw_mod,
-                    entry_point: Some("hr_vs"),
-                    buffers: &[Some(vlayout.clone())],
+        // The pipelines, made from the WGSL in force: here and, in the resident lab, again
+        // (`lab_pipes_build`) over the same layouts.
+        let make_pipes = {
+            let (device, cull_bgl, hzb_bgl, data_bgl) = (device.clone(), cull_bgl.clone(), hzb_bgl.clone(), data_bgl.clone());
+            let (draw_bgl, look_bgl) = (draw_bgl.clone(), look_bgl.clone());
+            move || {
+            let device = &device;
+            let plain_mod = crate::pipeline_threads::module(device, Some("hybrid_rooms_cull_plain.wgsl"), &cull_source(false));
+            let hzb_mod = crate::pipeline_threads::module(device, Some("hybrid_rooms_cull_hzb.wgsl"), &cull_source(true));
+            let plain_lay = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("hybrid-rooms-cull-plain-lay"),
+                bind_group_layouts: &[Some(&cull_bgl)],
+                immediate_size: 0,
+            });
+            let hzb_lay = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("hybrid-rooms-cull-hzb-lay"),
+                bind_group_layouts: &[Some(&cull_bgl), Some(&hzb_bgl)],
+                immediate_size: 0,
+            });
+            let mk_cs = |label, module, layout, entry_point| {
+                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(layout),
+                    module,
+                    entry_point: Some(entry_point),
                     compilation_options: Default::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &draw_mod,
-                    entry_point: Some("hr_fs"),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: color_format,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: Default::default(),
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    front_face: wgpu::FrontFace::Ccw,
-                    cull_mode,
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: crate::DEPTH_FORMAT,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::Greater),
-                    stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
-                }),
-                multisample: wgpu::MultisampleState { count: sample_count, ..Default::default() },
-                multiview_mask: None,
-                cache: None,
-            })
+                    cache: None,
+                })
+            };
+            let clear_pipeline = mk_cs("hybrid-rooms-clear", &plain_mod, &plain_lay, "hr_clear");
+            let cull_plain_pipeline = mk_cs("hybrid-rooms-cull-plain", &plain_mod, &plain_lay, "hr_cull_rooms");
+            let cull_hzb_pipeline = mk_cs("hybrid-rooms-cull-hzb", &hzb_mod, &hzb_lay, "hr_cull_rooms");
+            let clamp_pipeline = mk_cs("hybrid-rooms-clamp", &plain_mod, &plain_lay, "hr_clamp");
+
+            let draw_mod = crate::pipeline_threads::module(device, Some("hybrid_rooms_draw.wgsl"), &draw_source());
+            let draw_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("hybrid-rooms-draw-layout"),
+                bind_group_layouts: &[Some(&draw_bgl), Some(&look_bgl), Some(&data_bgl)],
+                immediate_size: 0,
+            });
+            let attrs = [
+                wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
+                wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 12, shader_location: 1 },
+                wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 24, shader_location: 2 },
+                wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 32, shader_location: 3 },
+            ];
+            let vlayout = wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<HybridRoomVertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &attrs,
+            };
+            let mk_rp = |label, cull_mode| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&draw_layout),
+                    vertex: wgpu::VertexState {
+                        module: &draw_mod,
+                        entry_point: Some("hr_vs"),
+                        buffers: &[Some(vlayout.clone())],
+                        compilation_options: Default::default(),
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &draw_mod,
+                        entry_point: Some("hr_fs"),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: color_format,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                        compilation_options: Default::default(),
+                    }),
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleList,
+                        front_face: wgpu::FrontFace::Ccw,
+                        cull_mode,
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: crate::DEPTH_FORMAT,
+                        depth_write_enabled: Some(true),
+                        depth_compare: Some(wgpu::CompareFunction::Greater),
+                        stencil: wgpu::StencilState::default(),
+                        bias: wgpu::DepthBiasState::default(),
+                    }),
+                    multisample: wgpu::MultisampleState { count: sample_count, ..Default::default() },
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
+            let shell_pipeline = mk_rp("hybrid-rooms-shell", Some(wgpu::Face::Back));
+            let furn_pipeline = mk_rp("hybrid-rooms-furn-ccw", Some(wgpu::Face::Back));
+            let furn_flip_pipeline = mk_rp("hybrid-rooms-furn-cw", Some(wgpu::Face::Front));
+            HrPipes { clear_pipeline, cull_plain_pipeline, cull_hzb_pipeline, clamp_pipeline, shell_pipeline, furn_pipeline, furn_flip_pipeline }
+            }
         };
-        let shell_pipeline = mk_rp("hybrid-rooms-shell", Some(wgpu::Face::Back));
-        let furn_pipeline = mk_rp("hybrid-rooms-furn-ccw", Some(wgpu::Face::Back));
-        let furn_flip_pipeline = mk_rp("hybrid-rooms-furn-cw", Some(wgpu::Face::Front));
+        let pipes = make_pipes();
+        let lab_pipes: Option<Box<dyn Fn() -> HrPipes + Send + Sync>> = crate::lab::enabled().then(|| Box::new(make_pipes) as _);
 
         Self {
             vertex_buf,
@@ -1300,20 +1312,25 @@ impl HybridRoomsGpu {
             _stats_buf: stats_buf,
             cull_params_buf,
             cull_bg,
-            clear_pipeline,
-            cull_plain_pipeline,
-            cull_hzb_pipeline,
-            clamp_pipeline,
+            pipes,
+            lab_pipes,
             data_bg,
-            shell_pipeline,
-            furn_pipeline,
-            furn_flip_pipeline,
             kit_bounds,
             kits_loaded,
             table: Mutex::new(TileTable::new()),
             active_hi: AtomicU32::new(0),
             bytes,
         }
+    }
+
+    /// (the resident lab) The pipelines built again from the WGSL in force (None outside the lab).
+    pub(crate) fn lab_pipes_build(&self) -> Option<HrPipes> {
+        self.lab_pipes.as_ref().map(|b| b())
+    }
+
+    /// (the resident lab) Draw with `p` from now on; returns the pipelines drawn with until now.
+    pub(crate) fn lab_pipes_swap(&mut self, p: HrPipes) -> HrPipes {
+        std::mem::replace(&mut self.pipes, p)
     }
 
     /// Register all Tier A rooms belonging to one resident 128 m `RUNG_NEAR` kit tile.
@@ -1395,11 +1412,11 @@ impl HybridRoomsGpu {
             timestamp_writes: None,
         });
         pass.set_bind_group(0, &self.cull_bg, &[]);
-        pass.set_pipeline(&self.clear_pipeline);
+        pass.set_pipeline(&self.pipes.clear_pipeline);
         pass.dispatch_workgroups(1, 1, 1);
-        pass.set_pipeline(&self.cull_plain_pipeline);
+        pass.set_pipeline(&self.pipes.cull_plain_pipeline);
         pass.dispatch_workgroups(hi.div_ceil(64), 1, 1);
-        pass.set_pipeline(&self.clamp_pipeline);
+        pass.set_pipeline(&self.pipes.clamp_pipeline);
         pass.dispatch_workgroups(1, 1, 1);
     }
 
@@ -1410,12 +1427,12 @@ impl HybridRoomsGpu {
             return;
         }
         pass.set_bind_group(0, &self.cull_bg, &[]);
-        pass.set_pipeline(&self.clear_pipeline);
+        pass.set_pipeline(&self.pipes.clear_pipeline);
         pass.dispatch_workgroups(1, 1, 1);
-        pass.set_pipeline(&self.cull_hzb_pipeline);
+        pass.set_pipeline(&self.pipes.cull_hzb_pipeline);
         pass.set_bind_group(1, hzb_bg, &[]);
         pass.dispatch_workgroups(hi.div_ceil(64), 1, 1);
-        pass.set_pipeline(&self.clamp_pipeline);
+        pass.set_pipeline(&self.pipes.clamp_pipeline);
         pass.dispatch_workgroups(1, 1, 1);
     }
 
@@ -1432,15 +1449,15 @@ impl HybridRoomsGpu {
         pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
 
         // Part 1: Architectural shells (1 indirect draw, backface-culled inward box).
-        pass.set_pipeline(&self.shell_pipeline);
+        pass.set_pipeline(&self.pipes.shell_pipeline);
         pass.draw_indexed_indirect(&self.cmds_buf, 0);
 
         // Part 2: Furniture clusters (8 unflipped CCW + 8 flipped CW indirect draws).
         if self.kits_loaded > 0 {
             let n = ARCHETYPE_COUNT as u32;
-            pass.set_pipeline(&self.furn_pipeline);
+            pass.set_pipeline(&self.pipes.furn_pipeline);
             pass.multi_draw_indexed_indirect(&self.cmds_buf, DRAW_ARGS_BYTES, n);
-            pass.set_pipeline(&self.furn_flip_pipeline);
+            pass.set_pipeline(&self.pipes.furn_flip_pipeline);
             pass.multi_draw_indexed_indirect(&self.cmds_buf, (1 + n as u64) * DRAW_ARGS_BYTES, n);
         }
     }

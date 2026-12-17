@@ -48,6 +48,7 @@ mod corridor;
 mod takeover;
 mod paint;
 mod garage;
+mod dents;
 
 use crate::{Args, World};
 use anyhow::Result;
@@ -2846,6 +2847,8 @@ pub struct AgentRuntime {
     traffic_obstacle: Option<TrafficObstacle>,
     on_foot_player: Option<TrafficObstacle>,
     pub lib: Option<Arc<Library>>,
+    /// What `lib` was loaded from (None until the load starts; remote and test runtimes too).
+    pub(crate) recipe: Option<LibraryRecipe>,
     traffic_models: Option<TrafficModels>,
     lib_rx: Option<Receiver<Result<(Library, TrafficModels, Option<String>, Option<crate::trains::Network>), String>>>,
     sim_rx: Option<Receiver<Result<(SimWorld, Arc<eo_sim::native::NativeSource>), String>>>,
@@ -2864,6 +2867,12 @@ pub struct AgentRuntime {
     structures: Option<Arc<eo_structures::StructureWorld>>,
     pub(crate) physical_traffic: eo_agents::feed::TrafficPoses,
     vehicle_slots: Vec<eo_agents::feed::VehicleSlot>,
+    /// (`--car-damage`) the drawn cars' crash marks, by draw instance (`publish_damage`).
+    pub damage_marks: Vec<eo_agents::feed::DamageMark>,
+    /// (`--car-damage`) the dented cars drawn and their blocks of cage offsets (agents/dents.rs).
+    dent_cars: dents::DentCars,
+    /// (`--car-damage`) the cars in `extras` a damage record may name: (its key, its place, its model).
+    pub dent_extras: Vec<(u64, usize, u32)>,
     traffic_observations: Option<Vec<eo_sim::vehicles::TrafficObservation>>,
     model_footprints: Arc<FootprintSlot>,
     walker_slots: Vec<eo_agents::feed::WalkerSlot>,
@@ -3143,6 +3152,20 @@ fn apply_dog_poses(
     }
 }
 
+/// (`--car-damage`) the crash marks of the drawn cars: each slot's record in `book`, which
+/// is keyed by the slot's car id (a local world's traffic id; online, the network id, which
+/// for a fleet car is its id), as the side list beside the instances.
+fn damage_marks(slots: &[eo_agents::feed::VehicleSlot], book: &eo_player::damage::DamageBook, out: &mut Vec<eo_agents::feed::DamageMark>) {
+    out.clear();
+    if book.is_empty() {
+        return;
+    }
+    for slot in slots {
+        let Some(r) = book.get(slot.id) else { continue };
+        dents::record_marks(r, slot.index as u32, |_| 0, out); // (no paint: the blocks carry it, `DentCars`)
+    }
+}
+
 fn apply_vehicle_poses(
     agents: &mut [GpuAgent],
     slots: &[eo_agents::feed::VehicleSlot],
@@ -3220,7 +3243,133 @@ fn greeting_target(slots: &[eo_agents::feed::WalkerSlot], feet: glam::DVec3, yaw
     }).min_by(|a,b|a.1.total_cmp(&b.1)).map(|(id,_)|id)
 }
 
+type Loaded = (Library, TrafficModels, Option<String>, Option<crate::trains::Network>);
+
+/// What the agent library was loaded from at start: the same cook again (the live A/B's second
+/// set, bench/lab/library.rs) gives the same models in the same order.
+#[derive(Clone)]
+pub(crate) struct LibraryRecipe {
+    repo: std::path::PathBuf,
+    cache: Option<std::path::PathBuf>,
+    people: eo_agents::library::PeopleSource,
+    cook: eo_agents::library::CookOptions,
+    opts: AgentOpts,
+    player_spec: Option<String>,
+    test_character: Option<eo_agents::test_characters::Selection>,
+    coupe: Option<eo_agents::library::local_coupe::LocalCoupe>,
+    rail_ground: Ground,
+}
+
+impl LibraryRecipe {
+    /// The library with `replaced`'s vehicle files in place (none: the start's own load), and
+    /// the vehicles' footprints handed to `footprints`.
+    /// The library alone, with `replaced`'s vehicle files in place.
+    pub(crate) fn library(&self, replaced: &std::collections::BTreeMap<String, std::path::PathBuf>) -> Result<Library> {
+        self.load(replaced, None).map(|l| l.0)
+    }
+
+    fn load(&self, replaced: &std::collections::BTreeMap<String, std::path::PathBuf>, footprints: Option<&Arc<FootprintSlot>>) -> Result<Loaded> {
+        // (`--people-contact`) the people's contact anchors, made at load (never cached);
+        // (`--people-capsules`) their body capsules in their place.
+        Library::load_replacing(&self.repo, self.cache.as_deref(), &self.people, self.cook, replaced).and_then(|mut lib| {
+            if let Some(seed) = self.opts.npc.human_generator {
+                let preset = self.player_spec.as_deref().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+                if let Some(&model) = lib.meta.people_models.get(preset) {
+                    lib.meta.player_model = model;
+                }
+                lib.generator = Some(eo_agents::wardrobe::Generator::new(seed));
+                eprintln!("startup: human generator {} {:.1} ms, {} original models, seed {seed}",
+                    if lib.from_cache { "warm" } else { "cold" }, lib.load_ms, lib.meta.people_models.len());
+            }
+            let traffic_models = TrafficModels::load(&lib)?;
+            let report = match scale_report_from_library(&lib, &traffic_models.catalog) {
+                Ok(r) => Some(Arc::new(r)),
+                Err(e) => {
+                    eprintln!("agents: live vehicle footprints unavailable: {e:#}");
+                    None
+                }
+            };
+            if let Some(slot) = footprints { slot.set(report); }
+            // Keep the private model out of traffic selection, scale reports and disk caches.
+            if let Some(coupe) = self.coupe.clone() {
+                coupe.install(&mut lib, self.cook)?;
+            }
+            // Attach ground shadow anchors unconditionally at library load so EVERY
+            // NPC (Embarcadero SubwayLife extra_people, Golden Gate Bridge corridor
+            // walkers, Bay Market shoppers, and city pedestrians) carries grounded
+            // soft contact anchors (or full 13-capsule anchors under `--people-capsules`).
+            if eo_render::agents::people_capsules() {
+                eo_agents::people::add_capsule_anchors(&mut lib);
+            } else {
+                eo_agents::people::add_contact_anchors(&mut lib);
+            }
+            let mut issue = self.test_character.as_ref().and_then(|selection| {
+                lib.install_test_player(selection).err().map(|e| format!("test character {}: {e:#}", selection.id))
+            });
+            if eo_agents::hero_locomotion::enabled() {
+                match lib.install_hero_locomotion(self.cache.as_deref()) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        eprintln!(
+                            "agents: --hero-locomotion unavailable: {}",
+                            eo_data::external::HERO_MOTIONS.looked_in()
+                        );
+                    }
+                    Err(e) => {
+                        let msg = format!("hero locomotion: {e:#}");
+                        eprintln!("agents: {msg}");
+                        if issue.is_none() {
+                            issue = Some(msg);
+                        }
+                    }
+                }
+            }
+            // Always attach the lightweight 55-joint live player rig when `hero_locomotion`
+            // isn't active so stair climbing/descending IK, door/button reach IK, and smooth
+            // sofa/chair sitting work with zero external motion-pack dependency.
+            if lib.hero_locomotion.is_none() {
+                let _ = lib.install_player_live_rig();
+            }
+            let trains = if crate::trains::enabled() {
+                Some(crate::trains::Network::load(&mut lib, &self.repo, self.cache.as_deref(), self.rail_ground.clone())?)
+            } else { None };
+            Ok((lib, traffic_models, issue, trains))
+        })
+    }
+}
+
+/// The shader features a library's pipelines are made with. Workshop maps are embedded in the
+/// agent atlas: specialize only this library, leaving the city's quality preset alone.
+pub(crate) fn library_features(lib: &Library) -> eo_render::look::ShaderFeatures {
+    let mut features = eo_render::look::shader_features();
+    if lib.meta.workshop_id.is_some() {
+        use eo_render::brdf::PbrFeatures;
+        if !lib.gltf_maps.is_empty() && !features.pbr.materials()
+            && !features.pbr.has(PbrFeatures::SKIP_MAPS)
+        {
+            features.pbr.0 |= PbrFeatures::GLTF;
+        }
+    }
+    features
+}
+
 impl AgentRuntime {
+    /// What the runtime sets on a new agent renderer: the heroes' budget, the bores' pipelines.
+    pub(crate) fn dress_gpu(&self, a: &eo_render::agents::AgentsGpu) {
+        if self.opts.npc.any_hero() {
+            let (radius_m, max_slots) = if self.opts.hero_hyper {
+                (eo_render::people_hero::HERO_DRAW_RADIUS_M, eo_render::people_hero::HERO_MAX_INSTANCES)
+            } else {
+                (eo_render::people_hero::HERO_PLAY_DRAW_RADIUS_M, eo_render::people_hero::HERO_PLAY_MAX_SLOTS)
+            };
+            a.set_hero_draw_budget(radius_m, max_slots);
+        }
+        // (`--tunnels`) the cars in a tunnel's bore lit by the bore: their pipelines
+        if self.structures.as_ref().is_some_and(|s| !s.bores().is_empty()) {
+            a.enable_bores();
+        }
+    }
+
     /// Start loading (library, simulation network) around `focus` = (x, z, yaw).
     pub fn start(world: &World, args: &Args, focus: [f64; 3]) -> Self {
         Self::start_mode(world, args, focus, false, None)
@@ -3296,6 +3445,9 @@ impl AgentRuntime {
             structures: world.structures.clone(),
             physical_traffic: Default::default(),
             vehicle_slots: Vec::new(),
+            damage_marks: Vec::new(),
+            dent_cars: Default::default(),
+            dent_extras: Vec::new(),
             traffic_observations: None,
             model_footprints: Arc::new(FootprintSlot::default()),
             remote_traffic: Default::default(),
@@ -3378,6 +3530,7 @@ impl AgentRuntime {
             fauna: None,
             npc_interact: false,
             stolen_sim_vehicles: std::collections::HashSet::new(),
+            recipe: None,
         };
         if let Some(map) = &rt.walk_map {
             crate::dolores_visitors::register(&map.activities, &rt.ground, rt.decks.as_deref());
@@ -3442,80 +3595,18 @@ impl AgentRuntime {
             creatures: opts.npc.dogs() || opts.pigeons || opts.crows || (args.beach_life && args.look.water && !opts.npc.no_dogs),
             // (`--no-corridor-life`) SF outdoor human atlas calibration, slope/stair/carry gaits, and corridor props/dogs.
             corridor_life: eo_agents::corridor_life::enabled(),
+            // (`--car-damage`) the cars' dent weights (their cages), drawn by agents_dents.wgsl
+            car_damage: eo_player::damage::car_damage(),
         };
-        let rail_ground = rt.ground.clone();
+        let recipe = LibraryRecipe { repo, cache, people, cook, opts, player_spec, test_character, coupe, rail_ground: rt.ground.clone() };
+        rt.recipe = Some(recipe.clone());
         let footprints_slot = rt.model_footprints.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::Builder::new()
             .name("eo-agents-load".into())
             .spawn(move || {
                 let _fp_guard = FootprintGuard(footprints_slot.clone());
-                // (`--people-contact`) the people's contact anchors, made at load (never cached);
-                // (`--people-capsules`) their body capsules in their place.
-                let loaded = Library::load_opts(&repo, cache.as_deref(), &people, cook).and_then(|mut lib| {
-                    if let Some(seed) = opts.npc.human_generator {
-                        let preset = player_spec.as_deref().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
-                        if let Some(&model) = lib.meta.people_models.get(preset) {
-                            lib.meta.player_model = model;
-                        }
-                        lib.generator = Some(eo_agents::wardrobe::Generator::new(seed));
-                        eprintln!("startup: human generator {} {:.1} ms, {} original models, seed {seed}",
-                            if lib.from_cache { "warm" } else { "cold" }, lib.load_ms, lib.meta.people_models.len());
-                    }
-                    let traffic_models = TrafficModels::load(&lib)?;
-                    let report = match scale_report_from_library(&lib, &traffic_models.catalog) {
-                        Ok(r) => Some(Arc::new(r)),
-                        Err(e) => {
-                            eprintln!("agents: live vehicle footprints unavailable: {e:#}");
-                            None
-                        }
-                    };
-                    footprints_slot.set(report);
-                    // Keep the private model out of traffic selection, scale reports and disk caches.
-                    if let Some(coupe) = coupe {
-                        coupe.install(&mut lib, cook)?;
-                    }
-                    // Attach ground shadow anchors unconditionally at library load so EVERY
-                    // NPC (Embarcadero SubwayLife extra_people, Golden Gate Bridge corridor
-                    // walkers, Bay Market shoppers, and city pedestrians) carries grounded
-                    // soft contact anchors (or full 13-capsule anchors under `--people-capsules`).
-                    if eo_render::agents::people_capsules() {
-                        eo_agents::people::add_capsule_anchors(&mut lib);
-                    } else {
-                        eo_agents::people::add_contact_anchors(&mut lib);
-                    }
-                    let mut issue = test_character.as_ref().and_then(|selection| {
-                        lib.install_test_player(selection).err().map(|e| format!("test character {}: {e:#}", selection.id))
-                    });
-                    if eo_agents::hero_locomotion::enabled() {
-                        match lib.install_hero_locomotion(cache.as_deref()) {
-                            Ok(true) => {}
-                            Ok(false) => {
-                                eprintln!(
-                                    "agents: --hero-locomotion unavailable: {}",
-                                    eo_data::external::HERO_MOTIONS.looked_in()
-                                );
-                            }
-                            Err(e) => {
-                                let msg = format!("hero locomotion: {e:#}");
-                                eprintln!("agents: {msg}");
-                                if issue.is_none() {
-                                    issue = Some(msg);
-                                }
-                            }
-                        }
-                    }
-                    // Always attach the lightweight 55-joint live player rig when `hero_locomotion`
-                    // isn't active so stair climbing/descending IK, door/button reach IK, and smooth
-                    // sofa/chair sitting work with zero external motion-pack dependency.
-                    if lib.hero_locomotion.is_none() {
-                        let _ = lib.install_player_live_rig();
-                    }
-                    let trains = if crate::trains::enabled() {
-                        Some(crate::trains::Network::load(&mut lib, &repo, cache.as_deref(), rail_ground)?)
-                    } else { None };
-                    Ok((lib, traffic_models, issue, trains))
-                });
+                let loaded = recipe.load(&Default::default(), Some(&footprints_slot));
                 let _ = tx.send(loaded.map_err(|e| format!("{e:#}")));
             })
             .expect("spawn agent library loader");
@@ -4194,6 +4285,15 @@ impl AgentRuntime {
         }
     }
 
+    /// (`--car-damage`) the drawn cars' crash marks from `book` (`damage_marks`), each frame
+    /// the record is kept (the play world's own, or the server's copy online).
+    pub fn publish_damage(&mut self, book: &eo_player::damage::DamageBook) {
+        damage_marks(&self.vehicle_slots, book, &mut self.damage_marks);
+        if self.lib.as_ref().is_some_and(|l| l.dents.is_some()) {
+            self.dent_cars.publish(book); // (the dents drawn: the library holds the cars' cages)
+        }
+    }
+
     /// Set (or clear) the on-foot position the fauna layer reacts to (used by `--clip` flushes).
     pub fn set_fauna_player(&self, pos: Option<[f64; 3]>) {
         if let Some(f) = &self.fauna {
@@ -4266,19 +4366,10 @@ impl AgentRuntime {
                             if let Some(body) = &lib.test_player {
                                 eprintln!("agents: loaded test character {} with {} clips", lib.meta.model_names[body.model as usize], body.rig.clip_count());
                             }
-                            // Workshop maps are embedded in the agent atlas. Specialize
-                            // only this library, leaving the city's quality preset alone.
-                            let mut features = eo_render::look::shader_features();
                             if let Some(id) = &lib.meta.workshop_id {
-                                use eo_render::brdf::PbrFeatures;
-                                if !lib.gltf_maps.is_empty() && !features.pbr.materials()
-                                    && !features.pbr.has(PbrFeatures::SKIP_MAPS)
-                                {
-                                    features.pbr.0 |= PbrFeatures::GLTF;
-                                }
-                                eprintln!("agents: registered workshop vehicle {id}, texture maps enabled: {}", features.pbr.maps());
+                                eprintln!("agents: registered workshop vehicle {id}, texture maps enabled: {}", library_features(&lib).pbr.maps());
                             }
-                            let attached = eo_render::look::with_shader_features(features, || {
+                            let attached = eo_render::look::with_shader_features(library_features(&lib), || {
                                 renderer.attach_agents_with(ctx, &lib, self.opts.car_detail)
                             });
                             if let Err(e) = attached {
@@ -4286,18 +4377,7 @@ impl AgentRuntime {
                                 eprintln!("agents: renderer failed: {e:#}");
                             }
                             if let Some(a) = renderer.agents.get() {
-                                if self.opts.npc.any_hero() {
-                                    let (radius_m, max_slots) = if self.opts.hero_hyper {
-                                        (eo_render::people_hero::HERO_DRAW_RADIUS_M, eo_render::people_hero::HERO_MAX_INSTANCES)
-                                    } else {
-                                        (eo_render::people_hero::HERO_PLAY_DRAW_RADIUS_M, eo_render::people_hero::HERO_PLAY_MAX_SLOTS)
-                                    };
-                                    a.set_hero_draw_budget(radius_m, max_slots);
-                                }
-                                // (`--tunnels`) the cars in a tunnel's bore lit by the bore: their pipelines
-                                if self.structures.as_ref().is_some_and(|s| !s.bores().is_empty()) {
-                                    a.enable_bores();
-                                }
+                                self.dress_gpu(a);
                             }
                             self.lib_ready_ms = Some(self.started.elapsed().as_secs_f64() * 1e3);
                             self.traffic_models = Some(traffic_models);
@@ -4577,6 +4657,8 @@ impl AgentRuntime {
                     }
                     self.posed_agents.as_slice()
                 };
+                // (`--car-damage`) the dented cars as posed, before the list's filters move them
+                self.dent_cars.find(base, &self.vehicle_slots, &self.extras, &self.dent_extras);
                 // Only stale feed frames can still contain the original traffic car.
                 let remaining;
                 let base = if self.stolen_sim_vehicles.is_empty() {
@@ -4751,6 +4833,10 @@ impl AgentRuntime {
                         g.upload(&ctx.queue, list)
                     }
                 };
+                // (`--car-damage`) the dented ones of the cars just uploaded (each frame: the upload forgets them)
+                if let Some(dents) = self.lib.as_ref().and_then(|l| l.dents.as_ref()).filter(|_| g.dents_on()) {
+                    g.set_dents(&ctx.queue, &self.dent_cars.draws(dents, list, focus));
+                }
                 st.upload_bytes = st.uploaded * std::mem::size_of::<GpuAgent>()
                     + g.upload_test_player(&ctx.queue, &self.test_rows)
                     + g.upload_hero_player(&ctx.queue, &self.hero_rows)
@@ -4950,6 +5036,7 @@ impl AgentRuntime {
 
     pub fn set_player_entry(&mut self, visual: &mut PlayerVisual, player: &eo_player::Player, cw: &eo_player::CollisionWorld, body_visible: bool, dt: f64, transfer: Option<&crate::car_access::Frame>, boarding: Option<&crate::boarding::Frame>) {
         self.extras.clear();
+        self.dent_extras.clear();
         self.test_rows.clear();
         self.hero_rows.clear();
         self.workshop_pose = None;
@@ -5004,6 +5091,8 @@ impl AgentRuntime {
             let feed_has_player = self.last.as_deref().is_some_and(|l| l.iter().any(|a| a.flags & eo_agents::AGENT_PLAYER != 0));
             let draw_body = body_visible && lib.test_player.is_none() && placement.is_none() && !(unified && feed_has_player);
             visual.instances_with_door(lib, player, cw, draw_body, dt, &mut self.extras, door);
+            // (`--car-damage`) the player's own cars' records: `PLAYER_KEY` and the index
+            self.dent_extras.extend(visual.drawn_cars.iter().map(|&(k, i)| (eo_player::damage::PLAYER_KEY | k as u64, i, self.extras[i].model)));
             if let Some(rig) = &lib.meta.instruments {
                 // The private player slot stays visible after the driver gets out.
                 let car = player.vehicles.iter().enumerate()
@@ -5101,6 +5190,7 @@ impl AgentRuntime {
     /// instance (marked in a tunnel's bore as the player's car is).
     pub fn show_car(&mut self, datum: [f64; 3], yaw: f32) {
         self.extras.clear();
+        self.dent_extras.clear();
         if let Some(lib) = &self.lib {
             let q = glam::Quat::from_rotation_y(yaw);
             if let Some(c) = eo_agents::feed::player_car(lib, PLAYER_CAR_BODY, datum, [q.x as f64, q.y as f64, q.z as f64, q.w as f64], 0.0, 0.0, 0.0, false, PLAYER_CAR_PAINT) {
@@ -5482,6 +5572,8 @@ fn start_async(w: SimWorld, src: Arc<eo_sim::native::NativeSource>, life_shared:
 pub struct PlayerVisual {
     pub phase: f64,
     pub spins: Vec<f64>,
+    /// (`--car-damage`) the cars `instances` drew last: (the player's car index, its place in `out`).
+    pub drawn_cars: Vec<(usize, usize)>,
     coupe_panels: Vec<CoupePanels>,
     pub(crate) paint: paint::PaintEditor,
     /// (`--no-steer-slew`) each car's drawn front-wheel angle, following the physics steering
@@ -6082,6 +6174,7 @@ impl PlayerVisual {
         crate::bicycle::instances(lib, player, body_visible, out);
         self.spins.resize(player.vehicles.len(), 0.0);
         self.steers.resize(player.vehicles.len(), None);
+        self.drawn_cars.clear();
         for (k, v) in player.vehicles.iter().enumerate() {
             let speed = v.forward_speed(cw);
             self.spins[k] += speed * dt / v.spec.wheel_radius.max(0.2);
@@ -6109,6 +6202,7 @@ impl PlayerVisual {
                 if let Some((i, fraction)) = door && i == k {
                     c.clip_phase = fraction;
                 }
+                self.drawn_cars.push((k, out.len()));
                 out.push(c);
             }
         }
@@ -6554,6 +6648,9 @@ mod tests {
             structures: None,
             physical_traffic: Default::default(),
             vehicle_slots: Vec::new(),
+            damage_marks: Vec::new(),
+            dent_cars: Default::default(),
+            dent_extras: Vec::new(),
             traffic_observations: None,
             model_footprints: Arc::new(FootprintSlot::default()),
             remote_traffic: Default::default(),
@@ -6624,6 +6721,7 @@ mod tests {
             fauna: None,
             npc_interact: false,
             stolen_sim_vehicles: std::collections::HashSet::new(),
+            recipe: None,
         };
 
         // Disabled runtime is immediately ready and never failed.
@@ -6660,6 +6758,35 @@ mod tests {
         assert!(traffic_street_plan_from(&["--traffic-street-plan"], Some(false)));
         assert!(traffic_street_plan_from(&["--no-traffic-street-plan", "--traffic-street-plan"], Some(false)));
         assert!(!traffic_street_plan_from(&["--traffic-street-plan", "--no-traffic-street-plan"], Some(true)));
+    }
+
+    #[test]
+    fn car_damage_marks_ride_beside_the_instances_by_car_id() {
+        use eo_agents::feed::{DamageMark, MARK_DENT, MARK_SCUFF, VehicleSlot};
+        use eo_player::damage::{DamageBook, DamageHit, DamageRecord};
+        assert_eq!(std::mem::size_of::<DamageMark>(), 64, "a GPU-friendly stride");
+        let hit = DamageHit { point: [0.1, 0.5, 2.4], dir: [0.0, 0.0, -1.0], energy_j: 6645.0, closing_mps: 4.15, other_kg: 1575.0, tick: 61, hits: 1, slide: [0.2, 0.0, 0.0], other: Some(5) };
+        let dent = eo_player::crash_marks::Dent {
+            time_s: 1.0,
+            point: glam::DVec3::new(0.1, 0.5, 2.4),
+            inward: glam::DVec3::NEG_Z,
+            energy_j: 3322.0,
+            width_m: 1.39,
+            depth_m: 0.031,
+            radius_m: 1.55,
+            zone_m: 0.71,
+        };
+        let mut book = DamageBook::default();
+        book.put(17, DamageRecord { mass_kg: 1575.0, hits: vec![hit], dents: vec![dent], rev: 2, touched: 61 });
+        let slots = [VehicleSlot { id: 18, index: 0 }, VehicleSlot { id: 17, index: 3 }];
+        let mut marks = vec![DamageMark::default(); 5];
+        damage_marks(&slots, &book, &mut marks);
+        assert_eq!(marks.len(), 2, "the hit and the dent of car 17, nothing for car 18");
+        assert_eq!((marks[0].instance, marks[0].kind, marks[0].point, marks[0].energy_j, marks[0].slide), (3, MARK_SCUFF, hit.point, 6645.0, hit.slide));
+        assert_eq!((marks[1].instance, marks[1].kind, marks[1].depth_m, marks[1].radius_m, marks[1].zone_m), (3, MARK_DENT, 0.031, 1.55, 0.71));
+        assert_eq!(marks[1].dir, [0.0, 0.0, -1.0]);
+        damage_marks(&slots, &DamageBook::default(), &mut marks);
+        assert!(marks.is_empty(), "no record, no marks");
     }
 
     #[test]

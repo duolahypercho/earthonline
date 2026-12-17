@@ -69,6 +69,18 @@ class Performance(unittest.TestCase):
     def call(self, tool_name, **args):
         return mcp.call(self.db, self.home, "alice", tool_name, args)
 
+    def test_restart_needs_supervised_host_and_flags_new_launch(self):
+        with self.assertRaisesRegex(ValueError, "--live-restart"):
+            self.call("earth_restart")
+        (self.home / "launch.json").write_text(json.dumps(dict(launch="a1", supervised=True, binary="/x/eo-app")))
+        self.assertEqual(self.call("earth_restart")["state"], "queued")
+        self.assertTrue((self.home / "restart.request").is_file())
+        with patch.object(mcp.game, "request", return_value={"revision": "a1-0"}):
+            self.assertNotIn("launch_changed", self.call("earth_memory"))
+            (self.home / "launch.json").write_text(json.dumps(dict(launch="b2", supervised=True, binary="/x/eo-app")))
+            changed = self.call("earth_memory")["launch_changed"]
+        self.assertEqual((changed["previous"], changed["current"]), ("a1", "b2"))
+
     def register(self, name="test"):
         return store.register(self.db, name, {"roots": {"base": "/private/hidden"}, "builds": {"new": "abc"}})
 

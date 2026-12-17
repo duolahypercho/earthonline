@@ -663,13 +663,26 @@ fn cache_key(def: &SetDef, a: &Cc0Asset) -> String {
 
 /// Decode, resample, build the maps and their mips, block-compress.
 pub fn cook(root: &Path, def: &SetDef) -> Result<CookedSet> {
+    cook_replacing(root, def, &Default::default())
+}
+
+/// `cook` with some files read from elsewhere: `replaced` maps a file's manifest path to the
+/// file read in its place, unverified (the A/B of an edited scan, eo-app `bench/lab/assets.rs`).
+/// Never cached.
+pub fn cook_replacing(root: &Path, def: &SetDef, replaced: &std::collections::BTreeMap<String, PathBuf>) -> Result<CookedSet> {
     let t = std::time::Instant::now();
     let man = Cc0Manifest::get();
     let a = man.asset(def.id).ok_or_else(|| anyhow!("{} is not in the manifest", def.id))?;
     let res = set_res(def) as usize;
+    let read = |f: &Cc0File| -> Result<Vec<u8>> {
+        match replaced.get(&f.path) {
+            Some(p) => std::fs::read(p).with_context(|| format!("reading {}", p.display())),
+            None => read_verified(root, f),
+        }
+    };
     let load = |role: &str, ch: usize| -> Result<Option<Img>> {
         match a.file(role) {
-            Some(f) => Ok(Some(Img::decode(&read_verified(root, f)?, ch).with_context(|| format!("{}: decoding {role}", a.id))?)),
+            Some(f) => Ok(Some(Img::decode(&read(f)?, ch).with_context(|| format!("{}: decoding {role}", a.id))?)),
             None => Ok(None),
         }
     };
@@ -1242,6 +1255,24 @@ pub fn all_sets() -> Vec<(SetKind, u32, SetDef)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file read in another's place changes the cooked set, unverified; the others stay the manifest's.
+    #[test]
+    fn a_replaced_file_is_cooked_in_its_place() {
+        let Some(root) = root().filter(|r| r.join("ambientcg/ManholeCover003").is_dir()) else {
+            return eprintln!("SKIP: no CC0 downloads");
+        };
+        let def = DECAL_SETS[1];
+        let own = cook(&root, &def).unwrap();
+        let other = root.join("ambientcg/ManholeCover003/x/ManholeCover003_1K-JPG_Color.jpg");
+        let swap = [("ambientcg/ManholeCover001/x/ManholeCover001_1K-JPG_Color.jpg".to_string(), other)].into();
+        let new = cook_replacing(&root, &def, &swap).unwrap();
+        assert_ne!(own.maps[0], new.maps[0]);
+        assert_ne!(own.mean_rgb, new.mean_rgb);
+        assert_eq!(own.maps[1], new.maps[1], "the normal map is the manifest's");
+        let missing = [("ambientcg/ManholeCover001/x/ManholeCover001_1K-JPG_Color.jpg".to_string(), root.join("nothing.jpg"))].into();
+        assert!(cook_replacing(&root, &def, &missing).is_err());
+    }
 
     /// The sets' folder is `<repo>/external/cc0` unless EO_CC0_ROOT names another.
     #[test]

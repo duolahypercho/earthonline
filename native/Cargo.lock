@@ -629,6 +629,7 @@ dependencies = [
  "eo-data",
  "eo-farshore",
  "eo-hills",
+ "eo-hot",
  "eo-kit",
  "eo-landmarks",
  "eo-look",
@@ -747,6 +748,18 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "eo-hot"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "proc-macro2",
+ "quote",
+ "serde_json",
+ "syn 2.0.119",
 ]
 
 [[package]]

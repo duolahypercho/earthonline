@@ -634,7 +634,30 @@ const TILE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
 const LAYER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const COV_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 
+/// The passes (prep, tiles, dilate, gather, final), from the WGSL in force (`PhotoModeGpu::new`,
+/// and again in the resident lab: `lab_pipes_build`).
+fn pipes(d: &wgpu::Device, bgl: &[wgpu::BindGroupLayout; 5]) -> [wgpu::ComputePipeline; 5] {
+    let module = crate::pipeline_threads::module(d, Some("photo_mode.wgsl"), &crate::look::sf_select(crate::wgsl!("photo_mode.wgsl")));
+    let names = ["prep", "tiles", "dilate", "gather", "final_pass"];
+    std::array::from_fn(|i| {
+        let l = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("photo-layout"), bind_group_layouts: &[Some(&bgl[i])], immediate_size: 0 });
+        d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(names[i]), layout: Some(&l), module: &module, entry_point: Some(names[i]), compilation_options: Default::default(), cache: None })
+    })
+}
+
 impl PhotoModeGpu {
+    /// (the resident lab) The passes built again from the WGSL in force.
+    pub(crate) fn lab_pipes_build(&self) -> [wgpu::ComputePipeline; 5] {
+        pipes(&self.device, &self.bgl)
+    }
+
+    /// (the resident lab) Run the passes with `p` from now on (the still view's frames start
+    /// again); returns the passes used until now.
+    pub(crate) fn lab_pipes_swap(&mut self, p: [wgpu::ComputePipeline; 5]) -> [wgpu::ComputePipeline; 5] {
+        self.state.get_mut().unwrap().frames = 0;
+        std::mem::replace(&mut self.pipes, p)
+    }
+
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
         let d = device;
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty, count: None };
@@ -657,12 +680,7 @@ impl PhotoModeGpu {
                 &[entry(0, ubuf), entry(1, t2(false)), entry(2, depth2), entry(5, t2(true)), entry(9, samp), entry(12, t2(false)), entry(13, t2(false)), entry(14, t2(false)), entry(15, store(COV_FORMAT)), entry(16, store(HALF_FORMAT)), entry(17, t2(true))],
             ),
         ];
-        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("photo_mode.wgsl"), source: wgpu::ShaderSource::Wgsl(crate::look::sf_select(crate::wgsl!("photo_mode.wgsl")).into()) });
-        let names = ["prep", "tiles", "dilate", "gather", "final_pass"];
-        let pipes = std::array::from_fn(|i| {
-            let l = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("photo-layout"), bind_group_layouts: &[Some(&bgl[i])], immediate_size: 0 });
-            d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(names[i]), layout: Some(&l), module: &module, entry_point: Some(names[i]), compilation_options: Default::default(), cache: None })
-        });
+        let pipes = pipes(d, &bgl);
         let uniform = d.create_buffer(&wgpu::BufferDescriptor { label: Some("photo-uniform"), size: std::mem::size_of::<PhotoUniform>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let lin = d.create_sampler(&wgpu::SamplerDescriptor { label: Some("photo-linear"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
         // post adds this (black) in place of the bloom: the photo pass adds the bloom itself.

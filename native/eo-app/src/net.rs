@@ -531,6 +531,25 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--glass-reproject" | "--no-glass-reproject" => {} // read by eo-render `rt_reflect::glass_reproject_from_args`
             // (`--car-rt-maps`, render-only) the near cars' traced maps (eo-render `agents::set_car_rt_maps`)
             "--car-rt-maps" | "--no-car-rt-maps" => eo_render::agents::set_car_rt_maps(s == "--car-rt-maps"),
+            // (`--car-split`, render-only) the cars' pipelines per list (eo-render `agents::set_car_split`)
+            "--car-split" | "--no-car-split" => eo_render::agents::set_car_split(s == "--car-split"),
+            // (`--car-glass-master`, render-only) the windows by position and body type (eo-render `agents::set_car_glass_master`)
+            "--car-glass-master" | "--no-car-glass-master" => eo_render::agents::set_car_glass_master(s == "--car-glass-master"),
+            // (`--car-lamp-master`, render-only) the cars' lamps from their records (eo-render `car_lamp_master`)
+            "--car-lamp-master" | "--no-car-lamp-master" => eo_render::car_lamp_master::set_car_lamp_master(s == "--car-lamp-master"),
+            // (`--car-wheel-master`, render-only) the wheels from their records (eo-render `car_wheel_master`)
+            "--car-wheel-master" | "--no-car-wheel-master" => eo_render::car_wheel_master::set_car_wheel_master(s == "--car-wheel-master"),
+            // (`--car-paint-master`, render and the fleet's colours) the cars' layered paint (main.rs)
+            "--car-paint-master" | "--no-car-paint-master" => {
+                eo_render::agents::set_car_paint_master(s == "--car-paint-master");
+                eo_agents::car_paint::set_colour_shares(s == "--car-paint-master");
+            }
+            // (`--car-damage`) the server keeps the crash record and sends it (`--connect local`'s server too)
+            "--car-damage" | "--no-car-damage" => eo_player::damage::set_car_damage(s == "--car-damage"),
+            // (`--car-wear`, render-only) the fleet bodies' baked masks (eo-render `car_wear::set_car_wear`)
+            "--car-wear" | "--no-car-wear" => eo_render::car_wear::set_car_wear(s == "--car-wear"),
+            // (`--car-decals`, render-only) the cars' stickers (eo-render `car_decals::set_car_decals`)
+            "--car-decals" | "--no-car-decals" => eo_render::car_decals::set_car_decals(s == "--car-decals"),
             "--no-vsync" => a.vsync = false,
             "--hdr" => a.hdr = true,
             "--no-hdr" => a.hdr = false,
@@ -774,6 +793,7 @@ impl NetOpts {
     fn server_sky(&self, hour: f64, day_rate: f64, weather: u8) -> eo_server::ServerConfig {
         eo_server::ServerConfig { hour, day_rate, weather, weather_seed: self.weather_seed,
             traffic_contact: crate::last_switch("traffic-contact").unwrap_or(false),
+            car_damage: eo_player::damage::car_damage(),
             weather_start_tick: self.weather_start_tick, weather_physics: self.weather_physics, ..Default::default() }
     }
 }
@@ -873,6 +893,8 @@ pub struct NetSession {
     pub presence: Presence,
     /// Player names from the server's roster.
     pub names: HashMap<u32, String>,
+    /// (`--car-damage` on the server) the cars' crash records as the server sent them, by network id.
+    pub damage: eo_player::damage::DamageBook,
     bodies: HashMap<u32, RemoteBody>,
     /// The other players drawn this frame (feet, facing, emote), for the name tags.
     pub others: Vec<Other>,
@@ -983,6 +1005,7 @@ impl NetSession {
             step_ms: 0.0,
             presence: Presence::default(),
             names: HashMap::new(),
+            damage: Default::default(),
             bodies: HashMap::new(),
             others: vec![],
             tag_alpha: HashMap::new(),
@@ -1032,6 +1055,10 @@ impl NetSession {
     }
 
     fn on_reliable(&mut self, m: &[u8]) {
+        if let Some((id, record)) = eo_net::car_damage::read(m) {
+            self.damage.put(u64::from(id), record);
+            return;
+        }
         if let Some((joined, id, name)) = read_roster(m) {
             if joined {
                 self.names.insert(id, name);
@@ -1202,6 +1229,7 @@ impl NetSession {
             None => self.client.view(Instant::now()),
         };
         agents.extras.clear();
+        agents.dent_extras.clear(); // (`--car-damage`)
         agents.hero_rows.clear();
         let Some(v) = view else {
             self.net_ms += t0.elapsed().as_secs_f64() * 1e3;
@@ -1335,6 +1363,7 @@ impl NetSession {
                     let model = remote_vehicle_model(s.flags);
                     let paint = crate::agents::player_car_paint(model, PAINTS[s.kind as usize % PAINTS.len()]);
                     if let Some(c) = eo_agents::feed::player_car(lib, model.body(), s.pos, [q.x, q.y, q.z, q.w], r.1, s.steer, s.speed, s.flags & 1 != 0, paint) {
+                        agents.dent_extras.push((u64::from(s.id), agents.extras.len(), c.model)); // (`--car-damage`) its record: the network id
                         agents.extras.push(c);
                     }
                 }
@@ -1350,6 +1379,9 @@ impl NetSession {
         }
         agents.set_remote_viewer(self.pred.as_ref().map(|_| me.to_array()));
         agents.remote = Some(self.frame.clone());
+        if !self.damage.is_empty() {
+            agents.publish_damage(&self.damage); // (`--car-damage` on the server) the records beside the cars
+        }
         agents.remap_people.clear();
         if let (true, Some(lib)) = (self.presence.bodies, lib.as_ref()) {
             // Each player body to the next one in the pool, of the same
@@ -1368,6 +1400,10 @@ impl NetSession {
         if let (Some(p), Some(lib), true) = (self.pred.as_ref(), lib.as_ref(), self.draw_self) {
             let n0 = agents.extras.len();
             self.visual.instances(lib, &p.player, &p.cw, body_visible, dt, &mut agents.extras);
+            // (`--car-damage`) this player's cars' records: the server's network ids (16 cars a player)
+            for &(k, i) in &self.visual.drawn_cars {
+                agents.dent_extras.push((u64::from(eo_net::snapshot::net_id(CLASS_PLAYER_CAR, mine * 16 + k as u32)), i, agents.extras[i].model));
+            }
             if self.visual.last_hero_pose.is_none() && self.visual.hero_loco_active {
                 self.visual.hero_loco.reset();
                 self.visual.hero_loco_active = false;

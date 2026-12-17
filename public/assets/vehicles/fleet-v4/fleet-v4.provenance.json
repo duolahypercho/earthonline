@@ -9,7 +9,7 @@
   "copyrightOwner": "Earth Online contributors",
   "references": "Look-only concept images (front three-quarter, rear three-quarter and side views per body) made with an image generator in the authoring agent's workspace; not in the repository, and no pixel, trace or geometry from them is in the asset. No text- or image-to-3D generator was used: every part is built by Blender Python in the scripts named here",
   "generator": "scripts/assets/enhance-vehicles/build_fleet_v4.py",
-  "generatorSha256": "b04b200bd90ea9723635537eb9ad252bd89d86eb5a3f965b5e7cb5389236b710",
+  "generatorSha256": "f987c06dfb59256582095ef4d3d1345460422dd1bba5525bd7fd26d11b847dd6",
   "consumer": "native/eo-agents/data/fleet-v4.json (eo-agents catalog `AgentsJs::apply_fleet_v4`); every GLB is SHA-256 checked at load",
   "frame": "lhd-v1, as fleet-v3: glTF +Y up, +X left, +Z toward the nose, metres, the ground at y = 0",
   "bodies": {

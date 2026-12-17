@@ -342,8 +342,22 @@ fn tex_of(t: &eo_farshore::FarTerrain) -> [f32; 4] {
     [hd.origin_x as f32, hd.origin_z as f32, (1.0 / (hd.texel_m * hd.width as f64)) as f32, (1.0 / (hd.texel_m * hd.height as f64)) as f32]
 }
 
+impl FarShoreGpu {
+    /// (the resident lab) The draw built again from the shader sources in force.
+    pub(crate) fn lab_pipe_build(&self) -> Option<wgpu::RenderPipeline> {
+        self.lab.as_ref().map(|b| b())
+    }
+
+    /// (the resident lab) Draw with `p` from now on; returns the pipeline drawn with until now.
+    pub(crate) fn lab_pipe_swap(&mut self, p: wgpu::RenderPipeline) -> wgpu::RenderPipeline {
+        std::mem::replace(&mut self.pipeline, p)
+    }
+}
+
 pub struct FarShoreGpu {
     pipeline: wgpu::RenderPipeline,
+    /// (the resident lab) the draw's builder, kept.
+    lab: crate::lab::Builder<wgpu::RenderPipeline>,
     bg: wgpu::BindGroup,
     uniform: wgpu::Buffer,
     patch_vb: wgpu::Buffer,
@@ -441,10 +455,15 @@ impl FarShoreGpu {
             })
         };
         let bg = make_bg("farshore-bg", &uniform, &hv, &cv, &sv, outer_views.as_ref().map_or(&hv, |o| &o.0));
-        let src = shader_source();
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("farshore.wgsl"), source: wgpu::ShaderSource::Wgsl(src.into()) });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("farshore-layout"), bind_group_layouts: &[Some(&bgl), Some(look.main_bind_group_layout())], immediate_size: 0 });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        // (the resident lab keeps this builder to build the draw again)
+        let (pipeline, lab) = {
+            let (device, layout) = (device.clone(), layout.clone());
+            crate::lab::built(move || {
+        let device = &device;
+        let src = shader_source();
+        let module = crate::pipeline_threads::module(&device, Some("farshore.wgsl"), &src);
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("farshore"),
             layout: Some(&layout),
             vertex: wgpu::VertexState {
@@ -473,7 +492,9 @@ impl FarShoreGpu {
             }),
             multiview_mask: None,
             cache: None,
-        });
+        })
+            })
+        };
         // The patch: (PATCH + 1)^2 lattice points, two triangles a quad, wound
         // counter-clockwise seen from above (+y) in x east, z south.
         let side = PATCH + 1;
@@ -534,6 +555,7 @@ impl FarShoreGpu {
         });
         Self {
             pipeline,
+            lab,
             bg,
             uniform,
             patch_vb,

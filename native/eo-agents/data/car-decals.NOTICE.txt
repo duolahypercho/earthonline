@@ -1,0 +1,5 @@
+Sticker and mark records (eo-agents automotive/decals.rs). Original work of Earth Online contributors; every value cites its source or is marked estimate, measured in CM9.
+
+Licence: Apache-2.0 (original work of Earth Online contributors; see each record and provenance file for cited sources).
+
+Output sha256: 4a7f610970f6cf5756fcb5b6c1d24483430aa5da6e8602eec45bd4dc563a2c61 (car-decals.json)

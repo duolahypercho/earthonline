@@ -3,16 +3,9 @@
 use super::*;
 use crate::library::Library;
 
-const SPECIAL: [Instance; 5] = [
-    instance(Opaque, "silvered-glass", "#E1E6E9", 4, 100, 0),
-    instance(Opaque, "carbon-twill", "#36383B", 36, 0, 78),
-    instance(Opaque, "brushed-aluminium", "#B4B6BA", 32, 98, 66),
-    instance(Opaque, "perforated-hide", "#473933", 54, 0, 52),
-    instance(Opaque, "stitched-hide", "#69422E", 53, 0, 46),
-];
-
+/// Every finish a role can bind: the 164, then the extras (the car records, CM2).
 pub fn catalog() -> impl Iterator<Item = &'static Instance> {
-    INSTANCES.iter().chain(SPECIAL.iter())
+    super::records::current().catalog.iter()
 }
 
 /// Accept duplicated Blender names and a preset after @. Unrelated glTF

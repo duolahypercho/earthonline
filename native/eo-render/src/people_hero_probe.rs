@@ -127,6 +127,8 @@ pub struct HeroProbeGpu {
     mip_bgs: Vec<wgpu::BindGroup>,
     sh_bg: wgpu::BindGroup,
     draw_pipeline: wgpu::RenderPipeline,
+    /// the face pass's depth format (the resident lab builds it again).
+    depth_format: wgpu::TextureFormat,
     object_count: u32,
     draw_cap: u32,
     state: Mutex<State>,
@@ -134,6 +136,28 @@ pub struct HeroProbeGpu {
 }
 
 impl HeroProbeGpu {
+    /// (the resident lab) The pipelines built again from the WGSL in force: cull, fill, levels,
+    /// SH; the face pass with `module` (the probes' lean city shader made again).
+    pub(crate) fn lab_pipes_build(&self, d: &wgpu::Device, face: &crate::probe::LabFace, module: &wgpu::ShaderModule) -> ([wgpu::ComputePipeline; 4], wgpu::RenderPipeline) {
+        use crate::lab::compute_again as again;
+        let bake = bake_shader_source();
+        (
+            [
+                again(d, &self.cull_pipeline, 1, "people_hero_probe_cull.wgsl", cull_shader_source(), "hprobe_cull"),
+                again(d, &self.fill_pipeline, 1, "people_hero_probe_bake.wgsl", bake.clone(), "hprobe_fill"),
+                again(d, &self.mip_pipeline, 1, "people_hero_probe_bake.wgsl", bake.clone(), "hprobe_mip"),
+                again(d, &self.sh_pipeline, 1, "people_hero_probe_bake.wgsl", bake, "hprobe_sh"),
+            ],
+            crate::probe::face_pipeline(d, "hero-probe-face-draw", &face.1, module, face.2, &face.3, self.depth_format, PROBE_FORMAT),
+        )
+    }
+
+    /// (the resident lab) Capture with `p` from now on; returns the pipelines used until now.
+    pub(crate) fn lab_pipes_swap(&mut self, ([a, b, c, e], f): ([wgpu::ComputePipeline; 4], wgpu::RenderPipeline)) -> ([wgpu::ComputePipeline; 4], wgpu::RenderPipeline) {
+        use std::mem::replace as r;
+        ([r(&mut self.cull_pipeline, a), r(&mut self.fill_pipeline, b), r(&mut self.mip_pipeline, c), r(&mut self.sh_pipeline, e)], r(&mut self.draw_pipeline, f))
+    }
+
     pub fn new(d: &wgpu::Device, init: &HeroProbeInit<'_>) -> Self {
         let size = HERO_PROBE_SIZE;
         let draw_cap = init.object_count.clamp(1, HERO_PROBE_DRAW_CAP);
@@ -223,10 +247,7 @@ impl HeroProbeGpu {
         });
 
         let cs = wgpu::ShaderStages::COMPUTE;
-        let cull_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("people_hero_probe_cull.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(cull_shader_source().into()),
-        });
+        let cull_mod = crate::pipeline_threads::module(d, Some("people_hero_probe_cull.wgsl"), &cull_shader_source());
         let cull_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("hero-probe-cull-bgl"),
             entries: &[
@@ -260,10 +281,7 @@ impl HeroProbeGpu {
             })
         });
 
-        let bake_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("people_hero_probe_bake.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(bake_shader_source().into()),
-        });
+        let bake_mod = crate::pipeline_threads::module(d, Some("people_hero_probe_bake.wgsl"), &bake_shader_source());
         let bake_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("hero-probe-bake-bgl"),
             entries: &[
@@ -333,33 +351,7 @@ impl HeroProbeGpu {
             ],
         });
 
-        let draw_pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("hero-probe-face-draw"),
-            layout: Some(init.draw_layout),
-            vertex: wgpu::VertexState {
-                module: init.draw_module,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: init.vertex_stride, step_mode: wgpu::VertexStepMode::Vertex, attributes: init.attrs })],
-            },
-            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: init.depth_format,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Greater),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: wgpu::MultisampleState { count: 1, ..Default::default() },
-            fragment: Some(wgpu::FragmentState {
-                module: init.draw_module,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format: PROBE_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let draw_pipeline = crate::probe::face_pipeline(d, "hero-probe-face-draw", init.draw_layout, init.draw_module, init.vertex_stride, init.attrs, init.depth_format, PROBE_FORMAT);
 
         let mip_bytes: u64 = (0..HERO_PROBE_MIPS).map(|m| ((size >> m).max(1) as u64).pow(2) * 8 * 6).sum();
         let bytes = size as u64 * size as u64 * 8 * 6 + mip_bytes + size as u64 * size as u64 * 4 + draw_cap as u64 * crate::DRAW_ARGS_BYTES + 2048;
@@ -385,6 +377,7 @@ impl HeroProbeGpu {
             mip_bgs,
             sh_bg,
             draw_pipeline,
+            depth_format: init.depth_format,
             object_count: init.object_count,
             draw_cap,
             state: Mutex::new(State { front_pos: None, hour: f64::NAN, sky_up: f64::NAN, pending_faces: Vec::new(), capturing: None, finish_pos: None, captures: 0 }),

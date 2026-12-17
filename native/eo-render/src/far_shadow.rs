@@ -99,9 +99,7 @@ struct Albedo {
     map: wgpu::Texture,
     /// One view a layer of ring 1 (its depth layers' indices, 0 and 1).
     layers: Vec<wgpu::TextureView>,
-    objects: wgpu::RenderPipeline,
     objects_bg: wgpu::BindGroup,
-    cells: wgpu::RenderPipeline,
 }
 /// A redraw's tiles a side: `SLICES` frames a map.
 pub const TILES: u32 = 2;
@@ -246,12 +244,10 @@ struct Res {
     /// and never inflate bounds with whole-box (4-tile) counts.
     lists: Vec<crate::counted::CountedLists>,
     cull_bgl: wgpu::BindGroupLayout,
-    cull_objects: wgpu::ComputePipeline,
-    cull_cells: wgpu::ComputePipeline,
-    depth_objects: wgpu::RenderPipeline,
+    obj_bgl: wgpu::BindGroupLayout,
+    pipes: FarPipes,
     depth_bg: wgpu::BindGroup,
     cell_bgl: wgpu::BindGroupLayout,
-    depth_cells: wgpu::RenderPipeline,
     /// (`--bounce-color`) ring 1's albedo layers and the casters' colour pipelines.
     albedo: Option<Albedo>,
     dummy: wgpu::Buffer,
@@ -297,9 +293,107 @@ pub fn scene_heights(objects: &[crate::scene::GpuObject]) -> (f32, f32) {
     (lo, hi)
 }
 
+/// The far shadow's pipelines: the culls, the depth passes of the objects and the far layer's
+/// cells and (`--bounce-color`) their colour twins; made from the WGSL in force (`attach`, and
+/// again in the resident lab: `lab_pipes_build`).
+pub(crate) struct FarPipes {
+    cull_objects: wgpu::ComputePipeline,
+    cull_cells: wgpu::ComputePipeline,
+    depth_objects: wgpu::RenderPipeline,
+    depth_cells: wgpu::RenderPipeline,
+    /// the objects' and the cells' colour pipelines.
+    albedo: Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>,
+}
+
+fn far_pipes(d: &wgpu::Device, cull_bgl: &wgpu::BindGroupLayout, obj_bgl: &wgpu::BindGroupLayout, cell_bgl: &wgpu::BindGroupLayout, a_bgl: Option<&wgpu::BindGroupLayout>) -> FarPipes {
+    let cull_src = format!("{CULL_WGSL}\nconst FAR_MAX_CELLS: u32 = {}u;\n", crate::hlod::MAX_CELLS);
+    let cull_module = crate::pipeline_threads::module(d, Some("far_shadow_cull.wgsl"), &cull_src);
+    let cull_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("far-shadow-cull-layout"), bind_group_layouts: &[Some(cull_bgl)], immediate_size: 0 });
+    let compute = |entry: &str| {
+        d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(entry), layout: Some(&cull_layout), module: &cull_module, entry_point: Some(entry), compilation_options: Default::default(), cache: None })
+    };
+    let (cull_objects, cull_cells) = (compute("far_cull_objects"), compute("far_cull_cells"));
+    let bias = wgpu::DepthBiasState { constant: 0, slope_scale: CASTER_SLOPE_SCALE, clamp: CASTER_BIAS_CLAMP };
+    let depth_state = wgpu::DepthStencilState { format: FORMAT, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Less), stencil: Default::default(), bias };
+    let obj_module = crate::pipeline_threads::module(d, Some("look_shadow_draw.wgsl (far)"), &OBJECT_WGSL);
+    let obj_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("far-shadow-depth-layout"), bind_group_layouts: &[Some(obj_bgl)], immediate_size: 0 });
+    let pos_only = [wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 }];
+    let depth_pipeline = |label: &str, layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, entry: &str, stride: u64, attrs: &[wgpu::VertexAttribute]| {
+        d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(layout),
+            vertex: wgpu::VertexState { module, entry_point: Some(entry), compilation_options: Default::default(), buffers: &[Some(wgpu::VertexBufferLayout { array_stride: stride, step_mode: wgpu::VertexStepMode::Vertex, attributes: attrs })] },
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+            depth_stencil: Some(depth_state.clone()),
+            multisample: Default::default(),
+            fragment: None,
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    let depth_objects = depth_pipeline("far-shadow-depth", &obj_layout, &obj_module, "shadow_vs", std::mem::size_of::<crate::scene::Vertex>() as u64, &pos_only);
+    let cell_module = crate::pipeline_threads::module(d, Some("hlod_far_shadow.wgsl"), &cell_source());
+    let cell_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("far-shadow-cells-layout"), bind_group_layouts: &[Some(cell_bgl)], immediate_size: 0 });
+    let cell_attrs = [
+        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
+        wgpu::VertexAttribute { format: wgpu::VertexFormat::Uint32, offset: std::mem::offset_of!(crate::hlod_bake::HlodVertex, group) as u64, shader_location: 1 },
+    ];
+    let depth_cells = depth_pipeline("far-shadow-cells", &cell_layout, &cell_module, "far_cell_vs", std::mem::size_of::<crate::hlod_bake::HlodVertex>() as u64, &cell_attrs);
+    let albedo = a_bgl.map(|a_bgl| {
+        let target = [Some(wgpu::ColorTargetState { format: ALBEDO_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })];
+        let colour_pipeline = |label: &str, layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, vs_entry: &str, fs_entry: &str, stride: u64, attrs: &[wgpu::VertexAttribute]| {
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(layout),
+                vertex: wgpu::VertexState { module, entry_point: Some(vs_entry), compilation_options: Default::default(), buffers: &[Some(wgpu::VertexBufferLayout { array_stride: stride, step_mode: wgpu::VertexStepMode::Vertex, attributes: attrs })] },
+                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+                depth_stencil: Some(depth_state.clone()),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState { module, entry_point: Some(fs_entry), compilation_options: Default::default(), targets: &target }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let a_module = crate::pipeline_threads::module(d, Some("far_shadow_albedo.wgsl"), &object_albedo_source());
+        let a_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("far-shadow-albedo-layout"), bind_group_layouts: &[Some(a_bgl)], immediate_size: 0 });
+        let obj_attrs = [
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Snorm8x4, offset: std::mem::offset_of!(crate::scene::Vertex, normal) as u64, shader_location: 1 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Unorm8x4, offset: std::mem::offset_of!(crate::scene::Vertex, color) as u64, shader_location: 2 },
+        ];
+        let objects = colour_pipeline("far-shadow-albedo", &a_layout, &a_module, "shadow_albedo_vs", "shadow_albedo_fs", std::mem::size_of::<crate::scene::Vertex>() as u64, &obj_attrs);
+        // the cells: their position and group as the depth pass's, and their colour and uv words.
+        let cell_colour_attrs = [
+            cell_attrs[0],
+            cell_attrs[1],
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Uint32, offset: std::mem::offset_of!(crate::hlod_bake::HlodVertex, color) as u64, shader_location: 2 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Uint32, offset: std::mem::offset_of!(crate::hlod_bake::HlodVertex, uv) as u64, shader_location: 3 },
+        ];
+        let cells = colour_pipeline("far-shadow-cells-albedo", &cell_layout, &cell_module, "far_cell_albedo_vs", "far_cell_albedo_fs", std::mem::size_of::<crate::hlod_bake::HlodVertex>() as u64, &cell_colour_attrs);
+        (objects, cells)
+    });
+    FarPipes { cull_objects, cull_cells, depth_objects, depth_cells, albedo }
+}
+
 impl FarShadowGpu {
     pub fn new(device: &wgpu::Device, scene_y: (f32, f32)) -> Self {
         Self { device: device.clone(), scene_y, res: OnceLock::new(), state: Mutex::new(State::default()) }
+    }
+
+    /// (the resident lab) The pipelines built again from the WGSL in force (None before the maps are made).
+    pub(crate) fn lab_pipes_build(&self) -> Option<FarPipes> {
+        let res = self.res.get()?;
+        let a_bgl = res.pipes.albedo.as_ref().map(|(o, _)| o.get_bind_group_layout(0));
+        Some(far_pipes(&self.device, &res.cull_bgl, &res.obj_bgl, &res.cell_bgl, a_bgl.as_ref()))
+    }
+
+    /// (the resident lab) Draw with `p` from now on; returns the pipelines drawn with until now
+    /// (`p` itself when the maps are gone).
+    pub(crate) fn lab_pipes_swap(&mut self, p: FarPipes) -> FarPipes {
+        match self.res.get_mut() {
+            Some(res) => std::mem::replace(&mut res.pipes, p),
+            None => p,
+        }
     }
 
     /// Whether the maps exist (`Renderer::attach_far_shadows`).
@@ -409,47 +503,16 @@ impl FarShadowGpu {
             label: Some("far-shadow-cull-bgl"),
             entries: &[e(0, cs, ubuf_dyn), e(1, cs, sbuf(true)), e(2, cs, sbuf(false)), e(3, cs, sbuf(false)), e(4, cs, sbuf(true)), e(5, cs, sbuf(true)), e(6, cs, sbuf(true)), e(7, cs, sbuf(false))],
         });
-        let cull_src = format!("{CULL_WGSL}\nconst FAR_MAX_CELLS: u32 = {}u;\n", crate::hlod::MAX_CELLS);
-        let cull_module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("far_shadow_cull.wgsl"), source: wgpu::ShaderSource::Wgsl(cull_src.into()) });
-        let cull_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("far-shadow-cull-layout"), bind_group_layouts: &[Some(&cull_bgl)], immediate_size: 0 });
-        let compute = |entry: &str| {
-            d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(entry), layout: Some(&cull_layout), module: &cull_module, entry_point: Some(entry), compilation_options: Default::default(), cache: None })
-        };
-        let (cull_objects, cull_cells) = (compute("far_cull_objects"), compute("far_cull_cells"));
         // the depth passes: the city's objects (look_shadow_draw.wgsl) and the far layer's cells.
-        let bias = wgpu::DepthBiasState { constant: 0, slope_scale: CASTER_SLOPE_SCALE, clamp: CASTER_BIAS_CLAMP };
-        let depth_state = wgpu::DepthStencilState { format: FORMAT, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Less), stencil: Default::default(), bias };
         let obj_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("far-shadow-depth-bgl"), entries: &[e(0, vs, ubuf_dyn), e(1, vs, sbuf(true))] });
         let view_entry = |b: u32| wgpu::BindGroupEntry { binding: b, resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &view_buf, offset: 0, size: Some(std::num::NonZeroU64::new(std::mem::size_of::<View>() as u64).unwrap()) }) };
         let depth_bg = d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("far-shadow-depth-bg"), layout: &obj_bgl, entries: &[view_entry(0), wgpu::BindGroupEntry { binding: 1, resource: r.object_buf.as_entire_binding() }] });
-        let obj_module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("look_shadow_draw.wgsl (far)"), source: wgpu::ShaderSource::Wgsl(OBJECT_WGSL.into()) });
-        let obj_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("far-shadow-depth-layout"), bind_group_layouts: &[Some(&obj_bgl)], immediate_size: 0 });
-        let pos_only = [wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 }];
-        let depth_pipeline = |label: &str, layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, entry: &str, stride: u64, attrs: &[wgpu::VertexAttribute]| {
-            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(layout),
-                vertex: wgpu::VertexState { module, entry_point: Some(entry), compilation_options: Default::default(), buffers: &[Some(wgpu::VertexBufferLayout { array_stride: stride, step_mode: wgpu::VertexStepMode::Vertex, attributes: attrs })] },
-                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
-                depth_stencil: Some(depth_state.clone()),
-                multisample: Default::default(),
-                fragment: None,
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let depth_objects = depth_pipeline("far-shadow-depth", &obj_layout, &obj_module, "shadow_vs", std::mem::size_of::<crate::scene::Vertex>() as u64, &pos_only);
         let cell_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("far-shadow-cells-bgl"), entries: &[e(0, vs, ubuf_dyn), e(1, vs, sbuf(true)), e(2, vs, sbuf(true)), e(3, vs, sbuf(true))] });
-        let cell_module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("hlod_far_shadow.wgsl"), source: wgpu::ShaderSource::Wgsl(cell_source().into()) });
-        let cell_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("far-shadow-cells-layout"), bind_group_layouts: &[Some(&cell_bgl)], immediate_size: 0 });
-        let cell_attrs = [
-            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
-            wgpu::VertexAttribute { format: wgpu::VertexFormat::Uint32, offset: std::mem::offset_of!(crate::hlod_bake::HlodVertex, group) as u64, shader_location: 1 },
-        ];
-        let depth_cells = depth_pipeline("far-shadow-cells", &cell_layout, &cell_module, "far_cell_vs", std::mem::size_of::<crate::hlod_bake::HlodVertex>() as u64, &cell_attrs);
+        let a_bgl = albedo_compiled().then(|| d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("far-shadow-albedo-bgl"), entries: &[e(0, vs, ubuf_dyn), e(1, vs, sbuf(true)), e(2, vs, sbuf(true))] }));
+        let pipes = far_pipes(d, &cull_bgl, &obj_bgl, &cell_bgl, a_bgl.as_ref());
         // (`--bounce-color`) ring 1's albedo layers and the casters' colour variants (the same
         // positions, bias and depth test; a fragment stage writing the albedo).
-        let albedo = albedo_compiled().then(|| {
+        let albedo = a_bgl.as_ref().map(|a_bgl| {
             let map = d.create_texture(&wgpu::TextureDescriptor {
                 label: Some("far-sun-albedo"),
                 size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 2 },
@@ -463,44 +526,13 @@ impl FarShadowGpu {
             let layers: Vec<wgpu::TextureView> = (0..2)
                 .map(|l| map.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2), base_array_layer: l, array_layer_count: Some(1), ..Default::default() }))
                 .collect();
-            let target = [Some(wgpu::ColorTargetState { format: ALBEDO_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })];
-            let colour_pipeline = |label: &str, layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, vs_entry: &str, fs_entry: &str, stride: u64, attrs: &[wgpu::VertexAttribute]| {
-                d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some(label),
-                    layout: Some(layout),
-                    vertex: wgpu::VertexState { module, entry_point: Some(vs_entry), compilation_options: Default::default(), buffers: &[Some(wgpu::VertexBufferLayout { array_stride: stride, step_mode: wgpu::VertexStepMode::Vertex, attributes: attrs })] },
-                    primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
-                    depth_stencil: Some(depth_state.clone()),
-                    multisample: Default::default(),
-                    fragment: Some(wgpu::FragmentState { module, entry_point: Some(fs_entry), compilation_options: Default::default(), targets: &target }),
-                    multiview_mask: None,
-                    cache: None,
-                })
-            };
             // the objects: their position, normal word and colour (draw.wgsl's layout), the material table.
-            let a_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("far-shadow-albedo-bgl"), entries: &[e(0, vs, ubuf_dyn), e(1, vs, sbuf(true)), e(2, vs, sbuf(true))] });
             let objects_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("far-shadow-albedo-bg"),
-                layout: &a_bgl,
+                layout: a_bgl,
                 entries: &[view_entry(0), wgpu::BindGroupEntry { binding: 1, resource: r.object_buf.as_entire_binding() }, wgpu::BindGroupEntry { binding: 2, resource: r._material_buf.as_entire_binding() }],
             });
-            let a_module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("far_shadow_albedo.wgsl"), source: wgpu::ShaderSource::Wgsl(object_albedo_source().into()) });
-            let a_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("far-shadow-albedo-layout"), bind_group_layouts: &[Some(&a_bgl)], immediate_size: 0 });
-            let obj_attrs = [
-                wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
-                wgpu::VertexAttribute { format: wgpu::VertexFormat::Snorm8x4, offset: std::mem::offset_of!(crate::scene::Vertex, normal) as u64, shader_location: 1 },
-                wgpu::VertexAttribute { format: wgpu::VertexFormat::Unorm8x4, offset: std::mem::offset_of!(crate::scene::Vertex, color) as u64, shader_location: 2 },
-            ];
-            let objects = colour_pipeline("far-shadow-albedo", &a_layout, &a_module, "shadow_albedo_vs", "shadow_albedo_fs", std::mem::size_of::<crate::scene::Vertex>() as u64, &obj_attrs);
-            // the cells: their position and group as the depth pass's, and their colour and uv words.
-            let cell_colour_attrs = [
-                cell_attrs[0],
-                cell_attrs[1],
-                wgpu::VertexAttribute { format: wgpu::VertexFormat::Uint32, offset: std::mem::offset_of!(crate::hlod_bake::HlodVertex, color) as u64, shader_location: 2 },
-                wgpu::VertexAttribute { format: wgpu::VertexFormat::Uint32, offset: std::mem::offset_of!(crate::hlod_bake::HlodVertex, uv) as u64, shader_location: 3 },
-            ];
-            let cells = colour_pipeline("far-shadow-cells-albedo", &cell_layout, &cell_module, "far_cell_albedo_vs", "far_cell_albedo_fs", std::mem::size_of::<crate::hlod_bake::HlodVertex>() as u64, &cell_colour_attrs);
-            Albedo { map, layers, objects, objects_bg, cells }
+            Albedo { map, layers, objects_bg }
         });
         let albedo_bytes = if albedo.is_some() { size as u64 * size as u64 * 4 * 2 } else { 0 };
         let bytes = size as u64 * size as u64 * 2 * 2 * rings as u64 + albedo_bytes + cull_buf.size() + view_buf.size() + draws.size() + cell_draws.size() + counts.size() + dummy.size();
@@ -515,12 +547,10 @@ impl FarShadowGpu {
             counts,
             lists,
             cull_bgl,
-            cull_objects,
-            cull_cells,
-            depth_objects,
+            obj_bgl,
+            pipes,
             depth_bg,
             cell_bgl,
-            depth_cells,
             albedo,
             dummy,
             binds: Mutex::new(None),
@@ -683,10 +713,10 @@ impl FarShadowGpu {
         let cells = r.hlod.get().is_some();
         let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("far-shadow-cull"), timestamp_writes: tw });
         pass.set_bind_group(0, &cull_bg, &[(ring as u64 * SLOT) as u32]);
-        pass.set_pipeline(&res.cull_objects);
+        pass.set_pipeline(&res.pipes.cull_objects);
         pass.dispatch_workgroups(res.object_count.div_ceil(64).max(1), 1, 1);
         if cells {
-            pass.set_pipeline(&res.cull_cells);
+            pass.set_pipeline(&res.pipes.cull_cells);
             pass.dispatch_workgroups(crate::hlod::MAX_CELLS.div_ceil(64), 1, 1);
         }
     }
@@ -749,11 +779,11 @@ impl FarShadowGpu {
             let n = res.object_count.max(1);
             match albedo {
                 Some(a) => {
-                    pass.set_pipeline(&a.objects);
+                    pass.set_pipeline(&res.pipes.albedo.as_ref().expect("with the albedo layers").0);
                     pass.set_bind_group(0, &a.objects_bg, &[(k * SLOT) as u32]);
                 }
                 None => {
-                    pass.set_pipeline(&res.depth_objects);
+                    pass.set_pipeline(&res.pipes.depth_objects);
                     pass.set_bind_group(0, &res.depth_bg, &[(k * SLOT) as u32]);
                 }
             }
@@ -766,7 +796,10 @@ impl FarShadowGpu {
                 pass.multi_draw_indexed_indirect(&res.draws, offset, n);
             }
             if let (Some(h), Some(bg)) = (r.hlod.get(), cell_bg.as_ref()) {
-                pass.set_pipeline(albedo.map_or(&res.depth_cells, |a| &a.cells));
+                pass.set_pipeline(match (albedo, &res.pipes.albedo) {
+                    (Some(_), Some((_, cells))) => cells,
+                    _ => &res.pipes.depth_cells,
+                });
                 pass.set_bind_group(0, bg, &[(k * SLOT) as u32]);
                 pass.set_vertex_buffer(0, h.vertex_buf.slice(..));
                 pass.set_index_buffer(h.index_buf.slice(..), wgpu::IndexFormat::Uint32);

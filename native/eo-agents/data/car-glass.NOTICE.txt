@@ -1,0 +1,5 @@
+Car glass records (eo-agents automotive/glass.rs; Docs/CAR-MATERIALS-PLAN.md CM5). Original work of Earth Online contributors; every value cites its source or is marked estimate, measured in CM5.
+
+Licence: Apache-2.0 (original work of Earth Online contributors; see each record and provenance file for cited sources).
+
+Output sha256: d5a54c2925960c8389fc40add443a0afd5e7b862c4f637b56a74a62f20401bf4 (car-glass.json)

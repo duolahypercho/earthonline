@@ -14,7 +14,7 @@ use crate::people::{Atlas, CookedTier, HdHeadLayer, HeroModelMeta};
 use crate::rocketbox;
 use crate::vehicles::{CookedBody, FAR_BODY_ERROR_M, FAR_BODY_TRIANGLES, FAR_BODY_VERSION, LampColours, VehicleCabinMeta, box_body, cabin_meta_from_body, contact_shape, contact_words, far_body};
 use crate::{AgentMaterial, AgentVertex, CLASS_PERSON, CLASS_VEHICLE, CLIPS, GpuMesh, GpuModel, HeroMorphDelta, HeroMorphHeader, HeroStrandGroom, HeroVertexExtra, LODS, M_ATLAS, M_HERO_HEAD, NO_MESH};
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use eo_assets::material_extensions::ExternalImage;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -101,6 +101,14 @@ pub struct Meta {
     pub reserved: BTreeMap<String, Vec<String>>,
     /// pool avatars left out by the mesh budget, and tiers replaced.
     pub people_notes: Vec<String>,
+    /// (CM8) vehicle bodies drawn without something optional, one line each: "masks not
+    /// fetched: ..." for a masked body whose baked masks are not in this checkout; (CM7)
+    /// "treads not fetched: ..." once for each tyre type whose tread maps are not.
+    pub vehicle_notes: Vec<String>,
+    /// (CM7) each vehicle body's levels of detail as this run's catalogue names them (its
+    /// overlays applied): the tyres' measurements key on these very files. Not cached.
+    #[serde(skip)]
+    pub vehicle_lods: BTreeMap<String, Vec<crate::catalog::Lod>>,
     /// first-run cook of the people, ms (0 when read from the cache).
     pub people_cook_ms: f64,
     /// bytes of the people's joint-matrix tables.
@@ -155,6 +163,21 @@ pub struct Meta {
     /// poses' car entry and exit, the seated drivers); empty, and absent from the cache, without it.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub vehicle_cabins: BTreeMap<String, VehicleCabinMeta>,
+    /// (CM8, `--car-wear`) Each body whose baked masks are here (automotive/masks.rs): where
+    /// its finest mesh's triangles find their corners' mask coordinates. Empty without masks.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub vehicle_masks: BTreeMap<String, VehicleMasks>,
+}
+
+/// (CM8, `--car-wear`) A masked body's finest mesh and its masks: the opaque list's
+/// primitives as `[start, count, first corner]` (vehicles.rs `CornerRun`), in list order;
+/// the corner coordinates themselves stay in the masks' file (`lod0_url`'s in
+/// data/vehicle-masks.json) until the renderer reads them.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VehicleMasks {
+    pub lod0_url: String,
+    pub model: u32,
+    pub opaque: Vec<[u32; 3]>,
 }
 
 impl Meta {
@@ -328,6 +351,9 @@ pub struct CookOptions {
     /// walks. Off: the generated rig and its own four loops, and the library
     /// and its cache key are as before.
     pub shared_skeleton: bool,
+    /// `--car-damage` (CM11's drawing): each caged body's dent weights and cage
+    /// (`Library::dents`, `automotive::dent_stream`). Off: the library and its cache key are as before.
+    pub car_damage: bool,
 }
 
 impl CookOptions {
@@ -390,6 +416,9 @@ pub struct Library {
     pub hero_locomotion: Option<HeroLocomotionAssets>,
     /// Lightweight 55-joint live palette clone of the player model for stair IK, door/button reach & sitting.
     pub player_live_rig: Option<crate::player_rig::PlayerLiveRig>,
+    /// (`--car-damage`, CM11's drawing) The caged bodies' dent weights and cages
+    /// (`automotive::dent_stream`); None without the switch or with no cage fetched.
+    pub dents: Option<crate::automotive::dent_stream::DentStream>,
     pub meta: Meta,
     /// How it was loaded (not cached).
     pub from_cache: bool,
@@ -406,6 +435,13 @@ pub mod local_coupe;
 
 impl Builder {
     fn vehicle(&mut self, id: &str, lods: &[Option<CookedBody>; 3], length: f32, wheel_radius: f32, opts: CookOptions, compact: bool) {
+        self.vehicle_caged(id, lods, length, wheel_radius, opts, compact, None);
+    }
+
+    /// `vehicle`, and with `cages` (`--car-damage`: the body's cage per level of detail) each
+    /// cooked level's dent weights and the model's cage in `Library::dents`.
+    #[allow(clippy::too_many_arguments)]
+    fn vehicle_caged(&mut self, id: &str, lods: &[Option<CookedBody>; 3], length: f32, wheel_radius: f32, opts: CookOptions, compact: bool, cages: Option<&[crate::automotive::cages::Cage]>) {
         // Bounds from the finest LOD present, else from the manifest length.
         let (min, max) = lods
             .iter()
@@ -418,12 +454,31 @@ impl Builder {
             });
         let boxed = box_body(min, max);
         let mut meshes = [NO_MESH; LODS];
+        // One block of cage offsets serves every level (agents_dents.wgsl): their cages' points must agree.
+        let cages = match cages {
+            Some(c) if c.iter().any(|l| l.points != c[0].points) => {
+                self.lib.meta.vehicle_notes.push(format!("{id}: drawn undented (its levels' cages differ)"));
+                None
+            }
+            c => c,
+        };
+        let mut caged = cages.is_some();
         for k in 0..3 {
-            meshes[k] = match &lods[k] {
-                Some(c) if compact => self.compact_body(c, opts.vehicle_materials),
-                Some(c) => self.body_with_presets(c, opts.vehicle_materials),
-                None => self.body_with_presets(&boxed, opts.vehicle_materials),
+            let (mesh, remap) = match &lods[k] {
+                Some(c) if compact => {
+                    let (mesh, remap) = self.compact_body_remap(c, opts.vehicle_materials);
+                    (mesh, Some(remap))
+                }
+                Some(c) => (self.body_with_presets(c, opts.vehicle_materials), None),
+                None => (self.body_with_presets(&boxed, opts.vehicle_materials), None),
             };
+            meshes[k] = mesh;
+            if let (Some(cages), Some(c)) = (cages, &lods[k]) {
+                if let Err(e) = self.dent_weights(mesh, cages.get(k), c, remap.as_deref()) {
+                    self.lib.meta.vehicle_notes.push(format!("{id}: drawn undented (level {k}: {e:#})"));
+                    caged = false;
+                }
+            }
         }
         // The far slot: the three boxes, or (`--car-detail`) the coarsest cooked
         // LOD past LOD 0 simplified (LOD 2, else LOD 1; a body with LOD 0 alone keeps the box).
@@ -464,6 +519,38 @@ impl Builder {
         self.lib.models.push(GpuModel { meshes, wheel, center: c, radius: r, class: CLASS_VEHICLE, skeleton: 0, joints: 0, wheel_radius: wheel_radius, driver_door, pad });
         self.lib.meta.model_names.push(id.to_owned());
         self.lib.meta.vehicle_models.insert(id.to_owned(), m);
+        // (`--car-damage`) the model's cage: its rest points and its tyres (the finest level's).
+        if let (true, Some(cage), Some(finest)) = (caged, cages.and_then(|c| c.first()), lods.iter().flatten().next()) {
+            use crate::automotive::dent_stream::{DentModel, wheel_solids};
+            let dents = self.lib.dents.get_or_insert_with(Default::default);
+            dents.models.push(DentModel { model: m, points: cage.points.clone(), wheels: wheel_solids(&finest.vertices) });
+        }
+    }
+
+    /// (`--car-damage`) Library mesh `mesh`'s dent weights from `cage`, the cage of the cooked
+    /// level `body` it was made from (`remap`: the compaction's old-to-new vertex map, if any).
+    fn dent_weights(&mut self, mesh: u32, cage: Option<&crate::automotive::cages::Cage>, body: &CookedBody, remap: Option<&[u32]>) -> Result<()> {
+        use crate::automotive::dent_stream::{NO_STREAM, body_words};
+        let cage = cage.context("no cage for this level")?;
+        let mut words = body_words(cage, &body.prims, body.vertices.len())?;
+        let count = self.lib.vertices.len() - self.lib.meshes[mesh as usize].base_vertex as usize;
+        if let Some(remap) = remap {
+            let mut packed = vec![[0u32; 4]; count];
+            for (old, &new) in remap.iter().enumerate() {
+                if new != u32::MAX {
+                    packed[new as usize] = words[old];
+                }
+            }
+            words = packed;
+        }
+        ensure!(words.len() == count, "{} weights for {count} drawn vertices", words.len());
+        let dents = self.lib.dents.get_or_insert_with(Default::default);
+        if dents.meshes.len() <= mesh as usize {
+            dents.meshes.resize(mesh as usize + 1, NO_STREAM);
+        }
+        dents.meshes[mesh as usize] = dents.weights.len() as u32;
+        dents.weights.extend_from_slice(&words);
+        Ok(())
     }
 
     fn material(&mut self, m: &AgentMaterial) -> u32 {
@@ -541,7 +628,8 @@ impl Builder {
     /// UV islands can leave identical GPU vertices once the material is packed.
     /// Compare all vertex bytes, keeping both draw ranges and their triangle order.
     /// The original cook remains available for the far mesh and collision bounds.
-    fn compact_body(&mut self, body: &CookedBody, presets: Option<crate::automotive::Bindings>) -> u32 {
+    /// Returns the mesh and its old-to-new vertex map (`u32::MAX`: a vertex no triangle uses).
+    fn compact_body_remap(&mut self, body: &CookedBody, presets: Option<crate::automotive::Bindings>) -> (u32, Vec<u32>) {
         let mesh = self.body_with_presets(body, presets);
         let m = &self.lib.meshes[mesh as usize];
         let base = m.base_vertex as usize;
@@ -554,7 +642,7 @@ impl Builder {
         }
         self.lib.vertices.truncate(base);
         self.lib.vertices.extend_from_slice(&packed);
-        mesh
+        (mesh, remap)
     }
 
     fn tier(&mut self, t: &CookedTier, material: u32, skeleton: u32, joints: u32) -> u32 {
@@ -671,8 +759,66 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
     }
     // Registration also runs when material rendering is switched off.
     h.update(include_bytes!("automotive/registration.rs"));
+    // (CM8) a masked body's baked masks: the check, the list, the masks' folder, and each listed
+    // file's presence, size and modification time there (a fetch or a bake changes the key).
+    h.update(include_bytes!("automotive/masks.rs"));
+    h.update(crate::automotive::masks::VEHICLE_MASKS.as_bytes());
+    let masks = crate::automotive::masks::Masks::compiled().unwrap_or_default();
+    let masks_root = crate::automotive::masks::root(repo_root);
+    h.update(masks_root.as_deref().map(|r| r.to_string_lossy().into_owned()).unwrap_or_default().as_bytes());
+    for b in js.vehicles.values() {
+        for f in b.lods.first().map(|l| masks.files(&l.url)).unwrap_or_default() {
+            let meta = masks_root.as_deref().and_then(|r| f.at(r)).and_then(|p| std::fs::metadata(p).ok());
+            let stamp = meta.map(|m| {
+                let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+                (m.len(), t)
+            });
+            h.update(format!("{stamp:?}").as_bytes());
+        }
+    }
+    // (CM11) a caged body's crash cages, the same way, every level of detail.
+    h.update(include_bytes!("automotive/cages.rs"));
+    h.update(crate::automotive::cages::VEHICLE_CAGES.as_bytes());
+    let cages = crate::automotive::cages::Cages::compiled().unwrap_or_default();
+    let cages_root = crate::automotive::cages::root(repo_root);
+    h.update(cages_root.as_deref().map(|r| r.to_string_lossy().into_owned()).unwrap_or_default().as_bytes());
+    for b in js.vehicles.values() {
+        for f in b.lods.first().map(|l| cages.files(&l.url)).unwrap_or_default() {
+            let meta = cages_root.as_deref().and_then(|r| f.at(r)).and_then(|p| std::fs::metadata(p).ok());
+            let stamp = meta.map(|m| {
+                let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+                (m.len(), t)
+            });
+            h.update(format!("{stamp:?}").as_bytes());
+        }
+    }
+    // (`--car-damage`) the dent weights and cages; nothing added without them.
+    if opts.car_damage {
+        h.update(b"car-damage-dents-v1");
+        h.update(include_bytes!("automotive/dent_stream.rs"));
+    }
+    // (CM7) the tyres' measurements and tread maps: the check, the list, the records, the maps'
+    // folder, and each listed map's presence, size and modification time there.
+    h.update(include_bytes!("automotive/treads.rs"));
+    h.update(crate::automotive::treads::VEHICLE_TREADS.as_bytes());
+    h.update(crate::automotive::treads::CAR_WHEELS.as_bytes());
+    let treads = crate::automotive::treads::Treads::compiled().unwrap_or_default();
+    let treads_root = crate::automotive::treads::root(repo_root);
+    h.update(treads_root.as_deref().map(|r| r.to_string_lossy().into_owned()).unwrap_or_default().as_bytes());
+    for f in treads.files() {
+        let meta = treads_root.as_deref().and_then(|r| f.at(r)).and_then(|p| std::fs::metadata(p).ok());
+        let stamp = meta.map(|m| {
+            let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+            (m.len(), t)
+        });
+        h.update(format!("{stamp:?}").as_bytes());
+    }
     h.update(include_bytes!("automotive.rs"));
     h.update(include_bytes!("automotive/surface.rs"));
+    h.update(include_bytes!("automotive/records.rs"));
+    // (CM2) the finishes the roles bind, as this run reads them (eo-agents/data/car-finishes.json):
+    // an edited value re-cooks; an edit to a master's shared look (a shader constant) does not.
+    h.update(format!("{:?}", crate::automotive::records::current().catalog).as_bytes());
     h.update(include_bytes!("vehicles.rs"));
     if let Some(set) = opts.vehicle_materials {
         h.update(b"vehicle-materials-v1");
@@ -1136,6 +1282,14 @@ impl Library {
 
     /// `load_with` and the cook options (`--car-detail`: the far bodies).
     pub fn load_opts(repo_root: &Path, cache_dir: Option<&Path>, people: &PeopleSource, opts: CookOptions) -> Result<Self> {
+        Self::load_replacing(repo_root, cache_dir, people, opts, &BTreeMap::new())
+    }
+
+    /// `load_opts` with some vehicle files read from other paths (by their path in the tree,
+    /// `public/assets/...`), unverified: cooked whole and never cached (the cache is not read either).
+    /// A path no vehicle of the library reads is an error.
+    pub fn load_replacing(repo_root: &Path, cache_dir: Option<&Path>, people: &PeopleSource, opts: CookOptions, replaced: &BTreeMap<String, PathBuf>) -> Result<Self> {
+        let cache_dir = cache_dir.filter(|_| replaced.is_empty());
         let t = Instant::now();
         let mut js = AgentsJs::load_fleet(opts.fleet_v4)?;
         if opts.studio_cars {
@@ -1152,8 +1306,10 @@ impl Library {
             let raw = std::fs::read(gr.join("manifest.json")).ok()?;
             Some(hum1_cache_key(&key, &eo_assets::glb::sha256_hex(&raw), opts))
         });
-        let verify_maps = |lib: Self| -> Result<Self> {
+        let lods = || js.vehicles.iter().map(|(id, b)| (id.clone(), b.lods.clone())).collect();
+        let verify_maps = |mut lib: Self| -> Result<Self> {
             lib.meta.verify_vehicle_images(repo_root, &js)?;
+            lib.meta.vehicle_lods = lods();
             Ok(lib)
         };
         if let (Some(dir), Some(dk)) = (cache_dir, dna_key.as_deref()) {
@@ -1173,6 +1329,7 @@ impl Library {
                         lib.load_ms = t.elapsed().as_secs_f64() * 1e3;
                         lib.cache_path = Some(p);
                         say_people(&lib, people, &motions);
+                        say_vehicles(&lib);
                         return Ok(lib);
                     }
                     Err(e) => eprintln!("agents: HUM1 cache {} refused ({e:#}); cooking again", p.display()),
@@ -1198,13 +1355,15 @@ impl Library {
                         lib.load_ms = t.elapsed().as_secs_f64() * 1e3;
                         lib.cache_path = Some(p);
                         say_people(&lib, people, &motions);
+                        say_vehicles(&lib);
                         return Ok(lib);
                     }
                     Err(e) => eprintln!("agents: cache {} refused ({e:#}); cooking again", p.display()),
                 }
             }
         }
-        let mut lib = cook_opts(repo_root, &js, people, &motions, opts)?;
+        let mut lib = cook_replacing(repo_root, &js, people, &motions, opts, replaced)?;
+        lib.meta.vehicle_lods = lods();
         // a library without its people is not cached (the next start tries them again).
         if let Some(dir) = cache_dir.filter(|_| !lib.meta.retry_vehicle_maps && lib.meta.people_fallback.is_none() && lib.meta.motion.fallback.is_empty()) {
             if lib.meta.people_source == "human-dna" {
@@ -1237,6 +1396,7 @@ impl Library {
         }
         lib.load_ms = t.elapsed().as_secs_f64() * 1e3;
         say_people(&lib, people, &motions);
+        say_vehicles(&lib);
         Ok(lib)
     }
 
@@ -1612,6 +1772,14 @@ impl Library {
     }
 }
 
+/// (CM8) One line per vehicle body drawn without something optional (its masks not fetched),
+/// (CM7) and one per tyre type drawn without its tread maps.
+fn say_vehicles(lib: &Library) {
+    for note in &lib.meta.vehicle_notes {
+        eprintln!("agents: {note}");
+    }
+}
+
 /// One line when the people are drawn: which folders they came from.
 fn say_people(lib: &Library, people: &PeopleSource, motions: &MotionRoots) {
     if lib.meta.people_source == "human-dna" {
@@ -1671,20 +1839,120 @@ pub fn cook_full(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions
 
 /// `cook_full` with the cook options (`--car-detail`: the far bodies).
 pub fn cook_opts(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &MotionRoots, opts: CookOptions) -> Result<Library> {
+    cook_replacing(repo_root, js, people, motions, opts, &BTreeMap::new())
+}
+
+/// `cook_opts` with the vehicle files `replaced` names (by path in the tree) read from their
+/// other paths, unverified; their textures are still looked for beside the tree's file.
+fn cook_replacing(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &MotionRoots, opts: CookOptions, replaced: &BTreeMap<String, PathBuf>) -> Result<Library> {
+    let read = |l: &crate::catalog::Lod| -> Result<Vec<u8>> {
+        let rel = format!("public{}", l.url);
+        match replaced.get(&rel) {
+            Some(file) => std::fs::read(file).with_context(|| format!("{rel} from {}", file.display())),
+            None => read_verified(repo_root, &l.asset()),
+        }
+    };
+    if let Some(rel) = replaced.keys().find(|rel| !js.vehicles.values().flat_map(|b| &b.lods).any(|l| format!("public{}", l.url) == **rel)) {
+        // (the same body may be drawn from another fleet's files: name the one in use)
+        let name = rel.rsplit('/').next().unwrap_or(rel);
+        let used = js.vehicles.values().flat_map(|b| &b.lods).map(|l| format!("public{}", l.url)).find(|u| u.rsplit('/').next() == Some(name));
+        bail!("{rel} is not a vehicle file of the agent library{}", used.map(|u| format!(": this body is drawn from {u}")).unwrap_or_default());
+    }
     let lamps = LampColours::from_js(js);
+    // Registration (CM8): a body of a masked set whose baked masks are present but wrong (or not
+    // listed for its GLB) is not drawn at any level of detail, and the reason joins the missing
+    // list. One whose masks are not fetched is drawn without them, with a note.
+    use crate::automotive::masks::{MaskState, Masks, not_fetched_note};
+    let masks = Masks::compiled()?;
+    let masks_root = crate::automotive::masks::root(repo_root);
+    let mut vehicle_notes = vec![];
+    // (`--car-wear`) the bodies whose masks are here and verified
+    let mut masked = std::collections::BTreeSet::new();
+    let mut unmasked: BTreeMap<String, String> = std::thread::scope(|s| {
+        let hs: Vec<_> = js
+            .vehicles
+            .iter()
+            .filter_map(|(id, b)| b.lods.first().filter(|l| Masks::required(&l.url)).map(|l| (id, l)))
+            .map(|(id, l)| {
+                let (masks, root) = (&masks, masks_root.as_deref());
+                s.spawn(move || (id.clone(), l.url.clone(), masks.verify(root, repo_root, l)))
+            })
+            .collect();
+        let mut refused = BTreeMap::new();
+        for h in hs {
+            match h.join().expect("vehicle mask check thread") {
+                (id, _, Err(e)) => {
+                    refused.insert(id, format!("{e:#}"));
+                }
+                (_, url, Ok(MaskState::NotFetched)) => vehicle_notes.push(not_fetched_note(&url, masks_root.as_deref())),
+                (id, _, Ok(MaskState::Present)) => {
+                    masked.insert(id);
+                }
+                (_, _, Ok(MaskState::NotRequired)) => {}
+            }
+        }
+        refused
+    });
+    // Registration (CM11): the same for a caged body's crash cages, every level of detail. One
+    // whose cages are not fetched is drawn undented, with a note.
+    use crate::automotive::cages::{self, CageState, Cages};
+    let cages = Cages::compiled()?;
+    let cages_root = cages::root(repo_root);
+    let uncaged: BTreeMap<String, String> = std::thread::scope(|s| {
+        let hs: Vec<_> = js
+            .vehicles
+            .iter()
+            .filter(|(_, b)| b.lods.first().is_some_and(|l| Cages::required(&l.url)))
+            .map(|(id, b)| {
+                let (cages, root) = (&cages, cages_root.as_deref());
+                s.spawn(move || (id.clone(), b.lods[0].url.clone(), cages.verify(root, repo_root, &b.lods)))
+            })
+            .collect();
+        let mut refused = BTreeMap::new();
+        for h in hs {
+            match h.join().expect("vehicle cage check thread") {
+                (id, _, Err(e)) => {
+                    refused.insert(id, format!("{e:#}"));
+                }
+                (_, url, Ok(CageState::NotFetched)) => vehicle_notes.push(cages::not_fetched_note(&url, cages_root.as_deref())),
+                (_, _, Ok(CageState::Present | CageState::NotRequired)) => {}
+            }
+        }
+        refused
+    });
+    let mut unmasked = unmasked;
+    for (id, e) in uncaged {
+        unmasked.entry(id).and_modify(|m| *m = format!("{m}; {e}")).or_insert(e);
+    }
+    // Registration (CM7): a body whose tyres are not measured for its GLBs, or whose type's tread
+    // maps are present but wrong, is refused the same way; a type whose maps are not fetched
+    // leaves one note.
+    let treads = crate::automotive::treads::Treads::compiled()?;
+    let treads_root = crate::automotive::treads::root(repo_root);
+    let (untread, tread_notes) =
+        crate::automotive::treads::register(&treads, treads_root.as_deref(), js.vehicles.iter().map(|(id, b)| (id, &b.lods[..])));
+    for (id, e) in untread {
+        unmasked.entry(id).and_modify(|m| *m = format!("{m}; {e}")).or_insert(e);
+    }
+    vehicle_notes.extend(tread_notes);
+    vehicle_notes.sort();
     // Vehicles: every LOD of every body, on worker threads.
-    let jobs: Vec<(String, usize, crate::catalog::Lod)> =
-        js.vehicles.iter().flat_map(|(id, b)| b.lods.iter().enumerate().map(move |(k, l)| (id.clone(), k, l.clone()))).collect();
+    let jobs: Vec<(String, usize, crate::catalog::Lod)> = js
+        .vehicles
+        .iter()
+        .filter(|(id, _)| !unmasked.contains_key(*id))
+        .flat_map(|(id, b)| b.lods.iter().enumerate().map(move |(k, l)| (id.clone(), k, l.clone())))
+        .collect();
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 12);
     let chunk = jobs.len().div_ceil(threads).max(1);
     let cooked: Vec<(String, usize, Result<(CookedBody, Vec<ExternalImage>)>)> = std::thread::scope(|s| {
         let hs: Vec<_> = jobs
             .chunks(chunk)
             .map(|c| {
-                let lamps = &lamps;
+                let (lamps, read) = (&lamps, &read);
                 s.spawn(move || {
                     c.iter()
-                        .map(|(id, k, l)| (id.clone(), *k, read_verified(repo_root, &l.asset()).and_then(|bytes| {
+                        .map(|(id, k, l)| (id.clone(), *k, read(l).and_then(|bytes| {
                             let path = l.asset().path(repo_root);
                             let mut pins = Vec::new();
                             let body = crate::vehicles::cook_fleet(&bytes, lamps, opts, path.parent().context("missing vehicle directory")?, &mut pins)?;
@@ -1698,6 +1966,11 @@ pub fn cook_opts(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions
     });
     let mut by_body: BTreeMap<String, [Option<CookedBody>; 3]> = BTreeMap::new();
     let mut b = Builder { lib: Library::default(), mat_ids: HashMap::new() };
+    for (id, e) in unmasked {
+        b.lib.meta.missing.push(e);
+        by_body.entry(id).or_default();
+    }
+    b.lib.meta.vehicle_notes = vehicle_notes;
     for (id, k, r) in cooked {
         match r {
             Ok((c, pins)) => {
@@ -1705,6 +1978,9 @@ pub fn cook_opts(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions
                 by_body.entry(id).or_default()[k.min(2)] = Some(c);
             }
             Err(e) => {
+                if replaced.contains_key(&format!("public{}", js.vehicles[&id].lods[k].url)) {
+                    return Err(e.context("the replaced file did not cook"));
+                }
                 // Missing GLBs already affect the cache key. A missing image beside
                 // a present GLB can be repaired without changing that key.
                 if opts.gltf_materials && !opts.gltf_factors_only && js.vehicles[&id].lods[k].asset().path(repo_root).is_file() {
@@ -1723,9 +1999,32 @@ pub fn cook_opts(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions
         }
         any
     });
+    // (`--car-damage`) each caged body's cage per level, as registration verified it (none when
+    // its cages are not fetched: drawn undented).
+    let dent_cages = |url: &str| -> Option<Vec<cages::Cage>> {
+        let root = cages_root.as_deref().filter(|_| opts.car_damage)?;
+        let files = cages.files(url);
+        if files.is_empty() || !files.iter().all(|f| f.at(root).is_some_and(|p| p.is_file())) {
+            return None;
+        }
+        files.iter().map(|f| f.read(root).and_then(|b| cages::Cage::parse(&b))).collect::<Result<Vec<_>>>().ok()
+    };
     for (id, lods) in &by_body {
         let body = &js.vehicles[id];
-        b.vehicle(id, lods, body.length_m as f32, body.wheel_radius_m as f32, opts, opts.studio_cars && id == "compactHatchSport");
+        let caged = body.lods.first().and_then(|l| dent_cages(&l.url));
+        b.vehicle_caged(id, lods, body.length_m as f32, body.wheel_radius_m as f32, opts, opts.studio_cars && id == "compactHatchSport", caged.as_deref());
+        // (`--car-wear`) a masked body's finest mesh: where its triangles' corners are in its masks
+        if masked.contains(id)
+            && let Some(lod0) = &lods[0]
+            && let Some(runs) = &lod0.corner_runs
+        {
+            let opaque = runs.iter().filter(|r| !r.glass).map(|r| [r.start, r.count, r.corner]).collect();
+            let model = b.lib.models.len() as u32 - 1;
+            b.lib.meta.vehicle_masks.insert(id.clone(), VehicleMasks { lod0_url: body.lods[0].url.clone(), model, opaque });
+        }
+    }
+    if let Some(d) = &mut b.lib.dents {
+        d.meshes.resize(b.lib.meshes.len(), crate::automotive::dent_stream::NO_STREAM);
     }
 
     if opts.bicycle {
@@ -2952,6 +3251,7 @@ pub fn write_cache(path: &Path, lib: &Library) -> Result<()> {
             put(&mut payload, &hd.body_normal_bc5);
         }
     }
+    put_dents(&mut payload, lib.dents.as_ref());
     let digest = Sha256::digest(&payload);
     let mut out = Vec::with_capacity(payload.len() + 40);
     out.extend_from_slice(MAGIC);
@@ -2965,6 +3265,51 @@ pub fn write_cache(path: &Path, lib: &Library) -> Result<()> {
     std::fs::write(&tmp, &out)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
+}
+
+/// (tests) A library of one vehicle made through the compaction (`compact_body`), with its cages.
+#[cfg(test)]
+pub(crate) mod tests_support {
+    use super::*;
+    pub fn compact_vehicle(lods: &[CookedBody], cages: &[crate::automotive::cages::Cage]) -> Library {
+        let mut b = Builder { lib: Library::default(), mat_ids: HashMap::new() };
+        let levels = [lods.first().cloned(), lods.get(1).cloned(), lods.get(2).cloned()];
+        b.vehicle_caged("compacted", &levels, 4.0, 0.3, CookOptions::default(), true, Some(cages));
+        b.lib
+    }
+}
+
+/// (`--car-damage`) The dents' section of a cache (`Library::dents`), after the others.
+const DENTS_TAG: &[u8] = b"DNT1";
+
+fn put_dents(payload: &mut Vec<u8>, dents: Option<&crate::automotive::dent_stream::DentStream>) {
+    let Some(d) = dents else { return };
+    put(payload, DENTS_TAG);
+    put(payload, bytemuck::cast_slice(&d.meshes));
+    put(payload, bytemuck::cast_slice(&d.weights));
+    put(payload, &(d.models.len() as u32).to_le_bytes());
+    for m in &d.models {
+        let wheels: Vec<f32> = m.wheels.iter().flat_map(|w| [w.centre[0], w.centre[1], w.centre[2], w.radius, w.half_width]).collect();
+        put(payload, &m.model.to_le_bytes());
+        put(payload, bytemuck::cast_slice(&wheels));
+        put(payload, bytemuck::cast_slice(&m.points));
+    }
+}
+
+fn take_dents(payload: &[u8], at: &mut usize) -> Result<crate::automotive::dent_stream::DentStream> {
+    use crate::automotive::dent_stream::{DentModel, DentStream, WheelSolid};
+    let meshes = bytemuck::pod_collect_to_vec(take(payload, at)?);
+    let weights = bytemuck::pod_collect_to_vec(take(payload, at)?);
+    let n = u32::from_le_bytes(take(payload, at)?.try_into().map_err(|_| anyhow!("dent model count"))?);
+    let mut models = vec![];
+    for _ in 0..n {
+        let model = u32::from_le_bytes(take(payload, at)?.try_into().map_err(|_| anyhow!("dent model"))?);
+        let w: Vec<f32> = bytemuck::pod_collect_to_vec(take(payload, at)?);
+        ensure!(w.len() == 20, "dent wheels: {} numbers", w.len());
+        let wheels = std::array::from_fn(|i| WheelSolid { centre: [w[5 * i], w[5 * i + 1], w[5 * i + 2]], radius: w[5 * i + 3], half_width: w[5 * i + 4] });
+        models.push(DentModel { model, points: bytemuck::pod_collect_to_vec(take(payload, at)?), wheels });
+    }
+    Ok(DentStream { meshes, weights, models })
 }
 
 pub fn read_cache(path: &Path) -> Result<Library> {
@@ -2998,9 +3343,12 @@ pub fn read_cache(path: &Path) -> Result<Library> {
         atlases.push(Atlas { res, maps, bc, bc_levels });
     }
     let (mut hero_extra, mut morph_headers, mut morph_deltas, mut hd_heads) = (vec![], vec![], vec![], vec![]);
-    if at < payload.len() {
+    let mut dents = None;
+    while at < payload.len() {
         let tag = take(payload, &mut at)?;
-        if tag == b"HERO" || tag == b"HER2" {
+        if tag == DENTS_TAG {
+            dents = Some(take_dents(payload, &mut at)?);
+        } else if tag == b"HERO" || tag == b"HER2" {
             let has_body = tag == b"HER2";
             hero_extra = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
             morph_headers = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
@@ -3017,6 +3365,8 @@ pub fn read_cache(path: &Path) -> Result<Library> {
                 let body_normal_bc5 = if has_body { take(payload, &mut at)?.to_vec() } else { Vec::new() };
                 hd_heads.push(HdHeadLayer { res, bc_levels, head_albedo_bc3, head_normal_bc5, hair_albedo_bc3, hair_aux_bc3, body_albedo_bc3, body_normal_bc5, skin_aux_bc3: Vec::new(), wrinkle_normal_bc5: Vec::new(), body_res: 0 });
             }
+        } else {
+            break; // a section this build does not read
         }
     }
     Ok(Library {
@@ -3033,6 +3383,7 @@ pub fn read_cache(path: &Path) -> Result<Library> {
         morph_headers,
         morph_deltas,
         hd_heads,
+        dents,
         strand_grooms: Vec::new(),
         human_dna: None,
         generator: None,
@@ -3092,6 +3443,7 @@ pub fn write_hum1_cache(path: &Path, lib: &Library) -> Result<()> {
         put(&mut payload, gm.id.as_bytes());
         put(&mut payload, &crate::human_dna::write_eohair(gm));
     }
+    put_dents(&mut payload, lib.dents.as_ref());
     let digest = Sha256::digest(&payload);
     let mut out = Vec::with_capacity(payload.len() + 40);
     out.extend_from_slice(crate::human_dna::HUM1_MAGIC);
@@ -3177,6 +3529,7 @@ pub fn read_hum1_cache(path: &Path) -> Result<Library> {
         let blob = take(payload, &mut at)?;
         strand_grooms.push(crate::human_dna::parse_eohair(blob, id)?);
     }
+    let dents = if at < payload.len() && take(payload, &mut at)? == DENTS_TAG { Some(take_dents(payload, &mut at)?) } else { None };
     Ok(Library {
         vertices,
         indices,
@@ -3191,6 +3544,7 @@ pub fn read_hum1_cache(path: &Path) -> Result<Library> {
         morph_headers,
         morph_deltas,
         hd_heads,
+        dents,
         strand_grooms,
         human_dna,
         generator: None,
@@ -3463,5 +3817,122 @@ mod tests {
 
         let k_on = hum1_cache_key("base", "manifest", CookOptions { human_dna: true, npc_hero_gait: true, ..Default::default() });
         assert_ne!(k_off_a, k_on, "enabling --npc-hero-gait must bust stale .hum1 cache");
+    }
+
+    /// (the live A/B's second set) A vehicle file read from elsewhere is cooked in its place, the
+    /// other bodies as before; a path no vehicle reads is refused.
+    #[test]
+    fn a_replaced_vehicle_file_is_cooked_in_its_place() {
+        let root = eo_data::DataPaths::discover().expect("repo root").repo_root;
+        let mut js = AgentsJs::load().unwrap();
+        js.vehicles.retain(|id, _| id == "sedan");
+        let rel = format!("public{}", js.vehicles["sedan"].lods[0].url);
+        let Ok(bytes) = std::fs::read(root.join(&rel)) else {
+            eprintln!("SKIP: no {rel} in this checkout");
+            return;
+        };
+        // its trim lime green
+        let glb = gltf::binary::Glb::from_slice(&bytes).unwrap();
+        let mut doc: serde_json::Value = serde_json::from_slice(&glb.json).unwrap();
+        for m in doc["materials"].as_array_mut().unwrap() {
+            if m["name"] == "VehicleTrimBlack" {
+                m["pbrMetallicRoughness"]["baseColorFactor"] = serde_json::json!([0.15, 0.85, 0.05, 1.0]);
+            }
+        }
+        let edited = gltf::binary::Glb { header: glb.header, json: serde_json::to_vec(&doc).unwrap().into(), bin: glb.bin.clone() }.to_vec().unwrap();
+        let file = std::env::temp_dir().join(format!("eo-replaced-sedan-{}.glb", std::process::id()));
+        std::fs::write(&file, &edited).unwrap();
+        let opts = CookOptions { gltf_materials: true, ..Default::default() };
+        let cook = |replaced: &BTreeMap<String, PathBuf>| cook_replacing(&root, &js, &PeopleSource::Off, &MotionRoots::default(), opts, replaced);
+        let own = cook(&BTreeMap::new()).unwrap();
+        let replaced = cook(&BTreeMap::from([(rel.clone(), file.clone())])).unwrap();
+        let wrong = cook(&BTreeMap::from([("public/assets/vehicles/none.glb".to_string(), file.clone())]));
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(own.meta.model_names, replaced.meta.model_names);
+        assert_eq!(own.vertices.len(), replaced.vertices.len());
+        let green = |l: &Library| l.materials.iter().filter(|m| m.base[1] > 0.8 && m.base[0] < 0.2).count();
+        assert_eq!(green(&own), 0);
+        assert!(green(&replaced) > 0, "the replaced file's trim is not in the cooked library");
+        assert!(format!("{:#}", wrong.err().unwrap()).contains("not a vehicle file"));
+    }
+
+    /// (CM8) The cache key changes when a body's masks are fetched, and comes back when they go.
+    #[test]
+    fn cache_key_follows_the_vehicle_masks() {
+        if std::env::var_os(eo_data::external::VEHICLE_MASKS.env).is_some_and(|v| !v.is_empty()) {
+            eprintln!("{} is set; skipped", eo_data::external::VEHICLE_MASKS.env);
+            return;
+        }
+        let js = AgentsJs::load_fleet(true).unwrap();
+        let opts = CookOptions { fleet_v4: true, ..Default::default() };
+        let repo = std::env::temp_dir().join(format!("eo-agents-cm8-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(&repo).unwrap();
+        let key = || cache_key(&repo, &js, &PeopleSource::Off, &crate::motion::MotionRoots::default(), opts);
+        let none = key();
+        let masks = crate::automotive::masks::Masks::compiled().unwrap();
+        let file = masks.files("/assets/vehicles/fleet-v4/sedan-lod0.glb")[0];
+        let at = file.at(&repo.join("external/vehicle-masks")).unwrap();
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(&at, b"fetched").unwrap();
+        let some = key();
+        std::fs::remove_file(&at).unwrap();
+        let gone = key();
+        std::fs::remove_dir_all(&repo).ok();
+        assert_ne!(none, some, "fetching masks must cook again");
+        assert_eq!(none, gone, "the key without masks is stable");
+    }
+
+    /// (CM11) The cache key changes when a body's cages are fetched, and comes back when they go.
+    #[test]
+    fn cache_key_follows_the_vehicle_cages() {
+        if std::env::var_os(eo_data::external::VEHICLE_CAGES.env).is_some_and(|v| !v.is_empty()) {
+            eprintln!("{} is set; skipped", eo_data::external::VEHICLE_CAGES.env);
+            return;
+        }
+        let js = AgentsJs::load_fleet(true).unwrap();
+        let opts = CookOptions { fleet_v4: true, ..Default::default() };
+        let repo = std::env::temp_dir().join(format!("eo-agents-cm11-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(&repo).unwrap();
+        let key = || cache_key(&repo, &js, &PeopleSource::Off, &crate::motion::MotionRoots::default(), opts);
+        let none = key();
+        let cages = crate::automotive::cages::Cages::compiled().unwrap();
+        let file = cages.files("/assets/vehicles/fleet-v4/sedan-lod0.glb")[2];
+        let at = file.at(&repo.join("external/vehicle-cages")).unwrap();
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(&at, b"fetched").unwrap();
+        let some = key();
+        std::fs::remove_file(&at).unwrap();
+        let gone = key();
+        std::fs::remove_dir_all(&repo).ok();
+        assert_ne!(none, some, "fetching cages must cook again");
+        assert_eq!(none, gone, "the key without cages is stable");
+    }
+
+    /// (CM7) The cache key changes when a type's tread maps are fetched, and comes back when they go.
+    #[test]
+    fn cache_key_follows_the_tread_maps() {
+        if std::env::var_os(eo_data::external::VEHICLE_TREADS.env).is_some_and(|v| !v.is_empty()) {
+            eprintln!("{} is set; skipped", eo_data::external::VEHICLE_TREADS.env);
+            return;
+        }
+        let js = AgentsJs::load_fleet(true).unwrap();
+        let opts = CookOptions { fleet_v4: true, ..Default::default() };
+        let repo = std::env::temp_dir().join(format!("eo-agents-cm7-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(&repo).unwrap();
+        let key = || cache_key(&repo, &js, &PeopleSource::Off, &crate::motion::MotionRoots::default(), opts);
+        let none = key();
+        let treads = crate::automotive::treads::Treads::compiled().unwrap();
+        let at = treads.types["passenger"].tread.normal.at(&repo.join("external/vehicle-treads")).unwrap();
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(&at, b"fetched").unwrap();
+        let some = key();
+        std::fs::remove_file(&at).unwrap();
+        let gone = key();
+        std::fs::remove_dir_all(&repo).ok();
+        assert_ne!(none, some, "fetching tread maps must cook again");
+        assert_eq!(none, gone, "the key without tread maps is stable");
     }
 }

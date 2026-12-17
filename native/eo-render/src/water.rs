@@ -691,6 +691,9 @@ pub struct WaterGpu {
     gg2: u32,
     /// whether `--water-optics` enhanced underwater optics are enabled (separate from baseline submerged pass).
     water_optics: bool,
+    /// (the resident lab) the layouts, sources' settings and features the pipelines are built
+    /// again with (`lab_pipes_build`); None outside the lab.
+    lab: Option<(WaterLayouts, WaterShape, crate::look::ShaderFeatures)>,
 }
 
 pub(crate) fn debug_mode() -> f32 {
@@ -722,6 +725,209 @@ pub(crate) struct ShaderBits {
     pub parts: u32,
     pub debug: f32,
     pub optics: bool,
+}
+
+/// The layouts the water's pipelines are made over (kept by the resident lab).
+struct WaterLayouts {
+    fft: wgpu::PipelineLayout,
+    spec: wgpu::PipelineLayout,
+    cull_plain: wgpu::PipelineLayout,
+    cull_hzb: wgpu::PipelineLayout,
+    ppr: wgpu::PipelineLayout,
+    draw: wgpu::PipelineLayout,
+}
+
+/// What the water's sources and targets are made from, fixed for the life of its pipelines.
+struct WaterShape {
+    bits: ShaderBits,
+    look: crate::look::LookOptions,
+    output_format: wgpu::TextureFormat,
+}
+
+/// The water's pipelines: the FFT steps (rows, columns), the spectrum (init, ease), the cull
+/// (plain, HZB), the projected reflection, the submerged camera, the sea (copy, blend), the
+/// spray and (`--motion-vectors`) the velocity.
+pub(crate) struct LabWaterPipes {
+    fft: [wgpu::ComputePipeline; 2],
+    spec: [wgpu::ComputePipeline; 2],
+    cull: [wgpu::ComputePipeline; 2],
+    ppr: wgpu::ComputePipeline,
+    submerged: wgpu::RenderPipeline,
+    draw: [wgpu::RenderPipeline; 2],
+    spray: wgpu::RenderPipeline,
+    vel: Option<wgpu::RenderPipeline>,
+}
+
+/// The water's pipelines from the sources in force (start-up, and the resident lab's rebuild).
+fn water_pipes(d: &wgpu::Device, l: &WaterLayouts, s: &WaterShape) -> LabWaterPipes {
+    let compute = |module: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout, entry: &str| {
+        d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(entry), layout: Some(layout), module, entry_point: Some(entry), compilation_options: Default::default(), cache: None })
+    };
+    let fft_module = crate::pipeline_threads::module(&d, Some("water_fft.wgsl"), &crate::wgsl!("water_fft.wgsl"));
+    let fft = [compute(&fft_module, &l.fft, "fft_rows"), compute(&fft_module, &l.fft, "fft_cols")];
+    let spec_module = crate::pipeline_threads::module(&d, Some("water_spectrum.wgsl"), &crate::wgsl!("water_spectrum.wgsl"));
+    let spec = [compute(&spec_module, &l.spec, "spectrum_init"), compute(&spec_module, &l.spec, "spectrum_ease")];
+    let common = common_source(s.look.cove_detail, s.bits);
+    let plain_src = format!("{common}\n{}\nfn patch_occluded(mn: vec3<f32>, mx: vec3<f32>, vp: mat4x4f) -> bool {{ return false; }}\n", crate::wgsl!("water_cull.wgsl"));
+    let hzb_src = format!(
+        "{common}\n{}\nstruct HzbInfo {{ screen: vec4<f32> }};\n@group(1) @binding(0) var hzb: texture_2d<f32>;\n@group(1) @binding(1) var<uniform> hzb_info: HzbInfo;\n{}\nfn patch_occluded(mn: vec3<f32>, mx: vec3<f32>, vp: mat4x4f) -> bool {{ return hzb_occluded(mn, mx, vp, hzb_info.screen.xy); }}\n",
+        crate::wgsl!("water_cull.wgsl"),
+        crate::occlusion::OCCLUSION_WGSL
+    );
+    let plain_module = crate::pipeline_threads::module(&d, Some("water_cull.wgsl (plain)"), &plain_src);
+    let hzb_module = crate::pipeline_threads::module(&d, Some("water_cull.wgsl (hzb)"), &hzb_src);
+    let cull = [compute(&plain_module, &l.cull_plain, "water_cull"), compute(&hzb_module, &l.cull_hzb, "water_cull")];
+    let ppr_src = {
+        let raw = crate::wgsl!("water_ppr.wgsl");
+        let body: std::borrow::Cow<'_, str> = if crate::look::shader_features().drs {
+            const DIMS_ANCHOR: &str = "    let dims = vec2<i32>(textureDimensions(p_depth));";
+            const DIMS_PATCH: &str = "    let alloc = vec2<i32>(textureDimensions(p_depth));\n    let dims = select(alloc, clamp(max(vec2<i32>(wu.wv_misc.zw), vec2<i32>(1)), vec2<i32>(1), alloc), wu.wv_misc.z > 0.5);";
+            const BUF_ANCHOR: &str = "    atomicMax(&p_buf[u32(q.y) * u32(dims.x) + u32(q.x)], v);";
+            const BUF_PATCH: &str = "    atomicMax(&p_buf[u32(q.y) * u32(alloc.x) + u32(q.x)], v);";
+            debug_assert!(raw.contains(DIMS_ANCHOR), "water_ppr.wgsl missing DRS dims anchor");
+            debug_assert!(raw.contains(BUF_ANCHOR), "water_ppr.wgsl missing DRS buf anchor");
+            std::borrow::Cow::Owned(raw.replacen(DIMS_ANCHOR, DIMS_PATCH, 1).replacen(BUF_ANCHOR, BUF_PATCH, 1))
+        } else {
+            std::borrow::Cow::Borrowed(raw)
+        };
+        format!("{common}\n{body}")
+    };
+    let ppr_module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("water_ppr.wgsl"),
+        source: wgpu::ShaderSource::Wgsl(ppr_src.into()),
+    });
+    let ppr = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("ppr_project"), layout: Some(&l.ppr), module: &ppr_module, entry_point: Some("ppr_project"), compilation_options: Default::default(), cache: None });
+    let draw_src = draw_source(&common, &s.look);
+    let draw_module = crate::pipeline_threads::module(&d, Some("water.wgsl"), &draw_src);
+    let make = |entry: &str, blend: Option<wgpu::BlendState>| {
+        d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(entry),
+            layout: Some(&l.draw),
+            vertex: wgpu::VertexState { module: &draw_module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: crate::DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Greater),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState { count: 1, ..Default::default() },
+            fragment: Some(wgpu::FragmentState {
+                module: &draw_module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend, write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    let submerged = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("submerged-camera"),
+        layout: Some(&l.draw),
+        vertex: wgpu::VertexState { module: &draw_module, entry_point: Some("uw_vs"), compilation_options: Default::default(), buffers: &[] },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &draw_module, entry_point: Some("uw_fs"), compilation_options: Default::default(),
+            // (`--no-waterline-meniscus`: no blend) the film's dry pixels darken the air's frame
+            targets: &[Some(wgpu::ColorTargetState { format: s.output_format, blend: uw_fx_on(UW_FX_MENISCUS).then_some(wgpu::BlendState {
+                color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add },
+                alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+            }), write_mask: wgpu::ColorWrites::ALL })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    let draw_copy = make("fs_copy", None);
+    let premul = wgpu::BlendState {
+        color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add },
+        alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+    };
+    let draw_blend = make("fs_blend", Some(premul));
+    // the spray off the breaking crests (water_spray.wgsl), after the sea in its pass.
+    let spray = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("water-spray"),
+        layout: Some(&l.draw),
+        vertex: wgpu::VertexState { module: &draw_module, entry_point: Some("vs_wspray"), compilation_options: Default::default(), buffers: &[] },
+        primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: crate::DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Greater),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState { count: 1, ..Default::default() },
+        fragment: Some(wgpu::FragmentState {
+            module: &draw_module,
+            entry_point: Some("fs_wspray"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: Some(premul), write_mask: wgpu::ColorWrites::ALL })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    let vel_pipe = crate::look::shader_features().motion_vectors.then(|| {
+        let vel_src = velocity_source(&common);
+        let vel_module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("water_velocity.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(vel_src.into()),
+        });
+        d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("water-velocity"),
+            layout: Some(&l.draw),
+            vertex: wgpu::VertexState { module: &vel_module, entry_point: Some("vs_vel"), compilation_options: Default::default(), buffers: &[] },
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: crate::DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Greater),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState { count: 1, ..Default::default() },
+            fragment: Some(wgpu::FragmentState {
+                module: &vel_module,
+                entry_point: Some("fs_vel"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format: crate::sky::vel_format(), blend: None, write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    });
+    LabWaterPipes { fft, spec, cull, ppr, submerged, draw: [draw_copy, draw_blend], spray, vel: vel_pipe }
+}
+
+impl WaterGpu {
+    /// (the resident lab) The water's pipelines built again from the shader sources in force.
+    pub(crate) fn lab_pipes_build(&self) -> Option<LabWaterPipes> {
+        let (l, s, f) = self.lab.as_ref()?;
+        Some(crate::look::with_shader_features(*f, || water_pipes(&self.device, l, s)))
+    }
+
+    /// (the resident lab) Draw with `p` from now on; returns the pipelines drawn with until now.
+    pub(crate) fn lab_pipes_swap(&mut self, p: LabWaterPipes) -> LabWaterPipes {
+        use std::mem::replace as r;
+        let LabWaterPipes { fft: [rows, cols], spec: [init, ease], cull: [plain, hzb], ppr, submerged, draw: [copy, blend], spray, vel } = p;
+        let submerged = match self.submerged.as_mut() {
+            Some((pipe, _)) => r(pipe, submerged),
+            None => submerged,
+        };
+        LabWaterPipes {
+            fft: [r(&mut self.fft_rows, rows), r(&mut self.fft_cols, cols)],
+            spec: [r(&mut self.spec_init, init), r(&mut self.spec_ease, ease)],
+            cull: [r(&mut self.cull_plain, plain), r(&mut self.cull_hzb, hzb)],
+            ppr: r(&mut self.ppr_pipe, ppr),
+            submerged,
+            draw: [r(&mut self.draw_copy, copy), r(&mut self.draw_blend, blend)],
+            spray: r(&mut self.spray, spray),
+            vel: r(&mut self.vel_pipe, vel),
+        }
+    }
 }
 
 /// The sea's draw shader (water.wgsl and what it composes) plus the submerged
@@ -921,7 +1127,6 @@ impl WaterGpu {
         let deriv_store = mip_view(0);
 
         // FFT pipelines.
-        let fft_module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("water_fft.wgsl"), source: wgpu::ShaderSource::Wgsl(crate::wgsl!("water_fft.wgsl").into()) });
         let cs = wgpu::ShaderStages::COMPUTE;
         let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
         let ubuf = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None };
@@ -949,13 +1154,7 @@ impl WaterGpu {
             })
         });
         let fft_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("water-fft"), bind_group_layouts: &[Some(&fft_bgl)], immediate_size: 0 });
-        let compute = |module: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout, entry: &str| {
-            d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(entry), layout: Some(layout), module, entry_point: Some(entry), compilation_options: Default::default(), cache: None })
-        };
-        let fft_rows = compute(&fft_module, &fft_layout, "fft_rows");
-        let fft_cols = compute(&fft_module, &fft_layout, "fft_cols");
         // the spectrum's build (when the sea's plan changes).
-        let spec_module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("water_spectrum.wgsl"), source: wgpu::ShaderSource::Wgsl(crate::wgsl!("water_spectrum.wgsl").into()) });
         let spec_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("water-spectrum-bgl"), entries: &[entry(0, cs, ubuf), entry(1, cs, sbuf(true)), entry(2, cs, sbuf(false)), entry(3, cs, ubuf), entry(4, cs, sbuf(false))] });
         let spec_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("water-spectrum-bg"),
@@ -969,8 +1168,6 @@ impl WaterGpu {
             ],
         });
         let spec_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("water-spectrum"), bind_group_layouts: &[Some(&spec_bgl)], immediate_size: 0 });
-        let spec_init = compute(&spec_module, &spec_layout, "spectrum_init");
-        let spec_ease = compute(&spec_module, &spec_layout, "spectrum_ease");
 
         // The shore field (RG16F, filtered) and its max pyramid (R32F mips, loaded).
         let field_tex = d.create_texture(&wgpu::TextureDescriptor {
@@ -1191,19 +1388,9 @@ impl WaterGpu {
             ],
         });
         let features = look.options.water_features | if look.options.water_profiles { FEAT_PROFILES } else { 0 };
-        let common = common_source(look.options.cove_detail, ShaderBits { features, parts: gg2, debug: debug_mode(), optics: look.options.water_optics });
-        let plain_src = format!("{common}\n{}\nfn patch_occluded(mn: vec3<f32>, mx: vec3<f32>, vp: mat4x4f) -> bool {{ return false; }}\n", crate::wgsl!("water_cull.wgsl"));
-        let hzb_src = format!(
-            "{common}\n{}\nstruct HzbInfo {{ screen: vec4<f32> }};\n@group(1) @binding(0) var hzb: texture_2d<f32>;\n@group(1) @binding(1) var<uniform> hzb_info: HzbInfo;\n{}\nfn patch_occluded(mn: vec3<f32>, mx: vec3<f32>, vp: mat4x4f) -> bool {{ return hzb_occluded(mn, mx, vp, hzb_info.screen.xy); }}\n",
-            crate::wgsl!("water_cull.wgsl"),
-            crate::occlusion::OCCLUSION_WGSL
-        );
-        let plain_module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("water_cull.wgsl (plain)"), source: wgpu::ShaderSource::Wgsl(plain_src.into()) });
-        let hzb_module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("water_cull.wgsl (hzb)"), source: wgpu::ShaderSource::Wgsl(hzb_src.into()) });
+        let bits = ShaderBits { features, parts: gg2, debug: debug_mode(), optics: look.options.water_optics };
         let plain_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("water-cull"), bind_group_layouts: &[Some(&cull_bgl)], immediate_size: 0 });
         let hzb_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("water-cull-hzb"), bind_group_layouts: &[Some(&cull_bgl), Some(late_bgl)], immediate_size: 0 });
-        let cull_plain = compute(&plain_module, &plain_layout, "water_cull");
-        let cull_hzb = compute(&hzb_module, &hzb_layout, "water_cull");
 
         // The water pass.
         let fs = wgpu::ShaderStages::FRAGMENT;
@@ -1269,133 +1456,14 @@ impl WaterGpu {
                 entry(2, cs, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: false }, has_dynamic_offset: false, min_binding_size: None }),
             ],
         });
-        let ppr_src = {
-            let raw = crate::wgsl!("water_ppr.wgsl");
-            let body: std::borrow::Cow<'_, str> = if crate::look::shader_features().drs {
-                const DIMS_ANCHOR: &str = "    let dims = vec2<i32>(textureDimensions(p_depth));";
-                const DIMS_PATCH: &str = "    let alloc = vec2<i32>(textureDimensions(p_depth));\n    let dims = select(alloc, clamp(max(vec2<i32>(wu.wv_misc.zw), vec2<i32>(1)), vec2<i32>(1), alloc), wu.wv_misc.z > 0.5);";
-                const BUF_ANCHOR: &str = "    atomicMax(&p_buf[u32(q.y) * u32(dims.x) + u32(q.x)], v);";
-                const BUF_PATCH: &str = "    atomicMax(&p_buf[u32(q.y) * u32(alloc.x) + u32(q.x)], v);";
-                debug_assert!(raw.contains(DIMS_ANCHOR), "water_ppr.wgsl missing DRS dims anchor");
-                debug_assert!(raw.contains(BUF_ANCHOR), "water_ppr.wgsl missing DRS buf anchor");
-                std::borrow::Cow::Owned(raw.replacen(DIMS_ANCHOR, DIMS_PATCH, 1).replacen(BUF_ANCHOR, BUF_PATCH, 1))
-            } else {
-                std::borrow::Cow::Borrowed(raw)
-            };
-            format!("{common}\n{body}")
-        };
-        let ppr_module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("water_ppr.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(ppr_src.into()),
-        });
         let ppr_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("water-ppr"), bind_group_layouts: &[Some(&ppr_bgl)], immediate_size: 0 });
-        let ppr_pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("ppr_project"), layout: Some(&ppr_layout), module: &ppr_module, entry_point: Some("ppr_project"), compilation_options: Default::default(), cache: None });
-        let draw_src = draw_source(&common, &look.options);
-        let draw_module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("water.wgsl"), source: wgpu::ShaderSource::Wgsl(draw_src.into()) });
         let draw_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("water-draw"), bind_group_layouts: &[Some(&draw_bgl), Some(look.main_bind_group_layout())], immediate_size: 0 });
-        let make = |entry: &str, blend: Option<wgpu::BlendState>| {
-            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(entry),
-                layout: Some(&draw_layout),
-                vertex: wgpu::VertexState { module: &draw_module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
-                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: crate::DEPTH_FORMAT,
-                    depth_write_enabled: Some(false),
-                    depth_compare: Some(wgpu::CompareFunction::Greater),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: wgpu::MultisampleState { count: 1, ..Default::default() },
-                fragment: Some(wgpu::FragmentState {
-                    module: &draw_module,
-                    entry_point: Some(entry),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend, write_mask: wgpu::ColorWrites::ALL })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let submerged = {
-            let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("submerged-camera"),
-                layout: Some(&draw_layout),
-                vertex: wgpu::VertexState { module: &draw_module, entry_point: Some("uw_vs"), compilation_options: Default::default(), buffers: &[] },
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &draw_module, entry_point: Some("uw_fs"), compilation_options: Default::default(),
-                    // (`--no-waterline-meniscus`: no blend) the film's dry pixels darken the air's frame
-                    targets: &[Some(wgpu::ColorTargetState { format: look.output_format, blend: uw_fx_on(UW_FX_MENISCUS).then_some(wgpu::BlendState {
-                        color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add },
-                        alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
-                    }), write_mask: wgpu::ColorWrites::ALL })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            });
-            Some((pipeline, fld.clone()))
-        };
-        let draw_copy = make("fs_copy", None);
-        let premul = wgpu::BlendState {
-            color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add },
-            alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
-        };
-        let draw_blend = make("fs_blend", Some(premul));
-        // the spray off the breaking crests (water_spray.wgsl), after the sea in its pass.
-        let spray = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("water-spray"),
-            layout: Some(&draw_layout),
-            vertex: wgpu::VertexState { module: &draw_module, entry_point: Some("vs_wspray"), compilation_options: Default::default(), buffers: &[] },
-            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: crate::DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::Greater),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: wgpu::MultisampleState { count: 1, ..Default::default() },
-            fragment: Some(wgpu::FragmentState {
-                module: &draw_module,
-                entry_point: Some("fs_wspray"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: Some(premul), write_mask: wgpu::ColorWrites::ALL })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-        let vel_pipe = crate::look::shader_features().motion_vectors.then(|| {
-            let vel_src = velocity_source(&common);
-            let vel_module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("water_velocity.wgsl"),
-                source: wgpu::ShaderSource::Wgsl(vel_src.into()),
-            });
-            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("water-velocity"),
-                layout: Some(&draw_layout),
-                vertex: wgpu::VertexState { module: &vel_module, entry_point: Some("vs_vel"), compilation_options: Default::default(), buffers: &[] },
-                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: crate::DEPTH_FORMAT,
-                    depth_write_enabled: Some(false),
-                    depth_compare: Some(wgpu::CompareFunction::Greater),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: wgpu::MultisampleState { count: 1, ..Default::default() },
-                fragment: Some(wgpu::FragmentState {
-                    module: &vel_module,
-                    entry_point: Some("fs_vel"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState { format: crate::sky::vel_format(), blend: None, write_mask: wgpu::ColorWrites::ALL })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        });
+        let layouts = WaterLayouts { fft: fft_layout, spec: spec_layout, cull_plain: plain_layout, cull_hzb: hzb_layout, ppr: ppr_layout, draw: draw_layout };
+        let shape = WaterShape { bits, look: look.options, output_format: look.output_format };
+        let LabWaterPipes { fft: [fft_rows, fft_cols], spec: [spec_init, spec_ease], cull: [cull_plain, cull_hzb], ppr: ppr_pipe, submerged, draw: [draw_copy, draw_blend], spray, vel: vel_pipe } = water_pipes(d, &layouts, &shape);
+        let submerged = Some((submerged, fld.clone()));
+        // (the resident lab) what the pipelines are built again with.
+        let lab = crate::lab::enabled().then(|| (layouts, shape, crate::look::shader_features()));
         let sampler = |label: &str, mode: wgpu::AddressMode| {
             d.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some(label),
@@ -1521,6 +1589,7 @@ impl WaterGpu {
             slopes_on,
             gg2,
             water_optics: look.options.water_optics,
+            lab,
         }
     }
 
@@ -1582,6 +1651,13 @@ impl WaterGpu {
     /// The water clock (seconds), the time the spectrum and the collar run on.
     pub fn set_time(&self, t: f64) {
         self.state.lock().unwrap().time = Some(t);
+    }
+
+    /// (the live game's A/B jobs) Back to the world's clock after `set_time` and `set_always`.
+    pub fn release_clock(&self) {
+        let mut st = self.state.lock().unwrap();
+        st.time = None;
+        st.always = false;
     }
 
     /// (dry hulls) The floating hulls the sea is not drawn inside from now on (the
@@ -2329,7 +2405,7 @@ impl WaterGpu {
                 pass.set_viewport(0.0, 0.0, aw as f32, ah as f32, 0.0, 1.0);
                 pass.set_scissor_rect(0, 0, aw, ah);
             }
-            if !fogged {
+            if !fogged && crate::lab::toggle_u32("rest_meas", 0) & 128 == 0 {
                 pass.set_pipeline(if sea_copy { &self.draw_copy } else { &self.draw_blend });
                 pass.set_bind_group(0, &bg, &[]);
                 look.bind_main(&mut pass);

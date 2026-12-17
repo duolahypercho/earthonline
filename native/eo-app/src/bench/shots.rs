@@ -1021,7 +1021,8 @@ impl Io<'_> {
         if !self.agents.ready() {
             return json!({ "on": true, "ready": false, "errors": self.agents.errors });
         }
-        let sync = crate::last_switch("sync-capture").unwrap_or(false);
+        // (an A/B job's two sides start from one traffic: every step waited for)
+        let sync = crate::last_switch("sync-capture").unwrap_or_else(super::lab::Host::requested);
         if let Some(sim) = &mut self.agents.sim {
             sim.set_sync_capture(sync);
         }

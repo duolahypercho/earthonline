@@ -223,7 +223,7 @@ NAME_STREAM_RES = [
     (s, re.compile(r"(?:^|-)(?:" + "|".join(re.escape(w) for w in words.split()) + r")s?(?:-|$)")) for s, words in NAME_STREAMS
 ]
 # crates that build their own program, not eo-app
-OTHER_BINARIES = {"eo-server"}
+OTHER_BINARIES = {"eo-server", "eo-hot"}
 CRATE_STREAMS = {
     "eo-water": "WA", "eo-sky": "SK", "eo-farshore": "TE", "eo-hills": "TE", "eo-street": "ST",
     "eo-streetscape": "ST", "eo-structures": "BU", "eo-landmarks": "BU", "eo-props": "PR", "eo-kit": "BU",
@@ -794,7 +794,7 @@ def census_md(reg: dict, c: dict) -> str:
     ]
     for e in c["refused"]:
         out.append(f"| {e['feature']} | {' '.join(n for n in (e['on'], e['off']) if n)} | {', '.join(e['crates'])} | `{first_file(e)}` |")
-    out += ["", "## Another program's argument", "", "Names only `eo-server` reads, or eo-app passes to another program. Not eo-app switches.", "",
+    out += ["", "## Another program's argument", "", "Names only `eo-server` or `eo-hot` reads, or eo-app passes to another program. Not eo-app switches.", "",
             "| Feature | Forms | First file |", "| --- | --- | --- |"]
     for e in c["other_program"]:
         out.append(f"| {e['feature']} | {' '.join(n for n in (e['on'], e['off']) if n)} | `{first_file(e)}` |")

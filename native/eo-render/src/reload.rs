@@ -42,6 +42,27 @@ const MODULES: &[(&str, u8)] = &[
     ("props_yards.wgsl", PROPS),
     ("agents_draw.wgsl", AGENTS),
     ("agents_common.wgsl", AGENTS),
+    ("agents_dents.wgsl", AGENTS), // (`--car-damage`) agents_dents.rs
+    // (CM2) the car records: their look constants (eo-render car_records.rs)
+    (crate::car_records::MODULE, AGENTS),
+    // (CM8, `--car-wear`) the fleet bodies' baked masks, appended with the switch alone
+    ("car_wear.wgsl", AGENTS),
+    // (CM5) the glass records (eo-agents `automotive::glass`, `records::SHADER_SETS`)
+    ("car-glass.json", AGENTS),
+    // (CM6) the lamp records: their constants in `--car-lamp-master`'s blocks (records::SHADER_SETS)
+    ("car-lamps.json", AGENTS),
+    // (CM7) the wheels' and the floating calipers' records (`--car-wheel-master`)
+    ("car-wheels.json", AGENTS),
+    ("car-calipers.json", AGENTS),
+    // (CM9, `--car-decals`) the stickers' records (records::SHADER_SETS) and their code
+    ("car-decals.json", AGENTS),
+    ("car_decals.wgsl", AGENTS),
+    // (CM3, `--car-wear`) the age and dirt records (records::SHADER_SETS) and their code
+    ("car-age.json", AGENTS),
+    ("car_age.wgsl", AGENTS),
+    // (CM4) the layered paint's records (eo-agents car-paint.json, `records::SHADER_SETS`)
+    ("car-paint.json", AGENTS),
+    ("agents_car_paint.wgsl", AGENTS),
     ("rooms.wgsl", CITY),
     ("weathering.wgsl", CITY),
     ("facade_age.wgsl", CITY),
@@ -79,11 +100,13 @@ pub struct Compiler {
     city: [BindGroupLayout; 2],
     classes: Vec<(Pipe, Option<u32>, bool)>,
     glass: bool,
-    agents: Option<([BindGroupLayout; 3], bool, bool)>,
+    agents: Option<([BindGroupLayout; 3], bool, bool, bool)>, // (layouts, generated, cars only, `--car-damage` dents)
     props: Option<([BindGroupLayout; 3], String)>,
     material: BindGroupLayout,
     programs: HashMap<Key, Weak<Programs>>,
     assets: model::Assets,
+    /// (`EO_LIVE_GAME=1`) the play frame's own class recipe.
+    game: Option<crate::live_game::GameCompiler>,
 }
 
 #[derive(Default)]
@@ -103,6 +126,8 @@ pub struct Version {
     models: Vec<model::Model>,
     pub triangles: u64,
     pub rebuilt: Vec<&'static str>,
+    /// (`"target":"game"`) the real play frame's replacement pipelines.
+    pub game: Option<Arc<crate::live_game::GamePipes>>,
 }
 
 impl Compiler {
@@ -157,6 +182,7 @@ impl Compiler {
                     a.preview_layouts(),
                     a.preview_variant.0,
                     a.preview_variant.1,
+                    a.dents_on(),
                 )
             }),
             props: r
@@ -167,10 +193,26 @@ impl Compiler {
             device,
             programs: HashMap::new(),
             assets: model::Assets::new(r.queue.clone()),
+            game: r.live_game_compiler(),
         })
     }
 
+    /// Whether this game can take `"target":"game"` (`EO_LIVE_GAME=1`).
+    pub fn game_target(&self) -> bool {
+        self.game.is_some()
+    }
+
     pub fn build(&mut self, files: Sources, inputs: &[ModelInput]) -> Result<Version> {
+        self.build_for(files, inputs, false)
+    }
+
+    /// `game`: also compile the real play frame's pipelines (the city's classes
+    /// with their traced G-buffer twins by the start-up recipe; the sky and post,
+    /// whose preview pipelines share the frame's descriptors).
+    pub fn build_for(&mut self, files: Sources, inputs: &[ModelInput], game: bool) -> Result<Version> {
+        ensure!(!game || self.game.is_some(), "start the game with EO_LIVE_GAME=1 for target game");
+        let game_city = game && files.keys().any(|n| dependency(n).is_ok_and(|f| f & CITY != 0));
+        let game_files = files.clone();
         let mut mask = if inputs.is_empty() { 0 } else { MODEL };
         let mut fingerprints = vec![];
         for (name, src) in &files {
@@ -248,11 +290,42 @@ impl Compiler {
                 .collect::<Result<Vec<_>>>()
         })?;
         let triangles = models.iter().map(|m| m.triangles()).sum();
+        let game = if game {
+            let mut pipes = crate::live_game::GamePipes::default();
+            if game_city {
+                let g = self.game.as_ref().unwrap();
+                let overrides = game_files
+                    .into_iter()
+                    .filter(|(n, _)| dependency(n).is_ok_and(|f| f & CITY != 0))
+                    .collect();
+                let t0 = std::time::Instant::now();
+                let city = checked(&self.device, "game city", || {
+                    Ok(crate::shader_src::scoped(overrides, || g.city(&self.device)))
+                })?;
+                ensure!(city.is_some(), "this game draws the city without classes");
+                pipes.city = city;
+                pipes.rebuilt.push("game city");
+                eprintln!("live-game: city classes compiled in {:.0} ms", t0.elapsed().as_secs_f64() * 1e3);
+            }
+            pipes.sky = programs.iter().find_map(|p| p.sky.clone());
+            pipes.post = programs.iter().find_map(|p| p.post.clone());
+            if pipes.sky.is_some() {
+                pipes.rebuilt.push("game sky");
+            }
+            if pipes.post.is_some() {
+                pipes.rebuilt.push("game post");
+            }
+            rebuilt.extend(pipes.rebuilt.iter().copied());
+            Some(Arc::new(pipes))
+        } else {
+            None
+        };
         Ok(Version {
             programs,
             models,
             triangles,
             rebuilt,
+            game,
         })
     }
 
@@ -298,11 +371,11 @@ impl Compiler {
             rebuilt.push("model shader");
         }
         if mask & AGENTS != 0 {
-            let (layouts, generated, cars) = self
+            let (layouts, generated, cars, dents) = self
                 .agents
                 .as_ref()
                 .context("agent library still loading or unavailable")?;
-            let src = fixed_layout(|| crate::agents::compact_agent_source(*generated, *cars))?;
+            let src = fixed_layout(|| crate::agents_dents::splice_if(crate::agents::compact_agent_source(*generated, *cars), *dents))?;
             let buffer = wgpu::VertexBufferLayout {
                 array_stride: std::mem::size_of::<eo_agents::AgentVertex>() as u64,
                 attributes: &crate::agents::AgentPipes::ATTRS,

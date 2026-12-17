@@ -348,19 +348,26 @@ pub fn lamp_units_wgsl_with(on: bool) -> String {
 /// features of this process), and the luminaires' compile flag there.
 pub fn lamp_units_wgsl() -> String {
     let f = crate::look::shader_features();
-    let red = eo_sky::lights::rear_lamp_color();
+    // (`--car-lamp-master`) the records' rear set in eo-sky's place (car_lamp_master.rs, item 2)
+    let rear = crate::car_lamp_master::rear(crate::car_lamp_master::Rear {
+        tail_cd: eo_sky::lights::REAR_TAIL_CD,
+        stop_cd: eo_sky::lights::REAR_STOP_CD,
+        lens_m2: eo_sky::lights::REAR_LENS_AREA_M2,
+        red: eo_sky::lights::rear_lamp_color(),
+    });
+    let red = rear.red;
     format!(
         "{}const LUM_ON: bool = {};\nconst SG_ON: bool = {};\nconst SG_BIT: u32 = {SKY_SIGNAL_SPILL_BIT}u;\nconst SG_MARK: f32 = {SIGNAL_MARK:?};\nconst LT_REGISTERED: f32 = {REGISTERED_MARK:?};\n// (`--rear-lamps`) eo-sky lights `REAR_*`\nconst RL_ON: bool = {};\nconst RL_BIT: u32 = {SKY_REAR_LAMPS_BIT}u;\nconst RL_TAIL_CD: f32 = {:.3};\nconst RL_STOP_CD: f32 = {:.3};\nconst RL_REACH_LUX: f32 = {:.4};\nconst RL_INNER_DEG: f32 = {:.2};\nconst RL_OUTER_DEG: f32 = {:.2};\nconst RL_LENS_AREA_M2: f32 = {:.4};\nconst RL_LOW_BEAM_PEAK_CD: f32 = {:.1};\nconst RL_RED: vec3<f32> = vec3<f32>({:.5}, {:.5}, {:.5});\n",
         lamp_units_wgsl_with(f.lamp_units),
         f.luminaires,
         f.signal_spill,
         f.rear_lamps,
-        eo_sky::lights::REAR_TAIL_CD,
-        eo_sky::lights::REAR_STOP_CD,
+        rear.tail_cd,
+        rear.stop_cd,
         eo_sky::lights::REAR_REACH_LUX,
         eo_sky::lights::REAR_INNER_DEG,
         eo_sky::lights::REAR_OUTER_DEG,
-        eo_sky::lights::REAR_LENS_AREA_M2,
+        rear.lens_m2,
         eo_sky::photometry::LOW_BEAM_PEAK_CD,
         red[0],
         red[1],
@@ -1062,6 +1069,172 @@ impl PortalMeter {
     }
 }
 
+/// sky_lights.wgsl over sky_common.wgsl: the sea's, the street tile's, the shops', the cinematic
+/// lamps', the night photometry's, the lamp bounce's and the lamp units' parts.
+fn lights_source() -> String {
+    let sky_only = crate::wgsl!("sky_common.wgsl");
+    format!("{sky_only}\n{}\nconst LT_TILE_M: f32 = {:.1};\n{}{}{}", sea_wgsl(), eo_street::STREET_TILE_M, crate::shop_lights::wgsl(), cine_lamps_wgsl(crate::look::shader_features().cinematic) + &night_photometry_wgsl() + &lamp_bounce_wgsl() + &lamp_units_wgsl(), crate::look::sf_select(crate::wgsl!("sky_lights.wgsl")))
+}
+
+/// sky_recon.wgsl over the common look source.
+fn recon_source(common: &str) -> String {
+    format!("{common}\n{}", crate::look::sf_select(crate::wgsl!("sky_recon.wgsl")))
+}
+
+/// sky_bloom.wgsl with (`--cine-camera`) the camera model's prefilter compiled in or out (`SF_CAMERA`).
+fn bloom_source() -> String {
+    format!("{}\n{}\n{}", crate::wgsl!("sky_common.wgsl"), crate::cine_post::bloom_wgsl(crate::look::shader_features().camera), crate::look::sf_select(crate::wgsl!("sky_bloom.wgsl")))
+}
+
+/// The resolve's pipeline (`tsr`: with the temporal confidence target) and (`pre_aa`) its
+/// one-target pre-AA twin, from the resolve module `rm`.
+/// Whether the resolve's twin writing the post target as one more output is built
+/// (`resolve_post_pipe`, lab toggle `post_mrt`): in the lab, or with `EO_LAB_POST_MRT` set.
+fn post_mrt_built() -> bool {
+    crate::lab::enabled() || std::env::var_os("EO_LAB_POST_MRT").is_some()
+}
+
+/// (lab toggle `post_mrt`, default off) The resolve writes the non-history post target in the
+/// same pass (`resolve_post_pipe`) instead of a copy of the history after it: the same colour
+/// written to two targets of the same format, so the post target's bytes are the copy's.
+fn post_mrt_on() -> bool {
+    crate::lab::toggle_bool("post_mrt", false)
+}
+
+/// The resolve, (`pre_aa`) its pre-AA twin and (`post`) its twin with the post target as one more output.
+fn resolve_pipes(d: &wgpu::Device, layout: &wgpu::PipelineLayout, rm: &wgpu::ShaderModule, hdr_format: wgpu::TextureFormat, tsr: bool, pre_aa: bool, post: bool) -> (wgpu::RenderPipeline, Option<wgpu::RenderPipeline>, Option<wgpu::RenderPipeline>) {
+    let hdr = Some(wgpu::ColorTargetState { format: hdr_format, blend: None, write_mask: wgpu::ColorWrites::ALL });
+    let targets_tsr = [hdr.clone(), Some(wgpu::ColorTargetState { format: wgpu::TextureFormat::Rg8Unorm, blend: None, write_mask: wgpu::ColorWrites::ALL })];
+    let targets_tsr_post = [targets_tsr[0].clone(), targets_tsr[1].clone(), hdr.clone()];
+    let targets_std_post = [hdr.clone(), hdr.clone()];
+    let targets_std = [hdr];
+    let make = |label: &str, fs: &str, targets: &[Option<wgpu::ColorTargetState>]| {
+        d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(layout),
+            vertex: wgpu::VertexState { module: rm, entry_point: Some("resolve_vs"), compilation_options: Default::default(), buffers: &[] },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState { module: rm, entry_point: Some(fs), compilation_options: Default::default(), targets }),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    let resolve = if tsr { make("sky-resolve", "resolve_fs_tsr", &targets_tsr) } else { make("sky-resolve", "resolve_fs", &targets_std) };
+    let post = post.then(|| if tsr { make("sky-resolve-post", "resolve_fs_tsr_post", &targets_tsr_post) } else { make("sky-resolve-post", "resolve_fs_post", &targets_std_post) });
+    (resolve, pre_aa.then(|| make("sky-resolve-pre-aa", "resolve_fs_pre_aa", &targets_std)), post)
+}
+
+/// (the resident lab) The sky's pipelines built from its WGSL: the cloud volume and its
+/// reconstruction, the clouds' passes made from the volume module (clouds.rs), the resolve and
+/// its pre-AA twin, the bloom.
+pub(crate) struct LabSkyPipes {
+    volume: wgpu::ComputePipeline,
+    recon: wgpu::ComputePipeline,
+    clouds: [wgpu::ComputePipeline; 10],
+    resolve: wgpu::RenderPipeline,
+    resolve_pre_aa: Option<wgpu::RenderPipeline>,
+    resolve_post: Option<wgpu::RenderPipeline>,
+    bloom: [wgpu::ComputePipeline; 3],
+    /// the lights' gathers (lamps, agents, cluster, props, shops, rank; the streaks' picks).
+    lights: [wgpu::ComputePipeline; 6],
+    streaks: [Option<wgpu::ComputePipeline>; 2],
+    /// (`--screen-reflect`) the reflection pyramid's levels.
+    reflect: Option<[wgpu::ComputePipeline; 2]>,
+    /// the atmosphere tables: transmittance, multiple scattering, sky view; (`--spectral-sky`)
+    /// airmass and the spectral multiple scattering; the aerial-perspective volume.
+    atmo: [wgpu::ComputePipeline; 3],
+    atmo_spec: [wgpu::ComputePipeline; 3],
+    ap: wgpu::ComputePipeline,
+}
+
+impl SkyGpu {
+    /// (the resident lab) The sky's pipelines built again from the shader sources in force,
+    /// under the features it was made with, over its own layouts. None outside the lab.
+    pub(crate) fn lab_pipes_build(&self) -> Option<LabSkyPipes> {
+        let (features, hdr_format) = self.lab?;
+        let d = &self.device;
+        Some(crate::look::with_shader_features(features, || {
+            let module = |label: &str, src: String| crate::pipeline_threads::module(&d, Some(label), &src);
+            let layout = |label: &str, bgl: &wgpu::BindGroupLayout| d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: &[Some(bgl)], immediate_size: 0 });
+            let compute = |label: &str, l: &wgpu::PipelineLayout, m: &wgpu::ShaderModule, e: &str| {
+                d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(label), layout: Some(l), module: m, entry_point: Some(e), compilation_options: Default::default(), cache: None })
+            };
+            let common = crate::look::look_common_source();
+            let (vol_src, _) = crate::wgsl!("sky_volume.wgsl").split_once("// ---- noise module").expect("noise marker");
+            let vm = module("sky_volume.wgsl", volume_source(&common, vol_src));
+            let rcm = module("sky_recon.wgsl", recon_source(&common));
+            let rm = module("sky_resolve.wgsl", resolve_source(&common));
+            let bm = module("sky_bloom.wgsl", bloom_source());
+            let bl = layout("sky-bloom-layout", &self.bloom_bgl);
+            let lights_streaks;
+            let am = module("sky_atmo_luts.wgsl", format!("{}\n{}\n{}", crate::wgsl!("sky_common.wgsl"), crate::wgsl!("sky_atmo.wgsl"), crate::wgsl!("sky_atmo_luts.wgsl")));
+            let al = layout("sky-atmo-layout", &self.atmo_pipes[0].get_bind_group_layout(0));
+            let atmo_pipes = [compute("sky_atmo_trans", &al, &am, "at_trans_main"), compute("sky_atmo_ms", &al, &am, "at_ms_main"), compute("sky_atmo_view", &al, &am, "at_view_main")];
+            let atmo_spec_pipes = [compute("sky_atmo_airmass", &al, &am, "at_airmass_main"), compute("sky_atmo_ms_spec", &al, &am, "at_ms_spec_main"), compute("sky_atmo_ms_spec_bounce", &al, &am, "at_ms_spec_bounce_main")];
+            let ap_pipe = compute("sky_atmo_ap", &layout("sky-ap-layout", &self.ap_pipe.get_bind_group_layout(0)), &am, "at_ap_main");
+            let (resolve, resolve_pre_aa, resolve_post) = resolve_pipes(d, &layout("sky-resolve-layout", &self.resolve_bgl), &rm, hdr_format, self.tsr_compiled, self.resolve_pre_aa_pipe.is_some(), self.resolve_post_pipe.is_some());
+            LabSkyPipes {
+                volume: compute("sky_volume", &layout("sky-volume-layout", &self.volume_bgl), &vm, "vol_main"),
+                recon: compute("sky_recon", &layout("sky-recon-layout", &self.recon_bgl), &rcm, "rc_main"),
+                clouds: self.clouds.lab_pipes_build(d, &vm),
+                resolve,
+                resolve_pre_aa,
+                resolve_post,
+                bloom: [compute("bloom_prefilter", &bl, &bm, "bloom_prefilter"), compute("bloom_down", &bl, &bm, "bloom_down"), compute("bloom_up", &bl, &bm, "bloom_up")],
+                lights: {
+                    let lm = module("sky_lights.wgsl", lights_source());
+                    let ll = layout("sky-lights-layout", &self.lights_pipes[0].get_bind_group_layout(0));
+                    let streaks = [self.streaks_pipe.as_ref().map(|_| "lights_streaks"), self.lamp_streaks_pipe.as_ref().map(|_| "lights_lamp_streaks")];
+                    lights_streaks = streaks.map(|e| e.map(|e| compute(e, &ll, &lm, e)));
+                    ["lights_lamps", "lights_agents", "lights_cluster", "lights_props", "lights_shops", "lights_rank"].map(|e| compute(e, &ll, &lm, e))
+                },
+                streaks: lights_streaks,
+                reflect: self.reflect.as_ref().map(|r| r.lab_pipes_build(d)),
+                atmo: atmo_pipes,
+                atmo_spec: atmo_spec_pipes,
+                ap: ap_pipe,
+            }
+        }))
+    }
+
+    /// (the resident lab) Draw with `p` from now on; returns the pipelines drawn with until now.
+    pub(crate) fn lab_pipes_swap(&mut self, p: LabSkyPipes) -> LabSkyPipes {
+        use std::mem::replace as r;
+        LabSkyPipes {
+            volume: r(&mut self.volume_pipe, p.volume),
+            recon: r(&mut self.recon_pipe, p.recon),
+            clouds: self.clouds.lab_pipes_swap(p.clouds),
+            resolve: r(&mut self.resolve_pipe, p.resolve),
+            resolve_pre_aa: r(&mut self.resolve_pre_aa_pipe, p.resolve_pre_aa),
+            resolve_post: r(&mut self.resolve_post_pipe, p.resolve_post),
+            bloom: r(&mut self.bloom_pipes, p.bloom),
+            lights: r(&mut self.lights_pipes, p.lights),
+            streaks: {
+                let [a, b] = p.streaks;
+                let keep = |slot: &mut Option<wgpu::ComputePipeline>, n: Option<wgpu::ComputePipeline>| match (n, slot.as_mut()) {
+                    (Some(n), Some(s)) => Some(r(s, n)),
+                    (n, _) => n,
+                };
+                [keep(&mut self.streaks_pipe, a), keep(&mut self.lamp_streaks_pipe, b)]
+            },
+            reflect: match (p.reflect, self.reflect.as_mut()) {
+                (Some(n), Some(rp)) => Some(rp.lab_pipes_swap(n)),
+                (n, _) => n,
+            },
+            atmo: {
+                // the tables are kept while the medium and sun hold: made again with the new passes.
+                let s = self.state.get_mut().unwrap();
+                (s.atmo_built, s.atmo_view_built, s.ap_built) = (None, None, None);
+                r(&mut self.atmo_pipes, p.atmo)
+            },
+            atmo_spec: r(&mut self.atmo_spec_pipes, p.atmo_spec),
+            ap: r(&mut self.ap_pipe, p.ap),
+        }
+    }
+}
+
 /// The resolve's source after the common look source: (`// sf:ESCALATORS`) the running belts'
 /// step motion (escalators.rs `wgsl_motion`), then sky_resolve.wgsl, with the frame's features.
 pub(crate) fn resolve_source(common: &str) -> String {
@@ -1639,6 +1812,8 @@ pub struct SkyGpu {
     /// (`--metalfx`, or compiled alongside `--tsr`/`--taa-polish` for live switching) 1-target
     /// pre-AA HDR atmosphere/lighting resolve (`resolve_fs_pre_aa`). `None` on `medium`.
     resolve_pre_aa_pipe: Option<wgpu::RenderPipeline>,
+    /// (lab toggle `post_mrt`) the resolve with the post target as one more output (`post_mrt_built`).
+    resolve_post_pipe: Option<wgpu::RenderPipeline>,
     bloom_bgl: wgpu::BindGroupLayout,
     bloom_pipes: [wgpu::ComputePipeline; 3],
     bloom_levels: Vec<wgpu::Buffer>,
@@ -1680,6 +1855,9 @@ pub struct SkyGpu {
     pub bytes: u64,
     /// (`--screen-reflect`) the histories' mip chain's pipelines (sky_reflect.rs), with SF_SCREEN_REFLECT compiled in.
     reflect: Option<crate::sky_reflect::ReflectPyramid>,
+    /// (the resident lab) the features the sky was made with and the HDR format: what its
+    /// pipelines are built again with (`lab_pipes_build`); None outside the lab.
+    lab: Option<(crate::look::ShaderFeatures, wgpu::TextureFormat)>,
     /// Whether `SF_TSR` was compiled into `resolve_pipe` / `resolve_bgl` at construction.
     tsr_compiled: bool,
     /// Whether `SF_DRS` was compiled into this `SkyGpu`'s shaders at construction.
@@ -1955,7 +2133,7 @@ impl SkyGpu {
         let depth2 = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false };
         let store = |format| wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format, view_dimension: wgpu::TextureViewDimension::D2 };
         let samp = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
-        let module = |label: &str, src: String| d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(src.into()) });
+        let module = |label: &str, src: String| crate::pipeline_threads::module(&d, Some(label), &src);
         let layout = |label: &str, bgl: &wgpu::BindGroupLayout| d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: &[Some(bgl)], immediate_size: 0 });
         let compute = |label: &str, l: &wgpu::PipelineLayout, m: &wgpu::ShaderModule, e: &str| {
             d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(label), layout: Some(l), module: m, entry_point: Some(e), compilation_options: Default::default(), cache: None })
@@ -1968,7 +2146,7 @@ impl SkyGpu {
         });
         let sky_only = crate::wgsl!("sky_common.wgsl");
         // (`--supermarket`) the market's practicals' blocks (`// sf:SUPERMARKET`) with its code compiled in.
-        let lm = module("sky_lights.wgsl", format!("{sky_only}\n{}\nconst LT_TILE_M: f32 = {:.1};\n{}{}{}", sea_wgsl(), eo_street::STREET_TILE_M, crate::shop_lights::wgsl(), cine_lamps_wgsl(crate::look::shader_features().cinematic) + &night_photometry_wgsl() + &lamp_bounce_wgsl() + &lamp_units_wgsl(), crate::look::sf_select(crate::wgsl!("sky_lights.wgsl"))));
+        let lm = module("sky_lights.wgsl", lights_source());
         let ll = layout("sky-lights-layout", &lights_bgl);
         let lights_pipes = [
             compute("lights_lamps", &ll, &lm, "lights_lamps"),
@@ -2225,7 +2403,7 @@ impl SkyGpu {
                 entry(9, cs, samp),
             ],
         });
-        let rcm = module("sky_recon.wgsl", format!("{common}\n{}", crate::look::sf_select(crate::wgsl!("sky_recon.wgsl"))));
+        let rcm = module("sky_recon.wgsl", recon_source(&common));
         let recon_pipe = compute("sky_recon", &layout("sky-recon-layout", &recon_bgl), &rcm, "rc_main");
 
         // Resolve.
@@ -2262,48 +2440,8 @@ impl SkyGpu {
             entries: &resolve_entries,
         });
         let rm = module("sky_resolve.wgsl", resolve_source(&common));
-        let resolve_targets_tsr = [
-            Some(wgpu::ColorTargetState { format: init.hdr_format, blend: None, write_mask: wgpu::ColorWrites::ALL }),
-            Some(wgpu::ColorTargetState { format: wgpu::TextureFormat::Rg8Unorm, blend: None, write_mask: wgpu::ColorWrites::ALL }),
-        ];
-        let resolve_targets_std = [
-            Some(wgpu::ColorTargetState { format: init.hdr_format, blend: None, write_mask: wgpu::ColorWrites::ALL }),
-        ];
         let resolve_layout = layout("sky-resolve-layout", &resolve_bgl);
-        let resolve_pipe = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("sky-resolve"),
-            layout: Some(&resolve_layout),
-            vertex: wgpu::VertexState { module: &rm, entry_point: Some("resolve_vs"), compilation_options: Default::default(), buffers: &[] },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &rm,
-                entry_point: Some(if tsr_compiled { "resolve_fs_tsr" } else { "resolve_fs" }),
-                compilation_options: Default::default(),
-                targets: if tsr_compiled { &resolve_targets_tsr } else { &resolve_targets_std },
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-        let resolve_pre_aa_pipe = (sf_init.metalfx || sf_init.tsr || sf_init.taa_polish).then(|| {
-            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("sky-resolve-pre-aa"),
-                layout: Some(&resolve_layout),
-                vertex: wgpu::VertexState { module: &rm, entry_point: Some("resolve_vs"), compilation_options: Default::default(), buffers: &[] },
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &rm,
-                    entry_point: Some("resolve_fs_pre_aa"),
-                    compilation_options: Default::default(),
-                    targets: &resolve_targets_std,
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        });
+        let (resolve_pipe, resolve_pre_aa_pipe, resolve_post_pipe) = resolve_pipes(d, &resolve_layout, &rm, init.hdr_format, tsr_compiled, sf_init.metalfx || sf_init.tsr || sf_init.taa_polish, post_mrt_built());
         let metalfx_supported = crate::metalfx::supports_device(d);
 
         // Bloom.
@@ -2326,10 +2464,7 @@ impl SkyGpu {
             usage: wgpu::BufferUsages::STORAGE,
         });
         // (`--cine-camera`) the camera model's prefilter compiled in or out (`SF_CAMERA`) and its constants.
-        let bm = module(
-            "sky_bloom.wgsl",
-            format!("{sky_only}\n{}\n{}", crate::cine_post::bloom_wgsl(crate::look::shader_features().camera), crate::look::sf_select(crate::wgsl!("sky_bloom.wgsl"))),
-        );
+        let bm = module("sky_bloom.wgsl", bloom_source());
         let bl = layout("sky-bloom-layout", &bloom_bgl);
         let bloom_pipes = [compute("bloom_prefilter", &bl, &bm, "bloom_prefilter"), compute("bloom_down", &bl, &bm, "bloom_down"), compute("bloom_up", &bl, &bm, "bloom_up")];
         let bloom_levels = (0..bloom_level_count()).map(|_| buffer("sky-bloom-level", 16, uni)).collect();
@@ -2493,6 +2628,7 @@ impl SkyGpu {
             resolve_bgl,
             resolve_pipe,
             resolve_pre_aa_pipe,
+            resolve_post_pipe,
             bloom_bgl,
             bloom_pipes,
             bloom_levels,
@@ -2591,6 +2727,7 @@ impl SkyGpu {
             }),
             bytes,
             reflect: crate::look::shader_features().screen_reflect.then(|| crate::sky_reflect::ReflectPyramid::new(d)),
+            lab: crate::lab::enabled().then_some((sf_init, init.hdr_format)),
             tsr_compiled,
             drs_compiled,
             metalfx_supported,
@@ -5086,18 +5223,27 @@ impl SkyGpu {
                 parity,
             })
         } else {
+            // (lab toggle `post_mrt`) the resolve writes the post target too: no copy after the pass.
+            let post_mrt = match (&self.resolve_post_pipe, o.needs_post_hdr() && post_mrt_on()) {
+                (Some(p), true) => {
+                    let v = t.post_hdr.get_or_insert_with(|| {
+                        let v = make_post_hdr(&self.device, t.size, t.hdr_format);
+                        t.bytes += t.size.0 as u64 * t.size.1 as u64 * 8;
+                        v
+                    });
+                    Some((p, v.clone()))
+                }
+                _ => None,
+            };
             {
-                let color_tsr = t.tsr_conf.as_ref().map(|c| [
-                    Some(wgpu::RenderPassColorAttachment { view: &t.hist[parity], depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } }),
-                    Some(wgpu::RenderPassColorAttachment { view: &c[parity], depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } }),
-                ]);
-                let color_std = [
-                    Some(wgpu::RenderPassColorAttachment { view: &t.hist[parity], depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } }),
-                ];
-                let color_attachments: &[Option<wgpu::RenderPassColorAttachment>] = match &color_tsr {
-                    Some(a) => a,
-                    None => &color_std,
-                };
+                let mut color_attachments = vec![Some(wgpu::RenderPassColorAttachment { view: &t.hist[parity], depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })];
+                if let Some(c) = &t.tsr_conf {
+                    color_attachments.push(Some(wgpu::RenderPassColorAttachment { view: &c[parity], depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } }));
+                }
+                if let Some((_, v)) = &post_mrt {
+                    color_attachments.push(Some(wgpu::RenderPassColorAttachment { view: v, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } }));
+                }
+                let color_attachments = &color_attachments[..];
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("sky-resolve"),
                     color_attachments,
@@ -5106,13 +5252,13 @@ impl SkyGpu {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                pass.set_pipeline(&self.resolve_pipe);
+                pass.set_pipeline(post_mrt.as_ref().map_or(&self.resolve_pipe, |(p, _)| *p));
                 pass.set_bind_group(0, &sb.resolve[parity], &[]);
                 pass.draw(0..3, 0..1);
             }
             // Copy resolved history into the non-history `post_hdr` target when wire overlays, DoF,
             // Motion Blur, or TAAU are active so downstream passes never contaminate next frame's TAA history.
-            if o.needs_post_hdr() {
+            if o.needs_post_hdr() && post_mrt.is_none() {
                 let post_view = t.post_hdr.get_or_insert_with(|| {
                     let v = make_post_hdr(&self.device, t.size, t.hdr_format);
                     t.bytes += t.size.0 as u64 * t.size.1 as u64 * 8;

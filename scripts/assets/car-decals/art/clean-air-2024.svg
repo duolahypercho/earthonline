@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="70mm" viewBox="0 0 100 70">
+  <!-- Earth Online CM9: original generic sticker art, millimetres at real size (scripts/assets/car-decals/make_art.py) -->
+  <rect class="ground" x="0" y="0" width="100" height="70" rx="4" fill="#7A2236"/>
+  <rect class="ink" x="2.5" y="2.5" width="95" height="65" rx="3" fill="#FFFFFF"/>
+  <rect class="ground" x="4" y="4" width="92" height="62" rx="2.2" fill="#7A2236"/>
+  <polygon class="ink" points="50,9.8 62,21 60,33.6 50,42 40,33.6 38,21" fill="#FFFFFF"/>
+  <path class="ink" d="M50 16.8 L50 46.2" fill="none" stroke="#7A2236" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path class="ink" d="M21.415 52.844 L20.968 52.379 L20.463 52.058 L19.923 51.894 L19.37 51.894 L18.829 52.058 L18.324 52.379 L17.877 52.844 L17.508 53.43 L17.231 54.114 L17.06 54.865 L17.003 55.65 L17.06 56.435 L17.231 57.186 L17.508 57.87 L17.877 58.456 L18.324 58.921 L18.829 59.242 L19.37 59.406 L19.923 59.406 L20.463 59.242 L20.968 58.921 L21.415 58.456" fill="none" stroke="#FFFFFF" stroke-width="1.547" stroke-linecap="round" stroke-linejoin="round"/>
+  <path class="ink" d="M25.713 51.873 L25.713 59.426 L30.245 59.426" fill="none" stroke="#FFFFFF" stroke-width="1.547" stroke-linecap="round" stroke-linejoin="round"/>
+  <path class="ink" d="M38.577 51.873 L33.794 51.873 L33.794 59.426 L38.577 59.426" fill="none" stroke="#FFFFFF" stroke-width="1.547" stroke-linecap="round" stroke-linejoin="round"/>
+  <path class="ink" d="M33.794 55.65 L37.57 55.65" fill="none" stroke="#FFFFFF" stroke-width="1.547" stroke-linecap="round" stroke-linejoin="round"/>
+  <path class="ink" d="M42.126 59.426 L44.896 51.873 L47.665 59.426" fill="none" stroke="#FFFFFF" stroke-width="1.547" stroke-linecap="round" stroke-linejoin="round"/>
+  <path class="ink" d="M43.07 56.909 L46.721 56.909" fill="none" stroke="#FFFFFF" stroke-width="1.547" stroke-linecap="round" stroke-linejoin="round"/>
+  <path class="ink" d="M51.214 59.426 L51.214 51.873 L56.501 59.426 L56.501 51.873" fill="none" stroke="#FFFFFF" stroke-width="1.547" stroke-linecap="round" stroke-linejoin="round"/>
+  <path class="ink" d="M65.325 59.426 L68.095 51.873 L70.864 59.426" fill="none" stroke="#FFFFFF" stroke-width="1.547" stroke-linecap="round" stroke-linejoin="round"/>
+  <path class="ink" d="M66.269 56.909 L69.92 56.909" fill="none" stroke="#FFFFFF" stroke-width="1.547" stroke-linecap="round" stroke-linejoin="round"/>
+  <path class="ink" d="M74.413 59.426 L74.413 51.873" fill="none" stroke="#FFFFFF" stroke-width="1.547" stroke-linecap="round" stroke-linejoin="round"/>
+  <path class="ink" d="M77.962 59.426 L77.962 51.873 L80.983 51.873 L81.402 51.918 L81.802 52.048 L82.167 52.258 L82.48 52.54 L82.728 52.881 L82.899 53.265 L82.986 53.677 L82.986 54.098 L82.899 54.51 L82.728 54.895 L82.48 55.235 L82.167 55.517 L81.802 55.728 L81.402 55.858 L80.983 55.902 L77.962 55.902" fill="none" stroke="#FFFFFF" stroke-width="1.547" stroke-linecap="round" stroke-linejoin="round"/>
+  <path class="ink" d="M80.731 55.902 L83.123 59.426" fill="none" stroke="#FFFFFF" stroke-width="1.547" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

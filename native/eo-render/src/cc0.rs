@@ -1932,6 +1932,11 @@ impl Cc0Gpu {
         self.res.get().map(|r| &r.decals)
     }
 
+    /// The per-material and per-layer tables (`finish`), once attached: the A/B of a set swaps rows.
+    pub fn table_buffers(&self) -> Option<(&wgpu::Buffer, &wgpu::Buffer)> {
+        self.res.get().map(|r| (&r.mats, &r.layers))
+    }
+
     /// Allocate the arrays, tables and decal buffers (the caller rebinds group 0).
     pub fn attach(&self, d: &wgpu::Device, material_count: usize) -> u64 {
         if self.res.get().is_some() {

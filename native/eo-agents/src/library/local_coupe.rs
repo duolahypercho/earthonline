@@ -14,6 +14,7 @@ pub mod workshop;
 pub mod instruments;
 pub(crate) use optics::filtered_layer;
 
+#[derive(Clone)]
 pub struct LocalCoupe {
     bytes: Vec<u8>,
     textures: bool,

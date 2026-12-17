@@ -137,6 +137,8 @@ pub const GI_Z_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 const G_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 /// The history's moments: frame count, the filter guide's mean and mean square.
 const MOMENTS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
+/// The filter's 3 x 3 variance sum of the guide (the moments do not change between passes).
+const VAR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 /// The pass's tunables. Defaults are the stage R1 prototype's;
 /// the traced scene's own are `rt_scene::RtSceneConfig`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -416,6 +418,10 @@ impl RtGi {
         let mut trace_entries = vec![e(4, store(GI_FORMAT)), e(5, store(G_FORMAT))];
         let mut temporal_entries = vec![e(0, tex), e(1, tex), e(2, tex), e(3, tex), e(8, tex), e(4, store(GI_FORMAT)), e(5, store(MOMENTS_FORMAT))];
         let mut filter_entries = vec![e(0, tex), e(1, tex), e(2, tex), e(4, store(GI_FORMAT)), e(7, ubuf)];
+        temporal_entries.push(e(11, store(wgpu::TextureFormat::R32Float)));
+        filter_entries.push(e(12, tex));
+        // The 3 x 3 variance sum: written by the first pass, read by the rest.
+        filter_entries.extend([e(13, store(VAR_FORMAT)), e(14, tex)]);
         if directional {
             let moment = e(6, store(wgpu::TextureFormat::Rg32Float));
             trace_entries.push(moment);
@@ -484,7 +490,14 @@ impl RtGi {
         let g = [target(d, "rt-gi-g0", size, G_FORMAT, s), target(d, "rt-gi-g1", size, G_FORMAT, s)];
         let hist = [target(d, "rt-gi-hist0", size, GI_FORMAT, s), target(d, "rt-gi-hist1", size, GI_FORMAT, s)];
         let cnt = [target(d, "rt-gi-moments0", size, MOMENTS_FORMAT, s), target(d, "rt-gi-moments1", size, MOMENTS_FORMAT, s)];
-        let ping = [target(d, "rt-gi-a", size, GI_FORMAT, s), target(d, "rt-gi-b", size, GI_FORMAT, s)];
+        // The temporal dispatch finishes reading the raw trace before the
+        // first filter writes. Reuse it and spend half the saved space on
+        // the shared f32 sky term, leaving both histories untouched.
+        let ping = [cur.clone(), target(d, "rt-gi-b", size, GI_FORMAT, s)];
+        let sky = target(d, "rt-gi-sky", size, wgpu::TextureFormat::R32Float, s);
+        let var = target(d, "rt-gi-variance", size, VAR_FORMAT, s);
+        // bound where a pass neither writes nor reads the variance sum
+        let var_stand_in = target(d, "rt-gi-variance-stand-in", (1, 1), VAR_FORMAT, s);
         let out = target(d, "rt-gi", size, GI_FORMAT, s);
         let z_format = if self.directional { wgpu::TextureFormat::Rg32Float } else { GI_Z_FORMAT };
         let z = target(d, "rt-gi-z", size, z_format, s);
@@ -501,6 +514,7 @@ impl RtGi {
         });
         let temporal = [0, 1].map(|p| {
             let mut entries = vec![be(0, T(&cur)), be(1, T(&g[p])), be(2, T(&g[1 - p])), be(3, T(&hist[1 - p])), be(8, T(&cnt[1 - p])), be(4, T(&hist[p])), be(5, T(&cnt[p]))];
+            entries.push(be(11, T(&sky)));
             if let Some(pair) = &angular {
                 entries.extend([be(6, T(&pair[p])), be(9, T(&z)), be(10, T(&pair[1 - p]))]);
             }
@@ -513,6 +527,10 @@ impl RtGi {
             for k in 0..passes {
                 let dst = if k + 1 == passes { &out } else { &ping[k % 2] };
                 let mut entries = vec![be(0, T(src)), be(1, T(&g[p])), be(2, T(&cnt[p])), be(4, T(dst)), be(6, T(&z)), be(7, self.step_bufs[k].as_entire_binding())];
+                entries.push(be(12, T(&sky)));
+                // The first pass writes the variance sum; the later passes read it.
+                let (var_out, var_in) = if k == 0 { (&var, &var_stand_in) } else { (&var_stand_in, &var) };
+                entries.extend([be(13, T(var_out)), be(14, T(var_in))]);
                 if let Some(pair) = &angular {
                     entries.push(be(9, T(&pair[p])));
                 }
@@ -522,7 +540,7 @@ impl RtGi {
             v
         });
         let px = size.0 as u64 * size.1 as u64;
-        let bytes = px * (8 + 2 * 16 + 2 * 8 + 2 * 16 + 2 * 8 + 8 + 4 + if self.directional { 20 } else { 0 });
+        let bytes = px * (8 + 2 * 16 + 2 * 8 + 2 * 16 + 8 + 4 + 8 + 4 + 4 + if self.directional { 20 } else { 0 });
         Targets { size, gi_view: out, z_view: z, trace, temporal, atrous, bytes }
     }
 
@@ -680,6 +698,10 @@ impl RtGi {
 }
 
 #[cfg(test)]
+#[path = "rt_gi_bench.rs"]
+mod bench;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -811,6 +833,20 @@ mod tests {
     #[test]
     fn screen_trace_importance_guidance_and_variance_denoiser_validate_on_and_off() {
         let variants = [
+            (
+                "non_directional_gi_sky_guide",
+                crate::look::ShaderFeatures {
+                    rt_gi: true,
+                    radiance_cache: true,
+                    rt_refine: true,
+                    underwater_gi_atten: true,
+                    hybrid_reflect: true,
+                    interior_volumes: true,
+                    station_patina: true,
+                    surface_lighting: false,
+                    ..crate::look::ShaderFeatures::ALL
+                },
+            ),
             ("rt_gi_only", crate::look::ShaderFeatures { rt_gi: true, ..crate::look::ShaderFeatures::NONE }),
             ("rt_gi_rc", crate::look::ShaderFeatures { rt_gi: true, radiance_cache: true, ..crate::look::ShaderFeatures::NONE }),
             (

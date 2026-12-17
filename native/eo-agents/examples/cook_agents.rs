@@ -1,6 +1,9 @@
 //! Cook (or read from the cache) the agent library and print what is in it.
 //!
 //!   cargo run --release -p eo-agents --example cook_agents -- --scale-report
+//!
+//! `--gltf-maps` cooks the vehicles' glTF materials and maps (`--car-detail`: the far bodies);
+//! `--replace PATH_IN_TREE=FILE` cooks FILE in place of a vehicle file (never cached).
 
 use anyhow::{Context, Result, bail, ensure};
 use eo_agents::catalog::AgentsJs;
@@ -138,11 +141,18 @@ fn main() -> Result<()> {
     let mut opts = CookOptions::default();
     let mut measure = false;
     let mut test_character = None;
+    let mut replaced = std::collections::BTreeMap::new();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--no-cache" => cache = None,
             "--scale-report" => measure = true,
             "--car-detail" => opts.far_body = true,
+            "--gltf-maps" => opts.gltf_materials = true,
+            "--replace" => {
+                let pair = args.next().context("--replace takes PATH_IN_TREE=FILE")?;
+                let (rel, file) = pair.split_once('=').context("--replace takes PATH_IN_TREE=FILE")?;
+                replaced.insert(rel.to_string(), std::path::PathBuf::from(file));
+            }
             "--test-character" => {
                 test_character = Some(
                     args.next()
@@ -157,7 +167,7 @@ fn main() -> Result<()> {
         "--test-character requires --scale-report"
     );
     let people = PeopleSource::from_env();
-    let mut lib = Library::load_opts(&paths.repo_root, cache.as_deref(), &people, opts)?;
+    let mut lib = Library::load_replacing(&paths.repo_root, cache.as_deref(), &people, opts, &replaced)?;
     if let Some(id) = test_character {
         lib.install_test_player(&Selection::from_env(id, None)?)?;
     }

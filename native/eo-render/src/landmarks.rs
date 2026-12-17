@@ -2166,8 +2166,99 @@ fn wire_box_in_frustum(min: [f32; 3], max: [f32; 3], planes: &[[f32; 4]; 6]) -> 
     true
 }
 
+/// The members' draw and (`BridgeFeatures::wires`) overlay.
+type WirePipes = (wgpu::RenderPipeline, Option<wgpu::RenderPipeline>);
+
+/// The members' pipelines, from the WGSL in force (`LandmarksGpu::new`, and again in the
+/// resident lab: `lab_pipes_build`).
+fn wire_pipelines(d: &wgpu::Device, draw_bgl: &wgpu::BindGroupLayout, main_bgl: &wgpu::BindGroupLayout, bgl: &wgpu::BindGroupLayout, sample_count: u32) -> WirePipes {
+    let round = ROUND_WIRES.load(std::sync::atomic::Ordering::Relaxed);
+    // (`BridgeFeatures::wire_sky`) the overlay's aerial sky colours per vertex.
+    let sky_vertex = eo_landmarks::suspension::features().wire_sky;
+    let mut joints = false;
+    for flag in std::env::args() {
+        match flag.as_str() {
+            "--bridge-wire-joints" => joints = true,
+            "--no-bridge-wire-joints" => { joints = false; break; }
+            _ => {}
+        }
+    }
+    let src = format!("{}\nconst LM_WIRE_JOINTS: bool = {joints};\nconst LM_WIRE_ROUND: bool = {round};\nconst LM_WIRE_AERIAL_VERTEX: bool = {sky_vertex};\n{}", crate::look::city_shader_source_wire(), crate::wgsl!("landmarks_wire.wgsl"));
+    let module = crate::pipeline_threads::module(d, Some("landmarks_wire.wgsl"), &src);
+    let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("landmark-wires-layout"), bind_group_layouts: &[Some(draw_bgl), Some(main_bgl), Some(bgl)], immediate_size: 0 });
+    let attrs = [
+        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
+        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32, offset: 12, shader_location: 1 },
+        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 16, shader_location: 2 },
+        wgpu::VertexAttribute { format: wgpu::VertexFormat::Uint32, offset: 28, shader_location: 3 },
+        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 32, shader_location: 4 },
+        wgpu::VertexAttribute { format: wgpu::VertexFormat::Unorm8x4, offset: 44, shader_location: 5 },
+        wgpu::VertexAttribute { format: wgpu::VertexFormat::Uint32, offset: 48, shader_location: 6 },
+    ];
+    let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("landmark-wires"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("lm_wire_vs"),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<WireVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attrs })],
+        },
+        primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: crate::DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Greater),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState { count: sample_count, ..Default::default() },
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("lm_wire_fs"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    // the overlay: one sample (the resolved frame), the same groups and vertices.
+    let overlay = eo_landmarks::suspension::features().wires.then(|| {
+        d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("landmark-wires-overlay"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("lm_wire2_vs"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<WireVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attrs })],
+            },
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: crate::DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Greater),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState { count: 1, ..Default::default() },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("lm_wire2_fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::COLOR })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    });
+    (pipeline, overlay)
+}
+
 /// The wire members on the GPU.
 pub struct LandmarksGpu {
+    /// (the resident lab) the pipelines' builder.
+    lab: Option<Box<dyn Fn() -> WirePipes + Send + Sync>>,
     vbuf: wgpu::Buffer,
     ibuf: wgpu::Buffer,
     index_count: u32,
@@ -2238,86 +2329,12 @@ impl LandmarksGpu {
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&lin) },
             ],
         });
-        let round = ROUND_WIRES.load(std::sync::atomic::Ordering::Relaxed);
-        // (`BridgeFeatures::wire_sky`) the overlay's aerial sky colours per vertex.
-        let sky_vertex = eo_landmarks::suspension::features().wire_sky;
-        let mut joints = false;
-        for flag in std::env::args() {
-            match flag.as_str() {
-                "--bridge-wire-joints" => joints = true,
-                "--no-bridge-wire-joints" => { joints = false; break; }
-                _ => {}
-            }
-        }
-        let src = format!("{}\nconst LM_WIRE_JOINTS: bool = {joints};\nconst LM_WIRE_ROUND: bool = {round};\nconst LM_WIRE_AERIAL_VERTEX: bool = {sky_vertex};\n{}", crate::look::city_shader_source_wire(), crate::wgsl!("landmarks_wire.wgsl"));
-        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("landmarks_wire.wgsl"), source: wgpu::ShaderSource::Wgsl(src.into()) });
-        let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("landmark-wires-layout"), bind_group_layouts: &[Some(w.draw_bgl), Some(w.main_bgl), Some(&bgl)], immediate_size: 0 });
-        let attrs = [
-            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
-            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32, offset: 12, shader_location: 1 },
-            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 16, shader_location: 2 },
-            wgpu::VertexAttribute { format: wgpu::VertexFormat::Uint32, offset: 28, shader_location: 3 },
-            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 32, shader_location: 4 },
-            wgpu::VertexAttribute { format: wgpu::VertexFormat::Unorm8x4, offset: 44, shader_location: 5 },
-            wgpu::VertexAttribute { format: wgpu::VertexFormat::Uint32, offset: 48, shader_location: 6 },
-        ];
-        let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("landmark-wires"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("lm_wire_vs"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<WireVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attrs })],
-            },
-            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: crate::DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::Greater),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: wgpu::MultisampleState { count: w.sample_count, ..Default::default() },
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("lm_wire_fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-        // the overlay: one sample (the resolved frame), the same groups and vertices.
-        let overlay = eo_landmarks::suspension::features().wires.then(|| {
-            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("landmark-wires-overlay"),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some("lm_wire2_vs"),
-                    compilation_options: Default::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<WireVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attrs })],
-                },
-                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: crate::DEPTH_FORMAT,
-                    depth_write_enabled: Some(false),
-                    depth_compare: Some(wgpu::CompareFunction::Greater),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: wgpu::MultisampleState { count: 1, ..Default::default() },
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some("lm_wire2_fs"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::COLOR })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        });
+        let make = {
+            let (d, draw_bgl, main_bgl, sample_count) = (d.clone(), w.draw_bgl.clone(), w.main_bgl.clone(), w.sample_count);
+            move || wire_pipelines(&d, &draw_bgl, &main_bgl, &bgl, sample_count)
+        };
+        let (pipeline, overlay) = make();
+        let lab: Option<Box<dyn Fn() -> WirePipes + Send + Sync>> = crate::lab::enabled().then(|| Box::new(make) as _);
         // Group contiguous index runs into spatial chunks (<= 512 triangles per chunk
         // within each bridge LOD group) with conservative world-space AABBs so off-screen
         // bridge spans are skipped on the CPU and the overlay pass is skipped altogether
@@ -2353,7 +2370,17 @@ impl LandmarksGpu {
             ranges.push(WireRange { first_index: start as u32, index_count: (idx_pos - start) as u32, min: mn, max: mx });
         }
         let bytes = vbuf.size() + ibuf.size();
-        Some(Self { vbuf, ibuf, index_count: w.indices.len() as u32, ranges, pipeline, overlay, bg, bytes })
+        Some(Self { lab, vbuf, ibuf, index_count: w.indices.len() as u32, ranges, pipeline, overlay, bg, bytes })
+    }
+
+    /// (the resident lab) The pipelines built again from the WGSL in force (None outside the lab).
+    pub(crate) fn lab_pipes_build(&self) -> Option<WirePipes> {
+        self.lab.as_ref().map(|b| b())
+    }
+
+    /// (the resident lab) Draw with `p` from now on; returns the pipelines used until now.
+    pub(crate) fn lab_pipes_swap(&mut self, (a, b): WirePipes) -> WirePipes {
+        (std::mem::replace(&mut self.pipeline, a), std::mem::replace(&mut self.overlay, b))
     }
 
     /// The members are drawn after the atmosphere (`draw_overlay`) rather than in the glass pass.
