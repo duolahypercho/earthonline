@@ -9,7 +9,7 @@ pub use instruments::Instruments;
 mod tires;
 mod water;
 mod peer;
-pub use peer::resolve_peer_contact;
+pub use peer::{PeerHit, resolve_peer_contact, resolve_peer_contact_hit};
 pub(crate) use peer::approaching_traffic;
 pub use fleet::{Transmission, VehicleConfig, VehicleModel};
 
