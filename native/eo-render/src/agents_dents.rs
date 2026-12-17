@@ -212,7 +212,7 @@ pub fn splice(src: &str) -> Option<String> {
     // damage through CM5's hook (`--car-glass-master`: its pane code is compiled out without it)
     const MARKS: &[Cut] = &[
         ("    // CAR_DAMAGE_SURFACE\n", "    ag_mk_surface(&g, &car, in, cd, ag_is_car);\n", false),
-        ("    let dmg = ag_cg_damage(a, local, screen);", "    let dmg = ag_mk_glass(k, in.agent, local, screen, fr, max(d.px, 0.0015 * distance(in.world, frame.cam_pos.xyz)));", false),
+        ("    let dmg = ag_cg_damage(a, local, screen);", "    let dmg = ag_mk_glass(k, in.agent, local, screen, fr.z < 0.5 || near, cg, fr, max(d.px, 0.0015 * distance(in.world, frame.cam_pos.xyz)));", false),
     ];
     // (entry point, its cuts, whether they are the marks')
     let stages: [(&str, &[Cut], bool); 5] = [("fn agent_vs(", VS, false), ("fn agent_shadow_vs(", SHADOW, false), ("fn agent_vel_vs(", VEL, false), ("fn ls_agent_vs(", LIGHTS, false), ("fn ag_shade(", MARKS, true)];
@@ -292,7 +292,7 @@ mod tests {
         let draw = crate::wgsl!("agents_draw.wgsl");
         let out = splice(draw).unwrap();
         assert!(out.contains("    // CAR_DECALS_SURFACE\n    ag_mk_surface(&g, &car, in, cd, ag_is_car);\n"), "after CM9's layer");
-        assert!(out.contains("let dmg = ag_mk_glass(k, in.agent, local, screen, fr, max(d.px, 0.0015 * distance(in.world, frame.cam_pos.xyz)));") && !out.contains("ag_cg_damage(a, local, screen)"));
+        assert!(out.contains("let dmg = ag_mk_glass(k, in.agent, local, screen, fr.z < 0.5 || near, cg, fr, max(d.px, 0.0015 * distance(in.world, frame.cam_pos.xyz)));") && !out.contains("ag_cg_damage(a, local, screen)"));
         assert_eq!(out.matches("fn ag_mk_surface(").count(), 1);
         let marks = crate::wgsl!("agents_marks.wgsl");
         assert!(marks.contains(&format!("const AG_MK_ROWS: u32 = {MARK_ROWS}u;")) && marks.contains(&format!("const AG_MK_MAX: u32 = {MAX_MARKS}u;")));
