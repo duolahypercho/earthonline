@@ -78,6 +78,10 @@ pub(super) const PAGES: &[(&str, &[&str])] = &[
             "room_depth",
         ],
     ),
+    (
+        "Flags",
+        &["Prefix", "Turn all on", "Turn all off", "Toggle all"],
+    ),
     ("Camera", &["fov", "Reset lens"]),
     ("Animation", &["Select", "Clip", "Phase", "Play clip"]),
     ("Audio", &["master", "music"]),
@@ -99,6 +103,13 @@ pub(super) const PAGES: &[(&str, &[&str])] = &[
     ("Logs", &[]),
 ];
 
+#[derive(Clone, Copy, Debug)]
+pub(super) enum PointerAction {
+    Row { index: usize, side: i8 },
+    Nav(i8),
+    Wheel(i8),
+}
+
 #[derive(Default)]
 pub(super) struct Drawer {
     pub row: usize,
@@ -107,8 +118,10 @@ pub(super) struct Drawer {
     pub object: usize,
     pub light: usize,
     pub distance: i32,
+    pub prefix: usize,
     pub message: Option<String>,
     pub keys: VecDeque<KeyCode>,
+    pub pointer: VecDeque<PointerAction>,
 }
 
 impl Drawer {
@@ -152,13 +165,154 @@ impl Drawer {
             .iter()
             .position(|(n, _)| *n == scene.values.get("panel").unwrap_or(&Value::Null))
     }
+    fn flag_prefix(&self) -> String {
+        if self.prefix == 0 {
+            return String::new();
+        }
+        crate::flags::prefixes()
+            .get(self.prefix - 1)
+            .copied()
+            .unwrap_or("")
+            .to_owned()
+    }
+    fn flag_prefix_label(&self) -> String {
+        let p = self.flag_prefix();
+        if p.is_empty() { "All".into() } else { p }
+    }
 }
 
 fn cycle(i: usize, n: usize, diff: i32) -> usize {
     (i as i32 + diff).rem_euclid(n.max(1) as i32) as usize
 }
 
+fn is_button(target: &str) -> bool {
+    matches!(
+        target,
+        "Place light"
+            | "Delete light"
+            | "Spawn"
+            | "Duplicate"
+            | "Remove"
+            | "Make drivable"
+            | "Undo"
+            | "Redo"
+            | "Reset lens"
+            | "Play clip"
+            | "Turn all on"
+            | "Turn all off"
+            | "Toggle all"
+    )
+}
+
 impl Session {
+    /// The rows of page `idx`: the static rows, plus for the Flags page every
+    /// live flag matching the selected prefix (all of them by default).
+    fn page_len(&self, idx: usize) -> usize {
+        let base = PAGES[idx].1.len();
+        if PAGES[idx].0 == "Flags" {
+            base + crate::flags::matching(&self.drawer.flag_prefix()).len()
+        } else {
+            base
+        }
+    }
+
+    fn field_at(&self, idx: usize, row: usize) -> Option<String> {
+        let base = PAGES[idx].1;
+        if let Some(f) = base.get(row) {
+            return Some((*f).to_owned());
+        }
+        if PAGES[idx].0 == "Flags" {
+            let i = *crate::flags::matching(&self.drawer.flag_prefix()).get(row - base.len())?;
+            return Some(crate::flags::SPECS[i].name.to_owned());
+        }
+        None
+    }
+
+    pub(in crate::play) fn pointer_click(&mut self, pos: [f32; 2], vp: [u32; 2]) -> bool {
+        let Some(panel) = self.panel() else { return false };
+        let viewport = eo_ui::theme::Viewport {
+            w: vp[0] as f32,
+            h: vp[1] as f32,
+        };
+        match eo_ui::photo::hit_test(&panel, viewport, pos) {
+            None => false,
+            Some(eo_ui::photo::PanelHit::Row { index, side }) => {
+                self.drawer.pointer.push_back(PointerAction::Row { index, side });
+                true
+            }
+            Some(eo_ui::photo::PanelHit::Nav(d)) => {
+                self.drawer.pointer.push_back(PointerAction::Nav(d));
+                true
+            }
+            Some(eo_ui::photo::PanelHit::Tab(_)) => true,
+            Some(eo_ui::photo::PanelHit::Blank) => true,
+        }
+    }
+
+    pub(in crate::play) fn pointer_wheel(&mut self, pos: [f32; 2], vp: [u32; 2], steps: f64) -> bool {
+        let Some(panel) = self.panel() else { return false };
+        let viewport = eo_ui::theme::Viewport {
+            w: vp[0] as f32,
+            h: vp[1] as f32,
+        };
+        if eo_ui::photo::hit_test(&panel, viewport, pos).is_none() {
+            return false;
+        }
+        let dir = if steps < 0.0 {
+            1
+        } else if steps > 0.0 {
+            -1
+        } else {
+            0
+        };
+        if dir != 0 {
+            self.drawer.pointer.push_back(PointerAction::Wheel(dir));
+        }
+        true
+    }
+
+    pub(super) fn pointer_actions(&mut self, look: &LookGpu, position: [f32; 3]) {
+        while let Some(action) = self.drawer.pointer.pop_front() {
+            let res = match action {
+                PointerAction::Nav(d) => self.navigate(
+                    if d < 0 { KeyCode::PageUp } else { KeyCode::PageDown },
+                    look,
+                    position,
+                ),
+                PointerAction::Wheel(d) => {
+                    let key = if d < 0 { KeyCode::ArrowUp } else { KeyCode::ArrowDown };
+                    let mut res = Ok(());
+                    for _ in 0..d.unsigned_abs() {
+                        res = self.navigate(key, look, position);
+                        if res.is_err() {
+                            break;
+                        }
+                    }
+                    res
+                }
+                PointerAction::Row { index, side } => {
+                    let page = self.drawer.page(&self.scene).unwrap_or(0);
+                    if index >= self.page_len(page) {
+                        continue;
+                    }
+                    self.drawer.row = index;
+                    let target = self.field_at(page, index).unwrap_or_default();
+                    let key = if is_button(&target) {
+                        KeyCode::Enter
+                    } else if side < 0 {
+                        KeyCode::ArrowLeft
+                    } else {
+                        KeyCode::ArrowRight
+                    };
+                    self.navigate(key, look, position)
+                }
+            };
+            if let Err(e) = res {
+                self.drawer.message = Some(e.to_string());
+            }
+        }
+    }
+
     fn selected(&self) -> Option<(&String, &editor::Object)> {
         self.scene.objects.iter().nth(
             self.drawer
@@ -192,7 +346,6 @@ impl Session {
         use KeyCode::*;
         let page = self.drawer.page(&self.scene);
         let idx = page.unwrap_or_default();
-        let fields = PAGES[idx].1;
         let diff = if matches!(key, PageUp | ArrowLeft | ArrowUp) {
             -1
         } else {
@@ -200,7 +353,8 @@ impl Session {
         };
         let s = &self.scene;
         let d = &self.drawer;
-        let target = fields.get(d.row).copied().unwrap_or_default();
+        let target = self.field_at(idx, d.row).unwrap_or_default();
+        let target = target.as_str();
         let rev = s.revision();
         let (field, v) = match key {
             Escape | F2 if page.is_some() => ("panel".into(), Value::Null),
@@ -266,6 +420,27 @@ impl Session {
                     ensure!(key == Enter, "Enter transfers the vehicle to play");
                     let id = self.selected().context("Select a vehicle first")?.0.clone();
                     return self.activate("player", &rev, &id);
+                }
+                "Prefix" => {
+                    let n = crate::flags::prefixes().len() + 1;
+                    self.drawer.prefix = cycle(d.prefix, n, diff);
+                    return Ok(());
+                }
+                "Turn all on" | "Turn all off" | "Toggle all" => {
+                    ensure!(key == Enter, "Enter applies the flag controller");
+                    let action = match target {
+                        "Turn all on" => crate::flags::Action::On,
+                        "Turn all off" => crate::flags::Action::Off,
+                        _ => crate::flags::Action::Toggle,
+                    };
+                    let prefix = d.flag_prefix();
+                    let mut patch = Patch::new();
+                    for (field, value) in crate::flags::action_fields(&s.values, action, &prefix)? {
+                        patch.insert(field, json!(value));
+                    }
+                    let patch = self.scene.apply("player", &rev, &patch)?;
+                    editor::send(look, &patch);
+                    return Ok(());
                 }
                 "Library" => {
                     self.drawer.category = cycle(d.category, GROUPS.len(), diff);
@@ -372,7 +547,7 @@ impl Session {
                     ),
                 ),
                 "Reset lens" => ("fov".into(), Value::Null),
-                f if editor::FLAGS.contains(&f) => {
+                f if crate::flags::is_live(f) => {
                     (f.to_owned(), json!(!s.values[f].as_bool().unwrap()))
                 }
                 _ => return Ok(()),
@@ -407,7 +582,9 @@ impl Session {
                 .unwrap_or_else(|| "—".into())
         };
         let mut rows = Vec::new();
-        for &f in PAGES[idx].1 {
+        for r in 0..self.page_len(idx) {
+            let field = self.field_at(idx, r).unwrap_or_default();
+            let f = field.as_str();
             let value = match f {
                 "Place light" | "Delete light" => "Enter".into(),
                 "Light" | "East" | "Height" | "South" | "Candela" | "Kelvin" | "Range" => {
@@ -451,7 +628,17 @@ impl Session {
                     .map(|n| n.to_string())
                     .unwrap_or_default(),
                 "Spawn" | "Duplicate" | "Remove" | "Undo" | "Redo" | "Reset lens" => "Enter".into(),
+                "Prefix" => format!(
+                    "{} ({} flags)",
+                    d.flag_prefix_label(),
+                    crate::flags::matching(&d.flag_prefix()).len()
+                ),
+                "Turn all on" | "Turn all off" | "Toggle all" => "Enter".into(),
                 "Play clip" => "Enter".into(),
+                f if crate::flags::is_live(f) => match &s.values[f] {
+                    Value::Bool(on) => if *on { "On".into() } else { "Off".into() },
+                    _ => "Default".into(),
+                },
                 "Select" | "X" | "Y" | "Z" | "Yaw" | "Scale" | "Paint" | "Hidden" | "Clip"
                 | "Phase" => match self.selected() {
                     None => "—".into(),
@@ -543,10 +730,11 @@ impl Session {
             visible: true,
             alpha: 1.,
             dock_left: true,
+            nav: true,
             selected: d.row.min(rows.len() - 1),
             rows,
             hints: vec![
-                ("Tab".into(), "Panel".into()),
+                ("Tab / Wheel".into(), "Panel".into()),
                 ("← →".into(), "Edit".into()),
                 ("F2".into(), "Play".into()),
             ],

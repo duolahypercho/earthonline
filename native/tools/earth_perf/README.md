@@ -83,6 +83,22 @@ revision in this edit.
 {"revision":"launch-0","request":"evening-1","changes":{"hour":18.5,"weather":"clear","panel":"Lighting"}}
 ```
 
+The live boolean flags (`earth_features.boolean`) also have one controller:
+set `changes.flags` to `"on"`, `"off"` or `"toggle"` to act on all of them,
+or to `{"action":"toggle","prefix":"cloud"}` to act on the matching names.
+An empty prefix, `all` or `*` selects every flag; prefixes match both the
+live field names (`cloud_shadows`) and the actual CLI parameter names
+(`cloud-shadows`, `contact-shadows`, ...). The actual CLI parameter forms
+(`--fog` / `--no-fog`, `--clouds` / `--no-clouds`, ...) are also accepted
+as change keys whose boolean value is applied through the form, e.g.
+`{"--no-fog": true}` turns fog off. The controller is one undoable change
+and expands to the concrete boolean fields in the response and events.
+The same controller is on the command line (`--flags on|off|toggle`,
+`--flags-prefix PREFIX`, `--no-flags`, `--flags-on` / `--flags-off` /
+`--flags-toggle`, plus the per-flag `--flag` / `--no-flag` forms) and in
+the in-game F2 **Flags** panel (prefix picker plus Turn all on / Turn all
+off / Toggle all).
+
 To place a model, set `object.my_id` to an object with the exact `asset`
 key and a `position` array in metres. Start with `placement_m` from status.
 Optional fields are `yaw` in degrees, `scale`, `hidden` and six-digit `color` in RGB.

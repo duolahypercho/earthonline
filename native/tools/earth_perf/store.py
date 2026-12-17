@@ -91,8 +91,8 @@ def restore_patch(db, name, values):
     for k in values.keys() - prior.keys():
         if k.startswith(("object.", "light.")):
             delta[k] = None
-    if len(delta) > 64:
-        raise ValueError("Restore exceeds 64 changed fields. No changes applied.")
+    if len(delta) > 128:
+        raise ValueError("Restore exceeds 128 changed fields. No changes applied.")
     return delta
 
 
