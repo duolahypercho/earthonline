@@ -107,7 +107,8 @@ to resume animation. Use `light.my_id` for point lights with a position,
 `candela`, `kelvin` and `range` in metres. The night gather shares space
 with static and signal lights. Read the current limit in `earth_features`.
 Replace the whole object to update it or set it to null to remove it.
-Each batch of up to 64 fields succeeds or fails together. Concurrent edits
+Each batch of up to 64 fields succeeds or fails together (a `flags` controller
+entry expands to the matching live booleans, up to the 128-field scene limit). Concurrent edits
 to distinct fields can share a revision. A conflict, old launch or expired
 history requires a fresh read. A retry with the same request ID and
 arguments returns the original result within the last 256 writes.
@@ -117,7 +118,7 @@ last 128 events. Specify the original change number as `id` if needed.
 `earth_save` takes a new name and the current revision. `earth_checkpoints`
 lists the last 64 saved overlays. `earth_restore` uses the checkpoint
 name, current revision and a request ID to apply a single undoable batch.
-It rejects more than 64 differences or a missing model. Checkpoints
+It rejects more than 128 differences or a missing model. Checkpoints
 preserve editor fields, excluding the panel, active vehicles, character
 position and simulation history.
 

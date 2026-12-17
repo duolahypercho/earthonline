@@ -132,8 +132,8 @@ class Performance(unittest.TestCase):
             self.assertEqual(game.call_args.args[2], "earth_apply")
             self.assertEqual(game.call_args.args[3]["changes"],
                              {"hour": 12, "object.one": initial["object.one"], "light.new": None})
-        with self.assertRaisesRegex(ValueError, "64 changed fields"):
-            store.restore_patch(self.db, "noon", {"light." + str(i): {} for i in range(65)})
+        with self.assertRaisesRegex(ValueError, "128 changed fields"):
+            store.restore_patch(self.db, "noon", {"light." + str(i): {} for i in range(129)})
 
     def test_game_lease_defers_dispatch_even_before_first_telemetry(self):
         signature = self.register()
