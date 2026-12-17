@@ -18,7 +18,8 @@
      "note": "The tail's shape is an assumption: the 1/1/2019 snapshot had 29.8 % of San Francisco's vehicles in its <2006 bucket, far above the national survival curve (NHTSA DOT HS 809 952), so old cars survive longer here than that curve says"
     },
     "sale_start_years_before": {"value": 0.5, "unit": "year", "source": "estimate, measured in CM3: a model year goes on sale about mid-way through the year before its name; 40 CFR 85.2304 lets it start on 2 January of that year"},
-    "sale_end_years_after": {"value": 1.0, "unit": "year", "source": "estimate, measured in CM3: the last of a model year sells by the end of its named year"}
+    "sale_end_years_after": {"value": 1.0, "unit": "year", "source": "estimate, measured in CM3: the last of a model year sells by the end of its named year"},
+    "fleet_body_model_years": {"value": 4, "unit": "year", "source": "derived: a police car's service life, 4 years (Charles County, Md., Sheriff's Office budgets a four-year vehicle life; Government Fleet, 'Replacement mileage creeping up for public safety agencies': most law enforcement fleets aim for 100,000-mile lifecycles; Washington State Patrol replaced at 118,000 miles on average in 2019, JLARC 2020): a fleet body's model year is one of the last 4. Taxis and delivery vans take it: estimate, measured in CM3 (San Francisco's Transportation Code, Article 1100 as posted 2026-11-25, sets no taxi age cap: 425,000 miles, and an inspection every six months past nine model years)"}
    }
   },
   {
@@ -109,7 +110,7 @@
    "params": {
     "tile_m": {"value": 0.244, "unit": "m", "wgsl": "AG_WEAR_PRINTS_TILE_M", "source": "derived: a ridge period of 0.46 mm (an estimate, measured in CM3) over the scan's measured 7.72 texels, times 4096 texels"},
     "band_m": {"value": [0.8, 1.15], "unit": "m", "wgsl": "AG_WEAR_PRINTS_BAND_M", "source": "estimate, measured in CM3: the height of door handles and of hands on a boot lid"},
-    "max_cover": {"value": 0.35, "bounds": [0, 1], "source": "estimate, measured in CM3: the share of the handle band that prints and smudges cover at most"}
+    "max_cover": {"value": 0, "bounds": [0, 1], "source": "estimate, measured in CM3: 0 until the prints have a place. At 0.35 they covered a third of the whole 0.8 to 1.15 m strip all round the car (every face steeper than 45 degrees), a mottled band on dark bodies (live, 2026-12-17: the patrol SUV's black rear quarter x1.57 its off luminance, x1.37 without prints), where real prints sit at the handles and the boot lid's edge. Was 0.35: the share of the handle band that prints and smudges cover at most"}
    },
    "age": {
     "days_to_cover": {"value": 14, "unit": "day", "source": "estimate, measured in CM3"}

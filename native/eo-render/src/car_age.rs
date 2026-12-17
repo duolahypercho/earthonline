@@ -354,6 +354,7 @@ mod tests {
         let at = ((KEYS / KEYS_ROW) * WIDTH + 7 * KEY_TEXELS) as usize;
         assert_eq!(t[at + 1][3], u32::from(f.model_year));
         assert!(d.fleet_wash_days.contains(&f64::from(f.wash_interval_days)) && !f.home_wash);
+        assert!((0..KEYS).all(|k| CarState::fleet_from_id(KEYS + k, &d).model_year + d.fleet_years as u16 > d.last_year), "fleet bodies are of the last {} model years", d.fleet_years);
         let washed = |half: u32| (0..KEYS).map(|k| f32::from_bits(t[(((half * KEYS + k) / KEYS_ROW) * WIDTH + (k % KEYS_ROW) * KEY_TEXELS) as usize + 1][0])).sum::<f32>() / KEYS as f32;
         assert!(washed(1) < washed(0) / 2.0, "fleet cars are washed more often ({} against {} days)", washed(1), washed(0));
         let head = ((HEIGHT - 1) * WIDTH) as usize;

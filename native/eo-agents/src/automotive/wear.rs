@@ -72,6 +72,8 @@ pub struct WearData {
     pub year_shares: Vec<f64>,
     pub sale_before: f64,
     pub sale_after: f64,
+    /// A fleet body's model year is one of the last this many (a police car's service life).
+    pub fleet_years: f64,
     pub wash_days: Vec<f64>,
     pub wash_shares: Vec<f64>,
     /// A fleet car's (police, taxi, delivery van) wash intervals and their shares.
@@ -225,6 +227,7 @@ impl WearData {
             year_shares,
             sale_before: num(fleet, "params", "sale_start_years_before")?,
             sale_after: num(fleet, "params", "sale_end_years_after")?,
+            fleet_years: num(fleet, "params", "fleet_body_model_years")?,
             wash_days,
             wash_shares,
             fleet_wash_days,
@@ -358,8 +361,8 @@ impl CarState {
         Self::drawn(id, d, false)
     }
 
-    /// A fleet car's (police, taxi, delivery van): washed on the fleet's intervals, at a
-    /// depot or a vendor, never at home.
+    /// A fleet car's (police, taxi, delivery van): one of the last `fleet_years` model years,
+    /// washed on the fleet's intervals at a depot or a vendor, never at home.
     pub fn fleet_from_id(id: u32, d: &WearData) -> Self {
         Self::drawn(id, d, true)
     }
@@ -367,7 +370,8 @@ impl CarState {
     fn drawn(id: u32, d: &WearData, fleet: bool) -> Self {
         let seed = mix64(u64::from(id) ^ SALT);
         let k = pick(&d.year_shares, unit(seed, 1));
-        let year = d.first_year + k as u16;
+        let back = (unit(seed, 1) * d.fleet_years.max(1.0)).floor() as u16;
+        let year = if fleet { d.last_year.saturating_sub(back).max(d.first_year) } else { d.first_year + k as u16 };
         let start = f64::from(year) - d.sale_before;
         let end = (f64::from(year) + d.sale_after).min(d.snapshot_year).max(start);
         let sold = start + unit(seed, 2) * (end - start);
