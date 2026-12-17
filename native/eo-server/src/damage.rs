@@ -2,14 +2,17 @@
 //! the authoritative side: one book for the city, keyed by network id. It is fed every
 //! contact the server resolves between cars: player against player (`vehicle_contacts`),
 //! player against traffic and traffic against traffic (npc_contact.rs), and a player's own
-//! cars against each other (each session's world measures; `collect`). Each client gets a
+//! cars against each other (each session's world measures; `collect`); and each car's body
+//! against the fixed world (walls, poles, props: each session's world for the player's cars,
+//! the traffic world for the fleet's). A takeover of a fleet car is local play only: a server
+//! has none, so no record changes key here. Each client gets a
 //! car's record (`eo_net::car_damage`, reliable) when it holds the car or owns it and the
 //! record changed since it was last sent, as it gets the pose. Off, nothing is measured,
 //! kept or sent.
 
 use crate::{PLAYER_BLOCK_CARS, Session};
 use eo_net::snapshot::{CLASS_CAR, CLASS_PLAYER_CAR, net_id};
-use eo_player::damage::{CarRef, DamageBook, DamageMode, MAX_CARS, PLAYER_KEY, crush_for, peer_step};
+use eo_player::damage::{CarRef, DamageBook, DamageMode, MAX_CARS, PLAYER_KEY, WORLD_KEY, crush_for, peer_step};
 use eo_player::traffic_contact::{TrafficDriver, TrafficModel};
 use eo_player::vehicle::PeerHit;
 use eo_player::world::CollisionWorld;
@@ -39,11 +42,15 @@ fn player_ref(s: &Session, k: usize) -> Option<CarRef> {
     CarRef::of(&s.cw.physics, player_car(s.player_id, k)?, car, crush_for(TrafficModel::Road(car.spec.config.model)))
 }
 
-/// What each session's world measured between its own cars this tick.
+/// What each session's world measured between its own cars, and between them and the fixed
+/// world, this tick.
 pub(crate) fn collect(book: &mut DamageBook, sessions: &mut [Session], tick: u32) {
     for s in sessions {
         let id = s.player_id;
-        let key = |own: u64| player_car(id, (own & !PLAYER_KEY) as usize).filter(|_| own & PLAYER_KEY != 0);
+        let key = |own: u64| match own {
+            WORLD_KEY => Some(WORLD_KEY),
+            _ => player_car(id, (own & !PLAYER_KEY) as usize).filter(|_| own & PLAYER_KEY != 0),
+        };
         for step in s.cw.damage.take_steps() {
             // (a session's world holds only the player's cars: anything else is not kept)
             if step.cars.iter().all(|c| key(c.key).is_some()) {

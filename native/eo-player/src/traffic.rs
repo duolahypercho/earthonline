@@ -61,9 +61,12 @@ pub struct TrafficBodies {
 impl TrafficBodies {
     /// Test and commit a local handoff while the old traffic chassis and the
     /// proposed player chassis occupy the same space. Keep the original
-    /// collidable if the driver door or the walk to it is blocked.
-    pub fn handoff(&mut self, world: &mut CollisionWorld, id: u64, accept: impl FnOnce(&mut CollisionWorld) -> bool) -> bool {
+    /// collidable if the driver door or the walk to it is blocked. `accept`
+    /// answers with the index in `Player::vehicles` of the car that takes its
+    /// place, or None; the car's crash record (`--car-damage`) moves to it.
+    pub fn handoff(&mut self, world: &mut CollisionWorld, id: u64, accept: impl FnOnce(&mut CollisionWorld) -> Option<usize>) -> bool {
         let body = world.contact_traffic.body(id).or_else(|| self.bodies.get(&id).map(|b| b.0));
+        let model = world.contact_traffic.cars().find(|&(key, _, _)| key == id).map(|(_, _, model)| model);
         let mut groups = Vec::new();
         if let Some(body) = body.and_then(|h| world.physics.bodies.get(h)) {
             for &handle in body.colliders() {
@@ -73,19 +76,20 @@ impl TrafficBodies {
             }
         }
         let accepted = accept(world);
-        if accepted {
+        if let Some(index) = accepted {
             if let Some(h) = world.contact_traffic.take_body(id) {
                 world.physics.remove_body(h);
             }
             if let Some((h, _, _)) = self.bodies.remove(&id) {
                 world.physics.remove_body(h);
             }
+            world.damage.adopt(id, index, model);
         } else {
             for (handle, previous) in groups {
                 world.physics.colliders[handle].set_collision_groups(previous);
             }
         }
-        accepted
+        accepted.is_some()
     }
 
     /// Apply a batch from the traffic clock. A discontinuity starts a new
