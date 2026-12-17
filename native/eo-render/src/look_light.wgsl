@@ -1463,6 +1463,16 @@ fn finish_coast(xz: vec2f) -> f32 {
 }
 // sf:end
 
+// A thin pane's coverage (`F_THIN_GLASS`: one sheet, no refraction): what it does not
+// pass, from its reflectance at the eye `fv` (Schlick, F0 0.04) and the absorption its
+// material states. It passes (1 - F)(1 - absorption): at normal incidence 0.96 x the
+// material's transmission. `conserve` (`--glass-rt`, `--aaa-brdf`, `--optics-pbr`) takes
+// the reflectance the specular lobe returned (`fss_luma`, its luminance) when larger.
+fn lk_thin_glass_alpha(fv: f32, fss_luma: f32, absorption: f32, conserve: bool) -> f32 {
+    let fv_t = select(fv, clamp(fss_luma, fv, 1.0), conserve);
+    return clamp(1.0 - (1.0 - fv_t) * (1.0 - absorption), 0.04, 1.0);
+}
+
 fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: vec3<f32>, object: u32) -> vec4<f32> {
     var s = s_in; // sky
 // sf:PALACE_LAGOON+
@@ -4588,8 +4598,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:end
         if ((m.flags & F_THIN_GLASS) != 0u) {
             let thin_conserve = SF_GLASS_RT || SF_AAA_BRDF || SF_OPTICS_PBR;
-            let fv_t = select(fv, clamp(lk_luma(fss), fv, 1.0), thin_conserve);
-            alpha = clamp(1.0 - (1.0 - fv_t) * (1.0 - m.thin_absorption), 0.04, 1.0);
+            alpha = lk_thin_glass_alpha(fv, lk_luma(fss), m.thin_absorption, thin_conserve);
             lit = select(indirect_s + direct_s, (indirect_s + direct_s) / alpha, thin_conserve && (m.flags & F_BLEND) != 0u);
 // sf:RT_SHADOWS+
             lk_sun_u = vec3<f32>(0.0);

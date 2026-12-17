@@ -71,7 +71,7 @@ fn car_records_reach_the_frame() {
     for (n, hour) in HOURS.iter().enumerate() {
         let moved = differing(&first[n], &rough[n]).len();
         eprintln!("car records, {hour} h: a lacquer roughness of 0.2 for 0.04 moves {moved} of {} pixels", first[n].len() / 8);
-        assert!(moved > 0 || n > 0, "{hour} h: the record's constant reaches the frame (by day, in the sun's highlight)");
+        assert!(moved > 0, "{hour} h: the record's constant reaches the frame");
         assert!(differing(&first[n], &back[n]).is_empty(), "{hour} h: the table put back draws the same bytes");
     }
 }
