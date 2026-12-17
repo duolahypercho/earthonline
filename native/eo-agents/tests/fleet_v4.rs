@@ -102,12 +102,20 @@ fn a_fleet_v4_body_draws_without_its_masks_and_refuses_wrong_ones() {
         let opts = CookOptions { fleet_v4: true, ..Default::default() };
         eo_agents::library::cook_opts(&copy, &js, &PeopleSource::Off, &eo_agents::motion::MotionRoots::default(), opts).expect("library")
     };
+    // The masks' notes (the copy has no tread maps either: CM7 leaves its own note).
+    let mask_notes = |notes: &[String]| notes.iter().filter(|n| n.starts_with("masks")).cloned().collect::<Vec<_>>();
     // Nothing fetched: drawn, with one note and nothing blocked.
     let without = cook();
     assert!(without.model("sedan").is_some(), "{:?}", without.meta.missing);
     assert!(without.meta.missing.is_empty(), "{:?}", without.meta.missing);
-    assert_eq!(without.meta.vehicle_notes.len(), 1, "{:?}", without.meta.vehicle_notes);
-    assert!(without.meta.vehicle_notes[0].starts_with("masks not fetched: /assets/vehicles/fleet-v4/sedan-lod0.glb"));
+    let notes = mask_notes(&without.meta.vehicle_notes);
+    assert_eq!(notes.len(), 1, "{:?}", without.meta.vehicle_notes);
+    assert!(notes[0].starts_with("masks not fetched: /assets/vehicles/fleet-v4/sedan-lod0.glb"));
+    assert!(
+        without.meta.vehicle_notes.iter().any(|n| n.starts_with("treads not fetched: the passenger tyres of 1 body are")),
+        "{:?}",
+        without.meta.vehicle_notes
+    );
     let Some(fetched) = masks::root(&root).filter(|r| r.join("fleet-v4/sedan-lod0.masks.png").is_file() && r.join("fleet-v4/coupe-lod0.masks.png").is_file()) else {
         std::fs::remove_dir_all(&copy).ok();
         eprintln!("vehicle masks are not fetched in this checkout; the present and wrong cases skipped");
@@ -127,7 +135,7 @@ fn a_fleet_v4_body_draws_without_its_masks_and_refuses_wrong_ones() {
     place(&mine.uv, &mine.uv);
     let with = cook();
     assert!(with.model("sedan").is_some(), "{:?}", with.meta.missing);
-    assert!(with.meta.missing.is_empty() && with.meta.vehicle_notes.is_empty(), "{:?} {:?}", with.meta.missing, with.meta.vehicle_notes);
+    assert!(with.meta.missing.is_empty() && mask_notes(&with.meta.vehicle_notes).is_empty(), "{:?} {:?}", with.meta.missing, with.meta.vehicle_notes);
     // The coupe's masks under the sedan's names: not drawn, blocked with the reason.
     place(&theirs.maps, &mine.maps);
     place(&theirs.uv, &mine.uv);
@@ -139,7 +147,7 @@ fn a_fleet_v4_body_draws_without_its_masks_and_refuses_wrong_ones() {
         "{:?}",
         wrong.meta.missing
     );
-    assert!(wrong.meta.vehicle_notes.is_empty(), "{:?}", wrong.meta.vehicle_notes);
+    assert!(mask_notes(&wrong.meta.vehicle_notes).is_empty(), "{:?}", wrong.meta.vehicle_notes);
 }
 
 fn cook(root: &std::path::Path, js: &AgentsJs, id: &str, k: usize) -> CookedBody {

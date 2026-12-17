@@ -222,6 +222,7 @@ pub static INSTANCES: [Instance;164] = [
 pub mod masks;
 pub(crate) mod registration;
 mod surface;
+pub mod treads;
 pub use surface::*;
 
 pub fn find(name: &str) -> Option<&'static Instance> {
