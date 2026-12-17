@@ -1,6 +1,6 @@
 //! eo-server: the headless authoritative server, its bot clients and its benches.
 //!
-//!   eo-server [--bind 127.0.0.1:47800] [--snapshot-hz 20] [--budget-kbps 96] [--net-sim RTT,JITTER,LOSS] [--no-streets] [--traffic-street-plan] [--traffic-contact|--no-traffic-contact] [--no-traffic-model-footprints] [--traffic-bend-braking|--no-traffic-bend-braking]
+//!   eo-server [--bind 127.0.0.1:47800] [--snapshot-hz 20] [--budget-kbps 96] [--net-sim RTT,JITTER,LOSS] [--no-streets] [--traffic-street-plan] [--traffic-contact|--no-traffic-contact] [--car-damage|--no-car-damage] [--no-traffic-model-footprints] [--traffic-bend-braking|--no-traffic-bend-braking]
 //!   eo-server bots --connect ADDR --count N [--around X,Z,R | --landmarks] [--drive 0.5] [--drive-mps 12] [--seconds S] [--threads 4]
 //!       (--landmarks: the bots walk up to the landmark viewpoints, emote, and move on by fast travel)
 //!   eo-server bench [--bots 1,16,64,256] [--seconds 20] [--warmup 8] [--out DIR]
@@ -92,6 +92,8 @@ fn server_config(f: &Flags) -> Result<ServerConfig> {
     c.streets = !f.has("--no-streets");
     c.structures = f.structures();
     c.traffic_contact = f.switch("--traffic-contact", "--no-traffic-contact", c.traffic_contact);
+    // (`--car-damage`, off by default) each car's crash record, kept here and sent to the clients
+    c.car_damage = f.switch("--car-damage", "--no-car-damage", c.car_damage);
     c.weather_physics = f.switch("--weather-fx", "--no-weather-fx", c.weather_physics);
     if let Some(mode) = f.get("--weather") {
         c.weather = eo_net::presence::weather_code(&mode).ok_or_else(|| anyhow!("unknown weather {mode}"))?;

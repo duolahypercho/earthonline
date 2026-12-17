@@ -28,6 +28,7 @@
 //! client does not have).
 
 pub mod bots;
+mod damage;
 mod npc_contact;
 pub mod predict;
 pub mod regions;
@@ -71,6 +72,8 @@ pub struct ServerConfig {
     pub structures: Option<eo_structures::StructureOptions>,
     /// Preview of authoritative contact between a player's vehicle and the traffic fleet.
     pub traffic_contact: bool,
+    /// (`--car-damage`) keep each car's crash record and send it to the clients (damage.rs).
+    pub car_damage: bool,
     pub max_players: usize,
     pub seed: u32,
     /// A dropped player keeps its body this long for a reconnect.
@@ -116,6 +119,7 @@ impl Default for ServerConfig {
             streets: true,
             structures: None,
             traffic_contact: false,
+            car_damage: false,
             max_players: 512,
             seed: 1,
             resume_grace_s: 30.0,
@@ -204,6 +208,8 @@ pub struct Session {
     last_travel: Option<u32>,
     /// Ticks until which the player entity carries `flag::ARRIVED`.
     arrived_until: u32,
+    /// (`--car-damage`) each car's record revision this client was sent (damage.rs).
+    damage_sent: HashMap<u32, u16>,
 }
 
 const PLAYER_BLOCK_CARS: u32 = 16;
@@ -405,6 +411,8 @@ pub struct Server {
     joining: Vec<Joining>,
     pub regions: Regions,
     npc_contacts: Option<npc_contact::NpcContacts>,
+    /// (`--car-damage`) every car's crash record, by network id (damage.rs).
+    pub damage: eo_player::damage::DamageBook,
     traffic_weather: eo_net::weather::RoadWeather,
     pool: Pool,
     pub tick: u32,
@@ -468,7 +476,7 @@ impl Server {
         };
         let tiles = tiles::SharedTiles::start(game.ground.clone(), game.buildings.clone(), cfg.tile_threads);
         let regions = Regions::new(source, cfg.seed, cfg.sim_threads.saturating_sub(1));
-        let npc_contacts = cfg.traffic_contact.then(|| npc_contact::NpcContacts::new(&game, tiles.clone()));
+        let npc_contacts = cfg.traffic_contact.then(|| npc_contact::NpcContacts::new(&game, tiles.clone(), cfg.car_damage));
         let pool = Pool::new(cfg.player_threads.saturating_sub(1), "eo-server-work");
         let viewpoints = eo_net::presence::viewpoints()?;
         let gf = eo_data::geo::GeoFrame::of_city(&game.city.meta);
@@ -494,6 +502,7 @@ impl Server {
             joining: vec![],
             regions,
             npc_contacts,
+            damage: Default::default(),
             traffic_weather: Default::default(),
             pool,
             tick: 0,
@@ -643,11 +652,14 @@ impl Server {
                 let (a, b) = if car.session < other.session { (car, other) } else { (other, car) };
                 let (first, second) = self.sessions.split_at_mut(b.session);
                 let (sa, sb) = (&mut first[a.session], &mut second[0]);
-                if eo_player::vehicle::resolve_peer_contact(
+                if let Some(hit) = eo_player::vehicle::resolve_peer_contact_hit(
                     &sa.player.vehicles[a.index], &mut sa.cw,
                     &sb.player.vehicles[b.index], &mut sb.cw,
                 ) {
                     changed.extend([a.session, b.session]);
+                    if self.cfg.car_damage {
+                        damage::feed_players(&mut self.damage, self.tick, (sa, a.index), (sb, b.index), &hit);
+                    }
                 }
             }
         }
@@ -714,6 +726,9 @@ impl Server {
             None => step_players(sessions),
         }
         self.vehicle_contacts();
+        if self.cfg.car_damage {
+            damage::collect(&mut self.damage, &mut self.sessions, tick);
+        }
         let players_cpu: u64 = self.sessions.iter().map(|s| if s.online { s.stats.step_ns } else { 0 }).sum();
         let t2 = Instant::now();
         let viewers: Vec<Viewer> = self.sessions.iter().map(|s| Viewer { player: s.player_id, x: s.pos.x, z: s.pos.z, yaw: s.view_yaw() }).collect();
@@ -721,7 +736,11 @@ impl Server {
         if let Some(contacts) = &mut self.npc_contacts {
             self.traffic_weather.epoch = self.cfg.weather_epoch(sky, tick, tick);
             let weather = self.traffic_weather.at(tick);
-            contacts.step(&self.game, &mut self.sessions, &mut self.regions, &weather);
+            let book = self.cfg.car_damage.then_some(&mut self.damage);
+            contacts.step(&self.game, &mut self.sessions, &mut self.regions, &weather, book, tick);
+        }
+        if self.cfg.car_damage {
+            self.damage.settle(tick);
         }
         let t3 = Instant::now();
         self.regions.step();
@@ -899,6 +918,7 @@ impl Server {
         s.online = true;
         s.offline_since = None;
         s.rep.reset();
+        s.damage_sent.clear();
         s.pending.clear();
         s.check = None;
         s.correction = None;
@@ -931,6 +951,7 @@ impl Server {
         }
         for k in ready.into_iter().rev() {
             let mut j = self.joining.swap_remove(k);
+            j.cw.damage.set_mode(damage::mode(self.cfg.car_damage));
             let (player, cars) = spawn_configured_player(&mut j.cw, j.spawn[0], j.spawn[1], j.spawn[2], j.driving, j.vehicle);
             let player_id = self.next_player;
             self.next_player += 1;
@@ -984,6 +1005,7 @@ impl Server {
                 travel: None,
                 last_travel: None,
                 arrived_until: 0,
+                damage_sent: HashMap::new(),
             });
             self.stats.joined += 1;
             self.reindex();
@@ -1042,7 +1064,7 @@ impl Server {
         let sim_time = self.regions.world.time;
         let sky = self.sky();
         let budget = self.cfg.budget_bytes_per_s / self.cfg.snapshot_hz.max(1) as usize;
-        let (grid, radii, link) = (&self.grid, self.cfg.radii, &self.link);
+        let (grid, radii, link, book) = (&self.grid, self.cfg.radii, &self.link, &self.damage);
         let scratch: Mutex<Vec<Vec<Desired>>> = Mutex::new(vec![]);
         self.pool.for_each_mut(&mut self.sessions, |_, s| {
             if !s.online {
@@ -1057,6 +1079,8 @@ impl Server {
             let header = SnapHeader { tick, sim_time, own, correction, you, echo_ms, hold_ms, sky, ..Default::default() };
             let (body, st) = s.rep.build(header, &desired, budget);
             scratch.lock().unwrap().push(desired);
+            // (`--car-damage`) the records of the cars it now holds, on this snapshot's packets.
+            damage::send(book, s);
             s.stats.snapshots += 1;
             s.stats.deferred += st.deferred as u64;
             s.stats.entities = st.entities;

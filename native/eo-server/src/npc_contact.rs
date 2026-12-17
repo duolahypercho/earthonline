@@ -7,7 +7,8 @@ use std::sync::Arc;
 use eo_net::game::GameWorld;
 use eo_player::traffic::{TrafficChassis, TrafficPose};
 use eo_player::traffic_contact::{TrafficDriver, TrafficModel, TrafficTarget};
-use eo_player::vehicle::{VehicleModel, resolve_peer_contact};
+use eo_player::damage::DamageBook;
+use eo_player::vehicle::{VehicleModel, resolve_peer_contact_hit};
 use eo_player::world::{CollisionWorld, TileFeed};
 use eo_player::{WeatherPhysics, tuning::FIXED_STEP_S};
 use eo_sim::Network;
@@ -50,9 +51,13 @@ pub(super) struct NpcContacts {
 }
 
 impl NpcContacts {
-    pub(super) fn new(game: &GameWorld, tiles: Arc<dyn TileFeed>) -> Self {
+    /// `car_damage` (`--car-damage`): the world measures its traffic bodies' contacts
+    /// for the server's crash record (damage.rs).
+    pub(super) fn new(game: &GameWorld, tiles: Arc<dyn TileFeed>, car_damage: bool) -> Self {
+        let mut world = CollisionWorld::fed(game.ground.clone(), game.buildings.clone(), tiles);
+        world.damage.set_mode(crate::damage::mode(car_damage));
         Self {
-            world: CollisionWorld::fed(game.ground.clone(), game.buildings.clone(), tiles),
+            world,
             bodies: BTreeMap::new(),
             grid: Grid::new(eo_sim::consts::PERSON_CELL_M),
         }
@@ -73,6 +78,8 @@ impl NpcContacts {
         sessions: &mut [Session],
         regions: &mut Regions,
         weather: &WeatherPhysics,
+        mut damage: Option<&mut DamageBook>,
+        tick: u32,
     ) {
         let peers = peers(game, sessions);
         let bounds = peers.iter().map(|p| p.reach).fold(0.0_f64, f64::max);
@@ -192,7 +199,7 @@ impl NpcContacts {
             for j in route.peers {
                 let peer = &peers[j];
                 let s = &mut sessions[peer.session];
-                if resolve_peer_contact(
+                if let Some(hit) = resolve_peer_contact_hit(
                     &s.player.vehicles[peer.vehicle],
                     &mut s.cw,
                     &active.driver.car,
@@ -200,6 +207,9 @@ impl NpcContacts {
                 ) {
                     active.quiet = 0;
                     corrected.insert(peer.session);
+                    if let Some(book) = damage.as_deref_mut() {
+                        crate::damage::feed_traffic(book, tick, (s, peer.vehicle), (id, &active.driver, &self.world), &hit);
+                    }
                 }
             }
         }
@@ -212,7 +222,19 @@ impl NpcContacts {
             for active in self.bodies.values_mut() {
                 active.driver.drive(&mut self.world, weather);
             }
+            // (`--car-damage`) the traffic bodies' contacts with each other in this step.
+            if self.world.damage.measuring() {
+                for (&id, active) in &self.bodies {
+                    let model = active.driver.target.model;
+                    self.world.damage.name(&self.world.physics, crate::damage::traffic_car(id), &active.driver.car, model);
+                }
+            }
             self.world.step_physics();
+            for step in self.world.damage.take_steps() {
+                if let Some(book) = damage.as_deref_mut() {
+                    book.feed(tick, &step);
+                }
+            }
         }
 
         let physical = self.bodies.iter().map(|(&id, a)| {
@@ -413,6 +435,7 @@ mod tests {
         wire::read_player_state,
     };
     use eo_player::{BuildingSet, GroundProvider};
+    use eo_player::damage::DamageBook;
     use eo_sim::{NetworkBuild, People};
     use eo_sim::{
         geom::LaneRole,
@@ -706,5 +729,160 @@ mod tests {
             driver_speed
         );
         assert!(b.header.correction.is_none());
+    }
+
+    /// The driver's sedan, 10 m/s up a lane into a fleet car stopped 2 cm ahead of it, a
+    /// witness 16 m away; the server with `--car-damage` on or off. Returns the server, the
+    /// two clients and the fleet car's id.
+    fn damage_impact(car_damage: bool) -> (Server, UdpSocket, UdpSocket, u32) {
+        let (base, source) = crate::load(false).unwrap();
+        let game = Arc::new(GameWorld::from_parts(base.city.clone(), base.elevation.clone(), Arc::new(Flat), Arc::new(BuildingSet::empty()), false, None));
+        let cfg = ServerConfig { bind: "127.0.0.1:0".into(), player_threads: 1, sim_threads: 1, tile_threads: 1, traffic_contact: true, car_damage, ..Default::default() };
+        let mut server = Server::start(cfg, game, source).unwrap();
+        let driver = join(&mut server, 10, [64.4, 42.0, 0.0]);
+        let witness = join(&mut server, 11, [80.0, 45.0, 0.0]);
+        server.regions.world.net.add(NetworkBuild {
+            tiles: vec![eo_sim::network::TileKey::of(64.0, 42.0)],
+            lanes: vec![lane(0)],
+            lane_surfaces: vec![(0, vec![[0.0, 0.0], [100.0, 0.0]])],
+            ..Default::default()
+        });
+        let viewers: Vec<_> = server.sessions.iter().map(|s| Viewer { player: s.player_id, x: s.pos.x, z: s.pos.z, yaw: 0.0 }).collect();
+        server.regions.update(&viewers);
+        let cell = server.regions.find(RegionKey::of(server.regions.zone, 64.0, 42.0)).unwrap();
+        let world = &mut server.regions.world;
+        for region in &mut world.regions {
+            region.cfg.local_life = false;
+            region.cfg.people = People::None;
+            region.cfg.lod = false;
+        }
+        let (region, net) = (&mut world.regions[cell], &world.net);
+        let s = &mut server.sessions[0];
+        let car = &s.player.vehicles[0];
+        let (body, length, z) = (car.body, car.spec.length, car.datum(&s.cw).z);
+        assert!(region.fleet.spawn(net, &[0], &mut Mulberry32::new(1), 1));
+        let npc = &mut region.fleet.cars[0];
+        npc.arc = z + (length + npc.len) / 2.0 + 0.02;
+        npc.speed = 0.0;
+        region.fleet.write_pose(net, 0);
+        let id = region.fleet.cars[0].id;
+        s.cw.physics.bodies[body].set_linvel([0.0, 0.0, 10.0].into(), true);
+        (server, driver, witness, id)
+    }
+
+    /// Every reliable message a client has been sent so far, in order.
+    fn reliables(client: &UdpSocket, connection: u64, conn: &mut Connection) -> Vec<Vec<u8>> {
+        client.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+        let (mut bytes, mut out) = ([0; 2048], vec![]);
+        while let Ok((n, _)) = client.recv_from(&mut bytes) {
+            let Some((Kind::Snapshot, mut packet)) = proto::peek(&bytes[..n]) else { continue };
+            assert_eq!(packet.u64().unwrap(), connection);
+            if let Some((_, msgs)) = conn.receive(&mut packet).unwrap() {
+                out.extend(msgs);
+            }
+        }
+        out
+    }
+
+    /// A client's copy of the records: each message as it arrives (net.rs `on_reliable`).
+    fn client_book(msgs: &[Vec<u8>]) -> (DamageBook, usize) {
+        let mut book = DamageBook::default();
+        let mut n = 0;
+        for (id, record) in msgs.iter().filter_map(|m| eo_net::car_damage::read(m)) {
+            book.put(u64::from(id), record);
+            n += 1;
+        }
+        (book, n)
+    }
+
+    #[test]
+    fn car_damage_one_traffic_impact_reaches_both_clients_as_the_same_record() {
+        let (mut server, driver, witness, fleet_id) = damage_impact(true);
+        // Past the window of contact (60 steps) and the dents' settling.
+        for _ in 0..150 {
+            server.tick();
+        }
+        let traffic = crate::damage::traffic_car(fleet_id);
+        let mine = crate::damage::player_car(server.sessions[0].player_id, 0).unwrap();
+        let ids: Vec<u64> = server.damage.iter().map(|(k, _)| k).collect();
+        assert_eq!(ids, [traffic, mine], "the server keeps both cars' records by network id");
+        let (mut ca, mut cb) = (Connection::new(), Connection::new());
+        let (a, na) = client_book(&reliables(&driver, 10, &mut ca));
+        let (b, nb) = client_book(&reliables(&witness, 11, &mut cb));
+        for key in [traffic, mine] {
+            let held = server.damage.get(key).unwrap();
+            let sent = eo_net::car_damage::read(&eo_net::car_damage::write(key as u32, held)).unwrap().1;
+            assert_eq!(a.get(key), Some(&sent), "the driver holds the server's record of {key:#x}");
+            assert_eq!(b.get(key), Some(&sent), "the witness holds the same record of {key:#x}");
+            assert_eq!(held.hits.len(), 1, "one impact, one entry: {held:?}");
+            let hit = held.hits[0];
+            // Central, the impact would take (1 - e^2) mu v^2 / 2 at 10 m/s; off the centre
+            // of mass it takes less.
+            let mu = f64::from(held.mass_kg) * f64::from(hit.other_kg) / f64::from(held.mass_kg + hit.other_kg);
+            let central = 0.5 * mu * 100.0 * (1.0 - 0.05_f64.powi(2));
+            let ratio = f64::from(hit.energy_j) / central;
+            println!(
+                "{key:#x}: {:.0} J lost at {:.2} m/s closing ({ratio:.3} of the central {central:.0} J), {} dent(s) {:?} m deep, rev {}",
+                hit.energy_j,
+                hit.closing_mps,
+                held.dents.len(),
+                held.dents.iter().map(|d| (d.depth_m * 1000.0).round() / 1000.0).collect::<Vec<_>>(),
+                held.rev
+            );
+            assert!((9.5..=10.05).contains(&hit.closing_mps), "closing {}", hit.closing_mps);
+            assert!(ratio > 0.5 && ratio <= 1.0 + 1e-6, "{ratio}");
+            assert!(!held.dents.is_empty(), "a 36 km/h impact dents both cars");
+        }
+        println!("driver: {na} record message(s), witness: {nb}");
+    }
+
+    #[test]
+    fn car_damage_a_head_on_between_two_players_reaches_both_as_the_same_record() {
+        let (base, source) = crate::load(false).unwrap();
+        let game = Arc::new(GameWorld::from_parts(base.city.clone(), base.elevation.clone(), Arc::new(Flat), Arc::new(BuildingSet::empty()), false, None));
+        let cfg = ServerConfig { bind: "127.0.0.1:0".into(), player_threads: 1, sim_threads: 1, tile_threads: 1, car_damage: true, ..Default::default() };
+        let mut server = Server::start(cfg, game, source).unwrap();
+        let a = join(&mut server, 10, [64.4, 42.0, 0.0]);
+        let length = server.sessions[0].player.vehicles[0].spec.length;
+        let b = join(&mut server, 11, [64.4, 42.0 + length + 0.02, std::f64::consts::PI]);
+        for (k, v) in [(0, 7.0_f32), (1, -7.0)] {
+            let s = &mut server.sessions[k];
+            let body = s.player.vehicles[0].body;
+            s.cw.physics.bodies[body].set_linvel([0.0, 0.0, v].into(), true);
+        }
+        for _ in 0..150 {
+            server.tick();
+        }
+        assert_eq!(server.sessions[0].stats.vehicle_contact_ticks, 1, "one impact between the players");
+        let keys = [0, 1].map(|k| crate::damage::player_car(server.sessions[k].player_id, 0).unwrap());
+        let (ba, _) = client_book(&reliables(&a, 10, &mut Connection::new()));
+        let (bb, _) = client_book(&reliables(&b, 11, &mut Connection::new()));
+        for key in keys {
+            let held = server.damage.get(key).expect("both cars have a record");
+            let sent = eo_net::car_damage::read(&eo_net::car_damage::write(key as u32, held)).unwrap().1;
+            assert_eq!((ba.get(key), bb.get(key)), (Some(&sent), Some(&sent)), "both players hold the record of {key:#x}");
+            assert_eq!(held.hits.len(), 1);
+            let hit = held.hits[0];
+            let mu = f64::from(held.mass_kg) * f64::from(hit.other_kg) / f64::from(held.mass_kg + hit.other_kg);
+            let central = 0.5 * mu * 14.0 * 14.0 * (1.0 - 0.05_f64.powi(2));
+            println!("{key:#x}: {:.0} J at {:.2} m/s closing ({:.3} of the central {central:.0} J), {} dent(s)", hit.energy_j, hit.closing_mps, f64::from(hit.energy_j) / central, held.dents.len());
+            assert!((hit.closing_mps - 14.0).abs() < 0.1 && f64::from(hit.energy_j) / central > 0.9 && f64::from(hit.energy_j) <= central * (1.0 + 1e-6));
+            // The hit is on each car's own front (+z in its own frame), pushing it back.
+            assert!(hit.point[2] > 1.5 && hit.dir[2] < -0.9, "{hit:?}");
+        }
+    }
+
+    #[test]
+    fn car_damage_off_keeps_and_sends_nothing() {
+        let (mut server, driver, witness, _) = damage_impact(false);
+        for _ in 0..150 {
+            server.tick();
+        }
+        assert!(server.damage.is_empty());
+        assert_eq!(server.sessions[0].stats.traffic_contact_ticks, 1, "the impact still happened");
+        for (client, id) in [(&driver, 10), (&witness, 11)] {
+            let msgs = reliables(client, id, &mut Connection::new());
+            assert!(msgs.iter().all(|m| m.first() != Some(&proto::msg::CAR_DAMAGE)));
+        }
     }
 }
