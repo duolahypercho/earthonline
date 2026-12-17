@@ -59,11 +59,11 @@ const AG_WEAR_ROLE_SWIRLS: array<f32, 16> = array<f32, 16>(1.0, 0.0, 0.0, 0.0, 0
 const AG_WEAR_ROLE_CHIPS: array<f32, 16> = array<f32, 16>(1.0, 0.5, 0.5, 0.0, 0.5, 0.0, 0.5, 0.0, 0.5, 0.5, 0.5, 0.0, 0.0, 1.0, 0.0, 0.5);
 const AG_WEAR_ROLE_DINGS: array<f32, 16> = array<f32, 16>(1.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0);
 const AG_WEAR_ROLE_CLEARCOAT: array<f32, 16> = array<f32, 16>(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-const AG_WEAR_ROLE_SUN_FADE: array<f32, 16> = array<f32, 16>(0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.5, 0.5, 0.0, 1.0, 0.0, 1.0);
+const AG_WEAR_ROLE_SUN_FADE: array<f32, 16> = array<f32, 16>(0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.5, 0.5, 0.0, 0.0, 0.0, 0.0);
 const AG_WEAR_ROLE_MASK_TRUST: array<f32, 16> = array<f32, 16>(1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0);
 const AG_WEAR_TOP_RAMP: vec2<f32> = vec2<f32>(0.35, 0.8);
 const AG_WEAR_DIRT_MASK: vec2<f32> = vec2<f32>(0.6, 0.8);
-const AG_WEAR_DUST_OPACITY: f32 = 0.85;
+const AG_WEAR_DUST_OPACITY: f32 = 0.51;
 const AG_WEAR_FILM_OPACITY: f32 = 0.9;
 const AG_WEAR_DIRT_ROUGH: f32 = 0.9;
 const AG_WEAR_DIRT_COAT: f32 = 0.9;
@@ -139,12 +139,21 @@ fn ag_age_texel(at: vec2<u32>) -> vec4<u32> {
     return textureLoad(ag_age_state, at, 0);
 }
 
+// (car_age.rs `CLASSES`) the header row, after the private and the fleet keys
+const AG_AGE_HEAD_ROW: u32 = 2u * AG_AGE_KEYS / AG_AGE_KEYS_ROW;
+
 fn ag_age_header() -> vec4<f32> {
-    return bitcast<vec4<f32>>(ag_age_texel(vec2<u32>(0u, AG_AGE_KEYS / AG_AGE_KEYS_ROW)));
+    return bitcast<vec4<f32>>(ag_age_texel(vec2<u32>(0u, AG_AGE_HEAD_ROW)));
+}
+
+// Whether model `m` is a fleet body (police, taxi, delivery van: car_age.rs `fleet_body`).
+fn ag_age_fleet(m: u32) -> bool {
+    let bits = ag_age_texel(vec2<u32>(1u + m / 128u, AG_AGE_HEAD_ROW));
+    return ((bits[(m / 32u) % 4u] >> (m % 32u)) & 1u) != 0u;
 }
 
 fn ag_wear_state(a: AgAgent) -> AgWearState {
-    let k = ag_age_key(a);
+    let k = ag_age_key(a) + select(0u, AG_AGE_KEYS, ag_age_fleet(a.model));
     let at = vec2<u32>((k % AG_AGE_KEYS_ROW) * AG_AGE_KEY_TEXELS, k / AG_AGE_KEYS_ROW);
     let p = ag_age_texel(at);
     let t = ag_age_texel(at + vec2<u32>(1u, 0u));

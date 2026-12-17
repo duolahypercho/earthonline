@@ -74,6 +74,9 @@ pub struct WearData {
     pub sale_after: f64,
     pub wash_days: Vec<f64>,
     pub wash_shares: Vec<f64>,
+    /// A fleet car's (police, taxi, delivery van) wash intervals and their shares.
+    pub fleet_wash_days: Vec<f64>,
+    pub fleet_wash_shares: Vec<f64>,
     pub home_share: f64,
     pub wet_days: [f64; 12],
     pub cleaning_days: [f64; 12],
@@ -175,6 +178,12 @@ impl WearData {
         let sum: f64 = wash_shares.iter().sum();
         ensure!((sum - 1.0).abs() < 1e-3, "wash shares sum to {sum}");
         wash_shares.iter_mut().for_each(|s| *s /= sum);
+        let fleet_wash_days = list(washing, "params", "fleet_interval_days")?;
+        let mut fleet_wash_shares = list(washing, "params", "fleet_interval_shares")?;
+        ensure!(fleet_wash_days.len() == fleet_wash_shares.len() && fleet_wash_days.iter().all(|d| *d > 0.0), "fleet wash intervals and shares differ in length");
+        let sum: f64 = fleet_wash_shares.iter().sum();
+        ensure!((sum - 1.0).abs() < 1e-3, "fleet wash shares sum to {sum}");
+        fleet_wash_shares.iter_mut().for_each(|s| *s /= sum);
 
         let rain = rec(&set, "car/wear/rain")?;
         let month = |name: &str| -> Result<[f64; 12]> {
@@ -218,6 +227,8 @@ impl WearData {
             sale_after: num(fleet, "params", "sale_end_years_after")?,
             wash_days,
             wash_shares,
+            fleet_wash_days,
+            fleet_wash_shares,
             home_share: num(washing, "params", "home_share")?,
             wet_days,
             cleaning_days,
@@ -344,13 +355,23 @@ pub struct CarState {
 impl CarState {
     /// The state of the car with sim id `id`.
     pub fn from_id(id: u32, d: &WearData) -> Self {
+        Self::drawn(id, d, false)
+    }
+
+    /// A fleet car's (police, taxi, delivery van): washed on the fleet's intervals, at a
+    /// depot or a vendor, never at home.
+    pub fn fleet_from_id(id: u32, d: &WearData) -> Self {
+        Self::drawn(id, d, true)
+    }
+
+    fn drawn(id: u32, d: &WearData, fleet: bool) -> Self {
         let seed = mix64(u64::from(id) ^ SALT);
         let k = pick(&d.year_shares, unit(seed, 1));
         let year = d.first_year + k as u16;
         let start = f64::from(year) - d.sale_before;
         let end = (f64::from(year) + d.sale_after).min(d.snapshot_year).max(start);
         let sold = start + unit(seed, 2) * (end - start);
-        let interval = d.wash_days[pick(&d.wash_shares, unit(seed, 3))];
+        let interval = if fleet { d.fleet_wash_days[pick(&d.fleet_wash_shares, unit(seed, 3))] } else { d.wash_days[pick(&d.wash_shares, unit(seed, 3))] };
         let [lo, hi] = d.mileage_spread;
         Self {
             id,
@@ -359,7 +380,7 @@ impl CarState {
             age_years: (d.snapshot_year - sold).max(0.0) as f32,
             wash_interval_days: interval as f32,
             wash_phase: unit(seed, 4) as f32,
-            home_wash: unit(seed, 5) < d.home_share,
+            home_wash: !fleet && unit(seed, 5) < d.home_share,
             mileage: (lo + unit(seed, 6) * (hi - lo)) as f32,
             coat_draw: unit(seed, 7) as f32,
             scuffs: 0,

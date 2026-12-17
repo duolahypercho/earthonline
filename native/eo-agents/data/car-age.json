@@ -28,7 +28,9 @@
    "params": {
     "interval_days": {"value": [7, 10, 30, 60, 182, 365, 730], "unit": "day", "source": "derived: the survey's answers as intervals: once a week or more, a few times a month (three), once a month, every couple of months, every six months or so, only once a year; the last bin (not washed in a year) is an estimate, measured in CM3"},
     "interval_shares": {"value": [0.057, 0.1996, 0.2471, 0.3042, 0.1141, 0.038, 0.04], "bounds": [0, 1], "source": "derived: International Carwash Association, 2018 Australian Car Wash Consumer Study, United States PRO washers (N = 1281): 6, 21, 26, 32, 12 and 4 % (sum 101) scaled to 0.96, and 0.04 not washed in the past year (the study: over 95 % washed at least once in the past year)"},
-    "home_share": {"value": 0.3, "bounds": [0, 1], "source": "International Carwash Association, 2018 Australian Car Wash Consumer Study, page 6: 30 % of United States respondents washed at home most often"}
+    "home_share": {"value": 0.3, "bounds": [0, 1], "source": "International Carwash Association, 2018 Australian Car Wash Consumer Study, page 6: 30 % of United States respondents washed at home most often"},
+    "fleet_interval_days": {"value": [7, 15, 30], "unit": "day", "source": "derived: police fleet wash rules: Michigan State Police manual (as needed, at most once a week); Louisville Metro Police (at most twice a month); Los Angeles County Sheriff TRAP unit order 04-01 (once a month); Government Fleet, 'Keeping government vehicles clean' (most departments wash weekly at a vendor). Taxis and delivery vans take the police intervals: estimate, measured in CM3 (no published interval found)"},
+    "fleet_interval_shares": {"value": [0.5, 0.3, 0.2], "bounds": [0, 1], "source": "estimate, measured in CM3: weekly the common case (Government Fleet), the twice-monthly and monthly caps (Louisville, LASD) the rest"}
    }
   },
   {
@@ -211,7 +213,7 @@
     "chips": {"value": [1, 0.5, 0.5, 0, 0.5, 0, 0.5, 0, 0.5, 0.5, 0.5, 0, 0, 1, 0, 0.5], "bounds": [0, 1], "wgsl": "AG_WEAR_ROLE_CHIPS"},
     "dings": {"value": [1, 0, 0, 0, 0.5, 0.5, 0, 0, 1, 1, 0, 0, 0, 1, 0, 1], "bounds": [0, 1], "wgsl": "AG_WEAR_ROLE_DINGS"},
     "clearcoat": {"value": [1, 0, 0, 0, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 0, 0, 0], "bounds": [0, 1], "wgsl": "AG_WEAR_ROLE_CLEARCOAT"},
-    "sun_fade": {"value": [0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0.5, 0.5, 0, 1, 0, 1], "bounds": [0, 1], "wgsl": "AG_WEAR_ROLE_SUN_FADE"},
+    "sun_fade": {"value": [0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0.5, 0.5, 0, 0, 0, 0], "bounds": [0, 1], "wgsl": "AG_WEAR_ROLE_SUN_FADE", "source": "estimate, measured in CM3 (per role against approved photographs of older cars). Livery (13) is paint or vinyl over paint: vinyl fades in hue, not to the trim's grey; unpainted body (15) is drawn by painted bodies whose material lacks the paint flag (the patrol SUV, the delivery van, the pickup in the live game): 0 for both until the role tags tell bare cladding apart. Before, 1 for both greyed whole bodies toward 0.153 (live probe, 2026-12-17: the patrol SUV's black rear quarter x3.63 its off luminance, x1.79 without)"},
     "mask_trust": {"value": [1, 0, 0, 1, 1, 0, 0, 0, 1, 1, 0, 0, 1, 1, 0, 1], "bounds": [0, 1], "wgsl": "AG_WEAR_ROLE_MASK_TRUST"}
    }
   },
@@ -222,7 +224,7 @@
    "params": {
     "top_ramp": {"value": [0.35, 0.8], "wgsl": "AG_WEAR_TOP_RAMP", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: a face counts as a top as the up component of its normal rises between these"},
     "dirt_mask": {"value": [0.6, 0.8], "wgsl": "AG_WEAR_DIRT_MASK", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: where CM8's bake is trusted, dust and film scale by first + second x its dirt mask (1 at the mask's mean 0.5)"},
-    "dust_opacity": {"value": 0.85, "wgsl": "AG_WEAR_DUST_OPACITY", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: settled dust hides this share of the surface under it at full cover"},
+    "dust_opacity": {"value": 0.51, "wgsl": "AG_WEAR_DUST_OPACITY", "source": "derived: Smestad et al. 2020, Scientific Reports 10:58 (the dust record's rate source): 0.06 of the glass covered for a 0.018 transmission loss, 0.3 loss a unit of coverage; light to the paint and back crosses the layer twice: 1 - (1 - 0.3)^2 = 0.51. Placement target: cm3-dust/d02.jpg (a black SUV parked in a city street: fine dust on the bonnet, road film on the lower bumper, upright panels dark). The finger strokes of cm3-dust/d03.jpg gave no value: stroke against beside-stroke ratios of 3.6 to 27.6 on panels in the same light (a phone JPEG's tone curve): no one opacity fits"},
     "film_opacity": {"value": 0.9, "wgsl": "AG_WEAR_FILM_OPACITY", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: dried road film hides this share at full cover"},
     "dirt_rough": {"value": 0.9, "wgsl": "AG_WEAR_DIRT_ROUGH", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: dust and road film are matte"},
     "dirt_coat": {"value": 0.9, "wgsl": "AG_WEAR_DIRT_COAT", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: the clear coat's reflection lost under full dust or film"},
