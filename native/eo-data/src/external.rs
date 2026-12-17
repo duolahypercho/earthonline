@@ -67,6 +67,14 @@ pub const ANIMAL_SFX: Set = Set { env: "EO_ANIMAL_SFX_ROOT", dir: "animal-sfx" }
 /// --fetch` does. Without them every car is drawn without masks.
 pub const VEHICLE_MASKS: Set = Set { env: "EO_VEHICLE_MASKS_ROOT", dir: "vehicle-masks" };
 
+/// The fleet bodies' crash cages and cage weights (`native/eo-agents/data/vehicle-cages.json`,
+/// step CM11 of Docs/CAR-MATERIALS-PLAN.md): built by
+/// `scripts/assets/enhance-vehicles/build_cages.py` and kept in the asset store
+/// (`EO_ASSET_REMOTE`), not in the repository, so `scripts/setup-assets.py` does not fill this
+/// folder (not in [`ALL`]); `build_cages.py --fetch` does. Without them every car is drawn
+/// undented.
+pub const VEHICLE_CAGES: Set = Set { env: "EO_VEHICLE_CAGES_ROOT", dir: "vehicle-cages" };
+
 /// Every set, in the order `scripts/setup-assets.py` fills them.
 pub const ALL: [Set; 9] = [PEOPLE, PEOPLE_MOTIONS, PEOPLE_STYLES, CC0, AUDIO, SIGN_ART, DEM, HUMAN_DNA, HERO_MOTIONS];
 
@@ -199,6 +207,18 @@ mod tests {
         let repo = Path::new("repo");
         assert_eq!(VEHICLE_MASKS.resolve(None, Some(repo)), Some(repo.join("external").join("vehicle-masks")));
         assert_eq!(VEHICLE_MASKS.resolve(Some("elsewhere".into()), Some(repo)), Some(PathBuf::from("elsewhere")));
+    }
+
+    /// The vehicle cages too, in a folder of their own.
+    #[test]
+    fn the_vehicle_cages_are_a_set_of_their_own() {
+        for set in ALL.iter().chain([&ANIMAL_SFX, &VEHICLE_MASKS]) {
+            assert_ne!(set.env, VEHICLE_CAGES.env);
+            assert_ne!(set.dir, VEHICLE_CAGES.dir);
+        }
+        let repo = Path::new("repo");
+        assert_eq!(VEHICLE_CAGES.resolve(None, Some(repo)), Some(repo.join("external").join("vehicle-cages")));
+        assert_eq!(VEHICLE_CAGES.resolve(Some("elsewhere".into()), Some(repo)), Some(PathBuf::from("elsewhere")));
     }
 
     /// The setup script fills the same folders the game reads, and names the same variables.
