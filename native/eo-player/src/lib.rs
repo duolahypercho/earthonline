@@ -10,6 +10,7 @@
 pub mod bicycle;
 pub mod camera;
 pub mod character;
+pub mod crash_marks; // CM11: dent depth from a hit's energy, one dent per hit, the cage's inward move
 pub mod dog_contact;
 pub mod water;
 pub mod harbour; // moored boats floating on the drawn sea
