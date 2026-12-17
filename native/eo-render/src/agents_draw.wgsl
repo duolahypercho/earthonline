@@ -2872,11 +2872,12 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         let face = nv * nv;
         (*g).s.albedo *= mix(vec3f(0.40, 0.28, 0.30), vec3f(1.), face);
     } else if (!custom_paint && (base.flags & AG_M_PAINT) != 0u) {
-        (*g).s.albedo = (*g).s.albedo * AG_CAR_BASE_COAT * mix(vec3<f32>(1.0), AG_CAR_CHALK, age);
+        // (`--car-wear`: CM3's layer chalks failed clear coat instead, car_age.wgsl)
+        (*g).s.albedo = (*g).s.albedo * AG_CAR_BASE_COAT * mix(vec3<f32>(1.0), AG_CAR_CHALK, age /* CAR_WEAR_AGE */);
     }
-    // Road grime (`--grime`) on the body, its trim and liveries.
+    // Road grime (`--grime`) on the body, its trim and liveries (`--car-wear`: CM3's layer instead).
     let paint = (AG_FAM_PAINT && (base.flags & AG_M_PAINT) != 0u) || (ag_fam_role(AG_ROLE_LIVERY) && role == AG_ROLE_LIVERY);
-    if (wx_level() != 0u && (paint || role == 0u || role == AG_ROLE_TRIM)) {
+    if (/* CAR_WEAR_GRIME */ wx_level() != 0u && (paint || role == 0u || role == AG_ROLE_TRIM)) {
         if (ag_car_finish_on()) {
             ag_cf_grime(&(*g).s, local, nb, piv, r, arch, dirt, d.px, md); // (`--car-finish`) where the road and the weather put it
         } else {

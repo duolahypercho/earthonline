@@ -1,0 +1,371 @@
+//! (`--car-wear`, CM3's shader stage of Docs/CAR-MATERIALS-PLAN.md section 6.5) Each car's
+//! age and dirt in the car shader, beside CM8's masks (car_wear.rs) and behind the same switch.
+//!
+//! - Group 2's slot 25 is the state table (`Rgba32Uint`): 4096 keys of 3 texels each, 64 keys
+//!   a row. A car's key is its paint code and model hashed (car_age.wgsl `ag_age_key`); key k
+//!   holds eo-agents `CarState::from_id(k)` on the game's date: `Wear::pack`, then [days since
+//!   the wash, years, the seed's low 32 bits, model year], then the failed clear coat for each
+//!   paint class. The row after the keys is the header [dark paint below, light metallic
+//!   above, snapshot year, textures in]. The table depends on the date alone: it is made
+//!   again when the day changes, never per frame. Wetness is the frame's weather.
+//! - Slot 26 is the two imperfection textures (wear-scan.png, wear-marks.png), one BC7 array
+//!   from 2048 with mips, cooked on a thread and cached like the masks.
+//!
+//! Without the switch both slots hold 1 x 1 stand-ins and none of car_age.wgsl is compiled.
+
+use anyhow::{Context, Result, ensure};
+use eo_agents::automotive::wear::{CarState, PaintClass, RainCalendar, TextureState, Wear, WearData, WearInputs, WearTextures};
+use std::sync::{Mutex, mpsc};
+
+/// The table's keys, keys a row and texels a key (car_age.wgsl `AG_AGE_*`).
+pub const KEYS: u32 = 4096;
+const KEYS_ROW: u32 = 64;
+const KEY_TEXELS: u32 = 3;
+const WIDTH: u32 = KEYS_ROW * KEY_TEXELS;
+const HEIGHT: u32 = KEYS / KEYS_ROW + 1;
+
+/// The textures' finest level on the GPU, as a step down their 4096 chain (2048).
+const TOP: usize = 1;
+
+static LAYER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// (tests) Whether `--car-wear` draws CM3's layer, in pipelines made after this: off, CM8's
+/// masks alone, the old grime as before.
+pub fn set_layer(on: bool) {
+    LAYER.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn layer() -> bool {
+    LAYER.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static VIEW: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// (evidence) A debug view of the layer's channels in pipelines made after this: 0 none, 1
+/// red the peel channel, green the failed clear coat, blue the dust.
+pub fn set_view(view: u32) {
+    VIEW.store(view, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The shader's code with the switch (car_wear.rs `source`): car_age.wgsl, its constants set
+/// from car-age.json.
+pub(crate) fn code() -> String {
+    let code = crate::car_records::apply_other("car-age.json", crate::shader_src::live_wgsl!("car_age.wgsl").to_owned());
+    match VIEW.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => code,
+        v => code.replacen("const AG_AGE_VIEW: u32 = 0u;", &format!("const AG_AGE_VIEW: u32 = {v}u;"), 1),
+    }
+}
+
+/// Group 2's slots 25 (the state table) and 26 (the textures), fragment only.
+pub(crate) fn layout_entries() -> [wgpu::BindGroupLayoutEntry; 2] {
+    let tex = |binding, sample_type, view_dimension| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture { sample_type, view_dimension, multisampled: false },
+        count: None,
+    };
+    [
+        tex(25, wgpu::TextureSampleType::Uint, wgpu::TextureViewDimension::D2),
+        tex(26, wgpu::TextureSampleType::Float { filterable: true }, wgpu::TextureViewDimension::D2Array),
+    ]
+}
+
+/// A car's key in the table (car_age.wgsl `ag_age_key`): its paint code and model hashed.
+/// Key k holds `CarState::from_id(k)`.
+pub fn key(color: u32, model: u32) -> u32 {
+    let mut x = (color & 0xff_ffff) ^ model.wrapping_mul(0x9e37_79b9);
+    x = x.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
+    x = ((x >> ((x >> 28) + 4)) ^ x).wrapping_mul(277_803_737);
+    x = (x >> 22) ^ x;
+    x % KEYS
+}
+
+/// Days since 1970-01-01 of (year, month, day), proleptic Gregorian (eo-agents `civil`'s inverse).
+fn epoch_day(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (i64::from(m) + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + i64::from(d) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// The game's date as a day count: the records' snapshot year at the sun's day of the year.
+pub fn game_day(d: &WearData) -> i64 {
+    epoch_day(d.snapshot_year.floor() as i64, 1, 1) + eo_look::sun::day_of_year().floor() as i64 - 1
+}
+
+/// The state table on day `day` (texels, `WIDTH` x `HEIGHT`, row-major).
+pub fn table(d: &WearData, day: i64, textures_in: bool) -> Vec<[u32; 4]> {
+    let rain = RainCalendar::new(day, d);
+    let mut t = vec![[0u32; 4]; (WIDTH * HEIGHT) as usize];
+    for key in 0..KEYS {
+        let s = CarState::from_id(key, d);
+        let i = s.inputs(day, &rain, 0.0, PaintClass::Other);
+        let w = Wear::of(&i, d);
+        let coat = [PaintClass::Dark, PaintClass::LightMetallic, PaintClass::Other].map(|paint| Wear::of(&WearInputs { paint, ..i }, d).clearcoat);
+        let at = ((key / KEYS_ROW) * WIDTH + (key % KEYS_ROW) * KEY_TEXELS) as usize;
+        t[at] = w.pack(s.seed);
+        t[at + 1] = [(i.days_since_wash as f32).to_bits(), s.age_years.to_bits(), s.seed as u32, u32::from(s.model_year)];
+        t[at + 2] = [coat[0].to_bits(), coat[1].to_bits(), coat[2].to_bits(), 0];
+    }
+    t[((HEIGHT - 1) * WIDTH) as usize] = [(d.dark_below as f32).to_bits(), (d.light_above as f32).to_bits(), (d.snapshot_year as f32).to_bits(), f32::from(u8::from(textures_in)).to_bits()];
+    t
+}
+
+/// The textures' chains (layer 0 the scan, 1 the marks), from the cache or made and cached.
+fn cook(pin: &WearTextures) -> Result<[Vec<Vec<u8>>; 2]> {
+    let repo = eo_data::DataPaths::discover()?.repo_root;
+    let root = WearTextures::root(&repo).context("no masks' folder this run")?;
+    let chain = |f: &eo_agents::automotive::masks::MaskFile| -> Result<Vec<Vec<u8>>> {
+        let cache = eo_assets::default_cache_dir().join("vehicle-masks").join(format!("{}-{}.bin", f.sha256, crate::car_wear::CACHE_VERSION));
+        if let Some(levels) = crate::car_wear::read_chain(&cache) {
+            return Ok(levels);
+        }
+        let png = f.read(&root)?;
+        let levels = crate::car_wear::bc7_chain(crate::car_wear::decode(&png).with_context(|| f.path.clone())?);
+        crate::car_wear::write_chain(&cache, &levels);
+        Ok(levels)
+    };
+    Ok([chain(&pin.files.scan)?, chain(&pin.files.marks)?])
+}
+
+struct State {
+    day: Option<i64>,
+    textures_in: bool,
+    job: Option<mpsc::Receiver<Result<[Vec<Vec<u8>>; 2], String>>>,
+    note: Option<String>,
+}
+
+/// CM3's GPU side, beside `AgentsGpu`'s: the state table and the textures, or stand-ins.
+pub(crate) struct AgeGpu {
+    state_tex: wgpu::Texture,
+    maps: wgpu::Texture,
+    views: [wgpu::TextureView; 2],
+    data: Option<WearData>,
+    bytes: u64,
+    state: Mutex<State>,
+}
+
+impl AgeGpu {
+    pub(crate) fn new(d: &wgpu::Device) -> Self {
+        let on = crate::car_wear::active();
+        let data = on.then(WearData::compiled).transpose().unwrap_or_else(|e| panic!("car wear: car-age.json: {e:#}"));
+        let side = (4096usize >> TOP) as u32;
+        let levels = if on { (side / 4).ilog2() + 1 } else { 1 };
+        let state_tex = d.create_texture(&wgpu::TextureDescriptor {
+            label: Some("car-age-state"),
+            size: if on { wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 } } else { wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 } },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba32Uint,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let maps = d.create_texture(&wgpu::TextureDescriptor {
+            label: Some("car-age-maps"),
+            size: if on { wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 2 } } else { wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 } },
+            mip_level_count: levels,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: if on { wgpu::TextureFormat::Bc7RgbaUnorm } else { wgpu::TextureFormat::Rgba8Unorm },
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let views = [
+            state_tex.create_view(&wgpu::TextureViewDescriptor::default()),
+            maps.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() }),
+        ];
+        let mut bytes = 0;
+        let mut state = State { day: None, textures_in: false, job: None, note: None };
+        if on {
+            bytes = u64::from(WIDTH * HEIGHT) * 16 + (0..levels).map(|l| u64::from((side >> l) / 4).pow(2) * 16 * 2).sum::<u64>();
+            match WearTextures::compiled().and_then(|pin| {
+                let root = WearTextures::root(&eo_data::DataPaths::discover()?.repo_root);
+                Ok((pin.verify(root.as_deref())?, pin))
+            }) {
+                Ok((TextureState::Present, pin)) => {
+                    let (tx, rx) = mpsc::channel();
+                    std::thread::Builder::new()
+                        .name("car-age".into())
+                        .spawn(move || {
+                            let _ = tx.send(cook(&pin).map_err(|e| format!("{e:#}")));
+                        })
+                        .expect("car age thread");
+                    state.job = Some(rx);
+                }
+                Ok((TextureState::NotFetched, _)) => state.note = Some("the imperfection textures are not fetched (build_wear.py --fetch): the layer draws each tell's mean".into()),
+                Err(e) => state.note = Some(format!("the imperfection textures are refused: {e:#}")),
+            }
+            if let Some(n) = &state.note {
+                eprintln!("car wear: {n}");
+            }
+        }
+        Self { state_tex, maps, views, data, bytes, state: Mutex::new(state) }
+    }
+
+    /// Slots 25 and 26's views (the stand-ins without the switch).
+    pub(crate) fn views(&self) -> &[wgpu::TextureView; 2] {
+        &self.views
+    }
+
+    /// (`AgentsGpu::update`) The table again when the day has changed; the textures once cooked.
+    pub(crate) fn update(&self, queue: &wgpu::Queue) {
+        let Some(data) = &self.data else { return };
+        let mut s = self.state.lock().unwrap();
+        let ready = s.job.as_ref().and_then(|rx| rx.try_recv().ok());
+        if let Some(cooked) = ready {
+            s.job = None;
+            self.install(queue, &mut s, cooked);
+        }
+        let day = game_day(data);
+        if s.day != Some(day) {
+            s.day = Some(day);
+            self.write_table(queue, data, day, s.textures_in);
+        }
+    }
+
+    /// The textures now, on this thread (tests, captures), and the table; why not, if not.
+    pub(crate) fn preload(&self, queue: &wgpu::Queue) -> Option<String> {
+        let data = self.data.as_ref()?;
+        let mut s = self.state.lock().unwrap();
+        if let Some(rx) = s.job.take() {
+            let cooked = rx.recv().unwrap_or_else(|_| Err("the cook thread ended".into()));
+            self.install(queue, &mut s, cooked);
+        }
+        let day = game_day(data);
+        s.day = Some(day);
+        self.write_table(queue, data, day, s.textures_in);
+        s.note.clone()
+    }
+
+    /// The bytes on the GPU (table and textures, 0 with stand-ins) and whether the textures are in.
+    pub(crate) fn loaded(&self) -> (u64, bool) {
+        (self.bytes, self.state.lock().unwrap().textures_in)
+    }
+
+    fn install(&self, queue: &wgpu::Queue, s: &mut State, cooked: Result<[Vec<Vec<u8>>; 2], String>) {
+        match cooked.and_then(|c| check(&c).map(|_| c).map_err(|e| format!("{e:#}"))) {
+            Ok(chains) => {
+                for (layer, chain) in chains.iter().enumerate() {
+                    for (mip, level) in chain.iter().skip(TOP).enumerate().take(self.maps.mip_level_count() as usize) {
+                        let side = self.maps.width() >> mip;
+                        queue.write_texture(
+                            wgpu::TexelCopyTextureInfo { texture: &self.maps, mip_level: mip as u32, origin: wgpu::Origin3d { x: 0, y: 0, z: layer as u32 }, aspect: wgpu::TextureAspect::All },
+                            level,
+                            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(side / 4 * 16), rows_per_image: Some(side / 4) },
+                            wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
+                        );
+                    }
+                }
+                s.textures_in = true;
+                s.day = None;
+                eprintln!("car wear: the imperfection textures are on the GPU ({:.1} MB with the table)", self.bytes as f64 / 1e6);
+            }
+            Err(e) => {
+                s.note = Some(format!("the imperfection textures failed: {e}"));
+                eprintln!("car wear: {}", s.note.as_ref().unwrap());
+            }
+        }
+    }
+
+    fn write_table(&self, queue: &wgpu::Queue, data: &WearData, day: i64, textures_in: bool) {
+        let t = table(data, day, textures_in);
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &self.state_tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            bytemuck::cast_slice(&t),
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(WIDTH * 16), rows_per_image: Some(HEIGHT) },
+            wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+        );
+    }
+}
+
+/// The chains are the 4096 ones the upload expects.
+fn check(c: &[Vec<Vec<u8>>; 2]) -> Result<()> {
+    for chain in c {
+        ensure!(chain.first().is_some_and(|l| l.len() == 1024 * 1024 * 16), "a chain that does not start at 4096");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The table's days count as eo-agents' calendar does.
+    #[test]
+    fn car_age_epoch_day_is_civils_inverse() {
+        for day in [-1000i64, 0, 59, 60, 365, 11_016, 20_454, 20_800] {
+            let (y, m, d) = eo_agents::automotive::wear::civil(day);
+            assert_eq!(epoch_day(y, m, d), day);
+        }
+    }
+
+    /// Every key has a state, the header holds the paint classes' cuts, and the table is the
+    /// same for the same day.
+    #[test]
+    fn car_age_table_is_the_cars_state() {
+        let d = WearData::compiled().unwrap();
+        let day = epoch_day(d.snapshot_year as i64, 6, 1);
+        let t = table(&d, day, true);
+        assert_eq!(t, table(&d, day, true));
+        assert_eq!(t.len(), (WIDTH * HEIGHT) as usize);
+        let s = CarState::from_id(7, &d);
+        let at = (7 * KEY_TEXELS) as usize;
+        assert_eq!(t[at + 1][3], u32::from(s.model_year));
+        assert_eq!(f32::from_bits(t[at + 1][1]), s.age_years);
+        let header = t[((HEIGHT - 1) * WIDTH) as usize];
+        assert_eq!(f32::from_bits(header[0]), d.dark_below as f32);
+        assert_eq!(f32::from_bits(header[3]), 1.0);
+        let dusty = (0..KEYS as usize).filter(|k| t[k / 64 * WIDTH as usize + k % 64 * 3][0] & 0xff > 0).count();
+        assert!(dusty > KEYS as usize / 2, "most cars carry some dust ({dusty})");
+    }
+
+    /// With `--car-wear` the cars' own, receiver, traced and traced-maps modules carry the
+    /// layer in place of the old grime and validate; the layer's code has no `discard`.
+    #[test]
+    fn car_age_modules_validate() {
+        let f = crate::look::ShaderFeatures { car_rt: true, ..crate::look::ShaderFeatures::ALL };
+        crate::look::with_shader_features(f, || {
+            let cars = format!(
+                "{}\n{}\n{}\n{}\n{}\n{}\n{}",
+                crate::agents::agents_city_source(),
+                crate::agents::people_shading_wgsl(),
+                crate::agents::car_wgsl(),
+                crate::wgsl!("agents_types.wgsl"),
+                crate::wgsl!("agents_common.wgsl"),
+                crate::look::sf_select(crate::wgsl!("agents_draw.wgsl")),
+                crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")),
+            )
+            .replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 1u;", 1);
+            assert!(!crate::wgsl!("car_age.wgsl").lines().any(|l| l.trim_start().starts_with("discard")), "no discard in car_age.wgsl");
+            let on = crate::car_wear::source_on(cars.clone());
+            assert_eq!(on.matches("if (false &&  wx_level() != 0u").count(), 1, "the old grime is out");
+            assert_eq!(on.matches("mix(vec3<f32>(1.0), AG_CAR_CHALK, 0.0)").count(), 1, "the old chalk is out");
+            assert_eq!(on.matches("fn ag_age_surface(").count(), 1);
+            let validate = |label: &str, src: &str| {
+                let src = format!("enable primitive_index;\n{src}");
+                let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(&src)));
+                wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+                    .validate(&module)
+                    .unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            };
+            validate("own", &on);
+            let (input, shade) = ("AgOut, @builtin(primitive_index) wear_prim: u32, @builtin(barycentric) wear_bary: vec3<f32>", "ag_wear_shade(in, wear_prim, wear_bary)");
+            validate("receiver", &crate::rt_composite::receiver_source(&on, input, shade));
+            validate("traced", &crate::agents::car_rt_source(&on).expect("every splice point"));
+            validate("traced maps", &crate::agents::car_rt_maps_source(&on).expect("every splice point"));
+        });
+    }
+
+    /// car_age.wgsl's constants are the records' as written, so the records leave the
+    /// shader's text as it is.
+    #[test]
+    fn car_age_records_set_the_layers_constants() {
+        let raw = crate::shader_src::live_wgsl!("car_age.wgsl");
+        assert_eq!(code(), raw, "car_age.wgsl's constants differ from car-age.json's records");
+    }
+}

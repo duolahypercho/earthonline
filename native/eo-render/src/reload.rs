@@ -49,6 +49,9 @@ const MODULES: &[(&str, u8)] = &[
     // (CM9, `--car-decals`) the stickers' records (records::SHADER_SETS) and their code
     ("car-decals.json", AGENTS),
     ("car_decals.wgsl", AGENTS),
+    // (CM3, `--car-wear`) the age and dirt records (records::SHADER_SETS) and their code
+    ("car-age.json", AGENTS),
+    ("car_age.wgsl", AGENTS),
     ("rooms.wgsl", CITY),
     ("weathering.wgsl", CITY),
     ("facade_age.wgsl", CITY),
