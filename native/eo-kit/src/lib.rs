@@ -44,6 +44,7 @@ pub mod presidio; // the Presidio and GGNRA rule (off-white walls, red tile roof
 pub mod relief; // kit building relief (`--kit-relief`): roof plant as equipment, flashing, copings with drips and bevels
 pub mod rng;
 pub mod roof_measured; // roof finishes tinted to the measured aerial colour
+pub mod roof_plan; // near-field structured roof planner from measured LiDAR massing
 pub mod roof_plant;
 pub mod row_house;
 pub mod shop_ground;
@@ -66,6 +67,7 @@ pub fn rules_cache_tag() -> String {
     [
         typology::cache_tag(),
         roof_measured::cache_tag(),
+        roof_plan::cache_tag(),
         archetypes::stucco_row::cache_tag(),
         elevation::real_doors_cache_tag(),
         pipeline::row_front_cache_tag().to_string(),

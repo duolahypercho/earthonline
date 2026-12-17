@@ -16,6 +16,11 @@ use crate::js::json;
 const SING_FAT: &str = "sf-building-260208816";
 const SING_CHONG: &str = "sf-building-260519113";
 
+/// Whether `id` is one of the two pavilion records this module builds its own roof on.
+pub(crate) fn is_pavilion_record(id: &str) -> bool {
+    id == SING_FAT || id == SING_CHONG
+}
+
 /// Keep the roof free of procedural equipment where a pavilion occupies it.
 pub(crate) fn add(plan: &mut Plan, frame: &Frame) -> bool {
     let south = match plan.id.as_str() {

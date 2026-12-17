@@ -15,6 +15,12 @@
 //! * `roofs.json`  one record per footprint wholly inside the area: the roof
 //!   form (flat, gable, or complex), the ridge axis, eave and ridge heights
 //!   above the ground, pitch, the fit's error, and the footprint's own height;
+//! * `roof-cells.json`  per-roof measured roof surface cells (0.5 m grid):
+//!   `{id, form, base, cells: [[dx, dz, h], ...]}` where `dx, dz` are metres
+//!   from the footprint's area-weighted polygon centroid and `h` is the roof
+//!   surface height above the roof's ground `base`, both on the surveyed 1:1
+//!   plan (`form` is the numeric form code: 1 flat, 2 gable, 3 complex,
+//!   4 shed, 5 stepped);
 //! * `evidence-*.png` top-down pictures of the canopy, crowns and roof forms.
 //!
 //! Method (all on a 0.5 m grid over the area):
@@ -98,6 +104,34 @@ fn point_in_ring(x: f64, z: f64, ring: &[[f32; 2]]) -> bool {
         j = i;
     }
     inside
+}
+
+/// Area-weighted centroid of a footprint ring in plan metres (fallback: mean
+/// of the vertices when the ring is degenerate/zero-area).
+fn ring_centroid(ring: &[[f32; 2]]) -> (f64, f64) {
+    let n = ring.len();
+    if n == 0 {
+        return (0.0, 0.0);
+    }
+    let (mut a2, mut sx, mut sz) = (0.0, 0.0, 0.0);
+    for i in 0..n {
+        let (x0, z0) = (ring[i][0] as f64, ring[i][1] as f64);
+        let (x1, z1) = (ring[(i + 1) % n][0] as f64, ring[(i + 1) % n][1] as f64);
+        let c = x0 * z1 - x1 * z0;
+        a2 += c;
+        sx += (x0 + x1) * c;
+        sz += (z0 + z1) * c;
+    }
+    if a2.abs() > 1e-9 {
+        (sx / (3.0 * a2), sz / (3.0 * a2))
+    } else {
+        let (mut mx, mut mz) = (0.0, 0.0);
+        for p in ring {
+            mx += p[0] as f64;
+            mz += p[1] as f64;
+        }
+        (mx / n as f64, mz / n as f64)
+    }
 }
 
 fn dist_to_ring(x: f64, z: f64, ring: &[[f32; 2]]) -> f64 {
@@ -578,6 +612,7 @@ fn main() {
 
     // ---- roofs
     let mut roofs = Vec::new();
+    let mut roof_cells = Vec::new();
     let mut form_of = vec![0u8; cells]; // 0 none, 1 flat, 2 gable, 3 complex, 4 shed, 5 stepped
     let mut counts = [0usize; 6];
     let mut height_err = Vec::new();
@@ -712,6 +747,31 @@ fn main() {
         rec["top_m"] = serde_json::json!((roof_top * 100.0).round() / 100.0);
         rec["footprint_height_m"] = serde_json::json!((b.height as f64 * 100.0).round() / 100.0);
         roofs.push(rec);
+        // measured 0.5 m roof surface cells, relative to the footprint's
+        // area-weighted centroid and the roof's ground base
+        let (pcx, pcz) = ring_centroid(&b.ring);
+        let r1 = |v: f64| {
+            let q = (v * 10.0).round() / 10.0;
+            if q == 0.0 { 0.0 } else { q }
+        };
+        let cell_rows: Vec<[f64; 3]> = inside
+            .iter()
+            .filter_map(|&k| {
+                let (x, z) = grid.centre(k);
+                let h = surface[k] - base;
+                let (dx, dz) = (r1(x - pcx), r1(z - pcz));
+                let h = r1(h);
+                if dx.is_finite() && dz.is_finite() && h.is_finite() { Some([dx, dz, h]) } else { None }
+            })
+            .collect();
+        if !cell_rows.is_empty() {
+            roof_cells.push(serde_json::json!({
+                "id": b.id,
+                "form": form,
+                "base": (base * 100.0).round() / 100.0,
+                "cells": cell_rows,
+            }));
+        }
     }
     let abs_err: Vec<f64> = height_err.iter().map(|e| e.abs()).collect();
     println!(
@@ -764,6 +824,8 @@ fn main() {
     std::fs::write(dir.join("trees.json"), serde_json::to_string_pretty(&out_trees).unwrap()).unwrap();
     let out_roofs = serde_json::json!({ "provenance": provenance, "area": manifest["area"], "roofs": roofs });
     std::fs::write(dir.join("roofs.json"), serde_json::to_string_pretty(&out_roofs).unwrap()).unwrap();
+    roof_cells.sort_by(|a, b| a["id"].as_str().unwrap_or("").cmp(b["id"].as_str().unwrap_or("")));
+    std::fs::write(dir.join("roof-cells.json"), serde_json::to_string(&roof_cells).unwrap()).unwrap();
 
     // ---- evidence: hillshaded surface, canopy green, crowns outlined, roof forms tinted, footprints
     let mut img = vec![0u8; cells * 3];
@@ -820,5 +882,11 @@ fn main() {
         }
     }
     write_png(&dir.join("evidence-top-down.png"), n, n, &img);
-    println!("wrote {} and {} and {}", dir.join("trees.json").display(), dir.join("roofs.json").display(), dir.join("evidence-top-down.png").display());
+    println!(
+        "wrote {} and {} and {} and {}",
+        dir.join("trees.json").display(),
+        dir.join("roofs.json").display(),
+        dir.join("roof-cells.json").display(),
+        dir.join("evidence-top-down.png").display()
+    );
 }

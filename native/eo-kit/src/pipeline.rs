@@ -694,6 +694,12 @@ pub fn plan_building(rec: &LoadedRecord, world: &KitWorld, self_id: u32, base_y:
     plan.id = rec.id.clone();
     let chinatown = crate::chinatown_enabled();
     let fg_custom = crate::fillmore_geary_buildings::enabled() && crate::fillmore_geary_buildings::is_corridor_building(&plan.id);
+    // `chinatown` is the process-wide feature flag, not "this record is a Chinatown
+    // pavilion": only the two pavilion records build their own roof over the kit's.
+    let chinatown_pavilion = chinatown && crate::chinatown::is_pavilion_record(&plan.id);
+    if !garage && !chinatown_pavilion && !fg_custom && crate::roof_plan::enabled() {
+        crate::roof_plan::apply(&mut plan, &frame, &rec.key);
+    }
     let fen = if garage {
         vec![]
     } else {
