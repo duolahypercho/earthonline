@@ -74,6 +74,8 @@ const CACHE_VERSION: &str = "bc7-2048-v1";
 const INSIDE: u32 = 1;
 const FLAT: u32 = 2;
 const TINT: u32 = 4;
+/// The stored across axis is longer than a unit vector: the art is condensed along the panel.
+const CONDENSED: u32 = 8;
 const ON_PAINT: u32 = 16;
 const ON_TRIM: u32 = 32;
 const ON_GLASS: u32 = 64;
@@ -94,6 +96,13 @@ pub(crate) fn source(src: String) -> String {
 
 /// `source` with the switch on (`all`: `set_show_all`'s view).
 fn source_with(src: String, all: bool) -> String {
+    source_with_state(src, all, crate::car_wear::active())
+}
+
+/// `source_with` with `cm3` saying whether CM3's car state (car_age.wgsl `ag_wear_state`)
+/// is compiled into this module (`--car-wear` active): then the marker in car_decals.wgsl
+/// takes each car's age and model year from it.
+fn source_with_state(src: String, all: bool, cm3: bool) -> String {
     let markers = ["// CAR_DECALS_SURFACE", "rear /* CAR_DECALS_YEAR_BOX */ &&"];
     if let Some(m) = markers.iter().find(|m| !src.contains(*m)) {
         eprintln!("car decals: the agents' source has no `{m}`; no stickers");
@@ -112,6 +121,15 @@ fn source_with(src: String, all: bool) -> String {
     let mut code = crate::car_records::apply_other("car-decals.json", layout.consts(crate::shader_src::live_wgsl!("car_decals.wgsl")));
     if all {
         code = code.replacen("const AG_DECAL_ALL: bool = false;", "const AG_DECAL_ALL: bool = true;", 1);
+    }
+    if cm3 {
+        let from = "    // CAR_DECAL_STATE\n    return ag_decal_state_drawn(h, snapshot);";
+        let to = "    let st = ag_wear_state(a);\n    return vec2<f32>(st.age_years, st.model_year);";
+        if code.contains(from) {
+            code = code.replacen(from, to, 1);
+        } else {
+            eprintln!("car decals: car_decals.wgsl has no CM3 state marker; the fleet's age draw stays");
+        }
     }
     format!("{src}\n{code}")
 }
@@ -206,7 +224,7 @@ fn slot_defs() -> [SlotDef; SLOTS] {
     [
         // an SF permit: the rear window's lower left (frames.py steps in from the corner)
         s(&["rear_window_left"], "glass", "permit-a-2019", 4),
-        s(&["rear_bumper_left"], "paint|trim", "permit-a-2019", 4),
+        s(&["rear_bumper_left"], "paint|trim|other:VehicleMetalDark", "permit-a-2019", 4),
         // the toll tag beside the mirror toward the passenger (-across), its top under the glass's
         SlotDef { offset: |z, [_, h]| [-z.toll_mirror[0], z.toll_mirror[1] - h / 2.0], ..s(&["windscreen_top"], "glass", "toll-tag", 1) },
         // the reminder cling: its corner at the frame, in from the driver's top corner
@@ -326,16 +344,20 @@ pub fn table(lib: &eo_agents::library::Library) -> Result<(Vec<[u32; 4]>, u32, V
             };
             let w = if def.digits != 0 { def.digits as f32 * pitch as f32 / 1000.0 } else { c.size_mm[0] as f32 / 1000.0 } * scale;
             let h = c.size_mm[1] as f32 / 1000.0 * scale;
-            let (across, up, normal) = (v3(fr.across).normalize(), v3(fr.up).normalize(), v3(fr.normal).normalize());
+            let (mut across, up, normal) = (v3(fr.across).normalize(), v3(fr.up).normalize(), v3(fr.normal).normalize());
             let [ox, oy] = (def.offset)(&sizes, [w, h]);
-            let mut centre = v3(fr.origin) + across * ox + up * oy;
+            let centre = v3(fr.origin) + across * ox + up * oy;
+            let mut condensed = false;
             if def.clamp {
-                centre = clamp_length(centre, across, w, body);
+                let (fitted, c) = fit_across(centre, across, w, body);
+                across = fitted;
+                condensed = c;
             }
             let flags = surface_bits(def.surfaces)
                 | if fr.inside { INSIDE } else { 0 }
                 | if normal.y.abs() > 10f32.to_radians().sin() { FLAT } else { 0 }
                 | if c.tint { TINT } else { 0 }
+                | if condensed { CONDENSED } else { 0 }
                 | (def.digits << DIGITS_SHIFT);
             let at = row + 1 + 4 * s;
             t[at] = [f(centre.x), f(centre.y), f(centre.z), flags];
@@ -350,15 +372,27 @@ pub fn table(lib: &eo_agents::library::Library) -> Result<(Vec<[u32; 4]>, u32, V
     Ok((t, rows, notes))
 }
 
-/// A livery's centre moved along `across` so the art stays 15 cm inside the body's length.
-fn clamp_length(c: glam::Vec3, across: glam::Vec3, w: f32, body: &decals::BodyFrames) -> glam::Vec3 {
-    let (lo, hi) = (body.bounds[0][2] + 0.15, body.bounds[1][2] - 0.15);
-    let reach = 0.5 * w * across.z.abs();
-    if across.z.abs() < 1e-3 || hi - lo < 2.0 * reach {
-        return c;
+/// Keep a clamped decal inside the body's length around its frame's centre. A frame turned
+/// off the body's side has `across` with a sideways component; sliding the centre along it
+/// (the old clamp) moved the art off the panel. Keep the centre on its surface and lengthen
+/// the stored across axis instead, condensing the art along the panel until its half-length
+/// fits inside both ends of the body (15 cm in; if the centre is nearer an end than that,
+/// to the body's own end). Returns the axis and whether it was condensed. A frame whose art
+/// already fits is returned unchanged, so straight frames' table entries stay byte-identical.
+fn fit_across(c: glam::Vec3, across: glam::Vec3, w: f32, body: &decals::BodyFrames) -> (glam::Vec3, bool) {
+    let az = across.z.abs();
+    if az < 1e-3 {
+        return (across, false);
     }
-    let z = c.z.clamp(lo + reach, hi - reach);
-    c + across * ((z - c.z) / across.z)
+    let reach = 0.5 * w * az;
+    let mut room = (c.z - (body.bounds[0][2] + 0.15)).min((body.bounds[1][2] - 0.15) - c.z);
+    if room <= 0.0 {
+        room = (c.z - body.bounds[0][2]).min(body.bounds[1][2] - c.z);
+    }
+    if room >= reach || room <= 0.0 {
+        return (across, false);
+    }
+    (across * (reach / room), true)
 }
 
 /// The frames of model `model` (body `id`): the frames' body of that name (fleet-v3's or
@@ -742,6 +776,35 @@ mod tests {
         assert!(pin.cells.len() <= 64);
     }
 
+    /// An angled frame keeps its centre on the surface and condenses along the panel to
+    /// fit inside the body's ends; a straight frame that already fits is unchanged.
+    #[test]
+    fn car_decals_clamp_condenses_angled_frames_in_place() {
+        let body = decals::BodyFrames {
+            glb_sha256: String::new(),
+            bounds: [[-1.1427, 0.0, -2.46], [1.1427, 1.698, 2.4654]],
+            driver_seat_x: None,
+            frames: Default::default(),
+        };
+        // the taxi's rear quarter left: a 17 degree frame near the tail
+        let across = glam::Vec3::new(-0.2996, 0.0, -0.9541).normalize();
+        let centre = glam::Vec3::new(0.8773, 0.7131, -2.066);
+        let w = 0.9274424;
+        let (fitted, condensed) = fit_across(centre, across, w, &body);
+        assert!(condensed, "the words are longer than the room around the frame");
+        assert!((fitted.normalize() - across).length() < 1e-6, "across keeps its direction");
+        let room = (centre.z - (body.bounds[0][2] + 0.15)).min((body.bounds[1][2] - 0.15) - centre.z);
+        let half_z = 0.5 * w * across.z.abs() / fitted.length();
+        assert!((half_z - room).abs() < 1e-6, "fits the room symmetrically: {half_z} vs {room}");
+        assert!(fitted.z.abs() > across.z.abs(), "condensed across the panel: {fitted}");
+
+        // a straight side frame whose art fits: the round trip is unchanged (same pixels)
+        let straight = glam::Vec3::new(0.0, 0.0, -1.0);
+        let (same, squeezed) = fit_across(glam::Vec3::new(1.0, 0.7, -0.5), straight, 0.9274424, &body);
+        assert!(!squeezed);
+        assert_eq!(same, straight);
+    }
+
     /// The fleet's ages rise from new cars to the oldest, and the median is near the SF
     /// fleet's (CM3's model years).
     #[test]
@@ -787,13 +850,22 @@ mod tests {
                     .unwrap_or_else(|e| panic!("{label}: {e:?}"));
             };
             for all in [false, true] {
-                let on = source_with(cars.clone(), all);
+                let on = source_with_state(cars.clone(), all, false);
                 assert_eq!(on.matches("ag_decal_surface(&g, &car, in, cd, ag_is_car && car_on);").count(), 1);
                 assert_eq!(on.matches("rear && ag_decal_plate(&c, &r, uv, duv, h) &&").count(), 1);
+                assert!(on.contains("return ag_decal_state_drawn(h, snapshot);"));
+                assert!(!on.contains("ag_wear_state(a)"), "off CM3: the fleet's age draw");
                 validate(&format!("own (all {all})"), &on);
                 validate(&format!("receiver (all {all})"), &crate::rt_composite::receiver_source(&on, "AgOut", "ag_shade(in)"));
                 validate(&format!("traced (all {all})"), &crate::agents::car_rt_source(&on).expect("every splice point"));
                 validate(&format!("traced maps (all {all})"), &crate::agents::car_rt_maps_source(&on).expect("every splice point"));
+                // with CM3's car state compiled in (its function is appended after the
+                // stickers' code): the marker takes the car's age and model year
+                let cm3 = source_with_state(cars.clone(), all, true);
+                assert!(cm3.contains("let st = ag_wear_state(a);"));
+                assert!(!cm3.contains("return ag_decal_state_drawn(h, snapshot);"));
+                let stub = "struct AgWearState { age_years: f32, model_year: f32 }\nfn ag_wear_state(a: AgAgent) -> AgWearState { return AgWearState(0.0, 2005.0); }\n";
+                validate(&format!("own with CM3 (all {all})"), &format!("{cm3}\n{stub}"));
             }
         });
     }

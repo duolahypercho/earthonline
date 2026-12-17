@@ -364,7 +364,7 @@ pub fn frames() -> Result<Frames> {
 pub const PLACES: [(&str, &[&str], &str); 10] = [
     ("car/decal/registration-year", &["rear_plate"], "plate"),
     ("car/decal/registration-month", &["rear_plate"], "plate"),
-    ("car/decal/parking-permit", &["rear_window_left", "rear_bumper_left"], "glass|paint|trim"),
+    ("car/decal/parking-permit", &["rear_window_left", "rear_bumper_left"], "glass|paint|trim|other:VehicleMetalDark"),
     ("car/decal/toll-tag", &["windscreen_top"], "glass"),
     ("car/decal/service-reminder", &["windscreen_driver_top"], "glass"),
     ("car/decal/clean-air", &["rear_quarter_left", "rear_quarter_right", "front_bumper_left", "front_bumper_right"], "paint|trim"),

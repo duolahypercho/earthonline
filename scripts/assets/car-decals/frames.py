@@ -188,32 +188,42 @@ def body_frames(path: Path) -> dict:
 
     def panel(toward: float):
         """The glass pane a level ray from in front (toward = -1) or behind (+1) meets first
-        along the middle, grown across glass triangles that touch it and face the same way."""
+        along the middle, grown across glass triangles that touch it and face the same way.
+        The original middle-lane test runs first so every frame already found keeps its exact
+        result; only a body it misses tries the relaxed pass (a raked pane's shallow normal
+        or a narrow centre trim at the middle)."""
         gi = np.where(g)[0]
         key = lambda p: tuple(np.round(p * 2000).astype(int))  # noqa: E731  (half-millimetre)
         at: dict = {}
         for i in gi:
             for p in tris[i]:
                 at.setdefault(key(p), []).append(i)
-        for frac in np.linspace(0.95, 0.45, 18):
-            o = np.array([mid[0], lo[1] + frac * (hi[1] - lo[1]), (lo[2] - 1.0) if toward > 0 else (hi[2] + 1.0)])
-            got = cast(tris, o, np.array([0.0, 0.0, toward]))
-            if got is None or mats[got[1]] != "glass" or abs(nz[got[1], 2]) < 0.3:
-                continue
-            seed = got[1]
-            want = nz[seed] if nz[seed] @ np.array([0, 0, toward]) < 0 else -nz[seed]
-            keep, todo = {seed}, [seed]
-            while todo:
-                i = todo.pop()
-                for p in tris[i]:
-                    for j in at.get(key(p), []):
-                        if j not in keep and abs(nz[j] @ want) > 0.93 and abs(nz[j, 2]) > 0.2:
-                            keep.add(j)
-                            todo.append(j)
-            sel = np.zeros(len(tris), dtype=bool)
-            sel[list(keep)] = True
-            return sel
-        return None
+        z0 = (lo[2] - 1.0) if toward > 0 else (hi[2] + 1.0)
+
+        def find(lanes, face_z, keep_z):
+            for frac in np.linspace(0.95, 0.45, 18):
+                for dx in lanes:
+                    o = np.array([mid[0] + dx * (hi[0] - lo[0]) * 0.5, lo[1] + frac * (hi[1] - lo[1]), z0])
+                    got = cast(tris, o, np.array([0.0, 0.0, toward]))
+                    if got is None or mats[got[1]] != "glass" or abs(nz[got[1], 2]) < face_z:
+                        continue
+                    seed = got[1]
+                    want = nz[seed] if nz[seed] @ np.array([0, 0, toward]) < 0 else -nz[seed]
+                    keep, todo = {seed}, [seed]
+                    while todo:
+                        i = todo.pop()
+                        for p in tris[i]:
+                            for j in at.get(key(p), []):
+                                if j not in keep and abs(nz[j] @ want) > 0.93 and abs(nz[j, 2]) > keep_z:
+                                    keep.add(j)
+                                    todo.append(j)
+                    sel = np.zeros(len(tris), dtype=bool)
+                    sel[list(keep)] = True
+                    return sel
+            return None
+
+        first = find([0.0], 0.3, 0.2)
+        return first if first is not None else find([0.0, 0.1, -0.1, 0.2, -0.2], 0.15, 0.15)
 
     for name, sel in [("rear", panel(1.0)), ("front", panel(-1.0))]:
         if sel is None:

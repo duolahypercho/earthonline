@@ -82,6 +82,47 @@ fn car_decals_bodies_find_their_frames() {
     for id in ["sedan", "deliveryVan", "compactSuv", "patrolSuv"] {
         assert!(framed.iter().any(|f| f.as_str() == id), "{id} has its frames");
     }
+    let model = |id: &str| *lib.meta.vehicle_models.get(id).unwrap_or_else(|| panic!("the library draws {id}"));
+    let row = |id: &str| (model(id) as usize + 1) * width;
+    let f = |at: usize| -> [f32; 4] { std::array::from_fn(|k| f32::from_bits(texels[at][k])) };
+    let frames = decals::frames().unwrap();
+    // The taxi's words keep their frame's centre on the quarter and condense along it,
+    // instead of sliding off the panel to reach the body's end.
+    let taxi = frame_body(&frames, "/fleet-v3/taxi-lod0.glb");
+    let words = &taxi.frames["rear_quarter_left"];
+    let at = row("taxi") + 1 + 4 * 9;
+    let t0 = f(at);
+    let t1 = f(at + 1);
+    assert_eq!((t0[0].to_bits(), t0[1].to_bits(), t0[2].to_bits()), (words.origin[0].to_bits(), words.origin[1].to_bits(), words.origin[2].to_bits()));
+    assert!(texels[at][3] & 8 != 0, "the taxi words are condensed");
+    let across = Vec3::new(t1[0], t1[1], t1[2]);
+    assert!(across.length() > 1.5, "condensed along the panel: {}", across.length());
+    assert!((across.normalize() - Vec3::from(words.across).normalize()).length() < 1e-5);
+    // A straight side livery's frame is untouched.
+    let van = frame_body(&frames, "/fleet-v4/deliveryVan-lod0.glb");
+    let side = &van.frames["side_left"];
+    let at = row("deliveryVan") + 1 + 4 * 18;
+    let t0 = f(at);
+    let t1 = f(at + 1);
+    assert_eq!((t0[0].to_bits(), t0[1].to_bits(), t0[2].to_bits()), (side.origin[0].to_bits(), side.origin[1].to_bits(), side.origin[2].to_bits()));
+    assert_eq!(texels[at][3] & 8, 0, "the straight frame is not condensed");
+    assert!((Vec3::new(t1[0], t1[1], t1[2]).length() - 1.0).abs() < 2e-3);
+    // Rear-window permits: the newly found rear panes, and bumper permits on the bodies
+    // with no rear pane (vans, box truck, the mid-engine coupe).
+    assert!(texels[row("patrolSedan")][0] & 1 != 0, "patrolSedan rear window permit");
+    assert!(texels[row("deliveryVan")][0] & 2 != 0, "deliveryVan bumper permit");
+    assert!(texels[row("boxTruck")][0] & 2 != 0, "boxTruck bumper permit");
+    assert!(texels[row("exoticCoupe")][0] & 2 != 0, "exoticCoupe bumper permit");
+    for (id, m) in &lib.meta.vehicle_models {
+        if texels[(*m as usize + 1) * width][0] != 0 {
+            assert!(texels[(*m as usize + 1) * width][0] & 3 != 0, "{id}: a framed body offers a permit place");
+        }
+    }
+}
+
+/// The frames of the body whose finest GLB URL ends in `stem`.
+fn frame_body<'a>(frames: &'a decals::Frames, stem: &str) -> &'a decals::BodyFrames {
+    frames.bodies.iter().find(|(url, _)| url.ends_with(stem)).unwrap_or_else(|| panic!("frames for {stem}")).1
 }
 
 /// The stickers drawn on the row through one path: some pixels move, only on the cars,

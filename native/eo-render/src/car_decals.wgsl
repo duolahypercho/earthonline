@@ -14,8 +14,9 @@
 // share of the digits' cell] (texel 144).
 //
 // A car's stickers are picked from its own hash and the records' shares: no per-car data.
-// Its age is a plain draw from the fleet's model years (CM3's car-age.json, `car/wear/fleet`)
-// until CM3's car state feeds it.
+// Its age and model year come from CM3's per-car state (`ag_wear_state`) when `--car-wear`
+// is compiled in (the marker below takes them), else a plain draw from the fleet's model
+// years (CM3's car-age.json, `car/wear/fleet`).
 
 @group(2) @binding(12) var ag_decal_albedo: texture_2d<f32>;
 @group(2) @binding(13) var ag_decal_aux: texture_2d<f32>;
@@ -81,6 +82,8 @@ const AG_DECAL_DELIVERY: u32 = 18u; // 18, 19
 const AG_DECAL_INSIDE: u32 = 1u;
 const AG_DECAL_FLAT: u32 = 2u;
 const AG_DECAL_TINT: u32 = 4u;
+// The stored across axis is longer than a unit vector: the art is condensed along the panel.
+const AG_DECAL_CONDENSED: u32 = 8u;
 const AG_DECAL_ON_PAINT: u32 = 16u;
 const AG_DECAL_ON_TRIM: u32 = 32u;
 const AG_DECAL_ON_GLASS: u32 = 64u;
@@ -194,9 +197,19 @@ fn ag_decal_plate(c: ptr<function, vec3<f32>>, r: ptr<function, f32>, uv: vec2<f
 
 // ---- the body's stickers and liveries (after `ag_car_prepare`, before the light)
 
-// A car's years since first sold (5 in the evidence view).
-fn ag_decal_car_age(h: f32) -> f32 {
-    return select(ag_decal_age(ag_decal_draw(h, 0u)), 5.0, AG_DECAL_ALL);
+// A car's (years since first sold, model year) for its stickers (5 years old in the
+// evidence view). car_decals.rs fills the marker with CM3's state when its layer compiles.
+fn ag_decal_car_state(a: AgAgent, h: f32, snapshot: f32) -> vec2<f32> {
+    if (AG_DECAL_ALL) {
+        return vec2<f32>(5.0, snapshot - 5.0);
+    }
+    // CAR_DECAL_STATE
+    return ag_decal_state_drawn(h, snapshot);
+}
+
+fn ag_decal_state_drawn(h: f32, snapshot: f32) -> vec2<f32> {
+    let age = ag_decal_age(ag_decal_draw(h, 0u));
+    return vec2<f32>(age, snapshot - age);
 }
 
 // The year of a car's SF permit, and of its clean-air decals: one it was on the road.
@@ -211,8 +224,7 @@ fn ag_decal_clean_year(h: f32, model_year: f32) -> f32 {
 // What a car carries in slot `s`: the cell's step from the slot's first, and its years on
 // the car. Recomputed from the hash per slot (no array indexed per pixel: compiled in, one
 // costs the agents' pipelines whether it runs or not).
-fn ag_decal_slot(h: f32, s: u32, snapshot: f32, age: f32) -> vec2<f32> {
-    let model_year = snapshot - age;
+fn ag_decal_slot(h: f32, s: u32, snapshot: f32, age: f32, model_year: f32) -> vec2<f32> {
     if (s <= AG_DECAL_PERMIT_BUMPER) {
         let year = ag_decal_permit_year(h, model_year);
         return vec2<f32>(year - 2019.0, snapshot - year + 0.5);
@@ -239,8 +251,7 @@ fn ag_decal_slot(h: f32, s: u32, snapshot: f32, age: f32) -> vec2<f32> {
 
 // The slots a car carries of those its body has (`have`) (their cells and years:
 // `ag_decal_slot`).
-fn ag_decal_pick(h: f32, have: u32, liveries: u32, dist: f32, snapshot: f32, age: f32) -> u32 {
-    let model_year = snapshot - age;
+fn ag_decal_pick(h: f32, have: u32, liveries: u32, dist: f32, snapshot: f32, age: f32, model_year: f32) -> u32 {
     var on = 0u;
     let small = dist < AG_CAR_DECAL_CUT_NEAR;
     if (small) {
@@ -313,8 +324,10 @@ fn ag_decal_surface(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, in: AgOut
     let hs = vec2<f32>(f32(a.color & 0xfffu), f32(a.model) + f32((a.color >> 12u) & 0xfffu) * 0.37);
     let h = st_hash(hs + vec2<f32>(11.7, 4.3)); // `ag_car_prepare`'s: the plate's too
     let snapshot = ag_decal_f(144u, AG_DECAL_CELL_ROW).x;
-    let age = ag_decal_car_age(h);
-    var live = ag_decal_pick(h, head.x, head.y, dist, snapshot, age);
+    let state = ag_decal_car_state(a, h, snapshot);
+    let age = state.x;
+    let model_year = state.y;
+    var live = ag_decal_pick(h, head.x, head.y, dist, snapshot, age, model_year);
     let nb = ag_rotate(vec4<f32>(-a.rot.xyz, a.rot.w), (*g).n);
     let lum = dot((*g).s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
     let letter = ag_decal_linear(select(AG_CAR_DECAL_LETTER_LIGHT, AG_CAR_DECAL_LETTER_DARK, lum > 0.18));
@@ -331,7 +344,7 @@ fn ag_decal_surface(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, in: AgOut
         }
         let t1 = ag_decal_texel(2u + 4u * s, a.model + 1u);
         let t3 = ag_decal_f(4u + 4u * s, a.model + 1u);
-        let slot = ag_decal_slot(h, s, snapshot, age);
+        let slot = ag_decal_slot(h, s, snapshot, age, model_year);
         let cell = t1.w + u32(slot.x);
         let digits = (flags >> AG_DECAL_DIGITS_SHIFT) & 15u;
         // the cell's art at its real size times the slot's scale; a number its digits' run
@@ -372,7 +385,11 @@ fn ag_decal_surface(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, in: AgOut
         let reach = select(near, far, (flags & AG_DECAL_TINT) != 0u);
         let rect = ag_decal_f(cell, AG_DECAL_CELL_ROW);
         // (the atlas is on the GPU from its 2048 level: half its texels)
-        let texels_per_m = (rect.z - rect.x) * AG_DECAL_ATLAS * 0.5 / cell_size.x;
+        var texels_per_m = (rect.z - rect.x) * AG_DECAL_ATLAS * 0.5 / cell_size.x;
+        if ((flags & AG_DECAL_CONDENSED) != 0u) {
+            // the stored across axis is longer than a unit vector by the condensing ratio
+            texels_per_m = texels_per_m * length(across);
+        }
         let lod = log2(max(d.px * texels_per_m, 1.0));
         let at = ag_decal_at(cell, cell_st);
         let alb = textureSampleLevel(ag_decal_albedo, kit_sampler, at, lod);
