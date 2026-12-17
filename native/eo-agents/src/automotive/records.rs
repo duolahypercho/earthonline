@@ -49,6 +49,8 @@ pub static SHADER_SETS: &[(&str, fn() -> &'static str)] = &[
     ("car-decals.json", || super::decals::CAR_DECALS),
     // (CM3) the age and dirt: `AG_WEAR_*` (declared in car_age.wgsl, appended with `--car-wear` alone)
     ("car-age.json", || super::wear::CAR_AGE),
+    // (CM4, `--car-paint-master`) the layered paint's AG_CP_ constants
+    ("car-paint.json", crate::car_paint::text),
 ];
 
 /// A checked table: its text, its records and the instances they give.

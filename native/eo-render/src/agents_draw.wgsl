@@ -3538,6 +3538,11 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             ag_topcoat(g,a,local,nb,d,flake);
             k.far_rough = ag_car_aa(sky_coat_rough, AG_CAR_FAR_AA * d.dn);
         }
+// sf:CAR_PAINT_DRAW+
+        // (`--car-paint-master`) the base coat as pigment and flakes (the fleet's metallic
+        // share is AG_CAR_FLAKE_METAL x its flakes; a custom, coupe or livery finish's is its coverage)
+        ag_cp_paint(g, &k, a, local, nb, d, select((*g).s.metal / AG_CAR_FLAKE_METAL, (*g).s.metal, (custom_paint && !muni) || coupe_paint || role == AG_ROLE_LIVERY));
+// sf:end
         return k;
     }
     // The same surface, lighting, and shadow paths serve all vehicle types.
@@ -4015,7 +4020,11 @@ fn ag_car_finish(c_in: vec4<f32>, k: AgCar, world: vec3<f32>, g: AgSurf, local: 
     if (SF_CAR_REFLECTIONS && k.far != 0u) {
         let far_occ = g.s.ao * smoothstep(-0.28, 0.08, g.s.n.y);
         if (k.far == 1u) {
+// sf:CAR_PAINT_DRAW-
             far = sky_coat * far_occ * ag_car_far_lights(world, g.n, g.v, vec3<f32>(0.04), k.far_rough);
+// sf:CAR_PAINT_DRAW+
+            far = sky_coat * far_occ * ag_car_far_lights(world, lk_cp_tilt(g.n), g.v, vec3<f32>(0.04), k.far_rough); // (`--car-paint-master`) the lacquer's orange peel
+// sf:end
         } else {
             far = far_occ * ag_car_far_lights(world, g.s.n, g.v, mix(vec3<f32>(0.04), g.s.albedo, g.s.metal), g.s.rough);
         }
@@ -4471,6 +4480,53 @@ fn ag_cf_glass(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, local: vec3<f3
     }
     (*k).fx.z = haze;
 }
+// sf:CAR_PAINT_DRAW+
+
+// (`--car-paint-master`, CM4 of Docs/CAR-MATERIALS-PLAN.md; eo-render
+// agents_car_paint.rs) The paint as layers, every value from car-paint.json: the base
+// coat's flakes take AG_CP_FLAKE_SHARE of a metallic colour's reflectance in a lobe of
+// their own (roughness AG_CP_FLAKE_ROUGH, AG_CP_FLAKE_ALBEDO its directional albedo per
+// unit F0), the pigment the rest; a solid colour is all pigment. The flakes glint in
+// look_light (`lk_cp_sparkle`) from AG_CP_FLAKE_DENSITY of them per m^2, their normals'
+// rms slope AG_CP_FLAKE_SLOPE, out to a footprint of AG_CP_GLINT_PX. The lacquer's
+// orange peel (AG_CP_PEEL_M across, AG_CP_PEEL_SLOPE its rms tilt) is drawn where a
+// pixel resolves it; further out the lacquer's wider lobe (`ag_cf_paint`) is its mean.
+const AG_CP_FLAKE_SHARE: f32 = 0.7;
+const AG_CP_FLAKE_ALBEDO: f32 = 0.76;
+const AG_CP_FLAKE_ROUGH: f32 = 0.42;
+const AG_CP_FLAKE_SLOPE: f32 = 0.18;
+const AG_CP_FLAKE_DENSITY: f32 = 4.7e8;
+const AG_CP_GLINT_PX: f32 = 0.006;
+const AG_CP_GLINT_GAIN: f32 = 16.0;
+const AG_CP_PEEL_M: f32 = 0.004;
+const AG_CP_PEEL_SLOPE: f32 = 0.001;
+
+// The paint's layers for look_light (`lk_cp_*`): `cov` the flakes' coverage of the
+// base coat (0 a solid colour, 1 a metallic), `local` the point in the body's frame,
+// `nb` its normal there. The sun's glints are the lobes' own (look_light), so
+// `ag_cf_light`'s are off (`fx.x`).
+fn ag_cp_paint(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, a: AgAgent, local: vec3<f32>, nb: vec3<f32>, d: AgCarD, cov: f32) {
+    let c = saturate(cov);
+    let share = c * AG_CP_FLAKE_SHARE;
+    lk_cp_on = true;
+    lk_cp_flake = vec2<f32>(share / AG_CP_FLAKE_ALBEDO, 1.0 - share);
+    (*g).s.metal = 0.0;
+    (*g).s.rough = max((*g).s.rough, ag_car_aa(AG_CP_FLAKE_ROUGH, d.dn));
+    lk_cp_spark = vec4<f32>(d.px, AG_CP_FLAKE_DENSITY * c, AG_CP_FLAKE_SLOPE, AG_CP_GLINT_PX);
+    lk_cp_pos = local;
+    lk_cp_gain = AG_CP_GLINT_GAIN;
+    let keep = ag_cf_keep(AG_CP_PEEL_M, d.px);
+    if (keep > 0.0) {
+        // two value noises across the panel (st_noise's rms about its mean, 0.18 each)
+        let uv = select(local.xy, local.zy, abs(nb.x) > abs(nb.z));
+        let q = select(uv, local.xz, abs(nb.y) > max(abs(nb.x), abs(nb.z))) / AG_CP_PEEL_M;
+        let r = vec2<f32>(st_noise(q), st_noise(q + vec2<f32>(29.0, 6.0))) - 0.5;
+        let t = ag_rotate(a.rot, vec3<f32>(r.x, r.y, r.x - r.y));
+        lk_cp_peel = (t - (*g).n * dot(t, (*g).n)) * (AG_CP_PEEL_SLOPE / 0.25 * keep);
+    }
+    (*k).fx.x = 0.0;
+}
+// sf:end
 
 // sf:CAR_GLASS+
 // ---- (`--car-glass-master`, CM5 of Docs/CAR-MATERIALS-PLAN.md) The windows' glass: how

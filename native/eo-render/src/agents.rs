@@ -340,6 +340,11 @@ mod car_rt_maps;
 pub mod car_split;
 pub use car_split::{car_split, set_car_split};
 
+/// (`--car-paint-master`) the cars' layered paint (CM4).
+#[path = "agents_car_paint.rs"]
+pub mod car_paint;
+pub use car_paint::{car_paint_master, set_car_paint_master};
+
 /// (`--car-rt`) Where `car_rt_source` splices the traced reflections into the
 /// cars' module: before the one `look_light` (agents_draw.wgsl `ag_shade`), the
 /// base layer's indirect specular, the lacquer's environment and the base layer's
@@ -1138,6 +1143,10 @@ fn agents_city_source_for(with_interior_volumes: bool, strip_car_features: bool)
     let mut src = crate::look::with_shader_features(ag_f, || {
         crate::look::city_shader_source_variant_probes(ambient, shadows, false)
     });
+    // (`--car-paint-master`, CM4) the paint's lobes in the cars' copy of the light alone
+    if car_paint::cars_light(&f, strip_car_features) {
+        src = car_paint::splice(src);
+    }
     // Keep `SF_INTERIOR_VOLUMES` & `iv_eval` available for people (`people_contact.wgsl`,
     // `people_capsules.wgsl`, `agent-opaque-people`) whenever `with_interior_volumes` is true,
     // while cars (`AG_PIPE = 1u`, `with_interior_volumes = false`) omit the `iv_eval` loop

@@ -167,6 +167,11 @@ impl AgentsJs {
         let set = self.specs.get(body).map(|s| s.paint_set.as_str()).unwrap_or("civilian");
         let list = self.paint_sets.get(set).or_else(|| self.paint_sets.get("civilian")).expect("civilian paint set");
         let draw = eo_sim::rng::keyed_random(&format!("{seed_int}:{entity}"), "vehicle-paint");
+        // (`--car-paint-master`, CM4) the civilian colours by their sourced on-street shares
+        if crate::car_paint::colour_shares() && (set == "civilian" || !self.paint_sets.contains_key(set)) {
+            let weights = crate::car_paint::share_weights(list).unwrap_or_else(|e| panic!("car paint shares: {e:#}"));
+            return pick_by(list, &weights, draw);
+        }
         pick_weighted(list, draw)
     }
 
@@ -185,6 +190,22 @@ pub fn pick_weighted(list: &[Paint], draw: f64) -> &Paint {
     let mut t = draw.clamp(0.0, 0.999999) * total;
     for p in list {
         t -= p.weight.max(0.0);
+        if t <= 0.0 {
+            return p;
+        }
+    }
+    list.last().unwrap()
+}
+
+/// `pick_weighted` with `weights` (one per colour) in place of the list's own.
+pub fn pick_by<'a>(list: &'a [Paint], weights: &[f64], draw: f64) -> &'a Paint {
+    let total: f64 = weights.iter().map(|w| w.max(0.0)).sum();
+    if total <= 0.0 {
+        return &list[0];
+    }
+    let mut t = draw.clamp(0.0, 0.999999) * total;
+    for (p, w) in list.iter().zip(weights) {
+        t -= w.max(0.0);
         if t <= 0.0 {
             return p;
         }
