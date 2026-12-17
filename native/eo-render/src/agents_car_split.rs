@@ -293,8 +293,17 @@ mod tests {
                 let info = wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
                     .validate(&m)
                     .unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
-                let opts = wgpu::naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
-                wgpu::naga::back::msl::write_string(&m, &info, &opts, &Default::default()).map(|(s, _)| s.len()).unwrap_or(0)
+                // wgpu builds naga's Metal writer on Apple targets only: elsewhere the WGSL is checked alone.
+                #[cfg(target_os = "macos")]
+                {
+                    let opts = wgpu::naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
+                    return wgpu::naga::back::msl::write_string(&m, &info, &opts, &Default::default()).map(|(s, _)| s.len()).unwrap_or(0);
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let _ = &info;
+                    0
+                }
             };
             let before = msl(&cars);
             for (name, kinds) in [("opaque", opaque), ("glass", glass), ("all", Kinds::ALL)] {
