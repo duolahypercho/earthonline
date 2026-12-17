@@ -84,6 +84,9 @@ pub struct CookedBody {
     /// glTF factors in local material order, before the library deduplicates rows.
     pub extensions: Vec<eo_assets::material_extensions::MaterialExtensions>,
     pub extension_maps: Vec<Vec<eo_assets::material_extensions::ExtensionMap>>,
+    /// (CM11) Each glTF primitive's run of `vertices`: (node index, primitive index, first
+    /// vertex, vertex count), in cook order (automotive::dent_stream maps it to a cage's order).
+    pub prims: Vec<[u32; 4]>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -737,6 +740,7 @@ fn cook_model(
                 (lo,(hi-lo).max(Vec3::splat(1e-4)))
             });
             let base = out.vertices.len() as u32;
+            out.prims.push([node.index() as u32, p.index() as u32, base, positions.len() as u32]);
             for (i, p3) in positions.iter().enumerate() {
                 let wp = world.transform_point3(Vec3::from(*p3));
                 mn = mn.min(wp);

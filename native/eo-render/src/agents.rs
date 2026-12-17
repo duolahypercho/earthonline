@@ -1652,6 +1652,9 @@ pub struct AgentsGpu {
     timing: Mutex<Option<(wgpu::QuerySet, u32)>>,
     /// (lighting) the buffers and group 2 the lamp and headlight shadow maps' agent casters read.
     pub(crate) casters: crate::light_shadow::Casters,
+    /// (`--car-damage`) the dent weights and the dented cars, group 2 bindings 15 and 16
+    /// (agents_dents.rs); None without the library's dent weights.
+    pub(crate) dents: Option<crate::agents_dents::DentGpu>,
     /// (`--rt-reflect`, `--rt-gi`, `--rt-shadows`, `--glass-rt`) cooked vehicle body models for `RtScene::set_agent_library` (None when RT off).
     rt_lib: Option<crate::rt_scene::RtDynLibrary>,
     rt_vehicle_models: Vec<bool>,
@@ -2536,16 +2539,20 @@ impl AgentsGpu {
         let glass_binding = glass_frames.as_ref().map(|v| wgpu::BindGroupEntry { binding: 21, resource: wgpu::BindingResource::TextureView(v) });
         // Agent data (group 2 of the colour and shadow pipelines).
         let vs = wgpu::ShaderStages::VERTEX;
+        // (`--car-damage`) bindings 15 and 16 (agents_dents.rs) only with the library's dent weights.
+        let dents = crate::agents_dents::DentGpu::new(d, q, lib.dents.as_ref(), lib.meshes.len(), AGENT_CAPACITY);
+        let dent_layout = dents.as_ref().map(|_| crate::agents_dents::DentGpu::layout_entries());
+        let dent_binds = dents.as_ref().map(|g| g.bind_entries());
         let data_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("agent-data-bgl"),
             // Bindings 3..=5 (`ag_meshes`, `ag_bones`, `ag_visible`) are vertex-only; keeping them
             // out of FRAGMENT preserves headroom for `agent-car-rt-layout` under Metal's 29-buffer cap.
-            entries: &[&[entry(0, vf, ubuf), entry(1, vf, sbuf(true)), entry(2, vf, sbuf(true)), entry(3, vs, sbuf(true)), entry(4, vs, sbuf(true)), entry(5, vs, sbuf(true)), coupe_slot][..], glass_frames.as_ref().map(|_| glass_slot).as_slice()].concat(),
+            entries: &[&[entry(0, vf, ubuf), entry(1, vf, sbuf(true)), entry(2, vf, sbuf(true)), entry(3, vs, sbuf(true)), entry(4, vs, sbuf(true)), entry(5, vs, sbuf(true)), coupe_slot][..], glass_frames.as_ref().map(|_| glass_slot).as_slice()].concat().into_iter().chain(dent_layout.iter().flatten().cloned()).collect::<Vec<_>>(),
         });
         let data_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("agent-data-bg"),
             layout: &data_bgl,
-            entries: &[&[bge(0, &params), bge(1, &agents), bge(2, &models), bge(3, &meshes), bge(4, &bones), bge(5, &visible), coupe_binding.clone()][..], glass_binding.clone().as_slice()].concat(),
+            entries: &[&[bge(0, &params), bge(1, &agents), bge(2, &models), bge(3, &meshes), bge(4, &bones), bge(5, &visible), coupe_binding.clone()][..], glass_binding.clone().as_slice()].concat().into_iter().chain(dent_binds.iter().flatten().cloned()).collect::<Vec<_>>(),
         });
         // Group 0 in draw.wgsl's layout, with the agents' own resources.
         let tex = |binding| {
@@ -2666,6 +2673,7 @@ impl AgentsGpu {
         // Every pipeline made of the agents' WGSL, from the sources in force when called (the
         // resident lab keeps it: `lab_draws_build`). `compact`: the reduced lighting; `scoped`:
         // the opaque pair's errors caught here (start-up's Metal fallback), else left to the caller.
+        let dents_on = dents.is_some(); // (`--car-damage`) every agent vertex stage follows the dents
         let build_draws = {
             let (d, draw_bgl, main_bgl, data_bgl, draw_layout, prev_bgl, view_bgl, cull_layout, hzb_layout) =
                 (d.clone(), draw_bgl.clone(), look.main_bind_group_layout().clone(), data_bgl.clone(), draw_layout.clone(), prev_bgl.clone(), view_bgl.clone(), cull_layout.clone(), hzb_layout.clone());
@@ -2689,6 +2697,7 @@ impl AgentsGpu {
                     if npc_fade() {
                         draw_src = draw_src.replacen("const SF_NPC_FADE: bool = false;", "const SF_NPC_FADE: bool = true;", 1);
                     }
+                    let draw_src = crate::agents_dents::splice_if(draw_src, dents_on);
                     let draw_module = crate::pipeline_threads::module(&d, Some(draw_module_label()), &draw_src);
                     let pipes = AgentPipes { device: d.clone(), module: draw_module.clone(), layout: draw_layout.clone(), sample_count, debug_ids };
                     // Cars (`AG_PIPE = 1u`) never enter subway stations or interior-volume buildings (garages
@@ -2717,7 +2726,7 @@ impl AgentsGpu {
                         if npc_fade() {
                             src = src.replacen("const SF_NPC_FADE: bool = false;", "const SF_NPC_FADE: bool = true;", 1);
                         }
-                        src.replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 1u;", 1)
+                        crate::agents_dents::splice_if(src.replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 1u;", 1), dents_on)
                     };
                     let cars_draw_src = (cars == 1).then(make_cars_src);
                     // (`--car-split`) the cars' module per list, compiled for the materials that list's
@@ -2788,7 +2797,7 @@ impl AgentsGpu {
                     // invalidates every later submit. Detect it before publishing the
                     // pipeline (`scoped`). Propagate unrelated errors and any failed recovery.
                     let scopes = scoped.then(|| (d.push_error_scope(wgpu::ErrorFilter::Validation), d.push_error_scope(wgpu::ErrorFilter::Internal)));
-                    let reduced = compact.then(|| compact_agent_source(generated, cars == 1 || !atlas_side));
+                    let reduced = compact.then(|| crate::agents_dents::splice_if(compact_agent_source(generated, cars == 1 || !atlas_side), dents_on));
                     let module = reduced.as_ref().or(cars_draw_src.as_ref()).map(|src| d.create_shader_module(wgpu::ShaderModuleDescriptor {
                         label: Some(draw_module_label()), source: wgpu::ShaderSource::Wgsl(src.as_str().into()),
                     }));
@@ -2953,6 +2962,7 @@ impl AgentsGpu {
                     if npc_fade() {
                         shadow_src = shadow_src.replacen("const SF_NPC_FADE: bool = false;", "const SF_NPC_FADE: bool = true;", 1);
                     }
+                    let shadow_src = crate::agents_dents::splice_if(shadow_src, dents_on); // (`--car-damage`) the cascades follow the dents
                     let shadow_module = crate::pipeline_threads::module(&d, Some("agents_shadow.wgsl"), &shadow_src);
                     let shadow_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                         label: Some("agent-shadow-layout"),
@@ -3068,13 +3078,13 @@ impl AgentsGpu {
                 label: Some("agent-data-car-rt-maps-bgl"),
                 // 3..=5 vertex-only as in `agent-data-bgl` (Metal's 29-buffer fragment cap)
                 // (`--car-glass-master`) and 21, the glass frames, as in `agent-data-bgl`
-                entries: &[&[entry(0, vf, ubuf), entry(1, vf, sbuf(true)), entry(2, vf, sbuf(true)), entry(3, vs, sbuf(true)), entry(4, vs, sbuf(true)), entry(5, vs, sbuf(true)), tex(6, wgpu::TextureSampleType::Uint), tex(7, unfiltered), tex(8, unfiltered), coupe_slot][..], glass_frames.as_ref().map(|_| glass_slot).as_slice()].concat(),
+                entries: &[&[entry(0, vf, ubuf), entry(1, vf, sbuf(true)), entry(2, vf, sbuf(true)), entry(3, vs, sbuf(true)), entry(4, vs, sbuf(true)), entry(5, vs, sbuf(true)), tex(6, wgpu::TextureSampleType::Uint), tex(7, unfiltered), tex(8, unfiltered), coupe_slot][..], glass_frames.as_ref().map(|_| glass_slot).as_slice()].concat().into_iter().chain(dent_layout.iter().flatten().cloned()).collect::<Vec<_>>(),
             });
             let view = |binding, v| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(v) };
             let data_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("agent-data-car-rt-maps-bg"),
                 layout: &maps_bgl,
-                entries: &[&[bge(0, &params), bge(1, &agents), bge(2, &models), bge(3, &meshes), bge(4, &bones), bge(5, &visible), view(6, &probes.slots_view), view(7, &probes.hi_view), view(8, &probes.lo_view), coupe_binding][..], glass_binding.as_slice()].concat(),
+                entries: &[&[bge(0, &params), bge(1, &agents), bge(2, &models), bge(3, &meshes), bge(4, &bones), bge(5, &visible), view(6, &probes.slots_view), view(7, &probes.hi_view), view(8, &probes.lo_view), coupe_binding][..], glass_binding.as_slice()].concat().into_iter().chain(dent_binds.iter().flatten().cloned()).collect::<Vec<_>>(),
             });
             CarRtInit { cars: cars_src, glass, layouts: [draw_bgl.clone(), look.main_bind_group_layout().clone(), maps_bgl], maps: Some(CarRtMaps { data_bg, probes }) }
         });
@@ -3140,7 +3150,8 @@ impl AgentsGpu {
             + vel_prev_buf.as_ref().map_or(0, |b| b.size())
             + vel_prev_live_bones_buf.as_ref().map_or(0, |b| b.size())
             + tex_bytes
-            + hero_bytes;
+            + hero_bytes
+            + dents.as_ref().map_or(0, |g| g.bytes().0 + g.bytes().1);
         // (lighting) what the lamp and headlight shadow maps draw the agents with.
         let casters = crate::light_shadow::Casters { vertices: vbuf.clone(), indices: ibuf.clone(), instances: agents.clone(), models: models.clone(), meshes: meshes.clone(), data_bgl: data_bgl.clone(), data_bg: data_bg.clone() };
         Ok(Self {
@@ -3229,6 +3240,7 @@ impl AgentsGpu {
             hero,
             timing: Mutex::new(None),
             casters,
+            dents,
             rt_lib,
             rt_vehicle_models,
             rt_vehicles: Mutex::new(Vec::new()),
@@ -3386,9 +3398,25 @@ impl AgentsGpu {
         0
     }
 
+    /// (`--car-damage`) This frame's dented cars, by their index in the list `upload` took last
+    /// (agents_dents.rs `DentGpu::set`); nothing without the library's dent weights.
+    pub fn set_dents(&self, queue: &wgpu::Queue, cars: &[crate::agents_dents::DentDraw<'_>]) {
+        if let Some(g) = &self.dents {
+            g.set(queue, cars);
+        }
+    }
+
+    /// (`--car-damage`) Whether the library's dent weights are on the GPU (bindings 15 and 16).
+    pub fn dents_on(&self) -> bool {
+        self.dents.is_some()
+    }
+
     /// This frame's agents (at most `AGENT_CAPACITY`; the rest are dropped).
     pub fn upload(&self, queue: &wgpu::Queue, agents: &[GpuAgent]) -> usize {
         let n = agents.len().min(AGENT_CAPACITY as usize);
+        if let Some(g) = &self.dents {
+            g.invalidate(); // (`--car-damage`) no car dented until `set_dents` names this list's
+        }
         // (`--tunnels`) agents in a bore: drawn by the bores' pipelines when they exist; without
         // them (never enabled) the bit is taken off, so agent-opaque draws them as before.
         let bored = agents[..n].iter().any(|a| a.flags & eo_agents::AGENT_IN_BORE != 0);
@@ -3842,7 +3870,8 @@ impl AgentsGpu {
                     | (look.options.coupe_lens_glass as u32) << 11
                     | (look.options.wheel_finish as u32) << 13
                     | (look.options.rotor_pbr as u32) << 14
-                    | (look.options.caliper_pbr as u32) << 15,
+                    | (look.options.caliper_pbr as u32) << 15
+                    | self.dents.as_ref().map_or(0, |g| crate::agents_dents::MISC_DENTS_LIVE * g.live() as u32), // bit 24 (`--car-damage`): a drawn car is dented
                 1,
             ],
             view_proj: vp.to_cols_array_2d(),

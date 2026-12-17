@@ -42,6 +42,7 @@ const MODULES: &[(&str, u8)] = &[
     ("props_yards.wgsl", PROPS),
     ("agents_draw.wgsl", AGENTS),
     ("agents_common.wgsl", AGENTS),
+    ("agents_dents.wgsl", AGENTS), // (`--car-damage`) agents_dents.rs
     // (CM2) the car records: their look constants (eo-render car_records.rs)
     (crate::car_records::MODULE, AGENTS),
     // (CM5) the glass records (eo-agents `automotive::glass`, `records::SHADER_SETS`)
@@ -85,7 +86,7 @@ pub struct Compiler {
     city: [BindGroupLayout; 2],
     classes: Vec<(Pipe, Option<u32>, bool)>,
     glass: bool,
-    agents: Option<([BindGroupLayout; 3], bool, bool)>,
+    agents: Option<([BindGroupLayout; 3], bool, bool, bool)>, // (layouts, generated, cars only, `--car-damage` dents)
     props: Option<([BindGroupLayout; 3], String)>,
     material: BindGroupLayout,
     programs: HashMap<Key, Weak<Programs>>,
@@ -167,6 +168,7 @@ impl Compiler {
                     a.preview_layouts(),
                     a.preview_variant.0,
                     a.preview_variant.1,
+                    a.dents_on(),
                 )
             }),
             props: r
@@ -355,11 +357,11 @@ impl Compiler {
             rebuilt.push("model shader");
         }
         if mask & AGENTS != 0 {
-            let (layouts, generated, cars) = self
+            let (layouts, generated, cars, dents) = self
                 .agents
                 .as_ref()
                 .context("agent library still loading or unavailable")?;
-            let src = fixed_layout(|| crate::agents::compact_agent_source(*generated, *cars))?;
+            let src = fixed_layout(|| crate::agents_dents::splice_if(crate::agents::compact_agent_source(*generated, *cars), *dents))?;
             let buffer = wgpu::VertexBufferLayout {
                 array_stride: std::mem::size_of::<eo_agents::AgentVertex>() as u64,
                 attributes: &crate::agents::AgentPipes::ATTRS,

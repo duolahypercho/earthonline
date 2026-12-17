@@ -22,6 +22,7 @@ pub mod reload;
 pub mod live_game; // (`EO_LIVE_GAME=1`) watched shaders in the real play frame
 pub mod lab; // the resident shader lab: run-time toggles, the traced passes rebuilt (eo-app bench/lab.rs)
 mod agents_contact; // (`--car-contact`) the cars' occlusion of the street round them
+pub mod agents_dents; // (`--car-damage`, CM11) the dented cars' vertices follow their crash cages
 pub mod alloc;
 pub mod gpu_turn; // EO_GPU_GATE: processes take turns on the GPU (benches side by side)
 pub mod ambient; // the ambient volume (lighting)

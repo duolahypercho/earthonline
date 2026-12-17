@@ -1,10 +1,15 @@
 //! (`agent_solid`, agents.rs `AgentsGpu::solid_depth`) The opaque agents with the depth of their
 //! solid part drawn first give the same frame, byte for byte, as without it: every body of the
 //! library (cars, trucks, buses, people, animals), rows of them behind one another, from the
-//! street and from close by, by day and by night. Needs a GPU and the agent library.
+//! street and from close by, by day and by night; and so with `--car-damage`'s dents, every
+//! caged car of a shot dented at its front corner (the dents move the vertices in `agent_vs`,
+//! which the solid part's depth draws too). Needs a GPU and the agent library (and for the
+//! dents the vehicle cages).
 
+use eo_agents::automotive::dent_stream::draw_block;
 use eo_agents::library::{CookOptions, Library, PeopleSource};
 use eo_agents::{CLASS_VEHICLE, GpuAgent, M_ATLAS};
+use eo_render::agents_dents::{DentDraw, MAX_DENTED};
 use eo_render::camera::Camera;
 use eo_render::look::{self, LookOptions, ShaderFeatures};
 use eo_render::scene::{GpuObject, ObjectKind, Vertex};
@@ -89,13 +94,55 @@ fn solid(on: bool) {
     eo_render::lab::set_toggles(Some([("agent_solid".to_string(), u32::from(on).to_string())].into()));
 }
 
+/// Test values, not data: a caged body's cage offsets for a hit at its front left corner,
+/// `depth` deep (as eo-player `crash_marks::cage_offsets` presses a zone; CM11's sheet: a
+/// quarter metre in from the side, 0.46 m up, straight back).
+fn corner_offsets(points: &[[f32; 3]], depth: f32) -> Vec<[f32; 3]> {
+    let left = points.iter().map(|p| p[0]).fold(f32::MIN, f32::max);
+    let front = points.iter().map(|p| p[2]).fold(f32::MIN, f32::max);
+    let (point, n, radius, zone) = (Vec3::new(left - 0.25, 0.46, front), Vec3::NEG_Z, 0.53f32, 0.74f32.max(depth));
+    let geo: Vec<(f32, f32)> = points
+        .iter()
+        .map(|p| {
+            let rel = Vec3::from(*p) - point;
+            let along = rel.dot(n);
+            (along, (rel - n * along).length())
+        })
+        .collect();
+    let face = geo.iter().filter(|g| g.1 < radius).map(|g| g.0).fold(f32::MAX, f32::min);
+    geo.iter()
+        .map(|&(along, across)| {
+            let behind = along - face;
+            let t = across / radius;
+            let fall = if t < 1.0 { (1.0 - t * t).powi(2) } else { 0.0 };
+            let target = if behind < zone { depth * fall * (1.0 - behind.max(0.0) / zone) } else { 0.0 };
+            (n * target).to_array()
+        })
+        .collect()
+}
+
 #[test]
 fn solid_depth_first_draws_the_same_bytes() {
+    draws_the_same_bytes(false);
+}
+
+/// (`--car-damage`) The dents move the solid part's depth with the car: no part of a dented car
+/// drawn behind its own depth and lost.
+#[test]
+fn solid_depth_first_follows_the_dents() {
+    draws_the_same_bytes(true);
+}
+
+fn draws_the_same_bytes(dents: bool) {
     let opts = GpuOptions::default();
     let ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts).expect("a GPU adapter is required");
     let paths = eo_data::DataPaths::discover().expect("repo data");
-    let cook = CookOptions { gltf_materials: true, car_materials: true, car_panels: true, fleet_v4: true, studio_cars: true, vehicle_materials: Some(Default::default()), ..Default::default() };
+    let cook = CookOptions { gltf_materials: true, car_materials: true, car_panels: true, fleet_v4: true, studio_cars: true, vehicle_materials: Some(Default::default()), car_damage: dents, ..Default::default() };
     let mut lib = Library::load_opts(&paths.repo_root, Some(&eo_assets::default_cache_dir()), &PeopleSource::from_env(), cook).expect("agent library");
+    if dents && lib.dents.is_none() {
+        eprintln!("agent solid: the vehicle cages are not fetched; the dents are not drawn");
+        return;
+    }
     // perforated trim (family 9, no piece of this library has it) on every fourth finish of the cars
     for (n, m) in lib.materials.iter_mut().filter(|m| m.params[3] < 0.0 && m.layer != -2 && m.flags & M_ATLAS == 0).enumerate() {
         if n % 4 == 0 {
@@ -149,7 +196,21 @@ fn solid_depth_first_draws_the_same_bytes() {
                     GpuAgent { pos: [x, 0.0, z], model, rot: Quat::from_rotation_y(0.6 + n as f32).to_array(), color: (if n % 5 == 2 { 0x8000_0000 } else { 0xff00_0000 }) | (0x2b_33a8 + n as u32 * 0x0003_2a11), scale: 1.0, ..Default::default() }
                 })
                 .collect();
-            r.agents.get().unwrap().upload(&ctx.queue, &agents);
+            let g = r.agents.get().unwrap();
+            g.upload(&ctx.queue, &agents);
+            // every caged car of the shot dented at its front corner, as deep as it is drawn
+            let blocks: Vec<(u32, Vec<[u32; 4]>)> = lib
+                .dents
+                .iter()
+                .flat_map(|d| agents.iter().enumerate().filter_map(move |(n, a)| d.model(a.model).map(|m| (n as u32, m))))
+                .take(MAX_DENTED)
+                .map(|(n, m)| (n, draw_block(m, &mut corner_offsets(&m.points, 0.25), &[]).0))
+                .collect();
+            if dents {
+                eprintln!("agent solid: shot {s}: {} cars dented", blocks.len());
+                assert!(!blocks.is_empty() || s > 0, "the first shot has caged cars");
+                g.set_dents(&ctx.queue, &blocks.iter().map(|(n, b)| DentDraw { agent: *n, key: u64::from(*n), rev: s as u64, block: b }).collect::<Vec<_>>());
+            }
             for hour in HOURS {
                 r.look.set_time_of_day(hour);
                 solid(false);
@@ -187,7 +248,7 @@ fn solid_depth_first_draws_the_same_bytes() {
                 }
             }
         }
-        eprintln!("agent solid: {} bodies in {shots} views, {} changed, {} with black holes", models.len(), changed.len(), holes.len());
+        eprintln!("agent solid (dents {dents}): {} bodies in {shots} views, {} changed, {} with black holes", models.len(), changed.len(), holes.len());
         (changed, holes)
     });
     eo_render::lab::set_toggles(None);

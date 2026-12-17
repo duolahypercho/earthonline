@@ -48,6 +48,7 @@ mod corridor;
 mod takeover;
 mod paint;
 mod garage;
+mod dents;
 
 use crate::{Args, World};
 use anyhow::Result;
@@ -2868,6 +2869,10 @@ pub struct AgentRuntime {
     vehicle_slots: Vec<eo_agents::feed::VehicleSlot>,
     /// (`--car-damage`) the drawn cars' crash marks, by draw instance (`publish_damage`).
     pub damage_marks: Vec<eo_agents::feed::DamageMark>,
+    /// (`--car-damage`) the dented cars drawn and their blocks of cage offsets (agents/dents.rs).
+    dent_cars: dents::DentCars,
+    /// (`--car-damage`) the cars in `extras` a damage record may name: (its key, its place, its model).
+    pub dent_extras: Vec<(u64, usize, u32)>,
     traffic_observations: Option<Vec<eo_sim::vehicles::TrafficObservation>>,
     model_footprints: Arc<FootprintSlot>,
     walker_slots: Vec<eo_agents::feed::WalkerSlot>,
@@ -3151,26 +3156,13 @@ fn apply_dog_poses(
 /// is keyed by the slot's car id (a local world's traffic id; online, the network id, which
 /// for a fleet car is its id), as the side list beside the instances.
 fn damage_marks(slots: &[eo_agents::feed::VehicleSlot], book: &eo_player::damage::DamageBook, out: &mut Vec<eo_agents::feed::DamageMark>) {
-    use eo_agents::feed::{DamageMark, MARK_DENT, MARK_SCUFF};
     out.clear();
     if book.is_empty() {
         return;
     }
     for slot in slots {
         let Some(r) = book.get(slot.id) else { continue };
-        let instance = slot.index as u32;
-        out.extend(r.hits.iter().map(|h| DamageMark { instance, kind: MARK_SCUFF, point: h.point, dir: h.dir, energy_j: h.energy_j, ..Default::default() }));
-        out.extend(r.dents.iter().map(|d| DamageMark {
-            instance,
-            kind: MARK_DENT,
-            point: d.point.as_vec3().to_array(),
-            depth_m: d.depth_m as f32,
-            dir: d.inward.as_vec3().to_array(),
-            radius_m: d.radius_m as f32,
-            energy_j: d.energy_j as f32,
-            zone_m: d.zone_m as f32,
-            _pad: [0; 4],
-        }));
+        dents::record_marks(r, slot.index as u32, out);
     }
 }
 
@@ -3454,6 +3446,8 @@ impl AgentRuntime {
             physical_traffic: Default::default(),
             vehicle_slots: Vec::new(),
             damage_marks: Vec::new(),
+            dent_cars: Default::default(),
+            dent_extras: Vec::new(),
             traffic_observations: None,
             model_footprints: Arc::new(FootprintSlot::default()),
             remote_traffic: Default::default(),
@@ -3601,6 +3595,8 @@ impl AgentRuntime {
             creatures: opts.npc.dogs() || opts.pigeons || opts.crows || (args.beach_life && args.look.water && !opts.npc.no_dogs),
             // (`--no-corridor-life`) SF outdoor human atlas calibration, slope/stair/carry gaits, and corridor props/dogs.
             corridor_life: eo_agents::corridor_life::enabled(),
+            // (`--car-damage`) the cars' dent weights (their cages), drawn by agents_dents.wgsl
+            car_damage: eo_player::damage::car_damage(),
         };
         let recipe = LibraryRecipe { repo, cache, people, cook, opts, player_spec, test_character, coupe, rail_ground: rt.ground.clone() };
         rt.recipe = Some(recipe.clone());
@@ -4293,6 +4289,9 @@ impl AgentRuntime {
     /// the record is kept (the play world's own, or the server's copy online).
     pub fn publish_damage(&mut self, book: &eo_player::damage::DamageBook) {
         damage_marks(&self.vehicle_slots, book, &mut self.damage_marks);
+        if self.lib.as_ref().is_some_and(|l| l.dents.is_some()) {
+            self.dent_cars.publish(book); // (the dents drawn: the library holds the cars' cages)
+        }
     }
 
     /// Set (or clear) the on-foot position the fauna layer reacts to (used by `--clip` flushes).
@@ -4658,6 +4657,8 @@ impl AgentRuntime {
                     }
                     self.posed_agents.as_slice()
                 };
+                // (`--car-damage`) the dented cars as posed, before the list's filters move them
+                self.dent_cars.find(base, &self.vehicle_slots, &self.extras, &self.dent_extras);
                 // Only stale feed frames can still contain the original traffic car.
                 let remaining;
                 let base = if self.stolen_sim_vehicles.is_empty() {
@@ -4832,6 +4833,10 @@ impl AgentRuntime {
                         g.upload(&ctx.queue, list)
                     }
                 };
+                // (`--car-damage`) the dented ones of the cars just uploaded (each frame: the upload forgets them)
+                if let Some(dents) = self.lib.as_ref().and_then(|l| l.dents.as_ref()).filter(|_| g.dents_on()) {
+                    g.set_dents(&ctx.queue, &self.dent_cars.draws(dents, list, focus));
+                }
                 st.upload_bytes = st.uploaded * std::mem::size_of::<GpuAgent>()
                     + g.upload_test_player(&ctx.queue, &self.test_rows)
                     + g.upload_hero_player(&ctx.queue, &self.hero_rows)
@@ -5031,6 +5036,7 @@ impl AgentRuntime {
 
     pub fn set_player_entry(&mut self, visual: &mut PlayerVisual, player: &eo_player::Player, cw: &eo_player::CollisionWorld, body_visible: bool, dt: f64, transfer: Option<&crate::car_access::Frame>, boarding: Option<&crate::boarding::Frame>) {
         self.extras.clear();
+        self.dent_extras.clear();
         self.test_rows.clear();
         self.hero_rows.clear();
         self.workshop_pose = None;
@@ -5085,6 +5091,8 @@ impl AgentRuntime {
             let feed_has_player = self.last.as_deref().is_some_and(|l| l.iter().any(|a| a.flags & eo_agents::AGENT_PLAYER != 0));
             let draw_body = body_visible && lib.test_player.is_none() && placement.is_none() && !(unified && feed_has_player);
             visual.instances_with_door(lib, player, cw, draw_body, dt, &mut self.extras, door);
+            // (`--car-damage`) the player's own cars' records: `PLAYER_KEY` and the index
+            self.dent_extras.extend(visual.drawn_cars.iter().map(|&(k, i)| (eo_player::damage::PLAYER_KEY | k as u64, i, self.extras[i].model)));
             if let Some(rig) = &lib.meta.instruments {
                 // The private player slot stays visible after the driver gets out.
                 let car = player.vehicles.iter().enumerate()
@@ -5182,6 +5190,7 @@ impl AgentRuntime {
     /// instance (marked in a tunnel's bore as the player's car is).
     pub fn show_car(&mut self, datum: [f64; 3], yaw: f32) {
         self.extras.clear();
+        self.dent_extras.clear();
         if let Some(lib) = &self.lib {
             let q = glam::Quat::from_rotation_y(yaw);
             if let Some(c) = eo_agents::feed::player_car(lib, PLAYER_CAR_BODY, datum, [q.x as f64, q.y as f64, q.z as f64, q.w as f64], 0.0, 0.0, 0.0, false, PLAYER_CAR_PAINT) {
@@ -5563,6 +5572,8 @@ fn start_async(w: SimWorld, src: Arc<eo_sim::native::NativeSource>, life_shared:
 pub struct PlayerVisual {
     pub phase: f64,
     pub spins: Vec<f64>,
+    /// (`--car-damage`) the cars `instances` drew last: (the player's car index, its place in `out`).
+    pub drawn_cars: Vec<(usize, usize)>,
     coupe_panels: Vec<CoupePanels>,
     pub(crate) paint: paint::PaintEditor,
     /// (`--no-steer-slew`) each car's drawn front-wheel angle, following the physics steering
@@ -6163,6 +6174,7 @@ impl PlayerVisual {
         crate::bicycle::instances(lib, player, body_visible, out);
         self.spins.resize(player.vehicles.len(), 0.0);
         self.steers.resize(player.vehicles.len(), None);
+        self.drawn_cars.clear();
         for (k, v) in player.vehicles.iter().enumerate() {
             let speed = v.forward_speed(cw);
             self.spins[k] += speed * dt / v.spec.wheel_radius.max(0.2);
@@ -6190,6 +6202,7 @@ impl PlayerVisual {
                 if let Some((i, fraction)) = door && i == k {
                     c.clip_phase = fraction;
                 }
+                self.drawn_cars.push((k, out.len()));
                 out.push(c);
             }
         }
@@ -6636,6 +6649,8 @@ mod tests {
             physical_traffic: Default::default(),
             vehicle_slots: Vec::new(),
             damage_marks: Vec::new(),
+            dent_cars: Default::default(),
+            dent_extras: Vec::new(),
             traffic_observations: None,
             model_footprints: Arc::new(FootprintSlot::default()),
             remote_traffic: Default::default(),
