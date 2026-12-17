@@ -2625,6 +2625,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     out["traced_windows"] = serde_json::json!(eo_render::rt_reflect::traced_windows_from_args()); // the windows the traced glass meets (`--traced-windows`)
     out["car_rt"] = serde_json::json!(eo_render::agents::car_rt()); // the near cars' traced reflections (`--car-rt`)
     out["car_rt_maps"] = serde_json::json!(eo_render::agents::car_rt_maps()); // their paint from per-car traced maps (`--car-rt-maps`)
+    out["car_split"] = serde_json::json!(eo_render::agents::car_split()); // their pipelines per list (`--car-split`)
     out["rt_shadows"] = serde_json::json!(args.look.rt_shadows); // primary hardware RT sun shadows (`--rt-shadows`)
     out["rt_local_lights"] = serde_json::json!(args.look.rt_local_lights); // real `lt_frame` local lights inside `RtScene` (`--rt-local-lights`)
     out["neon_lights"] = serde_json::json!(args.look.sky.neon_lights); // analytical neon sign local lights & wet streaks (`--neon-lights`)

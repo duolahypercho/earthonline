@@ -26,6 +26,36 @@ const AG_PIPE: u32 = 0u;
 // (`--npc-fade`; specialized by agents.rs when enabled) Screen-space IGN dither fade.
 const SF_NPC_FADE: bool = false;
 
+// (`--car-split`, agents_car_split.rs `Kinds`) What the materials a car pipeline
+// draws can be, from its draws' own materials: a `false` only where no material
+// it draws is of that kind (the code the kind guards never runs there, and
+// compiles out). All `true` without the switch and in every other pipeline.
+const AG_FAM_PAINT: bool = true;
+const AG_FAM_LAMP: bool = true;
+const AG_FAM_GLASS: bool = true;
+const AG_FAM_THIN: bool = true;
+const AG_FAM_BLEND: bool = true;
+const AG_FAM_OPAQUE: bool = true;
+// bit r: role r (`AG_ROLE_*`)
+const AG_FAM_ROLES: u32 = 0xffffu;
+
+fn ag_fam_role(r: u32) -> bool {
+    return (AG_FAM_ROLES & (1u << r)) != 0u;
+}
+
+// `F_BLEND` is never set by the shader: a pipeline drawing one side alone knows it.
+fn ag_fam_blend(flags: u32) -> bool {
+    return AG_FAM_BLEND && (!AG_FAM_OPAQUE || (flags & F_BLEND) != 0u);
+}
+
+fn ag_fam_glass(flags: u32) -> bool {
+    return AG_FAM_GLASS && (flags & F_GLASS) != 0u;
+}
+
+fn ag_fam_thin(flags: u32) -> bool {
+    return AG_FAM_THIN && (flags & F_THIN_GLASS) != 0u;
+}
+
 fn ag_pipe_cars() -> bool {
     return AG_PIPE != 2u;
 }
@@ -801,7 +831,7 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
     if (lamp == 0u && wx_level() != 0u && !ag_car_on() && ag_pipe_cars()) {
         ag_weather(&s, in.local, a, wx_fw(dpx, dpy)); // weathering (`--grime`): a vehicle's body, wheels and trim (`--car-materials`: ag_car_grime)
     }
-    if (lamp != 0u) {
+    if (AG_FAM_LAMP && lamp != 0u) {
         var em = m.emissive.rgb * ag_lamp(a.flags, m.flags, in.local.x);
 // sf:CAR_SIGNALS+
         if (SF_CAR_SIGNALS && ag_car_signals_on() && ag_pipe_cars()) {
@@ -1398,7 +1428,7 @@ fn ag_shade(in: AgOut) -> vec4<f32> {
             // Reuse the city's wet and dry clearcoat, sky and screen reflections.
             // The steel shell shelters the saloon even at an open-air stop.
             let paint = g.m.params.w == 7.0;
-            let glass = (g.m.flags & F_GLASS) != 0u;
+            let glass = ag_fam_glass(g.m.flags);
             if (paint || glass) {
                 sky_coat_env = 1.0;
                 sky_coat_rough = sqrt(clamp(g.s.rough*g.s.rough*0.17+0.12*aaa_dn,0.0025,0.15));
@@ -1437,9 +1467,9 @@ fn ag_shade(in: AgOut) -> vec4<f32> {
     // `vehicles.rs` sets `F_GLASS` unconditionally on `VehicleGlass` and `VehicleGlassTint` alone.
     lk_coupe_lacquer = ag_is_car && g.m.layer == -2 && (g.m.flags & AG_M_PAINT) != 0u && (ag.misc.z & 1024u) != 0u;
     let coupe_cover = ag_is_car && g.m.layer == -5 && (ag.misc.z & 2048u) != 0u;
-    let ag_is_window = ag_is_car && !coupe_cover && (g.m.flags & F_GLASS) != 0u && (ag_role == 0u || ag_role == AG_ROLE_GLASS || ag_role == AG_ROLE_GLASS_TINT);
-    let ag_is_lamp = (g.m.flags & (AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE)) != 0u;
-    if (SF_CINEMATIC && ag_pipe_cars() && (g.m.flags & AG_M_PAINT) != 0u && sky_on(skyu.flags.x, SKY_CINEMATIC)) {
+    let ag_is_window = ag_is_car && !coupe_cover && ag_fam_glass(g.m.flags) && (ag_role == 0u || ag_role == AG_ROLE_GLASS || ag_role == AG_ROLE_GLASS_TINT);
+    let ag_is_lamp = AG_FAM_LAMP && (g.m.flags & (AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE)) != 0u;
+    if (SF_CINEMATIC && AG_FAM_PAINT && ag_pipe_cars() && (g.m.flags & AG_M_PAINT) != 0u && sky_on(skyu.flags.x, SKY_CINEMATIC)) {
         let grime = clamp((g.s.rough - materials[in.material].params.x) / 0.4, 0.0, 1.0);
         sky_coat = 1.0;
         sky_coat_rough = mix(AG_CINE_COAT_ROUGH, AG_CINE_COAT_GRIME_ROUGH, grime);
@@ -1540,7 +1570,7 @@ fn ag_shade(in: AgOut) -> vec4<f32> {
     if (!(person && person_class == PP_SKIN)) {
         let gp_dist = length(look.cam_pos.xyz - in.world);
         let gp_curv = length(aaa_dn_x) + length(aaa_dn_y);
-        let gp_glass = ag_is_window || (g.m.flags & F_GLASS) != 0u;
+        let gp_glass = ag_is_window || ag_fam_glass(g.m.flags);
         let gp_seed = fract(f32(in.agent) * 0.6180339);
 // sf:EDGE_ROUND_ALL+
         let gp_er = geom_edge_round(
@@ -1613,11 +1643,11 @@ fn ag_shade(in: AgOut) -> vec4<f32> {
         let inner_light = ag_aaa_glass_env(reflect(-g.v,g.n),g.s.rough+0.03)*ag_selected.base.rgb*internal;
         c = vec4f((c.rgb*c.a + inner_light + vec3f(0.012,0.016,0.021)*surface)/opacity,opacity);
     }
-    if (rail && ag_rail_layered() && (rail_agent.clip & 255u) == 1u && (g.m.flags & F_GLASS) != 0u) {
+    if (rail && ag_rail_layered() && (rail_agent.clip & 255u) == 1u && ag_fam_glass(g.m.flags)) {
         // The thin glass branch of look_light already corrects for the
         // framebuffer blend on traced/conserved glass. Do it once on plain raster too.
         let fog = look.fog_color.xyz*lk_fog_out;
-        let spec = max(c.rgb-fog,vec3f(0.))*select(1.,c.a,(SF_GLASS_RT || SF_AAA_BRDF) && (g.m.flags & F_BLEND) != 0u);
+        let spec = max(c.rgb-fog,vec3f(0.))*select(1.,c.a,(SF_GLASS_RT || SF_AAA_BRDF) && ag_fam_blend(g.m.flags));
         let r = reflect(-g.v,g.n);
         let sky = ag_aaa_glass_env(r,g.s.rough);
         let day = smoothstep(-0.03,0.18,look.sun.y);
@@ -1677,7 +1707,7 @@ fn ag_shade(in: AgOut) -> vec4<f32> {
             let fog_w = lk_fog_out;
             let ff_g = look.fog_color.xyz * fog_w;
             if (!car_on) {
-                let base_spec = max(c.rgb - ff_g, vec3<f32>(0.0)) * select(1.0, c.a, (g.m.flags & F_BLEND) != 0u);
+                let base_spec = max(c.rgb - ff_g, vec3<f32>(0.0)) * select(1.0, c.a, ag_fam_blend(g.m.flags));
 // sf:ENCLOSED_LIGHT+
                 // The dome already includes sky visibility. Keep the local reflection in the
                 // covered fraction, and add the actual lamp glint once, even in a sealed room.
@@ -2727,7 +2757,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         occ = occ * mix(0.42, 1.0, smoothstep(0.08, 0.52, ground_h));
     }
     (*g).s.ao = (*g).s.ao * clamp(occ, 0.0, 1.0);
-    if (lamp != 0u) {
+    if (AG_FAM_LAMP && lamp != 0u) {
         if (base.layer == -3 || base.layer == -4) {
             return k; // smooth diffusers already filtered in ag_surface
         }
@@ -2769,7 +2799,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
     // The base coat under the lacquer: the paint's colour as its pigment
     // gives it back through the lacquer both ways (the lacquer's own
     // reflection is the coat's), older paint chalked toward a warm grey.
-    let muni = ag_muni_bus(a.model) && (base.flags & AG_M_PAINT) != 0u && !(custom_paint && (a.clip >> 24u) != 0u);
+    let muni = AG_FAM_PAINT && ag_muni_bus(a.model) && (base.flags & AG_M_PAINT) != 0u && !(custom_paint && (a.clip >> 24u) != 0u);
     let muni_red = muni && ag_muni_red(local, nb);
     if (muni) {
         (*g).s.albedo = ag_muni_albedo(muni_red); // (`--muni-livery`) the livery in place of the instance's paint
@@ -2840,7 +2870,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         (*g).s.albedo = (*g).s.albedo * AG_CAR_BASE_COAT * mix(vec3<f32>(1.0), AG_CAR_CHALK, age);
     }
     // Road grime (`--grime`) on the body, its trim and liveries.
-    let paint = (base.flags & AG_M_PAINT) != 0u || role == AG_ROLE_LIVERY;
+    let paint = (AG_FAM_PAINT && (base.flags & AG_M_PAINT) != 0u) || (ag_fam_role(AG_ROLE_LIVERY) && role == AG_ROLE_LIVERY);
     if (wx_level() != 0u && (paint || role == 0u || role == AG_ROLE_TRIM)) {
         if (ag_car_finish_on()) {
             ag_cf_grime(&(*g).s, local, nb, piv, r, arch, dirt, d.px, md); // (`--car-finish`) where the road and the weather put it
@@ -2958,11 +2988,12 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         (*g).s.rough = mix((*g).s.rough, base.params.x, 0.25);
         (*g).s.metal *= base.params.y;
     }
-    if (role == AG_ROLE_BRAKE && (((ag.misc.z & 16384u) != 0u && family == 4.)
+    if (ag_fam_role(AG_ROLE_BRAKE) && role == AG_ROLE_BRAKE && (((ag.misc.z & 16384u) != 0u && family == 4.)
             || ((ag.misc.z & 32768u) != 0u && family == 5.))) {
         return ag_wheel_finish(g,a,local,piv,r,wi < 2u,role,d);
     }
-    if ((ag.misc.z & 8192u) != 0u && ((role == AG_ROLE_WHEEL && family == 5.)
+    // (`--car-split`) the wheels' finish only where a wheel or a brake is drawn
+    if ((ag_fam_role(AG_ROLE_WHEEL) || ag_fam_role(AG_ROLE_BRAKE)) && (ag.misc.z & 8192u) != 0u && ((role == AG_ROLE_WHEEL && family == 5.)
             || (role == AG_ROLE_BRAKE && (family == 4. || family == 5.)))
         && dot(local-piv,local-piv) < 1.21*r*r) {
         return ag_wheel_finish(g,a,local,piv,r,wi < 2u,role,d);
@@ -3006,6 +3037,9 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
     }
     switch role {
         case 1u, 2u, 6u: {
+            if (!ag_fam_role(1u) && !ag_fam_role(2u) && !ag_fam_role(6u)) {
+                return k; // (`--car-split`) no material of this role in the pipeline's draws
+            }
             // Thin glass: a dielectric's reflection over what is behind it.
             var absorb = max(base.base.a, AG_CAR_GLASS_CLEAR);
             if (role == AG_ROLE_LENS) {
@@ -3071,6 +3105,9 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
 // sf:end
         }
         case 3u: {
+            if (!ag_fam_role(3u)) {
+                return k; // (`--car-split`) no material of this role in the pipeline's draws
+            }
             // Rubber: the sidewall's raised lettering on the outer face, road
             // dust on the tread and the lower sidewall. The wheel's own frame:
             // the steer and the spin undone.
@@ -3129,6 +3166,9 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
 // sf:end
         }
         case 4u: {
+            if (!ag_fam_role(4u)) {
+                return k; // (`--car-split`) no material of this role in the pipeline's draws
+            }
             let rear = local.z < md.center.z;
             let p = ag_car_plate(in.uv, d.duv, h, dirt, rear);
             (*g).s.albedo = p.rgb;
@@ -3141,6 +3181,9 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             }
         }
         case 5u, 10u: {
+            if (!ag_fam_role(5u) && !ag_fam_role(10u)) {
+                return k; // (`--car-split`) no material of this role in the pipeline's draws
+            }
             // Chrome and the lamps' reflector bowls: mirrors at the
             // environment's strength; a bowl glows with its lit lamp.
             (*g).s.env = ENV_PAINTED_METAL;
@@ -3156,6 +3199,9 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             }
         }
         case 7u: {
+            if (!ag_fam_role(7u)) {
+                return k; // (`--car-split`) no material of this role in the pipeline's draws
+            }
             // The cabin in its own shade; the screen dark in a parked car.
             (*g).s.ao = (*g).s.ao * AG_CAR_CABIN_AO;
             (*g).m.emissive = (*g).m.emissive * select(0.35, 0.0, parked);
@@ -3173,6 +3219,9 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             }
         }
         case 8u: {
+            if (!ag_fam_role(8u)) {
+                return k; // (`--car-split`) no material of this role in the pipeline's draws
+            }
             // Wheels: brake dust (dielectric, brown-black) toward the rim and on the front axle.
             let rr = length(local.yz - piv.yz) / r;
             let bd = clamp((0.2 + 0.5 * dirt + select(0.0, 0.2, wi < 2u)) * (0.5 + 0.5 * smoothstep(0.3, 0.75, rr)), 0.0, 0.9);
@@ -3183,11 +3232,17 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             k.far = 2u;
         }
         case 9u: {
+            if (!ag_fam_role(9u)) {
+                return k; // (`--car-split`) no material of this role in the pipeline's draws
+            }
             // Black plastics, sun-faded to a chalky grey on older cars.
             (*g).s.albedo = mix((*g).s.albedo, vec3<f32>(0.055, 0.055, 0.058), age * 0.8);
             (*g).s.rough = ag_car_aa(mix((*g).s.rough, 0.7, age), d.dn);
         }
         case 11u: {
+            if (!ag_fam_role(11u)) {
+                return k; // (`--car-split`) no material of this role in the pipeline's draws
+            }
             // A light bar lit only on a moving unit answering a call (a third of
             // them), its halves alternating; dark and clear-red or blue otherwise.
             let answering = !parked && a.speed > 0.5 && h < 0.33;
@@ -3196,6 +3251,9 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             (*g).m.emissive = vec4<f32>(select(vec3<f32>(0.0), base.emissive.rgb * 6.0, on), 0.0);
         }
         case 14u: {
+            if (!ag_fam_role(14u)) {
+                return k; // (`--car-split`) no material of this role in the pipeline's draws
+            }
             // (`--car-panels`) a badge: a pressed chrome emblem (`ag_car_badge`)
             if (SF_CAR_PANELS) {
                 ag_car_badge(g, in.uv, d, nb, a);
@@ -3205,6 +3263,9 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             }
         }
         case 12u: {
+            if (!ag_fam_role(12u)) {
+                return k; // (`--car-split`) no material of this role in the pipeline's draws
+            }
             if (family == 5.) {
                 // The caliper stays painted, separate from the rotor's wear rings.
                 (*g).s.rough = ag_car_aa(base.params.x, d.dn);
@@ -3383,11 +3444,11 @@ fn ag_car_finish(c_in: vec4<f32>, k: AgCar, world: vec3<f32>, g: AgSurf, local: 
         let ff = look.fog_color.xyz * f;
         // `look_light` already divided `(indirect_s + direct_s)` by `alpha` on conserved blended
         // `F_THIN_GLASS`; avoid double-dividing `c.rgb - ff` while still dividing the added coat/lamp terms.
-        let base_div = select(1.0 / a, 1.0, (SF_GLASS_RT || SF_AAA_BRDF) && (g.m.flags & F_BLEND) != 0u);
+        let base_div = select(1.0 / a, 1.0, (SF_GLASS_RT || SF_AAA_BRDF) && ag_fam_blend(g.m.flags));
         return vec4<f32>((c.rgb - ff) * base_div + ((1.0 - f) * (sky_coat_lights + k.emit + far)) / a + ff, a);
     }
     if (SF_CAR_REFLECTIONS && k.far != 0u) {
-        let over = select(1.0, 1.0 / max(c.a, 0.02), (g.m.flags & F_GLASS) != 0u);
+        let over = select(1.0, 1.0 / max(c.a, 0.02), ag_fam_glass(g.m.flags));
         return vec4<f32>(c.rgb + far * (1.0 - ag_car_fog(world, g.m)) * over, c.a);
     }
     return c;
@@ -3912,7 +3973,7 @@ fn ag_shade_bore(in: AgOut) -> vec4<f32> {
         let m_sig = ag_models[ag_agents[in.agent].model];
         if (m_sig.model_class == AG_VEHICLE) {
             g.m.emissive = vec4<f32>(g.m.emissive.rgb + ag_sig_emissive(g.n, in.local, in.agent), 0.0);
-            let inc = ag_sig_incident(g.s.albedo, g.s.rough, g.n, in.local, in.agent, (g.m.flags & F_GLASS) != 0u);
+            let inc = ag_sig_incident(g.s.albedo, g.s.rough, g.n, in.local, in.agent, ag_fam_glass(g.m.flags));
             g.s.albedo = inc.rgb;
             g.s.rough = inc.a;
         }
@@ -4566,7 +4627,7 @@ fn ag_rail_platform(g: AgSurf, a: AgAgent, local: vec3f, world: vec3f, variance:
     let v = ag_rotate(inv,g.v);
     let rough = clamp(sqrt(g.s.rough*g.s.rough+min(0.14*variance,0.18)),0.055,1.);
     let r = reflect(-v,n);
-    let glass = (g.m.flags & F_GLASS) != 0u;
+    let glass = ag_fam_glass(g.m.flags);
     let paint = g.m.params.w == 7.;
     let nv = saturate(dot(n,v));
     let f0 = mix(vec3f(0.04),g.s.albedo,g.s.metal);
@@ -4782,7 +4843,7 @@ fn ag_rail_indoor(g: AgSurf, a: AgAgent, local: vec3f, world: vec3f, variance: f
     let sheen = lk_ggx(n,v,light,f0,max(rough,0.20))*nl*level*0.28;
     let shade = mix(0.40,1.,smoothstep(-0.20,0.94,local.y));
     let rgb = (diffuse+sheen+env*fresnel)*g.s.ao*shade+g.m.emissive.rgb;
-    let glass = (g.m.flags & F_GLASS) != 0u;
+    let glass = ag_fam_glass(g.m.flags);
     let opacity = select(1.0,mix(g.s.alpha,0.92,fresnel.x),glass);
     return vec4f(rgb,opacity);
 }

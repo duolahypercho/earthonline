@@ -222,6 +222,89 @@ To confirm in approved photographs of older cars in California sun:
   footprint, as glints and procedural detail already do. A new feature
   states which tier drops it.
 
+### 6.1 CM1: how the car shader is built and drawn (measured)
+
+- **Source.** `agents.rs` `AgentsGpu::new` builds one WGSL string per
+  module: `agents_city_source_for` (the city's `look_light.wgsl` and its
+  helpers with the interior, station and people features stripped), the
+  generated constants (`car_wgsl`), `agents_types.wgsl`,
+  `agents_common.wgsl`, `agents_draw.wgsl` through `look::sf_select`
+  (`// sf:` blocks; `const SF_*` from `ShaderFeatures`), and
+  `sky_velocity.wgsl`. `AG_PIPE` picks the agents a module serves: 0 all
+  (the mixed module, also the velocity, contact and bore pipelines), 1 the
+  cars, 2 the people. The cars' module exists only when `--car-finish`,
+  `--car-signals`, a traced receiver or the workshop's `--car-rt` asks for
+  it (`split_pipes`) and the library's vehicle meshes all come before the
+  people's (`person_mesh_split`) or it has no people; without it every
+  agent draws with the mixed module. **Measured in CM1: the play look's
+  city library has no such split**, so the play look draws its cars with
+  the mixed module: its Metal log (`EO_PERF_LOG`, tag `shader`) builds one
+  `agent-opaque` and one `agent-glass` and no `agent-opaque-people`,
+  `agent-car-receiver` or `agent-*-car-rt` pipeline. `--car-rt` is on in
+  the play look but builds nothing there; the traced car pipelines only
+  build in the workshop and in libraries without people (tests).
+- **Car pipelines from the cars' module.** `agent-opaque` and `agent-glass`
+  (`build`), `agent-car-receiver` (the traced composite's G-buffer, which
+  draws the opaque cars in the play look), and `agent-opaque-car-rt` /
+  `agent-glass-car-rt` (`enable_car_rt`: the module with `car_rt_source`
+  or `car_rt_maps_source` spliced in at `CAR_RT_*_AT`; the glass one draws
+  the cars' glass in the play look).
+- **Families in the shader.** Material is per vertex (`AgentVertex::tag &
+  0xffff`), so one draw shades every family of a body. `ag_surface` loads
+  the material and its per-car overrides (`ag_vehicle_instance`: base,
+  `params`, emissive, `rough_flatten`, `thin_absorption`; never `flags` or
+  `layer`), lamps' emission; `ag_car_prepare` then branches by flags and
+  role: lamps (early return), the bus sign, paint (`AG_M_PAINT` or the
+  livery role: muni livery, custom paint, chalking, `ag_cf_paint`), the
+  wheel finish (wheel and brake roles), the master-family detail
+  (`params.w` 4/5/6/9) and `switch role` (glass/tint/lens, tyre, plate,
+  chrome/reflector, cabin, wheel, trim, emergency, badge, brake). One
+  `look_light` call lights every family; `ag_car_finish` adds the
+  finish's light and the far lamps' reflections; the AAA window and lamp
+  branches follow.
+- **Draws.** GPU-driven: `agents_cull.wgsl` `offsets` writes one
+  `DrawIndexedIndirect` per mesh and list (camera opaque, camera glass,
+  three cascades); each colour pipeline draws its mesh range with one
+  `multi_draw_indexed_indirect`. A mesh is one LOD of a body with an opaque
+  and a blended index range (vehicles.rs: glTF `BLEND` materials go to the
+  glass range).
+- **The cut taken (and why not the family pipelines of the list above).**
+  Splitting a body's opaque range into family draws changes the order its
+  triangles are drawn in (exact depth ties then resolve differently) and
+  the glass list cannot be reordered at all (blending), so neither is
+  pixel-equal by construction. The cut that is: each list keeps its own
+  draws and order, and its pipelines compile only the families its draws
+  hold. `--car-split` scans the vehicle meshes' two index ranges at attach
+  (every index, the material its vertex names) and sets the module's
+  `AG_FAM_*` constants (`agents_car_split.rs` `Kinds`: paint, lamp, glass,
+  thin glass, blended, opaque, the 16 roles; a flag the shader itself adds,
+  roles 1/2/6 and the coupe cover's layer -5, counts as held). Guards are
+  `AG_FAM_X && <the test that was there>`, so a guard is false only where
+  its test was false for every pixel. In the cars' library (`--car-materials`
+  cook) the opaque list holds paint, lamps and roles 0, 3-5, 7-13 and no
+  glass or blend; the glass list holds glass, thin glass, blend and roles
+  0, 1, 2, 6, no paint, lamps or opaque. Without a car-only module (the
+  play look) the mixed module's two colour pipelines are specialised the
+  same way over every agent mesh; velocity, contact and bore keep the one
+  module. Per-family pipelines inside the opaque list (the list above)
+  stay possible later on the same constants, with a reordered copy of the
+  vehicle indices and family commands from `offsets`; they need their own
+  pixel proof (depth ties).
+- **Measured limits of the proof** (eo-render test `car_split`, six bodies
+  by day and night, HDR target bytes). The cars' own module, split: byte-
+  equal. The mixed module, split: the glass list alone is byte-equal; with
+  the opaque list split, 2 of 57,600 pixels move by one f16 step by day and
+  1 by night, while two unsplit frames agree exactly. The moved pixels sit
+  in adjacent pairs (quad edges), and compiling out a different set of
+  dead branches (a bisection: the roles alone) moved six other paired
+  pixels by up to 202 f16 steps. Not yet explained; likely Metal's code
+  shape (relaxed math, `agents_draw.wgsl [relaxed-math]`) acting through
+  screen derivatives of values computed per material (`dpdx(g.n)` after
+  `ag_surface`) at quad edges. A guard that is exact can still move them;
+  the difference is the owner's to accept (section 10) or CM2's to find.
+  naga's MSL is the same size with and without the split (naga folds no
+  `false` branch); only Metal's compile removes the code.
+
 ## 7. The steps
 
 Sizes follow AGENTS.md "Proof sizes". Almost every step changes the shared
@@ -546,14 +629,20 @@ and stays out of this plan (decision 9).
 
 | Item | State |
 | --- | --- |
-| Branch | `vehicles/car-materials` (from main `50bdb2622`); CM1 works in its own worktree and merges later |
-| Built | CM0, the in-repo half (2026-12-16): the car card (section 8.1); baseline captures; the `--car-rt` re-bench; the stale rows and comments fixed. CM0's photographs and offline renders are a separate task with no repo change |
+| Branch | `vehicles/car-materials` (from main `50bdb2622`), not pushed. CM1 (`vehicles/car-materials-cm1`) and CM8 (`vehicles/car-materials-cm8`) merged into it on 2026-12-16; each step works in its own worktree and merges here |
+| Built (CM0) | CM0, the in-repo half (2026-12-16): the car card (section 8.1); baseline captures; the `--car-rt` re-bench; the stale rows and comments fixed. CM0's photographs and offline renders are a separate task with no repo change |
 | Baseline captures | Play look (`--play-look`; every manifest records `cine_camera`, `screen_gi`, `car_rt` and `car_rt_maps` on, or the last two off with `--no-car-rt`), 1920 x 1080, binary from `faefb08ec` (code equal to main `50bdb2622`). The car card, all 14 shots in one launch, every shot settled, no panic; the card again in a second launch for the 10 shots outside 40 m (run-to-run noise); the card with `--no-car-rt`, all but the four 40 m shots (that launch used a 40 m eye since dropped, and the re-take was withdrawn to free the shared run slots: owed); engine plan cards 5 and 6. Kept outside the repo in `~/Code/earth/car-materials-evidence/cm0/` with each run's command, binary hash, load and log |
 | What the card shows | `--car-rt` barely shows on a parked car in the play look. Over the subject car at 5 m (an 840 x 460 crop), the mean change with `--no-car-rt` is 0.29 of 255 at midday (0.09 between two runs of one build), and at or near run-to-run noise in shade (0.13 against 0.12), at night (3.0 to 4.1 against 2.5, with one noise pair only) and in the wet (1.5 to 1.9 against 2.8). Section 3 "Reflections" has the reason. Card 5 (wet Embarcadero) shows no car, and card 6 (night) only cars in the middle distance, so the car card carries the wet and night car looks. In the wet shots the road reads wet and the car paint reads dry (`--car-wet` is off in play) |
 | Bench | `tools/bench_ab.py run --rounds 2` on `street_walk`, `elevated_sweep`, `authored_street`, `kit_street`, `sidewalk_walk` and `drive` with `--bench --play-look`. Play against `--no-car-rt`, and play against `--no-car-rt-maps`; numbers in the engine plan's 5.14 "Traced paint" row. A busy machine (one-minute load 8 to 58; each four-run phase took about 90 minutes of GPU-turn queueing): the GPU serial sums are the measure, and frame medians are load-sensitive |
 | Stale facts fixed | Engine plan 5.14 "Traced paint" and "Cost", and the VH2 (3), measured, cost, VHO9 and RK22 notes: `--car-rt` was "off in the play look" with "several GPU ms"; it has been on since PR #138, and CM0 measures no cost above noise. Four eo-app comments (`main.rs:1533-1540`, `play.rs:1565-1567`). Section 3 of this plan (constant count, line references, the 46 m reach, the five comments) |
-| Left for CM1 | `eo-render/src/agents.rs:317-320` still says the maps are off in the play look and that glass and bare metal trace a ray per pixel; CM1 owns that file. `native/README.md:1895` credits the maps with "+0.14 ms against +4.8 to 8.2 ms" per pixel; CM0 measured per-pixel against maps within 0.75 ms on five paths in the play look |
-| Next | Owner decisions 1, 2 and 7; CM0's photographs (the other half); CM1 |
+| Left from CM0 | The `agents.rs` comment on the maps was fixed by CM1 (`b875b7bae`). `native/README.md:1895` credits the maps with "+0.14 ms against +4.8 to 8.2 ms" per pixel; CM0 measured per-pixel against maps within 0.75 ms on five paths in the play look |
+| Built (CM1) | CM1 stage 1: `--car-split` (opt-in, off by default): the agents' colour pipelines compiled per list (section 6.1), the cars' own module when there is one and the mixed module otherwise (the play look); the material harness `eo-render/src/car_material_tests.rs`; the eo-render test `car_split` (the cars' module byte-equal split and unsplit, day and night; the mixed module within 2 pixels of one f16 step) |
+| CM1 finding | The play look draws its cars with the mixed module: its library has no vehicle range before the people, so the car-only module, the agents' traced receiver and `--car-rt`'s car pipelines were not built in a play-look capture's Metal log (section 6.1; one card, `park-soma-7th-harrison`, base 50bdb2622). With no car-only module the receiver is `None`, so `draw_rest` draws the vehicles with the mixed `agent-opaque` (its comment: a library with interleaved people and vehicles keeps the ordinary draw) and `draw_glass_rt` falls back to the mixed `agent-glass` (`car_rt_pipes` is `None`). CM0 read the play look as the receiver plus `--car-rt` glass path; its `--no-car-rt` pair at 5 m differs over about as many pixels as its own repeat pair (1.40 M vs 1.29 M of 2.07 M), so that pair does not show `--car-rt` acting. Whether `--car-rt` changes any car pixel in the city needs a pair below the run-to-run noise. CM2 should decide where car code lives before adding to it |
+| CM1 measured | Paint white furnace: a white base under the lacquer returns up to 1.0139 at lacquer roughness 0.03 (1.0083 at 0.14, under 1 from 0.37); test `#[ignore]`d for CM2. Flake glints: `ag_cf_count`'s mean is the lobe's within 1% except near one glint a pixel (+7.7% at 1, +3% at 1.5, +1% at 2); the far lights' speckle keeps its mean and is exactly 1 past `AG_CF_GLINT_PX`. Lamps against SAE J578 (49 CFR 571.108 S14.4.1.4.2): every red and amber lamp colour is outside its box (`AG_CAR_LED_RED` x 0.629 y 0.334, `AG_CAR_LED_AMBER` 0.514/0.430, the fleet's tail 0.619/0.337, brake 0.625/0.336, indicator 0.507/0.425); head and reverse (white, D65) are inside. Linear Rec. 709 holds no J578 red (its red primary has x + y 0.97 < 0.98) and no J578 amber (the red-green edge passes below the box), so CM6 needs a wider working space or output gamut for lamps |
+| CM1 not done | Per-family pipelines inside the opaque list (section 6.1, last bullet); the glass transmittance test (look_light's thin-glass branch is inline, not a function: CM2 cuts it out); every lamp inside J578 (`#[ignore]`d test, CM6) |
+| Not reproduced | The plan's "`--car-lamps` / `--car-wet` abort the compiler with the play look" did not happen on main 50bdb2622 on this Mac (M-series, 256 GB): both compile and draw in the play look, with and without `--car-split` (Metal log: every agent pipeline `ok=true`; `agent-opaque` 3036 ms one module, 2561 ms split; `agent-glass` 1858 ms, 2486 ms; one sample each on a loaded machine, no verdict on compile time) |
+| CM1 proof state | Pixels: the byte-level proof is the GPU test above. Play-look captures (parking cards, day and night, 1280 x 720) are not deterministic run to run: CM0's base-vs-base repeat of the car card differs on the subject car (hood up to 3/255, side up to 26/255) and in the sky (1/255), which no agent pipeline draws. Base vs `--car-split` on `park-soma-7th-harrison` differs on the near parked cars by at most 9/255 in under 2% of their pixels, inside that noise; whole frames differ mostly in building windows. A same-session base-vs-base pair of the parking cards and the new binary's default-path capture were withdrawn or killed by the RAM guard and are owed. Cost: the bench A/Bs (default vs base, split vs default) were stopped on an overloaded machine (every segment logged GPU contention; base reps killed by the memory guard); only one rep finished, so no cost number is claimed. Owed: two runs a side on `street_walk`, `authored_street`, `kit_street`, `drive`, `sidewalk_walk` on a quiet machine, and one `--bench --check-max` |
+| Next | CM1's owed proofs through the shared engine (`earth_ab.py`); the owner's call on the mixed module's one-step difference (section 10); CM2 on the list constants; owner decisions 2, 3, 5 and 8 (downloads and data) |
 
 ## References
 

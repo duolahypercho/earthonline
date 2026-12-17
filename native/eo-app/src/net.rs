@@ -531,6 +531,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--glass-reproject" | "--no-glass-reproject" => {} // read by eo-render `rt_reflect::glass_reproject_from_args`
             // (`--car-rt-maps`, render-only) the near cars' traced maps (eo-render `agents::set_car_rt_maps`)
             "--car-rt-maps" | "--no-car-rt-maps" => eo_render::agents::set_car_rt_maps(s == "--car-rt-maps"),
+            // (`--car-split`, render-only) the cars' pipelines per list (eo-render `agents::set_car_split`)
+            "--car-split" | "--no-car-split" => eo_render::agents::set_car_split(s == "--car-split"),
             "--no-vsync" => a.vsync = false,
             "--hdr" => a.hdr = true,
             "--no-hdr" => a.hdr = false,
