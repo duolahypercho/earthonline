@@ -1,8 +1,8 @@
 {
  "schemaVersion": 1,
  "asset": "vehicle-wear-textures",
- "name": "The cars' tileable imperfection textures (CM3): dust, road specks, run-off streaks, water spots, fingerprints, stone chips, swirls",
- "licence": "CC0 1.0 for the five scanned masks (ambientCG, by Lennart Demes; https://docs.ambientcg.com/license/); the chips and swirls are generated here (original work of the Earth Online contributors)",
+ "name": "The cars' tileable imperfection textures (CM3): dust, road specks, run-off streaks, rain spots, fingerprints, stone chips, swirls",
+ "licence": "CC0 1.0 for the four scanned masks (ambientCG, by Lennart Demes; https://docs.ambientcg.com/license/); the rain spots, chips and swirls are generated here (original work of the Earth Online contributors)",
  "thirdPartyContent": true,
  "sources": {
   "dust": {
@@ -44,20 +44,6 @@
     "cols": 1.334
    }
   },
-  "spots": {
-   "asset": "SurfaceImperfections001",
-   "url": "https://ambientcg.com/view?id=SurfaceImperfections001",
-   "file": "SurfaceImperfections001_4K-PNG_Opacity.png",
-   "sha256": "e16df059c56ab1497e9a1deb91f450b75a3bfcb86c2f34b33f33aaa67fdc2f45",
-   "licence": "CC0 1.0",
-   "author": "Lennart Demes (ambientCG)",
-   "cover_max": 0.947,
-   "seam": {
-    "rows": 1.036,
-    "cols": 0.937
-   },
-   "blob_diameter_px": 108.9
-  },
   "prints": {
    "asset": "Fingerprints002",
    "url": "https://ambientcg.com/view?id=Fingerprints002",
@@ -75,9 +61,9 @@
  },
  "location": "not in the repository: external/vehicle-masks/wear/ (or EO_VEHICLE_MASKS_ROOT), from the asset store by SHA-256 (--fetch)",
  "generator": "scripts/assets/enhance-vehicles/build_wear.py",
- "generatorSha256": "5601a20b47aa2dc156bc92e92b7965c3e773395664b9b12b7d7511f038c324ed",
+ "generatorSha256": "263534028cdd41afb1db0ecd2567a9284fafdbf2191fc8fb5435e9e978a503a9",
  "recipeSha256": {
-  "scripts/assets/enhance-vehicles/make_wear_textures.py": "b45396385cfc121ad7f48797aa402b666fde7bec51a198bead30ce8ce6b5495c"
+  "scripts/assets/enhance-vehicles/make_wear_textures.py": "a1c972a070d648109d049afb226d9fbbb9be5a57b50f5ef2348bab49d07c287f"
  },
  "python": "3.11.11",
  "numpy": "1.26.4",
@@ -107,9 +93,18 @@
    ],
    "cover_at_rank_1": 0.15251
   },
+  "spots": {
+   "tile_m": 0.25,
+   "count": 5227,
+   "diameter_mm": [
+    1.37,
+    2.74
+   ],
+   "cover_at_rank_1": 0.25405
+  },
   "wear-scan.png": {
-   "sha256": "56b224ac2023af87a31b4c3c5046d60225a6cd30937d2df6d038086c5d793965",
-   "bytes": 57288117,
+   "sha256": "78843447249e39a610cd1db8b5a96fd90d00e93064d7a6b4148cc3ab4f3d1c64",
+   "bytes": 51171515,
    "seam": {
     "R": {
      "rows": 1.183,
@@ -124,8 +119,8 @@
      "cols": 1.234
     },
     "A": {
-     "rows": 0.882,
-     "cols": 1.003
+     "rows": 0.693,
+     "cols": 0.79
     }
    }
   },
@@ -156,8 +151,8 @@
  "outputs": {
   "scan": {
    "path": "wear/wear-scan.png",
-   "sha256": "56b224ac2023af87a31b4c3c5046d60225a6cd30937d2df6d038086c5d793965",
-   "bytes": 57288117
+   "sha256": "78843447249e39a610cd1db8b5a96fd90d00e93064d7a6b4148cc3ab4f3d1c64",
+   "bytes": 51171515
   },
   "marks": {
    "path": "wear/wear-marks.png",

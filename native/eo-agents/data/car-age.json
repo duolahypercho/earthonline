@@ -46,11 +46,12 @@
   {
    "id": "car/wear/dust",
    "master": "imperfections",
-   "note": "Airborne dust on the car's tops and sides. Coverage = 1 - exp(-rate x effective days), where the effective days count every day since the wash for the rain-resistant share and only the days since the last cleaning rain for the rest. Texture: wear-scan.png R (ambientCG SurfaceImperfections015, CC0).",
+   "note": "Airborne dust on the car's tops and sides. Coverage = 1 - exp(-rate x effective days), where the effective days count every day since the wash for the rain-resistant share and only the days since the last cleaning rain for the rest. Dust and road film are drawn as a density (opacity = level x (1 - grain / 2 + grain x mask), so the mean is the level and the scan only varies it); spots, prints, chips and swirls as thresholds (the texels at or above 1 - level). Texture: wear-scan.png R (ambientCG SurfaceImperfections015, CC0).",
    "params": {
     "colour": {"value": [0.2855, 0.238, 0.188], "unit": "linear reflectance", "bounds": [0, 1], "wgsl": "AG_WEAR_DUST_COLOUR", "source": "derived: USGS data release doi:10.5066/P9LSN4W3 (Katoski, Gellis, Cashman 2021), street dust sieved below 63 um, mean reflectance 18.2, 19.4, 22.2, 25.4, 27.6, 29.5 % in 50 nm bands from 400 to 700 nm; blue 400-500, green 500-600, red 600-700 band means"},
     "tile_m": {"value": 1.0, "unit": "m", "wgsl": "AG_WEAR_DUST_TILE_M", "source": "estimate, measured in CM3: the scan's grain (patches of 1-3 cm) against close photographs of dusty paint"},
-    "soft": {"value": 0.15, "bounds": [0.01, 0.5], "wgsl": "AG_WEAR_DUST_SOFT", "source": "estimate, measured in CM3: the width of the threshold's edge on the rank-equalised mask"}
+    "soft": {"value": 0.15, "bounds": [0.01, 0.5], "wgsl": "AG_WEAR_DUST_SOFT", "source": "estimate, measured in CM3: the width of a threshold's edge on the rank-equalised masks (spots, prints)"},
+    "grain": {"value": 0.8, "bounds": [0, 2], "wgsl": "AG_WEAR_DUST_GRAIN", "source": "estimate, measured in CM3: opacity = level x (1 - grain / 2 + grain x mask), so the mean is the level; the first preview's saturate(2 x level x mask) drew 5-10 cm blotches where photographs show a fine, even haze"}
    },
    "wet": {
     "darken": {"value": 0.55, "bounds": [0, 1], "wgsl": "AG_WEAR_DUST_WET", "source": "estimate, measured in CM3: wet dust's reflectance over dry (water fills the pores)"}
@@ -71,7 +72,10 @@
     "behind_wheel_m": {"value": [0.5, 1.0], "unit": "m", "wgsl": "AG_WEAR_FILM_BEHIND_M", "source": "Karbasi 2018: thrown stones land 0.5-1 m behind the tyre"},
     "square_back": {"value": 1.5, "bounds": [1, 3], "wgsl": "AG_WEAR_FILM_SQUARE_BACK", "source": "estimate, measured in CM3: Gaylard et al. 2017 find square-backed bodies soil their rear worst; the factor is estimated"},
     "specks_tile_m": {"value": 0.5, "unit": "m", "wgsl": "AG_WEAR_SPECKS_TILE_M", "source": "estimate, measured in CM3: specks of 0.5-2 mm"},
-    "streaks_tile_m": {"value": 1.0, "unit": "m", "wgsl": "AG_WEAR_STREAKS_TILE_M", "source": "estimate, measured in CM3: run-off streaks a panel tall"}
+    "streaks_tile_m": {"value": 1.0, "unit": "m", "wgsl": "AG_WEAR_STREAKS_TILE_M", "source": "estimate, measured in CM3: run-off streaks a panel tall"},
+    "falloff_power": {"value": 2, "bounds": [1, 4], "wgsl": "AG_WEAR_FILM_FALLOFF", "source": "estimate, measured in CM3: the film's thinning between full_below_m and none_above_m, as a power of the smooth ramp (heavier low)"},
+    "max_cover": {"value": 0.6, "bounds": [0, 1], "source": "estimate, measured in CM3: the most the film hides of the paint below full_below_m (the first preview, at 1, read grey to the door handles where photographs keep the paint's colour)"},
+    "grain": {"value": 0.8, "bounds": [0, 2], "wgsl": "AG_WEAR_FILM_GRAIN", "source": "estimate, measured in CM3: opacity = level x (1 - grain / 2 + grain x mask), so the mean is the level"}
    },
    "wet": {
     "darken": {"value": 0.6, "bounds": [0, 1], "wgsl": "AG_WEAR_FILM_WET", "source": "estimate, measured in CM3: wet road film's reflectance over dry"}
@@ -84,12 +88,13 @@
   {
    "id": "car/wear/water-spots",
    "master": "imperfections",
-   "note": "Rings left where drops dried. Rain spots: 1 - exp(-wet days since the wash / events_to_cover). A home wash left to dry leaves tap-water spots. Spots hide while the car is wet. Texture: wear-scan.png A (ambientCG SurfaceImperfections001, CC0; its blobs are about 109 texels across).",
+   "note": "Spots left where drops dried. Level (the share of the texture's spots shown, by rank) = 1 - exp(-wet days since the wash / events_to_cover); a home wash left to dry leaves tap-water spots. Spots hide while the car is wet. Texture: wear-scan.png A, generated discs of spot_mm covering max_cover of the tile at level 1 (the scanned spots of ambientCG SurfaceImperfections001 merged into centimetre blotches when thresholded, in the first preview).",
    "params": {
     "spot_mm": {"value": [1.4, 2.7], "unit": "mm", "source": "derived: drops of 1-2 mm (Cann and White 2021, J. Hydrometeorology 22, 1783: coastal Northern California rain has few drops over 1 mm) resting at the clear coat's 76-82 degree contact angle (US 6,562,903) spread to 1.37-2.74 mm (spherical cap of the same volume)"},
-    "tile_m": {"value": 0.3, "unit": "m", "wgsl": "AG_WEAR_SPOTS_TILE_M", "source": "estimate, measured in CM3: the scan's 109-texel blobs as clusters of 8 mm"},
+    "tile_m": {"value": 0.25, "unit": "m", "wgsl": "AG_WEAR_SPOTS_TILE_M", "source": "derived: make_wear_textures.py draws the spots in a 0.25 m tile"},
     "tap_over_rain": {"value": 27, "source": "derived: SFPUC 2025 water quality report: San Francisco tap water 95 mg/L dissolved solids; Bay Area rain about 3.5 mg/L (5 uS/cm); 95 / 3.5"},
-    "tap_level": {"value": 0.3, "bounds": [0, 1], "source": "estimate, measured in CM3: the spot level a home wash left to dry leaves"}
+    "tap_level": {"value": 0.3, "bounds": [0, 1], "source": "estimate, measured in CM3: the spot level a home wash left to dry leaves"},
+    "max_cover": {"value": 0.25, "bounds": [0, 1], "source": "estimate, measured in CM3: the share of a panel dried spots cover at most; make_wear_textures.py draws that many spots"}
    },
    "age": {
     "events_to_cover": {"value": 3, "unit": "wet days", "source": "estimate, measured in CM3"}
@@ -98,10 +103,11 @@
   {
    "id": "car/wear/fingerprints",
    "master": "imperfections",
-   "note": "Prints and smudges round the handles, the boot lid's edge and the side glass. Level = 1 - exp(-days since the wash / days_to_cover). Texture: wear-marks.png R (ambientCG Fingerprints002, CC0; ridge period 7.72 texels).",
+   "note": "Prints and smudges round the handles, the boot lid's edge and the side glass, on faces steeper than 45 degrees (the first preview put them on the bonnet, which sits in the same height band). Level = 1 - exp(-days since the wash / days_to_cover). Texture: wear-marks.png R (ambientCG Fingerprints002, CC0; ridge period 7.72 texels).",
    "params": {
     "tile_m": {"value": 0.244, "unit": "m", "wgsl": "AG_WEAR_PRINTS_TILE_M", "source": "derived: a ridge period of 0.46 mm (an estimate, measured in CM3) over the scan's measured 7.72 texels, times 4096 texels"},
-    "band_m": {"value": [0.8, 1.15], "unit": "m", "wgsl": "AG_WEAR_PRINTS_BAND_M", "source": "estimate, measured in CM3: the height of door handles and of hands on a boot lid"}
+    "band_m": {"value": [0.8, 1.15], "unit": "m", "wgsl": "AG_WEAR_PRINTS_BAND_M", "source": "estimate, measured in CM3: the height of door handles and of hands on a boot lid"},
+    "max_cover": {"value": 0.35, "bounds": [0, 1], "source": "estimate, measured in CM3: the share of the handle band that prints and smudges cover at most"}
    },
    "age": {
     "days_to_cover": {"value": 14, "unit": "day", "source": "estimate, measured in CM3"}
@@ -155,7 +161,13 @@
   {
    "id": "car/wear/clearcoat",
    "master": "imperfections",
-   "note": "Clear coat that cracks, whitens and peels, on tops first. A car's onset age is a Weibull draw whose scale gives the share failed at 10 years; dark paint fails sooner (photo-oxidation), light metallic and blue paint of the 1989-2004 era sooner (UV through to the e-coat). After onset the failed area grows to max_area over spread_years.",
+   "note": "Clear coat that cracks, whitens and peels, on tops first. A car's onset age is a Weibull draw whose scale gives the share failed at 10 years; dark paint fails sooner (photo-oxidation), light metallic and blue paint of the 1989-2004 era sooner (UV through to the e-coat). After onset the failed area grows to max_area over spread_years; all of it chalks (an even matte, lighter, greyer coat) and peel_share of it peels in large patches. The first preview drew the failure as centimetre speckles, which no photograph shows.",
+   "params": {
+    "peel_share": {"value": 0.5, "bounds": [0, 1], "wgsl": "AG_WEAR_PEEL_SHARE", "source": "estimate, measured in CM3: of the failed area, the share that has peeled (the rest only chalks: matte, lighter, greyer), from the 2009 and 2011 photographs of one bonnet"},
+    "peel_tile_m": {"value": 4.0, "unit": "m", "wgsl": "AG_WEAR_PEEL_TILE_M", "source": "estimate, measured in CM3: the dust scan's large blotches at this tile give peeled patches of 10-40 cm, as in the 2011 photograph"},
+    "peel_mip": {"value": 4, "bounds": [0, 8], "wgsl": "AG_WEAR_PEEL_MIP", "source": "estimate, measured in CM3: the patches read from this mip of the dust channel, so their edges are smooth (at mip 0 the scan's fine grain broke them into speckles in the second preview)"},
+    "peel_contrast": {"value": 1.765, "bounds": [1, 4], "wgsl": "AG_WEAR_PEEL_CONTRAST", "source": "measured: wear-scan.png R box-filtered to mip 4 has standard deviation 0.1635 against 0.2887 for rank-uniform values; 0.2887 / 0.1635. After (v - 0.5) x contrast + 0.5, a threshold at 1 - c shows 0.074 of the surface at c = 0.1 and 0.268 at c = 0.3. Measure again whenever wear-scan.png changes"}
+   },
    "age": {
     "shape": {"value": 3, "source": "estimate, measured in CM3: a wear-out failure (Weibull shape above 1)"},
     "era_model_years": {"value": [1989, 2004], "unit": "model year", "source": "Schoff 2004 (CoatingsTech): the delamination outbreaks of about 1989-2004 at the basecoat / e-coat interface, cured by a primer-surfacer"},

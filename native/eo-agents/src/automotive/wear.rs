@@ -82,9 +82,13 @@ pub struct WearData {
     pub dust_side: f64,
     pub film_days: f64,
     pub film_wet_weight: f64,
+    /// The most the film hides of the paint (the film level is this times its growth).
+    pub film_cover: f64,
     pub spot_events: f64,
     pub tap_level: f64,
     pub print_days: f64,
+    /// The most of the handle band the prints cover.
+    pub print_cover: f64,
     /// The gloss share one wash takes, after reflow.
     pub swirl_loss: f64,
     pub miles_by_age: Vec<f64>,
@@ -222,9 +226,11 @@ impl WearData {
             dust_side: num(dust, "age", "side_factor")?,
             film_days: num(film, "age", "days_to_form")?,
             film_wet_weight: num(film, "age", "wet_day_weight")?,
+            film_cover: num(film, "params", "max_cover")?,
             spot_events: num(spots, "age", "events_to_cover")?,
             tap_level: num(spots, "params", "tap_level")?,
             print_days: num(prints, "age", "days_to_cover")?,
+            print_cover: num(prints, "params", "max_cover")?,
             swirl_loss,
             miles_by_age: list(chips, "age", "miles_by_age")?,
             chip_lifetime: num(chips, "age", "lifetime_per_dm2")? / num(chips, "params", "texture_per_dm2")?,
@@ -482,9 +488,9 @@ impl Wear {
         Self {
             dust_top: grow(d.dust_rate * dust_days),
             dust_side: grow(d.dust_rate * d.dust_side * dust_days),
-            film: grow((t + d.film_wet_weight * i.wet_days_since_wash) / d.film_days),
+            film: grow((t + d.film_wet_weight * i.wet_days_since_wash) / d.film_days) * d.film_cover as f32,
             spots: rain_spots.max(tap),
-            prints: grow(t / d.print_days),
+            prints: grow(t / d.print_days) * d.print_cover as f32,
             swirls: (1.0 - (1.0 - d.swirl_loss).powf(i.washes.max(0.0))) as f32,
             chips: chips.clamp(0.0, 1.0),
             dings: dings.min(15) as u8,
@@ -796,7 +802,7 @@ mod tests {
         let mut wet = inputs(5.0, 60.0);
         wet.wet_days_since_wash = 6.0;
         let w = Wear::of(&wet, &d);
-        assert!(w.spots > 0.8 && w.film > dry.film);
+        assert!(w.spots > 0.8 && w.film > dry.film && w.film <= d.film_cover as f32);
     }
 
     /// Dark paint and the 1989-2004 era fail sooner; a modern light paint seldom does by 10 years.

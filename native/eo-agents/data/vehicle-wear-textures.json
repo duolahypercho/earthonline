@@ -10,7 +10,7 @@
    "R": "dust (ambientCG SurfaceImperfections015 Opacity), rank-equalised: a threshold at 1 - c shows a share c",
    "G": "road-spray specks (ambientCG SurfaceImperfections019 Opacity), rank-equalised",
    "B": "run-off streaks, vertical in the tile (ambientCG SurfaceImperfections003 Opacity), rank-equalised",
-   "A": "water spots (ambientCG SurfaceImperfections001 Opacity), rank-equalised"
+   "A": "dried rain spots (generated): 0 none, else 1 - 0.99 x the spot's rank; discs of 1.37-2.74 mm covering 0.25 of the tile at rank 1"
   },
   "wear-marks.png": {
    "R": "fingerprints and smudges (ambientCG Fingerprints002 Opacity), rank-equalised",
@@ -22,8 +22,8 @@
  "files": {
   "scan": {
    "path": "wear/wear-scan.png",
-   "sha256": "56b224ac2023af87a31b4c3c5046d60225a6cd30937d2df6d038086c5d793965",
-   "bytes": 57288117
+   "sha256": "78843447249e39a610cd1db8b5a96fd90d00e93064d7a6b4148cc3ab4f3d1c64",
+   "bytes": 51171515
   },
   "marks": {
    "path": "wear/wear-marks.png",

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Build, pin, check, push and fetch the cars' imperfection textures (Docs/CAR-MATERIALS-PLAN.md, step CM3).
 
-`make_wear_textures.py` makes two tileable 4096 x 4096 RGBA PNGs from five CC0 ambientCG scans
-(dust, road specks, run-off streaks, water spots, fingerprints) and two generated sets (stone
-chips, swirl scratches with their direction). They are shared by every car and read through
+`make_wear_textures.py` makes two tileable 4096 x 4096 RGBA PNGs from four CC0 ambientCG scans
+(dust, road specks, run-off streaks, fingerprints) and three generated sets (dried rain spots,
+stone chips, swirl scratches with their direction). They are shared by every car and read through
 object-space projection (the imperfections layer), so they are not per body.
 
 They are not in the repository (Docs/ASSET-STORE.md): they sit beside the CM8 masks, under
@@ -23,7 +23,7 @@ Usage:
   EO_ASSET_REMOTE=<store> python3 scripts/assets/enhance-vehicles/build_wear.py --push
   EO_ASSET_REMOTE=<store> python3 scripts/assets/enhance-vehicles/build_wear.py --fetch
 
-`--scans` is a folder holding the five ambientCG `<asset>_4K-PNG_Opacity.png` maps (from each
+`--scans` is a folder holding the four ambientCG `<asset>_4K-PNG_Opacity.png` maps (from each
 asset's 4K-PNG zip; make_wear_textures.py lists them). The pinned Blender 4.5.3's own Python has
 numpy and OpenImageIO. `--check` makes nothing: it checks the pin and the provenance against each
 other and the generator, and the files that are present against the pin (absent ones are counted);
@@ -63,7 +63,7 @@ PACKING = {
         "R": "dust (ambientCG SurfaceImperfections015 Opacity), rank-equalised: a threshold at 1 - c shows a share c",
         "G": "road-spray specks (ambientCG SurfaceImperfections019 Opacity), rank-equalised",
         "B": "run-off streaks, vertical in the tile (ambientCG SurfaceImperfections003 Opacity), rank-equalised",
-        "A": "water spots (ambientCG SurfaceImperfections001 Opacity), rank-equalised",
+        "A": "dried rain spots (generated): 0 none, else 1 - 0.99 x the spot's rank; discs of 1.37-2.74 mm covering 0.25 of the tile at rank 1",
     },
     "wear-marks.png": {
         "R": "fingerprints and smudges (ambientCG Fingerprints002 Opacity), rank-equalised",
@@ -105,9 +105,9 @@ def build(python: str, scans: Path, staging: Path) -> int:
     prov = dict(
         schemaVersion=1,
         asset="vehicle-wear-textures",
-        name="The cars' tileable imperfection textures (CM3): dust, road specks, run-off streaks, water spots, fingerprints, stone chips, swirls",
-        licence=("CC0 1.0 for the five scanned masks (ambientCG, by Lennart Demes; https://docs.ambientcg.com/license/); "
-                 "the chips and swirls are generated here (original work of the Earth Online contributors)"),
+        name="The cars' tileable imperfection textures (CM3): dust, road specks, run-off streaks, rain spots, fingerprints, stone chips, swirls",
+        licence=("CC0 1.0 for the four scanned masks (ambientCG, by Lennart Demes; https://docs.ambientcg.com/license/); "
+                 "the rain spots, chips and swirls are generated here (original work of the Earth Online contributors)"),
         thirdPartyContent=True,
         sources=report["scans"],
         location=f"not in the repository: {ROOT_REL}/{SUBDIR}/ (or {ROOT_ENV}), from the asset store by SHA-256 (--fetch)",
@@ -207,7 +207,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--build", action="store_true", help="make the textures, copy them in and write the pin")
     ap.add_argument("--python", help="a Python with numpy and OpenImageIO (Blender 4.5.3's own)")
-    ap.add_argument("--scans", type=Path, help="folder with the five ambientCG Opacity maps")
+    ap.add_argument("--scans", type=Path, help="folder with the four ambientCG Opacity maps")
     ap.add_argument("--staging", type=Path, help="scratch folder (default: a new temporary folder)")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--push", action="store_true")

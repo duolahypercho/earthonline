@@ -2,12 +2,15 @@
 
 Run with a Python that has numpy and OpenImageIO, such as the pinned Blender 4.5.3's own:
   <Blender.app>/Contents/Resources/4.5/python/bin/python3.11 -I make_wear_textures.py \
-      --scans <folder with the five ambientCG *_Opacity.png> --out <folder> [--report <json>]
+      --scans <folder with the four ambientCG *_Opacity.png> --out <folder> [--report <json>]
 
-  wear-scan.png   RGBA, 8 bits, linear. Four CC0 scans from ambientCG (by Lennart Demes),
+  wear-scan.png   RGBA, 8 bits, linear. Three CC0 scans from ambientCG (by Lennart Demes),
                   each the asset's `_Opacity` map, rank-equalised (below):
                   R dust (SurfaceImperfections015), G road-spray specks (SurfaceImperfections019),
-                  B run-off streaks (SurfaceImperfections003), A water spots (SurfaceImperfections001)
+                  B run-off streaks (SurfaceImperfections003);
+                  A dried rain spots, generated here: 0 none, else 1 - 0.99 x the spot's rank
+                  (discs the size of a rain drop's footprint on clear coat; the scanned spots of
+                  SurfaceImperfections001 merge into centimetre blotches when thresholded)
   wear-marks.png  RGBA, 8 bits, linear.
                   R fingerprints and smudges (ambientCG Fingerprints002, rank-equalised),
                   G stone chips, generated here: 0 none, else 1 - 0.99 x the chip's rank,
@@ -46,9 +49,12 @@ SCANS = {
     "dust": ("SurfaceImperfections015", "SurfaceImperfections015_4K-PNG_Opacity.png"),
     "specks": ("SurfaceImperfections019", "SurfaceImperfections019_4K-PNG_Opacity.png"),
     "streaks": ("SurfaceImperfections003", "SurfaceImperfections003_4K-PNG_Opacity.png"),
-    "spots": ("SurfaceImperfections001", "SurfaceImperfections001_4K-PNG_Opacity.png"),
     "prints": ("Fingerprints002", "Fingerprints002_4K-PNG_Opacity.png"),
 }
+# Dried rain spots in a 0.25 m tile (16.4 texels a millimetre).
+SPOT_TILE_M = 0.25
+SPOT_D_MM = (1.37, 2.74)  # footprints of 1-2 mm drops at the clear coat's 80 degree contact angle (car-age.json, water spots)
+SPOT_COVER = 0.25  # the share of the tile the spots cover at rank 1 (car-age.json, water spots max_cover)
 # Stone chips in a 1 m tile (4096 texels a metre, 0.244 mm a texel).
 CHIP_TILE_M = 1.0
 CHIP_COUNT = 4000  # chips at rank 1: 40 per dm2. Estimate, measured in CM3.
@@ -157,6 +163,28 @@ def chips(rng: np.random.Generator) -> np.ndarray:
     return out
 
 
+def rain_spots(rng: np.random.Generator) -> tuple[np.ndarray, int]:
+    """Discs of uniform footprint diameter, ranked, until they cover SPOT_COVER of the tile."""
+    out = np.zeros((SIZE, SIZE), np.float32)
+    px_per_mm = SIZE / (SPOT_TILE_M * 1000.0)
+    mean_area = math.pi / 4 * (SPOT_D_MM[0] ** 2 + SPOT_D_MM[0] * SPOT_D_MM[1] + SPOT_D_MM[1] ** 2) / 3 * px_per_mm**2
+    # Overlaps lose area: n discs of mean area a cover 1 - exp(-n a / A).
+    count = int(round(-math.log(1.0 - SPOT_COVER) * SIZE * SIZE / mean_area))
+    ranks = rng.permutation(count) / count
+    for i in range(count):
+        cx, cy = rng.uniform(0, SIZE, 2)
+        r0 = 0.5 * rng.uniform(*SPOT_D_MM) * px_per_mm
+        reach = int(math.ceil(r0 + 1))
+        xs = np.arange(int(cx) - reach, int(cx) + reach + 1)
+        ys = np.arange(int(cy) - reach, int(cy) + reach + 1)
+        inside = np.hypot(xs[None, :] + 0.5 - cx, ys[:, None] + 0.5 - cy) <= r0
+        value = 1.0 - 0.99 * ranks[i]
+        yy, xx = np.meshgrid(ys % SIZE, xs % SIZE, indexing="ij")
+        cur = out[yy, xx]
+        out[yy, xx] = np.where(inside, np.maximum(cur, value), cur)
+    return out, count
+
+
 def swirls(rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
     vx = np.zeros((SIZE, SIZE), np.float32)
     vy = np.zeros((SIZE, SIZE), np.float32)
@@ -229,15 +257,16 @@ def main(argv: list[str] | None = None) -> int:
         report["scans"][key] = dict(asset=asset, url=f"https://ambientcg.com/view?id={asset}", file=name, sha256=sha(found[0]),
                                     licence="CC0 1.0", author="Lennart Demes (ambientCG)", cover_max=round(cover, 4),
                                     seam=seam(raw))
-    report["scans"]["spots"]["blob_diameter_px"] = round(blob_diameter_px(maps["spots"]), 1)
     report["scans"]["prints"]["ridge_period_px"] = round(ridge_period_px(maps["prints"]), 2)
     rng = np.random.Generator(np.random.PCG64(SEED))
     chip = chips(rng)
     vx, vy = swirls(rng)
+    spot, spot_count = rain_spots(rng)
     report["channels"]["chips"] = dict(tile_m=CHIP_TILE_M, count=CHIP_COUNT, diameter_mm=list(CHIP_D_MM), cover_at_rank_1=round(float((chip > 0).mean()), 5))
     report["channels"]["swirls"] = dict(tile_m=SWIRL_TILE_M, count=SWIRL_COUNT, radius_m=list(SWIRL_RADIUS_M), straight_share=SWIRL_STRAIGHT,
                                         length_m=list(SWIRL_LENGTH_M), cover_at_rank_1=round(float(((vx != 0) | (vy != 0)).mean()), 5))
-    scan = np.stack([maps["dust"], maps["specks"], maps["streaks"], maps["spots"]], axis=-1)
+    report["channels"]["spots"] = dict(tile_m=SPOT_TILE_M, count=spot_count, diameter_mm=list(SPOT_D_MM), cover_at_rank_1=round(float((spot > 0).mean()), 5))
+    scan = np.stack([maps["dust"], maps["specks"], maps["streaks"], to8(spot)], axis=-1)
     marks = np.stack([maps["prints"], to8(chip), to8(0.5 + 0.5 * vx), to8(0.5 + 0.5 * vy)], axis=-1)
     for name, img in (("wear-scan.png", scan), ("wear-marks.png", marks)):
         write(a.out / name, img)
