@@ -535,6 +535,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--car-split" | "--no-car-split" => eo_render::agents::set_car_split(s == "--car-split"),
             // (`--car-damage`) the server keeps the crash record and sends it (`--connect local`'s server too)
             "--car-damage" | "--no-car-damage" => eo_player::damage::set_car_damage(s == "--car-damage"),
+            // (`--car-wear`, render-only) the fleet bodies' baked masks (eo-render `car_wear::set_car_wear`)
+            "--car-wear" | "--no-car-wear" => eo_render::car_wear::set_car_wear(s == "--car-wear"),
             "--no-vsync" => a.vsync = false,
             "--hdr" => a.hdr = true,
             "--no-hdr" => a.hdr = false,

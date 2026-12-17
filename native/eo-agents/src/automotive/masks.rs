@@ -74,7 +74,8 @@ impl MaskFile {
         p.components().all(|c| matches!(c, Component::Normal(_))).then(|| root.join(p))
     }
 
-    fn read(&self, root: &Path) -> Result<Vec<u8>> {
+    /// The file's bytes under the masks' folder `root`, verified against its pin.
+    pub fn read(&self, root: &Path) -> Result<Vec<u8>> {
         let p = self.at(root).with_context(|| format!("{} leaves the masks' folder", self.path))?;
         eo_assets::glb::read_verified(&p, &self.asset())
     }
@@ -184,6 +185,50 @@ impl Masks {
 pub fn not_fetched_note(lod0_url: &str, root: Option<&Path>) -> String {
     let at = root.map_or_else(|| "no masks' folder this run".to_string(), |r| r.display().to_string());
     format!("masks not fetched: {lod0_url} is drawn without them ({at}; scripts/assets/enhance-vehicles/build_masks.py --fetch gets them)")
+}
+
+/// (`--car-wear`) Each mesh primitive's first corner in the coordinate file (`corners`'
+/// order: the default scene's mesh nodes by node index, each mesh's primitives in order),
+/// by (node index, primitive index). None when a node is reached twice, as its corners
+/// would then have two places, or a primitive has no positions.
+pub fn corner_bases(doc: &gltf::Document) -> Option<BTreeMap<(usize, usize), u32>> {
+    let scene = doc.default_scene().or_else(|| doc.scenes().next())?;
+    let mut nodes = vec![];
+    let mut stack: Vec<_> = scene.nodes().collect();
+    while let Some(n) = stack.pop() {
+        stack.extend(n.children());
+        nodes.push(n);
+    }
+    nodes.sort_by_key(|n| n.index());
+    let mut out = BTreeMap::new();
+    let mut at = 0u32;
+    for (i, node) in nodes.iter().enumerate() {
+        if i > 0 && nodes[i - 1].index() == node.index() {
+            return None;
+        }
+        let Some(mesh) = node.mesh() else { continue };
+        for p in mesh.primitives() {
+            out.insert((node.index(), p.index()), at);
+            let count = match p.indices() {
+                Some(a) => a.count(),
+                None => p.get(&gltf::Semantic::Positions)?.count(),
+            };
+            at += u32::try_from(count).ok()?;
+        }
+    }
+    Some(out)
+}
+
+/// The coordinate file's corners as read: one unorm16 (u, v) pair a corner, u in the low
+/// half (glTF convention, v 0 at the top row), after checking the header's magic, version
+/// and count.
+pub fn read_corners(uv: &[u8]) -> Result<Vec<u32>> {
+    ensure!(uv.len() >= UV_HEADER && &uv[..8] == UV_MAGIC, "is not a mask coordinate file");
+    let version = u32::from_le_bytes(uv[8..12].try_into()?);
+    let count = u32::from_le_bytes(uv[12..16].try_into()?) as usize;
+    ensure!(version == UV_VERSION, "is version {version}, not {UV_VERSION}");
+    ensure!(uv.len() == UV_HEADER + count * 4, "holds {} bytes for {count} corners", uv.len());
+    Ok(uv[UV_HEADER..].chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect())
 }
 
 /// The corners of a GLB's drawn triangles, in the masks' order, each at its

@@ -44,6 +44,8 @@ const MODULES: &[(&str, u8)] = &[
     ("agents_common.wgsl", AGENTS),
     // (CM2) the car records: their look constants (eo-render car_records.rs)
     (crate::car_records::MODULE, AGENTS),
+    // (CM8, `--car-wear`) the fleet bodies' baked masks, appended with the switch alone
+    ("car_wear.wgsl", AGENTS),
     ("rooms.wgsl", CITY),
     ("weathering.wgsl", CITY),
     ("facade_age.wgsl", CITY),
