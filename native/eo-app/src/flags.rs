@@ -292,6 +292,22 @@ pub fn resolve_cli(raw: &[String], sky: &mut SkyOptions) {
         }
         if let Some((idx, target)) = parse_switch(token) {
             ops[idx].push(Op::Set(target));
+            // Mutual exclusion in quality::Switches: the last of the two wins.
+            if target {
+                match SPECS[idx].cli {
+                    "cmaa2" => {
+                        if let Some(i) = index_of("metalfx") {
+                            ops[i].push(Op::Set(false));
+                        }
+                    }
+                    "metalfx" => {
+                        if let Some(i) = index_of("cmaa2") {
+                            ops[i].push(Op::Set(false));
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
         // Group switches whose existing parser arms also move live flags.
         match token {
@@ -459,6 +475,10 @@ mod tests {
         assert!(!mixed.look.sky.fog && mixed.look.sky.clouds && mixed.look.sky.taa);
         let toggled = parse(&["--flags", "on", "--no-fog", "--flags-toggle"]);
         assert!(toggled.look.sky.fog && !toggled.look.sky.clouds);
+        let cmaa = parse(&["--metalfx", "--cmaa2"]);
+        assert!(cmaa.look.sky.cmaa2 && !cmaa.look.sky.metalfx);
+        let mfx = parse(&["--cmaa2", "--metalfx"]);
+        assert!(mfx.look.sky.metalfx && !mfx.look.sky.cmaa2);
         let actual = parse(&["--no-clouds", "--no-moon-stars", "--night-shaping", "--flags-prefix", "lamp", "--flags-toggle"]);
         assert!(!actual.look.sky.clouds && !actual.look.sky.moon_stars && actual.look.sky.night_shaping);
         assert!(crate::parse_args_from(&["--flags".into(), "off".into()]).is_ok());
