@@ -1,0 +1,1275 @@
+{
+  "schema": "eo-material-records/1",
+  "set": "car",
+  "about": "The cars' finishes (Docs/CAR-MATERIALS-PLAN.md CM2): the instances the vehicle roles bind (eo-agents automotive.rs maps each role to one) and each master's shared look, the constants agents_draw.wgsl draws with (eo-render car_records.rs sets them from here). Read at run time through eo_data::tables; eo-builtin carries the binaries' copy. A value changes only behind a later step's switch (CM3 to CM11).",
+  "records": [
+    {
+      "id": "car/master/paint",
+      "master": "paint",
+      "note": "The paint master's shared look: the shader constants every paint instance draws with",
+      "params": {
+        "coat_rough_new": {"value": 0.04, "wgsl": "AG_CAR_COAT_NEW", "source": "estimate, measured in CM4", "note": "GGX roughness of a new car's lacquer (the shader's comment: automotive clear coat 0.03-0.05)"},
+        "flake_metal": {"value": 0.55, "wgsl": "AG_CAR_FLAKE_METAL", "source": "estimate, measured in CM4", "note": "a metallic base coat's metalness, flake in a binder; CM4 replaces it with a flake layer"},
+        "base_coat": {
+          "value": 0.8,
+          "wgsl": "AG_CAR_BASE_COAT",
+          "source": "estimate, measured in CM4",
+          "note": "the base coat's share of the paint's colour: the lacquer passes ~96 % each way, a white pigment returns ~0.85"
+        },
+        "cine_coat_rough": {"value": 0.07, "wgsl": "AG_CINE_COAT_ROUGH", "source": "estimate, measured in CM4", "note": "the cinematic look's lacquer roughness; eo-render tests/cine_wet.rs holds it equal to eo-sky cine_wet"},
+        "flake_rate": {
+          "value": 5100.0,
+          "wgsl": "AG_CF_FLAKE_RATE",
+          "source": "estimate, measured in CM4",
+          "note": "flakes glinting a square metre per unit of their normal distribution: ~30 um flakes over a third of the area x a quarter of the sun's 6.8e-5 sr"
+        },
+        "flake_slope": {"value": 0.2, "wgsl": "AG_CF_FLAKE_SLOPE", "source": "estimate, measured in CM4", "note": "Beckmann slope of the flakes' normals (within ~11 degrees of the panel)"},
+        "peel_rough": {"value": 0.015, "wgsl": "AG_CF_PEEL_ROUGH", "source": "estimate, measured in CM4", "note": "the lacquer's lobe widened by orange peel (a ripple of ~4 mm and half a degree)"}
+      },
+      "age": {
+        "coat_rough_old": {"value": 0.12, "wgsl": "AG_CAR_COAT_OLD", "source": "estimate, measured in CM3", "note": "an old car's lacquer roughness: swirls, wash marring, oxidation"},
+        "cine_coat_grime_rough": {"value": 0.35, "wgsl": "AG_CINE_COAT_GRIME_ROUGH", "source": "estimate, measured in CM3", "note": "the cinematic look's lacquer under full grime"},
+        "chalk": {"value": [0.96, 0.94, 0.89], "wgsl": "AG_CAR_CHALK", "source": "estimate, measured in CM3", "note": "an old coat's chalking, a warm grey cast"},
+        "fail_share": {"value": 0.35, "wgsl": "AG_CF_FAIL_SHARE", "source": "estimate, measured in CM3", "note": "the share of old cars showing failed lacquer"},
+        "fail_patch_m": {"value": 0.22, "wgsl": "AG_CF_FAIL_PATCH_M", "source": "estimate, measured in CM3", "note": "the failed lacquer's patch size, m"},
+        "fail_chalk": {"value": [0.62, 0.6, 0.57], "wgsl": "AG_CF_CHALK", "source": "estimate, measured in CM3", "note": "the chalked base under failed lacquer"}
+      },
+      "wet": {
+        "bead_m": {"value": 0.007, "wgsl": "AG_CF_BEAD_M", "source": "estimate, measured in CM6", "note": "rain beads on the lacquer: cell size, m"},
+        "bead_cover": {"value": 0.65, "wgsl": "AG_CF_BEAD_COVER", "source": "estimate, measured in CM6", "note": "the share of cells holding a bead"}
+      }
+    },
+    {
+      "id": "car/look/muni-livery",
+      "master": "decal",
+      "note": "(--muni-livery) the city bus's livery, silver with red bands",
+      "params": {
+        "silver": {"value": "#A6ABAF", "wgsl": "AG_MUNI_SILVER_SRGB", "source": "measured: the catalogue's own silver paint (eo-agents/data/agents-js.json paint_sets, #a6abaf)", "note": "sRGB, byte / 255"},
+        "red_chroma": {
+          "value": [1.0, 0.149, 0.2],
+          "wgsl": "AG_MUNI_RED_CHROMA",
+          "source": "measured: Commons \"Mission and 30th Street with route 49 bus, April 2026\" (CC BY-SA 4.0), linear G/R 0.149, B/R 0.200, the mean of the shaded lower and sunlit upper bands (engine-loop refs/vehicles/measure_muni_livery.py)"
+        },
+        "red_over_silver_y": {"value": 0.4, "wgsl": "AG_MUNI_RED_OVER_SILVER_Y", "source": "measured: the same photograph, the geometric mean of its red-to-silver ratios 0.648 (shaded side) and 0.25 (sunlit roof)"},
+        "window_bottom_m": {"value": 1.22, "wgsl": "AG_MUNI_WIN_BOTTOM", "source": "measured: the city bus model's side window, 1.22-2.33 m"},
+        "window_top_m": {"value": 2.33, "wgsl": "AG_MUNI_WIN_TOP", "source": "measured: the city bus model's side window, 1.22-2.33 m"},
+        "upper_gap": {"value": 0.043, "wgsl": "AG_MUNI_UP_GAP", "source": "measured: the photograph's band edges along the middle door, as fractions of the window's height"},
+        "upper_height": {"value": 0.348, "wgsl": "AG_MUNI_UP_H", "source": "measured: the photograph's band edges along the middle door, as fractions of the window's height"},
+        "lower_silver": {"value": 0.391, "wgsl": "AG_MUNI_LOW_SILVER", "source": "measured: the photograph's band edges along the middle door, as fractions of the window's height"},
+        "lower_height": {"value": 0.435, "wgsl": "AG_MUNI_LOW_H", "source": "measured: the photograph's band edges along the middle door, as fractions of the window's height"}
+      }
+    },
+    {
+      "id": "car/master/glass",
+      "master": "glass",
+      "note": "The glass master's shared look (glass and tint)",
+      "params": {
+        "rough": {"value": 0.06, "wgsl": "AG_CAR_GLASS_ROUGH", "source": "derived: the sun's disc (0.27 degree radius) as a GGX lobe, ~0.06"},
+        "coat_rough": {"value": 0.02, "wgsl": "AG_CAR_GLASS_COAT_ROUGH", "source": "estimate, measured in CM5", "note": "the lacquer-like lobe that takes the screen-space reflection and the lamps' glints"},
+        "clear_absorption": {
+          "value": 0.25,
+          "wgsl": "AG_CAR_GLASS_CLEAR",
+          "source": "estimate, measured in CM5",
+          "note": "a clear laminated screen's absorption: about 75 % visible transmission (49 CFR 571.205, FMVSS 205, asks at least 70 % at normal incidence)"
+        },
+        "transmittance": {
+          "value": [0.7, 0.8, 0.74],
+          "wgsl": "AG_CF_GLASS_T",
+          "source": "estimate, measured in CM5",
+          "note": "float glass's visible transmittance by colour: soda-lime, ~0.1 % Fe2O3, a 4-5 mm pane, ~75 % visible, green"
+        },
+        "cabin_through": {"value": [0.633, 0.827, 0.707], "wgsl": "AG_CF_CABIN", "source": "derived: transmittance squared over its luminance (lit through the glass, then seen through it)"}
+      },
+      "age": {
+        "haze": {"value": 0.05, "wgsl": "AG_CF_HAZE", "source": "estimate, measured in CM5", "note": "the glass's dust film: scattering albedo at full dirt"},
+        "haze_g": {"value": 0.5, "wgsl": "AG_CF_HAZE_G", "source": "estimate, measured in CM5", "note": "the dust film's phase asymmetry (fine dust scatters forward)"}
+      },
+      "wet": {
+        "drop_m": {"value": 0.011, "wgsl": "AG_CF_DROP_M", "source": "estimate, measured in CM5", "note": "rain drops on the glass: cell size, m"},
+        "drop_cover": {"value": 0.5, "wgsl": "AG_CF_DROP_COVER", "source": "estimate, measured in CM5", "note": "the share of cells holding a drop"}
+      }
+    },
+    {
+      "id": "car/master/emissive",
+      "master": "emissive",
+      "note": "The lamps (emissive and additive masters)",
+      "params": {
+        "cover_white": {"value": 8.0, "wgsl": "AG_CAR_LAMP_WHITE", "source": "estimate, measured in CM6", "note": "a red or amber lamp cover's luminance held under this many times the exposure's white"},
+        "core_white": {"value": 24.0, "wgsl": "AG_CAR_LAMP_CORE_WHITE", "source": "estimate, measured in CM6", "note": "(--car-lamps) the emitter's luminance held under this many times the exposure's white"},
+        "led_red": {"value": [1.0, 0.012, 0.004], "wgsl": "AG_CAR_LED_RED", "source": "estimate, measured in CM6", "note": "a red LED (~625 nm) clipped to linear Rec. 709; outside SAE J578 red (CM1)"},
+        "led_amber": {"value": [1.0, 0.32, 0.0], "wgsl": "AG_CAR_LED_AMBER", "source": "estimate, measured in CM6", "note": "an amber LED (~590 nm) clipped to linear Rec. 709; outside SAE J578 amber (CM1)"},
+        "led_pitch_m": {"value": 0.012, "wgsl": "AG_CAR_LED_PITCH", "source": "estimate, measured in CM6", "note": "LEDs and reflector facets on a 12 mm pitch"},
+        "facet_m": {"value": 0.018, "wgsl": "AG_CAR_FACET_M", "source": "estimate, measured in CM6", "note": "(--car-lamps) the pillow optics' chrome facets, 18 mm"},
+        "plate_lamp": {"value": 0.025, "wgsl": "AG_CAR_PLATE_LAMP", "source": "estimate, measured in CM6", "note": "the rear plate's luminance as a share of the tail lamps' intensity"},
+        "drl_cd": {
+          "value": 700.0,
+          "unit": "cd",
+          "source": "UN ECE R87: a daytime running lamp gives 400-1200 cd on its axis; 700 is inside",
+          "note": "agents.rs car_wgsl: AG_CAR_DRL_DAY = drl_cd / drl_lens_m2, in the rig's radiance units"
+        },
+        "drl_lens_m2": {"value": 0.006, "unit": "m^2", "source": "estimate, measured in CM6", "note": "a 30 x 2 cm LED light guide"}
+      }
+    },
+    {
+      "id": "car/look/lamp-cover",
+      "master": "glass",
+      "note": "Lamp covers over the emitters",
+      "params": {
+        "clear": {"value": 0.08, "wgsl": "AG_CAR_LENS_CLEAR", "source": "estimate, measured in CM6", "note": "a polycarbonate lamp cover (F0 ~0.05), nearly clear"},
+        "tinted": {"value": 0.6, "wgsl": "AG_CAR_LENS_TINTED", "source": "estimate, measured in CM6", "note": "how little a red or amber cover passes untinted"},
+        "fill": {"value": 0.08, "wgsl": "AG_CAR_LENS_FILL", "source": "estimate, measured in CM6", "note": "the share of the emitter's luminance a red or amber cover's optic spreads across it"},
+        "fill_clear": {"value": 0.05, "wgsl": "AG_CAR_LENS_FILL_CLEAR", "source": "estimate, measured in CM6", "note": "the same for a clear headlamp cover over its projector or bowl"},
+        "lowest": {
+          "value": 0.9,
+          "wgsl": "AG_CAR_LAMP_LOWEST",
+          "source": "estimate, measured in CM6",
+          "note": "a red cover lower than this share of the body's mid-height is a passive reflector (tail lamps sit at 0.55-0.75 of the height)"
+        },
+        "reflector_back": {"value": 0.35, "wgsl": "AG_CAR_REFLECTOR_BACK", "source": "estimate, measured in CM6", "note": "what a bowl behind a cover sends back by day, ~0.6 x the cover's transmittance twice"},
+        "red_back": {"value": [0.36, 0.006, 0.004], "wgsl": "AG_CAR_LENS_RED_BACK", "source": "estimate, measured in CM6"},
+        "amber_back": {"value": [0.42, 0.12, 0.004], "wgsl": "AG_CAR_LENS_AMBER_BACK", "source": "estimate, measured in CM6"}
+      }
+    },
+    {
+      "id": "car/look/bus-sign",
+      "master": "emissive",
+      "note": "(--bus-sign) the bus's LED destination sign",
+      "params": {
+        "half_width_m": {"value": 0.96, "wgsl": "AG_SIGN_HALF_W", "source": "measured: the bus model's lit sign (DestSign_LED), x -0.96..0.96 m"},
+        "mid_height_m": {"value": 2.645, "wgsl": "AG_SIGN_MID_Y", "source": "measured: the bus model's lit band, y 2.52..2.77 m"},
+        "route_rgb": {
+          "value": [1.0, 0.955, 0.881],
+          "wgsl": "AG_SIGN_ROUTE_RGB",
+          "source": "measured: Commons \"Mission and 30th Street with route 49 bus, April 2026\" (CC BY-SA 4.0), the route number's lit pixels less the board, linear G/R 0.955, B/R 0.881 (engine-loop refs/vehicles/muni-sign.json)"
+        },
+        "text_rgb": {"value": [1.0, 0.576, 0.654], "wgsl": "AG_SIGN_TEXT_RGB", "source": "measured: the same photograph, the text's lit pixels less the board, linear G/R 0.576, B/R 0.654"},
+        "led_luminance": {"value": 3.447, "wgsl": "AG_SIGN_LED_Y", "source": "measured: the bus model's own LED material (VehicleSignLED, emissive (1, 0.5, 0.06) x 6), luminance 3.447"},
+        "dot_mean": {"value": 0.2693, "wgsl": "AG_SIGN_DOT_MEAN", "source": "derived: the mean of 1 - smoothstep(0.2, 0.38, r) over a dot's unit cell"},
+        "board": {"value": [0.01, 0.01, 0.011], "wgsl": "AG_SIGN_BOARD", "source": "measured: the bus model's VehicleSign base colour"}
+      }
+    },
+    {
+      "id": "car/look/tyre",
+      "master": "opaque",
+      "note": "Tyres",
+      "params": {
+        "rubber": {"value": [0.028, 0.028, 0.03], "wgsl": "AG_CAR_RUBBER", "source": "estimate, measured in CM7", "note": "carbon-black rubber, albedo ~0.03"},
+        "lettering": {"value": [0.075, 0.075, 0.075], "wgsl": "AG_CAR_LETTERING", "source": "estimate, measured in CM7", "note": "the sidewall's raised lettering, faded grey"}
+      },
+      "age": {
+        "road_dust": {"value": [0.11, 0.095, 0.08], "wgsl": "AG_CAR_ROAD_DUST", "source": "estimate, measured in CM7", "note": "road dust on the rubber"}
+      },
+      "wet": {
+        "wet_rough": {"value": 0.32, "wgsl": "AG_CF_WET_RUBBER_ROUGH", "source": "estimate, measured in CM7", "note": "wet rubber's roughness"}
+      }
+    },
+    {
+      "id": "car/master/rotor",
+      "master": "rotor",
+      "note": "The brake rotors' shared look",
+      "age": {
+        "brake_dust": {"value": [0.05, 0.042, 0.034], "wgsl": "AG_CAR_BRAKE_DUST", "source": "estimate, measured in CM7", "note": "brake dust on the wheel and disc"}
+      }
+    },
+    {
+      "id": "car/look/caliper",
+      "master": "opaque",
+      "note": "(--car-finish) brake calipers",
+      "params": {
+        "share": {
+          "value": [0.65, 0.85, 0.93],
+          "wgsl": "AG_CF_CALIPER_SHARE",
+          "source": "estimate, measured in CM7",
+          "note": "the fleet's shares with bare cast iron, black and red calipers (cumulative), to count in photographs"
+        },
+        "iron": {"value": [0.11, 0.1, 0.09], "wgsl": "AG_CF_CALIPER_IRON", "source": "estimate, measured in CM7", "note": "bare cast iron under brake dust, a dull grey-brown"},
+        "black": {"value": [0.02, 0.02, 0.021], "wgsl": "AG_CF_CALIPER_BLACK", "source": "estimate, measured in CM7"},
+        "red": {"value": [0.3, 0.02, 0.02], "wgsl": "AG_CF_CALIPER_RED", "source": "estimate, measured in CM7"}
+      }
+    },
+    {
+      "id": "car/look/cabin",
+      "master": "textile",
+      "note": "The cabin seen through the glass",
+      "params": {
+        "sky_share": {"value": 0.3, "wgsl": "AG_CAR_CABIN_AO", "source": "estimate, measured in CM5", "note": "the cabin's share of the sky and the ambient light: a car interior sees about a third of the open sky"},
+        "albedo_max": {"value": 0.12, "wgsl": "AG_CF_CABIN_ALBEDO_MAX", "source": "estimate, measured in CM5", "note": "cabin plastics and cloth: dark"},
+        "rough": {"value": 0.6, "wgsl": "AG_CF_CABIN_ROUGH", "source": "estimate, measured in CM5", "note": "cabin plastics and cloth: matte (the screen keeps its gloss)"}
+      }
+    },
+    {
+      "id": "car/look/plate",
+      "master": "decal",
+      "note": "The California licence plate",
+      "params": {
+        "sheeting": {"value": [0.62, 0.62, 0.6], "wgsl": "AG_CAR_PLATE_WHITE", "source": "estimate, measured in CM9", "note": "a California plate's retroreflective white sheeting"},
+        "script": {"value": [0.42, 0.02, 0.02], "wgsl": "AG_CAR_PLATE_RED", "source": "estimate, measured in CM9", "note": "the red script"},
+        "characters": {"value": [0.012, 0.02, 0.09], "wgsl": "AG_CAR_PLATE_NAVY", "source": "estimate, measured in CM9", "note": "the navy characters"}
+      }
+    },
+    {
+      "id": "car/look/badge",
+      "master": "opaque",
+      "note": "(--car-panels) pressed chrome badges",
+      "params": {
+        "flat": {"value": 0.86, "wgsl": "AG_CAR_BADGE_FLAT", "source": "estimate, measured in CM4", "note": "a pressed emblem's face is flat to this share of its radius"},
+        "bevel_rad": {"value": 1.05, "wgsl": "AG_CAR_BADGE_BEVEL", "source": "derived: the rim's tilt at the edge, 60 degrees (1.05 rad)"},
+        "polish_rough": {"value": 0.06, "wgsl": "AG_CAR_BADGE_POLISH", "source": "estimate, measured in CM4", "note": "the polished chrome's roughness"},
+        "satin_rough": {"value": 0.3, "wgsl": "AG_CAR_BADGE_SATIN", "source": "estimate, measured in CM4", "note": "the satin field's roughness"}
+      }
+    },
+    {
+      "id": "car/look/imperfections",
+      "master": "imperfections",
+      "note": "Road film, dust and run-off: CM3's one imperfections layer replaces these",
+      "age": {
+        "film_cover": {"value": 0.85, "wgsl": "AG_CAR_FILM_COVER", "source": "estimate, measured in CM3", "note": "the share of the lacquer a dense road film covers"},
+        "coat_filmed_rough": {"value": 0.16, "wgsl": "AG_CAR_COAT_FILMED", "source": "estimate, measured in CM3", "note": "the lacquer's roughness between the film's particles"},
+        "road_film": {"value": [0.12, 0.11, 0.095], "wgsl": "AG_CAR_ROAD_FILM", "source": "estimate, measured in CM3", "note": "(--grime) the tyres' spray: asphalt fines, tyre and brake dust, a dark grey-brown"},
+        "dried_film": {"value": [0.16, 0.145, 0.12], "wgsl": "AG_CF_ROAD_FILM", "source": "estimate, measured in CM3", "note": "(--car-finish) the dried road film, lighter than the wet one"},
+        "dried_cover": {"value": 0.85, "wgsl": "AG_CF_FILM_COVER", "source": "estimate, measured in CM3", "note": "its cover at full dirt"},
+        "reach_wheel_radii": {"value": 1.9, "wgsl": "AG_CF_FILM_REACH", "source": "estimate, measured in CM3", "note": "how high it reaches, in wheel radii"},
+        "patch_m": {"value": 0.3, "wgsl": "AG_CF_FILM_PATCH_M", "source": "estimate, measured in CM3", "note": "the uneven deposit's patch size, m"},
+        "tail_wake": {"value": 0.7, "wgsl": "AG_CF_WAKE", "source": "estimate, measured in CM3", "note": "the tail's wake at this share of the film's cover"},
+        "dust_cover": {"value": 0.45, "wgsl": "AG_CF_DUST_COVER", "source": "estimate, measured in CM3", "note": "settled dust's cover on the surfaces facing up"},
+        "run_m": {"value": 0.07, "wgsl": "AG_CF_RUN_M", "source": "estimate, measured in CM3", "note": "run-off: one streak may start in each run of this length along the beltline, m"},
+        "run_width_m": {"value": 0.012, "wgsl": "AG_CF_RUN_W", "source": "estimate, measured in CM3", "note": "a streak's width, m"},
+        "run_reach": {"value": 0.6, "wgsl": "AG_CF_RUN_REACH", "source": "estimate, measured in CM3", "note": "how far down it reaches, as a share of the beltline's height"},
+        "run_cover": {"value": 0.55, "wgsl": "AG_CF_RUN_COVER", "source": "estimate, measured in CM3", "note": "at this share of the film's cover"}
+      }
+    },
+    {
+      "id": "car/look/shading",
+      "master": "shading",
+      "note": "Shading thresholds of the car shader: anti-aliasing and the far lights' reach",
+      "params": {
+        "aa_variance": {"value": 0.15, "wgsl": "AG_CAR_AA_VARIANCE", "source": "Tokuyoshi and Kaplanyan 2019, Improved Geometric Specular Antialiasing, as Filament applies it (its defaults: variance 0.15, threshold 0.2)"},
+        "aa_clamp": {"value": 0.2, "wgsl": "AG_CAR_AA_CLAMP", "source": "Tokuyoshi and Kaplanyan 2019, Improved Geometric Specular Antialiasing, as Filament applies it (its defaults: variance 0.15, threshold 0.2)"},
+        "far_map_offset_m": {
+          "value": 0.15,
+          "wgsl": "AG_CAR_FAR_MAP_OFFSET",
+          "source": "estimate, measured in CM4",
+          "note": "(--car-reflections) a lamp's shadow map read 15 cm off the body (a 10 cm texel would speckle a sharp highlight)"
+        },
+        "far_map_min": {"value": 0.002, "wgsl": "AG_CAR_FAR_MAP_MIN", "source": "estimate, measured in CM4", "note": "a far light's reflection under this share of the exposure's white skips its map"},
+        "far_aa": {"value": 4.0, "wgsl": "AG_CAR_FAR_AA", "source": "estimate, measured in CM4", "note": "the far lights' lobe's anti-aliasing variance on paint, x aa_variance"},
+        "far_tail": {"value": 316.0, "wgsl": "AG_CAR_FAR_TAIL", "source": "derived: sqrt(1e5) = 316, where the widened GGX lobe falls under 1e-5 of its peak"},
+        "glint_px_m": {"value": 0.002, "wgsl": "AG_CF_GLINT_PX", "source": "derived: a pixel's footprint ~2.5 m from the 1080-line camera at the game's 52 degree field of view (2 tan 26 deg x 2.5 m / 1080 = 0.0023 m)"}
+      }
+    },
+    {
+      "id": "car/finish/metallic-ruby",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#CF353B", "roughness": 0.39, "metalness": 0.46, "finish": 1}
+    },
+    {
+      "id": "car/finish/metallic-cobalt",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#235DBA", "roughness": 0.39, "metalness": 0.46, "finish": 1}
+    },
+    {
+      "id": "car/finish/metallic-evergreen",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#17634C", "roughness": 0.39, "metalness": 0.46, "finish": 1}
+    },
+    {
+      "id": "car/finish/metallic-amber",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#DF9C36", "roughness": 0.39, "metalness": 0.46, "finish": 1}
+    },
+    {
+      "id": "car/finish/metallic-snow",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#EAECEE", "roughness": 0.39, "metalness": 0.46, "finish": 1}
+    },
+    {
+      "id": "car/finish/metallic-carbon",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#1A1B20", "roughness": 0.39, "metalness": 0.46, "finish": 1}
+    },
+    {
+      "id": "car/finish/metallic-silver",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#AAB2BA", "roughness": 0.39, "metalness": 0.46, "finish": 1}
+    },
+    {
+      "id": "car/finish/metallic-violet",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#653F92", "roughness": 0.39, "metalness": 0.46, "finish": 1}
+    },
+    {
+      "id": "car/finish/metallic-copper",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#B66039", "roughness": 0.39, "metalness": 0.46, "finish": 1}
+    },
+    {
+      "id": "car/finish/metallic-slate",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#545E68", "roughness": 0.39, "metalness": 0.46, "finish": 1}
+    },
+    {
+      "id": "car/finish/metallic-lagoon",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#188D95", "roughness": 0.39, "metalness": 0.46, "finish": 1}
+    },
+    {
+      "id": "car/finish/metallic-burgundy",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#792037", "roughness": 0.39, "metalness": 0.46, "finish": 1}
+    },
+    {
+      "id": "car/finish/gloss-ruby",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#CF353B", "roughness": 0.38, "metalness": 0.0, "finish": 2}
+    },
+    {
+      "id": "car/finish/gloss-cobalt",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#235DBA", "roughness": 0.38, "metalness": 0.0, "finish": 2}
+    },
+    {
+      "id": "car/finish/gloss-evergreen",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#17634C", "roughness": 0.38, "metalness": 0.0, "finish": 2}
+    },
+    {
+      "id": "car/finish/gloss-amber",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#DF9C36", "roughness": 0.38, "metalness": 0.0, "finish": 2}
+    },
+    {
+      "id": "car/finish/gloss-snow",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#EAECEE", "roughness": 0.38, "metalness": 0.0, "finish": 2}
+    },
+    {
+      "id": "car/finish/gloss-carbon",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#1A1B20", "roughness": 0.38, "metalness": 0.0, "finish": 2}
+    },
+    {
+      "id": "car/finish/gloss-silver",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#AAB2BA", "roughness": 0.38, "metalness": 0.0, "finish": 2}
+    },
+    {
+      "id": "car/finish/gloss-violet",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#653F92", "roughness": 0.38, "metalness": 0.0, "finish": 2}
+    },
+    {
+      "id": "car/finish/gloss-copper",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#B66039", "roughness": 0.38, "metalness": 0.0, "finish": 2}
+    },
+    {
+      "id": "car/finish/gloss-slate",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#545E68", "roughness": 0.38, "metalness": 0.0, "finish": 2}
+    },
+    {
+      "id": "car/finish/gloss-lagoon",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#188D95", "roughness": 0.38, "metalness": 0.0, "finish": 2}
+    },
+    {
+      "id": "car/finish/gloss-burgundy",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#792037", "roughness": 0.38, "metalness": 0.0, "finish": 2}
+    },
+    {
+      "id": "car/finish/pearl-ruby",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#CF353B", "roughness": 0.37, "metalness": 0.24, "finish": 3}
+    },
+    {
+      "id": "car/finish/pearl-cobalt",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#235DBA", "roughness": 0.37, "metalness": 0.24, "finish": 3}
+    },
+    {
+      "id": "car/finish/pearl-evergreen",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#17634C", "roughness": 0.37, "metalness": 0.24, "finish": 3}
+    },
+    {
+      "id": "car/finish/pearl-amber",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#DF9C36", "roughness": 0.37, "metalness": 0.24, "finish": 3}
+    },
+    {
+      "id": "car/finish/pearl-snow",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#EAECEE", "roughness": 0.37, "metalness": 0.24, "finish": 3}
+    },
+    {
+      "id": "car/finish/pearl-carbon",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#1A1B20", "roughness": 0.37, "metalness": 0.24, "finish": 3}
+    },
+    {
+      "id": "car/finish/pearl-silver",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#AAB2BA", "roughness": 0.37, "metalness": 0.24, "finish": 3}
+    },
+    {
+      "id": "car/finish/pearl-violet",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#653F92", "roughness": 0.37, "metalness": 0.24, "finish": 3}
+    },
+    {
+      "id": "car/finish/pearl-copper",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#B66039", "roughness": 0.37, "metalness": 0.24, "finish": 3}
+    },
+    {
+      "id": "car/finish/pearl-slate",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#545E68", "roughness": 0.37, "metalness": 0.24, "finish": 3}
+    },
+    {
+      "id": "car/finish/pearl-lagoon",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#188D95", "roughness": 0.37, "metalness": 0.24, "finish": 3}
+    },
+    {
+      "id": "car/finish/pearl-burgundy",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#792037", "roughness": 0.37, "metalness": 0.24, "finish": 3}
+    },
+    {
+      "id": "car/finish/satin-ruby",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#CF353B", "roughness": 0.51, "metalness": 0.12, "finish": 4}
+    },
+    {
+      "id": "car/finish/satin-cobalt",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#235DBA", "roughness": 0.51, "metalness": 0.12, "finish": 4}
+    },
+    {
+      "id": "car/finish/satin-evergreen",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#17634C", "roughness": 0.51, "metalness": 0.12, "finish": 4}
+    },
+    {
+      "id": "car/finish/satin-amber",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#DF9C36", "roughness": 0.51, "metalness": 0.12, "finish": 4}
+    },
+    {
+      "id": "car/finish/satin-snow",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#EAECEE", "roughness": 0.51, "metalness": 0.12, "finish": 4}
+    },
+    {
+      "id": "car/finish/satin-carbon",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#1A1B20", "roughness": 0.51, "metalness": 0.12, "finish": 4}
+    },
+    {
+      "id": "car/finish/satin-silver",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#AAB2BA", "roughness": 0.51, "metalness": 0.12, "finish": 4}
+    },
+    {
+      "id": "car/finish/satin-violet",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#653F92", "roughness": 0.51, "metalness": 0.12, "finish": 4}
+    },
+    {
+      "id": "car/finish/satin-copper",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#B66039", "roughness": 0.51, "metalness": 0.12, "finish": 4}
+    },
+    {
+      "id": "car/finish/satin-slate",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#545E68", "roughness": 0.51, "metalness": 0.12, "finish": 4}
+    },
+    {
+      "id": "car/finish/satin-lagoon",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#188D95", "roughness": 0.51, "metalness": 0.12, "finish": 4}
+    },
+    {
+      "id": "car/finish/satin-burgundy",
+      "master": "paint",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#792037", "roughness": 0.51, "metalness": 0.12, "finish": 4}
+    },
+    {
+      "id": "car/finish/clear-glass",
+      "master": "glass",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#E5EFF0", "roughness": 0.06, "metalness": 0.0, "absorption": 0.09}
+    },
+    {
+      "id": "car/finish/low-iron",
+      "master": "glass",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#E8EFEF", "roughness": 0.04, "metalness": 0.0, "absorption": 0.06}
+    },
+    {
+      "id": "car/finish/windscreen",
+      "master": "glass",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#C5DEDC", "roughness": 0.06, "metalness": 0.0, "absorption": 0.14}
+    },
+    {
+      "id": "car/finish/laminated",
+      "master": "glass",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#B7D1CE", "roughness": 0.08, "metalness": 0.0, "absorption": 0.16}
+    },
+    {
+      "id": "car/finish/blue-glass",
+      "master": "glass",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#AAC6D5", "roughness": 0.07, "metalness": 0.0, "absorption": 0.19}
+    },
+    {
+      "id": "car/finish/heat-glass",
+      "master": "glass",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#AFBBA7", "roughness": 0.09, "metalness": 0.0, "absorption": 0.21}
+    },
+    {
+      "id": "car/finish/head-lens",
+      "master": "glass",
+      "source": "estimate, measured in CM6",
+      "params": {"color": "#E7EDF1", "roughness": 0.05, "metalness": 0.0, "absorption": 0.11}
+    },
+    {
+      "id": "car/finish/rear-lens",
+      "master": "glass",
+      "source": "estimate, measured in CM6",
+      "params": {"color": "#C82524", "roughness": 0.08, "metalness": 0.0, "absorption": 0.34}
+    },
+    {
+      "id": "car/finish/amber-lens",
+      "master": "glass",
+      "source": "estimate, measured in CM6",
+      "params": {"color": "#DD7119", "roughness": 0.07, "metalness": 0.0, "absorption": 0.32}
+    },
+    {
+      "id": "car/finish/frosted-lens",
+      "master": "glass",
+      "source": "estimate, measured in CM6",
+      "params": {"color": "#E6E4DE", "roughness": 0.14, "metalness": 0.0, "absorption": 0.28}
+    },
+    {
+      "id": "car/finish/privacy",
+      "master": "tint",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#323943", "roughness": 0.08, "metalness": 0.0, "absorption": 0.68}
+    },
+    {
+      "id": "car/finish/smoke",
+      "master": "tint",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#61656A", "roughness": 0.08, "metalness": 0.0, "absorption": 0.38}
+    },
+    {
+      "id": "car/finish/smoke-light",
+      "master": "tint",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#9DA3A5", "roughness": 0.07, "metalness": 0.0, "absorption": 0.24}
+    },
+    {
+      "id": "car/finish/smoke-dark",
+      "master": "tint",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#343537", "roughness": 0.08, "metalness": 0.0, "absorption": 0.78}
+    },
+    {
+      "id": "car/finish/bronze-film",
+      "master": "tint",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#926D49", "roughness": 0.09, "metalness": 0.0, "absorption": 0.42}
+    },
+    {
+      "id": "car/finish/green-film",
+      "master": "tint",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#4C8173", "roughness": 0.08, "metalness": 0.0, "absorption": 0.35}
+    },
+    {
+      "id": "car/finish/blue-film",
+      "master": "tint",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#536D90", "roughness": 0.07, "metalness": 0.0, "absorption": 0.4}
+    },
+    {
+      "id": "car/finish/graphite-film",
+      "master": "tint",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#4C4C51", "roughness": 0.1, "metalness": 0.0, "absorption": 0.54}
+    },
+    {
+      "id": "car/finish/solar-film",
+      "master": "tint",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#567F82", "roughness": 0.08, "metalness": 0.0, "absorption": 0.56}
+    },
+    {
+      "id": "car/finish/roof-film",
+      "master": "tint",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#252630", "roughness": 0.09, "metalness": 0.0, "absorption": 0.84}
+    },
+    {
+      "id": "car/finish/iron-disc",
+      "master": "rotor",
+      "source": "estimate, measured in CM7",
+      "params": {"color": "#909297", "roughness": 0.36, "metalness": 0.94, "rings": 0.74}
+    },
+    {
+      "id": "car/finish/turned-steel",
+      "master": "rotor",
+      "source": "estimate, measured in CM7",
+      "params": {"color": "#B5B6BA", "roughness": 0.24, "metalness": 0.98, "rings": 0.96}
+    },
+    {
+      "id": "car/finish/ventilated-iron",
+      "master": "rotor",
+      "source": "estimate, measured in CM7",
+      "params": {"color": "#797775", "roughness": 0.41, "metalness": 0.89, "rings": 0.78}
+    },
+    {
+      "id": "car/finish/brushed-disc",
+      "master": "rotor",
+      "source": "estimate, measured in CM7",
+      "params": {"color": "#ABAEAF", "roughness": 0.3, "metalness": 0.96, "rings": 0.9}
+    },
+    {
+      "id": "car/finish/ceramic-disc",
+      "master": "rotor",
+      "source": "estimate, measured in CM7",
+      "params": {"color": "#636569", "roughness": 0.43, "metalness": 0.0, "rings": 0.49}
+    },
+    {
+      "id": "car/finish/carbon-disc",
+      "master": "rotor",
+      "source": "estimate, measured in CM7",
+      "params": {"color": "#494A4C", "roughness": 0.44, "metalness": 0.0, "rings": 0.36}
+    },
+    {
+      "id": "car/finish/zinc-disc",
+      "master": "rotor",
+      "source": "estimate, measured in CM7",
+      "params": {"color": "#A6ABB0", "roughness": 0.33, "metalness": 0.87, "rings": 0.68}
+    },
+    {
+      "id": "car/finish/seasoned-disc",
+      "master": "rotor",
+      "source": "estimate, measured in CM7",
+      "params": {"color": "#7B7168", "roughness": 0.44, "metalness": 0.86, "rings": 0.54}
+    },
+    {
+      "id": "car/finish/performance-disc",
+      "master": "rotor",
+      "source": "estimate, measured in CM7",
+      "params": {"color": "#969A9D", "roughness": 0.28, "metalness": 0.96, "rings": 0.98}
+    },
+    {
+      "id": "car/finish/alloy-disc",
+      "master": "rotor",
+      "source": "estimate, measured in CM7",
+      "params": {"color": "#BBBDBD", "roughness": 0.32, "metalness": 0.91, "rings": 0.62}
+    },
+    {
+      "id": "car/finish/tire",
+      "master": "opaque",
+      "source": "estimate, measured in CM7",
+      "params": {"color": "#272729", "roughness": 0.79, "metalness": 0.0, "grain": 0.16}
+    },
+    {
+      "id": "car/finish/abs-black",
+      "master": "opaque",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#2E3032", "roughness": 0.55, "metalness": 0.0, "grain": 0.06}
+    },
+    {
+      "id": "car/finish/piano-black",
+      "master": "opaque",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#222329", "roughness": 0.21, "metalness": 0.0, "grain": 0.02}
+    },
+    {
+      "id": "car/finish/satin-trim",
+      "master": "opaque",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#4B4D50", "roughness": 0.45, "metalness": 0.0, "grain": 0.06}
+    },
+    {
+      "id": "car/finish/dash",
+      "master": "opaque",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#33363B", "roughness": 0.68, "metalness": 0.0, "grain": 0.18}
+    },
+    {
+      "id": "car/finish/console",
+      "master": "opaque",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#454649", "roughness": 0.52, "metalness": 0.0, "grain": 0.08}
+    },
+    {
+      "id": "car/finish/leather",
+      "master": "opaque",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#393332", "roughness": 0.58, "metalness": 0.0, "grain": 0.21}
+    },
+    {
+      "id": "car/finish/tan-leather",
+      "master": "opaque",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#AC7953", "roughness": 0.54, "metalness": 0.0, "grain": 0.22}
+    },
+    {
+      "id": "car/finish/ivory-leather",
+      "master": "opaque",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#D0C3AF", "roughness": 0.52, "metalness": 0.0, "grain": 0.16}
+    },
+    {
+      "id": "car/finish/chrome",
+      "master": "opaque",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#D3D4D6", "roughness": 0.15, "metalness": 1.0, "grain": 0.0}
+    },
+    {
+      "id": "car/finish/mirror",
+      "master": "opaque",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#D9DCDE", "roughness": 0.16, "metalness": 1.0, "grain": 0.0}
+    },
+    {
+      "id": "car/finish/reflector",
+      "master": "opaque",
+      "source": "estimate, measured in CM6",
+      "params": {"color": "#CDCFD3", "roughness": 0.18, "metalness": 0.99, "grain": 0.0}
+    },
+    {
+      "id": "car/finish/bright-alloy",
+      "master": "opaque",
+      "source": "estimate, measured in CM7",
+      "params": {"color": "#ADB2B8", "roughness": 0.26, "metalness": 0.96, "grain": 0.06}
+    },
+    {
+      "id": "car/finish/gunmetal",
+      "master": "opaque",
+      "source": "estimate, measured in CM7",
+      "params": {"color": "#62676D", "roughness": 0.35, "metalness": 0.94, "grain": 0.07}
+    },
+    {
+      "id": "car/finish/wheel-steel",
+      "master": "opaque",
+      "source": "estimate, measured in CM7",
+      "params": {"color": "#86898F", "roughness": 0.39, "metalness": 0.95, "grain": 0.09}
+    },
+    {
+      "id": "car/finish/cast-metal",
+      "master": "opaque",
+      "source": "estimate, measured in CM7",
+      "params": {"color": "#7D7C7A", "roughness": 0.45, "metalness": 0.91, "grain": 0.14}
+    },
+    {
+      "id": "car/finish/dark-metal",
+      "master": "opaque",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#4F5154", "roughness": 0.37, "metalness": 0.92, "grain": 0.09}
+    },
+    {
+      "id": "car/finish/steel",
+      "master": "opaque",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#9FA3A6", "roughness": 0.29, "metalness": 0.99, "grain": 0.05}
+    },
+    {
+      "id": "car/finish/bronze",
+      "master": "opaque",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#B78B53", "roughness": 0.3, "metalness": 0.96, "grain": 0.08}
+    },
+    {
+      "id": "car/finish/brass",
+      "master": "opaque",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#C09E63", "roughness": 0.25, "metalness": 0.98, "grain": 0.04}
+    },
+    {
+      "id": "car/finish/copper-metal",
+      "master": "opaque",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#BD785B", "roughness": 0.32, "metalness": 0.98, "grain": 0.04}
+    },
+    {
+      "id": "car/finish/caliper",
+      "master": "opaque",
+      "source": "estimate, measured in CM7",
+      "params": {"color": "#B42B22", "roughness": 0.38, "metalness": 0.0, "grain": 0.04}
+    },
+    {
+      "id": "car/finish/underbody",
+      "master": "opaque",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#2A2C2D", "roughness": 0.81, "metalness": 0.0, "grain": 0.22}
+    },
+    {
+      "id": "car/finish/rubber-seal",
+      "master": "opaque",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#262523", "roughness": 0.67, "metalness": 0.0, "grain": 0.1}
+    },
+    {
+      "id": "car/finish/silver-trim",
+      "master": "opaque",
+      "source": "estimate, measured in CM7",
+      "params": {"color": "#B8BCBE", "roughness": 0.28, "metalness": 0.9, "grain": 0.07}
+    },
+    {
+      "id": "car/finish/walnut",
+      "master": "opaque",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#75462E", "roughness": 0.39, "metalness": 0.0, "grain": 0.13}
+    },
+    {
+      "id": "car/finish/white-enamel",
+      "master": "opaque",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#D9D8D3", "roughness": 0.41, "metalness": 0.0, "grain": 0.04}
+    },
+    {
+      "id": "car/finish/grey-plastic",
+      "master": "opaque",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#727479", "roughness": 0.58, "metalness": 0.0, "grain": 0.11}
+    },
+    {
+      "id": "car/finish/graphite-abs",
+      "master": "opaque",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#4A4C51", "roughness": 0.61, "metalness": 0.0, "grain": 0.11}
+    },
+    {
+      "id": "car/finish/ceramic",
+      "master": "opaque",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#CCC9BF", "roughness": 0.29, "metalness": 0.0, "grain": 0.03}
+    },
+    {
+      "id": "car/finish/seat-charcoal",
+      "master": "textile",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#37383D", "roughness": 0.84, "metalness": 0.0, "weave": 0.58}
+    },
+    {
+      "id": "car/finish/seat-grey",
+      "master": "textile",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#67696E", "roughness": 0.82, "metalness": 0.0, "weave": 0.55}
+    },
+    {
+      "id": "car/finish/seat-ash",
+      "master": "textile",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#979995", "roughness": 0.78, "metalness": 0.0, "weave": 0.52}
+    },
+    {
+      "id": "car/finish/seat-sand",
+      "master": "textile",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#AF9A79", "roughness": 0.82, "metalness": 0.0, "weave": 0.41}
+    },
+    {
+      "id": "car/finish/seat-navy",
+      "master": "textile",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#2A3449", "roughness": 0.84, "metalness": 0.0, "weave": 0.56}
+    },
+    {
+      "id": "car/finish/seat-wine",
+      "master": "textile",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#652D3B", "roughness": 0.81, "metalness": 0.0, "weave": 0.45}
+    },
+    {
+      "id": "car/finish/seat-olive",
+      "master": "textile",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#585D47", "roughness": 0.83, "metalness": 0.0, "weave": 0.62}
+    },
+    {
+      "id": "car/finish/suede",
+      "master": "textile",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#56483F", "roughness": 0.91, "metalness": 0.0, "weave": 0.22}
+    },
+    {
+      "id": "car/finish/suede-black",
+      "master": "textile",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#2C2D30", "roughness": 0.9, "metalness": 0.0, "weave": 0.21}
+    },
+    {
+      "id": "car/finish/suede-camel",
+      "master": "textile",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#9C7255", "roughness": 0.89, "metalness": 0.0, "weave": 0.27}
+    },
+    {
+      "id": "car/finish/carpet",
+      "master": "textile",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#323237", "roughness": 0.95, "metalness": 0.0, "weave": 0.92}
+    },
+    {
+      "id": "car/finish/headliner",
+      "master": "textile",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#B7B6AE", "roughness": 0.86, "metalness": 0.0, "weave": 0.46}
+    },
+    {
+      "id": "car/finish/belt",
+      "master": "textile",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#2C2E31", "roughness": 0.75, "metalness": 0.0, "weave": 0.68}
+    },
+    {
+      "id": "car/finish/belt-red",
+      "master": "textile",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#AE3432", "roughness": 0.74, "metalness": 0.0, "weave": 0.67}
+    },
+    {
+      "id": "car/finish/canvas",
+      "master": "textile",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#998D78", "roughness": 0.85, "metalness": 0.0, "weave": 0.86}
+    },
+    {
+      "id": "car/finish/tweed",
+      "master": "textile",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#625951", "roughness": 0.88, "metalness": 0.0, "weave": 0.94}
+    },
+    {
+      "id": "car/finish/led-white",
+      "master": "emissive",
+      "source": "estimate, measured in CM6",
+      "params": {"color": "#F3F6FF", "roughness": 0.24, "metalness": 0.0, "gain": 1.0}
+    },
+    {
+      "id": "car/finish/led-cool",
+      "master": "emissive",
+      "source": "estimate, measured in CM6",
+      "params": {"color": "#DBE9FF", "roughness": 0.2, "metalness": 0.0, "gain": 1.05}
+    },
+    {
+      "id": "car/finish/led-warm",
+      "master": "emissive",
+      "source": "estimate, measured in CM6",
+      "params": {"color": "#FFE0B7", "roughness": 0.26, "metalness": 0.0, "gain": 0.9}
+    },
+    {
+      "id": "car/finish/halogen",
+      "master": "emissive",
+      "source": "estimate, measured in CM6",
+      "params": {"color": "#FFD298", "roughness": 0.25, "metalness": 0.0, "gain": 0.83}
+    },
+    {
+      "id": "car/finish/xenon",
+      "master": "emissive",
+      "source": "estimate, measured in CM6",
+      "params": {"color": "#DAE2FF", "roughness": 0.2, "metalness": 0.0, "gain": 1.12}
+    },
+    {
+      "id": "car/finish/tail-red",
+      "master": "emissive",
+      "source": "estimate, measured in CM6",
+      "params": {"color": "#FF2413", "roughness": 0.28, "metalness": 0.0, "gain": 0.94}
+    },
+    {
+      "id": "car/finish/brake-red",
+      "master": "emissive",
+      "source": "estimate, measured in CM6",
+      "params": {"color": "#FF190E", "roughness": 0.24, "metalness": 0.0, "gain": 1.06}
+    },
+    {
+      "id": "car/finish/turn-amber",
+      "master": "emissive",
+      "source": "estimate, measured in CM6",
+      "params": {"color": "#FF9B21", "roughness": 0.26, "metalness": 0.0, "gain": 1.0}
+    },
+    {
+      "id": "car/finish/reverse-white",
+      "master": "emissive",
+      "source": "estimate, measured in CM6",
+      "params": {"color": "#FFF7E7", "roughness": 0.25, "metalness": 0.0, "gain": 0.98}
+    },
+    {
+      "id": "car/finish/sign-amber",
+      "master": "emissive",
+      "source": "estimate, measured in CM6",
+      "params": {"color": "#FFAF36", "roughness": 0.34, "metalness": 0.0, "gain": 0.88}
+    },
+    {
+      "id": "car/finish/screen-cyan",
+      "master": "emissive",
+      "source": "estimate, measured in CM6",
+      "params": {"color": "#5DAED0", "roughness": 0.12, "metalness": 0.0, "gain": 0.36}
+    },
+    {
+      "id": "car/finish/screen-white",
+      "master": "emissive",
+      "source": "estimate, measured in CM6",
+      "params": {"color": "#E4E8EE", "roughness": 0.14, "metalness": 0.0, "gain": 0.45}
+    },
+    {
+      "id": "car/finish/cabin-ivory",
+      "master": "emissive",
+      "source": "estimate, measured in CM6",
+      "params": {"color": "#F4DAAA", "roughness": 0.31, "metalness": 0.0, "gain": 0.56}
+    },
+    {
+      "id": "car/finish/marker-orange",
+      "master": "emissive",
+      "source": "estimate, measured in CM6",
+      "params": {"color": "#FF771A", "roughness": 0.26, "metalness": 0.0, "gain": 0.68}
+    },
+    {
+      "id": "car/finish/vinyl-white",
+      "master": "decal",
+      "source": "estimate, measured in CM9",
+      "params": {"color": "#E2E1DC", "roughness": 0.42, "metalness": 0.0, "coverage": 0.97}
+    },
+    {
+      "id": "car/finish/vinyl-black",
+      "master": "decal",
+      "source": "estimate, measured in CM9",
+      "params": {"color": "#27282A", "roughness": 0.45, "metalness": 0.0, "coverage": 0.98}
+    },
+    {
+      "id": "car/finish/vinyl-yellow",
+      "master": "decal",
+      "source": "estimate, measured in CM9",
+      "params": {"color": "#E4B533", "roughness": 0.43, "metalness": 0.0, "coverage": 0.96}
+    },
+    {
+      "id": "car/finish/vinyl-red",
+      "master": "decal",
+      "source": "estimate, measured in CM9",
+      "params": {"color": "#C93734", "roughness": 0.39, "metalness": 0.0, "coverage": 0.92}
+    },
+    {
+      "id": "car/finish/vinyl-blue",
+      "master": "decal",
+      "source": "estimate, measured in CM9",
+      "params": {"color": "#315995", "roughness": 0.41, "metalness": 0.0, "coverage": 0.95}
+    },
+    {
+      "id": "car/finish/vinyl-green",
+      "master": "decal",
+      "source": "estimate, measured in CM9",
+      "params": {"color": "#267454", "roughness": 0.4, "metalness": 0.0, "coverage": 0.96}
+    },
+    {
+      "id": "car/finish/vinyl-orange",
+      "master": "decal",
+      "source": "estimate, measured in CM9",
+      "params": {"color": "#DF752E", "roughness": 0.42, "metalness": 0.0, "coverage": 0.95}
+    },
+    {
+      "id": "car/finish/vinyl-cream",
+      "master": "decal",
+      "source": "estimate, measured in CM9",
+      "params": {"color": "#D6C6A6", "roughness": 0.47, "metalness": 0.0, "coverage": 0.93}
+    },
+    {
+      "id": "car/finish/vinyl-charcoal",
+      "master": "decal",
+      "source": "estimate, measured in CM9",
+      "params": {"color": "#4C4D52", "roughness": 0.52, "metalness": 0.0, "coverage": 0.94}
+    },
+    {
+      "id": "car/finish/vinyl-silver",
+      "master": "decal",
+      "source": "estimate, measured in CM9",
+      "params": {"color": "#A3A6A8", "roughness": 0.39, "metalness": 0.0, "coverage": 0.9}
+    },
+    {
+      "id": "car/finish/grille",
+      "master": "masked",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#393A3E", "roughness": 0.35, "metalness": 0.88, "open_area": 0.58}
+    },
+    {
+      "id": "car/finish/mesh-fine",
+      "master": "masked",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#333336", "roughness": 0.42, "metalness": 0.91, "open_area": 0.42}
+    },
+    {
+      "id": "car/finish/mesh-open",
+      "master": "masked",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#3E4044", "roughness": 0.39, "metalness": 0.92, "open_area": 0.72}
+    },
+    {
+      "id": "car/finish/mesh-silver",
+      "master": "masked",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#A5A7AB", "roughness": 0.3, "metalness": 0.95, "open_area": 0.55}
+    },
+    {
+      "id": "car/finish/speaker",
+      "master": "masked",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#343538", "roughness": 0.64, "metalness": 0.0, "open_area": 0.38}
+    },
+    {
+      "id": "car/finish/vent",
+      "master": "masked",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#282C30", "roughness": 0.57, "metalness": 0.0, "open_area": 0.62}
+    },
+    {
+      "id": "car/finish/diffuser",
+      "master": "masked",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#404248", "roughness": 0.44, "metalness": 0.0, "open_area": 0.48}
+    },
+    {
+      "id": "car/finish/insert",
+      "master": "masked",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#6E7276", "roughness": 0.45, "metalness": 0.89, "open_area": 0.32}
+    },
+    {
+      "id": "car/finish/daylight",
+      "master": "additive",
+      "source": "estimate, measured in CM6",
+      "params": {"color": "#EBF4FF", "roughness": 0.22, "metalness": 0.0, "gain": 1.0}
+    },
+    {
+      "id": "car/finish/running-warm",
+      "master": "additive",
+      "source": "estimate, measured in CM6",
+      "params": {"color": "#FFF0D6", "roughness": 0.24, "metalness": 0.0, "gain": 0.86}
+    },
+    {
+      "id": "car/finish/running-blue",
+      "master": "additive",
+      "source": "estimate, measured in CM6",
+      "params": {"color": "#D2E6FF", "roughness": 0.2, "metalness": 0.0, "gain": 1.02}
+    },
+    {
+      "id": "car/finish/beacon-red",
+      "master": "additive",
+      "source": "estimate, measured in CM6",
+      "params": {"color": "#FF2015", "roughness": 0.24, "metalness": 0.0, "gain": 0.98}
+    },
+    {
+      "id": "car/finish/beacon-blue",
+      "master": "additive",
+      "source": "estimate, measured in CM6",
+      "params": {"color": "#3876FF", "roughness": 0.24, "metalness": 0.0, "gain": 0.98}
+    },
+    {
+      "id": "car/finish/halo",
+      "master": "additive",
+      "source": "estimate, measured in CM6",
+      "params": {"color": "#CCDFFF", "roughness": 0.21, "metalness": 0.0, "gain": 0.65}
+    },
+    {
+      "id": "car/finish/courtesy",
+      "master": "additive",
+      "source": "estimate, measured in CM6",
+      "params": {"color": "#FFE1AF", "roughness": 0.25, "metalness": 0.0, "gain": 0.54}
+    },
+    {
+      "id": "car/finish/ambient",
+      "master": "additive",
+      "source": "estimate, measured in CM6",
+      "params": {"color": "#83CAEB", "roughness": 0.28, "metalness": 0.0, "gain": 0.42}
+    },
+    {
+      "id": "car/finish-extra/silvered-glass",
+      "master": "opaque",
+      "source": "estimate, measured in CM4",
+      "params": {"color": "#E1E6E9", "roughness": 0.04, "metalness": 1.0, "grain": 0.0}
+    },
+    {
+      "id": "car/finish-extra/carbon-twill",
+      "master": "opaque",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#36383B", "roughness": 0.36, "metalness": 0.0, "grain": 0.78}
+    },
+    {
+      "id": "car/finish-extra/brushed-aluminium",
+      "master": "opaque",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#B4B6BA", "roughness": 0.32, "metalness": 0.98, "grain": 0.66}
+    },
+    {
+      "id": "car/finish-extra/perforated-hide",
+      "master": "opaque",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#473933", "roughness": 0.54, "metalness": 0.0, "grain": 0.52}
+    },
+    {
+      "id": "car/finish-extra/stitched-hide",
+      "master": "opaque",
+      "source": "estimate, measured in CM5",
+      "params": {"color": "#69422E", "roughness": 0.53, "metalness": 0.0, "grain": 0.46}
+    }
+  ]
+}
