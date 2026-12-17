@@ -55,9 +55,11 @@ pub fn set_car_wheel_master(on: bool) {
     ON.store(on, Ordering::Relaxed);
 }
 
-/// The switch on this thread: a [`with_car_wheel_master`] scope's, else the process's.
+/// The switch on this thread: a [`with_car_wheel_master`] scope's, else the resident lab's
+/// toggle `car_wheel_master` for the side being drawn (`earth_ab --toggle
+/// car_wheel_master=1`), else the process's.
 pub fn car_wheel_master() -> bool {
-    SCOPED.with(|s| s.get()).unwrap_or_else(|| ON.load(Ordering::Relaxed))
+    SCOPED.with(|s| s.get()).unwrap_or_else(|| crate::lab::toggle_bool("car_wheel_master", ON.load(Ordering::Relaxed)))
 }
 
 /// `f` with the switch set on this thread only (tests build one side's pipelines while
