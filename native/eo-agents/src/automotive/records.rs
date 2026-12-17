@@ -28,6 +28,15 @@ use std::sync::RwLock;
 /// The table, under `native/`.
 pub const PATH: &str = "eo-agents/data/car-finishes.json";
 
+/// The other car record sets whose `wgsl` parameters set agents_draw.wgsl's constants
+/// (eo-render `car_records`), besides this table: (the file's name, which is also its
+/// live-preview module name, and its text as this run reads it). CM6's lamps
+/// (`car-lamps.json`) and CM9's stickers (`car-decals.json`) join here as they merge.
+/// A constant such a set names that the shader does not declare yet is left for its
+/// step's shader pass; one it declares is set from the record, as the finishes' are,
+/// and no constant may be set by two sets.
+pub static SHADER_SETS: &[(&str, fn() -> &'static str)] = &[];
+
 /// A checked table: its text, its records and the instances they give.
 #[derive(Debug)]
 pub struct Loaded {

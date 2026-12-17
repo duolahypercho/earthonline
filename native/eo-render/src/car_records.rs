@@ -1,6 +1,10 @@
 //! (CM2 of Docs/CAR-MATERIALS-PLAN.md) The car shader's look constants from the car
 //! records: every parameter of eo-agents/data/car-finishes.json that names a `wgsl`
-//! constant (the masters' and topics' shared look; eo-agents `automotive::records`).
+//! constant (the masters' and topics' shared look; eo-agents `automotive::records`),
+//! and of the other car record sets eo-agents lists (`records::SHADER_SETS`: CM6's
+//! lamps, CM9's stickers as they merge). Every finishes constant must be declared in
+//! agents_draw.wgsl once; another set's constant not declared yet is left for its step's
+//! shader pass. No constant is set by two sets.
 //!
 //! agents_draw.wgsl keeps each such constant's declaration with today's value, so the
 //! file still compiles alone and the shared engine's text A/B reads it. When the cars'
@@ -13,7 +17,8 @@
 //! Live: the preview worker (reload.rs) takes the records as the module `car-finishes.json`
 //! (`earth_watch` on native/eo-agents/data/car-finishes.json); inside its scope the
 //! watched text is read in place of the run's records, so an edit rebuilds the agents'
-//! preview pipelines with the new values.
+//! preview pipelines with the new values. Another set is read the same way under its
+//! file's name, once reload.rs lists that name.
 
 use anyhow::{Context, Result, bail, ensure};
 use eo_assets::material_record::{RecordSet, Value, hex};
@@ -35,9 +40,27 @@ pub(crate) fn with_records<T>(f: impl FnOnce(&RecordSet) -> T) -> T {
     }
 }
 
+/// The other car record sets this compile reads (eo-agents `records::SHADER_SETS`), each
+/// the preview's watched text inside its scope, else the run's.
+fn other_sets() -> Vec<(&'static str, RecordSet)> {
+    eo_agents::automotive::records::SHADER_SETS
+        .iter()
+        .map(|&(name, text)| {
+            let t = crate::shader_src::current(name, text());
+            (name, RecordSet::parse(&t).unwrap_or_else(|e| panic!("car records ({name}): {e:#}")))
+        })
+        .collect()
+}
+
 /// agents_draw.wgsl with the records' look constants (unchanged where they agree).
 pub(crate) fn apply(src: String) -> String {
-    with_records(|set| apply_set(set, src)).unwrap_or_else(|e| panic!("car records on agents_draw.wgsl: {e:#}"))
+    let others = other_sets();
+    with_records(|finishes| {
+        let mut sets = vec![(MODULE, finishes, true)];
+        sets.extend(others.iter().map(|(name, set)| (*name, set, false)));
+        apply_sets(&sets, src)
+    })
+    .unwrap_or_else(|e| panic!("car records on agents_draw.wgsl: {e:#}"))
 }
 
 /// A record parameter's value as the f32 components the shader reads.
@@ -68,10 +91,16 @@ fn write(v: f32) -> String {
     (8..=17).map(|p| format!("{v:.p$e}")).find(|s| (s.parse::<f64>().unwrap() as f32).to_bits() == v.to_bits()).expect("a finite f32")
 }
 
+/// Where `name` is declared at the start of a line.
+fn declared(src: &str, name: &str) -> Vec<usize> {
+    let head = format!("const {name}:");
+    src.match_indices(&head).map(|(i, _)| i).filter(|&i| i == 0 || src.as_bytes()[i - 1] == b'\n').collect()
+}
+
 /// A constant's declaration: (type, right-hand side, the byte range of the right-hand side).
 fn declaration<'a>(src: &'a str, name: &str) -> Result<(&'a str, &'a str, std::ops::Range<usize>)> {
     let head = format!("const {name}:");
-    let at: Vec<usize> = src.match_indices(&head).map(|(i, _)| i).filter(|&i| i == 0 || src.as_bytes()[i - 1] == b'\n').collect();
+    let at = declared(src, name);
     ensure!(at.len() == 1, "{name} is declared {} times in agents_draw.wgsl (a recorded constant is declared once)", at.len());
     let start = at[0] + head.len();
     let end = start + src[start..].find(';').with_context(|| format!("{name}: no ';'"))?;
@@ -112,26 +141,42 @@ fn read(ty: &str, rhs: &str) -> Result<(Form, Vec<f32>)> {
 }
 
 /// Set every recorded constant in `src`; one whose record agrees with its literal is not touched.
-pub(crate) fn apply_set(set: &RecordSet, mut src: String) -> Result<String> {
+pub(crate) fn apply_set(set: &RecordSet, src: String) -> Result<String> {
+    apply_sets(&[(MODULE, set, true)], src)
+}
+
+/// [`apply_set`] over several sets, (name, set, every constant declared): a constant of a
+/// set that is not `strict` and that the shader does not declare is skipped; a constant
+/// named by two sets is refused.
+pub(crate) fn apply_sets(sets: &[(&str, &RecordSet, bool)], mut src: String) -> Result<String> {
     let mut edits = vec![];
-    for (name, record, param) in set.shader_constants() {
-        let (ty, rhs, range) = declaration(&src, name).with_context(|| record.id.clone())?;
-        let (form, now) = read(ty, rhs).with_context(|| format!("{}: {name}", record.id))?;
-        let want = record_f32(&param.value).with_context(|| format!("{}: {name}", record.id))?;
-        ensure!(want.len() == now.len(), "{}: {name} has {} components, the record {}", record.id, now.len(), want.len());
-        if want.iter().zip(&now).all(|(a, b)| a.to_bits() == b.to_bits()) {
-            continue;
-        }
-        let text = match (&form, &param.value) {
-            (Form::Bytes, Value::Text(t)) => {
-                let b = hex(t)?;
-                format!("vec3<f32>({:.1}, {:.1}, {:.1}) / 255.0", f32::from(b[0]), f32::from(b[1]), f32::from(b[2]))
+    let mut by = std::collections::BTreeMap::new();
+    for &(set_name, set, strict) in sets {
+        for (name, record, param) in set.shader_constants() {
+            if let Some(other) = by.insert(name.to_owned(), set_name) {
+                bail!("{name} is set by two car record sets ({other} and {set_name})");
             }
-            (Form::Bytes, _) => bail!("{}: {name} is sRGB bytes; its record is a #RRGGBB colour", record.id),
-            (Form::Scalar, _) => write(want[0]),
-            (Form::Vector(n), _) => format!("vec{n}<f32>({})", want.iter().map(|&c| write(c)).collect::<Vec<_>>().join(", ")),
-        };
-        edits.push((range, text));
+            if !strict && declared(&src, name).is_empty() {
+                continue;
+            }
+            let (ty, rhs, range) = declaration(&src, name).with_context(|| format!("{set_name}: {}", record.id))?;
+            let (form, now) = read(ty, rhs).with_context(|| format!("{}: {name}", record.id))?;
+            let want = record_f32(&param.value).with_context(|| format!("{}: {name}", record.id))?;
+            ensure!(want.len() == now.len(), "{}: {name} has {} components, the record {}", record.id, now.len(), want.len());
+            if want.iter().zip(&now).all(|(a, b)| a.to_bits() == b.to_bits()) {
+                continue;
+            }
+            let text = match (&form, &param.value) {
+                (Form::Bytes, Value::Text(t)) => {
+                    let b = hex(t)?;
+                    format!("vec3<f32>({:.1}, {:.1}, {:.1}) / 255.0", f32::from(b[0]), f32::from(b[1]), f32::from(b[2]))
+                }
+                (Form::Bytes, _) => bail!("{}: {name} is sRGB bytes; its record is a #RRGGBB colour", record.id),
+                (Form::Scalar, _) => write(want[0]),
+                (Form::Vector(n), _) => format!("vec{n}<f32>({})", want.iter().map(|&c| write(c)).collect::<Vec<_>>().join(", ")),
+            };
+            edits.push((range, text));
+        }
     }
     edits.sort_by_key(|e| std::cmp::Reverse(e.0.start));
     for (range, text) in edits {
@@ -164,7 +209,10 @@ mod tests {
     fn car_records_leave_the_car_shader_as_it_was() {
         let src = crate::wgsl!("agents_draw.wgsl");
         assert_eq!(apply_set(records(), src.to_owned()).unwrap(), src, "the records hold the shader's values");
-        let recorded: std::collections::BTreeSet<&str> = records().shader_constants().map(|c| c.0).collect();
+        assert_eq!(apply(src.to_owned()), src, "with the other car record sets too");
+        let others = other_sets();
+        let recorded: std::collections::BTreeSet<&str> =
+            records().shader_constants().map(|c| c.0).chain(others.iter().flat_map(|(_, set)| set.shader_constants().map(|c| c.0))).collect();
         // The car look's constants: f32 and vecN<f32> constants of the cars' branch. Left out:
         // structure (roles, masters, families, pipelines, switches), sign glyph geometry, the
         // bores' layout, and the people's own materials (PP_, PB_, PL_).
@@ -179,7 +227,31 @@ mod tests {
                 missing.push(name.to_owned());
             }
         }
-        assert!(missing.is_empty(), "car look constants with no record (eo-agents/data/car-finishes.json): {missing:?}");
+        assert!(missing.is_empty(), "car look constants with no record (eo-agents/data/car-finishes.json or a set in records::SHADER_SETS): {missing:?}");
+    }
+
+    /// Another car record set (CM6's lamps, CM9's stickers): a constant the shader declares
+    /// is set from it, one not declared yet is left for its step, and no constant is set
+    /// by two sets.
+    #[test]
+    fn car_records_take_the_other_car_record_sets() {
+        let src = crate::wgsl!("agents_draw.wgsl");
+        let other = |wgsl: &str, value: &str| {
+            RecordSet::parse(&format!(
+                r#"{{"schema": "eo-material-records/1", "set": "car-other", "about": "test", "records": [{{"id": "car/other/a", "master": "decal", "source": "estimate, measured in CM9", "params": {{"x": {{"value": {value}, "wgsl": "{wgsl}"}}}}}}]}}"#
+            ))
+            .unwrap()
+        };
+        let both = |o: &RecordSet| apply_sets(&[(MODULE, records(), true), ("car-other.json", o, false)], src.to_owned());
+        assert_eq!(both(&other("AG_CAR_NOT_YET_DECLARED", "0.5")).unwrap(), src, "a constant for a later shader pass is left");
+        let out = both(&other("AG_CAR_LETTERING", "[0.1, 0.1, 0.1]")).unwrap_err();
+        assert!(format!("{out:#}").contains("AG_CAR_LETTERING is set by two car record sets"), "{out:#}");
+        let finishes = eo_agents::automotive::records::current().text.as_str();
+        let (from, to) = (r#""wgsl": "AG_CAR_LETTERING""#, r#""wgsl": "AG_CAR_LETTERING_MOVED""#);
+        assert_eq!(finishes.matches(from).count(), 1);
+        let moved = RecordSet::parse(&finishes.replacen(from, to, 1)).unwrap();
+        let out = apply_sets(&[(MODULE, &moved, false), ("car-other.json", &other("AG_CAR_LETTERING", "[0.1, 0.1, 0.1]"), false)], src.to_owned()).unwrap();
+        assert!(out.contains("const AG_CAR_LETTERING: vec3<f32> = vec3<f32>(0.1, 0.1, 0.1);"), "a declared constant is set from the other set");
     }
 
     /// A changed record changes only its constant's literal, in the literal's form; a
