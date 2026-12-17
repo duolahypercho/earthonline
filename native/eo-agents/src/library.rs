@@ -14,7 +14,7 @@ use crate::people::{Atlas, CookedTier, HdHeadLayer, HeroModelMeta};
 use crate::rocketbox;
 use crate::vehicles::{CookedBody, FAR_BODY_ERROR_M, FAR_BODY_TRIANGLES, FAR_BODY_VERSION, LampColours, VehicleCabinMeta, box_body, cabin_meta_from_body, contact_shape, contact_words, far_body};
 use crate::{AgentMaterial, AgentVertex, CLASS_PERSON, CLASS_VEHICLE, CLIPS, GpuMesh, GpuModel, HeroMorphDelta, HeroMorphHeader, HeroStrandGroom, HeroVertexExtra, LODS, M_ATLAS, M_HERO_HEAD, NO_MESH};
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use eo_assets::material_extensions::ExternalImage;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -331,6 +331,9 @@ pub struct CookOptions {
     /// walks. Off: the generated rig and its own four loops, and the library
     /// and its cache key are as before.
     pub shared_skeleton: bool,
+    /// `--car-damage` (CM11's drawing): each caged body's dent weights and cage
+    /// (`Library::dents`, `automotive::dent_stream`). Off: the library and its cache key are as before.
+    pub car_damage: bool,
 }
 
 impl CookOptions {
@@ -393,6 +396,9 @@ pub struct Library {
     pub hero_locomotion: Option<HeroLocomotionAssets>,
     /// Lightweight 55-joint live palette clone of the player model for stair IK, door/button reach & sitting.
     pub player_live_rig: Option<crate::player_rig::PlayerLiveRig>,
+    /// (`--car-damage`, CM11's drawing) The caged bodies' dent weights and cages
+    /// (`automotive::dent_stream`); None without the switch or with no cage fetched.
+    pub dents: Option<crate::automotive::dent_stream::DentStream>,
     pub meta: Meta,
     /// How it was loaded (not cached).
     pub from_cache: bool,
@@ -409,6 +415,13 @@ pub mod local_coupe;
 
 impl Builder {
     fn vehicle(&mut self, id: &str, lods: &[Option<CookedBody>; 3], length: f32, wheel_radius: f32, opts: CookOptions, compact: bool) {
+        self.vehicle_caged(id, lods, length, wheel_radius, opts, compact, None);
+    }
+
+    /// `vehicle`, and with `cages` (`--car-damage`: the body's cage per level of detail) each
+    /// cooked level's dent weights and the model's cage in `Library::dents`.
+    #[allow(clippy::too_many_arguments)]
+    fn vehicle_caged(&mut self, id: &str, lods: &[Option<CookedBody>; 3], length: f32, wheel_radius: f32, opts: CookOptions, compact: bool, cages: Option<&[crate::automotive::cages::Cage]>) {
         // Bounds from the finest LOD present, else from the manifest length.
         let (min, max) = lods
             .iter()
@@ -421,12 +434,23 @@ impl Builder {
             });
         let boxed = box_body(min, max);
         let mut meshes = [NO_MESH; LODS];
+        let mut caged = cages.is_some();
         for k in 0..3 {
-            meshes[k] = match &lods[k] {
-                Some(c) if compact => self.compact_body(c, opts.vehicle_materials),
-                Some(c) => self.body_with_presets(c, opts.vehicle_materials),
-                None => self.body_with_presets(&boxed, opts.vehicle_materials),
+            let (mesh, remap) = match &lods[k] {
+                Some(c) if compact => {
+                    let (mesh, remap) = self.compact_body_remap(c, opts.vehicle_materials);
+                    (mesh, Some(remap))
+                }
+                Some(c) => (self.body_with_presets(c, opts.vehicle_materials), None),
+                None => (self.body_with_presets(&boxed, opts.vehicle_materials), None),
             };
+            meshes[k] = mesh;
+            if let (Some(cages), Some(c)) = (cages, &lods[k]) {
+                if let Err(e) = self.dent_weights(mesh, cages.get(k), c, remap.as_deref()) {
+                    self.lib.meta.vehicle_notes.push(format!("{id}: drawn undented (level {k}: {e:#})"));
+                    caged = false;
+                }
+            }
         }
         // The far slot: the three boxes, or (`--car-detail`) the coarsest cooked
         // LOD past LOD 0 simplified (LOD 2, else LOD 1; a body with LOD 0 alone keeps the box).
@@ -467,6 +491,38 @@ impl Builder {
         self.lib.models.push(GpuModel { meshes, wheel, center: c, radius: r, class: CLASS_VEHICLE, skeleton: 0, joints: 0, wheel_radius: wheel_radius, driver_door, pad });
         self.lib.meta.model_names.push(id.to_owned());
         self.lib.meta.vehicle_models.insert(id.to_owned(), m);
+        // (`--car-damage`) the model's cage: its rest points and its tyres (the finest level's).
+        if let (true, Some(cage), Some(finest)) = (caged, cages.and_then(|c| c.first()), lods.iter().flatten().next()) {
+            use crate::automotive::dent_stream::{DentModel, wheel_solids};
+            let dents = self.lib.dents.get_or_insert_with(Default::default);
+            dents.models.push(DentModel { model: m, points: cage.points.clone(), wheels: wheel_solids(&finest.vertices) });
+        }
+    }
+
+    /// (`--car-damage`) Library mesh `mesh`'s dent weights from `cage`, the cage of the cooked
+    /// level `body` it was made from (`remap`: the compaction's old-to-new vertex map, if any).
+    fn dent_weights(&mut self, mesh: u32, cage: Option<&crate::automotive::cages::Cage>, body: &CookedBody, remap: Option<&[u32]>) -> Result<()> {
+        use crate::automotive::dent_stream::{NO_STREAM, body_words};
+        let cage = cage.context("no cage for this level")?;
+        let mut words = body_words(cage, &body.prims, body.vertices.len())?;
+        let count = self.lib.vertices.len() - self.lib.meshes[mesh as usize].base_vertex as usize;
+        if let Some(remap) = remap {
+            let mut packed = vec![[0u32; 4]; count];
+            for (old, &new) in remap.iter().enumerate() {
+                if new != u32::MAX {
+                    packed[new as usize] = words[old];
+                }
+            }
+            words = packed;
+        }
+        ensure!(words.len() == count, "{} weights for {count} drawn vertices", words.len());
+        let dents = self.lib.dents.get_or_insert_with(Default::default);
+        if dents.meshes.len() <= mesh as usize {
+            dents.meshes.resize(mesh as usize + 1, NO_STREAM);
+        }
+        dents.meshes[mesh as usize] = dents.weights.len() as u32;
+        dents.weights.extend_from_slice(&words);
+        Ok(())
     }
 
     fn material(&mut self, m: &AgentMaterial) -> u32 {
@@ -544,7 +600,8 @@ impl Builder {
     /// UV islands can leave identical GPU vertices once the material is packed.
     /// Compare all vertex bytes, keeping both draw ranges and their triangle order.
     /// The original cook remains available for the far mesh and collision bounds.
-    fn compact_body(&mut self, body: &CookedBody, presets: Option<crate::automotive::Bindings>) -> u32 {
+    /// Returns the mesh and its old-to-new vertex map (`u32::MAX`: a vertex no triangle uses).
+    fn compact_body_remap(&mut self, body: &CookedBody, presets: Option<crate::automotive::Bindings>) -> (u32, Vec<u32>) {
         let mesh = self.body_with_presets(body, presets);
         let m = &self.lib.meshes[mesh as usize];
         let base = m.base_vertex as usize;
@@ -557,7 +614,7 @@ impl Builder {
         }
         self.lib.vertices.truncate(base);
         self.lib.vertices.extend_from_slice(&packed);
-        mesh
+        (mesh, remap)
     }
 
     fn tier(&mut self, t: &CookedTier, material: u32, skeleton: u32, joints: u32) -> u32 {
@@ -706,6 +763,11 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
             });
             h.update(format!("{stamp:?}").as_bytes());
         }
+    }
+    // (`--car-damage`) the dent weights and cages; nothing added without them.
+    if opts.car_damage {
+        h.update(b"car-damage-dents-v1");
+        h.update(include_bytes!("automotive/dent_stream.rs"));
     }
     h.update(include_bytes!("automotive.rs"));
     h.update(include_bytes!("automotive/surface.rs"));
@@ -1843,9 +1905,23 @@ pub fn cook_opts(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions
         }
         any
     });
+    // (`--car-damage`) each caged body's cage per level, as registration verified it (none when
+    // its cages are not fetched: drawn undented).
+    let dent_cages = |url: &str| -> Option<Vec<cages::Cage>> {
+        let root = cages_root.as_deref().filter(|_| opts.car_damage)?;
+        let files = cages.files(url);
+        if files.is_empty() || !files.iter().all(|f| f.at(root).is_some_and(|p| p.is_file())) {
+            return None;
+        }
+        files.iter().map(|f| f.read(root).and_then(|b| cages::Cage::parse(&b))).collect::<Result<Vec<_>>>().ok()
+    };
     for (id, lods) in &by_body {
         let body = &js.vehicles[id];
-        b.vehicle(id, lods, body.length_m as f32, body.wheel_radius_m as f32, opts, opts.studio_cars && id == "compactHatchSport");
+        let caged = body.lods.first().and_then(|l| dent_cages(&l.url));
+        b.vehicle_caged(id, lods, body.length_m as f32, body.wheel_radius_m as f32, opts, opts.studio_cars && id == "compactHatchSport", caged.as_deref());
+    }
+    if let Some(d) = &mut b.lib.dents {
+        d.meshes.resize(b.lib.meshes.len(), crate::automotive::dent_stream::NO_STREAM);
     }
 
     if opts.bicycle {
@@ -3072,6 +3148,7 @@ pub fn write_cache(path: &Path, lib: &Library) -> Result<()> {
             put(&mut payload, &hd.body_normal_bc5);
         }
     }
+    put_dents(&mut payload, lib.dents.as_ref());
     let digest = Sha256::digest(&payload);
     let mut out = Vec::with_capacity(payload.len() + 40);
     out.extend_from_slice(MAGIC);
@@ -3085,6 +3162,51 @@ pub fn write_cache(path: &Path, lib: &Library) -> Result<()> {
     std::fs::write(&tmp, &out)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
+}
+
+/// (tests) A library of one vehicle made through the compaction (`compact_body`), with its cages.
+#[cfg(test)]
+pub(crate) mod tests_support {
+    use super::*;
+    pub fn compact_vehicle(lods: &[CookedBody], cages: &[crate::automotive::cages::Cage]) -> Library {
+        let mut b = Builder { lib: Library::default(), mat_ids: HashMap::new() };
+        let levels = [lods.first().cloned(), lods.get(1).cloned(), lods.get(2).cloned()];
+        b.vehicle_caged("compacted", &levels, 4.0, 0.3, CookOptions::default(), true, Some(cages));
+        b.lib
+    }
+}
+
+/// (`--car-damage`) The dents' section of a cache (`Library::dents`), after the others.
+const DENTS_TAG: &[u8] = b"DNT1";
+
+fn put_dents(payload: &mut Vec<u8>, dents: Option<&crate::automotive::dent_stream::DentStream>) {
+    let Some(d) = dents else { return };
+    put(payload, DENTS_TAG);
+    put(payload, bytemuck::cast_slice(&d.meshes));
+    put(payload, bytemuck::cast_slice(&d.weights));
+    put(payload, &(d.models.len() as u32).to_le_bytes());
+    for m in &d.models {
+        let wheels: Vec<f32> = m.wheels.iter().flat_map(|w| [w.centre[0], w.centre[1], w.centre[2], w.radius, w.half_width]).collect();
+        put(payload, &m.model.to_le_bytes());
+        put(payload, bytemuck::cast_slice(&wheels));
+        put(payload, bytemuck::cast_slice(&m.points));
+    }
+}
+
+fn take_dents(payload: &[u8], at: &mut usize) -> Result<crate::automotive::dent_stream::DentStream> {
+    use crate::automotive::dent_stream::{DentModel, DentStream, WheelSolid};
+    let meshes = bytemuck::pod_collect_to_vec(take(payload, at)?);
+    let weights = bytemuck::pod_collect_to_vec(take(payload, at)?);
+    let n = u32::from_le_bytes(take(payload, at)?.try_into().map_err(|_| anyhow!("dent model count"))?);
+    let mut models = vec![];
+    for _ in 0..n {
+        let model = u32::from_le_bytes(take(payload, at)?.try_into().map_err(|_| anyhow!("dent model"))?);
+        let w: Vec<f32> = bytemuck::pod_collect_to_vec(take(payload, at)?);
+        ensure!(w.len() == 20, "dent wheels: {} numbers", w.len());
+        let wheels = std::array::from_fn(|i| WheelSolid { centre: [w[5 * i], w[5 * i + 1], w[5 * i + 2]], radius: w[5 * i + 3], half_width: w[5 * i + 4] });
+        models.push(DentModel { model, points: bytemuck::pod_collect_to_vec(take(payload, at)?), wheels });
+    }
+    Ok(DentStream { meshes, weights, models })
 }
 
 pub fn read_cache(path: &Path) -> Result<Library> {
@@ -3118,9 +3240,12 @@ pub fn read_cache(path: &Path) -> Result<Library> {
         atlases.push(Atlas { res, maps, bc, bc_levels });
     }
     let (mut hero_extra, mut morph_headers, mut morph_deltas, mut hd_heads) = (vec![], vec![], vec![], vec![]);
-    if at < payload.len() {
+    let mut dents = None;
+    while at < payload.len() {
         let tag = take(payload, &mut at)?;
-        if tag == b"HERO" || tag == b"HER2" {
+        if tag == DENTS_TAG {
+            dents = Some(take_dents(payload, &mut at)?);
+        } else if tag == b"HERO" || tag == b"HER2" {
             let has_body = tag == b"HER2";
             hero_extra = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
             morph_headers = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
@@ -3137,6 +3262,8 @@ pub fn read_cache(path: &Path) -> Result<Library> {
                 let body_normal_bc5 = if has_body { take(payload, &mut at)?.to_vec() } else { Vec::new() };
                 hd_heads.push(HdHeadLayer { res, bc_levels, head_albedo_bc3, head_normal_bc5, hair_albedo_bc3, hair_aux_bc3, body_albedo_bc3, body_normal_bc5, skin_aux_bc3: Vec::new(), wrinkle_normal_bc5: Vec::new(), body_res: 0 });
             }
+        } else {
+            break; // a section this build does not read
         }
     }
     Ok(Library {
@@ -3153,6 +3280,7 @@ pub fn read_cache(path: &Path) -> Result<Library> {
         morph_headers,
         morph_deltas,
         hd_heads,
+        dents,
         strand_grooms: Vec::new(),
         human_dna: None,
         generator: None,
@@ -3212,6 +3340,7 @@ pub fn write_hum1_cache(path: &Path, lib: &Library) -> Result<()> {
         put(&mut payload, gm.id.as_bytes());
         put(&mut payload, &crate::human_dna::write_eohair(gm));
     }
+    put_dents(&mut payload, lib.dents.as_ref());
     let digest = Sha256::digest(&payload);
     let mut out = Vec::with_capacity(payload.len() + 40);
     out.extend_from_slice(crate::human_dna::HUM1_MAGIC);
@@ -3297,6 +3426,7 @@ pub fn read_hum1_cache(path: &Path) -> Result<Library> {
         let blob = take(payload, &mut at)?;
         strand_grooms.push(crate::human_dna::parse_eohair(blob, id)?);
     }
+    let dents = if at < payload.len() && take(payload, &mut at)? == DENTS_TAG { Some(take_dents(payload, &mut at)?) } else { None };
     Ok(Library {
         vertices,
         indices,
@@ -3311,6 +3441,7 @@ pub fn read_hum1_cache(path: &Path) -> Result<Library> {
         morph_headers,
         morph_deltas,
         hd_heads,
+        dents,
         strand_grooms,
         human_dna,
         generator: None,
