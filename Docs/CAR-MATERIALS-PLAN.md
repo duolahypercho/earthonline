@@ -879,6 +879,80 @@ proof, in this order:
 11. **`--car-lamps` and `--car-wet` on in play** (the CM6 row's original
     ask), after the gate.
 
+### 7.2 CM7 shader work (after CM2)
+
+CM7's asset half is built (section 12): three tyre types' 4K tread and
+sidewall maps, every fleet tyre measured, and the wheels' records in
+`native/eo-agents/data/car-wheels.json` (CM2's record shape; constants
+`AG_CM7_*`). The shader half, behind `--car-wheel-master` (off: pixel-equal
+to today), is:
+
+1. **Bind the maps.** One `texture_2d_array` for each of the four maps
+   (tread normal, tread height/occlusion, sidewall normal, sidewall
+   height/occlusion), three layers (passenger, light truck, bus and truck).
+   Upload from mip 2 (1024 x 1024) down: at 0.5 m on a 4K screen a pixel
+   covers about 0.27 mm of tyre and a 1024 texel 0.2 mm, so the top two mips
+   are never sampled in play; the 4096 files stay the source for offline
+   renders. Normals as BC5 (x, y; z rebuilt), the other maps as BC7: 12
+   layers x 1.33 MB with mips, about 16 MB. The cook converts them; the
+   registration check (`automotive/treads.rs`) already proves the files.
+2. **Per-tyre table.** The cook writes, for each body, level and tyre, from
+   `vehicle-treads.json`: the type layer, `tread_face`, the band, the outer,
+   bead and two shoulder radii, `tread_tiles` and up to six knots, into a
+   storage buffer indexed by the instance's body and level. No GLB changes:
+   no shipped tyre has usable UVs (fleet-v3 and fleet-v4 have none; the two
+   studio hatches have UV0, but their tread faces are off), so every tyre
+   uses the cylindrical projection below.
+3. **Projection** (in `case 3u` of `agents_draw.wgsl`, in the wheel frame it
+   already builds: `q` from the pivot with steer undone, `tw` the spin
+   angle). Tread face (not `side`, inside the band, `rr` at the shoulder or
+   above): column = the knots' inverse of `q.x * sign(piv.x)` (mm), row =
+   `fract(tw * tread_tiles / 2pi)`. Sidewall (`side`, between bead and
+   shoulder): column = `fract(-tw / pi)` outboard and `fract(tw / pi)`
+   inboard (the size code reads left to right on both), row = (shoulder -
+   r) / (shoulder - bead). Tangent frame: tread x across the tyre, y around
+   it, z radial; sidewall x around the tyre, y radial out, z axial out.
+4. **Shade.** The normal map tilts `nb` (strength 1); occlusion (G) scales
+   the diffuse and specular of the rubber; the void mask (B) on the tread
+   adds no colour of its own (it gates wet water in grooves, CM3).
+   `ag_car_glyph`'s procedural lettering gives way to the sidewall's
+   lettering mask (B) when the switch is on.
+5. **Which level drops them.** LOD0 (to 22 m): both maps, normals fading
+   to none between 15 and 22 m. LOD1 (to 60 m): occlusion only, from mip
+   4 and below (a 200 mm tile covers about 9 pixels at 22 m in 1080p), no
+   normals. LOD2 and the box: none (the tyre is a few pixels).
+6. **Wear and wear bars.** CM3's car state gives tread left (mm). The
+   height map is cut to it: `h' = min(h, left / new_depth)`, flattening the
+   land into the grooves; the bars (A) rise to `AG_CM7_TWI_MM` on
+   `AG_CM7_TWI_COUNT` tiles a turn (every `tread_tiles / 6`th tile). At
+   1.6 mm left the bars meet the land.
+7. **Bloom.** The sidewall's albedo moves from `AG_CM7_RUBBER_NEW` to
+   `AG_CM7_TYRE_BLOOM` with CM3's age; the tread's contact band stays new
+   (the road wears bloom off).
+8. **Brakes.** `car/brake/<class>` (each body's in the list) holds sourced
+   rotor and caliper sizes. The fleet's discs are modelled (fleet-v4 sedan:
+   400 mm front, a midsize car's is 305 mm), so the shader cannot fix their
+   size: rebuilding the discs is an asset change for the owner to approve
+   (section 9). The shader reads the records' finish only. It extends the
+   procedural 4K rotor and caliper textures already on main
+   (`native/eo-render/src/agents/rotor.rs`, `caliper.rs`) and their branch
+   in `ag_wheel_finish`; it does not redraw them. Their numbers are
+   `car/brake/rotor-texture` and `car/brake/caliper-texture`, each with
+   today's value in its note. Behind `--car-wheel-master` the measured ones
+   replace today's: the swept track starts at 0.57 of the disc radius at
+   the front and 0.653 at the rear (`AG_CM7_ROTOR_TRACK_IN`; today 0.514 for
+   every disc), rust is 0.181, 0.057, 0.017 at roughness 1.0
+   (`AG_CM7_ROTOR_RUST`, `AG_CM7_ROTOR_RUST_ROUGH`; today 0.125, 0.056,
+   0.024 and only 0.21 of stain added), and iron's F0 is
+   `AG_CM7_ROTOR_IRON`. The bake keeps the swept ring clean (a driven car);
+   a parked-and-wet input rusts it like the hat (`AG_CM7_ROTOR_PARKED_WET`)
+   until the first stops. Floating calipers, most of the fleet, are plated
+   cast iron, not enamel: a second caliper finish beside the enamel, which
+   stays for fixed aluminium calipers.
+9. **Proof.** Pixel-equal with the switch off; the contact sheet's views
+   matched in game at 1, 5 and 15 m beside approved tyre photographs; a
+   bench of the tyre branch (two extra samples a tyre pixel at LOD0).
+
 ## 8. Proof and the gate
 
 - **Matched captures** per step: the car card, cards 5 and 6, and a drive
@@ -1424,7 +1498,12 @@ and stays out of this plan (decision 9).
 | CM3 preview, what is wrong | Three rounds; the first two led to the record changes in `70d9d2e54` (blotchy dust, prints on the bonnet, centimetre spot blotches, speckled clear-coat failure). Still wrong beside the photographs: (1) failed clear coat reads as grey patches spread over the whole top; photographs show a uniform chalky fade on single-stage paint and peel starting at edges, so chalk should be stronger and peel rarer and edge-led. (2) Headlamp lenses go opaque brown; photographs keep them translucent and glossy while yellow. (3) No wiper arcs on the windscreen, and dust on glass catches the sky as a bright band. (4) No run-off streaks under windows and door seams; the streaks sit only in the low film band. (5) Swirls and dings do not show (no anisotropic glint, no placed dents: both are shader work). (6) The preview's sky is flat, so paint sheen differences read weakly. The preview forces a failing clear coat on every 15-year car (draw 0.02); in the fleet, among paint that is not dark, about 16 % of 1989-2004 cars and 5 % of later ones have failed by 15 years. The visual gate's verdict stays **REJECT** |
 | CM3 open | Estimates to measure in the shader stage: the role vectors, tiles, film top and falloff, spot and print caps, chip lifetime density, ding and scuff rates, peel share, clear-coat spread, trim and lens fade. The DMV tail before 2012 is a geometric fit. The wash model gives about 15 washes a year against the survey's 13.6. Swirls reach 0.54 at 3 years, likely fast (one wash a cycle is an estimate). Rain spots and prints may read strong at 30 days. Nothing was generated with an image model |
 | CM3 next | The shader stage (section 6.5's list) after CM2 lands its record-to-WGSL path |
-| Next | The shader halves now that CM2's records are in: CM3 (age and dirt), CM4 (paint), CM5 (glass), CM6 (lamps, section 7.1), CM7 (wheels), CM8's masks in the shader, CM9 (stickers, section 6.3) and CM11's drawing (section 11.4), each behind its switch and pixel-equal when off. CM1's owed `car_split` A/B once the shared engine's build-reads probe records builder toggles. Owner decisions 2, 3, 8 and 10, and Display P3 output (CM6). The switch registry is rebuilt once, before any PR |
+| CM7 built (asset half) | Branch `vehicles/car-materials-cm7`. The wheels' records in `native/eo-agents/data/car-wheels.json` (CM2's record shape, 23 records: the three tyre types' tread and sidewall designs, the wear bars, the rubber new and bloomed, 13 brake classes, and the numbers of main's procedural rotor and caliper textures with measured replacements; every number cited or "estimate, measured in CM7"). Three generic tyre types (passenger, light truck, bus and truck), each with a 4096 x 4096 tread map and sidewall map (normal; height, occlusion, void or lettering, wear bar or rib), drawn from those records (original patterns, no maker's tread; the sidewall carries ribs and the size code only) and baked by `scripts/assets/enhance-vehicles/build_treads.py` in Blender 4.5.3. Every shipped body (fleet-v3 21, fleet-v4 10, studio 5) has its tyres measured on LOD0 and LOD1 into `vehicle-treads.json`: radii, band, modelled grooves, tiles around and the knots that lay the map's grooves on the modelled ones. Off-repo as CM8: `external/vehicle-treads/` (or `EO_VEHICLE_TREADS_ROOT`), the asset store by SHA-256. Registration (`automotive/treads.rs`) refuses a body measured on another build or a type's maps present but wrong; unfetched maps leave one note a type. No shader reads them: the game draws as before |
+| CM7 measured | The tread face takes the map on 12 bodies: fleet-v4's ten (3 modelled grooves about 3.2 to 3.8 mm deep, 49 mm apart, laid on the map's 3) and fleet-v3's bus and box truck (4 grooves, the map's 4). It stays off on the other 24: fleet-v3's cars and van model 4 grooves 44 mm wide and 8 mm deep (the passenger and light-truck maps have 3), the pickup and the studio cars model a tread pattern. Void ratio: passenger 23.9 %, light truck 34.6 %, bus 22.0 %, inside the sourced ranges (20 to 45 % all-season, 20 to 25 % rib truck) |
+| CM7 cost | 18.0 MB in the store (12 PNGs), nothing large in Git (the list 0.18 MB, provenance 0.02 MB, the records 0.06 MB); GLBs unchanged; a bake takes about 5 minutes (two Blender jobs of 16 threads) and gives the same bytes each time |
+| CM7 proof | A Blender contact sheet (Cycles; sun 35 degrees up, raking the outboard sidewall; the front wheel turned out 20 degrees as parked; rubber at the records' new colour and roughness 0.7): each type on a fleet body (fleet-v4 sedan, fleet-v4 van, fleet-v3 bus) with and without the maps, the sidewall at 1.2 m and the tread at 1, 5 and 15 m (`~/Code/earth/car-materials-evidence/cm7/sheet/cm7-contact-sheet.png`). At 1 m the maps lay the notches, blocks and sipes on the modelled grooves, and the sidewall's ribs, serrations and size code reading round the tyre with the letters' tops outward; at 5 m only the lateral grooves show; at 15 m nothing differs, which is why LOD1 keeps occlusion only and LOD2 nothing. Seen wrong: the rubber reads mid-grey, near the asphalt (the sheet's flat sky lights the rough lobe; its light is not the game's); diagonal strokes on the bus's ribs come from the render's per-corner coordinates on its 32-sided tyre (the shader projects per pixel); the zig-zag sipes read as bent lines (4 segments); the sidewall's texels are 0.23 mm round the tyre and 0.02 mm across it. Maps from three bakes are byte-identical. No game capture: no shader reads the maps. REJECT stands until CM7's shader half matches tyre photographs |
+| CM7 next | The shader work of section 7.2 after CM2; the owner's call on rebuilding the fleet's brake discs at the recorded sizes and on fleet-v3's four-groove tyres (a four-groove passenger map, or tread off as now) |
+| Next | The shader halves now that CM2's records are in: CM3 (age and dirt), CM4 (paint), CM5 (glass), CM6 (lamps, section 7.1), CM7 (wheels, section 7.2), CM8's masks in the shader, CM9 (stickers, section 6.3) and CM11's drawing (section 11.4), each behind its switch and pixel-equal when off. CM1's owed `car_split` A/B once the shared engine's build-reads probe records builder toggles. Owner decisions 2, 3, 8 and 10, and Display P3 output (CM6). The switch registry is rebuilt once, before any PR |
 
 ## References
 

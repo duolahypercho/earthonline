@@ -103,13 +103,18 @@ fn a_fleet_v4_body_draws_without_its_masks_and_refuses_wrong_ones() {
         eo_agents::library::cook_opts(&copy, &js, &PeopleSource::Off, &eo_agents::motion::MotionRoots::default(), opts).expect("library")
     };
     // Nothing fetched: drawn, with one masks note and nothing blocked (the copy has no cages
-    // either: their note is the CM11 test's).
+    // or tread maps either: their notes are the CM11 and CM7 tests').
     let masks_notes = |l: &eo_agents::library::Library| l.meta.vehicle_notes.iter().filter(|n| n.starts_with("masks")).cloned().collect::<Vec<_>>();
     let without = cook();
     assert!(without.model("sedan").is_some(), "{:?}", without.meta.missing);
     assert!(without.meta.missing.is_empty(), "{:?}", without.meta.missing);
     assert_eq!(masks_notes(&without).len(), 1, "{:?}", without.meta.vehicle_notes);
     assert!(masks_notes(&without)[0].starts_with("masks not fetched: /assets/vehicles/fleet-v4/sedan-lod0.glb"));
+    assert!(
+        without.meta.vehicle_notes.iter().any(|n| n.starts_with("treads not fetched: the passenger tyres of 1 body are")),
+        "{:?}",
+        without.meta.vehicle_notes
+    );
     let Some(fetched) = masks::root(&root).filter(|r| r.join("fleet-v4/sedan-lod0.masks.png").is_file() && r.join("fleet-v4/coupe-lod0.masks.png").is_file()) else {
         std::fs::remove_dir_all(&copy).ok();
         eprintln!("vehicle masks are not fetched in this checkout; the present and wrong cases skipped");
