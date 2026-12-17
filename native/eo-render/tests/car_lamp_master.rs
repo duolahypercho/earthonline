@@ -155,6 +155,7 @@ fn car_lamp_master_lamps_read_back_inside_j578_red() {
             let name = format!("{stack}-{hour}h");
             assert!(differing(&on[n], &on2[n]).is_empty(), "{name}: on draws the same bytes twice");
             if let Ok(dir) = std::env::var("EO_CAR_LAMP_FRAMES_SAVE") {
+                std::fs::create_dir_all(&dir).unwrap();
                 std::fs::write(std::path::Path::new(&dir).join(format!("{name}-on.hdr")), &on[n]).unwrap();
             }
             let moved = differing(&off[n], &on[n]);
