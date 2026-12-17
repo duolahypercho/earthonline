@@ -905,73 +905,8 @@ fn rs_photo_sky(rgb: vec3<f32>, ray: vec3<f32>) -> vec3<f32> {
     return c;
 }
 
-// sf:CAR_LAMP_MASTER+
-/// (`--car-lamp-master`) Linear Rec.709 to Oklab and back (Ottosson 2020, his matrices).
-fn rs_lamp_oklab(c: vec3<f32>) -> vec3<f32> {
-    let lms = mat3x3<f32>(
-        vec3<f32>(0.4122214708, 0.2119034982, 0.0883024619),
-        vec3<f32>(0.5363325363, 0.6806995451, 0.2817188376),
-        vec3<f32>(0.0514459929, 0.1073969566, 0.6299787005),
-    ) * c;
-    let q = sign(lms) * pow(abs(lms), vec3<f32>(1.0 / 3.0));
-    return mat3x3<f32>(
-        vec3<f32>(0.2104542553, 1.9779984951, 0.0259040371),
-        vec3<f32>(0.7936177850, -2.4285922050, 0.7827717662),
-        vec3<f32>(-0.0040720468, 0.4505937099, -0.8086757660),
-    ) * q;
-}
-
-fn rs_lamp_oklab_inv(lab: vec3<f32>) -> vec3<f32> {
-    let q = mat3x3<f32>(
-        vec3<f32>(1.0, 1.0, 1.0),
-        vec3<f32>(0.3963377774, -0.1055613458, -0.0894841775),
-        vec3<f32>(0.2158037573, -0.0638541728, -1.2914855480),
-    ) * lab;
-    return mat3x3<f32>(
-        vec3<f32>(4.0767416621, -1.2684380046, -0.0041960863),
-        vec3<f32>(-3.3077115913, 2.6097574011, -0.7034186147),
-        vec3<f32>(0.2309699292, -0.3413193965, 1.7076147010),
-    ) * (q * q * q);
-}
-
-/// (`--car-lamp-master`, CM6 item 4) A colour out of Rec.709 (a lamp's SAE J578 red or
-/// amber, car_lamp_master.rs `emitted`) brought onto Rec.709's edge at its own Oklab
-/// lightness and hue, its chroma cut to the most the edge holds (car_lamp_master.rs
-/// `into_709` is the CPU mirror). Clamping each channel at 0 instead lifts J578 red's
-/// luminance 14% and turns J578 amber's hue 7 degrees to orange; a straight line to the
-/// white point turns the red pink. The scene's first per-channel clamp on the way out: the
-/// resolve, the temporal filters, bloom and every finish after it see the mapped colour.
-/// (Display P3 output, plan 7.1 item 5, moves the edge.)
-fn rs_lamp_into_709(c: vec3<f32>) -> vec3<f32> {
-    if (!(min(c.r, min(c.g, c.b)) < 0.0)) {
-        return c;
-    }
-    let lab = rs_lamp_oklab(c);
-    if (!(lab.x > 0.0)) {
-        return vec3<f32>(0.0);
-    }
-    var lo = 0.0;
-    var hi = 1.0;
-    for (var i = 0; i < 20; i = i + 1) {
-        let s = 0.5 * (lo + hi);
-        let t = rs_lamp_oklab_inv(vec3<f32>(lab.x, lab.yz * s));
-        if (min(t.r, min(t.g, t.b)) >= 0.0) {
-            lo = s;
-        } else {
-            hi = s;
-        }
-    }
-    return max(rs_lamp_oklab_inv(vec3<f32>(lab.x, lab.yz * lo)), vec3<f32>(0.0));
-}
-// sf:end
-
 fn rs_scene(p: vec2<i32>, dims: vec2<i32>, vol: vec4<f32>) -> vec3<f32> {
     let c = textureLoad(rs_hdr, clamp(p, vec2<i32>(0), dims - 1), 0).rgb;
-// sf:CAR_LAMP_MASTER+
-    if (any(c < vec3<f32>(0.0))) {
-        return rs_lamp_into_709(c) * vol.a + vol.rgb;
-    }
-// sf:end
     return max(c, vec3<f32>(0.0)) * vol.a + vol.rgb;
 }
 
