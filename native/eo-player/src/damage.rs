@@ -190,6 +190,15 @@ pub struct DamageHit {
     pub tick: u32,
     /// How many hits this entry holds (1 until one merges into it).
     pub hits: u16,
+    /// (CM11's marks) How far the other surface slid across this car at the contact over the
+    /// hit, in this car's own frame, m: the sum over the hit's steps of the other surface's
+    /// velocity there relative to this car, its part along the push taken out, times the step.
+    /// A scuff's scratches run along it (zero: a straight push, no slide).
+    pub slide: [f32; 3],
+    /// (CM11's marks) Whom it was with: the other car's key in this book (`WORLD_KEY`: the
+    /// fixed world), for the paint it leaves; None where it is not known (a record off the
+    /// wire). Of a merged entry, the bigger hit's.
+    pub other: Option<u64>,
 }
 
 /// One car's record.
@@ -230,6 +239,8 @@ impl DamageRecord {
                 h.closing_mps = h.closing_mps.max(hit.closing_mps);
                 if eb > ea {
                     h.other_kg = hit.other_kg;
+                    h.slide = hit.slide;
+                    h.other = hit.other;
                 }
                 h.tick = h.tick.max(hit.tick);
                 h.hits = h.hits.saturating_add(hit.hits);
@@ -329,6 +340,10 @@ pub struct PairStep {
     pub closing_mps: f64,
     /// The kinetic energy the pair lost to the normal impulse in this step, J.
     pub energy_j: f64,
+    /// (CM11's marks) How far the other surface slid across each car at the contact this
+    /// step, in that car's own frame (its relative velocity there, the part along the push
+    /// taken out, times the step), m.
+    pub slide: [DVec3; 2],
 }
 
 impl PairStep {
@@ -349,6 +364,8 @@ struct Episode {
     closing_mps: f64,
     weighted_point: [DVec3; 2],
     weighted_inward: [DVec3; 2],
+    /// Each car's slide summed over the window's steps (`PairStep::slide`).
+    slide: [DVec3; 2],
 }
 
 /// The record of every car the authoritative side has seen hit: the open windows of contact,
@@ -415,6 +432,7 @@ impl DamageBook {
                 e.cars = [b, a];
                 e.weighted_point.swap(0, 1);
                 e.weighted_inward.swap(0, 1);
+                e.slide.swap(0, 1);
             }
             self.open.insert((e.cars[0].key, e.cars[1].key), e);
         }
@@ -449,6 +467,7 @@ impl DamageBook {
             closing_mps: 0.0,
             weighted_point: [DVec3::ZERO; 2],
             weighted_inward: [DVec3::ZERO; 2],
+            slide: [DVec3::ZERO; 2],
         });
         e.cars = [step.cars[i], step.cars[j]];
         e.energy_j += step.energy_j;
@@ -456,6 +475,7 @@ impl DamageBook {
         for (slot, k) in [(0, i), (1, j)] {
             e.weighted_point[slot] += step.point[k] * step.energy_j;
             e.weighted_inward[slot] += step.inward[k] * step.energy_j;
+            e.slide[slot] += step.slide[k];
         }
         if !(step.energy_j > 0.0) {
             return;
@@ -543,6 +563,8 @@ impl DamageBook {
                 other_kg: other.mass_kg as f32,
                 tick: e.first,
                 hits: 1,
+                slide: e.slide[k].as_vec3().to_array(),
+                other: Some(other.key),
             };
             let r = self.record(me.key, me.mass_kg, e.first);
             r.add_hit(hit);
@@ -806,15 +828,19 @@ fn measure(physics: &PhysicsWorld, pair: &ContactPair, (n1, s1): (&Named, &Befor
     let width = f64::from((hi - lo).max(0.0));
     let at = DVec3::from(at.to_array().map(f64::from));
     let normal = DVec3::from(normal.to_array().map(f64::from));
-    let local = |named: &Named, inward: DVec3| -> Option<(DVec3, DVec3)> {
+    // the other surface's slide across each car this step (world frame): their relative
+    // velocity at the contact, the part along the push taken out
+    let rel = DVec3::from((v2 - v1).to_array().map(f64::from));
+    let slid = (rel - normal * rel.dot(normal)) * FIXED_STEP_S;
+    let local = |named: &Named, inward: DVec3, slide: DVec3| -> Option<(DVec3, DVec3, DVec3)> {
         let b = physics.bodies.get(named.body)?;
         let t = DVec3::from(b.translation().to_array().map(f64::from));
         let r = DQuat::from_array(b.rotation().to_array().map(f64::from)).inverse();
-        Some((model_point(r * (at - t), named.half_height), r * inward))
+        Some((model_point(r * (at - t), named.half_height), r * inward, r * slide))
     };
     // The first body is pushed along -normal, the second along +normal.
-    let (p1, d1) = local(n1, -normal)?;
-    let (p2, d2) = local(n2, normal)?;
+    let (p1, d1, s1) = local(n1, -normal, slid)?;
+    let (p2, d2, s2) = local(n2, normal, -slid)?;
     Some(PairStep {
         cars: [n1.car, n2.car],
         point: [p1, p2],
@@ -823,6 +849,7 @@ fn measure(physics: &PhysicsWorld, pair: &ContactPair, (n1, s1): (&Named, &Befor
         impulse_ns: p,
         closing_mps: u,
         energy_j: energy,
+        slide: [s1, s2],
     })
 }
 
@@ -862,7 +889,10 @@ fn measure_world(physics: &PhysicsWorld, pair: &ContactPair, (n, s): (&Named, &B
     }
     let com = s.mprops.world_com;
     // Closing: the car's velocity into the push (the world does not move).
-    let closing = -(s.linvel + s.angvel.cross(at - com)).dot(push);
+    let v = s.linvel + s.angvel.cross(at - com);
+    let closing = -v.dot(push);
+    // the world's slide across the car: the car's velocity there, reversed, off the push
+    let slid = DVec3::from((-(v + push * closing)).to_array().map(f64::from)) * FIXED_STEP_S;
     let k = inverse_mass_at(&s.mprops, com, at, push);
     let (p, u, k) = (f64::from(impulse), f64::from(closing), f64::from(k));
     let energy = if u > PRESS_SPEED_MPS { (p * u - 0.5 * k * p * p).max(0.0) } else { 0.0 };
@@ -881,6 +911,7 @@ fn measure_world(physics: &PhysicsWorld, pair: &ContactPair, (n, s): (&Named, &B
         impulse_ns: p,
         closing_mps: u,
         energy_j: energy,
+        slide: [r * slid, DVec3::ZERO],
     })
 }
 
@@ -910,5 +941,7 @@ pub fn peer_step(
         impulse_ns: f64::from(hit.magnitude),
         closing_mps: f64::from(hit.closing),
         energy_j: if f64::from(hit.closing) > PRESS_SPEED_MPS { hit.energy_j() } else { 0.0 },
+        // (the server's contact carries no slide: its scuffs are drawn without one)
+        slide: [DVec3::ZERO; 2],
     })
 }

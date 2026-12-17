@@ -6,9 +6,11 @@
 //! Layout (little endian): u8 `CAR_DAMAGE`, u32 network id, u16 rev, u32 touched step, f32
 //! mass (kg), u8 hits, u8 dents; each hit: point 3 x i16 (mm, the car's own frame), push
 //! 3 x i8 (/127), f32 energy (J), u16 closing speed (cm/s), u16 other mass (kg), u32 step,
-//! u16 hits merged; each dent: u32 step, point 3 x i16 (mm), push 3 x i8, f32 energy (J),
-//! u16 width (mm), f32 depth (m), f32 radius (m), u16 crush zone (mm). Every client decodes
-//! the same bytes to the same record.
+//! u8 hits merged (255 and more: 255), slide 3 x i8 (2 cm, to 2.54 m; CM11's scuffs run along
+//! it); each dent: u32 step, point 3 x i16 (mm), push 3 x i8, f32 energy (J), u16 width (mm),
+//! f32 depth (m), f32 radius (m), u16 crush zone (mm). Every client decodes the same bytes to
+//! the same record. Not sent: whom a hit was with (`DamageHit::other`, a world's own key; a
+//! client draws an online car's scuffs without the other car's paint).
 
 use crate::bits::{ByteReader, PutLe};
 use crate::proto::msg;
@@ -18,7 +20,9 @@ use eo_player::tuning::FIXED_STEP_S;
 use glam::DVec3;
 
 const HEADER_BYTES: usize = 1 + 4 + 2 + 4 + 4 + 1 + 1;
-const HIT_BYTES: usize = 6 + 3 + 4 + 2 + 2 + 4 + 2;
+const HIT_BYTES: usize = 6 + 3 + 4 + 2 + 2 + 4 + 1 + 3;
+/// The slide's unit on the wire, m.
+const SLIDE_M: f64 = 0.02;
 const DENT_BYTES: usize = 4 + 6 + 3 + 4 + 2 + 4 + 4 + 2;
 /// The largest message: a full record.
 pub const MAX_BYTES: usize = HEADER_BYTES + MAX_HITS_PER_CAR * HIT_BYTES + MAX_DENTS_PER_CAR * DENT_BYTES;
@@ -55,6 +59,14 @@ fn dir(r: &mut ByteReader) -> Option<DVec3> {
     Some(DVec3::from(v).normalize_or_zero())
 }
 
+fn slide(r: &mut ByteReader) -> Option<[f32; 3]> {
+    let mut v = [0.0; 3];
+    for c in &mut v {
+        *c = (f64::from(r.u8().ok()? as i8) * SLIDE_M) as f32;
+    }
+    Some(v)
+}
+
 /// The message for car `id`'s record (its first `MAX_HITS_PER_CAR` hits and
 /// `MAX_DENTS_PER_CAR` dents, all a record holds).
 pub fn write(id: u32, r: &DamageRecord) -> Vec<u8> {
@@ -74,7 +86,10 @@ pub fn write(id: u32, r: &DamageRecord) -> Vec<u8> {
         m.put_u16((h.closing_mps * 100.0).round().clamp(0.0, 65535.0) as u16);
         m.put_u16(h.other_kg.round().clamp(0.0, 65535.0) as u16);
         m.put_u32(h.tick);
-        m.put_u16(h.hits);
+        m.put_u8(h.hits.min(255) as u8);
+        for v in h.slide {
+            m.put_u8((f64::from(v) / SLIDE_M).round().clamp(-127.0, 127.0) as i8 as u8);
+        }
     }
     for d in dents {
         m.put_u32((d.time_s / FIXED_STEP_S).round().max(0.0) as u32);
@@ -111,7 +126,9 @@ pub fn read(m: &[u8]) -> Option<(u32, DamageRecord)> {
             closing_mps: f32::from(r.u16().ok()?) / 100.0,
             other_kg: f32::from(r.u16().ok()?),
             tick: r.u32().ok()?,
-            hits: r.u16().ok()?,
+            hits: u16::from(r.u8().ok()?),
+            slide: slide(&mut r)?,
+            other: None,
         });
     }
     for _ in 0..nd {
@@ -144,7 +161,9 @@ mod tests {
             closing_mps: 4.15,
             other_kg: 1575.0,
             tick: 61 + k as u32,
-            hits: 1,
+            hits: 1 + 300 * (k == 1) as u16,
+            slide: [0.42 - 0.1 * k as f32, -0.03, 0.0],
+            other: None,
         };
         let dent = |k: usize| Dent {
             time_s: (61 + k) as f64 * FIXED_STEP_S,
@@ -189,8 +208,10 @@ mod tests {
             for k in 0..3 {
                 assert!((a.point[k] - b.point[k]).abs() <= 0.0005 && (a.dir[k] - b.dir[k]).abs() <= 0.01);
             }
-            assert_eq!((a.energy_j, a.other_kg, a.tick, a.hits), (b.energy_j, b.other_kg, b.tick, b.hits));
+            assert_eq!((a.energy_j, a.other_kg, a.tick, a.hits.min(255)), (b.energy_j, b.other_kg, b.tick, b.hits));
             assert!((a.closing_mps - b.closing_mps).abs() <= 0.005);
+            assert!((0..3).all(|k| (a.slide[k] - b.slide[k]).abs() <= 0.5 * SLIDE_M as f32 + 1e-6), "{:?} -> {:?}", a.slide, b.slide);
+            assert_eq!(b.other, None, "whom it was with is not sent");
         }
         for (a, b) in sent.dents.iter().zip(&got.dents) {
             assert!((a.time_s - b.time_s).abs() < 1e-9);

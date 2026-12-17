@@ -109,9 +109,15 @@ impl Scene {
     /// Drive the striker at `kmh` along +z into the parked car; the closing velocity at the
     /// step of first contact, and the first window's measured loss once it has closed.
     fn strike(&mut self, kmh: f64, steps: usize) -> Strike {
+        self.strike_across(kmh, 0.0, steps)
+    }
+
+    /// `strike`, the striker's velocity turned `across` radians toward +x (it crabs: the body
+    /// keeps its heading).
+    fn strike_across(&mut self, kmh: f64, across: f64, steps: usize) -> Strike {
         let body = self.player.vehicles[0].body;
         let v = self.linvel(body);
-        let go = DVec3::new(0.0, v.y, kmh / 3.6);
+        let go = DVec3::new(across.sin() * kmh / 3.6, v.y, across.cos() * kmh / 3.6);
         self.world.physics.bodies[body].set_linvel(go.as_vec3().to_array().into(), true);
         let mut out = Strike { closing: None, energy_j: 0.0, at: [DVec3::ZERO; 2], dir: [DVec3::ZERO; 2] };
         let pair = (PARKED, STRIKER);
@@ -236,6 +242,69 @@ fn car_damage_sedan_into_parked_sedan_writes_one_entry_per_car_over_the_bumper_t
             }
         }
     }
+}
+
+/// (CM11's marks) Each entry knows whom it was with and how far the other surface slid across
+/// the car: a head-on push slides only up the face (the bumpers' dive, a few centimetres), a
+/// glancing corner hit across it too. (Measured: the cars part within a few steps, so a hit's
+/// slide is centimetres; a long scrape needs a contact held while the cars pass.)
+#[test]
+fn car_damage_records_the_slide_and_whom_it_was_with() {
+    let slide = |h: &DamageHit| DVec3::from(h.slide.map(f64::from));
+    let mut s = scene(Place::Front, DamageMode::Record, false);
+    s.strike(15.0, 360);
+    let book = &s.world.damage.book;
+    let (parked, striker) = (book.get(PARKED).unwrap().hits[0], book.get(STRIKER).unwrap().hits[0]);
+    assert_eq!((parked.other, striker.other), (Some(STRIKER), Some(PARKED)));
+    let head_on = slide(&parked).length().max(slide(&striker).length());
+    let head_on_across = f64::from(parked.slide[0].abs().max(striker.slide[0].abs()));
+    let mut s = scene(Place::Corner, DamageMode::Record, false);
+    s.strike_across(15.0, 25f64.to_radians(), 360);
+    let book = &s.world.damage.book;
+    let (parked, striker) = (book.get(PARKED).unwrap().hits[0], book.get(STRIKER).unwrap().hits[0]);
+    let (sp, ss) = (slide(&parked), slide(&striker));
+    println!("head-on at 15 km/h: slid {head_on:.3} m ({head_on_across:.4} across); a corner hit 25 degrees across: the parked car {sp:.3?} m ({:.3}), the striker {ss:.3?} m ({:.3})", sp.length(), ss.length());
+    assert!(head_on < 0.05 && head_on_across < 0.01, "a straight push slides little, and not across: {head_on} m");
+    assert!(sp.x.abs() > 0.02 && sp.x.abs() > 4.0 * head_on_across, "the glancing hit slides across the parked car's face: {sp:?}");
+    let s = into_the_world(2.0, 15.0).0;
+    let wall = s.world.damage.book.get(STRIKER).unwrap().hits[0];
+    assert_eq!(wall.other, Some(WORLD_KEY), "a wall's hit is the world's");
+}
+
+/// (evidence, CM11's marks) The fixture's records with the drawn model's chassis, both cars', at
+/// 4, 15 and 50 km/h at the front, a corner and the side, into `EO_CAR_MARKS_RECORDS` (JSON:
+/// eo-app's `marks_fixture_blocks` makes the cars' blocks of them). Nothing without it.
+#[test]
+fn car_damage_marks_fixture_records() {
+    let Ok(path) = std::env::var("EO_CAR_MARKS_RECORDS") else {
+        eprintln!("car damage: EO_CAR_MARKS_RECORDS not set; no records written");
+        return;
+    };
+    let v3 = |v: [f32; 3]| serde_json::json!(v);
+    let d3 = |v: DVec3| serde_json::json!(v.to_array());
+    let mut rows = vec![];
+    for kmh in [4.0, 15.0, 50.0] {
+        for place in [Place::Front, Place::Corner, Place::Side] {
+            let mut s = scene(place, DamageMode::Record, true);
+            s.strike(kmh, 360);
+            for (car, key, other) in [("striker", STRIKER, "parked"), ("parked", PARKED, "striker")] {
+                let Some(r) = s.world.damage.book.get(key) else { continue };
+                let hits: Vec<_> = r
+                    .hits
+                    .iter()
+                    .map(|h| serde_json::json!({ "point": v3(h.point), "dir": v3(h.dir), "energy_j": h.energy_j, "closing_mps": h.closing_mps, "other_kg": h.other_kg, "tick": h.tick, "hits": h.hits, "slide": v3(h.slide) }))
+                    .collect();
+                let dents: Vec<_> = r
+                    .dents
+                    .iter()
+                    .map(|d| serde_json::json!({ "time_s": d.time_s, "point": d3(d.point), "inward": d3(d.inward), "energy_j": d.energy_j, "width_m": d.width_m, "depth_m": d.depth_m, "radius_m": d.radius_m, "zone_m": d.zone_m }))
+                    .collect();
+                println!("{place:?} {kmh} km/h, {car}: {} entr(ies), {} dent(s)", hits.len(), dents.len());
+                rows.push(serde_json::json!({ "place": format!("{place:?}"), "kmh": kmh, "car": car, "other": other, "mass_kg": r.mass_kg, "hits": hits, "dents": dents }));
+            }
+        }
+    }
+    std::fs::write(&path, serde_json::to_vec_pretty(&rows).unwrap()).unwrap();
 }
 
 #[test]

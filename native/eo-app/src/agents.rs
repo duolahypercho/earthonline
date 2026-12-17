@@ -3162,7 +3162,7 @@ fn damage_marks(slots: &[eo_agents::feed::VehicleSlot], book: &eo_player::damage
     }
     for slot in slots {
         let Some(r) = book.get(slot.id) else { continue };
-        dents::record_marks(r, slot.index as u32, out);
+        dents::record_marks(r, slot.index as u32, |_| 0, out); // (no paint: the blocks carry it, `DentCars`)
     }
 }
 
@@ -6765,7 +6765,7 @@ mod tests {
         use eo_agents::feed::{DamageMark, MARK_DENT, MARK_SCUFF, VehicleSlot};
         use eo_player::damage::{DamageBook, DamageHit, DamageRecord};
         assert_eq!(std::mem::size_of::<DamageMark>(), 64, "a GPU-friendly stride");
-        let hit = DamageHit { point: [0.1, 0.5, 2.4], dir: [0.0, 0.0, -1.0], energy_j: 6645.0, closing_mps: 4.15, other_kg: 1575.0, tick: 61, hits: 1 };
+        let hit = DamageHit { point: [0.1, 0.5, 2.4], dir: [0.0, 0.0, -1.0], energy_j: 6645.0, closing_mps: 4.15, other_kg: 1575.0, tick: 61, hits: 1, slide: [0.2, 0.0, 0.0], other: Some(5) };
         let dent = eo_player::crash_marks::Dent {
             time_s: 1.0,
             point: glam::DVec3::new(0.1, 0.5, 2.4),
@@ -6782,7 +6782,7 @@ mod tests {
         let mut marks = vec![DamageMark::default(); 5];
         damage_marks(&slots, &book, &mut marks);
         assert_eq!(marks.len(), 2, "the hit and the dent of car 17, nothing for car 18");
-        assert_eq!((marks[0].instance, marks[0].kind, marks[0].point, marks[0].energy_j), (3, MARK_SCUFF, hit.point, 6645.0));
+        assert_eq!((marks[0].instance, marks[0].kind, marks[0].point, marks[0].energy_j, marks[0].slide), (3, MARK_SCUFF, hit.point, 6645.0, hit.slide));
         assert_eq!((marks[1].instance, marks[1].kind, marks[1].depth_m, marks[1].radius_m, marks[1].zone_m), (3, MARK_DENT, 0.031, 1.55, 0.71));
         assert_eq!(marks[1].dir, [0.0, 0.0, -1.0]);
         damage_marks(&slots, &DamageBook::default(), &mut marks);

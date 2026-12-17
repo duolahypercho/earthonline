@@ -1,5 +1,7 @@
-//! (`--car-damage`, CM11's drawing; Docs/CAR-MATERIALS-PLAN.md 11.4) The dented cars drawn this
-//! frame and each one's block of cage offsets for the vertex stage (eo-render agents_dents.rs).
+//! (`--car-damage`, CM11's drawing; Docs/CAR-MATERIALS-PLAN.md 11.4) The dented and scuffed cars
+//! drawn this frame and each one's block: cage offsets for the vertex stage (eo-render
+//! agents_dents.rs) and the crash marks for the fragment stage (agents_marks.wgsl: scuffs and
+//! the other car's paint, broken lamps, cracked and fallen glass).
 //!
 //! A car's dents are its damage record's (eo-player `damage::DamageBook`, keyed by the car: a
 //! local world's traffic id, `PLAYER_KEY` and the index for the player's own cars; online the
@@ -12,10 +14,10 @@
 //! (before the list's filters move it), the player's and the other players' cars by their place
 //! in the extras; then by body and place in the list uploaded.
 use eo_agents::GpuAgent;
-use eo_agents::automotive::dent_stream::{DentStream, draw_block};
-use eo_agents::feed::{DamageMark, MARK_DENT, MARK_SCUFF, VehicleSlot};
+use eo_agents::automotive::dent_stream::{DentModel, DentStream, WheelSolid, car_block, draw_block, held_tyres};
+use eo_agents::feed::{DamageMark, MARK_DENT, MARK_SCUFF, VehicleSlot, mark_paint};
 use eo_player::crash_marks::{Dent, cage_offsets};
-use eo_player::damage::{DamageBook, DamageRecord};
+use eo_player::damage::{DamageBook, DamageHit, DamageRecord, MERGE_RADIUS_M, WORLD_KEY};
 use eo_render::agents_dents::{DentDraw, MAX_DENTED};
 use std::collections::HashMap;
 
@@ -44,72 +46,106 @@ pub fn car_offsets(points: &[[f32; 3]], dents: &[Dent]) -> Vec<[f32; 3]> {
     cage_offsets(points, &drawn_dents(dents))
 }
 
-/// A record's crash marks (its scuffs, then its dents), as instance `instance`'s.
-pub(crate) fn record_marks(r: &DamageRecord, instance: u32, out: &mut Vec<DamageMark>) {
-    out.extend(r.hits.iter().map(|h| DamageMark { instance, kind: MARK_SCUFF, point: h.point, dir: h.dir, energy_j: h.energy_j, ..Default::default() }));
+/// A record's crash marks (its scuffs, then its dents), as instance `instance`'s; each scuff
+/// with the paint `paint` gives for whom it was with (0: none known).
+pub(crate) fn record_marks(r: &DamageRecord, instance: u32, paint: impl Fn(Option<u64>) -> u32, out: &mut Vec<DamageMark>) {
+    // a scuff as long as the contact was wide: the width of a dent of the same hit (an entry
+    // and a dent within the record's merge radius), half of it as the scuff's `radius_m`
+    let half_width = |h: &DamageHit| {
+        let at = glam::DVec3::from(h.point.map(f64::from));
+        r.dents.iter().filter(|d| d.point.distance(at) < MERGE_RADIUS_M).map(|d| 0.5 * d.width_m as f32).fold(0.0, f32::max)
+    };
+    out.extend(r.hits.iter().map(|h| DamageMark { instance, kind: MARK_SCUFF, point: h.point, dir: h.dir, radius_m: half_width(h), energy_j: h.energy_j, slide: h.slide, paint: paint(h.other), ..Default::default() }));
     out.extend(r.dents.iter().map(|d| DamageMark {
         instance,
         kind: MARK_DENT,
         point: d.point.as_vec3().to_array(),
-        depth_m: d.depth_m as f32,
+        depth_m: d.depth_m.min(DRAWN_DEPTH_M) as f32,
         dir: d.inward.as_vec3().to_array(),
         radius_m: d.radius_m as f32,
         energy_j: d.energy_j as f32,
         zone_m: d.zone_m as f32,
-        _pad: [0; 4],
+        ..Default::default()
     }));
+}
+
+/// (CM11's marks) A scuffed car's block when it has no dent, or its body no cage: its tyres
+/// (none without a cage) and its marks, no cage points (the vertex stage leaves it as it is).
+pub fn marks_block(model: Option<&DentModel>, marks: &[DamageMark]) -> Vec<[u32; 4]> {
+    car_block(&[], &[], &model.map_or([WheelSolid::default(); 4], |m| held_tyres(&m.wheels)), marks)
 }
 
 #[derive(Default)]
 pub struct DentCars {
-    /// The records with dents, as `publish` last saw them.
+    /// The records with an entry (a scuff) or a dent, as `publish` last saw them.
     records: HashMap<u64, DamageRecord>,
-    /// Each one's block: (its revision, the body it was made for, the block).
-    blocks: HashMap<u64, (u16, u32, Vec<[u32; 4]>)>,
-    /// This frame's dented cars as found: (record key, the car as drawn).
+    /// Each one's block: (its revision, the body it was made for, its scuffs' paints as found,
+    /// the block).
+    blocks: HashMap<u64, (u16, u32, u64, Vec<[u32; 4]>)>,
+    /// This frame's marked cars as found: (record key, the car as drawn).
     found: Vec<(u64, GpuAgent)>,
+    /// (CM11's paint transfer) The paint of each car a record's entry was with, as last found
+    /// drawn (`feed::mark_paint`); kept while some record names it.
+    paints: HashMap<u64, u32>,
 }
 
 impl DentCars {
-    /// The records of `book` with dents (copied when their revision changed).
+    /// The records of `book` with a mark (copied when their revision changed).
     pub fn publish(&mut self, book: &DamageBook) {
-        self.records.retain(|k, _| book.get(*k).is_some_and(|r| !r.dents.is_empty()));
+        let marked = |r: &DamageRecord| !r.dents.is_empty() || !r.hits.is_empty();
+        self.records.retain(|k, _| book.get(*k).is_some_and(marked));
         for (k, r) in book.iter() {
-            if !r.dents.is_empty() && self.records.get(&k).is_none_or(|old| old.rev != r.rev) {
+            if marked(r) && self.records.get(&k).is_none_or(|old| old.rev != r.rev) {
                 self.records.insert(k, r.clone());
             }
         }
         self.blocks.retain(|k, _| self.records.contains_key(k));
+        let named: Vec<u64> = self.records.values().flat_map(|r| r.hits.iter().filter_map(|h| h.other)).collect();
+        self.paints.retain(|k, _| named.contains(k));
     }
 
-    /// This frame's dented cars: the traffic in `base` (the feed's list as posed) by its slots,
-    /// and the cars in `extras` a record names (`(key, place, body)`, the body as drawn there).
+    /// This frame's marked cars: the traffic in `base` (the feed's list as posed) by its slots,
+    /// and the cars in `extras` a record names (`(key, place, body)`, the body as drawn there);
+    /// and the paint of each car drawn that a record's entry was with.
     pub fn find(&mut self, base: &[GpuAgent], slots: &[VehicleSlot], extras: &[GpuAgent], named: &[(u64, usize, u32)]) {
         self.found.clear();
         if self.records.is_empty() {
             return;
         }
+        let with = |key: u64| key != WORLD_KEY && self.records.values().any(|r| r.hits.iter().any(|h| h.other == Some(key)));
+        let mut seen: Vec<(u64, u32)> = Vec::new();
         for s in slots {
-            if self.records.contains_key(&s.id) && let Some(a) = base.get(s.index) {
+            let Some(a) = base.get(s.index) else { continue };
+            if self.records.contains_key(&s.id) {
                 self.found.push((s.id, *a));
+            }
+            if with(s.id) {
+                seen.push((s.id, mark_paint(a.color)));
             }
         }
         for &(key, i, model) in named {
-            if self.records.contains_key(&key) && let Some(a) = extras.get(i).filter(|a| a.model == model) {
+            let Some(a) = extras.get(i).filter(|a| a.model == model) else { continue };
+            if self.records.contains_key(&key) {
                 self.found.push((key, *a));
             }
+            if with(key) {
+                seen.push((key, mark_paint(a.color)));
+            }
         }
+        self.paints.extend(seen);
+    }
+
+    /// The paint of whom an entry was with, as found (0: the world, or not found drawn).
+    fn paint_of(paints: &HashMap<u64, u32>, other: Option<u64>) -> u32 {
+        other.and_then(|k| paints.get(&k)).copied().unwrap_or(0)
     }
 
     /// The found cars in `list` (the agents uploaded), nearest `focus` first, at most
-    /// `MAX_DENTED`, each with its block (made now when its record or body changed). A car whose
-    /// body has no cage is drawn undented.
+    /// `MAX_DENTED`, each with its block (made now when its record, its body or a scuff's paint
+    /// as found changed). A car whose body has no cage is drawn undented, its marks drawn.
     pub fn draws(&mut self, dents: &DentStream, list: &[GpuAgent], focus: [f64; 3]) -> Vec<DentDraw<'_>> {
         let mut at: Vec<(f32, u32, u64, u32)> = Vec::new(); // (distance², place, key, body)
         for &(key, car) in &self.found {
-            if dents.model(car.model).is_none() {
-                continue;
-            }
             let Some(i) = list.iter().position(|a| a.model == car.model && a.pos == car.pos) else { continue };
             let d = [0, 1, 2].map(|k| car.pos[k] - focus[k] as f32);
             at.push((d[0] * d[0] + d[1] * d[1] + d[2] * d[2], i as u32, key, car.model));
@@ -118,18 +154,25 @@ impl DentCars {
         at.truncate(MAX_DENTED);
         for &(_, _, key, model) in &at {
             let Some(r) = self.records.get(&key) else { continue };
-            if self.blocks.get(&key).is_some_and(|b| b.0 == r.rev && b.1 == model) {
+            // the scuffs' paints as found, folded (a paint found later makes the block again)
+            let paints = r.hits.iter().fold(0u64, |h, x| h.rotate_left(13) ^ u64::from(Self::paint_of(&self.paints, x.other)));
+            if self.blocks.get(&key).is_some_and(|b| b.0 == r.rev && b.1 == model && b.2 == paints) {
                 continue;
             }
-            let Some(dm) = dents.model(model) else { continue };
-            let mut offsets = car_offsets(&dm.points, &r.dents);
             let mut marks = Vec::new();
-            record_marks(r, 0, &mut marks); // (the block's own car: instance 0)
+            record_marks(r, 0, |o| Self::paint_of(&self.paints, o), &mut marks); // (the block's own car: instance 0)
             marks.truncate(eo_render::agents_dents::MAX_MARKS);
-            self.blocks.insert(key, (r.rev, model, draw_block(dm, &mut offsets, &marks).0));
+            let dm = dents.model(model);
+            let block = match dm {
+                Some(dm) if !r.dents.is_empty() => draw_block(dm, &mut car_offsets(&dm.points, &r.dents), &marks).0,
+                _ => marks_block(dm, &marks),
+            };
+            self.blocks.insert(key, (r.rev, model, paints, block));
         }
         at.iter()
-            .filter_map(|&(_, agent, key, _)| self.blocks.get(&key).map(|(rev, model, block)| DentDraw { agent, key, rev: u64::from(*rev) | u64::from(*model) << 16, block }))
+            .filter_map(|&(_, agent, key, _)| {
+                self.blocks.get(&key).map(|(rev, model, paints, block)| DentDraw { agent, key, rev: (u64::from(*rev) | u64::from(*model) << 16) ^ paints.rotate_left(48), block })
+            })
             .collect()
     }
 }
@@ -406,5 +449,101 @@ mod tests {
             }
         }
         eprintln!("dents: the most of a dent's rays showing the inside as drawn: {:.4} ({})", worst.0, worst.1);
+    }
+
+    /// (evidence, CM11's marks) eo-player's fixture records (`EO_CAR_MARKS_RECORDS`, written by
+    /// `car_damage_marks_fixture_records`) as the play draws them on the studio sedan: its cage
+    /// points' offsets (`car_offsets`) and its marks (`record_marks`, the paint left for the
+    /// drawing to set), into `EO_CAR_MARKS_WRITE` for eo-render's tests/car_marks.rs. Nothing
+    /// without both, or without the cages.
+    #[test]
+    fn marks_fixture_blocks() {
+        let (Ok(input), Ok(output)) = (std::env::var("EO_CAR_MARKS_RECORDS"), std::env::var("EO_CAR_MARKS_WRITE")) else {
+            eprintln!("car marks: EO_CAR_MARKS_RECORDS and EO_CAR_MARKS_WRITE not set; nothing written");
+            return;
+        };
+        let repo = eo_data::DataPaths::discover().unwrap().repo_root;
+        let cages = Cages::compiled().unwrap();
+        let Some(r) = root(&repo) else {
+            eprintln!("car marks: the vehicle cages are not fetched; nothing written");
+            return;
+        };
+        let mut studio = eo_agents::catalog::AgentsJs::load_fleet(true).unwrap();
+        studio.apply_studio_cars().unwrap();
+        let url = &studio.vehicles["sedan"].lods[0].url;
+        let cage = Cage::parse(&cages.bodies[url].lods[0].read(&r).unwrap()).unwrap();
+        let rows: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(&input).unwrap()).unwrap();
+        let f3 = |v: &serde_json::Value| -> [f32; 3] { std::array::from_fn(|k| v[k].as_f64().unwrap() as f32) };
+        let d3 = |v: &serde_json::Value| DVec3::from(f3(v).map(f64::from));
+        let f = |v: &serde_json::Value| v.as_f64().unwrap();
+        let mut out = vec![];
+        for row in &rows {
+            let hits = row["hits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|h| DamageHit {
+                    point: f3(&h["point"]),
+                    dir: f3(&h["dir"]),
+                    energy_j: f(&h["energy_j"]) as f32,
+                    closing_mps: f(&h["closing_mps"]) as f32,
+                    other_kg: f(&h["other_kg"]) as f32,
+                    tick: h["tick"].as_u64().unwrap() as u32,
+                    hits: h["hits"].as_u64().unwrap() as u16,
+                    slide: f3(&h["slide"]),
+                    other: None,
+                })
+                .collect();
+            let dents: Vec<Dent> = row["dents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|d| Dent { time_s: f(&d["time_s"]), point: d3(&d["point"]), inward: d3(&d["inward"]), energy_j: f(&d["energy_j"]), width_m: f(&d["width_m"]), depth_m: f(&d["depth_m"]), radius_m: f(&d["radius_m"]), zone_m: f(&d["zone_m"]) })
+                .collect();
+            let record = DamageRecord { mass_kg: f(&row["mass_kg"]) as f32, hits, dents, rev: 1, touched: 0 };
+            let mut marks = Vec::new();
+            record_marks(&record, 0, |_| 0, &mut marks);
+            let rows4: Vec<[u32; 4]> = marks.iter().flat_map(|m| bytemuck::cast::<DamageMark, [[u32; 4]; 4]>(*m)).collect();
+            out.push(serde_json::json!({
+                "place": row["place"], "kmh": row["kmh"], "car": row["car"], "other": row["other"], "body": "studio/sedan",
+                "offsets": car_offsets(&cage.points, &record.dents), "marks": rows4,
+            }));
+        }
+        std::fs::write(&output, serde_json::to_vec(&out).unwrap()).unwrap();
+        eprintln!("car marks: {} cars' blocks written ({} cage points)", out.len(), cage.points.len());
+    }
+
+    /// (CM11's marks) A car with an entry and no dent gets a block of its marks alone (no cage
+    /// points: the vertex stage leaves it), each scuff with its slide and, once the car it was
+    /// with is found drawn, that car's paint (the block made again then).
+    #[test]
+    fn scuffed_cars_carry_their_marks_and_the_other_cars_paint() {
+        let hit = DamageHit { point: [0.6, 0.5, 2.4], dir: [0.0, 0.0, -1.0], energy_j: 480.0, closing_mps: 1.1, other_kg: 1575.0, tick: 61, hits: 1, slide: [0.3, 0.0, 0.0], other: Some(9) };
+        let mut book = DamageBook::default();
+        book.put(7, DamageRecord { mass_kg: 1575.0, hits: vec![hit], dents: vec![], rev: 1, touched: 61 });
+        let stream = DentStream { models: vec![DentModel { model: 3, points: vec![[0.0; 3]; 5], wheels: Default::default() }], ..Default::default() };
+        let car = GpuAgent { model: 3, pos: [1.0, 0.0, 0.0], color: 0xff11_2233, ..Default::default() };
+        let other = GpuAgent { model: 3, pos: [3.0, 0.0, 0.0], color: 0x80c0_1020, ..Default::default() };
+        let mut cars = DentCars::default();
+        cars.publish(&book);
+        let mark = |block: &[[u32; 4]]| -> DamageMark { bytemuck::cast([block[6], block[7], block[8], block[9]]) };
+        // the other car not drawn: no paint
+        cars.find(&[car], &[VehicleSlot { id: 7, index: 0 }], &[], &[]);
+        let (rev, alone) = {
+            let draws = cars.draws(&stream, &[car], [0.0; 3]);
+            assert_eq!(draws.len(), 1);
+            let d = &draws[0];
+            assert_eq!(d.block[0], [0, 1, 6, 0], "no cage points, one mark after the tyres");
+            assert_eq!(d.block.len(), 6 + 4);
+            (d.rev, mark(d.block))
+        };
+        assert_eq!((alone.kind, alone.point, alone.slide, alone.paint), (MARK_SCUFF, hit.point, hit.slide, 0));
+        // drawn: its paint, and the block made again
+        let slots = [VehicleSlot { id: 7, index: 0 }, VehicleSlot { id: 9, index: 1 }];
+        cars.find(&[car, other], &slots, &[], &[]);
+        let draws = cars.draws(&stream, &[car, other], [0.0; 3]);
+        assert_eq!(draws.len(), 1, "car 9 has no record");
+        assert_ne!(draws[0].rev, rev, "the block is written again");
+        assert_eq!(mark(draws[0].block).paint, 0x01c0_1020, "car 9's sRGB bytes, bit 24 set");
     }
 }
