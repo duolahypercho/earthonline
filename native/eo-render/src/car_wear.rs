@@ -46,7 +46,7 @@ pub fn set_top_mip(step: u32) {
     TOP_MIP.store(step.min(MASK_SIZE.trailing_zeros() - MIN_MIP.trailing_zeros()), Ordering::Relaxed);
 }
 /// The cache's format: bump when the chain's making changes.
-const CACHE_VERSION: &str = "bc7-box-v1";
+pub(crate) const CACHE_VERSION: &str = "bc7-box-v1";
 
 static CAR_WEAR: AtomicBool = AtomicBool::new(false);
 static SUPPORTED: AtomicBool = AtomicBool::new(false);
@@ -76,7 +76,7 @@ pub fn active() -> bool {
 /// Whether the masks load: with the switch, or in the resident lab (every body's at once,
 /// so a side that turns the toggle on draws them from its first frame). Without either,
 /// group 2 keeps its stand-ins.
-fn loads() -> bool {
+pub(crate) fn loads() -> bool {
     SUPPORTED.load(Ordering::Relaxed) && (CAR_WEAR.load(Ordering::Relaxed) || crate::lab::enabled())
 }
 
@@ -88,16 +88,25 @@ pub(crate) fn source(src: String) -> String {
     if !active() {
         return src;
     }
+    source_on(src)
+}
+
+/// [`source`] with the switch on, whatever the switch says (tests).
+pub(crate) fn source_on(src: String) -> String {
     let src = src
         .replacen("// CAR_WEAR_OUT", "@location(9) @interpolate(flat) wear_lod: u32,", 1)
         .replacen("// CAR_WEAR_VERTEX", "out.wear_lod = ag_visible[inst] >> 28u;", 1)
         .replace("in: AgOut /* CAR_WEAR_IN */", "in: AgOut, @builtin(primitive_index) wear_prim: u32, @builtin(barycentric) wear_bary: vec3<f32>")
         .replace("// CAR_WEAR_FS", "ag_wear_begin(in, wear_prim, wear_bary);")
         .replacen("// CAR_WEAR_SURFACE", "ag_wear_surface(&g, in, ag_is_car);", 1);
+    // (CM3, car_age.rs) its layer in place of the old grime and the old chalk
+    let age = crate::car_age::layer();
+    let src = if age { src.replacen("/* CAR_WEAR_GRIME */", "false && ", 1).replacen("age /* CAR_WEAR_AGE */", "0.0", 1) } else { src };
     let wear = crate::shader_src::live_wgsl!("car_wear.wgsl");
     let view = VIEW.load(Ordering::Relaxed);
     let wear = if view == 0 { wear.to_owned() } else { wear.replacen("const AG_WEAR_VIEW: u32 = 0u;", &format!("const AG_WEAR_VIEW: u32 = {view}u;"), 1) };
-    format!("{src}\n{wear}")
+    let wear = if age { wear } else { wear.replacen("const AG_WEAR_AGE: bool = true;", "const AG_WEAR_AGE: bool = false;", 1) };
+    format!("{src}\n{wear}\n{}", crate::car_age::code())
 }
 
 static VIEW: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -492,7 +501,7 @@ fn cook(body: &Body) -> Result<Cooked> {
     Ok(Cooked { levels, texels })
 }
 
-fn decode(png: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn decode(png: &[u8]) -> Result<Vec<u8>> {
     let mut dec = png::Decoder::new(std::io::Cursor::new(png));
     dec.set_transformations(png::Transformations::EXPAND);
     let mut reader = dec.read_info()?;
@@ -512,7 +521,7 @@ fn decode(png: &[u8]) -> Result<Vec<u8>> {
 
 /// Mips by a 2 x 2 box down to `MIN_MIP`, each level BC7 (eo-assets `bc7_rgba`, strips on
 /// threads: deterministic, as one call).
-fn bc7_chain(rgba: Vec<u8>) -> Vec<Vec<u8>> {
+pub(crate) fn bc7_chain(rgba: Vec<u8>) -> Vec<Vec<u8>> {
     let mut levels = vec![];
     let mut level = rgba;
     let mut side = MASK_SIZE as usize;
@@ -552,7 +561,7 @@ pub(crate) fn bc7_strips(rgba: &[u8], side: usize) -> Vec<u8> {
     })
 }
 
-fn read_chain(path: &Path) -> Option<Vec<Vec<u8>>> {
+pub(crate) fn read_chain(path: &Path) -> Option<Vec<Vec<u8>>> {
     let bytes = std::fs::read(path).ok()?;
     let mut levels = vec![];
     let mut at = 0;
@@ -566,7 +575,7 @@ fn read_chain(path: &Path) -> Option<Vec<Vec<u8>>> {
     (at == bytes.len()).then_some(levels)
 }
 
-fn write_chain(path: &Path, levels: &[Vec<u8>]) {
+pub(crate) fn write_chain(path: &Path, levels: &[Vec<u8>]) {
     let tmp: PathBuf = path.with_extension("tmp");
     let ok = path.parent().is_some_and(|p| std::fs::create_dir_all(p).is_ok()) && std::fs::write(&tmp, levels.concat()).is_ok() && std::fs::rename(&tmp, path).is_ok();
     if !ok {

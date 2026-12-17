@@ -130,11 +130,20 @@ enum Form {
     Vector(usize),
     /// `vec3<f32>(r, g, b) / 255.0`: sRGB bytes
     Bytes,
+    /// (CM3's role vectors) `array<f32, N>(a, b, ..)`
+    Array(usize),
 }
 
 fn read(ty: &str, rhs: &str) -> Result<(Form, Vec<f32>)> {
     if ty == "f32" {
         return Ok((Form::Scalar, vec![literal(rhs)?]));
+    }
+    if let Some(n) = ty.strip_prefix("array<f32, ").and_then(|t| t.strip_suffix('>')) {
+        let n: usize = n.trim().parse().with_context(|| format!("an array's length, not {ty}"))?;
+        let inner = rhs.strip_prefix(&format!("{ty}(")).and_then(|a| a.strip_suffix(')')).with_context(|| format!("{ty}(..), not {rhs:?}"))?;
+        let parts = inner.split(',').map(literal).collect::<Result<Vec<_>>>()?;
+        ensure!(parts.len() == n, "{n} components in {rhs:?}");
+        return Ok((Form::Array(n), parts));
     }
     let n = match ty {
         "vec2<f32>" => 2,
@@ -186,6 +195,7 @@ pub(crate) fn apply_sets(sets: &[(&str, &RecordSet, bool)], mut src: String) -> 
                 (Form::Bytes, _) => bail!("{}: {name} is sRGB bytes; its record is a #RRGGBB colour", record.id),
                 (Form::Scalar, _) => write(want[0]),
                 (Form::Vector(n), _) => format!("vec{n}<f32>({})", want.iter().map(|&c| write(c)).collect::<Vec<_>>().join(", ")),
+                (Form::Array(n), _) => format!("array<f32, {n}>({})", want.iter().map(|&c| write(c)).collect::<Vec<_>>().join(", ")),
             };
             edits.push((range, text));
         }

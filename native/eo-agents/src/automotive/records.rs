@@ -47,6 +47,8 @@ pub static SHADER_SETS: &[(&str, fn() -> &'static str)] = &[
     ("car-calipers.json", super::treads::calipers_text),
     // (CM9) the stickers: `AG_CAR_DECAL_*` (declared in car_decals.wgsl, appended with `--car-decals` alone)
     ("car-decals.json", || super::decals::CAR_DECALS),
+    // (CM3) the age and dirt: `AG_WEAR_*` (declared in car_age.wgsl, appended with `--car-wear` alone)
+    ("car-age.json", || super::wear::CAR_AGE),
 ];
 
 /// A checked table: its text, its records and the instances they give.

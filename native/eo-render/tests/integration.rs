@@ -7,6 +7,7 @@ mod bounce_color;
 mod car_glass;
 mod car_rt;
 mod car_split;
+mod car_age;
 mod car_decals;
 mod car_records;
 mod car_wear;

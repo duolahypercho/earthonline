@@ -55,6 +55,9 @@ fn ag_wear_begin(in: AgOut, prim: u32, bary: vec3<f32>) {
     ag_wear_uv = uv;
     ag_wear_dx = dpdx(uv);
     ag_wear_dy = dpdy(uv);
+    // (CM3, car_age.wgsl) the projections' gradients
+    ag_age_dx = dpdx(in.local);
+    ag_age_dy = dpdy(in.local);
 }
 
 // The masks here (R occlusion, 1 open; G cavity; B edge wear; A dirt), and their weight:
@@ -82,19 +85,29 @@ const AG_WEAR_VIEW: u32 = 0u;
 // also turns into the specular and the clear coat's occlusion. Opaque surfaces of a car
 // only (the glass list has no coordinates here).
 fn ag_wear_surface(g: ptr<function, AgSurf>, in: AgOut, car: bool) {
-    if (!car || ag_wear_layer == 0u || ag_fam_blend((*g).m.flags)) {
+    if (!car || ag_fam_blend((*g).m.flags)) {
         return;
     }
-    let k = ag_wear_at(ag_agents[in.agent]);
-    if (AG_WEAR_VIEW == 1u) {
-        (*g).s.albedo = k.m.rgb;
-        (*g).s.metal = 0.0;
-        return;
+    let a = ag_agents[in.agent];
+    let k = ag_wear_at(a);
+    if (ag_wear_layer != 0u) {
+        if (AG_WEAR_VIEW == 1u) {
+            (*g).s.albedo = k.m.rgb;
+            (*g).s.metal = 0.0;
+            return;
+        }
+        if (AG_WEAR_VIEW == 2u) {
+            (*g).s.albedo = vec3<f32>(ag_wear_uv, 0.0);
+            (*g).s.metal = 0.0;
+            return;
+        }
+        (*g).s.ao = (*g).s.ao * mix(1.0, k.m.r, k.w);
     }
-    if (AG_WEAR_VIEW == 2u) {
-        (*g).s.albedo = vec3<f32>(ag_wear_uv, 0.0);
-        (*g).s.metal = 0.0;
-        return;
+    // (CM3, car_age.wgsl) the car's age and dirt, on every level of detail
+    if (AG_WEAR_AGE) {
+        ag_age_surface(g, in, a, k);
     }
-    (*g).s.ao = (*g).s.ao * mix(1.0, k.m.r, k.w);
 }
+
+// (car_age.rs `set_layer`; tests) Whether CM3's layer draws: off, the masks alone (CM8).
+const AG_WEAR_AGE: bool = true;
