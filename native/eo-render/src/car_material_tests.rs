@@ -451,6 +451,46 @@ fn car_lamp_colours_are_inside_their_j578_boxes() {
     }
 }
 
+/// (CM3, `--car-wear`) The age layer's open tells draw from their records: road film behind
+/// the wheels and on square backs, the parking bands' dings and scuffs, swirl glints, chips
+/// on chrome, handle-placed prints, and the coarse failed-coat edge broken by the finer mip.
+/// Every tell's constant is declared in `car_age.wgsl` and set by a sourced record.
+#[test]
+fn car_age_open_tells_are_recorded_and_used() {
+    use eo_assets::material_record::RecordSet;
+    let set = RecordSet::parse(eo_agents::automotive::wear::CAR_AGE).unwrap();
+    let src = include_str!("car_age.wgsl");
+    for name in [
+        "AG_WEAR_FILM_BEHIND_M",
+        "AG_WEAR_FILM_SQUARE_BACK",
+        "AG_WEAR_FILM_BACK_RAMP",
+        "AG_WEAR_DOOR_BAND_M",
+        "AG_WEAR_BUMPER_BAND_M",
+        "AG_WEAR_CHALK_EDGE",
+        "AG_WEAR_SWIRL_GLINT",
+        "AG_WEAR_PRINT_HANDLE_M",
+        "AG_WEAR_STEEP_RAMP",
+        "AG_WEAR_DING_RADIUS_M",
+        "AG_WEAR_SCUFF_HALF_M",
+        "AG_WEAR_SCUFF_COLOUR",
+        "AG_WEAR_SCUFF_OPACITY",
+        "AG_WEAR_SCUFF_ROUGH",
+    ] {
+        assert!(set.shader_constants().any(|(w, _, _)| w == name), "{name}: no car-age.json record");
+        assert!(src.matches(name).count() >= 2, "{name}: declared and used in car_age.wgsl");
+    }
+    let roles = set.get("car/wear/roles").unwrap().param("chips").unwrap().value.components().unwrap();
+    assert!(roles[5] > 0.0, "chrome takes stone chips");
+    let prints = set.get("car/wear/fingerprints").unwrap();
+    assert!(prints.param("max_cover").unwrap().number().unwrap() > 0.0, "prints are on, placed at handles");
+    let handles = set.get("car/wear/handles").unwrap();
+    for id in ["sedan", "coupe", "compactSuv", "deliveryVan", "patrolSuv", "sedanSport"] {
+        let v = handles.params.get(id).unwrap_or_else(|| panic!("{id}: no handle record")).value.components().unwrap();
+        assert_eq!(v.len(), 12, "{id}: four handle centres");
+        assert!(v[..3].iter().any(|&x| x != 0.0), "{id}: a measured driver handle");
+    }
+}
+
 /// (CM6, `--car-lamp-master`) The shader's red and amber are the records' colours as drawn
 /// (`chromaticity_xy_rec709`, at the measured colour's Oklab hue, no negative part); the
 /// white channels inside J578 white.

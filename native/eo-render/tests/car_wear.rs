@@ -91,6 +91,19 @@ fn save(name: &str, rgba: &[u8], (w, h): (u32, u32)) {
     eprintln!("car wear: wrote {}", path.display());
 }
 
+/// Every body of the row has at least one measured handle in `car-age.json`
+/// (`car/wear/handles`) for the age layer's print smudges.
+#[test]
+fn car_wear_row_bodies_have_their_handles() {
+    let lib = library();
+    let handles = eo_render::car_age::model_handles(lib);
+    for id in BODIES {
+        let model = *lib.meta.vehicle_models.get(id).unwrap_or_else(|| panic!("the library draws {id}"));
+        let h = handles.get(model as usize).unwrap_or_else(|| panic!("{id}: a handle row"));
+        assert!(h.iter().any(|p| p.iter().any(|&v| v != 0.0)), "{id}: no measured handle {h:?}");
+    }
+}
+
 /// Every body of the row has masks in the library (fleet-v4 and the studio cars are the
 /// masked sets), with its finest opaque triangles in runs.
 #[test]

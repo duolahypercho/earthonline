@@ -13,7 +13,7 @@
 
 // (car_age.rs `KEYS_ROW`, `KEY_TEXELS`) the table: 64 keys a row, 3 texels each; the row
 // after the keys holds the header [dark paint below, light metallic above, snapshot year,
-// the textures are in (1) or not (0)].
+// the textures are in (1) or not (0)], then the models' measured handle centres.
 const AG_AGE_KEYS_ROW: u32 = 64u;
 const AG_AGE_KEY_TEXELS: u32 = 3u;
 const AG_AGE_KEYS: u32 = 4096u;
@@ -32,6 +32,7 @@ const AG_WEAR_FILM_LOW_M: f32 = 0.4;
 const AG_WEAR_FILM_TOP_M: f32 = 0.95;
 const AG_WEAR_FILM_BEHIND_M: vec2<f32> = vec2<f32>(0.5, 1.0);
 const AG_WEAR_FILM_SQUARE_BACK: f32 = 1.5;
+const AG_WEAR_FILM_BACK_RAMP: vec2<f32> = vec2<f32>(0.4, 0.7);
 const AG_WEAR_SPECKS_TILE_M: f32 = 0.5;
 const AG_WEAR_STREAKS_TILE_M: f32 = 1.0;
 const AG_WEAR_FILM_FALLOFF: f32 = 2.0;
@@ -40,6 +41,8 @@ const AG_WEAR_FILM_WET: f32 = 0.6;
 const AG_WEAR_SPOTS_TILE_M: f32 = 0.25;
 const AG_WEAR_PRINTS_TILE_M: f32 = 0.244;
 const AG_WEAR_PRINTS_BAND_M: vec2<f32> = vec2<f32>(0.8, 1.15);
+const AG_WEAR_PRINT_HANDLE_M: f32 = 0.12;
+const AG_WEAR_STEEP_RAMP: vec2<f32> = vec2<f32>(0.6, 0.8);
 const AG_WEAR_SWIRL_TILE_M: f32 = 1.0;
 const AG_WEAR_CHIP_TILE_M: f32 = 1.0;
 const AG_WEAR_CHIP_FRONT_M: f32 = 0.15;
@@ -56,7 +59,7 @@ const AG_WEAR_ROLE_FILM: array<f32, 16> = array<f32, 16>(1.0, 1.0, 1.0, 1.0, 1.0
 const AG_WEAR_ROLE_SPOTS: array<f32, 16> = array<f32, 16>(1.0, 1.0, 1.0, 0.0, 0.5, 1.0, 1.0, 0.0, 0.5, 0.5, 0.5, 1.0, 0.0, 1.0, 1.0, 0.5);
 const AG_WEAR_ROLE_PRINTS: array<f32, 16> = array<f32, 16>(1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.5, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 1.0, 0.5, 0.5);
 const AG_WEAR_ROLE_SWIRLS: array<f32, 16> = array<f32, 16>(1.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 1.0, 0.5, 0.0);
-const AG_WEAR_ROLE_CHIPS: array<f32, 16> = array<f32, 16>(1.0, 0.5, 0.5, 0.0, 0.5, 0.0, 0.5, 0.0, 0.5, 0.5, 0.5, 0.0, 0.0, 1.0, 0.0, 0.5);
+const AG_WEAR_ROLE_CHIPS: array<f32, 16> = array<f32, 16>(1.0, 0.5, 0.5, 0.0, 0.5, 0.5, 0.5, 0.0, 0.5, 0.5, 0.5, 0.0, 0.0, 1.0, 0.0, 0.5);
 const AG_WEAR_ROLE_DINGS: array<f32, 16> = array<f32, 16>(1.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0);
 const AG_WEAR_ROLE_CLEARCOAT: array<f32, 16> = array<f32, 16>(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
 const AG_WEAR_ROLE_SUN_FADE: array<f32, 16> = array<f32, 16>(0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.5, 0.5, 0.0, 0.0, 0.0, 0.0);
@@ -72,7 +75,8 @@ const AG_WEAR_COAT_TOPS: vec2<f32> = vec2<f32>(0.0, 1.0);
 const AG_WEAR_CHALK_SOFT: f32 = 0.15;
 const AG_WEAR_CHALK_MIP: f32 = 6.0;
 const AG_WEAR_CHALK_CONTRAST: f32 = 2.214;
-const AG_WEAR_CHALK_TINT: vec3<f32> = vec3<f32>(0.75, 0.74, 0.7);
+const AG_WEAR_CHALK_TINT: vec3<f32> = vec3<f32>(0.75, 0.63, 0.49);
+const AG_WEAR_CHALK_EDGE: f32 = 1.0;
 const AG_WEAR_CHALK_SCREEN: f32 = 0.12;
 const AG_WEAR_CHALK_COAT: f32 = 0.5;
 const AG_WEAR_CHALK_COAT_ROUGH: f32 = 0.4;
@@ -90,6 +94,12 @@ const AG_WEAR_PRINT_OPACITY: f32 = 0.12;
 const AG_WEAR_PRINT_ROUGH: vec2<f32> = vec2<f32>(0.5, 0.5);
 const AG_WEAR_SWIRL_REACH: f32 = 0.9;
 const AG_WEAR_SWIRL_COAT_ROUGH: vec2<f32> = vec2<f32>(0.3, 0.7);
+const AG_WEAR_SWIRL_GLINT: f32 = 0.05;
+const AG_WEAR_DING_RADIUS_M: f32 = 0.018;
+const AG_WEAR_SCUFF_HALF_M: vec2<f32> = vec2<f32>(0.09, 0.018);
+const AG_WEAR_SCUFF_COLOUR: vec3<f32> = vec3<f32>(0.34, 0.33, 0.31);
+const AG_WEAR_SCUFF_OPACITY: f32 = 0.7;
+const AG_WEAR_SCUFF_ROUGH: f32 = 0.8;
 const AG_WEAR_FADE_SHARE: f32 = 0.85;
 const AG_WEAR_LENS_YELLOW: vec3<f32> = vec3<f32>(0.75, 0.62, 0.35);
 const AG_WEAR_LENS_ROUGH: vec2<f32> = vec2<f32>(0.35, 0.8);
@@ -141,9 +151,18 @@ fn ag_age_texel(at: vec2<u32>) -> vec4<u32> {
 
 // (car_age.rs `CLASSES`) the header row, after the private and the fleet keys
 const AG_AGE_HEAD_ROW: u32 = 2u * AG_AGE_KEYS / AG_AGE_KEYS_ROW;
+// (car_age.rs `HANDLE_ROWS`, `HANDLES_PER_ROW`) the measured door-handle centres: 4 texels a
+// model (FL, FR, RL, RR xyz), 48 models a row; an absent handle is (0, 0, 0).
+const AG_AGE_HANDLE_ROW: u32 = AG_AGE_HEAD_ROW + 1u;
+const AG_AGE_HANDLES_ROW: u32 = 48u;
 
 fn ag_age_header() -> vec4<f32> {
     return bitcast<vec4<f32>>(ag_age_texel(vec2<u32>(0u, AG_AGE_HEAD_ROW)));
+}
+
+fn ag_age_handle(model: u32, i: u32) -> vec3<f32> {
+    let at = vec2<u32>((model % AG_AGE_HANDLES_ROW) * 4u + min(i, 3u), AG_AGE_HANDLE_ROW + model / AG_AGE_HANDLES_ROW);
+    return bitcast<vec3<f32>>(ag_age_texel(at).xyz);
 }
 
 // Whether model `m` is a fleet body (police, taxi, delivery van: car_age.rs `fleet_body`).
@@ -249,6 +268,33 @@ fn ag_age_sample_level(p: vec3<f32>, w: vec3<f32>, tile: f32, layer: i32, mip: f
     return c;
 }
 
+// A seeded unit draw (0..1) for mark `k` of a car (`seed` its packed low 32 bits).
+fn ag_age_unit(seed: u32, k: u32) -> f32 {
+    let q = f32(k);
+    return st_hash(vec2<f32>(f32(seed & 0xffffu) + q * 1.37, f32(seed >> 16u) + q * 2.11));
+}
+
+// The smudge zone at body-local `p` around the model's measured handles (`model`):
+// 1 at a handle, falling to 0 at `AG_WEAR_PRINT_HANDLE_M` from it.
+fn ag_age_prints_at(p: vec3<f32>, model: u32) -> f32 {
+    var m = 0.0;
+    for (var i = 0u; i < 4u; i = i + 1u) {
+        let d = length(p - ag_age_handle(model, i)) / AG_WEAR_PRINT_HANDLE_M;
+        let e = saturate(1.0 - d);
+        m = max(m, e * (2.0 - e));
+    }
+    return m;
+}
+
+// Road spray behind one wheel (`w` its pivot, `behind` the record's [near, far] metres
+// behind it, `wr` the lateral reach): 1 on the body side beside the wheel's throw.
+fn ag_age_spray(p: vec3<f32>, w: vec4<f32>, behind: vec2<f32>, wr: f32) -> f32 {
+    let d = w.z - p.z;
+    let along = smoothstep(0.0, behind.x, d) * (1.0 - smoothstep(behind.x, behind.y, d));
+    let across = 1.0 - smoothstep(0.0, wr, abs(abs(p.x) - abs(w.x)));
+    return along * across;
+}
+
 // A marked tell's share `c` of its channel `v` (each mark holds its rank, 0 between them),
 // edge `soft`.
 fn ag_age_mark(v: f32, c: f32, soft: f32) -> f32 {
@@ -298,6 +344,7 @@ fn ag_age_surface(g: ptr<function, AgSurf>, in: AgOut, a: AgAgent, cm8: AgWear) 
     var prints_v = 0.0;
     var chips_v = 0.0;
     var swirl_v = 0.0;
+    var swirl2 = vec2<f32>(0.0);
     var peel_v = 0.5;
     var region_v = 0.5;
     if (textured) {
@@ -317,8 +364,8 @@ fn ag_age_surface(g: ptr<function, AgSurf>, in: AgOut, a: AgAgent, cm8: AgWear) 
         if (AG_WEAR_SWIRL_TILE_M != AG_WEAR_CHIP_TILE_M) {
             swirl = ag_age_sample(p, w, AG_WEAR_SWIRL_TILE_M, 1).ba;
         }
-        let sw = swirl * 2.0 - 1.0;
-        swirl_v = length(sw);
+        swirl2 = swirl * 2.0 - 1.0;
+        swirl_v = length(swirl2);
         peel_v = ag_age_sample_level(p, w, AG_WEAR_PEEL_TILE_M, 0, max(AG_WEAR_PEEL_MIP - f32(AG_AGE_TOP), 0.0)).r;
         region_v = ag_age_sample_level(p, w, AG_WEAR_PEEL_TILE_M, 0, max(AG_WEAR_CHALK_MIP - f32(AG_AGE_TOP), 0.0)).r;
     }
@@ -339,50 +386,148 @@ fn ag_age_surface(g: ptr<function, AgSurf>, in: AgOut, a: AgAgent, cm8: AgWear) 
     // one broad region read from a coarse mip, soft-edged, all of it chalked; the base coat
     // bared only in a ragged band along its edge (the finer mip), by the peel share
     let coat_c = ag_age_coat(st, ag_unpack_srgb(a.color), s.metal > 0.1) * (AG_WEAR_COAT_TOPS.x + AG_WEAR_COAT_TOPS.y * top) * ag_wear_role(AG_WEAR_ROLE_CLEARCOAT_V, slot);
-    let rv = saturate(0.5 + (region_v - 0.5) * AG_WEAR_CHALK_CONTRAST);
+    // the coarse region's edge gains the finer mip's deviation from the coarse mip, so it
+    // breaks into the scan's grain instead of the mip's bilinear cells
+    let rv = saturate(0.5 + (region_v - 0.5) * AG_WEAR_CHALK_CONTRAST + (peel_v - region_v) * AG_WEAR_CHALK_EDGE * fine);
     let pv = saturate(0.5 + (peel_v - 0.5) * AG_WEAR_PEEL_CONTRAST);
     let chalk = select(coat_c, smoothstep(1.0 - coat_c - AG_WEAR_CHALK_SOFT, 1.0 - coat_c + AG_WEAR_CHALK_SOFT, rv), textured) * step(1e-4, coat_c);
     // the edge band: 1 mid-edge, 0 well inside and outside (its mean past the tier: the
     // share of a field at 1 - c that lies in the band, about 2 c (1 - c))
     let edge = select(2.0 * coat_c * (1.0 - coat_c), 4.0 * chalk * (1.0 - chalk), textured);
-    let peel_c = AG_WEAR_PEEL_BAND * edge;
+    let peel_c = AG_WEAR_PEEL_BAND * edge * fine;
     let peel = select(peel_c, smoothstep(1.0 - peel_c - AG_WEAR_PEEL_SOFT, 1.0 - peel_c + AG_WEAR_PEEL_SOFT, pv), textured) * step(1e-4, peel_c);
     s.albedo = mix(s.albedo, ag_age_screen(s.albedo, AG_WEAR_CHALK_TINT, AG_WEAR_CHALK_SCREEN), chalk);
     s.albedo = mix(s.albedo, ag_age_screen(s.albedo, AG_WEAR_PEEL_TINT, AG_WEAR_PEEL_SCREEN), peel);
 
     // stone chips: the front's faces ahead of the front axle, and low on the body
     let front = max(max(md.wheel[0].z, md.wheel[1].z), max(md.wheel[2].z, md.wheel[3].z));
+    let rear = min(min(md.wheel[0].z, md.wheel[1].z), min(md.wheel[2].z, md.wheel[3].z));
     let zone = max(select(0.0, 1.0, p.z > front && nb.z > 0.3), 1.0 - smoothstep(0.6 * AG_WEAR_CHIP_LOW_M, AG_WEAR_CHIP_LOW_M, y));
     let chip = ag_age_mark(chips_v, st.lv1.z * zone * ag_wear_role(AG_WEAR_ROLE_CHIPS_V, slot), 0.01) * fine;
     s.albedo = mix(s.albedo, AG_WEAR_CHIP_COLOUR, chip);
 
-    // road film low on the body and dust over it, as densities whose mean is the level
+    // parking damage: seeded door dings in the door band and bumper scuffs in the bumper band
+    let steep = 1.0 - smoothstep(AG_WEAR_STEEP_RAMP.x, AG_WEAR_STEEP_RAMP.y, abs(nb.y));
+    let mark_role = ag_wear_role(AG_WEAR_ROLE_DINGS_V, slot) * fine * steep;
+    let sx = select(-1.0, 1.0, nb.x >= 0.0);
+    var ding_m = 0.0;
+    let db = AG_WEAR_DOOR_BAND_M;
+    if (st.dings > 0u && mark_role > 0.0 && abs(nb.x) > abs(nb.z) && y > db.x - AG_WEAR_DING_RADIUS_M && y < db.y + AG_WEAR_DING_RADIUS_M) {
+        for (var k = 0u; k < st.dings; k = k + 1u) {
+            let z0 = mix(rear, front, ag_age_unit(st.seed, k * 4u + 1u));
+            let y0 = mix(db.x, db.y, ag_age_unit(st.seed, k * 4u + 2u));
+            let side = select(-1.0, 1.0, ag_age_unit(st.seed, k * 4u + 3u) >= 0.5);
+            if (sx == side) {
+                let d = length(vec2<f32>(p.z - z0, p.y - y0)) / AG_WEAR_DING_RADIUS_M;
+                let e = saturate(1.0 - d);
+                ding_m = max(ding_m, e * (2.0 - e) * mark_role);
+            }
+        }
+    }
+    var scuff_m = 0.0;
+    let sb = AG_WEAR_BUMPER_BAND_M;
+    let sh = AG_WEAR_SCUFF_HALF_M;
+    if (st.scuffs > 0u && mark_role > 0.0 && y > sb.x - sh.y && y < sb.y + sh.y) {
+        let track = max(max(abs(md.wheel[0].x), abs(md.wheel[1].x)), max(abs(md.wheel[2].x), abs(md.wheel[3].x)));
+        for (var k = 0u; k < st.scuffs; k = k + 1u) {
+            let y0 = mix(sb.x, sb.y, ag_age_unit(st.seed, 80u + k * 5u + 1u));
+            let kind = ag_age_unit(st.seed, 80u + k * 5u + 2u);
+            let pick = ag_age_unit(st.seed, 80u + k * 5u + 3u);
+            let along = (ag_age_unit(st.seed, 80u + k * 5u + 4u) - 0.5) * 2.0;
+            if (kind < 0.5) {
+                let side = select(-1.0, 1.0, pick >= 0.5);
+                let z0 = md.center.z + along * md.radius;
+                if (abs(nb.x) > abs(nb.z) && sx == side) {
+                    let d = length(vec2<f32>((p.z - z0) / sh.x, (p.y - y0) / sh.y));
+                    let e = saturate(1.0 - d);
+                    scuff_m = max(scuff_m, e * (2.0 - e) * mark_role);
+                }
+            } else {
+                let front_face = pick >= 0.5;
+                let x0 = along * track;
+                let facing = select(0.0, 1.0, nb.z > 0.0);
+                let want = select(0.0, 1.0, front_face);
+                if (abs(nb.z) >= abs(nb.x) && facing == want) {
+                    let d = length(vec2<f32>((p.x - x0) / sh.x, (p.y - y0) / sh.y));
+                    let e = saturate(1.0 - d);
+                    scuff_m = max(scuff_m, e * (2.0 - e) * mark_role);
+                }
+            }
+        }
+    }
+    s.albedo = mix(s.albedo, AG_WEAR_CHIP_COLOUR, ding_m);
+    s.albedo = mix(s.albedo, AG_WEAR_SCUFF_COLOUR, scuff_m * AG_WEAR_SCUFF_OPACITY);
+
+    // road film low on the body, behind each wheel's throw and on a square back's rear face,
+    // and dust over it, as densities whose mean is the level
+    let behind = AG_WEAR_FILM_BEHIND_M;
+    let wr = max(md.wheel_radius, 0.2);
+    let spray = max(
+        max(ag_age_spray(p, md.wheel[0], behind, wr), ag_age_spray(p, md.wheel[1], behind, wr)),
+        max(ag_age_spray(p, md.wheel[2], behind, wr), ag_age_spray(p, md.wheel[3], behind, wr))
+    );
+    let back = smoothstep(AG_WEAR_FILM_BACK_RAMP.x, AG_WEAR_FILM_BACK_RAMP.y, -nb.z);
+    let boost = 1.0 + max(spray, (AG_WEAR_FILM_SQUARE_BACK - 1.0) * back);
     let film_h = pow(1.0 - smoothstep(AG_WEAR_FILM_LOW_M, AG_WEAR_FILM_TOP_M, y), AG_WEAR_FILM_FALLOFF);
-    let film = saturate(saturate(st.lv0.z * film_h * held * ag_wear_role(AG_WEAR_ROLE_FILM_V, slot)) * (1.0 - 0.5 * AG_WEAR_FILM_GRAIN + AG_WEAR_FILM_GRAIN * film_v));
+    let film = saturate(saturate(st.lv0.z * film_h * boost * held * ag_wear_role(AG_WEAR_ROLE_FILM_V, slot)) * (1.0 - 0.5 * AG_WEAR_FILM_GRAIN + AG_WEAR_FILM_GRAIN * film_v));
     let dust = saturate(saturate(mix(st.lv0.y, st.lv0.x, top) * held * ag_wear_role(AG_WEAR_ROLE_DUST_V, slot)) * (1.0 - 0.5 * AG_WEAR_DUST_GRAIN + AG_WEAR_DUST_GRAIN * dust_v));
     s.albedo = mix(s.albedo, AG_WEAR_FILM_COLOUR * mix(1.0, AG_WEAR_FILM_WET, wet), film * AG_WEAR_FILM_OPACITY);
     s.albedo = mix(s.albedo, AG_WEAR_DUST_COLOUR * mix(1.0, AG_WEAR_DUST_WET, wet), dust * AG_WEAR_DUST_OPACITY);
 
-    // dried spots (gone while wet) and prints in the handles' band on steep faces
+    // dried spots (gone while wet) and prints at the measured handles on steep faces
     let spot = ag_age_mark(spots_v, st.lv0.w * (AG_WEAR_SPOT_TOPS.x + AG_WEAR_SPOT_TOPS.y * top) * (1.0 - wet) * ag_wear_role(AG_WEAR_ROLE_SPOTS_V, slot), 0.02) * fine;
     s.albedo = mix(s.albedo, AG_WEAR_SPOT_COLOUR, spot * AG_WEAR_SPOT_OPACITY);
-    let b = AG_WEAR_PRINTS_BAND_M;
-    let band = smoothstep(b.x - 0.05, b.x + 0.05, y) * (1.0 - smoothstep(b.y - 0.05, b.y + 0.05, y)) * (1.0 - smoothstep(0.6, 0.8, abs(nb.y)));
-    let print = ag_age_mark(prints_v, st.lv1.x * band * ag_wear_role(AG_WEAR_ROLE_PRINTS_V, slot), AG_WEAR_DUST_SOFT) * fine;
+    let hb = AG_WEAR_PRINTS_BAND_M;
+    var print = 0.0;
+    if (textured && fine > 0.0 && st.lv1.x > 0.0 && y > hb.x - AG_WEAR_PRINT_HANDLE_M && y < hb.y + AG_WEAR_PRINT_HANDLE_M) {
+        let print_c = st.lv1.x * ag_age_prints_at(p, a.model) * steep * ag_wear_role(AG_WEAR_ROLE_PRINTS_V, slot);
+        print = ag_age_mark(prints_v, print_c, AG_WEAR_DUST_SOFT) * fine;
+    }
     s.albedo = mix(s.albedo, AG_WEAR_PRINT_COLOUR, print * AG_WEAR_PRINT_OPACITY);
 
     let dirty = max(dust, film);
+    let damage = max(max(peel, chip), max(ding_m, scuff_m));
     s.rough = mix(s.rough, AG_WEAR_DIRT_ROUGH, dirty);
     s.rough = mix(s.rough, AG_WEAR_PEEL_ROUGH, max(peel, chip));
+    s.rough = mix(s.rough, AG_WEAR_SCUFF_ROUGH, scuff_m);
     s.rough = mix(s.rough, AG_WEAR_PRINT_ROUGH.x, print * AG_WEAR_PRINT_ROUGH.y);
-    s.metal = s.metal * (1.0 - max(dirty, max(peel, chip)));
+    s.metal = s.metal * (1.0 - max(dirty, damage));
 
     // the clear coat over it: hidden by dirt, gone where peeled or chipped, dulled where
     // chalked, rougher on wash swirls (their share past the fine tier)
-    sky_coat = sky_coat * (1.0 - AG_WEAR_DIRT_COAT * dirty) * (1.0 - max(peel, chip)) * (1.0 - AG_WEAR_CHALK_COAT * chalk);
+    sky_coat = sky_coat * (1.0 - AG_WEAR_DIRT_COAT * dirty) * (1.0 - damage) * (1.0 - AG_WEAR_CHALK_COAT * chalk);
     let sw_c = st.lv1.y * ag_wear_role(AG_WEAR_ROLE_SWIRLS_V, slot) * AG_WEAR_SWIRL_REACH;
-    let swirl = mix(sw_c, select(0.0, 1.0, swirl_v > 1.0 - sw_c && sw_c > 0.001), fine);
+    let sw_sel = select(0.0, 1.0, swirl_v > 1.0 - sw_c && sw_c > 0.001);
+    let swirl = mix(sw_c, sw_sel, fine);
     sky_coat_rough = mix(sky_coat_rough, AG_WEAR_SWIRL_COAT_ROUGH.x, swirl * AG_WEAR_SWIRL_COAT_ROUGH.y);
+    // swirl glints: the direction channels (marks B, A as cos 2t, sin 2t) tilt the coat's
+    // normal across each scratch, so its highlight glints along the scratch round the sun
+    let sw_glint = sw_sel * fine;
+    if (textured && sw_glint > 0.0 && length(swirl2) > 0.0) {
+        let dir2 = swirl2 / length(swirl2);
+        let hv2 = vec2<f32>(1.0 + dir2.x, dir2.y);
+        let hl = length(hv2);
+        var t2 = vec2<f32>(0.0, 1.0);
+        if (hl > 1e-4) {
+            t2 = hv2 / hl;
+        }
+        var tl = vec3<f32>(0.0);
+        if (w.x >= w.y && w.x >= w.z) {
+            tl = vec3<f32>(0.0, t2.y, t2.x);
+        } else if (w.y >= w.z) {
+            tl = vec3<f32>(t2.x, 0.0, t2.y);
+        } else {
+            tl = vec3<f32>(t2.x, t2.y, 0.0);
+        }
+        let tw = ag_rotate(a.rot, tl);
+        let nrm = normalize(s.n);
+        let tt = tw - nrm * dot(tw, nrm);
+        let tlen = length(tt);
+        if (tlen > 1e-4) {
+            let across = cross(nrm, tt / tlen);
+            s.n = normalize(s.n + across * (AG_WEAR_SWIRL_GLINT * sw_glint));
+        }
+    }
     sky_coat_rough = mix(sky_coat_rough, AG_WEAR_CHALK_COAT_ROUGH, chalk);
     if (AG_AGE_VIEW == 1u) {
         // (car_age.rs `set_view`) the region channel, the failed coat, the bared base coat

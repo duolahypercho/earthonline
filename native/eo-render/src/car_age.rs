@@ -8,15 +8,17 @@
 //!   fleet key k `CarState::fleet_from_id(KEYS + k)`: `Wear::pack`, then [days since the wash,
 //!   years, the seed's low 32 bits, model year], then the failed clear coat for each paint
 //!   class. The row after the keys is the header [dark paint below, light metallic above,
-//!   snapshot year, textures in], then one bit a model: a fleet body (`fleet_body`). The table depends on the date alone: it is made
-//!   again when the day changes, never per frame. Wetness is the frame's weather.
+//!   snapshot year, textures in], then one bit a model: a fleet body (`fleet_body`). After
+//!   the header, four rows hold each model's four measured handle centres from `car-age.json`
+//!   (`car/wear/handles`, 48 models a row, four texels each). The table depends on the date
+//!   alone: it is made again when the day changes, never per frame. Wetness is the frame's weather.
 //! - Slot 26 is the two imperfection textures (wear-scan.png, wear-marks.png), one BC7 array
 //!   from 2048 with mips, cooked on a thread and cached like the masks.
 //!
 //! Without the switch both slots hold 1 x 1 stand-ins and none of car_age.wgsl is compiled.
 
 use anyhow::{Context, Result, ensure};
-use eo_agents::automotive::wear::{CarState, PaintClass, RainCalendar, TextureState, Wear, WearData, WearInputs, WearTextures};
+use eo_agents::automotive::wear::{CAR_AGE, CarState, PaintClass, RainCalendar, TextureState, Wear, WearData, WearInputs, WearTextures};
 use std::sync::{Mutex, mpsc};
 
 /// The table's keys, keys a row and texels a key (car_age.wgsl `AG_AGE_*`).
@@ -26,7 +28,12 @@ const KEY_TEXELS: u32 = 3;
 const WIDTH: u32 = KEYS_ROW * KEY_TEXELS;
 /// The private cars' keys, then the fleet's.
 const CLASSES: u32 = 2;
-const HEIGHT: u32 = CLASSES * KEYS / KEYS_ROW + 1;
+/// The header row after the two key halves.
+const HEADER_ROW: u32 = CLASSES * KEYS / KEYS_ROW;
+/// The model handle rows after the header: 4 texels a model (FL, FR, RL, RR xyz), 48 a row.
+const HANDLES_PER_ROW: u32 = WIDTH / 4;
+const HANDLE_ROWS: u32 = 4;
+const HEIGHT: u32 = HEADER_ROW + 1 + HANDLE_ROWS;
 /// Models the header row can mark (one bit each after its first texel).
 const MODELS: usize = (WIDTH as usize - 1) * 128;
 
@@ -111,9 +118,32 @@ pub fn game_day(d: &WearData) -> i64 {
     epoch_day(d.snapshot_year.floor() as i64, 1, 1) + eo_look::sun::day_of_year().floor() as i64 - 1
 }
 
+/// (car-age.json `car/wear/handles`) Each vehicle model's measured handle centres in body
+/// space, [FL, FR, RL, RR] (the delivery van: FL, FR, slide, rear handle); an absent handle
+/// is (0, 0, 0), which no surface point matches.
+pub fn model_handles(lib: &eo_agents::library::Library) -> Vec<[[f32; 3]; 4]> {
+    let mut out = vec![[[0.0f32; 3]; 4]; lib.models.len()];
+    let Ok(set) = eo_assets::material_record::RecordSet::parse(CAR_AGE) else { return out };
+    let Some(rec) = set.get("car/wear/handles") else { return out };
+    for (id, &model) in &lib.meta.vehicle_models {
+        let Some(p) = rec.params.get(id) else { continue };
+        let Ok(v) = p.value.components() else { continue };
+        if v.len() != 12 {
+            continue;
+        }
+        if let Some(slot) = out.get_mut(model as usize) {
+            for (k, h) in slot.iter_mut().enumerate() {
+                *h = [v[3 * k] as f32, v[3 * k + 1] as f32, v[3 * k + 2] as f32];
+            }
+        }
+    }
+    out
+}
+
 /// The state table on day `day` (texels, `WIDTH` x `HEIGHT`, row-major); `fleet` marks the
-/// models (by index) that are fleet bodies.
-pub fn table(d: &WearData, day: i64, textures_in: bool, fleet: &[bool]) -> Vec<[u32; 4]> {
+/// models (by index) that are fleet bodies; `handles` holds each model's four handle
+/// centres (model_handles).
+pub fn table(d: &WearData, day: i64, textures_in: bool, fleet: &[bool], handles: &[[[f32; 3]; 4]]) -> Vec<[u32; 4]> {
     let rain = RainCalendar::new(day, d);
     let mut t = vec![[0u32; 4]; (WIDTH * HEIGHT) as usize];
     for slot in 0..CLASSES * KEYS {
@@ -127,10 +157,17 @@ pub fn table(d: &WearData, day: i64, textures_in: bool, fleet: &[bool]) -> Vec<[
         t[at + 1] = [(i.days_since_wash as f32).to_bits(), s.age_years.to_bits(), s.seed as u32, u32::from(s.model_year)];
         t[at + 2] = [coat[0].to_bits(), coat[1].to_bits(), coat[2].to_bits(), 0];
     }
-    let head = ((HEIGHT - 1) * WIDTH) as usize;
+    let head = (HEADER_ROW * WIDTH) as usize;
     t[head] = [(d.dark_below as f32).to_bits(), (d.light_above as f32).to_bits(), (d.snapshot_year as f32).to_bits(), f32::from(u8::from(textures_in)).to_bits()];
     for (m, _) in fleet.iter().enumerate().take(MODELS).filter(|(_, f)| **f) {
         t[head + 1 + m / 128][m / 32 % 4] |= 1 << (m % 32);
+    }
+    for (m, hs) in handles.iter().enumerate().take((HANDLE_ROWS * HANDLES_PER_ROW) as usize) {
+        let row = HEADER_ROW + 1 + m as u32 / HANDLES_PER_ROW;
+        let at = (row * WIDTH + (m as u32 % HANDLES_PER_ROW) * 4) as usize;
+        for (k, p) in hs.iter().enumerate() {
+            t[at + k] = [p[0].to_bits(), p[1].to_bits(), p[2].to_bits(), 0];
+        }
     }
     t
 }
@@ -167,6 +204,8 @@ pub(crate) struct AgeGpu {
     data: Option<WearData>,
     /// The fleet bodies, by model index.
     fleet: Vec<bool>,
+    /// Each model's four measured handle centres (car-age.json `car/wear/handles`).
+    handles: Vec<[[f32; 3]; 4]>,
     bytes: u64,
     state: Mutex<State>,
 }
@@ -179,6 +218,7 @@ impl AgeGpu {
                 *f = fleet_body(id);
             }
         }
+        let handles = model_handles(lib);
         let on = crate::car_wear::loads(); // (the engine copy) with the switch or in the lab
         let data = on.then(WearData::compiled).transpose().unwrap_or_else(|e| panic!("car wear: car-age.json: {e:#}"));
         let side = (4096usize >> TOP) as u32;
@@ -232,7 +272,7 @@ impl AgeGpu {
                 eprintln!("car wear: {n}");
             }
         }
-        Self { state_tex, maps, views, data, fleet, bytes, state: Mutex::new(state) }
+        Self { state_tex, maps, views, data, fleet, handles, bytes, state: Mutex::new(state) }
     }
 
     /// Slots 25 and 26's views (the stand-ins without the switch).
@@ -301,7 +341,7 @@ impl AgeGpu {
     }
 
     fn write_table(&self, queue: &wgpu::Queue, data: &WearData, day: i64, textures_in: bool) {
-        let t = table(data, day, textures_in, &self.fleet);
+        let t = table(data, day, textures_in, &self.fleet, &self.handles);
         queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: &self.state_tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
             bytemuck::cast_slice(&t),
@@ -339,16 +379,21 @@ mod tests {
         let d = WearData::compiled().unwrap();
         let day = epoch_day(d.snapshot_year as i64, 6, 1);
         let fleet = [false, true, false, true];
-        let t = table(&d, day, true, &fleet);
-        assert_eq!(t, table(&d, day, true, &fleet));
+        let handles = vec![[[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0], [10.0, 11.0, 12.0]]; 2];
+        let t = table(&d, day, true, &fleet, &handles);
+        assert_eq!(t, table(&d, day, true, &fleet, &handles));
         assert_eq!(t.len(), (WIDTH * HEIGHT) as usize);
         let s = CarState::from_id(7, &d);
         let at = (7 * KEY_TEXELS) as usize;
         assert_eq!(t[at + 1][3], u32::from(s.model_year));
         assert_eq!(f32::from_bits(t[at + 1][1]), s.age_years);
-        let header = t[((HEIGHT - 1) * WIDTH) as usize];
+        let header = t[(HEADER_ROW * WIDTH) as usize];
         assert_eq!(f32::from_bits(header[0]), d.dark_below as f32);
         assert_eq!(f32::from_bits(header[3]), 1.0);
+        let h1 = (((HEADER_ROW + 1) * WIDTH) + 4) as usize;
+        assert_eq!(f32::from_bits(t[h1][0]), 1.0);
+        assert_eq!(f32::from_bits(t[h1 + 3][2]), 12.0);
+        assert_eq!(t[h1 + 4], [0; 4], "the next model's handle row starts 4 texels on");
         let dusty = (0..KEYS as usize).filter(|k| t[k / 64 * WIDTH as usize + k % 64 * 3][0] & 0xff > 0).count();
         assert!(dusty > KEYS as usize / 2, "most cars carry some dust ({dusty})");
         // the fleet's half: washed on the fleet's intervals; the header marks models 1 and 3
@@ -359,9 +404,24 @@ mod tests {
         assert!((0..KEYS).all(|k| CarState::fleet_from_id(KEYS + k, &d).model_year + d.fleet_years as u16 > d.last_year), "fleet bodies are of the last {} model years", d.fleet_years);
         let washed = |half: u32| (0..KEYS).map(|k| f32::from_bits(t[(((half * KEYS + k) / KEYS_ROW) * WIDTH + (k % KEYS_ROW) * KEY_TEXELS) as usize + 1][0])).sum::<f32>() / KEYS as f32;
         assert!(washed(1) < washed(0) / 2.0, "fleet cars are washed more often ({} against {} days)", washed(1), washed(0));
-        let head = ((HEIGHT - 1) * WIDTH) as usize;
+        let head = (HEADER_ROW * WIDTH) as usize;
         assert_eq!(t[head + 1][0], 0b1010);
         assert!(fleet_body("patrolSuv") && fleet_body("taxiCheckered") && fleet_body("deliveryVan") && !fleet_body("sedan"));
+    }
+
+    /// The handle record carries four finite centres (12 values) for every fleet row body.
+    #[test]
+    fn car_age_handles_record_covers_the_fleet() {
+        let set = eo_assets::material_record::RecordSet::parse(CAR_AGE).unwrap();
+        let rec = set.get("car/wear/handles").expect("car/wear/handles");
+        for id in ["sedan", "coupe", "compactSuv", "deliveryVan", "patrolSuv", "sedanSport"] {
+            let v = rec.params.get(id).unwrap_or_else(|| panic!("{id}: no handle record")).value.components().unwrap();
+            assert_eq!(v.len(), 12, "{id}: four xyz centres");
+            assert!(v.iter().all(|x| x.is_finite()), "{id}: finite");
+            assert!(v[..3].iter().any(|&x| x != 0.0), "{id}: a driver handle");
+        }
+        let van = rec.params.get("deliveryVan").unwrap().value.components().unwrap();
+        assert!(van[9..12].iter().any(|&x| x != 0.0), "deliveryVan: the rear handle");
     }
 
     /// With `--car-wear` the cars' own, receiver, traced and traced-maps modules carry the

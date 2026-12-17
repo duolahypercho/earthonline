@@ -74,6 +74,7 @@
     "none_above_m": {"value": 0.95, "unit": "m", "wgsl": "AG_WEAR_FILM_TOP_M", "source": "estimate, measured in CM3: Gaylard et al. 2017 (Proc. IMechE D 231(9)) put body-side soiling below the door handles; the handles' height is estimated"},
     "behind_wheel_m": {"value": [0.5, 1.0], "unit": "m", "wgsl": "AG_WEAR_FILM_BEHIND_M", "source": "Karbasi 2018: thrown stones land 0.5-1 m behind the tyre"},
     "square_back": {"value": 1.5, "bounds": [1, 3], "wgsl": "AG_WEAR_FILM_SQUARE_BACK", "source": "estimate, measured in CM3: Gaylard et al. 2017 find square-backed bodies soil their rear worst; the factor is estimated"},
+    "back_ramp": {"value": [0.4, 0.7], "bounds": [0, 1], "wgsl": "AG_WEAR_FILM_BACK_RAMP", "source": "estimate, measured in CM3: a near-vertical rear face counts as the square back as the rearward component of its body-frame normal (-nb.z) rises between these; the square_back factor applies there"},
     "specks_tile_m": {"value": 0.5, "unit": "m", "wgsl": "AG_WEAR_SPECKS_TILE_M", "source": "estimate, measured in CM3: specks of 0.5-2 mm"},
     "streaks_tile_m": {"value": 1.0, "unit": "m", "wgsl": "AG_WEAR_STREAKS_TILE_M", "source": "estimate, measured in CM3: run-off streaks a panel tall"},
     "falloff_power": {"value": 2, "bounds": [1, 4], "wgsl": "AG_WEAR_FILM_FALLOFF", "source": "estimate, measured in CM3: the film's thinning between full_below_m and none_above_m, as a power of the smooth ramp (heavier low)"},
@@ -110,7 +111,9 @@
    "params": {
     "tile_m": {"value": 0.244, "unit": "m", "wgsl": "AG_WEAR_PRINTS_TILE_M", "source": "derived: a ridge period of 0.46 mm (an estimate, measured in CM3) over the scan's measured 7.72 texels, times 4096 texels"},
     "band_m": {"value": [0.8, 1.15], "unit": "m", "wgsl": "AG_WEAR_PRINTS_BAND_M", "source": "estimate, measured in CM3: the height of door handles and of hands on a boot lid"},
-    "max_cover": {"value": 0, "bounds": [0, 1], "source": "estimate, measured in CM3: 0 until the prints have a place. At 0.35 they covered a third of the whole 0.8 to 1.15 m strip all round the car (every face steeper than 45 degrees), a mottled band on dark bodies (live, 2026-12-17: the patrol SUV's black rear quarter x1.57 its off luminance, x1.37 without prints), where real prints sit at the handles and the boot lid's edge. Was 0.35: the share of the handle band that prints and smudges cover at most"}
+    "print_handle_m": {"value": 0.12, "unit": "m", "bounds": [0.02, 0.3], "wgsl": "AG_WEAR_PRINT_HANDLE_M", "source": "estimate, measured in CM3: the radius of the palm and finger smudge around a measured door handle (the handles are about 0.195 m long), set beside the CM3 photographs"},
+    "steep_ramp": {"value": [0.6, 0.8], "bounds": [0, 1], "wgsl": "AG_WEAR_STEEP_RAMP", "source": "estimate, measured in CM3: the absolute up component of a face's body-frame normal rises between these as the face steepens from 45 degrees; prints and the parking marks show only on steep faces"},
+    "max_cover": {"value": 0.35, "bounds": [0, 1], "source": "estimate, measured in CM3: the share of each handle's neighbourhood that prints and smudges cover at most", "note": "Placed at the model's measured handles (car/wear/handles): FL, FR, RL, RR (the van's slide and rear handles), within print_handle_m. Was 0 while the prints lacked a place: at 0.35 over the whole 0.8 to 1.15 m band they made a mottled strip on dark bodies (live, 2026-12-17: the patrol SUV's black rear quarter x1.57 its off luminance, x1.37 without prints)"}
    },
    "age": {
     "days_to_cover": {"value": 14, "unit": "day", "source": "estimate, measured in CM3"}
@@ -211,7 +214,7 @@
     "spots": {"value": [1, 1, 1, 0, 0.5, 1, 1, 0, 0.5, 0.5, 0.5, 1, 0, 1, 1, 0.5], "bounds": [0, 1], "wgsl": "AG_WEAR_ROLE_SPOTS"},
     "prints": {"value": [1, 1, 1, 0, 0, 1, 0.5, 0, 0, 0.5, 0, 0, 0, 1, 0.5, 0.5], "bounds": [0, 1], "wgsl": "AG_WEAR_ROLE_PRINTS"},
     "swirls": {"value": [1, 0, 0, 0, 0, 0.5, 0, 0, 0.5, 0, 0, 0, 0, 1, 0.5, 0], "bounds": [0, 1], "wgsl": "AG_WEAR_ROLE_SWIRLS"},
-    "chips": {"value": [1, 0.5, 0.5, 0, 0.5, 0, 0.5, 0, 0.5, 0.5, 0.5, 0, 0, 1, 0, 0.5], "bounds": [0, 1], "wgsl": "AG_WEAR_ROLE_CHIPS"},
+    "chips": {"value": [1, 0.5, 0.5, 0, 0.5, 0.5, 0.5, 0, 0.5, 0.5, 0.5, 0, 0, 1, 0, 0.5], "bounds": [0, 1], "wgsl": "AG_WEAR_ROLE_CHIPS", "note": "Chrome (slot 5) takes stone chips at half paint's share (pitting and chipped plating), as an estimate measured in CM3 beside the photographs"},
     "dings": {"value": [1, 0, 0, 0, 0.5, 0.5, 0, 0, 1, 1, 0, 0, 0, 1, 0, 1], "bounds": [0, 1], "wgsl": "AG_WEAR_ROLE_DINGS"},
     "clearcoat": {"value": [1, 0, 0, 0, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 0, 0, 0], "bounds": [0, 1], "wgsl": "AG_WEAR_ROLE_CLEARCOAT"},
     "sun_fade": {"value": [0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0.5, 0.5, 0, 0, 0, 0], "bounds": [0, 1], "wgsl": "AG_WEAR_ROLE_SUN_FADE", "source": "estimate, measured in CM3 (per role against approved photographs of older cars). Livery (13) is paint or vinyl over paint: vinyl fades in hue, not to the trim's grey; unpainted body (15) is drawn by painted bodies whose material lacks the paint flag (the patrol SUV, the delivery van, the pickup in the live game): 0 for both until the role tags tell bare cladding apart. Before, 1 for both greyed whole bodies toward 0.153 (live probe, 2026-12-17: the patrol SUV's black rear quarter x3.63 its off luminance, x1.79 without)"},
@@ -221,7 +224,7 @@
   {
    "id": "car/wear/look",
    "master": "imperfections",
-   "note": "How the shader stage draws each tell where it shows (car_age.wgsl): the films' and marks' colour, cover and roughness, failed clear coat, faded trim, yellowed lenses, bloomed tyres, and the distances it reads the textures at. The levels and textures are the records above. The values are the CM3 data half's Blender preview (preview_wear.py), the look set beside the CM3 photographs.",
+   "note": "How the shader stage draws each tell where it shows (car_age.wgsl): the films' and marks' colour, cover and roughness, failed clear coat, faded trim, yellowed lenses, bloomed tyres, the parking dings and scuffs, swirl glints, and the distances it reads the textures at. The levels and textures are the records above. The values are the CM3 data half's Blender preview (preview_wear.py) and the CM3 shader stage's additions, set beside the CM3 photographs.",
    "params": {
     "top_ramp": {"value": [0.35, 0.8], "wgsl": "AG_WEAR_TOP_RAMP", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: a face counts as a top as the up component of its normal rises between these"},
     "dirt_mask": {"value": [0.6, 0.8], "wgsl": "AG_WEAR_DIRT_MASK", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: where CM8's bake is trusted, dust and film scale by first + second x its dirt mask (1 at the mask's mean 0.5)"},
@@ -234,7 +237,8 @@
     "chalk_soft": {"value": 0.15, "wgsl": "AG_WEAR_CHALK_SOFT", "source": "estimate, measured in CM3: the failed region's soft edge, in its stretched channel (the photographs' regions fade over 5 to 15 cm)"},
     "chalk_mip": {"value": 6, "unit": "mip", "wgsl": "AG_WEAR_CHALK_MIP", "source": "estimate, measured in CM3: the failed region reads the dust channel at this mip of the 4096 scan (6 cm texels at peel_tile_m), one broad region per panel as on the Corolla's bonnet; the peeled band keeps peel_mip"},
     "chalk_contrast": {"value": 2.214, "wgsl": "AG_WEAR_CHALK_CONTRAST", "source": "measured: wear-scan.png R box-filtered to mip 6 has standard deviation 0.1304 against 0.2887 for rank-uniform values (cm3/tools/mip_scan.py; car-materials-evidence/cm3-shader/scan/scan-r-mip6.json). Measure again whenever wear-scan.png changes"},
-    "chalk_tint": {"value": [0.75, 0.74, 0.7], "unit": "linear reflectance", "wgsl": "AG_WEAR_CHALK_TINT", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: chalked coat screens the base with this grey"},
+    "chalk_tint": {"value": [0.75, 0.63, 0.49], "unit": "linear reflectance", "wgsl": "AG_WEAR_CHALK_TINT", "source": "derived: the 1990 Corolla photograph (cm3-photos 22) failed bonnet sRGB 209, 157, 147 (linear 1 : 0.52 : 0.46) against the maroon base coat #501a23 (linear 0.080, 0.010, 0.017; 1 : 0.13 : 0.21), inverted through ag_age_screen = 1 - (1 - f t)(1 - c) at chalk_screen 0.12 with red held at 0.75: 0.75, 0.63, 0.49. The warmer tint removes the grey lift that made the old car lighter overall than the Corolla at 40 m"},
+    "chalk_edge": {"value": 1.0, "bounds": [0, 2], "wgsl": "AG_WEAR_CHALK_EDGE", "source": "estimate, measured in CM3: the coarse failed-coat region's threshold gains the dust channel's finer-mip deviation from the coarse mip (mip 4 minus mip 6, std 0.099 from the two measured stds 0.1635 and 0.1304) at this gain, so the region's edge breaks into the scan's grain instead of the coarse mip's bilinear cells"},
     "chalk_screen": {"value": 0.12, "wgsl": "AG_WEAR_CHALK_SCREEN", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: by this share"},
     "chalk_coat": {"value": 0.5, "wgsl": "AG_WEAR_CHALK_COAT", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: the clear coat's reflection lost where it has chalked"},
     "chalk_coat_rough": {"value": 0.4, "wgsl": "AG_WEAR_CHALK_COAT_ROUGH", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: the chalked coat's roughness"},
@@ -256,7 +260,39 @@
     "lens_yellow": {"value": [0.75, 0.62, 0.35], "unit": "linear reflectance", "wgsl": "AG_WEAR_LENS_YELLOW", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: a fully yellowed polycarbonate cover"},
     "lens_rough": {"value": [0.35, 0.8], "wgsl": "AG_WEAR_LENS_ROUGH", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: a hazed cover's roughness goes toward the first by the second's share of the level"},
     "tyre_bloom": {"value": [0.06, 0.045, 0.03], "unit": "linear reflectance", "wgsl": "AG_WEAR_TYRE_BLOOM", "source": "estimate, measured in CM3: preview_wear.py's look, set beside the CM3 photographs: a sidewall's brown bloom"},
-    "tiers_m": {"value": [22.0, 60.0], "unit": "m", "wgsl": "AG_WEAR_TIERS_M", "source": "estimate, measured in CM3: section 6.5's distance proposal (every tell within 22 m; marks under a pixel past it; no texture past 60 m)"}
+    "tiers_m": {"value": [22.0, 60.0], "unit": "m", "wgsl": "AG_WEAR_TIERS_M", "source": "estimate, measured in CM3: section 6.5's distance proposal (every tell within 22 m; marks under a pixel past it; no texture past 60 m)"},
+    "swirl_glint": {"value": 0.05, "bounds": [0, 0.2], "wgsl": "AG_WEAR_SWIRL_GLINT", "source": "estimate, measured in CM3: the coat's normal tilt in radians across a swirl scratch (the marks' B and A channels carry its direction), so the sun's highlight glints across the scratch"},
+    "ding_radius_m": {"value": 0.018, "unit": "m", "bounds": [0.004, 0.06], "wgsl": "AG_WEAR_DING_RADIUS_M", "source": "estimate, measured in CM3: a parking door ding's mark radius in the door band, set beside the CM3 photographs"},
+    "scuff_half_m": {"value": [0.09, 0.018], "unit": "m", "bounds": [0.005, 0.3], "wgsl": "AG_WEAR_SCUFF_HALF_M", "source": "estimate, measured in CM3: half the length along the bumper and half the height of a parallel-parking scuff in the bumper band, set beside the CM3 photographs"},
+    "scuff_colour": {"value": [0.34, 0.33, 0.31], "unit": "linear reflectance", "bounds": [0, 1], "wgsl": "AG_WEAR_SCUFF_COLOUR", "source": "estimate, measured in CM3: pale scuffed primer and paint transfer on a bumper, set beside the CM3 photographs"},
+    "scuff_opacity": {"value": 0.7, "bounds": [0, 1], "wgsl": "AG_WEAR_SCUFF_OPACITY", "source": "estimate, measured in CM3: the scuff's share over the surface at its centre"},
+    "scuff_rough": {"value": 0.8, "bounds": [0, 1], "wgsl": "AG_WEAR_SCUFF_ROUGH", "source": "estimate, measured in CM3: the scuffed surface's roughness"}
+   }
+  },
+  {
+   "id": "car/wear/handles",
+   "master": "imperfections",
+   "source": "derived: the door handles' centres in body space, measured from the GLBs' Handle_FL, Handle_FR, Handle_RL, Handle_RR, Handle_SlideR and RearHandle mesh AABB centres (fleet-v4 for the fleet bodies not overlaid, studio-cars for the five studio cars, fleet-v3 for the extra bodies); a studio body with only Handle_FL mirrors it to FR and has no rear handle",
+   "note": "Four handle centres per model, 12 values in metres: FL, FR, RL, RR (deliveryVan: FL, FR, SlideR, RearHandle). Zero handles are absent. Read by car_age.rs into the state table's handle rows and placed by car_age.wgsl's print smudges.",
+   "params": {
+    "compactHatch": {"value": [0.889, 0.836, -0.201, -0.889, 0.836, -0.201, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "unit": "m"},
+    "compactHatchCross": {"value": [0.901, 0.865, -0.234, -0.901, 0.865, -0.234, 0.907, 0.906, -1.089, -0.907, 0.906, -1.089], "unit": "m"},
+    "compactHatchSport": {"value": [0.896, 0.811, -0.133, -0.896, 0.811, -0.133, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "unit": "m"},
+    "compactSuv": {"value": [0.914, 1.019, -0.004, -0.914, 1.019, -0.004, 0.91, 1.054, -1.014, -0.91, 1.054, -1.014], "unit": "m"},
+    "coupe": {"value": [0.904, 0.768, -0.577, -0.904, 0.768, -0.577, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "unit": "m"},
+    "deliveryVan": {"value": [1.01, 1.215, 0.785, -1.01, 1.215, 0.785, -1.014, 1.215, 0.465, -0.175, 1.15, -2.706], "unit": "m"},
+    "fullSizeSuv": {"value": [0.996, 1.172, 0.51, -0.996, 1.172, 0.51, 0.996, 1.177, -0.51, -0.996, 1.177, -0.51], "unit": "m"},
+    "minivan": {"value": [0.904, 0.958, 0.08, -0.904, 0.958, 0.08, 0.905, 1.01, -0.94, -0.905, 1.01, -0.94], "unit": "m"},
+    "patrolSedan": {"value": [0.927, 0.9, -0.07, -0.927, 0.9, -0.07, 0.936, 0.92, -1.07, -0.936, 0.92, -1.07], "unit": "m"},
+    "patrolSuv": {"value": [0.912, 1.019, -0.004, -0.909, 1.019, -0.004, 0.911, 1.053, -1.014, -0.911, 1.053, -1.014], "unit": "m"},
+    "pickup": {"value": [0.979, 1.228, 0.515, -0.979, 1.228, 0.515, 0.979, 1.254, -0.536, -0.979, 1.254, -0.536], "unit": "m"},
+    "sedan": {"value": [0.911, 0.899, 0.011, -0.911, 0.899, 0.011, 0.926, 0.921, -0.979, -0.926, 0.921, -0.979], "unit": "m"},
+    "sedanLuxe": {"value": [0.876, 0.887, -0.001, -0.876, 0.887, -0.001, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "unit": "m"},
+    "sedanSport": {"value": [0.894, 0.906, -0.025, -0.894, 0.906, -0.025, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "unit": "m"},
+    "taxi": {"value": [0.899, 0.854, -0.067, -0.899, 0.854, -0.067, 0.911, 0.905, -1.091, -0.911, 0.905, -1.091], "unit": "m"},
+    "taxiAdBoard": {"value": [0.899, 0.854, -0.067, -0.899, 0.854, -0.067, 0.911, 0.905, -1.091, -0.911, 0.905, -1.091], "unit": "m"},
+    "taxiCheckered": {"value": [0.899, 0.854, -0.067, -0.899, 0.854, -0.067, 0.911, 0.905, -1.091, -0.911, 0.905, -1.091], "unit": "m"},
+    "wagon": {"value": [0.903, 0.928, 0.05, -0.903, 0.928, 0.05, 0.919, 0.937, -1.018, -0.919, 0.937, -1.018], "unit": "m"}
    }
   }
  ]
