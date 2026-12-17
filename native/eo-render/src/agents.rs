@@ -888,7 +888,16 @@ pub fn car_lamps_wgsl() -> String {
         let lum = (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]).max(1e-4);
         [c[0] / lum, c[1] / lum, c[2] / lum]
     };
-    let red = unit_lum([1.0, 0.012, 0.004]);
+    // (`--car-lamp-master`) the records' rear set and colour (car_lamp_master.rs, items 2 and 3)
+    let rear = crate::car_lamp_master::rear(crate::car_lamp_master::Rear {
+        tail_cd: TAIL_LAMP_CD,
+        stop_cd: STOP_LAMP_CD,
+        lens_m2: REAR_LAMP_LENS_M2,
+        red: unit_lum([1.0, 0.012, 0.004]),
+    });
+    let red = rear.red;
+    // an emergency strobe's red is not a FMVSS 108 lamp's: as before either way
+    let strobe_red = unit_lum([1.0, 0.012, 0.004]);
     let blue = unit_lum([0.04, 0.24, 1.0]);
     let amber = unit_lum([1.0, 0.34, 0.01]);
     let white = unit_lum([0.92, 0.97, 1.08]);
@@ -908,8 +917,8 @@ const LT_FLAG_EMERGENCY_STROBE: u32 = {FLAG_EMERGENCY_STROBE}u;\n\
 const LT_FLAG_PARKED: u32 = {FLAG_PARKED}u;\n\
 const LT_AGENT_BLINK_ON: u32 = {}u;\n\
 const LT_AGENT_IN_BORE: u32 = {}u;\n\
-const LT_TAIL_LAMP_CD: f32 = {TAIL_LAMP_CD:?};\n\
-const LT_STOP_LAMP_CD: f32 = {STOP_LAMP_CD:?};\n\
+const LT_TAIL_LAMP_CD: f32 = {:?};\n\
+const LT_STOP_LAMP_CD: f32 = {:?};\n\
 const LT_LOW_BEAM_PEAK_CD: f32 = {:?};\n\
 const LT_REAR_RED: vec3<f32> = vec3<f32>({:.6}, {:.6}, {:.6});\n\
 const LT_STROBE_RED: vec3<f32> = vec3<f32>({:.6}, {:.6}, {:.6});\n\
@@ -920,7 +929,7 @@ const LT_REAR_REACH_LUX: f32 = {REAR_LAMP_REACH_LUX:?};\n\
 const LT_REAR_COS_OUTER: f32 = {:.6};\n\
 const LT_REAR_COS_INNER: f32 = {:.6};\n\
 const LT_REAR_KIND: u32 = {REAR_LAMP_KIND}u;\n\
-const LT_REAR_LENS_M2: f32 = {REAR_LAMP_LENS_M2:?};\n\
+const LT_REAR_LENS_M2: f32 = {:?};\n\
 const LT_REAR_PACK: f32 = {:?};\n\
 // a body without its own lamps: above the rear axle by this, behind it by this (m)\n\
 const LT_REAR_STAND_IN: vec3<f32> = vec3<f32>(0.0, 0.55, 0.95);\n\
@@ -930,14 +939,17 @@ const LT_REAR_OUT_M: f32 = 0.05;\n\
 const LT_HEAD_LENS_SHARE: f32 = 0.06;\n{}{}",
         eo_agents::AGENT_BLINK_ON,
         eo_agents::AGENT_IN_BORE,
+        rear.tail_cd,
+        rear.stop_cd,
         eo_sky::photometry::LOW_BEAM_PEAK_CD,
         red[0], red[1], red[2],
-        red[0], red[1], red[2],
+        strobe_red[0], strobe_red[1], strobe_red[2],
         blue[0], blue[1], blue[2],
         amber[0], amber[1], amber[2],
         white[0], white[1], white[2],
         REAR_LAMP_EDGE_DEG.to_radians().cos(),
         REAR_LAMP_FULL_DEG.to_radians().cos(),
+        rear.lens_m2,
         eo_agents::vehicles::REAR_LAMP_PACK,
         rear_lamp_shape_fn("lt"),
         crate::wgsl!("agents_lamps.wgsl")

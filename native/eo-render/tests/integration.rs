@@ -8,6 +8,7 @@ mod car_glass;
 mod car_rt;
 mod car_split;
 mod car_records;
+mod car_lamp_master;
 mod cc0_set_a;
 mod cine_lamps;
 mod cine_wet;

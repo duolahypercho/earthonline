@@ -56,6 +56,9 @@ fn other_sets() -> Vec<(&'static str, RecordSet)> {
 pub(crate) fn apply(src: String) -> String {
     let others = other_sets();
     with_records(|finishes| {
+        // (`--car-lamp-master`) the lamp colours worked out from the lamp records (item 3)
+        let lamp_master = crate::car_lamp_master::finishes(finishes);
+        let finishes = lamp_master.as_ref().unwrap_or(finishes);
         let mut sets = vec![(MODULE, finishes, true)];
         sets.extend(others.iter().map(|(name, set)| (*name, set, false)));
         apply_sets(&sets, src)

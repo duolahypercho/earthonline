@@ -15,10 +15,10 @@ use eo_render::scene::{GpuObject, ObjectKind, Vertex};
 use eo_render::{GpuContext, GpuOptions, Renderer, Targets, read_mapped, wgpu};
 use glam::{Quat, Vec3};
 
-const W: u32 = 320;
-const H: u32 = 180;
+pub(crate) const W: u32 = 320;
+pub(crate) const H: u32 = 180;
 
-fn slab(verts: &mut Vec<Vertex>, idx: &mut Vec<u32>, objects: &mut Vec<GpuObject>) {
+pub(crate) fn slab(verts: &mut Vec<Vertex>, idx: &mut Vec<u32>, objects: &mut Vec<GpuObject>) {
     let (min, max) = (Vec3::new(-200.0, -1.0, -200.0), Vec3::new(200.0, 0.0, 200.0));
     let base = verts.len() as i32;
     let first = idx.len() as u32;
@@ -34,7 +34,7 @@ fn slab(verts: &mut Vec<Vertex>, idx: &mut Vec<u32>, objects: &mut Vec<GpuObject
 
 /// The library as the play look cooks it for the cars (`--car-materials`: the roles),
 /// loaded once for both tests.
-fn library() -> &'static Library {
+pub(crate) fn library() -> &'static Library {
     static LIB: std::sync::OnceLock<Library> = std::sync::OnceLock::new();
     LIB.get_or_init(|| {
         let paths = eo_data::DataPaths::discover().expect("repo data");
@@ -68,12 +68,12 @@ pub(crate) fn differing(a: &[u8], b: &[u8]) -> Vec<(u32, u32, [f32; 4], [f32; 4]
 }
 
 /// The vehicle bodies to draw: up to `n` distinct vehicle models.
-fn vehicles(lib: &Library, n: usize) -> Vec<u32> {
+pub(crate) fn vehicles(lib: &Library, n: usize) -> Vec<u32> {
     lib.models.iter().enumerate().filter(|(_, m)| m.class == CLASS_VEHICLE).map(|(i, _)| i as u32).take(n).collect()
 }
 
 /// The HDR target's bytes after `frames` frames.
-fn frame(ctx: &GpuContext, r: &Renderer, cam: &Camera, frames: usize) -> Vec<u8> {
+pub(crate) fn frame(ctx: &GpuContext, r: &Renderer, cam: &Camera, frames: usize) -> Vec<u8> {
     let d = &ctx.device;
     let out = d.create_texture(&wgpu::TextureDescriptor {
         label: None,

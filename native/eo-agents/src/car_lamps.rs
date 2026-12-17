@@ -10,16 +10,34 @@
 //! - `car/lamp-cover/headlamp-age`: how a polycarbonate headlamp cover yellows and hazes.
 //!
 //! Plus the colour arithmetic the plan's section 6.2 rests on: which J578 boxes an output
-//! gamut can show, and where a hue-line gamut map puts a lamp's colour. Nothing draws from
-//! this yet: CM6's shader step (after CM2) reads the `wgsl`-named values and moves the read
-//! to `eo_data::tables` with a built-in copy.
+//! gamut can show, and where a hue-line gamut map puts a lamp's colour.
+//!
+//! Read at run time through `eo_data::tables` (inside the build's folder the checkout's
+//! file, else the binary's copy in eo-builtin): [`text`], [`current`]. The `wgsl`-named
+//! values set agents_draw.wgsl's `AG_CAR_*` lamp constants (eo-render `car_records`, this
+//! set listed in `automotive::records::SHADER_SETS`); the constants are declared only in
+//! `--car-lamp-master`'s blocks, so without it the shader is as before.
 
 use crate::{M_BRAKE, M_DRL, M_HEAD, M_INDICATOR, M_REVERSE, M_TAIL};
 use anyhow::{Context, Result, bail, ensure};
 use eo_assets::material_record::{Record, RecordSet};
+use std::sync::OnceLock;
 
 /// The table, under `native/`.
 pub const PATH: &str = "eo-agents/data/car-lamps.json";
+
+/// The table's text as this run reads it (`eo_data::tables`; the binary's copy outside
+/// the build's folder). A missing table stops the program, naming it.
+pub fn text() -> &'static str {
+    eo_data::tables::text("eo-agents/data/car-lamps.json").unwrap_or_else(|e| panic!("car lamps: {e:#}"))
+}
+
+/// The checked table this run reads, loaded once. A table that fails its checks stops
+/// the program, naming the fault (the binary's own copy always passes: tests check it).
+pub fn current() -> &'static Lamps {
+    static LAMPS: OnceLock<Lamps> = OnceLock::new();
+    LAMPS.get_or_init(|| load(text()).unwrap_or_else(|e| panic!("car lamps ({PATH}): {e:#}")))
+}
 
 /// The lamp kinds the fleet carries (or should: see each record's note).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,6 +162,20 @@ impl Lamp {
     pub fn at(&self, h_deg: f64, v_deg: f64) -> Option<&TestPoint> {
         self.points.iter().find(|p| p.h_deg == h_deg && p.v_deg == v_deg)
     }
+
+    /// (`--car-lamp-master`, plan 7.1 item 3) The lamp's colour in the scene's working
+    /// space, linear Rec. 709, from its `chromaticity_xy`, negative parts kept (a lawful
+    /// red or amber lies outside Rec. 709), scaled so its largest component is 1.
+    pub fn rec709(&self) -> [f64; 3] {
+        let c = REC709.rgb(self.xy, 1.0);
+        let most = c.iter().copied().fold(f64::MIN, f64::max);
+        c.map(|v| v / most)
+    }
+
+    /// The same colour at unit luminance (Y = 1), as the frame's light list carries colour.
+    pub fn rec709_unit(&self) -> [f64; 3] {
+        REC709.rgb(self.xy, 1.0)
+    }
 }
 
 /// The checked table.
@@ -156,6 +188,14 @@ pub struct Lamps {
 impl Lamps {
     pub fn get(&self, kind: Kind) -> &Lamp {
         self.lamps.iter().find(|l| l.kind == kind).expect("load reads every kind")
+    }
+    /// A number of `kind`'s record (`params`), e.g. `design_cd`, `lens_area_m2`, `design_lx`.
+    pub fn number(&self, kind: Kind, name: &str) -> f64 {
+        self.set
+            .get(kind.id())
+            .and_then(|r| r.param(name).ok())
+            .and_then(|p| p.number().ok())
+            .unwrap_or_else(|| panic!("car lamps: {}.{name} is not a number", kind.id()))
     }
     /// Whether `xy` lies inside the J578 box of `colour`.
     pub fn inside(&self, colour: Colour, xy: [f64; 2]) -> bool {
