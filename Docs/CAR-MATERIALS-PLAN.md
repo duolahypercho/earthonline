@@ -393,6 +393,20 @@ the play look (`--play-look`), with the same pose list in the same order.
 
 ## 9. Decisions for the owner
 
+The owner's answers so far (2026-12-16):
+
+- Decisions 1, 4, 6, 7 and 9 were taken with the recommended option.
+- **Downloads (decisions 2, 3 and 8).** The owner approved downloading
+  whatever the work needs, so long as nothing is malware. Photographs and data
+  stay outside the repository with their sources and licences.
+- **Decision 3, measured paint data.** MERL is an offline fitting target only.
+  Nothing fitted from it ships, so no CC BY-SA file enters the game.
+- **Decision 5, stickers.** Yes: generic parking permits and registration
+  stickers, with no real numbers. They sit behind `--car-decals`, off until
+  the owner keeps them.
+- **CM1's split.** The mixed module's difference is accepted: at most 2 of
+  57,600 test pixels, each by one f16 step (section 10).
+
 1. **Home of this plan.** Keep it as the detailed plan under VH2 and VH13
    with a pointer from the engine plan (recommended), or fold it in.
 2. **Photographs.** Approve the car photographs per file: a car under 5 m
