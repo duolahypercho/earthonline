@@ -1568,6 +1568,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--car-rt-maps" | "--no-car-rt-maps" => eo_render::agents::set_car_rt_maps(s == "--car-rt-maps"),
             // (`--car-split`; off in the play look too) the cars' pipelines per list (main.rs)
             "--car-split" | "--no-car-split" => eo_render::agents::set_car_split(s == "--car-split"),
+            // (`--car-damage`; off in the play look too) the per-car crash record (main.rs)
+            "--car-damage" | "--no-car-damage" => eo_player::damage::set_car_damage(s == "--car-damage"),
             "--people-idles" => g.people_idles = Some(true),
             "--no-people-idles" => g.people_idles = Some(false),
             "--people-gait" => g.people_gait = Some(true),
@@ -2440,6 +2442,10 @@ fn collision_world(
     }
     let ground = crate::ocean_habitat::swim_ground(world, ground);
     let mut collision = CollisionWorld::new(ground, Arc::new(buildings.with_decks(decks).with_solids(solids)), threads);
+    // (`--car-damage`) play's own world is authoritative: it keeps the cars' crash record
+    if eo_player::damage::car_damage() {
+        collision.damage.set_mode(eo_player::damage::DamageMode::Record);
+    }
     // play's own world takes the late solids (kit, props) as they arrive; a lockstep one shuts them out
     collision.buildings.open_late_solids();
     // (the door's leaf is cut from the scene's vertices: once the renderer has taken them, as
@@ -5378,6 +5384,9 @@ mod window {
             }
             if let Some(g) = &mut self.gfx {
                 g.agents.publish_physical_poses(&self.cw, self.player.step_alpha());
+                if self.cw.damage.measuring() {
+                    g.agents.publish_damage(&self.cw.damage.book); // (`--car-damage`) the record beside the cars
+                }
                 if self.npc_interact {
                     let p = self.player.position(&self.cw);
                     g.agents.drain_player_bumps(&mut self.cw, p); // (`--npc-interact`) the walkers bumped, to the residents
