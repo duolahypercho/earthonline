@@ -158,6 +158,21 @@ pub struct Meta {
     /// poses' car entry and exit, the seated drivers); empty, and absent from the cache, without it.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub vehicle_cabins: BTreeMap<String, VehicleCabinMeta>,
+    /// (CM8, `--car-wear`) Each body whose baked masks are here (automotive/masks.rs): where
+    /// its finest mesh's triangles find their corners' mask coordinates. Empty without masks.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub vehicle_masks: BTreeMap<String, VehicleMasks>,
+}
+
+/// (CM8, `--car-wear`) A masked body's finest mesh and its masks: the opaque list's
+/// primitives as `[start, count, first corner]` (vehicles.rs `CornerRun`), in list order;
+/// the corner coordinates themselves stay in the masks' file (`lod0_url`'s in
+/// data/vehicle-masks.json) until the renderer reads them.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VehicleMasks {
+    pub lod0_url: String,
+    pub model: u32,
+    pub opaque: Vec<[u32; 3]>,
 }
 
 impl Meta {
@@ -1826,6 +1841,8 @@ fn cook_replacing(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motion
     let masks = Masks::compiled()?;
     let masks_root = crate::automotive::masks::root(repo_root);
     let mut vehicle_notes = vec![];
+    // (`--car-wear`) the bodies whose masks are here and verified
+    let mut masked = std::collections::BTreeSet::new();
     let unmasked: BTreeMap<String, String> = std::thread::scope(|s| {
         let hs: Vec<_> = js
             .vehicles
@@ -1843,7 +1860,10 @@ fn cook_replacing(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motion
                     refused.insert(id, format!("{e:#}"));
                 }
                 (_, url, Ok(MaskState::NotFetched)) => vehicle_notes.push(not_fetched_note(&url, masks_root.as_deref())),
-                (_, _, Ok(MaskState::Present | MaskState::NotRequired)) => {}
+                (id, _, Ok(MaskState::Present)) => {
+                    masked.insert(id);
+                }
+                (_, _, Ok(MaskState::NotRequired)) => {}
             }
         }
         refused
@@ -1957,6 +1977,15 @@ fn cook_replacing(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motion
         let body = &js.vehicles[id];
         let caged = body.lods.first().and_then(|l| dent_cages(&l.url));
         b.vehicle_caged(id, lods, body.length_m as f32, body.wheel_radius_m as f32, opts, opts.studio_cars && id == "compactHatchSport", caged.as_deref());
+        // (`--car-wear`) a masked body's finest mesh: where its triangles' corners are in its masks
+        if masked.contains(id)
+            && let Some(lod0) = &lods[0]
+            && let Some(runs) = &lod0.corner_runs
+        {
+            let opaque = runs.iter().filter(|r| !r.glass).map(|r| [r.start, r.count, r.corner]).collect();
+            let model = b.lib.models.len() as u32 - 1;
+            b.lib.meta.vehicle_masks.insert(id.clone(), VehicleMasks { lod0_url: body.lods[0].url.clone(), model, opaque });
+        }
     }
     if let Some(d) = &mut b.lib.dents {
         d.meshes.resize(b.lib.meshes.len(), crate::automotive::dent_stream::NO_STREAM);

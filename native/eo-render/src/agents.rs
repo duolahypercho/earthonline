@@ -422,7 +422,8 @@ fn rail_variant(src: String, has_rail: bool) -> String {
 // Specialize only the pipelines which can draw generated people. The atlas
 // reserves separate swatches for skin, hair, upper layers, bottoms and shoes.
 fn draw_source(generated: bool) -> String {
-    let mut src = crate::car_records::apply(crate::look::sf_select(crate::shader_src::live_wgsl!("agents_draw.wgsl")));
+    // (`--car-wear`) the masks' code with the switch alone (car_wear.rs)
+    let mut src = crate::car_wear::source(crate::car_records::apply(crate::look::sf_select(crate::shader_src::live_wgsl!("agents_draw.wgsl"))));
     if generated {
         // (`--shared-skeleton`, eo-agents `humans::refit`) a generated person
         // refitted onto a crowd skeleton carries its head's move in
@@ -1004,7 +1005,7 @@ pub(crate) fn compact_agent_source(generated: bool, cars_only: bool) -> String {
         if cars_only {
             src = src.replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 1u;", 1);
         }
-        src
+        crate::car_wear::module(src)
     })
 }
 
@@ -1667,6 +1668,8 @@ pub struct AgentsGpu {
     rt_people: Mutex<Vec<crate::rt_scene::RtPersonInstance>>,
     /// GPU bytes allocated here.
     pub bytes: u64,
+    /// (`--car-wear`, car_wear.rs) the fleet bodies' baked masks, made ready as their cars come near.
+    pub(crate) wear: crate::car_wear::WearGpu,
 }
 
 /// What the agents' draw pipelines are made of (agent-opaque, agent-glass;
@@ -2530,6 +2533,10 @@ impl AgentsGpu {
             view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false,
         });
         let coupe_binding = wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&coupe_view) };
+        // (`--car-wear`, car_wear.rs) slots 10 and 11: the masks and their corner table (1 x 1 stand-ins here)
+        let wear_slots = crate::car_wear::layout_entries();
+        let wear_stand_in = crate::car_wear::WearGpu::stand_ins(d);
+        let wear_bindings = [10, 11].map(|b| wgpu::BindGroupEntry { binding: b, resource: wgpu::BindingResource::TextureView(&wear_stand_in[b as usize - 10]) });
         // (`--car-glass-master`) binding 21, the models' glass frames, with `--car-materials`
         let glass_frames = car_glass_frames(d, q, lib, look.options.car_materials > 0);
         let glass_slot = entry(21, fs, wgpu::BindingType::Texture {
@@ -2547,12 +2554,12 @@ impl AgentsGpu {
             label: Some("agent-data-bgl"),
             // Bindings 3..=5 (`ag_meshes`, `ag_bones`, `ag_visible`) are vertex-only; keeping them
             // out of FRAGMENT preserves headroom for `agent-car-rt-layout` under Metal's 29-buffer cap.
-            entries: &[&[entry(0, vf, ubuf), entry(1, vf, sbuf(true)), entry(2, vf, sbuf(true)), entry(3, vs, sbuf(true)), entry(4, vs, sbuf(true)), entry(5, vs, sbuf(true)), coupe_slot][..], glass_frames.as_ref().map(|_| glass_slot).as_slice()].concat().into_iter().chain(dent_layout.iter().flatten().cloned()).collect::<Vec<_>>(),
+            entries: &[&[entry(0, vf, ubuf), entry(1, vf, sbuf(true)), entry(2, vf, sbuf(true)), entry(3, vs, sbuf(true)), entry(4, vs, sbuf(true)), entry(5, vs, sbuf(true)), coupe_slot, wear_slots[0], wear_slots[1]][..], glass_frames.as_ref().map(|_| glass_slot).as_slice()].concat().into_iter().chain(dent_layout.iter().flatten().cloned()).collect::<Vec<_>>(),
         });
         let data_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("agent-data-bg"),
             layout: &data_bgl,
-            entries: &[&[bge(0, &params), bge(1, &agents), bge(2, &models), bge(3, &meshes), bge(4, &bones), bge(5, &visible), coupe_binding.clone()][..], glass_binding.clone().as_slice()].concat().into_iter().chain(dent_binds.iter().flatten().cloned()).collect::<Vec<_>>(),
+            entries: &[&[bge(0, &params), bge(1, &agents), bge(2, &models), bge(3, &meshes), bge(4, &bones), bge(5, &visible), coupe_binding.clone(), wear_bindings[0].clone(), wear_bindings[1].clone()][..], glass_binding.clone().as_slice()].concat().into_iter().chain(dent_binds.iter().flatten().cloned()).collect::<Vec<_>>(),
         });
         // Group 0 in draw.wgsl's layout, with the agents' own resources.
         let tex = |binding| {
@@ -2697,7 +2704,7 @@ impl AgentsGpu {
                     if npc_fade() {
                         draw_src = draw_src.replacen("const SF_NPC_FADE: bool = false;", "const SF_NPC_FADE: bool = true;", 1);
                     }
-                    let draw_src = crate::agents_dents::splice_if(draw_src, dents_on);
+                    let draw_src = crate::car_wear::module(crate::agents_dents::splice_if(draw_src, dents_on)); // (`--car-damage`) the dents, then (`--car-wear`) its `enable` first
                     let draw_module = crate::pipeline_threads::module(&d, Some(draw_module_label()), &draw_src);
                     let pipes = AgentPipes { device: d.clone(), module: draw_module.clone(), layout: draw_layout.clone(), sample_count, debug_ids };
                     // Cars (`AG_PIPE = 1u`) never enter subway stations or interior-volume buildings (garages
@@ -2720,13 +2727,14 @@ impl AgentsGpu {
                             car_wgsl(),
                             crate::wgsl!("agents_types.wgsl"),
                             crate::wgsl!("agents_common.wgsl"),
-                            crate::look::with_shader_features(car_sf, || rail_variant(crate::car_records::apply(crate::look::sf_select(crate::wgsl!("agents_draw.wgsl"))), has_rail)),
+                            crate::look::with_shader_features(car_sf, || rail_variant(crate::car_wear::source(crate::car_records::apply(crate::look::sf_select(crate::wgsl!("agents_draw.wgsl")))), has_rail)),
                             crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")),
                         );
                         if npc_fade() {
                             src = src.replacen("const SF_NPC_FADE: bool = false;", "const SF_NPC_FADE: bool = true;", 1);
                         }
-                        crate::agents_dents::splice_if(src.replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 1u;", 1), dents_on)
+                        // (`--car-wear`) the masks' code and its `enable` with the switch alone (car_wear.rs), over the dents' splice
+                        crate::car_wear::module(crate::agents_dents::splice_if(src.replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 1u;", 1), dents_on))
                     };
                     let cars_draw_src = (cars == 1).then(make_cars_src);
                     // (`--car-split`) the cars' module per list, compiled for the materials that list's
@@ -2790,7 +2798,7 @@ impl AgentsGpu {
                         if npc_fade() {
                             src = src.replacen("const SF_NPC_FADE: bool = false;", "const SF_NPC_FADE: bool = true;", 1);
                         }
-                        let src = src.replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 2u;", 1);
+                        let src = crate::car_wear::module(src.replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 2u;", 1)); // (`--car-wear`) its `enable`
                         crate::pipeline_threads::module(&d, Some(draw_module_label()), &src)
                     };
                     // An interrupted Metal compiler can return a pipeline handle that
@@ -2835,7 +2843,8 @@ impl AgentsGpu {
                         // The additional G-buffer outputs increase register pressure.
                         // Keep station shading out of this pipeline if every train is
                         // drawn in the separate range after the first person mesh.
-                        let src = rail_variant(crate::rt_composite::receiver_source(cars, "AgOut", "ag_shade(in)"), car_rail);
+                        let (input, shade) = crate::car_wear::receiver_entry(); // (`--car-wear`) the masks in `fs_rtg` too
+                        let src = rail_variant(crate::rt_composite::receiver_source(cars, input, shade), car_rail);
                         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
                             label: Some(draw_module_label()),
                             source: wgpu::ShaderSource::Wgsl(src.into()),
@@ -3078,17 +3087,32 @@ impl AgentsGpu {
                 label: Some("agent-data-car-rt-maps-bgl"),
                 // 3..=5 vertex-only as in `agent-data-bgl` (Metal's 29-buffer fragment cap)
                 // (`--car-glass-master`) and 21, the glass frames, as in `agent-data-bgl`
-                entries: &[&[entry(0, vf, ubuf), entry(1, vf, sbuf(true)), entry(2, vf, sbuf(true)), entry(3, vs, sbuf(true)), entry(4, vs, sbuf(true)), entry(5, vs, sbuf(true)), tex(6, wgpu::TextureSampleType::Uint), tex(7, unfiltered), tex(8, unfiltered), coupe_slot][..], glass_frames.as_ref().map(|_| glass_slot).as_slice()].concat().into_iter().chain(dent_layout.iter().flatten().cloned()).collect::<Vec<_>>(),
+                entries: &[&[entry(0, vf, ubuf), entry(1, vf, sbuf(true)), entry(2, vf, sbuf(true)), entry(3, vs, sbuf(true)), entry(4, vs, sbuf(true)), entry(5, vs, sbuf(true)), tex(6, wgpu::TextureSampleType::Uint), tex(7, unfiltered), tex(8, unfiltered), coupe_slot, wear_slots[0], wear_slots[1]][..], glass_frames.as_ref().map(|_| glass_slot).as_slice()].concat().into_iter().chain(dent_layout.iter().flatten().cloned()).collect::<Vec<_>>(),
             });
             let view = |binding, v| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(v) };
             let data_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("agent-data-car-rt-maps-bg"),
                 layout: &maps_bgl,
-                entries: &[&[bge(0, &params), bge(1, &agents), bge(2, &models), bge(3, &meshes), bge(4, &bones), bge(5, &visible), view(6, &probes.slots_view), view(7, &probes.hi_view), view(8, &probes.lo_view), coupe_binding][..], glass_binding.as_slice()].concat().into_iter().chain(dent_binds.iter().flatten().cloned()).collect::<Vec<_>>(),
+                entries: &[&[bge(0, &params), bge(1, &agents), bge(2, &models), bge(3, &meshes), bge(4, &bones), bge(5, &visible), view(6, &probes.slots_view), view(7, &probes.hi_view), view(8, &probes.lo_view), coupe_binding, wear_bindings[0].clone(), wear_bindings[1].clone()][..], glass_binding.as_slice()].concat().into_iter().chain(dent_binds.iter().flatten().cloned()).collect::<Vec<_>>(),
             });
             CarRtInit { cars: cars_src, glass, layouts: [draw_bgl.clone(), look.main_bind_group_layout().clone(), maps_bgl], maps: Some(CarRtMaps { data_bg, probes }) }
         });
-        let test_player_model = lib.test_player.as_ref().map(|p| p.model);
+        // (`--car-wear`) group 2 made again with the masks once a body's are ready: the agents'
+        // own layout (target 0) and, with `--car-rt-maps`, the cars' (target 1)
+        let wear = {
+            use crate::car_wear::{Res, Target};
+            let mut base: Vec<(u32, Res)> = [&params, &agents, &models, &meshes, &bones, &visible].into_iter().enumerate().map(|(i, b)| (i as u32, Res::Buffer(b.clone()))).collect();
+            base.push((9, Res::View(coupe_view.clone())));
+            base.extend(glass_frames.iter().map(|v| (21, Res::View(v.clone())))); // (`--car-glass-master`) with `--car-materials`
+            base.extend(dents.iter().flat_map(|g| [(15, Res::Buffer(g.weights.clone())), (16, Res::Buffer(g.cars.clone()))])); // (`--car-damage`) as in `agent-data-bg`
+            let mut targets = vec![Target { layout: data_bgl.clone(), base: base.clone(), label: "agent-data-bg-wear" }];
+            if let Some((layout, m)) = car_rt_init.as_ref().and_then(|i| Some((i.layouts[2].clone(), i.maps.as_ref()?))) {
+                base.extend([(6, &m.probes.slots_view), (7, &m.probes.hi_view), (8, &m.probes.lo_view)].map(|(b, v)| (b, Res::View(v.clone()))));
+                targets.push(Target { layout, base, label: "agent-data-car-rt-maps-bg-wear" });
+            }
+            crate::car_wear::WearGpu::new(d, lib, targets)
+        };
+        let test_player_model =lib.test_player.as_ref().map(|p| p.model);
         let test_player_joints = lib.test_player.as_ref().map_or(0u32, |p| {
             lib.models.get(p.model as usize).map_or(0, |m| {
                 if m.joints > 0 {
@@ -3250,7 +3274,25 @@ impl AgentsGpu {
             rt_sit_ranges,
             rt_people: Mutex::new(Vec::new()),
             bytes,
+            wear,
         })
+    }
+
+    /// (`--car-wear`) The masks' GPU bytes now, the masked bodies loaded, and those the library holds.
+    pub fn car_wear_loaded(&self) -> (u64, usize, usize) {
+        self.wear.loaded()
+    }
+
+    /// (`--car-wear`) Every masked body's masks now, on this thread (tests, captures); the
+    /// bodies that failed, with why.
+    pub fn car_wear_preload(&self, queue: &wgpu::Queue) -> Vec<String> {
+        self.wear.preload(queue)
+    }
+
+    /// (tests) Whether the cars' opaque surfaces have the G-buffer receiver's pipeline
+    /// (rt_composite.rs `fs_rtg`), which draws them when the traced composite runs.
+    pub fn car_receiver_ready(&self) -> bool {
+        self.receiver.is_some()
     }
 
     pub(super) fn bind_cc0(&self, d: &wgpu::Device, mat: &[wgpu::TextureView; 3], sampler: &wgpu::Sampler, layers: &wgpu::Buffer) {
@@ -3432,6 +3474,7 @@ impl AgentsGpu {
         if let Some(m) = self.car_rt_init.as_ref().and_then(|i| i.maps.as_ref()) {
             m.probes.assign(queue, &agents[..n]); // (`--car-rt-maps`) which cars trace a map this frame
         }
+        self.wear.see(&agents[..n]); // (`--car-wear`) where the masked bodies' cars are
         self.bore_live.store(bored && self.bore.get().is_some(), Ordering::Relaxed);
         if let Some(prev_buf) = &self.vel_prev_buf {
             let (hero_valid, test_valid) = {
@@ -3828,6 +3871,8 @@ impl AgentsGpu {
         if let Some(m) = self.car_rt_init.as_ref().and_then(|i| i.maps.as_ref()) {
             m.probes.set_eye(cam.eye); // (`--car-rt-maps`) the next upload ranks the cars from here
         }
+        // (`--car-wear`) the masks of the bodies whose cars are within the second level's range
+        self.wear.update(queue, cam.eye, self.tiers.veh_radius[1]);
         let vp = cam.view_proj();
         let planes = frustum_planes(vp).map(|p| p.to_array());
         let alt = look.frame().model.sun.altitude_deg as f32;
@@ -4031,7 +4076,8 @@ impl AgentsGpu {
         pass.set_pipeline(pipe);
         pass.set_bind_group(0, self.draw_bg_cc0.get().unwrap_or(&self.draw_bg), &[]);
         look.bind_main(pass);
-        pass.set_bind_group(2, &self.data_bg, &[]);
+        let wear = self.wear.group(0); // (`--car-wear`) with the masks once a body's are ready
+        pass.set_bind_group(2, wear.as_ref().unwrap_or(&self.data_bg), &[]);
         pass.set_vertex_buffer(0, self.vbuf.slice(..));
         pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
         let offset = if glass { self.mesh_count as u64 * DRAW_ARGS_BYTES } else { 0 };
@@ -4050,10 +4096,11 @@ impl AgentsGpu {
         pass.set_pipeline(pipe);
         pass.set_bind_group(0, self.draw_bg_cc0.get().unwrap_or(&self.draw_bg), &[]);
         look.bind_main(pass);
-        pass.set_bind_group(2, &self.data_bg, &[]);
+        let wear = self.wear.group(0); // (`--car-wear`) with the masks once a body's are ready
+        pass.set_bind_group(2, wear.as_ref().unwrap_or(&self.data_bg), &[]);
         pass.set_vertex_buffer(0, self.vbuf.slice(..));
         pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-        let vehicles = self.people_pipes.as_ref().map_or(self.mesh_count, |(k, _, _)| *k);
+        let vehicles =self.people_pipes.as_ref().map_or(self.mesh_count, |(k, _, _)| *k);
         pass.multi_draw_indexed_indirect(&self.cmds, 0, vehicles);
     }
 
@@ -4079,12 +4126,17 @@ impl AgentsGpu {
             pass.set_pipeline(rt.map_or(set_opaque, |(p, _, _)| &p[0]));
             pass.set_bind_group(0, self.draw_bg_cc0.get().unwrap_or(&self.draw_bg), &[]);
             look.bind_main(pass);
-            pass.set_bind_group(2, rt.map_or(&self.data_bg, |(_, data, _)| data), &[]);
+            // (`--car-rt-maps`) the cars' group 2 differs from the agents' own: bound back after their draw
+            let data = rt.map_or(&self.data_bg, |(_, data, _)| data);
+            let rebind = !std::ptr::eq(data, &self.data_bg);
+            // (`--car-wear`) each group with the masks once a body's are ready (target 1: the cars' maps')
+            let wear = self.wear.group(0);
+            let wear_cars = if rebind { self.wear.group(1) } else { None };
+            let own = wear.as_ref().unwrap_or(&self.data_bg);
+            pass.set_bind_group(2, if rebind { wear_cars.as_ref().unwrap_or(data) } else { own }, &[]);
             if let Some((_, _, Some(bg))) = rt {
                 pass.set_bind_group(3, bg, &[]);
             }
-            // (`--car-rt-maps`) the cars' group 2 differs from the agents' own: bound back after their draw
-            let rebind = rt.is_some_and(|(_, data, _)| !std::ptr::eq(data, &self.data_bg));
             pass.set_vertex_buffer(0, self.vbuf.slice(..));
             pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
             if let Some((k, people, _)) = set_people {

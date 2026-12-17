@@ -83,6 +83,7 @@ mod metal_energy_tests;
 #[cfg(test)]
 mod car_material_tests; // (CM1) the cars' material harness: paint furnace, glints, lamp chromaticity
 pub mod car_records; // (CM2) the car shader's look constants from the car records (eo-agents data/car-finishes.json)
+pub mod car_wear; // (`--car-wear`, CM8) the fleet bodies' baked masks in the car shader
 pub mod car_lamp_master; // (CM6, `--car-lamp-master`) the cars' lamps from their records (eo-agents data/car-lamps.json)
 #[cfg(test)]
 mod shade_tone_tests;
@@ -536,6 +537,11 @@ impl GpuContext {
         if adapter_features.contains(wgpu::Features::CLIP_DISTANCES) {
             wanted |= wgpu::Features::CLIP_DISTANCES;
         }
+        // (`--car-wear`, car_wear.rs) a car's baked masks are found per triangle corner: the
+        // triangle's index in its draw and the fragment's barycentrics. Without both the
+        // switch stays off and the cars draw as before.
+        wanted |= adapter_features & crate::car_wear::FEATURES;
+        crate::car_wear::set_supported(adapter_features.contains(crate::car_wear::FEATURES));
         // (`--rt-gi`) inline ray queries, asked for only with the option, on
         // Metal only (no other backend has been tested); without them the
         // option is off and the frame is as before.

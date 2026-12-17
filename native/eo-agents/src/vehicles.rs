@@ -87,6 +87,21 @@ pub struct CookedBody {
     /// (CM11) Each glTF primitive's run of `vertices`: (node index, primitive index, first
     /// vertex, vertex count), in cook order (automotive::dent_stream maps it to a cage's order).
     pub prims: Vec<[u32; 4]>,
+    /// (CM8, `--car-wear`) Where each GLB primitive's indices went, in the order they were
+    /// cooked: what finds a drawn triangle's corners in the body's baked mask coordinates
+    /// (automotive/masks.rs). None when the GLB's corners have no one place (`corner_bases`).
+    pub corner_runs: Option<Vec<CornerRun>>,
+}
+
+/// (CM8) One GLB primitive's indices in a cooked body: `count` of them from `start` in the
+/// glass list (`glass`) or the opaque one, in the primitive's own order; its first corner
+/// in the masks' coordinate file is `corner`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CornerRun {
+    pub glass: bool,
+    pub start: u32,
+    pub count: u32,
+    pub corner: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -530,6 +545,9 @@ fn cook_model(
     let mut steer_cnt = 0u32;
     // (`--car-panels`) each vertex's normal before its packing, for the panels' filter
     let mut normals_f: Vec<Vec3> = vec![];
+    // (CM8) each primitive's first corner in the masks' order, and where its indices go
+    let corner_bases = crate::automotive::masks::corner_bases(doc);
+    let mut corner_runs = corner_bases.as_ref().map(|_| Vec::new());
     while let Some((node, parent, inherited)) = stack.pop() {
         let world = parent * Mat4::from_cols_array_2d(&node.transform().matrix());
         let name = node.name().unwrap_or("");
@@ -810,6 +828,13 @@ fn cook_model(
                 None => (0..positions.len() as u32).map(|i| i + base).collect(),
             };
             out.triangles += indices.len() as u32 / 3;
+            if let (Some(runs), Some(bases)) = (&mut corner_runs, &corner_bases) {
+                let start = if blend { out.glass.len() } else { out.opaque.len() } as u32;
+                match bases.get(&(node.index(), p.index())) {
+                    Some(&corner) => runs.push(CornerRun { glass: blend, start, count: indices.len() as u32, corner }),
+                    None => corner_runs = None,
+                }
+            }
             if blend { out.glass.extend(indices) } else { out.opaque.extend(indices) }
         }
     }
@@ -821,6 +846,7 @@ fn cook_model(
     }
     out.min = mn.to_array();
     out.max = mx.to_array();
+    out.corner_runs = corner_runs;
     if panels {
         filter_body_panels(&mut out, &mut normals_f);
     }

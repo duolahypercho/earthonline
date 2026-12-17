@@ -75,6 +75,7 @@ struct AgOut {
     @location(3) local: vec3<f32>,
     @location(4) @interpolate(flat) material: u32,
     @location(5) @interpolate(flat) agent: u32,
+    // CAR_WEAR_OUT
 // sf:PBR_MAPS+
     @location(6) material_uv: vec4f,
 // sf:end
@@ -169,6 +170,7 @@ fn agent_vs(
     // WARDROBE_VERTEX
     out.material = tag & 0xffffu;
     out.agent = pose.agent;
+    // CAR_WEAR_VERTEX
     return out;
 }
 
@@ -1616,6 +1618,7 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         sky_coat = 1.0;
         sky_coat_rough = g.s.rough;
     }
+    // CAR_WEAR_SURFACE
     // (`--people-shading`) a person's skin, cloth and hair; compiled out without it.
     let is_person_model = ag_pipe_people() && ag_models[ag_agents[in.agent].model].model_class == AG_PERSON;
     let is_person = is_person_model && (g.m.flags & AG_M_ATLAS) != 0u; // (`AG_PIPE`)
@@ -4254,7 +4257,8 @@ fn ag_shade_bore_all(in: AgOut) -> vec4<f32> {
 }
 
 @fragment
-fn agent_fs(in: AgOut) -> @location(0) vec4<f32> {
+fn agent_fs(in: AgOut /* CAR_WEAR_IN */) -> @location(0) vec4<f32> {
+    // CAR_WEAR_FS
     return ag_shade(in);
 }
 
@@ -4270,7 +4274,8 @@ struct AgIdsOut {
 };
 
 @fragment
-fn agent_fs_ids(in: AgOut) -> AgIdsOut {
+fn agent_fs_ids(in: AgOut /* CAR_WEAR_IN */) -> AgIdsOut {
+    // CAR_WEAR_FS
     var out: AgIdsOut;
     out.color = ag_shade(in);
     out.ids = vec2<u32>(0xfffffffeu, in.material);
