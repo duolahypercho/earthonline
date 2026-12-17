@@ -292,13 +292,23 @@ fn ag_age_surface(g: ptr<function, AgSurf>, in: AgOut, a: AgAgent, cm8: AgWear) 
     var peel_v = 0.5;
     var region_v = 0.5;
     if (textured) {
-        dust_v = ag_age_sample(p, w, AG_WEAR_DUST_TILE_M, 0).r;
-        film_v = max(ag_age_sample(p, w, AG_WEAR_SPECKS_TILE_M, 0).g, AG_WEAR_STREAKS * ag_age_sample(p, w, AG_WEAR_STREAKS_TILE_M, 0).b);
+        // one read for the channels that share a tile (the tiles are constants: folded)
+        let scan = ag_age_sample(p, w, AG_WEAR_DUST_TILE_M, 0);
+        dust_v = scan.r;
+        var streak = scan.b;
+        if (AG_WEAR_STREAKS_TILE_M != AG_WEAR_DUST_TILE_M) {
+            streak = ag_age_sample(p, w, AG_WEAR_STREAKS_TILE_M, 0).b;
+        }
+        film_v = max(ag_age_sample(p, w, AG_WEAR_SPECKS_TILE_M, 0).g, AG_WEAR_STREAKS * streak);
         spots_v = ag_age_sample(p, w, AG_WEAR_SPOTS_TILE_M, 0).a;
-        let marks = ag_age_sample(p, w, AG_WEAR_PRINTS_TILE_M, 1);
-        prints_v = marks.r;
-        chips_v = ag_age_sample(p, w, AG_WEAR_CHIP_TILE_M, 1).g;
-        let sw = ag_age_sample(p, w, AG_WEAR_SWIRL_TILE_M, 1).ba * 2.0 - 1.0;
+        prints_v = ag_age_sample(p, w, AG_WEAR_PRINTS_TILE_M, 1).r;
+        let marks = ag_age_sample(p, w, AG_WEAR_CHIP_TILE_M, 1);
+        chips_v = marks.g;
+        var swirl = marks.ba;
+        if (AG_WEAR_SWIRL_TILE_M != AG_WEAR_CHIP_TILE_M) {
+            swirl = ag_age_sample(p, w, AG_WEAR_SWIRL_TILE_M, 1).ba;
+        }
+        let sw = swirl * 2.0 - 1.0;
         swirl_v = length(sw);
         peel_v = ag_age_sample_level(p, w, AG_WEAR_PEEL_TILE_M, 0, max(AG_WEAR_PEEL_MIP - f32(AG_AGE_TOP), 0.0)).r;
         region_v = ag_age_sample_level(p, w, AG_WEAR_PEEL_TILE_M, 0, max(AG_WEAR_CHALK_MIP - f32(AG_AGE_TOP), 0.0)).r;
