@@ -52,6 +52,7 @@ pub mod rig; // where a drawn body's head and hands are (name tags, the selfie's
 pub mod rocketbox; // people
 pub mod test_characters;
 pub mod automotive;
+pub mod car_lamps; // (CM6) the lamps' FMVSS 108 photometry, J578 colours and cover ageing, as records
 pub mod vehicles;
 
 use bytemuck::{Pod, Zeroable};
