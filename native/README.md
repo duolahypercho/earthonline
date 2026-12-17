@@ -682,10 +682,10 @@ a stale digest, the wrong size, bad coordinates) fail registration: the body
 is not drawn. From the repository root,
 `EO_ASSET_REMOTE=<store> python3 scripts/assets/enhance-vehicles/build_masks.py --fetch`
 copies and checks them into `external/vehicle-masks/` (or the folder
-`EO_VEHICLE_MASKS_ROOT` names), and `--push` uploads them. Without the store,
-`--blender <Blender 4.5.3>` bakes them again from each shipped LOD0 GLB
+`EO_VEHICLE_MASKS_ROOT` names), and its push option uploads them. Without the store,
+passing Blender 4.5.3 to the baker bakes them again from each shipped LOD0 GLB
 without changing it (`build_fleet_v4.py` runs it for fleet-v4; run it with
-`--set studio-cars` after rebuilding the studio cars; `--check` verifies
+its set option set to studio-cars after rebuilding the studio cars; its check option verifies
 without baking). Per body, `<set>/<body>-lod0.masks.png` is 4096 × 4096 RGBA
 at 8 bits, linear, rows top to bottom: R ambient occlusion (1 open, the road
 included), G cavity (1 in a panel gap or recess), B edge wear (1 on a sharp
@@ -705,8 +705,8 @@ every level of detail:
   `cages not fetched`.
 - Cages that are present but wrong fail registration.
 - `build_cages.py --fetch` copies and checks them into
-  `external/vehicle-cages/` (or `EO_VEHICLE_CAGES_ROOT`); `--push`, `--check`,
-  `--verify` and `--blender` work as for the masks.
+  `external/vehicle-cages/` (or `EO_VEHICLE_CAGES_ROOT`); its push, check,
+  verify and blender options work as for the masks.
 - `<set>/<body>-lod<k>.cage.bin` holds the cage points and eight unorm16
   weights per vertex in the GLB's node order. Wheels are rigid (zero
   weights).
@@ -752,8 +752,8 @@ on another build, fail registration: the body is not drawn. From the
 repository root,
 `EO_ASSET_REMOTE=<store> python3 scripts/assets/enhance-vehicles/build_treads.py --fetch`
 copies and checks them into `external/vehicle-treads/` (or the folder
-`EO_VEHICLE_TREADS_ROOT` names), and `--push` uploads them; `--blender
-<Blender 4.5.3>` measures and bakes again (the same bytes), and `--check`
+`EO_VEHICLE_TREADS_ROOT` names), and its push option uploads them; passing
+Blender 4.5.3 to the baker measures and bakes again (the same bytes), and its check option
 verifies without baking. Per type, `<type>/tread.normal.png` and
 `<type>/sidewall.normal.png` are 4096 × 4096 RGB tangent-space normals and
 `<type>/tread.hao.png` and `<type>/sidewall.hao.png` 4096 × 4096 RGBA, linear

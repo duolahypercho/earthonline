@@ -1,0 +1,5 @@
+Car lamp photometry and colour records (eo-agents car_lamps.rs; Docs/CAR-MATERIALS-PLAN.md CM6). Original work of Earth Online contributors; values transcribe 49 CFR 571.108 and SAE J578 or are marked estimate, measured in CM6.
+
+Licence: Apache-2.0 (original work of Earth Online contributors; see each record and provenance file for cited sources).
+
+Output sha256: 64335c6b41ea1d1c47529a863ac432c0327677b97c3faac3770de431ff863b1d (car-lamps.json)

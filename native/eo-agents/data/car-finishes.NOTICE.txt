@@ -1,0 +1,5 @@
+The cars' finish and master look records (eo-agents automotive/records.rs; Docs/CAR-MATERIALS-PLAN.md CM2). Original work of Earth Online contributors; the 164 library instances follow the published structure of a commercial automotive material library without using its files, and every value cites its source or is marked estimate, measured in CMn.
+
+Licence: Apache-2.0 (original work of Earth Online contributors; see each record and provenance file for cited sources).
+
+Output sha256: d24ac6472b2641f38a93d8646284d8057bdcbc2ed28fe381a6d42b1e23c16429 (car-finishes.json)

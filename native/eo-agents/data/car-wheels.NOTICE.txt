@@ -1,0 +1,5 @@
+Tyre, wheel and brake records (eo-agents automotive/treads.rs; Docs/CAR-MATERIALS-PLAN.md CM7). Original work of Earth Online contributors; every value cites its source or is marked estimate, measured in CM7.
+
+Licence: Apache-2.0 (original work of Earth Online contributors; see each record and provenance file for cited sources).
+
+Output sha256: 513101caa47c6cb09d44446b6f760c082ad96aaa11da42c2ec0e986d542d7ec0 (car-wheels.json)

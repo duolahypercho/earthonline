@@ -1,0 +1,5 @@
+Brake caliper records for the shipped car bodies (eo-agents automotive/treads.rs). Original work of Earth Online contributors; every value cites its source or is marked estimate, measured in CM7.
+
+Licence: Apache-2.0 (original work of Earth Online contributors; see each record and provenance file for cited sources).
+
+Output sha256: d7f64b5d468f2f4457fa863c3574e6bac923e2a207e14fde6595ba6b0d847ec9 (car-calipers.json)
