@@ -8,10 +8,9 @@
 //!   lobe's, and the far lights' speckle keeps its mean and is gone past the glint's pixel;
 //! - the lamps: CIE 1931 xy of each lamp colour against SAE J578's boxes as 49 CFR 571.108
 //!   S14.4.1.4.2 gives them. The working space (linear Rec. 709) cannot hold J578 red or
-//!   amber at all (asserted here); every lamp inside its box is CM2's (`#[ignore]`d test).
-//!
-//! Left for CM2: the glass's transmittance at normal incidence against its material value
-//! (look_light's thin-glass branch is not a function yet; see the plan's section 12).
+//!   amber at all (asserted here); every lamp inside its box is CM6's (`#[ignore]`d test);
+//! - (CM2) the glass: a thin pane's transmittance at normal incidence (look_light.wgsl
+//!   `lk_thin_glass_alpha`) against its material value, for every glass and tint finish.
 
 use crate::look::{ShaderFeatures, sf_select, with_shader_features};
 use crate::metal_energy_tests::read_grid;
@@ -37,9 +36,11 @@ const COAT_LINE: &str = "        lit = lit * (1.0 - sky_coat * fcc) + sky_coat *
 /// roughness as the cars' shader bounds it (0.03, ag_surface's floor, to 0.7,
 /// `ag_topcoat`'s ceiling). Measured in CM1: up to 1.0139 at roughness 0.03 and n.v
 /// 0.58, 1.0083 at 0.14, under 1 from 0.37 (the coat's split-sum reflectance over its
-/// Schlick weight); CM2 brings it under the 1% stated here.
+/// Schlick weight). Left for CM4, which replaces the paint's layers (the flake layer and
+/// the coat's own normal) and brings it under the 1% stated here: a fix now changes
+/// pixels behind a switch whose code CM4 rewrites (the plan's section 12).
 #[test]
-#[ignore = "CM2: the lacquer over a white base returns up to 1.4% more than it gets at roughness 0.03"]
+#[ignore = "CM4: the lacquer over a white base returns up to 1.4% more than it gets at roughness 0.03"]
 fn car_paint_white_furnace_returns_no_more_than_it_gets() {
     let raw = crate::wgsl!("look_light.wgsl");
     for line in [COAT_FRESNEL, COAT_DFG, COAT_LINE] {
@@ -164,6 +165,71 @@ fn furnace(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) gr
     }
 }
 
+/// The cars' assembled module sources, as digests (CM2's evidence: the records leave the
+/// text the pipelines compile unchanged). `--ignored --nocapture` prints them.
+#[test]
+#[ignore = "evidence: prints the assembled car sources' digests"]
+fn car_sources_digest() {
+    use sha2::{Digest, Sha256};
+    let hex = |s: &str| Sha256::digest(s.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>();
+    for (name, src) in [
+        ("physical_materials_test_source", crate::agents::physical_materials_test_source()),
+        ("compact_agent_source(false,false)", crate::agents::compact_agent_source(false, false)),
+        ("compact_agent_source(false,true)", crate::agents::compact_agent_source(false, true)),
+        ("car_wgsl", crate::agents::car_wgsl()),
+    ] {
+        eprintln!("car source {name}: {} bytes sha256 {}", src.len(), hex(&src));
+    }
+}
+
+/// A thin pane's transmittance at normal incidence (look_light.wgsl `lk_thin_glass_alpha`,
+/// the branch every `F_THIN_GLASS` pane takes): 1 - its coverage, head-on, is
+/// (1 - F0)(1 - absorption), the transmission its material states less its front face's
+/// 4 %, for every glass and tint finish of the car records, with the conserving switches
+/// (`--glass-rt`, `--aaa-brdf`, `--optics-pbr`: the lobe returns F0 head-on) and without.
+/// Each finish's transmittance is listed against FMVSS 205's 70 % (49 CFR 571.205, a
+/// windscreen's floor at normal incidence; CM5 measures the panes).
+#[test]
+fn car_glass_transmits_its_material_value_at_normal_incidence() {
+    use eo_agents::automotive::{Master, catalog};
+    let light = crate::wgsl!("look_light.wgsl");
+    let common = crate::wgsl!("look_common.wgsl");
+    let panes: Vec<(&str, u8)> = catalog().filter(|i| matches!(i.master, Master::Glass | Master::Tint)).map(|i| (i.name, i.detail)).collect();
+    assert!(panes.len() >= 10, "the glass and tint finishes");
+    let percent = panes.iter().map(|p| format!("{}u", p.1)).collect::<Vec<_>>().join(", ");
+    let src = format!(
+        "{}{}
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) grid: vec3u) {{
+    var P = array<u32, {n}>({percent});
+    // the absorption as the cook binds it (eo-agents automotive.rs: detail / 100)
+    let a = f32(P[id.x]) / 100.0;
+    let fv = glass_schlick(0.04, 1.0, 5.0);
+    let alpha = lk_thin_glass_alpha(fv, fv, a, id.y == 1u);
+    let i = 2u * (id.y * grid.x + id.x);
+    results[i] = vec4f(1.0 - alpha, fv, a, alpha);
+    results[i + 1u] = vec4f(0.0);
+}}
+",
+        cut(common, "glass_schlick"),
+        cut(light, "lk_thin_glass_alpha"),
+        n = panes.len(),
+    );
+    let Some(got) = read_grid(src, panes.len() as u32, 2) else { return };
+    for (k, row) in got.iter().enumerate() {
+        let (name, p) = panes[k % panes.len()];
+        let a = p as f32 / 100.0;
+        let want = (1.0 - 0.04f32) * (1.0 - a);
+        let (t, fv) = (row[0], row[1]);
+        assert_eq!(fv, 0.04, "Schlick head-on is F0");
+        if k < panes.len() {
+            eprintln!("car glass {name}: absorption {a:.2}, transmits {t:.4} head-on ({}: FMVSS 205's 70 %)", if t >= 0.70 { "over" } else { "under" });
+        }
+        assert!((t - want).abs() <= 1e-6, "{name} (conserving {}): transmits {t}, its material {want}", k >= panes.len());
+    }
+}
+
 /// CIE 1931 xy of a linear Rec. 709 (sRGB primaries, D65) colour: IEC 61966-2-1's matrix.
 fn xy(rgb: [f32; 3]) -> (f32, f32) {
     let [r, g, b] = rgb;
@@ -242,7 +308,7 @@ fn car_lamp_colours_chromaticity_audit() {
 /// CM2: every lamp colour inside its J578 box (needs a working space wider than Rec. 709
 /// for red and amber: `j578_boxes_hold_known_colours`).
 #[test]
-#[ignore = "CM2: the lamps' colours in a working space that holds J578 red and amber"]
+#[ignore = "CM6: the lamps' colours in a working space that holds J578 red and amber"]
 fn car_lamp_colours_are_inside_their_j578_boxes() {
     for (name, kind, rgb) in lamp_colours() {
         let (x, y) = xy(rgb);
