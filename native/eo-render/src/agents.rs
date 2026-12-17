@@ -1448,7 +1448,7 @@ pub(crate) struct LabAgentDraws {
     receiver: Option<wgpu::RenderPipeline>,
     people_pipes: Option<(u32, wgpu::RenderPipeline, wgpu::RenderPipeline)>,
     split_alt: Option<SplitAlt>,
-    solid: Option<AgentSolid>,
+    solid_depth: Option<wgpu::RenderPipeline>,
     contact: Option<crate::agents_contact::Contact>,
     velocity: Option<wgpu::RenderPipeline>,
     velocity_glass: Option<wgpu::RenderPipeline>,
@@ -1537,8 +1537,13 @@ pub struct AgentsGpu {
     /// (perf lab `agent_split` 1, built only under `EO_LAB_DIR`) the split pipelines for a
     /// library whose split the dog's ground marks broke.
     split_alt: Option<SplitAlt>,
-    /// (`agent_solid`) `opaque` in two parts (`AgentSolid`).
-    solid: Option<AgentSolid>,
+    /// (`agent_solid`) The depth, a hair behind the surface (`SOLID_DEPTH_BIAS`), of the opaque
+    /// triangles no fragment of which can be discarded (agents_draw.wgsl `ag_holes`), drawn before
+    /// `opaque`. Its shader can discard, which turns the GPU's hidden-surface removal off, so every
+    /// layer of a car's body, cabin and underbody would be lit; with this depth under it the hidden
+    /// ones fail the depth test first. The nearest surface still passes `Greater`, and of two at one
+    /// depth the first drawn stays: the picture is the one without it, byte for byte (tests/agent_solid.rs).
+    solid_depth: Option<wgpu::RenderPipeline>,
     /// (`--tunnels`) the agents in a tunnel's bore drawn by pipelines of their
     /// own (agents_draw.wgsl `agent_bore_fs`: opaque, glass), made by
     /// `enable_bores` when the world has bores; and whether this frame's
@@ -1681,37 +1686,14 @@ pub fn person_mesh_split(lib: &Library) -> Option<u32> {
     person_mesh_split_with(lib, false)
 }
 
-/// (`agent_solid`) The opaque list's pipeline in two parts (agents_draw.wgsl `AG_PART`): the
-/// triangles no fragment of which can be discarded, by a shader without a `discard` (the GPU
-/// then lights only the nearest layer), and the rest by the shader as it is.
-struct AgentSolid {
-    solid: wgpu::RenderPipeline,
-    holes: wgpu::RenderPipeline,
-    /// (2) the solid part's depth alone, a hair behind the surface (`SOLID_DEPTH_BIAS`), then
-    /// `opaque` itself over it: a layer behind the nearest solid one fails the depth test before
-    /// its shader runs. The nearest one still passes `Greater`, and of two at one depth the
-    /// first drawn stays, as without it.
-    depth: Option<wgpu::RenderPipeline>,
-}
-
-/// (`agent_solid` 2) How far behind its surface the solid part's depth lies, in steps of the
+/// (`agent_solid`) How far behind its surface the depth of the solid part lies, in steps of the
 /// depth format at that depth (reversed: less is farther): microns at street distance.
 const SOLID_DEPTH_BIAS: wgpu::DepthBiasState = wgpu::DepthBiasState { constant: -32, slope_scale: 0.0, clamp: 0.0 };
 
-/// (`agent_solid`) How the opaque agents are drawn this frame: 0 one pipeline, 1 in two parts,
-/// 2 the solid part's depth first.
-fn agent_solid() -> u32 {
-    crate::lab::toggle_u32("agent_solid", 0)
-}
-
-/// (`agent_solid`) An opaque agents' module's source as its solid part's and its holes'.
-fn solid_sources(src: &str) -> [String; 2] {
-    let part = |n: u32| {
-        let all = "const AG_PART: u32 = 0u;";
-        assert_eq!(src.matches(all).count(), 1, "agents_draw.wgsl names its part once");
-        src.replacen(all, &format!("const AG_PART: u32 = {n}u;"), 1)
-    };
-    [part(1).replace("discard;", ""), part(2)]
+/// (`agent_solid`) Whether the mixed opaque list draws the depth of its solid part first
+/// (`AgentsGpu::solid_depth`).
+fn agent_solid() -> bool {
+    crate::lab::toggle_u32("agent_solid", 0) != 0
 }
 
 /// (perf lab) `AgentsGpu::split_alt`: the cars' opaque and glass, the people's split and pipelines.
@@ -2750,15 +2732,14 @@ impl AgentsGpu {
                             return Err(anyhow!("agent pipeline: {err}"));
                         }
                     }
-                    // (`agent_solid`) the same shader in two parts, for every agent the mixed list draws
-                    let solid = (crate::lab::enabled() && people_split.is_none()).then(|| {
+                    // (`agent_solid`) the depth of the mixed list's solid part, by the list's own vertex stage
+                    let solid_depth = (crate::lab::enabled() && people_split.is_none() && !debug_ids).then(|| {
                         let src = reduced.as_ref().or(car_split_src.as_ref().or(mixed_split_src.as_ref()).filter(|_| !compact).map(|(o, _)| o)).or(cars_draw_src.as_ref()).unwrap_or(&draw_src);
-                        let [solid, holes] = solid_sources(src).map(|s| d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(draw_module_label()), source: wgpu::ShaderSource::Wgsl(s.into()) }));
-                        let depth = (!debug_ids).then(|| {
-                            let none = [Some(wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::empty() })];
-                            pipes.make_for_depth(&pipes.layout, &solid, "agent-solid-depth", "agent_fs_depth", false, SOLID_DEPTH_BIAS, &none)
-                        });
-                        AgentSolid { solid: pipes.make_with_module(&solid, "agent-opaque-solid", fs, false), holes: pipes.make_with_module(&holes, "agent-opaque-holes", fs, false), depth }
+                        let all = "const AG_SOLID: bool = false;";
+                        assert_eq!(src.matches(all).count(), 1, "agents_draw.wgsl names its solid part once");
+                        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(draw_module_label()), source: wgpu::ShaderSource::Wgsl(src.replacen(all, "const AG_SOLID: bool = true;", 1).into()) });
+                        let none = [Some(wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::empty() })];
+                        pipes.make_for_depth(&pipes.layout, &module, "agent-solid-depth", "agent_fs_depth", false, SOLID_DEPTH_BIAS, &none)
                     });
                     // The opaque receiver uses the untraced car module. Tracing here
                     // as well as in the composite would count a reflection twice.
@@ -2965,7 +2946,7 @@ impl AgentsGpu {
                         receiver,
                         people_pipes,
                         split_alt,
-                        solid,
+                        solid_depth,
                         contact,
                         velocity,
                         velocity_glass,
@@ -2991,7 +2972,7 @@ impl AgentsGpu {
             result => result?,
         };
         let lab_build: Option<LabAgentBuild> = crate::lab::enabled().then(|| (compact, sf, Box::new(build_draws) as _));
-        let LabAgentDraws { module: draw_module, cars_src: cars_draw_src, cars_glass_src, opaque, glass, receiver, people_pipes, split_alt, solid, contact, velocity, velocity_glass, people_contact: people_contact_pipe, shadow, shadow_sloped, cull, cull_c, .. } = draws;
+        let LabAgentDraws { module: draw_module, cars_src: cars_draw_src, cars_glass_src, opaque, glass, receiver, people_pipes, split_alt, solid_depth, contact, velocity, velocity_glass, people_contact: people_contact_pipe, shadow, shadow_sloped, cull, cull_c, .. } = draws;
         let pipes = AgentPipes { device: d.clone(), module: draw_module, layout: draw_layout, sample_count, debug_ids };
         // (`--car-rt`) the cars' own module (`AG_PIPE` 1) kept for their traced pipelines (`enable_car_rt`).
         // With `--car-rt-maps`, the cars' maps (agents_car_rt.rs) and the cars' group 2 with them (bindings 6-8).
@@ -3150,7 +3131,7 @@ impl AgentsGpu {
             glass,
             people_pipes,
             split_alt,
-            solid,
+            solid_depth,
             bore: std::sync::OnceLock::new(),
             bore_live: AtomicBool::new(false),
             car_rt_init,
@@ -3678,7 +3659,7 @@ impl AgentsGpu {
             receiver: r(&mut self.receiver, p.receiver),
             people_pipes: r(&mut self.people_pipes, p.people_pipes),
             split_alt: r(&mut self.split_alt, p.split_alt),
-            solid: r(&mut self.solid, p.solid),
+            solid_depth: r(&mut self.solid_depth, p.solid_depth),
             contact: r(&mut self.contact, p.contact),
             velocity: r(&mut self.velocity, p.velocity),
             velocity_glass: r(&mut self.velocity_glass, p.velocity_glass),
@@ -4013,14 +3994,10 @@ impl AgentsGpu {
                 }
                 pass.multi_draw_indexed_indirect(&self.cmds, *k as u64 * DRAW_ARGS_BYTES, self.mesh_count - k);
             } else if vehicles {
-                if let Some((first, then)) = self.solid.as_ref().filter(|_| rt.is_none()).and_then(|s| match agent_solid() {
-                    1 => Some((&s.solid, &s.holes)),
-                    2 => s.depth.as_ref().map(|depth| (depth, set_opaque)),
-                    _ => None,
-                }) {
-                    pass.set_pipeline(first);
+                if let Some(depth) = self.solid_depth.as_ref().filter(|_| rt.is_none() && agent_solid()) {
+                    pass.set_pipeline(depth);
                     pass.multi_draw_indexed_indirect(&self.cmds, 0, self.mesh_count);
-                    pass.set_pipeline(then);
+                    pass.set_pipeline(set_opaque);
                 }
                 pass.multi_draw_indexed_indirect(&self.cmds, 0, self.mesh_count);
                 if rebind {

@@ -23,12 +23,9 @@ const AG_BORE_DEPTH_QUANT: f32 = 4.0;
 // pipeline draws: 0 every one (one pipeline, as before), 1 the cars, 2 the
 // people; each compiled without the other's code.
 const AG_PIPE: u32 = 0u;
-// (`agent_solid`, agents.rs `AgentSolid`) Which triangles an opaque pipeline draws: 0 every
-// one, 1 those no fragment of which can be discarded, 2 the rest (`ag_holes`). A pipeline
-// with a `discard` in it turns the GPU's hidden-surface removal off for all it draws, so every
-// layer of a car's body, cabin and underbody is lit; in 1 only the nearest is. The two draw
-// the same list one after the other and every triangle is in exactly one.
-const AG_PART: u32 = 0u;
+// (`agent_solid`, agents.rs `solid_depth`) Whether the pipeline draws only the triangles no
+// fragment of which can be discarded (`ag_holes`): their depth, before every agent is shaded.
+const AG_SOLID: bool = false;
 // (`--npc-fade`; specialized by agents.rs when enabled) Screen-space IGN dither fade.
 const SF_NPC_FADE: bool = false;
 
@@ -85,7 +82,9 @@ struct AgOut {
 
 // Whether a fragment of material `mi` on this agent can be discarded (`ag_surface`,
 // `ag_car_finish`, gltf_maps.wgsl `pbr_core`): the same answer at the three corners of a
-// triangle (one material, one agent). Wider than the fragments' own tests, never narrower.
+// triangle (one material, one agent). Wider than the fragments' own tests, never narrower: a
+// new `ag_hole` in the opaque agents' shader needs its condition here, or what is seen
+// through the hole is lost.
 fn ag_holes(mi: u32, a: AgAgent) -> bool {
     let m = materials[mi];
     if (SF_NPC_FADE && (m.flags & AG_M_CONTACT) == 0u && (a.color >> 24u) < 255u) {
@@ -135,12 +134,12 @@ fn agent_vs(
     @location(5) tag: u32,
     @builtin(instance_index) inst: u32,
 ) -> AgOut {
-    if (AG_PART != 0u) {
-        // the other part's triangle, or an agent in a bore (this pipeline discards it): no area
+    if (AG_SOLID) {
+        // a triangle that can have holes, or an agent in a bore (the opaque pipeline discards it): off the screen
         let a = ag_agents[ag_visible[inst] & 0x0fffffffu];
-        if ((SF_TUNNELS && (a.flags & AG_IN_BORE) != 0u) || ag_holes(tag & 0xffffu, a) != (AG_PART == 2u)) {
+        if ((SF_TUNNELS && (a.flags & AG_IN_BORE) != 0u) || ag_holes(tag & 0xffffu, a)) {
             var none: AgOut;
-            none.clip = vec4f(2., 2., 0., 1.); // (off the screen, all three corners)
+            none.clip = vec4f(2., 2., 0., 1.);
             return none;
         }
     }
@@ -676,6 +675,10 @@ struct AgSurf {
 // The profile occupies the last 64 material rows per customized vehicle.
 // Preserve the original lamp, rig, atlas, map and blend flags when substituting
 // an instance. Ordinary traffic never indexes the player profile table.
+// Whether this fragment is a hole. Marked where it is found and discarded as the last act
+// (`ag_shade`, `ag_shade_bore`): several `discard`s in the middle of a shader this long leave
+// black with no alpha in the hole on Apple's GPU, not what is behind it (tests/agent_solid.rs).
+var<private> ag_hole: bool;
 var<private> ag_treatment: u32;
 var<private> ag_paint_finish: u32;
 var<private> ag_controls: Material;
@@ -757,7 +760,7 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
     ag_body_dy = rail_dy;
     // (SF_TUNNELS false: no bore, no agent in one, and the test compiled out; look.rs `ShaderFeatures`)
     if (SF_TUNNELS && ((a.flags & AG_IN_BORE) != 0u) != bore) {
-        discard;
+        ag_hole = true;
     }
     // (`--npc-fade`; compiled out unless enabled) Smooth screen-space IGN dither fade from
     // `a.color`'s high byte (skip ground-contact patches whose `color` carries weight/sun bits).
@@ -767,7 +770,7 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
             let fade = f32(fade_u) / 255.0;
             let ign = fract(52.9829189 * fract(dot(floor(in.clip.xy), vec2<f32>(0.06711056, 0.00583715))));
             if (fade <= ign) {
-                discard;
+                ag_hole = true;
             }
         }
     }
@@ -824,7 +827,7 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
         nxy = textureSampleGrad(kit_normal, kit_sampler, in.uv, layer, gdux, gduy).xy * 2.0 - 1.0;
 // sf:end
         if (alb.a < 0.5) {
-            discard;
+            ag_hole = true;
         }
         // GENERATED_ATLAS_END
         }
@@ -879,7 +882,7 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
         return AgSurf(s,m,v,s.n,ng);
     }
 // sf:PBR_MAPS+
-    if (pbr_record != 0u && !pbr_core(pbr_record, &s, &m)) { discard; }
+    if (pbr_record != 0u && !pbr_core(pbr_record, &s, &m)) { ag_hole = true; }
 // sf:end
     let lamp = m.flags & (AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE);
     if (SF_CAR_LAMPS) {
@@ -1451,6 +1454,14 @@ fn ag_aaa_glass_env(r: vec3<f32>, rough: f32) -> vec3<f32> {
 }
 
 fn ag_shade(in: AgOut) -> vec4<f32> {
+    let c = ag_shade_all(in);
+    if (ag_hole) {
+        discard;
+    }
+    return c;
+}
+
+fn ag_shade_all(in: AgOut) -> vec4<f32> {
     if (LK_SUN_PRE) {
         ag_sun_pre(in); // (`--soft-shadows`) the penumbra first, where little else is live (look_light.wgsl `lk_sun_pre`)
     }
@@ -3078,7 +3089,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         var grain = 0.;
         if (family == 9. && !mapped) {
             let cell = fract(surface_uv / 0.014) - 0.5;
-            if (dot(cell, cell) < amount * 0.31831 && d.px < 0.007) { discard; }
+            if (dot(cell, cell) < amount * 0.31831 && d.px < 0.007) { ag_hole = true; }
             (*g).s.albedo *= mix(1., 1. - amount, smoothstep(0.005, 0.009, d.px));
         } else if (family != 9. && visible > 0.) {
             if (family == 6.) {
@@ -4018,12 +4029,20 @@ fn ag_cf_light(c: vec4<f32>, k: AgCar, world: vec3<f32>, local: vec3<f32>, g: Ag
 // interreflection, the threshold zone and the portal's daylight by its depth
 // in; no sun, sky, rim or environment), its lamps' own glow added.
 fn ag_shade_bore(in: AgOut) -> vec4<f32> {
+    let c = ag_shade_bore_all(in);
+    if (ag_hole) {
+        discard;
+    }
+    return c;
+}
+
+fn ag_shade_bore_all(in: AgOut) -> vec4<f32> {
     var g = ag_surface(in, true);
     // No ground-contact patch in a bore: `ag_contact` weighs the city rig's
     // sun, rim and sky, none of which reach in here (the patch would draw
     // black). The body itself is lit by the bore as any agent in one.
     if (SF_PLAYER_CONTACT && (g.m.flags & AG_M_CONTACT) != 0u) {
-        discard;
+        ag_hole = true;
     }
 // sf:CAR_SIGNALS+
     if (SF_CAR_SIGNALS && ag_car_signals_on() && ag_pipe_cars()) {
@@ -4052,7 +4071,7 @@ fn agent_fs(in: AgOut) -> @location(0) vec4<f32> {
     return ag_shade(in);
 }
 
-// (`agent_solid` 2) The depth of the solid part alone (its colour is not written).
+// (`agent_solid`) The depth of the solid part (its colour is not written).
 @fragment
 fn agent_fs_depth() -> @location(0) vec4<f32> {
     return vec4<f32>(0.0);

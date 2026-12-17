@@ -83,3 +83,4 @@ mod wall_paint;
 mod water;
 mod water_profiles;
 mod weathering;
+mod agent_solid;
