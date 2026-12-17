@@ -51,6 +51,9 @@ const MODULES: &[(&str, u8)] = &[
     ("car-glass.json", AGENTS),
     // (CM6) the lamp records: their constants in `--car-lamp-master`'s blocks (records::SHADER_SETS)
     ("car-lamps.json", AGENTS),
+    // (CM7) the wheels' and the floating calipers' records (`--car-wheel-master`)
+    ("car-wheels.json", AGENTS),
+    ("car-calipers.json", AGENTS),
     ("rooms.wgsl", CITY),
     ("weathering.wgsl", CITY),
     ("facade_age.wgsl", CITY),

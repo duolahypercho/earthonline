@@ -1,0 +1,360 @@
+{
+ "schemaVersion": 1,
+ "asset": "vehicle-treads",
+ "name": "Baked tread and sidewall maps of three generic tyre types, and every fleet tyre measured (LOD0, LOD1)",
+ "licence": "Original work of the Earth Online contributors: patterns drawn from the sourced figures in car-wheels.json, no maker's tread traced",
+ "thirdPartyContent": false,
+ "sourcePixels": "none: drawn from numbers (car-wheels.json); occlusion baked from the drawn heights",
+ "location": "not in the repository: external/vehicle-treads/<type>/ (or EO_VEHICLE_TREADS_ROOT), from the asset store by SHA-256 (--fetch)",
+ "generator": "scripts/assets/enhance-vehicles/build_treads.py",
+ "generatorSha256": "36ba91924d9e3df14f14a2f12c62707d125e5a41cb031f766799758b25b53bbe",
+ "recipeSha256": {
+  "scripts/assets/enhance-vehicles/bake_treads.py": "3b06e8cf8365ea1481d2a56c3a2aeeb4aec117b07dc82b23a8750985145e8932"
+ },
+ "records": {
+  "native/eo-agents/data/car-wheels.json": "513101caa47c6cb09d44446b6f760c082ad96aaa11da42c2ec0e986d542d7ec0"
+ },
+ "blender": "Blender 4.5.3 LTS",
+ "settings": {
+  "SIZE": "4096",
+  "MESH": "2048",
+  "AA_SAMPLES": "16",
+  "AO_SAMPLES": "16",
+  "SEED": "0",
+  "THREADS": "16",
+  "AO_TREAD_DEPTHS": "1.5",
+  "AO_SIDEWALL_MM": "3.0",
+  "GUTTER_FILL_PX": "4",
+  "VOID_BELOW_MM": "0.5",
+  "SIDEWALL_ARC_DEG": "180.0",
+  "SIDEWALL_BASE_MM": "0.5",
+  "SIZE_CODES": "{\"passenger\": \"245/40R19\", \"light_truck\": \"LT245/65R17\", \"bus_truck\": \"275/70R22.5\"}",
+  "RIM_RIB_AT": "0.14",
+  "RIM_RIB_HALF_MM": "3.0",
+  "TEXT_AT": "0.50",
+  "SERRATION_BAND": "(0.68, 0.82)",
+  "BUTTRESS_FROM": "(0.86, 0.95)",
+  "BUTTRESS_EVERY_DEG": "3.0",
+  "BUTTRESS_WIDTH_MM": "4.0",
+  "LETTER_STROKE": "0.17",
+  "LETTER_ADVANCE": "0.74",
+  "LETTER_EDGE_MM": "0.25",
+  "SIPE_WAVE_MM": "0.6",
+  "TRIANGLE_STEPS": "6",
+  "BIN_MM": "1.0",
+  "LAND_WINDOW_MM": "30.0",
+  "BAND_DEPTH_MM": "3.0",
+  "GROOVE_MIN_MM": "2.0",
+  "GROOVE_MIN_WIDTH_MM": "3.0",
+  "CUT_DEPTH_MM": "2.0",
+  "PATTERN_SHARE": "0.2",
+  "MAX_RIBBED_GROOVES": "6",
+  "DUAL_GAP_M": "0.004"
+ },
+ "packing": {
+  "files": "<type>/<part>.normal.png: 4096 x 4096 RGB, 8 bits, linear; <type>/<part>.hao.png: 4096 x 4096 RGBA, 8 bits, linear; rows top to bottom",
+  "normal": "tangent-space normal of the part's height field, x along +column, y image up (-row; OpenGL convention), z out, each n * 0.5 + 0.5",
+  "tread": "a square tile as long around the tyre as the tread is wide; columns across the tread from the inboard edge (left) to the outboard edge (right), rows around the tyre (row 0 first as the wheel's angle grows), repeating top to bottom",
+  "tread_hao": "R height (0 the groove floor at new depth, 1 the tread's top); G ambient occlusion of the relief (1 open); B void (1 deeper than 0.5 mm under the top); A wear-bar footprint, one bar a main groove in the tile's middle pitch (the shader raises it on car/tread/wear-bars count tiles only)",
+  "sidewall": "180 degrees of the sidewall at mid-height (twice around a tyre); columns around the tyre, clockwise seen from outboard, repeating left to right; rows from the shoulder (row 0) to the bead (last row)",
+  "sidewall_hao": "R height over car/sidewall/<type> relief_range_mm; G ambient occlusion (1 open); B the size code's letters; A raised ribs (rim protector, buttress)",
+  "knots": "per tyre: [map mm, mesh mm] pairs, piecewise linear, from the map's column (mm across the tread, centred, outboard positive) to the tyre's axial position (mm from the wheel's pivot, outboard positive): the band's edges and each main groove"
+ },
+ "consumer": "native/eo-agents/data/vehicle-treads.json (eo-agents automotive/treads.rs, vehicle registration); no shader reads the maps yet",
+ "types": {
+  "passenger": {
+   "tread": {
+    "outputs": {
+     "normal": {
+      "path": "passenger/tread.normal.png",
+      "sha256": "1e51326118b9e52ef9c9f5bd64851100f7e3dcf17d7bbd193eeaf51512b0102d",
+      "bytes": 765930
+     },
+     "hao": {
+      "path": "passenger/tread.hao.png",
+      "sha256": "e16a76a99b63d0e3e1359685828d50075018b129f50260b7a0d64b9d28000ecc",
+      "bytes": 3484333
+     }
+    },
+    "report": {
+     "type": "passenger",
+     "part": "tread",
+     "size": 4096,
+     "records_sha256": "513101caa47c6cb09d44446b6f760c082ad96aaa11da42c2ec0e986d542d7ec0",
+     "groove_centres_mm": [-49.0, 0.0, 49.0],
+     "pitches_mm": [22.857, 28.571, 34.286, 34.286, 28.571, 22.857, 28.571],
+     "pitch_scale": 0.95238,
+     "tread_width_mm": 200.0,
+     "tile_length_mm": 200.0,
+     "new_depth_mm": 7.94,
+     "mm_per_texel": 0.048828,
+     "void_ratio": 0.2393,
+     "land_ratio": 0.7607,
+     "wear_bar_texels": 125256,
+     "ao_distance_mm": 11.91,
+     "ao_mean": 0.8591,
+     "ao_p01": 0.0935,
+     "ao_covered": 0.99902,
+     "height_mean": 0.8138,
+     "normal_tilt_deg_p99": 85.0,
+     "seconds": 94.1
+    }
+   },
+   "sidewall": {
+    "outputs": {
+     "normal": {
+      "path": "passenger/sidewall.normal.png",
+      "sha256": "52adc60506668fb226c721cb59a75a2f98db5d317371a9c537ca0ad90fbc2265",
+      "bytes": 208548
+     },
+     "hao": {
+      "path": "passenger/sidewall.hao.png",
+      "sha256": "2dddd5bc9953f4ebd0680e579841c8328adb176409b451873d8312152c075dbb",
+      "bytes": 2065657
+     }
+    },
+    "report": {
+     "type": "passenger",
+     "part": "sidewall",
+     "size": 4096,
+     "records_sha256": "513101caa47c6cb09d44446b6f760c082ad96aaa11da42c2ec0e986d542d7ec0",
+     "length_mm": 934.624,
+     "span_mm": 85.0,
+     "mm_per_texel": [0.22818, 0.02075],
+     "size_code": "245/40R19",
+     "letter_height_mm": 12.0,
+     "relief_range_mm": 2.0,
+     "letter_texels": 96429,
+     "ao_distance_mm": 3.0,
+     "ao_mean": 0.9847,
+     "ao_p01": 0.8772,
+     "ao_covered": 0.99902,
+     "height_mean": 0.2908,
+     "normal_tilt_deg_p99": 37.69,
+     "seconds": 85.1
+    }
+   }
+  },
+  "light_truck": {
+   "tread": {
+    "outputs": {
+     "normal": {
+      "path": "light_truck/tread.normal.png",
+      "sha256": "7ed290d642d3ce8a405109d7c5af3d84f536a910eb4a943637f58904f28478c3",
+      "bytes": 998278
+     },
+     "hao": {
+      "path": "light_truck/tread.hao.png",
+      "sha256": "b40ab1e7296cbdbf82e4494bfb0a80cd28c00334fdc3e39ca285236113945647",
+      "bytes": 4491837
+     }
+    },
+    "report": {
+     "type": "light_truck",
+     "part": "tread",
+     "size": 4096,
+     "records_sha256": "513101caa47c6cb09d44446b6f760c082ad96aaa11da42c2ec0e986d542d7ec0",
+     "groove_centres_mm": [-49.0, 0.0, 49.0],
+     "pitches_mm": [27.496, 32.504, 37.495, 32.504, 27.496, 32.504],
+     "pitch_scale": 0.87707,
+     "tread_width_mm": 190.0,
+     "tile_length_mm": 190.0,
+     "new_depth_mm": 9.52,
+     "mm_per_texel": 0.046387,
+     "void_ratio": 0.3463,
+     "land_ratio": 0.6537,
+     "wear_bar_texels": 159960,
+     "ao_distance_mm": 14.28,
+     "ao_mean": 0.774,
+     "ao_p01": 0.0706,
+     "ao_covered": 0.99902,
+     "height_mean": 0.7392,
+     "normal_tilt_deg_p99": 82.0,
+     "seconds": 87.3
+    }
+   },
+   "sidewall": {
+    "outputs": {
+     "normal": {
+      "path": "light_truck/sidewall.normal.png",
+      "sha256": "6c72301ab53b0010315e2a30ac7ed32442c11582dabf1a486e6465ef7370f959",
+      "bytes": 195255
+     },
+     "hao": {
+      "path": "light_truck/sidewall.hao.png",
+      "sha256": "7cb21f6a4314781f7442b77ae7a328cc2ce433c147456814a1841d6e46cdf72d",
+      "bytes": 1787999
+     }
+    },
+    "report": {
+     "type": "light_truck",
+     "part": "sidewall",
+     "size": 4096,
+     "records_sha256": "513101caa47c6cb09d44446b6f760c082ad96aaa11da42c2ec0e986d542d7ec0",
+     "length_mm": 942.478,
+     "span_mm": 150.0,
+     "mm_per_texel": [0.2301, 0.03662],
+     "size_code": "LT245/65R17",
+     "letter_height_mm": 16.0,
+     "relief_range_mm": 2.0,
+     "letter_texels": 110290,
+     "ao_distance_mm": 3.0,
+     "ao_mean": 0.9866,
+     "ao_p01": 0.8855,
+     "ao_covered": 0.99902,
+     "height_mean": 0.2795,
+     "normal_tilt_deg_p99": 36.78,
+     "seconds": 68.4
+    }
+   }
+  },
+  "bus_truck": {
+   "tread": {
+    "outputs": {
+     "normal": {
+      "path": "bus_truck/tread.normal.png",
+      "sha256": "79fc3e554b9a079225740bc6da9f8f69307b79c9438b87e86ee400260bc432d1",
+      "bytes": 110330
+     },
+     "hao": {
+      "path": "bus_truck/tread.hao.png",
+      "sha256": "0f424ba56040c2aa0c497c4ea74579606dd46d529136071e8d2d9c5c44bfd23e",
+      "bytes": 2261359
+     }
+    },
+    "report": {
+     "type": "bus_truck",
+     "part": "tread",
+     "size": 4096,
+     "records_sha256": "513101caa47c6cb09d44446b6f760c082ad96aaa11da42c2ec0e986d542d7ec0",
+     "groove_centres_mm": [-61.5, -20.5, 20.5, 61.5],
+     "rib_edges_mm": [[-110.0, -67.0], [-56.0, -26.0], [-15.0, 15.0], [26.0, 56.0], [67.0, 110.0]],
+     "pitches_mm": [44.0, 44.0, 44.0, 44.0, 44.0],
+     "pitch_scale": 1.0,
+     "tread_width_mm": 220.0,
+     "tile_length_mm": 220.0,
+     "new_depth_mm": 16.67,
+     "mm_per_texel": 0.053711,
+     "void_ratio": 0.2202,
+     "land_ratio": 0.7798,
+     "wear_bar_texels": 166284,
+     "ao_distance_mm": 25.005,
+     "ao_mean": 0.8363,
+     "ao_p01": 0.094,
+     "ao_covered": 0.99902,
+     "height_mean": 0.8688,
+     "normal_tilt_deg_p99": 75.0,
+     "seconds": 62.2
+    }
+   },
+   "sidewall": {
+    "outputs": {
+     "normal": {
+      "path": "bus_truck/sidewall.normal.png",
+      "sha256": "74a2c73fe1f4bbd240dbe151383a319d27f098e9bb15e6792d2c710c21a43272",
+      "bytes": 193259
+     },
+     "hao": {
+      "path": "bus_truck/sidewall.hao.png",
+      "sha256": "455ac1457ba12cbd08d6410b44b01b5e454c07ecfc2db703ec0bea858ef2cfb2",
+      "bytes": 1453971
+     }
+    },
+    "report": {
+     "type": "bus_truck",
+     "part": "sidewall",
+     "size": 4096,
+     "records_sha256": "513101caa47c6cb09d44446b6f760c082ad96aaa11da42c2ec0e986d542d7ec0",
+     "length_mm": 1200.088,
+     "span_mm": 200.0,
+     "mm_per_texel": [0.29299, 0.04883],
+     "size_code": "275/70R22.5",
+     "letter_height_mm": 20.0,
+     "relief_range_mm": 2.0,
+     "letter_texels": 98272,
+     "ao_distance_mm": 3.0,
+     "ao_mean": 0.9892,
+     "ao_p01": 0.8938,
+     "ao_covered": 0.99902,
+     "height_mean": 0.263,
+     "normal_tilt_deg_p99": 31.71,
+     "seconds": 52.6
+    }
+   }
+  }
+ },
+ "glbs": {
+  "/assets/vehicles/fleet-v3/boxTruck-lod0.glb": "249c32771c235ad7efc4f2e23587d05f2a1791f693d7db42b286b20be3abcf81",
+  "/assets/vehicles/fleet-v3/boxTruck-lod1.glb": "5b2f133cddd366963530ccac252da9b765dd7c2f0ee390e456e3619fb2ae8a06",
+  "/assets/vehicles/fleet-v3/cityBus-lod0.glb": "39d7eeaa029f7cbe552f668ddef97625ebb40c17729158280eeb7b170c3c5161",
+  "/assets/vehicles/fleet-v3/cityBus-lod1.glb": "6d2e36c09fade11922f398c2804ab2c330a99b418d54a0ddb1f1f43d84fe5d5c",
+  "/assets/vehicles/fleet-v3/compactHatch-lod0.glb": "efaf1c110d837b85596aab5b716d9a6441aee6b1ba1e95fdef9cb0efe7e87525",
+  "/assets/vehicles/fleet-v3/compactHatch-lod1.glb": "be198fe786774a97a72534d145a682740e68a7bfbd28141cfea6787710a00766",
+  "/assets/vehicles/fleet-v3/compactHatchCross-lod0.glb": "f7afef7cb7492e1ee6f34e833ee8df3453ab651973e11b297885baad04e40f53",
+  "/assets/vehicles/fleet-v3/compactHatchCross-lod1.glb": "d50e6552791709e8c351bfaf093780c4292c2c67d289827c95b5a407d26cbdca",
+  "/assets/vehicles/fleet-v3/compactHatchSport-lod0.glb": "cc70a4c5686c4e3aca8771b2a5c01e8aa3cad59adb1229d488aabbce900a091d",
+  "/assets/vehicles/fleet-v3/compactHatchSport-lod1.glb": "ebd103cb014de50d15cff0778bf0bdb6e04c651e0912f0f15199ba6d2fd87854",
+  "/assets/vehicles/fleet-v3/compactSuv-lod0.glb": "54eec6c040af6c8c7de0aed9b1f773028bb8987e2dcb606e9519084704fbb810",
+  "/assets/vehicles/fleet-v3/compactSuv-lod1.glb": "0d5ac259590de81632cb2ab4d617f18c3b2b35647d623a1624b3cf0415f53d9d",
+  "/assets/vehicles/fleet-v3/coupe-lod0.glb": "469d395e89c8b9018df103c4ff841c2a5ed716a8d0619197841b4c6adc20aa2c",
+  "/assets/vehicles/fleet-v3/coupe-lod1.glb": "00c712304986dae9044b7691dea63cc16f9b1fa35593d6443d7a7940acf27d3f",
+  "/assets/vehicles/fleet-v3/deliveryVan-lod0.glb": "0a1496a0b677c29176ae6b88c70fcc729725136b04a8e887ba02d5bfdd8ee94b",
+  "/assets/vehicles/fleet-v3/deliveryVan-lod1.glb": "1bc3bead486fa0d30c4fcdd26e6579795a9c1e68767902e02c866f833caadca0",
+  "/assets/vehicles/fleet-v3/exoticCoupe-lod0.glb": "1b65f98227d05b98780e8cbbe66ac81f29750bec6b6c505b893f61df6350e523",
+  "/assets/vehicles/fleet-v3/exoticCoupe-lod1.glb": "43abc39209bd3fb9ccd63bbf4d196cb366f299d030d95f1d7c88322686efea3f",
+  "/assets/vehicles/fleet-v3/fullSizeSuv-lod0.glb": "5ada06ff62004a58d6f865ce927ac52f60bf1d8becc4a4d1f6a14123d2329a4d",
+  "/assets/vehicles/fleet-v3/fullSizeSuv-lod1.glb": "8150c52bea876e5d1638b156676cfdadfdee896ca2360b6756e729d1d27b9b68",
+  "/assets/vehicles/fleet-v3/minivan-lod0.glb": "663bf89c44c14d06261f845e9ae88fcefb0857dc1746ccf70088017748050f7a",
+  "/assets/vehicles/fleet-v3/minivan-lod1.glb": "602fc76abc745e70bdfacd848dba88b2fdd944a16dcc72cad13d46e6b728eb8f",
+  "/assets/vehicles/fleet-v3/patrolSedan-lod0.glb": "d94d64192a7c9d0855fa2237e4b9ba5642292ccd5e4a4967da5c0af3cebee994",
+  "/assets/vehicles/fleet-v3/patrolSedan-lod1.glb": "f2eab431edb01a789784a983d1246954fc762d004e9323b8cb1f24f754503e91",
+  "/assets/vehicles/fleet-v3/patrolSuv-lod0.glb": "e118ff2195068566633448950ef26cd6be220990caf0a2e014f31096d7c8c41d",
+  "/assets/vehicles/fleet-v3/patrolSuv-lod1.glb": "f247d3670c8c98c6a4582485d1b7debb6e3e8139ae9853e4c2d117f95ad1143b",
+  "/assets/vehicles/fleet-v3/pickup-lod0.glb": "5b07aebfbb705d0774819abb720e11cb028a8147a92e2a4021ea170af5dec9bb",
+  "/assets/vehicles/fleet-v3/pickup-lod1.glb": "2f44981c126f11feedffc513f147f11eecae3edf8c168b1850ea88eacd99e92a",
+  "/assets/vehicles/fleet-v3/sedan-lod0.glb": "e6bd920461d350be3a2ef92b1a520c1fdf0ab8b1d71ecf153728841c45003a58",
+  "/assets/vehicles/fleet-v3/sedan-lod1.glb": "747a021d1b6f5365447c258e5e97fd033da859c9ec291d009b99a6b48bdd7312",
+  "/assets/vehicles/fleet-v3/sedanLuxe-lod0.glb": "d002f13614495fdc2efcc42b5af6bcc7c52a32e3b4ad638194d0453467d83303",
+  "/assets/vehicles/fleet-v3/sedanLuxe-lod1.glb": "5328934abaecc8b736470fc79e1a29e671030dad61e99007ce3b0c5b96143b2b",
+  "/assets/vehicles/fleet-v3/sedanSport-lod0.glb": "d9ee48b6a5913f28e58c6e46c83cc67780bcb86d60a64dcdafe82936390db763",
+  "/assets/vehicles/fleet-v3/sedanSport-lod1.glb": "51b9573747f24aeea84fdb65706709de6f4f87e824262df9a0776ffbf8adc4aa",
+  "/assets/vehicles/fleet-v3/taxi-lod0.glb": "5a041db4317e7994ac3ad18d933716c25527f8be0ad21dfa9db100390439ad3f",
+  "/assets/vehicles/fleet-v3/taxi-lod1.glb": "cf0b2c699ff67eb4aeb115faf8769b5b728edcd6d93f1626cdef8c24bdb3e728",
+  "/assets/vehicles/fleet-v3/taxiAdBoard-lod0.glb": "e104d1823b696824edd31b5164f58cd69e696a903d1cf317e91bfab0508a726f",
+  "/assets/vehicles/fleet-v3/taxiAdBoard-lod1.glb": "942fea92f567b21c54d41a1c313336723c375eaab3c5deebf0ff51278035dcbf",
+  "/assets/vehicles/fleet-v3/taxiCheckered-lod0.glb": "8afaf1ea4acf45f650c8fc21177844ee59b57125dc940b7d300ed87c3365f542",
+  "/assets/vehicles/fleet-v3/taxiCheckered-lod1.glb": "e40e720f349d7bd422b500ec39f055993c0005a2554c800497506e625ce19804",
+  "/assets/vehicles/fleet-v3/wagon-lod0.glb": "4b11ee2bc019e2660d8c8a10205f096d459fd494b886545174865eb4bde6354b",
+  "/assets/vehicles/fleet-v3/wagon-lod1.glb": "72c24ed4a0e091fac02cc6255e9b7afb3059bc75652ba9d77e5c838ebec97397",
+  "/assets/vehicles/fleet-v4/compactHatch-lod0.glb": "4effeb2d3cbd8bafa41ddc9da66d14fbcc7b5cf1657a6e7ac1ef3e4fe6d43c49",
+  "/assets/vehicles/fleet-v4/compactHatch-lod1.glb": "ba5ff8ff72cd71d742001b4b5889a105bbe07dba9ff6d6d79927da9feb5a46a6",
+  "/assets/vehicles/fleet-v4/compactHatchCross-lod0.glb": "d6da80a2ff81589109ba5a4f04d759ce24f5e3c579ab41f7eb6ee97dbf4a2d7c",
+  "/assets/vehicles/fleet-v4/compactHatchCross-lod1.glb": "8b71f05cffae8bb229cbfbdc4ef9e919178cb8a0d3eb5ff8092ed9ef929b76fb",
+  "/assets/vehicles/fleet-v4/compactHatchSport-lod0.glb": "713cd7c1a8d25148430bfb2648c5ca33f92257e74c0cffe60ff515679e09da9e",
+  "/assets/vehicles/fleet-v4/compactHatchSport-lod1.glb": "f5a842b7768c154a0a07c8c4e533df2e2c2896ae5087ef38e87d1ec5f0606287",
+  "/assets/vehicles/fleet-v4/compactSuv-lod0.glb": "b501a44fad3f85fdc0cb5be89f15fa6f3f2521277e0de51a210fdb1c42c16964",
+  "/assets/vehicles/fleet-v4/compactSuv-lod1.glb": "ebba82cd4e0ce0da5967b97512d77751e27b98243aac03653645a3c4f0df3a7e",
+  "/assets/vehicles/fleet-v4/coupe-lod0.glb": "9617b53e0537196af13d1b83fba891a3749d0ba639eca02f7eee4708480ed0d3",
+  "/assets/vehicles/fleet-v4/coupe-lod1.glb": "b636ced54c3d07e0ed32e14be04fa203cbe8171b99f3d54d93e2a0538336070b",
+  "/assets/vehicles/fleet-v4/deliveryVan-lod0.glb": "297d59a247d0ae098d8383eceeaa37c8f8a214d653824614ecf10b4e60c6d763",
+  "/assets/vehicles/fleet-v4/deliveryVan-lod1.glb": "c3656dfb8d16aec88c70a128a9cba07acabeb2d602fd70b7cd620e1042d45622",
+  "/assets/vehicles/fleet-v4/patrolSuv-lod0.glb": "a4b0b7cba4d5456af45d0876c573e50d4d76d886c8e496340c9567a3999f979c",
+  "/assets/vehicles/fleet-v4/patrolSuv-lod1.glb": "83b5617e3d678dbe8f6638e140765b078821c6315491c7c251af786032cd4ea3",
+  "/assets/vehicles/fleet-v4/sedan-lod0.glb": "042cd729d88173570d5042d1d10099240064b3f1f908669a1ba0df5dd6a96be5",
+  "/assets/vehicles/fleet-v4/sedan-lod1.glb": "40f055d7937f0f39851edd0d0207732b791e37c322ebebea27cf8260122de972",
+  "/assets/vehicles/fleet-v4/sedanLuxe-lod0.glb": "07c648f598be6ecab152f082efd052ae77800d1aa643273229385d279622136f",
+  "/assets/vehicles/fleet-v4/sedanLuxe-lod1.glb": "a97bd3b566a882aab0a1380a3d01938ef77fe08ebdc310ac1717768a7abb8946",
+  "/assets/vehicles/fleet-v4/sedanSport-lod0.glb": "77761c55b8f225e0c848d33d7430ebe0f3b8c60a3bae01f758ab609a9cd1b566",
+  "/assets/vehicles/fleet-v4/sedanSport-lod1.glb": "bf0340e9c4e6805e655e99fd51dcf84620efea6147499ecd07cf9fbabb4d345a",
+  "/assets/vehicles/studio-cars/compactHatch-lod0.glb": "43e08c13b72aca41f9c4192cbf140d684dedde9be729f8061ece2839388a50c2",
+  "/assets/vehicles/studio-cars/compactHatch-lod1.glb": "9dc33a222bc63cd789cfdf48f89587fbd0ba08b7ce1e0747a04174aaac59e318",
+  "/assets/vehicles/studio-cars/compactHatchSport-lod0.glb": "7ca9a88178dd03ab88201478d7c628e529e1a966d7a85260735f62b2f99b784c",
+  "/assets/vehicles/studio-cars/compactHatchSport-lod1.glb": "323deaa919a3672af5f2c6ac76fd7bacf89841dbb2e69301095b190776703a79",
+  "/assets/vehicles/studio-cars/coupe-lod0.glb": "50820f2f38f2d7da0eb2717c9dcc626361103d69431b358c1641a4a8b56ad848",
+  "/assets/vehicles/studio-cars/coupe-lod1.glb": "37dc092be86b9f69f0d1945d99d4b194f753f1cc1d8f7bfb600313a5eedc1668",
+  "/assets/vehicles/studio-cars/sedanLuxe-lod0.glb": "9e8d2617e758200e75152284042ee16193f9e3acb2cb2836d6eb0cf981e0e4eb",
+  "/assets/vehicles/studio-cars/sedanLuxe-lod1.glb": "fd4be92afb90d166e89a66bace4a9c53539f2bbf3f11cc70919676c490ec9a30",
+  "/assets/vehicles/studio-cars/sedanSport-lod0.glb": "baaf83347929f88fecd560a8e44ccd5d2a555052465bb68b451c1f2a862c3e11",
+  "/assets/vehicles/studio-cars/sedanSport-lod1.glb": "21837d86553467951008905e363bd8a0841f23c5985526a89aea7de573f15f37"
+ }
+}

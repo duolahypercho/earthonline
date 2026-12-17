@@ -12,6 +12,7 @@ mod car_wear;
 mod car_wear_frames;
 mod car_lamp_master;
 mod car_dents;
+mod car_wheel_master;
 mod cc0_set_a;
 mod cine_lamps;
 mod cine_wet;

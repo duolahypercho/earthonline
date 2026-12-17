@@ -1,0 +1,20 @@
+{
+  "schema": "eo-material-records/1",
+  "set": "car-calipers",
+  "about": "The floating calipers' finish (Docs/CAR-MATERIALS-PLAN.md CM7, the shader half): car-wheels.json's car/brake/caliper-texture says an ordinary car's floating caliper is plated or black cast iron with no enamel, whitening as its plate corrodes, and keeps the enamel for the fixed (aluminium) calipers of the classes whose front_fixed is 1. These are the numbers that finish draws with, kept apart from car-wheels.json because vehicle-treads.json pins that file's digest (the tread maps are baked from it). Shader constants (wgsl) are declared in agents_draw.wgsl behind --car-wheel-master only.",
+  "records": [
+    {
+      "id": "car/brake/caliper-floating",
+      "master": "opaque",
+      "note": "A floating caliper's cast-iron body: zinc or zinc-nickel plated (bright when new, dulled by passivation and brake dust), or black; the plate turns to white zinc corrosion as it ages, then the iron under it rusts. No clear coat",
+      "params": {
+        "zinc": {"value": [0.808, 0.844, 0.865], "bounds": [0.0, 1.0], "unit": "linear sRGB", "wgsl": "AG_CM7_CALIPER_ZINC", "source": "https://api.physicallybased.info/v2/materials (entry 'Zinc': color srgb-linear, metalness 1)", "note": "the plate's metal colour (F0)"},
+        "zinc_rough": {"value": 0.5, "bounds": [0.2, 0.8], "wgsl": "AG_CM7_CALIPER_ZINC_ROUGH", "source": "estimate, measured in CM7: a passivated plate on a cast surface reads satin in photographs of new floating calipers, not mirror", "note": "the plate's roughness before dust and corrosion"},
+        "black": {"value": [0.027, 0.026, 0.026], "bounds": [0.0, 1.0], "unit": "linear sRGB", "wgsl": "AG_CM7_CALIPER_BLACK", "source": "https://api.physicallybased.info/v2/materials (entry 'Cast Iron': color srgb-linear 0.027, 0.026, 0.026, roughness 0.3)", "note": "a black cast-iron caliper (painted or black oxide), drawn as a dielectric of this colour"},
+        "black_rough": {"value": 0.45, "bounds": [0.2, 0.8], "wgsl": "AG_CM7_CALIPER_BLACK_ROUGH", "source": "estimate, measured in CM7: the database's 0.3 is a smooth seasoned surface; a sand-cast caliper body under dust reads rougher", "note": "the black body's roughness before dust"},
+        "white_rust": {"value": [0.3, 0.3, 0.29], "bounds": [0.0, 1.0], "unit": "linear sRGB", "wgsl": "AG_CM7_CALIPER_WHITE_RUST", "source": "estimate, measured in CM7: zinc's corrosion products (zinc oxide, basic zinc carbonate) are white powders; under brake dust they read a pale grey in photographs of old plated calipers", "note": "the corroded plate, a dielectric at roughness 1"},
+        "plated_share": {"value": 0.5, "bounds": [0.0, 1.0], "wgsl": "AG_CM7_CALIPER_PLATED_SHARE", "source": "estimate, measured in CM7: to count in photographs of parked cars' front wheels (the rest black)", "note": "of the floating calipers, the plated ones (by car)"}
+      }
+    }
+  ]
+}

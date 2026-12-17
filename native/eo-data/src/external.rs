@@ -82,6 +82,13 @@ pub const VEHICLE_CAGES: Set = Set { env: "EO_VEHICLE_CAGES_ROOT", dir: "vehicle
 /// sticker is drawn.
 pub const CAR_DECALS: Set = Set { env: "EO_CAR_DECALS_ROOT", dir: "car-decals" };
 
+/// The tyres' baked tread and sidewall maps (`native/eo-agents/data/vehicle-treads.json`, step
+/// CM7 of Docs/CAR-MATERIALS-PLAN.md): built by `scripts/assets/enhance-vehicles/build_treads.py`
+/// and kept in the asset store (`EO_ASSET_REMOTE`), not in the repository, so
+/// `scripts/setup-assets.py` does not fill this folder (not in [`ALL`]); `build_treads.py
+/// --fetch` does. Without them every tyre is drawn without tread maps.
+pub const VEHICLE_TREADS: Set = Set { env: "EO_VEHICLE_TREADS_ROOT", dir: "vehicle-treads" };
+
 /// Every set, in the order `scripts/setup-assets.py` fills them.
 pub const ALL: [Set; 9] = [PEOPLE, PEOPLE_MOTIONS, PEOPLE_STYLES, CC0, AUDIO, SIGN_ART, DEM, HUMAN_DNA, HERO_MOTIONS];
 
@@ -238,6 +245,18 @@ mod tests {
         let repo = Path::new("repo");
         assert_eq!(CAR_DECALS.resolve(None, Some(repo)), Some(repo.join("external").join("car-decals")));
         assert_eq!(CAR_DECALS.resolve(Some("elsewhere".into()), Some(repo)), Some(PathBuf::from("elsewhere")));
+    }
+
+    /// The tyres' tread maps come from the asset store too, in a folder of their own.
+    #[test]
+    fn the_vehicle_treads_are_a_set_of_their_own() {
+        for set in ALL.iter().chain([&ANIMAL_SFX, &VEHICLE_MASKS, &VEHICLE_CAGES, &CAR_DECALS]) {
+            assert_ne!(set.env, VEHICLE_TREADS.env);
+            assert_ne!(set.dir, VEHICLE_TREADS.dir);
+        }
+        let repo = Path::new("repo");
+        assert_eq!(VEHICLE_TREADS.resolve(None, Some(repo)), Some(repo.join("external").join("vehicle-treads")));
+        assert_eq!(VEHICLE_TREADS.resolve(Some("elsewhere".into()), Some(repo)), Some(PathBuf::from("elsewhere")));
     }
 
     /// The setup script fills the same folders the game reads, and names the same variables.
