@@ -56,9 +56,11 @@ pub fn set_car_wear(on: bool) {
     CAR_WEAR.store(on, Ordering::Relaxed);
 }
 
-/// The switch as asked for (the device may still lack `FEATURES`: see `active`).
+/// The switch as asked for (the device may still lack `FEATURES`: see `active`): the
+/// resident lab's toggle `car_wear` for the side being drawn (`earth_ab --toggle
+/// car_wear=1`), else the process's.
 pub fn car_wear() -> bool {
-    CAR_WEAR.load(Ordering::Relaxed)
+    crate::lab::toggle_bool("car_wear", CAR_WEAR.load(Ordering::Relaxed))
 }
 
 /// Set where the device is made (lib.rs `GpuContext::new`): whether it has `FEATURES`.
@@ -71,9 +73,18 @@ pub fn active() -> bool {
     car_wear() && SUPPORTED.load(Ordering::Relaxed)
 }
 
+/// Whether the masks load: with the switch, or in the resident lab (every body's at once,
+/// so a side that turns the toggle on draws them from its first frame). Without either,
+/// group 2 keeps its stand-ins.
+fn loads() -> bool {
+    SUPPORTED.load(Ordering::Relaxed) && (CAR_WEAR.load(Ordering::Relaxed) || crate::lab::enabled())
+}
+
 /// The agents' draw source (agents_draw.wgsl after its own substitutions) with the switch:
-/// the markers filled and car_wear.wgsl appended. Unchanged without it.
+/// the markers filled and car_wear.wgsl appended. Unchanged without it. (Every place the
+/// agents' draw text is made comes through here: `--car-decals`' code too, car_decals.rs.)
 pub(crate) fn source(src: String) -> String {
+    let src = crate::car_decals::source(src);
     if !active() {
         return src;
     }
@@ -260,7 +271,7 @@ impl WearGpu {
 
     /// (`AgentsGpu::upload`) Where the masked bodies' cars are this frame.
     pub(crate) fn see(&self, agents: &[eo_agents::GpuAgent]) {
-        if !active() || self.bodies.is_empty() {
+        if !loads() || self.bodies.is_empty() {
             return;
         }
         let mut s = self.state.lock().unwrap();
@@ -275,12 +286,17 @@ impl WearGpu {
     /// (`AgentsGpu::update`) Ask for the masks of each body with a car within `reach` of
     /// `eye`, and put on the GPU those made ready since.
     pub(crate) fn update(&self, queue: &wgpu::Queue, eye: glam::Vec3, reach: f32) {
-        if !active() || self.bodies.is_empty() {
+        if !loads() || self.bodies.is_empty() {
             return;
         }
         let mut s = self.state.lock().unwrap();
         let s = &mut *s;
-        let near: Vec<usize> = s.seen.iter().filter(|(_, p)| glam::Vec3::from(*p).distance(eye) < reach).map(|(b, _)| *b).collect();
+        // (the resident lab) every body's at once
+        let near: Vec<usize> = if crate::lab::enabled() {
+            (0..self.bodies.len()).collect()
+        } else {
+            s.seen.iter().filter(|(_, p)| glam::Vec3::from(*p).distance(eye) < reach).map(|(b, _)| *b).collect()
+        };
         for b in near {
             if !s.asked[b] {
                 s.asked[b] = true;
@@ -310,7 +326,7 @@ impl WearGpu {
     /// Every masked body's masks now, on this thread (tests and captures: the frame after
     /// draws them all). Returns the bodies that failed, with why.
     pub(crate) fn preload(&self, queue: &wgpu::Queue) -> Vec<String> {
-        if !active() || self.bodies.is_empty() {
+        if !loads() || self.bodies.is_empty() {
             return vec![];
         }
         let mut s = self.state.lock().unwrap();
@@ -521,7 +537,7 @@ fn bc7_chain(rgba: Vec<u8>) -> Vec<Vec<u8>> {
     levels
 }
 
-fn bc7_strips(rgba: &[u8], side: usize) -> Vec<u8> {
+pub(crate) fn bc7_strips(rgba: &[u8], side: usize) -> Vec<u8> {
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8);
     let rows = (side / 4).div_ceil(threads) * 4;
     if side < 64 || rows >= side {

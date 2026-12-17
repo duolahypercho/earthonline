@@ -134,26 +134,54 @@ pub(crate) enum Cars {
 /// The row's frames at `HOURS`: (HDR, displayed) each. `ready` runs once the cars are
 /// uploaded, before the first frame.
 pub(crate) fn draw(ctx: &GpuContext, cars: Cars, size: (u32, u32), pose: Pose, ready: &dyn Fn(&AgentsGpu, &wgpu::Queue)) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let lib = library();
+    let bodies: Vec<u32> = BODIES.iter().map(|id| *lib.meta.vehicle_models.get(*id).unwrap_or_else(|| panic!("the library draws {id}"))).collect();
+    // the row across the view, each body in its own place, turned to show a different side
+    let agents: Vec<GpuAgent> = bodies
+        .iter()
+        .enumerate()
+        .map(|(n, &model)| {
+            let x = (n as f32 - (bodies.len() as f32 - 1.0) * 0.5) * 3.2;
+            let z = -9.0 - (n % 2) as f32 * 5.0;
+            GpuAgent { pos: [x, 0.0, z], model, rot: Quat::from_rotation_y(0.6 + n as f32).to_array(), color: 0xff2b33a8 + n as u32 * 0x0013_2a11, scale: 1.0, ..Default::default() }
+        })
+        .collect();
+    let scene = match pose {
+        Pose::Row => Scene { eye: Vec3::new(0.0, 1.6, 0.0), yaw: 0.0, pitch: -0.1, agents, hours: &HOURS },
+        Pose::Close => Scene { eye: Vec3::new(-6.0, 1.3, -5.6), yaw: -0.53, pitch: -0.15, agents, hours: &HOURS },
+    };
+    draw_scene(ctx, cars, size, &scene, ready)
+}
+
+/// A camera (eye, yaw and pitch as `Camera::new` takes them: yaw 0 looks down -z) on the
+/// ground, the cars on it, and the times of day of its frames.
+pub(crate) struct Scene {
+    pub(crate) eye: Vec3,
+    pub(crate) yaw: f32,
+    pub(crate) pitch: f32,
+    pub(crate) agents: Vec<GpuAgent>,
+    pub(crate) hours: &'static [f64],
+}
+
+/// The scene's frames at its hours: (HDR, displayed) each. `ready` runs once the cars are
+/// uploaded, before the first frame.
+pub(crate) fn draw_scene(ctx: &GpuContext, cars: Cars, size: (u32, u32), scene: &Scene, ready: &dyn Fn(&AgentsGpu, &wgpu::Queue)) -> Vec<(Vec<u8>, Vec<u8>)> {
     let traced = matches!(cars, Cars::Traced | Cars::Play);
     eo_render::rt_scene::set_wanted(traced);
     eo_render::agents::set_car_rt(traced);
     eo_render::agents::set_car_rt_maps(traced);
-    let frames = draw_with(ctx, cars, size, pose, ready);
+    let frames = draw_with(ctx, cars, size, scene, ready);
     eo_render::rt_scene::set_wanted(false);
     eo_render::agents::set_car_rt(false);
     eo_render::agents::set_car_rt_maps(false);
     frames
 }
 
-fn draw_with(ctx: &GpuContext, cars: Cars, size: (u32, u32), pose: Pose, ready: &dyn Fn(&AgentsGpu, &wgpu::Queue)) -> Vec<(Vec<u8>, Vec<u8>)> {
+fn draw_with(ctx: &GpuContext, cars: Cars, size: (u32, u32), scene: &Scene, ready: &dyn Fn(&AgentsGpu, &wgpu::Queue)) -> Vec<(Vec<u8>, Vec<u8>)> {
     let (car_finish, traced) = (cars != Cars::Mixed, matches!(cars, Cars::Traced | Cars::Play));
     let lib = library();
-    let bodies: Vec<u32> = BODIES.iter().map(|id| *lib.meta.vehicle_models.get(*id).unwrap_or_else(|| panic!("the library draws {id}"))).collect();
     let aspect = size.0 as f32 / size.1 as f32;
-    let cam = match pose {
-        Pose::Row => Camera::new(Vec3::new(0.0, 1.6, 0.0), 0.0, -0.1, aspect),
-        Pose::Close => Camera::new(Vec3::new(-6.0, 1.3, -5.6), -0.53, -0.15, aspect),
-    };
+    let cam = Camera::new(scene.eye, scene.yaw, scene.pitch, aspect);
     let glass_rt = cars == Cars::Play;
     let features = ShaderFeatures { car_materials: true, car_reflections: true, car_finish, car_signals: false, car_lamps: true, car_wet: true, car_rt: traced, glass_rt, ..ShaderFeatures::ALL };
     look::with_shader_features(features, || {
@@ -174,20 +202,11 @@ fn draw_with(ctx: &GpuContext, cars: Cars, size: (u32, u32), pose: Pose, ready: 
             assert!(r.agents.get().unwrap().car_rt_ready(), "the cars' traced pipelines are made");
             assert!(r.rt_scene_live(), "the traced scene is made");
         }
-        // the row across the view, each body in its own place, turned to show a different side
-        let agents: Vec<GpuAgent> = bodies
-            .iter()
-            .enumerate()
-            .map(|(n, &model)| {
-                let x = (n as f32 - (bodies.len() as f32 - 1.0) * 0.5) * 3.2;
-                let z = -9.0 - (n % 2) as f32 * 5.0;
-                GpuAgent { pos: [x, 0.0, z], model, rot: Quat::from_rotation_y(0.6 + n as f32).to_array(), color: 0xff2b33a8 + n as u32 * 0x0013_2a11, scale: 1.0, ..Default::default() }
-            })
-            .collect();
         let a = r.agents.get().unwrap();
-        a.upload(&ctx.queue, &agents);
+        a.upload(&ctx.queue, &scene.agents);
         ready(a, &ctx.queue);
-        let frames = HOURS
+        let frames = scene
+            .hours
             .iter()
             .map(|&hour| {
                 r.look.set_time_of_day(hour);

@@ -54,6 +54,9 @@ const MODULES: &[(&str, u8)] = &[
     // (CM7) the wheels' and the floating calipers' records (`--car-wheel-master`)
     ("car-wheels.json", AGENTS),
     ("car-calipers.json", AGENTS),
+    // (CM9, `--car-decals`) the stickers' records (records::SHADER_SETS) and their code
+    ("car-decals.json", AGENTS),
+    ("car_decals.wgsl", AGENTS),
     ("rooms.wgsl", CITY),
     ("weathering.wgsl", CITY),
     ("facade_age.wgsl", CITY),
