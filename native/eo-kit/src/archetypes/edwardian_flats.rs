@@ -722,6 +722,7 @@ pub fn edwardian_part_triangles(part: &crate::elevation::Part) -> f64 {
             4f64.max(4.0 * n - 4.0)
         }
         Shape::Box => 12.0,
+        Shape::Mesh(t) => t.len() as f64,
     }
 }
 

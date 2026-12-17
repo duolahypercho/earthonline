@@ -1421,6 +1421,7 @@ impl Bx {
 fn part_corners(p: &Part) -> Vec<V3> {
     match &p.shape {
         Shape::Prism(pts) => pts.iter().flat_map(|q| [[q.x, p.y0, q.z], [q.x, p.y1, q.z]]).collect(),
+        Shape::Mesh(tris) => tris.iter().flat_map(|t| t.iter().copied()).collect(),
         _ => {
             let e = Eb { o: p.basis.origin, u: p.basis.u, n: p.basis.n };
             let mut v = vec![];

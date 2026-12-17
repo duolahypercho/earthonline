@@ -132,6 +132,9 @@ pub enum Shape {
     Plate(Vec<[f64; 2]>),
     /// Vertical prism over a world polygon.
     Prism(Vec<P2>),
+    /// Explicit world-space triangle mesh (flat-shaded, outward winding), e.g. a
+    /// measured roof surface following a concave or non-rectangular footprint.
+    Mesh(Vec<[[f64; 3]; 3]>),
 }
 
 impl Shape {
@@ -141,6 +144,7 @@ impl Shape {
             Shape::Profile(_) => "profile",
             Shape::Plate(_) => "plate",
             Shape::Prism(_) => "prism",
+            Shape::Mesh(_) => "mesh",
         }
     }
 }
@@ -213,6 +217,8 @@ pub struct PartArgs {
     pub profile: Vec<[f64; 2]>,
     /// Prism world points.
     pub points: Vec<P2>,
+    /// World-space triangles for `Shape::Mesh`.
+    pub triangles: Vec<[[f64; 3]; 3]>,
     pub side_faces: Option<bool>,
 }
 
@@ -578,6 +584,58 @@ impl Plan {
             receive_shadow: a.receive_shadow.unwrap_or(true),
             meta: a.meta.unwrap_or(J::Null),
             side_faces: a.side_faces != Some(false),
+            top_cap: true,
+            bottom_cap: true,
+            fenestration: None,
+        });
+        Some(self.parts.len() - 1)
+    }
+
+    /// Explicit world-space triangle mesh part (`Shape::Mesh`), e.g. a measured roof
+    /// surface over the whole footprint. Bounds are derived in the part's basis.
+    pub fn add_mesh(&mut self, basis: &Basis, a: PartArgs) -> Option<usize> {
+        if a.triangles.is_empty() {
+            return None;
+        }
+        let (mut s0, mut s1, mut w0, mut w1, mut y0, mut y1) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+        for tri in &a.triangles {
+            for p in tri {
+                let (dx, dz) = (p[0] - basis.origin[0], p[2] - basis.origin[1]);
+                let s = dx * basis.u[0] + dz * basis.u[1];
+                let w = dx * basis.n[0] + dz * basis.n[1];
+                s0 = s0.min(s);
+                s1 = s1.max(s);
+                w0 = w0.min(w);
+                w1 = w1.max(w);
+                y0 = y0.min(p[1]);
+                y1 = y1.max(p[1]);
+            }
+        }
+        if !(s0.is_finite() && w0.is_finite() && y0.is_finite() && y1 - y0 > 1e-4) {
+            return None;
+        }
+        self.counter += 1;
+        let id = a.id.clone().unwrap_or_else(|| format!("{}:{}", a.kind, self.counter));
+        self.parts.push(Part {
+            id,
+            kind: a.kind,
+            slot: a.slot,
+            shape: Shape::Mesh(a.triangles),
+            basis: *basis,
+            s0,
+            s1,
+            y0,
+            y1,
+            w0,
+            w1,
+            edge: a.edge,
+            storey: a.storey,
+            bay: a.bay,
+            fitting: false,
+            cast_shadow: a.cast_shadow.unwrap_or(true),
+            receive_shadow: a.receive_shadow.unwrap_or(true),
+            meta: a.meta.unwrap_or(J::Null),
+            side_faces: true,
             top_cap: true,
             bottom_cap: true,
             fenestration: None,
@@ -2112,6 +2170,7 @@ pub fn lift_part(part: &mut Part, dy: f64) {
     match &mut part.shape {
         Shape::Profile(p) => p.iter_mut().for_each(|q| q[1] += dy),
         Shape::Plate(p) => p.iter_mut().for_each(|q| q[1] += dy),
+        Shape::Mesh(tris) => tris.iter_mut().for_each(|tri| tri.iter_mut().for_each(|q| q[1] += dy)),
         _ => {}
     }
 }
@@ -2281,7 +2340,7 @@ fn part_overlaps_cutout(part: &Part, basis: &Basis, cutouts: &[[f64; 4]]) -> boo
                 }
             }
         }
-        Shape::Plate(_) => return false,
+        Shape::Plate(_) | Shape::Mesh(_) => return false,
     }
     if !s0.is_finite() || !w0.is_finite() {
         return false;

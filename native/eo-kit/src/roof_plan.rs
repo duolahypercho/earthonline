@@ -7,11 +7,13 @@
 //!   rooftop penthouse / mechanical / bulkhead boxes as kit parts sitting on
 //!   the roof plane, each with a thin cap in the `roof` slot.
 //! - **Gable**: strips the flat roof slab, parapet, coping, chimneys and any
-//!   pitched/roof-plant parts, and builds a measured gable roof over an
-//!   inscribed rectangle aligned to `axis_rad` (a bent `roof-gable` slab in
-//!   the `pitchedRoof` slot plus `gable-infill` end walls in the `wall` slot).
-//! - **Shed**: a single-slope `roof-slope` plate with `axis_rad` as the
-//!   downslope direction and a triangular `gable-infill` wedge.
+//!   pitched/roof-plant parts, and builds a measured gable roof over the WHOLE
+//!   footprint polygon (triangulated into roof planes clipped at the measured
+//!   ridge line, with slab thickness, perimeter fascia and wall infill under
+//!   the roof to the wall top). It works for concave/notched footprints and
+//!   leaves no uncovered part of the house.
+//! - **Shed**: a single-slope roof over the whole footprint polygon along
+//!   `axis_rad` (downslope), with the same slab, perimeter and wall infill.
 //! - **Stepped**: treated as a flat roof at the lower plateau with the
 //!   measured setback / upper box(es) rendered through the same box renderer.
 //! - **Hip**: left unchanged (no hipped roof is synthesized here; avoids
@@ -32,14 +34,9 @@ static ENABLED: AtomicBool = AtomicBool::new(false);
 
 /// Below this measured confidence the archetype plan is left untouched.
 const MIN_CONFIDENCE: f32 = 0.45;
-/// Minimum gap kept between an inscribed roof rectangle and the footprint edge.
-const RECT_INSET_M: f64 = 0.04;
 /// Margin used when verifying a measured box's corners lie inside the footprint.
 const BOX_INSIDE_MARGIN_M: f64 = 0.02;
 const GABLE_SLAB_M: f64 = 0.22;
-const ROOF_EAVE_OVERHANG_M: f64 = 0.18;
-const ROOF_RAKE_OVERHANG_M: f64 = 0.12;
-const GABLE_END_THICKNESS_M: f64 = 0.14;
 const BOX_ROOF_EMBED_M: f64 = 0.02;
 const BOX_CAP_OVERHANG_M: f64 = 0.06;
 const BOX_CAP_HEIGHT_M: f64 = 0.10;
@@ -268,81 +265,6 @@ fn basis_point(b: &Basis, s: f64, w: f64) -> P2 {
     P2::new(b.origin[0] + b.u[0] * s + b.n[0] * w, b.origin[1] + b.u[1] * s + b.n[1] * w)
 }
 
-fn rect_fits(frame: &Frame, b: &Basis, sc: f64, wc: f64, l: f64, w: f64) -> bool {
-    if !(l > 0.0 && w > 0.0) {
-        return false;
-    }
-    let samples = [
-        (sc - l, wc - w),
-        (sc + l, wc - w),
-        (sc + l, wc + w),
-        (sc - l, wc + w),
-        (sc, wc),
-        (sc - l, wc),
-        (sc + l, wc),
-        (sc, wc - w),
-        (sc, wc + w),
-    ];
-    for (s, ww) in samples {
-        let p = basis_point(b, s, ww);
-        if !(frame.signed_distance(p.x, p.z) <= -BOX_INSIDE_MARGIN_M) {
-            return false;
-        }
-    }
-    true
-}
-
-/// Largest inscribed rectangle (aligned to `b`'s u/n axes) found by a
-/// deterministic shrink + small center-shift search. Returns
-/// `(centre_s, centre_w, half_len_along_u, half_width_along_n)`.
-fn inscribed_rect(frame: &Frame, b: &Basis) -> Option<(f64, f64, f64, f64)> {
-    let mut smin = f64::INFINITY;
-    let mut smax = f64::NEG_INFINITY;
-    let mut wmin = f64::INFINITY;
-    let mut wmax = f64::NEG_INFINITY;
-    for p in &frame.polygon {
-        let dx = p.x - b.origin[0];
-        let dz = p.z - b.origin[1];
-        let s = dx * b.u[0] + dz * b.u[1];
-        let w = dx * b.n[0] + dz * b.n[1];
-        smin = smin.min(s);
-        smax = smax.max(s);
-        wmin = wmin.min(w);
-        wmax = wmax.max(w);
-    }
-    if !(smin.is_finite() && smax.is_finite() && wmin.is_finite() && wmax.is_finite()) {
-        return None;
-    }
-    let mid_s = 0.5 * (smin + smax);
-    let mid_w = 0.5 * (wmin + wmax);
-    let avail_s = 0.5 * (smax - smin) - RECT_INSET_M;
-    let avail_w = 0.5 * (wmax - wmin) - RECT_INSET_M;
-    if !(avail_s >= 1.0 && avail_w >= 1.0) {
-        return None;
-    }
-    // Descending uniform scale: the first fit is the largest similar rectangle.
-    for step in 0..=16 {
-        let t = 1.0 - step as f64 * 0.05;
-        let l = avail_s * t;
-        let w = avail_w * t;
-        if l < 1.0 || w < 1.0 {
-            break;
-        }
-        let slack_s = avail_s - l;
-        let slack_w = avail_w - w;
-        for fs in [0.0, -1.0, 1.0] {
-            for fw in [0.0, -1.0, 1.0] {
-                let sc = mid_s + fs * slack_s;
-                let wc = mid_w + fw * slack_w;
-                if rect_fits(frame, b, sc, wc, l, w) {
-                    return Some((sc, wc, l, w));
-                }
-            }
-        }
-    }
-    None
-}
-
 // ---------------------------------------------------------------------------
 // Flat / Stepped: keep the flat roof, add measured rooftop boxes
 // ---------------------------------------------------------------------------
@@ -541,207 +463,372 @@ fn apply_flat(plan: &mut Plan, frame: &Frame, m: &BuildingMassing) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Gable: measured ridge axis, inscribed rectangle, bent roof-gable slab
+// Gable / Shed: roof over the WHOLE footprint polygon (Shape::Mesh)
 // ---------------------------------------------------------------------------
+
+fn w_of(b: &Basis, p: P2) -> f64 {
+    (p.x - b.origin[0]) * b.n[0] + (p.z - b.origin[1]) * b.n[1]
+}
+
+fn s_of(b: &Basis, p: P2) -> f64 {
+    (p.x - b.origin[0]) * b.u[0] + (p.z - b.origin[1]) * b.u[1]
+}
+
+fn v3(p: P2, y: f64) -> [f64; 3] {
+    [p.x, y, p.z]
+}
+
+/// Append triangle `(a,b,c)`, flipping winding if needed so its normal points
+/// along `want` (up for top faces, down for bottoms, outward for perimeter walls).
+fn push_oriented(out: &mut Vec<[[f64; 3]; 3]>, a: [f64; 3], b: [f64; 3], c: [f64; 3], want: [f64; 3]) -> bool {
+    let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    let n = [ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2], ab[0] * ac[1] - ab[1] * ac[0]];
+    let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    if l < 1e-10 {
+        return false;
+    }
+    let dot = n[0] * want[0] + n[1] * want[1] + n[2] * want[2];
+    if dot < 0.0 {
+        out.push([a, c, b]);
+    } else {
+        out.push([a, b, c]);
+    }
+    true
+}
+
+/// Clip a simple polygon to one side of `w = cut` (`keep_le`: `w <= cut`,
+/// else `w >= cut`) with Sutherland-Hodgman. Returns a possibly empty polygon.
+fn clip_to_w(poly: &[P2], b: &Basis, cut: f64, keep_le: bool) -> Vec<P2> {
+    let val = |p: P2| {
+        let w = w_of(b, p);
+        if keep_le { cut - w } else { w - cut }
+    };
+    let mut raw: Vec<P2> = Vec::with_capacity(poly.len() + 2);
+    let n = poly.len();
+    for i in 0..n {
+        let a = poly[i];
+        let c = poly[(i + 1) % n];
+        let (da, dc) = (val(a), val(c));
+        if da >= -1e-9 {
+            raw.push(a);
+        }
+        if (da > 1e-9 && dc < -1e-9) || (da < -1e-9 && dc > 1e-9) {
+            let t = (da / (da - dc)).clamp(0.0, 1.0);
+            raw.push(P2::new(a.x + (c.x - a.x) * t, a.z + (c.z - a.z) * t));
+        }
+    }
+    dedup_ring(&raw)
+}
+
+fn dedup_ring(pts: &[P2]) -> Vec<P2> {
+    let mut out: Vec<P2> = Vec::with_capacity(pts.len());
+    for p in pts {
+        if let Some(q) = out.last() {
+            if (p.x - q.x).hypot(p.z - q.z) < 1e-7 {
+                continue;
+            }
+        }
+        out.push(*p);
+    }
+    if out.len() > 1 {
+        let (f, l) = (out[0], out[out.len() - 1]);
+        if (f.x - l.x).hypot(f.z - l.z) < 1e-7 {
+            out.pop();
+        }
+    }
+    out
+}
+
+fn ring_area(pts: &[P2]) -> f64 {
+    let mut a = 0.0;
+    for i in 0..pts.len() {
+        let p = pts[i];
+        let q = pts[(i + 1) % pts.len()];
+        a += p.x * q.z - q.x * p.z;
+    }
+    0.5 * a
+}
+
+fn triangulate(poly: &[P2]) -> Vec<[P2; 3]> {
+    if poly.len() < 3 {
+        return vec![];
+    }
+    let coords: Vec<[f64; 2]> = poly.iter().map(|p| [p.x, p.z]).collect();
+    let mut idx: Vec<u32> = vec![];
+    let mut ear = earcut::Earcut::<f64>::new();
+    ear.earcut(coords.iter().copied(), &[] as &[u32], &mut idx);
+    let mut out = Vec::new();
+    for t in idx.chunks_exact(3) {
+        let a = poly[t[0] as usize];
+        let b = poly[t[1] as usize];
+        let c = poly[t[2] as usize];
+        let area2 = (b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x);
+        if area2.abs() > 1e-7 {
+            out.push([a, b, c]);
+        }
+    }
+    out
+}
+
+/// Footprint boundary segments, split at `split_w` when the measured gable
+/// ridge crease crosses an edge (so height is linear on every segment).
+fn boundary_segments(frame: &Frame, b: &Basis, split_w: Option<f64>) -> Vec<(P2, P2)> {
+    let poly = &frame.polygon;
+    let n = poly.len();
+    let mut out = Vec::with_capacity(n + 4);
+    let push = |out: &mut Vec<(P2, P2)>, a: P2, c: P2| {
+        if (c.x - a.x).hypot(c.z - a.z) > 1e-5 {
+            out.push((a, c));
+        }
+    };
+    for i in 0..n {
+        let a = poly[i];
+        let c = poly[(i + 1) % n];
+        if let Some(cut) = split_w {
+            let (wa, wc) = (w_of(b, a), w_of(b, c));
+            if (wa - cut) * (wc - cut) < -1e-10 {
+                let t = ((cut - wa) / (wc - wa)).clamp(0.0, 1.0);
+                let m = P2::new(a.x + (c.x - a.x) * t, a.z + (c.z - a.z) * t);
+                push(&mut out, a, m);
+                push(&mut out, m, c);
+                continue;
+            }
+        }
+        push(&mut out, a, c);
+    }
+    out
+}
+
+/// Horizontal outward normal of footprint edge `a -> c` (world x,z), using
+/// the footprint ring's signed orientation (right side of a CCW ring in x/z).
+fn outward_edge(frame: &Frame, a: P2, c: P2) -> [f64; 2] {
+    let (dx, dz) = (c.x - a.x, c.z - a.z);
+    let len = dx.hypot(dz);
+    if len < 1e-9 {
+        return [0.0, 0.0];
+    }
+    if ring_area(&frame.polygon) >= 0.0 {
+        [dz / len, -dx / len]
+    } else {
+        [-dz / len, dx / len]
+    }
+}
+
+fn gable_base_y(p: P2, b: &Basis, ridge_w: f64, wmin: f64, wmax: f64, wall_top: f64, ridge_y: f64) -> f64 {
+    let w = w_of(b, p);
+    if w <= ridge_w {
+        let span = (ridge_w - wmin).max(1e-3);
+        let f = ((ridge_w - w).max(0.0) / span).clamp(0.0, 1.0);
+        ridge_y - (ridge_y - wall_top) * f
+    } else {
+        let span = (wmax - ridge_w).max(1e-3);
+        let f = ((w - ridge_w).max(0.0) / span).clamp(0.0, 1.0);
+        ridge_y - (ridge_y - wall_top) * f
+    }
+}
+
+fn shed_base_y(p: P2, b: &Basis, smin: f64, smax: f64, wall_top: f64, ridge_y: f64) -> f64 {
+    let s = s_of(b, p);
+    let span = (smax - smin).max(1e-3);
+    let f = ((s - smin).max(0.0) / span).clamp(0.0, 1.0);
+    ridge_y + (wall_top - ridge_y) * f
+}
+
+/// Build the full-footprint pitched roof mesh: slab top/bottom plus perimeter
+/// fascia in `pitchedRoof`, and wall infill under the roof to `wall_top` in
+/// `wall` so the whole house is covered and closed.
+fn emit_pitched_roof(
+    plan: &mut Plan,
+    frame: &Frame,
+    basis: &Basis,
+    roof_kind: &str,
+    part_name: &str,
+    wall_top: f64,
+    slab: f64,
+    pieces: &[Vec<P2>],
+    boundary: &[(P2, P2)],
+    y_base: &dyn Fn(P2) -> f64,
+) -> bool {
+    let mut slab_tris: Vec<[[f64; 3]; 3]> = vec![];
+    for piece in pieces {
+        for [a, b, c] in triangulate(piece) {
+            let (ya, yb, yc) = (y_base(a), y_base(b), y_base(c));
+            let top = [v3(a, ya + slab), v3(b, yb + slab), v3(c, yc + slab)];
+            let bot = [v3(a, ya), v3(b, yb), v3(c, yc)];
+            push_oriented(&mut slab_tris, top[0], top[1], top[2], [0.0, 1.0, 0.0]);
+            push_oriented(&mut slab_tris, bot[0], bot[1], bot[2], [0.0, -1.0, 0.0]);
+        }
+    }
+    // perimeter fascia of the roof slab and wall infill under it, per boundary edge
+    let mut wall_parts: Vec<Vec<[[f64; 3]; 3]>> = vec![];
+    for &(a, c) in boundary {
+        let (ya, yc) = (y_base(a), y_base(c));
+        let out = outward_edge(frame, a, c);
+        let want = [out[0], 0.0, out[1]];
+        let (a_bot, c_bot) = (v3(a, ya), v3(c, yc));
+        let (a_top, c_top) = (v3(a, ya + slab), v3(c, yc + slab));
+        push_oriented(&mut slab_tris, a_bot, c_bot, c_top, want);
+        push_oriented(&mut slab_tris, a_bot, c_top, a_top, want);
+
+        let (ha, hc) = ((ya - wall_top).max(0.0), (yc - wall_top).max(0.0));
+        if ha > 0.02 || hc > 0.02 {
+            let mut wtris: Vec<[[f64; 3]; 3]> = vec![];
+            let wa_bot = v3(a, wall_top);
+            let wc_bot = v3(c, wall_top);
+            let wa_top = v3(a, wall_top + ha);
+            let wc_top = v3(c, wall_top + hc);
+            push_oriented(&mut wtris, wa_bot, wc_bot, wc_top, want);
+            push_oriented(&mut wtris, wa_bot, wc_top, wa_top, want);
+            if !wtris.is_empty() {
+                wall_parts.push(wtris);
+            }
+        }
+    }
+    if slab_tris.is_empty() {
+        return false;
+    }
+    let kind = archetype_kind(plan);
+    let roof_meta = json!({
+        "archetype": kind,
+        "part": part_name,
+        "roof": true,
+        "roofPlan": true,
+        "measured": true,
+    });
+    let roof_idx = plan.add_mesh(
+        basis,
+        PartArgs {
+            id: Some(format!("roof-plan:{roof_kind}")),
+            kind: roof_kind.into(),
+            slot: "pitchedRoof".into(),
+            triangles: slab_tris,
+            cast_shadow: Some(true),
+            receive_shadow: Some(true),
+            meta: Some(roof_meta),
+            ..Default::default()
+        },
+    );
+    if roof_idx.is_none() {
+        return false;
+    }
+    for (i, wtris) in wall_parts.into_iter().enumerate() {
+        let wall_meta = json!({
+            "archetype": kind,
+            "part": "gable-end",
+            "roof": true,
+            "roofPlan": true,
+            "measured": true,
+        });
+        plan.add_mesh(
+            basis,
+            PartArgs {
+                id: Some(format!("roof-plan:{roof_kind}-end-{i}")),
+                kind: "gable-infill".into(),
+                slot: "wall".into(),
+                triangles: wtris,
+                cast_shadow: Some(true),
+                receive_shadow: Some(true),
+                meta: Some(wall_meta),
+                ..Default::default()
+            },
+        );
+    }
+    true
+}
+
+fn prepare_pitched(plan: &mut Plan, rise: f64) -> bool {
+    let base = base_y(plan);
+    let wall_top = base + plan.envelope.wall_top;
+    if !(rise.is_finite() && wall_top.is_finite()) {
+        return false;
+    }
+    release_planned_parts(plan);
+    strip_roof_for_pitched(plan);
+    {
+        let arch = ensure_archetype_object(plan);
+        arch.insert("pitched".into(), json!(true));
+        arch.insert("mansard".into(), json!(false));
+        arch.insert("roofPlant".into(), json!(false));
+    }
+    ensure_roof_allowance(plan, rise + GABLE_SLAB_M + 0.1);
+    plan.materials.entry("pitchedRoof".into()).or_insert_with(|| "composition-shingle".into());
+    true
+}
 
 fn apply_gable(plan: &mut Plan, frame: &Frame, m: &BuildingMassing) -> bool {
     if !(m.axis_rad.is_finite() && m.eave_h.is_finite() && m.ridge_h.is_finite()) {
         return false;
     }
-    let Some(mut b) = axis_basis(frame, m.axis_rad as f64) else { return false };
-    let Some((sc, wc, half_len, half_w)) = inscribed_rect(frame, &b) else { return false };
-
-    // Move the local basis origin to the inscribed rectangle's centre.
-    let ox = b.origin[0] + b.u[0] * sc + b.n[0] * wc;
-    let oz = b.origin[1] + b.u[1] * sc + b.n[1] * wc;
-    b.origin = [ox, oz];
-
-    let base = base_y(plan);
-    let wall_top = base + plan.envelope.wall_top;
-    let measured_rise = m.ridge_h as f64 - m.eave_h as f64;
-    let rise = clamped_rise(plan, measured_rise, 1.0, 5.0);
-    let slab = GABLE_SLAB_M;
-    let gs = groundscale();
-    let ridge_w = ((m.ridge_offset_m as f64) * gs).clamp(-0.55 * half_w, 0.55 * half_w);
-    let ridge_y = wall_top + rise;
-
-    let oh_eave = ROOF_EAVE_OVERHANG_M.min(half_w * 0.4).max(0.0);
-    let left_span = (half_w + ridge_w).max(0.2);
-    let right_span = (half_w - ridge_w).max(0.2);
-    let slope_left = rise / left_span;
-    let slope_right = rise / right_span;
-    let y_left = wall_top - oh_eave * slope_left;
-    let y_right = wall_top - oh_eave * slope_right;
-    let profile = vec![
-        [-(half_w + oh_eave), y_left],
-        [ridge_w, ridge_y],
-        [half_w + oh_eave, y_right],
-        [half_w + oh_eave, y_right + slab],
-        [ridge_w, ridge_y + slab],
-        [-(half_w + oh_eave), y_left + slab],
-    ];
-    let end_profile = vec![
-        [-half_w, wall_top - 0.01],
-        [half_w, wall_top - 0.01],
-        [ridge_w, ridge_y - 0.02],
-    ];
-    if !profile.iter().all(|p| p[0].is_finite() && p[1].is_finite())
-        || !end_profile.iter().all(|p| p[0].is_finite() && p[1].is_finite())
-    {
+    let Some(b) = axis_basis(frame, m.axis_rad as f64) else { return false };
+    let poly = dedup_ring(&frame.polygon);
+    if poly.len() < 3 {
         return false;
     }
-    let rake = ROOF_RAKE_OVERHANG_M.min(half_len * 0.2).max(0.0);
-    let end_th = GABLE_END_THICKNESS_M.min(half_len * 0.4).max(0.05);
-
-    release_planned_parts(plan);
-    strip_roof_for_pitched(plan);
-    let kind = archetype_kind(plan);
-    {
-        let arch = ensure_archetype_object(plan);
-        arch.insert("pitched".into(), json!(true));
-        arch.insert("mansard".into(), json!(false));
-        arch.insert("roofPlant".into(), json!(false));
+    let (mut wmin, mut wmax) = (f64::INFINITY, f64::NEG_INFINITY);
+    for p in &poly {
+        let w = w_of(&b, *p);
+        wmin = wmin.min(w);
+        wmax = wmax.max(w);
     }
-    ensure_roof_allowance(plan, rise + slab + 0.1);
-    plan.materials.entry("pitchedRoof".into()).or_insert_with(|| "composition-shingle".into());
-
-    let roof_meta = json!({
-        "archetype": kind,
-        "part": "roof-slope",
-        "roof": true,
-        "roofPlan": true,
-        "measured": true,
-    });
-    plan.add_profile(
-        &b,
-        PartArgs::profile("roof-gable", "pitchedRoof", -half_len - rake, half_len + rake, profile)
-            .id("roof-plan:gable")
-            .shadow(true)
-            .receive(true)
-            .meta(roof_meta),
-    );
-    let end_meta = json!({
-        "archetype": kind,
-        "part": "gable-end",
-        "roof": true,
-        "roofPlan": true,
-        "measured": true,
-    });
-    plan.add_profile(
-        &b,
-        PartArgs::profile("gable-infill", "wall", -half_len, -half_len + end_th, end_profile.clone())
-            .id("roof-plan:gable-end-0")
-            .meta(end_meta.clone()),
-    );
-    plan.add_profile(
-        &b,
-        PartArgs::profile("gable-infill", "wall", half_len - end_th, half_len, end_profile)
-            .id("roof-plan:gable-end-1")
-            .meta(end_meta),
-    );
-    true
+    if !(wmax - wmin >= 0.6) {
+        return false;
+    }
+    let half_w = 0.5 * (wmax - wmin);
+    let mid_w = 0.5 * (wmin + wmax);
+    let measured_rise = m.ridge_h as f64 - m.eave_h as f64;
+    let rise = clamped_rise(plan, measured_rise, 1.0, 5.0);
+    let off = ((m.ridge_offset_m as f64) * groundscale()).clamp(-0.55 * half_w, 0.55 * half_w);
+    let ridge_w = (mid_w + off).clamp(wmin + 0.15, wmax - 0.15);
+    let base = base_y(plan);
+    let wall_top = base + plan.envelope.wall_top;
+    let ridge_y = wall_top + rise;
+    let left = clip_to_w(&poly, &b, ridge_w, true);
+    let right = clip_to_w(&poly, &b, ridge_w, false);
+    let pieces: Vec<Vec<P2>> = [left, right]
+        .into_iter()
+        .filter(|p| p.len() >= 3 && ring_area(p).abs() > 1e-4)
+        .collect();
+    if pieces.is_empty() {
+        return false;
+    }
+    let boundary = boundary_segments(frame, &b, Some(ridge_w));
+    if !prepare_pitched(plan, rise) {
+        return false;
+    }
+    let y_base = |p: P2| gable_base_y(p, &b, ridge_w, wmin, wmax, wall_top, ridge_y);
+    emit_pitched_roof(plan, frame, &b, "roof-gable", "roof-slope", wall_top, GABLE_SLAB_M, &pieces, &boundary, &y_base)
 }
-
-// ---------------------------------------------------------------------------
-// Shed: single-slope roof plane; axis_rad points downslope
-// ---------------------------------------------------------------------------
 
 fn apply_shed(plan: &mut Plan, frame: &Frame, m: &BuildingMassing) -> bool {
     if !(m.axis_rad.is_finite() && m.eave_h.is_finite() && m.ridge_h.is_finite()) {
         return false;
     }
-    let Some(mut b) = axis_basis(frame, m.axis_rad as f64) else { return false };
-    let Some((sc, wc, half_len, half_w)) = inscribed_rect(frame, &b) else { return false };
-
-    let ox = b.origin[0] + b.u[0] * sc + b.n[0] * wc;
-    let oz = b.origin[1] + b.u[1] * sc + b.n[1] * wc;
-    b.origin = [ox, oz];
-
-    let base = base_y(plan);
-    let wall_top = base + plan.envelope.wall_top;
-    let measured_rise = m.ridge_h as f64 - m.eave_h as f64;
-    let rise = clamped_rise(plan, measured_rise, 0.8, 5.0);
-    let slab = GABLE_SLAB_M;
-    // Axis u is downslope: high (ridge) edge at s = -half_len, low eave at +half_len.
-    let slope = rise / (2.0 * half_len);
-    let oh_s = ROOF_EAVE_OVERHANG_M.min(half_len * 0.4).max(0.0);
-    let oh_w = ROOF_RAKE_OVERHANG_M.min(half_w * 0.4).max(0.0);
-    let y_hi = wall_top + rise + slope * oh_s;
-    let y_lo = wall_top - slope * oh_s;
-    let profile = vec![
-        [-(half_len + oh_s), y_hi],
-        [half_len + oh_s, y_lo],
-        [half_len + oh_s, y_lo + slab],
-        [-(half_len + oh_s), y_hi + slab],
-    ];
-    let infill = vec![
-        [-half_len, wall_top - 0.01],
-        [half_len, wall_top - 0.01],
-        [-half_len, wall_top + rise - 0.02],
-    ];
-    if !profile.iter().all(|p| p[0].is_finite() && p[1].is_finite())
-        || !infill.iter().all(|p| p[0].is_finite() && p[1].is_finite())
-    {
+    let Some(b) = axis_basis(frame, m.axis_rad as f64) else { return false };
+    let poly = dedup_ring(&frame.polygon);
+    if poly.len() < 3 {
         return false;
     }
-
-    release_planned_parts(plan);
-    strip_roof_for_pitched(plan);
-    let kind = archetype_kind(plan);
-    {
-        let arch = ensure_archetype_object(plan);
-        arch.insert("pitched".into(), json!(true));
-        arch.insert("mansard".into(), json!(false));
-        arch.insert("roofPlant".into(), json!(false));
+    let (mut smin, mut smax) = (f64::INFINITY, f64::NEG_INFINITY);
+    for p in &poly {
+        let s = s_of(&b, *p);
+        smin = smin.min(s);
+        smax = smax.max(s);
     }
-    ensure_roof_allowance(plan, rise + slab + 0.1);
-    plan.materials.entry("pitchedRoof".into()).or_insert_with(|| "composition-shingle".into());
-
-    let roof_meta = json!({
-        "archetype": kind,
-        "part": "roof-slope",
-        "roof": true,
-        "roofPlan": true,
-        "measured": true,
-    });
-    plan.add_plate(
-        &b,
-        PartArgs {
-            kind: "roof-slope".into(),
-            slot: "pitchedRoof".into(),
-            w0: -(half_w + oh_w),
-            w1: half_w + oh_w,
-            profile,
-            cast_shadow: Some(true),
-            receive_shadow: Some(true),
-            meta: Some(roof_meta),
-            ..Default::default()
-        }
-        .id("roof-plan:shed"),
-    );
-    let infill_meta = json!({
-        "archetype": kind,
-        "part": "gable-infill",
-        "roof": true,
-        "roofPlan": true,
-        "measured": true,
-    });
-    plan.add_plate(
-        &b,
-        PartArgs {
-            kind: "gable-infill".into(),
-            slot: "wall".into(),
-            w0: -half_w,
-            w1: half_w,
-            profile: infill,
-            cast_shadow: Some(true),
-            receive_shadow: Some(true),
-            meta: Some(infill_meta),
-            ..Default::default()
-        }
-        .id("roof-plan:shed-infill"),
-    );
-    true
+    if !(smax - smin >= 0.6) {
+        return false;
+    }
+    let measured_rise = m.ridge_h as f64 - m.eave_h as f64;
+    let rise = clamped_rise(plan, measured_rise, 0.8, 5.0);
+    let base = base_y(plan);
+    let wall_top = base + plan.envelope.wall_top;
+    let ridge_y = wall_top + rise;
+    let boundary = boundary_segments(frame, &b, None);
+    if !prepare_pitched(plan, rise) {
+        return false;
+    }
+    let y_base = |p: P2| shed_base_y(p, &b, smin, smax, wall_top, ridge_y);
+    emit_pitched_roof(plan, frame, &b, "roof-slope", "roof-slope", wall_top, GABLE_SLAB_M, &[poly], &boundary, &y_base)
 }
 
 #[cfg(test)]
@@ -874,6 +961,15 @@ mod tests {
                 Shape::Prism(pts) => {
                     for q in pts {
                         assert!(q.x.is_finite() && q.z.is_finite() && q.x.abs() < 100.0 && q.z.abs() < 100.0);
+                    }
+                }
+                Shape::Mesh(tris) => {
+                    assert!(!tris.is_empty(), "empty mesh on {}", p.id);
+                    for tri in tris {
+                        for q in tri {
+                            assert!(q[0].is_finite() && q[1].is_finite() && q[2].is_finite(), "non-finite mesh vertex on {}", p.id);
+                            assert!(q[0].abs() < 100.0 && q[1].abs() < 100.0 && q[2].abs() < 100.0);
+                        }
                     }
                 }
                 Shape::Box => {}
@@ -1067,5 +1163,64 @@ mod tests {
             }
         }
         assert_parts_finite(&plan);
+    }
+
+    #[test]
+    fn gable_and_shed_roofs_cover_the_whole_concave_footprint() {
+        use crate::elevation::Shape;
+        // Concave L-shaped/notched footprint: a full rectangle would overhang the
+        // notch, while the old inscribed rectangle left most of it uncovered.
+        let polygon = vec![
+            P2::new(0.0, 0.0),
+            P2::new(10.0, 0.0),
+            P2::new(10.0, 6.0),
+            P2::new(6.0, 6.0),
+            P2::new(6.0, 14.0),
+            P2::new(0.0, 14.0),
+        ];
+        let expected_area = 108.0;
+        let frame = footprint_frame(&polygon, 0, &FrameOptions::default()).unwrap();
+        for form in [RoofForm::Gable, RoofForm::Shed] {
+            let mut plan = Plan::empty();
+            plan.base_y = 0.0;
+            plan.height = 9.0;
+            plan.envelope = Envelope {
+                wall_top: 9.0,
+                roof_top: 9.7,
+                height: 9.0,
+                height_delta: 0.7,
+                roof_plant_allowance: 3.0,
+                wall_thickness: 0.3,
+                floor_level: 0.0,
+            };
+            plan.materials.insert("wall".into(), "brick-running-bond".into());
+            plan.materials.insert("pitchedRoof".into(), "composition-shingle".into());
+            let m = massing(form, 9.0, 11.8, vec![]);
+            assert!(apply_massing(&mut plan, &frame, &m), "{form:?} applies");
+            let roof = plan
+                .parts
+                .iter()
+                .find(|p| matches!(p.kind.as_str(), "roof-gable" | "roof-slope") && p.slot == "pitchedRoof")
+                .expect("roof mesh part");
+            let Shape::Mesh(tris) = &roof.shape else { panic!("roof must be a mesh") };
+            let mut top_area = 0.0;
+            for tri in tris {
+                let ab = [tri[1][0] - tri[0][0], tri[1][1] - tri[0][1], tri[1][2] - tri[0][2]];
+                let ac = [tri[2][0] - tri[0][0], tri[2][1] - tri[0][1], tri[2][2] - tri[0][2]];
+                let n = [ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2], ab[0] * ac[1] - ab[1] * ac[0]];
+                let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+                // Projected plan area of a triangle = 0.5 * |n_y|. Sum the mostly
+                // upward-facing top roof planes (exclude bottom faces and fascia).
+                if n[1] > 0.66 * len {
+                    top_area += 0.5 * n[1];
+                }
+                for p in tri {
+                    assert!(frame.signed_distance(p[0], p[2]) <= 1e-3, "roof vertex ({}, {}) escaped footprint", p[0], p[2]);
+                }
+            }
+            assert!((top_area - expected_area).abs() < 1e-2, "{form:?} roof covers {top_area:.2} m2 of {expected_area} m2");
+            assert!(plan.parts.iter().filter(|p| p.kind == "gable-infill" && p.slot == "wall").count() >= 2, "{form:?} closes the gable/shed ends");
+            assert_parts_finite(&plan);
+        }
     }
 }

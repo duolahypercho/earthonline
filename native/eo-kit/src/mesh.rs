@@ -176,6 +176,25 @@ pub fn emit_part(sink: &mut Sink, part: &Part, clamp: &mut Clamp) {
         Shape::Profile(p) => emit_profile(sink, part, p, clamp),
         Shape::Plate(p) => emit_plate(sink, part, p, clamp),
         Shape::Prism(_) => emit_prism(sink, part, clamp),
+        Shape::Mesh(tris) => emit_mesh(sink, part, tris, clamp),
+    }
+}
+
+/// Explicit world-space triangles (`Shape::Mesh`), flat normal per face.
+fn emit_mesh(sink: &mut Sink, part: &Part, tris: &[[[f64; 3]; 3]], clamp: &mut Clamp) {
+    for tri in tris {
+        let a = clamp.apply(part, tri[0]);
+        let b = clamp.apply(part, tri[1]);
+        let c = clamp.apply(part, tri[2]);
+        let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let n = [ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2], ab[0] * ac[1] - ab[1] * ac[0]];
+        let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        if l < 1e-12 {
+            continue;
+        }
+        let nf = [n[0] / l, n[1] / l, n[2] / l];
+        sink.tri_n([a, b, c], [nf, nf, nf]);
     }
 }
 

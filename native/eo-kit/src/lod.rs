@@ -66,6 +66,7 @@ pub fn triangles_for_part(part: &Part) -> usize {
     match &part.shape {
         Shape::Prism(p) => (4 * p.len()).saturating_sub(4).max(4),
         Shape::Profile(p) => (4 * p.len()).saturating_sub(4).max(4),
+        Shape::Mesh(t) => t.len(),
         _ => 12,
     }
 }

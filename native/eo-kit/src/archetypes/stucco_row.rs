@@ -1515,6 +1515,7 @@ pub fn close_part_triangles(part: &Part) -> f64 {
             if !part.side_faces { 2.0 * (n - 2.0) } else { 4.0 * n - 4.0 }
         }
         Shape::Plate(p) | Shape::Profile(p) => (4.0 * p.len() as f64 - 4.0).max(4.0),
+        Shape::Mesh(t) => t.len() as f64,
     }
 }
 
@@ -1527,6 +1528,7 @@ pub fn stucco_row_part_triangles(part: &Part) -> f64 {
             if !part.side_faces { 2.0 * (n - 2.0) } else { (4.0 * n - 4.0).max(4.0) }
         }
         Shape::Plate(p) | Shape::Profile(p) => (4.0 * p.len() as f64 - 4.0).max(4.0),
+        Shape::Mesh(t) => t.len() as f64,
     }
 }
 
