@@ -13,7 +13,9 @@
 
 /// (path under `native/`, the file as it was when this crate was built).
 pub const TABLES: &[(&str, &str)] = &[
+    ("eo-agents/data/car-calipers.json", include_str!("../../eo-agents/data/car-calipers.json")),
     ("eo-agents/data/car-finishes.json", include_str!("../../eo-agents/data/car-finishes.json")),
+    ("eo-agents/data/car-wheels.json", include_str!("../../eo-agents/data/car-wheels.json")),
     ("eo-landmarks/data/ferry-building.json", include_str!("../../eo-landmarks/data/ferry-building.json")),
     ("eo-landmarks/data/golden-gate-lamps.json", include_str!("../../eo-landmarks/data/golden-gate-lamps.json")),
     ("eo-landmarks/data/golden-gate-pylons.json", include_str!("../../eo-landmarks/data/golden-gate-pylons.json")),

@@ -35,7 +35,12 @@ pub const PATH: &str = "eo-agents/data/car-finishes.json";
 /// A constant such a set names that the shader does not declare yet is left for its
 /// step's shader pass; one it declares is set from the record, as the finishes' are,
 /// and no constant may be set by two sets.
-pub static SHADER_SETS: &[(&str, fn() -> &'static str)] = &[];
+pub static SHADER_SETS: &[(&str, fn() -> &'static str)] = &[
+    // (CM7) the wheels' rubber, bloom and brake discs, and the floating calipers: `AG_CM7_*`
+    // (declared in agents_draw.wgsl's `--car-wheel-master` blocks only)
+    ("car-wheels.json", super::treads::wheels_text),
+    ("car-calipers.json", super::treads::calipers_text),
+];
 
 /// A checked table: its text, its records and the instances they give.
 #[derive(Debug)]

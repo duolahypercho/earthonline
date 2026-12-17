@@ -105,6 +105,10 @@ pub struct Meta {
     /// fetched: ..." for a masked body whose baked masks are not in this checkout; (CM7)
     /// "treads not fetched: ..." once for each tyre type whose tread maps are not.
     pub vehicle_notes: Vec<String>,
+    /// (CM7) each vehicle body's levels of detail as this run's catalogue names them (its
+    /// overlays applied): the tyres' measurements key on these very files. Not cached.
+    #[serde(skip)]
+    pub vehicle_lods: BTreeMap<String, Vec<crate::catalog::Lod>>,
     /// first-run cook of the people, ms (0 when read from the cache).
     pub people_cook_ms: f64,
     /// bytes of the people's joint-matrix tables.
@@ -1209,8 +1213,10 @@ impl Library {
             let raw = std::fs::read(gr.join("manifest.json")).ok()?;
             Some(hum1_cache_key(&key, &eo_assets::glb::sha256_hex(&raw), opts))
         });
-        let verify_maps = |lib: Self| -> Result<Self> {
+        let lods = || js.vehicles.iter().map(|(id, b)| (id.clone(), b.lods.clone())).collect();
+        let verify_maps = |mut lib: Self| -> Result<Self> {
             lib.meta.verify_vehicle_images(repo_root, &js)?;
+            lib.meta.vehicle_lods = lods();
             Ok(lib)
         };
         if let (Some(dir), Some(dk)) = (cache_dir, dna_key.as_deref()) {
@@ -1264,6 +1270,7 @@ impl Library {
             }
         }
         let mut lib = cook_opts(repo_root, &js, people, &motions, opts)?;
+        lib.meta.vehicle_lods = lods();
         // a library without its people is not cached (the next start tries them again).
         if let Some(dir) = cache_dir.filter(|_| !lib.meta.retry_vehicle_maps && lib.meta.people_fallback.is_none() && lib.meta.motion.fallback.is_empty()) {
             if lib.meta.people_source == "human-dna" {

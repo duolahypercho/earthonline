@@ -57,6 +57,24 @@ pub fn wheel_records() -> Result<RecordSet> {
     RecordSet::parse(CAR_WHEELS).context("eo-agents/data/car-wheels.json")
 }
 
+/// (CM7's shader half, `--car-wheel-master`) The wheels' records as this run reads them
+/// (`eo_data::tables`: inside the build's folder the checkout's file, else the binary's
+/// copy), for the shader constants they name (`records::SHADER_SETS`). A missing table
+/// stops the program, naming it.
+pub fn wheels_text() -> &'static str {
+    eo_data::tables::text("eo-agents/data/car-wheels.json").unwrap_or_else(|e| panic!("car wheels: {e:#}"))
+}
+
+/// (CM7's shader half) `data/car-calipers.json`, the floating calipers' finish, as this run
+/// reads it (as [`wheels_text`]). Apart from car-wheels.json, whose digest the tread maps'
+/// list pins.
+pub fn calipers_text() -> &'static str {
+    eo_data::tables::text("eo-agents/data/car-calipers.json").unwrap_or_else(|e| panic!("car calipers: {e:#}"))
+}
+
+/// The floating calipers' records as compiled in (tests).
+pub const CAR_CALIPERS: &str = include_str!("../../data/car-calipers.json");
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct MapFile {
     /// Under the maps' folder: `<type>/<part>.<normal|hao>.png`.
@@ -76,7 +94,8 @@ impl MapFile {
         p.components().all(|c| matches!(c, Component::Normal(_))).then(|| root.join(p))
     }
 
-    fn read(&self, root: &Path) -> Result<Vec<u8>> {
+    /// The file's bytes under the maps' folder `root`, checked against the list (bytes, SHA-256).
+    pub fn read(&self, root: &Path) -> Result<Vec<u8>> {
         let p = self.at(root).with_context(|| format!("{} leaves the maps' folder", self.path))?;
         eo_assets::glb::read_verified(&p, &self.asset())
     }
