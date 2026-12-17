@@ -702,7 +702,8 @@ pub fn car_panels() -> bool {
 /// `car_records::drl_cd_m2`; eo-sky `photometry::cd_m2`'s scale).
 pub fn car_wgsl() -> String {
     let drl = crate::car_records::drl_cd_m2() / eo_sky::photometry::lux_per_unit();
-    format!("const SF_CAR_PANELS: bool = {};\nconst AG_CAR_DRL_DAY: f32 = {:.6};\n", car_panels() && crate::look::shader_features().car_materials, drl)
+    // (`--car-lamp-master`) the lamps' generated part, item 6 (nothing without the switch)
+    format!("const SF_CAR_PANELS: bool = {};\nconst AG_CAR_DRL_DAY: f32 = {:.6};\n", car_panels() && crate::look::shader_features().car_materials, drl) + &crate::car_lamp_master::wgsl()
 }
 
 /// The people's ground occlusion's shader, appended to the agents' colour
@@ -2406,18 +2407,22 @@ impl AgentsGpu {
             view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false,
         });
         let coupe_binding = wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&coupe_view) };
+        // (`--car-lamp-master`) binding 17, the bodies' lit lens areas, with `--car-materials`
+        let lamp_areas = crate::car_lamp_master::area_view(d, q, lib, look.options.car_materials > 0);
+        let lamp_slot: Vec<_> = lamp_areas.iter().map(|_| crate::car_lamp_master::area_layout_entry()).collect();
+        let lamp_binding: Vec<_> = lamp_areas.iter().map(|v| wgpu::BindGroupEntry { binding: 17, resource: wgpu::BindingResource::TextureView(v) }).collect();
         // Agent data (group 2 of the colour and shadow pipelines).
         let vs = wgpu::ShaderStages::VERTEX;
         let data_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("agent-data-bgl"),
             // Bindings 3..=5 (`ag_meshes`, `ag_bones`, `ag_visible`) are vertex-only; keeping them
             // out of FRAGMENT preserves headroom for `agent-car-rt-layout` under Metal's 29-buffer cap.
-            entries: &[entry(0, vf, ubuf), entry(1, vf, sbuf(true)), entry(2, vf, sbuf(true)), entry(3, vs, sbuf(true)), entry(4, vs, sbuf(true)), entry(5, vs, sbuf(true)), coupe_slot],
+            entries: &[&[entry(0, vf, ubuf), entry(1, vf, sbuf(true)), entry(2, vf, sbuf(true)), entry(3, vs, sbuf(true)), entry(4, vs, sbuf(true)), entry(5, vs, sbuf(true)), coupe_slot][..], &lamp_slot].concat(),
         });
         let data_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("agent-data-bg"),
             layout: &data_bgl,
-            entries: &[bge(0, &params), bge(1, &agents), bge(2, &models), bge(3, &meshes), bge(4, &bones), bge(5, &visible), coupe_binding.clone()],
+            entries: &[&[bge(0, &params), bge(1, &agents), bge(2, &models), bge(3, &meshes), bge(4, &bones), bge(5, &visible), coupe_binding.clone()][..], &lamp_binding].concat(),
         });
         // Group 0 in draw.wgsl's layout, with the agents' own resources.
         let tex = |binding| {
@@ -2696,13 +2701,14 @@ impl AgentsGpu {
             let maps_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("agent-data-car-rt-maps-bgl"),
                 // 3..=5 vertex-only as in `agent-data-bgl` (Metal's 29-buffer fragment cap)
-                entries: &[entry(0, vf, ubuf), entry(1, vf, sbuf(true)), entry(2, vf, sbuf(true)), entry(3, vs, sbuf(true)), entry(4, vs, sbuf(true)), entry(5, vs, sbuf(true)), tex(6, wgpu::TextureSampleType::Uint), tex(7, unfiltered), tex(8, unfiltered), coupe_slot],
+                // (`--car-lamp-master`) and 17, the lit lens areas, as in `agent-data-bgl`
+                entries: &[&[entry(0, vf, ubuf), entry(1, vf, sbuf(true)), entry(2, vf, sbuf(true)), entry(3, vs, sbuf(true)), entry(4, vs, sbuf(true)), entry(5, vs, sbuf(true)), tex(6, wgpu::TextureSampleType::Uint), tex(7, unfiltered), tex(8, unfiltered), coupe_slot][..], &lamp_slot].concat(),
             });
             let view = |binding, v| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(v) };
             let data_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("agent-data-car-rt-maps-bg"),
                 layout: &maps_bgl,
-                entries: &[bge(0, &params), bge(1, &agents), bge(2, &models), bge(3, &meshes), bge(4, &bones), bge(5, &visible), view(6, &probes.slots_view), view(7, &probes.hi_view), view(8, &probes.lo_view), coupe_binding],
+                entries: &[&[bge(0, &params), bge(1, &agents), bge(2, &models), bge(3, &meshes), bge(4, &bones), bge(5, &visible), view(6, &probes.slots_view), view(7, &probes.hi_view), view(8, &probes.lo_view), coupe_binding][..], &lamp_binding].concat(),
             });
             CarRtInit { cars: cars_src, glass, layouts: [draw_bgl.clone(), look.main_bind_group_layout().clone(), maps_bgl], maps: Some(CarRtMaps { data_bg, probes }) }
         });
@@ -4624,6 +4630,31 @@ mod tests {
         assert!(super::car_lamps_wgsl().contains("const LT_HEAD_LENS_SHARE: f32 = 0.06;"));
         assert!(super::REAR_LAMP_FULL_DEG < super::REAR_LAMP_EDGE_DEG && super::TAIL_LAMP_CD < super::STOP_LAMP_CD);
         assert!(super::REAR_LAMP_SPREAD_V_DEG < super::REAR_LAMP_SPREAD_H_DEG && super::REAR_LAMP_FLOOR > 0.0 && super::REAR_LAMP_FLOOR < 0.2);
+    }
+
+    #[test]
+    fn car_lamp_master_shaders_validate() {
+        // (`--car-lamp-master`, CM6 item 6) the cars' draw text with the switch: the lit
+        // lens areas bound with `--car-materials` (`CAR_LAMP_AREAS`), the fallback without,
+        // with and without `--car-signals`
+        use crate::look::{ShaderFeatures, with_shader_features};
+        let none = ShaderFeatures::NONE;
+        for (label, f) in [
+            ("materials", ShaderFeatures { car_materials: true, car_lamps: true, car_finish: true, ..none }),
+            ("materials-signals", ShaderFeatures { car_signals: true, car_materials: true, car_lamps: true, car_finish: true, tunnels: true, structures: true, cinematic: true, ..none }),
+            ("no-materials", ShaderFeatures { car_lamps: true, ..none }),
+        ] {
+            let src = crate::car_lamp_master::with_car_lamp_master(true, || {
+                with_shader_features(f, || {
+                    let s = format!("{}\n{}\n{}\n{}\n{}\n{}\n{}", super::agents_city_source(), super::people_shading_wgsl(), super::car_wgsl(), crate::wgsl!("agents_types.wgsl"), crate::wgsl!("agents_common.wgsl"), crate::look::sf_select(crate::wgsl!("agents_draw.wgsl")), crate::wgsl!("sky_velocity.wgsl"));
+                    crate::car_records::apply(s)
+                })
+            });
+            assert!(src.contains("fn ag_lm_emit") && src.contains("fn ag_lm_cd"), "{label}");
+            assert_eq!(src.contains("@binding(17) var ag_lm_areas"), f.car_materials, "{label}: binding 17 with --car-materials only");
+            let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(&src)));
+            wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all()).validate(&module).unwrap_or_else(|e| panic!("{label}: {e:?}"));
+        }
     }
 
     #[test]

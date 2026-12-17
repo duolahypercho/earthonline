@@ -119,6 +119,56 @@ fn sum(v: &[[f32; 3]]) -> [f32; 3] {
     v.iter().fold([0.0f32; 3], |a, c| [a[0] + c[0], a[1] + c[1], a[2] + c[2]])
 }
 
+/// (item 6) Each vehicle body's lit lens per lamp, measured from its mesh (group 2 binding
+/// 17): printed for the plan, and where a body has a tail lens, one lamp's is between a
+/// thumbnail's and a light bar's (5 cm^2 to 0.15 m^2).
+#[test]
+fn car_lamp_master_lit_lens_areas_come_from_the_meshes() {
+    let lib = library();
+    let areas = eo_render::car_lamp_master::lamp_areas(lib);
+    let mut tails = vec![];
+    for (m, model) in lib.models.iter().enumerate() {
+        let (r, f) = (areas[2 * m], areas[2 * m + 1]);
+        if r.iter().chain(f.iter()).all(|&a| a == 0.0) {
+            continue;
+        }
+        eprintln!(
+            "car lamp master lit lens, model {m} (radius {:.2} m): tail {:.4} stop {:.4} rear turn {:.4} reverse {:.4} front turn {:.4} m^2",
+            model.radius, r[0], r[1], r[2], r[3], f[0]
+        );
+        if r[0] > 0.0 {
+            tails.push(r[0]);
+        }
+    }
+    // (item 7) each body's high-mounted stop lamp: a tail lens on the centre line above the others.
+    // Bodies whose CHMSL is not a tail lens (or that have none) keep the stop on the tail lenses:
+    // flagging theirs is a re-export (plan 7.1 item 7).
+    let mut chmsl = 0;
+    for (m, model) in lib.models.iter().enumerate() {
+        let f = areas[2 * m + 1];
+        if model.class != eo_agents::CLASS_VEHICLE || areas[2 * m][0] == 0.0 {
+            continue;
+        }
+        let name = lib.meta.model_names.get(m).map(String::as_str).unwrap_or("?");
+        if f[1] > 0.0 {
+            chmsl += 1;
+            eprintln!("car lamp master CHMSL, model {m} {name}: {:.4} m^2, from {:.2} m up, half width {:.2} m (body centre y {:.2})", f[1], f[2], f[3], model.center[1]);
+            assert!(f[3] < 0.5 && f[1] < 0.05 && f[2] > model.center[1], "model {m} {name}: a CHMSL {f:?}");
+        } else {
+            eprintln!("car lamp master CHMSL, model {m} {name}: none among its tail lenses");
+        }
+    }
+    eprintln!("car lamp master: {chmsl} of {} bodies with a tail lens have a CHMSL among them", tails.len());
+    assert!(chmsl >= 8, "the bodies with a CHMSL among their tail lenses keep it found");
+    assert!(!tails.is_empty(), "the library's vehicles have tail lenses");
+    for a in &tails {
+        assert!((5e-4..0.15).contains(a), "a tail lens of {a} m^2");
+    }
+    let mut sorted = tails.clone();
+    sorted.sort_by(f32::total_cmp);
+    eprintln!("car lamp master: {} bodies with a tail lens, median {:.4} m^2 (the records' 0.0125)", sorted.len(), sorted[sorted.len() / 2]);
+}
+
 /// Off: each stack's frames are the same bytes twice and, given saved frames, the saved bytes.
 #[test]
 fn car_lamp_master_off_draws_the_frames_drawn_before_it() {
