@@ -1,0 +1,514 @@
+//! (CM11's drawing, `--car-damage`) What the agents' vertex stage reads to draw a dent
+//! (eo-render `agents_dents.rs`, group 2 bindings 15 and 16; Docs/CAR-MATERIALS-PLAN.md 11.4).
+//!
+//! - **The weights** (binding 15, once): each drawn vertex of a caged body follows its four
+//!   strongest cage points. A cage file (cages.rs) weights the GLB's own vertex order (nodes by
+//!   node index, each mesh's primitives in order, the shadow proxies included) with eight
+//!   points a vertex; the cook walks the nodes depth first and skips the shadow proxies
+//!   (vehicles.rs `cook_model`), so each cooked primitive's run is found in the cage's order by
+//!   its (node, primitive) (`cook_to_cage`), and the four strongest weights are kept and
+//!   renormalised to a full set (`strongest`).
+//! - **A dented car's block** (binding 16, per frame, only for the dented cars drawn): each
+//!   cage point's offset (eo-player `crash_marks::cage_offsets`), held clear of the wheels
+//!   (`clamp_to_wheels`), with the offset's gradient there (`gradients`), from which the vertex
+//!   stage turns the normals; then the car's crash marks (eo-agents `feed::DamageMark`, dents and
+//!   scuffs: the fragment stage's hook for CM3 and CM5, unread yet) (`car_block`).
+use super::cages::{Cage, FULL};
+use anyhow::{Result, bail, ensure};
+use glam::{Mat3, Vec3};
+use std::collections::HashMap;
+
+/// Cage points each drawn vertex follows (the files carry eight; measured in CM11's drawing:
+/// `dent_stream::tests`, the error against all eight on CM11's dent fixtures).
+pub const DENT_WEIGHTS: usize = 4;
+/// A mesh without dent weights (`DentStream::meshes`).
+pub const NO_STREAM: u32 = u32::MAX;
+/// Rows of a car block's header (with its tyres), and of each cage point, and of each mark (`car_block`).
+pub const BLOCK_HEADER_ROWS: usize = 1 + WHEEL_ROWS;
+/// The tyres the vertex stage holds each vertex off: a row per wheel (centre, radius with the
+/// air kept round it), then their half widths (with the air and the front tyres' swing).
+pub const WHEEL_ROWS: usize = 5;
+pub const POINT_ROWS: usize = 3;
+pub const MARK_ROWS: usize = 4;
+
+/// The library's dent weights (`Library::dents`, `--car-damage` with the cages fetched).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DentStream {
+    /// Per library mesh at cook time: the row of its first vertex in `weights`, or `NO_STREAM`
+    /// (the people, the far bodies, the uncaged bodies; meshes added after the cook have none).
+    pub meshes: Vec<u32>,
+    /// `DENT_WEIGHTS` words per vertex of each caged mesh, in the mesh's vertex order:
+    /// cage point in the low 16 bits, unorm16 weight in the high 16 (a full set, or all zero
+    /// when the vertex is rigid).
+    pub weights: Vec<[u32; DENT_WEIGHTS]>,
+    /// Each caged vehicle model's cage.
+    pub models: Vec<DentModel>,
+}
+
+/// One caged model's cage: its rest points (the drawn model's frame, metres) and its wheels.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DentModel {
+    pub model: u32,
+    pub points: Vec<[f32; 3]>,
+    pub wheels: [WheelSolid; 4],
+}
+
+/// A wheel's tyre as a solid the clamp keeps the body out of: a cylinder across the car about
+/// `centre` (radius 0: no wheel).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WheelSolid {
+    pub centre: [f32; 3],
+    pub radius: f32,
+    pub half_width: f32,
+}
+
+impl DentStream {
+    pub fn model(&self, model: u32) -> Option<&DentModel> {
+        self.models.iter().find(|m| m.model == model)
+    }
+
+    /// The GPU bytes of binding 15: the mesh table (`meshes.len()` words, padded to a row, each
+    /// entry offset by the table's own rows, 0 for none), then the weights.
+    pub fn gpu_rows(&self, mesh_count: usize) -> Vec<[u32; 4]> {
+        let table_rows = mesh_count.div_ceil(4).max(1);
+        let mut out = vec![[0u32; 4]; table_rows];
+        for (i, &m) in self.meshes.iter().enumerate().take(mesh_count) {
+            if m != NO_STREAM {
+                out[i / 4][i % 4] = table_rows as u32 + m;
+            }
+        }
+        out.extend_from_slice(&self.weights);
+        out
+    }
+}
+
+/// For each cooked vertex (`CookedBody::prims`' runs), its vertex in the cage file's order.
+pub fn cook_to_cage(prims: &[[u32; 4]], cage_prims: &[[u32; 3]]) -> Result<Vec<u32>> {
+    let mut starts: HashMap<(u32, u32), (u32, u32)> = HashMap::new();
+    let mut at = 0u32;
+    for &[node, prim, count] in cage_prims {
+        starts.insert((node, prim), (at, count));
+        at += count;
+    }
+    let total = prims.iter().map(|p| p[2] + p[3]).max().unwrap_or(0);
+    let mut out = vec![u32::MAX; total as usize];
+    for &[node, prim, first, count] in prims {
+        let Some(&(start, n)) = starts.get(&(node, prim)) else {
+            bail!("primitive {prim} of node {node} is not in the cage's vertex table");
+        };
+        ensure!(n == count, "primitive {prim} of node {node}: {count} cooked vertices, {n} in the cage");
+        for i in 0..count {
+            out[(first + i) as usize] = start + i;
+        }
+    }
+    ensure!(out.iter().all(|&v| v != u32::MAX), "a cooked vertex outside every cooked primitive");
+    Ok(out)
+}
+
+/// Cage vertex `v`'s `DENT_WEIGHTS` strongest weights, renormalised to a full set (`FULL`; the
+/// remainder of the rounding on the strongest), strongest first; all zero when it is rigid.
+pub fn strongest(cage: &Cage, v: usize) -> [u32; DENT_WEIGHTS] {
+    let mut w: Vec<(usize, u32)> = cage.weights(v).filter(|(_, w)| *w > 0).collect();
+    w.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    w.truncate(DENT_WEIGHTS);
+    let sum: u64 = w.iter().map(|x| x.1 as u64).sum();
+    let mut out = [0u32; DENT_WEIGHTS];
+    if sum == 0 {
+        return out;
+    }
+    let mut q: Vec<u32> = w.iter().map(|x| (x.1 as u64 * FULL as u64 / sum) as u32).collect();
+    q[0] += FULL - q.iter().sum::<u32>();
+    for (k, (i, _)) in w.iter().enumerate() {
+        out[k] = *i as u32 | q[k] << 16;
+    }
+    out
+}
+
+/// A cooked body's stream: each of its `vertices` cooked vertices' `strongest` words.
+pub fn body_words(cage: &Cage, prims: &[[u32; 4]], vertices: usize) -> Result<Vec<[u32; DENT_WEIGHTS]>> {
+    let map = cook_to_cage(prims, &cage.primitives)?;
+    ensure!(map.len() == vertices, "{} cooked vertices in its primitives, {vertices} cooked", map.len());
+    ensure!(map.iter().all(|&v| (v as usize) < cage.vertices()), "a cooked vertex past the cage's {}", cage.vertices());
+    Ok(map.iter().map(|&v| strongest(cage, v as usize)).collect())
+}
+
+/// How far each vertex moves with the drawn words (`strongest`) for cage offsets `moved`.
+pub fn word_offsets(words: &[[u32; DENT_WEIGHTS]], moved: &[[f32; 3]]) -> Vec<[f32; 3]> {
+    words
+        .iter()
+        .map(|w| {
+            let mut o = Vec3::ZERO;
+            for word in w {
+                let wt = (word >> 16) as f32 / FULL as f32;
+                if wt > 0.0 {
+                    o += Vec3::from(moved[(word & 0xFFFF) as usize]) * wt;
+                }
+            }
+            o.to_array()
+        })
+        .collect()
+}
+
+/// The tyres of a cooked body: each wheel's vertices' bounds (parts 1 to 8: wheel `(part - 1) % 4`).
+pub fn wheel_solids(vertices: &[crate::AgentVertex]) -> [WheelSolid; 4] {
+    let mut lo = [Vec3::splat(f32::MAX); 4];
+    let mut hi = [Vec3::splat(f32::MIN); 4];
+    for v in vertices {
+        let part = (v.tag >> 16) & 0xff;
+        if (1..=8).contains(&part) {
+            let w = ((part - 1) % 4) as usize;
+            lo[w] = lo[w].min(Vec3::from(v.pos));
+            hi[w] = hi[w].max(Vec3::from(v.pos));
+        }
+    }
+    std::array::from_fn(|w| {
+        if lo[w].x > hi[w].x {
+            return WheelSolid::default();
+        }
+        let half = (hi[w] - lo[w]) * 0.5;
+        WheelSolid { centre: ((lo[w] + hi[w]) * 0.5).to_array(), radius: half.y.max(half.z), half_width: half.x }
+    })
+}
+
+/// How deep `p` lies inside wheel `w` (0 outside): the lesser of its depths through the tread
+/// and through the side wall, with `margin` of air kept round the tyre.
+pub fn wheel_depth(w: &WheelSolid, p: Vec3, margin: f32) -> f32 {
+    if w.radius <= 0.0 {
+        return 0.0;
+    }
+    let q = p - Vec3::from(w.centre);
+    let radial = w.radius + margin - q.y.hypot(q.z);
+    let side = w.half_width + margin - q.x.abs();
+    radial.min(side).max(0.0)
+}
+
+/// (CM11's second known fault: a panel next to a wheel passed through it) Each moved cage point
+/// held clear of the tyres: a point goes no deeper into a wheel's solid (with `margin`, and for
+/// the front wheels `steer_margin` more across the car for the tyre's swing) than it lay at rest;
+/// a move that would take it deeper is shortened along itself to where it would not. Returns how
+/// many points were held.
+pub fn clamp_to_wheels(rest: &[[f32; 3]], offsets: &mut [[f32; 3]], wheels: &[WheelSolid; 4], margin: f32, steer_margin: f32) -> usize {
+    let mut held = 0;
+    for (r, o) in rest.iter().zip(offsets.iter_mut()) {
+        let d = Vec3::from(*o);
+        if d == Vec3::ZERO {
+            continue;
+        }
+        let r = Vec3::from(*r);
+        let mut t = 1.0f32;
+        for (i, w) in wheels.iter().enumerate() {
+            let mut w = *w;
+            if i < 2 {
+                w.half_width += steer_margin;
+            }
+            let allowed = wheel_depth(&w, r, margin);
+            if wheel_depth(&w, r + d * t, margin) <= allowed {
+                continue;
+            }
+            // The largest fraction of the move that keeps it out (the depth grows along the move).
+            let (mut a, mut b) = (0.0f32, t);
+            for _ in 0..20 {
+                let m = 0.5 * (a + b);
+                if wheel_depth(&w, r + d * m, margin) <= allowed {
+                    a = m;
+                } else {
+                    b = m;
+                }
+            }
+            t = a;
+        }
+        if t < 1.0 {
+            *o = (d * t).to_array();
+            held += 1;
+        }
+    }
+    held
+}
+
+/// Each cage point's gradient of the offset field (row-major 3x3: `J[r][c] = d offset_r / d x_c`),
+/// fitted by weighted least squares to its neighbours' offsets within `NEIGHBOURS` mean spacings
+/// (zero where nothing near moved). The vertex stage turns a normal `n` by `cof(I + J) n`.
+pub fn gradients(rest: &[[f32; 3]], offsets: &[[f32; 3]]) -> Vec<[f32; 9]> {
+    const NEIGHBOURS: f32 = 2.5;
+    let pts: Vec<Vec3> = rest.iter().map(|p| Vec3::from(*p)).collect();
+    let off: Vec<Vec3> = offsets.iter().map(|p| Vec3::from(*p)).collect();
+    let mut out = vec![[0.0f32; 9]; pts.len()];
+    let moved: Vec<usize> = (0..pts.len()).filter(|&i| off[i] != Vec3::ZERO).collect();
+    if moved.is_empty() {
+        return out;
+    }
+    // The cage's mean spacing: each point's nearest neighbour, averaged.
+    let mut sum = 0.0f32;
+    for (i, p) in pts.iter().enumerate() {
+        let near = pts.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, q)| (*q - *p).length_squared()).fold(f32::MAX, f32::min);
+        sum += near.sqrt();
+    }
+    let r = NEIGHBOURS * sum / pts.len().max(1) as f32;
+    let r2 = r * r;
+    for i in 0..pts.len() {
+        let p = pts[i];
+        if !moved.iter().any(|&j| (pts[j] - p).length_squared() < r2) {
+            continue;
+        }
+        let (mut a, mut b) = (Mat3::ZERO, Mat3::ZERO);
+        for j in 0..pts.len() {
+            let dc = pts[j] - p;
+            let l2 = dc.length_squared();
+            if j == i || l2 >= r2 {
+                continue;
+            }
+            let t = 1.0 - l2 / r2;
+            let w = t * t;
+            let dd = off[j] - off[i];
+            // A += w dc dc^T; B += w dd dc^T (columns: dc's components).
+            a += Mat3::from_cols(dc * (w * dc.x), dc * (w * dc.y), dc * (w * dc.z));
+            b += Mat3::from_cols(dd * (w * dc.x), dd * (w * dc.y), dd * (w * dc.z));
+        }
+        // A little of the identity keeps a flat neighbourhood's normal direction at zero gradient.
+        let eps = 1e-3 * (a.x_axis.x + a.y_axis.y + a.z_axis.z).max(1e-9);
+        let a = a + Mat3::from_diagonal(Vec3::splat(eps));
+        if a.determinant().abs() < 1e-20 {
+            continue;
+        }
+        let j = b * a.inverse();
+        // Row-major.
+        out[i] = [j.x_axis.x, j.y_axis.x, j.z_axis.x, j.x_axis.y, j.y_axis.y, j.z_axis.y, j.x_axis.z, j.y_axis.z, j.z_axis.z];
+    }
+    out
+}
+
+/// Air kept round a tyre when a dent's panels are held off it (`clamp_to_wheels`), metres.
+/// Estimate, measured in CM11 (the cooked bodies' wheel-arch gaps run 15 to 40 mm round the tread).
+pub const WHEEL_MARGIN_M: f32 = 0.015;
+/// More across the car for a front tyre's swing when it steers, metres. Estimate, measured in
+/// CM11: a 0.33 m tyre at 6 degrees of lock (the street's turns) moves its tread's ends 35 mm across.
+pub const STEER_MARGIN_M: f32 = 0.035;
+
+/// A dented car's block from its cage points' `offsets` (in the cage's frame): held clear of its
+/// tyres, the offsets' gradients fitted, its crash marks after them. Returns the block and how
+/// many cage points the tyres held.
+pub fn draw_block(model: &DentModel, offsets: &mut [[f32; 3]], marks: &[crate::feed::DamageMark]) -> (Vec<[u32; 4]>, usize) {
+    let held = clamp_to_wheels(&model.points, offsets, &model.wheels, WHEEL_MARGIN_M, STEER_MARGIN_M);
+    let grads = gradients(&model.points, offsets);
+    (car_block(offsets, &grads, &held_tyres(&model.wheels), marks), held)
+}
+
+/// The tyres as the vertex stage holds a vertex off them (`clamp_to_wheels`' solids): each with
+/// `WHEEL_MARGIN_M` of air, the front ones `STEER_MARGIN_M` wider.
+pub fn held_tyres(wheels: &[WheelSolid; 4]) -> [WheelSolid; 4] {
+    std::array::from_fn(|i| {
+        let w = wheels[i];
+        if w.radius <= 0.0 {
+            return w;
+        }
+        WheelSolid { centre: w.centre, radius: w.radius + WHEEL_MARGIN_M, half_width: w.half_width + WHEEL_MARGIN_M + if i < 2 { STEER_MARGIN_M } else { 0.0 } }
+    })
+}
+
+/// One dented car's block (binding 16): the header row (cage points, marks, the marks' first
+/// row from the block's start, 0), `WHEEL_ROWS` of its tyres as held (`held_tyres`: centre and
+/// radius a row, then the four half widths), `POINT_ROWS` rows per cage point (offset x y z and
+/// J00; J01 J02 J10 J11; J12 J20 J21 J22, f32 bits), then `MARK_ROWS` rows per mark
+/// (`feed::DamageMark`).
+pub fn car_block(offsets: &[[f32; 3]], grads: &[[f32; 9]], tyres: &[WheelSolid; 4], marks: &[crate::feed::DamageMark]) -> Vec<[u32; 4]> {
+    let p = offsets.len();
+    let first_mark = BLOCK_HEADER_ROWS + POINT_ROWS * p;
+    let mut out = Vec::with_capacity(first_mark + MARK_ROWS * marks.len());
+    out.push([p as u32, marks.len() as u32, first_mark as u32, 0]);
+    for t in tyres {
+        out.push([t.centre[0].to_bits(), t.centre[1].to_bits(), t.centre[2].to_bits(), t.radius.to_bits()]);
+    }
+    out.push(tyres.map(|t| t.half_width.to_bits()));
+    for (o, j) in offsets.iter().zip(grads) {
+        let f = |x: f32| x.to_bits();
+        out.push([f(o[0]), f(o[1]), f(o[2]), f(j[0])]);
+        out.push([f(j[1]), f(j[2]), f(j[3]), f(j[4])]);
+        out.push([f(j[5]), f(j[6]), f(j[7]), f(j[8])]);
+    }
+    for m in marks {
+        let rows: [[u32; 4]; MARK_ROWS] = bytemuck::cast(*m);
+        out.extend_from_slice(&rows);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cage_of(points: usize, words: Vec<u32>, prims: Vec<[u32; 3]>) -> Cage {
+        Cage { glb_sha256: [0; 32], cage_sha256: [0; 32], primitives: prims, points: vec![[0.0; 3]; points], k: 8, words, rigid: 0 }
+    }
+
+    #[test]
+    fn cook_order_maps_to_the_cage_order() {
+        // Cage order: node 0 (2 prims), node 2 (a shadow proxy, skipped by the cook), node 5.
+        let cage_prims = [[0, 0, 3], [0, 1, 2], [2, 0, 4], [5, 0, 1]];
+        // Cook order: depth first from the last root: node 5, then node 0's prims.
+        let prims = [[5, 0, 0, 1], [0, 0, 1, 3], [0, 1, 4, 2]];
+        assert_eq!(cook_to_cage(&prims, &cage_prims).unwrap(), vec![9, 0, 1, 2, 3, 4]);
+        assert!(cook_to_cage(&[[7, 0, 0, 1]], &cage_prims).is_err(), "a primitive the cage lacks");
+        assert!(cook_to_cage(&[[5, 0, 0, 2]], &cage_prims).is_err(), "a count that differs");
+    }
+
+    #[test]
+    fn the_four_strongest_make_a_full_set() {
+        let w = |i: u32, wt: u32| i | wt << 16;
+        let words = vec![w(3, 30000), w(1, 20000), w(7, 9000), w(2, 4000), w(9, 2000), w(4, 535), 0, 0];
+        let cage = cage_of(10, [words, vec![0; 8]].concat(), vec![[0, 0, 2]]);
+        let s = strongest(&cage, 0);
+        assert_eq!(s.iter().map(|x| x & 0xFFFF).collect::<Vec<_>>(), vec![3, 1, 7, 2]);
+        assert_eq!(s.iter().map(|x| x >> 16).sum::<u32>(), FULL);
+        assert_eq!(strongest(&cage, 1), [0; 4], "a rigid vertex stays rigid");
+    }
+
+    #[test]
+    fn a_shear_has_its_gradient_and_the_wheels_hold_the_body_out() {
+        // A 4 x 4 x 4 lattice at 0.1 m, sheared: offset z = 0.2 x.
+        let mut rest = vec![];
+        for x in 0..4 {
+            for y in 0..4 {
+                for z in 0..4 {
+                    rest.push([x as f32 * 0.1, y as f32 * 0.1, z as f32 * 0.1]);
+                }
+            }
+        }
+        let off: Vec<[f32; 3]> = rest.iter().map(|p| [0.0, 0.0, 0.2 * p[0]]).collect();
+        let g = gradients(&rest, &off);
+        let mid = rest.iter().position(|p| *p == [0.1, 0.1, 0.1]).unwrap();
+        let want = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.2, 0.0, 0.0];
+        assert!(g[mid].iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-3), "{:?}", g[mid]);
+        // A tyre at x = 0.5: a point pushed into it stops at its side wall.
+        let wheels = [WheelSolid { centre: [0.5, 0.0, 0.0], radius: 0.3, half_width: 0.1 }, WheelSolid::default(), WheelSolid::default(), WheelSolid::default()];
+        let mut o = vec![[0.3f32, 0.0, 0.0]];
+        assert_eq!(clamp_to_wheels(&[[0.1, 0.0, 0.0]], &mut o, &wheels, 0.02, 0.0), 1);
+        assert!((o[0][0] - 0.28).abs() < 1e-3, "{:?}", o[0]);
+        let mut clear = vec![[0.0f32, 0.0, -0.3]];
+        assert_eq!(clamp_to_wheels(&[[0.1, 0.0, 0.0]], &mut clear, &wheels, 0.02, 0.0), 0);
+    }
+
+    /// The dents survive the library's caches (`DNT1`, after the other sections), and a library
+    /// without them writes no section.
+    #[test]
+    fn dent_stream_rides_the_library_caches() {
+        let dir = std::env::temp_dir().join(format!("eo-agents-dents-cache-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut lib = crate::library::Library::default();
+        let plain = dir.join("plain.eoal");
+        crate::library::write_cache(&plain, &lib).unwrap();
+        let before = std::fs::read(&plain).unwrap();
+        let wheel = WheelSolid { centre: [0.8, 0.33, 1.4], radius: 0.33, half_width: 0.11 };
+        lib.dents = Some(DentStream {
+            meshes: vec![NO_STREAM, 0, 2],
+            weights: vec![[1 | FULL << 16, 0, 0, 0], [2 | 30000 << 16, 3 | 35535 << 16, 0, 0], [0; 4]],
+            models: vec![DentModel { model: 3, points: vec![[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]], wheels: [wheel, WheelSolid::default(), wheel, wheel] }],
+        });
+        for (write, read, name) in [
+            (crate::library::write_cache as fn(&std::path::Path, &crate::library::Library) -> Result<()>, crate::library::read_cache as fn(&std::path::Path) -> Result<crate::library::Library>, "eoal"),
+            (crate::library::write_hum1_cache, crate::library::read_hum1_cache, "hum1"),
+        ] {
+            let p = dir.join(format!("dents.{name}"));
+            write(&p, &lib).unwrap();
+            assert_eq!(read(&p).unwrap().dents, lib.dents, "{name}");
+        }
+        lib.dents = None;
+        crate::library::write_cache(&plain, &lib).unwrap();
+        assert_eq!(std::fs::read(&plain).unwrap(), before, "no dents, the cache's bytes as before");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Every caged body (fleet-v4 and the studio cars), every level of detail: each cooked vertex
+    /// finds its cage vertex, at exactly the cage's rest position; a wheel's vertices are rigid;
+    /// every other vertex's four weights make a full set. And through the library: the studio
+    /// compactHatchSport's compacted levels keep each vertex's weights. Skipped (with a line) when
+    /// the cages are not fetched.
+    #[test]
+    fn dent_stream_maps_every_cooked_vertex_of_every_body_and_level() {
+        use crate::catalog::AgentsJs;
+        use crate::library::CookOptions;
+        use super::super::cages::{Cages, rest_vertices, root};
+        let repo = eo_data::DataPaths::discover().unwrap().repo_root;
+        let cages = Cages::compiled().unwrap();
+        let Some(r) = root(&repo).filter(|r| cages.bodies.values().flat_map(|b| &b.lods).all(|f| f.at(r).is_some_and(|p| p.is_file()))) else {
+            eprintln!("vehicle cages are not fetched; skipped");
+            return;
+        };
+        let v4 = AgentsJs::load_fleet(true).unwrap();
+        let mut studio = AgentsJs::load_fleet(true).unwrap();
+        studio.apply_studio_cars().unwrap();
+        let mut jobs = vec![];
+        for js in [&v4, &studio] {
+            for b in js.vehicles.values() {
+                if Cages::required(&b.lods[0].url) && !jobs.iter().any(|(u, _, _): &(String, usize, crate::catalog::Lod)| *u == b.lods[0].url) {
+                    for (k, l) in b.lods.iter().enumerate() {
+                        jobs.push((b.lods[0].url.clone(), k, l.clone()));
+                    }
+                }
+            }
+        }
+        assert_eq!(jobs.len(), 45, "15 bodies, three levels each");
+        let lamps = crate::vehicles::LampColours::from_js(&v4);
+        let checked: Vec<String> = std::thread::scope(|s| {
+            let hs: Vec<_> = jobs
+                .iter()
+                .map(|(url, k, l)| {
+                    let (cages, r, repo, lamps) = (&cages, &r, &repo, &lamps);
+                    s.spawn(move || {
+                        let glb = crate::catalog::read_verified(repo, &l.asset()).unwrap();
+                        let dir = l.asset().path(repo);
+                        let body = crate::vehicles::cook_fleet(&glb, lamps, CookOptions::default(), dir.parent().unwrap(), &mut vec![]).unwrap();
+                        let cage = Cage::parse(&cages.bodies[url].lods[*k].read(r).unwrap()).unwrap();
+                        let first = Cage::parse(&cages.bodies[url].lods[0].read(r).unwrap()).unwrap();
+                        assert!(cage.points == first.points, "{} level {k}: one block of offsets serves every level, its cage points as level 0's", l.url);
+                        let map = cook_to_cage(&body.prims, &cage.primitives).unwrap_or_else(|e| panic!("{} level {k}: {e:#}", l.url));
+                        assert_eq!(map.len(), body.vertices.len(), "{}", l.url);
+                        let rest = rest_vertices(&glb).unwrap();
+                        let words = body_words(&cage, &body.prims, body.vertices.len()).unwrap();
+                        for (i, (v, &c)) in body.vertices.iter().zip(&map).enumerate() {
+                            assert_eq!(v.pos, rest.positions[c as usize], "{} level {k}: cooked vertex {i} is not cage vertex {c}", l.url);
+                            let part = (v.tag >> 16) & 0xff;
+                            let sum: u32 = words[i].iter().map(|w| w >> 16).sum();
+                            if (1..=8).contains(&part) {
+                                assert!(rest.rigid[c as usize] && sum == 0, "{} level {k}: wheel vertex {i} would move", l.url);
+                            } else {
+                                assert_eq!(sum, if rest.rigid[c as usize] { 0 } else { FULL }, "{} level {k}: vertex {i}", l.url);
+                            }
+                        }
+                        format!("{} level {k}: {} cooked of {} cage vertices", l.url, map.len(), cage.vertices())
+                    })
+                })
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        for line in &checked {
+            eprintln!("{line}");
+        }
+        // The compacted body (the studio compactHatchSport): each drawn vertex's weights are those
+        // of a cooked vertex at its very position.
+        let b = &studio.vehicles["compactHatchSport"];
+        let lods: Vec<_> = b.lods.iter().map(|l| {
+            let glb = crate::catalog::read_verified(&repo, &l.asset()).unwrap();
+            crate::vehicles::cook_fleet(&glb, &lamps, CookOptions::default(), l.asset().path(&repo).parent().unwrap(), &mut vec![]).unwrap()
+        }).collect();
+        let cage_list: Vec<Cage> = cages.bodies[&b.lods[0].url].lods.iter().map(|f| Cage::parse(&f.read(&r).unwrap()).unwrap()).collect();
+        let lib = crate::library::tests_support::compact_vehicle(&lods, &cage_list);
+        let d = lib.dents.as_ref().expect("dents");
+        for (k, cooked) in lods.iter().enumerate() {
+            let mesh = lib.models[0].meshes[k] as usize;
+            let base = lib.meshes[mesh].base_vertex as usize;
+            let first = d.meshes[mesh] as usize;
+            let words = body_words(&cage_list[k], &cooked.prims, cooked.vertices.len()).unwrap();
+            let mut at: HashMap<[u32; 3], Vec<usize>> = HashMap::new();
+            for (i, v) in cooked.vertices.iter().enumerate() {
+                at.entry(v.pos.map(f32::to_bits)).or_default().push(i);
+            }
+            let end = if mesh + 1 < lib.meshes.len() { lib.meshes[mesh + 1].base_vertex as usize } else { lib.vertices.len() };
+            assert!(end - base < cooked.vertices.len(), "level {k}: the compaction merged vertices");
+            for j in base..end {
+                let w = d.weights[first + j - base];
+                let same = &at[&lib.vertices[j].pos.map(f32::to_bits)];
+                assert!(same.iter().any(|&i| words[i] == w), "level {k}: drawn vertex {j}'s weights are no cooked vertex's there");
+            }
+        }
+    }
+}

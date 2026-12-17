@@ -1212,6 +1212,7 @@ impl NetSession {
             None => self.client.view(Instant::now()),
         };
         agents.extras.clear();
+        agents.dent_extras.clear(); // (`--car-damage`)
         agents.hero_rows.clear();
         let Some(v) = view else {
             self.net_ms += t0.elapsed().as_secs_f64() * 1e3;
@@ -1345,6 +1346,7 @@ impl NetSession {
                     let model = remote_vehicle_model(s.flags);
                     let paint = crate::agents::player_car_paint(model, PAINTS[s.kind as usize % PAINTS.len()]);
                     if let Some(c) = eo_agents::feed::player_car(lib, model.body(), s.pos, [q.x, q.y, q.z, q.w], r.1, s.steer, s.speed, s.flags & 1 != 0, paint) {
+                        agents.dent_extras.push((u64::from(s.id), agents.extras.len(), c.model)); // (`--car-damage`) its record: the network id
                         agents.extras.push(c);
                     }
                 }
@@ -1381,6 +1383,10 @@ impl NetSession {
         if let (Some(p), Some(lib), true) = (self.pred.as_ref(), lib.as_ref(), self.draw_self) {
             let n0 = agents.extras.len();
             self.visual.instances(lib, &p.player, &p.cw, body_visible, dt, &mut agents.extras);
+            // (`--car-damage`) this player's cars' records: the server's network ids (16 cars a player)
+            for &(k, i) in &self.visual.drawn_cars {
+                agents.dent_extras.push((u64::from(eo_net::snapshot::net_id(CLASS_PLAYER_CAR, mine * 16 + k as u32)), i, agents.extras[i].model));
+            }
             if self.visual.last_hero_pose.is_none() && self.visual.hero_loco_active {
                 self.visual.hero_loco.reset();
                 self.visual.hero_loco_active = false;

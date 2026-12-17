@@ -38,6 +38,7 @@ pub const PAINT_COUNT: usize = 48;
 
 pub mod cages;
 pub mod decals;
+pub mod dent_stream;
 pub mod masks;
 pub mod records;
 pub(crate) mod registration;

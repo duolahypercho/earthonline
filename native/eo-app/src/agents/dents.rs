@@ -1,0 +1,410 @@
+//! (`--car-damage`, CM11's drawing; Docs/CAR-MATERIALS-PLAN.md 11.4) The dented cars drawn this
+//! frame and each one's block of cage offsets for the vertex stage (eo-render agents_dents.rs).
+//!
+//! A car's dents are its damage record's (eo-player `damage::DamageBook`, keyed by the car: a
+//! local world's traffic id, `PLAYER_KEY` and the index for the player's own cars; online the
+//! network id, the server's copy). Its cage points' offsets are eo-player
+//! `crash_marks::cage_offsets` of its dents as drawn (`drawn_dents`), held off its tyres and
+//! their gradients fitted (eo-agents `dent_stream::draw_block`). A block is made again only when
+//! its record's revision or its car's body changes; the GPU's copy only then too.
+//!
+//! The cars are found where they are drawn: the traffic by its slot in the feed's list as posed
+//! (before the list's filters move it), the player's and the other players' cars by their place
+//! in the extras; then by body and place in the list uploaded.
+use eo_agents::GpuAgent;
+use eo_agents::automotive::dent_stream::{DentStream, draw_block};
+use eo_agents::feed::{DamageMark, MARK_DENT, MARK_SCUFF, VehicleSlot};
+use eo_player::crash_marks::{Dent, cage_offsets};
+use eo_player::damage::{DamageBook, DamageRecord};
+use eo_render::agents_dents::{DentDraw, MAX_DENTED};
+use std::collections::HashMap;
+
+/// (CM11's first known fault: at 50 km/h the parts inside showed through the crushed corner)
+/// The deepest a dent is drawn. The record keeps its whole depth (0.54 to 0.74 m at 50 km/h,
+/// as deep as its zone); drawn that deep, the outer panels pass behind parts whose vertices lie
+/// outside the dent (a lamp's housing, the bumper's beam, the arch liner: long triangles a
+/// vertex stage cannot bend), and those show through the corner. It is not the cage: each
+/// vertex at its own depth shows as much, and so do the eight weights; nor the zone's
+/// squeeze: a zone kept at a quarter to three quarters of its length changed it by under a
+/// tenth. Estimate, measured in CM11 (`dent_layers_keep_their_order`, the 15 caged bodies at 4,
+/// 15 and 50 km/h; the rays along the dent where a surface a centimetre or more inside now
+/// shows in front): drawn at most 0.25 m, the 50 km/h corners show 0.3 to 7.8 in a hundred of
+/// their rays where the whole depth showed 8 to 28 (sedan 15.2 to 0.8), about what 15 km/h's
+/// 0.17 to 0.20 m dents show as they are (0 to 5.7). A clamp, not a fix: a crash past it is
+/// drawn no deeper (the plan's CM11 next step).
+pub const DRAWN_DEPTH_M: f64 = 0.25;
+
+/// The dents as drawn: each at most `DRAWN_DEPTH_M` deep.
+pub fn drawn_dents(dents: &[Dent]) -> Vec<Dent> {
+    dents.iter().map(|d| Dent { depth_m: d.depth_m.min(DRAWN_DEPTH_M), ..*d }).collect()
+}
+
+/// A car's cage points' offsets as drawn, before the tyres hold them (`draw_block`).
+pub fn car_offsets(points: &[[f32; 3]], dents: &[Dent]) -> Vec<[f32; 3]> {
+    cage_offsets(points, &drawn_dents(dents))
+}
+
+/// A record's crash marks (its scuffs, then its dents), as instance `instance`'s.
+pub(crate) fn record_marks(r: &DamageRecord, instance: u32, out: &mut Vec<DamageMark>) {
+    out.extend(r.hits.iter().map(|h| DamageMark { instance, kind: MARK_SCUFF, point: h.point, dir: h.dir, energy_j: h.energy_j, ..Default::default() }));
+    out.extend(r.dents.iter().map(|d| DamageMark {
+        instance,
+        kind: MARK_DENT,
+        point: d.point.as_vec3().to_array(),
+        depth_m: d.depth_m as f32,
+        dir: d.inward.as_vec3().to_array(),
+        radius_m: d.radius_m as f32,
+        energy_j: d.energy_j as f32,
+        zone_m: d.zone_m as f32,
+        _pad: [0; 4],
+    }));
+}
+
+#[derive(Default)]
+pub struct DentCars {
+    /// The records with dents, as `publish` last saw them.
+    records: HashMap<u64, DamageRecord>,
+    /// Each one's block: (its revision, the body it was made for, the block).
+    blocks: HashMap<u64, (u16, u32, Vec<[u32; 4]>)>,
+    /// This frame's dented cars as found: (record key, the car as drawn).
+    found: Vec<(u64, GpuAgent)>,
+}
+
+impl DentCars {
+    /// The records of `book` with dents (copied when their revision changed).
+    pub fn publish(&mut self, book: &DamageBook) {
+        self.records.retain(|k, _| book.get(*k).is_some_and(|r| !r.dents.is_empty()));
+        for (k, r) in book.iter() {
+            if !r.dents.is_empty() && self.records.get(&k).is_none_or(|old| old.rev != r.rev) {
+                self.records.insert(k, r.clone());
+            }
+        }
+        self.blocks.retain(|k, _| self.records.contains_key(k));
+    }
+
+    /// This frame's dented cars: the traffic in `base` (the feed's list as posed) by its slots,
+    /// and the cars in `extras` a record names (`(key, place, body)`, the body as drawn there).
+    pub fn find(&mut self, base: &[GpuAgent], slots: &[VehicleSlot], extras: &[GpuAgent], named: &[(u64, usize, u32)]) {
+        self.found.clear();
+        if self.records.is_empty() {
+            return;
+        }
+        for s in slots {
+            if self.records.contains_key(&s.id) && let Some(a) = base.get(s.index) {
+                self.found.push((s.id, *a));
+            }
+        }
+        for &(key, i, model) in named {
+            if self.records.contains_key(&key) && let Some(a) = extras.get(i).filter(|a| a.model == model) {
+                self.found.push((key, *a));
+            }
+        }
+    }
+
+    /// The found cars in `list` (the agents uploaded), nearest `focus` first, at most
+    /// `MAX_DENTED`, each with its block (made now when its record or body changed). A car whose
+    /// body has no cage is drawn undented.
+    pub fn draws(&mut self, dents: &DentStream, list: &[GpuAgent], focus: [f64; 3]) -> Vec<DentDraw<'_>> {
+        let mut at: Vec<(f32, u32, u64, u32)> = Vec::new(); // (distance², place, key, body)
+        for &(key, car) in &self.found {
+            if dents.model(car.model).is_none() {
+                continue;
+            }
+            let Some(i) = list.iter().position(|a| a.model == car.model && a.pos == car.pos) else { continue };
+            let d = [0, 1, 2].map(|k| car.pos[k] - focus[k] as f32);
+            at.push((d[0] * d[0] + d[1] * d[1] + d[2] * d[2], i as u32, key, car.model));
+        }
+        at.sort_by(|a, b| a.0.total_cmp(&b.0));
+        at.truncate(MAX_DENTED);
+        for &(_, _, key, model) in &at {
+            let Some(r) = self.records.get(&key) else { continue };
+            if self.blocks.get(&key).is_some_and(|b| b.0 == r.rev && b.1 == model) {
+                continue;
+            }
+            let Some(dm) = dents.model(model) else { continue };
+            let mut offsets = car_offsets(&dm.points, &r.dents);
+            let mut marks = Vec::new();
+            record_marks(r, 0, &mut marks); // (the block's own car: instance 0)
+            marks.truncate(eo_render::agents_dents::MAX_MARKS);
+            self.blocks.insert(key, (r.rev, model, draw_block(dm, &mut offsets, &marks).0));
+        }
+        at.iter()
+            .filter_map(|&(_, agent, key, _)| self.blocks.get(&key).map(|(rev, model, block)| DentDraw { agent, key, rev: u64::from(*rev) | u64::from(*model) << 16, block }))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eo_agents::automotive::cages::{Cage, Cages, root};
+    use eo_agents::automotive::dent_stream::{STEER_MARGIN_M, WHEEL_MARGIN_M, WheelSolid, body_words, clamp_to_wheels, cook_to_cage, wheel_depth, wheel_solids, word_offsets};
+    use eo_player::crash_marks::{Contact, CrashMarks, Crush, SETTLE_S};
+    use eo_player::traffic_contact::TrafficModel;
+    use glam::{DVec3, Vec3};
+
+    /// One body's level 0 as CM11's sheet hits it: its cooked vertices (positions, wheel parts),
+    /// their four weights and the cage's eight, and the dents at 4, 15 and 50 km/h.
+    struct Body {
+        name: String,
+        cage: Cage,
+        pos: Vec<Vec3>,
+        tris: Vec<u32>,
+        wheel: Vec<bool>,
+        four: Vec<[u32; 4]>,
+        eight: Vec<usize>,
+        wheels: [WheelSolid; 4],
+        dents: Vec<(f64, Vec<Dent>)>,
+    }
+
+    /// CM11's sheet (eo-player examples/crash_marks_sheet.rs): the whole kinetic energy at the
+    /// speed into a fixed object, 0.5 m wide, a quarter metre in from the left at the front,
+    /// 0.46 m up, straight back.
+    fn sheet_dents(body: &str, cage: &[[f32; 3]]) -> Vec<(f64, Vec<Dent>)> {
+        let model = TrafficModel::from_body(body);
+        let crush = Crush::for_model(model);
+        let mass = model.reference().mass_kg;
+        let left = cage.iter().map(|p| p[0] as f64).fold(f64::MIN, f64::max);
+        let front = cage.iter().map(|p| p[2] as f64).fold(f64::MIN, f64::max);
+        let point = DVec3::new(left - 0.25, 0.46, front);
+        [4.0, 15.0, 50.0]
+            .map(|kmh: f64| {
+                let v = kmh / 3.6;
+                let mut marks = CrashMarks::new(crush);
+                marks.contact(&Contact { time_s: 0.0, point, inward: DVec3::NEG_Z, energy_j: 0.5 * mass * v * v, width_m: 0.5 });
+                marks.settle(SETTLE_S);
+                (kmh, marks.dents().to_vec())
+            })
+            .to_vec()
+    }
+
+    /// Every caged body of fleet v4 and the studio cars at level 0 (None: the cages are not fetched).
+    fn bodies() -> Option<Vec<Body>> {
+        use eo_agents::catalog::AgentsJs;
+        let repo = eo_data::DataPaths::discover().unwrap().repo_root;
+        let cages = Cages::compiled().unwrap();
+        let r = root(&repo).filter(|r| cages.bodies.values().flat_map(|b| &b.lods).all(|f| f.at(r).is_some_and(|p| p.is_file())))?;
+        let v4 = AgentsJs::load_fleet(true).unwrap();
+        let mut studio = AgentsJs::load_fleet(true).unwrap();
+        studio.apply_studio_cars().unwrap();
+        let mut jobs: Vec<(String, eo_agents::catalog::Lod)> = vec![];
+        for (set, js) in [("", &v4), ("studio/", &studio)] {
+            for (id, b) in &js.vehicles {
+                if Cages::required(&b.lods[0].url) && !jobs.iter().any(|(_, l)| l.url == b.lods[0].url) {
+                    jobs.push((format!("{set}{id}"), b.lods[0].clone()));
+                }
+            }
+        }
+        let lamps = eo_agents::vehicles::LampColours::from_js(&v4);
+        let out = std::thread::scope(|s| {
+            let hs: Vec<_> = jobs
+                .iter()
+                .map(|(name, l)| {
+                    let (cages, r, repo, lamps) = (&cages, &r, &repo, &lamps);
+                    s.spawn(move || {
+                        let glb = eo_agents::catalog::read_verified(repo, &l.asset()).unwrap();
+                        let body = eo_agents::vehicles::cook_body_with(&glb, lamps, true).unwrap();
+                        let cage = Cage::parse(&cages.bodies[&l.url].lods[0].read(r).unwrap()).unwrap();
+                        let map = cook_to_cage(&body.prims, &cage.primitives).unwrap();
+                        let four = body_words(&cage, &body.prims, body.vertices.len()).unwrap();
+                        let id = name.rsplit('/').next().unwrap();
+                        let dents = sheet_dents(id, &cage.points);
+                        Body {
+                            name: name.clone(),
+                            pos: body.vertices.iter().map(|v| Vec3::from(v.pos)).collect(),
+                            tris: body.opaque.iter().chain(&body.glass).copied().collect(),
+                            wheel: body.vertices.iter().map(|v| (1..=8).contains(&((v.tag >> 16) & 0xff))).collect(),
+                            four,
+                            eight: map.iter().map(|&c| c as usize).collect(),
+                            wheels: wheel_solids(&body.vertices),
+                            dents,
+                            cage,
+                        }
+                    })
+                })
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect::<Vec<_>>()
+        });
+        Some(out)
+    }
+
+    /// Each vertex's offset from all eight of the cage file's weights.
+    fn eight_offsets(b: &Body, moved: &[[f32; 3]]) -> Vec<Vec3> {
+        b.eight
+            .iter()
+            .map(|&c| {
+                let words = &b.cage.words[c * b.cage.k..(c + 1) * b.cage.k];
+                words.iter().fold(Vec3::ZERO, |o, &w| {
+                    let wt = (w >> 16) as f32 / 65535.0;
+                    if wt > 0.0 { o + Vec3::from(moved[(w & 0xffff) as usize]) * wt } else { o }
+                })
+            })
+            .collect()
+    }
+
+    /// The surfaces a dent moves, in their order along it: rays along the dent `n` on a 5 mm
+    /// grid across the moved part, each hitting the body's triangles at rest and as moved (the
+    /// moves are along `n` only, so a ray meets the same triangles). Returns (neighbouring
+    /// surfaces a centimetre or more apart at rest (separate parts, not a panel's own shells), those whose order the move swapped: a
+    /// surface passing through another, what lay behind it showing).
+    fn layer_order(b: &Body, moved: &[Vec3], n: Vec3) -> (usize, usize, usize, usize) {
+        const STEP: f32 = 0.005;
+        let (u, v) = n.any_orthonormal_pair();
+        let lat = |p: Vec3| glam::Vec2::new(p.dot(u), p.dot(v));
+        // across the moved part (a little round it)
+        let (mut lo, mut hi) = (glam::Vec2::splat(f32::MAX), glam::Vec2::splat(f32::MIN));
+        for (p, o) in b.pos.iter().zip(moved) {
+            if *o != Vec3::ZERO {
+                lo = lo.min(lat(*p));
+                hi = hi.max(lat(*p));
+            }
+        }
+        if lo.x > hi.x {
+            return (0, 0, 0, 0);
+        }
+        let (lo, hi) = (lo - 0.05, hi + 0.05);
+        let mut rays: HashMap<(i32, i32), Vec<(f32, f32)>> = HashMap::new();
+        for t in b.tris.chunks(3) {
+            let k = [t[0] as usize, t[1] as usize, t[2] as usize];
+            let q = k.map(|i| lat(b.pos[i]));
+            let (tlo, thi) = (q[0].min(q[1]).min(q[2]), q[0].max(q[1]).max(q[2]));
+            if thi.x < lo.x || thi.y < lo.y || tlo.x > hi.x || tlo.y > hi.y {
+                continue;
+            }
+            let area = (q[1] - q[0]).perp_dot(q[2] - q[0]);
+            if area.abs() < 1e-9 {
+                continue;
+            }
+            let rest = k.map(|i| b.pos[i].dot(n));
+            let now = k.map(|i| (b.pos[i] + moved[i]).dot(n));
+            for gx in (tlo.x / STEP).ceil() as i32..=(thi.x / STEP).floor() as i32 {
+                for gy in (tlo.y / STEP).ceil() as i32..=(thi.y / STEP).floor() as i32 {
+                    let g = glam::Vec2::new(gx as f32 * STEP, gy as f32 * STEP);
+                    let w1 = (g - q[0]).perp_dot(q[2] - q[0]) / area;
+                    let w2 = (q[1] - q[0]).perp_dot(g - q[0]) / area;
+                    let w0 = 1.0 - w1 - w2;
+                    if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                        continue;
+                    }
+                    let at = |d: [f32; 3]| w0 * d[0] + w1 * d[1] + w2 * d[2];
+                    rays.entry((gx, gy)).or_default().push((at(rest), at(now)));
+                }
+            }
+        }
+        let (mut pairs, mut swapped, mut moved_rays, mut shown) = (0, 0, 0, 0);
+        for hits in rays.values_mut() {
+            hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for w in hits.windows(2) {
+                if w[1].0 - w[0].0 < 0.01 || (w[0].0 == w[0].1 && w[1].0 == w[1].1) {
+                    continue;
+                }
+                pairs += 1;
+                if w[1].1 < w[0].1 {
+                    swapped += 1;
+                }
+            }
+            // seen from outside along the dent: is the outermost surface now one that lay a
+            // centimetre or more inside it?
+            if hits.iter().any(|h| h.0 != h.1) {
+                moved_rays += 1;
+                let front = hits.iter().min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+                if front.0 - hits[0].0 >= 0.01 {
+                    shown += 1;
+                }
+            }
+        }
+        (pairs, swapped, moved_rays, shown)
+    }
+
+    /// The panel vertices a dent takes into a tyre (deeper than at rest by over a millimetre).
+    fn into_tyres(b: &Body, moved: &[Vec3]) -> usize {
+        b.pos
+            .iter()
+            .zip(moved)
+            .zip(&b.wheel)
+            .filter(|((p, o), wheel)| !**wheel && **o != Vec3::ZERO && b.wheels.iter().any(|w| wheel_depth(w, **p + **o, 0.0) > wheel_depth(w, **p, 0.0) + 0.001))
+            .count()
+    }
+
+    /// (CM11's two known faults, measured on every caged body at level 0, at 4, 15 and 50 km/h)
+    /// Drawn as `DentCars` and the vertex stage draw them, the inside shows through a dent's
+    /// corner no more than the record's own offsets showed it and on under 8 in a hundred of its
+    /// rays (the whole depth showed up to 28 at 50 km/h); no panel goes into a tyre; and four
+    /// weights a vertex move it within a millimetre of the cage file's eight on average.
+    #[test]
+    fn dent_layers_keep_their_order() {
+        let Some(bodies) = bodies() else {
+            eprintln!("vehicle cages are not fetched; skipped");
+            return;
+        };
+        assert_eq!(bodies.len(), 15, "15 caged bodies");
+        // (evidence: `EO_CAR_DENTS_WRITE=FILE` writes each body's cage offsets as drawn, in CM11's
+        // sheet's shape, for eo-render's tests/car_dents.rs to draw)
+        if let Ok(path) = std::env::var("EO_CAR_DENTS_WRITE") {
+            let rows: Vec<serde_json::Value> = bodies
+                .iter()
+                .flat_map(|b| b.dents.iter().map(move |(kmh, dents)| serde_json::json!({ "body": b.name, "kmh": kmh, "offsets": car_offsets(&b.cage.points, dents) })))
+                .collect();
+            std::fs::write(&path, serde_json::to_vec(&rows).unwrap()).unwrap();
+        }
+        let share = |(_, _, rays, shown): (usize, usize, usize, usize)| shown as f64 / rays.max(1) as f64;
+        let mut worst = (0.0f64, String::new());
+        for b in &bodies {
+            for (kmh, dents) in &b.dents {
+                let Some(d) = dents.first() else { continue };
+                let n = d.inward.as_vec3();
+                let rest: Vec<[f32; 3]> = b.pos.iter().map(|p| p.to_array()).collect();
+                // the vertex stage's hold: each moved vertex kept off the tyres (agents_dents.wgsl)
+                let hold = |v: Vec<Vec3>| -> Vec<Vec3> {
+                    let mut o: Vec<[f32; 3]> = v.iter().map(|x| x.to_array()).collect();
+                    clamp_to_wheels(&rest, &mut o, &b.wheels, WHEEL_MARGIN_M, STEER_MARGIN_M);
+                    o.into_iter().map(Vec3::from).collect()
+                };
+                // before: the record's offsets as CM11's sheet drew them
+                let raw = cage_offsets(&b.cage.points, dents);
+                let before: Vec<Vec3> = word_offsets(&b.four, &raw).into_iter().map(Vec3::from).collect();
+                // after: as drawn (`DentCars::draws`, then the vertex stage)
+                let mut drawn = car_offsets(&b.cage.points, dents);
+                let held = clamp_to_wheels(&b.cage.points, &mut drawn, &b.wheels, WHEEL_MARGIN_M, STEER_MARGIN_M);
+                let after = hold(word_offsets(&b.four, &drawn).into_iter().map(Vec3::from).collect());
+                // (not the cage: the whole depth with all eight weights, and with each vertex at
+                // its own depth, both held off the tyres)
+                let eight = hold(eight_offsets(b, &raw));
+                let mut own = cage_offsets(&rest, dents);
+                for (o, w) in own.iter_mut().zip(&b.wheel) {
+                    if *w {
+                        *o = [0.0; 3];
+                    }
+                }
+                let own = hold(own.into_iter().map(Vec3::from).collect());
+                let (lb, la) = (layer_order(b, &before, n), layer_order(b, &after, n));
+                let (tb, ta) = (into_tyres(b, &before), into_tyres(b, &after));
+                // four weights against eight, on the record's own offsets
+                let eight_raw = eight_offsets(b, &raw);
+                let mut err: Vec<f32> = before.iter().zip(&eight_raw).filter(|(_, e)| **e != Vec3::ZERO).map(|(f, e)| (*f - *e).length()).collect();
+                err.sort_by(f32::total_cmp);
+                let pick = |q: f32| err.get(((err.len() as f32 - 1.0) * q) as usize).copied().unwrap_or(0.0) * 1e3;
+                let mean_err = err.iter().sum::<f32>() / err.len().max(1) as f32 * 1e3;
+                eprintln!(
+                    "dents: {:24} {kmh:>4} km/h, {:.3} m deep: inside shown {:.4} -> {:.4} of the rays (eight weights {:.4}, per vertex {:.4}); into tyres {tb} -> {ta} vertices ({held} cage points held); 4 vs 8 weights: mean {mean_err:.3} mm, 99% {:.2} mm, max {:.2} mm",
+                    b.name,
+                    d.depth_m,
+                    share(lb),
+                    share(la),
+                    share(layer_order(b, &eight, n)),
+                    share(layer_order(b, &own, n)),
+                    pick(0.99),
+                    pick(1.0)
+                );
+                assert_eq!(ta, 0, "{} {kmh} km/h: a panel drawn into a tyre", b.name);
+                assert!(share(la) <= share(lb).max(0.01) + 0.005, "{} {kmh} km/h: more of the inside shows drawn than as the record has it", b.name);
+                assert!(share(la) < 0.08, "{} {kmh} km/h: {:.4} of the dent's rays show the inside", b.name, share(la));
+                assert!(mean_err < 1.0, "{} {kmh} km/h: four weights {mean_err:.3} mm from eight on average", b.name);
+                if share(la) > worst.0 {
+                    worst = (share(la), format!("{} {kmh} km/h", b.name));
+                }
+            }
+        }
+        eprintln!("dents: the most of a dent's rays showing the inside as drawn: {:.4} ({})", worst.0, worst.1);
+    }
+}
