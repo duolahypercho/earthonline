@@ -133,7 +133,13 @@ fn solid_depth_first_follows_the_dents() {
     draws_the_same_bytes(true);
 }
 
+/// The two cases one at a time: each turns on process-wide switches (`lab::keep_builders`, whose
+/// shader-module and Metal pipeline reuse is shared by every device of the process; the people's
+/// fade), so the other's GPU instance would be handed modules it never made.
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn draws_the_same_bytes(dents: bool) {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let opts = GpuOptions::default();
     let ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts).expect("a GPU adapter is required");
     let paths = eo_data::DataPaths::discover().expect("repo data");
