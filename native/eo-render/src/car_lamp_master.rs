@@ -49,9 +49,10 @@ pub fn set_car_lamp_master(on: bool) {
     ON.store(on, Ordering::Relaxed);
 }
 
-/// The switch on this thread: a [`with_car_lamp_master`] scope's, else the process's.
+/// The switch on this thread: a [`with_car_lamp_master`] scope's, else the process's, or
+/// the resident lab's toggle `car_lamp_master` (an A/B's side; outside the lab, unset).
 pub fn car_lamp_master() -> bool {
-    SCOPED.with(|s| s.get()).unwrap_or_else(|| ON.load(Ordering::Relaxed))
+    SCOPED.with(|s| s.get()).unwrap_or_else(|| ON.load(Ordering::Relaxed) || crate::lab::toggle_bool("car_lamp_master", false))
 }
 
 /// `f` with the switch set on this thread only (tests build one side's pipelines while
