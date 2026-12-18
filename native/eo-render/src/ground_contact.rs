@@ -1,7 +1,8 @@
 //! (`--ground-contact-blend`, off by default) Where the scanned rock stands on natural ground
 //! (soil, wild grass, lawn), its foot takes the ground instead of meeting it in a clean cut:
-//! a thin join in the ground's own tone, over it a band of splashed soil with a ragged top,
-//! and inside that band the damp foot (darker, a trace of algae). Shading only: no vertex,
+//! a thin join in the ground's own tone, over it a band of splashed soil with a ragged top (on a
+//! mapped green, half way to the green's tone), and inside that band the damp foot (darker, a
+//! trace of algae). Shading only: no vertex,
 //! seat or street geometry moves.
 //!
 //! The switch is `look::ShaderFeatures::ground_contact_blend`: off, rock_draw.wgsl's
@@ -50,6 +51,10 @@ pub const SPECKLE: f32 = 0.5;
 /// The splashed soil: the Tamalpais series' A horizon, dry 5YR 5/4 (NRCS official series
 /// description; terrain_detail.rs `SOIL_SURFACE_SRGB`), the soil on the city's chert hills.
 pub const SOIL_SRGB: [u8; 3] = crate::scene::terrain_detail::SOIL_SURFACE_SRGB;
+/// On a mapped green (lawn, wild grass) the coat is the soil this share of the way to the green's
+/// tone: the soil, the litter splashed with it and the grass grown against the rock (INFERRED from
+/// Buena Vista's mossy, grassy stone edges); on unmapped ground the tone is the soil's own.
+pub const LAWN_SHARE: f32 = 0.5;
 /// Dry soil's roughness: a crumb surface, near-Lambertian (INFERRED).
 pub const SOIL_ROUGH: f32 = 0.95;
 /// The damp foot: this share of the way to wet through, wet through being the mineral surface's
@@ -178,6 +183,7 @@ const GCB_EDGE_PER_M: f32 = {edge_f:?};\n\
 const GCB_SPECKLE_PER_M: f32 = {speck_f:?};\n\
 const GCB_SPECKLE: f32 = {speck:?};\n\
 const GCB_SOIL: vec3<f32> = {soil};\n\
+const GCB_LAWN_SHARE: f32 = {lawn_share:?};\n\
 const GCB_SOIL_ROUGH: f32 = {soil_rough:?};\n\
 const GCB_DAMP: f32 = {dampk:?};\n\
 const GCB_ALGAE_LIN: vec3<f32> = {algae_lin};\n\
@@ -220,9 +226,10 @@ fn gcb_foot(s_in: Surface, idx: u32, world: vec3<f32>) -> Surface {{\n\
     let splash = gcb_weight(h, band, e) * dry;\n\
     let damp = gcb_weight(h, band * GCB_DAMP_SHARE, e) * dry;\n\
     let join = gcb_weight(h, GCB_JOIN_M, sp) * dry;\n\
-    let coat = splash * mix(1.0 - GCB_SPECKLE, 1.0, sp);\n\
+    // the coat thicker than its edge lower down: most of the splash lands lowest (Ellison 1944)\n\
+    let coat = splash * splash * mix(1.0 - GCB_SPECKLE, 1.0, sp);\n\
     let tone = pow(unpack4x8unorm(gc_feet[idx].tone).rgb, vec3<f32>(2.2));\n\
-    var a = mix(s.albedo, GCB_SOIL, coat);\n\
+    var a = mix(s.albedo, mix(GCB_SOIL, tone, GCB_LAWN_SHARE), coat);\n\
     a = mix(a, GCB_ALGAE_LIN, damp * GCB_ALGAE * (1.0 - sp));\n\
     a = a * mix(1.0, GC_WET_RATIO, damp * GCB_DAMP);\n\
     s.albedo = mix(a, tone, join);\n\
@@ -237,6 +244,7 @@ fn gcb_foot(s_in: Surface, idx: u32, world: vec3<f32>) -> Surface {{\n\
         speck_f = SPECKLE_PER_M,
         speck = SPECKLE,
         soil = v3(soil),
+        lawn_share = LAWN_SHARE,
         soil_rough = SOIL_ROUGH,
         dampk = DAMP,
         algae_lin = v3(ALGAE_LIN),
