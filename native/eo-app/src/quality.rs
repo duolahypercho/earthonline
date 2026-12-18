@@ -3001,6 +3001,8 @@ mod tests {
         assert_eq!(lighting_json(&parse(&["--play-look", "--ground-contact-blend"]))["ground_contact_blend"], true);
         assert_eq!(lighting_json(&parse(&["--play-look"]))["ground_contact_blend"], false);
         assert!(crate::net::parse_connect_for_test(&["--connect", "local", "--ground-contact-blend", "--no-ground-contact-blend"].map(String::from)).is_ok());
+    }
+
     /// (`--micro-shadow`) off on every tier and the play look; the switch and its `--no-` form parse, the last wins.
     #[test]
     fn micro_shadow_is_opt_in() {
