@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import time
 from pathlib import Path
@@ -36,6 +37,10 @@ LOST_S = 3
 ASSETS = (".glb", ".gltf", ".bin", ".png", ".jpg", ".jpeg", ".ktx2", ".exr", ".hdr", ".tif", ".tiff", ".webp")
 # Data is read when the world loads: not measured.
 DATA = (".json", ".toml")
+
+
+class RestartRequired(ValueError):
+    """A benchmark side cannot run against the current process's Rust layouts."""
 
 
 def git(root, *args, ok=(0,)):
@@ -107,8 +112,13 @@ def overlay(home, source, side, label):
         notes.append(f"NOT measured: {len(rust)} changed Rust files (leave --files out to measure them too)")
     if data and not wanted:
         notes.append(f"NOT measured: {len(data)} data files differ ({', '.join(Path(n).name for n in data[:6])}): they are read when the world loads")
+    return write_overlay(home, files), notes, sorted(files)
+
+
+def write_overlay(home, files):
+    """Freeze shader bytes under a content key. Paths are relative to eo-render/src."""
     if not files:
-        return None, notes, []
+        return None
     digest = hashlib.sha256()
     for rel in sorted(files):
         digest.update(rel.encode() + b"\0" + files[rel] + b"\0")
@@ -120,7 +130,7 @@ def overlay(home, source, side, label):
             tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
             tmp.write_bytes(data)
             os.replace(tmp, path)
-    return folder, notes, sorted(files)
+    return folder
 
 
 def joined(home, root):
@@ -180,17 +190,24 @@ def assets(home, source, wanted, label):
         if data == own.read_bytes():
             same.append(path)
             continue
-        digest = hashlib.sha256(data).hexdigest()[:24]
-        copy = Path(home) / "ab" / "assets" / digest / rel.name
-        if not copy.is_file():
-            copy.parent.mkdir(parents=True, exist_ok=True)
-            tmp = copy.with_name(f".{copy.name}.{os.getpid()}.tmp")
-            tmp.write_bytes(data)
-            os.replace(tmp, copy)
-        out[path] = str(copy)
+        out[path] = freeze_asset(home, rel, data)
     if same:
         notes.append("the same as the engine's, so in both sides: " + ", ".join(same))
     return out, notes
+
+
+def freeze_asset(home, rel, data):
+    """An existing copy can be referenced by the engine's kept vehicle library."""
+    digest = hashlib.sha256(data).hexdigest()[:24]
+    copy = Path(home) / "ab" / "assets" / digest / rel.name
+    if not copy.is_file():
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        tmp = copy.with_name(f".{copy.name}.{os.getpid()}.tmp")
+        tmp.write_bytes(data)
+        os.replace(tmp, copy)
+    else:
+        os.utime(copy.parent)
+    return str(copy)
 
 
 def prune_assets(home, days=2):
@@ -222,15 +239,41 @@ def rust_plan(home, tree, root, since, names):
     return plan, taken
 
 
+def _publish_source(path, data):
+    # Recovery recognizes only the complete old or new contents. Pin the
+    # directory so an interrupted write never truncates the live source.
+    parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            current = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            current = None
+        if current and not stat.S_ISREG(current.st_mode):
+            raise ValueError(f"Unsafe engine path: {path}")
+        tmp = f".eo-{os.urandom(12).hex()}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
+        try:
+            with os.fdopen(fd, "wb") as out:
+                out.write(data)
+                if current:
+                    os.fchmod(out.fileno(), stat.S_IMODE(current.st_mode))
+            os.replace(tmp, path.name, src_dir_fd=parent, dst_dir_fd=parent)
+        except BaseException:
+            os.unlink(tmp, dir_fd=parent)
+            raise
+    finally:
+        os.close(parent)
+
+
 def put(tree, plan, which):
     """Write one state of a plan's files: 0 as they were, 1 as they become."""
     for name, texts in plan.items():
-        path = tree / name
+        path = source_path(tree, name)
         if texts[which] is None:
             path.unlink(missing_ok=True)
             continue
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(texts[which])
+        _publish_source(path, texts[which])
 
 
 def errors_of(done):
@@ -280,33 +323,72 @@ def code(home, spec, label, say):
             plan, _ = rust_plan(home, tree, root, since, names)
         except ValueError as exc:
             return None, [f"NOT measured: the Rust changes: {exc}"]
-        if not plan:
-            return None, []
-        hot.prune(home)
-        # (the same change against the same engine is laid out already)
-        digest = hashlib.sha256(json.dumps(json.loads((Path(home) / "hot/base/objects.json").read_text())).encode() + str(status["pid"]).encode())
-        digest.update(str((Path(home) / "hot/base/objects.json").stat().st_mtime_ns).encode())
-        # (and by the same tool: what another version of it laid out is not used again)
-        digest.update(str(hot.tool(source).stat().st_mtime_ns if hot.tool(source).is_file() else 0).encode())
-        for name in sorted(plan):
-            digest.update(name.encode() + b"\0" + plan[name][1] + b"\0")
-        folder = Path(home) / "ab" / "code" / digest.hexdigest()[:24]
-        told = folder / "told.json"
-        if told.is_file():
-            os.utime(folder)
-            answer = json.loads(told.read_text())
-        else:
-            say(f"{label}: compiling {len(plan)} changed Rust files")
-            t = time.monotonic()
-            try:
-                put(tree, plan, 1)
+        return compile_side(home, status, source, plan, label, say)
+
+
+def split_rust(status, plan):
+    """Only an engine that compiled these files outside its executable may split them."""
+    from . import resident
+    if not status.get("resident"):
+        return plan, {}
+    return ({n: p for n, p in plan.items() if n not in resident.SOURCES},
+            {n: p for n, p in plan.items() if n in resident.SOURCES})
+
+
+def compile_side(home, status, source, plan, label, say, *, strict=False):
+    """Build only the changes for one side. Caller holds Lock for the temporary edit."""
+    from . import hot, resident
+    if not plan:
+        return None, []
+    hot.prune(home)
+    # Code is laid out for this engine generation and tool. A missing file differs from an empty one.
+    objects = Path(home) / "hot/base/objects.json"
+    digest = hashlib.sha256(objects.read_bytes())
+    host, module = split_rust(status, plan)
+    if module:
+        if any(new is None for _, new in module.values()):
+            raise RestartRequired("The comparison predates the resident gameplay library")
+        # A one-file side also depends on the other live module sources.
+        digest.update(str(resident.active(home, status["pid"])).encode())
+    digest.update(f':{status["pid"]}:{objects.stat().st_mtime_ns}:'.encode())
+    digest.update(str(hot.tool(source).stat().st_mtime_ns if hot.tool(source).is_file() else 0).encode())
+    for name, (_, text) in sorted(plan.items()):
+        digest.update(name.encode() + b"\0")
+        digest.update(b"-" if text is None else b"+" + hashlib.sha256(text).digest())
+    folder = Path(home) / "ab" / "code" / digest.hexdigest()[:24]
+    told = folder / "told.json"
+    if told.is_file():
+        os.utime(folder)
+        answer = json.loads(told.read_text())
+    else:
+        say(f"{label}: compiling {len(plan)} changed Rust files")
+        t = time.monotonic()
+        try:
+            put(source.parent, plan, 1)
+            generation = resident.build(home, source).stem if module else None
+            answer = dict(state="nothing changed")
+            if host:
                 done = hot.build(source, side=True)
                 answer = hot.link(home, source, side=folder) if done.returncode == 0 else dict(state="does not build", why=[errors_of(done)])
-            finally:
-                put(tree, plan, 0)
-            answer["built_s"] = round(time.monotonic() - t, 1)
-            folder.mkdir(parents=True, exist_ok=True)
-            told.write_text(json.dumps(answer))
+            if generation and answer["state"] in ("nothing changed", "ready"):
+                folder.mkdir(parents=True, exist_ok=True)
+                path = folder / "swap.json"
+                if answer["state"] == "ready":
+                    swap = json.loads(path.read_text())
+                else:
+                    swap = dict(resident_only=True, reuse_pipelines=True)
+                    answer.update(state="ready", functions=0)
+                swap["resident"] = generation
+                path.write_text(json.dumps(swap))
+                answer.setdefault("notes", []).append("The benchmark selects this module for the timed scene and replays all hooks on separate CPU state.")
+        finally:
+            put(source.parent, plan, 0)
+        answer["built_s"] = round(time.monotonic() - t, 1)
+        folder.mkdir(parents=True, exist_ok=True)
+        told.write_text(json.dumps(answer))
+    if strict and answer["state"] not in ("ready", "nothing changed"):
+        error = RestartRequired if answer["state"] == "needs a restart" else ValueError
+        raise error(f"{label}: Rust {answer['state']}: " + "; ".join(answer.get("why", [])))
     if answer["state"] == "does not build":
         return None, ["NOT measured: the Rust changes do not build with the engine's code:\n" + answer["why"][0]]
     if answer["state"] == "needs a restart":
@@ -347,14 +429,89 @@ def side(home, source, spec, label, say=print):
 
 def submit(home, args, say=lambda m: None):
     status, source = engine(home)
+    if args.get("keep_new") and source.parent.resolve() == Path(home).resolve() / "sync/engine":
+        raise ValueError("This engine is managed by automatic sync. Change the vehicle file in your worktree instead of --keep.")
     prune_assets(home)
     name = args.get("name") or "ab"
     if not NAME.match(name):
         raise ValueError("Name: up to 64 letters, digits, dots, - and _")
-    new, new_notes, new_files = side(home, source, args.get("new"), "new", say)
-    base, base_notes, base_files = side(home, source, args.get("base"), "base", say)
+    new = side(home, source, args.get("new"), "new", say)
+    base = side(home, source, args.get("base"), "base", say)
+    return enqueue(home, status, source, name, args, base, new)
+
+
+def source_path(tree, name):
+    rel = Path(name)
+    path = tree.resolve() / rel
+    if not name or rel.is_absolute() or ".." in rel.parts or str(rel) != name or path.resolve() != path:
+        raise ValueError(f"Unsafe engine path: {name!r}")
+    return path
+
+
+def snapshot_side(home, status, source, files, label):
+    """Compile a frozen side against the running tree, never a session's moving HEAD."""
+    from . import hot
+    rust, shaders, cars = {}, {}, {}
+    for name, data in files.items():
+        path = source_path(source.parent, name)
+        if name.startswith("public/assets/vehicles/") and name.lower().endswith(".glb"):
+            if not path.is_file() or data is None:
+                raise ValueError(f"{label}: only existing vehicle models can be replaced live: {name}")
+            # Send even the original bytes. A previous keep_new may have changed the live library.
+            cars[name] = freeze_asset(home, path, data)
+            continue
+        old = path.read_bytes() if path.is_file() else None
+        if name.startswith(SHADERS) and name.endswith(".wgsl"):
+            if old != data:
+                if data is None:
+                    raise ValueError(f"{label}: an overlay cannot remove a shader: {name}")
+                shaders[name[len(SHADERS):]] = data
+        elif re.fullmatch(r"native/eo-[^/]+/src/.+\.rs", name):
+            if old != data:
+                rust[name] = (old, data)
+        else:
+            raise ValueError(f"{label}: cannot measure {name} live")
+    if rust and not hot.ready(home):
+        raise ValueError(f"{label}: this engine cannot measure Rust changes live")
+    code_dir, notes = compile_side(home, status, source, rust, label, lambda _: None, strict=True)
+    folder = write_overlay(home, shaders)
+    result = dict(dir=str(folder) if folder else None, toggles={}, assets=cars)
+    if code_dir:
+        result["code"] = str(code_dir)
+    return result, notes, sorted(files)
+
+
+def submit_snapshot(home, name, base, new, segments, rounds=2, keep_new=False, timing=True):
+    """Queue two exact sets of repo-relative overrides. Caller holds Lock for both compilations.
+
+    Omitted names use the live engine. A vehicle promotion explicitly supplies even a
+    previously changed model's original bytes when withdrawing it from the live game.
+    """
+    if not NAME.match(name) or len(name) > 52:
+        raise ValueError("A snapshot job name needs 1–52 letters, digits, dots, - or _")
+    if base == new:
+        raise ValueError("Both sides are the same: nothing to compare.")
+    names = base.keys() | new.keys()
+    cars = {n for n in names if n.startswith("public/assets/vehicles/") and n.lower().endswith(".glb")}
+    if cars and names - cars:
+        raise ValueError("The live engine cannot compare vehicles and changed shaders or Rust in the same job.")
+    if keep_new and not (cars and new):
+        raise ValueError("Only a supplied new vehicle set can be kept.")
+    status, source = engine(home)
+    before = snapshot_side(home, status, source, base, "base")
+    after = snapshot_side(home, status, source, new, "new")
+    current, current_source = engine(home)
+    if current["pid"] != status["pid"] or current_source != source:
+        raise ValueError("The engine restarted while preparing this comparison.")
+    args = dict(segments=segments or None, rounds=rounds, captures=False, timing=timing, keep_new=keep_new)
+    return enqueue(home, status, source, name, args, before, after)
+
+
+def enqueue(home, status, source, name, args, before, after):
+    base, base_notes, base_files = before
+    new, new_notes, new_files = after
     if new == base and not args.get("null_test"):
-        raise ValueError("Both sides are the same: nothing to compare. " + " ".join(new_notes))
+        raise ValueError("Both sides are the same: nothing to compare. " + " ".join(new_notes + base_notes))
     job = {k: args[k] for k in ("segments", "timing", "captures", "clip", "shots", "frames", "rounds", "warmup", "in_flight", "capture_frames", "keep_new")
            if args.get(k) is not None}
     if job.get("captures") is True:
@@ -372,15 +529,16 @@ def submit(home, args, say=lambda m: None):
     queue = Path(home) / "ab" / "queue"
     tmp = queue.parent / f".{unique}.tmp"
     tmp.write_text(json.dumps(job, indent=1))
-    os.replace(tmp, queue / f"{time.time():.3f}-{unique}.json")
     notes = [f"new: {n}" for n in new_notes] + [f"base: {n}" for n in base_notes]
-    stale = [p.name for p in (source / "eo-render/src").rglob("*.wgsl") if p.stat().st_mtime > status.get("started", 0)]
-    if stale:
-        notes.append("the engine's own shaders changed on disk after it started (" + ", ".join(stale[:5]) + "): both sides use the new text")
+    if not name.startswith("sync-"):
+        stale = [p.name for p in (source / "eo-render/src").rglob("*.wgsl") if p.stat().st_mtime > status.get("started", 0)]
+        if stale:
+            notes.append("the engine's own shaders changed on disk after it started (" + ", ".join(stale[:5]) + "): both sides use the new text")
     (Path(home) / "ab" / "out").mkdir(exist_ok=True)
     (Path(home) / "ab" / "notes").mkdir(exist_ok=True)
     (Path(home) / "ab" / "notes" / f"{unique}.json").write_text(json.dumps(dict(notes=notes, new_files=new_files, base_files=base_files)))
-    return dict(job=unique, state="queued", ahead=len(list(queue.glob("*.json"))) - 1, new_files=new_files, base_files=base_files, notes=notes)
+    os.replace(tmp, queue / f"{time.time():.3f}-{unique}.json")
+    return dict(job=unique, state="queued", ahead=max(0, len(list(queue.glob("*.json"))) - 1), new_files=new_files, base_files=base_files, notes=notes)
 
 
 def status(home, job, wait_s=0):
@@ -447,6 +605,8 @@ def summary(folder, r):
         out["notes"] = r["notes"]
     if r.get("status") != "ok":
         return dict(out, error=r.get("error"))
+    if r.get("resident_replay"):
+        out["resident_replay"] = r["resident_replay"]
     warnings = list(r.get("asset_warnings") or [])
     if r.get("assets_swapped"):
         out["assets_swapped"] = r["assets_swapped"]
@@ -465,6 +625,10 @@ def summary(folder, r):
     if r.get("overlay_files_not_rebuilt"):
         warnings.append("reached no pipeline, so not measured: " + ", ".join(Path(p).name for p in r["overlay_files_not_rebuilt"]))
     for tag, c in (r.get("code") or {}).items():
+        # A library-only side has no patched branches to count. Its replay
+        # measures the hooks. Keep coverage warnings for mixed jobs.
+        if not (c["called"] or c["not_called"]) and (r.get("resident_replay") or {}).get(tag):
+            continue
         if not c["called"]:
             warnings.append(f"NOT measured: none of the {tag} side's changed Rust functions ran in this job ({', '.join(c['not_called'][:6])}). "
                             "They run at start-up, in another view or in the simulation, which a job holds still")
@@ -599,7 +763,9 @@ def wait_serving(home, old_pid, wait_s):
 def idle(home, wait_s=330):
     """Wait for the job that runs to end (the caller holds the others)."""
     deadline = time.monotonic() + wait_s
-    while engine(home)[0].get("state") == "running" and time.monotonic() < deadline:
+    while engine(home)[0].get("state") == "running":
+        if time.monotonic() >= deadline:
+            raise ValueError("The running A/B job did not finish in time.")
         time.sleep(0.1)
 
 
@@ -612,16 +778,17 @@ def join(home, worktree, since=None, files=None, say=print, restart=False):
     (a type's fields, say) needs `restart`, which closes everyone's engine for about 100 s.
     Every session's base side is this engine, so a change goes in behind a toggle that is off
     (`eo_render::lab::toggle_bool("my_change", false)`); then A/B it with that toggle."""
-    from . import hot
     home = Path(home)
-    status, source = engine(home)
+    _, source = engine(home)
     root = Path(git(Path(worktree).expanduser().resolve(), "rev-parse", "--show-toplevel").decode().strip())
     if root == source.parent:
         raise ValueError("That is the engine's own tree. Edit in your worktree, then join it.")
     since = git(root, "rev-parse", "--verify", (since or git(root, "merge-base", "HEAD", "main").decode().strip()) + "^{commit}").decode().strip()
     with Lock(home, say):
-        status, source = engine(home)
+        _, source = engine(home)
         tree = source.parent
+        if tree.resolve() == home.resolve() / "sync/engine":
+            raise ValueError("This engine is managed by automatic sync. Save your worktree changes instead of joining manually.")
         names = [n for n in changed(root, since) if n.startswith("native/") and n.endswith((".rs", ".wgsl", "Cargo.toml")) and not n.startswith("native/target/")]
         if files:
             names = [n for n in names if any(n == f or n.endswith("/" + f) for f in files)]
@@ -638,86 +805,121 @@ def join(home, worktree, since=None, files=None, say=print, restart=False):
         keep(n for n in taken if (tree / n).is_file() and (tree / n).read_bytes() == taken[n])
         if not plan:
             return dict(state="nothing to join", since=since[:9])
-        say(f"joining {len(plan)} files: " + ", ".join(Path(n).name for n in sorted(plan)[:12]))
-        rust = {n: p for n, p in plan.items() if not n.endswith(".wgsl")}
-        shaders = {n: p for n, p in plan.items() if n.endswith(".wgsl")}
-        live = hot.ready(home)
-        t = time.monotonic()
-        put(tree, rust, 1)
-        done = hot.build(source) if rust else None
-
-        def back():
-            """The engine's files, and its build, as they were."""
-            put(tree, plan, 0)
-            if rust:
-                hot.build(source)
-
-        if done and done.returncode:
-            back()
-            raise ValueError("It does not build in the engine's tree, so nothing changed there:\n" + errors_of(done))
-        built = time.monotonic() - t
-        # The running engine reads a shader when it first needs it, so the texts change only with no job
-        # running. Jobs waiting with one of these files were merged onto the old text.
-        hold = home / "ab" / "hold"
-        hold.touch()
-        try:
-            swap = dict(state="needs a restart", why=["this engine was built without tools/engine_build.sh"]) if not live else \
-                hot.link(home, source) if rust else dict(state="nothing changed")
-            if swap["state"] == "needs a restart" and not restart:
-                raise ValueError("This change cannot go into the running engine: " + "; ".join(swap["why"]) + ". Nothing changed there. "
-                                 "Join it with --restart once the other sessions can spare the engine for about 100 s.")
-            idle(home)
-            stale(home, {n[len(SHADERS):] for n in shaders if n.startswith(SHADERS)}, code=bool(rust))
-            put(tree, shaders, 1)
-            if swap["state"] == "needs a restart":
-                from . import game
-                game.request_restart(home, os.urandom(16).hex())
-            else:
-                t1 = time.monotonic()
-                if swap["state"] == "ready":
-                    took = hot.apply(home, source, swap_id=swap["id"])
-                elif shaders:
-                    took = hot.apply(home, source, refresh=True)
-                else:
-                    took = dict(ok=True)
-                if not took["ok"]:
-                    error = took["error"]
-                    put(tree, plan, 0)
-                    if took.get("loaded"):
-                        # (the new code is in: the old one goes in the same way)
-                        hot.build(source)
-                        undo = hot.link(home, source)
-                        if undo["state"] == "ready":
-                            hot.apply(home, source, swap_id=undo["id"])
-                    else:
-                        hot.apply(home, source, refresh=True)
-                    raise ValueError("The engine took it back out, its files are as they were: " + error)
-                swapped = time.monotonic() - t1
-        except (ValueError, OSError):
-            back()
-            raise
-        finally:
-            if swap["state"] != "needs a restart":
-                hold.unlink(missing_ok=True)
-        if swap["state"] == "needs a restart":
-            say(f"built in {built:.0f} s, restarting")
-            up = wait_serving(home, status["pid"], 400)
-            if not up:
-                back()
-                hold.unlink(missing_ok=True)
-                raise ValueError("The engine did not come up with this change. Its files are back as they were; start it again with "
-                                 "tools/one_engine.sh and read tools/one_engine.sh log.1 for the reason.")
+        answer = apply_plan(home, source, plan, say, restart)
         keep(taken)
-        answer = dict(state="joined", files=sorted(plan), build_s=round(built, 1), restarted=swap["state"] == "needs a restart", total_s=round(time.monotonic() - t, 1))
-        if swap["state"] == "ready":
-            answer.update(functions=swap["functions"], what=swap["what"], swap_s=round(swapped, 1), notes=swap.get("notes") or [])
-            if took.get("not_called"):
-                answer["notes"].append("in the engine, but not called yet (they run at start-up, in another view, or never again in this run): " + ", ".join(took["not_called"][:8]))
-            if swap.get("starts_up"):
-                answer["notes"].append("what these made when the game started stays as it was until a restart: " + ", ".join(swap["starts_up"][:8]))
         with open(home / "ab" / "joined.log", "a") as log:
             log.write(json.dumps(dict(time=time.strftime("%F %T"), worktree=str(root), since=since, **answer)) + "\n")
         return answer
+
+
+def apply_plan(home, source, plan, say=print, restart=False, on_restart=None):
+    """Apply exact source edits under the caller's Lock. Never write into a changed checkout."""
+    from . import hot, resident
+    status, current = engine(home)
+    if current != source:
+        raise ValueError("The engine is running from a different checkout.")
+    tree = source.parent
+    for name, (old, _) in plan.items():
+        if not name.startswith("native/") or not name.endswith((".rs", ".wgsl", "/Cargo.toml")):
+            raise ValueError(f"Unsupported source change: {name}")
+        path = source_path(tree, name)
+        if (path.read_bytes() if path.is_file() else None) != old:
+            raise ValueError(f"Engine file changed since planning: {name}")
+    if not plan:
+        return dict(state="nothing to join")
+    rust = {n: p for n, p in plan.items() if not n.endswith(".wgsl")}
+    host, module = split_rust(status, rust)
+    migration = None
+    shaders = {n: p for n, p in plan.items() if n.endswith(".wgsl")}
+    t = time.monotonic()
+    hold = home / "ab" / "hold"
+    held = False
+    took = None
+    try:
+        say(f"joining {len(plan)} files: " + ", ".join(Path(n).name for n in sorted(plan)[:12]))
+        put(tree, rust, 1)
+        # Validate both consumers of a changed contract before a host restart.
+        contract = status.get("resident") and any(path in host for path in resident.CONTRACT)
+        library = resident.build(home, source) if module or contract else None
+        done = hot.build(source) if host else None
+        if done and done.returncode:
+            raise ValueError("It does not build in the engine's tree, so nothing changed there:\n" + errors_of(done))
+        built = time.monotonic() - t
+        # Publishing a code swap immediately wakes the game, even while A/B jobs are held.
+        # Put the new shader texts in place before linking so the builders see a single version.
+        hold.touch()
+        held = True
+        idle(home)
+        if engine(home)[0]["pid"] != status["pid"]:
+            raise ValueError("The engine restarted during the build.")
+        put(tree, shaders, 1)
+        swap = dict(state="needs a restart", why=["this engine was built without tools/engine_build.sh"]) if not hot.ready(home) else \
+            hot.link(home, source) if host else dict(state="nothing changed")
+        if swap["state"] == "needs a restart" and not restart:
+            raise ValueError("This change cannot go into the running engine: " + "; ".join(swap["why"]) + ". Nothing changed there. "
+                             "Join it with --restart once the other sessions can spare the engine for about 100 s.")
+        stale(home, {n[len(SHADERS):] for n in shaders if n.startswith(SHADERS)}, code=bool(rust))
+        if swap["state"] == "needs a restart" and tree == home / "sync/engine":
+            from . import restart as managed
+            reason = "; ".join(swap["why"])
+            if on_restart:
+                on_restart(reason, built)
+            receipt = managed.request(home, status["pid"], reason)
+        elif swap["state"] == "needs a restart":
+            game.request_restart(home, os.urandom(16).hex())
+            say(f"built in {built:.0f} s, restarting")
+            if not wait_serving(home, status["pid"], 400):
+                raise ValueError("The engine did not come up with this change. Its files are back as they were; start it again with "
+                                 "tools/one_engine.sh and read tools/one_engine.sh log.1 for the reason.")
+        elif shaders or swap["state"] == "ready":
+            t1 = time.monotonic()
+            took = hot.apply(home, source, refresh=swap["state"] != "ready", swap_id=swap.get("id"))
+            if not took["ok"]:
+                raise ValueError("The engine took it back out, its files are as they were: " + took["error"])
+            swapped = time.monotonic() - t1
+        if library and swap["state"] != "needs a restart":
+            migration = resident.publish(home, status["pid"], library)
+    except game.RestoredPreviousBuild:
+        # The supervisor recovered the journal, rebuilt and restored the previous game.
+        raise
+    except BaseException:
+        put(tree, plan, 0)
+        if host:
+            restored = hot.build(source)
+            if restored.returncode:
+                raise ValueError("Could not rebuild the prior engine: " + errors_of(restored))
+        if took is not None:
+            # A refresh also sets loaded=true in eo-hot, but installed no Rust code.
+            # A resident migration can also fail after a successful host swap.
+            # Successful receipts carry ok, failed installs carry loaded.
+            undo_code = swap["state"] == "ready" and (took["ok"] or took.get("loaded"))
+            if undo_code:
+                undo = hot.link(home, source)
+                if undo["state"] != "ready":
+                    raise ValueError("Could not reload the previous code. The engine needs a restart.")
+            if not hot.apply(home, source, refresh=not undo_code, swap_id=undo["id"] if undo_code else None)["ok"]:
+                raise ValueError("Could not reload the previous pipelines. The engine needs a restart.")
+        raise
+    finally:
+        if held:
+            hold.unlink(missing_ok=True)
+    answer = dict(state="joined", files=sorted(plan), build_s=round(built, 1), restarted=swap["state"] == "needs a restart", total_s=round(time.monotonic() - t, 1))
+    if answer["restarted"] and tree == home / "sync/engine":
+        answer.update(restart_reason=reason, restoration=receipt, notes=[f"Restarted for {reason}"])
+    if swap["state"] == "ready":
+        answer.update(functions=swap["functions"], what=swap["what"], swap_s=round(swapped, 1), notes=swap.get("notes") or [])
+        if took.get("reused_pipelines"):
+            answer["reused_pipelines"] = True
+            answer["notes"].append("Patched Rust in the resident world and kept the GPU pipelines.")
+        if took.get("not_called"):
+            answer["notes"].append("in the engine, but not called yet (they run at start-up, in another view, or never again in this run): " + ", ".join(took["not_called"][:8]))
+        if swap.get("starts_up"):
+            answer["notes"].append("what these made when the game started stays as it was until a restart: " + ", ".join(swap["starts_up"][:8]))
+    if migration:
+        answer.update(resident=migration, reused_pipelines=not shaders and (not took or bool(took.get("reused_pipelines"))))
+        answer.setdefault("notes", []).append(
+            f"Gameplay migrated at frame {migration['frames']} without restarting the city or GPU device.")
+    return answer
 
 
 def stale(home, shaders, code=False):
@@ -729,6 +931,8 @@ def stale(home, shaders, code=False):
             dirs = [Path(job[s]["dir"]) for s in ("base", "new") if job[s].get("dir")]
             hit = sorted(s for s in shaders if any((d / s).is_file() for d in dirs))
             hit += ["Rust code"] * (code and any(job[s].get("code") for s in ("base", "new")))
+            if job["name"].startswith("sync-"):
+                hit.append("shared generation")
             if not hit:
                 continue
             out = Path(home) / "ab" / "out" / job["name"]

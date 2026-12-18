@@ -21,6 +21,8 @@ def build(native, side=False):
     """Build the engine: its own build, or (`side`) one whose code only an A/B side runs."""
     native = Path(native)
     env = dict(os.environ, RUSTFLAGS="-C llvm-args=-aarch64-enable-global-merge=false", CARGO_INCREMENTAL="1")
+    if native.parts[-3:] == ("sync", "engine", "native"):
+        env["EO_RESIDENT_HOST"] = "1"
     if side:
         # (a folder of its own, so that a restart never starts a side's build; the first is a clone: no time, no space)
         target = native / "target/side"

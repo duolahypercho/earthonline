@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import os
 import shlex
 import shutil
@@ -202,6 +203,56 @@ def request_restart(home, actor):
                 note="The game saves its state, exits, starts the newest binary and restores. Poll earth_status; a new launch id means done.")
 
 
+class RestoredPreviousBuild(ValueError):
+    """The supervisor has already rolled back a rejected boot."""
+
+
+def save_scene(home, status, automatic=False):
+    from . import restart
+    if automatic and (why := restart.blocked(status)):
+        raise restart.Deferred(why)
+    snap = {k: status.get(k) for k in ("values", "player", "camera", "placement_m", "revision")}
+    player = snap["player"] or {}
+    feet = player.get("feet", [])
+    if (not snap["values"] or not isinstance(feet, list) or len(feet) != 3 or
+            not all(isinstance(x, (float, int)) and math.isfinite(x)
+                    for x in [*feet, player.get("yaw"), player.get("pitch", 0)])):
+        raise ValueError("No complete scene and player pose to restore")
+    snap["saved"] = time.time()
+    tmp = home / "restart-snapshot.tmp"
+    tmp.write_text(json.dumps(snap, allow_nan=False))
+    os.replace(tmp, home / "restart-snapshot.json")
+    return snap
+
+
+def verify_scene(snap, after):
+    """Reject a launch that presented a frame but discarded the saved state."""
+    fields = after["values"]
+    # Allow the clock to tick through midnight during the first few frames.
+    def matches(key, saved):
+        if key not in fields:
+            return False
+        if key == "hour":
+            return abs(math.remainder(saved - fields[key], 24)) < 1 / 60
+        return fields[key] == saved
+
+    lost = [key for key, value in snap["values"].items()
+            if not matches(key, value)]
+    if lost:
+        raise ValueError("Scene fields not restored: " + ", ".join(sorted(lost)))
+    # The on-foot controller can settle onto the ground after a teleport.
+    previous, current = snap["player"], after.get("player") or {}
+    feet = current.get("feet") or []
+    if previous.get("mode") == "OnFoot" and (
+            current.get("mode") != "OnFoot" or len(feet) != 3
+            or math.dist(feet, previous["feet"]) > 0.25
+            or any(key in previous and (key not in current or
+                   abs(math.remainder(previous[key] - current[key], math.tau)) > 1e-5)
+                   for key in ("yaw", "pitch"))
+            or previous.get("first_person", False) != current.get("first_person", False)):
+        raise ValueError("Player or camera pose not restored")
+
+
 class Supervisor:
     """Opt-in (--live-restart): keep one shared game alive across Rust rebuilds.
 
@@ -215,6 +266,7 @@ class Supervisor:
         self.actor = os.urandom(16).hex()
         self.snapshot = home / "restart-snapshot.json"
         self.proc = None
+        self.managed = binary == home / "sync/engine/native/target/release/eo-app"
 
     def stamp(self):
         try:
@@ -229,6 +281,10 @@ class Supervisor:
             env["EO_LIVE_RESUME"] = str(self.snapshot)
         self.built = self.stamp()
         from . import hot
+        if self.managed and (self.binary.parents[2] / "eo-app/src/play/resident/kernel.rs").is_file():
+            from . import resident
+            library = resident.build(self.home, self.binary.parents[2])
+            env["EO_RESIDENT_MODULE"] = library.stem
         try:
             hot.start(self.home, self.binary.parents[2])
         except (OSError, ValueError) as exc:
@@ -237,6 +293,7 @@ class Supervisor:
         self.launch = f"{time.time_ns():x}"
         tmp = self.home / "launch.json.tmp"
         tmp.write_text(json.dumps(dict(launch=self.launch, pid=self.proc.pid, binary=str(self.binary),
+                                       supervisor_pid=os.getpid(), sync_restart=self.managed,
                                        binary_mtime_ns=self.built and self.built[0], supervised=True,
                                        started=time.time())))
         os.replace(tmp, self.home / "launch.json")
@@ -251,16 +308,10 @@ class Supervisor:
                     raise
                 time.sleep(0.25)
 
-    def save(self):
+    def save(self, automatic=False):
         # (an A/B job holds the game for up to five minutes: it ends first, the queue waits for the new launch)
         status = self.ask("earth_status", {}, 330)
-        snap = {k: status.get(k) for k in ("values", "player", "camera", "placement_m", "revision")}
-        snap["values"] = {k: v for k, v in (snap["values"] or {}).items() if k != "panel"}
-        snap["saved"] = time.time()
-        tmp = self.snapshot.with_suffix(".tmp")
-        tmp.write_text(json.dumps(snap))
-        os.replace(tmp, self.snapshot)
-        return snap
+        return save_scene(self.home, status, automatic)
 
     def stop(self):
         self.proc.terminate()
@@ -272,7 +323,7 @@ class Supervisor:
 
     def restore(self, snap):
         status = self.ask("earth_status", {}, 600)
-        changes = {k: v for k, v in snap["values"].items() if status["values"].get(k, v) != v}
+        changes = {k: v for k, v in snap["values"].items() if k not in status["values"] or status["values"][k] != v}
         keys = sorted(changes)
         revision = status["revision"]
         for i in range(0, len(keys), 64):
@@ -280,7 +331,13 @@ class Supervisor:
             reply = self.ask("earth_apply", dict(revision=revision, request=f"restart-{self.launch}-{i}", changes=part), 10)
             revision = reply["revision"]
         self.ask("earth_frame", {}, 30)
-        return self.ask("earth_status", {}, 10), len(changes)
+        after = self.ask("earth_status", {}, 10)
+        verify_scene(snap, after)
+        if self.managed:
+            from . import hot
+            if not hot.ready(self.home):
+                raise ValueError("Restarted game did not initialize its live patch runtime")
+        return after, len(changes)
 
     def restart(self, reason):
         # No A/B job starts until the new game has its state back (the queue waits).
@@ -292,9 +349,10 @@ class Supervisor:
         finally:
             hold.unlink(missing_ok=True)
 
-    def swap(self, reason):
+    def swap(self, reason, snap=None):
         t0 = time.monotonic()
-        snap = self.save()
+        if snap is None:
+            snap = self.save()
         t1 = time.monotonic()
         self.stop()
         t2 = time.monotonic()
@@ -309,19 +367,33 @@ class Supervisor:
         with open(self.home / "restart.log", "a") as log:
             log.write(json.dumps(entry) + "\n")
         print("Earth live restart " + json.dumps(entry), flush=True)
+        return entry
 
     def run(self):
         request_file = self.home / "restart.request"
         request_file.unlink(missing_ok=True)
-        self.start(resume=os.environ.get("EO_LIVE_RESUME_AT_START") == "1" and self.snapshot.is_file())
+        resume = os.environ.get("EO_LIVE_RESUME_AT_START") == "1" and self.snapshot.is_file()
+        self.start(resume=resume)
         seen, since = self.built, None
         try:
+            if resume:
+                try:
+                    self.restore(json.loads(self.snapshot.read_text()))
+                finally:
+                    (self.home / "ab/hold").unlink(missing_ok=True)
             while True:
                 time.sleep(0.5)
                 if self.proc.poll() is not None:
                     return self.proc.returncode
                 reason = None
+                if self.managed and (self.home / "sync/restart.request").exists():
+                    from . import restart
+                    restart.serve(self)
+                    seen = self.built
+                    continue
                 if request_file.exists():
+                    if self.managed and (self.home / "sync/transaction.json").exists():
+                        continue
                     request_file.unlink(missing_ok=True)
                     reason = "request"
                 elif self.rebuild_on_change:

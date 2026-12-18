@@ -3,7 +3,8 @@
 Use `tools/earth_perf_mcp.py` on macOS or Linux with Python 3.9 or newer.
 Each harness starts its own stdio adapter. All worktrees on the same Mac
 share a queue, one running game and a cursor into its performance log.
-A tool call cannot launch a game, build a checkout or execute a shell.
+The owner starts the game. The shared watcher and A/B jobs can compile
+Rust from local worktrees. Use trusted local checkouts only.
 The game listens on a Unix socket in an owner-only directory.
 
 **Connect a harness.** Configure an MCP stdio server with command
@@ -24,9 +25,179 @@ and expected preview buffer bytes. It cannot validate geometry or
 measure GPU time. For a live measurement see
 [Benchmark a worktree preview](#benchmark-a-worktree-preview).
 
-**Start one game.** Run from `native/` in the worktree whose build
-you want everyone to see. Set `EO_RUN_WRAPPER` to your local game launcher
-on machines that schedule GPU work. Use that same wrapper for the worker.
+### Automatic worktree sync
+
+From `native/` on the shared Mac, start the engine once. Subsequent
+sessions can edit in their own registered Git worktrees without connecting
+an adapter or running a command.
+
+```sh
+tools/one_engine.sh
+tools/one_engine.sh status
+```
+
+The first launch creates a detached worktree under
+`~/.cache/earth-online/performance/sync/engine`, builds it with
+`tools/engine_build.sh`, then starts the game and one watcher. It pins the
+local `origin/main` if that contains local `main`, otherwise local `main`.
+The pin survives restarts, keeping the baseline and the incremental build
+and world caches stable. The game uses the primary checkout's optional
+`external/` assets. The watcher makes no commits or edits in developer
+worktrees. Keep the managed worktree private to the launcher.
+
+Use `--hidden` for an offscreen game, `tools/one_engine.sh log` for launch
+diagnostics and `tools/one_engine.sh stop` to end the shared session. Set
+`EO_PERF_HOME` to use another private state directory and pass that same
+directory to each adapter with `--home`. Set `EO_RUN_WRAPPER` for your local
+launcher. The default on this Mac is the shared GPU scheduler.
+
+**Which edits go live?** The watcher discovers the main checkout, new Git
+worktrees, and active branches including detached sessions. A checkout
+with edits or divergent commits in the 15 minutes before startup is
+considered active. Older worktrees are probed in rotation over 20 seconds.
+The bench bot, the managed checkout and the legacy `engine-live` checkout
+are excluded. Active membership persists through restarts. To include an
+older branch immediately or withdraw an experiment, edit
+`sync/worktrees.json` under the state directory. Use absolute registered
+paths. Exclusion wins.
+
+```json
+{"include":["/path/to/session-a"],"exclude":["/path/to/session-b"]}
+```
+
+Each session is one worktree. Its input includes committed, staged,
+unstaged and new runtime files relative to its merge base with the pin.
+Two stable reads coalesce saves. The watcher merges edits to Rust sources
+and WGSL under `native/eo-*/src/` and can swap existing vehicle GLBs in
+`public/assets/vehicles/`. It builds incrementally in one persistent Cargo
+target and swaps compatible code while the city stays loaded. A revert,
+exclusion or removed worktree withdraws its contribution. Conflicts and
+failed builds leave the last successful contribution in place. Other sessions can
+continue. World data, build scripts, other assets and the benchmark driver
+(`bench.rs` and `bench/lab.rs`) appear under `skipped`. The same driver
+times every side. Its file hashes appear in the report. Loading-time
+code may only take effect on restart.
+
+**What stays in memory?** An in-process Rust patch keeps the city, simulation,
+device and GPU allocations live. For a managed save confined to Rust code in
+`eo-app` (outside the benchmark driver), `eo-player`, `eo-audio`, `eo-net`,
+`eo-server` or `eo-ui`, the linker also lets the game retain the current GPU
+pipelines. It checks the entire transaction. Shader edits, renderer dependencies
+and unrecognized inputs still go through the pipeline builders. The host writes
+`reused_pipelines` in `hot/applied.json` after installing the code. A/B runs
+can switch CPU functions independently of their pipeline set.
+
+The layout check ignores visibility changes and optional trailing commas on
+fields and variants. A true process exit releases the old heap and GPU device.
+The next game reads compatible cooked data from disk. The lawn cache treats
+equivalent hardscape draw orders alike and keeps terrain order significant.
+Park variants share verified glTF data and materials within each model load.
+
+### Persistent engine host
+
+The managed Apple silicon engine keeps the loaded city, GPU device,
+pipelines, simulation, player, cameras and editor. It calls one independently
+compiled Rust library on the play thread. The regular release build calls
+the same functions directly. These files under `native/` can change together.
+
+| File | What can change without restarting |
+| --- | --- |
+| `eo-app/src/play/resident/gameplay.rs` | Private `Gameplay` fields, heap allocations and frame accounting |
+| `eo-app/src/play/resident/camera.rs` | Fly movement and walking focus |
+| `eo-render/src/view_detail/predict.rs` | Camera turn prediction for detail streaming |
+| `eo-app/src/play/resident/world.rs` | Street tile prefetch and water contacts |
+| `eo-player/src/momentum/physics.rs` | Walking acceleration, braking and response to blocked movement |
+| `eo-app/src/play/resident/kernel.rs` | Implementation of the ten hooks in the v2 interface |
+
+For a save confined to those files the watcher compiles a small library
+with `rustc`. It reuses builds keyed by source, compiler and flags. Between
+frames the new library must restore the current frame counters and pass a
+short movement trace before it can take over. Each view, player and world
+keeps its own history in the host. The library reconstructs its private
+types from these records on each call. Each library destroys its own
+instance before its handle is released. A compile error, incompatible
+header or failed restore leaves the prior generation live.
+
+Initialize new fields when restoring private types. Only values represented
+in `abi.rs` and `world_abi.rs` carry over. Keep hooks synchronous. Keep Rust
+references, allocator ownership, callbacks and threads inside their
+generation. These are trusted local builds. A native crash or abort inside
+a hook can end the host.
+
+Read `earth_sync_status.resident` for the process and generation. After a
+swap it includes the previous generation, counters, `migration_us` (load
+and state validation, excluding compilation) and the process-local
+identities of the GPU device, scene buffers, city and collision data.
+Compare those with `earth_status.resident.resources` after the next host
+check. The field is temporarily null until that check (normally within
+100 ms of play). Live hook counts appear under `resident.calls`.
+
+For module comparisons, `resident_replay` times a scripted camera turn
+and walk, including world prefetch, water and collision feedback, on
+separate copies of the same state in A B B A order. Each sample reports
+nanoseconds per iteration. Timed scene segments select each side's code
+for the hooks they exercise and restore the live prediction histories.
+When the pin predates this interface the combined job can compare the last
+two library generations. The coverage warning identifies this comparison.
+
+### Host layout changes
+
+When a layout belongs to the persistent host, including the world, player,
+renderer or shared ABI, the watcher uses the binary it just built.
+The old game keeps running during compilation. The supervisor waits for the
+current benchmark, holds new jobs, saves the scene and restarts the game in
+the same launch slot. This reloads the city and interrupts live requests.
+The watcher accepts the new worktrees after the replacement game presents
+a frame, verifies the editor fields and player pose and has a live patch
+runtime. It reinstalls the accepted vehicle models. If the replacement fails to start or restore,
+the supervisor restores the previous source files and tries the previous
+build with the original scene. An invalidated benchmark gets an explicit
+failure and can be resubmitted.
+
+`earth_sync_status` shows `restarting`, the reason and build time, then
+`last_restart` with the restoration time and position error. The on-foot
+snapshot includes position, yaw, pitch, first-person mode, field of view, time, weather,
+lighting, switches, objects and point lights. A recording, pause or photo
+mode, the fly camera, boarding, a vehicle, swimming, or a train or lift ride
+can make a session `deferred`.
+The watcher retries when the scene is resumable. An activated vehicle can
+keep the scene deferred for the rest of that game. Traffic history, undo
+history and GPU baseline pins are local to a process. Connected adapters
+reapply their watch lists on their next game request. Check for
+`watch_restore_error` and read the new preview generation before capturing.
+To recover the last saved scene after a stopped launch, use
+`tools/one_engine.sh --resume`.
+
+**Read the cost.** Use `earth_sync_status` or `tools/one_engine.sh status`.
+After five quiet seconds, the watcher runs the combined result and each
+worktree alone against the same pinned sources, using the live engine's
+two-round `kit_street` A/B job. A single worktree shares its combined
+result. Check the revision, live files, errors and warnings alongside
+the GPU and main-thread times. The report links to the original job.
+Completed comparisons are saved by revision in `sync/reports/`.
+If restoring the pinned Rust layout would require another restart,
+the report gives the actual combined frame time and compares compatible
+sessions by removing their changes one at a time. For a session that changed
+the layout, it reports its absolute time with the other worktrees removed.
+With two worktrees this is already the base side of the other comparison.
+If multiple worktrees require incompatible layouts, an isolation that
+would require another restart is marked `not measured`.
+An edit can wait for an in-flight comparison to finish. The next accepted
+revision replaces the prior schedule. Use `earth_sync_retry` or
+`python3 -I tools/earth_sync.py retry` to retry blocked edits and remeasure.
+
+The game cannot swap vehicle models and compiled pipelines in the same
+A/B job. For a mixed scene it reports combined timing only and compares
+the scene with and without each session where possible. A session that
+itself mixes the two cannot be isolated this way. Live timings cover the
+code the game actually ran at the current settings. Release gates still
+use the release build and the repository's matched captures and benches.
+
+### Manual launch
+
+For a prebuilt host with manual joins use `tools/one_engine.sh --no-sync`.
+For the standalone preview server, run from `native/` in the worktree
+whose build you want everyone to see. Use the same wrapper for the worker.
 
 ```sh
 cargo build --release
@@ -159,7 +330,7 @@ the game, its traffic and its camera are put back after each one.
   in memory holds values of the old layout. Statics keep their values.
 - The answer says which changed functions ran. Code that only runs while the
   city loads, and boxed closures made before the swap, stay the old ones.
-- `earth_ab.py --join` makes a change part of the engine for everyone, also
+- On a manual host, `earth_ab.py --join` makes a change part of the engine for everyone, also
   while it runs. Put it behind a toggle that is off
   (`eo_render::lab::toggle_bool("my_change", false)`): what is on by default
   moves everyone's base. A failed build, or pipelines that do not build with
@@ -177,7 +348,7 @@ the game, its traffic and its camera are put back after each one.
   go the same way, a library at a time: the whole agent library is cooked again
   with them in place (a few seconds, worker threads), its renderer is built
   between two frames before the job, and a side is drawn by swapping the two
-  complete sets; the traffic is the same on both sides. `--keep` leaves the new
+  complete sets; the traffic is the same on both sides. On a manual host `--keep` leaves the new
   side's set as the engine's own after the job (until it restarts). Models of
   the props and trees library still need a restart; the answer names them as
   NOT measured.
@@ -187,9 +358,9 @@ the game, its traffic and its camera are put back after each one.
 - `proves_ms` is the smallest change a job's runs can prove. Run a verdict just
   past it a second time.
 
-#### Restart on a Rust rebuild (opt-in)
+#### Restart on a Rust rebuild with a manual host
 
-For Rust changes the running engine refuses (above). Start the shared game under a supervisor
+Automatic sync already runs a supervisor. For a manual host, start a supervisor
 that runs one worktree's `target/release/eo-app` (flags before `--play`):
 
 ```sh
@@ -204,9 +375,9 @@ player feet and yaw; camera) to `restart-snapshot.json`, stops the game,
 starts the new binary with `EO_LIVE_RESUME` pointing at the snapshot (the
 player lands on the saved feet and yaw on the first frame), re-applies
 the changed editor fields and waits for one frame. Each restart appends
-its timings to `restart.log`. Other sessions keep working: their next
-reply carries `launch_changed`; refresh `earth_status` and re-watch
-previews. A driven car is not restored, the player stands at its spot.
+its timings to `restart.log`. The next reply carries `launch_changed`.
+Refresh `earth_status` and the preview generation. A manual restart while
+driving places the player on foot at the car's position.
 The new process queues in `EO_RUN_WRAPPER` again like any launch.
 
 #### Hot reload from separate worktrees

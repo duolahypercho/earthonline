@@ -82,8 +82,9 @@ TOOLS = {t["name"]: t for t in (
          frames={"type": "integer", "minimum": 10, "maximum": 400}, rounds={"type": "integer", "minimum": 1, "maximum": 20},
          capture_frames={"type": "integer", "minimum": 8, "maximum": 600},
          null_test={"type": "boolean", "description": "Allow two equal sides, to see the engine's own noise"}, wait_s=AB_WAIT),
-    tool("earth_sync_status", "Read the shared engine state and the latest PR and nightly release checks."),
     tool("earth_ab_status", "State or answer of an earth_ab job.", ("wait_s",), job=ID, wait_s=AB_WAIT),
+    tool("earth_sync_status", "Read the shared engine's pinned commit, live worktrees, conflicts, skipped files, live comparisons and PR and nightly release checks."),
+    tool("earth_sync_retry", "Ask the running shared engine to retry blocked changes and repeat the worktree comparisons."),
     tool("earth_benchmark_inventory", "Instant GLB scene counts, material modes and preview buffer estimate. No game or launch slot required. Relative file in the adapter's checkout. Use earth_watch and earth_benchmark_asset for GPU timings.", file=FILE),
     trial("asset", "Time one watched GLB or texture card against an empty pass in the live game. Zero-based model defaults to 0.", model=MODEL),
     trial("selection", "Time watched models together against an empty pass. Defaults to all. Shared geometry and maps count once in memory.",
@@ -169,9 +170,9 @@ def call(db, home, actor, name, args):
     props = schema["properties"]
     if not isinstance(args, dict) or args.keys() - props.keys() or set(schema["required"]) - args.keys():
         raise ValueError("Use only the arguments in the tool schema")
-    if name == "earth_sync_status":
-        from earth_perf import worker
-        return worker.status(home)
+    if name in ("earth_sync_status", "earth_sync_retry"):
+        from earth_perf import sync_client
+        return sync_client.status(home) if name == "earth_sync_status" else sync_client.retry(home)
     if name.startswith("earth_ab"):
         try:
             wait_s = min(600, max(0, float(args.get("wait_s", 60))))
@@ -196,22 +197,41 @@ def call(db, home, actor, name, args):
             valid = isinstance(value, str) and p["minLength"] <= len(value) <= p["maxLength"]
         if not valid:
             raise ValueError(f"Invalid {key}")
+    if name.startswith("earth_") and (Path(home) / "sync/restart.active").is_file():
+        raise ValueError("Restoring the shared scene. Check earth_sync_status before retrying.")
     if name == "earth_restart":
         return game.request_restart(home, actor)
     if name.startswith("earth_"):
-        value = call_game(db, home, actor, name, args)
         launch = (game.launch_id(home) or {}).get("launch")
+        prior_watch = WATCHES.get(actor)
+        if name == "earth_watch" and "worktree" not in args:
+            args = dict(args, worktree=game.worktree())
+        watch_error = None
+        if prior_watch and launch and prior_watch[0] != launch and name not in ("earth_watch", "earth_unwatch"):
+            try:
+                game.request(home, actor, "earth_watch", prior_watch[1])
+                WATCHES[actor] = (launch, prior_watch[1])
+            except (OSError, ValueError) as exc:
+                watch_error = str(exc)
+        value = call_game(db, home, actor, name, args)
+        if name == "earth_watch":
+            WATCHES[actor] = (launch, args)
+        elif name == "earth_unwatch":
+            WATCHES.pop(actor, None)
         if launch and isinstance(value, dict):
+            if watch_error:
+                value["watch_restore_error"] = watch_error
             prior = LAUNCHES.setdefault(actor, launch)
             if prior != launch:
                 LAUNCHES[actor] = launch
                 value["launch_changed"] = dict(previous=prior, current=launch,
-                                               note="The game restarted on a new build. Refresh earth_status and re-watch previews.")
+                                               note="The game restarted. Refresh earth_status and preview generations. Pin any GPU baseline again.")
         return value
     return call_other(db, home, actor, name, args)
 
 
 LAUNCHES = {}
+WATCHES = {}
 
 
 def call_game(db, home, actor, name, args):
@@ -293,6 +313,8 @@ def serve(db, home):
     try:
         return serve_client(db, home, actor, watched)
     finally:
+        WATCHES.pop(actor, None)
+        LAUNCHES.pop(actor, None)
         if watched[1]:
             try:
                 game.request(home, actor, "earth_record_cancel", {})
