@@ -4544,6 +4544,7 @@ impl Renderer {
             && resolve.is_none()
             && active_depth.texture().usage().contains(wgpu::TextureUsages::TEXTURE_BINDING)
             && active_depth.texture().sample_count() == 1;
+        let mut skin_timed = false;
         if rt_eligible {
             if let Some(scene) = &self.rt_scene {
                 scene.sync_interior_scale(&self.look); // (`--interior-pbr`) the practicals at the hour (nothing without them)
@@ -4556,12 +4557,16 @@ impl Renderer {
                     if let Some(a) = self.agents.get() {
                         scene.sync_agents_from(a, eye);
                         // (`--rt-scene-match`) the nearest people and animals posed as drawn; else as before.
-                        scene.skin_people(enc, a, eye);
+                        scene.skin_people(enc, a, eye, lts);
+                        skin_timed = true;
                     }
                     scene.sync_dynamic_lights(enc, self.agents.get(), eye, &self.look);
                     scene.update(enc, eye);
                 }
             }
+        }
+        if !skin_timed {
+            lighting::empty_span(enc, lts, lighting::Q_RT_SKIN, "rt-skin (off)");
         }
         let rt = match (&self.rt_scene, &self.rt_composite) {
             (Some(s), Some(c)) if rt_eligible && s.live() => {
@@ -5291,7 +5296,9 @@ impl Renderer {
         if let Some(m) = samples { m.capture(enc, "scene", &hdr); }
         self.look.encode_ao(enc, active_depth, &hdr, ts); // surfaces
         if let (Some(f), Some(rc), Some((scene, _, _))) = (&self.light_field, &self.radiance_cache, &rt) {
-            f.encode(enc, scene, rc.sample_bind_group(), &self.look, active_depth); // (`--light-field`) the cache into the occlusion target
+            f.encode(enc, scene, rc.sample_bind_group(), &self.look, active_depth, lts); // (`--light-field`) the cache into the occlusion target
+        } else {
+            lighting::empty_span(enc, lts, lighting::Q_LIGHT_FIELD, "light-field-feed (off)");
         }
         if let (Some(c), Some((scene, _, _))) = (&self.rt_contact, &rt) {
             c.encode(enc, scene, &self.look, active_depth); // (`--rt-contact`) the traced near field into the occlusion target

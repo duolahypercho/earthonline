@@ -116,18 +116,20 @@ impl LightField {
     /// Rewrite the occlusion target `encode_ao` wrote this frame from the radiance cache (call
     /// right after it, before `--rt-contact`'s fold). Does nothing when the target or the
     /// scene is not there.
-    pub fn encode(&self, enc: &mut wgpu::CommandEncoder, scene: &RtScene, rc_bg: &wgpu::BindGroup, look: &crate::look::LookGpu, depth: &wgpu::TextureView) {
+    pub fn encode(&self, enc: &mut wgpu::CommandEncoder, scene: &RtScene, rc_bg: &wgpu::BindGroup, look: &crate::look::LookGpu, depth: &wgpu::TextureView, lts: crate::lighting::Ts<'_>) {
         let mut guard = self.state.lock().unwrap();
         let st: &mut State = &mut guard;
         let dt = depth.texture();
         let usable = dt.sample_count() == 1 && dt.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING) && dt.format() == crate::DEPTH_FORMAT;
         let views = look.ao_target_views().filter(|_| usable && scene.live() && self.share > 0.0);
         let (Some((ao_view, _)), Some((_, eye, _, _))) = (views, look.current_camera()) else {
+            crate::lighting::empty_span(enc, lts, crate::lighting::Q_LIGHT_FIELD, "light-field-feed (idle)");
             return;
         };
         let at = ao_view.texture();
         let size = (at.width(), at.height());
         if at.format() != AO_FORMAT || !at.usage().contains(wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::STORAGE_BINDING) {
+            crate::lighting::empty_span(enc, lts, crate::lighting::Q_LIGHT_FIELD, "light-field-feed (no target)");
             return;
         }
         if st.src.as_ref().map(|(s, _)| *s) != Some(size) {
@@ -167,7 +169,7 @@ impl LightField {
         self.queue.write_buffer(&self.uni_buf, 0, bytemuck::bytes_of(&u));
         enc.copy_texture_to_texture(at.as_image_copy(), src.texture().as_image_copy(), wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 });
         {
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("light-field-feed"), timestamp_writes: None });
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("light-field-feed"), timestamp_writes: crate::lighting::compute_writes(lts, crate::lighting::Q_LIGHT_FIELD) });
             pass.set_pipeline(&self.feed);
             pass.set_bind_group(0, scene.bind_group(), &[]);
             pass.set_bind_group(1, &st.frame_bg.as_ref().unwrap().1, &[]);

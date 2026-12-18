@@ -462,14 +462,15 @@ impl RtSkinGpu {
     }
 
     /// Poses `picks` into their slots (before the frame's BLAS builds, in the same encoder).
-    pub fn dispatch(&self, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, picks: &[SkinPick]) {
+    pub fn dispatch(&self, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, picks: &[SkinPick], lts: crate::lighting::Ts<'_>) {
         if picks.is_empty() {
+            crate::lighting::empty_span(enc, lts, crate::lighting::Q_RT_SKIN, "rt-skin (idle)");
             return;
         }
         let jobs: Vec<SkJobGpu> = picks.iter().map(|p| SkJobGpu::new(p, &self.layout)).collect();
         queue.write_buffer(&self.jobs, 0, bytemuck::cast_slice(&jobs));
         let work = picks.iter().map(|p| p.key.vcount.max(p.key.index_count)).max().unwrap_or(0);
-        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("rt-skin"), timestamp_writes: None });
+        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("rt-skin"), timestamp_writes: crate::lighting::compute_writes(lts, crate::lighting::Q_RT_SKIN) });
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bg0, &[]);
         pass.set_bind_group(2, &self.bg2, &[]);

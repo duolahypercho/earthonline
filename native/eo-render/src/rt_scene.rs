@@ -2512,9 +2512,10 @@ impl RtScene {
     /// `sync_people_from`: the nearest within their skinned band posed by the skin pass (into
     /// `enc`, before `update`), everyone else at the quantized pose as before. Without the skin
     /// pass (not attached) it is `sync_people_from`.
-    pub fn skin_people(&self, enc: &mut wgpu::CommandEncoder, agents: &crate::agents::AgentsGpu, eye: Vec3) {
+    pub fn skin_people(&self, enc: &mut wgpu::CommandEncoder, agents: &crate::agents::AgentsGpu, eye: Vec3, lts: crate::lighting::Ts<'_>) {
         let Some(skin) = self.skin.get() else {
             self.sync_people_from(agents, eye);
+            crate::lighting::empty_span(enc, lts, crate::lighting::Q_RT_SKIN, "rt-skin (off)");
             return;
         };
         let picks = if eye.y > RT_OVERVIEW_SKIP_ALT_M {
@@ -2526,7 +2527,7 @@ impl RtScene {
             let src = agents.rt_skin_inputs().map(|i| i.sources);
             src.map_or_else(Vec::new, |src| crate::rt_match::select(eye, &cands, src, &skin.layout, t.ped_radius, t.cre_radius))
         };
-        skin.dispatch(&self.queue, enc, &picks);
+        skin.dispatch(&self.queue, enc, &picks, lts);
         let skip: Vec<u32> = picks.iter().map(|p| p.agent).collect();
         {
             let mut st = self.state.lock().unwrap();

@@ -14,7 +14,7 @@
 use std::sync::Mutex;
 
 /// Timestamps the lighting hooks write per frame: begin/end pairs.
-pub const QUERIES_PER_FRAME: u32 = 42;
+pub const QUERIES_PER_FRAME: u32 = 46;
 /// The far sun shadow map (`far_shadow`).
 pub const Q_FAR_SHADOW: u32 = 0;
 /// The ambient volume's uploads (`ambient`).
@@ -60,8 +60,12 @@ pub const Q_RT_PRE_VEL: u32 = 36;
 pub const Q_RT_GLASS: u32 = 38;
 /// Native Apple MetalFX Temporal Scaler (`metalfx`, `--metalfx`).
 pub const Q_METALFX: u32 = 40;
+/// The light field's feed into the occlusion target (`light_field`, `--light-field`).
+pub const Q_LIGHT_FIELD: u32 = 42;
+/// The posed people and animals for the traced scene (`rt_match`, `--rt-scene-match`).
+pub const Q_RT_SKIN: u32 = 44;
 /// Every pass and its slot, in slot order (the bench's `lighting_passes_ms` names).
-pub const PASSES: [(&str, u32); 21] = [
+pub const PASSES: [(&str, u32); 23] = [
     ("far_shadow", Q_FAR_SHADOW),
     ("ambient_upload", Q_AMBIENT_UPLOAD),
     ("probe_grid", Q_PROBE_GRID),
@@ -83,6 +87,8 @@ pub const PASSES: [(&str, u32); 21] = [
     ("rt_pre_vel", Q_RT_PRE_VEL),
     ("rt_glass", Q_RT_GLASS),
     ("metalfx", Q_METALFX),
+    ("light_field", Q_LIGHT_FIELD),
+    ("rt_skin", Q_RT_SKIN),
 ];
 
 /// This frame's lighting timestamps: the set and its first slot for this frame.
