@@ -72,50 +72,54 @@ fn cache_use() -> Option<CacheUse> {
     USE.lock().unwrap().clone().filter(|c| c.dir.is_some())
 }
 
-/// A digest of what the build reads of the scene, object by object in order
-/// (each object on some core, then the objects' digests in order): a terrain
-/// chunk's record and its vertices; a hardscape object's record and the
-/// positions of its triangles' corners (through its indices). Not the objects
-/// the build skips, nor where anything sits in the buffers (`first_index`,
-/// `base_vertex`), so a change to other geometry, or the order the buffers
-/// were packed in, keeps the key.
+/// Keep terrain in submission order: later patches can replace earlier chunks.
+/// Pass C only ORs mask bits, so the ordering of its objects and triangles
+/// cannot change the result. Hash their inputs independently of draw order,
+/// vertex packing, material slots and LOD group allocation.
 fn scene_digest(objects: &[GpuObject], vertices: &[Vertex], indices: &[u32], photoreal: bool) -> [u8; 32] {
-    // the record without where it sits in the buffers
-    let record = |h: &mut Sha256, tag: u8, o: &GpuObject| {
-        let GpuObject { min, index_count, max, first_index: _, base_vertex: _, kind, copy, material, lod_group, lod_role, far_first_index: _, far_index_count } = *o;
-        h.update([tag]);
-        h.update(bytemuck::cast_slice::<f32, u8>(&[min, max].concat()));
-        for v in [index_count, kind, copy, material, lod_group, lod_role, far_index_count] {
-            h.update(v.to_le_bytes());
-        }
-    };
-    let one = |o: &GpuObject| -> Option<[u8; 32]> {
-        let mut h = Sha256::new();
+    #[derive(Clone, Copy)]
+    enum Input {
+        Terrain([u8; 32]),
+        Hardscape([u8; 32]),
+    }
+    let one = |o: &GpuObject| -> Option<Input> {
         if super::reads_as_terrain(o, vertices.len()) {
-            record(&mut h, 1, o);
             let bv = o.base_vertex as usize;
-            h.update(bytemuck::cast_slice(&vertices[bv..bv + super::CHUNK_VERTS]));
-        } else if super::reads_as_hardscape(o, photoreal) {
-            record(&mut h, 2, o);
-            let first = (o.first_index as usize).min(indices.len());
-            let end = first.saturating_add(o.index_count as usize).min(indices.len());
-            let mut pos = Vec::with_capacity((end - first) * 12);
-            for &ix in &indices[first..end] {
-                let v = o.base_vertex as i64 + ix as i64;
-                match usize::try_from(v).ok().and_then(|v| vertices.get(v)) {
-                    Some(v) => pos.extend_from_slice(bytemuck::cast_slice(&v.pos)),
-                    None => pos.extend_from_slice(&[0xff; 12]),
-                }
-            }
-            h.update(&pos);
-        } else {
+            let bytes = bytemuck::cast_slice::<_, u8>(&vertices[bv..bv + super::CHUNK_VERTS]);
+            return Some(Input::Terrain(Sha256::digest(bytes).into()));
+        }
+        if !super::reads_as_hardscape(o, photoreal) {
             return None;
         }
-        Some(h.finalize().into())
+        let first = (o.first_index as usize).min(indices.len());
+        let end = first.saturating_add(o.index_count as usize).min(indices.len());
+        let corner = |ix: u32| {
+            let v = usize::try_from(o.base_vertex as i64 + ix as i64).ok()?;
+            Some(vertices.get(v)?.pos.map(f32::to_bits))
+        };
+        let mut triangles = Vec::with_capacity((end - first) / 3);
+        for t in indices[first..end].chunks_exact(3) {
+            // Pass C skips incomplete or invalid triangles. Preserve corner order
+            // within each triangle for the floating-point height and edge tests.
+            if let (Some(a), Some(b), Some(c)) = (corner(t[0]), corner(t[1]), corner(t[2])) {
+                triangles.push([a, b, c]);
+            }
+        }
+        if triangles.is_empty() {
+            return None;
+        }
+        triangles.sort_unstable();
+        let mut h = Sha256::new();
+        h.update(o.object_kind().to_le_bytes());
+        for v in [o.min[0], o.min[2], o.max[0], o.max[2]] {
+            h.update(v.to_le_bytes());
+        }
+        h.update(bytemuck::cast_slice::<_, u8>(&triangles));
+        Some(Input::Hardscape(h.finalize().into()))
     };
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 16);
     let per = objects.len().div_ceil(threads).max(1);
-    let mut sums: Vec<Option<[u8; 32]>> = vec![None; objects.len()];
+    let mut sums = vec![None; objects.len()];
     std::thread::scope(|s| {
         for (part, out) in objects.chunks(per).zip(sums.chunks_mut(per)) {
             let one = &one;
@@ -127,9 +131,16 @@ fn scene_digest(objects: &[GpuObject], vertices: &[Vertex], indices: &[u32], pho
         }
     });
     let mut h = Sha256::new();
-    for s in sums.iter().flatten() {
-        h.update(s);
+    let mut masks = Vec::new();
+    for sum in sums.into_iter().flatten() {
+        match sum {
+            Input::Terrain(t) => h.update(t),
+            Input::Hardscape(m) => masks.push(m),
+        }
     }
+    masks.sort_unstable();
+    h.update(bytemuck::cast_slice::<_, u8>(&masks));
+    h.update((masks.len() as u64).to_le_bytes());
     h.finalize().into()
 }
 
@@ -176,6 +187,8 @@ pub fn key(objects: &[GpuObject], vertices: &[Vertex], indices: &[u32], tended: 
     // (`--corridor-grass`: citywide hillside verges, steep banks & subway pit masks)
     if eo_landmarks::ground_cover::corridor_grass() {
         h.update(b"corridor-grass-v4");
+        // Pass C also masks station openings when the subway is enabled.
+        h.update([u8::from(eo_landmarks::features::subway())]);
     }
     // (`--clump-sward`, unless `--no-sward-park-map`: Golden Gate Park's surveyed open lawn joins the 3D clump sward)
     if !tended && cover.is_some() && super::clump_sward_enabled() && eo_landmarks::park_verge_life::sward_park_map() {
@@ -412,6 +425,77 @@ mod tests {
         o[1].base_vertex = 0;
         assert_eq!(v.len(), v0.len());
         assert_eq!(base, scene_digest(&o, &v, &i, true), "where the objects sit in the buffers");
+    }
+
+    #[test]
+    fn reordered_hardscape_reuses_only_equivalent_lawns() {
+        use crate::lawn_blades::{CHUNK_SIDE, sward};
+        use crate::scene::ObjectKind;
+        let mut verts = Vec::new();
+        let green = u32::from_le_bytes([90, 145, 58, 255]);
+        for z in 0..CHUNK_SIDE {
+            for x in 0..CHUNK_SIDE {
+                verts.push(Vertex { pos: [x as f32 * 2.0, 20.0, z as f32 * 2.0], normal: 0, color: green });
+            }
+        }
+        let terrain = GpuObject::new(ObjectKind::Terrain, [0.0, 20.0, 0.0], [64.0, 20.0, 64.0], 0, 0, 0);
+        let mut pad = |kind, x: f32| {
+            let first = verts.len() as i32;
+            for (dx, z) in [(0.0, 10.0), (8.0, 10.0), (8.0, 18.0), (0.0, 18.0)] {
+                verts.push(Vertex { pos: [x + dx, 20.0, z], normal: 0, color: 0 });
+            }
+            GpuObject::new(kind, [x, 20.0, 10.0], [x + 8.0, 20.0, 18.0], 0, 6, first)
+        };
+        let walk = pad(ObjectKind::Street, 10.0);
+        let wall = pad(ObjectKind::Building, 14.0);
+        let shuffled = [
+            GpuObject { material: 35, lod_group: 12, ..wall },
+            terrain,
+            GpuObject { material: 14, ..walk },
+        ];
+        let original = [terrain, walk, wall];
+        let indices = [0, 1, 2, 0, 2, 3];
+        let reversed = [0, 2, 3, 0, 1, 2];
+        for photo in [false, true] {
+            sward::with_lawn_photoreal(photo, || {
+                let build = |objects: &[GpuObject], idx: &[u32]| {
+                    let k = key(objects, &verts, idx, false, None);
+                    let d = LawnBladesData::build_with(objects, &verts, idx, false, None).expect("green terrain");
+                    (k, d)
+                };
+                let (k, first) = build(&original, &indices);
+                let (next, other) = build(&shuffled, &reversed);
+                assert!(first.mask.iter().any(|&word| word != 0));
+                assert_eq!(first.wall_mask.iter().any(|&word| word != 0), photo);
+                assert_eq!(k, next);
+                let cached = encode(&k, Some(&first));
+                assert!(cached == encode(&next, Some(&other)), "all cached fields must match a fresh build");
+
+                let mut changed = original;
+                changed[2].kind |= crate::scene::BLEND_BIT;
+                let (different, unmasked) = build(&changed, &indices);
+                assert!(first.mask != unmasked.mask);
+                assert_ne!(k, different);
+                assert!(decode(&different, &cached).is_err());
+                if photo {
+                    changed[2].kind = ObjectKind::Street as u32;
+                    let (different, flat) = build(&changed, &indices);
+                    assert!(first.wall_mask != flat.wall_mask);
+                    assert_ne!(k, different);
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn terrain_overlays_keep_their_order_in_the_key() {
+        use crate::scene::ObjectKind;
+        let n = super::super::CHUNK_VERTS;
+        let mut vertices = vec![Vertex { pos: [0.0; 3], normal: 0, color: 0 }; n * 2];
+        vertices[n].pos[1] = 1.0;
+        let a = GpuObject::new(ObjectKind::Terrain, [0.0; 3], [1.0; 3], 0, 0, 0);
+        let b = GpuObject { base_vertex: n as i32, ..a };
+        assert_ne!(scene_digest(&[a, b], &vertices, &[], true), scene_digest(&[b, a], &vertices, &[], true));
     }
 
     /// Data read back from an entry is the data written, field for field and
