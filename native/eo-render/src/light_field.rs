@@ -217,8 +217,8 @@ mod tests {
                 let f = on(dl, refine);
                 let gi = with_shader_features(f, crate::rt_gi::shader_source);
                 validate(&gi, &format!("rt_gi dl={dl} refine={refine}"));
-                assert!(gi.contains("var l = rt_sky_radiance(d);") && !gi.contains("var l = rt_hemi_radiance(d);"));
-                assert!(gi.contains("if (h.hit && gi_lum > gi_cap)"));
+                assert!(gi.contains("l = rt_sky_radiance(d);") && !gi.contains("l = rt_hemi_radiance(d);"));
+                assert!(gi.contains("if (lf_hit && gi_lum > gi_cap)"));
                 let rc = with_shader_features(f, crate::radiance_cache::shader_source);
                 validate(&rc, &format!("radiance_cache dl={dl} refine={refine}"));
                 assert!(rc.contains("var sky_rad = rt_sky_radiance(d);") && !rc.contains("var sky_rad = rt_open_radiance(d);"));
@@ -240,7 +240,7 @@ mod tests {
         assert!(!ShaderFeatures::of(&o, false, false, false).light_field);
         let off = ShaderFeatures { rt_shadows: true, rt_gi: true, radiance_cache: true, dynamic_lighting: true, ..ShaderFeatures::NONE };
         let gi = with_shader_features(off, crate::rt_gi::shader_source);
-        assert!(gi.contains("var l = rt_hemi_radiance(d);") && !gi.contains("rt_sky_radiance"));
+        assert!(gi.contains("l = rt_hemi_radiance(d);") && !gi.contains("rt_sky_radiance"));
         let rc = with_shader_features(off, crate::radiance_cache::shader_source);
         assert!(rc.contains("var sky_rad = rt_open_radiance(d);") && !rc.contains("rt_sky_radiance"));
         let comp = with_shader_features(off, crate::rt_composite::shader_source);
