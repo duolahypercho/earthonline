@@ -209,10 +209,12 @@ pub fn splice(src: &str) -> Option<String> {
     )];
     // (CM11's marks, agents_marks.wgsl) the colour stage's: the scuffs, the other car's paint and
     // the broken lamps after the cars' own surface (CM3's and CM9's layers), and the glass's
-    // damage through CM5's hook (`--car-glass-master`: its pane code is compiled out without it)
+    // damage through CM5's hook (`--car-glass-master`: its pane code is compiled out without it),
+    // its cracks' glints after look_light, before CM5's gain
     const MARKS: &[Cut] = &[
         ("    // CAR_DAMAGE_SURFACE\n", "    ag_mk_surface(&g, &car, in, cd, ag_is_car);\n", false),
-        ("    let dmg = ag_cg_damage(a, local, screen);", "    let dmg = ag_mk_glass(k, in.agent, local, screen, fr.z < 0.5 || near, cg, fr, max(d.px, 0.0015 * distance(in.world, frame.cam_pos.xyz)));", false),
+        ("    let dmg = ag_cg_damage(a, local, screen);", "    let dmg = ag_mk_glass(k, in.agent, local, nout, screen, fr.z < 0.5 || near, cg, fr, max(d.px, 0.0015 * distance(in.world, frame.cam_pos.xyz)));", false),
+        ("    if (car_on && car.cg != 1.0) {", "    c = ag_mk_glints(c, in.agent, g, in.world, vec2<f32>(AG_MK_OPEN_SKY));\n    if (car_on && car.cg != 1.0) {", false),
     ];
     // (entry point, its cuts, whether they are the marks')
     let stages: [(&str, &[Cut], bool); 5] = [("fn agent_vs(", VS, false), ("fn agent_shadow_vs(", SHADOW, false), ("fn agent_vel_vs(", VEL, false), ("fn ls_agent_vs(", LIGHTS, false), ("fn ag_shade(", MARKS, true)];
@@ -240,6 +242,13 @@ pub fn splice(src: &str) -> Option<String> {
     }
     if spliced == 0 {
         return None;
+    }
+    // (the cracks' glints) the open sky over the glass and the garages' light as look_light left
+    // them, where the module has them (`--enclosed-light`'s portals, `--ref-lookdev`'s garages)
+    if out.contains("AG_MK_OPEN_SKY") {
+        let sky = if out.contains("var<private> lk_outdoor_visibility") { "lk_outdoor_visibility" } else { "1.0" };
+        let lit = if out.contains("var<private> gl_e_last") && out.contains("const SF_REF_LOOKDEV") { "select(1.0, gl_e_last, SF_REF_LOOKDEV)" } else { "1.0" };
+        out = out.replacen("AG_MK_OPEN_SKY", &format!("{sky} * {lit}, {lit}"), 1);
     }
     out.push('\n');
     out.push_str(&crate::wgsl!("agents_dents.wgsl"));
@@ -292,7 +301,9 @@ mod tests {
         let draw = crate::wgsl!("agents_draw.wgsl");
         let out = splice(draw).unwrap();
         assert!(out.contains("    // CAR_DECALS_SURFACE\n    ag_mk_surface(&g, &car, in, cd, ag_is_car);\n"), "after CM9's layer");
-        assert!(out.contains("let dmg = ag_mk_glass(k, in.agent, local, screen, fr.z < 0.5 || near, cg, fr, max(d.px, 0.0015 * distance(in.world, frame.cam_pos.xyz)));") && !out.contains("ag_cg_damage(a, local, screen)"));
+        assert!(out.contains("let dmg = ag_mk_glass(k, in.agent, local, nout, screen, fr.z < 0.5 || near, cg, fr, max(d.px, 0.0015 * distance(in.world, frame.cam_pos.xyz)));") && !out.contains("ag_cg_damage(a, local, screen)"));
+        // (the cracks' glints after look_light, before CM5's gain; the open sky's share filled in)
+        assert!(out.contains("    c = ag_mk_glints(c, in.agent, g, in.world, vec2<f32>(") && out.contains("));\n    if (car_on && car.cg != 1.0) {") && !out.contains("AG_MK_OPEN_SKY"));
         assert_eq!(out.matches("fn ag_mk_surface(").count(), 1);
         let marks = crate::wgsl!("agents_marks.wgsl");
         assert!(marks.contains(&format!("const AG_MK_ROWS: u32 = {MARK_ROWS}u;")) && marks.contains(&format!("const AG_MK_MAX: u32 = {MAX_MARKS}u;")));
@@ -300,5 +311,38 @@ mod tests {
         assert!(!splice(&shadow).unwrap().contains("fn ag_mk_surface("), "no colour stage: no marks");
         assert!(splice("fn other_vs() {}").is_none(), "no agent stage: nothing to splice");
         assert_eq!(splice_if(shadow.clone(), false), shadow, "off: the module's text as before");
+    }
+
+    /// (CM11's marks) The cars' colour module spliced (the dents, the marks, CM5's glass hook and
+    /// the cracks' glints, with `--car-glass-master`'s blocks in) is valid WGSL (naga), in the
+    /// cars' pipeline and the mixed one.
+    #[test]
+    fn car_marks_splice_validates_the_draw_module() {
+        let f = crate::look::ShaderFeatures { car_materials: true, car_reflections: true, car_finish: true, car_lamps: true, car_wet: true, ..crate::look::ShaderFeatures::ALL };
+        crate::look::with_shader_features(f, || {
+            // (the glass switch's blocks kept whatever it says: their markers negated, as
+            // agents.rs `car_glass_text`)
+            let raw = crate::wgsl!("agents_draw.wgsl").replace("// sf:CAR_GLASS+", "// sf:!CAR_GLASS+").replace("// sf:CAR_GLASS-", "// sf:!CAR_GLASS-");
+            let draw = crate::car_records::apply(crate::look::sf_select(&raw));
+            for pipe in ["0u", "1u"] {
+                let src = format!(
+                    "{}\n{}\n{}\n{}\n{}\n{}\n{}",
+                    crate::agents::agents_city_source(),
+                    crate::agents::people_shading_wgsl(),
+                    crate::agents::car_wgsl(),
+                    crate::wgsl!("agents_types.wgsl"),
+                    crate::wgsl!("agents_common.wgsl"),
+                    draw,
+                    crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")),
+                )
+                .replacen("const AG_PIPE: u32 = 0u;", &format!("const AG_PIPE: u32 = {pipe};"), 1);
+                let out = splice(&src).expect("the draw module's splice points");
+                assert!(out.contains("ag_mk_glass(k, in.agent, local, nout,") && out.contains("c = ag_mk_glints(c, in.agent, g, in.world,"), "AG_PIPE {pipe}: the glass hook and the glints");
+                let module = wgpu::naga::front::wgsl::parse_str(&out).unwrap_or_else(|e| panic!("AG_PIPE {pipe}: {}", e.emit_to_string(&out)));
+                wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+                    .validate(&module)
+                    .unwrap_or_else(|e| panic!("AG_PIPE {pipe}, the spliced draw module: {e:?}"));
+            }
+        });
     }
 }
