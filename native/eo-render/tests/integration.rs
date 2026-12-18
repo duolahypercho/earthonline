@@ -53,6 +53,7 @@ mod lit_fog;
 mod look;
 mod low_frontage;
 mod metalfx;
+mod micro_shadow;
 mod night_light;
 mod occlusion;
 mod people_hero;

@@ -1374,6 +1374,9 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
     var albedo_term = mix(vec3<f32>(1.0), clamp(f.albedo / mean, vec3<f32>(aclamp.x), vec3<f32>(aclamp.y)), amp);
     var rough_term = clamp(mix(1.0, f.rough / mean_rough, rgain), rclamp.x, rclamp.y);
     let ao_term = mix(1.0, min(1.0, f.ao / mean_ao), ao_str);
+// sf:MICRO_SHADOW+
+    lk_mat_ao_set(ao_term); // (`--micro-shadow`) the street scans' occlusion over the key light
+// sf:end
     var tn = f.tn * n_str;
     var base = in.color;
     if (!concrete) {

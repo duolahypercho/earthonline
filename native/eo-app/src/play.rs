@@ -62,6 +62,7 @@ mod counters; // the play window's game-lane counters (`play-counters.json`)
 mod tap_script; // (`--tap-script N`) scripted Jump taps through the play window's own key handler
 mod tap_bench; // the scripted Jump taps at 144 and 240 fps (`--segments jump_taps`, `--latch-taps`)
 mod swim_bench; // the scripted swims (`--segments swim_cove,swim_kelp,swim_surf,swim_channel,swim_reef`)
+mod jump_bench; // (`--jump-assist`) the drawn coyote-time and jump-buffer demos (`--segments jump_demo_coyote,jump_demo_buffer`)
 mod swim_surge; // (`--swim-surge`) the beach surf's push on a swimmer
 mod swim_water; // what the `--swim-*` switches read from the drawn world
 #[cfg(test)]
@@ -118,6 +119,10 @@ struct PlayOpts {
     capture_every: Option<usize>,
     /// (`--smooth-curb-step` / `--no-smooth-curb-step`) Smooth angled curb traversal without jumping.
     smooth_curb_step: bool,
+    /// (`--camera-feel` / `--no-camera-feel`, `--no-camera-shake` / `--camera-shake`) The drive
+    /// camera's heading lag, anchor spring and look-ahead, and trauma shake (eo-player
+    /// `Player::camera_feel`); off by default: the cameras as before.
+    camera_feel: eo_player::camera::feel::FeelSwitches,
     /// (`--no-real-time-clock`) The world clock (water, clouds, the escalators' steps) advances by the
     /// real frame time the player's physics runs on; without it, 1/60 s a frame as before.
     real_time_clock: bool,
@@ -795,7 +800,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
     // (so the walk/drive bench can time the frame the player sees).
     let look_defaults = (interactive_play && !raw.iter().any(|s| s == "--no-play-look"))
         || raw.iter().any(|s| s == "--play-look");
-    let mut o = PlayOpts { walking_lens: walk_lens::WalkingLens::from_args(raw, look_defaults), coupe_panels: true, coupe_textures: true, coupe_optics: false, vehicle: VehicleConfig { model: VehicleModel::Sedan, ..Default::default() }, contact_physics: true, pedestrian_physics: false, dog_physics: true, npc_interact: false, car_theft: true, physics_location: None, gate_drive: false, boat_drive: false, bicycle_paint: eo_agents::hex_packed("#187d7b"), record_physics: false, replay_physics: None, dive: None, beaver_spawn: false, subway_spawn: false, ride_train: None, spawn: None, interior_eye: true, car_door_animation: false, bench: false, frames: None, segments: None, render: true, collision_threads: 2, swim: eo_player::swim::SwimOptions::local_play(), real_tide: true, capture_every: None, smooth_curb_step: false, real_time_clock: true };
+    let mut o = PlayOpts { walking_lens: walk_lens::WalkingLens::from_args(raw, look_defaults), coupe_panels: true, coupe_textures: true, coupe_optics: false, vehicle: VehicleConfig { model: VehicleModel::Sedan, ..Default::default() }, contact_physics: true, pedestrian_physics: false, dog_physics: true, npc_interact: false, car_theft: true, physics_location: None, gate_drive: false, boat_drive: false, bicycle_paint: eo_agents::hex_packed("#187d7b"), record_physics: false, replay_physics: None, dive: None, beaver_spawn: false, subway_spawn: false, ride_train: None, spawn: None, interior_eye: true, car_door_animation: false, bench: false, frames: None, segments: None, render: true, collision_threads: 2, swim: eo_player::swim::SwimOptions::local_play(), real_tide: true, capture_every: None, smooth_curb_step: false, camera_feel: Default::default(), real_time_clock: true };
     let mut tier = crate::quality::Switches::default(); // `--quality` and the lighting switches
     if look_defaults {
         play_tier(&mut tier)?;
@@ -1340,6 +1345,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--procedural-signs" | "--no-procedural-signs" => g.procedural_signs = Some(s == "--procedural-signs"),
             "--streetscape-traffic-laws" | "--no-streetscape-traffic-laws" => g.streetscape_traffic_laws = Some(s == "--streetscape-traffic-laws"),
             "--smooth-curb-step" | "--no-smooth-curb-step" => o.smooth_curb_step = s == "--smooth-curb-step",
+            "--camera-feel" | "--no-camera-feel" => o.camera_feel.on = s == "--camera-feel",
+            "--camera-shake" | "--no-camera-shake" => o.camera_feel.no_shake = s == "--no-camera-shake",
             "--real-time-clock" | "--no-real-time-clock" => o.real_time_clock = s == "--real-time-clock",
             "--no-live-editor" | "--no-hot-reload" => {} // checked before opening the local play socket
             "--sidewalk-blend" | "--no-sidewalk-blend" => g.sidewalk_blend = Some(s == "--sidewalk-blend"),
@@ -3029,6 +3036,7 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
         player.on_foot_cam.close_follow = opts.walking_lens.close;
         player.character.smooth_curb_step = opts.smooth_curb_step;
         player.character.jump_assist = args.game.jump_assist; // (`--jump-assist`, game_lane.rs)
+        player.camera_feel = opts.camera_feel; // (`--camera-feel`, `--no-camera-shake`)
         player.spawn_config = replay.as_ref().map_or(config, |r| r.vehicle);
         if bicycle_mount {
             let q = glam::DQuat::from_rotation_y(yaw0);
@@ -4141,6 +4149,16 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
         verdicts.push((name, ok));
         reports.push(report);
     }
+    // (`--jump-assist`) the drawn jump-assist demos (jump_bench.rs), each only when `--segments` names it
+    for name in jump_bench::ROUTES {
+        if !opts.segments.as_ref().is_some_and(|only| only.iter().any(|s| s == name)) {
+            continue;
+        }
+        let capture_dir = args.out_dir.clone().unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../bench-out"));
+        let (report, ok) = jump_bench::run(name, args, opts, &world, &mut gpu_state, &mut agents_rt, &mut props_rt, &mut visual, &capture_dir)?;
+        verdicts.push((name, ok));
+        reports.push(report);
+    }
     // (`--latch-taps`) the scripted Jump taps (tap_bench.rs), only when `--segments` names them
     if opts.segments.as_ref().is_some_and(|only| only.iter().any(|s| s == tap_bench::ROUTE)) {
         let latch = args.game.latch_taps;
@@ -4411,6 +4429,7 @@ mod window {
         player.swim_options = opts.swim;
         player.on_foot_cam.close_follow = opts.walking_lens.close;
         player.character.smooth_curb_step = opts.smooth_curb_step;
+        player.camera_feel = opts.camera_feel; // (`--camera-feel`, `--no-camera-shake`)
         player.latch_taps = args.game.latch_taps; // (`--latch-taps`, game_lane.rs)
         player.character.jump_assist = args.game.jump_assist; // (`--jump-assist`, game_lane.rs)
         let mut event_loop = EventLoop::builder();
@@ -7897,6 +7916,23 @@ mod play_defaults_tests {
 
     fn raw(flags: &[&str]) -> Vec<String> {
         flags.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    /// `--camera-feel` (off unless given) and `--no-camera-shake` reach the player's options, the
+    /// last of each pair winning; the play look leaves them off.
+    #[test]
+    fn camera_feel_switches_reach_the_player_options() {
+        use eo_player::camera::feel::FeelSwitches;
+        let o = |v: &[&str]| parse_full(&raw(v)).unwrap().1.camera_feel;
+        assert_eq!(o(&["--play"]), FeelSwitches::default(), "off unless given");
+        assert_eq!(o(&["--play", "--play-look"]), FeelSwitches::default(), "not part of the play look");
+        assert_eq!(o(&["--play", "--camera-feel"]), FeelSwitches { on: true, no_shake: false });
+        assert!(o(&["--play", "--camera-feel"]).shaking());
+        assert_eq!(o(&["--play", "--camera-feel", "--no-camera-shake"]), FeelSwitches { on: true, no_shake: true });
+        assert!(!o(&["--play", "--no-camera-shake", "--camera-feel"]).shaking(), "the comfort switch holds in either order");
+        assert!(o(&["--play", "--camera-feel", "--no-camera-shake", "--camera-shake"]).shaking());
+        assert!(!o(&["--play", "--camera-feel", "--no-camera-feel"]).on);
+        assert!(!o(&["--play", "--camera-shake"]).shaking(), "the shake comes only with --camera-feel");
     }
 
     /// `--one-cascade` (the free camera's bench only, main.rs) is refused in play, its bench included.

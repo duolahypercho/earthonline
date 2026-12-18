@@ -1911,6 +1911,14 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
             lk_key_unsh = lk_key_unsh * fr_sun_vis;
 // sf:end
         }
+// sf:MICRO_SHADOW+
+        // (`--micro-shadow`, micro_shadow.rs) the material's scanned occlusion as a cone of visibility
+        // round the normal: a crevice loses the low sun or moon, diffuse and specular alike (Chan 2018)
+        let lk_ms = lk_micro_shadow(nl, lk_mat_ao);
+        key = key * lk_ms;
+// sf:MICRO_SHADOW&RT_SHADOWS+
+        lk_key_unsh = lk_key_unsh * lk_ms;
+// sf:end
 // sf:AAA_BUILDINGS+
         if (aaa_bldg_on && SF_AAA_SKYLINE_FIELD && sf_field_on() && kv.x > 0.02 && nl > 0.01 && dot(ng, l) > 0.02) {
             // Distant 0.12-10 km tower-on-tower soft sun shadows from the max-pooled skyline heightfield
@@ -4742,6 +4750,9 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:end
     lk_no_contact_shadow = false;
     lk_laminated_glass = false;
+// sf:MICRO_SHADOW+
+    lk_mat_ao = 1.0; // (`--micro-shadow`) the next surface sets its own
+// sf:end
     // RT_GI_HOOK
     return vec4<f32>(lit, alpha);
 }

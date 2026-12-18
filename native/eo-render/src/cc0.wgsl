@@ -806,6 +806,9 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         var alb_s = (*s).albedo * clamp(rel_s, vec3<f32>(0.55), vec3<f32>(1.45)) * vec3<f32>(0.88, 0.87, 0.84);
         var tn_s = t_s.n;
         var ao_s = clamp(t_s.ao / max(lx_s.y, 0.05), 0.35, 1.0);
+// sf:MICRO_SHADOW+
+        lk_mat_ao_set(mix(1.0, ao_s, vfade_s)); // (`--micro-shadow`) the scan's occlusion over the key light
+// sf:end
         let fw_s = max(length(dpx), length(dpy));
         let keep_s = 1.0 - smoothstep(0.015, 0.09, fw_s);
         let wu_s = dot(world, fr_s.t);
@@ -887,6 +890,9 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
                 let rel_w = clamp(mix(ta.alb.rgb, tb.alb.rgb, blend_w) / max(lm_w.rgb, vec3<f32>(1e-3)), vec3<f32>(0.54), vec3<f32>(1.36));
                 alb_w = alb_w * mix(vec3<f32>(1.0), rel_w, 0.82 * vfade_w);
                 ao_w = ao_w * mix(1.0, clamp(ta.ao / max(lx_w.y, 0.05), 0.44, 1.0), 0.68 * vfade_w);
+// sf:MICRO_SHADOW+
+                lk_mat_ao_set(mix(1.0, clamp(ta.ao / max(lx_w.y, 0.05), 0.44, 1.0), 0.68 * vfade_w)); // (`--micro-shadow`)
+// sf:end
                 tn_w = mix(ta.n, vec2<f32>(tb.n.y, -tb.n.x), blend_w) * (0.64 * vfade_w);
             }
             // Multi-scale weathered California sand-buff mineral patina, dusty foot wear, damp/oil mottling & mineral tooth.
@@ -2551,6 +2557,10 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         (*s).rough = out_rough;
         (*s).metal = out_metal;
     }
+// sf:MICRO_SHADOW+
+    // (`--micro-shadow`) the scan's own occlusion (as `micro_ao` starts, before the drawn joints) over the key light
+    lk_mat_ao_set(mix(1.0, mix(1.0, t.ao / max(lx.y, 0.05), 0.85), vfade));
+// sf:end
     if (lm_surf) {
         // Preserve procedural bridge/landmark self-shadowing, under-deck sky occlusion,
         // rivets, plate seams, and board-formed joints from `lm_surface` while layering
@@ -2748,6 +2758,9 @@ fn cc0_ground_apply(s: ptr<function, Surface>, n: vec3<f32>, rel: vec3<f32>, rou
     (*s).albedo = (*s).albedo * max(mix(vec3<f32>(1.0), detail, contrast), vec3<f32>(0.0));
     (*s).rough = clamp((*s).rough * mix(1.0, rough, 0.8), 0.15, 1.0);
     (*s).ao = clamp((*s).ao * mix(1.0, ao, 0.8), 0.3, 1.0);
+// sf:MICRO_SHADOW+
+    lk_mat_ao_set(mix(1.0, ao, 0.8)); // (`--micro-shadow`) the ground scans' occlusion over the key light
+// sf:end
     // Planar relief: u along +x, image-up along -z (orthonormal fallback on vertical cliffs).
     let vx = vec3<f32>(1.0, 0.0, 0.0) - n * n.x;
     let ta = select(normalize(cross(vec3<f32>(0.0, 1.0, 0.0), n)), normalize(vx), dot(vx, vx) > 1e-4);
@@ -4591,6 +4604,9 @@ fn cc0_verge_bank(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, dpx
         let rel = clamp(t.alb.rgb / max(lm.rgb, vec3<f32>(1e-3)), select(vec3<f32>(0.42), vec3<f32>(0.56), SF_PHOTO_TONEMAP), select(vec3<f32>(1.55), vec3<f32>(1.44), SF_PHOTO_TONEMAP));
         alb = alb * mix(vec3<f32>(1.0), rel, select(0.92, 0.88, SF_PHOTO_TONEMAP) * fade);
         ao = ao * mix(1.0, clamp(t.ao / max(lx.y, 0.05), select(0.30, 0.38, SF_PHOTO_TONEMAP), 1.0), select(0.82, 0.78, SF_PHOTO_TONEMAP) * fade);
+// sf:MICRO_SHADOW+
+        lk_mat_ao_set(mix(1.0, clamp(t.ao / max(lx.y, 0.05), select(0.30, 0.38, SF_PHOTO_TONEMAP), 1.0), select(0.82, 0.78, SF_PHOTO_TONEMAP) * fade)); // (`--micro-shadow`)
+// sf:end
         rough = clamp(mix(rough, t.rough / max(lx.x, 0.05) * 0.92, 0.70 * fade), 0.76, 0.98);
         tn = t.n * (select(1.15, 0.95, SF_PHOTO_TONEMAP) * fade);
     }

@@ -41,6 +41,7 @@ mod city_draws;
 pub mod counted; // the count-driven draws where MULTI_DRAW_INDIRECT_COUNT is missing (Metal)
 pub mod brdf; // (`--ms-ggx`) the surface model's multiple-scattering term (SU1)
 pub mod geom_polish; // (`--edge-round`, `--organic-warp`) global rounded-edge bevel & organic surface imperfection shaders
+pub mod micro_shadow; // (`--micro-shadow`) the material occlusion's shadow over the key light
 pub mod surface_ranges; // (SU1) the surface validator: drawn pavement albedos against measured classes
 pub mod cc0; // the CC0 scanned sets
 pub mod cc0_decals; // street wear decals
@@ -52,6 +53,7 @@ pub mod far_shadow; // the far sun shadow hook (lighting)
 pub mod far_city; // the far layer's fallback draw path and the built city's switches
 pub mod ground2; // the open ground from the measured ground-green table
 pub mod groundcover; // the ground vegetation and hill rock (hooks beside the props')
+pub mod ground_contact; // (`--ground-contact-blend`, opt-in) the scanned rock's foot blended into its soil or lawn
 pub mod lawn_blades; // GPU-driven near-field 3D manicured lawn grass blades
 pub mod hitch; // hitch
 pub mod hlod; // hlod

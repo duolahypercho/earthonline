@@ -1027,6 +1027,7 @@ impl Flags {
                 | "--streetscape" | "--no-streetscape"
                 | "--streetscape-look" | "--no-streetscape-look"
                 | "--smooth-curb-step" | "--no-smooth-curb-step"
+                | "--camera-feel" | "--no-camera-feel" | "--camera-shake" | "--no-camera-shake"
                 | "--sidewalk-blend" | "--no-sidewalk-blend"
                 | "--driveway-cuts" | "--no-driveway-cuts"
                 | "--real-paving" | "--no-real-paving"

@@ -256,6 +256,7 @@ needs-gpu  eo-render  test:integration  look::gpu_camera_post_equals_cpu_display
 needs-gpu  eo-render  test:integration  look::gpu_post_equals_cpu_display_transform
 needs-gpu  eo-render  test:integration  look::gpu_sky_equals_cpu_sky
 needs-gpu  eo-render  test:integration  look::measured_camera_matches_independent_blender_chart_colors
+needs-gpu  eo-render  test:integration  micro_shadow::micro_shadow_on_the_gpu_is_the_cpu_twin_and_never_brightens
 needs-gpu  eo-render  test:integration  occlusion::a_slow_turn_keeps_the_late_list_tight_and_draws_every_box
 needs-gpu  eo-render  test:integration  occlusion::hidden_boxes_are_culled_and_visible_ones_drawn
 needs-gpu  eo-render  test:integration  occlusion::hidden_boxes_are_culled_with_msaa

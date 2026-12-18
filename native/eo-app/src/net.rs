@@ -656,6 +656,9 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             // (render-only: colour and footway shading, no vertex moves; set at startup by main)
             | "--market-brick" | "--no-market-brick"
             | "--smooth-curb-step" | "--no-smooth-curb-step"
+            // (`--camera-feel`, `--no-camera-shake`) accepted, no effect online yet: the predicted
+            // player replays steps on each correction, which would count its trauma twice
+            | "--camera-feel" | "--no-camera-feel" | "--camera-shake" | "--no-camera-shake"
             | "--sidewalk-blend" | "--no-sidewalk-blend"
             | "--driveway-cuts" | "--no-driveway-cuts"
             | "--real-paving" | "--no-real-paving" => {}
