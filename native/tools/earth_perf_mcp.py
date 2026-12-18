@@ -82,6 +82,7 @@ TOOLS = {t["name"]: t for t in (
          frames={"type": "integer", "minimum": 10, "maximum": 400}, rounds={"type": "integer", "minimum": 1, "maximum": 20},
          capture_frames={"type": "integer", "minimum": 8, "maximum": 600},
          null_test={"type": "boolean", "description": "Allow two equal sides, to see the engine's own noise"}, wait_s=AB_WAIT),
+    tool("earth_sync_status", "Read the shared engine state and the latest PR and nightly release checks."),
     tool("earth_ab_status", "State or answer of an earth_ab job.", ("wait_s",), job=ID, wait_s=AB_WAIT),
     tool("earth_benchmark_inventory", "Instant GLB scene counts, material modes and preview buffer estimate. No game or launch slot required. Relative file in the adapter's checkout. Use earth_watch and earth_benchmark_asset for GPU timings.", file=FILE),
     trial("asset", "Time one watched GLB or texture card against an empty pass in the live game. Zero-based model defaults to 0.", model=MODEL),
@@ -168,6 +169,9 @@ def call(db, home, actor, name, args):
     props = schema["properties"]
     if not isinstance(args, dict) or args.keys() - props.keys() or set(schema["required"]) - args.keys():
         raise ValueError("Use only the arguments in the tool schema")
+    if name == "earth_sync_status":
+        from earth_perf import worker
+        return worker.status(home)
     if name.startswith("earth_ab"):
         try:
             wait_s = min(600, max(0, float(args.get("wait_s", 60))))
@@ -344,6 +348,7 @@ def main():
     parser.add_argument("--home", type=Path, default=Path.home() / ".cache/earth-online/performance",
                         help="Private state shared across worktrees. Default mode is MCP over stdio.")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--status", action="store_true", help="Print live and release status without starting the game")
     mode.add_argument("--play", nargs=argparse.REMAINDER, help="Start a shared game. Place eo-app switches last.")
     parser.add_argument("--read-only", action="store_true", help="Disable remote edits for --play")
     parser.add_argument("--offscreen", action="store_true", help="Render the shared game into a GPU texture with the play window hidden")
@@ -367,6 +372,9 @@ def main():
     opts = parser.parse_args()
     os.umask(0o077)
     home = opts.home.absolute()
+    if opts.status:
+        print(json.dumps(call(None, home, None, "earth_sync_status", {}), indent=2))
+        return 0
     db = store.connect(home)
     try:
         if opts.play is not None:
@@ -387,8 +395,8 @@ def main():
         elif opts.register:
             if not opts.base or not opts.new:
                 parser.error("--register needs --base and --new checkout roots")
-            if opts.paths and (set(opts.paths) - set(worker.bench_bot.STANDARD_PATHS) or len(set(opts.paths)) != len(opts.paths)):
-                parser.error("Choose distinct paths from " + ", ".join(worker.bench_bot.STANDARD_PATHS))
+            if opts.paths and (set(opts.paths) - set(worker.release.STANDARD_PATHS) or len(set(opts.paths)) != len(opts.paths)):
+                parser.error("Choose distinct paths from " + ", ".join(worker.release.STANDARD_PATHS))
             print(worker.register(db, opts.register, opts.base, opts.new, opts.without, opts.paths,
                                   [3840, 2160] if opts.four_k else [1920, 1080], opts.compact))
         else:

@@ -9,6 +9,17 @@
 #                                                             comes up without taking the focus)
 #   tools/one_engine.sh stop | log
 #   EO_ENGINE_QUALITY=high|hyper|...  default high, with default settings, not the user's saved ones
+#   tools/one_engine.sh status
+#   tools/one_engine.sh bench [status | plan | pause | resume | install | update | uninstall | tick]
+case "$1" in
+  bench)
+    shift
+    (( $# )) || set -- status
+    exec /usr/bin/python3 -I "${0:A:h}/bench_bot.py" "$@" ;;
+  status)
+    exec /usr/bin/python3 -I "${0:A:h}/earth_perf_mcp.py" --status \
+      --home "${EO_PERF_HOME:-$HOME/.cache/earth-online/performance}" ;;
+esac
 SELF=${0:A}
 NATIVE=${SELF:h:h}
 HOME_DIR=${EO_PERF_HOME:-$HOME/.cache/earth-online/performance}

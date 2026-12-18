@@ -1,0 +1,185 @@
+"""Exercise the engine's release workflow with local Git and a stand-in GPU."""
+
+import json
+import os
+from pathlib import Path
+import plistlib
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+TOOLS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(TOOLS))
+from earth_perf import release, worker  # noqa: E402
+
+
+class Release(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.repo = self.root / "repo"
+        self.home = self.root / "custom home"
+        self.home.mkdir()
+        self.repo.mkdir()
+        self.cfg = release.default_config(self.home, self.repo)
+        release.save_json(self.home / "config.json", self.cfg)
+        self.env = dict(BENCH_BOT_HOME=str(self.home), EO_PERF_HOME=str(self.root / "live"))
+        env = patch.dict(os.environ, self.env)
+        env.start()
+        self.addCleanup(env.stop)
+
+    def cli(self, *args):
+        if sys.platform == "darwin":
+            cmd = [TOOLS / "one_engine.sh", *args]
+        elif args[0] == "bench":
+            cmd = [sys.executable, "-I", TOOLS / "bench_bot.py", *args[1:]]
+        else:
+            cmd = [sys.executable, "-I", TOOLS / "earth_perf_mcp.py", "--status", "--home", self.env["EO_PERF_HOME"]]
+        return subprocess.check_output(cmd, text=True)
+
+    def test_controls_leave_live_session_alone_and_share_installed_state(self):
+        with patch.object(Path, "home", return_value=self.root), patch.object(release, "sh") as launch:
+            release.install(self.home / "config.json", self.cfg)
+            self.assertEqual(launch.call_count, 2)
+        plist = self.root / f"Library/LaunchAgents/{release.LABEL}.plist"
+        installed = plistlib.loads(plist.read_bytes())
+        cmd = installed["ProgramArguments"]
+        self.assertEqual(cmd[2:], ["tick", "--home", str(self.home)])
+        self.assertEqual(installed["StartInterval"], 300)
+        self.assertEqual(Path(cmd[1]).read_bytes(), Path(release.__file__).read_bytes())
+        Path(cmd[1]).write_text("# old worker")
+        self.cli("bench", "update")
+        self.assertEqual(Path(cmd[1]).read_bytes(), Path(release.__file__).read_bytes())
+        self.assertEqual(plistlib.loads(plist.read_bytes()), installed)
+        self.assertFalse((self.home / "bot.lock").exists())
+        self.cli("bench", "pause")
+        self.assertTrue((self.home / "PAUSE").exists())
+        self.assertIn("PAUSED", subprocess.check_output([*cmd[:2], "status", *cmd[3:]], text=True))
+        self.cli("bench", "resume")
+        self.assertFalse((self.home / "PAUSE").exists())
+        self.assertFalse((self.root / "live").exists())
+
+    def test_offline_live_status_includes_only_local_release_summary(self):
+        state = dict(prs={"9": {"shas": {"a": dict(ended=3, status="done", main="base")},
+                                "last": {"table": "private"}},
+                          "13": {"shas": {"b": dict(started=1, status="error")}}},
+                     nightly={"1080p": dict(day="2026-12-18", budget_failures=["kit_street"], runs=["private"])})
+        release.save_json(self.home / "state.json", state)
+        lock, _ = release.take_lock(self.home)
+        with lock:
+            info = json.loads(self.cli("status"))
+            self.assertEqual(info["state"], "offline")
+            self.assertEqual(info["release"]["state"], "running")
+            self.assertEqual(info["release"]["latest_pr"]["number"], 9)
+            self.assertEqual(info["release"]["nightly"]["1080p"]["budget_failures"], ["kit_street"])
+            self.assertNotIn("private", json.dumps(info))
+        before = (self.home / "bot.lock").read_bytes()
+        self.assertEqual(release.summary()["state"], "idle")
+        self.assertEqual((self.home / "bot.lock").read_bytes(), before)
+        (self.home / "state.json").write_text("{")
+        self.assertEqual(worker.status(self.root)["release"]["state"], "unavailable")
+        (self.home / "config.json").unlink()
+        self.assertEqual(release.summary()["state"], "unconfigured")
+
+    def test_live_status_without_watcher_and_cli_matches_mcp(self):
+        import earth_perf_mcp
+
+        home = Path(self.env["EO_PERF_HOME"])
+        (home / "ab").mkdir(mode=0o700, parents=True)
+        release.save_json(home / "ab/status.json", dict(pid=os.getpid(), host="live game", source=str(self.repo)))
+        info = json.loads(self.cli("status"))
+        self.assertEqual(info["state"], "live")
+        self.assertEqual(info["game_pid"], os.getpid())
+        self.assertEqual(info["source"], str(self.repo))
+        self.assertEqual(info["release"]["state"], "idle")
+        self.assertEqual(info, earth_perf_mcp.call(None, home, None, "earth_sync_status", {}))
+        self.assertEqual([p.name for p in home.iterdir()], ["ab"])
+
+    def git(self, *args):
+        return subprocess.check_output(["git", "-C", self.repo, *args], text=True).strip()
+
+    def make_repo(self):
+        self.git("init", "-q", "-b", "main")
+        for key, value in [("user.name", "test"), ("user.email", "test@localhost"),
+                           ("commit.gpgSign", "false"), ("core.hooksPath", os.devnull)]:
+            self.git("config", key, value)
+        (self.repo / "native").mkdir()
+        (self.repo / ".gitignore").write_text("/external\n")
+        (self.repo / "native/input").write_text("main")
+        self.git("add", ".")
+        self.git("commit", "-qm", "base")
+        base = self.git("rev-parse", "HEAD")
+        (self.repo / "native/input").write_text("pr")
+        self.git("commit", "-qam", "change")
+        (self.repo / "native/input").write_text("local edits")
+        ext = self.repo / "external"
+        ext.mkdir()
+        (ext / "asset").write_text("asset")
+        self.cfg.update(external=str(ext), run_eo=sys.executable)
+        return release.Bot(self.cfg), base
+
+    def test_one_checkout_for_both_sides_then_none_and_cache_survives(self):
+        bot, base = self.make_repo()
+        owner = release.REPO.split("/")[0]
+        pr = dict(number=1, headRefOid=self.git("rev-parse", "HEAD"), isCrossRepository=False,
+                  baseRefName="main", author=dict(login=owner), headRepositoryOwner=dict(login=owner),
+                  headRepository=dict(nameWithOwner=release.REPO))
+        bot.gh = Mock()
+        bot.gh.open_prs.return_value = [pr]
+        bot.gh.pr.return_value = dict(pr, state="OPEN")
+        bot.gh.upsert_comment.return_value = 42
+        bot._machine = "test"
+        self.git("update-ref", "refs/bench-bot/main", base)
+        bot.fetch = Mock(side_effect=[base, pr["headRefOid"]])
+        bot.nightly = Mock()
+        bot.compare = Mock(return_value=("table", "tool"))
+        script = self.home / "fake_gpu.py"
+        script.write_text("""
+import json, os, sys
+from pathlib import Path
+def arg(flag):
+    return sys.argv[sys.argv.index(flag) + 1]
+assert os.environ["EO_RUN_FINAL"] == "1" and os.environ["EO_RUN_PRIORITY"] == "low"
+assert Path(os.environ["EO_REPO_ROOT"]) == Path.cwd().parent
+assert Path("../external/asset").read_text() == "asset"
+assert Path("input").read_text() == ("main" if arg("--label").startswith("main") else "pr")
+budget = dict.fromkeys(("median_verdict", "p95_verdict", "max_verdict"), "PASS")
+result = dict(settings=dict(width=1920, height=1080),
+              segments=[dict(name=name, budget=budget) for name in arg("--segments").split(",")])
+Path(arg("--out"), "bench-test.json").write_text(json.dumps(result))
+""")
+        bot.build = Mock(return_value=script)
+        self.assertEqual(bot.tick(), 0)
+        self.assertEqual(bot.pr_state(1)["shas"][pr["headRefOid"]]["status"], "done")
+        self.assertEqual([c.args[1] for c in bot.build.call_args_list], ["main", "pr"])
+        self.assertEqual(len({c.args[0] for c in bot.build.call_args_list}), 1)
+        self.assertEqual(self.git("worktree", "list", "--porcelain").count("worktree "), 1)
+        self.assertEqual((self.repo / "native/input").read_text(), "local edits")
+        self.assertEqual((self.repo / "external/asset").read_text(), "asset")
+        self.assertEqual(len(bot.compare.call_args.args[0]), 2)
+        self.assertEqual(len(bot.compare.call_args.args[1]), 2)
+        with bot.profile("1080p", release.STANDARD_PATHS):
+            self.assertIsNotNone(bot.cached_baseline(base)[1])
+        self.assertNotIn("EO_RUN_FINAL", release.run_env({"EO_RUN_FINAL": "1"}, self.repo))
+
+    def test_failed_tick_releases_clean_checkout_but_preserves_unexpected_edits(self):
+        bot, base = self.make_repo()
+
+        def interrupted():
+            bot.worktree(base)
+            raise release.Paused()
+
+        bot.plan = interrupted
+        with self.assertRaises(release.Paused):
+            bot.tick()
+        self.assertEqual(self.git("worktree", "list", "--porcelain").count("worktree "), 1)
+        wt = bot.worktree(base)
+        (wt / "notes").write_text("keep")
+        with self.assertRaises(release.BotError):
+            bot.worktree(base)
+        with self.assertRaises(release.BotError):
+            bot.cleanup()
+        self.assertEqual((wt / "notes").read_text(), "keep")

@@ -134,6 +134,14 @@ memory, including physical footprint on macOS.
 
 #### A/B in the shared engine
 
+**Release checks.** The `release` section of `tools/one_engine.sh status` and
+`earth_sync_status` shows the scheduled worker, latest PR and nightly results.
+The worker measures clean release builds of main and the trial merge.
+Live comparisons measure work in progress. Use `tools/one_engine.sh bench status`
+for history. Control scheduled runs with `tools/one_engine.sh bench pause` and
+`tools/one_engine.sh bench resume`. Stopping the game leaves the
+[release schedule](../../README.md#the-bench-bot) alone.
+
 `tools/one_engine.sh` starts one live game for every session (`EO_LIVE_AB=1`;
 `log`, `stop`). `tools/earth_ab.py`, or the MCP tool `earth_ab`, then runs A/B
 jobs inside it, between two frames: GPU frame time, matched pictures, and clips

@@ -3716,14 +3716,16 @@ See the [live editor and benchmark adapter guide](tools/earth_perf/README.md) fo
 
 ### The bench bot
 
-[`tools/bench_bot.py`](tools/bench_bot.py) benches pull requests on the
-owner's Mac so that no session waits for a bench. It is a plain script that
-launchd starts every five minutes ([`tools/bench-bot.plist.template`](tools/bench-bot.plist.template));
-no model is in the loop. Each tick it lists the open pull requests and takes
-those whose head branch is in this repository (never a fork's: the bot runs
-the branch's code), whose base is `main`, whose author is listed in its
-config (the owner by default). It applies the
-[benchmark selection rules](../AGENTS.md#benchmark-selection) to the diff
+The [shared engine](tools/earth_perf/README.md)
+runs live comparisons while you edit. Its release worker checks what a pull
+request would ship. Run [`tools/one_engine.sh`](tools/one_engine.sh) with
+`status` to see both. The `release` section includes the latest PR and nightly results,
+even with the game closed.
+
+One [launchd timer](tools/bench-bot.plist.template) starts the installed
+worker every five minutes. It checks PRs targeting `main` from a branch in
+this repository and an author listed in its config (the owner by default).
+It applies the [benchmark selection rules](../AGENTS.md#benchmark-selection) to the diff
 from the merge base. The plan command lists paths and resolutions. Mixed
 changes combine paths. Unknown runtime files get the five standard paths
 at 1080p. Shared `draw.wgsl`, `look_light.wgsl` and `scene.rs` in
@@ -3742,14 +3744,18 @@ that day. See `status` and `results/nightly/<date>/<resolution>/` in
 the bot folder for results. The first night establishes the baseline.
 The 10 ms budget applies at 1080p. 4K is diagnostic.
 
-1. The head is merged onto main in the bot's own worktree, so the build is
-   the one a merge would ship; a merge conflict is reported, not benched.
+1. The worker creates one temporary detached worktree on demand. It
+   finishes any missing main measurements there before merging the PR
+   head onto main. A conflict stops that comparison. The live watcher
+   excludes this worktree. The worker removes it at the end of the tick
+   when clean and preserves unexpected edits for inspection.
 2. `cargo build --release -p eo-app` there, with one shared
    `CARGO_TARGET_DIR`, so each build is incremental.
 3. `eo-app --bench --play-look` twice through `run-eo.sh` (the perf queue:
    one bench at a time on the Mac), per selected resolution and path set.
-   Each run takes a low ticket (`EO_RUN_PRIORITY=low`) and gets the
-   GPU only when no session's bench is waiting. Main is built and benched
+   The worker marks these runs as release proof (`EO_RUN_FINAL=1`) so the
+   launcher admits them even during play. They take a low ticket
+   (`EO_RUN_PRIORITY=low`) behind sessions waiting for the GPU. Main is built and benched
    the same way once per main SHA, bench arguments and machine, and its runs
    are reused for every pull request for 48 hours.
 4. While each path runs the bot samples `ps` for other programs on the GPU
@@ -3772,25 +3778,25 @@ play-look startup), plus main's two runs when main has moved. Sessions'
 benches go first, so it takes longer on a busy day.
 
 ```sh
-python3 tools/bench_bot.py install     # copy the bot to ~/Code/earth/bench-bot and load the launchd agent
-python3 tools/bench_bot.py plan        # what the next tick would bench (fetches; builds and posts nothing)
-python3 tools/bench_bot.py status      # each head's state, main's cached runs, whether a tick is running
-python3 tools/bench_bot.py pause       # no new bench starts; the running one stops after its current run
-python3 tools/bench_bot.py resume
-python3 tools/bench_bot.py uninstall   # unload the agent (the bot folder is kept)
+tools/one_engine.sh bench status      # PR history, cached runs and scheduler status
+tools/one_engine.sh bench plan        # fetch the next plan without building or posting
+tools/one_engine.sh bench pause       # finish the current run and hold new ones
+tools/one_engine.sh bench resume
+tools/one_engine.sh bench install     # first setup on the owner's Mac
+tools/one_engine.sh bench update      # replace the installed worker for the next tick
+tools/one_engine.sh bench uninstall   # unload the agent and keep its files
 ```
 
-The bot folder (`~/Code/earth/bench-bot`, not `/tmp`, which a reboot wipes)
-holds `config.json` (repository, author list, bench arguments, rounds, the
-`external/` folder linked into the worktrees, time limits), `state.json`
-(each pull request's heads and their states, main's cached runs, the comment
-id), `bot.log`, the `PAUSE` file, the worktrees `main-wt` and `pr-wt`, the
-shared `target/` folder and every run's results under `results/`. A file lock
-keeps a second bot from starting; a bot stopped mid-bench leaves its head
-marked interrupted, and the next tick benches it again (three attempts at
-most). The installed copy, not the checkout, is what launchd runs: run
-`install` again after changing the script. Its tests:
-`python3 -I -m unittest discover -s tools/tests -p 'test_bench_bot.py'`.
+The worker keeps `config.json`, `state.json`, `bot.log`, `PAUSE`, the shared
+`target/` folder and `results/` under `~/Code/earth/bench-bot`. Set
+`BENCH_BOT_HOME` to select another installation. Its lock prevents two
+ticks from running together. Interrupted heads can retry up to three
+attempts. After editing the worker, use `bench update` to keep the current
+schedule and avoid starting an extra tick. The old
+[`tools/bench_bot.py`](tools/bench_bot.py) command still works.
+
+Run the release tests with `python3 -I -m unittest discover -s tools/tests -p 'test_bench_bot.py'`
+and `python3 -I -m unittest discover -s tools/tests -p 'test_earth_release.py'`.
 
 ## Licences
 
