@@ -79,6 +79,21 @@ impl Drop for Builds {
     }
 }
 
+// The test harness does not call main. Give each worker that exercises
+// a live hook its own real module, game state and private directory.
+#[cfg(eo_resident_host)]
+pub(super) fn thread_host() -> Host {
+    thread_local! {
+        static BUILDS: Builds = Builds::new(&format!("worker-{:?}", std::thread::current().id()))
+            .expect("create private resident test directory");
+    }
+    let host = BUILDS.with(|builds| builds.host(&"0".repeat(64)))
+        .expect("load resident gameplay for the test thread");
+    eo_player::momentum::install_integrator(motion);
+    eo_render::view_detail::install_predictor(view);
+    host
+}
+
 #[test]
 fn new_integrators_continue_the_live_turn_stride_and_tile_route() -> anyhow::Result<()> {
     let builds = Builds::new("motion")?;

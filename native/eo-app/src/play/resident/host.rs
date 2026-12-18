@@ -161,6 +161,8 @@ thread_local! {
 
 fn with<T>(f: impl FnOnce(&mut Host) -> T) -> T {
     HOST.with_borrow_mut(|slot| {
+        #[cfg(all(test, eo_resident_host))]
+        slot.get_or_insert_with(tests::thread_host);
         f(slot
             .as_mut()
             .expect("resident gameplay is owned by the play thread"))
