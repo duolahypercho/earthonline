@@ -724,10 +724,12 @@ pub fn kit_class(name: &str) -> Option<ClassUse> {
         "cedar-shingle" => cu("WoodSiding011", None, MODE_NATURAL, DRIVE_NONE, 1.18, 0.011, 0.55, 0.95),
         "painted-shingle" => cu("WoodSiding011", None, MODE_PAINTED, DRIVE_NONE, 1.15, 0.009, 0.48, 0.85),
         // (`--lidar-roofs`) generated 4K PBR roof sets replace the placeholder roof mappings
-        "composition-shingle" if roof_pbr() => cu(UV4K_ROOF_SHINGLE, None, MODE_NATURAL, DRIVE_NONE, 1.25, 0.0, 0.16, 0.96),
-        "standing-seam-metal" if roof_pbr() => cu(UV4K_ROOF_STANDING_SEAM, None, MODE_NATURAL, DRIVE_NONE, 1.15, 0.0, 0.22, 0.92),
-        "membrane-roof" if roof_pbr() => cu(UV4K_ROOF_MEMBRANE, None, MODE_NATURAL, DRIVE_NONE, 0.85, 0.0, 0.15, 0.88),
-        "clay-barrel-tile" if roof_pbr() => cu(UV4K_ROOF_CLAY_TILE, None, MODE_NATURAL, DRIVE_NONE, 1.15, 0.0, 0.25, 0.95),
+        // Generated 4K roof PBR sets: Tatami albedo/normal/roughness/AO plus a real height channel
+        // (parallax depth in metres from the measured roof thickness) and ORM metalness.
+        "composition-shingle" if roof_pbr() => cu(UV4K_ROOF_SHINGLE, None, MODE_NATURAL, DRIVE_NONE, 1.20, 0.008, 0.12, 0.98),
+        "standing-seam-metal" if roof_pbr() => cu(UV4K_ROOF_STANDING_SEAM, None, MODE_NATURAL, DRIVE_NONE, 1.15, 0.012, 0.14, 0.98),
+        "membrane-roof" if roof_pbr() => cu(UV4K_ROOF_MEMBRANE, None, MODE_NATURAL, DRIVE_NONE, 0.55, 0.0008, 0.10, 0.98),
+        "clay-barrel-tile" if roof_pbr() => cu(UV4K_ROOF_CLAY_TILE, None, MODE_NATURAL, DRIVE_NONE, 1.15, 0.016, 0.14, 0.98),
         "composition-shingle" => cu("WoodSiding011", None, MODE_PAINTED, DRIVE_NONE, 1.08, 0.009, 0.35, 0.88),
         // (The worn plaster scan's peeled patches read as camouflage under the paint: one stucco set.)
         "painted-stucco" | "float-finish-stucco" | "scanned-painted-plaster" => cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 1.15, 0.005, 0.36, 1.00),
@@ -1429,7 +1431,17 @@ pub fn material_table(mt: &MaterialTable, kit_means: &[[f32; 3]], layers: &[Laye
             }
         };
         let la_info = &layers[la as usize];
-        let ma = mul(la);
+        // Generated roof PBR sets carry their own calibrated absolute albedo: undo the kit
+        // bake mean and base tint so the final albedo is the Tatami base color (times an
+        // explicit `@rrggbb` paint variant, if the material has one).
+        let roof_uv4k = roof_pbr()
+            && matches!(base, "composition-shingle" | "standing-seam-metal" | "membrane-roof" | "clay-barrel-tile");
+        let ma = if roof_uv4k {
+            let paint = name.split('@').nth(1).and_then(eo_assets::kit::hex_to_linear).unwrap_or([1.0; 3]);
+            [0, 1, 2].map(|k| ((paint[k] as f32) / g.base[k].max(1e-4)).clamp(0.01, 100.0))
+        } else {
+            mul(la)
+        };
         let mb = lb.map(mul).unwrap_or(ma);
         v[i * MAT_VEC4] = [la as f32, lb.map(|l| l as f32).unwrap_or(optic_tag), 1.0 / (la_info.size_m[0] * rep), 1.0 / (la_info.size_m[1] * rep)];
         v[i * MAT_VEC4 + 1] = [ma[0], ma[1], ma[2], ((c.mode | c.drive << 4) | tag_bits) as f32];
@@ -2722,6 +2734,8 @@ mod tests {
             assert_eq!(c.a, key);
             assert_eq!(c.mode, MODE_NATURAL);
             assert_eq!(uv4k_layer_of(c.a), uv4k_layer_of(key));
+            // Real height maps drive parallax: every roof PBR class must carry a relief depth.
+            assert!(c.pom_m >= 0.0005 && c.pom_m < 0.05, "{finish} roof PBR parallax depth {}", c.pom_m);
         }
 
         // The material table resolves a roof finish to its uv4k layer and its physical repeat.
@@ -2744,6 +2758,12 @@ mod tests {
         assert_eq!(table[idx * MAT_VEC4][0] as u32, l as u32);
         assert!((table[idx * MAT_VEC4][2] - 1.0 / 1.2).abs() < 1e-5);
         assert!((table[idx * MAT_VEC4][3] - 1.0 / 1.2).abs() < 1e-5);
+        // Absolute Tatami albedo: the texture multiplier undoes the kit tint so the final
+        // albedo (multiplier * base) is the un-tinted generated base color.
+        for k in 0..3 {
+            let end = table[idx * MAT_VEC4 + 1][k] * mt.gpu[idx].base[k];
+            assert!((end - 1.0).abs() < 1e-3, "composition-shingle albedo tint channel {k} = {end}");
+        }
 
         set_uv4k_materials(saved_uv4k);
         set_roof_pbr(saved_roof);

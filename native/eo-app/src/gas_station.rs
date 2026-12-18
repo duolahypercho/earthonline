@@ -275,6 +275,8 @@ pub struct GasUv4kSpec {
     pub albedo: AssetRef,
     pub normal: Option<AssetRef>,
     pub orm: Option<AssetRef>,
+    /// Optional grayscale height map (R channel, 0=deep, 1=high) cooked into RHM B for POM.
+    pub height: Option<AssetRef>,
     pub fallback_rough_u8: u8,
     pub fallback_metal_u8: u8,
     pub has_alpha: bool,
@@ -284,10 +286,11 @@ impl GasUv4kSpec {
     /// Stable digest tag identifying all source files for the BC7/BC5 disk cache.
     pub fn digest_tag(&self) -> String {
         format!(
-            "{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}",
             self.albedo.sha256,
             self.normal.as_ref().map(|a| a.sha256.as_str()).unwrap_or("-"),
             self.orm.as_ref().map(|a| a.sha256.as_str()).unwrap_or("-"),
+            self.height.as_ref().map(|a| a.sha256.as_str()).unwrap_or("-"),
             self.fallback_rough_u8,
             self.fallback_metal_u8,
         )
@@ -1133,6 +1136,7 @@ fn resolve_materials(
                         albedo: spec.albedo.clone(),
                         normal: spec.normal.clone(),
                         orm: spec.orm.clone(),
+                        height: None,
                         fallback_rough_u8: rough_u8,
                         fallback_metal_u8: metal_u8,
                         has_alpha: mat.alpha_mode != AlphaMode::Opaque,

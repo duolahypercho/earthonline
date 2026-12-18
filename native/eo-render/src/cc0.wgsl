@@ -395,6 +395,14 @@ fn cc0_apply_detail(t: ptr<function, Cc0Tap>, uv: vec2<f32>, gx: vec2<f32>, gy: 
     if (CC0_DETAIL_BASE < 0) {
         return;
     }
+    // Generated 4K roof PBR layers already carry Tatami micro-normal/roughness/height; never
+    // cross-project the concrete/brick/metal detail atlas (it read as mud-crack pitting on rubber).
+    if (CC0_ROOF_PBR && ((CC0_L_ROOF_SHINGLE >= 0 && layer == CC0_L_ROOF_SHINGLE)
+        || (CC0_L_ROOF_STANDING_SEAM >= 0 && layer == CC0_L_ROOF_STANDING_SEAM)
+        || (CC0_L_ROOF_MEMBRANE >= 0 && layer == CC0_L_ROOF_MEMBRANE)
+        || (CC0_L_ROOF_CLAY_TILE >= 0 && layer == CC0_L_ROOF_CLAY_TILE))) {
+        return;
+    }
     let fp = max(length(gx), length(gy));
     let w = 1.0 - smoothstep(0.0020, 0.024, fp);
     if (w <= 0.005) {
@@ -726,6 +734,13 @@ fn cc0_pom(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32, vt: vec3<f32
 // (`--surface-relief`, Priority 6 / SU3) 4-step POM contact self-shadowing toward the sun
 // and extended relief depth map across brick facades, sandstone/granite plinths, kerbs & setts.
 fn cc0_relief_depth_override(layer: i32, base_depth: f32) -> f32 {
+    // Roof PBR layers carry measured height in metres: keep their depth as authored.
+    if (CC0_ROOF_PBR && ((CC0_L_ROOF_SHINGLE >= 0 && layer == CC0_L_ROOF_SHINGLE)
+        || (CC0_L_ROOF_STANDING_SEAM >= 0 && layer == CC0_L_ROOF_STANDING_SEAM)
+        || (CC0_L_ROOF_MEMBRANE >= 0 && layer == CC0_L_ROOF_MEMBRANE)
+        || (CC0_L_ROOF_CLAY_TILE >= 0 && layer == CC0_L_ROOF_CLAY_TILE))) {
+        return base_depth;
+    }
     if (base_depth > 0.004) {
         return base_depth * 2.10;
     }
@@ -1068,7 +1083,7 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     let tap_gy = select(gy, gy * 0.78, gl_floor_swap);
     // Roof PBR finishes map continuously in their own slope plane (courses level along the
     // eave/ridge, seams running downslope) rather than blending top and side projections.
-    let roof_pbr_layer = !vertex_colour && ((CC0_L_ROOF_SHINGLE >= 0 && tap_layer == CC0_L_ROOF_SHINGLE)
+    let roof_pbr_layer = CC0_ROOF_PBR && !vertex_colour && ((CC0_L_ROOF_SHINGLE >= 0 && tap_layer == CC0_L_ROOF_SHINGLE)
         || (CC0_L_ROOF_STANDING_SEAM >= 0 && tap_layer == CC0_L_ROOF_STANDING_SEAM)
         || (CC0_L_ROOF_MEMBRANE >= 0 && tap_layer == CC0_L_ROOF_MEMBRANE)
         || (CC0_L_ROOF_CLAY_TILE >= 0 && tap_layer == CC0_L_ROOF_CLAY_TILE));
@@ -1157,14 +1172,16 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         alb = t.alb.rgb * mul;
         mean = lm.rgb * mul;
     }
-    let tap_contrast = select(e3.z, 1.48, gl_floor_swap);
+    let tap_contrast = select(select(e3.z, 1.48, gl_floor_swap), 1.0, roof_pbr_layer);
     alb = max(mix(mean, alb, tap_contrast), vec3<f32>(0.0));
 // sf:SCAN_COLOUR+
     // (`--scan-colour`, Priority 2 / SU8) Retire legacy JS-palette washout so calibrated 4K
     // scan albedos & authentic mineral chroma come through across masonry, stone, concrete & walls.
     let scan_cal = clamp(t.alb.rgb, vec3<f32>(0.03), vec3<f32>(0.85));
     let keep_tint = select(select(0.16, 0.34, mode == CC0_MODE_PAINTED), 0.24, vertex_colour);
-    alb = mix(scan_cal, alb, keep_tint);
+    if (!roof_pbr_layer) {
+        alb = mix(scan_cal, alb, keep_tint);
+    }
 // sf:end
     if (cc0_on(CC0_RUN_TILING)) {
         // A slow tone field over the wall (pour, batch and repaint differences).
@@ -1179,11 +1196,11 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         alb = alb * (1.0 + (mv - 0.5) * 0.12);
 // sf:SUPERMARKET+
         // Painted dielectric architectural enamel (`enamel-metal`): gentle panel-to-panel variation without heavy clouding.
-        let enamel_clean = (m.flags & 8388608u) != 0u && m.params.y < 0.20;
+        let enamel_clean = (m.flags & 8388608u) != 0u && m.params.y < 0.20 && !roof_pbr_layer;
         alb = alb * (1.0 + (mv - 0.5) * select(0.12, 0.048, enamel_clean));
 // sf:end
     }
-    if (cc0_on(CC0_RUN_GRIME) && e3.y > 0.0) {
+    if (cc0_on(CC0_RUN_GRIME) && e3.y > 0.0 && !roof_pbr_layer) {
         // Dirt held in the low ground of the relief: mortar joints, board laps, grooves.
         let low = 1.0 - smoothstep(lx.z - 0.25, lx.z + 0.02, t.h);
         alb = alb * (1.0 - low * e3.y * (0.35 + 0.45 * wear));
@@ -1224,8 +1241,10 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     }
 // sf:end
     var micro_tn = t.n;
-    var micro_rough = t.rough / max(lx.x, 0.05);
-    var micro_ao = mix(1.0, t.ao / max(lx.y, 0.05), 0.85);
+    // Generated 4K roof PBR layers consume the Tatami maps faithfully: absolute roughness,
+    // absolute AO and ORM metalness instead of the kit-relative multipliers below.
+    var micro_rough = select(t.rough / max(lx.x, 0.05), t.rough, roof_pbr_layer);
+    var micro_ao = select(mix(1.0, t.ao / max(lx.y, 0.05), 0.85), t.ao, roof_pbr_layer);
     var garage_wet_puddle = 0.0;
     var garage_grate_m = 0.0;
     let blender_ext = kind == 4u && ob.lod_role == 1u && (!SF_HOUSE || (ob.kind & 0xfffffe00u) == 0u);
@@ -1868,11 +1887,13 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
             * (1.0 - 0.095 * scuff * keep_mid + 0.045 * dust * keep_mid - 0.07 * specks
                - 0.09 * edge_grime - 0.08 * seam - 0.04 * weld);
         micro_ao = micro_ao * (1.0 - 0.11 * seam - 0.12 * stain - 0.08 * ring - 0.20 * gutter - 0.08 * edge_grime - 0.16 * border);
-        micro_rough = clamp(micro_rough + 0.15 * stain + 0.10 * ring + 0.16 * edge_grime + 0.07 * dust + 0.08 * specks
-            - 0.03 * sun_fade - 0.08 * seam - 0.10 * border, 0.68, 1.15);
+        // Absolute TPO/EPDM roughness (0.58..0.88 from the Tatami map): welded seams slightly
+        // glossier, dirt/dust/scuffs rougher, without leaving the material's physical range.
+        micro_rough = clamp(micro_rough + 0.11 * stain + 0.07 * ring + 0.10 * edge_grime + 0.05 * dust + 0.05 * specks
+            - 0.03 * sun_fade - 0.05 * seam - 0.06 * border, 0.45, 0.97);
         micro_tn = micro_tn
-            + vec2<f32>((w1x - w1) * 4.0 + (w2x - w2) * 2.0, (w1y - w1) * 4.0 + (w2y - w2) * 2.0)
-            + vec2<f32>(select(-1.0, 1.0, sheet_p < 0.5) * weld * 0.17, 0.0);
+            + vec2<f32>((w1x - w1) * 3.0 + (w2x - w2) * 1.5, (w1y - w1) * 3.0 + (w2y - w2) * 1.5)
+            + vec2<f32>(select(-1.0, 1.0, sheet_p < 0.5) * weld * 0.14, 0.0);
     }
     // (`--garage-patina`) Garage painted-concrete soffits (plywood-formwork panel tone & mineral damp
     // mottling) and floor markings (traffic-scuffed, lightly weathered yellow/white paint).
@@ -2413,12 +2434,12 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
             micro_ao = mix(1.0, micro_ao, 0.45);
         }
 // sf:end
-        var out_rough = clamp(m.params.x * mix(1.0, micro_rough, 0.85), 0.04, 1.0);
+        var out_rough = select(clamp(m.params.x * mix(1.0, micro_rough, 0.85), 0.04, 1.0), clamp(micro_rough, 0.04, 1.0), roof_pbr_layer);
         // Keep dry mineral roofs above the wet-surface reflection range.
 // sf:SUPERMARKET-
-        if ((kind == 5u || (kind == 4u && (*s).env <= 0 && (!SF_HOUSE || (ob.kind & 0xfffffe00u) == 0u))) && n.y > 0.65) {
+        if (!roof_pbr_layer && (kind == 5u || (kind == 4u && (*s).env <= 0 && (!SF_HOUSE || (ob.kind & 0xfffffe00u) == 0u))) && n.y > 0.65) {
 // sf:SUPERMARKET+
-        if (!no_roof_clamp && (kind == 5u || (kind == 4u && (*s).env <= 0 && (!SF_HOUSE || (ob.kind & 0xfffffe00u) == 0u))) && n.y > 0.65) {
+        if (!roof_pbr_layer && !no_roof_clamp && (kind == 5u || (kind == 4u && (*s).env <= 0 && (!SF_HOUSE || (ob.kind & 0xfffffe00u) == 0u))) && n.y > 0.65) {
 // sf:end
             let garage_rough_min = select(select(0.42, 0.18, SF_GARAGE_CINEMATIC), 0.10, SF_GARAGE_GRIME);
             let rough_floor = select(0.78, garage_rough_min, layer == CC0_L_DIRTY_CONCRETE && CC0_GARAGE_FLOOR_DECALS);
@@ -2537,7 +2558,7 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
                 micro_tn = micro_tn * 0.72;
             }
         }
-        var out_metal = m.params.y;
+        var out_metal = select(m.params.y, t.metal, roof_pbr_layer);
         if (SF_GARAGE_GRIME) {
             if (garage_wet_puddle > 0.005) {
                 out_rough = mix(out_rough, select(0.10, 0.18, SF_REF_LOOKDEV), garage_wet_puddle);

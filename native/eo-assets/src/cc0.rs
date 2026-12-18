@@ -1053,10 +1053,12 @@ pub fn cook_detail_cached(root: &Path, slot: usize, cache_dir: Option<&Path>) ->
     Ok(s)
 }
 
-/// Cook an arbitrary RGBA8 PBR texture triplet (e.g., 4K `--gas-station` UV0 assets)
-/// into BC7 sRGB albedo, BC5 OpenGL +Y normal, and BC7 RHM (R=rough, G=AO, B=height, A=metal)
-/// mip chains at `material_res()` (4096 by default; 2048 with `--no-cc0-4k`), cached under
+/// Cook an arbitrary RGBA8 PBR texture set (e.g., 4K `--gas-station` UV0 assets) into BC7
+/// sRGB albedo, BC5 OpenGL +Y normal, and BC7 RHM (R=rough, G=AO, B=height, A=metal) mip
+/// chains at `material_res()` (4096 by default; 2048 with `--no-cc0-4k`), cached under
 /// `cache/cc0/` by `digest_tag` so subsequent runs load in milliseconds without re-decoding.
+/// The optional fifth tuple member is a linear grayscale height map (R channel, 0=deep,
+/// 1=high); absent, RHM height stays the legacy flat 0.5.
 pub fn cook_uv4k_cached<F>(
     id: &str,
     digest_tag: &str,
@@ -1065,13 +1067,13 @@ pub fn cook_uv4k_cached<F>(
     load_rgba: F,
 ) -> Result<CookedSet>
 where
-    F: FnOnce() -> Result<(usize, Vec<u8>, Vec<u8>, Vec<u8>)>,
+    F: FnOnce() -> Result<(usize, Vec<u8>, Vec<u8>, Vec<u8>, Option<Vec<u8>>)>,
 {
     let t = std::time::Instant::now();
     let target_res = material_res() as usize;
     let mut h = Sha256::new();
     h.update(COOK_VERSION.as_bytes());
-    h.update(b"uv4k-v1");
+    h.update(b"uv4k-v2");
     h.update((target_res as u32).to_le_bytes());
     if rough_mips() {
         h.update(b"toksvig-v1");
@@ -1092,17 +1094,23 @@ where
         }
     }
 
-    let (src_res, alb_rgba, nrm_rgba, orm_rgba) = load_rgba()?;
+    let (src_res, alb_rgba, nrm_rgba, orm_rgba, hgt_rgba) = load_rgba()?;
     if src_res == 0 || alb_rgba.len() != src_res * src_res * 4 || nrm_rgba.len() != src_res * src_res * 4 || orm_rgba.len() != src_res * src_res * 4 {
         bail!("uv4k {id}: unexpected RGBA buffer size for {src_res}x{src_res}");
     }
+    if let Some(hgt) = &hgt_rgba {
+        if hgt.len() != src_res * src_res * 4 {
+            bail!("uv4k {id}: unexpected height buffer size for {src_res}x{src_res}");
+        }
+    }
     let lut: Vec<f32> = (0..256).map(|i| srgb_to_linear(i as f32 / 255.0)).collect();
-    let to_f32_rgba = |bytes: &[u8], srgb_rgb: bool, remap_orm: bool| -> Vec<[f32; 4]> {
+    let to_f32_rgba = |bytes: &[u8], srgb_rgb: bool, remap_orm: bool, height: Option<&[u8]>| -> Vec<[f32; 4]> {
         let mut out = vec![[0f32; 4]; src_res * src_res];
         for (i, px) in bytes.chunks_exact(4).enumerate() {
             if remap_orm {
                 // Input ORM is (R=AO, G=Roughness, B=Metalness); CC0 RHM is (R=Rough, G=AO, B=Height, A=Metal).
-                out[i] = [px[1] as f32 / 255.0, px[0] as f32 / 255.0, 0.5, px[2] as f32 / 255.0];
+                let h = height.map_or(0.5, |hb| hb[i * 4] as f32 / 255.0);
+                out[i] = [px[1] as f32 / 255.0, px[0] as f32 / 255.0, h, px[2] as f32 / 255.0];
             } else if srgb_rgb {
                 out[i] = [lut[px[0] as usize], lut[px[1] as usize], lut[px[2] as usize], px[3] as f32 / 255.0];
             } else {
@@ -1182,11 +1190,11 @@ where
         data
     };
 
-    let alb = resize_f32(to_f32_rgba(&alb_rgba, true, false), false);
-    let nrm = resize_f32(to_f32_rgba(&nrm_rgba, false, false), true);
-    let rhm = resize_f32(to_f32_rgba(&orm_rgba, false, true), false);
+    let alb = resize_f32(to_f32_rgba(&alb_rgba, true, false, None), false);
+    let nrm = resize_f32(to_f32_rgba(&nrm_rgba, false, false, None), true);
+    let rhm = resize_f32(to_f32_rgba(&orm_rgba, false, true, hgt_rgba.as_deref()), false);
 
-    let (mut sum, mut wsum, mut sr, mut sa) = ([0f64; 3], 0f64, 0f64, 0f64);
+    let (mut sum, mut wsum, mut sr, mut sa, mut sh) = ([0f64; 3], 0f64, 0f64, 0f64, 0f64);
     for (p, r) in alb.iter().zip(&rhm) {
         let a = p[3] as f64;
         for k in 0..3 {
@@ -1194,6 +1202,7 @@ where
         }
         sr += r[0] as f64 * a;
         sa += r[1] as f64 * a;
+        sh += r[2] as f64 * a;
         wsum += a;
     }
     let w = wsum.max(1e-6);
@@ -1217,7 +1226,7 @@ where
         mean_rgb: [(sum[0] / w) as f32, (sum[1] / w) as f32, (sum[2] / w) as f32],
         mean_rough: (sr / w) as f32,
         mean_ao: (sa / w) as f32,
-        mean_height: 0.5,
+        mean_height: (sh / w) as f32,
         size_m: [1.0, 1.0],
         from_cache: false,
         ms: t.elapsed().as_secs_f64() * 1e3,

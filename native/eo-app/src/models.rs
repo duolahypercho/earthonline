@@ -1021,6 +1021,25 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         Vec::new()
     };
     eo_render::cc0::set_roof_pbr(!roof_pbr_specs.is_empty());
+    // Generated roof PBR materials keep their own absolute roughness, AO and metalness: flag
+    // them to bypass the legacy dry tar-roof roughness clamp in the lighting pass.
+    let roof_flagged_materials;
+    if eo_render::cc0::roof_pbr() {
+        let mut flagged = Vec::with_capacity(materials.len());
+        for (i, &g) in materials.iter().enumerate() {
+            let mut g = g;
+            let name = set.materials.names.get(i).map(|s| s.as_str()).unwrap_or("");
+            let base = name.split('@').next().unwrap_or(name);
+            if g.flags & eo_render::authored::F_TEXTURED != 0
+                && matches!(base, "composition-shingle" | "standing-seam-metal" | "membrane-roof" | "clay-barrel-tile")
+            {
+                g.flags |= eo_render::authored::F_NO_ROOF_CLAMP;
+            }
+            flagged.push(g);
+        }
+        roof_flagged_materials = flagged;
+        materials = &roof_flagged_materials;
+    }
     eo_render::look::set_aged_signs(args.aged_signs && world.gas_station.is_some());
     let mut uv4k_keys: Vec<String> = world
         .gas_station

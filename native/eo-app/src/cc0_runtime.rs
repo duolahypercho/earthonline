@@ -48,6 +48,8 @@ struct FillmoreGearySet {
     albedo: AssetRef,
     normal: AssetRef,
     orm: AssetRef,
+    #[serde(default)]
+    height: Option<AssetRef>,
 }
 
 fn default_rough_u8() -> u8 {
@@ -94,7 +96,10 @@ fn load_uv4k_provenance_specs(repo_root: &Path, rel_path: &str) -> Result<Vec<Fi
     );
     let mut specs = Vec::with_capacity(prov.sets.len());
     for set in prov.sets {
-        for asset in [&set.albedo, &set.normal, &set.orm] {
+        for asset in [Some(&set.albedo), Some(&set.normal), Some(&set.orm), set.height.as_ref()]
+            .into_iter()
+            .flatten()
+        {
             let p = asset.path(repo_root);
             let bytes = std::fs::read(&p)
                 .with_context(|| format!("reading {} for {}", p.display(), set.material_key))?;
@@ -107,6 +112,7 @@ fn load_uv4k_provenance_specs(repo_root: &Path, rel_path: &str) -> Result<Vec<Fi
             albedo: set.albedo,
             normal: Some(set.normal),
             orm: Some(set.orm),
+            height: set.height,
             fallback_rough_u8: set.fallback_rough_u8,
             fallback_metal_u8: set.fallback_metal_u8,
             has_alpha: false,
@@ -239,6 +245,7 @@ pub fn clump_sward_uv4k_specs(repo_root: &std::path::Path) -> Vec<crate::gas_sta
             albedo,
             normal,
             orm,
+            height: None,
             fallback_rough_u8: fallback_rough,
             fallback_metal_u8: 0,
             has_alpha: false,
@@ -514,7 +521,15 @@ impl Cc0Runtime {
                                             }
                                             None => crate::gas_station::scalar_orm_map_of(ar, spec.fallback_rough_u8, spec.fallback_metal_u8),
                                         };
-                                        Ok((ar, alb, nrm, orm))
+                                        let height = match &spec.height {
+                                            Some(a) => {
+                                                let (hr, data) = decode_uv4k_rgba(&spec.root, a)?;
+                                                anyhow::ensure!(hr == ar, "uv4k height res {hr} != albedo res {ar}");
+                                                Some(data)
+                                            }
+                                            None => None,
+                                        };
+                                        Ok((ar, alb, nrm, orm, height))
                                     },
                                 )
                                 .map_err(|e| format!("{}: {e:#}", spec.material_key));
@@ -528,7 +543,10 @@ impl Cc0Runtime {
                                     &spec.content_digest,
                                     spec.has_alpha,
                                     cache.as_deref(),
-                                    || decode_glb_uv4k_rgba(spec),
+                                    || {
+                                        let (r, a, n, o) = decode_glb_uv4k_rgba(spec)?;
+                                        Ok((r, a, n, o, None))
+                                    },
                                 )
                                 .map_err(|e| format!("{}: {e:#}", spec.material_key));
                                 match cooked {
@@ -781,7 +799,8 @@ mod tests {
             assert!(!spec.has_alpha, "{} must be opaque", spec.material_key);
             let normal = spec.normal.as_ref().expect("normal map");
             let orm = spec.orm.as_ref().expect("orm map");
-            for asset in [&spec.albedo, normal, orm] {
+            let height = spec.height.as_ref().expect("height map");
+            for asset in [&spec.albedo, normal, orm, height] {
                 let bytes = eo_assets::glb::read_verified(&asset.path(&spec.root), asset)
                     .unwrap_or_else(|e| panic!("verify {} failed: {e:#}", asset.url));
                 assert!(bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xD8, "{} must be JPEG", asset.url);
@@ -794,10 +813,19 @@ mod tests {
         let (ar, alb) = decode_uv4k_rgba(&s0.root, &s0.albedo).expect("decode albedo");
         let (nr, nrm) = decode_uv4k_rgba(&s0.root, s0.normal.as_ref().unwrap()).expect("decode normal");
         let (or_, orm) = decode_uv4k_rgba(&s0.root, s0.orm.as_ref().unwrap()).expect("decode orm");
-        assert_eq!((ar, nr, or_), (4096, 4096, 4096));
+        let (hr, hgt) = decode_uv4k_rgba(&s0.root, s0.height.as_ref().unwrap()).expect("decode height");
+        assert_eq!((ar, nr, or_, hr), (4096, 4096, 4096, 4096));
         assert_eq!(alb.len(), 4096 * 4096 * 4);
         assert_eq!(nrm.len(), 4096 * 4096 * 4);
         assert_eq!(orm.len(), 4096 * 4096 * 4);
+        assert_eq!(hgt.len(), 4096 * 4096 * 4);
+        // Height must carry real depth variation (not a flat plane).
+        let (mut hmin, mut hmax) = (255u8, 0u8);
+        for px in hgt.chunks_exact(4).step_by(101) {
+            hmin = hmin.min(px[0]);
+            hmax = hmax.max(px[0]);
+        }
+        assert!(hmax - hmin > 64, "height map must span real relief ({hmin}..{hmax})");
     }
 
     #[test]

@@ -1571,7 +1571,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:AAA_BUILDINGS&CLADDING_FINISH+
     allow_dry_roof = allow_dry_roof && !lk_sheet;
 // sf:AAA_BUILDINGS&!UV0_MAPS+
-    if (!gl_cov_deck && allow_dry_roof && SF_AAA_BRDF && skyu.wet.x < 0.02 && ng.y > 0.65 && s.env <= 0 && (!SF_HOUSE || (objects[object].kind & 0xfffffe00u) == 0u)) {
+    if (!gl_cov_deck && allow_dry_roof && SF_AAA_BRDF && skyu.wet.x < 0.02 && ng.y > 0.65 && s.env <= 0 && (!SF_HOUSE || (objects[object].kind & 0xfffffe00u) == 0u) && (m.flags & (4194304u | 8388608u)) == 0u) {
 // sf:AAA_BUILDINGS&UV0_MAPS+
     // (`--supermarket`, `--gas-station`, `--park-aaa-assets`) not on UV0-mapped, wet, or machined surfaces
     if (!gl_cov_deck && allow_dry_roof && SF_AAA_BRDF && skyu.wet.x < 0.02 && ng.y > 0.65 && s.env <= 0 && (!SF_HOUSE || (objects[object].kind & 0xfffffe00u) == 0u) && (m.flags & (F_UV0_MAPS | 4194304u | 8388608u)) == 0u) {
