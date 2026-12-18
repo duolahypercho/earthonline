@@ -4,19 +4,22 @@
 Inputs (off-repository, git-ignored under `external/`):
   - `external/roof-plates/<set>.webp`: AI-generated top-down roof plates
     (opencode/muse-image-2.0), saved by the `/z-stack:pbr 4k` workflow.
-  - `external/roof-pbr4k-out/<set>/textures/{basecolor,normal,roughness,ao}.png`:
+  - `external/roof-pbr4k-out/<set>/textures/{basecolor,height,normal,roughness,ao}.png`:
     Comfy Tatami (ComfyUI) PBR estimation at 2048 px, then 4x-UltraSharp
     tiled 4x super-resolution + Lanczos to 4096 px (per the pbr skill 4k tier).
 
 Outputs (tracked):
-  - `public/assets/roofs/textures/<set>_{albedo,normal,orm}.jpg` at 4096 x 4096
+  - `public/assets/roofs/textures/<set>_{albedo,normal,orm,height}.jpg` at 4096 x 4096
       albedo: sRGB JPEG 4:4:4
       normal: OpenGL +Y tangent-space JPEG 4:4:4
       orm:    R=AO, G=roughness, B=metalness JPEG 4:4:4
+      height: grayscale-in-RGB JPEG 4:4:4 (0 = deepest, 1 = highest; POM/depth)
   - `public/assets/roofs/roof-pbr4k.provenance.json`
 
-The four PBR maps are edge-wrapped in a narrow band (3%) so they tile cleanly
-on the engine's roof UVs; normals are renormalised after blending.
+All PBR maps are edge-wrapped in a narrow band (3%) so they tile cleanly on the
+engine's roof UVs; normals are renormalised after blending. Roughness is
+calibrated from Tatami's prediction into each material's physical range so the
+engine can consume absolute PBR values.
 
 Usage:
   uv run --with pillow --with numpy python3 scripts/assets/pack_roof_pbr4k.py
@@ -48,14 +51,16 @@ SOURCE_SETS = {
         "fallback_rough_u8": 160,
         "fallback_metal_u8": 0,
         "metal_u8": 0,
+        "rough_range": [0.78, 0.96],
     },
     "standing-seam-metal": {
         "plate": "standing-seam-metal.webp",
         "material_key": "roof-pbr/standing-seam-metal",
         "tile_m": 1.8,
         "fallback_rough_u8": 150,
-        "fallback_metal_u8": 230,
-        "metal_u8": 230,
+        "fallback_metal_u8": 0,
+        "metal_u8": 0,
+        "rough_range": [0.28, 0.58],
     },
     "membrane-roof": {
         "plate": "membrane-roof.webp",
@@ -64,6 +69,7 @@ SOURCE_SETS = {
         "fallback_rough_u8": 150,
         "fallback_metal_u8": 0,
         "metal_u8": 0,
+        "rough_range": [0.58, 0.88],
     },
     "clay-tile": {
         "plate": "clay-tile.webp",
@@ -72,6 +78,7 @@ SOURCE_SETS = {
         "fallback_rough_u8": 145,
         "fallback_metal_u8": 0,
         "metal_u8": 0,
+        "rough_range": [0.68, 0.94],
     },
 }
 
@@ -192,6 +199,21 @@ def load_l(path: Path) -> np.ndarray:
     return arr[..., None]
 
 
+def load_height(path: Path) -> np.ndarray:
+    """Load the 16-bit Tatami height map, stretch 0.5..99.5 percentiles to 0..1."""
+    with Image.open(path) as im:
+        if im.size != (TARGET_RES, TARGET_RES):
+            raise ValueError(f"{path}: expected {TARGET_RES}x{TARGET_RES}, got {im.size}")
+        if im.mode in ("I;16", "I;16B", "I"):
+            raw = np.asarray(im, dtype=np.float32)
+            arr = raw / 65535.0
+        else:
+            arr = np.asarray(im.convert("L"), dtype=np.float32) / 255.0
+    lo, hi = np.percentile(arr, [0.5, 99.5])
+    arr = np.clip((arr - float(lo)) / max(float(hi - lo), 1e-4), 0.0, 1.0)
+    return arr[..., None].astype(np.float32)
+
+
 def save_jpg(arr: np.ndarray, path: Path, quality: int) -> tuple[str, int]:
     u8 = np.clip(np.round(arr * 255.0), 0, 255).astype(np.uint8)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -229,7 +251,7 @@ def main() -> None:
         plate_sha = hashlib.sha256(plate_bytes).hexdigest()
         with Image.open(plate_path) as pim:
             plate_w, plate_h = pim.size
-        for role in ("basecolor", "normal", "roughness", "ao"):
+        for role in ("basecolor", "height", "normal", "roughness", "ao"):
             if not (pbr_tex / f"{role}.png").is_file():
                 raise FileNotFoundError(f"Missing PBR map: {pbr_tex / (role + '.png')}")
 
@@ -243,9 +265,18 @@ def main() -> None:
         nrm = np.clip(vec * 0.5 + 0.5, 0.0, 1.0)
         # roughness / AO, packed into ORM [R=AO, G=roughness, B=metalness]
         rough = wrap_edges(load_l(pbr_tex / "roughness.png"))
+        # Calibrate Tatami's predicted roughness into the material's physical range so the
+        # engine can use absolute PBR roughness instead of a kit-relative scale.
+        r_p2, r_p98 = np.percentile(rough, [2.0, 98.0])
+        rough = np.clip((rough - r_p2) / max(float(r_p98 - r_p2), 1e-4), 0.0, 1.0)
+        r_lo, r_hi = cfg["rough_range"]
+        rough = (r_lo + (r_hi - r_lo) * rough).astype(np.float32)
         ao = wrap_edges(load_l(pbr_tex / "ao.png"))
         metal = np.full_like(rough, cfg["metal_u8"] / 255.0)
         orm = np.concatenate([ao, rough, metal], axis=-1)
+        # 16-bit Tatami height -> 8-bit depth map (RHM B channel in the uv4k BC7 cook).
+        height = wrap_edges(load_height(pbr_tex / "height.png"))
+        height_rgb = np.repeat(height, 3, axis=-1)
 
         # diagnostics
         sx = float(np.abs(orm[:, 0] - orm[:, -1]).mean())
@@ -259,11 +290,12 @@ def main() -> None:
             f"[{name}] albedo lin=[{lin_alb.min():.3f}, {lin_alb.mean():.3f}, {lin_alb.max():.3f}] "
             f"AO=[{ao.min():.2f},{ao.mean():.2f},{ao.max():.2f}] "
             f"R=[{rough.min():.2f},{rough.mean():.2f},{rough.max():.2f}] "
-            f"M={cfg['metal_u8']} seam=({sx:.4f}/{ax:.4f}, {sy:.4f}/{ay:.4f})"
+            f"M={cfg['metal_u8']} H=[{height.min():.2f},{height.mean():.2f},{height.max():.2f}] "
+            f"seam=({sx:.4f}/{ax:.4f}, {sy:.4f}/{ay:.4f})"
         )
 
         entry_maps = {}
-        for role, arr, quality in (("albedo", albedo, 92), ("normal", nrm, 92), ("orm", orm, 91)):
+        for role, arr, quality in (("albedo", albedo, 92), ("normal", nrm, 92), ("orm", orm, 91), ("height", height_rgb, 92)):
             out_path = tex_dir / f"{name}_{role}.jpg"
             sha, nbytes = save_jpg(arr, out_path, quality)
             rel_path = out_path.relative_to(REPO_ROOT).as_posix()
@@ -294,11 +326,13 @@ def main() -> None:
                 "tile_m": cfg["tile_m"],
                 "tile_x": True,
                 "tile_y": True,
+                "roughness_physical_range": cfg["rough_range"],
                 "fallback_rough_u8": cfg["fallback_rough_u8"],
                 "fallback_metal_u8": cfg["fallback_metal_u8"],
                 "albedo": entry_maps["albedo"],
                 "normal": entry_maps["normal"],
                 "orm": entry_maps["orm"],
+                "height": entry_maps["height"],
             }
         )
 
@@ -311,7 +345,7 @@ def main() -> None:
             "command_tier": "4k",
             "estimator": "Comfy Tatami LoRA set (ComfyUI, 2048 px)",
             "upscaler": "4x-UltraSharp tiled 4x + Lanczos (4096 px)",
-            "postprocess": "seamless edge wrap + OpenGL normal renormalize + ORM pack",
+            "postprocess": "seamless edge wrap + OpenGL normal renormalize + physical roughness calibration + ORM pack + 16-bit height to 8-bit depth",
         },
         "source": source_desc,
         "source_plates": "external/roof-plates/ (AI-generated, git-ignored; not committed)",

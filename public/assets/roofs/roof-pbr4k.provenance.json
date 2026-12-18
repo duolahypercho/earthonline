@@ -7,7 +7,7 @@
     "command_tier": "4k",
     "estimator": "Comfy Tatami LoRA set (ComfyUI, 2048 px)",
     "upscaler": "4x-UltraSharp tiled 4x + Lanczos (4096 px)",
-    "postprocess": "seamless edge wrap + OpenGL normal renormalize + ORM pack"
+    "postprocess": "seamless edge wrap + OpenGL normal renormalize + physical roughness calibration + ORM pack + 16-bit height to 8-bit depth"
   },
   "source": "AI-generated top-down roof plates (opencode/muse-image-2.0) -> Comfy Tatami PBR estimation (pbr skill /z-stack:pbr 4k; 2048 px) -> 4x-UltraSharp 4096 px upscale -> seamless edge wrap + ORM pack (scripts/assets/pack_roof_pbr4k.py)",
   "source_plates": "external/roof-plates/ (AI-generated, git-ignored; not committed)",
@@ -31,6 +31,10 @@
       "tile_m": 1.2,
       "tile_x": true,
       "tile_y": true,
+      "roughness_physical_range": [
+        0.78,
+        0.96
+      ],
       "fallback_rough_u8": 160,
       "fallback_metal_u8": 0,
       "albedo": {
@@ -58,8 +62,19 @@
       "orm": {
         "url": "/assets/roofs/textures/composition-shingle_orm.jpg",
         "path": "public/assets/roofs/textures/composition-shingle_orm.jpg",
-        "sha256": "5e3ac9d674b1a30155f44742c48436aef2e3538aba4097875dbbfccbf100c8ff",
-        "bytes": 4904610,
+        "sha256": "67fae8c5b4369712435720e32d5d9aaa58e553042e87f3e2e0e60f07b1b9991f",
+        "bytes": 4263753,
+        "width": 4096,
+        "height": 4096,
+        "source": "AI-generated top-down roof plates (opencode/muse-image-2.0) -> Comfy Tatami PBR estimation (pbr skill /z-stack:pbr 4k; 2048 px) -> 4x-UltraSharp 4096 px upscale -> seamless edge wrap + ORM pack (scripts/assets/pack_roof_pbr4k.py)",
+        "licence": "Owner-held AI-generated asset (not a scanned CC0 set); see THIRD_PARTY_NOTICES.md",
+        "generatedBy": "scripts/assets/pack_roof_pbr4k.py"
+      },
+      "height": {
+        "url": "/assets/roofs/textures/composition-shingle_height.jpg",
+        "path": "public/assets/roofs/textures/composition-shingle_height.jpg",
+        "sha256": "90580f27518faefbee1b9797dabbd65b88af906b0beba1904d5653bfd21a733a",
+        "bytes": 1475326,
         "width": 4096,
         "height": 4096,
         "source": "AI-generated top-down roof plates (opencode/muse-image-2.0) -> Comfy Tatami PBR estimation (pbr skill /z-stack:pbr 4k; 2048 px) -> 4x-UltraSharp 4096 px upscale -> seamless edge wrap + ORM pack (scripts/assets/pack_roof_pbr4k.py)",
@@ -82,8 +97,12 @@
       "tile_m": 1.8,
       "tile_x": true,
       "tile_y": true,
+      "roughness_physical_range": [
+        0.28,
+        0.58
+      ],
       "fallback_rough_u8": 150,
-      "fallback_metal_u8": 230,
+      "fallback_metal_u8": 0,
       "albedo": {
         "url": "/assets/roofs/textures/standing-seam-metal_albedo.jpg",
         "path": "public/assets/roofs/textures/standing-seam-metal_albedo.jpg",
@@ -109,8 +128,19 @@
       "orm": {
         "url": "/assets/roofs/textures/standing-seam-metal_orm.jpg",
         "path": "public/assets/roofs/textures/standing-seam-metal_orm.jpg",
-        "sha256": "a580f849bc70817a2e587f74e92e413c531a4dc8c253fd033d8debedbce06327",
-        "bytes": 2545918,
+        "sha256": "ead61899f6a3c5eaeeee284bb19653dc5eafcc69179c6f6bedb4e0d0c930ce0d",
+        "bytes": 5444018,
+        "width": 4096,
+        "height": 4096,
+        "source": "AI-generated top-down roof plates (opencode/muse-image-2.0) -> Comfy Tatami PBR estimation (pbr skill /z-stack:pbr 4k; 2048 px) -> 4x-UltraSharp 4096 px upscale -> seamless edge wrap + ORM pack (scripts/assets/pack_roof_pbr4k.py)",
+        "licence": "Owner-held AI-generated asset (not a scanned CC0 set); see THIRD_PARTY_NOTICES.md",
+        "generatedBy": "scripts/assets/pack_roof_pbr4k.py"
+      },
+      "height": {
+        "url": "/assets/roofs/textures/standing-seam-metal_height.jpg",
+        "path": "public/assets/roofs/textures/standing-seam-metal_height.jpg",
+        "sha256": "3baf807c7ca335df70f56e40e6828d8c0d68455bb8f83fc12e12a00e626d074d",
+        "bytes": 672001,
         "width": 4096,
         "height": 4096,
         "source": "AI-generated top-down roof plates (opencode/muse-image-2.0) -> Comfy Tatami PBR estimation (pbr skill /z-stack:pbr 4k; 2048 px) -> 4x-UltraSharp 4096 px upscale -> seamless edge wrap + ORM pack (scripts/assets/pack_roof_pbr4k.py)",
@@ -124,7 +154,7 @@
       "ai_generated": true,
       "generator_tool": "opencode/muse-image-2.0 + Comfy Tatami + 4x-UltraSharp",
       "plate_file": "external/roof-plates/membrane-roof.webp",
-      "plate_sha256": "e23cf7edc7ad010070f7c14e6b714ca7732624cfcfdc59a24d967135d9e2e176",
+      "plate_sha256": "b2dd6d5180c506151924e22c3d7dec37c7af055da5fdc5143f96465e2a2ec466",
       "plate_width": 1600,
       "plate_height": 1600,
       "pbr_tier": "4k",
@@ -133,13 +163,17 @@
       "tile_m": 4.0,
       "tile_x": true,
       "tile_y": true,
+      "roughness_physical_range": [
+        0.58,
+        0.88
+      ],
       "fallback_rough_u8": 150,
       "fallback_metal_u8": 0,
       "albedo": {
         "url": "/assets/roofs/textures/membrane-roof_albedo.jpg",
         "path": "public/assets/roofs/textures/membrane-roof_albedo.jpg",
-        "sha256": "01a265df0fb006856048e0cf47e357eb2cb33e738931682e9ba5050773d2ab6c",
-        "bytes": 5935830,
+        "sha256": "fa28073c577866e064647386e27d353eb81e5df0340a3f77b8dfee6fc3f415e4",
+        "bytes": 3925054,
         "width": 4096,
         "height": 4096,
         "source": "AI-generated top-down roof plates (opencode/muse-image-2.0) -> Comfy Tatami PBR estimation (pbr skill /z-stack:pbr 4k; 2048 px) -> 4x-UltraSharp 4096 px upscale -> seamless edge wrap + ORM pack (scripts/assets/pack_roof_pbr4k.py)",
@@ -149,8 +183,8 @@
       "normal": {
         "url": "/assets/roofs/textures/membrane-roof_normal.jpg",
         "path": "public/assets/roofs/textures/membrane-roof_normal.jpg",
-        "sha256": "1a0aff1f82e3c0caa3a6af0525a889016ea84d975461ad02836e46a9464adde9",
-        "bytes": 1998966,
+        "sha256": "7c9ea56d59b7f600f154d91e677dcb2a43dbfef137b8ae139b10ae8b46a1b50f",
+        "bytes": 1238358,
         "width": 4096,
         "height": 4096,
         "source": "AI-generated top-down roof plates (opencode/muse-image-2.0) -> Comfy Tatami PBR estimation (pbr skill /z-stack:pbr 4k; 2048 px) -> 4x-UltraSharp 4096 px upscale -> seamless edge wrap + ORM pack (scripts/assets/pack_roof_pbr4k.py)",
@@ -160,8 +194,19 @@
       "orm": {
         "url": "/assets/roofs/textures/membrane-roof_orm.jpg",
         "path": "public/assets/roofs/textures/membrane-roof_orm.jpg",
-        "sha256": "2d5c00a1ce4c12b08dfee68cac2ee0f3cc3c1e58e940fd60f127cddb76ac5287",
-        "bytes": 4084040,
+        "sha256": "90952b102296a05b18d2609bfdfc5ab21d4eb67b24d9ac7d5a31dc764cfd42f3",
+        "bytes": 11175787,
+        "width": 4096,
+        "height": 4096,
+        "source": "AI-generated top-down roof plates (opencode/muse-image-2.0) -> Comfy Tatami PBR estimation (pbr skill /z-stack:pbr 4k; 2048 px) -> 4x-UltraSharp 4096 px upscale -> seamless edge wrap + ORM pack (scripts/assets/pack_roof_pbr4k.py)",
+        "licence": "Owner-held AI-generated asset (not a scanned CC0 set); see THIRD_PARTY_NOTICES.md",
+        "generatedBy": "scripts/assets/pack_roof_pbr4k.py"
+      },
+      "height": {
+        "url": "/assets/roofs/textures/membrane-roof_height.jpg",
+        "path": "public/assets/roofs/textures/membrane-roof_height.jpg",
+        "sha256": "a3b65bd3b8e2fa27ab67cce4ed4f5b2fef6ee4789a458baa9f246f14a6799421",
+        "bytes": 1176721,
         "width": 4096,
         "height": 4096,
         "source": "AI-generated top-down roof plates (opencode/muse-image-2.0) -> Comfy Tatami PBR estimation (pbr skill /z-stack:pbr 4k; 2048 px) -> 4x-UltraSharp 4096 px upscale -> seamless edge wrap + ORM pack (scripts/assets/pack_roof_pbr4k.py)",
@@ -184,6 +229,10 @@
       "tile_m": 2.2,
       "tile_x": true,
       "tile_y": true,
+      "roughness_physical_range": [
+        0.68,
+        0.94
+      ],
       "fallback_rough_u8": 145,
       "fallback_metal_u8": 0,
       "albedo": {
@@ -211,8 +260,19 @@
       "orm": {
         "url": "/assets/roofs/textures/clay-tile_orm.jpg",
         "path": "public/assets/roofs/textures/clay-tile_orm.jpg",
-        "sha256": "73f1ae6dcb0781345a5a81168dfe88b7e1b28df310e8c54a0bf6eff795bfe38a",
-        "bytes": 3316629,
+        "sha256": "47dd4ef8f7cc68948ac1002873c5be28f512e7fa207f34f11c30e0799611266a",
+        "bytes": 3909007,
+        "width": 4096,
+        "height": 4096,
+        "source": "AI-generated top-down roof plates (opencode/muse-image-2.0) -> Comfy Tatami PBR estimation (pbr skill /z-stack:pbr 4k; 2048 px) -> 4x-UltraSharp 4096 px upscale -> seamless edge wrap + ORM pack (scripts/assets/pack_roof_pbr4k.py)",
+        "licence": "Owner-held AI-generated asset (not a scanned CC0 set); see THIRD_PARTY_NOTICES.md",
+        "generatedBy": "scripts/assets/pack_roof_pbr4k.py"
+      },
+      "height": {
+        "url": "/assets/roofs/textures/clay-tile_height.jpg",
+        "path": "public/assets/roofs/textures/clay-tile_height.jpg",
+        "sha256": "31f89b3d3a69ccc63101790ba477b9615cc5ef3766e1a817afb1c3602d35b7f7",
+        "bytes": 858608,
         "width": 4096,
         "height": 4096,
         "source": "AI-generated top-down roof plates (opencode/muse-image-2.0) -> Comfy Tatami PBR estimation (pbr skill /z-stack:pbr 4k; 2048 px) -> 4x-UltraSharp 4096 px upscale -> seamless edge wrap + ORM pack (scripts/assets/pack_roof_pbr4k.py)",
