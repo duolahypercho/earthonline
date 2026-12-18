@@ -5045,6 +5045,8 @@ fn main() -> Result<()> {
     // the place for code that is swapped in later: first, while the memory near the program is free
     #[cfg(feature = "engine")]
     eo_hot::runtime::reserve();
+    #[cfg(eo_resident_host)]
+    play::resident::start()?;
     // the data tables' built-in copies, before anything reads a table (eo_data::tables; `--no-live-data`)
     eo_builtin::install();
     // SAFETY: the environment file is applied before startup reads settings or starts workers.

@@ -318,6 +318,10 @@ impl Recorder {
         self.active.is_some()
     }
 
+    pub(super) fn has_pending(&self) -> bool {
+        self.busy() || !self.queue.is_empty() || self.draining.is_some()
+    }
+
     pub(super) fn new(home: PathBuf, allow_step: bool) -> Self {
         Self {
             root: home.join("recordings"),

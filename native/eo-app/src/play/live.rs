@@ -121,12 +121,30 @@ pub(super) struct Session {
     seen: VecDeque<(String, String, String, Value)>,
     started: Option<Instant>,
     test_seconds: Option<u64>,
-    /// (`EO_LIVE_RESUME`, opt-in) feet and yaw saved by the previous live process.
-    resume: Option<(glam::DVec3, f64)>,
+    /// (`EO_LIVE_RESUME`, opt-in) on-foot pose saved by the previous live process.
+    resume: Option<ResumePose>,
 }
 
-/// Read a restart snapshot written by `tools/earth_perf` (`player.feet`, `player.yaw`).
-fn resume_pose(path: &std::path::Path) -> Result<(glam::DVec3, f64)> {
+struct ResumePose {
+    feet: glam::DVec3,
+    yaw: f64,
+    pitch: Option<f64>,
+    first_person: bool,
+}
+
+/// Old snapshots only have the rendered view. An eye directly over the
+/// player uses pitch alone, including in places that force first person.
+/// A trailing camera adds a rest angle. New snapshots preserve input exactly.
+fn legacy_pitch(camera: &Value, feet: &[f64]) -> Option<f64> {
+    let [x, y, z]: [f64; 3] = serde_json::from_value(camera["forward"].clone()).ok()?;
+    let horizontal = x.hypot(z);
+    let eye_view = serde_json::from_value::<[f64; 3]>(camera["eye_m"].clone())
+        .is_ok_and(|eye| (eye[0] - feet[0]).hypot(eye[2] - feet[2]) < 0.02);
+    let rest = if eye_view { 0. } else { eo_player::camera::on_foot::rest_elevation() };
+    (horizontal > 0. || y != 0.).then(|| (-y).atan2(horizontal) - rest)
+}
+
+fn resume_pose(path: &std::path::Path) -> Result<ResumePose> {
     let snap: Value = serde_json::from_slice(&std::fs::read(path)?)?;
     let feet = snap["player"]["feet"]
         .as_array()
@@ -138,7 +156,16 @@ fn resume_pose(path: &std::path::Path) -> Result<(glam::DVec3, f64)> {
         feet.iter().chain([&yaw]).all(|v| v.is_finite()),
         "snapshot pose is not finite"
     );
-    Ok((glam::DVec3::new(feet[0], feet[1], feet[2]), yaw))
+    let pitch = match snap["player"].get("pitch") {
+        Some(v) => Some(v.as_f64().context("snapshot needs a numeric player.pitch")?),
+        None => legacy_pitch(&snap["camera"], &feet),
+    };
+    Ok(ResumePose {
+        feet: glam::DVec3::new(feet[0], feet[1], feet[2]),
+        yaw,
+        pitch: pitch.map(|p| p.clamp(eo_player::camera::WALK_PITCH_MIN, eo_player::camera::WALK_PITCH_MAX)),
+        first_person: snap["player"]["first_person"].as_bool().unwrap_or(false),
+    })
 }
 
 impl Session {
@@ -277,8 +304,29 @@ impl Session {
             }
             Command::Status { actor } => {
                 self.touch(actor)?;
+                let recording = self.recording.has_pending();
+                let restart_blocked = if self.resume.is_some() {
+                    Some("restoring player")
+                } else if recording {
+                    Some("recording")
+                } else if frozen {
+                    Some("pause or photo mode")
+                } else if self.player["temporary_view"] == true {
+                    Some("fly camera, train ride or vehicle boarding")
+                } else if self.activated > 0 || !self.vehicles.is_empty() {
+                    Some("activated vehicles")
+                } else if self.player["mode"] != "OnFoot" {
+                    Some("player is riding or driving")
+                } else if self.player["swimming"] == true {
+                    Some("swimming")
+                } else if self.player["in_lift"] == true {
+                    Some("lift ride")
+                } else {
+                    None
+                };
                 json!({"actor":actor,"offscreen":self.offscreen,"recent_sessions":self.actors.len(),"editable":self.enabled&&!frozen,
                     "frozen":frozen,"values":self.scene.values,"placement_m":position,"player":self.player,
+                    "recording":recording,"restart_blocked":restart_blocked,
                     "assets":self.scene.catalog.models.len(),"devlogs":eo_render::devlog::enabled()})
             }
             Command::Assets {
@@ -464,6 +512,8 @@ impl Session {
         audio: &mut crate::audio::AudioRuntime,
         lib: Option<&eo_agents::library::Library>,
         frozen: bool,
+        first_person: bool,
+        temporary_view: bool,
     ) {
         let look = &renderer.look;
         if let Some(hot) = &mut self.previews {
@@ -487,7 +537,9 @@ impl Session {
         }
         if first.is_some() {
             self.player = json!({"feet":player.position(cw).to_array(),"mode":format!("{:?}",player.mode),
-                "vehicles":player.vehicles.len(),"yaw":player.yaw,"activated":self.activated});
+                "vehicles":player.vehicles.len(),"yaw":player.yaw,"pitch":player.pitch,"activated":self.activated,
+                "first_person":first_person,"temporary_view":temporary_view,
+                "swimming":player.is_swimming(cw),"in_lift":player.lift.is_some() || player.in_lift_cab(cw)});
         }
         if first.is_some()
             || !self.drawer.keys.is_empty()
@@ -641,6 +693,10 @@ impl Session {
         for mut p in self.pending.drain(..) {
             p.data["presented_frame"] = json!(frame);
             p.data["presented_revision"] = json!(self.scene.revision());
+            #[cfg(eo_resident_host)]
+            if matches!(p.request.command, Command::Status { .. }) {
+                p.data["resident"] = super::resident::status();
+            }
             if matches!(
                 p.request.command,
                 Command::Status { .. }

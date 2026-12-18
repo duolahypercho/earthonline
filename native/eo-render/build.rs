@@ -41,6 +41,13 @@ fn digest(root: &Path, mut files: Vec<PathBuf>) -> u64 {
 }
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(eo_resident_host)");
+    println!("cargo:rerun-if-env-changed=EO_RESIDENT_HOST");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")
+        && std::env::var("EO_RESIDENT_HOST").as_deref() == Ok("1")
+    {
+        println!("cargo:rustc-cfg=eo_resident_host");
+    }
     let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
 
     let shop = vec![root.join("src/shop_lights.rs"), root.join("src/shop_light_cache.rs"), root.join("../eo-sky/src/shops.rs")];

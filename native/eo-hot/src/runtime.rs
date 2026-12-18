@@ -157,6 +157,12 @@ pub fn reserve() -> Option<usize> {
 impl Loader {
     /// Take the reserved memory and write `<dir>/room.json` for the tool.
     pub fn new(dir: &Path) -> Result<Self> {
+        Self::for_host(dir, false)
+    }
+
+    /// Set only by the host that excludes the independent gameplay library
+    /// from its own compilation. An ordinary engine still checks every type.
+    pub fn for_host(dir: &Path, resident: bool) -> Result<Self> {
         std::fs::create_dir_all(dir)?;
         // SAFETY: the program's own image is the first.
         let slide = unsafe { _dyld_get_image_vmaddr_slide(0) };
@@ -173,12 +179,13 @@ impl Loader {
         }
         let _ = std::fs::remove_file(dir.join("swap.json"));
         let island = (&raw const ISLAND_AT) as usize;
-        let v = json!({ "pid": std::process::id(), "slide": slide, "at": room, "len": ROOM, "used": 0, "island": island, "island_len": ISLAND, "island_used": 0 });
+        let v = json!({ "pid": std::process::id(), "resident": resident, "slide": slide, "at": room, "len": ROOM, "used": 0, "island": island, "island_len": ISLAND, "island_used": 0 });
         write(&dir.join("room.json"), &v)?;
         Ok(Loader { dir: dir.to_path_buf(), room, last: 0, loaded: false, sides: HashMap::new(), side: None, own: vec![], fresh: None })
     }
 
-    /// Load the swap that waits, if one does. Then say how it went with [`Loader::answer`].
+    /// Install the pending code. A CPU-only patch completes here. Return the
+    /// work that needs the renderer to rebuild or report a failure.
     pub fn poll(&mut self) -> Option<Result<Done>> {
         if let Some((code, _)) = self.fresh.take_if(|(_, since)| since.elapsed() > CALLED_AFTER) {
             let (called, not) = code.called();
@@ -190,14 +197,21 @@ impl Loader {
         }
         self.loaded = false;
         let dir = self.dir.clone();
-        let r = self.show(None).and_then(|_| self.load(&dir)).and_then(|(code, done)| {
+        let r = self.show(None).and_then(|_| self.load_plan(&dir)).and_then(|(code, done, reuse)| {
             self.loaded = true;
             put(&code.entries)?;
             self.fresh = Some((code, Instant::now()));
-            Ok(done)
+            Ok((done, reuse))
         });
         let _ = std::fs::remove_file(&file);
-        Some(r)
+        match r {
+            Ok((done, true)) => {
+                eprintln!("live swap: {} functions, GPU pipelines retained: {}", done.functions, done.what);
+                self.receipt(&Ok(done), true);
+                None
+            }
+            other => Some(other.map(|(done, _)| done)),
+        }
     }
 
     /// Put a side's code in force (`eo-hot link --side`), or the program's own with `None`.
@@ -209,7 +223,7 @@ impl Loader {
         self.side = None;
         let Some(dir) = side else { return Ok(()) };
         if !self.sides.contains_key(dir) {
-            let (code, _) = self.load(dir)?;
+            let (code, _, _) = self.load_plan(dir)?;
             self.sides.insert(dir.to_path_buf(), code);
         }
         let code = &self.sides[dir];
@@ -234,15 +248,19 @@ impl Loader {
 
     /// Tell the tool (`<dir>/applied.json`). `loaded`: whether the new code is in, also when something after it failed.
     pub fn answer(&self, r: &Result<Done>) {
+        self.receipt(r, false)
+    }
+
+    fn receipt(&self, r: &Result<Done>, reused_pipelines: bool) {
         let v = match r {
-            Ok(d) => json!({ "id": self.last, "ok": true, "functions": d.functions, "bytes": d.bytes }),
+            Ok(d) => json!({ "id": self.last, "ok": true, "functions": d.functions, "bytes": d.bytes, "reused_pipelines": reused_pipelines }),
             Err(e) => json!({ "id": self.last, "ok": false, "loaded": self.loaded, "error": format!("{e:#}") }),
         };
         let _ = write(&self.dir.join("applied.json"), &v);
     }
 
     /// Put a swap into memory. Nothing calls it yet.
-    fn load(&mut self, dir: &Path) -> Result<(Code, Done)> {
+    fn load_plan(&mut self, dir: &Path) -> Result<(Code, Done, bool)> {
         let v: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("swap.json"))?)?;
         let num = |v: &Value| v.as_u64().context("a broken swap.json");
         self.last = num(&v["id"])?;
@@ -288,7 +306,7 @@ impl Loader {
         let f = &v["frames"];
         if f.is_null() {
             // (only shader texts changed: nothing to load)
-            return Ok((Code { entries: vec![], marks: 0, functions: vec![] }, Done { functions: 0, bytes: 0, what: v["what"].as_str().unwrap_or("").to_string() }));
+            return Ok((Code { entries: vec![], marks: 0, functions: vec![] }, Done { functions: 0, bytes: 0, what: v["what"].as_str().unwrap_or("").to_string() }, false));
         }
         FRAMES.lock().unwrap().push((num(&f[0])? as usize, num(&f[1])? as usize, num(&f[2])? as usize, num(&f[3])? as usize));
 
@@ -325,7 +343,7 @@ impl Loader {
         write_code(&far)?;
         let functions: Vec<String> = list("functions").iter().filter_map(|n| n.as_str().map(str::to_string)).collect();
         let done = Done { functions: functions.len(), bytes: total, what: v["what"].as_str().unwrap_or("").to_string() };
-        Ok((Code { entries, marks: num(&v["marks"])? as usize, functions }, done))
+        Ok((Code { entries, marks: num(&v["marks"])? as usize, functions }, done, v["reuse_pipelines"] == true))
     }
 }
 

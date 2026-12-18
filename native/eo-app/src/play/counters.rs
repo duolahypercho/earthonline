@@ -24,10 +24,16 @@ pub(super) struct PlayCounters {
 
 impl PlayCounters {
     pub fn frame(&mut self, dt_s: f64, in_play: bool) {
-        self.frames += 1;
+        let previous = super::resident::abi::Snapshot {
+            frames: self.frames,
+            play_frames: self.play_frames,
+            short_frames: self.short_frames,
+        };
+        let counts = super::resident::frame(previous, dt_s, in_play, eo_player::tuning::FIXED_STEP_S);
+        self.frames = counts.frames;
+        self.play_frames = counts.play_frames;
+        self.short_frames = counts.short_frames;
         if in_play {
-            self.play_frames += 1;
-            self.short_frames += u64::from(dt_s < eo_player::tuning::FIXED_STEP_S);
             if self.frame_ms.len() < 1 << 20 {
                 self.frame_ms.push((dt_s * 1000.0) as f32);
             }

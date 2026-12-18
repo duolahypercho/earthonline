@@ -1,5 +1,6 @@
 //! Local third-person framing and focus. Other cameras retain their own focus.
 use super::{CameraView, Mode, Player, Renderer, flag_default};
+use crate::play::resident::abi::FocusInput;
 use glam::DVec3;
 
 #[derive(Clone, Copy, Debug)]
@@ -19,15 +20,13 @@ impl WalkingLens {
             return None;
         }
         let shoulders = player.drawn_feet() + DVec3::Y * player.on_foot_cam.shoulder_height();
-        // View depth, not distance to the off-axis shoulder. The camera already
-        // eases the boom. Follow it directly so the player stays sharp on stops.
-        let depth = (shoulders - view.eye).dot(view.forward);
-        if !(1.0..=8.0).contains(&depth) {
-            return None;
-        }
-        // Bias focus down the path by 0.05 dioptres. At the walking FOV that
-        // costs <0.75 px at 1080p even at night, within the in-focus band.
-        Some((depth.recip() - 0.05).recip() as f32)
+        let input = FocusInput {
+            shoulders: shoulders.to_array(),
+            eye: view.eye.to_array(),
+            forward: view.forward.to_array(),
+        };
+        let distance = crate::play::resident::focus(&input) as f32;
+        distance.is_finite().then_some(distance)
     }
 
     pub fn apply_focus(self, renderer: &Renderer, player: &Player, view: &CameraView, following: bool) {

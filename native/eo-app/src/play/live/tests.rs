@@ -6,8 +6,26 @@ fn a_restart_snapshot_gives_back_feet_and_yaw_and_rejects_bad_poses() {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("snap.json");
     std::fs::write(&path, r#"{"player":{"feet":[1.5,20.25,-3],"yaw":0.75},"values":{}}"#).unwrap();
-    let (feet, yaw) = resume_pose(&path).unwrap();
+    let ResumePose { feet, yaw, pitch, .. } = resume_pose(&path).unwrap();
     assert_eq!((feet, yaw), (glam::DVec3::new(1.5, 20.25, -3.), 0.75));
+    assert_eq!(pitch, None);
+    let mut snap = json!({"player":{"feet":[1,2,3],"yaw":0.75},
+        "camera":{"forward":[0.,0.6,-0.8]}});
+    std::fs::write(&path, snap.to_string()).unwrap();
+    let legacy = resume_pose(&path).unwrap().pitch.unwrap();
+    assert!((legacy + eo_player::camera::on_foot::rest_elevation() + 0.6_f64.asin()).abs() < 1e-9);
+    snap["camera"]["eye_m"] = json!([1.0001,3.7,3.]);
+    std::fs::write(&path, snap.to_string()).unwrap();
+    assert!((resume_pose(&path).unwrap().pitch.unwrap() + 0.6_f64.asin()).abs() < 1e-9);
+    snap["player"]["pitch"] = json!(0.37);
+    snap["player"]["first_person"] = json!(true);
+    std::fs::write(&path, snap.to_string()).unwrap();
+    let pose = resume_pose(&path).unwrap();
+    assert_eq!(pose.pitch, Some(0.37));
+    assert!(pose.first_person);
+    snap["player"]["pitch"] = json!("bad pitch");
+    std::fs::write(&path, snap.to_string()).unwrap();
+    assert!(resume_pose(&path).is_err());
     std::fs::write(&path, r#"{"player":{"feet":[1,2],"yaw":0}}"#).unwrap();
     assert!(resume_pose(&path).is_err());
     std::fs::write(&path, r#"{"player":null}"#).unwrap();

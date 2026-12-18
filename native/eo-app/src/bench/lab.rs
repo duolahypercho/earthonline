@@ -112,6 +112,7 @@ struct Side {
     dir: Option<PathBuf>,
     toggles: BTreeMap<String, String>,
     code: Option<PathBuf>,
+    reuse_pipelines: bool,
     assets: assets::Swaps,
     /// the vehicle files among them: a second agent library (library.rs)
     cars: library::Swaps,
@@ -143,8 +144,17 @@ impl Side {
             anyhow::ensure!(cfg!(feature = "engine"), "this build takes no changed Rust code (tools/engine_build.sh builds one that does)");
             anyhow::ensure!(c.join("swap.json").is_file(), "no code in {}", c.display());
         }
+        let reuse_pipelines = if let Some(c) = &code {
+            let swap: Value = serde_json::from_slice(&std::fs::read(c.join("swap.json"))?)?;
+            swap["reuse_pipelines"] == true
+        } else {
+            false
+        };
         let (assets, cars) = library::split(assets::parse(swaps)?);
-        Ok(Self { dir, toggles: t, code, assets, cars })
+        Ok(Self { dir, toggles: t, code, reuse_pipelines, assets, cars })
+    }
+    fn pipeline_code(&self) -> Option<&PathBuf> {
+        self.code.as_ref().filter(|_| !self.reuse_pipelines)
     }
     fn json(&self) -> Value {
         json!({ "dir": self.dir, "toggles": self.toggles, "code": self.code, "assets": self.assets.iter().chain(&self.cars).collect::<BTreeMap<_, _>>() })
@@ -290,7 +300,7 @@ fn plain_name(n: &str) -> bool {
 }
 
 /// What a side's pipelines are built from: the shader folder, the toggles their builders ask for, the
-/// Rust code (any of it may be a builder's).
+/// Rust code that can change a builder. A CPU-only side still switches code on every turn.
 /// A job whose sides differ here gets two sets of pipelines; else one set draws both.
 type Built = (Option<PathBuf>, BTreeMap<String, String>, Option<PathBuf>);
 
@@ -330,7 +340,7 @@ struct Lab {
 impl Lab {
     fn built(&self, side: &Side) -> Built {
         let reads = |k: &String| self.build_reads.as_ref().is_some_and(|b| b.contains(k));
-        (side.dir.clone(), side.toggles.iter().filter(|(k, _)| reads(k)).map(|(k, v)| (k.clone(), v.clone())).collect(), side.code.clone())
+        (side.dir.clone(), side.toggles.iter().filter(|(k, _)| reads(k)).map(|(k, v)| (k.clone(), v.clone())).collect(), side.pipeline_code().cloned())
     }
 
     /// Which toggles the pipelines' builders ask for (`build_reads`), once: one build of everything, not
@@ -351,6 +361,17 @@ impl Lab {
     /// `side`'s Rust code in force from here on, the game's own without one.
     #[cfg(feature = "engine")]
     fn code(&mut self, side: Option<&Path>) -> Result<()> {
+        // Independent modules have no branches in the host binary. Select
+        // the side's actual view and world code for the timed frames.
+        #[cfg(eo_resident_host)]
+        let side = if let Some(dir) = side {
+            let plan: Value = serde_json::from_slice(&std::fs::read(dir.join("swap.json"))?)?;
+            crate::play::resident::select(plan["resident"].as_str())?;
+            (plan["resident_only"] != true).then_some(dir)
+        } else {
+            crate::play::resident::select(None)?;
+            None
+        };
         match &mut self.swaps {
             Some(s) => s.show(side),
             None if side.is_none() => Ok(()),
@@ -382,6 +403,10 @@ fn write_json(path: &Path, v: &Value) -> Result<()> {
 
 impl Lab {
     fn status(&self, state: &str, job: Option<&str>) {
+        #[cfg(eo_resident_host)]
+        let resident = crate::play::resident::status();
+        #[cfg(not(eo_resident_host))]
+        let resident = Value::Null;
         let _ = write_json(
             &self.dir.join("status.json"),
             &json!({
@@ -391,6 +416,7 @@ impl Lab {
                 "up_s": self.started.elapsed().as_secs_f64(), "jobs_done": self.jobs_done,
                 "binary": std::env::current_exe().ok(), "args": std::env::args().collect::<Vec<_>>(),
                 "side": self.current.as_ref().map(Side::json),
+                "resident": resident,
                 "memory": memory(),
             }),
         );
@@ -617,7 +643,7 @@ impl Host {
         let mut lab = Lab::new(&home.join("ab"))?;
         #[cfg(feature = "engine")]
         {
-            lab.swaps = eo_hot::runtime::Loader::new(&home.join("hot")).inspect_err(|e| eprintln!("live swap: off: {e:#}")).ok();
+            lab.swaps = eo_hot::runtime::Loader::for_host(&home.join("hot"), cfg!(eo_resident_host)).inspect_err(|e| eprintln!("live swap: off: {e:#}")).ok();
         }
         // jobs left running by a game that ended are answered, not lost in silence.
         for e in std::fs::read_dir(lab.dir.join("running"))?.flatten() {
@@ -642,8 +668,7 @@ impl Host {
         Ok(Self { lab, color, targets, segs: None, looked: Instant::now(), warm: Default::default(), warming: None })
     }
 
-    /// Changed code that waits goes in (eo-hot), and every pipeline is built again by the new code from
-    /// the shader texts as they are now. True when a swap was there.
+    /// CPU-only swaps finish within poll. Rebuild for renderer dependencies and shader edits.
     #[cfg(feature = "engine")]
     fn swap(&mut self, ctx: &GpuContext, renderer: &mut Renderer) -> bool {
         let t = Instant::now();
@@ -669,11 +694,29 @@ impl Host {
 
     /// Between two frames: run the next job, if there is one. True when one ran.
     #[allow(clippy::too_many_arguments)]
-    pub fn poll(&mut self, ctx: &GpuContext, renderer: &mut Renderer, world: &World, models: &mut ModelRuntime, props: &mut PropsRuntime, agents: &mut AgentRuntime, args: &Args, here: &Camera) -> bool {
+    pub fn poll(&mut self, ctx: &GpuContext, renderer: &mut Renderer, world: &World, models: &mut ModelRuntime, props: &mut PropsRuntime, agents: &mut AgentRuntime, args: &Args, here: &Camera, #[cfg(eo_resident_host)] cw: &eo_player::world::CollisionWorld) -> bool {
         if self.looked.elapsed().as_millis() < 100 {
             return false;
         }
         self.looked = Instant::now();
+        #[cfg(eo_resident_host)]
+        if crate::play::resident::poll(|| {
+            // Record the actual device, draw buffer handles and city/collision
+            // allocations. These identifiers are comparable within this PID.
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            use std::sync::Arc;
+            fn id(value: impl Hash) -> String {
+                let mut hash = DefaultHasher::new();
+                value.hash(&mut hash);
+                format!("{:016x}", hash.finish())
+            }
+            json!({"device": id(&ctx.device), "buffers": id(renderer.resident_buffers()),
+                "city": id(Arc::as_ptr(&world.city)),
+                "collision": id((Arc::as_ptr(&cw.ground), Arc::as_ptr(&cw.buildings)))})
+        }) {
+            self.lab.status("idle", None);
+            return true;
+        }
         #[cfg(feature = "engine")]
         if self.swap(ctx, renderer) {
             return true;
@@ -697,6 +740,10 @@ impl Host {
         // what a job moves: the look, the clocks, the sea, the watched shaders in the frame, the rail view.
         let was = (renderer.look.time_of_day(), renderer.look.sky.options(), renderer.look.sky.world_time(), renderer.look.sky.frame_dt());
         let watched = renderer.take_live_game();
+        #[cfg(eo_resident_host)]
+        let live_view = renderer.take_resident_view();
+        #[cfg(eo_resident_host)]
+        let footing = agents.exchange_prediction(Default::default());
         let rail = agents.rail_view_time.take();
         let mut io = Io { ctx, renderer, world, models, props, agents, args, color: &self.color, attach, resolve, targets: &self.targets, segs, here: Some(*here), world_s: was.2 };
         self.lab.deadline = Some(Instant::now() + std::time::Duration::from_secs_f64(LIVE_JOB_S));
@@ -716,6 +763,11 @@ impl Host {
         self.lab.city_cache.clear();
         eo_render::lab::set_toggles(None);
         io.agents.rail_view_time = rail;
+        #[cfg(eo_resident_host)]
+        {
+            io.renderer.restore_resident_view(live_view);
+            io.agents.exchange_prediction(footing);
+        }
         let r = &*io.renderer;
         r.set_live_game(watched);
         if let Some(w) = r.water.get() {
@@ -1517,7 +1569,7 @@ fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path) -> Result<Value> {
     // every overlay file must reach a rebuilt pipeline, or its change would read as "no change".
     lab.ignored.clear();
     for side in [&job.new, &job.base] {
-        if side.dir.is_some() || side.code.is_some() {
+        if side.dir.is_some() || side.pipeline_code().is_some() {
             apply_side(io, lab, side, true)?;
         }
     }
@@ -1634,8 +1686,12 @@ fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path) -> Result<Value> {
             code.insert(tag.to_string(), json!({ "called": called, "not_called": not }));
         }
     }
+    #[cfg(eo_resident_host)]
+    let replay = crate::play::resident::replay([job.base.code.as_deref(), job.new.code.as_deref()])?;
+    #[cfg(not(eo_resident_host))]
+    let replay = Value::Null;
     Ok(json!({
-        "code": code,
+        "code": code, "resident_replay": replay,
         "name": job.name, "track": job.track, "host": if io.here.is_some() { "live game" } else { "bench" },
         "quality": io.args.quality.name(), "size": [io.color.width(), io.color.height()],
         "still_loading": lab.loading, "objects_dropped": lab.dropped, "clips_and_shots": evidence,
@@ -1662,6 +1718,21 @@ fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cpu_code_switches_without_invalidating_the_pipeline_set() {
+        let dir = std::env::temp_dir().join(format!("eo-pipeline-key-{}-{}", std::process::id(), now_s()));
+        let lab = Lab::new(&dir).unwrap();
+        let mut side = Side { code: Some(dir.join("cpu")), reuse_pipelines: true, ..Side::default() };
+        assert_eq!(lab.built(&side), lab.built(&Side::default()));
+        assert_ne!(side, Side::default());
+        side.dir = Some(dir.join("shader"));
+        assert_ne!(lab.built(&side), lab.built(&Side::default()));
+        side.dir = None;
+        side.reuse_pipelines = false;
+        assert_ne!(lab.built(&side), lab.built(&Side::default()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_verdict_stands_out_of_the_runs_scatter() {

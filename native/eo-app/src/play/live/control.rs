@@ -121,11 +121,17 @@ impl Session {
         player: &mut Player,
         cw: &mut CollisionWorld,
         visual: &mut crate::agents::PlayerVisual,
+        first_person: &mut bool,
     ) {
         // EO_LIVE_RESUME: put the player back where the previous process left it.
-        if let Some((feet, yaw)) = self.resume.take() {
+        if let Some(pose) = self.resume.take() {
+            let ResumePose { feet, yaw, pitch, .. } = pose;
+            *first_person = pose.first_person;
             crate::fly::teleport(player, cw, feet, yaw);
-            eprintln!("Earth live RESUMED feet {feet:.2} yaw {yaw:.3}");
+            if let Some(pitch) = pitch {
+                player.pitch = pitch;
+            }
+            eprintln!("Earth live RESUMED feet {feet:.2} yaw {yaw:.3} pitch {:.3}", player.pitch);
         }
         for (model, obj) in self.vehicles.drain(..) {
             let pos = glam::Vec3::from(obj.position).as_dvec3();
