@@ -12,7 +12,7 @@ from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
-from earth_perf import ab  # noqa: E402
+from earth_perf import ab, hot  # noqa: E402
 
 LINES = [f"line {i}\n" for i in range(20)]
 
@@ -94,7 +94,7 @@ class EarthAb(unittest.TestCase):
         restart.assert_not_called()
         return answer, calls
 
-    READY = dict(state="ready", functions=2, what="a::b", starts_up=[], notes=[])
+    READY = dict(state="ready", id=101, functions=2, what="a::b", starts_up=[], notes=[])
 
     def rust_edit(self):
         (self.engine / "eo-render/src/lib.rs").write_text("// rust\n")
@@ -110,6 +110,59 @@ class EarthAb(unittest.TestCase):
         answer, calls = self.swap([])
         self.assertEqual((answer["files"], calls), (["native/eo-render/src/car.wgsl"], ["refresh"]))
         self.assertFalse((self.home / "ab/hold").exists())
+
+    def test_immediate_swap_answer_survives_link_and_waits_for_matching_calls(self):
+        self.rust_edit()
+        folder = self.home / "hot"
+        folder.mkdir()
+        applied, called = folder / "applied.json", folder / "called.json"
+        applied.write_text(json.dumps(dict(id=100, ok=False)))
+        called.write_text(json.dumps(dict(id=100, not_called=["old"])))
+
+        def ask(_, command, *args):
+            if command == "link":
+                self.assertFalse(applied.exists() or called.exists())
+                for name in ("room", "names"):
+                    (folder / f"{name}.next.json").write_text("{}")
+                # The host has consumed swap.json before the linker returns.
+                applied.write_text(json.dumps(dict(id=101, ok=True)))
+                called.write_text(json.dumps(dict(id=100, not_called=["old"])))
+                return self.READY
+            self.assertEqual(command, "snapshot")
+
+        def calls_ready(_):
+            called.write_text(json.dumps(dict(id=101, not_called=["fresh"])))
+
+        with mock.patch.object(hot, "ready", return_value=True), mock.patch.object(hot, "ask", ask), \
+                mock.patch.object(hot, "build", return_value=subprocess.CompletedProcess([], 0)), \
+                mock.patch.object(hot.time, "sleep", calls_ready):
+            answer = ab.join(self.home, self.wt, say=lambda _: None)
+        self.assertIn("fresh", answer["notes"][0])
+
+    def test_stale_swap_cannot_commit_a_snapshot_or_remove_a_newer_request(self):
+        folder = self.home / "hot"
+        folder.mkdir()
+        (folder / "applied.json").write_text(json.dumps(dict(id=100, ok=True)))
+        newer = folder / "swap.json"
+        newer.write_text(json.dumps(dict(id=102)))
+        with self.assertRaisesRegex(ValueError, "in time"):
+            hot.apply(self.home, self.engine, swap_id=101, wait_s=0)
+        self.assertTrue(newer.is_file())
+
+    def test_shader_refresh_ignores_the_previous_answer(self):
+        folder = self.home / "hot"
+        folder.mkdir()
+        (folder / "room.json").write_text(json.dumps(dict(pid=7)))
+        applied = folder / "applied.json"
+        applied.write_text(json.dumps(dict(id=100, ok=True)))
+        replies = iter([100, 101])
+
+        def reply(_):
+            applied.write_text(json.dumps(dict(id=next(replies), ok=False)))
+
+        with mock.patch.object(hot, "ready", return_value=True), mock.patch.object(hot.time, "time", return_value=0.101), \
+                mock.patch.object(hot.time, "sleep", reply):
+            self.assertEqual(hot.apply(self.home, self.engine, refresh=True)["id"], 101)
 
     def test_what_the_engine_cannot_take_is_refused_and_put_back(self):
         self.rust_edit()
@@ -347,6 +400,31 @@ class EarthAb(unittest.TestCase):
         result["captures"][0]["local_change"].update(areas=3)
         (out / "result.json").write_text(json.dumps(result))
         self.assertIn("except 3 small areas (strongest at [900, 700]", ab.status(self.home, answer["job"])["pictures"][0]["verdict"])
+
+    def test_running_marker_left_by_an_idle_engine_is_not_waited_for_forever(self):
+        name = ab.submit(self.home, dict(new=dict(toggles={"a": 1})))["job"]
+        marker, = (self.home / "ab/queue").glob("*.json")
+        marker.rename(self.home / "ab/running" / marker.name)
+        self.status(host="live game", job=f"{name} here round 1 base")
+        self.assertEqual(ab.status(self.home, name)["state"], "running")
+        for current in [None, name + "-other here"]:
+            self.status(host="live game", job=current)
+            with mock.patch.object(ab, "LOST_S", 0), mock.patch.object(ab.time, "sleep"), \
+                    self.assertRaisesRegex(ValueError, "Submit it again"):
+                ab.status(self.home, name)
+
+    def test_engine_can_finish_while_its_running_marker_is_being_checked(self):
+        name = ab.submit(self.home, dict(new=dict(toggles={"a": 1})))["job"]
+        marker, = (self.home / "ab/queue").glob("*.json")
+        marker.rename(self.home / "ab/running" / marker.name)
+
+        def finish(_):
+            out = self.home / "ab/out" / name
+            out.mkdir()
+            (out / "result.json").write_text(json.dumps(dict(name=name, status="failed", error="disk full")))
+
+        with mock.patch.object(ab.time, "sleep", finish):
+            self.assertEqual(ab.status(self.home, name)["error"], "disk full")
 
     def test_a_job_lost_with_the_engine_is_not_waited_for(self):
         answer = ab.submit(self.home, dict(new=dict(toggles={"a": 1})))

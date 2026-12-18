@@ -423,6 +423,29 @@ impl Lab {
         })
     }
 
+    /// An I/O error can end a live job before its result reaches the client.
+    /// Retire the running marker even if the disk still cannot hold the answer.
+    fn fail_unanswered(&self, file: &Path, error: &anyhow::Error) {
+        let Some(entry) = file.file_name() else { return };
+        let running = self.dir.join("running").join(entry);
+        if let Ok(raw) = std::fs::read(&running)
+            && let Ok(job) = serde_json::from_slice::<Value>(&raw)
+            && let Some(name) = job["name"].as_str().filter(|n| plain_name(n))
+        {
+            let out = self.dir.join("out").join(name);
+            let path = out.join("result.json");
+            if !path.exists() && std::fs::create_dir_all(&out).is_ok() {
+                let answer = json!({
+                    "name": name, "status": "failed", "finished": now_s(),
+                    "error": format!("The job ended without an answer: {error:#}. Submit it again."),
+                });
+                let _ = write_json(&path, &answer);
+            }
+        }
+        let _ = std::fs::rename(&running, self.dir.join("failed").join(entry));
+        self.status("idle", None);
+    }
+
     /// The oldest job in the queue.
     fn next(&self) -> Result<Option<PathBuf>> {
         Ok(std::fs::read_dir(self.dir.join("queue"))?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|e| e == "json")).min())
@@ -680,6 +703,7 @@ impl Host {
         self.lab.placed = false;
         if let Err(e) = serve(&mut io, &mut self.lab, &file) {
             eprintln!("live A/B: {e:#}");
+            self.lab.fail_unanswered(&file, &e);
             let _ = std::fs::remove_file(&file); // (an unreadable queue entry must not be tried every frame)
         }
         // the game's own shaders again, whatever the job left in force.
@@ -1676,6 +1700,32 @@ mod tests {
         }
         let v = local_change(w, h, &b, &b2, &n);
         assert_eq!((v["areas"].as_u64(), &v["box"]), (Some(4), &json!([160, 64, 192, 96])), "{v}");
+    }
+
+    #[test]
+    fn a_job_that_cannot_write_its_answer_leaves_the_running_queue() {
+        let dir = std::env::temp_dir().join(format!("eo-lost-job-{}-{}", std::process::id(), now_s()));
+        let lab = Lab::new(&dir).unwrap();
+        let fail = |name: &str| {
+            let entry = format!("123-{name}.json");
+            let running = dir.join("running").join(&entry);
+            write_json(&running, &json!({"name": name})).unwrap();
+            lab.status("running", Some(name));
+            lab.fail_unanswered(&dir.join("queue").join(&entry), &anyhow!("disk full"));
+            assert!(!running.exists());
+            assert!(dir.join("failed").join(entry).is_file());
+            let status: Value = serde_json::from_slice(&std::fs::read(dir.join("status.json")).unwrap()).unwrap();
+            assert_eq!(status["state"], "idle");
+        };
+        fail("retry");
+        let result: Value = serde_json::from_slice(&std::fs::read(dir.join("out/retry/result.json")).unwrap()).unwrap();
+        assert_eq!(result["name"], "retry");
+        assert_eq!(result["status"], "failed");
+        assert!(result["error"].as_str().unwrap().contains("disk full"));
+        // A file in place of the output directory forces the fallback write to fail too.
+        std::fs::write(dir.join("out/blocked"), b"").unwrap();
+        fail("blocked");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

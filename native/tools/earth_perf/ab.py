@@ -30,6 +30,8 @@ NAME = re.compile(r"[A-Za-z0-9._-]{1,64}\Z")
 SHADERS = "native/eo-render/src/"
 # How long a waiting job sits out an engine that is not there (a restart takes about 100 s).
 RESTART_S = 400
+# The engine moves a file to running/ before publishing the job in status.json.
+LOST_S = 3
 # Models and textures go to the engine as a side's assets; it says which it cannot swap live.
 ASSETS = (".glb", ".gltf", ".bin", ".png", ".jpg", ".jpeg", ".ktx2", ".exr", ".hdr", ".tif", ".tiff", ".webp")
 # Data is read when the world loads: not measured.
@@ -387,7 +389,7 @@ def status(home, job, wait_s=0):
         raise ValueError("Unknown job")
     ab = Path(home) / "ab"
     path = ab / "out" / job / "result.json"
-    deadline, down = time.monotonic() + wait_s, None
+    deadline, down, away = time.monotonic() + wait_s, None, None
     while not path.is_file():
         queued = sorted((ab / "queue").glob("*.json"))
         place = next((i for i, p in enumerate(queued) if p.name.endswith(f"-{job}.json")), None)
@@ -407,7 +409,21 @@ def status(home, job, wait_s=0):
             if time.monotonic() - down > RESTART_S:
                 raise
             now = dict(job="restarting")
-        if time.monotonic() >= deadline:
+            away = None
+        else:
+            # The host can fail to write even a failure report. Give the two
+            # renames a chance to finish before declaring a running job lost.
+            current = (now.get("job") or "").partition(" ")[0]
+            if running and current != job:
+                if away is None:
+                    away = time.monotonic()
+                elif time.monotonic() - away >= LOST_S:
+                    if path.is_file():
+                        break
+                    raise ValueError("The engine is no longer running this job and left no answer. Submit it again.")
+            else:
+                away = None
+        if away is None and time.monotonic() >= deadline:
             answer = dict(job=job, state="running" if running else "queued", ahead=place or 0, engine=now.get("job"))
             try:
                 note = json.loads((ab / "compiling.json").read_text())
@@ -658,7 +674,12 @@ def join(home, worktree, since=None, files=None, say=print, restart=False):
                 game.request_restart(home, os.urandom(16).hex())
             else:
                 t1 = time.monotonic()
-                took = hot.apply(home, source, refresh=swap["state"] != "ready") if shaders or swap["state"] == "ready" else dict(ok=True)
+                if swap["state"] == "ready":
+                    took = hot.apply(home, source, swap_id=swap["id"])
+                elif shaders:
+                    took = hot.apply(home, source, refresh=True)
+                else:
+                    took = dict(ok=True)
                 if not took["ok"]:
                     error = took["error"]
                     put(tree, plan, 0)
@@ -667,7 +688,7 @@ def join(home, worktree, since=None, files=None, say=print, restart=False):
                         hot.build(source)
                         undo = hot.link(home, source)
                         if undo["state"] == "ready":
-                            hot.apply(home, source)
+                            hot.apply(home, source, swap_id=undo["id"])
                     else:
                         hot.apply(home, source, refresh=True)
                     raise ValueError("The engine took it back out, its files are as they were: " + error)
