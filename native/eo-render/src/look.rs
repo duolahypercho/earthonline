@@ -915,6 +915,12 @@ pub struct LookOptions {
     /// blends smoothly across the waterline with underwater scattering. Opt-in only.
     pub underwater_gi_atten: bool,
     pub dynamic_lighting: bool,
+    /// One runtime indirect-light path with nothing baked per place (`--light-field` /
+    /// `--no-light-field`; `// sf:LIGHT_FIELD+`): the world cache fed by hardware rays, the traced
+    /// gather with a screen trace first, sky radiance on escaping rays, the composite's full
+    /// replacement and the occlusion target's feed for the forward passes (light_field.rs).
+    /// Live only with ray queries, `rt_gi` and the radiance cache (eo-app models.rs). Off everywhere.
+    pub light_field: bool,
     /// Global material-class surface patina (`--global-patina` / `--no-global-patina`;
     /// `SF_GLOBAL_PATINA`, `// sf:GLOBAL_PATINA+`): honed stone micro-scratches and wear, worn
     /// stair treads/nosings/risers, brushed metal grain, and baseboard grounding driven by shared
@@ -1308,6 +1314,7 @@ impl Default for LookOptions {
             restir_di: false,
             underwater_gi_atten: false,
             dynamic_lighting: false,
+            light_field: false,
             global_patina: false,
             ms_ggx: false,
             pbr: crate::brdf::PbrFeatures(0),
@@ -2967,6 +2974,9 @@ pub struct ShaderFeatures {
     /// `// sf:UNDERWATER_GI_ATTEN+`). Opt-in (`ALL` and `NONE` leave it false; inert when off).
     pub underwater_gi_atten: bool,
     pub dynamic_lighting: bool,
+    /// (`--light-field`; `// sf:LIGHT_FIELD+`) the one runtime indirect-light path: set by eo-app
+    /// models.rs only with ray queries, `rt_gi` and the radiance cache (`of` leaves it false).
+    pub light_field: bool,
     /// Global material-class surface patina & stair wear (`--global-patina`; `SF_GLOBAL_PATINA`,
     /// `// sf:GLOBAL_PATINA+`, `// sf:GLOBAL_PATINA_ALL+`). Opt-in (`ALL` and `NONE` leave it false).
     pub global_patina: bool,
@@ -3127,6 +3137,7 @@ impl ShaderFeatures {
         restir_di: false,
         underwater_gi_atten: false,
         dynamic_lighting: false,
+        light_field: false,
         global_patina: false,
         ms_ggx: false,
         pbr: crate::brdf::PbrFeatures(0),
@@ -3267,6 +3278,7 @@ impl ShaderFeatures {
         restir_di: false,
         underwater_gi_atten: false,
         dynamic_lighting: false,
+        light_field: false,
         global_patina: false,
         ms_ggx: false,
         pbr: crate::brdf::PbrFeatures(0),
@@ -3467,6 +3479,7 @@ impl ShaderFeatures {
             restir_di: o.restir_di,
             underwater_gi_atten: o.underwater_gi_atten,
             dynamic_lighting: o.dynamic_lighting,
+            light_field: false,
             global_patina: o.global_patina,
             ms_ggx: o.ms_ggx,
             pbr: o.pbr,
@@ -4267,6 +4280,7 @@ fn sf_select_full(
         "RESTIR_DI" => f.restir_di,
         "UNDERWATER_GI_ATTEN" => f.underwater_gi_atten,
         "DYNAMIC_LIGHTING" => f.dynamic_lighting && f.radiance_cache,
+        "LIGHT_FIELD" => f.light_field && f.rt_gi && f.radiance_cache,
         "GLOBAL_PATINA" => f.global_patina && weather_fx_floor,
         "GLOBAL_PATINA_ALL" => f.global_patina,
         // (`--ground-contact-blend`) the scanned rock's ground-contact band (ground_contact.rs)
@@ -7360,7 +7374,8 @@ impl LookGpu {
             // (`--screen-gi`) the view depth is copied into the history: its target can be a copy's source.
             let z_extra = if self.ao_gi.is_some() { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() };
             // (`--rt-contact`, `--contact-visibility`) rt_contact.rs copies the occlusion before it folds the traced term in.
-            let ao_extra = if self.options.rt_contact || self.compiled.contact_visibility { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() };
+            // (`--light-field`) light_field.rs copies it before it writes the cache's light in.
+            let ao_extra = if self.options.rt_contact || self.compiled.contact_visibility || self.compiled.light_field { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() };
             let ao_view = ao_texture_with(&self.device, AO_FORMAT, alloc_size, ao_extra);
             let z_view = ao_texture_with(&self.device, AO_Z_FORMAT, alloc_size, z_extra);
             let gi = self.ao_gi.as_ref().map(|p| {

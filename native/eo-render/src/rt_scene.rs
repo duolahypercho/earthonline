@@ -731,6 +731,8 @@ pub struct RtPersonInstance {
     /// Optional linear RGB clothing/skin tint multiplier (`[1.0; 3]` for neutral).
     pub tint: [f32; 3],
     pub flags: u32,
+    /// Its index in the frame's agent buffer (`--rt-scene-match` skips the ones it poses).
+    pub agent: u32,
 }
 
 #[repr(C)]
@@ -863,6 +865,12 @@ pub enum RtKey {
     FarBox(i32, i32),
     /// An authored building's `LOD_FAR` stand-in box by `lod_group` (suppressed where `RtKey::Model` is built).
     FarAuthored(u32),
+    /// (`--rt-scene-match`) A grade-separated road tile's streamed near level by `lod_group`
+    /// (structures.rs, once its upload lands).
+    StructureNear(u32),
+    /// (`--rt-scene-match`) A grade-separated road tile's static far level by `lod_group`, out of
+    /// the static cells (suppressed where `RtKey::StructureNear` of its group is built).
+    StructureFar(u32),
 }
 
 struct Built {
@@ -919,10 +927,29 @@ pub struct RtSceneStats {
     pub leaf_indices_used: u32,
     pub leaf_mask_words: u32,
     pub leaf_instances: usize,
+    /// (`--rt-scene-match`) the skin pass's slots (0 without it), the bodies it posed into the last
+    /// TLAS and their triangles, the slots' BLAS triangle capacity, and its words past the shared pool.
+    pub skin_slots: usize,
+    pub skin_people: usize,
+    pub skin_triangles: u64,
+    pub skin_capacity_triangles: u64,
+    pub skin_region_bytes: u64,
+    pub skin_colour_bytes: u64,
 }
 
 impl RtSceneStats {
     pub fn json(&self) -> serde_json::Value {
+        let mut v = self.json_base();
+        if self.skin_slots > 0 {
+            v["skin"] = serde_json::json!({
+                "slots": self.skin_slots, "people": self.skin_people, "triangles": self.skin_triangles,
+                "capacity_triangles": self.skin_capacity_triangles, "region_bytes": self.skin_region_bytes, "colour_bytes": self.skin_colour_bytes,
+            });
+        }
+        v
+    }
+
+    fn json_base(&self) -> serde_json::Value {
         serde_json::json!({
             "updates": self.updates, "entries": self.entries,
             "blas_built": self.blas_built, "blas_triangles": self.blas_triangles,
@@ -1045,6 +1072,10 @@ struct SceneState {
     dyn_idx_next: u32,
     /// (`--rt-shadows`) the leaf card twins (rt_leaf.rs); None without the region.
     leaf: Option<LeafState>,
+    /// The geometry table entries the libraries may take (`DYN_GEO_CAP`; less the skin slots' with `--rt-scene-match`).
+    dyn_geo_cap: usize,
+    /// (`--rt-scene-match`) this frame's posed bodies (`skin_people`; empty without it).
+    skin_active: Vec<crate::rt_match::SkinPick>,
     /// Latest nearby prop, vehicle & pedestrian snapshots synced from CPU.
     props: Vec<RtPropInstance>,
     agents: Vec<RtAgentInstance>,
@@ -1116,6 +1147,8 @@ pub struct RtScene {
     city_blend_bgl: wgpu::BindGroupLayout,
     city_blend_bg: wgpu::BindGroup,
     state: Mutex<SceneState>,
+    /// (`--rt-scene-match`) the skin pass and its slots, made when the agents attach (`attach_skin`).
+    skin: std::sync::OnceLock<crate::rt_match::RtSkinGpu>,
     /// Bytes allocated on the GPU (the tables, means, shore field and dynamic pool; BLASes counted by triangle).
     pub bytes: u64,
 }
@@ -1243,6 +1276,12 @@ pub fn static_object_traced(o: &GpuObject) -> bool {
     }
 }
 
+/// (`--rt-scene-match`) A grade-separated road's far-level object (structures.rs): its deck
+/// surface, paint and concrete at `LOD_STREET_FAR`, which the raster swaps for the near level.
+fn is_structure_far(o: &GpuObject) -> bool {
+    matches!(o.kind & 255, 11 | 12) && o.lod_role == LOD_STREET_FAR
+}
+
 fn cell_of(min: [f32; 3], max: [f32; 3]) -> (i32, i32) {
     let c = (Vec3::from(min) + Vec3::from(max)) * 0.5;
     ((c.x / CELL_M).floor() as i32, (c.z / CELL_M).floor() as i32)
@@ -1256,6 +1295,8 @@ fn cell_of(min: [f32; 3], max: [f32; 3]) -> (i32, i32) {
 /// models among `models` (`set_traced_models`: the walkable market's; empty, none)
 /// join too, in `RtKey::StaticModel` chunks: spans over 10 m by the static cell,
 /// the rest by an 8 m cell, each chunk capped in geometries and triangles.
+/// (`--rt-scene-match`) The grade-separated roads' far level leaves the cells for an entry
+/// per LOD group (`static_cells_with`).
 pub fn static_cells(objects: &[GpuObject], indices: &[u32], vertex_capacity: u32, models: std::ops::Range<usize>) -> Vec<(RtKey, Vec<RtGeom>, Vec3, Vec3)> {
     static_cells_split(objects, indices, vertex_capacity, models, false)
 }
@@ -1277,11 +1318,24 @@ pub fn static_cells_split(objects: &[GpuObject], indices: &[u32], vertex_capacit
     static_cells_ranges(objects, indices, vertex_capacity, slice, split_street_far)
 }
 
+/// [`static_cells`], with the grade-separated roads' far level (`StructureDeck` and `Structure`
+/// objects at `LOD_STREET_FAR`) as one `RtKey::StructureFar` entry per LOD group when
+/// `structures_apart` (else in the cells, as before).
+pub fn static_cells_with(objects: &[GpuObject], indices: &[u32], vertex_capacity: u32, models: std::ops::Range<usize>, structures_apart: bool) -> Vec<(RtKey, Vec<RtGeom>, Vec3, Vec3)> {
+    let slice = if models.is_empty() { &[][..] } else { std::slice::from_ref(&models) };
+    static_cells_ranges_opt(objects, indices, vertex_capacity, slice, false, structures_apart)
+}
+
 /// `static_cells_split` accepting multiple disjoint `ObjectKind::Model` ranges (e.g. supermarket,
 /// gas station, underground subway station, playable house) without spanning unrelated models.
 pub fn static_cells_ranges(objects: &[GpuObject], indices: &[u32], vertex_capacity: u32, models: &[std::ops::Range<usize>], split_street_far: bool) -> Vec<(RtKey, Vec<RtGeom>, Vec3, Vec3)> {
+    static_cells_ranges_opt(objects, indices, vertex_capacity, models, split_street_far, crate::rt_match::structures())
+}
+
+fn static_cells_ranges_opt(objects: &[GpuObject], indices: &[u32], vertex_capacity: u32, models: &[std::ops::Range<usize>], split_street_far: bool, structures_apart: bool) -> Vec<(RtKey, Vec<RtGeom>, Vec3, Vec3)> {
     let mut cells: HashMap<(i32, i32), (Vec<RtGeom>, Vec3, Vec3)> = HashMap::new();
     let mut street_far: HashMap<u32, (Vec<RtGeom>, Vec3, Vec3)> = HashMap::new();
+    let mut structure_far: HashMap<u32, (Vec<RtGeom>, Vec3, Vec3)> = HashMap::new();
     let mut model_buckets: BTreeMap<(i32, i32, i32), Vec<(RtGeom, Vec3, Vec3)>> = BTreeMap::new();
     for (i, o) in objects.iter().enumerate() {
         let model = models.iter().any(|r| r.contains(&i)) && o.kind & 255 == 4 && o.lod_role == LOD_ALWAYS && o.kind & BLEND_BIT == 0;
@@ -1313,6 +1367,13 @@ pub fn static_cells_ranges(objects: &[GpuObject], indices: &[u32], vertex_capaci
             model_buckets.entry(key).or_default().push((g, mn, mx));
             continue;
         }
+        if structures_apart && is_structure_far(o) {
+            let e = structure_far.entry(o.lod_group).or_insert_with(|| (vec![], Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)));
+            e.0.push(g);
+            e.1 = e.1.min(Vec3::from(o.min));
+            e.2 = e.2.max(Vec3::from(o.max));
+            continue;
+        }
         let e = if split_street_far && is_street_far_strip(o) {
             street_far.entry(o.lod_group).or_insert_with(|| (vec![], Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)))
         } else {
@@ -1324,6 +1385,7 @@ pub fn static_cells_ranges(objects: &[GpuObject], indices: &[u32], vertex_capaci
     }
     let mut out: Vec<_> = cells.into_iter().map(|(k, (g, mn, mx))| (RtKey::Cell(k.0, k.1), g, mn, mx)).collect();
     out.extend(street_far.into_iter().map(|(grp, (g, mn, mx))| (RtKey::StreetFar(grp), g, mn, mx)));
+    out.extend(structure_far.into_iter().map(|(grp, (g, mn, mx))| (RtKey::StructureFar(grp), g, mn, mx)));
     let mut chunk = 0u32;
     for items in model_buckets.into_values() {
         let (mut geoms, mut mn, mut mx, mut tris) = (Vec::new(), Vec3::splat(f32::MAX), Vec3::splat(f32::MIN), 0u64);
@@ -1595,14 +1657,17 @@ impl RtScene {
     pub fn new_with_cloud_refl(device: &wgpu::Device, queue: &wgpu::Queue, init: RtSceneInit, cloud_refl_view: Option<&wgpu::TextureView>) -> Self {
         let features = crate::look::shader_features();
         let mut config = RtSceneConfig::from_env();
-        config.kit_near = kit_near_for(features.glass_rt, crate::facade::window_depth_from_args());
+        // (`--rt-scene-match`) the kit's near rung where it is resident, as the raster draws it.
+        config.kit_near = kit_near_for(features.glass_rt, crate::facade::window_depth_from_args()) || crate::rt_match::kit();
         let geo_buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("rt-geometries"), size: TABLE_ENTRIES as u64 * 16, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let layers = init.kit_layers.max(1);
         let grey: Vec<[f32; 4]> = vec![[0.5, 0.5, 0.5, 1.0]; layers as usize];
         let layer_mean_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("rt-layer-means"), contents: bytemuck::cast_slice(&grey), usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST });
         // (`--rt-shadows`, rt_leaf.rs) the leaf region after the shared pool, with the pass only.
         let leaf_on = crate::rt_leaf::enabled();
-        let dyn_buf_bytes = if leaf_on { LEAF_TOTAL_WORDS } else { DYN_TOTAL_WORDS } as u64 * 4;
+        // (`--rt-scene-match`) the skin slots' words past the shared pool and leaf region.
+        let skin_on = crate::rt_match::skin() && (crate::rt_match::SKIN_TOTAL_WORDS as u64 * 4) <= device.limits().max_storage_buffer_binding_size as u64;
+        let dyn_buf_bytes = if skin_on { crate::rt_match::SKIN_TOTAL_WORDS } else if leaf_on { LEAF_TOTAL_WORDS } else { DYN_TOTAL_WORDS } as u64 * 4;
         let dyn_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rt-dyn-pool"),
             size: dyn_buf_bytes,
@@ -1815,6 +1880,8 @@ impl RtScene {
                 dyn_vert_next: 0,
                 dyn_idx_next: 0,
                 leaf: leaf_on.then(|| LeafState { mask_next: LEAF_MASK_HEADER_W as u32, ..Default::default() }),
+                dyn_geo_cap: if skin_on { crate::rt_match::SKIN_GEO_FIRST } else { DYN_GEO_CAP },
+                skin_active: vec![],
                 props: vec![],
                 agents: vec![],
                 people: vec![],
@@ -1835,6 +1902,7 @@ impl RtScene {
                 interior_params: init_int,
                 interior_light_count: 0,
             }),
+            skin: std::sync::OnceLock::new(),
             bytes: TABLE_ENTRIES as u64 * 16 + layers as u64 * 16 + int_bytes + dyn_buf_bytes + water_field_bytes + std::mem::size_of::<RtWaterParams>() as u64 + 96,
         }
     }
@@ -2258,7 +2326,7 @@ impl RtScene {
             let nv = m.vertices.len() as u32;
             let ni: u32 = valid_parts.iter().map(|(ix, _)| (ix.len() / 3 * 3) as u32).sum();
             let ng = valid_parts.len() as u32;
-            if (st.dyn_geo_next + ng) as usize > DYN_GEO_CAP || (st.dyn_vert_next + nv) as usize > DYN_VERT_CAP || (st.dyn_idx_next + ni) as usize > DYN_IDX_CAP {
+            if (st.dyn_geo_next + ng) as usize > st.dyn_geo_cap || (st.dyn_vert_next + nv) as usize > DYN_VERT_CAP || (st.dyn_idx_next + ni) as usize > DYN_IDX_CAP {
                 dropped += 1;
                 continue;
             }
@@ -2398,6 +2466,81 @@ impl RtScene {
 
     /// Convenience helper for `Renderer::render`: pull the latest nearby pedestrians from `AgentsGpu`.
     pub fn sync_people_from(&self, agents: &crate::agents::AgentsGpu, eye: Vec3) {
+        self.sync_people_from_except(agents, eye, &[]);
+    }
+
+    /// (`--rt-scene-match`) Make the skin pass and its slots over `agents` (once; nothing without
+    /// the switch's skin part or its room in the pool). Their geometry table entries are written
+    /// here; their BLASes are rebuilt each frame they hold a body.
+    pub fn attach_skin(&self, agents: &crate::agents::AgentsGpu) {
+        if self.skin.get().is_some() || (self.dyn_buf.size() as usize) < crate::rt_match::SKIN_TOTAL_WORDS * 4 {
+            return;
+        }
+        let Some(inp) = agents.rt_skin_inputs() else { return };
+        let Some(skin) = crate::rt_match::RtSkinGpu::new(&self.device, &self.dyn_buf, &inp) else {
+            eprintln!("rt-scene-match: no posed body fits a skin slot; the traced people keep their quantized poses");
+            return;
+        };
+        let l = skin.layout;
+        let geos: Vec<[u32; 4]> = (0..l.slots()).map(|s| l.geo_words(s)).collect();
+        let g_byte = (DYN_GEO_BASE_W + crate::rt_match::SKIN_GEO_FIRST * DYN_GEO_WORDS) as u64 * 4;
+        self.queue.write_buffer(&self.dyn_buf, g_byte, bytemuck::cast_slice(&geos));
+        eprintln!(
+            "rt-scene-match: {} skin slots ({} hero at {} verts / {} tris, {} near at {} verts / {} tris), {} posable levels, {:.1} MiB of slots, {:.1} MiB of colours, {} BLAS triangles of capacity",
+            l.slots(),
+            l.hero_slots,
+            l.hero_v,
+            l.hero_i / 3,
+            l.near_slots,
+            l.near_v,
+            l.near_i / 3,
+            inp.sources.keys.len(),
+            (l.words_used() * 4) as f64 / 1048576.0,
+            skin.color_bytes as f64 / 1048576.0,
+            skin.capacity_triangles()
+        );
+        let mut st = self.state.lock().unwrap();
+        st.stats.skin_slots = l.slots();
+        st.stats.skin_capacity_triangles = skin.capacity_triangles();
+        st.stats.skin_region_bytes = (l.words_used() * 4) as u64;
+        st.stats.skin_colour_bytes = skin.color_bytes;
+        drop(st);
+        let _ = self.skin.set(skin);
+    }
+
+    /// (`--rt-scene-match`) The frame's people and animals for the traced scene, in place of
+    /// `sync_people_from`: the nearest within their skinned band posed by the skin pass (into
+    /// `enc`, before `update`), everyone else at the quantized pose as before. Without the skin
+    /// pass (not attached) it is `sync_people_from`.
+    pub fn skin_people(&self, enc: &mut wgpu::CommandEncoder, agents: &crate::agents::AgentsGpu, eye: Vec3, lts: crate::lighting::Ts<'_>) {
+        let Some(skin) = self.skin.get() else {
+            self.sync_people_from(agents, eye);
+            crate::lighting::empty_span(enc, lts, crate::lighting::Q_RT_SKIN, "rt-skin (off)");
+            return;
+        };
+        let picks = if eye.y > RT_OVERVIEW_SKIP_ALT_M {
+            Vec::new()
+        } else {
+            let mut cands = Vec::new();
+            agents.rt_skin_candidates(&mut cands);
+            let t = agents.tiers();
+            let src = agents.rt_skin_inputs().map(|i| i.sources);
+            src.map_or_else(Vec::new, |src| crate::rt_match::select(eye, &cands, src, &skin.layout, t.ped_radius, t.cre_radius))
+        };
+        skin.dispatch(&self.queue, enc, &picks, lts);
+        let skip: Vec<u32> = picks.iter().map(|p| p.agent).collect();
+        {
+            let mut st = self.state.lock().unwrap();
+            if picks.is_empty() && !st.skin_active.is_empty() {
+                st.dyn_dirty = true; // the last posed bodies leave the TLAS
+            }
+            st.skin_active = picks;
+        }
+        self.sync_people_from_except(agents, eye, &skip);
+    }
+
+    /// `sync_people_from` without the agents in `skip` (sorted or not; the skin pass's bodies).
+    fn sync_people_from_except(&self, agents: &crate::agents::AgentsGpu, eye: Vec3, skip: &[u32]) {
         {
             let mut st = self.state.lock().unwrap();
             if eye.y > RT_OVERVIEW_SKIP_ALT_M {
@@ -2415,7 +2558,10 @@ impl RtScene {
             st.people_synced_once = true;
         }
         let mut snap = Vec::with_capacity(MAX_RT_PEOPLE);
-        agents.rt_people_snapshot(eye, RT_PEOPLE_RADIUS_M, MAX_RT_PEOPLE, &mut snap);
+        agents.rt_people_snapshot(eye, RT_PEOPLE_RADIUS_M, MAX_RT_PEOPLE + skip.len(), &mut snap);
+        if !skip.is_empty() {
+            snap.retain(|p| !skip.contains(&p.agent));
+        }
         self.sync_people(eye, &snap);
     }
 
@@ -2701,6 +2847,7 @@ impl RtScene {
                 }
                 RtKey::FarBox(tx, tz) if kit_covered.contains(&(tx, tz)) => continue,
                 RtKey::FarAuthored(_) if authored_covered(&model_boxes, e.min, e.max) => continue,
+                RtKey::StructureFar(g) if st.entries.get(&RtKey::StructureNear(g)).is_some_and(|n| n.built.is_some()) => continue,
                 _ => {}
             }
             if e.triangles > budget && built_now > 0 {
@@ -2743,6 +2890,12 @@ impl RtScene {
                 st.stats.blas_dropped += 1;
             }
         }
+        // (`--rt-scene-match`) the posed bodies' slots: rebuilt every frame they hold one (wgpu 30
+        // builds, never refits), which also rebuilds the TLAS below (a BLAS never newer than it).
+        let skin = self.skin.get().filter(|_| !st.skin_active.is_empty());
+        let skin_n = if skin.is_some() { st.skin_active.len() } else { 0 };
+        let skin_sizes: Vec<wgpu::BlasTriangleGeometrySizeDescriptor> =
+            if skin.is_some() { st.skin_active.iter().map(|p| crate::rt_match::size_descriptor(p.key.vcount, p.key.index_count)).collect() } else { Vec::new() };
         // All BLAS build entries this frame (static + newly uploaded dynamic models).
         let mut entries: Vec<wgpu::BlasBuildEntry> = new_blas
             .iter()
@@ -2806,6 +2959,24 @@ impl RtScene {
                 });
             }
         }
+        if let Some(sk) = skin {
+            for (p, s) in st.skin_active.iter().zip(&skin_sizes) {
+                let (v, i) = sk.layout.words(p.slot as usize);
+                entries.push(wgpu::BlasBuildEntry {
+                    blas: &sk.blas[p.slot as usize],
+                    geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
+                        size: s,
+                        vertex_buffer: &self.dyn_buf,
+                        first_vertex: (v / 5) as u32,
+                        vertex_stride: STRIDE,
+                        index_buffer: Some(&self.dyn_buf),
+                        first_index: Some(i as u32),
+                        transform_buffer: None,
+                        transform_buffer_offset: None,
+                    }]),
+                });
+            }
+        }
         let n_builds = entries.len();
         // 4. static instances: what is wanted and built (or built this frame), suppressing superseded stand-ins.
         let built_keys: HashSet<RtKey> = new_blas.iter().zip(&tables).filter(|(_, t)| t.is_some()).map(|((k, _, _), _)| *k).collect();
@@ -2834,6 +3005,7 @@ impl RtScene {
                 // (`--rt-near-streets`) a tile's far strips only where its near pack is not built
                 // (they stay built, so an evicted pack falls back to them at once)
                 RtKey::StreetFar(g) => !is_built(&st, &RtKey::Street(g)),
+                RtKey::StructureFar(g) => !is_built(&st, &RtKey::StructureNear(g)),
                 _ => true,
             })
             .take(MAX_INSTANCES as usize)
@@ -2863,7 +3035,7 @@ impl RtScene {
             let dyn_ready = |mk: (u32, u32)| st.dyn_models.get(&mk).is_some_and(|m| m.blas.is_some()) || new_dyn_set.contains(&mk);
             let new_leaf_set: HashSet<u32> = new_leaf_blas.iter().map(|(id, _, _)| *id).collect();
             let leaf_ready = |id: u32| st.leaf.as_ref().is_some_and(|l| l.models.get(&id).is_some_and(|m| m.blas.is_some()) || new_leaf_set.contains(&id));
-            let dyn_cap = DYN_INST_CAP.min((MAX_INSTANCES as usize).saturating_sub(inst.len()));
+            let dyn_cap = DYN_INST_CAP.saturating_sub(skin_n).min((MAX_INSTANCES as usize).saturating_sub(inst.len() + skin_n));
             placed.reserve(dyn_cap.min(st.props.len() + st.agents.len() + st.people.len()));
             for (i, p) in st.props.iter().enumerate() {
                 if placed.len() >= dyn_cap {
@@ -2921,6 +3093,9 @@ impl RtScene {
                 if placed.len() >= dyn_cap {
                     break;
                 }
+                if skin_n > 0 && st.skin_active.iter().any(|s| s.agent == pe.agent) {
+                    continue; // (`--rt-scene-match`) posed by the skin pass
+                }
                 let pose_key = (RT_DYN_KIND_PERSON, person_rt_model_id(pe.model, pe.pose));
                 let fallback_key = (RT_DYN_KIND_PERSON, person_rt_model_id(pe.model, RT_PERSON_POSE_IDLE));
                 let mk = if dyn_ready(pose_key) {
@@ -2940,7 +3115,7 @@ impl RtScene {
                 });
             }
             // the twins go last, nearest first, in what the TLAS has left
-            twins.truncate((MAX_INSTANCES as usize).saturating_sub(inst.len() + placed.len()));
+            twins.truncate((MAX_INSTANCES as usize).saturating_sub(inst.len() + placed.len() + skin_n));
         }
         let mut has_cards = if twins.is_empty() { Vec::new() } else { vec![false; placed.len()] };
         for &(_, _, at) in &twins {
@@ -2948,7 +3123,7 @@ impl RtScene {
                 has_cards[i] = true;
             }
         }
-        let total_inst = inst.len() + placed.len() + twins.len();
+        let total_inst = inst.len() + placed.len() + skin_n + twins.len();
         if rebuild && total_inst > 0 {
             let mut tlas = self.tlas.lock().unwrap();
             let table_of: HashMap<RtKey, u32> = new_blas.iter().zip(&tables).filter_map(|((k, _, _), t)| t.map(|t| (*k, t.0))).collect();
@@ -2978,8 +3153,8 @@ impl RtScene {
                 let (b, at) = blas_of(k);
                 tlas[i] = Some(wgpu::TlasInstance::new(b, [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0], at, 0xff));
             }
-            if !placed.is_empty() {
-                let mut gpu_insts: Vec<RtDynInstGpu> = Vec::with_capacity(placed.len());
+            if !placed.is_empty() || skin_n > 0 {
+                let mut gpu_insts: Vec<RtDynInstGpu> = Vec::with_capacity(placed.len() + skin_n);
                 for (di, p) in placed.iter().enumerate() {
                     let dm = &st.dyn_models[&p.model_key];
                     gpu_insts.push(RtDynInstGpu {
@@ -2990,12 +3165,25 @@ impl RtScene {
                     let b = dyn_blas_of(p.model_key);
                     tlas[inst.len() + di] = Some(wgpu::TlasInstance::new(b, p.transform, encode_dyn_custom_data(di as u32), 0xff));
                 }
+                // (`--rt-scene-match`) the posed bodies: world-space vertices, an identity transform.
+                if let Some(sk) = skin {
+                    for (j, p) in st.skin_active.iter().enumerate() {
+                        let di = placed.len() + j;
+                        gpu_insts.push(RtDynInstGpu {
+                            color_flags: [p.tint[0], p.tint[1], p.tint[2], 0.0],
+                            meta: [(crate::rt_match::SKIN_GEO_FIRST + p.slot as usize) as u32, RT_DYN_KIND_PERSON, 0, 0],
+                            pos_radius: [p.pos[0], p.pos[1], p.pos[2], p.radius],
+                        });
+                        let identity = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+                        tlas[inst.len() + di] = Some(wgpu::TlasInstance::new(&sk.blas[p.slot as usize], identity, encode_dyn_custom_data(di as u32), 0xff));
+                    }
+                }
                 self.queue.write_buffer(&self.dyn_buf, 0, bytemuck::cast_slice(&gpu_insts));
             }
             if let Some(leaf) = &st.leaf {
                 for (ti, &(id, transform, _)) in twins.iter().enumerate() {
                     let custom = RT_DYN_BIT | RT_LEAF_BIT | leaf.models[&id].geo_base;
-                    tlas[inst.len() + placed.len() + ti] = Some(wgpu::TlasInstance::new(leaf_blas_of(id), transform, custom, RT_MASK_LEAF_CARDS as u8));
+                    tlas[inst.len() + placed.len() + skin_n + ti] = Some(wgpu::TlasInstance::new(leaf_blas_of(id), transform, custom, RT_MASK_LEAF_CARDS as u8));
                 }
             }
             for i in total_inst..old_total.max(total_inst) {
@@ -3053,13 +3241,16 @@ impl RtScene {
                 st.stats.leaf_mask_words = leaf.mask_next;
                 st.stats.leaf_instances = twins.len();
             }
+            let skin_tris: u64 = if skin_n > 0 { st.skin_active.iter().map(|p| p.key.index_count as u64 / 3).sum() } else { 0 };
             st.stats.instances = total_inst;
-            st.stats.instance_triangles = inst.iter().map(|k| st.entries[k].triangles).sum::<u64>() + dyn_tris + leaf_tris;
+            st.stats.instance_triangles = inst.iter().map(|k| st.entries[k].triangles).sum::<u64>() + dyn_tris + leaf_tris + skin_tris;
             st.stats.street_instances = inst.iter().filter(|k| matches!(k, RtKey::Street(_))).count();
             st.stats.street_triangles = inst.iter().filter(|k| matches!(k, RtKey::Street(_))).map(|k| st.entries[k].triangles).sum();
             st.stats.street_far_instances = inst.iter().filter(|k| matches!(k, RtKey::StreetFar(_))).count();
+            st.stats.skin_people = skin_n;
+            st.stats.skin_triangles = skin_tris;
             st.instances = inst;
-            st.dyn_count = placed.len();
+            st.dyn_count = placed.len() + skin_n;
         }
         // still to build: wanted static (not suppressed) + any unbuilt dynamic model BLASes.
         let unbuilt_static = want
@@ -3073,6 +3264,7 @@ impl RtScene {
                     let e = &st.entries[k];
                     !authored_covered(&model_boxes, e.min, e.max)
                 }
+                RtKey::StructureFar(g) => !st.entries.get(&RtKey::StructureNear(g)).is_some_and(|n| n.built.is_some()),
                 _ => true,
             })
             .count();
@@ -3181,6 +3373,40 @@ mod tests {
         let g7 = split.iter().find(|c| c.0 == RtKey::StreetFar(7)).unwrap();
         assert_eq!(g7.1.len(), 2, "the tile's surface and paint");
         assert!(split.iter().any(|c| c.0 == RtKey::StreetFar(8) && c.1.len() == 1));
+    }
+
+    /// (`--rt-scene-match`) The grade-separated roads' far level leaves the cells for an entry per
+    /// LOD group only when asked; without, the cells are as before.
+    #[test]
+    fn static_cells_set_the_structures_far_level_apart_only_when_asked() {
+        let mut objs = vec![];
+        let mut t = GpuObject::new(ObjectKind::Terrain, [0.0; 3], [10.0, 1.0, 10.0], 0, 6, 0);
+        t.lod_role = crate::scene::LOD_TERRAIN;
+        objs.push(t);
+        for (kind, group) in [(ObjectKind::Structure, 7u32), (ObjectKind::StructureDeck, 7), (ObjectKind::Structure, 9)] {
+            let mut s = GpuObject::new(kind, [2.0, 0.0, 2.0], [6.0, 8.0, 6.0], 0, 3, 0);
+            s.lod_role = LOD_STREET_FAR;
+            s.lod_group = group;
+            objs.push(s);
+        }
+        let mut near = GpuObject::new(ObjectKind::Structure, [2.0, 0.0, 2.0], [6.0, 8.0, 6.0], 0, 3, 0);
+        near.lod_role = crate::scene::LOD_STREET_NEAR; // streamed: never static
+        near.lod_group = 7;
+        objs.push(near);
+        let indices = [0, 1, 2, 2, 3, 0];
+        let before = static_cells_with(&objs, &indices, 64, 0..0, false);
+        assert_eq!(before.len(), 1, "{before:?}");
+        assert_eq!((before[0].0, before[0].1.len()), (RtKey::Cell(0, 0), 4), "the terrain and the three far parts");
+        let apart = static_cells_with(&objs, &indices, 64, 0..0, true);
+        let keys: Vec<(RtKey, usize)> = apart.iter().map(|e| (e.0, e.1.len())).collect();
+        assert_eq!(keys, vec![(RtKey::Cell(0, 0), 1), (RtKey::StructureFar(7), 2), (RtKey::StructureFar(9), 1)]);
+        assert!(apart[1].1.iter().all(|g| g.kind == ObjectKind::Structure as u32 || g.kind == ObjectKind::StructureDeck as u32));
+        let off = crate::rt_match::with_enabled(false, || static_cells(&objs, &indices, 64, 0..0));
+        assert_eq!(rt_static_keys(&off), rt_static_keys(&before), "off: the cells as before");
+    }
+
+    fn rt_static_keys(cells: &[(RtKey, Vec<RtGeom>, Vec3, Vec3)]) -> Vec<RtKey> {
+        cells.iter().map(|e| e.0).collect()
     }
 
     #[test]
@@ -3559,7 +3785,7 @@ mod tests {
         assert!(!props_changed(&[p0], &[p_tiny]));
         assert!(props_changed(&[p0], &[p_moved]));
 
-        let pe0 = RtPersonInstance { pos: [2.0, 0.0, 4.0], rot: [0.0, 0.0, 0.0, 1.0], scale: 1.0, model: 12, pose: RT_PERSON_POSE_IDLE, tint: [1.0; 3], flags: 0 };
+        let pe0 = RtPersonInstance { pos: [2.0, 0.0, 4.0], rot: [0.0, 0.0, 0.0, 1.0], scale: 1.0, model: 12, pose: RT_PERSON_POSE_IDLE, tint: [1.0; 3], flags: 0, agent: 0 };
         let pe_tiny = RtPersonInstance { pos: [2.05, 0.0, 4.05], ..pe0 };
         let pe_moved = RtPersonInstance { pos: [2.30, 0.0, 4.0], ..pe0 };
         let pe_pose = RtPersonInstance { pose: RT_PERSON_POSE_WALK_L, ..pe0 };

@@ -481,6 +481,27 @@ fn rt_open_radiance(d: vec3<f32>) -> vec3<f32> {
     let env_i = mix(look.ambient.w * look.env_class.x, 1.0, phys);
     return rt_hemi_radiance(d) + rt_sh(d) * env_i / LK_PI;
 }
+// sf:LIGHT_FIELD+
+
+// (`--light-field`) The sky's radiance along d for a ray that leaves the traced scene. The
+// environment's SH9 holds irradiance coefficients (rt_sh), so the radiance is each band over the
+// clamped-cosine lobe's (pi, 2pi/3, pi/4; Ramamoorthi and Hanrahan 2001): bands x 1, 3/2, 4, over
+// pi, clamped at 0, at the rig's environment scale, plus the legacy hemisphere. An open hemisphere
+// of these rays integrates to the rig's own open irradiance (band 0 exactly), so an open surface
+// keeps the play look's level, while a slit between walls sees the sky's own part of it.
+fn rt_sky_radiance(d: vec3<f32>) -> vec3<f32> {
+    let x = d.x;
+    let y = d.y;
+    let z = d.z;
+    var e = look.sh[0].xyz * 0.282095;
+    e = e + 1.5 * (look.sh[1].xyz * (0.488603 * y) + look.sh[2].xyz * (0.488603 * z) + look.sh[3].xyz * (0.488603 * x));
+    e = e + 4.0 * (look.sh[4].xyz * (1.092548 * x * y) + look.sh[5].xyz * (1.092548 * y * z) + look.sh[6].xyz * (0.315392 * (3.0 * z * z - 1.0))
+        + look.sh[7].xyz * (1.092548 * x * z) + look.sh[8].xyz * (0.546274 * (x * x - y * y)));
+    let phys = clamp(look.hemi_sky.w, 0.0, 1.0);
+    let env_i = mix(look.ambient.w * look.env_class.x, 1.0, phys);
+    return rt_hemi_radiance(d) + max(e, vec3<f32>(0.0)) * env_i / LK_PI;
+}
+// sf:end
 
 // sf:SURFACE_LIGHTING+
 fn rt_gilt_finish(color: vec3f, backing: vec2f) -> vec2f {

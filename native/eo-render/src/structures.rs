@@ -1531,6 +1531,8 @@ pub struct StructuresRuntime {
     freed: bool,
     /// (`--rt-near-streets`) an uploading pack's traced geometry (street.rs `rt_geoms`),
     /// added to the traced scene in place of the static level when the pack turns resident.
+    /// (`--rt-scene-match`) each uploading near pack's traced geometry by LOD group, handed to
+    /// the traced scene once the upload lands (`after_pump`; empty without the switch).
     rt_pending: HashMap<u32, (Vec<crate::rt_scene::RtGeom>, Vec3, Vec3)>,
 }
 
@@ -1687,6 +1689,7 @@ impl StructuresRuntime {
                     Some(Slot::Uploading(a)) => {
                         self.free(a);
                         self.rt_pending.remove(&k); // (`--rt-near-streets`) never traced
+                        self.rt_pending.remove(&(self.placement.group_base + k)); // (`--rt-scene-match`)
                         self.stats.packs_dropped_unneeded += 1;
                     }
                     _ => {}
@@ -1770,6 +1773,18 @@ impl StructuresRuntime {
                 self.rt_pending.insert(p.tile, entry);
             }
         }
+        if crate::rt_match::structures() {
+            // (`--rt-scene-match`) what the far level traces (`rt_scene::static_object_traced`:
+            // the deck surface, paint and concrete), at the level drawn here.
+            let geoms: Vec<crate::rt_scene::RtGeom> = objects
+                .iter()
+                .filter(|o| matches!(o.kind & 255, 11 | 12) && o.kind & crate::scene::BLEND_BIT == 0 && o.index_count >= 3)
+                .map(|o| crate::rt_scene::RtGeom { base_vertex: base_vertex as u32, vertex_count: p.nv, first_index: o.first_index, index_count: o.index_count / 3 * 3, material: o.material, kind: o.kind & 255 })
+                .collect();
+            if !geoms.is_empty() {
+                self.rt_pending.insert(group, (geoms, Vec3::from(p.min), Vec3::from(p.max)));
+            }
+        }
         let vs = std::mem::size_of::<Vertex>() as u64;
         let os = std::mem::size_of::<GpuObject>() as u64;
         let bulk = vec![
@@ -1794,6 +1809,9 @@ impl StructuresRuntime {
         renderer.rt_remove(crate::rt_scene::RtKey::Street(self.placement.group_base + tile));
         self.rt_pending.remove(&tile);
         self.write_group(renderer, queue, tile, false);
+        if crate::rt_match::structures() {
+            renderer.rt_remove(crate::rt_scene::RtKey::StructureNear(self.placement.group_base + tile)); // (`--rt-scene-match`) the far level again
+        }
         if a.objects > 0 {
             let zero = vec![zeroed_object(); a.objects as usize];
             renderer.write(queue, Target::Object, (self.arena.object_base + a.object) as u64 * std::mem::size_of::<GpuObject>() as u64, bytemuck::cast_slice(&zero));
@@ -1833,6 +1851,10 @@ impl StructuresRuntime {
                 renderer.rt_add(crate::rt_scene::RtKey::Street(self.placement.group_base + tile), g, mn, mx);
             }
             self.write_group(renderer, queue, tile, true);
+            let group = self.placement.group_base + tile;
+            if let Some((g, mn, mx)) = self.rt_pending.remove(&group) {
+                renderer.rt_add(crate::rt_scene::RtKey::StructureNear(group), g, mn, mx); // (`--rt-scene-match`) traced from the next encode
+            }
             self.account(a, true);
             self.stats.packs_uploaded += 1;
         }

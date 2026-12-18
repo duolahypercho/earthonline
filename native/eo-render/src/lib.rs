@@ -166,7 +166,9 @@ pub mod rt_scene; // the traced scene every ray-traced pass shares (`--rt-gi`, `
 pub mod rt_shadow; // primary hardware ray-traced sun shadows (`--rt-shadows`)
 pub mod rt_sharc; // NVIDIA SHaRC world-space Spatial Hash Radiance Cache (`--sharc` / `--realtime-pt`)
 pub mod shade_fix; // (`--shade-fix`) the traced sun shadow only darkens; every drawn park crown traced
+pub mod rt_match; // (`--rt-scene-match`) the traced scene holds what the raster draws: the drawn kit rung, posed people
 pub mod rt_contact; // ray-traced contact grounding: near-field occlusion (`--rt-contact`)
+pub mod light_field; // (`--light-field`) the radiance cache fed into the occlusion target for the forward passes
 pub mod garage_lights;
 pub mod garage_ceiling;
 pub mod garage_stalls;
@@ -1150,6 +1152,8 @@ pub struct Renderer {
     rt_shadow: Option<rt_shadow::RtShadow>,
     /// (`--rt-contact`) the traced near-field occlusion folded into the occlusion target.
     rt_contact: Option<rt_contact::RtContact>,
+    /// (`--light-field`) the radiance cache written into the occlusion target for the forward passes.
+    light_field: Option<light_field::LightField>,
     /// (`--path-trace`) the multi-bounce path tracer, in `rt_gi`'s place when on.
     rt_path_trace: Option<rt_path_trace::RtPathTrace>,
     /// (`--sharc` / `--realtime-pt`) NVIDIA-style world-space Spatial Hash Radiance Cache.
@@ -2353,6 +2357,12 @@ impl Renderer {
             eprintln!("rt-contact: on (contact_visibility={}, {:?})", rt_features.contact_visibility, r.config);
             r
         });
+        // (`--light-field`) the forward passes' feed from the radiance cache (light_field.rs)
+        let light_field = rt_scene.as_ref().filter(|_| rt_features.light_field).zip(rc_bgl).map(|(s, bgl)| {
+            let r = light_field::LightField::new(d, &ctx.queue, s, bgl);
+            eprintln!("light-field: on (forward feed from the radiance cache; ambient volume off unless --ambient-volume)");
+            r
+        });
         let groundcover = groundcover::GroundCover::default();
         groundcover.set_debug_ids(init.debug_ids);
         if n == 1 {
@@ -2522,6 +2532,7 @@ impl Renderer {
             rt_reflect,
             rt_shadow,
             rt_contact,
+            light_field,
             rt_path_trace,
             rt_sharc,
             rt_restir_di,
@@ -3349,6 +3360,7 @@ impl Renderer {
                 if let Some(pl) = a.rt_person_library() {
                     s.set_person_library(pl);
                 }
+                s.attach_skin(&a); // (`--rt-scene-match`) the skin pass; nothing without it
                 a.enable_car_rt(s.bind_group_layout()); // (`--car-rt`) the cars' traced pipelines; nothing without it
             }
             if let Some(hp) = &self.hero_probe {
@@ -4532,6 +4544,7 @@ impl Renderer {
             && resolve.is_none()
             && active_depth.texture().usage().contains(wgpu::TextureUsages::TEXTURE_BINDING)
             && active_depth.texture().sample_count() == 1;
+        let mut skin_timed = false;
         if rt_eligible {
             if let Some(scene) = &self.rt_scene {
                 scene.sync_interior_scale(&self.look); // (`--interior-pbr`) the practicals at the hour (nothing without them)
@@ -4543,12 +4556,17 @@ impl Renderer {
                 if let Some((_, eye, _, _)) = self.look.current_camera() {
                     if let Some(a) = self.agents.get() {
                         scene.sync_agents_from(a, eye);
-                        scene.sync_people_from(a, eye);
+                        // (`--rt-scene-match`) the nearest people and animals posed as drawn; else as before.
+                        scene.skin_people(enc, a, eye, lts);
+                        skin_timed = true;
                     }
                     scene.sync_dynamic_lights(enc, self.agents.get(), eye, &self.look);
                     scene.update(enc, eye);
                 }
             }
+        }
+        if !skin_timed {
+            lighting::empty_span(enc, lts, lighting::Q_RT_SKIN, "rt-skin (off)");
         }
         let rt = match (&self.rt_scene, &self.rt_composite) {
             (Some(s), Some(c)) if rt_eligible && s.live() => {
@@ -5277,6 +5295,11 @@ impl Renderer {
         self.cut_frame(enc); // (split finish) the water and the wires finish on a worker
         if let Some(m) = samples { m.capture(enc, "scene", &hdr); }
         self.look.encode_ao(enc, active_depth, &hdr, ts); // surfaces
+        if let (Some(f), Some(rc), Some((scene, _, _))) = (&self.light_field, &self.radiance_cache, &rt) {
+            f.encode(enc, scene, rc.sample_bind_group(), &self.look, active_depth, lts); // (`--light-field`) the cache into the occlusion target
+        } else {
+            lighting::empty_span(enc, lts, lighting::Q_LIGHT_FIELD, "light-field-feed (off)");
+        }
         if let (Some(c), Some((scene, _, _))) = (&self.rt_contact, &rt) {
             c.encode(enc, scene, &self.look, active_depth); // (`--rt-contact`) the traced near field into the occlusion target
         }

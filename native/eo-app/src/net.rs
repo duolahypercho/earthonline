@@ -147,6 +147,7 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
         eo_assets::street_props_4k::set_from_args(&raw);
         eo_render::front_yard::set_frontage_paths_from_args(&raw);
         eo_street::options::set_real_switchbacks_from_args(&raw);
+        eo_render::rt_match::set_from_args(&raw); // (`--rt-scene-match`) before the traced scene or the agents
         Ok((args, o))
     }).and_then(|(mut args, o)| match o.mode {
         Mode2::Window => {
@@ -525,6 +526,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--no-aerial-ocean" => a.look.water_features &= !eo_render::water::FEAT_AERIAL_OCEAN,
             "--bridge-detail" | "--no-bridge-detail" => {} // read by `crate::bridge_detail`
             "--traced-windows" | "--no-traced-windows" => {} // read by eo-render `rt_reflect::traced_windows_from_args`
+            s if eo_render::rt_match::SWITCHES.contains(&s) => {} // read by its crate (`--rt-scene-match`, set in `intercept`)
             "--pane-reflectance" | "--no-pane-reflectance" => {} // read by eo-render `rooms::RoomFixes`
             "--window-daylight" | "--no-window-daylight" => {} // read by eo-render `rooms::RoomFixes`
             "--adaptive-glass" | "--no-adaptive-glass" => {}
@@ -672,6 +674,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             // the underwater light and effects (render-only, eo-render `water::UNDERWATER_FX_*` reads them)
             "--dynamic-lighting" | "--no-dynamic-lighting" | "--cluster-geometry" | "--no-cluster-geometry" => {}
             "--virtual-geometry" | "--no-virtual-geometry" | "--shared-geometry" | "--no-shared-geometry" => {}
+            "--light-field" | "--no-light-field" => {} // render-only (quality.rs `apply_light_field`)
             "--cluster-cache" | "--no-cluster-cache" | "--cluster-view" | "--no-cluster-view" => {}
             "--civic-entrance" | "--no-civic-entrance"
             | "--coit-openings" | "--no-coit-openings"

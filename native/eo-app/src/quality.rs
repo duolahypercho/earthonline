@@ -2204,6 +2204,32 @@ pub fn apply_dynamic_lighting(raw: &[String], a: &mut Args) {
     a.look.rt_local_lights = allowed("rt-local-lights");
 }
 
+/// (`--light-field`, off everywhere) One runtime path for the indirect light, with nothing baked
+/// per place: the world cache (`--radiance-cache` with `--dynamic-lighting`'s hit light) fed by
+/// hardware rays, the traced gather (`--rt-gi`) that reads it, the composite's full replacement
+/// on the city's surfaces and the occlusion target's feed for everything drawn after it. It turns
+/// the ambient volume off (and with it the ground bounce and the occluder light, which stand on
+/// it): the rays, not the bake, see the sky. Each piece keeps its own `--no-X`, and an explicit
+/// `--ambient-volume N` keeps the volume for a diagnosis. Without ray queries eo-render says so
+/// and the frame is the play look's as before (models.rs).
+pub fn apply_light_field(raw: &[String], a: &mut Args) {
+    if crate::last_switch_in(raw, "light-field") != Some(true) {
+        return;
+    }
+    let allowed = |name| crate::last_switch_in(raw, name) != Some(false);
+    a.look.light_field = true;
+    a.look.lighting.rt_gi = allowed("rt-gi");
+    a.look.radiance_cache = allowed("radiance-cache");
+    a.look.dynamic_lighting = allowed("dynamic-lighting");
+    a.look.rt_local_lights = allowed("rt-local-lights");
+    a.look.rt_refine = allowed("rt-refine");
+    if !raw.iter().any(|s| s == "--ambient-volume") {
+        a.look.lighting.ambient_volume = 0;
+        a.look.lighting.ground_bounce = false;
+        a.look.occluder_light = false;
+    }
+}
+
 /// (`--photoreal`) Expand the photorealism bundle over `a` (after `Switches::apply` and
 /// `play_look_defaults`), leaving every individual `--no-*` kill switch authoritative and
 /// touching nothing when `a.look.photoreal` is false (`medium`, plain `--bench`, and default

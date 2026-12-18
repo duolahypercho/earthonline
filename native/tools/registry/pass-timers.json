@@ -3,9 +3,9 @@
  "rule": 2,
  "note": "static: a site is one place in code that begins a pass; a site may run many times a frame or not at all.",
  "counts": {
-  "sites": 124,
+  "sites": 126,
   "timed": 17,
-  "conditional": 75,
+  "conditional": 77,
   "untimed": 31,
   "unknown": 1
  },
@@ -196,6 +196,12 @@
    "untimed": 0,
    "unknown": 1
   },
+  "native/eo-render/src/light_field.rs": {
+   "timed": 0,
+   "conditional": 1,
+   "untimed": 0,
+   "unknown": 0
+  },
   "native/eo-render/src/light_shadow.rs": {
    "timed": 0,
    "conditional": 2,
@@ -281,6 +287,12 @@
    "unknown": 0
   },
   "native/eo-render/src/rt_gi.rs": {
+   "timed": 0,
+   "conditional": 1,
+   "untimed": 0,
+   "unknown": 0
+  },
+  "native/eo-render/src/rt_match.rs": {
    "timed": 0,
    "conditional": 1,
    "untimed": 0,
@@ -554,6 +566,13 @@
    "kind": "compute",
    "label": "landmark-wires-overlay (off)",
    "timer": "timed"
+  },
+  {
+   "file": "native/eo-render/src/light_field.rs",
+   "n": 1,
+   "kind": "compute",
+   "label": "light-field-feed",
+   "timer": "conditional"
   },
   {
    "file": "native/eo-render/src/light_shadow.rs",
@@ -966,6 +985,13 @@
    "n": 1,
    "kind": "compute",
    "label": "rt-gi",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/rt_match.rs",
+   "n": 1,
+   "kind": "compute",
+   "label": "rt-skin",
    "timer": "conditional"
   },
   {

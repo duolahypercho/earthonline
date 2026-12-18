@@ -323,6 +323,9 @@ fn rt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:end
     var l = vec3<f32>(0.0);
     var open = 0.0;
+// sf:LIGHT_FIELD+
+    var lf_hit = false;
+// sf:end
 // st:SCREEN_TRACE+
     let u_main = rt_rand2(gid.xy, u32(rt.cam.w), 0u);
     let u_aux = rt_rand2(gid.xy, u32(rt.cam.w), 1u);
@@ -337,6 +340,9 @@ fn rt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
             l = st_hit.rgb;
             open = 0.0;
             need_hw = false;
+// sf:LIGHT_FIELD+
+            lf_hit = true;
+// sf:end
         }
     }
 // st:SCREEN_TRACE-
@@ -346,7 +352,14 @@ fn rt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
 // st:end
     if (need_hw) {
         let h = rt_hit(o, d, 0.0, rt.fwd.w);
+// sf:LIGHT_FIELD-
         l = rt_hemi_radiance(d);
+// sf:LIGHT_FIELD+
+        lf_hit = h.hit;
+        // (`--light-field`) a ray that leaves the scene takes the sky's radiance along it, so the sky
+        // reaches the point only through the openings the rays find (the composite adds no sky of its own)
+        l = rt_sky_radiance(d);
+// sf:end
         open = 1.0;
         if (h.hit) {
 // sf:RADIANCE_CACHE+
@@ -403,13 +416,24 @@ fn rt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
 // st:SCREEN_TRACE+
     open = clamp(open * (inv_pdf / LK_PI), 0.0, 1.5);
 // st:end
-// sf:RT_REFINE-
+// sf:!RT_REFINE&!LIGHT_FIELD+
     let gi_cap = 14.0 / max(look.key.w, 0.1);
-// sf:RT_REFINE+
+// sf:RT_REFINE&!LIGHT_FIELD+
     let gi_cap = 18.0 / max(look.key.w, 0.1); // (`--rt-refine`) room for the emissive surfaces' light
+// sf:LIGHT_FIELD+
+    // (`--light-field`) a bound in the world's units, the cache's own (radiance_cache.wgsl
+    // `rc_limit_hit`, x pi for irradiance), not the eye's exposure: in a tunnel the exposure is
+    // ~100x the street's, and an exposure-scaled cap clipped the daylight a sunlit wall outside
+    // sends in to a quarter. A sunlit diffuse hit stays below it (albedo x the sun's irradiance).
+    let gi_cap = LK_PI * max(6.0, lk_luma(look.key.xyz));
 // sf:end
     let gi_lum = lk_luma(irr);
+// sf:LIGHT_FIELD-
     if (gi_lum > gi_cap) {
+// sf:LIGHT_FIELD+
+    // (`--light-field`) the cap is for a hit's firefly: an escaping ray's sky is bounded and stays whole
+    if (lf_hit && gi_lum > gi_cap) {
+// sf:end
         irr = irr * (gi_cap / max(gi_lum, 1e-5));
     }
 // sf:SURFACE_LIGHTING+
