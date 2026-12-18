@@ -371,16 +371,37 @@ fn pool() -> &'static Mutex<mpsc::Sender<Arc<dyn Build>>> {
     })
 }
 
+#[path = "pipeline_retry.rs"]
+mod pipeline_retry;
+
 /// Run upstream's build of a pipeline and tell the observer how long it took.
 pub(super) fn timed<T>(
     label: Option<&str>,
     kind: &'static str,
-    build: impl FnOnce() -> Result<T, crate::PipelineError>,
+    mut build: impl FnMut() -> Result<T, crate::PipelineError>,
 ) -> Result<T, crate::PipelineError> {
     let start = Instant::now();
-    super::pipeline_reuse::begin();
-    let result = build();
-    let (reused, [msl_ms, library_ms, state_ms]) = super::pipeline_reuse::end();
+    let mut phases = [0.0; 3];
+    let mut reused = false;
+    // Recompute the cache key for each attempt. Report one build, including
+    // time spent on the failed attempt, with the final result and reuse flag.
+    let result = pipeline_retry::compile(
+        || {
+            super::pipeline_reuse::begin();
+            let result = build();
+            let (kept, timings) = super::pipeline_reuse::end();
+            reused = kept;
+            for (total, ms) in phases.iter_mut().zip(timings) {
+                *total += ms;
+            }
+            result
+        },
+        |error| match error {
+            crate::PipelineError::Linkage(_, message) => Some(message.as_str()),
+            _ => None,
+        },
+    );
+    let [msl_ms, library_ms, state_ms] = phases;
     let queued = QUEUED.with(|q| q.get());
     observe(&PipelineBuilt {
         label: label.unwrap_or_default(),
