@@ -69,10 +69,13 @@ pub const WALK_TINT_GREY: [f64; 3] = [1.04, 0.96, 0.80];
 /// reads close to its white paint. Left out: C's tree-shaded walk (a phone's lifted
 /// shade under a sunlit paint patch) and R3's kerb (its only paint a worn dash).
 pub const WALK_OVER_PAINT_REAL: [f64; 3] = [1.053, 0.989, 0.959];
-/// The same reading on the play look with `WALK_TINT_CLEAR`: card7c (sunlit walk
-/// against the bike lane's buffer line; rounds/w2r1/surfaces/measure-ours-walk-chroma.json),
-/// B/R 0.754. The street-colour-check matched card gC agrees (walk 0.696 / paint 0.928 = 0.750).
-pub const WALK_OVER_PAINT_OURS: [f64; 3] = [1.089, 0.991, 0.821];
+/// The same reading on the play look with `WALK_TINT_CLEAR`, main `50bdb2622`: the mean
+/// of the street-colour-check real cards' matched poses (cards/real-cards.shots.json),
+/// sunlit walk against crosswalk or stop-line paint in the same frame, real-C-valencia-18th
+/// 1.156 0.983 0.710 and real-A-mission-3rd 1.132 0.986 0.752: B/R 0.639. The first
+/// reading (card7c, 2026-12-09, B/R 0.754) was taken on a build with other walk layers,
+/// and the tint it gave stopped at walk B/R 0.848, under the real band's median.
+pub const WALK_OVER_PAINT_OURS: [f64; 3] = [1.144, 0.985, 0.731];
 
 /// `--walk-chroma`'s walk tint: `WALK_TINT_CLEAR` moved per channel by the measured
 /// real over ours, at `WALK_TINT_CLEAR`'s own luminance (the walk's lightness is

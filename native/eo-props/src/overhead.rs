@@ -1029,7 +1029,6 @@ pub struct Overhead {
     node_signal_cache: Mutex<HashMap<u32, Arc<Vec<Prop>>>>,
     tree_cache: Mutex<HashMap<u32, Arc<Vec<Prop>>>>,
     support_cache: Mutex<HashMap<u32, Arc<Supports>>>,
-    lamp_cache: Mutex<HashMap<u32, Arc<Vec<LampMove>>>>,
     rest_cache: Mutex<HashMap<u32, Arc<EntryRest>>>,
     node_cache: Mutex<HashMap<u32, Arc<NodePlan>>>,
     dist_raw_cache: Mutex<HashMap<u32, Arc<DistEntry>>>,
@@ -1253,7 +1252,6 @@ impl Overhead {
             node_signal_cache: Mutex::new(HashMap::new()),
             tree_cache: Mutex::new(HashMap::new()),
             support_cache: Mutex::new(HashMap::new()),
-            lamp_cache: Mutex::new(HashMap::new()),
             rest_cache: Mutex::new(HashMap::new()),
             node_cache: Mutex::new(HashMap::new()),
             dist_raw_cache: Mutex::new(HashMap::new()),
@@ -1739,7 +1737,7 @@ impl Overhead {
     /// keeps the lamp kind's gap (`STREET_FURNITURE_KINDS[].gap`, the walk's
     /// least spacing of two of a kind) from every other street light.
     pub fn lamp_moves(&self, w: &PropsWorld, ei: u32) -> Arc<Vec<LampMove>> {
-        cached(&self.lamp_cache, ei, 16384, || self.plan_lamp_moves(w, ei as usize))
+        cached(&w.lamp_moves, ei, 16384, || self.plan_lamp_moves(w, ei as usize)) // (per world: the items are its furniture's)
     }
 
     fn plan_lamp_moves(&self, w: &PropsWorld, ei: usize) -> Vec<LampMove> {

@@ -53,6 +53,10 @@ fn skipped(name: &str) -> bool {
 
 /// The census of `names` over every parser, and the play look's defaults.
 pub fn census(names: &[String]) -> Value {
+    // The real parsers apply both forms of each house setting, including
+    // --no-house-plans. Keep these probes out of concurrent house fixtures.
+    #[cfg(test)]
+    let _house_flags = crate::house_furnishings::house_plan_guard();
     let mut rows = Vec::new();
     for name in names {
         if skipped(name) {
