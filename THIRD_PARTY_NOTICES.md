@@ -249,11 +249,14 @@ source, licence and SHA-256; the program refuses a file that does not match.
   asphalt composition shingle, standing-seam metal, TPO/EPDM flat membrane
   and terracotta clay tile albedo, normal and ORM maps. The source albedo
   plates were generated with `opencode/muse-image-2.0` (AI-generated, not
-  photographs or scans) and up-scaled and baked deterministically at
-  4096 x 4096 by `scripts/assets/bake_roof_pbr4k.py`; the AI-generated label,
-  source-plate hashes and file digests are in
-  `public/assets/roofs/roof-pbr4k.provenance.json`. No third-party scans or
-  photographs are included.
+  photographs or scans); their PBR maps were estimated locally with the
+  `pbr` skill's Comfy Tatami LoRA workflow (`/z-stack:pbr 4k`: Tatami at
+  2048 px, then 4x-UltraSharp tiled upscale + Lanczos to 4096 px), edge-wrapped
+  and packed into albedo, OpenGL +Y normal and ORM JPEGs by
+  `scripts/assets/pack_roof_pbr4k.py`. The AI-generated label, source-plate
+  hashes, tier/upscale record and file digests are in
+  `public/assets/roofs/roof-pbr4k.provenance.json`. No third-party scans,
+  photographs or stock textures are included.
 - **Vehicles** (`public/assets/vehicles/fleet-v3/`): hand-built in Blender
   for this project; see `build-report.json` beside them. The fleet-v4 bodies
   (`public/assets/vehicles/fleet-v4/`, drawn only with `--fleet-v4`) are those
