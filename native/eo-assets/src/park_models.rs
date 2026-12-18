@@ -667,6 +667,7 @@ fn cook_document(
     src: &AssetSource<'_>,
     keep_node: Option<&dyn Fn(&str) -> bool>,
     recenter_bottom: bool,
+    mut shared_materials: Option<&mut HashMap<usize, ParkAssetMaterial>>,
 ) -> Result<ParkAssetMesh> {
     let mut mesh_out = ParkAssetMesh::default();
     let Some(scene) = doc.default_scene().or_else(|| doc.scenes().next()) else {
@@ -767,7 +768,17 @@ fn cook_document(
 
     for (new_idx, orig_mat) in used_mats.iter().enumerate() {
         let mat_cooked = match orig_mat {
-            Some(mi) => cook_material(&doc_mats[*mi], src, &mut img_cache)?,
+            Some(mi) => {
+                if let Some(material) = shared_materials.as_ref().and_then(|cache| cache.get(mi)) {
+                    material.clone()
+                } else {
+                    let material = cook_material(&doc_mats[*mi], src, &mut img_cache)?;
+                    if let Some(cache) = shared_materials.as_mut() {
+                        cache.insert(*mi, material.clone());
+                    }
+                    material
+                }
+            }
             None => ParkAssetMaterial::default_material(),
         };
         mesh_out.materials.push(mat_cooked);
@@ -932,7 +943,7 @@ pub fn load_glb_bytes(bytes: &[u8]) -> Result<ParkAssetMesh> {
     let gltf = gltf::Gltf::from_slice(bytes).map_err(|e| anyhow!("glTF parse: {e}"))?;
     let blob = gltf.blob.as_deref().ok_or_else(|| anyhow!("GLB missing binary chunk"))?;
     let src = AssetSource::Embedded { blob };
-    cook_document(&gltf.document, &src, None, false)
+    cook_document(&gltf.document, &src, None, false, None)
 }
 
 /// Read, SHA-256 verify, and cook an embedded-texture `.glb` from disk.
@@ -989,6 +1000,31 @@ pub fn load_park_model_filtered(
     keep_node: impl Fn(&str) -> bool,
     recenter_bottom: bool,
 ) -> Result<ParkAssetMesh> {
+    let (doc, src) = open_park_document(root, id_or_slot)?;
+    cook_document(&doc, &src, Some(&keep_node), recenter_bottom, None)
+}
+
+/// Extract variants in request order, grounding each independently. Limit reuse
+/// to one verified document: glTF material indices are local to that document.
+/// A bad node yields its own error without discarding the remaining variants.
+pub fn load_park_model_nodes<'a>(
+    root: &'a Path,
+    id_or_slot: &'a str,
+    nodes: &'a [&'a str],
+    recenter_bottom: bool,
+) -> Result<impl Iterator<Item = Result<ParkAssetMesh>> + 'a> {
+    let (doc, src) = open_park_document(root, id_or_slot)?;
+    let mut materials = HashMap::new();
+    Ok(nodes.iter().map(move |&name| {
+        let mesh = cook_document(&doc, &src, Some(&|n| n == name), recenter_bottom, Some(&mut materials))?;
+        if mesh.positions.is_empty() {
+            bail!("park model '{id_or_slot}' contains no mesh node named '{name}'");
+        }
+        Ok(mesh)
+    }))
+}
+
+fn open_park_document<'a>(root: &'a Path, id_or_slot: &str) -> Result<(gltf::Document, AssetSource<'a>)> {
     let asset = ParkModelManifest::get()
         .asset(id_or_slot)
         .ok_or_else(|| anyhow!("unknown park model '{id_or_slot}'"))?;
@@ -1016,7 +1052,7 @@ pub fn load_park_model_filtered(
     }
 
     let src = AssetSource::External { root, asset, buffers };
-    cook_document(&gltf.document, &src, Some(&keep_node), recenter_bottom)
+    Ok((gltf.document, src))
 }
 
 #[cfg(test)]
@@ -1115,6 +1151,53 @@ mod tests {
         // 5. Resize helpers produce exact 512x512 RGBA8
         let small = alb.resize_rgba(512);
         assert_eq!((small.width, small.height, small.rgba.len()), (512, 512, 512 * 512 * 4));
+    }
+
+    #[test]
+    fn park_variants_refuse_a_same_size_unverified_document() {
+        let slot = "woodland_fern_cluster";
+        let file = ParkModelManifest::get().asset(slot).unwrap().gltf_file().unwrap();
+        let root = std::env::temp_dir().join(format!("eo-park-batch-{}", std::process::id()));
+        let path = root.join(&file.path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, vec![0; file.bytes as usize]).unwrap();
+        let error = load_park_model_nodes(&root, slot, &["fern_02_a"], true).err().unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(error.to_string().contains("SHA-256"), "{error}");
+    }
+
+    #[test]
+    fn park_variants_keep_node_order_local_grounding_and_verified_maps() {
+        let slot = "woodland_fern_cluster";
+        let Some(root) = root().filter(|r| asset_available(r, slot)) else {
+            eprintln!("skipped: optional park-models fern set unavailable");
+            return;
+        };
+        let names = ["fern_02_c", "missing", "fern_02_a", "fern_02_b"];
+        let mut batch = load_park_model_nodes(&root, slot, &names, true).unwrap();
+        for name in names {
+            let next = batch.next().unwrap();
+            if name == "missing" {
+                assert!(next.is_err());
+                continue;
+            }
+            let got = next.unwrap();
+            let single = load_park_model_node(&root, slot, name, true).unwrap();
+            assert!(got.positions == single.positions && got.normals == single.normals && got.uvs == single.uvs);
+            assert!(got.indices == single.indices && got.parts == single.parts);
+            assert_eq!((got.min, got.max), (single.min, single.max));
+            assert_eq!(got.materials.len(), single.materials.len());
+            for (a, b) in got.materials.iter().zip(&single.materials) {
+                assert_eq!((&a.name, a.alpha_mode), (&b.name, b.alpha_mode));
+                for (actual, expected) in [(&a.albedo, &b.albedo), (&a.normal, &b.normal), (&a.orm, &b.orm)] {
+                    let a = actual.as_ref().unwrap();
+                    let b = expected.as_ref().unwrap();
+                    assert_eq!((a.width, a.height), (b.width, b.height));
+                    assert!(a.rgba == b.rgba, "{name} texture changed");
+                }
+            }
+        }
+        assert!(batch.next().is_none());
     }
 
     fn encode_test_png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
