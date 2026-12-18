@@ -25,3 +25,8 @@ path = "tests/integration.rs"
 [[test]]
 name = "one_ground"
 path = "tests/one_ground.rs"
+
+# The curb bevel switch is process-wide.
+[[test]]
+name = "bevel_order"
+path = "tests/bevel_order.rs"

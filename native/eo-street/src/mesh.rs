@@ -2582,7 +2582,6 @@ impl StreetWorld {
                         let base = |s: f64, u: f64| pt_bike(s, u, 0.0);
                         let first_island = m.layers.len();
                         m.quad(Layer::CurbTop, [top(s0, u_in), top(s1, u_in), top(s1, u_out), top(s0, u_out)], [CURB_TOP(); 4], None);
-                        m.mark_edge_paving(first_island);
                         let nrm = [a.nx, a.nz];
                         for (u, out) in [(u_in, -1.0), (u_out, 1.0)] {
                             m.quad_kerb_face(Layer::CurbFace, [base(s0, u), base(s1, u), top(s1, u), top(s0, u)], [CURB_FACE(); 4], Some([nrm[0] * out, nrm[1] * out]), [0.0, 0.0, hgt as f32, hgt as f32]);
@@ -2593,6 +2592,9 @@ impl StreetWorld {
                                 m.quad_kerb_face(Layer::CurbFace, [base(sx, u_in), base(sx, u_out), top(sx, u_out), top(sx, u_in)], [CURB_FACE(); 4], Some([tan[0] * out, tan[1] * out]), [0.0, 0.0, hgt as f32, hgt as f32]);
                             }
                         }
+                        // The island's sides and noses can add bevel faces to the
+                        // cap. All are absent from the neighbour's paving pass.
+                        m.mark_edge_paving(first_island);
                     }
                     }
                 } else if wb >= d.buffer_chevrons_from {
@@ -3796,6 +3798,9 @@ impl StreetWorld {
         let foot_b = gb.min(yb) - RETAINING_TUCK_M - 0.5;
         let face_out = [out_a[0] + out_b[0], out_a[1] + out_b[1]];
         let face_in = [-face_out[0], -face_out[1]];
+        // The lip and skirt can both emit bevels classified as curb tops.
+        // Keep the entire edge out of the shared paving face order.
+        let first_coping = m.layers.len();
         // 1. Inner curb lip facing the carriageway on deep retaining edges.
         if lip_h > 0.0 {
             m.quad_kerb_face(
@@ -3806,15 +3811,13 @@ impl StreetWorld {
                 [0.0, 0.0, lip_h as f32, lip_h as f32],
             );
         }
-        // 2. Concrete coping / curb-lip top cap (`mark_edge_paving` preserves PavingTile parity).
-        let first_coping = m.layers.len();
+        // 2. Concrete coping / curb-lip top cap.
         m.quad(
             Layer::CurbTop,
             [p3(left, top_a), p3(right, top_b), p3(right2, top_b), p3(left2, top_a)],
             [CURB_TOP(); 4],
             None,
         );
-        m.mark_edge_paving(first_coping);
         // 3. Outer vertical cast-concrete retaining wall skirt down to buried foot.
         m.quad_kerb_face(
             Layer::CurbFace,
@@ -3823,6 +3826,7 @@ impl StreetWorld {
             Some(face_out),
             [0.0, 0.0, (top_b - foot_b).max(0.0) as f32, (top_a - foot_a).max(0.0) as f32],
         );
+        m.mark_edge_paving(first_coping);
     }
 
     /// Distances from the junction along this approach to the edges of its
