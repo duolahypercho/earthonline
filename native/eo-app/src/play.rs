@@ -5164,6 +5164,7 @@ mod window {
         }
 
         fn redraw(&mut self, el: &ActiveEventLoop) {
+            self.run_tap_script(el);
             let photo_on = self.photo.as_ref().is_some_and(|p| p.on);
             // Both detached cameras leave physics at the player, move the streamed
             // scene, simulation focus and sound to the camera, and hide play prompts.
@@ -6509,7 +6510,6 @@ mod window {
                 }
                 WindowEvent::RedrawRequested => {
                     if self.gfx.as_ref().is_some_and(|g| g.offscreen.is_some()) { return; }
-                    self.run_tap_script(el);
                     self.redraw(el);
                 }
                 _ => {}
