@@ -222,6 +222,12 @@ pub(crate) fn observe_builds() {
     });
 }
 
+// The vendored HAL is outside the workspace. Exercise its retry policy
+// without requiring a GPU or interrupting another test's compiler.
+#[cfg(test)]
+#[path = "../../vendor/wgpu-hal/src/metal/pipeline_retry.rs"]
+mod pipeline_retry;
+
 #[cfg(test)]
 mod tests {
     use super::*;

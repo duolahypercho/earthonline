@@ -17,6 +17,7 @@
 //!
 //! `--no-fly-mode` takes it away (O does nothing; the game as before).
 
+use crate::play::resident::abi::FlyInput;
 use eo_player::input::{InputSettings, MOUSE_PITCH_RAD_PER_PX, MOUSE_YAW_RAD_PER_PX};
 use eo_player::world::{CollisionWorld, layer};
 use eo_player::{Mode, Player, tuning};
@@ -111,16 +112,27 @@ impl FlyMode {
     /// One frame: look by the mouse (the player's look settings), fly by the held keys.
     pub fn step(&mut self, held: &HashSet<String>, mouse: [f64; 2], dt: f64, look: &InputSettings) {
         let invert = if look.invert_y { -1.0 } else { 1.0 };
-        self.yaw = (self.yaw + mouse[0] * MOUSE_YAW_RAD_PER_PX * look.look_x).rem_euclid(std::f64::consts::TAU);
-        self.pitch = (self.pitch - mouse[1] * MOUSE_PITCH_RAD_PER_PX * look.look_y * invert).clamp(-PITCH_LIMIT, PITCH_LIMIT);
         let k = |c: &str| held.contains(c);
         let axis = |a: bool, b: bool| (a as i32 - b as i32) as f64;
-        let (sy, cy) = self.yaw.sin_cos();
-        let right = DVec3::new(cy, 0.0, sy);
-        let mv = self.forward() * axis(k("KeyW") || k("ArrowUp"), k("KeyS") || k("ArrowDown"))
-            + right * axis(k("KeyD") || k("ArrowRight"), k("KeyA") || k("ArrowLeft"))
-            + DVec3::Y * axis(k("KeyE") || k("Space"), k("KeyQ"));
-        self.eye += mv.normalize_or_zero() * self.speed_now(held) * dt;
+        let input = FlyInput {
+            eye: self.eye.to_array(),
+            yaw: self.yaw,
+            pitch: self.pitch,
+            yaw_delta: mouse[0] * MOUSE_YAW_RAD_PER_PX * look.look_x,
+            pitch_delta: -(mouse[1] * MOUSE_PITCH_RAD_PER_PX * look.look_y * invert),
+            pitch_limit: PITCH_LIMIT,
+            axes: [
+                axis(k("KeyW") || k("ArrowUp"), k("KeyS") || k("ArrowDown")),
+                axis(k("KeyD") || k("ArrowRight"), k("KeyA") || k("ArrowLeft")),
+                axis(k("KeyE") || k("Space"), k("KeyQ")),
+            ],
+            speed: self.speed_now(held),
+            dt,
+        };
+        let pose = crate::play::resident::fly(&input);
+        self.eye = DVec3::from_array(pose.eye);
+        self.yaw = pose.yaw;
+        self.pitch = pose.pitch;
     }
 
     /// The wheel: the cruising speed (a 25 % step a notch).
@@ -334,6 +346,25 @@ mod tests {
         let eye = f.eye;
         f.step(&keys(&["KeyW", "KeyD", "KeyE"]), [0.0, 0.0], DT, &InputSettings::default());
         assert!(((f.eye - eye).length() - START_SPEED_M_S * DT).abs() < 1e-9);
+    }
+
+    #[test]
+    fn flight_preserves_pose_and_speed_across_mixed_inputs() {
+        let mut f = flying();
+        let look = InputSettings { look_x: 1.2, look_y: 0.8, invert_y: true, ..Default::default() };
+        let start = f.eye;
+        f.wheel(1.);
+        f.step(&keys(&["ArrowUp", "KeyA", "Space", "ShiftRight"]), [123., 65.], DT, &look);
+        assert_eq!(f.yaw, 123. * MOUSE_YAW_RAD_PER_PX * look.look_x);
+        assert_eq!(f.pitch, 65. * MOUSE_PITCH_RAD_PER_PX * look.look_y);
+        let (sy, cy) = f.yaw.sin_cos();
+        let direction = (f.forward() - DVec3::new(cy, 0., sy) + DVec3::Y).normalize();
+        let expected = start + direction * (START_SPEED_M_S * WHEEL_STEP * FAST) * DT;
+        assert!((f.eye - expected).length() < 1e-12);
+        let eye = f.eye;
+        f.step(&keys(&["KeyW", "ArrowDown", "KeyQ", "KeyE"]), [0.; 2], DT, &look);
+        assert_eq!(f.eye, eye);
+        assert_eq!(f.speed_m_s, START_SPEED_M_S * WHEEL_STEP);
     }
 
     #[test]

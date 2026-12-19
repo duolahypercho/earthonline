@@ -50,6 +50,7 @@ pub(crate) fn parse_game(raw: &[String]) -> Result<crate::game_lane::GameSwitche
 }
 
 mod trace;
+pub(crate) mod resident;
 mod walk_lens;
 #[cfg(unix)]
 mod live;
@@ -4195,6 +4196,7 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
 
 mod window {
     use super::*;
+    use super::resident::world_abi as water;
     use winit::application::ApplicationHandler;
     use winit::dpi::PhysicalSize;
     use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
@@ -4241,8 +4243,8 @@ mod window {
 
     impl Gfx {
         /// The next A/B job, if one waits, between two frames; true when one ran.
-        fn run_ab(&mut self, world: &World, args: &Args, cam: &Camera, recording: bool) -> bool {
-            !recording && self.ab.as_mut().is_some_and(|ab| ab.poll(&self.ctx, &mut self.renderer, world, &mut self.models, &mut self.props, &mut self.agents, args, cam))
+        fn run_ab(&mut self, world: &World, args: &Args, cam: &Camera, recording: bool, _cw: &CollisionWorld) -> bool {
+            !recording && self.ab.as_mut().is_some_and(|ab| ab.poll(&self.ctx, &mut self.renderer, world, &mut self.models, &mut self.props, &mut self.agents, args, cam, #[cfg(eo_resident_host)] _cw))
         }
     }
 
@@ -4325,8 +4327,7 @@ mod window {
         player_ms_max: f64,
         player_ms_sum: f64,
         process_start: Instant,
-        last_liquid_pos: Option<glam::DVec3>,
-        liquid_stride: f32,
+        water_state: water::WaterState,
         liquid_impulses: Vec<eo_render::liquid::LiquidImpulse>,
         /// What the swimmer's `--swim-*` switches read from the drawn world (swim_water.rs).
         swim_feed: swim_water::SwimWaterFeed,
@@ -4515,8 +4516,7 @@ mod window {
             looking: false,
             last: Instant::now(),
             location_notice: None,
-            last_liquid_pos: None,
-            liquid_stride: 0.0,
+            water_state: water::WaterState::default(),
             liquid_impulses: Vec::with_capacity(eo_render::liquid::MAX_IMPULSES),
             fps_frames: 0,
             fps_t: Instant::now(),
@@ -5164,6 +5164,7 @@ mod window {
         }
 
         fn redraw(&mut self, el: &ActiveEventLoop) {
+            self.run_tap_script(el);
             let photo_on = self.photo.as_ref().is_some_and(|p| p.on);
             // Both detached cameras leave physics at the player, move the streamed
             // scene, simulation focus and sound to the camera, and hide play prompts.
@@ -5628,7 +5629,7 @@ mod window {
                     #[cfg(unix)]
                     if let Some(s) = &mut self.live { s.recording_interrupted(); }
                     g.surface.configure(&g.ctx.device, &g.config);
-                    if g.run_ab(&self.world, &self.args, &cam, false) { self.last = Instant::now(); } // (a covered window still serves A/B jobs)
+                    if g.run_ab(&self.world, &self.args, &cam, false, &self.cw) { self.last = Instant::now(); } // (a covered window still serves A/B jobs)
                     return;
                 }
             };
@@ -5639,8 +5640,10 @@ mod window {
                 // A loaded library alone cannot draw. Avoid advertising assets
                 // if their GPU pipelines failed to attach.
                 let available = g.renderer.agents.get().and(g.agents.lib.as_deref());
-                live.begin(&g.renderer, &mut cam, &self.cw, &self.player, &mut g.audio, available, photo_on || self.paused);
-                live.transfer(&mut self.player, &mut self.cw, &mut g.visual);
+                let temporary_view = fly_on || self.ride.active || self.car_access.boarding.is_some();
+                live.begin(&g.renderer, &mut cam, &self.cw, &self.player, &mut g.audio, available,
+                    photo_on || self.paused, self.first_person, temporary_view);
+                live.transfer(&mut self.player, &mut self.cw, &mut g.visual, &mut self.first_person);
                 live.upload(&g.renderer.look, &g.ctx.queue);
             }
             #[cfg(unix)]
@@ -5677,19 +5680,48 @@ mod window {
             #[cfg(unix)]
             if let Some(live) = &self.live { live.append(&mut g.agents.extras, g.agents.sim_time); }
             g.agents.set_traffic_obstacle(&self.player, &self.cw);
-            let direction = cam.forward();
+            // The simulation follows the framed position. A live transfer can
+            // already have moved the player's contact with the water.
+            let mut input = water::WaterInput {
+                state: self.water_state,
+                player_xz: [pos.x, pos.z],
+                eye: cam.eye.to_array(),
+                forward: cam.forward().to_array(),
+                detached: fly_on,
+                enabled: self.args.look.liquid_physics,
+                dt: wdt,
+                ..Default::default()
+            };
+            if input.enabled && !fly_on {
+                input.position = self.player.position(&self.cw).to_array();
+                input.yaw = self.player.yaw;
+                input.mode = match self.player.mode {
+                    Mode::OnFoot if self.player.swim_options.motion && self.player.is_swimming(&self.cw) => {
+                        input.facing = self.player.facing_yaw;
+                        input.phase = self.player.swim.phase;
+                        input.effort = self.player.swim.effort;
+                        input.floating = self.player.swim.floating;
+                        input.draft = eo_player::swim::DRAFT_M;
+                        water::SWIM
+                    }
+                    Mode::OnFoot => water::WALK,
+                    Mode::Driving(_) => water::DRIVE,
+                    Mode::Cycling(_) => water::CYCLE,
+                    Mode::Boating(_) => water::BOAT,
+                };
+            }
+            let contacts = resident::water(&input);
+            self.water_state = contacts.state;
+            let focus = contacts.focus;
             g.agents.driver_eye = Some(cam.eye);
             if g.agents.daily_walkers().is_none() && let Some(subway) = &self.subway_life {
-                let focus_xz = if fly_on { [cam.eye.x as f64, cam.eye.z as f64] } else { [pos.x, pos.z] };
+                let focus_xz = [focus[0], focus[1]];
                 let extra = match g.agents.lib.as_deref() {
                     Some(lib) => subway.commuter_agents(lib, focus_xz),
                     None => Vec::new(),
                 };
                 g.agents.set_extra_people(extra);
             }
-            // the simulation's focus: the player, or in fly mode the camera (as the fly-through's), so the
-            // city is alive where the camera flies.
-            let focus = if fly_on { crate::agents::AgentRuntime::focus_of(cam.eye, direction) } else { [pos.x, pos.z, f64::from(direction.x.atan2(direction.z))] };
             eo_render::hitch::timed(eo_render::hitch::Phase::Agents, || {
                 g.agents.pump(&g.ctx, &g.renderer, focus, wdt);
             });
@@ -5704,91 +5736,11 @@ mod window {
             // (wet streets / beaches) into the unified 2D liquid solver (zero per-frame heap alloc).
             if self.args.look.liquid_physics {
                 self.liquid_impulses.clear();
-                if !fly_on {
-                    let p_now = self.player.position(&self.cw);
-                    let dt_s = wdt.clamp(1.0 / 240.0, 0.1) as f64;
-                    let vel = self.last_liquid_pos.map_or(glam::DVec3::ZERO, |prev| {
-                        let dp = p_now - prev;
-                        if dp.length_squared() < 2500.0 { dp / dt_s } else { glam::DVec3::ZERO }
+                for impulse in contacts.impulses.iter().take(contacts.count as usize) {
+                    self.liquid_impulses.push(eo_render::liquid::LiquidImpulse {
+                        pos_r: impulse.pos_r,
+                        vel_s: impulse.vel_s,
                     });
-                    self.last_liquid_pos = Some(p_now);
-                    let horiz_spd = vel.x.hypot(vel.z) as f32;
-                    self.liquid_stride = (self.liquid_stride + horiz_spd * wdt as f32 * 2.4) % std::f32::consts::TAU;
-                    let fwd = if horiz_spd > 0.15 {
-                        glam::Vec2::new(vel.x as f32 / horiz_spd, vel.z as f32 / horiz_spd)
-                    } else {
-                        glam::Vec2::new(self.player.yaw.sin() as f32, self.player.yaw.cos() as f32)
-                    };
-                    let right = glam::Vec2::new(-fwd.y, fwd.x);
-                    let v3 = [vel.x as f32, vel.y as f32, vel.z as f32];
-                    match self.player.mode {
-                        eo_player::Mode::OnFoot if self.player.swim_options.motion && self.player.is_swimming(&self.cw) => {
-                            // Place sculling and alternating pull impulses at the arms.
-                            // A submerged diver does not leave footprints at the surface.
-                            let s = self.player.swim;
-                            if s.floating {
-                                let f = glam::Vec2::new(self.player.facing_yaw.sin() as f32, self.player.facing_yaw.cos() as f32);
-                                let l = glam::Vec2::new(f.y, -f.x);
-                                for side in [-1.0_f32, 1.0] {
-                                    let phase = s.phase as f32;
-                                    let pull = (side * phase.sin()).max(0.0);
-                                    let strength = 0.15 + s.effort as f32 * pull;
-                                    let off = l * (side * 0.36) + f * (0.32 + side * 0.45 * phase.cos());
-                                    self.liquid_impulses.push(eo_render::liquid::LiquidImpulse::new(
-                                        [p_now.x as f32 + off.x, (p_now.y + eo_player::swim::DRAFT_M) as f32, p_now.z as f32 + off.y],
-                                        0.32, [v3[0] - f.x * strength, v3[1], v3[2] - f.y * strength], strength,
-                                    ));
-                                }
-                            }
-                        }
-                        eo_player::Mode::OnFoot => {
-                            let step_l = 0.55 + 0.45 * self.liquid_stride.sin().max(0.0);
-                            let step_r = 0.55 + 0.45 * (-self.liquid_stride.sin()).max(0.0);
-                            let stride_off = 0.22 * (horiz_spd / 2.5).min(1.0) * self.liquid_stride.sin();
-                            for (side, pulse) in [(-1.0_f32, step_l), (1.0_f32, step_r)] {
-                                let off = right * (0.16 * side) + fwd * (stride_off * side);
-                                self.liquid_impulses.push(eo_render::liquid::LiquidImpulse::new(
-                                    [p_now.x as f32 + off.x, p_now.y as f32, p_now.z as f32 + off.y],
-                                    0.42,
-                                    v3,
-                                    0.95 * pulse,
-                                ));
-                            }
-                        }
-                        eo_player::Mode::Driving(_) => {
-                            for (fx, rx) in [(1.35_f32, -0.85_f32), (1.35, 0.85), (-1.35, -0.85), (-1.35, 0.85)] {
-                                let off = fwd * fx + right * rx;
-                                self.liquid_impulses.push(eo_render::liquid::LiquidImpulse::new(
-                                    [p_now.x as f32 + off.x, p_now.y as f32, p_now.z as f32 + off.y],
-                                    0.55,
-                                    v3,
-                                    (0.65 + 0.08 * horiz_spd).min(1.4),
-                                ));
-                            }
-                        }
-                        eo_player::Mode::Cycling(_) => {
-                            for fx in [0.55_f32, -0.55] {
-                                let off = fwd * fx;
-                                self.liquid_impulses.push(eo_render::liquid::LiquidImpulse::new(
-                                    [p_now.x as f32 + off.x, p_now.y as f32, p_now.z as f32 + off.y],
-                                    0.42,
-                                    v3,
-                                    0.90,
-                                ));
-                            }
-                        }
-                        eo_player::Mode::Boating(_) => {
-                            for fx in [2.0_f32, -1.8] {
-                                let off = fwd * fx;
-                                self.liquid_impulses.push(eo_render::liquid::LiquidImpulse::new(
-                                    [p_now.x as f32 + off.x, p_now.y as f32, p_now.z as f32 + off.y],
-                                    1.6,
-                                    v3,
-                                    1.25,
-                                ));
-                            }
-                        }
-                    }
                 }
                 if let Some(park) = &self.world.park {
                     park.append_waterfowl_impulses(
@@ -6072,7 +6024,7 @@ mod window {
             let recording = self.live.as_ref().is_some_and(|s| s.recording_now());
             #[cfg(not(unix))]
             let recording = false;
-            if !photo_on && g.run_ab(&self.world, &self.args, &cam, recording) {
+            if !photo_on && g.run_ab(&self.world, &self.args, &cam, recording, &self.cw) {
                 // the job's wall time is not the game's: no jump, no hitch logged as play's.
                 self.last = Instant::now();
                 self.fps_t = Instant::now();
@@ -6509,7 +6461,6 @@ mod window {
                 }
                 WindowEvent::RedrawRequested => {
                     if self.gfx.as_ref().is_some_and(|g| g.offscreen.is_some()) { return; }
-                    self.run_tap_script(el);
                     self.redraw(el);
                 }
                 _ => {}

@@ -993,7 +993,7 @@ the registry records, not that a switch's code ran.
 | `--no-traffic-recycle-spread` | Put recycled cars down with the original rule: the point of the lane nearest the focus, nearest lane first, among the lanes ending in the tiles round the focus. That rule sent nearly every recycled car down one lane, away from the player. By default the recycler takes each lane passing near the focus in turn, alternating lanes heading toward and away from the player, at the nearest point with room to stop before the junction (eo-sim `RegionConfig::recycle_spread`). Read by the game and `eo-server`. |
 | `--traffic-bend-braking`, `--no-traffic-bend-braking` | Preview earlier braking for mapped lane bends in the game and server. Off by default while city flow is being verified. |
 | `--traffic-contact`, `--no-traffic-contact` | Opt-in preview for `eo-server` and `eo-app --connect local`. A collision moves both the player's vehicle and the fleet car. The server sends the resulting pose to every client. Off by default. |
-| `--car-damage`, `--no-car-damage` | Opt-in, off by default (CM11 of `Docs/CAR-MATERIALS-PLAN.md`). The authoritative side keeps each car's crash record (eo-player `damage.rs`): the energy each contact between cars, or between a car's body and the fixed world (walls, poles, props, building faces), takes, read from the solver's impulses without changing them; one entry per car for a hit over the 49 CFR 581.5 bumper speeds (2.5 mph front and rear, 1.5 mph at the corners); and the dents `crash_marks` settles. It keeps at most 8 entries and 6 dents a car and 1024 cars. Local play keeps it in its own world. `eo-server` and `--connect local` keep it on the server and send each car's record to the players who hold that car (eo-net `car_damage`, one reliable message). Each frame the record becomes the drawn cars' side list (`eo_agents::feed::DamageMark`). The dents are drawn. The library is cooked with each caged body's four strongest cage weights a vertex (eo-agents `dent_stream`, about 24 MB of GPU memory for the High set). The nearest 16 dented cars get a block of cage offsets (eo-app `agents/dents.rs`, drawn at most 0.25 m deep): traffic by its slot, the player's own cars by `PLAYER_KEY` and index, online and other players' cars by network id. Every agent vertex stage (colour, depth pre-pass, velocity, sun and light shadows) moves those vertices and turns their normals before posing, held off the tyres (eo-render `agents_dents.wgsl`, group 2 bindings 15 and 16). The ray-traced copy, the far level and the impostors stay undented. The colour stage draws the marks in the block (eo-render `agents_marks.wgsl`, binding 16 seen by the fragment stage too): each entry's scuff, a band as wide as the hit's contact, its clear coat a little dulled, scraped in thin lines along the slide the record keeps (light where the coat is cut, the deeper ones through to primer or a bumper's plastic, a set finer than the pixel drawn as its mean), with the other car's paint (as drawn) in thin streaks; a bumper's paint off the crushed face in big hard-edged chips; lamps in a dent's crush cracked, then dark; with `--car-glass-master`, a windscreen cracked in a web (its cracks lit only by the light round the glass) after a front hit of 15 kJ a car or more (whole by 35 kJ, about 50 km/h between sedans) and tempered side or rear panes in a deep crush gone. Scuffed cars without a dent or a cage get a block of marks alone. Online cars draw their scuffs without the other car's paint (the wire does not carry whom). Off, no dent weights are cooked and every shader and layout is as before. `--no-car-damage` measures, keeps and sends nothing. |
+| `--car-damage`, `--no-car-damage` | Opt-in, off by default (CM11 of `Docs/CAR-MATERIALS-PLAN.md`). The authoritative side keeps each car's crash record (eo-player `damage.rs`): the energy each contact between cars, or between a car's body and the fixed world (walls, poles, props, building faces), takes, read from the solver's impulses without changing them; one entry per car for a hit over the 49 CFR 581.5 bumper speeds (2.5 mph front and rear, 1.5 mph at the corners); and the dents `crash_marks` settles. It keeps at most 8 entries and 6 dents a car and 1024 cars. Local play keeps it in its own world. `eo-server` and `--connect local` keep it on the server and send each car's record to the players who hold that car (eo-net `car_damage`, one reliable message). Each frame the record becomes the drawn cars' side list (`eo_agents::feed::DamageMark`). The dents are drawn. The library is cooked with each caged body's four strongest cage weights a vertex (eo-agents `dent_stream`, about 24 MB of GPU memory for the High set). The nearest 16 dented cars get a block of cage offsets (eo-app `agents/dents.rs`, drawn at most 0.25 m deep): traffic by its slot, the player's own cars by `PLAYER_KEY` and index, online and other players' cars by network id. Every agent vertex stage (colour, depth pre-pass, velocity, sun and light shadows) moves those vertices and turns their normals before posing, held off the tyres (eo-render `agents_dents.wgsl`, group 2 bindings 15 and 16). The ray-traced copy, the far level and the impostors stay undented. The colour stage draws the marks in the block (eo-render `agents_marks.wgsl`, binding 16 seen by the fragment stage too): each entry's scuff, a band as wide as the hit's contact, its clear coat a little dulled, scraped in thin lines along the slide the record keeps, in sets turned a few degrees off it that bunch and cross (light where the coat is cut, the deeper ones through to primer or a bumper's plastic, a set finer than the pixel drawn as its mean), with the other car's paint (as drawn) in thin streaks and, where it is lighter than the paint under it, laid on the coat in opaque, matte bands 1 to 3 cm wide; a bumper's paint off the crushed face in big hard-edged chips; lamps in a dent's crush cracked, then dark; with `--car-glass-master`, a windscreen cracked in a web (its cracks lit only by the light round the glass, by day their faces mirroring the sky and the sun in glints) after a front hit of 15 kJ a car or more (whole by 35 kJ, about 50 km/h between sedans) and tempered side or rear panes in a deep crush gone. Scuffed cars without a dent or a cage get a block of marks alone. Online cars draw their scuffs without the other car's paint (the wire does not carry whom). Off, no dent weights are cooked and every shader and layout is as before. `--no-car-damage` measures, keeps and sends nothing. |
 | `--car-wear`, `--no-car-wear` | Opt-in, off by default and in the play look (CM8's shader half of `Docs/CAR-MATERIALS-PLAN.md`). Puts the fleet bodies' baked masks (fleet-v4 and the studio cars; `external/vehicle-masks/`, fetched by `scripts/assets/enhance-vehicles/build_masks.py --fetch`) in the car shader (eo-render `car_wear.rs`, `car_wear.wgsl`). A body's masks load the first time one of its cars comes within its second level of detail's range. They are block-compressed to BC7 with mips and cached in `native/cache/vehicle-masks/`. On the GPU from 2048 x 2048, a body takes 5.6 MB, plus 16 bytes for each of its finest triangles; the play look's 10 bodies take 75.7 MB. The occlusion (R) darkens the car's ambient light, specular and clear coat on its finest level, faded out from 60% to 100% of that level's range; CM3's age and dirt layer (car-age.json, all levels) reads the cavity, edge-wear and dirt channels where the bake is trusted. Needs a device with primitive index and barycentrics (wgpu `PRIMITIVE_INDEX`, `SHADER_BARYCENTRICS`); without them, or without the masks fetched, the cars draw as before. `--no-car-wear` draws exactly as before. |
 | `--car-decals`, `--no-car-decals` | Opt-in, off by default and in the play look (CM9's shader pass of `Docs/CAR-MATERIALS-PLAN.md`). Draws the stickers an SF car carries in the car shader (eo-render `car_decals.rs`, `car_decals.wgsl`), from the sticker atlas (`external/car-decals/`, fetched by `scripts/assets/car-decals/build_atlas.py --fetch`) and the records in `eo-agents/data/car-decals.json`. The rear plate gets its month and year stickers in place of the old coloured box, with last year's sticker stacked beneath or a lapsed car's old one. Within 60 m a car may carry an old SF permit, a toll tag and a service reminder inside the windscreen, clean-air decals and a bumper sticker. Taxis carry their scheme, number and words, and vans a trade or delivery livery, out to 160 m. Each car's stickers and their ages come from its own hash and the records' shares, so nothing per car is uploaded. The bodies' places come from `data/car-decal-frames.json`, matched to the library's finest meshes. Bodies with no matching frames get the plate stickers alone. The stickers blend into the surface before the light, with no discard. The atlas is block-compressed to BC7 from its 2048 level with mips, made on a thread of its own and cached in `native/cache/car-decals/`. It takes 11.2 MB on the GPU, plus a table of 2.5 KB per model. `--no-car-decals` draws exactly as before. |
 | `--pedestrian-physics`, `--no-pedestrian-physics` | In local play, allow nearby vehicles to displace a supported pedestrian and show the resulting fall and recovery. Requires contact physics. Off by default. The `pedestrian_crossing` play bench includes a repeatable car and pedestrian contact. |
@@ -3716,14 +3716,16 @@ See the [live editor and benchmark adapter guide](tools/earth_perf/README.md) fo
 
 ### The bench bot
 
-[`tools/bench_bot.py`](tools/bench_bot.py) benches pull requests on the
-owner's Mac so that no session waits for a bench. It is a plain script that
-launchd starts every five minutes ([`tools/bench-bot.plist.template`](tools/bench-bot.plist.template));
-no model is in the loop. Each tick it lists the open pull requests and takes
-those whose head branch is in this repository (never a fork's: the bot runs
-the branch's code), whose base is `main`, whose author is listed in its
-config (the owner by default). It applies the
-[benchmark selection rules](../AGENTS.md#benchmark-selection) to the diff
+The [shared engine](tools/earth_perf/README.md)
+runs live comparisons while you edit. Its release worker checks what a pull
+request would ship. Run [`tools/one_engine.sh`](tools/one_engine.sh) with
+`status` to see both. The `release` section includes the latest PR and nightly results,
+even with the game closed.
+
+One [launchd timer](tools/bench-bot.plist.template) starts the installed
+worker every five minutes. It checks PRs targeting `main` from a branch in
+this repository and an author listed in its config (the owner by default).
+It applies the [benchmark selection rules](../AGENTS.md#benchmark-selection) to the diff
 from the merge base. The plan command lists paths and resolutions. Mixed
 changes combine paths. Unknown runtime files get the five standard paths
 at 1080p. Shared `draw.wgsl`, `look_light.wgsl` and `scene.rs` in
@@ -3742,14 +3744,18 @@ that day. See `status` and `results/nightly/<date>/<resolution>/` in
 the bot folder for results. The first night establishes the baseline.
 The 10 ms budget applies at 1080p. 4K is diagnostic.
 
-1. The head is merged onto main in the bot's own worktree, so the build is
-   the one a merge would ship; a merge conflict is reported, not benched.
+1. The worker creates one temporary detached worktree on demand. It
+   finishes any missing main measurements there before merging the PR
+   head onto main. A conflict stops that comparison. The live watcher
+   excludes this worktree. The worker removes it at the end of the tick
+   when clean and preserves unexpected edits for inspection.
 2. `cargo build --release -p eo-app` there, with one shared
    `CARGO_TARGET_DIR`, so each build is incremental.
 3. `eo-app --bench --play-look` twice through `run-eo.sh` (the perf queue:
    one bench at a time on the Mac), per selected resolution and path set.
-   Each run takes a low ticket (`EO_RUN_PRIORITY=low`) and gets the
-   GPU only when no session's bench is waiting. Main is built and benched
+   The worker marks these runs as release proof (`EO_RUN_FINAL=1`) so the
+   launcher admits them even during play. They take a low ticket
+   (`EO_RUN_PRIORITY=low`) behind sessions waiting for the GPU. Main is built and benched
    the same way once per main SHA, bench arguments and machine, and its runs
    are reused for every pull request for 48 hours.
 4. While each path runs the bot samples `ps` for other programs on the GPU
@@ -3772,25 +3778,25 @@ play-look startup), plus main's two runs when main has moved. Sessions'
 benches go first, so it takes longer on a busy day.
 
 ```sh
-python3 tools/bench_bot.py install     # copy the bot to ~/Code/earth/bench-bot and load the launchd agent
-python3 tools/bench_bot.py plan        # what the next tick would bench (fetches; builds and posts nothing)
-python3 tools/bench_bot.py status      # each head's state, main's cached runs, whether a tick is running
-python3 tools/bench_bot.py pause       # no new bench starts; the running one stops after its current run
-python3 tools/bench_bot.py resume
-python3 tools/bench_bot.py uninstall   # unload the agent (the bot folder is kept)
+tools/one_engine.sh bench status      # PR history, cached runs and scheduler status
+tools/one_engine.sh bench plan        # fetch the next plan without building or posting
+tools/one_engine.sh bench pause       # finish the current run and hold new ones
+tools/one_engine.sh bench resume
+tools/one_engine.sh bench install     # first setup on the owner's Mac
+tools/one_engine.sh bench update      # replace the installed worker for the next tick
+tools/one_engine.sh bench uninstall   # unload the agent and keep its files
 ```
 
-The bot folder (`~/Code/earth/bench-bot`, not `/tmp`, which a reboot wipes)
-holds `config.json` (repository, author list, bench arguments, rounds, the
-`external/` folder linked into the worktrees, time limits), `state.json`
-(each pull request's heads and their states, main's cached runs, the comment
-id), `bot.log`, the `PAUSE` file, the worktrees `main-wt` and `pr-wt`, the
-shared `target/` folder and every run's results under `results/`. A file lock
-keeps a second bot from starting; a bot stopped mid-bench leaves its head
-marked interrupted, and the next tick benches it again (three attempts at
-most). The installed copy, not the checkout, is what launchd runs: run
-`install` again after changing the script. Its tests:
-`python3 -I -m unittest discover -s tools/tests -p 'test_bench_bot.py'`.
+The worker keeps `config.json`, `state.json`, `bot.log`, `PAUSE`, the shared
+`target/` folder and `results/` under `~/Code/earth/bench-bot`. Set
+`BENCH_BOT_HOME` to select another installation. Its lock prevents two
+ticks from running together. Interrupted heads can retry up to three
+attempts. After editing the worker, use `bench update` to keep the current
+schedule and avoid starting an extra tick. The old
+[`tools/bench_bot.py`](tools/bench_bot.py) command still works.
+
+Run the release tests with `python3 -I -m unittest discover -s tools/tests -p 'test_bench_bot.py'`
+and `python3 -I -m unittest discover -s tools/tests -p 'test_earth_release.py'`.
 
 ## Licences
 

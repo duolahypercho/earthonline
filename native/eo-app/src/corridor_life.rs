@@ -23,6 +23,7 @@
 //!   trench exclusion, and existing-crowd separation so zero people clip into
 //!   buildings, roadways, or simulated walkers.
 
+use crate::play::resident::{self, world_abi::{WorldInput, WorldSnapshot}};
 use eo_agents::corridor_life::{
     SF_CASUAL_AVATARS, SF_COMMUTER_AVATARS, SF_JOGGER_AVATARS, enabled, resolve_avatar_pool,
     slope_pace_factor,
@@ -329,12 +330,16 @@ impl Corridor {
 /// a cache eviction, or if the worker has not caught up.
 pub struct FootingPrefetch {
     tx: std::sync::mpsc::SyncSender<usize>,
-    last: Option<DVec2>,
-    heading: Option<DVec2>,
+    prediction: WorldSnapshot,
     requested: [Option<std::time::Instant>; CORRIDORS.len()],
 }
 
 impl FootingPrefetch {
+    #[cfg(eo_resident_host)]
+    pub(crate) fn exchange_prediction(&mut self, state: WorldSnapshot) -> WorldSnapshot {
+        std::mem::replace(&mut self.prediction, state)
+    }
+
     pub fn start(ground: &Ground) -> Option<Self> {
         let Ground::Street(world) = ground else { return None };
         if !enabled() {
@@ -349,31 +354,24 @@ impl FootingPrefetch {
                 world.warm_tiles(&CORRIDORS[i].surfaces(), 2);
             }
         }).ok()?;
-        Some(Self { tx, last: None, heading: None, requested: [None; CORRIDORS.len()] })
+        Some(Self { tx, prediction: WorldSnapshot::default(), requested: [None; CORRIDORS.len()] })
     }
 
     pub fn update(&mut self, focus: [f64; 3], dt: f64) {
         let eye = DVec2::new(focus[0], focus[1]);
-        let Some(last) = self.last.replace(eye) else { return };
-        let step = eye - last;
-        let distance = step.length();
-        if !(dt > 0.0 && distance > 0.0 && distance < eo_street::STREET_TILE_M) {
-            self.heading = None;
+        let next = resident::world(&WorldInput {
+            state: self.prediction,
+            focus: eye.to_array(),
+            dt,
+            tile_m: eo_street::STREET_TILE_M,
+            radius_m: crate::agents::SIM_RADIUS_M,
+        });
+        self.prediction = next.state;
+        if !next.valid {
             return;
         }
-        // Up to two seconds for the cold builds. Bound speculation even
-        // on fast flights and refresh before the cache's 30 s idle expiry.
-        let steps = (2.0 / dt).min(2.0 * crate::agents::SIM_RADIUS_M / distance);
-        let travel = step * steps;
-        // A bend can carry the camera into a corridor before the tangent
-        // points at it. Estimate the mean heading over the next steps from
-        // the last two directions. Ignore sharp turns and check only the
-        // projected endpoint at the same distance, keeping the straight path.
-        let heading = step / distance;
-        let turn = self.heading.replace(heading).and_then(|previous| {
-            let bend = (heading - previous) * (0.5 * (steps + 1.0));
-            (bend.length_squared() <= 0.25).then(|| (heading + bend).normalize() * (distance * steps))
-        });
+        let travel = DVec2::from(next.travel);
+        let turn = next.has_turn.then_some(DVec2::from(next.turn));
         for (i, corridor) in CORRIDORS.iter().enumerate() {
             if corridor.approaching(eye, travel, turn)
                 && self.requested[i].is_none_or(|t| t.elapsed().as_secs() >= 15)
@@ -2656,7 +2654,7 @@ mod tests {
         // continuing gentle turn reaches the hill within two seconds.
         let requested = |offset: f64, previous: DVec2| {
             let (tx, rx) = std::sync::mpsc::sync_channel(CORRIDORS.len());
-            let mut prefetch = FootingPrefetch { tx, last: None, heading: None, requested: [None; CORRIDORS.len()] };
+            let mut prefetch = FootingPrefetch { tx, prediction: WorldSnapshot::default(), requested: [None; CORRIDORS.len()] };
             let eye = centre + DVec2::new(-offset, r + 40.0);
             let last = eye - DVec2::X * 4.0;
             for p in [last - previous, last, eye] {

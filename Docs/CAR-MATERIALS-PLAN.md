@@ -1464,20 +1464,25 @@ and stays out of this plan (decision 9).
     binding, no texture). A scuffed car with no dent or no cage gets a
     block of marks alone. A scuff's `radius_m` is half the width of a dent
     of the same hit.
-  - **The drawing** is `eo-render/src/agents_marks.wgsl` (31 KB), spliced
-    into `ag_shade` after CM3's and CM9's layers and into CM5's
-    `ag_cg_damage` hook, only when the library holds dent weights. Scuffs
-    (round 2): a band round the hit, as long as the contact was wide, its
-    clear coat a little dulled and lighter at the core (the scratches
-    finer than a millimetre, seen as one); scrapes as thin lines along the
-    slide, the same all along it and hashed across it (0.4 to 6 mm wide,
-    each its own reach, runs and gaps, its width wandering), sparse and
-    densest at the core: light where the coat is cut, the deeper ones
-    through to primer or, on a bumper, plastic; the other car's paint in
-    thin streaks of its one colour among them (1.5 to 20 mm). A line keeps
-    the share of the pixel it covers, and a set of lines finer than the
-    pixel draws as its mean (from 15 m a lighter, rougher band). Dents: a
-    bumper's paint flakes off the struck face where the crush passes 8 cm,
+  - **The drawing** uses `eo-render/src/agents_marks.wgsl` only when the
+    library holds dent weights. It adds surface marks after CM3 and CM9
+    in `ag_shade`, glass damage in CM5's `ag_cg_damage`, and glints after
+    `look_light` but before CM5's gain.
+  - **Scuffs (round 3).** The shader dulls and lightens a band of clear
+    coat as wide as the contact. Scratches run along the slide in groups
+    angled up to 8.6 degrees from it. Each line can turn another 2.9
+    degrees, bow and taper. The lines vary in width (0.4 to 6 mm),
+    length and spacing. They cluster near the core, where two sets of
+    wider scratches cross. Shallow cuts lighten the coat. Deeper cuts
+    expose primer or bumper plastic. Each line contributes its share of
+    the pixel, and groups finer than a pixel contribute their mean.
+  - **Paint transfer (round 3).** The other car's paint forms streaks
+    1.5 to 20 mm wide. When it is lighter than the underlying paint, the
+    shader also lays down two crossing sets of matte bands 1 to 3 cm
+    wide (roughness 0.8). The bands taper into strands along the slide.
+    Their contribution ramps up as the difference in linear luminance
+    rises from 0.1 to 0.35 (reference photographs m04 and m05).
+  - **Dents.** A bumper's paint flakes off the struck face past 8 cm of crush,
     in big chips (about 9 cm) with hard, jagged edges, down to black
     plastic or grey primer; a lamp cracks from 2 cm of crush and goes dark
     from 5 to 10 cm, pieces of its cover gone. A plate, a grille or bare
@@ -1485,14 +1490,22 @@ and stays out of this plan (decision 9).
     front hit from 15 kJ a car (whole by 35 kJ) cracks the windscreen in a
     web, in place: radial cracks that bend, each its own length, and
     between each two a chord at its own distance (the rings an uneven
-    polygon), a crushed core; its cracks scatter only the light CM5's haze
-    is lit by (0.45 of it, over CM5's second-face gain), so a cracked area
-    reads no brighter on average than white paint beside it. A tempered
-    side pane whose crush passes 8 cm, or the rear window behind a 20 cm
-    rear crush, falls out (a blend of zero, no hole). Every size and
-    threshold is an estimate from the photographs.
-  - **Proof** (eo-render `tests/car_marks.rs`; evidence in
-    `~/Code/earth/car-materials-evidence/cm11-marks/`): an undamaged car
+    polygon), a crushed core. The cracks scatter 0.45 of the light on
+    CM5's haze, adjusted for its second-face gain. The aim is to keep
+    the cracked area no brighter on average than nearby white paint.
+  - **Windscreen glints (round 3).** `ag_mk_glints` reflects the sky and
+    ground on each crack face and adds a sun glint where direct light
+    reaches the glass. The faces tilt 14 to 63 degrees from the glass
+    and twist by up to 0.3 rad over about 3 cm. The model uses 0.6
+    reflectance and a GGX alpha of 0.12. It accounts for sky visibility
+    with `--enclosed-light` and garage lighting with `--ref-lookdev`.
+    The glints fade out at dusk (`look.sun.y` at or below −0.03).
+  - **Tempered glass.** The shader blends out a side pane past 8 cm of
+    crush or a rear window past 20 cm of rear crush. It leaves the mesh
+    intact. Sizes and thresholds are estimates from photographs.
+  - **Earlier tests (rounds 1 and 2).** The following results from
+    eo-render `tests/car_marks.rs` cover the earlier shader. The evidence
+    is in `~/Code/earth/car-materials-evidence/cm11-marks/`. An undamaged car
     with the switch on draws the off bytes (no car marked, a marked car
     out of view, every car an empty block; both modules, CM3, CM5 and CM6
     on, day and night); marks on six bodies change the frame with no NaN
@@ -1501,7 +1514,7 @@ and stays out of this plan (decision 9).
     (eo-player's sedan into a parked sedan at 4, 15 and 50 km/h, front,
     corner and side) drawn off, dent alone and with marks from 4, 15 and
     50 m, beside photographs m01 to m12 (owner decision 2).
-  - **Visual gate.** Round 1 REJECT (soft, mottled patches; a windscreen
+  - **Earlier visual checks.** Round 1 REJECT (soft, mottled patches; a windscreen
     web lit about five times a white surface at night). Round 2 (`r2/`
     beside round 1 at the same poses, and `sheets/marks-vs-photos.jpg`):
     scrape lines PASS, paint transfer PASS on a light car and weak on a
@@ -1509,7 +1522,11 @@ and stays out of this plan (decision 9).
     windscreen's glow fixed (PASS) but the web faint by day at 4 m,
     tempered panes' crumbled border not drawn (CM5's frame holds no pane
     outline).
-  - **Known limits**: at 4 m a 960-pixel frame's pixel is about 8 mm, so
+  - **Round 3 verification.** The earlier results do not establish the
+    appearance or cost of the revised scratches, paint transfer or glints.
+    Compare the same crash poses by day and night and measure frame time
+    with damage enabled before judging this revision.
+  - **Known limits.** At 4 m a 960-pixel frame's pixel is about 8 mm, so
     the scrapes read grey rather than the photographs' white; the 4 km/h
     side touch leaves almost nothing; nothing tears, hangs or comes off (a
     50 km/h front stays whole but for its paint, lamps and glass); a

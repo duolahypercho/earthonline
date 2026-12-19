@@ -506,7 +506,6 @@ fn switches() -> Vec<(&'static str, bool)> {
         ("MARKET_BRICK", options::market_brick()),
         ("SF_STREET_PROFILES", options::sf_street_profiles()),
         ("PAVEMENT_DISTRESS", options::pavement_distress()),
-        ("MATERIAL_INLETS", crate::inlets::material_inlets()),
         ("STREETSCAPE", options::streetscape()),
         // (`--streetscape-far-lod`) read by the far and coarse levels and the far-surface view, not
         // by the build: keyed all the same (with it on, the world is built again, not shared)
@@ -765,7 +764,11 @@ mod tests {
     fn every_switch_is_in_the_key() {
         let mut files = vec![];
         rust_files(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
-        let keyed: HashSet<String> = switches().into_iter().map(|(n, _)| n.to_string()).chain(SWITCHES_IN_OPTIONS.iter().chain(SWITCHES_SAME_WORLD).map(|s| s.to_string())).collect();
+        let mut keyed = HashSet::new();
+        for (name, _) in switches() {
+            assert!(keyed.insert(name.to_string()), "duplicate street world cache switch {name}");
+        }
+        keyed.extend(SWITCHES_IN_OPTIONS.iter().chain(SWITCHES_SAME_WORLD).map(|s| s.to_string()));
         let mut missing = vec![];
         let mut seen = 0;
         for f in &files {

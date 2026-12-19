@@ -2,28 +2,31 @@
 // leaves on a car besides its dent, drawn by the colour stage from the car's block of binding 16
 // (eo-agents dent_stream `car_block`: its crash marks, eo-agents `feed::DamageMark`, four rows
 // each). Appended after agents_dents.wgsl, and `ag_shade` spliced to call `ag_mk_surface` after
-// the cars' own surface and CM3's and CM9's layers, CM5's `ag_cg_damage` to `ag_mk_glass`,
-// only when the library holds dent weights; without them none of this is in any module. A car
-// no hit has marked reads one word when another car is marked (none when no car is: the
-// uniform bit), and changes nothing.
+// the cars' own surface and CM3's and CM9's layers, CM5's `ag_cg_damage` to `ag_mk_glass`, and
+// `ag_mk_glints` after look_light, only when the library holds dent weights; without them none
+// of this is in any module. A car no hit has marked reads one word when another car is marked
+// (none when no car is: the uniform bit), and changes nothing.
 //
 // - **Scuffs** (each entry of the record, a hit over the bumper threshold, 49 CFR 581.5): over
 //   a band round the hit (as wide as the contact, when a dent of it says how wide), the clear
 //   coat a little dulled, and scrapes: thin (about 0.5 to 5 mm), long, sharp lines along the
-//   other surface's slide, sparse with the paint between them, densest at the contact's core.
-//   Where the coat is cut they are light (the cut scatters white); the deeper ones go through
-//   to the primer or, on a bumper, its plastic; the other car's paint lies in thin streaks of
-//   its one colour among them. A line thinner than the pixel keeps its share of it; a band of
-//   lines finer than the pixel draws as their mean (a lighter, rougher band). Damage
-//   photographs 30-33, 38, g29, g30 and m01-m05, m12.
+//   other surface's slide, sparse with the paint between them, densest at the contact's core,
+//   in sets turned a few degrees off the slide (each line its own slight angle and bow; they
+//   bunch, and some cross). Where the coat is cut they are light (the cut scatters white); the
+//   deeper ones go through to the primer or, on a bumper, its plastic; the other car's paint
+//   lies in thin streaks of its one colour among them and, where lighter than the paint under
+//   it, on the coat in opaque, matte bands 1 to 3 cm wide. A line thinner than the pixel keeps
+//   its share of it; a band of lines finer than the pixel draws as their mean (a lighter,
+//   rougher band). Damage photographs 30-33, 38, g29, g30 and m01-m05, m12.
 // - **Dents** (each settled dent): the paint flakes off the face that took the hit where the
 //   crush is deep, in big chips with hard edges (the primer or the bumper's plastic under
 //   them); a lamp in the crush cracks its cover, then goes dark (partly lit at the footprint's
 //   edge), pieces of its cover gone (photographs 35, 37, g32, m06-m09).
 // - **Glass** (`ag_mk_glass`, CM5's hook): a laminated windscreen behind a deep front crush
 //   cracks in a web round a point, still in place, its cracks scattering only the light that
-//   reaches them (CM5's haze); a tempered side or rear pane in a deep crush falls out whole
-//   (photographs 39-43, m10, m11).
+//   reaches them (CM5's haze) and, by day, each crack's faces mirroring the sky and the sun in
+//   glints along it (`ag_mk_glints`); a tempered side or rear pane in a deep crush falls out
+//   whole (photographs 39-43, m10, m11).
 //
 // Sizes, colours and thresholds are estimates from the photographs (CM11's sheet sets them
 // beside them): no source gives a scuff's size against the energy of the hit.
@@ -70,8 +73,17 @@ const AG_MK_SMEAR_SHARE: vec2<f32> = vec2<f32>(0.2, 0.5);
 const AG_MK_RUN_M: vec2<f32> = vec2<f32>(0.1, 0.6);
 const AG_MK_GAP: f32 = 0.2;
 const AG_MK_WANDER_M: f32 = 0.04;
-// How far a line's path bends over a metre of slide (the bodies turn as they slide), m.
-const AG_MK_BEND: f32 = 0.06;
+// No comb (photographs m01-m04: the lines splay, bow and cross; the bodies turned and rocked
+// as they slid): each set of lines turned off the slide by its own angle, up to this either
+// way, rad (8.6 degrees), and bowed by up to this, 1/m (its offset at x m along it, this x
+// x squared); each line in a set turned again by up to this slope (2.9 degrees) and bowed by
+// up to this, 1/m, about its own middle (a line that wanders to its band's edge ends there,
+// thinning); the lines bunch, their chance swinging over about this many bands.
+const AG_MK_SPREAD: f32 = 0.15;
+const AG_MK_SET_BOW: f32 = 0.12;
+const AG_MK_TILT: f32 = 0.05;
+const AG_MK_LINE_BOW: f32 = 0.25;
+const AG_MK_BUNCH: f32 = 4.0;
 // The clear coat dulled over the band's core (the scratches finer than a millimetre, seen as
 // one): what is left of its gloss, its roughness and how much lighter the paint reads.
 const AG_MK_DULL_LEFT: f32 = 0.6;
@@ -96,6 +108,21 @@ const AG_MK_BUMPER_AXLE_M: f32 = 0.25;
 // m04, m05: thin streaks of one colour along the slide, not a coat).
 const AG_MK_SMEAR: f32 = 0.9;
 const AG_MK_SMEAR_ROUGH: f32 = 0.55;
+// And laid on the coat in bands (photograph m04: white on a dark car, opaque and matte, 1 to 3
+// cm wide with hard edges, thick where the contact began and thinning to its far end, there
+// breaking into strands; more of the contact's core under it than under the scratches): x
+// the band, y and z the narrowest and widest deposit, m; its chance at the core (at the least
+// and what the severity adds); its cover and roughness (a dry, rough paint film, no coat over
+// it); the strands' spacing, m. A deposit thinner than its middle is seen only where it is
+// lighter than the paint under it (a thin light film scatters back over a dark coat; a thin
+// dark one hardly darkens a light coat: m05, blue on a light bumper, thin streaks only): it
+// takes this much more lightness (linear luminance) to show, from the least to the whole.
+const AG_MK_DEPOSIT_M: vec3<f32> = vec3<f32>(0.055, 0.01, 0.03);
+const AG_MK_DEPOSIT_SHARE: vec2<f32> = vec2<f32>(0.55, 0.4);
+const AG_MK_DEPOSIT: f32 = 0.95;
+const AG_MK_DEPOSIT_ROUGH: f32 = 0.8;
+const AG_MK_STRAND_M: f32 = 0.004;
+const AG_MK_DEPOSIT_LIGHTER: vec2<f32> = vec2<f32>(0.1, 0.35);
 // A dent's crush (its depth at the point under the footprint's biweight fall, m) where a
 // bumper's paint flakes off the face that took the hit (a panel's holds, creased: photographs
 // 30, m07), a lamp's cover cracks and a lamp goes dark; how far behind the face the flaking
@@ -135,6 +162,18 @@ const AG_MK_RING_SHARE: f32 = 0.55;
 // set so a cracked area reads no brighter on average than white paint beside it, by day or
 // by night (CM11's sheet: the web's mean against the white hood). No crack glows of itself.
 const AG_MK_CRACK_SCATTER: f32 = 0.45;
+// A crack's faces (the glass split through, each side a face of glass to air): by day they
+// mirror the sun and the sky in glints along the crack (photographs 39-41, m10). A face's
+// tilt off the glass's own normal, across the crack, rad (each crack its own side and angle,
+// 14 to 63 degrees), wandering along it by up to half this either way, rad, over about this
+// length, m (the fracture twists); its reflectance (light inside the glass meets the gap past its critical
+// angle, 42 degrees, and is all reflected; nearer the normal a few percent: a mean over a
+// face's hackles) and its roughness (GGX alpha).
+const AG_MK_FACE_TILT: vec2<f32> = vec2<f32>(0.25, 1.1);
+const AG_MK_FACE_TWIST: f32 = 0.6;
+const AG_MK_FACE_TWIST_M: f32 = 0.03;
+const AG_MK_FACE_F: f32 = 0.6;
+const AG_MK_FACE_A: f32 = 0.12;
 // A tempered pane falls out when the crush at it is this deep, m.
 const AG_MK_PANE_GONE_M: f32 = 0.08;
 
@@ -207,11 +246,37 @@ fn ag_mk_level(n: vec3<f32>) -> vec3<f32> {
     return select(vec3<f32>(1.0, 0.0, 0.0), normalize(level), dot(level, level) > 1e-4);
 }
 
-// Thin lines along `x`, the same all along it, hashed across `y`: each band `c.x` m across holds
-// one by the chance `share`, `c.y` to `c.z` m wide (more of them fine), reaching its own way
-// along the scrape (up to `reach` m from its middle) in runs with gaps, thinning to nothing at
-// a run's ends; each its own strength. 0 to 1: the share of the pixel (`px` m) a line covers
-// (a line thinner than it fades), the lines' mean where the pixel is wider than a band.
+// A set of lines' own frame (x along them, y across) from the slide's: turned off it by its
+// own angle and bowed, so that the sets splay and cross.
+fn ag_mk_set(x: f32, y: f32, seed: u32) -> vec2<f32> {
+    let ang = AG_MK_SPREAD * (2.0 * ag_mk_hash(seed * 7u + 1u) - 1.0);
+    let bow = AG_MK_SET_BOW * (2.0 * ag_mk_hash(seed * 7u + 2u) - 1.0);
+    let cs = cos(ang);
+    let sn = sin(ang);
+    let xr = x * cs + y * sn;
+    return vec2<f32>(xr, y * cs - x * sn + bow * xr * xr);
+}
+
+// The lines' chance in band `k`: `share` swung over a few bands (they bunch, leaving gaps),
+// its mean kept.
+fn ag_mk_bunch(k: f32, share: f32, seed: u32) -> f32 {
+    return share * (0.3 + 1.4 * ag_mk_noise(vec2<f32>((k + 0.5) / AG_MK_BUNCH, 3.7), seed + 3u));
+}
+
+// A line's offset from its band's middle at `dx` m from its own middle along it: its place,
+// its own slope and bow; `room` m the most it may wander (then it ends, thinning: the second
+// value, its width's share left).
+fn ag_mk_wander(ki: i32, dx: f32, room: f32, seed: u32) -> vec2<f32> {
+    let off = 0.4 * room * (2.0 * ag_mk_hash2(ki, 3, seed) - 1.0) + AG_MK_TILT * (2.0 * ag_mk_hash2(ki, 10, seed) - 1.0) * dx + AG_MK_LINE_BOW * (2.0 * ag_mk_hash2(ki, 11, seed) - 1.0) * dx * dx;
+    return vec2<f32>(off, 1.0 - smoothstep(0.6 * room, room, abs(off)));
+}
+
+// Thin lines along `x`, hashed across `y`: each band `c.x` m across holds one by the chance
+// `share` (bunched), `c.y` to `c.z` m wide (more of them fine), at its own small slope and bow,
+// reaching its own way along the scrape (up to `reach` m from its middle) in runs with gaps,
+// thinning to nothing at a run's ends; each its own strength. 0 to 1: the share of the pixel
+// (`px` m) a line covers (a line thinner than it fades), the lines' mean where the pixel is
+// wider than a band.
 fn ag_mk_lines(x: f32, y: f32, c: vec3<f32>, share: f32, reach: f32, px: f32, seed: u32) -> f32 {
     if (share <= 0.0) {
         return 0.0;
@@ -221,11 +286,12 @@ fn ag_mk_lines(x: f32, y: f32, c: vec3<f32>, share: f32, reach: f32, px: f32, se
     let h_on = ag_mk_hash2(ki, 1, seed);
     let h_w = ag_mk_hash2(ki, 2, seed);
     let w = mix(c.y, c.z, h_w * h_w);
-    let mid = (k + 0.5 + 0.5 * (ag_mk_hash2(ki, 3, seed) - 0.5)) * c.x;
-    // its own reach along the scrape, about its own middle
+    // its own reach along the scrape, about its own middle, and its path there
     let ext = reach * mix(0.3, 1.0, ag_mk_hash2(ki, 4, seed));
     let x0 = 0.4 * reach * (ag_mk_hash2(ki, 5, seed) - 0.5);
     let ends = 1.0 - smoothstep(0.75 * ext, ext, abs(x - x0));
+    let path = ag_mk_wander(ki, x - x0, 0.5 * (c.x - w), seed);
+    let mid = (k + 0.5) * c.x + path.x;
     // its runs and the gaps between them
     let run = mix(AG_MK_RUN_M.x, AG_MK_RUN_M.y, ag_mk_hash2(ki, 6, seed));
     let xs = x / run + 31.0 * ag_mk_hash2(ki, 7, seed);
@@ -237,16 +303,48 @@ fn ag_mk_lines(x: f32, y: f32, c: vec3<f32>, share: f32, reach: f32, px: f32, se
     let before = step(AG_MK_GAP, ag_mk_hash2(ki, i32(j) + 100, seed + 1u));
     let taper = max(smoothstep(0.0, 0.25, f), before) * max(1.0 - smoothstep(0.7, 1.0, f), after);
     let wander = 0.55 + 0.45 * ag_mk_noise(vec2<f32>(x / AG_MK_WANDER_M + 7.0 * ag_mk_hash2(ki, 9, seed), k), seed + 2u);
-    let ww = w * taper * ends * wander;
+    let ww = w * taper * ends * wander * path.y;
     // the pixel's share the line covers (a box across it)
     let d = abs(y - mid);
     let pw = max(px, 1e-5);
     let cover = saturate((min(d + 0.5 * pw, 0.5 * ww) - max(d - 0.5 * pw, -0.5 * ww)) / pw);
-    let line = step(h_on, share) * live * cover * mix(0.6, 1.0, ag_mk_hash2(ki, 8, seed));
+    let line = step(h_on, ag_mk_bunch(k, share, seed)) * live * cover * mix(0.6, 1.0, ag_mk_hash2(ki, 8, seed));
     // the mean: the chance, a mean line's share of its band, the runs, the tapers, the
-    // wandering, the strengths and the reaches
-    let mean = share * (mix(c.y, c.z, 0.33) / c.x) * (1.0 - AG_MK_GAP) * 0.6 * 0.78 * 0.8 * (1.0 - smoothstep(0.3 * reach, reach, abs(x)));
+    // wandering, the strengths, the lines' ends in their bands and the reaches
+    let mean = share * (mix(c.y, c.z, 0.33) / c.x) * (1.0 - AG_MK_GAP) * 0.6 * 0.78 * 0.8 * 0.75 * (1.0 - smoothstep(0.3 * reach, reach, abs(x)));
     return mix(line, mean, smoothstep(0.5 * c.x, c.x, px));
+}
+
+// The other car's paint laid in bands (`AG_MK_DEPOSIT_M`) along `x`, hashed across `y` as the
+// lines: each band its own start and length along the scrape (its end up to `reach` m out),
+// thick at its start and thinning to its end, there breaking into strands; its edges hard
+// (the pixel's share) and a little ragged. 0 to 1 as `ag_mk_lines`.
+fn ag_mk_deposit(x: f32, y: f32, share: f32, reach: f32, px: f32, seed: u32) -> f32 {
+    if (share <= 0.0) {
+        return 0.0;
+    }
+    let c = AG_MK_DEPOSIT_M;
+    let k = floor(y / c.x);
+    let ki = i32(k);
+    let w = mix(c.y, c.z, ag_mk_hash2(ki, 2, seed));
+    // where it starts and how far it runs (along `x`), and its width along it
+    let len = reach * mix(0.35, 1.1, ag_mk_hash2(ki, 4, seed));
+    let xs = -reach * mix(0.25, 0.9, ag_mk_hash2(ki, 5, seed));
+    let u = (x - xs) / len;
+    let taper = smoothstep(0.0, 0.06, u) * sqrt(saturate(1.0 - u));
+    let ragged = 0.8 + 0.2 * ag_mk_noise(vec2<f32>(x / 0.012, k * 3.1), seed + 4u);
+    let path = ag_mk_wander(ki, x - xs - 0.3 * len, 0.5 * (c.x - w), seed);
+    let ww = w * taper * ragged * path.y;
+    let d = abs(y - (k + 0.5) * c.x - path.x);
+    let pw = max(px, 1e-5);
+    let cover = saturate((min(d + 0.5 * pw, 0.5 * ww) - max(d - 0.5 * pw, -0.5 * ww)) / pw);
+    // its strands toward its end (their mean where the pixel is wider than one)
+    let strands = mix(step(0.42, ag_mk_noise(vec2<f32>(y / AG_MK_STRAND_M, x / 0.15), seed + 5u)), 0.58, smoothstep(0.5 * AG_MK_STRAND_M, 1.5 * AG_MK_STRAND_M, px));
+    let dep = step(ag_mk_hash2(ki, 1, seed), ag_mk_bunch(k, share, seed)) * cover * mix(1.0, strands, smoothstep(0.45, 0.85, u));
+    // the mean: the chance, a mean deposit's share of its band (its taper and strands) and the
+    // reaches
+    let mean = share * (0.5 * (c.y + c.z) / c.x) * 0.5 * (1.0 - smoothstep(0.3 * reach, reach, abs(x)));
+    return mix(dep, mean, smoothstep(0.5 * c.x, c.x, px));
 }
 
 // Chips (flaked paint, a lens's lost pieces) over `q`: a few big irregular pieces about `cell`
@@ -349,6 +447,10 @@ fn ag_mk_surface(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, in: AgOut, d
     var through = 0.0;
     var smear = 0.0;
     var smear_rgb = vec3<f32>(0.0);
+    var dep = 0.0;
+    var dep_rgb = vec3<f32>(0.0);
+    // (the paint under a deposit: how much lighter the deposit is)
+    let own = dot((*g).s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
     for (var i = 0u; i < n_marks; i = i + 1u) {
         let m = ag_mk_read(first + i * AG_MK_ROWS);
         if (m.kind == AG_MK_DENT) {
@@ -384,12 +486,12 @@ fn ag_mk_surface(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, in: AgOut, d
         }
         // the coat dulled over the band's core, evenly
         dull = max(dull, (1.0 - smoothstep(0.3, 1.0, e)) * on * (0.4 + 0.6 * sev));
-        // the lines run along the slide (level when it hardly slid), bending a little
+        // the lines run along the slide (level when it hardly slid), each set its own way
         let l = length(on_face);
         let t = select(h, on_face / max(l, 1e-6), l > AG_MK_SLID_M);
         let u = cross(n, t);
         let x = dot(rel, t);
-        let yy = dot(rel, u) + AG_MK_BEND * (ag_mk_hash(seed + 5u) - 0.5) * x * x;
+        let yy = dot(rel, u);
         // the band's reach along the lines and across them
         let th = vec2<f32>(dot(t, h), dot(u, h)) / half_len;
         let tv = vec2<f32>(dot(t, v), dot(u, v)) / half_tall;
@@ -399,25 +501,47 @@ fn ag_mk_surface(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, in: AgOut, d
         let a = abs(yy) / across;
         let dens = (1.0 - smoothstep(0.35, 1.05, a)) * on;
         let dens_core = (1.0 - smoothstep(0.15, 0.75, a)) * on;
-        let fine = ag_mk_lines(x, yy, AG_MK_FINE, dens * (AG_MK_FINE_SHARE.x + AG_MK_FINE_SHARE.y * sev), reach, px, seed);
-        let wide = ag_mk_lines(x, yy, AG_MK_SCRATCH_LINES, dens * (AG_MK_SCRATCH_SHARE.x + AG_MK_SCRATCH_SHARE.y * sev), reach, px, seed + 1u);
-        let gouge = ag_mk_lines(x, yy, AG_MK_GOUGE, dens_core * (AG_MK_GOUGE_SHARE.x + AG_MK_GOUGE_SHARE.y * sev), 0.8 * reach, px, seed + 2u);
+        // (the wide scratches in two sets, the second sparser, crossing the first)
+        let scratches = dens * (AG_MK_SCRATCH_SHARE.x + AG_MK_SCRATCH_SHARE.y * sev);
+        let f0 = ag_mk_set(x, yy, seed);
+        let f1 = ag_mk_set(x, yy, seed + 1u);
+        let f2 = ag_mk_set(x, yy, seed + 5u);
+        let f3 = ag_mk_set(x, yy, seed + 2u);
+        let fine = ag_mk_lines(f0.x, f0.y, AG_MK_FINE, dens * (AG_MK_FINE_SHARE.x + AG_MK_FINE_SHARE.y * sev), reach, px, seed);
+        let wide = max(ag_mk_lines(f1.x, f1.y, AG_MK_SCRATCH_LINES, 0.7 * scratches, reach, px, seed + 1u), ag_mk_lines(f2.x, f2.y, AG_MK_SCRATCH_LINES * vec3<f32>(1.37, 1.0, 1.0), 0.35 * scratches, 0.8 * reach, px, seed + 5u));
+        let gouge = ag_mk_lines(f3.x, f3.y, AG_MK_GOUGE, dens_core * (AG_MK_GOUGE_SHARE.x + AG_MK_GOUGE_SHARE.y * sev), 0.8 * reach, px, seed + 2u);
         scratch = max(scratch, max(fine, wide));
         through = max(through, gouge);
-        // the other car's paint, in thin streaks along the slide (not from the fixed world)
+        // the other car's paint (not from the fixed world): thin streaks along the slide, and
+        // laid on the coat in bands where it is lighter than the paint under it
         if ((m.paint >> 24u) != 0u) {
+            let rgb = ag_unpack_srgb(m.paint & 0xffffffu);
             // (where the surfaces pressed: the core and a little past it)
             let dens_paint = (1.0 - smoothstep(0.2, 0.9, a)) * on;
-            let streak = ag_mk_lines(x, yy, AG_MK_STREAK, dens_paint * (AG_MK_STREAK_SHARE.x + AG_MK_STREAK_SHARE.y * sev), 0.85 * reach, px, seed + 3u);
-            let broad = ag_mk_lines(x, yy, AG_MK_SMEAR_LINES, dens_paint * (AG_MK_SMEAR_SHARE.x + AG_MK_SMEAR_SHARE.y * sev), 0.6 * reach, px, seed + 4u);
+            let f4 = ag_mk_set(x, yy, seed + 3u);
+            let f5 = ag_mk_set(x, yy, seed + 4u);
+            let streak = ag_mk_lines(f4.x, f4.y, AG_MK_STREAK, dens_paint * (AG_MK_STREAK_SHARE.x + AG_MK_STREAK_SHARE.y * sev), 0.85 * reach, px, seed + 3u);
+            let broad = ag_mk_lines(f5.x, f5.y, AG_MK_SMEAR_LINES, dens_paint * (AG_MK_SMEAR_SHARE.x + AG_MK_SMEAR_SHARE.y * sev), 0.6 * reach, px, seed + 4u);
             let sm = max(streak, broad) * AG_MK_SMEAR;
             if (sm > smear) {
                 smear = sm;
-                smear_rgb = ag_unpack_srgb(m.paint & 0xffffffu);
+                smear_rgb = rgb;
+            }
+            let lighter = smoothstep(AG_MK_DEPOSIT_LIGHTER.x, AG_MK_DEPOSIT_LIGHTER.y, dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722)) - own);
+            if (lighter > 0.0) {
+                // (two sets, crossing)
+                let laid = (1.0 - smoothstep(0.25, 0.85, a)) * on * (AG_MK_DEPOSIT_SHARE.x + AG_MK_DEPOSIT_SHARE.y * sev);
+                let f6 = ag_mk_set(x, yy, seed + 6u);
+                let f7 = ag_mk_set(x, yy, seed + 8u);
+                let dp = max(ag_mk_deposit(f6.x, f6.y, laid, 0.8 * reach, px, seed + 6u), ag_mk_deposit(f7.x, f7.y, 0.6 * laid, 0.7 * reach, px, seed + 8u)) * AG_MK_DEPOSIT * lighter;
+                if (dp > dep) {
+                    dep = dp;
+                    dep_rgb = rgb;
+                }
             }
         }
     }
-    if (max(max(dull, scratch), max(through, smear)) <= 0.0 && flake <= 0.0 && crack <= 0.0) {
+    if (max(max(dull, scratch), max(through, max(smear, dep))) <= 0.0 && flake <= 0.0 && crack <= 0.0) {
         return;
     }
     var s = (*g).s;
@@ -460,11 +584,16 @@ fn ag_mk_surface(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, in: AgOut, d
     s.rough = mix(s.rough, mix(AG_MK_PRIMER_ROUGH, AG_MK_PLASTIC_ROUGH, bumper), gone);
     s.metal = s.metal * (1.0 - gone);
     sky_coat = sky_coat * (1.0 - gone);
-    // the other car's paint over it
+    // the other car's paint over it: its streaks, then its deposit on the coat (matte, no
+    // coat's gloss over it)
     s.albedo = mix(s.albedo, smear_rgb, smear);
     s.rough = mix(s.rough, AG_MK_SMEAR_ROUGH, smear);
     s.metal = s.metal * (1.0 - smear);
     sky_coat = sky_coat * (1.0 - 0.8 * smear);
+    s.albedo = mix(s.albedo, dep_rgb, dep);
+    s.rough = mix(s.rough, AG_MK_DEPOSIT_ROUGH, dep);
+    s.metal = s.metal * (1.0 - dep);
+    sky_coat = sky_coat * (1.0 - dep);
     (*g).s = s;
 }
 
@@ -481,11 +610,20 @@ fn ag_mk_crack(d: f32, w: f32) -> f32 {
     return 1.0 - smoothstep(0.5 * w, w, d);
 }
 
+// A crack's face (crack `id`, `s` m along it): its tilt off the glass's normal, across the
+// crack, rad: its own side and angle, twisting along it.
+fn ag_mk_tilt(id: i32, s: f32, seed: u32) -> f32 {
+    let side = select(-1.0, 1.0, ag_mk_hash2(id, 72, seed) < 0.5);
+    let twist = AG_MK_FACE_TWIST * (ag_mk_noise(vec2<f32>(s / AG_MK_FACE_TWIST_M, f32(id & 1023)), seed + 3u) - 0.5);
+    return side * mix(AG_MK_FACE_TILT.x, AG_MK_FACE_TILT.y, ag_mk_hash2(id, 71, seed)) + twist;
+}
+
 // A web round `q` = 0 (m on the glass): `n` radial cracks, each its own length and bend, and
 // between each two a concentric crack (a chord across the sector, at its own distance there:
 // the rings broken into an uneven polygon), denser near the centre; lines `w` m wide. With
-// `rings` false only the radial ones.
-fn ag_mk_web(q: vec2<f32>, n: f32, reach: f32, w: f32, rings: bool, seed: u32) -> f32 {
+// `rings` false only the radial ones. x the crack's line (0 to 1), y and z its direction on
+// the glass (in `q`'s frame), w its face's tilt (`ag_mk_tilt`), of the crack the point is on.
+fn ag_mk_web(q: vec2<f32>, n: f32, reach: f32, w: f32, rings: bool, seed: u32) -> vec4<f32> {
     let r = length(q);
     let ang = (atan2(q.y, q.x) / 6.2831853 + 0.5) * n;
     let k = floor(ang);
@@ -499,27 +637,41 @@ fn ag_mk_web(q: vec2<f32>, n: f32, reach: f32, w: f32, rings: bool, seed: u32) -
     let arc = 6.2831853 * r / n;
     let to_lo = ag_mk_crack(abs(ang - lo.x) * arc, w) * (1.0 - smoothstep(0.8 * lo.y, lo.y, r));
     let to_hi = ag_mk_crack(abs(hi.x - ang) * arc, w) * (1.0 - smoothstep(0.8 * hi.y, hi.y, r));
-    var web = max(to_lo, to_hi);
+    // (a radial crack runs out along `q`)
+    let lo_k = select(k - 1.0, k, past);
+    let spoke = lo_k + select(0.0, 1.0, to_hi > to_lo);
+    var web = vec4<f32>(max(to_lo, to_hi), q / max(r, 1e-6), ag_mk_tilt(i32(spoke - n * floor(spoke / n)), r, seed));
     if (rings) {
-        let sector = i32(select(k - 1.0, k, past) - n * floor(select(k - 1.0, k, past) / n));
+        let sector = i32(lo_k - n * floor(lo_k / n));
         let th = ((0.5 * (lo.x + hi.x)) / n - 0.5) * 6.2831853;
-        let rp = dot(q, vec2<f32>(cos(th), sin(th)));
+        let dir = vec2<f32>(cos(th), sin(th));
+        let rp = dot(q, dir);
         let gap = AG_MK_RING_M * (0.6 + 0.9 * max(rp, 0.0) / reach);
         let j = floor(rp / gap);
         let ring = (j + 0.5 + 0.7 * (ag_mk_hash2(sector, i32(j) + 17, seed) - 0.5)) * gap;
         let chord = ag_mk_crack(abs(rp - ring), w) * step(1.0 - AG_MK_RING_SHARE, ag_mk_hash2(sector, i32(j) + 41, seed));
-        web = max(web, chord * (1.0 - smoothstep(0.25 * reach, 0.7 * reach, r)) * step(0.0, rp));
+        let on = chord * (1.0 - smoothstep(0.25 * reach, 0.7 * reach, r)) * step(0.0, rp);
+        if (on > web.x) {
+            // (a chord runs across its sector)
+            let along = vec2<f32>(-dir.y, dir.x);
+            web = vec4<f32>(on, along, ag_mk_tilt(sector * 64 + i32(j) + 1000, dot(q, along), seed + 5u));
+        }
     }
     return web;
 }
 
+// The crack on the pixel, for `ag_mk_glints` after look_light: xyz its face's normal (the
+// body's frame), w its line's share of the pixel over CM5's gain (0: no crack).
+var<private> ag_mk_glint: vec4<f32>;
+
 // CM5's hook (`ag_cg_damage`): x a laminated windscreen's cracks (their roughness; their
 // scatter added to the glass's haze on the face that carries it, `outer`, over CM5's gain
 // `cg`, which scales the lit colour for the second face's reflection and must not scale the
-// cracks'), y 1 where a tempered side or rear pane has fallen out. `fr` the body's glass frame
-// (`ag_cg_frame`: x the B-pillar along the body, y the glass's top), `px` the pixel's
-// footprint, m.
-fn ag_mk_glass(k: ptr<function, AgCar>, agent: u32, local: vec3<f32>, screen: bool, outer: bool, cg: f32, fr: vec4<f32>, px: f32) -> vec2<f32> {
+// cracks'; and there the crack on the pixel and its face, `ag_mk_glint`), y 1 where a tempered
+// side or rear pane has fallen out. `nout` the face's normal out of the body (the body's
+// frame), `fr` the body's glass frame (`ag_cg_frame`: x the B-pillar along the body, y the
+// glass's top), `px` the pixel's footprint, m.
+fn ag_mk_glass(k: ptr<function, AgCar>, agent: u32, local: vec3<f32>, nout: vec3<f32>, screen: bool, outer: bool, cg: f32, fr: vec4<f32>, px: f32) -> vec2<f32> {
     let block = ag_mk_block(agent);
     if (block == 0u) {
         return vec2<f32>(0.0);
@@ -532,6 +684,8 @@ fn ag_mk_glass(k: ptr<function, AgCar>, agent: u32, local: vec3<f32>, screen: bo
     let pane = vec3<f32>(sign(local.x) * 0.75, fr.y - 0.25, select(fr.x - 0.5, fr.x + 0.5, local.z >= fr.x));
     var web = 0.0;
     var gone = 0.0;
+    // (the strongest crack line here: its share of the pixel, its direction and its face)
+    var line = vec4<f32>(0.0);
     let first = block + head.z;
     for (var i = 0u; i < n_marks; i = i + 1u) {
         let m = ag_mk_read(first + i * AG_MK_ROWS);
@@ -558,11 +712,16 @@ fn ag_mk_glass(k: ptr<function, AgCar>, agent: u32, local: vec3<f32>, screen: bo
             let w = max(cw, 0.8 * px);
             let fade = min(cw / w, 1.0);
             // two webs: the long cracks with their rings, short radial ones between
-            let cracks = max(ag_mk_web(q, 18.0, reach, w, true, i), ag_mk_web(q, 41.0, 0.45 * reach, w, false, i + 9u));
+            let wa = ag_mk_web(q, 18.0, reach, w, true, i);
+            let wb = ag_mk_web(q, 41.0, 0.45 * reach, w, false, i + 9u);
+            let cracks = select(wa, wb, wb.x > wa.x);
             // the crushed core, and round it the fine cracks too close to see one by one
             let core = 1.0 - smoothstep(0.02, 0.06, r);
             let halo = AG_MK_WEB_HALO * (1.0 - smoothstep(0.03, 0.35 * reach, r));
-            web = max(web, max(max(cracks * fade, core), halo) * deep);
+            web = max(web, max(max(cracks.x * fade, core), halo) * deep);
+            if (cracks.x * fade * deep > line.x) {
+                line = vec4<f32>(cracks.x * fade * deep, cracks.yzw);
+            }
         } else if (side_pane) {
             gone = max(gone, step(AG_MK_PANE_GONE_M, ag_mk_crush(m, pane)));
         } else {
@@ -572,6 +731,55 @@ fn ag_mk_glass(k: ptr<function, AgCar>, agent: u32, local: vec3<f32>, screen: bo
     }
     if (web > 0.0 && outer) {
         (*k).fx.z = (*k).fx.z + AG_MK_CRACK_SCATTER * min(web, 1.0) / max(cg, 1.0);
+        if (line.x > 0.0) {
+            // the crack's face: the glass's normal turned across the crack (`q`'s frame on the
+            // glass: x the body's across, y up the glass)
+            let e1 = normalize(vec3<f32>(1.0, 0.0, 0.0) - nout * nout.x);
+            let e2 = cross(nout, e1) * select(1.0, -1.0, cross(nout, e1).y < 0.0);
+            let across = cross(nout, normalize(e1 * line.y + e2 * line.z));
+            ag_mk_glint = vec4<f32>(nout * cos(line.w) + across * sin(line.w), min(line.x, 1.0) / max(cg, 1.0));
+        }
     }
     return vec2<f32>(AG_MK_CRACK_ROUGH * web, gone);
+}
+
+// GGX's distribution times Smith's height-correlated visibility (the BRDF over its Fresnel),
+// `a` its alpha.
+fn ag_mk_ggx(nh: f32, nv: f32, nl: f32, a: f32) -> f32 {
+    let a2 = a * a;
+    let dd = nh * nh * (a2 - 1.0) + 1.0;
+    let vis = 0.5 / max(nl * sqrt(nv * nv * (1.0 - a2) + a2) + nv * sqrt(nl * nl * (1.0 - a2) + a2), 1e-5);
+    return a2 / (LK_PI * dd * dd) * vis;
+}
+
+// After look_light (`ag_shade`, before CM5's gain): the light a windscreen's crack faces
+// mirror (`ag_mk_glint`): the sky (or the ground) along each face's reflection and the sun's
+// glint off it where the sun reaches the glass (look_light's `lk_key_vis`), fogged as the
+// glass's own glints and over its alpha as they are (`ag_car_finish`). `open`: x the open
+// sky's share over the glass, y the garages' light (as `ag_cf_light` lights the haze). By day
+// only: no crack glows of itself, and the night's own light is the street's lamps.
+fn ag_mk_glints(c: vec4<f32>, agent: u32, g: AgSurf, world: vec3<f32>, open: vec2<f32>) -> vec4<f32> {
+    if (ag_mk_glint.w <= 0.0) {
+        return c;
+    }
+    let day = smoothstep(-0.03, 0.18, look.sun.y);
+    if (day <= 0.0) {
+        return c;
+    }
+    // the face turned to the eye (the crack's other face looks the other way)
+    let n0 = normalize(ag_rotate(ag_agents[agent].rot, ag_mk_glint.xyz));
+    let n = select(-n0, n0, dot(n0, g.v) >= 0.0);
+    let nv = max(dot(n, g.v), 1e-3);
+    let r = reflect(-g.v, n);
+    let sky = (mix(look.hemi_ground.xyz, look.hemi_sky.xyz, r.y * 0.5 + 0.5) + look.ambient.xyz) * (open.x * g.s.ao / LK_PI);
+    let l = look.key_dir.xyz;
+    let nl = dot(n, l);
+    var sun = vec3<f32>(0.0);
+    if (nl > 0.0 && dot(g.n, l) > 0.0 && lk_key_vis > 0.0) {
+        let h = normalize(l + g.v);
+        sun = look.key.xyz * (lk_key_vis * open.y * nl * ag_mk_ggx(max(dot(n, h), 0.0), nv, nl, AG_MK_FACE_A));
+    }
+    let a = max(c.a, 0.02);
+    let add = (sky + sun) * (AG_MK_FACE_F * ag_mk_glint.w * day * (1.0 - ag_car_fog(world, g.m)) / a);
+    return vec4<f32>(c.rgb + add, c.a);
 }

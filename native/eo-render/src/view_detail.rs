@@ -27,6 +27,50 @@ use glam::Vec3;
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
+pub mod abi;
+#[cfg(any(not(eo_resident_host), test))]
+mod predict;
+
+#[cfg(eo_resident_host)]
+type Predictor = fn(&abi::ViewInput) -> abi::ViewOutput;
+
+#[cfg(eo_resident_host)]
+thread_local! {
+    static PREDICTOR: std::cell::Cell<Option<Predictor>> = const { std::cell::Cell::new(None) };
+}
+
+/// Register the host's permanent dispatcher on the play thread. The renderer
+/// keeps no pointer into a reloadable image. Workers consume the copied cone.
+#[cfg(eo_resident_host)]
+pub fn install_predictor(f: fn(&abi::ViewInput) -> abi::ViewOutput) {
+    PREDICTOR.set(Some(f));
+}
+
+#[cfg(eo_resident_host)]
+impl crate::Renderer {
+    /// Receipt for the live scene's three buffer handles, valid in this process.
+    pub fn resident_buffers(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        (&self.vertex_buf, &self.index_buf, &self.object_buf).hash(&mut hash);
+        hash.finish()
+    }
+
+    /// Give the lab its own camera history, preserving the live cone and clock.
+    pub fn take_resident_view(&self) -> ViewTracker {
+        let mut view = self.view.lock().unwrap_or_else(|err| err.into_inner());
+        let fresh = ViewTracker::new(view.config);
+        std::mem::replace(&mut *view, fresh)
+    }
+
+    pub fn restore_resident_view(&self, mut old: ViewTracker) {
+        let mut view = self.view.lock().unwrap_or_else(|err| err.into_inner());
+        // Lab time should not age the live smoothing and hysteresis.
+        old.started += view.started.elapsed();
+        *view = old;
+    }
+}
+
 /// The switch and its numbers (`--no-view-detail`, `--view-margin-deg`,
 /// `--view-predict-s`, `--view-hold-s`).
 #[derive(Clone, Copy, Debug)]
@@ -179,9 +223,7 @@ pub fn rank(cone: Option<&ViewCone>, min: Vec3, max: Vec3, distance: f32) -> f32
 /// The camera's turn, smoothed, and the cone of each frame.
 pub struct ViewTracker {
     pub config: ViewDetailConfig,
-    last: Option<(f64, f32, f32)>,
-    yaw_rate: f32,
-    pitch_rate: f32,
+    state: abi::ViewState,
     cone: Option<ViewCone>,
     started: std::time::Instant,
     /// The last time a caller gave (a bench's camera clock); from then on a
@@ -189,12 +231,9 @@ pub struct ViewTracker {
     explicit: Option<f64>,
 }
 
-/// Seconds over which the turn rate is smoothed.
-const RATE_TAU_S: f32 = 0.06;
-
 impl ViewTracker {
     pub fn new(config: ViewDetailConfig) -> Self {
-        Self { config, last: None, yaw_rate: 0.0, pitch_rate: 0.0, cone: None, started: std::time::Instant::now(), explicit: None }
+        Self { config, state: abi::ViewState::default(), cone: None, started: std::time::Instant::now(), explicit: None }
     }
 
     /// Seconds since the tracker was made.
@@ -209,47 +248,43 @@ impl ViewTracker {
 
     /// `observe` at a caller's clock (it then owns the clock).
     pub fn observe_at(&mut self, cam: &Camera, t: f64) {
-        self.explicit = Some(t);
-        self.observe(cam, t);
+        self.sample(cam, t, true);
     }
 
     /// Take this frame's camera at view-clock time `t` (seconds). A second call
     /// at the same or an earlier time only moves the cone, not the turn rate.
     pub fn observe(&mut self, cam: &Camera, t: f64) {
+        self.sample(cam, t, false);
+    }
+
+    fn sample(&mut self, cam: &Camera, t: f64, explicit: bool) {
+        #[cfg(eo_resident_host)]
+        let Some(predict) = PREDICTOR.get() else { return };
+        #[cfg(not(eo_resident_host))]
+        let predict = predict::predict;
+        if explicit {
+            self.explicit = Some(t);
+        }
         if !self.config.enabled {
             self.cone = None;
             return;
         }
-        match self.last {
-            Some((t0, y0, p0)) if t > t0 => {
-                let dt = (t - t0) as f32;
-                let (iy, ip) = (wrap(cam.yaw - y0) / dt, (cam.pitch - p0) / dt);
-                // A jump (teleport, path change) is not a turn.
-                let (iy, ip) = if dt > 0.5 || iy.abs() > 60.0 { (0.0, 0.0) } else { (iy, ip) };
-                let a = 1.0 - (-dt / RATE_TAU_S).exp();
-                self.yaw_rate += (iy - self.yaw_rate) * a;
-                self.pitch_rate += (ip - self.pitch_rate) * a;
-                self.last = Some((t, cam.yaw, cam.pitch));
-            }
-            Some(_) => {}
-            None => self.last = Some((t, cam.yaw, cam.pitch)),
-        }
-        let c = &self.config;
-        let m = c.margin_deg.to_radians();
-        let half_v = (cam.fov_y_deg.to_radians() * 0.5).min(FRAC_PI_2);
-        let half_h = (half_v.tan() * cam.aspect.max(0.1)).atan();
-        let (ty, tp) = (self.yaw_rate * c.predict_s, self.pitch_rate * c.predict_s);
+        let out = predict(&abi::ViewInput {
+            state: self.state, t, yaw: cam.yaw, pitch: cam.pitch, fov_y_deg: cam.fov_y_deg,
+            aspect: cam.aspect, margin_deg: self.config.margin_deg, predict_s: self.config.predict_s,
+        });
+        self.state = out.state;
         self.cone = Some(ViewCone {
             eye: cam.eye,
             yaw: cam.yaw,
             pitch: cam.pitch,
-            left: (half_h + m + (-ty).max(0.0)).min(PI),
-            right: (half_h + m + ty.max(0.0)).min(PI),
-            up: (half_v + m + tp.max(0.0)).min(PI),
-            down: (half_v + m + (-tp).max(0.0)).min(PI),
-            half_h,
-            t: self.last.map(|l| l.0).unwrap_or(t).max(t),
-            hold_s: c.hold_s as f64,
+            left: out.left,
+            right: out.right,
+            up: out.up,
+            down: out.down,
+            half_h: out.half_h,
+            t: self.state.t.max(t),
+            hold_s: self.config.hold_s as f64,
             blind: false,
         });
     }
@@ -257,11 +292,17 @@ impl ViewTracker {
     /// The last frame's cone (None: view detail off; a blind cone, which sees
     /// nothing, before the first camera).
     pub fn cone(&self) -> Option<ViewCone> {
+        // A worker may read a completed view but cannot enter the module.
+        // With no play-thread observation, keep the ordinary radial requests.
+        #[cfg(eo_resident_host)]
+        if self.cone.is_none() && PREDICTOR.get().is_none() {
+            return None;
+        }
         if self.config.enabled { Some(self.cone.unwrap_or_else(ViewCone::blind)) } else { None }
     }
 
     pub fn rates(&self) -> (f32, f32) {
-        (self.yaw_rate, self.pitch_rate)
+        (self.state.yaw_rate, self.state.pitch_rate)
     }
 }
 
@@ -302,7 +343,39 @@ mod tests {
     use super::*;
 
     fn cam(yaw_deg: f32) -> Camera {
+        #[cfg(eo_resident_host)]
+        install_predictor(predict::predict);
         Camera::new(Vec3::new(0.0, 1.7, 0.0), yaw_deg.to_radians(), 0.0, 16.0 / 9.0)
+    }
+
+    #[cfg(eo_resident_host)]
+    #[test]
+    fn only_the_owner_advances_the_tracker_and_a_new_predictor_resumes_it() {
+        let mut tracker = ViewTracker::new(ViewDetailConfig::on());
+        let (a, b) = (cam(0.), cam(10.));
+        tracker.observe_at(&a, 1.);
+        tracker.observe_at(&b, 1.02);
+        let held = tracker.state;
+        assert!(held.yaw_rate > 0.);
+        let previous_right = tracker.cone().unwrap().right;
+        let mut tracker = std::thread::spawn(move || {
+            let unstaged = ViewTracker::new(ViewDetailConfig::on());
+            assert!(unstaged.cone().is_none());
+            tracker.observe_at(&a, 2.);
+            assert_eq!(tracker.clock(), 1.02);
+            assert_eq!(tracker.state, held);
+            assert_eq!(tracker.cone().unwrap().right, previous_right);
+            tracker
+        }).join().unwrap();
+        install_predictor(|input| {
+            assert!(input.state.yaw_rate > 0.);
+            predict::predict(&abi::ViewInput { predict_s: 0., ..*input })
+        });
+        tracker.observe_at(&b, 1.04);
+        let cone = tracker.cone().unwrap();
+        assert_eq!(cone.right, cone.left);
+        assert!(cone.right < previous_right);
+        assert!(tracker.rates().0 > 0. && tracker.rates().0 < held.yaw_rate);
     }
 
     fn unit(x: f32, z: f32) -> (Vec3, Vec3) {

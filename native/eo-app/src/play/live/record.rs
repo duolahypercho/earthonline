@@ -178,8 +178,18 @@ impl Capture {
         }
     }
 
+    fn check_unconsumed_slot(&mut self) -> bool {
+        if self.slot.take().is_some() && self.end.is_none() && self.ticket.mode == Mode::Step {
+            self.fail("step recording missed a frame before capture");
+            return true;
+        }
+        false
+    }
+
     fn prepare(&mut self, d: &wgpu::Device, dt: f64, frozen: bool) -> Option<f64> {
-        self.slot = None;
+        if self.check_unconsumed_slot() {
+            return Some(dt);
+        }
         if self.end.is_some() {
             return Some(dt);
         }
@@ -306,6 +316,10 @@ pub(super) struct Recorder {
 impl Recorder {
     pub(super) fn busy(&self) -> bool {
         self.active.is_some()
+    }
+
+    pub(super) fn has_pending(&self) -> bool {
+        self.busy() || !self.queue.is_empty() || self.draining.is_some()
     }
 
     pub(super) fn new(home: PathBuf, allow_step: bool) -> Self {

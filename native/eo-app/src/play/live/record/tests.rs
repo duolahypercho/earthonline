@@ -130,3 +130,51 @@ fn agents_can_only_see_and_withdraw_their_own_recordings() -> Result<()> {
     assert_eq!(call(&mut r, "b", Operation::Stop)?["state"], "cancelled");
     Ok(())
 }
+
+#[test]
+fn step_recording_fails_when_prepared_slot_is_not_captured() -> Result<()> {
+    let mut r = Recorder::new(PathBuf::new(), true);
+    r.command(
+        "step",
+        Operation::Start,
+        Some(Source::Window),
+        Some(Mode::Step),
+        Some(1),
+        None,
+        None,
+    )?;
+    r.advance_queue();
+    {
+        let c = r.active.as_mut().unwrap();
+        c.slot = Some(0);
+        assert!(c.check_unconsumed_slot());
+        assert!(c.slot.is_none());
+    }
+    let status = r.status("step")?;
+    assert_eq!(status["state"], "error");
+    assert!(
+        status["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("missed a frame"))
+    );
+
+    let mut live_r = Recorder::new(PathBuf::new(), true);
+    live_r.command(
+        "live",
+        Operation::Start,
+        Some(Source::Window),
+        Some(Mode::Live),
+        Some(1),
+        None,
+        None,
+    )?;
+    live_r.advance_queue();
+    {
+        let c = live_r.active.as_mut().unwrap();
+        c.slot = Some(0);
+        assert!(!c.check_unconsumed_slot());
+        assert!(c.slot.is_none());
+    }
+    assert_eq!(live_r.status("live")?["state"], "recording");
+    Ok(())
+}

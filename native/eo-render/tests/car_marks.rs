@@ -225,9 +225,24 @@ fn car_marks_draw_on_the_cars() {
 const STRIKER_PAINT: u32 = 0xffe2_e4e6;
 const PARKED_PAINT: u32 = 0xff5c_3a22;
 
+/// The middle of a windscreen's web on the model (agents_marks.wgsl `ag_mk_glass`: over the
+/// crush at `hit_x`, 0.3 m below the glass's top), on its glass ahead of the B-pillar.
+fn screen_point(lib: &Library, model: u32, hit_x: f32) -> Vec3 {
+    use eo_agents::automotive::glass;
+    let fr = glass::frames(lib, glass::FrameRules::from_records().unwrap())[model as usize];
+    let (x, y) = ((hit_x * 0.6).clamp(-0.45, 0.45), fr[1] - 0.3);
+    let m = &lib.models[model as usize];
+    let mesh = &lib.meshes[m.meshes[0] as usize];
+    let tris = &lib.indices[mesh.glass_first as usize..(mesh.glass_first + mesh.glass_count) as usize];
+    let near: Vec<f32> = tris.iter().map(|&i| lib.vertices[(mesh.base_vertex + i as i32) as usize].pos).filter(|p| p[2] > fr[0] && (p[1] - y).abs() < 0.12 && (p[0] - x).abs() < 0.45).map(|p| p[2]).collect();
+    let z = if near.is_empty() { fr[0] + 0.9 } else { near.iter().sum::<f32>() / near.len() as f32 };
+    Vec3::new(x, y, z)
+}
+
 /// (evidence) eo-player's crash fixture as eo-app draws it (`EO_CAR_MARKS_BLOCKS`): each car's
 /// marks and dents on the studio sedan, on and off, from 4, 15 and 50 m (a three-quarter view
-/// of the hit), by day, and from 4 m by night, into `EO_CAR_MARKS_SAVE`. Nothing without both.
+/// of the hit), by day, and from 4 m by night, and a cracked windscreen from 4 m by day and by
+/// night, into `EO_CAR_MARKS_SAVE`. Nothing without both.
 #[test]
 fn car_marks_fixture_pictures() {
     let (Ok(json), Ok(dir)) = (std::env::var("EO_CAR_MARKS_BLOCKS"), std::env::var("EO_CAR_MARKS_SAVE")) else {
@@ -287,6 +302,9 @@ fn car_marks_fixture_pictures() {
         let at = Vec3::from(hit.point);
         let out = -Vec3::from(hit.dir).with_y(0.0).normalize_or(Vec3::Z);
         let round = Quat::from_rotation_y(35f32.to_radians()) * out;
+        // a front crush that cracks the windscreen (`AG_MK_SCREEN_J`'s least, pushed back): its
+        // web seen from 4 m ahead, to one side and above, by day and by night
+        let screen = marks.iter().find(|m| m.kind == MARK_DENT && m.energy_j >= 15_000.0 && -Vec3::from(m.dir).normalize_or_zero().z > 0.5).map(|m| screen_point(lib, model, m.point[0]));
         let mut drawn = 0;
         for (state, b) in states {
             if state == "dent" && b.is_none() {
@@ -295,9 +313,17 @@ fn car_marks_fixture_pictures() {
             // (a renderer of its own each: the same frames' jitter and history for each state)
             studio(&ctx, lib, look, &mut |r| {
                 set_cars(&ctx, r, look, &[(agent, b.clone())], 0);
-                for (view, dist, up, hour) in [("4m", 4.0f32, 0.6f32, 15.5f64), ("15m", 15.0, 2.5, 15.5), ("50m", 50.0, 6.0, 15.5), ("4m-night", 4.0, 0.6, 21.5)] {
-                    let eye = at + round * dist + Vec3::Y * up;
-                    let d = at - eye;
+                let mut views: Vec<(String, Vec3, Vec3, f64)> = [("4m", 4.0f32, 0.6f32, 15.5f64), ("15m", 15.0, 2.5, 15.5), ("50m", 50.0, 6.0, 15.5), ("4m-night", 4.0, 0.6, 21.5)]
+                    .into_iter()
+                    .map(|(view, dist, up, hour)| (view.to_owned(), at, at + round * dist + Vec3::Y * up, hour))
+                    .collect();
+                if let Some(p) = screen {
+                    let eye = p + Vec3::new(0.35, 0.55, 1.0).normalize() * 4.0;
+                    views.push(("screen-4m".to_owned(), p, eye, 15.5));
+                    views.push(("screen-4m-night".to_owned(), p, eye, 21.5));
+                }
+                for (view, look_at, eye, hour) in views {
+                    let d = look_at - eye;
                     let cam = Camera::new(eye, d.x.atan2(-d.z), (d.y / d.length()).asin(), w as f32 / h as f32);
                     let shot = shoot(&ctx, r, look, &cam, (w, h), hour, 8);
                     save(&format!("{name}-{view}-{state}.png"), &shot.1);

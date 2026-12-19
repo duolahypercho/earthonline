@@ -3354,6 +3354,13 @@ pub(crate) fn library_features(lib: &Library) -> eo_render::look::ShaderFeatures
 }
 
 impl AgentRuntime {
+    #[cfg(eo_resident_host)]
+    pub(crate) fn exchange_prediction(&mut self, state: crate::play::resident::world_abi::WorldSnapshot)
+        -> crate::play::resident::world_abi::WorldSnapshot
+    {
+        self.footing.as_mut().map_or_else(Default::default, |f| f.exchange_prediction(state))
+    }
+
     /// What the runtime sets on a new agent renderer: the heroes' budget, the bores' pipelines.
     pub(crate) fn dress_gpu(&self, a: &eo_render::agents::AgentsGpu) {
         if self.opts.npc.any_hero() {

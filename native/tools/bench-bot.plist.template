@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- The bench bot's launchd agent. `python3 native/tools/bench_bot.py install` fills in the
+<!-- The bench bot's launchd agent. `tools/one_engine.sh bench install` fills in the
      placeholders, writes it to ~/Library/LaunchAgents/{{LABEL}}.plist and loads it.
      launchd never starts a second copy while a tick runs; the bot's own lock covers
      ticks started by hand. -->

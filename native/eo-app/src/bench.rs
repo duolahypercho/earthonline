@@ -528,8 +528,28 @@ const OVERVIEW_ALTITUDE_M: f32 = 18000.0;
 /// (back-to-back frames of ~1.5-3 ms against 16.7 ms positions).
 const REALTIME_FRAME_CAP: usize = 16;
 
-/// Frames per timestamp query set (a set holds at most 4096 queries).
-const TS_FRAMES: usize = (4096 / QUERIES_PER_FRAME) as usize;
+/// All timestamp sets roll over together. The busiest set determines the batch size.
+const fn timestamp_frames(frame: u32, lighting: u32, props: u32) -> usize {
+    let busiest = if frame > lighting { frame } else { lighting };
+    let busiest = if props > busiest { props } else { busiest };
+    (wgpu::QUERY_SET_MAX_QUERIES / busiest) as usize
+}
+
+const TS_FRAMES: usize = timestamp_frames(
+    QUERIES_PER_FRAME,
+    eo_render::lighting::QUERIES_PER_FRAME,
+    eo_render::props::QUERIES_PER_FRAME,
+);
+
+#[test]
+fn timestamp_batches_fit_each_gpu_query_set() {
+    for (frame, lighting, props) in [(42, 46, 6), (46, 42, 6), (42, 42, 48)] {
+        let batch = timestamp_frames(frame, lighting, props) as u32;
+        let peak = frame.max(lighting).max(props);
+        assert!(batch > 0 && batch * peak <= wgpu::QUERY_SET_MAX_QUERIES);
+        assert!((batch + 1) * peak > wgpu::QUERY_SET_MAX_QUERIES);
+    }
+}
 
 /// Timestamp query sets per path, used in turn: each is resolved as soon as
 /// its `TS_FRAMES` frames have finished on the GPU, then reused. Metal keeps at most 32 sets

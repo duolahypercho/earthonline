@@ -127,7 +127,7 @@ impl<'a> MaterialCooker<'a> {
         }
     }
 
-    fn cook_mesh(&mut self, tag: &str, mesh: ParkAssetMesh, thin_sheet: bool) -> LoadedAsset {
+    fn cook_mesh(&mut self, tag: &str, mut mesh: ParkAssetMesh, thin_sheet: bool) -> LoadedAsset {
         let mut materials = Vec::with_capacity(mesh.materials.len());
         let mut double_sided = Vec::with_capacity(mesh.materials.len());
         let mut uses_uv0 = false;
@@ -148,6 +148,9 @@ impl<'a> MaterialCooker<'a> {
                 mesh.missing_uv_primitives
             );
         }
+        // The registered layers and material IDs now own everything the renderer
+        // needs. Don't retain the full decoded source images on every variant.
+        mesh.materials.clear();
         LoadedAsset {
             mesh,
             materials,
@@ -386,9 +389,16 @@ fn load_cc0_nodes(
     if !park_models::asset_available(root, slot) {
         return Vec::new();
     }
+    let variants = match park_models::load_park_model_nodes(root, slot, nodes, true) {
+        Ok(variants) => variants,
+        Err(e) => {
+            eprintln!("park aaa assets: CC0 slot '{slot}' failed ({e:#}); falling back to procedural");
+            return Vec::new();
+        }
+    };
     let mut out = Vec::with_capacity(nodes.len());
-    for &node in nodes {
-        match park_models::load_park_model_node(root, slot, node, true) {
+    for (&node, variant) in nodes.iter().zip(variants) {
+        match variant {
             Ok(mesh) if !mesh.positions.is_empty() => {
                 out.push(cooker.cook_mesh(&format!("cc0/{slot}/{node}"), mesh, thin_sheet));
             }

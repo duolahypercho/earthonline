@@ -42,6 +42,23 @@ fn bare(t: TokenStream) -> String {
     out
 }
 
+// Access and the last comma of a field list do not affect its layout.
+// Normalize just those AST nodes. In a nested type, (T,) and (T) differ.
+fn field_list(fields: &mut syn::punctuated::Punctuated<syn::Field, syn::Token![,]>) {
+    fields.pop_punct();
+    for f in fields {
+        f.vis = syn::Visibility::Inherited;
+    }
+}
+
+fn fields(fields: &mut syn::Fields) {
+    match fields {
+        syn::Fields::Named(f) => field_list(&mut f.named),
+        syn::Fields::Unnamed(f) => field_list(&mut f.unnamed),
+        syn::Fields::Unit => {}
+    }
+}
+
 #[derive(Default)]
 struct Items {
     /// what, name and which one of that name: its definition
@@ -109,22 +126,38 @@ impl<'a> Visit<'a> for Items {
         }
     }
     fn visit_item_struct(&mut self, i: &'a syn::ItemStruct) {
-        self.put("struct", i.ident.to_string(), bare(i.to_token_stream()));
+        let mut t = i.clone();
+        t.vis = syn::Visibility::Inherited;
+        fields(&mut t.fields);
+        self.put("struct", i.ident.to_string(), bare(t.to_token_stream()));
         self.typed(|s| syn::visit::visit_item_struct(s, i));
     }
     fn visit_item_enum(&mut self, i: &'a syn::ItemEnum) {
-        self.put("enum", i.ident.to_string(), bare(i.to_token_stream()));
+        let mut t = i.clone();
+        t.vis = syn::Visibility::Inherited;
+        t.variants.pop_punct();
+        for v in &mut t.variants {
+            fields(&mut v.fields);
+        }
+        self.put("enum", i.ident.to_string(), bare(t.to_token_stream()));
         self.typed(|s| syn::visit::visit_item_enum(s, i));
     }
     fn visit_item_union(&mut self, i: &'a syn::ItemUnion) {
-        self.put("union", i.ident.to_string(), bare(i.to_token_stream()));
+        let mut t = i.clone();
+        t.vis = syn::Visibility::Inherited;
+        field_list(&mut t.fields.named);
+        self.put("union", i.ident.to_string(), bare(t.to_token_stream()));
+        self.typed(|s| syn::visit::visit_item_union(s, i));
     }
     fn visit_item_type(&mut self, i: &'a syn::ItemType) {
-        self.put("type", i.ident.to_string(), bare(i.to_token_stream()));
+        let mut t = i.clone();
+        t.vis = syn::Visibility::Inherited;
+        self.put("type", i.ident.to_string(), bare(t.to_token_stream()));
         self.typed(|s| syn::visit::visit_item_type(s, i));
     }
     fn visit_item_trait(&mut self, i: &'a syn::ItemTrait) {
         let mut t = i.clone();
+        t.vis = syn::Visibility::Inherited;
         for x in &mut t.items {
             if let syn::TraitItem::Fn(f) = x {
                 f.default = None;
@@ -221,6 +254,16 @@ pub fn manifests(native: &Path) -> Result<Vec<PathBuf>> {
 
 /// Why the change from `before` to `after` (two workspaces) needs a restart; empty when it does not.
 pub fn reasons(before: &Path, after: &Path) -> Result<Vec<String>> {
+    host_reasons(before, after, false)
+}
+
+pub fn host_reasons(before: &Path, after: &Path, resident: bool) -> Result<Vec<String>> {
+    // Only these compilation units live exclusively in the separate library.
+    // A change to the host/ABI itself must never rewrite a loaded dispatcher.
+    let host_file = |p: &PathBuf| !resident || !matches!(p.to_str(),
+        Some("eo-app/src/play/resident/kernel.rs" | "eo-app/src/play/resident/camera.rs" |
+             "eo-app/src/play/resident/gameplay.rs" | "eo-app/src/play/resident/world.rs" |
+             "eo-player/src/momentum/physics.rs" | "eo-render/src/view_detail/predict.rs"));
     let mut why = vec![];
     for f in manifests(after)? {
         if std::fs::read(after.join(&f))? != std::fs::read(before.join(&f)).unwrap_or_default() {
@@ -228,10 +271,15 @@ pub fn reasons(before: &Path, after: &Path) -> Result<Vec<String>> {
         }
     }
     let mut consts: BTreeSet<String> = BTreeSet::new();
-    for file in sources(after)? {
+    for file in sources(after)?.into_iter().filter(host_file) {
         let new = std::fs::read_to_string(after.join(&file))?;
         let Ok(old) = std::fs::read_to_string(before.join(&file)) else { continue };
         if old == new {
+            continue;
+        }
+        if resident && ((file.starts_with("eo-app/src/play/resident") && !file.ends_with("tests.rs")) ||
+            matches!(file.to_str(), Some("eo-player/src/momentum/abi.rs" | "eo-render/src/view_detail/abi.rs"))) {
+            why.push(format!("{} belongs to the persistent host", file.display()));
             continue;
         }
         if file.ends_with("build.rs") {
@@ -256,7 +304,7 @@ pub fn reasons(before: &Path, after: &Path) -> Result<Vec<String>> {
     if !consts.is_empty() {
         // (a constant that is the length of an array in a type, also through another constant)
         let mut all = vec![];
-        for file in sources(after)? {
+        for file in sources(after)?.into_iter().filter(host_file) {
             all.push(items(&std::fs::read_to_string(after.join(&file))?, &file)?);
         }
         let mut lengths: BTreeSet<String> = all.iter().flat_map(|i| i.lengths.iter().cloned()).collect();
@@ -306,5 +354,33 @@ mod tests {
         assert_eq!(why(base, &base.replace("M: usize = 2", "M: usize = 3")), ["const M changed and is a length in a type"]);
         assert_eq!(why(base, &base.replace("T: u32", "T: u64")), ["static T changed (x/src/lib.rs)"]);
         assert_eq!(why(base, &base.replace("fn q(&self)", "fn p(&self); fn q(&self)")), ["trait Q changed (x/src/lib.rs)"]);
+    }
+
+    #[test]
+    fn visibility_and_optional_field_commas_work_in_both_directions() {
+        let a = "pub struct S { a: u32 } struct T(pub u8); pub enum E { X(u8), Y { z: u32 } }
+                 union U { x: u32 } pub type A = (u32,); trait Q { fn f(&self); }";
+        let b = "struct S { pub(crate) a: u32, } pub struct T(u8,); enum E { X(u8,), Y { z: u32, }, }
+                 pub union U { pub x: u32, } type A = (u32,); pub trait Q { fn f(&self); }";
+        assert!(why(a, b).is_empty());
+        assert!(why(b, a).is_empty());
+    }
+
+    #[test]
+    fn visibility_edits_do_not_hide_layout_changes() {
+        for (old, new) in [
+            ("struct S { a: u8, b: u8 }", "pub struct S { b: u8, a: u8, }"),
+            ("struct S(u8);", "struct S(pub u16,);"),
+            ("#[repr(C)] struct S(u32);", "#[repr(packed)] pub struct S(u32,);"),
+            ("struct S(u32);", r#"pub struct S(#[cfg(feature = "x")] u32,);"#),
+            ("enum E { A = 1 }", "pub enum E { A = 2, }"),
+            ("enum E { A((u8,)) }", "pub enum E { A((u8),), }"),
+            ("union U { x: u8 }", "union U { pub x: u32, }"),
+            ("union U { x: [u8; N] } const N: usize = 1;", "pub union U { x: [u8; N], } const N: usize = 2;"),
+            ("type A = (u8,);", "pub type A = (u8);"),
+            ("trait Q { fn f(&self); }", "pub trait Q { fn f(&mut self); }"),
+        ] {
+            assert!(!why(old, new).is_empty(), "{old} -> {new}");
+        }
     }
 }

@@ -98,6 +98,11 @@ impl PaintEditor {
         if let Some(slot) = self.saved.get_mut(i) {
             *slot = None;
         }
+        if let Some(garage) = &mut self.garage
+            && let Some(key) = garage.keys.get_mut(i)
+        {
+            *key = None;
+        }
         if self.preview.as_ref().is_some_and(|p| p.index == i) {
             self.preview = None;
         }
@@ -482,5 +487,35 @@ mod tests {
         game.take("--no-vehicle-materials", None).unwrap();
         assert!(!game.vehicle_materials);
         assert!(PlayerVisual::with_paint(&game).paint.get(0).is_none());
+    }
+    #[test]
+    fn automotive_reset_clears_garage_key_for_rebound_vehicle() {
+        let path = std::env::temp_dir().join(format!("eo-paint-reset-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut e = PaintEditor {
+            garage: Some(Garage::open(path.clone())),
+            ..Default::default()
+        };
+        let first = PaintChoice::preset(1);
+        e.bind(0, "garage/sedan/0/0".into());
+        e.begin(0, first);
+        e.key(Enter);
+        // Overriding slot 0 with another car must clear its garage key so a new
+        // save does not overwrite the previous car's saved finish.
+        e.reset(0);
+        assert_eq!(e.garage.as_ref().unwrap().keys[0], None);
+        e.bind(0, "garage/compactHatch/1/0".into());
+        let second = PaintChoice::preset(4);
+        e.begin(0, second);
+        e.key(Enter);
+        let mut reload = PaintEditor {
+            garage: Some(Garage::open(path.clone())),
+            ..Default::default()
+        };
+        reload.bind(0, "garage/sedan/0/0".into());
+        reload.bind(1, "garage/compactHatch/1/0".into());
+        assert_eq!(reload.get(0), Some(first));
+        assert_eq!(reload.get(1), Some(second));
+        let _ = std::fs::remove_file(&path);
     }
 }

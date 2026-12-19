@@ -115,9 +115,18 @@ and competes with other sessions. While you work, use the one shared live
 game over the earth-performance MCP
 ([guide](native/tools/earth_perf/README.md)) instead of a launch per edit:
 
-- If `earth_status` answers, a game is already running: use it. Never
-  start a second one. If none answers and you need one, start it once
-  from `native/`: `python3 -I tools/earth_perf_mcp.py --offscreen --play --devlogs --no-audio`.
+- Use the running game if `earth_status` answers. Never start a second one.
+  From `native/`, `tools/one_engine.sh status` shows the shared checkout,
+  worktrees, rejected edits and measurements. If the engine is offline and
+  you need it, run `tools/one_engine.sh` once (`--hidden` for offscreen).
+- Edit in your own worktree. The shared engine automatically merges compatible
+  saves and benchmarks each worktree and the combination. Check
+  `earth_sync_status` or the status command for skipped files and conflicts.
+  Leave the managed checkout to the watcher. See the
+  [sync guide](native/tools/earth_perf/README.md#automatic-worktree-sync).
+- A Rust layout change can restart the shared game automatically. During
+  `restarting`, let the supervisor restore the scene. When it returns,
+  refresh the scene revision and any private preview generations.
 - Shaders listed in `earth_features` under `hot_reload.shaders`, GLBs and
   4K maps: `earth_watch` them from your worktree, save, read
   `earth_preview_status`, then look with `earth_preview_frame`. No build,

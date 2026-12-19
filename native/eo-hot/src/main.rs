@@ -115,6 +115,29 @@ fn starts_up(names: &[String]) -> Vec<String> {
     out
 }
 
+/// The shared checkout journals the complete set of inputs before it writes
+/// any files. Unknown callers, missing journals and mixed shader saves use
+/// the full GPU rebuild. This never overrides the layout guard.
+fn reuse_pipelines(dir: &Path, native: &Path) -> bool {
+    let Some(home) = dir.parent() else { return false };
+    if native != home.join("sync/engine/native") {
+        return false;
+    }
+    let Some(record) = std::fs::read(home.join("sync/transaction.json")).ok()
+        .and_then(|s| serde_json::from_slice::<Value>(&s).ok()) else { return false };
+    let Some(paths) = record["paths"].as_object() else { return false };
+    // Only crates outside eo-render's dependency graph can opt out.
+    !paths.is_empty() && paths.keys().all(|path| {
+        let mut parts = path.split('/');
+        parts.next() == Some("native")
+            && matches!(parts.next(), Some("eo-app" | "eo-player" | "eo-audio" | "eo-net" | "eo-server" | "eo-ui"))
+            && parts.next() == Some("src")
+            && !path.starts_with("native/eo-app/src/bench")
+            && !parts.any(|p| matches!(p, "" | "." | ".."))
+            && path.ends_with(".rs")
+    })
+}
+
 /// `<dir>/running` is the program file the process was started from (its addresses), `<dir>/base` the
 /// build its code is at now, `<dir>/room.json` the memory it reserved, `<dir>/names.json` where
 /// earlier swaps put things. Writes `<dir>/swap.bin` and `<dir>/swap.json`, or says why not.
@@ -123,13 +146,13 @@ fn make(dir: &Path, program: &Path, native: &Path, side: Option<&Path>) -> Resul
     let t = std::time::Instant::now();
     let say = |v: Value| println!("{v}");
     let base = dir.join("base");
-    let why = guard::reasons(&base.join("source"), native)?;
+    let read = |p: PathBuf| -> Result<Value> { Ok(serde_json::from_str(&std::fs::read_to_string(&p).with_context(|| p.display().to_string())?)?) };
+    let room = read(dir.join("room.json"))?;
+    let why = guard::host_reasons(&base.join("source"), native, room["resident"] == true)?;
     if !why.is_empty() {
         say(json!({ "state": "needs a restart", "why": why }));
         return Ok(());
     }
-    let read = |p: PathBuf| -> Result<Value> { Ok(serde_json::from_str(&std::fs::read_to_string(&p).with_context(|| p.display().to_string())?)?) };
-    let room = read(dir.join("room.json"))?;
     let n = |k: &str| room[k].as_u64().with_context(|| format!("room.json: {k}"));
     let slide = room["slide"].as_i64().context("room.json: slide")?;
     let place = link::Room { at: n("at")?, len: n("len")?, used: n("used")?, island: n("island")?, island_len: n("island_len")?, island_used: n("island_used")? };
@@ -279,6 +302,7 @@ fn make(dir: &Path, program: &Path, native: &Path, side: Option<&Path>) -> Resul
     // what each old function starts with, so the loader can tell a wrong address before it writes
     let branches: Vec<Value> = swap.branches.iter().map(|(at, to, k)| json!([at, to, was.word(at.wrapping_add_signed(-slide)), k])).collect();
     let v = json!({
+        "reuse_pipelines": reuse_pipelines(dir, native),
         "id": id, "pid": room["pid"], "bytes": "swap.bin", "blocks": blocks, "island": island, "imports": swap.imports, "branches": branches,
         "frames": [swap.code.0, swap.code.1, swap.frames.0, swap.frames.1], "what": what,
         "marks": swap.marks, "functions": swap.branched.iter().map(|n| link::pretty(n)).collect::<Vec<_>>(),
@@ -289,4 +313,28 @@ fn make(dir: &Path, program: &Path, native: &Path, side: Option<&Path>) -> Resul
         "what": what, "notes": swap.notes, "seconds": (t.elapsed().as_secs_f64() * 10.0).round() / 10.0,
     }));
     Ok(())
+}
+
+#[test]
+fn only_a_complete_cpu_transaction_can_keep_pipelines() {
+    let home = std::env::temp_dir().join(format!("eo-cpu-transaction-{}", std::process::id()));
+    let dir = home.join("hot");
+    let native = home.join("sync/engine/native");
+    let journal = home.join("sync/transaction.json");
+    std::fs::create_dir_all(&native).unwrap();
+    assert!(!reuse_pipelines(&dir, &native));
+    let write = |record: Value| std::fs::write(&journal, record.to_string()).unwrap();
+    write(json!({"paths": {}}));
+    assert!(!reuse_pipelines(&dir, &native));
+    let cpu = "native/eo-app/src/play/live.rs";
+    write(json!({"paths": {cpu: ["a","b"], "native/eo-player/src/input.rs": ["x","y"]}}));
+    assert!(reuse_pipelines(&dir, &native));
+    assert!(!reuse_pipelines(&dir, &home.join("other/native")));
+    for file in ["native/eo-render/src/lib.rs", "native/eo-render/src/look_post.wgsl",
+                 "native/eo-app/src/bench/lab.rs", "native/eo-app/src/test.wgsl",
+                 "native/eo-sim/src/lib.rs", "native/eo-app/Cargo.toml", "native/new/src/lib.rs"] {
+        write(json!({"paths": {cpu: ["a","b"], file: ["c","d"]}}));
+        assert!(!reuse_pipelines(&dir, &native), "{file}");
+    }
+    std::fs::remove_dir_all(home).unwrap();
 }

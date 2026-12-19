@@ -1,0 +1,204 @@
+"""Live rebuild handoff, including failure recovery, without a second game."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch, Mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import earth_perf_mcp as mcp
+from earth_perf import ab, discovery, game, hot, monitor, restart, sync
+
+RUST = "native/eo-render/src/lib.rs"
+SKY = "native/eo-render/src/sky.wgsl"
+OK = subprocess.CompletedProcess([], 0)
+PLAYER = dict(feet=[1, 2, 3], yaw=1.2, pitch=.1, mode="OnFoot")
+
+
+class Restarts(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        self.state = self.home / "sync"
+        self.tree = self.state / "engine"
+        self.source = self.tree / "native"
+        self.program = hot.program(self.source)
+        self.program.parent.mkdir(parents=True)
+        (self.tree / RUST).parent.mkdir(parents=True)
+        (self.tree / RUST).write_bytes(b"old")
+        (self.tree / SKY).write_bytes(b"sky")
+        self.host = game.Supervisor(self.home, self.program, [], {}, False)
+        self.host.proc = Mock(pid=os.getpid())
+        self.host.proc.poll.return_value = None
+        (self.home / "ab").mkdir()
+        self.launch("one")
+        self.scene = dict(player=PLAYER, camera={"forward": [0, 0, -1]}, values={
+            "paused": True, "hour": 18.5, "weather": "rain", "fov": 68,
+            "object.demo": {"asset": "vehicle/sedan", "position": [7, 8, 9]},
+            "light.lamp": {"position": [1, 3, 2], "candela": 120, "kelvin": 3000, "range": 12},
+        }, revision="before")
+
+    def launch(self, value):
+        self.host.launch = value
+        sync.save(self.home / "launch.json", dict(launch=value, supervised=True, sync_restart=True,
+                                                  supervisor_pid=os.getpid(), pid=os.getpid()))
+        sync.save(self.home / "ab/status.json", dict(host="live game", state="idle", job=None,
+                                                     source=str(self.source), pid=os.getpid()))
+
+    def test_recreate_missing_objects_lights_and_more_than_one_batch(self):
+        snap = game.save_scene(self.home, self.scene, True)
+        self.scene["values"].update({f"object.test{i}": {"x": i} for i in range(90)})
+        values, revisions, frames = {"hour": 8}, [], []
+
+        def ask(name, args, _):
+            if name == "earth_apply":
+                self.assertEqual(args["revision"], f"r{len(revisions)}")
+                self.assertLessEqual(len(args["changes"]), 64)
+                revisions.append(args["revision"])
+                values.update(args["changes"])
+            elif name == "earth_frame":
+                frames.append(len(values))
+            return dict(values=values, revision=f"r{len(revisions)}", player=PLAYER)
+
+        with patch.object(self.host, "ask", ask), patch.object(hot, "ready", return_value=True):
+            restored, changed = self.host.restore(snap)
+        self.assertEqual(restored["values"], self.scene["values"])
+        self.assertEqual(len(revisions), 2)
+        self.assertEqual(frames, [changed])
+        self.assertEqual(snap["player"], PLAYER)
+
+    def test_restored_frame_must_match_the_scene_and_pose(self):
+        snap = game.save_scene(self.home, self.scene, True)
+        game.verify_scene(snap, dict(self.scene, values=dict(self.scene["values"], hour=18.5001)))
+        game.verify_scene(dict(snap, values={"hour": 23.999}), dict(self.scene, values={"hour": 0.001}))
+        for change in (dict(values=dict(self.scene["values"], weather="clear")),
+                       dict(values=dict(self.scene["values"], hour=12)),
+                       dict(player=dict(PLAYER, feet=[0, 0, 0])),
+                       dict(player=dict(PLAYER, pitch=0.3)),
+                       dict(player=dict(PLAYER, first_person=True))):
+            with self.assertRaisesRegex(ValueError, "not restored"):
+                game.verify_scene(snap, {**self.scene, **change})
+
+    def test_no_shutdown_if_player_state_cannot_be_recreated(self):
+        for extra in ({"recording": True}, {"frozen": True}, {"restart_blocked": "lift ride"},
+                      {"player": dict(PLAYER, mode="Driving")}, {"player": dict(PLAYER, activated=1)}):
+            with self.assertRaises(restart.Deferred):
+                game.save_scene(self.home, {**self.scene, **extra}, automatic=True)
+        self.assertFalse(self.host.snapshot.exists())
+
+    def test_reject_stale_request_and_incomplete_snapshot_before_stopping(self):
+        with self.assertRaises(ValueError):
+            game.save_scene(self.home, dict(self.scene, player={"mode": "OnFoot"}), automatic=True)
+        sync.save(self.state / "restart.request", dict(token="obsolete", launch="never", reason="test"))
+        restart.serve(self.host)
+        self.host.proc.terminate.assert_not_called()
+        self.assertEqual(json.loads((self.state / "restart.result").read_text())["state"], "failed")
+
+    def test_live_edits_cannot_be_acknowledged_during_scene_transfer(self):
+        (self.state / "restart.active").touch()
+        with patch.object(game, "request") as send, self.assertRaisesRegex(ValueError, "Restoring"):
+            mcp.call(None, self.home, "a" * 32, "earth_apply",
+                     dict(revision="old", request="set-hour", changes={"hour": 13}))
+        send.assert_not_called()
+
+    def run_sync(self, fail=False, busy=False):
+        engine = sync.Integration(self.home, "pinned")
+        engine.originals = {RUST: b"old", SKY: b"sky"}
+        engine.layers = {"sky": discovery.Snapshot("sky", "pinned", {SKY: (b"sky", b"stars")})}
+        engine.live = {SKY: b"stars"}
+        (self.tree / SKY).write_bytes(b"stars")
+        engine.checkpoint(engine.layers)
+        layers = dict(engine.layers, city=discovery.Snapshot("city", "pinned", {RUST: (b"old", b"new")}))
+        self.watcher = monitor.Monitor(engine, ["kit_street"])
+        self.watcher.observed = layers
+        responses = []
+        if busy:
+            self.scene["recording"] = True
+
+        def restore(snap):
+            self.assertTrue((self.home / "ab/hold").exists())
+            self.assertEqual(snap["values"], self.scene["values"])
+            self.assertEqual((self.tree / SKY).read_bytes(), b"stars")
+            responses.append((self.tree / RUST).read_bytes())
+            if fail and len(responses) == 1:
+                raise ValueError("new build did not present a frame")
+            return self.scene, 2
+
+        def start(resume):
+            self.assertTrue(resume)
+            self.launch(f"restored-{len(responses)}")
+
+        # Use the real atomic request/receipt exchange. The server consumes
+        # the request as soon as the writer finishes its rename.
+        save = sync.save
+        def send(path, value):
+            save(path, value)
+            if path.name == "restart.request":
+                restart.serve(self.host)
+
+        with patch.object(sync, "save", send), patch.object(ab, "git", return_value=b"pinned"), \
+             patch.object(hot, "ready", return_value=True), patch.object(hot, "build", return_value=OK) as build, \
+             patch.object(hot, "link", return_value=dict(state="needs a restart", why=["layout"])), \
+             patch.object(self.host, "ask", return_value=self.scene), patch.object(self.host, "start", start), \
+             patch.object(self.host, "restore", restore), patch.object(self.host, "stop") as stop:
+            self.watcher.integrate({"city": layers["city"]})
+        self.assertFalse((self.home / "ab/hold").exists())
+        self.assertFalse(engine.journal.exists())
+        self.assertEqual((self.tree / SKY).read_bytes(), b"stars")
+        return engine, responses, build.call_count, stop.call_count
+
+    def test_restart_retains_another_worktree_and_reuses_completed_build(self):
+        engine, responses, builds, stops = self.run_sync()
+        self.assertEqual((responses, builds, stops), ([b"new"], 1, 1))
+        self.assertEqual(set(engine.layers), {"city", "sky"})
+        self.assertEqual(engine.restart_reason, "layout")
+        self.assertEqual(engine.last_restart["feet_error_m"], 0)
+        self.assertEqual(engine.host[1], "restored-0")
+        self.assertEqual(json.loads(engine.accepted.read_text())["restart_reason"], "layout")
+
+    def test_failed_restore_runs_prior_code_with_first_scene_and_other_work(self):
+        engine, responses, builds, _ = self.run_sync(fail=True)
+        self.assertEqual((responses, builds), ([b"new", b"old"], 2))
+        self.assertEqual((self.tree / RUST).read_bytes(), b"old")
+        self.assertEqual(set(engine.layers), {"sky"})
+        self.assertIn("Restored previous game", self.watcher.rejected["city"])
+
+    def test_recording_does_not_end_and_new_edits_wait(self):
+        engine, responses, _, stops = self.run_sync(busy=True)
+        self.assertEqual((responses, stops), ([], 0))
+        self.assertIn("city", self.watcher.deferred)
+        self.assertEqual(set(engine.layers), {"sky"})
+
+    def test_end_of_recording_retries_with_a_valid_live_actor(self):
+        self.run_sync(busy=True)
+        watcher = self.watcher
+        watcher.next_check = 0
+        def status(home, actor, name, args):
+            self.assertRegex(actor, r"^[0-9a-f]{32}$")
+            self.assertEqual(name, "earth_status")
+            return dict(self.scene, recording=False)
+        with patch.object(game, "request", status), patch.object(watcher.engine, "connect", return_value=False), \
+             patch.object(watcher, "integrate") as integrate:
+            watcher.tick(watcher.observed)
+        self.assertFalse(watcher.deferred)
+        self.assertEqual(list(integrate.call_args.args[0]), ["city"])
+
+    def test_watch_replays_once_per_launch_for_that_actor_only(self):
+        actor = "watch-a"
+        self.addCleanup(mcp.WATCHES.pop, actor, None)
+        self.addCleanup(mcp.LAUNCHES.pop, actor, None)
+        args = dict(worktree=str(self.tree), sources={"shaders": ["sky.wgsl"]})
+        with patch.object(game, "request", side_effect=lambda *a: {}) as req:
+            mcp.call(None, self.home, actor, "earth_watch", args)
+            self.launch("two")
+            for _ in range(2):
+                mcp.call(None, self.home, actor, "earth_preview_status", {})
+            mcp.call(None, self.home, actor, "earth_unwatch", {})
+            self.launch("three")
+            mcp.call(None, self.home, actor, "earth_status", {})
+        watches = [call.args for call in req.call_args_list if call.args[2] == "earth_watch"]
+        self.assertEqual(watches, [(self.home, actor, "earth_watch", args)] * 2)

@@ -14,9 +14,19 @@ import sys
 import time
 from pathlib import Path
 
-import bench_bot
+from . import ab, game, release, reports, store, telemetry
 
-from . import game, reports, store, telemetry
+
+def status(home, live=None):
+    """Describe the shared host and the release schedule independently."""
+    if live is None or live.get("state") == "offline":
+        try:
+            host, source = ab.engine(home)
+        except (ValueError, KeyError, TypeError, OSError):
+            live = live or dict(state="offline", start="Run tools/one_engine.sh from native/")
+        else:
+            live = dict(state="live", game_pid=host["pid"], source=str(source))
+    return dict(live, release=release.summary())
 
 
 def sha256(path):
@@ -55,7 +65,7 @@ def register(db, name, base, new, without, paths, size, compact=False):
     builds = {side: identity(Path(root)) for side, root in roots.items()}
     if not without and builds["base"] == builds["new"]:
         raise ValueError("Select different builds or a switch to disable on the base side")
-    spec = dict(roots=roots, builds=builds, without=without, segments=paths or bench_bot.STANDARD_PATHS,
+    spec = dict(roots=roots, builds=builds, without=without, segments=paths or release.STANDARD_PATHS,
                 size=size, look="play", rounds=2, switches=game.COMPACT if compact else [])
     return store.register(db, name, spec)
 
@@ -84,7 +94,7 @@ def run_case(db, home, job, spec, lock):
         if side == "base" and spec["without"]:
             cmd.append("--" + spec["without"])
         cmd.extend(["--out", str(dest), "--label", label])
-        env = bench_bot.run_env(os.environ, root)
+        env = release.run_env(os.environ, root)
         if spec.get("switches"):
             env["EO_COMPACT_AGENT_PIPELINES"] = "1"
         if os.environ.get("EO_GPU_GATE"):

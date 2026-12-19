@@ -83,6 +83,8 @@ TOOLS = {t["name"]: t for t in (
          capture_frames={"type": "integer", "minimum": 8, "maximum": 600},
          null_test={"type": "boolean", "description": "Allow two equal sides, to see the engine's own noise"}, wait_s=AB_WAIT),
     tool("earth_ab_status", "State or answer of an earth_ab job.", ("wait_s",), job=ID, wait_s=AB_WAIT),
+    tool("earth_sync_status", "Read the shared engine's pinned commit, live worktrees, conflicts, skipped files, live comparisons and PR and nightly release checks."),
+    tool("earth_sync_retry", "Ask the running shared engine to retry blocked changes and repeat the worktree comparisons."),
     tool("earth_benchmark_inventory", "Instant GLB scene counts, material modes and preview buffer estimate. No game or launch slot required. Relative file in the adapter's checkout. Use earth_watch and earth_benchmark_asset for GPU timings.", file=FILE),
     trial("asset", "Time one watched GLB or texture card against an empty pass in the live game. Zero-based model defaults to 0.", model=MODEL),
     trial("selection", "Time watched models together against an empty pass. Defaults to all. Shared geometry and maps count once in memory.",
@@ -168,6 +170,9 @@ def call(db, home, actor, name, args):
     props = schema["properties"]
     if not isinstance(args, dict) or args.keys() - props.keys() or set(schema["required"]) - args.keys():
         raise ValueError("Use only the arguments in the tool schema")
+    if name in ("earth_sync_status", "earth_sync_retry"):
+        from earth_perf import sync_client
+        return sync_client.status(home) if name == "earth_sync_status" else sync_client.retry(home)
     if name.startswith("earth_ab"):
         try:
             wait_s = min(600, max(0, float(args.get("wait_s", 60))))
@@ -192,22 +197,41 @@ def call(db, home, actor, name, args):
             valid = isinstance(value, str) and p["minLength"] <= len(value) <= p["maxLength"]
         if not valid:
             raise ValueError(f"Invalid {key}")
+    if name.startswith("earth_") and (Path(home) / "sync/restart.active").is_file():
+        raise ValueError("Restoring the shared scene. Check earth_sync_status before retrying.")
     if name == "earth_restart":
         return game.request_restart(home, actor)
     if name.startswith("earth_"):
-        value = call_game(db, home, actor, name, args)
         launch = (game.launch_id(home) or {}).get("launch")
+        prior_watch = WATCHES.get(actor)
+        if name == "earth_watch" and "worktree" not in args:
+            args = dict(args, worktree=game.worktree())
+        watch_error = None
+        if prior_watch and launch and prior_watch[0] != launch and name not in ("earth_watch", "earth_unwatch"):
+            try:
+                game.request(home, actor, "earth_watch", prior_watch[1])
+                WATCHES[actor] = (launch, prior_watch[1])
+            except (OSError, ValueError) as exc:
+                watch_error = str(exc)
+        value = call_game(db, home, actor, name, args)
+        if name == "earth_watch":
+            WATCHES[actor] = (launch, args)
+        elif name == "earth_unwatch":
+            WATCHES.pop(actor, None)
         if launch and isinstance(value, dict):
+            if watch_error:
+                value["watch_restore_error"] = watch_error
             prior = LAUNCHES.setdefault(actor, launch)
             if prior != launch:
                 LAUNCHES[actor] = launch
                 value["launch_changed"] = dict(previous=prior, current=launch,
-                                               note="The game restarted on a new build. Refresh earth_status and re-watch previews.")
+                                               note="The game restarted. Refresh earth_status and preview generations. Pin any GPU baseline again.")
         return value
     return call_other(db, home, actor, name, args)
 
 
 LAUNCHES = {}
+WATCHES = {}
 
 
 def call_game(db, home, actor, name, args):
@@ -289,6 +313,8 @@ def serve(db, home):
     try:
         return serve_client(db, home, actor, watched)
     finally:
+        WATCHES.pop(actor, None)
+        LAUNCHES.pop(actor, None)
         if watched[1]:
             try:
                 game.request(home, actor, "earth_record_cancel", {})
@@ -344,6 +370,7 @@ def main():
     parser.add_argument("--home", type=Path, default=Path.home() / ".cache/earth-online/performance",
                         help="Private state shared across worktrees. Default mode is MCP over stdio.")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--status", action="store_true", help="Print live and release status without starting the game")
     mode.add_argument("--play", nargs=argparse.REMAINDER, help="Start a shared game. Place eo-app switches last.")
     parser.add_argument("--read-only", action="store_true", help="Disable remote edits for --play")
     parser.add_argument("--offscreen", action="store_true", help="Render the shared game into a GPU texture with the play window hidden")
@@ -367,6 +394,9 @@ def main():
     opts = parser.parse_args()
     os.umask(0o077)
     home = opts.home.absolute()
+    if opts.status:
+        print(json.dumps(call(None, home, None, "earth_sync_status", {}), indent=2))
+        return 0
     db = store.connect(home)
     try:
         if opts.play is not None:
@@ -387,8 +417,8 @@ def main():
         elif opts.register:
             if not opts.base or not opts.new:
                 parser.error("--register needs --base and --new checkout roots")
-            if opts.paths and (set(opts.paths) - set(worker.bench_bot.STANDARD_PATHS) or len(set(opts.paths)) != len(opts.paths)):
-                parser.error("Choose distinct paths from " + ", ".join(worker.bench_bot.STANDARD_PATHS))
+            if opts.paths and (set(opts.paths) - set(worker.release.STANDARD_PATHS) or len(set(opts.paths)) != len(opts.paths)):
+                parser.error("Choose distinct paths from " + ", ".join(worker.release.STANDARD_PATHS))
             print(worker.register(db, opts.register, opts.base, opts.new, opts.without, opts.paths,
                                   [3840, 2160] if opts.four_k else [1920, 1080], opts.compact))
         else:
