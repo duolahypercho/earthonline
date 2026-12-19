@@ -23,6 +23,7 @@ pub mod trim_sheet; // Priority 8 (`--trim-sheets`): 4K PBR architectural trim s
 pub mod validate;   // Priority 8: cook-time AAA asset quality validator, weighted normals, curvature & SU10 scan gate
 pub mod vlog_props; // hash-verified SF street-vlog hero prop manifest & GLB verifier
 pub mod manifest;
+pub mod region;
 pub mod placement;
 
 pub use cache::{LoadSource, load_model};
