@@ -55,6 +55,9 @@ pub const PART_STRUCT: u32 = 4;
 pub const PARTS_ALL: u32 = PART_KIT | PART_SKIN | PART_STRUCT;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
+// Reserve space only on a launch that also requested the paired tree.
+// The actual admission is decided later, with the prop library in hand.
+static FIG_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static SCOPED: Cell<Option<bool>> = const { Cell::new(None) };
@@ -67,7 +70,25 @@ pub fn set_enabled(on: bool) {
 
 /// Sets the flag from a command line: the last of `--rt-scene-match` / `--no-rt-scene-match`, else off.
 pub fn set_from_args<S: AsRef<str>>(args: &[S]) {
+    FIG_REQUESTED.store(fig_requested(args), Ordering::Relaxed);
     set_enabled(last_given(args).unwrap_or(false));
+}
+
+fn fig_requested<S: AsRef<str>>(args: &[S]) -> bool {
+    let last = |on: &str, off: &str| args.iter().rev().find_map(|a| {
+        let a = a.as_ref();
+        (a == on || a == off).then_some(a == on)
+    });
+    last("--fig-trace", "--no-fig-trace") == Some(true)
+        && last("--fig-assembly", "--no-fig-assembly") == Some(true)
+        && last("--nanite-pages", "--no-nanite-pages") == Some(true)
+        && last("--nanite-lod", "--no-nanite-lod") == Some(true)
+        && last("--shared-geometry", "--no-shared-geometry") != Some(false)
+        && last("--virtual-geometry", "--no-virtual-geometry") != Some(false)
+}
+
+pub(crate) fn posed_fig() -> bool {
+    FIG_REQUESTED.load(Ordering::Relaxed) && skin()
 }
 
 /// The last of `--rt-scene-match` / `--no-rt-scene-match` in `args`: on, off or not given.
@@ -497,6 +518,31 @@ pub fn size_descriptor(vertex_count: u32, index_count: u32) -> wgpu::BlasTriangl
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn posed_fig_requires_paired_geometry() {
+        const ALL: [&str; 4] = ["--fig-assembly", "--nanite-pages", "--nanite-lod", "--fig-trace"];
+        assert!(fig_requested(&ALL));
+        for i in 0..ALL.len() {
+            let mut one_missing = ALL;
+            one_missing[i] = "--other";
+            assert!(!fig_requested(&one_missing));
+        }
+        for off in ["--no-fig-trace", "--no-nanite-pages", "--no-nanite-lod", "--no-fig-assembly", "--no-virtual-geometry", "--no-shared-geometry"] {
+            let mut args = ALL.to_vec();
+            args.push(off);
+            assert!(!fig_requested(&args));
+            args.push(match off {
+                "--no-fig-trace" => "--fig-trace",
+                "--no-virtual-geometry" => "--virtual-geometry",
+                "--no-shared-geometry" => "--shared-geometry",
+                "--no-nanite-pages" => ALL[1],
+                "--no-nanite-lod" => ALL[2],
+                _ => ALL[0],
+            });
+            assert!(fig_requested(&args));
+        }
+    }
 
     #[test]
     fn switch_parses_last_wins() {

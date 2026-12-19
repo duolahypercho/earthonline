@@ -2163,6 +2163,7 @@ pub struct PropsGpu {
     /// (`--rt-shadows`, rt_leaf.rs) every drawn crown's leaf cards for `RtScene::set_leaf_library`,
     /// taken once (None without `--rt-shadows` or RT).
     rt_leaf: Mutex<Option<crate::rt_leaf::RtLeafLibrary>>,
+    posed_trace: Mutex<Option<crate::rt_scene::posed::Input>>,
     /// Number of bound 4K/2K BC7 hero-prop PBR layers (`pr.extra.w`; `0` when `--no-photoreal` or stand-in).
     hero_layers: u32,
     device: wgpu::Device,
@@ -2740,6 +2741,19 @@ impl PropsGpu {
         let prop_types = pr_types_src_from(pr_facts);
 
         let (hero_views, hero_layers, b_hero) = hero_bc7_arrays(d, q, lib);
+        let posed_trace = if rt_on && brick_raster.is_some() && crate::rt_match::posed_fig()
+            && lib.fig.as_ref().is_some_and(|f| f.trace)
+        {
+            match crate::rt_scene::posed::Input::new(lib, &lamps, &vbuf, &materials, &hero_views, hero_layers, &sampler) {
+                Ok(input) => Some(input),
+                Err(e) => {
+                    eprintln!("posed fig unavailable for ray queries, retaining survey proxy ({e:#})");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         // Props data (group 2 of the colour and shadow pipelines).
         let data_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("prop-data-bgl"),
@@ -3341,6 +3355,7 @@ impl PropsGpu {
             dome: lib.dome,
             rt_lib,
             rt_leaf: Mutex::new(rt_leaf),
+            posed_trace: Mutex::new(posed_trace),
             hero_layers,
             device: d.clone(),
             main_bgl: pi.main_bgl.clone(),
@@ -3362,6 +3377,20 @@ impl PropsGpu {
     /// (`--rt-shadows`) The crowns' leaf cards for `RtScene::set_leaf_library`, once.
     pub fn take_rt_leaf_library(&self) -> Option<crate::rt_leaf::RtLeafLibrary> {
         self.rt_leaf.lock().unwrap().take()
+    }
+
+    pub(crate) fn take_posed_trace(&self) -> Option<crate::rt_scene::posed::Input> {
+        self.posed_trace.lock().unwrap().take()
+    }
+
+    /// Immutable current/previous geometry as supplied to the raster for
+    /// validating independent ray hits. No animation or upload is triggered.
+    pub fn fig_palette_snapshot(&self) -> Option<(u64, crate::rigid_vegetation::skeleton::Palette)> {
+        self.fig_poses.as_ref()?.with_bricks(|v| (v.deformation_key, v.palette.snapshot()))
+    }
+
+    pub(crate) fn posed_frame(&self) -> Option<crate::rt_scene::posed::Frame> {
+        self.brick_raster.as_ref()?.trace_frame(self.fig_poses.as_ref()?)
     }
 
     /// Put the 12 compacted prop draw lists in the count emulation (no MULTI_DRAW_INDIRECT_COUNT).
@@ -3540,6 +3569,11 @@ impl PropsGpu {
     /// when the camera is deep inside an enclosed underground station (`--no-underground-cull`).
     pub fn update_with_suppress(&self, queue: &wgpu::Queue, cam: &Camera, look: &LookGpu, occlusion: bool, suppress: bool) {
         if suppress {
+            // Settling can prepare the TLAS before the next cull pass. A
+            // suppressed exterior must never offer the last outdoor pose.
+            if let Some(raster) = &self.brick_raster {
+                raster.invalidate();
+            }
             self.cam_in_range.store(false, Ordering::Relaxed);
             self.close_boats_in_range.store(false, Ordering::Relaxed);
             self.shadow_in_range.store(false, Ordering::Relaxed);
@@ -3733,6 +3767,16 @@ impl PropsGpu {
         }
     }
 
+    /// A skipped prepass must not replay a point command from the last
+    /// camera or leave a selection marker for a late camera cull.
+    pub(crate) fn discard_brick_selection(&self, enc: &mut wgpu::CommandEncoder) {
+        if let Some(raster) = &self.brick_raster {
+            raster.invalidate();
+            enc.clear_buffer(&self.stats, 0, None);
+            raster.encode(enc, &self.cmds, None);
+        }
+    }
+
     /// Before the city pass, after `LookGpu::encode_shadows` (and the agents'
     /// casters): the cascades' cull and their casters.
     pub fn encode_pre(&self, enc: &mut wgpu::CommandEncoder, look: &LookGpu) {
@@ -3749,11 +3793,7 @@ impl PropsGpu {
         }
         let ts = self.timing.lock().unwrap().clone();
         if !any_on {
-            if let Some(raster) = &self.brick_raster {
-                raster.invalidate();
-                enc.clear_buffer(&self.stats, 0, None);
-                raster.encode(enc, &self.cmds);
-            }
+            self.discard_brick_selection(enc);
             Self::empty_ts(enc, &ts, 0);
             Self::empty_ts(enc, &ts, 2);
             if wires_on && !self.camera_late.load(Ordering::Relaxed) {
@@ -3766,16 +3806,26 @@ impl PropsGpu {
         }
         enc.clear_buffer(&self.counts, 0, None);
         enc.clear_buffer(&self.stats, 0, None);
-        if let Some(raster) = &self.brick_raster {
-            raster.encode(enc, &self.cmds);
-        }
+        // Include both brick reductions and material resolution in the
+        // existing prop cull interval, even when the camera culls after Hi-Z.
+        let started = self.brick_raster.as_ref()
+            .is_some_and(|raster| raster.encode(enc, &self.cmds, ts.as_ref()));
         let mask = if shadow_ok { look.encoded_shadow_mask() } else { 0 };
         let list: Vec<usize> = (0..3).filter(|c| mask & (1 << c) != 0).collect();
         let cam_late = self.camera_late.load(Ordering::Relaxed);
+        let tw = ts.as_ref().map(|(q, b)| wgpu::ComputePassTimestampWrites {
+            query_set: q,
+            beginning_of_pass_write_index: (!started).then_some(*b),
+            end_of_pass_write_index: Some(*b + 1),
+        });
         if list.is_empty() && (cam_late || !cam_ok) {
-            Self::empty_ts(enc, &ts, 0);
+            if tw.is_some() {
+                enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("props cull end"),
+                    timestamp_writes: tw,
+                });
+            }
         } else {
-            let tw = ts.as_ref().map(|(q, b)| wgpu::ComputePassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(*b), end_of_pass_write_index: Some(*b + 1) });
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("props-cull"), timestamp_writes: tw });
             pass.set_bind_group(0, &self.cull_bg_s, &[]);
             let groups = n.div_ceil(64);

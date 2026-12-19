@@ -24,7 +24,8 @@ pub(super) struct Params {
     pub(super) stamp: [u32; 4],
     pub(super) instance: [u32; 4],
     translation: [f32; 4],
-    scale: [f32; 4],
+    scale: [f32; 3],
+    pub(super) phase: u32,
     sphere: [f32; 4],
     forward: [f32; 4],
 }
@@ -175,7 +176,7 @@ pub(super) fn build(
         p.step[3] = v.bricks.pitch_m();
         p.instance = [n, v.model, scale.max_element().to_bits(), u32::from(fits)];
         p.translation = origin.extend(site.yaw).to_array();
-        p.scale = scale.extend(0.).to_array();
+        p.scale = scale.to_array();
         p.sphere = rel.extend(radius).to_array();
         p.forward = camera.forward().extend(1.).to_array();
     }

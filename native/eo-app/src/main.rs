@@ -1979,6 +1979,8 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --embarcadero        In --play / --connect: start on Market St outside Embarcadero Station (--spawn-subway; --spawn X,Z[,YAW])\n\
   Nature & Yards:\n\
     --foliage-light      Subsurface foliage, palm detail, turf, hillside cover & relief\n\
+    --fig-visible-normals Sample camera brick normals for the paired fig (off by default, --no-fig-visible-normals)\n\
+    --fig-trace          Trace the paired fig with --rt-scene-match and a traced pass (off by default, --no-fig-trace)\n\
     --fig-assembly       Use the optional close fig on TreeID 190157 (--photoreal-trees required, --no-fig-assembly restores the survey model)\n\
     --street-trees       Surveyed street trees & basins (--tree-keep, --tree-sizes, --tree-species, --tree-basins; opt-in --inventory-trees, --tree-walk-room)\n\
     --arbor              Generated hero street-tree species, their own branching and leaf cards (--leaf-pbr two-faced leaves)\n\

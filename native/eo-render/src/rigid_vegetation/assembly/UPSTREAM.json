@@ -28,8 +28,9 @@
     "wind/directional/fit.rs": "Adapted the editor projected-area fit with positive-semidefinite projection, float correction and measured peak-normalized residuals. The solver uses ordinary arrays.",
     "wind/directional/bake.rs": "Adapted the mesh analyzer to the checked tree and parent-first joints. The offline bake uses meter-space triangles from the activated assembly and projects their bounds for two-sided signed ray tests. It uses double precision instead of the source float BVH. Full skeleton angular samples, material optical-depth rules, projected area and pressure moments, and nine-coefficient harmonic fitting follow the pinned settings.",
     "voxel/material.rs": "Cook the selected optical samples, geometric normals, UVs and instance-weighted texture density in metres. Use the original role and linear tint with shared mapped materials.",
-    "voxel/hit.wgsl": "Adapt the five-word brick, hit-count coverage, analytic surface vector, continuous deformation and UV-density footprint for a previously selected hit. The shared traversal supplies the checked voxel. This helper has no draw or visibility bindings.",
-    "voxel/material_gpu.rs": "Compare the shared brick walker and the fig hit helper with selected CPU surface records, including four reversed-depth boundaries and precomputed linear material inputs. Uses the registered generic walker without copying it."
+    "voxel/hit.wgsl": "Adapt the five-word brick, hit-count coverage, analytic surface vector, continuous deformation and UV-density footprint for a previously selected hit. The shared traversal supplies the checked voxel. This helper has no draw or visibility bindings. Sample a visible SGGX normal per viewport pixel and view phase. Resolve the normal distribution in the site-scaled frame, returning the local frame for the shared prop transform. Earth retains the signed UV frame by transporting the mapped tangent with the shortest rotation instead of replacing it with a fresh basis. For final tangent transport only, face the source normal toward the eye without reversing +U or changing the distribution axis. At opposed normals rotate about the tangent. Degenerate stretched directions fall back to the oriented geometric face. Visibility, coverage and opacity are unchanged.",
+    "voxel/material_gpu.rs": "Compare the shared brick walker and the fig hit helper with selected CPU surface records, including four reversed-depth boundaries and precomputed linear material inputs. Uses the registered generic walker without copying it.",
+    "voxel/visible_tests.rs": "Check the selected-hit visible frame, deterministic pixel seeds, tangent parity, finite limits and cosine statistics on synthetic surface records."
   },
   "sources": [
     {
@@ -125,7 +126,7 @@
     {
       "path": "Engine/Shaders/Private/Nanite/NaniteAttributeDecode.ush",
       "sha256": "c5685517b18528228b24f90d67cb1b8bedc54d474b023c093bdabff77d285da4",
-      "symbols": "DecodeHierarchyAssemblyTransformBoneInfluenceHeader, DecodeHierarchyAssemblyTransformBoneInfluence"
+      "symbols": "DecodeHierarchyAssemblyTransformBoneInfluenceHeader, DecodeHierarchyAssemblyTransformBoneInfluence. NaniteTangentToLocal (891–895)"
     },
     {
       "path": "Engine/Shaders/Private/Skinning/SkinningSceneDataDecode.ush",
@@ -145,7 +146,7 @@
     {
       "path": "Engine/Shaders/Private/Nanite/NaniteVertexFactory.ush",
       "sha256": "b71e203be4d2b11f2eb93db49aa9e202141d4192113ef342bf66a0853d2a1b12",
-      "symbols": "View-dependent analytic distribution vector for voxel shading"
+      "symbols": "View-dependent analytic distribution vector for voxel shading. Voxel distribution and view-dependent visible frame (914–943)"
     },
     {
       "path": "Engine/Source/Developer/NaniteUtilities/Public/MonteCarlo.h",
@@ -251,6 +252,21 @@
       "path": "Engine/Source/Runtime/Engine/Private/Streaming/UVChannelDensity.h",
       "sha256": "95968d6f146bc32e686887e473bc41fefdc05a21c895254acbced1300075c5f4",
       "symbols": "Voxel texture density, assembly instance weights and instance maximum scale"
+    },
+    {
+      "path": "Engine/Shaders/Private/RandomPCG.ush",
+      "sha256": "4229075a45f4650f19721e454fa98a4876d77be98e88472ebfcf78dd4ca99184",
+      "symbols": "Rand3DPCG16 (34–66)"
+    },
+    {
+      "path": "Engine/Shaders/Private/MonteCarlo.ush",
+      "sha256": "8c9da75e34257ff195d491d3ce4238f9d9e50c49609839823dc387a74ef58bea",
+      "symbols": "UniformSampleSphere (218–232) and CosineSampleHemisphere (299–307)"
+    },
+    {
+      "path": "Engine/Shaders/Private/SGGX.ush",
+      "sha256": "d3a989d5660e1e11cc517b768f8c164cfca9ddd7ce0a90585d70ee2fc447f8b5",
+      "symbols": "SGGX_DvisSample (70–78), visible normal only"
     }
   ]
 }

@@ -1215,7 +1215,7 @@ impl Io<'_> {
     }
 
     /// Draw until the temporal resolve has converged under the static camera, then write the PNG.
-    pub fn converge_and_write(&self, cam: &Camera, png: &Path) -> Result<Value> {
+    fn converge_and_write(&self, cam: &Camera, png: &Path, capture_fig: bool) -> Result<(Value, Option<Value>)> {
         // the frames start at one fixed frame phase (the TAA jitter, the frame-seeded
         // noise), as bench.rs's captures do: the settle before them draws as many
         // frames as loading took, and a phase carried from it made two builds' (or two
@@ -1293,17 +1293,19 @@ impl Io<'_> {
             let scene_light = super::write_scene_light(self.ctx, self.renderer, png)?;
             Ok((img, frames, converged, last, trace, meter_gap, scene_light))
         })();
+        // Keep the final counter and candidate copies on the same GPU turn as the shot.
+        let fig = (res.is_ok() && capture_fig).then(|| fig_shot_json(self));
         let rel = eo_render::gpu_turn::release_shared(&self.ctx.device);
         let (img, frames, converged, last, trace, meter_gap, scene_light) = res?;
         rel?;
         img.write(png)?;
-        Ok(json!({
+        Ok((json!({
             "scene_light": scene_light,
             "meter_gap_ev": meter_gap,
             "frames": frames, "fixed_frames": fixed, "converged": converged.is_some(), "by": converged, "rms_8bit": last.0, "share_over_8_levels": last.1,
             "trace_frame_rms_share": trace.iter().map(|t| json!([t.0, (t.1 * 1e3).round() / 1e3, (t.2 * 1e6).round() / 1e6])).collect::<Vec<_>>(),
             "rule": format!("two frames {TAA_STEP} apart (one jitter cycle) under {TAA_RMS} RMS (8-bit), or the last three such differences within {} % of their mean RMS and half of their mean share of channels more than 8 levels apart; at least {TAA_MIN_FRAMES} and at most {TAA_MAX_FRAMES} frames, the camera still", TAA_STATIONARY * 100.0),
-        }))
+        }), fig))
     }
 }
 
@@ -1492,6 +1494,96 @@ fn capture_stats(io: &Io, m: &mut Map<String, Value>) {
     }
     if let Some(di) = io.renderer.rt_restir_di() {
         m.insert("rt_restir_di".into(), di.stats().json());
+    }
+}
+
+/// Compare the posed registration to the six published raster producers. Only a
+/// verified GPU receipt can attest to the owner, even when CPU pose stamps agree.
+fn fig_rt_receipt(s: eo_render::rt_scene::PosedFigStats, n: &Value, brick: &Value) -> Value {
+    let same_pose_stamp = s.frame_serial != 0 && s.deformation_key != 0
+        && n["frame"] == s.frame_serial && n["pose"] == s.deformation_key;
+    let same_objects = n["objects"].as_array().is_some_and(|objects| {
+        objects.len() == s.scene_ids.len() && objects.iter().enumerate().all(|(i, o)| {
+            let id = s.scene_ids[i];
+            id != u32::MAX && !s.scene_ids[..i].contains(&id)
+                && o[0] == i as u32 && o[1] == id && o[2] == s.materials[i]
+        })
+    });
+    // The GPU marker stores slot + 1 in the low 31 bits. Bit 31 requests refinement.
+    let owner = brick["owner"].as_u64().and_then(|v| u32::try_from(v).ok())
+        .and_then(|v| (v & 0x7fff_ffff).checked_sub(1));
+    let same_owner = owner.is_some() && owner == s.owner;
+    let matches = s.active && s.pending == 0 && same_pose_stamp && same_owner && same_objects
+        && brick["error"] == 0 && brick["frame"] == s.frame_serial && brick["pose"] == s.deformation_key;
+    json!({
+        "active": s.active, "generation": s.generation, "pending": s.pending, "owner": s.owner,
+        "groups": s.groups, "triangles": s.triangles, "frame_serial": s.frame_serial,
+        "deformation_key": s.deformation_key, "materials": s.materials, "scene_ids": s.scene_ids, "faces": s.faces,
+        "same_pose_stamp": same_pose_stamp, "same_owner": same_owner, "same_objects": same_objects,
+        "matches_raster_frame": matches,
+    })
+}
+
+/// File-based stills only, after the final frame. A brick command counts
+/// issued work. Neither its points nor TLAS membership measures visible pixels.
+fn fig_shot_json(io: &Io) -> Value {
+    let mut out = json!({
+        "requested": true, "trace_requested": io.args.props2.fig_trace,
+        "visible_normals_requested": io.args.props2.fig_visible_normals,
+        "scope": "Final still frame. Points are candidates. Indirect counts report issued point instances. Depth and visibility were not measured."
+    });
+    fig_brick_receipt(io, &mut out);
+    if let Some(s) = io.renderer.rt_scene().and_then(|scene| scene.posed_fig_stats()) {
+        out["posed_rt"] = fig_rt_receipt(s, &out["diagnostics"]["nanite"], &out["brick"]);
+    }
+    out
+}
+
+fn fig_brick_receipt(io: &Io, out: &mut Value) {
+    let Some(props) = io.renderer.props.get() else {
+        out["diagnostics"] = json!({"admitted": false});
+        out["brick_skipped"] = json!("props unavailable");
+        return;
+    };
+    out["diagnostics"] = props.fig_diagnostics();
+    if out["diagnostics"]["admitted"] != true {
+        out["brick_skipped"] = json!("fig assembly not admitted");
+        return;
+    }
+    let n = &out["diagnostics"]["nanite"];
+    let (frame, pose) = (n["frame"].as_u64(), n["pose"].as_u64());
+    let current = props.enabled() && props.high_water() > 0
+        && frame.is_some_and(|f| f > 0) && pose.is_some_and(|k| k > 0)
+        && n["published_runs"].as_u64().is_some_and(|r| r > 0)
+        && n["views"].as_array().is_some_and(|v| v.len() == 2);
+    if !current {
+        out["brick_skipped"] = json!("no current published brick views");
+        return;
+    }
+    // The full readback copies and validates 32 words per candidate in both
+    // views. Check the 16 counters first to bound that work to one MiB.
+    const MAX_POINTS: u64 = 8192;
+    match props.stats_readback(io.ctx) {
+        Err(e) => out["brick_error"] = json!(format!("counters: {e:#}")),
+        Ok(v) if v.len() < 16 => out["brick_error"] = json!("missing brick counters"),
+        Ok(v) => {
+            out["brick_counters"] = json!({ "points": &v[12..14], "owner": v[14], "error": v[15] });
+            if v[15] != 0 {
+                out["brick_error"] = json!(format!("GPU error {}", v[15]));
+            } else if v[14] == 0 {
+                out["brick_skipped"] = json!("no selected resident owner");
+            } else if u64::from(v[12]) + u64::from(v[13]) > MAX_POINTS {
+                out["brick_skipped"] = json!("candidate readback exceeds 1 MiB");
+            } else {
+                match props.fig_brick_readback(io.ctx) {
+                    Ok(b) if b["frame"].as_u64() == frame && b["pose"].as_u64() == pose
+                        && b["owner"] == v[14] && b["error"] == 0
+                        && b["points"] == out["brick_counters"]["points"] => out["brick"] = b,
+                    Ok(_) => out["brick_error"] = json!("brick receipt disagrees with final frame"),
+                    Err(e) => out["brick_error"] = json!(format!("{e:#}")),
+                }
+            }
+        }
     }
 }
 
@@ -1906,9 +1998,10 @@ pub fn shoot(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, 
     let png = dir.join(format!("{}.png", shot.name));
     io.renderer.photo_mode.set(shot.photo); // photo mode's pipeline (None: as before)
     let rt_before = rt_frame_counts(io.renderer); // the traced passes' counters before the shot's own frames
-    let taa = io.converge_and_write(&cam, &png);
+    let capture_fig = io.args.props2.fig_assembly && shot.info.contains_key("shots_file");
+    let result = io.converge_and_write(&cam, &png, capture_fig);
     io.renderer.photo_mode.set(None);
-    let taa = taa?;
+    let (taa, fig) = result?;
     if taa["converged"] != json!(true) {
         notes.push(format!("the temporal resolve did not converge in {} frames (RMS {})", taa["frames"], taa["rms_8bit"]));
     }
@@ -1932,6 +2025,9 @@ pub fn shoot(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, 
     io.agents.extras.clear();
     let mut m = common.clone();
     capture_stats(io, &mut m);
+    if let Some(fig) = fig {
+        m.insert("fig_assembly".into(), fig);
+    }
     m.insert("rt".into(), rt_shot_json(io, rt_before)); // whether the traced passes ran in this shot's frames
     if let Some(samples) = io.renderer.light_samples.get() {
         m.insert("light_samples".into(), samples.read(io.ctx)?);
@@ -2215,6 +2311,45 @@ mod tests {
     use eo_data::groundscale;
     use eo_data::roof_colours::PlanFrame;
     use eo_landmarks::data::LandmarksJs;
+
+    #[test]
+    fn fig_receipt_requires_live_owner_pose_and_materials() {
+        use eo_render::rt_scene::PosedFigStats;
+        let s = PosedFigStats {
+            active: true, frame_serial: 41, deformation_key: 99, owner: Some(7),
+            scene_ids: [3, 5, 10, 17, 19, 20], materials: [9, 8, 7, 6, 5, 4],
+            ..Default::default()
+        };
+        let roles: Vec<_> = (0..6).map(|i| [i as u32, s.scene_ids[i], s.materials[i]]).collect();
+        let mut raster = json!({"frame":41, "pose":99, "objects":roles});
+        let mut gpu = json!({"frame":41, "pose":99, "owner":8, "error":0});
+        let matched = |s, n: &Value, b: &Value| fig_rt_receipt(s, n, b)["matches_raster_frame"] == true;
+        assert!(matched(s, &raster, &gpu));
+        gpu["owner"] = json!(0x8000_0008u32);
+        assert!(matched(s, &raster, &gpu));
+        assert!(!matched(s, &raster, &Value::Null));
+        for stale in [
+            PosedFigStats { active: false, ..s },
+            PosedFigStats { pending: 1, ..s },
+            PosedFigStats { owner: Some(8), ..s },
+            PosedFigStats { frame_serial: 40, ..s },
+            PosedFigStats { deformation_key: 100, ..s },
+        ] {
+            assert!(!matched(stale, &raster, &gpu), "{stale:?}");
+        }
+        for field in ["frame", "pose", "error", "owner"] {
+            let mut bad = gpu.clone();
+            bad[field] = json!(1);
+            assert!(!matched(s, &raster, &bad), "{field}");
+        }
+        for col in 0..3 {
+            let mut bad = raster.clone();
+            bad["objects"][5][col] = json!(0);
+            assert!(!matched(s, &bad, &gpu), "role, ID or material mismatch at column {col}");
+        }
+        raster["pose"] = json!(100);
+        assert!(!matched(s, &raster, &gpu));
+    }
 
     /// (`--capture-lock`) Off unless asked for: the test binary's arguments carry no such switch.
     #[test]

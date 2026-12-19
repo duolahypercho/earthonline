@@ -195,7 +195,7 @@ fn ct_hit(o: vec3<f32>, d: vec3<f32>, tmin: f32, reach: f32, p_surf: vec3<f32>, 
             // A walker's pose is one of five pre-skinned ones: its back face is the ray leaving
             // the posed stand-in at any distance. A car's or a prop's is LOD1 round the drawn LOD0:
             // only close by (an open car floor seen from below still shades the street).
-            let leaving = back && (kind == RT_DYN_KIND_PERSON || h.t < 0.12);
+            let leaving = back && !rt_is_fig_blade(kind, part_flags) && (kind == RT_DYN_KIND_PERSON || h.t < 0.12);
             if (leaving || h.t < 0.012) {
                 cur_t = h.t + 0.01;
                 continue;

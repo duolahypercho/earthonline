@@ -16,6 +16,8 @@ use std::sync::Mutex;
 
 #[path = "fig_motion.rs"]
 mod fig_motion;
+#[path = "fig_rt.rs"]
+mod fig_rt;
 
 struct SourceTarget {
     width: u32,
@@ -91,6 +93,16 @@ impl SourceTarget {
 #[test]
 #[ignore = "requires installed fig, a GPU, and a separate output directory per launch profile"]
 fn stock_site_controls() -> Result<()> {
+    site_controls(false)
+}
+
+#[test]
+#[ignore = "requires installed fig, Metal ray queries, explicit RT options and its own output directory"]
+fn posed_fig_rt_site() -> Result<()> {
+    site_controls(true)
+}
+
+fn site_controls(traced: bool) -> Result<()> {
     let dir = std::path::PathBuf::from(
         std::env::var_os("EO_FIG_PROBE_OUT").context("set EO_FIG_PROBE_OUT")?,
     );
@@ -125,9 +137,21 @@ fn stock_site_controls() -> Result<()> {
                 && args.look.shadows
         );
     }
+    if traced {
+        ensure!(!play && marine && !swap && requested(&args, |s| crate::last_switch_in(&flags, s)));
+        ensure!(
+            ["rt-scene-match", "rt-shadows", "rt-leaf-shadows"]
+                .iter().all(|s| crate::last_switch_in(&flags, s) == Some(true))
+                && args.look.rt_shadows && args.look.rt_leaf_shadows
+                && eo_render::rt_match::enabled() && eo_render::rt_scene::wanted()
+                && p2.features & eo_render::props::F_WIND != 0,
+            "posed RT needs --play-look, --rt-scene-match, --rt-shadows, --rt-leaf-shadows and tree wind"
+        );
+    }
     eprintln!("isolated flags {flags:?} marine={marine} swap={swap}");
     let opts = GpuOptions::default();
     let ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts)?;
+    ensure!(!traced || ctx.ray_query, "posed fig test requires a Metal ray-query adapter");
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let mut features = eo_render::look::ShaderFeatures::of(&args.look, false, false, false);
     use eo_ui::light_switches as light_sw;
@@ -351,7 +375,7 @@ fn stock_site_controls() -> Result<()> {
         "donor":donor,"selected":selected,"mesh_ids":m.meshes,"model_center":m.center,
         "radius":m.radius,"lod":m.lod,"casts":m.cast,"meshes_opaque_cut":mesh_triangles,
         "blade_batches":blade_batches,"swatch":swap,"manifest":manifest,"roles":role_table,
-        "rt_leaf":"rest-pose donor proxy, no traced scene in this test"});
+        "rt_leaf":if traced {"see posed-rt.json for per-frame TLAS ownership"} else {"rest-pose donor proxy, no traced scene in this test"}});
     std::fs::write(
         dir.join("identity.json"),
         serde_json::to_vec_pretty(&admission)?,
@@ -385,13 +409,15 @@ fn stock_site_controls() -> Result<()> {
     let p = r.props.get().context("props absent")?;
     p.set_enabled(true);
     p.set_features(p2.features);
-    r.write(
-        &ctx.queue,
-        eo_render::upload::Target::PropInstances,
-        0,
-        bytemuck::bytes_of(&inst),
-    );
-    p.set_high_water(1);
+    if !traced {
+        r.write(
+            &ctx.queue,
+            eo_render::upload::Target::PropInstances,
+            0,
+            bytemuck::bytes_of(&inst),
+        );
+        p.set_high_water(1);
+    }
     p.set_resident_bounds(ResidentPropBounds {
         street: PropRegion::from_instances(&[inst]),
         ..Default::default()
@@ -421,7 +447,10 @@ fn stock_site_controls() -> Result<()> {
         dir.join("profile.json"),
         serde_json::to_vec_pretty(&profile)?,
     )?;
+    ensure!(!traced || (paired && p2.fig_trace && eo_render::rt_match::skin()),
+        "posed_fig_rt_site requires --fig-assembly --nanite-pages --nanite-lod --fig-trace --rt-scene-match and a traced pass");
     if paired {
+        ensure!(p.fig_diagnostics()["nanite"]["visible_normals"] == p2.fig_visible_normals);
         ensure!(
             p.fig_diagnostics()["hero_resolution"] == res
                 && if hero_expected {
@@ -431,6 +460,9 @@ fn stock_site_controls() -> Result<()> {
                 },
             "hero binding failure {bindings}"
         );
+        if traced {
+            return fig_rt::run(&ctx, &r, &target, &args, inst, key, old_materials as u32, &dir);
+        }
         return paired_views(&ctx, &r, &target, &args, inst, &dir);
     }
     let mut poses = vec![("site-close", 11., 62.)];
@@ -677,13 +709,18 @@ fn paired_views(
     inst: eo_render::props::GpuPropInstance,
     dir: &std::path::Path,
 ) -> Result<()> {
+    use crate::bench::{read_resolved, ts_chunk_stride};
     use eo_render::props::{EMPTY, F_FADE};
+    const VIEW_FRAMES: usize = 12;
+    const MAIN: u32 = eo_render::QUERIES_PER_FRAME;
+    const PROPS: u32 = eo_render::props::QUERIES_PER_FRAME;
     let p = r.props.get().context("props absent")?;
     let base = Vec3::from_array(inst.pos);
     let fade = args.props2.features & F_FADE != 0;
     let velocity = args.look.foliage_velocity && r.look.sky.options().taa;
     r.set_keep_depth(true);
     let mut frame = 0;
+    let mut resident_frame = None;
     // The last two views use the same eye and field of view. Remove only the
     // uploaded instance, keeping the conservative bounds and scan range live
     // so the GPU must retire the previous frame's nonzero indirect command.
@@ -691,13 +728,31 @@ fn paired_views(
         ("site-150", 150., 62.),
         ("site-150-zoom", 150., 14.),
         ("site-moving", 9., 62.),
+        // Wide lens to include the tree in C0's caster projection. This
+        // tests caster depth only, independent of receiver cascade choice.
+        ("site-brick-sun", 63., 100.),
+        ("site-fine-sun", 58., 100.),
+        // Keep the same tree centred on either side of one projected pixel.
+        ("site-112", 112., 62.),
+        ("site-115", 115., 62.),
         ("site-180", 180., 62.),
         ("site-190", 190., 62.),
         ("site-resident", 150., 62.),
         ("site-evicted", 150., 62.),
     ] {
-        let near = name == "site-moving";
-        let fine = near || name == "site-150-zoom";
+        let sun_pair = matches!(name, "site-brick-sun" | "site-fine-sun");
+        let focused = sun_pair || matches!(name, "site-112" | "site-115");
+        // These distances bracket the installed tree's cut at 1080p. Use
+        // the active scene size, since the output can be upscaled.
+        if focused && (r.look.render_size() != (1920, 1080) || (sun_pair && !args.look.shadows)) {
+            eprintln!("skipping {name} because the projection or shadow settings differ");
+            continue;
+        }
+        let check_c0 = args.look.shadows && (name == "site-moving" || sun_pair);
+        let fine = matches!(
+            name,
+            "site-moving" | "site-150-zoom" | "site-fine-sun" | "site-112"
+        );
         let retiring = name == "site-190" && fade;
         let evicted = name == "site-evicted";
         if evicted {
@@ -718,6 +773,24 @@ fn paired_views(
         cam.fov_y_deg = fov;
         let path = dir.join(format!("{name}.png"));
         let mut history = Vec::new();
+        // Use the benchmark's two query layouts with a fresh slot for every
+        // frame. Do not reuse an unwritten optional pass from another view.
+        let queries = ctx.timestamps.then(|| {
+            [MAIN, PROPS].map(|width| {
+                let set = ctx.device.create_query_set(&wgpu::QuerySetDescriptor {
+                    label: Some("fig view timestamps"),
+                    ty: wgpu::QueryType::Timestamp,
+                    count: width * VIEW_FRAMES as u32,
+                });
+                let buffer = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("fig view timestamp resolve"),
+                    size: ts_chunk_stride(width),
+                    usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                    mapped_at_creation: false,
+                });
+                (set, buffer)
+            })
+        });
         // The seven pages upload two per frame. Keep the first three frames
         // in the evidence, including the ordinary donor before publication.
         let draws = loop {
@@ -725,7 +798,13 @@ fn paired_views(
             p.set_time(0.7 + f64::from(frame - 1) / 60.);
             r.update(&ctx.queue, &cam);
             let mut enc = ctx.device.create_command_encoder(&Default::default());
-            r.encode(&mut enc, &target.view, None, &target.targets.depth, None);
+            let slot = history.len() as u32;
+            let ts = queries.as_ref().map(|[main, props]| {
+                p.set_timestamps(Some((props.0.clone(), slot * PROPS)));
+                (&main.0, slot * MAIN)
+            });
+            r.encode(&mut enc, &target.view, None, &target.targets.depth, ts);
+            p.set_timestamps(None);
             ctx.queue.submit([enc.finish()]);
             let stats = p.stats_readback(ctx)?;
             ensure!(stats.len() >= 16 && stats[15] == 0, "{name} frame {frame}: {stats:?}");
@@ -744,39 +823,81 @@ fn paired_views(
                 }
             }
             let mask = r.look.encoded_shadow_mask();
-            history.push(json!({"frame":frame,"draws":stats,"shadow_mask":mask}));
+            history.push(json!({
+                "frame":frame,"draws":stats,"shadow_mask":mask,
+                "timestamp_query":ctx.timestamps,"gpu":null,
+            }));
             if evicted {
                 ensure!(stats[..16] == [0; 16], "stale draw after eviction {stats:?}");
                 if history.len() == 1 {
                     let first = p.fig_brick_readback(ctx)?;
-                    ensure!(first["indirect"] == json!([0, 0]), "stale command {first}");
+                    let prior: u64 = resident_frame.context("missing resident control")?;
+                    ensure!(
+                        first["frame"] == prior + 1
+                            && first["indirect"] == json!([0, 0])
+                            && first["cuts"] == json!([0, 0]),
+                        "stale command or skipped eviction frame {first}"
+                    );
                     history[0]["brick"] = first;
                 }
             }
-            if history.len() >= 4 && frame >= 6
-                && (!near || !args.look.shadows || mask & 1 != 0)
-            {
+            if history.len() >= 4 && frame >= 6 && (!check_c0 || mask & 1 != 0) {
                 break stats;
             }
-            ensure!(history.len() < 12, "no near cascade refresh");
+            ensure!(history.len() < VIEW_FRAMES, "no near cascade refresh");
         };
+        if let Some([(main, main_out), (props, props_out)]) = &queries {
+            // stats_readback has waited for the last submission. On Metal,
+            // resolving in the draw itself can race the last timestamp.
+            let count = history.len() as u32;
+            let mut enc = ctx.device.create_command_encoder(&Default::default());
+            enc.resolve_query_set(main, 0..count * MAIN, main_out, 0);
+            enc.resolve_query_set(props, 0..count * PROPS, props_out, 0);
+            ctx.queue.submit([enc.finish()]);
+            let main_ticks = read_resolved(ctx, main_out, 1, MAIN, ts_chunk_stride(MAIN))?;
+            let prop_ticks = read_resolved(ctx, props_out, 1, PROPS, ts_chunk_stride(PROPS))?;
+            let period = f64::from(ctx.queue.get_timestamp_period());
+            let ms = |a: u64, b: u64| {
+                (period.is_finite() && period > 0. && a != 0 && b > a)
+                    .then(|| (b - a) as f64 * period / 1e6)
+            };
+            // Match the benchmark's GPU span from cull begin to post end.
+            // Prop passes may overlap and are separate observations.
+            for (i, row) in history.iter_mut().enumerate() {
+                let frame_ticks = &main_ticks[i * MAIN as usize..(i + 1) * MAIN as usize];
+                let props_ticks = &prop_ticks[i * PROPS as usize..(i + 1) * PROPS as usize];
+                row["gpu"] = json!({
+                    "timestamp_period_ns":period,
+                    "frame_ticks":frame_ticks,
+                    "props_ticks":props_ticks,
+                    "frame_ms_cull_begin_to_post_end":ms(frame_ticks[0], frame_ticks[eo_render::look::Q_POST as usize + 1]),
+                    "props_cull_ms":ms(props_ticks[0], props_ticks[1]),
+                    "props_casters_ms":ms(props_ticks[2], props_ticks[3]),
+                    "props_wires_ms":ms(props_ticks[4], props_ticks[5]),
+                });
+            }
+        }
         let pose = p.fig_diagnostics();
         let gpu = p.fig_brick_readback(ctx)?;
         let viewport = r.look.render_size();
+        ensure!(!focused || viewport == (1920, 1080), "active viewport changed at {name}");
         let jitter = r.look.sky.jitter();
         cam.jitter = jitter;
         let clip = cam.view_proj_rel() * glam::Mat4::from_translation(base - eye);
         let image = crate::bench::fig_scene_depth(ctx, r, &target.targets.depth, &cam)?;
         let raised = raised_pixels(&image.d, image.w, viewport, clip, 0.)?;
         let mut shadow = None;
-        if near && args.look.shadows {
+        if check_c0 {
+            ensure!(r.look.encoded_shadow_mask() & 1 != 0, "stale C0 at {name}");
             let vp = r.look.shadow_cascade_vps()[0];
             let layer = r.look.shadow_layer_views().first().context("missing C0")?.clone();
             let sun = crate::bench::fig_layer_depth(ctx, layer, &cam)?;
             let local = glam::Mat4::from_cols_array_2d(&vp) * glam::Mat4::from_translation(base);
             let covered = raised_pixels(&sun.d, sun.w, (sun.w, sun.h), local, 1.)?;
-            shadow = Some(json!({"raised_pixels":covered,"size":[sun.w,sun.h],"vp":vp}));
-            ensure!(covered > 0, "no raised geometry in C0 depth");
+            shadow = Some(json!({
+                "raised_pixels":covered,"size":[sun.w,sun.h],"vp":vp,"caster_only":sun_pair,
+            }));
+            ensure!(covered > 0, "no raised geometry in C0 depth at {name}");
         }
         let motion = velocity.then(|| velocity_pixels(ctx, r, target)).transpose()?;
         crate::bench::write_png(
@@ -831,8 +952,8 @@ fn paired_views(
             );
         } else if fine {
             ensure!(camera_cut == 1 && draws[..2] == [1, 640436] && draws[12] == 0);
-            if near && args.look.shadows {
-                ensure!(sun_cut == 1 && draws[2..4] == [1, 640436]);
+            if check_c0 {
+                ensure!(sun_cut == 1 && draws[2..4] == [1, 640436] && draws[13] == 0);
             }
         } else {
             let roles: [u32; 6] = serde_json::from_value(gpu["roles"].clone())?;
@@ -843,6 +964,25 @@ fn paired_views(
                     && roles[5] > 0,
                 "missing brick geometry or source material at {name}"
             );
+        }
+        if name == "site-brick-sun" {
+            let sun_roles: [u32; 6] = serde_json::from_value(gpu["sun_roles"].clone())?;
+            ensure!(
+                [camera_cut, sun_cut] == [2, 2]
+                    && camera > 0
+                    && sun > 0
+                    && draws[12..14] == [camera, sun]
+                    && draws[2..4] == [0, 0]
+                    && sun_roles.iter().sum::<u32>() == sun,
+                "missing brick caster or mismatched C0 materials at {name}"
+            );
+            if velocity || pose["moving_joints"].as_u64().unwrap_or_default() > 0 {
+                let moving = gpu["sun_moving"].as_u64().context("missing caster motion")?;
+                ensure!(moving > 0 && moving <= u64::from(sun), "invalid caster motion {moving}");
+            }
+        }
+        if name == "site-resident" {
+            resident_frame = gpu["frame"].as_u64();
         }
         if velocity && !retiring {
             ensure!(

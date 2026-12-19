@@ -395,3 +395,7 @@ mod tests {
 #[cfg(test)]
 #[path = "material_gpu.rs"]
 mod gpu;
+
+#[cfg(test)]
+#[path = "visible_tests.rs"]
+mod visible;

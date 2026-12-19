@@ -28,7 +28,7 @@ pub struct Palette {
 impl Palette {
     /// A visitor never borrows mutable solver state. Rows are shared until
     /// a concurrent frame needs to write while the visitor is still active.
-    pub(super) fn snapshot(&self) -> Self {
+    pub(crate) fn snapshot(&self) -> Self {
         Self {
             rig: self.rig,
             rows: self.rows.clone(),

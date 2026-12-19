@@ -207,6 +207,10 @@ pub const SWITCHES: &[Switch] = &[
         .probe(|a, _| Some(a.props2.tree_basins)),
     row("--fig-assembly", "--no-fig-assembly", C::Args, L::Leaves, false, false, "eo-app props/fig.rs", "optional posed fig at DataSF TreeID 190157, with distant bricks when Nanite pages and LOD are enabled")
         .probe(|a, _| Some(a.props2.fig_assembly)),
+    row("--fig-visible-normals", "--no-fig-visible-normals", C::Args, L::Leaves, false, false, "eo-render cluster_draw/brick/raster.wgsl", "sample the paired fig's visible normal distribution for camera bricks")
+        .probe(|a, _| Some(a.props2.fig_visible_normals)),
+    row("--fig-trace", "--no-fig-trace", C::Args, L::Leaves, false, false, "eo-render rt_scene/posed.rs", "trace the full posed fig with paired Nanite and hardware rt-scene-match")
+        .probe(|a, _| Some(a.props2.fig_trace)),
     row("--inventory-trees", "--no-inventory-trees", C::Args, L::Query, false, true, "eo-props inventory_trees::set_enabled (main.rs)", "the DataSF inventory's trees the 2026-10-20 list export lacks, appended to the list")
         .group("--no-street-trees")
         .probe(|a, _| Some(a.props2.inventory_trees))

@@ -184,3 +184,115 @@ fn fig_vox_density_scale(t:FigVoxPose)->f32 {
     let linear=transpose(mat3x3f(t.row0.xyz,t.row1.xyz,t.row2.xyz));
     return max(max(length(linear[0]),length(linear[1])),length(linear[2]));
 }
+
+// Shading only. The selected depth, material, shadow caster and hit coverage
+// are independent of the sampled visible normal.
+struct FigVoxFrame {
+    normal: vec3f,
+    tangent: vec4f,
+    valid: u32,
+}
+
+// Upper 16 bits of the two sequential PCG mixing rounds. The caller supplies
+// the integer viewport pixel and the render view's temporal phase.
+fn fig_vox_noise(pixel: vec2u, phase: u32) -> vec2u {
+    var p = vec3u(pixel, phase) * 1664525u + vec3u(1013904223u);
+    for (var i = 0; i < 2; i++) {
+        p.x += p.y * p.z;
+        p.y += p.z * p.x;
+        p.z += p.x * p.y;
+    }
+    return p.xy >> vec2u(16u);
+}
+
+fn fig_vox_length_ok(n: vec3f) -> bool {
+    let q = dot(n, n);
+    return q > 1.0e-20 && q < 3.4e38;
+}
+
+// Keep the original UV orientation as the normal changes. Exactly opposite
+// normals have no unique shortest rotation. Rotate around the old tangent
+// there, then reproject to remove residual error.
+fn fig_vox_transport(t: vec3f, from_n: vec3f, to_n: vec3f) -> vec3f {
+    // A squared bisector avoids cancellation near the opposed-pole cutoff.
+    let halfway = from_n + to_n;
+    let denom = 0.5 * dot(halfway, halfway);
+    var rotated = t;
+    if denom > 1.0e-5 {
+        rotated -= halfway * (dot(t, halfway) / denom);
+    }
+    return rotated - to_n * dot(to_n, rotated);
+}
+
+// SGGX visible-normal sample in the distribution frame. The density is not
+// needed for material evaluation. Zero-width limits can collapse either
+// projection, in which case the sampled geometric normal supplies the face.
+fn fig_vox_dvis(e: vec2f, widths: vec3f, v: vec3f, fallback: vec3f) -> vec3f {
+    let stretched = v * widths;
+    if !fig_vox_length_ok(stretched) { return fallback; }
+    let azimuth = 6.283185307179586 * e.x;
+    let z = 1.0 - 2.0 * e.y;
+    let r = sqrt(max(0., 1.0 - z * z));
+    let hemisphere = normalize(stretched) + vec3f(r * cos(azimuth), r * sin(azimuth), z);
+    if !fig_vox_length_ok(hemisphere) { return fallback; }
+    let m = widths * normalize(hemisphere);
+    if !fig_vox_length_ok(m) { return fallback; }
+    return normalize(m);
+}
+
+// Resolve a selected camera hit in the site's scaled frame. Both the view ray
+// and the poses are tree-local. The common proper site rotation cancels. Return
+// a local frame for the standard prop transform. The caller owns winding.
+fn fig_vox_visible_scaled(sampled: FigVoxSample, surf: FigVoxSurface, mapped: FigVoxShading,
+                          now: FigVoxPose, view_dir: vec3f, scale: vec3f,
+                          pixel: vec2u, phase: u32) -> FigVoxFrame {
+    let invalid = FigVoxFrame(vec3f(0.,1.,0.), vec4f(1.,0.,0.,1.), 0u);
+    if surf.valid == 0u || !mapped.valid || !all(scale > vec3f(0.)) { return invalid; }
+    let cf = fig_vox_cofactors(now);
+    let det = dot(now.row0.xyz, cf[0]);
+    let raw_axis = (transpose(cf) * sampled.distribution.xyz) * select(-1., 1., det > 0.) / scale;
+    let raw_v = view_dir * scale;
+    let raw_nt = mapped.normal / scale;
+    let raw_tt = mapped.tangent.xyz * scale;
+    let raw_face = surf.normal / scale;
+    if !fig_vox_length_ok(raw_axis) || !fig_vox_length_ok(raw_v) ||
+       !fig_vox_length_ok(raw_nt) || !fig_vox_length_ok(raw_tt) ||
+       !fig_vox_length_ok(raw_face) { return invalid; }
+    let axis = normalize(raw_axis);
+    let nt = normalize(raw_nt);
+    let tt = normalize(raw_tt);
+    let t = fig_vox_transport(tt, nt, axis);
+    if !fig_vox_length_ok(t) { return invalid; }
+    let x = normalize(t);
+    let basis = mat3x3f(x, cross(axis, x) * mapped.tangent.w, axis);
+    let v = normalize(raw_v);
+    let face = normalize(raw_face) * select(1., -1., dot(surf.normal,view_dir) < 0.);
+    let ratio = sampled.distribution.w;
+    let widths = min(vec3f(1.), 2.0 * vec3f(ratio,ratio,1.0-ratio));
+    let e = vec2f(fig_vox_noise(pixel, phase)) / 65535.0;
+    let local = fig_vox_dvis(e, widths, transpose(basis) * v, transpose(basis) * face);
+    let raw_n = basis * local;
+    if !fig_vox_length_ok(raw_n) { return invalid; }
+    let n = normalize(raw_n);
+    let normal = n * scale;
+    // The ordinary two-sided material turns its normal toward the eye and
+    // retains +U. Face only this transport's source, leaving the sampled
+    // distribution axis and the handedness unchanged.
+    let source_n = select(nt, -nt, dot(mapped.normal, view_dir) < 0.);
+    let tangent = fig_vox_transport(tt, source_n, n) / scale;
+    if !fig_vox_length_ok(normal) || !fig_vox_length_ok(tangent) { return invalid; }
+    return FigVoxFrame(normalize(normal), vec4f(normalize(tangent), mapped.tangent.w), 1u);
+}
+
+fn fig_vox_visible_decoded(sampled: FigVoxSample, surf: FigVoxSurface, mapped: FigVoxShading,
+                           now: FigVoxPose, view_dir: vec3f, pixel: vec2u, phase: u32) -> FigVoxFrame {
+    return fig_vox_visible_scaled(sampled, surf, mapped, now, view_dir, vec3f(1.), pixel, phase);
+}
+
+// Standalone equivalent for callers without an existing decoded PBR frame.
+fn fig_vox_visible_frame(sampled: FigVoxSample, mapped: FigVoxMapped, now: FigVoxPose,
+                         view_dir: vec3f, pixel: vec2u, phase: u32) -> FigVoxFrame {
+    let surface = fig_vox_surface(sampled, now, view_dir);
+    let material = fig_vox_mapped(mapped, now, 0., 1.);
+    return fig_vox_visible_decoded(sampled, surface, material, now, view_dir, pixel, phase);
+}

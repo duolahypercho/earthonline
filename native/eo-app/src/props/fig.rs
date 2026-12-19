@@ -109,6 +109,7 @@ fn prepare(
             .swept()[0]
             .context("missing swept skeleton")?;
     let selection = lib.admit_fig_with_bricks(&source, limits, INSTANCE_CAPACITY, bricks)?;
+    lib.configure_fig_bricks(args.fig_visible_normals, args.fig_trace);
     Ok(Active {
         list_id,
         selection,
@@ -236,6 +237,28 @@ mod tests {
         }
         let args = crate::parse_args_from(&high(&["--fig-assembly", "--no-photoreal-trees"]))?;
         assert!(args.props2.fig_assembly && !args.props2.photoreal_trees);
+        Ok(())
+    }
+
+    #[test]
+    fn fig_controls_are_independent_and_disabled_by_default() -> Result<()> {
+        for (extra, visible, trace) in [
+            (&[][..], false, false),
+            (&["--fig-assembly", "--nanite-pages", "--nanite-lod"][..], false, false),
+            (&["--fig-visible-normals", "--no-fig-trace"][..], true, false),
+            (&["--fig-trace", "--no-fig-visible-normals"][..], false, true),
+            (&["--no-fig-trace", "--fig-trace", "--fig-visible-normals"][..], true, true),
+            (&["--fig-visible-normals", "--fig-trace", "--no-fig-trace", "--no-fig-visible-normals"][..], false, false),
+        ] {
+            let raw = high(extra);
+            let player = crate::play::parse_play_for_test(&[vec!["--play".into()], raw.clone()].concat())?;
+            let capture = crate::parse_args_from(&[vec!["--play-look".into()], raw].concat())?;
+            for args in [player, capture] {
+                assert_eq!(args.props2.fig_visible_normals, visible);
+                assert_eq!(args.props2.fig_trace, trace);
+                assert_eq!(args.props2.fig_assembly, extra.contains(&"--fig-assembly"));
+            }
+        }
         Ok(())
     }
 
