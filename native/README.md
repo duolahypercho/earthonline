@@ -1836,10 +1836,10 @@ affect the numbers.
 
 ### Kill switches
 
-* The offscreen `pcg_buildings` example accepts `--city-pcg` and
-  `--no-city-pcg` (original SF planner, default). This is an offline
-  content cook. No play setting, renderer pass or runtime tier changes.
-  See [the regional building fixture](#regional-building-fixture).
+* The offscreen `pcg_buildings` example can compare the regional PCG
+  planner with the original SF planner. See its [example-specific
+  command line](eo-render/examples/pcg_buildings.rs) and
+  [the regional building fixture](#regional-building-fixture).
 
 * `--sf-street-profiles` reads local survey cells. Build them once from the
   repository root with `python3 scripts/world-data/build-sf-street-profiles.py`
@@ -3639,12 +3639,12 @@ test renderer's 512 px material bakes and do not establish play quality.
 
 ```sh
 cargo build --release -p eo-render --example pcg_buildings
-./target/release/examples/pcg_buildings --no-city-pcg
-./target/release/examples/pcg_buildings --city-pcg
 ```
 
-To test a second place, append `--berlin target/berlin-map.json` to the
-last command. The optional input is an [OSM API JSON map extract](https://api.openstreetmap.org/api/0.6/map.json?bbox=13.40480,52.51910,13.40640,52.52060)
+Run the two example-specific commands at the top of
+[`pcg_buildings.rs`](eo-render/examples/pcg_buildings.rs). To test Berlin,
+pass the optional `target/berlin-map.json` input as described there.
+The input is an [OSM API JSON map extract](https://api.openstreetmap.org/api/0.6/map.json?bbox=13.40480,52.51910,13.40640,52.52060)
 with apartment outline 23853131 and its three building parts. Keep the
 versioned source and its notice together outside Git. The live map can
 change. The fixture uses the local tangent frame at 52.52° N, 13.4055° E
