@@ -14,6 +14,13 @@
 
 #![forbid(unsafe_code)]
 
+pub(crate) mod bvh;
+pub(crate) mod positions;
+pub(crate) mod reduction;
+pub(crate) mod streaming;
+pub(crate) mod triangles;
+pub(crate) mod visibility;
+
 use std::cmp::Reverse;
 
 pub const MISSING: u32 = u32::MAX;

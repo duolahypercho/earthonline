@@ -286,6 +286,7 @@ fn render(
             "buffer_bytes":selected.buffer_bytes,
             "cold_fallback":cold.fallback,
             "nanite_pages":selected.page_report.applied,
+            "nanite_runtime":selected.nanite.json(),
             "nanite_lod":selected.page_report.nanite_lod,
             "original_pages":selected.page_report.original_pages,
             "static_payload_bytes":selected.page_report.payload_bytes
@@ -810,9 +811,8 @@ pub(super) fn compare_static_pages_with_maps(
         .0;
     let transition = Camera::new(Vec3::new(eye.x, eye.y, threshold), 0., 0., 1.);
     let run = |label, mesh| {
-        // Mapped model fixtures also exercise the single opaque pipeline
-        // (--no-city-classes). The landmarks use the split city lists.
-        let mut r = CityClasses::with(maps.is_none(), || {
+        // Exercise normal split classes for both the landmarks and mapped models.
+        let mut r = CityClasses::with(true, || {
             Renderer::from_init_with_maps(ctx, init, None, None, Some(mesh), maps).unwrap()
         });
         r.look.set_options(
@@ -861,6 +861,10 @@ pub(super) fn compare_static_pages_with_maps(
     for (a, b) in reference.iter().zip(&pilot) {
         assert!(b.selected.page_report.applied && b.selected.shared_geometry);
         assert!(!a.selected.page_report.requested);
+        assert!(b.selected.nanite.streaming && !a.selected.nanite.streaming);
+        assert_eq!(b.selected.nanite.fallback, None);
+        assert!(b.selected.nanite.encoded_bytes <= b.selected.nanite.logical_bytes);
+        assert_eq!(b.selected.nanite.nodes, 0);
         assert_eq!(a.selected.triangles, b.selected.triangles);
         assert_eq!(a.selected.fine, b.selected.fine);
         assert_eq!(a.shadow_frames, b.shadow_frames);
@@ -874,6 +878,15 @@ pub(super) fn compare_static_pages_with_maps(
     let projected = run("nanite-lod", lod);
     assert!(projected[0].selected.fallback > 0);
     assert!(projected[1].selected.page_report.nanite_lod);
+    let traversal = projected[1].selected.nanite;
+    assert!(traversal.nodes > 0 && traversal.depth > 0 && traversal.dispatches > 0);
+    assert!(traversal.visited > 0 && traversal.candidates >= projected[1].selected.visible);
+    assert_eq!(projected[2].selected.nanite.candidates, 0);
+    assert!(projected.iter().all(|s| s.selected.nanite.overflow == 0));
+    if matches!(id, "city-hall" | "coit-tower") {
+        assert!(traversal.compressed_clusters > 0);
+        assert!(projected.iter().any(|s| s.selected.nanite.decoded > 0));
+    }
     assert!(projected[1].selected.fine > 0 && projected[1].selected.fallback == 0);
     assert_eq!(projected[2].selected.visible, 0);
     for (a, b) in pilot.iter().zip(&projected) {

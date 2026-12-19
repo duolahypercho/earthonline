@@ -31,8 +31,10 @@ and preserves Earth Online's pinned roots. The [selection shader](native/eo-rend
 adapts the perspective sphere projection and rigid detail tests from
 [NaniteCullingCommon.ush](https://github.com/UnrealEngine/UnrealEngine/blob/3eff67728f3af055923319b71972e86b39cc77bd/Engine/Shaders/Private/Nanite/NaniteCullingCommon.ush)
 and [NaniteClusterCulling.usf](https://github.com/UnrealEngine/UnrealEngine/blob/3eff67728f3af055923319b71972e86b39cc77bd/Engine/Shaders/Private/Nanite/NaniteClusterCulling.usf).
-The planner, its tests and the WGSL adaptation
-are licensed under the [Unreal Engine EULA](native/eo-render/src/cluster_geometry/nanite_pages/LICENSE.txt)
+The same [Nanite directory](native/eo-render/src/cluster_geometry/nanite_pages/)
+also adapts triangle and position coding, group reduction, hierarchy construction and
+traversal, page residency and opaque visibility. The Rust and WGSL
+adaptations and their tests are licensed under the [Unreal Engine EULA](native/eo-render/src/cluster_geometry/nanite_pages/LICENSE.txt)
 dated December 10, 2026. Recipients may use this source only as Licensed
 Technology under that agreement. Include the agreement with distributions
 of this source. See the [package licence map](native/eo-render/LICENSE.md) for provenance and changes.

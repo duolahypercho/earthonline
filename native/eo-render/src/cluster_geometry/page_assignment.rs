@@ -83,8 +83,9 @@ fn candidate(mesh: &Cooked, parts: &[Part<'_>]) -> Result<Cooked, &'static str> 
     {
         return Err("requires static shared geometry");
     }
-    if mesh.pages.is_empty() {
-        return Err("no refinement pages");
+    // An irreducible mesh still has a legal root cut, with no page I/O.
+    if mesh.clusters.is_empty() {
+        return Err("no static clusters");
     }
     if !hierarchy::valid(&mesh.clusters, mesh.coarse_indices.len(), &mesh.pages, true) {
         return Err("invalid shared hierarchy");

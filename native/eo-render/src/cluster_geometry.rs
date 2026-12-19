@@ -15,11 +15,14 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+pub mod brick;
 pub(crate) mod hierarchy;
-mod nanite_pages;
+pub(crate) mod nanite_pages;
+pub(crate) mod packed_pages;
 mod page_assignment;
 pub use page_assignment::PageReport;
 pub(crate) mod shared;
+pub mod submission;
 mod vertices;
 use vertices::Packet;
 
@@ -811,8 +814,13 @@ fn encode(cooked: &Cooked, key: &[u8; 32]) -> Vec<u8> {
         buf.extend_from_slice(bytemuck::cast_slice(data));
     }
     write(&mut bytes, &cooked.object_ids);
-    write(&mut bytes, &cooked.clusters);
-    write(&mut bytes, &cooked.coarse_indices);
+    let packed = packed_pages::Payload::compress(cooked);
+    let (clusters, pinned, pages) = match &packed {
+        Some(p) => (&p.clusters, &p.pinned, &p.pages),
+        None => (&cooked.clusters, &cooked.coarse_indices, &cooked.pages),
+    };
+    write(&mut bytes, clusters);
+    write(&mut bytes, pinned);
     if !cooked.extra_vertices.is_empty() {
         // Cannot be a page length. Static records stay byte compatible.
         bytes.extend_from_slice(&u64::MAX.to_le_bytes());
@@ -822,7 +830,8 @@ fn encode(cooked: &Cooked, key: &[u8; 32]) -> Vec<u8> {
         bytes.extend_from_slice(&(u64::MAX - 2).to_le_bytes());
     }
     if cooked.page_report.applied {
-        bytes.extend_from_slice(&(u64::MAX - 3).to_le_bytes());
+        let marker = if packed.is_some() { u64::MAX - 4 } else { u64::MAX - 3 };
+        bytes.extend_from_slice(&marker.to_le_bytes());
         bytes.extend_from_slice(&(cooked.page_report.original_pages as u64).to_le_bytes());
     }
     if !cooked.packets.is_empty() {
@@ -832,7 +841,7 @@ fn encode(cooked: &Cooked, key: &[u8; 32]) -> Vec<u8> {
             write(&mut bytes, &packet.vertices);
         }
     }
-    for page in &cooked.pages {
+    for page in pages {
         write(&mut bytes, page);
     }
     let digest = Sha256::digest(&bytes);
@@ -864,7 +873,9 @@ fn decode(bytes: &[u8], key: &[u8; 32]) -> Option<Cooked> {
     if shared {
         buf = &buf[8..];
     }
-    let original_pages = if let Some(rest) = buf.strip_prefix(&(u64::MAX - 3).to_le_bytes()) {
+    let packed = buf.starts_with(&(u64::MAX - 4).to_le_bytes());
+    let marker = if packed { u64::MAX - 4 } else { u64::MAX - 3 };
+    let original_pages = if let Some(rest) = buf.strip_prefix(&marker.to_le_bytes()) {
         buf = rest;
         Some(usize::try_from(u64::from_le_bytes(buf.split_off(..8)?.try_into().ok()?)).ok()?)
     } else {
@@ -897,6 +908,16 @@ fn decode(bytes: &[u8], key: &[u8; 32]) -> Option<Cooked> {
         }
         pages.push(page);
     }
+    let (clusters, coarse_indices, pages) = if packed {
+        if !shared || !packets.is_empty() || !extra_vertices.is_empty() {
+            return None;
+        }
+        // Expand before the normal hierarchy, source-offset and cache-key checks.
+        let raw = packed_pages::Payload::expand(&clusters, &coarse_indices, &pages)?;
+        (raw.clusters, raw.pinned, raw.pages)
+    } else {
+        (clusters, coarse_indices, pages)
+    };
     for c in &clusters {
         if c.page == MISSING {
             if c.error_m != 0.0 || c.fine_count != 0 {
@@ -932,7 +953,9 @@ fn decode(bytes: &[u8], key: &[u8; 32]) -> Option<Cooked> {
         extra_vertices,
     };
     if let Some(count) = original_pages {
-        if !shared || cooked.pages.is_empty() || count < cooked.pages.len() {
+        if !shared || cooked.clusters.is_empty() || count < cooked.pages.len()
+            || (cooked.pages.is_empty() && count != 0)
+        {
             return None;
         }
         cooked.page_report = PageReport::applied(&cooked, count);
@@ -1140,6 +1163,8 @@ fn cook_cached_inner(
             if nanite {
                 hash.update(include_bytes!("cluster_geometry/page_assignment.rs"));
                 hash.update(include_bytes!("cluster_geometry/nanite_pages/mod.rs"));
+                hash.update(include_bytes!("cluster_geometry/nanite_pages/triangles.rs"));
+                hash.update(include_bytes!("cluster_geometry/packed_pages.rs"));
             }
         } else {
             hash.update(include_bytes!("cluster_geometry/vertices.rs"));
@@ -1160,6 +1185,7 @@ fn cook_cached_inner(
         && let Some(cooked) = decode(&bytes, &key)
         && cooked.page_report.applied == nanite
         && (storage == Storage::Shared) == cooked.shared
+        && (kit || cooked.extra_vertices.is_empty())
         && (!cooked.shared || shared::valid_sources(&cooked, &parts))
         && (storage == Storage::Packets) == !cooked.packets.is_empty()
         && cooked
@@ -1378,6 +1404,51 @@ mod tests {
                 (0..first.index_count).step_by(3).collect::<Vec<_>>()
             );
         }
+    }
+
+    #[test]
+    fn nanite_exact_root_is_resident_without_refinement_slots() {
+        let (mut vs, ix, obj) = grid(5);
+        for (i, v) in vs.iter_mut().enumerate() {
+            v.color = i as u32;
+        }
+        let root = cook_static_pages_cached(&vs, &ix, &[obj], &[0], None).unwrap();
+        assert!(root.page_report.applied && root.page_report.fallback.is_none());
+        assert_eq!(root.page_report.original_pages, 0);
+        assert_eq!(root.pages.len(), 0);
+        assert_eq!(root.coarse_indices.len() * 3, obj.index_count as usize);
+        assert!(root.clusters.iter().all(|c| c.page == MISSING && c.parent == 0));
+        let cached = decode(&encode(&root, &[9; 32]), &[9; 32]).unwrap();
+        assert_eq!(cached.page_report, root.page_report);
+        assert_eq!(cached.clusters, root.clusters);
+        assert_eq!(cached.coarse_indices, root.coarse_indices);
+        let empty = cook_static_pages_cached(&vs, &ix, &[obj], &[], None).unwrap();
+        assert!(!empty.page_report.applied);
+    }
+
+    #[test]
+    fn nanite_compressed_cache_reconstructs_every_sibling_packet() {
+        use packed_pages::Payload;
+        let (vs, ix, obj) = grid(40);
+        let mesh = cook_static_pages_cached(&vs, &ix, &[obj], &[0], None).unwrap();
+        let mut p = Payload::compress(&mesh).unwrap();
+        assert!(p.encoded > 0 && p.pinned.len() < mesh.coarse_indices.len());
+        assert!(p.pages.iter().zip(&mesh.pages).any(|(a, b)| a.len() < b.len()));
+        let raw = Payload::expand(&p.clusters, &p.pinned, &p.pages).unwrap();
+        assert_eq!(raw.clusters, mesh.clusters);
+        assert_eq!(raw.pages, mesh.pages);
+        assert_eq!(raw.pinned, mesh.coarse_indices);
+        let c = p.clusters.iter().find(|c| c.coarse_first >> 31 != 0 && c.parent != 0).unwrap();
+        let page = p.clusters[c.parent as usize - 1].page as usize;
+        let first = (c.coarse_first & 0x7fff_ffff) as usize;
+        p.pages[page][first + 1] ^= 1;
+        assert!(Payload::expand(&p.clusters, &p.pinned, &p.pages).is_none());
+        p.pages[page][first + 1] ^= 1;
+        p.pages[page].push(123);
+        assert!(Payload::expand(&p.clusters, &p.pinned, &p.pages).is_none());
+        p.pages[page].pop();
+        p.pinned.pop();
+        assert!(Payload::expand(&p.clusters, &p.pinned, &p.pages).is_none());
     }
 
     #[test]

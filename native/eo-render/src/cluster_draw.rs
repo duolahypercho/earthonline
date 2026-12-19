@@ -3,6 +3,11 @@
 //! draws for participating, visible parents consume resident packets.
 //! Shared packets hold source face offsets and simplified index triples.
 pub(crate) mod arena;
+mod traversal;
+#[cfg(test)]
+mod traversal_tests;
+pub use traversal::NaniteStats;
+use crate::cluster_geometry::nanite_pages::streaming::Streaming;
 
 /// The shared shader addresses the source index stream and the camera
 /// output through one binding. Smaller devices can still bind just the
@@ -192,6 +197,7 @@ pub struct ClusterSample {
 #[derive(Debug, Default, Copy, Clone)]
 pub struct ClusterStats {
     pub page_report: crate::cluster_geometry::PageReport,
+    pub nanite: NaniteStats,
     /// Last selection encoded and last selection actually read back.
     pub submitted_serial: u64,
     pub consumed_serial: u64,
@@ -303,15 +309,31 @@ pub struct ClusterDraw {
     indirect_count: bool,
     diagnostics: std::sync::atomic::AtomicBool,
     sample_stride: u32,
+    streaming: Option<Streaming>,
+    traversal: Option<traversal::Traversal>,
+    counter_words: usize,
 }
 
-fn selection_source(nanite_lod: bool) -> String {
+fn selection_source(nanite_lod: bool, packed: bool, queue: bool) -> String {
     let selector = if nanite_lod {
         crate::wgsl!("cluster_geometry/nanite_pages/lod.wgsl")
     } else {
         "fn evaluate_lod(id: u32, c: Cluster) -> LodDecision { return earth_lod(c); }"
     };
-    format!("{}\n{selector}", crate::wgsl!("cluster_draw.wgsl"))
+    let mut src = format!("const PACKED_PAGES: bool = {packed};\nconst QUEUED: bool = {queue};\n{}\n{selector}\n", crate::wgsl!("cluster_draw.wgsl"));
+    if packed {
+        src.push_str(crate::wgsl!("cluster_geometry/nanite_pages/triangles.wgsl"));
+        src.push_str(crate::wgsl!("cluster_geometry/nanite_pages/streaming.wgsl"));
+    } else {
+        src.push_str("fn nanite_triangle(first:u32,tri:u32,count:u32)->vec3u {return vec3u(0u);} fn request_page(id:u32,priority:f32) {}\n");
+    }
+    if queue {
+        src.push_str(crate::wgsl!("cluster_geometry/nanite_pages/bvh.wgsl"));
+        src.push_str(crate::wgsl!("cluster_geometry/nanite_pages/traverse.wgsl"));
+    } else {
+        src.push_str("fn cluster_for_group(group:u32)->u32 {return group;}\n");
+    }
+    src
 }
 
 impl ClusterDraw {
@@ -338,7 +360,15 @@ impl ClusterDraw {
         let object_count = objects.size() / size_of::<crate::scene::GpuObject>() as u64;
         let static_clusters = cooked.clusters.len();
         let static_pages = cooked.pages.len();
-        let static_indices = cooked.coarse_indices.len();
+        ensure!(
+            crate::cluster_geometry::hierarchy::valid(
+                &cooked.clusters[..static_clusters],
+                cooked.coarse_indices.len(),
+                &cooked.pages,
+                cooked.shared
+            ),
+            "invalid cluster ranges"
+        );
         let banks = if cooked.stream_kit.is_some() {
             kit::BANKS
         } else {
@@ -353,6 +383,11 @@ impl ClusterDraw {
         let cluster_count = u32::try_from(static_clusters + banks * bank_clusters)?;
         let page_count = static_pages + banks * bank_pages;
         let slot_count = slot_budget.min(page_count);
+        let prepared = traversal::Prepared::new(&mut cooked, &d.limits(),
+            banks * kit::WORDS + slot_count * PAGE_INDICES);
+        let packed = prepared.streaming.is_some();
+        let counter_words = if packed { traversal::FEEDBACK } else { 0 };
+        let static_indices = cooked.coarse_indices.len();
         ensure!(
             cluster_count > 0 && (static_indices != 0 || banks != 0),
             "no cooked geometry"
@@ -394,11 +429,13 @@ impl ClusterDraw {
                 error_px: 0.0,
             })
             .collect();
-        let feedback_bytes = ((HEADER_WORDS + page_count + samples.len() * 2) * 4) as u64;
+        let feedback_bytes = ((HEADER_WORDS + page_count + counter_words + samples.len() * 2) * 4) as u64;
         let storage_limit = d.limits().max_storage_buffer_binding_size as u64;
         ensure!(
             command_bytes.max(feedback_bytes) <= storage_limit
-                && u64::from(index_count) * 4 <= d.limits().max_buffer_size,
+                && u64::from(index_count) * 4 <= d.limits().max_buffer_size
+                && (!paged || u64::from(index_count) * 4 <= storage_limit)
+                && (!packed || index_count < 1 << 31),
             "cluster buffers exceed device limits"
         );
         let mut mask = vec![0u32; object_count as usize];
@@ -410,15 +447,7 @@ impl ClusterDraw {
             cooked.pages.iter().all(|p| p.len() <= PAGE_INDICES),
             "invalid index page size"
         );
-        ensure!(
-            crate::cluster_geometry::hierarchy::valid(
-                &cooked.clusters[..static_clusters],
-                static_indices,
-                &cooked.pages,
-                cooked.shared
-            ),
-            "invalid cluster ranges"
-        );
+
         for c in &cooked.clusters[..static_clusters] {
             ensure!(
                 mask.get(c.object_id as usize).is_some_and(|&v| v != 0),
@@ -513,7 +542,7 @@ impl ClusterDraw {
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cluster selection"),
             source: wgpu::ShaderSource::Wgsl(
-                selection_source(cooked.page_report.nanite_lod).into(),
+                selection_source(cooked.page_report.nanite_lod, packed, prepared.hierarchy.is_some()).into(),
             ),
         });
         let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -559,6 +588,16 @@ impl ClusterDraw {
                 resource: a.binding(),
             });
         }
+        let traversal = prepared.hierarchy.as_ref().map(|forest| {
+            traversal::Traversal::new(d, &module, forest, static_clusters as u32,
+                cluster_count - static_clusters as u32, &buffers, &indices)
+        });
+        if let Some(t) = &traversal {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 11,
+                resource: t.candidates.as_entire_binding(),
+            });
+        }
         let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cluster selection"),
             layout: &pipeline.get_bind_group_layout(0),
@@ -595,6 +634,7 @@ impl ClusterDraw {
         let assembled_index_bytes = arena.as_ref().map_or(0, arena::Arena::output_bytes);
         let stats = ClusterStats {
             page_report: cooked.page_report,
+            nanite: prepared.stats,
             shared_geometry: cooked.shared,
             vertex_capacity_bytes,
             pinned_vertex_bytes,
@@ -603,8 +643,9 @@ impl ClusterDraw {
             clusters: static_clusters as u32,
             pages: static_pages as u32,
             slots: slot_count as u32,
-            pinned_index_bytes: u64::from(pool_first) * 4,
+            pinned_index_bytes: u64::from(pool_first) * 4 - prepared.stats.hierarchy_bytes,
             buffer_bytes: indices.size()
+                + traversal.as_ref().map_or(0, traversal::Traversal::bytes)
                 + command_bytes
                 + vertex_capacity_bytes
                 + assembled_index_bytes
@@ -658,6 +699,9 @@ impl ClusterDraw {
             indirect_count: ctx.indirect_count,
             diagnostics: std::sync::atomic::AtomicBool::new(false),
             sample_stride: stride as u32,
+            streaming: prepared.streaming,
+            traversal,
+            counter_words,
         })
     }
 
@@ -730,7 +774,11 @@ impl ClusterDraw {
             return;
         };
         stream.stats.consumed_serial = serial;
-        let (priority, samples) = words[HEADER_WORDS..].split_at(self.page_count);
+        let (priority, rest) = words[HEADER_WORDS..].split_at(self.page_count);
+        let (counters, samples) = rest.split_at(self.counter_words);
+        if !counters.is_empty() {
+            stream.stats.nanite.read(counters);
+        }
         stream.snapshot.clear();
         for (index, entry) in samples.chunks_exact(2).enumerate() {
             let sample = stream.samples[index];
@@ -764,12 +812,18 @@ impl ClusterDraw {
             })
             .map(|(i, _)| i as u32)
             .collect();
-        requests.sort_unstable_by_key(|&id| (std::cmp::Reverse(priority[id as usize]), id));
+        if self.streaming.is_none() {
+            requests.sort_unstable_by_key(|&id| (std::cmp::Reverse(priority[id as usize]), id));
+        }
         let missing = requests
             .iter()
             .filter(|&&id| stream.residency.slots()[id as usize] == u32::MAX)
             .count();
-        let uploads = stream.residency.update(&requests, self.max_uploads);
+        let uploads = if let Some(manager) = &self.streaming {
+            manager.update(&mut stream.residency, &requests, priority, self.max_uploads)
+        } else {
+            stream.residency.update(&requests, self.max_uploads)
+        };
         for upload in &uploads {
             let offset =
                 (self.pool_first as u64 + u64::from(upload.slot) * PAGE_INDICES as u64) * 4;
@@ -852,7 +906,7 @@ impl ClusterDraw {
                 } else {
                     0
                 },
-                (HEADER_WORDS + self.page_count) as u32,
+                (HEADER_WORDS + self.page_count + self.counter_words) as u32,
                 self.static_clusters as u32,
                 self.arena.as_ref().map_or(0, arena::Arena::output),
             ],
@@ -882,8 +936,15 @@ impl ClusterDraw {
         }
     }
     pub fn encode(&self, pass: &mut wgpu::ComputePass<'_>) {
+        if let Some(t) = &self.traversal {
+            t.encode(pass);
+        }
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.group, &[]);
+        if let Some(t) = &self.traversal {
+            pass.dispatch_workgroups_indirect(&t.candidates, 0);
+            return;
+        }
         pass.dispatch_workgroups(
             if self.arena.is_some() {
                 self.cluster_count
@@ -940,7 +1001,7 @@ impl ClusterDraw {
         r.bytes = if self.diagnostics.load(Ordering::Relaxed) {
             self.feedback.size()
         } else {
-            ((HEADER_WORDS + self.page_count) * 4) as u64
+            ((HEADER_WORDS + self.page_count + self.counter_words) * 4) as u64
         };
         enc.copy_buffer_to_buffer(&self.feedback, 0, &r.buf, 0, r.bytes);
         let state = Arc::clone(&r.state);
@@ -974,8 +1035,10 @@ mod tests {
         for src in [
             city(false).as_str(),
             city(true).as_str(),
-            selection_source(false).as_str(),
-            selection_source(true).as_str(),
+            selection_source(false, false, false).as_str(),
+            selection_source(false, true, false).as_str(),
+            selection_source(true, true, false).as_str(),
+            selection_source(true, true, true).as_str(),
         ] {
             use wgpu::naga;
             let m = naga::front::wgsl::parse_str(src)
@@ -1059,7 +1122,7 @@ mod tests {
             usage: Usage::COPY_DST | Usage::MAP_READ,
             mapped_at_creation: false,
         });
-        let source = selection_source(true)
+        let source = selection_source(true, true, true)
             + r#"
             @group(0) @binding(15) var<storage, read_write> cases: array<vec4f>;
             @compute @workgroup_size(1)

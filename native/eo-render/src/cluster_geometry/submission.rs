@@ -1,0 +1,406 @@
+//! Bridge from producer identities to this frame's rigid, already placed scene
+//! geometry. Positions and object bounds must share the same local Y-up metre
+//! frame. Placement, material registration and resource lifetime stay upstream.
+
+use super::{Cooked, cook_mapped_static_cached};
+use crate::{
+    authored::{
+        F_ALPHA_MASK, F_BLEND, F_GLASS, F_HOUSE_SPECIAL, F_THIN_GLASS, F_UV0_MAPS, MaterialTable,
+    },
+    scene::{self, GpuObject, ObjectKind, Vertex},
+};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+    sync::Arc,
+};
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Key {
+    pub source: Arc<str>,
+    pub object: u64,
+    pub part: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct Primitive {
+    pub key: Key,
+    pub revision: [u8; 32],
+    /// The scene object owns the exact index range, signed base and bounds.
+    pub scene_id: u32,
+    pub original_material: u32,
+    /// Actual draw material after registration, including any kit palette offset.
+    pub resolved_material: u32,
+    /// Only set for static, baked positions. Animated objects need separate poses.
+    pub rigid: bool,
+}
+
+#[derive(Debug)]
+pub struct Batch<'a> {
+    pub object_ids: Vec<u32>,
+    pub uv0_objects: Vec<u32>,
+    by_id: HashMap<u32, &'a Primitive>,
+}
+
+impl<'a> Batch<'a> {
+    pub fn lookup(&self, scene_id: u32) -> Option<&'a Primitive> {
+        self.by_id.get(&scene_id).copied()
+    }
+}
+
+enum Route {
+    Ordinary,
+    Static,
+    Uv0,
+}
+
+fn route(
+    p: &Primitive,
+    o: &GpuObject,
+    vertices: &[Vertex],
+    indices: &[u32],
+    materials: &MaterialTable,
+) -> Result<Route, &'static str> {
+    let kind = o.object_kind();
+    let kit = kind == ObjectKind::Kit as u32;
+    let model = kind == ObjectKind::Model as u32 || kind == ObjectKind::Landmark as u32;
+    let supported = if kit {
+        matches!(o.lod_role, scene::LOD_ALWAYS | scene::LOD_KIT_NEAR)
+            && !crate::kit::is_glass_part(o)
+    } else {
+        (model || kind == ObjectKind::Building as u32)
+            && matches!(
+                o.lod_role,
+                scene::LOD_ALWAYS | scene::LOD_NEAR | scene::LOD_LANDMARK_NEAR
+            )
+    };
+    // High kind bits include the blend flag and special vertex encodings.
+    if !p.rigid || !supported || kind != o.kind || o.copy != 0 || o.index_count < 12 {
+        return Ok(Route::Ordinary);
+    }
+    if o.index_count % 3 != 0 {
+        return Err("static object has an incomplete triangle");
+    }
+    let end = o
+        .first_index
+        .checked_add(o.index_count)
+        .ok_or("index range overflow")?;
+    let indices = indices
+        .get(o.first_index as usize..end as usize)
+        .ok_or("index range outside scene")?;
+    let vertex = |index: u32| {
+        index
+            .checked_add_signed(o.base_vertex)
+            .and_then(|i| vertices.get(i as usize))
+            .ok_or("base-adjusted index outside scene")
+    };
+    // draw.wgsl adds the top color byte to the palette base for kind 5.
+    // A multi-material kit draw stays with its existing kit owner.
+    let offset = if kit {
+        vertex(indices[0])?.color >> 24
+    } else {
+        0
+    };
+    let id = o
+        .material
+        .checked_add(offset)
+        .ok_or("material index overflow")? as usize;
+    let m = materials
+        .gpu
+        .get(id)
+        .ok_or("material outside active table")?;
+    if m.flags & (F_BLEND | F_ALPHA_MASK | F_GLASS | F_THIN_GLASS | F_HOUSE_SPECIAL) != 0
+        || m.base[3] != 1.0
+    {
+        return Ok(Route::Ordinary);
+    }
+    let mut mapped = model && m.flags & F_UV0_MAPS != 0;
+    if model && materials.gltf_materials && m.emissive[3] < 0.0 {
+        // uses_gltf_uv0 expects the extension record and its successor.
+        let link = -m.emissive[3];
+        if link.fract() != 0.0 || link as usize >= materials.gpu.len().saturating_sub(1) {
+            return Err("incomplete glTF material link");
+        }
+        mapped |= materials.uses_gltf_uv0(id);
+    }
+    if (0..3).any(|i| !o.min[i].is_finite() || !o.max[i].is_finite() || o.min[i] > o.max[i]) {
+        return Err("invalid static object bounds");
+    }
+    for &i in indices {
+        let v = vertex(i)?;
+        if kit && v.color >> 24 != offset {
+            return Ok(Route::Ordinary);
+        }
+        if (0..3).any(|axis| !(o.min[axis]..=o.max[axis]).contains(&v.pos[axis])) {
+            return Err("non-finite or out-of-bounds static vertex");
+        }
+        // Packed glTF UV-pair IDs use a non-finite half. The reducer only
+        // accepts two direct finite UV0 lanes, so retain the original draw.
+        if mapped && (v.color & 0x7c00 == 0x7c00 || v.color & 0x7c00_0000 == 0x7c00_0000) {
+            return Ok(Route::Ordinary);
+        }
+    }
+    if id != p.resolved_material as usize {
+        return Err("stale resolved material");
+    }
+    Ok(if mapped { Route::Uv0 } else { Route::Static })
+}
+
+/// Preserve producer order. A malformed submission fails before any replacement.
+/// A valid but unsupported primitive stays in the ordinary draw list.
+pub fn validate<'a>(
+    vertices: &[Vertex],
+    indices: &[u32],
+    objects: &[GpuObject],
+    materials: &MaterialTable,
+    primitives: &'a [Primitive],
+) -> Result<Batch<'a>, &'static str> {
+    let mut keys = HashSet::new();
+    let mut by_id = HashMap::new();
+    for p in primitives {
+        if p.key.source.trim().is_empty()
+            || !keys.insert(&p.key)
+            || by_id.insert(p.scene_id, p).is_some()
+        {
+            return Err("missing source or ambiguous primitive identity");
+        }
+    }
+    let mut object_ids = Vec::new();
+    let mut uv0_objects = Vec::new();
+    for p in primitives {
+        let o = objects
+            .get(p.scene_id as usize)
+            .ok_or("primitive outside scene")?;
+        match route(p, o, vertices, indices, materials)? {
+            Route::Ordinary => {
+                by_id.remove(&p.scene_id);
+                continue;
+            }
+            Route::Uv0 => uv0_objects.push(p.scene_id),
+            Route::Static => {}
+        }
+        object_ids.push(p.scene_id);
+    }
+    Ok(Batch {
+        object_ids,
+        uv0_objects,
+        by_id,
+    })
+}
+
+/// The geometry cache is keyed by submitted bytes. Identity and content
+/// revision are always looked up from this submission, even on a cache hit.
+pub fn validate_and_cook<'a>(
+    vertices: &[Vertex],
+    indices: &[u32],
+    objects: &[GpuObject],
+    materials: &MaterialTable,
+    primitives: &'a [Primitive],
+    cache_dir: Option<&Path>,
+    nanite_pages: bool,
+) -> anyhow::Result<(Batch<'a>, Cooked)> {
+    let batch =
+        validate(vertices, indices, objects, materials, primitives).map_err(anyhow::Error::msg)?;
+    let mapped: &[u32] = if nanite_pages {
+        &batch.uv0_objects
+    } else {
+        &[]
+    };
+    let cooked = cook_mapped_static_cached(
+        vertices,
+        indices,
+        objects,
+        &batch.object_ids,
+        cache_dir,
+        mapped,
+        nanite_pages,
+    )?;
+    anyhow::ensure!(
+        cooked.object_ids == batch.object_ids,
+        "static cook changed the submitted object list"
+    );
+    Ok((batch, cooked))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::authored::{GpuMaterial, pack_uv0_f16};
+
+    fn primitive(scene_id: u32, source: &str) -> Primitive {
+        Primitive {
+            key: Key {
+                source: source.into(),
+                object: u64::MAX,
+                part: 3,
+            },
+            revision: [scene_id as u8; 32],
+            scene_id,
+            original_material: 19,
+            resolved_material: scene_id,
+            rigid: true,
+        }
+    }
+
+    fn mesh() -> ([Vertex; 4], Vec<u32>, [GpuObject; 2], MaterialTable) {
+        let vertices = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]].map(|pos| Vertex {
+            pos,
+            normal: 0,
+            color: pack_uv0_f16([pos[0], pos[1]]),
+        });
+        let faces = [0, 2, 1, 1, 2, 3, 0, 1, 3, 0, 3, 2];
+        let mut indices = faces.to_vec();
+        indices.extend(faces.map(|i| i + 1));
+        let a = GpuObject::new(ObjectKind::Model, [0.; 3], [1.; 3], 0, 12, 0);
+        let b = GpuObject {
+            first_index: 12,
+            base_vertex: -1,
+            material: 1,
+            ..a
+        };
+        let mut table = MaterialTable::new();
+        table.gpu.push(GpuMaterial {
+            flags: F_UV0_MAPS,
+            ..GpuMaterial::vertex_colour()
+        });
+        (vertices, indices, [a, b], table)
+    }
+
+    #[test]
+    fn two_sources_keep_original_ids_and_signed_base_through_both_cooks() {
+        let (v, i, o, t) = mesh();
+        let parts = [primitive(1, "fig"), primitive(0, "block")];
+        for on in [false, true] {
+            let (batch, cooked) = validate_and_cook(&v, &i, &o, &t, &parts, None, on).unwrap();
+            assert_eq!(batch.object_ids, [1, 0]);
+            assert_eq!(batch.uv0_objects, [1]);
+            assert_eq!(cooked.object_ids, batch.object_ids);
+            assert!(!cooked.clusters.is_empty());
+            for c in &cooked.clusters {
+                let p = batch.lookup(c.object_id).unwrap();
+                assert_eq!(p.key, parts[1 - c.object_id as usize].key);
+                assert_eq!(p.revision, [c.object_id as u8; 32]);
+                assert_eq!(p.original_material, 19);
+                assert_eq!(p.resolved_material, o[c.object_id as usize].material);
+            }
+        }
+    }
+
+    #[test]
+    fn malformed_or_ambiguous_submissions_are_rejected() {
+        let (v, i, o, t) = mesh();
+        let p = primitive(0, "fig");
+        let mut q = primitive(1, "fig");
+        assert!(validate(&v, &i, &o, &t, &[p.clone(), q.clone()]).is_err());
+        q.key.part += 1;
+        q.scene_id = p.scene_id;
+        assert!(validate(&v, &i, &o, &t, &[p.clone(), q]).is_err());
+        for bad in [
+            GpuObject {
+                first_index: u32::MAX,
+                ..o[0]
+            },
+            GpuObject {
+                index_count: 13,
+                ..o[0]
+            },
+            GpuObject {
+                base_vertex: -1,
+                ..o[0]
+            },
+            GpuObject {
+                base_vertex: i32::MAX,
+                ..o[0]
+            },
+            GpuObject {
+                max: [0.5; 3],
+                ..o[0]
+            },
+            GpuObject {
+                min: [f32::NAN; 3],
+                ..o[0]
+            },
+            GpuObject {
+                material: 1,
+                ..o[0]
+            },
+            GpuObject {
+                material: u32::MAX,
+                ..o[0]
+            },
+        ] {
+            assert!(validate(&v, &i, &[bad], &t, std::slice::from_ref(&p)).is_err());
+        }
+    }
+
+    #[test]
+    fn ordinary_draws_are_excluded_individually() {
+        let (v, i, mut o, mut t) = mesh();
+        let mut parts = [primitive(0, "a"), primitive(1, "b")];
+        for flag in [
+            F_ALPHA_MASK,
+            F_BLEND,
+            F_GLASS,
+            F_THIN_GLASS,
+            F_HOUSE_SPECIAL,
+        ] {
+            t.gpu[1].flags = flag | F_UV0_MAPS;
+            let b = validate(&v, &i, &o, &t, &parts).unwrap();
+            assert_eq!(b.object_ids, [0]);
+            assert!(b.lookup(1).is_none() && b.uv0_objects.is_empty());
+        }
+        t.gpu[1].flags = F_UV0_MAPS;
+        parts[1].rigid = false;
+        assert_eq!(validate(&v, &i, &o, &t, &parts).unwrap().object_ids, [0]);
+        parts[1].rigid = true;
+        o[1].kind |= scene::BLEND_BIT;
+        assert_eq!(validate(&v, &i, &o, &t, &parts).unwrap().object_ids, [0]);
+    }
+
+    #[test]
+    fn gltf_direct_uvs_and_uv_pair_indirection_are_distinct() {
+        let (mut v, i, o, mut t) = mesh();
+        let parts = [primitive(0, "a"), primitive(1, "b")];
+        t.gltf_materials = true;
+        t.gpu[1].flags = 0;
+        t.gpu[1].emissive[3] = -2.;
+        assert!(validate(&v, &i, &o, &t, &parts).is_err());
+        t.gpu.extend([GpuMaterial::vertex_colour(); 2]);
+        t.gpu[2].layer = -2;
+        assert_eq!(validate(&v, &i, &o, &t, &parts).unwrap().uv0_objects, [1]);
+        v[0].color = 0x7c00_0001;
+        assert_eq!(validate(&v, &i, &o, &t, &parts).unwrap().object_ids, [0]);
+    }
+
+    #[test]
+    fn kit_uses_vertex_alpha_as_a_palette_offset_only() {
+        let (mut v, i, mut o, mut t) = mesh();
+        o[0].kind = ObjectKind::Kit as u32;
+        o[0].lod_role = scene::LOD_KIT_NEAR;
+        let parts = [Primitive {
+            resolved_material: 1,
+            ..primitive(0, "kit")
+        }];
+        for vertex in &mut v {
+            vertex.color = 0x0100_0000;
+        }
+        let b = validate(&v, &i, &o, &t, &parts).unwrap();
+        assert_eq!(b.object_ids, [0]);
+        assert!(b.uv0_objects.is_empty());
+        t.gpu[1].flags = F_GLASS;
+        assert!(
+            validate(&v, &i, &o, &t, &parts)
+                .unwrap()
+                .object_ids
+                .is_empty()
+        );
+        t.gpu[1].flags = 0;
+        v[1].color = 0;
+        assert!(
+            validate(&v, &i, &o, &t, &parts)
+                .unwrap()
+                .object_ids
+                .is_empty()
+        );
+    }
+}
