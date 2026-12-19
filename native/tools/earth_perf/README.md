@@ -316,6 +316,38 @@ Use `earth_activate` for the same vehicle transfer. `earth_play` accepts
 an `input` object with `duration_ms` up to 1000, optional `forward` and
 `right` axes from -1 to 1, and `turn` in degrees per second. One session
 controls the player at a time. Local input takes priority.
+
+#### Planetary flight check
+
+On a supervised **edit** host already in [planetary flight](../../README.md#controls)
+use `earth_status` to check the current revision, camera and `planet.view`. The
+following inputs work only with `--planet` and the fly camera active. They cannot
+start a game, enter flight from the parked player or send arbitrary keystrokes.
+With the Berlin fixture, check for three objects and the expected coordinates
+before landing. Keep the same session. Send one `earth_play` per row with a fresh
+request ID, the latest revision and just the indicated `input`.
+
+| Input | Window control | Observe in a subsequent `earth_frame` or `earth_status` |
+| --- | --- | --- |
+| `{"planet":"land","duration_ms":0}` | T | `walking` and `feet_llh` once the collision surface arrives |
+| `{"planet":"walk","duration_ms":1000}` | W | Changed feet and camera, then `input_active: false` |
+| `{"planet":"fly","duration_ms":0}` | T | `flight` |
+| `{"planet":"sf","duration_ms":0}` | 5 | `city` and the detailed SF camera |
+| `{"planet":"player","duration_ms":0}` | O | `player` and the original on-foot pose |
+
+The play reply acknowledges a request queued for the next redraw. Wait for the
+reported view before the next action. `streaming` keeps the previous cut until
+the worker returns. `ground` means a ground-following camera without a walkable
+surface. Resume flight there with `fly`. Remote `eye_llh` and `feet_llh` are
+latitude and longitude in degrees and ellipsoid height in metres. The ordinary
+`player.feet` remains the SF player. Only `walk` takes 1–1000 ms. The distance
+depends on completed simulation ticks. Held local input, pause or recording
+interrupts the action. Never combine these inputs with movement axes. A named
+planet action can span one automatic hour update. Other stale revisions require
+a fresh status read. `--no-planet` disables this interface.
+
+#### Game frames
+
 `earth_frame` returns a PNG from the game surface and the frame number.
 Concurrent requests can share one preview for 180 ms. Supply `revision`
 to avoid reusing a different scene. For `earth_events` and `earth_logs`,
