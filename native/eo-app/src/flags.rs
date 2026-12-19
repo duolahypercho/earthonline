@@ -92,8 +92,26 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     let shaders: serde_json::Map<String, Value> = SHADER_OPTIONS.iter()
         .map(|(name, get)| ((*name).into(), json!(get(&compiled))))
         .collect();
+    // Scene-specific toggles (for example rail-cabin and station-textures)
+    // live in application state rather than LookOptions. They still have
+    // validated launch controls. Report the explicitly requested argument
+    // separately from options whose resolved state we can read.
+    let represented: std::collections::BTreeSet<_> = options.values()
+        .filter_map(|entry| entry["switches"][0].as_str())
+        .collect();
+    let args: Vec<_> = std::env::args().collect();
+    let launch_switches: serde_json::Map<String, Value> = registered.into_iter()
+        .filter(|(on, _)| !represented.contains(on.as_str()))
+        .map(|(on, off)| {
+            let requested = args.iter().rev().find(|arg| **arg == on || **arg == off)
+                .map(|arg| *arg == on);
+            (on[2..].to_owned(), json!({
+                "control":"launch", "switches":[on,off], "requested":requested
+            }))
+        }).collect();
     let mut status = rendering_status(renderer);
     status["options"] = json!(options);
+    status["launch_switches"] = json!(launch_switches);
     status["shader_features"] = json!(shaders);
     if let Some(agents) = renderer.agents.get() {
         let ray_models: serde_json::Map<String, Value> = catalog.iter()

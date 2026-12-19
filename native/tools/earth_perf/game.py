@@ -202,10 +202,12 @@ def busy(home):
 
 def render_plan(features, flags):
     """Resolve only controls advertised by this running renderer."""
-    options = features.get("rendering", {}).get("options", {})
+    rendering = features.get("rendering", {})
+    options = rendering.get("options", {})
+    launch_switches = rendering.get("launch_switches", {})
     switches, live = {}, {}
     for name, enabled in flags.items():
-        entry = options.get(name, {})
+        entry = options.get(name, launch_switches.get(name, {}))
         if type(enabled) is not bool:
             raise ValueError(f"{name} must be a boolean")
         if entry.get("control") == "live":
@@ -436,9 +438,17 @@ class Supervisor:
             if config.get("require_full") and (rendering.get("agents") or {}).get("pipeline") != "full":
                 raise ValueError("The full agent pipeline did not attach")
             options = rendering["options"]
-            if any(options.get(key, {}).get("configured") is not value for key, value in flags.items()):
-                raise ValueError("The requested rendering options were not applied")
-            result = dict(state="applied", flags=flags, launch=self.launch)
+            launch_switches = rendering.get("launch_switches", {})
+            launch_only = []
+            for key, value in flags.items():
+                if key in options:
+                    if options[key].get("configured") is not value:
+                        raise ValueError(f"The renderer did not apply {key}")
+                elif launch_switches.get(key, {}).get("requested") is value:
+                    launch_only.append(key)
+                else:
+                    raise ValueError(f"The launch did not receive {key}")
+            result = dict(state="applied", flags=flags, launch=self.launch, launch_only=launch_only)
         except (OSError, ValueError, KeyError) as exc:
             self.command, self.env, self.render_overrides = old_command, old_env, old_overrides
             result = dict(state="rejected", flags=flags, error=str(exc), launch=self.launch)

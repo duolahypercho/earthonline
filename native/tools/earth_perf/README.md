@@ -265,7 +265,10 @@ Rail lighting and finish are in the live flag list, so
 `{"flags":{"action":"on","prefix":"rail"}}` enables both through `earth_apply`.
 The rendering options marked `launch` can be applied with `earth_restart`,
 for example `{"render_flags":{"lighting.rt_gi":true},"require_full":true}`
-when that field appears in the report. The supervisor restores the scene and
+when that field appears in the report. Application-level controls such as
+`rail-cabin` also appear under `rendering.launch_switches`; their report records the
+requested launch argument while resolved feature state depends on the scene.
+The supervisor restores the scene and
 reports the configuration result in `earth_status.rendering_change`.
 `require_full` refuses the compact agent pipeline, including a Metal
 compilation fallback.

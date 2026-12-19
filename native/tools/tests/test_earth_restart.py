@@ -55,10 +55,11 @@ class Restarts(unittest.TestCase):
             "rail_lighting": {"control": "live"},
             "internal": {"control": "derived"},
             "lighting.probe_grid": {"control":"launch", "switches":["--probe-grid", "--no-probe-grid"], "level": 2},
-        }}}
+        }, "launch_switches": {"rail-cabin": {"control":"launch", "switches":["--rail-cabin", "--no-rail-cabin"]}}}}
         switches, live = game.render_plan(features, {"lighting.rt_reflect": True, "rail_lighting": False, "lighting.probe_grid": True})
         self.assertEqual(switches, {("--rt-reflect", "--no-rt-reflect"): "--rt-reflect"})
         self.assertEqual(live, {"rail_lighting": False})
+        self.assertEqual(game.render_plan(features, {"rail-cabin": True})[0], {("--rail-cabin", "--no-rail-cabin"): "--rail-cabin"})
         for flags in ({"unknown": True}, {"internal": True}, {"rail_lighting": "on"}):
             with self.assertRaises(ValueError):
                 game.render_plan(features, flags)
