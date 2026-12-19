@@ -571,6 +571,48 @@ impl Player {
         }
     }
 
+    fn step_parked(&mut self, world: &mut CollisionWorld) {
+        for v in &mut self.vehicles {
+            v.park_with_weather(world, &self.weather);
+        }
+        world.damage.name_player_cars(&world.physics, &self.vehicles);
+        world.step_physics();
+        for bike in &mut self.bicycles { bike.sync(world); }
+        self.ticks += 1;
+    }
+
+    /// Recover the same fixed ticks when a train floor supplies the capsule
+    /// support. Keep the rest of the physical world running during a ride.
+    pub fn supported_steps(&mut self, world: &mut CollisionWorld, dt: f64) -> usize {
+        self.step_blend = false;
+        self.clear_pending_taps();
+        self.accumulator += dt.clamp(0., 0.25);
+        let mut ticks = 0;
+        while self.accumulator >= tuning::FIXED_STEP_S - 1e-9 {
+            self.accumulator -= tuning::FIXED_STEP_S;
+            for bike in &mut self.bicycles { bike.stream_parked(world); }
+            self.step_parked(world);
+            ticks += 1;
+        }
+        ticks
+    }
+
+    /// Apply the sampled support exactly once. Speed is relative to the floor,
+    /// otherwise a stationary passenger would play a sprint animation.
+    pub fn supported_feet(&mut self, feet: DVec3, speed: f64, facing: f64) {
+        // Reconstruct the capsule centre from this frame's support point.
+        // Adding world-space deltas would make a parked pose depend on
+        // the previous height, and carry kerb and crouch state on board.
+        self.character.stand_at(feet);
+        self.momentum.reset();
+        self.sprint_held_s = 0.;
+        self.sprint = 0.;
+        self.character.grounded = true;
+        self.blend.feet = None;
+        self.ground_speed = speed;
+        self.facing_yaw = facing;
+    }
+
     /// Advance by a drawn frame's time: whole fixed steps, the remainder kept.
     /// Taps (jump, vehicle toggle) act on the first step only. Returns steps run.
     pub fn advance(&mut self, world: &mut CollisionWorld, input: &StepInput, frame_dt: f64) -> usize {
@@ -765,13 +807,7 @@ impl Player {
             self.sprint = 0.0;
             self.ground_speed = 0.0;
             self.lift = (!done).then_some(r);
-            for v in &mut self.vehicles {
-                v.park_with_weather(world, &self.weather);
-            }
-            world.damage.name_player_cars(&world.physics, &self.vehicles);
-            world.step_physics();
-            for bike in &mut self.bicycles { bike.sync(world); }
-            self.ticks += 1;
+            self.step_parked(world);
             return;
         }
         if input.vehicle_toggle {

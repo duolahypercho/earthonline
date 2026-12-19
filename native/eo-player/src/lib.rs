@@ -19,6 +19,7 @@ pub mod input;
 pub mod lift;
 pub mod momentum;
 pub mod player;
+pub mod rail;
 pub mod routes;
 pub mod solids; // the drawn solids besides the ground, street and prisms: landmarks, kit parts, props
 pub mod street_ground;
