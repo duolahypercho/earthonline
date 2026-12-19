@@ -7,7 +7,7 @@ use eo_data::{osm_buildings, planet::GeoPos};
 use eo_kit::{
     city::KitCity,
     pcg,
-    pipeline::{self, KitWorld},
+    pipeline::KitWorld,
     street::{OcclusionIndex, StreetIndex},
 };
 use std::{collections::HashSet, io::Read, path::Path};
@@ -95,9 +95,7 @@ impl Catalog {
             .position(|id| id == key)
             .context("missing OSM record")?;
         let r = &self.city.records[i];
-        let plan =
-            pipeline::plan_building(r, &self.city.world, i as u32, 0.).context("no PCG plan")?;
-        let g = pcg::cook("osm/way", key.parse()?, &plan).map_err(anyhow::Error::msg)?;
+        let g = pcg::cook_package(r, &self.city.world, i as u32).map_err(anyhow::Error::msg)?;
         self.models.adapt(&g)
     }
 }

@@ -770,6 +770,23 @@ fn parse(raw: &[String]) -> Result<(Args, PlayOpts)> {
     parse_full(raw).map(|(a, o, _)| (a, o))
 }
 
+/// Construct the normal play world and collision provider without a window
+/// or GPU. This fixture runs alone because the play globals are process-wide.
+#[cfg(test)]
+pub(crate) fn planet_world_for_test(
+    raw: &[String],
+) -> Result<(World, crate::planet::Options, Arc<eo_data::planet::Terrain>, CollisionWorld)> {
+    let (args, opts, globals) = parse_full(raw)?;
+    globals.apply();
+    anyhow::ensure!(opts.planet.enabled(crate::fly::enabled()), "planet flight disabled");
+    let world = load_world(&args)?;
+    let terrain = Arc::new(eo_farshore::planet::terrain(&world.paths, world.farshore.clone())?);
+    let (cw, _) = collision_world_in_region(
+        &world, opts.collision_threads, args.landmark_access, Some(terrain.clone()),
+    )?;
+    Ok((world, opts.planet, terrain, cw))
+}
+
 #[cfg(test)]
 pub(crate) fn planet_options_for_test(raw: &[String]) -> Result<crate::planet::Options> {
     parse_full(raw).map(|(_, opts, _)| opts.planet)

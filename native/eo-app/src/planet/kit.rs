@@ -41,8 +41,7 @@ impl Builder {
             eo_data::lidar_buildings::get(key),
         )
         .map_err(anyhow::Error::msg)?;
-        let p = pipeline::plan_building(&r, &self.city.world, i as u32, 0.).context("PCG plan")?;
-        eo_kit::pcg::cook("osm/way", key.parse()?, &p).map_err(anyhow::Error::msg)
+        eo_kit::pcg::cook_package(&r, &self.city.world, i as u32).map_err(anyhow::Error::msg)
     }
 
     pub(super) fn pinned(&self, key: &str, pin: [u8; 32]) -> Result<eo_assets::region::Generated> {

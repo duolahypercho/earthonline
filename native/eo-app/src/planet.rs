@@ -777,6 +777,133 @@ mod tests {
         Ok(opts)
     }
 
+    /// The full SF build is much larger than the ordinary OSM fixture.
+    /// Set EO_PLANET_BERLIN_WORLD to the cooked package and run this
+    /// filter alone. No device, event loop, second clock or live host.
+    #[test]
+    fn planet_berlin_full_play_world() -> Result<()> {
+        let Some(path) = std::env::var_os("EO_PLANET_BERLIN_WORLD").map(PathBuf::from) else {
+            eprintln!("optional whole-world Berlin fixture absent");
+            return Ok(());
+        };
+        let _guard = crate::play::world_lock();
+        let raw = [
+            "--play",
+            "--play-look",
+            "--quality",
+            "high",
+            "--no-audio",
+            "--planet",
+            "--planet-at",
+            "52.51994,13.405,100",
+            "--no-planet-cache",
+            "--planet-package",
+            path.to_str().context("package path")?,
+        ]
+        .map(String::from);
+        let (mut world, mut opts, terrain, mut city_collision) =
+            crate::play::planet_world_for_test(&raw)?;
+        let high_detail =
+            || eo_kit::typology::detail_enabled() && eo_kit::mesh::edge_bevel_enabled();
+        ensure!(
+            high_detail(),
+            "fixture needs play bevels and high kit detail"
+        );
+        let buildings = world.city.buildings.len();
+        ensure!(
+            buildings > 100_000 && world.street.is_some(),
+            "incomplete city"
+        );
+        let original = world.city.clone();
+        // Digit5 targets the survey centre. The first surface under this
+        // ray can be a roof, so compare to the original city collider.
+        let city_frame = GeoFrame::of_city(&world.city.meta);
+        let sf = Frame::sf();
+        let [x, z] = city_frame.plan_xz(sf.center_lat, sf.center_lon);
+        let grade = world.elevation.sample(x, z).context("SF survey")?;
+        let origin = DVec3::new(x, grade + 100., z);
+        city_collision.load_blocking(DVec3::new(x, grade, z), 1.);
+        let first_hit = || {
+            city_collision
+                .raycast(origin, -DVec3::Y, 150., layer::WORLD | layer::STREET, None)
+                .context("missing SF collision")
+        };
+        let before = first_hit()?;
+        let start = opts.start.unwrap();
+        let mut fly = FlyMode::default();
+        let mut flight = Flight::in_world(&opts, terrain.clone(), &mut world, &mut fly)?;
+        let (camera, scene, space) = flight.view(&fly, 16. / 9.).context("missing Berlin view")?;
+        assert!(!space && fly.on);
+        assert_eq!(scene.objects.len(), 3);
+        let drawn = scene.triangles();
+        assert!(
+            scene
+                .frame
+                .world(camera.eye.as_dvec3().to_array())
+                .distance(start.ecef())
+                < 0.001
+        );
+        assert!(flight.key("KeyT"));
+        settle(&mut flight, &mut fly, &world.elevation);
+        let feet = flight
+            .walker
+            .as_ref()
+            .context("Berlin landing")?
+            .position()
+            .ecef();
+        let [lx, ly, lz] = flight.active.ground.frame.local(feet);
+        let support = flight
+            .active
+            .ground
+            .support(lx, lz)
+            .context("Berlin ground")?;
+        assert!((ly - support).abs() < 0.002);
+        let held = std::collections::HashSet::from(["KeyW".to_owned()]);
+        for _ in 0..60 {
+            let before = fly.eye;
+            flight.navigate(&mut fly, &held, 1);
+            flight.advance(before, &mut fly, &world.elevation)?;
+            if flight.pending.is_some() {
+                settle(&mut flight, &mut fly, &world.elevation);
+            }
+            let body = flight.walker.as_ref().context("lost walker")?;
+            let cam = flight.view(&fly, 16. / 9.).context("lost camera")?.0;
+            assert!(cam.eye.as_dvec3().distance(body.eye()) < 0.001);
+        }
+        let distance = flight
+            .walker
+            .as_ref()
+            .unwrap()
+            .position()
+            .ecef()
+            .distance(feet);
+        ensure!((1.5..1.7).contains(&distance), "walked {distance} m");
+        assert!(flight.key("KeyT") && flight.walker.is_none());
+        assert!(flight.key("Digit5"));
+        settle(&mut flight, &mut fly, &world.elevation);
+        assert!(flight.view(&fly, 16. / 9.).is_none() && Arc::ptr_eq(&world.city, &original));
+        assert!((fly.eye.x - x).hypot(fly.eye.z - z) < 0.001);
+        assert_eq!(world.elevation.sample(x, z), Some(grade));
+        let hit = first_hit()?;
+        assert_eq!(before.collider, hit.collider);
+        assert!(hit.point.distance(before.point) < 0.001);
+        drop(flight);
+        opts.package_off = true;
+        let control = Flight::in_world(&opts, terrain, &mut world, &mut fly)?;
+        let (control_cam, bare, _) = control.view(&fly, 16. / 9.).context("terrain control")?;
+        assert_eq!(camera.eye, control_cam.eye);
+        assert!(bare.objects.is_empty());
+        assert_eq!(drawn - bare.triangles(), 111624);
+        assert!(high_detail(), "region cook changed the host's kit settings");
+        eprintln!(
+            "whole play World: {buildings} SF buildings retained, Berlin {drawn} triangles vs {} bare, {distance:.4} m in 60 ticks, SF survey {grade:.4} m, same collider {:.4} m before / {:.4} m after",
+            bare.triangles(),
+            before.point.y,
+            hit.point.y
+        );
+        Ok(())
+    }
+
     #[test]
     fn planet_berlin_pinned_collision_and_retirement() -> Result<()> {
         let Some(path) = std::env::var_os("EO_PLANET_BERLIN").map(PathBuf::from) else {

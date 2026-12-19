@@ -371,6 +371,10 @@ The v2 `osm` block pins the local frame, profile and SHA-256 of the
 same-stem `.json` extract. The loader accepts up to 16 MiB and 256 OSM
 way footprints within 2 km of the origin. Each placement pins the
 producer revision (`producer_sha256`) and serialized model (`sha256`).
+The package cook fixes facade detail, doors, paint and bevels on the
+cooking thread. Play quality still applies to ordinary city geometry.
+A kit source change requires recooking the package even if model bytes
+are unchanged. Use a fresh basename for the extract and its notice.
 The planner projects the source once, keeps separate building parts and
 uses the terrain grade at each surveyed centroid. Heights inferred from
 levels and regional finishes are estimates. Keep the extract and its
@@ -385,6 +389,14 @@ argument order. `--no-planet` restores the ordinary city path. Set
 `cargo test --release -p eo-app --bin eo-app planet_berlin`. The optional
 tests expect the three parts of outline 23853131 in the December 19
 extract. An updated map can change the input and expected geometry.
+
+To check the full city load, High play settings, flight, grounded walk,
+SF return and terrain control without a window, run the CPU test alone.
+It builds the entire SF world and can take several minutes.
+
+```sh
+EO_PLANET_BERLIN_WORLD="$PWD/target/berlin-map.region" cargo test --release -p eo-app --bin eo-app planet_berlin_full_play_world -- --nocapture --test-threads=1
+```
 
 Only the owning level 16 leaf emits a placement. Manifests are limited
 to 1 MiB, with at most 256 simultaneous
