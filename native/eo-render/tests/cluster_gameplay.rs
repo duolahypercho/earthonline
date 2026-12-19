@@ -1,4 +1,7 @@
 //! Coit Tower and City Hall through the production camera and shadow passes.
+#[path = "cluster_gameplay/trace.rs"]
+mod trace;
+
 use eo_landmarks::{LandmarkSet, LandmarksJs, set, suspension::DeckStandards};
 use eo_render::{
     authored::MaterialTable,

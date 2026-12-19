@@ -391,3 +391,7 @@ mod tests {
         .unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
     }
 }
+
+#[cfg(test)]
+#[path = "material_gpu.rs"]
+mod gpu;

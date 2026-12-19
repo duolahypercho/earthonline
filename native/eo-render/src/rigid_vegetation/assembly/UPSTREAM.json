@@ -28,7 +28,8 @@
     "wind/directional/fit.rs": "Adapted the editor projected-area fit with positive-semidefinite projection, float correction and measured peak-normalized residuals. The solver uses ordinary arrays.",
     "wind/directional/bake.rs": "Adapted the mesh analyzer to the checked tree and parent-first joints. The offline bake uses meter-space triangles from the activated assembly and projects their bounds for two-sided signed ray tests. It uses double precision instead of the source float BVH. Full skeleton angular samples, material optical-depth rules, projected area and pressure moments, and nine-coefficient harmonic fitting follow the pinned settings.",
     "voxel/material.rs": "Cook the selected optical samples, geometric normals, UVs and instance-weighted texture density in metres. Use the original role and linear tint with shared mapped materials.",
-    "voxel/hit.wgsl": "Adapt the five-word brick, hit-count coverage, analytic surface vector, continuous deformation and UV-density footprint for a previously selected hit. The shared traversal supplies the checked voxel. This helper has no draw or visibility bindings."
+    "voxel/hit.wgsl": "Adapt the five-word brick, hit-count coverage, analytic surface vector, continuous deformation and UV-density footprint for a previously selected hit. The shared traversal supplies the checked voxel. This helper has no draw or visibility bindings.",
+    "voxel/material_gpu.rs": "Compare the shared brick walker and the fig hit helper with selected CPU surface records, including four reversed-depth boundaries and precomputed linear material inputs. Uses the registered generic walker without copying it."
   },
   "sources": [
     {
