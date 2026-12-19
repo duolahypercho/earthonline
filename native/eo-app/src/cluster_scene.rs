@@ -85,6 +85,15 @@ fn candidates(objects: &[scene::GpuObject], eye: [f32; 2]) -> Vec<u32> {
         .collect()
 }
 
+fn opaque_uv0(materials: &eo_render::authored::MaterialTable, id: usize) -> bool {
+    use eo_render::authored::{F_ALPHA_MASK, F_BLEND, F_GLASS, F_UV0_MAPS};
+    materials.gpu.get(id).is_some_and(|m| {
+        m.flags & (F_ALPHA_MASK | F_BLEND | F_GLASS) == 0
+            && (m.flags & F_UV0_MAPS != 0
+                || (materials.gltf_materials && materials.uses_gltf_uv0(id)))
+    })
+}
+
 pub fn prepare(
     world: &World,
     args: &Args,
@@ -124,16 +133,35 @@ pub fn prepare(
                 .map(|&id| u64::from(s.objects[id as usize].index_count))
                 .sum(),
         );
-    let cook = if nanite_pages && shared {
-        cluster_geometry::cook_static_pages_cached
-    } else if shared {
-        cluster_geometry::cook_shared_cached
-    } else if virtual_geometry {
-        cluster_geometry::cook_virtual_cached
+    let mut cooked = if nanite_pages && shared {
+        let materials = &world.authored.materials;
+        let mapped: Vec<_> = ids
+            .iter()
+            .copied()
+            .filter(|&id| {
+                let material = s.objects[id as usize].material as usize;
+                opaque_uv0(materials, material)
+            })
+            .collect();
+        cluster_geometry::cook_mapped_static_cached(
+            &s.vertices,
+            &s.indices,
+            &s.objects,
+            &ids,
+            dir.as_deref(),
+            &mapped,
+            true,
+        )?
     } else {
-        cluster_geometry::cook_cached
+        let cook = if shared {
+            cluster_geometry::cook_shared_cached
+        } else if virtual_geometry {
+            cluster_geometry::cook_virtual_cached
+        } else {
+            cluster_geometry::cook_cached
+        };
+        cook(&s.vertices, &s.indices, &s.objects, &ids, dir.as_deref())?
     };
-    let mut cooked = cook(&s.vertices, &s.indices, &s.objects, &ids, dir.as_deref())?;
     if nanite_pages {
         if !shared {
             cooked.page_report = cluster_geometry::PageReport::skipped(
@@ -258,6 +286,20 @@ mod tests {
             crate::play::parse_full_for_test(&["--play".into(), flag.into()]).unwrap();
             crate::net::parse_connect_for_test(&["--connect".into(), "local".into(), flag.into()])
                 .unwrap();
+        }
+    }
+
+    #[test]
+    fn nanite_uv0_routing_requires_opaque_texture_coordinates() {
+        use eo_render::authored::{F_ALPHA_MASK, F_BLEND, F_GLASS, F_UV0_MAPS, MaterialTable};
+        let mut table = MaterialTable::new();
+        assert!(!opaque_uv0(&table, 0));
+        assert!(!opaque_uv0(&table, 1));
+        table.gpu[0].flags = F_UV0_MAPS;
+        assert!(opaque_uv0(&table, 0));
+        for flags in [F_ALPHA_MASK, F_BLEND, F_GLASS] {
+            table.gpu[0].flags = flags | F_UV0_MAPS;
+            assert!(!opaque_uv0(&table, 0));
         }
     }
 

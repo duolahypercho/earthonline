@@ -186,6 +186,7 @@ impl Residency {
 }
 
 struct Part<'a> {
+    packed_uv0: bool,
     id: u32,
     object: &'a GpuObject,
     vertices: &'a [Vertex],
@@ -227,6 +228,7 @@ fn select<'a>(
                 }
             }
             Some(Part {
+                packed_uv0: false,
                 id,
                 object,
                 vertices,
@@ -297,6 +299,37 @@ fn ring(arcs: &[(usize, usize)], ordered: &mut Vec<usize>) -> bool {
         next = *b;
     }
     next == ordered[0]
+}
+
+// A texture gradient is not a colour boundary. The site key still includes
+// both UV lanes, so a split at a seam opens the fan and locks that vertex.
+// Keep every surviving triangle in its original UV orientation. The second
+// UV set's indirection uses a non-finite half and must remain pinned.
+fn uv_collapse(sites: &[Site], fan: &[(usize, usize)], center: usize, dest: usize) -> bool {
+    let uv = |i: usize| {
+        let word = sites[i].key[4];
+        let lane = |bits: u16| eo_farshore::half::f16::from_bits(bits).to_f32() as f64;
+        glam::DVec2::new(lane(word as u16), lane((word >> 16) as u16))
+    };
+    let from = uv(center);
+    let to = uv(dest);
+    let mut winding = 0.;
+    for &(a, b) in fan {
+        let u = uv(a);
+        let v = uv(b);
+        let before = (u - from).perp_dot(v - from);
+        if !before.is_finite() || before == 0. || before * winding < 0. {
+            return false;
+        }
+        winding = before;
+        if a != dest && b != dest {
+            let after = (u - to).perp_dot(v - to);
+            if !after.is_finite() || after * before <= 0. {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 fn acceptable(
@@ -442,12 +475,17 @@ fn reduce<const SLOTS: usize>(
         let mut dst = None;
         for &j in &link {
             let target = vertex(sites[j].index);
-            // Keep material words, UVs packed into colour and normal metadata.
-            if target.color != v.color || (target.normal ^ v.normal) & 0xff00_0000 != 0 {
+            if (target.normal ^ v.normal) & 0xff00_0000 != 0
+                || (!part.packed_uv0 && target.color != v.color)
+            {
                 continue;
             }
             let d = site.pos.distance(sites[j].pos);
-            if d > 0.0 && d < best && acceptable(&sites, &arcs, i, j, &link) {
+            if d > 0.0
+                && d < best
+                && acceptable(&sites, &arcs, i, j, &link)
+                && (!part.packed_uv0 || uv_collapse(&sites, &arcs[site.arcs.clone()], i, j))
+            {
                 best = d;
                 dst = Some(j);
             }
@@ -711,6 +749,7 @@ fn key(parts: &[Part<'_>]) -> [u8; 32] {
     });
     for p in parts {
         h.update(p.id.to_le_bytes());
+        h.update([u8::from(p.packed_uv0)]);
         h.update(bytemuck::bytes_of(p.object));
         h.update(bytemuck::cast_slice::<u32, u8>(p.indices));
         // Keep identical content order while hashing full blocks
@@ -863,9 +902,12 @@ fn decode(bytes: &[u8], key: &[u8; 32]) -> Option<Cooked> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum CookTarget {
+enum CookTarget<'a> {
     Static,
-    StaticPages,
+    Shared {
+        uv0_objects: &'a [u32],
+        nanite_pages: bool,
+    },
     Kit,
 }
 
@@ -916,14 +958,14 @@ pub fn cook_shared_cached(
     object_ids: &[u32],
     cache_dir: Option<&Path>,
 ) -> Result<Cooked> {
-    cook_cached_inner(
+    cook_mapped_static_cached(
         vertices,
         indices,
         objects,
         object_ids,
         cache_dir,
-        CookTarget::Static,
-        Storage::Shared,
+        &[],
+        false,
     )
 }
 
@@ -936,15 +978,43 @@ pub fn cook_static_pages_cached(
     object_ids: &[u32],
     cache_dir: Option<&Path>,
 ) -> Result<Cooked> {
-    cook_cached_inner(
+    cook_mapped_static_cached(vertices, indices, objects, object_ids, cache_dir, &[], true)
+}
+
+/// A rigid batch with explicitly identified texture coordinates. Only list
+/// objects whose vertex colour word carries the two packed UV0 half floats.
+/// The same input can be compared under both physical layouts.
+pub fn cook_mapped_static_cached(
+    vertices: &[Vertex],
+    indices: &[u32],
+    objects: &[GpuObject],
+    object_ids: &[u32],
+    cache_dir: Option<&Path>,
+    uv0_objects: &[u32],
+    nanite_pages: bool,
+) -> Result<Cooked> {
+    let candidate = cook_cached_inner(
         vertices,
         indices,
         objects,
         object_ids,
         cache_dir,
-        CookTarget::StaticPages,
+        CookTarget::Shared {
+            uv0_objects,
+            nanite_pages,
+        },
         Storage::Shared,
-    )
+    )?;
+    // A failed page layout must also restore the original reduction policy.
+    if nanite_pages
+        && !uv0_objects.is_empty()
+        && let Some(reason) = candidate.page_report.fallback
+    {
+        let mut base = cook_shared_cached(vertices, indices, objects, object_ids, cache_dir)?;
+        base.page_report = PageReport::skipped(&base, reason);
+        return Ok(base);
+    }
+    Ok(candidate)
 }
 
 pub(crate) fn cook_kit_cached(
@@ -976,14 +1046,26 @@ fn cook_cached_inner(
     objects: &[GpuObject],
     object_ids: &[u32],
     cache_dir: Option<&Path>,
-    target: CookTarget,
+    target: CookTarget<'_>,
     storage: Storage,
 ) -> Result<Cooked> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SERIAL: AtomicU64 = AtomicU64::new(0);
     let kit = target == CookTarget::Kit;
-    let nanite = target == CookTarget::StaticPages;
-    let parts = select(vertices, indices, objects, object_ids);
+    let mut parts = select(vertices, indices, objects, object_ids);
+    let nanite = if let CookTarget::Shared {
+        uv0_objects,
+        nanite_pages,
+    } = target
+    {
+        let mapped: HashSet<_> = uv0_objects.iter().copied().collect();
+        for part in &mut parts {
+            part.packed_uv0 = mapped.contains(&part.id);
+        }
+        nanite_pages
+    } else {
+        false
+    };
     let cook = || -> Result<Cooked> {
         let mut offsets = Vec::new();
         let mut out = build(
@@ -1494,6 +1576,41 @@ mod tests {
         assert!(data.pages.is_empty());
         assert_eq!(data.coarse_indices, open);
         assert_eq!(data.clusters[0].page, MISSING);
+    }
+
+    #[test]
+    fn nanite_mapped_cook_preserves_uv_seams_and_winding() {
+        let mut vs = [
+            [0., 0., 0.25],
+            [1., 0., 0.],
+            [0., 1., 0.],
+            [-1., 0., 0.],
+            [0., -1., 0.],
+            [0., 0., 0.25],
+        ]
+        .map(|pos| Vertex {
+            pos,
+            normal: 0,
+            color: crate::authored::pack_uv0_f16([pos[0], pos[1]]),
+        });
+        let mut ix = [0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 1];
+        let obj = GpuObject::new(ObjectKind::Model, [-1., -1., 0.], [1., 1., 0.25], 0, 12, 0);
+        let cook = |vertices: &[Vertex], indices: &[u32], mapped: &[u32]| {
+            cook_mapped_static_cached(vertices, indices, &[obj], &[0], None, mapped, true).unwrap()
+        };
+        assert!(cook(&vs, &ix, &[]).pages.is_empty(), "colour gradient");
+        let mesh = cook(&vs, &ix, &[0]);
+        assert!(mesh.page_report.applied);
+        assert_eq!(mesh.clusters[0].coarse_count, 6);
+        assert_eq!(shared::faces(&mesh, &mesh.clusters[0]), &[0, 3, 6, 9]);
+        vs[5].color = crate::authored::pack_uv0_f16([0.1, 0.1]);
+        ix[0] = 5;
+        assert!(cook(&vs, &ix, &[0]).pages.is_empty(), "split UV seam");
+        ix[0] = 0;
+        vs[0].color = crate::authored::pack_uv0_f16([2., 2.]);
+        assert!(cook(&vs, &ix, &[0]).pages.is_empty(), "folded UVs");
+        vs[0].color = 0x7c00_0000;
+        assert!(cook(&vs, &ix, &[0]).pages.is_empty(), "UV pair indirection");
     }
 
     #[test]

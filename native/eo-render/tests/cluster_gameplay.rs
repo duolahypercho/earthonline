@@ -725,21 +725,46 @@ pub(super) fn compare_static_pages(
     ids: &[u32],
     eye: Vec3,
 ) {
+    compare_static_pages_with_maps(ctx, init, id, ids, eye, None);
+}
+
+/// With an atlas, every supplied object must use packed UV0 on its vertices.
+pub(super) fn compare_static_pages_with_maps(
+    ctx: &GpuContext,
+    init: &RendererInit<'_>,
+    id: &str,
+    ids: &[u32],
+    eye: Vec3,
+    maps: Option<&eo_assets::extension_atlas::Atlas>,
+) {
     let scope = ctx.device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let before =
-        cluster_geometry::cook_shared_cached(init.vertices, init.indices, init.objects, ids, None)
-            .unwrap();
+    let cook = |layout, cache: Option<&std::path::Path>| {
+        if maps.is_some() {
+            cluster_geometry::cook_mapped_static_cached(
+                init.vertices,
+                init.indices,
+                init.objects,
+                ids,
+                cache,
+                ids,
+                layout,
+            )
+            .unwrap()
+        } else {
+            let build = if layout {
+                cluster_geometry::cook_static_pages_cached
+            } else {
+                cluster_geometry::cook_shared_cached
+            };
+            build(init.vertices, init.indices, init.objects, ids, cache).unwrap()
+        }
+    };
+    let before = cook(false, None);
     let dir = std::env::temp_dir().join(format!("eo-nanite-{}-{id}", std::process::id()));
     let timed = || {
         let start = std::time::Instant::now();
-        let mesh = cluster_geometry::cook_static_pages_cached(
-            init.vertices,
-            init.indices,
-            init.objects,
-            ids,
-            Some(&dir),
-        )
-        .unwrap();
+        let mesh = cook(true, Some(&dir));
+        assert!(mesh.page_report.applied, "{id}: {:?}", mesh.page_report);
         eprintln!(
             "startup: {id} static geometry {:.3} ms, cache hit {}",
             start.elapsed().as_secs_f64() * 1e3,
@@ -786,7 +811,7 @@ pub(super) fn compare_static_pages(
     let transition = Camera::new(Vec3::new(eye.x, eye.y, threshold), 0., 0., 1.);
     let run = |label, mesh| {
         let mut r = CityClasses::with(true, || {
-            Renderer::from_init_with_clusters(ctx, init, None, None, Some(mesh)).unwrap()
+            Renderer::from_init_with_maps(ctx, init, None, None, Some(mesh), maps).unwrap()
         });
         r.look.set_options(
             &ctx.device,
@@ -822,7 +847,14 @@ pub(super) fn compare_static_pages(
         ]
     };
     lod.page_report.nanite_lod = true;
-    let reference = run("baseline", before);
+    let reference = run(
+        if maps.is_some() {
+            "uv0-control"
+        } else {
+            "baseline"
+        },
+        before,
+    );
     let pilot = run("nanite-pages", after);
     for (a, b) in reference.iter().zip(&pilot) {
         assert!(b.selected.page_report.applied && b.selected.shared_geometry);
@@ -856,8 +888,38 @@ pub(super) fn compare_static_pages(
         "{id} transition triangles {} -> {}",
         pilot[3].selected.triangles, projected[3].selected.triangles
     );
+    if maps.is_some() {
+        // Separately compare the mapped source with the real kill switch.
+        // With no UV-aware reductions the original may be entirely pinned.
+        let original = cluster_geometry::cook_shared_cached(
+            init.vertices,
+            init.indices,
+            init.objects,
+            ids,
+            None,
+        )
+        .unwrap();
+        let off = run("baseline", original);
+        assert_eq!(off[1].shadow_frames, projected[1].shadow_frames);
+        assert_eq!(off[1].selected.triangles, projected[1].selected.triangles);
+        assert!(
+            off[1].ids == projected[1].ids,
+            "{id}: full-detail ID mismatch"
+        );
+    }
     if matches!(id, "coit-tower" | "city-hall") {
         assert!(projected[3].selected.triangles > pilot[3].selected.triangles);
+        let occupied = |s: &Shot| s.ids.iter().filter(|p| p[0] != u32::MAX).count();
+        let overlap = projected[3]
+            .ids
+            .iter()
+            .zip(&pilot[3].ids)
+            .filter(|(a, b)| a[0] != u32::MAX && b[0] != u32::MAX)
+            .count();
+        assert!(
+            overlap > 0 && overlap * 100 >= occupied(&pilot[3]).max(occupied(&projected[3])) * 98,
+            "{id}: lost coverage across the detail threshold"
+        );
     }
     if let Some(e) = pollster::block_on(scope.pop()) {
         panic!("validation: {e}");
