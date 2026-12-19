@@ -80,7 +80,8 @@ pub fn parse_time(s: &str) -> Option<u32> {
     let h: u32 = it.next()?.trim().parse().ok()?;
     let m: u32 = it.next()?.parse().ok()?;
     let sec: u32 = it.next()?.parse().ok()?;
-    Some(h * 3600 + m * 60 + sec)
+    if m >= 60 || sec >= 60 || it.next().is_some() { return None; }
+    h.checked_mul(3600)?.checked_add(m * 60 + sec)
 }
 
 /// Days since 1970-01-01 of a yyyymmdd date (proleptic Gregorian).
@@ -197,6 +198,11 @@ impl Schedule {
         let (si, rows) = csv(&stops_txt);
         let (s_id, s_lat, s_lon) = (col(&si, "stop_id")?, col(&si, "stop_lat")?, col(&si, "stop_lon")?);
         let stops = rows.filter(|r| called.contains(r[s_id].trim())).filter_map(|r| Some((r[s_id].trim().to_string(), (r[s_lat].trim().parse().ok()?, r[s_lon].trim().parse().ok()?)))).collect();
+        Ok(Schedule { route: short.to_string(), trips, shapes, stops, ..Self::calendar_from(&z, &name)? })
+    }
+
+    fn calendar_from(z: &Zip, name: &str) -> Result<Self> {
+        let col = |idx: &HashMap<String, usize>, k: &str| idx.get(k).copied().with_context(|| format!("{name}: no column {k}"));
         let cal_txt = z.text("calendar.txt").unwrap_or_default();
         let (ci, rows) = csv(&cal_txt);
         let mut calendar = HashMap::new();
@@ -208,7 +214,10 @@ impl Schedule {
                 for (k, c) in days_cols.iter().enumerate() {
                     on[k] = r.get(*c).map(|v| v.trim()) == Some("1");
                 }
-                calendar.insert(r[c_id].trim().to_string(), (on, r[c_start].trim().parse()?, r[c_end].trim().parse()?));
+                let id = r.get(c_id).context("missing calendar service")?.trim();
+                let start = r.get(c_start).context("missing calendar start")?.trim().parse()?;
+                let end = r.get(c_end).context("missing calendar end")?.trim().parse()?;
+                calendar.insert(id.to_string(), (on, start, end));
             }
         }
         let cd_txt = z.text("calendar_dates.txt").unwrap_or_default();
@@ -217,10 +226,13 @@ impl Schedule {
             let (di, rows) = csv(&cd_txt);
             let (d_id, d_date, d_type) = (col(&di, "service_id")?, col(&di, "date")?, col(&di, "exception_type")?);
             for r in rows {
-                exceptions.insert((r[d_id].trim().to_string(), r[d_date].trim().parse()?), r[d_type].trim().parse()?);
+                let id = r.get(d_id).context("missing calendar exception service")?.trim();
+                let date = r.get(d_date).context("missing calendar exception date")?.trim().parse()?;
+                let kind = r.get(d_type).context("missing calendar exception")?.trim().parse()?;
+                exceptions.insert((id.to_string(), date), kind);
             }
         }
-        Ok(Schedule { route: short.to_string(), trips, shapes, stops, calendar, exceptions })
+        Ok(Schedule { calendar, exceptions, ..Default::default() })
     }
 
     /// Whether the service runs on the yyyymmdd date.
@@ -280,6 +292,165 @@ impl Schedule {
         out.sort_by(|a, b| a.trip_id.cmp(&b.trip_id));
         out
     }
+}
+
+/// Operator calls in the city's horizontal frame. Unlike a road transit
+/// shape, these never position the vehicle between stops. The game's
+/// directional running rails own that path. The BART archive, for example,
+/// omits all stop shape distances.
+pub struct RailTrip {
+    pub id: String,
+    pub service: String,
+    pub line: String,
+    pub headsign: String,
+    pub stops: Vec<RailCall>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct RailCall {
+    pub xz: [f64; 2],
+    pub arrival: u32,
+    pub departure: u32,
+}
+
+/// Load all three local rail families in one pass per archive and always
+/// leave the original GTFS zip in its external data directory.
+pub fn rail_calls(
+    zip: &Path,
+    frame: crate::transit_stops::Frame,
+) -> Result<(Schedule, Vec<RailTrip>)> {
+    let name = zip.display().to_string();
+    let z = Zip::open(zip)?;
+    let calendar = Schedule::calendar_from(&z, &name)?;
+    let col = |idx: &HashMap<String, usize>, k: &str| {
+        idx.get(k)
+            .copied()
+            .with_context(|| format!("{name}: no column {k}"))
+    };
+    let routes = z.text("routes.txt")?;
+    let (cols, rows) = csv(&routes);
+    let id = col(&cols, "route_id")?;
+    let kind = col(&cols, "route_type")?;
+    let short = col(&cols, "route_short_name")?;
+    let mut routes_by_id = HashMap::new();
+    for row in rows {
+        let line = match row.get(kind).map(|s| s.trim()) {
+            Some("0") => row.get(short).context("missing route name")?.trim(),
+            Some("1") => "BART",
+            Some("2") => "Caltrain",
+            _ => continue,
+        };
+        routes_by_id.insert(
+            row.get(id).context("missing route id")?.trim().to_owned(),
+            line.to_owned(),
+        );
+    }
+    let trips = z.text("trips.txt")?;
+    let (cols, rows) = csv(&trips);
+    let route = col(&cols, "route_id")?;
+    let trip = col(&cols, "trip_id")?;
+    let service = col(&cols, "service_id")?;
+    let head = cols.get("trip_headsign");
+    let mut indexes = HashMap::new();
+    let mut schedules = vec![];
+    for row in rows {
+        let Some(line) = row.get(route).and_then(|r| routes_by_id.get(r.trim())) else {
+            continue;
+        };
+        let id = row.get(trip).context("missing trip id")?.trim().to_owned();
+        let service = row
+            .get(service)
+            .context("missing service id")?
+            .trim()
+            .to_owned();
+        let headsign = head
+            .and_then(|i| row.get(*i))
+            .map(|v| v.trim().to_owned())
+            .unwrap_or_default();
+        anyhow::ensure!(
+            indexes.insert(id.clone(), schedules.len()).is_none(),
+            "duplicate trip id {id}"
+        );
+        schedules.push(RailTrip {
+            id,
+            service,
+            line: line.clone(),
+            headsign,
+            stops: Vec::new(),
+        });
+    }
+
+    let stops = z.text("stops.txt")?;
+    let (cols, rows) = csv(&stops);
+    let id = col(&cols, "stop_id")?;
+    let lat = col(&cols, "stop_lat")?;
+    let lon = col(&cols, "stop_lon")?;
+    let coords: HashMap<String, [f64; 2]> = rows
+        .filter_map(|row| {
+            let xy = frame.plan(
+                row.get(lat)?.trim().parse().ok()?,
+                row.get(lon)?.trim().parse().ok()?,
+            );
+            xy.into_iter()
+                .all(f64::is_finite)
+                .then_some((row.get(id)?.trim().to_string(), xy))
+        })
+        .collect();
+
+    let times = z.text("stop_times.txt")?;
+    let (cols, _) = csv(&times);
+    let trip = col(&cols, "trip_id")?;
+    let stop = col(&cols, "stop_id")?;
+    let seq = col(&cols, "stop_sequence")?;
+    let arr = col(&cols, "arrival_time")?;
+    let dep = col(&cols, "departure_time")?;
+    let mut calls = vec![Vec::new(); schedules.len()];
+    for line in times.lines().skip(1) {
+        // Muni's file is predominantly bus calls. Avoid allocating their
+        // fields. Handle quoting with the same CSV reader as the other tables.
+        let row;
+        let simple = line.split(',');
+        let quoted = line.contains('"');
+        let get = if quoted {
+            row = csv_fields(line);
+            Some(row.as_slice())
+        } else {
+            None
+        };
+        let field = |i: usize| match get {
+            Some(rows) => rows.get(i).map(|s| s.trim()),
+            None => simple.clone().nth(i).map(str::trim),
+        };
+        let Some(&index) = field(trip).and_then(|id| indexes.get(id)) else {
+            continue;
+        };
+        let sequence = field(seq)
+            .and_then(|v| v.parse::<u32>().ok())
+            .context("bad rail stop sequence")?;
+        let xz = *field(stop)
+            .and_then(|id| coords.get(id))
+            .context("no rail stop position")?;
+        let arrival = field(arr)
+            .and_then(parse_time)
+            .context("bad rail arrival time")?;
+        let departure = field(dep)
+            .and_then(parse_time)
+            .context("bad rail departure time")?;
+        calls[index].push((
+            sequence,
+            RailCall {
+                xz,
+                arrival,
+                departure,
+            },
+        ));
+    }
+    for (trip, mut seqs) in schedules.iter_mut().zip(calls) {
+        seqs.sort_unstable_by_key(|&(seq, _)| seq);
+        trip.stops = seqs.into_iter().map(|(_, call)| call).collect();
+    }
+    schedules.retain(|trip| trip.stops.len() >= 2);
+    Ok((calendar, schedules))
 }
 
 /// What a route's vehicles show on their destination sign, from the feed
