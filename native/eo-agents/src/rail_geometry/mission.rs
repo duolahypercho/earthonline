@@ -842,6 +842,18 @@ pub(crate) fn board(place: Station, marker: i32) -> CookedBody {
     let [edge, h, width] = platform(true, false);
     let mut s = Section::default();
     suspended_board(&mut s, edge - 0.18, h);
+    if place == Sixteenth {
+        // The high black nameplate under the girder is visible from the
+        // island even with a train covering the lower wall sign.
+        let center = Vec3::new(1.640, 4.176, -2.40);
+        s.block(Dark, center.to_array(), [0.044, 0.332, 2.64]);
+        s.rect(
+            Display,
+            center + Vec3::X * 0.025,
+            Vec3::NEG_Z * 2.52,
+            Vec3::Y * (2.52 * 0.117),
+        );
+    }
     for z in [-1.67, 1.67] {
         s.block(Conduit, [-WALL - 0.229, h + 1.65, z], [0.52, 0.375, 0.094]);
     }
