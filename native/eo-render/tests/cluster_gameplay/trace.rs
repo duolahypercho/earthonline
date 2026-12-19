@@ -210,7 +210,15 @@ fn nanite_fig_near_cut_preserves_gbuffer_and_tlas() -> anyhow::Result<()> {
             let stats = scene.stats();
             assert!(scene.live() && stats.tlas_builds > 0 && stats.instances > 0);
             assert_eq!(stats.instance_triangles, (init.indices.len() / 3) as u64);
-            let probes = probes(&init, &cam, &depth, ids.as_deref());
+            assert!(renderer.look.options.z_stabilize);
+            let temporal = renderer.look.sky.jitter();
+            let rendered_cam = Camera {
+                jitter: [cam.jitter[0] + temporal[0], cam.jitter[1] + temporal[1]],
+                ..cam
+            };
+            let (vp, eye, _, _) = renderer.look.current_camera().expect("last frame camera");
+            assert_eq!((vp, eye), (rendered_cam.view_proj(), cam.eye));
+            let probes = probes(&init, &rendered_cam, &depth, ids.as_deref());
             query(&ctx, scene, cam.eye, &probes)?;
             if let Some(error) = pollster::block_on(scope.pop()) {
                 panic!("{label}: {error}");
@@ -330,6 +338,27 @@ struct Probe {
     distance: f32,
 }
 
+// draw.wgsl assigns rigid opaque models rank 5 and a stable slot in 1..=31.
+// Undo only look_common.wgsl::zstab_project's clip.z scale for the metric
+// ray check. At the fig's 8 m near bound even the smallest bias exceeds 1 mm.
+// The depth comparison between ordinary and Nanite still uses raw D32 bits.
+fn model_depth_scale(o: &eo_render::scene::GpuObject) -> f32 {
+    let kind = o.kind & 255;
+    assert_eq!(kind, eo_render::scene::ObjectKind::Model as u32);
+    assert_eq!(o.kind & 256, 0);
+    let [a, b, c] =
+        [0, 1, 2].map(|i| ((o.min[i] + o.max[i]) * 50.).round_ties_even() as i32 as u32);
+    let mut hash = a.wrapping_mul(73_856_093)
+        ^ b.wrapping_mul(19_349_663)
+        ^ c.wrapping_mul(83_492_791)
+        ^ ((o.material << 8) ^ kind).wrapping_mul(2_654_435_761);
+    for _ in 0..2 {
+        hash = (hash ^ (hash >> 16)).wrapping_mul(0x045d_9f3b);
+    }
+    let slot = 1 + ((hash ^ (hash >> 16)) % 31);
+    1.0 - (3.0 * 4.5e-5 + slot as f32 * 1.2e-6)
+}
+
 // Independent two-sided CPU ray oracle against the original index ranges.
 // Ignore edge samples where raster fill and ray ownership can legitimately differ.
 fn probes(
@@ -338,8 +367,10 @@ fn probes(
     depth: &[u32],
     ids: Option<&[[u32; 2]]>,
 ) -> Vec<Probe> {
-    let vp = cam.view_proj();
-    let inv = vp.inverse();
+    let inv = cam.view_proj_rel().inverse();
+    let scales: Vec<_> = init.objects.iter().map(model_depth_scale).collect();
+    let mut interiors = [0; 3];
+    let mut min_error = [f32::INFINITY; 3];
     let mut result = Vec::new();
     let mut hits = [0; 3];
     assert!(depth.len().is_power_of_two());
@@ -352,9 +383,10 @@ fn probes(
         }
         let x = (i as u32 % W) as f32 + 0.5;
         let y = (i as u32 / W) as f32 + 0.5;
-        let ndc = Vec3::new(2. * x / W as f32 - 1., 1. - 2. * y / H as f32, z);
-        let target = inv.project_point3(ndc);
-        let dir = (target - cam.eye).normalize();
+        // Reversed-Z near plane is 1. Construct an independent ray through
+        // the pixel centre before using readback depth or object identity.
+        let ndc = Vec3::new(2. * x / W as f32 - 1., 1. - 2. * y / H as f32, 1.);
+        let dir = inv.project_point3(ndc).normalize();
         let mut best = f32::INFINITY;
         let mut nearest = None;
         for (at, tri) in init.indices.chunks_exact(3).enumerate() {
@@ -385,7 +417,7 @@ fn probes(
         let Some((at, tri, margin)) = nearest else {
             continue;
         };
-        if margin < 0.1 || (best - target.distance(cam.eye)).abs() > 0.001 {
+        if margin < 0.1 {
             continue;
         }
         let (role, o) = init
@@ -394,7 +426,11 @@ fn probes(
             .enumerate()
             .find(|(_, o)| (o.first_index..o.first_index + o.index_count).contains(&at))
             .unwrap();
-        if hits[role] >= 4 {
+        let target = inv.project_point3(Vec3::new(ndc.x, ndc.y, z / scales[role]));
+        let error = (best - target.length()).abs();
+        interiors[role] += 1;
+        min_error[role] = min_error[role].min(error);
+        if !error.is_finite() || error > 0.001 || hits[role] >= 4 {
             continue;
         }
         if let Some(ids) = ids {
@@ -421,7 +457,8 @@ fn probes(
     }
     assert_eq!(
         hits, [4; 3],
-        "need visible interiors of trunk, branch and twig"
+        "need visible interiors of trunk, branch and twig; found {interiors:?}, closest depth errors in m {min_error:?}, scales {scales:?}, jitter {:?}",
+        cam.jitter
     );
     result.push(Probe {
         dir: (-cam.forward()).extend(0.).to_array(),
