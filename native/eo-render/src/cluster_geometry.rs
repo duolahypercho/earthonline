@@ -313,6 +313,8 @@ fn uv_collapse(sites: &[Site], fan: &[(usize, usize)], center: usize, dest: usiz
     };
     let from = uv(center);
     let to = uv(dest);
+    let normal = |i: usize| unpack_snorm8_normal(sites[i].key[3]).map(DVec3::from);
+    let target_normal = normal(dest);
     let mut winding = 0.;
     for &(a, b) in fan {
         let u = uv(a);
@@ -330,6 +332,18 @@ fn uv_collapse(sites: &[Site], fan: &[(usize, usize)], center: usize, dest: usiz
             let area2 = |i: usize| edge.cross(sites[i].pos - sites[a].pos).length_squared();
             if area2(dest) > 4. * area2(center) {
                 return false;
+            }
+            // The old and new face may have the same winding while the
+            // interpolated normal swings through the back of the surface.
+            // Preserve the shading hemisphere on both replacement edges.
+            let face = edge.cross(sites[dest].pos - sites[a].pos);
+            if target_normal.is_some_and(|n| n.dot(face) <= 0.) {
+                return false;
+            }
+            for n in [normal(a), normal(b)].into_iter().flatten() {
+                if n.dot(face) <= 0. || target_normal.is_some_and(|t| t.dot(n) <= 0.) {
+                    return false;
+                }
             }
             let after = (u - to).perp_dot(v - to);
             if !after.is_finite() || after * before <= 0. {
@@ -697,13 +711,22 @@ fn build(parts: &[Part<'_>], kit: bool, mut source: Option<&mut Vec<u32>>) -> Re
             if let Some(offsets) = &mut source {
                 offsets.extend(order.iter().map(|&i| block[i].1 as u32));
             }
-            let error_m = reduce::<1024>(
+            let mut error_m = reduce::<1024>(
                 p,
                 &fine,
                 order,
                 &mut out.coarse_indices,
                 kit.then_some(&mut out.extra_vertices),
             );
+            // A single mapped leaf has no siblings to group. If its new
+            // pinned triples cost more words than the draw would save, keep
+            // the exact source offsets and avoid a cold material change.
+            let root_words = out.coarse_indices.len() - coarse_first as usize;
+            if p.packed_uv0 && p.indices.len() == fine.len() && root_words * 2 > fine.len() {
+                out.coarse_indices.truncate(coarse_first as usize);
+                out.coarse_indices.extend_from_slice(p.indices);
+                error_m = 0.;
+            }
             let coarse_count = u32::try_from(out.coarse_indices.len())? - coarse_first;
             ensure!(
                 coarse_count > 0 && coarse_count % 3 == 0,
@@ -1619,6 +1642,29 @@ mod tests {
         assert!(mesh.page_report.applied);
         assert_eq!(mesh.clusters[0].coarse_count, 6);
         assert_eq!(shared::faces(&mesh, &mesh.clusters[0]), &[0, 3, 6, 9]);
+        // The same reducible fan plus two open triangles. A 6 -> 4
+        // simplification saves six indices but requires twelve pinned words.
+        let small = [0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 1, 6, 7, 8, 6, 8, 9];
+        let mut extra = vs.to_vec();
+        extra.extend(vs[1..5].iter().map(|v| Vertex {
+            pos: [v.pos[0], v.pos[1], 1.],
+            ..*v
+        }));
+        let model = GpuObject::new(ObjectKind::Model, [-1., -1., 0.], [1., 1., 1.], 0, 18, 0);
+        let root = cook_mapped_static_cached(&extra, &small, &[model], &[0], None, &[0], false).unwrap();
+        assert_eq!(root.clusters[0].error_m, 0.);
+        assert_eq!(shared::faces(&root, &root.clusters[0]), &[0, 3, 6, 9, 12, 15]);
+
+        // A smooth rounded patch. Either diagonal would interpolate
+        // across opposing normals, even though the UV winding is valid.
+        let mut rounded = vs;
+        for (v, n) in rounded.iter_mut().zip([
+            [0i8, 0, 127, 0], [118, 0, 47, 0], [0, 118, 47, 0],
+            [-118, 0, 47, 0], [0, -118, 47, 0],
+        ]) {
+            v.normal = u32::from_le_bytes(n.map(|x| x as u8));
+        }
+        assert!(cook(&rounded, &ix, &[0]).pages.is_empty(), "opposed shading normals");
         vs[5].color = crate::authored::pack_uv0_f16([0.1, 0.1]);
         ix[0] = 5;
         assert!(cook(&vs, &ix, &[0]).pages.is_empty(), "split UV seam");
