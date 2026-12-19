@@ -116,3 +116,217 @@ fn planet_city_collision_pins_its_own_region() {
         assert!((y - visible).abs() < 0.001);
     }
 }
+
+use crate::{
+    character::Character,
+    solids::MeshSolids,
+    tuning,
+    world::{BuildingSet, BuiltTile, CollisionWorld, TileFeed, cook_tile, layer},
+};
+use eo_data::planet::{CellId, GeoPos};
+use std::sync::Arc;
+
+/// One stationary collision island. Its only input is the same cut as
+/// the draw. Fetch is synchronous on the existing planetary cook worker.
+struct StaticTiles {
+    ground: Arc<PlanetGround>,
+    buildings: Arc<BuildingSet>,
+}
+
+impl TileFeed for StaticTiles {
+    fn fetch(&self, key: TileKey, _center: (f64, f64)) -> Option<BuiltTile> {
+        Some(cook_tile(key, self.ground.as_ref(), &self.buildings))
+    }
+}
+
+pub struct WalkIsland {
+    pub ground: Arc<PlanetGround>,
+    pub world: CollisionWorld,
+    pub owner: CellId,
+}
+
+impl WalkIsland {
+    pub fn cook(ground: Arc<PlanetGround>, owner: CellId, solids: MeshSolids) -> Self {
+        assert_eq!(owner.level(), DETAIL_LEVEL);
+        let buildings = Arc::new(BuildingSet::empty().with_solids(vec![Arc::new(solids)]));
+        let feed = Arc::new(StaticTiles {
+            ground: ground.clone(),
+            buildings: buildings.clone(),
+        });
+        let mut world = CollisionWorld::fed(ground.clone(), buildings, feed);
+        // All possible positions in this owner and room to sweep the capsule
+        // through the boundary before the adjacent cut becomes current.
+        let radius = [[0., 0.], [1., 0.], [0., 1.], [1., 1.]]
+            .into_iter()
+            .map(|uv| {
+                let [x, _, z] = ground.frame.local(owner.point(uv).ecef());
+                x.hypot(z)
+            })
+            .fold(0.0, f64::max);
+        world.load_blocking(DVec3::ZERO, radius + 2. * tuning::capsule::RADIUS_M);
+        Self {
+            ground,
+            world,
+            owner,
+        }
+    }
+
+    /// The pilot has no ocean swimming away from the city. Reject contact
+    /// with the still-sea proxy, even at the edge of a land cell.
+    fn dry(&self, x: f64, z: f64) -> Option<f64> {
+        let y = self.ground.support(x, z)?;
+        (self.ground.frame.world([x, y, z]).geodetic()?.height() > 0.01).then_some(y)
+    }
+
+    pub fn land(&self, p: GeoPos) -> Option<Walker> {
+        let [x, _, z] = self.ground.frame.local(p.ecef());
+        let y = self.dry(x, z)?;
+        // Pick the first walkable roof or ground, never spawn inside an
+        // attached building. The ordinary controller owns later contacts.
+        let hit = self.world.raycast(
+            DVec3::new(x, y + 3000., z),
+            -DVec3::Y,
+            3010.,
+            layer::WORLD | layer::STREET,
+            None,
+        )?;
+        if hit.normal.y < tuning::capsule::MAX_SLOPE_DEGREES.to_radians().cos()
+            || hit.point.y < y - 0.05
+        {
+            return None;
+        }
+        // Rapier reports a float contact. Keep exact double precision for
+        // the ground datum when the contact is the patch itself.
+        let feet = if (hit.point.y - y).abs() < 0.002 {
+            DVec3::new(x, y, z)
+        } else {
+            hit.point
+        };
+        let mut body = Character::new(feet);
+        body.grounded = true;
+        Some(Walker {
+            body,
+            frame: self.ground.frame,
+        })
+    }
+}
+
+/// A first-person controller. No accumulator, physics clock or world offset.
+/// The caller supplies one stride for each already-completed game tick.
+pub struct Walker {
+    pub body: Character,
+    frame: LocalFrame,
+}
+
+impl Walker {
+    pub const EYE_M: f64 = 1.7;
+
+    pub fn eye(&self) -> DVec3 {
+        self.body.feet() + DVec3::Y * Self::EYE_M
+    }
+
+    pub fn position(&self) -> GeoPos {
+        self.frame
+            .world(self.body.feet().to_array())
+            .geodetic()
+            .unwrap()
+    }
+
+    pub fn rebase(&mut self, island: &WalkIsland) -> bool {
+        let next = island.ground.frame;
+        let [x, y, z] = next.local(self.frame.world(self.body.feet().to_array()));
+        if island.dry(x, z).is_none() {
+            return false;
+        }
+        let mut state = self.body.state();
+        state.support_velocity = self.frame.rotate_into(next, state.support_velocity);
+        state.position = [
+            x,
+            y + self.body.half_extent_y() + tuning::capsule::CONTROLLER_OFFSET_M,
+            z,
+        ];
+        self.body.set_state(&state);
+        self.frame = next;
+        true
+    }
+
+    pub fn step(&mut self, island: &WalkIsland, yaw: f64, input: &crate::StepInput) {
+        let (s, c) = yaw.sin_cos();
+        let (right, forward) = (input.move_x, input.move_y);
+        let speed = if input.sprint {
+            tuning::speed::RUN_MPS
+        } else {
+            tuning::speed::WALK_MPS
+        };
+        let stride = speed * tuning::FIXED_STEP_S / right.hypot(forward).max(1.);
+        let dx = (right * c + forward * s) * stride;
+        let dz = (right * s - forward * c) * stride;
+        let feet = self.body.feet();
+        let dry = island.dry(feet.x + dx, feet.z + dz).is_some();
+        self.body.jump_step(input.jump, tuning::speed::JUMP_MPS);
+        let (dx, dz) = if dry { (dx, dz) } else { (0., 0.) };
+        self.body.step(&island.world, dx, dz, true);
+    }
+}
+
+#[test]
+fn planet_walk_preserves_a_jump_across_a_leaf() {
+    use eo_data::{DataPaths, planet::*};
+    let paths = DataPaths::discover().unwrap();
+    let mut stream = Stream::new(
+        TileStore::new(eo_farshore::planet::terrain(&paths, None).unwrap(), None),
+        640,
+    )
+    .unwrap();
+    let id = CellId::at(GeoPos::new(27.35, 86.925, 0.).unwrap(), DETAIL_LEVEL).unwrap();
+    let frame = id.frame();
+    let edge = DVec3::from_array(frame.local(id.point([1., 0.5]).ecef()));
+    let dir = DVec3::new(edge.x, 0., edge.z).normalize();
+    let start = frame
+        .world((edge - dir * 0.45).to_array())
+        .geodetic()
+        .unwrap();
+    assert_eq!(CellId::at(start, DETAIL_LEVEL), Some(id));
+    let mut make = |p: GeoPos| {
+        let owner = CellId::at(p, DETAIL_LEVEL).unwrap();
+        stream.pump(p, owner, 640).unwrap();
+        let g = PlanetGround::new(&stream, owner.frame());
+        WalkIsland::cook(Arc::new(g), owner, MeshSolids::new())
+    };
+    let mut island = make(start);
+    let mut walker = island.land(start).unwrap();
+    let start = walker.position(); // actual contact above the ellipsoid
+    let mut yaw = dir.x.atan2(-dir.z);
+    let mut crossed = false;
+    for step in 0..90 {
+        walker.step(
+            &island,
+            yaw,
+            &crate::StepInput {
+                move_y: 1.,
+                jump: step == 10,
+                ..Default::default()
+            },
+        );
+        let p = walker.position();
+        if CellId::at(p, DETAIL_LEVEL) != Some(island.owner) {
+            let next = make(p);
+            assert!(!crossed);
+            let speed = walker.body.vertical_velocity;
+            assert!(!walker.body.grounded, "rebase should be in flight");
+            let [x, _, z] = walker
+                .frame
+                .rotate_into(next.ground.frame, [yaw.sin(), 0., -yaw.cos()]);
+            yaw = x.atan2(-z);
+            assert!(walker.rebase(&next));
+            assert_eq!(walker.body.vertical_velocity, speed);
+            assert!(walker.position().ecef().distance(p.ecef()) < 1e-5);
+            island = next;
+            crossed = true;
+        }
+    }
+    assert!(crossed && walker.body.grounded);
+    let distance = walker.position().ecef().distance(start.ecef());
+    eprintln!("planet walk 90 fixed ticks, {distance:.3} m, one airborne rebase");
+    assert!((2.2..2.6).contains(&distance));
+}
