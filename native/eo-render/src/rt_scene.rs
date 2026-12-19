@@ -42,6 +42,10 @@
 //! Metal (the one backend tested) where the adapter has it; without it no
 //! tracing pass exists and eo-app says so in one line.
 
+#[path = "rail_swap.rs"]
+mod rail_swap;
+pub use rail_swap::RailSwap;
+
 use crate::kit::RangeAlloc;
 use crate::scene::{BLEND_BIT, GpuObject, LOD_ALWAYS, LOD_FAR, LOD_KIT_BOX, LOD_LANDMARK_NEAR, LOD_STREET_FAR, Vertex};
 use glam::{Mat3, Quat, Vec3};
@@ -871,6 +875,8 @@ pub enum RtKey {
     /// (`--rt-scene-match`) A grade-separated road tile's static far level by `lod_group`, out of
     /// the static cells (suppressed where `RtKey::StructureNear` of its group is built).
     StructureFar(u32),
+    /// Fitted station and track geometry in a 16 m cell, including depth below the street.
+    Rail(i32, i32, i32),
 }
 
 struct Built {
@@ -2309,6 +2315,23 @@ impl RtScene {
             drop(st);
             self.queue.write_buffer(&self.water_buf, 0, bytemuck::bytes_of(&wp));
         }
+    }
+
+    /// Capture diagnostic for fitted rail infrastructure. Returns registered
+    /// cells, built cells and triangles in those built cells. Excludes trains.
+    pub fn rail_static_counts(&self) -> (usize, usize, u64) {
+        let st = self.state.lock().unwrap();
+        let mut counts = (0, 0, 0);
+        for (key, entry) in &st.entries {
+            if matches!(key, RtKey::Rail(..)) {
+                counts.0 += 1;
+                if entry.built.is_some() {
+                    counts.1 += 1;
+                    counts.2 += entry.triangles;
+                }
+            }
+        }
+        counts
     }
 
     /// Whether a dynamic geometry model has a slot in the traced scene.

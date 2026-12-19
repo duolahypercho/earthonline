@@ -542,6 +542,11 @@ pub struct LookOptions {
     pub rail_lighting: bool,
     /// Layered glazing, exposed metal and scene reflections within rail lighting.
     pub rail_finish: bool,
+    /// Opt-in film lighting for railway interiors. The city and road vehicles
+    /// use the same pipelines and their own exposure and material controls.
+    pub rail_cinema: bool,
+    /// Opt in to rays from the inside of train windows to nearby people.
+    pub rail_rt: bool,
     /// Surface weathering that reads (`--grime 1|2`, stage W1; weathering.rs):
     /// 0 off (the frame as before), 1 high, 2 hyper. Carried to the shaders in
     /// the frame switches (`facade::grime_bits`).
@@ -1246,6 +1251,8 @@ impl Default for LookOptions {
             caliper_pbr: false,
             rail_lighting: false,
             rail_finish: true,
+            rail_cinema: false,
+            rail_rt: false,
             grime: 0,
             street_life: 0,
             photo_finish: 0,
@@ -1966,7 +1973,7 @@ pub struct LookGpu {
     /// (`--interior-volumes`) GPU storage buffer holding up to 32 `InteriorVolume` records (binding 25).
     interior_volumes_buf: wgpu::Buffer,
     /// Last explicit interior volumes uploaded via `set_interior_volumes`.
-    interior_volumes: Mutex<Vec<crate::interior_volumes::InteriorVolume>>,
+    interior_volumes: Mutex<crate::rail_interior::Rooms>,
     /// Bitmask of explicit `interior_volumes` currently compacted in `interior_volumes_buf`
     /// (`None` until first update or after `set_interior_volumes`).
     interior_volumes_active_mask: Mutex<Option<(u64, crate::interior_volumes::InteriorBounds)>>,
@@ -2806,6 +2813,10 @@ pub struct ShaderFeatures {
     /// traced pipelines are made only with it (and the traced scene), the agents' other
     /// pipelines and every other shader as before. Opt-in (`ALL` and `NONE` leave it false).
     pub car_rt: bool,
+    /// The moving cabin and station lights share the interior tables and gather.
+    pub rail_cinema: bool,
+    /// Near passenger windows query the existing dynamic people acceleration structure.
+    pub rail_rt: bool,
     /// Ray-traced contact grounding (`--rt-contact`; `// sf:RT_CONTACT+` in rt_shadow.wgsl, the
     /// near-field occlusion pass rt_contact.rs made only with it). Opt-in (`ALL` and `NONE` leave it false).
     pub rt_contact: bool,
@@ -3075,6 +3086,8 @@ impl ShaderFeatures {
         adaptive_glass: false,
         glass_reproject: false,
         car_rt: false,
+        rail_cinema: false,
+        rail_rt: false,
         rt_contact: false,
         interior_volumes: false,
         far_haze: false,
@@ -3216,6 +3229,8 @@ impl ShaderFeatures {
         adaptive_glass: false,
         glass_reproject: false,
         car_rt: false,
+        rail_cinema: false,
+        rail_rt: false,
         rt_contact: false,
         interior_volumes: false,
         far_haze: false,
@@ -3416,6 +3431,8 @@ impl ShaderFeatures {
             adaptive_glass: o.glass_rt && crate::rt_reflect::adaptive_glass_from_args(),
             glass_reproject: o.glass_rt && crate::rt_reflect::glass_reproject_from_args(),
             car_rt: crate::agents::car_rt() && o.car_materials > 0,
+            rail_cinema: o.rail_cinema,
+            rail_rt: o.rail_rt && o.rail_cinema,
             rt_contact: o.rt_contact,
             interior_volumes: o.interior_volumes,
             far_haze: o.far_haze,
@@ -6945,7 +6962,7 @@ impl LookGpu {
             enclosure_frame: glam::Mat4::ZERO,
             interior_enclosure: None,
             interior_volumes_buf,
-            interior_volumes: Mutex::new(Vec::new()),
+            interior_volumes: Mutex::new(crate::rail_interior::Rooms::default()),
             interior_volumes_active_mask: Mutex::new(None),
             interior_enclosure_synced: Mutex::new(None),
             dining_lamp: [0.;4],
@@ -7117,9 +7134,49 @@ impl LookGpu {
         if !clamped.is_empty() {
             queue.write_buffer(&self.interior_volumes_buf, 0, bytemuck::cast_slice(&clamped));
         }
-        *rooms = clamped;
+        rooms.set_base(clamped);
         *self.interior_volumes_active_mask.lock().unwrap() = None;
         *self.interior_enclosure_synced.lock().unwrap() = None;
+    }
+
+    pub(crate) fn rail_stations(&self, stations: &[crate::interior_volumes::InteriorVolume], lights: &[crate::shop_lights::GpuShopLight]) {
+        let mut rooms = self.interior_volumes.lock().unwrap();
+        rooms.stations = stations.iter().map(|v| v.for_lighting(self.compiled.enclosed_light)).collect();
+        rooms.fixtures.clear();
+        rooms.fixtures.extend_from_slice(lights);
+    }
+
+    pub(crate) fn rail_active(&self) -> bool {
+        self.compiled.rail_cinema && crate::lab::toggle_bool("rail_cinema", self.options.rail_cinema)
+            && crate::lab::toggle_bool("rail_lighting", self.options.rail_lighting)
+            && crate::lab::toggle_bool("rail_finish", self.options.rail_finish)
+    }
+
+    pub(crate) fn update_rail(&self, queue: &wgpu::Queue, eye: glam::Vec3, agents: Option<&crate::agents::AgentsGpu>) {
+        if !self.compiled.rail_cinema { return; }
+        let enabled = self.rail_active() && self.options.interior_volumes && self.compiled.interior_volumes_active();
+        let mut rooms = self.interior_volumes.lock().unwrap();
+        rooms.clear_bores();
+        let cabin = agents.filter(|_| enabled).and_then(|a| a.rail_cabin(eye, &mut rooms));
+        if rooms.select(eye, cabin, enabled, self.interior_enclosure.map(|e| e.to_interior_volume())) {
+            // Equal bit masks can describe different rooms one stop later,
+            // or a translated cabin in two consecutive frames.
+            *self.interior_volumes_active_mask.lock().unwrap() = None;
+            *self.interior_enclosure_synced.lock().unwrap() = None;
+        }
+        self.sky.write_rail_lights(queue, &rooms.lights);
+    }
+
+    /// Registered rail rooms and practicals in this frame's camera neighbourhood.
+    pub fn rail_light_counts(&self) -> (usize, usize) {
+        let rooms = self.interior_volumes.lock().unwrap();
+        (rooms.rail_rooms, rooms.lights.len())
+    }
+
+    /// Source positions before gathering, for matching still-capture GPU readbacks.
+    pub fn rail_light_positions(&self) -> Vec<[f32; 3]> {
+        let rooms = self.interior_volumes.lock().unwrap();
+        rooms.lights.iter().map(|l| l.pos).collect()
     }
 
     /// Storage buffer holding the active `InteriorVolume` table (shared with `RtScene` and `RtComposite`).
@@ -7132,17 +7189,17 @@ impl LookGpu {
     pub(crate) fn with_active_interiors<T>(&self, f: impl FnOnce(&[crate::interior_volumes::InteriorVolume], u64) -> T) -> Option<T> {
         let rooms = self.interior_volumes.lock().unwrap();
         let mask = self.interior_volumes_active_mask.lock().unwrap().as_ref()?.0;
-        Some(f(&rooms, mask))
+        Some(f(&rooms.active, mask))
     }
 
     /// Number of explicitly uploaded interior volumes (clamped to `MAX_INTERIOR_VOLUMES`).
     pub fn interior_volume_count(&self) -> u32 {
-        self.interior_volumes.lock().unwrap().len() as u32
+        self.interior_volumes.lock().unwrap().active.len() as u32
     }
 
     /// True when `world` lies inside any explicitly uploaded `InteriorVolume`.
     pub fn in_interior_volume(&self, world: [f32; 3]) -> bool {
-        self.interior_volumes.lock().unwrap().iter().any(|v| v.contains(world))
+        self.interior_volumes.lock().unwrap().active.iter().any(|v| v.contains(world))
     }
 
     /// The optical survey measured the entry leaf at its closed position.
@@ -8793,7 +8850,8 @@ impl LookGpu {
         // 420 m RT/DDGI/probe rays in every direction) or intersecting the view frustum, avoiding
         // 16-entry SSBO scans on every pixel when outdoors far from interior boxes.
         if self.options.interior_volumes && self.compiled.interior_volumes_active() {
-            let explicit = self.interior_volumes.lock().unwrap();
+            let rooms = self.interior_volumes.lock().unwrap();
+            let explicit = &rooms.active;
             let count = if !explicit.is_empty() {
                 let planes = crate::frustum_planes(cam.view_proj());
                 let eye = cam.eye;

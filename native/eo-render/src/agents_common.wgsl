@@ -69,7 +69,8 @@ fn ag_pose(entry: u32, pos: vec3<f32>, normal: vec3<f32>, joints: vec4<u32>, wei
         let kind = a.clip & 255u;
         // At island platforms only the bay behind the tactile strip
         // contracts. The same fit applies to walls, lights and signage.
-        if ((a.clip >> 21u) != 0u) {
+        // The corresponding bits on cars are a light phase, never a taper.
+        if (kind != 1u && (a.clip >> 21u) != 0u) {
             let hinge = f32((a.clip >> 9u) & 4095u) * 0.001;
             var ratio = f32(a.clip >> 21u) / 2047.0;
             // The paired Caltrain modules carry the width at either

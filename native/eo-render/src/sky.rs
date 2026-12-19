@@ -1685,6 +1685,11 @@ struct State {
     /// (`--shop-light`) the shop windows' lights (shop_lights.rs `GpuShopLight`)
     /// and how many: bound with the lights at binding 12 (None: a stand-in).
     shops: Option<(wgpu::Buffer, u32)>,
+    // Moving rail lamps occupy a reserved suffix. The city's public
+    // storefront count, animated lamp indices and reloads stay unchanged.
+    rail_capacity: usize,
+    rail_count: u32,
+    rail_shadows: bool,
     /// (`--supermarket`) `shops` holds the market's practicals (a light open all day aimed
     /// down: shop_lights.rs `is_interior`), lit and gathered without `--shop-light`.
     has_interior_shops: bool,
@@ -1695,6 +1700,13 @@ struct State {
 }
 
 impl State {
+    fn gathered_shops(&self) -> u32 {
+        let base = self.shops.as_ref().map_or(0, |(_, n)| *n);
+        if self.opts.lights && (self.opts.shop_light > 0 || self.opts.neon_lights || self.has_interior_shops || self.has_garage_lights || self.rail_count > 0) {
+            base + self.rail_count
+        } else { 0 }
+    }
+
     /// (continuous weather) The schedule's walk and ground water for the seed in force.
     fn continuous_schedule(&mut self) -> &mut eo_sky::weather::ContinuousSchedule {
         let seed = self.opts.seed;
@@ -2721,6 +2733,9 @@ impl SkyGpu {
                 led: false,
                 photo: 0,
                 shops: None,
+                rail_capacity: if crate::look::shader_features().rail_cinema { crate::rail_interior::LIGHT_SLOTS } else { 0 },
+                rail_count: 0,
+                rail_shadows: false,
                 has_interior_shops: false,
                 interior_shadow_lights: InteriorShadowLights::for_features(crate::look::shader_features()),
                 has_garage_lights: false,
@@ -3411,10 +3426,12 @@ impl SkyGpu {
             index.replace(lights);
         }
         s.has_garage_lights = lights.iter().any(|l| l.kind == crate::garage_lights::ENTRY_KIND || l.kind == crate::garage_lights::DECK_ENTRY_KIND);
+        s.rail_count = 0;
+        s.rail_shadows = false;
         s.shops = (!lights.is_empty()).then(|| {
             let b = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("sky-shop-lights"),
-                size: (lights.len() * std::mem::size_of::<crate::shop_lights::GpuShopLight>()) as u64,
+                size: ((lights.len() + s.rail_capacity) * std::mem::size_of::<crate::shop_lights::GpuShopLight>()) as u64,
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
@@ -3424,6 +3441,31 @@ impl SkyGpu {
         // The light bind groups carry them: built again.
         s.lights_bg0 = None;
         s.agents_bg = None;
+    }
+
+    /// Update the practicals on the moving train after the current camera
+    /// and instance poses have been selected. No bind group churn per frame.
+    pub(crate) fn write_rail_lights(&self, queue: &wgpu::Queue, lights: &[crate::shop_lights::GpuShopLight]) {
+        let mut s = self.state.lock().unwrap();
+        let count = lights.len().min(s.rail_capacity);
+        s.rail_count = count as u32;
+        s.rail_shadows = lights[..count].iter().any(crate::shop_lights::is_shadowed_interior);
+        if count == 0 { return; }
+        let stride = std::mem::size_of::<crate::shop_lights::GpuShopLight>() as u64;
+        if s.shops.is_none() {
+            let b = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("sky-rail-practicals"),
+                size: s.rail_capacity as u64 * stride,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            s.shops = Some((b, 0));
+            s.lights_bg0 = None;
+            s.agents_bg = None;
+        }
+        if let Some((b, offset)) = &s.shops {
+            queue.write_buffer(b, *offset as u64 * stride, bytemuck::cast_slice(&lights[..count]));
+        }
     }
 
     /// The shop windows' lights handed over (0 before or without them).
@@ -4026,7 +4068,7 @@ impl SkyGpu {
         // (`--shop-light`, `--neon-lights`) the shop windows' and glowing neon signs' lights, once
         // placed: lit with the rooms behind kit glass (rooms.rs `drive`'s dusk), at the lamps' units per candela.
         // (`--supermarket`) the market's practicals are gathered with or without `--shop-light`.
-        let shop_n = s.shops.as_ref().filter(|_| (o.shop_light > 0 || o.neon_lights || s.has_interior_shops || s.has_garage_lights) && o.lights).map(|(_, n)| *n).unwrap_or(0);
+        let shop_n = s.gathered_shops();
         let shop_k = if shop_n > 0 && (o.shop_light > 0 || o.neon_lights) { lamp_k * crate::rooms::drive_ramp(f.model.sun.altitude_deg, f.hour, crate::rooms::dusk_ramp()).0[0] as f64 } else { 0.0 };
         let shop_bits = if shop_n > 0 && o.shop_light > 0 { crate::shop_lights::SKY_SHOPS | if o.shop_light >= 2 { crate::shop_lights::SKY_SHOPS_FAR } else { 0 } } else { 0 };
         // (`--supermarket`, `--interior-volumes`, `--gas-station`) interior practicals (`interior_k`), lit day and
@@ -4039,7 +4081,7 @@ impl SkyGpu {
         } else {
             eo_sky::night::mean_beam(&terms.weather)
         };
-        let gather_interior = shop_n > 0 && s.has_interior_shops;
+        let gather_interior = shop_n > 0 && (s.has_interior_shops || s.rail_count > 0);
         let (indoor_units, night_units) = if gather_interior || (self.source_lighting && o.lights) {
             let day_g = eo_sky::night::key_on_ground(f) * eff_beam + eo_sky::night::ground_fill(f, eo_sky::night::SIDEWALK_ENV);
             let day_k = 0.022 * (0.45 + 0.55 * day_g).max(0.75);
@@ -4066,8 +4108,9 @@ impl SkyGpu {
         s.sprites_live = lamps_on > 0.0 || bore_units > 0.0;
         s.shops_live = shop_k > 0.0 || interior_k > 0.0 || (shop_n > 0 && s.has_garage_lights);
         let interiors_only = !s.lights_live && shop_n > 0;
+        let rail_shadows = s.rail_shadows && interior_k > 0.;
         if let Some(index) = &mut s.interior_shadow_lights {
-            index.live = interiors_only && index.visible(cam, interior_k as f32, interior_night_k as f32);
+            index.live = interiors_only && (rail_shadows || index.visible(cam, interior_k as f32, interior_night_k as f32));
         }
         s.rain_live = rate > 0.0;
         s.sun_shafts_live = f.model.sun.altitude_deg > -4.0;
@@ -4514,7 +4557,8 @@ impl SkyGpu {
         }
         // (`--shop-light`, `--neon-lights`) the shop windows' & neon signs' lights, after every other (the frame list's cap drops them first).
         // (`--supermarket`) and the market's practicals, with or without the windows'.
-        if let Some((_, n)) = s.shops.as_ref().filter(|(_, n)| *n > 0 && (s.opts.shop_light > 0 || s.opts.neon_lights || s.has_interior_shops || s.has_garage_lights)) {
+        let n = s.gathered_shops();
+        if n > 0 {
             pass.set_pipeline(&self.lights_pipes[4]);
             pass.dispatch_workgroups(n.div_ceil(64), 1, 1);
         }

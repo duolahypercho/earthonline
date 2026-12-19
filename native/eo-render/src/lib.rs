@@ -36,6 +36,8 @@ pub mod bounds; // compacted lists drawn with a bounded fixed count (no indirect
 pub mod camera;
 pub mod interior_meter;
 pub mod interior_volumes;
+mod rail_interior;
+mod rail_traced;
 pub mod clouds; // the cloud noise, blue noise and cloud-shadow map
 mod city_draws;
 pub mod counted; // the count-driven draws where MULTI_DRAW_INDIRECT_COUNT is missing (Metal)
@@ -1142,6 +1144,7 @@ pub struct Renderer {
     /// device with ray queries.
     queue: wgpu::Queue,
     rt_scene: Option<rt_scene::RtScene>,
+    rail_traced: Option<rail_traced::RailTrace>,
     radiance_cache: Option<radiance_cache::RadianceCache>,
     rc_frame: std::sync::atomic::AtomicU32,
     restir_di: Option<std::sync::Mutex<RestirState>>,
@@ -1643,7 +1646,9 @@ impl Renderer {
         let compact_ab = rt_composite::compact_diffuse_gbuf(rt_gi_flag, rt_refl_flag, rt_features);
         // Car mirrors can use the scene directly without the city-wide
         // reflection pass. The device still has to opt into ray queries.
-        let rt_live = (rt_gi_or_rc || rt_refl_on || rt_shad_on || rt_features.car_rt || rt_features.path_trace || rt_features.pt_restir_di || rt_features.sharc) && ctx.ray_query && n == 1 && !init.debug_ids;
+        let rt_live = (rt_gi_or_rc || rt_refl_on || rt_shad_on || rt_features.car_rt || rt_features.rail_rt || rt_features.path_trace || rt_features.pt_restir_di || rt_features.sharc) && ctx.ray_query && n == 1 && !init.debug_ids;
+        let rail_traced = rail_traced::RailTrace::reserve(rt_live && rt_features.rail_rt && init.sample_count == 1, &limits, vb_bytes, ib_bytes);
+        let (vb_bytes, ib_bytes) = rail_traced.as_ref().map_or((vb_bytes, ib_bytes), |r| r.buffer_bytes());
         let blas_input = if rt_live { wgpu::BufferUsages::BLAS_INPUT } else { wgpu::BufferUsages::empty() };
         let vertex_buf = buffer("vertices", vb_bytes, wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::STORAGE | blas_input);
         ctx.queue.write_buffer(&vertex_buf, 0, bytemuck::cast_slice(init.vertices));
@@ -2523,6 +2528,7 @@ impl Renderer {
             structures: std::sync::OnceLock::new(),
             queue: ctx.queue.clone(),
             rt_scene,
+            rail_traced,
             radiance_cache,
             rc_frame: std::sync::atomic::AtomicU32::new(0),
             restir_di,
@@ -2655,6 +2661,7 @@ impl Renderer {
     /// the last `update` without drawing; true when it is whole (always true
     /// without one).
     pub fn rt_prepare(&self) -> bool {
+        rail_traced::sync(self);
         self.rt_scene.as_ref().is_none_or(|s| s.prepare(&self.look))
     }
 
@@ -2804,6 +2811,16 @@ impl Renderer {
     /// descriptors (`LookGpu::set_interior_volumes`, group 1 binding 25 `lx_interiors`).
     pub fn set_interior_volumes(&self, queue: &wgpu::Queue, volumes: &[interior_volumes::InteriorVolume]) {
         self.look.set_interior_volumes(queue, volumes);
+    }
+
+    /// Keep station sources separate from the storefront table, which the
+    /// city stream can replace. The next camera update selects the rooms
+    /// and writes the nearby lamps to the shared light buffer.
+    pub fn set_rail_stations(&self, queue: &wgpu::Queue, stations: &[interior_volumes::InteriorVolume], lights: &[shop_lights::GpuShopLight]) {
+        self.look.rail_stations(stations, lights);
+        if let Some((_, eye, _, _)) = self.look.current_camera() {
+            self.look.update_rail(queue, eye, self.agents.get());
+        }
     }
 
     /// Register static box-bounded interior/landmark reflection probes into `probe_grid`.
@@ -3397,6 +3414,17 @@ impl Renderer {
         // the light gather's bind group holds the other set's buffers
         self.look.sky.bind_agents(None);
         true
+    }
+
+    /// A verified rolling-stock comparison changes the train meshes
+    /// and the passenger skin bindings together, before the next frame.
+    pub fn swap_rail_agents(&mut self, set: &mut agents::AgentsGpu, other: &mut rt_scene::RailSwap) -> Result<()> {
+        let previous = self.agents.get().context("no agent library for a train comparison")?;
+        if let Some(scene) = &mut self.rt_scene {
+            scene.replace_rail(previous, set, other)?;
+        }
+        self.swap_agents(set);
+        Ok(())
     }
 
     /// (`--npc-hero`) The hero probe (None without it).
@@ -4027,6 +4055,7 @@ impl Renderer {
             );
             self.look.set_lighting_params(look::LX_LIQUID_0, &lq_rows);
         }
+        self.look.update_rail(queue, cam.eye, self.agents.get());
         self.look.update(queue, cam, frame.copy_step[0]); // look
         // photo mode (nothing without a photo set), after the look: this frame's exposure and bloom.
         let out_size = self.look.out_size();
@@ -4048,12 +4077,17 @@ impl Renderer {
         let photo_active = self.photo_mode.active();
         let lift_eye_w = crate::lift_car::eye_weight(cam.eye).0;
         let lift_door_w = crate::lift_car::near_doorway_weight(cam.eye);
+        let in_train = self.look.rail_active() && self.agents.get().is_some_and(|a| a.inside_train(cam.eye));
         if let Some(dof) = &self.dof {
             let nightness = eo_sky::night::nightness(self.look.frame().model.sun.altitude_deg) as f32;
             let enabled = !photo_active && self.look.options.sky.dof && lift_door_w <= 0.15;
-            let indoor_crisp = self.look.options.house_cycles_pbr
-                && self.look.in_interior_volume([cam.eye.x as f32, cam.eye.y as f32, cam.eye.z as f32]);
-            dof.update(queue, cam, out_size, nightness, dof::DofParams { enabled, nightness, indoor_crisp, ..Default::default() });
+            let indoor_crisp = in_train || (self.look.options.house_cycles_pbr
+                && self.look.in_interior_volume([cam.eye.x as f32, cam.eye.y as f32, cam.eye.z as f32]));
+            // At a one-metre shoulder distance, opening to the night aperture
+            // leaves the very next row of seats and the route board unreadable.
+            let mut optics = dof::DofParams { enabled, nightness, indoor_crisp, ..Default::default() };
+            if in_train { optics.max_radius_px = 1.35; }
+            dof.update(queue, cam, out_size, nightness, optics);
         }
         if let Some(mb) = &self.motion_blur {
             let enabled = !photo_active && self.look.options.sky.motion_blur && lift_eye_w <= 0.5;
@@ -4062,7 +4096,12 @@ impl Renderer {
             } else {
                 motion_blur::TAPS_HIGH
             };
-            mb.update(queue, cam, out_size, motion_blur::MotionBlurParams { enabled, taps, ..Default::default() });
+            let mut shutter = motion_blur::MotionBlurParams { enabled, taps, ..Default::default() };
+            if in_train {
+                shutter.shutter_scale = 0.25;
+                shutter.max_blur_px = 5.;
+            }
+            mb.update(queue, cam, out_size, shutter);
         }
         if let Some(r) = &self.ranges {
             // each cascade's list in the blocks its cull can fill (look.rs `encode_shadows_with`).
@@ -4544,6 +4583,7 @@ impl Renderer {
             && resolve.is_none()
             && active_depth.texture().usage().contains(wgpu::TextureUsages::TEXTURE_BINDING)
             && active_depth.texture().sample_count() == 1;
+        rail_traced::sync(self);
         let mut skin_timed = false;
         if rt_eligible {
             if let Some(scene) = &self.rt_scene {

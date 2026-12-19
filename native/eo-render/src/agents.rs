@@ -332,6 +332,8 @@ pub fn car_rt_maps() -> bool {
 }
 
 /// (`--car-rt-maps`) the near cars' traced environment maps.
+#[path = "agents_rail_rt.rs"]
+mod rail_rt;
 #[path = "agents_car_rt.rs"]
 mod car_rt_maps;
 
@@ -997,6 +999,36 @@ pub(crate) fn agents_city_source() -> String {
 /// geometry, rigging, the material buffers and the lighting bind layout.
 /// The city and the rest of the frame keep their selected features.
 pub(crate) fn compact_agent_source(generated: bool, cars_only: bool) -> String {
+    compact_source(generated, cars_only, false)
+}
+
+/// Surface, room lighting, shadow and motion code shared by the people
+/// pipeline and the train panes that optionally query the scene at group 3.
+fn people_rail_source(people_features: crate::look::ShaderFeatures, generated: bool, has_rail: bool) -> String {
+    let mut ppl_sf = people_features;
+    ppl_sf.car_materials = false;
+    ppl_sf.car_reflections = false;
+    ppl_sf.car_lamps = false;
+    ppl_sf.car_wet = false;
+    ppl_sf.car_finish = false;
+    ppl_sf.car_signals = false;
+    let drl = crate::car_records::drl_cd_m2() / eo_sky::photometry::lux_per_unit();
+    let mut src = format!(
+        "{}\n{}\nconst SF_CAR_PANELS: bool = false;\nconst AG_CAR_DRL_DAY: f32 = {drl:.6};\n{}\n{}\n{}\n{}",
+        crate::look::with_shader_features(people_features, || agents_city_source_for(people_features.interior_volumes, true)),
+        people_shading_wgsl(),
+        crate::wgsl!("agents_types.wgsl"),
+        crate::wgsl!("agents_common.wgsl"),
+        crate::look::with_shader_features(ppl_sf, || rail_variant(draw_source(generated), has_rail)),
+        crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")),
+    );
+    if npc_fade() {
+        src = src.replacen("const SF_NPC_FADE: bool = false;", "const SF_NPC_FADE: bool = true;", 1);
+    }
+    crate::car_wear::module(src.replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 2u;", 1)) // (`--car-wear`) its `enable`
+}
+
+fn compact_source(generated: bool, cars_only: bool, has_rail: bool) -> String {
     use crate::look::{ShaderFeatures, ShadowLevels, with_shader_features};
     with_shader_features(ShaderFeatures::NONE, || {
         let mut src = [
@@ -1005,10 +1037,11 @@ pub(crate) fn compact_agent_source(generated: bool, cars_only: bool) -> String {
             car_wgsl(),
             crate::wgsl!("agents_types.wgsl").to_string(),
             crate::shader_src::live_wgsl!("agents_common.wgsl").to_string(),
-            // A play library includes the rail network even far from a station.
-            // Keep its geometry and rigging, but use ordinary agent materials
-            // so the platform, saloon and display branches stay out of Metal IR.
-            rail_variant(draw_source(generated && !cars_only), false),
+            // Keep underground exposure, door displays and luminaire reflections.
+            // The compact program cannot afford the additional screen trace and
+            // interior probes in each branch of the train and glass shaders.
+            rail_variant(draw_source(generated && !cars_only), has_rail)
+                .replacen("const AG_RAIL_TRACE: bool = true;", "const AG_RAIL_TRACE: bool = false;", 1),
             crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")),
         ].join("\n");
         if cars_only {
@@ -1541,6 +1574,7 @@ pub(crate) struct LabAgentDraws {
     /// (lab only) the bores' and the traced cars' pipelines, when the running agents have them.
     bore: Option<[wgpu::RenderPipeline; 2]>,
     car_rt: Option<CarRtPipes>,
+    rail_windows: Option<wgpu::RenderPipeline>,
     /// (lab only) the hero people's pipelines, when the agents have them.
     hero: Option<crate::people_hero::HeroPipes>,
 }
@@ -1637,6 +1671,8 @@ pub struct AgentsGpu {
     /// and those pipelines (opaque, glass; `enable_car_rt`, None if they could not be made).
     car_rt_init: Option<CarRtInit>,
     car_rt: std::sync::OnceLock<Option<CarRtPipes>>,
+    rail_windows: Option<rail_rt::Windows>,
+    pub(crate) rail_traced: Option<crate::rail_traced::RailSources>,
     /// (the resident lab) the draw builder and the traced scene's layout the cars' traced
     /// pipelines were made with; None / empty outside the lab.
     lab_build: Option<LabAgentBuild>,
@@ -2036,11 +2072,16 @@ fn extract_sit_clip_ranges(lib: &Library) -> Vec<(u32, f32, f32)> {
     for slot in 1..eo_agents::CLIPS {
         let total = mo.slot_frames[slot].max(1) as f32;
         for lp in &mo.loops[slot] {
-            if matches!(lp.family, Family::Sit | Family::SitChair | Family::SitTable) {
-                let a = (lp.first as f32) / total;
-                let b = ((lp.first + lp.frames + 1) as f32) / total;
-                out.push((slot as u32, a, b));
-            }
+            // Bench poses share a clip slot with upright phone users. A
+            // seated rider's brief forward lean also uses the start of StandUp.
+            let (lo, hi) = match lp.family {
+                Family::Sit | Family::SitChair | Family::SitTable | Family::SitBench | Family::SitBenchPhone | Family::SitBenchRest => (0., 1.),
+                Family::StandUp => (0., 0.5),
+                Family::SitDown => (0.5, 1.),
+                _ => continue,
+            };
+            let at = |u: f32| (lp.first as f32 + u * lp.frames as f32) / total;
+            out.push((slot as u32, at(lo), at(hi)));
         }
     }
     out
@@ -2256,7 +2297,9 @@ fn build_person_rt_library(lib: &Library) -> (Option<crate::rt_scene::RtDynLibra
     let walk_l_anim = mo.walk_anim(neutral_style, 0.12);
     let walk_r_anim = mo.walk_anim(neutral_style, 0.62);
     let sit_baked = mo
-        .pick_loop(Family::SitChair, "rt-sit")
+        .pick_loop(Family::SitBench, "rt-sit")
+        .or_else(|| mo.pick_loop(Family::SitBenchPhone, "rt-sit"))
+        .or_else(|| mo.pick_loop(Family::SitChair, "rt-sit"))
         .or_else(|| mo.pick_loop(Family::SitTable, "rt-sit"))
         .or_else(|| mo.pick_loop(Family::Sit, "rt-sit"))
         .map(|(s, l)| (s as u32, mo.clip_phase(s, l, 0.35)));
@@ -2953,34 +2996,14 @@ impl AgentsGpu {
                     // code and ground-contact entry points from `agent-opaque-people` while keeping 100%
                     // `InteriorVolume` + `people_shading` + `people_bounce` + `people_lamps` active.
                     let make_people_module = |people_features: crate::look::ShaderFeatures| -> wgpu::ShaderModule {
-                        let mut ppl_sf = people_features;
-                        ppl_sf.car_materials = false;
-                        ppl_sf.car_reflections = false;
-                        ppl_sf.car_lamps = false;
-                        ppl_sf.car_wet = false;
-                        ppl_sf.car_finish = false;
-                        ppl_sf.car_signals = false;
-                        let drl = crate::car_records::drl_cd_m2() / eo_sky::photometry::lux_per_unit();
-                        let mut src = format!(
-                            "{}\n{}\nconst SF_CAR_PANELS: bool = false;\nconst AG_CAR_DRL_DAY: f32 = {drl:.6};\n{}\n{}\n{}\n{}",
-                            crate::look::with_shader_features(people_features, || agents_city_source_for(sf.interior_volumes, true)),
-                            people_shading_wgsl(),
-                            crate::wgsl!("agents_types.wgsl"),
-                            crate::wgsl!("agents_common.wgsl"),
-                            crate::look::with_shader_features(ppl_sf, || rail_variant(draw_source(generated), has_rail)),
-                            crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")),
-                        );
-                        if npc_fade() {
-                            src = src.replacen("const SF_NPC_FADE: bool = false;", "const SF_NPC_FADE: bool = true;", 1);
-                        }
-                        let src = crate::car_wear::module(src.replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 2u;", 1)); // (`--car-wear`) its `enable`
+                        let src = people_rail_source(people_features, generated, has_rail);
                         crate::pipeline_threads::module(&d, Some(draw_module_label()), &src)
                     };
                     // An interrupted Metal compiler can return a pipeline handle that
                     // invalidates every later submit. Detect it before publishing the
                     // pipeline (`scoped`). Propagate unrelated errors and any failed recovery.
                     let scopes = scoped.then(|| (d.push_error_scope(wgpu::ErrorFilter::Validation), d.push_error_scope(wgpu::ErrorFilter::Internal)));
-                    let reduced = compact.then(|| crate::agents_dents::splice_if(compact_agent_source(generated, cars == 1 || !atlas_side), dents_on));
+                    let reduced = compact.then(|| crate::agents_dents::splice_if(compact_source(generated, cars == 1 || !atlas_side, has_rail), dents_on));
                     let module = reduced.as_ref().or(cars_draw_src.as_ref()).map(|src| d.create_shader_module(wgpu::ShaderModuleDescriptor {
                         label: Some(draw_module_label()), source: wgpu::ShaderSource::Wgsl(src.as_str().into()),
                     }));
@@ -3225,6 +3248,7 @@ impl AgentsGpu {
                         cull_c,
                         bore: None,
                         car_rt: None,
+                        rail_windows: None,
                         hero: None,
                     })
                 })
@@ -3430,6 +3454,12 @@ impl AgentsGpu {
             bore_live: AtomicBool::new(false),
             car_rt_init,
             car_rt: std::sync::OnceLock::new(),
+            rail_traced: crate::rail_traced::RailSources::new(lib, has_rail && sf.rail_rt && rt_on && ctx.ray_query && sample_count == 1 && !debug_ids),
+            rail_windows: if has_rail && (look.options.rail_cinema || sf.rail_rt) {
+                rail_rt::Windows::new(lib, [draw_bgl.clone(), look.main_bind_group_layout().clone(), data_bgl.clone()],
+                    sf.rail_rt && rt_on && sample_count == 1 && !debug_ids,
+                    people_split.map_or(draw_features, |(_, f)| f), sf, generated)
+            } else { None },
             lab_build,
             lab_rt_bgl: std::sync::OnceLock::new(),
             pipes,
@@ -3567,6 +3597,17 @@ impl AgentsGpu {
         }
         self.rt_person_models.get(model as usize).copied().unwrap_or(false)
             && scene.dynamic_model_registered(RT_DYN_KIND_PERSON, person_rt_model_id(model, RT_PERSON_POSE_IDLE))
+    }
+
+    /// Rolling stock only. Each sliding group has a distinct transform
+    /// and therefore its own model in the dynamic ray library.
+    pub(crate) fn rail_rt_models(&self) -> Vec<&crate::rt_scene::RtDynModel> {
+        let Some(lib) = &self.rt_lib else { return Vec::new() };
+        let ids: std::collections::HashSet<_> = self.rt_rail_doors.iter().enumerate()
+            .filter_map(|(id, leaves)| leaves.as_ref().map(|l| (id as u32, l)))
+            .flat_map(|(id, leaves)| std::iter::once(id).chain(leaves.iter().flatten().copied()))
+            .collect();
+        lib.models.iter().filter(|m| ids.contains(&m.model_id)).collect()
     }
 
     /// Cooked dynamic RT vehicle models for `RtScene::set_agent_library` (`None` when RT is off).
@@ -3726,6 +3767,8 @@ impl AgentsGpu {
             }
         }
         self.count.store(n as u32, Ordering::Relaxed);
+        if let Some(rail) = &self.rail_windows { rail.observe(&agents[..n]); }
+        if let Some(rail) = &self.rail_traced { rail.observe(&agents[..n]); }
         if let Some(m) = self.car_rt_init.as_ref().and_then(|i| i.maps.as_ref()) {
             m.probes.assign(queue, &agents[..n]); // (`--car-rt-maps`) which cars trace a map this frame
         }
@@ -3953,10 +3996,13 @@ impl AgentsGpu {
     /// splice point gone, the device refusing it), one line says so and the cars keep their
     /// pipelines: the frame as without the switch.
     pub fn enable_car_rt(&self, rt_bgl: &wgpu::BindGroupLayout) {
-        let Some(init) = &self.car_rt_init else { return };
         if crate::lab::enabled() {
             let _ = self.lab_rt_bgl.set(rt_bgl.clone());
         }
+        if let Some(rail) = &self.rail_windows && rail.traced {
+            rail.pipeline.get_or_init(|| rail.build(&self.pipes, rt_bgl, true));
+        }
+        let Some(init) = &self.car_rt_init else { return };
         self.car_rt.get_or_init(|| self.car_rt_make(init, &init.cars, init.glass.as_deref(), rt_bgl, true));
     }
 
@@ -4047,6 +4093,10 @@ impl AgentsGpu {
                 let fs = if self.pipes.debug_ids { "agent_bore_fs_ids" } else { "agent_bore_fs" };
                 p.bore = Some([self.pipes.make_with_module(&p.module, "agent-bore-opaque", fs, false), self.pipes.make_with_module(&p.module, "agent-bore-glass", fs, true)]);
             }
+            if let (Some(rail), Some(bgl)) = (&self.rail_windows, self.lab_rt_bgl.get())
+                && let Some(Some(_)) = rail.pipeline.get() {
+                p.rail_windows = Some(rail.build(&self.pipes, bgl, false).expect("rail glass shader no longer matches the agent module"));
+            }
             if let (Some(Some(_)), Some(init), Some(rt_bgl), Some(cars)) = (self.car_rt.get(), &self.car_rt_init, self.lab_rt_bgl.get(), &p.cars_src) {
                 let made = self.car_rt_make(init, cars, p.cars_glass_src.as_deref(), rt_bgl, false);
                 p.car_rt = Some(made.expect("the cars' traced pipelines: a splice point is missing from the agents' shader"));
@@ -4091,6 +4141,10 @@ impl AgentsGpu {
             cull_c: r(&mut self.cull_c, p.cull_c),
             bore,
             car_rt,
+            rail_windows: p.rail_windows.and_then(|pipeline| {
+                let slot = &mut self.rail_windows.as_mut()?.pipeline;
+                r(slot, std::sync::OnceLock::from(Some(pipeline))).into_inner().flatten()
+            }),
             hero: match (p.hero, self.hero.as_mut()) {
                 (Some(n), Some(h)) => Some(h.lab_pipes_swap(n)),
                 (n, _) => n,
@@ -4156,6 +4210,10 @@ impl AgentsGpu {
         // Day / night lamp state from the sun (not the JS's own lamp clock): night below -6 deg, day above 6 deg.
         let night = ((6.0 - alt) / 12.0).clamp(0.0, 1.0);
         let t = self.tiers;
+        // The shared game keeps the same train simulation and car transforms
+        // on both sides when comparing cabin materials and reflections.
+        let rail_lighting = crate::lab::toggle_bool("rail_lighting", look.options.rail_lighting);
+        let rail_finish = rail_lighting && crate::lab::toggle_bool("rail_finish", look.options.rail_finish);
         let p = AgParams {
             planes,
             cam: [cam.eye.x, cam.eye.y, cam.eye.z, self.muni_model as f32], // w: (`--muni-livery`) the bus's model + 1
@@ -4185,8 +4243,10 @@ impl AgentsGpu {
                     | (look.options.injury_fx as u32) << 4
                     | (look.options.stable_car_shadows as u32) << 5
                     | (self.hero.as_ref().is_some_and(|h| h.active_count() > 0) as u32) << 6
-                    | (look.options.rail_lighting as u32) << 7
-                    | ((look.options.rail_lighting && look.options.rail_finish) as u32) << 8
+                    | (rail_lighting as u32) << 7
+                    | (rail_finish as u32) << 8
+                    | ((rail_finish && crate::lab::toggle_bool("rail_cinema", look.options.rail_cinema)) as u32) << 16
+                    | ((rail_finish && crate::lab::toggle_bool("rail_rt", look.options.rail_rt)) as u32) << 17
                     | (look.options.coupe_reflections as u32) << 9
                     | (look.options.coupe_metallic as u32) << 10
                     | (look.options.coupe_lens_glass as u32) << 11
@@ -4201,6 +4261,10 @@ impl AgentsGpu {
             cre_cap: t.cre_cap,
             sign: bytemuck::cast(self.bus_sign),
         };
+        if let Some(w) = &self.rail_windows {
+            w.uniform.store(p.misc[2], Ordering::Relaxed);
+            w.submitted.store(false, Ordering::Relaxed);
+        }
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&p));
         let pc = AgParams { misc: [0b0001, p.misc[1], p.misc[2], 1], ..p }; // after the pyramid, the camera (w: corridor boxes to the far plane)
         queue.write_buffer(&self.params_c, 0, bytemuck::bytes_of(&pc));
@@ -4535,6 +4599,28 @@ impl AgentsGpu {
         }
     }
 
+    /// The focus follows the actual moving shell, also in first person.
+    pub fn inside_train(&self, eye: glam::Vec3) -> bool {
+        self.rail_windows.as_ref().is_some_and(|r| r.visible(eye))
+    }
+
+    pub(crate) fn rail_cabin(&self, eye: glam::Vec3, rooms: &mut crate::rail_interior::Rooms) -> Option<crate::rail_interior::Cabin> {
+        self.rail_windows.as_ref()?.nearest(eye, rooms)
+    }
+
+    pub(crate) fn resume_rail_tracing(&self, source: &crate::rail_traced::RailSources) {
+        if self.vel_prev_buf.is_some() {
+            // PrevAgentTracker now holds the latest upload, the previous
+            // frame from the point of view of the *next* upload.
+            let tracker = self.prev_tracker.lock().unwrap();
+            source.resume(&tracker.prev);
+        }
+    }
+
+    pub fn rail_rt_ready(&self) -> bool {
+        self.rail_windows.as_ref().is_some_and(|r| matches!(r.pipeline.get(), Some(Some(_))))
+    }
+
     /// Inside the city pass, after the city's transparent list: glass and lenses.
     pub fn draw_glass(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
         self.draw_glass_rt(pass, look, None);
@@ -4558,18 +4644,39 @@ impl AgentsGpu {
         let rebind = rt.is_some_and(|(_, data, _)| !std::ptr::eq(data, &self.data_bg));
         pass.set_vertex_buffer(0, self.vbuf.slice(..));
         pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-        if let Some((k, _, people)) = set_people.filter(|(k, ..)| *k < self.glass_end) {
-            // (`--car-finish`) the cars' glass and lenses, then the people's in their own pipeline
-            pass.multi_draw_indexed_indirect(&self.cmds, self.mesh_count as u64 * DRAW_ARGS_BYTES, *k);
-            pass.set_pipeline(people);
-            if rebind {
-                pass.set_bind_group(2, &self.data_bg, &[]);
+        // Preserve transparent submission order. Rail cars are a verified contiguous
+        // run of glass after the car/people split. Each pane draws exactly once.
+        let rail = self.rail_windows.as_ref().and_then(|r| {
+            let bg = rt_bg?;
+            let pipeline = r.pipeline.get()?.as_ref()?;
+            if !look.rail_active() || r.uniform.load(Ordering::Relaxed) & (1 << 17) == 0
+                || set_people.is_some_and(|(k, ..)| *k > r.meshes.start)
+                || !r.visible(look.current_camera()?.1) { return None; }
+            Some((&r.meshes, pipeline, bg))
+        });
+        let end = rail.map_or(self.glass_end, |(span, ..)| span.start);
+        let draw = |pass: &mut wgpu::RenderPass<'_>, from: u32, to: u32| {
+            if from < to {
+                pass.multi_draw_indexed_indirect(&self.cmds, (self.mesh_count+from) as u64 * DRAW_ARGS_BYTES, to-from);
             }
-            pass.multi_draw_indexed_indirect(&self.cmds, (self.mesh_count + k) as u64 * DRAW_ARGS_BYTES, self.glass_end - k);
+        };
+        if let Some((k, _, people)) = set_people.filter(|(k, ..)| *k < end) {
+            draw(pass, 0, *k);
+            pass.set_pipeline(people);
+            if rebind { pass.set_bind_group(2, &self.data_bg, &[]); }
+            draw(pass, *k, end);
         } else {
-            pass.multi_draw_indexed_indirect(&self.cmds, self.mesh_count as u64 * DRAW_ARGS_BYTES, self.glass_end);
-            if rebind {
-                pass.set_bind_group(2, &self.data_bg, &[]);
+            draw(pass, 0, end);
+            if rebind { pass.set_bind_group(2, &self.data_bg, &[]); }
+        }
+        if let Some((span, pipeline, scene)) = rail {
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(3, scene, &[]);
+            draw(pass, span.start, span.end);
+            self.rail_windows.as_ref().unwrap().submitted.store(true, Ordering::Relaxed);
+            if span.end < self.glass_end {
+                pass.set_pipeline(set_people.map_or(set_glass, |(_, _, people)| people));
+                draw(pass, span.end, self.glass_end);
             }
         }
         if let Some(b) = self.bore.get().filter(|_| self.bore_live.load(Ordering::Relaxed)) {
@@ -5484,6 +5591,7 @@ mod tests {
                 let city_only = super::rail_variant(draw_src, false);
                 assert!(city_only.contains("const AG_HAS_RAIL: bool = false;"));
                 validate(&format!("agents-draw-without-rail-{label}"), &city_only);
+                validate("agents-compact-rail", &super::compact_source(false, false, true));
 
                 let gather_src = format!(
                     "{}\n{}\nconst LT_TILE_M: f32 = 1.0;\n{}{}",
@@ -5676,6 +5784,37 @@ mod tests {
         let rt_lib = rt_lib.expect("vehicle RT library");
         assert_eq!(rt_lib.models.len(), 1);
         assert_eq!(rt_lib.models[0].model_id, 0);
+    }
+
+    #[test]
+    fn rt_person_train_riders_keep_the_seated_silhouette_while_reading_and_shifting_weight() {
+        use crate::rt_scene::{RT_PERSON_POSE_SIT, RT_PERSON_POSE_TALK};
+        use eo_agents::motion::{Family, LoopMeta};
+
+        let mut lib = eo_agents::library::Library::default();
+        let slot = eo_agents::CLIP_PHONE as usize;
+        let families = [Family::PhoneBrowse, Family::SitBench, Family::SitBenchPhone, Family::StandUp, Family::SitDown, Family::SitBenchRest];
+        let mo = &mut lib.meta.motion;
+        mo.slot_frames[slot] = 61 * families.len() as u32;
+        for (i, family) in families.into_iter().enumerate() {
+            mo.loops[slot].push(LoopMeta { family, first: 61 * i as u32, frames: 60, ..Default::default() });
+        }
+        let ranges = super::extract_sit_clip_ranges(&lib);
+        let pose = |index, progress| {
+            let phase = lib.meta.motion.clip_phase_clamped(slot, index, progress);
+            super::select_person_rt_pose_with(0., 0., slot as u32, phase, 0, &ranges)
+        };
+        for u in [0., 0.5, 1.] {
+            assert_eq!(pose(0, u), RT_PERSON_POSE_TALK);
+            assert_eq!(pose(1, u), RT_PERSON_POSE_SIT);
+            assert_eq!(pose(2, u), RT_PERSON_POSE_SIT);
+            assert_eq!(pose(5, u), RT_PERSON_POSE_SIT);
+        }
+        // The seated weight shift only samples the first 13.5% of standing up.
+        assert_eq!(pose(3, 0.135), RT_PERSON_POSE_SIT);
+        assert_ne!(pose(3, 1.), RT_PERSON_POSE_SIT);
+        assert_ne!(pose(4, 0.), RT_PERSON_POSE_SIT);
+        assert_eq!(pose(4, 1.), RT_PERSON_POSE_SIT);
     }
 
     #[test]

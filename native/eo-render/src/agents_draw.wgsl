@@ -1096,6 +1096,64 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
         }
         // GENERATED_ATLAS_END
         }
+        // Optional player outfit. These are the shared UV islands of
+        // male-adult-12 at every LOD. Keep the underlying stitch, seam,
+        // wear and normal data, including the brighter yoke and collar.
+        if (AG_HAS_RAIL && !coupe && (a.flags & AG_PLAYER)!=0u && a.color==0xff28588cu) {
+            let xy = in.uv*1024.;
+            let pants = xy.y<334. && (xy.x<221. || (xy.x>546. && xy.x<768.));
+            let top = xy.x>271. && xy.x<503. && xy.y>68. && xy.y<655.;
+            let cuff = xy.y>334. && xy.y<639. && (xy.x<219. || (xy.x>550. && xy.x<768.));
+            let collar = xy.x>210. && xy.x<556. && xy.y>688. && xy.y<768.;
+            if (pants || (in.local.y>.50 && (top || cuff || collar))) {
+                // The source body occupies the first 768/1024 of each axis
+                // of the crowd atlas. Close up, recover the native texels
+                // from the actor's four tiles and shared seam apron. ORM and
+                // cutout coverage keep their original material meanings.
+                if (m.params.w <= -256.) {
+                    let lod = clamp(log2(max(1., max(length(duvx), length(duvy)) * (2048. * 1024. / 768.))), 0., 4.);
+                    let edge = .5 * exp2(ceil(lod));
+                    let coord = clamp(xy * (2048. / 768.), vec2f(edge), vec2f(2048. - edge));
+                    let quadrant = floor(coord / 1024.);
+                    var tile = i32(quadrant.x + quadrant.y * 2.);
+                    var px = coord - 1024. * quadrant;
+                    let seam = abs(coord - vec2f(1024.));
+                    if (min(seam.x, seam.y) < 32.) {
+                        let vertical = seam.x < 32.;
+                        let along = select(coord, coord.yx, vertical);
+                        let stripe = clamp(floor((along.x - 256.) / 512.), 0., 2.);
+                        px = vec2f(along.x - stripe * 512., along.y - 960. + (stripe + select(3., 0., vertical)) * 128.);
+                        tile = 4;
+                    }
+                    let layer_hd = i32(-m.params.w - 256.) + tile;
+                    let weight = 1. - smoothstep(3., 4., lod);
+                    let hd_rgb = textureSampleLevel(kit_albedo, kit_sampler, px / 1024., layer_hd, lod).rgb;
+                    let hd_n = textureSampleLevel(kit_normal, kit_sampler, px / 1024., layer_hd, lod).xy * 2. - 1.;
+                    alb = vec4f(mix(alb.rgb, hd_rgb, weight), alb.a);
+                    nxy = mix(nxy, hd_n, weight);
+                }
+                let pigment = ag_unpack_srgb(a.color);
+                // Overdye the denim with a muted umber. Preserve high
+                // reflectance on worn yarns without clipping the red channel.
+                let dye = mix(pigment,vec3f(lk_luma(pigment)),.30)*vec3f(.75,.765,.711);
+                let value = max(.003,dot(alb.rgb,CC0_LUMA));
+                // Preserve the woven seams and folds without imprinting the denim's
+                // baked highlights a second time under the actual overhead lamps.
+                let fabric = select(dye*clamp(pow(value/.078,.63),.31,1.56),
+                                    vec3f(.035,.035,.04)*clamp(value/.33,.23,1.93),pants);
+                alb = vec4f(fabric,alb.a);
+                orm.g = select(.78,.84,pants);
+                if (cc0_on(CC0_RUN_ON) && CC0_L_FABRIC030>=0) {
+                    let scale = cc0_linv(CC0_L_FABRIC030)*vec2f(2.68,2.21);
+                    let weave = cc0_tap(in.uv*scale,duvx*scale,duvy*scale,CC0_L_FABRIC030);
+                    let tone = dot(weave.alb.rgb,CC0_LUMA)/max(.025,cc0_lmean(CC0_L_FABRIC030).w);
+                    alb = vec4f(fabric*clamp(.89+.11*tone,.85,1.18),alb.a);
+                    orm.g = clamp(orm.g+.27*(weave.rough-cc0_lmisc(CC0_L_FABRIC030).x),.755,.93);
+                    orm.r *= mix(1.,weave.ao,.46);
+                    nxy = clamp(nxy+.085*weave.n.xy,vec2f(-.68),vec2f(.68));
+                }
+            }
+        }
         // z rebuilt from xy (the BC5 normal maps carry only xy; for the
         // RGBA8 maps it is the stored z of a unit normal).
         let nt = vec3<f32>(nxy, sqrt(max(1.0 - dot(nxy, nxy), 0.0)));
@@ -1768,25 +1826,36 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
 // sf:end
     let rail_agent = ag_agents[in.agent];
     let rail = AG_HAS_RAIL && ag_models[rail_agent.model].skeleton == AG_RAIL;
+    var lit_platform = false;
     if (rail) {
         if (rail_agent.anim > 0.0) {
-            if (ag_rail_lit()) {
-                return ag_rail_platform(g,rail_agent,in.local,in.world,aaa_dn);
+            if (!ag_rail_lit()) {
+                return ag_rail_indoor(g,rail_agent,in.local,in.world,aaa_dn);
             }
-            return ag_rail_indoor(g,rail_agent,in.local,in.world,aaa_dn);
+            lit_platform = true;
         }
         // Above ground the same daylight, wet-weather reflections and
         // environment lighting as the rest of the city.
-        if (g.m.params.w == 7.0) {
+        if (!lit_platform && g.m.params.w == 7.0) {
             sky_coat = 1.0;
             sky_coat_rough = 0.09;
         }
-        if (ag_rail_lit() && (rail_agent.clip & 255u) == 1u) {
+        if (!lit_platform && ag_rail_lit() && (rail_agent.clip & 255u) == 1u) {
             // Reuse the city's wet and dry clearcoat, sky and screen reflections.
             // The steel shell shelters the saloon even at an open-air stop.
             let paint = g.m.params.w == 7.0;
             let glass = ag_fam_glass(g.m.flags);
-            if (paint || glass) {
+            if (ag_rail_layered() && (rail_agent.clip & 512u) != 0u) {
+                // Keep the grab rails and the inner face of the glass under
+                // the carriage lights in daylight, as they are in a tunnel.
+                let inner = glass && (rail_agent.clip & 1048576u) != 0u &&
+                    ag_rail_inside(rail_agent,in.local+ag_rotate(vec4f(-rail_agent.rot.xyz,rail_agent.rot.w),
+                        frame.cam_pos.xyz-in.world));
+                if (inner || (g.m.params.w == 3. && ag_rail_inside(rail_agent,in.local))) {
+                    lit_platform = true;
+                }
+            }
+            if (!lit_platform && (paint || glass)) {
                 sky_coat_env = 1.0;
                 sky_coat_rough = sqrt(clamp(g.s.rough*g.s.rough*0.17+0.12*aaa_dn,0.0025,0.15));
                 if (glass) {
@@ -1796,17 +1865,25 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
                         g.s.rough = min(0.46,sqrt(g.s.rough*g.s.rough+0.12*aaa_dn));
                     }
                 }
-            } else if (g.m.params.w >= 10. && g.m.params.w <= 12.) {
+            } else if (!lit_platform && ((g.m.params.w >= 10. && g.m.params.w <= 12.) || g.m.params.w >= 20.)) {
                 if (ag_rail_layered() && (rail_agent.clip & 512u) != 0u) {
                     // The same diffusers stay lit after leaving the tunnel.
                     // Add soft daylight through the two window bands instead
                     // of letting full outdoor sun reach a seat through the roof.
-                    return ag_rail_platform(g,rail_agent,in.local,in.world,aaa_dn);
+                    lit_platform = true;
+                } else {
+                    g.s.albedo *= 0.54;
+                    g.m.emissive = vec4f(g.m.emissive.rgb+g.s.ao*g.s.albedo*vec3f(0.18,0.17,0.15),0.);
                 }
-                g.s.albedo *= 0.54;
-                g.m.emissive = vec4f(g.m.emissive.rgb+g.s.ao*g.s.albedo*vec3f(0.18,0.17,0.15),0.);
             }
         }
+    }
+    // Use the same global lighting call, shadow receivers, normal filtering
+    // and GI as other agents. Keep the old local lamp model for a disabled
+    // profile, or where no enclosure is registered in this view.
+    let rail_shared = AG_HAS_RAIL && ag_rail_cinema() && ag_iv_active();
+    if (lit_platform && !rail_shared) {
+        return ag_rail_platform(g,rail_agent,in.local,in.world,aaa_dn);
     }
     // (SF_PLAYER_CONTACT false: no patch is drawn, and the test compiled out; look.rs `ShaderFeatures`)
     if (SF_PLAYER_CONTACT && (g.m.flags & AG_M_CONTACT) != 0u) {
@@ -1902,13 +1979,23 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     let is_person = is_person_model && (g.m.flags & AG_M_ATLAS) != 0u; // (`AG_PIPE`)
     // Use the same material class for key visibility, the key and local lamps.
     var person_class = PP_NONE;
-    if (is_person && (SF_PEOPLE_SHADING || SF_PEOPLE_LAMPS)) {
+    if (is_person && (SF_PEOPLE_SHADING || SF_PEOPLE_LAMPS || (AG_HAS_RAIL && ag_rail_cinema()))) {
         person_class = pp_class(g.s.rough, in.uv, in.local.y);
     }
     // Subway riders outside Embarcadero's light volume, or in a moving
     // carriage, travel under the fittings of their own bay.
-    if (AG_HAS_RAIL && is_person_model && (rail_agent.steer == -3. || rail_agent.steer == -4.)) {
+    // AGENT_RAIL_RIDER shares the vehicle blink bit on the player body only.
+    let cabin_player = (rail_agent.flags & (AG_PLAYER | AG_BLINK_ON)) == (AG_PLAYER | AG_BLINK_ON);
+    let lit_rider = AG_HAS_RAIL && is_person_model && (cabin_player || rail_agent.steer == -3. || rail_agent.steer == -4.);
+    if (lit_rider && !rail_shared) {
         return ag_rail_rider(g,rail_agent,in.world,person_class);
+    }
+    // On a close overhead strip the strand and skin highlights need the
+    // width of a fluorescent diffuser. Keep classification in the source
+    // roughness bands above, before broadening the microfacet distribution.
+    if (lit_rider && rail_shared) {
+        if (person_class == PP_HAIR) { g.s.rough = max(g.s.rough, .67); }
+        if (person_class == PP_SKIN) { g.s.rough = max(g.s.rough, .55); }
     }
     // Universal grounded shoe-sole contact AO under unified InteriorVolume lighting.
     if (ag_iv_active() && is_person_model) {
@@ -1976,6 +2063,37 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     }
     lk_no_contact_shadow = ag_is_car && stable_sh;
     var c = look_light(g.s, g.m, g.v, in.world, sh_ng, 0u);
+// sf:INTERIOR_VOLUMES_AGENTS+
+    if (rail_shared && (lit_platform || lit_rider)) {
+        let enclosure = iv_eval(in.world);
+        var local: vec4f;
+        if (lit_rider) {
+            local = ag_rail_rider(g,rail_agent,in.world,person_class);
+        } else {
+            local = ag_rail_platform(g,rail_agent,in.local,in.world,aaa_dn);
+        }
+        // Replace the analytic direct and diffuse fill with real clustered
+        // lamps as the point comes inside their enclosure. Do not add a
+        // second bank of light. The laminated glass retains its two faces,
+        // passenger ray, absorption and coverage in the transparent pass.
+        let glass = ag_fam_glass(g.m.flags);
+        let gloss = max(g.s.metal,1.-smoothstep(.09,.35,g.s.rough));
+        let in_car = select((rail_agent.clip & 255u) == 1u, rail_agent.steer > -3.5, lit_rider);
+        let direct = select(.67,select(.43,.31,lit_rider),in_car);
+        let weight = saturate(enclosure.weight)*select(mix(direct,.33,gloss),.13,glass);
+        var received = c.rgb;
+        if (lit_rider && in_car) {
+            // In this low saloon the crown and knuckles pass within a
+            // few centimetres of a continuous diffuser. The point-sampled
+            // near field must approach a finite radiance, even on dark
+            // strands. Use one luminance shoulder so hue is preserved.
+            let reflected = ag_rail_exposure()*(.061+lk_luma(g.s.albedo)*1.24);
+            let peak = lk_luma(received);
+            received /= 1.+max(0.,peak-reflected)/max(.004,reflected);
+        }
+        return vec4f(mix(local.rgb,received,weight),local.a);
+    }
+// sf:end
     // Reflected alloy is lit by the current sky and key through the
     // wheel opening. Preserve darkness in covered spaces and at night.
     if (ag_rim_weight > 0.) {
@@ -4923,6 +5041,7 @@ fn agent_bore_fs_ids(in: AgOut) -> AgIdsOut {
 }
 
 const AG_HAS_RAIL: bool = true;
+const AG_RAIL_TRACE: bool = true;
 
 fn ag_rail_lit() -> bool {
     return (ag.misc.z & 128u) != 0u;
@@ -4930,6 +5049,23 @@ fn ag_rail_lit() -> bool {
 
 fn ag_rail_layered() -> bool {
     return (ag.misc.z & 256u) != 0u;
+}
+
+fn ag_rail_cinema() -> bool {
+    return (ag.misc.z & 65536u) != 0u;
+}
+
+fn ag_rail_deck(fleet: u32, h: f32) -> f32 {
+    return select(select(0.9906,0.8636,fleet==1u),select(0.55,2.70,h>2.60),fleet==2u);
+}
+
+// A handrail and the bare metal outside use the same alloy. Separate
+// their exposure by the inner shell, clear of the bogies and cab nose.
+fn ag_rail_inside(a: AgAgent, point: vec3f) -> bool {
+    let fleet = (a.clip >> 10u) & 3u;
+    let extent = select(select(vec3f(1.40,3.35,10.22),vec3f(1.19,3.15,9.33),fleet==1u),
+                        vec3f(1.36,4.72,12.56),fleet==2u);
+    return point.y>=ag_rail_deck(fleet,0.) && all(abs(point)<extent);
 }
 
 // Three rows per record, four words per row, twelve two-bit samples per word.
@@ -5033,6 +5169,13 @@ fn ag_map_pixel(origin: u32, xy: vec2u) -> vec3f {
     return ag_map_color((word >> ((i%6u)*4u)) & 15u);
 }
 
+fn ag_map_sample(m: u32, p: vec2f) -> vec3f {
+    let a = vec2u(p);
+    let f = fract(p);
+    return mix(mix(ag_map_pixel(m,a),ag_map_pixel(m,a+vec2u(1,0)),f.x),
+               mix(ag_map_pixel(m,a+vec2u(0,1)),ag_map_pixel(m,a+vec2u(1,1)),f.x),f.y);
+}
+
 // Display behind a reflective perspex face. Train motion is encoded by
 // Line::display_position. The fraction reaches zero at each actual dwell.
 fn ag_passenger_display(uv: vec2f, dest: u32, header: u32, position: u32, pixel: f32) -> vec3f {
@@ -5049,11 +5192,7 @@ fn ag_passenger_display(uv: vec2f, dest: u32, header: u32, position: u32, pixel:
     var face = white;
     if (uv.x < .625) {
         let p = clamp(uv * vec2f(1152.,648.)-0.5, vec2f(0.),vec2f(718.99,646.99));
-        let a = vec2u(p);
-        let m = u32(routeInfo.x);
-        let f = fract(p);
-        face = mix(mix(ag_map_pixel(m,a),ag_map_pixel(m,a+vec2u(1,0)),f.x),
-                   mix(ag_map_pixel(m,a+vec2u(0,1)),ag_map_pixel(m,a+vec2u(1,1)),f.x),f.y);
+        face = ag_map_sample(u32(routeInfo.x),p);
         // A pixel cannot resolve the fine labels beyond the next aisle.
         face = mix(face,vec3f(.058,.091,.14),smoothstep(.0016,.006,pixel)*.82);
         let d = length(p - mix(here.yz,ahead.yz,fraction));
@@ -5115,6 +5254,94 @@ fn ag_door_notice(uv: vec2f, labels: vec4f) -> vec3f {
     return mix(paper,ink,ag_rail_words((uv-vec2f(.287,.526))/vec2f(.669,.298),labels.y));
 }
 
+// The same glyph atlas as the platform signs, in the local UVs of a
+// laminated print. Coordinates run from top left, seen from the saloon.
+fn ag_transit_pictogram(uv: vec2f) -> f32 {
+    let p = vec2f(fract(uv.x*3.)-.5,uv.y);
+    let i = floor(uv.x*3.);
+    let head = length(p-vec2f(0.,.16));
+    let trunk = max(abs(p.x)-.096,abs(p.y-.45)-.183);
+    let leg = max(abs(abs(p.x)-.068)-.044,abs(p.y-.732)-.163);
+    var d = min(head-.091,min(trunk,leg));
+    if (i < .5) {
+        // A visible gap between the rim and back of the chair.
+        let wheel = abs(length((p-vec2f(-.075,.657))*vec2f(.92,1.))-.213)-.032;
+        let seat = max(abs(p.x-.042)-.158,abs(p.y-.56)-.038);
+        let foot = max(abs(p.x-.21-.37*(p.y-.6))-.041,abs(p.y-.70)-.14);
+        d = min(min(head-.091,trunk),min(min(wheel,seat),foot));
+    } else if (i < 1.5) {
+        let cane = max(abs(p.x-.284)-.022,abs(p.y-.688)-.212);
+        let arm = max(abs(p.x-.19)-.117,abs(p.y-.484)-.033);
+        d = min(d,min(cane,arm));
+    } else {
+        d = min(d,length(p-vec2f(.067,.504))-.154);
+    }
+    return (1.-smoothstep(-.012,.012,d))*f32(all(uv>=vec2f(0.)) && all(uv<=vec2f(1.)));
+}
+
+// Original two-colour travel print with a stepped skyline, windows and
+// the pyramidal tower. The map variant uses the working in-car diagram.
+fn ag_rail_poster(p: vec2f, map: u32, print: vec4f) -> vec3f {
+    let night = vec3f(.025,.066,.125);
+    let paper = vec3f(.81,.753,.64);
+    let ink = vec3f(.06,.135,.207);
+    if (p.y<.132 || p.y>.865) {
+        let header = p.y<.132;
+        let label = select(print.x,print.z,header);
+        let text = ag_rail_words((p-vec2f(.072,select(.884,.026,header)))/vec2f(.849,.087),label);
+        return mix(select(night,paper,header),select(paper,ink,header),text);
+    }
+    if (map!=0u) {
+        let m = clamp((p-vec2f(.018,.16))/vec2f(.964,.68),vec2f(0.),vec2f(1.));
+        return ag_map_sample(map,m*vec2f(718.,646.))*.81;
+    }
+    var sky = mix(ink,vec3f(.76,.417,.239),smoothstep(.12,.58,p.y));
+    let horizon = .626 + .035*st_noise(p*vec2f(7.2,0.));
+    sky += vec3f(.17,.12,.064)*exp(-220.*dot(p-vec2f(.24,.37),p-vec2f(.24,.37)));
+    var color = mix(sky,ink,smoothstep(horizon-.005,horizon,p.y));
+    for (var i = 0; i<3; i++) {
+        let row = f32(i);
+        let u = p.x*(15.+row*3.)+.322*row;
+        let xi = fract(u);
+        let seed = st_hash(vec2f(floor(u),row));
+        let base = .672+row*.079;
+        let edge = base-.075-seed*.17;
+        let tower = abs(p.x-.714)<(.57-p.y)*.169 && p.y>.20;
+        if ((p.y>edge && xi<.9) || (i==0 && tower)) {
+            let windows = st_hash(floor(p*vec2f(87.,110.)+row));
+            let office = vec3f(.86,.415,.115)*step(.91,windows)*.65;
+            let facade = mix(ink,night,.33*row)*(.61+.27*seed+.31*step(.6,xi));
+            color = facade + office;
+        }
+    }
+    return color;
+}
+
+fn ag_rail_printed_panel(p: vec2f, family: f32, guide: Material, map: u32) -> vec3f {
+    let paper = vec3f(.776,.746,.703);
+    let ink = vec3f(.025,.057,.091);
+    if (family == 22.) {return ag_rail_poster(p,map,guide.params);}
+    if (family == 21.) {
+        let title = ag_rail_words((p-vec2f(.089,.045))/vec2f(.81,.248),guide.base.x);
+        let symbols = ag_transit_pictogram((p-vec2f(.087,.304))/vec2f(.826,.656));
+        return mix(ink,paper,max(title,symbols));
+    }
+    let band = min(2u,u32(p.y*3.));
+    let q = vec2f(p.x,fract(p.y*3.));
+    let circle = (q-vec2f(.5,.29))*vec2f(1.,1.667);
+    let r = length(circle);
+    let line = abs(circle.x-circle.y);
+    let prohibition = min(abs(r-.197)-.021,max(line-.03,r-.193));
+    let warning = select(vec3f(.60,.047,.023),vec3f(.78,.515,.043),band==2u);
+    let mark = max(abs(circle.x)-.126,abs(circle.y+.013)-.027);
+    var c = mix(paper,ink,1.-smoothstep(-.01,.01,mark));
+    c = mix(c,warning,1.-smoothstep(-.012,.012,prohibition));
+    let label = ag_rail_words((q-vec2f(.048,.46))/vec2f(.904,.156),guide.emissive[band]);
+    let note = ag_rail_words((q-vec2f(.117,.66))/vec2f(.766,.117),guide.base[band+1u]);
+    if (q.y>.961 || q.y<.028 || p.x<.019 || p.x>.981) {return ink;}
+    return mix(c,ink,max(label,note*.78));
+}
+
 // The moving shell takes its texture coordinates from body space so the
 // brushed metal stays on the train. On fixed modules the scan is continuous
 // across bay boundaries. Gradients supplied by ag_surface before divergence.
@@ -5127,7 +5354,26 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
     let glass = ((*m).flags & F_GLASS) != 0u;
     let layered = moving && ag_rail_layered();
     let cabin_finish = layered && (a.clip & 512u) != 0u;
+    let fleet = (a.clip >> 10u) & 3u;
     let glazing = layered && (a.clip & 1048576u) != 0u;
+    if (!moving && family == 19.) {
+        // Vitrified system map at the Mission stairs. Suppress tiny lettering
+        // at glancing angles and skip its four diagram reads at distance.
+        let title = a.color & 0x00ffffffu;
+        let address = u32(materials[title].params.w);
+        if (address != 0u) {
+            let pixel = max(length(dx),length(dy));
+            let ink = vec3f(.058,.091,.14);
+            var face = ink;
+            if (pixel < .016) {
+                let p = clamp(uv*vec2f(720.,648.)-.5, vec2f(0.), vec2f(718.99,646.99));
+                let mapOrigin = u32(materials[address].params.w);
+                face = mix(ag_map_sample(mapOrigin,p),ink,smoothstep(.002,.016,pixel));
+            }
+            (*g).albedo = face;
+        }
+        return;
+    }
     if (!moving && (family == 17. || family == 18.)) {
         let title = a.color & 0x00ffffffu;
         let address = u32(materials[title].params.w);
@@ -5149,17 +5395,42 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
             } else {
                 // The digital board on each core is sized for these two
                 // cells. A zero wait is a boarding train on this track.
-                let minutes = min(3u,u32(a.speed));
+                var destination = u32(guide.base[direction]);
+                var wait = u32(guide.emissive[min(3u,u32(a.speed))]);
+                // A scheduled sign carries the actual departing train and
+                // its countdown. Repeating service keeps the four presets.
+                if (a.steer < 0.) {
+                    destination = u32(-a.steer - 1.);
+                    if (a.speed > 0.) { wait = u32(a.speed); }
+                }
                 let train = ag_rail_matrix((uv-vec2f(.021,.156))/vec2f(.506,.688),
-                                           u32(guide.base[direction]),54.,true);
+                                           destination,54.,true);
                 let status = ag_rail_matrix((uv-vec2f(.556,.156))/vec2f(.415,.688),
-                                            u32(guide.emissive[minutes]),46.,true);
-                light = vec3f(1.5,.66,.084)*train + select(vec3f(1.43,.66,.083),vec3f(.10,1.18,.48),minutes==0u)*status;
+                                            wait,46.,true);
+                light = vec3f(1.5,.66,.084)*train + select(vec3f(1.43,.66,.083),vec3f(.10,1.18,.48),a.speed==0.)*status;
             }
         }
         (*g).albedo=vec3f(.006,.010,.017);
         (*g).rough=.25;
         (*m).emissive=vec4f(light,0.);
+        return;
+    }
+    if (moving && family >= 20. && family <= 22.) {
+        let dest = a.color & 0xffffffu;
+        let header = u32(materials[dest].params.w);
+        if (header != 0u) {
+            let guide = materials[header];
+            let index = u32(guide.params.z);
+            if (index != 0u) {
+                let map = select(0u,u32(guide.params.x),point.z > 5. && point.x < 0.);
+                let paint = ag_rail_printed_panel(uv, family, materials[index], map);
+                let edges = min(uv,1.-uv);
+                let scuff = st_noise(uv*vec2f(57.,79.));
+                let dirty = select(0.,scuff*(1.-smoothstep(.012,.067,min(edges.x,edges.y))),wear);
+                (*g).albedo = mix(paint,vec3f(.235,.154,.09),dirty*.59);
+                (*g).rough = .278+.26*dirty+.048*scuff;
+            }
+        }
         return;
     }
     if (moving && (family == 15. || family == 16.)) {
@@ -5220,11 +5491,12 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
     let tread = family == 10. && (!cabin_finish || normal.y > 0.9);
     let floor_mat = lit && tread && RAIL_RUBBER004 >= 0;
     let cushion = lit && family == 11. && CC0_L_FABRIC030 >= 0;
-    if (cc0_on(CC0_RUN_ON) && (plated || fired || floor_mat || cushion || family == 8.0 || (family > 0.0 && family < 5.0))) {
+    let lining = cabin_finish && family == 12. && RAIL_METAL009 >= 0;
+    if (cc0_on(CC0_RUN_ON) && (plated || fired || floor_mat || cushion || lining || family == 8.0 || (family > 0.0 && family < 5.0))) {
         var layer = select(CC0_L_CONCRETE_WALL_008, RAIL_CONCRETE042A, RAIL_CONCRETE042A >= 0);
         if (family == 2.0) {
             layer = select(CC0_L_GRANITE_WALL, RAIL_MARBLE012, RAIL_MARBLE012 >= 0);
-        } else if (plated) {
+        } else if (plated || lining) {
             layer = select(CC0_L_BLUE_METAL_PLATE, RAIL_METAL009, RAIL_METAL009 >= 0);
         } else if (floor_mat) {
             layer = RAIL_RUBBER004;
@@ -5245,6 +5517,10 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
             // the street paver relief for the glazed platform tiles.
             if (fired) { strength = 0.5; }
             if (floor_mat || cushion) { strength = select(0.32,select(0.58,0.21,floor_mat),cabin_finish); }
+            // The embossed vinyl on the city fleets is smoother than
+            // the woven KISS seat fabric. Keep the painted lining subtle.
+            if (cabin_finish && cushion && fleet != 2u) { strength = 0.19; }
+            if (lining) { strength = 0.045; }
             if (paint) { strength = 0.105; }
             if (family == 8.) { strength = 1.12; }
         }
@@ -5262,6 +5538,23 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
         }
     }
     let footprint = max(length(dx),length(dy));
+    if (family == 4. && (a.clip & 255u) == 2u && (a.color & 0xffc00000u) == 0xff400000u) {
+        // Line::boarding_marks uses the signed section axis in metres.
+        // Project after longitudinal stretch and island fit. Keep the CC0
+        // studs and grime continuous over black and yellow tactile panels.
+        let along = dot(point-a.pos,ag_rotate(a.rot,vec3f(0.,0.,1.)));
+        let codes = vec2u(a.color,a.color >> 11u) & vec2u(2047u);
+        let doors = (vec2f(codes)-1024.)*.008;
+        let dist = abs(doors-along);
+        let aa = clamp(footprint*.55,.001,.08);
+        let pad = 1.-smoothstep(.455-aa,.455+aa,min(dist.x,dist.y));
+        (*g).albedo *= mix(vec3f(1.),vec3f(.049,.088,.98),pad);
+        if (ag_rail_layered() && wear) {
+            let dirt = st_noise(p*12.)*st_noise(p*52.);
+            (*g).albedo *= 1.-.49*dirt;
+            (*g).rough = clamp((*g).rough+.08+.12*dirt-.05*pad,.52,.86);
+        }
+    }
     if (!moving && family == 2. && (*m).params.z <= -2.) {
         // The recessed Mission wall bays have their own fluorescent strips.
         // Light falls away before reaching the sill. Grout cuts across both
@@ -5269,7 +5562,8 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
         if ((*m).params.z == -2.) {
             let d = min(uv,1.-uv);
             let edge = 1.-smoothstep(.006,.066,min(d.x,d.y));
-            (*g).rough = clamp((*g).rough+.065+.23*edge,.25,.77);
+            let finish = select(.065,-.02,ag_rail_cinema());
+            (*g).rough = clamp((*g).rough+finish+.31*edge,.25,.77);
             (*g).albedo *= 1.-.19*edge;
             (*g).ao *= 1.-.28*edge;
         } else {
@@ -5279,7 +5573,7 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
         }
     }
     if (cabin_finish && family >= 10. && family <= 12. && leaf == 0.) {
-        // CabinVisibility in UV0 is the cosine-weighted local visibility
+        // CabinVisibility from UV1 is the cosine-weighted local visibility
         // and the unblocked fraction of the twin light strips. Neither
         // changes when the car crosses into a new station light volume.
         let ambient = saturate(uv.x);
@@ -5294,13 +5588,78 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
         let margin = smoothstep(0.22,1.28,abs(pos.x));
         let edge_weight = select(1.,0.16+0.84*margin,soffit || tread);
         (*g).ao *= mix(1.,baked,edge_weight);
-        if (wear && tread) {
-            // Scuff the rubber in the walking lane, keeping the recessed
-            // margins under the benches duller than the foot-polished aisle.
-            let walk = 1.-smoothstep(0.26,0.79,abs(pos.x));
-            let marks = st_noise(p*vec2f(19.,4.));
-            (*g).rough = clamp((*g).rough+0.08-walk*(0.09+0.043*marks),0.47,0.78);
+        let h = pos.y - ag_rail_deck(fleet,pos.y);
+        if (wear && tread && abs(h)<0.02) {
+            // The foot-polished aisle branches towards the doorways.
+            // The upper deck of the KISS has no side entrances.
+            let z = abs(pos.z);
+            let door = select(select(min(z,abs(z-7.202)),min(abs(z-2.256),abs(z-8.72)),fleet==1u),
+                              select(min(abs(pos.z+6.16),abs(pos.z-4.11)),99.,pos.y>2.60),fleet==2u);
+            let crossing = 1.-smoothstep(0.24,0.7,door);
+            let walk = max(crossing,1.-smoothstep(0.26,0.79,abs(pos.x)));
+            let marks = st_noise(p*mix(vec2f(19.,4.),vec2f(4.,19.),crossing));
+            (*g).rough = clamp((*g).rough+0.08-walk*(0.115+0.072*marks),0.41,0.78);
             (*g).albedo *= 0.94+0.12*marks*walk;
+            // The rear KISS stanchion sits outboard of the stair lane.
+            let kissPost = select(0.8255,1.10,pos.x>0. && pos.z < -6.16);
+            let postX = select(select(0.9272,0.652,fleet==1u),kissPost,fleet==2u);
+            let postZ = select(0.833,0.493,fleet==1u && z>7.);
+            let base = vec2f(abs(pos.x)-postX,door-postZ);
+            (*g).ao *= 0.58+0.42*smoothstep(0.0012,0.016,dot(base,base));
+        }
+        if (wear && family == 11. && h>0.35) {
+            // Polish the rolled lip of the pan. The upholstery still
+            // carries a darker crease at its join with the lumbar pad.
+            let crease = (1.-smoothstep(0.012,0.083,abs(h-0.47)))*(1.-abs(normal.y));
+            let rub = (1.-smoothstep(0.47,0.74,h))*saturate(0.5+0.5*normal.y);
+            (*g).ao *= 1.-0.22*crease;
+            (*g).rough = clamp((*g).rough-0.067*rub,select(0.31,0.57,fleet==2u),0.88);
+        }
+    }
+    if (cabin_finish && ag_rail_cinema()) {
+        let level = pos.y-ag_rail_deck(fleet,pos.y);
+        // Raised flecks pressed into the rubber sheet and a low-gloss
+        // lane along the aisle. Fade them to their mean below a pixel.
+        let detail = 1.-smoothstep(.0017,.009,footprint);
+        if (tread && abs(level)<.05) {
+            let seed = st_noise(p*vec2f(219.,281.));
+            let chip = smoothstep(.665,.88,seed);
+            let dark = 1.-smoothstep(.05,.29,seed);
+            let lane = 1.-smoothstep(.27,.84,abs(pos.x));
+            let polish = lane*(.74+.26*st_noise(p*vec2f(4.8,1.7)));
+            let speck = detail*(1.18*chip-.54*dark-.053);
+            let dust = st_noise(p*vec2f(73.,48.))-.5;
+            (*g).albedo *= vec3f(1.59,1.36,1.21)*(1.+speck+.28*dust);
+            // A rubber tread takes a satin polish only along the routes
+            // to the doors. Scuffs break up the long reflected diffusers.
+            (*g).rough = clamp((*g).rough-.168*polish+.13*speck+.095*dust,.255,.76);
+        }
+        if (cushion && fleet!=2u) {
+            // Embossed, textured vinyl rather than the fabric contour and
+            // roughness of the Caltrain pad. The edge catches a tighter lobe.
+            let grain = (st_noise(p*vec2f(407.,322.))-.5)*detail;
+            let back = smoothstep(.56,1.03,level);
+            let crease = 1.-smoothstep(.0,.04,abs(level-.478));
+            let lip = smoothstep(.10,.65,abs(normal.y))*(1.-smoothstep(.65,1.,abs(normal.y)));
+            (*g).albedo *= (.92+.20*grain-.12*crease)*select(vec3f(.99,.93,.77),vec3f(1.09,.97,1.03),(*g).albedo.z>(*g).albedo.x);
+            (*g).rough = clamp(.219+.067*back-.047*lip+.084*crease+.11*grain+.24*((*g).rough-.44),.18,.48);
+            (*g).n = normalize((*g).n+ag_rotate(a.rot,tx*(grain*.042)));
+        }
+        if (family==12. && leaf==0.) {
+            let panel = st_noise(p*vec2f(3.7,2.4));
+            let fine = (st_noise(p*vec2f(145.,19.))-.5)*detail;
+            // Clear film over folded and enamelled aluminium. A shallow
+            // crown across each wide sheet keeps reflected edges continuous.
+            let overhead = normal.y<-.65 && level>1.76;
+            if (overhead) {
+                let waviness = vec3f(-.036*pos.x+.024*(panel-.5),0.,.018*sin(pos.z*2.46));
+                (*g).n = normalize((*g).n+ag_rotate(a.rot,waviness));
+                (*g).albedo *= vec3f(.772,.657,.532)*(.91+.18*panel+.085*fine);
+                (*g).rough = clamp(.207+.091*panel+.063*fine,.17,.39);
+            } else if (abs(normal.x)>.64 && level>.3) {
+                (*g).albedo *= vec3f(1.13,1.035,.977)*(.936+.135*panel+.08*fine);
+                (*g).rough = clamp((*g).rough-.097+.055*fine,.245,.52);
+            }
         }
     }
     if (family == 14.) {
@@ -5426,7 +5785,15 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
         if (paint) {
             (*g).rough = clamp((*g).rough*0.87,0.15,0.45);
         }
-        if (wear) {
+        if (wear && cabin_finish && family == 3. && ag_rail_inside(a,pos)) {
+            // The handholds burnish at grip height. A thin film diffuses
+            // the highlights in patches without tinting the steel brown.
+            let h = pos.y-ag_rail_deck(fleet,pos.y);
+            let grip = smoothstep(0.7,0.96,h)*(1.-smoothstep(1.66,1.92,h));
+            let film = smoothstep(0.42,0.78,st_noise(p*vec2f(36.,13.)))*grip;
+            (*g).rough = clamp((*g).rough-0.034*grip+0.087*film,0.15,0.45);
+            (*g).metal *= 1.-0.065*film;
+        } else if (wear) {
             // Wheel spray collects low on the skirt. Water carries grit
             // down in narrow tails, with abrasion concentrated at steps.
             let belt = 1.-smoothstep(0.45,1.88,pos.y);
@@ -5492,7 +5859,7 @@ fn ag_rail_fresnel(nv: f32) -> f32 {
 // Reflection sources are the same ones used by the stationary glass.
 // The analytic lamp banks cover off-screen rays and unmapped interiors.
 fn ag_rail_scene(world: vec3f, n: vec3f, v: vec3f, rough: f32, fallback: vec3f) -> vec3f {
-    if (frame.copy_step.z > 0.5 || rough > 0.42 || distance(world,frame.cam_pos.xyz)>32.) {
+    if (!AG_RAIL_TRACE || frame.copy_step.z > 0.5 || rough > 0.42 || distance(world,frame.cam_pos.xyz)>32.) {
         return fallback;
     }
     var env = fallback;
@@ -5510,7 +5877,9 @@ fn ag_rail_scene(world: vec3f, n: vec3f, v: vec3f, rough: f32, fallback: vec3f) 
     iv_ssr_interior = true;
 // sf:end
     sky_sr_glass = true;
+    sky_sr_interior = true;
     let trace = sky_ssr(world,n,v,rough);
+    sky_sr_interior = false;
     sky_sr_glass = false;
 // sf:INTERIOR_VOLUMES_AGENTS+
     iv_ssr_allow = false;
@@ -5518,6 +5887,57 @@ fn ag_rail_scene(world: vec3f, n: vec3f, v: vec3f, rough: f32, fallback: vec3f) 
 // sf:end
     let fade = (1.-smoothstep(18.,32.,distance(world,frame.cam_pos.xyz)))*(1.-smoothstep(0.19,0.42,rough));
     return mix(fallback,mix(env,trace.rgb,saturate(trace.a)*0.84),fade);
+}
+
+// One bounce in the carriage's moving reference frame. Rays outside the
+// screen still see the correct bank, glazing band, seat rail and linoleum.
+// Broaden each edge with the footprint of the rough reflection ray.
+fn ag_saloon_environment(p: vec3f, r: vec3f, rough: f32, fleet: u32, bank: f32, top: f32) -> vec3f {
+    let floorY = ag_rail_deck(fleet,p.y);
+    let halfWidth = select(1.43,1.205,fleet==1u);
+    let sideT = max(.0,(halfWidth-sign(r.x)*p.x)/max(.002,abs(r.x)));
+    let planeY = select(floorY,top+.087,r.y>0.);
+    let planeT = max(.0,(planeY-p.y)*sign(r.y)/max(abs(r.y),.002));
+    let t = min(min(sideT,planeT),10.4);
+    let hit = p + r*t;
+    let spread = clamp(t*rough*rough,.012,.72);
+    let h = hit.y-floorY;
+    let pane = smoothstep(.85-spread,1.02+spread,h)*(1.-smoothstep(1.86-spread,2.03+spread,h));
+    let dz = abs(hit.z);
+    let z = select(min(dz,abs(dz-7.202)),min(abs(dz-2.256),abs(dz-8.72)),fleet==1u);
+    let opening = smoothstep(.58-spread,.87+spread,z);
+    let mullion = 1.-ag_rail_fixture(z-3.59,spread,.14);
+    let window = pane*mix(.64,mullion,opening);
+    let wall = mix(vec3f(.38,.34,.27),vec3f(.027,.025,.023),window);
+    let vinyl = smoothstep(.31-spread,.52+spread,h)*(1.-smoothstep(.89-spread,1.14+spread,h));
+    let seats = mix(vec3f(.046,.131,.234),vec3f(.296,.316,.064),1.-smoothstep(1.48,2.82,z));
+    let band = ag_rail_fixture(h-1.965,spread,.045);
+    var room = mix(wall,seats,opening*vinyl)+vec3f(1.,.94,.86)*band*.16;
+    let cove = exp(-5.*abs(abs(hit.x)-bank));
+    let base = mix(vec3f(.118,.11,.097),vec3f(.395,.348,.278)*(1.+.77*cove),smoothstep(.0,.31,r.y));
+    room = mix(room,base,1.-smoothstep(-spread,spread,planeT-sideT));
+    // End glazing interrupts even a nearly parallel ray.
+    let end = smoothstep(7.,10.4,t);
+    return mix(room,vec3f(.18,.163,.119),end);
+}
+
+// Integrate the lateral change of solid angle along the two diffuse
+// ceiling strips. Each surface sees both rows, even at the car centre.
+// A broad warm bounce from the adjacent housings lights their undersides.
+fn ag_saloon_diffuse(p: vec3f, n: vec3f, bank: f32, top: f32) -> vec3f {
+    let below = top-p.y;
+    let d = max(.095,below);
+    let l = vec2f(-bank-p.x,d);
+    let r = vec2f(bank-p.x,d);
+    let falloff = vec2f(d)/(vec2f(dot(l,l),dot(r,r))+.32);
+    let cosine = saturate(vec2f(dot(n.xy,normalize(l)),dot(n.xy,normalize(r))));
+    let warmth = vec3f(1.0,.887,.746);
+    let strip = dot(falloff,.83*cosine+vec2f(.11)) * smoothstep(-.04,.12,below);
+    let cove = exp(-4.5*abs(abs(p.x)-bank));
+    let returnLight = mix(vec3f(.244,.215,.185),vec3f(.325,.354,.388),.5+.5*n.y);
+    let ceilingBounce = (.048+.58*cove)*smoothstep(-.58,.03,-below);
+    let wallBounce = abs(n.x)*(.145+.098*smoothstep(.40,1.32,abs(p.x))) + abs(n.z)*.142;
+    return returnLight + warmth*(strip*1.20 + ceilingBounce + wallBounce);
 }
 
 fn ag_rail_platform(g: AgSurf, a: AgAgent, local: vec3f, world: vec3f, variance: f32) -> vec4f {
@@ -5533,28 +5953,50 @@ fn ag_rail_platform(g: AgSurf, a: AgAgent, local: vec3f, world: vec3f, variance:
     let nv = saturate(dot(n,v));
     let f0 = mix(vec3f(0.04),g.s.albedo,g.s.metal);
     let fresnel = f0+(max(vec3f(1.-0.47*rough),f0)-f0)*pow(1.-nv,5.);
-    let along = dot(world.xz,ag_rotate(a.rot,vec3f(0.,0.,1.)).xz);
+    let bayPhase = car && (a.clip & 512u) != 0u && ag_rail_layered();
+    let along = select(dot(world.xz,ag_rotate(a.rot,vec3f(0.,0.,1.)).xz),
+                       f32(a.clip >> 21u) / 256. + local.z*a.steer, bayPhase);
     // An observer inside the car sees its own ceiling in the windows,
     // even between stations. The platform side reflects the hall lamps.
     let cabinGlass = glass && (a.clip & 1048576u)!=0u && ag_rail_layered() &&
         ((abs(n.x)>.64 && v.x*local.x<0.) || (abs(n.z)>.64 && v.z*local.z<0.));
-    let cabin = car && g.m.params.w != 13. && (cabinGlass || g.m.params.w >= 10. ||
+    let fittings = g.m.params.w == 3. && (a.clip & 512u) != 0u && ag_rail_layered() && ag_rail_inside(a,local);
+    let cabin = car && g.m.params.w != 13. && (cabinGlass || fittings || g.m.params.w >= 10. ||
         (!paint && !glass && abs(local.x)<1.27 && local.y>0.77 && local.y<3.5));
     let fitted = cabin && ag_rail_layered() && (a.clip & 512u) != 0u;
+    let cinema = fitted && ag_rail_cinema();
     let fleet = (a.clip >> 10u) & 3u;
     let bankX = select(0.84,select(select(0.9795,0.689,fleet==1u),0.872,fleet==2u),fitted);
     let stripY = select(select(3.2481,3.0531,fleet==1u),select(2.5665,4.6165,local.y>2.60),fleet==2u);
-    let ceiling = select(4.78,select(3.11,stripY,fitted),cabin);
+    let mission = !car && ag_rail_cinema() && g.m.params.w == 2. && g.m.params.z == -2.;
+    let ceiling = select(select(4.78,4.486,mission),select(3.11,stripY,fitted),cabin);
     let height = max(0.05,ceiling-local.y);
     let dist = height/max(r.y,0.035);
     let hit = local.xz + r.xz*dist;
     let cone = min(3.,0.025+dist*mix(rough*rough,0.012,select(0.,0.72,paint)));
     let gap = abs(fract((along+r.z*dist)*0.125+0.5)-0.5)*8.;
-    let panel = select(mix(0.18,1.,smoothstep(0.04,0.13+min(cone,0.15),gap)),1.,cabinGlass);
+    // Station lamp intervals are fixed in world space and must not
+    // scroll across the reflection of the ceiling inside a moving car.
+    let panel = select(mix(0.18,1.,smoothstep(0.04,0.13+min(cone,0.15),gap)),1.,cabinGlass || fitted);
     let strips = ag_rail_fixture(hit.x+1.78,cone,0.085)+ag_rail_fixture(hit.x-2.,cone,0.115)
         +ag_rail_fixture(hit.x-5.3,cone,0.105);
-    let inside = ag_rail_fixture(abs(hit.x)-bankX,cone,0.075);
-    let tube = smoothstep(0.035,0.17,r.y)*select(strips,inside,cabin)*panel;
+    let inside = ag_rail_fixture(abs(hit.x)-bankX,cone,select(.075,.095,cinema));
+    var tube = smoothstep(0.035,0.17,r.y)*select(strips,inside,cabin)*panel;
+    if (mission && r.y>.035) {
+        // The glazed Mission tiles see the two real diffuser rows.
+        // Apply the same platform contraction as ag_pose. There is a
+        // gap between the half lamps and a lower lamp under each girder.
+        let pivot = f32((a.clip >> 9u) & 4095u)*.001;
+        let fit = select(1.,f32(a.clip >> 21u)/2047.,(a.clip >> 21u)!=0u);
+        let rows = vec2f(2.28,4.482);
+        let lamps = min(rows,vec2f(pivot))+max(rows-pivot,vec2f(0.))*fit;
+        let lateral = hit.x-lamps;
+        let dz = abs(fract(hit.y/(4.*max(.02,a.steer)))*4.-2.);
+        let seam = 1.-smoothstep(.03,.09+cone,abs(dz-.373));
+        let w = max(.07,fit*.17);
+        tube = (ag_rail_fixture(lateral.x,cone,w)+ag_rail_fixture(lateral.y,cone,w))
+             * (1.-seam*min(.91,.12/max(.08,cone)))*smoothstep(.035,.17,r.y);
+    }
     let ceilingLight = vec3f(1.0,0.957,0.894);
     let diffuseSky = vec3f(0.77,0.89,1.0);
     let pool = 0.5+0.5*cos(0.785398*along);
@@ -5562,7 +6004,7 @@ fn ag_rail_platform(g: AgSurf, a: AgAgent, local: vec3f, world: vec3f, variance:
     // lights. The dark skirting and the floor pick up a warm edge.
     // The platform wall contracts with the island fit in ag_pose.
     let hinge = f32((a.clip >> 9u) & 4095u)*0.001;
-    let scale = select(1.,f32(a.clip >> 21u)/2047.,a.clip >> 21u != 0u);
+    let scale = select(1.,f32(a.clip >> 21u)/2047.,!car && (a.clip >> 21u) != 0u);
     let back = hinge+(6.4-hinge)*scale;
     let plane = select(select(2.3,back,r.x>0.),1.43,cabin);
     let lateral = (plane-sign(r.x)*local.x)/max(abs(r.x),0.05);
@@ -5600,9 +6042,34 @@ fn ag_rail_platform(g: AgSurf, a: AgAgent, local: vec3f, world: vec3f, variance:
         let top = smoothstep(0.0,0.65,height);
         let cool = diffuseSky*(0.13+0.09*n.y);
         let lamps = ceilingLight*(0.11+0.53*nl+0.36*other)*mix(0.69,1.,top);
-        diffuse = base*(cool+lamps+kick*0.73);
+        // A carriage is a shallow light box. Return some flux from the
+        // off-white liner and the two rows of seat shells. Downward faces
+        // pick up the grey floor, upward ones the brighter ceiling.
+        let returnLight = mix(vec3f(.115,.111,.103),vec3f(.27,.26,.24),.5+.5*n.y);
+        diffuse = base*(cool+lamps+kick*0.73+returnLight);
+        if (cinema) {
+            let irradiance = ag_saloon_diffuse(local,n,bankX,stripY);
+            // The exposed side of the aisle and the top of the shoulders
+            // meet the neutral diffuser. Warmer light returns from the walls.
+            diffuse = base*irradiance;
+            let lightOther = normalize(vec3f(-bank-local.x,height,0.23));
+            spec += lk_ggx(n,v,lightOther,f0,max(.235,rough))*other*.25;
+            if (g.m.params.w==10. && n.y>.8) {
+                diffuse += base*vec3f(.14,.115,.09);
+            }
+        }
+        // A passing tunnel sconce spills through the side glazing. Keep
+        // the fixed cabin lights stable and the shaded floor under the
+        // seats dark. Profile the 1.19 m fixture at a nominal 8 m pitch.
+        if (a.anim > 0. && hall < 1.) {
+            let distanceZ = abs(fract(along * .125 + .5) - .5) * 8.;
+            let aperture = smoothstep(1.25,1.95,local.y)*(1.-smoothstep(2.45,3.06,local.y));
+            let incident = normalize(vec3f(-2.163*a.steer-local.x,2.24-local.y,.03));
+            let spill = (1.-hall)*aperture*(1.-smoothstep(.35,1.85,distanceZ));
+            diffuse += base*vec3f(.38,.29,.21)*spill*saturate(dot(n,incident));
+        }
         let overhead = (1.-smoothstep(0.09,0.51,height))*saturate(-n.y);
-        diffuse += base*vec3f(0.25,0.295,0.34)*overhead;
+        diffuse += base*vec3f(0.25,0.295,0.34)*overhead*select(1.,.26,cinema);
         if (a.anim <= 0.) {
             let daylight = smoothstep(-0.03,0.18,look.sun.y);
             let side = saturate(0.43+0.32*abs(n.x)+0.25*n.y);
@@ -5616,21 +6083,30 @@ fn ag_rail_platform(g: AgSurf, a: AgAgent, local: vec3f, world: vec3f, variance:
             diffuse += sqrt(base)*(0.024*pow(1.-nv,3.));
         }
     }
-    let ao = g.s.ao*shade;
+    // Visibility in UV1 already includes the lamp banks. Avoid applying
+    // full ambient occlusion twice to the direct light landing on the vinyl.
+    let ao = select(g.s.ao,sqrt(saturate(g.s.ao)),fitted && !cinema)*shade;
     let opaque = (diffuse+spec+env*fresnel)*ao*lights;
     let cover = mix(min(0.78,g.s.alpha+0.11),0.96,fresnel.x);
     // Standard alpha blending multiplies the glass colour again. Compensate
     // the reflection, leaving absorption on the underlying cabin only.
     let pane = (env*fresnel/max(cover,0.08)+base*0.4)*lights*ao;
-    let exposure = mix(1.,ag_rail_exposure(),select(hall,1.,cabin));
-    let emission = select(g.m.emissive.rgb*sqrt(exposure),g.m.emissive.rgb,g.m.params.w==6.);
+    // The cabin's ceiling strips stay on throughout a trip. Maintain
+    // the eye's local adaptation when the city meter sees full daylight.
+    let cabinMeter = select(1.36,.703,cinema);
+    let exposure = mix(1.,ag_rail_exposure(),select(hall,1.,cabin)) * select(1.,cabinMeter,fitted && !glass);
+    // An LCD is clearest when viewed square on. Keep the passenger map
+    // legible from its seats without projecting a blue square up the aisle.
+    let lcd = select(1.,.36+.46*smoothstep(.17,.88,nv),cinema && g.m.params.w==15.);
+    let emission = select(g.m.emissive.rgb*sqrt(exposure)*lcd,g.m.emissive.rgb,g.m.params.w==6.);
     var rgb = select(opaque,pane,glass)*exposure+emission;
     var alpha = select(1.,cover,glass);
-    if (ag_rail_layered() && (glass || paint || g.s.metal>0.29 || g.m.params.w == 10. || g.m.params.w == 15.)) {
+    if (ag_rail_layered() && (glass || paint || mission || g.s.metal>0.29 || g.m.params.w == 10. || g.m.params.w == 15. ||
+        (cinema && (g.m.params.w == 11. || g.m.params.w == 12. || g.m.params.w>=20.)))) {
         // A reflected ray reaching the far wall crosses lit tiles, dark
         // signs and columns. Use world chainage so their reflections move
         // past the coach during arrival and hold still when it stops.
-        let wallZ = along+r.z*lateral;
+        let wallZ = along + r.z*lateral*select(1.,a.steer,bayPhase);
         let bay = abs(fract(wallZ/8.+0.5)-0.5)*8.;
         let spread = min(0.82,rough*rough*max(lateral,0.));
         let pier = ag_rail_fixture(bay,spread,0.23);
@@ -5641,12 +6117,18 @@ fn ag_rail_platform(g: AgSurf, a: AgAgent, local: vec3f, world: vec3f, variance:
         let tiles = mix(vec3f(0.025,0.039,0.061),vec3f(0.54,0.62,0.69),wallLight);
         let floorLight = vec3f(0.29,0.247,0.181)*smoothstep(0.05,0.43,-r.y);
         let fixt = (tiles+floorLight+ceilingLight*(wall*cornice*2.6+smoothstep(0.14,0.67,r.y)*0.22));
-        let localEnv = select(fixt,env-ceilingLight*tube*9.4,cabin);
+        var localEnv = select(fixt,env-ceilingLight*tube*9.4,cabin);
+        if (cinema) {localEnv = ag_saloon_environment(local,r,rough,fleet,bankX,stripY);}
         let coat = select(rough,max(0.07,rough*0.55),paint);
-        let scene = ag_rail_scene(world,g.s.n,g.v,coat,localEnv*lights*exposure);
-        let bankRad = ceilingLight*tube*lights*exposure;
+        var scene = ag_rail_scene(world,g.s.n,g.v,coat,localEnv*lights*exposure);
+        let bankRad = ceilingLight*tube*lights*exposure*select(1.,1.47,cinema);
         if (glass) {
+            var lampVisibility = 1.;
+            // RAIL_RIDER_REFLECTION
             let f = ag_rail_fresnel(nv);
+            // The laminate has the same transmission at a platform and
+            // between stations. A darker bore reveals the reflected light
+            // through contrast without hiding the passing wall fixtures.
             alpha = 1.-(1.-g.s.alpha)*(1.-f);
             // The inner and outer faces of laminated glazing produce a
             // close pair of reflections. Offset grows at grazing angles.
@@ -5659,11 +6141,26 @@ fn ag_rail_platform(g: AgSurf, a: AgAgent, local: vec3f, world: vec3f, variance:
                     ag_rail_fixture(abs(hit.x)-bankX+offset,cone,.075),cabin);
                 rear = ceilingLight*ghost*smoothstep(.035,.17,r.y)*panel*lights*exposure;
             }
-            let reflected = (scene+bankRad*4.35+rear*2.45)*f;
-            rgb = reflected/max(alpha,0.04)+g.s.albedo*exposure*lights+emission;
+            let reflected = (scene+(bankRad*4.35+rear*2.45)*lampVisibility)*f;
+            let tint = select(1.,.23,cinema && cabinGlass);
+            rgb = reflected/max(alpha,0.04)+g.s.albedo*exposure*lights*tint+emission;
         } else {
-            let reflected = (scene+bankRad*mix(8.2,4.7,g.s.metal))*fresnel;
-            let gloss = select(0.,0.041+0.959*pow(1.-nv,5.),paint);
+            var reflected = (scene+bankRad*mix(8.2,4.7,g.s.metal))*fresnel;
+            if (cinema && g.m.params.w==10. && n.y>.78 && r.y>.035) {
+                // The long source reflected in the worn rubber has a
+                // broad halo around a narrow contact streak. Preserve
+                // the reflected direction while softening along its run.
+                let spreadX = max(.04,dist*rough*rough*.54);
+                let band = ag_rail_fixture(abs(hit.x)-bankX,spreadX,.097);
+                let polish = 1.-smoothstep(.275,.56,rough);
+                let glow = ceilingLight*lights*exposure*band*polish;
+                reflected += glow*fresnel*(3.2+3.6*(1.-nv));
+            }
+            if (mission) {
+                reflected *= (1.-smoothstep(.31,.605,rough)) * vec3f(1.12,1.02,.91);
+            }
+            let coated = paint || (cinema && (g.m.params.w==11. || g.m.params.w==12.));
+            let gloss = select(0.,0.041+0.959*pow(1.-nv,5.),coated);
             let body = (diffuse+spec)*lights*exposure+reflected;
             rgb = (body*(1.-gloss)+(scene+bankRad*5.3)*gloss)*ao+emission;
         }
@@ -5674,7 +6171,7 @@ fn ag_rail_platform(g: AgSurf, a: AgAgent, local: vec3f, world: vec3f, variance:
         let side = smoothstep(0.40,1.39,abs(local.x));
         let under = select(1.-smoothstep(1.04,1.71,local.y),smoothstep(1.32,1.99,height),fitted);
         let bounce = mix(vec3f(0.98,0.99,1.),vec3f(1.,0.958,0.905),side);
-        let floorShade = 1.-side*under*0.5;
+        let floorShade = 1.-side*under*select(.50,.28,cinema);
         rgb *= bounce*floorShade;
         if (g.m.params.w == 12. && n.y < -0.7) {
             rgb *= 0.76+0.24*exp(-6.*abs(abs(local.x)-bankX));
@@ -5709,8 +6206,26 @@ fn ag_rail_rider(g: AgSurf, a: AgAgent, world: vec3f, cls: u32) -> vec4f {
         // Keep detail where the direct and scattered lobes overlap.
         radiance /= 1.+max(0.,lk_luma(radiance)-0.29)*0.68;
     }
+    if (ag_rail_cinema() && cabin) {
+        // Track the camera-facing edge with the second fluorescent bank.
+        // Use the person's own roughness and the game's skin and hair
+        // lobes instead of the exterior sun and sky inside this volume.
+        let lateral = normalize(vec3f(g.v.z,0.,-g.v.x)+vec3f(.001,0.,0.));
+        let edge = normalize(lateral*.88+vec3f(.0,.78,.0)-g.v*.27);
+        let rim = saturate(dot(n,edge));
+        let ndv = saturate(dot(n,g.v));
+        radiance = radiance*vec3f(.945,1.01,1.09);
+        radiance += (g.s.albedo*.52+lk_ggx(n,g.v,edge,f0,.47)*.42)*rim;
+        if (cls!=PP_NONE && (rim>0. || cls==PP_SKIN)) {
+            radiance += pp_lobes(g,cls,edge,dot(n,edge),vec3f(.81,.76,.69));
+        }
+        let edgeSheen = pow(1.-ndv,3.)*smoothstep(-.52,.72,n.y);
+        radiance += vec3f(.072,.066,.059)*edgeSheen;
+        if (cls==PP_SKIN) { radiance=mix(radiance,vec3f(lk_luma(radiance)),.16); }
+    }
     let rgb = radiance*g.s.ao*contact;
-    return vec4f(rgb*select(1.,0.91,cabin)*ag_rail_exposure()+g.m.emissive.rgb,g.s.alpha);
+    let level = select(.91,select(.447,.559,(a.flags & AG_PLAYER)!=0u),ag_rail_cinema());
+    return vec4f(rgb*select(1.,level,cabin)*ag_rail_exposure()+g.m.emissive.rgb,g.s.alpha);
 }
 
 // The original, uniform ceiling approximation for --no-rail-lighting.
