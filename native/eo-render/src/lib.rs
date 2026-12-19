@@ -2120,9 +2120,11 @@ impl Renderer {
         let (blend_rt_pipeline, blend_pipeline) = city_recipe.blend(d, blend_features, blend_rt.as_ref().map(|(l, strip)| (l, *strip)));
         // the scene probe (its face pass draws with a lean probe-specialized city shader).
         let probe_t0 = std::time::Instant::now();
-        let probe_draw_src = look::with_shader_features(city_features, look::city_shader_source_probe);
+        let probe_flags = city_features.pbr.has(brdf::PbrFeatures::MAPS)
+            .then(|| init.materials.iter().fold(0, |bits, m| bits | m.flags));
+        let probe_draw_src = look::with_shader_features(city_features, || look::city_material_probe(probe_flags));
         let probe_draw_module = pipeline_threads::module(d, Some("draw-probe.wgsl"), &probe_draw_src);
-        let lab_probe_face: Option<probe::LabFace> = lab::enabled().then(|| (city_features, draw_layout.clone(), std::mem::size_of::<Vertex>() as u64, attrs.to_vec()));
+        let lab_probe_face: Option<probe::LabFace> = lab::enabled().then(|| (city_features, draw_layout.clone(), std::mem::size_of::<Vertex>() as u64, attrs.to_vec(), probe_flags));
         let probe_gpu = probe::ProbeGpu::new(
             d,
             &probe::ProbeInit {

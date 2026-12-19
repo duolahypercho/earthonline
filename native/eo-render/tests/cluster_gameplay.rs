@@ -810,7 +810,9 @@ pub(super) fn compare_static_pages_with_maps(
         .0;
     let transition = Camera::new(Vec3::new(eye.x, eye.y, threshold), 0., 0., 1.);
     let run = |label, mesh| {
-        let mut r = CityClasses::with(true, || {
+        // Mapped model fixtures also exercise the single opaque pipeline
+        // (--no-city-classes). The landmarks use the split city lists.
+        let mut r = CityClasses::with(maps.is_none(), || {
             Renderer::from_init_with_maps(ctx, init, None, None, Some(mesh), maps).unwrap()
         });
         r.look.set_options(

@@ -278,8 +278,8 @@ pub(crate) fn face_pipeline(d: &wgpu::Device, label: &str, layout: &wgpu::Pipeli
 }
 
 /// (the resident lab) What the city's probe face passes are made from: the lean city shader's
-/// features, the city's draw layout, its vertex stride and attributes.
-pub(crate) type LabFace = (crate::look::ShaderFeatures, wgpu::PipelineLayout, u64, Vec<wgpu::VertexAttribute>);
+/// features, the city's draw layout, its vertex stride and attributes, and mapped material flags.
+pub(crate) type LabFace = (crate::look::ShaderFeatures, wgpu::PipelineLayout, u64, Vec<wgpu::VertexAttribute>, Option<u32>);
 
 /// (the resident lab) The scene probe's pipelines: cull, count, fill, levels, lobe; the face pass.
 pub(crate) struct LabProbe {

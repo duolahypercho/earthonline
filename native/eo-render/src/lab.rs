@@ -188,7 +188,7 @@ impl crate::Renderer {
                     wires: self.landmarks.get().and_then(|l| l.lab_pipes_build()),
                     photo_mode: Some(self.photo_mode.lab_pipes_build()),
                     probes: self.lab_probe_face.as_ref().map(|face| {
-                        let src = crate::look::with_shader_features(face.0, crate::look::city_shader_source_probe);
+                        let src = crate::look::with_shader_features(face.0, || crate::look::city_material_probe(face.4));
                         let module = crate::pipeline_threads::module(self.gpu_device(), Some("draw-probe.wgsl"), &src);
                         (self.probe.lab_pipes_build(face, &module), self.hero_probe.as_ref().map(|h| h.lab_pipes_build(self.gpu_device(), face, &module)), self.probe_grid.lab_pipes_build())
                     }),
