@@ -246,6 +246,8 @@ pub struct PropLibrary {
     pub hero_repo: Option<std::path::PathBuf>,
     /// Runtime cache root (populated by `load_full`, not serialized in `.eopl`).
     pub hero_cache: Option<std::path::PathBuf>,
+    /// Optional runtime assembly. Admitted only after the base cache loads.
+    pub(crate) fig: Option<crate::rigid_vegetation::draw::Draw>,
 }
 
 pub(crate) struct Builder {
@@ -2150,7 +2152,7 @@ impl PropLibrary {
             arbor,
             hero_pbr: info.hero_pbr,
             hero_repo: Some(repo.to_path_buf()),
-            hero_cache: None,
+            hero_cache: None, fig: None,
         })
     }
 
@@ -2294,7 +2296,7 @@ impl PropLibrary {
             leaf_pbr,
             hero_pbr,
             hero_repo: None,
-            hero_cache: None,
+            hero_cache: None, fig: None,
         })
     }
 
@@ -3545,7 +3547,7 @@ mod atlas_tests {
             vertices, models, materials, layers: vec![[albedo, vec![], orm]],
             faces: vec![], lens: [[0.0; 4]; 6], alpha_test: 0.5, sources: vec![], missing: vec![],
             big_layers: vec![], tree_species: vec![], tree_dims: vec![], face_count: 0, dome: [0.0; 4],
-            arbor: None, leaf_pbr: false, hero_pbr: vec![], hero_repo: None, hero_cache: None,
+            arbor: None, leaf_pbr: false, hero_pbr: vec![], hero_repo: None, hero_cache: None, fig: None,
         };
         let cook = |surface_lighting| {
             let features = ShaderFeatures { surface_lighting, ..ShaderFeatures::NONE };
@@ -3615,7 +3617,7 @@ mod atlas_tests {
             indices, vertices, models, materials, layers: vec![[albedo, vec![], orm]],
             faces: vec![], lens: [[0.0; 4]; 6], alpha_test: 0.5, sources: vec![], missing: vec![],
             big_layers: vec![], tree_species: vec![], tree_dims: vec![], face_count: 0, dome: [0.0; 4],
-            arbor: None, leaf_pbr: false, hero_pbr: vec![], hero_repo: None, hero_cache: None,
+            arbor: None, leaf_pbr: false, hero_pbr: vec![], hero_repo: None, hero_cache: None, fig: None,
         };
         let cook = |surface_lighting, physical_materials| {
             let features = ShaderFeatures { surface_lighting, physical_materials, ..ShaderFeatures::NONE };

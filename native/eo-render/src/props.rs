@@ -286,7 +286,7 @@ pub(crate) fn prop_draw_source() -> String {
 fn prop_draw_source_with(prop_types: &str) -> String {
     let draw = marker_select(&marker_select(&crate::props_yards::draw_wgsl(), "po", true), "pc", true);
     format!("{}\n{}\n{}", crate::look::props_city_base_source(), prop_types,
-        signal_light_select(&crate::look::sf_select(&draw)))
+        signal_light_select(&crate::look::sf_select(&marker_select(&draw, "fig", prop_types.contains("const PR_FIG: bool = true;")))))
 }
 
 pub(crate) fn prop_draw_source_split(types: &str, opaque: bool) -> String {
@@ -312,7 +312,7 @@ fn prop_opaque_source_with(prop_types: &str) -> String {
         "{}\n{}\n{}",
         crate::look::props_city_base_source(),
         prop_types,
-        signal_light_select(&crate::look::sf_select(&draw))
+        signal_light_select(&crate::look::sf_select(&marker_select(&draw, "fig", prop_types.contains("const PR_FIG: bool = true;"))))
     )
 }
 
@@ -342,7 +342,7 @@ fn prop_cutout_source_with(prop_types: &str) -> String {
             "{}\n{}\n{}",
             crate::look::props_city_base_source(),
             prop_types,
-            crate::look::sf_select(&draw)
+            crate::look::sf_select(&marker_select(&draw, "fig", prop_types.contains("const PR_FIG: bool = true;")))
         )
     })
 }
@@ -1261,6 +1261,15 @@ fn opaque_material_flags(lib: &PropLibrary) -> Option<(u32, bool)> {
             park_leaf |= (f & (P_CUT | P_PARK_BOTANICAL)) == (P_CUT | P_PARK_BOTANICAL);
         }
     }
+    // The indirect brick draw consumes all registered roles in the
+    // ordinary opaque stage. Blade templates otherwise only occur in cut.
+    if lib.fig_bricks_active() {
+        let leaf = *lib.fig.as_ref()?.words.get(12)? as usize;
+        for m in lib.materials.get(leaf.checked_sub(5)?..=leaf)? {
+            flags |= m.flags;
+            park_leaf |= (m.flags & (P_CUT | P_PARK_BOTANICAL)) == (P_CUT | P_PARK_BOTANICAL);
+        }
+    }
     Some((flags, park_leaf))
 }
 
@@ -1275,6 +1284,7 @@ pub(crate) struct PrTypesFacts {
     bank_flowers: bool,
     verge_life: bool,
     mats: bool,
+    fig: bool,
 }
 
 fn pr_types_facts(library: Option<&PropLibrary>) -> PrTypesFacts {
@@ -1301,7 +1311,8 @@ fn pr_types_facts(library: Option<&PropLibrary>) -> PrTypesFacts {
     });
     // the chain-link fabric (props_lib2.rs `CHAIN_LINK_BASE`, `--underpass-dressing`): sheared along its length by its grade.
     // and switchback terrace botanicals (`SWITCHBACK_PLANT_BASE`, `--switchback-streets`): sheared to exact terrace slope via `pr_veg_grad`.
-    PrTypesFacts { opaque_flags, park_leaf, sign_atlas, birds, bank_flowers, verge_life, mats }
+    let fig = library.is_some_and(|lib| lib.fig.is_some());
+    PrTypesFacts { opaque_flags, park_leaf, sign_atlas, birds, bank_flowers, verge_life, mats, fig }
 }
 
 fn pr_types_src_with(library: Option<&PropLibrary>) -> String {
@@ -1309,7 +1320,7 @@ fn pr_types_src_with(library: Option<&PropLibrary>) -> String {
 }
 
 fn pr_types_src_from(f: PrTypesFacts) -> String {
-    let PrTypesFacts { opaque_flags, park_leaf, sign_atlas, birds, bank_flowers, verge_life, mats } = f;
+    let PrTypesFacts { opaque_flags, park_leaf, sign_atlas, birds, bank_flowers, verge_life, mats, fig } = f;
     let (ferry_nw, ferry_u, ferry_n, _) = eo_props::embarcadero_props::ferry_frame();
     let emb_scale = eo_data::groundscale::scale() as f32;
     let chain = format!(
@@ -1377,6 +1388,11 @@ fn pr_types_src_from(f: PrTypesFacts) -> String {
         // (`--leaf-shapes`) a survey tree's blade polygon flutters by its own cell's length (the `lsh:` pair)
         crate::props_lib2::ground_plant_models::types_wgsl(&format!("{}\n{}", crate::wgsl!("props_types.wgsl"), marker_select(crate::wgsl!("props_instance.wgsl"), "lsh", eo_props::survey_models::leaf_shapes::enabled())))
     ) + &leaf_legacy_wgsl(veg_bits() & VEG_LEGACY_LEAF_HUE != 0)
+        + crate::rigid_vegetation::draw::shader()
+        + &format!("\nconst PR_FIG: bool = {fig};\n")
+        + crate::wgsl!("rigid_vegetation/assembly/skin.wgsl")
+        + crate::wgsl!("rigid_vegetation/draw.wgsl")
+        + crate::wgsl!("cluster_draw/brick/point.wgsl")
 }
 
 // ---- (`--signal-light`, eo-app `--no-signal-light`) the signal lenses as lights ----
@@ -1848,6 +1864,8 @@ pub fn signal_light_wgsl() -> String {
 /// What building a `PropsGpu` needs from the renderer (clones: wgpu handles are shared).
 #[derive(Clone)]
 pub struct PropsInit {
+    /// First unused identity after all city object slots, including streamed arenas.
+    pub first_prop_id: u32,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub main_bgl: wgpu::BindGroupLayout,
@@ -2070,6 +2088,8 @@ pub struct PropsGpu {
     ibuf: wgpu::Buffer,
     instances: wgpu::Buffer,
     lamps: wgpu::Buffer,
+    fig_poses: Option<crate::rigid_vegetation::draw::Poses>,
+    brick_raster: Option<crate::cluster_draw::brick::Raster>,
     params_s: wgpu::Buffer,
     params_c: wgpu::Buffer,
     frame: wgpu::Buffer,
@@ -2598,18 +2618,27 @@ impl PropsGpu {
         let n = INSTANCE_CAPACITY as u64;
         let empty_slots = vec![EMPTY; INSTANCE_CAPACITY as usize];
         let instances = init("prop-instances", bytemuck::cast_slice(&empty_slots), U::STORAGE | U::COPY_DST);
-        let lamps = empty("prop-lamps", LAMP_CAPACITY as u64 * 4, U::STORAGE | U::COPY_DST);
+        let fig_poses = lib.fig.as_ref().map(|data| data.poses(LAMP_CAPACITY as u64 * 4));
+        let fig_words = lib.fig.as_ref().map_or(&[][..], |data| data.words.as_slice());
+        let brick_output = crate::cluster_draw::brick::Output::allocate(pi, lib);
+        let lamps = match &brick_output {
+            Some(output) => output.buffer.clone(),
+            None => crate::rigid_vegetation::draw::lamp_buffer(d, fig_words)?,
+        };
+        let points = brick_output.is_some();
         let params_s = empty("prop-params-pre", std::mem::size_of::<PrParams>() as u64, U::UNIFORM | U::COPY_DST);
         let params_c = empty("prop-params-camera", std::mem::size_of::<PrParams>() as u64, U::UNIFORM | U::COPY_DST);
         let frame = empty("prop-frame", std::mem::size_of::<PrFrame>() as u64, U::UNIFORM | U::COPY_DST);
         let records = empty("prop-records", n * VIEWS * 4, U::STORAGE);
-        let visible = empty("prop-visible", n * VIEWS * 4, U::STORAGE);
+        let visible = empty("prop-visible", n * VIEWS * 4 + if points { 16 } else { 0 }, U::STORAGE);
         let m = mesh_count as u64;
         let counts = empty("prop-counts", m * VIEWS * 2 * 4, U::STORAGE | U::COPY_DST);
         let glass_commands = lib.meshes.iter().map(|mesh| mesh.glass_slot).max().unwrap_or(0) * 2;
-        let cmds = empty("prop-draws", (m * VIEWS * 2 + u64::from(glass_commands)) * DRAW_ARGS_BYTES, U::STORAGE | U::INDIRECT | U::COPY_SRC);
+        let indexed_bytes = (m * VIEWS * 2 + u64::from(glass_commands)) * DRAW_ARGS_BYTES;
+        let cmds = empty("prop-draws", indexed_bytes + if points { crate::cluster_draw::brick::COMMAND_BYTES } else { 0 }, U::STORAGE | U::INDIRECT | U::COPY_SRC | U::COPY_DST);
         let list_counts = empty("prop-list-counts", (VIEWS * 2 + 3) * 4, U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC);
         let stats = empty("prop-stats", 16 * 4, U::STORAGE | U::COPY_DST | U::COPY_SRC);
+        let brick_raster = brick_output.map(|out| crate::cluster_draw::brick::Raster::new(pi, lib, out, &instances, &stats));
         // wires and lamp lights.
         let wires = init("prop-wires", bytemuck::cast_slice(&vec![GpuWireSeg::default(); WIRE_CAPACITY as usize]), U::STORAGE | U::COPY_DST);
         let wire_vis = empty("prop-wire-visible", WIRE_CAPACITY as u64 * 4, U::STORAGE);
@@ -3188,7 +3217,8 @@ impl PropsGpu {
             + b1
             + b2
             + b3
-            + b_hero;
+            + b_hero
+            + brick_raster.as_ref().map_or(0, |r| r.extras_bytes());
         // (lighting) what the lamp and headlight shadow maps draw the props with.
         let casters = crate::light_shadow::Casters { vertices: vbuf.clone(), indices: ibuf.clone(), instances: instances.clone(), models: models.clone(), meshes: meshes.clone(), data_bgl: data_bgl.clone(), data_bg: data_bg.clone() };
         let mut max_street_reach_m = 0.0f32;
@@ -3255,6 +3285,8 @@ impl PropsGpu {
             ibuf,
             instances,
             lamps,
+            fig_poses,
+            brick_raster,
             params_s,
             params_c,
             frame,
@@ -3384,6 +3416,23 @@ impl PropsGpu {
     /// The CC0 switches (`cc0::Cc0Gpu::run_bits`) for the next `update`: none until `bind_cc0`.
     pub fn set_cc0_run(&self, bits: u32) {
         self.cc0_run.store(if self.draw_bg_cc0.get().is_some() { bits } else { 0 }, Ordering::Relaxed);
+    }
+
+    /// Isolated source-view diagnostics, without changing render selection.
+    #[doc(hidden)]
+    pub fn fig_diagnostics(&self) -> serde_json::Value {
+        let mut d = self.fig_poses.as_ref().map(|p| p.diagnostics())
+            .unwrap_or_else(|| serde_json::json!({"admitted":false}));
+        let state = self.vel_state.lock().expect("prop velocity lock");
+        d["motion"] = serde_json::json!(state.active_motion());
+        d["previous_clock"] = serde_json::json!(state.uploaded.clock);
+        d["velocity_pipeline"] = serde_json::json!(self.vel.get().is_some_and(Option::is_some));
+        if let Some(raster) = &self.brick_raster {
+            d["nanite"] = raster.diagnostics();
+        }
+        d["bound_hero_layers"] = serde_json::json!(self.hero_layers);
+        d["hero_resolution"] = serde_json::json!(eo_assets::cc0::material_res());
+        d
     }
 
     /// Props on or off (off: no pass runs, nothing is drawn).
@@ -3580,12 +3629,16 @@ impl PropsGpu {
         // Default: a light westerly (the bay breeze), amplitude 6 cm at the crown of a 1x tree.
         // Under `--weather-fx`, wind direction, gusting sway amplitude and normalized speed follow
         // the live weather state (gentle bay breeze in clear air, brisk sway in rain, gale in storm).
+        let mut fig_air = None;
         let (wind_dir, wind_amp, wind_speed_norm, rain_milli) = if (feat & F_WIND) != 0 && look.sky.options().weather_fx {
             feat |= F_WEATHER_WIND;
             if t == 0.0 {
                 t = look.sky.world_time().rem_euclid(3600.0) as f32;
             }
             let wx = look.sky.weather();
+            // WeatherState.wind already includes the gust. Only the phase
+            // clock uses sustained wind in continuous weather.
+            fig_air = Some(wx.wind);
             let (d, a, mut sn) = weather_wind_params(&wx);
             // (continuous weather) the sway's rates (`pr.wire.w`, phases on the clock) from the
             // sustained wind, the gust in its amplitude only (sky.rs `clock_wind`)
@@ -3633,6 +3686,24 @@ impl PropsGpu {
                 wind_enabled: (feat & F_WIND) != 0,
             },
         );
+        if let Some(poses) = &self.fig_poses {
+            use crate::rigid_vegetation::skeleton::Wind;
+            let enabled = feat & F_WIND != 0;
+            let current = Wind {
+                seconds: t,
+                direction_xz: fig_air.map_or(wind_dir, |v| v.map(|x| x as f32)),
+                speed: wind_speed_norm,
+                amplitude_m: if enabled { wind_amp } else { 0. },
+                // Without weather effects keep the same gentle bay breeze
+                // as the shared prop driver. Never invert the rate clamp.
+                speed_m_s: if enabled { fig_air.map_or(1.8, |v| v[0].hypot(v[1]) as f32) } else { 0. },
+            };
+            poses.update(queue, &self.lamps, current, (prev.clock[3] > 0.5).then_some(prev.clock[0]));
+            if let Some(raster) = &self.brick_raster {
+                let n = if self.enabled() && (cam_in || shadow_in) { self.high_water() } else { 0 };
+                raster.update(queue, poses, cam, look, n);
+            }
+        }
         if let Some(Some(v)) = self.vel.get() {
             queue.write_buffer(&v.prev_buf, 0, bytemuck::bytes_of(&prev));
         }
@@ -3678,6 +3749,11 @@ impl PropsGpu {
         }
         let ts = self.timing.lock().unwrap().clone();
         if !any_on {
+            if let Some(raster) = &self.brick_raster {
+                raster.invalidate();
+                enc.clear_buffer(&self.stats, 0, None);
+                raster.encode(enc, &self.cmds);
+            }
             Self::empty_ts(enc, &ts, 0);
             Self::empty_ts(enc, &ts, 2);
             if wires_on && !self.camera_late.load(Ordering::Relaxed) {
@@ -3690,6 +3766,9 @@ impl PropsGpu {
         }
         enc.clear_buffer(&self.counts, 0, None);
         enc.clear_buffer(&self.stats, 0, None);
+        if let Some(raster) = &self.brick_raster {
+            raster.encode(enc, &self.cmds);
+        }
         let mask = if shadow_ok { look.encoded_shadow_mask() } else { 0 };
         let list: Vec<usize> = (0..3).filter(|c| mask & (1 << c) != 0).collect();
         let cam_late = self.camera_late.load(Ordering::Relaxed);
@@ -3749,6 +3828,9 @@ impl PropsGpu {
     /// One compacted command list (props2): count-driven where the device can,
     /// else bounded by the count emulation (Metal).
     fn draw_list(&self, pass: &mut wgpu::RenderPass<'_>, list: u64) {
+        if matches!(list, 0 | 2) && let Some(raster) = &self.brick_raster {
+            raster.draw(pass, &self.cmds, &self.vbuf, list == 2);
+        }
         let m = self.mesh_count as u64;
         // (`--leaf-pbr`) a camera view's alpha-tested list ends where the routed meshes' slots begin
         let max = match &self.leaf_pbr {
@@ -4217,6 +4299,15 @@ impl PropsGpu {
         pass.draw_indirect(&self.wire_args, 0);
     }
 
+    /// Blocking fixture receipt. Validate compact output against the exact
+    /// page generation, resident owner, material and two posed samples.
+    #[doc(hidden)]
+    pub fn fig_brick_readback(&self, ctx: &GpuContext) -> Result<serde_json::Value> {
+        let raster = self.brick_raster.as_ref().ok_or_else(||anyhow!("brick raster inactive"))?;
+        let poses = self.fig_poses.as_ref().ok_or_else(||anyhow!("fig not admitted"))?;
+        raster.readback(ctx, poses, &self.cmds, &self.stats)
+    }
+
     /// The stats words of the last frame (tests; blocks): per view instances and triangles.
     pub fn stats_readback(&self, ctx: &GpuContext) -> Result<Vec<u32>> {
         let size = self.stats.size();
@@ -4625,6 +4716,28 @@ mod velocity_tests {
         }
         #[cfg(not(target_os = "macos"))]
         let _ = info;
+    }
+
+    #[test]
+    fn admitted_fig_shaders_validate_on_both_profiles() {
+        use crate::look::{NATURE_ALL, ShaderFeatures, with_shader_features};
+        for sf in [ShaderFeatures::NONE, ShaderFeatures { foliage_velocity: true, nature: NATURE_ALL, ..ShaderFeatures::ALL }] {
+            with_shader_features(sf, || {
+                let mut facts = pr_types_facts(None);
+                facts.fig = true;
+                let types = pr_types_src_from(facts);
+                let cut = prop_cutout_source_with(&types);
+                validate_wgsl_and_msl("fig wood", &prop_opaque_source_with(&types));
+                validate_wgsl_and_msl("fig blade", &cut);
+                validate_wgsl_and_msl("fig depth", &cut_prepass_source(&cut));
+                validate_wgsl_and_msl("fig motion", &prop_velocity_source_with(&types, true, true));
+                validate_wgsl_and_msl("fig sun", &format!("{types}\n{}", crate::wgsl!("props_shadow.wgsl")));
+                for extra in [cull_source(Some(1999), true), offsets_source(Some(1999), true, true, None), offsets_source(None, false, false, Some(2304))] {
+                    let source = format!("{types}\n{extra}\nfn pr_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return false; }}\n");
+                    validate_wgsl_and_msl("fig visibility", &source);
+                }
+            });
+        }
     }
 
     #[test]

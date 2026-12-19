@@ -1,0 +1,115 @@
+//! The ordinary material shaders already interpolate the required surface
+//! attributes. Restrict their fragments to the winning primitive without
+//! changing the city's vertex format, object ID or G-buffer attachments.
+use wgpu::{BindGroup, BindGroupLayout, Buffer, BufferUsages as Usage, Device};
+
+pub(in crate::cluster_draw) struct Ownership {
+    pub(super) data: Buffer,
+    pub(super) object_count: u32,
+    pub(in crate::cluster_draw) layout: BindGroupLayout,
+    pub(in crate::cluster_draw) empty: BindGroup,
+}
+
+impl Ownership {
+    pub(super) fn new(d: &Device, object_count: u32, words: u32) -> Option<Self> {
+        let size = 4 * u64::from(words);
+        let limits = d.limits();
+        if size
+            > limits
+                .max_storage_buffer_binding_size
+                .min(limits.max_buffer_size)
+            || limits.max_storage_buffers_per_shader_stage < 9
+        {
+            return None;
+        }
+        let data = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Nanite shaded face ownership"),
+            size,
+            usage: Usage::STORAGE | Usage::COPY_DST | Usage::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Nanite camera visibility"),
+            entries: &[0, 1].map(|binding| wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }),
+        });
+        // A zero object count bypasses visibility in previews, on a
+        // disabled view, and when an unsupported extent is requested.
+        let zero = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Nanite unfiltered city draw"),
+            size: 8,
+            usage: Usage::STORAGE,
+            mapped_at_creation: false,
+        });
+        let empty = bindings(d, &layout, &zero, &zero);
+        Some(Self {
+            data,
+            object_count,
+            layout,
+            empty,
+        })
+    }
+
+    pub(super) fn bind(&self, d: &Device, pixels: &Buffer) -> BindGroup {
+        bindings(d, &self.layout, pixels, &self.data)
+    }
+
+    pub(super) fn clear(&self, enc: &mut wgpu::CommandEncoder) {
+        // Only the prefix controls access. The suffix is rewritten for
+        // each emitted face before its indirect draw is issued.
+        enc.clear_buffer(&self.data, 0, Some(4 * (2 + u64::from(self.object_count))));
+    }
+}
+
+fn bindings(d: &Device, layout: &BindGroupLayout, pixels: &Buffer, owners: &Buffer) -> BindGroup {
+    d.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Nanite camera ownership"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: pixels.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: owners.as_entire_binding(),
+            },
+        ],
+    })
+}
+
+/// Only opaque camera entry points consume the extra bind group. Blend,
+/// shadow, probe and non-Nanite source variants remain unchanged.
+pub(crate) fn source(mut src: String) -> String {
+    for entry in ["fs", "fs_ids", "fs_rtg"] {
+        let pattern = format!("@fragment\nfn {entry}(in: VOut)");
+        let Some(start) = src.find(&pattern) else {
+            assert!(
+                !src.contains(&format!("fn {entry}(")),
+                "unexpected {entry} signature"
+            );
+            continue;
+        };
+        let body = start + src[start..].find('{').expect("fragment body") + 1;
+        src.insert_str(
+            body,
+            "\n    if (!nanite_owns_fragment(in.object, triangle, in.clip.xy)) { discard; }",
+        );
+        src.replace_range(
+            start..start + pattern.len(),
+            &format!("@fragment\nfn {entry}(in: VOut, @builtin(primitive_index) triangle: u32)"),
+        );
+    }
+    format!(
+        "enable primitive_index;\n{src}\n{}",
+        crate::wgsl!("ownership.wgsl")
+    )
+}

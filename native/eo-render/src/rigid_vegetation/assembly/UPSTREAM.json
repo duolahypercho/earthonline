@@ -1,0 +1,256 @@
+{
+  "component": "Rigid foliage assembly encoding",
+  "repository": "https://github.com/UnrealEngine/UnrealEngine",
+  "revision": "3eff67728f3af055923319b71972e86b39cc77bd",
+  "release": "5.9.0-release",
+  "attribution": "Unreal® Engine, Copyright 1998 - 2026, Epic Games, Inc. All rights reserved.",
+  "notice": "// Copyright Epic Games, Inc. All Rights Reserved.\n// Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.",
+  "license": {
+    "name": "Unreal Engine End User License Agreement",
+    "path": "LICENSE.md",
+    "date": "2026-12-10",
+    "sha256": "b834383b09e4320d3f6fd83002746612c6251b9f461dec25dbe8d317b45eebb8",
+    "source": "https://raw.githubusercontent.com/UnrealEngine/UnrealEngine/3eff67728f3af055923319b71972e86b39cc77bd/LICENSE.md"
+  },
+  "files": {
+    "mod.rs": "Rust adaptation of the transform and bone attachment encoder. Accepts checked Earth Y-up metre affines, stable part and node IDs, material slot remaps and quantized local-pose joint bindings. Converts the wire transform to Unreal X,Z,Y centimetres. Retains a separate CPU mapping for the original IDs and ranges. Rejects unsupported inputs before packing.",
+    "tests.rs": "Companion tests for the adapted wire format, checked conversions, invalid inputs and hierarchy bounds.",
+    "LICENSE.md": "Complete unmodified agreement from the pinned release.",
+    "voxel.rs": "Rust adaptation of occupied cell grouping, dominant rigid joint assignment, five-word brick encoding, decoding, local attribute indexing and comparison tests. Validates prepartitioned clusters and preserves the source order mapping. An optional Earth partition adapter separates rigid joints before grouping, preserving source links and material order.",
+    "skin.rs": "Adapted hierarchy skinning and checked pose tests with Earth Y-up metre affine rows, full-precision uncompressed snapshots, verified palette references and signed frame preservation. Weather and bind pose generation are owned by Earth.",
+    "skin.wgsl": "GPU adaptation of SkinNaniteHierarchyAssemblyTransform and Orthogonalize for one checked full attachment per rigid part. Uses an Earth Y-up metre joint delta, original centimetre transform and the original axis sequence.",
+    "voxel/triangles.rs": "Earth adapter for streaming original wood and transformed leaf triangles from the packed instance table. Keeps source face, vertex, prototype, material and joint identities.",
+    "voxel/sampling.rs": "Rust adaptation of the single-ray and packet sequence, selection of the dominant corner, SGGX rotation and reduction. Uses Earth Y-up metres, a conservative CPU grid and two-sided triangle intersection. Bounds rejection sampling and handles parallel slabs. Includes the Imath BSD-3-Clause notice with the Jacobi adaptation. Forward precise hit weights before retaining the original UNORM16 link.",
+    "voxel/deformation.rs": "Rust adaptation of continuous hit and previous-pose reconstruction for one selected brick. Uses the Earth current and previous palette or one transformed assembly part. Includes the analytic distribution vector. Consume the checked traversal voxel ordinal for attribute rank within 1/1024 cell of its closed cell. Keep the continuous current and previous point unmodified.",
+    "voxel/fixture.rs": "CPU integration test using the optional verified native tree, source attributes, test partitions and two wind poses.",
+    "wind.rs": "Adapted the default group parameters, optional modal inputs, projected cylindrical loads, signed sway and flutter response, cardinal phase and 64-band shedding signal in single-precision SI units. Earth supplies measured geometry and apparent wind. A final native joint-angle cap protects surveyed motion bounds. Torsion, texture gusts, external forces and GPU track management are outside this subset. The field speed follows the provider slew rate after a first-sample snap. The calm check precedes relative velocity. The caller resets the prior motion sample after a history clear. A separate accumulation entry accepts an already projected effective area, avoiding a second cylinder-facing term.",
+    "wind/directional.rs": "Measured, bounded drag-area, optical-depth and pressure-offset evaluation in Z-up axes and SI units. Evaluated in double precision before half storage. Axial torsion, field texture sampling and external force volumes remain outside the pilot.",
+    "wind/directional/fit.rs": "Adapted the editor projected-area fit with positive-semidefinite projection, float correction and measured peak-normalized residuals. The solver uses ordinary arrays.",
+    "wind/directional/bake.rs": "Adapted the mesh analyzer to the checked tree and parent-first joints. The offline bake uses meter-space triangles from the activated assembly and projects their bounds for two-sided signed ray tests. It uses double precision instead of the source float BVH. Full skeleton angular samples, material optical-depth rules, projected area and pressure moments, and nine-coefficient harmonic fitting follow the pinned settings.",
+    "voxel/material.rs": "Cook the selected optical samples, geometric normals, UVs and instance-weighted texture density in metres. Use the original role and linear tint with shared mapped materials.",
+    "voxel/hit.wgsl": "Adapt the five-word brick, hit-count coverage, analytic surface vector, continuous deformation and UV-density footprint for a previously selected hit. The shared traversal supplies the checked voxel. This helper has no draw or visibility bindings.",
+    "voxel/material_gpu.rs": "Compare the shared brick walker and the fig hit helper with selected CPU surface records, including four reversed-depth boundaries and precomputed linear material inputs. Uses the registered generic walker without copying it."
+  },
+  "sources": [
+    {
+      "path": "Engine/Source/Developer/NaniteBuilder/Private/Encode/NaniteEncode.cpp",
+      "sha256": "26c81ef5dc84a38cf8122c7c149f64a8fbc8737f5580517e6bcf80b7dfe34c96",
+      "symbols": "EncodeAssemblyData, PackBrick"
+    },
+    {
+      "path": "Engine/Source/Developer/NaniteBuilder/Private/NaniteAssemblyBuild.cpp",
+      "sha256": "f6c17d05f82046c786263fd11ddb4e5d87dde8193aae2067fcbf591ae5d62ea2",
+      "symbols": "AddAssemblyParts"
+    },
+    {
+      "path": "Engine/Source/Runtime/Engine/Public/Matrix3x4.h",
+      "sha256": "e3fbce87a93d1c90c182a8c122c89fe7142e913b7730b4bb34e153c44681a007",
+      "symbols": "TransposeTransform"
+    },
+    {
+      "path": "Engine/Source/Runtime/Core/Public/Math/Matrix.inl",
+      "sha256": "bf9092916bdb64b892de9f1b947fa3ba186c2ea6eb15d6676976b71db0e06a49",
+      "symbols": "TMatrix<float>::To3x4MatrixTranspose"
+    },
+    {
+      "path": "Engine/Source/Developer/NaniteBuilder/Private/ClusterDAG.h",
+      "sha256": "d68c8a744ade6c1479f6e840aea6a5fae6ee38f0b69385a81192e7617ea1acbc",
+      "symbols": "FAssemblyPartData, FAssemblyInstanceData"
+    },
+    {
+      "path": "Engine/Shaders/Shared/NaniteDefinitions.h",
+      "sha256": "b091c91a2e0012d019e230b52b825ebe0dfca24c1cb07029c27246b53e1811df",
+      "symbols": "NANITE_HIERARCHY_MAX_ASSEMBLY_TRANSFORMS, NANITE_MAX_CLUSTER_BONE_INFLUENCES, NANITE_MAX_CLUSTER_MATERIALS"
+    },
+    {
+      "path": "Engine/Source/Runtime/Engine/Classes/Engine/NaniteAssemblyData.h",
+      "sha256": "258a6c3ef0d15e8901ef39278e77b298e90ae7ff2ae6474ddc32e80ae9b73652",
+      "symbols": "FNaniteAssemblyPart, FNaniteAssemblyNode, FNaniteAssemblyBoneInfluence"
+    },
+    {
+      "path": "Engine/Source/Runtime/Engine/Public/Rendering/NaniteResources.h",
+      "sha256": "e3fb99c0eb26cd29de7433ce770010e7ae1bbfbab18183f0256fb5e2e768d8fb",
+      "symbols": "FResources::AssemblyTransforms, FResources::AssemblyBoneAttachmentData, FPackedCluster brick and vertex count bit widths"
+    },
+    {
+      "path": "Engine/Plugins/Runtime/USDCore/Source/USDUtilities/Private/USDTypesConversion.cpp",
+      "sha256": "0b670775cacbcab8ff9735919b07e132ff9a221af09972e8838e56753859ab14",
+      "symbols": "UsdToUnreal::ConvertMatrix, UsdUtils::ConvertAxes"
+    },
+    {
+      "path": "Engine/Plugins/Importers/USDImporter/Source/USDSchemas/Private/USDNaniteAssemblyTranslator.cpp",
+      "sha256": "9089326a93eafe00eed0c4721475a2371ee59523d190de3683d724c47b482072",
+      "symbols": "GetPointInstancerTransforms, AddNodeAndBindMaterials"
+    },
+    {
+      "path": "Engine/Source/Developer/NaniteBuilder/Private/Cluster.h",
+      "sha256": "5d279f0ed8958f38b8b4464f88b20c0ea8ae03be9e55bd388ada502634a089bb",
+      "symbols": "FCluster::FBrick and FCluster::ClusterSize"
+    },
+    {
+      "path": "Engine/Source/Developer/NaniteBuilder/Private/Cluster.cpp",
+      "sha256": "4060bee34334e1fa29bb49aae147606f69f83748f22a407ae42977413e76695d",
+      "symbols": "FCluster::VoxelsToBricks and voxel partition size checks, GenerateRay, FCluster::Voxelize, barycentric owner selection and occupancy reduction"
+    },
+    {
+      "path": "Engine/Source/Developer/NaniteBuilder/Private/Encode/NaniteEncodeShared.h",
+      "sha256": "8019ec475028f6d26ca9e0b289e6e4b64debe40f4888b6539a1b87a97a84e6e9",
+      "symbols": "FPackedBrick"
+    },
+    {
+      "path": "Engine/Source/Developer/NaniteBuilder/Private/Encode/NaniteEncodeSkinning.cpp",
+      "sha256": "8d7ee74e621897e36bdb061ef66146365532911ba24b825e90fdf4e256c6b234",
+      "symbols": "Dominant brick bone from full-weight influences, lines 233–276"
+    },
+    {
+      "path": "Engine/Shaders/Private/Nanite/NaniteDataDecode.ush",
+      "sha256": "c28e91a0d79ea0e57d72da67f90bcec709787aff16e7233347dda9b5fb27abff",
+      "symbols": "DecodeBrick, LoadNaniteHierarchyAssemblyTransform"
+    },
+    {
+      "path": "Engine/Source/Developer/NaniteBuilder/Private/Encode/NaniteEncodeMaterial.cpp",
+      "sha256": "93b765e5aa871ba504b57854ed2dbba2f1f63a21b141e3d82669b2134513aa53",
+      "symbols": "PackMaterialInfo"
+    },
+    {
+      "path": "Engine/Source/Developer/NaniteBuilder/Private/Encode/NaniteEncodeGeometryData.cpp",
+      "sha256": "ce0b39d8d5a15253c325b9e03ce3b861e114acddce80227688f564f76ad6b3d2",
+      "symbols": "EncodeGeometryData voxel vertex reference exclusion"
+    },
+    {
+      "path": "Engine/Shaders/Private/Nanite/NaniteAssemblyTransform.ush",
+      "sha256": "934720c87e864d67e81a9f93f8bb897c77012e2bff0f0f5a4542ee1a0bcea685",
+      "symbols": "Orthogonalize, SkinNaniteHierarchyAssemblyTransform, GetNaniteHierarchyAssemblyPartTransform"
+    },
+    {
+      "path": "Engine/Shaders/Private/Nanite/NaniteAttributeDecode.ush",
+      "sha256": "c5685517b18528228b24f90d67cb1b8bedc54d474b023c093bdabff77d285da4",
+      "symbols": "DecodeHierarchyAssemblyTransformBoneInfluenceHeader, DecodeHierarchyAssemblyTransformBoneInfluence"
+    },
+    {
+      "path": "Engine/Shaders/Private/Skinning/SkinningSceneDataDecode.ush",
+      "sha256": "7deffbe2e4f12efd752a106f7e098cbc11b131cda4f6ff216f638ab4094bd8d6",
+      "symbols": "LoadSkinningBoneTransform, GetSkinningBoneTransformOffset"
+    },
+    {
+      "path": "Engine/Shaders/Private/Nanite/NaniteVertexDeformation.ush",
+      "sha256": "08a843897d8150f6eb702fb550007dfb3de71f36422cb1e8e6173db6bc7e33ed",
+      "symbols": "DeformLocalNaniteVertex, ReconstructVoxel, SampleVoxelPerBrickSkinningTransforms"
+    },
+    {
+      "path": "Engine/Source/Developer/NaniteBuilder/Private/NaniteBuilder.cpp",
+      "sha256": "d24c0b8cb9fdaa14a084a4c27dd2e200792aedfb253b0cdfe63005c22f83ad97",
+      "symbols": "Voxel sample count limits"
+    },
+    {
+      "path": "Engine/Shaders/Private/Nanite/NaniteVertexFactory.ush",
+      "sha256": "b71e203be4d2b11f2eb93db49aa9e202141d4192113ef342bf66a0853d2a1b12",
+      "symbols": "View-dependent analytic distribution vector for voxel shading"
+    },
+    {
+      "path": "Engine/Source/Developer/NaniteUtilities/Public/MonteCarlo.h",
+      "sha256": "dcb211700ed3e1e543dbdef84ec041d5a89360f9b47a16e74ed8af061bdf5b58",
+      "symbols": "UniformSampleSphere, UniformSampleDisk, EvolveSobolSeed, FastOwenScrambling, SobolSampler"
+    },
+    {
+      "path": "Engine/Source/Developer/NaniteUtilities/Public/MatrixUtil.h",
+      "sha256": "2b7bec8e199c6adc0b054e3cdc8e2be6a23d2d3ab4009a4ae26e4fb91cb62f9c",
+      "symbols": "JacobiSVD::Update, Rotation3 and EigenSolver3 (Imath, Industrial Light & Magic, BSD-3-Clause notice retained in voxel/sampling.rs)"
+    },
+    {
+      "path": "Engine/Source/Developer/NaniteUtilities/Public/SGGX.h",
+      "sha256": "9deff8271eecaaef8d62cb649c890226f8620a7593350553e5718589854da9e9",
+      "symbols": "TSGGX::EigenSolve and FitIsotropic"
+    },
+    {
+      "path": "Engine/Source/Runtime/Core/Public/Math/UnrealMathUtility.h",
+      "sha256": "78cbc90888fe6d753ffd8ada4ec29d967aceaf020613e6124f31f8e7650a5a73",
+      "symbols": "SinCos, Max3Index"
+    },
+    {
+      "path": "Engine/Source/Developer/NaniteBuilder/Private/NaniteRayTracingScene.h",
+      "sha256": "dd6d09ac54a23257a1bfea993ac8d0f615a67b09a49e511886534264be4cb0c7",
+      "symbols": "FRayTracingScene::GetHit barycentric convention"
+    },
+    {
+      "path": "Engine/Plugins/Experimental/DynamicWind/Shaders/DynamicWindEval.usf",
+      "sha256": "0b7f4608d53783c0e0921e8dc60790779629d2c5894fe52627781d325ffe27d7",
+      "symbols": "ComputeWindFieldTorque, AccumulateExternalTorque, MakeSwayOscillator, MakeFlutterOscillator, IntegrateOscillatorCore, IntegrateOscillator, IntegrateOscillatorCritical, SampleSheddingBank, ComputeSpatialClumpPhase, IntegrateCS, EmitOwnedBone"
+    },
+    {
+      "path": "Engine/Plugins/Experimental/DynamicWind/Shaders/DynamicWindUtils.ush",
+      "sha256": "d34919b96bc562e4c21385d722fab73fe6a44cb2e209474feb4effe654a6d841",
+      "symbols": "GetCardinalDirectionality"
+    },
+    {
+      "path": "Engine/Plugins/Experimental/DynamicWind/Shaders/Shared/DynamicWindCommon.h",
+      "sha256": "7c4a0375ee492ca3e4955696b2f52fcc3140fef310fe14bf13e533af3b2e85ba",
+      "symbols": "FDynamicWindBendState, DYNAMIC_WIND_NUM_SHED_BANDS, DYNAMIC_WIND_FLUTTER_MAX_BEND_MULTIPLIER, EvaluateOcclusionOpticalDepthSH, EvaluateProjectedAreaShape, EvaluateDirectionalCenterOfPressure"
+    },
+    {
+      "path": "Engine/Plugins/Experimental/DynamicWind/Source/DynamicWind/Public/DynamicWindParameters.h",
+      "sha256": "99625b80ba517c41757011637bf3504c902583c45c0e5ff716eb6a23c9503e6f",
+      "symbols": "FDynamicWindParameters"
+    },
+    {
+      "path": "Engine/Plugins/Experimental/DynamicWind/Source/DynamicWind/Public/DynamicWindSkeletalData.h",
+      "sha256": "39f2aaa9176a0b84d72ba947aeb9f22226fad03aa0445e587b83eca9f3da3699",
+      "symbols": "FDynamicWindMeshBoneData::GetSheddingCoefficient, FDynamicWindSimulationGroupData"
+    },
+    {
+      "path": "Engine/Plugins/Experimental/DynamicWind/Source/DynamicWind/Private/DynamicWindSkeletalData.cpp",
+      "sha256": "7a113b287a4c9f2dfa34f4cf7b3f19f3d093e74e363875b488aa1b9dfbfb283b",
+      "symbols": "UDynamicWindSkeletalData::ResolveBonePhysicsParameters"
+    },
+    {
+      "path": "Engine/Plugins/Experimental/DynamicWind/Source/DynamicWind/Private/DynamicWindProvider.cpp",
+      "sha256": "0ecf50c5528224e53c3526c29bfdb375e1877070db7a7106da44a9e72825dc17",
+      "symbols": "DynamicWindClampRampMultiplier, DynamicWindLengthRampMultiplier, DynamicWindCompressModalFrequency, DynamicWindResolveBonePhysics, FDynamicWindTransformProvider::WriteBoneDataForSkeleton, FDynamicWindTransformProvider::ProvideTransforms, FDynamicWindTransformProvider::FWindParameterResolver::Resolve"
+    },
+    {
+      "path": "Engine/Plugins/Experimental/DynamicWind/Source/DynamicWind/Private/DynamicWindMeshAnalyzer.cpp",
+      "sha256": "f0b80b0a207a7abb3920433998e7056b694ec90444bdefee6c4bd87150f5c7ea",
+      "symbols": "AnalyzeSkeletalMesh, AccumulateOcclusionRayInternal, IntegrateClusterTriangle, Fibonacci sampling, conservative receiver-area comparison, optical-depth quadrature fallback"
+    },
+    {
+      "path": "Engine/Plugins/Experimental/DynamicWind/Source/DynamicWind/Private/DynamicWindProjectedAreaFit.cpp",
+      "sha256": "2a9e8a69ed18df1679a3d211acb1ff68d4eb1723f4b42362015eb0fb8131c572",
+      "symbols": "FitProjectedAreaTensor, Solve, Diagonalize, ProjectPositiveSemidefinite, OptimizeAmplitude"
+    },
+    {
+      "path": "Engine/Plugins/Experimental/DynamicWind/Source/DynamicWind/Private/DynamicWindMeshAnalyzer.h",
+      "sha256": "7847eddf4cc923a388ac8f8683a535cdb1965059d512b650a3a74077b5fa02e3",
+      "symbols": "FMeshAnalyzerSettings, default material optical depth and angular sample density"
+    },
+    {
+      "path": "Engine/Plugins/Experimental/DynamicWind/Source/DynamicWind/Private/DynamicWindProjectedAreaFit.h",
+      "sha256": "ebd36fb127a8c8d2d55f7574638ee09ca965889900aab43656ccb2da6135f8a9",
+      "symbols": "FProjectedAreaFitResult"
+    },
+    {
+      "path": "Engine/Source/Runtime/Engine/Private/StaticMesh.cpp",
+      "sha256": "6afbbab0bce50f4e07412291d5721b0f961e9b7183cfc58378aec65d6e8c0fc3",
+      "symbols": "Voxel texture density, assembly instance weights and instance maximum scale"
+    },
+    {
+      "path": "Engine/Source/Runtime/Engine/Private/SkeletalMesh.cpp",
+      "sha256": "a07dbae79f6a1b46ea6d323cc121317845b8ecb64d6c30e9e7a52ead974abd65",
+      "symbols": "Voxel texture density, assembly instance weights and instance maximum scale"
+    },
+    {
+      "path": "Engine/Shaders/Private/SceneData.ush",
+      "sha256": "3e4d730ef903b9af6f8d3b490d4c0aa3a135521edcf52d8f58db1de427487e17",
+      "symbols": "Voxel texture density, assembly instance weights and instance maximum scale"
+    },
+    {
+      "path": "Engine/Source/Runtime/Engine/Private/Streaming/UVChannelDensity.cpp",
+      "sha256": "2e60374b1ecb1d64a244d84991b743a39f19ba168ae5b2d02c4e1ba1512dd3fe",
+      "symbols": "Voxel texture density, assembly instance weights and instance maximum scale"
+    },
+    {
+      "path": "Engine/Source/Runtime/Engine/Private/Streaming/UVChannelDensity.h",
+      "sha256": "95968d6f146bc32e686887e473bc41fefdc05a21c895254acbced1300075c5f4",
+      "symbols": "Voxel texture density, assembly instance weights and instance maximum scale"
+    }
+  ]
+}

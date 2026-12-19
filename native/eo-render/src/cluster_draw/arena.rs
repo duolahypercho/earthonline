@@ -15,6 +15,7 @@ pub(crate) struct Plan {
     detail: u32,
     output: u32,
     kit_output: u32,
+    shading_delta: Option<u32>,
     pub vb_bytes: u64,
     pub ib_bytes: u64,
 }
@@ -39,7 +40,24 @@ impl Plan {
             .sum();
         let output = ib.next_multiple_of(u64::from(limits.min_storage_buffer_offset_alignment));
         let kit_output = output / 4 + static_words;
-        let end = kit_output + (banks * kit::WORDS) as u64;
+        let mut end = kit_output + (banks * kit::WORDS) as u64;
+        // Preserve the assembled triangles until the final visibility
+        // export. A bounded second range holds only material draw indices.
+        let shading_delta = if mesh.page_report.nanite_groups
+            && mesh.shared
+            && static_words > 0
+            && end + static_words <= u32::MAX as u64
+            && (end + static_words) * 4
+                <= limits
+                    .max_buffer_size
+                    .min(limits.max_storage_buffer_binding_size)
+        {
+            let delta = end - output / 4;
+            end += static_words;
+            Some(delta as u32)
+        } else {
+            None
+        };
         let (detail, vertices) = if mesh.shared {
             (vb / VERTEX, vb / VERTEX)
         } else {
@@ -60,6 +78,7 @@ impl Plan {
             detail: detail as u32,
             output: (output / 4) as u32,
             kit_output: kit_output as u32,
+            shading_delta,
             vb_bytes: vertices * VERTEX,
             ib_bytes: end * 4,
         }))
@@ -91,6 +110,9 @@ impl Arena {
     }
     pub(super) fn kit_output(&self, bank: usize) -> u32 {
         self.plan.kit_output + (bank * kit::WORDS) as u32
+    }
+    pub(super) fn shading(&self) -> Option<(&Buffer, u32)> {
+        Some((&self.indices, self.plan.shading_delta?))
     }
     pub(super) fn binding(&self) -> wgpu::BindingResource<'_> {
         // Shared assembly reads the immutable source prefix and writes only

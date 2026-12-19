@@ -1,0 +1,390 @@
+//! Adapter between the licensed Nanite rigid group policy in
+//! nanite_pages/reduction.rs and Earth's ordered, single-page sibling cuts.
+//! Earth supplies its existing independent-star simplifier and source vertices.
+//! A native cut keeps its one or two 128-triangle blocks together. Its child
+//! packet has one owner and either side of a page miss remains a closed cut.
+
+use super::super::{
+    CLUSTER_TRIANGLES, Cluster, Cooked, Part,
+    nanite_pages::reduction::{Child, Group, Plan},
+    reduce_to,
+};
+use anyhow::Result;
+use std::collections::{HashMap, HashSet};
+
+type Position = [u32; 3];
+type Edge = [Position; 2];
+
+fn edges<'a>(part: &'a Part<'_>, indices: &'a [u32]) -> impl Iterator<Item = Edge> + 'a {
+    indices.chunks_exact(3).flat_map(move |tri| {
+        let point = |i: usize| part.vertex(tri[i]).pos.map(f32::to_bits);
+        let (a, b, c) = (point(0), point(1), point(2));
+        [[a, b], [b, c], [c, a]]
+    })
+}
+
+// Exact oriented positions are independent of UV and normal seams. The
+// simplifier additionally checks the packed attributes at each candidate.
+fn same_boundary(part: &Part<'_>, before: &[u32], after: &[u32]) -> bool {
+    // Centers may share stationary neighbors. Reject opposing duplicate
+    // triangles and newly doubled directed edges even if their signed
+    // contributions would cancel in the boundary comparison.
+    let mut faces = HashSet::with_capacity(after.len() / 3);
+    for face in after.chunks_exact(3) {
+        let mut vertices: [Position; 3] =
+            std::array::from_fn(|k| part.vertex(face[k]).pos.map(f32::to_bits));
+        vertices.sort_unstable();
+        if vertices[0] == vertices[1] || vertices[1] == vertices[2] || !faces.insert(vertices) {
+            return false;
+        }
+    }
+    let mut balance = HashMap::<Edge, (i32, u8)>::with_capacity(before.len());
+    for (indices, sign) in [(before, 1), (after, -1)] {
+        for [a, b] in edges(part, indices) {
+            let (edge, direction, bit) = if a < b {
+                ([a, b], 1, 1)
+            } else {
+                ([b, a], -1, 2)
+            };
+            let (net, seen) = balance.entry(edge).or_default();
+            *net += direction * sign;
+            if sign < 0 {
+                if *seen & bit != 0 {
+                    return false;
+                }
+                *seen |= bit;
+            }
+        }
+    }
+    balance.values().all(|&(net, _)| net == 0)
+}
+
+fn sphere(c: &Cluster) -> [f32; 4] {
+    let a = glam::Vec3::from(c.min);
+    let b = glam::Vec3::from(c.max);
+    ((a + b) * 0.5).extend((b - a).length() * 0.5).to_array()
+}
+
+#[derive(Default)]
+pub(super) struct Level {
+    // A non-manifold edge can include a neighbor outside the current
+    // sibling packet. Never unlock it merely because two siblings touch.
+    incidence: HashMap<Edge, u8>,
+    generated: HashMap<usize, Group>,
+}
+
+impl Level {
+    fn rebuild_edges(&mut self, part: &Part<'_>, ids: &[usize], nodes: &[Cluster], arena: &[u32]) {
+        self.incidence.clear();
+        for &id in ids {
+            let c = nodes[id];
+            let indices = &arena[c.coarse_first as usize..][..c.coarse_count as usize];
+            for edge in edges(part, indices) {
+                let n = self.incidence.entry(edge).or_default();
+                *n = n.saturating_add(1);
+            }
+        }
+    }
+
+    fn locks(
+        &self,
+        part: &Part<'_>,
+        packet: &[u32],
+        children: &[Child],
+        plan: &Plan,
+    ) -> Option<HashSet<Position>> {
+        let corners: Vec<_> = edges(part, packet).collect();
+        let index: HashMap<_, _> = corners
+            .iter()
+            .enumerate()
+            .map(|(i, &e)| (e, i as u32))
+            .collect();
+        let owners: Vec<_> = children
+            .iter()
+            .enumerate()
+            .flat_map(|(id, c)| std::iter::repeat_n(id, c.triangles as usize * 3))
+            .collect();
+        let mut external = vec![1u8; packet.len()];
+        let mut pairs = Vec::new();
+        for (i, &[a, b]) in corners.iter().enumerate() {
+            // Open borders and ambiguous adjacency stay locked. A reverse
+            // edge in this child is already internal. The Nanite merge
+            // removes references to neighbors in other children together.
+            if self.incidence.get(&[a, b]) != Some(&1) || self.incidence.get(&[b, a]) != Some(&1) {
+                continue;
+            }
+            if let Some(&other) = index.get(&[b, a]) {
+                if owners[i] == owners[other as usize] {
+                    external[i] = 0;
+                } else {
+                    pairs.push((i as u32, other));
+                }
+            }
+        }
+        let counts = plan.boundary_edges(&external, pairs)?;
+        Some(
+            corners
+                .into_iter()
+                .zip(counts)
+                .filter(|(_, n)| *n != 0)
+                .flat_map(|(edge, _)| edge)
+                .collect(),
+        )
+    }
+
+    pub(super) fn reduce(
+        &mut self,
+        part: &Part<'_>,
+        nodes: &[Cluster],
+        ids: &[usize],
+        packet: &[u32],
+        order: &[usize],
+        arena: &mut Vec<u32>,
+    ) -> Option<f32> {
+        let mut children = Vec::with_capacity(ids.len());
+        for &id in ids {
+            let c = nodes[id];
+            let bounds = sphere(&c);
+            let group = self.generated.get(&id);
+            let count = c.coarse_count as usize / 3;
+            for first in (0..count).step_by(CLUSTER_TRIANGLES) {
+                children.push(Child {
+                    triangles: (count - first).min(CLUSTER_TRIANGLES) as u32,
+                    bounds,
+                    lod_bounds: group.map_or(bounds, |g| g.lod_bounds),
+                    lod_error: c.error_m,
+                    mip: group.map_or(0, |g| g.mip + 1),
+                });
+            }
+        }
+        let plan = Plan::new(&children)?;
+        let target = plan.targets().next()? as usize;
+        if target >= order.len() || plan.max_parents > 2 {
+            return None;
+        }
+        let locked = self.locks(part, packet, &children, &plan)?;
+        let start = arena.len();
+        let step = reduce_to::<4096>(part, packet, order, arena, None, target, &locked);
+        let cut = &arena[start..];
+        if step <= 0. || cut.len() >= packet.len() {
+            return None;
+        }
+        // Contiguous chunks keep the original ordered faces. This split
+        // cannot exceed the parent budget once the target is reached. If
+        // it does exceed it, the reducer exhausted every eligible star;
+        // a smaller target on the same input cannot remove more faces.
+        let splits: Vec<_> = cut
+            .chunks(3 * CLUSTER_TRIANGLES)
+            .map(|p| (p.len() / 3) as u32)
+            .collect();
+        let inherited = children.iter().map(|c| c.lod_error).fold(0.0f32, f32::max);
+        // Keep UE's sibling metadata. The native shader also needs an
+        // accumulated displacement bound strictly larger than each child.
+        let group = plan.finish(&splits, step)?;
+        let error_m = group.parent_error.max((inherited + step).next_up());
+        if !error_m.is_finite() || !same_boundary(part, packet, cut) {
+            return None;
+        }
+        // The native cull still needs the union AABB, including the extents
+        // of every finer cut. Check both UE spheres independently before
+        // passing the group's LOD bounds on to the next reduction level.
+        for [x, y, z, r] in [group.bounds, group.lod_bounds] {
+            let center = glam::Vec3::new(x, y, z);
+            let limit = r.next_up().powi(2);
+            if cut
+                .iter()
+                .any(|&i| center.distance_squared(part.vertex(i).pos.into()) > limit)
+            {
+                return None;
+            }
+        }
+        self.generated.insert(nodes.len(), group);
+        Some(error_m)
+    }
+}
+
+pub(super) fn build(parts: &[Part<'_>], arena: &mut Vec<u32>, out: &mut Cooked) -> Result<()> {
+    let leaves = out.clusters.len();
+    let mut begin = 0;
+    for part in parts {
+        let end = begin + out.clusters[begin..leaves].partition_point(|c| c.object_id == part.id);
+        let mut ids: Vec<_> = (begin..end).collect();
+        let mut level = Level::default();
+        // The native cut validator and shader admit at most two ancestors.
+        // Adjacent leaves already follow spatial order within one object.
+        for _ in 0..2 {
+            if ids.len() < 2 {
+                break;
+            }
+            level.rebuild_edges(part, &ids, &out.clusters, arena);
+            let mut next = Vec::new();
+            let mut remaining = &ids[..];
+            while remaining.len() >= 2 {
+                let width = remaining.len().min(3);
+                if let Some(id) = super::merge(
+                    part,
+                    false,
+                    &remaining[..width],
+                    arena,
+                    out,
+                    Some(&mut level),
+                )? {
+                    next.push(id);
+                    remaining = &remaining[width..];
+                } else {
+                    // No legal cut. Keep the first input pinned and try the
+                    // next adjacent group without changing any child data.
+                    remaining = &remaining[1..];
+                }
+            }
+            ids = next;
+        }
+        begin = end;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cluster_geometry::{self, MISSING, hierarchy, shared};
+    use crate::scene::{GpuObject, ObjectKind, Vertex};
+
+    // Two independently indexed charts meet along x=24. Either their
+    // packed normals disagree or their UV parameterizations are mirrored.
+    fn charts(mapped: bool) -> (Vec<Vertex>, Vec<u32>, GpuObject) {
+        let mut vertices = Vec::new();
+        let mut indices = vec![u32::MAX; 3];
+        for side in 0..2 {
+            for y in 0..=48 {
+                for x in 0..=24 {
+                    let i = vertices.len() as u32 + 1;
+                    let u = if side == 0 { x } else { 48 - x };
+                    vertices.push(Vertex {
+                        pos: [(x + side * 24) as f32, y as f32, 0.0],
+                        normal: if mapped || side == 0 {
+                            0x007f0000
+                        } else {
+                            0x006e0040
+                        },
+                        color: if mapped {
+                            (0x3000 + u * 8) | ((0x3000 + y * 8) << 16)
+                        } else {
+                            0xffffffff
+                        },
+                    });
+                    if x < 24 && y < 48 {
+                        indices.extend([i, i + 1, i + 26, i, i + 26, i + 25]);
+                    }
+                }
+            }
+        }
+        let object = GpuObject::new(
+            ObjectKind::Model,
+            [0.0; 3],
+            [48.0, 48.0, 0.0],
+            3,
+            indices.len() as u32 - 3,
+            -1,
+        );
+        (vertices, indices, object)
+    }
+
+    #[test]
+    fn rigid_groups_preserve_open_cuts_and_packed_seams() {
+        for mapped in [false, true] {
+            let (vertices, indices, object) = charts(mapped);
+            let objects = [
+                object,
+                GpuObject {
+                    material: 91,
+                    ..object
+                },
+            ];
+            let mut parts = cluster_geometry::select(&vertices, &indices, &objects, &[0, 1]);
+            for p in &mut parts {
+                p.packed_uv0 = mapped;
+            }
+            let mut offsets = Vec::new();
+            let mut mesh = cluster_geometry::build(&parts, false, Some(&mut offsets)).unwrap();
+            let pinned = mesh.coarse_indices.len();
+            hierarchy::build_nanite_groups(&parts, &mut mesh).unwrap();
+            assert!(
+                mesh.coarse_indices.len() < pinned,
+                "no legal parent, mapped={mapped}"
+            );
+            for p in &parts {
+                let mut parents = 0;
+                for node in mesh
+                    .clusters
+                    .iter()
+                    .filter(|c| c.object_id == p.id && c.children > 0)
+                {
+                    parents += 1;
+                    let data = if node.parent == 0 {
+                        &mesh.coarse_indices
+                    } else {
+                        let parent = mesh.clusters[node.parent as usize - 1];
+                        &mesh.pages[parent.page as usize]
+                    };
+                    let coarse = &data[node.coarse_first as usize..][..node.coarse_count as usize];
+                    let fine = &mesh.pages[node.page as usize][node.fine_first as usize..]
+                        [..node.fine_count as usize];
+                    let limit = (fine.len() / 3).div_ceil(2 * CLUSTER_TRIANGLES);
+                    assert!((coarse.len() / 3).div_ceil(CLUSTER_TRIANGLES) <= limit);
+                    assert!(same_boundary(p, fine, coarse));
+                    for face in coarse.chunks_exact(3) {
+                        // A contraction to a geometrically coincident corner
+                        // in the other chart would change normals or UVs.
+                        let side = |i: u32| (i - 1) / (25 * 49);
+                        assert!(face.iter().all(|&i| side(i) == side(face[0])));
+                        if mapped {
+                            let uv = |i| {
+                                let word = p.vertex(i).color;
+                                glam::IVec2::new((word & 65535) as i32, (word >> 16) as i32)
+                            };
+                            let orientation =
+                                (uv(face[1]) - uv(face[0])).perp_dot(uv(face[2]) - uv(face[0]));
+                            assert_eq!(
+                                orientation.signum(),
+                                if side(face[0]) == 0 { 1 } else { -1 }
+                            );
+                        }
+                    }
+                }
+                assert!(parents > 0);
+            }
+            shared::pack(&mut mesh, &offsets).unwrap();
+            assert!(shared::valid_sources(&mesh, &parts));
+            assert_eq!(mesh.object_ids, [0, 1]);
+        }
+    }
+
+    #[test]
+    fn rigid_groups_keep_irreducible_faces_and_reject_doubled_edges() {
+        let (vertices, _, mut object) = charts(false);
+        let mut indices = vec![u32::MAX; 3];
+        for _ in 0..300 {
+            indices.extend([1, 2, 27]);
+        }
+        object.index_count = 900;
+        let objects = [object];
+        let parts = cluster_geometry::select(&vertices, &indices, &objects, &[0]);
+        let mut offsets = Vec::new();
+        let mut mesh = cluster_geometry::build(&parts, false, Some(&mut offsets)).unwrap();
+        let original = mesh.coarse_indices.clone();
+        hierarchy::build_nanite_groups(&parts, &mut mesh).unwrap();
+        assert_eq!(mesh.coarse_indices, original);
+        assert!(
+            mesh.clusters
+                .iter()
+                .all(|c| c.page == MISSING && c.parent == 0)
+        );
+        shared::pack(&mut mesh, &offsets).unwrap();
+        assert!(shared::valid_sources(&mesh, &parts));
+        let p = &parts[0];
+        assert!(!same_boundary(p, &[], &[1, 2, 27, 27, 2, 1]));
+        let nonmanifold = [1, 2, 27, 2, 1, 26, 1, 2, 28];
+        assert!(!same_boundary(p, &nonmanifold, &nonmanifold));
+    }
+}

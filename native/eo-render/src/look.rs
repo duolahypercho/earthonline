@@ -2135,8 +2135,10 @@ pub(crate) fn city_material_source(materials: &[crate::authored::GpuMaterial], c
     if class != 0 && !masks_only {
         return city_shader_source_class_split(class, glass_split);
     }
-    let mut src = city_shader_source();
-    if !f.park_aaa || materials.is_empty() {
+    let src = city_shader_source();
+    // ID readback also builds CITY_ALL when the opaque passes are split.
+    // glTF maps can push this variant over the same compiler limit as masks.
+    if !(f.park_aaa || f.pbr.has(crate::brdf::PbrFeatures::MAPS)) || materials.is_empty() {
         return src;
     }
     // Inlining all the unrelated surfaces alongside discard can exhaust
@@ -2145,6 +2147,12 @@ pub(crate) fn city_material_source(materials: &[crate::authored::GpuMaterial], c
     let flags = materials.iter()
         .filter(|m| !masks_only || m.uses_uv0_cutout())
         .fold(0, |bits, m| bits | m.flags);
+    trim_city_surfaces(src, flags)
+}
+
+// Probe faces and opaque draws see the same immutable material table.
+// Keep a branch if any row can select it, even an extension descriptor.
+fn trim_city_surfaces(mut src: String, flags: u32) -> String {
     for (name, mask, replacement) in [
         ("street", crate::authored::F_STREET, ""),
         ("landmark", crate::landmarks::surface_flags(15), ""),
@@ -5079,6 +5087,17 @@ pub fn city_shader_source_blend() -> String {
             "LK_STREAKS",
         ],
     )
+}
+
+/// Mapped glTF sampling alongside every city surface can exceed Metal's
+/// compiler limit even for an isolated model. Preserve the same specialization
+/// when the live shader is rebuilt. No table means the ordinary full probe.
+pub(crate) fn city_material_probe(flags: Option<u32>) -> String {
+    let src = city_shader_source_probe();
+    match flags {
+        Some(bits) => trim_city_surfaces(src, bits),
+        None => src,
+    }
 }
 
 /// The city shader specialized for 128 px scene-probe / probe-grid cubemap face captures
@@ -10754,6 +10773,26 @@ mod rt_shadows_tests {
             source_light_frame(&mut no_fill, true);
             assert_eq!(no_fill.hemi_sky, base.hemi_sky);
             assert_eq!(no_fill.rim, [0.; 3]);
+        }
+    }
+
+    #[test]
+    fn mapped_model_probe_specializations_validate() {
+        use crate::authored::{F_GLASS, F_STREET, F_TEXTURED};
+        use crate::brdf::PbrFeatures;
+        let landmark = crate::landmarks::surface_flags(15);
+        for mut features in [ShaderFeatures::NONE, ShaderFeatures::ALL] {
+            features.pbr = PbrFeatures(PbrFeatures::GLTF | PbrFeatures::MAPS);
+            with_shader_features(features, || {
+                let full = city_shader_source_probe();
+                assert_eq!(city_material_probe(None), full);
+                assert_eq!(city_material_probe(Some(u32::MAX)), full);
+                for flags in [0, F_STREET, F_TEXTURED, F_GLASS, landmark] {
+                    let m = crate::authored::GpuMaterial { flags, ..crate::authored::GpuMaterial::vertex_colour() };
+                    validate("mapped reflection probe", &city_material_probe(Some(flags)));
+                    validate("mapped opaque draw", &city_material_source(&[m], 0, false));
+                }
+            });
         }
     }
 

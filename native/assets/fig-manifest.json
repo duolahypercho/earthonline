@@ -1,0 +1,40 @@
+{
+  "files": {
+    "leaves": {
+      "bytes": 5925904,
+      "sha256": "687ffdbbb4a5f1028636f6fba7880297de4070f859d23efafa06ccc19202cbae",
+      "url": "ficus-microcarpa/v1/leaves.glb"
+    },
+    "provenance": {
+      "bytes": 2948,
+      "sha256": "bd1f646b4365070eec99708ef6c3c085277bcadf1d7aeec17785303a438c9410",
+      "url": "ficus-microcarpa/v1/provenance.json"
+    },
+    "rig": {
+      "bytes": 700479,
+      "sha256": "1026fc1074831355adcca7f7ec629f06e0c348d36a7a5df94fb8edc7b857751b",
+      "url": "ficus-microcarpa/v1/rig.json"
+    },
+    "rigid": {
+      "bytes": 3290924,
+      "sha256": "8aca71a4f2dbe7d56d2c759210b5310cf108c9b6dd4ebf8caff1fc5421786da6",
+      "url": "ficus-microcarpa/v1/rigid.bin"
+    },
+    "wood": {
+      "bytes": 65826088,
+      "sha256": "01ac59feb5dce19e6e35d1619cebed8b4e634df7b3a995e306806656f2981bba",
+      "url": "ficus-microcarpa/v1/wood.glb"
+    }
+  },
+  "row": 3,
+  "source": {
+    "archive_bytes": 245076085,
+    "archive_sha256": "38243986c24e6e5b0db80711d259d67d4aec239e7244b50c77895887017c66dc",
+    "generator": "tools/export-fig.py",
+    "license": "Apache-2.0, MIT and CC0-1.0. See provenance.json.",
+    "title": "Indian laurel fig, local authoring control"
+  },
+  "source_hash": "7ebd2a5398470ed01053cde8db9fac77bc109902cffb3d13b68724dacde762c5",
+  "species": "Ficus microcarpa",
+  "version": 1
+}

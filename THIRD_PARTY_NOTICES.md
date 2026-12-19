@@ -21,6 +21,40 @@ No source, agency or author listed here endorses Earth Online.
 
 ## Code
 
+### Unreal Engine Nanite
+
+The [page planner](native/eo-render/src/cluster_geometry/nanite_pages/mod.rs)
+adapts [Unreal Engine 5.9.0 page assignment](https://github.com/UnrealEngine/UnrealEngine/blob/3eff67728f3af055923319b71972e86b39cc77bd/Engine/Source/Developer/NaniteBuilder/Private/Encode/NaniteEncodePageAssignment.cpp).
+Copyright Epic Games, Inc. All Rights Reserved. The Rust adaptation orders
+whole static refinement packets, checks the packed byte and cluster budgets
+and preserves Earth Online's pinned roots. The [selection shader](native/eo-render/src/cluster_geometry/nanite_pages/lod.wgsl)
+adapts the perspective sphere projection and rigid detail tests from
+[NaniteCullingCommon.ush](https://github.com/UnrealEngine/UnrealEngine/blob/3eff67728f3af055923319b71972e86b39cc77bd/Engine/Shaders/Private/Nanite/NaniteCullingCommon.ush)
+and [NaniteClusterCulling.usf](https://github.com/UnrealEngine/UnrealEngine/blob/3eff67728f3af055923319b71972e86b39cc77bd/Engine/Shaders/Private/Nanite/NaniteClusterCulling.usf).
+The same [Nanite directory](native/eo-render/src/cluster_geometry/nanite_pages/)
+also adapts triangle and position coding, group reduction, hierarchy construction and
+traversal, page residency and opaque visibility. The Rust and WGSL
+adaptations and their tests are licensed under the [Unreal Engine EULA](native/eo-render/src/cluster_geometry/nanite_pages/LICENSE.txt)
+dated December 10, 2026. Recipients may use this source only as Licensed
+Technology under that agreement. Include the agreement with distributions
+of this source. See the [package licence map](native/eo-render/LICENSE.md) for provenance and changes.
+
+> Earth Online uses Unreal(R) Engine. Unreal(R) is a trademark or registered trademark of Epic Games, Inc. in the United States of America and elsewhere.
+
+> Unreal(R) Engine, Copyright 1998 - 2026, Epic Games, Inc. All rights reserved.
+
+### Unreal Engine foliage assembly
+
+The [rigid vegetation assembly](native/eo-render/src/rigid_vegetation/assembly/)
+adapts Unreal Engine 5.9.0 assembly, skinning, voxel sampling and wind code
+from the same revision. Copyright Epic Games, Inc. All Rights Reserved.
+The [source inventory](native/eo-render/src/rigid_vegetation/assembly/UPSTREAM.json)
+records original files, symbols, SHA-256 digests and modifications.
+Include the [agreement](native/eo-render/src/rigid_vegetation/assembly/LICENSE.md)
+with distributions of the source. The voxel sampler also includes the Imath
+Jacobi solver. Retain its [BSD 3-Clause notice](native/eo-render/src/rigid_vegetation/assembly/IMATH-NOTICE.txt)
+in source and binary distributions.
+
 ### Rust crates
 
 The native build depends on crates from crates.io under permissive

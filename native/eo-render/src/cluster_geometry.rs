@@ -15,8 +15,14 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+pub mod brick;
 pub(crate) mod hierarchy;
+pub(crate) mod nanite_pages;
+pub(crate) mod packed_pages;
+mod page_assignment;
+pub use page_assignment::PageReport;
 pub(crate) mod shared;
+pub mod submission;
 mod vertices;
 use vertices::Packet;
 
@@ -66,6 +72,8 @@ pub struct KitConfig {
 
 #[derive(Default, Debug)]
 pub struct Cooked {
+    /// Layout metadata. The shader choice is set at launch, outside the cache.
+    pub page_report: PageReport,
     /// Pinned roots followed by the detail packets. Empty for index-only draws.
     pub(crate) packets: Vec<Packet>,
     pub(crate) shared: bool,
@@ -181,6 +189,7 @@ impl Residency {
 }
 
 struct Part<'a> {
+    packed_uv0: bool,
     id: u32,
     object: &'a GpuObject,
     vertices: &'a [Vertex],
@@ -222,6 +231,7 @@ fn select<'a>(
                 }
             }
             Some(Part {
+                packed_uv0: false,
                 id,
                 object,
                 vertices,
@@ -294,6 +304,59 @@ fn ring(arcs: &[(usize, usize)], ordered: &mut Vec<usize>) -> bool {
     next == ordered[0]
 }
 
+fn uv_lanes(word: u32) -> [f32; 2] {
+    [word as u16, (word >> 16) as u16].map(|bits| eo_farshore::half::f16::from_bits(bits).to_f32())
+}
+
+// A texture gradient is not a colour boundary. The site key still includes
+// both UV lanes, so a split at a seam opens the fan and locks that vertex.
+// Keep every surviving triangle in its original UV orientation. The second
+// UV set's indirection uses a non-finite half and must remain pinned.
+fn uv_collapse(sites: &[Site], fan: &[(usize, usize)], center: usize, dest: usize) -> bool {
+    let uv = |i: usize| glam::DVec2::from(uv_lanes(sites[i].key[4]).map(f64::from));
+    let from = uv(center);
+    let to = uv(dest);
+    let normal = |i: usize| unpack_snorm8_normal(sites[i].key[3]).map(DVec3::from);
+    let target_normal = normal(dest);
+    let mut winding = 0.;
+    for &(a, b) in fan {
+        let u = uv(a);
+        let v = uv(b);
+        let before = (u - from).perp_dot(v - from);
+        if !before.is_finite() || before == 0. || before * winding < 0. {
+            return false;
+        }
+        winding = before;
+        if a != dest && b != dest {
+            // A valid UV winding alone permits a thin strip to balloon
+            // across a bend. A contraction can combine two faces; reject
+            // larger area growth on any surviving face, at every mip.
+            let edge = sites[b].pos - sites[a].pos;
+            let area2 = |i: usize| edge.cross(sites[i].pos - sites[a].pos).length_squared();
+            if area2(dest) > 4. * area2(center) {
+                return false;
+            }
+            // The old and new face may have the same winding while the
+            // interpolated normal swings through the back of the surface.
+            // Preserve the shading hemisphere on both replacement edges.
+            let face = edge.cross(sites[dest].pos - sites[a].pos);
+            if target_normal.is_some_and(|n| n.dot(face) <= 0.) {
+                return false;
+            }
+            for n in [normal(a), normal(b)].into_iter().flatten() {
+                if n.dot(face) <= 0. || target_normal.is_some_and(|t| t.dot(n) <= 0.) {
+                    return false;
+                }
+            }
+            let after = (u - to).perp_dot(v - to);
+            if !after.is_finite() || after * before <= 0. {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 fn acceptable(
     sites: &[Site],
     arcs: &[(usize, usize)],
@@ -346,7 +409,21 @@ fn reduce<const SLOTS: usize>(
     fine: &[u32],
     order: &[usize],
     coarse: &mut Vec<u32>,
+    extras: Option<&mut Vec<Vertex>>,
+) -> f32 {
+    reduce_to::<SLOTS>(part, fine, order, coarse, extras, 0, &HashSet::new())
+}
+
+// A caller merging sibling packets can lock positions that still meet
+// another group. A zero target retains the original independent-star pass.
+fn reduce_to<const SLOTS: usize>(
+    part: &Part<'_>,
+    fine: &[u32],
+    order: &[usize],
+    coarse: &mut Vec<u32>,
     mut extras: Option<&mut Vec<Vertex>>,
+    target: usize,
+    locked: &HashSet<[u32; 3]>,
 ) -> f32 {
     // Exact packed equality decides identity even on hash collisions.
     assert!(fine.len() < SLOTS && SLOTS.is_power_of_two());
@@ -416,40 +493,82 @@ fn reduce<const SLOTS: usize>(
             span.end += 1;
         }
     }
+    // Use appearance error only to rank legal endpoints in mapped rigid
+    // parent cuts. LOD bounds still use actual displacement in metres.
+    let metric = if target > 0 && part.packed_uv0 {
+        nanite_pages::endpoint::Metric::new(
+            sites.iter().map(|s| nanite_pages::endpoint::Corner {
+                position: s.pos.as_vec3().to_array(),
+                normal: unpack_snorm8_normal(s.key[3]).unwrap_or([0.; 3]).map(|x| x as f32),
+                uv: uv_lanes(s.key[4]),
+            }),
+            &ids,
+        )
+    } else {
+        None
+    };
     let mut taken = vec![false; sites.len()];
     let mut replacement = vec![None; sites.len()];
     let mut link = Vec::new();
     let mut max_move = 0.0_f64;
+    let mut remaining = fine.len() / 3;
     for (i, site) in sites.iter().enumerate() {
+        if remaining <= target {
+            break;
+        }
         if taken[i]
+            || (!locked.is_empty() && locked.contains(&site.key[..3]))
             || !ring(&arcs[site.arcs.clone()], &mut link)
-            || link.iter().any(|&j| taken[j] || i == j)
+            // New parent cuts can share unmoved neighbors. The center is
+            // never adjacent to an earlier center, so no face moves twice.
+            || link.iter().any(|&j| i == j || (target == 0 && taken[j]))
         {
             continue;
         }
         let v = vertex(site.index);
         // Keep one large feature from dominating a whole kit patch.
-        let mut best = if extras.is_some() {
+        let limit = if extras.is_some() {
             0.12
+        } else if part.packed_uv0 {
+            // A narrow tube can have metre-long edges running along it.
+            // Bound movement by its local width even if every short edge
+            // is locked. This applies to mapped leaves and their parents.
+            2. * link
+                .iter()
+                .map(|&j| site.pos.distance(sites[j].pos))
+                .fold(f64::INFINITY, f64::min)
         } else {
             f64::INFINITY
         };
+        let fan = metric.as_ref().and_then(|m| m.fan(i, &arcs[site.arcs.clone()]));
         let mut dst = None;
+        let mut best = (f64::INFINITY, f64::INFINITY);
         for &j in &link {
             let target = vertex(sites[j].index);
-            // Keep material words, UVs packed into colour and normal metadata.
-            if target.color != v.color || (target.normal ^ v.normal) & 0xff00_0000 != 0 {
+            if (target.normal ^ v.normal) & 0xff00_0000 != 0
+                || (!part.packed_uv0 && target.color != v.color)
+            {
                 continue;
             }
             let d = site.pos.distance(sites[j].pos);
-            if d > 0.0 && d < best && acceptable(&sites, &arcs, i, j, &link) {
-                best = d;
-                dst = Some(j);
+            if d > 0.0
+                && d < limit
+                && (fan.is_some() || d < best.1)
+                && acceptable(&sites, &arcs, i, j, &link)
+                && (!part.packed_uv0 || uv_collapse(&sites, &arcs[site.arcs.clone()], i, j))
+            {
+                let score = fan.as_ref().and_then(|q| q.score(j)).map_or(d, f64::from);
+                if (score, d) < best {
+                    best = (score, d);
+                    dst = Some(j);
+                }
             }
         }
         if let Some(j) = dst {
+            // Exactly the two incident faces of this closed edge vanish.
+            remaining -= 2;
             replacement[i] = Some(j);
-            max_move = max_move.max(best);
+            max_move = max_move.max(best.1);
             taken[i] = true;
             for &k in &link {
                 taken[k] = true;
@@ -638,13 +757,22 @@ fn build(parts: &[Part<'_>], kit: bool, mut source: Option<&mut Vec<u32>>) -> Re
             if let Some(offsets) = &mut source {
                 offsets.extend(order.iter().map(|&i| block[i].1 as u32));
             }
-            let error_m = reduce::<1024>(
+            let mut error_m = reduce::<1024>(
                 p,
                 &fine,
                 order,
                 &mut out.coarse_indices,
                 kit.then_some(&mut out.extra_vertices),
             );
+            // A single mapped leaf has no siblings to group. If its new
+            // pinned triples cost more words than the draw would save, keep
+            // the exact source offsets and avoid a cold material change.
+            let root_words = out.coarse_indices.len() - coarse_first as usize;
+            if p.packed_uv0 && p.indices.len() == fine.len() && root_words * 2 > fine.len() {
+                out.coarse_indices.truncate(coarse_first as usize);
+                out.coarse_indices.extend_from_slice(p.indices);
+                error_m = 0.;
+            }
             let coarse_count = u32::try_from(out.coarse_indices.len())? - coarse_first;
             ensure!(
                 coarse_count > 0 && coarse_count % 3 == 0,
@@ -706,6 +834,7 @@ fn key(parts: &[Part<'_>]) -> [u8; 32] {
     });
     for p in parts {
         h.update(p.id.to_le_bytes());
+        h.update([u8::from(p.packed_uv0)]);
         h.update(bytemuck::bytes_of(p.object));
         h.update(bytemuck::cast_slice::<u32, u8>(p.indices));
         // Keep identical content order while hashing full blocks
@@ -728,8 +857,13 @@ fn encode(cooked: &Cooked, key: &[u8; 32]) -> Vec<u8> {
         buf.extend_from_slice(bytemuck::cast_slice(data));
     }
     write(&mut bytes, &cooked.object_ids);
-    write(&mut bytes, &cooked.clusters);
-    write(&mut bytes, &cooked.coarse_indices);
+    let packed = packed_pages::Payload::compress(cooked);
+    let (clusters, pinned, pages) = match &packed {
+        Some(p) => (&p.clusters, &p.pinned, &p.pages),
+        None => (&cooked.clusters, &cooked.coarse_indices, &cooked.pages),
+    };
+    write(&mut bytes, clusters);
+    write(&mut bytes, pinned);
     if !cooked.extra_vertices.is_empty() {
         // Cannot be a page length. Static records stay byte compatible.
         bytes.extend_from_slice(&u64::MAX.to_le_bytes());
@@ -738,6 +872,11 @@ fn encode(cooked: &Cooked, key: &[u8; 32]) -> Vec<u8> {
     if cooked.shared {
         bytes.extend_from_slice(&(u64::MAX - 2).to_le_bytes());
     }
+    if cooked.page_report.applied {
+        let marker = if packed.is_some() { u64::MAX - 4 } else { u64::MAX - 3 };
+        bytes.extend_from_slice(&marker.to_le_bytes());
+        bytes.extend_from_slice(&(cooked.page_report.original_pages as u64).to_le_bytes());
+    }
     if !cooked.packets.is_empty() {
         bytes.extend_from_slice(&(u64::MAX - 1).to_le_bytes());
         for packet in &cooked.packets {
@@ -745,7 +884,7 @@ fn encode(cooked: &Cooked, key: &[u8; 32]) -> Vec<u8> {
             write(&mut bytes, &packet.vertices);
         }
     }
-    for page in &cooked.pages {
+    for page in pages {
         write(&mut bytes, page);
     }
     let digest = Sha256::digest(&bytes);
@@ -777,6 +916,14 @@ fn decode(bytes: &[u8], key: &[u8; 32]) -> Option<Cooked> {
     if shared {
         buf = &buf[8..];
     }
+    let packed = buf.starts_with(&(u64::MAX - 4).to_le_bytes());
+    let marker = if packed { u64::MAX - 4 } else { u64::MAX - 3 };
+    let original_pages = if let Some(rest) = buf.strip_prefix(&marker.to_le_bytes()) {
+        buf = rest;
+        Some(usize::try_from(u64::from_le_bytes(buf.split_off(..8)?.try_into().ok()?)).ok()?)
+    } else {
+        None
+    };
     let mut packets = Vec::new();
     if let Some(rest) = buf.strip_prefix(&(u64::MAX - 1).to_le_bytes()) {
         buf = rest;
@@ -804,6 +951,16 @@ fn decode(bytes: &[u8], key: &[u8; 32]) -> Option<Cooked> {
         }
         pages.push(page);
     }
+    let (clusters, coarse_indices, pages) = if packed {
+        if !shared || !packets.is_empty() || !extra_vertices.is_empty() {
+            return None;
+        }
+        // Expand before the normal hierarchy, source-offset and cache-key checks.
+        let raw = packed_pages::Payload::expand(&clusters, &coarse_indices, &pages)?;
+        (raw.clusters, raw.pinned, raw.pages)
+    } else {
+        (clusters, coarse_indices, pages)
+    };
     for c in &clusters {
         if c.page == MISSING {
             if c.error_m != 0.0 || c.fine_count != 0 {
@@ -825,7 +982,8 @@ fn decode(bytes: &[u8], key: &[u8; 32]) -> Option<Cooked> {
     {
         return None;
     }
-    Some(Cooked {
+    let mut cooked = Cooked {
+        page_report: PageReport::default(),
         shared,
         packets,
         clusters,
@@ -836,7 +994,27 @@ fn decode(bytes: &[u8], key: &[u8; 32]) -> Option<Cooked> {
         cache_id: Some(key.iter().map(|b| format!("{b:02x}")).collect()),
         stream_kit: None,
         extra_vertices,
-    })
+    };
+    if let Some(count) = original_pages {
+        if !shared || cooked.clusters.is_empty() || count < cooked.pages.len()
+            || (cooked.pages.is_empty() && count != 0)
+        {
+            return None;
+        }
+        cooked.page_report = PageReport::applied(&cooked, count);
+    }
+    Some(cooked)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CookTarget<'a> {
+    Static,
+    Shared {
+        uv0_objects: &'a [u32],
+        nanite_pages: bool,
+        nanite_groups: bool,
+    },
+    Kit,
 }
 
 /// Optional per-batch content cache. An unreadable, incomplete or stale file
@@ -854,7 +1032,7 @@ pub fn cook_cached(
         objects,
         object_ids,
         cache_dir,
-        false,
+        CookTarget::Static,
         Storage::Indices,
     )
 }
@@ -873,7 +1051,7 @@ pub fn cook_virtual_cached(
         objects,
         object_ids,
         cache_dir,
-        false,
+        CookTarget::Static,
         Storage::Packets,
     )
 }
@@ -886,15 +1064,99 @@ pub fn cook_shared_cached(
     object_ids: &[u32],
     cache_dir: Option<&Path>,
 ) -> Result<Cooked> {
-    cook_cached_inner(
+    cook_mapped_static_cached(
         vertices,
         indices,
         objects,
         object_ids,
         cache_dir,
+        &[],
         false,
-        Storage::Shared,
     )
+}
+
+/// Cache the verified layout separately so a warm launch skips placement
+/// and a launch with the feature off never reads a repacked mesh.
+pub fn cook_static_pages_cached(
+    vertices: &[Vertex],
+    indices: &[u32],
+    objects: &[GpuObject],
+    object_ids: &[u32],
+    cache_dir: Option<&Path>,
+) -> Result<Cooked> {
+    cook_mapped_static_cached(vertices, indices, objects, object_ids, cache_dir, &[], true)
+}
+
+/// A rigid batch with explicitly identified texture coordinates. Only list
+/// objects whose vertex colour word carries the two packed UV0 half floats.
+/// The same input can be compared under both physical layouts.
+pub fn cook_mapped_static_cached(
+    vertices: &[Vertex],
+    indices: &[u32],
+    objects: &[GpuObject],
+    object_ids: &[u32],
+    cache_dir: Option<&Path>,
+    uv0_objects: &[u32],
+    nanite_pages: bool,
+) -> Result<Cooked> {
+    cook_rigid(vertices, indices, objects, object_ids, cache_dir, uv0_objects, nanite_pages, false)
+}
+
+/// Rigid Nanite cook. The layout-only entry above remains available for
+/// controls that need identical Earth groups and an isolated page test.
+pub fn cook_nanite_cached(
+    vertices: &[Vertex],
+    indices: &[u32],
+    objects: &[GpuObject],
+    object_ids: &[u32],
+    cache_dir: Option<&Path>,
+    uv0_objects: &[u32],
+) -> Result<Cooked> {
+    let rigid: Vec<_> = select(vertices, indices, objects, object_ids)
+        .into_iter()
+        .filter(|part| !part.indices.iter().any(|&index|
+            submission::moves_in_shader(part.object.object_kind(), &part.vertex(index))))
+        .map(|part| part.id)
+        .collect();
+    cook_rigid(vertices, indices, objects, &rigid, cache_dir, uv0_objects, true, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cook_rigid(
+    vertices: &[Vertex],
+    indices: &[u32],
+    objects: &[GpuObject],
+    object_ids: &[u32],
+    cache_dir: Option<&Path>,
+    uv0_objects: &[u32],
+    nanite_pages: bool,
+    nanite_groups: bool,
+) -> Result<Cooked> {
+    let mut candidate = cook_cached_inner(
+        vertices,
+        indices,
+        objects,
+        object_ids,
+        cache_dir,
+        CookTarget::Shared {
+            uv0_objects,
+            nanite_pages,
+            nanite_groups,
+        },
+        Storage::Shared,
+    )?;
+    // A failed page layout must also restore the original reduction policy.
+    if nanite_pages
+        && (nanite_groups || !uv0_objects.is_empty())
+        && let Some(reason) = candidate.page_report.fallback
+    {
+        let mut base = cook_shared_cached(vertices, indices, objects, object_ids, cache_dir)?;
+        base.page_report = PageReport::skipped(&base, reason);
+        return Ok(base);
+    }
+    candidate.page_report.nanite_lod = nanite_groups && candidate.page_report.applied;
+    candidate.page_report.nanite_groups = candidate.page_report.nanite_lod;
+    Ok(candidate)
 }
 
 pub(crate) fn cook_kit_cached(
@@ -915,7 +1177,7 @@ pub(crate) fn cook_kit_cached(
         &[object],
         &[0],
         config.cache_dir.as_deref(),
-        true,
+        CookTarget::Kit,
         config.storage,
     )
 }
@@ -926,12 +1188,27 @@ fn cook_cached_inner(
     objects: &[GpuObject],
     object_ids: &[u32],
     cache_dir: Option<&Path>,
-    kit: bool,
+    target: CookTarget<'_>,
     storage: Storage,
 ) -> Result<Cooked> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SERIAL: AtomicU64 = AtomicU64::new(0);
-    let parts = select(vertices, indices, objects, object_ids);
+    let kit = target == CookTarget::Kit;
+    let mut parts = select(vertices, indices, objects, object_ids);
+    let (nanite, nanite_groups) = if let CookTarget::Shared {
+        uv0_objects,
+        nanite_pages,
+        nanite_groups,
+    } = target
+    {
+        let mapped: HashSet<_> = uv0_objects.iter().copied().collect();
+        for part in &mut parts {
+            part.packed_uv0 = mapped.contains(&part.id);
+        }
+        (nanite_pages, nanite_groups)
+    } else {
+        (false, false)
+    };
     let cook = || -> Result<Cooked> {
         let mut offsets = Vec::new();
         let mut out = build(
@@ -940,9 +1217,16 @@ fn cook_cached_inner(
             (storage == Storage::Shared).then_some(&mut offsets),
         )?;
         if storage != Storage::Indices {
-            hierarchy::build_groups(&parts, kit, &mut out)?;
+            if nanite_groups {
+                hierarchy::build_nanite_groups(&parts, &mut out)?;
+            } else {
+                hierarchy::build_groups(&parts, kit, &mut out)?;
+            }
             if storage == Storage::Shared {
                 shared::pack(&mut out, &offsets)?;
+                if nanite {
+                    page_assignment::apply(&mut out, &parts);
+                }
             } else {
                 out.packets = vertices::pack(&parts, &out)?;
             }
@@ -961,6 +1245,18 @@ fn cook_cached_inner(
         hash.update(include_bytes!("cluster_geometry/hierarchy.rs"));
         if storage == Storage::Shared {
             hash.update(include_bytes!("cluster_geometry/shared.rs"));
+            if nanite {
+                hash.update(include_bytes!("cluster_geometry/page_assignment.rs"));
+                hash.update(include_bytes!("cluster_geometry/nanite_pages/mod.rs"));
+                hash.update(include_bytes!("cluster_geometry/nanite_pages/triangles.rs"));
+                hash.update(include_bytes!("cluster_geometry/packed_pages.rs"));
+                if nanite_groups {
+                    hash.update(include_bytes!("cluster_geometry/rigid_groups.rs"));
+                    hash.update(include_bytes!("cluster_geometry/nanite_pages/reduction.rs"));
+                    hash.update(include_bytes!("cluster_geometry/nanite_pages/endpoint.rs"));
+                    hash.update(include_bytes!("cluster_geometry/nanite_pages/bvh.rs"));
+                }
+            }
         } else {
             hash.update(include_bytes!("cluster_geometry/vertices.rs"));
         }
@@ -978,7 +1274,9 @@ fn cook_cached_inner(
     let path = dir.join(format!("clusters-{hex}.bin"));
     if let Ok(bytes) = std::fs::read(&path)
         && let Some(cooked) = decode(&bytes, &key)
+        && cooked.page_report.applied == nanite
         && (storage == Storage::Shared) == cooked.shared
+        && (kit || cooked.extra_vertices.is_empty())
         && (!cooked.shared || shared::valid_sources(&cooked, &parts))
         && (storage == Storage::Packets) == !cooked.packets.is_empty()
         && cooked
@@ -990,6 +1288,9 @@ fn cook_cached_inner(
         return Ok(cooked);
     }
     let mut cooked = cook()?;
+    if nanite && !cooked.page_report.applied {
+        return Ok(cooked);
+    }
     cooked.cache_id = Some(hex);
     if std::fs::create_dir_all(dir).is_ok() {
         let tmp = path.with_extension(format!(
@@ -1066,6 +1367,192 @@ mod tests {
         }
         edges.retain(|_, count| *count != 0);
         edges
+    }
+
+    #[test]
+    fn nanite_shared_grid_measures_cold_sparse_and_dense_payloads() {
+        fn cold(mesh: &Cooked, ids: &[u32]) -> (usize, usize) {
+            let mut table = Residency::new(mesh.pages.len(), crate::cluster_draw::arena::SLOTS);
+            assert!(ids.len() <= crate::cluster_draw::arena::SLOTS);
+            let mut uploads = Vec::new();
+            for _ in 0..ids.len().div_ceil(4) {
+                uploads.extend(table.update(ids, 4));
+            }
+            assert!(table.update(ids, 4).is_empty());
+            assert!(ids.iter().all(|&id| table.slots()[id as usize] != MISSING));
+            let bytes = uploads
+                .iter()
+                .map(|u| mesh.pages[u.page as usize].len() * 4)
+                .sum();
+            (uploads.len(), bytes)
+        }
+        let (vs, ix, object) = grid(80);
+        let old = cook_shared_cached(&vs, &ix, &[object], &[0], None).unwrap();
+        let new = cook_static_pages_cached(&vs, &ix, &[object], &[0], None).unwrap();
+        assert!(new.page_report.applied, "{:?}", new.page_report);
+        let leaf = old
+            .clusters
+            .iter()
+            .position(|c| c.children == 0 && c.page != MISSING)
+            .unwrap();
+        let measure = |mesh: &Cooked| {
+            let mut sparse = Vec::new();
+            let mut id = leaf;
+            loop {
+                let c = &mesh.clusters[id];
+                if !sparse.contains(&c.page) {
+                    sparse.push(c.page);
+                }
+                if c.parent == 0 {
+                    break;
+                }
+                id = c.parent as usize - 1;
+            }
+            sparse.reverse();
+            let dense: Vec<u32> = (0..mesh.pages.len() as u32).collect();
+            (cold(mesh, &sparse), cold(mesh, &dense))
+        };
+        let before = measure(&old);
+        let after = measure(&new);
+        eprintln!(
+            "shared grid 12800 triangles, cold (page uploads, payload bytes), sparse {:?} -> {:?}, dense {:?} -> {:?}",
+            before.0, after.0, before.1, after.1
+        );
+        assert!(before.0.0 > 0 && after.0.0 > 0);
+        assert_eq!(before.1.1, after.1.1);
+        assert_eq!(after.1.1, new.page_report.payload_bytes);
+        assert_eq!(after.1.0, new.pages.len());
+    }
+
+    #[test]
+    fn nanite_page_layout_preserves_two_static_objects_on_cold_and_warm_loads() {
+        let (vs, ix, mut first) = grid(40);
+        first.base_vertex = -1;
+        first.material = 41;
+        let mut source = ix.clone();
+        for i in &mut source[3..] {
+            *i += 2;
+        }
+        let second = GpuObject {
+            first_index: source.len() as u32,
+            base_vertex: 1,
+            material: 73,
+            ..first
+        };
+        source.extend_from_slice(&ix[3..]);
+        let objects = [first, second];
+        let dir = std::env::temp_dir().join(format!(
+            "eo-pages-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let load =
+            || cook_static_pages_cached(&vs, &source, &objects, &[0, 1], Some(&dir)).unwrap();
+        let original = cook_shared_cached(&vs, &source, &objects, &[0, 1], Some(&dir)).unwrap();
+        let cold = load();
+        let warm = load();
+        let off = cook_shared_cached(&vs, &source, &objects, &[0, 1], Some(&dir)).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+        assert!(!cold.cache_hit && warm.cache_hit && off.cache_hit);
+        assert!(cold.page_report.applied, "{:?}", cold.page_report);
+        assert_eq!(cold.page_report, warm.page_report);
+        assert_eq!(cold.clusters, warm.clusters);
+        assert_eq!(cold.pages, warm.pages);
+        assert!(!off.page_report.requested);
+        assert!(!original.cache_hit);
+        assert_eq!(original.cache_id, off.cache_id);
+        assert_eq!(original.pages, off.pages);
+        assert_eq!(original.clusters, off.clusters);
+        assert_ne!(off.cache_id, warm.cache_id);
+        assert_eq!(cold.cache_id, warm.cache_id);
+        assert_eq!(off.coarse_indices, warm.coarse_indices);
+        assert_eq!(off.object_ids, warm.object_ids);
+        assert_eq!(off.pages.len(), warm.page_report.original_pages);
+        assert!(warm.pages.len() <= off.pages.len());
+        assert!(warm.pages.iter().all(|p| p.len() <= PAGE_INDICES));
+        for (a, b) in off.clusters.iter().zip(&warm.clusters) {
+            let mut expected = *a;
+            expected.page = b.page;
+            expected.fine_first = b.fine_first;
+            if a.parent != 0 {
+                expected.coarse_first = b.coarse_first;
+            }
+            assert_eq!(&expected, b);
+        }
+        for object in 0..2 {
+            let mut offsets: Vec<u32> = warm
+                .clusters
+                .iter()
+                .filter(|c| c.object_id == object && c.children == 0)
+                .flat_map(|c| shared::faces(&warm, c).iter().copied())
+                .collect();
+            offsets.sort_unstable();
+            assert_eq!(
+                offsets,
+                (0..first.index_count).step_by(3).collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn nanite_exact_root_is_resident_without_refinement_slots() {
+        let (mut vs, ix, obj) = grid(5);
+        for (i, v) in vs.iter_mut().enumerate() {
+            v.color = i as u32;
+        }
+        let root = cook_static_pages_cached(&vs, &ix, &[obj], &[0], None).unwrap();
+        assert!(root.page_report.applied && root.page_report.fallback.is_none());
+        assert_eq!(root.page_report.original_pages, 0);
+        assert_eq!(root.pages.len(), 0);
+        assert_eq!(root.coarse_indices.len() * 3, obj.index_count as usize);
+        assert!(root.clusters.iter().all(|c| c.page == MISSING && c.parent == 0));
+        let cached = decode(&encode(&root, &[9; 32]), &[9; 32]).unwrap();
+        assert_eq!(cached.page_report, root.page_report);
+        assert_eq!(cached.clusters, root.clusters);
+        assert_eq!(cached.coarse_indices, root.coarse_indices);
+        let empty = cook_static_pages_cached(&vs, &ix, &[obj], &[], None).unwrap();
+        assert!(!empty.page_report.applied);
+    }
+
+    #[test]
+    fn nanite_compressed_cache_reconstructs_every_sibling_packet() {
+        use packed_pages::Payload;
+        let (vs, ix, obj) = grid(40);
+        let mesh = cook_static_pages_cached(&vs, &ix, &[obj], &[0], None).unwrap();
+        let mut p = Payload::compress(&mesh).unwrap();
+        assert!(p.encoded > 0 && p.pinned.len() < mesh.coarse_indices.len());
+        assert!(p.pages.iter().zip(&mesh.pages).any(|(a, b)| a.len() < b.len()));
+        let raw = Payload::expand(&p.clusters, &p.pinned, &p.pages).unwrap();
+        assert_eq!(raw.clusters, mesh.clusters);
+        assert_eq!(raw.pages, mesh.pages);
+        assert_eq!(raw.pinned, mesh.coarse_indices);
+        let c = p.clusters.iter().find(|c| c.coarse_first >> 31 != 0 && c.parent != 0).unwrap();
+        let page = p.clusters[c.parent as usize - 1].page as usize;
+        let first = (c.coarse_first & 0x7fff_ffff) as usize;
+        p.pages[page][first + 1] ^= 1;
+        assert!(Payload::expand(&p.clusters, &p.pinned, &p.pages).is_none());
+        p.pages[page][first + 1] ^= 1;
+        p.pages[page].push(123);
+        assert!(Payload::expand(&p.clusters, &p.pinned, &p.pages).is_none());
+        p.pages[page].pop();
+        p.pinned.pop();
+        assert!(Payload::expand(&p.clusters, &p.pinned, &p.pages).is_none());
+    }
+
+    #[test]
+    fn nanite_page_rejection_keeps_the_original_draw_addresses() {
+        let (vertices, indices, obj) = grid(18);
+        let objects = [obj];
+        let parts = select(&vertices, &indices, &objects, &[0]);
+        let mut mesh = cook_virtual_cached(&vertices, &indices, &objects, &[0], None).unwrap();
+        let (pages, clusters) = (mesh.pages.clone(), mesh.clusters.clone());
+        page_assignment::apply(&mut mesh, &parts);
+        assert!(mesh.page_report.requested && !mesh.page_report.applied);
+        assert!(mesh.page_report.fallback.is_some());
+        assert_eq!((mesh.pages, mesh.clusters), (pages, clusters));
     }
 
     #[test]
@@ -1290,6 +1777,89 @@ mod tests {
         assert!(data.pages.is_empty());
         assert_eq!(data.coarse_indices, open);
         assert_eq!(data.clusters[0].page, MISSING);
+    }
+
+    #[test]
+    fn nanite_mapped_cook_preserves_uv_seams_and_winding() {
+        let mut vs = [
+            [0., 0., 0.25],
+            [1., 0., 0.],
+            [0., 1., 0.],
+            [-1., 0., 0.],
+            [0., -1., 0.],
+            [0., 0., 0.25],
+        ]
+        .map(|pos| Vertex {
+            pos,
+            normal: 0,
+            color: crate::authored::pack_uv0_f16([pos[0], pos[1]]),
+        });
+        let mut ix = [0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 1];
+        let obj = GpuObject::new(ObjectKind::Model, [-1., -1., 0.], [1., 1., 0.25], 0, 12, 0);
+        let cook = |vertices: &[Vertex], indices: &[u32], mapped: &[u32]| {
+            cook_mapped_static_cached(vertices, indices, &[obj], &[0], None, mapped, true).unwrap()
+        };
+        assert!(cook(&vs, &ix, &[]).pages.is_empty(), "colour gradient");
+        let mesh = cook(&vs, &ix, &[0]);
+        assert!(mesh.page_report.applied);
+        assert_eq!(mesh.clusters[0].coarse_count, 6);
+        assert_eq!(shared::faces(&mesh, &mesh.clusters[0]), &[0, 3, 6, 9]);
+        // The same reducible fan plus two open triangles. A 6 -> 4
+        // simplification saves six indices but requires twelve pinned words.
+        let small = [0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 1, 6, 7, 8, 6, 8, 9];
+        let mut extra = vs.to_vec();
+        extra.extend(vs[1..5].iter().map(|v| Vertex {
+            pos: [v.pos[0], v.pos[1], 1.],
+            ..*v
+        }));
+        let model = GpuObject::new(ObjectKind::Model, [-1., -1., 0.], [1., 1., 1.], 0, 18, 0);
+        let root = cook_mapped_static_cached(&extra, &small, &[model], &[0], None, &[0], false).unwrap();
+        assert_eq!(root.clusters[0].error_m, 0.);
+        assert_eq!(shared::faces(&root, &root.clusters[0]), &[0, 3, 6, 9, 12, 15]);
+
+        // A smooth rounded patch. Either diagonal would interpolate
+        // across opposing normals, even though the UV winding is valid.
+        let mut rounded = vs;
+        for (v, n) in rounded.iter_mut().zip([
+            [0i8, 0, 127, 0], [118, 0, 47, 0], [0, 118, 47, 0],
+            [-118, 0, 47, 0], [0, -118, 47, 0],
+        ]) {
+            v.normal = u32::from_le_bytes(n.map(|x| x as u8));
+        }
+        assert!(cook(&rounded, &ix, &[0]).pages.is_empty(), "opposed shading normals");
+        vs[5].color = crate::authored::pack_uv0_f16([0.1, 0.1]);
+        ix[0] = 5;
+        assert!(cook(&vs, &ix, &[0]).pages.is_empty(), "split UV seam");
+        ix[0] = 0;
+        vs[0].color = crate::authored::pack_uv0_f16([2., 2.]);
+        assert!(cook(&vs, &ix, &[0]).pages.is_empty(), "folded UVs");
+        vs[0].color = 0x7c00_0000;
+        assert!(cook(&vs, &ix, &[0]).pages.is_empty(), "UV pair indirection");
+    }
+
+    #[test]
+    fn nanite_mapped_thin_fans_do_not_collapse_along_their_length() {
+        // Both short edges are locked. Contracting to either end still
+        // preserves winding but moves a vertex 100 times the local width.
+        let ix = [0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 1];
+        for scale in [0.01, 1., 100.] {
+            let mut vs = [[0., 0.], [1., 0.], [0., 0.01], [-1., 0.], [0., -0.01]]
+                .map(|uv| Vertex {
+                    pos: [uv[0] * scale, uv[1] * scale, 0.],
+                    normal: 0,
+                    color: crate::authored::pack_uv0_f16(uv),
+                });
+            let obj = GpuObject::new(ObjectKind::Model, [-scale; 3], [scale; 3], 0, 12, 0);
+            let cook = |vs: &[Vertex]| {
+                cook_mapped_static_cached(vs, &ix, &[obj], &[0], None, &[0], false).unwrap()
+            };
+            assert!(cook(&vs).clusters[0].error_m < 0.02 * scale);
+            vs[2].normal = 1 << 24;
+            vs[4].normal = 1 << 24;
+            let pinned = cook(&vs);
+            assert_eq!(pinned.clusters[0].error_m, 0.);
+            assert_eq!(shared::faces(&pinned, &pinned.clusters[0]), &[0, 3, 6, 9]);
+        }
     }
 
     #[test]

@@ -153,6 +153,7 @@ pub mod canopy; // (`--light-balance`) the trees' crowns over the ground, for th
 pub mod cluster_draw;
 pub mod light_samples;
 pub mod cluster_geometry;
+pub mod rigid_vegetation;
 pub mod radiance_cache; // cascaded world-space multi-bounce DDGI radiance cache (`--radiance-cache`)
 pub mod restir_di; // ReSTIR DI / MegaLights-style stochastic many-light shadowing (`--restir-di`)
 pub mod rt_composite; // the ray-traced passes' G-buffer and deferred composite (`--rt-gi`, `--rt-reflect`, `--rt-shadows`)
@@ -549,6 +550,13 @@ impl GpuContext {
         // triangle's index in its draw and the fragment's barycentrics. Without both the
         // switch stays off and the cars draw as before.
         wanted |= adapter_features & crate::car_wear::FEATURES;
+        // Native Nanite hardware visibility uses a single unsigned maximum
+        // where supported. Other adapters can use ordered 32-bit passes.
+        if adapter_features.contains(cluster_draw::raster::ATOMIC64)
+            && down.flags.contains(wgpu::DownlevelFlags::FRAGMENT_WRITABLE_STORAGE)
+        {
+            wanted |= cluster_draw::raster::ATOMIC64;
+        }
         crate::car_wear::set_supported(adapter_features.contains(crate::car_wear::FEATURES));
         // (`--rt-gi`) inline ray queries, asked for only with the option, on
         // Metal only (no other backend has been tested); without them the
@@ -1721,7 +1729,7 @@ impl Renderer {
         let cluster_draw = clusters.map(|c| {
                 let arena = virtual_plan.map(|p| p.bind(&vertex_buf, &index_buf, &draw_buf));
                 let slots = if arena.is_some() { cluster_draw::arena::SLOTS } else { 32 };
-                cluster_draw::ClusterDraw::new(ctx, c, &object_buf, &cull_params_buf, &counter_buf, slots, 4, 1.0, counts.as_ref(), arena)
+                cluster_draw::ClusterDraw::new(ctx, c, &object_buf, &cull_params_buf, &counter_buf, slots, 4, 1.0, counts.as_ref(), arena, Some(init))
             })
             .transpose()?;
         let frame_buf = buffer("frame", std::mem::size_of::<FrameUniform>() as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
@@ -1760,6 +1768,9 @@ impl Renderer {
             } else {
                 raw_src
             };
+            let src = if cluster_draw.as_ref().and_then(|c| c.material_layout()).is_some() {
+                cluster_draw::raster::ownership::source(src)
+            } else { src };
             let t0 = std::time::Instant::now();
             let m = d.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("draw.wgsl"),
@@ -2019,14 +2030,27 @@ impl Renderer {
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Snorm8x4, offset: 12, shader_location: 1 },
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Unorm8x4, offset: 16, shader_location: 2 },
         ];
+        if let Some(raster) = cluster_draw.as_ref().and_then(|c| c.raster.as_ref()) {
+            let src = look::with_shader_features(city_features, || look::city_material_source(init.materials, 0, false));
+            raster.install(d, &draw_bgl, look_gpu.main_bind_group_layout(), &src, &attrs);
+        }
         // (`EO_LIVE_GAME=1`) the recipe is also how a watched source rebuilds the classes.
         let strip_frag_ssr_rt = rt_live && rt_refl_on && !crate::light_balance::enabled();
         let city_recipe = live_game::CityRecipe {
             layout: draw_layout.clone(),
+            visibility_layout: cluster_draw.as_ref().and_then(|c| c.material_layout()).map(|ownership| {
+                d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("Opaque city with Nanite identity"),
+                    bind_group_layouts: &[Some(&draw_bgl), Some(look_gpu.main_bind_group_layout()), Some(ownership)],
+                    immediate_size: 0,
+                })
+            }),
             sample_count: init.sample_count,
             debug_ids: init.debug_ids,
             rt_targets: rt_composite::gbuffer_layout_full(rt_gi_or_rc || rt_features.path_trace || rt_features.pt_restir_di, rt_refl_flag, rt_shad_on, compact_ab, rt_features.pt_restir_di).into_iter().map(|(_, format)| format).collect(),
             features: city_features,
+            street_gltf: city_features.pbr.has(brdf::PbrFeatures::MAPS)
+                && live_game::street_uses_gltf(init.objects, init.materials),
             glass_active,
             special_active,
             volume_classes,
@@ -2038,7 +2062,10 @@ impl Renderer {
         };
         let city_recipe = std::sync::Arc::new(city_recipe);
         let make_with_layout = |layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, label: &str, blend: bool, rt: bool| city_recipe.pipeline(d, layout, module, label, blend, rt);
-        let make_with = |module: &wgpu::ShaderModule, label: &str, blend: bool, rt: bool| make_with_layout(&draw_layout, module, label, blend, rt);
+        let make_with = |module: &wgpu::ShaderModule, label: &str, blend: bool, rt: bool| {
+            let layout = if blend { &draw_layout } else { city_recipe.visibility_layout.as_ref().unwrap_or(&draw_layout) };
+            make_with_layout(layout, module, label, blend, rt)
+        };
         // (`--rt-gi`, `--rt-reflect`, `--glass-rt`) build the traced scene's GPU shell early so
         // `draw-blend-rt` can be queued onto `pipeline_threads` workers before the opaque classes;
         // the static cells are populated below while the workers compile the heaviest pipelines.
@@ -2122,9 +2149,11 @@ impl Renderer {
         let (blend_rt_pipeline, blend_pipeline) = city_recipe.blend(d, blend_features, blend_rt.as_ref().map(|(l, strip)| (l, *strip)));
         // the scene probe (its face pass draws with a lean probe-specialized city shader).
         let probe_t0 = std::time::Instant::now();
-        let probe_draw_src = look::with_shader_features(city_features, look::city_shader_source_probe);
+        let probe_flags = city_features.pbr.has(brdf::PbrFeatures::MAPS)
+            .then(|| init.materials.iter().fold(0, |bits, m| bits | m.flags));
+        let probe_draw_src = look::with_shader_features(city_features, || look::city_material_probe(probe_flags));
         let probe_draw_module = pipeline_threads::module(d, Some("draw-probe.wgsl"), &probe_draw_src);
-        let lab_probe_face: Option<probe::LabFace> = lab::enabled().then(|| (city_features, draw_layout.clone(), std::mem::size_of::<Vertex>() as u64, attrs.to_vec()));
+        let lab_probe_face: Option<probe::LabFace> = lab::enabled().then(|| (city_features, draw_layout.clone(), std::mem::size_of::<Vertex>() as u64, attrs.to_vec(), probe_flags));
         let probe_gpu = probe::ProbeGpu::new(
             d,
             &probe::ProbeInit {
@@ -3442,6 +3471,7 @@ impl Renderer {
     /// what building the props renderer off this thread needs.
     pub fn props_init(&self, ctx: &GpuContext) -> props::PropsInit {
         props::PropsInit {
+            first_prop_id: self.object_count,
             rt_receivers: self.rt_receivers,
             device: ctx.device.clone(),
             queue: ctx.queue.clone(),
@@ -4660,6 +4690,7 @@ impl Renderer {
             // Reuse the real early/late lists and camera for private raster previews.
             // No second cull, simulation tick, temporal write or shared target.
             let preview = replay.map(|(_, version)| version);
+            let ownership = self.cluster_draw.as_ref().and_then(|c| c.material_bindings());
             let (color, active_depth, resolve) = match replay {
                 Some((t, _)) => (&t.color, &t.depth, t.resolve.as_ref()),
                 None => (color, active_depth, resolve),
@@ -4918,6 +4949,9 @@ impl Renderer {
                         pass.set_bind_group(2, scene.city_blend_bind_group(), &[]);
                     }
                 }
+                if let Some(visibility) = &ownership && !std::ptr::eq(pipeline, active_blend) {
+                    pass.set_bind_group(2, visibility, &[]);
+                }
                 pass.set_pipeline(preview.map_or(pipeline, |v| v.city(pipeline)));
                 if self.compact {
                     // the emulation's list for the count word: opaque 0, transparent 1, late opaque 10,
@@ -4972,7 +5006,27 @@ impl Renderer {
                 }
             }
         };
+        // Previews can replay the same lists with different geometry.
+        // Only filter draws when visibility describes every consumer.
+        let issued = self.cluster_draw.as_ref().filter(|c| c.raster.is_some())
+            .filter(|_| previews.is_empty() && live_city.is_none()
+                && lab::toggle_u32("city_skip", 0) == 0
+                && (self.compact || frame_ranges.is_none()))
+            .map(|_| {
+                let mut limits = [u32::MAX; 16];
+                if self.compact {
+                    for (list, limit) in limits[..city_draws::FIRST_NEAR + 4].iter_mut().enumerate() {
+                        *limit = fb.map(|m| m.city[[0, 2, 1][list.min(2)]])
+                            .or_else(|| city_bounds.as_ref().map(|b| b[list]))
+                            .unwrap_or(self.object_count).min(self.object_count);
+                    }
+                }
+                limits
+            });
         let first = if rt.is_some() { CityPart::Opaque } else { CityPart::All };
+        if let Some(c) = &self.cluster_draw {
+            c.submit_visible(enc, &draw_bg, self, active_size, !occlusion, issued);
+        }
         if occlusion {
             city_pass(enc, false, false, first, ts.map(|(q, b)| (q, b + 2)), None);
             {
@@ -5019,6 +5073,9 @@ impl Renderer {
                         t.encode_cull(pass, Some(hzb_bg)); // stage 4, the tree blocks against it too
                     }
                 });
+            }
+            if let Some(c) = &self.cluster_draw {
+                c.submit_visible(enc, &draw_bg, self, active_size, true, issued);
             }
             city_pass(enc, true, rt.is_none(), first, ts.map(|(q, b)| (q, b + Q_LATE_DRAW)), None);
         } else {

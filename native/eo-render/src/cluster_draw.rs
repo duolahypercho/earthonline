@@ -3,6 +3,14 @@
 //! draws for participating, visible parents consume resident packets.
 //! Shared packets hold source face offsets and simplified index triples.
 pub(crate) mod arena;
+pub(crate) mod brick;
+pub(crate) mod raster;
+pub use raster::VisibilityView;
+mod traversal;
+#[cfg(test)]
+mod traversal_tests;
+pub use traversal::NaniteStats;
+use crate::cluster_geometry::nanite_pages::streaming::Streaming;
 
 /// The shared shader addresses the source index stream and the camera
 /// output through one binding. Smaller devices can still bind just the
@@ -191,6 +199,8 @@ pub struct ClusterSample {
 
 #[derive(Debug, Default, Copy, Clone)]
 pub struct ClusterStats {
+    pub page_report: crate::cluster_geometry::PageReport,
+    pub nanite: NaniteStats,
     /// Last selection encoded and last selection actually read back.
     pub submitted_serial: u64,
     pub consumed_serial: u64,
@@ -302,6 +312,38 @@ pub struct ClusterDraw {
     indirect_count: bool,
     diagnostics: std::sync::atomic::AtomicBool,
     sample_stride: u32,
+    streaming: Option<Streaming>,
+    traversal: Option<traversal::Traversal>,
+    pub(crate) raster: Option<raster::Raster>,
+    shading: Option<raster::shading::Shading>,
+    counter_words: usize,
+}
+
+fn selection_source(nanite_lod: bool, packed: bool, queue: bool, raster: bool) -> String {
+    let selector = if nanite_lod {
+        crate::wgsl!("cluster_geometry/nanite_pages/lod.wgsl")
+    } else {
+        "fn evaluate_lod(id: u32, c: Cluster) -> LodDecision { return earth_lod(c); }"
+    };
+    let mut src = format!("const PACKED_PAGES: bool = {packed};\nconst QUEUED: bool = {queue};\n{}\n{selector}\n", crate::wgsl!("cluster_draw.wgsl"));
+    if raster {
+        src.push_str(crate::wgsl!("cluster_draw/visibility_args.wgsl"));
+    } else {
+        src.push_str("fn record_visibility(id:u32,dest:u32,count:u32) {}\n");
+    }
+    if packed {
+        src.push_str(crate::wgsl!("cluster_geometry/nanite_pages/triangles.wgsl"));
+        src.push_str(crate::wgsl!("cluster_geometry/nanite_pages/streaming.wgsl"));
+    } else {
+        src.push_str("fn nanite_triangle(first:u32,tri:u32,count:u32)->vec3u {return vec3u(0u);} fn request_page(id:u32,priority:f32) {}\n");
+    }
+    if queue {
+        src.push_str(crate::wgsl!("cluster_geometry/nanite_pages/bvh.wgsl"));
+        src.push_str(crate::wgsl!("cluster_geometry/nanite_pages/traverse.wgsl"));
+    } else {
+        src.push_str("fn cluster_for_group(group:u32)->u32 {return group;}\n");
+    }
+    src
 }
 
 impl ClusterDraw {
@@ -317,6 +359,7 @@ impl ClusterDraw {
         tolerance_px: f32,
         counts: Option<&Arc<counted::Counts>>,
         arena: Option<arena::Arena>,
+        scene: Option<&crate::RendererInit<'_>>,
     ) -> Result<Self> {
         let paged = arena.is_some();
         ensure!(
@@ -328,7 +371,15 @@ impl ClusterDraw {
         let object_count = objects.size() / size_of::<crate::scene::GpuObject>() as u64;
         let static_clusters = cooked.clusters.len();
         let static_pages = cooked.pages.len();
-        let static_indices = cooked.coarse_indices.len();
+        ensure!(
+            crate::cluster_geometry::hierarchy::valid(
+                &cooked.clusters[..static_clusters],
+                cooked.coarse_indices.len(),
+                &cooked.pages,
+                cooked.shared
+            ),
+            "invalid cluster ranges"
+        );
         let banks = if cooked.stream_kit.is_some() {
             kit::BANKS
         } else {
@@ -343,6 +394,13 @@ impl ClusterDraw {
         let cluster_count = u32::try_from(static_clusters + banks * bank_clusters)?;
         let page_count = static_pages + banks * bank_pages;
         let slot_count = slot_budget.min(page_count);
+        let prepared = traversal::Prepared::new(&mut cooked, &d.limits(),
+            banks * kit::WORDS + slot_count * PAGE_INDICES);
+        let packed = prepared.streaming.is_some();
+        let raster = scene.filter(|s| prepared.hierarchy.is_some() && (s.debug_ids || arena.as_ref().and_then(arena::Arena::shading).is_some()))
+            .and_then(|init| raster::Raster::new(ctx, init, &cooked.clusters));
+        let counter_words = if packed { traversal::FEEDBACK } else { 0 };
+        let static_indices = cooked.coarse_indices.len();
         ensure!(
             cluster_count > 0 && (static_indices != 0 || banks != 0),
             "no cooked geometry"
@@ -384,11 +442,13 @@ impl ClusterDraw {
                 error_px: 0.0,
             })
             .collect();
-        let feedback_bytes = ((HEADER_WORDS + page_count + samples.len() * 2) * 4) as u64;
+        let feedback_bytes = ((HEADER_WORDS + page_count + counter_words + samples.len() * 2) * 4) as u64;
         let storage_limit = d.limits().max_storage_buffer_binding_size as u64;
         ensure!(
             command_bytes.max(feedback_bytes) <= storage_limit
-                && u64::from(index_count) * 4 <= d.limits().max_buffer_size,
+                && u64::from(index_count) * 4 <= d.limits().max_buffer_size
+                && (!paged || u64::from(index_count) * 4 <= storage_limit)
+                && (!packed || index_count < 1 << 31),
             "cluster buffers exceed device limits"
         );
         let mut mask = vec![0u32; object_count as usize];
@@ -400,15 +460,7 @@ impl ClusterDraw {
             cooked.pages.iter().all(|p| p.len() <= PAGE_INDICES),
             "invalid index page size"
         );
-        ensure!(
-            crate::cluster_geometry::hierarchy::valid(
-                &cooked.clusters[..static_clusters],
-                static_indices,
-                &cooked.pages,
-                cooked.shared
-            ),
-            "invalid cluster ranges"
-        );
+
         for c in &cooked.clusters[..static_clusters] {
             ensure!(
                 mask.get(c.object_id as usize).is_some_and(|&v| v != 0),
@@ -500,9 +552,17 @@ impl ClusterDraw {
             |a| a.commands.clone(),
         );
         let feedback = buffer("cluster counts and demand", feedback_bytes, indirect);
+        let shading = raster.as_ref().and_then(|r| {
+            let (ib, delta) = arena.as_ref()?.shading()?;
+            raster::shading::Shading::new(d, r, scene?.objects, &routes, &commands, ib,
+                &feedback, city_counts, delta, (HEADER_WORDS + page_count) as u32)
+        });
+        let raster = raster.filter(|_| shading.is_some() || scene.is_some_and(|s| s.debug_ids));
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cluster selection"),
-            source: wgpu::ShaderSource::Wgsl(crate::wgsl!("cluster_draw.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                selection_source(cooked.page_report.nanite_lod, packed, prepared.hierarchy.is_some(), raster.is_some()).into(),
+            ),
         });
         let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("select clusters"),
@@ -547,6 +607,22 @@ impl ClusterDraw {
                 resource: a.binding(),
             });
         }
+        let traversal = prepared.hierarchy.as_ref().map(|forest| {
+            traversal::Traversal::new(d, &module, forest, static_clusters as u32,
+                cluster_count - static_clusters as u32, &buffers, &indices)
+        });
+        if let Some(t) = &traversal {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 11,
+                resource: t.candidates.as_entire_binding(),
+            });
+        }
+        if let Some(r) = &raster {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 17,
+                resource: r.commands.as_entire_binding(),
+            });
+        }
         let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cluster selection"),
             layout: &pipeline.get_bind_group_layout(0),
@@ -582,6 +658,8 @@ impl ClusterDraw {
         let vertex_capacity_bytes = arena.as_ref().map_or(0, arena::Arena::vertex_bytes);
         let assembled_index_bytes = arena.as_ref().map_or(0, arena::Arena::output_bytes);
         let stats = ClusterStats {
+            page_report: cooked.page_report,
+            nanite: prepared.stats,
             shared_geometry: cooked.shared,
             vertex_capacity_bytes,
             pinned_vertex_bytes,
@@ -590,8 +668,11 @@ impl ClusterDraw {
             clusters: static_clusters as u32,
             pages: static_pages as u32,
             slots: slot_count as u32,
-            pinned_index_bytes: u64::from(pool_first) * 4,
+            pinned_index_bytes: u64::from(pool_first) * 4 - prepared.stats.hierarchy_bytes,
             buffer_bytes: indices.size()
+                + traversal.as_ref().map_or(0, traversal::Traversal::bytes)
+                + raster.as_ref().map_or(0, raster::Raster::bytes)
+                + shading.as_ref().map_or(0, raster::shading::Shading::bytes)
                 + command_bytes
                 + vertex_capacity_bytes
                 + assembled_index_bytes
@@ -645,6 +726,11 @@ impl ClusterDraw {
             indirect_count: ctx.indirect_count,
             diagnostics: std::sync::atomic::AtomicBool::new(false),
             sample_stride: stride as u32,
+            streaming: prepared.streaming,
+            traversal,
+            raster,
+            shading,
+            counter_words,
         })
     }
 
@@ -717,7 +803,11 @@ impl ClusterDraw {
             return;
         };
         stream.stats.consumed_serial = serial;
-        let (priority, samples) = words[HEADER_WORDS..].split_at(self.page_count);
+        let (priority, rest) = words[HEADER_WORDS..].split_at(self.page_count);
+        let (counters, samples) = rest.split_at(self.counter_words);
+        if !counters.is_empty() {
+            stream.stats.nanite.read(counters);
+        }
         stream.snapshot.clear();
         for (index, entry) in samples.chunks_exact(2).enumerate() {
             let sample = stream.samples[index];
@@ -751,12 +841,18 @@ impl ClusterDraw {
             })
             .map(|(i, _)| i as u32)
             .collect();
-        requests.sort_unstable_by_key(|&id| (std::cmp::Reverse(priority[id as usize]), id));
+        if self.streaming.is_none() {
+            requests.sort_unstable_by_key(|&id| (std::cmp::Reverse(priority[id as usize]), id));
+        }
         let missing = requests
             .iter()
             .filter(|&&id| stream.residency.slots()[id as usize] == u32::MAX)
             .count();
-        let uploads = stream.residency.update(&requests, self.max_uploads);
+        let uploads = if let Some(manager) = &self.streaming {
+            manager.update(&mut stream.residency, &requests, priority, self.max_uploads)
+        } else {
+            stream.residency.update(&requests, self.max_uploads)
+        };
         for upload in &uploads {
             let offset =
                 (self.pool_first as u64 + u64::from(upload.slot) * PAGE_INDICES as u64) * 4;
@@ -839,7 +935,7 @@ impl ClusterDraw {
                 } else {
                     0
                 },
-                (HEADER_WORDS + self.page_count) as u32,
+                (HEADER_WORDS + self.page_count + self.counter_words) as u32,
                 self.static_clusters as u32,
                 self.arena.as_ref().map_or(0, arena::Arena::output),
             ],
@@ -859,9 +955,39 @@ impl ClusterDraw {
         self.stream.lock().unwrap().stats
     }
 
+    pub(crate) fn material_layout(&self) -> Option<&wgpu::BindGroupLayout> {
+        self.shading.as_ref().map(|s| &s.ownership.layout)
+    }
+
+    pub(crate) fn material_bindings(&self) -> Option<wgpu::BindGroup> {
+        self.shading.as_ref().map(|s| s.camera())
+    }
+
+    /// Consume visibility before the matching camera draw. A failed or
+    /// unavailable attachment leaves the original assembled draw intact.
+    pub(crate) fn submit_visible(&self, enc: &mut wgpu::CommandEncoder, draw: &wgpu::BindGroup,
+            renderer: &crate::Renderer, size: (u32, u32), last: bool, issued: Option<[u32; 16]>) {
+        let Some(raster) = &self.raster else { return };
+        if issued.is_none() && let Some(shading) = &self.shading { shading.bypass(); }
+        if (issued.is_none() || self.shading.is_none()) && (!last || !renderer.debug_ids) { return; }
+        let d = &renderer.look.device;
+        raster.encode(d, enc, draw, &renderer.look, &renderer.vertex_buf, &renderer.index_buf, size);
+        if let (Some(shading), Some(bounds), Some(view)) = (&self.shading, issued, raster.view()) {
+            shading.encode(d, enc, &view, bounds);
+        } else if let Some(shading) = &self.shading {
+            shading.bypass();
+        }
+    }
+
+    /// Most recent opaque static visibility on a supported single-sample camera.
+    pub fn visibility(&self) -> Option<VisibilityView> {
+        self.raster.as_ref()?.view()
+    }
+
     // Clear once for both culls. A late pass writes to distinct regions.
     pub fn clear(&self, enc: &mut wgpu::CommandEncoder) {
         enc.clear_buffer(&self.feedback, 0, None);
+        if let Some(r) = &self.raster { r.clear(enc); }
         // Count emulation clears each registered list to its draw bound.
         // Only fixed-count draws require clearing the entire command slab.
         if self.arena.is_none() && !self.indirect_count && self.lists.is_none() {
@@ -869,8 +995,15 @@ impl ClusterDraw {
         }
     }
     pub fn encode(&self, pass: &mut wgpu::ComputePass<'_>) {
+        if let Some(t) = &self.traversal {
+            t.encode(pass);
+        }
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.group, &[]);
+        if let Some(t) = &self.traversal {
+            pass.dispatch_workgroups_indirect(&t.candidates, 0);
+            return;
+        }
         pass.dispatch_workgroups(
             if self.arena.is_some() {
                 self.cluster_count
@@ -927,7 +1060,7 @@ impl ClusterDraw {
         r.bytes = if self.diagnostics.load(Ordering::Relaxed) {
             self.feedback.size()
         } else {
-            ((HEADER_WORDS + self.page_count) * 4) as u64
+            ((HEADER_WORDS + self.page_count + self.counter_words) * 4) as u64
         };
         enc.copy_buffer_to_buffer(&self.feedback, 0, &r.buf, 0, r.bytes);
         let state = Arc::clone(&r.state);
@@ -961,7 +1094,11 @@ mod tests {
         for src in [
             city(false).as_str(),
             city(true).as_str(),
-            crate::wgsl!("cluster_draw.wgsl"),
+            selection_source(false, false, false, false).as_str(),
+            selection_source(false, true, false, false).as_str(),
+            selection_source(true, true, false, false).as_str(),
+            selection_source(true, true, true, false).as_str(),
+            selection_source(true, true, true, true).as_str(),
         ] {
             use wgpu::naga;
             let m = naga::front::wgsl::parse_str(src)
@@ -1006,6 +1143,97 @@ mod tests {
             coarse_indices: [2, 3, 4].repeat(5),
             pages: vec![vec![2, 3, 4, 4, 3, 5], vec![2, 2, 2, 2, 3, 5, 5, 3, 4]],
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn nanite_projected_spheres_match_the_rigid_reference_on_gpu() {
+        let opts = crate::GpuOptions::default();
+        let ctx = match GpuContext::new(GpuContext::create_instance(&opts), None, opts) {
+            Ok(ctx) => ctx,
+            Err(e) if e.to_string().contains("no GPU adapter") => {
+                eprintln!("SKIP Nanite projection GPU readback: {e}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        // Rigid identity-transform reference from the two pinned shader
+        // functions identified in lod.wgsl. Forward +Z, near and scale 1.
+        // Bits test parent equality, strict rejection and minimum leaf error.
+        let cases: [([f32; 4], [f32; 2], u32); 8] = [
+            ([0., 0., 10., 0.], [10., 10.], 1),
+            ([0., 0., 10., 2.], [7.838367, 12.], 7),
+            ([3., 4., 12., 2.], [8.52916, 13.597628], 7),
+            ([12., 0., 5., 4.5], [0.07093675, 6.4634604], 3),
+            ([1., 0., 1., 2.], [0.31622776, 3.], 3),
+            ([0., 0., 0., 2.], [0.5, 2.], 3),
+            ([0., 0., -1., 2.], [0., 0.], 3),
+            ([5., 0., 10., 5.], [3., 15.], 7),
+        ];
+        let d = &ctx.device;
+        let data = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: bytemuck::cast_slice(&cases.map(|c| c.0)),
+            usage: Usage::STORAGE | Usage::COPY_SRC,
+        });
+        let read = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: data.size(),
+            usage: Usage::COPY_DST | Usage::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let source = selection_source(true, true, true, false)
+            + r#"
+            @group(0) @binding(15) var<storage, read_write> cases: array<vec4f>;
+            @compute @workgroup_size(1)
+            fn probe(@builtin(global_invocation_id) id: vec3u) {
+                let b = cases[id.x];
+                let s = projected_edge_scales(b.xyz, b.w, vec3f(0, 0, 1), 1.);
+                let bits = select(0., 1., nanite_cut(s, 1., 10., 0.))
+                         + select(0., 2., nanite_cut(s, 1., 9., 0.))
+                         + select(0., 4., nanite_cut(s, 1., 10., 11.));
+                cases[id.x] = vec4f(s, bits, 0.);
+            }"#;
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None,
+            layout: None,
+            module: &module,
+            entry_point: Some("probe"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 15,
+                resource: data.as_entire_binding(),
+            }],
+        });
+        let mut enc = d.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(cases.len() as u32, 1, 1);
+        }
+        enc.copy_buffer_to_buffer(&data, 0, &read, 0, data.size());
+        ctx.queue.submit([enc.finish()]);
+        let bytes = crate::read_mapped(&ctx, &read).unwrap();
+        let output: Vec<[f32; 4]> = bytemuck::pod_collect_to_vec(&bytes);
+        assert_eq!(output.len(), cases.len());
+        for ((sphere, scale, mask), result) in cases.into_iter().zip(output) {
+            for k in 0..2 {
+                assert!(
+                    (result[k] - scale[k]).abs() < 2e-5,
+                    "{sphere:?}: {result:?}"
+                );
+            }
+            assert_eq!(result[2], mask as f32, "{sphere:?}");
         }
     }
 
@@ -1057,6 +1285,7 @@ mod tests {
                 slots,
                 1,
                 1.,
+                None,
                 None,
                 None,
             )
@@ -1136,7 +1365,7 @@ mod tests {
             }
         };
         let vg =
-            ClusterDraw::new(&ctx, tree(), &ob, &params, &counts, 3, 1, 1., None, None).unwrap();
+            ClusterDraw::new(&ctx, tree(), &ob, &params, &counts, 3, 1, 1., None, None, None).unwrap();
         vg.set_diagnostics(true);
         let (cold, commands) = draw(&vg, 2, 400, 1);
         assert_eq!(
@@ -1189,7 +1418,7 @@ mod tests {
         // A pool too small for every level must converge on a complete
         // intermediate cut instead of evicting its ancestors.
         let tiny =
-            ClusterDraw::new(&ctx, tree(), &ob, &params, &counts, 1, 1, 1., None, None).unwrap();
+            ClusterDraw::new(&ctx, tree(), &ob, &params, &counts, 1, 1, 1., None, None, None).unwrap();
         draw(&tiny, 2, 400, 1);
         for _ in 0..3 {
             let (s, commands) = draw(&tiny, 2, 400, 2);
@@ -1281,6 +1510,7 @@ mod tests {
             2,
             1,
             1.,
+            None,
             None,
             None,
         )

@@ -24,6 +24,11 @@ impl Geometry {
             Some(true) => Self::Virtual,
             _ if clustered => Self::Clustered,
             None if default_virtual => Self::Virtual,
+            None if crate::last_switch_in(raw, "nanite-pages") == Some(true)
+                && crate::last_switch_in(raw, "shared-geometry") != Some(false) =>
+            {
+                Self::Virtual
+            }
             _ => Self::Ordinary,
         }
     }
@@ -80,6 +85,15 @@ fn candidates(objects: &[scene::GpuObject], eye: [f32; 2]) -> Vec<u32> {
         .collect()
 }
 
+fn opaque_uv0(materials: &eo_render::authored::MaterialTable, id: usize) -> bool {
+    use eo_render::authored::{F_ALPHA_MASK, F_BLEND, F_GLASS, F_UV0_MAPS};
+    materials.gpu.get(id).is_some_and(|m| {
+        m.flags & (F_ALPHA_MASK | F_BLEND | F_GLASS) == 0
+            && (m.flags & F_UV0_MAPS != 0
+                || (materials.gltf_materials && materials.uses_gltf_uv0(id)))
+    })
+}
+
 pub fn prepare(
     world: &World,
     args: &Args,
@@ -90,7 +104,15 @@ pub fn prepare(
     // clustered draws. Never override an explicit disable or multiply a page set.
     let hzb = eo_render::pbr_pipeline::cluster_hzb()
         && crate::last_switch("cluster-geometry") != Some(false);
+    let nanite_pages = crate::last_switch("nanite-pages") == Some(true);
+    let nanite_lod = crate::last_switch("nanite-lod") == Some(true);
+    if nanite_lod && !nanite_pages {
+        eprintln!("startup: --nanite-lod requires --nanite-pages");
+    }
     if args.multiply != 1 || (args.geometry == Geometry::Ordinary && !hzb) {
+        if nanite_pages {
+            eprintln!("startup: --nanite-pages skipped, shared static geometry unavailable");
+        }
         return Ok(None);
     }
     let virtual_geometry = args.geometry == Geometry::Virtual;
@@ -98,7 +120,7 @@ pub fn prepare(
     let eye = crate::bench::shots::first_camera(world, args, 1.0)?
         .map_or_else(crate::bench::spawn, |c| [c.eye.x, c.eye.z]);
     let s = &world.scene;
-    let ids = candidates(&s.objects, eye);
+    let mut ids = candidates(&s.objects, eye);
     let dir = crate::cache_dir(args)
         .filter(|_| crate::last_switch("cluster-cache") != Some(false))
         .map(|p| p.join("geometry"));
@@ -111,14 +133,60 @@ pub fn prepare(
                 .map(|&id| u64::from(s.objects[id as usize].index_count))
                 .sum(),
         );
-    let cook = if shared {
-        cluster_geometry::cook_shared_cached
-    } else if virtual_geometry {
-        cluster_geometry::cook_virtual_cached
+    let mut cooked = if nanite_pages && shared {
+        let materials = &world.authored.materials;
+        if nanite_lod {
+            // Alpha-test descriptors can override an otherwise opaque parent.
+            // Leave these primitives entirely in their original raster path.
+            ids.retain(|&id| {
+                let o = &s.objects[id as usize];
+                o.kind == o.object_kind()
+                    && cluster_geometry::submission::opaque_material(
+                        &materials.gpu, o.material as usize,
+                    ).unwrap_or(false)
+            });
+        }
+        let mapped: Vec<_> = ids
+            .iter()
+            .copied()
+            .filter(|&id| {
+                let material = s.objects[id as usize].material as usize;
+                opaque_uv0(materials, material)
+            })
+            .collect();
+        if nanite_lod {
+            cluster_geometry::cook_nanite_cached(
+                &s.vertices, &s.indices, &s.objects, &ids, dir.as_deref(), &mapped,
+            )?
+        } else {
+            cluster_geometry::cook_mapped_static_cached(
+                &s.vertices, &s.indices, &s.objects, &ids, dir.as_deref(), &mapped, true,
+            )?
+        }
     } else {
-        cluster_geometry::cook_cached
+        let cook = if shared {
+            cluster_geometry::cook_shared_cached
+        } else if virtual_geometry {
+            cluster_geometry::cook_virtual_cached
+        } else {
+            cluster_geometry::cook_cached
+        };
+        cook(&s.vertices, &s.indices, &s.objects, &ids, dir.as_deref())?
     };
-    let mut cooked = cook(&s.vertices, &s.indices, &s.objects, &ids, dir.as_deref())?;
+    if nanite_pages {
+        if !shared {
+            cooked.page_report = cluster_geometry::PageReport::skipped(
+                &cooked,
+                "shared geometry disabled or unsupported",
+            );
+        }
+        cooked.page_report.nanite_lod = nanite_lod && cooked.page_report.applied;
+        eprintln!(
+            "startup: --nanite-pages {:?}, effective pages {}",
+            cooked.page_report,
+            cooked.pages.len()
+        );
+    }
     eprintln!(
         "startup: cluster geometry {:.2} ms, cache hit {}, {} objects, {} clusters, {} pages, eye {:?}, virtual {virtual_geometry}, shared {shared}, {} groups",
         start.elapsed().as_secs_f64() * 1e3,
@@ -140,6 +208,20 @@ pub fn prepare(
         },
     });
     Ok(Some(cooked))
+}
+
+pub(crate) fn page_status(s: &eo_render::cluster_draw::ClusterStats) -> Value {
+    let p = s.page_report;
+    json!({
+        "nanite_lod": p.nanite_lod, "nanite_groups":p.nanite_groups, "requested": p.requested, "applied": p.applied, "fallback": p.fallback,
+        "original_pages": if p.requested { p.original_pages } else { s.pages as usize },
+        "effective_pages": s.pages, "shared_pool_slots": s.slots,
+        "slot_bytes": cluster_geometry::PAGE_INDICES * 4,
+        "static_payload_bytes": p.requested.then_some(p.payload_bytes),
+        "largest_static_page_bytes": p.requested.then_some(p.peak_payload_bytes),
+        "layout_cache_hit": s.cache_hit, "runtime": s.nanite.json(),
+        "pool_payload_bytes_streamed": s.uploaded_bytes,
+    })
 }
 
 pub fn stats(r: &eo_render::Renderer) -> Option<Value> {
@@ -164,6 +246,7 @@ pub fn stats(r: &eo_render::Renderer) -> Option<Value> {
         "kit_source_triangles":s.kit_source_triangles, "kit_coarse_bytes":s.kit_coarse_bytes,
         "kit_cache_hits":s.kit_cache_hits, "evicted_pages":s.evicted_pages,
     });
+    result["nanite_pages"] = page_status(&s);
     if s.assembled_index_bytes > 0 {
         result["shared_geometry"] = json!(s.shared_geometry);
         result["city_vertex_bytes"] = json!(r.bytes.vertex);
@@ -204,12 +287,63 @@ mod tests {
             "--no-virtual-geometry",
             "--shared-geometry",
             "--no-shared-geometry",
+            "--nanite-pages",
+            "--no-nanite-pages",
+            "--nanite-lod",
+            "--no-nanite-lod",
         ] {
+            crate::parse_args_from(&["--bench".into(), flag.into()]).unwrap();
             crate::parse_args_from(&["--play-look".into(), flag.into()]).unwrap();
             crate::play::parse_full_for_test(&["--play".into(), flag.into()]).unwrap();
             crate::net::parse_connect_for_test(&["--connect".into(), "local".into(), flag.into()])
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn nanite_uv0_routing_requires_opaque_texture_coordinates() {
+        use eo_render::authored::{F_ALPHA_MASK, F_BLEND, F_GLASS, F_UV0_MAPS, MaterialTable};
+        let mut table = MaterialTable::new();
+        assert!(!opaque_uv0(&table, 0));
+        assert!(!opaque_uv0(&table, 1));
+        table.gpu[0].flags = F_UV0_MAPS;
+        assert!(opaque_uv0(&table, 0));
+        for flags in [F_ALPHA_MASK, F_BLEND, F_GLASS] {
+            table.gpu[0].flags = flags | F_UV0_MAPS;
+            assert!(!opaque_uv0(&table, 0));
+        }
+    }
+
+    #[test]
+    fn nanite_pages_respect_explicit_geometry_and_the_last_switch() {
+        let pairs = crate::switch_census::play_switch_pairs();
+        assert!(pairs.contains(&("--nanite-lod".into(), "--no-nanite-lod".into())));
+        assert!(pairs.contains(&("--nanite-pages".into(), "--no-nanite-pages".into())));
+        let mode = |args: &[&str]| {
+            let raw = args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            Geometry::from_args(&raw, false)
+        };
+        assert_eq!(mode(&["--nanite-pages"]), Geometry::Virtual);
+        assert_eq!(
+            mode(&["--nanite-pages", "--no-nanite-pages"]),
+            Geometry::Ordinary
+        );
+        assert_eq!(
+            mode(&["--no-nanite-pages", "--nanite-pages"]),
+            Geometry::Virtual
+        );
+        assert_eq!(
+            mode(&["--nanite-pages", "--no-virtual-geometry"]),
+            Geometry::Ordinary
+        );
+        assert_eq!(
+            mode(&["--nanite-pages", "--no-shared-geometry"]),
+            Geometry::Ordinary
+        );
+        assert_eq!(
+            mode(&["--nanite-pages", "--cluster-geometry"]),
+            Geometry::Clustered
+        );
     }
 
     #[test]

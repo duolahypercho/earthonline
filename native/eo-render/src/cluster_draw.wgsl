@@ -34,10 +34,12 @@ struct Draw {
 
 // Both sides of each cut use this exact predicate and the same immutable
 // page table. At a missing page only the parent emits a command.
-fn error_pixels(c: Cluster) -> f32 {
+struct LodDecision { pixels: f32, refine: bool }
+fn earth_lod(c: Cluster) -> LodDecision {
     let nearest = select(c.hi, c.lo, projection.forward >= vec3f(0.0));
     let depth = max(dot(nearest - clip.eye.xyz, projection.forward), projection.near_m);
-    return c.error_m * projection.focal_px / depth;
+    let pixels = c.error_m * projection.focal_px / depth;
+    return LodDecision(pixels, pixels > projection.tolerance_px);
 }
 
 // The first 15 words hold per-list counts, then 5 selection, 5 kit and
@@ -85,12 +87,18 @@ fn select_one(id: u32, share_source: bool) -> vec4u {
     }
     var first = c.coarse_first;
     var parent = c.parent;
-    // Each node tests at most two ancestors. A resident grandchild page
-    // cannot bypass an evicted parent, even during a change of view.
+    // A queued candidate already passed its complete cut in the node pass.
+    if (QUEUED && id < projection.sample_info.z && parent != 0u) {
+        let slot = resident[clusters[parent - 1u].page];
+        if (slot == 0xffffffffu) { return vec4u(0u); }
+        first += projection.pool_first + slot * page_indices;
+        parent = 0u;
+    }
+    // Kit and direct selection still test their own ancestors.
     for (var level = 0u; level < 2u && parent != 0u; level++) {
         let group = clusters[parent - 1u];
         let slot = resident[group.page];
-        if (slot == 0xffffffffu || error_pixels(group) <= projection.tolerance_px) { return vec4u(0u); }
+        if (slot == 0xffffffffu || !evaluate_lod(parent - 1u, group).refine) { return vec4u(0u); }
         if (level == 0u) { first += projection.pool_first + slot * page_indices; }
         parent = group.parent;
     }
@@ -98,13 +106,18 @@ fn select_one(id: u32, share_source: bool) -> vec4u {
     var projected = 0.0;
     var count = c.coarse_count;
     if (c.page != 0xffffffffu && c.error_m > 0.0) {
-        let error_px = error_pixels(c);
+        let lod = evaluate_lod(id, c);
+        let error_px = lod.pixels;
         projected = error_px;
         selection = 1u;
         atomicMax(&feedback[19], bitcast<u32>(error_px));
-        if (error_px > projection.tolerance_px) {
+        if (lod.refine) {
             // Keep resident demand visible to the eviction policy too.
-            atomicMax(&feedback[28u + c.page], bitcast<u32>(error_px));
+            if (PACKED_PAGES) {
+                request_page(c.page, error_px / projection.tolerance_px);
+            } else {
+                atomicMax(&feedback[28u + c.page], bitcast<u32>(error_px));
+            }
             let slot = resident[c.page];
             if (slot != 0xffffffffu && c.children != 0u) {
                 selection = 5u;
@@ -150,6 +163,10 @@ fn select_one(id: u32, share_source: bool) -> vec4u {
     if (share_source) {
         // Exact triangles are represented by one offset into the original
         // object. Simplifications have their own local index triples.
+        if (PACKED_PAGES && (first & 0x80000000u) != 0u) {
+            atomicAdd(&feedback[projection.sample_info.y - 2u], 1u);
+            return vec4u(count, first & 0x7fffffffu, route - 2u, 0xfffffffeu);
+        }
         let source = select(0xffffffffu, obj.first_index, selection == 2u || selection == 4u);
         return vec4u(count, first, route - 2u, source);
     }
@@ -179,19 +196,29 @@ var<workgroup> shared_range: vec4u;
 @compute @workgroup_size(32)
 fn assemble_shared(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lane: u32) {
     if (lane == 0u) {
-        let selected = select_one(group.x, true);
+        let id = cluster_for_group(group.x);
+        let selected = select_one(id, true);
         if (selected.x != 0u) {
             let offset = atomicAdd(&commands[selected.z].index_count, selected.x);
             if (offset == 0u) {
-                commands[selected.z].base_vertex = objects[clusters[group.x].object_id].base_vertex;
+                commands[selected.z].base_vertex = objects[clusters[id].object_id].base_vertex;
             }
             let dest = commands[selected.z].first_index + offset;
+            record_visibility(id, dest, selected.x);
             shared_range = vec4u(selected.xy, dest, selected.w);
         }
     }
     workgroupBarrier();
     let range = shared_range;
-    if (range.w == 0xffffffffu) {
+    if (PACKED_PAGES && range.w == 0xfffffffeu) {
+        for (var tri = lane; tri < range.x / 3u; tri += 32u) {
+            let xyz = nanite_triangle(range.y, tri, range.x);
+            let dst = range.z + 3u * tri;
+            output_indices[dst] = xyz.x;
+            output_indices[dst + 1u] = xyz.y;
+            output_indices[dst + 2u] = xyz.z;
+        }
+    } else if (range.w == 0xffffffffu) {
         for (var i = lane; i < range.x; i += 32u) {
             output_indices[range.z + i] = packets[range.y + i];
         }

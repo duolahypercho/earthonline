@@ -1,0 +1,625 @@
+//! Exercise the material command rewrite independently of hardware raster.
+//! Inject the exact packed pixel and indirect draw buffers it consumes.
+use super::{shading::Shading, *};
+use crate::{COUNTER_WORDS, scene::GpuObject};
+
+const MODEL: u32 = 7;
+const KIT: u32 = MODEL + 129 * 3;
+const HIDDEN: u32 = KIT + 3 * 3;
+const DELTA: u32 = 432;
+const WORD: usize = 29;
+const LATE: usize = 2 * 4; // List 2, four objects per list.
+const UNLIMITED: [u32; 16] = [u32::MAX; 16];
+const SLOTS: [[u32; 4]; 6] = [
+    [3, 71, 0, 0],
+    [3, 71, 0, 128],
+    [1, 9, 1, 0],
+    [2, 17, 2, 0],
+    [2, 17, 3, 0],
+    [2, 17, 4, 0],
+];
+
+#[derive(Clone)]
+struct Output {
+    camera: [[u32; 5]; 15 * 4],
+    indices: [u32; 864],
+    feedback: [u32; WORD + 6],
+    counters: [u32; COUNTER_WORDS],
+}
+
+impl Output {
+    fn assembled() -> Self {
+        let mut frame = Self {
+            camera: [[0; 5]; 15 * 4],
+            indices: [0xdead_beef; 864],
+            feedback: [0xbaad_f00d; WORD + 6],
+            counters: [0; COUNTER_WORDS],
+        };
+        frame.camera[0] = [387, 1, MODEL, (-3i32) as u32, 3];
+        frame.camera[1] = [6, 1, HIDDEN, 5, 2];
+        for i in MODEL..HIDDEN + 6 {
+            frame.indices[i as usize] = i + 1000;
+        }
+        frame.feedback[WORD..WORD + 2].fill(0);
+        frame.counters[0] = 2;
+        frame.counters[2] = 131;
+        frame.counters[4] = 129;
+        frame
+    }
+
+    fn words(&self) -> [&[u32]; 4] {
+        [
+            self.camera.as_flattened(),
+            &self.indices,
+            &self.feedback,
+            &self.counters,
+        ]
+    }
+
+    fn expect_early(&mut self, visible: &[u32]) {
+        let n = visible.len() as u32;
+        self.camera[0][0] = n * 3;
+        self.camera[0][2] += DELTA;
+        self.camera[1][0] = 0;
+        self.camera[1][2] += DELTA;
+        for (i, &triangle) in visible.iter().enumerate() {
+            let start = (MODEL + 3 * triangle) as usize;
+            self.indices
+                .copy_within(start..start + 3, (MODEL + DELTA) as usize + 3 * i);
+        }
+        self.feedback[WORD..WORD + 2].copy_from_slice(&[131, n]);
+        self.counters[2] = n;
+        self.counters[4] = n;
+    }
+}
+
+#[test]
+fn nanite_shading_preserves_early_draws_and_rejects_stale_hits_on_gpu() {
+    let opts = crate::GpuOptions::default();
+    let ctx = match GpuContext::new(GpuContext::create_instance(&opts), None, opts) {
+        Ok(ctx) => ctx,
+        Err(e) if e.to_string().contains("no GPU adapter") => {
+            eprintln!("SKIP Nanite material submission GPU readback: {e}");
+            return;
+        }
+        Err(e) => panic!("{e}"),
+    };
+    let d = &ctx.device;
+    if d.limits().max_storage_buffers_per_shader_stage < 9 {
+        eprintln!("SKIP Nanite material submission: insufficient storage bindings");
+        return;
+    }
+    let buffer = |words: &[u32]| {
+        d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: bytemuck::cast_slice(words),
+            usage: Usage::STORAGE | Usage::COPY_DST | Usage::COPY_SRC,
+        })
+    };
+    let mut commands = vec![0, 2, 3, 4, 5]; // Cluster to first slot.
+    let first = commands.len() as u64 * 4;
+    for args in [
+        [384, 1, MODEL, (-3i32) as u32, 0],
+        [3, 1, MODEL + 384, (-3i32) as u32, 1],
+        [9, 1, KIT, 0, 2],
+        [6, 1, HIDDEN, 5, 3],
+        [3, 0, HIDDEN, 5, 4], // Disabled slot with a stale hit.
+        [3, 1, HIDDEN, 5, 3], // Wrong first instance.
+    ] {
+        commands.extend(args);
+    }
+    let words = material_table(&SLOTS, |cluster| match cluster {
+        0 => [64, 129],
+        1 => [3, 0],
+        2 => [2, 0],
+        _ => [1, 0],
+    })
+    .unwrap();
+    let raster = Raster {
+        commands: buffer(&commands),
+        first,
+        records: buffer(SLOTS.as_flattened()),
+        material_words: buffer(&words),
+        slots: Arc::from(SLOTS),
+        atomic64: false,
+        gpu: OnceLock::new(),
+        frame: Mutex::new(None),
+    };
+    let texture = |format| {
+        d.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: 7,
+                height: 3,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+    };
+    let view = VisibilityView {
+        width: 7,
+        height: 3,
+        pixels: buffer(&[0; 7 * 3 * 2]),
+        ids: texture(crate::IDS_FORMAT),
+        depth: texture(crate::DEPTH_FORMAT),
+        slots: raster.slots.clone(),
+        commands: raster.commands.clone(),
+        command_offset: first,
+        atomic64: false,
+    };
+    let objects = [
+        ObjectKind::Building,
+        ObjectKind::Kit,
+        ObjectKind::Building,
+        ObjectKind::Model,
+    ]
+    .map(|kind| GpuObject::new(kind, [0.; 3], [1.; 3], 0, 0, 0));
+    let routes = buffer(&[0, 1, 3, 2, 0, KIT, HIDDEN, MODEL]);
+    let initial = Output::assembled();
+    let outputs = initial.words().map(buffer);
+    let [camera, indices, feedback, counters] = &outputs;
+    let shading = Shading::new(
+        d,
+        &raster,
+        &objects,
+        &routes,
+        camera,
+        indices,
+        feedback,
+        counters,
+        DELTA,
+        WORD as u32,
+    )
+    .unwrap();
+    let staging = d.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: outputs.iter().map(Buffer::size).sum(),
+        usage: Usage::MAP_READ | Usage::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let write =
+        |buf: &Buffer, data: &[u32]| ctx.queue.write_buffer(buf, 0, bytemuck::cast_slice(data));
+    let check = |phase: &str, hits: &[[u32; 2]], bounds, expected: &Output| {
+        let mut pixels = [visibility::CLEAR; 7 * 3];
+        pixels[..hits.len()].copy_from_slice(hits);
+        write(&view.pixels, pixels.as_flattened());
+        let mut enc = d.create_command_encoder(&Default::default());
+        shading.encode(d, &mut enc, &view, bounds);
+        let mut offset = 0;
+        for src in &outputs {
+            enc.copy_buffer_to_buffer(src, 0, &staging, offset, src.size());
+            offset += src.size();
+        }
+        ctx.queue.submit([enc.finish()]);
+        let bytes = crate::read_mapped(&ctx, &staging).unwrap();
+        let actual: Vec<u32> = bytemuck::pod_collect_to_vec(&bytes);
+        let mut words = actual.into_iter();
+        for (name, want) in ["camera", "indices", "feedback", "counters"]
+            .into_iter()
+            .zip(expected.words())
+        {
+            for (i, &value) in want.iter().enumerate() {
+                assert_eq!(words.next(), Some(value), "{phase} {name}[{i}]");
+            }
+        }
+        assert!(words.next().is_none());
+    };
+
+    let hit = |slot, tri| visibility::pack(slot, tri, 0.5).unwrap();
+    let early = [
+        visibility::pack(0, 0, 0.).unwrap(), // Far depth is a hit.
+        hit(0, 96),
+        hit(0, 32),
+        hit(0, 127),
+        hit(0, 31),
+        hit(0, 63),
+        hit(0, 64),
+        hit(0, 95),
+        hit(0, 96), // Duplicate pixel coverage.
+        hit(0, 128),
+        hit(1, 1),
+        hit(3, 2), // Outside these commands.
+        hit(4, 0),
+        hit(5, 0),
+        hit(6, 0), // Disabled, wrong owner, no slot.
+        hit(2, 0), // Inactive route. This bit must not survive into late.
+    ];
+    let mut bound = UNLIMITED;
+    bound[0] = 0;
+    check("opaque overflow", &early, bound, &initial);
+    let mut expected = initial.clone();
+    expected.expect_early(&[0, 31, 32, 63, 64, 95, 96, 127]);
+    bound[0] = 2; // Equality is safe. The previous overflow must clear.
+    check("early", &early, bound, &expected);
+
+    // Simulate only the late cull's new writes. No reseeding of the
+    // previous commands, feedback or index ranges between the two passes.
+    write(&routes, &[0, 2 + LATE as u32, 1, 1]);
+    expected.camera[LATE] = [9, 1, KIT, 0, 1];
+    ctx.queue.write_buffer(
+        camera,
+        LATE as u64 * 20,
+        bytemuck::cast_slice(&expected.camera[LATE]),
+    );
+    expected.counters[2] += 3;
+    expected.counters[7] = 3;
+    expected.counters[10] = 1;
+    expected.counters[31] = 1;
+    write(counters, &expected.counters);
+    let late = [hit(1, 0), hit(2, 2), hit(2, 2), hit(2, 3)];
+    for (name, list) in [
+        ("early replay overflow", 0),
+        ("late overflow", 2),
+        ("class overflow", 14),
+    ] {
+        let mut limits = UNLIMITED;
+        limits[list] = 0;
+        check(name, &late, limits, &expected);
+    }
+    expected.camera[LATE] = [3, 1, KIT + DELTA, 0, 1];
+    let src = (KIT + 6) as usize;
+    expected
+        .indices
+        .copy_within(src..src + 3, (KIT + DELTA) as usize);
+    expected.feedback[WORD..WORD + 2].copy_from_slice(&[134, 9]);
+    expected.counters[2] = 9;
+    expected.counters[7] = 1;
+    check("late", &late, UNLIMITED, &expected);
+
+    // A new frame can show just the second slot or no triangles at all.
+    write(&routes, &[0, 1, 3, 2]);
+    for visible in [true, false] {
+        for (dst, words) in outputs.iter().zip(initial.words()) {
+            write(dst, words);
+        }
+        let mut expected = initial.clone();
+        if visible {
+            expected.expect_early(&[128]);
+            check("continuation", &[hit(1, 0)], UNLIMITED, &expected);
+        } else {
+            expected.expect_early(&[]);
+            check("clear", &[], UNLIMITED, &expected);
+        }
+    }
+}
+
+// The guard must compare the original face ID, not just the object or
+// the primitive's position in the compacted draw. Each face has a distinct
+// color, including when the two faces share one material.
+const OWNERSHIP_SHADER: &str = r#"
+struct VOut {
+    @builtin(position) clip: vec4f,
+    @location(4) @interpolate(flat) object: u32,
+    @location(5) @interpolate(flat) color: u32,
+    @location(6) @interpolate(flat) material: u32,
+}
+const objects = array<u32, 4>(1009u, 65539u, 999983u, 39989u);
+@vertex
+fn vs(@location(0) pos: vec3f, @builtin(vertex_index) vidx: u32,
+      @builtin(instance_index) inst: u32,) -> VOut {
+    let o = objects[inst];
+    var out: VOut;
+    out.clip = vec4f(pos, 1.);
+    out.object = inst;
+    out.color = vidx / 3u + 1u;
+    out.material = o;
+    return out;
+}
+@fragment
+fn fs_ids(in: VOut) -> @location(0) vec2u {
+    return vec2u(256u * in.object + in.color, in.material);
+}
+"#;
+
+fn ownership_pipeline(
+    d: &wgpu::Device,
+    empty: &wgpu::BindGroupLayout,
+    shading: &Shading,
+) -> wgpu::RenderPipeline {
+    let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("Nanite coplanar material probe"),
+        source: wgpu::ShaderSource::Wgsl(ownership::source(OWNERSHIP_SHADER.to_owned()).into()),
+    });
+    let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: None,
+        bind_group_layouts: &[Some(empty), Some(empty), Some(&shading.ownership.layout)],
+        immediate_size: 0,
+    });
+    d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: None,
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs"),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: size_of::<crate::scene::Vertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+            })],
+        },
+        primitive: Default::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: crate::DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Greater),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_ids"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: crate::IDS_FORMAT,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+#[test]
+fn nanite_shading_coplanar_ownership_matches_visibility_on_gpu() {
+    let opts = crate::GpuOptions::default();
+    let ctx = match GpuContext::new(GpuContext::create_instance(&opts), None, opts) {
+        Ok(ctx) => ctx,
+        Err(e) if e.to_string().contains("no GPU adapter") => {
+            eprintln!("SKIP Nanite ownership GPU readback: {e}");
+            return;
+        }
+        Err(e) => panic!("{e}"),
+    };
+    let d = &ctx.device;
+    if d.limits().max_storage_buffers_per_shader_stage < 11
+        || !d.features().contains(wgpu::Features::PRIMITIVE_INDEX)
+        || !ctx
+            .adapter
+            .get_downlevel_capabilities()
+            .flags
+            .contains(wgpu::DownlevelFlags::FRAGMENT_WRITABLE_STORAGE)
+    {
+        eprintln!("SKIP Nanite ownership: hardware visibility unavailable");
+        return;
+    }
+    let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: None,
+        entries: &[],
+    });
+    let empty = d.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &layout,
+        entries: &[],
+    });
+    const W: u32 = 17;
+    const H: u32 = 9;
+    // Coplanar faces cover x < 12 and x >= 5. Their diagonal edges are
+    // outside the viewport. A separate ordinary triangle overlays row 8.
+    let left = 2. * 5. / W as f32 - 1.;
+    let right = 2. * 12. / W as f32 - 1.;
+    let vertices = [
+        [right, -1., 0.5],
+        [-5., -1., 0.5],
+        [right, 5., 0.5],
+        [left, -1., 0.5],
+        [5., -1., 0.5],
+        [left, 5., 0.5],
+        [-1., -1., 0.75],
+        [3., -1., 0.75],
+        [-1., 3., 0.75],
+    ]
+    .map(|pos| crate::scene::Vertex {
+        pos,
+        normal: 0,
+        color: 0,
+    });
+    let buffer = |contents: &[u8], usage: Usage| {
+        d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents,
+            usage,
+        })
+    };
+    let vb = buffer(bytemuck::cast_slice(&vertices), Usage::VERTEX);
+    let storage = |words: &[u32], extra: Usage| {
+        buffer(
+            bytemuck::cast_slice(words),
+            Usage::STORAGE | Usage::COPY_DST | extra,
+        )
+    };
+    // Each visible face follows one invisible degenerate primitive.
+    // Source IDs 1 and 3 become draw IDs 0 and 1 in the single-object case.
+    let mut source = [0; 24];
+    source[..12].copy_from_slice(&[0, 0, 0, 0, 1, 2, 3, 3, 3, 3, 4, 5]);
+    let indices = storage(&source, Usage::INDEX);
+    let pitch = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let plane = u64::from(pitch * H);
+    let staging = d.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 2 * plane,
+        usage: Usage::MAP_READ | Usage::COPY_DST,
+        mapped_at_creation: false,
+    });
+
+    for split in [false, true] {
+        let (slots, commands, draws, routes) = if split {
+            (
+                vec![[1, 65539, 0, 0], [2, 999983, 1, 0]],
+                vec![0, 1, 6, 1, 0, 0, 0, 6, 1, 6, 0, 1],
+                vec![6, 1, 0, 0, 1, 6, 1, 6, 0, 2],
+                [0, 2, 3, 0],
+            )
+        } else {
+            (
+                vec![[1, 65539, 0, 0]],
+                vec![0, 12, 1, 0, 0, 0],
+                vec![12, 1, 0, 0, 1],
+                [0, 2, 0, 0],
+            )
+        };
+        let count = slots.len() as u32;
+        let materials = material_table(&slots, |_| [4 / count, 0]).unwrap();
+        let raster = Raster {
+            commands: storage(&commands, Usage::INDIRECT),
+            first: u64::from(count) * 4,
+            records: storage(slots.as_flattened(), Usage::VERTEX),
+            material_words: storage(&materials, Usage::empty()),
+            slots: Arc::from(slots),
+            atomic64: false,
+            gpu: OnceLock::new(),
+            frame: Mutex::new(None),
+        };
+        raster.install(
+            d,
+            &layout,
+            &layout,
+            OWNERSHIP_SHADER,
+            &wgpu::vertex_attr_array![0 => Float32x3],
+        );
+        let camera = storage(&draws, Usage::INDIRECT);
+        let mut totals = [0; COUNTER_WORDS];
+        totals[0] = count;
+        totals[2] = 4;
+        totals[4] = 4;
+        let counters = storage(&totals, Usage::empty());
+        let objects = [GpuObject::new(ObjectKind::Model, [0.; 3], [1.; 3], 0, 0, 0); 4];
+        let shading = Shading::new(
+            d,
+            &raster,
+            &objects,
+            &storage(&routes, Usage::empty()),
+            &camera,
+            &indices,
+            &storage(&[0; WORD + 6], Usage::empty()),
+            &counters,
+            12,
+            WORD as u32,
+        )
+        .unwrap();
+        let pipe = ownership_pipeline(d, &layout, &shading);
+
+        for mode in ["active", "bypass", "active", "overflow"] {
+            ctx.queue
+                .write_buffer(&camera, 0, bytemuck::cast_slice(&draws));
+            ctx.queue
+                .write_buffer(&counters, 0, bytemuck::cast_slice(&totals));
+            let mut enc = d.create_command_encoder(&Default::default());
+            raster.encode_with(
+                d,
+                &mut enc,
+                &empty,
+                |p| p.set_bind_group(1, &empty, &[]),
+                &vb,
+                &indices,
+                (W, H),
+            );
+            let view = raster.view().unwrap();
+            if mode == "bypass" {
+                shading.bypass();
+            } else {
+                let mut bounds = UNLIMITED;
+                if mode == "overflow" {
+                    bounds[0] = 0;
+                }
+                shading.encode(d, &mut enc, &view, bounds);
+            }
+            let ids = view.ids.create_view(&Default::default());
+            let depth = view.depth.create_view(&Default::default());
+            let camera_bg = shading.camera();
+            {
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Nanite coplanar opaque materials"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &ids,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &depth,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(0.),
+                            store: wgpu::StoreOp::Discard,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                pass.set_pipeline(&pipe);
+                pass.set_bind_group(0, &empty, &[]);
+                pass.set_bind_group(1, &empty, &[]);
+                pass.set_bind_group(2, &camera_bg, &[]);
+                pass.set_vertex_buffer(0, vb.slice(..));
+                pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.multi_draw_indexed_indirect(&camera, 0, count);
+                // An ordinary object below the highest owned ID and one
+                // above it must both ignore the Nanite pixel at that point.
+                pass.set_scissor_rect(0, H - 1, 8, 1);
+                pass.draw(6..9, 0..1);
+                pass.set_scissor_rect(8, H - 1, W - 8, 1);
+                pass.draw(6..9, 3..4);
+            }
+            enc.copy_buffer_to_buffer(&view.pixels, 0, &staging, 0, u64::from(W * H * 8));
+            enc.copy_texture_to_buffer(
+                view.ids.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &staging,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: plane,
+                        bytes_per_row: Some(pitch),
+                        rows_per_image: Some(H),
+                    },
+                },
+                wgpu::Extent3d {
+                    width: W,
+                    height: H,
+                    depth_or_array_layers: 1,
+                },
+            );
+            ctx.queue.submit([enc.finish()]);
+            let bytes = crate::read_mapped(&ctx, &staging).unwrap();
+            let actual: Vec<u32> = bytemuck::pod_collect_to_vec(&bytes);
+            for y in 0..H {
+                for x in 0..W {
+                    let raw = (2 * (y * W + x)) as usize;
+                    let at = ((H + y) * (pitch / 4) + 2 * x) as usize;
+                    // UE takes the larger face key at equal depth. The
+                    // unguarded city draw instead keeps the first fragment.
+                    let slot = u32::from(split && x >= 5);
+                    let tri = if !split && x >= 5 { 3 } else { 1 };
+                    let pixel = visibility::pack(slot, tri, 0.5).unwrap();
+                    let ids: [u32; 2] = if y == H - 1 {
+                        if x < 8 { [3, 1009] } else { [771, 39989] }
+                    } else if x < (if mode == "active" { 5 } else { 12 }) {
+                        [257, 65539]
+                    } else if split {
+                        [514, 999983]
+                    } else {
+                        [258, 65539]
+                    };
+                    assert_eq!(
+                        &actual[raw..raw + 2],
+                        &pixel,
+                        "visibility split={split} {mode} at {x},{y}"
+                    );
+                    assert_eq!(
+                        &actual[at..at + 2],
+                        &ids,
+                        "materials split={split} {mode} at {x},{y}"
+                    );
+                }
+            }
+        }
+    }
+}

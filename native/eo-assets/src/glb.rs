@@ -548,6 +548,16 @@ pub fn cook_glb_with_colors(bytes: &[u8]) -> Result<(CookedModel, Vec<[f32; 3]>)
     Ok((model, colors))
 }
 
+/// Cook mapped geometry with authored vertex colours and stable vertex indices.
+/// The colour stream requires the original topology, including when curved
+/// subdivision is enabled for ordinary unrigged assets.
+pub fn cook_glb_with_colors_and_maps(bytes: &[u8]) -> Result<(CookedModel, Vec<[f32; 3]>)> {
+    let mut colors = Vec::new();
+    let model = cook_mesh_colored(bytes, None, None, None, None, None, Some(&mut colors), MapSource::All)?;
+    anyhow::ensure!(colors.len() == model.positions.len(), "COLOR_0 count mismatch");
+    Ok((model, colors))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn cook_mesh_colored(bytes: &[u8], mut uv: Option<&mut Vec<[f32; 2]>>, mut visibility: Option<&mut Vec<f32>>, mut cut: Option<&mut CutPattern>, placements: Option<&std::collections::HashMap<String, Mat4>>, omit_mesh: Option<&dyn Fn(&str) -> bool>, mut colors: Option<&mut Vec<[f32; 3]>>, source: MapSource<'_>) -> Result<CookedModel> {
     let gltf = material_extensions::parse_glb(bytes).map_err(|e| anyhow!("glTF parse: {e}"))?;
@@ -1351,6 +1361,52 @@ mod geometry_tests {
             assert_eq!(p & 0x00ff_ffff, pack_normal(Vec3::new(0.3, 0.6, -0.74)));
         }
         assert_eq!(unpack_normal_curv(pack_normal_with_curv(n, i8::MIN)), -127);
+    }
+
+    #[test]
+    fn mapped_vertex_colors_lock_the_authored_topology_under_bevel() {
+        let _reset = PolishSwitchReset::lock();
+        let (_, cylinder) = make_cube_and_cylinder_glbs();
+        let mut glb = gltf::binary::Glb::from_slice(&cylinder).unwrap();
+        let mut doc: Value = serde_json::from_slice(&glb.json).unwrap();
+        let bin = glb.bin.as_mut().unwrap().to_mut();
+        let n = doc["accessors"][0]["count"].as_u64().unwrap() as usize;
+        let colors: Vec<_> = (0..n).map(|i| [i as f32 / n as f32, 0.25, 0.5]).collect();
+        let offset = bin.len();
+        bin.extend(colors.iter().flatten().flat_map(|x| x.to_le_bytes()));
+        let attr = doc["accessors"].as_array().unwrap().len();
+        doc["accessors"].as_array_mut().unwrap().push(json!({
+            "bufferView":0,"byteOffset":offset,"componentType":5126,"count":n,"type":"VEC3"
+        }));
+        doc["meshes"][0]["primitives"][0]["attributes"]["COLOR_0"] = json!(attr);
+        doc["meshes"][0]["primitives"][0]["material"] = json!(0);
+        let texture = map_png();
+        doc["bufferViews"][0]["byteLength"] = json!(bin.len());
+        doc["bufferViews"].as_array_mut().unwrap().push(json!({
+            "buffer":0,"byteOffset":bin.len(),"byteLength":texture.len()
+        }));
+        bin.extend(texture);
+        doc["buffers"][0]["byteLength"] = json!(bin.len());
+        doc["images"] = json!([{"bufferView":1,"mimeType":"image/png"}]);
+        doc["textures"] = json!([{"source":0}]);
+        doc["materials"] = json!([{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}]);
+        glb.json = serde_json::to_vec(&doc).unwrap().into();
+        let bytes = glb.to_vec().unwrap();
+        let authored = cook_glb(&bytes).unwrap();
+        crate::mesh_polish::set_subdivide_curved(true);
+        let ordinary = cook_glb(&bytes).unwrap();
+        assert!(ordinary.indices.len() > authored.indices.len());
+        let (rigged, actual) = cook_glb_with_colors_and_maps(&bytes).unwrap();
+        assert_eq!(actual, colors);
+        assert_eq!(rigged.positions, authored.positions);
+        assert_eq!(rigged.indices, authored.indices);
+        assert_eq!(rigged.uv0.len(), n);
+        assert_eq!(rigged.uv0, authored.uv0);
+        assert_eq!(rigged.parts[0].index_count as usize, authored.indices.len());
+        let maps = &rigged.materials[0].extension_maps;
+        assert_eq!(maps.len(), 1);
+        assert_eq!(&maps[0].rgba[..4], &[128, 16, 200, 96]);
+        assert!(cook_glb_with_colors_and_maps(&cylinder).is_err());
     }
 
     #[test]

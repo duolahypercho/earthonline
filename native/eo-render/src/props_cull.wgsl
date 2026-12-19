@@ -218,6 +218,19 @@ fn pr_fade(m: PrModel, lod: u32, d: f32) -> vec2<u32> {
     return vec2<u32>(max(u32(t * 255.0), 1u), next);
 }
 
+// A unique resident owner writes a zero-based, non-indexed point command.
+// The appended slots are cleared before either cull. A cold or rejected
+// selection leaves the ordinary indexed commands completely unchanged.
+fn pr_brick_command(view: u32, instance: u32) {
+    pr_cmds[arrayLength(&pr_cmds) - 12u + view] = 2u;
+    let first = arrayLength(&pr_cmds) - 8u + 4u * view;
+    pr_visible[arrayLength(&pr_visible) - 2u + view] = instance;
+    pr_cmds[first] = 3u;
+    pr_cmds[first + 1u] = atomicLoad(&pr_stats[12u + view]);
+    pr_cmds[first + 2u] = 0u;
+    pr_cmds[first + 3u] = 0u;
+}
+
 @compute @workgroup_size(64)
 fn classify(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
@@ -245,13 +258,32 @@ fn classify(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (pr_veg_scale(inst) <= 0.0) {
         return; // thinned out at this distance (vegetation)
     }
-    let s = pr_sphere(inst, m);
+    var s = pr_sphere(inst, m);
     let d = max(distance(s.c, pr.cam.xyz) - s.r, 0.0);
+    // Only the camera and caster frustum receive this conservative motion margin.
+    if (PR_FIG && (m.casts.y & 0x40000000u) != 0u) {
+        s.r += f32((m.casts.y >> 8u) & 65535u) * 0.001 * max(inst.scale.x, max(inst.scale.y, inst.scale.z));
+    }
     if (d * pr_reach(inst) >= m.lod.w) {
         return;
     }
     let dl = pr_lod_dist(inst, d);
     let lod = pr_lod_of(m, dl);
+    var brick_cut = false;
+    var fine_cut = false;
+    if (PR_FIG && (m.casts.y & 0x40000000u) != 0u && m.meshes.w != PR_NONE) {
+        let tag = atomicLoad(&pr_stats[14]);
+        var terminal = m.lod.w;
+// ti:on+
+        if (m.casts.z != 0u) { terminal = min(terminal, m.lod.y); }
+// ti:end
+        let leave = select(terminal, terminal * (1. - PR_FADE_BAND), (pr.mode.z & PR_F_FADE) != 0u);
+        // Keep the original fade to the terminal impostor or draw distance.
+        if ((tag & 0x7fffffffu) == i + 1u && atomicLoad(&pr_stats[15]) == 0u && dl < leave) {
+            fine_cut = (tag & 0x80000000u) != 0u;
+            brick_cut = !fine_cut && atomicLoad(&pr_stats[12]) > 0u;
+        }
+    }
 // ti:off+
     if ((pr.mode.x & 1u) != 0u && pr_in_camera(s)) {
 // ti:on+
@@ -265,7 +297,12 @@ fn classify(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (!screen_small && !pr_occluded(s.c - r, s.c + r)) {
             let camera_lod = pr_camera_lod_of(m, dl);
             let mesh = pr_mesh_at(m, camera_lod);
-            if (mesh != PR_NONE) {
+            if (brick_cut) {
+                pr_brick_command(0u, i);
+            } else if (fine_cut) {
+                pr_cmds[arrayLength(&pr_cmds) - 12u] = 1u;
+                pr_records[i * PR_VIEWS] = pr_take(0u, m.meshes.w);
+            } else if (mesh != PR_NONE) {
                 let f = pr_fade(m, camera_lod, dl);
                 if (f.x == 0u) {
                     pr_records[i * PR_VIEWS] = pr_take(0u, mesh);
@@ -302,12 +339,26 @@ fn classify(@builtin(global_invocation_id) gid: vec3<u32>) {
         // petioles when walking under a tree, then use its matching folded
         // blades once the receiver is beyond the canopy's edge.
         let blade_reach = select(5.0, clamp(0.32 * s.r, 1.6, 3.2), PR_BOX_GROWTH);
-        let close_shadow = m.casts.w == 0u || (botanical && d < blade_reach);
-        let mesh = select(ordinary, m.meshes.w, c == 0u && m.meshes.w != PR_NONE && dl < m.lod.z && close_shadow);
+        let close_shadow = m.casts.w == 0u || (botanical && d < blade_reach)
+            || (PR_FIG && (m.casts.y & 0x40000000u) != 0u);
+        if (c == 0u && brick_cut && atomicLoad(&pr_stats[13]) > 0u) {
+            pr_brick_command(1u, i);
+            continue;
+        }
+        // A clipped or empty sun raster must not suppress the caster.
+        // The fine mesh uses this same pose, including the moving leaves.
+        if (c == 0u && (fine_cut || brick_cut)) {
+            pr_cmds[arrayLength(&pr_cmds) - 11u] = 1u;
+        }
+        let mesh = select(ordinary, m.meshes.w, c == 0u && m.meshes.w != PR_NONE && ((dl < m.lod.z && close_shadow) || fine_cut || brick_cut));
         if (mesh != PR_NONE) {
             pr_records[i * PR_VIEWS + 1u + c] = pr_take(1u + c, mesh);
         }
     }
+}
+
+fn pr_leaf_repeats(m: PrMesh) -> u32 {
+    return select(1u, m.pad2 & 65535u, PR_FIG && (m.pad2 & 0x20000000u) != 0u);
 }
 
 fn pr_write_cmd(slot: u32, count: u32, instances: u32, first: u32, base_vertex: i32, first_instance: u32) {
@@ -396,7 +447,7 @@ fn offsets(@builtin(local_invocation_index) t: u32, @builtin(workgroup_id) wg: v
         pr_wg[j] = local_sum;
         if (n > 0u) {
             let mesh = pr_meshes[j];
-            local_tris = local_tris + n * (mesh.count + mesh.cut_count) / 3u;
+            local_tris = local_tris + n * (mesh.count + mesh.cut_count * pr_leaf_repeats(mesh)) / 3u;
 // mg:on+
             if (v == 0u || v == 4u) { local_tris += n * mesh.glass_count / 3u; }
 // mg:end
@@ -477,7 +528,8 @@ fn offsets(@builtin(local_invocation_index) t: u32, @builtin(workgroup_id) wg: v
                     let mesh = pr_meshes[j];
                     let cnt = select(mesh.count, mesh.cut_count, cut);
                     let first = select(mesh.first, mesh.cut_first, cut);
-                    pr_write_cmd(k * meshes + slot, cnt, n, first, mesh.base_vertex, v * cap + pr_wg[j]);
+                    let repeat = select(1u, pr_leaf_repeats(mesh), cut);
+                    pr_write_cmd(k * meshes + slot, cnt, n * repeat, first, mesh.base_vertex, (v * cap + pr_wg[j]) * repeat);
                     slot = slot + 1u;
                 }
             }
@@ -518,7 +570,8 @@ fn offsets(@builtin(local_invocation_index) t: u32, @builtin(workgroup_id) wg: v
                     if ((m_lp & (1u << (j - lo))) != 0u) {
                         let n = pr_wg_count(j, meshes);
                         let lp = pr_meshes[j];
-                        pr_write_cmd(k * meshes + PR_LP_FIRST + lp_slot, lp.cut_count, n, lp.cut_first, lp.base_vertex, v * cap + pr_wg[j]);
+                        let repeat = pr_leaf_repeats(lp);
+                        pr_write_cmd(k * meshes + PR_LP_FIRST + lp_slot, lp.cut_count, n * repeat, lp.cut_first, lp.base_vertex, (v * cap + pr_wg[j]) * repeat);
                         lp_slot = lp_slot + 1u;
                     }
                 }

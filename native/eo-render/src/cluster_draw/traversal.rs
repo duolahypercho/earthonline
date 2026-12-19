@@ -1,0 +1,349 @@
+//! Static camera traversal. The canonical index stream, object ranges and
+//! material table remain available to shadows, reflection probes and rays.
+use super::{Buffer, Cluster, Cooked, Usage};
+use crate::cluster_geometry::{
+    MISSING,
+    nanite_pages::{
+        bvh,
+        streaming::{self, Streaming},
+    },
+    packed_pages,
+};
+use eo_farshore::half::f16;
+use std::collections::BTreeMap;
+use wgpu::util::DeviceExt;
+
+pub(super) const FEEDBACK: usize = 6;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NaniteStats {
+    pub streaming: bool,
+    pub compressed_clusters: u32,
+    pub logical_bytes: u64,
+    pub encoded_bytes: u64,
+    pub encoded_page_bytes: u64,
+    pub hierarchy_bytes: u64,
+    pub nodes: u32,
+    pub depth: u32,
+    pub dispatches: u32,
+    pub visited: u32,
+    pub candidates: u32,
+    pub decoded: u32,
+    pub overflow: u32,
+    pub visibility_input: u32,
+    pub shading_triangles: u32,
+    pub fallback: Option<&'static str>,
+}
+
+impl NaniteStats {
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "streaming":self.streaming, "compressed_clusters":self.compressed_clusters,
+            "logical_bytes":self.logical_bytes, "encoded_bytes":self.encoded_bytes,
+            "encoded_page_bytes":self.encoded_page_bytes, "hierarchy_bytes":self.hierarchy_bytes,
+            "nodes":self.nodes, "depth":self.depth, "dispatches":self.dispatches,
+            "visited":self.visited, "candidates":self.candidates,
+            "decoded":self.decoded, "overflow":self.overflow,"fallback":self.fallback,
+            "visibility_input":self.visibility_input, "shading_triangles":self.shading_triangles,
+        })
+    }
+
+    pub(super) fn read(&mut self, counts: &[u32]) {
+        [self.visibility_input, self.shading_triangles, self.visited, self.candidates, self.decoded, self.overflow] =
+            counts.try_into().expect("fixed traversal counters");
+    }
+}
+
+pub(super) struct Prepared {
+    pub streaming: Option<Streaming>,
+    pub hierarchy: Option<Forest>,
+    pub stats: NaniteStats,
+}
+
+impl Prepared {
+    pub(super) fn new(mesh: &mut Cooked, limits: &wgpu::Limits, reserved_words: usize) -> Self {
+        let mut out = Self {
+            streaming: None,
+            hierarchy: None,
+            stats: NaniteStats::default(),
+        };
+        if !mesh.page_report.applied || !mesh.shared {
+            return out;
+        }
+        let deps = mesh
+            .clusters
+            .iter()
+            .filter(|c| c.parent != 0 && c.page != MISSING)
+            .map(|c| (c.page, mesh.clusters[c.parent as usize - 1].page));
+        out.streaming = Streaming::new(mesh.pages.len(), deps);
+        if out.streaming.is_none() {
+            out.stats.fallback = Some("invalid page dependencies");
+            return out;
+        }
+        out.stats.streaming = true;
+        out.stats.logical_bytes = 4 * mesh.coarse_indices.len() as u64
+            + mesh.pages.iter().map(|p| 4 * p.len() as u64).sum::<u64>();
+        if let Some(packed) = packed_pages::Payload::compress(mesh) {
+            out.stats.compressed_clusters = packed.encoded;
+            mesh.clusters = packed.clusters;
+            mesh.coarse_indices = packed.pinned;
+            mesh.pages = packed.pages;
+        } else {
+            out.stats.fallback = Some("uncompressed page layout");
+        }
+        out.stats.encoded_page_bytes = mesh.pages.iter().map(|p| 4 * p.len() as u64).sum();
+        out.stats.encoded_bytes =
+            4 * mesh.coarse_indices.len() as u64 + out.stats.encoded_page_bytes;
+        if mesh.page_report.nanite_lod {
+            let forest = Forest::build(&mesh.clusters, mesh.coarse_indices.len());
+            match forest {
+                Ok(f)
+                    if limits.max_storage_buffers_per_shader_stage >= 10
+                        && (mesh.coarse_indices.len() + reserved_words + f.words.len()) as u64
+                            * 4
+                            <= limits
+                                .max_storage_buffer_binding_size
+                                .min(limits.max_buffer_size) =>
+                {
+                    out.stats.hierarchy_bytes = f.words.len() as u64 * 4;
+                    out.stats.nodes = f.nodes;
+                    out.stats.depth = f.depth;
+                    out.stats.dispatches = f.passes();
+                    mesh.coarse_indices.extend_from_slice(&f.words);
+                    out.hierarchy = Some(f);
+                }
+                Ok(_) => out.stats.fallback = Some("hierarchy exceeds adapter limits"),
+                Err(reason) => out.stats.fallback = Some(reason),
+            }
+        }
+        out
+    }
+}
+
+pub(super) struct Forest {
+    words: Vec<u32>,
+    root_word: u32,
+    roots: u32,
+    nodes: u32,
+    depth: u32,
+}
+
+// Rounding down at a split threshold could reject a child while the
+// full-precision parent chooses refinement. The exact test follows on GPU.
+fn conservative_half(error: f32) -> f32 {
+    let half = f16::from_f32(error);
+    if half.to_f32() < error {
+        f16::from_bits(half.to_bits() + 1).to_f32()
+    } else {
+        half.to_f32()
+    }
+}
+
+impl Forest {
+    fn build(clusters: &[Cluster], base: usize) -> Result<Self, &'static str> {
+        let mut objects = BTreeMap::<u32, Vec<bvh::Leaf>>::new();
+        let mut heights = vec![0; clusters.len()];
+        for (id, c) in clusters.iter().enumerate() {
+            let (sphere, max_parent_error, range_key) = if c.parent == 0 {
+                (c, f32::INFINITY, 0)
+            } else {
+                let parent = c.parent as usize - 1;
+                let p = &clusters[parent];
+                heights[parent] = heights[parent].max(heights[id] + 1);
+                (
+                    p,
+                    conservative_half(p.error_m),
+                    streaming::range_key(p.page).ok_or("page index outside hierarchy range")?,
+                )
+            };
+            // One Earth cluster per leaf. Root and child fallback cuts are
+            // independently drawable, so min error is zero even at a hole.
+            let lo = glam::Vec3::from(sphere.min);
+            let hi = glam::Vec3::from(sphere.max);
+            objects.entry(c.object_id).or_default().push(bvh::Leaf {
+                min: c.min,
+                max: c.max,
+                lod_bounds: ((hi + lo) * 0.5)
+                    .extend((hi - lo).length() * 0.5)
+                    .to_array(),
+                min_error: 0.,
+                max_parent_error,
+                child_ref: id as u32,
+                count: 1,
+                range_key,
+                mip: heights[id],
+            });
+        }
+        let mut words = vec![0u32; objects.len() * 2];
+        let mut depth = 0;
+        let mut nodes = 0;
+        for (i, (object, leaves)) in objects.iter().enumerate() {
+            let h = bvh::build(leaves)?;
+            if h.leaf_slots.contains(&MISSING) {
+                return Err("unassigned hierarchy leaf");
+            }
+            depth = depth.max(h.depth);
+            nodes += (h.words.len() / bvh::NODE_WORDS) as u32;
+            words[i * 2] = *object;
+            words[i * 2 + 1] =
+                u32::try_from(base + words.len()).map_err(|_| "hierarchy offset overflow")?;
+            words.extend_from_slice(&h.words);
+        }
+        if depth == 0 || depth > 32 || nodes < objects.len() as u32 {
+            return Err("unsupported hierarchy depth");
+        }
+        Ok(Self {
+            words,
+            root_word: base as u32,
+            roots: objects.len() as u32,
+            nodes,
+            depth,
+        })
+    }
+
+    // Aim for at most 256 workgroups before the mandatory one-level
+    // expansion. This is a scheduling target, never a candidate limit.
+    const BUDGET: u32 = 256;
+
+    fn passes(&self) -> u32 {
+        let min_depth = if self.nodes <= Self::BUDGET {
+            3
+        } else if self.nodes <= Self::BUDGET * 4 {
+            2
+        } else {
+            1
+        };
+        self.depth.div_ceil(min_depth)
+    }
+}
+
+pub(super) struct Traversal {
+    seed: wgpu::ComputePipeline,
+    reset: wgpu::ComputePipeline,
+    walk: wgpu::ComputePipeline,
+    seed_group: wgpu::BindGroup,
+    reset_groups: [wgpu::BindGroup; 2],
+    walk_groups: [wgpu::BindGroup; 2],
+    nodes: [Buffer; 2],
+    pub candidates: Buffer,
+    seed_groups: u32,
+    passes: u32,
+}
+
+impl Traversal {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new(
+        d: &wgpu::Device,
+        module: &wgpu::ShaderModule,
+        f: &Forest,
+        static_count: u32,
+        kit: u32,
+        buffers: &[&Buffer],
+        packets: &Buffer,
+    ) -> Self {
+        let create = |label, size| {
+            d.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                mapped_at_creation: false,
+                usage: Usage::STORAGE | Usage::INDIRECT,
+            })
+        };
+        // A node is reachable by one path, a cluster by one leaf. Size for
+        // the entire forest so an all-visible camera cannot truncate a cut.
+        let nodes: [Buffer; 2] =
+            std::array::from_fn(|_| create("Nanite node queue", 32 + 8 * u64::from(f.nodes)));
+        let candidates = create("Nanite candidates", 16 + 4 * u64::from(static_count));
+        let info = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Nanite hierarchy config"),
+            contents: bytemuck::cast_slice(&[f.roots, f.root_word, Forest::BUDGET, kit]),
+            usage: Usage::UNIFORM,
+        });
+        let make = |entry| {
+            d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: None,
+                module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let seed = make("seed_frontier");
+        let reset = make("reset_frontier");
+        let walk = make("walk_frontier");
+        let group = |p: &wgpu::ComputePipeline, bindings: &[(u32, &Buffer)]| {
+            let entries: Vec<_> = bindings
+                .iter()
+                .map(|(binding, b)| wgpu::BindGroupEntry {
+                    binding: *binding,
+                    resource: b.as_entire_binding(),
+                })
+                .collect();
+            d.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Nanite hierarchy"),
+                layout: &p.get_bind_group_layout(0),
+                entries: &entries,
+            })
+        };
+        let seed_group = group(
+            &seed,
+            &[
+                (4, buffers[4]),
+                (9, packets),
+                (13, &nodes[0]),
+                (14, &candidates),
+                (16, &info),
+            ],
+        );
+        let reset_groups = std::array::from_fn(|i| group(&reset, &[(13, &nodes[1 - i])]));
+        let walk_groups = std::array::from_fn(|i| {
+            group(
+                &walk,
+                &[
+                    (0, buffers[0]),
+                    (1, buffers[1]),
+                    (2, buffers[2]),
+                    (5, buffers[5]),
+                    (7, buffers[7]),
+                    (9, packets),
+                    (12, &nodes[i]),
+                    (13, &nodes[1 - i]),
+                    (14, &candidates),
+                    (16, &info),
+                ],
+            )
+        });
+        Self {
+            seed,
+            reset,
+            walk,
+            seed_group,
+            reset_groups,
+            walk_groups,
+            nodes,
+            candidates,
+            seed_groups: f.roots.div_ceil(64),
+            passes: f.passes(),
+        }
+    }
+
+    pub(super) fn bytes(&self) -> u64 {
+        self.nodes[0].size() * 2 + self.candidates.size() + 16
+    }
+
+    pub(super) fn encode(&self, pass: &mut wgpu::ComputePass<'_>) {
+        pass.set_pipeline(&self.seed);
+        pass.set_bind_group(0, &self.seed_group, &[]);
+        pass.dispatch_workgroups(self.seed_groups, 1, 1);
+        for level in 0..self.passes {
+            let i = (level & 1) as usize;
+            pass.set_pipeline(&self.reset);
+            pass.set_bind_group(0, &self.reset_groups[i], &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+            pass.set_pipeline(&self.walk);
+            pass.set_bind_group(0, &self.walk_groups[i], &[]);
+            pass.dispatch_workgroups_indirect(&self.nodes[i], 0);
+        }
+    }
+}

@@ -188,7 +188,7 @@ impl crate::Renderer {
                     wires: self.landmarks.get().and_then(|l| l.lab_pipes_build()),
                     photo_mode: Some(self.photo_mode.lab_pipes_build()),
                     probes: self.lab_probe_face.as_ref().map(|face| {
-                        let src = crate::look::with_shader_features(face.0, crate::look::city_shader_source_probe);
+                        let src = crate::look::with_shader_features(face.0, || crate::look::city_material_probe(face.4));
                         let module = crate::pipeline_threads::module(self.gpu_device(), Some("draw-probe.wgsl"), &src);
                         (self.probe.lab_pipes_build(face, &module), self.hero_probe.as_ref().map(|h| h.lab_pipes_build(self.gpu_device(), face, &module)), self.probe_grid.lab_pipes_build())
                     }),
@@ -414,6 +414,27 @@ pub const NOT_REBUILT: &[(&str, &[&str])] = &[
     ("sky_cloud_noise.wgsl", &["the clouds' noise volumes"]),
     ("sky_fx.wgsl", &["the lamps' sprites, glare, glitter and rain"]),
     ("occlusion_hzb.wgsl", &["the depth pyramid"]),
+    ("rigid_vegetation/assembly/voxel/hit.wgsl", &["posed voxel attributes"]),
+    ("rigid_vegetation/assembly/skin.wgsl", &["rigid fig skinning"]),
+    ("rigid_vegetation/draw.wgsl", &["rigid fig drawing, shadow and velocity"]),
+    ("cluster_geometry/nanite_pages/lod.wgsl", &["static cluster LOD selection"]),
+    ("cluster_geometry/nanite_pages/triangles.wgsl", &["static cluster index decoding"]),
+    ("cluster_geometry/nanite_pages/positions.wgsl", &["static cluster position decoding"]),
+    ("cluster_geometry/nanite_pages/streaming.wgsl", &["static cluster page priority"]),
+    ("cluster_geometry/nanite_pages/bvh.wgsl", &["static cluster hierarchy decoding"]),
+    ("cluster_geometry/nanite_pages/traverse.wgsl", &["static cluster hierarchy traversal"]),
+    ("cluster_geometry/brick/ray.wgsl", &["Nanite checked brick hit"]),
+    ("cluster_geometry/nanite_pages/brick_raster.wgsl", &["Nanite voxel intersection"]),
+    ("cluster_geometry/nanite_pages/materials.wgsl", &["Nanite triangle material decode"]),
+    ("cluster_draw/raster/ownership.wgsl", &["Nanite visible pixel ownership"]),
+    ("cluster_draw/raster/material.wgsl", &["Nanite scene material lookup"]),
+    ("cluster_geometry/nanite_pages/visibility.wgsl", &["opaque Nanite visibility"]),
+    ("cluster_geometry/nanite_pages/hardware.wgsl", &["opaque Nanite raster"]),
+    ("cluster_geometry/nanite_pages/resolve.wgsl", &["Nanite material identity and depth"]),
+    ("cluster_draw/visibility_args.wgsl", &["opaque Nanite indirect draws"]),
+    ("cluster_draw/raster/shading.wgsl", &["Nanite opaque material submission"]),
+    ("cluster_draw/brick/point.wgsl", &["selected brick camera, sun and velocity"]),
+    ("cluster_draw/brick/raster.wgsl", &["Nanite brick traversal and surface resolve"]),
     ("cluster_draw.wgsl", &["the city's cluster draw"]),
     ("dof.wgsl", &["depth of field"]),
     ("motion_blur.wgsl", &["motion blur"]),
