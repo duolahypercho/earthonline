@@ -394,6 +394,26 @@ class Supervisor:
             while not status.get("plants") and time.monotonic() < deadline:
                 time.sleep(0.25)
                 status = self.ask("earth_status", {}, 10)
+        assets = {value["asset"] for key, value in snap["values"].items()
+                  if key.startswith("object.") and isinstance(value, dict)
+                  and isinstance(value.get("asset"), str)
+                  and not value["asset"].startswith(("plant/", "planter/"))
+                  and status["values"].get(key) != value}
+        if assets:
+            # Status can answer before the asynchronous model library is
+            # registered. Restoring a saved object at that point rejects the
+            # entire scene edit and can trigger an unnecessary rollback.
+            deadline = time.monotonic() + 180
+            while assets:
+                for asset in sorted(assets):
+                    catalog = self.ask("earth_assets", {"prefix": asset}, max(0, deadline - time.monotonic()))
+                    if asset in catalog["assets"]:
+                        assets.remove(asset)
+                if assets:
+                    if self.proc.poll() is not None or time.monotonic() >= deadline:
+                        raise ValueError("Saved scene assets did not load: " + ", ".join(sorted(assets)))
+                    time.sleep(0.5)
+            status = self.ask("earth_status", {}, 10)
         changes = {k: v for k, v in snap["values"].items() if k not in status["values"] or status["values"][k] != v}
         # (a plant `on` a planter goes after it: each part is checked against what is there by then)
         keys = sorted(changes, key=lambda k: (isinstance(changes[k], dict) and bool(changes[k].get("on")), k))
