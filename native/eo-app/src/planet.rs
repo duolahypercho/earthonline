@@ -1,5 +1,7 @@
 //! Opt-in geographic flight in the play loop. The SF body never becomes
 //! a local render coordinate. One worker owns disk, cooking and residency.
+#[cfg(test)]
+mod foundation_tests;
 mod kit;
 #[cfg(unix)]
 pub(crate) mod live;
@@ -151,6 +153,9 @@ impl Cook {
                         .pinned(key, pin)
                 },
             )?;
+            if let Some(catalog) = &self.osm {
+                catalog.fit_foundations(&self.stream, &mut self.models);
+            }
         }
         let palette = self
             .palette
@@ -172,8 +177,7 @@ impl Cook {
                 let origin = DVec3::from_array(pose.translation);
                 let axes = glam::DMat3::from_cols_array_2d(&pose.basis);
                 let xyz: Vec<f32> = exterior
-                    .model
-                    .positions
+                    .positions()
                     .iter()
                     .flat_map(|p| {
                         let point = DVec3::from_array(p.map(f64::from));
@@ -834,6 +838,7 @@ pub(crate) mod tests {
 
     fn check_registered(
         scene: &Scene,
+        ground: &PlanetGround,
         world: &crate::World,
         path: &std::path::Path,
         canberra: bool,
@@ -893,8 +898,16 @@ pub(crate) mod tests {
                     assert_eq!(object.material + u32::from(slot), p.resolved_material);
                     assert_eq!(u32::from_be_bytes([0, r, g, blue]), data.kit_paint[part]);
                     assert_eq!(b.uv0[at], m.uv0[idx as usize]);
-                    let expected = DVec3::from_array(pose.translation)
-                        + axes * DVec3::from_array(m.positions[idx as usize].map(f64::from));
+                    // Independent of the package sampler: intersect the player’s
+                    // actual stitched terrain triangles in the active local frame.
+                    let [x, y, z] = m.positions[idx as usize].map(f64::from);
+                    let foot = DVec3::from_array(pose.translation) + axes * DVec3::new(x, 0., z);
+                    let grade = ground
+                        .support(foot.x, foot.z)
+                        .context("missing facade grade")?
+                        - foot.y;
+                    let expected =
+                        foot + axes.y_axis * eo_assets::region::foundation_height(y, grade);
                     max_error =
                         max_error.max(expected.distance(DVec3::from_array(v.pos.map(f64::from))));
                 }
@@ -990,7 +1003,13 @@ pub(crate) mod tests {
         assert!(!space && fly.on);
         assert_eq!(scene.objects.len(), sites);
         assert_eq!(scene.buildings.indices.len() / 3, triangles);
-        check_registered(scene, &world, &path, position == CANBERRA)?;
+        check_registered(
+            scene,
+            &flight.active.ground,
+            &world,
+            &path,
+            position == CANBERRA,
+        )?;
         let initial_scene = scene.clone();
         let drawn = scene.triangles();
         assert!(
@@ -1234,6 +1253,9 @@ pub(crate) mod tests {
             contacts += 1;
         }
         assert_eq!((contacts, collision_count), (sites.len(), collisions));
+        if sites[0].0 == 37526819 {
+            foundation_tests::check_rebase(&mut cook, &cut)?;
+        }
         let old: Vec<_> = cook
             .models
             .iter()

@@ -15,6 +15,7 @@ use std::{collections::HashSet, io::Read, path::Path};
 pub(super) struct Catalog {
     city: KitCity,
     models: ModelCook,
+    elevated: HashSet<u64>,
 }
 
 impl Catalog {
@@ -62,6 +63,7 @@ impl Catalog {
         );
         let mut keys = HashSet::new();
         let mut records = Vec::new();
+        let mut elevated = HashSet::new();
         for f in features {
             ensure!(
                 f.outer
@@ -74,6 +76,11 @@ impl Catalog {
                 f.source == "osm/way" && keys.insert(f.key),
                 "this profile requires unique OSM way identities"
             );
+            if f.metres("min_height").unwrap_or(0.) > 0.
+                || f.tag("building:min_level").parse::<usize>().unwrap_or(0) > 0
+            {
+                elevated.insert(f.key);
+            }
             records.push(pcg::record(f, profile, None, None).map_err(anyhow::Error::msg)?);
         }
         let world = KitWorld {
@@ -93,7 +100,20 @@ impl Catalog {
                 build_ms: 0.,
             },
             models: ModelCook::new()?,
+            elevated,
         })
+    }
+
+    pub(super) fn fit_foundations(
+        &self,
+        stream: &eo_data::planet::Stream,
+        models: &mut [eo_assets::region::Exterior],
+    ) {
+        for e in models {
+            if !self.elevated.contains(&e.placement.object.key) {
+                e.fit_foundation(stream);
+            }
+        }
     }
 
     pub(super) fn keys(&self) -> impl Iterator<Item = &str> {
