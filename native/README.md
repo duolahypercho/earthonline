@@ -497,7 +497,43 @@ lands the player there half a second later).
 
 ### Ride a train
 
-From `native/`, run `./target/release/eo-app --play --ride-train BART`. Other
+In local play, start on a platform or aboard a train with the regular character.
+
+```sh
+./target/release/eo-app --play --rail-platform "BART:0:16th St Mission" --anamorphic
+./target/release/eo-app --play --board-train BART --rail-cinema --rail-jacket \
+  --source-lighting --light-shadow-moving --people-capsules --people-depth-contact \
+  --rail-riders --rail-cabin --rail-glazing --cc0-res 4096
+```
+
+The second start puts you by a BART aisle pole. Stand still in reach to
+hold it. Moving away releases the grip. The optional jacket uses an
+installed passenger and preserves a custom identity. It has native 2048 px
+colour and normal maps. The 4096 px setting selects the shared scanned
+materials when installed. The two lamp switches enable the shared sources
+and moving shadows. They affect the whole scene.
+
+The platform selector takes the line, direction (0 or 1) and a name or
+one-based stop number, for example `"T:1:#3"`. It places the character at
+the boarding point. It leaves the timetable running, so the platform can
+be empty. Passenger prompts show the next scheduled call and time to arrival,
+including skipped stops on express services. `--no-rail-information` keeps
+the interaction keys and hides the route information. Use the regular game
+timetable for coverage at every stop. Operator trips can omit a mapped stop.
+
+Use WASD to walk and the mouse to look around. Face a free seat and press
+E to sit. Press E again to stand, including during a trip. F5 changes the
+walking camera. Seats and Caltrain stairs use an eye-level view for clearance.
+On Caltrain, climb the stairs to cross the upper gangway between cars.
+
+At a stop, walk through an open door on the platform side. Wait for riders
+to clear the opening, then press E at the door or walk toward it to board.
+For a street start use `--play --embarcadero`. The two Mission islands
+support walking between platforms and up to the first landing. Their
+street connections are unfinished. Other stations have limited boarding
+strips. The walkable interior and seat state are local to this session.
+
+For a **camera-only** ride, use `./target/release/eo-app --play --ride-train BART`. Other
 choices are `J`, `K`, `L`, `M`, `N`, `T` and `Caltrain`. The ride camera opens
 inside a car. Move the mouse to look around, use Home to face forward, V
 to cycle between the car, the outside and the nearest platform, R to change
@@ -508,8 +544,13 @@ starting location. To visit the walkable Embarcadero entrance instead, use
 
 The [rail extract](eo-landmarks/data/sf-trains.NOTICE.txt) covers both
 directions of the San Francisco BART trunk, the six Muni Metro lines and
-Caltrain through Bayshore. Each service follows a repeating game timetable
-on the simulation clock. The OSM relations give the plan, portals and stops.
+Caltrain through Bayshore. The simulation clock drives a repeatable
+timetable by default. With local operator archives under `external/gtfs`
+or `EO_GTFS_ROOT`, add `--rail-schedule 20261202@09:00` for a service date
+and San Francisco start time covered by those archives. Check the startup
+diagnostics for loaded trips and any fallback to the repeating timetable.
+These are offline schedules. Shared track conflicts can delay departures.
+A train carrying the player stays at its last modeled stop. The OSM relations give the plan, portals and stops.
 Grades and depths between portals are inferred. Embarcadero retains its own
 deck and art. The [Central Subway](https://www.sfmta.com/projects/central-subway-project)
 has a shared platform elevation for each pair of tracks, a vaulted hall at
@@ -517,11 +558,13 @@ Chinatown–Rose Pak and distinct finishes at Union Square and Yerba Buena.
 At [16th Street Mission](https://www.bart.gov/stations/16th) and
 [24th Street Mission](https://www.bart.gov/stations/24th), the island platforms
 have different glazed tile patterns, stair flights, recessed lighting and
-suspended direction signs. The lifts and stairs in these halls and the
-Central Subway are scenery. Other stops use representative station bays,
-canopies or a street stop sign. Only Embarcadero has walkable station access.
-The doors open on the mapped boarding side where known. A ride selects
-another trip when the current trip ends.
+suspended direction signs. Mission stairs are walkable to the first landing.
+Mission lifts and the Central Subway's vertical circulation are scenery.
+Other stops use representative station bays, canopies or a street stop sign.
+Embarcadero has a continuous underground-to-street connection.
+The doors open on the mapped boarding side where known. A passenger
+remains on the same train through the final stop. To travel back, step off
+and board a return service where the other platform is accessible.
 
 With the optional people and motion sets, nearby passengers wait behind
 the tactile strip, check their phones, walk, talk in pairs and sit in
@@ -529,8 +572,8 @@ the cars. At selected level boarding areas underground, a passenger steps
 off before the waiting rider steps on. The car and platform share the
 passengers' trip, door and clock, so a camera cut preserves the exchange.
 Seated riders shift their weight and standing riders brace as the car brakes.
-This is a visual simulation. The player stays in place and passengers do
-not cross steps at street stops or Caltrain platforms.
+At street stops and Caltrain platforms the background cast stays on each
+side of the steps. Player boarding uses the door and platform checks.
 
 The [BART car](https://www.bart.gov/about/projects/cars) has an onboard
 display with a simplified [regional diagram](https://www.bart.gov/system-map).
@@ -538,7 +581,7 @@ The marker follows the eight San Francisco calls. The destination, boarding
 state and Mission arrival boards use the game timetable. No live service
 data is required.
 
-The ride uses `--rail-lighting` and the regular play lens. Use
+The camera ride uses `--rail-lighting` and the regular play lens. Use
 `--play-look --shots --rail-lighting` for the same lighting and lens. The station look uses
 the shared 4K scans for metal, concrete, stone, tactile paving, ballast
 and herringbone pavers where available. With the optional sign-art set,
@@ -1893,6 +1936,13 @@ online, and crate-level kill switches.
 | Passengers (with trains and people) | `--rail-riders` / `--no-rail-riders` toggles the car occupants and platform groups. Embarcadero's original commuters have their own controls. |
 | Train and platform lighting (on for `--ride-train`) | `--rail-lighting` / `--no-rail-lighting` switches between the detailed reflections, saloon lighting and proportional station type and the simpler strip lights and bitmap signs. `--no-anamorphic` keeps the standard lens on a ride. |
 | Train surfaces (with rail lighting) | `--rail-finish` / `--no-rail-finish` toggles the layered glass, scene reflections, brushed finishes and localized wear while keeping the same lamps, signs and passenger motion. |
+| Train camera and lighting | `--rail-cinema` / `--no-rail-cinema` selects the shoulder view, grip, commuters, cabin finishes, brushed metal, reflections and anamorphic lens. Explicit individual settings take priority. |
+| Passenger reflections | `--rail-rt` / `--no-rail-rt` controls in-car reflection rays with the cinema look on supported GPUs. The shared probes, screen reflections and fallback lamps still work without rays. |
+| Shoulder view | `--rail-shoulder` / `--no-rail-shoulder` toggles the offset camera and clearance checks for an aisle view. |
+| Pole contact | `--rail-grip` / `--no-rail-grip` toggles the automatic reach and release with the installed player rig. |
+| Cabin commuters | `--rail-commuters` / `--no-rail-commuters` toggles the cabin cast and seating arrangement. Use `--no-rail-riders` to remove the background passengers. |
+| Jacketed passenger | `--rail-jacket` / `--no-rail-jacket` requests the jacketed adult from the optional cast at launch. |
+| Walking aboard trains | `--rail-walk` / `--no-rail-walk` enables or disables local player boarding, walking, and seating. The ride camera works independently. |
 | Cabin lighting (with rail finish) | `--rail-cabin` / `--no-rail-cabin` toggles the deck-specific lights, baked visibility and aisle wear. The seats and fittings remain in the car. |
 | Train destination signs | `--rail-destinations` / `--no-rail-destinations` switches between route destinations and generic service labels. |
 | Central Subway | `--central-subway` / `--no-central-subway` switches between the three T Line halls with shared platforms and the generic bays and grades. |
