@@ -187,6 +187,7 @@ fn optical_uvs(body: &mut CookedBody, panes: bool) {
             && !matches!(
                 body.material_names[material].as_str(),
                 "headlamp"
+                    | "cab_brow"
                     | "destination"
                     | "passenger_display"
                     | "cabin_safety"
@@ -291,7 +292,10 @@ fn car(bytes: &[u8], cabin_channel: u32) -> Result<CookedBody> {
         }
         if matches!(finish, "red" | "brightred" | "enamel" | "cyan" | "blue") {
             m.params[3] = 7.;
-        } else if finish == "headlamp" {
+        } else if matches!(finish, "headlamp" | "cab_brow") {
+            // In the lamp family Z counts LED columns on a fixed cab lens.
+            // Zero selects the round headlamp. Neither rides a door leaf.
+            m.params[2] = if finish == "cab_brow" { 29. } else { 0. };
             m.params[3] = 6.;
         } else if finish == "floor" {
             m.params[3] = 10.;
@@ -935,6 +939,7 @@ mod tests {
             let mut lo = [u16::MAX; 2];
             let mut hi = [0; 2];
             let mut boards = 0;
+            let mut brow_faces = 0;
             for tri in body.opaque.chunks_exact(3) {
                 let points = [0, 1, 2].map(|j| &body.vertices[tri[j] as usize]);
                 let index = (points[0].tag & 0xffff) as usize;
@@ -945,6 +950,14 @@ mod tests {
                             hi[i] = hi[i].max(p.uv[i]);
                         }
                     }
+                }
+                if body.material_names[index] == "cab_brow" {
+                    assert_eq!(body.materials[index].params[2..], [29., 6.]);
+                    for p in points {
+                        assert!(p.pos[2] > 0.);
+                        assert!(p.uv.iter().all(|&t| t == 0 || t == u16::MAX));
+                    }
+                    brow_faces += 1;
                 }
                 if body.material_names[index] != "destination" {
                     continue;
@@ -973,6 +986,7 @@ mod tests {
                     );
                 }
             }
+            assert_eq!(brow_faces, if name == "bart" { 2 } else { 0 }, "{name}");
             assert_eq!(boards, count * 2, "{name} headsign faces");
             for k in 0..2 {
                 assert!(hi[k] > lo[k] + 1000, "{name} missing light variation {k}");
