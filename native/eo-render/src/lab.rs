@@ -414,6 +414,7 @@ pub const NOT_REBUILT: &[(&str, &[&str])] = &[
     ("sky_cloud_noise.wgsl", &["the clouds' noise volumes"]),
     ("sky_fx.wgsl", &["the lamps' sprites, glare, glitter and rain"]),
     ("occlusion_hzb.wgsl", &["the depth pyramid"]),
+    ("rigid_vegetation/assembly/voxel/hit.wgsl", &["posed voxel attributes"]),
     ("rigid_vegetation/assembly/skin.wgsl", &["rigid fig skinning"]),
     ("rigid_vegetation/draw.wgsl", &["rigid fig drawing, shadow and velocity"]),
     ("cluster_geometry/nanite_pages/lod.wgsl", &["static cluster LOD selection"]),

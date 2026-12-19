@@ -20,13 +20,15 @@
     "skin.rs": "Adapted hierarchy skinning and checked pose tests with Earth Y-up metre affine rows, full-precision uncompressed snapshots, verified palette references and signed frame preservation. Weather and bind pose generation are owned by Earth.",
     "skin.wgsl": "GPU adaptation of SkinNaniteHierarchyAssemblyTransform and Orthogonalize for one checked full attachment per rigid part. Uses an Earth Y-up metre joint delta, original centimetre transform and the original axis sequence.",
     "voxel/triangles.rs": "Earth adapter for streaming original wood and transformed leaf triangles from the packed instance table. Keeps source face, vertex, prototype, material and joint identities.",
-    "voxel/sampling.rs": "Rust adaptation of the single-ray and packet sequence, selection of the dominant corner, SGGX rotation and reduction. Uses Earth Y-up metres, a conservative CPU grid and two-sided triangle intersection. Bounds rejection sampling and handles parallel slabs. Includes the Imath BSD-3-Clause notice with the Jacobi adaptation.",
-    "voxel/deformation.rs": "Rust adaptation of continuous hit and previous-pose reconstruction for one selected brick. Uses the Earth current and previous palette or one transformed assembly part. Includes the analytic distribution vector.",
+    "voxel/sampling.rs": "Rust adaptation of the single-ray and packet sequence, selection of the dominant corner, SGGX rotation and reduction. Uses Earth Y-up metres, a conservative CPU grid and two-sided triangle intersection. Bounds rejection sampling and handles parallel slabs. Includes the Imath BSD-3-Clause notice with the Jacobi adaptation. Forward precise hit weights before retaining the original UNORM16 link.",
+    "voxel/deformation.rs": "Rust adaptation of continuous hit and previous-pose reconstruction for one selected brick. Uses the Earth current and previous palette or one transformed assembly part. Includes the analytic distribution vector. Consume the checked traversal voxel ordinal for attribute rank within 1/1024 cell of its closed cell. Keep the continuous current and previous point unmodified.",
     "voxel/fixture.rs": "CPU integration test using the optional verified native tree, source attributes, test partitions and two wind poses.",
     "wind.rs": "Adapted the default group parameters, optional modal inputs, projected cylindrical loads, signed sway and flutter response, cardinal phase and 64-band shedding signal in single-precision SI units. Earth supplies measured geometry and apparent wind. A final native joint-angle cap protects surveyed motion bounds. Torsion, texture gusts, external forces and GPU track management are outside this subset. The field speed follows the provider slew rate after a first-sample snap. The calm check precedes relative velocity. The caller resets the prior motion sample after a history clear. A separate accumulation entry accepts an already projected effective area, avoiding a second cylinder-facing term.",
     "wind/directional.rs": "Measured, bounded drag-area, optical-depth and pressure-offset evaluation in Z-up axes and SI units. Evaluated in double precision before half storage. Axial torsion, field texture sampling and external force volumes remain outside the pilot.",
     "wind/directional/fit.rs": "Adapted the editor projected-area fit with positive-semidefinite projection, float correction and measured peak-normalized residuals. The solver uses ordinary arrays.",
-    "wind/directional/bake.rs": "Adapted the mesh analyzer to the checked tree and parent-first joints. The offline bake uses meter-space triangles from the activated assembly and projects their bounds for two-sided signed ray tests. It uses double precision instead of the source float BVH. Full skeleton angular samples, material optical-depth rules, projected area and pressure moments, and nine-coefficient harmonic fitting follow the pinned settings."
+    "wind/directional/bake.rs": "Adapted the mesh analyzer to the checked tree and parent-first joints. The offline bake uses meter-space triangles from the activated assembly and projects their bounds for two-sided signed ray tests. It uses double precision instead of the source float BVH. Full skeleton angular samples, material optical-depth rules, projected area and pressure moments, and nine-coefficient harmonic fitting follow the pinned settings.",
+    "voxel/material.rs": "Cook the selected optical samples, geometric normals, UVs and instance-weighted texture density in metres. Use the original role and linear tint with shared mapped materials.",
+    "voxel/hit.wgsl": "Adapt the five-word brick, hit-count coverage, analytic surface vector, continuous deformation and UV-density footprint for a previously selected hit. The shared traversal supplies the checked voxel. This helper has no draw or visibility bindings."
   },
   "sources": [
     {
@@ -223,6 +225,31 @@
       "path": "Engine/Plugins/Experimental/DynamicWind/Source/DynamicWind/Private/DynamicWindProjectedAreaFit.h",
       "sha256": "ebd36fb127a8c8d2d55f7574638ee09ca965889900aab43656ccb2da6135f8a9",
       "symbols": "FProjectedAreaFitResult"
+    },
+    {
+      "path": "Engine/Source/Runtime/Engine/Private/StaticMesh.cpp",
+      "sha256": "6afbbab0bce50f4e07412291d5721b0f961e9b7183cfc58378aec65d6e8c0fc3",
+      "symbols": "Voxel texture density, assembly instance weights and instance maximum scale"
+    },
+    {
+      "path": "Engine/Source/Runtime/Engine/Private/SkeletalMesh.cpp",
+      "sha256": "a07dbae79f6a1b46ea6d323cc121317845b8ecb64d6c30e9e7a52ead974abd65",
+      "symbols": "Voxel texture density, assembly instance weights and instance maximum scale"
+    },
+    {
+      "path": "Engine/Shaders/Private/SceneData.ush",
+      "sha256": "3e4d730ef903b9af6f8d3b490d4c0aa3a135521edcf52d8f58db1de427487e17",
+      "symbols": "Voxel texture density, assembly instance weights and instance maximum scale"
+    },
+    {
+      "path": "Engine/Source/Runtime/Engine/Private/Streaming/UVChannelDensity.cpp",
+      "sha256": "2e60374b1ecb1d64a244d84991b743a39f19ba168ae5b2d02c4e1ba1512dd3fe",
+      "symbols": "Voxel texture density, assembly instance weights and instance maximum scale"
+    },
+    {
+      "path": "Engine/Source/Runtime/Engine/Private/Streaming/UVChannelDensity.h",
+      "sha256": "95968d6f146bc32e686887e473bc41fefdc05a21c895254acbced1300075c5f4",
+      "symbols": "Voxel texture density, assembly instance weights and instance maximum scale"
     }
   ]
 }

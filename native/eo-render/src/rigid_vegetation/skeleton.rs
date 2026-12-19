@@ -21,11 +21,20 @@ pub type Transform = [[f32; 4]; 3];
 #[derive(Debug)]
 pub struct Palette {
     rig: [u8; 32],
-    rows: Vec<Transform>,
+    rows: Arc<[Transform]>,
     history: Option<weather::History>,
 }
 
 impl Palette {
+    /// A visitor never borrows mutable solver state. Rows are shared until
+    /// a concurrent frame needs to write while the visitor is still active.
+    pub(super) fn snapshot(&self) -> Self {
+        Self {
+            rig: self.rig,
+            rows: self.rows.clone(),
+            history: None,
+        }
+    }
     pub fn current(&self) -> &[Transform] {
         &self.rows[..self.rows.len() / 2]
     }
@@ -44,7 +53,7 @@ impl Palette {
 
     pub(crate) fn stop_motion(&mut self) {
         let n = self.rows.len() / 2;
-        self.rows.copy_within(..n, n);
+        Arc::make_mut(&mut self.rows).copy_within(..n, n);
     }
 }
 
@@ -179,7 +188,7 @@ impl Skeleton {
     pub fn bind_pose(&self) -> Palette {
         Palette {
             rig: self.rig,
-            rows: vec![IDENTITY; 2 * self.joints.len()],
+            rows: vec![IDENTITY; 2 * self.joints.len()].into(),
             history: self
                 .loads
                 .as_ref()
@@ -222,7 +231,7 @@ impl Skeleton {
                 &self.joints,
                 loads,
                 self.exposure.as_deref(),
-                &mut palette.rows,
+                Arc::make_mut(&mut palette.rows),
                 history,
                 yaw,
                 now,
@@ -237,7 +246,7 @@ impl Skeleton {
             palette.history.is_none(),
             "weather palette used without source loads"
         );
-        let (current, previous) = palette.rows.split_at_mut(n);
+        let (current, previous) = Arc::make_mut(&mut palette.rows).split_at_mut(n);
         let local = Quat::from_rotation_y(-yaw);
         let calculate = |dst: &mut [Transform], w: Wind| {
             let [dx, dz] = w.direction_xz;

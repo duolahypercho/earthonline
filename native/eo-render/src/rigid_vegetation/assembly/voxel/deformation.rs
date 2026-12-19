@@ -63,6 +63,33 @@ impl ClusterBricks {
         hit: V,
         pose: Pose<'_>,
     ) -> Result<Option<SurfaceHit<'a>>> {
+        self.reconstruct_inner(index, surfaces, pitch_m, hit, pose, None)
+    }
+
+    /// Use the already checked traversal cell for attribute rank when the
+    /// continuous position round-trips across a boundary. The tolerance is in
+    /// voxel units. Neither the local point nor its previous position is moved.
+    pub fn reconstruct_voxel<'a>(
+        &self,
+        index: usize,
+        surfaces: &'a [SurfaceVoxel],
+        pitch_m: f32,
+        hit: V,
+        pose: Pose<'_>,
+        voxel: u32,
+    ) -> Result<Option<SurfaceHit<'a>>> {
+        self.reconstruct_inner(index, surfaces, pitch_m, hit, pose, Some(voxel))
+    }
+
+    fn reconstruct_inner<'a>(
+        &self,
+        index: usize,
+        surfaces: &'a [SurfaceVoxel],
+        pitch_m: f32,
+        hit: V,
+        pose: Pose<'_>,
+        voxel: Option<u32>,
+    ) -> Result<Option<SurfaceHit<'a>>> {
         ensure!(
             pitch_m.is_normal() && pitch_m > 0.0 && hit.iter().all(|x| x.is_finite()),
             "invalid voxel hit"
@@ -94,7 +121,23 @@ impl ClusterBricks {
             grid.iter().all(|x| x.is_finite()),
             "invalid voxel projection"
         );
-        let cell = grid.map(|c| c.floor() as i32);
+        let cell = if let Some(v) = voxel {
+            if v >= 64 || brick.occupied & (1u64 << v) == 0 {
+                return Ok(None);
+            }
+            let c: [i32; 3] =
+                std::array::from_fn(|k| brick.origin[k] + ((v >> (2 * k)) & 3) as i32);
+            let margin = 1. / 1024.;
+            if (0..3).any(|i| {
+                let delta = grid[i] - c[i] as f32;
+                delta < -margin || delta > 1. + margin
+            }) {
+                return Ok(None);
+            }
+            c
+        } else {
+            grid.map(|c| c.floor() as i32)
+        };
         let Some(attribute) = brick.vertex(cell) else {
             return Ok(None);
         };
@@ -107,6 +150,7 @@ impl ClusterBricks {
             .context("missing sampled voxel")?;
         ensure!(
             surface.cell.position == cell
+                && (voxel.is_none() || surface.cell.bone == brick.bone)
                 && self.materials.get(index) == Some(&surface.cell.material),
             "voxel identity mismatch"
         );

@@ -20,6 +20,11 @@ use std::sync::{
     atomic::{AtomicU32, Ordering},
 };
 
+#[path = "draw_bricks.rs"]
+mod brick;
+pub use brick::BrickView;
+use brick::{FrameInput, Resident, Site};
+
 const HEADER: usize = 16;
 const WOOD: u32 = 0x5c00_0000;
 const BLADE: u32 = 0x5d00_0000;
@@ -30,6 +35,7 @@ const SWEPT: u32 = 0x4000_0000;
 pub struct FigSelection {
     model: u32,
     yaw: Arc<AtomicU32>,
+    site: Option<Arc<Site>>,
     original: u32,
 }
 
@@ -49,9 +55,18 @@ impl FigSelection {
         )
         .is_none()
         {
+            if placement.tree_id == source::TREE_ID
+                && let Some(binding) = &self.site
+            {
+                binding.bind(self, None);
+            }
             return self.original;
         }
-        self.yaw.store(placement.yaw.to_bits(), Ordering::Release);
+        if let Some(binding) = &self.site {
+            binding.bind(self, Some(*placement));
+        } else {
+            self.yaw.store(placement.yaw.to_bits(), Ordering::Release);
+        }
         self.model
     }
 }
@@ -60,13 +75,15 @@ pub(crate) struct Draw {
     pub(crate) words: Vec<u32>,
     skeleton: Arc<Skeleton>,
     selection: FigSelection,
+    bricks: Option<Arc<Resident>>,
 }
 
 pub(crate) struct Poses {
     offset: u64,
     selection: FigSelection,
+    bricks: Option<Arc<Resident>>,
     skeleton: Arc<Skeleton>,
-    palette: std::sync::Mutex<(Palette, Option<(f32, Wind)>)>,
+    palette: std::sync::Mutex<(Palette, Option<(f32, Wind)>, Option<(FrameInput, u64)>)>,
 }
 
 impl Draw {
@@ -85,7 +102,8 @@ impl Draw {
             offset: start + HEADER as u64 * 4,
             selection: self.selection.clone(),
             skeleton: self.skeleton.clone(),
-            palette: std::sync::Mutex::new((self.skeleton.bind_pose(), None)),
+            palette: std::sync::Mutex::new((self.skeleton.bind_pose(), None, None)),
+            bricks: self.bricks.clone(),
         }
     }
 }
@@ -93,7 +111,7 @@ impl Draw {
 impl Poses {
     pub(crate) fn diagnostics(&self) -> serde_json::Value {
         let lock = self.palette.lock().expect("fig pose lock");
-        let (p, last) = &*lock;
+        let (p, last, _) = &*lock;
         let moving = p
             .current()
             .iter()
@@ -114,13 +132,30 @@ impl Poses {
         now: Wind,
         previous_time: Option<f32>,
     ) {
+        self.advance(now, previous_time, |rows| {
+            queue.write_buffer(buffer, self.offset, bytemuck::cast_slice(rows))
+        });
+    }
+    fn advance(
+        &self,
+        now: Wind,
+        previous_time: Option<f32>,
+        upload: impl FnOnce(&[super::skeleton::Transform]),
+    ) {
+        let revision = self.selection.site.as_ref().map_or(0, |s| s.revision());
         let yaw = f32::from_bits(self.selection.yaw.load(Ordering::Acquire));
         if !yaw.is_finite() {
             return;
         }
         let mut lock = self.palette.lock().expect("fig pose lock");
-        let (p, last) = &mut *lock;
-        if last.is_some_and(|(heading, _)| heading != yaw) {
+        let (p, last, published) = &mut *lock;
+        let input = FrameInput::new(revision, now, previous_time);
+        if published.is_some_and(|(before, _)| before == input) {
+            return;
+        }
+        if last.is_some_and(|(heading, _)| heading != yaw)
+            || published.is_some_and(|(old, _)| old.revision != revision)
+        {
             *p = self.skeleton.bind_pose();
             *last = None;
         }
@@ -139,7 +174,12 @@ impl Poses {
         } else {
             *last = Some((yaw, now));
         }
-        queue.write_buffer(buffer, self.offset, bytemuck::cast_slice(p.matrices()));
+        upload(p.matrices());
+        *published = if self.bricks.is_some() && last.is_some() {
+            input.publish()
+        } else {
+            None
+        };
     }
 }
 
@@ -464,6 +504,7 @@ impl Prepared {
             model,
             original,
             yaw: Arc::new(AtomicU32::new(f32::NAN.to_bits())),
+            site: None,
         };
         Ok(Self {
             vertices,
@@ -474,6 +515,7 @@ impl Prepared {
                 words,
                 skeleton,
                 selection,
+                bricks: None,
             },
         })
     }
@@ -487,6 +529,18 @@ impl PropLibrary {
         source: &VerifiedFig,
         limits: &wgpu::Limits,
         visible_cap: u32,
+    ) -> Result<FigSelection> {
+        self.admit_fig_with_bricks(source, limits, visible_cap, false)
+    }
+
+    /// Build one optional brick source on explicit demand. A failed brick
+    /// cook retains the unmodified regular assembly and all fallback levels.
+    pub fn admit_fig_with_bricks(
+        &mut self,
+        source: &VerifiedFig,
+        limits: &wgpu::Limits,
+        visible_cap: u32,
+        enable_bricks: bool,
     ) -> Result<FigSelection> {
         ensure!(
             self.fig.is_none(),
@@ -513,7 +567,7 @@ impl PropLibrary {
                 && self.hero_pbr.len() + 2 <= limits.max_texture_array_layers as usize,
             "fig PBR layers outside device limits"
         );
-        let prepared = Prepared::make(
+        let mut prepared = Prepared::make(
             source,
             self.models.len().try_into()?,
             original,
@@ -569,6 +623,21 @@ impl PropLibrary {
         let wood = maps("wood", &source.wood.model().materials[0])?;
         let leaf = maps("leaves", &source.leaves.model().materials[0])?;
         let materials = materials(self.layers.len() as u32, self.hero_pbr.len() as u32);
+        if enable_bricks {
+            let mut lod = donor.lod;
+            lod[2] = crate::props_lib2::survey_models::CLOSE_EDGE_M;
+            let first = u32::try_from(self.materials.len())?;
+            match Resident::cook(source, first, limits, shape, lod, donor.cast[2] != 0) {
+                Ok(data) => {
+                    prepared.draw.selection.site = Some(Arc::new(Site::default()));
+                    prepared.draw.bricks = Some(Arc::new(data));
+                }
+                Err(error) => eprintln!(
+                    "fig {} brick admission unavailable, retaining normal assembly and donor ({error:#})",
+                    source::TREE_ID
+                ),
+            }
+        }
         let handle = prepared.draw.selection.clone();
         let at = crate::photoreal_trees::nursery::insert_meshes(self, vec![mesh]);
         let mut model = self.models[original as usize];

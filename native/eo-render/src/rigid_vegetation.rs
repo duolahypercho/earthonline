@@ -2,6 +2,7 @@
 //! in its native Y-up metre frame. This module never registers or submits a draw.
 
 pub mod assembly;
+pub mod brick_adapter;
 pub mod draw;
 pub mod motion;
 pub mod skeleton;

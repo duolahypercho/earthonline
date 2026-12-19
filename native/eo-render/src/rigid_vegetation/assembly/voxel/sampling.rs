@@ -111,6 +111,7 @@ fn normal(t: &Triangle, u: f32, v: f32) -> Option<V> {
 
 // Rays use unit-cell coordinates relative to the centre. Convert to metres
 // once per cell, then intersect the same ray with all candidate faces.
+#[cfg(test)]
 fn sample_cell(
     triangles: &[Triangle],
     candidates: &[u32],
@@ -119,6 +120,17 @@ fn sample_cell(
     rays: &[Ray],
     backup: f32,
 ) -> Result<Option<SurfaceVoxel>> {
+    Ok(sample_hit(triangles, candidates, p, pitch, rays, backup)?.map(|(s, _)| s))
+}
+
+fn sample_hit(
+    triangles: &[Triangle],
+    candidates: &[u32],
+    p: [i32; 3],
+    pitch: f32,
+    rays: &[Ray],
+    backup: f32,
+) -> Result<Option<(SurfaceVoxel, [f32; 3])>> {
     let center = p.map(|x| (x as f32 + 0.5) * pitch);
     let mut valid = rays.len();
     let mut hits = 0usize;
@@ -159,9 +171,9 @@ fn sample_cell(
             }
         }
         hits += 1;
-        last = Some((tri, quantize(u, v), n));
+        last = Some((tri, quantize(u, v), n, [1. - u - v, u, v]));
     }
-    let Some((tri, barycentric, hit_normal)) = last else {
+    let Some((tri, barycentric, hit_normal, raw_weights)) = last else {
         return Ok(None);
     };
     ensure!(valid >= hits && hits > 0, "invalid voxel hit count");
@@ -171,7 +183,7 @@ fn sample_cell(
     let rank_one = [(0, 1), (0, 2), (1, 2)].iter().all(|&(a, b)| {
         (s[a][a] * s[b][b] - s[a][b] * s[a][b]).abs() <= 32. * f32::EPSILON * trace * trace
     });
-    Ok(Some(SurfaceVoxel {
+    let v = SurfaceVoxel {
         cell: Cell {
             position: p,
             material: tri.material,
@@ -186,7 +198,8 @@ fn sample_cell(
         rank_one,
         hits: u16::try_from(hits)?,
         valid_rays: u16::try_from(valid)?,
-    }))
+    };
+    Ok(Some((v, raw_weights)))
 }
 
 ///////////////////////////////////////////////////////////////////////////
@@ -431,6 +444,16 @@ pub struct Sampling {
 /// CPU gather conservatively inserts all cells in the triangle bounds, in
 /// stable face order. It does not create geometry pages or a new renderer.
 pub fn surfaces(triangles: &[Triangle], cfg: Sampling) -> Result<Vec<SurfaceVoxel>> {
+    surfaces_with(triangles, cfg, |_, _| Ok(()))
+}
+
+/// Keep the same face and sampling order while forwarding precise barycentrics
+/// to an optional material cook before reducing them to the source link.
+pub(super) fn surfaces_with(
+    triangles: &[Triangle],
+    cfg: Sampling,
+    mut visit: impl FnMut(&SurfaceVoxel, [f32; 3]) -> Result<()>,
+) -> Result<Vec<SurfaceVoxel>> {
     let Sampling {
         pitch_m: pitch,
         rays,
@@ -530,7 +553,8 @@ pub fn surfaces(triangles: &[Triangle], cfg: Sampling) -> Result<Vec<SurfaceVoxe
             let start = (i & 63) * stride;
             &table[start..start + stride]
         };
-        if let Some(v) = sample_cell(triangles, &grid[&p], p, pitch, sample, backup)? {
+        if let Some((v, weights)) = sample_hit(triangles, &grid[&p], p, pitch, sample, backup)? {
+            visit(&v, weights)?;
             out.push(v);
         }
     }

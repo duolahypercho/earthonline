@@ -6,6 +6,7 @@
 pub mod deformation;
 #[cfg(test)]
 mod fixture;
+pub mod material;
 pub mod sampling;
 mod triangles;
 
