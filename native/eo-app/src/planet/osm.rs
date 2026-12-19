@@ -2,7 +2,7 @@
 //! neighbourhood index persist here. The stream owns mesh residency.
 use super::model::ModelCook;
 use anyhow::{Context, Result, ensure};
-use eo_assets::region::{Generated, OsmSource};
+use eo_assets::region::{Generated, OsmProfile, OsmSource};
 use eo_data::{osm_buildings, planet::GeoPos};
 use eo_kit::{
     city::KitCity,
@@ -33,6 +33,17 @@ impl Catalog {
             "OSM source size or digest mismatch"
         );
         let frame = meta.frame()?;
+        // Inference for missing tags only. The campus sample shares the
+        // existing low-rise priors. Keep this out of the kit producer hash.
+        let profile = match meta.profile {
+            OsmProfile::Berlin => pcg::BERLIN,
+            OsmProfile::Canberra => pcg::Profile {
+                name: "Canberra",
+                wall: "brick-running-bond",
+                facade_rule: "Window+",
+                ..pcg::SAN_FRANCISCO
+            },
+        };
         let features = osm_buildings::read(&bytes, |lat, lon| {
             let Some(p) = GeoPos::new(lat, lon, 0.) else {
                 return [f64::NAN; 2];
@@ -63,7 +74,7 @@ impl Catalog {
                 f.source == "osm/way" && keys.insert(f.key),
                 "this profile requires unique OSM way identities"
             );
-            records.push(pcg::record(f, pcg::BERLIN, None, None).map_err(anyhow::Error::msg)?);
+            records.push(pcg::record(f, profile, None, None).map_err(anyhow::Error::msg)?);
         }
         let world = KitWorld {
             streets: StreetIndex::build([]),

@@ -41,6 +41,15 @@ struct Record {
     producer_sha256: Option<String>,
 }
 
+/// Version 2 presets are explicit. Unknown names must not fall back to a
+/// different city's geometry, even during an offline cook.
+#[derive(Clone, Copy, Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OsmProfile {
+    Berlin,
+    Canberra,
+}
+
 /// Only a sibling OSM JSON extract can supply records. Never read a path
 /// from a package. The origin is the original survey tangent frame.
 #[derive(Deserialize)]
@@ -49,7 +58,7 @@ pub struct OsmSource {
     pub lat: f64,
     pub lon: f64,
     pub sha256: String,
-    pub profile: String,
+    pub profile: OsmProfile,
 }
 
 impl OsmSource {
@@ -105,6 +114,9 @@ pub struct GeneratedCollision {
     pub producer_revision: [u8; 32],
     pub origin: [f64; 3],
     pub indices: Box<[u32]>,
+    /// Original kit sRGB paint per non-empty group, in CookedPart order.
+    /// Like collision eligibility, it is covered by the producer digest.
+    pub kit_paint: Box<[u32]>,
 }
 
 pub struct Generated {
@@ -136,7 +148,6 @@ impl Package {
             ensure!(
                 manifest.version == 2
                     && manifest.source == "osm/way"
-                    && meta.profile == "berlin"
                     && (1..=256).contains(&manifest.placements.len()),
                 "unsupported OSM package"
             );
