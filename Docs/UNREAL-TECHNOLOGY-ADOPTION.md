@@ -46,15 +46,17 @@ as the upstream source for the ports.
 These are the owner-approved directions for the active sessions. Checkpoint
 existing work and retain its verified assets, code, tests and captures.
 
-On 2026-12-19 the owner prioritized engine stability, Nanite, Lumen,
-MetaHuman NPC generation and vegetation as the five active foundations.
+On 2026-12-19 the owner prioritized Nanite, Lumen, MetaHuman NPC generation,
+vegetation and planetary world streaming as the five active implementation
+workstreams. Shared-engine stability remains an operational prerequisite.
 Other feature development pauses at its current safe checkpoint until
 these foundations have working, benchmarked implementations in Earth
 Online. Keep the deferred branches and evidence available for resumption.
 
 | Workstream | Direction | First proof |
 | --- | --- | --- |
-| Engine stability (`eo-app`, `eo-hot`, `eo-render`) | Prioritize recovery of the single shared engine and coordinate live verification across all four technology workstreams. | Restore the accepted build and playable scene, confirm its active revision and frame presentation, and complete a shared verification run. |
+| Engine stability (`eo-app`, `eo-hot`, `eo-render`) | Maintain the single shared engine and coordinate live verification across the technology workstreams. Resume recovery work as needed. | Restore the accepted build and playable scene, confirm its active revision and frame presentation, and complete a shared verification run. |
+| Planetary world streaming (`eo-data`, `eo-assets`, `eo-app`, `eo-render`, `eo-net`) | Implement globally addressed geospatial cells, precision-safe coordinates and regional frames, content streaming and bounded caching. Start from the existing city and the [planet-scale architecture plan](PLANET-SCALE-PLAN.md). | Exercise an actual native cell or region streaming transition with correct coordinates, continuity and measured resource cost. Preserve San Francisco's detailed content. |
 | Unique human generator (`eo-agents`, `eo-assets`, `eo-render`) | Pause additional hand-built facial anatomy and expression work. Use MetaHuman Creator for character generation and evaluate the MIT OpenRigLogic runtime in our native engine. Retain NPC simulation, existing animation contracts, outfit and character diversity, and crowd scaling. | Import and render a real MetaHuman character against the existing cast. Demonstrate face and body animation, material fidelity, and a viable crowd path. Record export and asset terms. |
 | Lighting (`eo-look`, `eo-render`) | Retain the lighting inspector, physical measurements, reference scenes, and direct-light, exposure and material corrections. Redirect new GI and reflection work toward a Lumen port. | Run a working Lumen-derived GI or reflection path in the existing indoor test scene with matched captures, cost and known limitations. |
 | Compute and geometry (`eo-render`, `eo-assets`) | Continue relevant cluster depth culling and visibility-buffer work. Map Nanite's hierarchy, encoded pages, residency, GPU selection, rasterization and material resolve onto the existing renderer. | Cook and render representative static geometry with actual adapted source, conservative occlusion, correct materials, matched output and measured cost. |
