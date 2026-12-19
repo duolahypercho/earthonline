@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn recording_that_cannot_complete_releases_its_turn() -> Result<()> {
+    let mut recorder = Recorder::new(PathBuf::new(), true);
+    for actor in ["first", "next"] {
+        recorder.command(actor, Operation::Start, Some(Source::Window), None, None, None, None)?;
+    }
+    recorder.advance_queue();
+    let active = recorder.active.as_mut().unwrap();
+    active.admitted = Instant::now() - TURN_LIMIT;
+    assert!(active.done());
+    recorder.retire("error");
+    recorder.advance_queue();
+    assert_eq!(recorder.status("first")?["state"], "error");
+    assert_eq!(recorder.status("next")?["state"], "recording");
+    Ok(())
+}
+
+#[test]
 fn cancel_waits_for_encoder_cleanup_before_another_session_starts() -> Result<()> {
     let mut r = Recorder::new(PathBuf::new(), true);
     for actor in ["a", "b"] {
@@ -21,6 +38,7 @@ fn cancel_waits_for_encoder_cleanup_before_another_session_starts() -> Result<()
         input,
         recycled: mpsc::channel().1,
         result,
+        process: Arc::default(),
     });
     r.command("a", Operation::Cancel, None, None, None, None, None)?;
     assert!(matches!(

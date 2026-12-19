@@ -979,7 +979,34 @@ pub struct Io<'a> {
     pub targets: &'a Targets,
 }
 
+thread_local! {
+    static CAPTURE_DEADLINE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) struct CaptureDeadline(Option<Instant>);
+
+impl CaptureDeadline {
+    pub(crate) fn new(deadline: Option<Instant>) -> Self {
+        Self(CAPTURE_DEADLINE.replace(deadline))
+    }
+}
+
+impl Drop for CaptureDeadline {
+    fn drop(&mut self) {
+        CAPTURE_DEADLINE.set(self.0);
+    }
+}
+
 impl Io<'_> {
+    fn remaining(&self, limit_s: f64) -> f64 {
+        CAPTURE_DEADLINE.get().map_or(limit_s, |deadline| deadline.saturating_duration_since(Instant::now()).as_secs_f64().min(limit_s))
+    }
+
+    pub(crate) fn check_deadline(&self) -> Result<()> {
+        anyhow::ensure!(CAPTURE_DEADLINE.get().is_none_or(|deadline| Instant::now() < deadline), "live capture exceeded its time budget; retry when the scene is ready");
+        Ok(())
+    }
+
     pub fn aspect(&self) -> f32 {
         self.color.width() as f32 / self.color.height() as f32
     }
@@ -1014,7 +1041,7 @@ impl Io<'_> {
         }
         self.agents.set_start_hour(self.renderer.look.time_of_day());
         self.agents.restart_sim(self.world, focus, self.agents.opts.density);
-        while !self.agents.ready() && t.elapsed().as_secs_f64() < 300.0 {
+        while !self.agents.ready() && !self.agents.startup_failed() && t.elapsed().as_secs_f64() < 300.0 && self.remaining(300.0) > 0.0 {
             self.agents.pump(self.ctx, self.renderer, focus, 0.0);
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -1032,12 +1059,18 @@ impl Io<'_> {
         let lock = capture_lock();
         let mut feed_late = 0;
         for _ in 0..AGENT_STEPS {
+            if self.agents.startup_failed() || self.remaining(300.0) == 0.0 {
+                return json!({ "on": true, "ready": false, "errors": self.agents.errors });
+            }
             self.agents.pump(self.ctx, self.renderer, focus, FRAME_S);
             if lock && !self.feed_step(focus) {
                 feed_late += 1;
             }
         }
         self.hold_agents(focus);
+        if self.agents.startup_failed() || self.remaining(300.0) == 0.0 {
+            return json!({ "on": true, "ready": false, "errors": self.agents.errors });
+        }
         let snap = self.agents.snapshot();
         let lib = self.agents.lib.clone();
         let class = |a: &GpuAgent| lib.as_ref().and_then(|l| l.models.get(a.model as usize)).map(|m| m.class);
@@ -1060,6 +1093,9 @@ impl Io<'_> {
             "people_depth_contact": { "on": eo_render::agents::people_depth_contact(), "people_within_90m_of_focus": depth_reach, "frames_drawn": eo_render::agents::people_depth_frames().0, "frames_unread_depth": eo_render::agents::people_depth_frames().1, "in_pass_quad": eo_render::agents::people_ground_pass() && !eo_render::agents::people_depth_contact() },
             "rebuild_ms": t.elapsed().as_secs_f64() * 1e3,
         });
+        if !self.agents.errors.is_empty() {
+            out["errors"] = json!(self.agents.errors);
+        }
         if lock {
             // every instance's place, turn, clip and stride: two runs' people are in one pose or they are not.
             out["pose_digest"] = json!(digest(bytemuck::cast_slice::<GpuAgent, u8>(&snap)));
@@ -1073,7 +1109,7 @@ impl Io<'_> {
     fn feed_step(&mut self, focus: [f64; 3]) -> bool {
         let t = Instant::now();
         while !self.agents.feed_caught_up() {
-            if t.elapsed().as_secs_f64() > LOCK_FEED_WAIT_S {
+            if self.agents.startup_failed() || t.elapsed().as_secs_f64() > LOCK_FEED_WAIT_S || self.remaining(LOCK_FEED_WAIT_S) == 0.0 {
                 return false;
             }
             std::thread::sleep(std::time::Duration::from_micros(200));
@@ -1113,6 +1149,7 @@ impl Io<'_> {
         self.models.set_camera(away);
         let mut pumps = 0;
         while !(self.packs_empty() && self.packs_idle()) && pumps < LOCK_FLUSH_PUMPS_MAX {
+            self.check_deadline()?;
             let _ = self.models.pump(self.ctx, self.renderer, self.world, away)?;
             std::thread::sleep(std::time::Duration::from_millis(1));
             pumps += 1;
@@ -1126,6 +1163,9 @@ impl Io<'_> {
         let mut last: Vec<GpuAgent> = vec![];
         let mut same = 0;
         for _ in 0..400 {
+            if self.agents.startup_failed() || self.remaining(4.0) == 0.0 {
+                return;
+            }
             self.agents.pump(self.ctx, self.renderer, focus, 0.0);
             std::thread::sleep(std::time::Duration::from_millis(10));
             let now = self.agents.snapshot();
@@ -1156,18 +1196,24 @@ impl Io<'_> {
         // order (in view first, then nearest), whatever the shot before left.
         let decal_busy = self.models.street.as_ref().map(|s| s.stats.decal_slot_busy);
         let flush = if capture_lock() { Some(self.flush_packs(cam)?) } else { None };
-        let mut a = settle_p(self.ctx, self.renderer, self.world, self.models, Some(&mut *self.props), cam, timeout_s)?;
+        let remaining = self.remaining(timeout_s);
+        let mut a = settle_p(self.ctx, self.renderer, self.world, self.models, Some(&mut *self.props), cam, remaining)?;
+        self.check_deadline()?;
         // what an earlier shot's camera left resident (kit packs and models
         // no longer wanted here, evicted a few a pump) goes before the frame
         // converges, so a shot draws what this camera alone streams in, not
         // what the shot before it happened to leave (the convergence draws do not pump).
         let mut pumps = 0;
         while self.models.stale() > 0 && pumps < STALE_PUMPS_MAX {
-            a += settle_p(self.ctx, self.renderer, self.world, self.models, Some(&mut *self.props), cam, timeout_s)?;
+            let remaining = self.remaining(timeout_s);
+            a += settle_p(self.ctx, self.renderer, self.world, self.models, Some(&mut *self.props), cam, remaining)?;
+            self.check_deadline()?;
             pumps += 1;
         }
         crate::props::sync_parked(self.ctx, self.renderer, self.props, self.agents, cam);
-        let b = settle_p(self.ctx, self.renderer, self.world, self.models, Some(&mut *self.props), cam, timeout_s)?;
+        let remaining = self.remaining(timeout_s);
+        let b = settle_p(self.ctx, self.renderer, self.world, self.models, Some(&mut *self.props), cam, remaining)?;
+        self.check_deadline()?;
         // (`--capture-lock`) "settled" counts a pack deferred for space as done, and an eviction
         // can free room that a deferred pack is then asked into: the list must have stopped moving.
         let mut held = None;
@@ -1175,7 +1221,9 @@ impl Io<'_> {
             let mut state = self.pack_state();
             let (mut same, mut rounds, mut changes) = (0, 0, 0);
             while same < LOCK_STABLE_ROUNDS && rounds < LOCK_ROUNDS_MAX {
-                a += settle_p(self.ctx, self.renderer, self.world, self.models, Some(&mut *self.props), cam, timeout_s)?;
+                let remaining = self.remaining(timeout_s);
+                a += settle_p(self.ctx, self.renderer, self.world, self.models, Some(&mut *self.props), cam, remaining)?;
+                self.check_deadline()?;
                 let now = self.pack_state();
                 if now == state {
                     same += 1;
@@ -1244,6 +1292,7 @@ impl Io<'_> {
             let smoke = (self.args.shader_lab && self.args.lab_smoke).then(||
                 eo_render::lab_smoke::Smoke::new(&self.ctx.device, self.color.format(), &self.targets.depth, self.args.msaa));
             let img = loop {
+                self.check_deadline()?;
                 for _ in 0..TAA_STEP {
                     draw(self.ctx, self.renderer, self.attach, self.resolve, &self.targets.depth, cam);
                     frames += 1;
@@ -1828,6 +1877,7 @@ fn take_still(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
     // each shot meters afresh (its clock is stopped: an exposure carried from the last shot never adapts).
     io.renderer.look.sky.snap_adaptation();
     let agents = io.place_agents(shot.focus);
+    io.check_deadline()?;
     let custom_sim_time = shot.info.get("input").and_then(|i| i.get("agent_sim_time_s")).and_then(Value::as_f64);
     io.agents.rail_view_time = custom_sim_time;
     if let Some(t_s) = custom_sim_time {
@@ -2184,6 +2234,11 @@ fn stage_subject(io: &mut Io, spec_name: &str, shot: &mut Shot) {
 }
 
 pub fn run(io: &mut Io, mode: Mode, dir: &Path) -> Result<()> {
+    run_selected(io, mode, dir, None, None)
+}
+
+pub(crate) fn run_selected(io: &mut Io, mode: Mode, dir: &Path, selected: Option<&Spec>, deadline: Option<Instant>) -> Result<()> {
+    let _deadline = CaptureDeadline::new(deadline);
     std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     // A still must not depend on how long anything ran: the water's clock is fixed, its FFT runs every frame.
     if let Some(w) = io.renderer.water.get() {
@@ -2193,12 +2248,16 @@ pub fn run(io: &mut Io, mode: Mode, dir: &Path) -> Result<()> {
     let timeout = arg_f64("--settle-timeout")?.unwrap_or(600.0);
     let r = match mode {
         Mode::File(path) => {
-            let specs = load_specs(&path)?;
+            let specs = match selected {
+                Some(spec) => vec![spec.clone()],
+                None => load_specs(&path)?,
+            };
             let gf = GeoFrame::of_city(&io.world.city.meta);
             let common = common_json(io, "shots");
             let (aspect, far) = (io.aspect(), file_far(io.args));
             let mut n = 0;
             for spec in specs.iter().filter(|s| wanted(&s.name)) {
+                io.check_deadline()?;
                 let mut shot = resolve(spec, io.world, &gf, io.args, aspect, far);
                 shot.info.insert("shots_file".into(), json!(path.display().to_string()));
                 stage_subject(io, &spec.name, &mut shot);
@@ -2222,9 +2281,10 @@ pub fn run(io: &mut Io, mode: Mode, dir: &Path) -> Result<()> {
                 shot.info.insert("transport_fast".into(), json!(eo_render::transport::fast()));
                 let result = shoot(io, &common, &shot, dir, timeout);
                 io.renderer.look.set_transport_selection(Default::default());
-                result?;
                 eo_render::deck_rooms::set_player(None);
                 io.agents.hide_near.clear();
+                io.agents.extras.clear();
+                result?;
                 n += 1;
             }
             println!("shots: {n} shots in {}", dir.display());
@@ -2252,6 +2312,17 @@ mod tests {
     use eo_data::groundscale;
     use eo_data::roof_colours::PlanFrame;
     use eo_landmarks::data::LandmarksJs;
+
+    #[test]
+    fn live_capture_deadline_is_released_when_the_capture_returns() {
+        assert_eq!(CAPTURE_DEADLINE.get(), None);
+        let deadline = Instant::now();
+        {
+            let _scope = CaptureDeadline(CAPTURE_DEADLINE.replace(Some(deadline)));
+            assert_eq!(CAPTURE_DEADLINE.get(), Some(deadline));
+        }
+        assert_eq!(CAPTURE_DEADLINE.get(), None);
+    }
 
     /// (`--capture-lock`) Off unless asked for: the test binary's arguments carry no such switch.
     #[test]

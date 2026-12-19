@@ -777,11 +777,15 @@ impl Network {
         cache: Option<&Path>,
         ground: Ground,
         files: &std::collections::BTreeMap<String, std::path::PathBuf>,
-    ) -> Result<Self> {
+    ) -> Result<(Option<Self>, Option<String>)> {
         let (datum, wells) =
             crate::subway_life::rail_station().context("missing Embarcadero rail datum")?;
         let data = routes()?;
-        let models = rail::install_replacing(lib, root, cache, !switch("trains-cache"), files)?;
+        let models = match rail::install_replacing(lib, root, cache, !switch("trains-cache"), files) {
+            Ok(models) => models,
+            Err(error) if files.is_empty() => return Ok((None, Some(format!("train service unavailable: {error:#}")))),
+            Err(error) => return Err(error),
+        };
         let mut network = Self::from_routes(
             lib,
             ground,
@@ -797,7 +801,7 @@ impl Network {
         if switch("rail-entrances") {
             network.place_entrances(&wells)?;
         }
-        Ok(network)
+        Ok((Some(network), None))
     }
 
     // Use the same mouths, bearings and top landings as the playable

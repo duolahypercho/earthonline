@@ -931,6 +931,8 @@ def stale(home, shaders, code=False):
             dirs = [Path(job[s]["dir"]) for s in ("base", "new") if job[s].get("dir")]
             hit = sorted(s for s in shaders if any((d / s).is_file() for d in dirs))
             hit += ["Rust code"] * (code and any(job[s].get("code") for s in ("base", "new")))
+            if job.get("capture_partial") and (shaders or code):
+                hit.append("starting capture revision")
             if job["name"].startswith("sync-"):
                 hit.append("shared generation")
             if not hit:

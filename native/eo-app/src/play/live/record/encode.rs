@@ -3,7 +3,8 @@
 use super::*;
 use std::fs;
 use std::os::unix::fs::DirBuilderExt;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Mutex, atomic::{AtomicBool, Ordering}};
 
 pub(super) enum Packet {
     Frame(u32, frame::Readback),
@@ -14,6 +15,52 @@ pub(super) struct Encoder {
     pub input: mpsc::Sender<Packet>,
     pub recycled: mpsc::Receiver<wgpu::Buffer>,
     pub result: mpsc::Receiver<Result<()>>,
+    pub process: Arc<EncodingProcess>,
+}
+
+/// The render thread can cancel the exact encoder even if its worker is
+/// blocked writing a frame. Keep the Child handle until it is reaped.
+#[derive(Default)]
+pub(super) struct EncodingProcess {
+    child: Mutex<Option<Child>>,
+    cancelled: AtomicBool,
+}
+
+impl EncodingProcess {
+    fn register(&self, mut child: Child) -> Result<()> {
+        let mut slot = self.child.lock().map_err(|_| anyhow::anyhow!("encoder process lock"))?;
+        if self.cancelled.load(Ordering::Acquire) {
+            drop(slot);
+            let _ = child.kill();
+            let _ = child.wait();
+            anyhow::bail!("recording cancelled before encoding started");
+        }
+        *slot = Some(child);
+        Ok(())
+    }
+
+    pub(super) fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        if let Ok(mut slot) = self.child.lock() {
+            if let Some(child) = slot.as_mut() {
+                let _ = child.kill();
+            }
+        }
+    }
+
+    fn wait(&self) -> Result<ExitStatus> {
+        loop {
+            {
+                let mut slot = self.child.lock().map_err(|_| anyhow::anyhow!("encoder process lock"))?;
+                let child = slot.as_mut().context("missing recording encoder")?;
+                if let Some(status) = child.try_wait()? {
+                    slot.take();
+                    return Ok(status);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 }
 
 impl Encoder {
@@ -23,11 +70,13 @@ impl Encoder {
         let (input, packets) = mpsc::channel();
         let (buffers, recycled) = mpsc::channel();
         let (done, result) = mpsc::channel();
+        let process = Arc::new(EncodingProcess::default());
+        let worker_process = process.clone();
         std::thread::Builder::new()
             .name("earth-record".into())
             .spawn(move || {
                 let partial = path.with_extension("partial");
-                let outcome = write(&partial, width, height, bgra, packets, buffers)
+                let outcome = write(&partial, width, height, bgra, packets, buffers, &worker_process)
                     .and_then(|()| Ok(fs::rename(&partial, &path)?));
                 if outcome.is_err() {
                     let _ = fs::remove_file(partial);
@@ -38,6 +87,7 @@ impl Encoder {
             input,
             recycled,
             result,
+            process,
         })
     }
 }
@@ -49,6 +99,7 @@ fn write(
     bgra: bool,
     packets: mpsc::Receiver<Packet>,
     buffers: mpsc::Sender<wgpu::Buffer>,
+    process: &EncodingProcess,
 ) -> Result<()> {
     let dir = path.parent().context("no recording directory")?;
     fs::DirBuilder::new()
@@ -105,8 +156,9 @@ fn write(
         .stderr(Stdio::inherit())
         .spawn()
         .context("start FFmpeg with libx264 (set EO_FFMPEG on the game host)")?;
+    let mut pipe = child.stdin.take().context("no FFmpeg input")?;
+    process.register(child)?;
     let result = (|| -> Result<()> {
-        let mut pipe = child.stdin.take().context("no FFmpeg input")?;
         // The next timestamp determines how many 60 Hz slots the last
         // image occupies. Frame-step mode always sends consecutive slots.
         let mut previous: Option<(u32, frame::Readback)> = None;
@@ -135,10 +187,11 @@ fn write(
             }
         }
     })();
+    drop(pipe);
     if result.is_err() {
-        let _ = child.kill();
+        process.cancel();
     }
-    let code = child.wait()?;
+    let code = process.wait()?;
     result?;
     ensure!(
         code.success() && path.metadata()?.len() > 0,

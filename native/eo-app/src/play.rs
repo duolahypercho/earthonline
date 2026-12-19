@@ -4341,6 +4341,7 @@ mod window {
         grabbed: Option<(std::path::PathBuf, [f32; 4])>,
         looking: bool,
         last: Instant,
+        last_local_input: Instant,
         location_notice: Option<(Instant, String)>,
         fps_frames: u32,
         fps_t: Instant,
@@ -4545,6 +4546,7 @@ mod window {
             grabbed: None,
             looking: false,
             last: Instant::now(),
+            last_local_input: Instant::now(),
             location_notice: None,
             water_state: water::WaterState::default(),
             liquid_impulses: Vec::with_capacity(eo_render::liquid::MAX_IMPULSES),
@@ -5699,7 +5701,8 @@ mod window {
                     #[cfg(unix)]
                     if let Some(s) = &mut self.live { s.recording_interrupted(); }
                     g.surface.configure(&g.ctx.device, &g.config);
-                    if g.run_ab(&self.world, &self.args, &cam, false, &self.cw) { self.last = Instant::now(); } // (a covered window still serves A/B jobs)
+                    let local_input = !self.raw.held.is_empty() || self.last_local_input.elapsed().as_secs_f64() < 2.0;
+                    if g.run_ab(&self.world, &self.args, &cam, local_input, &self.cw) { self.last = Instant::now(); } // (a covered window still serves A/B jobs)
                     return;
                 }
             };
@@ -6103,7 +6106,8 @@ mod window {
             let recording = self.live.as_ref().is_some_and(|s| s.recording_now());
             #[cfg(not(unix))]
             let recording = false;
-            if !photo_on && g.run_ab(&self.world, &self.args, &cam, recording, &self.cw) {
+            let local_input = !self.raw.held.is_empty() || self.last_local_input.elapsed().as_secs_f64() < 2.0;
+            if !photo_on && g.run_ab(&self.world, &self.args, &cam, recording || local_input, &self.cw) {
                 // the job's wall time is not the game's: no jump, no hitch logged as play's.
                 self.last = Instant::now();
                 self.fps_t = Instant::now();
@@ -6453,6 +6457,9 @@ mod window {
         }
 
         fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+            if matches!(&event, WindowEvent::Focused(true) | WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. }) {
+                self.last_local_input = Instant::now();
+            }
             match event {
                 WindowEvent::CloseRequested => el.exit(),
                 WindowEvent::Resized(s) => {
@@ -6471,6 +6478,7 @@ mod window {
                     self.set_looking(false);
                 }
                 WindowEvent::CursorMoved { position, .. } if self.paused || self.clipper_kiosk_open => {
+                    self.last_local_input = Instant::now();
                     let p = [position.x as f32, position.y as f32];
                     self.cursor = p;
                     if self.ui_mouse_down {
@@ -6558,6 +6566,7 @@ mod window {
         fn device_event(&mut self, _el: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
             if let DeviceEvent::MouseMotion { delta } = event {
                 if self.looking {
+                    self.last_local_input = Instant::now();
                     self.raw.mouse_dx += delta.0;
                     self.raw.mouse_dy += delta.1;
                 }

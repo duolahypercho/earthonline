@@ -49,8 +49,10 @@ const MAX_SETS: usize = 8;
 const LIVE_SIZE: (u32, u32) = (1920, 1080);
 /// How long a job waits for a view to load, s: the bench's, and the shared game's (others wait behind it).
 const SETTLE_S: (f64, f64) = (600.0, 90.0);
-/// The longest a job may hold the shared live game, s (a clip or shots file may finish past it).
-const LIVE_JOB_S: f64 = 300.0;
+/// The time budget for one turn in the shared game.
+const LIVE_JOB_S: f64 = 60.0;
+const LIVE_STILL_S: u64 = 30;
+const LIVE_STILL_YIELD_MS: u128 = 1000;
 /// The smallest change of a frame worth a verdict: a share of the frame, and ms.
 const FLOOR: (f64, f64) = (0.01, 0.1);
 /// The same of one pass, ms.
@@ -202,6 +204,141 @@ struct Job {
     keep_new: bool,
 }
 
+enum LiveWork {
+    Timing(usize),
+    Capture(usize),
+    Clip(&'static str),
+    Shot(super::shots::Spec, &'static str),
+    Promote,
+}
+
+/// Live jobs yield after a timed path, a matched view, a still or one clip
+/// side. A continuation keeps the job's camera and inputs and joins the tail.
+struct LiveBatch {
+    job: Job,
+    turns: Vec<LiveWork>,
+    world_s: f64,
+    next: usize,
+    started: Instant,
+    report: Option<Value>,
+    slices: Vec<Value>,
+}
+
+impl LiveBatch {
+    fn new(job: Job, world_s: f64) -> Result<Self> {
+        let mut turns = vec![];
+        if job.timing {
+            turns.extend((0..job.segments.len()).map(LiveWork::Timing));
+        }
+        turns.extend((0..job.captures.len()).map(LiveWork::Capture));
+        if job.clip.is_some() {
+            turns.extend([LiveWork::Clip("base"), LiveWork::Clip("new")]);
+        }
+        if let Some(path) = &job.shots {
+            let specs: Vec<_> = super::shots::load_specs(path)?.into_iter().filter(|s| super::shots::wanted(&s.name)).collect();
+            anyhow::ensure!(!specs.is_empty(), "no shot selected in {}", path.display());
+            for spec in specs {
+                turns.extend([LiveWork::Shot(spec.clone(), "base"), LiveWork::Shot(spec, "new")]);
+            }
+        }
+        if turns.is_empty() {
+            turns.push(LiveWork::Promote);
+        }
+        Ok(Self { job, turns, world_s, next: 0, started: Instant::now(), report: None, slices: vec![] })
+    }
+
+    fn current(&self) -> &LiveWork {
+        &self.turns[self.next]
+    }
+
+    fn last(&self) -> bool {
+        self.next + 1 == self.turns.len()
+    }
+
+    fn record(&mut self, mut slice: Value) {
+        let mut entry = match self.current() {
+            LiveWork::Timing(index) => json!({ "timing_index": index }),
+            LiveWork::Capture(index) => json!({ "capture_index": index }),
+            LiveWork::Clip(side) => json!({ "clip_side": side }),
+            LiveWork::Shot(spec, side) => json!({ "shot": spec.name, "side": side }),
+            LiveWork::Promote => json!({ "promote": true }),
+        };
+        entry["report"] = slice.clone();
+        self.slices.push(entry);
+        if let Some(report) = &mut self.report {
+            for key in ["captures", "clips_and_shots", "still_loading", "objects_dropped", "asset_warnings", "overlay_files_not_rebuilt"] {
+                if let (Some(all), Some(values)) = (report[key].as_array_mut(), slice[key].as_array()) {
+                    for value in values {
+                        if !all.contains(value) {
+                            all.push(value.clone());
+                        }
+                    }
+                }
+            }
+            if let (Some(all), Some(new)) = (report["segments"].as_object_mut(), slice["segments"].as_object()) {
+                all.extend(new.clone());
+            }
+            if let (Some(a), Some(b)) = (report["untimed_frames"].as_u64(), slice["untimed_frames"].as_u64()) {
+                report["untimed_frames"] = json!(a + b);
+            }
+            if let (Some(a), Some(b)) = (report["gpu_wait_ms"].as_f64(), slice["gpu_wait_ms"].as_f64()) {
+                report["gpu_wait_ms"] = json!(a + b);
+            }
+            if let (Some(all), Some(unread)) = (report["toggles_nothing_reads"].as_array_mut(), slice["toggles_nothing_reads"].as_array()) {
+                all.retain(|toggle| unread.contains(toggle));
+            }
+            for side in ["base", "new"] {
+                if let (Some(all), Some(next)) = (report["code"].get_mut(side), slice["code"].get(side)) {
+                    if let (Some(called), Some(new_called)) = (all["called"].as_array_mut(), next["called"].as_array()) {
+                        for name in new_called {
+                            if !called.contains(name) {
+                                called.push(name.clone());
+                            }
+                        }
+                    }
+                    if let (Some(not_called), Some(new_not_called)) = (all["not_called"].as_array_mut(), next["not_called"].as_array()) {
+                        not_called.retain(|name| new_not_called.contains(name));
+                    }
+                }
+            }
+            report["keep_new"] = slice["keep_new"].take();
+        } else {
+            self.report = Some(slice);
+        }
+        self.next += 1;
+    }
+
+    fn finish(self) -> Value {
+        let mut report = self.report.expect("completed live turns have a report");
+        report["live_turns"] = json!(self.slices);
+        report["job_s"] = json!(self.started.elapsed().as_secs_f64());
+        report
+    }
+}
+
+enum Request {
+    Single(Job),
+    Batch(LiveBatch),
+}
+
+impl Request {
+    fn job(&self) -> &Job {
+        match self { Self::Single(job) => job, Self::Batch(batch) => &batch.job }
+    }
+
+    fn work(&self) -> Option<&LiveWork> {
+        match self { Self::Single(_) => None, Self::Batch(batch) => Some(batch.current()) }
+    }
+
+    fn first(&self) -> bool {
+        match self { Self::Single(_) => true, Self::Batch(batch) => batch.next == 0 }
+    }
+
+    fn last(&self) -> bool {
+        match self { Self::Single(_) => true, Self::Batch(batch) => batch.last() }
+    }
+}
+
 impl Job {
     fn parse(v: &Value, io: &Io) -> Result<Self> {
         let segs = io.segs;
@@ -326,6 +463,7 @@ struct Lab {
     dropped: std::collections::BTreeSet<String>,
     /// (the shared live game) when this job must have ended.
     deadline: Option<Instant>,
+    batches: std::collections::HashMap<PathBuf, LiveBatch>,
     /// (this job) the traffic was rebuilt from its seed: the live game gets its own back after.
     placed: bool,
     /// loads changed Rust code between two frames (eo-hot)
@@ -388,6 +526,10 @@ impl Lab {
         anyhow::ensure!(self.deadline.is_none_or(|d| Instant::now() < d), "the job held the game for {LIVE_JOB_S:.0} s: ask for fewer views, rounds or frames");
         Ok(())
     }
+
+    fn remaining_s(&self, limit: f64) -> f64 {
+        self.deadline.map_or(limit, |deadline| deadline.saturating_duration_since(Instant::now()).as_secs_f64().min(limit))
+    }
 }
 
 fn now_s() -> f64 {
@@ -399,6 +541,15 @@ fn write_json(path: &Path, v: &Value) -> Result<()> {
     std::fs::write(&tmp, serde_json::to_string_pretty(v)?)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
+}
+
+fn requeue_continuation(dir: &Path, running: &Path, name: &str) -> Result<PathBuf> {
+    let mut ticket: Value = serde_json::from_slice(&std::fs::read(running)?)?;
+    ticket["capture_partial"] = json!(true);
+    write_json(running, &ticket)?;
+    let next = dir.join("queue").join(format!("{:.6}-{name}.json", now_s()));
+    std::fs::rename(running, &next)?;
+    Ok(next)
 }
 
 impl Lab {
@@ -441,6 +592,7 @@ impl Lab {
             loading: Default::default(),
             dropped: Default::default(),
             deadline: None,
+            batches: Default::default(),
             placed: false,
             #[cfg(feature = "engine")]
             swaps: None,
@@ -577,6 +729,7 @@ impl Host {
             }
         }
         let mut files: Vec<_> = std::fs::read_dir(self.lab.dir.join("queue")).ok()?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
+        self.lab.batches.retain(|file, _| files.contains(file));
         files.sort();
         for file in files {
             let job: Option<Value> = std::fs::read_to_string(&file).ok().and_then(|s| serde_json::from_str(&s).ok());
@@ -695,7 +848,8 @@ impl Host {
     /// Between two frames: run the next job, if there is one. True when one ran.
     #[allow(clippy::too_many_arguments)]
     pub fn poll(&mut self, ctx: &GpuContext, renderer: &mut Renderer, world: &World, models: &mut ModelRuntime, props: &mut PropsRuntime, agents: &mut AgentRuntime, args: &Args, here: &Camera, #[cfg(eo_resident_host)] cw: &eo_player::world::CollisionWorld) -> bool {
-        if self.looked.elapsed().as_millis() < 100 {
+        let yield_ms = if self.lab.batches.is_empty() { 100 } else { LIVE_STILL_YIELD_MS };
+        if self.looked.elapsed().as_millis() < yield_ms {
             return false;
         }
         self.looked = Instant::now();
@@ -787,12 +941,10 @@ impl Host {
             io.agents.set_life_hour(was.0);
             io.agents.set_start_hour(was.0);
             io.agents.restart_sim(world, focus, io.agents.opts.density);
-            let t = Instant::now();
-            while !io.agents.ready() && t.elapsed().as_secs_f64() < 60.0 {
-                io.agents.pump(ctx, io.renderer, focus, 0.0);
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
+            // The normal live frames pump the new population. They can resume
+            // while it loads, and the next A/B slice waits in the queue.
         }
+        self.looked = Instant::now();
         true
     }
 }
@@ -905,20 +1057,33 @@ fn serve(io: &mut Io, lab: &mut Lab, file: &Path) -> Result<bool> {
     // a job that cannot be read is answered under the name its client waits for (a file name's `<time>-<name>` without one).
     let stem = file.file_stem().unwrap().to_string_lossy().to_string();
     let stem = raw.as_ref().ok().and_then(|v| v.get("name")).and_then(Value::as_str).filter(|n| plain_name(n)).map(str::to_string).unwrap_or(stem);
-    let parsed = raw.and_then(|v| Job::parse(&v, io));
+    let parsed = raw.and_then(|v| {
+        if let Some(batch) = lab.batches.remove(file) {
+            return Ok(Request::Batch(batch));
+        }
+        let job = Job::parse(&v, io)?;
+        if io.here.is_some() { Ok(Request::Batch(LiveBatch::new(job, io.world_s)?)) }
+        else { Ok(Request::Single(job)) }
+    });
     let (name, exit_after, outcome) = match parsed {
         Err(e) => (stem, false, Err(e)),
-        Ok(job) => {
+        Ok(request) => {
+            if let Request::Batch(batch) = &request {
+                io.world_s = batch.world_s;
+            }
+            let job = request.job();
             lab.status("running", Some(&job.name));
             eprintln!("lab: job {} ({}) started", job.name, job.track);
             let out = dir.join("out").join(&job.name);
-            let _ = std::fs::remove_dir_all(&out);
+            if request.first() {
+                let _ = std::fs::remove_dir_all(&out);
+            }
             std::fs::create_dir_all(&out)?;
             eo_render::lab::take_asked();
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_job(io, lab, &job, &out)))
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_job(io, lab, job, &out, request.work())))
                 .unwrap_or_else(|p| Err(anyhow!("panic: {}", p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default())));
             // the engine's own assets, and the GPU turn back between jobs, whatever happened.
-            let keep = job.keep_new.then_some(&job.new.cars).filter(|_| r.is_ok());
+            let keep = (job.keep_new && request.last() && r.is_ok()).then_some(&job.new.cars);
             let restored = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let cars = lab.libraries.end(io.renderer, io.agents, keep);
                 lab.assets.end(io.ctx, io.renderer).and(cars)
@@ -939,7 +1104,23 @@ fn serve(io: &mut Io, lab: &mut Lab, file: &Path) -> Result<bool> {
                 Ok(()) => r,
                 Err(e) => r.and_then(|_| Err(anyhow!("the engine's own assets were not put back: {e:#}"))),
             };
-            (job.name.clone(), job.exit_after, r)
+            let name = job.name.clone();
+            let exit_after = job.exit_after;
+            let r = match (r, request) {
+                (Ok(slice), Request::Batch(mut batch)) => {
+                    let last = batch.last();
+                    batch.record(slice);
+                    if !last {
+                        let next = requeue_continuation(&dir, &running, &name)?;
+                        lab.batches.insert(next, batch);
+                        lab.status("idle", None);
+                        return Ok(false);
+                    }
+                    Ok(batch.finish())
+                }
+                (r, _) => r,
+            };
+            (name, exit_after, r)
         }
     };
     let out = dir.join("out").join(&name);
@@ -964,7 +1145,7 @@ fn serve(io: &mut Io, lab: &mut Lab, file: &Path) -> Result<bool> {
         }
     };
     let mut result = result;
-    result["wall_s"] = json!(t.elapsed().as_secs_f64());
+    result["wall_s"] = if result.get("live_turns").is_some() { result["job_s"].clone() } else { json!(t.elapsed().as_secs_f64()) };
     result["finished"] = json!(now_s());
     write_json(&out.join("result.json"), &result)?;
     let _ = std::fs::rename(&running, dir.join(if ok { "done" } else { "failed" }).join(running.file_name().unwrap()));
@@ -1117,13 +1298,13 @@ impl PathRun {
     }
 }
 
-fn time_path(io: &mut Io, seg: &Segment, job: &Job) -> Result<PathRun> {
+fn time_path(io: &mut Io, seg: &Segment, job: &Job, lab: &Lab) -> Result<PathRun> {
     let (warmup, frames, in_flight) = (job.warmup, job.frames, job.in_flight);
     let ctx = io.ctx;
     let path_frames = warmup + frames;
     let sky_restore = super::sky_shots::enter(io.renderer, io.args, seg.name);
     let start_cam = (seg.camera)(0, path_frames);
-    let limit = io.settle_s();
+    let limit = lab.remaining_s(io.settle_s());
     let late = super::settle_p(ctx, io.renderer, io.world, io.models, Some(&mut *io.props), &start_cam, limit)? >= limit * 1e3; // (ms)
     let path_t0 = super::view_bench::clock();
     // every run starts at one frame of the passes' own rounds (dither, staggered updates).
@@ -1142,6 +1323,11 @@ fn time_path(io: &mut Io, seg: &Segment, job: &Job) -> Result<PathRun> {
     let mut subs: Vec<wgpu::SubmissionIndex> = Vec::with_capacity(path_frames);
     let mut cpu = Vec::with_capacity(path_frames);
     for i in 0..path_frames {
+        if let Err(error) = lab.in_time() {
+            io.renderer.set_lighting_timestamps(None);
+            super::sky_shots::leave(io.renderer, sky_restore);
+            return Err(error);
+        }
         if i >= in_flight {
             ctx.device.poll(wgpu::PollType::Wait { submission_index: Some(subs[i - in_flight].clone()), timeout: None }).map_err(|e| anyhow!("{e}"))?;
         }
@@ -1275,20 +1461,23 @@ fn overflows(r: &Renderer) -> u64 {
 /// come after the stream-in: they seed their rays by the frames they have drawn, and
 /// the stream-in draws as many as its wall time allows.
 fn capture_side(io: &mut Io, lab: &mut Lab, side: &Side, cam: &Camera, frames: usize, png: &Path, place: Option<[f64; 3]>) -> Result<(Vec<u8>, Option<eo_render::scene_light::SceneLight>, f64)> {
+    lab.in_time()?;
     apply_side(io, lab, side, false)?;
     let ctx = io.ctx;
-    let limit = io.settle_s();
+    let limit = lab.remaining_s(io.settle_s());
     if super::settle_p(ctx, io.renderer, io.world, io.models, Some(&mut *io.props), cam, limit)? >= limit * 1e3 {
         lab.loading.insert(png.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default());
     }
     if let Some(f) = place {
         place_agents(io, f);
     }
+    lab.in_time()?;
     hold_traffic(io, cam);
     // A draw list whose count outgrew its bound leaves objects out for a frame or more (the reflection
     // probe's mostly): a picture drawn over one is drawn again, with the bounds grown.
     let mut tries = 0;
     let (frame, rebuild_ms) = loop {
+        lab.in_time()?;
         let (rebuild_ms, _) = apply_side(io, lab, side, true)?;
         let r: &Renderer = io.renderer;
         let before = overflows(r);
@@ -1300,6 +1489,7 @@ fn capture_side(io: &mut Io, lab: &mut Lab, side: &Side, cam: &Camera, frames: u
         r.lab_restart_frames();
         super::view_bench::set_clock(0.0);
         for _ in 0..frames {
+            lab.in_time()?;
             if let Some(w) = r.water.get() {
                 w.set_time(0.0);
             }
@@ -1514,6 +1704,7 @@ fn local_change(w: usize, h: usize, base: &[u8], base2: &[u8], new: &[u8]) -> Va
 fn capture(io: &mut Io, lab: &mut Lab, job: &Job, ci: usize, c: &Cap, out: &Path) -> Result<Value> {
     let segs = io.segs;
     lab.in_time()?;
+    let _deadline = super::shots::CaptureDeadline::new(lab.deadline);
     let f = c.frame;
     let seg_name = job.seg(segs, c.seg).name;
     lab.placed |= c.place_agents;
@@ -1536,7 +1727,7 @@ fn capture(io: &mut Io, lab: &mut Lab, job: &Job, ci: usize, c: &Cap, out: &Path
     }))
 }
 
-fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path) -> Result<Value> {
+fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path, selected: Option<&LiveWork>) -> Result<Value> {
     let t = Instant::now();
     let segs = io.segs;
     lab.loading.clear();
@@ -1600,17 +1791,18 @@ fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path) -> Result<Value> {
     let mut untimed = 0;
     let mut series: Vec<Vec<Value>> = job.segments.iter().map(|_| vec![]).collect();
     let mut captures: Vec<Option<Value>> = job.captures.iter().map(|_| None).collect();
+    let timing = |index| job.timing && selected.is_none_or(|work| matches!(work, LiveWork::Timing(i) if *i == index));
     // one view is timed and drawn before the next: moving to a view streams it in.
     for (si, &s) in job.segments.iter().enumerate() {
         let seg = job.seg(segs, s);
-        if job.timing {
+        if timing(si) {
             // the first run of a view is the odd one out (clocks ramping, caches filling): not counted.
             lab.status("running", Some(&format!("{} {} loading", job.name, seg.name)));
             apply_side(io, lab, &job.base, false)?;
-            time_path(io, seg, job)?;
+            time_path(io, seg, job, lab)?;
             hold_traffic(io, &(seg.camera)(0, job.warmup + job.frames));
         }
-        for round in 0..if job.timing { job.rounds } else { 0 } {
+        for round in 0..if timing(si) { job.rounds } else { 0 } {
             // each round turns the order round, so neither side always goes first.
             for new_side in [false, true, true, false].map(|n| n != (round % 2 == 1)) {
                 lab.in_time()?;
@@ -1621,7 +1813,7 @@ fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path) -> Result<Value> {
                     rebuilds.push(json!({ "side": if new_side { "new" } else { "base" }, "ms": r3(ms), "passes": rebuilt }));
                 }
                 lab.status("running", Some(&format!("{} {} round {round} {}", job.name, seg.name, if new_side { "new" } else { "base" })));
-                let run = time_path(io, seg, job)?;
+                let run = time_path(io, seg, job, lab)?;
                 untimed += run.untimed;
                 if run.late_loading {
                     lab.loading.insert(seg.name.to_string());
@@ -1631,12 +1823,12 @@ fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path) -> Result<Value> {
                 if new_side { runs[si].1.push(m) } else { runs[si].0.push(m) }
             }
         }
-        for (ci, c) in job.captures.iter().enumerate().filter(|(_, c)| c.seg == s) {
+        for (ci, c) in job.captures.iter().enumerate().filter(|(_, c)| selected.is_none() && c.seg == s) {
             captures[ci] = Some(capture(io, lab, job, ci, c, out)?);
         }
     }
     for (ci, c) in job.captures.iter().enumerate() {
-        if captures[ci].is_none() {
+        if captures[ci].is_none() && selected.is_none_or(|work| matches!(work, LiveWork::Capture(i) if *i == ci)) {
             captures[ci] = Some(capture(io, lab, job, ci, c, out)?);
         }
     }
@@ -1644,7 +1836,7 @@ fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path) -> Result<Value> {
     let span_names: Vec<&str> = eo_render::lighting::PASSES.iter().map(|s| s.0).collect();
     let canary = |m: &Med| SERIAL.iter().zip(&m.0).filter(|((n, _), _)| *n == "sky_bloom" || *n == "ao").map(|(_, v)| v).sum::<f64>();
     let mut segments = serde_json::Map::new();
-    for (si, &s) in job.segments.iter().enumerate().filter(|_| job.timing) {
+    for (si, &s) in job.segments.iter().enumerate().filter(|(i, _)| timing(*i)) {
         let (b, n) = &runs[si];
         let pick = |v: &[Med], f: fn(&Med) -> Vec<f64>| v.iter().map(f).collect::<Vec<_>>();
         let frame_b: Vec<Vec<f64>> = b.iter().map(|m| vec![m.3]).collect();
@@ -1663,18 +1855,32 @@ fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path) -> Result<Value> {
         }));
     }
     // whole clips and shots files, a side at a time (the traffic rebuilt from its seed for each).
-    let clip = job.clip.as_ref().map(|c| clip_file(io, job, c, out)).transpose()?;
+    let clip = job.clip.as_ref().filter(|_| selected.is_none_or(|work| matches!(work, LiveWork::Clip(_)))).map(|c| {
+        let generated = out.join("clip.json");
+        if c.get("file").is_none() && generated.is_file() { Ok(generated) }
+        else { clip_file(io, job, c, out) }
+    }).transpose()?;
     let mut evidence = vec![];
-    for (kind, file) in [("clip", clip), ("shots", job.shots.clone())] {
+    let shots = job.shots.clone().filter(|_| selected.is_none_or(|work| matches!(work, LiveWork::Shot(..))));
+    for (kind, file) in [("clip", clip), ("shots", shots)] {
         let Some(file) = file else { continue };
         lab.in_time()?;
-        lab.placed = true;
         for (tag, side) in [("base", &job.base), ("new", &job.new)] {
-            lab.status("running", Some(&format!("{} {kind} {tag}", job.name)));
+            let spec = match selected {
+                None => None,
+                Some(LiveWork::Shot(spec, wanted)) if kind == "shots" && *wanted == tag => Some(spec),
+                Some(LiveWork::Clip(wanted)) if kind == "clip" && *wanted == tag => None,
+                Some(_) => continue,
+            };
+            lab.placed = true;
+            lab.in_time()?;
+            let name = spec.map_or("", |spec| spec.name.as_str());
+            lab.status("running", Some(&format!("{} {kind} {tag} {name}", job.name)));
             apply_side(io, lab, side, true)?;
             let dir = out.join(format!("{kind}-{tag}"));
             let mode = if kind == "clip" { super::shots::Mode::Clip(file.clone()) } else { super::shots::Mode::File(file.clone()) };
-            super::shots::run(&mut shots_io(io), mode, &dir)?;
+            let deadline = lab.deadline.map(|deadline| if kind == "shots" { deadline.min(Instant::now() + std::time::Duration::from_secs(LIVE_STILL_S)) } else { deadline });
+            super::shots::run_selected(&mut shots_io(io), mode, &dir, spec, deadline)?;
             evidence.push(json!({ "kind": kind, "side": tag, "dir": dir }));
         }
     }
@@ -1704,7 +1910,7 @@ fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path) -> Result<Value> {
         "asset_warnings": swapped.warnings, "assets_swapped": lab.assets.report(), "agent_sets": lab.libraries.report(), "keep_new": job.keep_new,
         "how_to_read": "gpu_serial_ms and late_to_water_serial_ms are serial shares (end minus the previous pass's end): trust these. lighting_passes_ms_OVERLAPPING_spans are begin..end spans that overlap (a render pass's begin is its vertex stage): orientation only. A run's value is the mean of its frames without the top and bottom tenth; base/new are means over runs; proves_ms is the smallest change these runs can prove, clear says the delta is past it. canary over ~1.5 ms means other GPU work ran beside the job. Captures: null_base_vs_base is this job's floor; new_vs_base must be inside it for class A.",
         "segments": segments,
-        "captures": captures,
+        "captures": captures.into_iter().flatten().collect::<Vec<_>>(),
         "phase": 2,
         "memory": {
             "start": mem0,
@@ -1718,6 +1924,50 @@ fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resumed_live_job_goes_to_the_tail_of_the_queue() {
+        let dir = std::env::temp_dir().join(format!("eo-live-tail-{}-{}", std::process::id(), now_s()));
+        let lab = Lab::new(&dir).unwrap();
+        let running = dir.join("running/0-first.json");
+        let next_user = dir.join("queue/1-second.json");
+        write_json(&running, &json!({ "name": "first" })).unwrap();
+        write_json(&next_user, &json!({ "name": "second" })).unwrap();
+        let resumed = requeue_continuation(&dir, &running, "first").unwrap();
+        assert_eq!(lab.next().unwrap(), Some(next_user));
+        assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(resumed).unwrap()).unwrap()["capture_partial"], true);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn live_shots_yield_between_matched_images_and_keep_both_sides() {
+        let specs = super::super::shots::parse_specs(&json!([
+            { "name": "first", "eye": [0, 5, 0], "look_at": [5, 5, 0] },
+            { "name": "second", "eye": [0, 8, 0], "look_at": [5, 8, 0] }
+        ])).unwrap();
+        let job = Job {
+            name: "test".into(), track: String::new(), base: Side::default(), new: Side::default(), segments: vec![],
+            frames: 32, warmup: 10, rounds: 2, captures: vec![], capture_frames: 48, exit_after: false, allow_ignored: false,
+            in_flight: 2, held: vec![], timing: false, clip: None, shots: None, keep_new: false,
+        };
+        let turns = specs.into_iter().flat_map(|spec| [LiveWork::Shot(spec.clone(), "base"), LiveWork::Shot(spec, "new")]).collect();
+        let mut batch = LiveBatch { job, turns, world_s: 0.0, next: 0, started: Instant::now(), report: None, slices: vec![] };
+        let expected = [("first", "base"), ("first", "new"), ("second", "base"), ("second", "new")];
+        for (index, (name, side)) in expected.into_iter().enumerate() {
+            let LiveWork::Shot(spec, current_side) = batch.current() else { panic!("expected still") };
+            assert_eq!((spec.name.as_str(), *current_side), (name, side));
+            assert_eq!(batch.last(), index == expected.len() - 1);
+            batch.record(json!({
+                "clips_and_shots": [{ "kind": "shots", "side": side, "dir": format!("shots-{side}") }],
+                "toggles_nothing_reads": if index == 0 { vec!["used_later", "unused"] } else { vec!["unused"] },
+                "keep_new": false,
+            }));
+        }
+        let report = batch.finish();
+        assert_eq!(report["clips_and_shots"].as_array().unwrap().len(), 2);
+        assert_eq!(report["live_turns"].as_array().unwrap().len(), 4);
+        assert_eq!(report["toggles_nothing_reads"], json!(["unused"]));
+    }
 
     #[test]
     fn cpu_code_switches_without_invalidating_the_pipeline_set() {

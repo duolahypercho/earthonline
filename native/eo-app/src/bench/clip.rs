@@ -417,6 +417,16 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         p
     });
     for i in 0..=frames {
+        if let Err(error) = io.check_deadline() {
+            io.agents.set_fauna_player(None);
+            io.agents.rail_view_time = None;
+            io.renderer.set_liquid_impulses(&[]);
+            io.renderer.look.sky.set_clock(base, 0.0);
+            if let Some(w) = io.renderer.water.get() {
+                w.set_always(true);
+            }
+            return Err(error);
+        }
         let due = t0 + Duration::from_secs_f64(i as f64 / 60.0);
         let now = Instant::now();
         if due > now {

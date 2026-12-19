@@ -13,6 +13,7 @@ use std::time::Duration;
 
 const FPS: u32 = 60;
 const LIMIT: usize = 48;
+const TURN_LIMIT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Deserialize, Copy, Clone, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -67,6 +68,7 @@ struct Capture {
     free: Vec<wgpu::Buffer>,
     in_flight: usize,
     capacity: usize,
+    admitted: Instant,
     started: Option<Instant>,
     stall: Option<Instant>,
     end: Option<Instant>,
@@ -100,6 +102,7 @@ impl Capture {
             free: vec![],
             in_flight: 0,
             capacity: 1,
+            admitted: Instant::now(),
             started: None,
             stall: None,
             end: None,
@@ -141,6 +144,9 @@ impl Capture {
         self.slot = None;
         self.error = Some(e.to_string());
         self.end = Some(Instant::now());
+        if let Some(encoder) = &self.encoder {
+            encoder.process.cancel();
+        }
     }
 
     fn finish(&mut self, frames: u32) {
@@ -161,21 +167,23 @@ impl Capture {
         if self.error.is_some() {
             return true;
         }
-        let Some(enc) = &self.encoder else {
-            return false;
-        };
-        match enc.result.try_recv() {
-            Ok(Ok(())) => true,
-            Ok(Err(e)) => {
+        match self.encoder.as_ref().map(|enc| enc.result.try_recv()) {
+            Some(Ok(Ok(()))) => return true,
+            Some(Ok(Err(e))) => {
                 self.fail(format!("{e:#}"));
-                true
+                return true;
             }
-            Err(mpsc::TryRecvError::Disconnected) => {
+            Some(Err(mpsc::TryRecvError::Disconnected)) => {
                 self.fail("encoder disconnected");
-                true
+                return true;
             }
-            Err(mpsc::TryRecvError::Empty) => false,
+            Some(Err(mpsc::TryRecvError::Empty)) | None => {}
         }
+        if self.admitted.elapsed() >= TURN_LIMIT {
+            self.fail("recording exceeded its 60-second live turn");
+            return true;
+        }
+        false
     }
 
     fn check_unconsumed_slot(&mut self) -> bool {
@@ -309,6 +317,7 @@ pub(super) struct Recorder {
     // Cancelling drops the frame channel immediately, but the worker may
     // still be writing to FFmpeg. Wait for cleanup before the next job.
     draining: Option<mpsc::Receiver<Result<()>>>,
+    next_admission: Instant,
     results: VecDeque<(String, Value)>,
     serial: u64,
 }
@@ -329,6 +338,7 @@ impl Recorder {
             queue: VecDeque::new(),
             active: None,
             draining: None,
+            next_admission: Instant::now(),
             results: VecDeque::new(),
             serial: 0,
         }
@@ -346,7 +356,10 @@ impl Recorder {
         let Some(c) = self.active.take() else { return };
         let data = c.info(state);
         if state != "ready" {
-            self.draining = c.encoder.map(|encoder| encoder.result);
+            self.draining = c.encoder.map(|encoder| {
+                encoder.process.cancel();
+                encoder.result
+            });
         }
         self.store(c.ticket.actor, data);
     }
@@ -358,7 +371,7 @@ impl Recorder {
             }
             self.draining = None;
         }
-        if self.active.is_none() {
+        if self.active.is_none() && Instant::now() >= self.next_admission {
             self.active = self.queue.pop_front().map(Capture::new);
         }
     }
@@ -465,6 +478,9 @@ impl Recorder {
         if self.active.as_mut().is_some_and(Capture::done) {
             let failed = self.active.as_ref().is_some_and(|c| c.error.is_some());
             self.retire(if failed { "error" } else { "ready" });
+            // Let the frame loop admit a waiting A/B job during this gap.
+            self.next_admission = Instant::now() + Duration::from_secs(1);
+            return Some(dt);
         }
         self.advance_queue();
         match &mut self.active {

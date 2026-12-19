@@ -77,6 +77,8 @@ class Monitor:
     def benchmark(self):
         if not self.pending or time.monotonic() < self.due:
             return
+        if game.busy(self.engine.home) or any((self.engine.home / "ab/queue").glob("*.json")):
+            return
         root = self.pending.pop(0)
         key = root or "combined"
         if root and len(self.engine.layers) == 1 and "job" in self.results["combined"]:
@@ -215,6 +217,18 @@ class Monitor:
             desired = item if item and item.files else None
             if self.engine.layers.get(root) != desired:
                 edits[root] = desired
+        if edits and self.active is not None:
+            # A queued automatic measurement must not hold up newer worktree
+            # saves. Only withdraw our own ticket if the engine has not claimed it.
+            entry = self.results[self.active]
+            for path in (self.engine.home / "ab/queue").glob(f"*-{entry['job']}.json"):
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    continue
+                entry.update(state="superseded")
+                self.active = None
+                break
         if edits and self.active is None:
             self.integrate(edits)
         elif self.active is None and observed == previous:

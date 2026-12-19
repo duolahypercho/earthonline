@@ -99,6 +99,34 @@ class SharedEngine(unittest.TestCase):
             self.assertEqual((root / SHADER).read_bytes(), expected)
             self.assertEqual(self.git(root, "rev-parse", "HEAD"), self.base)
 
+    def test_queued_measurement_does_not_block_new_worktree_edits(self):
+        (self.a / SHADER).write_bytes(A)
+        self.settle()
+        self.watcher.tick(self.discovery.scan())
+        old, = (self.home / "ab/queue").glob("*.json")
+        other = self.home / "ab/queue/0-user-capture.json"
+        sync.save(other, dict(name="user-capture", base={}, new={}))
+        (self.b / SHADER).write_bytes(B)
+        report = self.settle()
+        self.assertEqual((self.tree / SHADER).read_bytes(), BOTH)
+        self.assertEqual(report["sessions"][str(self.b)]["state"], "live")
+        self.assertFalse(old.exists())
+        self.assertTrue(other.exists())
+        self.watcher.tick(self.discovery.scan())
+        self.assertEqual(list((self.home / "ab/queue").glob("*.json")), [other])
+
+    def test_partially_captured_job_is_invalidated_when_the_engine_changes(self):
+        first = self.home / "ab/queue/1-partial.json"
+        next_job = self.home / "ab/queue/2-next.json"
+        sync.save(first, dict(name="partial", base={}, new={}, capture_partial=True))
+        sync.save(next_job, dict(name="next", base={}, new={}))
+        ab.stale(self.home, set(), code=True)
+        self.assertFalse(first.exists())
+        self.assertTrue(next_job.exists())
+        result = json.loads((self.home / "ab/out/partial/result.json").read_text())
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("starting capture revision", result["error"])
+
     def test_conflict_holds_previous_save_and_recovers_after_withdrawal(self):
         (self.a / SHADER).write_bytes(A)
         (self.b / SHADER).write_bytes(B)

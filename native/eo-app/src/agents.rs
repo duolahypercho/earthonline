@@ -3338,7 +3338,14 @@ impl LibraryRecipe {
                 let _ = lib.install_player_live_rig();
             }
             let trains = if crate::trains::enabled() {
-                Some(crate::trains::Network::load(&mut lib, &self.repo, self.cache.as_deref(), self.rail_ground.clone(), &rail)?)
+                let (network, rail_issue) = crate::trains::Network::load(&mut lib, &self.repo, self.cache.as_deref(), self.rail_ground.clone(), &rail)?;
+                if let Some(rail_issue) = rail_issue {
+                    issue = Some(match issue {
+                        Some(previous) => format!("{previous}; {rail_issue}"),
+                        None => rail_issue,
+                    });
+                }
+                network
             } else { None };
             Ok((lib, traffic_models, issue, trains))
         })
