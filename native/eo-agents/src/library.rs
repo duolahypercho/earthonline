@@ -274,6 +274,8 @@ pub struct CookOptions {
     /// (`vehicles::contact_shape`, read by `--car-contact`) in its model's
     /// spare words. Off: the library and its cache key are as before.
     pub car_materials: bool,
+    /// Hide named factory front wipers when the driver has an animated blade.
+    pub windshield_washer: bool,
     /// Optional shared finish assignments for vehicle meshes, including the far bodies.
     pub vehicle_materials: Option<crate::automotive::Bindings>,
     /// `--car-panels` (with `car_materials`): the paint's normals filtered taut
@@ -820,6 +822,7 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
     // an edited value re-cooks; an edit to a master's shared look (a shader constant) does not.
     h.update(format!("{:?}", crate::automotive::records::current().catalog).as_bytes());
     h.update(include_bytes!("vehicles.rs"));
+    if opts.windshield_washer { h.update(b"retractable-washer-v1"); }
     if let Some(set) = opts.vehicle_materials {
         h.update(b"vehicle-materials-v1");
         h.update(set.0);

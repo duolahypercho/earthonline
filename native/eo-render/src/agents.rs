@@ -1820,7 +1820,7 @@ pub fn person_mesh_split_with(lib: &Library, marks_helpers: bool) -> Option<u32>
             || ((marks_helpers || lib.meta.workshop_id.is_some())
                 && (Some(i) == lib.meta.dog_puddle_model || Some(i) == lib.meta.dog_poop_model))
             || lib.meta.handheld_prop_models.contains(&i)
-            || lib.meta.model_names.get(i as usize).is_some_and(|n| n == eo_agents::library::PHONE_SLAB_NAME)
+            || lib.meta.model_names.get(i as usize).is_some_and(|n| n == eo_agents::library::PHONE_SLAB_NAME || eo_agents::automotive::washer::is_washer_model(n))
     };
     let meshes = |vehicles: bool| {
         lib.models
@@ -1862,6 +1862,7 @@ fn build_vehicle_rt_library(lib: &Library) -> (Option<crate::rt_scene::RtDynLibr
     for (model_id, m) in lib.models.iter().enumerate() {
         let mid = model_id as u32;
         if m.class != eo_agents::CLASS_VEHICLE
+            || lib.meta.model_names.get(model_id).is_some_and(|name| eo_agents::automotive::washer::is_washer_model(name))
             || m.skeleton == eo_agents::rail::RAIL
             || Some(mid) == lib.meta.phone_model
             || Some(mid) == lib.meta.contact_model
@@ -2411,7 +2412,8 @@ impl AgentsGpu {
         } else {
             bytemuck::cast_slice(&lib.vertices)
         };
-        let vbuf = init("agent-vertices", vertex_bytes, U::VERTEX | U::STORAGE | blas_input);
+        let dynamic = if lib.meta.model_names.iter().any(|n| eo_agents::automotive::washer::is_washer_model(n)) { U::COPY_DST } else { U::empty() };
+        let vbuf = init("agent-vertices", vertex_bytes, U::VERTEX | U::STORAGE | blas_input | dynamic);
         let ibuf = init("agent-indices", bytemuck::cast_slice(&lib.indices), U::INDEX | U::STORAGE | blas_input);
         let (rt_lib, rt_vehicle_models) = if rt_on { build_vehicle_rt_library(lib) } else { (None, Vec::new()) };
         let (rt_person_lib, rt_person_models) = if rt_on { build_person_rt_library(lib) } else { (None, Vec::new()) };
@@ -3576,6 +3578,14 @@ impl AgentsGpu {
 
     pub fn enabled(&self) -> bool {
         self.enabled.load(Ordering::Relaxed)
+    }
+
+    pub fn upload_washer(&self, queue: &wgpu::Queue, washer: &eo_agents::automotive::washer::Washer) -> usize {
+        let (first, vertices) = washer.upload();
+        if vertices.is_empty() { return 0; }
+        let bytes = bytemuck::cast_slice(vertices);
+        queue.write_buffer(&self.vbuf, (first * std::mem::size_of::<eo_agents::AgentVertex>()) as u64, bytes);
+        bytes.len()
     }
 
     pub fn upload_instruments(&self, queue: &wgpu::Queue, pose: &eo_agents::library::local_coupe::instruments::Pose) -> usize {

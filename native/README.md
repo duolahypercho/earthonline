@@ -672,6 +672,16 @@ plate, bus and cargo surfaces. Run
 `cargo test --release -p eo-agents --lib automotive_registration` for the
 registration tests. Keep private workshop models out of the fleet.
 
+To keep several private vehicles together, create one directory per vehicle
+under `external/vehicles/`, or set `EO_VEHICLE_LIBRARY_ROOT` to a shared local
+directory. A workshop car's directory holds its `active.json` and the GLB named
+by its SHA-256. A legacy local coupe holds `coupe.glb` and
+`coupe.provenance.json`. From `native/`, use `tools/drive-vehicle.sh --list`
+to see the installed cars and `tools/drive-vehicle.sh <id>` to drive one in
+the shared game. The launcher selects its asset directory and uses this
+checkout's built engine. Keep the Blender sources and receipts with each car
+in the private library.
+
 Every fleet-v4 body and studio car has baked wear masks, kept out of the
 repository in the asset store ([Docs/ASSET-STORE.md](../Docs/ASSET-STORE.md)).
 `native/eo-agents/data/vehicle-masks.json` pins them per body (the GLB's
@@ -1739,6 +1749,21 @@ frames to inspect. Moving water, traffic and exposure changes can also
 affect the numbers.
 
 ### Kill switches
+
+* `--windshield-washer` enables the washer on the car you drive. Press **U**
+  once to spray and wipe both sides. Each car needs separate front glass.
+  The Ginkgo GT workshop coupe carries a single blade on a round spindle.
+  It rests upright along the hood and roof centreline, as in the
+  [Tourbillon photograph](https://www.hagerty.co.uk/wp-content/uploads/2024/06/Bugatti-Tourbillion-18.jpg).
+  It clears the driver's side first, following the
+  [winter test footage](https://www.youtube.com/watch?v=pVMY3tTGNx8&t=24s).
+  The glass determines the arc. The 2.8-second cycle includes the spray.
+  Other cars retain the eight-second folding mechanism. The default
+  `--no-windshield-washer` skips the accessory and its vertex uploads.
+  For a still, set `wash_seconds` on one vehicle in a `--shots` file.
+  Use `--vehicle-workshop --vehicle-materials` for the offline `localCoupe`.
+  On Ginkgo, use 0 for centre park, 0.4 for spray, 1.6 and 2.4 for the
+  sweep limits and 2.8 for the return to centre.
 
 * `--sf-street-profiles` reads local survey cells. Build them once from the
   repository root with `python3 scripts/world-data/build-sf-street-profiles.py`

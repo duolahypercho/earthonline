@@ -4843,6 +4843,13 @@ mod window {
                         }
                         return;
                     }
+                    if code == KeyCode::KeyU && !repeat && !photo_on && !self.car_access.is_active()
+                        && let Mode::Driving(i) = self.player.mode
+                        && let Some(washer) = self.gfx.as_mut().and_then(|g| g.agents.washer.as_mut())
+                    {
+                        washer.start(i);
+                        return;
+                    }
                     if self.coupe_panels && !repeat && !photo_on && !self.car_access.is_active()
                         && let Some(panel) = [KeyCode::KeyH, KeyCode::KeyB, KeyCode::KeyJ].iter().position(|&k| k == code)
                         && let Some(g) = &mut self.gfx
