@@ -44,7 +44,8 @@ struct Site {
     anchor: GeoPos,
     basis: [[f64; 3]; 3],
     family: Arc<str>,
-    asset: AssetRef,
+    asset: Option<AssetRef>,
+    revision: [u8; 32],
 }
 
 pub struct Package {
@@ -69,7 +70,10 @@ impl Package {
             .read_to_end(&mut data)?;
         ensure!(data.len() <= 1_048_576, "region manifest exceeds 1 MiB");
         let manifest: Manifest = serde_json::from_slice(&data)?;
-        ensure!(manifest.version == 1, "unsupported region version");
+        ensure!(
+            matches!(manifest.version, 1 | 2),
+            "unsupported region version"
+        );
         ensure!(
             !manifest.source.trim().is_empty()
                 && manifest.source.len() <= 96
@@ -88,12 +92,33 @@ impl Package {
                 row.offset_m.abs() <= 10000. && row.yaw_deg.is_finite(),
                 "invalid transform"
             );
-            let asset = &registry
-                .iter()
-                .find(|r| r.id == row.building && r.assets.exterior.sha256 == row.sha256)
-                .context("unregistered exterior or stale digest")?
-                .assets
-                .exterior;
+            ensure!(
+                row.sha256.len() == 64 && row.sha256.is_ascii(),
+                "invalid resource digest"
+            );
+            let mut revision = [0; 32];
+            for (dst, pair) in revision
+                .iter_mut()
+                .zip(row.sha256.as_bytes().chunks_exact(2))
+            {
+                *dst = u8::from_str_radix(std::str::from_utf8(pair)?, 16)?;
+            }
+            let asset = if manifest.version == 2
+                && let Some(key) = row.building.strip_prefix("kit:")
+            {
+                ensure!(!key.is_empty() && key.len() <= 128, "missing kit record");
+                None
+            } else {
+                Some(
+                    registry
+                        .iter()
+                        .find(|r| r.id == row.building && r.assets.exterior.sha256 == row.sha256)
+                        .context("unregistered exterior or stale digest")?
+                        .assets
+                        .exterior
+                        .clone(),
+                )
+            };
             let (s, c) = row.yaw_deg.to_radians().sin_cos();
             sites
                 .entry(CellId::at(anchor, DETAIL_LEVEL).unwrap())
@@ -106,7 +131,8 @@ impl Package {
                     anchor,
                     basis: [[c, 0., s], [0., 1., 0.], [-s, 0., c]],
                     family: row.building.into(),
-                    asset: asset.clone(),
+                    asset,
+                    revision,
                 });
         }
         Ok(Self {
@@ -130,6 +156,24 @@ impl Package {
         previous: &[Exterior],
         cache_dir: Option<&Path>,
     ) -> Result<Vec<Exterior>> {
+        self.resolve_with(stream, previous, cache_dir, |_| {
+            anyhow::bail!("kit producer required")
+        })
+    }
+
+    pub fn needs_kit(&self) -> bool {
+        self.sites.values().flatten().any(|s| s.asset.is_none())
+    }
+
+    /// A v2 kit record resolves through the application's native building
+    /// planner. No authored package can supply a path, parser or executable.
+    pub fn resolve_with(
+        &self,
+        stream: &Stream,
+        previous: &[Exterior],
+        cache_dir: Option<&Path>,
+        mut kit: impl FnMut(&str) -> Result<CookedModel>,
+    ) -> Result<Vec<Exterior>> {
         let mut out = Vec::<Exterior>::new();
         let mut indices = 0usize;
         for site in stream
@@ -145,20 +189,26 @@ impl Package {
                 .context("missing grade")?;
             let anchor = GeoPos::new(p.lat(), p.lon(), grade.height() + p.height())
                 .context("site height")?;
-            let mut revision = [0; 32];
-            for (dst, pair) in revision
-                .iter_mut()
-                .zip(site.asset.sha256.as_bytes().chunks_exact(2))
-            {
-                *dst = u8::from_str_radix(std::str::from_utf8(pair)?, 16)?;
-            }
-            let model = match previous
-                .iter()
-                .chain(&out)
-                .find(|e| e.placement.resource.revision == revision)
-            {
+            let revision = site.revision;
+            let model = match previous.iter().chain(&out).find(|e| {
+                e.placement.resource.revision == revision
+                    && e.placement.resource.family == site.family
+            }) {
                 Some(old) => old.model.clone(),
-                None => Arc::new(cache::load_model(&self.root, cache_dir, &site.asset)?.0),
+                None => match &site.asset {
+                    Some(asset) => Arc::new(cache::load_model(&self.root, cache_dir, asset)?.0),
+                    None => {
+                        let key = site.family.strip_prefix("kit:").context("kit family")?;
+                        let model = kit(key)?;
+                        let actual = generated_revision(&model);
+                        ensure!(
+                            actual == revision,
+                            "stale generated geometry for {key}, cooked {}",
+                            crate::glb::sha256_hex(&cache::encode(&model))
+                        );
+                        Arc::new(model)
+                    }
+                },
             };
             indices += model.indices.len();
             ensure!(
@@ -185,4 +235,10 @@ impl Package {
         }
         Ok(out)
     }
+}
+
+/// Pin the deterministic native cache payload, including all part ranges,
+/// material names, colours, positions, normals and indices.
+pub fn generated_revision(model: &CookedModel) -> [u8; 32] {
+    Sha256::digest(cache::encode(model)).into()
 }
