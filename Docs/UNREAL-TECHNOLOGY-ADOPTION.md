@@ -103,6 +103,33 @@ that owns a contract reviews changes to that contract before combined
 verification. Keep the shared engine supervisor as the single integration
 and live-capture path.
 
+## Retiring superseded implementations
+
+Owner decision, 2026-12-19. Each workstream removes its redundant legacy
+implementation as soon as its replacement is verified. This migration is
+part of the workstream's deliverable and proceeds independently of the
+other foundations.
+
+1. Identify the existing behavior, supported callers, data and asset
+   formats, platform and quality configurations, and feature switches
+   that the replacement covers. Preserve a usable baseline for comparison.
+2. Verify the replacement through its normal native entry points using
+   the applicable build, focused tests, visual comparisons and frame-cost
+   checks from [AGENTS.md](../AGENTS.md). Include compatibility with
+   existing saved data or cached assets wherever applicable.
+3. Migrate the affected callers and shared interfaces to the verified
+   replacement. Reuse shared functionality and preserve the remaining
+   behavior, including fallback paths for still-supported cases.
+4. Delete the now-unused legacy code, duplicate helpers, configuration
+   and obsolete implementation references in the same reviewable
+   subsystem change. Repeat the affected checks on the resulting code;
+   retain the relevant before/after evidence and source provenance.
+
+Remove only behavior that the replacement actually covers. Where another
+workstream still relies on a shared implementation, coordinate its
+migration first. Existing test thresholds, quality gates and required
+kill-switch contracts follow the contributor guide.
+
 ## Deferred visual acceptance goals
 
 The previous current priorities resume after the foundation work reaches
