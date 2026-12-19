@@ -13,7 +13,7 @@ use eo_farshore::half::f16;
 use std::collections::BTreeMap;
 use wgpu::util::DeviceExt;
 
-pub(super) const FEEDBACK: usize = 4;
+pub(super) const FEEDBACK: usize = 6;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NaniteStats {
@@ -30,6 +30,8 @@ pub struct NaniteStats {
     pub candidates: u32,
     pub decoded: u32,
     pub overflow: u32,
+    pub visibility_input: u32,
+    pub shading_triangles: u32,
     pub fallback: Option<&'static str>,
 }
 
@@ -42,11 +44,12 @@ impl NaniteStats {
             "nodes":self.nodes, "depth":self.depth, "dispatches":self.dispatches,
             "visited":self.visited, "candidates":self.candidates,
             "decoded":self.decoded, "overflow":self.overflow,"fallback":self.fallback,
+            "visibility_input":self.visibility_input, "shading_triangles":self.shading_triangles,
         })
     }
 
     pub(super) fn read(&mut self, counts: &[u32]) {
-        [self.visited, self.candidates, self.decoded, self.overflow] =
+        [self.visibility_input, self.shading_triangles, self.visited, self.candidates, self.decoded, self.overflow] =
             counts.try_into().expect("fixed traversal counters");
     }
 }

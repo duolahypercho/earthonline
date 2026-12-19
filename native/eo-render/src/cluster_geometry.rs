@@ -304,16 +304,16 @@ fn ring(arcs: &[(usize, usize)], ordered: &mut Vec<usize>) -> bool {
     next == ordered[0]
 }
 
+fn uv_lanes(word: u32) -> [f32; 2] {
+    [word as u16, (word >> 16) as u16].map(|bits| eo_farshore::half::f16::from_bits(bits).to_f32())
+}
+
 // A texture gradient is not a colour boundary. The site key still includes
 // both UV lanes, so a split at a seam opens the fan and locks that vertex.
 // Keep every surviving triangle in its original UV orientation. The second
 // UV set's indirection uses a non-finite half and must remain pinned.
 fn uv_collapse(sites: &[Site], fan: &[(usize, usize)], center: usize, dest: usize) -> bool {
-    let uv = |i: usize| {
-        let word = sites[i].key[4];
-        let lane = |bits: u16| eo_farshore::half::f16::from_bits(bits).to_f32() as f64;
-        glam::DVec2::new(lane(word as u16), lane((word >> 16) as u16))
-    };
+    let uv = |i: usize| glam::DVec2::from(uv_lanes(sites[i].key[4]).map(f64::from));
     let from = uv(center);
     let to = uv(dest);
     let normal = |i: usize| unpack_snorm8_normal(sites[i].key[3]).map(DVec3::from);
@@ -493,6 +493,20 @@ fn reduce_to<const SLOTS: usize>(
             span.end += 1;
         }
     }
+    // Use appearance error only to rank legal endpoints in mapped rigid
+    // parent cuts. LOD bounds still use actual displacement in metres.
+    let metric = if target > 0 && part.packed_uv0 {
+        nanite_pages::endpoint::Metric::new(
+            sites.iter().map(|s| nanite_pages::endpoint::Corner {
+                position: s.pos.as_vec3().to_array(),
+                normal: unpack_snorm8_normal(s.key[3]).unwrap_or([0.; 3]).map(|x| x as f32),
+                uv: uv_lanes(s.key[4]),
+            }),
+            &ids,
+        )
+    } else {
+        None
+    };
     let mut taken = vec![false; sites.len()];
     let mut replacement = vec![None; sites.len()];
     let mut link = Vec::new();
@@ -513,7 +527,7 @@ fn reduce_to<const SLOTS: usize>(
         }
         let v = vertex(site.index);
         // Keep one large feature from dominating a whole kit patch.
-        let mut best = if extras.is_some() {
+        let limit = if extras.is_some() {
             0.12
         } else if part.packed_uv0 {
             // A narrow tube can have metre-long edges running along it.
@@ -526,7 +540,9 @@ fn reduce_to<const SLOTS: usize>(
         } else {
             f64::INFINITY
         };
+        let fan = metric.as_ref().and_then(|m| m.fan(i, &arcs[site.arcs.clone()]));
         let mut dst = None;
+        let mut best = (f64::INFINITY, f64::INFINITY);
         for &j in &link {
             let target = vertex(sites[j].index);
             if (target.normal ^ v.normal) & 0xff00_0000 != 0
@@ -536,19 +552,23 @@ fn reduce_to<const SLOTS: usize>(
             }
             let d = site.pos.distance(sites[j].pos);
             if d > 0.0
-                && d < best
+                && d < limit
+                && (fan.is_some() || d < best.1)
                 && acceptable(&sites, &arcs, i, j, &link)
                 && (!part.packed_uv0 || uv_collapse(&sites, &arcs[site.arcs.clone()], i, j))
             {
-                best = d;
-                dst = Some(j);
+                let score = fan.as_ref().and_then(|q| q.score(j)).map_or(d, f64::from);
+                if (score, d) < best {
+                    best = (score, d);
+                    dst = Some(j);
+                }
             }
         }
         if let Some(j) = dst {
             // Exactly the two incident faces of this closed edge vanish.
             remaining -= 2;
             replacement[i] = Some(j);
-            max_move = max_move.max(best);
+            max_move = max_move.max(best.1);
             taken[i] = true;
             for &k in &link {
                 taken[k] = true;
@@ -1233,6 +1253,7 @@ fn cook_cached_inner(
                 if nanite_groups {
                     hash.update(include_bytes!("cluster_geometry/rigid_groups.rs"));
                     hash.update(include_bytes!("cluster_geometry/nanite_pages/reduction.rs"));
+                    hash.update(include_bytes!("cluster_geometry/nanite_pages/endpoint.rs"));
                     hash.update(include_bytes!("cluster_geometry/nanite_pages/bvh.rs"));
                 }
             }

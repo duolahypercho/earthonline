@@ -204,6 +204,7 @@ fn assemble_shared(@builtin(workgroup_id) group: vec3u, @builtin(local_invocatio
                 commands[selected.z].base_vertex = objects[clusters[id].object_id].base_vertex;
             }
             let dest = commands[selected.z].first_index + offset;
+            record_visibility(id, dest, selected.x);
             shared_range = vec4u(selected.xy, dest, selected.w);
         }
     }

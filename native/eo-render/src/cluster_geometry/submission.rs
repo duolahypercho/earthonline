@@ -5,7 +5,7 @@
 use super::{Cooked, cook_nanite_cached, cook_shared_cached};
 use crate::{
     authored::{
-        F_ALPHA_MASK, F_BLEND, F_GLASS, F_HOUSE_SPECIAL, F_THIN_GLASS, F_UV0_MAPS, MaterialTable,
+        F_ALPHA_MASK, F_BLEND, F_GLASS, F_HOUSE_SPECIAL, F_STREET, F_THIN_GLASS, F_UV0_MAPS, MaterialTable,
     },
     scene::{self, GpuObject, ObjectKind, Vertex},
 };
@@ -62,7 +62,7 @@ pub fn opaque_material(
     id: usize,
 ) -> Result<bool, &'static str> {
     let m = rows.get(id).ok_or("material outside active table")?;
-    if m.flags & (F_BLEND | F_ALPHA_MASK | F_GLASS | F_THIN_GLASS | F_HOUSE_SPECIAL) != 0
+    if m.flags & (F_BLEND | F_ALPHA_MASK | F_GLASS | F_THIN_GLASS | F_HOUSE_SPECIAL | F_STREET) != 0
         || m.base[3] != 1.
     {
         return Ok(false);
@@ -77,10 +77,14 @@ pub fn opaque_material(
     let record = link as usize;
     let n = usize::try_from(-1i64 - i64::from(rows[record].layer))
         .map_err(|_| "invalid glTF map count")?;
-    let descriptors = rows[record + 1..].get(..n).ok_or("incomplete glTF map descriptors")?;
+    let descriptors = rows[record + 1..]
+        .get(..n)
+        .ok_or("incomplete glTF map descriptors")?;
     // pbr_core in gltf_maps.wgsl discards masked samples, and uses the
     // sampled alpha for blend. Only -2 is the opaque base color mode.
-    Ok(descriptors.iter().all(|d| d.emissive[3] != 14. || d.rough_flatten == -2.))
+    Ok(descriptors
+        .iter()
+        .all(|d| d.emissive[3] != 14. || d.rough_flatten == -2.))
 }
 
 /// Moving escalator vertices are reposed by draw.wgsl after the static
@@ -229,7 +233,14 @@ pub fn validate_and_cook<'a>(
     let batch =
         validate(vertices, indices, objects, materials, primitives).map_err(anyhow::Error::msg)?;
     let cooked = if nanite_pages {
-        cook_nanite_cached(vertices, indices, objects, &batch.object_ids, cache_dir, &batch.uv0_objects)?
+        cook_nanite_cached(
+            vertices,
+            indices,
+            objects,
+            &batch.object_ids,
+            cache_dir,
+            &batch.uv0_objects,
+        )?
     } else {
         cook_shared_cached(vertices, indices, objects, &batch.object_ids, cache_dir)?
     };
@@ -361,6 +372,7 @@ mod tests {
             F_GLASS,
             F_THIN_GLASS,
             F_HOUSE_SPECIAL,
+            F_STREET,
         ] {
             t.gpu[1].flags = flag | F_UV0_MAPS;
             let b = validate(&v, &i, &o, &t, &parts).unwrap();

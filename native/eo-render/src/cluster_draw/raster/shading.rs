@@ -1,0 +1,246 @@
+//! Use actual hardware visibility to feed the ordinary opaque material
+//! draws. Camera geometry stays independent of shadows and trace inputs.
+use super::{Raster, VisibilityView, ownership::Ownership};
+use crate::scene::{GpuObject, ObjectKind};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Mutex,
+};
+
+struct Bindings {
+    limits: [u32; 16],
+    pixels: Buffer,
+    compute: [wgpu::BindGroup; 4],
+    camera: wgpu::BindGroup,
+}
+use wgpu::{Buffer, BufferUsages as Usage, util::DeviceExt};
+
+pub(in crate::cluster_draw) struct Shading {
+    pub(in crate::cluster_draw) ownership: Ownership,
+    bindings: Mutex<Option<Bindings>>,
+    check: wgpu::ComputePipeline,
+    mark: wgpu::ComputePipeline,
+    start: wgpu::ComputePipeline,
+    emit: wgpu::ComputePipeline,
+    masks: Buffer,
+    material_words: Buffer,
+    info: [u32; 3],
+    refs: [Buffer; 7],
+    slots: u32,
+}
+
+impl Shading {
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::cluster_draw) fn new(
+        d: &wgpu::Device,
+        raster: &Raster,
+        objects: &[GpuObject],
+        routes: &Buffer,
+        camera: &Buffer,
+        indices: &Buffer,
+        feedback: &Buffer,
+        counters: &Buffer,
+        delta: u32,
+        count_word: u32,
+    ) -> Option<Self> {
+        let n = raster.slots.len() as u32;
+        if n > d.limits().max_compute_workgroups_per_dimension
+            || camera.size() > d.limits().max_storage_buffer_binding_size
+        {
+            return None;
+        }
+        // Reserve a contiguous face-ID range per object. The GPU writes
+        // each ID at the same rank as its emitted triangle, irrespective
+        // of the execution order of workgroups.
+        let count = raster.slots.iter().map(|s| s[0]).max()?.checked_add(1)?;
+        let mut words = count.checked_add(2)?;
+        let mut ranges = BTreeMap::<u32, u32>::new();
+        for slot in raster.slots.iter() {
+            *ranges.entry(slot[0]).or_default() += 128;
+        }
+        for size in ranges.values_mut() {
+            let first = words;
+            words = words.checked_add(*size)?;
+            *size = first;
+        }
+        let ownership = Ownership::new(d, count, words)?;
+        let mut seen = HashSet::new();
+        let groups = raster
+            .slots
+            .iter()
+            .map(|s| {
+                let kind = objects[s[0] as usize].object_kind();
+                let category = if kind == ObjectKind::Model as u32 {
+                    4
+                } else if kind == ObjectKind::Kit as u32 {
+                    7
+                } else {
+                    0
+                };
+                [
+                    s[0],
+                    category | (u32::from(seen.insert(s[0])) << 8),
+                    ranges[&s[0]],
+                    0,
+                ]
+            })
+            .collect::<Vec<_>>();
+        let eligible = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Nanite eligible object slots"),
+            contents: bytemuck::cast_slice(&groups),
+            usage: Usage::STORAGE,
+        });
+        let masks = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Nanite triangle coverage"),
+            size: u64::from(n) * 16 + 4,
+            usage: Usage::STORAGE | Usage::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Nanite camera material draws"),
+            source: wgpu::ShaderSource::Wgsl(source().into()),
+        });
+        let make = |entry| {
+            d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: None,
+                module: &shader,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        Some(Self {
+            ownership,
+            bindings: Mutex::new(None),
+            check: make("check_issued"),
+            mark: make("mark_faces"),
+            start: make("start_ranges"),
+            emit: make("emit_faces"),
+            masks,
+            material_words: raster.material_words.clone(),
+            info: [(raster.first / 4) as u32, delta, count_word],
+            slots: n,
+            refs: [
+                raster.commands.clone(),
+                routes.clone(),
+                eligible,
+                camera.clone(),
+                indices.clone(),
+                feedback.clone(),
+                counters.clone(),
+            ],
+        })
+    }
+
+    pub(in crate::cluster_draw) fn bytes(&self) -> u64 {
+        self.masks.size() + self.refs[2].size() + self.ownership.data.size()
+    }
+
+    fn bindings(&self, d: &wgpu::Device, view: &VisibilityView, bounds: [u32; 16]) -> Bindings {
+        let [offset, delta, word] = self.info;
+        let mut words = [0u32; 24];
+        words[..4].copy_from_slice(&[offset, delta, word, view.width]);
+        words[4..20].copy_from_slice(&bounds);
+        words[20] = self.ownership.object_count;
+        let info = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Nanite material input ranges"),
+            contents: bytemuck::cast_slice(&words),
+            usage: Usage::UNIFORM,
+        });
+        let group = |pipeline: &wgpu::ComputePipeline, indices: &[u32]| {
+            let entries = indices
+                .iter()
+                .map(|&binding| {
+                    let b = match binding {
+                        0 => &info,
+                        1 => &view.pixels,
+                        2 => &self.masks,
+                        3 => &self.material_words,
+                        11 => &self.ownership.data,
+                        i => &self.refs[(i - 4) as usize],
+                    };
+                    wgpu::BindGroupEntry {
+                        binding,
+                        resource: b.as_entire_binding(),
+                    }
+                })
+                .collect::<Vec<_>>();
+            d.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Nanite shading data"),
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &entries,
+            })
+        };
+        let check = group(&self.check, &[0, 2, 10]);
+        let mark = group(&self.mark, &[0, 1, 2, 3, 4]);
+        let start = group(&self.start, &[0, 2, 5, 6, 7, 9, 10, 11]);
+        let emit = group(&self.emit, &[0, 2, 4, 5, 6, 7, 8, 9, 10, 11]);
+        Bindings {
+            pixels: view.pixels.clone(),
+            limits: bounds,
+            compute: [check, mark, start, emit],
+            camera: self.ownership.bind(d, &view.pixels),
+        }
+    }
+
+    pub(in crate::cluster_draw) fn bypass(&self) {
+        *self.bindings.lock().unwrap() = None;
+    }
+
+    pub(in crate::cluster_draw) fn camera(&self) -> wgpu::BindGroup {
+        self.bindings
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map_or(&self.ownership.empty, |b| &b.camera)
+            .clone()
+    }
+
+    pub(in crate::cluster_draw) fn encode(
+        &self,
+        d: &wgpu::Device,
+        enc: &mut wgpu::CommandEncoder,
+        view: &VisibilityView,
+        bounds: [u32; 16],
+    ) {
+        let mut cached = self.bindings.lock().unwrap();
+        if cached
+            .as_ref()
+            .is_none_or(|b| b.limits != bounds || b.pixels != view.pixels)
+        {
+            *cached = Some(self.bindings(d, view, bounds));
+        }
+        let [check, mark, start, emit] = &cached.as_ref().unwrap().compute;
+        self.ownership.clear(enc);
+        enc.clear_buffer(&self.masks, 0, None);
+        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("Nanite visible triangle material submission"),
+            timestamp_writes: None,
+        });
+        for (pipe, bg, x, y) in [
+            (&self.check, check, 1, 1),
+            (
+                &self.mark,
+                mark,
+                view.width.div_ceil(8),
+                view.height.div_ceil(8),
+            ),
+            (&self.start, start, self.slots.div_ceil(64), 1),
+            (&self.emit, emit, self.slots, 1),
+        ] {
+            pass.set_pipeline(pipe);
+            pass.set_bind_group(0, bg, &[]);
+            pass.dispatch_workgroups(x, y, 1);
+        }
+    }
+}
+
+fn source() -> String {
+    format!(
+        "{}\n{}\n{}",
+        crate::wgsl!("../../cluster_geometry/nanite_pages/visibility.wgsl"),
+        super::material_source(),
+        crate::wgsl!("shading.wgsl")
+    )
+}

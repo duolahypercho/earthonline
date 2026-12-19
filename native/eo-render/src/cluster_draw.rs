@@ -3,6 +3,8 @@
 //! draws for participating, visible parents consume resident packets.
 //! Shared packets hold source face offsets and simplified index triples.
 pub(crate) mod arena;
+pub(crate) mod raster;
+pub use raster::VisibilityView;
 mod traversal;
 #[cfg(test)]
 mod traversal_tests;
@@ -311,16 +313,23 @@ pub struct ClusterDraw {
     sample_stride: u32,
     streaming: Option<Streaming>,
     traversal: Option<traversal::Traversal>,
+    pub(crate) raster: Option<raster::Raster>,
+    shading: Option<raster::shading::Shading>,
     counter_words: usize,
 }
 
-fn selection_source(nanite_lod: bool, packed: bool, queue: bool) -> String {
+fn selection_source(nanite_lod: bool, packed: bool, queue: bool, raster: bool) -> String {
     let selector = if nanite_lod {
         crate::wgsl!("cluster_geometry/nanite_pages/lod.wgsl")
     } else {
         "fn evaluate_lod(id: u32, c: Cluster) -> LodDecision { return earth_lod(c); }"
     };
     let mut src = format!("const PACKED_PAGES: bool = {packed};\nconst QUEUED: bool = {queue};\n{}\n{selector}\n", crate::wgsl!("cluster_draw.wgsl"));
+    if raster {
+        src.push_str(crate::wgsl!("cluster_draw/visibility_args.wgsl"));
+    } else {
+        src.push_str("fn record_visibility(id:u32,dest:u32,count:u32) {}\n");
+    }
     if packed {
         src.push_str(crate::wgsl!("cluster_geometry/nanite_pages/triangles.wgsl"));
         src.push_str(crate::wgsl!("cluster_geometry/nanite_pages/streaming.wgsl"));
@@ -349,6 +358,7 @@ impl ClusterDraw {
         tolerance_px: f32,
         counts: Option<&Arc<counted::Counts>>,
         arena: Option<arena::Arena>,
+        scene: Option<&crate::RendererInit<'_>>,
     ) -> Result<Self> {
         let paged = arena.is_some();
         ensure!(
@@ -386,6 +396,8 @@ impl ClusterDraw {
         let prepared = traversal::Prepared::new(&mut cooked, &d.limits(),
             banks * kit::WORDS + slot_count * PAGE_INDICES);
         let packed = prepared.streaming.is_some();
+        let raster = scene.filter(|s| prepared.hierarchy.is_some() && (s.debug_ids || arena.as_ref().and_then(arena::Arena::shading).is_some()))
+            .and_then(|init| raster::Raster::new(ctx, init, &cooked.clusters));
         let counter_words = if packed { traversal::FEEDBACK } else { 0 };
         let static_indices = cooked.coarse_indices.len();
         ensure!(
@@ -539,10 +551,16 @@ impl ClusterDraw {
             |a| a.commands.clone(),
         );
         let feedback = buffer("cluster counts and demand", feedback_bytes, indirect);
+        let shading = raster.as_ref().and_then(|r| {
+            let (ib, delta) = arena.as_ref()?.shading()?;
+            raster::shading::Shading::new(d, r, scene?.objects, &routes, &commands, ib,
+                &feedback, city_counts, delta, (HEADER_WORDS + page_count) as u32)
+        });
+        let raster = raster.filter(|_| shading.is_some() || scene.is_some_and(|s| s.debug_ids));
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cluster selection"),
             source: wgpu::ShaderSource::Wgsl(
-                selection_source(cooked.page_report.nanite_lod, packed, prepared.hierarchy.is_some()).into(),
+                selection_source(cooked.page_report.nanite_lod, packed, prepared.hierarchy.is_some(), raster.is_some()).into(),
             ),
         });
         let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -598,6 +616,12 @@ impl ClusterDraw {
                 resource: t.candidates.as_entire_binding(),
             });
         }
+        if let Some(r) = &raster {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 17,
+                resource: r.commands.as_entire_binding(),
+            });
+        }
         let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cluster selection"),
             layout: &pipeline.get_bind_group_layout(0),
@@ -646,6 +670,8 @@ impl ClusterDraw {
             pinned_index_bytes: u64::from(pool_first) * 4 - prepared.stats.hierarchy_bytes,
             buffer_bytes: indices.size()
                 + traversal.as_ref().map_or(0, traversal::Traversal::bytes)
+                + raster.as_ref().map_or(0, raster::Raster::bytes)
+                + shading.as_ref().map_or(0, raster::shading::Shading::bytes)
                 + command_bytes
                 + vertex_capacity_bytes
                 + assembled_index_bytes
@@ -701,6 +727,8 @@ impl ClusterDraw {
             sample_stride: stride as u32,
             streaming: prepared.streaming,
             traversal,
+            raster,
+            shading,
             counter_words,
         })
     }
@@ -926,9 +954,39 @@ impl ClusterDraw {
         self.stream.lock().unwrap().stats
     }
 
+    pub(crate) fn material_layout(&self) -> Option<&wgpu::BindGroupLayout> {
+        self.shading.as_ref().map(|s| &s.ownership.layout)
+    }
+
+    pub(crate) fn material_bindings(&self) -> Option<wgpu::BindGroup> {
+        self.shading.as_ref().map(|s| s.camera())
+    }
+
+    /// Consume visibility before the matching camera draw. A failed or
+    /// unavailable attachment leaves the original assembled draw intact.
+    pub(crate) fn submit_visible(&self, enc: &mut wgpu::CommandEncoder, draw: &wgpu::BindGroup,
+            renderer: &crate::Renderer, size: (u32, u32), last: bool, issued: Option<[u32; 16]>) {
+        let Some(raster) = &self.raster else { return };
+        if issued.is_none() && let Some(shading) = &self.shading { shading.bypass(); }
+        if (issued.is_none() || self.shading.is_none()) && (!last || !renderer.debug_ids) { return; }
+        let d = &renderer.look.device;
+        raster.encode(d, enc, draw, &renderer.look, &renderer.vertex_buf, &renderer.index_buf, size);
+        if let (Some(shading), Some(bounds), Some(view)) = (&self.shading, issued, raster.view()) {
+            shading.encode(d, enc, &view, bounds);
+        } else if let Some(shading) = &self.shading {
+            shading.bypass();
+        }
+    }
+
+    /// Most recent opaque static visibility on a supported single-sample camera.
+    pub fn visibility(&self) -> Option<VisibilityView> {
+        self.raster.as_ref()?.view()
+    }
+
     // Clear once for both culls. A late pass writes to distinct regions.
     pub fn clear(&self, enc: &mut wgpu::CommandEncoder) {
         enc.clear_buffer(&self.feedback, 0, None);
+        if let Some(r) = &self.raster { r.clear(enc); }
         // Count emulation clears each registered list to its draw bound.
         // Only fixed-count draws require clearing the entire command slab.
         if self.arena.is_none() && !self.indirect_count && self.lists.is_none() {
@@ -1035,10 +1093,11 @@ mod tests {
         for src in [
             city(false).as_str(),
             city(true).as_str(),
-            selection_source(false, false, false).as_str(),
-            selection_source(false, true, false).as_str(),
-            selection_source(true, true, false).as_str(),
-            selection_source(true, true, true).as_str(),
+            selection_source(false, false, false, false).as_str(),
+            selection_source(false, true, false, false).as_str(),
+            selection_source(true, true, false, false).as_str(),
+            selection_source(true, true, true, false).as_str(),
+            selection_source(true, true, true, true).as_str(),
         ] {
             use wgpu::naga;
             let m = naga::front::wgsl::parse_str(src)
@@ -1122,7 +1181,7 @@ mod tests {
             usage: Usage::COPY_DST | Usage::MAP_READ,
             mapped_at_creation: false,
         });
-        let source = selection_source(true, true, true)
+        let source = selection_source(true, true, true, false)
             + r#"
             @group(0) @binding(15) var<storage, read_write> cases: array<vec4f>;
             @compute @workgroup_size(1)
@@ -1227,6 +1286,7 @@ mod tests {
                 1.,
                 None,
                 None,
+                None,
             )
             .unwrap()
         };
@@ -1304,7 +1364,7 @@ mod tests {
             }
         };
         let vg =
-            ClusterDraw::new(&ctx, tree(), &ob, &params, &counts, 3, 1, 1., None, None).unwrap();
+            ClusterDraw::new(&ctx, tree(), &ob, &params, &counts, 3, 1, 1., None, None, None).unwrap();
         vg.set_diagnostics(true);
         let (cold, commands) = draw(&vg, 2, 400, 1);
         assert_eq!(
@@ -1357,7 +1417,7 @@ mod tests {
         // A pool too small for every level must converge on a complete
         // intermediate cut instead of evicting its ancestors.
         let tiny =
-            ClusterDraw::new(&ctx, tree(), &ob, &params, &counts, 1, 1, 1., None, None).unwrap();
+            ClusterDraw::new(&ctx, tree(), &ob, &params, &counts, 1, 1, 1., None, None, None).unwrap();
         draw(&tiny, 2, 400, 1);
         for _ in 0..3 {
             let (s, commands) = draw(&tiny, 2, 400, 2);
@@ -1449,6 +1509,7 @@ mod tests {
             2,
             1,
             1.,
+            None,
             None,
             None,
         )

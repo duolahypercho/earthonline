@@ -121,6 +121,7 @@ fn nanite_native_sparse_frontiers_and_compressed_draws() {
         1.,
         None,
         Some(arena),
+        None,
     )
     .unwrap();
     let run = |active: bool| {

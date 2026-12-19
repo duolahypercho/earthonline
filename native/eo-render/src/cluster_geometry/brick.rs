@@ -3,8 +3,12 @@
 
 use super::{
     MISSING, PAGE_INDICES,
+    nanite_pages::visibility,
     submission::{Key, Primitive},
 };
+
+mod ray;
+pub use ray::{Intersection, Ray};
 
 pub const BRICK_WORDS: usize = 5;
 
@@ -37,6 +41,107 @@ pub struct Hit<'a> {
     pub reversed_depth: f32,
 }
 
+impl<'a> Hit<'a> {
+    /// Convert one copied visibility pixel into an immutable brick selection.
+    /// Only use for slots emitted by a brick producer, with one material per
+    /// cluster. The fourth slot word counts bricks, never packet words.
+    ///
+    /// Capture `producer` and `stamp` with the pixel before the next render
+    /// reuses the attachments. The view carries no residency epoch of its own.
+    /// `visible` is the current table indexed by hardware slot, repeating an
+    /// identical entry for a cluster split across two consecutive slots.
+    /// Only the original producer key is borrowed. Call [`lookup`] against the
+    /// live producer and residency snapshot before reading the packet.
+    pub fn from_visibility(
+        view: &crate::cluster_draw::VisibilityView,
+        pixel: [u32; 2],
+        producer: &'a Primitive,
+        stamp: Entry,
+        visible: &[Entry],
+        position_m: [f32; 3],
+    ) -> Option<Self> {
+        let decoded = view.decode(pixel)?;
+        // decode returns the slot contents, not the hardware slot index.
+        let (slot, _, _) = visibility::unpack(pixel)?;
+        Self::from_decoded(slot, decoded, producer, stamp, visible, position_m)
+    }
+
+    fn from_decoded(
+        slot: u32,
+        ([scene, material, cluster, first], primitive, reversed_depth): ([u32; 4], u32, f32),
+        producer: &'a Primitive,
+        stamp: Entry,
+        visible: &[Entry],
+        position_m: [f32; 3],
+    ) -> Option<Self> {
+        const PER_SLOT: u32 = 128;
+        if [scene, material, cluster] != [stamp.scene_id, stamp.material_id, stamp.cluster_id]
+            || primitive >= PER_SLOT
+            || first % PER_SLOT != 0
+        {
+            return None;
+        }
+        let local_brick = u8::try_from(first.checked_add(primitive)?).ok()?;
+        // The renderer emits a contiguous run per cluster. A second slot
+        // cannot switch object, material, upload, or deformation state.
+        let previous = slot.checked_sub(1).and_then(|i| visible.get(i as usize));
+        if first == 0 {
+            if previous.is_some_and(|p| p.cluster_id == cluster) {
+                return None;
+            }
+        } else if previous != Some(&stamp) {
+            return None;
+        }
+        let hit = Self {
+            key: &producer.key,
+            revision: producer.revision,
+            visible_slot: slot,
+            entry: stamp,
+            local_brick,
+            position_m,
+            reversed_depth,
+        };
+        hit.checked_run(producer, visible)?;
+        Some(hit)
+    }
+
+    fn checked_run(
+        &self,
+        primitive: &Primitive,
+        visible: &[Entry],
+    ) -> Option<std::ops::Range<usize>> {
+        let e = visible.get(self.visible_slot as usize)?;
+        if e != &self.entry
+            || e.scene_id == MISSING
+            || e.material_id == MISSING
+            || e.cluster_id == MISSING
+            || primitive.scene_id != e.scene_id
+            || primitive.resolved_material != e.material_id
+            || self.key != &primitive.key
+            || self.revision != primitive.revision
+            || !self.position_m.iter().all(|v| v.is_finite())
+            || !(0.0..=1.0).contains(&self.reversed_depth)
+            || e.brick_count > 256
+            || u16::from(self.local_brick) >= e.brick_count
+            || (e.page == MISSING) != (e.slot == MISSING)
+        {
+            return None;
+        }
+
+        // Validate the entire declared run even for its first brick. Pinned
+        // offsets address the full slice, resident offsets only one page.
+        let len = u32::from(e.brick_count) * BRICK_WORDS as u32;
+        let end = e.first_word.checked_add(len)? as usize;
+        let start = e.first_word as usize;
+        if start % PAGE_INDICES + len as usize > PAGE_INDICES
+            || (e.page != MISSING && end > PAGE_INDICES)
+        {
+            return None;
+        }
+        Some(start..end)
+    }
+}
+
 /// A complete physical slot from the current residency snapshot.
 #[derive(Clone, Copy, Debug)]
 pub struct Page<'a> {
@@ -55,45 +160,21 @@ pub fn lookup<'a>(
     pinned: &'a [u32],
     resident: &[Page<'a>],
 ) -> Option<&'a [u32; BRICK_WORDS]> {
-    let e = visible.get(hit.visible_slot as usize)?;
-    if e != &hit.entry
-        || e.scene_id == MISSING
-        || e.material_id == MISSING
-        || e.cluster_id == MISSING
-        || primitive.scene_id != e.scene_id
-        || primitive.resolved_material != e.material_id
-        || hit.key != &primitive.key
-        || hit.revision != primitive.revision
-        || !hit.position_m.iter().all(|v| v.is_finite())
-        || !(0.0..=1.0).contains(&hit.reversed_depth)
-        || e.brick_count > 256
-        || u16::from(hit.local_brick) >= e.brick_count
-    {
-        return None;
-    }
-
-    let words = match (e.page, e.slot) {
-        (MISSING, MISSING) => pinned,
-        (MISSING, _) | (_, MISSING) => return None,
-        (page, slot) => {
-            let live = resident.get(slot as usize)?;
-            if live.page != page
-                || live.generation != e.generation
-                || live.words.len() != PAGE_INDICES
-            {
-                return None;
-            }
-            live.words
+    let range = hit.checked_run(primitive, visible)?;
+    let e = &hit.entry;
+    let words = if e.page == MISSING {
+        pinned
+    } else {
+        let live = resident.get(e.slot as usize)?;
+        if live.page != e.page
+            || live.generation != e.generation
+            || live.words.len() != PAGE_INDICES
+        {
+            return None;
         }
+        live.words
     };
-    // Validate the entire declared run even when only its first brick is
-    // requested. A neighboring page must never complete a truncated run.
-    let start = e.first_word as usize;
-    let len = usize::from(e.brick_count) * BRICK_WORDS;
-    if start % PAGE_INDICES + len > PAGE_INDICES {
-        return None;
-    }
-    let run = words.get(start..)?.get(..len)?;
+    let run = words.get(range)?;
     let offset = usize::from(hit.local_brick) * BRICK_WORDS;
     run.get(offset..offset + BRICK_WORDS)?.try_into().ok()
 }
@@ -137,6 +218,127 @@ mod tests {
             local_brick: 1,
             position_m: [0.102, 1.303, -0.16],
             reversed_depth: 0.75,
+        }
+    }
+
+    #[test]
+    fn split_visibility_keeps_continuous_position_and_word_origin() {
+        let p = producer();
+        let e = Entry {
+            brick_count: 256,
+            first_word: 13,
+            page: 99,
+            slot: 0,
+            ..hit(&p).entry
+        };
+        let visible = [e, e];
+        let words = std::array::from_fn::<_, PAGE_INDICES, _>(|i| i as u32);
+        let page = Page {
+            page: e.page,
+            generation: e.generation,
+            words: &words,
+        };
+        let position = [-0.034, 2.225, 1.73];
+        for (slot, first, primitive, ordinal) in
+            [(0, 0, 127, 127), (1, 128, 0, 128), (1, 128, 127, 255)]
+        {
+            let decoded = ([2, 12, 17, first], primitive, 0.0);
+            let h = Hit::from_decoded(slot, decoded, &p, e, &visible, position).unwrap();
+            assert_eq!((h.visible_slot, h.local_brick), (slot, ordinal));
+            assert_eq!((h.position_m, h.reversed_depth), (position, 0.0));
+            let start = 13 + usize::from(ordinal) * 5;
+            assert_eq!(
+                lookup(&h, &p, &visible, &[], &[page]).unwrap(),
+                &words[start..start + 5]
+            );
+        }
+    }
+
+    #[test]
+    fn visibility_rejects_stale_stamps_and_changed_split_owners() {
+        let p = producer();
+        let e = Entry {
+            brick_count: 129,
+            ..hit(&p).entry
+        };
+        let select = |visible: &[Entry]| {
+            Hit::from_decoded(1, ([2, 12, 17, 128], 0, 0.3), &p, e, visible, [0.; 3])
+        };
+        let selected = select(&[e, e]).unwrap();
+        assert!(select(&[e]).is_none());
+        for changed in [
+            Entry {
+                generation: e.generation + 1,
+                ..e
+            },
+            Entry {
+                frame_serial: e.frame_serial + 1,
+                ..e
+            },
+            Entry {
+                material_id: 13,
+                ..e
+            },
+            Entry {
+                cluster_id: 18,
+                ..e
+            },
+            Entry {
+                deformation_key: 30,
+                ..e
+            },
+        ] {
+            assert!(select(&[e, changed]).is_none());
+            assert!(select(&[changed, e]).is_none());
+            assert!(lookup(&selected, &p, &[e, changed], &[0; PAGE_INDICES], &[]).is_none());
+        }
+    }
+
+    #[test]
+    fn visibility_rejects_invalid_ids_ordinal_and_run() {
+        let p = producer();
+        let e = Entry {
+            brick_count: 129,
+            ..hit(&p).entry
+        };
+        let select = |s, owner, ordinal, entry| {
+            Hit::from_decoded(s, (owner, ordinal, 1.), &p, entry, &[entry, entry], [0.; 3])
+        };
+        assert!(select(0, [2, 12, 17, 0], 127, e).is_some());
+        for owner in [
+            [3, 12, 17, 0],
+            [2, 13, 17, 0],
+            [2, 12, 18, 0],
+            [2, 12, 17, 1],
+            [2, 12, 17, 128],
+            [2, 12, 17, 256],
+            [2, 12, 17, u32::MAX],
+        ] {
+            assert!(select(0, owner, 1, e).is_none());
+        }
+        assert!(select(0, [2, 12, 17, 0], 128, e).is_none());
+        assert!(select(1, [2, 12, 17, 0], 0, e).is_none());
+        assert!(select(1, [2, 12, 17, 128], 1, e).is_none());
+        assert!(select(1, [2, 12, 17, 128], u32::MAX, e).is_none());
+        assert!(select(MISSING, [2, 12, 17, 0], 0, e).is_none());
+        for entry in [
+            Entry {
+                first_word: u32::MAX - 644,
+                ..e
+            },
+            Entry {
+                page: 3,
+                slot: 0,
+                first_word: PAGE_INDICES as u32,
+                ..e
+            },
+            Entry { slot: 0, ..e },
+            Entry {
+                cluster_id: MISSING,
+                ..e
+            },
+        ] {
+            assert!(select(0, [2, 12, entry.cluster_id, 0], 0, entry).is_none());
         }
     }
 

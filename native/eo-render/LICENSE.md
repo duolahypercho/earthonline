@@ -29,11 +29,14 @@ to the upstream repository.
 | `bvh.rs`, `bvh.wgsl` | `Engine/Source/Developer/NaniteBuilder/Private/Encode/NaniteEncodeHierarchy.cpp`, `Engine/Shaders/Private/Nanite/NaniteDataDecode.ush` | Four-way BVH construction, bounding spheres, half precision error bounds and packed rigid node layout. Math sources are identified in `bvh.rs`. |
 | `traverse.wgsl` | `Engine/Shaders/Private/Nanite/{NaniteHierarchyTraversal.ush,NaniteHierarchyTraversalCommon.ush,NaniteClusterCulling.usf}` | Camera traversal over alternating node queues and visible cluster candidates. |
 | `streaming.rs`, `streaming.wgsl` | `Engine/Source/Runtime/Engine/Private/Rendering/NaniteStreamingManager.cpp`, `Engine/Shaders/Private/Nanite/NaniteStreaming.ush`, `Engine/Source/Runtime/Renderer/Private/DeferredShadingRenderer.cpp` | Direct range keys, camera priorities, dependency closure and eviction for in-memory packets. |
-| `visibility.rs`, `visibility.wgsl` | `Engine/Shaders/Private/Nanite/{NaniteDataDecode.ush,NaniteRasterizer.usf,NaniteRasterizationCommon.ush,NaniteWritePixel.ush,NaniteExportGBuffer.usf}` and platform/renderer files listed in both adaptations | Opaque visibility packing and reversed depth ordering. |
+| `endpoint.rs` | `Engine/Source/Developer/NaniteBuilder/Private/Cluster.cpp` and `Engine/Source/Runtime/Core/Public/Math/UnrealMathUtility.h` | Packet scale and appearance weights. The fixed-endpoint projection uses independently written Earth math. |
+| `materials.rs`, `materials.wgsl` | `Engine/Source/Developer/NaniteBuilder/Private/{Cluster.cpp,Encode/NaniteEncodeMaterial.cpp,Encode/NaniteEncode.cpp}`, `Engine/Shaders/Private/Nanite/{NaniteDataDecode.ush,NaniteAttributeDecode.ush}` | Local triangle material ranges and compressed lookup. |
+| `brick_raster.rs`, `brick_raster.wgsl` | `Engine/Shaders/Private/Nanite/{Voxel/Voxel.ush,NaniteRasterizer.usf,NaniteDataDecode.ush}` | Ray intersection and cell traversal for a decoded voxel brick. |
+| `visibility.rs`, `visibility.wgsl`, `hardware.wgsl`, `resolve.wgsl` | `Engine/Shaders/Private/Nanite/{NaniteDataDecode.ush,NaniteRasterizer.usf,NaniteRasterizationCommon.ush,NaniteWritePixel.ush,NaniteExportGBuffer.usf}` and platform/renderer files listed in the adaptations | Opaque hardware visibility, reversed depth ordering and export to scene and material IDs. |
 
 Shared definitions come from `Engine/Shaders/Shared/NaniteDefinitions.h`
 and `Engine/Source/Runtime/Engine/Public/Rendering/NaniteResources.h`.
-The reduction, position, triangle and visibility adaptations include file digests
+The reduction, position, triangle, material, brick and visibility adaptations include file digests
 alongside their source references. The permutation reference also uses `FMath::MortonCode3` from
 `Engine/Source/Runtime/Core/Public/GenericPlatform/GenericPlatformMath.h`
 lines 870–878.

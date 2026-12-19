@@ -32,6 +32,7 @@ pub fn enabled() -> bool {
 /// Everything the start-up build reads to make one city class pipeline.
 pub(crate) struct CityRecipe {
     pub layout: PipelineLayout,
+    pub visibility_layout: Option<PipelineLayout>,
     pub sample_count: u32,
     pub debug_ids: bool,
     pub rt_targets: Vec<wgpu::TextureFormat>,
@@ -182,8 +183,16 @@ impl CityRecipe {
         // (`VolumeClasses`) the twin for the class's objects no volume reaches
         let raw_csrc = if free { look::volume_free(raw_csrc) } else { raw_csrc };
         let csrc = if self.rt_live { rt_composite::ensure_rt_gbuf_wgsl(raw_csrc, self.rt_gi, self.rt_refl_on, self.rt_shad_on) } else { raw_csrc };
+        // The static route admits only general and landmark surfaces.
+        // Keep street, special and glass shaders on their native layouts.
+        let visibility = self.visibility_layout.as_ref()
+            .filter(|_| matches!(class, look::CITY_GENERAL | look::CITY_LANDMARK));
+        let layout = visibility.unwrap_or(&self.layout);
+        let csrc = if visibility.is_some() {
+            crate::cluster_draw::raster::ownership::source(csrc)
+        } else { csrc };
         let module = crate::pipeline_threads::module(&d, Some(label), &csrc);
-        let pipe = self.pipeline(d, &self.layout, &module, label, false, false);
+        let pipe = self.pipeline(d, layout, &module, label, false, false);
         perf_log::log_shader(label, &csrc, ct0.elapsed().as_secs_f64() * 1e3);
         let rt_pipe = self.rt_live.then(|| {
             let rt0 = std::time::Instant::now();
@@ -202,11 +211,11 @@ impl CityRecipe {
                     rt_csrc = rt_csrc.replacen("const LK_FRAG_SSR_ANY: bool = true;", "const LK_FRAG_SSR_ANY: bool = false;", 1);
                 }
                 let rt_mod = crate::pipeline_threads::module(&d, Some(rt_label), &rt_csrc);
-                let p = self.pipeline(d, &self.layout, &rt_mod, rt_label, false, true);
+                let p = self.pipeline(d, layout, &rt_mod, rt_label, false, true);
                 perf_log::log_shader(rt_label, &rt_csrc, rt0.elapsed().as_secs_f64() * 1e3);
                 p
             } else {
-                let p = self.pipeline(d, &self.layout, &module, rt_label, false, true);
+                let p = self.pipeline(d, layout, &module, rt_label, false, true);
                 perf_log::log_shader(rt_label, &csrc, rt0.elapsed().as_secs_f64() * 1e3);
                 p
             }

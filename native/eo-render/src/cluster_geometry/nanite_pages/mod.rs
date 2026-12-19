@@ -14,7 +14,10 @@
 
 #![forbid(unsafe_code)]
 
+pub(crate) mod brick_raster;
 pub(crate) mod bvh;
+pub(crate) mod endpoint;
+pub(crate) mod materials;
 pub(crate) mod positions;
 pub(crate) mod reduction;
 pub(crate) mod streaming;

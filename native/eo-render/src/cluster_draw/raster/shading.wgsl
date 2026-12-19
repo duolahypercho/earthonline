@@ -1,0 +1,126 @@
+// Convert covered Nanite triangles into the existing indirect material
+// draws. Visibility is immutable here. The source, assembled and shaded
+// index ranges never alias. Use a 128-bit mask per visible slot.
+struct Args {
+    index_count: atomic<u32>, instances: u32, first: u32, base: i32, instance: u32,
+}
+struct Info {
+    draw_offset: u32, output_delta: u32, count_word: u32, width: u32,
+    issued: array<vec4u, 4>,
+    scene: vec4u,
+}
+@group(0) @binding(0) var<uniform> info: Info;
+@group(0) @binding(1) var<storage, read> hits: array<vec2u>;
+@group(0) @binding(2) var<storage, read_write> masks: array<atomic<u32>>;
+@group(0) @binding(3) var<storage, read> material_words: array<u32>;
+@group(0) @binding(4) var<storage, read> slots: array<u32>;
+@group(0) @binding(5) var<storage, read> routes: array<u32>;
+@group(0) @binding(6) var<storage, read> eligible: array<vec4u>;
+@group(0) @binding(7) var<storage, read_write> camera: array<Args>;
+@group(0) @binding(8) var<storage, read_write> indices: array<u32>;
+@group(0) @binding(9) var<storage, read_write> feedback: array<atomic<u32>>;
+@group(0) @binding(10) var<storage, read_write> counters: array<atomic<u32>>;
+@group(0) @binding(11) var<storage, read_write> ownership: array<u32>;
+
+// The overflow word follows the masks. A compacted list can overflow its
+// prediction before the next readback. Its unseen foreground may not erase
+// geometry the camera is still going to draw. Keep both early and late
+// counters in this check because visibility includes early depth on replay.
+fn overflow_word() -> u32 {
+    return arrayLength(&masks) - 1u;
+}
+@compute @workgroup_size(16)
+fn check_issued(@builtin(local_invocation_index) list: u32) {
+    if (list == 1u || list == 15u) { return; }
+    var counter = list;
+    if (list == 2u) { counter = 10u; }
+    if (list >= 3u) { counter = 20u + list - 3u; }
+    let limit = info.issued[list / 4u][list % 4u];
+    if (atomicLoad(&counters[counter]) > limit) {
+        atomicOr(&masks[overflow_word()], 1u);
+    }
+}
+
+@compute @workgroup_size(8,8)
+fn mark_faces(@builtin(global_invocation_id) id: vec3u) {
+    let at = id.y * info.width + id.x;
+    if (id.x >= info.width || at >= arrayLength(&hits)) { return; }
+    let hit = nanite_unpack_visibility(hits[at]);
+    if (hit.x >= arrayLength(&masks) / 4u || hit.y >= 128u) { return; }
+    let cmd = info.draw_offset + 5u * hit.x;
+    if (slots[cmd + 1u] != 1u || slots[cmd + 4u] != hit.x ||
+        draw_material(hit.x, hit.y, slots[cmd] / 3u) == 0xffffffffu) { return; }
+    atomicOr(&masks[4u * hit.x + hit.y / 32u], 1u << (hit.y % 32u));
+}
+
+// The object cull publishes an active route for just this cull. Early
+// geometry must not be rewritten on the late occlusion pass.
+@compute @workgroup_size(64)
+fn start_ranges(@builtin(global_invocation_id) id: vec3u) {
+    if (id.x >= arrayLength(&eligible) || atomicLoad(&masks[overflow_word()]) != 0u) { return; }
+    if (id.x == 0u) {
+        ownership[0] = info.scene.x;
+        ownership[1] = info.width;
+    }
+    let item = eligible[id.x];
+    if ((item.y & 0x100u) == 0u) { return; }
+    let route = routes[item.x];
+    if (route < 2u) { return; }
+    let draw = route - 2u;
+    let count = atomicExchange(&camera[draw].index_count, 0u) / 3u;
+    camera[draw].first += info.output_delta;
+    ownership[2u + item.x] = item.z;
+    atomicAdd(&feedback[info.count_word], count);
+    atomicSub(&counters[2u], count);
+    let category = item.y & 255u;
+    if (category != 0u) { atomicSub(&counters[category], count); }
+}
+
+var<workgroup> prefix: array<u32, 4>;
+var<workgroup> start: u32;
+var<workgroup> face_base: u32;
+@compute @workgroup_size(32)
+fn emit_faces(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lane: u32) {
+    let slot = group.x;
+    let owner = eligible[slot];
+    let route = routes[owner.x];
+    let base = info.draw_offset + 5u * slot;
+    let count = slots[base] / 3u;
+    // Lane zero reserves one range per contributing slot.
+    if (lane == 0u) {
+        start = 0xffffffffu;
+        if (route >= 2u && count > 0u && atomicLoad(&masks[overflow_word()]) == 0u) {
+            var n = 0u;
+            for (var i = 0u; i < 4u; i++) {
+                prefix[i] = n;
+                n += countOneBits(atomicLoad(&masks[slot * 4u + i]));
+            }
+            if (n > 0u) {
+                let draw = route - 2u;
+                let offset = atomicAdd(&camera[draw].index_count, n * 3u);
+                start = camera[draw].first + offset;
+                face_base = owner.z + offset / 3u;
+                atomicAdd(&feedback[info.count_word + 1u], n);
+                atomicAdd(&counters[2u], n);
+                let kind = owner.y & 255u;
+                if (kind != 0u) { atomicAdd(&counters[kind], n); }
+            }
+        }
+    }
+    workgroupBarrier();
+    if (start == 0xffffffffu) { return; }
+    let bit = 1u << lane;
+    for (var i = 0u; i < 4u; i++) {
+        let tri = i * 32u + lane;
+        let mask = atomicLoad(&masks[slot * 4u + i]);
+        if (tri < count && (mask & bit) != 0u) {
+            let src = slots[base + 2u] + 3u * tri;
+            let rank = prefix[i] + countOneBits(mask & (bit - 1u));
+            let dst = start + 3u * rank;
+            ownership[face_base + rank] = nanite_visibility_pixel(slot, tri, 0.0).x;
+            indices[dst] = indices[src];
+            indices[dst + 1u] = indices[src + 1u];
+            indices[dst + 2u] = indices[src + 2u];
+        }
+    }
+}
