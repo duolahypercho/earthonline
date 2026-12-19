@@ -47,6 +47,7 @@
 mod corridor;
 mod takeover;
 mod paint;
+pub(crate) mod rail_identity;
 mod garage;
 mod dents;
 
@@ -2896,6 +2897,7 @@ pub struct AgentRuntime {
     hero_on_gpu: bool,
     /// (`--player-dna`) the player posed with the people this frame, and its identity spec.
     player_hero_input: Option<eo_agents::feed::PlayerHeroInput>,
+    rail_identity: rail_identity::Passenger,
     player_dna: Option<String>,
     last_steps: u64,
     last_corridor_steps: u64,
@@ -3062,6 +3064,20 @@ pub(crate) fn parked_id(instance: &GpuAgent) -> u64 {
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     instance.pos.map(f32::to_bits).hash(&mut hash);
     (1 << 62) | (hash.finish() & ((1 << 62) - 1))
+}
+
+// Use the instance actually shown at the previous pump. A moving carriage
+// can travel metres between feed frames and may have since left the scene.
+fn contact_person<'a>(
+    slot: &eo_agents::feed::WalkerSlot,
+    base: &'a [GpuAgent],
+    posed: &'a [GpuAgent],
+) -> Option<&'a GpuAgent> {
+    if slot.action.is_some_and(|p| p.moving.is_some()) {
+        posed.get(slot.index).filter(|a| a.scale > 0.)
+    } else {
+        base.get(slot.index)
+    }
 }
 
 fn apply_walker_poses(agents: &mut [GpuAgent], slots: &[eo_agents::feed::WalkerSlot],
@@ -3284,7 +3300,14 @@ impl LibraryRecipe {
                 eprintln!("startup: human generator {} {:.1} ms, {} original models, seed {seed}",
                     if lib.from_cache { "warm" } else { "cold" }, lib.load_ms, lib.meta.people_models.len());
             }
-            if self.player_spec.is_none() && self.test_character.is_none()
+            if self.opts.npc.human_dna && lib.human_dna.is_some() && self.test_character.is_none()
+                && crate::trains::enabled() {
+                // Both compact live palettes must follow this particular avatar's bind.
+                let (preset, seed) = resolve_player_dna_input(&lib, self.player_spec.as_deref(), 0);
+                if let Some(dna) = rail_identity::resolve(&lib, preset, seed) {
+                    lib.meta.player_model = dna.model;
+                }
+            } else if self.player_spec.is_none() && self.test_character.is_none()
                 && lib.generator.is_none() && crate::last_switch("rail-jacket") == Some(true) {
                 crate::trains::select_jacket(&mut lib);
             }
@@ -3479,6 +3502,7 @@ impl AgentRuntime {
             last_hero: None,
             hero_on_gpu: false,
             player_hero_input: None,
+            rail_identity: Default::default(),
             player_dna: None,
             last_steps: 0,
             last_corridor_steps: 0,
@@ -4076,7 +4100,7 @@ impl AgentRuntime {
         // (`--npc-interact`) the walkers near the on-foot player get bodies too; as before without it.
         WalkingBodies::sync_with_focus(world, targets, player_feet.filter(|_| impacts && self.npc_interact));
         let proxies = self.walker_slots.iter().filter_map(|slot| {
-            let a = base.get(slot.index)?;
+            let a = contact_person(slot, base, &self.posed_agents)?;
             (visible && !world.walking_bodies.contains(slot.id)
                 && glam::Vec3::from_array(a.pos).distance_squared(near) <= 24.0 * 24.0)
                 .then_some((slot.index, a.pos, a.scale))
@@ -4616,15 +4640,16 @@ impl AgentRuntime {
                 // Keep riders on the rendered car between simulation frames. The train
                 // supplies transforms, the resident feed owns identities and animation.
                 let mut rail = Vec::new();
+                let mut rail_poses = Vec::new();
                 let rail_time = self.rail_view_time.unwrap_or(pose_time);
                 if let (Some(network),Some(map)) = (self.trains.as_mut(), &self.walk_map) {
                     let anchors = std::cell::RefCell::new(Vec::new());
                     network.append_with_riders(focus, rail_time, &mut rail,
                         self.lib.as_deref().filter(|_| !self.hide_people), Some(&anchors));
-                    let mut anchors = anchors.into_inner();
-                    if !anchors.is_empty() || !self.rail_anchors.is_empty() {
-                        anchors.sort_unstable_by_key(|a|a.key);
-                        self.rail_anchors = Arc::new(anchors);
+                    rail_poses = anchors.into_inner();
+                    if !rail_poses.is_empty() || !self.rail_anchors.is_empty() {
+                        rail_poses.sort_unstable_by_key(|p| p.anchor.key);
+                        self.rail_anchors = Arc::new(rail_poses.iter().map(|p| p.anchor).collect());
                         map.activities.attachments(self.rail_anchors.clone());
                     }
                 }
@@ -4661,20 +4686,10 @@ impl AgentRuntime {
                     }
                     if riders {
                         for slot in &self.walker_slots {
-                            let Some(action) = slot.action else {continue};
-                            let Some(key) = action.moving else {continue};
+                            if !slot.action.is_some_and(|a| a.moving.is_some()) { continue; }
                             let Some(body) = self.posed_agents.get_mut(slot.index) else {continue};
-                            let Ok(i) = self.rail_anchors.binary_search_by_key(&key, |a|a.key) else {
-                                body.scale = 0.;
-                                continue;
-                            };
-                            let anchor = &self.rail_anchors[i];
-                            body.pos = anchor.feet.map(|x|x as f32);
-                            body.rot = anchor.rotation;
-                            body.steer = anchor.lighting;
                             if let Some(lib) = self.lib.as_deref()
-                                && let Some(family) = eo_agents::feed::visit_motion(action.pose)
-                                && let Some(phone) = crate::trains::pose_rider(lib, body, family, key as u32, rail_time) {
+                                && let Some(phone) = crate::trains::pose_resident(&rail_poses, slot, body, lib, rail_time) {
                                 rail.push(phone);
                             }
                         }
@@ -4717,6 +4732,7 @@ impl AgentRuntime {
                 });
                 let subway_extra_on = self.walk_map.is_none() && !self.hide_people && !self.extra_people.is_empty();
                 let subway_capture_on = self.walk_map.is_none() && !self.hide_people && !subway_extra_on && crate::subway_life::active_near(focus);
+                let mut stale_player = None;
                 let lens_clear_on = self.hide_near.is_empty()
                     && self.on_foot_player.is_none()
                     && self.driver_eye.is_none()
@@ -4759,7 +4775,12 @@ impl AgentRuntime {
                             }
                         }
                     }
-                    self.scratch.extend_from_slice(&self.extras);
+                    if self.opts.npc.human_dna && self.trains.is_some()
+                        && let Some(lib) = self.lib.as_deref().filter(|l| l.human_dna.is_some()) {
+                        stale_player = rail_identity::append(lib, &mut self.scratch, &self.extras, self.player_hero_input.is_some());
+                    } else {
+                        self.scratch.extend_from_slice(&self.extras);
+                    }
                     if let Some((_, body, _)) = self.driver_pose {
                         self.scratch.push(body);
                     }
@@ -4837,12 +4858,21 @@ impl AgentRuntime {
                 };
                 // (`--npc-hero`) with the heroes when the list keeps the feed's order (no person hidden).
                 let hero = self.last_hero.as_deref().filter(|h| !h.instances.is_empty() && !self.hide_people && self.hide_near.is_empty() && !lens_clear_on && self.stolen_sim_vehicles.is_empty());
+                let rider = if self.rail_identity.current.is_some() && g.hero().is_some()
+                    && let Some(lib) = self.lib.as_deref() {
+                    self.rail_identity.evaluate(lib, list, hero_feed_context(renderer, focus, last_hour, None),
+                        self.opts.npc.strand_hair)
+                } else { None };
+                let rail_frame = (rider.is_some() || stale_player.is_some())
+                    .then(|| rail_identity::compose(rider.unwrap_or_default(), hero, stale_player));
+                let hero = rail_frame.as_ref().or(hero).filter(|h| !h.instances.is_empty());
+                if rail_frame.is_some() { self.hero_on_gpu = false; }
                 st.uploaded = match hero {
                     // no new hero frame: the list alone, as without the hero (a capture's people
                     // step on the pumps' timing).
                     Some(h) if self.physical_walkers.is_empty() && self.hero_on_gpu && !g.hero_selection_changed(h) => g.upload_keeping_heroes(&ctx.queue, list),
                     Some(h) if self.physical_walkers.is_empty() => {
-                        self.hero_on_gpu = true;
+                        self.hero_on_gpu = rail_frame.is_none();
                         g.upload_hero_output(&ctx.queue, list, h).0
                     }
                     Some(h) => {
@@ -5041,6 +5071,23 @@ impl AgentRuntime {
         self.feed.as_ref().map(|f| f.moved_to_footway()).unwrap_or(0)
     }
 
+    /// A still's simulation snapshot includes street pedestrians, and precedes
+    /// the train transform. Count occupied anchors and the composed draw input
+    /// separately so empty cars are detectable even in a busy neighbourhood.
+    pub(crate) fn rail_population(&self, renderer: &Renderer, lib: &Library, eye: Vec3) -> serde_json::Value {
+        let Some(gpu) = renderer.agents.get() else { return serde_json::Value::Null };
+        let claimed = self.walker_slots.iter().filter_map(|s| s.action?.moving)
+            .filter(|key| self.rail_anchors.binary_search_by_key(key, |a| a.key).is_ok()).count();
+        let people = self.scratch.iter().take(gpu.count() as usize)
+            .filter(|p| p.scale > 0. && p.flags & eo_agents::AGENT_PLAYER == 0
+                && lib.models.get(p.model as usize).is_some_and(|m| m.class == eo_agents::CLASS_PERSON))
+            .map(|p| p.pos);
+        serde_json::json!({
+            "daily_residents":self.walk_map.is_some(), "nearby_rail_anchors":self.rail_anchors.len(),
+            "nearby_claims":claimed, "camera_car_npcs_before_cull":gpu.camera_car_population(eye, people),
+        })
+    }
+
     /// The newest simulated instances (captures pick their subjects from them).
     pub fn snapshot(&self) -> Vec<GpuAgent> {
         let mut agents = self.last.as_deref().cloned().unwrap_or_default();
@@ -5065,6 +5112,7 @@ impl AgentRuntime {
         self.hero_rows.clear();
         self.workshop_pose = None;
         self.player_hero_input = None;
+        self.rail_identity.current = None;
         if let Some(lib) = &self.lib {
             let helm = (self.opts.occupants && body_visible).then(|| crate::boarding::pilot(player, cw)).flatten();
             let placement = boarding.or(helm.as_ref());
@@ -5107,12 +5155,13 @@ impl AgentRuntime {
             // (`--player-dna`) the player one of the digital humans: its identity, and on foot its
             // body posed by the people's own live pool (the feed draws it then, not the extras).
             let (dna_preset, dna_seed) = resolve_player_dna_input(lib, self.player_dna.as_deref(), 0);
-            visual.dna = lib.human_dna.as_ref().and_then(|cat| match dna_preset {
-                Some(i) => cat.resolve_preset(i),
-                None => cat.resolve_seed(dna_seed),
-            });
-            let unified = self.opts.npc.human_dna && lib.human_dna.is_some() && lib.test_player.is_none() && self.feed.is_some() && player.mode == eo_player::Mode::OnFoot && body_visible && placement.is_none();
-            let feed_has_player = self.last.as_deref().is_some_and(|l| l.iter().any(|a| a.flags & eo_agents::AGENT_PLAYER != 0));
+            visual.dna = rail_identity::resolve(lib, dna_preset, dna_seed);
+            let dna_player = self.opts.npc.human_dna && visual.dna.is_some() && lib.test_player.is_none()
+                && player.mode == eo_player::Mode::OnFoot && body_visible && placement.is_none();
+            let on_car = dna_player && visual.rail_cabin.is_some();
+            let unified = dna_player && !on_car && self.feed.is_some();
+            let feed_has_player = unified && self.last.as_deref()
+                .is_some_and(|l| l.iter().any(|a| rail_identity::feed_player(lib, a)));
             let draw_body = body_visible && lib.test_player.is_none() && placement.is_none() && !(unified && feed_has_player);
             visual.instances_with_door(lib, player, cw, draw_body, dt, &mut self.extras, door);
             // (`--car-damage`) the player's own cars' records: `PLAYER_KEY` and the index
@@ -5125,6 +5174,9 @@ impl AgentRuntime {
                 if let Some((_, v)) = car {
                     self.workshop_pose = Some(workshop_pose(rig, v, cw));
                 }
+            }
+            if on_car && self.opts.npc.any_hero() {
+                self.rail_identity.stage(visual);
             }
             if !visual.hero_rows.is_empty() {
                 self.hero_rows.extend_from_slice(&visual.hero_rows);
@@ -6236,7 +6288,10 @@ impl PlayerVisual {
                                 world_target, progress, kind: eo_agents::player_rig::ReachKind::RailPole
                             }),
                     };
-                    if let Some(live_model) = self.rig_state.evaluate(lib, &rig_in, &mut self.hero_rows) {
+                    if let Some((live_model, pose)) = self.rig_state.evaluate_with_pose(lib, &rig_in, &mut self.hero_rows) {
+                        if self.dna.is_some() && self.rail_cabin.is_some() {
+                            self.last_hero_pose = Some(Arc::new(pose));
+                        }
                         if self.rail_grip.is_some() {
                             // Rail IK solved the world contact in this upright frame.
                             b.rot = glam::Quat::from_rotation_y(yaw_f).to_array();
@@ -6761,6 +6816,7 @@ mod tests {
             last_hero: None,
             hero_on_gpu: false,
             player_hero_input: None,
+            rail_identity: Default::default(),
             player_dna: None,
             last_steps: 0,
             last_corridor_steps: 0,
@@ -7523,6 +7579,21 @@ mod tests {
         assert!(walkers[0].pos[0] < 0.);
         assert_eq!(walkers[1], inside);
         assert_eq!(walkers[2], elevated);
+    }
+
+    #[test]
+    fn daily_walk_train_contact_follows_the_drawn_body_and_releases_missing_riders() {
+        let mut slot = eo_agents::feed::WalkerSlot {
+            id: 19, index: 0, feet: [3., -12., 9.], style: 0, phase: 0., stride_m: 1.4,
+            action: Some(eo_sim::activities::Performance { moving: Some(3), ..Default::default() }),
+        };
+        let old = GpuAgent { pos: slot.feet, scale: 1.1, ..Default::default() };
+        let on_train = GpuAgent { pos: [3., -12., 11.], scale: 1., ..old };
+        assert_eq!(contact_person(&slot, &[old], &[on_train]), Some(&on_train));
+        assert!(contact_person(&slot, &[old], &[]).is_none());
+        assert!(contact_person(&slot, &[old], &[GpuAgent { scale: 0., ..on_train }]).is_none());
+        slot.action = None;
+        assert_eq!(contact_person(&slot, &[old], &[on_train]), Some(&old));
     }
 
     #[test]
