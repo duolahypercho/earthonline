@@ -79,6 +79,7 @@ pub struct Stream {
     epoch: u64,
     focus: Option<CellId>,
     plan: Vec<CellId>,
+    globe: bool,
     settled: bool,
 }
 
@@ -107,8 +108,17 @@ impl Stream {
             epoch: 0,
             focus: None,
             plan: Vec::new(),
+            globe: false,
             settled: false,
         })
+    }
+
+    /// Retain a complete L3 base for the orbital silhouette. Splits are
+    /// breadth first, so the same admission limit and 2:1 rule still apply.
+    pub fn globe(store: TileStore) -> Result<Self> {
+        let mut stream = Self::new(store, 1280)?;
+        stream.globe = true;
+        Ok(stream)
     }
 
     pub fn patches(&self) -> &BTreeMap<CellId, Patch> {
@@ -135,6 +145,12 @@ impl Stream {
         }
     }
 
+    /// A peripheral leaf may have a stitched edge. Where exact contact
+    /// matters only use the focused leaf for authoritative ground.
+    pub fn focus(&self) -> Option<CellId> {
+        self.focus
+    }
+
     pub fn resident_count(&self) -> usize {
         self.resident.len()
     }
@@ -158,7 +174,19 @@ impl Stream {
             settled: true,
         };
         if self.focus != Some(focus) {
-            self.plan = splits(focus, (self.capacity - 6) / 4);
+            let limit = (self.capacity - 6) / 4;
+            self.plan = splits(focus, limit);
+            if self.globe {
+                let mut level = CellId::roots().to_vec();
+                let mut base = Vec::new();
+                for _ in 0..3 {
+                    base.extend_from_slice(&level);
+                    level = level.iter().flat_map(|p| p.children().unwrap()).collect();
+                }
+                base.extend(self.plan.iter().copied().filter(|id| id.level() >= 3));
+                base.truncate(limit);
+                self.plan = base;
+            }
             self.focus = Some(focus);
             self.settled = false;
         }
@@ -250,6 +278,7 @@ impl Stream {
 
 /// A snapshot pins the same triangles until its consumer retires the job.
 /// It cannot consult a different stream generation partway through a cook.
+#[derive(Clone)]
 pub struct NearSurface {
     patches: BTreeMap<CellId, Patch>,
     geoid_m: f64,

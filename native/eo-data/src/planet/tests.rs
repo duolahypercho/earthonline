@@ -421,3 +421,34 @@ fn continuous_ground_while_crossing_survey_border() {
         );
     }
 }
+
+#[test]
+fn globe_residency_covers_all_faces_and_keeps_depth_separate() {
+    let mut stream = Stream::globe(TileStore::new(source().with_sea_surface(), None)).unwrap();
+    for (lat, lon, level) in [
+        (37., -122., 3),
+        (90., 0., 16),
+        (-90., 0., 16),
+        (0., 179.9999, 16),
+        (0., -179.9999, 16),
+    ] {
+        let eye = GeoPos::new(lat, lon, 60.).unwrap();
+        let id = CellId::at(eye, level).unwrap();
+        let delta = stream.pump(eye, id, 1280).unwrap();
+        assert!(delta.settled && stream.patches().contains_key(&id));
+        assert!(stream.patches().keys().all(|k| k.level() >= 3));
+        check_cover(&stream);
+        assert!(stream.resident_count() <= 1280);
+        assert_eq!(stream.pump(eye, id, 1280).unwrap().loads, 0);
+        if lat == 0. {
+            let h = stream
+                .detail_surface(eye)
+                .unwrap()
+                .geodetic()
+                .unwrap()
+                .height();
+            assert!(h.abs() < 0.001);
+            assert!(stream.patches()[&id].tile.height_msl(8, 8) < -100.);
+        }
+    }
+}

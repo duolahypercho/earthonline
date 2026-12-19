@@ -32,6 +32,7 @@ pub fn may_overlap(cell: CellId, center: GeoPos, radius_m: f64) -> bool {
 
 pub struct Terrain {
     global: Relief,
+    pub(super) sea_surface: bool,
     geoid_m: f64,
     regions: Vec<Box<dyn Region>>,
 }
@@ -41,9 +42,18 @@ impl Terrain {
         ensure!(geoid_m.is_finite(), "invalid geoid separation");
         Ok(Self {
             global,
+            sea_surface: false,
             geoid_m,
             regions: Vec::new(),
         })
+    }
+
+    /// Surface navigation uses a still sea over negative relief. Preserve
+    /// signed soundings for identification and the default seafloor cook.
+    /// This approximation also floods inland depressions below sea level.
+    pub fn with_sea_surface(mut self) -> Self {
+        self.sea_surface = true;
+        self
     }
 
     /// Mount from coarse to detailed, before opening a stream.
@@ -69,6 +79,9 @@ impl Terrain {
     pub(crate) fn revision(&self, cell: CellId) -> [u8; 32] {
         let mut hash = Sha256::new();
         hash.update(self.global.digest);
+        if self.sea_surface {
+            hash.update(b"sea-v1");
+        }
         hash.update(self.geoid_m.to_le_bytes());
         for r in &self.regions {
             if let Some(digest) = r.revision(cell) {

@@ -126,8 +126,17 @@ fn cook(terrain: &Terrain, id: CellId, frame: LocalFrame) -> Result<Vec<Sample>>
         for x in 0..SIDE {
             let p = id.point([x, y].map(|i| i as f64 / INTERVALS as f64));
             let msl = terrain.sample_msl(p) as f32;
-            let geo = GeoPos::new(p.lat(), p.lon(), msl as f64 + terrain.geoid_m())
-                .ok_or_else(|| anyhow::anyhow!("non-finite terrain for {id:?}"))?;
+            let geo = GeoPos::new(
+                p.lat(),
+                p.lon(),
+                if terrain.sea_surface {
+                    msl.max(0.)
+                } else {
+                    msl
+                } as f64
+                    + terrain.geoid_m(),
+            )
+            .ok_or_else(|| anyhow::anyhow!("non-finite terrain for {id:?}"))?;
             samples.push(Sample {
                 local: frame.local(geo.ecef()),
                 msl,
@@ -179,7 +188,7 @@ fn read(f: &mut File, offset: u64, key: [u8; 32]) -> Result<Option<Vec<Sample>>>
 /// No directory walk, index replay or growth with kilometres travelled.
 /// Writes are best effort. A missing, stale or torn slot is a cold miss.
 pub struct TileStore {
-    terrain: Terrain,
+    terrain: Arc<Terrain>,
     file: Option<File>,
     pub hits: usize,
     pub cooks: usize,
@@ -191,7 +200,8 @@ impl TileStore {
     pub const TILE_BYTES: usize =
         std::mem::size_of::<Tile>() + COUNT * std::mem::size_of::<Sample>();
 
-    pub fn new(terrain: Terrain, cache: Option<&Path>) -> Self {
+    pub fn new(terrain: impl Into<Arc<Terrain>>, cache: Option<&Path>) -> Self {
+        let terrain = terrain.into();
         let file = cache.and_then(|root| {
             let dir = root.join("planet-v1");
             std::fs::create_dir_all(&dir).ok()?;
@@ -213,7 +223,7 @@ impl TileStore {
         }
     }
 
-    pub(super) fn geoid_m(&self) -> f64 {
+    pub fn geoid_m(&self) -> f64 {
         self.terrain.geoid_m()
     }
 
