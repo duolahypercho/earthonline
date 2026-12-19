@@ -235,7 +235,8 @@ impl State {
     /// tree cannot consume the last budget slot on every frame.
     pub(super) fn prepare(
         &mut self,
-        enc: &mut wgpu::CommandEncoder,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
         buffer: &wgpu::Buffer,
         mut budget: u64,
         alone: bool,
@@ -259,15 +260,28 @@ impl State {
                 && self.root != root
                 && (cost <= budget || (alone && start == self.next));
             if refresh {
-                self.gpu.refresh(enc);
                 self.root.clear();
                 self.root.extend_from_slice(root);
                 decision.built_triangles += cost;
             }
             decision.builds = (self.next - start + usize::from(refresh)) as u64;
             if decision.builds != 0 {
-                self.gpu
-                    .build(enc, buffer, (start..self.next).chain(refresh.then_some(0)));
+                // Metal references these BLASes by resource ID in an indirect
+                // TLAS. Submit their writes before building that TLAS. Reusing
+                // the parent encoder can omit the entire last batch, including
+                // the deforming root. The palette was queued by PropsGpu.
+                let mut build = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("posed fig BLAS publication"),
+                });
+                if refresh {
+                    self.gpu.refresh(&mut build);
+                }
+                self.gpu.build(
+                    &mut build,
+                    buffer,
+                    (start..self.next).chain(refresh.then_some(0)),
+                );
+                queue.submit([build.finish()]);
             }
         }
         let ready = self.binding.latest.is_some() && room && self.pending() == 0;

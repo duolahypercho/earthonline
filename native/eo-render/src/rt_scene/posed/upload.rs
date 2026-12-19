@@ -298,10 +298,27 @@ impl Gpu {
 fn posed_prop_shader_validates() {
     use wgpu::naga;
     let module = naga::front::wgsl::parse_str(&source()).unwrap();
-    naga::valid::Validator::new(
+    let _info = naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
         naga::valid::Capabilities::all(),
     )
     .validate(&module)
     .unwrap();
+    #[cfg(target_os = "macos")]
+    {
+        let opts = naga::back::msl::Options {
+            lang_version: (2, 4),
+            ..Default::default()
+        };
+        let (_, metal) =
+            naga::back::msl::write_string(&module, &_info, &opts, &Default::default()).unwrap();
+        let i = module
+            .entry_points
+            .iter()
+            .position(|e| e.name == "prepare" && e.stage == naga::ShaderStage::Compute)
+            .expect("missing prepare entry");
+        metal.entry_point_names[i]
+            .as_ref()
+            .expect("Metal translation");
+    }
 }

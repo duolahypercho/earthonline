@@ -3077,7 +3077,7 @@ impl RtScene {
         let room = others + posed::COUNT <= DYN_INST_CAP
             && inst.len() + others + st.props.len() + posed::COUNT <= MAX_INSTANCES as usize;
         let fig = st.posed.as_mut().map_or_else(posed::Decision::default, |p| {
-            p.prepare(enc, &self.dyn_buf, budget, built_now == 0, room)
+            p.prepare(&self.device, &self.queue, &self.dyn_buf, budget, built_now == 0, room)
         });
         built_now += fig.built_triangles;
         st.stats.blas_builds += fig.builds;

@@ -3569,6 +3569,11 @@ impl PropsGpu {
     /// when the camera is deep inside an enclosed underground station (`--no-underground-cull`).
     pub fn update_with_suppress(&self, queue: &wgpu::Queue, cam: &Camera, look: &LookGpu, occlusion: bool, suppress: bool) {
         if suppress {
+            // Settling can prepare the TLAS before the next cull pass. A
+            // suppressed exterior must never offer the last outdoor pose.
+            if let Some(raster) = &self.brick_raster {
+                raster.invalidate();
+            }
             self.cam_in_range.store(false, Ordering::Relaxed);
             self.close_boats_in_range.store(false, Ordering::Relaxed);
             self.shadow_in_range.store(false, Ordering::Relaxed);
