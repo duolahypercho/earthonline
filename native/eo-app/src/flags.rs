@@ -122,6 +122,11 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         "requested":args.iter().any(|a| a=="--planet") && !args.iter().any(|a| a=="--no-planet"),
         "requires":["--play","fly-mode"], "active":renderer.planet_scene().is_some()
     });
+    status["launch_switches"]["planet-package"] = json!({
+        "control":"launch", "switches":["--planet-package","--no-planet-package"],
+        "requested":args.iter().any(|a| a=="--planet-package") && !args.iter().any(|a| a=="--no-planet-package"),
+        "requires":["--planet"], "resident_objects":renderer.planet_scene().map_or(0,|s|s.objects.len())
+    });
     status["shader_features"] = json!(shaders);
     if let Some(agents) = renderer.agents.get() {
         let ray_models: serde_json::Map<String, Value> = catalog.iter()

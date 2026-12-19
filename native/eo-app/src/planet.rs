@@ -1,6 +1,8 @@
 //! Opt-in geographic flight in the play loop. The SF body never becomes
 //! a local render coordinate. One worker owns disk, cooking and residency.
 mod kit;
+mod model;
+mod osm;
 use crate::fly::FlyMode;
 use anyhow::{Context, Result, ensure};
 use eo_assets::region::{Exterior, Package};
@@ -27,6 +29,13 @@ pub struct Options {
     pub no_cache: bool,
     pub start: Option<GeoPos>,
     pub package: Option<PathBuf>,
+    pub package_off: bool,
+}
+
+impl Options {
+    pub fn enabled(&self, fly: bool) -> bool {
+        self.on && !self.off && fly
+    }
 }
 
 pub fn parse_pos(value: &str) -> Result<GeoPos> {
@@ -68,6 +77,7 @@ struct Cook {
     package: Option<Package>,
     models: Vec<Exterior>,
     builder: Option<kit::Builder>,
+    osm: Option<osm::Catalog>,
     cache: Option<PathBuf>,
 }
 
@@ -80,11 +90,14 @@ impl Cook {
         };
         let cache = (!options.no_cache).then(eo_data::native_cache_dir);
         let stream = Stream::globe(TileStore::new(terrain, cache.as_deref()))?;
-        let package = options
-            .package
-            .as_ref()
-            .map(|path| Package::open(&paths.repo_root, path))
+        let path = options.package.as_deref().filter(|_| !options.package_off);
+        let package = path
+            .map(|p| Package::open(&paths.repo_root, p))
             .transpose()?;
+        let osm = match (path, package.as_ref().and_then(|p| p.osm.as_ref())) {
+            (Some(file), Some(source)) => Some(osm::Catalog::open(file, source)?),
+            _ => None,
+        };
         if let Some(p) = &package {
             eprintln!("planet package {} ({})", p.attribution, p.license);
         }
@@ -93,6 +106,7 @@ impl Cook {
             package,
             models: vec![],
             builder: None,
+            osm,
             cache,
         })
     }
@@ -112,13 +126,20 @@ impl Cook {
         let frame = LocalFrame::at(GeoPos::new(p.lat(), p.lon(), 0.).unwrap());
         let ground = Arc::new(PlanetGround::new(&self.stream, frame));
         if let Some(pkg) = &self.package {
-            self.models =
-                pkg.resolve_with(&self.stream, &self.models, self.cache.as_deref(), |key| {
+            self.models = pkg.resolve_generated(
+                &self.stream,
+                &self.models,
+                self.cache.as_deref(),
+                |key, pin| {
+                    if let Some(catalog) = &self.osm {
+                        return catalog.build(key);
+                    }
                     self.builder
                         .as_ref()
                         .context("planet package needs the native kit planner")?
-                        .build(key)
-                })?;
+                        .pinned(key, pin)
+                },
+            )?;
         }
         let scene = Arc::new(Scene::new(&self.stream, frame, previous, &self.models));
         // Reuse the engine's static mesh colliders. Only an admitted walking
@@ -138,7 +159,13 @@ impl Cook {
                         (origin + axes * point).as_vec3().to_array()
                     })
                     .collect();
-                solids.push(&xyz, &exterior.model.indices);
+                solids.push(
+                    &xyz,
+                    exterior
+                        .collision
+                        .as_deref()
+                        .map_or(exterior.model.indices.as_slice(), |c| &c.indices),
+                );
             }
             WalkIsland::cook(ground.clone(), focus, solids)
         });
@@ -193,7 +220,7 @@ impl Flight {
         fly: &mut FlyMode,
     ) -> Result<Self> {
         let mut cook = Cook::new(options, Some(terrain))?;
-        if cook.package.as_ref().is_some_and(|p| p.needs_kit()) {
+        if cook.osm.is_none() && cook.package.as_ref().is_some_and(|p| p.needs_kit()) {
             // Only a package that references procedural buildings needs the
             // existing planner at startup. Give its original result back to
             // the city renderer even when the solids tee is disabled.
@@ -215,7 +242,10 @@ impl Flight {
                 world.kit_city_rx = Some(recv);
                 c
             };
-            cook.builder = Some(kit::Builder::new(city)?);
+            // Resolve the survey before the first pinned cook even if no
+            // city HLOD cell has been drawn. Honor the existing massing switch.
+            eo_data::lidar_buildings::install(&world.paths.repo_root, cook.cache.as_deref());
+            cook.builder = Some(kit::Builder::new(city, world.city.clone())?);
         }
         Self::start_cooked(
             cook,
@@ -709,6 +739,187 @@ mod tests {
     /// acquiring a window or joining the single live engine.
     #[test]
     fn planet_gpu_orbit_and_surface() -> Result<()> {
+        gpu_case(false, None)
+    }
+
+    #[test]
+    fn planet_pcg_gpu_dateline() -> Result<()> {
+        gpu_case(true, None)
+    }
+
+    #[test]
+    fn planet_berlin_gpu_play_and_city_return() -> Result<()> {
+        let Some(path) = std::env::var_os("EO_PLANET_BERLIN") else {
+            eprintln!("optional Berlin OSM package absent");
+            return Ok(());
+        };
+        gpu_case(true, Some(PathBuf::from(path)))
+    }
+
+    fn berlin_options(path: &std::path::Path, off: bool) -> Result<Options> {
+        let mut line = vec![
+            "--play",
+            "--planet",
+            "--planet-at",
+            "52.51994,13.405,100",
+            "--no-planet-cache",
+            "--planet-package",
+            path.to_str().unwrap(),
+        ];
+        if off {
+            line.push("--no-planet-package");
+        }
+        let opts = crate::play::planet_options_for_test(
+            &line.into_iter().map(String::from).collect::<Vec<_>>(),
+        )?;
+        assert!(opts.enabled(true));
+        assert_eq!(opts.package_off, off);
+        Ok(opts)
+    }
+
+    #[test]
+    fn planet_berlin_pinned_collision_and_retirement() -> Result<()> {
+        let Some(path) = std::env::var_os("EO_PLANET_BERLIN").map(PathBuf::from) else {
+            eprintln!("optional Berlin OSM package absent");
+            return Ok(());
+        };
+        let options = berlin_options(&path, false)?;
+        let mut cook = Cook::new(&options, None)?;
+        let p = options.start.unwrap();
+        let cut = cook.cook(p, None, true)?;
+        let island = cut.island.as_ref().context("missing Berlin island")?;
+        assert_eq!(cut.scene.objects.len(), 3);
+        let mut contacts = 0;
+        let mut collision_count = 0;
+        assert_eq!(cook.models.len(), 3);
+        for (key, lat, lon) in [
+            (1563795583, 52.52062289, 13.40471312),
+            (1563795587, 52.52079007, 13.40502898),
+            (1571120657, 52.52076268, 13.40519141),
+        ] {
+            let e = cook
+                .models
+                .iter()
+                .find(|b| b.placement.object.key == key)
+                .context("missing surveyed OSM way")?;
+            let placement = &e.placement;
+            assert_eq!(placement.object.source.as_ref(), "osm/way");
+            let survey = placement.survey.context("missing surveyed position")?;
+            assert_eq!(
+                (survey.lat(), survey.lon()),
+                (placement.anchor.lat(), placement.anchor.lon())
+            );
+            let expected = GeoPos::new(lat, lon, placement.anchor.height()).unwrap();
+            assert!(expected.ecef().distance(placement.anchor.ecef()) < 0.002);
+            assert_eq!(e.model.uv0.len(), e.model.positions.len());
+            let pose = placement.in_frame(cut.scene.frame);
+            let [x, y, z] = pose.translation;
+            assert!((cut.ground.support(x, z).unwrap() - y).abs() < 0.002);
+            let data = e.collision.as_ref().unwrap();
+            collision_count += data.indices.len() / 3;
+            let axes = glam::DMat3::from_cols_array_2d(&pose.basis);
+            let transform = |idx: u32| {
+                DVec3::from_array(pose.translation)
+                    + axes * glam::Vec3::from_array(e.model.positions[idx as usize]).as_dvec3()
+            };
+            let top = data
+                .indices
+                .chunks_exact(3)
+                .filter_map(|tri| {
+                    let [a, b, c] = [0, 1, 2].map(|i| transform(tri[i]));
+                    let normal = (b - a).cross(c - a);
+                    (normal.y > 0.2).then_some((a + b + c) / 3.)
+                })
+                .max_by(|a, b| a.y.total_cmp(&b.y))
+                .context("no upper surface")?;
+            let hit = island
+                .world
+                .raycast(top + DVec3::Y * 0.3, -DVec3::Y, 0.6, layer::WORLD, None)
+                .context("roof contact missing")?;
+            let error = hit.point.distance(top);
+            eprintln!(
+                "Berlin {key} at {lat},{lon} cell {:016x} grade {y:.3} m roof {:.3} m contact error {error:.6} m",
+                placement.owner().raw(),
+                top.y
+            );
+            assert!(top.y > y + 1. && error < 0.002);
+            contacts += 1;
+        }
+        assert_eq!((contacts, collision_count), (3, 103608));
+        let old: Vec<_> = cook
+            .models
+            .iter()
+            .map(|b| {
+                (
+                    b.placement.object.clone(),
+                    b.placement.resource.clone(),
+                    Arc::downgrade(&b.model),
+                    Arc::downgrade(b.collision.as_ref().unwrap()),
+                )
+            })
+            .collect();
+        let warm = cook.cook(
+            GeoPos::new(52.51996, 13.405, 100.).unwrap(),
+            Some(cut.scene.frame),
+            true,
+        )?;
+        for (id, _, model, collision) in &old {
+            let e = cook
+                .models
+                .iter()
+                .find(|e| e.placement.object == *id)
+                .unwrap();
+            assert!(Arc::ptr_eq(&model.upgrade().unwrap(), &e.model));
+            assert!(Arc::ptr_eq(
+                &collision.upgrade().unwrap(),
+                e.collision.as_ref().unwrap()
+            ));
+        }
+        let away = cook.build(GeoPos::new(-90., 0., 70.).unwrap(), Some(warm.scene.frame))?;
+        assert!(
+            away.scene.objects.is_empty()
+                && old
+                    .iter()
+                    .all(|(_, _, m, c)| m.upgrade().is_none() && c.upgrade().is_none())
+        );
+        let back = cook.build(p, Some(away.scene.frame))?;
+        for (id, r, _, _) in &old {
+            assert!(
+                back.scene
+                    .objects
+                    .iter()
+                    .any(|(b, _)| b.object == *id && b.resource == *r)
+            );
+        }
+        let original: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+        let temp = std::env::temp_dir().join(format!("eo-berlin-{}.region", std::process::id()));
+        for (field, value, reason) in [
+            (
+                "sha256",
+                serde_json::json!("0".repeat(64)),
+                "stale generated geometry",
+            ),
+            (
+                "producer_sha256",
+                serde_json::json!("0".repeat(64)),
+                "stale producer revision",
+            ),
+            ("lat", serde_json::json!(52.52063), "OSM site moved"),
+        ] {
+            let mut stale = original.clone();
+            stale["placements"][0][field] = value;
+            std::fs::write(&temp, stale.to_string())?;
+            cook.package = Some(Package::open(&DataPaths::discover()?.repo_root, &temp)?);
+            assert!(matches!(cook.build(p,None),Err(e) if e.to_string().contains(reason)));
+        }
+        std::fs::remove_file(temp)?;
+        let mut meta = cook.package.unwrap().osm.unwrap();
+        meta.sha256 = "0".repeat(64);
+        assert!(osm::Catalog::open(&path, &meta).is_err());
+        Ok(())
+    }
+
+    fn gpu_case(pcg: bool, berlin: Option<PathBuf>) -> Result<()> {
         use eo_render::scene::{GpuObject, ObjectKind, Vertex};
         let opts = GpuOptions::default();
         let Ok(ctx) = GpuContext::new(GpuContext::create_instance(&opts), None, opts) else {
@@ -761,48 +972,120 @@ mod tests {
             .into_iter()
             .min_by_key(|m| m.assets.exterior.bytes)
             .unwrap();
-        let path = std::env::temp_dir().join(format!("eo-planet-gpu-{}.json", std::process::id()));
+        let path = std::env::temp_dir().join(format!(
+            "eo-planet-gpu-{pcg}-{}-{}.json",
+            berlin.is_some(),
+            std::process::id()
+        ));
         let doc = serde_json::json!({"source":"test-fixture","version":1,"attribution":"test placement",
             "license":"local test only","placements":[{"key":5,"building":model.id,
             "sha256":model.assets.exterior.sha256,"lat":0.00027,"lon":179.9999,"offset_m":0.,"yaw_deg":25.}]});
-        std::fs::write(&path, doc.to_string())?;
-        let mut flight = Flight::start(
-            &Options {
+        let (builder, doc, triangles) = if berlin.is_some() {
+            (None, doc, 111624)
+        } else if pcg {
+            let (builder, doc, triangles) = kit::pcg_fixture(0.00094, 179.9999)?;
+            (Some(builder), doc, triangles)
+        } else {
+            (None, doc, 0)
+        };
+        let options = if let Some(file) = &berlin {
+            berlin_options(file, false)?
+        } else {
+            std::fs::write(&path, doc.to_string())?;
+            Options {
                 on: true,
                 no_cache: true,
                 package: Some(path.clone()),
                 ..Default::default()
-            },
-            None,
+            }
+        };
+        let mut cook = Cook::new(&options, None)?;
+        cook.builder = builder;
+        let mut flight = Flight::start_cooked(
+            cook,
+            &options,
             GeoFrame::new(Frame::sf(), 1., 1.),
             &mut fly,
             &grid,
         )?;
-        std::fs::remove_file(path)?;
+        let mut empty = None;
+        let mut off = None;
+        if berlin.is_none() {
+            std::fs::remove_file(path)?;
+        }
         renderer.look.set_time_of_day(13.);
         let mut first = None;
-        for (name, key) in [
-            ("orbit", ""),
-            ("mountains", "Digit2"),
-            ("sea", "Digit3"),
-            ("exterior", ""),
-            ("city", "Digit5"),
-        ] {
+        let mut views = vec![("orbit", ""), ("mountains", "Digit2"), ("sea", "Digit3")];
+        if berlin.is_some() {
+            views.clear();
+        }
+        if pcg {
+            views.push(("empty", ""));
+        }
+        views.extend([("exterior", ""), ("city", "Digit5")]);
+        for (name, key) in views {
             if !key.is_empty() {
                 assert!(flight.key(key));
                 settle(&mut flight, &mut fly, &grid);
             }
-            if name == "exterior" {
+            if let Some(file) = &berlin
+                && name == "empty"
+            {
+                let mut control = Cook::new(&berlin_options(file, true)?, None)?;
+                assert!(control.osm.is_none() && control.package.is_none());
+                let c = control.build(options.start.unwrap(), None)?;
+                assert!(c.scene.objects.is_empty());
+                assert_eq!(flight.active.scene.objects.len(), 3);
+                assert_eq!(
+                    flight.active.scene.triangles(),
+                    c.scene.triangles() + triangles
+                );
+                empty = Some(c.scene);
+                fly.pitch = -0.47;
+            } else if pcg && name == "empty" {
+                let p = GeoPos::new(0., 179.9999, 60.).unwrap();
+                let mut control = Cook::new(
+                    &Options {
+                        on: true,
+                        no_cache: true,
+                        ..Default::default()
+                    },
+                    None,
+                )?;
+                empty = Some(control.build(p, None)?.scene);
+                assert_eq!(flight.active.scene.objects.len(), 3);
+                let objects = &flight.active.scene.objects;
+                assert!(objects.iter().any(|(b, _)| b.anchor.lon() < 0.));
+                assert!(objects.iter().any(|(b, _)| b.anchor.lon() > 0.));
+                assert_eq!(
+                    objects.iter().map(|(_, r)| r.len() / 3).sum::<usize>(),
+                    triangles
+                );
+                assert_eq!(
+                    flight.active.scene.triangles(),
+                    empty.as_ref().unwrap().triangles() + triangles
+                );
+                flight.commit(GeoPos::new(0., 179.9999, 30.).unwrap(), &mut fly, &grid)?;
+                fly.pitch = -0.22;
+            }
+            if !pcg && name == "exterior" {
                 assert_eq!(flight.active.scene.objects.len(), 1);
                 flight.commit(GeoPos::new(0., 179.9999, 9.).unwrap(), &mut fly, &grid)?;
                 fly.pitch = -0.12;
             }
             let aspect = w as f32 / h as f32;
             let cam = if let Some((cam, scene, space)) = flight.view(&fly, aspect) {
+                let scene = if name == "empty" {
+                    empty.as_ref().unwrap()
+                } else {
+                    scene
+                };
                 renderer.set_planet(&ctx, Some(scene), space);
                 cam
             } else {
                 renderer.set_planet(&ctx, None, false);
+                assert_eq!(name, "city");
+                assert!(renderer.planet_scene().is_none());
                 fly.camera(aspect, 4200.)
             };
             renderer.look.sky.snap_adaptation();
@@ -835,12 +1118,43 @@ mod tests {
             let corner = at(0, 0);
             eprintln!("planet {name} center {center:?} corner {corner:?}");
             if let Some(folder) = std::env::var_os("EO_PLANET_TEST_FRAMES") {
-                let file = std::fs::File::create(
-                    std::path::Path::new(&folder).join(format!("{name}.png")),
-                )?;
+                let file = std::fs::File::create(std::path::Path::new(&folder).join(if pcg {
+                    format!(
+                        "{}-{name}.png",
+                        if berlin.is_some() { "berlin" } else { "pcg" }
+                    )
+                } else {
+                    format!("{name}.png")
+                }))?;
                 let mut png = png::Encoder::new(file, w, h);
                 png.set_color(png::ColorType::Rgba);
                 png.write_header()?.write_image_data(&pixels)?;
+            }
+            if pcg && name == "empty" {
+                off = Some(pixels.clone());
+            }
+            if pcg && name == "exterior" {
+                let before: &Vec<u8> = off.as_ref().unwrap();
+                let mut thirds = [0usize; 3];
+                for (idx, (a, b)) in pixels
+                    .chunks_exact(4)
+                    .zip(before.chunks_exact(4))
+                    .enumerate()
+                {
+                    if (0..3).any(|i| a[i].abs_diff(b[i]) > 8) {
+                        thirds[(idx % w as usize) * 3 / w as usize] += 1;
+                    }
+                }
+                let changed: usize = thirds.iter().sum();
+                eprintln!("combined left centre right pixels {thirds:?}");
+                if berlin.is_none() {
+                    assert!(thirds.iter().all(|n| *n > 100));
+                }
+                eprintln!(
+                    "combined package visible delta {changed} pixels out of {} at 8/255",
+                    w * h
+                );
+                assert!(changed > 1000);
             }
             if name == "orbit" {
                 assert!(center.iter().any(|v| *v > 20) && center != corner);

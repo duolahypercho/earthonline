@@ -770,6 +770,11 @@ fn parse(raw: &[String]) -> Result<(Args, PlayOpts)> {
     parse_full(raw).map(|(a, o, _)| (a, o))
 }
 
+#[cfg(test)]
+pub(crate) fn planet_options_for_test(raw: &[String]) -> Result<crate::planet::Options> {
+    parse_full(raw).map(|(_, opts, _)| opts.planet)
+}
+
 /// (tests) Whether `--play`'s parser takes this line.
 #[cfg(test)]
 pub(crate) fn parse_full_for_test(raw: &[String]) -> Result<()> {
@@ -1207,6 +1212,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-planet-cache" => o.planet.no_cache = true,
             "--planet-at" => o.planet.start = Some(crate::planet::parse_pos(&val()?)?),
             "--planet-package" => o.planet.package = Some(val()?.into()),
+            "--no-planet-package" => o.planet.package_off = true,
             "--no-fly-mode" | "--no-map-teleport" => {} // read by fly.rs
             "--no-rocketbox" => a.rocketbox = false, // people
             "--fleet-v4" | "--no-fleet-v4" => a.fleet_v4 = s == "--fleet-v4", // the fleet-v4 car bodies (off by default)
@@ -4364,7 +4370,7 @@ mod window {
         if let Some(loc) = &saved { loc.apply_world(&mut resolved)?; }
         let args = &resolved;
         let mut world = load_world(args)?;
-        let terrain = (opts.planet.on && !opts.planet.off && crate::fly::enabled())
+        let terrain = opts.planet.enabled(crate::fly::enabled())
             .then(|| eo_farshore::planet::terrain(&world.paths, world.farshore.clone()).map(Arc::new)).transpose()?;
         let (mut cw, door) = collision_world_in_region(&world, opts.collision_threads, args.landmark_access, terrain.clone())?;
         let supermarket_doors = match (&world.supermarket, world.supermarket_handles) {
@@ -8281,6 +8287,9 @@ mod play_defaults_tests {
         assert!(live.on && live.no_cache && live.package.is_some());
         assert_eq!(live.start.unwrap().lon(),-180.);
         assert!(read(&["--play","--no-planet","--planet"]).off);
+        assert!(!live.enabled(false));
+        assert!(!read(&["--play","--no-planet","--planet"]).enabled(true));
+        assert!(read(&["--play","--no-planet-package","--planet-package","local.region"]).package_off);
         assert!(parse_full(&raw(&["--play","--planet-at","91,0,0"])).is_err());
     }
 

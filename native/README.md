@@ -349,8 +349,42 @@ grade zero. The adapter subtracts its surveyed centroid before applying
 the destination placement. Pin `sha256` to the lowercase hex of
 `eo_assets::region::generated_revision` on that cooked model. A changed
 cook fails verification. The renderer shows material base colours.
-The walking controller collides with the same static exterior triangles,
-including decorative groups. Interiors and interactive doors are absent.
+The controller uses the producer's collision ranges, excluding glass and
+non-colliding details. The original v2 planner remains available for
+exact older model hashes. Those and v1 Blender models retain whole-mesh
+collision. Interiors and interactive doors are absent.
+
+The [regional cook](eo-app/examples/planet_package.rs) also accepts a
+bounded OSM API JSON map with the Berlin profile. Keep the attributed
+[Berlin extract](https://api.openstreetmap.org/api/0.6/map.json?bbox=13.40480,52.51910,13.40640,52.52060)
+and its source notice together outside Git. For the surveyed fixture use
+the tangent origin below. From `native/`, the first command writes
+`target/berlin-map.region` and its notice beside `target/berlin-map.json`.
+It refuses to overwrite either output.
+
+```sh
+cargo run --release -p eo-app --example planet_package -- target/berlin-map.json 52.52 13.4055
+./target/release/eo-app --play --planet --planet-at 52.51994,13.405,100 --planet-package target/berlin-map.region
+```
+
+The v2 `osm` block pins the local frame, profile and SHA-256 of the
+same-stem `.json` extract. The loader accepts up to 16 MiB and 256 OSM
+way footprints within 2 km of the origin. Each placement pins the
+producer revision (`producer_sha256`) and serialized model (`sha256`).
+The planner projects the source once, keeps separate building parts and
+uses the terrain grade at each surveyed centroid. Heights inferred from
+levels and regional finishes are estimates. Keep the extract and its
+notice with the derived package. © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright),
+[ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/).
+See the [data guide](../Docs/CITY_DATA_PIPELINE.md) for attribution,
+distribution and source obligations.
+
+`--no-planet-package` keeps flight and skips the package regardless of
+argument order. `--no-planet` restores the ordinary city path. Set
+`EO_PLANET_BERLIN` to the absolute path of the cooked `.region` for
+`cargo test --release -p eo-app --bin eo-app planet_berlin`. The optional
+tests expect the three parts of outline 23853131 in the December 19
+extract. An updated map can change the input and expected geometry.
 
 Only the owning level 16 leaf emits a placement. Manifests are limited
 to 1 MiB, with at most 256 simultaneous
@@ -2091,6 +2125,7 @@ online, and crate-level kill switches.
 | Photo mode | `--no-photo-mode`, `--no-dof` |
 | Fly mode (`--play`) | `--no-fly-mode` |
 | Planetary flight (`--play --planet`) | `--no-planet`, `--no-planet-cache` |
+| Regional exteriors (`--play --planet --planet-package FILE`) | `--no-planet-package` |
 | Map teleport (`--play`) | `--no-map-teleport` |
 | The map's places (the pause map's pins of the landmarks and a fuel station, `--play`, `--ui`, `--capture-ui`) | `--no-map-places` (the map's other marks as they are; `--no-map-pois` leaves out every mark) |
 | The map's rail lines (every running way of BART, the Muni Metro, the streetcars, the cable cars and Caltrain, each line in its colour, `sf-rail-lines.json`) | `--no-map-rail-lines` (only the tunnel ways of `sf-rail-tunnels.json`, with `--subway`, BART's blue and the rest the Muni's red, as before) |
