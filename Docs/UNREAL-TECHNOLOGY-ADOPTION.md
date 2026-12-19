@@ -46,14 +46,21 @@ as the upstream source for the ports.
 These are the owner-approved directions for the active sessions. Checkpoint
 existing work and retain its verified assets, code, tests and captures.
 
+On 2026-12-19 the owner prioritized engine stability, Nanite, Lumen,
+MetaHuman NPC generation and vegetation as the five active foundations.
+Other feature development pauses at its current safe checkpoint until
+these foundations have working, benchmarked implementations in Earth
+Online. Keep the deferred branches and evidence available for resumption.
+
 | Workstream | Direction | First proof |
 | --- | --- | --- |
+| Engine stability (`eo-app`, `eo-hot`, `eo-render`) | Prioritize recovery of the single shared engine and coordinate live verification across all four technology workstreams. | Restore the accepted build and playable scene, confirm its active revision and frame presentation, and complete a shared verification run. |
 | Unique human generator (`eo-agents`, `eo-assets`, `eo-render`) | Pause additional hand-built facial anatomy and expression work. Use MetaHuman Creator for character generation and evaluate the MIT OpenRigLogic runtime in our native engine. Retain NPC simulation, existing animation contracts, outfit and character diversity, and crowd scaling. | Import and render a real MetaHuman character against the existing cast. Demonstrate face and body animation, material fidelity, and a viable crowd path. Record export and asset terms. |
 | Lighting (`eo-look`, `eo-render`) | Retain the lighting inspector, physical measurements, reference scenes, and direct-light, exposure and material corrections. Redirect new GI and reflection work toward a Lumen port. | Run a working Lumen-derived GI or reflection path in the existing indoor test scene with matched captures, cost and known limitations. |
 | Compute and geometry (`eo-render`, `eo-assets`) | Continue relevant cluster depth culling and visibility-buffer work. Map Nanite's hierarchy, encoded pages, residency, GPU selection, rasterization and material resolve onto the existing renderer. | Cook and render representative static geometry with actual adapted source, conservative occlusion, correct materials, matched output and measured cost. |
 | Vegetation (`eo-props`, `eo-assets`, `eo-render`) | Continue species-specific models, textures and silhouettes. Evaluate Unreal's Procedural Vegetation Editor and Nanite Foliage assemblies, voxel clusters and wind skinning. Hold broad new distant LOD and impostor authoring until the pilot is measured. | A verified tree authoring and import workflow with close and distant comparisons. Coordinate the renderer portions with the Nanite workstream. |
-| Parallax and height maps (`eo-assets`, `eo-render`) | Keep physically calibrated displacement/height inputs and the existing parallax path. Defer bulk GLB re-export until the geometry pilot establishes which surfaces benefit from geometric detail. | Measure representative materials using source or baked heights. |
-| San Francisco rail, street CAD, vehicles and clouds | Continue the current deliverables. Coordinate tree placement and source geometry between CAD and vegetation. | Existing feature acceptance and performance checks. |
+| Parallax and height maps (`eo-assets`, `eo-render`) | Paused. Keep the existing parallax path and pilot maps, and defer bulk GLB re-export until the foundational work resumes. | On resumption, measure representative materials using source or baked heights. |
+| San Francisco rail, street CAD, vehicles and clouds | Paused. Checkpoint active deliverables, tests and captures for later continuation. | On resumption, continue the existing feature acceptance and performance checks. |
 
 The baseline runtime is the Rust Cargo workspace and wgpu renderer. The
 ports are integration changes. Keep the current scene, simulation and
@@ -62,6 +69,25 @@ features have kill switches. Use the proof sizes, visual gate and shared
 engine workflows in [AGENTS.md](../AGENTS.md), with the 10 ms frame target
 and recorded matched play-look comparisons. The first proofs above will
 establish implementation status, visual quality and measured frame cost.
+
+## Deferred visual acceptance goals
+
+The previous current priorities resume after the foundation work reaches
+its first verified milestones. Preserve the existing progress and review
+requirements for these goals.
+
+- Review the wave 2 stone facade grid (`--landmark-trim`), Mount Sutro
+  trees (`--grove-trees`), trolley wire dimensions (`--wire-gauge`,
+  `--wire-junctions`), lake-bank ferns and ivy (`--fern-pinnae`,
+  `--ivy-albedo`, `--verge-bark`), and Valencia street tree placement
+  (`--tree-walk-room`, `--inventory-trees`, `--arbor-fit`).
+  [PR #123](https://github.com/duolahypercho/earthonline/pull/123)
+- Eliminate repetitive, bright lawns at Alamo Square and Golden Gate Park.
+- Retain the volumetric silhouette of shrubs and hedges at Polo Fields
+  and Twin Peaks.
+- Make roofs and windows readable from Twin Peaks over the city.
+- Make young street tree crowns at Alamo Square and Market Street read
+  as coherent trees.
 
 ## Upstream technical sources
 
