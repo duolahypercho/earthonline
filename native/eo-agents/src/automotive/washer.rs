@@ -25,8 +25,8 @@ enum Mount {
 
 impl Mount {
     fn for_body(lib: &Library, id: u32) -> Self {
-        if lib.meta.workshop_id.as_deref() == Some("ginkgo-gt")
-            && lib.model("localCoupe") == Some(id)
+        if (lib.meta.workshop_id.as_deref() == Some("ginkgo-gt") && lib.model("localCoupe") == Some(id))
+            || (lib.meta.workshop_id_for("ginkgo-gt") == Some("ginkgo-gt") && lib.model("ginkgo-gt") == Some(id))
         {
             Self::Center
         } else {

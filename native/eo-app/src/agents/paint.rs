@@ -278,7 +278,7 @@ impl PlayerVisual {
             .count();
         self.paint.bind(
             i,
-            if let Some(id) = workshop.filter(|_| model.body() == "localCoupe") {
+            if let Some(id) = workshop {
                 format!("workshop/{id}/{ordinal}")
             } else {
                 format!("garage/{}/{}/{}", model.body(), model as u8, ordinal)
@@ -309,7 +309,7 @@ impl PlayerVisual {
         else {
             return false;
         };
-        self.bind_garage_car(player, i, lib.and_then(|l| l.meta.workshop_id.as_deref()));
+        self.bind_garage_car(player, i, lib.and_then(|l| l.meta.workshop_id_for(player.vehicles[i].spec.config.model.body())));
         let original = self
             .vehicle_overrides
             .get(i)

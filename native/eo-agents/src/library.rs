@@ -57,6 +57,13 @@ pub struct DriverCabin {
 /// phone and leaves the slab a model of its own.
 pub const PHONE_SLAB_NAME: &str = "phone";
 
+#[derive(Clone, Debug)]
+pub struct WorkshopVehicle {
+    pub id: String,
+    pub paint: String,
+    pub instruments: Option<local_coupe::instruments::Instruments>,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Meta {
@@ -69,6 +76,8 @@ pub struct Meta {
     pub workshop_paint: Option<String>,
     #[serde(skip)]
     pub instruments: Option<local_coupe::instruments::Instruments>,
+    #[serde(skip)]
+    pub workshop_vehicles: BTreeMap<String, WorkshopVehicle>,
     /// Body ID, LOD and image pin. Resolve directories from the active catalogue only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vehicle_images: Vec<(String, usize, ExternalImage)>,
@@ -181,6 +190,21 @@ pub struct VehicleMasks {
 }
 
 impl Meta {
+    pub fn has_workshop(&self) -> bool {
+        self.workshop_id.is_some() || !self.workshop_vehicles.is_empty()
+    }
+
+    pub fn workshop_id_for(&self, body: &str) -> Option<&str> {
+        self.workshop_vehicles.get(body).map(|car| car.id.as_str()).or_else(|| {
+            (body == "localCoupe").then_some(self.workshop_id.as_deref()).flatten()
+        })
+    }
+
+    pub fn workshop_paint_for(&self, body: &str) -> Option<&str> {
+        self.workshop_vehicles.get(body).map(|car| car.paint.as_str()).or_else(|| {
+            (body == "localCoupe").then_some(self.workshop_paint.as_deref()).flatten()
+        })
+    }
     fn verify_vehicle_images(&self, root: &Path, js: &AgentsJs) -> Result<()> {
         for (id, lod, pin) in &self.vehicle_images {
             let source = js.vehicles.get(id).and_then(|b| b.lods.get(*lod))

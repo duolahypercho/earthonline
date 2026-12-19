@@ -1817,7 +1817,7 @@ pub fn person_mesh_split_with(lib: &Library, marks_helpers: bool) -> Option<u32>
             || Some(i) == lib.meta.dog_model
             // The workshop appends a real vehicle to a cache that also
             // contains static ground marks stored as vehicle-class props.
-            || ((marks_helpers || lib.meta.workshop_id.is_some())
+            || ((marks_helpers || lib.meta.has_workshop())
                 && (Some(i) == lib.meta.dog_puddle_model || Some(i) == lib.meta.dog_poop_model))
             || lib.meta.handheld_prop_models.contains(&i)
             || lib.meta.model_names.get(i as usize).is_some_and(|n| n == eo_agents::library::PHONE_SLAB_NAME || eo_agents::automotive::washer::is_washer_model(n))
@@ -2767,7 +2767,7 @@ impl AgentsGpu {
         // AIR lowering and stay well within Apple Metal's compiler IR limits.
         let sf = crate::look::shader_features();
         let receive = ctx.ray_query && !debug_ids && sample_count == 1 && crate::rt_composite::receivers_enabled();
-        let split_pipes = sf.car_finish || sf.car_signals || receive || (sf.car_rt && lib.meta.workshop_id.is_some());
+        let split_pipes = sf.car_finish || sf.car_signals || receive || (sf.car_rt && lib.meta.has_workshop());
         let split_mode = agent_split_mode();
         // (`--car-split`) the opt-in split keeps the dog's ground marks in the people's
         // range too, so the play look's library builds the car-only module, the receiver
@@ -2777,7 +2777,7 @@ impl AgentsGpu {
         let fs = if debug_ids { "agent_fs_ids" } else { "agent_fs" };
         let generated = lib.generator.is_some();
         let atlas_side = has_atlas_side(lib);
-        let workshop = lib.meta.workshop_id.is_some();
+        let workshop = lib.meta.has_workshop();
         let cars = if split_pipes && (split.is_some() || !atlas_side) { 1u32 } else { 0u32 };
         // what the builder reads of the library: the people's features from their first mesh
         // (AG_HAS_RAIL also controls subway rider lighting, even if the train meshes themselves
@@ -3203,7 +3203,7 @@ impl AgentsGpu {
         let pipes = AgentPipes { device: d.clone(), module: draw_module, layout: draw_layout, sample_count, debug_ids };
         // (`--car-rt`) the cars' own module (`AG_PIPE` 1) kept for their traced pipelines (`enable_car_rt`).
         // With `--car-rt-maps`, the cars' maps (agents_car_rt.rs) and the cars' group 2 with them (bindings 6-8).
-        if lib.meta.workshop_id.is_some() {
+        if lib.meta.has_workshop() {
             eprintln!("workshop mirrors: requested={}, ray queries={}, car shader={}, maps={}, compact={}, vehicle range={:?}",
                 sf.car_rt, ctx.ray_query, cars, car_rt_maps(), compact, split);
         }

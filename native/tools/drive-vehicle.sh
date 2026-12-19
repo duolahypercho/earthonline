@@ -16,7 +16,7 @@ fi
 
 vehicle=$1
 shift
-if [[ -z "$vehicle" || "$vehicle" == *[^a-zA-Z0-9_-]* ]]; then
+if [[ "$vehicle" != --garage && ( -z "$vehicle" || "$vehicle" == *[^a-zA-Z0-9_-]* ) ]]; then
     print -u2 "Invalid vehicle ID: $vehicle"
     exit 2
 fi
@@ -28,7 +28,11 @@ vehicle_args=(--vehicle local-coupe --drive-golden-gate --vehicle-entry --vehicl
          --coupe-lens-glass --car-detail 1 --car-lamps --car-signals
          --rt-contact --car-rt --no-car-rt-maps)
 
-if [[ -f "$folder/active.json" ]]; then
+if [[ "$vehicle" == --garage ]]; then
+    setting="EO_VEHICLE_LIBRARY_ROOT=$library"
+    vehicle_args+=(--vehicle-library --vehicle-workshop --vehicle-materials --gltf-materials
+                   --workshop-instruments --windshield-washer --no-workshop-cockpit)
+elif [[ -f "$folder/active.json" ]]; then
     setting="EO_VEHICLE_WORKSHOP_ROOT=$folder"
     vehicle_args+=(--vehicle-workshop --vehicle-materials --gltf-materials --workshop-instruments)
     if [[ "$vehicle" == ginkgo-gt ]]; then

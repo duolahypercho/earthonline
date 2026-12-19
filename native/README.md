@@ -682,6 +682,12 @@ the shared game. The launcher selects its asset directory and uses this
 checkout's built engine. Keep the Blender sources and receipts with each car
 in the private library.
 
+`tools/drive-vehicle.sh --garage` loads Arcline 35, Ginkgo GT, Estate Wagon
+and Sports Coupe into one play session. Each has a separate physical vehicle
+and keeps its paint and position when you leave it. Press **F6** while stopped
+to select the next car. The usual entry, driving, camera and panel controls
+remain available.
+
 Every fleet-v4 body and studio car has baked wear masks, kept out of the
 repository in the asset store ([Docs/ASSET-STORE.md](../Docs/ASSET-STORE.md)).
 `native/eo-agents/data/vehicle-masks.json` pins them per body (the GLB's

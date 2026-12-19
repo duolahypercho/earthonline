@@ -61,7 +61,7 @@ impl Instruments {
 impl Vehicle {
     /// Align the raycast tyres to the local workshop body's four measured hubs.
     pub fn fit_workshop_wheels(&mut self, hubs: [[f32; 4]; 4], radius: f32) {
-        if self.spec.config.model != VehicleModel::LocalCoupe
+        if !self.spec.config.model.is_private()
             || !(0.15..=0.8).contains(&radius)
             || hubs[0][2] - hubs[2][2] < 1.0
             || hubs
@@ -89,7 +89,7 @@ impl Vehicle {
     }
 
     pub(crate) fn drive_instruments(&mut self, world: &CollisionWorld) {
-        if self.spec.config.model != VehicleModel::LocalCoupe {
+        if !self.spec.config.model.is_private() {
             return;
         }
         let v = self.forward_speed(world);
