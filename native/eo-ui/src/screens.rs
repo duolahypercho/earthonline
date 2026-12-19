@@ -380,6 +380,10 @@ fn alternate(t: f32, period_s: f32, reverse: bool) -> f32 {
 
 /// Required third-party attribution line (kept visible on Title per AGENTS.md).
 pub const TITLE_CREDIT: &str = "Map data \u{a9} OpenStreetMap contributors \u{b7} DataSF \u{b7} Avatars and motion: Microsoft Rocketbox Avatar Library \u{a9} 2020 Microsoft, MIT \u{b7} Walks: The 100STYLE Dataset - Ian Mason, CC BY 4.0 \u{b7} Sounds: Freesound contributors via FSD50K, CC0 / CC BY (AUDIO-CREDITS.md)";
+const UNREAL_CREDITS: [&str; 2] = [
+    "Earth Online uses Unreal(R) Engine. Unreal(R) is a trademark or registered trademark of Epic Games, Inc. in the United States of America and elsewhere.",
+    "Unreal(R) Engine, Copyright 1998 - 2026, Epic Games, Inc. All rights reserved.",
+];
 
 // ---------------------------------------------------------------------------
 // 1. Title Screen & Loading Screen (1:1 to `ref_title_screen`)
@@ -557,17 +561,17 @@ fn title_screen(p: &mut Painter, c: &mut Ctx) {
 
     // 6. Loading Stage (when starting).
     if starting {
-        let stage_bottom = h - c.len(Len::Clamp(theme::px(78.0), theme::vh(9.6), theme::px(108.0)));
+        let stage_bottom = h - 26.0 - c.len(Len::Clamp(theme::px(78.0), theme::vh(9.6), theme::px(108.0)));
         loading_stage(p, c, x0, stage_bottom, w - 2.0 * x0);
     }
 
     // 7. Bottom Footer Bar (`BUILD 1.0 · OPEN-DATA SAN FRANCISCO` left, `[ENTER] Select` right, legible attribution).
     p.linear_dithered(
-        Rect::new(0.0, h - 46.0, w, 46.0),
+        Rect::new(0.0, h - 72.0, w, 72.0),
         Dir::ToTop,
         &[(0.0, rgba(6, 9, 14, 0.68)), (0.55, rgba(6, 9, 14, 0.30)), (1.0, rgba(6, 9, 14, 0.0))],
     );
-    let foot_y = h - c.len(Len::Clamp(theme::px(54.0), theme::vh(6.2), theme::px(68.0)));
+    let foot_y = h - 26.0 - c.len(Len::Clamp(theme::px(54.0), theme::vh(6.2), theme::px(68.0)));
     let meta_st = st(Stack::TitleSans, 400, c.len(Len::Clamp(theme::px(10.5), theme::vw(0.68), theme::px(12.5)))).tracking(0.08).upper();
     let mb = p.text.baseline(meta_st, foot_y, 1.15);
     p.text_shadowed(x0, mb, "Build 1.0 \u{b7} Open-Data San Francisco", meta_st, rgba(196, 208, 222, 0.68), 0.62);
@@ -590,19 +594,23 @@ fn title_screen(p: &mut Painter, c: &mut Ctx) {
         p.text_shadowed(sel_x, sb, "Select", sel_st, rgba(236, 240, 246, 0.92), 0.62);
     }
 
-    // Legible shadowed single-line provenance attribution along the bottom edge (per AGENTS.md).
+    // Legible shadowed provenance attribution along the bottom edge (per AGENTS.md).
     let attr_st = st(Stack::TitleSans, 400, 9.8).tracking(0.02);
-    let aw = p.text_width(TITLE_CREDIT, attr_st);
     let max_aw = (w - 2.0 * x0).max(240.0);
     let attr_col = rgba(210, 220, 232, 0.68);
-    if aw <= max_aw {
-        let ab = p.text.baseline(attr_st, h - 20.0, 1.15);
-        p.text_shadowed((w - aw) * 0.5, ab, TITLE_CREDIT, attr_st, attr_col, 0.72);
-    } else {
-        let fitted = st(Stack::TitleSans, 400, (9.8 * max_aw / aw).max(8.4)).tracking(0.01);
-        let fw = p.text_width(TITLE_CREDIT, fitted);
-        let ab = p.text.baseline(fitted, h - 19.0, 1.15);
-        p.text_shadowed((w - fw) * 0.5, ab, TITLE_CREDIT, fitted, attr_col, 0.72);
+    for (row, credit) in [UNREAL_CREDITS[0], UNREAL_CREDITS[1], TITLE_CREDIT]
+        .into_iter()
+        .enumerate()
+    {
+        let aw = p.text_width(credit, attr_st);
+        let fitted = if aw <= max_aw {
+            attr_st
+        } else {
+            st(Stack::TitleSans, 400, (9.8 * max_aw / aw).max(8.4)).tracking(0.01)
+        };
+        let fw = p.text_width(credit, fitted);
+        let ab = p.text.baseline(fitted, h - 46.0 + row as f32 * 13.0, 1.15);
+        p.text_shadowed((w - fw) * 0.5, ab, credit, fitted, attr_col, 0.72);
     }
 }
 

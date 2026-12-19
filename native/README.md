@@ -3945,7 +3945,9 @@ and `python3 -I -m unittest discover -s tools/tests -p 'test_earth_release.py'`.
 
 Independent Earth Online code uses [Apache-2.0](../LICENSE).
 The [eo-kit PCG grammar](eo-kit/LICENSE.md) contains Modified Code under the
-[Unreal Engine EULA](eo-kit/src/grammar/LICENSE.txt). The data and assets
+[Unreal Engine EULA](eo-kit/src/grammar/LICENSE.txt), as do the Nanite and
+foliage assembly adaptations in the [renderer licence map](eo-render/LICENSE.md).
+The data and assets
 the program reads keep their own licences, and the Rust dependencies are
 permissively licensed; both are listed in
 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md). OpenStreetMap-derived

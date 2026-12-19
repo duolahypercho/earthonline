@@ -55,6 +55,26 @@ with distributions of the source. The voxel sampler also includes the Imath
 Jacobi solver. Retain its [BSD 3-Clause notice](native/eo-render/src/rigid_vegetation/assembly/IMATH-NOTICE.txt)
 in source and binary distributions.
 
+### Unreal Engine PCG shape grammar
+
+The [building grammar](native/eo-kit/src/grammar/mod.rs) adapts Unreal Engine
+5.9.0 PCG grammar code at revision `3eff67728f3af055923319b71972e86b39cc77bd`.
+Copyright Epic Games, Inc. All Rights Reserved. The [building grammar licence
+map](native/eo-kit/LICENSE.md) records the original source files, hashes and
+modifications. Recipients must retain the [Unreal Engine agreement](native/eo-kit/src/grammar/LICENSE.txt)
+and applicable attribution.
+
+### Optional surveyed fig assembly
+
+The [fig manifest](native/assets/fig-manifest.json) pins an optional Earth Online
+Indian laurel fig pack and its source provenance. The pack uses San Francisco
+Public Works and DataSF [tree inventory](https://data.sf.gov/d/tkzw-k3nq) and
+[plant data](https://data.sf.gov/d/vmnk-skih) under PDDL 1.0. The bark uses
+Charlotte Baglioni's [Chinese Hackberry Bark](https://polyhaven.com/a/chinese_hackberry_bark)
+from Poly Haven under CC0 1.0. Procedural geometry draws on Photoreal Trees
+generator output and ez-tree conventions. The generated asset provenance
+records its input hashes, terms and processing.
+
 ### Rust crates
 
 The native build depends on crates from crates.io under permissive

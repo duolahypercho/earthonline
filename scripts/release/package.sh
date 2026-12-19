@@ -49,6 +49,11 @@ git -C "$root" archive --format=tar HEAD -- \
   ':(glob)native/*/data/**' \
   scripts/setup-assets.py \
   scripts/world-data/sources/california-street-standards.json \
+  native/eo-kit/LICENSE.md native/eo-kit/src/grammar/LICENSE.txt \
+  native/eo-render/LICENSE.md \
+  ':(glob)native/eo-render/src/**/LICENSE*' \
+  ':(glob)native/eo-render/src/**/IMATH-NOTICE.txt' \
+  ':(glob)native/eo-render/src/**/UPSTREAM.json' \
   LICENSE NOTICE LICENSES THIRD_PARTY_NOTICES.md README.md \
   | tar -x -C "$dest"
 
