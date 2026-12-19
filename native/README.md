@@ -388,18 +388,20 @@ the stream includes diagonal neighbours across parent boundaries to keep
 nearby footprints and ground in the same cut.
 
 With the play kit active the OSM path resolves each group against the
-world's kit palette. The shared city and glass shaders use their usual
-kit projections and available CC0 maps. Original UV0 coordinates remain
-indexed with the vertices for consumers that need them. Material slots
+world's kit palette. The shared kit atlas and available CC0 maps use the
+producer's indexed metre UV0 on opaque regional groups. Their coordinates,
+gradients and normal-map basis follow the building across cuts. Material slots
 and scene indices are local to that draw. Stable identity comes from the
 source, way ID and group, with both model and producer revisions. Remote
 draws do not activate cluster pages or register ray-tracing geometry.
 Each resident building has a local facade record at its terrain anchor.
 Glass uses the ordinary glass material. Remote packages lack baked room
-dimensions so the frame omits procedural interiors. On an origin change,
-world-projected kit and CC0 textures can shift relative to the building
-even when its source UV0 stays fixed. The flat base follows the centroid
-and can leave gaps or intersections along sloping ground.
+dimensions so the frame omits procedural interiors. Secondary effects such
+as procedural weathering can still depend on the current local frame.
+The placed model fits its plinth and thresholds to resident ground triangles
+for drawing and collision. The anchor, roof, source model and package pins
+stay fixed. This fits the local mesh to the available coarse elevation data
+and cannot recover unsurveyed steps or entrances.
 
 The v2 `osm` block pins the local frame, profile and SHA-256 of the
 same-stem `.json` extract. The loader accepts up to 16 MiB and 256 OSM
