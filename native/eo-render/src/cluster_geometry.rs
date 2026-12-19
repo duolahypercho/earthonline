@@ -16,6 +16,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 pub(crate) mod hierarchy;
+mod nanite_pages;
+mod page_assignment;
+pub use page_assignment::PageReport;
 pub(crate) mod shared;
 mod vertices;
 use vertices::Packet;
@@ -66,6 +69,8 @@ pub struct KitConfig {
 
 #[derive(Default, Debug)]
 pub struct Cooked {
+    /// Layout metadata. The shader choice is set at launch, outside the cache.
+    pub page_report: PageReport,
     /// Pinned roots followed by the detail packets. Empty for index-only draws.
     pub(crate) packets: Vec<Packet>,
     pub(crate) shared: bool,
@@ -738,6 +743,10 @@ fn encode(cooked: &Cooked, key: &[u8; 32]) -> Vec<u8> {
     if cooked.shared {
         bytes.extend_from_slice(&(u64::MAX - 2).to_le_bytes());
     }
+    if cooked.page_report.applied {
+        bytes.extend_from_slice(&(u64::MAX - 3).to_le_bytes());
+        bytes.extend_from_slice(&(cooked.page_report.original_pages as u64).to_le_bytes());
+    }
     if !cooked.packets.is_empty() {
         bytes.extend_from_slice(&(u64::MAX - 1).to_le_bytes());
         for packet in &cooked.packets {
@@ -777,6 +786,12 @@ fn decode(bytes: &[u8], key: &[u8; 32]) -> Option<Cooked> {
     if shared {
         buf = &buf[8..];
     }
+    let original_pages = if let Some(rest) = buf.strip_prefix(&(u64::MAX - 3).to_le_bytes()) {
+        buf = rest;
+        Some(usize::try_from(u64::from_le_bytes(buf.split_off(..8)?.try_into().ok()?)).ok()?)
+    } else {
+        None
+    };
     let mut packets = Vec::new();
     if let Some(rest) = buf.strip_prefix(&(u64::MAX - 1).to_le_bytes()) {
         buf = rest;
@@ -825,7 +840,8 @@ fn decode(bytes: &[u8], key: &[u8; 32]) -> Option<Cooked> {
     {
         return None;
     }
-    Some(Cooked {
+    let mut cooked = Cooked {
+        page_report: PageReport::default(),
         shared,
         packets,
         clusters,
@@ -836,7 +852,21 @@ fn decode(bytes: &[u8], key: &[u8; 32]) -> Option<Cooked> {
         cache_id: Some(key.iter().map(|b| format!("{b:02x}")).collect()),
         stream_kit: None,
         extra_vertices,
-    })
+    };
+    if let Some(count) = original_pages {
+        if !shared || cooked.pages.is_empty() || count < cooked.pages.len() {
+            return None;
+        }
+        cooked.page_report = PageReport::applied(&cooked, count);
+    }
+    Some(cooked)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CookTarget {
+    Static,
+    StaticPages,
+    Kit,
 }
 
 /// Optional per-batch content cache. An unreadable, incomplete or stale file
@@ -854,7 +884,7 @@ pub fn cook_cached(
         objects,
         object_ids,
         cache_dir,
-        false,
+        CookTarget::Static,
         Storage::Indices,
     )
 }
@@ -873,7 +903,7 @@ pub fn cook_virtual_cached(
         objects,
         object_ids,
         cache_dir,
-        false,
+        CookTarget::Static,
         Storage::Packets,
     )
 }
@@ -892,7 +922,27 @@ pub fn cook_shared_cached(
         objects,
         object_ids,
         cache_dir,
-        false,
+        CookTarget::Static,
+        Storage::Shared,
+    )
+}
+
+/// Cache the verified layout separately so a warm launch skips placement
+/// and a launch with the feature off never reads a repacked mesh.
+pub fn cook_static_pages_cached(
+    vertices: &[Vertex],
+    indices: &[u32],
+    objects: &[GpuObject],
+    object_ids: &[u32],
+    cache_dir: Option<&Path>,
+) -> Result<Cooked> {
+    cook_cached_inner(
+        vertices,
+        indices,
+        objects,
+        object_ids,
+        cache_dir,
+        CookTarget::StaticPages,
         Storage::Shared,
     )
 }
@@ -915,7 +965,7 @@ pub(crate) fn cook_kit_cached(
         &[object],
         &[0],
         config.cache_dir.as_deref(),
-        true,
+        CookTarget::Kit,
         config.storage,
     )
 }
@@ -926,11 +976,13 @@ fn cook_cached_inner(
     objects: &[GpuObject],
     object_ids: &[u32],
     cache_dir: Option<&Path>,
-    kit: bool,
+    target: CookTarget,
     storage: Storage,
 ) -> Result<Cooked> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SERIAL: AtomicU64 = AtomicU64::new(0);
+    let kit = target == CookTarget::Kit;
+    let nanite = target == CookTarget::StaticPages;
     let parts = select(vertices, indices, objects, object_ids);
     let cook = || -> Result<Cooked> {
         let mut offsets = Vec::new();
@@ -943,6 +995,9 @@ fn cook_cached_inner(
             hierarchy::build_groups(&parts, kit, &mut out)?;
             if storage == Storage::Shared {
                 shared::pack(&mut out, &offsets)?;
+                if nanite {
+                    page_assignment::apply(&mut out, &parts);
+                }
             } else {
                 out.packets = vertices::pack(&parts, &out)?;
             }
@@ -961,6 +1016,10 @@ fn cook_cached_inner(
         hash.update(include_bytes!("cluster_geometry/hierarchy.rs"));
         if storage == Storage::Shared {
             hash.update(include_bytes!("cluster_geometry/shared.rs"));
+            if nanite {
+                hash.update(include_bytes!("cluster_geometry/page_assignment.rs"));
+                hash.update(include_bytes!("cluster_geometry/nanite_pages/mod.rs"));
+            }
         } else {
             hash.update(include_bytes!("cluster_geometry/vertices.rs"));
         }
@@ -978,6 +1037,7 @@ fn cook_cached_inner(
     let path = dir.join(format!("clusters-{hex}.bin"));
     if let Ok(bytes) = std::fs::read(&path)
         && let Some(cooked) = decode(&bytes, &key)
+        && cooked.page_report.applied == nanite
         && (storage == Storage::Shared) == cooked.shared
         && (!cooked.shared || shared::valid_sources(&cooked, &parts))
         && (storage == Storage::Packets) == !cooked.packets.is_empty()
@@ -990,6 +1050,9 @@ fn cook_cached_inner(
         return Ok(cooked);
     }
     let mut cooked = cook()?;
+    if nanite && !cooked.page_report.applied {
+        return Ok(cooked);
+    }
     cooked.cache_id = Some(hex);
     if std::fs::create_dir_all(dir).is_ok() {
         let tmp = path.with_extension(format!(
@@ -1066,6 +1129,147 @@ mod tests {
         }
         edges.retain(|_, count| *count != 0);
         edges
+    }
+
+    #[test]
+    fn nanite_shared_grid_measures_cold_sparse_and_dense_payloads() {
+        fn cold(mesh: &Cooked, ids: &[u32]) -> (usize, usize) {
+            let mut table = Residency::new(mesh.pages.len(), crate::cluster_draw::arena::SLOTS);
+            assert!(ids.len() <= crate::cluster_draw::arena::SLOTS);
+            let mut uploads = Vec::new();
+            for _ in 0..ids.len().div_ceil(4) {
+                uploads.extend(table.update(ids, 4));
+            }
+            assert!(table.update(ids, 4).is_empty());
+            assert!(ids.iter().all(|&id| table.slots()[id as usize] != MISSING));
+            let bytes = uploads
+                .iter()
+                .map(|u| mesh.pages[u.page as usize].len() * 4)
+                .sum();
+            (uploads.len(), bytes)
+        }
+        let (vs, ix, object) = grid(80);
+        let old = cook_shared_cached(&vs, &ix, &[object], &[0], None).unwrap();
+        let new = cook_static_pages_cached(&vs, &ix, &[object], &[0], None).unwrap();
+        assert!(new.page_report.applied, "{:?}", new.page_report);
+        let leaf = old
+            .clusters
+            .iter()
+            .position(|c| c.children == 0 && c.page != MISSING)
+            .unwrap();
+        let measure = |mesh: &Cooked| {
+            let mut sparse = Vec::new();
+            let mut id = leaf;
+            loop {
+                let c = &mesh.clusters[id];
+                if !sparse.contains(&c.page) {
+                    sparse.push(c.page);
+                }
+                if c.parent == 0 {
+                    break;
+                }
+                id = c.parent as usize - 1;
+            }
+            sparse.reverse();
+            let dense: Vec<u32> = (0..mesh.pages.len() as u32).collect();
+            (cold(mesh, &sparse), cold(mesh, &dense))
+        };
+        let before = measure(&old);
+        let after = measure(&new);
+        eprintln!(
+            "shared grid 12800 triangles, cold (page uploads, payload bytes), sparse {:?} -> {:?}, dense {:?} -> {:?}",
+            before.0, after.0, before.1, after.1
+        );
+        assert!(before.0.0 > 0 && after.0.0 > 0);
+        assert_eq!(before.1.1, after.1.1);
+        assert_eq!(after.1.1, new.page_report.payload_bytes);
+        assert_eq!(after.1.0, new.pages.len());
+    }
+
+    #[test]
+    fn nanite_page_layout_preserves_two_static_objects_on_cold_and_warm_loads() {
+        let (vs, ix, mut first) = grid(40);
+        first.base_vertex = -1;
+        first.material = 41;
+        let mut source = ix.clone();
+        for i in &mut source[3..] {
+            *i += 2;
+        }
+        let second = GpuObject {
+            first_index: source.len() as u32,
+            base_vertex: 1,
+            material: 73,
+            ..first
+        };
+        source.extend_from_slice(&ix[3..]);
+        let objects = [first, second];
+        let dir = std::env::temp_dir().join(format!(
+            "eo-pages-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let load =
+            || cook_static_pages_cached(&vs, &source, &objects, &[0, 1], Some(&dir)).unwrap();
+        let original = cook_shared_cached(&vs, &source, &objects, &[0, 1], Some(&dir)).unwrap();
+        let cold = load();
+        let warm = load();
+        let off = cook_shared_cached(&vs, &source, &objects, &[0, 1], Some(&dir)).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+        assert!(!cold.cache_hit && warm.cache_hit && off.cache_hit);
+        assert!(cold.page_report.applied, "{:?}", cold.page_report);
+        assert_eq!(cold.page_report, warm.page_report);
+        assert_eq!(cold.clusters, warm.clusters);
+        assert_eq!(cold.pages, warm.pages);
+        assert!(!off.page_report.requested);
+        assert!(!original.cache_hit);
+        assert_eq!(original.cache_id, off.cache_id);
+        assert_eq!(original.pages, off.pages);
+        assert_eq!(original.clusters, off.clusters);
+        assert_ne!(off.cache_id, warm.cache_id);
+        assert_eq!(cold.cache_id, warm.cache_id);
+        assert_eq!(off.coarse_indices, warm.coarse_indices);
+        assert_eq!(off.object_ids, warm.object_ids);
+        assert_eq!(off.pages.len(), warm.page_report.original_pages);
+        assert!(warm.pages.len() <= off.pages.len());
+        assert!(warm.pages.iter().all(|p| p.len() <= PAGE_INDICES));
+        for (a, b) in off.clusters.iter().zip(&warm.clusters) {
+            let mut expected = *a;
+            expected.page = b.page;
+            expected.fine_first = b.fine_first;
+            if a.parent != 0 {
+                expected.coarse_first = b.coarse_first;
+            }
+            assert_eq!(&expected, b);
+        }
+        for object in 0..2 {
+            let mut offsets: Vec<u32> = warm
+                .clusters
+                .iter()
+                .filter(|c| c.object_id == object && c.children == 0)
+                .flat_map(|c| shared::faces(&warm, c).iter().copied())
+                .collect();
+            offsets.sort_unstable();
+            assert_eq!(
+                offsets,
+                (0..first.index_count).step_by(3).collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn nanite_page_rejection_keeps_the_original_draw_addresses() {
+        let (vertices, indices, obj) = grid(18);
+        let objects = [obj];
+        let parts = select(&vertices, &indices, &objects, &[0]);
+        let mut mesh = cook_virtual_cached(&vertices, &indices, &objects, &[0], None).unwrap();
+        let (pages, clusters) = (mesh.pages.clone(), mesh.clusters.clone());
+        page_assignment::apply(&mut mesh, &parts);
+        assert!(mesh.page_report.requested && !mesh.page_report.applied);
+        assert!(mesh.page_report.fallback.is_some());
+        assert_eq!((mesh.pages, mesh.clusters), (pages, clusters));
     }
 
     #[test]

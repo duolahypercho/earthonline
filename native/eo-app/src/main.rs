@@ -1723,6 +1723,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if s == eo_render::water::SEA_EASE_SWITCH => {} // read by its crate (a new sea plan eased in)
             "--dynamic-lighting" | "--no-dynamic-lighting" | "--cluster-geometry" | "--no-cluster-geometry" => {}
             "--virtual-geometry" | "--no-virtual-geometry" | "--shared-geometry" | "--no-shared-geometry" => {}
+            "--nanite-pages" | "--no-nanite-pages" | "--nanite-lod" | "--no-nanite-lod" => {}
             "--light-field" | "--no-light-field" => {} // quality.rs `apply_light_field`
             "--cluster-cache" | "--no-cluster-cache" | "--cluster-view" | "--no-cluster-view" => {}
             "--light-samples" | "--no-light-samples" => {}
@@ -2051,6 +2052,8 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --no-cinematic-reflections Restore the standard reflection lighting (default)\n\
     --virtual-geometry   Stream detail for opaque objects (on in play, --play-look and multiplayer windows)\n\
     --shared-geometry    Reuse city vertices and faces for virtual draws (default with virtual geometry)\n\
+    --nanite-pages       Repack static shared pages at launch (off by default, --no-nanite-pages restores the original layout)\n\
+    --nanite-lod         Select rigid detail by projected sphere with --nanite-pages (default --no-nanite-lod)\n\
     --no-shared-geometry Store independent virtual vertex and index packets for comparison\n\
     --no-virtual-geometry Restore ordinary geometry unless --cluster-geometry is selected\n\
   Experimental (Metal caution — off in all presets):\n\

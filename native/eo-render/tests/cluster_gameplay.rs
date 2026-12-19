@@ -111,11 +111,47 @@ fn render(
         usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
+    // The first two renderer queries enclose the complete early LOD + cull
+    // pass, including assembly. Time only the explicit fixture capture.
+    let timing = (ctx.timestamps
+        && frames == STEADY_FRAMES
+        && std::env::var_os("EO_CLUSTER_GAMEPLAY_DIR").is_some())
+    .then(|| {
+        let queries = d.create_query_set(&wgpu::QuerySetDescriptor {
+            label: Some("landmark LOD and cull"),
+            ty: wgpu::QueryType::Timestamp,
+            count: eo_render::QUERIES_PER_FRAME,
+        });
+        let resolve = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 16,
+            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let data = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: frames as u64 * 16,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        (queries, resolve, data)
+    });
     let mut cold = ClusterStats::default();
     for frame in 0..frames {
         r.update(&ctx.queue, cam);
         let mut enc = d.create_command_encoder(&Default::default());
-        r.encode_with_ids(&mut enc, &cv, None, &targets.depth, Some(&iv), None);
+        r.encode_with_ids(
+            &mut enc,
+            &cv,
+            None,
+            &targets.depth,
+            Some(&iv),
+            timing.as_ref().map(|t| (&t.0, 0)),
+        );
+        if let Some((queries, resolve, data)) = &timing {
+            enc.resolve_query_set(queries, 0..2, resolve, 0);
+            enc.copy_buffer_to_buffer(resolve, 0, data, frame as u64 * 16, 16);
+        }
         masks.push(r.look.encoded_shadow_mask());
         enc.copy_buffer_to_buffer(
             r.look.shadow_counter_buffer(),
@@ -219,7 +255,21 @@ fn render(
         let scale = eo_data::groundscale::scale();
         let (lat, lon) =
             eo_data::Frame::sf().unproject(cam.eye.x as f64 / scale, cam.eye.z as f64 / scale);
+        let lod_cull_us = timing.map(|(_, _, data)| {
+            let bytes = read_mapped(ctx, &data).unwrap();
+            let stamps: Vec<[u64; 2]> = bytemuck::pod_collect_to_vec(&bytes);
+            let period = ctx.queue.get_timestamp_period() as f64;
+            // Eight settling frames let page demand converge before sampling.
+            stamps[8..]
+                .iter()
+                .map(|&[start, end]| {
+                    assert!(end > start && start != 0, "invalid GPU timestamp pair");
+                    (end - start) as f64 * period / 1000.
+                })
+                .collect::<Vec<_>>()
+        });
         let metadata = serde_json::json!({
+            "early_lod_cull_us":lod_cull_us,
             "name":tag,"width":W,"height":H,"eye":cam.eye.to_array(),"lat":lat,"lon":lon,
             "yaw":cam.yaw.to_degrees(),"pitch":cam.pitch.to_degrees(),"fov":cam.fov_y_deg,
             "view_projection_columns":cam.view_proj().to_cols_array_2d(),
@@ -234,7 +284,11 @@ fn render(
             "resident_pages":selected.resident_pages,"peak_resident_pages":selected.peak_resident_pages,
             "page_bytes":cluster_geometry::PAGE_INDICES*4,"uploaded_bytes":selected.uploaded_bytes,
             "buffer_bytes":selected.buffer_bytes,
-            "cold_fallback":cold.fallback
+            "cold_fallback":cold.fallback,
+            "nanite_pages":selected.page_report.applied,
+            "nanite_lod":selected.page_report.nanite_lod,
+            "original_pages":selected.page_report.original_pages,
+            "static_payload_bytes":selected.page_report.payload_bytes
         });
         std::fs::write(
             path.with_extension("json"),
@@ -306,24 +360,7 @@ fn exercise(ctx: &GpuContext, id: &str, motion: bool) {
     assert!(!ids.is_empty());
     assert!(!cooked.pages.is_empty());
     let scope = ctx.device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let init = RendererInit {
-        vertices: &scene.vertices,
-        indices: &scene.indices,
-        objects: &scene.objects,
-        extra_vertices: 0,
-        extra_indices: 0,
-        materials: &materials.gpu,
-        groups: &st.groups,
-        hlod_enter_m: 320.,
-        hlod_exit_m: 380.,
-        kit_layers: 0,
-        kit_res: 1,
-        color_format: FORMAT,
-        sample_count: 1,
-        multiplier: 1,
-        debug_ids: true,
-        blend_first_object: scene.objects.len() as u32,
-    };
+    let init = landmark_init(&scene, &materials, &st);
     let center = Vec3::from(st.groups[0].center);
     let height = scene.world_max[1] - scene.world_min[1];
     let front = scene.world_max[2] - center.z;
@@ -632,6 +669,195 @@ fn exercise(ctx: &GpuContext, id: &str, motion: bool) {
             shared * 100 >= coverage(control).max(coverage(shot)) * 98,
             "{view}: lost coverage"
         );
+    }
+    if let Some(e) = pollster::block_on(scope.pop()) {
+        panic!("validation: {e}");
+    }
+}
+
+fn landmark_init<'a>(
+    scene: &'a Scene,
+    materials: &'a MaterialTable,
+    st: &'a LandmarkStatic,
+) -> RendererInit<'a> {
+    RendererInit {
+        vertices: &scene.vertices,
+        indices: &scene.indices,
+        objects: &scene.objects,
+        extra_vertices: 0,
+        extra_indices: 0,
+        materials: &materials.gpu,
+        groups: &st.groups,
+        hlod_enter_m: 320.,
+        hlod_exit_m: 380.,
+        kit_layers: 0,
+        kit_res: 1,
+        color_format: FORMAT,
+        sample_count: 1,
+        multiplier: 1,
+        debug_ids: true,
+        blend_first_object: scene.objects.len() as u32,
+    }
+}
+
+#[test]
+fn nanite_pages_render_the_same_landmark_cuts() {
+    let Some(ctx) = context() else { return };
+    eprintln!("Nanite fixture GPU {:?}", ctx.adapter.get_info());
+    for id in ["coit-tower", "city-hall"] {
+        let (scene, materials, st, base) = landmark(id);
+        let center = Vec3::from(st.groups[0].center);
+        let h = scene.world_max[1] - scene.world_min[1];
+        let eye = Vec3::new(center.x, center.y, scene.world_max[2] + 1.3 * h);
+        let init = landmark_init(&scene, &materials, &st);
+        compare_static_pages(&ctx, &init, id, &base.object_ids, eye);
+    }
+}
+
+const STEADY_FRAMES: usize = 24;
+
+/// Sibling rigid fixtures pass scene-local object IDs and an eye facing -Z.
+/// The init must enable debug IDs and use the same ordinary material table.
+pub(super) fn compare_static_pages(
+    ctx: &GpuContext,
+    init: &RendererInit<'_>,
+    id: &str,
+    ids: &[u32],
+    eye: Vec3,
+) {
+    let scope = ctx.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let before =
+        cluster_geometry::cook_shared_cached(init.vertices, init.indices, init.objects, ids, None)
+            .unwrap();
+    let dir = std::env::temp_dir().join(format!("eo-nanite-{}-{id}", std::process::id()));
+    let timed = || {
+        let start = std::time::Instant::now();
+        let mesh = cluster_geometry::cook_static_pages_cached(
+            init.vertices,
+            init.indices,
+            init.objects,
+            ids,
+            Some(&dir),
+        )
+        .unwrap();
+        eprintln!(
+            "startup: {id} static geometry {:.3} ms, cache hit {}",
+            start.elapsed().as_secs_f64() * 1e3,
+            mesh.cache_hit
+        );
+        mesh
+    };
+    let after = timed();
+    let mut lod = timed();
+    assert!(!after.cache_hit && lod.cache_hit);
+    assert_eq!(after.pages, lod.pages);
+    assert_eq!(after.clusters, lod.clusters);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(after.page_report.applied, "{id}: {:?}", after.page_report);
+    assert_eq!(before.object_ids, after.object_ids);
+    let moved = before
+        .clusters
+        .iter()
+        .zip(&after.clusters)
+        .filter(|(a, b)| a != b)
+        .count();
+    eprintln!(
+        "{id}: {moved} clusters moved, {} -> {} pages",
+        before.pages.len(),
+        after.pages.len()
+    );
+    assert!(moved > 0);
+    // Centre a view between the box and sphere thresholds of a reduced
+    // leaf. The sphere's angular correction can only increase its error.
+    let focal = H as f32 * 0.5 / (Camera::new(eye, 0., 0., 1.).fov_y_deg.to_radians() * 0.5).tan();
+    let threshold = before
+        .clusters
+        .iter()
+        .filter(|c| c.children == 0 && c.error_m > 0.)
+        .map(|c| {
+            let lo = Vec3::from(c.min);
+            let hi = Vec3::from(c.max);
+            let padding = ((hi - lo).length() - (hi.z - lo.z)) * 0.5;
+            (hi.z + c.error_m * focal + padding * 0.5, padding)
+        })
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap()
+        .0;
+    let transition = Camera::new(Vec3::new(eye.x, eye.y, threshold), 0., 0., 1.);
+    let run = |label, mesh| {
+        let mut r = CityClasses::with(true, || {
+            Renderer::from_init_with_clusters(ctx, init, None, None, Some(mesh)).unwrap()
+        });
+        r.look.set_options(
+            &ctx.device,
+            LookOptions {
+                ao: false,
+                shadows: true,
+                ..r.look.options
+            },
+        );
+        r.look.set_time_of_day(14.);
+        r.cluster_draw.as_ref().unwrap().set_diagnostics(true);
+        let cam = Camera::new(eye, 0., 0., W as f32 / H as f32);
+        let hidden = Camera::new(eye, std::f32::consts::PI, 0., W as f32 / H as f32);
+        [
+            render(ctx, &r, &cam, &format!("{id}-cold-{label}"), false, 1),
+            render(
+                ctx,
+                &r,
+                &cam,
+                &format!("{id}-near-{label}"),
+                true,
+                STEADY_FRAMES,
+            ),
+            render(ctx, &r, &hidden, &format!("{id}-hidden-{label}"), true, 2),
+            render(
+                ctx,
+                &r,
+                &transition,
+                &format!("{id}-transition-{label}"),
+                false,
+                8,
+            ),
+        ]
+    };
+    lod.page_report.nanite_lod = true;
+    let reference = run("baseline", before);
+    let pilot = run("nanite-pages", after);
+    for (a, b) in reference.iter().zip(&pilot) {
+        assert!(b.selected.page_report.applied && b.selected.shared_geometry);
+        assert!(!a.selected.page_report.requested);
+        assert_eq!(a.selected.triangles, b.selected.triangles);
+        assert_eq!(a.selected.fine, b.selected.fine);
+        assert_eq!(a.shadow_frames, b.shadow_frames);
+        assert!(a.ids == b.ids, "{id}: changed object or material coverage");
+    }
+    assert!(pilot[0].selected.fallback > 0 && pilot[0].selected.fine == 0);
+    assert!(pilot[1].selected.fine > 0 && pilot[1].selected.fallback == 0);
+    assert!(pilot[1].ids.iter().any(|p| ids.contains(&p[0])));
+    assert_eq!(pilot[2].selected.visible, 0);
+    assert_eq!(pilot[2].selected.requested_pages, 0);
+    let projected = run("nanite-lod", lod);
+    assert!(projected[0].selected.fallback > 0);
+    assert!(projected[1].selected.page_report.nanite_lod);
+    assert!(projected[1].selected.fine > 0 && projected[1].selected.fallback == 0);
+    assert_eq!(projected[2].selected.visible, 0);
+    for (a, b) in pilot.iter().zip(&projected) {
+        assert_eq!(a.shadow_frames, b.shadow_frames);
+        for &[object, material] in &b.ids {
+            if object != u32::MAX {
+                assert_eq!(material, init.objects[object as usize].material);
+            }
+        }
+    }
+    assert!(projected[1].ids.iter().any(|p| ids.contains(&p[0])));
+    assert!(projected[1].selected.triangles >= pilot[1].selected.triangles);
+    eprintln!(
+        "{id} transition triangles {} -> {}",
+        pilot[3].selected.triangles, projected[3].selected.triangles
+    );
+    if matches!(id, "coit-tower" | "city-hall") {
+        assert!(projected[3].selected.triangles > pilot[3].selected.triangles);
     }
     if let Some(e) = pollster::block_on(scope.pop()) {
         panic!("validation: {e}");

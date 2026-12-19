@@ -3,7 +3,7 @@ autotests = false
 name = "eo-render"
 version = "0.1.0"
 edition = "2024"
-license.workspace = true
+license-file = "LICENSE.md"
 description = "GPU-driven wgpu renderer for the Earth Online native slice"
 publish = false
 

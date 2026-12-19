@@ -34,10 +34,12 @@ struct Draw {
 
 // Both sides of each cut use this exact predicate and the same immutable
 // page table. At a missing page only the parent emits a command.
-fn error_pixels(c: Cluster) -> f32 {
+struct LodDecision { pixels: f32, refine: bool }
+fn earth_lod(c: Cluster) -> LodDecision {
     let nearest = select(c.hi, c.lo, projection.forward >= vec3f(0.0));
     let depth = max(dot(nearest - clip.eye.xyz, projection.forward), projection.near_m);
-    return c.error_m * projection.focal_px / depth;
+    let pixels = c.error_m * projection.focal_px / depth;
+    return LodDecision(pixels, pixels > projection.tolerance_px);
 }
 
 // The first 15 words hold per-list counts, then 5 selection, 5 kit and
@@ -90,7 +92,7 @@ fn select_one(id: u32, share_source: bool) -> vec4u {
     for (var level = 0u; level < 2u && parent != 0u; level++) {
         let group = clusters[parent - 1u];
         let slot = resident[group.page];
-        if (slot == 0xffffffffu || error_pixels(group) <= projection.tolerance_px) { return vec4u(0u); }
+        if (slot == 0xffffffffu || !evaluate_lod(parent - 1u, group).refine) { return vec4u(0u); }
         if (level == 0u) { first += projection.pool_first + slot * page_indices; }
         parent = group.parent;
     }
@@ -98,11 +100,12 @@ fn select_one(id: u32, share_source: bool) -> vec4u {
     var projected = 0.0;
     var count = c.coarse_count;
     if (c.page != 0xffffffffu && c.error_m > 0.0) {
-        let error_px = error_pixels(c);
+        let lod = evaluate_lod(id, c);
+        let error_px = lod.pixels;
         projected = error_px;
         selection = 1u;
         atomicMax(&feedback[19], bitcast<u32>(error_px));
-        if (error_px > projection.tolerance_px) {
+        if (lod.refine) {
             // Keep resident demand visible to the eviction policy too.
             atomicMax(&feedback[28u + c.page], bitcast<u32>(error_px));
             let slot = resident[c.page];

@@ -414,6 +414,7 @@ pub const NOT_REBUILT: &[(&str, &[&str])] = &[
     ("sky_cloud_noise.wgsl", &["the clouds' noise volumes"]),
     ("sky_fx.wgsl", &["the lamps' sprites, glare, glitter and rain"]),
     ("occlusion_hzb.wgsl", &["the depth pyramid"]),
+    ("cluster_geometry/nanite_pages/lod.wgsl", &["static cluster LOD selection"]),
     ("cluster_draw.wgsl", &["the city's cluster draw"]),
     ("dof.wgsl", &["depth of field"]),
     ("motion_blur.wgsl", &["motion blur"]),

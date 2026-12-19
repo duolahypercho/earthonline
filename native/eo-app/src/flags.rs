@@ -48,7 +48,8 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
             "reflection_probes":renderer.probe_grid.active(&renderer.look),
             "registered_interior_volumes":renderer.look.interior_volume_count()
         },
-        "agents":agents
+        "agents":agents,
+        "nanite_pages":renderer.cluster_draw.as_ref().map(|draw| crate::cluster_scene::page_status(&draw.stats()))
     })
 }
 

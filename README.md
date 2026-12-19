@@ -111,11 +111,17 @@ Earth Online.
 
 ## Licence
 
-The source code is licensed under the
-[Apache License, Version 2.0](LICENSE) (Apache-2.0); see [NOTICE](NOTICE)
+Earth Online's independently authored code uses the
+[Apache License, Version 2.0](LICENSE) (Apache-2.0). See [NOTICE](NOTICE)
 for copyright attribution. You may use, copy, modify and redistribute the
 code under the terms of that licence, including for commercial projects,
 subject to its attribution, change-notice and trademark terms.
+
+**Earth Online includes an independently maintained fork of Unreal Engine’s Nanite page assignment and detail selection code.**
+The [Nanite pilot](native/eo-render/src/cluster_geometry/nanite_pages/)
+contains Rust and WGSL adaptations of Unreal Engine 5.9.0. That subtree is licensed
+under the [Unreal Engine EULA](native/eo-render/src/cluster_geometry/nanite_pages/LICENSE.txt).
+See the [source and modification record](THIRD_PARTY_NOTICES.md#unreal-engine-nanite).
 
 Earlier versions of this repository were published under the MIT licence
 and FSL-1.1-ALv2, and copies of those versions stay under their respective

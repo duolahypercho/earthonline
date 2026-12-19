@@ -191,6 +191,7 @@ pub struct ClusterSample {
 
 #[derive(Debug, Default, Copy, Clone)]
 pub struct ClusterStats {
+    pub page_report: crate::cluster_geometry::PageReport,
     /// Last selection encoded and last selection actually read back.
     pub submitted_serial: u64,
     pub consumed_serial: u64,
@@ -302,6 +303,15 @@ pub struct ClusterDraw {
     indirect_count: bool,
     diagnostics: std::sync::atomic::AtomicBool,
     sample_stride: u32,
+}
+
+fn selection_source(nanite_lod: bool) -> String {
+    let selector = if nanite_lod {
+        crate::wgsl!("cluster_geometry/nanite_pages/lod.wgsl")
+    } else {
+        "fn evaluate_lod(id: u32, c: Cluster) -> LodDecision { return earth_lod(c); }"
+    };
+    format!("{}\n{selector}", crate::wgsl!("cluster_draw.wgsl"))
 }
 
 impl ClusterDraw {
@@ -502,7 +512,9 @@ impl ClusterDraw {
         let feedback = buffer("cluster counts and demand", feedback_bytes, indirect);
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cluster selection"),
-            source: wgpu::ShaderSource::Wgsl(crate::wgsl!("cluster_draw.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                selection_source(cooked.page_report.nanite_lod).into(),
+            ),
         });
         let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("select clusters"),
@@ -582,6 +594,7 @@ impl ClusterDraw {
         let vertex_capacity_bytes = arena.as_ref().map_or(0, arena::Arena::vertex_bytes);
         let assembled_index_bytes = arena.as_ref().map_or(0, arena::Arena::output_bytes);
         let stats = ClusterStats {
+            page_report: cooked.page_report,
             shared_geometry: cooked.shared,
             vertex_capacity_bytes,
             pinned_vertex_bytes,
@@ -961,7 +974,8 @@ mod tests {
         for src in [
             city(false).as_str(),
             city(true).as_str(),
-            crate::wgsl!("cluster_draw.wgsl"),
+            selection_source(false).as_str(),
+            selection_source(true).as_str(),
         ] {
             use wgpu::naga;
             let m = naga::front::wgsl::parse_str(src)
@@ -1006,6 +1020,97 @@ mod tests {
             coarse_indices: [2, 3, 4].repeat(5),
             pages: vec![vec![2, 3, 4, 4, 3, 5], vec![2, 2, 2, 2, 3, 5, 5, 3, 4]],
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn nanite_projected_spheres_match_the_rigid_reference_on_gpu() {
+        let opts = crate::GpuOptions::default();
+        let ctx = match GpuContext::new(GpuContext::create_instance(&opts), None, opts) {
+            Ok(ctx) => ctx,
+            Err(e) if e.to_string().contains("no GPU adapter") => {
+                eprintln!("SKIP Nanite projection GPU readback: {e}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        // Rigid identity-transform reference from the two pinned shader
+        // functions identified in lod.wgsl. Forward +Z, near and scale 1.
+        // Bits test parent equality, strict rejection and minimum leaf error.
+        let cases: [([f32; 4], [f32; 2], u32); 8] = [
+            ([0., 0., 10., 0.], [10., 10.], 1),
+            ([0., 0., 10., 2.], [7.838367, 12.], 7),
+            ([3., 4., 12., 2.], [8.52916, 13.597628], 7),
+            ([12., 0., 5., 4.5], [0.07093675, 6.4634604], 3),
+            ([1., 0., 1., 2.], [0.31622776, 3.], 3),
+            ([0., 0., 0., 2.], [0.5, 2.], 3),
+            ([0., 0., -1., 2.], [0., 0.], 3),
+            ([5., 0., 10., 5.], [3., 15.], 7),
+        ];
+        let d = &ctx.device;
+        let data = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: bytemuck::cast_slice(&cases.map(|c| c.0)),
+            usage: Usage::STORAGE | Usage::COPY_SRC,
+        });
+        let read = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: data.size(),
+            usage: Usage::COPY_DST | Usage::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let source = selection_source(true)
+            + r#"
+            @group(0) @binding(15) var<storage, read_write> cases: array<vec4f>;
+            @compute @workgroup_size(1)
+            fn probe(@builtin(global_invocation_id) id: vec3u) {
+                let b = cases[id.x];
+                let s = projected_edge_scales(b.xyz, b.w, vec3f(0, 0, 1), 1.);
+                let bits = select(0., 1., nanite_cut(s, 1., 10., 0.))
+                         + select(0., 2., nanite_cut(s, 1., 9., 0.))
+                         + select(0., 4., nanite_cut(s, 1., 10., 11.));
+                cases[id.x] = vec4f(s, bits, 0.);
+            }"#;
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None,
+            layout: None,
+            module: &module,
+            entry_point: Some("probe"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 15,
+                resource: data.as_entire_binding(),
+            }],
+        });
+        let mut enc = d.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(cases.len() as u32, 1, 1);
+        }
+        enc.copy_buffer_to_buffer(&data, 0, &read, 0, data.size());
+        ctx.queue.submit([enc.finish()]);
+        let bytes = crate::read_mapped(&ctx, &read).unwrap();
+        let output: Vec<[f32; 4]> = bytemuck::pod_collect_to_vec(&bytes);
+        assert_eq!(output.len(), cases.len());
+        for ((sphere, scale, mask), result) in cases.into_iter().zip(output) {
+            for k in 0..2 {
+                assert!(
+                    (result[k] - scale[k]).abs() < 2e-5,
+                    "{sphere:?}: {result:?}"
+                );
+            }
+            assert_eq!(result[2], mask as f32, "{sphere:?}");
         }
     }
 
