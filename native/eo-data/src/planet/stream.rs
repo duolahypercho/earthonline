@@ -29,6 +29,15 @@ fn splits(focus: CellId, limit: usize) -> Vec<CellId> {
     };
     let mut ring = BTreeSet::from([center]);
     ring.extend(Edge::ALL.map(|e| center.across(e).0));
+    if focus.level() == DETAIL_LEVEL {
+        // A site a metre away can be across two edges at a parent corner.
+        // Walk the child graph so rotated cube faces need no special cases.
+        // Straight and reverse steps only revisit the existing parent ring.
+        for edge in Edge::ALL {
+            let adjacent = focus.across(edge).0;
+            ring.extend(Edge::ALL.map(|e| adjacent.across(e).0.parent().unwrap()));
+        }
+    }
     let mut levels = Vec::new();
     let target = focus.point([0.5; 2]).ecef();
     while !ring.is_empty() {
