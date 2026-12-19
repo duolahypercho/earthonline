@@ -31,6 +31,7 @@ pub mod vehicle;
 pub mod weather;
 pub mod world;
 pub mod world_ground;
+pub mod planet;
 
 pub use player::{BoardingTarget, CameraView, JumpCounts, Mode, Player, PlayerState, StepInput}; // + PlayerState
 pub use weather::WeatherPhysics;

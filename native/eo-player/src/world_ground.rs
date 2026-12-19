@@ -55,14 +55,29 @@ pub trait RegionalDem: Send + Sync {
 /// WorldGround. A miss delegates to optional far-shore coverage, or None
 /// so the caller can wait for detail before admitting a body.
 pub struct PlanetDem {
-    surface: eo_data::planet::NearSurface,
+    surface: Surface,
     frame: eo_data::geo::GeoFrame,
     fallback: Option<Arc<dyn RegionalDem>>,
 }
 
+enum Surface {
+    Fixed(eo_data::planet::NearSurface),
+    // The SF physics island stays at the player even while the camera
+    // visits another continent. Only collision cooks outside SF use this
+    // bounded working set. Source rasters are shared with the view.
+    City { grid: Arc<ElevationGrid>, stream: std::sync::Mutex<eo_data::planet::Stream> },
+}
+
 impl PlanetDem {
+    pub fn city(terrain: Arc<eo_data::planet::Terrain>, grid: Arc<ElevationGrid>, frame: eo_data::geo::GeoFrame,
+                fallback: Option<Arc<dyn RegionalDem>>) -> anyhow::Result<Self> {
+        use eo_data::planet::{Stream, TileStore};
+        let stream = Stream::new(TileStore::new(terrain,None),640)?;
+        Ok(Self { surface: Surface::City { grid, stream: std::sync::Mutex::new(stream) }, frame, fallback })
+    }
+
     pub fn new(surface: eo_data::planet::NearSurface, frame: eo_data::geo::GeoFrame, fallback: Option<Arc<dyn RegionalDem>>) -> Self {
-        Self { surface, frame, fallback }
+        Self { surface: Surface::Fixed(surface), frame, fallback }
     }
 }
 
@@ -70,7 +85,19 @@ impl RegionalDem for PlanetDem {
     fn sample_game(&self, x: f64, z: f64) -> Option<f64> {
         let (lat, lon) = self.frame.lat_lon(x, z);
         let p = eo_data::planet::GeoPos::new(lat, lon, 0.0)?;
-        self.surface.sample_msl(p)
+        match &self.surface {
+            Surface::Fixed(surface) => surface.sample_msl(p),
+            Surface::City { grid, stream } => {
+                // Preserve surveyed water and nodata policy inside the city.
+                if grid.sample(x,z).is_some() { return self.fallback.as_ref()?.sample_game(x,z); }
+                let mut stream = stream.lock().ok()?;
+                let id = eo_data::planet::CellId::at(p,eo_data::planet::DETAIL_LEVEL)?;
+                if stream.focus() != Some(id) {
+                    stream.pump(p,id,640).ok()?;
+                }
+                stream.detail_surface(p)?.geodetic().map(|v| v.height()-stream.store().geoid_m())
+            }
+        }
             .map(|h| eo_data::groundscale::lift_by(h + eo_data::SEA_LEVEL_Y, self.frame.height_scale))
             .or_else(|| self.fallback.as_ref()?.sample_game(x, z))
     }
