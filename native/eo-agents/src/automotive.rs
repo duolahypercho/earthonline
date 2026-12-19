@@ -46,6 +46,7 @@ pub(crate) mod registration;
 mod surface;
 pub mod wear; // (CM3, `--car-wear`) each car's age and dirt, from its id
 pub mod treads;
+pub mod washer;
 pub use surface::*;
 
 /// The reference library's 164 instances, from the car records (CM2).

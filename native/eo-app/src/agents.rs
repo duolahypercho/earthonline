@@ -2907,6 +2907,7 @@ pub struct AgentRuntime {
     pub(super) test_rows: Vec<[f32; 4]>,
     pub(super) hero_rows: Vec<[f32; 4]>,
     workshop_pose: Option<eo_agents::library::local_coupe::instruments::Pose>,
+    pub(crate) washer: Option<eo_agents::automotive::washer::Washer>,
     /// the parked cars near the camera (static instances, set each frame).
     pub parked: Vec<GpuAgent>,
     pub started: Instant,
@@ -3474,6 +3475,7 @@ impl AgentRuntime {
             test_rows: vec![],
             hero_rows: vec![],
             workshop_pose: None,
+            washer: None,
             parked: vec![], // props
             hide_near: vec![],
             hide_parked: vec![],
@@ -3541,6 +3543,7 @@ impl AgentRuntime {
                 }
             }
         }
+        rt.washer = args.game.windshield_washer.then(Default::default);
         rt.player_dna = args.player_dna.clone(); // (`--player-dna`)
         if !opts.on {
             rt.model_footprints.set(None);
@@ -3568,6 +3571,7 @@ impl AgentRuntime {
             far_body: opts.car_detail > 0,
             car_materials,
             vehicle_materials: args.game.vehicle_materials.then_some(args.game.finishes),
+            windshield_washer: args.game.windshield_washer,
             car_panels: car_materials && eo_render::agents::car_panels(),
             steady_heads: eo_agents::motion::steady_heads(),
             more_idles: eo_agents::motion::more_idles(),
@@ -4357,7 +4361,8 @@ impl AgentRuntime {
                 Ok(r) => {
                     self.lib_rx = None;
                     match r {
-                        Ok((lib, traffic_models, issue, trains)) => {
+                        Ok((mut lib, traffic_models, issue, trains)) => {
+                            if let Some(washer) = &mut self.washer { washer.install(&mut lib); }
                             self.trains = trains;
                             if let Some(issue) = issue {
                                 eprintln!("agents: {issue}");
@@ -4840,7 +4845,8 @@ impl AgentRuntime {
                 st.upload_bytes = st.uploaded * std::mem::size_of::<GpuAgent>()
                     + g.upload_test_player(&ctx.queue, &self.test_rows)
                     + g.upload_hero_player(&ctx.queue, &self.hero_rows)
-                    + self.workshop_pose.as_ref().map_or(0, |pose| g.upload_instruments(&ctx.queue, pose));
+                    + self.workshop_pose.as_ref().map_or(0, |pose| g.upload_instruments(&ctx.queue, pose))
+                    + self.washer.as_ref().map_or(0, |w| g.upload_washer(&ctx.queue, w));
             }
         }
         st.cpu_ms = t0.elapsed().as_secs_f64() * 1e3;
@@ -5091,6 +5097,10 @@ impl AgentRuntime {
             let feed_has_player = self.last.as_deref().is_some_and(|l| l.iter().any(|a| a.flags & eo_agents::AGENT_PLAYER != 0));
             let draw_body = body_visible && lib.test_player.is_none() && placement.is_none() && !(unified && feed_has_player);
             visual.instances_with_door(lib, player, cw, draw_body, dt, &mut self.extras, door);
+            if let Some(washer) = &mut self.washer {
+                if let eo_player::Mode::Driving(index) = player.mode { washer.select(index); }
+                washer.advance(dt, &visual.drawn_cars, &mut self.extras);
+            }
             // (`--car-damage`) the player's own cars' records: `PLAYER_KEY` and the index
             self.dent_extras.extend(visual.drawn_cars.iter().map(|&(k, i)| (eo_player::damage::PLAYER_KEY | k as u64, i, self.extras[i].model)));
             if let Some(rig) = &lib.meta.instruments {
@@ -6677,6 +6687,7 @@ mod tests {
             test_rows: vec![],
             hero_rows: vec![],
             workshop_pose: None,
+            washer: None,
             parked: vec![],
             hide_near: vec![],
             hide_parked: vec![],

@@ -337,12 +337,16 @@ pub struct VehicleSpec {
     pub lon: f64,
     pub heading_deg: f64,
     pub paint: String,
+    pub wash_seconds: Option<f32>,
 }
 
-const VEHICLE_KEYS: &[&str] = &["body", "lat", "lon", "heading", "paint"];
+const VEHICLE_KEYS: &[&str] = &["body", "lat", "lon", "heading", "paint", "wash_seconds"];
 
 fn parse_vehicles(name: &str, v: &Value) -> Result<Vec<VehicleSpec>> {
     let a = v.as_array().ok_or_else(|| anyhow!("shot \"{name}\": \"vehicles\" is not a list"))?;
+    if a.iter().filter(|car| car.get("wash_seconds").is_some()).count() > 1 {
+        bail!("shot \"{name}\": only one vehicle can use the driver washer");
+    }
     a.iter()
         .map(|e| {
             let o = e.as_object().ok_or_else(|| anyhow!("shot \"{name}\": a vehicle is not an object"))?;
@@ -353,6 +357,7 @@ fn parse_vehicles(name: &str, v: &Value) -> Result<Vec<VehicleSpec>> {
             let f = |k: &str| o.get(k).and_then(Value::as_f64).filter(|x| x.is_finite()).ok_or_else(|| anyhow!("shot \"{name}\": vehicle \"{k}\" is not a number"));
             Ok(VehicleSpec {
                 body: o.get("body").and_then(Value::as_str).ok_or_else(|| anyhow!("shot \"{name}\": vehicle \"body\" is not a string"))?.to_string(),
+                wash_seconds: o.get("wash_seconds").map(|_| f("wash_seconds").map(|t| t as f32)).transpose()?,
                 lat: f("lat")?,
                 lon: f("lon")?,
                 heading_deg: o.get("heading").and_then(Value::as_f64).unwrap_or(0.0),
@@ -2070,6 +2075,7 @@ fn stance_json(lib: Option<&eo_agents::library::Library>, a: &GpuAgent) -> serde
 /// length hidden; the manifest says which were drawn.
 fn place_vehicles(io: &mut Io, gf: &GeoFrame, spec: &Spec, shot: &mut Shot) {
     let mut drawn = Vec::new();
+    let still = !spec.vehicles.iter().any(|v| v.wash_seconds.is_some());
     for v in &spec.vehicles {
         let g = gf.to_game(v.lat, v.lon, 0.0, Some(&io.world.elevation));
         let (x, z) = (g.p[0], g.p[2]);
@@ -2085,6 +2091,13 @@ fn place_vehicles(io: &mut Io, gf: &GeoFrame, spec: &Spec, shot: &mut Shot) {
             let r = io.agents.lib.as_deref().and_then(|l| l.models.get(a.model as usize)).map_or(3.0, |m| m.radius * a.scale.max(1.0));
             io.agents.hide_near.push(([x as f32, y as f32, z as f32], r));
             shot.extras.push(a);
+            if let Some(washer) = &mut io.agents.washer
+                && let Some(t) = v.wash_seconds.or_else(|| (still && washer.parks_on_glass(a.model)).then_some(0.))
+                && let Some(arm) = washer.sample(a, t)
+            {
+                shot.extras.push(arm);
+                shot.info.insert("wash_seconds".into(), json!(t));
+            }
         } else {
             shot.notes.push(format!("vehicle {}: not in the library", v.body));
         }
@@ -2293,6 +2306,13 @@ mod tests {
             }
             eprintln!("landmark {id}: footprint corners at most {worst:.2} m from their converted position (the building is real size on the {s} x plan)");
         }
+    }
+
+    #[test]
+    fn washer_shot_accepts_one_cycle() {
+        let car = json!({"body":"sedan", "lat":37.76, "lon":-122.41, "wash_seconds":0.4});
+        assert_eq!(parse_vehicles("spray", &json!([car])).unwrap()[0].wash_seconds, Some(0.4));
+        assert!(parse_vehicles("two", &json!([car, car])).is_err());
     }
 
     #[test]

@@ -476,12 +476,12 @@ pub(crate) fn cook_rigged(bytes: &[u8], lamps: &LampColours, car_materials: bool
 }
 
 pub(crate) fn cook_with_parts(bytes: &[u8], lamps: &LampColours, car_materials: bool, panels: bool, bicycle: bool, transmission: bool, parts: &[u32], finishes: bool) -> Result<CookedBody> {
-    cook_model(bytes, lamps, car_materials, panels, bicycle, transmission, parts, VehicleMaps::Embedded, finishes)
+    cook_model(bytes, lamps, car_materials, panels, bicycle, transmission, parts, VehicleMaps::Embedded, finishes, false)
 }
 
 pub(crate) fn cook_workshop(bytes:&[u8], lamps:&LampColours, opts:crate::library::CookOptions, parts:&[u32], id: &str) -> Result<CookedBody> {
     cook_model(bytes, lamps, opts.car_materials, opts.car_panels, false, opts.gltf_transmission,
-        parts, VehicleMaps::Workshop(id), opts.vehicle_materials.is_some())
+        parts, VehicleMaps::Workshop(id), opts.vehicle_materials.is_some(), opts.windshield_washer)
 }
 
 enum VehicleMaps<'a> {
@@ -500,7 +500,7 @@ pub(crate) fn cook_fleet(
     } else {
         VehicleMaps::Disabled
     };
-    let mut body = cook_model(bytes, lamps, opts.car_materials, opts.car_panels, false, opts.gltf_transmission, &[], maps, opts.vehicle_materials.is_some())?;
+    let mut body = cook_model(bytes, lamps, opts.car_materials, opts.car_panels, false, opts.gltf_transmission, &[], maps, opts.vehicle_materials.is_some(), opts.windshield_washer)?;
     if !opts.gltf_materials { body.extensions.clear(); }
     if opts.cabin_windows { cabin_windows(&mut body); }
     Ok(body)
@@ -508,7 +508,7 @@ pub(crate) fn cook_fleet(
 
 fn cook_model(
     bytes: &[u8], lamps: &LampColours, car_materials: bool, panels: bool,
-    bicycle: bool, transmission: bool, parts: &[u32], maps: VehicleMaps<'_>, finishes: bool,
+    bicycle: bool, transmission: bool, parts: &[u32], maps: VehicleMaps<'_>, finishes: bool, windshield_washer: bool,
 ) -> Result<CookedBody> {
     let panels = panels && car_materials;
     let gltf = eo_assets::material_extensions::parse_glb(bytes).map_err(|e| anyhow!("glTF parse: {e}"))?;
@@ -822,6 +822,11 @@ fn cook_model(
                     (u.to_le_bytes(), v.to_le_bytes(), 0)
                 };
                 out.vertices.push(AgentVertex { pos: wp.to_array(), normal, uv, joints, weights, tag: tag(local, part) | marker });
+            }
+            // Preserve the original vertex runs for the damage cages. Only
+            // omit the fixed front assembly from the drawable corner lists.
+            if windshield_washer && (name.starts_with("Wiper") || name.starts_with("FrontWiper")) {
+                continue;
             }
             let indices: Vec<u32> = match reader.read_indices() {
                 Some(ix) => ix.into_u32().map(|i| i + base).collect(),

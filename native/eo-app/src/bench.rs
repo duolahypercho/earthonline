@@ -1026,7 +1026,12 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     let first_cam = if args.capture_park { crate::park::cameras(&world, aspect, args.far)[0].1 } else { shots::first_camera(&world, args, aspect)?.unwrap_or_else(|| (segs[0].camera)(0, args.warmup + segs[0].frames)) };
     let mut models = ModelRuntime::start(&mut world, args, bases, first_cam.eye, process_start);
     // the simulation, feed and agent library, live while the paths run.
-    let mut agents = crate::agents::AgentRuntime::start(&world, args, crate::agents::AgentRuntime::focus_of(first_cam.eye, first_cam.forward()));
+    let focus = crate::agents::AgentRuntime::focus_of(first_cam.eye, first_cam.forward());
+    let mut agents = if shots::requested().is_some() && args.game.vehicle_workshop {
+        crate::agents::AgentRuntime::start_play(&world, args, focus, eo_player::vehicle::VehicleModel::LocalCoupe, true, true)?
+    } else {
+        crate::agents::AgentRuntime::start(&world, args, focus)
+    };
     let mut props = crate::props::PropsRuntime::start(&world, args); // props
     let mut audio = crate::audio::AudioRuntime::start(&world, eo_audio::Output::Null, args); // the null output (a bench never sounds); `--no-audio` for A/B
 

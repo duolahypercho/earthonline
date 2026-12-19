@@ -1,4 +1,12 @@
 #!/bin/zsh
+# Use the shared checkout's router while this branch predates it.
+if [[ -f "${0:A:h:h:h}/.git" ]]; then
+  common=$(git -C "${0:A:h}" rev-parse --path-format=absolute --git-common-dir) || exit 1
+  shared="${common:h}/native/tools"
+  if [[ -f "$shared/engine_session.py" && "$shared" != "${0:A:h}" ]]; then
+    exec "$shared/one_engine.sh" "$@"
+  fi
+fi
 # Start the one shared engine: a live game every session watches, edits, records and runs A/B
 # jobs in (tools/earth_ab.py, the earth-performance MCP). Build first, from native/:
 #   tools/engine_build.sh
