@@ -102,6 +102,52 @@ fn plan(f: Footprint, ground: f64, survey: Option<BuildingMassing>) -> pipeline:
 }
 
 #[test]
+fn pcg_keeps_local_trade_and_distinguishes_an_unsupported_roof_from_a_mapped_flat() {
+    let mut f = courtyard();
+    f.source = "osm/way".into();
+    f.holes.clear();
+    f.tags.insert("roof:shape".into(), "mansard".into());
+    f.tags.remove("roof:height");
+    let mut local = pcg::record(f.clone(), pcg::SAN_FRANCISCO, None, None).unwrap();
+    local.shop = "bakery".into();
+    let record = pcg::record(f.clone(), pcg::SAN_FRANCISCO, Some(&local), None).unwrap();
+    let world = KitWorld {
+        streets: StreetIndex::build([]),
+        occlusion: OcclusionIndex::build([(0, record.polygon.clone(), record.height)]),
+    };
+    let p = pipeline::plan_building(&record, &world, 0, 0.).unwrap();
+    assert_eq!(p.classified.trade_tag, "bakery");
+    assert_eq!(p.plan.extra["pcg"]["roofSource"], "inferred-flat");
+    assert_eq!(p.plan.extra["pcg"]["tags"]["roof:shape"], "mansard");
+    let g = pcg::cook("osm/way", f.key, &p).unwrap();
+    let mut shades = 0;
+    for part in p.plan.parts.iter().filter(|p| p.kind == "awning") {
+        shades += 1;
+        assert!(g.parts.iter().any(|r| r.id == part.id && !r.collision));
+        let front = &p.plan.edges[p.frame.front_edge_index];
+        assert!(
+            front
+                .openings
+                .iter()
+                .any(|op| op.type_ == "storefront" && op.s0 >= part.s0 && op.s1 <= part.s1)
+        );
+        assert!(
+            front
+                .openings
+                .iter()
+                .filter(|op| op.type_ == "entrance")
+                .all(|op| op.s0 >= part.s1 || op.s1 <= part.s0)
+        );
+    }
+    assert!(shades > 0);
+    f.tags.insert("roof:shape".into(), "flat".into());
+    assert_eq!(
+        plan(f, 0., None).plan.extra["pcg"]["roofSource"],
+        "osm-shape"
+    );
+}
+
+#[test]
 fn pcg_courtyard_roof_respects_area_height_normals_ranges_and_glass() {
     let p = plan(courtyard(), 107., None);
     assert_eq!(p.plan.storeys.len(), 3);
