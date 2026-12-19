@@ -243,3 +243,32 @@ fn pcg_survey_overrides_tags_and_raised_parts_keep_the_ground_datum() {
         pcg::cook("osm/relation", 17, &inferred).unwrap().revision
     );
 }
+
+#[test]
+fn pcg_package_preserves_pins_while_the_city_changes_detail() {
+    let _guard = crate::facade_settings();
+    let record = pcg::record(courtyard(), pcg::BERLIN, None, None).unwrap();
+    let world = KitWorld {
+        streets: StreetIndex::build([]),
+        occlusion: OcclusionIndex::build([(0, record.polygon.clone(), record.height)]),
+    };
+    let package = || pcg::cook_package(&record, &world, 0).unwrap();
+    let ordinary = || {
+        let p = pipeline::plan_building(&record, &world, 0, 0.).unwrap();
+        pcg::cook("osm/relation", 17, &p).unwrap()
+    };
+    eo_kit::typology::set_detail(false);
+    let low = ordinary();
+    let pinned = package();
+    eo_kit::typology::set_detail(true);
+    let (high, streamed) = std::thread::scope(|scope| {
+        let worker = scope.spawn(package);
+        (ordinary(), worker.join().unwrap())
+    });
+    assert!(high.mesh.triangles() > low.mesh.triangles());
+    assert_eq!(pinned.revision, streamed.revision);
+    assert_eq!(pinned.origin, streamed.origin);
+    assert_eq!(pinned.mesh.triangles(), streamed.mesh.triangles());
+    assert!(pinned.collision().eq(streamed.collision()));
+    assert!(eo_kit::typology::detail_enabled());
+}

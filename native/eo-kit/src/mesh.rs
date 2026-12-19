@@ -24,7 +24,7 @@ pub fn set_edge_bevel(on: bool) {
 
 /// Whether geometric micro-bevels are enabled for procedural kit boxes.
 pub fn edge_bevel_enabled() -> bool {
-    EDGE_BEVEL.load(Ordering::Relaxed)
+    EDGE_BEVEL.load(Ordering::Relaxed) && !crate::pcg::package::active()
 }
 
 /// Cache key suffix contributed to `eo_kit::rules_cache_tag()`.

@@ -249,6 +249,10 @@ fn recorded_street_trade(input: &ClassifyInput) -> bool {
 
 /// `classifyBuildingV2(record)`.
 pub fn classify_v2(input: &ClassifyInput) -> Classified {
+    classify_v2_at_scale(input, eo_data::groundscale::scale())
+}
+
+pub(crate) fn classify_v2_at_scale(input: &ClassifyInput, scale: f64) -> Classified {
     let tag = if input.building.is_empty() { "yes".to_string() } else { input.building.to_lowercase() };
     let amenity = input.amenity.to_lowercase();
     let area = input.area;
@@ -288,12 +292,12 @@ pub fn classify_v2(input: &ClassifyInput) -> Classified {
         decide(&mut c, DOWNTOWN_TOWER, format!("height {height:.1} m >= 40"));
     } else if storeys <= 1.0 && area >= 800.0 {
         decide(&mut c, INDUSTRIAL_SHED, "1 storey over area".into());
-    } else if storeys <= 2.0 && (has(COMMERCIAL_TAGS, &tag) || !amenity.is_empty()) && short / eo_data::groundscale::scale() >= 10.0 { // unscaled span
+    } else if storeys <= 2.0 && (has(COMMERCIAL_TAGS, &tag) || !amenity.is_empty()) && short / scale >= 10.0 { // unscaled span
         decide(&mut c, RETAIL_STRIP, "<=2 storeys, trade use".into());
     } else if (3.0..=8.0).contains(&storeys) && area >= 900.0 {
         decide(&mut c, SOMA_WAREHOUSE, "loft".into());
     } else if (2.0..=5.0).contains(&storeys) {
-        if short / eo_data::groundscale::scale() <= 9.0 { // unscaled span
+        if short / scale <= 9.0 { // unscaled span
             decide(&mut c, VICTORIAN_ROW, "narrow".into());
         } else if storeys <= 3.0 {
             decide(&mut c, BAY_WINDOW_APARTMENT, "wide".into());

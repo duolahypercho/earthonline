@@ -51,7 +51,7 @@ pub fn set_real_doors(on: bool) {
 
 /// Whether `--real-doors` is on.
 pub fn real_doors() -> bool {
-    REAL_DOORS.load(std::sync::atomic::Ordering::Relaxed)
+    REAL_DOORS.load(std::sync::atomic::Ordering::Relaxed) || crate::pcg::package::active()
 }
 
 /// A tag for the kit tile cache key (empty with `--no-real-doors`).

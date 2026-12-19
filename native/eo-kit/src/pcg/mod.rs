@@ -3,8 +3,10 @@
 //! street fronts and party walls, cuts openings and emits its material groups.
 
 mod geometry;
+pub(crate) mod package;
 mod roof;
 pub use geometry::{Geometry, PartRange, cook};
+pub use package::cook_package;
 
 use crate::{
     archetypes,
@@ -12,7 +14,7 @@ use crate::{
     elevation::{PartArgs, Plan, plan_elevation},
     frame::{Frame, P2},
     grammar::{Grammar, Module},
-    pipeline::{LoadedRecord, SourceRecord, loaded_record},
+    pipeline::{LoadedRecord, SourceRecord, loaded_record_at_scale},
     rng::hash_seed,
 };
 use eo_data::{
@@ -112,7 +114,8 @@ pub fn record(
         }
         source.clone()
     } else {
-        loaded_record(
+        // The external projector already returns physical metres.
+        loaded_record_at_scale(
             &SourceRecord {
                 key: &key,
                 points: &points,
@@ -125,6 +128,7 @@ pub fn record(
                 height: 0.,
             },
             vec![],
+            1.,
         )
     };
     let count = n.or_else(|| {
@@ -194,7 +198,7 @@ impl Site {
         let mut c = if self.sf {
             classify::classify(&input)
         } else {
-            classify::classify_v2(&input)
+            classify::classify_v2_at_scale(&input, 1.)
         };
         c.record_id = rec.id.clone();
         c.seed = hash_seed(&format!("{}/{}", f.source, f.key)) ^ self.profile.seed;
@@ -282,7 +286,7 @@ impl Site {
             "parapet":false,"coping":false,"roof":{"sideFaces":false},
             "elevations":{"default":{"window":"blind","bays":[],"endPier":0.0},"byEdge":{}}
         });
-        if crate::frontage_fit::current(&c.record_id).is_some() {
+        if !package::active() && crate::frontage_fit::current(&c.record_id).is_some() {
             spec["frontageKey"] = json!(c.record_id);
         }
         let modules = [

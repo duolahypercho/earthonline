@@ -182,7 +182,7 @@ fn on_primer(target: [f32; 3]) -> u32 {
 /// The rule on one building's drawn materials (`presidio`: the record is on
 /// the post). Returns whether the roof slot was replaced (the roof finish is then skipped).
 pub fn apply(presidio: bool, record_id: &str, archetype: &str, storeys: f64, seed: u32, materials: &mut BTreeMap<String, String>, tints: &mut Tints) -> bool {
-    if !presidio || !enabled() {
+    if !presidio || (!crate::pcg::package::active() && !enabled()) {
         return false;
     }
     let paint = on_primer(pick(seed));

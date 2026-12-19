@@ -37,7 +37,12 @@ impl Roof {
                 m.form,
                 rise,
                 m.axis_rad as f64,
-                m.ridge_offset_m as f64 * eo_data::groundscale::scale(),
+                m.ridge_offset_m as f64
+                    * if site.sf {
+                        eo_data::groundscale::scale()
+                    } else {
+                        1.
+                    },
                 "lidar",
             )
         } else {

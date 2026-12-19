@@ -114,6 +114,10 @@ pub fn resolve_source_height(height: Option<f64>, levels: Option<f64>, area: f64
 
 /// Shape a source record as `loadSfData` does (no civic sidecar, 1900 default year).
 pub fn loaded_record(src: &SourceRecord, tenancy: Vec<TenancyUnit>) -> LoadedRecord {
+    loaded_record_at_scale(src, tenancy, eo_data::groundscale::scale())
+}
+
+pub(crate) fn loaded_record_at_scale(src: &SourceRecord, tenancy: Vec<TenancyUnit>, gs: f64) -> LoadedRecord {
     let mut polygon = flat_to_points(src.points);
     if polygon.len() < 3 && !polygon.is_empty() {
         polygon.push(polygon[0]);
@@ -121,7 +125,6 @@ pub fn loaded_record(src: &SourceRecord, tenancy: Vec<TenancyUnit>) -> LoadedRec
     let area = polygon_area(&polygon);
     // height, program and archetype read the unscaled area (a scaled
     // footprint keeps its building type and height and gains bays instead).
-    let gs = eo_data::groundscale::scale();
     let area = if gs != 1.0 { area / (gs * gs) } else { area };
     // `Math.max(3, resolveSourceHeight(building, area))` at f64, on the loaded polygon's area.
     let _ = src.height;
@@ -286,7 +289,7 @@ pub fn set_front_pick(pick: FrontPick, tag: String) {
 }
 
 fn front_pick() -> Option<FrontPick> {
-    if !low_frontage_floor() {
+    if !low_frontage_floor() || crate::pcg::package::active() {
         return None;
     }
     FRONT_PICK.read().ok().and_then(|p| p.as_ref().map(|(pick, _)| pick.clone()))

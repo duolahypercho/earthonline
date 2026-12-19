@@ -96,7 +96,7 @@ pub fn enabled() -> bool {
 /// Defaults off for lean `low`/`medium` budgets unless enabled by `set_detail(true)`
 /// (`high`/`hyper`/`--play`) or `--kit-detail`; `--no-kit-detail` disables it independently.
 pub fn detail_enabled() -> bool {
-    if !enabled() {
+    if !enabled() || crate::pcg::package::active() {
         return false;
     }
     if PINNED.load(std::sync::atomic::Ordering::Relaxed) == 2 {

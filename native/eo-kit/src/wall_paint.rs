@@ -79,6 +79,9 @@ pub fn set_enabled(on: bool) {
 }
 
 pub fn enabled() -> bool {
+    if crate::pcg::package::active() {
+        return true;
+    }
     match PINNED.load(std::sync::atomic::Ordering::Relaxed) {
         1 => false,
         2 => true,
@@ -110,7 +113,7 @@ pub fn set_chroma_cap(on: bool) {
 
 /// The body chroma cap (`--no-wall-chroma`: uncapped).
 pub fn chroma_cap() -> bool {
-    CHROMA_CAP.load(std::sync::atomic::Ordering::Relaxed)
+    CHROMA_CAP.load(std::sync::atomic::Ordering::Relaxed) || crate::pcg::package::active()
 }
 
 // CIE 1976 L*a*b* of linear sRGB (D65 white, the sRGB primaries' matrix of IEC 61966-2-1).
@@ -173,7 +176,7 @@ pub fn set_period_primer(on: bool) {
 
 /// The timber rows' period paint drawn on the primer (`--no-period-paint`: at its finish's luminance).
 pub fn period_primer() -> bool {
-    PERIOD_PRIMER.load(std::sync::atomic::Ordering::Relaxed)
+    PERIOD_PRIMER.load(std::sync::atomic::Ordering::Relaxed) || crate::pcg::package::active()
 }
 
 fn lin(c: [u8; 3]) -> [f32; 3] {
@@ -290,7 +293,7 @@ pub fn set_palette_v2(on: bool) {
 
 /// Whether `--wall-palette-v2` is on.
 pub fn palette_v2() -> bool {
-    PALETTE_V2.load(std::sync::atomic::Ordering::Relaxed)
+    PALETTE_V2.load(std::sync::atomic::Ordering::Relaxed) && !crate::pcg::package::active()
 }
 
 const STUCCO: [Entry; 17] = [
