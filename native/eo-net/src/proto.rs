@@ -390,6 +390,7 @@ pub mod msg {
     pub const TRAVEL_REPLY: u8 = 6;
     /// Server to client (`--car-damage`): one car's crash record (`car_damage`).
     pub const CAR_DAMAGE: u8 = 7;
+    pub const PLANET_VISIT: u8 = 8;
 }
 
 /// The server's answer to a fast-travel request.

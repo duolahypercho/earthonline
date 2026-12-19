@@ -26,6 +26,7 @@ pub mod game;
 pub mod interest;
 pub mod link;
 pub mod pool;
+pub mod planet;
 pub mod predict;
 pub mod presence;
 pub mod proto;
