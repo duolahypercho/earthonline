@@ -42,6 +42,8 @@ pub enum ReachKind {
     WallButton,
     LightSwitch,
     Fireplace,
+    /// A sustained grip. Progress is the blend weight, including release.
+    RailPole,
 }
 
 /// Active interactive upper/full-body overlay requested by the gameplay/house controller.
@@ -622,8 +624,12 @@ pub fn apply_stair_ik(
 }
 
 /// Right-arm 2-bone analytical IK reaching smoothly to a door handle, garage wall button,
-/// light switch, or fireplace hearth (with coordinated spine turn and head gaze).
-pub fn apply_reach_ik(pose: &mut BipPose, _bind: &[[f32; 3]], local_target: Vec3, progress: f32, kind: ReachKind) {
+/// light switch, fireplace hearth, or a standing passenger's grab pole.
+pub fn apply_reach_ik(pose: &mut BipPose, bind: &[[f32; 3]], local_target: Vec3, progress: f32, kind: ReachKind) {
+    if kind == ReachKind::RailPole {
+        apply_rail_grip(pose, bind, local_target, progress.clamp(0.0, 1.0));
+        return;
+    }
     // Smooth bell envelope: reach out 0..0.38, hold/press/turn 0.38..0.66, return cleanly 0.66..1.0.
     let w = if progress < 0.38 {
         smoothstep(0.0, 0.38, progress)
@@ -684,6 +690,116 @@ pub fn apply_reach_ik(pose: &mut BipPose, _bind: &[[f32; 3]], local_target: Vec3
         let twist = ((progress - 0.36) / 0.26).clamp(0.0, 1.0);
         let twist_rad = (twist * std::f32::consts::PI).sin() * 0.42 * w;
         pose.rotate_subtree(J_R_HAND, Quat::from_rotation_z(twist_rad));
+    }
+}
+
+/// Place the palm against a 42–44 mm shaft instead of placing the wrist
+/// joint inside it. The existing prop layer supplies the cylindrical wrap.
+fn apply_rail_grip(pose: &mut BipPose, bind: &[[f32; 3]], axis: Vec3, weight: f32) {
+    use crate::pose_pool::{J_R_FINGER0, apply_grip_fingers, orient_hand_frame};
+
+    if weight <= 0.0 || bind.len() < LIVE_POSE_JOINTS || !axis.is_finite() {
+        return;
+    }
+    let mut grip = pose.clone();
+    let turn = axis.x.atan2(axis.z).clamp(-0.9, 0.0);
+    grip.rotate_subtree(J_SPINE1, Quat::from_rotation_y(0.07 * turn));
+    grip.rotate_subtree(J_SPINE2, Quat::from_rotation_y(0.10 * turn));
+    grip.rotate_subtree(J_R_CLAV, Quat::from_rotation_y(0.12 * turn));
+    // Keep the eyes down the aisle as the right shoulder turns out.
+    grip.rotate_subtree(J_HEAD, Quat::from_rotation_y(-0.12 * turn));
+
+    // The free arm hangs back, counterbalancing the reach.
+    grip.rotate_subtree(J_L_UARM, Quat::from_rotation_z(0.20) * Quat::from_rotation_x(0.13));
+    grip.rotate_subtree(J_L_FARM, Quat::from_rotation_z(-0.04) * Quat::from_rotation_x(-0.07));
+
+    let palm_length = Vec3::from(bind[J_R_HAND]).distance(Vec3::from(bind[J_R_FINGER2]));
+    // Bring the forearm up from below, knuckles angled away from the
+    // chest. The thick heel of the hand needs more clearance than the
+    // fingers. Scale both offsets from the wrist-to-knuckle bind span.
+    let wrist_yaw = Quat::from_rotation_y((-0.68 + (axis.x + 0.36) * 0.65).clamp(-0.90, -0.53));
+    let fingers = wrist_yaw * Vec3::new(0.0, 0.74, 1.0).normalize();
+    let palm = wrist_yaw * Vec3::X;
+    // Target height is at the top of the closed hand, above the centre
+    // of the middle knuckle. Leave the thumb on the rider's side.
+    let centre = axis - Vec3::Y * 0.032;
+    let heel = 0.022 + (0.24 * palm_length).clamp(0.012, 0.023);
+    let wrist = centre - palm * heel - fingers * (palm_length - 0.012).clamp(0.028, 0.095);
+    let elbow = Vec3::new(0.16, -1.0, -0.08);
+    solve_two_bone_ik(&mut grip, J_R_UARM, J_R_FARM, J_R_HAND, wrist, elbow);
+    orient_hand_frame(&mut grip, true, fingers, palm);
+    apply_grip_fingers(&mut grip, Some(bind), true, 1.0, true);
+    // Fit each phalanx as a chord of the cylinder. A constant curl angle
+    // leaves the shorter digits open and drives the longer ones into steel.
+    let open = smoothstep(0., 0.08, 1. - weight);
+    let radius = 0.022 + (0.15 * palm_length).clamp(0.012, 0.0145) + 0.012 * open;
+    for base in [J_R_FINGER1, J_R_FINGER2, J_R_FINGER2 + 3, J_R_FINGER4] {
+        for joint in base..base + 2 {
+            let from = grip.pos[joint + 1] - grip.pos[joint];
+            let radial = (grip.pos[joint] - centre).with_y(0.0);
+            let r = radial.length().max(0.001);
+            let cos = (r * r + radius * radius - from.length_squared()) / (2.0 * r * radius);
+            let next = Quat::from_rotation_y(cos.clamp(-1.0, 1.0).acos()) * (radial * (radius / r));
+            let turn = Quat::from_rotation_arc(from.normalize_or(fingers), (next - radial).normalize_or(fingers));
+            grip.rotate_subtree(joint, turn);
+        }
+    }
+    // Bend the thumb around the rider's side of the shaft. The two adult
+    // rigs span 31–38 mm from the middle to the distal joint. Bring the
+    // longer digit up to 2 mm further in so its pad still meets the steel.
+    let thumb = J_R_FINGER0;
+    let length = grip.pos[thumb + 1].distance(grip.pos[thumb + 2]);
+    let pad_x = 0.0315 - ((length - 0.031) * 0.28).clamp(0.0, 0.002);
+    for (joint, offset) in [
+        (thumb, Vec3::new(0.032, 0.002, -0.042)),
+        (thumb + 1, Vec3::new(pad_x, 0.028, -0.018)),
+    ] {
+        let from = (grip.pos[joint + 1] - grip.pos[joint]).normalize_or(palm);
+        let direction = (centre + offset - grip.pos[joint]).normalize_or(palm);
+        grip.rotate_subtree(joint, Quat::from_rotation_arc(from, direction));
+    }
+    if weight >= 1.0 {
+        *pose = grip;
+    } else {
+        // Open the fingers before withdrawing. Interpolating arm rotations
+        // alone sweeps the palm through the shaft on the first walking step.
+        let free = pose.pos[J_R_HAND];
+        let mut weights = [weight; LIVE_POSE_JOINTS];
+        weights[J_R_FINGER0..=J_R_FINGER4 + 2].fill(weight.powi(8));
+        pose.blend_masked(&grip, bind, &weights, weight);
+        let guide = smoothstep(0.01, 0.20, weight);
+        if guide > 0.0 {
+            // Approach the handle from behind and outside, keeping the same
+            // wrist orientation and the real upper-arm and forearm lengths.
+            let arc = Vec3::new(-0.28, 0., -0.38) * (weight * (1. - weight));
+            let path = free.lerp(grip.pos[J_R_HAND], weight) + arc;
+            let natural = pose.pos[J_R_HAND];
+            let mut target = natural.lerp(path, guide);
+            // Once the fingers open, keep the whole moving hand on the
+            // rider's side of a tangent to the pole. Pick the nearest
+            // separating plane from the actual posed finger joints.
+            let released = 1. - smoothstep(0.76, 0.92, weight);
+            if released > 0. {
+                let mut offset = Vec3::splat(f32::INFINITY);
+                for n in [Vec3::NEG_Z, Vec3::X, (Vec3::X - Vec3::Z).normalize()] {
+                    let mut gap = (target - axis).dot(n) - 0.055;
+                    for j in J_R_FINGER0..=J_R_FINGER4 + 2 {
+                        let p = pose.pos[j] - natural + target;
+                        let tip = (j - J_R_FINGER0) % 3 == 2;
+                        gap = gap.min((p - axis).dot(n) - if tip { 0.056 } else { 0.044 });
+                    }
+                    let push = n * (-gap).max(0.);
+                    if push.length_squared() < offset.length_squared() { offset = push; }
+                }
+                target += offset * released;
+            }
+            let hand = pose.dq[J_R_HAND];
+            let plane = (pose.pos[J_R_FARM] - pose.pos[J_R_UARM]).normalize_or(elbow);
+            let hint = plane.lerp(elbow, smoothstep(0.05, 0.45, weight));
+            solve_two_bone_ik(pose, J_R_UARM, J_R_FARM, J_R_HAND, target, hint);
+            let restore = hand * pose.dq[J_R_HAND].inverse();
+            pose.rotate_subtree(J_R_HAND, restore);
+        }
     }
 }
 
@@ -1019,6 +1135,93 @@ mod tests {
                     "swinging left shoe must clear step nosing at phase={phase:.2}: sole={lw_sole_y:.3}, step={max_under:.3}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn rail_pole_grip_wraps_the_shaft_while_feet_and_limb_lengths_stay_fixed() {
+        let bind = crate::cmu_retarget::tests::synthetic_bind();
+        let rest = BipPose::bind(&bind);
+        let axis = Vec3::new(-0.324, 1.47, 0.38);
+        let mut previous = rest.pos[J_R_HAND];
+        for tick in 0..=24 {
+            let mut pose = rest.clone();
+            apply_reach_ik(&mut pose, &bind, axis, tick as f32 / 24.0, ReachKind::RailPole);
+            let hand = pose.pos[J_R_HAND];
+            assert!(hand.distance(previous) < 0.075, "wrist jumped on tick {tick}");
+            previous = hand;
+            for foot in [J_L_FOOT, J_R_FOOT] {
+                assert!(pose.pos[foot].distance(rest.pos[foot]) < 1e-5);
+            }
+            for (a, b) in [(J_R_UARM, J_R_FARM), (J_R_FARM, J_R_HAND)] {
+                assert!((pose.pos[a].distance(pose.pos[b]) - rest.pos[a].distance(rest.pos[b])).abs() < 1e-5);
+            }
+            if tick == 24 {
+                let knuckle = pose.pos[J_R_FINGER2];
+                let tip = pose.pos[J_R_FINGER2 + 2];
+                assert!((0.025..0.045).contains(&knuckle.distance(axis)), "knuckle {knuckle:?}");
+                let across = pose.pos[J_R_FINGER1] - pose.pos[J_R_FINGER4];
+                let palm = across.cross(knuckle - hand).normalize();
+                assert!(knuckle.x < axis.x - 0.02 && (tip - knuckle).dot(palm) > 0.027, "middle finger must curl around the pole");
+                let elbow = pose.pos[J_R_FARM];
+                assert!(hand.z < axis.z && elbow.y < hand.y - 0.07 && elbow.x > axis.x);
+            }
+        }
+    }
+
+    #[test]
+    fn rail_pole_aisle_grip_bends_the_elbow_and_keeps_fingers_outside_the_steel() {
+        let bind = crate::cmu_retarget::tests::synthetic_bind();
+        let mut pose = BipPose::bind(&bind);
+        // Relative to the torso at the centre-door standing mark, facing +Z.
+        let pole = Vec3::new(-0.3612, 1.54, 0.334);
+        apply_reach_ik(&mut pose, &bind, pole, 1.0, ReachKind::RailPole);
+        let upper = pose.pos[J_R_FARM] - pose.pos[J_R_UARM];
+        let forearm = pose.pos[J_R_HAND] - pose.pos[J_R_FARM];
+        let elbow_angle = (-upper).angle_between(forearm).to_degrees();
+        let rise = forearm.normalize().y.asin().to_degrees();
+        assert!((60.0..120.0).contains(&elbow_angle) && (30.0..85.0).contains(&rise), "elbow {elbow_angle}, forearm rise {rise}");
+        assert!(upper.y < -0.10 && pose.pos[J_L_HAND].x > 0.30);
+        for base in [J_R_FINGER1, J_R_FINGER2, J_R_FINGER2 + 3, J_R_FINGER4] {
+            for k in base..base + 2 {
+                let a = (pose.pos[k] - pole).with_y(0.0);
+                let b = (pose.pos[k + 1] - pole).with_y(0.0);
+                let step = b - a;
+                let t = (-a.dot(step) / step.length_squared()).clamp(0.0, 1.0);
+                assert!((a + step * t).length() > 0.022, "digit {k} crosses the shaft");
+                assert!((0.025..0.044).contains(&b.length()), "digit {k} floats clear");
+            }
+        }
+    }
+
+    #[test]
+    fn rail_pole_grip_keeps_shorter_and_longer_adult_arms_bent_without_stretch() {
+        use crate::pose_pool::J_R_FINGER0;
+        // Adult shoulder-to-elbow and elbow-to-wrist spans in the live rigs.
+        for (arm, forearm, distal) in [(0.253, 0.240, 0.038), (0.286, 0.271, 0.031)] {
+            let mut bind = crate::cmu_retarget::tests::synthetic_bind();
+            for (from, to, length, last) in [
+                (J_R_UARM, J_R_FARM, arm, J_R_FINGER4 + 2),
+                (J_R_FARM, J_R_HAND, forearm, J_R_FINGER4 + 2),
+                (J_R_FINGER0 + 1, J_R_FINGER0 + 2, distal, J_R_FINGER0 + 2),
+            ] {
+                let delta = Vec3::from(bind[to]) - Vec3::from(bind[from]);
+                let shift = delta.normalize() * length - delta;
+                for p in &mut bind[to..=last] {
+                    *p = (Vec3::from(*p) + shift).to_array();
+                }
+            }
+            let mut pose = BipPose::bind(&bind);
+            let pole = Vec3::new(-0.3612, 1.54, 0.334);
+            apply_reach_ik(&mut pose, &bind, pole, 1., ReachKind::RailPole);
+            let upper = pose.pos[J_R_FARM] - pose.pos[J_R_UARM];
+            let lower = pose.pos[J_R_HAND] - pose.pos[J_R_FARM];
+            assert!((upper.length() - arm).abs() < 1e-5 && (lower.length() - forearm).abs() < 1e-5);
+            assert!((50.0..130.0).contains(&(-upper).angle_between(lower).to_degrees()));
+            let knuckle = (pose.pos[J_R_FINGER2] - pole).with_y(0.);
+            let tip = (pose.pos[J_R_FINGER0 + 2] - pole).with_y(0.);
+            assert!((0.027..0.045).contains(&knuckle.length()) && knuckle.x < -0.018);
+            assert!(tip.x > 0. && (0.023..0.048).contains(&tip.length()), "thumb {tip:?}");
         }
     }
 

@@ -341,6 +341,7 @@ pub fn apply(sk: &BipSkeleton, edit: &Edit, p: &mut [Vec3], q: &mut [Quat], i: u
         Edit::LieStomach => apply_lie_stomach(sk, p, q, u),
         Edit::SitLounge => apply_sit_lounge(sk, p, q, u),
         Edit::SitBench => apply_sit_bench(sk, p, q, u),
+        Edit::SitBenchRest => apply_sit_bench_rest(sk, p, q, u),
         Edit::SitBenchPhone => apply_sit_bench_phone(sk, p, q, u),
         Edit::SitDown => apply_sit_down(sk, p, q, u),
         Edit::StandUp => apply_stand_up(sk, p, q, u),
@@ -1230,8 +1231,39 @@ fn apply_sit_bench(sk: &BipSkeleton, p: &mut [Vec3], q: &mut [Quat], u: f32) {
     }
 }
 
-/// Shared ergonomic two-hand smartphone browsing upper-arm & thumb-scroll helper
-/// used by both `Edit::SitBenchPhone` and `Edit::PhoneBrowse`.
+/// Seated, resting weight forward with one hand just behind the knee.
+/// Keep the bench solve's pelvis, thigh lengths and planted feet intact.
+/// The rider lifts their gaze briefly and settles over their hands again.
+fn apply_sit_bench_rest(sk: &BipSkeleton, p: &mut [Vec3], q: &mut [Quat], u: f32) {
+    let (_, br, glance, nod) = apply_sit_bench_base(sk, p, q, u);
+    let lift = glance.max(0.).powi(3);
+    let lower = joint("Bip01 Spine");
+    let chest = joint("Bip01 Spine1");
+    let neck = joint("Bip01 Neck");
+    let head = joint("Bip01 Head");
+    rotate_deg(sk, p, q, lower, Vec3::X, 16.0 - 3.0 * lift);
+    rotate_deg(sk, p, q, chest, Vec3::X, 11.0 + 1.5 * br);
+    rotate_deg(sk, p, q, chest, Vec3::Z, 3.0 + 1.5 * nod);
+    rotate_deg(sk, p, q, neck, Vec3::X, 5.0 - 5.0 * lift);
+    rotate_deg(sk, p, q, head, Vec3::X, 7.0 + 1.5 * nod - 8.0 * lift);
+    rotate_deg(sk, p, q, neck, Vec3::Y, 3.0 + 4.0 * glance);
+    rotate_deg(sk, p, q, head, Vec3::Y, 5.0 + 9.0 * glance);
+
+    for side in [Side::Left, Side::Right] {
+        let sign = side.sign();
+        let hip = p[side.j("Thigh")];
+        let knee = p[side.j("Calf")];
+        let lap = hip.lerp(knee, if side == Side::Left { 0.84 } else { 0.57 + 0.05 * lift });
+        let wrist = lap + Vec3::new(sign * 0.034, 0.111, 0.);
+        reach_arm(sk, p, q, side, wrist, Vec3::new(-sign * 0.36, -0.42, -0.66));
+        let fingers = Vec3::new(sign * 0.30, -0.22, 0.93);
+        let palm = Vec3::new(sign * 0.14, -0.96, -0.18);
+        orient_hand_smooth(sk, p, q, side, fingers, palm);
+        curl_relaxed_hand(sk, p, q, side, 0.79);
+    }
+}
+
+/// Standing two-hand smartphone browsing upper-arm & thumb-scroll helper.
 /// Places the right hand cleanly at `r_hand_target` with palm normal facing the eyes
 /// (portrait orientation matching `props::emit_handheld_prop` & `feed::person_held_phone_instance`),
 /// left hand supporting the lower-left handset edge, and animated thumb-scroll on `R Finger0`.
@@ -1297,28 +1329,77 @@ fn apply_phone_hands(
     }
 }
 
-/// `Edit::SitBenchPhone` — Grounded `0.455 m` bench sit browsing a smartphone held above
-/// the lap: head & neck pitched ~24 deg down looking at the phone screen, right hand cradling
-/// the handset with live thumb-scroll motion, left hand gently supporting.
-fn apply_sit_bench_phone(sk: &BipSkeleton, p: &mut [Vec3], q: &mut [Quat], u: f32) {
-    let (_bfwd, br, gaze_yaw, gaze_pitch) = apply_sit_bench_base(sk, p, q, u);
-    let (s1, neck, head) = (
-        joint("Bip01 Spine1"),
-        joint("Bip01 Neck"),
-        joint("Bip01 Head"),
-    );
+// Offset of the primary wrist from the grip centre, in actor metres.
+pub(crate) const SEATED_WRIST_OFFSET: Vec3 = Vec3::new(-0.062, 0.014, 0.010);
 
-    // Slight forward upper-back engagement & ~24 deg downward head/neck gaze toward the phone.
-    rotate_deg(sk, p, q, s1, Vec3::X, 2.5);
-    rotate_deg(sk, p, q, neck, Vec3::X, 11.5 + 0.8 * gaze_pitch);
-    rotate_deg(sk, p, q, head, Vec3::X, 15.0 + 1.2 * gaze_pitch);
+/// Portrait screen at a seated reader's lap. Use the same plane for the
+/// animated thumb pads and for attaching the handset to the two wrists.
+pub(crate) fn seated_phone_frame() -> Quat {
+    Quat::from_rotation_x(35.0_f32.to_radians()) * Quat::from_rotation_y(std::f32::consts::PI)
+}
+
+// Oppose each thumb across the near face of the phone. Curling toward the
+// palm like a finger leaves the thumb sticking out past the side of the hand.
+fn oppose_thumb(sk: &BipSkeleton, p: &mut [Vec3], q: &mut [Quat], side: Side, scroll: f32) {
+    // Rebuild the chain for reduced rigs whose fingers parent directly to the hand.
+    curl_finger_chain(sk, p, q, side, 0, [0.; 3]);
+    let thumb = [side.j("Finger0"), side.j("Finger01"), side.j("Finger02")];
+    let up = seated_phone_frame() * Vec3::Y;
+    let inward = Vec3::X * side.sign();
+    for (i, lift) in [0.63 + 0.14 * scroll, 0.30 + 0.18 * scroll].into_iter().enumerate() {
+        let at = p[thumb[i]];
+        let from = (p[thumb[i + 1]] - at).normalize_or(inward);
+        let d = Quat::from_rotation_arc(from, (inward + up * lift).normalize());
+        for &j in &thumb[i..] {
+            p[j] = at + d * (p[j] - at);
+            q[j] = (d * q[j]).normalize();
+        }
+    }
+}
+
+/// `Edit::SitBenchPhone` — Rest the elbows near the ribs, hands just above
+/// the lap. The lower thumb supports the handset while the other scrolls.
+fn apply_sit_bench_phone(sk: &BipSkeleton, p: &mut [Vec3], q: &mut [Quat], u: f32) {
+    let (_, br, gaze_yaw, gaze_pitch) = apply_sit_bench_base(sk, p, q, u);
+    let (s1, neck, head) = (joint("Bip01 Spine1"), joint("Bip01 Neck"), joint("Bip01 Head"));
+    rotate_deg(sk, p, q, s1, Vec3::X, 8.0 + 0.8 * br);
+    rotate_deg(sk, p, q, neck, Vec3::X, 13.0 + 0.8 * gaze_pitch);
+    rotate_deg(sk, p, q, head, Vec3::X, 16.0 + 1.2 * gaze_pitch);
     rotate_deg(sk, p, q, neck, Vec3::Y, 1.4 * gaze_yaw);
     rotate_deg(sk, p, q, head, Vec3::Y, 2.2 * gaze_yaw);
 
-    // Hold smartphone comfortably above lap / in front of lower chest (~95 deg elbow bend).
-    let chest = p[s1];
-    let r_hand_target = Vec3::new(-0.042, chest.y + 0.125 + 0.005 * br, chest.z + 0.29);
-    apply_phone_hands(sk, p, q, r_hand_target, u, br);
+    let scroll = (std::f32::consts::TAU * 2.0 * u).sin();
+    // Adapt to arm span. A fixed reach nearly straightens the smaller rigs.
+    let arm = Side::Right;
+    let length = p[arm.j("UpperArm")].distance(p[arm.j("Forearm")])
+        + p[arm.j("Forearm")].distance(p[arm.j("Hand")]);
+    let grip = p[s1] + Vec3::new(0., -0.014 + 0.006 * br, 0.64 * length);
+    for side in [Side::Right, Side::Left] {
+        let sign = side.sign();
+        let shoulder = side.j("Clavicle");
+        rotate_deg(sk, p, q, shoulder, Vec3::Y, sign * 8.0);
+        rotate_deg(sk, p, q, shoulder, Vec3::Z, -sign * (3.0 + 0.8 * br));
+        let target = grip + sign * SEATED_WRIST_OFFSET;
+        let pole = Vec3::new(-sign * 0.25, -0.92, -0.17);
+        reach_arm(sk, p, q, side, target, pole);
+        let fingers = Vec3::new(sign * 0.16, 0.44, 0.88);
+        let palm = Vec3::new(sign * 0.58, 0.69, -0.44);
+        orient_hand_smooth(sk, p, q, side, fingers, palm);
+        // The adult bind poses differ by up to nine degrees of resting
+        // finger flex. Aim the first segment at the back of the handset,
+        // passing a quarter of that correction on to the curled fingertips.
+        let (_, normal, _) = hand_frame(&sk.pos, side);
+        for (k, goal, bend) in [(1, 23., 18.), (2, 34., 22.), (3, 40., 27.), (4, 57., 31.)] {
+            let root = side.j(&format!("Finger{k}"));
+            let next = side.j(&format!("Finger{k}1"));
+            let dir = (sk.pos[next] - sk.pos[root]).normalize_or_zero();
+            let rest = dir.dot(normal).clamp(-1., 1.).asin().to_degrees();
+            let correction = (goal - rest - bend).clamp(-10., 10.);
+            let curl = bend + 0.25 * correction;
+            curl_finger_chain(sk, p, q, side, k, [bend + correction, curl + 6., curl * 0.55]);
+        }
+        oppose_thumb(sk, p, q, side, if side == Side::Right { scroll } else { 0. });
+    }
 }
 
 /// `Edit::SitDown` — Smooth `0.70 s` multi-frame skeletal transition (`u: 0 -> 1`) from
@@ -1845,7 +1926,7 @@ fn apply_tvm_use(sk: &BipSkeleton, p: &mut [Vec3], q: &mut [Quat], u: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::motion::{self, Edit, Family, TRANSIT_ROLES};
+    use crate::motion::{self, Edit, Family};
     use crate::rocketbox::{self, BakeSrc, BipSkeleton, JOINTS};
     use glam::Vec4;
 
@@ -1953,6 +2034,7 @@ mod tests {
         let sk = synthetic_adult_skeleton();
         let edits = [
             ("sit-bench", Edit::SitBench, true),
+            ("sit-bench-rest", Edit::SitBenchRest, true),
             ("sit-bench-phone", Edit::SitBenchPhone, true),
             ("sit-down", Edit::SitDown, false),
             ("stand-up", Edit::StandUp, false),
@@ -2001,12 +2083,46 @@ mod tests {
                     let kb_r = knee_bend_deg(&mid.0, Side::Right);
                     assert!((82.0..104.0).contains(&kb_l) && (82.0..104.0).contains(&kb_r), "sit-bench knees ({kb_l:.1}, {kb_r:.1})");
                 }
+                Edit::SitBenchRest => {
+                    let mut p = sk.pos.clone();
+                    let mut q = sk.rot.clone();
+                    apply_sit_bench(&sk, &mut p, &mut q, 0.);
+                    for (rest, _) in &frames {
+                        assert!(rest[pelv].distance(p[pelv]) < 0.001);
+                        for side in [Side::Left, Side::Right] {
+                            for bone in ["Calf", "Foot", "Toe0"] {
+                                assert!(rest[side.j(bone)].distance(p[side.j(bone)]) < 0.001);
+                            }
+                        }
+                        let knee = rest[Side::Left.j("Calf")];
+                        let eye = eyes(rest);
+                        assert!(eye.z > eyes(&p).z + 0.13, "no forward weight shift");
+                        assert!(eye.z < knee.z + 0.03 && eye.y > knee.y + 0.42, "lean enters the aisle");
+                        assert!(rest[Side::Left.j("Hand")].z > rest[Side::Right.j("Hand")].z + 0.05);
+                    }
+                }
                 Edit::SitBenchPhone => {
                     let pitch = head_down_pitch_deg(&sk, &mid.1);
                     assert!((16.0..38.0).contains(&pitch), "sit-bench-phone head pitch={pitch:.1} deg");
                     let (_, palm_n, _) = hand_frame(&mid.0, Side::Right);
                     let to_eyes = (eyes(&mid.0) - mid.0[Side::Right.j("Hand")]).normalize();
                     assert!(palm_n.dot(to_eyes) > 0.72, "sit-bench-phone palm should face eyes (dot={:.2})", palm_n.dot(to_eyes));
+                    let mut scroll = Vec::new();
+                    for (p, _) in &frames {
+                        let wrist = p[Side::Right.j("Hand")];
+                        let other = p[Side::Left.j("Hand")];
+                        assert!(wrist.y < p[joint("Bip01 Spine1")].y + 0.03, "phone held too high");
+                        assert!((wrist - other).distance(2.0 * SEATED_WRIST_OFFSET) < 0.003);
+                        for side in [Side::Left, Side::Right] {
+                            let thumb = p[side.j("Finger02")] - p[side.j("Finger0")];
+                            assert!(thumb.x * side.sign() > 0.025, "thumb points away from the screen");
+                        }
+                        let tip = p[Side::Right.j("Finger02")] - wrist;
+                        scroll.push(tip.dot(seated_phone_frame() * Vec3::Y));
+                    }
+                    let lo = scroll.iter().copied().fold(f32::INFINITY, f32::min);
+                    let hi = scroll.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                    assert!(hi - lo > 0.008, "seated thumb did not scroll");
                 }
                 Edit::LeanWall => {
                     assert!((mid.0[pelv].z + 0.08).abs() < 0.02, "lean-wall pelvis z={:.3}", mid.0[pelv].z);
@@ -2163,13 +2279,14 @@ mod tests {
                 leg_lengths(sk, Side::Left).1,
             );
 
-            let loaded: Vec<motion::RbClip> = TRANSIT_ROLES
+            let roles: Vec<_> = motion::transit_roles(true).copied().collect();
+            let loaded: Vec<motion::RbClip> = roles
                 .iter()
                 .map(|r| motion::load_rb_clip(&clips_root, &cm, if female { r.female } else { r.male }).unwrap())
                 .collect();
             let mut srcs = Vec::new();
             let mut counts = Vec::new();
-            for (r, c) in TRANSIT_ROLES.iter().zip(&loaded) {
+            for (r, c) in roles.iter().zip(&loaded) {
                 let n = (r.seconds * r.fps).round() as u32 + 1;
                 srcs.push(BakeSrc::Clip { clip: c, role: r, frames: n, layer: None });
                 counts.push(n as usize);
@@ -2179,7 +2296,7 @@ mod tests {
             assert!(baked.rows.iter().all(|r| r.iter().all(|x| x.is_finite())), "{av_id}: non-finite skinning matrix");
 
             let mut f0 = 0usize;
-            for (i, (role, &n)) in TRANSIT_ROLES.iter().zip(&counts).enumerate() {
+            for (i, (role, &n)) in roles.iter().zip(&counts).enumerate() {
                 assert_eq!(baked.lifts[i], 0.0, "{av_id} {}: lift must be 0", role.name);
                 assert!(baked.nods[i].is_none(), "{av_id} {}: steady_head must leave transit pose untouched", role.name);
 
@@ -2311,6 +2428,12 @@ mod tests {
                         assert!((82.0..104.0).contains(&kb_l) && (82.0..104.0).contains(&kb_r), "{av_id} sit-bench knees ({kb_l:.1}, {kb_r:.1})");
                         assert!(head_pitch.abs() < 12.0, "{av_id} sit-bench gaze should be roughly level ({head_pitch:.1} deg)");
                     }
+                    Family::SitBenchRest => {
+                        assert!(seam_err < 1e-4, "{av_id} rest seam {seam_err:.6}");
+                        assert!(head_pitch > 18. && head_pitch < 45., "{av_id} rest gaze {head_pitch:.1} deg");
+                        assert!(eyes(&mp).z <= lknee.z + 0.03 && eyes(&mp).y > lknee.y + 0.42, "{av_id} lean enters the aisle");
+                        assert!((lhip.y - lknee.y).abs() < 0.07, "{av_id} rest lifts the knee");
+                    }
                     Family::SitBenchPhone => {
                         assert!(seam_err < 1e-4, "{av_id} sit-bench-phone loop seam={seam_err:.6}");
                         assert!((16.0..38.0).contains(&head_pitch), "{av_id} sit-bench-phone head pitch={head_pitch:.1} deg");
@@ -2385,7 +2508,7 @@ mod tests {
             lib.meta.motion.person_group.push(0);
             lib.meta.motion.group_bind.push(sk.pos.iter().map(|v| v.to_array()).collect());
             let mut cursor = 0u32;
-            for (role, &cnt) in TRANSIT_ROLES.iter().zip(&counts) {
+            for (role, &cnt) in roles.iter().zip(&counts) {
                 lib.meta.motion.loops[3].push(motion::LoopMeta {
                     role: role.name.into(),
                     family: role.family,
@@ -2397,7 +2520,7 @@ mod tests {
                 });
                 cursor += cnt as u32;
             }
-            for fam in [Family::SitBench, Family::SitBenchPhone, Family::SitDown, Family::StandUp, Family::LeanWall, Family::PhoneBrowse, Family::FaregateTap, Family::TvmUse] {
+            for fam in [Family::SitBench, Family::SitBenchPhone, Family::SitBenchRest, Family::SitDown, Family::StandUp, Family::LeanWall, Family::PhoneBrowse, Family::FaregateTap, Family::TvmUse] {
                 assert!(lib.has_motion_family(fam), "{av_id}: missing {fam:?}");
             }
             for fam in [Family::PhoneBrowse, Family::SitBenchPhone] {

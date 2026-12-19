@@ -301,6 +301,8 @@ pub enum Family {
     /// Looping (`4.0 s`) Clipper Ticket Vending Machine interaction: standing squarely before
     /// the TVM, raising the right hand to tap touchscreen options and lower payment pad.
     TvmUse,
+    /// A seated passenger resting forward, forearms on the thighs.
+    SitBenchRest,
 }
 
 impl Family {
@@ -402,6 +404,8 @@ pub enum Edit {
     FaregateTap,
     /// Looping (`4.0 s`) Ticket Vending Machine screen & keypad interaction.
     TvmUse,
+    /// Forward rest with the same seat and grounded feet as `SitBench`.
+    SitBenchRest,
 }
 
 impl Edit {
@@ -416,6 +420,7 @@ impl Edit {
                 | Edit::LieStomach
                 | Edit::SitLounge
                 | Edit::SitBench
+                | Edit::SitBenchRest
                 | Edit::SitBenchPhone
                 | Edit::SitDown
                 | Edit::StandUp
@@ -431,6 +436,7 @@ impl Edit {
         matches!(
             self,
             Edit::SitBench
+                | Edit::SitBenchRest
                 | Edit::SitBenchPhone
                 | Edit::SitDown
                 | Edit::StandUp
@@ -546,8 +552,16 @@ pub const TRANSIT_ROLES: [Role; 8] = [
     role("tvm-use", 3, Family::TvmUse, "f-idle-neutral-01", "m-idle-neutral-01", 1.0, 1.0, 4.0, 16.0).with(Edit::TvmUse),
 ];
 
-/// Bump when `TRANSIT_ROLES` or transit `pose_edit` kinematics change (part of cache key only when `lounge_motions` is enabled).
-pub const TRANSIT_MOTIONS_VERSION: u32 = 2;
+// Keep the standard bench loop and its transitions intact. The extra
+// loop is available only when both rich and transit motions are baked.
+const RESTING_RIDER: Role = role("sit-bench-rest", 3, Family::SitBenchRest, "f-idle-neutral-01", "m-idle-neutral-01", 1.0, 1.0, 7.5, 8.0).with(Edit::SitBenchRest);
+
+pub(crate) fn transit_roles(rich: bool) -> impl Iterator<Item = &'static Role> {
+    TRANSIT_ROLES.iter().chain(rich.then_some(&RESTING_RIDER))
+}
+
+/// Bump when transit roles or `pose_edit` kinematics change (part of cache key only when `lounge_motions` is enabled).
+pub const TRANSIT_MOTIONS_VERSION: u32 = 5;
 
 /// (`--people-idles`) The standing repertoire past `ROLES`' three neutral
 /// idles and two waits, whose arms all hang at the sides (elbows bent about
@@ -631,7 +645,7 @@ pub fn roles_all(more: bool, rich: bool, lounge: bool) -> Vec<Role> {
         .chain(MORE_IDLES.iter().filter(|_| more))
         .chain(RICH_ROLES.iter().filter(|_| rich))
         .chain(LOUNGE_ROLES.iter().filter(|_| lounge))
-        .chain(TRANSIT_ROLES.iter().filter(|_| lounge))
+        .chain(transit_roles(rich).filter(|_| lounge))
         .copied()
         .collect()
 }
@@ -1974,7 +1988,7 @@ pub fn standing_for_family(m: &MotionMeta, w: &mut WalkerMotion, fam: Family, id
     let fallback = match fam {
         Family::AngryTalk | Family::Deny | Family::Shrug => Family::Talk,
         Family::AngryListen | Family::Accept | Family::Laugh => Family::Listen,
-        Family::SitBenchPhone => Family::SitBench,
+        Family::SitBenchPhone | Family::SitBenchRest => Family::SitBench,
         Family::SitBench => Family::SitChair,
         Family::LeanWall | Family::FaregateTap | Family::TvmUse => Family::Wait,
         Family::PhoneBrowse => Family::Text,
@@ -2191,7 +2205,7 @@ mod tests {
     fn transit_roles_and_clamped_transition_phases_stay_in_bounds() {
         assert_eq!(TRANSIT_ROLES.len(), 8);
         let c = Manifest::clips().unwrap();
-        for r in TRANSIT_ROLES {
+        for r in transit_roles(true) {
             assert!(r.edit.is_transit() && r.edit.is_lounge(), "{} edit flags", r.name);
             assert!(r.fps * r.seconds >= 60.0 && r.slot == 3, "{} floor/slot", r.name);
             for id in r.clips() {
@@ -2206,6 +2220,10 @@ mod tests {
         // `roles_all` keeps default roles unchanged when lounge == false and appends TRANSIT_ROLES when true.
         assert_eq!(roles_all(false, false, false).len(), ROLES.len());
         assert_eq!(roles_all(false, false, true).len(), ROLES.len() + LOUNGE_ROLES.len() + TRANSIT_ROLES.len());
+        for (rich, lounge) in [(false, false), (false, true), (true, false), (true, true)] {
+            let roles = roles_all(false, rich, lounge);
+            assert_eq!(roles.iter().any(|r| r.family == Family::SitBenchRest), rich && lounge);
+        }
 
         // Verify `clip_phase_clamped` never wraps 1.0 -> 0.0 and stays strictly inside its own loop
         // even in a dense slot with ~2000 frames.

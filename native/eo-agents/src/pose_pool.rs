@@ -695,7 +695,7 @@ pub fn normalize_relaxed_hand(pose: &mut BipPose, bind: &[[f32; 3]], right: bool
 /// Reset the 15 finger joints cleanly to their bind-relative open hand pose under `pose.dq[hand]`
 /// (eliminating additive over-curl or twist from underlying idle clips), then apply natural
 /// anatomical curl inward toward the palm plus dedicated inward thumb opposition.
-fn apply_grip_fingers(pose: &mut BipPose, bind: Option<&[[f32; 3]]>, right: bool, amount: f32, cylindrical: bool) {
+pub(crate) fn apply_grip_fingers(pose: &mut BipPose, bind: Option<&[[f32; 3]]>, right: bool, amount: f32, cylindrical: bool) {
     let base_idx = if right { J_R_FINGER0 } else { J_L_FINGER0 };
     let sign = if right { 1.0f32 } else { -1.0f32 };
     reset_fingers_to_bind(pose, bind, right);

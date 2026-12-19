@@ -124,11 +124,11 @@ pub fn load_prop_body(repo_root: &Path, kind: HeldPropKind) -> CookedBody {
 /// Parse a verified static PBR prop GLB into a `CookedBody`.
 pub fn load_prop_glb(path: &Path) -> Result<CookedBody> {
     let bytes = read_verified_glb(path)?;
-    cook_static_glb(&bytes, false)
+    cook_static_glb(&bytes, None)
 }
 
 /// Convert an already hash-verified, rigid GLB to the shared agent buffers.
-pub(crate) fn cook_static_glb(bytes: &[u8], use_uv0: bool) -> Result<CookedBody> {
+pub(crate) fn cook_static_glb(bytes: &[u8], uv_channel: Option<u32>) -> Result<CookedBody> {
     let gltf = gltf::Gltf::from_slice(bytes).map_err(|e| anyhow!("glTF parse: {e}"))?;
     let blob = gltf.blob.as_deref();
     let doc = &gltf.document;
@@ -183,7 +183,23 @@ pub(crate) fn cook_static_glb(bytes: &[u8], use_uv0: bool) -> Result<CookedBody>
             };
             let blend = out.materials[local as usize].flags & F_BLEND != 0;
             let base = out.vertices.len() as u32;
-            let mut uv = if use_uv0 { reader.read_tex_coords(0).map(|coords| coords.into_f32()) } else { None };
+            let mut uv = match uv_channel {
+                Some(channel) => {
+                    let uv = reader.read_tex_coords(channel)
+                        .ok_or_else(|| anyhow!("mesh missing TEXCOORD_{channel}"))?.into_f32();
+                    if uv.len() != positions.len() {
+                        bail!("mesh TEXCOORD_{channel} count does not match positions");
+                    }
+                    if channel == 0 && p.get(&gltf::Semantic::TexCoords(1)).is_some() {
+                        bail!("unexpected TEXCOORD_1 in a single-channel train");
+                    }
+                    if channel == 1 && p.get(&gltf::Semantic::TexCoords(0)).is_none_or(|a| a.count() != positions.len()) {
+                        bail!("train needs one TEXCOORD_0 surface coordinate per vertex");
+                    }
+                    Some(uv)
+                }
+                None => None,
+            };
             for (i, p3) in positions.iter().enumerate() {
                 let wp = world.transform_point3(Vec3::from(*p3));
                 mn = mn.min(wp);

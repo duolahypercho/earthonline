@@ -959,7 +959,7 @@ fn motion_key(h: &mut Sha256, motions: &MotionRoots, opts: CookOptions) {
         }
         h.update(b"transit-motions");
         h.update(crate::motion::TRANSIT_MOTIONS_VERSION.to_le_bytes());
-        for r in &crate::motion::TRANSIT_ROLES {
+        for r in crate::motion::transit_roles(opts.rich_motions) {
             h.update(format!("{}|{}|{}|{}|{}|{}|{}|{}|{:?}", r.name, r.slot, r.female, r.male, r.start_s, r.start_m, r.seconds, r.fps, r.family).as_bytes());
         }
     }

@@ -3602,7 +3602,7 @@ pub fn player_body_with_dna(lib: &Library, dna: Option<&CitizenDna>, feet: [f64;
         anim,
         steer: 0.0,
         speed: speed as f32,
-        scale: if dna.is_some() { lib.meta.model_scale(model) as f32 * dna_scale } else if lib.generator.is_some() { lib.meta.model_scale(model) as f32 } else { lib.meta.person_scale(0) as f32 },
+        scale: lib.meta.model_scale(model) as f32 * dna_scale,
         clip_phase,
         clip,
     })
@@ -3628,12 +3628,8 @@ pub fn player_body_loco(
         return None;
     }
     let model = lib.meta.player_model;
-    let pool = if lib.generator.is_some() { lib.meta.people_models.iter().position(|&m| m == model).unwrap_or(0) } else { 0 };
-    let scale = if lib.generator.is_some() {
-        lib.meta.model_scale(model) as f32
-    } else {
-        lib.meta.person_scale(0) as f32
-    };
+    let pool = lib.meta.people_models.iter().position(|&m| m == model).unwrap_or(0);
+    let scale = lib.meta.person_scale(pool) as f32;
     let mo = &lib.meta.motion;
     if !(mo.realistic_gait || mo.npc_hero_gait) || !mo.styled() {
         let h = lib.meta.family_heights.get(pool).copied().unwrap_or(crate::gait::REFERENCE_HEIGHT_M as f32) as f64;
@@ -3760,6 +3756,33 @@ pub fn person_held_phone_instance(
         },
     };
 
+    let handset = |pos: Vec3, rot: Quat| GpuAgent {
+        pos: pos.to_array(),
+        model,
+        rot: rot.to_array(),
+        color: prop_color,
+        flags,
+        scale: 1.0,
+        ..Default::default()
+    };
+    if clip_family == Family::SitBenchPhone
+        && let Some(left) = crate::rig::joint_at(lib, person, crate::pose_edit::Side::Left.j("Hand"))
+    {
+        // Only the seated two-hand grip has this spacing. A missing or
+        // different left-hand socket keeps the usual one-hand placement.
+        let body = Quat::from_array(person.rot);
+        let offset = body * (crate::pose_edit::SEATED_WRIST_OFFSET * s);
+        if (wrist - left).distance(offset * 2.0) < 0.012 * s {
+            let frame = body * crate::pose_edit::seated_phone_frame();
+            let grip = wrist.lerp(left, 0.5);
+            let half = crate::rig::PHONE_M[1] * 0.5;
+            // Rest the rim beyond the wrists, between the thumb pads and
+            // the curled fingers behind the display.
+            let pos = grip + frame * Vec3::new(0., half + 0.013 * s, -0.0085 * s);
+            return Some(handset(pos, frame));
+        }
+    }
+
     let z = palm_normal.normalize_or(Vec3::Z);
     let horizontal_edge_grip =
         z.y.abs() < 0.35 && lateral.y.abs() > 0.75 && fingers.y.abs() < 0.25;
@@ -3778,19 +3801,7 @@ pub fn person_held_phone_instance(
             + y * (0.024 * s)
     };
 
-    Some(GpuAgent {
-        pos: phone_pos.to_array(),
-        model,
-        rot: rot.to_array(),
-        color: prop_color,
-        flags,
-        anim: 0.0,
-        steer: 0.0,
-        speed: 0.0,
-        scale: 1.0,
-        clip_phase: 0.0,
-        clip: 0,
-    })
+    Some(handset(phone_pos, rot))
 }
 
 #[cfg(test)]
@@ -4505,6 +4516,17 @@ mod lamp_flag_tests {
         lib.meta.handheld_prop_models[crate::props::prop_slot(HeldPropKind::Phone).unwrap()] = 99;
         let ph2 = person_held_phone_instance(&lib, &person, Family::SitBenchPhone).expect("seated phone instance");
         assert_eq!(ph2.model, 99, "must prefer detailed Blender smartphone model when installed");
+        assert_eq!((ph2.pos, ph2.rot), (ph.pos, ph.rot), "missing supporting hand preserves the palm socket");
+
+        // A paired grip puts the screen between the hands. Matching that
+        // span in another activity must leave its original socket intact.
+        lib.meta.motion.group_bind[0][Side::Left.j("Hand")] = [0.074, 1.192, 0.280];
+        let paired = person_held_phone_instance(&lib, &person, Family::SitBenchPhone).unwrap();
+        let centre = Vec3::from(paired.pos) - Vec3::from(person.pos);
+        assert!((centre.x - 0.012).abs() < 0.001, "expected a centred screen: {centre:?}");
+        assert_eq!((paired.model, paired.flags, paired.color), (ph2.model, ph2.flags, ph2.color));
+        let standing = person_held_phone_instance(&lib, &person, Family::PhoneBrowse).unwrap();
+        assert_eq!((standing.pos, standing.rot), (ph.pos, ph.rot));
     }
 
     #[test]

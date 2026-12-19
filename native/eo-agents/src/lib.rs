@@ -224,6 +224,9 @@ const _: () = assert!(AGENT_HERO_CLAIMED & (eo_sim::output::FLAG_PARTY | eo_sim:
 pub const AGENT_PLAYER: u32 = 1 << 16;
 /// Turn signal lamps lit this frame (the blink is decided on the CPU clock).
 pub const AGENT_BLINK_ON: u32 = 1 << 17;
+/// Only on a person with AGENT_PLAYER. Vehicle turn signals never use a
+/// person's flags, so the player's steer stays available to the walk blend.
+pub const AGENT_RAIL_RIDER: u32 = AGENT_BLINK_ON;
 /// In a tunnel's bore (`--structures --tunnels`; the feed's `bore_at` for a
 /// car on a lane under grade): the renderer lights it as the bore's surfaces
 /// are lit (eo-render agents_draw.wgsl, structures.wgsl `sx_bore_light_at`),
