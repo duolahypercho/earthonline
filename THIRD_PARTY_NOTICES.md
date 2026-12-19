@@ -201,6 +201,9 @@ carries its sources under `meta.sources`.
   These are Derivative Databases of OpenStreetMap and
   are offered under the ODbL; publishing a modified version of them obliges
   you to publish it under the ODbL too. The ODbL does not apply to the code.
+- **OpenStreetMap contributors**. The [Canberra campus test extract](native/eo-app/tests/osm-derived/v1/canberra.NOTICE.txt)
+  contains four building footprints and their nodes. © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
+  The complete derived database is included as `canberra.json` under [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/).
 - **DataSF**, City and County of San Francisco: Open Data Commons Public
   Domain Dedication and License (PDDL) 1.0. Building Footprints
   (`ynuv-fyni`), SF Shoreline and Islands, Stormwater inlets, drains and

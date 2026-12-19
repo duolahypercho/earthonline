@@ -2,7 +2,7 @@
 //! neighbourhood index persist here. The stream owns mesh residency.
 use super::model::ModelCook;
 use anyhow::{Context, Result, ensure};
-use eo_assets::region::{Generated, OsmSource};
+use eo_assets::region::{Generated, OsmProfile, OsmSource};
 use eo_data::{osm_buildings, planet::GeoPos};
 use eo_kit::{
     city::KitCity,
@@ -15,6 +15,7 @@ use std::{collections::HashSet, io::Read, path::Path};
 pub(super) struct Catalog {
     city: KitCity,
     models: ModelCook,
+    elevated: HashSet<u64>,
 }
 
 impl Catalog {
@@ -33,6 +34,17 @@ impl Catalog {
             "OSM source size or digest mismatch"
         );
         let frame = meta.frame()?;
+        // Inference for missing tags only. The campus sample shares the
+        // existing low-rise priors. Keep this out of the kit producer hash.
+        let profile = match meta.profile {
+            OsmProfile::Berlin => pcg::BERLIN,
+            OsmProfile::Canberra => pcg::Profile {
+                name: "Canberra",
+                wall: "brick-running-bond",
+                facade_rule: "Window+",
+                ..pcg::SAN_FRANCISCO
+            },
+        };
         let features = osm_buildings::read(&bytes, |lat, lon| {
             let Some(p) = GeoPos::new(lat, lon, 0.) else {
                 return [f64::NAN; 2];
@@ -51,6 +63,7 @@ impl Catalog {
         );
         let mut keys = HashSet::new();
         let mut records = Vec::new();
+        let mut elevated = HashSet::new();
         for f in features {
             ensure!(
                 f.outer
@@ -63,7 +76,12 @@ impl Catalog {
                 f.source == "osm/way" && keys.insert(f.key),
                 "this profile requires unique OSM way identities"
             );
-            records.push(pcg::record(f, pcg::BERLIN, None, None).map_err(anyhow::Error::msg)?);
+            if f.metres("min_height").unwrap_or(0.) > 0.
+                || f.tag("building:min_level").parse::<usize>().unwrap_or(0) > 0
+            {
+                elevated.insert(f.key);
+            }
+            records.push(pcg::record(f, profile, None, None).map_err(anyhow::Error::msg)?);
         }
         let world = KitWorld {
             streets: StreetIndex::build([]),
@@ -82,7 +100,20 @@ impl Catalog {
                 build_ms: 0.,
             },
             models: ModelCook::new()?,
+            elevated,
         })
+    }
+
+    pub(super) fn fit_foundations(
+        &self,
+        stream: &eo_data::planet::Stream,
+        models: &mut [eo_assets::region::Exterior],
+    ) {
+        for e in models {
+            if !self.elevated.contains(&e.placement.object.key) {
+                e.fit_foundation(stream);
+            }
+        }
     }
 
     pub(super) fn keys(&self) -> impl Iterator<Item = &str> {

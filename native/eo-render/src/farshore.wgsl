@@ -763,10 +763,23 @@ struct PlanetV {
                      @location(2) albedo: vec3<f32>) -> PlanetV {
     return PlanetV(look.view_proj_rel * vec4<f32>(p - look.cam_pos.xyz, 1.0), n, albedo);
 }
-@fragment fn planet_fs(v: PlanetV) -> @location(0) vec4<f32> {
+fn planet_color(v: PlanetV) -> vec4<f32> {
     let n = normalize(v.normal);
     let hemi = mix(look.hemi_ground.xyz, look.hemi_sky.xyz, n.y * 0.5 + 0.5);
     let direct = look.key.xyz * max(0.0, dot(n, look.key_dir.xyz));
     let ambient = look.ambient.xyz + fs_sh(n) * look.ambient.w * look.env_class.w;
     return vec4<f32>(v.albedo * max(vec3<f32>(0.0), hemi + ambient + direct) / FS_PI, 1.0);
+}
+
+@fragment fn planet_fs(v: PlanetV) -> @location(0) vec4<f32> {
+    return planet_color(v);
+}
+
+// Like the sky, the terrain leaves both debug IDs at the background sentinel.
+struct PlanetIds {
+    @location(0) color: vec4<f32>,
+    @location(1) ids: vec2<u32>,
+}
+@fragment fn planet_fs_ids(v: PlanetV) -> PlanetIds {
+    return PlanetIds(planet_color(v), vec2<u32>(0xffffffffu));
 }

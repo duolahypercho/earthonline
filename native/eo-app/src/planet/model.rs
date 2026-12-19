@@ -80,6 +80,16 @@ impl ModelCook {
                 producer_revision: g.revision,
                 origin: g.origin,
                 indices: indices.into_boxed_slice(),
+                kit_paint: g
+                    .mesh
+                    .groups
+                    .iter()
+                    .filter(|(_, _, sink)| !sink.indices.is_empty())
+                    .map(|(name, tint, _)| {
+                        tint.or_else(|| pipeline::material_tint(name))
+                            .unwrap_or(0xffffff)
+                    })
+                    .collect(),
             })),
         })
     }

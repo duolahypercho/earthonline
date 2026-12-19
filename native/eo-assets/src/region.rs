@@ -1,6 +1,8 @@
 //! Local, versioned references to verified exterior assets. A region may
 //! span arbitrary faces. Coordinates, never file order, determine ownership.
 //! Do not open paths or URLs from an authored package.
+mod foundation;
+pub use foundation::foundation_height;
 use crate::{
     cache,
     glb::CookedModel,
@@ -41,6 +43,15 @@ struct Record {
     producer_sha256: Option<String>,
 }
 
+/// Version 2 presets are explicit. Unknown names must not fall back to a
+/// different city's geometry, even during an offline cook.
+#[derive(Clone, Copy, Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OsmProfile {
+    Berlin,
+    Canberra,
+}
+
 /// Only a sibling OSM JSON extract can supply records. Never read a path
 /// from a package. The origin is the original survey tangent frame.
 #[derive(Deserialize)]
@@ -49,7 +60,7 @@ pub struct OsmSource {
     pub lat: f64,
     pub lon: f64,
     pub sha256: String,
-    pub profile: String,
+    pub profile: OsmProfile,
 }
 
 impl OsmSource {
@@ -95,6 +106,7 @@ pub struct Package {
 pub struct Exterior {
     pub placement: Placement,
     pub model: Arc<CookedModel>,
+    foundation: Option<Arc<foundation::Foundation>>,
     // None retains the v1 and original v2 all-triangles collision contract.
     pub collision: Option<Arc<GeneratedCollision>>,
 }
@@ -105,6 +117,9 @@ pub struct GeneratedCollision {
     pub producer_revision: [u8; 32],
     pub origin: [f64; 3],
     pub indices: Box<[u32]>,
+    /// Original kit sRGB paint per non-empty group, in CookedPart order.
+    /// Like collision eligibility, it is covered by the producer digest.
+    pub kit_paint: Box<[u32]>,
 }
 
 pub struct Generated {
@@ -136,7 +151,6 @@ impl Package {
             ensure!(
                 manifest.version == 2
                     && manifest.source == "osm/way"
-                    && meta.profile == "berlin"
                     && (1..=256).contains(&manifest.placements.len()),
                 "unsupported OSM package"
             );
@@ -155,7 +169,13 @@ impl Package {
             );
             let revision = digest(&row.sha256)?;
             let producer = row.producer_sha256.as_deref().map(digest).transpose()?;
-            if survey.is_some() {
+            if let Some(frame) = survey {
+                // Tangent x/z alone also match a second point on the far
+                // side of Earth. Check the full chord before indexing a site.
+                ensure!(
+                    frame.world([0.; 3]).distance(anchor.ecef()) <= 2000.001,
+                    "OSM site outside the 2 km package frame"
+                );
                 ensure!(
                     row.building == format!("kit:{}", row.key)
                         && producer.is_some()
@@ -321,6 +341,7 @@ impl Package {
                 "region exceeds resident exterior budget"
             );
             out.push(Exterior {
+                foundation: None,
                 collision,
                 placement: Placement {
                     object: site.id.clone(),

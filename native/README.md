@@ -348,14 +348,16 @@ native city planner. The existing planner generates the exterior at
 grade zero. The adapter subtracts its surveyed centroid before applying
 the destination placement. Pin `sha256` to the lowercase hex of
 `eo_assets::region::generated_revision` on that cooked model. A changed
-cook fails verification. The renderer shows material base colours.
+cook fails verification. Legacy packages and hosts without a kit palette
+show material base colours.
 The controller uses the producer's collision ranges, excluding glass and
 non-colliding details. The original v2 planner remains available for
 exact older model hashes. Those and v1 Blender models retain whole-mesh
 collision. Interiors and interactive doors are absent.
 
 The [regional cook](eo-app/examples/planet_package.rs) also accepts a
-bounded OSM API JSON map with the Berlin profile. Keep the attributed
+bounded OSM API JSON map. The optional last argument selects `berlin`
+(the original default) or `canberra`. Keep the attributed
 [Berlin extract](https://api.openstreetmap.org/api/0.6/map.json?bbox=13.40480,52.51910,13.40640,52.52060)
 and its source notice together outside Git. For the surveyed fixture use
 the tangent origin below. From `native/`, the first command writes
@@ -366,6 +368,40 @@ It refuses to overwrite either output.
 cargo run --release -p eo-app --example planet_package -- target/berlin-map.json 52.52 13.4055
 ./target/release/eo-app --play --planet --planet-at 52.51994,13.405,100 --planet-package target/berlin-map.region
 ```
+
+The [Canberra campus fixture](eo-app/tests/osm-derived/v1/canberra.NOTICE.txt)
+contains four OSM ways in three level-16 cells. Copy both files into a
+fresh directory so the cooker writes outside the source tree.
+
+```sh
+mkdir -p target/campus
+cp eo-app/tests/osm-derived/v1/canberra.json eo-app/tests/osm-derived/v1/canberra.NOTICE.txt target/campus/
+cargo run --release -p eo-app --example planet_package -- target/campus/canberra.json -35.278 149.1186 canberra
+./target/release/eo-app --play --planet --planet-at -35.278,149.1186,895 --planet-package target/campus/canberra.region
+```
+
+One package is mounted at a time. The camera starts above the coarse
+relief. Only the sports centre has a tagged storey count. Missing heights,
+brick finishes and window spacing use procedural estimates. The extract
+does not supply streets, detailed elevation or imagery. At detail level
+the stream includes diagonal neighbours across parent boundaries to keep
+nearby footprints and ground in the same cut.
+
+With the play kit active the OSM path resolves each group against the
+world's kit palette. The shared kit atlas and available CC0 maps use the
+producer's indexed metre UV0 on opaque regional groups. Their coordinates,
+gradients and normal-map basis follow the building across cuts. Material slots
+and scene indices are local to that draw. Stable identity comes from the
+source, way ID and group, with both model and producer revisions. Remote
+draws do not activate cluster pages or register ray-tracing geometry.
+Each resident building has a local facade record at its terrain anchor.
+Glass uses the ordinary glass material. Remote packages lack baked room
+dimensions so the frame omits procedural interiors. Secondary effects such
+as procedural weathering can still depend on the current local frame.
+The placed model fits its plinth and thresholds to resident ground triangles
+for drawing and collision. The anchor, roof, source model and package pins
+stay fixed. This fits the local mesh to the available coarse elevation data
+and cannot recover unsurveyed steps or entrances.
 
 The v2 `osm` block pins the local frame, profile and SHA-256 of the
 same-stem `.json` extract. The loader accepts up to 16 MiB and 256 OSM
@@ -389,6 +425,19 @@ argument order. `--no-planet` restores the ordinary city path. Set
 `cargo test --release -p eo-app --bin eo-app planet_berlin`. The optional
 tests expect the three parts of outline 23853131 in the December 19
 extract. An updated map can change the input and expected geometry.
+The `planet_canberra_pinned` filter cooks the included fixture offline.
+Set `EO_PLANET_CANBERRA` to an absolute package path to test a separate
+cook. For the heavier CPU play check set `EO_PLANET_CANBERRA_WORLD` to
+the absolute package path and run
+`cargo test --release -p eo-app --bin eo-app planet_canberra_full_play_world`.
+
+For the isolated renderer check, set both `EO_PLANET_CANBERRA` and
+`EO_PLANET_BERLIN` to the absolute package paths. During a GPU fixture
+window run `cargo test --release -p eo-app --bin eo-app planet_registered_regions_gpu -- --nocapture`.
+Set `EO_PLANET_TEST_FRAMES` to a directory to keep the paired frames.
+This test uses an unjittered diagnostic object/material target and kit bake. It
+checks visible opaque and glass IDs, reverse depth, eviction and re-entry.
+It does not assess the full play look, 4K detail or frame budget.
 
 To check the full city load, High play settings, flight, grounded walk,
 SF return and terrain control without a window, run the CPU test alone.

@@ -1,6 +1,8 @@
 //! Alternative far-shore geometry for a non-city view. Same HDR target,
 //! jitter, look, reverse Z and resolve as the city, no second render pass.
+mod buildings;
 use crate::{GpuContext, Renderer};
+pub use buildings::Buildings;
 use eo_assets::region::Exterior;
 use eo_data::planet::*;
 use glam::{DMat3, DVec3, Vec3};
@@ -19,7 +21,10 @@ struct Vertex {
 pub struct Scene {
     pub frame: LocalFrame,
     pub previous: Option<LocalFrame>,
+    /// Logical ranges in terrain then exterior order. Registered draws
+    /// have their own building-local index buffer and signed base vertex.
     pub objects: Vec<(Placement, std::ops::Range<u32>)>,
+    pub buildings: Buildings,
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
 }
@@ -30,11 +35,13 @@ impl Scene {
         frame: LocalFrame,
         previous: Option<LocalFrame>,
         objects: &[Exterior],
-    ) -> Self {
+        palette: Option<(&crate::kit::KitSet, &crate::authored::MaterialTable)>,
+    ) -> anyhow::Result<Self> {
         let mut scene = Self {
             frame,
             previous,
             objects: vec![],
+            buildings: Buildings::default(),
             vertices: vec![],
             indices: vec![],
         };
@@ -73,6 +80,21 @@ impl Scene {
                 }
             }
         }
+        if let Some((kit, materials)) = palette {
+            let offset = scene.indices.len() as u32;
+            for exterior in objects {
+                let first = offset + scene.buildings.indices.len() as u32;
+                scene.buildings.push(exterior, frame, kit, materials)?;
+                scene.objects.push((
+                    exterior.placement.clone(),
+                    first..offset + scene.buildings.indices.len() as u32,
+                ));
+            }
+            scene.buildings.validate(materials)?;
+            return Ok(scene);
+        }
+        // Unregistered packages and hosts without the kit retain the
+        // far-shore preview. Never draw a registered group twice.
         for exterior in objects {
             let first = scene.indices.len() as u32;
             let instance = exterior.placement.in_frame(frame);
@@ -87,8 +109,8 @@ impl Scene {
                     part.first_index as usize..(part.first_index + part.index_count) as usize;
                 for &idx in &m.indices[range] {
                     let i = idx as usize;
-                    let pos = origin + transform * Vec3::from_array(m.positions[i]).as_dvec3();
-                    let normal = transform * eo_assets::glb::unpack_normal(m.normals[i]).as_dvec3();
+                    let pos = origin + transform * Vec3::from_array(exterior.positions()[i]).as_dvec3();
+                    let normal = transform * eo_assets::glb::unpack_normal(exterior.normals()[i]).as_dvec3();
                     scene.indices.push(scene.vertices.len() as u32);
                     scene.vertices.push(Vertex {
                         pos: pos.as_vec3().to_array(),
@@ -102,17 +124,48 @@ impl Scene {
                 first..scene.indices.len() as u32,
             ));
         }
-        scene
+        Ok(scene)
     }
     pub fn bytes(&self) -> usize {
-        self.vertices.len() * std::mem::size_of::<Vertex>() + self.indices.len() * 4
+        self.vertices.len() * std::mem::size_of::<Vertex>()
+            + self.indices.len() * 4
+            + self.buildings.bytes()
     }
     pub fn triangles(&self) -> usize {
-        self.indices.len() / 3
+        (self.indices.len() + self.buildings.indices.len()) / 3
     }
 }
 
+/// Only city glazing supplies the baked pane dimensions for rm_kit_pane.
+/// Filter one frame's switches without mutating the parked city settings.
+pub(super) fn surface_flags(configured: u32, remote: bool) -> u32 {
+    if remote {
+        configured & !crate::facade::RUN_ROOMS
+    } else {
+        configured
+    }
+}
+
+#[test]
+fn planet_glass_never_decodes_paint_as_room_dimensions() {
+    use crate::facade::{RUN_AGE, RUN_FACADE_GLASS, RUN_ROOMS};
+    let ordinary = RUN_AGE | RUN_FACADE_GLASS;
+    for flags in [ordinary, ordinary | RUN_ROOMS] {
+        assert_eq!(surface_flags(flags, true), ordinary);
+        assert_eq!(surface_flags(flags, false), flags);
+    }
+}
+
+struct BuildingDraw {
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    objects: wgpu::Buffer,
+    facade: crate::facade::FacadeGpu,
+    bindings: std::sync::Mutex<[wgpu::BindGroup; 2]>,
+}
+
 pub(crate) struct Draw {
+    buildings: Option<BuildingDraw>,
     pipeline: wgpu::RenderPipeline,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
@@ -122,11 +175,47 @@ pub(crate) struct Draw {
 }
 
 impl Draw {
-    pub fn encode(&self, pass: &mut wgpu::RenderPass<'_>) {
+    pub(super) fn refresh_bindings(&self, renderer: &Renderer, device: &wgpu::Device) {
+        if let Some(draw) = &self.buildings {
+            *draw.facade.detail.lock().unwrap() = renderer.facade.detail.lock().unwrap().clone();
+            let bindings = renderer.city_draw_bindings(device, &draw.objects, &draw.facade);
+            *draw.bindings.lock().unwrap() = bindings;
+        }
+    }
+
+    pub(super) fn encode(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        renderer: &Renderer,
+        opaque: &wgpu::RenderPipeline,
+    ) {
         pass.set_pipeline(&self.pipeline);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
         pass.draw_indexed(0..self.count, 0, 0..1);
+        let Some(draw) = &self.buildings else { return };
+        let bindings = draw.bindings.lock().unwrap();
+        pass.set_bind_group(0, &bindings[renderer.probe.front().0], &[]);
+        pass.set_vertex_buffer(0, draw.vertices.slice(..));
+        pass.set_index_buffer(draw.indices.slice(..), wgpu::IndexFormat::Uint32);
+        let glass = renderer
+            .class_pipelines
+            .as_ref()
+            .and_then(|cp| cp.glass.as_ref())
+            .unwrap_or(opaque);
+        for (glazing, pipeline) in [(false, opaque), (true, glass)] {
+            pass.set_pipeline(pipeline);
+            for (id, object) in self._scene.buildings.objects.iter().enumerate() {
+                if crate::kit::is_glass_part(object) == glazing {
+                    let id = id as u32;
+                    pass.draw_indexed(
+                        object.first_index..object.first_index + object.index_count,
+                        object.base_vertex,
+                        id..id + 1,
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -161,6 +250,10 @@ impl Renderer {
                 label: Some("farshore globe"), bind_group_layouts: &[None,Some(self.look.main_bind_group_layout())], immediate_size: 0
             });
             let shader = crate::pipeline_threads::module(d,Some("farshore globe"),&crate::farshore::shader_source());
+            let targets = [
+                Some(wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL }),
+                Some(wgpu::ColorTargetState { format: crate::IDS_FORMAT, blend: None, write_mask: wgpu::ColorWrites::empty() }),
+            ];
             d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("farshore globe"), layout: Some(&layout),
                 vertex: wgpu::VertexState { module: &shader, entry_point: Some("planet_vs"),
@@ -173,10 +266,11 @@ impl Renderer {
                     depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Greater),
                     stencil: Default::default(), bias: Default::default() }),
                 multisample: wgpu::MultisampleState { count:self.sample_count, ..Default::default() },
-                fragment: Some(wgpu::FragmentState { module:&shader,entry_point:Some("planet_fs"),
-                    compilation_options:Default::default(),targets:&[Some(wgpu::ColorTargetState {
-                        format:crate::look::HDR_FORMAT,blend:None,write_mask:wgpu::ColorWrites::ALL
-                    })]}), multiview_mask:None,cache:None
+                fragment: Some(wgpu::FragmentState { module:&shader,
+                    entry_point:Some(if self.debug_ids { "planet_fs_ids" } else { "planet_fs" }),
+                    compilation_options:Default::default(),
+                    targets: if self.debug_ids { &targets } else { &targets[..1] },
+                }), multiview_mask:None,cache:None
             })
         });
         let buffer = |contents, usage| {
@@ -186,7 +280,46 @@ impl Renderer {
                 usage,
             })
         };
+        let kit = &scene.buildings;
+        let buildings = (!kit.objects.is_empty()).then(|| {
+            let objects = buffer(
+                bytemuck::cast_slice(&kit.objects),
+                wgpu::BufferUsages::STORAGE,
+            );
+            // Only Kit objects use this binding set. Binding 11 normally
+            // holds Blender weather records. Here it carries two full-precision
+            // metre UVs per vec4, padded at the end by the facade allocator.
+            let uv_bytes = bytemuck::cast_slice(&kit.uv0);
+            let records = uv_bytes
+                .len()
+                .div_ceil(crate::facade::WEATHER_RECORD_BYTES as usize);
+            let facade = crate::facade::FacadeGpu::new(
+                d,
+                &ctx.queue,
+                kit.appearances.len() as u32,
+                records as u32,
+            );
+            ctx.queue.write_buffer(&facade.weather_buf, 0, uv_bytes);
+            ctx.queue
+                .write_buffer(&facade.age_buf, 0, bytemuck::cast_slice(&kit.appearances));
+            *facade.detail.lock().unwrap() = self.facade.detail.lock().unwrap().clone();
+            let bindings = std::sync::Mutex::new(self.city_draw_bindings(d, &objects, &facade));
+            BuildingDraw {
+                vertices: buffer(
+                    bytemuck::cast_slice(&kit.vertices),
+                    wgpu::BufferUsages::VERTEX,
+                ),
+                indices: buffer(
+                    bytemuck::cast_slice(&kit.indices),
+                    wgpu::BufferUsages::INDEX,
+                ),
+                objects,
+                facade,
+                bindings,
+            }
+        });
         self.planet = Some(Draw {
+            buildings,
             pipeline,
             space,
             _scene: scene.clone(),

@@ -859,7 +859,7 @@ fn cc0_frame_normal(fr: FaFrame, tn: vec2<f32>, strength: f32) -> vec3<f32> {
 // normal from the scan on the directional face frame. Returns false when the
 // material has none (it then draws as before). `vertex_colour`: the material's
 // colour is the vertex colour (open spaces), not the kit bake.
-fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>, vcol: vec3<f32>, object: u32, vertex_colour: bool) -> bool {
+fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>, vcol: vec3<f32>, object: u32, vertex_colour: bool, chart: KitChart) -> bool {
     let lm_surf = vertex_colour && ((m.flags & LM_F_LANDMARK) != 0u || lm_kind(m.flags) != 0u);
     // The switch first: until the sets are resident the table is a 16-byte placeholder.
     if (!cc0_on(select(CC0_RUN_WALLS, CC0_RUN_GROUND, vertex_colour && !lm_surf))) {
@@ -1047,7 +1047,7 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     }
     var fr = fa_frame(n);
     var g_grid = vec3<f32>(1.0, 0.0, 0.0);
-    if ((SF_GARAGE_CINEMATIC || SF_GARAGE_GRIME) && !vertex_colour && kind == 5u && abs(n.y) > 0.65
+    if (!chart.supplied && (SF_GARAGE_CINEMATIC || SF_GARAGE_GRIME) && !vertex_colour && kind == 5u && abs(n.y) > 0.65
         && (layer == CC0_L_DIRTY_CONCRETE || (CC0_GARAGE_PATINA && layer == CC0_L_CONCRETE_WALL_008 && mode == CC0_MODE_PAINTED)))
     {
         g_grid = cc0_garage_grid_ax(world);
@@ -1075,8 +1075,15 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         off = fract(vec2<f32>(seed * 0.7548777, seed * 0.5698403));
     }
     var uv = vec2<f32>(dot(world, fr.t) * inv.x, -dot(world, fr.b) * inv.y) + off;
-    let gx = vec2<f32>(dot(dpx, fr.t) * inv.x, -dot(dpx, fr.b) * inv.y);
-    let gy = vec2<f32>(dot(dpy, fr.t) * inv.x, -dot(dpy, fr.b) * inv.y);
+    var gx = vec2<f32>(dot(dpx, fr.t) * inv.x, -dot(dpx, fr.b) * inv.y);
+    var gy = vec2<f32>(dot(dpy, fr.t) * inv.x, -dot(dpy, fr.b) * inv.y);
+    if (chart.supplied) {
+        fr = chart.basis;
+        let repeat = vec2f(inv.x, -inv.y);
+        uv = chart.uv * repeat + off;
+        gx = chart.dx * repeat;
+        gy = chart.dy * repeat;
+    }
     let to_eye = frame.cam_pos.xyz - world;
     let dist = length(to_eye);
     // The open spaces' surfaces (quay, aprons, decks, plazas, sand) are large
@@ -1157,7 +1164,7 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     var t: Cc0Tap;
 // sf:!CONTINUOUS_SURFACES&SMOOTH_UV+
     let smooth_slope = (abs(n.y) > 0.08 && abs(n.y) < 0.96) || (cc0_n_curv > 0.015 && !gl_floor_swap);
-    if (smooth_slope) {
+    if (!chart.supplied && smooth_slope) {
         t = cc0_biplanar_smooth(world, dpx, dpy, n, inv, off, tap_layer, fr, view);
     } else {
         t = cc0_view_tap(tap_uv, tap_gx, tap_gy, tap_layer, view);
@@ -1203,7 +1210,7 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
 // sf:CONTINUOUS_SURFACES&SMOOTH_UV+
         // Seam-free height-weighted biplanar mapping on all slopes, chamfers, arches, and curved corners.
         let smooth_slope = (abs(n.y) > 0.08 && abs(n.y) < 0.96) || (cc0_n_curv > 0.015 && !gl_floor_swap);
-        if (smooth_slope) {
+        if (!chart.supplied && smooth_slope) {
             t = cc0_biplanar_smooth(world, dpx, dpy, n, inv, off, tap_layer, fr, view);
         } else {
             t = cc0_view_tap(tap_uv, tap_gx, tap_gy, tap_layer, view);

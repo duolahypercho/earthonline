@@ -1,0 +1,11 @@
+Canberra campus footprint test fixture, osm-derived/v1
+© OpenStreetMap contributors, https://www.openstreetmap.org/copyright
+Offered under ODbL 1.0 https://opendatacommons.org/licenses/odbl/1-0/
+Source https://api.openstreetmap.org/api/0.6/map.json?bbox=149.11790,-35.27860,149.11930,-35.27740
+Retrieved 2026-12-19T22:43:53.961469+00:00
+Source SHA-256 cc3b056e9246c6b49c3b877e234ae4e309d8b9b96f321b40d2f87d18f796c57f
+canberra.json SHA-256 e9a8f6147fa0fca10e86320f9edf1f701c055e8ce791b0626fb9dfbedb63f7d2
+Four closed ways with tags and their 37 supporting nodes.
+Retains source IDs and versions. Omits unrelated features and editor metadata.
+From native/ with the archived source, run
+python3 tools/clip_planet_canberra.py map.json --retrieved 2026-12-19T22:43:53.961469+00:00
