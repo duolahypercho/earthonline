@@ -2,7 +2,7 @@
 //! geometry. Positions and object bounds must share the same local Y-up metre
 //! frame. Placement, material registration and resource lifetime stay upstream.
 
-use super::{Cooked, cook_mapped_static_cached};
+use super::{Cooked, cook_nanite_cached, cook_shared_cached};
 use crate::{
     authored::{
         F_ALPHA_MASK, F_BLEND, F_GLASS, F_HOUSE_SPECIAL, F_THIN_GLASS, F_UV0_MAPS, MaterialTable,
@@ -201,20 +201,11 @@ pub fn validate_and_cook<'a>(
 ) -> anyhow::Result<(Batch<'a>, Cooked)> {
     let batch =
         validate(vertices, indices, objects, materials, primitives).map_err(anyhow::Error::msg)?;
-    let mapped: &[u32] = if nanite_pages {
-        &batch.uv0_objects
+    let cooked = if nanite_pages {
+        cook_nanite_cached(vertices, indices, objects, &batch.object_ids, cache_dir, &batch.uv0_objects)?
     } else {
-        &[]
+        cook_shared_cached(vertices, indices, objects, &batch.object_ids, cache_dir)?
     };
-    let cooked = cook_mapped_static_cached(
-        vertices,
-        indices,
-        objects,
-        &batch.object_ids,
-        cache_dir,
-        mapped,
-        nanite_pages,
-    )?;
     anyhow::ensure!(
         cooked.object_ids == batch.object_ids,
         "static cook changed the submitted object list"

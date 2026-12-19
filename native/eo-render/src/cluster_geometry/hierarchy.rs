@@ -3,6 +3,15 @@
 use super::{CLUSTER_TRIANGLES, Cluster, Cooked, MISSING, PAGE_INDICES, Part, reduce};
 use anyhow::{Result, ensure};
 
+#[path = "rigid_groups.rs"]
+mod rigid_groups;
+
+pub(super) fn build_nanite_groups(parts: &[Part<'_>], out: &mut Cooked) -> Result<()> {
+    let mut arena = std::mem::take(&mut out.coarse_indices);
+    rigid_groups::build(parts, &mut arena, out)?;
+    pin_roots(&arena, out)
+}
+
 const FANOUT: usize = 4;
 const _: () = assert!(2 * FANOUT * CLUSTER_TRIANGLES * 3 <= PAGE_INDICES);
 
@@ -28,16 +37,20 @@ pub(super) fn build_groups(parts: &[Part<'_>], kit: bool, out: &mut Cooked) -> R
             let mut parents = Vec::with_capacity(2);
             for first in (block..end.min(block + 2 * FANOUT)).step_by(FANOUT) {
                 let ids: Vec<_> = (first..end.min(first + FANOUT)).collect();
-                if let Some(i) = merge(part, kit, &ids, &mut arena, out)? {
+                if let Some(i) = merge(part, kit, &ids, &mut arena, out, None)? {
                     parents.push(i);
                 }
             }
             if parents.len() == 2 {
-                merge(part, kit, &parents, &mut arena, out)?;
+                merge(part, kit, &parents, &mut arena, out, None)?;
             }
         }
         start = end;
     }
+    pin_roots(&arena, out)
+}
+
+fn pin_roots(arena: &[u32], out: &mut Cooked) -> Result<()> {
     for c in &mut out.clusters {
         if c.parent != 0 {
             continue;
@@ -60,6 +73,7 @@ fn merge(
     ids: &[usize],
     arena: &mut Vec<u32>,
     out: &mut Cooked,
+    rigid: Option<&mut rigid_groups::Level>,
 ) -> Result<Option<usize>> {
     if ids.len() < 2 {
         return Ok(None);
@@ -85,16 +99,28 @@ fn merge(
     let before = arena.len();
     let copies = out.extra_vertices.len();
     let order: Vec<_> = (0..packet.len() / 3).collect();
-    let step = reduce::<4096>(
-        part,
-        &packet,
-        &order,
-        arena,
-        kit.then_some(&mut out.extra_vertices),
-    );
-    // Bound accumulated displacement by the triangle inequality.
-    let error_m = (inherited + step).next_up();
-    if step == 0.0 || !error_m.is_finite() || out.extra_vertices.len() > 2048 {
+    let error_m = if let Some(level) = rigid {
+        let Some(error) = level.reduce(part, &out.clusters, ids, &packet, &order, arena) else {
+            arena.truncate(before);
+            return Ok(None);
+        };
+        error
+    } else {
+        let step = reduce::<4096>(
+            part,
+            &packet,
+            &order,
+            arena,
+            kit.then_some(&mut out.extra_vertices),
+        );
+        // Bound accumulated displacement by the triangle inequality.
+        if step == 0.0 {
+            0.0
+        } else {
+            (inherited + step).next_up()
+        }
+    };
+    if error_m == 0.0 || !error_m.is_finite() || out.extra_vertices.len() > 2048 {
         arena.truncate(before);
         out.extra_vertices.truncate(copies);
         return Ok(None);

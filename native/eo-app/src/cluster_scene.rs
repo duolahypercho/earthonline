@@ -143,15 +143,15 @@ pub fn prepare(
                 opaque_uv0(materials, material)
             })
             .collect();
-        cluster_geometry::cook_mapped_static_cached(
-            &s.vertices,
-            &s.indices,
-            &s.objects,
-            &ids,
-            dir.as_deref(),
-            &mapped,
-            true,
-        )?
+        if nanite_lod {
+            cluster_geometry::cook_nanite_cached(
+                &s.vertices, &s.indices, &s.objects, &ids, dir.as_deref(), &mapped,
+            )?
+        } else {
+            cluster_geometry::cook_mapped_static_cached(
+                &s.vertices, &s.indices, &s.objects, &ids, dir.as_deref(), &mapped, true,
+            )?
+        }
     } else {
         let cook = if shared {
             cluster_geometry::cook_shared_cached
@@ -202,7 +202,7 @@ pub fn prepare(
 pub(crate) fn page_status(s: &eo_render::cluster_draw::ClusterStats) -> Value {
     let p = s.page_report;
     json!({
-        "nanite_lod": p.nanite_lod, "requested": p.requested, "applied": p.applied, "fallback": p.fallback,
+        "nanite_lod": p.nanite_lod, "nanite_groups":p.nanite_groups, "requested": p.requested, "applied": p.applied, "fallback": p.fallback,
         "original_pages": if p.requested { p.original_pages } else { s.pages as usize },
         "effective_pages": s.pages, "shared_pool_slots": s.slots,
         "slot_bytes": cluster_geometry::PAGE_INDICES * 4,

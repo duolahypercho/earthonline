@@ -409,7 +409,21 @@ fn reduce<const SLOTS: usize>(
     fine: &[u32],
     order: &[usize],
     coarse: &mut Vec<u32>,
+    extras: Option<&mut Vec<Vertex>>,
+) -> f32 {
+    reduce_to::<SLOTS>(part, fine, order, coarse, extras, 0, &HashSet::new())
+}
+
+// A caller merging sibling packets can lock positions that still meet
+// another group. A zero target retains the original independent-star pass.
+fn reduce_to<const SLOTS: usize>(
+    part: &Part<'_>,
+    fine: &[u32],
+    order: &[usize],
+    coarse: &mut Vec<u32>,
     mut extras: Option<&mut Vec<Vertex>>,
+    target: usize,
+    locked: &HashSet<[u32; 3]>,
 ) -> f32 {
     // Exact packed equality decides identity even on hash collisions.
     assert!(fine.len() < SLOTS && SLOTS.is_power_of_two());
@@ -483,10 +497,17 @@ fn reduce<const SLOTS: usize>(
     let mut replacement = vec![None; sites.len()];
     let mut link = Vec::new();
     let mut max_move = 0.0_f64;
+    let mut remaining = fine.len() / 3;
     for (i, site) in sites.iter().enumerate() {
+        if remaining <= target {
+            break;
+        }
         if taken[i]
+            || (!locked.is_empty() && locked.contains(&site.key[..3]))
             || !ring(&arcs[site.arcs.clone()], &mut link)
-            || link.iter().any(|&j| taken[j] || i == j)
+            // New parent cuts can share unmoved neighbors. The center is
+            // never adjacent to an earlier center, so no face moves twice.
+            || link.iter().any(|&j| i == j || (target == 0 && taken[j]))
         {
             continue;
         }
@@ -524,6 +545,8 @@ fn reduce<const SLOTS: usize>(
             }
         }
         if let Some(j) = dst {
+            // Exactly the two incident faces of this closed edge vanish.
+            remaining -= 2;
             replacement[i] = Some(j);
             max_move = max_move.max(best);
             taken[i] = true;
@@ -969,6 +992,7 @@ enum CookTarget<'a> {
     Shared {
         uv0_objects: &'a [u32],
         nanite_pages: bool,
+        nanite_groups: bool,
     },
     Kit,
 }
@@ -1055,7 +1079,34 @@ pub fn cook_mapped_static_cached(
     uv0_objects: &[u32],
     nanite_pages: bool,
 ) -> Result<Cooked> {
-    let candidate = cook_cached_inner(
+    cook_rigid(vertices, indices, objects, object_ids, cache_dir, uv0_objects, nanite_pages, false)
+}
+
+/// Rigid Nanite cook. The layout-only entry above remains available for
+/// controls that need identical Earth groups and an isolated page test.
+pub fn cook_nanite_cached(
+    vertices: &[Vertex],
+    indices: &[u32],
+    objects: &[GpuObject],
+    object_ids: &[u32],
+    cache_dir: Option<&Path>,
+    uv0_objects: &[u32],
+) -> Result<Cooked> {
+    cook_rigid(vertices, indices, objects, object_ids, cache_dir, uv0_objects, true, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cook_rigid(
+    vertices: &[Vertex],
+    indices: &[u32],
+    objects: &[GpuObject],
+    object_ids: &[u32],
+    cache_dir: Option<&Path>,
+    uv0_objects: &[u32],
+    nanite_pages: bool,
+    nanite_groups: bool,
+) -> Result<Cooked> {
+    let mut candidate = cook_cached_inner(
         vertices,
         indices,
         objects,
@@ -1064,18 +1115,21 @@ pub fn cook_mapped_static_cached(
         CookTarget::Shared {
             uv0_objects,
             nanite_pages,
+            nanite_groups,
         },
         Storage::Shared,
     )?;
     // A failed page layout must also restore the original reduction policy.
     if nanite_pages
-        && !uv0_objects.is_empty()
+        && (nanite_groups || !uv0_objects.is_empty())
         && let Some(reason) = candidate.page_report.fallback
     {
         let mut base = cook_shared_cached(vertices, indices, objects, object_ids, cache_dir)?;
         base.page_report = PageReport::skipped(&base, reason);
         return Ok(base);
     }
+    candidate.page_report.nanite_lod = nanite_groups && candidate.page_report.applied;
+    candidate.page_report.nanite_groups = candidate.page_report.nanite_lod;
     Ok(candidate)
 }
 
@@ -1115,18 +1169,19 @@ fn cook_cached_inner(
     static SERIAL: AtomicU64 = AtomicU64::new(0);
     let kit = target == CookTarget::Kit;
     let mut parts = select(vertices, indices, objects, object_ids);
-    let nanite = if let CookTarget::Shared {
+    let (nanite, nanite_groups) = if let CookTarget::Shared {
         uv0_objects,
         nanite_pages,
+        nanite_groups,
     } = target
     {
         let mapped: HashSet<_> = uv0_objects.iter().copied().collect();
         for part in &mut parts {
             part.packed_uv0 = mapped.contains(&part.id);
         }
-        nanite_pages
+        (nanite_pages, nanite_groups)
     } else {
-        false
+        (false, false)
     };
     let cook = || -> Result<Cooked> {
         let mut offsets = Vec::new();
@@ -1136,7 +1191,11 @@ fn cook_cached_inner(
             (storage == Storage::Shared).then_some(&mut offsets),
         )?;
         if storage != Storage::Indices {
-            hierarchy::build_groups(&parts, kit, &mut out)?;
+            if nanite_groups {
+                hierarchy::build_nanite_groups(&parts, &mut out)?;
+            } else {
+                hierarchy::build_groups(&parts, kit, &mut out)?;
+            }
             if storage == Storage::Shared {
                 shared::pack(&mut out, &offsets)?;
                 if nanite {
@@ -1165,6 +1224,11 @@ fn cook_cached_inner(
                 hash.update(include_bytes!("cluster_geometry/nanite_pages/mod.rs"));
                 hash.update(include_bytes!("cluster_geometry/nanite_pages/triangles.rs"));
                 hash.update(include_bytes!("cluster_geometry/packed_pages.rs"));
+                if nanite_groups {
+                    hash.update(include_bytes!("cluster_geometry/rigid_groups.rs"));
+                    hash.update(include_bytes!("cluster_geometry/nanite_pages/reduction.rs"));
+                    hash.update(include_bytes!("cluster_geometry/nanite_pages/bvh.rs"));
+                }
             }
         } else {
             hash.update(include_bytes!("cluster_geometry/vertices.rs"));
