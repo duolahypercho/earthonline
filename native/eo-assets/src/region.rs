@@ -166,7 +166,13 @@ impl Package {
             );
             let revision = digest(&row.sha256)?;
             let producer = row.producer_sha256.as_deref().map(digest).transpose()?;
-            if survey.is_some() {
+            if let Some(frame) = survey {
+                // Tangent x/z alone also match a second point on the far
+                // side of Earth. Check the full chord before indexing a site.
+                ensure!(
+                    frame.world([0.; 3]).distance(anchor.ecef()) <= 2000.001,
+                    "OSM site outside the 2 km package frame"
+                );
                 ensure!(
                     row.building == format!("kit:{}", row.key)
                         && producer.is_some()
