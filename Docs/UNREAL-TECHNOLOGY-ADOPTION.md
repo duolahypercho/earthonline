@@ -72,6 +72,33 @@ engine workflows in [AGENTS.md](../AGENTS.md), with the 10 ms frame target
 and recorded matched play-look comparisons. The first proofs above will
 establish implementation status, visual quality and measured frame cost.
 
+## Native implementation before optimization
+
+Owner decision, 2026-12-19. The five foundational sessions prioritize
+correct, working native implementations and their shared integration
+before detailed performance tuning.
+
+1. Port the substantive source-derived functionality into Rust, WGSL
+   and existing native interfaces. Planetary streaming uses native
+   geospatial and content-streaming contracts. All features run directly
+   through Earth Online or its standalone asset-cooking tools.
+2. Exercise each feature through its normal native entry point and
+   establish correctness, interoperability and a working representative
+   scene or fixture. Verify the applicable tests and record the frame-cost
+   and resource baselines required by the contributor guide.
+3. Integrate the foundations together through their shared interfaces and
+   measure the combined engine. Optimize the resulting bottlenecks using
+   the measured frame, memory and streaming costs.
+4. Migrate callers and retire verified redundant code as specified below.
+
+Preserve efficient upstream algorithms and address correctness failures
+or blockers that prevent a working implementation as they arise. Defer
+repeated micro-optimization, isolated tuning and performance-target
+chasing until the native integration is functional. The 10 ms frame
+target, required benchmarks and visual gate remain production acceptance
+criteria. Report functional milestones and pending performance work
+explicitly.
+
 ## Integration ownership and coordination
 
 The five current implementation sessions have distinct responsibilities.
