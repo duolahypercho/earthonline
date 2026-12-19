@@ -42,7 +42,9 @@ SOURCES = {
     "Caltrain Stadler factory livery and front": "https://www.caltrain.com/files/calmod/CalMod-6-car.png",
     "BART Gen 2 section, dimensions and gauge": "https://www.bart.gov/about/history/facts",
     "BART doors, displays and handholds": "https://www.bart.gov/sites/default/files/docs/FoF_Accessibility_web.pdf",
-    "BART seating colours": "https://www.bart.gov/about/projects/cars/accessibility",
+    "BART seating colours and center door wheelchair spaces": "https://www.bart.gov/about/projects/cars/accessibility",
+    "BART center vestibule configuration": "https://www.bart.gov/sites/default/files/images/basic_page/Wheelchair-Bike_configuration_053119_0.jpg",
+    "Rapid rail mobility space dimensions": "https://www.access-board.gov/ada/vehicles/subpart-c/",
     "LRV4 dimensions and entrance height": "https://www.mobility.siemens.com/us/en/portfolio/rolling-stock/light-rail-vehicles.html",
     "LRV4 seats and poles": "https://www.sfmta.com/blog/your-first-new-muni-train-san-francisco",
     "Caltrain KISS general arrangement, pp. 8-9": "https://www.caltrain.com/media/35388/download",
@@ -65,39 +67,42 @@ SOURCES = {
 
 # Swatches in sRGB, metallic, perceptual roughness, optional emission and alpha.
 PALETTE = {
-    "enamel": ("c2c6c6", 0.13, 0.284),
+    "enamel": ("d9dcd5", 0., 0.41),
     "aluminum": ("c6cdcf", 0.88, 0.286),
     "stainless": ("acb1b5", 0.94, 0.234),
-    "trim": ("535e66", 0.77, 0.36),
+    "trim": ("535e66", 0.87, 0.36),
     "tread": ("70777c", 0.94, 0.26),
     "bogie": ("383d41", 0.64, 0.53),
-    "rubber": ("212327", 0.01, 0.72),
-    "gasket": ("13161a", 0.01, 0.43),
-    "black": ("11191f", 0.19, 0.21),
-    "red": ("ad2837", 0.17, 0.305),
-    "brightred": ("b32c2b", 0.16, 0.267),
-    "cyan": ("298cbb", 0.14, 0.269),
-    "blue": ("145a8d", 0.19, 0.283),
-    "glass": ("3e5860", 0.02, 0.091, 0, 0.32),
-    "windshield": ("273a40", 0.03, 0.073, 0, 0.52),
+    "rubber": ("36393b", 0., 0.72),
+    "gasket": ("313337", 0., 0.64),
+    "black": ("31343b", 0., 0.39),
+    "red": ("ad3237", 0., 0.39),
+    "brightred": ("b33131", 0., 0.39),
+    "cyan": ("318cbb", 0., 0.39),
+    "blue": ("3274a5", 0., 0.40),
+    "glass": ("3e5860", 0., 0.091, 0, 0.32),
+    "windshield": ("313a40", 0., 0.073, 0, 0.52),
     "headlamp": ("f2faff", 0.03, 0.15, 9),
     "marker": ("ff2b13", 0.03, 0.21, 2.8),
     "display": ("ffad40", 0, 0.29, 2.2),
     "destination": ("131919", 0.02, 0.325),
     "passenger_display": ("142331", 0.01, 0.118),
     "door_notice": ("ebe9de", 0.0, 0.472),
+    "cabin_safety": ("ebe9de", 0.0, 0.462),
+    "cabin_priority": ("274569", 0.0, 0.411),
+    "cabin_poster": ("e6e4d8", 0.0, 0.383),
     "light": ("fff5dd", 0, 0.38, 2.1),
-    "ceiling": ("d3d1cb", 0.02, 0.43),
-    "lining": ("bdbeb8", 0.04, 0.41),
-    "floor": ("484c50", 0.02, 0.55),
+    "ceiling": ("d3d1cb", 0., 0.43),
+    "lining": ("d3d4c9", 0., 0.44),
+    "floor": ("505458", 0., 0.68),
     "patina": ("a4a8a7", 0.14, 0.56),
-    "satin": ("b7babb", 0.79, 0.32),
+    "satin": ("b9bec3", 0.94, 0.26),
     "panel": ("f5f7f8", 0.03, 0.61),
     "grip": ("ffbf1d", 0.06, 0.37),
-    "priority": ("97af42", 0, 0.38),
-    "seat": ("194e77", 0.01, 0.38),
-    "fabric": ("303a49", 0.01, 0.71),
-    "shell": ("ad3037", 0.03, 0.39),
+    "priority": ("adc748", 0., 0.48),
+    "seat": ("33698e", 0., 0.46),
+    "fabric": ("313a49", 0., 0.71),
+    "shell": ("ad3137", 0., 0.39),
 }
 
 
@@ -121,9 +126,11 @@ def rect(w, h, r=0, steps=2):
     return points
 
 
-def bridge(a, b, mat):
+def bridge(a, b, mat, *, buried=None):
     assert len(a) == len(b)
     for i in range(len(a)):
+        if i == buried:
+            continue
         face((a[i - 1], a[i], b[i], b[i - 1]), mat)
 
 
@@ -140,12 +147,12 @@ def face(points, mat):
     slots.append(materials.setdefault(mat, len(materials)))
 
 
-def box(x, y, z, w, h, length, mat, radius=0):
+def box(x, y, z, w, h, length, mat, radius=0, *, buried=None):
     edge = rect(w, h, radius, 1)
     a, b = [[(x + u, y + v, z + t * length / 2) for u, v in edge] for t in SIDES]
     face(a[::-1], mat)
     face(b, mat)
-    bridge(a, b, mat)
+    bridge(a, b, mat, buried=buried)
 
 
 def rod(a, b, r, mat, steps=6, *, near=False, far=False):
@@ -158,7 +165,37 @@ def rod(a, b, r, mat, steps=6, *, near=False, far=False):
         face(p[::-1], mat)
     if far:
         face(q, mat)
-    bridge(p, q, mat)
+    # Lighting a low-sided tube with the panel crease rule produces
+    # stripes on every grab pole. Use its true radial normal, leaving
+    # end caps and adjacent collars sharp. Same topology at every LOD.
+    for i, axis in enumerate(rim):
+        smooth_face((p[i - 1], p[i], q[i], q[i - 1]), (rim[i - 1], axis, axis, rim[i - 1]), mat)
+
+
+def smooth_face(points, normals, mat):
+    # Keep the intended tangent plane across the duplicate vertices of
+    # a curved surface, including where the metal meets a collar.
+    for i, normal in enumerate(normals, len(verts)):
+        nx, ny, nz = normal.normalized()
+        surface_normals[i] = nx, -nz, ny
+    face(points, mat)
+
+
+def handrail(points, axis, radius, steps=6):
+    """Continuous bent tubing, with one shared section through each turn."""
+    path = [Vector(p) for p in points]
+    u = Vector(axis).normalized()
+    rings = []
+    for i, p in enumerate(path):
+        tangent = (path[min(len(path) - 1, i + 1)] - path[max(0, i - 1)]).normalized()
+        v = tangent.cross(u)
+        rings.append([u * math.cos(j * math.tau / steps) + v * math.sin(j * math.tau / steps) for j in range(steps)])
+    for i in range(1, len(path)):
+        for k in range(steps):
+            a, b, c, d = rings[i - 1][k - 1], rings[i - 1][k], rings[i][k], rings[i][k - 1]
+            p, q = path[i - 1], path[i]
+            smooth_face((p + radius * a, p + radius * b, q + radius * c, q + radius * d),
+                         (a, b, c, d), "stainless")
 
 
 def patch(frame, u, v, d, w, h, mat, r=0):
@@ -168,8 +205,12 @@ def patch(frame, u, v, d, w, h, mat, r=0):
 def glazing(frame, u, v, w, h, surround, depth, leaf=""):
     """A real opening with a gasket, inset glazing, return and interior liner."""
 
+    steps = 2 if leaf or fleet == "bart" else 1
+    if fleet == "bart" and not leaf and abs(frame(0, 0, 0)[2]) < 2.0:
+        steps = 3
+
     def ring(x, y, r, d):
-        return [frame(u + i, v + j, d) for i, j in rect(x, y, r, 2 if leaf or fleet == "bart" else 1)]
+        return [frame(u + i, v + j, d) for i, j in rect(x, y, r, steps)]
 
     def bezel(inner, d, mat, facing):
         # Square sheet-metal cutout turning into the radiused rubber
@@ -181,13 +222,20 @@ def glazing(frame, u, v, w, h, surround, depth, leaf=""):
             for j in range(i * n + 1, (i + 1) * n):
                 face([point, inner[j], inner[j - 1]][::facing], leaf + mat)
 
-    b = ring(w - 0.047, h - 0.047, 0.092, 0.007)
-    c = ring(w - 0.108, h - 0.108, 0.066, -0.009)
-    e = ring(w - 0.101, h - 0.101, 0.069, -depth + 0.012)
+    if fleet == "bart":
+        # The painted return flares toward a thin rolled stainless bead.
+        # Only the outer compression seal is black on the fixed panes.
+        b = ring(w - 0.040, h - 0.040, 0.126, 0.007)
+        c = ring(w - 0.086, h - 0.086, 0.103, -0.009)
+        e = ring(w - 0.044, h - 0.044, 0.124, -depth - 0.006)
+    else:
+        b = ring(w - 0.047, h - 0.047, 0.092, 0.007)
+        c = ring(w - 0.108, h - 0.108, 0.066, -0.009)
+        e = ring(w - 0.101, h - 0.101, 0.069, -depth + 0.012)
     bezel(b, 0, surround, 1)
     bridge(b, c, leaf + "gasket")
-    bridge(c, e, leaf + ("rubber" if leaf else "trim"))
-    bezel(e, -depth, "lining", -1)
+    bridge(c, e, leaf + ("lining" if fleet == "bart" else "rubber" if leaf else "trim"))
+    bezel(e, -depth, "satin" if fleet == "bart" else "lining", -1)
     face(c, leaf + "glass")
 
 
@@ -220,22 +268,25 @@ def sign(frame, u, v, d, width, height):
 
 
 def painted(frame, text, x, y, d, scale, mat):
+    # Coalesce touching runs into rectangles, including repeated vertical
+    # strokes. Keep the cell coverage and the original letter spacing.
     for i, char in enumerate(text):
+        groups = {}
         for row, mask in enumerate(FONT[char]):
-            start_bit = 0
+            start = 0
             for run in f"{mask:05b}".split("0"):
                 if run:
-                    u = (i * 6 + start_bit + len(run) * 0.5 + 0.5 - len(text) * 3) * scale
-                    patch(
-                        frame,
-                        x + u,
-                        y + (3 - row) * scale,
-                        d,
-                        len(run) * scale,
-                        scale,
-                        mat,
-                    )
-                start_bit += len(run) + 1
+                    blocks = groups.setdefault((start, len(run)), [])
+                    if blocks and blocks[-1][1] == row:
+                        blocks[-1][1] += 1
+                    else:
+                        blocks.append([row, row + 1])
+                start += len(run) + 1
+        for (start, span), blocks in groups.items():
+            u = (i * 6 + start + span * 0.5 + 0.5 - len(text) * 3) * scale
+            for begin, end in blocks:
+                v = (3.5 - (begin + end) * 0.5) * scale
+                patch(frame, x + u, y + v, d, span * scale, (end - begin) * scale, mat)
 
 
 def bart_mark(view, x, y, d, scale):
@@ -279,9 +330,12 @@ def truck(z, gauge, wheel, base):
                 )
 
             disc(-0.075, 0.066, wheel, "tread", 16)
-            disc(0.065, 0.074, wheel - 0.055, "bogie", 12)
-            disc(0.073, 0.092, wheel * 0.55, "trim", 10)
-            disc(0.092, 0.295, 0.105, "bogie", 8, exposed=False)
+            # Paint the wheel web and hub directly over the outer disc.
+            # The axle journals retain their full relief and clearances.
+            web = flank(s, axle, gauge / 2 + 0.035)
+            for offset, r, material in [(0.067, wheel - 0.055, "bogie"), (0.068, wheel * 0.55, "trim")]:
+                patch(web, 0, wheel, offset, 2 * r, 2 * r, material, r * 0.978)
+            disc(0.066, 0.295, 0.105, "bogie", 8, exposed=False)
             x = s * (gauge / 2 + 0.27)
             box(x, wheel, axle, 0.17, 0.265, 0.34, "trim", 0.04)
             disc(0.30, 0.35, 0.082, "stainless", 8)
@@ -374,13 +428,15 @@ def bart_cab(s, start):
     rings = [section(y, inset) for y, inset, _ in profiles]
     for a, b, (top, _, mat) in zip(rings, rings[1:], profiles[1:]):
         if top != 3.529:
-            bridge(a, b, mat)
+            # The partition closes the back of these two shell bands.
+            # A full-width rear face would obscure the operator door.
+            bridge(a, b, mat, buried=0 if top == 2.304 else None)
             continue
         # Cut the three front lights and both corner lights through the
         # shell. Leave the scuttle and pillars under the windscreen trim.
         mid = len(a) // 2
         for i in range(len(a)):
-            if i not in (1, mid, len(a) - 1):
+            if i not in (0, 1, mid, len(a) - 1):
                 face((a[i - 1], a[i], b[i], b[i - 1]), mat)
         for t in SIDES:
             outer = mid + 6 if t == 1 else 1
@@ -632,11 +688,7 @@ def bart_cab(s, start):
                 "aluminum",
                 0.009,
             )
-    box(0.0, floor + 1.102, start, width - 0.024, 2.36, 0.048, "lining")
-    box(0.0, 2.89, start + s * 0.034, 2.584, 1.304, 0.019, "bogie")
-    box(0.0, floor + 1.022, start - s * 0.032, 0.798, 2.084, 0.029, "trim")
-    box(0.0, floor + 1.432, start - s * 0.049, 0.636, 0.916, 0.017, "black", 0.079)
-    box(-0.294, floor + 0.841, start - s * 0.071, 0.125, 0.032, 0.04, "aluminum")
+    bart_partition(s, start, cab=True)
 
 
 def muni_cab(s, start):
@@ -1080,33 +1132,168 @@ def caltrain_cab(s, start):
     box(-0.313, 1.43, start - s * 0.071, 0.117, 0.028, 0.04, "aluminum")
 
 
-def gangway(s, start):
-    end = half - 0.012
-    box(
-        0,
-        (floor + roof) / 2,
-        start,
-        width,
-        roof - floor + 0.032,
-        0.08,
-        "aluminum",
-        0.053,
-    )
-    box(0, floor + 1.015, start - s * 0.05, 0.831, 2.091, 0.039, "trim")
-    box(0, floor + 1.417, start - s * 0.072, 0.635, 0.84, 0.018, "black", 0.053)
-    box(
-        0,
-        floor + 1.043,
-        (s * end + start) / 2,
-        1.355,
-        2.245,
-        end - abs(start),
-        "rubber",
-        0.14,
-    )
+def kiss_wall(side, z):
+    """Flush service cabinet and an original framed Bay landscape print."""
+    wall = flank(-side, z, -hw + 0.088)
+
+    # The stainless reveal slopes down to the hatch. Pull, quarter-turn
+    # catches and the return lip stay within the wall's collision skin.
+    x, y = -0.591, 3.543
+    patch(wall, x, y, 0.002, 0.562, 1.477, "gasket")
+    outer = [wall(x + u, y + v, 0.009) for u, v in rect(0.546, 1.461)]
+    inner = [wall(x + u, y + v, 0.004) for u, v in rect(0.513, 1.428)]
+    bridge(outer, inner, "satin")
+    face(inner, "lining")
+    for h in (3.016, 4.07):
+        patch(wall, x + 0.206, h, 0.006, 0.034, 0.034, "trim")
+        patch(wall, x + 0.206, h, 0.008, 0.019, 0.004, "aluminum")
+    patch(wall, x + 0.165, 3.691, 0.006, 0.085, 0.247, "rubber")
+    patch(wall, x + 0.19, 3.691, 0.012, 0.024, 0.255, "stainless")
+    for h in (2.973, 3.011, 3.049):
+        patch(wall, x - 0.04, h, 0.006, 0.282, 0.013, "trim")
+    for h in (3.116, 3.988):
+        patch(wall, x - 0.263, h, 0.011, 0.022, 0.134, "stainless")
+    patch(wall, 0, 2.741, 0.005, 1.93, 0.078, "satin")
+
+    # Two original relief prints of the Bay, mounted well clear of
+    # the glazed high-level doors. Neither uses a moving door tag.
+    def art(u, v, d):
+        return wall(0.341 + u, 3.908 + v, d)
+
+    patch(art, 0, 0, 0.003, 1.067, 0.727, "trim")
+    patch(art, 0, 0, 0.005, 1.049, 0.709, "aluminum")
+    patch(art, 0, 0, 0.006, 1.018, 0.678, "panel")
+    patch(art, 0, 0, 0.007, 0.946, 0.606, "cyan" if side > 0 else "grip")
+    patch(art, 0, -0.207, 0.008, 0.946, 0.192, "blue")
+    patch(art, side * 0.309, 0.155, 0.008, 0.179, 0.179, "grip" if side > 0 else "panel", 0.089)
+    if side < 0:
+        # Downtown sunset, with the tapered pyramid and rounded tower.
+        for u, w, h in [(-0.39, 0.16, 0.109), (-0.22, 0.15, 0.178),
+                        (0.036, 0.123, 0.223), (0.38, 0.174, 0.142)]:
+            patch(art, u, -0.111 + h / 2, 0.009, w, h, "cyan")
+        face([art(u, v, 0.010) for u, v in
+              [(-0.187, -0.11), (-0.049, -0.11), (-0.118, 0.257)]], "panel")
+        tower = [(0.121, -0.109), (0.281, -0.109), (0.259, 0.172),
+                 (0.238, 0.212), (0.164, 0.212), (0.143, 0.172)]
+        face([art(u, v, 0.010) for u, v in tower], "blue")
+        for u, w, h in [(-0.295, 0.091, 0.173), (0.116, 0.135, 0.108),
+                        (0.326, 0.094, 0.168)]:
+            patch(art, u, -0.131 + h / 2, 0.011, w, h, "trim")
+        patch(art, 0, -0.118, 0.012, 0.946, 0.036, "trim")
+        for u, w, h in [(-0.326, 0.227, -0.166), (-0.274, 0.137, -0.195),
+                        (-0.301, 0.108, -0.224)]:
+            patch(art, u, h, 0.010, w, 0.012, "grip")
+        return
+    shore = [(-0.473, -0.132), (-0.12, -0.132), (-0.229, -0.054),
+             (-0.285, -0.061), (-0.405, 0.052), (-0.473, 0.033)]
+    face([art(side * u, v, 0.009) for u, v in shore][::side], "trim")
+    patch(art, 0, -0.057, 0.010, 0.946, 0.026, "red")
+    for u in (-0.217, 0.217):
+        patch(art, u, 0.012, 0.011, 0.038, 0.398, "red")
+        patch(art, u, -0.187, 0.012, 0.074, 0.036, "lining")
+    cable = [(-0.472, -0.054), (-0.217, 0.181), (-0.11, 0.059), (0, 0.021),
+             (0.11, 0.059), (0.217, 0.181), (0.472, -0.054)]
+    for (u, v), (j, k) in pairwise(cable):
+        face([art(u, v, 0.012), art(j, k, 0.012),
+              art(j, k + 0.014, 0.012), art(u, v + 0.014, 0.012)], "red")
+        h = (v + k) / 2 + 0.057
+        patch(art, (u + j) / 2, h / 2 - 0.057, 0.011, 0.006, h, "red")
+
+
+def kiss_gangway(s, start):
+    """Upper-level passage, tread plate and flexible bellows to the coupling plane."""
+    span = half - abs(start)
+    middle = start + s * span / 2
+    # A closed equipment bay below the interdeck slab. Leave a 1.12 m
+    # aperture in the end frame above, with bright, radiused jambs.
+    box(0, 1.562, start, width, 2.056, 0.08, "aluminum")
+    box(0, 4.758, start, width, 0.136, 0.08, "aluminum")
+    box(0, 1.64, middle, 1.356, 1.90, span - 0.024, "rubber")
+    box(0, 2.645, middle, 1.355, 0.110, span, "tread")
+    box(0, 4.701, middle, 1.355, 0.091, span, "rubber")
+    for t in SIDES:
+        kiss_wall(t, start - s * 1.12)
+        box(t * (hw + 0.59) / 2, 3.64, start, hw - 0.59, 2.10, 0.08, "lining")
+        box(t * 0.594, 3.67, start, 0.068, 2.042, 0.133, "satin", 0.016)
+        box(t * 0.665, 3.67, middle, 0.115, 1.979, span, "rubber")
+        rod((t * 0.559, 3.46, start - s * 0.049),
+            (t * 0.559, 3.46, s * half), 0.018, "stainless")
     for i in range(4):
-        z = start + s * (0.5 + i) * (end - abs(start)) / 4
-        box(0, floor + 1.043, z, 1.48, 2.342, 0.049, "gasket", 0.157)
+        z = start + s * (i + 0.5) * span / 4
+        for t in SIDES:
+            box(t * 0.66, 3.66, z, 0.168, 2.111, 0.043, "gasket")
+        box(0, 4.68, z, 1.309, 0.091, 0.043, "gasket")
+        patch(lambda u, v, d, z=z: (u, 2.70 + d, z - v), 0, 0, 0.004, 1.113, 0.014, "trim")
+
+
+def bart_partition(s, start, cab):
+    """Glazed operator door or coach end, with a continuous optical path."""
+    def f(u, v, d):
+        return -s * u, floor + v, start - s * d
+
+    def square(half_w, bottom, top, d):
+        return [f(x, y, d) for x, y in ((half_w, top), (-half_w, top),
+                                         (-half_w, bottom), (half_w, bottom))]
+
+    def surround(outer, inner, surface, sign=1):
+        n = len(inner) // 4
+        for i, point in enumerate(outer):
+            face([outer[i - 1], point, inner[i * n], inner[i * n - 1]][::sign], surface)
+            for j in range(i * n + 1, (i + 1) * n):
+                face([point, inner[j], inner[j - 1]][::sign], surface)
+
+    # Fit the wall to the tapered sides. The driver's desk screens the
+    # lower view. Between passenger cars the pane reaches nearly to the floor.
+    cap = 3.529 - floor if cab else 2.357
+    outer = [f(x, y, 0.014) for x, y in [
+        (hw - 0.117, cap), (-hw + 0.117, cap), (-hw + 0.008, -0.018), (hw - 0.008, -0.018),
+    ]]
+    jamb = square(0.424, 0.005, 2.050, 0.014)
+    lip = square(0.403, 0.005, 2.029, 0.041)
+    panel = square(0.387, 0.005, 2.014, 0.030)
+    bridge(outer, jamb, "lining")
+    bridge(jamb, lip, "satin")
+    bridge(lip, panel, "rubber")
+
+    bottom = 1.012 if cab else 0.291
+    height = 1.853 - bottom
+    middle = bottom + height / 2
+    def ring(d, surround):
+        return [f(x, middle + y, d) for x, y in rect(
+            0.556 + 2 * surround, height + 2 * surround, 0.085 + surround)]
+    bezel, gasket, pane = ring(0.030, 0.030), ring(0.048, 0.013), ring(0.026, 0)
+    surround(panel, bezel, "aluminum")
+    bridge(bezel, gasket, "satin")
+    reveal(gasket, pane, "gasket", "glass")
+    recess = ring(-0.032, 0)
+    bridge(pane, recess, "trim")
+    # A second skin closes the partition from the operator or bellows side.
+    back = [(x, y, start + s * 0.032) for x, y, _ in outer]
+    surround(back, recess, "trim" if cab else "aluminum", -1)
+    bridge(back, outer, "lining")
+    for t in SIDES:
+        patch(f, t * 0.353, 1.021, 0.034, 0.063, 0.137, "trim")
+        patch(f, t * 0.353, 1.021, 0.037, 0.035, 0.078, "satin")
+        patch(f, t * 0.353, 1.138, 0.033, 0.050, 0.046, "red")
+    patch(f, 0, 0.116, 0.032, 0.764, 0.182, "satin")
+    if cab:
+        return
+
+    # End folds wrap around a hollow liner. Stop at the coupling face
+    # so the mating coach can turn independently on a curve.
+    def collar(at, width, height, radius):
+        return [f(x, 1.041 + y, -at) for x, y in rect(width, height, radius, 1)]
+
+    span = half - abs(start)
+    folds = []
+    for k in range(9):
+        d = 0.031 + (span - 0.033) * k / 8
+        folds.append(collar(d, 1.459, 2.290, 0.138) if k % 2 else collar(d, 1.308, 2.194, 0.115))
+    for a, b in pairwise(folds):
+        bridge(b, a, "gasket")
+    inner = collar(span - 0.002, 1.022, 1.997, 0.087)
+    bridge(inner, folds[-1], "rubber")
+    bridge(collar(0.032, 1.022, 1.997, 0.087), inner, "rubber")
 
 
 def pantograph(z):
@@ -1197,8 +1384,23 @@ def interdeck():
                 0.203,
                 "tread",
             )
-        rod((0.322, 1.473, s * 7.315), (0.322, 3.573, s * 9.369), 0.026, "stainless")
+            # Fold a contrasting lip over each riser so the tread is
+            # visible on approach and from the top of the staircase.
+            edge = s * (7.326 + n * 0.203)
+            cap = floor + 0.219 + n * 0.215
+            strip = [
+                [(x, h, z) for x in (0.349, 1.181)]
+                for h, z in ((cap - 0.026, edge), (cap, edge), (cap, edge + s * 0.037))
+            ]
+            for a, b in pairwise(strip):
+                face([*a, *reversed(b)][::-s], "grip" if n in (0, 9) else "satin")
+        # Guard the open edge of the upper aisle. The sloping rails
+        # continue down to newels anchored beside the first riser.
+        for h in (3.16, 3.608):
+            rod((0.322, h, s * 7.315), (0.322, h, s * 9.369), 0.022, "stainless")
         for x in (0.322, 1.207):
+            rod((x, floor, s * 7.315), (x, 1.473, s * 7.315), 0.022, "stainless")
+            rod((x, 1.473, s * 7.315), (x, 3.608, s * 9.369), 0.022, "stainless")
             rod((x, 2.70, s * 9.369), (x, 3.608, s * 9.369), 0.022, "stainless")
             rod((x, 2.70, s * 7.315), (x, 3.608, s * 7.315), 0.022, "stainless")
         rod((0.322, 3.608, s * 7.315), (1.207, 3.608, s * 7.315), 0.022, "stainless")
@@ -1207,6 +1409,22 @@ def interdeck():
 
 def single_entry(z):
     return fleet == "muni" and abs(z) > 7
+
+
+def bart_jamb(s, z, t, extent):
+    # Continuous folded section. The returns are buried in the adjacent
+    # lining and the exposed rubber seal rolls into a pale reveal.
+    section = [
+        (0.034, -0.003, "rubber"), (0.0, -0.003, "rubber"),
+        (0.0, 0.077, "rubber"), (0.008, 0.111, "trim"),
+        (0.029, 0.129, "lining"), (0.074, 0.086, "lining"),
+    ]
+
+    def line(u, d):
+        return [(s * (hw - d), floor + h, z + t * (extent + u)) for h in (0, 2.024)]
+
+    for (u, d, _), (v, e, mat) in pairwise(section):
+        face([*line(u, d), *line(v, e)[::-1]][::-s * t], mat)
 
 
 def door(s, z):
@@ -1243,13 +1461,17 @@ def door(s, z):
         bridge(rear[::-1], ring(w, low, high, -0.048)[::-1], name + "lining")
         glazing(view, 0, floor + (low + high) / 2, w, high - low, skin, 0.048, name)
         meeting = s * t
+        # Both compression strips end exactly on the meeting plane.
+        # Offsetting each strip from its leaf left a slit of daylight.
+        seal_width = 0.019 if single else 0.020
+        seal_center = middle - t * 0.33 if single else z + t * seal_width / 2
         box(
             s * (x - 0.022),
             floor + 1.017,
-            middle - t * 0.33,
+            seal_center,
             0.056,
             1.992,
-            0.019,
+            seal_width,
             name + "rubber",
         )
         patch(
@@ -1313,24 +1535,27 @@ def door(s, z):
         box(s * (x - 0.025), floor + 0.026, middle, 0.038, 0.016, 0.601, name + "gasket")
         patch(view, 0, floor + 1.948, 0.001, 0.479, 0.019, name + "trim")
     for t in SIDES:
-        box(
-            s * (hw - 0.037),
-            floor + 1.012,
-            z + t * (extent + 0.017),
-            0.081,
-            2.024,
-            0.034,
-            "rubber",
-        )
-        box(
-            s * (hw - 0.103),
-            floor + 1.012,
-            z + t * (extent + 0.021),
-            0.055,
-            2.024,
-            0.039,
-            "trim",
-        )
+        if fleet == "bart":
+            bart_jamb(s, z, t, extent)
+        else:
+            box(
+                s * (hw - 0.037),
+                floor + 1.012,
+                z + t * (extent + 0.017),
+                0.081,
+                2.024,
+                0.034,
+                "rubber",
+            )
+            box(
+                s * (hw - 0.103),
+                floor + 1.012,
+                z + t * (extent + 0.021),
+                0.055,
+                2.024,
+                0.039,
+                "trim",
+            )
         jamb = flank(s, z + t * (extent + 0.017), hw)
         patch(jamb, 0, floor + 1.012, 0.005, 0.011, 2.012, "stainless")
         patch(jamb, 0, floor + 1.951, 0.006, 0.011, 0.087, "marker")
@@ -1462,19 +1687,32 @@ def window_bay(s, start, end, y, tall):
         if fleet == "caltrain" and y == floor and coach and n < 2:
             panel(middle, step, low, high, "enamel")
             continue
+        # At the center entrance a wider jamb holds both notices. Keep
+        # the adjacent pane clear above the nearest longitudinal seats.
+        bench = fleet == "bart" and length > 5 and s * z < 0
+        jamb = bench and n == (0 if s < 0 else count - 1)
         for t in SIDES:
-            p = middle + t * (step - 0.12) * 0.5
-            panel(p, 0.12, low, high, surround)
+            edge = 0.370 if jamb and t == s else 0.120
+            p = middle + t * (step - edge) * 0.5
+            panel(p, edge, low, high, surround)
+            if edge > 0.120:
+                priority_placard(flank(-s, p - s * 0.019, -hw + 0.088), y)
         glazing(
-            flank(s, middle, hw),
+            flank(s, middle - (s * 0.125 if jamb else 0), hw),
             0,
             y + (low + high) / 2,
-            step - 0.24,
+            step - (0.490 if jamb else 0.240),
             high - low,
             surround,
             0.088,
         )
         if n > 0:
+            if fleet == "bart":
+                # Narrow vinyl decals sit on the inside of each mullion.
+                label = flank(-s, middle - step / 2, -hw + 0.088)
+                if not bench or n != (1 if s < 0 else count - 1):
+                    patch(label, 0, y + 1.551, 0.002, 0.128, 0.640, "cabin_safety")
+                patch(label, 0, y + 1.103, 0.002, 0.207, 0.115, "cabin_priority")
             seam = flank(s, middle - step / 2, hw)
             patch(seam, 0, y + low / 2, 0.005, 0.008, low, "trim")
             for t in SIDES:
@@ -1505,6 +1743,10 @@ def chair(frame, profile, mat, backing, stripe=None):
         surface = mat if 0 < i < len(left) - 3 else backing
         if i == stripe:
             surface = "red"
+        # Relax the crease threshold only on the rolled front lip and
+        # shoulder. The junction of the pan and back stays a hard crease.
+        if i in (1, 2, 3, len(left) - 5, len(left) - 4, len(left) - 3):
+            rolled.update(range(len(verts), len(verts) + 4))
         face((left[i - 1], right[i - 1], right[i], left[i]), surface)
     face(left, backing)
     face(right[::-1], backing)
@@ -1522,7 +1764,167 @@ def grab(frame, path, width, thickness):
         face((a[i - 1], a[i], c[i], c[i - 1]), "satin")
 
 
-def transverse(x, y, z, facing, mat):
+def rolled_face(points, finish="lining"):
+    rolled.update(range(len(verts), len(verts) + len(points)))
+    face(points, finish)
+
+
+def bart_seat(frame, mat, *, crosswise, joined=(False, False), priority_back=False):
+    """Vinyl over a thin shell. Use a separate rolled edge to catch the strip lights."""
+    # Path from below the front lip, through the seat pan and lumbar pad,
+    # over the shoulder. The seat pan is 446 mm above the floor at the back.
+    # Each station gives height, depth, half width and the matching side
+    # of the exposed shell. Keeping both parts on one edge avoids cracks.
+    profile = [
+        (0.393,  0.198, 0.207, 0.389,  0.196, 0.219),
+        (0.413,  0.227, 0.214, 0.407,  0.222, 0.226),
+        (0.455,  0.226, 0.216, 0.448,  0.221, 0.229),
+        (0.469,  0.193, 0.216, 0.462,  0.193, 0.231),
+        (0.446, -0.124, 0.216, 0.444, -0.127, 0.231),
+        (0.472, -0.164, 0.216, 0.468, -0.169, 0.231),
+        (0.700, -0.179, 0.216, 0.699, -0.185, 0.231),
+        (0.940, -0.223, 0.213, 0.947, -0.232, 0.228),
+        (0.976, -0.229, 0.199, 0.982, -0.247, 0.213),
+        (0.990, -0.252, 0.174, 1.003, -0.278, 0.177),
+    ]
+
+    if crosswise:
+        profile.insert(-1, (0.989, -0.242, 0.182, 0.996, -0.260, 0.196))
+
+    def at(u, h, d):
+        # Wall seats sit below the window reveal. Their shorter, more upright
+        # backs leave room for the body to taper over the sill.
+        if not crosswise:
+            lift = max(0.0, h - 0.47)
+            h -= lift * 0.077
+            d += 0.286 - 0.020 * lift
+        return frame(u, h, d)
+
+    seam = 0.239 if crosswise else 0.234
+    inner, outer = [], []
+    for side, shared in zip(SIDES, joined):
+        # The sleeve wraps around the nose and terminates at the crest.
+        # At either end it shares the edge of the carrier shell directly.
+        carrier = [
+            at(side * (seam if shared and h <= 0.947 else w), h, d)
+            for _, _, _, h, d, w in profile
+        ]
+        cover = [
+            at(side * (seam - 0.0025 if shared and h < 0.941 else w), h, d)
+            for h, d, w, *_ in profile
+        ]
+        outer.append(carrier)
+        inner.append([*carrier[:2], *cover[2:-1], carrier[-1]])
+    # Give the padded vinyl a gentle lateral crown. Average the tangent
+    # on either side of the roll independently of the harder edge band.
+    l, r = inner
+    mid = [(Vector(a) + Vector(b)) * 0.5 for a, b in zip(l, r)]
+    across = (Vector(r[0]) - Vector(l[0])).normalized()
+    runs = [(b - a).normalized() for a, b in pairwise(mid)]
+    normals = []
+    for i in range(len(mid)):
+        tangent = (runs[max(0, i - 1)] + runs[min(i, len(runs) - 1)]).normalized()
+        n = across.cross(tangent)
+        # Both edges of the wide pan need the same shallow crown.
+        # A changing lateral slope bends the strip reflection at the
+        # diagonal between triangles. Retain the tighter lip and bolster.
+        if i in (3, 4):
+            crown = 0.08
+        else:
+            crown = 0.13 if i in (5, 6) else 0.23
+        normals.append((n - crown * across, n + crown * across))
+    for i in range(1, len(profile)):
+        finish = "priority" if priority_back and i >= 7 else mat
+        smooth_face((l[i - 1], r[i - 1], r[i], l[i]), (*normals[i - 1], *normals[i][::-1]), finish)
+        if i > 1:
+            for side, a, b in zip(SIDES, inner, outer):
+                skin = finish if i <= 3 else "lining"
+                border = [a[i - 1], b[i - 1], b[i], a[i]]
+                if i == 2:
+                    border.pop(0)
+                elif i == len(profile) - 1:
+                    border.pop()
+                face(border[::side], skin)
+    for side, edge, shared in zip(SIDES, outer, joined):
+        edge.extend([at(side * (seam if shared and h <= 0.938 else w), h, d) for h, d, w in [
+            (0.976, -0.316, 0.206), (0.938, -0.329, 0.225),
+            (0.428, -0.244, 0.23), (0.383, -0.118, 0.23),
+        ]])
+        # Adjacent seats share one carrier. Close only the shoulder
+        # cutout between them, keeping a continuous rolled shell below.
+        exposed = edge[7:len(profile) + 2] if shared else edge
+        rolled_face(exposed[::-side])
+    l, r = outer
+    if crosswise:
+        # A shallow pressed panel turns into the shoulders and the
+        # underslung rail. Keep a small relief along both side edges.
+        a = [l[-3], at(-0.210, 0.930, -0.341), at(0.210, 0.930, -0.341), r[-3]]
+        b = [l[-2], at(-0.214, 0.436, -0.257), at(0.214, 0.436, -0.257), r[-2]]
+        rolled_face((l[-5], r[-5], r[-4], l[-4]))
+        rolled_face([l[-4], r[-4], *a[::-1]], mat)
+        for i in (1, 3):
+            rolled_face((a[i - 1], a[i], b[i], b[i - 1]))
+        # Form a 5 mm depression in the back panel. The upper edge turns
+        # away from the bank lamps while the lower edge catches them.
+        # A shallow lateral crown follows the rounded side mouldings.
+        front = Vector(frame(0, 0, 1)) - Vector(frame(0, 0, 0))
+        up = Vector((0, 1, 0))
+        lip, rim, press = [], [], []
+        for sign, level in [(-1, 1), (1, 1), (1, -1), (-1, -1)]:
+            h = 0.836 + level * 0.006
+            d = -0.257 - (h - 0.436) * 0.170
+            lip.append(at(sign * (0.092 - level * 0.002), h, d + 0.005))
+            rim.append(-front + up * (-0.170 + level * 0.088) + across * (0.145 * sign))
+            # Keep the panel curvature continuous across the corner fans.
+            slope = -0.170 + (h - 0.683) * 0.356 - level * 0.029
+            press.append(-front + up * slope + across * (0.063 * sign))
+        corners = (a[1], a[2], b[2], b[1])
+        for i in range(4):
+            smooth_face(
+                (corners[i - 1], corners[i], lip[i], lip[i - 1]),
+                (rim[i - 1], rim[i], press[i], press[i - 1]),
+                mat,
+            )
+        face(lip, "fabric")
+        rolled_face([*b, r[-1], l[-1]])
+        rolled_face((l[-1], r[-1], r[0], l[0]))
+    else:
+        # The rounded shoulders are separate. Below them, the bench
+        # shares one folded carrier across every cushion in the row.
+        for i in range(len(profile), len(l) - 2):
+            rolled_face((l[i - 1], r[i - 1], r[i], l[i]))
+        return [(edge[-3], edge[-2], edge[-1], edge[0]) for edge in outer]
+
+
+def bart_grab(frame):
+    """Taper the feet of a rolled aluminium handle into the shell."""
+    # Outside and inside arcs, across the back. The broad middle of each
+    # run shares a tangent with the rounded elbows beside it.
+    arc = [
+        (0.199, 0.966, 0.165, 0.978),
+        (0.186, 1.063, 0.157, 1.040),
+        (0.153, 1.088, 0.138, 1.061),
+    ]
+    rings = []
+    origin = Vector(frame(0, 0, 0))
+    front = Vector(frame(0, 0, 1)) - origin
+    for s in SIDES:
+        for x, y, u, v in arc[::-s]:
+            section = [
+                (x, y, -0.292),
+                ((x + u) / 2, (y + v) / 2, -0.273),
+                (u, v, -0.292),
+                ((x + u) / 2, (y + v) / 2, -0.311),
+            ]
+            rim = [frame(s * w, h, d) for w, h, d in section]
+            upper = (Vector(frame(s * (x - u), y - v, 0)) - origin).normalized()
+            rings.append((rim, (upper, front, -upper, -front)))
+    for (a, na), (b, nb) in pairwise(rings):
+        for i in range(len(a)):
+            smooth_face((a[i - 1], a[i], b[i], b[i - 1]), (na[i - 1], na[i], nb[i], nb[i - 1]), "satin")
+
+
+def transverse(x, y, z, facing, mat, *, paired=0):
     def frame(u, v, d):
         return x + facing * u, y + v, z + facing * d
 
@@ -1551,8 +1953,11 @@ def transverse(x, y, z, facing, mat):
             for side in SIDES:
                 for u, v, w, h in [(0.196, 1.195, 0.079, 0.019), (0.231, 1.117, 0.018, 0.143)]:
                     face([frame(hand * u + i, v + j, -0.313 + side * 0.014) for i, j in rect(w, h)][::side], "trim")
+    elif fleet == "bart":
+        bart_seat(frame, mat, crosswise=True, joined=(paired == -1, paired == 1))
+        bart_grab(frame)
     else:
-        # D/E and LRV4 shells have a rolled leading edge and a separate
+        # LRV4 shells have a rolled leading edge and a separate
         # metal grab visible above the upholstery, clear of the next row.
         profile = [
             (0.387, 0.202, 0.186),
@@ -1577,17 +1982,23 @@ def transverse(x, y, z, facing, mat):
             0.026,
             0.015,
         )
-        # Recessed horizontal seam below the shoulder on D/E seats.
-        if fleet == "bart":
-            patch(frame, 0, 0.839, -0.216, 0.187, 0.009, "fabric")
 
 
 def cantilever(s, x, y, z):
     """The shell cradle tapers back to the lower wall beneath each pair."""
+    if fleet == "bart":
+        # A wall bracket with a clear void underneath, as seen from the
+        # platform. The transverse pan rests on a powder-coated channel.
+        tip, root = abs(x) - 0.39, hw - 0.078
+        box(s * (tip + root) * 0.5, y + 0.361, z, root - tip, 0.066, 0.212,
+            "lining", buried=2 if s > 0 else 0)
+        rod((s * (tip + 0.145), y + 0.342, z), (s * root, y + 0.075, z), 0.039, "satin", 4)
+        return
     profile = [(abs(x) - 0.39, 0.302), (hw - 0.084, 0.036), (hw - 0.084, 0.397), (abs(x) - 0.39, 0.397)]
     a, b = [[(s * u, y + v, z + t * 0.117) for u, v in profile][::s] for t in SIDES]
     face(a[::-1], "trim")
-    bridge(a, b, "trim")
+    # The KISS cradle terminates behind the inner wall lining.
+    bridge(a, b, "trim", buried=2 if fleet == "caltrain" else None)
     face(b, "trim")
 
 
@@ -1596,16 +2007,20 @@ def seats(s, lo, hi, y):
     if length < 1.1:
         return
     if fleet == "bart" and length > 5 and (s > 0) == (hi > 0):
-        # A transverse pair faces each longitudinal run. Keep the central
-        # doorway clear of the tripod poles and the bulk of the end seats.
-        for i in range(5):
-            mat = "priority" if (i in (0, 1) if hi > 0 else i in (3, 4)) else "seat"
+        # Leave one pair out at the rear of the center vestibule for
+        # the first mobility bay. On the other side of the doorway the
+        # facing seats get 300 mm more pitch to clear opposing knees.
+        for i in range(5 if s > 0 else 4):
+            mat = "priority" if (i < 2 if s > 0 else i == 3) else "seat"
             z = (lo + hi) / 2 + (i - 2) * 0.926
-            facing = 1 if z < 0 else -1
+            facing = 1
+            if s > 0 and i > 0:
+                z += 0.300
+                facing = -1
             cantilever(s, hw - 0.578, y, z)
             for j in SIDES:
                 x = s * (hw - 0.578) + j * 0.239
-                transverse(x, y, z, facing, mat)
+                transverse(x, y, z, facing, mat, paired=-j * facing)
         return
     if fleet == "caltrain":
         n = int(length / 0.962)
@@ -1628,11 +2043,25 @@ def seats(s, lo, hi, y):
         for j in SIDES:
             transverse(x + j * 0.228, y, s * 0.987, facing, "seat")
         return
-    x0 = hw - 0.154
+    x0 = hw - (0.161 if fleet == "bart" else 0.154)
     n = int((length - 0.273) / 0.472)
-    box(s * (x0 - 0.146), y + 0.281, (lo + hi) / 2, 0.368, 0.213, length - 0.282, "trim", 0.034)
-    # Rear support and foot rail span the full bank, between the armrests.
-    box(s * (x0 - 0.057), y + 0.182, (lo + hi) / 2, 0.238, 0.376, length - 0.335, "floor")
+    if fleet == "bart":
+        if length > 5 and hi < 0:
+            # Opposite the missing transverse pair, stop the seat carrier
+            # and its underslung rail short of the second mobility bay.
+            hi -= 3 * 0.468
+            n -= 3
+        # The longitudinal plinth turns in to the side wall above floor
+        # level, leaving the kick space and the floor underneath visible.
+        plinth = [(x0 - 0.326, 0.326), (x0 - 0.182, 0.312),
+                  (hw - 0.078, 0.141), (hw - 0.078, 0.390), (x0 - 0.326, 0.390)]
+        a, b = [[(s * x, y + h, z) for x, h in plinth][::s] for z in (lo + 0.151, hi - 0.151)]
+        face(a[::-1], "lining")
+        face(b, "lining")
+        bridge(a, b, "lining", buried=3 if s > 0 else 2)
+    else:
+        box(s * (x0 - 0.146), y + 0.281, (lo + hi) / 2, 0.368, 0.213, length - 0.282, "trim", 0.034)
+        box(s * (x0 - 0.057), y + 0.182, (lo + hi) / 2, 0.238, 0.376, length - 0.335, "floor")
     box(s * (x0 - 0.488), y + 0.385, (lo + hi) / 2, 0.035, 0.033, n * 0.468 - 0.016, "satin")
     profile = [
         (0.399, 0.471, 0.201),
@@ -1649,6 +2078,7 @@ def seats(s, lo, hi, y):
         (0.419, 0.044, 0.224),
         (0.37, 0.163, 0.224),
     ]
+    carriers = []
     for i in range(n):
         if fleet == "bart":
             mat = "priority" if i < 2 and s > 0 else "seat"
@@ -1659,44 +2089,26 @@ def seats(s, lo, hi, y):
         def frame(u, v, d, z=z):
             return s * (x0 - d), y + v, z + s * u
 
-        chair(frame, profile, mat, "lining")
         if fleet == "bart":
-            patch(frame, 0, 0.83, 0.047, 0.163, 0.009, "fabric")
+            joined = tuple(0 <= i + s * side < n for side in SIDES)
+            # A lime back inset marks the bench below the center doorway
+            # priority placard. The blue pan runs through to the end.
+            priority_back = length > 5 and lo > 0 and i == 0
+            carriers.append(bart_seat(frame, mat, crosswise=False, joined=joined, priority_back=priority_back))
+        else:
+            chair(frame, profile, mat, "lining")
+    if carriers:
+        bank = carriers[::s]
+        left, right = bank[0][0], bank[-1][1]
+        for a, b in pairwise(zip(left, right)):
+            rolled_face((*a, *b[::-1]))
 
 
 def priority_placard(f, y):
-    """Priority seating pictograms on the navy placard beneath the screen."""
-    patch(f, 0, y, 0.001, 0.712, 0.181, "panel", 0.019)
-    patch(f, 0, y, 0.003, 0.704, 0.173, "blue", 0.016)
-    for s in SIDES:
-        patch(f, s * 0.104, y, 0.005, 0.003, 0.133, "panel")
-        patch(f, 0, y + s * 0.073, 0.005, 0.656, 0.004, "grip")
-
-    def stroke(width, *points):
-        for (a, b), (c, d) in pairwise(points):
-            r = width * 0.5 / math.hypot(c - a, d - b)
-            dx, dy = (b - d) * r, (c - a) * r
-            corners = [(a - dx, b - dy), (c - dx, d - dy), (c + dx, d + dy), (a + dx, b + dy)]
-            face([f(u, y + v, 0.006) for u, v in corners], "panel")
-
-    # Walking cane, wheelchair, and an adult with a child.
-    for u, v, size in [(-0.225, 0.046, 0.024), (-0.02, 0.045, 0.024),
-                       (0.19, 0.046, 0.024), (0.25, 0.009, 0.018)]:
-        face([f(u + a, y + v + b, 0.006) for a, b in rect(size, size, size * 0.49, 1)], "panel")
-    stroke(0.019, (-0.221, 0.029), (-0.238, -0.011))
-    stroke(0.012, (-0.254, -0.056), (-0.236, -0.009), (-0.209, -0.056))
-    stroke(0.009, (-0.23, 0.021), (-0.205, -0.004), (-0.19, -0.004))
-    stroke(0.006, (-0.191, 0.001), (-0.191, -0.056))
-    arc = [math.radians(t) for t in range(119, 353, 29)]
-    stroke(0.009, *((-0.018 + 0.035 * math.cos(t), -0.021 + 0.035 * math.sin(t)) for t in arc))
-    stroke(0.014, (-0.021, 0.029), (-0.012, -0.008), (0.022, -0.008), (0.043, -0.049))
-    stroke(0.009, (-0.014, 0.012), (0.016, 0.012))
-    stroke(0.024, (0.19, 0.029), (0.19, -0.017))
-    stroke(0.015, (0.25, -0.004), (0.25, -0.034))
-    stroke(0.009, (0.193, 0.023), (0.227, -0.016), (0.252, -0.009))
-    for s in SIDES:
-        stroke(0.011, (0.19, -0.01), (0.19 + s * 0.019, -0.056))
-        stroke(0.007, (0.25, -0.027), (0.25 + s * 0.011, -0.056))
+    """The center-door pillar carries the priority label beside clear glass."""
+    patch(f, 0, y + 1.114, 0.002, 0.268, 0.156, "blue", 0.011)
+    patch(f, 0, y + 1.114, 0.004, 0.252, 0.140, "cabin_priority")
+    patch(f, 0, y + 1.551, 0.002, 0.128, 0.640, "cabin_safety")
 
 
 def passenger_display(s, y):
@@ -1704,7 +2116,7 @@ def passenger_display(s, y):
     # at the window sill and shoulder would otherwise cut through the
     # thin layers of the screen and bury the printed priority labels.
     first = len(verts)
-    pos = 1.405 if s < 0 else -1.405
+    pos = -s * (7.202 - 1.405)
     f = flank(-s, pos, -hw + 0.2)
 
     def surround(v, d, width, height, radius):
@@ -1712,27 +2124,124 @@ def passenger_display(s, y):
 
     # The rounded service cover stands proud of the window mullion.
     # A narrow step around the black bezel separates it from the casing.
-    back = surround(1.487, -0.1025, 1.247, 1.257, 0.047)
-    rim = surround(1.487, -0.026, 1.247, 1.257, 0.047)
-    cover = surround(1.487, -0.0015, 1.204, 1.213, 0.041)
+    back = surround(1.684, -0.088, 1.197, 0.877, 0.054)
+    rim = surround(1.684, -0.026, 1.197, 0.877, 0.054)
+    cover = surround(1.684, -0.0015, 1.154, 0.833, 0.044)
     face(back[::-1], "lining")
     bridge(back, rim, "lining")
     bridge(rim, cover, "lining")
     face(cover, "lining")
-    frame = surround(1.684, -0.0015, 1.142, 0.702, 0.046)
-    bezel = surround(1.684, 0.004, 1.124, 0.684, 0.037)
+    frame = surround(1.684, -0.0015, 1.076, 0.648, 0.045)
+    bezel = surround(1.684, 0.004, 1.060, 0.632, 0.037)
     bridge(frame, bezel, "rubber")
     face(bezel, "black")
     patch(f, 0, y + 1.684, 0.007, 0.965, 0.543, "passenger_display")
     for t in SIDES:
         # Stainless quarter-turn catches on the service panel.
         u = t * 0.447
-        patch(f, u, y + 2.062, 0.001, 0.02, 0.02, "trim", 0.009)
+        patch(f, u, y + 2.062, 0.001, 0.02, 0.02, "trim")
         patch(f, u, y + 2.062, 0.003, 0.012, 0.002, "black")
-    priority_placard(f, y + 1.209)
     for i in range(first, len(verts)):
         x, z, h = verts[i]
         verts[i] = (x - s * 0.052 * (h - y - 1.487), z, h)
+
+
+def cabin_poster(s):
+    # Mount the advert alongside the middle door above the seat shell.
+    f = flank(-s, s * 1.262, -hw + 0.174)
+    start = len(verts)
+    cover, back = [[f(u, floor + 1.549 + v, d) for u, v in rect(0.872, 1.054, 0.034, 1)]
+                   for d in (-0.007, -0.054)]
+    face(cover, "lining")
+    bridge(back, cover, "lining")
+    face(back[::-1], "lining")
+    patch(f, 0, floor + 1.582, 0, 0.648, 0.951, "satin")
+    patch(f, 0, floor + 1.582, 0.002, 0.628, 0.931, "trim")
+    patch(f, 0, floor + 1.582, 0.004, 0.612, 0.918, "cabin_poster")
+    for i in range(start, len(verts)):
+        x, z, h = verts[i]
+        verts[i] = (x - s * 0.062 * (h - floor - 1.471), z, h)
+
+
+def bart_cove(s, lo, hi, top, led):
+    """Roll the headliner into the light trough and the window valance."""
+    # Cross section from the aisle to the wall, in metres below the crown.
+    # The narrow uplight is angled. Only the main diffuser points straight
+    # down and contributes a lamp bank to the visibility bake.
+    trim = [
+        (-0.245, 0.000, "ceiling"), (-0.224, 0.004, "ceiling"),
+        (-0.202, 0.024, "satin"), (-0.187, 0.033, "light"),
+        (-0.175, 0.037, "lining"), (-0.142, 0.085, "trim"),
+        (-0.129, 0.095, "satin"), (-0.112, 0.102, "ceiling"),
+        (-0.109, 0.098, "aluminum"), (-0.105, 0.093, "gasket"),
+        (-0.100, 0.097, "light"), (-0.095, 0.0995, "light"),
+        (-0.095, 0.098, "lining"), (0.095, 0.098, "lining"),
+        (0.095, 0.0995, "lining"), (0.100, 0.097, "light"),
+        (0.105, 0.093, "light"), (0.109, 0.098, "gasket"),
+        (0.111, 0.102, "aluminum"), (0.127, 0.093, "ceiling"),
+        (0.131, 0.089, "trim"), (0.241, 0.087, "ceiling"),
+        (0.285, 0.098, "ceiling"), (0.374, 0.144, "ceiling"),
+        (0.408, 0.160, "lining"), (0.427, 0.187, "satin"),
+        (0.528, 0.208, "lining"),
+    ]
+    for (a, h, _), (b, k, mat) in pairwise(trim):
+        left = [(led + s * a, top - h, z) for z in (hi, lo)]
+        right = [(led + s * b, top - k, z) for z in (lo, hi)]
+        face([*left, *right][::s], mat)
+    # Five blades return the air along the inner slope of the light well.
+    for i in range(5):
+        x, h = led + s * (-0.175 + 0.0066 * i), top - 0.039 - 0.0096 * i
+        face([(x + s * u, h - d, z) for u, d, z in [
+            (0, 0, hi), (0, 0, lo), (0.004, 0.006, lo), (0.004, 0.006, hi),
+        ]][::s], "satin")
+
+
+def drop_loop(x, height, z):
+    """A flexible, double-sided belt twisted around a rail collar."""
+    # Let the straight lengths meet the return tangentially, keeping
+    # the original hand and head clearance at the lowest point.
+    radius, drop = 0.041, 0.254
+    neck, clamp = 0.006, 0.049
+    center = drop - radius
+    rise = center - clamp
+    start = math.atan2(neck, rise) - math.asin(radius / math.hypot(neck, rise))
+    arc = [(0.004, 0.014), (neck, clamp)]
+    for i in range(4):
+        a = start + (math.pi / 2 - start) * i / 4
+        arc.append((radius * math.cos(a), center + radius * math.sin(a)))
+    path = [(-u, d) for u, d in arc] + [(0, drop)] + arc[::-1]
+    pairs = []
+    twist = 0.54 - 0.33 * math.exp(-z * z / 8) + 0.078 * math.sin(z * 4.7 + x * 3.85)
+    for u, d in path:
+        yaw = math.copysign(twist + d * 0.15, x * z)
+        a, b = math.cos(yaw), math.sin(yaw)
+        pairs.append([(x + u * a - t * 0.012 * b, height - d, z + u * b + t * 0.012 * a) for t in SIDES])
+    # A slight transverse roll keeps a soft edge on the 24 mm webbing.
+    centers = [Vector(a).lerp(Vector(b), 0.5) for a, b in pairs]
+    runs = [(b - a).normalized() for a, b in pairwise(centers)]
+    normals = []
+    for i, (a, b) in enumerate(pairs):
+        tangent = runs[max(i - 1, 0)] + runs[min(i, len(runs) - 1)]
+        across = (Vector(b) - Vector(a)).normalized()
+        n = across.cross(tangent).normalized()
+        normals.append((n - 0.13 * across, n + 0.13 * across))
+    for i, (a, b) in enumerate(pairwise(pairs)):
+        smooth_face([*a, *b[::-1]], (*normals[i], *normals[i + 1][::-1]), "rubber")
+    rod((x, height, z - 0.019), (x, height, z + 0.019), 0.027, "trim", 6)
+    face([*pairs[1], *pairs[-2][::-1]], "rubber")
+
+
+def cabin_camera(z, top):
+    """Flush ceiling camera with a hemispherical, dark lens."""
+    last = None
+    for radius, drop, mat in [(0.068, 0, "lining"), (0.068, 0.021, "lining"),
+                              (0.048, 0.040, "lining"), (0.035, 0.040, "trim"),
+                              (0.019, 0.063, "black")]:
+        rim = [(radius * math.cos(i * math.pi / 4), top - drop, z + radius * math.sin(i * math.pi / 4)) for i in range(8)]
+        if last:
+            bridge(last, rim, mat)
+        last = rim
+    face(last, "black")
 
 
 def saloon(s, lo, hi, y, height, stops):
@@ -1744,7 +2253,12 @@ def saloon(s, lo, hi, y, height, stops):
     spans = list(zip([lo] + [z + cut(z) for z in stops], [z - cut(z) for z in stops] + [hi]))
     for a, b in spans:
         window_bay(s, a, b, y, height)
-        seats(s, max(a, -7.52) if cal else a, min(b, 7.52) if cal else b, y)
+        # The lower starboard landing runs from the forward door to the
+        # foot of the stair. Two transverse pairs here blocked the flight.
+        if cal and y == floor and s > 0 and a > stops[-1]:
+            continue
+        if fleet != "bart":
+            seats(s, max(a, -7.52) if cal else a, min(b, 7.52) if cal else b, y)
     for z in stops:
         door(s, z)
         cap = y + 2.056
@@ -1772,6 +2286,13 @@ def saloon(s, lo, hi, y, height, stops):
         for t in SIDES:
             # Poles curve in toward the overhead rails above head height.
             x = (hw - 0.673) * s
+            joint = x * 0.824
+            bend = y + 1.788
+            if cal and s > 0 and z < 0 and t < 0:
+                # Leave a shoulder-width approach between this stanchion
+                # and the newel at the foot of the rear staircase.
+                x = 1.10
+                bend = y + 1.84
             p = z + t * (cut(z) + 0.119)
             mat = "grip" if fleet == "muni" else "stainless"
             if fleet == "muni" and t == s:
@@ -1781,21 +2302,16 @@ def saloon(s, lo, hi, y, height, stops):
                 patch(reader, 0, y + 1.219, 0.002, 0.086, 0.066, "cyan")
                 patch(reader, 0, y + 1.113, 0.002, 0.081, 0.081, "trim", 0.039)
                 patch(reader, 0, y + 1.113, 0.004, 0.057, 0.057, "priority", 0.027)
-            rod((x, y, p), (x, y + 1.788, p), 0.022, mat)
-            rod((x, y + 1.788, p), (x * 0.824, y + 1.91, p), 0.022, mat)
-            for top in (0.0, 1.761):
-                rod((x, y + top, p), (x, y + top + 0.05, p), 0.042, "trim", 5, far=True)
-            joint = x * 0.824
-            rod((joint, y + 1.914, p - 0.037), (joint, y + 1.914, p + 0.037), 0.034, "satin", 5)
             if fleet == "bart":
-                for i in range(3):
-                    rod(
-                        (x, y + 1.18 + i * 0.091, p),
-                        (x, y + 1.229 + i * 0.091, p),
-                        0.026,
-                        "grip",
-                        5,
-                    )
+                handrail([(x, y, p), (x, bend - 0.038, p), (x - s * 0.018, bend + 0.013, p),
+                          (joint, y + 1.91, p)], (0, 0, 1), 0.022)
+                rod((x, y, p), (x, y + 0.048, p), 0.042, "satin", 6, far=True)
+            else:
+                rod((x, y, p), (x, bend, p), 0.022, mat)
+                rod((x, bend, p), (joint, y + 1.91, p), 0.022, mat)
+                for top in (y, bend - 0.027):
+                    rod((x, top, p), (x, top + 0.05, p), 0.042, "trim", 5, far=True)
+            rod((joint, y + 1.914, p - 0.037), (joint, y + 1.914, p + 0.037), 0.034, "satin", 5)
             # A return links the stanchion to the end of the seating bay.
             rod((x, y + 0.626, p), (s * (hw - 0.086), y + 0.626, p), 0.026, "grip" if fleet == "muni" else "stainless")
     # Emergency information panel with a first aid pictogram.
@@ -1828,8 +2344,23 @@ def saloon(s, lo, hi, y, height, stops):
     if stops:
         rod((x, y + 1.914, lo), (x, y + 1.914, hi), 0.021, "stainless")
     led = x * 1.282
-    box(led, y + height - 0.046, z, 0.261, 0.088, l, "lining", 0.039)
-    box(s * (hw - 0.19), y + height - 0.065, z, 0.266, 0.127, l, "ceiling", 0.049)
+    if fleet == "bart":
+        bart_cove(s, lo, hi, y + height, led)
+        cabin_camera(s * 3.52, y + height)
+        for a, b in spans:
+            count = 5 if b - a > 5 else 1
+            for j in range(count):
+                p = a + (b - a) * (j + 0.5) / count
+                if abs((p - lo) * 8 / l % 1 - 0.5) < 0.036:
+                    p += 0.14
+                # Park the last loop beside the screen to keep the upper
+                # route text clear at normal viewing height.
+                if abs(p + s * (7.202 - 1.405)) < 0.36:
+                    p = -s * 6.284
+                drop_loop(x, y + 1.914, p)
+    else:
+        box(led, y + height - 0.046, z, 0.261, 0.088, l, "lining", 0.039)
+        box(s * (hw - 0.19), y + height - 0.065, z, 0.266, 0.127, l, "ceiling", 0.049)
     # Two narrow slot returns in the ceiling plenum. In the KISS lower
     # saloon the underside of the interdeck slab sits 84 mm below the cap.
     recess = 0.084 if cal and y == floor else 0.0
@@ -1837,10 +2368,11 @@ def saloon(s, lo, hi, y, height, stops):
     def ceiling(u, v, d):
         return u, y + height - d, z + v
 
-    for i in range(3):
-        patch(ceiling, x * 0.776 + s * i * 0.023, 0, recess + 0.004, 0.011, l - 0.08, "trim")
-    for offset in SIDES:
-        patch(ceiling, led + offset * 0.094, 0, 0.096, 0.012, l - 0.029, "satin")
+    if fleet != "bart":
+        for i in range(3):
+            patch(ceiling, x * 0.776 + s * i * 0.023, 0, recess + 0.004, 0.011, l - 0.08, "trim")
+        for offset in SIDES:
+            patch(ceiling, led + offset * 0.094, 0, 0.096, 0.012, l - 0.029, "satin")
 
     # Kick moulding and a protected cable duct at the floor edge.
     def floor_panel(u, v, d):
@@ -1854,15 +2386,15 @@ def saloon(s, lo, hi, y, height, stops):
         def below(u, v, d, p=p):
             return u, y + height - d, p + v
 
-        patch(below, led, 0, 0.0995, 0.172, l / 8 - 0.055, "light")
-        patch(below, x * 0.5, 0, recess + 0.007, abs(x), 0.012, "trim")
+        if fleet == "bart":
+            patch(below, led, 0, 0.0995, 0.190, l / 8 - 0.017, "light")
+            patch(below, x * 0.5, 0, 0.003, abs(x), 0.008, "satin")
+        else:
+            patch(below, led, 0, 0.0995, 0.172, l / 8 - 0.055, "light")
+            patch(below, x * 0.5, 0, recess + 0.007, abs(x), 0.012, "trim")
         if stops:
             rod((x, y + 1.915, p), (x, y + height, p), 0.016, "satin", 5)
             rod((x, y + height - 0.029, p), (x, y + height, p), 0.047, "trim", 5, near=True)
-        if fleet == "bart" and all(abs(p - a) > 0.788 for a in stops):
-            for j in SIDES:
-                rod((x, y + 1.904, p), (x, y + 1.692, p + j * 0.078), 0.013, "rubber", 4)
-            rod((x, y + 1.692, p - 0.08), (x, y + 1.692, p + 0.08), 0.017, "rubber")
     if fleet == "muni":
         # Pale drop loops hang across the rail, clear of the bellows,
         # ceiling hangers and door posts. Offset their two lower corners
@@ -1878,19 +2410,21 @@ def saloon(s, lo, hi, y, height, stops):
             rod(a, b, 0.018, "lining", 4)
             rod((x, y + 1.867, p), (x, y + 1.906, p), 0.019, "rubber", 3)
     if cal and y > floor:
-        # Open overhead luggage shelf on the upper deck.
-        box(s * 1.016, y + 1.785, z, 0.045, 0.079, l, "stainless")
-        box(s * 1.371, y + 1.785, z, 0.045, 0.079, l, "trim")
+        # Keep the low edge of the rack over the seats. Extending it
+        # over the landings left just 1.745 m headroom by the hatches.
+        box(s * 1.016, y + 1.785, 0, 0.045, 0.079, 14.6, "stainless")
+        box(s * 1.371, y + 1.785, 0, 0.045, 0.079, 14.6, "trim")
         # Fold each cross-rib below the retaining rail. Both flanks
         # catch the strip lamps when viewed along the aisle.
-        for i in range(50):
-            p = lo + l * (i + 0.5) / 50
+        for i in range(44):
+            p = -7.30 + 14.60 * (i + 0.5) / 44
             edges = [
                 [(s * 1.19 + u, y + h, p + v) for u in (-0.167, 0.167)]
                 for v, h in ((-0.068, 1.774), (0, 1.735), (0.068, 1.774))
             ]
             for a, b in pairwise(edges):
                 face([*a, *reversed(b)], "satin")
+    return spans
 
 
 def articulation():
@@ -1919,16 +2453,24 @@ def bulkhead(s, z):
 
     for j in SIDES:
         u = j * (0.876 if fleet == "bart" else 0.823)
-        patch(end, u, 1.557, 0.045, 0.616, 0.976, "satin")
-        patch(end, u, 1.557, 0.049, 0.579, 0.938, "priority" if fleet == "bart" else "lining")
-        patch(end, u, 1.586, 0.053, 0.459, 0.731, "panel")
-        if j > 0:
+        if fleet == "bart":
+            patch(end, j * 0.928, 1.554, 0.022, 0.888, 1.424, "priority", 0.048)
+            patch(end, u, 1.482, 0.045, 0.536, 0.780, "satin")
+        else:
+            patch(end, u, 1.557, 0.045, 0.616, 0.976, "satin")
+            patch(end, u, 1.557, 0.049, 0.579, 0.938, "lining")
+        if fleet == "bart":
+            patch(end, u, 1.482, 0.053, 0.492, 0.738, "cabin_poster")
+            patch(end, u, 1.040, 0.053, 0.496, 0.004, "satin")
+        elif j > 0:
+            patch(end, u, 1.586, 0.053, 0.459, 0.731, "panel")
             patch(end, u, 1.857, 0.056, 0.46, 0.153, "shell")
             for row in range(6):
                 patch(end, u, 1.724 - row * 0.042, 0.059, 0.387 if row % 3 else 0.281, 0.011, "trim")
             patch(end, u, 1.326, 0.059, 0.399, 0.06, "blue")
         else:
             # A dark priority-seating pictogram and a broad blue band.
+            patch(end, u, 1.586, 0.053, 0.459, 0.731, "panel")
             patch(end, u, 1.81, 0.057, 0.46, 0.232, "blue")
             for t in SIDES:
                 a = u + t * 0.105
@@ -1938,8 +2480,13 @@ def bulkhead(s, z):
         rod(end(j * 0.443, 0.962, 0.079), end(j * 0.443, 1.883, 0.079), 0.025, "stainless")
         for h in (0.97, 1.874):
             rod(end(j * 0.443, h, 0.017), end(j * 0.443, h, 0.079), 0.033, "satin", 5)
-    patch(end, 0, 2.136, 0.065, 0.545, 0.082, "rubber")
-    patch(end, 0, 2.136, 0.067, 0.426, 0.024, "display")
+    if fleet == "bart":
+        patch(end, 0, 2.164, 0.024, 1.041, 0.204, "priority")
+        patch(end, 0, 2.156, 0.029, 0.716, 0.154, "rubber", 0.016)
+        painted(end, "BART", 0, 2.156, 0.032, 0.014, "display")
+    else:
+        patch(end, 0, 2.136, 0.065, 0.545, 0.082, "rubber")
+        patch(end, 0, 2.136, 0.067, 0.426, 0.024, "display")
 
 
 def kiss_landing(s, z):
@@ -1948,13 +2495,14 @@ def kiss_landing(s, z):
     def end(x, h, d):
         return -s * x, 2.7 + h, z - s * d
 
-    box(*end(0, 1.567, 0.067), 1.112, 0.621, 0.121, "trim", 0.039)
-    patch(end, 0, 1.567, 0.132, 1.038, 0.561, "black")
-    patch(end, 0, 1.784, 0.135, 0.99, 0.088, "blue")
-    patch(end, 0.263, 1.527, 0.135, 0.427, 0.366, "panel")
-    patch(end, 0.263, 1.574, 0.138, 0.391, 0.053, "shell")
+    # Flush housing leaves a shoulder-width turn on the shorter cab landing.
+    box(*end(0, 1.567, 0.0395), 1.112, 0.621, 0.066, "trim", 0.039)
+    patch(end, 0, 1.567, 0.077, 1.038, 0.561, "black")
+    patch(end, 0, 1.784, 0.080, 0.99, 0.088, "blue")
+    patch(end, 0.263, 1.527, 0.080, 0.427, 0.366, "panel")
+    patch(end, 0.263, 1.574, 0.083, 0.391, 0.053, "shell")
     for i in range(4):
-        patch(end, -0.237, 1.652 - 0.079 * i, 0.137, 0.319 if i % 2 else 0.418, 0.023, "satin")
+        patch(end, -0.237, 1.652 - 0.079 * i, 0.082, 0.319 if i % 2 else 0.418, 0.023, "satin")
     for t in SIDES:
         patch(end, t * 0.849, 0.861, 0.046, 0.018, 1.698, "trim")
         patch(end, t * 0.701, 1.477, 0.052, 0.182, 0.189, "gasket")
@@ -1965,21 +2513,30 @@ def kiss_landing(s, z):
 
 
 def tripod(z):
-    # Three angled stanchions share base and crown collars at the vestibule.
-    def axis(a, b, r, mat):
-        rod((0, floor + a, z), (0, floor + b, z), r, mat, 8)
+    # A turned foot and crown receive three continuous bent tubes. A strip
+    # of each upright remains accessible to the standing passenger's hand.
+    def stem(path):
+        direction = -1 if path[0][0] < path[-1][0] else 1
+        last = None
+        for h, radius, mat in path:
+            ring = [(radius * math.cos(i * math.pi / 4), floor + h, z + radius * math.sin(i * math.pi / 4))
+                    for i in range(8)][::direction]
+            if last:
+                bridge(last, ring, mat)
+            last = ring
+        face(last, "stainless")
 
-    axis(0, 0.051, 0.103, "trim")
-    axis(0.051, 0.638, 0.031, "stainless")
-    axis(0.589, 0.669, 0.066, "trim")
-    axis(1.913, 2.358, 0.031, "stainless")
-    axis(1.859, 1.932, 0.066, "trim")
+    stem([(0, 0.091, None), (0.042, 0.091, "satin"), (0.120, 0.032, "aluminum"),
+          (0.656, 0.032, "stainless")])
+    stem([(2.358, 0.087, None), (2.285, 0.065, "lining"), (2.212, 0.032, "lining"),
+          (1.870, 0.032, "stainless")])
     for i in range(3):
         a = i * math.tau / 3
-        x, p = 0.157 * math.cos(a), z + 0.157 * math.sin(a)
-        rod((0, floor + 0.633, z), (x, floor + 0.799, p), 0.019, "stainless")
-        rod((x, floor + 0.799, p), (x, floor + 1.719, p), 0.019, "stainless")
-        rod((x, floor + 1.719, p), (0, floor + 1.891, z), 0.019, "stainless")
+        c, t = math.cos(a), math.sin(a)
+        path = [(0.0, 0.638), (0.138, 0.762), (0.157, 0.806),
+                (0.157, 1.714), (0.138, 1.758), (0.0, 1.891)]
+        handrail([(c * r, floor + h, z + t * r) for r, h in path], (t, 0, -c), 0.019)
+        x, p = 0.157 * c, z + 0.157 * t
         rod((x, floor + 1.369, p), (x, floor + 1.558, p), 0.021, "grip")
 
 
@@ -2024,35 +2581,71 @@ def mezzanine(s):
                     patch(f, t * 0.783, height, 0.009, 0.022, 0.064, "trim")
 
 
-def crease_bart_panels():
-    """Split the continuous skin at both bends before shifting the vertices.
+def crease_bart_panels(level):
+    """Bend the lower wall at the sill. Keep each pane optically flat.
 
-    A long straight stile otherwise cuts through the pane by several cm
-    where the body bulges out level with the window sill.
+    Carry the same break through the liner, stiles and plug-door seams so
+    their highlights follow the bodyside without cutting through the glass.
     """
-    for level in (1.728, 2.304):
-        for i, ids in enumerate(faces.copy()):
-            if not all(abs(verts[j][0]) > hw - 0.144 for j in ids):
-                continue
-            ys = [verts[j][2] for j in ids]
-            if not min(ys) < level < max(ys):
-                continue
-            low, high = [], []
-            for a, b in pairwise(ids[-1:] + ids):
-                x, z, y = verts[a]
-                u, v, w = verts[b]
-                if (y - level) * (w - level) < 0:
-                    t = (level - y) / (w - y)
-                    low.append(len(verts))
-                    high.append(len(verts))
-                    verts.append((x + t * (u - x), z + t * (v - z), level))
-                if w <= level:
-                    low.append(b)
-                if w >= level:
-                    high.append(b)
-            faces[i] = low
-            faces.append(high)
-            slots.append(slots[i])
+    for i, ids in enumerate(faces.copy()):
+        if not all(abs(verts[j][0]) > hw - 0.144 for j in ids):
+            continue
+        ys = [verts[j][2] for j in ids]
+        if not min(ys) < level < max(ys):
+            continue
+        low, high = [], []
+        for a, b in pairwise(ids[-1:] + ids):
+            x, z, y = verts[a]
+            u, v, w = verts[b]
+            if (y - level) * (w - level) < 0:
+                t = (level - y) / (w - y)
+                low.append(len(verts))
+                high.append(len(verts))
+                verts.append((x + t * (u - x), z + t * (v - z), level))
+            if w <= level:
+                low.append(b)
+            if w >= level:
+                high.append(b)
+        faces[i] = low
+        faces.append(high)
+        slots.append(slots[i])
+
+
+def bart_floor(lo, hi, stops):
+    """Sample the floor under the seat rails, along the aisle and through the doors."""
+    # A single quad only probes the corners behind the wall linings. At
+    # every boarding area, stop either side of the shoe channel and again
+    # at the centre so the light reaches all the way across the threshold.
+    rows = [lo]
+    for i, p in enumerate(stops):
+        if i:
+            rows.append(0.5 * (stops[i - 1] + p))
+        rows.extend((p - 0.973, p, p + 0.973))
+    # Resolve the unobstructed floor in the pair of mobility spaces
+    # and the contact shadow on each side of the facing seat group.
+    rows.extend((-2.745, -2.255, -1.550, 1.749, 2.362, 2.975, 5.753, hi))
+    rows.sort()
+    edge = hw - 0.069
+    columns = [-edge, -1.19, -0.865, -0.511, 0.0, 0.511, 0.865, 1.19, edge]
+    for z0, z1 in pairwise(rows):
+        for x0, x1 in pairwise(columns):
+            face([(x0, floor, z0), (x0, floor, z1), (x1, floor, z1), (x1, floor, z0)], "floor")
+
+
+def aisle_post(z):
+    """Dedicated boarding stanchion, aligned with the walk and grip model."""
+    x = -0.250
+    rod((x, floor, z), (x, floor + 2.357, z), 0.022, "stainless", 8)
+    rod((x, floor, z), (x, floor + 0.057, z), 0.061, "satin", 6, far=True)
+    rod((x, floor + 2.317, z), (x, floor + 2.357, z), 0.053, "satin", 6, near=True)
+
+
+def door_pull(s, t):
+    """Recessed vertical pulls flank the middle doorway's notices."""
+    p = t * (0.723 if s != t else 0.761)
+    handrail([(s * x, floor + h, p) for x, h in [
+        (1.502, 0.938), (1.378, 1.019), (1.338, 1.716), (1.464, 1.823),
+    ]], (0, 0, 1), 0.016, 4)
 
 
 def assemble():
@@ -2066,29 +2659,41 @@ def assemble():
     levels = [(floor, height, stops)]
     if cal:
         levels.append((2.70, 2.016, []))
+    banks = []
     for y, h, doors in levels:
         if y == floor:
-            box(0, y - 0.061, z, width - 0.04, 0.122, l, "floor", 0.049)
+            # Replace the top edge of the chamfered section with the
+            # continuous, sampled floor sheet on the D/E cars.
+            deck = fleet == "bart"
+            box(0, y - 0.061, z, width - 0.04, 0.122, l, "floor", 0.049, buried=2 if deck else None)
+            if deck:
+                bart_floor(lo, hi, doors)
         if not cal or y > floor:
             box(0, y + h + 0.037, z, width - 0.163, 0.074, l, "ceiling")
         for s in SIDES:
-            saloon(s, lo, hi, y, h, doors)
+            spans = saloon(s, lo, hi, y, h, doors)
+            if fleet == "bart":
+                banks.extend((s, a, b, y) for a, b in spans)
     top = sum(levels[-1][:2])
     if fleet == "bart":
         # Form the D/E tumblehome before fitting the cabs. A continuous
         # displacement keeps the gaskets, glazing and door animation aligned.
-        crease_bart_panels()
+        sill = 1.728
+        crease_bart_panels(sill)
         for i, (x, m, y) in enumerate(verts):
-            if y > 2.304:
-                depth = 0.015 + 0.0824 * (y - 2.304)
-            elif y > 1.728:
-                depth = 0.02604 * (y - 1.728)
-            else:
-                depth = 0.024 * (1.728 - y)
+            depth = 0.101 * (y - sill) / (top - sill) if y > sill else 0.024 * (sill - y)
             weight = min(1.0, max(0, (abs(x) - 1.17) / 0.274))
             verts[i] = (x - math.copysign(weight * depth, x), m, y)
+        # Mount the rigid seats after forming the flank. Bending the
+        # shells with the wall distorts the lumbar profile and the seam.
+        for bank in banks:
+            seats(*bank)
         for s in SIDES:
             passenger_display(s, floor)
+            cabin_poster(s)
+            for t in SIDES:
+                door_pull(s, t)
+        aisle_post(1.000)
         for p in (-6.6, 6.6):
             tripod(p)
         eave = [
@@ -2136,15 +2741,17 @@ def assemble():
                 muni_cab(s, p)
             else:
                 bart_cab(s, p)
+        elif cal:
+            kiss_gangway(s, p)
         else:
-            gangway(s, p)
+            bart_partition(s, p, cab=False)
         if cab_end:
             coupler(s)
         else:
             box(0, 0.653, s * (half - 0.396), 0.242, 0.177, 0.792, "bogie")
         if not cal:
             bulkhead(s, p)
-        else:
+        elif cab_end:
             kiss_landing(s, p)
         span = 5.617 if muni else 6.68 if cal else 6.124
         for t in SIDES:
@@ -2197,7 +2804,9 @@ def assemble():
                 )
             box(0, roof - 0.073, j * 0.105, width - 0.123, 0.18, 0.065, "rubber")
     for s in SIDES:
-        axle = half - ((5.56 if s == 1 and not coach else 3.26) if cal else 2.941)
+        # Keep the front wheel crown below the raised stair treads. At
+        # the old offset it broke through the floor on the lower approach.
+        axle = half - ((4.81 if s == 1 and not coach else 3.26) if cal else 2.941)
         truck(
             s * axle,
             gauge,
@@ -2233,49 +2842,183 @@ def body_normals(mesh):
     # opaque body independent. Share the tangent plane across shallow bends
     # of the formed panels, including where the livery changes material.
     # Deep creases and the separate fields of the lamp lenses stay sharp.
+    # A window and its rubber gasket meet at the same coordinates. The
+    # optical surface must never inherit the return angle of that gasket.
+    glass = {v for k, v in materials.items() if k.endswith("glass") or k == "windshield"}
+
+    def corner(i, material):
+        return verts[i], material if material in glass else None
+
     neighbors = {}
     for poly in mesh.polygons:
         for i in poly.vertices:
-            neighbors.setdefault(verts[i], []).append(poly.normal)
+            neighbors.setdefault(corner(i, poly.material_index), []).append(poly.normal)
     smooth = [(0.0, 0.0, 0.0)] * len(verts)
     for poly in mesh.polygons:
         for i in poly.vertices:
-            ns = [n for n in neighbors[verts[i]] if n.dot(poly.normal) > 0.77]
+            if i in surface_normals:
+                smooth[i] = surface_normals[i]
+                continue
+            limit = 0.30 if i in rolled else 0.77
+            ns = [n for n in neighbors[corner(i, poly.material_index)] if n.dot(poly.normal) > limit]
             if len(ns) > 1:
                 smooth[i] = tuple(sum(ns, Vector()).normalized())
     mesh.polygons.foreach_set("use_smooth", [True] * len(faces))
     mesh.normals_split_custom_set_from_vertices(smooth)
 
 
+def metric_uv(mesh):
+    """One repeat per metre, with unit rectangles on the interior prints."""
+    layer = mesh.uv_layers.new(name="SurfaceMetres", do_init=False)
+    names = list(materials)
+    for face in mesh.polygons:
+        if names[face.material_index].startswith("cabin_"):
+            # Printed cards read from inside. The exporter inverts V.
+            assert len(face.vertices) == 4
+            for i, uv in zip(face.loop_indices, ((0, 0), (1, 0), (1, 1), (0, 1))):
+                layer.data[i].uv = uv
+            continue
+        # Signed dominant-plane charts keep seams aligned along a flank
+        # and point V up the wall. Blender inverts V when writing glTF.
+        axis = max(range(3), key=lambda k: abs(face.normal[k]))
+        u, v = ((1, 2), (0, 2), (0, 1))[axis]
+        hand = math.copysign(1, face.normal[axis]) * (-1 if axis == 1 else 1)
+        for i in face.loop_indices:
+            p = mesh.vertices[mesh.loops[i].vertex_index].co
+            layer.data[i].uv = (hand * p[u], p[v])
+
+
+def verify_stairs(mesh, solid):
+    # Coordinates here are Blender's (lateral, -longitudinal, vertical).
+    # Probe the lower approaches, the whole flight and the cross-aisle
+    # turn at the head. Retain headroom under the overhead grab rails.
+    def clear(x, z, y):
+        hit = solid.ray_cast((x, -z, y + 0.01), (0, 0, 1), 1.80)
+        assert hit[0] is None, ("blocked stair", mesh.name, x, z, y, hit)
+
+    for s in SIDES:
+        for x in (0.545, 0.765, 0.985):
+            approach = 5.36 if s > 0 else 6.16
+            for i in range(21):
+                clear(x, s * (approach + (7.29 - approach) * i / 20), floor)
+            for n in range(10):
+                clear(x, s * (7.43 + n * 0.203), floor + (n + 1) * 0.215)
+        for z in (9.42, 9.575, 9.77):
+            for i in range(21):
+                clear(i * 0.048, s * z, 2.70)
+        if coach or s < 0:
+            for i in range(21):
+                x = 0.053 * (i - 10)
+                for y in (2.73, 3.46, 4.00, 4.58):
+                    hit = solid.ray_cast((x, -s * 9.42, y), (0, -s, 0), half - 9.42)
+                    assert hit[0] is None, ("blocked gangway", mesh.name, x, y, hit)
+
+
+def verify_bart_vestibule(mesh, solid, opaque):
+    """Reserve two 30 × 48 inch floor areas and the standing handhold."""
+    # Test the complete clearance box, including any rail or seat bracket
+    # crossing it between the corners. Blender's second axis is -Z.
+    for s in SIDES:
+        x0, x1 = sorted((s * 0.596, s * 1.358))
+        box_vertices = [
+            (x, z, floor + h)
+            for x in (x0, x1)
+            for z in (0.930, 2.1492)
+            for h in (0.019, 1.520)
+        ]
+        box_faces = [
+            (0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1),
+            (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3),
+        ]
+        bounds = BVHTree.FromPolygons(box_vertices, box_faces)
+        assert not bounds.overlap(solid), ("obstructed mobility bay", mesh.name, s)
+        assert not any(x0 < x < x1 and 0.930 < z < 2.1492 and floor + 0.019 < y < floor + 1.520
+                       for x, z, y in verts), ("fitting in mobility bay", mesh.name, s)
+    # Look through each end door and on through the cab windscreen or
+    # to the coupling face. Require a glazed pane rather than a bare hole.
+    glazing = BVHTree.FromPolygons(verts, [p for p, m in zip(faces, slots) if m == materials["glass"]])
+    for s in SIDES:
+        cab = s > 0 and not coach
+        span = 1.369 if cab else 0.373
+        for x in (-0.121, 0.0, 0.121):
+            for h in (1.425, 1.635):
+                start = (x, -s * (half - span - 0.210), floor + h)
+                direction = (0, -s, 0)
+                assert glazing.ray_cast(start, direction, 0.25)[0] is not None, ("unglazed end", mesh.name, start)
+                assert solid.ray_cast(start, direction, span + 0.22)[0] is None, ("blocked end", mesh.name, start)
+    # Facing priority pair and the clear opening under each hand grip.
+    for x in (0.7832, 1.2612):
+        for h, finish in [(0.70, "priority"), (1.03, None), (1.074, "satin")]:
+            hit = solid.ray_cast((x, -1.20, floor + h), (0, -1, 0), 0.42)[2]
+            assert (opaque[hit] if hit is not None else None) == materials.get(finish), (
+                "back panel or handhold", mesh.name, x, h)
+    # Check that the near bench has a blue pan and contrasting priority back.
+    for h, finish in [(0.61, "seat"), (0.86, "priority")]:
+        hit = solid.ray_cast((-0.82, -1.261, floor + h), (-1, 0, 0), 0.65)[2]
+        assert hit is not None and opaque[hit] == materials[finish], ("priority panel", mesh.name, h)
+
+
 def verify_daylight(mesh):
     """Catch accidental opaque backing beneath glass, including cab cheeks."""
     glass = {i for name, i in materials.items() if name.endswith("glass") or name == "windshield"}
-    printed = {i for name, i in materials.items() if name.endswith("door_notice") or name == "passenger_display"}
+    printed = {i for name, i in materials.items() if name.endswith("door_notice")
+               or name == "passenger_display" or name.startswith("cabin_")}
+    upholstery = {i for name, i in materials.items() if name in {"seat", "priority", "fabric"}}
     opaque = [m for m in slots if m not in glass]
     solid = BVHTree.FromPolygons(verts, [p for p, m in zip(faces, slots) if m not in glass])
+    if fleet == "caltrain":
+        verify_stairs(mesh, solid)
     for p in mesh.polygons:
         if p.material_index in glass:
             # Probe into the glazing rebate, stopping before interior fittings.
             hit = solid.ray_cast(p.center, -p.normal, 0.042)
             assert hit[0] is None, ("blocked pane", mesh.name, p.index, p.center, hit)
         if p.material_index in printed:
-            assert len(p.vertices) == 4 and p.normal.x * p.center.x < 0
+            if p.material_index == materials.get("cabin_poster") and abs(p.normal.y) > 0.99:
+                assert len(p.vertices) == 4 and p.normal.y * p.center.y < 0
+            else:
+                assert len(p.vertices) == 4 and p.normal.x * p.center.x < 0
             # No trim lip may project through a printed surface.
             samples = [mesh.vertices[i].co.lerp(p.center, 0.02) for i in p.vertices]
             for point in [p.center, *samples]:
                 hit = solid.ray_cast(point + p.normal * 0.04, -p.normal, 0.045)[2]
                 assert hit is not None and opaque[hit] == p.material_index, ("blocked print", mesh.name, point)
+        if fleet == "bart" and p.material_index in upholstery and p.center.z < floor + 1.05:
+            # Cast toward each seat pan, back pad and embossed slot. A
+            # misplaced shell face can otherwise cut through the cover
+            # despite a valid manifold and nondegenerate texture charts.
+            if p.area > 0.05 or p.material_index == materials["fabric"]:
+                hit = solid.ray_cast(p.center + p.normal * 0.045, -p.normal, 0.050)[2]
+                assert hit is not None and opaque[hit] == p.material_index, ("covered seat", mesh.name, p.center)
     if fleet == "bart":
+        verify_bart_vestibule(mesh, solid, opaque)
+        # The standing grip solver reaches the stainless shaft at this
+        # coordinate. Check both sides across the hand-height range.
+        for h in (1.30, 1.47, 1.64):
+            for s in SIDES:
+                origin = (-0.25 + s * 0.12, -1.0, floor + h)
+                point, _, hit, _ = solid.ray_cast(origin, (-s, 0, 0), 0.16)
+                assert hit is not None and opaque[hit] == materials["stainless"], ("missing grip", mesh.name)
+                assert abs(point.x - (-0.25 + s * 0.022)) < 0.003, ("offset grip", mesh.name, point)
         # From the aisle, the casing must not obscure the display or
         # priority placard as the body bends inward above the windows.
-        targets = [(-0.25, 1.888, "passenger_display"), (0.281, 1.903, "passenger_display"),
-                   (0.31, 1.207, "blue")]
+        targets = [(-0.25, 1.888, "passenger_display"), (0.281, 1.903, "passenger_display")]
         targets.extend((-0.386 + i * 0.079, 1.544 + i * 0.052, "passenger_display") for i in range(6))
         for s in SIDES:
             for u, v, mat in targets:
-                start = (s * 1.28, s * (1.405 - u), floor + v)
+                start = (s * 1.28, s * (7.202 - 1.405 - u), floor + v)
                 hit = solid.ray_cast(start, (s, 0, 0), 0.24)[2]
                 assert hit is not None and opaque[hit] == materials[mat], ("blocked display", mesh.name, start)
+                # The last strap, handrail and entrance upright must also
+                # leave the screen legible from the middle of the aisle.
+                eye = Vector((0, s * (7.202 - 1.405), floor + 1.58))
+                target = Vector((s * (hw - 0.207 - 0.052 * (v - 1.487)), start[1], floor + v))
+                hit = solid.ray_cast(eye, target - eye, 1.6)[2]
+                assert hit is not None and opaque[hit] == materials[mat], ("obscured route", mesh.name, target)
+            for h, mat in [(1.114, "cabin_priority"), (1.187, "blue"), (1.551, "cabin_safety")]:
+                start = (s * 1.28, s * 0.918, floor + h)
+                hit = solid.ray_cast(start, (s, 0, 0), 0.26)[2]
+                assert hit is not None and opaque[hit] == materials[mat], ("blocked label", mesh.name, start)
 
 
 def export(car):
@@ -2287,10 +3030,12 @@ def export(car):
     for name in materials:
         finish = name.removeprefix("door_pos_").removeprefix("door_neg_")
         rgb, metallic, roughness, *effects = PALETTE[finish]
+        if fleet == "caltrain" and finish == "seat":
+            roughness = 0.73  # KISS woven fabric rather than D/E vinyl
         emission = effects[0] if effects else 0
         alpha = effects[1] if len(effects) > 1 else 1
         mat = bpy.data.materials.new(name)
-        mat.use_backface_culling = alpha == 1
+        mat.use_backface_culling = alpha == 1 and name != "rubber"
         if bpy.app.version < (5, 0, 0):
             mat.use_nodes = True
         shader = mat.node_tree.nodes.get("Principled BSDF")
@@ -2312,6 +3057,7 @@ def export(car):
     assert all(t.area > 1e-11 for t in mesh.loop_triangles), "degenerate triangle"
     mesh.update()
     verify_daylight(mesh)
+    metric_uv(mesh)
     runpy.run_path(str(CABIN_LIGHT))["bake"](mesh, materials)
     body_normals(mesh)
     path = OUT / f"{car}.glb"
@@ -2343,14 +3089,48 @@ def export(car):
         if name in ("display", "light", "marker", "headlamp"):
             assert max(m["emissiveFactor"]) > 0
     triangles = 0
+    binary = memoryview(data)[28 + length:]
+
+    def values(index):
+        a = doc["accessors"][index]
+        view = doc["bufferViews"][a["bufferView"]]
+        at = view.get("byteOffset", 0) + a.get("byteOffset", 0)
+        count = {"SCALAR": 1, "VEC2": 2, "VEC3": 3}[a["type"]]
+        row = struct.Struct("<" + {5121: "B", 5123: "H", 5125: "I", 5126: "f"}[a["componentType"]] * count)
+        stride = view.get("byteStride", row.size)
+        return [row.unpack_from(binary, at + stride * i) for i in range(a["count"])]
+
     boards = dict.fromkeys(("destination", "passenger_display", "door_pos_door_notice", "door_neg_door_notice"), 0)
+    if fleet == "bart":
+        boards.update(cabin_safety=0, cabin_priority=0, cabin_poster=0)
     lower, upper = [math.inf] * 3, [-math.inf] * 3
     for p in doc["meshes"][0]["primitives"]:
-        assert "NORMAL" in p["attributes"]
-        assert "TEXCOORD_0" in p["attributes"]
+        attrs = p["attributes"]
+        normals = values(attrs["NORMAL"])
+        assert all(abs(math.hypot(*n) - 1) < 1e-4 for n in normals)
+        finish = doc["materials"][p["material"]]["name"]
+        visibility = values(attrs["TEXCOORD_1"])
+        assert all(0 <= u <= 1 and 0 <= v <= 1 for u, v in visibility)
+        if fleet == "bart" and finish == "floor":
+            probes = {}
+            for point, normal, uv1 in zip(values(attrs["POSITION"]), normals, visibility):
+                if abs(point[1] - floor) < 0.0001 and normal[1] > 0.9999:
+                    assert probes.setdefault(point, uv1) == uv1, ("floor light seam", car, point)
+        uv = values(attrs["TEXCOORD_0"])
+        indices = values(p["indices"])
+        assert len(indices) % 3 == 0
+        for i in range(0, len(indices), 3):
+            a, b, c = indices[i:i + 3]
+            if fleet == "bart" and finish.endswith("glass"):
+                # The side and plug-door panes are planar. A smoothed
+                # gasket here gives every window the same curved glare.
+                n0, n1, n2 = (Vector(normals[q[0]]) for q in (a, b, c))
+                assert min(n0.dot(n1), n0.dot(n2)) > 0.99999, ("warped glass", car, finish)
+            (x, y), (u, v), (j, k) = (uv[q[0]] for q in (a, b, c))
+            det = (u - x) * (k - y) - (v - y) * (j - x)
+            assert math.isfinite(det) and abs(det) > 1e-13, ("degenerate UV", car, p["material"], a, b, c)
         triangles += doc["accessors"][p["indices"]]["count"] // 3
         attr = doc["accessors"][p["attributes"]["POSITION"]]
-        finish = doc["materials"][p["material"]]["name"]
         if finish in boards:
             assert attr["count"] % 4 == 0
             boards[finish] += attr["count"] // 4
@@ -2360,6 +3140,8 @@ def export(car):
     assert triangles < 20000, (car, triangles)
     assert boards["destination"] == {"bart": 7, "bart_coach": 6, "muni": 6, "caltrain": 1, "caltrain_coach": 0}[car]
     assert boards["passenger_display"] == (2 if fleet == "bart" else 0)
+    if fleet == "bart":
+        assert (boards["cabin_safety"], boards["cabin_priority"], boards["cabin_poster"]) == (8, 10, 6)
     assert boards["door_pos_door_notice"] == boards["door_neg_door_notice"] == (4 if fleet == "caltrain" else 6)
     assert abs(lower[1]) < 0.001
     assert abs(upper[2] - half) < 0.001 and abs(lower[2] + half) < 0.001
@@ -2383,8 +3165,9 @@ if __name__ == "__main__":
         "copyrightOwner": "Earth Online contributors",
         "source": "Original Blender meshes and materials. Reference dimensions and visual cues only. No third-party geometry, textures or fonts.",
         "references": SOURCES,
-        "interpretation": "Representative BART D/E, Muni LRV4 and Caltrain KISS B/C cars. Livery, cab shapes, seats, door spacing, fittings and small details are approximations.",
+        "interpretation": "Representative BART D/E, Muni LRV4 and Caltrain KISS B/C cars. Livery, cab shapes, seats, door spacing, fittings and small details are approximations. The BART seating layout, two mobility spaces behind the center doors and player handhold are adapted for the game.",
         "coordinates": "metres, +Y up, +Z leading cab, origin at railhead midway between coupler faces",
+        "uv": "TEXCOORD_0 metre-scale surface charts and normalized cabin prints, TEXCOORD_1 ambient and ceiling lamp visibility.",
         "doorSlide": "Door leaves tagged door_pos_ and door_neg_ travel 0.68 m along local +Z and -Z respectively.",
         "generator": str(SCRIPT.relative_to(ROOT)),
         "generatorSha256": hashlib.sha256(SCRIPT.read_bytes()).hexdigest(),
@@ -2398,6 +3181,7 @@ if __name__ == "__main__":
         fleet = key.split("_")[0]
         coach = key.endswith("_coach")
         verts, faces, slots, materials = [], [], [], {}
+        surface_normals, rolled = {}, set()
         assemble()
         manifest["models"][key] = export(key)
     (OUT / "trains.provenance.json").write_text(json.dumps(manifest, indent=2) + "\n")

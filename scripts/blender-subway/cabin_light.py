@@ -1,4 +1,4 @@
-"""Visibility in the moving car's frame. Store sky and lamp fractions in UV0.
+"""Visibility in the moving car's frame. Store sky and lamp fractions in UV1.
 
 Only the solid, fixed fittings cast these shadows. The glass stays clear and
 we omit the moving door leaves so daylight isn't baked out of open doors.
@@ -59,11 +59,13 @@ def bake(mesh, materials):
         solid.append(tuple(poly.vertices))
     tree = BVHTree.FromPolygons([v.co for v in mesh.vertices], solid)
     layer = mesh.uv_layers.new(name="CabinVisibility", do_init=False)
+    floor_samples = {}
     for poly in mesh.polygons:
         name = names[poly.material_index]
         if name not in seat and name not in lining:
             continue
-        n = poly.normal
+        flat_floor = name == "floor" and poly.normal.z > 0.99999
+        n = Vector((0, 0, 1)) if flat_floor else poly.normal
         center = poly.center
         rays = list(hemisphere(n))
         banks = sorted(
@@ -74,10 +76,23 @@ def bake(mesh, materials):
             p = mesh.vertices[mesh.loops[i].vertex_index].co
             # Offset towards the patch centre so a welded corner samples
             # the exposed face instead of the inside of its neighbour.
-            inset = center - p
-            p = p + inset * min(0.20, 0.055 / max(0.001, inset.length)) + n * 0.002
+            if flat_floor:
+                # Adjacent floor tiles share one physical visibility
+                # sample. Even tiny normal errors at a bulkhead can
+                # change which side of the wall a grazing ray hits.
+                key = (tuple(p), tuple(banks))
+                if key in floor_samples:
+                    layer.data[i].uv = floor_samples[key]
+                    continue
+            else:
+                inset = center - p
+                p = p + inset * min(0.20, 0.055 / max(0.001, inset.length))
+            p = p + n * 0.002
             ambient = visibility(tree, p, rays)
             direct = overhead(tree, p, n, banks)
             # The glTF writer flips Blender's V coordinate on export.
-            layer.data[i].uv = (ambient, 1.0 - direct)
+            sample = (ambient, 1.0 - direct)
+            layer.data[i].uv = sample
+            if flat_floor:
+                floor_samples[key] = sample
     print(f"{mesh.name} cabin visibility, emitter planes {sorted(lamps)}")
