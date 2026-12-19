@@ -2,7 +2,7 @@
 //! survey and use the ordinary cooker, library, draw lists and material code.
 //! Place its exact model, scale and yaw on a level plane for inspection.
 use super::super::{LibFacts, TiFacts, cook, lib2, surveyed};
-use super::{SURVEY_ROW, TREE_ID, admit, list_id, only};
+use super::{SURVEY_ROW, TREE_ID, admit, list_id, only, requested};
 use anyhow::{Context, Result, ensure};
 use eo_render::camera::Camera;
 use eo_render::props::{PropRegion, ResidentPropBounds};
@@ -226,7 +226,11 @@ fn stock_site_controls() -> Result<()> {
     let old_maps = lib.hero_pbr.len();
     let old_materials = lib.materials.len();
     let old_layers = lib.layers.len();
-    facts.fig = admit(&world, &mut lib, p2, &limits);
+    let paired = requested(&args, |s| crate::last_switch_in(&flags, s));
+    facts.fig = admit(&world, &mut lib, p2, &limits, paired);
+    if paired {
+        ensure!(lib.fig_bricks_active(), "brick cook fell back before admission");
+    }
     ensure!(facts.fig.is_some() == on);
     let id = list_id(&world)?;
     let record = eo_props::trees::record(&world, id);
@@ -255,7 +259,12 @@ fn stock_site_controls() -> Result<()> {
     )
     .context("actual fitted tree absent")?;
     let origin = inst.pos;
-    inst.pos = [0.; 3];
+    // The brick owner must match the installed survey placement exactly.
+    // Keep the original stock fixture at the origin for matched controls.
+    if !paired {
+        inst.pos = [0.; 3];
+    }
+    let base = Vec3::from_array(inst.pos);
     let m = lib.models[inst.model as usize];
     let mesh_triangles = m.meshes.map(|id| {
         lib.meshes
@@ -358,14 +367,14 @@ fn stock_site_controls() -> Result<()> {
         [500., 0., -500.],
     ]
     .map(|pos| Vertex {
-        pos,
+        pos: (base + Vec3::from_array(pos)).to_array(),
         normal: 0x00007f00,
         color: 0xff898982,
     });
     let objects = [GpuObject::new(
         ObjectKind::Terrain,
-        [-500., -0.1, -500.],
-        [500., 0., 500.],
+        (base + Vec3::new(-500., -0.1, -500.)).to_array(),
+        (base + Vec3::new(500., 0., 500.)).to_array(),
         0,
         6,
         0,
@@ -412,6 +421,18 @@ fn stock_site_controls() -> Result<()> {
         dir.join("profile.json"),
         serde_json::to_vec_pretty(&profile)?,
     )?;
+    if paired {
+        ensure!(
+            p.fig_diagnostics()["hero_resolution"] == res
+                && if hero_expected {
+                    bc7 && actual_layers == lib.hero_pbr.len()
+                } else {
+                    actual_layers == 0
+                },
+            "hero binding failure {bindings}"
+        );
+        return paired_views(&ctx, &r, &target, &args, inst, &dir);
+    }
     let mut poses = vec![("site-close", 11., 62.)];
     if marine {
         poses.extend([("site-calm", 11., 62.), ("site-weather", 11., 62.)]);
@@ -517,5 +538,322 @@ fn stock_site_controls() -> Result<()> {
             "missed either crossover or interior frames"
         );
     }
+    Ok(())
+}
+
+/// Repeat the renderer's prop velocity draw against the retained scene depth.
+/// Isolate foliage from rain and read the tag and two half-float UV components.
+fn velocity_pixels(
+    ctx: &GpuContext,
+    r: &Renderer,
+    target: &SourceTarget,
+) -> Result<[usize; 2]> {
+    let depth = r.scene_depth(&target.targets.depth);
+    let size = depth.texture().size();
+    let (w, h) = r.look.render_size();
+    ensure!(w <= size.width && h <= size.height);
+    let format = eo_render::sky::vel_format();
+    ensure!(format == wgpu::TextureFormat::Rgba16Float);
+    let tex = ctx.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("fig prop velocity probe"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = tex.create_view(&Default::default());
+    let row = (w * 8).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("fig velocity readback"),
+        size: u64::from(row) * u64::from(h),
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut enc = ctx.device.create_command_encoder(&Default::default());
+    {
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: eo_render::sky::VEL_NONE,
+                        g: eo_render::sky::VEL_NONE,
+                        b: 0.,
+                        a: 0.,
+                    }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &depth,
+                depth_ops: None,
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        pass.set_viewport(0., 0., w as f32, h as f32, 0., 1.);
+        pass.set_scissor_rect(0, 0, w, h);
+        r.props
+            .get()
+            .context("missing prop draw")?
+            .draw_velocity(&mut pass, &r.look);
+    }
+    enc.copy_texture_to_buffer(
+        tex.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buf,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row),
+                rows_per_image: Some(h),
+            },
+        },
+        wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+    );
+    ctx.queue.submit([enc.finish()]);
+    let raw = eo_render::read_mapped(ctx, &buf)?;
+    let mut tagged = 0;
+    let mut moving = 0;
+    for line in raw.chunks_exact(row as usize) {
+        for px in line[..w as usize * 8].chunks_exact(8) {
+            let half = |i: usize| u16::from_le_bytes([px[i], px[i + 1]]);
+            if half(4) == 0x3c00 {
+                let (x, y) = (half(0) & 0x7fff, half(2) & 0x7fff);
+                ensure!(x < 0x7c00 && y < 0x7c00, "non-finite foliage velocity");
+                tagged += 1;
+                moving += usize::from((x | y) != 0);
+            }
+        }
+    }
+    Ok([tagged, moving])
+}
+
+/// The only raised geometry is the installed tree. Measure coverage in both
+/// projections from their actual depth buffers, independently of fog or TAA.
+fn raised_pixels(
+    values: &[f32],
+    stride: u32,
+    size: (u32, u32),
+    local_to_clip: glam::Mat4,
+    clear: f32,
+) -> Result<usize> {
+    let (w, h) = size;
+    ensure!(w > 0 && h > 0 && w <= stride && values.len() >= (stride * h) as usize);
+    let inverse = local_to_clip.inverse();
+    ensure!(inverse.is_finite());
+    let mut count = 0;
+    for y in 0..h {
+        let row = (y * stride) as usize;
+        let ny = 1. - (y as f32 + 0.5) * (2. / h as f32);
+        for (x, &z) in values[row..row + w as usize].iter().enumerate() {
+            if z == clear {
+                continue;
+            }
+            ensure!((0.0..=1.0).contains(&z), "invalid depth {z}");
+            let nx = (x as f32 + 0.5) * (2. / w as f32) - 1.;
+            let point = inverse.project_point3(Vec3::new(nx, ny, z));
+            if point.y > 1. && point.x.abs() < 20. && point.z.abs() < 20. {
+                count += 1;
+            }
+        }
+    }
+    Ok(count)
+}
+
+fn paired_views(
+    ctx: &GpuContext,
+    r: &Renderer,
+    target: &SourceTarget,
+    args: &crate::Args,
+    inst: eo_render::props::GpuPropInstance,
+    dir: &std::path::Path,
+) -> Result<()> {
+    use eo_render::props::{EMPTY, F_FADE};
+    let p = r.props.get().context("props absent")?;
+    let base = Vec3::from_array(inst.pos);
+    let fade = args.props2.features & F_FADE != 0;
+    let velocity = args.look.foliage_velocity && r.look.sky.options().taa;
+    r.set_keep_depth(true);
+    let mut frame = 0;
+    // The last two views use the same eye and field of view. Remove only the
+    // uploaded instance, keeping the conservative bounds and scan range live
+    // so the GPU must retire the previous frame's nonzero indirect command.
+    for (name, distance, fov) in [
+        ("site-150", 150., 62.),
+        ("site-150-zoom", 150., 14.),
+        ("site-moving", 9., 62.),
+        ("site-180", 180., 62.),
+        ("site-190", 190., 62.),
+        ("site-resident", 150., 62.),
+        ("site-evicted", 150., 62.),
+    ] {
+        let near = name == "site-moving";
+        let fine = near || name == "site-150-zoom";
+        let retiring = name == "site-190" && fade;
+        let evicted = name == "site-evicted";
+        if evicted {
+            r.write(
+                &ctx.queue,
+                eo_render::upload::Target::PropInstances,
+                0,
+                bytemuck::bytes_of(&EMPTY),
+            );
+        }
+        let eye = base + Vec3::new(0., 1.7, distance);
+        let mut cam = Camera::new(
+            eye,
+            0.,
+            ((5.2 * inst.scale[1] - 1.7) / distance).atan(),
+            target.width as f32 / target.height as f32,
+        );
+        cam.fov_y_deg = fov;
+        let path = dir.join(format!("{name}.png"));
+        let mut history = Vec::new();
+        // The seven pages upload two per frame. Keep the first three frames
+        // in the evidence, including the ordinary donor before publication.
+        let draws = loop {
+            frame += 1;
+            p.set_time(0.7 + f64::from(frame - 1) / 60.);
+            r.update(&ctx.queue, &cam);
+            let mut enc = ctx.device.create_command_encoder(&Default::default());
+            r.encode(&mut enc, &target.view, None, &target.targets.depth, None);
+            ctx.queue.submit([enc.finish()]);
+            let stats = p.stats_readback(ctx)?;
+            ensure!(stats.len() >= 16 && stats[15] == 0, "{name} frame {frame}: {stats:?}");
+            if frame < 4 {
+                ensure!(
+                    stats[12..16] == [0; 4] && stats[0] == 1 && stats[1] > 0 && stats[1] != 640436,
+                    "incomplete page set did not retain the donor {stats:?}"
+                );
+                if frame == 1 {
+                    crate::bench::write_png(
+                        &dir.join("site-cold.png"),
+                        target.width,
+                        target.height,
+                        &crate::bench::read_color(ctx, &target.out)?,
+                    )?;
+                }
+            }
+            let mask = r.look.encoded_shadow_mask();
+            history.push(json!({"frame":frame,"draws":stats,"shadow_mask":mask}));
+            if evicted {
+                ensure!(stats[..16] == [0; 16], "stale draw after eviction {stats:?}");
+                if history.len() == 1 {
+                    let first = p.fig_brick_readback(ctx)?;
+                    ensure!(first["indirect"] == json!([0, 0]), "stale command {first}");
+                    history[0]["brick"] = first;
+                }
+            }
+            if history.len() >= 4 && frame >= 6
+                && (!near || !args.look.shadows || mask & 1 != 0)
+            {
+                break stats;
+            }
+            ensure!(history.len() < 12, "no near cascade refresh");
+        };
+        let pose = p.fig_diagnostics();
+        let gpu = p.fig_brick_readback(ctx)?;
+        let viewport = r.look.render_size();
+        let jitter = r.look.sky.jitter();
+        cam.jitter = jitter;
+        let clip = cam.view_proj_rel() * glam::Mat4::from_translation(base - eye);
+        let image = crate::bench::fig_scene_depth(ctx, r, &target.targets.depth, &cam)?;
+        let raised = raised_pixels(&image.d, image.w, viewport, clip, 0.)?;
+        let mut shadow = None;
+        if near && args.look.shadows {
+            let vp = r.look.shadow_cascade_vps()[0];
+            let layer = r.look.shadow_layer_views().first().context("missing C0")?.clone();
+            let sun = crate::bench::fig_layer_depth(ctx, layer, &cam)?;
+            let local = glam::Mat4::from_cols_array_2d(&vp) * glam::Mat4::from_translation(base);
+            let covered = raised_pixels(&sun.d, sun.w, (sun.w, sun.h), local, 1.)?;
+            shadow = Some(json!({"raised_pixels":covered,"size":[sun.w,sun.h],"vp":vp}));
+            ensure!(covered > 0, "no raised geometry in C0 depth");
+        }
+        let motion = velocity.then(|| velocity_pixels(ctx, r, target)).transpose()?;
+        crate::bench::write_png(
+            &path,
+            target.width,
+            target.height,
+            &crate::bench::read_color(ctx, &target.out)?,
+        )?;
+        let data = json!({
+            "view":name,"eye":eye.to_array(),"origin_m":inst.pos,"pitch":cam.pitch,"fov":fov,
+            "viewport":viewport,"depth_size":[image.w,image.h],"jitter":jitter,
+            "view_projection":cam.view_proj().to_cols_array_2d(),
+            "focal_px":0.5 * viewport.1 as f32 * cam.proj().y_axis.y.abs(),
+            "model":inst.model,"draws":draws,"history":history,"pose":pose,"brick":gpu,
+            "camera_raised_pixels":raised,"velocity_replay_tagged_nonzero":motion,
+            "cascade_updates":r.look.encoded_shadow_mask(),"c0":shadow,"fade":fade,
+        });
+        std::fs::write(path.with_extension("json"), serde_json::to_vec_pretty(&data)?)?;
+        eprintln!("fig {name} {viewport:?} raised={raised} velocity={motion:?} draws={draws:?} gpu={gpu}");
+
+        let [camera, sun]: [u32; 2] = serde_json::from_value(gpu["indirect"].clone())?;
+        let [camera_cut, sun_cut]: [u32; 2] = serde_json::from_value(gpu["cuts"].clone())?;
+        ensure!(
+            gpu["error"] == 0
+                && gpu["owner"] == draws[14]
+                && gpu["points"] == json!(&draws[12..14])
+                && camera == (if camera_cut == 2 { draws[12] } else { 0 })
+                && sun == (if sun_cut == 2 { draws[13] } else { 0 }),
+            "indirect or compaction mismatch at {name}"
+        );
+        if evicted {
+            ensure!(camera_cut == 0 && sun_cut == 0 && raised == 0);
+            ensure!(motion.is_none_or(|v| v == [0, 0]));
+            continue;
+        }
+        ensure!(raised > 0 && pose["admitted"] == true, "missing tree at {name}");
+        ensure!(
+            draws[14] == (if fine { 0x8000_0001 } else { 1 })
+                && gpu["pages"].as_u64().unwrap_or_default() > 0
+                && gpu["pages"] == pose["nanite"]["page_count"]
+                && gpu["runs"].as_u64().unwrap_or_default() > 0
+                && gpu["runs"] == pose["nanite"]["published_runs"]
+                && gpu["pose"].as_u64().unwrap_or_default() > 0
+                && gpu["pose"] == pose["nanite"]["pose"]
+                && gpu["frame"] == pose["nanite"]["frame"],
+            "owner, residency or pose mismatch at {name}"
+        );
+        if retiring {
+            ensure!(
+                camera_cut == 0 && draws[0] == 0 && draws[8] == 1 && draws[10] == 0,
+                "terminal fade was replaced"
+            );
+        } else if fine {
+            ensure!(camera_cut == 1 && draws[..2] == [1, 640436] && draws[12] == 0);
+            if near && args.look.shadows {
+                ensure!(sun_cut == 1 && draws[2..4] == [1, 640436]);
+            }
+        } else {
+            let roles: [u32; 6] = serde_json::from_value(gpu["roles"].clone())?;
+            ensure!(
+                camera_cut == 2 && camera > 0 && draws[..2] == [0, 0]
+                    && gpu["triangles"].as_u64().unwrap_or_default() > 0
+                    && roles.iter().sum::<u32>() == camera
+                    && roles[5] > 0,
+                "missing brick geometry or source material at {name}"
+            );
+        }
+        if velocity && !retiring {
+            ensure!(
+                pose["velocity_pipeline"] == true && pose["motion"] == true
+                    && pose["moving_joints"].as_u64().unwrap_or_default() > 0
+                    && motion.is_some_and(|v| v[1] > 0)
+                    && (fine || gpu["moving"].as_u64().unwrap_or_default() > 0),
+                "no visible posed motion at {name}"
+            );
+        }
+    }
+    r.set_keep_depth(false);
     Ok(())
 }

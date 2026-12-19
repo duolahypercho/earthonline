@@ -1050,6 +1050,7 @@ pub struct PropsRuntime {
     #[allow(clippy::type_complexity)]
     gpu_rx: Option<Receiver<Result<(eo_render::props::PropsGpu, Arc<PropsWorld>, Arc<eo_sim::native::NativeSource>, LibFacts), String>>>,
     p2: Props2Args,
+    fig_bricks: bool,
     wire_alloc: eo_render::kit::RangeAlloc,
     light_alloc: eo_render::kit::RangeAlloc,
     light_count_written: Option<u32>,
@@ -1143,6 +1144,7 @@ impl PropsRuntime {
             rx: None,
             gpu_rx: None,
             p2: args.props2,
+            fig_bricks: fig::requested(args, crate::last_switch),
             wire_alloc: eo_render::kit::RangeAlloc::new(WIRE_CAPACITY),
             light_alloc: eo_render::kit::RangeAlloc::new(LIGHT_CAPACITY),
             light_count_written: None,
@@ -1967,6 +1969,7 @@ impl PropsRuntime {
                         let (tx, rx) = std::sync::mpsc::channel();
                         let Loaded { world, mut lib, source, mut facts, wire_look, boats, fences, ti } = l;
                         let prop_options = self.p2;
+                        let fig_bricks = self.fig_bricks;
                         self.ti = ti;
                         self.boats_pending = boats;
                         self.yards.pending = fences;
@@ -1983,7 +1986,7 @@ impl PropsRuntime {
                                 eo_render::hitch::worker_started();
                                 // its pipelines built side by side (`--no-pipeline-threads`: one at a time)
                                 if prop_options.fig_assembly {
-                                    facts.fig = fig::admit(&world, &mut lib, prop_options, &init.device.limits());
+                                    facts.fig = fig::admit(&world, &mut lib, prop_options, &init.device.limits(), fig_bricks);
                                 }
                                 let r = eo_render::pipeline_threads::defer(|| eo_render::props::PropsGpu::new(&init, &lib)).map_err(|e| format!("{e:#}"));
                                 let _ = tx.send(r.map(|mut g| {

@@ -69,11 +69,25 @@ thread_local! {
     static PREPARES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// The registered assembly is independent of the optional Nanite cut.
+/// Respect the same camera path and shared-storage kill switches as the city.
+pub(super) fn requested(args: &crate::Args, flag: impl Fn(&str) -> Option<bool>) -> bool {
+    args.props
+        && args.props2.fig_assembly
+        && args.multiply == 1
+        && args.geometry == crate::cluster_scene::Geometry::Virtual
+        && flag("shared-geometry") != Some(false)
+        && flag("virtual-geometry") != Some(false)
+        && flag("nanite-pages") == Some(true)
+        && flag("nanite-lod") == Some(true)
+}
+
 fn prepare(
     world: &PropsWorld,
     lib: &mut PropLibrary,
     args: Props2Args,
     limits: &wgpu::Limits,
+    bricks: bool,
 ) -> Result<Active> {
     #[cfg(test)]
     PREPARES.with(|n| n.set(n.get() + 1));
@@ -94,7 +108,7 @@ fn prepare(
         eo_render::rigid_vegetation::skeleton::Skeleton::new(source.rig_digest, &source.joints)?
             .swept()[0]
             .context("missing swept skeleton")?;
-    let selection = lib.admit_fig(&source, limits, INSTANCE_CAPACITY)?;
+    let selection = lib.admit_fig_with_bricks(&source, limits, INSTANCE_CAPACITY, bricks)?;
     Ok(Active {
         list_id,
         selection,
@@ -111,11 +125,12 @@ pub(super) fn admit(
     lib: &mut PropLibrary,
     args: Props2Args,
     limits: &wgpu::Limits,
+    bricks: bool,
 ) -> Option<Active> {
     if !args.fig_assembly {
         return None;
     }
-    match prepare(world, lib, args, limits) {
+    match prepare(world, lib, args, limits, bricks) {
         Ok(active) => {
             eprintln!(
                 "fig assembly prepared TreeID {TREE_ID}, list {}, slot {}, awaiting settled site",
@@ -225,6 +240,34 @@ mod tests {
     }
 
     #[test]
+    fn fig_bricks_require_the_explicit_pair_in_both_entry_points() -> Result<()> {
+        for (extra, enabled) in [
+            (&[][..], true),
+            (&["--no-fig-assembly"][..], false),
+            (&["--no-nanite-pages"][..], false),
+            (&["--no-nanite-lod"][..], false),
+            (&["--no-virtual-geometry"][..], false),
+            (&["--no-shared-geometry"][..], false),
+            (&["--no-nanite-lod", "--nanite-lod"][..], true),
+        ] {
+            let mut raw = high(&["--fig-assembly", "--nanite-pages", "--nanite-lod"]);
+            raw.extend(extra.iter().map(|s| s.to_string()));
+            let player =
+                crate::play::parse_play_for_test(&[vec!["--play".into()], raw.clone()].concat())?;
+            let capture =
+                crate::parse_args_from(&[vec!["--play-look".into()], raw.clone()].concat())?;
+            for a in [player, capture] {
+                assert_eq!(
+                    requested(&a, |s| crate::last_switch_in(&raw, s)),
+                    enabled,
+                    "{raw:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn fig_assembly_requires_a_unique_settled_foot_and_confirmed_row() {
         let tree = |x| Prop {
             pos: [x, 0., 2.],
@@ -273,8 +316,13 @@ mod tests {
 
     // This test configures process-wide production settings. Run it separately.
     // No window, renderer or GPU is constructed. The limits are a CPU fixture.
-    fn sites(installed: bool, capture: bool) -> Result<()> {
-        let args = if capture {
+    fn sites(installed: bool, capture: bool, bricks: bool) -> Result<()> {
+        let args = if bricks {
+            let flags = high(&["--play", "--fig-assembly", "--nanite-pages", "--nanite-lod"]);
+            let a = crate::play::parse_play_for_test(&flags)?;
+            assert!(requested(&a, |s| crate::last_switch_in(&flags, s)));
+            a
+        } else if capture {
             crate::parse_args_from(&high(&[
                 "--play-look",
                 "--tag-materials",
@@ -366,11 +414,12 @@ mod tests {
         let initial = count(&lib);
         let preparations = PREPARES.with(|n| n.get());
         p2.fig_assembly = false;
-        assert!(admit(&world, &mut lib, p2, &limits).is_none());
+        assert!(admit(&world, &mut lib, p2, &limits, true).is_none());
         assert_eq!(initial, count(&lib));
         assert_eq!(preparations, PREPARES.with(|n| n.get()));
         p2.fig_assembly = true;
-        after.fig = admit(&world, &mut lib, p2, &limits);
+        after.fig = admit(&world, &mut lib, p2, &limits, bricks);
+        assert_eq!(lib.fig_bricks_active(), installed && bricks);
         assert_eq!(after.fig.is_some(), installed);
         assert_eq!(preparations + 1, PREPARES.with(|n| n.get()));
         if let Some(fig) = &after.fig {
@@ -384,7 +433,7 @@ mod tests {
         }
         let registered = count(&lib);
         p2.fig_assembly = false;
-        assert!(admit(&world, &mut lib, p2, &limits).is_none());
+        assert!(admit(&world, &mut lib, p2, &limits, true).is_none());
         assert_eq!(registered, count(&lib));
         assert_eq!(preparations + 1, PREPARES.with(|n| n.get()));
         p2.fig_assembly = true;
@@ -568,13 +617,19 @@ mod tests {
     #[test]
     #[ignore = "Uses production city data and the installed optional, pinned tree"]
     fn fig_assembly_installed_high_settled_sites() -> Result<()> {
-        sites(true, false)
+        sites(true, false, false)
+    }
+
+    #[test]
+    #[ignore = "Uses the installed fig and the normal High scene"]
+    fn fig_bricks_installed_high_settled_sites() -> Result<()> {
+        sites(true, false, true)
     }
 
     #[test]
     #[ignore = "Uses the capture look with the installed optional, pinned tree"]
     fn fig_assembly_installed_capture_settled_sites() -> Result<()> {
-        sites(true, true)
+        sites(true, true, false)
     }
 
     #[test]
@@ -585,6 +640,17 @@ mod tests {
                 .is_some_and(|p| !std::path::Path::new(&p).exists()),
             "set EO_VEGETATION_ROOT to a nonexistent folder"
         );
-        sites(false, false)
+        sites(false, false, false)
+    }
+
+    #[test]
+    #[ignore = "Set EO_VEGETATION_ROOT to a nonexistent folder and run separately"]
+    fn fig_bricks_absent_high_settled_sites() -> Result<()> {
+        ensure!(
+            std::env::var_os("EO_VEGETATION_ROOT")
+                .is_some_and(|p| !std::path::Path::new(&p).exists()),
+            "set EO_VEGETATION_ROOT to a nonexistent folder"
+        );
+        sites(false, false, true)
     }
 }

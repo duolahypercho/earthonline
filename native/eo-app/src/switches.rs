@@ -205,7 +205,7 @@ pub const SWITCHES: &[Switch] = &[
     row("--tree-basins", "--no-tree-basins", C::Tier, L::Tier, true, true, "eo-props basins::set_tree_basins (eo-app props.rs)", "the street trees' basins (on in every tier)")
         .group("--no-street-trees")
         .probe(|a, _| Some(a.props2.tree_basins)),
-    row("--fig-assembly", "--no-fig-assembly", C::Args, L::Leaves, false, false, "eo-app props/fig.rs", "optional close fig at the confirmed DataSF TreeID 190157, with the existing distant model")
+    row("--fig-assembly", "--no-fig-assembly", C::Args, L::Leaves, false, false, "eo-app props/fig.rs", "optional posed fig at DataSF TreeID 190157, with distant bricks when Nanite pages and LOD are enabled")
         .probe(|a, _| Some(a.props2.fig_assembly)),
     row("--inventory-trees", "--no-inventory-trees", C::Args, L::Query, false, true, "eo-props inventory_trees::set_enabled (main.rs)", "the DataSF inventory's trees the 2026-10-20 list export lacks, appended to the list")
         .group("--no-street-trees")
