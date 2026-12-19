@@ -6,12 +6,14 @@ files. The launcher owns both the engine lease and the game lifecycle.
 """
 
 from contextlib import contextmanager
+import ctypes
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 
 
 STATE_FILES = ("engine-settings.json", "restart-snapshot.json")
@@ -65,6 +67,28 @@ def atomic_write(path, data):
         stream.flush()
         os.fsync(stream.fileno())
     os.replace(tmp, path)
+
+
+def seed_build_cache(saved, tree):
+    """Reuse the old Cargo cache with APFS copy-on-write, never a full copy."""
+    if sys.platform != "darwin":
+        return
+    source = saved / "native/target"
+    target = tree / "native/target"
+    if not source.is_dir() or source.is_symlink() or os.path.lexists(target):
+        return
+    clone = ctypes.CDLL(None, use_errno=True).clonefile
+    clone.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int)
+    clone.restype = ctypes.c_int
+    target.mkdir()
+    for name in ("release", "hot-tool"):
+        old = source / name
+        new = target / name
+        if old.is_dir() and not old.is_symlink():
+            if clone(os.fsencode(old), os.fsencode(new), 0) != 0:
+                # An unsupported or interrupted clone must not seed a build.
+                if new.exists():
+                    shutil.rmtree(new)
 
 
 def restore(home, repo):
@@ -151,6 +175,7 @@ def admit(home, repo, revision):
         git(repo, "worktree", "move", str(tree), str(saved))
         git(repo, "worktree", "add", "--detach", "--quiet", str(tree), revision)
         verify_checkout(repo, tree, revision)
+        seed_build_cache(saved, tree)
         if (repo / "external").is_dir():
             git(tree, "check-ignore", "--quiet", "external")
             (tree / "external").symlink_to(repo / "external", target_is_directory=True)
