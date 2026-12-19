@@ -323,6 +323,14 @@ fn uv_collapse(sites: &[Site], fan: &[(usize, usize)], center: usize, dest: usiz
         }
         winding = before;
         if a != dest && b != dest {
+            // A valid UV winding alone permits a thin strip to balloon
+            // across a bend. A contraction can combine two faces; reject
+            // larger area growth on any surviving face, at every mip.
+            let edge = sites[b].pos - sites[a].pos;
+            let area2 = |i: usize| edge.cross(sites[i].pos - sites[a].pos).length_squared();
+            if area2(dest) > 4. * area2(center) {
+                return false;
+            }
             let after = (u - to).perp_dot(v - to);
             if !after.is_finite() || after * before <= 0. {
                 return false;
@@ -469,6 +477,14 @@ fn reduce<const SLOTS: usize>(
         // Keep one large feature from dominating a whole kit patch.
         let mut best = if extras.is_some() {
             0.12
+        } else if part.packed_uv0 {
+            // A narrow tube can have metre-long edges running along it.
+            // Bound movement by its local width even if every short edge
+            // is locked. This applies to mapped leaves and their parents.
+            2. * link
+                .iter()
+                .map(|&j| site.pos.distance(sites[j].pos))
+                .fold(f64::INFINITY, f64::min)
         } else {
             f64::INFINITY
         };
@@ -1611,6 +1627,31 @@ mod tests {
         assert!(cook(&vs, &ix, &[0]).pages.is_empty(), "folded UVs");
         vs[0].color = 0x7c00_0000;
         assert!(cook(&vs, &ix, &[0]).pages.is_empty(), "UV pair indirection");
+    }
+
+    #[test]
+    fn nanite_mapped_thin_fans_do_not_collapse_along_their_length() {
+        // Both short edges are locked. Contracting to either end still
+        // preserves winding but moves a vertex 100 times the local width.
+        let ix = [0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 1];
+        for scale in [0.01, 1., 100.] {
+            let mut vs = [[0., 0.], [1., 0.], [0., 0.01], [-1., 0.], [0., -0.01]]
+                .map(|uv| Vertex {
+                    pos: [uv[0] * scale, uv[1] * scale, 0.],
+                    normal: 0,
+                    color: crate::authored::pack_uv0_f16(uv),
+                });
+            let obj = GpuObject::new(ObjectKind::Model, [-scale; 3], [scale; 3], 0, 12, 0);
+            let cook = |vs: &[Vertex]| {
+                cook_mapped_static_cached(vs, &ix, &[obj], &[0], None, &[0], false).unwrap()
+            };
+            assert!(cook(&vs).clusters[0].error_m < 0.02 * scale);
+            vs[2].normal = 1 << 24;
+            vs[4].normal = 1 << 24;
+            let pinned = cook(&vs);
+            assert_eq!(pinned.clusters[0].error_m, 0.);
+            assert_eq!(shared::faces(&pinned, &pinned.clusters[0]), &[0, 3, 6, 9]);
+        }
     }
 
     #[test]
