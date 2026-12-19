@@ -72,6 +72,37 @@ engine workflows in [AGENTS.md](../AGENTS.md), with the 10 ms frame target
 and recorded matched play-look comparisons. The first proofs above will
 establish implementation status, visual quality and measured frame cost.
 
+## Integration ownership and coordination
+
+The five current implementation sessions have distinct responsibilities.
+Use each worktree's existing native fixtures to verify contracts before
+combining changes in the shared game. Retain earlier work at its checkpoint
+and keep unrelated experiments outside the foundation's integration diff.
+
+| Workstream | Owns the shared contract | Handoff |
+| --- | --- | --- |
+| Nanite (`codex/nanite-port`) | Geometry cook and cluster hierarchy, geometry pages and GPU residency/selection, visibility and rasterization, stable object/material IDs. | Supply the input vertex/index/material contract, rigid assembly adapters and culling bounds to vegetation; supply the surface/depth/normal contract to Lumen. |
+| Lumen (`codex/lighting-inspector`) | Indirect lighting, probes, tracing, surface cache, GI and reflection integration. | Consume the existing and Nanite geometry representations through the shared material and tracing interfaces. Specify normal, depth, material and motion inputs, and check vegetation/character shading in its lighting fixtures. |
+| MetaHuman (`codex/open-human-generator`) | Licensed character import/cook, rig and facial animation, identity/outfit variation, crowd feed and skinned character rendering. | Provide the agent pose, skinned mesh, material and bounds contracts to the lighting and geometry workstreams. Retain existing simulation and avatar contracts. |
+| Vegetation (`codex/vegetation-high`) | Verified plant source assets, instanced assembly parts, wind skinning, vegetation-specific bounds and Nanite Foliage integration. | Use Nanite's shared geometry page and selection interfaces for the rigid pilot; coordinate foliage voxelization and deformation requirements with its generic renderer owner. Supply vegetation material and normal requirements to Lumen. |
+| Planetary streaming (`codex/planetary-world-streaming`) | WGS84/ECEF and local frames, region and cell identity, world-tile selection, CPU/content cache and scene streaming. | Provide anchored cell transforms, stable resource IDs, object lifecycle and local bounds. Hand off resident scene geometry to Nanite and the shared renderer. Reuse the other workstreams' character and vegetation asset interfaces for streamed regions. |
+
+Planetary tiles control which geographically anchored objects and terrain
+are available to the scene; Nanite controls which detail pages those
+objects use on the GPU. Lumen consumes both the current and virtualized
+geometry paths through a common surface and tracing contract. This keeps
+scene residency, geometry residency and illumination responsibility clear.
+
+The sessions share application composition, launch switches, renderer
+registration, material definitions and benchmark entry points. Coordinate
+changes to those interfaces, including `eo-render/Cargo.toml` and its
+licence notices, so integration preserves every component's switches,
+provenance and fallback. Report the relevant diff, upstream revision and
+test or capture with each interface handoff. The foundation workstream
+that owns a contract reviews changes to that contract before combined
+verification. Keep the shared engine supervisor as the single integration
+and live-capture path.
+
 ## Deferred visual acceptance goals
 
 The previous current priorities resume after the foundation work reaches
