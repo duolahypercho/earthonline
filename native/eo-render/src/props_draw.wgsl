@@ -54,7 +54,6 @@ fn pr_signal_cell(uv: vec2<f32>, origin: vec2<f32>) -> vec2<f32> {
 @group(2) @binding(2) var<storage, read> pr_visible: array<u32>;
 // Per lamp channel: a vehicle head's lit lens (0 red, 1 amber, 2 green, 3 dark);
 // a pedestrian head's bits (1 hand lit, 2 walking person lit).
-@group(2) @binding(3) var<storage, read> pr_lamps: array<u32>;
 // Plate face colours (sRGB) by face index, then the plate back, then (props2) each face's atlas tile.
 @group(2) @binding(4) var<storage, read> pr_faces: array<vec4<f32>>;
 // Lens tone inputs: lit red, amber, green, then unlit; w of [0] the ACES scale.
@@ -63,12 +62,12 @@ fn pr_signal_cell(uv: vec2<f32>, origin: vec2<f32>) -> vec2<f32> {
 @group(2) @binding(8) var<storage, read> pr_materials: array<Material>;
 // the big array.
 @group(2) @binding(9) var pr_big: texture_2d_array<f32>;
-// sf:PHOTOREAL+
+// The data layout binds these arrays for both shader profiles. Only
+// signed fig slots may use them outside the photoreal profile.
 // 4K/2K BC7 hero-prop PBR texture arrays (`props.rs`, bindings 10..12; `pr.extra.w` = layer count, 0 when stand-in).
 @group(2) @binding(10) var pr_hero_albedo: texture_2d_array<f32>;
 @group(2) @binding(11) var pr_hero_normal: texture_2d_array<f32>;
 @group(2) @binding(12) var pr_hero_orm: texture_2d_array<f32>;
-// sf:end
 
 struct PrOut {
     @builtin(position) clip: vec4<f32>,
@@ -101,6 +100,9 @@ struct PrOut {
     // (`--smooth-uv`) cook-time baked signed geometric curvature & crevice AO (`PropVertex.normal[3]`, Snorm8 -> -1..+1).
     @location(12) baked_curv: f32,
 // sf:end
+// fig:on+
+    @location(13) fig_tangent: vec4f,
+// fig:end
 };
 
 @vertex
@@ -113,6 +115,19 @@ fn prop_vs(
     @location(5) sway: f32,
     @builtin(instance_index) ii: u32,
 ) -> PrOut {
+// fig:on+
+    if (pr_fig_tag(sway)) {
+        let fig = pr_fig_vertex(PrPageVertex(pos, normal, uv, color, material, sway), ii, false);
+        let b = fig.surface;
+        var result = pr_vs_core(b.pos, b.normal, b.uv, b.color, b.material, b.sway, pr_fig_visible(ii, sway));
+        let i = pr_instances[result.inst];
+        let bitangent = cross(b.normal.xyz, fig.tangent.xyz);
+        let bw = pr_rot(i.yaw, pr_local_dir(i, bitangent / max(i.scale, vec3f(1e-3))));
+        result.fig_tangent = vec4f(normalize(cross(bw, result.normal)), fig.tangent.w);
+        result.color = b.color.rgb;
+        return result;
+    }
+// fig:end
     return pr_vs_core(pos, normal, uv, color, material, sway, ii);
 }
 
@@ -2760,6 +2775,19 @@ fn pr_tone_tree(id: u32) -> bool {
         (id >= PR_TONE_SPECIMEN && id < PR_VEG_FORK && specimen != 4u && specimen != 5u);
 }
 // sf:end
+// fig:on+
+// Only the admitted assembly supplies both a negative map slot and authored handedness.
+fn pr_fig_mapped(slot: f32, tangent_sign: f32) -> bool {
+    return PR_FIG && slot <= -0.5 && abs(tangent_sign) > 0.5;
+}
+
+fn pr_fig_mapped_ao(slot: f32, tangent_sign: f32, baked: f32, hero: bool) -> f32 {
+    // Fig ORM stores a complete visibility term. Ordinary hero props retain
+    // their existing response, and their low resolution fallback has no AO.
+    if (pr_fig_mapped(slot, tangent_sign)) { return baked; }
+    return select(1.0, mix(0.32, 1.0, baked), hero);
+}
+// fig:end
 fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
 // sf:PROP_FAR+
     lk_far_vertex = in.far_sun; // (`--prop-far-shadow`)
@@ -2832,9 +2860,17 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
     let gdux = dux * gs_pr;
     let gduy = duy * gs_pr;
 // sf:end
+// sf:!PHOTOREAL+
+// fig:on+
+    let use_hero_4k = PR_FIG && pr.extra.w != 0u && (m.flags & PR_GLB_MAPS) != 0u
+        && m.params.w <= -0.5 && abs(in.fig_tangent.w) > 0.5;
+    let hero_layer = min(i32(-m.params.w + 0.5) - 1, max(i32(pr.extra.w) - 1, 0));
+// fig:end
+// sf:end
 // sf:PHOTOREAL&!MIP_BIAS+
-    let use_hero_4k = pr.extra.w != 0u && (m.flags & PR_GLB_MAPS) != 0u && (m.flags & PR_LEAF) == 0u && m.params.w >= 0.5;
-    let hero_layer = min(i32(m.params.w + 0.5) - 1, max(i32(pr.extra.w) - 1, 0));
+    let use_hero_4k = pr.extra.w != 0u && (m.flags & PR_GLB_MAPS) != 0u
+        && (((m.flags & PR_LEAF) == 0u && m.params.w >= 0.5) || (PR_FIG && m.params.w <= -0.5));
+    let hero_layer = min(i32(abs(m.params.w) + 0.5) - 1, max(i32(pr.extra.w) - 1, 0));
     if ((m.flags & PR_TEX) != 0u) {
         if (use_hero_4k) {
             albedo_tex = textureSampleGrad(pr_hero_albedo, kit_sampler, uv_s, hero_layer, dux, duy);
@@ -2846,8 +2882,9 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
     }
 // sf:end
 // sf:PHOTOREAL&MIP_BIAS+
-    let use_hero_4k = pr.extra.w != 0u && (m.flags & PR_GLB_MAPS) != 0u && (m.flags & PR_LEAF) == 0u && m.params.w >= 0.5;
-    let hero_layer = min(i32(m.params.w + 0.5) - 1, max(i32(pr.extra.w) - 1, 0));
+    let use_hero_4k = pr.extra.w != 0u && (m.flags & PR_GLB_MAPS) != 0u
+        && (((m.flags & PR_LEAF) == 0u && m.params.w >= 0.5) || (PR_FIG && m.params.w <= -0.5));
+    let hero_layer = min(i32(abs(m.params.w) + 0.5) - 1, max(i32(pr.extra.w) - 1, 0));
     if ((m.flags & PR_TEX) != 0u) {
         if (use_hero_4k) {
             albedo_tex = textureSampleGrad(pr_hero_albedo, kit_sampler, uv_s, hero_layer, gdux, gduy);
@@ -2860,6 +2897,11 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
 // sf:end
 // sf:!PHOTOREAL&!MIP_BIAS+
     if ((m.flags & PR_TEX) != 0u) {
+// fig:on+
+        if (use_hero_4k) {
+            albedo_tex = textureSampleGrad(pr_hero_albedo, kit_sampler, uv_s, hero_layer, dux, duy);
+        } else
+// fig:end
         if ((m.flags & PR_BIG) != 0u) {
             albedo_tex = textureSampleGrad(pr_big, kit_sampler, uv_s, m.layer, dux, duy);
         } else {
@@ -2869,6 +2911,11 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
 // sf:end
 // sf:!PHOTOREAL&MIP_BIAS+
     if ((m.flags & PR_TEX) != 0u) {
+// fig:on+
+        if (use_hero_4k) {
+            albedo_tex = textureSampleGrad(pr_hero_albedo, kit_sampler, uv_s, hero_layer, gdux, gduy);
+        } else
+// fig:end
         if ((m.flags & PR_BIG) != 0u) {
             albedo_tex = textureSampleGrad(pr_big, kit_sampler, uv_s, m.layer, gdux, gduy);
         } else {
@@ -2977,7 +3024,9 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         if (use_hero_4k) {
             orm = textureSampleGrad(pr_hero_orm, kit_sampler, uv_s, hero_layer, dux, duy);
             n_samp = textureSampleGrad(pr_hero_normal, kit_sampler, uv_s, hero_layer, dux, duy);
+// fig:off+
             s.ao = s.ao * mix(0.32, 1.0, orm.r);
+// fig:end
         } else {
             orm = textureSampleGrad(kit_orm, kit_sampler, uv_s, m.layer, dux, duy);
             n_samp = textureSampleGrad(kit_normal, kit_sampler, uv_s, m.layer, dux, duy);
@@ -2989,19 +3038,41 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         if (use_hero_4k) {
             orm = textureSampleGrad(pr_hero_orm, kit_sampler, uv_s, hero_layer, gdux, gduy);
             n_samp = textureSampleGrad(pr_hero_normal, kit_sampler, uv_s, hero_layer, gdux, gduy);
+// fig:off+
             s.ao = s.ao * mix(0.32, 1.0, orm.r);
+// fig:end
         } else {
             orm = textureSampleGrad(kit_orm, kit_sampler, uv_s, m.layer, gdux, gduy);
             n_samp = textureSampleGrad(kit_normal, kit_sampler, uv_s, m.layer, gdux, gduy);
         }
 // sf:end
 // sf:!PHOTOREAL&!MIP_BIAS+
-        let orm = textureSampleGrad(kit_orm, kit_sampler, uv_s, m.layer, dux, duy);
-        let n_samp = textureSampleGrad(kit_normal, kit_sampler, uv_s, m.layer, dux, duy);
+        var orm: vec4f;
+        var n_samp: vec4f;
+// fig:on+
+        if (use_hero_4k) {
+            orm = textureSampleGrad(pr_hero_orm, kit_sampler, uv_s, hero_layer, dux, duy);
+            n_samp = textureSampleGrad(pr_hero_normal, kit_sampler, uv_s, hero_layer, dux, duy);
+        } else
+// fig:end
+        {
+            orm = textureSampleGrad(kit_orm, kit_sampler, uv_s, m.layer, dux, duy);
+            n_samp = textureSampleGrad(kit_normal, kit_sampler, uv_s, m.layer, dux, duy);
+        }
 // sf:end
 // sf:!PHOTOREAL&MIP_BIAS+
-        let orm = textureSampleGrad(kit_orm, kit_sampler, uv_s, m.layer, gdux, gduy);
-        let n_samp = textureSampleGrad(kit_normal, kit_sampler, uv_s, m.layer, gdux, gduy);
+        var orm: vec4f;
+        var n_samp: vec4f;
+// fig:on+
+        if (use_hero_4k) {
+            orm = textureSampleGrad(pr_hero_orm, kit_sampler, uv_s, hero_layer, gdux, gduy);
+            n_samp = textureSampleGrad(pr_hero_normal, kit_sampler, uv_s, hero_layer, gdux, gduy);
+        } else
+// fig:end
+        {
+            orm = textureSampleGrad(kit_orm, kit_sampler, uv_s, m.layer, gdux, gduy);
+            n_samp = textureSampleGrad(kit_normal, kit_sampler, uv_s, m.layer, gdux, gduy);
+        }
 // sf:end
 // sf:PHYSICAL_MATERIALS+
         let surface_rm = finish_orm(orm, m.params.xy, 0.);
@@ -3026,6 +3097,14 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         if (all(nm == nm)) {
             s.n = nm;
         }
+// fig:on+
+        s.ao *= pr_fig_mapped_ao(m.params.w, in.fig_tangent.w, orm.r, use_hero_4k);
+        if (pr_fig_mapped(m.params.w, in.fig_tangent.w)) {
+            let tx = normalize(in.fig_tangent.xyz - n * dot(in.fig_tangent.xyz, n));
+            let ty = cross(n, tx) * sign(in.fig_tangent.w);
+            s.n = normalize((tx * nt.x + ty * nt.y) * m.params.z + n * max(nt.z, 0.05));
+        }
+// fig:end
         if (is_park_bot) {
             let raw_ao = orm.r * n_samp.a;
             s.ao = s.ao * select(raw_ao, mix(0.62, 1.0, raw_ao), is_park_bark);
@@ -4890,7 +4969,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         let gp_skip_tag = gp_stag_u == PR_TAG_EMISSIVE_GLASS || gp_stag_u == PR_TAG_GLASS_BLOCK || gp_stag_u == PR_TAG_FOLIAGE;
         let gp_untex = (m.flags & (PR_TEX | PR_LEAF | PR_LENS | PR_LAMP_GLOW | PR_PED_HAND | PR_PED_WALK)) == 0u;
         let gp_tagged_tex = SF_TAG_MATERIALS && !gp_untex && (m.flags & (PR_LEAF | PR_LENS | PR_LAMP_GLOW | PR_PED_HAND | PR_PED_WALK | PR_PLATE)) == 0u
-            && m.params.w < 0.5 && gp_stag_u != PR_TAG_GENERIC;
+            && m.params.w < 0.5 && !(PR_FIG && m.params.w <= -0.5) && gp_stag_u != PR_TAG_GENERIC;
         if ((gp_untex || gp_tagged_tex) && !gp_skip_tag && !is_park_leaf && s.alpha > 0.92) {
             let gp_fw_u = max(length(dpx), length(dpy));
             let gp_dist_u = length(look.cam_pos.xyz - in.world);

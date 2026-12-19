@@ -323,11 +323,11 @@ fn pr_leaf_disp_at(
 
 @vertex
 fn prop_vel_vs(
-    @location(0) pos: vec3<f32>,
-    @location(1) normal: vec4<f32>,
-    @location(2) uv: vec2<f32>,
-    @location(4) material: u32,
-    @location(5) sway: f32,
+    @location(0) src_pos: vec3<f32>,
+    @location(1) src_normal: vec4<f32>,
+    @location(2) src_uv: vec2<f32>,
+    @location(4) src_material: u32,
+    @location(5) src_sway: f32,
     @builtin(instance_index) ii: u32,
 ) -> PrVelOut {
     if (skyu.taa.y < 0.5 || pr_prev.clock.w < 0.5) {
@@ -354,12 +354,21 @@ fn prop_vel_vs(
         return pr_vel_dead();
     }
 
-    let word = pr_visible[ii];
+    let visible = pr_fig_visible(ii, src_sway);
+    let word = pr_visible[visible];
     let idx = word & PR_INDEX_MASK;
     let inst = pr_instances[idx];
     if (pr_vel_static_model(inst.model)) {
         return pr_vel_dead();
     }
+    let source = PrPageVertex(src_pos, src_normal, src_uv, vec4f(0.), src_material, src_sway);
+    var blade = source;
+    if (pr_fig_tag(src_sway)) { blade = pr_fig_vertex(source, ii, false).surface; }
+    let pos = blade.pos;
+    let normal = blade.normal;
+    let uv = blade.uv;
+    let material = blade.material;
+    let sway = blade.sway;
     let is_hummingbird = PR_BIRDS && inst.model == PR_HUMMINGBIRD;
     let is_mallard = pr_mallard(inst);
     let is_blackbird = pr_blackbird(inst);
@@ -383,7 +392,10 @@ fn prop_vel_vs(
     // Current world position uses `pr_world_leaf` directly for bit-identical depth parity with `prop_vs`.
     let cur_world = pr_world_leaf(inst, vpos, uv, sway, is_leaf);
     var prev_world = cur_world;
-    if (is_hummingbird) {
+    if (pr_fig_tag(src_sway)) {
+        let old = pr_fig_vertex(source, ii, true).surface;
+        prev_world = pr_world_leaf(inst, old.pos, old.uv, 0., is_leaf);
+    } else if (is_hummingbird) {
         prev_world = pr_bird_world_at(inst, vpos, sway, prev_t);
     } else if (is_mallard) {
         prev_world = pr_mallard_world_at(inst, vpos, sway, prev_t);
@@ -409,7 +421,7 @@ fn prop_vel_vs(
 // sf:FOLIAGE_VEL+
     out.wind = select(1.0, 0.0, is_bird);
 // sf:end
-    let view = ii / max(pr.counts.z, 1u);
+    let view = visible / max(pr.counts.z, 1u);
     out.fade = vec2<f32>(f32((word >> 17u) & 255u) / 255.0, select(0.0, 1.0, view == 5u));
 // cr:on+
     out.local = pos;

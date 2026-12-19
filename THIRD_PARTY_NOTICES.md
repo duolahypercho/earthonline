@@ -43,6 +43,18 @@ of this source. See the [package licence map](native/eo-render/LICENSE.md) for p
 
 > Unreal(R) Engine, Copyright 1998 - 2026, Epic Games, Inc. All rights reserved.
 
+### Unreal Engine foliage assembly
+
+The [rigid vegetation assembly](native/eo-render/src/rigid_vegetation/assembly/)
+adapts Unreal Engine 5.9.0 assembly, skinning, voxel sampling and wind code
+from the same revision. Copyright Epic Games, Inc. All Rights Reserved.
+The [source inventory](native/eo-render/src/rigid_vegetation/assembly/UPSTREAM.json)
+records original files, symbols, SHA-256 digests and modifications.
+Include the [agreement](native/eo-render/src/rigid_vegetation/assembly/LICENSE.md)
+with distributions of the source. The voxel sampler also includes the Imath
+Jacobi solver. Retain its [BSD 3-Clause notice](native/eo-render/src/rigid_vegetation/assembly/IMATH-NOTICE.txt)
+in source and binary distributions.
+
 ### Rust crates
 
 The native build depends on crates from crates.io under permissive

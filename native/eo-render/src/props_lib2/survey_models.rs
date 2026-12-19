@@ -71,7 +71,7 @@ pub(crate) fn cook(out: &mut Out, extras: &LibExtras, m_bark: u32, m_leaf: u32, 
     append(out, extras, m_bark, m_leaf, models, close)
 }
 
-const CLOSE_EDGE_M: f32 = 12.0;
+pub(crate) const CLOSE_EDGE_M: f32 = 12.0;
 const CAMERA_ONLY: u32 = 1; // props_cull.wgsl, PrModel.casts.w
 
 

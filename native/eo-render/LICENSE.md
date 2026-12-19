@@ -4,6 +4,20 @@ Independently authored Earth Online renderer code uses the
 [Apache License 2.0](../../LICENSES/Apache-2.0.txt) and the
 [project notice](../../NOTICE). Other third-party code retains its own terms.
 
+## Rigid vegetation assembly
+
+The [assembly source directory](src/rigid_vegetation/assembly/) contains
+Modified Code adapted from Unreal Engine 5.9.0, revision
+`3eff67728f3af055923319b71972e86b39cc77bd`. Copyright Epic Games, Inc.
+All Rights Reserved. Recipients may use this code only as Licensed Technology
+under the [Unreal Engine EULA](src/rigid_vegetation/assembly/LICENSE.md)
+dated December 10, 2026. Include that agreement with the source.
+The [source inventory](src/rigid_vegetation/assembly/UPSTREAM.json) lists
+the transform, skinning, voxel and wind adaptations and pinned input digests.
+The Jacobi solver in the voxel sampler includes Imath code under the
+[BSD 3-Clause licence](src/rigid_vegetation/assembly/IMATH-NOTICE.txt).
+Retain the Imath notice with source and binary distributions.
+
 ## Nanite
 
 The [Nanite source directory](src/cluster_geometry/nanite_pages/) contains

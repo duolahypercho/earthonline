@@ -45,7 +45,7 @@ pub(crate) fn maps(repo: &Path) -> Result<[Vec<u8>; 3]> {
 
 // Arbor's leaf pipeline covers a contiguous suffix of the mesh list.
 // Insert the display immediately before that suffix, preserving model IDs.
-fn insert_meshes(lib: &mut PropLibrary, new: Vec<GpuPropMesh>) -> u32 {
+pub(crate) fn insert_meshes(lib: &mut PropLibrary, new: Vec<GpuPropMesh>) -> u32 {
     let at = lib
         .arbor
         .as_ref()

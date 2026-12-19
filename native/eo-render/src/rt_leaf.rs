@@ -280,7 +280,8 @@ pub fn build(lib: &PropLibrary) -> RtLeafLibrary {
     let mut built: HashMap<u32, bool> = HashMap::new();
     for model in 0..lib.models.len() as u32 {
         let Some(kind) = twin(model) else { continue };
-        let m = &lib.models[model as usize];
+        // Preserve the selected instance ID while tracing its rest-pose donor proxy.
+        let m = &lib.models[lib.fig.as_ref().map_or(model, |fig| fig.rest_proxy(model)) as usize];
         if !casts_near(m) {
             continue;
         }

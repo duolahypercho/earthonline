@@ -153,6 +153,7 @@ pub mod canopy; // (`--light-balance`) the trees' crowns over the ground, for th
 pub mod cluster_draw;
 pub mod light_samples;
 pub mod cluster_geometry;
+pub mod rigid_vegetation;
 pub mod radiance_cache; // cascaded world-space multi-bounce DDGI radiance cache (`--radiance-cache`)
 pub mod restir_di; // ReSTIR DI / MegaLights-style stochastic many-light shadowing (`--restir-di`)
 pub mod rt_composite; // the ray-traced passes' G-buffer and deferred composite (`--rt-gi`, `--rt-reflect`, `--rt-shadows`)

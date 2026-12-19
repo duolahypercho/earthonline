@@ -48,13 +48,19 @@ struct PrShadowOut {
 
 @vertex
 fn prop_shadow_vs(
-    @location(0) pos: vec3<f32>,
-    @location(2) uv: vec2<f32>,
-    @location(4) material: u32,
-    @location(5) sway: f32,
+    @location(0) src_pos: vec3<f32>,
+    @location(2) src_uv: vec2<f32>,
+    @location(4) src_material: u32,
+    @location(5) src_sway: f32,
     @builtin(instance_index) ii: u32,
 ) -> PrShadowOut {
-    let inst = pr_instances[pr_visible[ii] & PR_INDEX_MASK];
+    let inst = pr_instances[pr_visible[pr_fig_visible(ii, src_sway)] & PR_INDEX_MASK];
+    var blade = PrPageVertex(src_pos, vec4f(0.), src_uv, vec4f(0.), src_material, src_sway);
+    if (pr_fig_tag(src_sway)) { blade = pr_fig_vertex(blade, ii, false).surface; }
+    let pos = blade.pos;
+    let uv = blade.uv;
+    let material = blade.material;
+    let sway = blade.sway;
     let mf = pr_materials[material].flags;
     let is_leaf = (mf & PR_LEAF) != 0u || ((mf & (PR_S_PARK_BOT | PR_S_CUT)) == (PR_S_PARK_BOT | PR_S_CUT));
     let world = pr_world_leaf(inst, pos, uv, sway, is_leaf);

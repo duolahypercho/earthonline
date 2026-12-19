@@ -286,7 +286,7 @@ pub(crate) fn prop_draw_source() -> String {
 fn prop_draw_source_with(prop_types: &str) -> String {
     let draw = marker_select(&marker_select(&crate::props_yards::draw_wgsl(), "po", true), "pc", true);
     format!("{}\n{}\n{}", crate::look::props_city_base_source(), prop_types,
-        signal_light_select(&crate::look::sf_select(&draw)))
+        signal_light_select(&crate::look::sf_select(&marker_select(&draw, "fig", prop_types.contains("const PR_FIG: bool = true;")))))
 }
 
 pub(crate) fn prop_draw_source_split(types: &str, opaque: bool) -> String {
@@ -312,7 +312,7 @@ fn prop_opaque_source_with(prop_types: &str) -> String {
         "{}\n{}\n{}",
         crate::look::props_city_base_source(),
         prop_types,
-        signal_light_select(&crate::look::sf_select(&draw))
+        signal_light_select(&crate::look::sf_select(&marker_select(&draw, "fig", prop_types.contains("const PR_FIG: bool = true;"))))
     )
 }
 
@@ -342,7 +342,7 @@ fn prop_cutout_source_with(prop_types: &str) -> String {
             "{}\n{}\n{}",
             crate::look::props_city_base_source(),
             prop_types,
-            crate::look::sf_select(&draw)
+            crate::look::sf_select(&marker_select(&draw, "fig", prop_types.contains("const PR_FIG: bool = true;")))
         )
     })
 }
@@ -1275,6 +1275,7 @@ pub(crate) struct PrTypesFacts {
     bank_flowers: bool,
     verge_life: bool,
     mats: bool,
+    fig: bool,
 }
 
 fn pr_types_facts(library: Option<&PropLibrary>) -> PrTypesFacts {
@@ -1301,7 +1302,8 @@ fn pr_types_facts(library: Option<&PropLibrary>) -> PrTypesFacts {
     });
     // the chain-link fabric (props_lib2.rs `CHAIN_LINK_BASE`, `--underpass-dressing`): sheared along its length by its grade.
     // and switchback terrace botanicals (`SWITCHBACK_PLANT_BASE`, `--switchback-streets`): sheared to exact terrace slope via `pr_veg_grad`.
-    PrTypesFacts { opaque_flags, park_leaf, sign_atlas, birds, bank_flowers, verge_life, mats }
+    let fig = library.is_some_and(|lib| lib.fig.is_some());
+    PrTypesFacts { opaque_flags, park_leaf, sign_atlas, birds, bank_flowers, verge_life, mats, fig }
 }
 
 fn pr_types_src_with(library: Option<&PropLibrary>) -> String {
@@ -1309,7 +1311,7 @@ fn pr_types_src_with(library: Option<&PropLibrary>) -> String {
 }
 
 fn pr_types_src_from(f: PrTypesFacts) -> String {
-    let PrTypesFacts { opaque_flags, park_leaf, sign_atlas, birds, bank_flowers, verge_life, mats } = f;
+    let PrTypesFacts { opaque_flags, park_leaf, sign_atlas, birds, bank_flowers, verge_life, mats, fig } = f;
     let (ferry_nw, ferry_u, ferry_n, _) = eo_props::embarcadero_props::ferry_frame();
     let emb_scale = eo_data::groundscale::scale() as f32;
     let chain = format!(
@@ -1377,6 +1379,10 @@ fn pr_types_src_from(f: PrTypesFacts) -> String {
         // (`--leaf-shapes`) a survey tree's blade polygon flutters by its own cell's length (the `lsh:` pair)
         crate::props_lib2::ground_plant_models::types_wgsl(&format!("{}\n{}", crate::wgsl!("props_types.wgsl"), marker_select(crate::wgsl!("props_instance.wgsl"), "lsh", eo_props::survey_models::leaf_shapes::enabled())))
     ) + &leaf_legacy_wgsl(veg_bits() & VEG_LEGACY_LEAF_HUE != 0)
+        + crate::rigid_vegetation::draw::shader()
+        + &format!("\nconst PR_FIG: bool = {fig};\n")
+        + crate::wgsl!("rigid_vegetation/assembly/skin.wgsl")
+        + crate::wgsl!("rigid_vegetation/draw.wgsl")
 }
 
 // ---- (`--signal-light`, eo-app `--no-signal-light`) the signal lenses as lights ----
@@ -2070,6 +2076,7 @@ pub struct PropsGpu {
     ibuf: wgpu::Buffer,
     instances: wgpu::Buffer,
     lamps: wgpu::Buffer,
+    fig_poses: Option<crate::rigid_vegetation::draw::Poses>,
     params_s: wgpu::Buffer,
     params_c: wgpu::Buffer,
     frame: wgpu::Buffer,
@@ -2598,7 +2605,9 @@ impl PropsGpu {
         let n = INSTANCE_CAPACITY as u64;
         let empty_slots = vec![EMPTY; INSTANCE_CAPACITY as usize];
         let instances = init("prop-instances", bytemuck::cast_slice(&empty_slots), U::STORAGE | U::COPY_DST);
-        let lamps = empty("prop-lamps", LAMP_CAPACITY as u64 * 4, U::STORAGE | U::COPY_DST);
+        let fig_poses = lib.fig.as_ref().map(|data| data.poses(LAMP_CAPACITY as u64 * 4));
+        let fig_words = lib.fig.as_ref().map_or(&[][..], |data| data.words.as_slice());
+        let lamps = crate::rigid_vegetation::draw::lamp_buffer(d, fig_words)?;
         let params_s = empty("prop-params-pre", std::mem::size_of::<PrParams>() as u64, U::UNIFORM | U::COPY_DST);
         let params_c = empty("prop-params-camera", std::mem::size_of::<PrParams>() as u64, U::UNIFORM | U::COPY_DST);
         let frame = empty("prop-frame", std::mem::size_of::<PrFrame>() as u64, U::UNIFORM | U::COPY_DST);
@@ -3255,6 +3264,7 @@ impl PropsGpu {
             ibuf,
             instances,
             lamps,
+            fig_poses,
             params_s,
             params_c,
             frame,
@@ -3384,6 +3394,20 @@ impl PropsGpu {
     /// The CC0 switches (`cc0::Cc0Gpu::run_bits`) for the next `update`: none until `bind_cc0`.
     pub fn set_cc0_run(&self, bits: u32) {
         self.cc0_run.store(if self.draw_bg_cc0.get().is_some() { bits } else { 0 }, Ordering::Relaxed);
+    }
+
+    /// Isolated source-view diagnostics, without changing render selection.
+    #[doc(hidden)]
+    pub fn fig_diagnostics(&self) -> serde_json::Value {
+        let mut d = self.fig_poses.as_ref().map(|p| p.diagnostics())
+            .unwrap_or_else(|| serde_json::json!({"admitted":false}));
+        let state = self.vel_state.lock().expect("prop velocity lock");
+        d["motion"] = serde_json::json!(state.active_motion());
+        d["previous_clock"] = serde_json::json!(state.uploaded.clock);
+        d["velocity_pipeline"] = serde_json::json!(self.vel.get().is_some_and(Option::is_some));
+        d["bound_hero_layers"] = serde_json::json!(self.hero_layers);
+        d["hero_resolution"] = serde_json::json!(eo_assets::cc0::material_res());
+        d
     }
 
     /// Props on or off (off: no pass runs, nothing is drawn).
@@ -3580,12 +3604,16 @@ impl PropsGpu {
         // Default: a light westerly (the bay breeze), amplitude 6 cm at the crown of a 1x tree.
         // Under `--weather-fx`, wind direction, gusting sway amplitude and normalized speed follow
         // the live weather state (gentle bay breeze in clear air, brisk sway in rain, gale in storm).
+        let mut fig_air = None;
         let (wind_dir, wind_amp, wind_speed_norm, rain_milli) = if (feat & F_WIND) != 0 && look.sky.options().weather_fx {
             feat |= F_WEATHER_WIND;
             if t == 0.0 {
                 t = look.sky.world_time().rem_euclid(3600.0) as f32;
             }
             let wx = look.sky.weather();
+            // WeatherState.wind already includes the gust. Only the phase
+            // clock uses sustained wind in continuous weather.
+            fig_air = Some(wx.wind);
             let (d, a, mut sn) = weather_wind_params(&wx);
             // (continuous weather) the sway's rates (`pr.wire.w`, phases on the clock) from the
             // sustained wind, the gust in its amplitude only (sky.rs `clock_wind`)
@@ -3633,6 +3661,20 @@ impl PropsGpu {
                 wind_enabled: (feat & F_WIND) != 0,
             },
         );
+        if let Some(poses) = &self.fig_poses {
+            use crate::rigid_vegetation::skeleton::Wind;
+            let enabled = feat & F_WIND != 0;
+            let current = Wind {
+                seconds: t,
+                direction_xz: fig_air.map_or(wind_dir, |v| v.map(|x| x as f32)),
+                speed: wind_speed_norm,
+                amplitude_m: if enabled { wind_amp } else { 0. },
+                // Without weather effects keep the same gentle bay breeze
+                // as the shared prop driver. Never invert the rate clamp.
+                speed_m_s: if enabled { fig_air.map_or(1.8, |v| v[0].hypot(v[1]) as f32) } else { 0. },
+            };
+            poses.update(queue, &self.lamps, current, (prev.clock[3] > 0.5).then_some(prev.clock[0]));
+        }
         if let Some(Some(v)) = self.vel.get() {
             queue.write_buffer(&v.prev_buf, 0, bytemuck::bytes_of(&prev));
         }
@@ -4625,6 +4667,28 @@ mod velocity_tests {
         }
         #[cfg(not(target_os = "macos"))]
         let _ = info;
+    }
+
+    #[test]
+    fn admitted_fig_shaders_validate_on_both_profiles() {
+        use crate::look::{NATURE_ALL, ShaderFeatures, with_shader_features};
+        for sf in [ShaderFeatures::NONE, ShaderFeatures { foliage_velocity: true, nature: NATURE_ALL, ..ShaderFeatures::ALL }] {
+            with_shader_features(sf, || {
+                let mut facts = pr_types_facts(None);
+                facts.fig = true;
+                let types = pr_types_src_from(facts);
+                let cut = prop_cutout_source_with(&types);
+                validate_wgsl_and_msl("fig wood", &prop_opaque_source_with(&types));
+                validate_wgsl_and_msl("fig blade", &cut);
+                validate_wgsl_and_msl("fig depth", &cut_prepass_source(&cut));
+                validate_wgsl_and_msl("fig motion", &prop_velocity_source_with(&types, true, true));
+                validate_wgsl_and_msl("fig sun", &format!("{types}\n{}", crate::wgsl!("props_shadow.wgsl")));
+                for extra in [cull_source(Some(1999), true), offsets_source(Some(1999), true, true, None), offsets_source(None, false, false, Some(2304))] {
+                    let source = format!("{types}\n{extra}\nfn pr_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return false; }}\n");
+                    validate_wgsl_and_msl("fig visibility", &source);
+                }
+            });
+        }
     }
 
     #[test]
