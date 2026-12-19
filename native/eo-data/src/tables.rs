@@ -94,7 +94,11 @@ pub fn choose(live: bool, inside: bool, has_builtin: bool) -> Origin {
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    sha256(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn sha256(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
 }
 
 type Reads = BTreeMap<&'static str, (&'static str, Read)>;
