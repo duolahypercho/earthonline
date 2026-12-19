@@ -155,6 +155,12 @@ fn serve_main(f: &Flags) -> Result<()> {
     let (game, source) = load_with_traffic_plan(cfg.streets, cfg.structures, f.traffic_street_plan(), !f.has("--no-traffic-passing"))?;
     eprintln!("eo-server: world loaded in {:.1} s", t.elapsed().as_secs_f64());
     let mut server = Server::start(cfg, game, source)?;
+    if f.has("--planet") && !f.has("--no-planet") {
+        let package = f.get("--planet-package").map(|path| {
+            eo_net::planet::Package::open(&eo_data::DataPaths::discover()?.repo_root, std::path::Path::new(&path))
+        }).transpose()?;
+        server.enable_planet(package);
+    }
     eprintln!("eo-server: listening on {} (UDP)", server.addr());
     let stop = AtomicBool::new(false);
     let mut last = Instant::now();

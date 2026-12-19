@@ -660,3 +660,38 @@ fn ocean_beach_promenade_spawn_and_walk_agree_over_udp() {
     assert!(travel > 3.0 && height_error < 0.04 && samples > 20 && max_error == 0.0);
     assert_eq!(stats["mismatches"], 0);
 }
+
+#[test]
+fn planet_visit_follows_authoritative_player_over_udp() {
+    let (game, source) = world();
+    let mut server = eo_server::Server::start(ServerConfig {
+        bind: "127.0.0.1:0".into(), player_threads: 1, sim_threads: 1, ..Default::default()
+    }, game.clone(), source.clone()).unwrap();
+    server.enable_planet(None);
+    let mut player = Player::connect(server.addr(),"Planet",Conditions::NONE,*SPAWN);
+    let start = Instant::now();
+    let mut first = None;
+    while start.elapsed() < Duration::from_secs(15) {
+        server.tick();
+        player.frame(&StepInput::default(),0.,1./60.);
+        for msg in player.reliable.drain(..) {
+            if let Some(v) = eo_net::planet::Visit::read(&msg) {
+                assert_eq!(v.player,player.net.player_id());
+                assert_eq!(v.members(None),Some(vec![]));
+                let s = server.session_mut(v.player).unwrap();
+                assert_eq!(s.region_visit,Some(v));
+                let geo = eo_data::geo::GeoFrame::of_city(&game.city.meta);
+                let world = v.position.to_game(&geo, Some(&game.elevation), 0.).p;
+                assert!((s.pos.x-world[0]).hypot(s.pos.z-world[2]) < 1.);
+                if let Some(old) = first {
+                    assert_ne!(v.cell,old);
+                    return;
+                }
+                first = Some(v.cell);
+                s.nudge = Some(glam::DVec3::X * 400.);
+            }
+        }
+        std::thread::park_timeout(Duration::from_secs_f64(1./60.));
+    }
+    panic!("no cell change, initial visit {first:?}");
+}

@@ -169,6 +169,7 @@ pub struct SessionStats {
 
 /// One player (online, or offline within its grace period).
 pub struct Session {
+    pub region_visit: Option<eo_net::planet::Visit>,
     pub player_id: u32,
     pub account: Account,
     pub resume_key: u64,
@@ -388,6 +389,8 @@ pub struct ServerStats {
 }
 
 pub struct Server {
+    planet: bool,
+    package: Option<eo_net::planet::Package>,
     pub cfg: ServerConfig,
     pub link: Arc<Link>,
     /// Datagrams from the I/O thread, with when they arrived (ping excludes the wait for a tick).
@@ -483,6 +486,8 @@ impl Server {
         let sky0 = SkyClock { hour: cfg.hour.rem_euclid(24.0), rate: cfg.day_rate.max(0.0), weather: cfg.weather, seed: cfg.weather_seed, epoch: 0 };
         let arrivals = vec![0; viewpoints.len()];
         Ok(Self {
+            planet: false,
+            package: None,
             sky0,
             sky_tick0: 0,
             viewpoints,
@@ -514,6 +519,12 @@ impl Server {
     }
 
     /// Replace the development token check with an account system's.
+    pub fn enable_planet(&mut self, package: Option<eo_net::planet::Package>) {
+        self.planet = true;
+        self.package = package;
+        for s in &mut self.sessions { s.region_visit = None; }
+    }
+
     pub fn set_authenticator(&mut self, a: Box<dyn Authenticator>) {
         self.auth = a;
     }
@@ -733,6 +744,17 @@ impl Server {
         let t2 = Instant::now();
         let viewers: Vec<Viewer> = self.sessions.iter().map(|s| Viewer { player: s.player_id, x: s.pos.x, z: s.pos.z, yaw: s.view_yaw() }).collect();
         self.regions.update(&viewers);
+        if self.planet {
+            for s in self.sessions.iter_mut().filter(|s| s.online) {
+                if let Some(p) = eo_data::planet::GeoPos::from_game(&self.gf, s.pos.to_array(), Some(&self.game.elevation), 0.) {
+                    let v = eo_net::planet::Visit::at(tick, s.player_id, p, self.package.as_ref());
+                    if s.region_visit.is_none_or(|old| old.cell != v.cell) {
+                        s.conn.send_reliable(v.write());
+                        s.region_visit = Some(v);
+                    }
+                }
+            }
+        }
         if let Some(contacts) = &mut self.npc_contacts {
             self.traffic_weather.epoch = self.cfg.weather_epoch(sky, tick, tick);
             let weather = self.traffic_weather.at(tick);
@@ -916,6 +938,7 @@ impl Server {
         s.connection = connection;
         s.conn = Connection::new();
         s.online = true;
+        s.region_visit = None;
         s.offline_since = None;
         s.rep.reset();
         s.damage_sent.clear();
@@ -972,6 +995,7 @@ impl Server {
                 o.conn.send_reliable(proto::roster_joined(player_id, &j.account.display_name));
             }
             self.sessions.push(Session {
+                region_visit: None,
                 player_id,
                 account: j.account,
                 resume_key,
