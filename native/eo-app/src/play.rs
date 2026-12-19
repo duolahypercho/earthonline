@@ -4249,6 +4249,21 @@ mod window {
         }
     }
 
+    #[derive(Clone, Copy)]
+    enum GarageTestPhase {
+        Begin,
+        BrakeBefore,
+        Drive,
+        BrakeAfter,
+    }
+
+    struct GarageDriveTest {
+        phase: GarageTestPhase,
+        since: Instant,
+        index: usize,
+        origin: DVec3,
+    }
+
     struct App {
         #[cfg(unix)]
         live: Option<live::Session>,
@@ -4315,6 +4330,7 @@ mod window {
         counters: counters::PlayCounters,
         /// (`--tap-script N`) the scripted taps fed through `key_input`, and their clock.
         tap_script: Option<tap_script::TapScript>,
+        garage_test: Option<GarageDriveTest>,
         script_t0: Option<Instant>,
         grab_frame: bool,
         /// (`--tap-script`) The saved play frame and the clock's line box drawn in it
@@ -4523,6 +4539,12 @@ mod window {
             play_hud: args.game.play_hud,
             counters: counters::PlayCounters::default(),
             tap_script: (args.game.tap_script > 0).then(|| tap_script::TapScript::new(args.game.tap_script)),
+            garage_test: (args.game.vehicle_library && args.game.vehicle_library_test).then(|| GarageDriveTest {
+                phase: GarageTestPhase::Begin,
+                since: Instant::now(),
+                index: 0,
+                origin: DVec3::ZERO,
+            }),
             script_t0: None,
             grab_frame: false,
             grabbed: None,
@@ -5202,6 +5224,7 @@ mod window {
 
         fn redraw(&mut self, el: &ActiveEventLoop) {
             self.run_tap_script(el);
+            self.run_garage_test();
             let photo_on = self.photo.as_ref().is_some_and(|p| p.on);
             // Both detached cameras leave physics at the player, move the streamed
             // scene, simulation focus and sound to the camera, and hide play prompts.
@@ -6324,6 +6347,67 @@ mod window {
                 g.window.set_title(&format!("{notice}Earth Online"));
             }
             self.location_notice = Some((Instant::now(), notice));
+        }
+
+        fn run_garage_test(&mut self) {
+            let Some(mut test) = self.garage_test.take() else { return };
+            let expected = VehicleModel::PRIVATE_GARAGE[test.index];
+            let Some(car) = (match self.player.mode {
+                Mode::Driving(index) => self.player.vehicles.get(index),
+                _ => None,
+            }).filter(|car| car.spec.config.model == expected) else {
+                self.clear_play_input();
+                eprintln!("private garage drive test failed: expected {}", expected.body());
+                return;
+            };
+            let speed = car.forward_speed(&self.cw).abs();
+            let position = car.datum(&self.cw);
+            let now = Instant::now();
+            if !matches!(test.phase, GarageTestPhase::Begin) && test.since.elapsed().as_secs_f64() > 15.0 {
+                self.clear_play_input();
+                eprintln!("private garage drive test timed out for {} at {speed:.2} m/s", expected.body());
+                return;
+            }
+            match test.phase {
+                GarageTestPhase::Begin => {
+                    self.key_input(KeyCode::KeyW, ElementState::Pressed, false);
+                    self.key_input(KeyCode::KeyS, ElementState::Pressed, false);
+                    test.phase = GarageTestPhase::BrakeBefore;
+                    test.since = now;
+                }
+                GarageTestPhase::BrakeBefore if speed < 0.35 && test.since.elapsed().as_secs_f64() > 0.5 => {
+                    self.key_input(KeyCode::KeyS, ElementState::Released, false);
+                    test.origin = position;
+                    test.phase = GarageTestPhase::Drive;
+                    test.since = now;
+                }
+                GarageTestPhase::Drive if speed > 1.0 && position.distance(test.origin) > 0.75 => {
+                    eprintln!("private garage drive verified: {} moved {:.2} m at {:.2} m/s", expected.body(), position.distance(test.origin), speed);
+                    self.key_input(KeyCode::KeyS, ElementState::Pressed, false);
+                    test.phase = GarageTestPhase::BrakeAfter;
+                    test.since = now;
+                }
+                GarageTestPhase::BrakeAfter if speed < 0.35 => {
+                    self.key_input(KeyCode::KeyW, ElementState::Released, false);
+                    self.key_input(KeyCode::KeyS, ElementState::Released, false);
+                    self.key_input(KeyCode::F6, ElementState::Pressed, false);
+                    self.key_input(KeyCode::F6, ElementState::Released, false);
+                    let next = (test.index + 1) % VehicleModel::PRIVATE_GARAGE.len();
+                    if !matches!(self.player.mode, Mode::Driving(i) if self.player.vehicles[i].spec.config.model == VehicleModel::PRIVATE_GARAGE[next]) {
+                        eprintln!("private garage drive test failed: F6 did not select the next car");
+                        return;
+                    }
+                    if next == 0 {
+                        eprintln!("private garage drive test passed: all four cars drove and F6 cycled back to Arcline 35");
+                        return;
+                    }
+                    test.index = next;
+                    test.phase = GarageTestPhase::Begin;
+                    test.since = now;
+                }
+                _ => {}
+            }
+            self.garage_test = Some(test);
         }
 
         fn cycle_private_vehicle(&mut self) {

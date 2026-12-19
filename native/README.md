@@ -687,6 +687,9 @@ and Sports Coupe into one play session. Each has a separate physical vehicle
 and keeps its paint and position when you leave it. Press **F6** while stopped
 to select the next car. The usual entry, driving, camera and panel controls
 remain available.
+For a live driving smoke test, append `--vehicle-library-test`. It sends the
+normal accelerator, brake and F6 key events for all four cars and logs the
+measured movement before returning control to the driver.
 
 Every fleet-v4 body and studio car has baked wear masks, kept out of the
 repository in the asset store ([Docs/ASSET-STORE.md](../Docs/ASSET-STORE.md)).
