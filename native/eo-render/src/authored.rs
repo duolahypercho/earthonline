@@ -216,6 +216,9 @@ impl MaterialTable {
             return self.named(key, g);
         }
         let mut descriptors = if self.gltf_factors_only { Vec::new() } else { self.gltf_maps.descriptors(&m.extension_maps) };
+        let height = if m.alpha_mode == AlphaMode::Opaque && g.flags & (F_GLASS | F_BLEND | F_ALPHA_MASK) == 0 && m.extensions.optics[1] == 0. {
+            eo_assets::extension_atlas::set_height(&mut descriptors, eo_assets::material_tags::height_depth_m(&m.name))
+        } else { 0 };
         descriptors.extend(m.extensions.scatter_row());
         let key = format!("{key}|{:?}|{descriptors:?}|{:?}", m.extensions, bytemuck::bytes_of(&g));
         if let Some(&id) = self.by_key.get(&key) { return id; }
@@ -235,6 +238,7 @@ impl MaterialTable {
         // Preserve the fallback clearcoat for glass authored by the building kit.
         rows[0].layer = -1 - (g.emissive[3].clamp(0., 1.) * 65535.).round() as i32;
         rows[1].layer = -1 - descriptors.len() as i32;
+        rows[1].flags = height;
         for row in rows.into_iter().chain(descriptors) {
             self.gpu.push(bytemuck::cast(row));
             self.names.push(String::new());
@@ -509,7 +513,13 @@ impl MaterialTable {
         self.gpu.iter().any(GpuMaterial::uses_uv0_cutout)
     }
 
-    fn push(&mut self, key: String, g: GpuMaterial) -> u32 {
+    fn push(&mut self, key: String, mut g: GpuMaterial) -> u32 {
+        // UV0 has no world-repeat scale. Negative W carries an explicit
+        // physical depth only for opaque, height-bearing charts.
+        if g.flags & (F_UV0_MAPS | F_BLEND | F_ALPHA_MASK | F_GLASS) == F_UV0_MAPS {
+            let depth = eo_assets::material_tags::height_depth_m(&key);
+            if depth > 0. { g.params[3] = -depth; }
+        }
         let i = self.gpu.len() as u32;
         let name = key.split('|').next().unwrap_or_default().to_string();
         self.gpu.push(g);

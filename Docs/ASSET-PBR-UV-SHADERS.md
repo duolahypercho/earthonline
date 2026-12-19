@@ -115,6 +115,22 @@ materials.
    unified lighting, shadow, weather, and reflection passes instead of adding
    per-asset custom shaders or untagged flat materials.
 
+### Optional height for material parallax
+
+With `--advanced-pbr` or `--material-parallax`, scanned materials use the manifest's linear
+height map and the finish's physical depth. An explicit zero stays flat.
+The renderer traces only visible relief and keeps the same texture
+coordinates across the base colour, normal and ORM maps.
+
+For a new opaque UV0 atlas, store linear height in the **alpha of the ORM
+PNG**. White marks the top and black the bottom. Declare the full depth
+in the material name, for example `panel:height-6mm:wood` for 6 mm.
+Use one depth per shared prop atlas and leave padding around UV islands.
+The importer accepts positive values up to 100 mm. Leave out the tag for
+flat materials. Base-colour alpha remains reserved for coverage.
+Glass, alpha masks and blended surfaces retain their original projection.
+Use `--no-material-parallax` for a matched comparison with legacy relief.
+
 ## 6. Natural, calibrated albedos (no blunt or flat color)
 
 - Keep linear dielectric albedos inside measured real-world reflectance ranges

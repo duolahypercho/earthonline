@@ -4,11 +4,11 @@
  "rule": 2,
  "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
  "counts": {
-  "features": 1316,
-  "names": 2160,
+  "features": 1318,
+  "names": 2164,
   "kill_only": 320,
   "opt_in_only": 152,
-  "both_forms": 844,
+  "both_forms": 846,
   "play_look_on": 273,
   "refused": 37,
   "other_program": 20,
@@ -32,7 +32,7 @@
   "PR": 5,
   "SK": 54,
   "ST": 64,
-  "SU": 22,
+  "SU": 24,
   "TE": 50,
   "VG": 112,
   "VH": 62,
@@ -250,6 +250,42 @@
      "play": "accepted",
      "net": "accepted",
      "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "advanced-pbr",
+   "on": "--advanced-pbr",
+   "off": "--no-advanced-pbr",
+   "form": "both",
+   "stream": "SU",
+   "stream_by": "name",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/pbr_pipeline.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-19",
+   "added_commit": "16a14c9c",
+   "parser": {
+    "--advanced-pbr": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-advanced-pbr": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -22928,6 +22964,42 @@
      "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "material-parallax",
+   "on": "--material-parallax",
+   "off": "--no-material-parallax",
+   "form": "both",
+   "stream": "SU",
+   "stream_by": "name",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/pbr_pipeline.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-12-19",
+   "added_commit": "16a14c9c",
+   "parser": {
+    "--material-parallax": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-material-parallax": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -46371,19 +46443,6 @@
  ],
  "documented": [
   {
-   "name": "--advanced-pbr",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "accepted"
-   }
-  },
-  {
    "name": "--area-paint",
    "docs": [
     "native/README.md"
@@ -46680,19 +46739,6 @@
     "play": "accepted",
     "net": "accepted",
     "ui": "unknown"
-   }
-  },
-  {
-   "name": "--no-advanced-pbr",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "accepted"
    }
   },
   {

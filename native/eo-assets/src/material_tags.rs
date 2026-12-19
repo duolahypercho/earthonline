@@ -211,6 +211,24 @@ pub struct Cc0TagBinding {
     pub contrast: f32,
 }
 
+/// Opaque, single-chart maps may declare linear ORM alpha as height
+/// with a `:height-6mm` token before the substrate. Zero and absent
+/// declarations leave alpha alone (e.g. foliage uses it for transmission).
+pub fn height_depth_m(name: &str) -> f32 {
+    name.split('@').next().unwrap_or_default().split(':').skip(1)
+        .find_map(|part| part.strip_prefix("height-")?.strip_suffix("mm")?.parse::<f32>().ok())
+        .filter(|mm| mm.is_finite() && *mm > 0.0 && *mm <= 100.0)
+        .unwrap_or(0.0) * 0.001
+}
+
+#[test]
+fn material_parallax_requires_explicit_linear_height() {
+    assert!((height_depth_m("seat:height-1.5mm:wood@aa5533") - 0.0015).abs() < 1e-7);
+    for key in ["wall:brick", "wall:height-0mm", "a:height-NaNmm", "a:height--3mm", "a:height-1m"] {
+        assert_eq!(height_depth_m(key), 0.0);
+    }
+}
+
 /// Complete parsed semantic metadata from a material name (e.g. `lamp_collar:bronze:aged@d8a74d`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ParsedMaterialTags {

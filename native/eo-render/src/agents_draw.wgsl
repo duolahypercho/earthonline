@@ -1005,6 +1005,10 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
     let mdy = dpdy(in.material_uv);
     pbr_coordinates(in.material_uv.xy, mdx.xy, mdy.xy, dpx, dpy);
     pbr_second_uv(in.material_uv.zw, mdx.zw, mdy.zw);
+// sf:PBR_MAPS&MATERIAL_PARALLAX+
+    if (pbr_record != 0u) {
+        pom_gltf(pbr_record, frame.cam_pos.xyz - in.world, look.key_dir.xyz);
+    }
 // sf:PBR_SPECULAR_AA+
     pbr_normal_variance = pbr_variance(dpdx(in.normal), dpdy(in.normal));
 // sf:end
@@ -1060,25 +1064,32 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
         var orm: vec4f;
         var nxy: vec2f;
         var normal_gain = m.params.z;
+        var uv_pbr = in.uv;
+// sf:MATERIAL_PARALLAX+
+        if (coupe && (m.flags & (0x80000000u | F_GLASS | F_BLEND)) == 0x80000000u) {
+            uv_pbr = pom_surface(ag_coupe, kit_sampler, 2, 3u, in.uv, duvx, duvy, dpx, dpy,
+                                 frame.cam_pos.xyz - in.world, look.key_dir.xyz, m.thin_absorption, true);
+        }
+// sf:end
         if (coupe) {
-            let c = textureSampleGrad(ag_coupe, kit_sampler, in.uv, 0, duvx, duvy).rgb;
+            let c = textureSampleGrad(ag_coupe, kit_sampler, uv_pbr, 0, duvx, duvy).rgb;
             alb = vec4f(select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045)), 1.);
-            nxy = textureSampleGrad(ag_coupe, kit_sampler, in.uv, 1, duvx, duvy).xy * 2. - 1.;
-            orm = textureSampleGrad(ag_coupe, kit_sampler, in.uv, 2, duvx, duvy);
+            nxy = textureSampleGrad(ag_coupe, kit_sampler, uv_pbr, 1, duvx, duvy).xy * 2. - 1.;
+            orm = textureSampleGrad(ag_coupe, kit_sampler, uv_pbr, 2, duvx, duvy);
         } else {
         // GENERATED_ATLAS_BEGIN
         let layer = m.layer;
 // sf:MIP_BIAS-
-        alb = textureSampleGrad(kit_albedo, kit_sampler, in.uv, layer, duvx, duvy);
-        orm = textureSampleGrad(kit_orm, kit_sampler, in.uv, layer, duvx, duvy);
-        nxy = textureSampleGrad(kit_normal, kit_sampler, in.uv, layer, duvx, duvy).xy * 2.0 - 1.0;
+        alb = textureSampleGrad(kit_albedo, kit_sampler, uv_pbr, layer, duvx, duvy);
+        orm = textureSampleGrad(kit_orm, kit_sampler, uv_pbr, layer, duvx, duvy);
+        nxy = textureSampleGrad(kit_normal, kit_sampler, uv_pbr, layer, duvx, duvy).xy * 2.0 - 1.0;
 // sf:MIP_BIAS+
         let gs = taau_grad_scale();
         let gdux = duvx * gs;
         let gduy = duvy * gs;
-        alb = textureSampleGrad(kit_albedo, kit_sampler, in.uv, layer, gdux, gduy);
-        orm = textureSampleGrad(kit_orm, kit_sampler, in.uv, layer, gdux, gduy);
-        nxy = textureSampleGrad(kit_normal, kit_sampler, in.uv, layer, gdux, gduy).xy * 2.0 - 1.0;
+        alb = textureSampleGrad(kit_albedo, kit_sampler, uv_pbr, layer, gdux, gduy);
+        orm = textureSampleGrad(kit_orm, kit_sampler, uv_pbr, layer, gdux, gduy);
+        nxy = textureSampleGrad(kit_normal, kit_sampler, uv_pbr, layer, gdux, gduy).xy * 2.0 - 1.0;
 // sf:end
         if (alb.a < 0.5) {
             ag_hole = true;

@@ -321,6 +321,15 @@ fn park_pbr4k_inv(layer: i32) -> f32 {{
 }}
 "#
     );
+    let mut header = header;
+    if crate::pbr_pipeline::material_parallax() {
+        header.push_str("fn park_trace(uv: vec2f, gx: vec2f, gy: vec2f, layer: i32, ray: PomRay, span: vec2f) -> PomHit {\n");
+        header.push_str(if active {
+            "    return pom_trace(park_pbr4k_rhm, cc0_samp, layer, uv, gx, gy, ray, 2u, span, 0.);\n}\n"
+        } else {
+            "    return PomHit(uv, 0.);\n}\n"
+        });
+    }
     if active {
         format!(
             "{header}const SF_PARK_PBR4K: bool = true;\n\

@@ -3,6 +3,34 @@
 use crate::material_extensions::{ExtensionMap, ExtensionRow, MapKind};
 use std::sync::Arc;
 
+/// One-based offset from the second factor row to an opaque glTF height map.
+/// The unused second scalar of its ORM descriptor carries the physical depth.
+/// Do this before deduplication so separate finishes can share an image.
+pub fn set_height(descriptors: &mut [ExtensionRow], depth_m: f32) -> u32 {
+    if depth_m <= 0. { return 0; }
+    for (i, row) in descriptors.iter_mut().enumerate() {
+        if row.b[3] == MapKind::MetallicRoughness as u32 as f32 {
+            row.extra[1] = depth_m;
+            return i as u32 + 1;
+        }
+    }
+    0
+}
+
+#[test]
+fn material_parallax_reuses_only_the_metallic_roughness_descriptor() {
+    use bytemuck::Zeroable;
+    let mut rows = [ExtensionRow::zeroed(); 2];
+    rows[0].b[3] = MapKind::BaseColor as u32 as f32;
+    rows[0].extra = [0.25, 0.];
+    assert_eq!(set_height(&mut rows, 0.006), 0);
+    rows[1].b[3] = MapKind::MetallicRoughness as u32 as f32;
+    assert_eq!(set_height(&mut rows, 0.), 0);
+    assert_eq!(set_height(&mut rows, 0.006), 2);
+    assert_eq!(rows[1].extra, [0., 0.006]);
+    assert_eq!(rows[0].extra, [0.25, 0.]);
+}
+
 pub const COOK_SOURCE: &[u8] = include_bytes!("extension_atlas.rs");
 
 #[derive(Debug, Clone, PartialEq)]

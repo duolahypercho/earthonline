@@ -130,6 +130,13 @@ fn material_variants_validate_on_the_shared_draw_paths() {
 }
 
 #[test]
+fn material_parallax_with_advanced_vehicle_and_city_maps() {
+    crate::pbr_pipeline::with_mask(crate::pbr_pipeline::BIT_MATERIAL_PARALLAX, || {
+        material_variants_validate_on_the_shared_draw_paths();
+    });
+}
+
+#[test]
 fn gpu_dielectric_fresnel_absorption_and_reciprocal_rough_diffuse() {
     let f = ShaderFeatures {
         pbr: Pbr(Pbr::ALL),

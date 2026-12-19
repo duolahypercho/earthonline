@@ -1429,6 +1429,16 @@ fn play_look_enables_pbr_geometry_and_tag_materials_by_default_with_kill_switche
         let (_, g_back) = play(&[off, on]);
         assert_eq!(g_back.pbr_pipeline_mask, Some(PLAY_DEFAULT_MASK), "{off} {on}: last switch wins");
     }
+    let (_, enabled) = play(&["--material-parallax"]);
+    let capture = main_parse(&["--play-look", "--material-parallax"]);
+    let expected = Some(PLAY_DEFAULT_MASK | eo_render::pbr_pipeline::BIT_MATERIAL_PARALLAX);
+    assert_eq!(enabled.pbr_pipeline_mask, expected);
+    let group = main_parse(&["--play-look", "--advanced-pbr"]);
+    assert_eq!(group.play_globals.unwrap().pbr_pipeline_mask, expected);
+    assert_eq!(capture.play_globals.unwrap().pbr_pipeline_mask, expected);
+    let (_, restored) = play(&["--material-parallax", "--no-material-parallax"]);
+    assert_eq!(restored.pbr_pipeline_mask, Some(PLAY_DEFAULT_MASK));
+
     let (_, g_no_rm) = play(&["--no-rough-mips"]);
     assert_eq!(g_no_rm.rough_mips, Some(false));
     assert_eq!(g_no_rm.pbr_pipeline_mask, Some(PLAY_DEFAULT_MASK));

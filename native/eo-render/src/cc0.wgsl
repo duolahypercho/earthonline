@@ -79,6 +79,40 @@ fn cc0_grad_scale() -> f32 {
 // sf:end
 }
 
+struct Cc0View {
+    world: vec3f,
+    px: vec3f,
+    py: vec3f,
+    depth: f32,
+}
+
+// Blend direct-light visibility using the same weights as the colour
+// and normal. A chart hidden by the height blend must cast no shadow.
+fn cc0_visibility() -> f32 {
+// sf:MATERIAL_PARALLAX+
+    return pom_sun_visibility;
+// sf:MATERIAL_PARALLAX-
+    return 1.;
+// sf:end
+}
+
+fn cc0_set_visibility(v: f32) {
+// sf:MATERIAL_PARALLAX+
+    pom_sun_visibility = v;
+// sf:end
+}
+
+// Shift after the tile rotation and phase, never against an unrelated
+// piece of the scan. Derivatives stay those of the undisturbed chart.
+fn cc0_chart(uv: vec2f, gx: vec2f, gy: vec2f, layer: i32, view: Cc0View) -> Cc0Tap {
+// sf:MATERIAL_PARALLAX+
+    let q = cc0_relief_uv(view.world,view.px,view.py,uv,gx,gy,layer,view.depth,false);
+    return cc0_tap_raw(q,gx,gy,layer);
+// sf:MATERIAL_PARALLAX-
+    return cc0_tap_raw(uv,gx,gy,layer);
+// sf:end
+}
+
 fn cc0_tap_raw(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32) -> Cc0Tap {
     var t: Cc0Tap;
     let gs = cc0_grad_scale();
@@ -257,7 +291,8 @@ fn cc0_unrot2(v: vec2<f32>, idx: u32) -> vec2<f32> {
     return v;
 }
 
-fn cc0_hex_tap(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32) -> Cc0Tap {
+fn cc0_hex_tap(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32, view: Cc0View) -> Cc0Tap {
+    let incoming = cc0_visibility();
     if (cc0_is_coursed_layer(layer)) {
         // Course-preserving 1D horizontal stochastic tiling: shifts U per 2-repeat column while
         // keeping V untouched so brick courses, lap siding, and plank seams stay perfectly level.
@@ -267,12 +302,14 @@ fn cc0_hex_tap(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32) -> Cc0Ta
         let blend_edge = smoothstep(0.32, 0.68, f);
         let right = blend_edge >= 0.995;
         let o0 = cc0_hex_hash2(vec2<f32>(select(cell, cell + 1.0, right), 7.1)).x;
-        let t0 = cc0_tap_raw(vec2<f32>(uv.x + o0, uv.y), gx, gy, layer);
+        let t0 = cc0_chart(vec2<f32>(uv.x + o0, uv.y), gx, gy, layer, view);
         if (blend_edge <= 0.005 || right) {
             return t0;
         }
         let o1 = cc0_hex_hash2(vec2<f32>(cell + 1.0, 7.1)).x;
-        let t1 = cc0_tap_raw(vec2<f32>(uv.x + o1, uv.y), gx, gy, layer);
+        let vis0 = cc0_visibility();
+        cc0_set_visibility(incoming);
+        let t1 = cc0_chart(vec2<f32>(uv.x + o1, uv.y), gx, gy, layer, view);
         let a0 = t0.h + (1.0 - blend_edge) * 1.4;
         let a1 = t1.h + blend_edge * 1.4;
         let top = max(a0, a1) - 0.16;
@@ -280,6 +317,7 @@ fn cc0_hex_tap(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32) -> Cc0Ta
         let b1 = max(a1 - top, 0.0);
         let w1 = b1 / max(b0 + b1, 1e-5);
         var out: Cc0Tap;
+        cc0_set_visibility(mix(vis0, cc0_visibility(), w1));
         out.alb = mix(t0.alb, t1.alb, w1);
         out.n = mix(t0.n, t1.n, w1);
         out.rough = mix(t0.rough, t1.rough, w1);
@@ -315,15 +353,19 @@ fn cc0_hex_tap(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32) -> Cc0Ta
     var t1 = t0;
     var t2 = t0;
     if (bw.x > 0.02) {
-        t0 = cc0_tap_raw(cc0_rot2(uv, r0) + h0, cc0_rot2(gx, r0), cc0_rot2(gy, r0), layer);
+        t0 = cc0_chart(cc0_rot2(uv, r0) + h0, cc0_rot2(gx, r0), cc0_rot2(gy, r0), layer, view);
         t0.n = cc0_unrot2(t0.n, r0);
     }
+    let vis0 = cc0_visibility();
+    cc0_set_visibility(incoming);
     if (bw.y > 0.02) {
-        t1 = cc0_tap_raw(cc0_rot2(uv, r1) + h1, cc0_rot2(gx, r1), cc0_rot2(gy, r1), layer);
+        t1 = cc0_chart(cc0_rot2(uv, r1) + h1, cc0_rot2(gx, r1), cc0_rot2(gy, r1), layer, view);
         t1.n = cc0_unrot2(t1.n, r1);
     }
+    let vis1 = cc0_visibility();
+    cc0_set_visibility(incoming);
     if (bw.z > 0.02) {
-        t2 = cc0_tap_raw(cc0_rot2(uv, r2) + h2, cc0_rot2(gx, r2), cc0_rot2(gy, r2), layer);
+        t2 = cc0_chart(cc0_rot2(uv, r2) + h2, cc0_rot2(gx, r2), cc0_rot2(gy, r2), layer, view);
         t2.n = cc0_unrot2(t2.n, r2);
     }
     let hv = vec3<f32>(t0.h, t1.h, t2.h);
@@ -331,6 +373,7 @@ fn cc0_hex_tap(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32) -> Cc0Ta
     let top = max(a.x, max(a.y, a.z)) - 0.16;
     let ww = max(a - vec3<f32>(top), vec3<f32>(0.0));
     let wn = ww / max(ww.x + ww.y + ww.z, 1e-6);
+    cc0_set_visibility(dot(vec3f(vis0, vis1, cc0_visibility()), wn));
     // Natural per-hex-cell mineral/batch tone shift eliminates visible macro repeat grids.
     let c0 = 1.0 + (h0.y - 0.5) * 0.24;
     let c1 = 1.0 + (h1.y - 0.5) * 0.24;
@@ -412,15 +455,19 @@ fn cc0_apply_detail(t: ptr<function, Cc0Tap>, uv: vec2<f32>, gx: vec2<f32>, gy: 
 // sf:end
 
 fn cc0_tap(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32) -> Cc0Tap {
+    return cc0_view_tap(uv,gx,gy,layer,Cc0View());
+}
+
+fn cc0_view_tap(uv: vec2f, gx: vec2f, gy: vec2f, layer: i32, view: Cc0View) -> Cc0Tap {
 // sf:HEX_TILING+
     var t: Cc0Tap;
     if (max(length(gx), length(gy)) < 0.095) {
-        t = cc0_hex_tap(uv, gx, gy, layer);
+        t = cc0_hex_tap(uv, gx, gy, layer, view);
     } else {
-        t = cc0_tap_raw(uv, gx, gy, layer);
+        t = cc0_chart(uv, gx, gy, layer, view);
     }
 // sf:HEX_TILING-
-    var t = cc0_tap_raw(uv, gx, gy, layer);
+    var t = cc0_chart(uv, gx, gy, layer, view);
 // sf:end
 // sf:DETAIL_LAYER+
     cc0_apply_detail(&t, uv, gx, gy, layer);
@@ -512,6 +559,7 @@ fn cc0_biplanar_smooth(
     off: vec2<f32>,
     layer: i32,
     fr: FaFrame,
+    view: Cc0View,
 ) -> Cc0Tap {
     let an = abs(n);
     var ma = 0u;
@@ -551,7 +599,8 @@ fn cc0_biplanar_smooth(
         ta_w = vec3<f32>(sz, 0.0, 0.0); ba_w = vec3<f32>(0.0, 1.0, 0.0);
     }
 
-    let ta = cc0_tap(uva, gxa, gya, layer);
+    let vis_in = cc0_visibility();
+    let ta = cc0_view_tap(uva, gxa, gya, layer, view);
     let slope_a = ta_w * ta.n.x + ba_w * ta.n.y;
     let wa = max(wa_n - 0.12, 0.001);
     let wb = max(wb_n - 0.12, 0.001);
@@ -585,7 +634,9 @@ fn cc0_biplanar_smooth(
         tb_w = vec3<f32>(sz, 0.0, 0.0); bb_w = vec3<f32>(0.0, 1.0, 0.0);
     }
 
-    let tb = cc0_tap(uvb, gxb, gyb, layer);
+    let vis_a = cc0_visibility();
+    cc0_set_visibility(vis_in);
+    let tb = cc0_view_tap(uvb, gxb, gyb, layer, view);
     let wa0 = pow(wa, 4.0) * (0.28 + 0.72 * ta.h);
     let wb0 = pow(wb, 4.0) * (0.28 + 0.72 * tb.h);
     let peak = max(wa0, wb0);
@@ -593,6 +644,7 @@ fn cc0_biplanar_smooth(
     let fb = max(wb0 - peak * 0.28, 0.0);
     let w = fb / max(fa + fb, 1e-4);
 
+    cc0_set_visibility(mix(vis_a, cc0_visibility(), w));
     let slope_b = tb_w * tb.n.x + bb_w * tb.n.y;
     let slope = mix(slope_a, slope_b, w);
     var out: Cc0Tap;
@@ -681,6 +733,36 @@ const CC0_WALL_GRIME_M: f32 = 0.8;
 const CC0_GUTTER_GRIME_M: f32 = 0.9;
 // The tooled border along a sidewalk joint (an edger's width), as a share of the scoring pitch.
 const CC0_TOOLED_EDGE_FRAC: f32 = 0.055;
+
+fn cc0_scan_view(world: vec3f, px: vec3f, py: vec3f, layer: i32) -> Cc0View {
+// sf:MATERIAL_PARALLAX+
+    let depth = cc0_scan_depth(layer);
+    return Cc0View(world, px, py, depth);
+// sf:MATERIAL_PARALLAX-
+    return Cc0View();
+// sf:end
+}
+
+// Streamed tails pack 64 unrelated charts into one slice. Wait for the
+// resident layer before tracing instead of crossing a neighbouring cell.
+fn cc0_pom_slot(layer: i32) -> i32 {
+// sf:TEXTURE_STREAM+
+    let slot = cc0_lmisc(layer).w;
+    return select(-1, i32(slot + .5), slot >= .5);
+// sf:TEXTURE_STREAM-
+    return layer;
+// sf:end
+}
+
+// sf:MATERIAL_PARALLAX+
+fn cc0_relief_uv(world: vec3f, px: vec3f, py: vec3f, uv: vec2f, dx: vec2f, dy: vec2f,
+                 layer: i32, metres: f32, bounded: bool) -> vec2f {
+    if (metres <= 0. || !cc0_on(CC0_RUN_POM) || layer < 0) { return uv; }
+    if (!bounded && cc0_scan_depth(layer) <= 0.) { return uv; }
+    return pom_surface(cc0_rhm, cc0_samp, cc0_pom_slot(layer), 2u, uv, dx, dy, px, py,
+                       frame.cam_pos.xyz - world, look.key_dir.xyz, metres, bounded);
+}
+// sf:end
 
 // Steep parallax with one linear refinement on the height channel (1 = the
 // face, 0 = `depth` behind it). `vt`: the view direction in (t, image-up, n);
@@ -1039,8 +1121,15 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         cc0_wall_hit = true;
         return true;
     }
+    var view = Cc0View();
+// sf:MATERIAL_PARALLAX+
+    // Preserve authoring overrides, including an explicit zero.
+    if ((m.flags & (F_GLASS | F_BLEND | F_ALPHA_MASK)) == 0u) {
+        view = Cc0View(world, dpx, dpy, e3.x * (1. - smoothstep(32., 48., dist)));
+    }
+// sf:MATERIAL_PARALLAX-
     var pom_sh = 1.0;
-// sf:SURFACE_RELIEF+
+// sf:SURFACE_RELIEF&!MATERIAL_PARALLAX+
     let pom_far_eff = 48.0;
     let pom_depth_eff = cc0_relief_depth_override(layer, e3.x);
     if (!fa_curved && cc0_on(CC0_RUN_POM) && pom_depth_eff > 0.0 && dist < pom_far_eff) {
@@ -1051,7 +1140,7 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         let lt = vec3<f32>(dot(look.key_dir.xyz, fr.t), dot(look.key_dir.xyz, fr.b), dot(look.key_dir.xyz, fr.n));
         pom_sh = cc0_pom_self_shadow(uv, gx, gy, layer, lt, pom_depth_eff, inv, fade);
     }
-// sf:SURFACE_RELIEF-
+// sf:!SURFACE_RELIEF&!MATERIAL_PARALLAX+
     if (!fa_curved && cc0_on(CC0_RUN_POM) && e3.x > 0.0 && dist < CC0_POM_FAR) {
         let v = to_eye / max(dist, 1e-4);
         let vt = vec3<f32>(dot(v, fr.t), dot(v, fr.b), dot(v, fr.n));
@@ -1069,12 +1158,12 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
 // sf:!CONTINUOUS_SURFACES&SMOOTH_UV+
     let smooth_slope = (abs(n.y) > 0.08 && abs(n.y) < 0.96) || (cc0_n_curv > 0.015 && !gl_floor_swap);
     if (smooth_slope) {
-        t = cc0_biplanar_smooth(world, dpx, dpy, n, inv, off, tap_layer, fr);
+        t = cc0_biplanar_smooth(world, dpx, dpy, n, inv, off, tap_layer, fr, view);
     } else {
-        t = cc0_tap(tap_uv, tap_gx, tap_gy, tap_layer);
+        t = cc0_view_tap(tap_uv, tap_gx, tap_gy, tap_layer, view);
     }
 // sf:!CONTINUOUS_SURFACES&!SMOOTH_UV+
-    t = cc0_tap(tap_uv, tap_gx, tap_gy, tap_layer);
+    t = cc0_view_tap(tap_uv, tap_gx, tap_gy, tap_layer, view);
 // sf:end
 // sf:CONTINUOUS_SURFACES+
     // Same warm/cool discriminator as lm_surface. Leave the metal
@@ -1087,8 +1176,11 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     } else if (fa_curved) {
         let c = fa_chart;
         let k = inv * vec2<f32>(1., -1.);
-        let a = cc0_tap(fa_project(world, c.t) * k + off, fa_project(dpx, c.t) * k, fa_project(dpy, c.t) * k, layer);
-        let b = cc0_tap(fa_project(world, c.side) * k + off, fa_project(dpx, c.side) * k, fa_project(dpy, c.side) * k, layer);
+        let vis_in = cc0_visibility();
+        let a = cc0_view_tap(fa_project(world, c.t) * k + off, fa_project(dpx, c.t) * k, fa_project(dpy, c.t) * k, layer, view);
+        let vis_a = cc0_visibility();
+        cc0_set_visibility(vis_in);
+        let b = cc0_view_tap(fa_project(world, c.side) * k + off, fa_project(dpx, c.side) * k, fa_project(dpy, c.side) * k, layer, view);
 // sf:CONTINUOUS_SURFACES&SMOOTH_UV+
         // Height-weighted seam-free blend across curved facade chart transitions.
         let wa_c = max(1.0 - c.blend, 0.001) * (0.28 + 0.72 * a.h);
@@ -1100,6 +1192,7 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
 // sf:CONTINUOUS_SURFACES&!SMOOTH_UV+
         let blend_h = c.blend;
 // sf:CONTINUOUS_SURFACES+
+        cc0_set_visibility(mix(vis_a, cc0_visibility(), blend_h));
         t.alb = mix(a.alb, b.alb, blend_h);
         t.n = fa_slopes(a.n, b.n, c);
         t.rough = mix(a.rough, b.rough, blend_h);
@@ -1111,12 +1204,12 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         // Seam-free height-weighted biplanar mapping on all slopes, chamfers, arches, and curved corners.
         let smooth_slope = (abs(n.y) > 0.08 && abs(n.y) < 0.96) || (cc0_n_curv > 0.015 && !gl_floor_swap);
         if (smooth_slope) {
-            t = cc0_biplanar_smooth(world, dpx, dpy, n, inv, off, tap_layer, fr);
+            t = cc0_biplanar_smooth(world, dpx, dpy, n, inv, off, tap_layer, fr, view);
         } else {
-            t = cc0_tap(tap_uv, tap_gx, tap_gy, tap_layer);
+            t = cc0_view_tap(tap_uv, tap_gx, tap_gy, tap_layer, view);
         }
 // sf:CONTINUOUS_SURFACES&!SMOOTH_UV+
-        t = cc0_tap(tap_uv, tap_gx, tap_gy, tap_layer);
+        t = cc0_view_tap(tap_uv, tap_gx, tap_gy, tap_layer, view);
 // sf:CONTINUOUS_SURFACES+
     }
 // sf:end
@@ -1180,7 +1273,7 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         let low = 1.0 - smoothstep(lx.z - 0.25, lx.z + 0.02, t.h);
         alb = alb * (1.0 - low * e3.y * (0.35 + 0.45 * wear));
     }
-// sf:SURFACE_RELIEF+
+// sf:SURFACE_RELIEF&!MATERIAL_PARALLAX+
     alb = alb * mix(1.0, pom_sh, 0.92);
 // sf:end
 // sf:DECALS_BY_CAUSE+
@@ -2685,9 +2778,13 @@ fn cc0_turn(q: vec2<f32>) -> vec2<f32> {
 
 fn cc0_ground_tap(world: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>, l: i32, off: f32, turn: bool) -> Cc0Tap {
     let inv = cc0_linv(l);
-    let uv = world.xz * inv + off;
+    var uv = world.xz * inv + off;
     let gx = dpx.xz * inv;
     let gy = dpy.xz * inv;
+// sf:MATERIAL_PARALLAX+
+    let view = cc0_scan_view(world, dpx, dpy, l);
+    uv = cc0_relief_uv(world, dpx, dpy, uv, gx, gy, l, view.depth, false);
+// sf:end
     if (!turn) {
         // The terrain (much of it drawn under the streets and lots and covered
         // later): albedo and relief only, the scan's luminance standing in for
@@ -3961,7 +4058,7 @@ fn cc0_near(a: vec3<f32>, b: vec3<f32>) -> bool {
     return all(abs(a - b) < vec3<f32>(0.006));
 }
 
-fn cc0_street_concrete(f: ptr<function, StTap>, p: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, world: vec3<f32>, cls: u32, mean: vec3<f32>, mean_rough: f32, mean_ao: f32, tint: vec3<f32>, run_walk: bool) {
+fn cc0_street_concrete(f: ptr<function, StTap>, p: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, world: vec3<f32>, px: vec3f, py: vec3f, cls: u32, mean: vec3<f32>, mean_rough: f32, mean_ao: f32, tint: vec3<f32>, run_walk: bool) {
     let kerb = cls == SC_KERB_FACE || cls == SC_KERB_TOP;
     var la = select(CC0_L_DIRTY_CONCRETE, CC0_L_CONCRETE_FLOOR_WORN_001, kerb);
     // A plaza laid in the street's footway layer (plaza-paving.js; not a run's
@@ -4010,7 +4107,7 @@ fn cc0_street_concrete(f: ptr<function, StTap>, p: vec2<f32>, gx: vec2<f32>, gy:
         return;
     }
     let ia = cc0_linv(la);
-    let t = cc0_tap(p * ia, gx * ia, gy * ia, la);
+    let t = cc0_view_tap(p * ia, gx * ia, gy * ia, la, cc0_scan_view(world, px, py, la));
     var alb = t.alb.rgb / max(cc0_lmean(la).rgb, vec3<f32>(1e-3));
     var rough = t.rough / max(cc0_lmisc(la).x, 0.05);
     var ao = t.ao / max(cc0_lmisc(la).y, 0.05);
@@ -4079,7 +4176,7 @@ fn cc0_street_concrete(f: ptr<function, StTap>, p: vec2<f32>, gx: vec2<f32>, gy:
 
 // The carriageway: cracked asphalt over the JS set under a slow field, more
 // along the kerb, the cracks (low relief) showing first.
-fn cc0_street_asphalt(f: ptr<function, StTap>, p: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, world: vec3<f32>, kerb: f32, mean: vec3<f32>, mean_rough: f32, mean_ao: f32) {
+fn cc0_street_asphalt(f: ptr<function, StTap>, p: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, world: vec3<f32>, px: vec3f, py: vec3f, kerb: f32, mean: vec3<f32>, mean_rough: f32, mean_ao: f32) {
     if (cc0_on(CC0_RUN_TILING) && length(frame.cam_pos.xyz - world) < CC0_EXTRA_FAR * 0.5) {
         // Surface imperfections: the mottled-dirt scan over the carriageway at
         // a few metres, binder-rich and dusty areas inside each lane's tone.
@@ -4105,7 +4202,7 @@ fn cc0_street_asphalt(f: ptr<function, StTap>, p: vec2<f32>, gx: vec2<f32>, gy: 
     let lc = CC0_L_ASPHALT_04;
 // sf:end
     let ic = cc0_linv(lc);
-    let t = cc0_tap(p * ic + 0.43, gx * ic, gy * ic, lc);
+    let t = cc0_view_tap(p * ic + 0.43, gx * ic, gy * ic, lc, cc0_scan_view(world, px, py, lc));
     let w = clamp((m - 0.6) * 5.0 + (0.55 - t.h) * 1.6, 0.0, 1.0);
     (*f).albedo = mix((*f).albedo, t.alb.rgb / max(cc0_lmean(lc).rgb, vec3<f32>(1e-3)) * mean, w);
     (*f).rough = mix((*f).rough, t.rough / max(cc0_lmisc(lc).x, 0.05) * mean_rough, w);
@@ -4176,14 +4273,19 @@ fn cc0_unturn_tn(n: vec2<f32>) -> vec2<f32> {
 
 // sf:STREET_ASPHALT_4K&ASPHALT_CRACKS+
 // (`--no-street-asphalt-4k` off, `asphalt_04` loaded: the play look's set A) the carriageway's base scan
-fn cc0_street_asphalt_base(f: ptr<function, StTap>, p: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, world: vec3<f32>, mean: vec3<f32>, mean_rough: f32, mean_ao: f32) {
+fn cc0_street_asphalt_base(f: ptr<function, StTap>, p: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, world: vec3<f32>, px: vec3f, py: vec3f, mean: vec3<f32>, mean_rough: f32, mean_ao: f32) {
     let l = CC0_L_ASPHALT_04;
     let inv = cc0_linv(l);
-    let a = cc0_tap(p * inv, gx * inv, gy * inv, l);
-    let b = cc0_tap(cc0_turn(p * inv) + 0.37, cc0_turn(gx * inv), cc0_turn(gy * inv), l);
+    let view = cc0_scan_view(world, px, py, l);
+    let vis_in = cc0_visibility();
+    let a = cc0_view_tap(p * inv, gx * inv, gy * inv, l, view);
+    let vis_a = cc0_visibility();
+    cc0_set_visibility(vis_in);
+    let b = cc0_view_tap(cc0_turn(p * inv) + 0.37, cc0_turn(gx * inv), cc0_turn(gy * inv), l, view);
     let wm = st_noise(world.xz / CC0_ASPHALT_BASE_FIELD_M + 3.9);
     let w = clamp((wm - 0.5) * CC0_ASPHALT_BASE_FIELD_GAIN + (b.h - a.h) * CC0_ASPHALT_BASE_HEIGHT_GAIN + 0.5, 0.0, 1.0);
     let m = cc0_lmisc(l);
+    cc0_set_visibility(mix(vis_a, cc0_visibility(), w));
     let ratio = mix(a.alb.rgb, b.alb.rgb, w) / max(cc0_lmean(l).rgb, vec3<f32>(1e-3));
     (*f).albedo = max(vec3<f32>(1.0) + (ratio - vec3<f32>(1.0)) * CC0_ASPHALT_BASE_CONTRAST, vec3<f32>(0.0)) * mean;
     (*f).rough = mix(a.rough, b.rough, w) / max(m.x, 0.05) * mean_rough;
