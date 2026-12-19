@@ -334,7 +334,9 @@ Remote movement is a local navigation session. City traffic, dynamic
 water, ray-traced lighting, driving and networked avatar travel remain
 limited to the SF scene.
 `--no-planet` or `--no-fly-mode` disables it. `--no-planet-cache` skips
-planetary disk caching.
+planetary disk caching. The
+[combined integration checklist](../Docs/COMBINED-INTEGRATION-CHECKLIST.md)
+covers the Lumen history reset and supervised SF return checks.
 
 `--planet-package <file.json>` mounts a local region. For version 1 supply
 `source`, `attribution`, `license`, `version` and a `placements` array.
