@@ -54,6 +54,43 @@ enum Route {
     Uv0,
 }
 
+/// True only for materials whose fragments always participate in opaque
+/// depth. glTF base-color maps carry their own alpha mode in the extension
+/// rows, independently of the parent flags and base color factor.
+pub fn opaque_material(
+    rows: &[crate::authored::GpuMaterial],
+    id: usize,
+) -> Result<bool, &'static str> {
+    let m = rows.get(id).ok_or("material outside active table")?;
+    if m.flags & (F_BLEND | F_ALPHA_MASK | F_GLASS | F_THIN_GLASS | F_HOUSE_SPECIAL) != 0
+        || m.base[3] != 1.
+    {
+        return Ok(false);
+    }
+    if m.emissive[3] >= 0. {
+        return Ok(true);
+    }
+    let link = -m.emissive[3];
+    if link.fract() != 0. || link as usize >= rows.len().saturating_sub(1) {
+        return Err("incomplete glTF material link");
+    }
+    let record = link as usize;
+    let n = usize::try_from(-1i64 - i64::from(rows[record].layer))
+        .map_err(|_| "invalid glTF map count")?;
+    let descriptors = rows[record + 1..].get(..n).ok_or("incomplete glTF map descriptors")?;
+    // pbr_core in gltf_maps.wgsl discards masked samples, and uses the
+    // sampled alpha for blend. Only -2 is the opaque base color mode.
+    Ok(descriptors.iter().all(|d| d.emissive[3] != 14. || d.rough_flatten == -2.))
+}
+
+/// Moving escalator vertices are reposed by draw.wgsl after the static
+/// hierarchy was built. Their authored bounds cannot cull that motion.
+pub(super) fn moves_in_shader(kind: u32, v: &Vertex) -> bool {
+    let tag = (v.normal >> 24) as i8;
+    (kind == ObjectKind::Model as u32 && tag == 26)
+        || (kind == ObjectKind::Landmark as u32 && tag == crate::escalators::ESC_TAG_BYTE)
+}
+
 fn route(
     p: &Primitive,
     o: &GpuObject,
@@ -105,22 +142,12 @@ fn route(
         .material
         .checked_add(offset)
         .ok_or("material index overflow")? as usize;
-    let m = materials
-        .gpu
-        .get(id)
-        .ok_or("material outside active table")?;
-    if m.flags & (F_BLEND | F_ALPHA_MASK | F_GLASS | F_THIN_GLASS | F_HOUSE_SPECIAL) != 0
-        || m.base[3] != 1.0
-    {
+    if !opaque_material(&materials.gpu, id)? {
         return Ok(Route::Ordinary);
     }
+    let m = &materials.gpu[id];
     let mut mapped = model && m.flags & F_UV0_MAPS != 0;
     if model && materials.gltf_materials && m.emissive[3] < 0.0 {
-        // uses_gltf_uv0 expects the extension record and its successor.
-        let link = -m.emissive[3];
-        if link.fract() != 0.0 || link as usize >= materials.gpu.len().saturating_sub(1) {
-            return Err("incomplete glTF material link");
-        }
         mapped |= materials.uses_gltf_uv0(id);
     }
     if (0..3).any(|i| !o.min[i].is_finite() || !o.max[i].is_finite() || o.min[i] > o.max[i]) {
@@ -128,7 +155,7 @@ fn route(
     }
     for &i in indices {
         let v = vertex(i)?;
-        if kit && v.color >> 24 != offset {
+        if moves_in_shader(kind, v) || (kit && v.color >> 24 != offset) {
             return Ok(Route::Ordinary);
         }
         if (0..3).any(|axis| !(o.min[axis]..=o.max[axis]).contains(&v.pos[axis])) {
@@ -361,6 +388,42 @@ mod tests {
         assert_eq!(validate(&v, &i, &o, &t, &parts).unwrap().uv0_objects, [1]);
         v[0].color = 0x7c00_0001;
         assert_eq!(validate(&v, &i, &o, &t, &parts).unwrap().object_ids, [0]);
+    }
+
+    #[test]
+    fn animated_step_tags_stay_in_the_ordinary_draw_even_with_negative_base() {
+        let (mut v, i, mut o, t) = mesh();
+        let p = [primitive(1, "step")];
+        for (kind, tag) in [(ObjectKind::Model, 26), (ObjectKind::Landmark, 77)] {
+            o[1].kind = kind as u32;
+            v[3].normal = tag << 24;
+            assert!(validate(&v, &i, &o, &t, &p).unwrap().object_ids.is_empty());
+            v[3].normal = 0;
+            assert_eq!(validate(&v, &i, &o, &t, &p).unwrap().object_ids, [1]);
+        }
+    }
+
+    #[test]
+    fn extension_mask_cannot_occlude_an_opaque_object_behind_it() {
+        let (v, i, o, mut t) = mesh();
+        let parts = [primitive(0, "back"), primitive(1, "front")];
+        t.gltf_materials = true;
+        t.gpu[1].flags = 0;
+        t.gpu[1].emissive[3] = -2.;
+        t.gpu.extend([GpuMaterial::vertex_colour(); 3]);
+        t.gpu[2].layer = -3;
+        t.gpu[3].emissive[3] = 16.;
+        t.gpu[4].emissive[3] = 14.;
+        for cutoff in [0., 0.5, 1., -1., f32::NAN] {
+            t.gpu[4].rough_flatten = cutoff;
+            assert_eq!(validate(&v, &i, &o, &t, &parts).unwrap().object_ids, [0]);
+        }
+        t.gpu[4].rough_flatten = -2.;
+        assert_eq!(validate(&v, &i, &o, &t, &parts).unwrap().object_ids, [0, 1]);
+        for invalid in [-4, i32::MIN, 0, i32::MAX] {
+            t.gpu[2].layer = invalid;
+            assert!(validate(&v, &i, &o, &t, &parts).is_err());
+        }
     }
 
     #[test]

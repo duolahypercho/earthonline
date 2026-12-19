@@ -1092,7 +1092,13 @@ pub fn cook_nanite_cached(
     cache_dir: Option<&Path>,
     uv0_objects: &[u32],
 ) -> Result<Cooked> {
-    cook_rigid(vertices, indices, objects, object_ids, cache_dir, uv0_objects, true, true)
+    let rigid: Vec<_> = select(vertices, indices, objects, object_ids)
+        .into_iter()
+        .filter(|part| !part.indices.iter().any(|&index|
+            submission::moves_in_shader(part.object.object_kind(), &part.vertex(index))))
+        .map(|part| part.id)
+        .collect();
+    cook_rigid(vertices, indices, objects, &rigid, cache_dir, uv0_objects, true, true)
 }
 
 #[allow(clippy::too_many_arguments)]

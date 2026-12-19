@@ -120,7 +120,7 @@ pub fn prepare(
     let eye = crate::bench::shots::first_camera(world, args, 1.0)?
         .map_or_else(crate::bench::spawn, |c| [c.eye.x, c.eye.z]);
     let s = &world.scene;
-    let ids = candidates(&s.objects, eye);
+    let mut ids = candidates(&s.objects, eye);
     let dir = crate::cache_dir(args)
         .filter(|_| crate::last_switch("cluster-cache") != Some(false))
         .map(|p| p.join("geometry"));
@@ -135,6 +135,17 @@ pub fn prepare(
         );
     let mut cooked = if nanite_pages && shared {
         let materials = &world.authored.materials;
+        if nanite_lod {
+            // Alpha-test descriptors can override an otherwise opaque parent.
+            // Leave these primitives entirely in their original raster path.
+            ids.retain(|&id| {
+                let o = &s.objects[id as usize];
+                o.kind == o.object_kind()
+                    && cluster_geometry::submission::opaque_material(
+                        &materials.gpu, o.material as usize,
+                    ).unwrap_or(false)
+            });
+        }
         let mapped: Vec<_> = ids
             .iter()
             .copied()
