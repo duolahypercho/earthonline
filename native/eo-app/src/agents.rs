@@ -3271,7 +3271,10 @@ impl LibraryRecipe {
     fn load(&self, replaced: &std::collections::BTreeMap<String, std::path::PathBuf>, footprints: Option<&Arc<FootprintSlot>>) -> Result<Loaded> {
         // (`--people-contact`) the people's contact anchors, made at load (never cached);
         // (`--people-capsules`) their body capsules in their place.
-        Library::load_replacing(&self.repo, self.cache.as_deref(), &self.people, self.cook, replaced).and_then(|mut lib| {
+        let (rail, road): (std::collections::BTreeMap<_, _>, std::collections::BTreeMap<_, _>) =
+            replaced.clone().into_iter().partition(|(path, _)| eo_agents::rail::is_fleet_file(path));
+        anyhow::ensure!(rail.is_empty() || crate::trains::enabled(), "train replacements require a loaded --subway --trains scene");
+        Library::load_replacing(&self.repo, self.cache.as_deref(), &self.people, self.cook, &road).and_then(|mut lib| {
             if let Some(seed) = self.opts.npc.human_generator {
                 let preset = self.player_spec.as_deref().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
                 if let Some(&model) = lib.meta.people_models.get(preset) {
@@ -3280,6 +3283,10 @@ impl LibraryRecipe {
                 lib.generator = Some(eo_agents::wardrobe::Generator::new(seed));
                 eprintln!("startup: human generator {} {:.1} ms, {} original models, seed {seed}",
                     if lib.from_cache { "warm" } else { "cold" }, lib.load_ms, lib.meta.people_models.len());
+            }
+            if self.player_spec.is_none() && self.test_character.is_none()
+                && lib.generator.is_none() && crate::last_switch("rail-jacket") == Some(true) {
+                crate::trains::select_jacket(&mut lib);
             }
             let traffic_models = TrafficModels::load(&lib)?;
             let report = match scale_report_from_library(&lib, &traffic_models.catalog) {
@@ -3331,7 +3338,7 @@ impl LibraryRecipe {
                 let _ = lib.install_player_live_rig();
             }
             let trains = if crate::trains::enabled() {
-                Some(crate::trains::Network::load(&mut lib, &self.repo, self.cache.as_deref(), self.rail_ground.clone())?)
+                Some(crate::trains::Network::load(&mut lib, &self.repo, self.cache.as_deref(), self.rail_ground.clone(), &rail)?)
             } else { None };
             Ok((lib, traffic_models, issue, trains))
         })
@@ -4355,6 +4362,12 @@ impl AgentRuntime {
         self.feed.is_none() || self.feed_taken >= self.feed_posted
     }
 
+    /// The previous visible car sample. The on-foot update runs before
+    /// pump, so both camera and car must pin this instant for the frame.
+    pub(crate) fn rail_time(&self) -> f64 {
+        self.interp.clock().unwrap_or(self.sim_time)
+    }
+
     /// Once a frame on the render thread, before `Renderer::update`.
     pub fn pump(&mut self, ctx: &GpuContext, renderer: &Renderer, focus: [f64; 3], dt: f64) -> AgentFrameStats {
         let t0 = Instant::now();
@@ -4385,6 +4398,9 @@ impl AgentRuntime {
                             }
                             if let Some(a) = renderer.agents.get() {
                                 self.dress_gpu(a);
+                                if let Some(network) = &self.trains {
+                                    network.install_station_lighting(&lib, &ctx.queue, renderer);
+                                }
                             }
                             self.lib_ready_ms = Some(self.started.elapsed().as_secs_f64() * 1e3);
                             self.traffic_models = Some(traffic_models);
@@ -4600,9 +4616,10 @@ impl AgentRuntime {
                 // Keep riders on the rendered car between simulation frames. The train
                 // supplies transforms, the resident feed owns identities and animation.
                 let mut rail = Vec::new();
+                let rail_time = self.rail_view_time.unwrap_or(pose_time);
                 if let (Some(network),Some(map)) = (self.trains.as_mut(), &self.walk_map) {
                     let anchors = std::cell::RefCell::new(Vec::new());
-                    network.append_with_riders(focus, self.rail_view_time.unwrap_or(pose_time), &mut rail,
+                    network.append_with_riders(focus, rail_time, &mut rail,
                         self.lib.as_deref().filter(|_| !self.hide_people), Some(&anchors));
                     let mut anchors = anchors.into_inner();
                     if !anchors.is_empty() || !self.rail_anchors.is_empty() {
@@ -4657,7 +4674,7 @@ impl AgentRuntime {
                             body.steer = anchor.lighting;
                             if let Some(lib) = self.lib.as_deref()
                                 && let Some(family) = eo_agents::feed::visit_motion(action.pose)
-                                && let Some(phone) = eo_agents::feed::person_held_phone_instance(lib,body,family) {
+                                && let Some(phone) = crate::trains::pose_rider(lib, body, family, key as u32, rail_time) {
                                 rail.push(phone);
                             }
                         }
@@ -5601,6 +5618,10 @@ pub struct PlayerVisual {
     pub rig_state: eo_agents::player_rig::PlayerRigState,
     /// Active house interaction animation overlay (door handle, garage wall button, light switch, sofa seat).
     pub house_action: eo_agents::player_rig::PlayerActionPose,
+    /// A pole belongs to the car frame. Resolve its current world point once
+    /// per submitted pose, including render frames between simulation ticks.
+    pub rail_grip: Option<(Vec3, f32)>,
+    rail_cabin: Option<crate::trains::passenger::RiderFloor>,
     /// Exact physical visual stair tread frame around the player (populated by `KitDoors`).
     pub stair_treads: Option<eo_agents::player_rig::StairTreadFrame>,
     /// Local player emote / lounging pose (shown in both offline `--play` and online `--connect`).
@@ -5916,10 +5937,8 @@ impl PlayerVisual {
         };
         let scale = if let Some(d) = self.dna.as_ref() {
             lib.meta.model_scale(d.model) as f32 * d.height_scale
-        } else if lib.generator.is_some() {
-            lib.meta.model_scale(lib.meta.player_model) as f32
         } else {
-            lib.meta.person_scale(0) as f32
+            lib.meta.model_scale(lib.meta.player_model) as f32
         };
         let idle_pose = lib
             .models
@@ -5949,16 +5968,20 @@ impl PlayerVisual {
                 );
                 eo_agents::cmu_retarget::core_pose_from_bip(&bip)
             });
-        let (pose, _diag) = self.hero_loco.step(
+        // On a moving floor infer velocity and foot plants from local travel.
+        // The controller's world momentum is cleared on a supported step.
+        let (feet, heading) = self.rail_cabin.map_or((f, 0.), |car| car.gait_position(player));
+        let on_land = self.rail_cabin.is_none();
+        let (mut pose, _diag) = self.hero_loco.step(
             &hl.db,
             target_bind,
             &eo_agents::hero_locomotion::HeroLocoInput {
-                pos: glam::Vec3::new(f.x as f32, f.y as f32, f.z as f32),
-                yaw: player.facing_yaw as f32,
-                look_yaw: Some(player.yaw as f32),
-                vel_xz: Some([player.momentum.vx as f32, player.momentum.vz as f32]),
-                accel_xz: Some([player.momentum.ax as f32, player.momentum.az as f32]),
-                plant_yaw: player.momentum.plant_yaw.map(|y| y as f32),
+                pos: feet.as_vec3(),
+                yaw: (player.facing_yaw - heading) as f32,
+                look_yaw: Some((player.yaw - heading) as f32),
+                vel_xz: on_land.then_some([player.momentum.vx as f32, player.momentum.vz as f32]),
+                accel_xz: on_land.then_some([player.momentum.ax as f32, player.momentum.az as f32]),
+                plant_yaw: player.momentum.plant_yaw.filter(|_| on_land).map(|y| y as f32),
                 sprint_blend: player.sprint as f32,
                 speed: player.ground_speed as f32,
                 dt: dt as f32,
@@ -5969,8 +5992,14 @@ impl PlayerVisual {
                 idle_pose,
                 pelvis_y_scale,
             },
-            |wx, wz| cw.surface_beside(f, wx, wz),
+            |wx, wz| if on_land { cw.surface_beside(f, wx, wz) } else { feet.y },
         );
+        if let Some((target, weight)) = self.rail_grip {
+            let inv = glam::Quat::from_rotation_y(-player.facing_yaw as f32);
+            let local = (inv * (target - f.as_vec3())) / scale.max(0.01);
+            eo_agents::player_rig::apply_reach_ik(&mut pose, target_bind, local, weight,
+                eo_agents::player_rig::ReachKind::RailPole);
+        }
         if eo_agents::motion::player_stance() {
             let walking = player.ground_speed > 0.45 && player.character.grounded;
             if walking && !self.loco.stance_walking {
@@ -5999,6 +6028,33 @@ impl PlayerVisual {
         })
     }
 
+    pub(crate) fn set_rail_passenger(&mut self, journey: &crate::trains::passenger::Journey) {
+        let floor = journey.rider_floor();
+        // A station and a carriage have different coordinate origins. Preserve
+        // the stride phase, but discard velocity and foot locks across a transfer.
+        let changed = match (self.rail_cabin, floor) {
+            (None, None) => false,
+            (Some(a), Some(b)) => !a.same_car(b),
+            _ => true,
+        };
+        if changed {
+            self.loco.reset();
+            self.loco.seed_phase(self.phase);
+            self.hero_loco.reset();
+            self.hero_loco_active = false;
+            self.rig_state.reset();
+        }
+        self.rail_cabin = floor;
+        self.rail_grip = journey.rail_grip();
+    }
+
+    pub fn stature(&self, lib: &Library) -> f64 {
+        if let Some(test) = &lib.test_player { return f64::from(test.height); }
+        let model = self.dna.map_or(lib.meta.player_model, |d| d.model);
+        let index = lib.meta.people_models.iter().position(|&model_id| model == model_id).unwrap_or(0);
+        lib.meta.drawn_height(index) * f64::from(self.dna.map_or(1., |d| d.height_scale))
+    }
+
     pub fn instances(&mut self, lib: &Library, player: &eo_player::Player, cw: &eo_player::world::CollisionWorld, body_visible: bool, dt: f64, out: &mut Vec<GpuAgent>) {
         self.instances_with_door(lib, player, cw, body_visible, dt, out, None);
     }
@@ -6023,7 +6079,7 @@ impl PlayerVisual {
             }
         }
         self.step_lounge_blend(dt);
-        let height = lib.meta.drawn_height(0);
+        let height = self.stature(lib);
         self.phase = eo_agents::gait::advance_phase(self.phase, player.ground_speed, dt, height);
         let mut drawn = None;
         if player.mode == Mode::OnFoot && body_visible {
@@ -6037,11 +6093,12 @@ impl PlayerVisual {
             } else if use_hero_loco {
                 self.eval_hero_locomotion(lib, player, cw, dt)
             } else if (lib.meta.motion.realistic_gait || lib.meta.motion.npc_hero_gait) && lib.meta.motion.styled() {
+                let (feet, heading) = self.rail_cabin.map_or((f, 0.), |car| car.gait_position(player));
                 let b = eo_agents::feed::player_body_loco(
                     lib,
                     &mut self.loco,
-                    [f.x, f.y, f.z],
-                    player.facing_yaw,
+                    feet.to_array(),
+                    player.facing_yaw - heading,
                     if held { 0.0 } else { player.ground_speed },
                     player.character.crouched,
                     !player.character.grounded,
@@ -6051,6 +6108,12 @@ impl PlayerVisual {
                 self.phase = self.loco.phase;
                 // (`--player-dna`) the identity's model and height on the gait path too.
                 b.map(|mut b| {
+                    if self.rail_cabin.is_some() {
+                        // Preserve the gait's lean, then return to the world for rendering.
+                        b.pos = f.as_vec3().to_array();
+                        b.rot = (glam::Quat::from_rotation_y(heading as f32)
+                            * glam::Quat::from_array(b.rot)).to_array();
+                    }
                     if let Some(d) = self.dna.as_ref() {
                         b.model = d.model;
                         b.scale = lib.meta.model_scale(d.model) as f32 * d.height_scale;
@@ -6063,22 +6126,27 @@ impl PlayerVisual {
             if let Some(mut b) = body {
                 // (`--subway`) the platform bench's sit, seated and stand poses on whichever body was built.
                 if self.bench_pose != crate::subway_life::PlayerBenchPose::None {
-                    let (pose, prog) = match self.bench_pose {
+                    let (pose, prog, seated) = match self.bench_pose {
                         crate::subway_life::PlayerBenchPose::SittingDown { progress } => {
-                            (crate::subway_life::SubwayPose::SitDown, Some(progress))
+                            (crate::subway_life::SubwayPose::SitDown, Some(progress), progress)
                         }
                         crate::subway_life::PlayerBenchPose::Seated => {
-                            (crate::subway_life::SubwayPose::SitBench, None)
+                            (crate::subway_life::SubwayPose::SitBench, None, 1.)
                         }
                         crate::subway_life::PlayerBenchPose::StandingUp { progress } => {
-                            (crate::subway_life::SubwayPose::StandUp, Some(progress))
+                            (crate::subway_life::SubwayPose::StandUp, Some(progress), 1. - progress)
                         }
                         crate::subway_life::PlayerBenchPose::None => unreachable!(),
                     };
                     crate::subway_life::apply_pose_to_agent(lib, &mut b, pose, "player-self", self.time, 0.0, prog);
                     // no gait blend weight over the pose (`--people-gait` encodes one in `steer`; 0 on the default path).
                     b.steer = 0.0;
-                    b.rot = glam::Quat::from_rotation_y(player.facing_yaw as f32).to_array();
+                    // The seat pitches with the carriage on grades. Ease
+                    // back to an upright walking pose while standing up.
+                    let upright = glam::Quat::from_rotation_y(player.facing_yaw as f32);
+                    b.rot = self.rail_cabin.map_or(upright, |car| {
+                        upright.slerp(car.seated_rotation(player.facing_yaw), seated)
+                    }).to_array();
                 } else if self.emote != Emote::None
                     && let Some(family) = eo_agents::remote::emote_family(self.emote as u8)
                     && let Some((slot, lp)) = lib.meta.motion.pick_loop(family, "player-self")
@@ -6110,6 +6178,7 @@ impl PlayerVisual {
                     let fwd = glam::DVec3::new(player.facing_yaw.sin(), 0.0, player.facing_yaw.cos());
                     let left = glam::DVec3::new(player.facing_yaw.cos(), 0.0, -player.facing_yaw.sin());
                     let sample_ground = |p: glam::DVec3| -> Option<f32> {
+                        if self.rail_cabin.is_some() { return Some(f.y as f32); }
                         cw.raycast(
                             glam::DVec3::new(p.x, f.y + 0.72, p.z),
                             glam::DVec3::NEG_Y,
@@ -6162,15 +6231,32 @@ impl PlayerVisual {
                         right_foot_y,
                         tread_frame,
                         handrail_side,
-                        action: self.house_action,
+                        action: self.rail_grip.map_or(self.house_action, |(world_target, progress)|
+                            eo_agents::player_rig::PlayerActionPose::Reach {
+                                world_target, progress, kind: eo_agents::player_rig::ReachKind::RailPole
+                            }),
                     };
                     if let Some(live_model) = self.rig_state.evaluate(lib, &rig_in, &mut self.hero_rows) {
+                        if self.rail_grip.is_some() {
+                            // Rail IK solved the world contact in this upright frame.
+                            b.rot = glam::Quat::from_rotation_y(yaw_f).to_array();
+                        }
                         b.model = live_model;
                         b.clip = 0;
                         b.clip_phase = 0.0;
                         b.speed = 0.0;
                         b.steer = 0.0;
                     }
+                }
+                if self.dna.is_none() && lib.generator.is_none()
+                    && lib.meta.model_names.get(lib.meta.player_model as usize)
+                        .is_some_and(|id| id == crate::trains::JACKET_AVATAR) {
+                    // Only the selected player wears the ochre dye. The
+                    // shared avatar atlas and all NPC identities stay intact.
+                    b.color = u32::from_le_bytes([140, 88, 40, 255]);
+                }
+                if self.rail_cabin.is_some() {
+                    b.flags |= eo_agents::AGENT_RAIL_RIDER;
                 }
                 out.push(b);
                 drawn = Some(([f.x, f.y, f.z], height));

@@ -1422,6 +1422,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--ferry-interior" | "--no-ferry-interior" => if !play_look { eo_landmarks::features::set_ferry_interior(s == "--ferry-interior"); }, // walkable 200 m Ferry Building Great Nave interior, vaulted skylight trusses, 2F 1898 marble mosaic & artisan stalls
             "--corridor-plaza-arch" | "--no-corridor-plaza-arch" => if !play_look { eo_landmarks::features::set_corridor_plaza_arch(s == "--corridor-plaza-arch"); }, // Harry Bridges Plaza beacon towers, granite slabs, spherical bollards, guide rails, pylons, benches & hatches
             "--bus-sign" => *BUS_SIGN_ROUTE.lock().unwrap_or_else(|e| e.into_inner()) = Some(BUS_SIGN_DEFAULT_ROUTE.to_string()), // the bus's destination sign as an LED matrix with a feed route (opt-in; off: the model's lettering, as before)
+            "--rail-schedule" => { let _ = val()?; }
             "--bus-sign-route" => *BUS_SIGN_ROUTE.lock().unwrap_or_else(|e| e.into_inner()) = Some(val()?), // (`--bus-sign` with this route_short_name)
             "--no-bus-sign" => *BUS_SIGN_ROUTE.lock().unwrap_or_else(|e| e.into_inner()) = None,
             "--muni-livery" | "--no-muni-livery" => eo_render::agents::set_muni_livery(s == "--muni-livery"), // the city bus in the measured Muni livery (opt-in; off: its paint, as before)
@@ -2096,6 +2097,16 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --foliage-velocity   Reproject swaying foliage in TAA while keeping camera-only blur (--no-foliage-velocity restores the default)\n\
     --car-rt             Ray-traced reflections on near cars' paint lacquer, glass & chrome (on in --play/--play-look with --car-rt-maps; opt-in in quality tiers; --no-car-rt: off)\n\
     --bus-sign           The city bus's front destination sign as a 16 x 160 LED matrix showing the photographed bus's route (49) from the Muni feed (opt-in; off: the model's own lettering, as before)\n\
+    --rail-platform LINE:DIR:STOP    Start on a platform, e.g. 'BART:0:16th St Mission'\n\
+    --board-train LINE    Start play on foot aboard BART, J, K, L, M, N, T or Caltrain\n\
+    --no-rail-walk        Disable physical boarding and seat interactions\n\
+    --rail-cinema         Train lighting, shoulder camera, pole grip and seated commuters\n\
+    --no-rail-rt          Skip passenger reflection rays on capable Metal devices\n\
+    --no-rail-shoulder    Keep the centered camera inside railway cars\n\
+    --no-rail-grip        Disable the standing reach near grab poles\n\
+    --rail-jacket         Use the jacketed passenger from the installed cast at startup\n\
+    --no-rail-commuters   Keep the original seating distribution\n\
+    --rail-schedule DATE@HH:MM   Local operator schedules, YYYYMMDD and SF time\n\
     --bus-sign-route R   --bus-sign with the feed route whose route_short_name is R\n\
     --muni-livery        The city bus in the Muni livery measured on a real Muni bus: silver with red bands (opt-in; off: the bus's own paint, as before)\n\
     --car-rt-maps        With --car-rt: near cars' paint, glass & bare metal sample each car's traced octahedral map with zero fragment rays (on in --play/--play-look; --no-car-rt-maps: per-pixel --car-rt)\n\
@@ -2225,7 +2236,8 @@ Display, world, capture, streaming & hardware:\n\
     crate::quality::apply_light_field(raw, &mut a);
     // (`--rt-gi`, `--rt-reflect`, `--path-trace`, `--realtime-pt`, `--glass-rt`, `--rt-shadows`, `--radiance-cache`, `--restir-di`) the device asks for ray queries.
     let rt_pt_any = a.look.lighting.path_trace || a.look.lighting.pt_restir_di || a.look.lighting.sharc || a.look.lighting.restir_gi || a.look.lighting.pt_specular || a.look.lighting.pt_reference;
-    eo_render::rt_scene::set_wanted(a.look.lighting.rt_gi || a.look.lighting.rt_reflect || rt_pt_any || a.look.glass_rt || a.look.rt_shadows || a.look.radiance_cache || a.look.restir_di);
+    trains::cinema_look(raw, &mut a.look);
+    eo_render::rt_scene::set_wanted(a.look.rail_rt || a.look.lighting.rt_gi || a.look.lighting.rt_reflect || rt_pt_any || a.look.glass_rt || a.look.rt_shadows || a.look.radiance_cache || a.look.restir_di);
     // (`--rt-canopy` / `--no-rt-canopy`, `--rt-underground` / `--no-rt-underground`, `--rt-emissive-bounce` / `--no-rt-emissive-bounce`) on with GI/PT unless kill-switched; off by default.
     eo_render::rt_scene::set_rt_canopy(eo_render::rt_scene::rt_canopy_last_given(raw).unwrap_or(a.look.radiance_cache || rt_pt_any));
     eo_render::rt_scene::set_rt_underground(eo_render::rt_scene::rt_underground_last_given(raw).unwrap_or(a.look.radiance_cache || rt_pt_any));
@@ -2233,7 +2245,7 @@ Display, world, capture, streaming & hardware:\n\
     // (`--shade-fix`, off by default; bundled with `--photoreal` unless `--no-shade-fix`) before any pipeline or the traced prop library is made.
     eo_render::shade_fix::set_enabled(quality::photoreal_shade_fix(raw, a.look.photoreal));
     // (`--rt-scene-match`, off by default) before the traced scene or the agents are made.
-    eo_render::rt_match::set_from_args(raw);
+    eo_render::rt_match::set_enabled(eo_render::rt_match::last_given(raw).unwrap_or(a.look.rail_rt));
     // (`--lawn-mix`, `--lawn-kinds`, `--lawn-photoreal`, `--foliage-photoreal`; off by default on medium, enabled by `--play-look` via PlayGlobals)
     eo_render::lawn_blades::sward::set_lawn_mix_from_args(raw);
     eo_render::lawn_blades::sward::set_lawn_kinds_from_args(raw);
@@ -2432,6 +2444,13 @@ pub(crate) const SUBWAY_SWITCHES: &[&str] = &[
     "--rail-information", "--no-rail-information",
     "--rail-glazing", "--no-rail-glazing",
     "--rail-gestures", "--no-rail-gestures",
+    "--rail-walk", "--no-rail-walk",
+    "--rail-cinema", "--no-rail-cinema",
+    "--rail-rt", "--no-rail-rt",
+    "--rail-shoulder", "--no-rail-shoulder",
+    "--rail-grip", "--no-rail-grip",
+    "--rail-commuters", "--no-rail-commuters",
+    "--rail-jacket", "--no-rail-jacket",
     "--subway",
     "--no-subway",
     "--subway-art",

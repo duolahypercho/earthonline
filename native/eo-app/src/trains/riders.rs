@@ -1,8 +1,11 @@
 //! A trip owns its occupants. A visible section of platform owns its
 //! waiting area. Both sample the same display time as the train doors.
 use super::{Cell, GpuAgent, Library, Line, PlatformFit, Quat, Vec3, geo};
+use super::{State, passenger::Ticket};
 use crate::subway_life;
 use eo_agents::{CLIP_IDLE, feed::person_held_phone_instance, motion::Family};
+use eo_player::rail::Seat;
+use glam::DVec3;
 use std::f32::consts::{FRAC_PI_2, PI};
 
 // AG_PERSON uses positive steer for explicit motion blends. The negative
@@ -59,6 +62,8 @@ struct Place {
 
 pub(super) struct Roster {
     cast: Vec<Actor>,
+    bart: Option<BartBay>,
+    phones: bool,
     embarcadero: Vec<Place>,
     nearby: Vec<Place>,
     exchanges: Vec<Exchange>,
@@ -69,10 +74,8 @@ pub(super) struct Roster {
 // Read the scheduled calls once. Looking up the current stop from absolute
 // display time keeps reactions identical on a seek, a still or a camera cut.
 struct StopTimes {
-    calls: Vec<(f64, f32)>,
-    dwell: f64,
-    offset: f64,
-    interval: f64,
+    service: eo_sim::rail::Service,
+    sides: Vec<f32>,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -88,33 +91,24 @@ struct Ride {
 impl StopTimes {
     fn new(service: &eo_sim::rail::Service, side: impl Fn(usize) -> f32) -> Self {
         Self {
-            calls: service
-                .calls
-                .iter()
-                .enumerate()
-                .map(|(i, c)| (c.arrival, side(i)))
-                .collect(),
-            dwell: service.duration() - service.calls.last().unwrap().arrival,
-            offset: service.offset,
-            interval: service.interval,
+            service: service.clone(),
+            sides: (0..service.calls.len()).map(side).collect(),
         }
     }
 
     fn ride(&self, time: f64, trip: i64, travel: f32) -> Ride {
-        let elapsed = time + self.offset - trip as f64 * self.interval;
-        let i = self
-            .calls
-            .partition_point(|&(arrival, _)| arrival + self.dwell + 4. < elapsed);
-        let Some(&(arrival, side)) = self.calls.get(i) else {
+        let Some((i, arrival, departure, arriving, departing)) =
+            self.service.passenger_cue(time, trip)
+        else {
             return Ride::default();
         };
         Ride {
-            since: (elapsed - arrival) as f32,
-            until: (arrival + self.dwell - elapsed) as f32,
-            side: side * travel,
+            since: (time - arrival) as f32,
+            until: (departure - time) as f32,
+            side: self.sides[i] * travel,
             travel,
-            arriving: i > 0,
-            departing: i + 1 < self.calls.len(),
+            arriving,
+            departing,
         }
     }
 }
@@ -208,6 +202,7 @@ fn waiting_action(action: Activity, key: u32) -> Activity {
 /// of completed transfers, so both actors survive camera cuts and seeks.
 #[derive(Clone, Copy)]
 pub(super) struct Exchange {
+    route: usize,
     origin: Vec3,
     rot: Quat,
     start: Vec3,
@@ -253,13 +248,50 @@ fn turn(from: f32, to: f32, weight: f32) -> f32 {
 }
 
 impl Exchange {
+    /// One handoff between the walker pair and the traveller attached to
+    /// the moving floor. Use the same event for collision and rendering.
+    fn current(
+        bays: &[Self],
+        services: &[StopTimes],
+        stop: usize,
+        time: f64,
+        trip: i64,
+    ) -> (usize, Option<(Self, f32)>) {
+        let n = bays.partition_point(|b| b.stop <= stop);
+        if n > 0 && bays[n - 1].stop == stop {
+            let lane = bays[n - 1];
+            let elapsed = if let Some(service) = lane.scheduled(services) {
+                service
+                    .call_times(trip, stop)
+                    .map_or(f32::INFINITY, |(at, _)| (time - at) as f32)
+            } else {
+                lane.elapsed(time, trip)
+            };
+            if elapsed < EXCHANGE_END {
+                return (n, Some((lane, elapsed)));
+            }
+        }
+        (n, None)
+    }
+
     fn elapsed(self, time: f64, trip: i64) -> f32 {
         (time - (self.arrival + trip as f64 * self.interval)) as f32
     }
 
-    fn clock(self, time: f64) -> (i64, f32) {
+    fn scheduled(self, services: &[StopTimes]) -> Option<&eo_sim::rail::Service> {
+        services
+            .get(self.route)
+            .map(|s| &s.service)
+            .filter(|s| s.scheduled())
+    }
+
+    fn clock(self, time: f64, services: &[StopTimes]) -> Option<(i64, f32, f64)> {
+        if let Some(service) = self.scheduled(services) {
+            let (trip, elapsed, gap) = service.stop_clock(time, self.stop)?;
+            return Some((trip, elapsed as f32, gap));
+        }
         let trip = ((time - self.arrival) / self.interval).floor() as i64;
-        (trip, self.elapsed(time, trip))
+        Some((trip, self.elapsed(time, trip), self.interval))
     }
 
     fn blocks(self, p: Place) -> bool {
@@ -347,7 +379,7 @@ impl Roster {
     }
 
     fn assign_with(&mut self, lines: &mut [Line], clear: impl Fn(i32, &[Vec3]) -> bool) {
-        if self.gestures {
+        if self.gestures || lines.iter().any(|l| l.service.scheduled()) {
             self.services = lines
                 .iter()
                 .map(|line| StopTimes::new(&line.service, |i| line.boarding(i)))
@@ -384,9 +416,9 @@ impl Roster {
                         let car = line.car(line.service.at(call.arrival), index);
                         let side = line.boarding(stop) * car.steer;
                         let rot = Quat::from_array(car.rot);
-                        // Stay clear of the forward ride camera and the
-                        // BART tripod, which is 0.602 m behind the door.
-                        let start = Vec3::new(if !bart && z > 0. { 0.58 } else { 0. }, y, z);
+                        // Keep the centre aisle clear between exchanges. The
+                        // offset also clears the tripod behind the BART door.
+                        let start = Vec3::new(0.58, y, z);
                         let origin = Vec3::from(car.pos) + rot * Vec3::new(0., y, z);
                         let track = line
                             .point(call.distance + offset + f64::from(z * car.steer))
@@ -408,6 +440,7 @@ impl Roster {
                         }
                         lanes.push(wait);
                         bays.push(Exchange {
+                            route,
                             origin,
                             rot,
                             start,
@@ -517,10 +550,15 @@ impl Roster {
     }
 
     fn cast(lib: &Library) -> Option<Self> {
+        let reserve = commuters_enabled() || super::interior_option("rail-jacket");
+        Self::cast_for(lib, reserve && lib.generator.is_none())
+    }
+
+    fn cast_for(lib: &Library, reserve_player: bool) -> Option<Self> {
         let mo = &lib.meta.motion;
-        let gestures = super::switch("rail-gestures");
+        let gestures = gestures_enabled();
         // Resolve the available styles and loop slots once per avatar.
-        let cast: Vec<_> = subway_life::commuter_pool(lib)
+        let mut cast: Vec<_> = subway_life::commuter_pool(lib)
             .into_iter()
             .filter(|(i, _)| !lib.meta.child_pools.contains(i))
             .map(|(i, model)| {
@@ -539,8 +577,15 @@ impl Roster {
                 }
             })
             .collect();
+        // Reserve the player's outfit in the scripted cast. The resident
+        // feed keeps its own identities and a one-avatar install still works.
+        if reserve_player && cast.len() > 1 {
+            cast.retain(|actor| actor.model != lib.meta.player_model);
+        }
         (!cast.is_empty()).then_some(Self {
             cast,
+            bart: commuters_enabled().then(BartBay::new),
+            phones: lib.phone_prop_model().is_some(),
             embarcadero: vec![],
             nearby: vec![],
             exchanges: vec![],
@@ -730,17 +775,32 @@ impl Frame<'_> {
         let pose = POSES[action as usize];
         if let Some(anchors) = self.anchors {
             use eo_sim::activities::{Attachment, Pose};
-            if matches!(action,Sit | SitPhone) && !available(action) { return; }
-            let (pos,rot,speed) = if let Some((speed,_)) = step {
-                (place.pos,place.rot,speed)
-            } else if place.walk>0. {
-                let (z,yaw,speed,_) = stroll(self.time,phase,place.walk);
-                (place.pos + place.rot * Vec3::Z * z,place.rot * Quat::from_rotation_y(yaw),speed)
-            } else { (place.pos,place.rot,0.) };
+            if matches!(action, Sit | SitPhone) && !available(action) {
+                return;
+            }
+            let (pos, rot, speed) = if let Some((speed, _)) = step {
+                (place.pos, place.rot, speed)
+            } else if place.walk > 0. {
+                let (z, yaw, speed, _) = stroll(self.time, phase, place.walk);
+                (
+                    place.pos + place.rot * Vec3::Z * z,
+                    place.rot * Quat::from_rotation_y(yaw),
+                    speed,
+                )
+            } else {
+                (place.pos, place.rot, 0.)
+            };
             anchors.borrow_mut().push(Attachment {
-                key: u64::from(key), feet: pos.to_array().map(f64::from), rotation: rot.to_array(),
-                lighting: place.light, speed,
-                pose: if speed>0.05 {Pose::Walk} else {crate::dolores_visitors::pose(pose)},
+                key: u64::from(key),
+                feet: pos.to_array().map(f64::from),
+                rotation: rot.to_array(),
+                lighting: place.light,
+                speed,
+                pose: if speed > 0.05 {
+                    Pose::Walk
+                } else {
+                    crate::dolores_visitors::pose(pose)
+                },
             });
             return;
         }
@@ -794,10 +854,7 @@ impl Frame<'_> {
             person.speed = speed;
             person.anim = mo.walk_anim(actor.style, distance / actor.stride + phase);
         }
-        let phone = pose
-            .holds_phone()
-            .then(|| person_held_phone_instance(self.lib, &person, pose))
-            .flatten();
+        let phone = pose_rider(self.lib, &mut person, pose, key, self.time);
         if self.roster.gestures && pose.holds_phone() && phone.is_none() {
             // Some optional avatars lack the hand sockets. Do not mime
             // scrolling or holding a receiver in an empty hand.
@@ -851,9 +908,12 @@ impl Frame<'_> {
                     if to_track.z < 0.72 {
                         continue;
                     }
-                    let (_, elapsed) = lane.clock(self.time);
+                    let Some((_, elapsed, gap)) = lane.clock(self.time, &self.roster.services)
+                    else {
+                        continue;
+                    };
                     let t = if elapsed > 10. {
-                        elapsed - lane.interval as f32
+                        elapsed - gap as f32
                     } else {
                         elapsed
                     };
@@ -880,7 +940,13 @@ impl Frame<'_> {
         }
         for &lane in &self.roster.exchanges {
             if self.near(lane.origin, RANGE + 6.) {
-                let (trip, t) = lane.clock(self.time);
+                let Some((trip, t, gap)) = lane.clock(self.time, &self.roster.services) else {
+                    continue;
+                };
+                let lane = Exchange {
+                    interval: gap,
+                    ..lane
+                };
                 let (exit, step) = lane.walk(trip, t, false);
                 self.perform(exit, Some(step), out);
                 if t < EXCHANGE_END {
@@ -904,13 +970,10 @@ impl Frame<'_> {
         if !self.near(origin, RANGE + 9.) {
             return;
         }
-        let n = bays.partition_point(|b| b.stop <= stop);
-        if n > 0 {
-            let b = bays[n - 1];
-            if b.stop == stop && b.elapsed(self.time, trip) < EXCHANGE_END {
-                // Both actors are attached to this platform during the exchange.
-                return;
-            }
+        let (n, exchange) = Exchange::current(bays, &self.roster.services, stop, self.time, trip);
+        if exchange.is_some() {
+            // Both actors are attached to this platform during the exchange.
+            return;
         }
         let key = first.key.wrapping_add(n as u32).wrapping_sub(trip as u32);
         let rot = Quat::from_array(car.rot);
@@ -941,7 +1004,7 @@ impl Frame<'_> {
             return;
         }
         let rot = Quat::from_array(car.rot);
-        let key = mix((trip as u32).rotate_left(12) ^ (route as u32 * 16 + index as u32) ^ 0x40581);
+        let key = cabin_key(route, trip, index);
         let gestures = self.roster.gestures;
         let ride = self
             .roster
@@ -949,215 +1012,516 @@ impl Frame<'_> {
             .get(route)
             .map(|s| s.ride(self.time, trip, car.steer))
             .unwrap_or_default();
-        let mut passenger = |id: u32, x, y, z, yaw: f32, action| {
-            let actor = key.wrapping_add(id);
-            let seed = mix(actor);
-            let random = (seed >> 24) as f32 / 255. - 0.5;
-            // Feet stay planted at each seat. Riders looking up angle
-            // slightly toward the opening doors, phone users keep reading.
-            let glance = match action {
-                Sit => 0.105 * car.clip_phase * yaw.cos(),
-                Wait => 0.29 * car.clip_phase,
-                _ => 0.,
-            };
-            let mut heading = yaw + random * 0.135 + glance;
-            let mut pitch = 0.;
-            if gestures {
-                let delay = 0.48 * (seed & 255) as f32 / 255.;
-                let seated = matches!(action, Sit | SitPhone);
-                let response = 0.74 + ((seed >> 8) & 255) as f32 * 0.001;
-                pitch = ride.balance(delay) * response * if seated { 0.012 } else { 0.033 };
-                // Turn toward the platform as the car stops and when the
-                // doors are about to close. A reader stays on their screen.
-                let look = ride.glance(delay);
-                heading = yaw
-                    + random * 0.135
-                    + match action {
-                        Sit => 0.087 * look * yaw.cos(),
-                        Call | Idle | Wait => 0.25 * look * yaw.cos(),
-                        _ => 0.,
-                    };
-            }
-            let turn = Quat::from_rotation_y(heading);
-            self.person(
-                Place {
-                    pos: origin + rot * Vec3::new(x, y, z),
-                    rot: if pitch == 0. {
-                        rot * turn
-                    } else {
-                        rot * Quat::from_rotation_x(pitch) * turn
-                    },
-                    light: CABIN,
-                    // Consecutive slots from a trip-specific offset give
-                    // everyone in a car a distinct face when available.
-                    key: actor,
-                    action,
-                    walk: 0.,
-                },
-                out,
-            );
-        };
-        // Local coordinates from build_trains.py::seats, saloon and
-        // assemble. The bench clip puts the hip 0.11 m behind the root.
-        // Leave the centre aisle at the ride camera and all doors open.
-        match tier {
-            0 => {
-                let y = 0.9906;
-                for (i, s) in [(0, 1.), (3, -1.)] {
-                    passenger(
-                        i,
-                        -1.105 * s,
-                        y,
-                        s * (3.601 + 1.872),
-                        s * FRAC_PI_2,
-                        SitPhone,
-                    );
-                    let seat = if key & (1 << i) != 0 { 0.936 } else { 1.404 };
-                    let action = if gestures && ((key >> 12) & 1 == i / 3) {
-                        SitPhone
-                    } else {
-                        Sit
-                    };
-                    passenger(
-                        i + 1,
-                        -1.105 * s,
-                        y,
-                        s * (3.601 - seat),
-                        s * FRAC_PI_2,
+        places(
+            self.roster,
+            tier,
+            key,
+            |id: u32, x, y, z, yaw: f32, action| {
+                let actor = key.wrapping_add(id);
+                let seed = mix(actor);
+                let random = (seed >> 24) as f32 / 255. - 0.5;
+                // Feet stay planted at each seat. Riders looking up angle
+                // slightly toward the opening doors, phone users keep reading.
+                let glance = match action {
+                    Sit => 0.105 * car.clip_phase * yaw.cos(),
+                    Wait => 0.29 * car.clip_phase,
+                    _ => 0.,
+                };
+                let mut heading = yaw + random * 0.135 + glance;
+                let mut pitch = 0.;
+                if gestures {
+                    let delay = 0.48 * (seed & 255) as f32 / 255.;
+                    let seated = matches!(action, Sit | SitPhone);
+                    let response = 0.74 + ((seed >> 8) & 255) as f32 * 0.001;
+                    pitch = ride.balance(delay) * response * if seated { 0.012 } else { 0.033 };
+                    // Turn toward the platform as the car stops and when the
+                    // doors are about to close. A reader stays on their screen.
+                    let look = ride.glance(delay);
+                    heading = yaw
+                        + random * 0.135
+                        + match action {
+                            // Wall seats face across the car. Those passengers turn
+                            // a little down the aisle to see the nearest open door.
+                            Sit if self.roster.bart.is_some()
+                                && tier == 0
+                                && yaw.sin().abs() > 0.9 =>
+                            {
+                                let nearest = if z.abs() < 3.601 { 1. } else { -1. };
+                                let bias = ((seed >> 8) & 255) as f32 / 255. - 0.5;
+                                0.17 * bias + 0.10 * nearest * look.abs()
+                            }
+                            Sit => 0.087 * look * yaw.cos(),
+                            Call | Idle | Wait => 0.25 * look * yaw.cos(),
+                            _ => 0.,
+                        };
+                }
+                let turn = Quat::from_rotation_y(heading);
+                self.person(
+                    Place {
+                        pos: origin + rot * Vec3::new(x, y, z),
+                        rot: if pitch == 0. {
+                            rot * turn
+                        } else {
+                            rot * Quat::from_rotation_x(pitch) * turn
+                        },
+                        light: CABIN,
+                        // Consecutive slots from a trip-specific offset give
+                        // everyone in a car a distinct face when available.
+                        key: actor,
                         action,
-                    );
-                    let row = if key & (2 << i) == 0 { 0.926 } else { -0.926 };
-                    passenger(
-                        i + 2,
-                        1.261 * s,
-                        y,
-                        s * (3.601 + row - 0.11),
-                        if s > 0. { PI } else { 0. },
-                        Sit,
-                    );
-                    // A staggered second row leaves sight lines along
-                    // the aisle, with one or two seats between groups.
-                    if key & (4 << i) != 0 {
-                        passenger(
-                            7 + i,
-                            1.261 * s,
-                            y,
-                            s * (3.601 - 2. * row - 0.11),
-                            if s > 0. { PI } else { 0. },
-                            SitPhone,
-                        );
-                    }
-                    if key & (32 << i) != 0 {
-                        passenger(8 + i, -1.105 * s, y, s * 3.601, s * FRAC_PI_2, Sit);
-                    }
-                }
-                // Stand beside the vestibule tripod (z=6.60), facing the
-                // aisle, clear of the through path across the door at 7.202.
-                if gestures {
-                    passenger(6, 0.05, y, 5.94, 2.85, phone_task(key));
-                } else {
-                    passenger(
-                        6,
-                        0.05,
-                        y,
-                        4.61,
-                        -0.53,
-                        if key & 1 == 0 { Browse } else { Wait },
-                    );
-                }
+                        walk: 0.,
+                    },
+                    out,
+                );
+            },
+        );
+    }
+}
+
+fn gestures_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| super::switch("rail-gestures"))
+}
+
+fn commuters_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| super::interior_option("rail-commuters"))
+}
+
+// Choose a sustained forward rest for alternate groups of four reservations.
+// The two riders spanning a long bench are four slots apart. The key stays
+// with a reservation when the camera cuts or the game replaces the stand-in
+// with a resident. A missing rich loop leaves the original sit intact.
+fn resting_pose(
+    lib: &Library,
+    body: &mut GpuAgent,
+    family: Family,
+    key: u32,
+    time: f64,
+    enabled: bool,
+) {
+    if !enabled || family != Family::SitBench || body.steer != CABIN || key & 4 == 0 {
+        return;
+    }
+    let mo = &lib.meta.motion;
+    let slot = body.clip as usize;
+    let Some(loops) = mo.loops.get(slot) else {
+        return;
+    };
+    let Some(rest) = loops
+        .iter()
+        .rposition(|lp| lp.family == Family::SitBenchRest)
+    else {
+        return;
+    };
+    let phase = f64::from(mix(key) >> 8) / 16777216.;
+    let cycles = time / mo.loop_seconds(slot, rest).max(0.1);
+    body.clip_phase = mo.clip_phase(slot, rest, cycles + phase);
+}
+
+// Both the resident feed and the direct cast call this after applying the
+// car transform, before resolving the prop against the final skinned hands.
+pub(crate) fn pose_rider(
+    lib: &Library,
+    body: &mut GpuAgent,
+    family: Family,
+    key: u32,
+    time: f64,
+) -> Option<GpuAgent> {
+    let seated = body.steer == CABIN
+        && matches!(family, Family::SitBench | Family::SitBenchPhone)
+        && commuters_enabled();
+    if seated {
+        // The bench solve has an absolute seat height and flat soles.
+        // Stretching the standing avatar to its target stature also raises
+        // its hips off the pan. Keep the baked height on taller commuters.
+        body.scale = body.scale.min(eo_data::groundscale::people() as f32);
+        resting_pose(lib, body, family, key, time, gestures_enabled());
+    }
+    person_held_phone_instance(lib, body, family)
+}
+
+fn cabin_key(route: usize, trip: i64, index: usize) -> u32 {
+    mix((trip as u32).rotate_left(12) ^ (route as u32 * 16 + index as u32) ^ 0x40581)
+}
+
+impl Roster {
+    fn exchange_feet(
+        &self,
+        line: &Line,
+        id: Ticket,
+        state: State,
+        time: f64,
+    ) -> [Option<DVec3>; 2] {
+        let Some(bays) = line.exchanges.get(id.car) else {
+            return [None; 2];
+        };
+        let Some(first) = bays.first() else {
+            return [None; 2];
+        };
+        let (_, exchange) = Exchange::current(bays, &self.services, state.stop, time, id.trip);
+        let Some((lane, elapsed)) = exchange else {
+            return [Some(first.start.as_dvec3()), None];
+        };
+        [false, true].map(|boarding| {
+            let (place, _) = lane.walk(id.trip, elapsed, boarding);
+            // origin is on the aisle at the door, not at the car's pivot.
+            let delta = lane.rot.inverse() * (place.pos - lane.origin);
+            Some((delta + lane.start.with_x(0.)).as_dvec3())
+        })
+    }
+
+    /// Reserve the player's boarding step only if no passenger will
+    /// cross the sill before the player has cleared it.
+    pub(super) fn door_clear(
+        &self,
+        line: &Line,
+        id: Ticket,
+        state: State,
+        time: f64,
+        feet: DVec3,
+    ) -> bool {
+        let inside = eo_player::rail::Layout::for_car(
+            line.tier(),
+            id.car == 0 || id.car + 1 == line.cars.len(),
+        )
+        .board(feet.x.signum(), feet.z)
+        .feet()
+        .x
+        .abs();
+        [0., 0.375, 0.75].into_iter().all(|dt| {
+            self.exchange_feet(line, id, state, time + dt)
+                .into_iter()
+                .flatten()
+                .all(|p| {
+                    let x = p.x * feet.x.signum();
+                    (p.z - feet.z).abs() >= 0.40 || x <= inside - 0.40 || x >= feet.x.abs() + 0.40
+                })
+        })
+    }
+
+    /// Reuse the cabin's scratch space across frames. A missing sitting
+    /// motion omits that actor in perform(), so the seat remains usable.
+    pub(super) fn occupied(
+        &self,
+        line: &Line,
+        id: Ticket,
+        state: State,
+        time: f64,
+        out: &mut Vec<DVec3>,
+    ) {
+        out.clear();
+        let key = cabin_key(id.route, id.trip, id.car);
+        places(self, line.tier(), key, |slot, x, y, z, _, action| {
+            let actor = &self.cast[key.wrapping_add(slot) as usize % self.cast.len()];
+            if !matches!(action, Sit | SitPhone)
+                || actor.loops[Sit as usize].is_some()
+                || (action == SitPhone && self.phones && actor.loops[SitPhone as usize].is_some())
+            {
+                out.push(Vec3::new(x, y, z).as_dvec3());
             }
-            1 => {
-                let y = 0.8636;
-                for (i, s) in [(0, 1.), (2, -1.)] {
-                    let mid = s * 5.658;
-                    passenger(i, -0.866 * s, y, mid + s * 0.702, s * FRAC_PI_2, Sit);
-                    if key & (1 << i) != 0 {
-                        passenger(
-                            i + 1,
-                            0.866 * s,
-                            y,
-                            mid - s * 1.17,
-                            -s * FRAC_PI_2,
-                            SitPhone,
-                        );
-                    }
-                    passenger(5 + i, 0.866 * s, y, mid + s * 1.17, -s * FRAC_PI_2, Sit);
-                    if key & (2 << i) != 0 {
-                        passenger(
-                            6 + i,
-                            -0.866 * s,
-                            y,
-                            mid - s * 0.702,
-                            s * FRAC_PI_2,
-                            SitPhone,
-                        );
-                    }
-                }
-                if gestures {
-                    // Window positions on the two transverse pairs on
-                    // either side of the articulation, facing outwards.
-                    let x = 2.65 / 2. - 0.558 + 0.228;
-                    passenger(9, x, y, 1.097, 0., SitPhone);
-                    if key & 16 != 0 {
-                        passenger(10, -x, y, -1.097, PI, Sit);
-                    }
-                    passenger(4, 0., y, -3.52, 0.65, phone_task(key));
-                } else {
-                    passenger(4, 0., y, -3.52, 0.65, Browse);
-                }
+        });
+        out.extend(
+            self.exchange_feet(line, id, state, time)
+                .into_iter()
+                .flatten(),
+        );
+    }
+}
+
+// There is a wheelchair bay behind the centre door. The other end
+// starts with two reversed priority chairs, so the seating plans are
+// neither symmetric nor interchangeable between the two halves.
+#[derive(Default)]
+struct Rows {
+    bench: Vec<Seat>,
+    aisle: Vec<Seat>,
+    window: Vec<Seat>,
+}
+
+#[derive(Default)]
+struct BartBay {
+    halves: [Rows; 2],
+}
+
+impl BartBay {
+    fn new() -> Self {
+        let layout = eo_player::rail::Layout::BartCab;
+        let mut bay = Self::default();
+        for &seat in layout.seats() {
+            if seat.feet.z.abs() >= layout.doors()[2] {
+                continue;
             }
-            _ => {
-                // Fifteen transverse rows upstairs. Nine lower rows
-                // occupy the 8.842 m bay between the two boarding wells.
-                for (i, s) in [(0, 1.), (3, -1.)] {
-                    let yaw = if s > 0. { PI } else { 0. };
-                    passenger(
-                        i,
-                        s * 1.1215,
-                        2.70,
-                        s * (3. * 15.04 / 15. - 0.11),
-                        yaw,
-                        SitPhone,
-                    );
-                    passenger(
-                        i + 1,
-                        -s * 1.1215,
-                        0.55,
-                        -1.025 + s * (3. * 8.842 / 9. - 0.11),
-                        yaw,
-                        Sit,
-                    );
-                    if key & (1 << i) != 0 {
-                        passenger(
-                            i + 2,
-                            -s * 0.6395,
-                            2.70,
-                            s * (5. * 15.04 / 15. - 0.11),
-                            yaw,
-                            Sit,
-                        );
-                    }
+            let rows = &mut bay.halves[usize::from(seat.feet.z < 0.)];
+            if seat.facing.x != 0. {
+                rows.bench.push(seat);
+            } else if seat.feet.x.abs() < 1. {
+                rows.aisle.push(seat);
+            } else {
+                rows.window.push(seat);
+            }
+        }
+        for rows in &mut bay.halves {
+            for row in [&mut rows.bench, &mut rows.aisle, &mut rows.window] {
+                row.sort_by(|a, b| a.feet.z.abs().total_cmp(&b.feet.z.abs()));
+            }
+        }
+        bay
+    }
+
+    fn commuters(
+        &self,
+        roster: &Roster,
+        key: u32,
+        mut passenger: impl FnMut(u32, f32, f32, f32, f32, Activity),
+    ) {
+        // One person by the vestibule tripod, off the walking line and
+        // outside the lane used for boarding and alighting at the next stop.
+        // Face obliquely toward a side door. The broad idle gestures
+        // reach into the aisle, so keep the arms down while listening.
+        let yaw = if key & (1 << 16) == 0 { 2.02 } else { -1.30 };
+        let action = if roster.gestures {
+            match waiting_action(Wait, key) {
+                Idle => Listen,
+                other => other,
+            }
+        } else {
+            Wait
+        };
+        passenger(
+            0,
+            0.05,
+            eo_player::rail::Layout::BartCab.floor() as f32,
+            5.94,
+            yaw,
+            action,
+        );
+
+        let mut id = 1;
+        for (half, rows) in self.halves.iter().enumerate() {
+            let bits = key >> (8 * half);
+            let bit = |n| ((bits >> n) & 1u32) as usize;
+            let mut sit = |row: &[Seat], index: usize, action| {
+                let Some(chair) = row.get(index) else { return };
+                if id as usize >= roster.cast.len() {
+                    return;
                 }
-                if gestures {
-                    // Keep the narrow lower aisle open. The extra reader
-                    // sits upstairs across the aisle from the window seat.
-                    passenger(6, -1.1215, 0.55, -1.025 - 8.842 / 9. + 0.11, 0., Sit);
-                    passenger(9, 0.6395, 2.70, 2. * 15.04 / 15. - 0.11, PI, SitPhone);
+                let p = chair.feet.as_vec3();
+                let yaw = chair.facing.x.atan2(chair.facing.z) as f32;
+                passenger(id, p.x, p.y, p.z, yaw, action);
+                id += 1;
+            };
+            // Keep the nearest accessible wall seat free. Spread the
+            // reader and resting passenger across different window bays.
+            let (near, far) = if bit(6) == 0 {
+                (SitPhone, Sit)
+            } else {
+                (Sit, SitPhone)
+            };
+            sit(&rows.bench, 1 + bit(0), near);
+            // Give both bays a rider by the door before seating a third
+            // passenger on the long bench, centred in its largest gap.
+            if half == 1 {
+                let long = &self.halves[0].bench;
+                let lo = 1 + (key & 1) as usize;
+                let hi = 6 + ((key >> 1) & 1) as usize;
+                let seat = if hi - lo >= 5 {
+                    (lo + hi) / 2
                 } else {
-                    passenger(6, 0., 0.55, -3.17, 0.18, Wait);
-                }
-                // Use the opposing window seat on the upper deck and a
-                // lower window spot well clear of the stair enclosure.
-                passenger(7, -1.1215, 2.70, 2. * 15.04 / 15. - 0.11, PI, Sit);
+                    9 + ((key >> 5) & 1) as usize
+                };
+                sit(long, seat, Sit);
+            }
+            sit(&rows.bench, 6 + bit(1) - half, far);
+            // Retain the reversed priority pair nearest the door for
+            // boarding. A window seat beyond it sees past the aisle row.
+            let (front, back) = if bit(4) == 1 {
+                (&rows.window, &rows.aisle)
+            } else {
+                (&rows.aisle, &rows.window)
+            };
+            sit(back, 2 + bit(3), if bit(2) == 1 { far } else { near });
+            sit(front, 1, if bit(2) == 1 { near } else { far });
+        }
+    }
+}
+
+// Player seat claims and NPC poses must use the same trip-specific inventory.
+fn places(
+    roster: &Roster,
+    tier: usize,
+    key: u32,
+    mut passenger: impl FnMut(u32, f32, f32, f32, f32, Activity),
+) {
+    if tier == 0
+        && let Some(bay) = &roster.bart
+    {
+        return bay.commuters(roster, key, passenger);
+    }
+    let gestures = roster.gestures;
+    // Local coordinates from build_trains.py::seats, saloon and
+    // assemble. The bench clip puts the hip 0.11 m behind the root.
+    // Leave the centre aisle at the ride camera and all doors open.
+    match tier {
+        0 => {
+            let y = 0.9906;
+            for (i, s) in [(0, 1.), (3, -1.)] {
                 passenger(
-                    8,
-                    1.1215,
-                    0.55,
-                    -1.025 + 2. * 8.842 / 9. - 0.11,
-                    PI,
+                    i,
+                    -1.105 * s,
+                    y,
+                    s * (3.601 + 1.872),
+                    s * FRAC_PI_2,
                     SitPhone,
                 );
+                let seat = if key & (1 << i) != 0 { 0.936 } else { 1.404 };
+                let action = if gestures && ((key >> 12) & 1 == i / 3) {
+                    SitPhone
+                } else {
+                    Sit
+                };
+                passenger(
+                    i + 1,
+                    -1.105 * s,
+                    y,
+                    s * (3.601 - seat),
+                    s * FRAC_PI_2,
+                    action,
+                );
+                let row = if key & (2 << i) == 0 { 0.926 } else { -0.926 };
+                passenger(
+                    i + 2,
+                    1.261 * s,
+                    y,
+                    s * (3.601 + row - 0.11),
+                    if s > 0. { PI } else { 0. },
+                    Sit,
+                );
+                // A staggered second row leaves sight lines along
+                // the aisle, with one or two seats between groups.
+                if key & (4 << i) != 0 {
+                    passenger(
+                        7 + i,
+                        1.261 * s,
+                        y,
+                        s * (3.601 - 2. * row - 0.11),
+                        if s > 0. { PI } else { 0. },
+                        SitPhone,
+                    );
+                }
+                if key & (32 << i) != 0 {
+                    passenger(8 + i, -1.105 * s, y, s * 3.601, s * FRAC_PI_2, Sit);
+                }
             }
+            // Stand beside the vestibule tripod (z=6.60), facing the
+            // aisle, clear of the through path across the door at 7.202.
+            if gestures {
+                passenger(6, 0.05, y, 5.94, 2.85, phone_task(key));
+            } else {
+                passenger(
+                    6,
+                    0.05,
+                    y,
+                    5.94,
+                    -0.53,
+                    if key & 1 == 0 { Browse } else { Wait },
+                );
+            }
+        }
+        1 => {
+            let y = 0.8636;
+            for (i, s) in [(0, 1.), (2, -1.)] {
+                let mid = s * 5.658;
+                passenger(i, -0.866 * s, y, mid + s * 0.702, s * FRAC_PI_2, Sit);
+                if key & (1 << i) != 0 {
+                    passenger(
+                        i + 1,
+                        0.866 * s,
+                        y,
+                        mid - s * 1.17,
+                        -s * FRAC_PI_2,
+                        SitPhone,
+                    );
+                }
+                passenger(5 + i, 0.866 * s, y, mid + s * 1.17, -s * FRAC_PI_2, Sit);
+                if key & (2 << i) != 0 {
+                    passenger(
+                        6 + i,
+                        -0.866 * s,
+                        y,
+                        mid - s * 0.702,
+                        s * FRAC_PI_2,
+                        SitPhone,
+                    );
+                }
+            }
+            if gestures {
+                // Window positions on the two transverse pairs on
+                // either side of the articulation, facing outwards.
+                let x = 2.65 / 2. - 0.558 + 0.228;
+                passenger(9, x, y, 1.097, 0., SitPhone);
+                if key & 16 != 0 {
+                    passenger(10, -x, y, -1.097, PI, Sit);
+                }
+            }
+            passenger(
+                4,
+                -0.425,
+                y,
+                -3.52,
+                1.27,
+                if gestures { phone_task(key) } else { Browse },
+            );
+        }
+        _ => {
+            // Fifteen transverse rows upstairs. Nine lower rows
+            // occupy the 8.842 m bay between the two boarding wells.
+            for (i, s) in [(0, 1.), (3, -1.)] {
+                let yaw = if s > 0. { PI } else { 0. };
+                passenger(
+                    i,
+                    s * 1.1215,
+                    2.70,
+                    s * (3. * 15.04 / 15. - 0.11),
+                    yaw,
+                    SitPhone,
+                );
+                passenger(
+                    i + 1,
+                    -s * 1.1215,
+                    0.55,
+                    -1.025 + s * (3. * 8.842 / 9. - 0.11),
+                    yaw,
+                    Sit,
+                );
+                if key & (1 << i) != 0 {
+                    passenger(
+                        i + 2,
+                        -s * 0.6395,
+                        2.70,
+                        s * (5. * 15.04 / 15. - 0.11),
+                        yaw,
+                        Sit,
+                    );
+                }
+            }
+            // Even without gestures the lower aisle is too narrow to
+            // stand beside another person. Use the free window seat.
+            passenger(6, -1.1215, 0.55, -1.025 - 8.842 / 9. + 0.11, 0., Sit);
+            if gestures {
+                passenger(9, 0.6395, 2.70, 2. * 15.04 / 15. - 0.11, PI, SitPhone);
+            }
+            // Use the opposing window seat on the upper deck and a
+            // lower window spot well clear of the stair enclosure.
+            passenger(7, -1.1215, 2.70, 2. * 15.04 / 15. - 0.11, PI, Sit);
+            passenger(
+                8,
+                1.1215,
+                0.55,
+                -1.025 + 2. * 8.842 / 9. - 0.11,
+                PI,
+                SitPhone,
+            );
         }
     }
 }
@@ -1193,7 +1557,7 @@ mod tests {
             for trip in [-1, 0, 2] {
                 let epoch = trip as f64 * service.interval - service.offset;
                 let arrival = service.calls[1].arrival + epoch;
-                let departure = arrival + stops.dwell;
+                let departure = service.call_times(trip, 1).unwrap().1;
                 for facing in [-1., 1.] {
                     let ride = |t| stops.ride(t, trip, facing);
                     assert!(ride(arrival - 0.4).balance(0.15) * facing > 0.9);
@@ -1227,9 +1591,8 @@ mod tests {
         assert!(moved);
     }
 
-    #[test]
-    fn train_phone_tasks_need_a_hand_socket_and_an_adult_pose() {
-        use eo_agents::{GpuMesh, GpuModel, pose_edit::Side, rocketbox::JOINTS};
+    fn phone_library() -> Library {
+        use eo_agents::{GpuMesh, GpuModel, rocketbox::JOINTS};
         let mut lib = library();
         lib.meta.people_models.truncate(2);
         lib.meta.child_pools.push(1);
@@ -1250,6 +1613,14 @@ mod tests {
             lib.bones
                 .extend([[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]]);
         }
+        lib
+    }
+
+    #[test]
+    fn train_phone_tasks_need_a_hand_socket_and_an_adult_pose() {
+        use eo_agents::{pose_edit::Side, rocketbox::JOINTS};
+        let mut lib = phone_library();
+        let n = JOINTS.len();
         let mut roster = Roster::cast(&lib).unwrap();
         roster.gestures = true;
         assert_eq!(roster.cast.len(), 1);
@@ -1330,6 +1701,7 @@ mod tests {
             let [edge, y, _] = geo::platform(line == "BART", false);
             let start = Vec3::new(if line == "K" { 0.58 } else { 0. }, y, z);
             let lane = Exchange {
+                route: 0,
                 origin: rot * Vec3::new(0., y, z),
                 rot,
                 start,
@@ -1393,6 +1765,7 @@ mod tests {
         // 60 Hz. The same distance drives position and the gait phase.
         for side in [-1., 1.] {
             let lane = Exchange {
+                route: 0,
                 origin: Vec3::ZERO,
                 rot: Quat::from_rotation_y(0.64),
                 start: Vec3::new(0., 0.9906, 7.202),
@@ -1543,24 +1916,28 @@ mod tests {
         let lib = library();
         let roster = Roster::cast(&lib).unwrap();
         let sample = |x| {
-            let seats=std::cell::RefCell::new(vec![]);
-            let mut frame=roster.frame(&lib,[0.;3],5.);
-            frame.anchors=Some(&seats);
-            let mut out=vec![];
-            let car=GpuAgent{pos:[x,-18.,2.],rot:Quat::IDENTITY.to_array(),..Default::default()};
-            frame.onboard(car,0,3,-2,0,&mut out);
+            let seats = std::cell::RefCell::new(vec![]);
+            let mut frame = roster.frame(&lib, [0.; 3], 5.);
+            frame.anchors = Some(&seats);
+            let mut out = vec![];
+            let car = GpuAgent {
+                pos: [x, -18., 2.],
+                rot: Quat::IDENTITY.to_array(),
+                ..Default::default()
+            };
+            frame.onboard(car, 0, 3, -2, 0, &mut out);
             assert!(out.is_empty());
             seats.into_inner()
         };
-        let first=sample(0.);
-        let moved=sample(4.);
-        assert!(first.len()>=3);
-        assert_eq!(first.len(),moved.len());
-        let mut seen=std::collections::HashSet::new();
-        for (a,b) in first.iter().zip(&moved) {
+        let first = sample(0.);
+        let moved = sample(4.);
+        assert!(first.len() >= 3);
+        assert_eq!(first.len(), moved.len());
+        let mut seen = std::collections::HashSet::new();
+        for (a, b) in first.iter().zip(&moved) {
             assert!(seen.insert(a.key));
-            assert_eq!(a.key,b.key);
-            assert!((b.feet[0]-a.feet[0]-4.).abs()<1e-5);
+            assert_eq!(a.key, b.key);
+            assert!((b.feet[0] - a.feet[0] - 4.).abs() < 1e-5);
         }
     }
 
@@ -1699,6 +2076,264 @@ mod tests {
         );
         assert_eq!(roster.nearby.len(), 1);
         assert!(roster.nearby[0].pos.z > 8. + 1.5);
+    }
+
+    #[test]
+    fn train_cabin_contacts_match_rendered_actors_through_door_exchange() {
+        let lib = library();
+        let mut net = crate::trains::passenger::tests::network();
+        let mut roster = Roster::cast(&lib).unwrap();
+        roster.assign_with(&mut net.lines, |_, _| true);
+        let mut occupied = Vec::new();
+        for tier in [0, 1] {
+            let (route, line) = net
+                .lines
+                .iter()
+                .enumerate()
+                .find(|(_, l)| l.tier() == tier && l.exchanges.iter().any(|b| !b.is_empty()))
+                .unwrap();
+            let car = line.exchanges.iter().position(|b| !b.is_empty()).unwrap();
+            let bays = &line.exchanges[car];
+            let lane = bays[0];
+            roster.exchanges = vec![lane];
+            let id = Ticket {
+                route,
+                trip: 0,
+                car,
+            };
+            let mut busy = false;
+            let mut clear = false;
+            for t in [
+                0., 2.5, 3., 3.5, 4., 4.5, 5., 6., 7., 8., 9., 10., 11., 12., 14.,
+            ] {
+                let time = lane.arrival + t;
+                let state = line.service.trip(time, id.trip).unwrap();
+                let train = line.car(state, car);
+                let origin = Vec3::from(train.pos);
+                let rotation = Quat::from_array(train.rot);
+                let frame = roster.frame(&lib, origin.to_array().map(f64::from), time);
+                let mut drawn = vec![];
+                frame.onboard(train, tier, route, id.trip, car, &mut drawn);
+                frame.in_transit(train, bays, state.stop, id.trip, &mut drawn);
+                frame.platforms(&mut drawn);
+                roster.occupied(line, id, state, time, &mut occupied);
+                for a in drawn.iter().filter(|a| a.steer == CABIN) {
+                    let local = (rotation.inverse() * (Vec3::from(a.pos) - origin)).as_dvec3();
+                    assert!(
+                        occupied.iter().any(|p| p.distance(local) < 0.005),
+                        "{tier} {t} {local:?}"
+                    );
+                }
+                let sill = lane.start.with_x(lane.side * (lane.edge + 0.32)).as_dvec3();
+                if roster.door_clear(line, id, state, time, sill) {
+                    clear = true;
+                } else {
+                    busy = true;
+                }
+            }
+            assert!(busy && clear);
+        }
+    }
+
+    #[test]
+    fn train_commuters_leave_a_walk_sit_and_exit_route_in_every_bart_bay() {
+        use eo_player::rail::Layout::{BartCab, BartCoach};
+
+        let lib = library();
+        let mut roster = Roster::cast(&lib).unwrap();
+        roster.bart = Some(BartBay::new());
+        // Exercise every seating pattern at both ends, with the opposite
+        // bay in a different configuration and a passenger at the far door.
+        for pattern in 0..=255 {
+            let key = pattern | ((255 - pattern) << 8);
+            let mut people = vec![DVec3::new(0.58, BartCab.floor(), 7.202)];
+            let mut roles = [[0; 2]; 2];
+            let mut long_bench = vec![];
+            places(&roster, 0, key, |_, x, y, z, yaw, action| {
+                let p = Vec3::new(x, y, z).as_dvec3();
+                assert!(people.iter().all(|q| q.distance(p) > 0.70));
+                people.push(p);
+                if matches!(action, Sit | SitPhone) {
+                    let facing = (Quat::from_rotation_y(yaw) * Vec3::Z).as_dvec3();
+                    for layout in [BartCab, BartCoach] {
+                        assert!(layout.seats().iter().any(|seat| {
+                            seat.feet.distance(p) < 0.001 && seat.facing.dot(facing) > 0.999
+                        }));
+                    }
+                    if z > 0. && x < 0. {
+                        long_bench.push(z);
+                    }
+                    roles[usize::from(z < 0.)][usize::from(x < 0.)] |=
+                        if action == Sit { 1 } else { 2 };
+                }
+            });
+            // Both sides have someone resting and someone using a phone.
+            assert_eq!(roles, [[3; 2]; 2]);
+            // No stretch of more than three empty seats between passengers.
+            long_bench.sort_by(f32::total_cmp);
+            assert_eq!(long_bench.len(), 3);
+            assert!(long_bench.windows(2).all(|pair| pair[1] - pair[0] < 1.88));
+            for (car, side) in [(BartCab, 1.), (BartCoach, -1.)] {
+                let mut player = car.board(-side, 0.);
+                let dx = player.feet().x;
+                player.step(1., -dx * DVec3::X, 0., false, &people);
+                player.step(1., side * DVec3::Z * 2.24, 0., false, &people);
+                let aisle = player.feet();
+                assert!((aisle.z - side * 2.24).abs() < 0.001);
+                player.look(-side * DVec3::X);
+                player.step(3., DVec3::ZERO, 0., true, &people);
+                assert!(player.is_seated());
+                assert!(people.iter().all(|p| p.distance(player.feet()) >= 0.40));
+                player.step(3., DVec3::ZERO, 0., true, &people);
+                assert_eq!(player.feet(), aisle);
+                player.step(1., -side * DVec3::X * 0.48, 0., false, &people);
+                player.step(1., side * DVec3::Z * (7.202 - 2.24), 0., false, &people);
+                assert!((player.feet().z - side * 7.202).abs() < 0.001);
+                assert!(player.step(1., -side * DVec3::X * 1.5, -side, false, &people));
+            }
+        }
+    }
+
+    #[test]
+    fn train_commuters_hold_the_screen_between_both_hands_on_a_grade() {
+        use eo_agents::{pose_edit::Side, rocketbox::JOINTS};
+        // Run the same hand lookup as the platform and onboard renderer.
+        for (right, eye) in [
+            (Vec3::new(-0.062, 0.955, 0.142), Vec3::new(0., 1.30, -0.03)),
+            (Vec3::new(-0.062, 0.93, 0.162), Vec3::new(0., 1.20, -0.055)),
+            (Vec3::new(-0.062, 0.804, 0.198), Vec3::new(0., 1.18, -0.01)),
+            (Vec3::new(-0.062, 0.833, 0.215), Vec3::new(0., 1.28, 0.01)),
+        ] {
+            let left = right + Vec3::new(0.124, -0.028, -0.020);
+            let car = Quat::from_rotation_y(1.68) * Quat::from_rotation_x(-0.10);
+            let origin = Vec3::new(63., -14., 209.);
+            let body = GpuAgent {
+                scale: 1.,
+                pos: origin.to_array(),
+                rot: car.to_array(),
+                ..Default::default()
+            };
+            let mut lib = phone_library();
+            let mut bind = vec![[0.; 3]; JOINTS.len()];
+            let hand = Side::Right;
+            bind[hand.j("Hand")] = right.to_array();
+            bind[hand.j("Finger1")] = (right + Vec3::new(-0.03, 0.05, 0.07)).to_array();
+            bind[hand.j("Finger2")] = (right + Vec3::new(0., 0.06, 0.08)).to_array();
+            bind[hand.j("Finger4")] = (right + Vec3::new(0.03, 0.05, 0.07)).to_array();
+            bind[Side::Left.j("Hand")] = left.to_array();
+            lib.meta.motion.group_bind.push(bind);
+            let phone = person_held_phone_instance(&lib, &body, Family::SitBenchPhone).unwrap();
+            let frame = car.inverse() * Quat::from_array(phone.rot);
+            let center = car.inverse() * (Vec3::from(phone.pos) - origin);
+            let screen = frame * Vec3::Z;
+            let up = frame * Vec3::Y;
+            assert!(screen.dot((eye - center).normalize()) > 0.9);
+            assert!(up.y > 0.8 && center.x.abs() < 0.015);
+            let lower = center - up * (eo_agents::rig::PHONE_M[1] * 0.5);
+            assert!(lower.distance(right) < 0.07 && lower.distance(left) < 0.08);
+        }
+    }
+
+    #[test]
+    fn train_commuters_rest_only_in_an_enabled_cabin_with_the_extra_loop() {
+        let mut lib = library();
+        let original = GpuAgent {
+            clip: 1,
+            clip_phase: 0.281,
+            steer: CABIN,
+            ..Default::default()
+        };
+        let render = |lib: &Library, mut body: GpuAgent, family, key, time, enabled| {
+            resting_pose(lib, &mut body, family, key, time, enabled);
+            body
+        };
+        let sample =
+            |lib: &Library, enabled| render(lib, original, Family::SitBench, 4, 1., enabled);
+        assert_eq!(sample(&lib, true), original);
+        let mo = &mut lib.meta.motion;
+        let first = mo.slot_frames[1];
+        mo.loops[1].push(LoopMeta {
+            family: Family::SitBenchRest,
+            first,
+            frames: 60,
+            seconds: 7.5,
+            ..Default::default()
+        });
+        mo.slot_frames[1] += 61;
+        assert_eq!(sample(&lib, false), original);
+        assert_eq!(
+            render(&lib, original, Family::SitBench, 0, 1., true),
+            original
+        );
+        assert_eq!(
+            render(&lib, original, Family::SitBenchPhone, 4, 1., true),
+            original
+        );
+        let platform = GpuAgent {
+            steer: STATION,
+            ..original
+        };
+        assert_eq!(
+            render(&lib, platform, Family::SitBench, 4, 1., true),
+            platform
+        );
+        let resting = sample(&lib, true);
+        assert_ne!(resting.clip_phase, original.clip_phase);
+        assert_eq!(
+            render(&lib, original, Family::SitBench, 4, 8.5, true),
+            resting
+        );
+        assert_eq!(
+            GpuAgent {
+                clip_phase: original.clip_phase,
+                ..resting
+            },
+            original
+        );
+    }
+
+    #[test]
+    fn train_commuters_reserve_the_players_outfit_when_alternatives_exist() {
+        let mut lib = library();
+        lib.meta.people_models.truncate(3);
+        lib.meta.model_names = vec![
+            "business-female-01".into(),
+            super::super::JACKET_AVATAR.into(),
+            "business-male-02".into(),
+        ];
+        lib.meta.player_model = 1;
+        let models = |lib: &Library, reserve| {
+            Roster::cast_for(lib, reserve)
+                .unwrap()
+                .cast
+                .into_iter()
+                .map(|a| a.model)
+                .collect::<Vec<_>>()
+        };
+        assert!(models(&lib, false).contains(&1));
+        assert_eq!(models(&lib, true), [0, 2]);
+        lib.meta.people_models = vec![1];
+        assert_eq!(models(&lib, true), [1]);
+    }
+
+    #[test]
+    fn train_commuters_never_duplicate_a_short_cast_to_fill_chairs() {
+        let mut lib = library();
+        lib.meta.player_model = u32::MAX;
+        lib.meta.people_models.truncate(4);
+        let mut roster = Roster::cast(&lib).unwrap();
+        roster.bart = Some(BartBay::new());
+        let car = GpuAgent {
+            rot: Quat::IDENTITY.to_array(),
+            ..Default::default()
+        };
+        let mut out = vec![];
+        roster
+            .frame(&lib, [0.; 3], 8.)
+            .onboard(car, 0, 0, 0, 0, &mut out);
+        let unique: std::collections::HashSet<_> = out.iter().map(|p| p.model).collect();
+        assert_eq!(out.len(), unique.len());
+        assert_eq!(unique.len(), 4);
     }
 
     #[test]

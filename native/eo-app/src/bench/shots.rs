@@ -278,7 +278,7 @@ pub struct Spec {
     pub input: Value,
 }
 
-const SHOT_KEYS: &[&str] = &["name", "geo", "geo_eye", "lat", "lon", "alt", "range", "heading", "tilt", "fov", "eye", "yaw", "pitch", "look_at", "far", "time_of_day", "day_of_year", "sky", "sky_oktas", "game_day", "world_time_s", "calendar", "weather", "what", "note", "water_clock", "bay_wind_mps", "photo", "subject", "person", "vehicles", "frame", "agent_sim_time_s", "lift_pose", "transport_only"];
+const SHOT_KEYS: &[&str] = &["name", "geo", "geo_eye", "lat", "lon", "alt", "range", "heading", "tilt", "fov", "eye", "yaw", "pitch", "look_at", "far", "time_of_day", "day_of_year", "sky", "sky_oktas", "game_day", "world_time_s", "calendar", "weather", "what", "note", "water_clock", "bay_wind_mps", "photo", "subject", "person", "vehicles", "frame", "agent_sim_time_s", "rail_passenger", "lift_pose", "transport_only"];
 
 // ---------------------------------------------------------------------------
 // Photo mode's shots.
@@ -1775,6 +1775,22 @@ fn frame_creature(io: &Io, spec: &Value, cam: &mut Camera) -> Value {
 
 /// Take one still: look, traffic, settle, converge, PNG and manifest.
 pub fn shoot(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, timeout_s: f64) -> Result<Value> {
+    let spec = shot.info.get("input").and_then(|v| v.get("rail_passenger"));
+    if spec.is_none() {
+        return take_still(io, common, shot, dir, timeout_s, None);
+    }
+    // A failed capture must not leave the shared player's pose on the train.
+    let rows = std::mem::take(&mut io.agents.hero_rows);
+    let extras = std::mem::take(&mut io.agents.extras);
+    let clock = io.agents.rail_view_time;
+    let result = take_still(io, common, shot, dir, timeout_s, spec);
+    io.agents.hero_rows = rows;
+    io.agents.extras = extras;
+    io.agents.rail_view_time = clock;
+    result
+}
+
+fn take_still(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, timeout_s: f64, passenger: Option<&Value>) -> Result<Value> {
     let t0 = Instant::now();
     let mut cam = shot.cam;
     eprintln!("shots: {}: eye ({:.1}, {:.1}, {:.1}), heading {:.1}, pitch {:.1}, {} h, {}", shot.name, cam.eye.x, cam.eye.y, cam.eye.z, compass(cam.yaw as f64), (cam.pitch as f64).to_degrees(), shot.hour, weather_name(shot.weather));
@@ -1847,6 +1863,20 @@ pub fn shoot(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, 
         }
     }
     io.agents.extras = shot.extras.clone();
+    let rail_pose = if let Some(spec) = passenger {
+        let t = custom_sim_time.context("rail_passenger needs agent_sim_time_s")?;
+        let lib = io.agents.lib.as_deref().context("rail_passenger needs a loaded agent library")?;
+        let network = io.agents.trains.as_mut().context("rail_passenger needs --subway --trains")?;
+        let street = io.world.street.as_ref().context("rail_passenger needs city ground")?;
+        let ground = eo_player::street_ground::StreetGround::new(street.world.clone(), io.world.structures.clone());
+        let mut collision = eo_player::CollisionWorld::new(std::sync::Arc::new(ground), std::sync::Arc::new(eo_player::BuildingSet::empty()), 1);
+        let pose = crate::trains::passenger::capture::pose(network,lib,&mut collision,spec,t)?;
+        cam = crate::play::to_camera(&pose.view,cam.aspect,cam.far);
+        cam.near = 0.045;
+        io.agents.hero_rows = pose.rows;
+        io.agents.extras.extend(pose.body);
+        Some(pose.report)
+    } else { None };
     // (`"frame"`) the camera turned on the nearest creature the simulation placed.
     let framed = shot.info.get("input").and_then(|i| i.get("frame")).map(|spec| frame_creature(io, spec, &mut cam));
     if framed.as_ref().is_some_and(|f| f["found"] == json!(true)) {
@@ -2002,6 +2032,13 @@ pub fn shoot(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, 
     m.insert("water_clock_s".into(), shot.info.get("water_clock_s").cloned().unwrap_or(json!(WATER_CLOCK_S)));
     m.insert("cloud_clock_s".into(), json!(io.renderer.look.sky.world_time()));
     m.insert("agents".into(), agents);
+    if let Some(ride) = rail_pose {
+        let lib = io.agents.lib.as_deref().context("missing rail capture library")?;
+        let diagnostics = crate::trains::passenger::capture::rendering(io.ctx, io.renderer, lib, cam.eye)?;
+        m.insert("rail_passenger".into(), ride);
+        m.insert("rail_rendering".into(), diagnostics);
+        m.insert("resolved_rail_camera".into(), json!({"eye":cam.eye.to_array(), "yaw_rad":cam.yaw, "pitch_rad":cam.pitch, "near":cam.near}));
+    }
     if let Some(f) = framed {
         m.insert("framed".into(), f);
         m.insert("resolved_framed".into(), json!({ "eye": [cam.eye.x, cam.eye.y, cam.eye.z], "yaw_rad": cam.yaw, "pitch_rad": cam.pitch }));

@@ -25,7 +25,8 @@ const KEEP_S: f64 = 600.0;
 
 /// A file of the agent library's vehicles (the catalog's bodies under `public/assets/vehicles`).
 pub fn is_vehicle(rel: &str) -> bool {
-    rel.starts_with("public/assets/vehicles/") && rel.to_ascii_lowercase().ends_with(".glb")
+    (rel.starts_with("public/assets/vehicles/") && rel.to_ascii_lowercase().ends_with(".glb"))
+        || eo_agents::rail::is_fleet_file(rel)
 }
 
 /// (the others, the vehicles' files)
@@ -39,6 +40,7 @@ type Cooked = Arc<Mutex<Option<(Result<Library, String>, f64)>>>;
 struct Set {
     lib: Arc<Library>,
     gpu: AgentsGpu,
+    rail: Option<eo_render::rt_scene::RailSwap>,
     cook_s: f64,
     build_ms: f64,
 }
@@ -141,7 +143,11 @@ impl Libraries {
                 let t = Instant::now();
                 let gpu = eo_render::look::with_shader_features(library_features(&lib), || eo_render::pipeline_threads::defer(|| renderer.agents_set(ctx, &lib, agents.opts.car_detail)))?;
                 agents.dress_gpu(&gpu);
-                Ok(Set { lib: Arc::new(lib), gpu, cook_s, build_ms: t.elapsed().as_secs_f64() * 1e3 })
+                let rail = swaps.keys().any(|p| eo_agents::rail::is_fleet_file(p));
+                if rail && !lib.models.iter().any(eo_agents::rail::is_rolling_stock) {
+                    bail!("the vehicle library contains no trains, enable --subway --trains");
+                }
+                Ok(Set { lib: Arc::new(lib), gpu, rail: rail.then(Default::default), cook_s, build_ms: t.elapsed().as_secs_f64() * 1e3 })
             })();
             match built {
                 Ok(set) => {
@@ -169,7 +175,7 @@ impl Libraries {
                 "gpu_gib": set.gpu.bytes as f64 / (1u64 << 30) as f64, "cpu_gib": cpu_bytes(&set.lib) as f64 / (1u64 << 30) as f64,
             }));
         }
-        if !self.sets.is_empty() {
+        if self.sets.iter().any(|(files, _)| files.keys().any(|p| !eo_agents::rail::is_fleet_file(p))) {
             if renderer.rt_scene().is_some() {
                 warnings.push("NOT measured: the ray-traced scene's copies of the agents (its pool keeps the engine's models; rt_scene.rs register_dyn_library never frees)".into());
             }
@@ -184,8 +190,9 @@ impl Libraries {
         if want == self.drawn {
             return Ok(());
         }
-        if let Some(i) = self.drawn.take() {
+        if let Some(i) = self.drawn {
             swap(renderer, agents, &mut self.sets[i].1)?;
+            self.drawn = None;
         }
         if let Some(j) = want {
             swap(renderer, agents, &mut self.sets[j].1)?;
@@ -205,8 +212,9 @@ impl Libraries {
             self.kept.extend(self.sets[j].0.clone());
             self.cooks.clear();
             eprintln!("live A/B: the engine draws the agent library with {} from now on", names(&self.sets[j].0));
-        } else if let Some(i) = self.drawn.take() {
+        } else if let Some(i) = self.drawn {
             swap(renderer, agents, &mut self.sets[i].1)?;
+            self.drawn = None;
         }
         self.end_sets();
         Ok(())
@@ -226,7 +234,9 @@ impl Libraries {
 
 fn swap(renderer: &mut Renderer, agents: &mut AgentRuntime, set: &mut Set) -> Result<()> {
     let Some(lib) = agents.lib.as_mut() else { bail!("the engine's agent library is gone") };
-    if !renderer.swap_agents(&mut set.gpu) {
+    if let Some(rail) = &mut set.rail {
+        renderer.swap_rail_agents(&mut set.gpu, rail)?;
+    } else if !renderer.swap_agents(&mut set.gpu) {
         bail!("the engine draws no agents");
     }
     std::mem::swap(lib, &mut set.lib);
@@ -249,6 +259,14 @@ mod tests {
         let (rest, cars) = split(all);
         assert_eq!(cars.keys().collect::<Vec<_>>(), ["public/assets/vehicles/fleet-v3/sedan-lod0.glb"]);
         assert_eq!(rest.keys().collect::<Vec<_>>(), ["external/cc0/x/y_diff_4k.jpg"]);
+    }
+
+    #[test]
+    fn train_bodies_and_manifest_go_to_the_same_cook() {
+        let fleet = ["public/assets/trains/bart.glb", eo_agents::rail::PROVENANCE];
+        let (other, cars) = split(fleet.map(|name| (name.to_owned(), PathBuf::from(name))).into());
+        assert!(other.is_empty());
+        assert_eq!(cars.len(), fleet.len());
     }
 
     #[test]

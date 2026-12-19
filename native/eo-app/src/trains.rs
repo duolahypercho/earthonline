@@ -19,12 +19,78 @@ use std::{
 };
 
 mod approaches;
+mod journey_info;
+mod mission_walk;
+pub(crate) mod passenger;
 mod riders;
+pub(crate) use riders::pose_rider;
 mod signs;
+mod station_light;
 mod terminal;
+mod timetable;
 
 fn switch(name: &str) -> bool {
     crate::last_switch_in(&std::env::args().collect::<Vec<_>>(), name).unwrap_or(true)
+}
+
+// Read once when creating a journey or a cast. Individual choices override
+// the combined look so matched captures can isolate a single change.
+pub(crate) fn interior_option_in(args: &[String], name: &str) -> bool {
+    crate::last_switch_in(args, name)
+        .or_else(|| crate::last_switch_in(args, "rail-cinema"))
+        .unwrap_or(false)
+}
+
+pub(crate) const JACKET_AVATAR: &str = "male-adult-12";
+// Only selected by the opt-in demonstration start. Never replace an
+// explicit identity, a generated wardrobe or a custom player.
+pub(crate) fn select_jacket(lib: &mut Library) {
+    let model = lib.meta.people_models.iter().copied().find(|&model| {
+        lib.meta.model_names.get(model as usize).is_some_and(|id| id == JACKET_AVATAR)
+    });
+    if let Some(model) = model {
+        lib.meta.player_model = model;
+        match eo_agents::rocketbox::install_player_wardrobe(lib) {
+            Ok(true) => eprintln!("rail: native 2048 px jacket colour and normals installed"),
+            Ok(false) => eprintln!("rail: retaining the installed character atlas"),
+            Err(e) => eprintln!("rail: high-detail jacket unavailable ({e:#}), retaining the verified original atlas"),
+        }
+    } else {
+        eprintln!("rail: requested jacket unavailable, preserving the selected player");
+    }
+}
+
+pub(super) fn cinema_look(args: &[String], look: &mut eo_render::look::LookOptions) {
+    if crate::last_switch_in(args, "rail-cinema") != Some(true) {
+        return;
+    }
+    let on = |flag| crate::last_switch_in(args, flag).unwrap_or(true);
+    look.rail_cinema = true;
+    look.rail_lighting = on("rail-lighting");
+    look.rail_finish = on("rail-finish");
+    look.rail_rt = look.rail_lighting
+        && look.rail_finish
+        && on("rail-cabin")
+        && on("rail-glazing")
+        && on("rail-rt");
+    look.brushed_metal = on("brushed-metal");
+    look.cinematic_reflections = on("cinematic-reflections");
+    look.sky.screen_reflect = on("screen-reflect") && on("wet-surfaces");
+    look.anamorphic = on("anamorphic");
+    if look.anamorphic && look.sky.cine_camera && on("anamorphic-lens") {
+        look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_ANAMORPHIC;
+    } else {
+        look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_ANAMORPHIC;
+    }
+}
+
+pub(crate) fn interior_option(name: &str) -> bool {
+    #[cfg(test)]
+    if std::env::var_os("EO_RAIL_CINEMA").is_some() {
+        return true;
+    }
+    static ARGS: OnceLock<Vec<String>> = OnceLock::new();
+    interior_option_in(ARGS.get_or_init(|| std::env::args().collect()), name)
 }
 
 pub fn enabled() -> bool {
@@ -50,6 +116,7 @@ struct Line {
     models: Models,
     signs: Vec<u32>,
     destination: u32,
+    readouts: signs::Readouts,
     cabin_light: bool,
     passenger_info: bool,
     glazing: bool,
@@ -155,6 +222,26 @@ impl Line {
         point
     }
 
+    fn sample_or_terminus(&self, time: f64, trip: i64) -> State {
+        self.service.trip(time, trip).unwrap_or_else(|| {
+            // Keep an occupied set at its final boarding point. An observer
+            // must never be silently reassigned to another departure.
+            let (start, end) = self
+                .service
+                .trip_bounds(trip)
+                .expect("selected trip must exist");
+            let last = self
+                .service
+                .trip(time.clamp(start, end), trip)
+                .expect("in-service sample");
+            State {
+                speed: 0.,
+                doors: 1.,
+                ..last
+            }
+        })
+    }
+
     fn station(&self, at: f64) -> (usize, f64) {
         let stops = &self.service.calls;
         let next = stops
@@ -213,6 +300,7 @@ impl Line {
         }
         let here = self.service.calls[state.stop].distance;
         let progress = if state.speed > 0.
+            && state.distance > here
             && let Some(next) = self.service.calls.get(state.stop + 1)
         {
             let fraction = (state.distance - here) / (next.distance - here);
@@ -221,6 +309,14 @@ impl Line {
             0
         };
         ((state.stop as u32 * 32) + progress) << 12
+    }
+
+    // Cars don't use the island width in bits 21..31. Use that space for
+    // chainage within a nominal tunnel bay (3.9 mm resolution), never the
+    // dot product of world position and heading, which jumps on a bend.
+    fn lamp_phase(chainage: f64) -> u32 {
+        let bay = f64::from(geo::LENGTH);
+        ((chainage.rem_euclid(bay) * (2048. / bay)) as u32 & 2047) << 21
     }
 
     fn car(&self, state: State, i: usize) -> GpuAgent {
@@ -249,7 +345,7 @@ impl Line {
                 | self.display_position(state)
                 | (u32::from(self.glazing) << 20)
                 | if self.cabin_light {
-                    rail::CABIN_LIGHT | ((self.tier() as u32) << 10)
+                    rail::CABIN_LIGHT | ((self.tier() as u32) << 10) | Self::lamp_phase(s)
                 } else {
                     0
                 },
@@ -259,6 +355,49 @@ impl Line {
             speed: state.speed as f32,
             ..Default::default()
         }
+    }
+
+    /// Pack the two nearest BART door centres in the module's paint slot.
+    /// The high byte stays opaque, bits 22..23 distinguish the Caltrain taper.
+    /// Each centre is an offset along local +Z in 8 mm steps. 2047 is empty.
+    /// Recompute only when streaming the tile, never as a train passes.
+    fn boarding_marks(&self, stop: usize, d: f64, pos: Vec3, axis: Vec3) -> u32 {
+        let dwell = State {
+            distance: self.service.calls[stop].distance,
+            stop,
+            speed: 0.,
+            doors: 1.,
+        };
+        let mut start = self.cars.iter().sum::<f64>() * 0.5 - d;
+        let mut marks = [0x7ff; 2];
+        let mut slots = marks.iter_mut();
+        for (i, &length) in self.cars.iter().enumerate() {
+            let center = start - 0.5 * length;
+            start -= length;
+            // The longest section is 12 m. Include marks straddling its ends.
+            // Three doors span at least 14.134 m, so two slots suffice.
+            if center.abs() > 7. + length * 0.5 {
+                continue;
+            }
+            let tail = i + 1 == self.cars.len();
+            let cabin = eo_player::rail::Layout::for_car(0, i == 0 || tail);
+            // Truck chords and platform tangents diverge on curves at Glen
+            // Park. Project the actual threshold onto the strip at dwell.
+            let car = self.car(dwell, i);
+            let rot = Quat::from_array(car.rot);
+            let x = car.clip_phase * cabin.half_width() as f32;
+            for &door in cabin.doors() {
+                let threshold =
+                    Vec3::from(car.pos) + rot * Vec3::new(x, cabin.floor() as f32, door as f32);
+                let offset = (threshold - pos).dot(axis);
+                if offset.abs() <= 6.8
+                    && let Some(mark) = slots.next()
+                {
+                    *mark = (1024. + offset * 125.).round() as u32;
+                }
+            }
+        }
+        0xff40_0000 | marks[0] | (marks[1] << 11)
     }
 
     fn section(
@@ -318,7 +457,9 @@ impl Line {
             rot: rot.to_array(),
             // A dark module tint tells the vertex pass to omit only the
             // pavement strips already drawn by the Ferry Building corridor.
-            color: if embedded && !tunnel {
+            color: if (hall || high) && self.tier() == 0 {
+                self.boarding_marks(i, d, pos, rot * Vec3::Z)
+            } else if embedded && !tunnel {
                 0xff00_0000
             } else {
                 u32::MAX
@@ -491,13 +632,134 @@ impl Line {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Horizon {
+    Arch(u32),
+    Hall([u32; 2]),
+}
+
+impl Horizon {
+    fn profiles(fleets: [Models; 3]) -> HashMap<u32, Self> {
+        let mut profiles = HashMap::new();
+        for fleet in fleets {
+            profiles.insert(fleet.bore, Self::Arch(fleet.horizon));
+            if let Some(ends) = fleet.hall_horizon {
+                // Only standard closed halls. Open island stairs at Mission
+                // and Central Subway use different, deliberately absent IDs.
+                for hall in [fleet.hall, fleet.central, fleet.vault, fleet.glen] {
+                    profiles.insert(hall, Self::Hall(ends));
+                }
+            }
+        }
+        profiles
+    }
+}
+
+/// Two connected underground modules. Resolve adjacency once per tile, since
+/// shared routes and the tile index can put neighbours far apart in the list.
+struct BoreJoint {
+    ends: [usize; 2],
+    profile: Horizon,
+}
+
+impl BoreJoint {
+    fn collect(nearby: &[GpuAgent], models: &HashMap<u32, Horizon>, joints: &mut Vec<Self>) {
+        // A third end at a Muni junction invalidates the entire cut,
+        // regardless of which of its branches the tile supplied first.
+        enum Contact {
+            Single(Vec3),
+            Pair(BoreJoint),
+            Junction,
+        }
+        let mut contacts = Vec::new();
+        let mut ends = HashMap::new();
+        for (index, a) in nearby.iter().enumerate() {
+            let Some(&profile) = models.get(&a.model) else {
+                continue;
+            };
+            let forward = Quat::from_array(a.rot) * Vec3::Z;
+            for axis in [forward, -forward] {
+                let p = Vec3::from(a.pos) + axis * (0.5 * geo::LENGTH * a.steer);
+                // Rounded module transforms can straddle a cell boundary.
+                // Include elevation so stacked tunnels keep independent cuts.
+                // Near Forest Hill the surveyed end of a platform splits
+                // off a 2.6 mm section. Scale the tolerance with coordinate
+                // precision so its two cuts remain distinct.
+                let eps = (p.abs().max_element() * (2. * f32::EPSILON)).clamp(0.00025, 0.005);
+                let cell = |v: Vec3| (v * 500.).floor().as_ivec3();
+                let lo = cell(p - Vec3::splat(eps));
+                let hi = cell(p + Vec3::splat(eps));
+                let other = (lo.x..=hi.x)
+                    .flat_map(|x| (lo.y..=hi.y).map(move |y| (x, y)))
+                    .flat_map(|(x, y)| {
+                        (lo.z..=hi.z).map(move |z| (a.model, a.clip, glam::IVec3::new(x, y, z)))
+                    })
+                    .find_map(|key| {
+                        let &(j, point, slot) = ends.get(&key)?;
+                        (j != index && p.distance_squared(point) < eps * eps).then_some((j, slot))
+                    });
+                if let Some((j, slot)) = other {
+                    contacts[slot] = match &contacts[slot] {
+                        Contact::Single(dir) if axis.dot(*dir) < -0.5 => Contact::Pair(Self {
+                            ends: [j, index],
+                            profile,
+                        }),
+                        _ => Contact::Junction,
+                    };
+                } else {
+                    ends.insert((a.model, a.clip, cell(p)), (index, p, contacts.len()));
+                    contacts.push(Contact::Single(axis));
+                }
+            }
+        }
+        joints.clear();
+        joints.extend(contacts.into_iter().filter_map(|c| match c {
+            Contact::Pair(joint) => Some(joint),
+            _ => None,
+        }));
+    }
+
+    fn clipped(&self, nearby: &[GpuAgent], near: impl Fn([f32; 3]) -> bool) -> Option<GpuAgent> {
+        let [a, b] = self.ends.map(|i| &nearby[i]);
+        let (kept, omitted) = match (near(a.pos), near(b.pos)) {
+            (true, false) => (a, b),
+            (false, true) => (b, a),
+            _ => return None,
+        };
+        let mut cap = *kept;
+        cap.anim = 1.;
+        cap.color = u32::MAX;
+        let rot = Quat::from_array(kept.rot);
+        let toward = Vec3::from(omitted.pos) - Vec3::from(kept.pos);
+        let positive = (rot * Vec3::Z).dot(toward) > 0.;
+        cap.model = match self.profile {
+            Horizon::Hall(ends) => ends[usize::from(positive)],
+            Horizon::Arch(model) => {
+                if !positive {
+                    // Rotate both X and Z. The negative end's miter keeps its sign.
+                    cap.rot = (rot * Quat::from_xyzw(0., 1., 0., 0.)).to_array();
+                    cap.clip_phase = kept.speed;
+                }
+                model
+            }
+        };
+        Some(cap)
+    }
+}
+
 pub struct Network {
     lines: Vec<Line>,
+    // Direction masks include every line that shares a way. Tile geometry
+    // below deliberately keeps a single copy of that same piece of rail.
+    route_cells: HashMap<Cell, u64>,
+    retained: Option<passenger::Ticket>,
     // Only compact references to source ways live in the index. Retain a
     // bounded neighbourhood of transforms while the camera stays in a tile.
     tiles: HashMap<Cell, Vec<(usize, usize)>>,
     current: Option<Cell>,
     nearby: Vec<GpuAgent>,
+    horizon_models: Option<HashMap<u32, Horizon>>,
+    bore_joints: Vec<BoreJoint>,
     // Per way in the current neighbourhood, its range in `nearby`.
     // None for ways whose rider places must be rebuilt before reservation.
     sections: HashMap<(usize, usize), Option<std::ops::Range<usize>>>,
@@ -514,11 +776,12 @@ impl Network {
         root: &Path,
         cache: Option<&Path>,
         ground: Ground,
+        files: &std::collections::BTreeMap<String, std::path::PathBuf>,
     ) -> Result<Self> {
         let (datum, wells) =
             crate::subway_life::rail_station().context("missing Embarcadero rail datum")?;
         let data = routes()?;
-        let models = rail::install(lib, root, cache, !switch("trains-cache"))?;
+        let models = rail::install_replacing(lib, root, cache, !switch("trains-cache"), files)?;
         let mut network = Self::from_routes(
             lib,
             ground,
@@ -576,6 +839,11 @@ impl Network {
     ) -> Result<Self> {
         let t = Instant::now();
         let mut lines = vec![];
+        let mut route_cells = HashMap::<Cell, u64>::new();
+        anyhow::ensure!(
+            data.len() <= 64,
+            "too many rail directions for the spatial index"
+        );
         let mut tiles = HashMap::<Cell, Vec<(usize, usize)>>::new();
         let mut seen = HashSet::new();
         let mut labels = HashMap::new();
@@ -679,13 +947,20 @@ impl Network {
             for (i, w) in r.points.windows(2).enumerate() {
                 // A shared way on the Market St trunk is drawn once.
                 let key = |p: [f64; 2]| p.map(|v| (v * 100.).round() as i32);
-                if !seen.insert((tier, key(w[0]), key(w[1]))) {
-                    continue;
-                }
+                let shared = !seen.insert((tier, key(w[0]), key(w[1])));
                 let [x, z] = path.xz[i];
                 let [u, v] = path.xz[i + 1];
                 let lo = cell(x.min(u), z.min(v));
                 let hi = cell(x.max(u), z.max(v));
+                // 186 m render radius + longest half consist, rounded up in cells.
+                for a in lo.0 - 3..=hi.0 + 3 {
+                    for b in lo.1 - 3..=hi.1 + 3 {
+                        *route_cells.entry((a, b)).or_default() |= 1 << lines.len();
+                    }
+                }
+                if shared {
+                    continue;
+                }
                 for a in lo.0..=hi.0 {
                     for b in lo.1..=hi.1 {
                         tiles.entry((a, b)).or_default().push((lines.len(), i));
@@ -705,6 +980,7 @@ impl Network {
                 },
                 signs,
                 destination,
+                readouts: signs::Readouts::default(),
                 cabin_light,
                 passenger_info,
                 glazing,
@@ -726,6 +1002,8 @@ impl Network {
                 .map(|j| PlatformFit::island(l, other, j))
                 .collect();
         }
+        timetable::install(&mut lines);
+        signs::scheduled_labels(&mut lines, &mut lib.materials, &mut print, destinations)?;
         let mut riders = riders::Roster::new(lib);
         if let Some(roster) = &mut riders {
             roster.assign(&mut lines);
@@ -738,9 +1016,13 @@ impl Network {
         );
         Ok(Self {
             lines,
+            route_cells,
+            retained: None,
             tiles,
             current: None,
             nearby: vec![],
+            horizon_models: interior_option("rail-lighting").then(|| Horizon::profiles(models)),
+            bore_joints: Vec::new(),
             sections: HashMap::new(),
             entrances: vec![],
             terminal: vec![],
@@ -782,6 +1064,9 @@ impl Network {
                 }
             }
         }
+        if let Some(models) = &self.horizon_models {
+            BoreJoint::collect(&nearby, models, &mut self.bore_joints);
+        }
         self.nearby = nearby;
         self.nearby
             .extend(self.entrances.iter().copied().filter(|entry| {
@@ -814,7 +1099,7 @@ impl Network {
         out: &mut Vec<GpuAgent>,
         people: Option<&Library>,
     ) {
-        self.append_with_riders(focus,time,out,people,None);
+        self.append_with_riders(focus, time, out, people, None);
     }
 
     pub fn append_with_riders(
@@ -834,35 +1119,48 @@ impl Network {
         let near =
             |p: [f32; 3]| (p[0] as f64 - x).powi(2) + (p[2] as f64 - z).powi(2) < 186_f64.powi(2);
         out.extend(self.nearby.iter().filter(|a| near(a.pos)).copied());
+        // A distant shadow at a streaming cut needs matching underground
+        // sections. Station throats and daylight portals stay clear.
+        out.extend(
+            self.bore_joints
+                .iter()
+                .filter_map(|joint| joint.clipped(&self.nearby, near)),
+        );
         let wear = u32::from(self.patina) << 8;
         for a in &mut out[first..] {
             a.clip |= wear;
             if a.clip & 255 == rail::SIGN && a.clip_phase >= 2. {
                 let line = &self.lines[a.clip_phase as usize - 2];
-                a.speed = line.service.arrival_minutes(time, a.speed as usize) as f32;
+                line.readouts.update_board(a, &line.service, time);
                 a.clip_phase = line.r.direction as f32;
             }
         }
-        let crowd = self
-            .riders
-            .as_ref()
-            .zip(people)
-            .map(|(r, lib)| {
-                let mut frame = r.frame(lib, focus, time);
-                frame.anchors = anchors;
-                frame
-            });
+        let crowd = self.riders.as_ref().zip(people).map(|(r, lib)| {
+            let mut frame = r.frame(lib, focus, time);
+            frame.anchors = anchors;
+            frame
+        });
         if let Some(riders) = &crowd {
             riders.platforms(out);
         }
+        let mask = self
+            .route_cells
+            .get(&cell(x, z))
+            .copied()
+            .unwrap_or_default();
         for (route, line) in self.lines.iter().enumerate() {
-            for (trip, s) in line.service.trips(time) {
+            if mask & (1 << route) == 0 {
+                continue;
+            }
+            let retained = self.retained.filter(|id| id.route == route).map(|id| id.trip);
+            for (trip, s) in timetable::movements(line, time, retained) {
                 let [px, pz] = line.path.xz_at(s.distance);
                 if (px - x).abs() > 286. || (pz - z).abs() > 286. {
                     continue;
                 }
                 for i in 0..line.cars.len() {
                     let mut car = line.car(s, i);
+                    car.color = line.readouts.destination(trip, line.destination);
                     if near(car.pos) {
                         car.clip |= wear;
                         out.push(car);
@@ -900,7 +1198,11 @@ impl Network {
             l.cars.len()
         );
         let service = &l.service;
-        let anchor = (service.offset / service.interval).floor().min(0.) as i64;
+        let anchor = if service.scheduled() {
+            0
+        } else {
+            (service.offset / service.interval).floor().min(0.) as i64
+        };
         let (trip, state) = service
             .trips(time)
             .find(|(trip, _)| *trip >= anchor)
@@ -914,15 +1216,85 @@ impl Network {
         Ok(l.car(state, index))
     }
 
-    pub fn view(&self, line: &str, direction: u8, time: f64, mode: u8) -> Option<(Vec3, Vec3)> {
-        let l = self
+    pub(crate) fn held_platform(&self, time: f64) -> Option<(usize, usize)> {
+        let id = self.retained?;
+        let service = &self.lines[id.route].service;
+        let (_, end) = service.trip_bounds(id.trip)?;
+        (time > end).then(|| service.trip(end, id.trip).map(|s| (id.route, s.stop)))?
+    }
+
+    // The service calendar can report a nominal arrival while that train
+    // is waiting behind the occupied terminal. Board only what is drawn.
+    fn boarding_trips(&self, route: usize, time: f64) -> impl Iterator<Item = (i64, State)> + '_ {
+        let retained = self.retained.filter(|t| t.route == route).map(|t| t.trip);
+        self.lines[route].service.movements(time, retained)
+    }
+
+    pub fn release_train(&mut self, feet: DVec3, time: f64) {
+        let Some(id) = self.retained else { return };
+        let line = &self.lines[id.route];
+        if line.service.trip(time, id.trip).is_some() {
+            self.retained = None;
+            return;
+        }
+        let radius = 195. + line.cars.iter().sum::<f64>() * 0.5;
+        let visible = |s: State| {
+            let [x, z] = line.path.xz_at(s.distance);
+            (x - feet.x).hypot(z - feet.z) <= radius
+        };
+        if visible(line.sample_or_terminus(time, id.trip)) {
+            return;
+        }
+        // The player may walk away alongside a waiting train. Release
+        // only when neither the queued nor the scheduled poses would pop
+        // into or out of this neighbourhood.
+        let affected = |a, b| {
+            line.service.movements(time, a).any(|(trip, s)| {
+                visible(s) && !line.service.movements(time, b)
+                    .any(|(other, t)| trip == other && s.distance == t.distance)
+            })
+        };
+        if !affected(Some(id.trip), None) && !affected(None, Some(id.trip)) {
+            self.retained = None;
+        }
+    }
+
+    #[cfg(test)]
+    pub fn view(&mut self, line: &str, direction: u8, time: f64, mode: u8) -> Option<(Vec3, Vec3)> {
+        self.follow(line, direction, time, mode, &mut None)
+    }
+
+    pub fn follow(
+        &mut self,
+        line: &str,
+        direction: u8,
+        time: f64,
+        mode: u8,
+        selected: &mut Option<i64>,
+    ) -> Option<(Vec3, Vec3)> {
+        let (route, l) = self
             .lines
             .iter()
-            .find(|l| l.r.line == line && l.r.direction == direction)?;
-        // Follow the trip selected at world time zero until its terminal,
-        // even if a new train starts behind it during the ride.
-        let anchor = (l.service.offset / l.service.interval).floor().min(0.) as i64;
-        let Some((_, s)) = l.service.trips(time).find(|(trip, _)| *trip >= anchor) else {
+            .enumerate()
+            .find(|(_, l)| l.r.line == line && l.r.direction == direction)?;
+        let anchor = if l.service.scheduled() {
+            0
+        } else {
+            (l.service.offset / l.service.interval).floor().min(0.) as i64
+        };
+        if selected.is_none() {
+            *selected = l
+                .service
+                .trips(time)
+                .find(|(trip, _)| *trip >= anchor)
+                .map(|(trip, _)| trip);
+        }
+        self.retained = selected.map(|trip| passenger::Ticket {
+            route,
+            trip,
+            car: 0,
+        });
+        let Some(s) = selected.map(|id| l.sample_or_terminus(time, id)) else {
             let p = l.point(l.service.calls[0].distance);
             return Some((
                 (p + DVec3::new(3., 2., 3.)).as_vec3(),
@@ -970,6 +1342,194 @@ mod tests {
     use super::*;
 
     #[test]
+    fn train_horizon_follows_only_a_clipped_tunnel_joint_in_both_directions() {
+        let module = |model, z, length, reversed| GpuAgent {
+            model,
+            pos: [0., -15., z],
+            rot: facing(if reversed { Vec3::NEG_Z } else { Vec3::Z }).to_array(),
+            scale: 1.,
+            steer: length / geo::LENGTH,
+            speed: -0.13,
+            clip_phase: 0.09,
+            clip: rail::MODULE,
+            anim: 1.,
+            ..Default::default()
+        };
+        for reverse in [false, true] {
+            let left = module(1, 181., 10., reverse);
+            let right = module(1, 190., 8., !reverse);
+            let mut upper = right;
+            upper.pos[1] += 10.;
+            let mut adjacent = right;
+            adjacent.pos[0] = 6.;
+            let platform = module(2, 172., 8., reverse);
+            let open = module(3, 198., 8., reverse);
+            let modules = [left, adjacent, platform, upper, open, right];
+            let mut joints = vec![];
+            let models = HashMap::from([(1, Horizon::Arch(4))]);
+            BoreJoint::collect(&modules, &models, &mut joints);
+            assert_eq!(joints.len(), 1);
+            let cap = |focus: f32| joints[0].clipped(&modules, |p| (p[2] - focus).abs() < 186.);
+            // Crossing the seam, standing on it or leaving the area entirely
+            // must not put any solid object in the player's path.
+            for z in [-100., 50., 181., 186., 190., 230., 500.] {
+                assert!(cap(z).is_none());
+            }
+            for (eye, facing) in [(0., 1.), (372., -1.)] {
+                let h = cap(eye).unwrap();
+                assert_eq!(h.model, 4);
+                assert_eq!(h.clip_phase, if reverse { -0.13 } else { 0.09 });
+                let axis = Quat::from_array(h.rot) * Vec3::Z;
+                assert!((axis.z - facing).abs() < 0.0001);
+                let cut = Vec3::from(h.pos) + axis * (geo::LENGTH * 0.5 * h.steer);
+                assert!(cut.distance(Vec3::new(0., -15., 186.)) < 0.0001);
+            }
+            BoreJoint::collect(&modules[..5], &models, &mut joints);
+            assert!(joints.is_empty(), "the cut was a station or surface portal");
+
+            let turn = Quat::from_rotation_y(0.19);
+            let mut fork = right;
+            fork.rot = (turn * Quat::from_array(right.rot)).to_array();
+            fork.pos = (Vec3::new(0., -15., 186.) + turn * Vec3::Z * 4.).to_array();
+            for order in [
+                [left, right, fork],
+                [fork, left, right],
+                [right, fork, left],
+            ] {
+                BoreJoint::collect(&order, &models, &mut joints);
+                assert!(joints.is_empty(), "an active junction must stay open");
+            }
+            let short = module(1, 186.0013, 0.0026, false);
+            for order in [[left, short], [short, left]] {
+                BoreJoint::collect(&order, &models, &mut joints);
+                assert_eq!(joints.len(), 1, "retain a short cut at a platform limit");
+            }
+        }
+    }
+
+    #[test]
+    fn train_horizon_at_montgomery_covers_the_cab_sightline_only_at_the_far_cut() {
+        let mut net = passenger::tests::network();
+        let bart = net
+            .lines
+            .iter()
+            .find(|l| l.r.line == "BART")
+            .unwrap()
+            .models;
+        let [neg, pos] = bart.hall_horizon.unwrap();
+        let profiles = Horizon::profiles([bart; 3]);
+        assert!(!profiles.contains_key(&bart.surface));
+        let mission = bart
+            .with_mission(0)
+            .station_hall("16th Street Mission", "BART");
+        assert!(!profiles.contains_key(&mission));
+        // The recorded 42 s passenger view. A level ray over the driver's
+        // desk used to see sky through the streamed end of the next hall.
+        let eye = Vec3::new(1751.385, -13.992, -1424.527);
+        let forward = Vec3::new(-0.705, 0., 0.700).normalize();
+        let mut out = Vec::new();
+        let focus = [eye.x as f64, eye.z as f64, 0.];
+        net.horizon_models = None;
+        net.append(focus, 42., &mut out, None);
+        assert!(!out.iter().any(|m| m.model == pos || m.model == neg));
+        net.horizon_models = Some(profiles);
+        net.current = None;
+        out.clear();
+        net.append(focus, 42., &mut out, None);
+        let mut hits = 0;
+        for a in out.iter().filter(|m| m.model == pos || m.model == neg) {
+            let inv = Quat::from_array(a.rot).conjugate();
+            let origin = inv * (eye - Vec3::from(a.pos));
+            let ray = inv * forward;
+            let (sign, slope) = if a.model == pos {
+                (1., a.clip_phase)
+            } else {
+                (-1., a.speed)
+            };
+            let z = sign * geo::LENGTH * 0.5 * a.steer;
+            let t = (z + origin.x * slope - origin.z) / (ray.z - ray.x * slope);
+            let hit = origin + ray * t;
+            if t > 0. && hit.x.abs() < 1.6 {
+                assert!((179.0..193.0).contains(&t));
+                assert!((0.0..5.1).contains(&hit.y));
+                assert!(ray.z * sign > 0.);
+                hits += 1;
+            }
+        }
+        assert_eq!(hits, 1, "expected one distant shadow along the track");
+    }
+
+    #[test]
+    fn train_bay_light_preserves_travel_through_wrap_and_reversed_cab() {
+        let period = f64::from(geo::LENGTH);
+        let phase = |at: f64| f64::from(Line::lamp_phase(at) >> 21) * (period / 2048.);
+        for origin in [-53.34, -0.01, 0., 7.99, 14658.762] {
+            for heading in [-1., 1.] {
+                // A seat four metres from each end of a reversed pair
+                // crosses the same lamp, including either side of zero.
+                let a = (phase(origin) + heading * 4.).rem_euclid(period);
+                let b = phase(origin + heading * 4.);
+                assert!((a - b).abs() < 0.004);
+            }
+            for step in [0.016, 0.132, 3.997] {
+                let travel = (phase(origin + step) - phase(origin)).rem_euclid(period);
+                assert!((travel - step).abs() < 0.004);
+            }
+        }
+    }
+
+    /// Compare the strip actually sent to the shader with the world-space
+    /// door transforms, including the rear cab, on both sides of each island.
+    fn check_boarding_marks(line: &Line) {
+        let mut modules = vec![];
+        for i in 0..line.path.d.len() - 1 {
+            line.modules(i, &mut modules, None);
+        }
+        modules.retain(|m| m.clip & 255 == rail::MODULE && m.color & 0xffc0_0000 == 0xff40_0000);
+        for (stop, call) in line.service.calls.iter().enumerate() {
+            let name = &line.r.stops[stop].name;
+            if name == "Embarcadero" {
+                continue; // Standalone deck built by eo-landmarks.
+            }
+            let dwell = State {
+                distance: call.distance,
+                stop,
+                speed: 0.,
+                doors: 1.,
+            };
+            for i in 0..line.cars.len() {
+                let car = line.car(dwell, i);
+                let rot = Quat::from_array(car.rot);
+                let layout =
+                    eo_player::rail::Layout::for_car(0, i == 0 || i + 1 == line.cars.len());
+                for &z in layout.doors() {
+                    let opening = Vec3::from(car.pos)
+                        + rot * Vec3::new(car.clip_phase * 1.6002, 0.9906, z as f32);
+                    let aligned = modules.iter().any(|m| {
+                        let p = Quat::from_array(m.rot).conjugate() * (opening - Vec3::from(m.pos));
+                        (p.x - 1.6002).abs() < 0.25
+                            && p.z.abs() < 0.5 * geo::LENGTH * m.steer + 0.05
+                            && [0, 11].iter().any(|&bit| {
+                                let mark = (((m.color >> bit) & 2047) as f32 - 1024.) * 0.008;
+                                (mark - p.z).abs() < 0.02
+                            })
+                    });
+                    assert!(
+                        aligned,
+                        "unaligned {name}, way {}, car {i}, door {z}, local threshold {:?}",
+                        line.r.direction,
+                        modules
+                            .iter()
+                            .map(|m| Quat::from_array(m.rot).conjugate()
+                                * (opening - Vec3::from(m.pos)))
+                            .min_by(|a, b| a.length_squared().total_cmp(&b.length_squared()))
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn train_feed_follows_both_platforms_and_streams_between_stations() {
         let mut lib = Library::default();
         let root = eo_data::DataPaths::discover().unwrap().repo_root;
@@ -996,12 +1556,18 @@ mod tests {
                 let header =
                     lib.materials[(line.destination & 0xffffff) as usize].params[3] as usize;
                 assert_ne!(header, 0);
+                check_boarding_marks(line);
                 let lcd = lib.materials[header];
                 assert_eq!(lcd.params[0] as u32, models[0].system_map);
                 assert_eq!(lcd.params[1] as usize, line.r.stops.len());
                 for (i, stop) in line.r.stops.iter().enumerate() {
                     let call = &line.service.calls[i];
                     let record = lib.materials[header + i + 1];
+                    if rail::mission_index(&stop.name).is_some() {
+                        let title = lib.materials[(line.signs[i] & 0xffffff) as usize];
+                        let guide = lib.materials[title.params[3] as usize];
+                        assert_eq!(guide.params[3] as u32, models[0].system_map);
+                    }
                     let [x, y] = rail::station_pixel(&stop.name).unwrap();
                     assert_eq!(
                         record.base,

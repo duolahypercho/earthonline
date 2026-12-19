@@ -3201,7 +3201,7 @@ pub(crate) fn write_capture(ctx: &GpuContext, color: &wgpu::Texture, path: &std:
 }
 
 /// Draw `cam` once into the offscreen target.
-fn draw(ctx: &GpuContext, renderer: &Renderer, attach: &wgpu::TextureView, resolve: Option<&wgpu::TextureView>, depth: &wgpu::TextureView, cam: &Camera) {
+pub(crate) fn draw(ctx: &GpuContext, renderer: &Renderer, attach: &wgpu::TextureView, resolve: Option<&wgpu::TextureView>, depth: &wgpu::TextureView, cam: &Camera) {
     renderer.update(&ctx.queue, cam);
     let mut enc = ctx.device.create_command_encoder(&Default::default());
     renderer.arm_split_finish(); // (`--split-finish`; off: nothing) the captures take the frame loops' path

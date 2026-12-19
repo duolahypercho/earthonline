@@ -619,11 +619,16 @@ pub(crate) fn apply_feature_overrides_with(
     }
 }
 
-fn apply_play_tier(sw: &crate::quality::Switches, a: &mut Args) {
+pub(crate) fn apply_play_tier(sw: &crate::quality::Switches, a: &mut Args, raw: &[String]) {
     // A saved tier knows nothing about the stations selected at startup.
     let interiors = (a.look.interior_volumes, a.look.station_patina, a.look.station_gi);
     sw.apply(a);
     (a.look.interior_volumes, a.look.station_patina, a.look.station_gi) = interiors;
+    // Respect the explicit lamp shadow switch on a saved tier as well as
+    // on first launch. The tier still owns the number of shadow maps.
+    if let Some(on) = crate::last_switch_in(raw, "light-shadow-moving") {
+        a.look.lighting.light_shadow_moving = on;
+    }
 }
 
 /// Apply saved graphics options without replacing the map selected at startup.
@@ -647,7 +652,7 @@ pub(crate) fn apply_play_settings(s: &eo_ui::settings::Settings, raw: &[String],
                 args.look.unified_reflect,
                 args.look.window_sunlight,
             );
-            apply_play_tier(&sw, args);
+            apply_play_tier(&sw, args, raw);
             args.structures = saved_structures;
             (args.npc, args.player_dna) = saved_npc;
             args.look.sky.cam_bits = saved_cam_bits;
@@ -704,7 +709,7 @@ pub(crate) fn apply_live_settings(
                     a.look.unified_reflect,
                     a.look.window_sunlight,
                 );
-                apply_play_tier(&sw, &mut a);
+                apply_play_tier(&sw, &mut a, raw);
                 a.structures = saved_structures;
                 (a.npc, a.player_dna) = saved_npc;
                 // Keep live-runtime sky weather and play-mode extras intact when stepping tier.

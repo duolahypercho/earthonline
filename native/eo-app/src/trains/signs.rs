@@ -57,6 +57,151 @@ fn train_destination_follows_the_direction_of_each_extracted_route() {
     }
 }
 
+/// The operator may list intermediate transfer points on the same line.
+/// Show the final destination and keep the LED matrix legible at a glance.
+fn short_name(line: &str, headsign: &str) -> String {
+    let end = headsign.rsplit(" / ").next().unwrap_or_default().trim();
+    if end.is_empty() {
+        return String::new();
+    }
+    let name = match end {
+        "Dublin/Pleasanton" => "DUBLIN",
+        "Pittsburg/Bay Point" => "PITTSBURG",
+        "San Francisco International Airport" => "SFO AIRPORT",
+        "24th Street/Mission" => "24TH MISSION",
+        "Millbrae (Caltrain Transfer Platform)" => "MILLBRAE",
+        "San Jose Diridon" => "SAN JOSE",
+        "Embarcadero Station" => "EMBARCADERO",
+        "West Portal Station" | "WESTPORTAL" => "WEST PORTAL",
+        "Balboa Park via S.F. State" => "BALBOA PARK",
+        "Caltrain/Ballpark" => "CALTRAIN",
+        "S.F. Zoo" => "SF ZOO",
+        "Church + Duboce" => "CHURCH DUBOCE",
+        "Third St & 23rd St" | "23rd St & Third" => "23RD THIRD",
+        "Marin St + Third" => "MARIN THIRD",
+        _ => end,
+    };
+    let prefix = if line.len() == 1 { line } else { "" };
+    let name = format!("{prefix} {name}").to_ascii_uppercase();
+    name.trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == ' ')
+        .take(20)
+        .collect()
+}
+
+#[derive(Default)]
+pub(super) struct Readouts {
+    // Indexed by immutable trip number. Reuse a single material for all
+    // departures showing the same destination, including on a camera seek.
+    destinations: Vec<u32>,
+    minutes: Vec<u32>,
+    no_service: [u32; 2],
+}
+
+impl Readouts {
+    pub(super) fn destination(&self, trip: i64, fallback: u32) -> u32 {
+        self.destinations
+            .get(trip as usize)
+            .copied()
+            .unwrap_or(fallback)
+    }
+
+    pub(super) fn update_board(
+        &self,
+        board: &mut eo_agents::GpuAgent,
+        service: &eo_sim::rail::Service,
+        time: f64,
+    ) {
+        let stop = board.speed as usize;
+        if self.minutes.is_empty() {
+            board.speed = service.arrival_minutes(time, stop) as f32;
+            return;
+        }
+        // Fixed signs need neither steering nor miter slopes. A negative
+        // steer distinguishes the two material addresses from the original
+        // repeating timetable's minute count. Zero still means boarding.
+        let [dest, eta] = if let Some((id, minutes)) = service.next_arrival(time, stop) {
+            [
+                self.destinations[id as usize] & 0xffffff,
+                self.minutes[(minutes as usize).min(self.minutes.len() - 1)],
+            ]
+        } else {
+            self.no_service
+        };
+        board.steer = -(dest as f32 + 1.);
+        board.speed = eta as f32;
+    }
+}
+
+/// Cook the digital signs once. Reuse the route's existing diagram,
+/// door notices and map. A scheduled BART train can serve any line.
+pub(super) fn scheduled_labels(
+    lines: &mut [super::Line],
+    out: &mut Vec<AgentMaterial>,
+    print: &mut Print,
+    destinations: bool,
+) -> anyhow::Result<()> {
+    let mut minutes = Vec::new();
+    let mut no_service = [0; 2];
+    for line in lines.iter_mut().filter(|l| l.service.scheduled()) {
+        let original = (line.destination & 0xffffff) as usize;
+        let header = out[original].params[3] as usize;
+        if line.mission_service.is_some() {
+            if minutes.is_empty() {
+                let mut matrix = |label: &str| {
+                    let address = out.len() as u32;
+                    out.extend(rail_geometry::legend(label));
+                    address
+                };
+                minutes.push(0);
+                // Include the overnight break between the last and first
+                // departures. Show a lower bound for a much longer shutdown.
+                minutes.extend((1..600).map(|n| matrix(&format!("{n} MIN"))));
+                minutes.push(matrix("10H PLUS"));
+                no_service = [matrix("NO MORE"), matrix("TRAINS")];
+            }
+            line.readouts.minutes = minutes.clone();
+            line.readouts.no_service = no_service;
+        }
+        if header != 0 && line.r.line == "BART" {
+            out[header].base[2] = out.len() as f32;
+            print.append(out, "BART TO");
+        }
+        let mut compiled = HashMap::new();
+        for trip in 0..line.service.scheduled_count() as i64 {
+            let name = line.service.trip_name(trip).unwrap_or_default();
+            let color = *compiled.entry(name).or_insert_with(|| {
+                let name = short_name(&line.r.line, name);
+                if name.is_empty() || !destinations {
+                    return line.destination;
+                }
+                let start = out.len();
+                print.append(out, &name);
+                out[start].params[3] = header as f32;
+                0xff00_0000 | (start as u32)
+            });
+            line.readouts.destinations.push(color);
+        }
+    }
+    anyhow::ensure!(
+        out.len() <= 65536,
+        "scheduled rail labels exceed material index range"
+    );
+    Ok(())
+}
+
+#[test]
+fn train_scheduled_headsign_uses_the_served_terminus() {
+    assert_eq!(
+        short_name("BART", "SF / OAK Airport / Berryessa"),
+        "BERRYESSA"
+    );
+    assert_eq!(short_name("BART", "24th Street/Mission"), "24TH MISSION");
+    assert_eq!(short_name("Caltrain", "San Jose Diridon"), "SAN JOSE");
+    assert_eq!(short_name("K", "Embarcadero Station"), "K EMBARCADERO");
+}
+
 pub struct Print {
     face: Option<Alphabet>,
     glyphs: HashMap<char, u32>,
@@ -67,6 +212,7 @@ pub struct Print {
 pub struct PassengerLabels {
     lcd: [f32; 4],
     door: [f32; 4],
+    cabin: usize,
     platform: usize,
 }
 
@@ -86,7 +232,7 @@ pub(super) fn attach_display(
     out.push(AgentMaterial {
         base: common.lcd,
         emissive: common.door,
-        params: [map as f32, route.stops.len() as f32, 0., 0.],
+        params: [map as f32, route.stops.len() as f32, common.cabin as f32, 0.],
         ..Default::default()
     });
     if route.line == "BART" {
@@ -98,6 +244,8 @@ pub(super) fn attach_display(
             if eo_agents::rail::mission_index(&stop.name).is_some() {
                 out[(name & 0xffffff) as usize].params[3] = common.platform as f32;
                 out[common.platform].base[route.direction as usize] = dest as f32;
+                // The printed island map shares the LCD's packed diagram.
+                out[common.platform].params[3] = map as f32;
             }
             let [x, y] = eo_agents::rail::station_pixel(&stop.name)
                 .ok_or_else(|| anyhow::anyhow!("missing BART diagram marker for {}", stop.name))?;
@@ -132,15 +280,26 @@ impl Print {
                 label("Daly City, Millbrae"),
                 label("East Bay"),
                 label("San Francisco"),
-                label("Next train"),
+                0.,
             ],
             ..Default::default()
         };
+        // Reuse the station typeface, including its subpixel coverage.
+        // Store one compact label table for every coach and service.
+        let cabin_plate = AgentMaterial {
+            base: ["Priority Seating", "Please offer these", "seats to riders", "who need them"].map(&mut label),
+            emissive: ["No smoking", "No eating", "Please hold on", "Safety"].map(&mut label),
+            params: ["San Francisco", "THE BAY", "Discover", "Ride the train"].map(&mut label),
+            ..Default::default()
+        };
+        let cabin = out.len();
+        out.push(cabin_plate);
         let platform = out.len();
         out.push(plate);
         PassengerLabels {
             lcd,
             door,
+            cabin,
             platform,
         }
     }
