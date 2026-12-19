@@ -3,76 +3,12 @@
 //! Add -- --bay for the optional cooked far-shore ring. Use
 //! --no-planet-cache to force the planetary cook without touching its cache.
 use anyhow::{Context, Result, ensure};
-use eo_data::{DataPaths, Frame, SEA_LEVEL_Y, planet::*};
-use eo_farshore::{EDGE_BLEND_M, FarTerrain, OUTER_TAPER_M};
-use sha2::{Digest, Sha256};
+use eo_data::{DataPaths, Frame, planet::*};
+use eo_farshore::{EDGE_BLEND_M, planet::Bay};
 use std::time::Instant;
 
 const CAPACITY: usize = 640;
 const LOADS: usize = 8;
-
-// Reuse the regional cooker and its own cache unchanged. Its interior
-// already incorporates the SF survey. Mount the original survey last so
-// the 8 m samples override the 32 m regional raster inside the grid.
-struct Bay {
-    raster: FarTerrain,
-    version: [u8; 32],
-    radius: f64,
-}
-
-impl Bay {
-    fn new(raster: FarTerrain) -> Self {
-        let h = &raster.header;
-        let x = h
-            .origin_x
-            .abs()
-            .max((h.origin_x + h.width as f64 * h.texel_m).abs());
-        let z = h
-            .origin_z
-            .abs()
-            .max((h.origin_z + h.height as f64 * h.texel_m).abs());
-        let mut hash = Sha256::new();
-        hash.update(include_str!("planet_stream.rs"));
-        hash.update(serde_json::to_vec(h).unwrap());
-        for v in &raster.heights {
-            hash.update(v.to_le_bytes());
-        }
-        Self {
-            raster,
-            version: hash.finalize().into(),
-            radius: 1.1 * x.hypot(z),
-        }
-    }
-}
-
-impl Region for Bay {
-    fn name(&self) -> &str {
-        "us-ca-bay"
-    }
-    fn revision(&self, id: CellId) -> Option<[u8; 32]> {
-        let f = Frame::sf();
-        let center = GeoPos::new(f.center_lat, f.center_lon, 0.).unwrap();
-        may_overlap(id, center, self.radius).then_some(self.version)
-    }
-    fn sample(&self, p: GeoPos) -> Option<Overlay> {
-        let (x, z) = Frame::sf().to_plan(p.lon(), p.lat());
-        let h = &self.raster.header;
-        let dx = x - h.origin_x;
-        let dz = z - h.origin_z;
-        let inside = dx
-            .min(dz)
-            .min(h.texel_m * h.width as f64 - dx)
-            .min(h.texel_m * h.height as f64 - dz);
-        if inside <= 0. {
-            return None;
-        }
-        let t = (inside / OUTER_TAPER_M).min(1.);
-        Some(Overlay {
-            height_msl: self.raster.sample_surveyed(x, z) - SEA_LEVEL_Y,
-            weight: t * t * (3. - 2. * t),
-        })
-    }
-}
 
 fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1000.
@@ -109,7 +45,7 @@ fn main() -> Result<()> {
         } else {
             far
         };
-        terrain.mount(Bay::new(far))?;
+        terrain.mount(Bay::new(far.into()))?;
     }
     let survey = SfSurvey::load(&paths, EDGE_BLEND_M)?;
     let edge = survey.grid().max_z();
