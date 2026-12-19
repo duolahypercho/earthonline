@@ -160,6 +160,17 @@ impl PlayerRigState {
         inp: &PlayerRigInput,
         out_rows: &mut Vec<[f32; 4]>,
     ) -> Option<u32> {
+        self.evaluate_with_pose(lib, inp, out_rows).map(|(model, _)| model)
+    }
+
+    /// Keep the same solved hand and foot contacts when the player's
+    /// digital-human renderer adds facial motion to the compact mesh.
+    pub fn evaluate_with_pose(
+        &mut self,
+        lib: &Library,
+        inp: &PlayerRigInput,
+        out_rows: &mut Vec<[f32; 4]>,
+    ) -> Option<(u32, BipPose)> {
         let (live_model, joints, bind): (u32, usize, &[[f32; 3]]) = if let Some(hl) = &lib.hero_locomotion {
             (hl.model, hl.joints as usize, &hl.bind)
         } else if let Some(rig) = &lib.player_live_rig {
@@ -268,7 +279,7 @@ impl PlayerRigState {
 
         out_rows.clear();
         write_skin_rows_exact(&pose, bind, joints, out_rows);
-        Some(live_model)
+        Some((live_model, pose))
     }
 }
 
@@ -705,7 +716,12 @@ fn apply_rail_grip(pose: &mut BipPose, bind: &[[f32; 3]], axis: Vec3, weight: f3
     let turn = axis.x.atan2(axis.z).clamp(-0.9, 0.0);
     grip.rotate_subtree(J_SPINE1, Quat::from_rotation_y(0.07 * turn));
     grip.rotate_subtree(J_SPINE2, Quat::from_rotation_y(0.10 * turn));
-    grip.rotate_subtree(J_R_CLAV, Quat::from_rotation_y(0.12 * turn));
+    // Share the reach with the collarbone. On both adult rigs a 12° lift
+    // raises the shoulder 25–30 mm and keeps the elbow below the sleeve.
+    let above_shoulder = axis.y - bind[J_R_UARM][1];
+    let lift = smoothstep(0.0, 0.12, above_shoulder);
+    let clavicle = Quat::from_rotation_z(-0.21 * lift) * Quat::from_rotation_y(0.12 * turn);
+    grip.rotate_subtree(J_R_CLAV, clavicle);
     // Keep the eyes down the aisle as the right shoulder turns out.
     grip.rotate_subtree(J_HEAD, Quat::from_rotation_y(-0.12 * turn));
 
@@ -720,12 +736,14 @@ fn apply_rail_grip(pose: &mut BipPose, bind: &[[f32; 3]], axis: Vec3, weight: f3
     let wrist_yaw = Quat::from_rotation_y((-0.68 + (axis.x + 0.36) * 0.65).clamp(-0.90, -0.53));
     let fingers = wrist_yaw * Vec3::new(0.0, 0.74, 1.0).normalize();
     let palm = wrist_yaw * Vec3::X;
-    // Target height is at the top of the closed hand, above the centre
-    // of the middle knuckle. Leave the thumb on the rider's side.
-    let centre = axis - Vec3::Y * 0.032;
+    // A vertical post allows a lower hold. For a high reach keep the
+    // top of the fist about 12 cm above the resting shoulder. The bind
+    // height keeps both fingers and thumb fixed as the idle pose sways.
+    let settle = (above_shoulder - 0.12).clamp(0.0, 0.04);
+    let centre = axis - Vec3::Y * (0.032 + settle);
     let heel = 0.022 + (0.24 * palm_length).clamp(0.012, 0.023);
     let wrist = centre - palm * heel - fingers * (palm_length - 0.012).clamp(0.028, 0.095);
-    let elbow = Vec3::new(0.16, -1.0, -0.08);
+    let elbow = Vec3::new(0.16 + 0.08 * lift, -1.0, -0.08);
     solve_two_bone_ik(&mut grip, J_R_UARM, J_R_FARM, J_R_HAND, wrist, elbow);
     orient_hand_frame(&mut grip, true, fingers, palm);
     apply_grip_fingers(&mut grip, Some(bind), true, 1.0, true);
@@ -1192,6 +1210,31 @@ mod tests {
                 assert!((0.025..0.044).contains(&b.length()), "digit {k} floats clear");
             }
         }
+    }
+
+    #[test]
+    fn rail_pole_high_hold_shares_the_reach_with_the_shoulder() {
+        use crate::pose_pool::J_R_FINGER0;
+        // A 96 mm palm and the centre-door hold in the rider's bind metres.
+        let mut bind = crate::cmu_retarget::tests::synthetic_bind();
+        for finger in &mut bind[J_R_FINGER0..=J_R_FINGER4 + 2] {
+            finger[1] -= 0.055;
+        }
+        let mut pose = BipPose::bind(&bind);
+        pose.rotate_subtree(J_R_CLAV, Quat::from_rotation_z(0.18));
+        let relaxed = pose.pos[J_R_UARM];
+        let pole = Vec3::new(-0.367, 1.59, 0.339);
+        apply_reach_ik(&mut pose, &bind, pole, 1.0, ReachKind::RailPole);
+
+        let shoulder = pose.pos[J_R_UARM];
+        let forearm = pose.pos[J_R_HAND] - pose.pos[J_R_FARM];
+        let palm = pose.pos[J_R_FINGER2] - pose.pos[J_R_HAND];
+        let rise = forearm.normalize().y.asin().to_degrees();
+        let wrist = forearm.angle_between(palm).to_degrees();
+        let radius = (pose.pos[J_R_FINGER2] - pole).with_y(0.0).length();
+        assert!((0.015..0.040).contains(&(shoulder.y - relaxed.y)));
+        assert!((40.0..63.0).contains(&rise) && wrist < 26.0, "rise {rise}, wrist {wrist}");
+        assert!((0.036..0.048).contains(&radius), "middle knuckle radius {radius}");
     }
 
     #[test]
