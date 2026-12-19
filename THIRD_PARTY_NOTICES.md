@@ -197,7 +197,9 @@ carries its sources under `meta.sources`.
 - **NOAA NCEI ETOPO 2022**, 15 arc-second global relief. The regional shelf and
   Bay subset supplies offshore soundings beyond the detailed city grid. US
   Government public-domain data. [Dataset](https://doi.org/10.25921/fd45-gt74)
-  and [build record](public/data/sf/sf-shelf.NOTICE.txt).
+  and [build record](public/data/sf/sf-shelf.NOTICE.txt). The planetary pilot
+  uses a separate [half-degree sample](public/data/planet/relief.NOTICE.txt)
+  of the same NOAA NCEI dataset under [CC0-1.0](https://creativecommons.org/publicdomain/zero/1.0/).
 - **U.S. Geological Survey geologic map databases** (`native/assets/sf-lithology-v1.json.gz`:
   the map units read as rock classes): Blake, M.C., Jr., Graymer, R.W., and
   Jones, D.L., 2000, MF-2337; Bonilla, M.G., 1998, Open-File Report 98-354;

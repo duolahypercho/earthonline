@@ -388,36 +388,7 @@ pub fn oklab_to_linear(c: [f32; 3]) -> [f32; 3] {
 /// 1:1 (`City::load_at(paths, 1.0)`); the drawn ground plan is that times
 /// `groundscale::scale()` about the origin, so a drawn point unprojects
 /// through `drawn_to_lonlat` with the scale divided out.
-#[derive(Clone, Copy, Debug)]
-pub struct PlanFrame {
-    pub center_lat: f64,
-    pub center_lon: f64,
-    pub m_per_deg_lat: f64,
-    pub m_per_deg_lon: f64,
-}
-
-impl PlanFrame {
-    pub fn from_meta(meta: &crate::CityMeta) -> Self {
-        PlanFrame {
-            center_lat: meta.center.lat,
-            center_lon: meta.center.lon,
-            m_per_deg_lat: meta.projection.meters_per_degree_lat,
-            m_per_deg_lon: meta.projection.meters_per_degree_lon,
-        }
-    }
-    /// Surveyed plan metres (x east, z south) to (lon, lat).
-    pub fn to_lonlat(&self, x: f64, z: f64) -> (f64, f64) {
-        (self.center_lon + x / self.m_per_deg_lon, self.center_lat - z / self.m_per_deg_lat)
-    }
-    /// (lon, lat) to surveyed plan metres.
-    pub fn to_plan(&self, lon: f64, lat: f64) -> (f64, f64) {
-        ((lon - self.center_lon) * self.m_per_deg_lon, (self.center_lat - lat) * self.m_per_deg_lat)
-    }
-    /// A point of the drawn (scaled) ground plan to (lon, lat).
-    pub fn drawn_to_lonlat(&self, x: f64, z: f64, scale: f64) -> (f64, f64) {
-        self.to_lonlat(x / scale, z / scale)
-    }
-}
+pub use crate::Frame as PlanFrame;
 
 // ---------------------------------------------------------------------------
 // The ground between buildings: green share per cell (written by the tool for

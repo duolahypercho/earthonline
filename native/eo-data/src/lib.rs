@@ -22,6 +22,7 @@ pub mod decks; // roof decks the bare-earth survey keeps as ground, brought down
 pub mod detail_ground; // a finer drawn ground than the 8 m grid, when a provider is set (none yet)
 pub mod one_ground; // (`--one-ground`) one ground height for the streets, the terrain, the seats and collision (TE1)
 pub mod external; // where the optional open assets are read from (<repo>/external/<set>, or the set's variable)
+pub mod planet;
 pub mod geo; // latitude, longitude and height above mean sea level to game coordinates
 pub mod stature; // the drawn adults at the mean US adult height of their sex (`--no-real-stature`)
 pub mod groundscale; // the street size (1:1 since 2026-12-03; the withdrawn 1.25 plan for A/B)
@@ -888,8 +889,9 @@ impl ElevationGrid {
 pub const LAND_COVER_MAGIC: u32 = 0x564f_434c; // 'LCOV'
 pub const LAND_COVER_VERSION: u32 = 1;
 
-/// The atlas frame (`SF_FRAME` in src/world/geo/sf-frame.js). Used to
-/// unproject world metres to lat/lon for the land-cover raster.
+/// Legacy survey projection used by city data, geodetic poses and rasters.
+/// The regional plane preserves stored coordinates. Use `planet::LocalFrame`
+/// for metric offsets in the curved world.
 #[derive(Clone, Copy, Debug)]
 pub struct Frame {
     pub center_lat: f64,
@@ -916,9 +918,22 @@ impl Frame {
             m_per_deg_lon: 111320.0 * (37.778f64).to_radians().cos(),
         }
     }
+    /// Surveyed plan metres (x east, z south) to (lon, lat).
+    pub fn to_lonlat(&self, x: f64, z: f64) -> (f64, f64) {
+        (self.center_lon + x / self.m_per_deg_lon, self.center_lat - z / self.m_per_deg_lat)
+    }
+    /// (lon, lat) to surveyed plan metres.
+    pub fn to_plan(&self, lon: f64, lat: f64) -> (f64, f64) {
+        ((lon - self.center_lon) * self.m_per_deg_lon, (self.center_lat - lat) * self.m_per_deg_lat)
+    }
+    /// A point of the drawn (scaled) ground plan to (lon, lat).
+    pub fn drawn_to_lonlat(&self, x: f64, z: f64, scale: f64) -> (f64, f64) {
+        self.to_lonlat(x / scale, z / scale)
+    }
     /// `unprojectXZ` (z is south, so north = -z).
     pub fn unproject(&self, x: f64, z: f64) -> (f64, f64) {
-        (self.center_lat + (-z) / self.m_per_deg_lat, self.center_lon + x / self.m_per_deg_lon)
+        let (lon, lat) = self.to_lonlat(x, z);
+        (lat, lon)
     }
 }
 

@@ -2,12 +2,12 @@
 //! metres above mean sea level) to game coordinates and back, and the
 //! look-at pose of the common web-globe URL convention.
 //!
-//! **Plan.** The city data is projected by `sf-city.json` `meta` (`PlanFrame`):
+//! **Plan.** The city data is projected by `sf-city.json` `meta` (`Frame`):
 //! x east, z south, metres about `center`, `metersPerDegree*` per degree.
 //! The drawn ground plan is that times `groundscale::scale()` about the map
 //! origin (1.0 by default since 2026-12-03: the surveyed plan), so
-//! `plan_xz(lat, lon) = PlanFrame::to_plan(lon, lat) * scale` and its inverse
-//! is the existing `PlanFrame::drawn_to_lonlat`.
+//! `plan_xz(lat, lon) = Frame::to_plan(lon, lat) * scale` and its inverse
+//! is the existing `Frame::drawn_to_lonlat`.
 //!
 //! **Height.** The elevation grid is NAVD88 (`sf-elevation.bin.gz` header
 //! `verticalDatum`), stored as game y with `NAVD88_TO_GAME_Y`; mean sea level
@@ -32,7 +32,7 @@
 //! plan scale is the same in x and z), and the tilt and range change with
 //! the plan and height scales.
 
-use crate::roof_colours::PlanFrame;
+use crate::Frame;
 use crate::{CityMeta, ElevationGrid, SEA_LEVEL_Y, groundscale};
 
 /// WGS84 semi-major axis, metres.
@@ -57,13 +57,20 @@ pub fn geodetic(p: [f64; 3]) -> (f64, f64, f64) {
     let lon = p[1].atan2(p[0]);
     let r = p[0].hypot(p[1]);
     let mut lat = p[2].atan2(r * (1.0 - e2()));
-    let mut h = 0.0;
+    // Solve z + e² N sin(lat) = (N + h) sin(lat) without dividing by
+    // cos(lat), which vanishes on the polar axis. Height is the projection
+    // onto the ellipsoid normal minus the ellipsoid's support distance.
     for _ in 0..12 {
         let s = lat.sin();
         let n = WGS84_A / (1.0 - e2() * s * s).sqrt();
-        h = r / lat.cos() - n;
-        lat = p[2].atan2(r * (1.0 - e2() * n / (n + h)));
+        let next = (p[2] + e2() * n * s).atan2(r);
+        if next == lat {
+            break;
+        }
+        lat = next;
     }
+    let (s, c) = lat.sin_cos();
+    let h = r * c + p[2] * s - WGS84_A * (1.0 - e2() * s * s).sqrt();
     (lat.to_degrees(), lon.to_degrees(), h)
 }
 
@@ -97,7 +104,7 @@ pub fn look_at_camera(lat: f64, lon: f64, alt: f64, range: f64, heading_deg: f64
 /// and the height scale.
 #[derive(Clone, Copy, Debug)]
 pub struct GeoFrame {
-    pub plan: PlanFrame,
+    pub plan: Frame,
     /// `groundscale::scale()`: the drawn plan about the map origin.
     pub scale: f64,
     /// `groundscale::height_scale()`: heights above mean sea level on the drawn ground.
@@ -116,13 +123,13 @@ pub struct GamePoint {
 }
 
 impl GeoFrame {
-    pub fn new(plan: PlanFrame, scale: f64, height_scale: f64) -> Self {
+    pub fn new(plan: Frame, scale: f64, height_scale: f64) -> Self {
         GeoFrame { plan, scale, height_scale }
     }
 
     /// This process's frame: the city's projection with the resolved plan and height scales.
     pub fn of_city(meta: &CityMeta) -> Self {
-        Self::new(PlanFrame::from_meta(meta), groundscale::scale(), groundscale::height_scale())
+        Self::new(Frame::from_meta(meta), groundscale::scale(), groundscale::height_scale())
     }
 
     /// (lat, lon) to the drawn ground plan, game metres (x east, z south).
@@ -131,7 +138,7 @@ impl GeoFrame {
         [x * self.scale, z * self.scale]
     }
 
-    /// A drawn plan point (game x, z) to (lat, lon): the existing `PlanFrame::drawn_to_lonlat`.
+    /// A drawn plan point (game x, z) to (lat, lon): the existing `Frame::drawn_to_lonlat`.
     pub fn lat_lon(&self, x: f64, z: f64) -> (f64, f64) {
         let (lon, lat) = self.plan.drawn_to_lonlat(x, z, self.scale);
         (lat, lon)
@@ -176,7 +183,7 @@ mod tests {
 
     fn frame(scale: f64, h: f64) -> GeoFrame {
         // sf-city.json meta (the elevation grid's header names the same frame).
-        GeoFrame::new(PlanFrame { center_lat: 37.778, center_lon: -122.4194, m_per_deg_lat: 110574.0, m_per_deg_lon: 87986.24747640654 }, scale, h)
+        GeoFrame::new(Frame { center_lat: 37.778, center_lon: -122.4194, m_per_deg_lat: 110574.0, m_per_deg_lon: 87986.24747640654 }, scale, h)
     }
 
     #[test]
@@ -214,7 +221,7 @@ mod tests {
             let f = frame(s, s);
             for (lat, lon) in [(37.778, -122.4194), (37.7952, -122.4028), (37.8024, -122.4058), (37.7897, -122.3972), (37.8199, -122.4783), (37.7083, -122.5150)] {
                 let [x, z] = f.plan_xz(lat, lon);
-                // PlanFrame::drawn_to_lonlat (roof colours) and lib::Frame::unproject (land cover) on the surveyed plan.
+                // Frame::drawn_to_lonlat (roof colours) and lib::Frame::unproject (land cover) on the surveyed plan.
                 let (lon2, lat2) = f.plan.drawn_to_lonlat(x, z, s);
                 assert!((lat2 - lat).abs() < 1e-12 && (lon2 - lon).abs() < 1e-12, "scale {s}: {lat} {lon} -> {lat2} {lon2}");
                 let (lat3, lon3) = crate::Frame::sf().unproject(x / s, z / s);
