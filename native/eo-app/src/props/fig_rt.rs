@@ -14,6 +14,9 @@ use eo_render::{
 use std::path::Path;
 use wgpu::util::DeviceExt;
 
+#[path = "fig_rt/pool.rs"]
+mod pool;
+
 const RAYS: usize = 32;
 const FACES: usize = 640_436;
 
@@ -23,6 +26,20 @@ const FACES: usize = 640_436;
 const PROBE: &str = r#"
 @group(1) @binding(0) var<storage, read> fig_rays: array<vec4u>;
 @group(1) @binding(1) var<storage, read_write> fig_hits: array<vec4u>;
+
+// Read the declared geometry range, independent of which TLAS nodes hit.
+@compute @workgroup_size(64)
+fn inspect_pool(@builtin(global_invocation_id) gid: vec3u) {
+    let base = fig_rays[0].x;
+    let count = fig_rays[0].y;
+    let i = gid.x * 4u;
+    if i >= count { return; }
+    var result = vec4u(0u);
+    for (var j = 0u; j < 4u && i + j < count; j++) {
+        result[j] = rt_dyn[base + i + j];
+    }
+    fig_hits[gid.x] = result;
+}
 
 @compute @workgroup_size(32)
 fn fig_probe(@builtin(global_invocation_id) gid: vec3u) {
@@ -100,12 +117,29 @@ fn rt_fig_probe_shader_validates() -> Result<()> {
     let src = probe_source()?;
     let module = naga::front::wgsl::parse_str(&src)
         .map_err(|e| anyhow::anyhow!("{}", e.emit_to_string(&src)))?;
-    naga::valid::Validator::new(
+    let _info = naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
         naga::valid::Capabilities::all(),
     )
     .validate(&module)
     .map_err(|e| anyhow::anyhow!("{}", e.emit_to_string(&src)))?;
+    #[cfg(target_os = "macos")]
+    {
+        let opts = naga::back::msl::Options {
+            lang_version: (2, 4),
+            ..Default::default()
+        };
+        let (_, metal) =
+            naga::back::msl::write_string(&module, &_info, &opts, &Default::default()).unwrap();
+        let i = module
+            .entry_points
+            .iter()
+            .position(|e| e.name == "fig_probe" && e.stage == naga::ShaderStage::Compute)
+            .expect("missing fig_probe entry");
+        metal.entry_point_names[i]
+            .as_ref()
+            .expect("Metal translation");
+    }
     Ok(())
 }
 
@@ -120,7 +154,7 @@ fn verify_shading(h: &Hit, dir: Vec3, blade: bool) -> Result<()> {
     );
     if blade {
         ensure!(
-            (f(18) - f(5)).abs() < 1e-5,
+            f(18) < 0.023 && (f(18) - f(5)).abs() < 1e-5,
             "contact skipped a true blade: {h:?}"
         );
     }
@@ -198,6 +232,7 @@ struct Probe {
     site: GpuPropInstance,
     receipts: Vec<serde_json::Value>,
     pipeline: wgpu::ComputePipeline,
+    inspect: wgpu::ComputePipeline,
     group: wgpu::BindGroup,
     output: wgpu::Buffer,
     read: wgpu::Buffer,
@@ -248,9 +283,9 @@ impl Probe {
             }
             let face = &source[id as usize];
             for reverse in [false, true] {
-                if reverse && face.role != 5 {
-                    continue;
-                }
+                // Keep the original rays and sample the reverse direction
+                // too. The opposite side of a thin stalk can sit inside
+                // the same 6 mm section and legitimately win the first ray.
                 let (origin, dir) = ray(base, face.placed(inst, None), reverse);
                 rays.push((origin - base, dir, id, reverse));
                 words.push(origin.extend(0.).to_array().map(f32::to_bits));
@@ -321,8 +356,17 @@ impl Probe {
             compilation_options: Default::default(),
             cache: None,
         });
+        let inspect = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("read actual posed geometry"),
+            layout: Some(&layout),
+            module: &module,
+            entry_point: Some("inspect_pool"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
         Ok(Self {
             site: inst,
+            inspect,
             input,
             receipts: Vec::new(),
             pipeline,
@@ -400,7 +444,28 @@ impl Probe {
         let mut moved = [0u32; 6];
         let mut worst = 0f32;
         let mut blade_sides = [0u32; 2];
-        for (&(o, d, target, _), h) in rays.iter().zip(&hits) {
+        let mut misses = [[0u32; 6]; 2];
+        let mut targets = [[0u32; 6]; 2];
+        let mut occupied = [[0u32; 6]; 2];
+        let mut touched = std::collections::BTreeSet::new();
+        let dir = std::path::PathBuf::from(
+            std::env::var_os("EO_FIG_PROBE_OUT").context("missing evidence path")?,
+        );
+        std::fs::write(
+            dir.join(format!("ray-{sample:?}-{}.json", s.generation)),
+            serde_json::to_vec(
+                &json!({"rays":rays.iter().map(|(o,d,i,b)|(o.to_array(),d.to_array(),*i,*b)).collect::<Vec<_>>(),"words":hits}),
+            )?,
+        )?;
+        for (&(o, d, target, reverse), h) in rays.iter().zip(&hits) {
+            let aimed = self.source[target as usize].role as usize;
+            if h[2] == u32::MAX {
+                misses[reverse as usize][aimed] += 1;
+            } else if h[1] == target {
+                targets[reverse as usize][aimed] += 1;
+            } else {
+                occupied[reverse as usize][aimed] += 1;
+            }
             if h[2] == u32::MAX {
                 continue;
             }
@@ -414,6 +479,7 @@ impl Probe {
                 h[0] == s.materials[role as usize],
                 "wrong role {role}: {h:?}"
             );
+            touched.insert(face.joints[0]);
             verify_shading(h, d, role == 5)?;
             let [t, u, v] = [h[5], h[6], h[7]].map(f32::from_bits);
             let point = o + d * t;
@@ -453,7 +519,18 @@ impl Probe {
         eprintln!(
             "fig RT {sample:?} exact face hits by role {matched:?}, displaced {moved:?}, max current error {worst} m"
         );
+        eprintln!(
+            "fig RT {sample:?} per side matches {targets:?}, other first hits {occupied:?}, misses {misses:?}, joints {:?}..{:?}",
+            touched.first(),
+            touched.last()
+        );
         if matches!(sample, Sample::Bind | Sample::WindTracked) {
+            ensure!(
+                touched.iter().any(|&joint| joint < 97)
+                    && touched.range(97..436).next().is_some()
+                    && touched.range(436..).next().is_some(),
+                "missing root, early or late shoot geometry: {touched:?}"
+            );
             ensure!(
                 blade_sides.into_iter().all(|n| n > 0),
                 "missing leaf face orientation {blade_sides:?}"
@@ -659,6 +736,7 @@ pub(super) fn run(
             && held.generation == calm.generation
             && held.deformation_key == calm.deformation_key
     );
+    probe.verify_pool(ctx, scene, &held)?;
     let rest = probe.trace(ctx, scene, p, held, Sample::Bind)?;
     target.read_frame(ctx, &dir.join("rt-bind.png"))?;
 
