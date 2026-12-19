@@ -99,6 +99,24 @@ mod tests {
     }
 
     #[test]
+    fn rounded_entry_keeps_the_original_first_occupied_cell() {
+        // At 180 m the two adjacent x cells are both occupied. The
+        // independent multiply rounds to -740.8225 and x is exactly 1.
+        let r = Ray {
+            origin: [741.8225, -191.93146, 2007.6617],
+            direction: [-4.112654, 1.066402, -11.134579],
+            base_direction: [-4.1704936, 0.123799406, -11.159777],
+            t_min: 0.5,
+            t_max: 4200.,
+        };
+        let hit = r.trace([2, 1, 2], [0, 0xc000c000]).unwrap();
+        assert_eq!(hit.voxel, 17);
+        assert_eq!(hit.time.to_bits(), 0x433421e9);
+        assert_eq!(r.origin[0] + r.direction[0] * hit.time, 1.);
+        assert!(r.direction[0].mul_add(hit.time, r.origin[0]) < 1.);
+    }
+
+    #[test]
     fn clips_the_original_midpoint_without_rescaling_the_ray() {
         let mut r = ray([-1., 0.5, 0.5], [2., 0., 0.]);
         r.base_direction = [1., 0., 0.];

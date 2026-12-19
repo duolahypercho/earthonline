@@ -56,7 +56,13 @@ fn nanite_trace_brick(
     let positive = dir >= vec3f(0.0);
     let stride = vec3i(1, 4, 16);
     let delta = select(-stride, stride, positive);
-    let position = origin + dir * enter;
+    // Keep the same two f32 roundings as the source reference and CPU
+    // walker. Without the intermediate bit pattern Metal can fuse the
+    // multiply-add and move a boundary hit into the neighbouring cell.
+    // Canonicalizing the sign of zero changes no integer cell or crossing.
+    let travel = bitcast<vec3u>(dir * enter);
+    let offset = bitcast<vec3f>(select(travel,vec3u(0u),travel == vec3u(0x80000000u)));
+    let position = origin + offset;
     let cell = vec3i(floor(position));
     var voxel = u32(cell.x + cell.y * 4 + cell.z * 16);
     let to_plane = select(vec3f(0.0), vec3f(1.0), positive) - fract(position);
