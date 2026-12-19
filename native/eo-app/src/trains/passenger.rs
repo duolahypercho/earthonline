@@ -11,6 +11,7 @@ use eo_player::{
 use glam::{DQuat, DVec3, Quat, Vec3};
 
 pub(crate) mod capture;
+mod central;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Ticket {
@@ -152,9 +153,16 @@ impl Cabin {
         }
     }
 
-    fn shoulder_blend(distance: f64) -> f64 {
+    fn clearance_blend(distance: f64) -> f64 {
         let u = ((distance - 0.16) / 0.54).clamp(0., 1.);
         u * u * (3. - 2. * u)
+    }
+
+    // Ease a confined camera into the eye independently of the seat clock.
+    // Applying this nonlinear curve to an already eased transfer caused the
+    // last half metre beside the head to pass in one or two frames.
+    fn shoulder_blend(&self, distance: f64) -> f64 {
+        Self::clearance_blend(distance) * self.walk.seat_camera_reach()
     }
 
     fn constrain_camera(&mut self, room: f64, dt: f64) {
@@ -170,13 +178,20 @@ impl Cabin {
         } else {
             on_foot::CAB_BODY_REVEAL_DISTANCE
         };
-        self.show_body = self.extension * Self::shoulder_blend(self.extension) > threshold;
+        self.show_body = self.extension * self.shoulder_blend(self.extension) > threshold;
     }
 
     fn follow_aisle(&mut self, height: f64, dir: DVec3, dt: f64) {
         // Ease across the rider's back when the right shoulder would
         // catch an upright. Sweep the interpolated arm as well as the
         // candidate sides so it cannot travel through the obstruction.
+        // Keep the chosen side while rounding the head. Obstructions still
+        // retract the offset, but cannot switch shoulders halfway through.
+        if self.walk.seat_pose().is_some() {
+            let room = self.shoulder_arm(height, dir, self.shoulder_side).length();
+            self.constrain_camera(room, dt);
+            return;
+        }
         let right = self.shoulder_arm(height, dir, 1.).length();
         let mut goal = 1.;
         if right < 1.095 * height / 1.65 {
@@ -200,7 +215,14 @@ impl Cabin {
             return DVec3::ZERO;
         }
         let arm = (dir.cross(DVec3::Y) * (0.23 * side) - dir * 1.095) * (height / 1.65);
-        let origin = self.walk.feet() + self.frame.rotation.inverse() * (DVec3::Y * 1.58);
+        // Arc out beside the head before going first-person. Sweep that
+        // same arc against occupants, uprights and the sides of the car.
+        let inset = 1. - self.walk.seat_camera_reach();
+        let arm = DQuat::from_rotation_y(side * std::f64::consts::FRAC_PI_2 * inset) * arm;
+        let drop = self.walk.seat_pose().map_or(0., |pose| {
+            pose.progress * crate::subway_life::BENCH_CAMERA_DROP_M
+        });
+        let origin = self.walk.feet() + self.frame.rotation.inverse() * (DVec3::Y * (1.58 - drop));
         let back = arm.normalize();
         let room = self.walk.shoulder_back(
             origin,
@@ -211,6 +233,8 @@ impl Cabin {
         back * room
     }
 }
+
+mod access;
 
 #[derive(Debug)]
 struct Exit {
@@ -226,6 +250,7 @@ struct Platform {
     stop: usize,
     along: f64,
     across: f64,
+    camera_back: f64,
 }
 
 impl Platform {
@@ -249,6 +274,7 @@ impl Platform {
             stop,
             along: l.service.calls[stop].distance,
             across: 0.,
+            camera_back: 1.6,
         };
         for _ in 0..4 {
             let (pos, axis, _) = p.axes(l);
@@ -291,7 +317,8 @@ impl Platform {
                 let mut platform = exit.platform;
                 let feet = if let Some(p) = platform.as_mut() {
                     // Wait behind the tactile band when space permits.
-                    p.walk(line, out * 0.5).0
+                    central::step(net, p, exit.to, out * 0.5)
+                        .unwrap_or_else(|| p.walk(line, out * 0.5).0)
                 } else if line.r.stops[stop].name == "Embarcadero" {
                     exit.to + out * 0.5
                 } else {
@@ -330,9 +357,7 @@ impl Platform {
                 return None;
             }
             let mut target = p.walk(line, DVec3::ZERO).0;
-            if let Some(island) =
-                super::mission_walk::step(net, id.route, stop, target, DVec3::ZERO)
-            {
+            if let Some(island) = p.island(net, target, DVec3::ZERO) {
                 target = island;
             }
             (
@@ -351,6 +376,10 @@ impl Platform {
             elapsed: 0.,
         })
     }
+    fn island(&mut self, net: &Network, feet: DVec3, delta: DVec3) -> Option<DVec3> {
+        central::step(net, self, feet, delta)
+            .or_else(|| super::mission_walk::step(net, self.route, self.stop, feet, delta))
+    }
     fn walk(&mut self, l: &Line, delta: DVec3) -> (DVec3, bool) {
         let (_, along, cross) = self.axes(l);
         let mid = l.service.calls[self.stop].distance;
@@ -365,8 +394,13 @@ impl Platform {
         self.across = desired.clamp(lo, high);
         let (point, _, side) = self.axes(l);
         let feet = point + side * self.across + DVec3::Y * f64::from(height);
-        let ground = l.ground.y(feet.x, feet.z);
-        let exit = !l.path.underground(mid) && desired > high && (ground - feet.y).abs() < 1.1;
+        // The rear guard on every raised surface bay is continuous.
+        // Only the open ends can hand control back to street physics.
+        let street = l.tier() == 1 && l.r.line != "T" && l.span(self.stop) < 40.;
+        let exit = street
+            && !l.path.underground(mid)
+            && desired > high
+            && (l.ground.y(feet.x, feet.z) - feet.y).abs() < 1.1;
         (feet, exit)
     }
 }
@@ -496,6 +530,10 @@ impl Journey {
         self.set_actor_height(height_m);
     }
 
+    pub fn needs_actor_height(&self) -> bool {
+        self.enabled && (self.active() || self.requested.is_some())
+    }
+
     pub fn set_actor_height(&mut self, height_m: f64) {
         if height_m.is_finite() {
             self.actor_height = height_m.clamp(1.5, 1.95);
@@ -623,6 +661,9 @@ impl Journey {
             return PlayerBenchPose::Seated;
         }
         match c.walk.seat_pose() {
+            // The shuffle into and out of the row is still walking. Pinning
+            // the first or last bench key here would slide both feet.
+            Some(p) if p.progress <= 0. => PlayerBenchPose::None,
             Some(p) if p.rising => PlayerBenchPose::StandingUp {
                 progress: (1. - p.progress) as f32,
             },
@@ -683,6 +724,19 @@ impl Journey {
         if !self.active() {
             return false;
         }
+        // Let normal walking own the outgoing tick, including a buffered
+        // jump on a high-refresh display. Never spend its accumulator twice.
+        let lip = self.platform.and_then(|p| access::Lip::find(net, p, feet));
+        if let Some(edge) = &lip {
+            match edge.exit(net, world, player, input, dt) {
+                access::Exit::Leave => {
+                    self.platform = None;
+                    return false;
+                }
+                access::Exit::Jump => self.hint = "Jump forward to leave the platform",
+                access::Exit::Hold => {}
+            }
+        }
         self.sampled = time;
         let steps = player.supported_steps(world, dt);
         let dt = FIXED_STEP_S * steps as f64;
@@ -697,7 +751,8 @@ impl Journey {
             c.frame = frame;
             let look = player.yaw - frame.heading();
             let direction = forward(look);
-            let velocity = (direction * input.move_y - DVec3::Y.cross(direction) * input.move_x)
+            let mut velocity = (direction * input.move_y
+                - DVec3::Y.cross(direction) * input.move_x)
                 .clamp_length_max(1.)
                 * if input.sprint { 2.45 } else { 1.48 };
             c.walk.look(direction);
@@ -731,6 +786,7 @@ impl Journey {
                     }
                     continue;
                 }
+                let before = c.walk.feet();
                 if c.walk.step(
                     FIXED_STEP_S,
                     velocity,
@@ -744,7 +800,9 @@ impl Journey {
                     }
                     continue;
                 }
-                if let Some(exit) = c.walk.gangway() {
+                if let Some(exit) = c.walk.gangway()
+                    && velocity.z * exit > 0.
+                {
                     let orientation = |i: usize| if i + 1 == line.cars.len() { -1. } else { 1. };
                     let sign = exit * orientation(c.id.car);
                     let next = if sign > 0. {
@@ -757,16 +815,31 @@ impl Journey {
                         if let Some(walk) =
                             c.walk.cross_to(id.layout(net), -sign * orientation(car))
                         {
+                            // Keep the stride, not the distance between car
+                            // origins. The last cab faces the other way.
+                            let turn = orientation(c.id.car) * orientation(car);
+                            let stride = (c.walk.feet() - prev) * turn;
+                            let used = (c.walk.feet().z - before.z) / velocity.z;
+                            let remaining = (FIXED_STEP_S - used).clamp(0., FIXED_STEP_S);
+                            velocity *= turn;
                             let next = id.frame(net, state);
+                            prev = walk.feet() - stride;
                             c.walk = walk;
                             c.frame = next;
                             c.id = id;
                             if let Some(roster) = &net.riders {
                                 roster.occupied(line, c.id, state, time, &mut c.occupied);
                             }
+                            net.retained = Some(id);
                             c.local_facing = player.yaw - next.heading();
-                            prev = c.walk.feet();
                             frame = next;
+                            opening = next.door;
+                            // CarWalk stops as soon as its sweep crosses the
+                            // coupling. Complete that tick on the new deck.
+                            if remaining > 0. {
+                                c.walk.step(remaining, velocity, 0., false, &c.occupied);
+                            }
+                            continue;
                         }
                     }
                     break;
@@ -816,6 +889,9 @@ impl Journey {
                 c.follow_aisle(self.actor_height, forward(player.yaw), dt);
             }
             let mut pos = frame.world(local);
+            // Keep the last supported heading across the final step off.
+            // The user can release the key while crossing the gap.
+            let facing = frame.heading() + c.local_facing;
             if let Some(exit) = &c.exit {
                 let t = (exit.elapsed / 0.41).min(1.);
                 pos = exit.from.lerp(exit.to, t * t * (3. - 2. * t));
@@ -830,15 +906,7 @@ impl Journey {
                     self.hint = "On platform";
                 }
             }
-            player.supported_feet(
-                pos,
-                speed,
-                frame.heading()
-                    + self
-                        .cabin
-                        .as_ref()
-                        .map_or(yaw(velocity), |c| c.local_facing),
-            );
+            player.supported_feet(pos, speed, facing);
             return true;
         }
         if let Some(p) = self.platform.as_mut() {
@@ -847,9 +915,11 @@ impl Journey {
             let velocity = (dir * input.move_y - DVec3::Y.cross(dir) * input.move_x)
                 .clamp_length_max(1.)
                 * if input.sprint { 3.1 } else { 1.58 };
-            let (at, exit) = super::mission_walk::step(net, p.route, p.stop, feet, velocity * dt)
+            let (at, exit) = p
+                .island(net, feet, velocity * dt)
                 .map(|at| (at, false))
                 .unwrap_or_else(|| p.walk(l, velocity * dt));
+            let at = lip.map_or(at, |edge| edge.walk(p, velocity * dt, at));
             let speed = if dt > 0. {
                 (at - feet).length() / dt
             } else {
@@ -903,7 +973,7 @@ impl Journey {
                     .clamp_length_max(c.extension);
                 // Fade the composition into the standing eye point below
                 // head clearance. Keep free look independent of the torso.
-                let w = Cabin::shoulder_blend(arm.length());
+                let w = c.shoulder_blend(arm.length());
                 let reach = arm * w;
                 let height = (self.actor_height * (1.44 / 1.65)).min(1.63);
                 let pitch = (player.pitch + 0.116 * w).clamp(-1.54, 1.54);
@@ -916,6 +986,16 @@ impl Journey {
             if c.walk.on_stairs() || c.walk.seat_pose().is_some() {
                 return;
             }
+        }
+        if let Some(p) = self.platform
+            && p.camera_back < 1.6
+        {
+            let w = Cabin::clearance_blend(p.camera_back);
+            let reach = p.camera_back * w;
+            view.eye = eye - dir * reach + DVec3::Y * (0.075 * w);
+            view.forward = (forward * 2. + dir * reach - DVec3::Y * (0.21 * w)).normalize_or(dir);
+            view.body_visible = reach > 0.56;
+            return;
         }
         // Keep the trailing lens between the occupant and the nearest shell.
         let mut back = if self.cabin.is_some() { 1.14 } else { 1.6 };
@@ -948,6 +1028,7 @@ pub(in crate::trains) mod tests {
             None
         }
     }
+    mod central_walk;
     mod frames;
 
     // Recover the actual rendered joints from the same 3x4 skinning rows
@@ -1061,7 +1142,9 @@ pub(in crate::trains) mod tests {
                 thumb = thumb.min(radius);
             }
         }
-        if hand < 22. { eprintln!("rail closest bone {} at {:.2?} mm", nearest.0, nearest.1); }
+        if hand < 22. {
+            eprintln!("rail closest bone {} at {:.2?} mm", nearest.0, nearest.1);
+        }
         (hand, thumb)
     }
 
@@ -1104,7 +1187,9 @@ pub(in crate::trains) mod tests {
                 };
                 minimum[phase] = minimum[phase].min(hand);
                 if (step < 12 && *stride == 0.) || hand < 22. {
-                    eprintln!("rail clearance step {step}, stride {stride}: hand {hand:.2} mm, thumb {thumb:.2} mm");
+                    eprintln!(
+                        "rail clearance step {step}, stride {stride}: hand {hand:.2} mm, thumb {thumb:.2} mm"
+                    );
                 }
                 if step == 0 && *stride == 0. {
                     eprintln!("rail thumb: closest skin {thumb:.1} mm from axis at hold");
@@ -1148,7 +1233,11 @@ pub(in crate::trains) mod tests {
         a.player.yaw += 0.21;
         let mut turn: f64 = 0.;
         let boarding = a.time;
-        let mission = a.net.lines[c.id.route].service.call_times(c.id.trip, 4).unwrap().0;
+        let mission = a.net.lines[c.id.route]
+            .service
+            .call_times(c.id.trip, 4)
+            .unwrap()
+            .0;
         for sample in 0..=96 {
             let time = boarding + (mission - boarding) * f64::from(sample) / 96.;
             a.time = time;
@@ -1178,7 +1267,9 @@ pub(in crate::trains) mod tests {
             assert!((q * DVec3::Z).dot(c.frame.rotation * facing) > 0.99999);
             assert!((q * DVec3::Y).dot(c.frame.rotation * DVec3::Y) > 0.99999);
             if let Some((slot, phase)) =
-                lib.meta.motion.sample_loop(Family::SitBench, "player-self", visual.time, 0.)
+                lib.meta
+                    .motion
+                    .sample_loop(Family::SitBench, "player-self", visual.time, 0.)
             {
                 assert_eq!((rider.clip, rider.clip_phase), (slot, phase));
             }
@@ -1249,10 +1340,20 @@ pub(in crate::trains) mod tests {
                 visual.instances(&lib, &a.player, &a.world, true, dt, &mut body);
                 assert_eq!(body[0].pos, a.player.drawn_feet().as_vec3().to_array());
                 assert_eq!(body[0].model, lib.meta.player_model);
-                assert_eq!(body[0].flags, eo_agents::AGENT_PLAYER | eo_agents::AGENT_RAIL_RIDER);
+                assert_eq!(
+                    body[0].flags,
+                    eo_agents::AGENT_PLAYER | eo_agents::AGENT_RAIL_RIDER
+                );
                 travelled += (visual.phase - prior).rem_euclid(1.) * stride;
             }
-            let floor = a.passenger.cabin.as_ref().unwrap().walk.feet().distance(start);
+            let floor = a
+                .passenger
+                .cabin
+                .as_ref()
+                .unwrap()
+                .walk
+                .feet()
+                .distance(start);
             eprintln!("rail gait {hz} Hz: walk {floor:.4} m, stride {travelled:.4} m");
             assert!((floor - 1.48).abs() < 1e-4);
             assert!((floor - travelled).abs() < 1e-4, "{hz} Hz");
@@ -1282,8 +1383,7 @@ pub(in crate::trains) mod tests {
             local += forward(facing) * speed * FIXED_STEP_S;
             let frame = Frame {
                 origin: DVec3::new(3200. + 16. * t, 6. + 0.4 * t, 800.),
-                rotation: DQuat::from_rotation_y(3.1 + 0.27 * t)
-                    * DQuat::from_rotation_x(0.025),
+                rotation: DQuat::from_rotation_y(3.1 + 0.27 * t) * DQuat::from_rotation_x(0.025),
                 door: 0.,
             };
             a.player.supported_feet(local, speed, facing);
@@ -1582,6 +1682,73 @@ pub(in crate::trains) mod tests {
     }
 
     #[test]
+    fn train_caltrain_upper_gangway_keeps_stride_and_free_look_on_either_side() {
+        let mut a = Walk::new();
+        let (ticket, _) = a.net.initial("Caltrain", a.time).unwrap();
+        let last = a.net.lines[ticket.route].cars.len() - 1;
+        let flip = |car: usize| if car == last { -1. } else { 1. };
+        for (from, to) in [(last - 1, last), (last, last - 1), (1, 2), (2, 1)] {
+            for ticks in [1, 2, 4] {
+                let id = Ticket {
+                    car: from,
+                    ..ticket
+                };
+                let line = &a.net.lines[id.route];
+                let state = line.sample_or_terminus(a.time, id.trip);
+                let frame = id.frame(&a.net, state);
+                let exit = if to > from { -flip(from) } else { flip(from) };
+                let start = DVec3::new(0.06, 2.70, exit * (line.cars[from] * 0.5 - 0.004));
+                let goal = -exit * flip(from) * flip(to);
+                let half = line.cars[to] * 0.5;
+                a.passenger.attach(&a.net, id, frame, None);
+                a.passenger.cabin.as_mut().unwrap().walk = CarWalk::new(id.layout(&a.net), start);
+                // Strafe down the car while looking out the side window.
+                a.player.yaw = frame.heading() + yaw(DVec3::X);
+                let input = StepInput {
+                    move_x: exit,
+                    ..Default::default()
+                };
+                let dt = ticks as f64 * FIXED_STEP_S;
+                assert!(a.passenger.advance(
+                    &mut a.net,
+                    a.time,
+                    &mut a.player,
+                    &mut a.world,
+                    &input,
+                    dt
+                ));
+                a.time += dt;
+                let c = a.passenger.cabin.as_ref().unwrap();
+                assert_eq!(c.id, Ticket { car: to, ..ticket });
+                let local = c.walk.feet();
+                assert!((local.x - flip(from) * flip(to) * start.x).abs() < 1e-6);
+                assert!(
+                    (local.z - goal * (half - (dt * 1.48 - 0.004))).abs() < 1e-5,
+                    "{from}->{to} at {ticks} ticks, lost motion at {local:?}"
+                );
+                assert!((a.player.ground_speed - 1.48).abs() < 1e-5);
+                assert!(forward(c.local_facing).dot(DVec3::Z * -goal) > 0.999);
+                assert!(
+                    forward(a.player.yaw).dot(forward(frame.heading() + yaw(DVec3::X))) > 0.999
+                );
+                let new_id = c.id;
+                a.run(3, DVec3::ZERO, false);
+                assert_eq!(a.passenger.ticket(), Some(new_id));
+                assert!(
+                    a.passenger
+                        .cabin
+                        .as_ref()
+                        .unwrap()
+                        .walk
+                        .feet()
+                        .distance(local)
+                        < 1e-6
+                );
+            }
+        }
+    }
+
+    #[test]
     fn train_player_boards_sits_rides_and_exits_in_mission() {
         let mut a = Walk::new();
         let (id, frame) = a.net.initial("BART", a.time).unwrap();
@@ -1671,6 +1838,44 @@ pub(in crate::trains) mod tests {
         a.run(1, DVec3::ZERO, false);
         assert!(destination.distance(a.player.character.feet()) < 0.005);
         assert_eq!(a.player.mode, eo_player::Mode::OnFoot);
+    }
+
+    #[test]
+    fn train_releasing_the_stick_over_the_threshold_preserves_facing() {
+        let mut a = Walk::new();
+        a.passenger = Journey::new(Some("BART"), true);
+        assert!(a.passenger.needs_actor_height());
+        a.passenger.set_actor_height(1.82);
+        a.run(1, DVec3::ZERO, false);
+        let door = a.passenger.cabin.as_ref().unwrap().frame.door;
+        assert!(door.abs() >= 0.999);
+        for _ in 0..95 {
+            if a.passenger.cabin.as_ref().unwrap().exit.is_some() {
+                break;
+            }
+            a.run(1, DVec3::X * door, false);
+        }
+        assert!(a.passenger.cabin.as_ref().unwrap().exit.is_some());
+        let facing = forward(a.player.facing_yaw);
+        for _ in 0..32 {
+            let aboard = a.passenger.cabin();
+            let claimed = a.passenger.advance(
+                &mut a.net,
+                a.time,
+                &mut a.player,
+                &mut a.world,
+                &StepInput::default(),
+                FIXED_STEP_S,
+            );
+            // Embarcadero hands control back to its collision deck after
+            // the last crossing step. It must not keep claiming the player.
+            assert_eq!(claimed, aboard);
+            a.time += FIXED_STEP_S;
+            assert!(forward(a.player.facing_yaw).dot(facing) > 0.999);
+        }
+        assert!(!a.passenger.cabin());
+        assert!(!a.passenger.active());
+        assert!(a.player.character.grounded);
     }
 
     #[test]

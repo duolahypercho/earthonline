@@ -5529,7 +5529,7 @@ mod window {
                     && let Some(g) = &mut self.gfx
                 {
                     let time = g.agents.rail_time();
-                    if self.passenger.active() && let Some(lib) = g.agents.lib.as_deref() {
+                    if self.passenger.needs_actor_height() && let Some(lib) = g.agents.lib.as_deref() {
                         self.passenger.set_actor_height(g.visual.stature(lib));
                     }
                     if let Some(network) = g.agents.trains.as_mut() {
