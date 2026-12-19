@@ -213,6 +213,10 @@ impl TileStore {
         }
     }
 
+    pub(super) fn geoid_m(&self) -> f64 {
+        self.terrain.geoid_m()
+    }
+
     pub fn load(&mut self, id: CellId) -> Result<Arc<Tile>> {
         let revision = key(&self.terrain, id);
         let frame = id.frame();

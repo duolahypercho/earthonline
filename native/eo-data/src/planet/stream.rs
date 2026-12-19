@@ -118,24 +118,21 @@ impl Stream {
     /// Returns None until detail is ready. Never pass a coarse orbital
     /// fallback to ground collision or use MSL heights as game y.
     pub fn detail_surface(&self, p: GeoPos) -> Option<Ecef> {
-        let (id, uv) = CellId::locate(p, DETAIL_LEVEL)?;
-        let patch = self.active.get(&id)?;
-        let [(x, s), (y, t)] = uv.map(|v| {
-            let r = v * INTERVALS as f64;
-            let i = (r as usize).min(INTERVALS - 1);
-            (i, r - i as f64)
-        });
-        let (i, j, s, t) = if s + t <= 1.0 {
-            (x, y, s, t)
-        } else {
-            (x + 1, y + 1, 1. - s, 1. - t)
-        };
-        let a = patch.point(i, j);
-        let b = patch.point(x + (i == x) as usize, j);
-        let c = patch.point(i, y + (j == y) as usize);
-        Some(Ecef([0, 1, 2].map(|k| {
-            a.0[k] + s * (b.0[k] - a.0[k]) + t * (c.0[k] - a.0[k])
-        })))
+        sample_surface(&self.active, p)
+    }
+
+    /// Publish the current detail cut to physics or a server worker. Only
+    /// immutable active triangles are retained. No lock or I/O on query.
+    pub fn near_surface(&self) -> NearSurface {
+        NearSurface {
+            patches: self
+                .active
+                .iter()
+                .filter(|(id, _)| id.level() == DETAIL_LEVEL)
+                .map(|(&id, patch)| (id, patch.clone()))
+                .collect(),
+            geoid_m: self.store.geoid_m(),
+        }
     }
 
     pub fn resident_count(&self) -> usize {
@@ -249,4 +246,39 @@ impl Stream {
         self.origin = Some(current);
         Ok(delta)
     }
+}
+
+/// A snapshot pins the same triangles until its consumer retires the job.
+/// It cannot consult a different stream generation partway through a cook.
+pub struct NearSurface {
+    patches: BTreeMap<CellId, Patch>,
+    geoid_m: f64,
+}
+
+impl NearSurface {
+    pub fn sample_msl(&self, p: GeoPos) -> Option<f64> {
+        let surface = sample_surface(&self.patches, p)?.geodetic()?;
+        Some(surface.height() - self.geoid_m)
+    }
+}
+
+fn sample_surface(patches: &BTreeMap<CellId, Patch>, p: GeoPos) -> Option<Ecef> {
+    let (id, uv) = CellId::locate(p, DETAIL_LEVEL)?;
+    let patch = patches.get(&id)?;
+    let [(x, s), (y, t)] = uv.map(|v| {
+        let r = v * INTERVALS as f64;
+        let i = (r as usize).min(INTERVALS - 1);
+        (i, r - i as f64)
+    });
+    let (i, j, s, t) = if s + t <= 1.0 {
+        (x, y, s, t)
+    } else {
+        (x + 1, y + 1, 1. - s, 1. - t)
+    };
+    let a = patch.point(i, j);
+    let b = patch.point(x + (i == x) as usize, j);
+    let c = patch.point(i, y + (j == y) as usize);
+    Some(Ecef([0, 1, 2].map(|k| {
+        a.0[k] + s * (b.0[k] - a.0[k]) + t * (c.0[k] - a.0[k])
+    })))
 }

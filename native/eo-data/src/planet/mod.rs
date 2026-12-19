@@ -11,7 +11,7 @@ mod tile;
 pub use cell::{CellId, Edge};
 pub use relief::Relief;
 pub use scene::{Instance, ObjectId, Placement, Resource};
-pub use stream::{ChangeSet, DETAIL_LEVEL, Stream, level_for_range};
+pub use stream::{ChangeSet, DETAIL_LEVEL, NearSurface, Stream, level_for_range};
 pub use terrain::{Overlay, Region, SfSurvey, Terrain, may_overlap};
 pub use tile::{Bounds, INTERVALS, Patch, Tile, TileStore};
 
