@@ -98,13 +98,13 @@
           "find": "--lumen-reflections",
           "line": 6,
           "path": "native/eo-render/src/lumen/reflection.rs",
-          "sha256": "ad9ba4b8f02e5e15dc2e17cd64be0e07d09fdcfe37f4c46684c0895fdb9aa284"
+          "sha256": "836e74a886a022aaebb2d2aa8a18d0e4e848e0b9ef37b543f193b52cd903b47c"
         },
         {
           "find": "lumen_reflections_enabled()",
           "line": 31,
           "path": "native/eo-render/src/lumen/reflection.rs",
-          "sha256": "ad9ba4b8f02e5e15dc2e17cd64be0e07d09fdcfe37f4c46684c0895fdb9aa284"
+          "sha256": "836e74a886a022aaebb2d2aa8a18d0e4e848e0b9ef37b543f193b52cd903b47c"
         },
         {
           "find": "lumen_reflections_enabled()",
@@ -154,7 +154,7 @@
           "find": "lumen_screen_trace_enabled()",
           "line": 44,
           "path": "native/eo-render/src/lumen/reflection.rs",
-          "sha256": "ad9ba4b8f02e5e15dc2e17cd64be0e07d09fdcfe37f4c46684c0895fdb9aa284"
+          "sha256": "836e74a886a022aaebb2d2aa8a18d0e4e848e0b9ef37b543f193b52cd903b47c"
         },
         {
           "find": "lumen_screen_trace_active()",
@@ -738,7 +738,7 @@
           "find": "screen::shader(true)",
           "line": 46,
           "path": "native/eo-render/src/lumen/reflection.rs",
-          "sha256": "ad9ba4b8f02e5e15dc2e17cd64be0e07d09fdcfe37f4c46684c0895fdb9aa284"
+          "sha256": "836e74a886a022aaebb2d2aa8a18d0e4e848e0b9ef37b543f193b52cd903b47c"
         }
       ],
       "control": "screen-trace",
@@ -1113,7 +1113,7 @@
           "find": "reflection_weight.wgsl",
           "line": 41,
           "path": "native/eo-render/src/lumen/reflection.rs",
-          "sha256": "ad9ba4b8f02e5e15dc2e17cd64be0e07d09fdcfe37f4c46684c0895fdb9aa284"
+          "sha256": "836e74a886a022aaebb2d2aa8a18d0e4e848e0b9ef37b543f193b52cd903b47c"
         },
         {
           "find": "lumen/reflection_weight.wgsl",
@@ -1150,7 +1150,7 @@
           "find": "reflection_math.wgsl",
           "line": 42,
           "path": "native/eo-render/src/lumen/reflection.rs",
-          "sha256": "ad9ba4b8f02e5e15dc2e17cd64be0e07d09fdcfe37f4c46684c0895fdb9aa284"
+          "sha256": "836e74a886a022aaebb2d2aa8a18d0e4e848e0b9ef37b543f193b52cd903b47c"
         }
       ],
       "control": "reflections",
@@ -1205,7 +1205,7 @@
           "find": "reflection.wgsl",
           "line": 43,
           "path": "native/eo-render/src/lumen/reflection.rs",
-          "sha256": "ad9ba4b8f02e5e15dc2e17cd64be0e07d09fdcfe37f4c46684c0895fdb9aa284"
+          "sha256": "836e74a886a022aaebb2d2aa8a18d0e4e848e0b9ef37b543f193b52cd903b47c"
         }
       ],
       "control": "reflections",

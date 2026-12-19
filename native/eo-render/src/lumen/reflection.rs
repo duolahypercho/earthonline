@@ -33,7 +33,7 @@ pub(crate) fn opaque_enabled() -> bool {
 
 pub(super) fn shader(mut body: String) -> String {
     if !opaque_enabled() {
-        return body;
+        return body.replace("/* lr:legacy */ ", "");
     }
     body = body
         .replace("// lr:opaque ", "")
