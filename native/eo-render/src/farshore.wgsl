@@ -750,3 +750,23 @@ fn fs_fs(i: FsOut) -> @location(0) vec4<f32> {
     lit = mix(lit, look.fog_color.xyz, fog);
     return vec4<f32>(lit, 1.0);
 }
+
+// Global cut. The flat regional height texture, fog distances and SF shadow
+// maps have no meaning in a different tangent frame. Use the same look,
+// jitter and HDR radiance convention as the regional far-shore draw.
+struct PlanetV {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) normal: vec3<f32>,
+    @location(1) albedo: vec3<f32>,
+}
+@vertex fn planet_vs(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>,
+                     @location(2) albedo: vec3<f32>) -> PlanetV {
+    return PlanetV(look.view_proj_rel * vec4<f32>(p - look.cam_pos.xyz, 1.0), n, albedo);
+}
+@fragment fn planet_fs(v: PlanetV) -> @location(0) vec4<f32> {
+    let n = normalize(v.normal);
+    let hemi = mix(look.hemi_ground.xyz, look.hemi_sky.xyz, n.y * 0.5 + 0.5);
+    let direct = look.key.xyz * max(0.0, dot(n, look.key_dir.xyz));
+    let ambient = look.ambient.xyz + fs_sh(n) * look.ambient.w * look.env_class.w;
+    return vec4<f32>(v.albedo * max(vec3<f32>(0.0), hemi + ambient + direct) / FS_PI, 1.0);
+}

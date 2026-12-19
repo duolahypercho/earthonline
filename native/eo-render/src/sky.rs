@@ -2961,6 +2961,12 @@ impl SkyGpu {
         self.resolve_pre_aa_pipe.is_some()
     }
 
+    pub(crate) fn invalidate_region(&self) {
+        let mut s = self.state.lock().unwrap();
+        s.history_valid = false;
+        s.prev_vp = None;
+    }
+
     /// Whether the next temporal resolve / MetalFX frame must reset its history (frame 0 or cut).
     pub fn is_reset_frame(&self) -> bool {
         let s = self.state.lock().unwrap();
@@ -2995,6 +3001,12 @@ impl SkyGpu {
     /// Smooth `0..1` underground station adaptation weight (`StationZone::weight`, `0.0` outdoors).
     pub fn station_weight(&self, eye: glam::Vec3) -> f64 {
         self.state.lock().unwrap().station.map_or(0.0, |z| z.weight(eye))
+    }
+
+    pub(crate) fn outside_city(&self) -> (UndergroundFrame, UndergroundFrame) {
+        let mut s = self.state.lock().unwrap();
+        let prev = std::mem::take(&mut s.ug_frame);
+        (prev, s.ug_frame)
     }
 
     /// Classify this frame's camera against the registered underground station enclosure,

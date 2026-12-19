@@ -1,0 +1,203 @@
+//! Alternative far-shore geometry for a non-city view. Same HDR target,
+//! jitter, look, reverse Z and resolve as the city, no second render pass.
+use crate::{GpuContext, Renderer};
+use eo_assets::region::Exterior;
+use eo_data::planet::*;
+use glam::{DMat3, DVec3, Vec3};
+use wgpu::util::DeviceExt;
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Vertex {
+    pos: [f32; 3],
+    normal: [f32; 3],
+    albedo: [f32; 3],
+}
+
+/// The worker builds a complete replacement cut. Keep identity, revision
+/// and bounds with the draw range, including while a new cut is in flight.
+pub struct Scene {
+    pub frame: LocalFrame,
+    pub previous: Option<LocalFrame>,
+    pub objects: Vec<(Placement, std::ops::Range<u32>)>,
+    vertices: Vec<Vertex>,
+    indices: Vec<u32>,
+}
+
+impl Scene {
+    pub fn new(
+        stream: &Stream,
+        frame: LocalFrame,
+        previous: Option<LocalFrame>,
+        objects: &[Exterior],
+    ) -> Self {
+        let mut scene = Self {
+            frame,
+            previous,
+            objects: vec![],
+            vertices: vec![],
+            indices: vec![],
+        };
+        for patch in stream.patches().values() {
+            let base = scene.vertices.len() as u32;
+            for y in 0..=INTERVALS {
+                for x in 0..=INTERVALS {
+                    let pos = patch.local_vertex(x, y, frame);
+                    let h = patch.tile.height_msl(x, y);
+                    let albedo = if h <= 0. {
+                        Vec3::new(0.032, 0.075, 0.128)
+                    } else {
+                        Vec3::new(0.115, 0.151, 0.081)
+                            .lerp(Vec3::new(0.41, 0.35, 0.26), (h / 4000.).min(1.))
+                    };
+                    let p = |x, y| DVec3::from_array(patch.point(x, y).0);
+                    let u = p((x + 1).min(INTERVALS), y) - p(x.saturating_sub(1), y);
+                    let v = p(x, (y + 1).min(INTERVALS)) - p(x, y.saturating_sub(1));
+                    let mut n = u.cross(v).normalize();
+                    if n.dot(p(x, y)) < 0. {
+                        n = -n;
+                    }
+                    let origin = DVec3::from_array(frame.world([0.; 3]).0);
+                    let normal = frame.local(Ecef((origin + n).to_array())).map(|c| c as f32);
+                    scene.vertices.push(Vertex {
+                        pos,
+                        normal,
+                        albedo: albedo.to_array(),
+                    });
+                    if x < INTERVALS && y < INTERVALS {
+                        let a = base + (y * (INTERVALS + 1) + x) as u32;
+                        let b = a + 1;
+                        let c = a + INTERVALS as u32 + 1;
+                        scene.indices.extend([a, b, c, b, c + 1, c]);
+                    }
+                }
+            }
+        }
+        for exterior in objects {
+            let first = scene.indices.len() as u32;
+            let instance = exterior.placement.in_frame(frame);
+            let transform = DMat3::from_cols_array_2d(&instance.basis);
+            let origin = DVec3::from_array(instance.translation);
+            let m = &exterior.model;
+            // Exterior preview uses the registered part's linear base factor.
+            // Resource identity is independent of this temporary draw range.
+            for part in &m.parts {
+                let color = m.materials[part.material as usize].base_color;
+                let range =
+                    part.first_index as usize..(part.first_index + part.index_count) as usize;
+                for &idx in &m.indices[range] {
+                    let i = idx as usize;
+                    let pos = origin + transform * Vec3::from_array(m.positions[i]).as_dvec3();
+                    let normal = transform * eo_assets::glb::unpack_normal(m.normals[i]).as_dvec3();
+                    scene.indices.push(scene.vertices.len() as u32);
+                    scene.vertices.push(Vertex {
+                        pos: pos.as_vec3().to_array(),
+                        normal: normal.as_vec3().to_array(),
+                        albedo: [color[0], color[1], color[2]],
+                    });
+                }
+            }
+            scene.objects.push((
+                exterior.placement.clone(),
+                first..scene.indices.len() as u32,
+            ));
+        }
+        scene
+    }
+    pub fn bytes(&self) -> usize {
+        self.vertices.len() * std::mem::size_of::<Vertex>() + self.indices.len() * 4
+    }
+    pub fn triangles(&self) -> usize {
+        self.indices.len() / 3
+    }
+}
+
+pub(crate) struct Draw {
+    pipeline: wgpu::RenderPipeline,
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    count: u32,
+    pub space: bool,
+    _scene: std::sync::Arc<Scene>,
+}
+
+impl Draw {
+    pub fn encode(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_pipeline(&self.pipeline);
+        pass.set_vertex_buffer(0, self.vertices.slice(..));
+        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..self.count, 0, 0..1);
+    }
+}
+
+impl Renderer {
+    pub fn planet_scene(&self) -> Option<&Scene> {
+        self.planet.as_ref().map(|draw| draw._scene.as_ref())
+    }
+
+    pub fn set_planet(
+        &mut self,
+        ctx: &GpuContext,
+        scene: Option<&std::sync::Arc<Scene>>,
+        space: bool,
+    ) {
+        if let Some(draw) = &mut self.planet {
+            if scene.is_some_and(|s| std::sync::Arc::ptr_eq(&draw._scene, s)) && draw.space == space
+            {
+                return;
+            }
+        } else if scene.is_none() {
+            return;
+        }
+        self.look.sky.invalidate_region();
+        let Some(scene) = scene else {
+            self.planet = None;
+            return;
+        };
+        let d = &ctx.device;
+        let pipeline = self.planet.as_ref().map(|p| p.pipeline.clone()).unwrap_or_else(|| {
+            let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("farshore globe"), bind_group_layouts: &[None,Some(self.look.main_bind_group_layout())], immediate_size: 0
+            });
+            let shader = crate::pipeline_threads::module(d,Some("farshore globe"),&crate::farshore::shader_source());
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("farshore globe"), layout: Some(&layout),
+                vertex: wgpu::VertexState { module: &shader, entry_point: Some("planet_vs"),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<Vertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x3],
+                    })], compilation_options: Default::default() },
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState { format: crate::DEPTH_FORMAT,
+                    depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Greater),
+                    stencil: Default::default(), bias: Default::default() }),
+                multisample: wgpu::MultisampleState { count:self.sample_count, ..Default::default() },
+                fragment: Some(wgpu::FragmentState { module:&shader,entry_point:Some("planet_fs"),
+                    compilation_options:Default::default(),targets:&[Some(wgpu::ColorTargetState {
+                        format:crate::look::HDR_FORMAT,blend:None,write_mask:wgpu::ColorWrites::ALL
+                    })]}), multiview_mask:None,cache:None
+            })
+        });
+        let buffer = |contents, usage| {
+            d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("resident globe"),
+                contents,
+                usage,
+            })
+        };
+        self.planet = Some(Draw {
+            pipeline,
+            space,
+            _scene: scene.clone(),
+            vertices: buffer(
+                bytemuck::cast_slice(&scene.vertices),
+                wgpu::BufferUsages::VERTEX,
+            ),
+            indices: buffer(
+                bytemuck::cast_slice(&scene.indices),
+                wgpu::BufferUsages::INDEX,
+            ),
+            count: scene.indices.len() as u32,
+        });
+    }
+}

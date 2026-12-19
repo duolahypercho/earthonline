@@ -207,6 +207,7 @@ pub mod water; // water
 pub mod liquid; // unified camera-local 2D liquid shallow-water solver & phase memory
 pub mod surf; // the surf strip along the beaches
 pub mod farshore; // the far terrain
+pub mod planet;
 pub mod perf_log; // structured, tagged performance debugging logs (`--perf-log` / `EO_PERF_LOG`)
 pub mod pipeline_threads; // start-up: the renderer's pipelines built on worker threads (`--no-pipeline-threads`)
 
@@ -1098,6 +1099,7 @@ pub struct Renderer {
     pub surf: std::sync::OnceLock<surf::SurfGpu>,
     /// the far terrain (farshore.rs), attached once its cooked heightfield is read.
     pub farshore: std::sync::OnceLock<farshore::FarShoreGpu>,
+    planet: Option<planet::Draw>,
     pub mesh_decals: std::sync::OnceLock<mesh_decals::MeshDecalsGpu>,
     /// the bridges' wire members (landmarks.rs); their solids are static objects of the table.
     pub landmarks: std::sync::OnceLock<landmarks::LandmarksGpu>,
@@ -2500,6 +2502,7 @@ impl Renderer {
             water: std::sync::OnceLock::new(),  // water
             surf: std::sync::OnceLock::new(), // surf
             farshore: std::sync::OnceLock::new(), // farshore
+            planet: None,
             mesh_decals: std::sync::OnceLock::new(), // (`--decals-by-cause`) reversed-Z mesh decal pass
             landmarks: std::sync::OnceLock::new(), // landmarks
             cc0: cc0_gpu, // cc0
@@ -3775,12 +3778,16 @@ impl Renderer {
         if let Some(c) = &self.cluster_draw {
             c.update(queue, cam, self.look.render_size().1);
         }
-        let (prev_ug, ug) = self.look.sky.eval_underground(cam.eye, &frustum_planes(cam.view_proj()).map(|p| p.to_array()));
-        let inland = self.water.get().filter(|w| self.look.options.wave_optics && !ug.below_street && w.on() && !self.debug_ids && self.sample_count == 1)
+        let (prev_ug, ug) = if self.planet.is_some() {
+            self.look.sky.outside_city()
+        } else {
+            self.look.sky.eval_underground(cam.eye, &frustum_planes(cam.view_proj()).map(|p| p.to_array()))
+        };
+        let inland = self.water.get().filter(|w| self.planet.is_none() && self.look.options.wave_optics && !ug.below_street && w.on() && !self.debug_ids && self.sample_count == 1)
             .and_then(|w| w.inland_view(cam));
-        let eff_water_active = (self.water_active() || inland.is_some()) && !ug.below_street;
+        let eff_water_active = self.planet.is_none() && (self.water_active() || inland.is_some()) && !ug.below_street;
         self.look.set_shadows_suppressed(ug.deep_enclosed);
-        if !self.compact && let Some(w) = self.water.get() {
+        if self.planet.is_none() && !self.compact && let Some(w) = self.water.get() {
             w.locate_fallback_dive(cam, inland.is_some());
         }
         if let Some(c) = &self.counts {
@@ -3848,14 +3855,14 @@ impl Renderer {
             ..*cam
         };
         let cam = &jittered;
-        let mapped_ocean = self.ocean_life.get().map(|ocean| ocean.update(queue, cam, self.water_clock(), self.water.get().and_then(|w| w.canopy_map.as_ref()), &self.look));
+        let mapped_ocean = self.ocean_life.get().filter(|_| self.planet.is_none()).map(|ocean| ocean.update(queue, cam, self.water_clock(), self.water.get().and_then(|w| w.canopy_map.as_ref()), &self.look));
         // stage L5 (the cinematic look): the sea's "all fogged" test reads the fog in use
         // (the volume's aerial perspective pushes the range fog to 2e7 m), and the far
         // terrain hears when the sea pass is skipped so it draws the water there itself.
         let cine_world = self.look.options.look.is_cinematic() && farshore::world_edge_on();
         // (and stands down for distance past `CINEMATIC_SEA_LOD_M`, the far terrain drawing the water then)
         let cine_fog_far = if cine_world { self.look.fog_far_in_use().min(water::CINEMATIC_SEA_LOD_M) } else { 0.0 };
-        if !ug.no_sky_portal
+        if self.planet.is_none() && !ug.no_sky_portal
             && let Some(f) = self.farshore.get().filter(|_| self.farshore_active())
         {
             let skipped = cine_world && eff_water_active && water::sea_fogged(cam, cine_fog_far);
@@ -4538,7 +4545,7 @@ impl Renderer {
         // `eye.y > 420 m` or `scene.live()` is false) skip the 4-MRT G-buffer and `CityPart::Rest`
         // split altogether.
         let rt_alt_ok = self.look.current_camera().is_none_or(|(_, eye, _, _)| eye.y <= 420.0);
-        let rt_eligible = rt_alt_ok
+        let rt_eligible = self.planet.is_none() && rt_alt_ok
             && self.rt_scene.is_some()
             && self.rt_composite.is_some()
             && resolve.is_none()
@@ -4631,9 +4638,9 @@ impl Renderer {
         // with occlusion on the city is two passes, the early
         // (objects visible last frame, depth kept for the pyramid) and the
         // late (newly visible objects, agents, the sky, the glass); off, one pass.
-        let occlusion = self.compact && self.occlusion_frame.load(std::sync::atomic::Ordering::Relaxed);
+        let occlusion = self.planet.is_none() && self.compact && self.occlusion_frame.load(std::sync::atomic::Ordering::Relaxed);
         // with the water pass on, the glass is drawn after the water (its own pass below).
-        let water = self.water.get().filter(|_| self.water_active() && !ug.below_street);
+        let water = self.water.get().filter(|_| self.planet.is_none() && self.water_active() && !ug.below_street);
         let water_on = water.is_some();
         // When single-sample with no debug_ids or visible surf strip (and not deferred to post-resolve
         // under `--taa-polish`), fold the overhead wires into the water pass (or `CityPart::Rest` /
@@ -4669,7 +4676,7 @@ impl Renderer {
                 depth_slice: None,
                 resolve_target: if last { resolve } else { None },
                 ops: wgpu::Operations {
-                    load: if late { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(wgpu::Color { r: 0.55, g: 0.66, b: 0.78, a: 1.0 }) },
+                    load: if late { wgpu::LoadOp::Load } else if self.planet.is_some() { wgpu::LoadOp::Clear(wgpu::Color::BLACK) } else { wgpu::LoadOp::Clear(wgpu::Color { r: 0.55, g: 0.66, b: 0.78, a: 1.0 }) },
                     store: wgpu::StoreOp::Store,
                 },
             })];
@@ -4719,6 +4726,12 @@ impl Renderer {
             if drs_subrect {
                 pass.set_viewport(0.0, 0.0, active_size.0 as f32, active_size.1 as f32, 0.0, 1.0);
                 pass.set_scissor_rect(0, 0, active_size.0, active_size.1);
+            }
+            if let Some(planet) = &self.planet {
+                self.look.bind_main(&mut pass);
+                planet.encode(&mut pass);
+                if !planet.space { self.look.draw_sky(&mut pass); }
+                return;
             }
             pass.set_bind_group(0, &draw_bg, &[]);
             self.look.bind_main(&mut pass); // look

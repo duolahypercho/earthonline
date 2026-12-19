@@ -297,7 +297,7 @@ fn upload_terrain(device: &wgpu::Device, queue: &wgpu::Queue, t: &eo_farshore::F
 }
 
 /// The far layer's shader as composed for its pipeline.
-fn shader_source() -> String {
+pub(crate) fn shader_source() -> String {
     crate::look::sf_select(&shader_parts()) // the natural-detail blocks (`// sf:`, `--hill-cover`) compiled in now
 }
 
