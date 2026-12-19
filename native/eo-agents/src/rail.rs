@@ -36,6 +36,8 @@ pub struct Models {
     pub coach: u32,
     pub track: u32,
     pub bore: u32,
+    pub horizon: u32,
+    pub hall_horizon: Option<[u32; 2]>,
     pub hall: u32,
     pub central: u32,
     pub vault: u32,
@@ -148,6 +150,26 @@ impl Models {
 #[derive(Deserialize)]
 struct Manifest {
     models: BTreeMap<String, AssetRef>,
+    #[serde(rename = "cabinLight")]
+    cabin_light: String,
+    uv: Option<String>,
+}
+
+impl Manifest {
+    // Before the exporter added metre-scale charts the bake occupied UV0.
+    // Choose once for the verified set. Never retry a missing UV1 as UV0.
+    fn cabin_channel(&self) -> Result<u32> {
+        match self.uv.as_deref() {
+            None if self.cabin_light == "scripts/blender-subway/cabin_light.py" => Ok(0),
+            Some(uv)
+                if uv.starts_with("TEXCOORD_0 ")
+                    && uv.contains("TEXCOORD_1 ambient and ceiling lamp visibility") =>
+            {
+                Ok(1)
+            }
+            _ => anyhow::bail!("unknown train cabin visibility layout"),
+        }
+    }
 }
 
 // Give each pane its own unit square. The glass edge treatment must stay
@@ -167,6 +189,9 @@ fn optical_uvs(body: &mut CookedBody, panes: bool) {
                 "headlamp"
                     | "destination"
                     | "passenger_display"
+                    | "cabin_safety"
+                    | "cabin_priority"
+                    | "cabin_poster"
                     | "door_pos_door_notice"
                     | "door_neg_door_notice"
             )
@@ -205,7 +230,12 @@ fn optical_uvs(body: &mut CookedBody, panes: bool) {
         let name = body.material_names[index].as_str();
         let inside = matches!(
             name,
-            "passenger_display" | "door_pos_door_notice" | "door_neg_door_notice"
+            "passenger_display"
+                | "door_pos_door_notice"
+                | "door_neg_door_notice"
+                | "cabin_safety"
+                | "cabin_priority"
+                | "cabin_poster"
         );
         let sign = inside || name == "destination";
         let side = (panes || sign) && hi[2] - lo[2] > hi[0] - lo[0];
@@ -227,8 +257,10 @@ fn optical_uvs(body: &mut CookedBody, panes: bool) {
     }
 }
 
-fn car(bytes: &[u8]) -> Result<CookedBody> {
-    let mut body = crate::props::cook_static_glb(bytes, true)?;
+fn car(bytes: &[u8], cabin_channel: u32) -> Result<CookedBody> {
+    // The shader samples shared scans in metric car space. Reserve the
+    // packed GPU UV pair for the two fractions baked in CabinVisibility.
+    let mut body = crate::props::cook_static_glb(bytes, Some(cabin_channel))?;
     optical_uvs(&mut body, false);
     optical_uvs(&mut body, true);
     for v in &mut body.vertices {
@@ -273,6 +305,12 @@ fn car(bytes: &[u8]) -> Result<CookedBody> {
             m.params[3] = 15.;
         } else if finish == "door_notice" {
             m.params[3] = 16.;
+        } else if finish == "cabin_safety" {
+            m.params[3] = 20.;
+        } else if finish == "cabin_priority" {
+            m.params[3] = 21.;
+        } else if finish == "cabin_poster" {
+            m.params[3] = 22.;
         } else if m.params[1] > 0.25 {
             m.params[3] = 3.;
         }
@@ -296,14 +334,15 @@ fn canopy(mut body: CookedBody) -> CookedBody {
     body
 }
 
-fn cook(blobs: &BTreeMap<String, Vec<u8>>) -> Result<Library> {
+fn cook(blobs: &BTreeMap<String, Vec<u8>>, cabin_channel: u32) -> Result<Library> {
     let mut lib = Library::default();
     // This prefix moves with the rail library, including on warm launches.
     passenger_map::bake(&mut lib.materials);
     for key in ["bart", "bart_coach", "muni", "caltrain", "caltrain_coach"] {
-        let body = car(blobs
+        let bytes = blobs
             .get(key)
-            .ok_or_else(|| anyhow::anyhow!("missing train {key}"))?)?;
+            .ok_or_else(|| anyhow::anyhow!("missing train {key}"))?;
+        let body = car(bytes, cabin_channel)?;
         lib.append_static_body(&body, key, 0.);
     }
     for (prefix, bart, caltrain) in [
@@ -388,7 +427,87 @@ fn cook(blobs: &BTreeMap<String, Vec<u8>>) -> Result<Library> {
             lib.append_static_body(&body, &format!("central-{roof}-{j}"), 0.);
         }
     }
+    lib.append_static_body(&geo::tunnel_horizon(false), "metro-horizon", 0.);
+    lib.append_static_body(&geo::tunnel_horizon(true), "caltrain-horizon", 0.);
+    for (name, bart) in [("bart", true), ("muni", false)] {
+        for (end, positive) in [("neg", false), ("pos", true)] {
+            lib.append_static_body(
+                &geo::hall_horizon(bart, positive),
+                &format!("{name}-hall-horizon-{end}"),
+                0.,
+            );
+        }
+    }
     Ok(lib)
+}
+
+/// The shared A/B controller snapshots each requested file into its own
+/// content-addressed directory. Always verify the resulting set together,
+/// including when only one car changed or a decoded library was cached.
+pub const PROVENANCE: &str = "public/assets/trains/trains.provenance.json";
+
+pub fn is_fleet_file(path: &str) -> bool {
+    path == PROVENANCE
+        || path
+            .strip_prefix("public/assets/trains/")
+            .is_some_and(|file| !file.contains('/') && file.ends_with(".glb"))
+}
+
+type FleetFiles = BTreeMap<String, std::path::PathBuf>;
+
+fn read_fleet(
+    root: &Path,
+    files: &FleetFiles,
+) -> Result<(Vec<u8>, Manifest, BTreeMap<String, Vec<u8>>)> {
+    let shipped = std::fs::read(root.join(PROVENANCE))?;
+    let raw = if let Some(path) = files.get(PROVENANCE) {
+        let bytes = std::fs::read(path)?;
+        let catalogue: Manifest = serde_json::from_slice(&shipped)?;
+        let updated: Manifest = serde_json::from_slice(&bytes)?;
+        ensure!(
+            updated.models.len() == catalogue.models.len()
+                && updated
+                    .models
+                    .iter()
+                    .all(|(name, a)| catalogue.models.get(name).is_some_and(|b| a.url == b.url)),
+            "a live train swap must keep the installed model names and paths"
+        );
+        bytes
+    } else {
+        shipped
+    };
+    let manifest: Manifest = serde_json::from_slice(&raw)?;
+    for key in files.keys() {
+        ensure!(
+            key == PROVENANCE
+                || manifest
+                    .models
+                    .values()
+                    .any(|asset| format!("public{}", asset.url) == *key),
+            "{key} does not belong to the installed train fleet"
+        );
+    }
+    let mut blobs = BTreeMap::new();
+    for (name, asset) in &manifest.models {
+        let bytes = if let Some(path) = files.get(&format!("public{}", asset.url)) {
+            eo_assets::glb::read_verified(path, asset)?
+        } else {
+            crate::catalog::read_verified(root, asset)?
+        };
+        blobs.insert(name.clone(), bytes);
+    }
+    if !files.is_empty() {
+        eprintln!(
+            "rail: verified live fleet {}",
+            manifest
+                .models
+                .iter()
+                .map(|(n, a)| format!("{n}={}", a.sha256))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+    }
+    Ok((raw, manifest, blobs))
 }
 
 /// Read and verify the shipped models even on a cache hit. Rebase the small
@@ -399,14 +518,18 @@ pub fn install(
     cache: Option<&Path>,
     rebuild: bool,
 ) -> Result<[Models; 3]> {
+    install_replacing(lib, root, cache, rebuild, &BTreeMap::new())
+}
+
+pub fn install_replacing(
+    lib: &mut Library,
+    root: &Path,
+    cache: Option<&Path>,
+    rebuild: bool,
+    files: &BTreeMap<String, std::path::PathBuf>,
+) -> Result<[Models; 3]> {
     let start = Instant::now();
-    let raw = std::fs::read(root.join("public/assets/trains/trains.provenance.json"))?;
-    let manifest: Manifest = serde_json::from_slice(&raw)?;
-    let blobs = manifest
-        .models
-        .iter()
-        .map(|(name, r)| Ok((name.clone(), crate::catalog::read_verified(root, r)?)))
-        .collect::<Result<BTreeMap<_, _>>>()?;
+    let (raw, manifest, blobs) = read_fleet(root, files)?;
     let mut hash = Sha256::new();
     hash.update(&raw);
     for source in [
@@ -440,7 +563,7 @@ pub fn install(
     let mut set = if let Some(data) = cached {
         data
     } else {
-        let data = cook(&blobs)?;
+        let data = cook(&blobs, manifest.cabin_channel()?)?;
         if let Some(p) = &path {
             // Distinct process-local temp names when several launches share the cache.
             let tmp = p.with_extension(format!("{}.eoal", std::process::id()));
@@ -487,6 +610,13 @@ pub fn install(
             },
             track: part("track"),
             bore: part("bore"),
+            horizon: id(if k == "caltrain" {
+                "caltrain-horizon"
+            } else {
+                "metro-horizon"
+            }),
+            hall_horizon: (k != "caltrain")
+                .then(|| [part("hall-horizon-neg"), part("hall-horizon-pos")]),
             hall: hall("hall"),
             central: hall("central"),
             vault: hall("vault"),
@@ -524,7 +654,10 @@ pub fn install(
     for (i, model) in set.models.iter_mut().enumerate() {
         model.skeleton = RAIL;
         let id = base + i as u32;
-        if models.iter().any(|fleet| fleet.cab == id || fleet.coach == id) {
+        if models
+            .iter()
+            .any(|fleet| fleet.cab == id || fleet.coach == id)
+        {
             model.pad[0] = CAR;
         }
         for i in &mut model.meshes {
@@ -574,6 +707,43 @@ pub fn install(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verified_train_swap_rejects_another_coach_even_on_cache_hits() {
+        let root = eo_data::DataPaths::discover().unwrap().repo_root;
+        let rel = "public/assets/trains/bart.glb";
+        let mut files = BTreeMap::from([
+            (PROVENANCE.to_owned(), root.join(PROVENANCE)),
+            (rel.to_owned(), root.join(rel)),
+        ]);
+        let (_, _, blobs) = read_fleet(&root, &files).unwrap();
+        assert_eq!(blobs.len(), 5);
+        assert_eq!(blobs["bart"], std::fs::read(root.join(rel)).unwrap());
+        files.insert(
+            rel.to_owned(),
+            root.join("public/assets/trains/bart_coach.glb"),
+        );
+        assert!(read_fleet(&root, &files).is_err());
+        files.insert(rel.to_owned(), root.join(rel));
+        files.insert("public/assets/trains/unlisted.glb".into(), root.join(rel));
+        assert!(read_fleet(&root, &files).is_err());
+    }
+
+    fn train_manifest(root: &Path) -> Manifest {
+        let raw = std::fs::read(root.join("public/assets/trains/trains.provenance.json")).unwrap();
+        serde_json::from_slice(&raw).unwrap()
+    }
+
+    #[test]
+    fn train_cabin_layout_must_match_the_verified_mesh() {
+        let root = eo_data::DataPaths::discover().unwrap().repo_root;
+        let mut manifest = train_manifest(&root);
+        let bytes = crate::catalog::read_verified(&root, &manifest.models["bart"]).unwrap();
+        let channel = manifest.cabin_channel().unwrap();
+        assert!(car(&bytes, 1 - channel).is_err());
+        manifest.uv = Some("unknown".into());
+        assert!(manifest.cabin_channel().is_err());
+    }
 
     #[test]
     fn rail_shelter_windscreens_and_roof_use_only_the_glass_pass() {
@@ -653,10 +823,10 @@ mod tests {
     #[test]
     fn rail_displays_are_readable_from_the_aisle_and_warnings_travel_with_each_leaf() {
         let root = eo_data::DataPaths::discover().unwrap().repo_root;
+        let channel = train_manifest(&root).cabin_channel().unwrap();
         for name in ["bart", "bart_coach", "muni", "caltrain", "caltrain_coach"] {
-            let body =
-                car(&std::fs::read(root.join(format!("public/assets/trains/{name}.glb"))).unwrap())
-                    .unwrap();
+            let file = root.join(format!("public/assets/trains/{name}.glb"));
+            let body = car(&std::fs::read(file).unwrap(), channel).unwrap();
             let mut signs = [0usize; 3];
             for t in body.opaque.chunks_exact(3) {
                 let p = [0, 1, 2].map(|j| &body.vertices[t[j] as usize]);
@@ -707,8 +877,52 @@ mod tests {
     }
 
     #[test]
+    fn rail_priority_safety_and_poster_charts_read_toward_the_aisle() {
+        let root = eo_data::DataPaths::discover().unwrap().repo_root;
+        let channel = train_manifest(&root).cabin_channel().unwrap();
+        for name in ["bart", "bart_coach"] {
+            let file = root.join(format!("public/assets/trains/{name}.glb"));
+            let body = car(&std::fs::read(file).unwrap(), channel).unwrap();
+            let mut panels = [0usize; 3];
+            for tri in body.opaque.chunks_exact(3) {
+                let p = [0, 1, 2].map(|j| &body.vertices[tri[j] as usize]);
+                let m = &body.materials[(p[0].tag & 0xffff) as usize];
+                let family = m.params[3] as usize;
+                if !(20..=22).contains(&family) {
+                    continue;
+                }
+                let [a, b, c] = p.map(|v| glam::Vec3::from(v.pos));
+                let n = (b - a).cross(c - a).normalize();
+                let right = glam::Vec3::Y.cross(n);
+                assert!(
+                    n.dot(a * glam::Vec3::new(1., 0., 1.)) < 0.,
+                    "{name} panel facing out of car"
+                );
+                let uv = p.map(|v| glam::Vec2::new(v.uv[0] as f32, v.uv[1] as f32) / 65535.);
+                let d1 = uv[1] - uv[0];
+                let d2 = uv[2] - uv[0];
+                let det = d1.perp_dot(d2);
+                assert!(det.abs() > 0.98, "{name} has a collapsed or cropped chart");
+                let du = ((b - a) * d2.y - (c - a) * d1.y) / det;
+                let dv = ((c - a) * d1.x - (b - a) * d2.x) / det;
+                assert!(
+                    du.normalize().dot(right) > 0.998 && dv.normalize().y < -0.998,
+                    "mirrored {name} panel {family}: {du:?} {dv:?}"
+                );
+                panels[family - 20] += 1;
+            }
+            assert_eq!(
+                panels,
+                [16, 20, 12],
+                "{name} paired triangles for 8 notices, 10 priority labels, 6 posters"
+            );
+        }
+    }
+
+    #[test]
     fn rail_cabin_visibility_survives_the_cook_and_headsigns_read_from_outside() {
         let root = eo_data::DataPaths::discover().unwrap().repo_root;
+        let channel = train_manifest(&root).cabin_channel().unwrap();
         for (name, count) in [
             ("bart", 7),
             ("bart_coach", 6),
@@ -717,7 +931,7 @@ mod tests {
             ("caltrain_coach", 0),
         ] {
             let file = root.join(format!("public/assets/trains/{name}.glb"));
-            let body = car(&std::fs::read(file).unwrap()).unwrap();
+            let body = car(&std::fs::read(file).unwrap(), channel).unwrap();
             let mut lo = [u16::MAX; 2];
             let mut hi = [0; 2];
             let mut boards = 0;
@@ -769,9 +983,10 @@ mod tests {
     #[test]
     fn rail_panes_have_separate_edge_coordinates_and_follow_their_leaves() {
         let root = eo_data::DataPaths::discover().unwrap().repo_root;
+        let channel = train_manifest(&root).cabin_channel().unwrap();
         for name in ["bart", "bart_coach", "muni", "caltrain", "caltrain_coach"] {
             let file = root.join(format!("public/assets/trains/{name}.glb"));
-            let body = car(&std::fs::read(file).unwrap()).unwrap();
+            let body = car(&std::fs::read(file).unwrap(), channel).unwrap();
             let mut coverage = [0.; 3];
             for tri in body.glass.chunks_exact(3) {
                 let verts = [0, 1, 2].map(|j| &body.vertices[tri[j] as usize]);

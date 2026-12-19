@@ -10,8 +10,8 @@
 //! https://commons.wikimedia.org/wiki/File:24th_Street_Mission_Station_2975_13.JPG
 
 use super::{
-    BED, CookedBody, Finish::*, HEIGHT, LENGTH, Section, WALL, WARNING, hex_linear, platform,
-    platform_support, portal, suspended_board, track,
+    BED, CookedBody, Finish, Finish::*, HEIGHT, LENGTH, Section, WALL, WARNING, hex_linear,
+    platform, platform_support, portal, suspended_board, track,
 };
 use glam::Vec3;
 
@@ -90,19 +90,9 @@ fn quarry_floor(s: &mut Section, place: Station, edge: f32, h: f32, back: f32) {
     let seam = edge + WARNING;
     s.run(Steel, edge - 0.003, h - 0.056, 0.006, 0.032);
     s.run(Conduit, seam + 0.014, h - 0.02, 0.028, 0.04);
-    // Black boarding panels are part of the warning surface, flush
-    // with both the yellow mat and the smaller quarry tiles.
-    for (a, b, mat) in [
-        (-4., -0.455, Warning),
-        (-0.455, 0.455, Dark),
-        (0.455, 4., Warning),
-    ] {
-        s.block(
-            mat,
-            [edge + WARNING * 0.5, h - 0.02, (a + b) * 0.5],
-            [WARNING, 0.04, b - a],
-        );
-    }
+    // A single tactile material continues across joints. The black panels
+    // follow the stopped cars, independent of how this bay is stretched.
+    s.run(Warning, edge + WARNING * 0.5, h - 0.02, WARNING, 0.04);
     let start = seam + 0.028;
     let cols = if place == Sixteenth { 12 } else { 10 };
     let step = (back - start) / cols as f32;
@@ -219,7 +209,37 @@ fn track_wall(s: &mut Section, h: f32) {
     }
 }
 
+// A suspended bank of conduits under the transverse girders, between
+// the diffuser rows. The island fit halves the authored X radius.
+fn conduits(s: &mut Section) {
+    let y = BEAM - 0.08;
+    let x = 2.91;
+    for (dx, radius) in [(-0.19, 0.043), (0., 0.035), (0.19, 0.028)] {
+        let point = |i: usize| {
+            let (sin, cos) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+            Vec3::new(
+                x + dx + cos * radius * 1.85,
+                y - 0.043 + radius * (1. + sin),
+                0.,
+            )
+        };
+        for i in 0..8 {
+            let (a, b) = (point(i), point(i + 1));
+            s.rect(Conduit, (a + b) * 0.5, Vec3::NEG_Z * LENGTH, b - a);
+        }
+    }
+    for z in [-2., 2.] {
+        s.block(Steel, [x, y - 0.057, z], [0.666, 0.028, 0.057]);
+        for side in [-1., 1.] {
+            let rod = x + side * 0.302;
+            s.block(Steel, [rod, y + 0.0185, z], [0.025, 0.123, 0.014]);
+            s.block(Conduit, [rod, y - 0.082, z], [0.051, 0.022, 0.028]);
+        }
+    }
+}
+
 fn ceiling(s: &mut Section, back: f32) {
+    conduits(s);
     let lip = 1.687;
     let outer = -WALL + 0.46;
     s.rect(
@@ -315,6 +335,23 @@ pub(crate) fn end() -> CookedBody {
     s.finish(true, true)
 }
 
+fn glaze(i: usize, j: usize, n: usize) -> Finish {
+    let drift = match j {
+        0..=2 => -2,
+        3..=4 => -1,
+        5..=6 => 0,
+        _ => 1,
+    };
+    let lane = (i as i32 - n as i32 / 2 - drift).rem_euclid(13);
+    match lane {
+        0 | 1 if j < 7 => Patina,
+        2 if j < 6 => Frost,
+        11 | 12 if j < 8 => Ceramic,
+        10 if j < 4 => Frost,
+        _ => Tile,
+    }
+}
+
 fn tiles(s: &mut Section, origin: Vec3, across: Vec3, n: usize, rows: usize) {
     // Glazed vertical rectangles on dark joints. The coloured bands
     // turn on two different courses and wrap onto the return.
@@ -322,20 +359,7 @@ fn tiles(s: &mut Section, origin: Vec3, across: Vec3, n: usize, rows: usize) {
     let step = across / n as f32;
     for j in 0..rows {
         for i in 0..n {
-            let drift = match j {
-                0..=2 => -2,
-                3..=4 => -1,
-                5..=6 => 0,
-                _ => 1,
-            };
-            let lane = (i as i32 - n as i32 / 2 - drift).rem_euclid(13);
-            let f = match lane {
-                0 | 1 if j < 7 => Patina,
-                2 if j < 6 => Frost,
-                11 | 12 if j < 8 => Ceramic,
-                10 if j < 4 => Frost,
-                _ => Tile,
-            };
+            let f = glaze(i, j, n);
             let p = origin + rise * (j as f32 + 0.5) + step * (i as f32 + 0.5);
             s.rect(f, p, step * 0.964, rise * 0.982);
         }
@@ -763,6 +787,50 @@ fn stairs(s: &mut Section, x: f32, h: f32, sign: f32) {
             if dir > 0. { last } else { top },
         );
         tiles(s, origin, Vec3::NEG_Z * (side * (last - top)), 5, 11);
+
+        // The glazed field steps up the outside of the stringer. The
+        // recessed map case stays inside the existing parapet clearance.
+        let across = Vec3::NEG_Z * side;
+        let start = -1.05;
+        let pitch = (top - start) / 16.;
+        let face = outside + side * 0.004;
+        s.rect(
+            Paver,
+            p(face, 0.0675, (top + start) * 0.5),
+            across * (top - start),
+            Vec3::Y * 0.135,
+        );
+        for i in 0..16 {
+            let z = start + pitch * (i as f32 + 0.5);
+            let rows = if i < 4 {
+                3
+            } else if i < 8 {
+                5
+            } else {
+                7
+            };
+            for j in 0..rows {
+                let y = 0.135 + (j as f32 + 0.5) * 0.32;
+                s.rect(
+                    glaze(i, j, 16),
+                    p(face, y, z),
+                    across * (pitch - 0.006),
+                    Vec3::Y * 0.314,
+                );
+            }
+        }
+        for (finish, depth, width, height) in [
+            (Steel, 0.006, 1.25, 1.14),
+            (Dark, 0.008, 1.22, 1.11),
+            (StationMap, 0.010, 1.10, 0.99),
+        ] {
+            s.rect(
+                finish,
+                p(outside + side * depth, 1.49, top - 0.97),
+                across * width,
+                Vec3::Y * height,
+            );
+        }
     }
     exit_blades(s, x, h, sign);
 }
@@ -828,6 +896,31 @@ mod tests {
                         assert!(x < edge + width + 2.14);
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn rail_mission_maps_face_outward_at_reading_height() {
+        let [edge, h, width] = platform(true, false);
+        let center = edge + width + CORE_SHIFT;
+        for place in [Sixteenth, TwentyFourth] {
+            for marker in [2, 3] {
+                let stairs = board(place, marker);
+                let mut sides = [0; 2];
+                for quad in stairs.vertices.chunks_exact(4) {
+                    if quad[0].tag != StationMap as u32 {
+                        continue;
+                    }
+                    let [a, b, _, d] = std::array::from_fn(|i| Vec3::from(quad[i].pos));
+                    let side = (a.x - center).signum();
+                    assert!((b - a).cross(d - a).x * side > 1.);
+                    assert!(((b - a).length() / (d - a).length() - 720. / 648.).abs() < 0.001);
+                    assert!(a.y < h + 1. && d.y > h + 1.95);
+                    assert!(quad[0].uv[1] > quad[3].uv[1]);
+                    sides[usize::from(side > 0.)] += 1;
+                }
+                assert_eq!(sides, [1, 1]);
             }
         }
     }

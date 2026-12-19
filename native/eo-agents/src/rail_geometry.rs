@@ -76,6 +76,7 @@ enum Finish {
     Frost,
     Exit,
     Departure,
+    StationMap,
 }
 use Finish::*;
 
@@ -111,6 +112,7 @@ impl Finish {
             Frost => ("a5c9c5", 0.25, 0.035, 2.0),
             Exit => ("137b57", 0.26, 0.0, 0.0),
             Departure => ("101822", 0.25, 0.0, 18.0),
+            StationMap => ("243748", 0.19, 0.0, 19.0),
         };
         let [r, g, b] = hex_linear(hex);
         AgentMaterial {
@@ -202,7 +204,7 @@ impl Section {
         for f in [
             Invert, Concrete, Terrazzo, Tile, Steel, Oxide, Rail, Dark, Warning, Band, Light,
             Display, Ballast, Paver, Brick, Soffit, Bottle, Patina, Ceramic, Conduit, Wayfinding,
-            Call, Amber, Perforated, Frost, Exit, Departure,
+            Call, Amber, Perforated, Frost, Exit, Departure, StationMap,
         ] {
             if !central && f == Perforated {
                 break;
@@ -233,6 +235,7 @@ impl Section {
                     Frost => "rail:opal-glass",
                     Exit => "rail:exit",
                     Departure => "rail:departure",
+                    StationMap => "rail:system-map",
                 }
                 .into(),
             );
@@ -415,7 +418,25 @@ fn direct_track(s: &mut Section, bart: bool, enclosed: bool) {
         s.rect(Rail, (a + b) * 0.5, Vec3::Z * sign * LENGTH, b - a);
         for i in 0..12 {
             let z = LENGTH * ((i as f32 + 0.5) / 12. - 0.5);
-            s.block(Dark, [x, -0.185, z], [0.3, 0.03, 0.22]);
+            // Rubber seat over a cast plinth. Omit the buried underside
+            // where each of the 24 seats meets the concrete bed.
+            let pad = Vec3::new(x, BED + 0.015, z);
+            let rise = Vec3::Y * 0.03;
+            s.rect(Dark, pad + rise * 0.5, Vec3::Z * 0.22, Vec3::X * 0.30);
+            for side in [-1., 1.] {
+                s.rect(
+                    Concrete,
+                    pad + Vec3::X * (side * 0.15),
+                    Vec3::NEG_Z * (side * 0.22),
+                    rise,
+                );
+                s.rect(
+                    Concrete,
+                    pad + Vec3::Z * (side * 0.11),
+                    Vec3::X * (side * 0.30),
+                    rise,
+                );
+            }
             // Two cast shoulders pin the base of the rail to the pad.
             // Only the sloping face and top are visible from above rail.
             for side in [-1., 1.] {
@@ -524,6 +545,18 @@ fn track(bart: bool, caltrain: bool, enclosed: bool) -> Section {
         s.run(Tile, -1.31, 0.13, 0.24, 0.03);
         for z in [-2., 2.] {
             s.block(Concrete, [-1.31, -0.1075, z], [0.18, 0.185, 0.19]);
+            // The metal retaining band wraps both edges of the guard.
+            let band = Vec3::Z * 0.035;
+            let center = Vec3::new(-1.31, 0.148, z);
+            s.rect(Conduit, center, band, Vec3::X * 0.246);
+            for side in [-1., 1.] {
+                s.rect(
+                    Conduit,
+                    center + Vec3::new(side * 0.123, -0.018, 0.),
+                    band * -side,
+                    Vec3::Y * 0.036,
+                );
+            }
         }
     } else {
         // Contact plane at the collector of the matching electric car.
@@ -633,6 +666,24 @@ pub fn tunnel(bart: bool, caltrain: bool) -> CookedBody {
     for z in [-0.615, 0.615] {
         s.block(Conduit, [-WALL + 0.137, 2.24, z], [0.052, 0.111, 0.04]);
     }
+    // Cage around the exposed diffuser. Carry each rib underneath the
+    // lamp where it is visible from the track and through a side window.
+    for y in [2.211, 2.269] {
+        s.block(Conduit, [-WALL + 0.164, y, 0.], [0.012, 0.008, 1.23]);
+    }
+    for i in -3..=3 {
+        let p = Vec3::new(-WALL + 0.171, 2.24, i as f32 * 0.15);
+        let width = Vec3::NEG_Z * 0.009;
+        s.rect(Steel, p, width, Vec3::Y * 0.114);
+        for side in [-1., 1.] {
+            s.rect(
+                Steel,
+                p + Vec3::new(-0.026, 0.057 * side, 0.),
+                width * -side,
+                Vec3::X * 0.052,
+            );
+        }
+    }
     // A weatherproof junction box between the conduit and cable tray.
     // Raised lip and captive lugs read from a passing train even when
     // the face is nearly parallel to the viewing ray.
@@ -647,6 +698,43 @@ pub fn tunnel(bart: bool, caltrain: bool) -> CookedBody {
             s.block(Conduit, [WALL - 0.194, y, z], [0.012, 0.022, 0.022]);
         }
     }
+    s.finish(bart, true)
+}
+
+/// A distant shadow across a streamed cut in the lining. Keep the face on
+/// the positive end so the regular module pose applies the same bend miter.
+/// One pair of arch edges per quad, fanning out from the bed centre.
+pub fn tunnel_horizon(caltrain: bool) -> CookedBody {
+    let mut s = Section::default();
+    let end = Vec3::Z * (LENGTH * 0.5);
+    let bed = end + Vec3::Y * BED;
+    let mut rim = vec![bed + Vec3::X * WALL];
+    rim.extend((0..=FACETS).map(|i| end + crown(i, caltrain)));
+    rim.push(bed - Vec3::X * WALL);
+    for p in rim.windows(3).step_by(2) {
+        s.face(Dark, [bed, p[2], p[1], p[0]]);
+    }
+    s.finish(false, true)
+}
+
+/// Only the enclosed legacy halls have a back wall across the entire
+/// module. Keep the platform on +X at either end so its surveyed fit
+/// terminates at that wall without spilling into the adjacent island.
+pub fn hall_horizon(bart: bool, positive_end: bool) -> CookedBody {
+    let mut s = Section::default();
+    let [edge, _, width] = platform(bart, false);
+    let back = edge + width;
+    let end = if positive_end { 1. } else { -1. };
+    s.rect(
+        Dark,
+        Vec3::new(
+            (back - WALL) * 0.5,
+            (HEIGHT + BED) * 0.5,
+            end * LENGTH * 0.5,
+        ),
+        Vec3::NEG_X * end * (back + WALL),
+        Vec3::Y * (HEIGHT - BED),
+    );
     s.finish(bart, true)
 }
 
@@ -1701,6 +1789,8 @@ mod tests {
                 for m in [
                     open_track(bart, caltrain),
                     tunnel(bart, caltrain),
+                    tunnel_horizon(caltrain),
+                    hall_horizon(bart, plus),
                     station(bart, plus),
                     surface(bart, plus, caltrain),
                     surface_board(plus),
@@ -1765,6 +1855,34 @@ mod tests {
                     }
                 }
                 assert!(floor);
+            }
+        }
+    }
+
+    #[test]
+    fn rail_geometry_horizon_fills_only_the_inside_of_the_liner() {
+        for tall in [false, true] {
+            let cap = tunnel_horizon(tall);
+            let mut area = 0.;
+            for tri in cap.opaque.chunks_exact(3) {
+                let [a, b, c] = [0, 1, 2].map(|i| cap.vertices[tri[i] as usize]);
+                for v in [a, b, c] {
+                    assert_eq!(v.pos[2], LENGTH * 0.5);
+                    assert_eq!(v.tag, Dark as u32);
+                }
+                let p = Vec3::from(a.pos);
+                let n = (Vec3::from(b.pos) - p).cross(Vec3::from(c.pos) - p);
+                assert!(n.z < 0., "a passenger must see the inside face");
+                area -= 0.5 * n.z;
+                let uv = |p: [u16; 2]| glam::Vec2::new(p[0] as f32, p[1] as f32);
+                assert!((uv(b.uv) - uv(a.uv)).perp_dot(uv(c.uv) - uv(a.uv)) != 0.);
+            }
+            let arch = FACETS as f32 * 0.5 * WALL * WALL * (PI / FACETS as f32).sin();
+            let wall = 2. * WALL * (crown(0, tall).y - BED);
+            assert!((area - arch - wall).abs() < 0.0001);
+            for i in 0..=FACETS {
+                let p = crown(i, tall) + Vec3::Z * (LENGTH * 0.5);
+                assert!(cap.vertices.iter().any(|v| v.pos == p.to_array()));
             }
         }
     }
