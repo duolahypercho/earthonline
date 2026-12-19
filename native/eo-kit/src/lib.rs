@@ -33,12 +33,14 @@ pub mod elevation;
 pub mod far_facade; // the far box's facade from the archetype's own spec
 pub mod fillmore_geary_buildings; // Fillmore St Bridge & Geary Blvd R1-R7 real-world buildings (`--no-fillmore-geary-detail`)
 pub mod frame;
+pub mod grammar;
 pub mod frontage_fit; // the street-to-house planner's datum and per-opening levels (eo-frontage)
 pub mod house_plans; // floor-plan templates for walk-in houses (`--enterable-houses`)
 pub mod interiors; // Tier A 3D interior room-slot planner (`--hybrid-rooms`)
 pub mod js;
 pub mod lod;
 pub mod mesh;
+pub mod pcg;
 pub mod pipeline;
 pub mod presidio; // the Presidio and GGNRA rule (off-white walls, red tile roofs)
 pub mod relief; // kit building relief (`--kit-relief`): roof plant as equipment, flashing, copings with drips and bevels

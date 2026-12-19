@@ -3,7 +3,7 @@ autotests = false
 name = "eo-kit"
 version = "0.1.0"
 edition = "2024"
-license.workspace = true
+license-file = "LICENSE.md"
 description = "Earth Online native: Rust port of the browser game's archetype (kit) building planner, its LOD rungs and mesh emission"
 publish = false
 

@@ -496,8 +496,14 @@ fn emit_prism(sink: &mut Sink, part: &Part, clamp: &mut Clamp) {
         } else {
             plan.clone()
         };
-        let top: Vec<[f64; 3]> = top_pts.iter().map(|p| clamp.apply(part, [p[0], part.y1, p[1]])).collect();
-        sink.polygon(&top, [0.0, 1.0, 0.0], true, &top_pts);
+        if let Some(plane) = part.meta.get("roofPlane").and_then(|p| p.as_array()) {
+            let [x, z, c] = [0, 1, 2].map(|i| plane[i].as_f64().unwrap());
+            let top: Vec<_> = top_pts.iter().map(|p| clamp.apply(part, [p[0], part.y1 + x*p[0] + z*p[1] + c, p[1]])).collect();
+            sink.polygon(&top, norm3([-x, 1.0, -z]), true, &top_pts);
+        } else {
+            let top: Vec<[f64; 3]> = top_pts.iter().map(|p| clamp.apply(part, [p[0], part.y1, p[1]])).collect();
+            sink.polygon(&top, [0.0, 1.0, 0.0], true, &top_pts);
+        }
     }
     if part.bottom_cap {
         let bottom: Vec<[f64; 3]> = pts.iter().map(|p| clamp.apply(part, [p.x, part.y0, p.z])).collect();

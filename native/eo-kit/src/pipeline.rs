@@ -28,6 +28,8 @@ pub const FENESTRATED_SUFFIX: &str = "+fenestrated";
 /// The loaded record as sf-data.js publishes it and classify.js reads it.
 #[derive(Clone, Debug)]
 pub struct LoadedRecord {
+    /// Only populated by a regional cook that opts into grammar generation.
+    pub pcg: Option<Box<crate::pcg::Site>>,
     /// `sf-building-<key>`.
     pub id: String,
     /// The raw id as the file has it (`12345` or `ds12`).
@@ -138,6 +140,7 @@ pub fn loaded_record(src: &SourceRecord, tenancy: Vec<TenancyUnit>) -> LoadedRec
     let type_ = classify::infer_type(&raw, program);
     let usage = classify::infer_usage(type_, program);
     LoadedRecord {
+        pcg: None,
         id: format!("sf-building-{}", src.key),
         key: src.key.to_string(),
         polygon,
@@ -179,6 +182,9 @@ pub fn classify_loaded(rec: &LoadedRecord) -> Option<Classified> {
         year_built: rec.year_built,
         tenancy: rec.tenancy.clone(),
     };
+    if let Some(site) = &rec.pcg {
+        return Some(site.classify(rec, input));
+    }
     let mut c = classify::classify(&input);
     c.record_id = rec.id.clone();
     // the Presidio rule: on the post and on no assessor parcel (the federal land has none)
@@ -306,7 +312,7 @@ pub fn front_edge_index(frame: &Frame, front: &FrontChoice) -> usize {
 fn plan_frame(rec: &LoadedRecord, c: &Classified, probe: Frame, front: &FrontChoice) -> Option<Frame> {
     let opts = FrameOptions { allowance: Some(ARCHETYPE_FRAME_ALLOWANCE_M), ..Default::default() };
     let mut frame = if front.index == probe.front_edge_index { probe } else { footprint_frame(&rec.polygon, front.index, &opts)? };
-    if c.archetype == classify::STUCCO_ROW && front.source == "street" {
+    if rec.pcg.is_none() && c.archetype == classify::STUCCO_ROW && front.source == "street" {
         if let Some((f, bays, notch)) = crate::row_house::row_house_front(&frame, ARCHETYPE_FRAME_ALLOWANCE_M) {
             frame = f;
             frame.row_house = Some(crate::frame::RowHouseInfo { bays, notch });
@@ -663,6 +669,10 @@ pub fn plan_building(rec: &LoadedRecord, world: &KitWorld, self_id: u32, base_y:
     let c = classify_loaded(rec)?;
     let (mut frame, front, street_returns) = resolve_frame(rec, &c, world, self_id)?;
     mark_lot_line_walls(&mut frame, Some(&world.occlusion), self_id, c.height);
+    if let Some(site) = &rec.pcg {
+        let (spec, plan) = site.elevation(&c, &frame, base_y, &world.occlusion, self_id)?;
+        return Some(Planned { classified: c, frame, front, street_returns, spec, plan });
+    }
     // planArchetypeWithLotLines
     let spec0 = archetypes::spec_for(c.archetype, &c, &frame);
     if spec0.is_null() {
@@ -952,6 +962,13 @@ pub fn build_rung_with(planned: &Planned, rung: u32, clutter_level: u8) -> RungM
 /// swings, needs its own vertex range). With none picked the first mesh is
 /// `build_rung_with`'s exactly and the second empty.
 pub fn build_rung_split(planned: &Planned, rung: u32, clutter_level: u8, apart: &dyn Fn(&crate::elevation::Part) -> bool) -> (RungMesh, RungMesh) {
+    emit_rung(planned, rung, clutter_level, apart, |_, _, _| {})
+}
+
+pub(crate) fn emit_rung(
+    planned: &Planned, rung: u32, clutter_level: u8, apart: &dyn Fn(&Part) -> bool,
+    mut record: impl FnMut(&Part, usize, std::ops::Range<usize>),
+) -> (RungMesh, RungMesh) {
     let drawn = drawn_materials(planned, rung);
     let mut parts = rung_parts(planned, rung);
     let clutter = (clutter_level > 0 && (rung == 0 || rung == 2)).then(|| crate::clutter::plan(planned, clutter_level));
@@ -976,7 +993,10 @@ pub fn build_rung_split(planned: &Planned, rung: u32, clutter_level: u8, apart: 
                 mesh.groups.len() - 1
             }
         };
-        emit_part(&mut mesh.groups[k].2, part, &mut clamp);
+        let sink = &mut mesh.groups[k].2;
+        let start = sink.indices.len();
+        emit_part(sink, part, &mut clamp);
+        record(part, k, start..sink.indices.len());
     }
     out.clamped_vertices = clamp.clamped;
     if let Some(cp) = &clutter {
