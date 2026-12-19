@@ -3942,6 +3942,12 @@ fn kit_chart(uv: vec2f, dx: vec2f, dy: vec2f, px: vec3f, py: vec3f, n: vec3f) ->
         let bitangent = cross(basis.n, basis.t);
         basis.b = select(bitangent, -bitangent, dot(bitangent, dv) < 0.);
     }
+    // PCG's X-facing wall charts use +Y for U. Keep masonry courses
+    // horizontal with one quarter turn of the chart and normal-map axes.
+    if (abs(basis.t.y) > max(abs(basis.t.x), abs(basis.t.z))) {
+        return KitChart(true, vec2f(-uv.y, uv.x), vec2f(-dx.y, dx.x), vec2f(-dy.y, dy.x),
+                        FaFrame(-basis.b, basis.t, basis.n));
+    }
     return KitChart(true, uv, dx, dy, basis);
 }
 
@@ -4706,17 +4712,24 @@ fn shade(in: VOut) -> vec4<f32> {
     } else if ((m.flags & F_TEXTURED) != 0u && (!seabed || mineral)) {
         // Triplanar in world space, `params.w` repeats per metre.
         let k = m.params.w;
-        let p = in.world * k;
+        var p = in.world * k;
 // sf:MIP_BIAS-
-        let gx = dpx * k;
-        let gy = dpy * k;
-// sf:end
+        let gs_tp = 1.;
 // sf:MIP_BIAS+
         let gs_tp = taau_grad_scale();
-        let gx = dpx * k * gs_tp;
-        let gy = dpy * k * gs_tp;
 // sf:end
+        var gx = dpx * k * gs_tp;
+        var gy = dpy * k * gs_tp;
         var w = pow(abs(n), vec3<f32>(4.0));
+        // Without CC0 or the two-tap atlas, reuse the XY tap and the same
+        // streaming/roughness rules for the supplied chart.
+        if (chart.supplied) {
+            let scale = vec2f(k, -k);
+            p = vec3f(chart.uv * scale, 0.);
+            gx = vec3f(chart.dx * scale * gs_tp, 0.);
+            gy = vec3f(chart.dy * scale * gs_tp, 0.);
+            w = vec3f(0., 0., 1.);
+        }
         // surfaces (a saving in the city pass): a plane carrying under 2 % of
         // the blend is dropped and the rest renormalised, so an axis-aligned
         // wall or roof reads one plane's three maps instead of nine taps.
@@ -4775,10 +4788,14 @@ fn shade(in: VOut) -> vec4<f32> {
             s.ao = orm.r * 0.85 + 0.15;
             // Whiteout blend of the three tangent-space normals.
             let str = m.params.z;
-            tx = vec3<f32>(tx.xy * str + n.zy, abs(tx.z) * n.x);
-            ty = vec3<f32>(ty.xy * str + n.xz, abs(ty.z) * n.y);
-            tz = vec3<f32>(tz.xy * str + n.xy, abs(tz.z) * n.z);
-            s.n = normalize(tx.zyx * w.x + ty.xzy * w.y + tz.xyz * w.z);
+            if (chart.supplied) {
+                s.n = cc0_frame_normal(chart.basis, tz.xy, str);
+            } else {
+                tx = vec3<f32>(tx.xy * str + n.zy, abs(tx.z) * n.x);
+                ty = vec3<f32>(ty.xy * str + n.xz, abs(ty.z) * n.y);
+                tz = vec3<f32>(tz.xy * str + n.xy, abs(tz.z) * n.z);
+                s.n = normalize(tx.zyx * w.x + ty.xzy * w.y + tz.xyz * w.z);
+            }
         }
     // material:kit end
 // sf:UV0_MAPS-
