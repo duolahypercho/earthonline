@@ -245,6 +245,10 @@ pub struct Props2Args {
     pub inventory_trees: bool,
     /// Optional close assembly at the confirmed DataSF fig site only.
     pub fig_assembly: bool,
+    /// Specialize visible normal sampling for selected camera bricks.
+    pub fig_visible_normals: bool,
+    /// Replace the paired fig's ordinary ray proxy after a complete pose.
+    pub fig_trace: bool,
     /// `--tree-walk-room` (opt-in in every mode, the play look's included, until its play-look
     /// captures and bench are taken; `--no-tree-walk-room` and `--no-street-trees` keep every
     /// seat's through route inside the band): a list tree on a walk narrower than SF's minimum
@@ -459,7 +463,7 @@ impl VegSwitches {
 
 impl Default for Props2Args {
     fn default() -> Self {
-        Self { furniture: true, eztree: true, overhead: true, wires: true, features: eo_render::props::F_ALL, capture: false, stand_ins: false, surveyed_furniture: false, tree_basins: false, ground_plants: 0, native_street_grass: false, boats: true, street_v2: true, luminaires: false, shared_poles: true, joint_dedupe: true, poster_hoardings: false, wall_meter_model: true, sign_models: true, sign_post_merge: true, sign_variants: true, signal_models: true, signal_poles: true, signal_pole_variants: true, arm_rise: true, arm_name_signs: true, push_buttons: true, arm_rise_routes: true, arm_lower: true, ramp_level: true, rise_clearance: true, arm_diameter: true, arm_far: true, pole_cut: true, signal_luminaires: true, name_sign_matte: true, signal_light: true, one_cabinet: true, cabinet_model: true, pull_boxes: true, sign_channels: true, tree_keep: false, tree_sizes: false, tree_species: false, species_table: false, allometry_fix: false, young_trees: false, inventory_trees: false, fig_assembly: false, tree_walk_room: false, arbor: false, arbor2: false, arbor_fit: false, grown_trees: false, palm_leaf_albedo: false, leaf_fall: false, leaf_pbr: false, veg: VegSwitches::default(), tree_impostors: false, tree_impostor_shadow: true, photoreal_trees: false, photoreal_trees_cache: true, natural_leaves: false, leaf_geometry: false, botanical_box: false, box_growth: false, tree_nursery: false, tree_collection: false, street_tree_pack: false, tree_tone: false, leaf_shapes: false, plane_crowns: false, photoreal_impostors: false, geometry_impostors: false }
+        Self { furniture: true, eztree: true, overhead: true, wires: true, features: eo_render::props::F_ALL, capture: false, stand_ins: false, surveyed_furniture: false, tree_basins: false, ground_plants: 0, native_street_grass: false, boats: true, street_v2: true, luminaires: false, shared_poles: true, joint_dedupe: true, poster_hoardings: false, wall_meter_model: true, sign_models: true, sign_post_merge: true, sign_variants: true, signal_models: true, signal_poles: true, signal_pole_variants: true, arm_rise: true, arm_name_signs: true, push_buttons: true, arm_rise_routes: true, arm_lower: true, ramp_level: true, rise_clearance: true, arm_diameter: true, arm_far: true, pole_cut: true, signal_luminaires: true, name_sign_matte: true, signal_light: true, one_cabinet: true, cabinet_model: true, pull_boxes: true, sign_channels: true, tree_keep: false, tree_sizes: false, tree_species: false, species_table: false, allometry_fix: false, young_trees: false, inventory_trees: false, fig_assembly: false, fig_visible_normals: false, fig_trace: false, tree_walk_room: false, arbor: false, arbor2: false, arbor_fit: false, grown_trees: false, palm_leaf_albedo: false, leaf_fall: false, leaf_pbr: false, veg: VegSwitches::default(), tree_impostors: false, tree_impostor_shadow: true, photoreal_trees: false, photoreal_trees_cache: true, natural_leaves: false, leaf_geometry: false, botanical_box: false, box_growth: false, tree_nursery: false, tree_collection: false, street_tree_pack: false, tree_tone: false, leaf_shapes: false, plane_crowns: false, photoreal_impostors: false, geometry_impostors: false }
     }
 }
 
@@ -511,7 +515,7 @@ impl Props2Args {
     pub fn parse_flag(&mut self, s: &str) -> bool {
         match s {
             "--no-props2" => {
-                *self = Self { furniture: false, eztree: false, overhead: false, wires: false, features: 0, capture: self.capture, stand_ins: self.stand_ins, surveyed_furniture: self.surveyed_furniture, tree_basins: self.tree_basins, ground_plants: self.ground_plants, native_street_grass: self.native_street_grass, boats: false, street_v2: false, luminaires: self.luminaires, shared_poles: self.shared_poles, joint_dedupe: self.joint_dedupe, poster_hoardings: self.poster_hoardings, wall_meter_model: false, sign_models: false, sign_post_merge: self.sign_post_merge, sign_variants: self.sign_variants, signal_models: false, signal_poles: false, signal_pole_variants: self.signal_pole_variants, arm_rise: self.arm_rise, arm_name_signs: self.arm_name_signs, push_buttons: self.push_buttons, arm_rise_routes: self.arm_rise_routes, arm_lower: self.arm_lower, ramp_level: self.ramp_level, rise_clearance: self.rise_clearance, arm_diameter: self.arm_diameter, arm_far: self.arm_far, pole_cut: self.pole_cut, signal_luminaires: self.signal_luminaires, name_sign_matte: self.name_sign_matte, signal_light: false, one_cabinet: self.one_cabinet, cabinet_model: self.cabinet_model, pull_boxes: self.pull_boxes, sign_channels: self.sign_channels, tree_keep: self.tree_keep, tree_sizes: self.tree_sizes, tree_species: self.tree_species, species_table: self.species_table, allometry_fix: self.allometry_fix, young_trees: self.young_trees, inventory_trees: self.inventory_trees, fig_assembly: self.fig_assembly, tree_walk_room: self.tree_walk_room, arbor: self.arbor, arbor2: self.arbor2, arbor_fit: self.arbor_fit, grown_trees: self.grown_trees, palm_leaf_albedo: self.palm_leaf_albedo, leaf_fall: self.leaf_fall, leaf_pbr: self.leaf_pbr, veg: self.veg, tree_impostors: self.tree_impostors, tree_impostor_shadow: self.tree_impostor_shadow, photoreal_trees: self.photoreal_trees, photoreal_trees_cache: self.photoreal_trees_cache, natural_leaves: self.natural_leaves, leaf_geometry: self.leaf_geometry, botanical_box: self.botanical_box, box_growth: self.box_growth, tree_nursery: false, tree_collection: false, street_tree_pack: false, tree_tone: false, leaf_shapes: self.leaf_shapes, plane_crowns: self.plane_crowns, photoreal_impostors: self.photoreal_impostors, geometry_impostors: self.geometry_impostors };
+                *self = Self { furniture: false, eztree: false, overhead: false, wires: false, features: 0, capture: self.capture, stand_ins: self.stand_ins, surveyed_furniture: self.surveyed_furniture, tree_basins: self.tree_basins, ground_plants: self.ground_plants, native_street_grass: self.native_street_grass, boats: false, street_v2: false, luminaires: self.luminaires, shared_poles: self.shared_poles, joint_dedupe: self.joint_dedupe, poster_hoardings: self.poster_hoardings, wall_meter_model: false, sign_models: false, sign_post_merge: self.sign_post_merge, sign_variants: self.sign_variants, signal_models: false, signal_poles: false, signal_pole_variants: self.signal_pole_variants, arm_rise: self.arm_rise, arm_name_signs: self.arm_name_signs, push_buttons: self.push_buttons, arm_rise_routes: self.arm_rise_routes, arm_lower: self.arm_lower, ramp_level: self.ramp_level, rise_clearance: self.rise_clearance, arm_diameter: self.arm_diameter, arm_far: self.arm_far, pole_cut: self.pole_cut, signal_luminaires: self.signal_luminaires, name_sign_matte: self.name_sign_matte, signal_light: false, one_cabinet: self.one_cabinet, cabinet_model: self.cabinet_model, pull_boxes: self.pull_boxes, sign_channels: self.sign_channels, tree_keep: self.tree_keep, tree_sizes: self.tree_sizes, tree_species: self.tree_species, species_table: self.species_table, allometry_fix: self.allometry_fix, young_trees: self.young_trees, inventory_trees: self.inventory_trees, fig_assembly: self.fig_assembly, fig_visible_normals: self.fig_visible_normals, fig_trace: self.fig_trace, tree_walk_room: self.tree_walk_room, arbor: self.arbor, arbor2: self.arbor2, arbor_fit: self.arbor_fit, grown_trees: self.grown_trees, palm_leaf_albedo: self.palm_leaf_albedo, leaf_fall: self.leaf_fall, leaf_pbr: self.leaf_pbr, veg: self.veg, tree_impostors: self.tree_impostors, tree_impostor_shadow: self.tree_impostor_shadow, photoreal_trees: self.photoreal_trees, photoreal_trees_cache: self.photoreal_trees_cache, natural_leaves: self.natural_leaves, leaf_geometry: self.leaf_geometry, botanical_box: self.botanical_box, box_growth: self.box_growth, tree_nursery: false, tree_collection: false, street_tree_pack: false, tree_tone: false, leaf_shapes: self.leaf_shapes, plane_crowns: self.plane_crowns, photoreal_impostors: self.photoreal_impostors, geometry_impostors: self.geometry_impostors };
             }
             "--signals" => self.set_signals(true),
             "--no-signals" => self.set_signals(false),
@@ -564,6 +568,8 @@ impl Props2Args {
             "--young-trees" => self.young_trees = true,
             "--no-young-trees" => self.young_trees = false,
             "--fig-assembly" | "--no-fig-assembly" => self.fig_assembly = s == "--fig-assembly",
+            "--fig-visible-normals" | "--no-fig-visible-normals" => self.fig_visible_normals = s == "--fig-visible-normals",
+            "--fig-trace" | "--no-fig-trace" => self.fig_trace = s == "--fig-trace",
             "--inventory-trees" => self.inventory_trees = true,
             "--no-inventory-trees" => self.inventory_trees = false,
             "--tree-walk-room" => self.tree_walk_room = true,
@@ -977,6 +983,104 @@ struct TilePack {
     fall: Vec<eo_render::props::FallTree>,
 }
 
+type RtFigOwner = (u32, eo_render::rt_scene::RtPropInstance);
+
+/// The site's close tile owns this address. Removing the tile (including cancellation)
+/// drops the candidate before its range can be recycled. Other props keep their usual
+/// early admission to the RT scene.
+struct RtFigUpload {
+    tag: u64,
+    owner: Option<RtFigOwner>,
+    ready: bool,
+}
+
+impl RtFigUpload {
+    fn live(&mut self, uploads: &UploadQueue, eye: Vec3) -> Option<RtFigOwner> {
+        let owner = self.owner?;
+        self.ready = self.ready || !uploads.pending_tag(self.tag);
+        let r = eo_render::rt_scene::RT_PROP_RADIUS_M;
+        (self.ready && Vec3::from(owner.1.pos).distance_squared(eye) <= r * r).then_some(owner)
+    }
+}
+
+fn tile_rt_instances(
+    instances: &[GpuPropInstance],
+    key: Key,
+    ring: u8,
+    at: u32,
+    posed_fig: Option<u32>,
+) -> (Vec<eo_render::rt_scene::RtPropInstance>, Option<Box<RtFigUpload>>) {
+    let mut fig: Option<Box<RtFigUpload>> = None;
+    let props = instances
+        .iter()
+        .enumerate() // actual PropInstances address before the RT filter
+        .filter_map(|(i, p)| {
+            let selected = Some(p.model) == posed_fig;
+            // (with --rt-shadows also the park crowns the traced shadow takes whole, rt_leaf.rs)
+            if !selected && !eo_render::rt_leaf::is_traced_instance(p.model) {
+                return None;
+            }
+            let color = if eo_render::props_lib::is_rt_tree_model(p.model) {
+                // Subtle per-tree foliage value/hue variance so rows of street trees
+                // read organically in glass reflections.
+                let h = ((p.pos[0] * 12.9898 + p.pos[2] * 78.233).sin() * 43758.5453).fract().abs();
+                let v = 0.88 + 0.24 * h;
+                [v * (0.96 + 0.08 * h), v * (1.02 - 0.04 * h), v * (0.92 + 0.08 * (1.0 - h))]
+            } else {
+                [1.0, 1.0, 1.0]
+            };
+            let instance = eo_render::rt_scene::RtPropInstance { pos: p.pos, yaw: p.yaw, scale: p.scale, model: p.model, variant: p.variant, color };
+            if !selected {
+                return Some(instance);
+            }
+            // The posed model is exclusive to one surveyed close instance. Never
+            // trace a fine/mid ring copy, ambiguous placement, or a queued upload.
+            if ring == 0 {
+                if let Some(other) = &mut fig {
+                    other.owner = None;
+                } else {
+                    fig = Some(Box::new(RtFigUpload {
+                        tag: TAG_PROPS | tag_of(key),
+                        owner: Some((at + i as u32, instance)),
+                        ready: false,
+                    }));
+                }
+            }
+            None
+        })
+        .collect();
+    (props, fig)
+}
+
+/// A tile's bulk upload can stop on any word, even inside the tree's record.
+/// Publish the complete instance with the tag that releases its ray owner.
+/// Both upload paths apply finish writes after all bulk copies, and drop them
+/// on cancellation. Other props keep their original offsets and upload order.
+fn queue_prop_instances(
+    instances: &[GpuPropInstance],
+    at: u32,
+    selected: Option<&RtFigUpload>,
+    writes: &mut Vec<Write>,
+    finish: &mut Vec<Write>,
+) {
+    if instances.is_empty() {
+        return;
+    }
+    const STRIDE: usize = size_of::<GpuPropInstance>();
+    let mut bytes: Vec<u8> = bytemuck::cast_slice(instances).to_vec();
+    if let Some((slot, _)) = selected.and_then(|fig| fig.owner) {
+        let offset = (slot - at) as usize * STRIDE;
+        let record = &mut bytes[offset..offset + STRIDE];
+        finish.push(Write {
+            target: Target::PropInstances,
+            offset: u64::from(slot) * STRIDE as u64,
+            data: Data::Bytes(record.to_vec()),
+        });
+        record.copy_from_slice(bytemuck::bytes_of(&EMPTY));
+    }
+    writes.push(Write { target: Target::PropInstances, offset: u64::from(at) * STRIDE as u64, data: Data::Bytes(bytes) });
+}
+
 enum Slot {
     Requested,
     Resident {
@@ -995,6 +1099,7 @@ enum Slot {
         wire_bounds: Option<eo_render::props::PropRegion>,
         /// (`--rt-reflect`, `--glass-rt`, `--rt-gi`, `--rt-shadows`) nearby trees & major street props cached for `RtScene::sync_props`.
         rt_props: Vec<eo_render::rt_scene::RtPropInstance>,
+        rt_fig: Option<Box<RtFigUpload>>,
         /// (`--leaf-fall`) the tile's trees the leaves fall from.
         fall: Arc<Vec<eo_render::props::FallTree>>,
     },
@@ -1123,6 +1228,7 @@ pub struct PropsRuntime {
     /// (`--rt-reflect`, `--glass-rt`, `--rt-gi`, `--rt-shadows`) dynamic prop RT sync state.
     rt_props_dirty: bool,
     rt_last_eye: Option<Vec3>,
+    rt_last_fig: Option<RtFigOwner>,
     rt_scratch: Vec<eo_render::rt_scene::RtPropInstance>,
     /// Moored boats (`boat_block`) and rear-yard fences/items (`yards.block`) cached for `RtScene::sync_props`.
     rt_boats: Vec<eo_render::rt_scene::RtPropInstance>,
@@ -1199,6 +1305,7 @@ impl PropsRuntime {
             yards_bounds: None,
             rt_props_dirty: true,
             rt_last_eye: None,
+            rt_last_fig: None,
             rt_scratch: Vec::new(),
             rt_boats: Vec::new(),
             rt_yards: Vec::new(),
@@ -2236,6 +2343,7 @@ impl PropsRuntime {
         self.veg_epoch = epoch;
         self.pump_ring(RING_FINE, ctx, renderer, uploads, eye, evict_fine);
         self.pump_ring(RING_MID, ctx, renderer, uploads, eye, false);
+        let posed_fig = renderer.rt_scene().and_then(|scene| scene.posed_fig_model());
         if let Some(rx) = &self.tiles_rx {
             while let Ok((mut pack, epoch)) = rx.try_recv() {
                 eo_render::hitch::count(eo_render::hitch::Event::Arrival, 1);
@@ -2296,15 +2404,17 @@ impl PropsRuntime {
                     self.lamp_src.insert(ch, live);
                     lamps.push(ch);
                 }
+                let (rt_props, rt_fig) = if renderer.rt_scene_live() {
+                    tile_rt_instances(&pack.instances, pack.key, pack.ring, at, posed_fig)
+                } else {
+                    (Vec::new(), None)
+                };
                 let mut writes = vec![];
-                if n > 0 {
-                    let bytes: Vec<u8> = bytemuck::cast_slice(&pack.instances).to_vec();
-                    writes.push(Write { target: Target::PropInstances, offset: at as u64 * 48, data: Data::Bytes(bytes) });
-                }
+                let mut finish = vec![];
+                queue_prop_instances(&pack.instances, at, rt_fig.as_deref(), &mut writes, &mut finish);
                 if wn > 0 {
                     writes.push(Write { target: Target::PropWires, offset: wat as u64 * 32, data: Data::Bytes(bytemuck::cast_slice(&pack.wires).to_vec()) });
                 }
-                let mut finish = vec![];
                 if pack.ring == 0 && renderer.look.sky.source_lighting() {
                     // Even a tile with no fixtures replaces the road fallback.
                     // Canceled jobs never publish their finish writes.
@@ -2329,33 +2439,12 @@ impl PropsRuntime {
                 }
                 let bounds = eo_render::props::PropRegion::from_instances(&pack.instances);
                 let wire_bounds = eo_render::props::PropRegion::from_wires(&pack.wires);
-                let rt_props = if renderer.rt_scene_live() {
-                    pack.instances
-                        .iter()
-                        // (with `--rt-shadows` also the park crowns the traced shadow takes whole, rt_leaf.rs)
-                        .filter(|p| eo_render::rt_leaf::is_traced_instance(p.model))
-                        .map(|p| {
-                            let color = if eo_render::props_lib::is_rt_tree_model(p.model) {
-                                // Subtle per-tree foliage value/hue variance so rows of street trees
-                                // read organically in glass reflections.
-                                let h = ((p.pos[0] * 12.9898 + p.pos[2] * 78.233).sin() * 43758.5453).fract().abs();
-                                let v = 0.88 + 0.24 * h;
-                                [v * (0.96 + 0.08 * h), v * (1.02 - 0.04 * h), v * (0.92 + 0.08 * (1.0 - h))]
-                            } else {
-                                [1.0, 1.0, 1.0]
-                            };
-                            eo_render::rt_scene::RtPropInstance { pos: p.pos, yaw: p.yaw, scale: p.scale, model: p.model, variant: p.variant, color }
-                        })
-                        .collect()
-                } else {
-                    Vec::new()
-                };
                 if !rt_props.is_empty() {
                     self.rt_props_dirty = true;
                 }
                 if pack.ring > 0 { &mut self.rings[pack.ring as usize - 1].slots } else { &mut self.slots }.insert(
                     pack.key,
-                    Slot::Resident { at, n, lamps, parked: Arc::new(pack.parked), counts: pack.counts, wire_at: wat, wire_n: wn, light_at: lat, light_n: ln, extra: pack.extra_counts, bounds, wire_bounds, rt_props, fall: Arc::new(pack.fall) },
+                    Slot::Resident { at, n, lamps, parked: Arc::new(pack.parked), counts: pack.counts, wire_at: wat, wire_n: wn, light_at: lat, light_n: ln, extra: pack.extra_counts, bounds, wire_bounds, rt_props, rt_fig, fall: Arc::new(pack.fall) },
                 );
                 if pack.ring == 0 {
                     self.tiles_dirty = true;
@@ -2375,16 +2464,23 @@ impl PropsRuntime {
         if self.yards.block.1 > 0 {
             end = end.max(self.yards.block.0 + self.yards.block.1);
         }
-        for s in self.slots.values().chain(self.rings.iter().flat_map(|r| r.slots.values())) {
-            if let Slot::Resident { at, n, wire_at, wire_n, light_at, light_n, bounds, wire_bounds, .. } = s {
+        // Check just the one upload alongside the existing resident-range walk.
+        let mut fig_tiles = 0;
+        let mut fig_owner = None;
+        for s in self.slots.values_mut().chain(self.rings.iter_mut().flat_map(|r| r.slots.values_mut())) {
+            if let Slot::Resident { at, n, wire_at, wire_n, light_at, light_n, bounds, wire_bounds, rt_fig, .. } = s {
+                if let Some(fig) = rt_fig {
+                    fig_tiles += 1;
+                    fig_owner = fig.live(uploads, eye);
+                }
                 if *n > 0 {
-                    end = end.max(at + n);
+                    end = end.max(*at + *n);
                 }
                 if *wire_n > 0 {
-                    wend = wend.max(wire_at + wire_n);
+                    wend = wend.max(*wire_at + *wire_n);
                 }
                 if *light_n > 0 {
-                    lend = lend.max(light_at + light_n);
+                    lend = lend.max(*light_at + *light_n);
                 }
                 if let Some(b) = *bounds {
                     street_bounds = Some(match street_bounds {
@@ -2486,7 +2582,8 @@ impl PropsRuntime {
         }
         self.stats.lamp_channels = self.lamp_src.len();
         if let Some(scene) = renderer.rt_scene() {
-            let refresh = self.rt_props_dirty || self.rt_last_eye.is_none_or(|e| e.distance_squared(eye) > 4.0);
+            let owner = fig_owner.filter(|(_, p)| fig_tiles == 1 && Some(p.model) == posed_fig);
+            let refresh = self.rt_props_dirty || owner != self.rt_last_fig || self.rt_last_eye.is_none_or(|e| e.distance_squared(eye) > 4.0);
             let moved = self.boat_motion.as_ref().is_some_and(|boats| boats.update_ray_poses(&mut self.rt_boats, refresh));
             if refresh || moved {
                 self.rt_scratch.clear();
@@ -2505,7 +2602,15 @@ impl PropsRuntime {
                         self.rt_scratch.push(*p);
                     }
                 }
-                scene.sync_props(eye, &self.rt_scratch);
+                if let Some((_, instance)) = owner {
+                    self.rt_scratch.push(instance);
+                }
+                if posed_fig.is_some() || self.rt_last_fig.is_some() {
+                    scene.sync_props_with_fig(eye, &self.rt_scratch, owner);
+                } else {
+                    scene.sync_props(eye, &self.rt_scratch);
+                }
+                self.rt_last_fig = owner;
                 self.rt_props_dirty = false;
                 self.rt_last_eye = Some(eye);
             }
@@ -4405,6 +4510,121 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rt_fig_uses_original_arena_index_and_exact_uploaded_tree() {
+        let key = (-13, 27);
+        let model = lib2::arbor_models::ARBOR_BASE;
+        let tree = GpuPropInstance { pos: [3.0, 7.0, -4.0], yaw: 1.25, scale: [1.3, 0.9, 1.1], model, variant: 17, ..Default::default() };
+        let pack = [
+            GpuPropInstance { model: lib2::vegetation_models::V_GRASS, ..tree },
+            GpuPropInstance { model: Model::Palm as u32, ..tree },
+            tree,
+        ];
+        let (ordinary, unsupported) = tile_rt_instances(&pack, key, 0, 700, None);
+        assert!(unsupported.is_none());
+        assert_eq!(ordinary.len(), 2);
+        let (other, selected) = tile_rt_instances(&pack, key, 0, 700, Some(model));
+        assert_eq!(other, [ordinary[0]]);
+        let mut selected = selected.unwrap();
+        let eye = Vec3::from(tree.pos);
+        let tag = TAG_PROPS | tag_of(key);
+        let mut queued = UploadQueue::new(4096);
+        queued.push(Job::new(tag, vec![], vec![]));
+        assert_eq!(selected.live(&queued, eye), None);
+        // The next pump sees this job submitted. The same key in a different ring is still pending.
+        let mut submitted = UploadQueue::new(4096);
+        submitted.push(Job::new(tag | TAG_FINE, vec![], vec![]));
+        let expected = Some((702, ordinary[1]));
+        assert_eq!(selected.live(&submitted, eye), expected);
+        let edge = eye + Vec3::X * eo_render::rt_scene::RT_PROP_RADIUS_M;
+        assert_eq!(selected.live(&submitted, edge), expected);
+        assert_eq!(selected.live(&submitted, edge + Vec3::X * 0.25), None);
+        assert_eq!(selected.live(&submitted, edge), expected);
+    }
+
+    #[test]
+    fn rt_fig_full_record_publishes_only_with_the_completion_tag() {
+        const STRIDE: usize = size_of::<GpuPropInstance>();
+        let key = (69, -56);
+        let at = 143;
+        let model = lib2::arbor_models::ARBOR_BASE;
+        let tree = GpuPropInstance {
+            pos: [3., 7., -4.], yaw: 0.75, scale: [1.2, 0.89, 0.62], model, variant: 23, lamp: 37, ..Default::default()
+        };
+        // The first 4 KiB ends well after index 3 but inside index 85.
+        for (i, ring) in [(3, false), (85, true)] {
+            let mut pack = vec![GpuPropInstance { model: Model::Palm as u32, ..tree }; 97];
+            pack[i] = tree;
+            let (_, mut selected) = tile_rt_instances(&pack, key, 0, at, Some(model));
+            let mut writes = vec![];
+            let mut finish = vec![];
+            queue_prop_instances(&pack, at, selected.as_deref(), &mut writes, &mut finish);
+            assert_eq!((writes.len(), finish.len()), (1, 1));
+            let (bulk, publish) = (&writes[0], &finish[0]);
+            assert!(matches!(bulk.target, Target::PropInstances) && matches!(publish.target, Target::PropInstances));
+            assert_eq!(bulk.offset, u64::from(at) * STRIDE as u64);
+            assert_eq!(publish.offset, bulk.offset + (i * STRIDE) as u64);
+            let mut arena = bulk.data.bytes().to_vec();
+            let slot = i * STRIDE..(i + 1) * STRIDE;
+            assert_eq!(&arena[slot.clone()], bytemuck::bytes_of(&EMPTY));
+            assert_eq!(publish.data.bytes(), bytemuck::bytes_of(&tree));
+            arena[slot].copy_from_slice(publish.data.bytes());
+            assert_eq!(arena.as_slice(), bytemuck::cast_slice::<GpuPropInstance, u8>(&pack));
+
+            let tag = TAG_PROPS | tag_of(key);
+            let mut queue = UploadQueue::new(4096).with_ring(ring);
+            queue.push(Job::new(tag, writes, finish));
+            assert_eq!(queue.pending_bytes(), (arena.len() + STRIDE) as u64);
+            assert!(selected.as_mut().unwrap().live(&queue, Vec3::ZERO).is_none());
+            assert_eq!(queue.cancel(|t| t != tag), [tag]);
+            drop(selected); // the canceled resident can never publish its old instance
+            assert_eq!(queue.pending_bytes(), 0);
+        }
+    }
+
+    #[test]
+    fn rt_fig_no_handoff_keeps_the_original_bulk_upload() {
+        let pack = [GpuPropInstance { model: Model::Palm as u32, ..Default::default() }; 3];
+        let mut writes = vec![];
+        let mut finish = vec![];
+        queue_prop_instances(&[], 10, None, &mut writes, &mut finish);
+        assert!(writes.is_empty() && finish.is_empty());
+        queue_prop_instances(&pack, 10, None, &mut writes, &mut finish);
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0].offset, 10 * size_of::<GpuPropInstance>() as u64);
+        assert_eq!(writes[0].data.bytes(), bytemuck::cast_slice::<GpuPropInstance, u8>(&pack));
+        assert!(finish.is_empty());
+    }
+
+    #[test]
+    fn rt_fig_reuse_requires_a_new_upload_and_unique_close_instance() {
+        let key = (7, -2);
+        let model = lib2::arbor_models::ARBOR_BASE;
+        let tree = GpuPropInstance { model, scale: [1.0; 3], ..Default::default() };
+        let make = |pack: &[GpuPropInstance], ring, at| {
+            let (ordinary, selected) = tile_rt_instances(pack, key, ring, at, Some(model));
+            assert!(ordinary.is_empty());
+            selected
+        };
+        let mut uploads = UploadQueue::new(4096);
+        let mut original = make(&[tree], 0, 31).unwrap();
+        let owner = original.live(&uploads, Vec3::ZERO).unwrap();
+        assert_eq!(owner.0, 31);
+        drop(original); // evict the slot before reusing its address
+        let tag = TAG_PROPS | tag_of(key);
+        uploads.push(Job::new(tag, vec![], vec![]));
+        let mut reuse = make(&[tree], 0, 31).unwrap();
+        assert!(reuse.live(&uploads, Vec3::ZERO).is_none());
+        assert_eq!(uploads.cancel(|t| t != tag), [tag]);
+        drop(reuse); // cancelling a tile also drops its resident slot
+        let moved = GpuPropInstance { yaw: 0.5, ..tree };
+        let next = make(&[moved], 0, 79).unwrap().live(&uploads, Vec3::ZERO).unwrap();
+        assert_eq!(next, (79, eo_render::rt_scene::RtPropInstance { yaw: moved.yaw, ..owner.1 }));
+        assert!(make(&[tree, moved], 0, 31).unwrap().live(&uploads, Vec3::ZERO).is_none());
+        assert!(make(&[tree], RING_FINE, 31).is_none());
+        assert!(make(&[tree], RING_MID, 31).is_none());
+    }
+
+    #[test]
     fn props_load_distinguishes_pending_completed_and_disconnected_workers() {
         let (tx, rx) = std::sync::mpsc::channel();
         assert_eq!(PropsRuntime::load_result(&rx, "worker"), None);
@@ -4425,7 +4645,7 @@ mod tests {
         assert!(fall_season(0, 360.0) > 1.5 && fall_season(0, 5.0) < fall_season(0, 360.0));
         let tree = |x: f32, z: f32| eo_render::props::FallTree { pos: [x, 0.0, z], height: 10.0, crown_r: 3.0, rate: 0.05, kind: 0.0, ..Default::default() };
         let mut slots: HashMap<Key, Slot> = HashMap::new();
-        let resident = |fall: Vec<eo_render::props::FallTree>| Slot::Resident { at: 0, n: 0, lamps: vec![], parked: Arc::new(vec![]), counts: HashMap::new(), wire_at: 0, wire_n: 0, light_at: 0, light_n: 0, extra: HashMap::new(), bounds: None, wire_bounds: None, rt_props: vec![], fall: Arc::new(fall) };
+        let resident = |fall: Vec<eo_render::props::FallTree>| Slot::Resident { at: 0, n: 0, lamps: vec![], parked: Arc::new(vec![]), counts: HashMap::new(), wire_at: 0, wire_n: 0, light_at: 0, light_n: 0, extra: HashMap::new(), bounds: None, wire_bounds: None, rt_props: vec![], rt_fig: None, fall: Arc::new(fall) };
         let mut many: Vec<_> = (0..100).map(|i| tree(1.0 + (i % 10) as f32 * 4.0, 1.0 + (i / 10) as f32 * 4.0)).collect();
         many.push(tree(120.0, 1.0)); // past the reach
         slots.insert((0, 0), resident(many));
