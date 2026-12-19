@@ -7,6 +7,8 @@ use super::{
     submission::{Key, Primitive},
 };
 
+pub mod pages;
+pub mod registry;
 mod ray;
 pub use ray::{Intersection, Ray};
 
