@@ -3636,12 +3636,12 @@ impl Renderer {
     }
 
     /// Bind the same kit maps, palettes and probes for either object buffer.
-    fn city_draw_bindings(&self, device: &wgpu::Device, objects: &wgpu::Buffer) -> [wgpu::BindGroup; 2] {
+    fn city_draw_bindings(&self, device: &wgpu::Device, objects: &wgpu::Buffer, facade: &facade::FacadeGpu) -> [wgpu::BindGroup; 2] {
         let st = self.street_textures.lock().unwrap();
         let kit = [&self.kit_textures[0], &self.kit_textures[1], &self.kit_textures[2]];
         let station_signs_view = self.station_signs.as_ref().map(|(_, v)| v);
         let gltf_maps = &self.gltf_maps;
-        [0, 1].map(|f| make_draw_bg(device, &self.draw_bgl, &self.frame_buf, objects, &self._material_buf, kit, &self.kit_sampler, [&st[0], &st[1]], &self.street_sampler, &self.facade, &self.probe.cube_views[f], &self.probe.sampler, &self.probe.lobe_buf, &self.cc0, &self.signs.view, &self.aerial.view, &self.rooms.view, self.rooms.nrd_view(), Some(&self.yards.buf), self.street_sem.buffer(), self.park_margins.as_ref(), self.park_aerial.as_ref(), self.park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref()))
+        [0, 1].map(|f| make_draw_bg(device, &self.draw_bgl, &self.frame_buf, objects, &self._material_buf, kit, &self.kit_sampler, [&st[0], &st[1]], &self.street_sampler, facade, &self.probe.cube_views[f], &self.probe.sampler, &self.probe.lobe_buf, &self.cc0, &self.signs.view, &self.aerial.view, &self.rooms.view, self.rooms.nrd_view(), Some(&self.yards.buf), self.street_sem.buffer(), self.park_margins.as_ref(), self.park_aerial.as_ref(), self.park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref()))
     }
 
     /// rebuild group 0 of the city pass and of the probe face pass
@@ -3650,7 +3650,7 @@ impl Renderer {
     pub fn rebuild_draw_bgs(&self, device: &wgpu::Device) {
         hitch::mark(hitch::Mark::DrawBindGroups, 1);
         hitch::mark(hitch::Mark::BindGroupCreated, 4);
-        let bg = self.city_draw_bindings(device, &self.object_buf);
+        let bg = self.city_draw_bindings(device, &self.object_buf, &self.facade);
         if let Some(planet) = &self.planet {
             planet.refresh_bindings(self, device);
         }
@@ -3976,6 +3976,11 @@ impl Renderer {
         // A fixed afternoon sun from the south-west, for readability only.
         let sun = glam::Vec3::new(-0.45, 0.75, 0.48).normalize();
         let probe_on = self.compact && self.facade_flags.load(std::sync::atomic::Ordering::Relaxed) & facade::RUN_PROBE != 0; // facade
+        let surface_flags = planet::surface_flags(
+            self.facade_flags.load(std::sync::atomic::Ordering::Relaxed) | facade::grime_bits(self.look.options.grime)
+                | facade::street_life_bits(self.look.options.street_life) | facade::track_run_bits(),
+            self.planet.is_some(),
+        );
         let frame = FrameUniform {
             view_proj: vp.to_cols_array_2d(),
             cam_pos: cam.eye.extend(1.0).to_array(),
@@ -3987,7 +3992,7 @@ impl Renderer {
                 (Some(p), true) => [p.x, p.y, p.z, 1.0],
                 _ => [0.0; 4],
             },
-            copy_step: [if self.multiplier > 1 { scene::COPY_STEP_M } else { 0.0 }, (self.facade_flags.load(std::sync::atomic::Ordering::Relaxed) | facade::grime_bits(self.look.options.grime) | facade::street_life_bits(self.look.options.street_life) | facade::track_run_bits()) as f32, 0.0, self.cc0.run_bits() as f32], // y = switches (+ the weathering and street-life levels, none by default); w = its switches
+            copy_step: [if self.multiplier > 1 { scene::COPY_STEP_M } else { 0.0 }, surface_flags as f32, 0.0, self.cc0.run_bits() as f32], // y = switches (+ the weathering and street-life levels, none by default); w = its switches
         };
         queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame));
         // the probe's face for this frame (compacted lists only).

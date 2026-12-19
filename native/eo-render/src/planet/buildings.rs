@@ -20,6 +20,8 @@ pub struct Buildings {
     pub primitives: Vec<Primitive>,
     /// Aligned with Scene::objects, whose placements carry the model digest.
     pub producer_revisions: Vec<[u8; 32]>,
+    /// One local facade row per placement. Never index city appearance data.
+    pub appearances: Vec<[f32; 4]>,
 }
 
 impl Buildings {
@@ -49,6 +51,26 @@ impl Buildings {
         let pose = placement.in_frame(frame);
         let transform = DMat3::from_cols_array_2d(&pose.basis);
         let origin = DVec3::from_array(pose.translation);
+        let group = self.appearances.len() as u32;
+        // Only the packed wear, paint and seed are used. These extracts
+        // contain no historic finish or building-age survey.
+        let neutral = eo_kit::appearance::Appearance {
+            year_built: 0.,
+            year_source: "unknown",
+            age_years: 0.,
+            maintenance: 0.5,
+            coastal: false,
+            grime_seed: u32::from(revision[0] & 63),
+            wear: 0.5,
+            paint: 0.5,
+        };
+        self.appearances.push(eo_kit::appearance::pack_appearance(
+            &neutral,
+            origin.y,
+            [origin.x, origin.z],
+            eo_kit::appearance::APPEARANCE_FIRST_SILL.0,
+            eo_kit::appearance::APPEARANCE_PITCH.0,
+        ));
         let base = i32::try_from(self.vertices.len())?;
         self.uv0.extend_from_slice(&m.uv0);
         self.vertices
@@ -110,6 +132,7 @@ impl Buildings {
                 base,
             );
             object.material = kit.palette_base;
+            object.lod_group = group;
             // As in the city kit, opaque glazing keeps its ordinary glass
             // pass. This producer does not emit transparent Tier A interiors.
             if glass {
@@ -150,5 +173,6 @@ impl Buildings {
             + std::mem::size_of_val(&self.uv0[..])
             + std::mem::size_of_val(&self.indices[..])
             + std::mem::size_of_val(&self.objects[..])
+            + std::mem::size_of_val(&self.appearances[..])
     }
 }

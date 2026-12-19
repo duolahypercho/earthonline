@@ -136,10 +136,31 @@ impl Scene {
     }
 }
 
+/// Only city glazing supplies the baked pane dimensions for rm_kit_pane.
+/// Filter one frame's switches without mutating the parked city settings.
+pub(super) fn surface_flags(configured: u32, remote: bool) -> u32 {
+    if remote {
+        configured & !crate::facade::RUN_ROOMS
+    } else {
+        configured
+    }
+}
+
+#[test]
+fn planet_glass_never_decodes_paint_as_room_dimensions() {
+    use crate::facade::{RUN_AGE, RUN_FACADE_GLASS, RUN_ROOMS};
+    let ordinary = RUN_AGE | RUN_FACADE_GLASS;
+    for flags in [ordinary, ordinary | RUN_ROOMS] {
+        assert_eq!(surface_flags(flags, true), ordinary);
+        assert_eq!(surface_flags(flags, false), flags);
+    }
+}
+
 struct BuildingDraw {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     objects: wgpu::Buffer,
+    facade: crate::facade::FacadeGpu,
     bindings: std::sync::Mutex<[wgpu::BindGroup; 2]>,
 }
 
@@ -156,7 +177,8 @@ pub(crate) struct Draw {
 impl Draw {
     pub(super) fn refresh_bindings(&self, renderer: &Renderer, device: &wgpu::Device) {
         if let Some(draw) = &self.buildings {
-            let bindings = renderer.city_draw_bindings(device, &draw.objects);
+            *draw.facade.detail.lock().unwrap() = renderer.facade.detail.lock().unwrap().clone();
+            let bindings = renderer.city_draw_bindings(device, &draw.objects, &draw.facade);
             *draw.bindings.lock().unwrap() = bindings;
         }
     }
@@ -227,6 +249,10 @@ impl Renderer {
                 label: Some("farshore globe"), bind_group_layouts: &[None,Some(self.look.main_bind_group_layout())], immediate_size: 0
             });
             let shader = crate::pipeline_threads::module(d,Some("farshore globe"),&crate::farshore::shader_source());
+            let targets = [
+                Some(wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL }),
+                Some(wgpu::ColorTargetState { format: crate::IDS_FORMAT, blend: None, write_mask: wgpu::ColorWrites::empty() }),
+            ];
             d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("farshore globe"), layout: Some(&layout),
                 vertex: wgpu::VertexState { module: &shader, entry_point: Some("planet_vs"),
@@ -239,10 +265,11 @@ impl Renderer {
                     depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Greater),
                     stencil: Default::default(), bias: Default::default() }),
                 multisample: wgpu::MultisampleState { count:self.sample_count, ..Default::default() },
-                fragment: Some(wgpu::FragmentState { module:&shader,entry_point:Some("planet_fs"),
-                    compilation_options:Default::default(),targets:&[Some(wgpu::ColorTargetState {
-                        format:crate::look::HDR_FORMAT,blend:None,write_mask:wgpu::ColorWrites::ALL
-                    })]}), multiview_mask:None,cache:None
+                fragment: Some(wgpu::FragmentState { module:&shader,
+                    entry_point:Some(if self.debug_ids { "planet_fs_ids" } else { "planet_fs" }),
+                    compilation_options:Default::default(),
+                    targets: if self.debug_ids { &targets } else { &targets[..1] },
+                }), multiview_mask:None,cache:None
             })
         });
         let buffer = |contents, usage| {
@@ -258,7 +285,12 @@ impl Renderer {
                 bytemuck::cast_slice(&kit.objects),
                 wgpu::BufferUsages::STORAGE,
             );
-            let bindings = std::sync::Mutex::new(self.city_draw_bindings(d, &objects));
+            let facade =
+                crate::facade::FacadeGpu::new(d, &ctx.queue, kit.appearances.len() as u32, 0);
+            ctx.queue
+                .write_buffer(&facade.age_buf, 0, bytemuck::cast_slice(&kit.appearances));
+            *facade.detail.lock().unwrap() = self.facade.detail.lock().unwrap().clone();
+            let bindings = std::sync::Mutex::new(self.city_draw_bindings(d, &objects, &facade));
             BuildingDraw {
                 vertices: buffer(
                     bytemuck::cast_slice(&kit.vertices),
@@ -269,6 +301,7 @@ impl Renderer {
                     wgpu::BufferUsages::INDEX,
                 ),
                 objects,
+                facade,
                 bindings,
             }
         });
