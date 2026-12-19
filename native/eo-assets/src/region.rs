@@ -25,6 +25,7 @@ struct Manifest {
     attribution: String,
     license: String,
     placements: Vec<Record>,
+    osm: Option<OsmSource>,
 }
 
 #[derive(Deserialize)]
@@ -37,6 +38,38 @@ struct Record {
     lon: f64,
     offset_m: f64,
     yaw_deg: f64,
+    producer_sha256: Option<String>,
+}
+
+/// Only a sibling OSM JSON extract can supply records. Never read a path
+/// from a package. The origin is the original survey tangent frame.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OsmSource {
+    pub lat: f64,
+    pub lon: f64,
+    pub sha256: String,
+    pub profile: String,
+}
+
+impl OsmSource {
+    pub fn frame(&self) -> Result<LocalFrame> {
+        Ok(LocalFrame::at(
+            GeoPos::new(self.lat, self.lon, 0.).context("OSM origin")?,
+        ))
+    }
+}
+
+fn digest(hex: &str) -> Result<[u8; 32]> {
+    ensure!(
+        hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()),
+        "invalid resource digest"
+    );
+    let mut value = [0; 32];
+    for (i, byte) in value.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16)?;
+    }
+    Ok(value)
 }
 
 struct Site {
@@ -46,9 +79,11 @@ struct Site {
     family: Arc<str>,
     asset: Option<AssetRef>,
     revision: [u8; 32],
+    producer: Option<[u8; 32]>,
 }
 
 pub struct Package {
+    pub osm: Option<OsmSource>,
     pub revision: [u8; 32],
     pub attribution: String,
     pub license: String,
@@ -60,6 +95,21 @@ pub struct Package {
 pub struct Exterior {
     pub placement: Placement,
     pub model: Arc<CookedModel>,
+    // None retains the v1 and original v2 all-triangles collision contract.
+    pub collision: Option<Arc<GeneratedCollision>>,
+}
+
+/// The producer's revision includes part identity and collision eligibility.
+/// The v2 placement still pins the exact final render model independently.
+pub struct GeneratedCollision {
+    pub producer_revision: [u8; 32],
+    pub origin: [f64; 3],
+    pub indices: Box<[u32]>,
+}
+
+pub struct Generated {
+    pub model: CookedModel,
+    pub collision: Option<Arc<GeneratedCollision>>,
 }
 
 impl Package {
@@ -81,6 +131,17 @@ impl Package {
                 && !manifest.attribution.trim().is_empty(),
             "source, license and attribution required"
         );
+        let survey = manifest.osm.as_ref().map(OsmSource::frame).transpose()?;
+        if let Some(meta) = &manifest.osm {
+            ensure!(
+                manifest.version == 2
+                    && manifest.source == "osm/way"
+                    && meta.profile == "berlin"
+                    && (1..=256).contains(&manifest.placements.len()),
+                "unsupported OSM package"
+            );
+            digest(&meta.sha256)?;
+        }
         let registry = load_blender_buildings(root)?;
         let source: Arc<str> = manifest.source.into();
         let mut keys = BTreeSet::new();
@@ -92,16 +153,16 @@ impl Package {
                 row.offset_m.abs() <= 10000. && row.yaw_deg.is_finite(),
                 "invalid transform"
             );
-            ensure!(
-                row.sha256.len() == 64 && row.sha256.is_ascii(),
-                "invalid resource digest"
-            );
-            let mut revision = [0; 32];
-            for (dst, pair) in revision
-                .iter_mut()
-                .zip(row.sha256.as_bytes().chunks_exact(2))
-            {
-                *dst = u8::from_str_radix(std::str::from_utf8(pair)?, 16)?;
+            let revision = digest(&row.sha256)?;
+            let producer = row.producer_sha256.as_deref().map(digest).transpose()?;
+            if survey.is_some() {
+                ensure!(
+                    row.building == format!("kit:{}", row.key)
+                        && producer.is_some()
+                        && row.offset_m == 0.
+                        && row.yaw_deg == 0.,
+                    "unbound OSM site"
+                );
             }
             let asset = if manifest.version == 2
                 && let Some(key) = row.building.strip_prefix("kit:")
@@ -119,7 +180,15 @@ impl Package {
                         .clone(),
                 )
             };
+            ensure!(
+                producer.is_none() || asset.is_none(),
+                "producer pin requires kit"
+            );
             let (s, c) = row.yaw_deg.to_radians().sin_cos();
+            let mut basis = [[c, 0., s], [0., 1., 0.], [-s, 0., c]];
+            if let Some(frame) = survey {
+                basis = basis.map(|v| frame.rotate_into(LocalFrame::at(anchor), v));
+            }
             sites
                 .entry(CellId::at(anchor, DETAIL_LEVEL).unwrap())
                 .or_default()
@@ -129,7 +198,8 @@ impl Package {
                         key: row.key,
                     },
                     anchor,
-                    basis: [[c, 0., s], [0., 1., 0.], [-s, 0., c]],
+                    basis,
+                    producer,
                     family: row.building.into(),
                     asset,
                     revision,
@@ -137,6 +207,7 @@ impl Package {
         }
         Ok(Self {
             revision: Sha256::digest(&data).into(),
+            osm: manifest.osm,
             attribution: manifest.attribution,
             license: manifest.license,
             root: root.to_owned(),
@@ -174,6 +245,21 @@ impl Package {
         cache_dir: Option<&Path>,
         mut kit: impl FnMut(&str) -> Result<CookedModel>,
     ) -> Result<Vec<Exterior>> {
+        self.resolve_generated(stream, previous, cache_dir, |key, _| {
+            Ok(Generated {
+                model: kit(key)?,
+                collision: None,
+            })
+        })
+    }
+
+    pub fn resolve_generated(
+        &self,
+        stream: &Stream,
+        previous: &[Exterior],
+        cache_dir: Option<&Path>,
+        mut kit: impl FnMut(&str, [u8; 32]) -> Result<Generated>,
+    ) -> Result<Vec<Exterior>> {
         let mut out = Vec::<Exterior>::new();
         let mut indices = 0usize;
         for site in stream
@@ -190,39 +276,59 @@ impl Package {
             let anchor = GeoPos::new(p.lat(), p.lon(), grade.height() + p.height())
                 .context("site height")?;
             let revision = site.revision;
-            let model = match previous.iter().chain(&out).find(|e| {
+            let (model, collision) = match previous.iter().chain(&out).find(|e| {
                 e.placement.resource.revision == revision
                     && e.placement.resource.family == site.family
+                    && site.producer.is_none_or(|pin| {
+                        e.collision
+                            .as_ref()
+                            .is_some_and(|c| c.producer_revision == pin)
+                    })
             }) {
-                Some(old) => old.model.clone(),
+                Some(old) => (old.model.clone(), old.collision.clone()),
                 None => match &site.asset {
-                    Some(asset) => Arc::new(cache::load_model(&self.root, cache_dir, asset)?.0),
+                    Some(asset) => (
+                        Arc::new(cache::load_model(&self.root, cache_dir, asset)?.0),
+                        None,
+                    ),
                     None => {
                         let key = site.family.strip_prefix("kit:").context("kit family")?;
-                        let model = kit(key)?;
+                        let Generated { model, collision } = kit(key, revision)?;
                         let actual = generated_revision(&model);
                         ensure!(
                             actual == revision,
                             "stale generated geometry for {key}, cooked {}",
                             crate::glb::sha256_hex(&cache::encode(&model))
                         );
-                        Arc::new(model)
+                        (Arc::new(model), collision)
                     }
                 },
             };
+            if let Some(pin) = site.producer {
+                let data = collision.as_ref().context("missing producer collision")?;
+                ensure!(data.producer_revision == pin, "stale producer revision");
+                if let Some(meta) = &self.osm {
+                    let [x, _, z] = meta.frame()?.local(p.ecef());
+                    ensure!(
+                        (x - data.origin[0]).hypot(z - data.origin[2]) < 0.001,
+                        "OSM site moved"
+                    );
+                }
+            }
             indices += model.indices.len();
             ensure!(
                 indices <= 3_000_000 && out.len() < 256,
                 "region exceeds resident exterior budget"
             );
             out.push(Exterior {
+                collision,
                 placement: Placement {
                     object: site.id.clone(),
                     resource: Resource {
                         family: site.family.clone(),
                         revision,
                     },
-                    survey: None,
+                    survey: self.osm.as_ref().map(|_| p),
                     anchor,
                     basis: site.basis,
                     local_bounds: Bounds {
