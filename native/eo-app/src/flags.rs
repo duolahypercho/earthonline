@@ -34,6 +34,9 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
         "rail_reflection_shader": agents.rail_reflection_shader()
     }));
     json!({
+        "planet": renderer.planet_scene().map(|scene| json!({
+            "objects":scene.objects.len(), "triangles":scene.triangles(), "geometry_bytes":scene.bytes()
+        })),
         "gpu_passes": {
             "ray_queries":renderer.gpu_device().features().contains(eo_render::wgpu::Features::EXPERIMENTAL_RAY_QUERY),
             "traced_scene":renderer.rt_scene_live(),
@@ -112,6 +115,13 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     let mut status = rendering_status(renderer);
     status["options"] = json!(options);
     status["launch_switches"] = json!(launch_switches);
+    // Flight allocates a worker, collision provider and a far-shore pipeline.
+    // Expose it even before the next coordinated switch census.
+    status["launch_switches"]["planet"] = json!({
+        "control":"launch", "switches":["--planet","--no-planet"],
+        "requested":args.iter().any(|a| a=="--planet") && !args.iter().any(|a| a=="--no-planet"),
+        "requires":["--play","fly-mode"], "active":renderer.planet_scene().is_some()
+    });
     status["shader_features"] = json!(shaders);
     if let Some(agents) = renderer.agents.get() {
         let ray_models: serde_json::Map<String, Value> = catalog.iter()

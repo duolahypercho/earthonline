@@ -310,6 +310,41 @@ pass. `--lab-smoke` starts with light smoke and also works with `--shader-lab
 `--ground-scale 1`, set `eye` to `[1539,120.91,-362.1]` and `look_at` to
 `[1539,120,-366]`.
 
+**Planetary flight** is opt-in. From `native/`, run
+`./target/release/eo-app --play --planet` or add
+`--planet-at 27.35,86.925,7200` for latitude, longitude and ellipsoid
+height in metres. The pilot uses zero geoid separation. The flight keys
+below still work, with movement accelerated above 10 km. Keys 1 through 5
+go to orbit, the Himalayas, the date line, the north pole and central SF.
+Outside SF, T toggles an eye 1.7 m above resident terrain. O or Escape
+returns to the SF player. O enters flight again. The SF player, vehicles
+and fixed-step city simulation stay in their original frame.
+
+The regular SF scene takes over inside the elevation grid below 3.5 km.
+Outside that view, the renderer draws an adaptive WGS84 mesh in the
+existing far-shore pass. The source is [NOAA relief](../public/data/planet/)
+with optional Bay terrain and the SF survey. The half-degree source cannot
+supply street detail. Negative heights display as still sea, including low
+inland basins. The pilot uses a hard scene cut and resets temporal history.
+Remote flight has terrain contact only. City traffic, dynamic water,
+ray-traced lighting and walking or driving outside SF are not part of it.
+`--no-planet` or `--no-fly-mode` disables it. `--no-planet-cache` skips
+planetary disk caching.
+
+`--planet-package <file.json>` mounts a local version 1 region. Supply
+`source`, `attribution`, `license`, `version` and a `placements` array.
+Each record contains an unsigned numeric `key` unique within the source,
+`building` and `sha256` from the registered Blender exterior manifest,
+`lat`, `lon`, `offset_m` above the sampled grade and clockwise `yaw_deg`.
+Only the owning level 16 leaf emits it. The remote preview uses exterior
+geometry and material base colours. It has no building collision or
+interiors. Manifests are limited to 1 MiB, with at most 256 simultaneous
+placements and 3 million indices. The package revision is the SHA-256 of
+the file bytes. An `eo-server` started with `--planet` and optionally the
+same package sends reliable cell entries and the revision to the client.
+The client retains the latest entry. Player simulation and network
+snapshots still cover the SF region.
+
 **Fly mode** (`--play`, O; `eo-app/src/fly.rs`). A free camera leaves the
 player where they stand and flies anywhere, through anything, as the
 windowed fly-through does. Unlike photo mode the world runs on: traffic,
@@ -2035,6 +2070,7 @@ online, and crate-level kill switches.
 | Online (`--connect`) | `--no-remote-bodies`, `--no-name-tags`, `--no-player-contact`, `--no-shared-sky` |
 | Photo mode | `--no-photo-mode`, `--no-dof` |
 | Fly mode (`--play`) | `--no-fly-mode` |
+| Planetary flight (`--play --planet`) | `--no-planet`, `--no-planet-cache` |
 | Map teleport (`--play`) | `--no-map-teleport` |
 | The map's places (the pause map's pins of the landmarks and a fuel station, `--play`, `--ui`, `--capture-ui`) | `--no-map-places` (the map's other marks as they are; `--no-map-pois` leaves out every mark) |
 | The map's rail lines (every running way of BART, the Muni Metro, the streetcars, the cable cars and Caltrain, each line in its colour, `sf-rail-lines.json`) | `--no-map-rail-lines` (only the tunnel ways of `sf-rail-tunnels.json`, with `--subway`, BART's blue and the rest the Muni's red, as before) |

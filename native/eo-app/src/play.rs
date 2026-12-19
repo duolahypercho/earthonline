@@ -80,6 +80,7 @@ mod gas_station_tests;
 use eo_player::vehicle::{VehicleConfig, VehicleModel};
 
 struct PlayOpts {
+    planet: crate::planet::Options,
     vehicle: VehicleConfig,
     coupe_panels: bool,
     coupe_textures: bool,
@@ -802,7 +803,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
     // (so the walk/drive bench can time the frame the player sees).
     let look_defaults = (interactive_play && !raw.iter().any(|s| s == "--no-play-look"))
         || raw.iter().any(|s| s == "--play-look");
-    let mut o = PlayOpts { walking_lens: walk_lens::WalkingLens::from_args(raw, look_defaults), coupe_panels: true, coupe_textures: true, coupe_optics: false, vehicle: VehicleConfig { model: VehicleModel::Sedan, ..Default::default() }, contact_physics: true, pedestrian_physics: false, dog_physics: true, npc_interact: false, car_theft: true, physics_location: None, gate_drive: false, boat_drive: false, bicycle_paint: eo_agents::hex_packed("#187d7b"), record_physics: false, replay_physics: None, dive: None, beaver_spawn: false, subway_spawn: false, ride_train: None, spawn: None, interior_eye: true, car_door_animation: false, bench: false, frames: None, segments: None, render: true, collision_threads: 2, swim: eo_player::swim::SwimOptions::local_play(), real_tide: true, capture_every: None, smooth_curb_step: false, camera_feel: Default::default(), real_time_clock: true };
+    let mut o = PlayOpts { planet: Default::default(), walking_lens: walk_lens::WalkingLens::from_args(raw, look_defaults), coupe_panels: true, coupe_textures: true, coupe_optics: false, vehicle: VehicleConfig { model: VehicleModel::Sedan, ..Default::default() }, contact_physics: true, pedestrian_physics: false, dog_physics: true, npc_interact: false, car_theft: true, physics_location: None, gate_drive: false, boat_drive: false, bicycle_paint: eo_agents::hex_packed("#187d7b"), record_physics: false, replay_physics: None, dive: None, beaver_spawn: false, subway_spawn: false, ride_train: None, spawn: None, interior_eye: true, car_door_animation: false, bench: false, frames: None, segments: None, render: true, collision_threads: 2, swim: eo_player::swim::SwimOptions::local_play(), real_tide: true, capture_every: None, smooth_curb_step: false, camera_feel: Default::default(), real_time_clock: true };
     let mut tier = crate::quality::Switches::default(); // `--quality` and the lighting switches
     if look_defaults {
         play_tier(&mut tier)?;
@@ -1201,6 +1202,11 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-agents" => a.agents = false, // agents
             "--no-audio" | "--audio-null" => {} // read by audio::AudioRuntime::start
             "--no-photo-mode" => {} // read by photo.rs (`--no-dof` is handled by quality::Switches + photo.rs)
+            "--planet" => o.planet.on = true,
+            "--no-planet" => o.planet.off = true,
+            "--no-planet-cache" => o.planet.no_cache = true,
+            "--planet-at" => o.planet.start = Some(crate::planet::parse_pos(&val()?)?),
+            "--planet-package" => o.planet.package = Some(val()?.into()),
             "--no-fly-mode" | "--no-map-teleport" => {} // read by fly.rs
             "--no-rocketbox" => a.rocketbox = false, // people
             "--fleet-v4" | "--no-fleet-v4" => a.fleet_v4 = s == "--fleet-v4", // the fleet-v4 car bodies (off by default)
@@ -2357,6 +2363,12 @@ fn collision_world(
     threads: usize,
     access: bool,
 ) -> Result<(CollisionWorld, Option<crate::house::Door>)> {
+    collision_world_in_region(world, threads, access, None)
+}
+
+fn collision_world_in_region(
+    world: &World, threads: usize, access: bool, planet: Option<Arc<eo_data::planet::Terrain>>,
+) -> Result<(CollisionWorld, Option<crate::house::Door>)> {
     let lift = eo_assets::placement::PlacementConstants::load()?.construction_lift_m;
     // (`--enterable-houses`) each building's prism its own collider, so a house can stand open
     let mut buildings = BuildingSet::from_city(&world.city, lift).with_separate_prisms(eo_render::kit::enterable_houses());
@@ -2402,11 +2414,15 @@ fn collision_world(
     let ground: Arc<dyn GroundProvider> = if eo_player::world_ground::mountain_collision_enabled() {
         let openings = world.structures.as_ref().map(|s| s.road_openings());
         let outcrops = eo_player::world_ground::OutcropColliders::from_global(openings).map(Arc::new);
-        Arc::new(
+        let region = if let Some(terrain) = planet {
+            use eo_player::world_ground::{FarshoreDem, PlanetDem, RegionalDem};
+            let fallback = world.farshore.clone().map(|t| Arc::new(FarshoreDem::new(t)) as Arc<dyn RegionalDem>);
+            let dem = PlanetDem::city(terrain, elevation.clone(), eo_data::geo::GeoFrame::of_city(&world.city.meta), fallback)?;
+            eo_player::WorldGround::new(ground, elevation, Some(Arc::new(dem)))
+        } else {
             eo_player::WorldGround::with_farshore(ground, elevation, world.farshore.clone())
-                .with_detail_or_cached_relief()
-                .with_outcrops(outcrops),
-        )
+        };
+        Arc::new(region.with_detail_or_cached_relief().with_outcrops(outcrops))
     } else {
         ground
     };
@@ -4285,6 +4301,7 @@ mod window {
         photo: Option<crate::photo::PhotoMode>,
         /// fly mode (O), None with `--no-fly-mode`.
         fly: Option<crate::fly::FlyMode>,
+        planet: Option<crate::planet::Flight>,
         ride: train_view::Ride,
         cw: CollisionWorld,
         traffic_bodies: eo_player::traffic::TrafficBodies,
@@ -4347,7 +4364,9 @@ mod window {
         if let Some(loc) = &saved { loc.apply_world(&mut resolved)?; }
         let args = &resolved;
         let world = load_world(args)?;
-        let (mut cw, door) = collision_world(&world, opts.collision_threads, args.landmark_access)?;
+        let terrain = (opts.planet.on && !opts.planet.off && crate::fly::enabled())
+            .then(|| eo_farshore::planet::terrain(&world.paths, world.farshore.clone()).map(Arc::new)).transpose()?;
+        let (mut cw, door) = collision_world_in_region(&world, opts.collision_threads, args.landmark_access, terrain.clone())?;
         let supermarket_doors = match (&world.supermarket, world.supermarket_handles) {
             (Some(sm), Some(handles)) => Some(crate::supermarket::SlidingDoors::new(sm, &world.scene, handles, &mut cw)?),
             _ => None,
@@ -4457,6 +4476,11 @@ mod window {
             }
             kd
         });
+        let mut fly = crate::fly::enabled().then(crate::fly::FlyMode::default);
+        let planet = if let (Some(terrain), Some(fl)) = (terrain, fly.as_mut()) {
+            Some(crate::planet::Flight::start(&opts.planet, Some(terrain),
+                eo_data::geo::GeoFrame::of_city(&world.city.meta), fl, &world.elevation)?)
+        } else { None };
         let mut app = App {
             #[cfg(unix)]
             live,
@@ -4488,7 +4512,8 @@ mod window {
             last_weather_pref: None,
             gfx: None,
             photo: crate::photo::enabled().then(|| crate::photo::PhotoMode::new(false, args.time_of_day)),
-            fly: crate::fly::enabled().then(crate::fly::FlyMode::default),
+            fly,
+            planet,
             ride: train_view::Ride::new(opts.ride_train),
             cw,
             traffic_bodies: Default::default(),
@@ -4797,6 +4822,9 @@ mod window {
                         // work as on foot; every other key flies the camera or does nothing.
                         if (code == crate::fly::TOGGLE || code == KeyCode::Escape) && !repeat {
                             self.toggle_fly();
+                            return;
+                        }
+                        if !repeat && self.planet.as_mut().is_some_and(|p| p.key(&name)) {
                             return;
                         }
                         if code == crate::fly::TELEPORT && !repeat {
@@ -5589,9 +5617,20 @@ mod window {
             if let Some(fl) = self.fly.as_mut().filter(|fl| fl.on) {
                 let mouse = [std::mem::take(&mut self.raw.mouse_dx), std::mem::take(&mut self.raw.mouse_dy)];
                 if !self.paused {
+                    let before = fl.eye;
                     fl.step(&self.raw.held, mouse, dt, &self.map.settings);
+                    if let Some(p) = &mut self.planet
+                        && let Err(err) = p.advance(before, fl, &self.world.elevation) {
+                        eprintln!("planet flight stopped, returning to SF: {err:#}");
+                        fl.leave();
+                        self.planet = None;
+                    }
                 }
-                cam = fl.camera(aspect as f32, self.args.far);
+                // Keep SF streamers and the local audio listener in their own
+                // coordinates. Install a remote camera only at submission.
+                if fl.on && self.planet.as_ref().and_then(|p| p.view(fl, aspect as f32)).is_none() {
+                    cam = fl.camera(aspect as f32, self.args.far);
+                }
                 view.body_visible = true; // the player is left standing in the world
             }
             // pump can advance the simulation after this point. The vehicle
@@ -5786,6 +5825,14 @@ mod window {
                 let following = !photo_on && !fly_on && !self.ride.active && boarding.is_none() && transfer.is_none()
                     && g.agents.lib.is_some() && !self.player.is_swimming(&self.cw);
                 self.walking_lens.apply_focus(&g.renderer, &self.player, &view, following);
+                let remote = self.fly.as_ref().filter(|fl| fl.on)
+                    .and_then(|fl| self.planet.as_ref()?.view(fl, aspect as f32));
+                if let Some((eye, scene, space)) = remote {
+                    cam = eye;
+                    g.renderer.set_planet(&g.ctx, Some(scene), space);
+                } else {
+                    g.renderer.set_planet(&g.ctx, None, false);
+                }
                 g.renderer.update(&g.ctx.queue, &cam);
             });
             let mut enc = g.ctx.device.create_command_encoder(&Default::default());
@@ -6245,6 +6292,7 @@ mod window {
         fn toggle_fly(&mut self) {
             let (Some(fl), Some(g)) = (self.fly.as_mut(), self.gfx.as_ref()) else { return };
             if fl.on {
+                if let Some(p) = &mut self.planet { p.city_view(); }
                 fl.leave();
             } else {
                 let aspect = g.config.width as f64 / g.config.height.max(1) as f64;
@@ -8220,6 +8268,17 @@ mod play_defaults_tests {
         assert!(car_rt_maps(), "--connect");
         crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--car-rt-maps", "--no-car-rt-maps"])).unwrap();
         assert!(!car_rt_maps(), "--connect: the last form wins");
+    }
+
+    #[test]
+    fn planet_play_switches_keep_the_city_default() {
+        let read = |line: &[&str]| parse_full(&raw(line)).unwrap().1.planet;
+        assert!(!read(&["--play"]).on);
+        let live = read(&["--play","--planet","--planet-at","0,180,90","--no-planet-cache","--planet-package","local.json"]);
+        assert!(live.on && live.no_cache && live.package.is_some());
+        assert_eq!(live.start.unwrap().lon(),-180.);
+        assert!(read(&["--play","--no-planet","--planet"]).off);
+        assert!(parse_full(&raw(&["--play","--planet-at","91,0,0"])).is_err());
     }
 
     #[test]

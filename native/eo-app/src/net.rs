@@ -899,6 +899,7 @@ pub struct NetSession {
     pub presence: Presence,
     /// Player names from the server's roster.
     pub names: HashMap<u32, String>,
+    pub region_visit: Option<eo_net::planet::Visit>,
     /// (`--car-damage` on the server) the cars' crash records as the server sent them, by network id.
     pub damage: eo_player::damage::DamageBook,
     bodies: HashMap<u32, RemoteBody>,
@@ -1011,6 +1012,7 @@ impl NetSession {
             step_ms: 0.0,
             presence: Presence::default(),
             names: HashMap::new(),
+            region_visit: None,
             damage: Default::default(),
             bodies: HashMap::new(),
             others: vec![],
@@ -1061,6 +1063,10 @@ impl NetSession {
     }
 
     fn on_reliable(&mut self, m: &[u8]) {
+        if let Some(v) = eo_net::planet::Visit::read(m) {
+            if v.player == self.client.player_id() { self.region_visit = Some(v); }
+            return;
+        }
         if let Some((id, record)) = eo_net::car_damage::read(m) {
             self.damage.put(u64::from(id), record);
             return;
@@ -1127,6 +1133,7 @@ impl NetSession {
         for ev in self.client.take_events() {
             match ev {
                 Event::Accepted(a) => {
+                    self.region_visit = None;
                     self.cars = a.car_spawns.clone();
                     // Joining: the collision world around the player is built on a thread.
                     let game = self.game.clone();
