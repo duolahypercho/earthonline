@@ -49,6 +49,51 @@ class Restarts(unittest.TestCase):
         sync.save(self.home / "ab/status.json", dict(host="live game", state="idle", job=None,
                                                      source=str(self.source), pid=os.getpid()))
 
+    def test_render_restart_resolves_only_advertised_controls(self):
+        features = {"rendering": {"options": {
+            "lighting.rt_reflect": {"control": "launch", "switches": ["--rt-reflect", "--no-rt-reflect"]},
+            "rail_lighting": {"control": "live"},
+            "internal": {"control": "derived"},
+            "lighting.probe_grid": {"control":"launch", "switches":["--probe-grid", "--no-probe-grid"], "level": 2},
+        }}}
+        switches, live = game.render_plan(features, {"lighting.rt_reflect": True, "rail_lighting": False, "lighting.probe_grid": True})
+        self.assertEqual(switches, {("--rt-reflect", "--no-rt-reflect"): "--rt-reflect"})
+        self.assertEqual(live, {"rail_lighting": False})
+        for flags in ({"unknown": True}, {"internal": True}, {"rail_lighting": "on"}):
+            with self.assertRaises(ValueError):
+                game.render_plan(features, flags)
+
+    def test_render_restart_preserves_scene_and_checks_actual_options(self):
+        options = {
+            "lighting.rt_reflect": {"control": "launch", "switches": ["--rt-reflect", "--no-rt-reflect"], "configured": True},
+            "rail_lighting": {"control": "live", "configured": True},
+        }
+        features = {"rendering": {"options": options, "agents": {"pipeline": "full"}}}
+        self.host.command = [str(self.program), "--play", "--play-look", "--probe-grid", "2", "--no-rt-reflect"]
+        self.host.env = {"EO_COMPACT_AGENT_PIPELINES": "1"}
+        snap = game.save_scene(self.home, self.scene)
+        with patch.object(self.host, "ask", return_value=features), patch.object(self.host, "save", return_value=snap), patch.object(self.host, "swap") as swap:
+            result = self.host.configure_rendering({"launch": "one", "render_flags": {"lighting.rt_reflect": True, "rail_lighting": True}, "require_full": True})
+        self.assertEqual(result["state"], "applied")
+        self.assertIn("--rt-reflect", self.host.command)
+        self.assertEqual(self.host.command[-1], "--rt-reflect")
+        self.assertEqual(self.host.command[3:5], ["--probe-grid", "2"])
+        self.assertEqual(self.host.env["EO_REQUIRE_FULL_AGENT_PIPELINES"], "1")
+        self.assertNotIn("EO_COMPACT_AGENT_PIPELINES", self.host.env)
+        self.assertEqual(swap.call_args.args[1]["values"], {**snap["values"], "rail_lighting": True})
+
+    def test_render_restart_rolls_back_reduced_pipeline(self):
+        self.host.command = [str(self.program), "--play"]
+        old = list(self.host.command)
+        features = {"rendering": {"options": {}, "agents": {"pipeline": "compact"}}}
+        snap = game.save_scene(self.home, self.scene)
+        with patch.object(self.host, "ask", return_value=features), patch.object(self.host, "save", return_value=snap), patch.object(self.host, "swap"), patch.object(self.host, "stop"), patch.object(self.host, "start") as start, patch.object(self.host, "restore") as restore:
+            result = self.host.configure_rendering({"launch": "one", "render_flags": {}, "require_full": True})
+        self.assertEqual(result["state"], "rejected")
+        self.assertEqual(self.host.command, old)
+        start.assert_called_once_with(resume=True)
+        restore.assert_called_once_with(snap)
+
     def test_recreate_missing_objects_lights_and_more_than_one_batch(self):
         snap = game.save_scene(self.home, self.scene, True)
         self.scene["values"].update({f"object.test{i}": {"x": i} for i in range(90)})

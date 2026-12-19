@@ -10,6 +10,8 @@ import shutil
 import socket
 import subprocess
 import threading
+import tempfile
+import uuid
 import time
 from pathlib import Path
 
@@ -139,6 +141,11 @@ def request(home, actor, name, args):
                 if len(png) != n or not png.startswith(b"\x89PNG\r\n\x1a\n"):
                     raise ValueError("Invalid preview")
                 result["image"] = dict(type="image", mimeType="image/png", data=base64.b64encode(png).decode())
+            if op == "status":
+                try:
+                    result["rendering_change"] = json.loads((home / "rendering-result.json").read_text())
+                except (OSError, ValueError):
+                    pass
             return result
 
 
@@ -193,14 +200,52 @@ def busy(home):
         return None
 
 
-def request_restart(home, actor):
+def render_plan(features, flags):
+    """Resolve only controls advertised by this running renderer."""
+    options = features.get("rendering", {}).get("options", {})
+    switches, live = {}, {}
+    for name, enabled in flags.items():
+        entry = options.get(name, {})
+        if type(enabled) is not bool:
+            raise ValueError(f"{name} must be a boolean")
+        if entry.get("control") == "live":
+            live[name] = enabled
+            continue
+        pair = entry.get("switches", [])
+        if (entry.get("control") != "launch" or len(pair) != 2
+                or not pair[0].startswith("--") or pair[1] != "--no-" + pair[0][2:]):
+            raise ValueError(f"{name} has no independent launch control; read earth_features.rendering")
+        if enabled and entry.get("level", 0) > 0:
+            # An already-enabled multilevel effect keeps its existing level.
+            continue
+        switch = pair[0 if enabled else 1]
+        if tuple(pair) in switches and switches[tuple(pair)] != switch:
+            raise ValueError(f"Conflicting requested values for {pair[0]}")
+        switches[tuple(pair)] = switch
+    return switches, live
+
+
+def request_restart(home, actor, render_flags=None, require_full=None):
     current = launch_id(home)
     if not current or not current.get("supervised"):
         raise ValueError("Start the shared game with --live-restart WORKTREE to restart it over MCP.")
+    if render_flags is not None or require_full is not None:
+        render_plan(request(home, actor, "earth_features", {}), render_flags or {})
     path = Path(home) / "restart.request"
-    path.write_text(json.dumps(dict(actor=actor, at=time.time())))
-    return dict(state="queued", launch=current["launch"], binary=current["binary"],
-                note="The game saves its state, exits, starts the newest binary and restores. Poll earth_status; a new launch id means done.")
+    config = dict(actor=actor, at=time.time(), launch=current["launch"], request_id=uuid.uuid4().hex)
+    if render_flags is not None or require_full is not None:
+        config.update(render_flags=render_flags or {}, require_full=require_full)
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, prefix=".restart-", delete=False) as f:
+        temporary = Path(f.name)
+        json.dump(config, f)
+    try:
+        os.link(temporary, path)
+    except FileExistsError:
+        raise ValueError("A restart is already queued") from None
+    finally:
+        temporary.unlink(missing_ok=True)
+    return dict(state="queued", launch=current["launch"], binary=current["binary"], request_id=config["request_id"],
+                note="The game saves its state, restarts, restores, and reports the result in earth_status.")
 
 
 class RestoredPreviousBuild(ValueError):
@@ -262,6 +307,7 @@ class Supervisor:
 
     def __init__(self, home, binary, command, env, rebuild_on_change):
         self.home, self.binary, self.command, self.env = home, binary, command, env
+        self.render_overrides = {}
         self.rebuild_on_change = rebuild_on_change
         self.actor = os.urandom(16).hex()
         self.snapshot = home / "restart-snapshot.json"
@@ -349,6 +395,69 @@ class Supervisor:
         finally:
             hold.unlink(missing_ok=True)
 
+    def configure_rendering(self, config):
+        hold = self.home / "ab" / "hold"
+        if hold.parent.is_dir():
+            hold.touch()
+        old_command, old_env, old_overrides = self.command, self.env, self.render_overrides
+        snapshot = None
+        changed = False
+        flags = config.get("render_flags", {})
+        try:
+            if config.get("launch") != self.launch:
+                raise ValueError("The rendering configuration targets an old game launch")
+            switches, live = render_plan(self.ask("earth_features", {}, 330), flags)
+            snapshot = self.save(automatic=True)
+            # Keep original launch arguments (including options taking a value).
+            # The parser resolves the explicit rendering overrides last.
+            command = list(old_command)
+            if old_overrides:
+                del command[-len(old_overrides):]
+            overrides = dict(old_overrides)
+            env = dict(old_env)
+            if config.get("require_full"):
+                # The compact wrapper inserts its preset immediately after --play.
+                play_index = command.index("--play") + 1
+                if command[play_index:play_index + len(COMPACT)] == COMPACT:
+                    del command[play_index:play_index + len(COMPACT)]
+                env.pop("EO_COMPACT_AGENT_PIPELINES", None)
+                env["EO_REQUIRE_FULL_AGENT_PIPELINES"] = "1"
+            elif config.get("require_full") is False:
+                env.pop("EO_REQUIRE_FULL_AGENT_PIPELINES", None)
+            for pair, switch in switches.items():
+                overrides.pop(pair, None)
+                overrides[pair] = switch
+            command.extend(overrides.values())
+            desired = dict(snapshot, values={**snapshot["values"], **live})
+            self.command, self.env, self.render_overrides = command, env, overrides
+            changed = True
+            self.swap("render configuration", desired)
+            rendering = self.ask("earth_features", {}, 10)["rendering"]
+            if config.get("require_full") and (rendering.get("agents") or {}).get("pipeline") != "full":
+                raise ValueError("The full agent pipeline did not attach")
+            options = rendering["options"]
+            if any(options.get(key, {}).get("configured") is not value for key, value in flags.items()):
+                raise ValueError("The requested rendering options were not applied")
+            result = dict(state="applied", flags=flags, launch=self.launch)
+        except (OSError, ValueError, KeyError) as exc:
+            self.command, self.env, self.render_overrides = old_command, old_env, old_overrides
+            result = dict(state="rejected", flags=flags, error=str(exc), launch=self.launch)
+            if changed and snapshot is not None:
+                try:
+                    if self.proc and self.proc.poll() is None:
+                        self.stop()
+                    self.start(resume=True)
+                    self.restore(snapshot)
+                    result["launch"] = self.launch
+                except (OSError, ValueError) as rollback:
+                    result.update(state="rollback_failed", rollback_error=str(rollback))
+        finally:
+            hold.unlink(missing_ok=True)
+        from . import sync
+        result["request_id"] = config.get("request_id")
+        sync.save(self.home / "rendering-result.json", result)
+        return result
+
     def swap(self, reason, snap=None):
         t0 = time.monotonic()
         if snap is None:
@@ -394,7 +503,12 @@ class Supervisor:
                 if request_file.exists():
                     if self.managed and (self.home / "sync/transaction.json").exists():
                         continue
+                    config = json.loads(request_file.read_text())
                     request_file.unlink(missing_ok=True)
+                    if "render_flags" in config:
+                        self.configure_rendering(config)
+                        seen = self.built
+                        continue
                     reason = "request"
                 elif self.rebuild_on_change:
                     now = self.stamp()

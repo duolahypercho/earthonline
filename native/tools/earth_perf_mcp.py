@@ -117,8 +117,10 @@ TOOLS = {t["name"]: t for t in (
     tool("earth_hide_preview", "Return the shared window to play. Only the owner of the visible preview can hide it over MCP."),
     tool("earth_unwatch", "Release your watch, GPU resources and any window preview you own."),
     tool("earth_status", "Read this session, shared scene, revision, placement point, camera and latest presented CPU and GPU frame."),
-    tool("earth_restart", "After cargo build --release, restart the shared game on the newest eo-app and restore camera pose, player, hour, weather and editor fields. Needs a host started with --live-restart. Other sessions see a new launch id."),
-    tool("earth_features", "Discover editor panels, field names, allowed values and the flags controller (on/off/toggle with an optional name prefix). Read before editing."),
+    tool("earth_restart", "Restart and restore the shared game. Optional render_flags set advertised launch or live rendering options by field name. require_full refuses compact agent pipelines. Check earth_features.rendering first and earth_status.rendering_change for the result.", ("render_flags", "require_full"),
+         render_flags={"type": "object", "minProperties": 1, "maxProperties": 64},
+         require_full={"type": "boolean"}),
+    tool("earth_features", "Discover editor fields, live and launch rendering controls, active GPU passes and pipeline fallbacks. Read before editing or capturing."),
     tool("earth_assets", "Page the loaded model catalog by prefix, e.g. vehicle/ or person/. Each page has up to 128 entries.",
          ("prefix", "offset"), prefix=ID, offset=SEQ),
     tool("earth_events", "Read recent edit events across sessions. Pass next back as after. Refresh status on gap.", ("after",), after=SEQ),
@@ -191,6 +193,8 @@ def call(db, home, actor, name, args):
                      and len(set(value)) == len(value))
         elif p["type"] == "integer":
             valid = type(value) is int and p["minimum"] <= value <= p["maximum"]
+        elif p["type"] == "boolean":
+            valid = type(value) is bool
         elif p["type"] == "object":
             valid = isinstance(value, dict) and p["minProperties"] <= len(value) <= p["maxProperties"]
         else:
@@ -200,7 +204,7 @@ def call(db, home, actor, name, args):
     if name.startswith("earth_") and (Path(home) / "sync/restart.active").is_file():
         raise ValueError("Restoring the shared scene. Check earth_sync_status before retrying.")
     if name == "earth_restart":
-        return game.request_restart(home, actor)
+        return game.request_restart(home, actor, args.get("render_flags"), args.get("require_full"))
     if name.startswith("earth_"):
         launch = (game.launch_id(home) or {}).get("launch")
         prior_watch = WATCHES.get(actor)

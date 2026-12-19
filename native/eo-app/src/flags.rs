@@ -1,28 +1,108 @@
-//! One controller for the live sky flags (the `SkyOptions` booleans the live
+//! One controller for live renderer flags (the runtime-safe option booleans the live
 //! editor, the MCP scene and the command line all share).
 //!
-//! `SPECS` is generated at build time from every `bool` field of `SkyOptions`
-//! (eo-render/src/sky.rs): every surface (editor sync/send, MCP
+//! `SPECS` is generated from the renderer options and includes the runtime-safe
+//! options. LOOK_OPTIONS and SHADER_OPTIONS also inventory startup and compiled
+//! booleans automatically for rendering diagnostics. Every surface (editor sync/send, MCP
 //! `earth_features`/`earth_apply`, the Flags panel rows, the command line and
 //! its controller) reads it, so a new live bool added to `SkyOptions` is picked
 //! up automatically. The controller can set every matching flag on or off, or
 //! toggle every matching flag, and it accepts a name-prefix filter as well as
 //! the actual command-line parameter forms (`--fog` / `--no-fog`, ...).
 use anyhow::{Context, Result, bail, ensure};
-use eo_render::sky::SkyOptions;
+use eo_render::look::LookOptions;
 use serde_json::Value;
 
 /// One live boolean flag: its live-editor field name, its CLI parameter base
-/// (`--<cli>` / `--no-<cli>`), and its `SkyOptions` accessors.
+/// (`--<cli>` / `--no-<cli>`), and its `LookOptions` accessors.
 pub struct FlagSpec {
     pub name: &'static str,
     pub cli: &'static str,
-    pub get: fn(&SkyOptions) -> bool,
-    pub set: fn(&mut SkyOptions, bool),
+    pub get: fn(&LookOptions) -> bool,
+    pub set: fn(&mut LookOptions, bool),
 }
 
-// Built by eo-app/build.rs from every `pub <name>: bool` field of SkyOptions.
+// Built by eo-app/build.rs from the renderer option structs.
 include!(concat!(env!("OUT_DIR"), "/sky_flags_generated.rs"));
+
+/// Actual attached passes and agent pipeline, inexpensive enough for status.
+pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
+    use serde_json::json;
+    let agents = renderer.agents.get().map(|agents| json!({
+        "pipeline": if agents.compact_pipeline_reason().is_some() {"compact"} else {"full"},
+        "fallback_reason": agents.compact_pipeline_reason(),
+        "rail_reflection_shader": agents.rail_reflection_shader()
+    }));
+    json!({
+        "gpu_passes": {
+            "ray_queries":renderer.gpu_device().features().contains(eo_render::wgpu::Features::EXPERIMENTAL_RAY_QUERY),
+            "traced_scene":renderer.rt_scene_live(),
+            "rt_gi":renderer.rt_gi().is_some(),
+            "rt_reflect":renderer.rt_reflect().is_some(),
+            "rt_shadow":renderer.rt_shadow().is_some(),
+            "rt_contact":renderer.rt_contact().is_some(),
+            "radiance_cache":renderer.radiance_cache().is_some(),
+            "sharc":renderer.rt_sharc().is_some(),
+            "path_trace":renderer.rt_path_trace().is_some(),
+            "cc0_materials":renderer.cc0.is_on(),
+            "reflection_probes":renderer.probe_grid.active(&renderer.look),
+            "registered_interior_volumes":renderer.look.interior_volume_count()
+        },
+        "agents":agents
+    })
+}
+
+/// Configured options, selected shader specialization and asset coverage.
+pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTreeMap<String, u32>) -> Value {
+    use serde_json::json;
+    let mut look = renderer.look.options;
+    look.sky = renderer.look.sky.options();
+    let compiled = eo_render::look::shader_features();
+    let registered = crate::switch_census::play_switch_pairs();
+    let mut options = serde_json::Map::new();
+    let booleans = LOOK_OPTIONS.iter().map(|(name, get)| (*name, get(&look), None));
+    let levels = LEVEL_OPTIONS.iter().map(|(name, get)| {
+        let level = get(&look);
+        (*name, Some(level != 0), Some(level))
+    });
+    for (name, configured, level) in booleans.chain(levels) {
+        let field = name.rsplit('.').next().unwrap();
+        let cli = field.replace('_', "-");
+        let on = format!("--{cli}");
+        let off = format!("--no-{cli}");
+        let live = !name.contains('.') && is_live(name);
+        let mut entry = json!({"configured":configured, "control":if live {"live"} else {"derived"}});
+        if let Some(level) = level {
+            entry["level"] = json!(level);
+        }
+        if registered.contains(&(on.clone(), off.clone())) {
+            entry["switches"] = json!([on, off]);
+            if !live {
+                entry["control"] = json!("launch");
+            }
+        }
+        options.insert(name.into(), entry);
+    }
+    for spec in SPECS {
+        options.entry(spec.name.to_owned()).or_insert_with(|| json!({
+            "configured":(spec.get)(&look),"control":"live",
+            "switches":[format!("--{}",spec.cli),format!("--no-{}",spec.cli)]
+        }));
+    }
+    let shaders: serde_json::Map<String, Value> = SHADER_OPTIONS.iter()
+        .map(|(name, get)| ((*name).into(), json!(get(&compiled))))
+        .collect();
+    let mut status = rendering_status(renderer);
+    status["options"] = json!(options);
+    status["shader_features"] = json!(shaders);
+    if let Some(agents) = renderer.agents.get() {
+        let ray_models: serde_json::Map<String, Value> = catalog.iter()
+            .map(|(name, model)| (name.clone(), json!(renderer.rt_scene().is_some_and(|scene| agents.model_ray_tracing(scene, *model)))))
+            .collect();
+        status["agents"]["registered_traced_models"] = json!(ray_models);
+    }
+    status
+}
 
 /// The live flags' field names, in `SPECS` order. Every surface (the live step,
 /// the MCP scene, the editor pages, the CLI controller) derives its list from
@@ -144,7 +224,7 @@ fn selected(prefix: &str) -> Result<Vec<usize>> {
 
 /// Apply `action` to every flag matching `prefix`, returning the edited field names.
 #[cfg(test)]
-pub fn apply_sky(sky: &mut SkyOptions, action: Action, prefix: &str) -> Result<Vec<&'static str>> {
+pub fn apply_look(sky: &mut LookOptions, action: Action, prefix: &str) -> Result<Vec<&'static str>> {
     let list = selected(prefix)?;
     Ok(list
         .into_iter()
@@ -271,7 +351,7 @@ enum Op {
 
 /// Resolve every controller action and explicit live-flag switch in `raw`
 /// over the already-parsed sky options, in command-line order.
-pub fn resolve_cli(raw: &[String], sky: &mut SkyOptions) {
+pub fn resolve_cli(raw: &[String], sky: &mut LookOptions) {
     let mut ops: Vec<Vec<Op>> = vec![Vec::new(); SPECS.len()];
     let mut prefix = String::new();
     let mut i = 0;
@@ -364,6 +444,21 @@ mod tests {
     use std::collections::BTreeMap;
 
     #[test]
+    fn rendering_inventory_includes_live_rail_and_launch_indirect_lighting() {
+        let keys = LOOK_OPTIONS.iter().map(|(key, _)| *key).collect::<Vec<_>>();
+        for field in ["rail_lighting", "rail_finish", "interior_volumes", "lighting.rt_gi", "hybrid_reflect", "surface_lighting"] {
+            assert!(keys.contains(&field), "missing renderer option {field}");
+        }
+        assert!(LEVEL_OPTIONS.iter().any(|(key, _)| *key == "lighting.probe_grid"));
+        assert!(is_live("rail_lighting") && is_live("rail_finish"));
+        assert!(!is_live("interior_volumes"));
+        let pairs = crate::switch_census::play_switch_pairs();
+        assert!(pairs.contains(&("--rt-gi".into(), "--no-rt-gi".into())));
+        assert!(pairs.contains(&("--interior-volumes".into(), "--no-interior-volumes".into())));
+        assert!(SHADER_OPTIONS.iter().any(|(key, _)| *key == "rt_gi"));
+    }
+
+    #[test]
     fn table_has_every_live_flag_once_and_actual_parameters_map_to_it() {
         let all: Vec<&str> = names().collect();
         assert!(all.len() >= 24, "only {} live flags generated", all.len());
@@ -402,20 +497,25 @@ mod tests {
 
     #[test]
     fn actions_set_all_or_toggle_a_prefix() {
-        let mut sky = SkyOptions::default();
+        let mut sky = LookOptions::default();
         for s in SPECS {
             (s.set)(&mut sky, false);
         }
-        let changed = apply_sky(&mut sky, Action::On, "").unwrap();
+        let changed = apply_look(&mut sky, Action::On, "").unwrap();
         assert_eq!(changed.len(), SPECS.len());
         assert!(SPECS.iter().all(|s| (s.get)(&sky)));
-        apply_sky(&mut sky, Action::Off, "cloud").unwrap();
-        assert!(!sky.clouds && !sky.cloud_shadows && sky.fog);
-        apply_sky(&mut sky, Action::Toggle, "lamp").unwrap();
-        assert!(!sky.lamp_streaks && !sky.lamp_bounce && sky.fog);
-        apply_sky(&mut sky, Action::Toggle, "cloud").unwrap();
-        assert!(sky.clouds && sky.cloud_shadows);
-        assert!(apply_sky(&mut sky, Action::Off, "nothing-matches").is_err());
+        apply_look(&mut sky, Action::Off, "cloud").unwrap();
+        assert!(!sky.sky.clouds && !sky.sky.cloud_shadows && sky.sky.fog);
+        apply_look(&mut sky, Action::Toggle, "lamp").unwrap();
+        assert!(!sky.sky.lamp_streaks && !sky.sky.lamp_bounce && sky.sky.fog);
+        apply_look(&mut sky, Action::Toggle, "cloud").unwrap();
+        assert!(sky.sky.clouds && sky.sky.cloud_shadows);
+        apply_look(&mut sky, Action::Off, "rail").unwrap();
+        assert!(!sky.rail_lighting && !sky.rail_finish);
+        assert!(sky.sky.clouds);
+        apply_look(&mut sky, Action::On, "rail").unwrap();
+        assert!(sky.rail_lighting && sky.rail_finish);
+        assert!(apply_look(&mut sky, Action::Off, "nothing-matches").is_err());
     }
 
     #[test]
@@ -440,7 +540,7 @@ mod tests {
 
     #[test]
     fn cli_controller_uses_last_switch_order_and_prefix() {
-        let mut sky = SkyOptions::default();
+        let mut sky = LookOptions::default();
         for s in SPECS {
             (s.set)(&mut sky, false);
         }
@@ -448,12 +548,12 @@ mod tests {
         resolve_cli(&raw(&["--flags-on", "--no-fog", "--flags-prefix", "cloud", "--flags-toggle", "--flags-prefix", "all", "--flags-off"]), &mut sky);
         assert!(SPECS.iter().all(|s| !(s.get)(&sky)));
         resolve_cli(&raw(&["--flags-on", "--no-fog", "--flags-prefix", "cloud", "--flags-toggle"]), &mut sky);
-        assert!(!sky.fog && !sky.clouds && !sky.cloud_shadows && sky.taa);
+        assert!(!sky.sky.fog && !sky.sky.clouds && !sky.sky.cloud_shadows && sky.sky.taa);
         resolve_cli(&raw(&["--flags", "on", "--no-clouds", "--flags-toggle"]), &mut sky);
         // cloud_flags off by --no-clouds, then toggle flips everything else from on to off and clouds back on
-        assert!(sky.clouds && !sky.fog && !sky.taa);
+        assert!(sky.sky.clouds && !sky.sky.fog && !sky.sky.taa);
         resolve_cli(&raw(&["--flags-toggle", "--no-fog"]), &mut sky);
-        assert!(!sky.clouds && !sky.fog && sky.taa);
+        assert!(!sky.sky.clouds && !sky.sky.fog && sky.sky.taa);
     }
 
     #[test]
@@ -464,9 +564,9 @@ mod tests {
             crate::parse_args_from(&raw).unwrap_or_else(|e| panic!("{line:?}: {e:#}"))
         };
         let all = parse(&["--flags", "on"]);
-        assert!(SPECS.iter().all(|s| (s.get)(&all.look.sky)));
+        assert!(SPECS.iter().all(|s| (s.get)(&all.look)));
         let off = parse(&["--flags", "off"]);
-        assert!(SPECS.iter().all(|s| !(s.get)(&off.look.sky)));
+        assert!(SPECS.iter().all(|s| !(s.get)(&off.look)));
         let base = parse(&[]);
         let prefix = parse(&["--flags-prefix", "cloud", "--flags", "off"]);
         assert!(!prefix.look.sky.clouds && !prefix.look.sky.cloud_shadows);

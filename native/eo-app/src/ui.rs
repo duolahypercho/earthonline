@@ -1109,7 +1109,7 @@ impl Flags {
                 None => crate::display::apply_settings(&mut args, raw, &Default::default()),
             }
         }
-        crate::flags::resolve_cli(raw, &mut args.look.sky);
+        crate::flags::resolve_cli(raw, &mut args.look);
         Ok(Flags { mode, args, raw: raw.to_vec(), apply })
     }
 }

@@ -624,6 +624,35 @@ years per launch, and every feature change paid it again.
   cold and warm launch times from the `startup:` lines of the log, and gives
   its cache a `--no-<stage>-cache` switch that forces a rebuild.
 
+## Rendering feature inheritance
+
+The active graphics quality and play-look profile is the source of truth for
+all world geometry, props, vehicles, characters, interiors and new content.
+Use the shared renderer's surface/material, light, shadow, reflection,
+indirect-light and post-processing contracts. A new draw path must participate
+in the applicable enabled passes. Register geometry and its instance poses,
+materials, interior volumes, probes and light sources with those systems.
+A specialized shader may supply surface properties or local lighting inputs;
+it must account for integration with the shared lighting and reflection passes.
+
+Every new rendering feature has a named on/off control registered with the
+engine's graphics options and switch registry. If it is safe to change with
+the existing pipelines and resources, include it in the live flags controller
+so the CLI, F2 panel and `earth_apply` use the same setting. If it requires a
+pipeline or resource rebuild, expose its launch control in `earth_features`.
+Existing quality profiles decide which applicable features start enabled.
+Keep explicit kill switches authoritative and document hardware, scene and
+material prerequisites.
+
+Before accepting visual evidence, inspect `earth_features.rendering` and
+`earth_status.rendering` for the configured options, shader specialization,
+attached passes and the agent pipeline. A requested feature can be inactive
+because its resources are missing, the device lacks support or the renderer
+selected a compact fallback. Report those conditions and verify using the
+full play renderer on the accepted scene revision. A compact or isolated
+test frame can verify behavior and diagnose rendering, but cannot satisfy
+the full play-look visual gate.
+
 ## Kill switches
 
 Every visual feature has a command-line switch that turns it off

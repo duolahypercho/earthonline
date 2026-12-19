@@ -264,12 +264,11 @@ impl Session {
     fn execute(
         &mut self,
         cmd: &Command,
-        renderer: &eo_render::Renderer,
+        renderer: &mut eo_render::Renderer,
         frozen: bool,
         position: [f32; 3],
         camera: &Camera,
     ) -> Result<Value> {
-        let look = &renderer.look;
         Ok(match cmd {
             Command::Benchmark {
                 actor,
@@ -327,7 +326,7 @@ impl Session {
                 json!({"actor":actor,"offscreen":self.offscreen,"recent_sessions":self.actors.len(),"editable":self.enabled&&!frozen,
                     "frozen":frozen,"values":self.scene.values,"placement_m":position,"player":self.player,
                     "recording":recording,"restart_blocked":restart_blocked,
-                    "assets":self.scene.catalog.models.len(),"devlogs":eo_render::devlog::enabled()})
+                    "assets":self.scene.catalog.models.len(),"devlogs":eo_render::devlog::enabled(),"rendering":crate::flags::rendering_status(renderer)})
             }
             Command::Assets {
                 actor,
@@ -347,7 +346,7 @@ impl Session {
                 json!({"assets":&keys[start..end],"total":keys.len(),"next":(end<keys.len()).then_some(end),"missing":self.scene.catalog.missing})
             }
             Command::Features {} => {
-                json!({"panels":PAGES,"boolean":crate::flags::names().collect::<Vec<_>>(),"hour":"0 <= hour < 24","fov":"25-110 degrees or null",
+                json!({"rendering":crate::flags::rendering(renderer, &self.scene.catalog.models), "panels":PAGES,"boolean":crate::flags::names().collect::<Vec<_>>(),"hour":"0 <= hour < 24","fov":"25-110 degrees or null",
                 "weather":WEATHER_CYCLE.map(weather_label),"panel":"page name or null to close",
                 "flags":{"actions":["on","off","toggle"],"prefix":"optional name prefix matching live fields or CLI parameters, e.g. cloud, lamp, wet; empty, all or * selects every flag",
                     "controller":"set flags to on, off or toggle, or {action, prefix}; expands to the live boolean fields in one undoable change",
@@ -490,7 +489,7 @@ impl Session {
                 if patch.contains_key("panel") {
                     self.drawer.row = 0;
                 }
-                editor::send(look, &patch);
+                editor::send(&mut renderer.look, &patch);
                 let data = json!({"applied":patch,"change":(*action!=Action::Play).then_some(self.scene.version),"revision":self.scene.revision(),"actor":actor});
                 if self.seen.len() >= 256 {
                     self.seen.pop_front();
@@ -505,7 +504,7 @@ impl Session {
 
     pub(super) fn begin(
         &mut self,
-        renderer: &eo_render::Renderer,
+        renderer: &mut eo_render::Renderer,
         cam: &mut Camera,
         cw: &eo_player::world::CollisionWorld,
         player: &eo_player::Player,
@@ -515,7 +514,6 @@ impl Session {
         first_person: bool,
         temporary_view: bool,
     ) {
-        let look = &renderer.look;
         if let Some(hot) = &mut self.previews {
             hot.poll(renderer);
             if frozen {
@@ -528,7 +526,7 @@ impl Session {
         let first = self.inbox.try_recv().ok();
         let city = *self
             .city_lights
-            .get_or_insert_with(|| look.sky.lamp_count());
+            .get_or_insert_with(|| renderer.look.sky.lamp_count());
         self.scene.light_limit = eo_render::sky::LAMP_CAP
             .saturating_sub(city + eo_render::sky::SIGNAL_LIGHT_CAP)
             .min(64) as usize;
@@ -545,7 +543,7 @@ impl Session {
             || !self.drawer.keys.is_empty()
             || self.drawer.page(&self.scene).is_some()
         {
-            self.scene.sync(look, audio.live_mix(None));
+            self.scene.sync(&renderer.look, audio.live_mix(None));
             let front = cam.eye + cam.forward() * self.drawer.distance as f32;
             let y = cw.surface_below(front.x as f64, front.z as f64, cam.eye.y as f64 + 1.);
             let position = [front.x, y as f32, front.z];
@@ -554,12 +552,12 @@ impl Session {
                     continue;
                 }
                 self.drawer.message = self
-                    .navigate(key, look, position)
+                    .navigate(key, &mut renderer.look, position)
                     .err()
                     .map(|e| e.to_string());
             }
             if !frozen {
-                self.pointer_actions(look, position);
+                self.pointer_actions(&mut renderer.look, position);
             }
             let mut next = first;
             for _ in 0..40 {
