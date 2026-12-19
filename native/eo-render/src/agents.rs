@@ -1670,8 +1670,11 @@ pub struct AgentsGpu {
     /// (agents_dents.rs); None without the library's dent weights.
     pub(crate) dents: Option<crate::agents_dents::DentGpu>,
     /// (`--rt-reflect`, `--rt-gi`, `--rt-shadows`, `--glass-rt`) cooked vehicle body models for `RtScene::set_agent_library` (None when RT off).
+    compact_pipeline: Option<&'static str>,
+    has_rail: bool,
     rt_lib: Option<crate::rt_scene::RtDynLibrary>,
     rt_vehicle_models: Vec<bool>,
+    rt_rail_doors: Vec<Option<[Option<u32>; 4]>>,
     rt_vehicles: Mutex<Vec<crate::rt_scene::RtAgentInstance>>,
     /// (`--rt-reflect`, `--rt-gi`, `--rt-shadows`, `--glass-rt`) pre-skinned pedestrian models for `RtScene::set_person_library` (None when RT off).
     rt_person_lib: Option<crate::rt_scene::RtDynLibrary>,
@@ -1849,7 +1852,28 @@ fn pack_snorm8x4(n: glam::Vec3) -> u32 {
 /// Build a compact dynamic RT model library for every vehicle body (LOD1 preferred, fallback LOD2/LOD0)
 /// plus a fast `model_id -> is_vehicle` mask for `AgentsGpu::upload`.
 /// Excludes non-vehicle helper models (selfie phone, ground contact patch, `--npc-life` handheld props & companion dog).
-fn build_vehicle_rt_library(lib: &Library) -> (Option<crate::rt_scene::RtDynLibrary>, Vec<bool>) {
+/// Partition the four groups of sliding leaves. The same part codes and side
+/// test drive ag_rail_door in agents_common.wgsl.
+fn rail_door_group(vertex: &eo_agents::AgentVertex) -> Option<usize> {
+    let part = (vertex.tag >> 16) & 255;
+    match part {
+        15 | 16 => Some(2 * usize::from(vertex.pos[0] > 0.) + (part - 15) as usize),
+        _ => None,
+    }
+}
+
+fn rail_door_offset(group: usize, phase: f32) -> glam::Vec3 {
+    let side = if group >= 2 { 1. } else { -1. };
+    if side * phase <= 0. { return glam::Vec3::ZERO; }
+    let smooth = |lo: f32, hi: f32| {
+        let x = ((phase.abs() - lo) / (hi - lo)).clamp(0., 1.);
+        x * x * (3. - 2. * x)
+    };
+    let slide = if group % 2 == 0 { 0.68 } else { -0.68 };
+    glam::Vec3::new(side * 0.064 * smooth(0., 0.18), 0., slide * smooth(0.12, 1.))
+}
+
+fn build_vehicle_rt_library(lib: &Library) -> (Option<crate::rt_scene::RtDynLibrary>, Vec<bool>, Vec<Option<[Option<u32>; 4]>>) {
     use crate::rt_scene::{
         RT_DYN_PART_GLASS, RT_DYN_PART_OPAQUE, RT_DYN_VTAG_GLASS, RT_DYN_VTAG_HEADLIGHT, RT_DYN_VTAG_OPAQUE, RT_DYN_VTAG_TAILLIGHT, RT_DYN_VTAG_VEHICLE_PAINT, RtDynLibrary, RtDynModel,
     };
@@ -1858,11 +1882,14 @@ fn build_vehicle_rt_library(lib: &Library) -> (Option<crate::rt_scene::RtDynLibr
 
     let surface_lighting = crate::look::shader_features().surface_lighting;
     let mut is_vehicle = vec![false; lib.models.len()];
+    let mut doors = vec![None; lib.models.len()];
     let mut models = Vec::new();
     for (model_id, m) in lib.models.iter().enumerate() {
         let mid = model_id as u32;
+        let rail_car = eo_agents::rail::is_rolling_stock(m);
+        if rail_car { doors[model_id] = Some([None; 4]); }
         if m.class != eo_agents::CLASS_VEHICLE
-            || m.skeleton == eo_agents::rail::RAIL
+            || (m.skeleton == eo_agents::rail::RAIL && !rail_car)
             || Some(mid) == lib.meta.phone_model
             || Some(mid) == lib.meta.contact_model
             || Some(mid) == lib.meta.dog_model
@@ -1885,72 +1912,88 @@ fn build_vehicle_rt_library(lib: &Library) -> (Option<crate::rt_scene::RtDynLibr
             }
         }
         let Some(gm) = chosen else { continue };
-        let mut remap: HashMap<u32, u32> = HashMap::new();
-        let mut verts: Vec<Vertex> = Vec::new();
-        let mut push_range = |first: u32, count: u32, is_glass: bool| -> Vec<u32> {
-            let f = first as usize;
-            let c = (count / 3 * 3) as usize;
-            let Some(slice) = lib.indices.get(f..f + c) else { return Vec::new() };
-            let mut out = Vec::with_capacity(c);
-            for &raw in slice {
-                let abs_v = gm.base_vertex + raw as i32;
-                if abs_v < 0 || (abs_v as usize) >= lib.vertices.len() {
-                    return Vec::new();
-                }
-                let key = ((abs_v as u32) << 1) | u32::from(is_glass);
-                let local = *remap.entry(key).or_insert_with(|| {
-                    let av = lib.vertices[abs_v as usize];
-                    let mat_i = (av.tag & 0xffff) as usize;
-                    let mat = lib.materials.get(mat_i);
-                    let mut rgb = [180u8, 180, 180];
-                    let mut vtag = if is_glass { RT_DYN_VTAG_GLASS } else { RT_DYN_VTAG_OPAQUE };
-                    if let Some(mat) = mat {
-                        if (mat.flags & (eo_agents::M_HEAD | eo_agents::M_DRL)) != 0 {
-                            rgb = [240, 240, 232];
-                            vtag = RT_DYN_VTAG_HEADLIGHT;
-                        } else if (mat.flags & (eo_agents::M_TAIL | eo_agents::M_BRAKE)) != 0 {
-                            rgb = [190, 24, 18];
-                            vtag = RT_DYN_VTAG_TAILLIGHT;
-                        } else if is_glass || (mat.flags & eo_agents::F_GLASS) != 0 {
-                            rgb = [45, 58, 72];
-                            vtag = RT_DYN_VTAG_GLASS;
-                        } else if (mat.flags & eo_agents::M_PAINT) != 0 {
-                            rgb = [255, 255, 255];
-                            vtag = RT_DYN_VTAG_VEHICLE_PAINT;
-                        } else {
-                            rgb = [lin_to_srgb_u8(mat.base[0]), lin_to_srgb_u8(mat.base[1]), lin_to_srgb_u8(mat.base[2])];
-                            if surface_lighting {
-                                vtag = crate::rt_scene::opaque_material_tag(mat.params[0], mat.params[1]);
-                            }
-                        }
+        for component in 0usize..if rail_car { 5 } else { 1 } {
+            let group = component.checked_sub(1usize);
+            let mut remap: HashMap<u32, u32> = HashMap::new();
+            let mut verts: Vec<Vertex> = Vec::new();
+            let mut push_range = |first: u32, count: u32, is_glass: bool| -> Vec<u32> {
+                let f = first as usize;
+                let c = (count / 3 * 3) as usize;
+                let Some(slice) = lib.indices.get(f..f + c) else { return Vec::new() };
+                let mut out = Vec::with_capacity(c);
+                for tri in slice.chunks_exact(3) {
+                    if rail_car {
+                        let Some(v) = lib.vertices.get((gm.base_vertex + tri[0] as i32) as usize) else { return Vec::new() };
+                        if rail_door_group(v) != group { continue; }
                     }
-                    let idx = verts.len() as u32;
-                    verts.push(Vertex {
-                        pos: av.pos,
-                        normal: u32::from_le_bytes(av.normal.map(|b| b as u8)),
-                        color: u32::from_le_bytes([rgb[0], rgb[1], rgb[2], vtag]),
-                    });
-                    idx
-                });
-                out.push(local);
+                    for &raw in tri {
+                        let abs_v = gm.base_vertex + raw as i32;
+                        if abs_v < 0 || (abs_v as usize) >= lib.vertices.len() {
+                            return Vec::new();
+                        }
+                        let key = ((abs_v as u32) << 1) | u32::from(is_glass);
+                        let local = *remap.entry(key).or_insert_with(|| {
+                            let av = lib.vertices[abs_v as usize];
+                            let mat_i = (av.tag & 0xffff) as usize;
+                            let mat = lib.materials.get(mat_i);
+                            let mut rgb = [180u8, 180, 180];
+                            let mut vtag = if is_glass { RT_DYN_VTAG_GLASS } else { RT_DYN_VTAG_OPAQUE };
+                            if let Some(mat) = mat {
+                                if (mat.flags & (eo_agents::M_HEAD | eo_agents::M_DRL)) != 0 {
+                                    rgb = [240, 240, 232];
+                                    vtag = RT_DYN_VTAG_HEADLIGHT;
+                                } else if (mat.flags & (eo_agents::M_TAIL | eo_agents::M_BRAKE)) != 0 {
+                                    rgb = [190, 24, 18];
+                                    vtag = RT_DYN_VTAG_TAILLIGHT;
+                                } else if is_glass || (mat.flags & eo_agents::F_GLASS) != 0 {
+                                    rgb = [45, 58, 72];
+                                    vtag = RT_DYN_VTAG_GLASS;
+                                } else if !rail_car && (mat.flags & eo_agents::M_PAINT) != 0 {
+                                    rgb = [255, 255, 255];
+                                    vtag = RT_DYN_VTAG_VEHICLE_PAINT;
+                                } else {
+                                    rgb = [lin_to_srgb_u8(mat.base[0]), lin_to_srgb_u8(mat.base[1]), lin_to_srgb_u8(mat.base[2])];
+                                    if surface_lighting {
+                                        vtag = crate::rt_scene::opaque_material_tag(mat.params[0], mat.params[1]);
+                                    }
+                                }
+                            }
+                            let idx = verts.len() as u32;
+                            verts.push(Vertex {
+                                pos: av.pos,
+                                normal: u32::from_le_bytes(av.normal.map(|b| b as u8)),
+                                color: u32::from_le_bytes([rgb[0], rgb[1], rgb[2], vtag]),
+                            });
+                            idx
+                        });
+                        out.push(local);
+                    }
+                }
+                out
+            };
+            let op_idx = push_range(gm.first_index, gm.index_count, false);
+            let gl_idx = push_range(gm.glass_first, gm.glass_count, true);
+            let mut parts = Vec::new();
+            if op_idx.len() >= 3 {
+                parts.push((op_idx, RT_DYN_PART_OPAQUE));
             }
-            out
-        };
-        let op_idx = push_range(gm.first_index, gm.index_count, false);
-        let gl_idx = push_range(gm.glass_first, gm.glass_count, true);
-        let mut parts = Vec::new();
-        if op_idx.len() >= 3 {
-            parts.push((op_idx, RT_DYN_PART_OPAQUE));
-        }
-        if gl_idx.len() >= 3 {
-            parts.push((gl_idx, RT_DYN_PART_GLASS));
-        }
-        if !parts.is_empty() && !verts.is_empty() {
-            is_vehicle[model_id] = true;
-            models.push(RtDynModel { model_id: mid, vertices: verts, parts, radius: m.radius.max(1.5) });
+            if gl_idx.len() >= 3 {
+                parts.push((gl_idx, RT_DYN_PART_GLASS));
+            }
+            if !parts.is_empty() && !verts.is_empty() {
+                let id = if let Some(group) = group {
+                    let id = (lib.models.len() + 4 * model_id + group) as u32;
+                    doors[model_id].as_mut().unwrap()[group] = Some(id);
+                    id
+                } else {
+                    is_vehicle[model_id] = true;
+                    mid
+                };
+                models.push(RtDynModel { model_id: id, vertices: verts, parts, radius: m.radius.max(1.5) });
+            }
         }
     }
-    if models.is_empty() { (None, is_vehicle) } else { (Some(RtDynLibrary { models }), is_vehicle) }
+    if models.is_empty() { (None, is_vehicle, doors) } else { (Some(RtDynLibrary { models }), is_vehicle, doors) }
 }
 
 /// Pick one of the 5 quantized RT pedestrian poses (`RT_PERSON_POSE_*`) from a live agent's
@@ -2413,7 +2456,7 @@ impl AgentsGpu {
         };
         let vbuf = init("agent-vertices", vertex_bytes, U::VERTEX | U::STORAGE | blas_input);
         let ibuf = init("agent-indices", bytemuck::cast_slice(&lib.indices), U::INDEX | U::STORAGE | blas_input);
-        let (rt_lib, rt_vehicle_models) = if rt_on { build_vehicle_rt_library(lib) } else { (None, Vec::new()) };
+        let (rt_lib, rt_vehicle_models, rt_rail_doors) = if rt_on { build_vehicle_rt_library(lib) } else { (None, Vec::new(), Vec::new()) };
         let (rt_person_lib, rt_person_models) = if rt_on { build_person_rt_library(lib) } else { (None, Vec::new()) };
         let rt_walk_styles = if lib.meta.motion.styled() { lib.meta.motion.styles.len() as u32 } else { 0 };
         let rt_sit_ranges = if rt_on { extract_sit_clip_ranges(lib) } else { Vec::new() };
@@ -3187,10 +3230,14 @@ impl AgentsGpu {
                 })
             }
         };
+        let require_full = std::env::var("EO_REQUIRE_FULL_AGENT_PIPELINES").as_deref() == Ok("1");
         let mut compact = std::env::var("EO_COMPACT_AGENT_PIPELINES").as_deref() == Ok("1");
+        anyhow::ensure!(!require_full || !compact, "full agent pipeline required but compact pipeline requested");
+        let mut compact_pipeline = compact.then_some("requested by EO_COMPACT_AGENT_PIPELINES");
         let draws = match build_draws(compact, true) {
-            Err(e) if !compact && e.to_string().contains("XPC_ERROR_CONNECTION_INTERRUPTED") => {
+            Err(e) if !require_full && !compact && e.to_string().contains("XPC_ERROR_CONNECTION_INTERRUPTED") => {
                 compact = true;
+                compact_pipeline = Some("Metal interrupted full agent pipeline compilation");
                 eprintln!("gpu: Metal interrupted agent pipeline compilation, retrying with compact agent lighting");
                 build_draws(true, true)?
             }
@@ -3402,8 +3449,11 @@ impl AgentsGpu {
             timing: Mutex::new(None),
             casters,
             dents,
+            compact_pipeline,
+            has_rail,
             rt_lib,
             rt_vehicle_models,
+            rt_rail_doors,
             rt_vehicles: Mutex::new(Vec::new()),
             rt_person_lib,
             rt_person_models,
@@ -3495,6 +3545,28 @@ impl AgentsGpu {
     pub fn rt_skin_candidates(&self, out: &mut Vec<crate::rt_match::SkinCand>) {
         out.clear();
         out.extend_from_slice(&self.rt_skin_cands.lock().unwrap());
+    }
+
+    /// Why the agent draw pipeline was reduced, if it was.
+    pub fn compact_pipeline_reason(&self) -> Option<&'static str> {
+        self.compact_pipeline
+    }
+
+    /// Whether the full rail reflection shader was compiled for this library.
+    pub fn rail_reflection_shader(&self) -> bool {
+        self.has_rail && self.compact_pipeline.is_none()
+    }
+
+    /// Whether the scene registered all parts of a model's traced geometry.
+    pub fn model_ray_tracing(&self, scene: &crate::rt_scene::RtScene, model: u32) -> bool {
+        use crate::rt_scene::{RT_DYN_KIND_PERSON, RT_DYN_KIND_VEHICLE, RT_PERSON_POSE_IDLE, person_rt_model_id};
+        if self.rt_vehicle_models.get(model as usize).copied().unwrap_or(false) {
+            let leaves = self.rt_rail_doors.get(model as usize).copied().flatten().unwrap_or([None; 4]);
+            return std::iter::once(model).chain(leaves.into_iter().flatten())
+                .all(|id| scene.dynamic_model_registered(RT_DYN_KIND_VEHICLE, id));
+        }
+        self.rt_person_models.get(model as usize).copied().unwrap_or(false)
+            && scene.dynamic_model_registered(RT_DYN_KIND_PERSON, person_rt_model_id(model, RT_PERSON_POSE_IDLE))
     }
 
     /// Cooked dynamic RT vehicle models for `RtScene::set_agent_library` (`None` when RT is off).
@@ -3693,20 +3765,38 @@ impl AgentsGpu {
                     continue;
                 }
                 if has_v && self.rt_vehicle_models.get(a.model as usize).copied().unwrap_or(false) {
+                    let rail_doors = self.rt_rail_doors.get(a.model as usize).and_then(Option::as_ref);
+                    let rail = rail_doors.is_some();
                     let mut rt_flags = a.flags;
+                    if rail && a.anim > 0. {
+                        rt_flags |= eo_agents::AGENT_IN_BORE;
+                    }
                     // Normalize kerb-parked cars (`flags == FLAG_STOPPED && speed == 0 && anim == 0`) to `FLAG_PARKED`
                     // matching `agents_draw.wgsl::ag_sig_parked` so parked vehicles never glow lamps in RT.
-                    if (a.flags & FLAG_PARKED) != 0 || ((a.flags & !eo_agents::AGENT_IN_BORE) == FLAG_STOPPED && a.speed == 0.0 && a.anim == 0.0) {
+                    if !rail && ((a.flags & FLAG_PARKED) != 0 || ((a.flags & !eo_agents::AGENT_IN_BORE) == FLAG_STOPPED && a.speed == 0.0 && a.anim == 0.0)) {
                         rt_flags |= FLAG_PARKED;
                     }
-                    rt_v.push(crate::rt_scene::RtAgentInstance {
+                    let instance = crate::rt_scene::RtAgentInstance {
                         pos: a.pos,
                         rot: a.rot,
                         scale: a.scale,
                         model: a.model,
-                        color: a.color,
+                        color: if rail { 0xffffffff } else { a.color },
                         flags: rt_flags,
-                    });
+                    };
+                    rt_v.push(instance);
+                    if let Some(doors) = rail_doors {
+                        let rotation = glam::Quat::from_array(a.rot);
+                        for (group, model) in doors.iter().copied().enumerate() {
+                            let Some(model) = model else { continue };
+                            let offset = rotation * rail_door_offset(group, a.clip_phase) * a.scale;
+                            rt_v.push(crate::rt_scene::RtAgentInstance {
+                                model,
+                                pos: (glam::Vec3::from(a.pos) + offset).to_array(),
+                                ..instance
+                            });
+                        }
+                    }
                 } else if has_p && self.rt_person_models.get(a.model as usize).copied().unwrap_or(false) {
                     let pose = select_person_rt_pose_with(a.speed, a.anim, a.clip, a.clip_phase, self.rt_walk_styles, &self.rt_sit_ranges);
                     rt_p.push(crate::rt_scene::RtPersonInstance {
@@ -5533,6 +5623,38 @@ mod tests {
     }
 
     #[test]
+    fn rail_rolling_stock_inherits_traced_geometry_and_door_pose() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut lib = eo_agents::library::Library::default();
+        let fleets = eo_agents::rail::install(&mut lib, &root, None, false).unwrap();
+        let (rt, enrolled, doors) = super::build_vehicle_rt_library(&lib);
+        let rt = rt.unwrap();
+        for fleet in fleets {
+            assert!(!enrolled[fleet.hall as usize]);
+            for id in [fleet.cab, fleet.coach] {
+                assert!(enrolled[id as usize]);
+                let leaves = doors[id as usize].unwrap();
+                assert!(leaves.iter().all(Option::is_some));
+                let ids = std::iter::once(id).chain(leaves.into_iter().flatten());
+                let triangles: usize = ids.map(|part| {
+                    rt.models.iter().find(|model| model.model_id == part).unwrap()
+                        .parts.iter().map(|(indices, _)| indices.len()).sum::<usize>()
+                }).sum();
+                let mesh = &lib.meshes[lib.models[id as usize].meshes[1] as usize];
+                assert_eq!(triangles, (mesh.index_count + mesh.glass_count) as usize);
+            }
+        }
+        use glam::Vec3;
+        assert_eq!(super::rail_door_offset(0, 0.), Vec3::ZERO);
+        assert_eq!(super::rail_door_offset(0, 1.), Vec3::ZERO);
+        assert_eq!(super::rail_door_offset(2, -1.), Vec3::ZERO);
+        assert_eq!(super::rail_door_offset(0, -1.), Vec3::new(-0.064, 0., 0.68));
+        assert_eq!(super::rail_door_offset(3, 1.), Vec3::new(0.064, 0., -0.68));
+        assert!(super::rail_door_offset(2, 0.5).z > 0.);
+        assert!(super::rail_door_offset(2, 0.5).z < 0.68);
+    }
+
+    #[test]
     fn rt_vehicle_library_excludes_handheld_props_and_dog() {
         use eo_agents::{AgentMaterial, AgentVertex, CLASS_VEHICLE, GpuMesh, GpuModel, NO_MESH};
         let mut lib = eo_agents::library::Library::default();
@@ -5549,7 +5671,7 @@ mod tests {
         lib.meta.handheld_prop_models = vec![1];
         lib.meta.dog_model = Some(2);
 
-        let (rt_lib, mask) = super::build_vehicle_rt_library(&lib);
+        let (rt_lib, mask, _) = super::build_vehicle_rt_library(&lib);
         assert_eq!(mask, vec![true, false, false]);
         let rt_lib = rt_lib.expect("vehicle RT library");
         assert_eq!(rt_lib.models.len(), 1);

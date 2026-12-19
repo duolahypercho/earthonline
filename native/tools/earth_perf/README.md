@@ -254,6 +254,25 @@ revision in this edit.
 {"revision":"launch-0","request":"evening-1","changes":{"hour":18.5,"weather":"clear","panel":"Lighting"}}
 ```
 
+Inspect `earth_features.rendering` before a visual capture. It includes the
+configured renderer booleans, their live or launch controls, the selected
+shader specialization, the actually attached ray-traced passes and the
+agent pipeline's compact fallback reason. `earth_status.rendering` also
+reports the attached passes and agent pipeline. The configured state alone
+cannot show whether a shader or GPU resource supports an effect.
+
+Rail lighting and finish are in the live flag list, so
+`{"flags":{"action":"on","prefix":"rail"}}` enables both through `earth_apply`.
+The rendering options marked `launch` can be applied with `earth_restart`,
+for example `{"render_flags":{"lighting.rt_gi":true},"require_full":true}`
+when that field appears in the report. Application-level controls such as
+`rail-cabin` also appear under `rendering.launch_switches`; their report records the
+requested launch argument while resolved feature state depends on the scene.
+The supervisor restores the scene and
+reports the configuration result in `earth_status.rendering_change`.
+`require_full` refuses the compact agent pipeline, including a Metal
+compilation fallback.
+
 The live boolean flags (`earth_features.boolean`) also have one controller:
 set `changes.flags` to `"on"`, `"off"` or `"toggle"` to act on all of them,
 or to `{"action":"toggle","prefix":"cloud"}` to act on the matching names.

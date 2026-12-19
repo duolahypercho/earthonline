@@ -108,6 +108,18 @@ pub fn registry_names() -> Vec<String> {
     names
 }
 
+/// Readable on/off pairs accepted by the real interactive-play parser.
+pub fn play_switch_pairs() -> std::collections::BTreeSet<(String, String)> {
+    let registry: Value = serde_json::from_str(REGISTRY_JSON).unwrap_or(Value::Null);
+    registry["switches"].as_array().into_iter().flatten().filter_map(|row| {
+        let on = row["on"].as_str()?;
+        let off = row["off"].as_str()?;
+        let accepted = |flag: &str| row["parser"][flag]["play"] == "accepted";
+        (row["read"] == true && accepted(on) && accepted(off))
+            .then(|| (on.to_owned(), off.to_owned()))
+    }).collect()
+}
+
 /// The registry's names whose row's census status is `status` (`accepted_unread`, `refused`).
 fn registry_names_with_status(status: &str) -> Vec<String> {
     let v: Value = serde_json::from_str(REGISTRY_JSON).unwrap_or(Value::Null);

@@ -17,6 +17,11 @@ pub use passenger_map::station_pixel;
 /// the road vehicle material and traffic budgets in agents_types.wgsl.
 pub const RAIL: u32 = 0x5241494c;
 pub const CAR: u32 = 1;
+
+/// A rigid rolling-stock body, distinguished from the fitted rail modules.
+pub fn is_rolling_stock(model: &crate::GpuModel) -> bool {
+    model.skeleton == RAIL && model.pad[0] == CAR
+}
 pub const MODULE: u32 = 2;
 pub const SIGN: u32 = 3;
 pub const ENTRANCE: u32 = 4;
@@ -516,8 +521,12 @@ pub fn install(
             },
         }
     });
-    for model in &mut set.models {
+    for (i, model) in set.models.iter_mut().enumerate() {
         model.skeleton = RAIL;
+        let id = base + i as u32;
+        if models.iter().any(|fleet| fleet.cab == id || fleet.coach == id) {
+            model.pad[0] = CAR;
+        }
         for i in &mut model.meshes {
             *i += lib.meshes.len() as u32;
         }

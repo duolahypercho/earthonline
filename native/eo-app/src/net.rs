@@ -755,7 +755,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
     {
         a.studio_cars = true;
     }
-    crate::flags::resolve_cli(raw, &mut a.look.sky);
+    crate::flags::resolve_cli(raw, &mut a.look);
     o.weather_physics = a.look.sky.weather_fx;
     Ok((a, o))
 }

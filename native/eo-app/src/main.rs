@@ -2280,7 +2280,7 @@ Display, world, capture, streaming & hardware:\n\
     eo_render::agents::set_people_depth_contact(people_depth_contact_from_args(raw));
     eo_agents::motion::set_player_stance(player_stance_from_args(raw));
     if a.game.vehicle_materials { a.look.car_materials = 1; }
-    flags::resolve_cli(raw, &mut a.look.sky);
+    flags::resolve_cli(raw, &mut a.look);
     Ok(a)
 }
 

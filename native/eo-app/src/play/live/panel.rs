@@ -271,7 +271,7 @@ impl Session {
         true
     }
 
-    pub(super) fn pointer_actions(&mut self, look: &LookGpu, position: [f32; 3]) {
+    pub(super) fn pointer_actions(&mut self, look: &mut LookGpu, position: [f32; 3]) {
         while let Some(action) = self.drawer.pointer.pop_front() {
             let res = match action {
                 PointerAction::Nav(d) => self.navigate(
@@ -340,7 +340,7 @@ impl Session {
     pub(super) fn navigate(
         &mut self,
         key: KeyCode,
-        look: &LookGpu,
+        look: &mut LookGpu,
         position: [f32; 3],
     ) -> Result<()> {
         use KeyCode::*;

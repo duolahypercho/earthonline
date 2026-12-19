@@ -172,19 +172,21 @@ impl Object {
 }
 
 fn sky_fields(look: &LookGpu) -> Patch {
-    let sky = look.sky.options();
+    let mut options = look.options;
+    options.sky = look.sky.options();
     let mut fields = Patch::from([
         ("hour".into(), json!(look.time_of_day())),
-        ("weather".into(), json!(weather_label(sky.weather))),
+        ("weather".into(), json!(weather_label(options.sky.weather))),
     ]);
     for spec in crate::flags::SPECS {
-        fields.insert(spec.name.into(), json!((spec.get)(&sky)));
+        fields.insert(spec.name.into(), json!((spec.get)(&options)));
     }
     fields
 }
 
-pub fn send(look: &LookGpu, patch: &Patch) {
-    let mut sky = look.sky.options();
+pub fn send(look: &mut LookGpu, patch: &Patch) {
+    let mut options = look.options;
+    options.sky = look.sky.options();
     let mut changed = false;
     for (k, v) in patch {
         match k.as_str() {
@@ -193,7 +195,7 @@ pub fn send(look: &LookGpu, patch: &Patch) {
                 continue;
             }
             "weather" => {
-                sky.weather = WEATHER_CYCLE
+                options.sky.weather = WEATHER_CYCLE
                     .iter()
                     .copied()
                     .find(|w| weather_label(*w) == v)
@@ -204,13 +206,14 @@ pub fn send(look: &LookGpu, patch: &Patch) {
                     continue;
                 };
                 let spec = &crate::flags::SPECS[i];
-                (spec.set)(&mut sky, v.as_bool().unwrap());
+                (spec.set)(&mut options, v.as_bool().unwrap());
             }
         }
         changed = true;
     }
     if changed {
-        look.set_sky_options(sky);
+        look.options = options;
+        look.set_sky_options(options.sky);
     }
 }
 

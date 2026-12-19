@@ -2311,6 +2311,11 @@ impl RtScene {
         }
     }
 
+    /// Whether a dynamic geometry model has a slot in the traced scene.
+    pub fn dynamic_model_registered(&self, kind: u32, model: u32) -> bool {
+        self.state.lock().unwrap().dyn_models.contains_key(&(kind, model))
+    }
+
     fn register_dyn_library(&self, kind: u32, lib: RtDynLibrary) {
         let mut st = self.state.lock().unwrap();
         let mut added = 0usize;

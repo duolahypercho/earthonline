@@ -1793,7 +1793,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
     }
     if a.game.vehicle_materials { a.look.car_materials = 1; }
     o.vehicle.validated()?;
-    crate::flags::resolve_cli(raw, &mut a.look.sky);
+    crate::flags::resolve_cli(raw, &mut a.look);
     Ok((a, o, g))
 }
 
@@ -5641,7 +5641,7 @@ mod window {
                 // if their GPU pipelines failed to attach.
                 let available = g.renderer.agents.get().and(g.agents.lib.as_deref());
                 let temporary_view = fly_on || self.ride.active || self.car_access.boarding.is_some();
-                live.begin(&g.renderer, &mut cam, &self.cw, &self.player, &mut g.audio, available,
+                live.begin(&mut g.renderer, &mut cam, &self.cw, &self.player, &mut g.audio, available,
                     photo_on || self.paused, self.first_person, temporary_view);
                 live.transfer(&mut self.player, &mut self.cw, &mut g.visual, &mut self.first_person);
                 live.upload(&g.renderer.look, &g.ctx.queue);
