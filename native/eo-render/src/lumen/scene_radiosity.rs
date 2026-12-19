@@ -1,9 +1,9 @@
 //! Earth host bindings for the isolated hardware radiosity option. The
 //! projection and lighting kernels share the surface cache allocation.
+use crate::rt_gi::LUMEN_RADIOSITY_SWITCHES;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-pub const LUMEN_RADIOSITY_SWITCHES: [&str; 2] = ["--lumen-radiosity", "--no-lumen-radiosity"];
 static EXPLICIT: AtomicU8 = AtomicU8::new(0);
 thread_local! { static SCOPED: Cell<Option<bool>> = const { Cell::new(None) }; }
 

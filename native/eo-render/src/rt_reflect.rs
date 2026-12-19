@@ -19,7 +19,10 @@
 
 #[path = "lumen/reflection.rs"]
 mod reflection;
-pub use reflection::{LUMEN_REFLECTION_SWITCHES,lumen_reflections_enabled,set_lumen_reflections,with_lumen_reflections};
+pub use reflection::{lumen_reflections_enabled, set_lumen_reflections, with_lumen_reflections};
+pub const LUMEN_REFLECTION_SWITCH: &str = "--lumen-reflections";
+pub const NO_LUMEN_REFLECTION_SWITCH: &str = "--no-lumen-reflections";
+pub const LUMEN_REFLECTION_SWITCHES: [&str; 2] = [LUMEN_REFLECTION_SWITCH, NO_LUMEN_REFLECTION_SWITCH];
 use crate::lighting;
 use crate::rt_gi::lumen::screen;
 use crate::rt_scene::RtScene;

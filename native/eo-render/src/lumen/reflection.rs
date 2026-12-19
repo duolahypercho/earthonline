@@ -3,7 +3,6 @@
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-pub const LUMEN_REFLECTION_SWITCHES: [&str; 2] = ["--lumen-reflections", "--no-lumen-reflections"];
 static REQUEST: AtomicBool = AtomicBool::new(false);
 thread_local! {static OVERRIDE:Cell<Option<bool>>=const{Cell::new(None)};}
 

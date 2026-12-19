@@ -33,7 +33,7 @@ use wgpu::util::DeviceExt;
 #[path = "lumen/mod.rs"]
 pub(crate) mod lumen;
 pub use lumen::scene::radiosity::{
-    LUMEN_RADIOSITY_SWITCHES, lumen_radiosity_enabled, set_lumen_radiosity, with_lumen_radiosity,
+    lumen_radiosity_enabled, set_lumen_radiosity, with_lumen_radiosity,
 };
 pub use lumen::scene::{
     LUMEN_SURFACE_CACHE_SWITCHES, lumen_surface_cache_enabled, set_lumen_surface_cache,
@@ -45,6 +45,10 @@ pub use lumen::{
     set_lumen_probe_visibility, set_lumen_screen_probes, set_lumen_screen_trace,
     with_lumen_probe_visibility, with_lumen_screen_probes, with_lumen_screen_trace,
 };
+
+pub const LUMEN_RADIOSITY_SWITCH: &str = "--lumen-radiosity";
+pub const NO_LUMEN_RADIOSITY_SWITCH: &str = "--no-lumen-radiosity";
+pub const LUMEN_RADIOSITY_SWITCHES: [&str; 2] = [LUMEN_RADIOSITY_SWITCH, NO_LUMEN_RADIOSITY_SWITCH];
 
 /// CLI switch enabling Lumen-style Screen-Trace-First + importance guidance + variance-guided denoising in RTGI.
 pub const RT_SCREEN_TRACE_SWITCH: &str = "--rt-screen-trace";
