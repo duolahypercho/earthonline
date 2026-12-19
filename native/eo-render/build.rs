@@ -40,7 +40,14 @@ fn digest(root: &Path, mut files: Vec<PathBuf>) -> u64 {
     h.finish()
 }
 
+mod cloud_lab;
+
 fn main() {
+    // A fixed-size procedural texture. Cargo caches the bake with its source.
+    println!("cargo:rerun-if-changed=cloud_lab.rs");
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    std::fs::write(out.join("cumulus.r8"), cloud_lab::cumulus(18)).expect("write Cloud Lab field");
+
     println!("cargo:rustc-check-cfg=cfg(eo_resident_host)");
     println!("cargo:rerun-if-env-changed=EO_RESIDENT_HOST");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")
