@@ -57,6 +57,13 @@ pub struct DriverCabin {
 /// phone and leaves the slab a model of its own.
 pub const PHONE_SLAB_NAME: &str = "phone";
 
+#[derive(Clone, Debug)]
+pub struct WorkshopVehicle {
+    pub id: String,
+    pub paint: String,
+    pub instruments: Option<local_coupe::instruments::Instruments>,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Meta {
@@ -69,6 +76,8 @@ pub struct Meta {
     pub workshop_paint: Option<String>,
     #[serde(skip)]
     pub instruments: Option<local_coupe::instruments::Instruments>,
+    #[serde(skip)]
+    pub workshop_vehicles: BTreeMap<String, WorkshopVehicle>,
     /// Body ID, LOD and image pin. Resolve directories from the active catalogue only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vehicle_images: Vec<(String, usize, ExternalImage)>,
@@ -181,6 +190,21 @@ pub struct VehicleMasks {
 }
 
 impl Meta {
+    pub fn has_workshop(&self) -> bool {
+        self.workshop_id.is_some() || !self.workshop_vehicles.is_empty()
+    }
+
+    pub fn workshop_id_for(&self, body: &str) -> Option<&str> {
+        self.workshop_vehicles.get(body).map(|car| car.id.as_str()).or_else(|| {
+            (body == "localCoupe").then_some(self.workshop_id.as_deref()).flatten()
+        })
+    }
+
+    pub fn workshop_paint_for(&self, body: &str) -> Option<&str> {
+        self.workshop_vehicles.get(body).map(|car| car.paint.as_str()).or_else(|| {
+            (body == "localCoupe").then_some(self.workshop_paint.as_deref()).flatten()
+        })
+    }
     fn verify_vehicle_images(&self, root: &Path, js: &AgentsJs) -> Result<()> {
         for (id, lod, pin) in &self.vehicle_images {
             let source = js.vehicles.get(id).and_then(|b| b.lods.get(*lod))
@@ -274,6 +298,8 @@ pub struct CookOptions {
     /// (`vehicles::contact_shape`, read by `--car-contact`) in its model's
     /// spare words. Off: the library and its cache key are as before.
     pub car_materials: bool,
+    /// Hide named factory front wipers when the driver has an animated blade.
+    pub windshield_washer: bool,
     /// Optional shared finish assignments for vehicle meshes, including the far bodies.
     pub vehicle_materials: Option<crate::automotive::Bindings>,
     /// `--car-panels` (with `car_materials`): the paint's normals filtered taut
@@ -825,6 +851,7 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
     // an edited value re-cooks; an edit to a master's shared look (a shader constant) does not.
     h.update(format!("{:?}", crate::automotive::records::current().catalog).as_bytes());
     h.update(include_bytes!("vehicles.rs"));
+    if opts.windshield_washer { h.update(b"retractable-washer-v1"); }
     if let Some(set) = opts.vehicle_materials {
         h.update(b"vehicle-materials-v1");
         h.update(set.0);

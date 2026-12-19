@@ -16,10 +16,28 @@ pub enum VehicleModel {
     EmeraldLuxe = 5,
     MetroSport = 6,
     // Offline only. Deliberately absent from from_code and the network CLI.
+    Arcline35 = 252,
+    GinkgoGt = 253,
+    EstateWagon = 254,
     LocalCoupe = 255,
 }
 
 impl VehicleModel {
+    pub const PRIVATE_GARAGE: [Self; 4] = [Self::Arcline35, Self::GinkgoGt, Self::EstateWagon, Self::LocalCoupe];
+
+    pub fn is_private(self) -> bool {
+        Self::PRIVATE_GARAGE.contains(&self)
+    }
+
+    pub fn private_name(self) -> Option<&'static str> {
+        match self {
+            Self::Arcline35 => Some("Arcline 35"),
+            Self::GinkgoGt => Some("Ginkgo GT"),
+            Self::EstateWagon => Some("Estate Wagon"),
+            Self::LocalCoupe => Some("Sports Coupe"),
+            _ => None,
+        }
+    }
     pub fn from_code(code: u8) -> Option<Self> {
         match code {
             0 => Some(Self::CatalogueSedan),
@@ -39,6 +57,9 @@ impl VehicleModel {
             Self::DeliveryVan => "deliveryVan",
             Self::EmeraldLuxe => "sedanLuxe",
             Self::MetroSport => "compactHatchSport",
+            Self::Arcline35 => "arcline-35",
+            Self::GinkgoGt => "ginkgo-gt",
+            Self::EstateWagon => "estate-wagon",
             Self::LocalCoupe => "localCoupe",
         }
     }
@@ -69,7 +90,8 @@ impl VehicleConfig {
             VehicleModel::CatalogueSedan => 0,
             VehicleModel::Hatchback | VehicleModel::MetroSport => 400,
             VehicleModel::Sedan | VehicleModel::EmeraldLuxe => 450,
-            VehicleModel::LocalCoupe => 400,
+            VehicleModel::LocalCoupe | VehicleModel::Arcline35 | VehicleModel::GinkgoGt => 400,
+            VehicleModel::EstateWagon => 450,
             VehicleModel::DeliveryVan => 1500,
         };
         ensure!(
@@ -84,10 +106,10 @@ impl VehicleConfig {
         let reference = match self.model {
             VehicleModel::CatalogueSedan => return s,
             // The Luxe rig shares the sedan's axle centres, tracks and tyre radius.
-            VehicleModel::Sedan | VehicleModel::EmeraldLuxe => &SEDAN,
+            VehicleModel::Sedan | VehicleModel::EmeraldLuxe | VehicleModel::EstateWagon => &SEDAN,
             VehicleModel::Hatchback | VehicleModel::MetroSport => &HATCH,
             VehicleModel::DeliveryVan => &VAN,
-            VehicleModel::LocalCoupe => &LOCAL_COUPE,
+            VehicleModel::LocalCoupe | VehicleModel::Arcline35 | VehicleModel::GinkgoGt => &LOCAL_COUPE,
         };
         let r = reference;
         s.config = self;
@@ -149,7 +171,7 @@ impl VehicleConfig {
         s.braking_scale = 1.0;
         s.tyre_friction = r.dry_tire_grip;
         s.engine_power_w = r.power_hp * 745.699872;
-        if self.model == VehicleModel::LocalCoupe {
+        if self.model.is_private() && self.model != VehicleModel::EstateWagon {
             s.suspension_stiffness = 32.0;
             s.suspension_compression = 3.3;
             s.suspension_relaxation = 4.9;

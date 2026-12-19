@@ -331,4 +331,13 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # Forward live runs while this branch predates the session router.
+    root = Path(__file__).resolve().parents[2]
+    if sys.argv[1:2] == ["run"] and (root / ".git").is_file():
+        common = subprocess.check_output(
+            ["git", "-C", str(root), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            text=True).strip()
+        driver = Path(common).parent / "native/tools/bench_ab.py"
+        if driver.with_name("engine_session.py").is_file() and driver.resolve() != Path(__file__).resolve():
+            os.execv(sys.executable, [sys.executable, "-I", str(driver), *sys.argv[1:]])
     sys.exit(main())

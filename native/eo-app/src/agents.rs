@@ -2906,7 +2906,8 @@ pub struct AgentRuntime {
     extra_people: Vec<GpuAgent>,
     pub(super) test_rows: Vec<[f32; 4]>,
     pub(super) hero_rows: Vec<[f32; 4]>,
-    workshop_pose: Option<eo_agents::library::local_coupe::instruments::Pose>,
+    workshop_poses: Vec<eo_agents::library::local_coupe::instruments::Pose>,
+    pub(crate) washer: Option<eo_agents::automotive::washer::Washer>,
     /// the parked cars near the camera (static instances, set each frame).
     pub parked: Vec<GpuAgent>,
     pub started: Instant,
@@ -3256,7 +3257,7 @@ pub(crate) struct LibraryRecipe {
     opts: AgentOpts,
     player_spec: Option<String>,
     test_character: Option<eo_agents::test_characters::Selection>,
-    coupe: Option<eo_agents::library::local_coupe::LocalCoupe>,
+    coupe: Vec<(Option<String>, eo_agents::library::local_coupe::LocalCoupe)>,
     rail_ground: Ground,
 }
 
@@ -3298,8 +3299,12 @@ impl LibraryRecipe {
             };
             if let Some(slot) = footprints { slot.set(report); }
             // Keep the private model out of traffic selection, scale reports and disk caches.
-            if let Some(coupe) = self.coupe.clone() {
-                coupe.install(&mut lib, self.cook)?;
+            for (name, coupe) in self.coupe.clone() {
+                if let Some(name) = name {
+                    coupe.install_named(&mut lib, self.cook, &name)?;
+                } else {
+                    coupe.install(&mut lib, self.cook)?;
+                }
             }
             // Attach ground shadow anchors unconditionally at library load so EVERY
             // NPC (Embarcadero SubwayLife extra_people, Golden Gate Bridge corridor
@@ -3356,7 +3361,7 @@ impl LibraryRecipe {
 /// agent atlas: specialize only this library, leaving the city's quality preset alone.
 pub(crate) fn library_features(lib: &Library) -> eo_render::look::ShaderFeatures {
     let mut features = eo_render::look::shader_features();
-    if lib.meta.workshop_id.is_some() {
+    if lib.meta.has_workshop() {
         use eo_render::brdf::PbrFeatures;
         if !lib.gltf_maps.is_empty() && !features.pbr.materials()
             && !features.pbr.has(PbrFeatures::SKIP_MAPS)
@@ -3393,15 +3398,21 @@ impl AgentRuntime {
 
     /// Start loading (library, simulation network) around `focus` = (x, z, yaw).
     pub fn start(world: &World, args: &Args, focus: [f64; 3]) -> Self {
-        Self::start_mode(world, args, focus, false, None)
+        Self::start_mode(world, args, focus, false, Vec::new())
     }
 
     pub fn start_play(world: &World, args: &Args, focus: [f64; 3], model: eo_player::vehicle::VehicleModel, coupe_textures: bool, coupe_optics: bool) -> Result<Self> {
-        let coupe = (model == eo_player::vehicle::VehicleModel::LocalCoupe)
-            .then(||eo_agents::library::local_coupe::LocalCoupe::for_play(args.game.vehicle_workshop)).transpose()?
-            .map(|c| c.with_textures(coupe_textures && !(args.game.vehicle_workshop
+        use eo_agents::library::local_coupe::LocalCoupe;
+        let configure = |c: LocalCoupe| c.with_textures(coupe_textures && !(args.game.vehicle_workshop
                     && args.look.pbr.has(eo_render::brdf::PbrFeatures::SKIP_MAPS))).with_optics(coupe_optics)
-                .with_instruments(args.game.workshop_instruments));
+                .with_instruments(args.game.workshop_instruments);
+        let coupe = if args.game.vehicle_library {
+            LocalCoupe::library()?.into_iter().map(|(name, car)| (Some(name), configure(car))).collect()
+        } else if model == eo_player::vehicle::VehicleModel::LocalCoupe {
+            vec![(None, configure(LocalCoupe::for_play(args.game.vehicle_workshop)?))]
+        } else {
+            Vec::new()
+        };
         Ok(Self::start_mode(world, args, focus, false, coupe))
     }
 
@@ -3413,10 +3424,10 @@ impl AgentRuntime {
     }
 
     pub fn start_remote(world: &World, args: &Args) -> Self {
-        Self::start_mode(world, args, [0.0; 3], true, None)
+        Self::start_mode(world, args, [0.0; 3], true, Vec::new())
     }
 
-    fn start_mode(world: &World, args: &Args, focus: [f64; 3], remote_mode: bool, coupe: Option<eo_agents::library::local_coupe::LocalCoupe>) -> Self {
+    fn start_mode(world: &World, args: &Args, focus: [f64; 3], remote_mode: bool, coupe: Vec<(Option<String>, eo_agents::library::local_coupe::LocalCoupe)>) -> Self {
         let opts = AgentOpts { on: args.agents, occupants: args.vehicle_occupants, density: args.agent_density, car_detail: args.car_detail, crowd: crowd_on(), npc: args.npc, pigeons: args.pigeons, crows: args.crows, hero_hyper: args.quality == crate::quality::Quality::Hyper };
         let ground = match &world.street {
             Some(s) => Ground::Street(s.world.clone()),
@@ -3494,7 +3505,8 @@ impl AgentRuntime {
             extra_people: vec![],
             test_rows: vec![],
             hero_rows: vec![],
-            workshop_pose: None,
+            workshop_poses: Vec::new(),
+            washer: None,
             parked: vec![], // props
             hide_near: vec![],
             hide_parked: vec![],
@@ -3562,6 +3574,7 @@ impl AgentRuntime {
                 }
             }
         }
+        rt.washer = args.game.windshield_washer.then(Default::default);
         rt.player_dna = args.player_dna.clone(); // (`--player-dna`)
         if !opts.on {
             rt.model_footprints.set(None);
@@ -3589,6 +3602,7 @@ impl AgentRuntime {
             far_body: opts.car_detail > 0,
             car_materials,
             vehicle_materials: args.game.vehicle_materials.then_some(args.game.finishes),
+            windshield_washer: args.game.windshield_washer,
             car_panels: car_materials && eo_render::agents::car_panels(),
             steady_heads: eo_agents::motion::steady_heads(),
             more_idles: eo_agents::motion::more_idles(),
@@ -4263,7 +4277,7 @@ impl AgentRuntime {
                 glam::Vec3::from_array(geom.min_xyz_m),
                 glam::Vec3::from_array(geom.max_xyz_m),
             );
-            if body == "localCoupe" && lib.meta.workshop_id.is_some() {
+            if lib.meta.workshop_id_for(&body).is_some() {
                 let m = &lib.models[model_id as usize];
                 car.fit_workshop_wheels(m.wheel, m.wheel_radius);
             }
@@ -4384,7 +4398,8 @@ impl AgentRuntime {
                 Ok(r) => {
                     self.lib_rx = None;
                     match r {
-                        Ok((lib, traffic_models, issue, trains)) => {
+                        Ok((mut lib, traffic_models, issue, trains)) => {
+                            if let Some(washer) = &mut self.washer { washer.install(&mut lib); }
                             self.trains = trains;
                             if let Some(issue) = issue {
                                 eprintln!("agents: {issue}");
@@ -4395,6 +4410,9 @@ impl AgentRuntime {
                             }
                             if let Some(id) = &lib.meta.workshop_id {
                                 eprintln!("agents: registered workshop vehicle {id}, texture maps enabled: {}", library_features(&lib).pbr.maps());
+                            }
+                            for vehicle in lib.meta.workshop_vehicles.values() {
+                                eprintln!("agents: registered workshop vehicle {}, texture maps enabled: {}", vehicle.id, library_features(&lib).pbr.maps());
                             }
                             let attached = eo_render::look::with_shader_features(library_features(&lib), || {
                                 renderer.attach_agents_with(ctx, &lib, self.opts.car_detail)
@@ -4871,7 +4889,8 @@ impl AgentRuntime {
                 st.upload_bytes = st.uploaded * std::mem::size_of::<GpuAgent>()
                     + g.upload_test_player(&ctx.queue, &self.test_rows)
                     + g.upload_hero_player(&ctx.queue, &self.hero_rows)
-                    + self.workshop_pose.as_ref().map_or(0, |pose| g.upload_instruments(&ctx.queue, pose));
+                    + self.workshop_poses.iter().map(|pose| g.upload_instruments(&ctx.queue, pose)).sum::<usize>()
+                    + self.washer.as_ref().map_or(0, |w| g.upload_washer(&ctx.queue, w));
             }
         }
         st.cpu_ms = t0.elapsed().as_secs_f64() * 1e3;
@@ -5070,7 +5089,7 @@ impl AgentRuntime {
         self.dent_extras.clear();
         self.test_rows.clear();
         self.hero_rows.clear();
-        self.workshop_pose = None;
+        self.workshop_poses.clear();
         self.player_hero_input = None;
         if let Some(lib) = &self.lib {
             let helm = (self.opts.occupants && body_visible).then(|| crate::boarding::pilot(player, cw)).flatten();
@@ -5122,15 +5141,23 @@ impl AgentRuntime {
             let feed_has_player = self.last.as_deref().is_some_and(|l| l.iter().any(|a| a.flags & eo_agents::AGENT_PLAYER != 0));
             let draw_body = body_visible && lib.test_player.is_none() && placement.is_none() && !(unified && feed_has_player);
             visual.instances_with_door(lib, player, cw, draw_body, dt, &mut self.extras, door);
+            if let Some(washer) = &mut self.washer {
+                if let eo_player::Mode::Driving(index) = player.mode { washer.select(index); }
+                washer.advance(dt, &visual.drawn_cars, &mut self.extras);
+            }
             // (`--car-damage`) the player's own cars' records: `PLAYER_KEY` and the index
             self.dent_extras.extend(visual.drawn_cars.iter().map(|&(k, i)| (eo_player::damage::PLAYER_KEY | k as u64, i, self.extras[i].model)));
-            if let Some(rig) = &lib.meta.instruments {
-                // The private player slot stays visible after the driver gets out.
+            let rigs = lib.meta.instruments.iter().map(|rig| ("localCoupe", rig)).chain(
+                lib.meta.workshop_vehicles.iter().filter_map(|(body, car)| {
+                    car.instruments.as_ref().map(|rig| (body.as_str(), rig))
+                }),
+            );
+            for (body, rig) in rigs {
                 let car = player.vehicles.iter().enumerate()
-                    .filter(|(k, car)| visual.vehicle_body(*k, car) == "localCoupe")
+                    .filter(|(k, car)| visual.vehicle_body(*k, car) == body)
                     .max_by_key(|(k, _)| player.mode == eo_player::Mode::Driving(*k));
                 if let Some((_, v)) = car {
-                    self.workshop_pose = Some(workshop_pose(rig, v, cw));
+                    self.workshop_poses.push(workshop_pose(rig, v, cw));
                 }
             }
             if !visual.hero_rows.is_empty() {
@@ -5686,7 +5713,7 @@ impl PlayerVisual {
         use eo_player::Mode;
         let pos = player.position(cw);
         let (index, car) = player.vehicles.iter().enumerate()
-            .filter(|(i, car)| self.vehicle_body(*i, car) == "localCoupe" && match player.mode {
+            .filter(|(i, car)| car.spec.config.model.is_private() && match player.mode {
                 Mode::Driving(k) => k == *i,
                 Mode::OnFoot => pos.distance(car.datum(cw)) <= 4.0,
                 _ => false,
@@ -5709,8 +5736,7 @@ pub const PLAYER_CAR_BODY: &str = "sedan";
 pub const PLAYER_CAR_PAINT: &str = "#a8332b";
 
 fn workshop_or_factory_paint(model: eo_player::vehicle::VehicleModel, lib: Option<&eo_agents::library::Library>) -> &str {
-    if model == eo_player::vehicle::VehicleModel::LocalCoupe
-        && let Some(paint) = lib.and_then(|l| l.meta.workshop_paint.as_deref())
+    if let Some(paint) = lib.and_then(|l| l.meta.workshop_paint_for(model.body()))
     {
         return paint;
     }
@@ -5859,7 +5885,7 @@ pub fn fit_player_vehicles_with_lib(
             let min = glam::Vec3::from_array(geom.min_xyz_m);
             let max = glam::Vec3::from_array(geom.max_xyz_m);
             if car.fit_chassis_bounds(cw, min, max) {
-                if body == "localCoupe" && lib.meta.workshop_id.is_some() {
+                if lib.meta.workshop_id_for(&body).is_some() {
                     let m = &lib.models[model as usize];
                     car.fit_workshop_wheels(m.wheel, m.wheel_radius);
                 }
@@ -6291,11 +6317,11 @@ impl PlayerVisual {
             };
             let braking = v.controls.brake > 0.0 || v.controls.handbrake;
             let model = v.spec.config.model;
-            self.bind_garage_car(player, k, lib.meta.workshop_id.as_deref());
+            self.bind_garage_car(player, k, lib.meta.workshop_id_for(model.body()));
             let (body, paint) = self.vehicle_overrides.get(k).and_then(|o| o.as_ref())
                 .map_or((model.body(), workshop_or_factory_paint(model, Some(lib))), |(b, p)| (b.as_str(), p.as_str()));
             if let Some(mut c) = eo_agents::feed::player_car(lib, body, [datum.x, datum.y, datum.z], [rot.x, rot.y, rot.z, rot.w], self.spins[k], steer, speed, braking, paint) {
-                if body == "localCoupe" && let Some(panels) = self.coupe_panels.get_mut(k) {
+                if model.is_private() && let Some(panels) = self.coupe_panels.get_mut(k) {
                     c.clip = panels.step(coupe_moving(v, cw), dt);
                 }
                 self.paint.apply_vehicle(k, &mut c);
@@ -6776,7 +6802,8 @@ mod tests {
             extra_people: vec![],
             test_rows: vec![],
             hero_rows: vec![],
-            workshop_pose: None,
+            workshop_poses: Vec::new(),
+            washer: None,
             parked: vec![],
             hide_near: vec![],
             hide_parked: vec![],
@@ -6969,7 +6996,7 @@ mod tests {
         LocalCoupe::for_play(true).unwrap().with_instruments(true).install(&mut lib, CookOptions {
             vehicle_poses: false, car_materials: true, vehicle_materials: Some(Default::default()), ..Default::default()
         }).unwrap();
-        assert!(lib.meta.workshop_id.is_some(), "fell back to the old car");
+        assert!(lib.meta.has_workshop(), "fell back to the old car");
         assert!(lib.meta.driver_cabins.contains_key(&lib.model("localCoupe").unwrap()));
         let rig = lib.meta.instruments.as_ref().expect("expected an instrumented test vehicle");
         let model = &lib.models[lib.model("localCoupe").unwrap() as usize];

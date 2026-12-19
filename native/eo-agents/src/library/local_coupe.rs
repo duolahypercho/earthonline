@@ -9,6 +9,11 @@ pub const SET: Set = Set {
     dir: "local-coupe",
 };
 
+pub const VEHICLE_LIBRARY: Set = Set {
+    env: "EO_VEHICLE_LIBRARY_ROOT",
+    dir: "vehicles",
+};
+
 mod optics;
 pub mod workshop;
 pub mod instruments;
@@ -176,6 +181,17 @@ fn maps(g: &gltf::Gltf) -> Result<[Vec<u8>; 3]> {
 }
 
 impl LocalCoupe {
+    pub fn library() -> Result<Vec<(String, Self)>> {
+        let root = VEHICLE_LIBRARY.root().context("private vehicle library is missing")?;
+        let mut cars = vec![("localCoupe".into(), Self::read(&root.join("sports-coupe"))?)];
+        for id in ["arcline-35", "ginkgo-gt", "estate-wagon"] {
+            let car = workshop::read(&root.join(id))?;
+            ensure!(car.workshop.as_deref() == Some(id), "unexpected workshop ID in {id}");
+            cars.push((id.into(), car));
+        }
+        Ok(cars)
+    }
+
     pub fn for_play(workshop: bool) -> Result<Self> {
         if workshop && let Some(root) = workshop::WORKSHOP.root() && root.join("active.json").is_file() {
             match workshop::read(&root) {
@@ -242,6 +258,11 @@ impl LocalCoupe {
     }
 
     fn install_checked(self, lib: &mut Library, opts: CookOptions) -> Result<()> {
+        self.install_named(lib, opts, "localCoupe")
+    }
+
+    pub fn install_named(self, lib: &mut Library, opts: CookOptions, name: &str) -> Result<()> {
+        ensure!(lib.model(name).is_none(), "duplicate vehicle {name}");
         let lamps = LampColours::from_js(&crate::catalog::AgentsJs::load()?);
         let g = gltf::Gltf::from_slice(&self.bytes)?;
         let custom = self.workshop.is_some();
@@ -340,23 +361,27 @@ impl LocalCoupe {
         // A workshop cockpit needs the seat anchor even with animated entry disabled.
         let vehicle_opts = CookOptions { vehicle_poses: custom || opts.vehicle_poses, ..opts };
         let fleet_meshes = b.lib.meshes.len();
-        b.vehicle("localCoupe", &levels, length, radius, vehicle_opts, true);
-        if custom {
-            workshop::group_vehicle_meshes(&mut b.lib, fleet_meshes);
-        }
-        b.lib.meta.workshop_id = self.workshop;
-        b.lib.meta.workshop_paint = paint;
-        if let Some(rig) = rig {
+        b.vehicle(name, &levels, length, radius, vehicle_opts, true);
+        workshop::group_vehicle_meshes(&mut b.lib, fleet_meshes);
+        if rig.is_some() {
             // The nine live matrices immediately precede the opening panel clips.
             for _ in 0..9 {
                 b.lib.bones.extend_from_slice(&glam::Mat4::IDENTITY.to_cols_array_2d()[..3]);
             }
-            b.lib.meta.instruments = Some(rig);
+        }
+        if name == "localCoupe" {
+            b.lib.meta.workshop_id = self.workshop;
+            b.lib.meta.workshop_paint = paint;
+            b.lib.meta.instruments = rig;
+        } else if let (Some(id), Some(paint)) = (self.workshop, paint) {
+            b.lib.meta.workshop_vehicles.insert(name.into(), super::WorkshopVehicle { id, paint, instruments: rig });
         }
         let model = b.lib.models.last_mut().unwrap();
         model.skeleton = (b.lib.bones.len() / 3) as u32;
         b.lib.bones.extend(panels.rows);
-        b.lib.coupe_maps = maps;
+        if !custom {
+            b.lib.coupe_maps = maps;
+        }
         if !b.lib.hero_extra.is_empty() {
             b.lib.hero_extra.resize(
                 b.lib.vertices.len(),

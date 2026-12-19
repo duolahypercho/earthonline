@@ -409,7 +409,7 @@ impl Vehicle {
                 // braking while moving. Rear lock still allows a handbrake turn.
                 if i >= 2 {
                     brake_imp += grip_x;
-                } else if s.config.model == super::VehicleModel::LocalCoupe {
+                } else if s.config.model.is_private() && s.config.model != super::VehicleModel::EstateWagon {
                     brake_imp = brake_imp.max(0.23 * grip_x);
                 }
             }
