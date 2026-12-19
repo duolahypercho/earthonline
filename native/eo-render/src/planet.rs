@@ -109,8 +109,8 @@ impl Scene {
                     part.first_index as usize..(part.first_index + part.index_count) as usize;
                 for &idx in &m.indices[range] {
                     let i = idx as usize;
-                    let pos = origin + transform * Vec3::from_array(m.positions[i]).as_dvec3();
-                    let normal = transform * eo_assets::glb::unpack_normal(m.normals[i]).as_dvec3();
+                    let pos = origin + transform * Vec3::from_array(exterior.positions()[i]).as_dvec3();
+                    let normal = transform * eo_assets::glb::unpack_normal(exterior.normals()[i]).as_dvec3();
                     scene.indices.push(scene.vertices.len() as u32);
                     scene.vertices.push(Vertex {
                         pos: pos.as_vec3().to_array(),

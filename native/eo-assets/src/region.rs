@@ -1,6 +1,8 @@
 //! Local, versioned references to verified exterior assets. A region may
 //! span arbitrary faces. Coordinates, never file order, determine ownership.
 //! Do not open paths or URLs from an authored package.
+mod foundation;
+pub use foundation::foundation_height;
 use crate::{
     cache,
     glb::CookedModel,
@@ -104,6 +106,7 @@ pub struct Package {
 pub struct Exterior {
     pub placement: Placement,
     pub model: Arc<CookedModel>,
+    foundation: Option<Arc<foundation::Foundation>>,
     // None retains the v1 and original v2 all-triangles collision contract.
     pub collision: Option<Arc<GeneratedCollision>>,
 }
@@ -338,6 +341,7 @@ impl Package {
                 "region exceeds resident exterior budget"
             );
             out.push(Exterior {
+                foundation: None,
                 collision,
                 placement: Placement {
                     object: site.id.clone(),
