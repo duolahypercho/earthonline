@@ -36,6 +36,7 @@ pub(crate) struct CityRecipe {
     pub debug_ids: bool,
     pub rt_targets: Vec<wgpu::TextureFormat>,
     pub features: look::ShaderFeatures,
+    pub street_gltf: bool,
     pub glass_active: bool,
     pub special_active: bool,
     pub volume_classes: bool,
@@ -51,6 +52,36 @@ const ATTRS: [wgpu::VertexAttribute; 3] = [
     wgpu::VertexAttribute { format: wgpu::VertexFormat::Snorm8x4, offset: 12, shader_location: 1 },
     wgpu::VertexAttribute { format: wgpu::VertexFormat::Unorm8x4, offset: 16, shader_location: 2 },
 ];
+
+// Match all routes to the street list in cull.wgsl::city_class.
+// Streamed models can select any tagged material. Paint and structure
+// decks also route by object kind, even with an untagged material.
+pub(crate) fn street_uses_gltf(objects: &[crate::GpuObject], materials: &[crate::GpuMaterial]) -> bool {
+    use crate::scene::ObjectKind;
+    materials.iter().any(|m| m.flags & crate::authored::F_STREET != 0 && m.emissive[3] < 0.0)
+        || objects.iter().any(|o| {
+            let kind = o.object_kind();
+            (kind == ObjectKind::StreetPaint as u32 || kind == ObjectKind::StructureDeck as u32)
+                && materials.get(o.material as usize).is_none_or(|m| m.emissive[3] < 0.0)
+        })
+}
+
+#[test]
+fn mapped_model_street_routing_preserves_extension_records() {
+    use crate::scene::ObjectKind;
+    let mut m = crate::GpuMaterial::vertex_colour();
+    m.emissive[3] = -2.;
+    let object = |kind| crate::GpuObject::new(kind, [0.; 3], [1.; 3], 0, 12, 0);
+    assert!(!street_uses_gltf(&[object(ObjectKind::Model)], &[m]));
+    for kind in [ObjectKind::StreetPaint, ObjectKind::StructureDeck] {
+        assert!(street_uses_gltf(&[object(kind)], &[m]));
+        assert!(street_uses_gltf(&[object(kind)], &[]));
+    }
+    m.flags |= crate::authored::F_STREET;
+    assert!(street_uses_gltf(&[], &[m]));
+    m.emissive[3] = 0.;
+    assert!(!street_uses_gltf(&[object(ObjectKind::Street)], &[m]));
+}
 
 impl CityRecipe {
     /// The glass's pipelines, (`--glass-rt`) the traced one first over `rt` (its layout, and
@@ -134,6 +165,14 @@ impl CityRecipe {
     fn class(&self, d: &wgpu::Device, materials: &[crate::GpuMaterial], class: u32, label: &str, rt_label: &str, free: bool) -> (RenderPipeline, Option<RenderPipeline>) {
         let ct0 = std::time::Instant::now();
         let mut class_features = self.features;
+        // Do not inline a whole unrelated map and extension evaluator
+        // into the pavement fragment. Metal can exhaust compiler memory
+        // on the combination even for a view with no pavement visible.
+        if class == look::CITY_STREET && !self.street_gltf
+            && class_features.pbr.has(crate::brdf::PbrFeatures::MAPS)
+        {
+            class_features.pbr.0 &= !(crate::brdf::PbrFeatures::MAPS | crate::brdf::PbrFeatures::GLTF);
+        }
         class_features.brushed_metal = self.features.brushed_metal && crate::finish::city_uses_brushing(materials, class);
         let raw_csrc = look::with_shader_features(class_features, || look::city_material_source(materials, class, self.glass_active));
         if class == look::CITY_LANDMARK && look::landmark_trim_on() {

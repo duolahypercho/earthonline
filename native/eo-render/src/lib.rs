@@ -2025,6 +2025,8 @@ impl Renderer {
             debug_ids: init.debug_ids,
             rt_targets: rt_composite::gbuffer_layout_full(rt_gi_or_rc || rt_features.path_trace || rt_features.pt_restir_di, rt_refl_flag, rt_shad_on, compact_ab, rt_features.pt_restir_di).into_iter().map(|(_, format)| format).collect(),
             features: city_features,
+            street_gltf: city_features.pbr.has(brdf::PbrFeatures::MAPS)
+                && live_game::street_uses_gltf(init.objects, init.materials),
             glass_active,
             special_active,
             volume_classes,
