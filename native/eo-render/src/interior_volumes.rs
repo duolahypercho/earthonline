@@ -296,6 +296,47 @@ impl InteriorVolume {
         self
     }
 
+    /// Identical conservative test for the city, the moving interior
+    /// allocator, and all rays within the 450 m lighting neighbourhood.
+    pub(crate) fn visible_from(&self, eye: glam::Vec3, planes: &[glam::Vec4; 6]) -> bool {
+        let [ox, oz, w, d] = self.origin_extent;
+        let [ax, az, bx, bz] = self.inv_basis;
+        let det = ax * bz - az * bx;
+        let pad = self.y_bounds_flags[3].max(0.05) + 0.5;
+        let (mn, mx) = if det.abs() < 1e-8 || w <= 0.0 || d <= 0.0 {
+            ([ox - 1e6, self.y_bounds_flags[0] - pad, oz - 1e6], [ox + 1e6, self.y_bounds_flags[1] + pad, oz + 1e6])
+        } else {
+            let inv_det = 1.0 / det;
+            let across = [bz * inv_det, -bx * inv_det];
+            let back = [-az * inv_det, ax * inv_det];
+            let mut mn = [f32::INFINITY, self.y_bounds_flags[0] - pad, f32::INFINITY];
+            let mut mx = [f32::NEG_INFINITY, self.y_bounds_flags[1] + pad, f32::NEG_INFINITY];
+            for (cu, ct) in [(0.0, 0.0), (w, 0.0), (0.0, d), (w, d)] {
+                let x = ox + across[0] * cu + back[0] * ct;
+                let z = oz + across[1] * cu + back[1] * ct;
+                mn[0] = mn[0].min(x);
+                mx[0] = mx[0].max(x);
+                mn[2] = mn[2].min(z);
+                mx[2] = mx[2].max(z);
+            }
+            mn[0] -= pad;
+            mn[2] -= pad;
+            mx[0] += pad;
+            mx[2] += pad;
+            (mn, mx)
+        };
+        let dx = (mn[0] - eye.x).max(0.0).max(eye.x - mx[0]);
+        let dy = (mn[1] - eye.y).max(0.0).max(eye.y - mx[1]);
+        let dz = (mn[2] - eye.z).max(0.0).max(eye.z - mx[2]);
+        let near_rt = dx * dx + dy * dy + dz * dz <= 450.0 * 450.0;
+        near_rt || planes.iter().all(|pl| {
+            let vx = if pl.x >= 0.0 { mx[0] + 10.0 } else { mn[0] - 10.0 };
+            let vy = if pl.y >= 0.0 { mx[1] + 10.0 } else { mn[1] - 10.0 };
+            let vz = if pl.z >= 0.0 { mx[2] + 10.0 } else { mn[2] - 10.0 };
+            pl.x * vx + pl.y * vy + pl.z * vz + pl.w >= 0.0
+        })
+    }
+
     pub fn flags(&self) -> u32 {
         self.y_bounds_flags[2].max(0.0).round() as u32
     }

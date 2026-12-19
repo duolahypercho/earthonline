@@ -226,12 +226,28 @@ impl Rooms {
         cabin: Option<Cabin>,
         enabled: bool,
         legacy: Option<Volume>,
+        view_proj: Option<glam::Mat4>,
     ) -> bool {
         self.lights.clear();
         self.next.clear();
-        // Existing enclosures keep their reserved slots. The camera car
-        // has first claim on free capacity, then the closest platforms.
-        let available = MAX_INTERIOR_VOLUMES.saturating_sub(self.base.len());
+        // A full registration list is not a full GPU table. Only borrow
+        // slots the shared city cull would reject for this same camera.
+        // Without a current view every permanent room stays reserved.
+        const MAX_RAIL_ROOMS: usize = 1 + 8 + 4;
+        let mut culled = 0u64;
+        if enabled
+            && self.base.len() + MAX_RAIL_ROOMS > MAX_INTERIOR_VOLUMES
+            && let Some(view) = view_proj
+        {
+            let planes = crate::frustum_planes(view);
+            for (i, v) in self.base.iter().enumerate() {
+                if !v.visible_from(eye, &planes) {
+                    culled |= 1u64 << i;
+                }
+            }
+        }
+        let reserved = self.base.len() - culled.count_ones() as usize;
+        let available = MAX_INTERIOR_VOLUMES.saturating_sub(reserved);
         if enabled && available > 0 {
             if let Some(c) = cabin
                 && let Some(v) = c.volume()
@@ -284,8 +300,22 @@ impl Rooms {
         if self.base.is_empty() && self.rail_rooms > 0 {
             self.next.extend(legacy);
         }
-        self.next.extend_from_slice(&self.base);
-        debug_assert!(self.next.len() <= MAX_INTERIOR_VOLUMES);
+        let mut omit = (self.next.len() + self.base.len()).saturating_sub(MAX_INTERIOR_VOLUMES);
+        if self.rail_rooms == 0 || omit == 0 {
+            self.next.extend_from_slice(&self.base);
+        } else {
+            for (i, &room) in self.base.iter().enumerate() {
+                if omit > 0 && culled & (1u64 << i) != 0 {
+                    omit -= 1;
+                } else {
+                    self.next.push(room);
+                }
+            }
+            debug_assert_eq!(omit, 0);
+        }
+        // A larger static registry, when present, gets its own final
+        // visibility cap. A combined rail table always fits directly.
+        debug_assert!(self.rail_rooms == 0 || self.next.len() <= MAX_INTERIOR_VOLUMES);
         if self.next == self.active {
             return false;
         }
@@ -331,7 +361,7 @@ mod tests {
             );
             let c = Cabin::nearest(&[next, car], eye).expect("camera car");
             assert!(c.contains(eye));
-            assert!(rooms.select(eye, Some(c), true, None));
+            assert!(rooms.select(eye, Some(c), true, None, None));
             assert_eq!(rooms.rail_rooms, 1);
             let v = rooms.active[0];
             assert!(v.contains(eye.into()));
@@ -353,15 +383,15 @@ mod tests {
                 assert!((p.x.abs() - c.bank).abs() < 0.001);
                 assert!((q.conjugate() * Vec3::from(l.dir) + Vec3::Y).length() < 1e-4);
             }
-            assert!(!rooms.select(eye, Some(c), true, None));
+            assert!(!rooms.select(eye, Some(c), true, None, None));
             let shift = q * Vec3::Z * 31.;
             let moved = Cabin::of(&train(tier, origin + shift));
             // The table still contains one record. Its transform, probes and
             // lamp positions must advance without waiting for a count change.
-            assert!(rooms.select(eye + shift, Some(moved), true, None));
+            assert!(rooms.select(eye + shift, Some(moved), true, None, None));
             assert!(!rooms.active[0].contains(eye.into()));
             assert!(rooms.active[0].contains((eye + shift).into()));
-            assert!(rooms.select(eye + shift, Some(moved), false, None));
+            assert!(rooms.select(eye + shift, Some(moved), false, None, None));
             assert!(rooms.active.is_empty() && rooms.lights.is_empty());
         }
     }
@@ -381,7 +411,7 @@ mod tests {
         let mut other = module;
         other.pos = (centre + Vec3::Z * 55.).into();
         r.collect_bores(eye, &[(other, true), (module, false)]);
-        assert!(r.select(eye, None, true, None));
+        assert!(r.select(eye, None, true, None, None));
         assert_eq!(r.rail_rooms, 1);
         assert!(r.active[0].contains(eye.into()));
         assert!(!r.active[0].contains((eye + q * Vec3::Z * 4.).into()));
@@ -391,8 +421,56 @@ mod tests {
         assert!((l.area - 0.595 * module.steer).abs() < 1.0e-4);
         assert!(!crate::shop_lights::is_shadowed_interior(&l));
         r.clear_bores();
-        assert!(r.select(eye, None, true, None));
+        assert!(r.select(eye, None, true, None, None));
         assert!(r.lights.is_empty() && r.active.is_empty());
+    }
+
+    #[test]
+    fn rail_car_borrows_only_culled_slots_and_restores_the_same_city_table() {
+        let eye = Vec3::Y * 2.;
+        let view = crate::Camera::new(eye, 0., 0., 1.5).view_proj();
+        let c = Cabin::of(&train(0, Vec3::ZERO));
+        let room = |pos| Cabin::of(&train(0, pos)).volume().unwrap();
+        let near = room(Vec3::Z * 400.); // behind us but needed by lighting rays
+        let seen = room(-Vec3::Z * 990.);
+        let away = room(Vec3::Z * 1200.);
+        let mut r = Rooms::default();
+        r.stations.push(room(Vec3::X * 8.));
+        r.collect_bores(
+            eye,
+            &[(
+                GpuAgent {
+                    rot: Quat::IDENTITY.into(),
+                    steer: 1.,
+                    ..Default::default()
+                },
+                false,
+            )],
+        );
+        // Exercise both a full 32-record GPU table and more CPU
+        // registrations than GPU slots (the combined city).
+        for count in [MAX_INTERIOR_VOLUMES, 38, u64::BITS as usize] {
+            let mut city = vec![away; count];
+            city[1] = seen;
+            city[count - 1] = near;
+            r.set_base(city.clone());
+            assert!(r.select(eye, Some(c), true, None, Some(view)));
+            assert_eq!(r.rail_rooms, 3);
+            assert_eq!(r.lights.len(), 17);
+            assert_eq!(r.active.len(), MAX_INTERIOR_VOLUMES);
+            assert!(r.active[0].contains(eye.into()));
+            assert!(r.active.contains(&near) && r.active.contains(&seen));
+            assert_eq!(r.base, city);
+            assert!(!r.select(eye, Some(c), true, None, Some(view)));
+            assert!(r.select(eye, Some(c), false, None, Some(view)));
+            assert_eq!(r.active, city);
+            assert!(r.lights.is_empty());
+        }
+        // A fully occupied neighbourhood is still reserved, even with a camera.
+        r.set_base(vec![near; MAX_INTERIOR_VOLUMES]);
+        assert!(!r.select(eye, Some(c), true, None, Some(view)));
+        assert_eq!(r.active, r.base);
+        assert!(r.lights.is_empty());
     }
 
     #[test]
@@ -407,19 +485,19 @@ mod tests {
             c.tubes(eye, &mut r.fixtures);
         }
         r.set_base(vec![base; MAX_INTERIOR_VOLUMES]);
-        assert!(!r.select(eye, Some(c), true, None));
+        assert!(!r.select(eye, Some(c), true, None, None));
         assert_eq!(r.active, r.base);
         assert!(r.lights.is_empty());
         r.set_base(vec![base; MAX_INTERIOR_VOLUMES - 1]);
-        assert!(r.select(eye, Some(c), true, None));
+        assert!(r.select(eye, Some(c), true, None, None));
         assert_eq!(r.active.len(), MAX_INTERIOR_VOLUMES);
         assert_eq!(&r.active[1..], &r.base);
         assert_eq!(r.lights.len(), 16);
         r.set_base(vec![base]);
-        assert!(r.select(eye, Some(c), true, None));
+        assert!(r.select(eye, Some(c), true, None, None));
         assert_eq!(r.rail_rooms, 2);
         assert_eq!(r.lights.len(), LIGHT_SLOTS);
-        assert!(r.select(eye + Vec3::Z * 500., None, true, None));
+        assert!(r.select(eye + Vec3::Z * 500., None, true, None, None));
         assert_eq!(r.active, vec![base]);
         assert!(r.lights.is_empty());
     }

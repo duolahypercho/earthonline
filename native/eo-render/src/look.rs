@@ -7152,13 +7152,13 @@ impl LookGpu {
             && crate::lab::toggle_bool("rail_finish", self.options.rail_finish)
     }
 
-    pub(crate) fn update_rail(&self, queue: &wgpu::Queue, eye: glam::Vec3, agents: Option<&crate::agents::AgentsGpu>) {
+    pub(crate) fn update_rail(&self, queue: &wgpu::Queue, eye: glam::Vec3, view_proj: glam::Mat4, agents: Option<&crate::agents::AgentsGpu>) {
         if !self.compiled.rail_cinema { return; }
         let enabled = self.rail_active() && self.options.interior_volumes && self.compiled.interior_volumes_active();
         let mut rooms = self.interior_volumes.lock().unwrap();
         rooms.clear_bores();
         let cabin = agents.filter(|_| enabled).and_then(|a| a.rail_cabin(eye, &mut rooms));
-        if rooms.select(eye, cabin, enabled, self.interior_enclosure.map(|e| e.to_interior_volume())) {
+        if rooms.select(eye, cabin, enabled, self.interior_enclosure.map(|e| e.to_interior_volume()), Some(view_proj)) {
             // Equal bit masks can describe different rooms one stop later,
             // or a translated cabin in two consecutive frames.
             *self.interior_volumes_active_mask.lock().unwrap() = None;
@@ -8857,43 +8857,7 @@ impl LookGpu {
                 let eye = cam.eye;
                 let mut mask: u64 = 0;
                 for (i, v) in explicit.iter().enumerate() {
-                    let [ox, oz, w, d] = v.origin_extent;
-                    let [ax, az, bx, bz] = v.inv_basis;
-                    let det = ax * bz - az * bx;
-                    let pad = v.y_bounds_flags[3].max(0.05) + 0.5;
-                    let (mn, mx) = if det.abs() < 1e-8 || w <= 0.0 || d <= 0.0 {
-                        ([ox - 1e6, v.y_bounds_flags[0] - pad, oz - 1e6], [ox + 1e6, v.y_bounds_flags[1] + pad, oz + 1e6])
-                    } else {
-                        let inv_det = 1.0 / det;
-                        let across = [bz * inv_det, -bx * inv_det];
-                        let back = [-az * inv_det, ax * inv_det];
-                        let mut mn = [f32::INFINITY, v.y_bounds_flags[0] - pad, f32::INFINITY];
-                        let mut mx = [f32::NEG_INFINITY, v.y_bounds_flags[1] + pad, f32::NEG_INFINITY];
-                        for (cu, ct) in [(0.0, 0.0), (w, 0.0), (0.0, d), (w, d)] {
-                            let x = ox + across[0] * cu + back[0] * ct;
-                            let z = oz + across[1] * cu + back[1] * ct;
-                            mn[0] = mn[0].min(x);
-                            mx[0] = mx[0].max(x);
-                            mn[2] = mn[2].min(z);
-                            mx[2] = mx[2].max(z);
-                        }
-                        mn[0] -= pad;
-                        mn[2] -= pad;
-                        mx[0] += pad;
-                        mx[2] += pad;
-                        (mn, mx)
-                    };
-                    let dx = (mn[0] - eye.x).max(0.0).max(eye.x - mx[0]);
-                    let dy = (mn[1] - eye.y).max(0.0).max(eye.y - mx[1]);
-                    let dz = (mn[2] - eye.z).max(0.0).max(eye.z - mx[2]);
-                    let near_rt = dx * dx + dy * dy + dz * dz <= 450.0 * 450.0;
-                    let in_frustum = near_rt || planes.iter().all(|pl| {
-                        let vx = if pl.x >= 0.0 { mx[0] + 10.0 } else { mn[0] - 10.0 };
-                        let vy = if pl.y >= 0.0 { mx[1] + 10.0 } else { mn[1] - 10.0 };
-                        let vz = if pl.z >= 0.0 { mx[2] + 10.0 } else { mn[2] - 10.0 };
-                        pl.x * vx + pl.y * vy + pl.z * vz + pl.w >= 0.0
-                    });
-                    if in_frustum {
+                    if v.visible_from(eye, &planes) {
                         mask |= 1u64 << i;
                     }
                 }
