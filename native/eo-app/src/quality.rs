@@ -104,6 +104,34 @@ use crate::Args;
 use anyhow::{Result, anyhow, bail};
 use eo_render::look::{LightingOptions, LookProfile};
 
+/// Resolve the optional collection only when loading the selected agent library.
+/// This keeps parser probes independent of local assets and lets the last flag win.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ActorSource {
+    External,
+    Directory(std::path::PathBuf),
+}
+
+impl ActorSource {
+    fn resolve_with(&self, var: Option<std::ffi::OsString>, repo: Option<&std::path::Path>) -> Result<std::path::PathBuf> {
+        match self {
+            Self::Directory(path) => Ok(path.clone()),
+            Self::External => eo_data::external::METAHUMAN_ACTOR.resolve(var, repo).ok_or_else(|| {
+                anyhow!("--metahuman-actor requires DIR or EO_METAHUMAN_ACTOR with --no-external")
+            }),
+        }
+    }
+
+    pub fn checked_root(&self, repo: &std::path::Path) -> Result<std::path::PathBuf> {
+        let var = std::env::var_os(eo_data::external::METAHUMAN_ACTOR.env);
+        let root = self.resolve_with(var, eo_data::external::default_enabled().then_some(repo))?;
+        if !root.join("cast.json").is_file() {
+            bail!("--metahuman-actor: missing cast.json in {}. Supply DIR or set EO_METAHUMAN_ACTOR to a cooked collection.", root.display());
+        }
+        Ok(root)
+    }
+}
+
 /// The game sets the population independently of graphics quality. The
 /// individual preset masks retain their reference values for comparisons.
 /// Bits 3 and 4 and up are kept for the walkable
@@ -137,6 +165,9 @@ pub const NPC_HERO_PROBE: u32 = 1 << 16;
 /// of field focused on the nearest hero's eyes. A camera choice that blurs the whole frame
 /// behind the hero, so a switch of its own: `--npc-hero` alone leaves the frame's focus as it was.
 pub const NPC_PORTRAIT_DOF: u32 = 1 << 17;
+pub const NPC_INSET_SHADOWS: u32 = 1 << 18;
+pub const NPC_EYE_CHART: u32 = 1 << 19;
+pub const NPC_STRAND_DEPTH_ORDER: u32 = 1 << 20;
 /// What `--npc-hero` turns on: live poses (IK, car entry and exit, seated drivers with
 /// `--npc-life`'s cars), HD heads and morphs, subsurface skin, eyes, hair, the close-up
 /// cast, wrinkles, fuzz and stubble, and the hero probe.
@@ -145,7 +176,7 @@ pub const NPC_HERO_MASK: u32 = NPC_LIVE_POSE | NPC_HD_HEAD | NPC_MORPHS | NPC_SS
 /// digital-human pack, with their strand hair.
 pub const NPC_PLAYER_DNA_MASK: u32 = NPC_HUMAN_DNA | NPC_STRAND_HAIR;
 /// The hero renderer's parts, any switch's.
-pub const NPC_HERO_ALL: u32 = NPC_HERO_MASK | NPC_PLAYER_DNA_MASK | NPC_PORTRAIT_DOF;
+pub const NPC_HERO_ALL: u32 = NPC_HERO_MASK | NPC_PLAYER_DNA_MASK | NPC_PORTRAIT_DOF | NPC_INSET_SHADOWS | NPC_EYE_CHART | NPC_STRAND_DEPTH_ORDER;
 const _: () = assert!(NPC_HERO_ALL & NPC_LIFE_SIM_MASK == 0 && NPC_HERO_ALL & (1 << 3) == 0);
 
 /// (`--npc-life` / `--no-npc-life`, `--npc-hero`, `--player-dna`) The resident NPC
@@ -201,6 +232,12 @@ pub struct NpcLifeOptions {
     /// (`--portrait-dof`, with a hero switch, under the camera model) the portrait focus on
     /// the nearest hero's eyes.
     pub portrait_dof: bool,
+    /// Launch-only, requires a calibrated HD head and the live hero pipeline.
+    pub inset_shadows: bool,
+    /// Use the source globe chart for the authored iris and corneal masks.
+    pub eye_chart: bool,
+    /// Blend measured scalp sections in camera depth order after resolve.
+    pub strand_depth_order: bool,
 }
 
 impl NpcLifeOptions {
@@ -231,6 +268,9 @@ impl NpcLifeOptions {
             strand_hair: mask & NPC_STRAND_HAIR != 0,
             hero_probe: mask & NPC_HERO_PROBE != 0,
             portrait_dof: mask & NPC_PORTRAIT_DOF != 0,
+            inset_shadows: mask & NPC_INSET_SHADOWS != 0,
+            eye_chart: mask & NPC_EYE_CHART != 0,
+            strand_depth_order: mask & NPC_STRAND_DEPTH_ORDER != 0,
         }
     }
 
@@ -252,6 +292,9 @@ impl NpcLifeOptions {
             | (self.strand_hair as u32 * NPC_STRAND_HAIR)
             | (self.hero_probe as u32 * NPC_HERO_PROBE)
             | (self.portrait_dof as u32 * NPC_PORTRAIT_DOF)
+            | (self.inset_shadows as u32 * NPC_INSET_SHADOWS)
+            | (self.eye_chart as u32 * NPC_EYE_CHART)
+            | (self.strand_depth_order as u32 * NPC_STRAND_DEPTH_ORDER)
     }
 
     /// (`--npc-hero`, `--player-dna`) Whether any part of the hero renderer is on.
@@ -275,6 +318,9 @@ impl NpcLifeOptions {
             strand_hair: self.strand_hair,
             hero_probe: self.hero_probe,
             portrait_dof: self.portrait_dof,
+            inset_shadows: self.inset_shadows,
+            eye_chart: self.eye_chart,
+            strand_depth_order: self.strand_depth_order,
         }
     }
 
@@ -722,6 +768,7 @@ pub struct Switches {
     hero_clr: u32,
     portrait_dof: Option<bool>,
     player_dna: Option<(bool, Option<String>)>,
+    metahuman_actor: Option<ActorSource>,
     human_generator: Option<u64>,
     human_body: eo_agents::humans::BodyStyle,
     human_sculpt: bool,
@@ -1567,6 +1614,22 @@ impl Switches {
                 self.tunnels = Some(flag == "--tunnels");
                 0
             }
+            "--metahuman-actor" => {
+                if let Some(path) = next.filter(|s| !s.starts_with("--")) {
+                    if path.trim().is_empty() {
+                        bail!("--metahuman-actor expects a nonempty directory");
+                    }
+                    self.metahuman_actor = Some(ActorSource::Directory(path.into()));
+                    1
+                } else {
+                    self.metahuman_actor = Some(ActorSource::External);
+                    0
+                }
+            }
+            "--no-metahuman-actor" => {
+                self.metahuman_actor = None;
+                0
+            }
             "--human-generator" => {
                 if let Some(v) = next.filter(|s| !s.starts_with("--")) {
                     self.human_generator = Some(v.parse().map_err(|_| anyhow!("--human-generator expects an unsigned integer seed"))?);
@@ -1614,10 +1677,14 @@ impl Switches {
             }
             "--people-live-pose" | "--no-people-live-pose"
             | "--people-hd-head" | "--no-people-hd-head"
+            | "--people-inset-shadows" | "--no-people-inset-shadows"
             | "--people-morphs" | "--no-people-morphs"
             | "--people-sss" | "--no-people-sss"
             | "--people-eyes" | "--no-people-eyes"
+            | "--people-eye-chart" | "--no-people-eye-chart"
             | "--people-hair-hq" | "--no-people-hair-hq"
+            | "--strand-hair" | "--no-strand-hair"
+            | "--strand-depth-order" | "--no-strand-depth-order"
             | "--people-hero-cast" | "--no-people-hero-cast"
             | "--people-wrinkles" | "--no-people-wrinkles"
             | "--people-fur" | "--no-people-fur"
@@ -1626,6 +1693,8 @@ impl Switches {
                     "--people-live-pose" => (NPC_LIVE_POSE, true),
                     "--no-people-live-pose" => (NPC_LIVE_POSE, false),
                     "--people-hd-head" => (NPC_HD_HEAD, true),
+                    "--people-inset-shadows" => (NPC_INSET_SHADOWS, true),
+                    "--no-people-inset-shadows" => (NPC_INSET_SHADOWS, false),
                     "--no-people-hd-head" => (NPC_HD_HEAD, false),
                     "--people-morphs" => (NPC_MORPHS, true),
                     "--no-people-morphs" => (NPC_MORPHS, false),
@@ -1633,6 +1702,12 @@ impl Switches {
                     "--no-people-sss" => (NPC_SSS, false),
                     "--people-eyes" => (NPC_EYES, true),
                     "--no-people-eyes" => (NPC_EYES, false),
+                    "--people-eye-chart" => (NPC_EYE_CHART, true),
+                    "--no-people-eye-chart" => (NPC_EYE_CHART, false),
+                    "--strand-hair" => (NPC_STRAND_HAIR, true),
+                    "--no-strand-hair" => (NPC_STRAND_HAIR, false),
+                    "--strand-depth-order" => (NPC_STRAND_DEPTH_ORDER, true),
+                    "--no-strand-depth-order" => (NPC_STRAND_DEPTH_ORDER, false),
                     "--people-hair-hq" => (NPC_HAIR_HQ, true),
                     "--no-people-hair-hq" => (NPC_HAIR_HQ, false),
                     "--people-hero-cast" => (NPC_HERO_CAST, true),
@@ -2050,7 +2125,19 @@ impl Switches {
         // enables `--npc-hero` via `play::play_tier`). Portrait focus needs a hero to focus on.
         let dna = self.player_dna.as_ref().is_some_and(|(on, _)| *on);
         let base_hero = if self.npc_hero.unwrap_or(false) { NPC_HERO_MASK } else { 0 };
-        let hero = ((base_hero | self.hero_set) & !self.hero_clr) | if dna { NPC_PLAYER_DNA_MASK } else { 0 };
+        let hero = ((base_hero | self.hero_set) & !self.hero_clr) | if dna { NPC_PLAYER_DNA_MASK & !self.hero_clr } else { 0 };
+        // Strand jobs need the live head and its hair pass. Player DNA
+        // already provided a strand pipeline before the separate switch.
+        let hero = if dna || hero & (NPC_HD_HEAD | NPC_LIVE_POSE | NPC_HAIR_HQ) == (NPC_HD_HEAD | NPC_LIVE_POSE | NPC_HAIR_HQ) {
+            hero
+        } else {
+            hero & !NPC_STRAND_HAIR
+        };
+        let hero = if hero & NPC_HD_HEAD != 0 && hero & NPC_LIVE_POSE != 0 { hero } else { hero & !NPC_INSET_SHADOWS };
+        let optical = NPC_HD_HEAD | NPC_LIVE_POSE | NPC_EYES;
+        let hero = if hero & optical == optical { hero } else { hero & !NPC_EYE_CHART };
+        let ordered = NPC_STRAND_HAIR | NPC_HAIR_HQ | NPC_LIVE_POSE | NPC_HD_HEAD;
+        let hero = if hero & ordered == ordered { hero } else { hero & !NPC_STRAND_DEPTH_ORDER };
         let hero = hero | if hero != 0 && self.portrait_dof.unwrap_or(false) { NPC_PORTRAIT_DOF } else { 0 };
         // (`--no-npc-dogs` is no bit of the mask: kept as it was given, or the residents' dogs come back)
         let no_dogs = a.npc.no_dogs;
@@ -2058,6 +2145,7 @@ impl Switches {
         a.npc = NpcLifeOptions::from_mask((a.npc.mask() & !NPC_HERO_ALL) | hero);
         a.npc.daily = daily;
         a.npc.no_dogs = no_dogs;
+        a.metahuman_actor = self.metahuman_actor.clone();
         a.npc.human_generator = self.human_generator;
         if self.human_generator.is_some() {
             a.npc.human_body = self.human_body.with_sculpt(self.human_sculpt).with_closeup(self.human_closeup);
@@ -3153,6 +3241,44 @@ mod tests {
     }
 
     #[test]
+    fn metahuman_actor_is_opt_in_and_reversible() {
+        let a = parse(&["--metahuman-actor", "local"]);
+        assert_eq!(a.metahuman_actor, Some(ActorSource::Directory("local".into())));
+        assert_eq!(a.npc, parse(&[]).npc);
+        let normal = ["--play-look", "--human-generator", "17", "--human-body"];
+        let opt = [normal.as_slice(), &["--metahuman-actor"]].concat();
+        assert_eq!(parse(&normal).npc, parse(&opt).npc);
+        let base = parse(&["--human-generator", "17", "--player-dna", "3"]);
+        let off = parse(&["--human-generator", "17", "--player-dna", "3", "--metahuman-actor", "none", "--no-metahuman-actor"]);
+        assert_eq!(base.npc, off.npc);
+        assert_eq!(base.player_dna, off.player_dna);
+        assert_eq!(off.metahuman_actor, None);
+        assert_eq!(parse(&["--metahuman-actor", "local", "--no-metahuman-actor"]).npc, parse(&[]).npc);
+        assert!(crate::parse_args_from(&["--metahuman-actor".into(), "".into()]).is_err());
+        assert_eq!(parse(&["--metahuman-actor", "--play-look"]).metahuman_actor, Some(ActorSource::External));
+        assert_eq!(parse(&["--metahuman-actor", "--no-metahuman-actor"]).npc, parse(&[]).npc);
+        assert_eq!(parse(&["--metahuman-actor", "explicit", "--metahuman-actor"]).metahuman_actor, Some(ActorSource::External));
+        assert_eq!(parse(&["--metahuman-actor", "--metahuman-actor", "explicit"]).metahuman_actor,
+                   Some(ActorSource::Directory("explicit".into())));
+    }
+
+    #[test]
+    fn metahuman_actor_path_precedence() {
+        let set = eo_data::external::METAHUMAN_ACTOR;
+        let repo = std::path::Path::new("game");
+        assert_eq!(set.resolve(Some("private".into()), Some(repo)), Some("private".into()));
+        assert_eq!(set.resolve(Some("private".into()), None), Some("private".into()));
+        assert_eq!(set.resolve(Some("".into()), Some(repo)), Some(repo.join("external/metahuman-actor")));
+        assert_eq!(set.resolve(None, None), None);
+        assert!(!eo_data::external::ALL.contains(&set));
+        let explicit = ActorSource::Directory("explicit".into());
+        assert_eq!(explicit.resolve_with(Some("private".into()), None).unwrap(), std::path::Path::new("explicit"));
+        assert!(ActorSource::External.resolve_with(None, None).unwrap_err().to_string().contains("--no-external"));
+        let missing = ActorSource::Directory(std::env::current_exe().unwrap());
+        assert!(missing.checked_root(repo).unwrap_err().to_string().contains("missing cast.json"));
+    }
+
+    #[test]
     fn human_generator_keeps_simulation_and_explicit_player_choices() {
         let a = parse(&["--npc-life", "--human-generator", "0", "--player-dna", "4"]);
         assert_eq!(a.npc.human_generator, Some(0));
@@ -3164,6 +3290,71 @@ mod tests {
         assert_eq!(parse(&["--human-generator", "1", "--no-human-generator"]).npc, NpcLifeOptions::OFF);
         assert_eq!(parse(&["--human-generator", "--no-human-generator", "--player-dna"]).npc.mask(), NPC_PLAYER_DNA_MASK);
         assert!(crate::parse_args_from(&["--human-generator".into(), "bad".into()]).is_err());
+    }
+
+    #[test]
+    fn portrait_strands_need_a_live_head_and_disable_independently() {
+        let flag = "--strand-hair";
+        let off = "--no-strand-hair";
+        assert!(!parse(&[flag]).npc.any_hero());
+        assert!(!parse(&["--play-look", "--metahuman-actor"]).npc.strand_hair);
+        assert!(parse(&["--play-look", "--metahuman-actor", flag]).npc.hero_features().strand_hair);
+        assert_eq!(parse(&["--play-look", flag, off]).npc, parse(&["--play-look"]).npc);
+        for gate in ["--no-people-live-pose", "--no-people-hair-hq", "--no-people-hd-head"] {
+            assert!(!parse(&["--play-look", flag, gate]).npc.strand_hair);
+        }
+        assert_eq!(parse(&["--player-dna", off]).npc.mask(), NPC_HUMAN_DNA);
+        assert_eq!(parse(&["--player-dna", off, flag]).npc.mask(), NPC_PLAYER_DNA_MASK);
+    }
+
+    #[test]
+    fn portrait_order_needs_live_hair_and_restores_unsorted_draw() {
+        let on = "--strand-depth-order";
+        let ordinary = parse(&["--play-look", "--metahuman-actor", "--strand-hair"]).npc;
+        assert!(!parse(&[on]).npc.any_hero());
+        assert!(!ordinary.strand_depth_order);
+        assert!(!parse(&["--play-look", on]).npc.strand_depth_order);
+        let active = parse(&["--play-look", "--metahuman-actor", "--strand-hair", on]).npc;
+        let features = active.hero_features();
+        assert!(features.strand_depth_order);
+        assert_eq!(eo_render::people_hero::HeroPeopleFeatures::from_bits(features.to_bits()), features);
+        assert_eq!(active.mask(), ordinary.mask() | NPC_STRAND_DEPTH_ORDER);
+        for gate in ["--no-strand-hair", "--no-people-live-pose", "--no-people-hair-hq", "--no-people-hd-head", "--no-strand-depth-order"] {
+            assert_eq!(parse(&["--play-look", on, "--strand-hair", gate]).npc,
+                       parse(&["--play-look", "--strand-hair", gate]).npc);
+        }
+    }
+
+    #[test]
+    fn portrait_eye_chart_follows_the_optical_pass() {
+        let on = "--people-eye-chart";
+        assert!(!parse(&[on]).npc.any_hero());
+        let plain = parse(&["--play-look", "--metahuman-actor"]).npc;
+        assert!(!plain.eye_chart);
+        let active = parse(&["--play-look", "--metahuman-actor", on]).npc;
+        assert!(active.hero_features().eye_chart);
+        assert_eq!(active.mask(), plain.mask() | NPC_EYE_CHART);
+        for gate in ["--no-people-eyes", "--no-people-live-pose", "--no-people-hd-head", "--no-people-eye-chart"] {
+            assert_eq!(parse(&["--play-look", on, gate]).npc, parse(&["--play-look", gate]).npc);
+        }
+    }
+
+    #[test]
+    fn portrait_inset_requires_live_hd_hero_and_is_opt_in() {
+        let flag = "--people-inset-shadows";
+        assert!(!parse(&[flag]).npc.any_hero());
+        assert!(parse(&["--play-look", flag]).npc.hero_features().inset_shadows);
+        assert!(!parse(&["--play-look", flag, "--no-people-hd-head"]).npc.inset_shadows);
+        assert!(!parse(&["--play-look", flag, "--no-people-live-pose"]).npc.inset_shadows);
+        assert_eq!(parse(&["--play-look", flag, "--no-people-inset-shadows"]).npc.mask(), NPC_HERO_MASK);
+        let cast = parse(&["--play-look", "--metahuman-actor", "local", flag]);
+        assert!(cast.npc.hero_features().inset_shadows);
+        assert_eq!(cast.metahuman_actor, Some(ActorSource::Directory("local".into())));
+        let no_cast = parse(&["--play-look", "--metahuman-actor", flag, "--no-metahuman-actor"]);
+        assert_eq!(no_cast.metahuman_actor, None);
+        assert_eq!(no_cast.npc, parse(&["--play-look", flag]).npc);
+        let off = parse(&["--play-look", "--metahuman-actor", flag, "--no-people-inset-shadows"]);
+        assert_eq!(off.npc, parse(&["--play-look", "--metahuman-actor"]).npc);
     }
 
     #[test]

@@ -620,9 +620,15 @@ pub(crate) fn apply_feature_overrides_with(
 }
 
 fn apply_play_tier(sw: &crate::quality::Switches, a: &mut Args) {
-    // A saved tier knows nothing about the stations selected at startup.
+    // A saved graphics tier selects neither the startup map nor its actors.
+    let npc = a.npc;
+    let player_dna = a.player_dna.take();
+    let crowd = a.metahuman_actor.take();
     let interiors = (a.look.interior_volumes, a.look.station_patina, a.look.station_gi);
     sw.apply(a);
+    a.npc = npc;
+    a.player_dna = player_dna;
+    a.metahuman_actor = crowd;
     (a.look.interior_volumes, a.look.station_patina, a.look.station_gi) = interiors;
 }
 
@@ -636,7 +642,6 @@ pub(crate) fn apply_play_settings(s: &eo_ui::settings::Settings, raw: &[String],
         let mut sw = crate::quality::Switches::default();
         if sw.take("--quality", Some(s.performance.lighting.as_str())).is_ok() {
             let saved_structures = args.structures;
-            let saved_npc = (args.npc, args.player_dna.clone());
             let saved_cam_bits = args.look.sky.cam_bits;
             let saved_rt = (
                 args.look.glass_rt,
@@ -649,7 +654,6 @@ pub(crate) fn apply_play_settings(s: &eo_ui::settings::Settings, raw: &[String],
             );
             apply_play_tier(&sw, args);
             args.structures = saved_structures;
-            (args.npc, args.player_dna) = saved_npc;
             args.look.sky.cam_bits = saved_cam_bits;
             (
                 args.look.glass_rt,
@@ -691,7 +695,6 @@ pub(crate) fn apply_live_settings(
             let mut sw = crate::quality::Switches::default();
             if sw.take("--quality", Some(s.performance.lighting.as_str())).is_ok() {
                 let saved_structures = a.structures;
-                let saved_npc = (a.npc, a.player_dna.clone());
                 let saved_sky = a.look.sky;
                 let saved_nature = a.look.nature;
                 let saved_cars = (a.look.car_materials, a.look.car_contact, a.look.car_reflections, a.look.car_finish, a.look.car_lamps, a.look.car_wet);
@@ -706,7 +709,6 @@ pub(crate) fn apply_live_settings(
                 );
                 apply_play_tier(&sw, &mut a);
                 a.structures = saved_structures;
-                (a.npc, a.player_dna) = saved_npc;
                 // Keep live-runtime sky weather and play-mode extras intact when stepping tier.
                 a.look.sky.weather = saved_sky.weather;
                 a.look.sky.volumetric_clouds = saved_sky.volumetric_clouds;
@@ -1379,6 +1381,7 @@ fn default_args() -> Args {
         pigeons: false,
         crows: false,
         animal_sounds: true,
+        metahuman_actor: None,
         player_dna: None,
         supermarket: false,
         gas_station: false, // `--gas-station`
@@ -3095,6 +3098,26 @@ mod tests {
         let before = format!("{play_args:?}");
         apply_play_settings(&Settings::default(), &line(&["--play"]), &mut play_args);
         assert_eq!(format!("{play_args:?}"), before);
+    }
+
+    #[test]
+    fn metahuman_actor_survives_saved_play_settings() {
+        let mut saved = Settings::default();
+        saved.apply_feature_preset("maxCinematic");
+        for (flags, enabled) in [
+            (vec!["--play", "--metahuman-actor", "cast"], true),
+            (vec!["--play", "--no-metahuman-actor", "--metahuman-actor", "cast"], true),
+            (vec!["--play", "--metahuman-actor", "cast", "--no-metahuman-actor"], false),
+        ] {
+            let raw = line(&flags);
+            let mut play = crate::play::parse_play_for_test(&raw).unwrap();
+            let initial = play.npc;
+            apply_play_settings(&saved, &raw, &mut play);
+            assert_eq!(play.quality, Quality::Hyper);
+            assert_eq!(play.npc, initial);
+            assert_eq!(play.metahuman_actor, enabled.then(|| crate::quality::ActorSource::Directory("cast".into())));
+            assert_eq!(play.npc.human_generator, None);
+        }
     }
 
     #[test]

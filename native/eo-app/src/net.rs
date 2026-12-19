@@ -316,6 +316,7 @@ fn base_args() -> Args {
         pigeons: false,
         crows: false,
         animal_sounds: true,
+        metahuman_actor: None,
         player_dna: None, // `--player-dna`: not online
         supermarket: false, // `--supermarket` (accepted, no effect online)
         gas_station: false, // `--gas-station` (accepted, no effect online)

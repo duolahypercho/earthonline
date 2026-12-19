@@ -89,6 +89,9 @@ pub const CAR_DECALS: Set = Set { env: "EO_CAR_DECALS_ROOT", dir: "car-decals" }
 /// --fetch` does. Without them every tyre is drawn without tread maps.
 pub const VEHICLE_TREADS: Set = Set { env: "EO_VEHICLE_TREADS_ROOT", dir: "vehicle-treads" };
 
+/// A privately cooked collection. Never fetched by setup-assets.py.
+pub const METAHUMAN_ACTOR: Set = Set { env: "EO_METAHUMAN_ACTOR", dir: "metahuman-actor" };
+
 /// Every set, in the order `scripts/setup-assets.py` fills them.
 pub const ALL: [Set; 9] = [PEOPLE, PEOPLE_MOTIONS, PEOPLE_STYLES, CC0, AUDIO, SIGN_ART, DEM, HUMAN_DNA, HERO_MOTIONS];
 

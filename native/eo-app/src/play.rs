@@ -723,6 +723,7 @@ fn base_args() -> Args {
         pigeons: false, // `--pigeons` (off; `--play-round3` turns it on in the play look)
         crows: false, // `--crows` (off, also in the play look)
         animal_sounds: true, // `--no-animal-sounds`
+        metahuman_actor: None,
         player_dna: None, // `--player-dna`
         supermarket: false, // `--supermarket` (off; on in the play look)
         gas_station: false, // enabled by the play look

@@ -27,13 +27,52 @@ include!(concat!(env!("OUT_DIR"), "/sky_flags_generated.rs"));
 
 pub(crate) mod lumen;
 
+/// The traced scene may register an idle proxy, a skin source, or neither.
+/// A registration or upload alone is not evidence of a hit or a visible pixel.
+fn portrait_status(renderer: &eo_render::Renderer, agents: &eo_render::agents::AgentsGpu) -> Option<Value> {
+    use serde_json::json;
+    let p = agents.portrait()?;
+    let hero = agents.hero();
+    let uploaded = hero.and_then(|h| {
+        let (slot, inst) = h.uploaded_mesh(p.base_vertex)?;
+        let [pose_slot, joints, layers, flags] = inst.rig_info;
+        let head = layers & 0xffff;
+        let body = (layers >> 16).checked_sub(1).unwrap_or(head);
+        let (heads, bodies) = h.hd_layer_counts();
+        let scalp = h.strands().map(|s| s.active_job_strands().into_iter()
+            .filter(|&(id, _)| id == slot).map(|(_, count)| count).sum::<u32>());
+        Some(json!({
+            "slot":slot, "pose_slot":pose_slot, "agent_index":inst.mesh_slice[3],
+            "position_scale":inst.pos_scale, "joints":joints, "vertices":inst.mesh_slice[1],
+            "morphs": flags & eo_agents::HERO_FLAG_MORPHS != 0,
+            "hd_head": flags & eo_agents::HERO_FLAG_HD_HEAD != 0 && head < heads,
+            "hd_body": flags & eo_agents::HERO_FLAG_HAS_HD_BODY != 0 && body < bodies,
+            "inset_caster": h.inset_caster_base() == Some(p.base_vertex),
+            "scheduled_strands":scalp
+        }))
+    });
+    Some(json!({
+        "name":p.name, "manifest_sha256":p.manifest_sha256, "model":p.model,
+        "base_vertex":p.base_vertex, "vertices":p.vertices, "agents_enabled":agents.enabled(),
+        "idle_proxy_registered":renderer.rt_scene().is_some_and(|s| agents.model_ray_tracing(s, p.model)),
+        "trace_source_vertices_lod0_lod1":p.trace_skin_vertices,
+        "trace_slot_vertex_limit":eo_render::rt_match::SKIN_MAX_VERTS,
+        "trace_skin_dispatch":renderer.rt_scene().and_then(|scene| scene.selected_skin(p.model))
+            .map(|pick| json!({"agent_index":pick.agent, "slot":pick.slot, "lod":pick.lod, "vertices":pick.key.vcount})),
+        "hero_feature_bits":hero.map(|h| h.features().to_bits()),
+        "hero_resource_bytes":hero.map(|h| h.bytes),
+        "uploaded":uploaded
+    }))
+}
+
 /// Actual attached passes and agent pipeline, inexpensive enough for status.
 pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     use serde_json::json;
     let agents = renderer.agents.get().map(|agents| json!({
         "pipeline": if agents.compact_pipeline_reason().is_some() {"compact"} else {"full"},
         "fallback_reason": agents.compact_pipeline_reason(),
-        "rail_reflection_shader": agents.rail_reflection_shader()
+        "rail_reflection_shader": agents.rail_reflection_shader(),
+        "metahuman_actor": portrait_status(renderer, agents)
     }));
     let lumen = lumen::state(renderer);
     json!({

@@ -700,14 +700,16 @@ pub fn resolve_player_dna_input(lib: &Library, spec: Option<&str>, default_prese
 /// (`--npc-hero`) The camera and the air the live poses and the faces read: the drawn camera,
 /// unless it is another place's (a capture places its people before it draws its own camera),
 /// then the focus at eye height.
-fn hero_feed_context(renderer: &Renderer, focus: [f64; 3], last_hour: f64, player: Option<eo_agents::feed::PlayerHeroInput>) -> eo_agents::feed::FeedContext {
+fn hero_feed_context(renderer: &Renderer, focus: [f64; 3], last_hour: f64, player: Option<eo_agents::feed::PlayerHeroInput>, collection: bool) -> eo_agents::feed::FeedContext {
     let w = renderer.look.sky.weather();
-    let eye = renderer.look.current_camera().map(|(_, eye, _, _)| eye).filter(|e| (f64::from(e.x) - focus[0]).hypot(f64::from(e.z) - focus[1]) < 40.0);
+    let camera = renderer.look.current_camera().filter(|(_, e, _, _)| (f64::from(e.x) - focus[0]).hypot(f64::from(e.z) - focus[1]) < 40.0);
+    let eye = camera.map(|(_, eye, _, _)| eye);
     // the focus's ground height is found by the feed's thread (`cam_on_ground`).
     let cam_pos = eye.map_or([focus[0] as f32, 0.0, focus[1] as f32], |e| e.to_array());
     let sun = if (6.5..19.0).contains(&last_hour) { (w.profile.brightness as f32).clamp(0.2, 1.0) } else { 0.05 };
     eo_agents::feed::FeedContext {
         cam_pos,
+        cam_planes: camera.filter(|_| collection).map(|(vp, ..)| eo_render::camera::frustum_planes(vp)),
         ev100: 4.0 + 9.5 * sun,
         cold_fog: (w.profile.marine / eo_sky::weather::MARINE_FOG_SIGMA).clamp(0.0, 1.0) as f32,
         rain_wetness: w.wetness.clamp(0.0, 1.0) as f32,
@@ -3255,6 +3257,7 @@ pub(crate) struct LibraryRecipe {
     cook: eo_agents::library::CookOptions,
     opts: AgentOpts,
     player_spec: Option<String>,
+    metahuman_actor: Option<crate::quality::ActorSource>,
     test_character: Option<eo_agents::test_characters::Selection>,
     coupe: Option<eo_agents::library::local_coupe::LocalCoupe>,
     rail_ground: Ground,
@@ -3280,6 +3283,12 @@ impl LibraryRecipe {
                 lib.generator = Some(eo_agents::wardrobe::Generator::new(seed));
                 eprintln!("startup: human generator {} {:.1} ms, {} original models, seed {seed}",
                     if lib.from_cache { "warm" } else { "cold" }, lib.load_ms, lib.meta.people_models.len());
+            }
+            if let Some(source) = &self.metahuman_actor {
+                anyhow::ensure!(lib.generator.is_some(),
+                    "--metahuman-actor needs the fitted 55-joint library. Supply --human-generator --human-body.");
+                let root = source.checked_root(&self.repo)?;
+                lib = lib.with_metahuman_actor(&root).map_err(|err| anyhow::anyhow!("--metahuman-actor {}: {err:#}", root.display()))?;
             }
             let traffic_models = TrafficModels::load(&lib)?;
             let report = match scale_report_from_library(&lib, &traffic_models.catalog) {
@@ -3605,7 +3614,7 @@ impl AgentRuntime {
             // (`--car-damage`) the cars' dent weights (their cages), drawn by agents_dents.wgsl
             car_damage: eo_player::damage::car_damage(),
         };
-        let recipe = LibraryRecipe { repo, cache, people, cook, opts, player_spec, test_character, coupe, rail_ground: rt.ground.clone() };
+        let recipe = LibraryRecipe { repo, cache, people, cook, opts, player_spec, metahuman_actor: args.metahuman_actor.clone(), test_character, coupe, rail_ground: rt.ground.clone() };
         rt.recipe = Some(recipe.clone());
         let footprints_slot = rt.model_footprints.clone();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -4484,12 +4493,12 @@ impl AgentRuntime {
             let rain = (renderer.look.sky.weather().rain_mm_h / 10.0).clamp(0.0, 1.0) as f32;
             self.life_shared.rain_bits.store(rain.to_bits(), Ordering::Relaxed);
         }
-        // (`--npc-hero`) the camera and the air the live poses and the faces read; None without it.
-        // Read only for a frame the feed takes: a pump with no new frame does no more than without
-        // the hero (a capture's people step on the pumps' timing).
-        let hero_ctx = self.opts.npc.any_hero();
+        // The portrait selects an existing adult in the camera even with live poses disabled.
+        // Only read a camera when there is a new frame for the feed.
+        let collection = self.lib.as_ref().and_then(|l| l.meta.metahuman_actor.as_ref()).is_some_and(|c| c.uses_collection());
+        let needs_context = self.opts.npc.any_hero() || collection;
         let (last_hour, player) = (self.last_hour, self.player_hero_input.clone());
-        let feed_ctx = || hero_ctx.then(|| hero_feed_context(renderer, focus, last_hour, player.clone()));
+        let feed_ctx = || needs_context.then(|| hero_feed_context(renderer, focus, last_hour, player.clone(), collection));
         if let Some(sim) = &mut self.sim {
             if let Some(obs) = self.traffic_observations.take() {
                 sim.set_traffic_observations(obs);
@@ -6311,6 +6320,176 @@ mod steer_follow_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn metahuman_actor_play_preserves_the_cast_and_binds_one_walker() {
+        let set = eo_data::external::METAHUMAN_ACTOR;
+        let Some(dir) = set.root().filter(|p| set.from_env() || p.exists()) else {
+            eprintln!("skipping the optional single-actor pack");
+            return;
+        };
+        let mut raw = ["--play", "--human-generator", "--human-body", "--metahuman-actor",
+            "--people-eye-chart", "--strand-hair", "--people-inset-shadows", "--strand-depth-order"]
+            .into_iter().map(str::to_owned).collect::<Vec<_>>();
+        if set.from_env() {
+            raw.push("--no-external".into());
+        }
+        let mut args = crate::play::parse_play_for_test(&raw).unwrap();
+        let mut saved = eo_ui::settings::Settings::default();
+        saved.apply_feature_preset("maxCinematic");
+        crate::ui::apply_play_settings(&saved, &raw, &mut args);
+        let npc = args.npc;
+        let recipe = LibraryRecipe {
+            repo: eo_data::DataPaths::discover().unwrap().repo_root,
+            cache: Some(eo_assets::default_cache_dir()),
+            people: eo_agents::library::PeopleSource::Off,
+            cook: eo_agents::library::CookOptions {
+                generate_outfits: npc.human_generator.is_some(),
+                human_body: npc.human_body,
+                shared_skeleton: npc.human_skeleton,
+                vehicle_poses: true,
+                hd_head: npc.hd_head,
+                hd_head_2k: npc.hd_head && args.quality == crate::quality::Quality::Hyper,
+                morphs: npc.morphs,
+                hero_cast: npc.hero_cast,
+                ..Default::default()
+            },
+            opts: AgentOpts { npc, ..Default::default() },
+            player_spec: args.player_dna,
+            metahuman_actor: args.metahuman_actor,
+            test_character: None,
+            coupe: None,
+            rail_ground: Ground::Flat,
+        };
+        assert_eq!(recipe.metahuman_actor.as_ref().unwrap().checked_root(&recipe.repo).unwrap(), dir);
+        assert!(npc.strand_depth_order && npc.eye_chart && npc.inset_shadows && npc.live_pose);
+        let mut ordinary = recipe.clone();
+        ordinary.metahuman_actor = None;
+        let base = ordinary.library(&Default::default()).unwrap();
+        let library = recipe.library(&Default::default()).unwrap();
+        let cast = library.meta.metahuman_actor.as_ref().expect("requested portrait missing");
+        let [model] = cast.models[..] else { panic!("expected exactly one portrait") };
+        assert!(cast.uses_collection());
+        assert_eq!(library.meta.people_models, base.meta.people_models);
+        assert_eq!(library.meta.family_heights, base.meta.family_heights);
+        assert_eq!(library.meta.player_model, base.meta.player_model);
+        assert_eq!(library.meta.motion.group_bind, base.meta.motion.group_bind);
+        assert_eq!(library.meta.motion.person_group, base.meta.motion.person_group);
+        assert_eq!(library.meshes.len(), base.meshes.len() + 4);
+        assert!(!library.meta.people_models.contains(&model));
+        let m = library.models[model as usize];
+        assert_eq!(m.joints, 55);
+        assert!(!cast.eye_overlay(m.meshes[0]).is_empty());
+        assert_eq!(library.strand_grooms.len(), 1);
+        assert_eq!(library.hd_heads.len(), 1);
+        let actor = library.meta.hero_models.iter().find(|h| h.model == model).unwrap();
+        let base_vertex = actor.base_vertex;
+        assert_eq!(actor.vertex_count, 188786);
+        assert!(actor.has_morphs);
+        let make = |lib| {
+            let mut f = Feeder::new(Arc::new(lib), Ground::Flat, None, SEED_INT).unwrap();
+            f.hero.live_pose = true;
+            f.hero.max_live_slots = 12;
+            f.hero.live_radius_m = eo_render::people_hero::HERO_PLAY_DRAW_RADIUS_M;
+            f.hero.strand_hair = true;
+            f.context.cam_pos = [0., 1.65, 0.];
+            f
+        };
+        let mut off = make(base);
+        let mut on = make(library);
+        use eo_sim::output::{AgentBuffer, AgentInstance, KIND_WALKER_BASE, NpcBodyKind, NpcRichState};
+        let walkers = [2., -2.5, -3., -4., -6.].into_iter().enumerate().map(|(i, z)| AgentInstance {
+            id: i as u32 + 1,
+            kind: KIND_WALKER_BASE,
+            pos: [0., 0., z],
+            speed: 1.25,
+            ..Default::default()
+        }).collect();
+        let npc_rich = vec![
+            NpcRichState { walker_id: 2, body_kind: NpcBodyKind::Child, ..Default::default() },
+            NpcRichState { walker_id: 3, avatar_override: 0, ..Default::default() },
+            NpcRichState { walker_id: 4, ..Default::default() },
+        ];
+        let mut frame = eo_sim::world::Frame {
+            regions: vec![AgentBuffer { walkers, npc_rich, ..Default::default() }],
+            ..Default::default()
+        };
+        let mut previous = None;
+        let eye = Vec3::new(0., 1.65, 0.);
+        for step in 0..10 {
+            if step == 1 {
+                let camera = eo_render::camera::Camera::new(eye, 0., 0., 1.);
+                on.context.cam_planes = Some(eo_render::camera::frustum_planes(camera.view_proj()));
+            }
+            if step == 2 {
+                frame.regions[0].walkers.reverse();
+                frame.regions[0].walkers[0].pos[2] = -1.5;
+            }
+            if step == 3 { frame.regions[0].walkers.retain(|w| w.id != 4); }
+            if step == 4 {
+                frame.regions[0].walkers.push(AgentInstance {
+                    id: 4, kind: KIND_WALKER_BASE, pos: [0., 0., -4.], speed: 1.25, ..Default::default()
+                });
+            }
+            if step == 5 {
+                frame.regions[0].walkers.last_mut().unwrap().pos[2] = -80.;
+            }
+            if step == 6 {
+                frame.regions[0].walkers.last_mut().unwrap().pos[2] = -4.;
+            }
+            if step == 7 {
+                // Nearer off-camera adults must not exhaust all 12 live
+                // poses before a previously assigned walker is considered.
+                frame.regions[0].walkers.extend((20..36).map(|id| AgentInstance {
+                    id, kind: KIND_WALKER_BASE, pos: [0., 0., 2.], ..Default::default()
+                }));
+            }
+            if step >= 8 {
+                on.life.npc_fade = true;
+                off.life.npc_fade = true;
+                frame.time += 1.;
+                frame.regions[0].npc_rich[2].visibility = if step == 8 { 0.4 } else { 1. };
+            }
+            frame.time += 1. / 15.;
+            for w in &mut frame.regions[0].walkers { w.anim += 0.2; }
+            let mut a = Vec::new();
+            let mut b = Vec::new();
+            off.build(&frame, &mut a);
+            on.build(&frame, &mut b);
+            let target = on.walker_slots.iter().find(|s| s.id == 4 && step > 0);
+            assert_eq!(b.iter().filter(|p| p.model == model).count(), usize::from(target.is_some()));
+            if let Some(w) = target {
+                let i = w.index;
+                assert_eq!(b[i].model, model);
+                assert_eq!(b[i].color & 0xffffff, 0xffffff);
+                assert_eq!(b[i].color >> 24, a[i].color >> 24);
+                if step == 8 { assert_eq!(b[i].color >> 24, 102); }
+                b[i].model = a[i].model;
+                b[i].color = a[i].color;
+            }
+            assert_eq!(a, b, "pose, placement or another resident changed at step {step}");
+            let hero = &on.hero_output;
+            assert!(hero.instances.len() <= 12);
+            if step == 7 { assert_eq!(hero.instances.len(), 12); }
+            let active = hero.instances.iter().find(|h| h.mesh_slice[0] == base_vertex);
+            assert_eq!(active.is_some(), target.is_some() && !matches!(step, 5 | 8));
+            assert_eq!(hero.strand_instances.len(), usize::from(active.is_some()));
+            if let Some(h) = active {
+                assert_eq!(h.mesh_slice[3] as usize, target.unwrap().index);
+                assert_eq!(&h.rig_info[1..3], &[55, 0]);
+                let bits = eo_agents::HERO_FLAG_HD_HEAD | eo_agents::HERO_FLAG_HAS_HD_BODY | eo_agents::HERO_FLAG_MORPHS;
+                assert_eq!(h.rig_info[3] & bits, bits);
+                let slot = h.rig_info[0] as usize;
+                assert_eq!(hero.strand_instances[0].hero_slot as usize, slot);
+                let start = slot * eo_agents::HERO_MAX_JOINTS * 3;
+                let rows = &hero.live_bones[start..start + 55 * 3];
+                assert!(rows.iter().flatten().all(|v| v.is_finite()));
+                if let Some(old) = previous.replace(rows.to_vec()) {
+                    assert_ne!(old.as_slice(), rows, "unanimated body");
+                }
+            }
+        }
+    }
 
     #[test]
     fn crowd_walls_match_pavilion_mesh_and_clear_the_footway() {
