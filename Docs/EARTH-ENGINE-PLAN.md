@@ -1,5 +1,13 @@
 # The Earth engine: the full plan
 
+**Owner direction, 2026-12-19.** The [Unreal technology adoption](UNREAL-TECHNOLOGY-ADOPTION.md)
+decision updates the rendering, character, vegetation and associated
+asset work described in this plan. It authorizes use and public source
+distribution of selected Unreal Engine 5.9 technology under its EULA.
+Required attribution, provenance and the names of the approved upstream
+technologies are authorized under that decision, including for R98 and
+RL10. Read the adoption workstreams before choosing new work in those areas.
+
 Status: 2026-12-10. Every part, 0 to 12 and the appendices, is brought to
 the state of 2026-12-10 (the owner, 2026-12-10: "now finish the whole
 earth online plan md"). The plan covers its whole scope, but a few fixes
