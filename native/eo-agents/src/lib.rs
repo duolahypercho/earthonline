@@ -477,7 +477,7 @@ pub struct HeroMorphHeader {
 const _: () = assert!(std::mem::size_of::<HeroMorphHeader>() == 8);
 
 /// One sparse fp16 morph target delta (16 bytes), directly unpacked via WGSL `unpack2x16float`.
-/// - `shape_and_dx`: low 16 bits = shape index (`0..66`), high 16 bits = fp16 `dx`
+/// - `shape_and_dx`: low 16 bits = shape index (`0..66`) or EOH2 corrective key, high 16 bits = fp16 `dx`
 /// - `dy_dz`: low 16 bits = fp16 `dy`, high 16 bits = fp16 `dz`
 /// - `dnx_dny`: low 16 bits = fp16 `dnx`, high 16 bits = fp16 `dny`
 /// - `dnz_pad`: low 16 bits = fp16 `dnz`, high 16 bits = 0

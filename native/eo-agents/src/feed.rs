@@ -103,6 +103,8 @@ impl Default for PlayerHeroInput {
 #[derive(Clone, Debug)]
 pub struct FeedContext {
     pub cam_pos: [f32; 3],
+    /// The drawn view, in the same local metre frame as the walkers.
+    pub cam_planes: Option<[glam::Vec4; 6]>,
     pub ev100: f32,
     pub cold_fog: f32,
     pub rain_wetness: f32,
@@ -120,7 +122,7 @@ pub const GROUND_EYE_M: f64 = 1.65;
 
 impl Default for FeedContext {
     fn default() -> Self {
-        Self { cam_pos: [0.0; 3], ev100: 13.0, cold_fog: 0.0, rain_wetness: 0.0, wind_world: [0.0; 3], player: None, cam_on_ground: false }
+        Self { cam_pos: [0.0; 3], cam_planes: None, ev100: 13.0, cold_fog: 0.0, rain_wetness: 0.0, wind_world: [0.0; 3], player: None, cam_on_ground: false }
     }
 }
 
@@ -1406,6 +1408,8 @@ fn bird_loop(m: &crate::creatures::CreatureMeta, clip: eo_sim::fauna::BirdClip) 
 }
 
 pub struct Feeder {
+    /// The selected simulation walker survives reordering, cuts and culling.
+    portrait_walker: Option<u64>,
     pub walk_map: Option<Arc<eo_sim::navigation::WalkMap>>,
     last_feet: HashMap<u64, ([f32;3], f64)>,
     /// Vehicle key to its occupant in this publication. Never infer identity from proximity.
@@ -1671,6 +1675,21 @@ struct PendingPerson {
 }
 
 impl Feeder {
+    /// Once selected, this actor never jumps to the next nearest pedestrian.
+    /// Before assignment require the head inside the current view, so the
+    /// startup fallback camera cannot claim an actor behind the viewer.
+    fn portrait_distance(&self, slot: &WalkerSlot, eye: Vec3, scale: f32) -> Option<f32> {
+        if let Some(id) = self.portrait_walker {
+            return (slot.id == id).then_some(0.);
+        }
+        let planes = self.context.cam_planes.as_ref()?;
+        let head = Vec3::from(slot.feet) + Vec3::Y * (1.62 * scale);
+        if slot.action.is_some() || !planes.iter().all(|p| p.truncate().dot(head) + p.w >= 0.) {
+            return None;
+        }
+        crate::pose_pool::hero_view_distance(eye, Some(planes), slot.feet.into(), scale, self.hero.live_radius_m.max(4.))
+    }
+
     /// (`--npc-hero`) Where the live poses measure from: the camera, else (a
     /// headless build with no camera) the first region's centre.
     fn camera_reference(&self, frame: &Frame) -> Vec3 {
@@ -1764,11 +1783,21 @@ impl Feeder {
         let radius = self.hero.live_radius_m.max(4.0);
         let wind = Vec3::from(self.context.wind_world);
         let emit_strands = self.hero.strand_hair && !lib.strand_grooms.is_empty();
+        let portrait = lib.meta.metahuman_actor.as_ref().and_then(|c| c.models.first().copied());
         let reqs: Vec<LiveHeroRequest<'_>> = pending
             .iter()
             .filter_map(|p| {
                 let a = &out[p.agent_index];
-                let d = (Vec3::from(a.pos) - cam).length();
+                // Only an on-screen portrait may reserve a live slot. Match
+                // the renderer's torso sphere at the radius boundary.
+                let d = if portrait == Some(a.model) {
+                    // The regular pass owns both the dithered silhouette and
+                    // shadow until the walker is fully visible.
+                    if self.life.npc_fade && a.color >> 24 != 255 { return None; }
+                    crate::pose_pool::hero_view_distance(cam, self.context.cam_planes.as_ref(), a.pos.into(), a.scale, radius)?
+                } else {
+                    (Vec3::from(a.pos) - cam).length()
+                };
                 (d <= radius || p.seated_wheel_local.is_some() && d <= radius * 1.4).then_some(LiveHeroRequest {
                     citizen_key: p.citizen_key,
                     agent_index: p.agent_index as u32,
@@ -1805,6 +1834,7 @@ impl Feeder {
             last_feet: HashMap::new(),
             drivers: HashMap::new(),
             driver_eye: None,
+            portrait_walker: None,
             walker_slots: vec![],
             vehicle_slots: vec![],
             dog_slots: vec![],
@@ -2409,7 +2439,9 @@ impl Feeder {
             self.hero_output = HeroFrameOutput::default();
         }
         let mut pending: Vec<PendingPerson> = vec![];
-        let cam_ref = if live { self.camera_reference(frame) } else { Vec3::ZERO };
+        let portrait = lib.meta.metahuman_actor.as_ref().map(|cast| cast.models[0]);
+        let mut candidate = None;
+        let cam_ref = if live || portrait.is_some() { self.camera_reference(frame) } else { Vec3::ZERO };
         let seated_max_dist = self.hero.live_radius_m.max(4.0) * 1.35;
         for (ri, r) in frame.regions.iter().enumerate() {
             let [ox, oz] = r.origin;
@@ -2971,6 +3003,18 @@ impl Feeder {
                 if !in_car_access {
                     self.remember_walker(key, ((ri as u64) << 32) | u64::from(a.id), agent_index, [x as f32, y as f32, z as f32], a.speed, anim, active_slot);
                     self.walker_slots.last_mut().unwrap().action = action;
+                    if portrait.is_some() && a.id < eo_sim::life::RESIDENT_WALKER_ID_BASE
+                        && rich.is_none_or(|p| p.body_kind == NpcBodyKind::Adult
+                            && p.avatar_override == AVATAR_DEFAULT && (p.citizen_id == ID_NONE || p.citizen_id == a.id))
+                        && !r.former_drivers.iter().any(|&(id, _)| id == a.id)
+                    {
+                        let slot = self.walker_slots.last().unwrap();
+                        if let Some(score) = self.portrait_distance(slot, cam_ref, w.scale)
+                            && candidate.is_none_or(|(d, id, _)| (score, slot.id) < (d, id))
+                        {
+                            candidate = Some((score, slot.id, agent_index));
+                        }
+                    }
                 }
                 if has_handheld_pool && action.is_none() {
                     let prop_kind = effective_prop
@@ -3157,6 +3201,17 @@ impl Feeder {
             if let Some(dog) = lib.creature(crate::creatures::BULLDOG.name) {
                 self.emit_dogs(&lib, dog, &dogs, &owners, frame.time, out);
             }
+        }
+        // Override just the draw model before skinning and hand attachment.
+        // Preserve the pedestrian's clip, phase, scale, flags, slot and fade.
+        if let (Some(model), Some((_, id, index))) = (portrait, candidate) {
+            if self.portrait_walker.is_none() {
+                eprintln!("MetaHuman actor bound to walker {id}, model {model} at {:?}", out[index].pos);
+                self.portrait_walker = Some(id);
+            }
+            out[index].model = model;
+            // Zero dye code preserves the source pigment while keeping the portal fade.
+            out[index].color |= 0x00ff_ffff;
         }
         // (`--npc-hero`) the live poses: the player among the people, then the pool.
         let mut posed: HashMap<usize, EvaluatedHero> = HashMap::new();

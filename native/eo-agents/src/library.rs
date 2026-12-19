@@ -156,6 +156,9 @@ pub struct Meta {
     /// eyes, skin): empty, and absent from the cache, without them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hero_models: Vec<HeroModelMeta>,
+    /// Local NPCs installed after cache load.
+    #[serde(skip)]
+    pub metahuman_actor: Option<metahuman::Installed>,
     /// (`--npc-hero`) The close-up cast's person models; empty without it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hero_cast_models: Vec<u32>,
@@ -432,6 +435,7 @@ struct Builder {
 }
 
 pub mod local_coupe;
+pub mod metahuman;
 
 impl Builder {
     fn vehicle(&mut self, id: &str, lods: &[Option<CookedBody>; 3], length: f32, wheel_radius: f32, opts: CookOptions, compact: bool) {

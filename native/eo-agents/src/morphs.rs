@@ -230,10 +230,26 @@ pub fn f16_to_f32(bits: u16) -> f32 {
     f32::from_bits(sign | f_exp | (mant << 13))
 }
 
+/// A blink uses only the diagonal sample of its own lid and lashes.
+pub(crate) fn is_blink_corrective(key: u32) -> bool {
+    matches!(key, 0x9717 | 0x9818)
+}
+
+/// EOH2 reserves bit 15 for paired expression residuals. Equal control IDs
+/// use 4w(1-w) for the half-strength sample. Distinct IDs use their product.
+/// Reject non-canonical order and high bits before reducing the key to u16.
+pub(crate) fn is_corrective(key: u32) -> bool {
+    let control = |slot| matches!(slot, 39 | 48 | 49 | 58 | 59 | 62 | 63);
+    let a = (key >> 8) & 0x7f;
+    let b = key & 0xff;
+    is_blink_corrective(key)
+        || ((0x8000..=0xffff).contains(&key) && a <= b && control(a) && control(b))
+}
+
 /// Pack one sparse morph delta into the 16-byte GPU record matching `people_skin_morph.wgsl`.
 #[inline]
 pub fn pack_morph_delta(shape: u16, dp: Vec3, dn: Vec3) -> HeroMorphDelta {
-    debug_assert!((shape as usize) < HERO_MORPH_COUNT);
+    debug_assert!((shape as usize) < HERO_MORPH_COUNT || is_corrective(shape.into()));
     let dx = f32_to_f16(dp.x) as u32;
     let dy = f32_to_f16(dp.y) as u32;
     let dz = f32_to_f16(dp.z) as u32;

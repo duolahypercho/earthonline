@@ -21,6 +21,169 @@ No source, agency or author listed here endorses Earth Online.
 
 ## Code
 
+### MetaHuman crowd assembly
+
+Unreal Engine, Copyright 1998–2026 Epic Games, Inc. All rights reserved.
+
+The Rust [collection](native/eo-agents/src/library/metahuman/collection.rs)
+is Modified Code translated and adapted from Unreal Engine 5.9.0-release
+(`3eff67728f3af055923319b71972e86b39cc77bd`). Recipients may use these files
+only as Licensed Technology under the included
+[Unreal Engine End User License Agreement](native/eo-agents/LICENSES/UnrealEngine-5.9.txt)
+dated December 10, 2026. Keep the agreement with any source distribution.
+
+The [collection builder](https://github.com/UnrealEngine/UnrealEngine/blob/3eff67728f3af055923319b71972e86b39cc77bd/Engine/Plugins/MetaHuman/MetaHumanCrowd/Source/MetaHumanCrowdEditor/Private/MetaHumanCrowdEditorPipeline.cpp)
+provides per-head combination enumeration, extended here to garment choices.
+The [crowd pipeline](https://github.com/UnrealEngine/UnrealEngine/blob/3eff67728f3af055923319b71972e86b39cc77bd/Engine/Plugins/MetaHuman/MetaHumanCrowd/Source/MetaHumanCrowd/Private/MetaHumanCrowdPipeline.cpp)
+provides the slot compatibility and fitted-item resolution in
+`AreSlotSelectionsAllowed` and `AssembleCollection`.
+The [representation subsystem](https://github.com/UnrealEngine/UnrealEngine/blob/3eff67728f3af055923319b71972e86b39cc77bd/Engine/Plugins/MetaHuman/MetaHumanCrowd/Source/MetaHumanCrowd/Private/Mass/MetaHumanMassRepresentationSubsystem.cpp)
+provides registration and mesh ordering. The [identity initializer](https://github.com/UnrealEngine/UnrealEngine/blob/3eff67728f3af055923319b71972e86b39cc77bd/Engine/Plugins/MetaHuman/MetaHumanCrowd/Source/MetaHumanCrowd/Private/Mass/MetaHumanMassIdentityInitializer.cpp)
+provides the appearance provider and fallback order. The port uses local
+fitted parts, a fixed registry and one animated mesh per assembled look.
+The single-actor adapter keeps the original simulation identity. The
+EOH1 format and mesh packing in `collection/geometry.rs` are original work.
+
+### MetaHuman collection materials
+
+The standalone cooker and its source locks under `scripts/metahuman/`
+are supplied separately from the native actor integration. Its
+`complexion.py` adapts the low-frequency
+tone projection, grading and cubic resampling in Unreal Engine 5.9.0
+(`3eff67728f3af055923319b71972e86b39cc77bd`).
+The source files under `MetaHumanCoreTechLib/Private/texture_synthesis`
+and their digests are in the `scripts/metahuman/materials.lock.json`.
+These functions are Modified Code under the
+[Unreal Engine EULA](native/eo-agents/LICENSES/UnrealEngine-5.9.txt).
+Copyright Epic Games, Inc. All Rights Reserved.
+
+The eye, cloth and skin functions in
+[`people_hero_collection.wgsl`](native/eo-render/src/people_hero_collection.wgsl)
+adapt portions of Epic Games' Unreal Engine 5.9.0 release
+(`3eff67728f3af055923319b71972e86b39cc77bd`).
+The source functions are `EyeBxDF`, `ClothBxDF` and `DualSpecularGGX` in
+`Engine/Shaders/Private/ShadingModels.ush` and `D_InvGGX` and `Vis_Cloth`
+in `Engine/Shaders/Private/BRDF.ush`. Hair absorption and the reflection
+and transmission terms adapt `HairShading` from
+`Engine/Shaders/Private/HairBsdf.ush`. The measured groom in
+[`people_hero_strands.wgsl`](native/eo-render/src/people_hero_strands.wgsl)
+also uses `HairColorToAbsorption` from
+`Engine/Shaders/Private/HairShadingCommon.ush`, the strand tangent
+calculation in `Engine/Shaders/Private/HairStrands/HairStrandsTangent.usf`
+and `ReflectionEnvironmentSH` from
+`Engine/Shaders/Private/HairStrands/HairStrandsEnvironmentLighting.usf`.
+The material settings follow `M_hair_unified`, `MI_hair_unified`,
+`MF_hair_rootTipSwitch` and `MF_hair_perRegionSwitch`
+at content revision `6f69c116a96f7664f770d8b5cb6e05ca9cc33a09`.
+The diffusion profile also uses
+`GetSubsurfaceProfileDualSpecular`, `GetTransmissionProfile` and thin
+profile transmission from `SubsurfaceProfileCommon.ush`,
+`TransmissionCommon.ush` and `Substrate/SubstrateEvaluation.ush` under
+`Engine/Shaders/Private`. The Burley lookup and profile conversion follow
+`ComputeTransmissionProfileBurley` and the profile loader in
+`BurleyNormalizedSSS.cpp` and `SubsurfaceProfile.cpp` under
+`Engine/Source/Runtime/Engine/Private/Rendering`. These functions
+use the licensed `SSP_skin_unified` settings listed in the private
+portrait provenance. The environment reflection visibility function
+also adapts `GetSpecularOcclusion` in
+`Engine/Shaders/Private/ReflectionEnvironmentShared.ush` with the
+roughness convention from `ReflectionEnvironmentPixelShader.usf`.
+The WGSL adaptations are Modified Code under the
+[Unreal Engine EULA](native/eo-agents/LICENSES/UnrealEngine-5.9.txt).
+Copyright Epic Games, Inc. All Rights Reserved.
+
+The `heye_lid_opacity` function in
+[`people_hero_eye.wgsl`](native/eo-render/src/people_hero_eye.wgsl)
+adapts the attenuation masks in Epic's `M_eye_occlusion_unified` and
+`MI_eye_occlusion_unified` from
+`Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Eye/Materials/`
+at revision `6f69c116a96f7664f770d8b5cb6e05ca9cc33a09`.
+The native adaptation omits the scene-colour blur. This function is
+Modified Code under the
+[Unreal Engine EULA](native/eo-agents/LICENSES/UnrealEngine-5.9.txt).
+Copyright Epic Games, Inc. All Rights Reserved.
+
+The `micro_surface` and `micro_blend` functions in
+`portrait_maps.py` and
+`mh_specular_cavity` in `people_hero_collection.wgsl` adapt the
+MetaHuman material graphs `MF_skin_microSkinDetails`, `MF_normalStrength`
+and `MF_blendNormals`. Settings come from
+`MI_skin_unified_MH_preset_Baked` and `M_skin_unified` at revision
+`6f69c116a96f7664f770d8b5cb6e05ca9cc33a09`. The
+`scripts/metahuman/portrait.lock.json` pins the graphs.
+These adaptations are Modified Code under the
+[Unreal Engine EULA](native/eo-agents/LICENSES/UnrealEngine-5.9.txt).
+Copyright Epic Games, Inc. All Rights Reserved.
+
+The `scripts/metahuman/regions.py` adapts
+`MF_skin_regionMasks`, `MF_skin_regionAdjustments`,
+`MF_skin_region_specular`, `MF_skin_region_roughness`,
+`MF_skin_cavity` and `MF_skin_globalAdjustments` from that content revision.
+The eye material in `people_hero_eye.wgsl` adapts `M_eye_eyeball_unified`,
+the `MI_eye_eyeball_unified` preset hierarchy, `MF_refractedUVs`,
+`MF_pupilScale`, `MF_normalRotator`, `MF_normalStrength` and
+`MF_circularMask`. The `scripts/metahuman/materials.lock.json`
+identifies the engine sources and the eye and hair graphs.
+The surface reflection uses `EyeBxDF` and the eye override in
+`Engine/Shaders/Private/DeferredShadingCommon.ush` at the engine
+revision above. These changes are Modified Code under the
+[Unreal Engine EULA](native/eo-agents/LICENSES/UnrealEngine-5.9.txt).
+Copyright Epic Games, Inc. All Rights Reserved.
+
+The optional head, eye, groom and garment sources belong to Epic Games.
+The standalone cook reads authorised local files. Each private output
+retains the source paths, revision, digests and licence references.
+The repository does not grant a separate licence to those assets.
+
+### Optional MetaHuman tools and character data
+
+The separately supplied offline adapter under `scripts/metahuman/` uses the
+[OpenRigLogic 5.9 DNA and RigLogic libraries](https://github.com/EpicGames/OpenRigLogic/tree/d3d329bbd6992ac38adc1c1b24203ceb998f75c0)
+by Epic Games, Inc. (2026). Build them from a separate checkout and retain
+the [MIT licence](https://github.com/EpicGames/OpenRigLogic/blob/d3d329bbd6992ac38adc1c1b24203ceb998f75c0/LICENSE)
+with any redistributed copy of the adapter binary.
+
+The reference face and body come from Epic's
+[Unreal Engine 5.9 dependency manifest](https://github.com/UnrealEngine/UnrealEngine/blob/6f69c116a96f7664f770d8b5cb6e05ca9cc33a09/Engine/Build/Commit.gitdeps.xml).
+[Humanoit's publisher catalog](https://github.com/azakhary/humanoit/blob/29ef3b4d429ff6211194d36fe369158e784d0e1c/services/character-pins.json)
+identifies the upstream files. The optional download records each source,
+revision and digest alongside the local files. The reference data and
+derivatives remain subject to [Epic's licence](https://github.com/UnrealEngine/UnrealEngine/blob/6f69c116a96f7664f770d8b5cb6e05ca9cc33a09/LICENSE.txt).
+The repository contains no grant to redistribute standalone DNA, presets,
+textures, grooms or outfits. Check the source terms of each additional
+Creator export and each item of Fab content separately.
+
+The regional PCA calibration reader in `scripts/metahuman/identities.py`
+uses the file layout documented by
+[Humanoit’s converter](https://github.com/azakhary/humanoit/blob/29ef3b4d429ff6211194d36fe369158e784d0e1c/services/character-head/convert.py).
+The following [MIT licence](https://github.com/azakhary/humanoit/blob/29ef3b4d429ff6211194d36fe369158e784d0e1c/LICENSE)
+covers the converter. Epic’s calibration data retains its own terms.
+
+```text
+MIT License
+
+Copyright (c) 2026 Avetis Zakharyan and Humanoit contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+
 ### Unreal Engine Nanite
 
 The [page planner](native/eo-render/src/cluster_geometry/nanite_pages/mod.rs)

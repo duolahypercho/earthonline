@@ -1,0 +1,1803 @@
+//! Opt-in, locally cooked MetaHuman NPCs. The cache, bind, clips and
+//! original player / avatar slots remain owned by the base library.
+use super::{
+    AgentMaterial, AgentVertex, Atlas, Builder, CookedTier, HdHeadLayer, HeroModelMeta,
+    HeroVertexExtra, Library,
+};
+use crate::morphs::{CookedMorphs, finalize_morphs, pack_morph_delta};
+use crate::{M_ATLAS, M_HERO_HEAD, rocketbox};
+use anyhow::{Context, Result, ensure};
+use glam::{DVec2, Vec3};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+mod collection;
+mod scalp;
+
+#[derive(Debug, Clone)]
+pub struct Installed {
+    /// Fingerprint of the exact local cast, including the hashes of its components.
+    pub manifest_sha256: String,
+    pub models: Vec<u32>,
+    pub names: Vec<String>,
+    pub first_pool: usize,
+    pub(crate) appearances: Option<collection::Registry>,
+    // Local indices into the same vertex/morph streams, keyed by mesh ID.
+    // These authored translucent surfaces have no opaque crowd material.
+    pub(crate) eye_overlays: BTreeMap<u32, Vec<u32>>,
+}
+
+impl Installed {
+    /// Draw m5 attenuation first and the m7 wet margin second, in source order.
+    pub fn eye_overlay(&self, mesh: u32) -> &[u32] {
+        self.eye_overlays.get(&mesh).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn uses_collection(&self) -> bool {
+        self.appearances.is_some()
+    }
+
+    /// The fitted source underlying a registered appearance.
+    pub fn target_index(&self, slot: usize) -> Option<usize> {
+        self.models.get(slot)?;
+        Some(self.appearances.as_ref().map_or(slot, |r| r.target(slot)))
+    }
+
+    pub fn target_count(&self) -> usize {
+        self.appearances
+            .as_ref()
+            .map_or(self.models.len(), |r| r.targets())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Cast {
+    version: u32,
+    pivots: Vec<[f32; 3]>,
+    actors: Vec<Actor>,
+    #[serde(default)]
+    collection: Option<collection::Collection>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Actor {
+    name: String,
+    source: String,
+    license: String,
+    sha256: BTreeMap<String, String>,
+    male: Option<bool>,
+    hero: Option<Hero>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Hero {
+    male: bool,
+    head_center: [f32; 4],
+    eyes: [[f32; 4]; 2],
+    iris: u8,
+    hair_rgb: [f32; 3],
+    melanin: u8,
+    res: u32,
+    #[serde(default)]
+    body_res: u32,
+}
+
+fn read_limited(path: &Path, cap: usize) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let mut out = Vec::new();
+    std::fs::File::open(path)
+        .with_context(|| path.display().to_string())?
+        .take(cap as u64 + 1)
+        .read_to_end(&mut out)?;
+    ensure!(
+        out.len() <= cap,
+        "{} exceeds the size limit",
+        path.display()
+    );
+    Ok(out)
+}
+
+// Shader texture arrays share a size and are indexed by actor. An absent
+// layer before a populated one would sample zero instead of neutral motion.
+fn validate_layers(actors: &[Actor], collection: bool) -> Result<()> {
+    let mut layers = actors
+        .iter()
+        .filter_map(|a| a.hero.as_ref().map(|h| (a, h)));
+    for actor in actors {
+        actor.validate(collection)?;
+    }
+    let Some((base, first)) = layers.next() else {
+        return Ok(());
+    };
+    for (actor, hero) in layers {
+        ensure!(
+            hero.res == first.res && hero.body_res == first.body_res,
+            "mixed texture dimensions"
+        );
+        ensure!(
+            actor.sha256.contains_key("hair.bc3") == base.sha256.contains_key("hair.bc3"),
+            "hair maps must be present for every HD actor or none"
+        );
+        ensure!(
+            actor.sha256.contains_key("motion.bc5") == base.sha256.contains_key("motion.bc5"),
+            "motion.bc5 must be present for every actor or none"
+        );
+    }
+    Ok(())
+}
+
+fn hex_digest(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn valid_sha256(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+}
+
+// A generated collection ships a complete record for each fitted target.
+// The standalone mesh format predates those fields and remains readable.
+fn verify_collection_record(actor: &Actor, proof: &serde_json::Value) -> Result<()> {
+    let inputs = &proof["inputs"];
+    for kind in ["face", "body"] {
+        let source = &inputs[kind];
+        for field in ["origin", "revision", "license", "license_path"] {
+            ensure!(
+                source[field].as_str().is_some_and(|s| !s.trim().is_empty()),
+                "missing {kind} {field}"
+            );
+        }
+        for field in ["sha256", "license_sha256"] {
+            ensure!(
+                source[field].as_str().is_some_and(valid_sha256),
+                "invalid {kind} {field}"
+            );
+        }
+    }
+    ensure!(
+        proof["name"] == actor.name
+            && inputs["face"]["origin"] == actor.source
+            && inputs["face"]["license"] == actor.license,
+        "target does not match its provenance"
+    );
+    let parts = proof["parts"].as_object().context("missing part records")?;
+    ensure!(parts.len() == collection::PARTS.len(), "wrong part count");
+    for name in collection::PARTS {
+        let digest = actor.sha256.get(name).context("missing fitted part")?;
+        ensure!(
+            parts
+                .get(name)
+                .is_some_and(|part| part["sha256"] == *digest),
+            "fitted part {name} does not match its provenance"
+        );
+    }
+    Ok(())
+}
+
+// Resolve only the cooker's content-addressed licence records. Do not
+// open arbitrary paths supplied by a manifest.
+fn verify_licenses(root: &Path, provenance: &serde_json::Value) -> Result<()> {
+    let Some(inputs) = provenance.get("inputs") else {
+        return Ok(());
+    };
+    ensure!(inputs.is_object(), "invalid provenance inputs");
+    // Garment, fitted identity and material records live below inputs,
+    // sometimes inside arrays. Check every reference, reading each
+    // shared notice once even when all the parts use the same terms.
+    let mut pending = vec![inputs];
+    let mut verified = std::collections::BTreeSet::new();
+    while let Some(record) = pending.pop() {
+        match record {
+            serde_json::Value::Array(items) => pending.extend(items),
+            serde_json::Value::Object(fields) => pending.extend(fields.values()),
+            _ => continue,
+        }
+        if record.get("license_sha256").is_none() && record.get("license_path").is_none() {
+            continue;
+        }
+        let hash = record["license_sha256"]
+            .as_str()
+            .context("missing license digest")?;
+        ensure!(valid_sha256(hash), "invalid license digest");
+        let name = format!("{hash}.txt");
+        ensure!(
+            record["license_path"] == format!("../licenses/{name}"),
+            "unexpected license path"
+        );
+        if !verified.insert(hash) {
+            continue;
+        }
+        let data = read_limited(&root.join("licenses").join(name), 4 << 20)?;
+        ensure!(
+            !data.is_empty() && hex_digest(&data) == hash,
+            "license digest mismatch"
+        );
+    }
+    Ok(())
+}
+
+impl Actor {
+    fn read(&self, root: &Path, file: &str, cap: usize) -> Result<Vec<u8>> {
+        let hash = self
+            .sha256
+            .get(file)
+            .with_context(|| format!("missing digest for {file}"))?;
+        let bytes = read_limited(&root.join(file), cap)?;
+        ensure!(hex_digest(&bytes) == *hash, "SHA-256 mismatch for {file}");
+        Ok(bytes)
+    }
+
+    fn textures(&self, root: &Path) -> Result<(Atlas, Option<HdHeadLayer>)> {
+        let n = 256 * 256 * 4;
+        let maps = self.read(root, "crowd.rgba", n * 3)?;
+        ensure!(maps.len() == n * 3, "invalid crowd atlas");
+        let atlas = Atlas {
+            res: 256,
+            maps: std::array::from_fn(|i| maps[i * n..][..n].to_vec()),
+            ..Default::default()
+        };
+        let Some(hero) = &self.hero else {
+            return Ok((atlas, None));
+        };
+        let bc = |file: &str, res: u32| -> Result<_> {
+            let size = (0..res.trailing_zeros() - 1)
+                .map(|i| ((res >> i) as usize).pow(2))
+                .sum();
+            let bytes = self.read(root, file, size)?;
+            ensure!(bytes.len() == size, "incomplete BC mip chain in {file}");
+            Ok(bytes)
+        };
+        let res = hero.res;
+        let optional = |file: &str, side| {
+            if self.sha256.contains_key(file) {
+                bc(file, side)
+            } else {
+                Ok(Vec::new())
+            }
+        };
+        let hd = HdHeadLayer {
+            res,
+            bc_levels: res.trailing_zeros() - 1,
+            body_res: hero.body_res,
+            head_albedo_bc3: bc("head.bc3", res)?,
+            head_normal_bc5: bc("head.bc5", res)?,
+            skin_aux_bc3: bc("skin.bc3", res)?,
+            wrinkle_normal_bc5: if self.sha256.contains_key("motion.bc5") {
+                bc("motion.bc5", res)?
+            } else {
+                Vec::new()
+            },
+            hair_albedo_bc3: optional("hair.bc3", res.min(2048))?,
+            hair_aux_bc3: optional("hair_aux.bc3", res.min(2048))?,
+            body_albedo_bc3: optional("body.bc3", hero.body_res)?,
+            body_normal_bc5: optional("body.bc5", hero.body_res)?,
+        };
+        Ok((atlas, Some(hd)))
+    }
+
+    fn validate(&self, collection: bool) -> Result<()> {
+        ensure!(
+            !self.name.is_empty()
+                && self.name.len() <= 48
+                && self
+                    .name
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || "-_ ".contains(c)),
+            "invalid actor name"
+        );
+        ensure!(
+            !self.source.trim().is_empty() && !self.license.trim().is_empty(),
+            "missing source or license"
+        );
+        if collection {
+            for name in collection::PARTS {
+                ensure!(
+                    self.sha256.contains_key(name),
+                    "missing collection part {name}"
+                );
+            }
+        }
+        for name in self.sha256.keys() {
+            let supported = match name.as_str() {
+                "crowd.rgba" | "provenance.json" => true,
+                "mesh.eom" | "mesh1.eom" | "mesh2.eom" | "mesh3.eom" => !collection,
+                part if collection::PARTS.contains(&part) => collection,
+                scalp::FILE => collection && self.hero.is_some(),
+                "head.bc3" | "head.bc5" | "skin.bc3" | "hair.bc3" | "hair_aux.bc3" | "body.bc3"
+                | "body.bc5" | "motion.bc5" => self.hero.is_some(),
+                _ => false,
+            };
+            ensure!(supported, "unsupported asset or orphaned HD map: {name}");
+        }
+        let Some(hero) = &self.hero else {
+            return Ok(());
+        };
+        ensure!(
+            self.male.is_none_or(|m| m == hero.male),
+            "conflicting actor and HD stature"
+        );
+        ensure!(
+            matches!(hero.res, 1024 | 2048 | 4096)
+                && matches!(hero.body_res, 0 | 1024 | 2048 | 4096),
+            "unsupported atlas resolution"
+        );
+        ensure!(
+            hero.iris < 8 && hero.hair_rgb.iter().all(|v| (0.0..=1.0).contains(v)),
+            "invalid palette"
+        );
+        ensure!(
+            self.sha256.contains_key("body.bc3") == (hero.body_res > 0)
+                && self.sha256.contains_key("body.bc5") == (hero.body_res > 0),
+            "incomplete body maps"
+        );
+        ensure!(
+            self.sha256.contains_key("hair.bc3") == self.sha256.contains_key("hair_aux.bc3"),
+            "incomplete hair maps"
+        );
+        for [x, y, z, r] in hero.eyes {
+            ensure!(
+                x.abs() < 0.12
+                    && (1.1..2.4).contains(&y)
+                    && z.abs() < 0.3
+                    && (0.008..0.021).contains(&r),
+                "invalid eye sphere"
+            );
+        }
+        let [x, y, z, height] = hero.head_center;
+        ensure!(
+            x.abs() < 0.15
+                && (1.1..2.4).contains(&y)
+                && z.abs() < 0.3
+                && (0.14..0.34).contains(&height),
+            "invalid head frame"
+        );
+        Ok(())
+    }
+}
+
+/// Offline conversion used by the private cast cooker. The player only
+/// verifies compressed layers and never needs source maps or a compressor.
+pub fn cook_head_maps(dir: &Path) -> Result<()> {
+    cook_maps(dir, false)
+}
+
+/// Opt in only for calibrated portrait skin. Body pages include iris,
+/// cloth, and oral charts whose alpha is not uniformly roughness.
+pub fn cook_portrait_maps(dir: &Path) -> Result<()> {
+    cook_maps(dir, true)
+}
+
+fn cook_maps(dir: &Path, rough_mips: bool) -> Result<()> {
+    use texpresso::Format::{Bc3, Bc5};
+    let side = |file: &str| -> Result<u32> {
+        let bytes = std::fs::metadata(dir.join(file))?.len();
+        [1024u32, 2048, 4096]
+            .into_iter()
+            .find(|&n| u64::from(n).pow(2) * 4 == bytes)
+            .ok_or_else(|| anyhow::anyhow!("{file} must be square 1024/2048/4096 RGBA8"))
+    };
+    let head = side("head_color.rgba")?;
+    let mut inputs = vec![
+        ("head_color.rgba", "head.bc3", Bc3, true, false, head),
+        ("head_normal.rgba", "head.bc5", Bc5, false, true, head),
+        ("head_skin.rgba", "skin.bc3", Bc3, false, false, head),
+    ];
+    if dir.join("body_color.rgba").try_exists()? || dir.join("body_normal.rgba").try_exists()? {
+        let body = side("body_color.rgba")?;
+        inputs.extend([
+            ("body_color.rgba", "body.bc3", Bc3, true, false, body),
+            ("body_normal.rgba", "body.bc5", Bc5, false, true, body),
+        ]);
+    }
+    for &(file, _, _, _, _, expected) in &inputs {
+        ensure!(side(file)? == expected, "{file} mismatched map size");
+    }
+    let linear: [f32; 256] = std::array::from_fn(|i| {
+        let c = i as f32 / 255.;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    let load = |source: &str, size: u32, srgb: bool| -> Result<Vec<[f32; 4]>> {
+        let expected = size as usize * size as usize * 4;
+        let bytes = read_limited(&dir.join(source), expected)?;
+        ensure!(bytes.len() == expected, "{source} truncated");
+        let pixels = bytes
+            .chunks_exact(4)
+            .map(|px| {
+                std::array::from_fn(|i| {
+                    if srgb && i < 3 {
+                        linear[px[i] as usize]
+                    } else {
+                        px[i] as f32 / 255.
+                    }
+                })
+            })
+            .collect();
+        Ok(pixels)
+    };
+    let mut maps = Vec::new();
+    if rough_mips {
+        // Finish both full-resolution linear plates before allocating albedo.
+        let (n, s) = portrait_chains(
+            load("head_normal.rgba", head, false)?,
+            load("head_skin.rgba", head, false)?,
+            head as usize,
+        );
+        maps.extend([("head.bc5", n), ("skin.bc3", s)]);
+        inputs.retain(|item| !matches!(item.1, "head.bc5" | "skin.bc3"));
+    }
+    for (source, output, format, srgb, normal, size) in inputs {
+        let pixels = load(source, size, srgb)?;
+        maps.push((
+            output,
+            rocketbox::compress_hd_chain(pixels, size, format, srgb, false, normal),
+        ));
+    }
+    for (output, bytes) in maps {
+        std::fs::write(dir.join(output), bytes)?;
+    }
+    Ok(())
+}
+
+/// Compress the prefiltered levels exactly once. Running the independent
+/// box filter here would discard the surface variance at every lower mip.
+fn compress_linear_mips(
+    chain: Vec<Vec<[f32; 4]>>,
+    mut side: usize,
+    format: texpresso::Format,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    for pixels in chain {
+        debug_assert_eq!(pixels.len(), side * side);
+        let bytes: Vec<_> = pixels
+            .into_iter()
+            .flat_map(|p| p.map(|c| (c.clamp(0., 1.) * 255. + 0.5) as u8))
+            .collect();
+        let offset = out.len();
+        out.resize(offset + format.compressed_size(side, side), 0);
+        let params = texpresso::Params {
+            algorithm: texpresso::Algorithm::RangeFit,
+            ..Default::default()
+        };
+        format.compress(&bytes, side, side, params, &mut out[offset..]);
+        side /= 2;
+    }
+    out
+}
+
+/// Both plates are linear UNORM. BC5 stores tangent XY, with positive Z
+/// reconstructed in the shared filter. Skin R is perceptual roughness.
+/// GBA are scalar masks and distances and receive ordinary area filtering.
+fn portrait_chains(normal: Vec<[f32; 4]>, skin: Vec<[f32; 4]>, side: usize) -> (Vec<u8>, Vec<u8>) {
+    let (n, s) = eo_assets::cc0::mips_normal_and_rough(normal, skin, side, true);
+    (
+        compress_linear_mips(n, side, texpresso::Format::Bc5),
+        compress_linear_mips(s, side, texpresso::Format::Bc3),
+    )
+}
+
+#[test]
+fn portrait_mips_broaden_roughness_once_and_preserve_skin_masks() {
+    // Identical paired slopes in every 2x2 footprint. From level 1 on,
+    // the mean normal is constant. Its variance must not be added twice.
+    let normal = |slope: f32| {
+        (0..256)
+            .map(|i| {
+                [
+                    0.5 + if i % 2 == 0 { slope } else { -slope } * 0.5,
+                    0.5,
+                    1.,
+                    1.,
+                ]
+            })
+            .collect::<Vec<_>>()
+    };
+    let skin: Vec<_> = (0..256)
+        .map(|i| {
+            if i % 2 == 0 {
+                [0.4, 0.6, 0., 0.2]
+            } else {
+                [0.4, 1., 1., 0.6]
+            }
+        })
+        .collect();
+    let (_, flat) = portrait_chains(normal(0.), skin.clone(), 16);
+    let (n, scattered) = portrait_chains(normal(0.3), skin, 16);
+    assert_eq!(n.len(), 256 + 64 + 16);
+    assert_eq!(scattered.len(), n.len());
+    assert_eq!(flat.len(), n.len());
+    assert_eq!(flat[..256], scattered[..256]);
+    let len = (1. - 0.3_f32.powi(2)).sqrt();
+    let expected = (0.4_f32.powi(4) + 2. * (1. - len) / len).powf(0.25);
+    for (side, offset) in [(8, 256), (4, 320)] {
+        for (chain, rough) in [(&flat, 0.4), (&scattered, expected)] {
+            let mut bytes = vec![0; side * side * 4];
+            let data = &chain[offset..offset + side * side];
+            texpresso::Format::Bc3.decompress(data, side, side, &mut bytes);
+            for pixel in bytes.chunks_exact(4) {
+                for (c, target) in pixel.iter().zip([rough, 0.8, 0.5, 0.4]) {
+                    assert!(
+                        (f32::from(*c) / 255. - target).abs() < 0.025,
+                        "{pixel:?} {target}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+struct Mesh {
+    tier: CookedTier,
+    extra: Vec<HeroVertexExtra>,
+    morphs: CookedMorphs,
+}
+
+// Marker 156 removes the analytical socket shadow close up. Accept it only
+// with the authored m5 attenuation surface. The m7 wet margin is independent.
+fn check_eye_overlay(mesh: &Mesh, declared: bool, hd_body: bool) -> Result<()> {
+    let mut shell = 0;
+    let mut globe = [0; 2];
+    let mut legacy = false;
+    for vertex in &mesh.extra {
+        match vertex.attrs {
+            [155, _, _, 0x75] => shell += 1,
+            [156, _, _, role @ (0x54 | 0x55)] => globe[(role & 1) as usize] += 1,
+            [_, _, _, 0x54 | 0x55] => legacy = true,
+            _ => {}
+        }
+    }
+    if !declared && shell == 0 && globe == [0, 0] {
+        return Ok(());
+    }
+    ensure!(
+        declared && hd_body && shell == 552 && globe.iter().all(|&n| n > 0) && !legacy,
+        "expected paired HD eye occlusion and globe markers"
+    );
+    let mut triangles = 0;
+    let mut margin = false;
+    for face in mesh.tier.indices.chunks_exact(3) {
+        let mut corners = 0;
+        for &index in face {
+            match mesh.extra[index as usize].attrs {
+                [155, _, _, 0x75] => corners += 1,
+                [153, _, _, 0x75] => margin = true,
+                _ => {}
+            }
+        }
+        if corners > 0 {
+            ensure!(corners == 3 && !margin, "invalid eye overlay draw order");
+            triangles += 1;
+        }
+    }
+    ensure!(triangles == 980, "incomplete eye occlusion mesh");
+    Ok(())
+}
+
+// The ordinary draw only sees the packed role and atlas. It cannot
+// distinguish the transparent m5/m7 meshes from opaque role-5 irises.
+// Split whole triangles before registering the ordinary draw. Vertex IDs,
+// sparse deltas and the groom's ordered attachment prefix must stay fixed.
+fn take_eye_overlay(
+    tier: &mut CookedTier,
+    extra: &[HeroVertexExtra],
+    attachment_triangles: u32,
+) -> Result<Vec<u32>> {
+    let marker = |i: u32| match extra[i as usize].attrs {
+        [k @ (153 | 155), _, _, 0x75] => Some(k),
+        _ => None,
+    };
+    let mut overlay = Vec::new();
+    let mut opaque = 0;
+    for start in (0..tier.indices.len()).step_by(3) {
+        let triangle = &tier.indices[start..start + 3];
+        let first = marker(triangle[0]);
+        ensure!(
+            triangle[1..].iter().all(|&i| marker(i) == first),
+            "mixed eye overlay triangle"
+        );
+        if first.is_some() {
+            ensure!(
+                start / 3 >= attachment_triangles as usize,
+                "eye overlay inside groom attachment range"
+            );
+            overlay.extend_from_slice(triangle);
+        } else {
+            if opaque != start {
+                tier.indices.copy_within(start..start + 3, opaque);
+            }
+            opaque += 3;
+        }
+    }
+    tier.indices.truncate(opaque);
+    Ok(overlay)
+}
+
+fn uint(s: &[u8]) -> u32 {
+    u32::from_le_bytes(s[..4].try_into().unwrap())
+}
+fn float(s: &[u8]) -> f32 {
+    f32::from_bits(uint(s))
+}
+fn xyz(s: &[u8]) -> Vec3 {
+    Vec3::new(float(s), float(&s[4..]), float(&s[8..]))
+}
+
+fn uv(s: &[u8]) -> Result<[u16; 2]> {
+    let v = [float(s), float(&s[4..])];
+    ensure!(
+        v.iter().all(|x| (0.0..=1.0).contains(x)),
+        "UV outside the atlas"
+    );
+    Ok(v.map(|x| (x * 65535.0).round() as u16))
+}
+
+// Do the determinant in packed texel units. f64 represents all u16
+// coordinate differences and their products exactly, including tiny charts.
+fn valid_chart(triangle: [[u16; 2]; 3]) -> bool {
+    let [a, b, c] = triangle.map(|uv| DVec2::from(uv.map(f64::from)));
+    (b - a).perp_dot(c - a) != 0.0
+}
+
+// Both versions are little-endian. Fixed-width fields keep them independent of the ABI
+// and exclude executable plugins, external image URIs and foreign skeletons.
+fn decode(bytes: &[u8]) -> Result<Mesh> {
+    decode_mesh(bytes, false)
+}
+
+// Only the assembled collection path can prove that EOH2 came from the
+// head slot. The byte layout is unchanged, including the 32-bit source key.
+fn decode_mesh(bytes: &[u8], assembled: bool) -> Result<Mesh> {
+    let eoh2 = assembled && bytes.starts_with(b"EOH2");
+    ensure!(
+        bytes.len() >= 16 && (eoh2 || bytes.starts_with(b"EOH1")),
+        "bad MetaHuman header"
+    );
+    let n = uint(&bytes[4..]) as usize;
+    let ni = uint(&bytes[8..]) as usize;
+    let nd = uint(&bytes[12..]) as usize;
+    ensure!(
+        (3..=1_000_000).contains(&n) && (3..=6_000_000).contains(&ni) && ni % 3 == 0 && nd <= n * 8,
+        "bad MetaHuman counts"
+    );
+    ensure!(
+        bytes.len() == 16 + n * 52 + ni * 4 + nd * 32,
+        "incorrect MetaHuman payload length"
+    );
+    let (verts, rest) = bytes[16..].split_at(n * 52);
+    let (ix, deltas) = rest.split_at(ni * 4);
+    let mut tier = CookedTier::default();
+    let mut extra = Vec::with_capacity(n);
+    let mut positions = Vec::with_capacity(n);
+    let mut normals = Vec::with_capacity(n);
+    let mut uvs = Vec::with_capacity(n);
+    let mut lo = Vec3::splat(f32::INFINITY);
+    let mut hi = -lo;
+    for (i, s) in verts.chunks_exact(52).enumerate() {
+        let p = xyz(s);
+        let normal = xyz(&s[12..]);
+        ensure!(
+            p.abs().max_element() <= 3.0
+                && p.is_finite()
+                && (normal.length_squared() - 1.0).abs() < 0.002,
+            "bad position or unit normal at {i}"
+        );
+        let hd_uv = uv(&s[24..])?;
+        let joints: [u8; 4] = s[40..44].try_into().unwrap();
+        let weights: [u8; 4] = s[44..48].try_into().unwrap();
+        ensure!(
+            joints.iter().all(|&j| j < 55) && weights.iter().map(|&x| x as u16).sum::<u16>() == 255,
+            "bad 55-joint binding at {i}"
+        );
+        let attrs = [s[48], s[49], s[50], s[51]];
+        let role = u32::from(attrs[3] & 15);
+        ensure!((1..=9).contains(&role), "bad surface role at {i}");
+        tier.vertices.push(AgentVertex {
+            pos: p.to_array(),
+            normal: crate::vehicles::pack_normal(normal),
+            uv: uv(&s[32..])?,
+            joints,
+            weights,
+            tag: crate::tag_with_role(0, 0, role),
+        });
+        positions.push(p);
+        normals.push(normal);
+        uvs.push(hd_uv.map(|x| f32::from(x) / 65535.0));
+        extra.push(HeroVertexExtra {
+            attrs,
+            hd_uv,
+            ..Default::default()
+        });
+        lo = lo.min(p);
+        hi = hi.max(p);
+    }
+    tier.min = lo.to_array();
+    tier.max = hi.to_array();
+    tier.indices = ix.chunks_exact(4).map(uint).collect();
+    for t in tier.indices.chunks_exact(3) {
+        ensure!(t.iter().all(|&i| (i as usize) < n), "out-of-range triangle");
+        let ids = [t[0] as usize, t[1] as usize, t[2] as usize];
+        let [a, b, c] = ids.map(|i| positions[i].as_dvec3());
+        ensure!(
+            (b - a).cross(c - a).length_squared() > 0.0,
+            "collapsed 3D triangle"
+        );
+        ensure!(
+            valid_chart(ids.map(|i| extra[i].hd_uv)),
+            "degenerate HD triangle UV"
+        );
+        ensure!(
+            valid_chart(ids.map(|i| tier.vertices[i].uv)),
+            "degenerate crowd triangle UV"
+        );
+    }
+    let mut per_vertex = vec![Vec::<crate::HeroMorphDelta>::new(); n];
+    let mut has_corrective = false;
+    for d in deltas.chunks_exact(32) {
+        let i = uint(d) as usize;
+        let shape = uint(&d[4..]);
+        let dp = xyz(&d[8..]);
+        let dn = xyz(&d[20..]);
+        ensure!(
+            i < n && per_vertex[i].len() < 16,
+            "invalid expression index"
+        );
+        if shape >= crate::HERO_MORPH_COUNT as u32 {
+            ensure!(
+                eoh2 && match extra[i].attrs[3] {
+                    0x11 => crate::morphs::is_corrective(shape),
+                    0x87 => crate::morphs::is_blink_corrective(shape),
+                    0x75 if matches!(extra[i].attrs[0], 153 | 155) => {
+                        crate::morphs::is_blink_corrective(shape)
+                    }
+                    _ => false,
+                },
+                "invalid expression key {shape} at vertex {i}"
+            );
+            has_corrective = true;
+        }
+        ensure!(
+            dp.length() < 0.1 && dn.length() <= 2.001,
+            "invalid expression displacement"
+        );
+        ensure!(
+            !per_vertex[i]
+                .iter()
+                .any(|d| d.shape_and_dx as u16 == shape as u16),
+            "duplicate expression {shape} at vertex {i}"
+        );
+        per_vertex[i].push(pack_morph_delta(shape as u16, dp, dn));
+    }
+    ensure!(!eoh2 || has_corrective, "EOH2 head has no corrective");
+    let morphs = finalize_morphs(per_vertex);
+    let tangents = rocketbox::compute_mikkt_tangents(&positions, &normals, &uvs, &tier.indices);
+    for (i, e) in extra.iter_mut().enumerate() {
+        e.tangent = tangents[i];
+        e.morph_vertex = morphs.vertex_header[i];
+    }
+    Ok(Mesh {
+        tier,
+        extra,
+        morphs,
+    })
+}
+
+// Preserve seams through the first reduction. Subpixel brow and eyelash
+// ribbons are replaced by the baked distant colour, not one-pixel streaks.
+fn smaller(
+    src: &CookedTier,
+    budget: usize,
+    tolerance: f32,
+    extra: &[HeroVertexExtra],
+) -> Result<CookedTier> {
+    ensure!(
+        extra.is_empty() || extra.len() == src.vertices.len(),
+        "mismatched groom attributes"
+    );
+    // A measured density surface (0xfd) carries this cut at distance. Remove
+    // individual fibres before simplification only when that surface exists.
+    let has_density = extra
+        .iter()
+        .any(|v| v.attrs[0] == 0xfd && v.attrs[3] == crate::M_ROLE_HAIR as u8);
+    let mut indices = Vec::new();
+    for tri in src.indices.chunks_exact(3) {
+        let role = crate::vertex_role(src.vertices[tri[0] as usize].tag);
+        // Remove the close-only fluid meniscus before simplifying.
+        if extra.get(tri[0] as usize).is_some_and(|v| v.attrs[3] == 0x75)
+            || role == crate::M_ROLE_BROW_LASH
+            || role == crate::M_ROLE_TEETH
+        {
+            continue;
+        }
+        if has_density
+            && role == crate::M_ROLE_HAIR
+            && tri.iter().all(|&i| {
+                let attrs = extra[i as usize].attrs;
+                attrs[3] & crate::HERO_ATTR_MICRO_GROOM != 0
+                    && attrs[0] == crate::HERO_GROOM_FLYAWAY
+            })
+        {
+            continue;
+        }
+        indices.extend_from_slice(tri);
+    }
+    let vertices = meshopt::VertexDataAdapter::new(
+        bytemuck::cast_slice(&src.vertices),
+        std::mem::size_of::<AgentVertex>(),
+        0,
+    )
+    .map_err(|e| anyhow::anyhow!("MetaHuman LOD: {e}"))?;
+    // Include surface direction and the packed chart so that collapses
+    // on the jacket preserve the shoulder line and its dye boundaries.
+    let mut attrs = Vec::with_capacity(src.vertices.len() * 5);
+    for v in &src.vertices {
+        attrs.extend(v.normal[..3].iter().map(|&a| f32::from(a) / 127.0));
+        attrs.extend(v.uv.map(|a| f32::from(a) / 65535.0));
+    }
+    let reduced = meshopt::simplify_with_attributes_and_locks(
+        &indices,
+        &vertices,
+        &attrs,
+        &[0.002, 0.002, 0.002, 0.02, 0.02],
+        5 * std::mem::size_of::<f32>(),
+        &vec![false; src.vertices.len()],
+        (budget * 3).min(indices.len()),
+        tolerance,
+        meshopt::SimplifyOptions::empty(),
+        None,
+    );
+    ensure!(!reduced.is_empty(), "empty LOD");
+    let mut remap = vec![u32::MAX; src.vertices.len()];
+    let mut out = CookedTier {
+        min: src.min,
+        max: src.max,
+        ..Default::default()
+    };
+    for index in reduced {
+        let new = &mut remap[index as usize];
+        if *new == u32::MAX {
+            *new = out.vertices.len() as u32;
+            out.vertices.push(src.vertices[index as usize]);
+        }
+        out.indices.push(*new);
+    }
+    // A collapse can leave three samples on one atlas line. Split only
+    // those corners and adjust one packed unit (1/256 of a texel). XOR
+    // preserves the chart quadrant, including at texture edges.
+    for tri in out.indices.chunks_exact_mut(3) {
+        let mut uv = [tri[0], tri[1], tri[2]].map(|i| out.vertices[i as usize].uv);
+        if valid_chart(uv) {
+            continue;
+        }
+        if uv[0] == uv[1] {
+            uv[1][0] ^= 1;
+            let mut v = out.vertices[tri[1] as usize];
+            v.uv = uv[1];
+            tri[1] = out.vertices.len() as u32;
+            out.vertices.push(v);
+        }
+        if !valid_chart(uv) {
+            let axis = usize::from(uv[0][0] != uv[1][0]);
+            uv[2][axis] ^= 1;
+            let mut v = out.vertices[tri[2] as usize];
+            v.uv = uv[2];
+            tri[2] = out.vertices.len() as u32;
+            out.vertices.push(v);
+        }
+        ensure!(valid_chart(uv), "degenerate simplified UV");
+    }
+    Ok(out)
+}
+
+// Builder installs sparse ranges consecutively. Only look back into the
+// first appearance of this same fitted target. Compare complete packed rows
+// before sharing, so a different sleeve or neckline keeps its own deltas.
+#[derive(Clone, Copy)]
+struct MorphBlock {
+    header: usize,
+    rows: usize,
+    delta: usize,
+}
+
+fn reuse_morph_prefix(lib: &mut Library, first: MorphBlock, next: MorphBlock, base_vertex: usize) {
+    let mut rows = 0;
+    let mut deltas = 0;
+    for i in 0..first.rows.min(next.rows) {
+        let a = lib.morph_headers[first.header + i];
+        let b = lib.morph_headers[next.header + i];
+        let count = a.delta_count as usize;
+        if a.delta_count != b.delta_count
+            || a.delta_offset as usize != first.delta + deltas
+            || b.delta_offset as usize != next.delta + deltas
+            || lib.morph_deltas[first.delta + deltas..first.delta + deltas + count]
+                != lib.morph_deltas[next.delta + deltas..next.delta + deltas + count]
+        {
+            break;
+        }
+        rows += 1;
+        deltas += count;
+    }
+    if rows == 0 {
+        return;
+    }
+    for extra in &mut lib.hero_extra[base_vertex..] {
+        if extra.morph_vertex != u32::MAX {
+            let row = extra.morph_vertex as usize - next.header;
+            extra.morph_vertex = if row < rows {
+                (first.header + row) as u32
+            } else {
+                (next.header + row - rows) as u32
+            };
+        }
+    }
+    lib.morph_headers.drain(next.header..next.header + rows);
+    lib.morph_deltas.drain(next.delta..next.delta + deltas);
+    for h in &mut lib.morph_headers[next.header..] {
+        h.delta_offset -= deltas as u32;
+    }
+}
+
+fn check_bind(pivots: &[[f32; 3]], bind: &[[f32; 3]]) -> Result<()> {
+    ensure!(
+        pivots.len() == 55 && bind.len() == 55,
+        "MetaHumans require the original 55-joint rig"
+    );
+    for (i, (a, b)) in pivots.iter().zip(bind).enumerate() {
+        ensure!(
+            Vec3::from(*a).distance(Vec3::from(*b)) <= 0.00001,
+            "joint {i} does not match the Earth Online bind"
+        );
+    }
+    Ok(())
+}
+
+impl Library {
+    /// Install the licensed portrait without registering it as an avatar,
+    /// wardrobe family or simulation participant. Only the feed assigns it.
+    pub fn with_metahuman_actor(self, root: &Path) -> Result<Self> {
+        self.assemble_local(root, true)
+    }
+
+    #[cfg(test)]
+    fn with_metahuman_crowd(self, root: &Path) -> Result<Self> {
+        self.assemble_local(root, false)
+    }
+
+    /// Install after cache load. Consuming self prevents observing a partial cast.
+    fn assemble_local(self, root: &Path, single: bool) -> Result<Self> {
+        let manifest = read_limited(&root.join("cast.json"), 256 << 10)?;
+        let cast: Cast = serde_json::from_slice(&manifest).context("MetaHuman cast.json")?;
+        let targets = cast.actors.len();
+        ensure!(
+            cast.version == 1 && (1..=8).contains(&targets),
+            "invalid cast version or actor count"
+        );
+        if single {
+            ensure!(targets == 1 && cast.collection.is_some()
+                && cast.actors[0].hero.as_ref().is_some_and(|h| h.res == 4096 && h.body_res == 2048)
+                && cast.actors[0].sha256.contains_key("scalp.eohair"),
+                "expected one fitted 4K head, 2K body and measured scalp");
+        }
+        validate_layers(&cast.actors, cast.collection.is_some())?;
+        let assembly = cast
+            .collection
+            .as_ref()
+            .map(|c| c.build(&cast.actors))
+            .transpose()?;
+        let count = assembly.as_ref().map_or(targets, |r| r.len());
+        ensure!(!single || count == 1, "one assembled look is required for the actor");
+        ensure!(
+            (1..=32).contains(&count),
+            "expected 1..=32 assembled instances"
+        );
+        ensure!(
+            assembly.as_ref().is_none_or(|r| r.targets() == targets),
+            "collection target count mismatch"
+        );
+        ensure!(
+            self.generator.is_some()
+                && self.meta.metahuman_actor.is_none()
+                && self.human_dna.is_none()
+                && self.hd_heads.is_empty(),
+            "expected the unmodified generator library"
+        );
+        let first_pool = self.meta.people_models.len();
+        ensure!(
+            first_pool > 0
+                && self.meta.family_heights.len() == first_pool
+                && self.meta.motion.person_group.len() == first_pool,
+            "inconsistent person pool"
+        );
+        ensure!(
+            self.meshes.len() + count * 4 <= super::MAX_MESHES,
+            "insufficient agent mesh slots for {count} actors"
+        );
+        let old = self.models[self.meta.people_models[0] as usize];
+        ensure!(
+            old.joints == 55 && old.class == crate::CLASS_PERSON,
+            "expected generated 55-joint person"
+        );
+        let group = self.meta.motion.person_group[0];
+        check_bind(
+            &cast.pivots,
+            self.meta
+                .motion
+                .group_bind
+                .get(group as usize)
+                .context("missing group bind")?,
+        )?;
+        let mut builder = Builder {
+            lib: self,
+            mat_ids: Default::default(),
+        };
+        let mut installed = Installed {
+            manifest_sha256: hex_digest(&manifest),
+            first_pool,
+            models: Vec::new(),
+            names: Vec::new(),
+            appearances: None,
+            eye_overlays: BTreeMap::new(),
+        };
+        // Load each target once. Every assembled variant references the same
+        // atlas, material table, and HD layer, including across distant LODs.
+        let mut shared = Vec::with_capacity(targets);
+        for (slot, actor) in cast.actors.iter().enumerate() {
+            ensure!(
+                !cast.actors[..slot].iter().any(|a| a.name == actor.name),
+                "duplicate actor name"
+            );
+            let cast_root = root;
+            let root = root.join((slot + 1).to_string());
+            let provenance: serde_json::Value =
+                serde_json::from_slice(&actor.read(&root, "provenance.json", 4 << 20)?)?;
+            ensure!(
+                provenance.as_object().is_some_and(|m| !m.is_empty()),
+                "empty source record"
+            );
+            if let Some(collection) = &cast.collection {
+                verify_collection_record(actor, &provenance)?;
+                collection.verify_fit(slot, &provenance["styles"])?;
+            }
+            verify_licenses(cast_root, &provenance)?;
+            let groom = if assembly.is_some() {
+                scalp::read(actor, &root, &provenance)?.map(|groom| {
+                    let id = builder.lib.strand_grooms.len();
+                    builder.lib.strand_grooms.push(groom);
+                    id
+                })
+            } else {
+                None
+            };
+            let (atlas, head) = actor.textures(&root)?;
+            let layer = builder.lib.atlases.len() as i32;
+            let hd_head_layer = builder.lib.hd_heads.len() as u32;
+            builder.lib.atlases.push(atlas);
+            if let Some(head) = head {
+                builder.lib.hd_heads.push(head);
+            }
+            let hero = actor.hero.is_some();
+            // Share the atlas but expose the existing material role to the crowd
+            // pass, so imported UVs never pick up another mesh's lip or eye mask.
+            let materials: [u32; 9] = std::array::from_fn(|index| {
+                builder.material(&AgentMaterial {
+                    base: [1.0; 4],
+                    params: [1.0, 0.0, 1.0, 0.0],
+                    layer,
+                    flags: M_ATLAS
+                        | ((index as u32 + 1) << crate::M_PERSON_ROLE_SHIFT)
+                        | if hero { M_HERO_HEAD } else { 0 },
+                    ..Default::default()
+                })
+            });
+            let eye_overlay = provenance["inputs"]["eye_occlusion"]["mesh"] == "eyeshell_lod0_mesh";
+            shared.push((materials, hd_head_layer, groom, eye_overlay));
+        }
+        let mut first_morphs = vec![None; targets];
+        for slot in 0..count {
+            let target = assembly.as_ref().map_or(slot, |r| r.target(slot));
+            let actor = cast
+                .actors
+                .get(target)
+                .context("invalid collection target")?;
+            let name = assembly
+                .as_ref()
+                .map_or(actor.name.as_str(), |r| r.name(slot));
+            ensure!(
+                !name.is_empty() && !installed.names.iter().any(|n| n == name),
+                "duplicate or empty appearance"
+            );
+            let (materials, hd_head_layer, groom, eye_overlay) = shared[target];
+            let root = root.join((target + 1).to_string());
+            let read_mesh = |name: &str| {
+                decode(&actor.read(&root, name, 128 << 20)?)
+                    .with_context(|| format!("{} {name}", actor.name))
+            };
+            let mesh = if let Some(registry) = &assembly {
+                registry.decode(slot, actor, &root)?
+            } else {
+                read_mesh("mesh.eom")?
+            };
+            check_eye_overlay(
+                &mesh,
+                eye_overlay,
+                assembly.is_some() && actor.hero.as_ref().is_some_and(|hero| hero.body_res > 0),
+            )?;
+            if let Some(id) = groom {
+                scalp::check_attachment(&mesh, &builder.lib.strand_grooms[id])?;
+            }
+            let authored = ["mesh1.eom", "mesh2.eom", "mesh3.eom"];
+            let n = authored
+                .iter()
+                .filter(|&&name| actor.sha256.contains_key(name))
+                .count();
+            ensure!(n == 0 || n == 3, "supply all three additional LODs or none");
+            let hero = actor.hero.is_some();
+            let animated = hero || !mesh.morphs.deltas.is_empty();
+            let mut lod = mesh.tier;
+            let attachment = groom.map_or(0, |id| builder.lib.strand_grooms[id].attach_tri_count);
+            let overlay = take_eye_overlay(&mut lod, &mesh.extra, attachment)?;
+            let vertex_count = lod.vertices.len() as u32;
+            let lo = Vec3::from(lod.min);
+            let hi = Vec3::from(lod.max);
+            // The hat and hair affect culling but never the resident's
+            // stature. For collections, use the shared crown and shoe sole
+            // regardless of the order in which looks are registered.
+            let stature = if assembly.is_some() {
+                let mut crown = f32::NEG_INFINITY;
+                let mut sole = f32::INFINITY;
+                for vertex in &lod.vertices {
+                    match crate::vertex_role(vertex.tag) {
+                        crate::M_ROLE_FACE_SKIN | crate::M_ROLE_BODY_SKIN => {
+                            crown = crown.max(vertex.pos[1])
+                        }
+                        crate::M_ROLE_CLOTH
+                            if vertex.uv[0] >= 32768 && (16384..32768).contains(&vertex.uv[1]) =>
+                        {
+                            sole = sole.min(vertex.pos[1])
+                        }
+                        _ => {}
+                    }
+                }
+                ensure!(
+                    sole.abs() < 0.12 && (1.2..2.5).contains(&(crown - sole)),
+                    "invalid fitted target stature"
+                );
+                crown - sole
+            } else {
+                hi.y - lo.y.min(0.0)
+            };
+            let mut gpu = old;
+            for (level, dst) in gpu.meshes.iter_mut().enumerate() {
+                if level > 0 {
+                    lod = if n == 3 {
+                        let next = read_mesh(authored[level - 1])?;
+                        ensure!(next.morphs.deltas.is_empty(), "only LOD0 supports morphs");
+                        next.tier
+                    } else {
+                        let (budget, tolerance) =
+                            [(14000, 0.004), (3600, 0.012), (900, 0.03)][level - 1];
+                        let extra = if level == 1 {
+                            mesh.extra.as_slice()
+                        } else {
+                            &[]
+                        };
+                        smaller(&lod, budget, tolerance, extra)?
+                    };
+                }
+                ensure!(
+                    (1.2..2.5).contains(&(lod.max[1] - lod.min[1])) && lod.min[1].abs() < 0.12,
+                    "check LOD {level} height and sole contact"
+                );
+                for vertex in &mut lod.vertices {
+                    let role = crate::vertex_role(vertex.tag);
+                    vertex.tag = crate::tag_with_role(materials[role as usize - 1], 0, role);
+                }
+                let base_vertex = builder.lib.vertices.len();
+                let block = MorphBlock {
+                    header: builder.lib.morph_headers.len(),
+                    rows: mesh.morphs.headers.len(),
+                    delta: builder.lib.morph_deltas.len(),
+                };
+                *dst = builder.tier_with_hero(
+                    &lod,
+                    u32::MAX,
+                    old.skeleton,
+                    old.joints,
+                    (level == 0 && animated).then_some(mesh.extra.as_slice()),
+                    (level == 0 && animated).then_some(&mesh.morphs),
+                );
+                if level == 0 && assembly.is_some() && block.rows > 0 {
+                    if let Some(first) = first_morphs[target] {
+                        reuse_morph_prefix(&mut builder.lib, first, block, base_vertex);
+                        // Verify the full remap against this assembly's local
+                        // stream, including non-contiguous unanimated vertices.
+                        let lib = &builder.lib;
+                        for (v, &original) in lib.hero_extra[base_vertex..]
+                            .iter()
+                            .zip(&mesh.morphs.vertex_header)
+                        {
+                            if original == u32::MAX {
+                                ensure!(
+                                    v.morph_vertex == original,
+                                    "unexpected expression assignment"
+                                );
+                                continue;
+                            }
+                            let from = mesh.morphs.headers[original as usize];
+                            let to = lib.morph_headers[v.morph_vertex as usize];
+                            let n = from.delta_count as usize;
+                            let a = from.delta_offset as usize;
+                            let b = to.delta_offset as usize;
+                            ensure!(
+                                to.delta_count == from.delta_count
+                                    && mesh.morphs.deltas[a..a + n] == lib.morph_deltas[b..b + n],
+                                "expression remap mismatch"
+                            );
+                        }
+                    } else {
+                        first_morphs[target] = Some(block);
+                    }
+                }
+            }
+            let lib = &mut builder.lib;
+            let model = lib.models.len() as u32;
+            if !overlay.is_empty() {
+                installed.eye_overlays.insert(gpu.meshes[0], overlay);
+            }
+            gpu.center = ((lo + hi) * 0.5).to_array();
+            gpu.radius = (hi - lo).length() * 0.5 + 0.25;
+            lib.models.push(gpu);
+            installed.models.push(model);
+            installed.names.push(name.to_owned());
+            if !single {
+                lib.meta.people_models.push(model);
+                lib.meta.motion.person_group.push(group);
+                lib.meta.family_heights.push(stature);
+            }
+            // Stature belongs to the actor even when the optional HD maps
+            // are absent. Older pilot manifests stored this inside hero.
+            let male = actor
+                .male
+                .unwrap_or_else(|| actor.hero.as_ref().is_some_and(|h| h.male));
+            let sex = if male { "male-" } else { "female-" };
+            lib.meta.model_names.push(format!("metahuman-{sex}{name}"));
+            if animated {
+                let main = lib.meshes[gpu.meshes[0] as usize];
+                let mut meta = HeroModelMeta {
+                    model,
+                    lod0_mesh: gpu.meshes[0],
+                    base_vertex: main.base_vertex as u32,
+                    vertex_count,
+                    hd_head_layer: if hero { hd_head_layer } else { u32::MAX },
+                    has_morphs: !mesh.morphs.deltas.is_empty(),
+                    // Keep the native photometric iris path for faces whose
+                    // eyes have independent charts and signed iris coordinates.
+                    is_hero_cast: false,
+                    is_male: male,
+                    iris_color_idx: u8::MAX,
+                    dna_identity_idx: u16::MAX,
+                    default_grooms: [u32::MAX; 4],
+                    ..Default::default()
+                };
+                if let Some(id) = groom {
+                    meta.face_first_index = main.first_index;
+                    meta.face_tri_count = lib.strand_grooms[id].attach_tri_count;
+                    meta.default_grooms[0] = id as u32;
+                }
+                if let Some(actor) = &actor.hero {
+                    meta.age_wrinkle = 1;
+                    meta.hair_rgb = actor.hair_rgb;
+                    meta.skin_melanin = actor.melanin;
+                    meta.iris_color_idx = actor.iris;
+                    meta.eye_left = actor.eyes[0];
+                    meta.eye_right = actor.eyes[1];
+                    meta.head_center = actor.head_center;
+                }
+                lib.meta.hero_models.push(meta);
+            }
+            eprintln!(
+                "MetaHuman actor: {} model {model}, {vertex_count} vertices, {:?} triangles, hero={hero}, {} source deltas",
+                name,
+                gpu.meshes.map(|m| lib.meshes[m as usize].index_count / 3),
+                mesh.morphs.deltas.len()
+            );
+        }
+        if single {
+            ensure!(installed.eye_overlays.len() == 1 && builder.lib.strand_grooms.iter().any(|g| g.flags & 2 != 0),
+                "missing optical overlays or measured scalp");
+            eprintln!("MetaHuman actor manifest {}", installed.manifest_sha256);
+        }
+        installed.appearances = assembly;
+        builder.lib.meta.metahuman_actor = Some(installed);
+        Ok(builder.lib)
+    }
+}
+#[cfg(test)]
+mod validation_tests {
+    use super::*;
+
+    #[test]
+    fn metahuman_sharing_preserves_all_packed_expression_rows() {
+        let mut lib = Library::default();
+        let mut first = None;
+        let mut expected = Vec::new();
+        // Include a complete repeat, two different tail ranges, and a
+        // first-row mismatch. Check every earlier lookup after each install.
+        for words in [
+            [1, 2, 3, 4],
+            [1, 2, 3, 4],
+            [1, 2, 3, 5],
+            [1, 2, 7, 8],
+            [9, 2, 3, 4],
+        ] {
+            let base = lib.hero_extra.len();
+            let block = MorphBlock {
+                header: lib.morph_headers.len(),
+                rows: 3,
+                delta: lib.morph_deltas.len(),
+            };
+            for (first_word, count) in [(0, 2), (2, 1), (3, 1)] {
+                let row: Vec<_> = words[first_word..first_word + count]
+                    .iter()
+                    .map(|&w| crate::HeroMorphDelta {
+                        dnz_pad: w,
+                        ..Default::default()
+                    })
+                    .collect();
+                lib.hero_extra.push(HeroVertexExtra {
+                    morph_vertex: lib.morph_headers.len() as u32,
+                    ..Default::default()
+                });
+                lib.morph_headers.push(crate::HeroMorphHeader {
+                    delta_offset: lib.morph_deltas.len() as u32,
+                    delta_count: count as u32,
+                });
+                lib.morph_deltas.extend_from_slice(&row);
+                expected.push(row);
+            }
+            lib.hero_extra.push(HeroVertexExtra {
+                morph_vertex: u32::MAX,
+                ..Default::default()
+            });
+            expected.push(Vec::new());
+            if let Some(prev) = first {
+                reuse_morph_prefix(&mut lib, prev, block, base);
+            } else {
+                first = Some(block);
+            }
+            for (extra, original) in lib.hero_extra.iter().zip(&expected) {
+                if original.is_empty() {
+                    assert_eq!(extra.morph_vertex, u32::MAX);
+                    continue;
+                }
+                let header = lib.morph_headers[extra.morph_vertex as usize];
+                let begin = header.delta_offset as usize;
+                assert_eq!(
+                    &lib.morph_deltas[begin..begin + header.delta_count as usize],
+                    original
+                );
+            }
+        }
+        assert_eq!(lib.morph_headers.len(), 3 + 1 + 2 + 3);
+        assert_eq!(lib.morph_deltas.len(), 4 + 1 + 2 + 4);
+    }
+
+    #[test]
+    fn metahuman_collection_binds_sources_and_parts_to_the_actor() {
+        use serde_json::json;
+
+        let source = json!({
+            "origin":"fixture", "revision":"r1", "license":"fixture license",
+            "license_path":"../licenses/test.txt", "license_sha256":"12".repeat(32),
+            "sha256":"34".repeat(32)
+        });
+        let mut actor: Actor = serde_json::from_value(json!({
+            "name":"A", "source":"fixture", "license":"fixture license", "sha256":{}
+        }))
+        .unwrap();
+        let mut proof = json!({
+            "name":"A", "inputs":{"face":source, "body":source}, "parts":{}
+        });
+        for name in collection::PARTS {
+            let digest = hex_digest(name.as_bytes());
+            proof["parts"][name] = json!({"sha256": digest});
+            actor.sha256.insert(name.into(), digest);
+        }
+        verify_collection_record(&actor, &proof).unwrap();
+        for kind in ["face", "body"] {
+            let mut broken = proof.clone();
+            let record = broken["inputs"][kind].as_object_mut().unwrap();
+            record.remove("license_path");
+            record.remove("license_sha256");
+            assert!(verify_collection_record(&actor, &broken).is_err());
+            for field in ["revision", "origin", "sha256"] {
+                let mut broken = proof.clone();
+                broken["inputs"][kind][field] = json!(" ");
+                assert!(verify_collection_record(&actor, &broken).is_err());
+            }
+        }
+        assert!(verify_collection_record(&actor, &json!({"name":"A"})).is_err());
+        let mut renamed = proof.clone();
+        renamed["name"] = json!("B");
+        assert!(verify_collection_record(&actor, &renamed).is_err());
+        actor.sha256.insert("head.eom".into(), "ab".repeat(32));
+        assert!(verify_collection_record(&actor, &proof).is_err());
+    }
+
+    fn triangle() -> Vec<u8> {
+        let mut bytes = b"EOH1".to_vec();
+        for n in [3u32, 3, 3] {
+            bytes.extend(n.to_le_bytes());
+        }
+        for [x, y] in [[0.0f32, 0.0], [1.0, 0.0], [0.0, 1.0]] {
+            for f in [x, y, 0.0, 0.0, 0.0, 1.0, x, y, x, y] {
+                bytes.extend(f.to_le_bytes());
+            }
+            bytes.extend([0, 0, 0, 0, 255, 0, 0, 0, 192, 114, 250, 17]);
+        }
+        for i in 0u32..3 {
+            bytes.extend(i.to_le_bytes());
+        }
+        // A shape on two vertices and two shapes on one vertex are both valid.
+        for [index, shape] in [[0u32, 23], [1, 23], [0, 24]] {
+            bytes.extend(index.to_le_bytes());
+            bytes.extend(shape.to_le_bytes());
+            bytes.extend([0u8; 24]);
+        }
+        bytes
+    }
+
+    #[test]
+    fn metahuman_groom_reduces_only_with_an_opaque_underlay() {
+        let mut mesh = decode(&triangle()).unwrap();
+        let src = &mut mesh.tier;
+        for v in &mut src.vertices {
+            v.tag = crate::tag_with_role(0, 0, crate::M_ROLE_HAIR);
+        }
+        for i in 0..3 {
+            let mut v = src.vertices[i];
+            v.pos[2] += 0.01;
+            src.vertices.push(v);
+        }
+        src.indices.extend([3, 4, 5]);
+        let mut extra = vec![HeroVertexExtra::default(); 6];
+        for v in &mut extra[..3] {
+            v.attrs = [150, 0, 255, 6];
+        }
+        for v in &mut extra[3..] {
+            v.attrs = [crate::HERO_GROOM_FLYAWAY, 127, 128, 0x86];
+        }
+        let baseline = smaller(src, 20, 0.0, &[]).unwrap();
+        let legacy = smaller(src, 20, 0.0, &extra).unwrap();
+        assert_eq!(baseline.indices, legacy.indices);
+        assert_eq!(legacy.indices.len(), 6);
+        for v in &mut extra[..3] {
+            v.attrs[0] = 0xfd;
+        }
+        let reduced = smaller(src, 20, 0.0, &extra).unwrap();
+        assert_eq!(reduced.indices.len(), 3);
+        assert_eq!(reduced.vertices.len(), 3);
+        assert!(reduced.vertices.iter().all(|v| v.pos[2] == 0.0));
+    }
+
+    fn corrective_head(keys: &[u32]) -> Vec<u8> {
+        let mut bytes = triangle();
+        bytes[..4].copy_from_slice(b"EOH2");
+        bytes[12..16].copy_from_slice(&(keys.len() as u32).to_le_bytes());
+        bytes.truncate(bytes.len() - 3 * 32);
+        for key in keys {
+            bytes.extend(0u32.to_le_bytes());
+            bytes.extend(key.to_le_bytes());
+            bytes.extend(0.003f32.to_le_bytes());
+            bytes.extend([0u8; 20]);
+        }
+        bytes
+    }
+
+    #[test]
+    fn metahuman_eoh2_preserves_controls_and_sparse_correctives() {
+        let controls = [39, 48, 49, 58, 59, 62, 63];
+        for (i, &a) in controls.iter().enumerate() {
+            for &b in &controls[i..] {
+                let keys = [0, 66, 0x8000 | (a << 8) | b];
+                let head = corrective_head(&keys);
+                assert!(decode(&head).is_err(), "standalone file accepted EOH2");
+                let mesh = decode_mesh(&head, true).unwrap();
+                assert_eq!(mesh.morphs.deltas.len(), keys.len());
+                for (&d, key) in mesh.morphs.deltas.iter().zip(keys) {
+                    let (shape, dp, _) = crate::morphs::unpack_morph_delta(d);
+                    assert_eq!(u32::from(shape), key);
+                    assert!((dp.x - 0.003).abs() < 0.000002);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn metahuman_occlusion_requires_both_globe_roles_and_ordered_shell() {
+        let mut mesh = decode(&triangle()).unwrap();
+        for vertex in &mut mesh.extra {
+            vertex.attrs = [153, 0, 0, 0x75];
+        }
+        check_eye_overlay(&mesh, false, true).unwrap();
+        mesh.extra[0].attrs = [156, 0, 0, 0x54];
+        mesh.extra[1].attrs = [156, 0, 0, 0x55];
+        assert!(check_eye_overlay(&mesh, false, true).is_err());
+        let mut shell = mesh.extra[2];
+        shell.attrs[0] = 155;
+        mesh.extra.resize(555, shell);
+        mesh.tier.indices = [3, 4, 5].repeat(980);
+        check_eye_overlay(&mesh, true, true).unwrap();
+        assert!(check_eye_overlay(&mesh, true, false).is_err());
+        assert!(check_eye_overlay(&mesh, false, true).is_err());
+        mesh.extra[1].attrs[0] = 152;
+        assert!(check_eye_overlay(&mesh, true, true).is_err());
+        mesh.extra[1].attrs[0] = 156;
+        mesh.tier.indices[0] = 2;
+        assert!(check_eye_overlay(&mesh, true, true).is_err());
+    }
+
+    #[test]
+    fn metahuman_overlay_never_covers_the_crowd_atlas_or_reorders_groom_roots() {
+        let mut mesh = decode(&triangle()).unwrap();
+        for k in [155, 153] {
+            let mut v = mesh.extra[0];
+            v.attrs = [k, 0, 0, 0x75];
+            mesh.extra.extend([v; 3]);
+        }
+        mesh.tier.indices = vec![0, 1, 2, 3, 4, 5, 2, 1, 0, 6, 7, 8];
+        assert!(take_eye_overlay(&mut mesh.tier, &mesh.extra, 2).is_err());
+        let shell = take_eye_overlay(&mut mesh.tier, &mesh.extra, 1).unwrap();
+        assert_eq!(mesh.tier.indices, [0, 1, 2, 2, 1, 0]);
+        assert_eq!(shell, [3, 4, 5, 6, 7, 8]);
+        for mixed in [[0, 1, 3], [3, 6, 7], [6, 7, 2]] {
+            mesh.tier.indices = mixed.to_vec();
+            assert!(take_eye_overlay(&mut mesh.tier, &mesh.extra, 0).is_err());
+        }
+    }
+
+    #[test]
+    fn metahuman_eoh2_blink_keys_only_follow_the_same_eye() {
+        for (role, marker) in [(0x11, 0), (0x87, 0), (0x75, 153), (0x75, 155)] {
+            for (a, b, allowed) in [
+                (23, 23, true),
+                (24, 24, true),
+                (23, 24, false),
+                (24, 23, false),
+                (24, 39, false),
+                (22, 22, false),
+            ] {
+                let mut head = corrective_head(&[0x8000 | (a << 8) | b]);
+                head[16 + 51] = role;
+                head[16 + 48] = marker;
+                assert_eq!(decode_mesh(&head, true).is_ok(), allowed);
+            }
+        }
+        for role in [1, 7, 0x17, 0x54, 0x58, 0x75] {
+            let mut head = corrective_head(&[0x8000 | (23 << 8) | 23]);
+            head[16 + 51] = role;
+            assert!(decode_mesh(&head, true).is_err());
+        }
+    }
+
+    #[test]
+    fn metahuman_eoh2_rejects_invalid_roles_keys_and_limits() {
+        let valid = 0x8000 | (39 << 8) | 58;
+        let head = corrective_head(&[valid]);
+        let mut old = head.clone();
+        old[..4].copy_from_slice(b"EOH1");
+        assert!(decode_mesh(&old, true).is_err());
+        for keys in [&[][..], &[0, 66], &[valid, valid]] {
+            assert!(decode_mesh(&corrective_head(keys), true).is_err());
+        }
+        for key in [
+            67,
+            0x7fff,
+            0x8000,
+            0x8000 | (58 << 8) | 39,
+            0x8000 | (23 << 8) | 58,
+            0x8000 | (39 << 8) | 61,
+            0x8000 | (39 << 8) | 59 | (1 << 16),
+        ] {
+            assert!(decode_mesh(&corrective_head(&[valid, key]), true).is_err());
+        }
+        for role in [1, 0x51, 0x54, 0x58, 0x87] {
+            let mut bad = head.clone();
+            bad[16 + 51] = role;
+            assert!(decode_mesh(&bad, true).is_err());
+        }
+        let mut keys = vec![valid];
+        keys.extend(0..15);
+        assert!(decode_mesh(&corrective_head(&keys), true).is_ok());
+        keys.push(15);
+        assert!(decode_mesh(&corrective_head(&keys), true).is_err());
+        // A distinct set of controls on each vertex fits the row cap but
+        // the 25th record must exceed this three-vertex file's budget.
+        let mut rows = corrective_head(&(0..25).collect::<Vec<_>>());
+        let start = rows.len() - 25 * 32;
+        rows[start + 4..start + 8].copy_from_slice(&valid.to_le_bytes());
+        for (i, row) in rows[start..].chunks_exact_mut(32).enumerate() {
+            row[..4].copy_from_slice(&((i % 3) as u32).to_le_bytes());
+        }
+        assert!(decode_mesh(&rows, true).is_err());
+        rows.truncate(rows.len() - 32);
+        rows[12..16].copy_from_slice(&24u32.to_le_bytes());
+        assert!(decode_mesh(&rows, true).is_ok());
+        for offset in [8, 20] {
+            let mut bad = head.clone();
+            let pos = bad.len() - 32 + offset;
+            bad[pos..pos + 4].copy_from_slice(&3.0f32.to_le_bytes());
+            assert!(decode_mesh(&bad, true).is_err());
+        }
+    }
+
+    #[test]
+    fn reject_collapsed_geometry_and_packed_uvs() {
+        let bytes = triangle();
+        assert!(decode(&bytes).is_ok());
+        let vertex = 16 + 2 * 52;
+        let mut flat = bytes.clone();
+        flat[vertex + 4..vertex + 8].fill(0);
+        assert!(decode(&flat).is_err());
+        for offset in [24, 32] {
+            let mut subpixel = bytes.clone();
+            let y = vertex + offset + 4;
+            subpixel[y..y + 4].copy_from_slice(&0.000001f32.to_le_bytes());
+            assert!(decode(&subpixel).is_err(), "UV collapsed after packing");
+        }
+    }
+
+    #[test]
+    fn reject_repeated_expression_on_one_vertex() {
+        let mut bytes = triangle();
+        let last = bytes.len() - 32;
+        bytes[last + 4..last + 8].copy_from_slice(&23u32.to_le_bytes());
+        assert!(decode(&bytes).is_err());
+    }
+
+    #[test]
+    fn installs_verified_tiers_and_rejects_unbound_or_modified_assets() {
+        use serde_json::json;
+        use std::fs;
+        let root = std::env::temp_dir().join(format!(
+            "eo-metahuman-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let dir = root.join("1");
+        fs::create_dir_all(&dir).unwrap();
+        let mut lib = Library::default();
+        lib.generator = Some(crate::wardrobe::Generator::new(42));
+        lib.models.push(crate::GpuModel {
+            class: crate::CLASS_PERSON,
+            joints: 55,
+            skeleton: 7,
+            ..Default::default()
+        });
+        lib.meta.people_models.push(0);
+        lib.meta.family_heights.push(1.75);
+        lib.meta.model_names.push("base".to_owned());
+        lib.meta.motion.person_group.push(0);
+        lib.meta.motion.group_bind.push(vec![[0.; 3]; 55]);
+        let mut mesh = triangle();
+        mesh[124..128].copy_from_slice(&1.75f32.to_le_bytes());
+        let write = |file: &str, bytes: &[u8]| {
+            fs::write(dir.join(file), bytes).unwrap();
+            Sha256::digest(bytes)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        };
+        let mut cast = json!({
+            "version":1,
+            "pivots":lib.meta.motion.group_bind[0],
+            "actors":[{"name":"A","source":"fixture","license":"test","hero":null,"sha256":{
+                "mesh.eom":write("mesh.eom",&mesh),
+                "crowd.rgba":write("crowd.rgba",&vec![255;256*256*12]),
+                "provenance.json":write("provenance.json",br#"{"source":"fixture"}"#)
+            }}]
+        });
+        let load = |manifest: &serde_json::Value| {
+            fs::write(root.join("cast.json"), manifest.to_string()).unwrap();
+            lib.clone().with_metahuman_crowd(&root)
+        };
+        let mut invalid = cast.clone();
+        invalid["actors"][0]["license"] = json!(" ");
+        assert!(load(&invalid).is_err());
+        let mut orphan = cast.clone();
+        orphan["actors"][0]["sha256"]["head.bc3"] = json!("00".repeat(32));
+        assert!(load(&orphan).is_err());
+        let license = b"fixture";
+        let hash = hex_digest(license);
+        let mut proof = json!({"inputs":{"face":{"license_path":format!("../licenses/{hash}.txt"),"license_sha256":hash}}});
+        assert!(verify_licenses(&root, &proof).is_err());
+        fs::create_dir(root.join("licenses")).unwrap();
+        let notice = root.join("licenses").join(format!("{hash}.txt"));
+        fs::write(&notice, license).unwrap();
+        verify_licenses(&root, &proof).unwrap();
+        let mut nested = proof.clone();
+        nested["inputs"]["identity"] = json!({"sources": [proof["inputs"]["face"]]});
+        verify_licenses(&root, &nested).unwrap();
+        nested["inputs"]["identity"]["sources"][0]["license_path"] = json!("../../other");
+        assert!(verify_licenses(&root, &nested).is_err());
+        let missing = "00".repeat(32);
+        nested["inputs"]["identity"]["sources"][0] = json!({
+            "license_path": format!("../licenses/{missing}.txt"), "license_sha256": missing
+        });
+        assert!(verify_licenses(&root, &nested).is_err());
+        fs::write(&notice, b"changed").unwrap();
+        assert!(verify_licenses(&root, &proof).is_err());
+        proof["inputs"]["face"]["license_path"] = json!("../../notice");
+        assert!(verify_licenses(&root, &proof).is_err());
+        let mut tampered = cast.clone();
+        tampered["actors"][0]["sha256"]["provenance.json"] = json!("00".repeat(32));
+        assert!(
+            load(&tampered)
+                .unwrap_err()
+                .to_string()
+                .contains("provenance.json")
+        );
+        let installed = load(&cast).unwrap();
+        assert_eq!(installed.meta.player_model, lib.meta.player_model);
+        let tag = installed.vertices[0].tag;
+        let flags = installed.materials[(tag & 0xffff) as usize].flags;
+        assert_eq!(
+            (flags & crate::M_PERSON_ROLE_MASK) >> crate::M_PERSON_ROLE_SHIFT,
+            crate::M_ROLE_FACE_SKIN
+        );
+        let cast = installed.meta.metahuman_actor.as_ref().unwrap();
+        assert_eq!(&installed.meta.people_models[..cast.first_pool], &[0]);
+        assert_eq!(installed.meta.people_models[1], cast.models[0]);
+        assert_eq!(installed.models[1].skeleton, 7);
+        assert_eq!(installed.meshes.len(), 4);
+        assert_eq!(installed.morph_deltas.len(), 3);
+        assert!(installed.hd_heads.is_empty());
+        for male in [true, false] {
+            let mut variant = cast.clone();
+            let actor = &mut variant["actors"][0];
+            actor["male"] = json!(male);
+            let plain = load(&variant).unwrap();
+            assert_eq!(plain.meta.person_female(1), Some(!male));
+            let actor = &mut variant["actors"][0];
+            actor["hero"] = json!({"male":male,"head_center":[0,1.6,0,0.23],
+                "eyes":[[-0.03,1.62,0.08,0.012],[0.03,1.62,0.08,0.012]],
+                "hair_rgb":[0.1,0.1,0.1],"iris":1,"melanin":5,"res":1024});
+            for file in ["head.bc3", "head.bc5", "skin.bc3"] {
+                actor["sha256"][file] = json!(write(file, &vec![0; 1398096]));
+            }
+            let hd = load(&variant).unwrap();
+            assert_eq!(plain.meta.model_scale(1), hd.meta.model_scale(1));
+            assert_eq!(hd.meta.hero_models[0].is_male, male);
+        }
+        cast["pivots"][6][2] = json!(0.01);
+        assert!(load(&cast).is_err());
+        cast["pivots"][6][2] = json!(0.);
+        mesh.truncate(mesh.len() - 96);
+        mesh[12..16].fill(0);
+        for i in 1..=3 {
+            let name = format!("mesh{i}.eom");
+            cast["actors"][0]["sha256"][&name] = json!(write(&name, &mesh));
+            if i < 3 {
+                assert!(load(&cast).is_err());
+            }
+        }
+        assert!(load(&cast).is_ok());
+        fs::write(dir.join("mesh3.eom"), b"corrupt").unwrap();
+        assert!(load(&cast).unwrap_err().to_string().contains("SHA-256"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+}

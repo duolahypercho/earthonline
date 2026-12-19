@@ -26,6 +26,20 @@ use std::collections::HashMap;
 
 pub const LIVE_POSE_JOINTS: usize = 55;
 pub const LIVE_POSE_RADIUS_M: f32 = 22.0;
+/// The sphere round a body (per unit of its scale) kept in view for the hero.
+pub const HERO_VIEW_SPHERE_M: f32 = 1.4;
+const TORSO_M: f32 = 0.9;
+
+/// Shared by live pose selection and the final draw. Feet and eye are in
+/// local metres. Each plane has a unit normal facing into the view.
+pub fn hero_view_distance(eye: Vec3, planes: Option<&[Vec4; 6]>, feet: Vec3, scale: f32, radius: f32) -> Option<f32> {
+    let s = scale.max(0.25);
+    let c = Vec3::new(feet.x, feet.y + TORSO_M * s, feet.z);
+    let d = c.distance(eye);
+    let seen = planes.is_none_or(|pl| pl.iter().all(|q| q.truncate().dot(c) + q.w >= -HERO_VIEW_SPHERE_M * s));
+    (d <= radius && seen).then_some(d)
+}
+
 /// A talking hero's lip motion is whole within `LIPS_NEAR_M` of the eye and gone past `LIPS_FAR_M`.
 pub const LIPS_NEAR_M: f32 = 3.0;
 pub const LIPS_FAR_M: f32 = 6.0;
@@ -1028,6 +1042,15 @@ impl LivePosePool {
     {
         let mut order: Vec<usize> = (0..requests.len()).collect();
         order.sort_by(|&a, &b| requests[a].dist_to_cam.total_cmp(&requests[b].dist_to_cam));
+        // Reserve one existing slot for the visible inspection subject.
+        // Otherwise nearer walkers behind the camera can exhaust the pose
+        // budget before the renderer even sees the selected character.
+        // Keep real distances for speech/LOD and all other requests in order.
+        if let Some(model) = lib.meta.metahuman_actor.as_ref().and_then(|c| c.models.first())
+            && let Some(i) = order.iter().position(|&i| requests[i].agent.model == *model)
+        {
+            order[..=i].rotate_right(1);
+        }
         let cap = self.max_slots.min(HERO_MAX_SLOTS);
         order.truncate(cap);
 
@@ -1047,6 +1070,9 @@ impl LivePosePool {
                 .people_models
                 .iter()
                 .position(|&pm| pm == req.agent.model)
+                // The fitted actor copies the first generator model's skeleton
+                // after verifying all pivots, without joining the avatar pool.
+                .or_else(|| lib.meta.metahuman_actor.as_ref().filter(|c| c.models.contains(&req.agent.model)).map(|_| 0))
                 .or_else(|| {
                     lib.meta
                         .child_models
