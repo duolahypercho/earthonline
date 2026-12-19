@@ -442,7 +442,17 @@ impl VerifiedFig {
         let Some(path) = ROOT.root() else {
             return Ok(None);
         };
-        Self::read(&path).map(Some)
+        Self::load_from(&path)
+    }
+
+    fn load_from(root: &Path) -> Result<Option<Self>> {
+        // The configured path can resolve before the optional set is installed.
+        // Preserve errors from a dangling directory link and every incomplete set.
+        match std::fs::symlink_metadata(root.components().as_path()) {
+            Ok(_) => Self::read(root).map(Some),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err).context("checking the optional vegetation root"),
+        }
     }
 
     pub fn read(root: &Path) -> Result<Self> {
@@ -598,6 +608,29 @@ mod tests {
         assert!(pose(190157, 4, [1.; 3]).is_none());
         assert!(pose(190157, 3, [-1., 1., 1.]).is_none());
         assert!(Placement::selected(190157, 3, [f64::NAN; 3], 0., [1.; 3]).is_none());
+    }
+
+    #[test]
+    fn only_a_missing_vegetation_root_is_optional() -> Result<()> {
+        let base = std::env::temp_dir().join(format!("eo-fig-root-{}", std::process::id()));
+        std::fs::create_dir(&base)?;
+        let root = base.join("vegetation");
+        assert!(VerifiedFig::load_from(&root)?.is_none());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(base.join("missing"), &root)?;
+            assert!(VerifiedFig::load_from(&root).is_err());
+            assert!(VerifiedFig::load_from(&root.join("")).is_err());
+            std::fs::remove_file(&root)?;
+        }
+        std::fs::create_dir(&root)?;
+        assert!(VerifiedFig::load_from(&root).is_err());
+        let tree = root.join("ficus-microcarpa/v1");
+        std::fs::create_dir_all(&tree)?;
+        std::fs::write(tree.join("wood.glb"), b"malformed")?;
+        assert!(VerifiedFig::load_from(&root).is_err());
+        std::fs::remove_dir_all(base)?;
+        Ok(())
     }
 
     #[test]
