@@ -47,8 +47,9 @@ These are the owner-approved directions for the active sessions. Checkpoint
 existing work and retain its verified assets, code, tests and captures.
 
 On 2026-12-19 the owner prioritized Nanite, Lumen, MetaHuman NPC generation,
-vegetation and planetary world streaming as the five active implementation
-workstreams. Shared-engine stability remains an operational prerequisite.
+vegetation, planetary world streaming and City Sample PCG architecture as
+active implementation workstreams. Shared-engine stability remains an
+operational prerequisite.
 Other feature development pauses at its current safe checkpoint until
 these foundations have working, benchmarked implementations in Earth
 Online. Keep the deferred branches and evidence available for resumption.
@@ -57,6 +58,7 @@ Online. Keep the deferred branches and evidence available for resumption.
 | --- | --- | --- |
 | Engine stability (`eo-app`, `eo-hot`, `eo-render`) | Maintain the single shared engine and coordinate live verification across the technology workstreams. Resume recovery work as needed. | Restore the accepted build and playable scene, confirm its active revision and frame presentation, and complete a shared verification run. |
 | Planetary world streaming (`eo-data`, `eo-assets`, `eo-app`, `eo-render`, `eo-net`) | Implement globally addressed geospatial cells, precision-safe coordinates and regional frames, content streaming and bounded caching. Start from the existing city and the [planet-scale architecture plan](PLANET-SCALE-PLAN.md). | Exercise an actual native cell or region streaming transition with correct coordinates, continuity and measured resource cost. Preserve San Francisco's detailed content. |
+| City Sample PCG and architecture (`eo-kit`, `eo-data`, `eo-assets`) | Port relevant UE 5.9 PCG geometry and shape-grammar operators into the existing native building planner. Use real footprints, heights, roof data and locally appropriate architectural kits. Produce deterministic building content and collision suitable for planetary cells and Nanite. | Generate and render buildings from varied real surveyed San Francisco footprints with correct geometry, height, material and collision contracts, deterministic output and recorded upstream provenance. |
 | MetaHuman crowd generation (`eo-agents`, `eo-assets`, `eo-render`) | Port MetaHuman Collections and Crowds build, assembly, character variation and visualization systems directly to Earth Online, using licensed character inputs and MIT OpenRigLogic. The generation, cooking and runtime workflow must operate without Unreal Editor, Epic Launcher or an Unreal runtime. Retain NPC simulation and animation contracts. | Exercise an actual source-derived native assembly path with a varied crowd, stable appearances, animation, measured frame cost and recorded asset provenance. |
 | Lighting (`eo-look`, `eo-render`) | Retain the lighting inspector, physical measurements, reference scenes, and direct-light, exposure and material corrections. Redirect new GI and reflection work toward a Lumen port. | Run a working Lumen-derived GI or reflection path in the existing indoor test scene with matched captures, cost and known limitations. |
 | Compute and geometry (`eo-render`, `eo-assets`) | Continue relevant cluster depth culling and visibility-buffer work. Map Nanite's hierarchy, encoded pages, residency, GPU selection, rasterization and material resolve onto the existing renderer. | Cook and render representative static geometry with actual adapted source, conservative occlusion, correct materials, matched output and measured cost. |
@@ -74,7 +76,7 @@ establish implementation status, visual quality and measured frame cost.
 
 ## Native implementation before optimization
 
-Owner decision, 2026-12-19. The five foundational sessions prioritize
+Owner decision, 2026-12-19. The foundational sessions prioritize
 correct, working native implementations and their shared integration
 before detailed performance tuning.
 
@@ -101,7 +103,7 @@ explicitly.
 
 ## Integration ownership and coordination
 
-The five current implementation sessions have distinct responsibilities.
+The current implementation sessions have distinct responsibilities.
 Use each worktree's existing native fixtures to verify contracts before
 combining changes in the shared game. Retain earlier work at its checkpoint
 and keep unrelated experiments outside the foundation's integration diff.
@@ -113,6 +115,7 @@ and keep unrelated experiments outside the foundation's integration diff.
 | MetaHuman (`codex/open-human-generator`) | Native MetaHuman Collections and Crowds generation, licensed character import/cook, rig and facial animation, identity/outfit variation, crowd feed and skinned character rendering. | Provide the agent pose, skinned mesh, material and bounds contracts to the lighting and geometry workstreams. Retain existing simulation and avatar contracts. |
 | Vegetation (`codex/vegetation-high`) | Verified plant source assets, instanced assembly parts, wind skinning, vegetation-specific bounds and Nanite Foliage integration. | Use Nanite's shared geometry page and selection interfaces for the rigid pilot; coordinate foliage voxelization and deformation requirements with its generic renderer owner. Supply vegetation material and normal requirements to Lumen. |
 | Planetary streaming (`codex/planetary-world-streaming`) | WGS84/ECEF and local frames, region and cell identity, world-tile selection, CPU/content cache and scene streaming. | Provide anchored cell transforms, stable resource IDs, object lifecycle and local bounds. Hand off resident scene geometry to Nanite and the shared renderer. Reuse the other workstreams' character and vegetation asset interfaces for streamed regions. |
+| City Sample PCG architecture (`codex/city-sample-pcg-port`) | Building generation from footprints, surveys and regional shape grammars, native modular geometry, materials, collision and stable building IDs. | Use planetary regional packaging and local transforms, provide Nanite-compatible mesh/object/material ranges and bounds, and preserve Lumen surface and trace registration. Reuse existing `eo-kit` functionality and verified assets. |
 
 Planetary tiles control which geographically anchored objects and terrain
 are available to the scene; Nanite controls which detail pages those
@@ -184,3 +187,5 @@ requirements for these goals.
 - [MetaHuman 5.8 and OpenRigLogic](https://www.metahuman.com/news/metahuman-5-8-is-now-available)
 - [Procedural Vegetation Editor](https://dev.epicgames.com/documentation/en-us/unreal-engine/procedural-vegetation-editor-in-unreal-engine)
 - [Nanite Foliage](https://dev.epicgames.com/documentation/en-us/unreal-engine/nanite-foliage) (experimental)
+- [City Sample PCG](https://dev.epicgames.com/documentation/unreal-engine/city-sample-pcg-for-unreal-engine)
+- [PCG Shape Grammar](https://dev.epicgames.com/documentation/en-us/unreal-engine/using-shape-grammar-with-pcg-in-unreal-engine)
