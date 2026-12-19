@@ -615,9 +615,8 @@ fn emit_ceiling_fixture(
         3 => 0xffe4b0,
         _ => 0xffefd0,
     };
-    let pack_col = |rgb: u32, pal: u8| ((rgb >> 16) & 255) | (((rgb >> 8) & 255) << 8) | ((rgb & 255) << 16) | ((pal as u32) << 24);
-    let brass_col = pack_col(brass_rgb, pal_brass);
-    let lamp_col = pack_col(lamp_rgb, pal_lamp);
+    let brass_col = pack_palette_color(brass_rgb, pal_brass);
+    let lamp_col = pack_palette_color(lamp_rgb, pal_lamp);
     let glow_bits = (crate::garage_lights::GLOW_CODE as u32) << 24;
     let n_seg = 12usize;
     let ring = |rad: f32, y: f32| -> Vec<[f32; 3]> {
@@ -1598,7 +1597,7 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                 } else {
                     tint.or_else(|| eo_kit::pipeline::material_tint(name)).unwrap_or(0xffffff)
                 };
-                let color = ((rgb >> 16) & 255) | (((rgb >> 8) & 255) << 8) | ((rgb & 255) << 16) | ((pal as u32) << 24);
+                let color = pack_palette_color(rgb, pal);
                 let first_vertex = pack.vertices.len() as u32 - vertex_start;
                 let split_start = pack.indices.len() as u32;
                 // glass that draws a room carries its window frame in the
@@ -1713,7 +1712,6 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                         crate::enterable::interior_of(&planned, d, base_y, &ring, b)
                     });
                     let detail = crate::enterable::house_interior_detail();
-                    let pack_col = |rgb: u32, pal: u8| ((rgb >> 16) & 255) | (((rgb >> 8) & 255) << 8) | ((rgb & 255) << 16) | ((pal as u32) << 24);
                     let pal_oak = *set.palette_index.get("wood-siding").unwrap_or(&skirt_pal);
                     // Use `interior-smooth-plaster` under `--house-cycles-pbr` (silky matte Venetian
                     // plaster with zero exterior stucco grain or vertical seams), falling back to
@@ -1734,12 +1732,12 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                             let (x, z) = bx.basis.at(s, w);
                             [x, z]
                         };
-                        let col = pack_col(rgb, pal);
+                        let col = pack_palette_color(rgb, pal);
                         box_faces([c(bx.s0, bx.w0), c(bx.s1, bx.w0), c(bx.s1, bx.w1), c(bx.s0, bx.w1)], bx.y0 as f32, bx.y1 as f32, col, iv, by_pal.entry(pal).or_default());
                     };
                     if detail {
                         // Structural subfloor top on upper storeys (covered by per-room finishes where rooms sit).
-                        let subfloor_col = pack_col(0xcfa87e, pal_oak);
+                        let subfloor_col = pack_palette_color(0xcfa87e, pal_oak);
                         for (fk, (y, polys)) in inner.floors.iter().enumerate() {
                             if fk == 0 {
                                 continue;
@@ -1773,21 +1771,21 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                                 crate::enterable::FloorMaterial::SealedConcrete => (pal_concrete, 0xbcb8b0),
                             };
                             let lift = if r.storey == 0 { 0.004 } else { 0.003 };
-                            let col = pack_col(rgb, pal);
+                            let col = pack_palette_color(rgb, pal);
                             flat_face(&quad, (r.floor_y + lift) as f32, true, col, &mut iv, by_pal.entry(pal).or_default());
                         }
                         // Smooth painted plaster ceilings for every storey including the top storey.
                         if !inner.ceilings.is_empty() {
                             let idx = by_pal.entry(pal_plaster).or_default();
                             for (cy, crgb, polys) in &inner.ceilings {
-                                let col = pack_col(*crgb, pal_plaster);
+                                let col = pack_palette_color(*crgb, pal_plaster);
                                 for poly in polys {
                                     flat_face(poly, *cy as f32, false, col, &mut iv, idx);
                                 }
                             }
                         } else {
                             let idx = by_pal.entry(pal_plaster).or_default();
-                            let col = pack_col(0xfaf4e8, pal_plaster);
+                            let col = pack_palette_color(0xfaf4e8, pal_plaster);
                             for (fk, (y, polys)) in inner.floors.iter().enumerate() {
                                 if fk == 0 {
                                     continue;
@@ -1829,8 +1827,8 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                             emit_ceiling_fixture(*fx, pal_brass, pal_lamp, &mut iv, &mut by_pal);
                         }
                     } else {
-                        let color = pack_col(INTERIOR_FLOOR_TINT, pal_oak);
-                        let (wall_color, leaf_color) = (pack_col(inner.wall_rgb, pal_plaster), pack_col(INTERIOR_DOOR_TINT, pal_plaster));
+                        let color = pack_palette_color(INTERIOR_FLOOR_TINT, pal_oak);
+                        let (wall_color, leaf_color) = (pack_palette_color(inner.wall_rgb, pal_plaster), pack_palette_color(INTERIOR_DOOR_TINT, pal_plaster));
                         let idx = by_pal.entry(pal_oak).or_default();
                         for (fk, (y, polys)) in inner.floors.iter().enumerate() {
                             if fk == 0 {
@@ -2226,6 +2224,11 @@ impl PackArrival {
         self.pack.indices = vec![];
         self
     }
+}
+
+/// Kit vertex color uses sRGB paint and a byte offset into the active palette.
+pub(crate) fn pack_palette_color(rgb: u32, pal: u8) -> u32 {
+    u32::from_le_bytes([(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, pal])
 }
 
 /// A kit building's opaque glass, split from its walls (`CITY_GLASS`,

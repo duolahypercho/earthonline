@@ -5,6 +5,8 @@ mod kit;
 pub(crate) mod live;
 mod model;
 mod osm;
+#[cfg(test)]
+mod package;
 use crate::fly::FlyMode;
 use anyhow::{Context, Result, ensure};
 use eo_assets::region::{Exterior, Package};
@@ -80,6 +82,10 @@ struct Cook {
     models: Vec<Exterior>,
     builder: Option<kit::Builder>,
     osm: Option<osm::Catalog>,
+    palette: Option<(
+        Arc<eo_render::kit::KitSet>,
+        Arc<eo_render::authored::AuthoredSet>,
+    )>,
     cache: Option<PathBuf>,
 }
 
@@ -108,6 +114,7 @@ impl Cook {
             package,
             models: vec![],
             builder: None,
+            palette: None,
             osm,
             cache,
         })
@@ -143,7 +150,17 @@ impl Cook {
                 },
             )?;
         }
-        let scene = Arc::new(Scene::new(&self.stream, frame, previous, &self.models));
+        let palette = self
+            .palette
+            .as_ref()
+            .map(|(k, a)| (k.as_ref(), &a.materials));
+        let scene = Arc::new(Scene::new(
+            &self.stream,
+            frame,
+            previous,
+            &self.models,
+            palette,
+        )?);
         // Reuse the engine's static mesh colliders. Only an admitted walking
         // cut needs them. Publish as one generation with the render geometry.
         let island = (walking && focus.level() == DETAIL_LEVEL).then(|| {
@@ -222,7 +239,12 @@ impl Flight {
         fly: &mut FlyMode,
     ) -> Result<Self> {
         let mut cook = Cook::new(options, Some(terrain))?;
-        if cook.osm.is_none() && cook.package.as_ref().is_some_and(|p| p.needs_kit()) {
+        if cook.osm.is_some() {
+            cook.palette = world
+                .kit
+                .as_ref()
+                .map(|k| (k.clone(), world.authored.clone()));
+        } else if cook.package.as_ref().is_some_and(|p| p.needs_kit()) {
             // Only a package that references procedural buildings needs the
             // existing planner at startup. Give its original result back to
             // the city renderer even when the solids tee is disabled.
@@ -759,11 +781,15 @@ pub(crate) mod tests {
     }
 
     fn berlin_options(path: &std::path::Path, off: bool) -> Result<Options> {
+        region_options(path, off, "52.51994,13.405,100")
+    }
+
+    fn region_options(path: &std::path::Path, off: bool, position: &str) -> Result<Options> {
         let mut line = vec![
             "--play",
             "--planet",
             "--planet-at",
-            "52.51994,13.405,100",
+            position,
             "--no-planet-cache",
             "--planet-package",
             path.to_str().unwrap(),
@@ -788,6 +814,122 @@ pub(crate) mod tests {
             eprintln!("optional whole-world Berlin fixture absent");
             return Ok(());
         };
+        full_play_world(path, "52.51994,13.405,100", 3, 111624)
+    }
+
+    #[test]
+    fn planet_canberra_full_play_world() -> Result<()> {
+        let Some(path) = std::env::var_os("EO_PLANET_CANBERRA_WORLD").map(PathBuf::from) else {
+            eprintln!("optional whole-world Canberra fixture absent");
+            return Ok(());
+        };
+        full_play_world(path, CANBERRA, 4, 66086)
+    }
+
+    fn check_registered(
+        scene: &Scene,
+        world: &crate::World,
+        path: &std::path::Path,
+        canberra: bool,
+    ) -> Result<()> {
+        use eo_render::{authored::F_GLASS, cluster_geometry::submission};
+        let pkg = Package::open(&world.paths.repo_root, path)?;
+        let catalog = osm::Catalog::open(path, pkg.osm.as_ref().unwrap())?;
+        let kit = world.kit.as_ref().context("missing play palette")?;
+        let materials = &world.authored.materials;
+        let b = &scene.buildings;
+        let mut groups = 0;
+        let mut glass = 0;
+        let mut brick = 0;
+        let mut max_error = 0f64;
+        for (i, (placement, range)) in scene.objects.iter().enumerate() {
+            let asset = catalog.build(&placement.object.key.to_string())?;
+            let m = asset.model;
+            let data = asset.collision.unwrap();
+            assert_eq!(data.producer_revision, b.producer_revisions[i]);
+            assert_eq!(
+                eo_assets::region::generated_revision(&m),
+                placement.resource.revision
+            );
+            assert_eq!(range.len(), m.indices.len());
+            let pose = placement.in_frame(scene.frame);
+            let axes = glam::DMat3::from_cols_array_2d(&pose.basis);
+            for (part, group) in m.parts.iter().enumerate() {
+                let p = &b.primitives[groups];
+                let object = &b.objects[p.scene_id as usize];
+                let name = eo_kit::pipeline::base_material_name(
+                    &m.materials[group.material as usize].name,
+                );
+                assert_eq!(
+                    (&p.key.source, p.key.object, p.key.part),
+                    (&placement.object.source, placement.object.key, part as u32)
+                );
+                assert_eq!(p.original_material, group.material);
+                assert_eq!(materials.names[p.resolved_material as usize], name);
+                assert_eq!(object.material, kit.palette_base);
+                let is_glass = materials.gpu[p.resolved_material as usize].flags & F_GLASS != 0;
+                assert_eq!(eo_render::kit::is_glass_part(object), is_glass);
+                glass += usize::from(is_glass);
+                if name == "brick-running-bond" {
+                    assert!(eo_render::cc0::kit_class(name).is_some());
+                    brick += 1;
+                }
+                let start = object.first_index as usize;
+                let src = group.first_index as usize;
+                let ids = &b.indices[start..start + object.index_count as usize];
+                assert_eq!(ids, &m.indices[src..src + group.index_count as usize]);
+                for &idx in ids {
+                    let at = idx.checked_add_signed(object.base_vertex).unwrap() as usize;
+                    let v = b.vertices[at];
+                    let [r, g, blue, slot] = v.color.to_le_bytes();
+                    assert_eq!(object.material + u32::from(slot), p.resolved_material);
+                    assert_eq!(u32::from_be_bytes([0, r, g, blue]), data.kit_paint[part]);
+                    assert_eq!(b.uv0[at], m.uv0[idx as usize]);
+                    let expected = DVec3::from_array(pose.translation)
+                        + axes * DVec3::from_array(m.positions[idx as usize].map(f64::from));
+                    max_error =
+                        max_error.max(expected.distance(DVec3::from_array(v.pos.map(f64::from))));
+                }
+                groups += 1;
+            }
+        }
+        assert!(max_error < 0.001 && glass > 0 && glass < groups);
+        assert_eq!(groups, b.objects.len());
+        assert_eq!(b.uv0.len(), b.vertices.len());
+        if canberra {
+            assert_eq!(brick, 4);
+            // CPU-only check of the existing rigid submission contract. The
+            // renderer still owns any future page activation and retirement.
+            let (batch, _) = submission::validate_and_cook(
+                &b.vertices,
+                &b.indices,
+                &b.objects,
+                materials,
+                &b.primitives,
+                None,
+                true,
+            )?;
+            assert_eq!(batch.object_ids.len(), groups - glass);
+            for p in &b.primitives {
+                assert_eq!(
+                    batch.lookup(p.scene_id).is_none(),
+                    eo_render::kit::is_glass_part(&b.objects[p.scene_id as usize])
+                );
+            }
+        }
+        eprintln!(
+            "registered {groups} groups, {glass} glass, {brick} brick, {} UV0 vertices, max error {max_error:.7} m",
+            b.vertices.len()
+        );
+        Ok(())
+    }
+
+    fn full_play_world(
+        path: PathBuf,
+        position: &str,
+        sites: usize,
+        triangles: usize,
+    ) -> Result<()> {
         let _guard = crate::play::world_lock();
         let raw = [
             "--play",
@@ -797,7 +939,7 @@ pub(crate) mod tests {
             "--no-audio",
             "--planet",
             "--planet-at",
-            "52.51994,13.405,100",
+            position,
             "--no-planet-cache",
             "--planet-package",
             path.to_str().context("package path")?,
@@ -834,9 +976,14 @@ pub(crate) mod tests {
         let start = opts.start.unwrap();
         let mut fly = FlyMode::default();
         let mut flight = Flight::in_world(&opts, terrain.clone(), &mut world, &mut fly)?;
-        let (camera, scene, space) = flight.view(&fly, 16. / 9.).context("missing Berlin view")?;
+        let (camera, scene, space) = flight
+            .view(&fly, 16. / 9.)
+            .context("missing regional view")?;
         assert!(!space && fly.on);
-        assert_eq!(scene.objects.len(), 3);
+        assert_eq!(scene.objects.len(), sites);
+        assert_eq!(scene.buildings.indices.len() / 3, triangles);
+        check_registered(scene, &world, &path, position == CANBERRA)?;
+        let initial_scene = scene.clone();
         let drawn = scene.triangles();
         assert!(
             scene
@@ -850,7 +997,7 @@ pub(crate) mod tests {
         let feet = flight
             .walker
             .as_ref()
-            .context("Berlin landing")?
+            .context("regional landing")?
             .position()
             .ecef();
         let [lx, ly, lz] = flight.active.ground.frame.local(feet);
@@ -858,7 +1005,7 @@ pub(crate) mod tests {
             .active
             .ground
             .support(lx, lz)
-            .context("Berlin ground")?;
+            .context("regional ground")?;
         assert!((ly - support).abs() < 0.002);
         let held = std::collections::HashSet::from(["KeyW".to_owned()]);
         for _ in 0..60 {
@@ -881,6 +1028,53 @@ pub(crate) mod tests {
             .distance(feet);
         ensure!((1.5..1.7).contains(&distance), "walked {distance} m");
         assert!(flight.key("KeyT") && flight.walker.is_none());
+        // Move the render origin without changing resource ownership.
+        let receiving = initial_scene
+            .objects
+            .iter()
+            .map(|(p, _)| p)
+            .find(|p| p.owner() != flight.active.focus)
+            .context("fixture needs another detail cell")?;
+        flight.jump = GeoPos::new(
+            receiving.anchor.lat(),
+            receiving.anchor.lon(),
+            start.height(),
+        );
+        settle(&mut flight, &mut fly, &world.elevation);
+        let rebased = &flight.active.scene;
+        assert_eq!(flight.active.focus, receiving.owner());
+        assert_ne!(flight.active.focus, focus(start));
+        eprintln!(
+            "rebase {:016x} to {:016x}, shift {:.3} m",
+            focus(start).raw(),
+            flight.active.focus.raw(),
+            rebased
+                .frame
+                .world([0.; 3])
+                .distance(initial_scene.frame.world([0.; 3]))
+        );
+        assert!(
+            rebased
+                .frame
+                .world([0.; 3])
+                .distance(initial_scene.frame.world([0.; 3]))
+                > 1.
+        );
+        let a = &initial_scene.buildings;
+        let b = &rebased.buildings;
+        assert_eq!(a.indices, b.indices);
+        assert_eq!(a.uv0, b.uv0);
+        assert_eq!(a.primitives.len(), b.primitives.len());
+        for (old, new) in a.primitives.iter().zip(&b.primitives) {
+            assert_eq!(old.key, new.key);
+            assert_eq!(old.revision, new.revision);
+            assert_eq!(old.resolved_material, new.resolved_material);
+        }
+        for (old, new) in a.vertices.iter().zip(&b.vertices) {
+            assert_eq!(old.color, new.color);
+            let p = initial_scene.frame.world(old.pos.map(f64::from));
+            assert!(p.distance(rebased.frame.world(new.pos.map(f64::from))) < 0.001);
+        }
         assert!(flight.key("Digit5"));
         settle(&mut flight, &mut fly, &world.elevation);
         assert!(flight.view(&fly, 16. / 9.).is_none() && Arc::ptr_eq(&world.city, &original));
@@ -894,11 +1088,11 @@ pub(crate) mod tests {
         let control = Flight::in_world(&opts, terrain, &mut world, &mut fly)?;
         let (control_cam, bare, _) = control.view(&fly, 16. / 9.).context("terrain control")?;
         assert_eq!(camera.eye, control_cam.eye);
-        assert!(bare.objects.is_empty());
-        assert_eq!(drawn - bare.triangles(), 111624);
+        assert!(bare.objects.is_empty() && bare.buildings.objects.is_empty());
+        assert_eq!(drawn - bare.triangles(), triangles);
         assert!(high_detail(), "region cook changed the host's kit settings");
         eprintln!(
-            "whole play World: {buildings} SF buildings retained, Berlin {drawn} triangles vs {} bare, {distance:.4} m in 60 ticks, SF survey {grade:.4} m, same collider {:.4} m before / {:.4} m after",
+            "whole play World: {buildings} SF buildings retained, {position} {drawn} triangles vs {} bare, {distance:.4} m in 60 ticks, SF survey {grade:.4} m, same collider {:.4} m before / {:.4} m after",
             bare.triangles(),
             before.point.y,
             hit.point.y
@@ -912,20 +1106,77 @@ pub(crate) mod tests {
             eprintln!("optional Berlin OSM package absent");
             return Ok(());
         };
-        let options = berlin_options(&path, false)?;
+        pinned_region(
+            &path,
+            berlin_options(&path, false)?,
+            &[
+                (1563795583, 52.52062289, 13.40471312),
+                (1563795587, 52.52079007, 13.40502898),
+                (1571120657, 52.52076268, 13.40519141),
+            ],
+            103608,
+        )
+    }
+
+    const CANBERRA: &str = "-35.278,149.1186,895";
+
+    #[test]
+    fn planet_canberra_pinned_collision_and_retirement() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("eo-canberra-{}", std::process::id()));
+        let path = if let Some(path) = std::env::var_os("EO_PLANET_CANBERRA") {
+            PathBuf::from(path)
+        } else {
+            let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/osm-derived/v1");
+            let src = std::fs::read(fixture.join("canberra.json"))?;
+            let notice = std::fs::read_to_string(fixture.join("canberra.NOTICE.txt"))?;
+            assert!(notice.contains(&format!(
+                "canberra.json SHA-256 {}",
+                eo_assets::glb::sha256_hex(&src)
+            )));
+            std::fs::create_dir(&dir)?;
+            let input = dir.join("canberra.json");
+            std::fs::write(&input, src)?;
+            std::fs::write(input.with_extension("NOTICE.txt"), notice)?;
+            package::cook(
+                &input,
+                -35.278,
+                149.1186,
+                eo_assets::region::OsmProfile::Canberra,
+            )?
+        };
+        // Independent node means from the original, unclosed rings (16, 8, 8, 5 nodes).
+        let result = pinned_region(
+            &path,
+            region_options(&path, false, CANBERRA)?,
+            &[
+                (37526819, -35.27718490625, 149.1182181875),
+                (37526820, -35.277809475, 149.11811895),
+                (215140864, -35.27752575, 149.1177043375),
+                (673018080, -35.27771752, 149.11970792),
+            ],
+            59966,
+        );
+        if path.parent() == Some(dir.as_path()) {
+            std::fs::remove_dir_all(dir)?;
+        }
+        result
+    }
+
+    fn pinned_region(
+        path: &std::path::Path,
+        options: Options,
+        sites: &[(u64, f64, f64)],
+        collisions: usize,
+    ) -> Result<()> {
         let mut cook = Cook::new(&options, None)?;
         let p = options.start.unwrap();
         let cut = cook.cook(p, None, true)?;
-        let island = cut.island.as_ref().context("missing Berlin island")?;
-        assert_eq!(cut.scene.objects.len(), 3);
+        let island = cut.island.as_ref().context("missing regional island")?;
+        assert_eq!(cut.scene.objects.len(), sites.len());
         let mut contacts = 0;
         let mut collision_count = 0;
-        assert_eq!(cook.models.len(), 3);
-        for (key, lat, lon) in [
-            (1563795583, 52.52062289, 13.40471312),
-            (1563795587, 52.52079007, 13.40502898),
-            (1571120657, 52.52076268, 13.40519141),
-        ] {
+        assert_eq!(cook.models.len(), sites.len());
+        for &(key, lat, lon) in sites {
             let e = cook
                 .models
                 .iter()
@@ -967,14 +1218,14 @@ pub(crate) mod tests {
                 .context("roof contact missing")?;
             let error = hit.point.distance(top);
             eprintln!(
-                "Berlin {key} at {lat},{lon} cell {:016x} grade {y:.3} m roof {:.3} m contact error {error:.6} m",
+                "osm/way {key} at {lat},{lon} cell {:016x} grade {y:.3} m roof {:.3} m contact error {error:.6} m",
                 placement.owner().raw(),
                 top.y
             );
             assert!(top.y > y + 1. && error < 0.002);
             contacts += 1;
         }
-        assert_eq!((contacts, collision_count), (3, 103608));
+        assert_eq!((contacts, collision_count), (sites.len(), collisions));
         let old: Vec<_> = cook
             .models
             .iter()
@@ -988,7 +1239,7 @@ pub(crate) mod tests {
             })
             .collect();
         let warm = cook.cook(
-            GeoPos::new(52.51996, 13.405, 100.).unwrap(),
+            GeoPos::new(p.lat() + 0.00002, p.lon(), p.height()).unwrap(),
             Some(cut.scene.frame),
             true,
         )?;
@@ -1020,8 +1271,12 @@ pub(crate) mod tests {
                     .any(|(b, _)| b.object == *id && b.resource == *r)
             );
         }
-        let original: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
-        let temp = std::env::temp_dir().join(format!("eo-berlin-{}.region", std::process::id()));
+        let original: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
+        let temp = std::env::temp_dir().join(format!(
+            "eo-region-{}-{}.region",
+            std::process::id(),
+            sites[0].0
+        ));
         for (field, value, reason) in [
             (
                 "sha256",
@@ -1033,7 +1288,11 @@ pub(crate) mod tests {
                 serde_json::json!("0".repeat(64)),
                 "stale producer revision",
             ),
-            ("lat", serde_json::json!(52.52063), "OSM site moved"),
+            (
+                "lat",
+                serde_json::json!(sites[0].1 + 0.000007),
+                "OSM site moved",
+            ),
         ] {
             let mut stale = original.clone();
             stale["placements"][0][field] = value;
@@ -1041,6 +1300,10 @@ pub(crate) mod tests {
             cook.package = Some(Package::open(&DataPaths::discover()?.repo_root, &temp)?);
             assert!(matches!(cook.build(p,None),Err(e) if e.to_string().contains(reason)));
         }
+        let mut unknown = original;
+        unknown["osm"]["profile"] = serde_json::json!("unknown");
+        std::fs::write(&temp, unknown.to_string())?;
+        assert!(Package::open(&DataPaths::discover()?.repo_root, &temp).is_err());
         std::fs::remove_file(temp)?;
         let mut meta = cook.package.unwrap().osm.unwrap();
         meta.sha256 = "0".repeat(64);

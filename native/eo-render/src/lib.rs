@@ -3635,17 +3635,29 @@ impl Renderer {
         g
     }
 
+    /// Bind the same kit maps, palettes and probes for either object buffer.
+    fn city_draw_bindings(&self, device: &wgpu::Device, objects: &wgpu::Buffer) -> [wgpu::BindGroup; 2] {
+        let st = self.street_textures.lock().unwrap();
+        let kit = [&self.kit_textures[0], &self.kit_textures[1], &self.kit_textures[2]];
+        let station_signs_view = self.station_signs.as_ref().map(|(_, v)| v);
+        let gltf_maps = &self.gltf_maps;
+        [0, 1].map(|f| make_draw_bg(device, &self.draw_bgl, &self.frame_buf, objects, &self._material_buf, kit, &self.kit_sampler, [&st[0], &st[1]], &self.street_sampler, &self.facade, &self.probe.cube_views[f], &self.probe.sampler, &self.probe.lobe_buf, &self.cc0, &self.signs.view, &self.aerial.view, &self.rooms.view, self.rooms.nrd_view(), Some(&self.yards.buf), self.street_sem.buffer(), self.park_margins.as_ref(), self.park_aerial.as_ref(), self.park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref()))
+    }
+
     /// rebuild group 0 of the city pass and of the probe face pass
     /// (street sets or the detail sheet arrived). hitch2: both probe front cubes'
     /// variants, so a finished capture only switches the index (no bind group mid-play).
     pub fn rebuild_draw_bgs(&self, device: &wgpu::Device) {
         hitch::mark(hitch::Mark::DrawBindGroups, 1);
         hitch::mark(hitch::Mark::BindGroupCreated, 4);
+        let bg = self.city_draw_bindings(device, &self.object_buf);
+        if let Some(planet) = &self.planet {
+            planet.refresh_bindings(self, device);
+        }
         let st = self.street_textures.lock().unwrap();
         let kit = [&self.kit_textures[0], &self.kit_textures[1], &self.kit_textures[2]];
         let station_signs_view = self.station_signs.as_ref().map(|(_, v)| v);
         let gltf_maps = &self.gltf_maps;
-        let bg = [0, 1].map(|f| make_draw_bg(device, &self.draw_bgl, &self.frame_buf, &self.object_buf, &self._material_buf, kit, &self.kit_sampler, [&st[0], &st[1]], &self.street_sampler, &self.facade, &self.probe.cube_views[f], &self.probe.sampler, &self.probe.lobe_buf, &self.cc0, &self.signs.view, &self.aerial.view, &self.rooms.view, self.rooms.nrd_view(), Some(&self.yards.buf), self.street_sem.buffer(), self.park_margins.as_ref(), self.park_aerial.as_ref(), self.park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref()));
         let pbg = [0, 1].map(|f| make_draw_bg(device, &self.draw_bgl, &self.probe.frame_buf, &self.object_buf, &self._material_buf, kit, &self.kit_sampler, [&st[0], &st[1]], &self.street_sampler, &self.facade, &self.probe.cube_views[f], &self.probe.sampler, &self.probe.lobe_buf, &self.cc0, &self.signs.view, &self.aerial.view, &self.rooms.view, self.rooms.nrd_view(), Some(&self.yards.buf), self.street_sem.buffer(), self.park_margins.as_ref(), self.park_aerial.as_ref(), self.park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref()));
         *self.draw_bg.lock().unwrap() = bg;
         if let (Some(bgl), Some(slot)) = (&self.blend_rt_draw_bgl, &self.blend_rt_draw_bg) {
@@ -4760,7 +4772,7 @@ impl Renderer {
             }
             if let Some(planet) = &self.planet {
                 self.look.bind_main(&mut pass);
-                planet.encode(&mut pass);
+                planet.encode(&mut pass, self, opaque_city);
                 if !planet.space { self.look.draw_sky(&mut pass); }
                 return;
             }
