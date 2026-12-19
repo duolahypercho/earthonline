@@ -1,10 +1,15 @@
 //! Opt-in geographic flight in the play loop. The SF body never becomes
 //! a local render coordinate. One worker owns disk, cooking and residency.
+mod kit;
 use crate::fly::FlyMode;
 use anyhow::{Context, Result, ensure};
 use eo_assets::region::{Exterior, Package};
 use eo_data::{DataPaths, ElevationGrid, Frame, geo::GeoFrame, planet::*};
-use eo_player::planet::PlanetGround;
+use eo_player::{
+    StepInput,
+    planet::{PlanetGround, WalkIsland, Walker},
+    solids::MeshSolids,
+};
 use eo_render::{camera::Camera, planet::Scene};
 use glam::DVec3;
 use std::{
@@ -54,13 +59,15 @@ fn focus(p: GeoPos) -> CellId {
 struct Cut {
     focus: CellId,
     scene: Arc<Scene>,
-    ground: PlanetGround,
+    ground: Arc<PlanetGround>,
+    island: Option<WalkIsland>,
 }
 
 struct Cook {
     stream: Stream,
     package: Option<Package>,
     models: Vec<Exterior>,
+    builder: Option<kit::Builder>,
     cache: Option<PathBuf>,
 }
 
@@ -85,11 +92,16 @@ impl Cook {
             stream,
             package,
             models: vec![],
+            builder: None,
             cache,
         })
     }
 
     fn build(&mut self, p: GeoPos, previous: Option<LocalFrame>) -> Result<Cut> {
+        self.cook(p, previous, false)
+    }
+
+    fn cook(&mut self, p: GeoPos, previous: Option<LocalFrame>, walking: bool) -> Result<Cut> {
         let focus = focus(p);
         let start = std::time::Instant::now();
         let delta = self.stream.pump(p, focus, 1280)?;
@@ -98,11 +110,38 @@ impl Cook {
             "incomplete planetary cut"
         );
         let frame = LocalFrame::at(GeoPos::new(p.lat(), p.lon(), 0.).unwrap());
-        let ground = PlanetGround::new(&self.stream, frame);
+        let ground = Arc::new(PlanetGround::new(&self.stream, frame));
         if let Some(pkg) = &self.package {
-            self.models = pkg.resolve(&self.stream, &self.models, self.cache.as_deref())?;
+            self.models =
+                pkg.resolve_with(&self.stream, &self.models, self.cache.as_deref(), |key| {
+                    self.builder
+                        .as_ref()
+                        .context("planet package needs the native kit planner")?
+                        .build(key)
+                })?;
         }
         let scene = Arc::new(Scene::new(&self.stream, frame, previous, &self.models));
+        // Reuse the engine's static mesh colliders. Only an admitted walking
+        // cut needs them. Publish as one generation with the render geometry.
+        let island = (walking && focus.level() == DETAIL_LEVEL).then(|| {
+            let mut solids = MeshSolids::new();
+            for exterior in &self.models {
+                let pose = exterior.placement.in_frame(frame);
+                let origin = DVec3::from_array(pose.translation);
+                let axes = glam::DMat3::from_cols_array_2d(&pose.basis);
+                let xyz: Vec<f32> = exterior
+                    .model
+                    .positions
+                    .iter()
+                    .flat_map(|p| {
+                        let point = DVec3::from_array(p.map(f64::from));
+                        (origin + axes * point).as_vec3().to_array()
+                    })
+                    .collect();
+                solids.push(&xyz, &exterior.model.indices);
+            }
+            WalkIsland::cook(ground.clone(), focus, solids)
+        });
         eprintln!(
             "planet {:016x} {} leaves {} resident {} reads {} objects {} triangles {} bytes {:.1} ms worker",
             focus.raw(),
@@ -118,6 +157,7 @@ impl Cook {
             focus,
             scene,
             ground,
+            island,
         })
     }
 }
@@ -131,7 +171,7 @@ pub struct Flight {
     city: GeoFrame,
     // A single outstanding request. Keep rendering the previous cut and
     // its matching eye until the next is ready, even on a polar jump.
-    tx: SyncSender<(GeoPos, Option<LocalFrame>)>,
+    tx: SyncSender<(GeoPos, Option<LocalFrame>, bool)>,
     rx: Receiver<Result<Cut>>,
     active: Cut,
     pending: Option<GeoPos>,
@@ -140,17 +180,70 @@ pub struct Flight {
     jump: Option<GeoPos>,
     eye: Option<GeoPos>,
     grounded: bool,
+    walker: Option<Walker>,
+    jump_held: bool,
+    jump_pressed: bool,
 }
 
 impl Flight {
-    pub fn start(
+    pub fn in_world(
+        options: &Options,
+        terrain: Arc<Terrain>,
+        world: &mut crate::World,
+        fly: &mut FlyMode,
+    ) -> Result<Self> {
+        let mut cook = Cook::new(options, Some(terrain))?;
+        if cook.package.as_ref().is_some_and(|p| p.needs_kit()) {
+            // Only a package that references procedural buildings needs the
+            // existing planner at startup. Give its original result back to
+            // the city renderer even when the solids tee is disabled.
+            let city = if let Some(c) = world.kit_city_shared.get() {
+                c.clone()
+            } else {
+                let rx = world
+                    .kit_city_rx
+                    .as_ref()
+                    .context("kit package requires city kit generation")?;
+                let result = rx
+                    .recv()
+                    .context("kit worker stopped")?
+                    .map_err(anyhow::Error::msg)?;
+                let c = result.0.clone();
+                let (send, recv) = mpsc::channel();
+                send.send(Ok(result))
+                    .map_err(|_| anyhow::anyhow!("kit delivery"))?;
+                world.kit_city_rx = Some(recv);
+                c
+            };
+            cook.builder = Some(kit::Builder::new(city)?);
+        }
+        Self::start_cooked(
+            cook,
+            options,
+            GeoFrame::of_city(&world.city.meta),
+            fly,
+            &world.elevation,
+        )
+    }
+
+    #[cfg(test)]
+    fn start(
         options: &Options,
         terrain: Option<Arc<Terrain>>,
         city: GeoFrame,
         fly: &mut FlyMode,
         grid: &ElevationGrid,
     ) -> Result<Self> {
-        let mut cook = Cook::new(options, terrain)?;
+        Self::start_cooked(Cook::new(options, terrain)?, options, city, fly, grid)
+    }
+
+    fn start_cooked(
+        mut cook: Cook,
+        options: &Options,
+        city: GeoFrame,
+        fly: &mut FlyMode,
+        grid: &ElevationGrid,
+    ) -> Result<Self> {
         let p = options.start.unwrap_or_else(orbit);
         let active = cook.build(p, None)?;
         let (tx, commands) = mpsc::sync_channel(1);
@@ -158,8 +251,8 @@ impl Flight {
         std::thread::Builder::new()
             .name("planet-cook".into())
             .spawn(move || {
-                while let Ok((target, previous)) = commands.recv() {
-                    if send.send(cook.build(target, previous)).is_err() {
+                while let Ok((target, previous, walking)) = commands.recv() {
+                    if send.send(cook.cook(target, previous, walking)).is_err() {
                         break;
                     }
                 }
@@ -177,6 +270,9 @@ impl Flight {
             jump: None,
             eye: None,
             grounded: false,
+            walker: None,
+            jump_held: false,
+            jump_pressed: false,
         };
         flight.commit(p, fly, grid)?;
         Ok(flight)
@@ -186,7 +282,14 @@ impl Flight {
         self.jump = None;
         self.cancelled = self.pending.is_some();
         self.eye = None;
+        self.leave_walk();
+    }
+
+    fn leave_walk(&mut self) {
         self.grounded = false;
+        self.walker = None;
+        self.jump_held = false;
+        self.jump_pressed = false;
     }
 
     pub fn key(&mut self, key: &str) -> bool {
@@ -197,8 +300,12 @@ impl Flight {
             "Digit4" => GeoPos::new(89.9999, 0., 60.).unwrap(),
             "Digit5" => GeoPos::new(Frame::sf().center_lat, Frame::sf().center_lon, 700.).unwrap(),
             "KeyT" if self.eye.is_some() => {
-                self.grounded = !self.grounded;
                 if self.grounded {
+                    self.leave_walk();
+                    self.jump = None;
+                    self.cancelled = self.pending.is_some();
+                } else {
+                    self.grounded = true;
                     let p = self.eye.unwrap();
                     self.jump = GeoPos::new(p.lat(), p.lon(), 0.);
                 }
@@ -206,7 +313,7 @@ impl Flight {
             }
             _ => return false,
         };
-        self.grounded = false;
+        self.leave_walk();
         self.jump = Some(p);
         true
     }
@@ -227,6 +334,18 @@ impl Flight {
             return Ok(());
         }
         let frame = self.active.ground.frame;
+        if self.grounded
+            && let Some(island) = &self.active.island
+        {
+            if self.walker.is_none() {
+                self.walker = island.land(p);
+            }
+            if let Some(walker) = &self.walker {
+                fly.eye = walker.eye();
+                self.eye = frame.world(fly.eye.to_array()).geodetic();
+                return Ok(());
+            }
+        }
         let [x, mut y, z] = frame.local(p.ecef());
         if self.active.focus.level() == DETAIL_LEVEL {
             let floor = self
@@ -250,6 +369,65 @@ impl Flight {
         Ok(())
     }
 
+    /// The local player's completed ticks are the sole time source. When a
+    /// worker is replacing the island the camera and body wait together.
+    pub fn navigate(
+        &mut self,
+        fly: &mut FlyMode,
+        held: &std::collections::HashSet<String>,
+        ticks: u64,
+    ) {
+        let Some(walker) = &mut self.walker else {
+            return;
+        };
+        let Some(island) = &self.active.island else {
+            return;
+        };
+        let jump = held.contains("Space");
+        self.jump_pressed |= jump && !self.jump_held;
+        self.jump_held = jump;
+        if self.pending.is_none() && self.jump.is_none() {
+            let axis =
+                |a: &str, b: &str| (held.contains(a) as i32 - held.contains(b) as i32) as f64;
+            let mut input = StepInput {
+                move_x: axis("KeyD", "KeyA"),
+                move_y: axis("KeyW", "KeyS"),
+                sprint: held.contains("ShiftLeft") || held.contains("ShiftRight"),
+                ..Default::default()
+            };
+            for _ in 0..ticks {
+                input.jump = std::mem::take(&mut self.jump_pressed);
+                walker.step(island, fly.yaw, &input);
+                if CellId::at(walker.position(), DETAIL_LEVEL) != Some(island.owner) {
+                    break;
+                }
+            }
+            fly.eye = walker.eye();
+        }
+    }
+
+    fn install(
+        &mut self,
+        next: Cut,
+        p: GeoPos,
+        fly: &mut FlyMode,
+        grid: &ElevationGrid,
+    ) -> Result<()> {
+        if !self.jumping {
+            self.reorient(fly, next.scene.frame);
+        }
+        if let Some(walker) = &mut self.walker {
+            ensure!(
+                next.island
+                    .as_ref()
+                    .is_some_and(|island| walker.rebase(island)),
+                "no receiving collision surface"
+            );
+        }
+        self.active = next;
+        self.commit(p, fly, grid)
+    }
+
     /// Called with the before/after positions from the ordinary flight
     /// controller. Re-express motion at each new tangent, never the SF body.
     pub fn advance(
@@ -267,11 +445,7 @@ impl Flight {
             };
             self.pending = None;
             if !self.cancelled && self.jump.is_none() {
-                if !self.jumping {
-                    self.reorient(fly, next.scene.frame);
-                }
-                self.active = next;
-                return self.commit(p, fly, grid);
+                return self.install(next, p, fly, grid);
             }
         }
         self.jumping = self.jump.is_some();
@@ -313,11 +487,13 @@ impl Flight {
             }
             p
         };
-        if self.is_city(p, grid) || self.active.focus == focus(p) {
+        if self.is_city(p, grid)
+            || (self.active.focus == focus(p) && (!self.grounded || self.active.island.is_some()))
+        {
             return self.commit(p, fly, grid);
         }
         self.tx
-            .try_send((p, self.eye.map(|_| self.active.scene.frame)))
+            .try_send((p, self.eye.map(|_| self.active.scene.frame), self.grounded))
             .context("planet worker unavailable")?;
         self.pending = Some(p);
         self.cancelled = false;
@@ -361,11 +537,7 @@ mod tests {
                 f.rx.recv_timeout(std::time::Duration::from_secs(10))
                     .unwrap()
                     .unwrap();
-            if !f.jumping {
-                f.reorient(fl, next.scene.frame);
-            }
-            f.active = next;
-            f.commit(p, fl, grid).unwrap();
+            f.install(next, p, fl, grid).unwrap();
         }
     }
 
@@ -428,6 +600,45 @@ mod tests {
     }
 
     #[test]
+    fn planet_walk_uses_player_ticks_and_returns_to_flight() -> Result<()> {
+        let grid = grid();
+        let mut fl = FlyMode::default();
+        let opts = Options {
+            on: true,
+            no_cache: true,
+            start: Some(parse_pos("27.35,86.925,7200")?),
+            ..Default::default()
+        };
+        let mut f = Flight::start(
+            &opts,
+            None,
+            GeoFrame::new(Frame::sf(), 1., 1.),
+            &mut fl,
+            &grid,
+        )?;
+        assert!(f.key("KeyT"));
+        settle(&mut f, &mut fl, &grid);
+        let start = f.walker.as_ref().unwrap().position().ecef();
+        let held = std::collections::HashSet::from(["KeyW".to_owned()]);
+        for ticks in [0, 2, 1, 1, 0, 2].into_iter().cycle().take(60) {
+            let before = fl.eye;
+            f.navigate(&mut fl, &held, ticks);
+            f.advance(before, &mut fl, &grid)?;
+            if f.pending.is_some() {
+                settle(&mut f, &mut fl, &grid);
+            }
+            let body = f.walker.as_ref().unwrap();
+            assert!(body.eye().distance(fl.eye) < 1e-6);
+            let camera = f.view(&fl, 1.).unwrap().0;
+            assert!(camera.eye.as_dvec3().distance(body.eye()) < 0.001);
+        }
+        let distance = f.walker.as_ref().unwrap().position().ecef().distance(start);
+        assert!((1.5..1.7).contains(&distance), "{distance}");
+        assert!(f.key("KeyT") && f.walker.is_none());
+        Ok(())
+    }
+
+    #[test]
     fn planet_package_loads_at_grade_and_retires() -> Result<()> {
         let paths = DataPaths::discover()?;
         let model = eo_assets::manifest::load_blender_buildings(&paths.repo_root)?
@@ -452,7 +663,8 @@ mod tests {
         assert!(Package::open(&paths.repo_root, &path).is_err());
         std::fs::remove_file(path)?;
         let p = GeoPos::new(1., 179.99998, 10.).unwrap();
-        let cut = cook.build(p, None)?;
+        let cut = cook.cook(p, None, true)?;
+        let island = cut.island.as_ref().unwrap();
         let (placement, range) = &cut.scene.objects[0];
         assert!(!range.is_empty());
         let visit = eo_net::planet::Visit::at(0, 7, p, cook.package.as_ref());
@@ -462,9 +674,23 @@ mod tests {
         );
         let anchor = placement.in_frame(cut.scene.frame);
         let [x, y, z] = anchor.translation;
+        let roof = island
+            .world
+            .raycast(
+                DVec3::new(x, anchor.bounds.max[1] + 1., z),
+                -DVec3::Y,
+                100.,
+                layer::WORLD,
+                None,
+            )
+            .context("resident exterior had no collider")?;
+        assert!(
+            roof.point.y > y + 0.5 && roof.point.y <= anchor.bounds.max[1] + 0.001,
+            "contact {roof:?} bounds {:?}",
+            anchor.bounds
+        );
         assert!((cut.ground.support(x, z).unwrap() - y).abs() < 0.001);
-        let mut world =
-            CollisionWorld::new(Arc::new(cut.ground), Arc::new(BuildingSet::empty()), 1);
+        let mut world = CollisionWorld::new(cut.ground.clone(), Arc::new(BuildingSet::empty()), 1);
         let eye = DVec3::new(x, y + 2., z);
         world.load_blocking(eye, 1.);
         let hit = world

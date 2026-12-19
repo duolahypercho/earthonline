@@ -4363,7 +4363,7 @@ mod window {
         let mut resolved = args.clone();
         if let Some(loc) = &saved { loc.apply_world(&mut resolved)?; }
         let args = &resolved;
-        let world = load_world(args)?;
+        let mut world = load_world(args)?;
         let terrain = (opts.planet.on && !opts.planet.off && crate::fly::enabled())
             .then(|| eo_farshore::planet::terrain(&world.paths, world.farshore.clone()).map(Arc::new)).transpose()?;
         let (mut cw, door) = collision_world_in_region(&world, opts.collision_threads, args.landmark_access, terrain.clone())?;
@@ -4478,8 +4478,7 @@ mod window {
         });
         let mut fly = crate::fly::enabled().then(crate::fly::FlyMode::default);
         let planet = if let (Some(terrain), Some(fl)) = (terrain, fly.as_mut()) {
-            Some(crate::planet::Flight::start(&opts.planet, Some(terrain),
-                eo_data::geo::GeoFrame::of_city(&world.city.meta), fl, &world.elevation)?)
+            Some(crate::planet::Flight::in_world(&opts.planet, terrain, &mut world, fl)?)
         } else { None };
         let mut app = App {
             #[cfg(unix)]
@@ -5217,6 +5216,7 @@ mod window {
                 step
             } else { dt };
             let aspect = self.gfx.as_ref().map(|g| g.config.width as f64 / g.config.height.max(1) as f64).unwrap_or(16.0 / 9.0);
+            let tick_before = self.player.ticks;
             // Player: input, fixed steps, collision streaming, camera.
             let t0 = Instant::now();
             // photo mode and Pause menu freeze the player's input and the local world.
@@ -5619,6 +5619,9 @@ mod window {
                 if !self.paused {
                     let before = fl.eye;
                     fl.step(&self.raw.held, mouse, dt, &self.map.settings);
+                    if let Some(p) = &mut self.planet {
+                        p.navigate(fl, &self.raw.held, self.player.ticks.saturating_sub(tick_before));
+                    }
                     if let Some(p) = &mut self.planet
                         && let Err(err) = p.advance(before, fl, &self.world.elevation) {
                         eprintln!("planet flight stopped, returning to SF: {err:#}");

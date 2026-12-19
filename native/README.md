@@ -316,9 +316,13 @@ pass. `--lab-smoke` starts with light smoke and also works with `--shader-lab
 height in metres. The pilot uses zero geoid separation. The flight keys
 below still work, with movement accelerated above 10 km. Keys 1 through 5
 go to orbit, the Himalayas, the date line, the north pole and central SF.
-Outside SF, T toggles an eye 1.7 m above resident terrain. O or Escape
-returns to the SF player. O enters flight again. The SF player, vehicles
-and fixed-step city simulation stay in their original frame.
+Outside SF, T lands a first-person controller on walkable dry terrain
+or an attached roof. W A S D walk, Shift runs, Space jumps and T resumes
+flight. The capsule uses the existing player step count. It waits at a
+cell boundary until the next collision island and draw are both ready.
+Over water or where landing is refused, T follows the surface at 1.7 m.
+O or Escape returns to the parked SF player. O enters flight again.
+Vehicles and the fixed-step city simulation stay in their original frame.
 
 The regular SF scene takes over inside the elevation grid below 3.5 km.
 Outside that view, the renderer draws an adaptive WGS84 mesh in the
@@ -326,19 +330,28 @@ existing far-shore pass. The source is [NOAA relief](../public/data/planet/)
 with optional Bay terrain and the SF survey. The half-degree source cannot
 supply street detail. Negative heights display as still sea, including low
 inland basins. The pilot uses a hard scene cut and resets temporal history.
-Remote flight has terrain contact only. City traffic, dynamic water,
-ray-traced lighting and walking or driving outside SF are not part of it.
+Remote movement is a local navigation session. City traffic, dynamic
+water, ray-traced lighting, driving and networked avatar travel remain
+limited to the SF scene.
 `--no-planet` or `--no-fly-mode` disables it. `--no-planet-cache` skips
 planetary disk caching.
 
-`--planet-package <file.json>` mounts a local version 1 region. Supply
+`--planet-package <file.json>` mounts a local region. For version 1 supply
 `source`, `attribution`, `license`, `version` and a `placements` array.
 Each record contains an unsigned numeric `key` unique within the source,
 `building` and `sha256` from the registered Blender exterior manifest,
 `lat`, `lon`, `offset_m` above the sampled grade and clockwise `yaw_deg`.
-Only the owning level 16 leaf emits it. The remote preview uses exterior
-geometry and material base colours. It has no building collision or
-interiors. Manifests are limited to 1 MiB, with at most 256 simultaneous
+Version 2 also accepts `kit:<record-key>` for a surveyed building in the
+native city planner. The existing planner generates the exterior at
+grade zero. The adapter subtracts its surveyed centroid before applying
+the destination placement. Pin `sha256` to the lowercase hex of
+`eo_assets::region::generated_revision` on that cooked model. A changed
+cook fails verification. The renderer shows material base colours.
+The walking controller collides with the same static exterior triangles,
+including decorative groups. Interiors and interactive doors are absent.
+
+Only the owning level 16 leaf emits a placement. Manifests are limited
+to 1 MiB, with at most 256 simultaneous
 placements and 3 million indices. The package revision is the SHA-256 of
 the file bytes. An `eo-server` started with `--planet` and optionally the
 same package sends reliable cell entries and the revision to the client.
