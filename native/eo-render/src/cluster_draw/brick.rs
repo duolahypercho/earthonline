@@ -144,8 +144,13 @@ impl Scene {
             append(bytemuck::cast_slice(&v.baked.samples))?,
             append(bytemuck::cast_slice(&v.baked.mapped))?,
         ];
+        // Per-frame run records reference slots. Each physical slot also
+        // owns a tag written only when its payload is uploaded. An old run
+        // must fail even after its page returns to the same physical slot.
+        let slots = u32::try_from(packet.page_count()).ok()?;
+        data.extend([slots, PAGE_INDICES as u32]);
         let run_word = u32::try_from(data.len()).ok()?;
-        let pool_word = (run_word + 16 * range[1]).next_multiple_of(4);
+        let pool_word = (run_word + 16 * range[1] + 4 * slots).next_multiple_of(4);
         if pool_word as usize + packet.page_count() * PAGE_INDICES > GEOMETRY_WORDS as usize {
             return None;
         }
@@ -167,10 +172,26 @@ impl Scene {
         serial: u64,
     ) -> Option<Vec<Entry>> {
         let pool = self.pool_word as usize;
-        let entries = self.packet.submit(view, serial, |slot, words| {
+        let slot_tags = self.run_word + 16 * self.range[1];
+        let slots = self.packet.page_count();
+        let entries = self.packet.submit(view, serial, |slot, page| {
+            if slot as usize >= slots || page.words.len() != PAGE_INDICES {
+                return 0;
+            }
             let word = pool + slot as usize * PAGE_INDICES;
-            queue.write_buffer(geo, word as u64 * 4, bytemuck::cast_slice(words));
-            words.len()
+            let tag = [
+                page.page,
+                page.words.len() as u32,
+                page.generation as u32,
+                (page.generation >> 32) as u32,
+            ];
+            queue.write_buffer(geo, word as u64 * 4, bytemuck::cast_slice(page.words));
+            queue.write_buffer(
+                geo,
+                u64::from(slot_tags + 4 * slot) * 4,
+                bytemuck::cast_slice(&tag),
+            );
+            page.words.len()
         })?;
         let mut records = Vec::with_capacity(entries.len() * 16);
         if entries.len() != self.packet.runs.len() {
@@ -381,7 +402,13 @@ impl Raster {
         });
     }
 
-    pub(crate) fn encode(&self, enc: &mut wgpu::CommandEncoder, commands: &Buffer) {
+    /// Return whether this pass wrote the beginning of the prop cull interval.
+    pub(crate) fn encode(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        commands: &Buffer,
+        timestamps: Option<&(wgpu::QuerySet, u32)>,
+    ) -> bool {
         // Clear even for an absent/invalidated owner, partial upload or frame
         // cut. Otherwise last frame's valid indirect count would still draw.
         enc.clear_buffer(
@@ -390,7 +417,7 @@ impl Raster {
             Some(COMMAND_BYTES),
         );
         let Some(views) = self.state.lock().unwrap().dispatch else {
-            return;
+            return false;
         };
         for (i, v) in views.iter().enumerate() {
             let [_, _, w, h] = v.rect;
@@ -406,7 +433,13 @@ impl Raster {
                 } else {
                     "Nanite sun bricks"
                 }),
-                timestamp_writes: None,
+                timestamp_writes: timestamps.filter(|_| i == 0).map(|(q, base)| {
+                    wgpu::ComputePassTimestampWrites {
+                        query_set: q,
+                        beginning_of_pass_write_index: Some(*base),
+                        end_of_pass_write_index: None,
+                    }
+                }),
             });
             pass.set_bind_group(0, &self.groups[i], &[]);
             if i == 0 {
@@ -422,6 +455,7 @@ impl Raster {
                 pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
             }
         }
+        timestamps.is_some()
     }
 
     pub(crate) fn draw(

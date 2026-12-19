@@ -85,6 +85,21 @@ impl Resident {
         max_uploads: usize,
         mut write: impl FnMut(u32, &[u32]) -> usize,
     ) -> Option<Vec<Entry>> {
+        self.submit_pages(selected, frame_serial, max_uploads, |slot, page| {
+            write(slot, page.words)
+        })
+    }
+
+    /// A GPU slot carries its own logical page and generation alongside its
+    /// bytes. Publish that identity in the same upload, independently of the
+    /// visible runs that will address it later.
+    pub(crate) fn submit_pages(
+        &mut self,
+        selected: &[Selection<'_>],
+        frame_serial: u64,
+        max_uploads: usize,
+        mut write: impl FnMut(u32, Page<'_>) -> usize,
+    ) -> Option<Vec<Entry>> {
         if self.last_frame.is_some_and(|last| frame_serial <= last) {
             return None;
         }
@@ -95,7 +110,7 @@ impl Resident {
             claim.page = MISSING;
             if let Some(generation) = claim.generation.checked_add(1)
                 && let Some(page) = self.layout.page(upload.page, generation)
-                && write(upload.slot, page.words) == PAGE_INDICES
+                && write(upload.slot, page) == PAGE_INDICES
             {
                 *claim = Claim {
                     page: upload.page,
@@ -119,6 +134,10 @@ impl Resident {
             .map(|frame| frame.entries)
     }
 }
+
+#[cfg(test)]
+#[path = "resident/tests.rs"]
+mod page_uploads;
 
 #[cfg(test)]
 mod tests {

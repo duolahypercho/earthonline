@@ -3733,6 +3733,16 @@ impl PropsGpu {
         }
     }
 
+    /// A skipped prepass must not replay a point command from the last
+    /// camera or leave a selection marker for a late camera cull.
+    pub(crate) fn discard_brick_selection(&self, enc: &mut wgpu::CommandEncoder) {
+        if let Some(raster) = &self.brick_raster {
+            raster.invalidate();
+            enc.clear_buffer(&self.stats, 0, None);
+            raster.encode(enc, &self.cmds, None);
+        }
+    }
+
     /// Before the city pass, after `LookGpu::encode_shadows` (and the agents'
     /// casters): the cascades' cull and their casters.
     pub fn encode_pre(&self, enc: &mut wgpu::CommandEncoder, look: &LookGpu) {
@@ -3749,11 +3759,7 @@ impl PropsGpu {
         }
         let ts = self.timing.lock().unwrap().clone();
         if !any_on {
-            if let Some(raster) = &self.brick_raster {
-                raster.invalidate();
-                enc.clear_buffer(&self.stats, 0, None);
-                raster.encode(enc, &self.cmds);
-            }
+            self.discard_brick_selection(enc);
             Self::empty_ts(enc, &ts, 0);
             Self::empty_ts(enc, &ts, 2);
             if wires_on && !self.camera_late.load(Ordering::Relaxed) {
@@ -3766,16 +3772,26 @@ impl PropsGpu {
         }
         enc.clear_buffer(&self.counts, 0, None);
         enc.clear_buffer(&self.stats, 0, None);
-        if let Some(raster) = &self.brick_raster {
-            raster.encode(enc, &self.cmds);
-        }
+        // Include both brick reductions and material resolution in the
+        // existing prop cull interval, even when the camera culls after Hi-Z.
+        let started = self.brick_raster.as_ref()
+            .is_some_and(|raster| raster.encode(enc, &self.cmds, ts.as_ref()));
         let mask = if shadow_ok { look.encoded_shadow_mask() } else { 0 };
         let list: Vec<usize> = (0..3).filter(|c| mask & (1 << c) != 0).collect();
         let cam_late = self.camera_late.load(Ordering::Relaxed);
+        let tw = ts.as_ref().map(|(q, b)| wgpu::ComputePassTimestampWrites {
+            query_set: q,
+            beginning_of_pass_write_index: (!started).then_some(*b),
+            end_of_pass_write_index: Some(*b + 1),
+        });
         if list.is_empty() && (cam_late || !cam_ok) {
-            Self::empty_ts(enc, &ts, 0);
+            if tw.is_some() {
+                enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("props cull end"),
+                    timestamp_writes: tw,
+                });
+            }
         } else {
-            let tw = ts.as_ref().map(|(q, b)| wgpu::ComputePassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(*b), end_of_pass_write_index: Some(*b + 1) });
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("props-cull"), timestamp_writes: tw });
             pass.set_bind_group(0, &self.cull_bg_s, &[]);
             let groups = n.div_ceil(64);

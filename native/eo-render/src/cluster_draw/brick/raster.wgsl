@@ -86,8 +86,18 @@ fn block_at(id: vec2u) -> Block {
     b.links = u4(run+4u);
     let stamp = u4(run+8u);
     let owner = u4(run+12u);
-    if (any(stamp != bv.stamp) || id.y >= b.record.w || id.y >= 128u
+    if (any(stamp != bv.stamp) || id.y >= b.record.w || b.record.w > 128u
         || owner.x != id.x || (owner.z | owner.w) == 0u) { return b; }
+    // The physical slot tag travels with the upload. Validate the entire
+    // run before reading even the first word of a potentially reused slot.
+    let slots = geo[bv.storage.z - 2u];
+    let stride = geo[bv.storage.z - 1u];
+    if (stride == 0u) { return b; }
+    let slot = b.record.z / stride;
+    let offset = b.record.z % stride;
+    if (slot >= slots || 5u * b.record.w > stride - offset) { return b; }
+    let tag = u4(bv.storage.z + 16u * bv.range.y + 4u * slot);
+    if (any(tag != vec4u(owner.y, stride, owner.zw))) { return b; }
     let a = bv.storage.w + b.record.z + id.y * 5u;
     let w = u4(a);
     b.bits = w.xy;

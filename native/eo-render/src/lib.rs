@@ -4498,8 +4498,12 @@ impl Renderer {
         if let Some(a) = self.agents.get().filter(|_| rest_meas & 1 == 0) {
             a.encode(enc, &self.look); // cull + LOD compute, casters into the refreshed cascades
         }
-        if let Some(p) = self.props.get().filter(|_| rest_meas & 2 == 0) {
-            p.encode_pre(enc, &self.look); // cascade cull + casters (and the camera cull with occlusion off)
+        if let Some(p) = self.props.get() {
+            if rest_meas & 2 == 0 {
+                p.encode_pre(enc, &self.look); // cascade cull + casters (and the camera cull with occlusion off)
+            } else {
+                p.discard_brick_selection(enc);
+            }
         }
         if !ug.no_sky_portal {
             if rest_meas & 4 == 0 { self.groundcover.encode_pre(enc, &self.look); }

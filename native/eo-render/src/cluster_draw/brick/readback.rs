@@ -179,7 +179,11 @@ impl Raster {
         }
         let [camera, sun] = data;
         Ok(json!({
+            // Generation precedes ordinary frustum, depth and terminal fade tests.
+            // Only issued roles reached a draw. Depth readback measures visibility.
             "indirect":indirect, "cuts":cuts, "points":points,
+            "issued_roles":if cuts[0] == 2 {camera.roles} else {[0;6]},
+            "issued_sun_roles":if cuts[1] == 2 {sun.roles} else {[0;6]},
             "roles":camera.roles, "moving":camera.moving, "max_motion_m":camera.motion_max,
             "sun_roles":sun.roles, "sun_moving":sun.moving, "triangles":camera.triangles.len(),
             "max_previous_error_m":camera.previous_error.max(sun.previous_error),

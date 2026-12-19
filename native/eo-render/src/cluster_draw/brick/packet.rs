@@ -5,7 +5,7 @@ use crate::{
     cluster_geometry::{
         MISSING,
         brick::{
-            Entry,
+            Entry, Page,
             pages::{Cluster, Layout, Resident, Selection},
             registry::{Registry, Role},
         },
@@ -191,7 +191,7 @@ impl Packet {
         &mut self,
         view: &BrickView<'_>,
         serial: u64,
-        write: impl FnMut(u32, &[u32]) -> usize,
+        write: impl FnMut(u32, Page<'_>) -> usize,
     ) -> Option<Vec<Entry>> {
         if self.models != [view.model, view.donor]
             || self.streams != streams(view.bricks, view.baked)
@@ -222,7 +222,7 @@ impl Packet {
         palette: &Palette,
         deformation_key: u64,
         serial: u64,
-        write: impl FnMut(u32, &[u32]) -> usize,
+        write: impl FnMut(u32, Page<'_>) -> usize,
     ) -> Option<Vec<Entry>> {
         if deformation_key == 0 {
             return None;
@@ -241,7 +241,7 @@ impl Packet {
                 deformation_key,
             });
         }
-        self.pages.submit(&selected, serial, UPLOADS, write)
+        self.pages.submit_pages(&selected, serial, UPLOADS, write)
     }
 }
 
@@ -296,12 +296,18 @@ fn surveyed_brick_packet_preserves_every_baked_sample() -> anyhow::Result<()> {
     )
     .unwrap();
     let mut slots = vec![[0; PAGE_INDICES]; packet.page_count()];
+    let mut tags = vec![None; packet.page_count()];
     let mut draws = None;
     let last = packet.page_count().div_ceil(UPLOADS) as u64;
     for serial in 1..=last {
-        draws = packet.publish(placed, &palette, 77, serial, |slot, words| {
-            slots[slot as usize].copy_from_slice(words);
-            words.len()
+        draws = packet.publish(placed, &palette, 77, serial, |slot, page| {
+            assert!(
+                tags[slot as usize]
+                    .replace((page.page, page.generation))
+                    .is_none()
+            );
+            slots[slot as usize].copy_from_slice(page.words);
+            page.words.len()
         });
         assert_eq!(draws.is_some(), serial == last);
     }
@@ -310,6 +316,7 @@ fn surveyed_brick_packet_preserves_every_baked_sample() -> anyhow::Result<()> {
     let mut seen = vec![false; baked.samples.len()];
     for &[r, local] in &packet.schedule {
         let e = entries[r as usize];
+        assert_eq!(tags[e.slot as usize], Some((e.page, e.generation)));
         let [role, first, base, count] = packet.runs[r as usize];
         let start = e.first_word as usize + BRICK_WORDS * local as usize;
         let words: [u32; BRICK_WORDS] = slots[e.slot as usize][start..start + BRICK_WORDS]
