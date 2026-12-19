@@ -1775,18 +1775,21 @@ fn frame_creature(io: &Io, spec: &Value, cam: &mut Camera) -> Value {
 
 /// Take one still: look, traffic, settle, converge, PNG and manifest.
 pub fn shoot(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, timeout_s: f64) -> Result<Value> {
-    let spec = shot.info.get("input").and_then(|v| v.get("rail_passenger"));
-    if spec.is_none() {
-        return take_still(io, common, shot, dir, timeout_s, None);
-    }
-    // A failed capture must not leave the shared player's pose on the train.
-    let rows = std::mem::take(&mut io.agents.hero_rows);
-    let extras = std::mem::take(&mut io.agents.extras);
-    let clock = io.agents.rail_view_time;
+    let input = shot.info.get("input");
+    let spec = input.and_then(|v| v.get("rail_passenger"));
+    // Residents claim their places during the traffic warm-up. Use the
+    // correct train position from step one, including on exterior shots.
+    let time = input.and_then(|v| v["agent_sim_time_s"].as_f64());
+    if spec.is_some() { time.context("rail_passenger needs agent_sim_time_s")?; }
+    let clock = std::mem::replace(&mut io.agents.rail_view_time, time);
+    let saved = spec.map(|_| (std::mem::take(&mut io.agents.hero_rows), std::mem::take(&mut io.agents.extras)));
     let result = take_still(io, common, shot, dir, timeout_s, spec);
-    io.agents.hero_rows = rows;
-    io.agents.extras = extras;
+    // A failed capture must not strand the live player or clock on this train.
     io.agents.rail_view_time = clock;
+    if let Some((rows, extras)) = saved {
+        io.agents.hero_rows = rows;
+        io.agents.extras = extras;
+    }
     result
 }
 
@@ -1829,7 +1832,6 @@ fn take_still(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
     io.renderer.look.sky.snap_adaptation();
     let agents = io.place_agents(shot.focus);
     let custom_sim_time = shot.info.get("input").and_then(|i| i.get("agent_sim_time_s")).and_then(Value::as_f64);
-    io.agents.rail_view_time = custom_sim_time;
     if let Some(t_s) = custom_sim_time {
         io.agents.sim_time = t_s;
         io.agents.pump(io.ctx, io.renderer, shot.focus, 0.0);
@@ -2037,6 +2039,7 @@ fn take_still(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
         let diagnostics = crate::trains::passenger::capture::rendering(io.ctx, io.renderer, lib, cam.eye)?;
         m.insert("rail_passenger".into(), ride);
         m.insert("rail_rendering".into(), diagnostics);
+        m.insert("rail_population".into(), io.agents.rail_population(io.renderer, lib, cam.eye));
         m.insert("resolved_rail_camera".into(), json!({"eye":cam.eye.to_array(), "yaw_rad":cam.yaw, "pitch_rad":cam.pitch, "near":cam.near}));
     }
     if let Some(f) = framed {
