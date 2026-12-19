@@ -1261,6 +1261,15 @@ fn opaque_material_flags(lib: &PropLibrary) -> Option<(u32, bool)> {
             park_leaf |= (f & (P_CUT | P_PARK_BOTANICAL)) == (P_CUT | P_PARK_BOTANICAL);
         }
     }
+    // The indirect brick draw consumes all registered roles in the
+    // ordinary opaque stage. Blade templates otherwise only occur in cut.
+    if lib.fig_bricks_active() {
+        let leaf = *lib.fig.as_ref()?.words.get(12)? as usize;
+        for m in lib.materials.get(leaf.checked_sub(5)?..=leaf)? {
+            flags |= m.flags;
+            park_leaf |= (m.flags & (P_CUT | P_PARK_BOTANICAL)) == (P_CUT | P_PARK_BOTANICAL);
+        }
+    }
     Some((flags, park_leaf))
 }
 
@@ -1383,6 +1392,7 @@ fn pr_types_src_from(f: PrTypesFacts) -> String {
         + &format!("\nconst PR_FIG: bool = {fig};\n")
         + crate::wgsl!("rigid_vegetation/assembly/skin.wgsl")
         + crate::wgsl!("rigid_vegetation/draw.wgsl")
+        + crate::wgsl!("cluster_draw/brick/point.wgsl")
 }
 
 // ---- (`--signal-light`, eo-app `--no-signal-light`) the signal lenses as lights ----
@@ -1854,6 +1864,8 @@ pub fn signal_light_wgsl() -> String {
 /// What building a `PropsGpu` needs from the renderer (clones: wgpu handles are shared).
 #[derive(Clone)]
 pub struct PropsInit {
+    /// First unused identity after all city object slots, including streamed arenas.
+    pub first_prop_id: u32,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub main_bgl: wgpu::BindGroupLayout,
@@ -2077,6 +2089,7 @@ pub struct PropsGpu {
     instances: wgpu::Buffer,
     lamps: wgpu::Buffer,
     fig_poses: Option<crate::rigid_vegetation::draw::Poses>,
+    brick_raster: Option<crate::cluster_draw::brick::Raster>,
     params_s: wgpu::Buffer,
     params_c: wgpu::Buffer,
     frame: wgpu::Buffer,
@@ -2607,18 +2620,25 @@ impl PropsGpu {
         let instances = init("prop-instances", bytemuck::cast_slice(&empty_slots), U::STORAGE | U::COPY_DST);
         let fig_poses = lib.fig.as_ref().map(|data| data.poses(LAMP_CAPACITY as u64 * 4));
         let fig_words = lib.fig.as_ref().map_or(&[][..], |data| data.words.as_slice());
-        let lamps = crate::rigid_vegetation::draw::lamp_buffer(d, fig_words)?;
+        let brick_output = crate::cluster_draw::brick::Output::allocate(pi, lib);
+        let lamps = match &brick_output {
+            Some(output) => output.buffer.clone(),
+            None => crate::rigid_vegetation::draw::lamp_buffer(d, fig_words)?,
+        };
+        let points = brick_output.is_some();
         let params_s = empty("prop-params-pre", std::mem::size_of::<PrParams>() as u64, U::UNIFORM | U::COPY_DST);
         let params_c = empty("prop-params-camera", std::mem::size_of::<PrParams>() as u64, U::UNIFORM | U::COPY_DST);
         let frame = empty("prop-frame", std::mem::size_of::<PrFrame>() as u64, U::UNIFORM | U::COPY_DST);
         let records = empty("prop-records", n * VIEWS * 4, U::STORAGE);
-        let visible = empty("prop-visible", n * VIEWS * 4, U::STORAGE);
+        let visible = empty("prop-visible", n * VIEWS * 4 + if points { 16 } else { 0 }, U::STORAGE);
         let m = mesh_count as u64;
         let counts = empty("prop-counts", m * VIEWS * 2 * 4, U::STORAGE | U::COPY_DST);
         let glass_commands = lib.meshes.iter().map(|mesh| mesh.glass_slot).max().unwrap_or(0) * 2;
-        let cmds = empty("prop-draws", (m * VIEWS * 2 + u64::from(glass_commands)) * DRAW_ARGS_BYTES, U::STORAGE | U::INDIRECT | U::COPY_SRC);
+        let indexed_bytes = (m * VIEWS * 2 + u64::from(glass_commands)) * DRAW_ARGS_BYTES;
+        let cmds = empty("prop-draws", indexed_bytes + if points { crate::cluster_draw::brick::COMMAND_BYTES } else { 0 }, U::STORAGE | U::INDIRECT | U::COPY_SRC | U::COPY_DST);
         let list_counts = empty("prop-list-counts", (VIEWS * 2 + 3) * 4, U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC);
         let stats = empty("prop-stats", 16 * 4, U::STORAGE | U::COPY_DST | U::COPY_SRC);
+        let brick_raster = brick_output.map(|out| crate::cluster_draw::brick::Raster::new(pi, lib, out, &instances, &stats));
         // wires and lamp lights.
         let wires = init("prop-wires", bytemuck::cast_slice(&vec![GpuWireSeg::default(); WIRE_CAPACITY as usize]), U::STORAGE | U::COPY_DST);
         let wire_vis = empty("prop-wire-visible", WIRE_CAPACITY as u64 * 4, U::STORAGE);
@@ -3197,7 +3217,8 @@ impl PropsGpu {
             + b1
             + b2
             + b3
-            + b_hero;
+            + b_hero
+            + brick_raster.as_ref().map_or(0, |r| r.extras_bytes());
         // (lighting) what the lamp and headlight shadow maps draw the props with.
         let casters = crate::light_shadow::Casters { vertices: vbuf.clone(), indices: ibuf.clone(), instances: instances.clone(), models: models.clone(), meshes: meshes.clone(), data_bgl: data_bgl.clone(), data_bg: data_bg.clone() };
         let mut max_street_reach_m = 0.0f32;
@@ -3265,6 +3286,7 @@ impl PropsGpu {
             instances,
             lamps,
             fig_poses,
+            brick_raster,
             params_s,
             params_c,
             frame,
@@ -3405,6 +3427,9 @@ impl PropsGpu {
         d["motion"] = serde_json::json!(state.active_motion());
         d["previous_clock"] = serde_json::json!(state.uploaded.clock);
         d["velocity_pipeline"] = serde_json::json!(self.vel.get().is_some_and(Option::is_some));
+        if let Some(raster) = &self.brick_raster {
+            d["nanite"] = raster.diagnostics();
+        }
         d["bound_hero_layers"] = serde_json::json!(self.hero_layers);
         d["hero_resolution"] = serde_json::json!(eo_assets::cc0::material_res());
         d
@@ -3674,6 +3699,10 @@ impl PropsGpu {
                 speed_m_s: if enabled { fig_air.map_or(1.8, |v| v[0].hypot(v[1]) as f32) } else { 0. },
             };
             poses.update(queue, &self.lamps, current, (prev.clock[3] > 0.5).then_some(prev.clock[0]));
+            if let Some(raster) = &self.brick_raster {
+                let n = if self.enabled() && (cam_in || shadow_in) { self.high_water() } else { 0 };
+                raster.update(queue, poses, cam, look, n);
+            }
         }
         if let Some(Some(v)) = self.vel.get() {
             queue.write_buffer(&v.prev_buf, 0, bytemuck::bytes_of(&prev));
@@ -3720,6 +3749,11 @@ impl PropsGpu {
         }
         let ts = self.timing.lock().unwrap().clone();
         if !any_on {
+            if let Some(raster) = &self.brick_raster {
+                raster.invalidate();
+                enc.clear_buffer(&self.stats, 0, None);
+                raster.encode(enc, &self.cmds);
+            }
             Self::empty_ts(enc, &ts, 0);
             Self::empty_ts(enc, &ts, 2);
             if wires_on && !self.camera_late.load(Ordering::Relaxed) {
@@ -3732,6 +3766,9 @@ impl PropsGpu {
         }
         enc.clear_buffer(&self.counts, 0, None);
         enc.clear_buffer(&self.stats, 0, None);
+        if let Some(raster) = &self.brick_raster {
+            raster.encode(enc, &self.cmds);
+        }
         let mask = if shadow_ok { look.encoded_shadow_mask() } else { 0 };
         let list: Vec<usize> = (0..3).filter(|c| mask & (1 << c) != 0).collect();
         let cam_late = self.camera_late.load(Ordering::Relaxed);
@@ -3791,6 +3828,9 @@ impl PropsGpu {
     /// One compacted command list (props2): count-driven where the device can,
     /// else bounded by the count emulation (Metal).
     fn draw_list(&self, pass: &mut wgpu::RenderPass<'_>, list: u64) {
+        if matches!(list, 0 | 2) && let Some(raster) = &self.brick_raster {
+            raster.draw(pass, &self.cmds, &self.vbuf, list == 2);
+        }
         let m = self.mesh_count as u64;
         // (`--leaf-pbr`) a camera view's alpha-tested list ends where the routed meshes' slots begin
         let max = match &self.leaf_pbr {
@@ -4257,6 +4297,15 @@ impl PropsGpu {
         pass.set_bind_group(0, &self.wire_draw_bg, &[]);
         look.bind_main(&mut pass);
         pass.draw_indirect(&self.wire_args, 0);
+    }
+
+    /// Blocking fixture receipt. Validate compact output against the exact
+    /// page generation, resident owner, material and two posed samples.
+    #[doc(hidden)]
+    pub fn fig_brick_readback(&self, ctx: &GpuContext) -> Result<serde_json::Value> {
+        let raster = self.brick_raster.as_ref().ok_or_else(||anyhow!("brick raster inactive"))?;
+        let poses = self.fig_poses.as_ref().ok_or_else(||anyhow!("fig not admitted"))?;
+        raster.readback(ctx, poses, &self.cmds, &self.stats)
     }
 
     /// The stats words of the last frame (tests; blocks): per view instances and triangles.

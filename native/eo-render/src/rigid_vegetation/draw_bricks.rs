@@ -100,7 +100,7 @@ pub(super) struct Resident {
     bricks: FigBricks,
     baked: BakedSurfaces,
     materials: [u32; 6],
-    swept: Bounds,
+    pub(super) swept: Bounds,
     lod: [f32; 4],
     proxy: bool,
 }

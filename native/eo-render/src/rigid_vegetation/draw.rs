@@ -522,6 +522,12 @@ impl Prepared {
 }
 
 impl PropLibrary {
+    /// Whether the optional cut has a verified source. Selection still
+    /// requires a settled live instance, valid pose and complete pages.
+    pub fn fig_bricks_active(&self) -> bool {
+        self.fig.as_ref().is_some_and(|f| f.bricks.is_some())
+    }
+
     /// Commit only after validation, leaving the active model and all
     /// survey indices untouched when the source or device is unsuitable.
     pub fn admit_fig(
@@ -598,19 +604,6 @@ impl PropLibrary {
             );
         }
         let shape = prepared.draw.skeleton.swept()[0].context("empty fig skeleton")?;
-        let farthest = Vec3::from_array([0, 1, 2].map(|a| {
-            (shape.min[a] - donor.center[a])
-                .abs()
-                .max((shape.max[a] - donor.center[a]).abs())
-        }))
-        .length();
-        // A separate radius correction affects frustum and depth rejection
-        // only. Distance, fade, impostor and shadow gates keep the donor sphere.
-        let extra = ((farthest - donor.radius).max(0.) * 1000.).ceil();
-        ensure!(
-            extra.is_finite() && extra < 65536. && donor.cast[1] & 0x40ffff00 == 0,
-            "unrepresentable swept envelope"
-        );
         let mesh = GpuPropMesh {
             first: self.indices.len().try_into()?,
             count: prepared.wood_indices,
@@ -638,6 +631,22 @@ impl PropLibrary {
                 ),
             }
         }
+        // Include occupied cell corners in the cull radius, independently
+        // of the unchanged donor distance and terminal impostor thresholds.
+        let shape = prepared.draw.bricks.as_ref().map_or(shape, |b| b.swept);
+        let farthest = Vec3::from_array([0, 1, 2].map(|a| {
+            (shape.min[a] - donor.center[a])
+                .abs()
+                .max((shape.max[a] - donor.center[a]).abs())
+        }))
+        .length();
+        // A separate radius correction affects frustum and depth rejection
+        // only. Distance, fade, impostor and shadow gates keep the donor sphere.
+        let extra = ((farthest - donor.radius).max(0.) * 1000.).ceil();
+        ensure!(
+            extra.is_finite() && extra < 65536. && donor.cast[1] & 0x40ffff00 == 0,
+            "unrepresentable swept envelope"
+        );
         let handle = prepared.draw.selection.clone();
         let at = crate::photoreal_trees::nursery::insert_meshes(self, vec![mesh]);
         let mut model = self.models[original as usize];

@@ -433,6 +433,8 @@ pub const NOT_REBUILT: &[(&str, &[&str])] = &[
     ("cluster_geometry/nanite_pages/resolve.wgsl", &["Nanite material identity and depth"]),
     ("cluster_draw/visibility_args.wgsl", &["opaque Nanite indirect draws"]),
     ("cluster_draw/raster/shading.wgsl", &["Nanite opaque material submission"]),
+    ("cluster_draw/brick/point.wgsl", &["selected brick camera, sun and velocity"]),
+    ("cluster_draw/brick/raster.wgsl", &["Nanite brick traversal and surface resolve"]),
     ("cluster_draw.wgsl", &["the city's cluster draw"]),
     ("dof.wgsl", &["depth of field"]),
     ("motion_blur.wgsl", &["motion blur"]),

@@ -3,6 +3,7 @@
 //! draws for participating, visible parents consume resident packets.
 //! Shared packets hold source face offsets and simplified index triples.
 pub(crate) mod arena;
+pub(crate) mod brick;
 pub(crate) mod raster;
 pub use raster::VisibilityView;
 mod traversal;

@@ -3468,6 +3468,7 @@ impl Renderer {
     /// what building the props renderer off this thread needs.
     pub fn props_init(&self, ctx: &GpuContext) -> props::PropsInit {
         props::PropsInit {
+            first_prop_id: self.object_count,
             rt_receivers: self.rt_receivers,
             device: ctx.device.clone(),
             queue: ctx.queue.clone(),

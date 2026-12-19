@@ -116,20 +116,38 @@ fn prop_vs(
     @builtin(instance_index) ii: u32,
 ) -> PrOut {
 // fig:on+
+    if (pr_brick_point_tag(sway)) {
+        let at = pr_brick_point_at(ii, false);
+        var result = pr_fig_output(pr_brick_point_vertex(at), arrayLength(&pr_visible) - 2u);
+        let front = dot(result.normal, frame.cam_pos.xyz - result.world) >= 0.;
+        let delta = pr_brick_point_delta(sway, front);
+        result.clip = pr_brick_point_clip(at, delta);
+        // Screen y grows down. The UV at the centre stays fixed while
+        // dpdx and dpdy see the resolver's (d,d) and (-d,d) gradients.
+        let d = bitcast<f32>(pr_lamps[at + 25u]);
+        result.uv += vec2f(delta.x + delta.y, delta.x - delta.y) * d;
+        return result;
+    }
     if (pr_fig_tag(sway)) {
         let fig = pr_fig_vertex(PrPageVertex(pos, normal, uv, color, material, sway), ii, false);
-        let b = fig.surface;
-        var result = pr_vs_core(b.pos, b.normal, b.uv, b.color, b.material, b.sway, pr_fig_visible(ii, sway));
-        let i = pr_instances[result.inst];
-        let bitangent = cross(b.normal.xyz, fig.tangent.xyz);
-        let bw = pr_rot(i.yaw, pr_local_dir(i, bitangent / max(i.scale, vec3f(1e-3))));
-        result.fig_tangent = vec4f(normalize(cross(bw, result.normal)), fig.tangent.w);
-        result.color = b.color.rgb;
-        return result;
+        return pr_fig_output(fig, pr_fig_visible(ii, sway));
     }
 // fig:end
     return pr_vs_core(pos, normal, uv, color, material, sway, ii);
 }
+
+// fig:on+
+fn pr_fig_output(fig: PrFigVertex, visible: u32) -> PrOut {
+    let b = fig.surface;
+    var result = pr_vs_core(b.pos, b.normal, b.uv, b.color, b.material, b.sway, visible);
+    let i = pr_instances[result.inst];
+    let bitangent = cross(b.normal.xyz, fig.tangent.xyz);
+    let bw = pr_rot(i.yaw, pr_local_dir(i, bitangent / max(i.scale, vec3f(1e-3))));
+    result.fig_tangent = vec4f(normalize(cross(bw, result.normal)), fig.tangent.w);
+    result.color = b.color.rgb;
+    return result;
+}
+// fig:end
 
 // `prop_vs`'s body: the instance's transform and wind, the normal, the colour, the lit glass
 // and lenses, the cross-fade. A vertex entry point of the leaf pipeline shares it (its own

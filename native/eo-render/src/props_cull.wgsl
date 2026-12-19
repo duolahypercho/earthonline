@@ -218,6 +218,19 @@ fn pr_fade(m: PrModel, lod: u32, d: f32) -> vec2<u32> {
     return vec2<u32>(max(u32(t * 255.0), 1u), next);
 }
 
+// A unique resident owner writes a zero-based, non-indexed point command.
+// The appended slots are cleared before either cull. A cold or rejected
+// selection leaves the ordinary indexed commands completely unchanged.
+fn pr_brick_command(view: u32, instance: u32) {
+    pr_cmds[arrayLength(&pr_cmds) - 12u + view] = 2u;
+    let first = arrayLength(&pr_cmds) - 8u + 4u * view;
+    pr_visible[arrayLength(&pr_visible) - 2u + view] = instance;
+    pr_cmds[first] = 3u;
+    pr_cmds[first + 1u] = atomicLoad(&pr_stats[12u + view]);
+    pr_cmds[first + 2u] = 0u;
+    pr_cmds[first + 3u] = 0u;
+}
+
 @compute @workgroup_size(64)
 fn classify(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
@@ -256,6 +269,21 @@ fn classify(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let dl = pr_lod_dist(inst, d);
     let lod = pr_lod_of(m, dl);
+    var brick_cut = false;
+    var fine_cut = false;
+    if (PR_FIG && (m.casts.y & 0x40000000u) != 0u && m.meshes.w != PR_NONE) {
+        let tag = atomicLoad(&pr_stats[14]);
+        var terminal = m.lod.w;
+// ti:on+
+        if (m.casts.z != 0u) { terminal = min(terminal, m.lod.y); }
+// ti:end
+        let leave = select(terminal, terminal * (1. - PR_FADE_BAND), (pr.mode.z & PR_F_FADE) != 0u);
+        // Keep the original fade to the terminal impostor or draw distance.
+        if ((tag & 0x7fffffffu) == i + 1u && atomicLoad(&pr_stats[15]) == 0u && dl < leave) {
+            fine_cut = (tag & 0x80000000u) != 0u;
+            brick_cut = !fine_cut && atomicLoad(&pr_stats[12]) > 0u;
+        }
+    }
 // ti:off+
     if ((pr.mode.x & 1u) != 0u && pr_in_camera(s)) {
 // ti:on+
@@ -269,7 +297,12 @@ fn classify(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (!screen_small && !pr_occluded(s.c - r, s.c + r)) {
             let camera_lod = pr_camera_lod_of(m, dl);
             let mesh = pr_mesh_at(m, camera_lod);
-            if (mesh != PR_NONE) {
+            if (brick_cut) {
+                pr_brick_command(0u, i);
+            } else if (fine_cut) {
+                pr_cmds[arrayLength(&pr_cmds) - 12u] = 1u;
+                pr_records[i * PR_VIEWS] = pr_take(0u, m.meshes.w);
+            } else if (mesh != PR_NONE) {
                 let f = pr_fade(m, camera_lod, dl);
                 if (f.x == 0u) {
                     pr_records[i * PR_VIEWS] = pr_take(0u, mesh);
@@ -308,7 +341,16 @@ fn classify(@builtin(global_invocation_id) gid: vec3<u32>) {
         let blade_reach = select(5.0, clamp(0.32 * s.r, 1.6, 3.2), PR_BOX_GROWTH);
         let close_shadow = m.casts.w == 0u || (botanical && d < blade_reach)
             || (PR_FIG && (m.casts.y & 0x40000000u) != 0u);
-        let mesh = select(ordinary, m.meshes.w, c == 0u && m.meshes.w != PR_NONE && dl < m.lod.z && close_shadow);
+        if (c == 0u && brick_cut && atomicLoad(&pr_stats[13]) > 0u) {
+            pr_brick_command(1u, i);
+            continue;
+        }
+        // A clipped or empty sun raster must not suppress the caster.
+        // The fine mesh uses this same pose, including the moving leaves.
+        if (c == 0u && (fine_cut || brick_cut)) {
+            pr_cmds[arrayLength(&pr_cmds) - 11u] = 1u;
+        }
+        let mesh = select(ordinary, m.meshes.w, c == 0u && m.meshes.w != PR_NONE && ((dl < m.lod.z && close_shadow) || fine_cut || brick_cut));
         if (mesh != PR_NONE) {
             pr_records[i * PR_VIEWS + 1u + c] = pr_take(1u + c, mesh);
         }
