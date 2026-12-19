@@ -142,6 +142,9 @@ pub(crate) use water_bench::dive_camera;
 pub(crate) mod scene_cards; // the visual gate's eight scene cards (`--scene-cards`)
 mod scale_card; // the scale check card (`--scale-card`)
 mod depth_probe; // the scale card's read of the scene depth
+#[cfg(test)]
+#[allow(unused_imports)]
+pub(crate) use depth_probe::{read as fig_scene_depth, read_view as fig_layer_depth};
 mod clip; // moving clips along camera paths (`--clip FILE.json`)
 pub(crate) mod lab; // A/B jobs in one loaded world: the shared live game (`EO_LIVE_AB=1`) or a bench (`EO_LAB_DIR`)
 pub(crate) mod shots; // offscreen geo-referenced shots (`--shots FILE.json`); play.rs's tests read `look_digest`

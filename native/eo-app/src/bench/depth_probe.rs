@@ -35,7 +35,11 @@ pub struct Depth {
 /// Read the depth the scene was drawn into last frame (`depth`: the bench's
 /// target; the renderer's own scaled target instead when it renders scaled).
 pub fn read(ctx: &GpuContext, renderer: &Renderer, depth: &wgpu::TextureView, cam: &Camera) -> Result<Depth> {
-    let view = renderer.scene_depth(depth);
+    read_view(ctx, renderer.scene_depth(depth), cam)
+}
+
+/// Read one single-sample depth layer. The caller supplies its projection.
+pub(crate) fn read_view(ctx: &GpuContext, view: wgpu::TextureView, cam: &Camera) -> Result<Depth> {
     let tex = view.texture();
     ensure!(tex.sample_count() == 1, "the scene depth is multisampled (--msaa {}): not read back", tex.sample_count());
     let (w, h) = (tex.width(), tex.height());

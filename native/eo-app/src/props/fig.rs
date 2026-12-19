@@ -182,6 +182,10 @@ pub(super) fn model(
     Some(original)
 }
 #[cfg(test)]
+#[path = "fig_views.rs"]
+mod fig_views;
+
+#[cfg(test)]
 mod tests {
     use super::super::{TiFacts, cook, lib2};
     use super::*;
