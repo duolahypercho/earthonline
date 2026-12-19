@@ -344,6 +344,10 @@ const RT_DYN_IDX_BASE_W: u32 = 6594560u;   // 40960 + 1310720 * 5
 const RT_DYN_KIND_PROP: u32 = 1u;
 const RT_DYN_KIND_VEHICLE: u32 = 2u;
 const RT_DYN_KIND_PERSON: u32 = 3u;
+const RT_DYN_KIND_FIG: u32 = 4u;
+// posed/layout.rs assigns 4 + source role, disjoint from proxies and cards.
+const RT_DYN_PART_FIG_FIRST: u32 = 4u;
+const RT_DYN_PART_FIG_BLADE: u32 = 9u;
 const RT_DYN_PART_GLASS: u32 = 1u;
 const RT_DYN_PART_FOLIAGE: u32 = 2u;
 
@@ -790,6 +794,40 @@ fn rt_dyn_vpos(v_rel: u32) -> vec3<f32> {
     return vec3<f32>(bitcast<f32>(rt_dyn[b]), bitcast<f32>(rt_dyn[b + 1u]), bitcast<f32>(rt_dyn[b + 2u]));
 }
 
+// A posed blade is a two-sided surface. Its back face also blocks rays.
+fn rt_is_fig_blade(kind: u32, part_flags: u32) -> bool {
+    return kind == RT_DYN_KIND_FIG && part_flags == RT_DYN_PART_FIG_BLADE;
+}
+
+// Diagnostic lookup for a committed intersection. Pass the [FACES, TOTAL_WORDS)
+// range from posed/layout.rs. Three index words per face immediately precede
+// that range. Only the diagnostic caller reads the source permutation.
+fn rt_fig_identity(custom: u32, geometry: u32, primitive: u32, faces: vec2u) -> vec2u {
+    let miss = vec2u(0xffffffffu);
+    if ((custom & (RT_DYN_BIT | RT_LEAF_BIT)) != RT_DYN_BIT ||
+        faces.x < RT_DYN_IDX_BASE_W || faces.x >= faces.y || faces.y > arrayLength(&rt_dyn)) { return miss; }
+    let ib = (custom & 0x7fffffu) * RT_DYN_INST_WORDS;
+    if (ib >= RT_DYN_GEO_BASE_W || rt_dyn[ib + 5u] != RT_DYN_KIND_FIG) { return miss; }
+
+    let count = faces.y - faces.x;
+    if (count > (faces.x - RT_DYN_IDX_BASE_W) / 3u) { return miss; }
+    let index_base = faces.x - 3u * count;
+    let limit = (index_base - RT_DYN_GEO_BASE_W) / RT_DYN_GEO_WORDS;
+    let first = rt_dyn[ib + 4u];
+    if (first >= limit || geometry >= limit - first) { return miss; }
+    let gb = RT_DYN_GEO_BASE_W + (first + geometry) * RT_DYN_GEO_WORDS;
+    let role = rt_dyn[gb + 2u];
+    if (role < RT_DYN_PART_FIG_FIRST || role > RT_DYN_PART_FIG_BLADE) { return miss; }
+
+    let relative = rt_dyn[gb + 1u];
+    if (relative < index_base - RT_DYN_IDX_BASE_W || relative >= faces.x - RT_DYN_IDX_BASE_W) { return miss; }
+    let offset = RT_DYN_IDX_BASE_W + relative - index_base;
+    if (offset % 3u != 0u || primitive >= count - offset / 3u) { return miss; }
+    let face = rt_dyn[faces.x + offset / 3u + primitive];
+    if (face >= count) { return miss; }
+    return vec2u(rt_dyn[gb + 3u], face);
+}
+
 // Isotropic 3D lattice hash -> [0, 1) (integer bit-mix; avoids directional sine bands).
 fn rt_hash31(p: vec3<i32>) -> f32 {
     var h = bitcast<u32>(p.x) * 374761393u + bitcast<u32>(p.y) * 668265263u + bitcast<u32>(p.z) * 2147483647u;
@@ -823,6 +861,8 @@ fn rt_vnoise3(p: vec3<f32>) -> f32 {
 fn rt_leaf_face(custom: u32, geo: u32, tri: u32) -> bool {
     if ((custom & RT_DYN_BIT) == 0u) { return false; }
     let ib = (custom & 0x7fffffu) * RT_DYN_INST_WORDS;
+    // Exact opaque blades occlude at the measured hit, even on a forced candidate query.
+    if (rt_dyn[ib + 5u] == RT_DYN_KIND_FIG) { return false; }
     let gb = RT_DYN_GEO_BASE_W + (rt_dyn[ib + 4u] + geo) * RT_DYN_GEO_WORDS;
     if (rt_dyn[gb + 2u] == RT_DYN_PART_FOLIAGE) { return true; }
     let ia = RT_DYN_IDX_BASE_W + rt_dyn[gb + 1u] + 3u * tri;
@@ -1306,6 +1346,14 @@ fn rt_proxy_normal(n: vec3<f32>, object_to_world: mat4x3<f32>, world_to_object: 
 // sf:end
 }
 
+// Per-joint instances can have nonuniform scale even without surface lighting.
+fn rt_dynamic_normal(local_normal: vec3f, object_to_world: mat4x3f, world_to_object: mat4x3f, kind: u32) -> vec3f {
+// sf:SURFACE_LIGHTING-
+    if (kind == RT_DYN_KIND_FIG) { return (local_normal * world_to_object).xyz; }
+// sf:end
+    return rt_proxy_normal(local_normal, object_to_world, world_to_object);
+}
+
 fn rt_canopy_edge(n: vec3<f32>, d: vec3<f32>) -> f32 {
 // sf:SURFACE_LIGHTING+
     // Avoid biasing small triangles toward +X as inverse scale shrinks n.
@@ -1332,13 +1380,20 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
         // buildings, terrain, cars, people, and tree trunks stay hardware-OPAQUE.
         let ch = rayQueryGetCandidateIntersection(&rq);
         if (ch.kind == RAY_QUERY_INTERSECTION_TRIANGLE) {
+            // Exact geometry normally commits in hardware. Never punch proxy gaps
+            // in a blade if the backend presents it as a candidate.
+            let cslot = ch.instance_custom_data & 0x7fffffu;
+            if ((ch.instance_custom_data & RT_DYN_BIT) != 0u &&
+                rt_dyn[cslot * RT_DYN_INST_WORDS + 5u] == RT_DYN_KIND_FIG) {
+                rayQueryConfirmIntersection(&rq);
+                continue;
+            }
             let cp = o + d * ch.t;
             let n1 = rt_vnoise3(cp * 2.8);
             let n2 = rt_vnoise3(cp * 7.8 + vec3<f32>(17.3, 31.7, 11.1));
             let lace = 0.56 * n1 + 0.44 * n2;
             var thresh = 0.40;
             if ((ch.instance_custom_data & RT_DYN_BIT) != 0u) {
-                let cslot = ch.instance_custom_data & 0x7fffffu;
                 let cgb = RT_DYN_GEO_BASE_W + (rt_dyn[cslot * RT_DYN_INST_WORDS + 4u] + ch.geometry_index) * RT_DYN_GEO_WORDS;
                 let cv = rt_dyn[cgb];
                 let cia = RT_DYN_IDX_BASE_W + rt_dyn[cgb + 1u] + 3u * ch.primitive_index;
@@ -1448,18 +1503,19 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
         let p1 = rt_dyn_vpos(i1);
         let p2 = rt_dyn_vpos(i2);
         var n_geo = cross(p1 - p0, p2 - p0);
-        n_geo = rt_proxy_normal(n_geo, h.object_to_world, h.world_to_object);
+        n_geo = rt_dynamic_normal(n_geo, h.object_to_world, h.world_to_object, dyn_kind);
         n_geo = n_geo * inverseSqrt(max(dot(n_geo, n_geo), 1e-30));
         // Interpolate smooth vertex normals (packed snorm8x4 in word 3) so curved car panels,
         // people, and organic tree canopy lobes reflect smoothly without flat-facet artifacts.
         let bw0 = 1.0 - h.barycentrics.x - h.barycentrics.y;
-        let vn0 = unpack4x8snorm(rt_dyn[RT_DYN_VERT_BASE_W + i0 * 5u + 3u]).xyz;
-        let vn1 = unpack4x8snorm(rt_dyn[RT_DYN_VERT_BASE_W + i1 * 5u + 3u]).xyz;
-        let vn2 = unpack4x8snorm(rt_dyn[RT_DYN_VERT_BASE_W + i2 * 5u + 3u]).xyz;
-        let vn_obj = vn0 * bw0 + vn1 * h.barycentrics.x + vn2 * h.barycentrics.y;
+        let vn0 = unpack4x8snorm(rt_dyn[RT_DYN_VERT_BASE_W + i0 * 5u + 3u]);
+        let vn1 = unpack4x8snorm(rt_dyn[RT_DYN_VERT_BASE_W + i1 * 5u + 3u]);
+        let vn2 = unpack4x8snorm(rt_dyn[RT_DYN_VERT_BASE_W + i2 * 5u + 3u]);
+        let interpolated = vn0 * bw0 + vn1 * h.barycentrics.x + vn2 * h.barycentrics.y;
+        let vn_obj = interpolated.xyz;
         var n = n_geo;
         if (dot(vn_obj, vn_obj) > 1e-4) {
-            let ns = rt_proxy_normal(vn_obj, h.object_to_world, h.world_to_object);
+            let ns = rt_dynamic_normal(vn_obj, h.object_to_world, h.world_to_object, dyn_kind);
             let ns_l2 = dot(ns, ns);
             if (ns_l2 > 1e-12) {
                 n = ns * inverseSqrt(ns_l2);
@@ -1468,7 +1524,8 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
         let colour = rt_dyn[RT_DYN_VERT_BASE_W + i0 * 5u + 4u];
         let vc = unpack4x8unorm(colour);
         let vtag = u32(round(vc.a * 255.0));
-        if (stop_on_bf && part_flags != RT_DYN_PART_FOLIAGE && vtag != RT_DYN_VTAG_FOLIAGE && dot(n, d) > 0.05) {
+        let blade = rt_is_fig_blade(dyn_kind, part_flags);
+        if (stop_on_bf && !blade && part_flags != RT_DYN_PART_FOLIAGE && vtag != RT_DYN_VTAG_FOLIAGE && dot(n, d) > 0.05) {
             r.n = n;
             r.flags = RT_HF_BACKFACE;
             return r;
@@ -1478,7 +1535,17 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
         }
         let base_rgb = rt_srgb(vc.rgb);
         r.n = n;
-        if (vtag == RT_DYN_VTAG_PERSON || dyn_kind == RT_DYN_KIND_PERSON) {
+        if (dyn_kind == RT_DYN_KIND_FIG) {
+            // trace.wgsl already baked the source pigment and mapped material.
+            // Both sides of a blade use the same opaque dielectric response.
+            let c1 = rt_srgb(unpack4x8unorm(rt_dyn[RT_DYN_VERT_BASE_W + i1 * 5u + 4u]).rgb);
+            let c2 = rt_srgb(unpack4x8unorm(rt_dyn[RT_DYN_VERT_BASE_W + i2 * 5u + 4u]).rgb);
+            r.albedo = base_rgb * bw0 + c1 * h.barycentrics.x + c2 * h.barycentrics.y;
+            r.flags = 0u;
+// sf:SURFACE_LIGHTING+
+            r = rt_finish(r, interpolated.w, 0.0);
+// sf:end
+        } else if (vtag == RT_DYN_VTAG_PERSON || dyn_kind == RT_DYN_KIND_PERSON) {
             let c1 = rt_srgb(unpack4x8unorm(rt_dyn[RT_DYN_VERT_BASE_W + i1 * 5u + 4u]).rgb);
             let c2 = rt_srgb(unpack4x8unorm(rt_dyn[RT_DYN_VERT_BASE_W + i2 * 5u + 4u]).rgb);
             let skin_cloth = base_rgb * bw0 + c1 * h.barycentrics.x + c2 * h.barycentrics.y;

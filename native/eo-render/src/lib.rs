@@ -222,6 +222,8 @@ pub use wgpu;
 
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 pub const IDS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Uint;
+/// All stochastic frame seeds repeat on this boundary in matched captures.
+pub const CAPTURE_PHASE_PERIOD: u32 = 1 << 14;
 /// Bytes of one `DrawIndexedIndirectArgs`.
 pub const DRAW_ARGS_BYTES: u64 = 20;
 /// Timestamp queries written per frame: cull begin/end, city pass begin/end
@@ -2684,7 +2686,7 @@ impl Renderer {
     /// the last `update` without drawing; true when it is whole (always true
     /// without one).
     pub fn rt_prepare(&self) -> bool {
-        self.rt_scene.as_ref().is_none_or(|s| s.prepare(&self.look))
+        self.rt_scene.as_ref().is_none_or(|s| s.prepare_with_props(&self.look, self.props.get()))
     }
 
     /// (`--interior-pbr` with `--rt-gi` or `--rt-reflect`) Set (or clear) the market's enclosure and
@@ -3459,6 +3461,9 @@ impl Renderer {
             if let (Some(s), Some(ll)) = (&self.rt_scene, p.take_rt_leaf_library()) {
                 s.set_leaf_library(&ll);
             }
+            if let (Some(s), Some(input)) = (&self.rt_scene, p.take_posed_trace()) {
+                s.set_posed_fig(input);
+            }
             let _ = self.props.set(p);
             self.bind_instance_cc0();
         }
@@ -3491,6 +3496,9 @@ impl Renderer {
             }
             if let (Some(s), Some(ll)) = (&self.rt_scene, p.take_rt_leaf_library()) {
                 s.set_leaf_library(&ll);
+            }
+            if let (Some(s), Some(input)) = (&self.rt_scene, p.take_posed_trace()) {
+                s.set_posed_fig(input);
             }
             let _ = self.props.set(p);
         }
@@ -4595,7 +4603,7 @@ impl Renderer {
                         skin_timed = true;
                     }
                     scene.sync_dynamic_lights(enc, self.agents.get(), eye, &self.look);
-                    scene.update(enc, eye);
+                    scene.update_with_props(enc, eye, self.props.get());
                 }
             }
         }

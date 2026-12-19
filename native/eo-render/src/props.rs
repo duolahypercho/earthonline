@@ -2163,6 +2163,7 @@ pub struct PropsGpu {
     /// (`--rt-shadows`, rt_leaf.rs) every drawn crown's leaf cards for `RtScene::set_leaf_library`,
     /// taken once (None without `--rt-shadows` or RT).
     rt_leaf: Mutex<Option<crate::rt_leaf::RtLeafLibrary>>,
+    posed_trace: Mutex<Option<crate::rt_scene::posed::Input>>,
     /// Number of bound 4K/2K BC7 hero-prop PBR layers (`pr.extra.w`; `0` when `--no-photoreal` or stand-in).
     hero_layers: u32,
     device: wgpu::Device,
@@ -2740,6 +2741,19 @@ impl PropsGpu {
         let prop_types = pr_types_src_from(pr_facts);
 
         let (hero_views, hero_layers, b_hero) = hero_bc7_arrays(d, q, lib);
+        let posed_trace = if rt_on && brick_raster.is_some() && crate::rt_match::posed_fig()
+            && lib.fig.as_ref().is_some_and(|f| f.trace)
+        {
+            match crate::rt_scene::posed::Input::new(lib, &lamps, &vbuf, &materials, &hero_views, hero_layers, &sampler) {
+                Ok(input) => Some(input),
+                Err(e) => {
+                    eprintln!("posed fig unavailable for ray queries, retaining survey proxy ({e:#})");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         // Props data (group 2 of the colour and shadow pipelines).
         let data_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("prop-data-bgl"),
@@ -3341,6 +3355,7 @@ impl PropsGpu {
             dome: lib.dome,
             rt_lib,
             rt_leaf: Mutex::new(rt_leaf),
+            posed_trace: Mutex::new(posed_trace),
             hero_layers,
             device: d.clone(),
             main_bgl: pi.main_bgl.clone(),
@@ -3362,6 +3377,20 @@ impl PropsGpu {
     /// (`--rt-shadows`) The crowns' leaf cards for `RtScene::set_leaf_library`, once.
     pub fn take_rt_leaf_library(&self) -> Option<crate::rt_leaf::RtLeafLibrary> {
         self.rt_leaf.lock().unwrap().take()
+    }
+
+    pub(crate) fn take_posed_trace(&self) -> Option<crate::rt_scene::posed::Input> {
+        self.posed_trace.lock().unwrap().take()
+    }
+
+    /// Immutable current/previous geometry as supplied to the raster for
+    /// validating independent ray hits. No animation or upload is triggered.
+    pub fn fig_palette_snapshot(&self) -> Option<(u64, crate::rigid_vegetation::skeleton::Palette)> {
+        self.fig_poses.as_ref()?.with_bricks(|v| (v.deformation_key, v.palette.snapshot()))
+    }
+
+    pub(crate) fn posed_frame(&self) -> Option<crate::rt_scene::posed::Frame> {
+        self.brick_raster.as_ref()?.trace_frame(self.fig_poses.as_ref()?)
     }
 
     /// Put the 12 compacted prop draw lists in the count emulation (no MULTI_DRAW_INDIRECT_COUNT).

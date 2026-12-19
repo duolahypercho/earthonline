@@ -42,6 +42,9 @@
 //! Metal (the one backend tested) where the adapter has it; without it no
 //! tracing pass exists and eo-app says so in one line.
 
+pub(crate) mod posed;
+pub use posed::PosedFigStats;
+
 use crate::kit::RangeAlloc;
 use crate::scene::{BLEND_BIT, GpuObject, LOD_ALWAYS, LOD_FAR, LOD_KIT_BOX, LOD_LANDMARK_NEAR, LOD_STREET_FAR, Vertex};
 use glam::{Mat3, Quat, Vec3};
@@ -346,6 +349,7 @@ const _: () = assert!(LEAF_GEO_CAP as u32 <= RT_LEAF_BIT);
 pub const RT_DYN_KIND_PROP: u32 = 1;
 pub const RT_DYN_KIND_VEHICLE: u32 = 2;
 pub const RT_DYN_KIND_PERSON: u32 = 3;
+pub const RT_DYN_KIND_FIG: u32 = 4;
 
 /// Quantized pre-skinned pedestrian pose slots baked per `CLASS_PERSON` model.
 pub const RT_PERSON_POSE_IDLE: u32 = 0;
@@ -1072,6 +1076,7 @@ struct SceneState {
     dyn_idx_next: u32,
     /// (`--rt-shadows`) the leaf card twins (rt_leaf.rs); None without the region.
     leaf: Option<LeafState>,
+    posed: Option<posed::State>,
     /// The geometry table entries the libraries may take (`DYN_GEO_CAP`; less the skin slots' with `--rt-scene-match`).
     dyn_geo_cap: usize,
     /// (`--rt-scene-match`) this frame's posed bodies (`skin_people`; empty without it).
@@ -1667,7 +1672,11 @@ impl RtScene {
         let leaf_on = crate::rt_leaf::enabled();
         // (`--rt-scene-match`) the skin slots' words past the shared pool and leaf region.
         let skin_on = crate::rt_match::skin() && (crate::rt_match::SKIN_TOTAL_WORDS as u64 * 4) <= device.limits().max_storage_buffer_binding_size as u64;
-        let dyn_buf_bytes = if skin_on { crate::rt_match::SKIN_TOTAL_WORDS } else if leaf_on { LEAF_TOTAL_WORDS } else { DYN_TOTAL_WORDS } as u64 * 4;
+        let posed_bytes = posed::TOTAL_WORDS as u64 * 4;
+        let posed_on = skin_on && crate::rt_match::posed_fig()
+            && posed_bytes <= device.limits().max_buffer_size
+            && posed_bytes <= u64::from(device.limits().max_storage_buffer_binding_size);
+        let dyn_buf_bytes = if posed_on { posed::TOTAL_WORDS } else if skin_on { crate::rt_match::SKIN_TOTAL_WORDS } else if leaf_on { LEAF_TOTAL_WORDS } else { DYN_TOTAL_WORDS } as u64 * 4;
         let dyn_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rt-dyn-pool"),
             size: dyn_buf_bytes,
@@ -1882,6 +1891,7 @@ impl RtScene {
                 leaf: leaf_on.then(|| LeafState { mask_next: LEAF_MASK_HEADER_W as u32, ..Default::default() }),
                 dyn_geo_cap: if skin_on { crate::rt_match::SKIN_GEO_FIRST } else { DYN_GEO_CAP },
                 skin_active: vec![],
+                posed: None,
                 props: vec![],
                 agents: vec![],
                 people: vec![],
@@ -2374,8 +2384,34 @@ impl RtScene {
         }
     }
 
+    /// Install one immutable library before the first pose can overwrite its
+    /// bind matrices. The existing prop and leaf libraries stay available.
+    pub(crate) fn set_posed_fig(&self, input: posed::Input) {
+        let mut st = self.state.lock().unwrap();
+        if st.posed.is_none() {
+            match posed::State::install(input, &self.device, &self.queue, &self.dyn_buf) {
+                Ok(fig) => st.posed = Some(fig),
+                Err(e) => eprintln!("posed fig ray geometry declined, retaining survey proxy ({e:#})"),
+            }
+        }
+    }
+
+    pub fn posed_fig_model(&self) -> Option<u32> {
+        self.state.lock().unwrap().posed.as_ref().map(posed::State::model)
+    }
+
+    pub fn posed_fig_stats(&self) -> Option<PosedFigStats> {
+        self.state.lock().unwrap().posed.as_ref().map(posed::State::stats)
+    }
+
     /// Update the nearest nearby street trees & major street props for the traced scene.
     pub fn sync_props(&self, eye: Vec3, instances: &[RtPropInstance]) {
+        self.sync_props_with_fig(eye, instances, None);
+    }
+
+    /// The arena slot and instance come from the settled tile's submitted
+    /// upload. A change here also invalidates sub-threshold motion and reuse.
+    pub fn sync_props_with_fig(&self, eye: Vec3, instances: &[RtPropInstance], owner: Option<(u32, RtPropInstance)>) {
         let r2 = RT_PROP_RADIUS_M * RT_PROP_RADIUS_M;
         let mut ranked: Vec<(f32, RtPropInstance)> = instances
             .iter()
@@ -2391,7 +2427,8 @@ impl RtScene {
         ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
         let next: Vec<RtPropInstance> = ranked.into_iter().map(|(_, p)| p).collect();
         let mut st = self.state.lock().unwrap();
-        if props_changed(&st.props, &next) {
+        let ownership_changed = st.posed.as_mut().is_some_and(|p| p.sync(owner, &next));
+        if ownership_changed || props_changed(&st.props, &next) {
             st.props = next;
             st.dyn_dirty = true;
         }
@@ -2687,7 +2724,12 @@ impl RtScene {
     /// The frame's scene round `eye` (once a frame, before the first pass that
     /// traces): BLAS builds within the budget, the TLAS when the set changed.
     pub fn update(&self, enc: &mut wgpu::CommandEncoder, eye: Vec3) {
+        self.update_with_props(enc, eye, None);
+    }
+
+    pub(crate) fn update_with_props(&self, enc: &mut wgpu::CommandEncoder, eye: Vec3, props: Option<&crate::props::PropsGpu>) {
         let mut guard = self.state.lock().unwrap();
+        Self::stage_pose(&mut guard, props);
         guard.stats.updates += 1;
         guard.frame_seq = guard.frame_seq.wrapping_add(1);
         self.update_scene(&mut guard, enc, eye, self.config.build_triangles, false);
@@ -2703,9 +2745,22 @@ impl RtScene {
     /// look `update` wants, several frames' budget at a time; true when nothing
     /// wanted is left unbuilt, so a capture starts on the whole traced scene.
     pub fn prepare(&self, look: &crate::look::LookGpu) -> bool {
+        self.prepare_with_props(look, None)
+    }
+
+    /// A settling update can upload a new palette without drawing. Always
+    /// pair its BLAS work with the same source snapshot as a rendered frame.
+    fn stage_pose(st: &mut SceneState, props: Option<&crate::props::PropsGpu>) {
+        if let Some(p) = &mut st.posed {
+            p.stage(props.and_then(crate::props::PropsGpu::posed_frame));
+        }
+    }
+
+    pub(crate) fn prepare_with_props(&self, look: &crate::look::LookGpu, props: Option<&crate::props::PropsGpu>) -> bool {
         self.sync_interior_scale(look); // (`--interior-pbr`)
         let Some((_, eye, _, _)) = look.current_camera() else { return true };
         let mut guard = self.state.lock().unwrap();
+        Self::stage_pose(&mut guard, props);
         let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("rt-scene-prepare") });
         let left = self.update_scene(&mut guard, &mut enc, eye, self.config.build_triangles * 4, true);
         drop(guard);
@@ -3016,6 +3071,17 @@ impl RtScene {
             .take(MAX_INSTANCES as usize)
             .collect();
         inst.sort();
+        // Keep room for every existing instance and its possible leaf twin.
+        // The posed tree either fits in full or keeps the ordinary representation.
+        let others = st.props.len() + st.agents.len() + st.people.len() + skin_n;
+        let room = others + posed::COUNT <= DYN_INST_CAP
+            && inst.len() + others + st.props.len() + posed::COUNT <= MAX_INSTANCES as usize;
+        let fig = st.posed.as_mut().map_or_else(posed::Decision::default, |p| {
+            p.prepare(enc, &self.dyn_buf, budget, built_now == 0, room)
+        });
+        built_now += fig.built_triangles;
+        st.stats.blas_builds += fig.builds;
+        st.stats.built_triangles += fig.built_triangles;
         // 5. decide TLAS rebuild before computing dynamic instance 3x4 transforms (skips up to
         //    1472 sin/cos + quaternion matrix builds on throttled non-rebuild frames).
         let static_changed = inst != st.instances || n_builds > 0 || !st.tlas_live;
@@ -3024,7 +3090,7 @@ impl RtScene {
         let leaf_changed = !static_changed && !st.dyn_dirty && dyn_due && st.leaf.as_ref().is_some_and(|leaf| {
             leaf.selected.len() != st.props.len() || st.props.iter().zip(&leaf.selected).any(|(p, &id)| leaf.select_mesh(p, eye) != id)
         });
-        let rebuild = static_changed || (st.dyn_dirty && dyn_due) || leaf_changed;
+        let rebuild = static_changed || (st.dyn_dirty && dyn_due) || leaf_changed || fig.changed;
         let mut placed: Vec<DynPlaced> = Vec::new();
         // (`--rt-shadows`) leaf card twins: (model, transform, the placed prop it rides with)
         let mut twins: Vec<(u32, [f32; 12], Option<usize>)> = Vec::new();
@@ -3040,11 +3106,15 @@ impl RtScene {
             let dyn_ready = |mk: (u32, u32)| st.dyn_models.get(&mk).is_some_and(|m| m.blas.is_some()) || new_dyn_set.contains(&mk);
             let new_leaf_set: HashSet<u32> = new_leaf_blas.iter().map(|(id, _, _)| *id).collect();
             let leaf_ready = |id: u32| st.leaf.as_ref().is_some_and(|l| l.models.get(&id).is_some_and(|m| m.blas.is_some()) || new_leaf_set.contains(&id));
-            let dyn_cap = DYN_INST_CAP.saturating_sub(skin_n).min((MAX_INSTANCES as usize).saturating_sub(inst.len() + skin_n));
+            let reserved = skin_n + fig.groups;
+            let dyn_cap = DYN_INST_CAP.saturating_sub(reserved).min((MAX_INSTANCES as usize).saturating_sub(inst.len() + reserved));
             placed.reserve(dyn_cap.min(st.props.len() + st.agents.len() + st.people.len()));
             for (i, p) in st.props.iter().enumerate() {
                 if placed.len() >= dyn_cap {
                     break;
+                }
+                if fig.replace.as_ref() == Some(p) {
+                    continue; // retire both the ordinary geometry and its leaf-card twin
                 }
                 let mk = (RT_DYN_KIND_PROP, p.model);
                 let twin = st.leaf.as_ref().and_then(|l| l.selected[i]).filter(|&mesh| leaf_ready(mesh));
@@ -3120,7 +3190,7 @@ impl RtScene {
                 });
             }
             // the twins go last, nearest first, in what the TLAS has left
-            twins.truncate((MAX_INSTANCES as usize).saturating_sub(inst.len() + placed.len() + skin_n));
+            twins.truncate((MAX_INSTANCES as usize).saturating_sub(inst.len() + placed.len() + reserved));
         }
         let mut has_cards = if twins.is_empty() { Vec::new() } else { vec![false; placed.len()] };
         for &(_, _, at) in &twins {
@@ -3128,7 +3198,7 @@ impl RtScene {
                 has_cards[i] = true;
             }
         }
-        let total_inst = inst.len() + placed.len() + skin_n + twins.len();
+        let total_inst = inst.len() + placed.len() + skin_n + fig.groups + twins.len();
         if rebuild && total_inst > 0 {
             let mut tlas = self.tlas.lock().unwrap();
             let table_of: HashMap<RtKey, u32> = new_blas.iter().zip(&tables).filter_map(|((k, _, _), t)| t.map(|t| (*k, t.0))).collect();
@@ -3158,8 +3228,8 @@ impl RtScene {
                 let (b, at) = blas_of(k);
                 tlas[i] = Some(wgpu::TlasInstance::new(b, [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0], at, 0xff));
             }
-            if !placed.is_empty() || skin_n > 0 {
-                let mut gpu_insts: Vec<RtDynInstGpu> = Vec::with_capacity(placed.len() + skin_n);
+            if !placed.is_empty() || skin_n > 0 || fig.groups > 0 {
+                let mut gpu_insts: Vec<RtDynInstGpu> = Vec::with_capacity(placed.len() + skin_n + fig.groups);
                 for (di, p) in placed.iter().enumerate() {
                     let dm = &st.dyn_models[&p.model_key];
                     gpu_insts.push(RtDynInstGpu {
@@ -3183,12 +3253,15 @@ impl RtScene {
                         tlas[inst.len() + di] = Some(wgpu::TlasInstance::new(&sk.blas[p.slot as usize], identity, encode_dyn_custom_data(di as u32), 0xff));
                     }
                 }
+                if let Some(p) = &st.posed {
+                    p.place(&mut tlas, inst.len(), &mut gpu_insts);
+                }
                 self.queue.write_buffer(&self.dyn_buf, 0, bytemuck::cast_slice(&gpu_insts));
             }
             if let Some(leaf) = &st.leaf {
                 for (ti, &(id, transform, _)) in twins.iter().enumerate() {
                     let custom = RT_DYN_BIT | RT_LEAF_BIT | leaf.models[&id].geo_base;
-                    tlas[inst.len() + placed.len() + skin_n + ti] = Some(wgpu::TlasInstance::new(leaf_blas_of(id), transform, custom, RT_MASK_LEAF_CARDS as u8));
+                    tlas[inst.len() + placed.len() + skin_n + fig.groups + ti] = Some(wgpu::TlasInstance::new(leaf_blas_of(id), transform, custom, RT_MASK_LEAF_CARDS as u8));
                 }
             }
             for i in total_inst..old_total.max(total_inst) {
@@ -3248,14 +3321,35 @@ impl RtScene {
             }
             let skin_tris: u64 = if skin_n > 0 { st.skin_active.iter().map(|p| p.key.index_count as u64 / 3).sum() } else { 0 };
             st.stats.instances = total_inst;
-            st.stats.instance_triangles = inst.iter().map(|k| st.entries[k].triangles).sum::<u64>() + dyn_tris + leaf_tris + skin_tris;
+            st.stats.instance_triangles = inst.iter().map(|k| st.entries[k].triangles).sum::<u64>() + dyn_tris + leaf_tris + skin_tris + fig.triangles;
             st.stats.street_instances = inst.iter().filter(|k| matches!(k, RtKey::Street(_))).count();
             st.stats.street_triangles = inst.iter().filter(|k| matches!(k, RtKey::Street(_))).map(|k| st.entries[k].triangles).sum();
             st.stats.street_far_instances = inst.iter().filter(|k| matches!(k, RtKey::StreetFar(_))).count();
             st.stats.skin_people = skin_n;
             st.stats.skin_triangles = skin_tris;
             st.instances = inst;
-            st.dyn_count = placed.len() + skin_n;
+            st.dyn_count = placed.len() + skin_n + fig.groups;
+        } else if rebuild && st.tlas_live && total_inst == 0 {
+            // Retiring the last submitted owner must also retire its queries.
+            let old_total = st.instances.len() + st.dyn_count + st.leaf.as_ref().map_or(0, |l| l.placed);
+            let mut tlas = self.tlas.lock().unwrap();
+            for i in 0..old_total {
+                tlas[i] = None;
+            }
+            st.instances.clear();
+            st.dyn_count = 0;
+            st.tlas_live = false;
+            if let Some(leaf) = &mut st.leaf {
+                leaf.placed = 0;
+            }
+            st.stats.instances = 0;
+            st.stats.instance_triangles = 0;
+            st.stats.leaf_instances = 0;
+            st.stats.street_instances = 0;
+            st.stats.street_triangles = 0;
+            st.stats.street_far_instances = 0;
+            st.stats.skin_people = 0;
+            st.stats.skin_triangles = 0;
         }
         // still to build: wanted static (not suppressed) + any unbuilt dynamic model BLASes.
         let unbuilt_static = want
@@ -3275,7 +3369,7 @@ impl RtScene {
             .count();
         let unbuilt_dyn = st.dyn_models.values().filter(|m| m.blas.is_none()).count();
         let unbuilt_leaf = st.leaf.as_ref().map_or(0, |l| l.models.values().filter(|m| m.blas.is_none()).count());
-        unbuilt_static + unbuilt_dyn + unbuilt_leaf
+        unbuilt_static + unbuilt_dyn + unbuilt_leaf + st.posed.as_ref().map_or(0, posed::State::pending)
     }
 }
 
@@ -3599,6 +3693,7 @@ mod tests {
         assert!(SCENE_WGSL.contains(&format!("const RT_DYN_VERT_BASE_W: u32 = {DYN_VERT_BASE_W}u;")));
         assert!(SCENE_WGSL.contains(&format!("const RT_DYN_IDX_BASE_W: u32 = {DYN_IDX_BASE_W}u;")));
         assert!(SCENE_WGSL.contains(&format!("const RT_DYN_KIND_PERSON: u32 = {RT_DYN_KIND_PERSON}u;")));
+        assert!(SCENE_WGSL.contains(&format!("const RT_DYN_KIND_FIG: u32 = {RT_DYN_KIND_FIG}u;")));
         assert!(SCENE_WGSL.contains(&format!("const RT_DYN_VTAG_PERSON: u32 = {RT_DYN_VTAG_PERSON}u;")));
         assert!(SCENE_WGSL.contains(&format!("const RT_VEH_PARKED: u32 = {RT_VEH_PARKED}u;")));
         assert!(SCENE_WGSL.contains(&format!("const RT_VEH_HEADLAMPS: u32 = {RT_VEH_HEADLAMPS}u;")));

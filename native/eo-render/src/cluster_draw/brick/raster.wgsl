@@ -2,6 +2,10 @@
 // matrices are available, before either prop view emits draw commands.
 // Depth, tie and resolve are separate dispatches on 32-bit storage atomics.
 // Not a depth reconstruction: the winner retains the exact traversal cell.
+struct BrickSite {
+    scale: vec3f,
+    phase: u32,         // camera normal sample, independent of the page stamp
+}
 struct BrickViewParams {
     clip: mat4x4f,       // deformed local metres to the active clip space
     eye: vec4f,         // ray origin, w = orthographic
@@ -17,7 +21,7 @@ struct BrickViewParams {
     stamp: vec4u,       // frame, deformation key (low, high each)
     instance: vec4u,    // high water, model, largest scale (bits), projection OK
     translation: vec4f, // world metres, yaw
-    scale: vec4f,
+    site: BrickSite,
     sphere: vec4f,      // relative to eye, world radius
     forward: vec4f,     // world camera axis and pixel tolerance
 }
@@ -46,7 +50,7 @@ fn locate(@builtin(global_invocation_id) tid: vec3u) {
     let obj = placed[i];
     if (obj.model != bv.instance.y) { return; }
     if (any(obj.pos != bv.translation.xyz) || obj.yaw != bv.translation.w
-        || any(obj.scale != bv.scale.xyz)) { fail_cut(); return; }
+        || any(obj.scale != bv.site.scale)) { fail_cut(); return; }
     let scales = projected_edge_scales(bv.sphere.xyz, bv.sphere.w, bv.forward.xyz, bv.step.x);
     // At equality the source selects the children. The full assembly is the
     // fine child of this cut. A page miss never becomes an empty proxy.
@@ -241,7 +245,8 @@ fn resolve_brick(@builtin(global_invocation_id) tid: vec3u) {
     let parent = geo[bv.source.y + b.links.z + rank];
     if (parent >= bv.range.z) { fail_cut(); return; }
     let a = bv.source.z + parent * 12u;
-    let surf = fig_vox_surface(FigVoxSample(u4(a),f4(a+4u),f4(a+8u)),b.now,h.to_eye);
+    let sampled = FigVoxSample(u4(a),f4(a+4u),f4(a+8u));
+    let surf = fig_vox_surface(sampled,b.now,h.to_eye);
     if (surf.valid == 0u || surf.local_material != b.links.x || surf.source_joint != b.packed.bone) {
         fail_cut(); return;
     }
@@ -260,8 +265,20 @@ fn resolve_brick(@builtin(global_invocation_id) tid: vec3u) {
     posed[dst+5u] = bitcast<u32>(half_extent.y);
     put3(dst+6u,h.point);
     put3(dst+9u,addr.previous);
-    put3(dst+12u,mapped.normal);
-    put4(dst+15u,mapped.tangent);
+    var normal = mapped.normal;
+    var tangent = mapped.tangent;
+    if (FIG_VISIBLE_NORMALS && bv.viewport.z == 0u) {
+        // Keep the original side for the shared prop material's winding
+        // test. The visible normal is already eye-facing. A grazing or
+        // degenerate sample keeps both axes of the original mapped frame.
+        let basis = fig_vox_visible_scaled(sampled,surf,mapped,b.now,h.to_eye,bv.site.scale,pixel,bv.site.phase);
+        if (basis.valid == 1u && dot(basis.normal,h.to_eye) > 0.) {
+            normal = select(-basis.normal,basis.normal,dot(mapped.normal,h.to_eye) >= 0.);
+            tangent = basis.tangent;
+        }
+    }
+    put3(dst+12u,normal);
+    put4(dst+15u,tangent);
     put4(dst+19u,mapped.tint);
     put3(dst+23u,vec3f(mapped.uv,mapped.dx.x));
     posed[dst+26u] = vis.x;

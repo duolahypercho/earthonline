@@ -73,6 +73,10 @@ impl FigSelection {
 
 pub(crate) struct Draw {
     pub(crate) words: Vec<u32>,
+    /// Packed blade instance to the original source order for trace identity.
+    pub(crate) source_blades: Vec<u32>,
+    pub(crate) visible_normals: bool,
+    pub(crate) trace: bool,
     skeleton: Arc<Skeleton>,
     selection: FigSelection,
     bricks: Option<Arc<Resident>>,
@@ -513,6 +517,9 @@ impl Prepared {
             batch,
             draw: Draw {
                 words,
+                source_blades: packed.ids().to_vec(),
+                visible_normals: false,
+                trace: false,
                 skeleton,
                 selection,
                 bricks: None,
@@ -526,6 +533,15 @@ impl PropLibrary {
     /// requires a settled live instance, valid pose and complete pages.
     pub fn fig_bricks_active(&self) -> bool {
         self.fig.as_ref().is_some_and(|f| f.bricks.is_some())
+    }
+
+    /// Choose pipelines before GPU upload. Failed or ordinary admissions
+    /// retain the survey representation regardless of the requested flags.
+    pub fn configure_fig_bricks(&mut self, visible_normals: bool, trace: bool) {
+        if let Some(fig) = self.fig.as_mut().filter(|f| f.bricks.is_some()) {
+            fig.visible_normals = visible_normals;
+            fig.trace = trace;
+        }
     }
 
     /// Commit only after validation, leaving the active model and all

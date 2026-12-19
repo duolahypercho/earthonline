@@ -3,6 +3,7 @@
 //! immutable visibility result. No new world ownership or lighting path.
 mod packet;
 mod readback;
+pub(crate) mod trace_source;
 mod view;
 
 use crate::{
@@ -30,12 +31,13 @@ const GEOMETRY_WORDS: u32 = 1_048_576;
 pub(crate) const COMMAND_BYTES: u64 = 3 * 16;
 const POINT_TAG: u32 = 0x5e00_0000;
 
-fn source() -> String {
+fn source(visible_normals: bool) -> String {
     let (projection, _) = crate::wgsl!("../cluster_geometry/nanite_pages/lod.wgsl")
         .split_once("fn evaluate_lod(")
         .expect("shared projected edge function");
     [
         projection,
+        &format!("const FIG_VISIBLE_NORMALS: bool = {visible_normals};"),
         crate::wgsl!("../cluster_geometry/nanite_pages/visibility.wgsl"),
         crate::wgsl!("../cluster_geometry/nanite_pages/brick_raster.wgsl"),
         crate::wgsl!("../cluster_geometry/brick/ray.wgsl"),
@@ -248,6 +250,7 @@ struct Frame {
 
 pub(crate) struct Raster {
     state: Mutex<Frame>,
+    visible_normals: bool,
     first_id: u32,
     material_count: u32,
     geo: Buffer,
@@ -323,9 +326,10 @@ impl Raster {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
+        let visible_normals = lib.fig.as_ref().is_some_and(|f| f.visible_normals);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Nanite brick selection, traversal and resolve"),
-            source: wgpu::ShaderSource::Wgsl(source().into()),
+            source: wgpu::ShaderSource::Wgsl(source(visible_normals).into()),
         });
         let pipelines = ["locate", "nearest", "choose", "resolve_brick"].map(|entry| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -347,6 +351,7 @@ impl Raster {
         });
         Self {
             state: Mutex::default(),
+            visible_normals,
             first_id: pi.first_prop_id,
             material_count: lib.materials.len() as u32,
             geo,
@@ -377,6 +382,13 @@ impl Raster {
         if high_water == 0 {
             return;
         }
+        // Match the camera's temporal seed even after a cold page, an
+        // invisible frame, or a capture that aligned the renderer's clock.
+        let phase = if self.visible_normals {
+            look.sky.frame_index() % crate::CAPTURE_PHASE_PERIOD
+        } else {
+            0
+        };
         poses.with_bricks(|v| {
             let mut views = view::build(&v, camera, look, high_water)?;
             if state.scene.is_none() {
@@ -394,6 +406,7 @@ impl Raster {
                     scene.pool_word,
                 ];
                 b.stamp = stamp(serial, v.deformation_key);
+                b.phase = phase;
                 queue.write_buffer(&self.uniforms[i], 0, bytemuck::bytes_of(b));
             }
             state.entries = entries;
@@ -483,11 +496,37 @@ impl Raster {
         state.dispatch = None;
     }
 
+    /// The trace scene can replace the donor only after the entire issued
+    /// packet and its current pose have been published together.
+    pub(crate) fn trace_frame(&self, poses: &Poses) -> Option<crate::rt_scene::posed::Frame> {
+        let frame = self.state.lock().unwrap();
+        let packet = &frame.scene.as_ref()?.packet;
+        let views = frame.dispatch.as_ref()?;
+        if packet.producers.len() != 6 || frame.entries.is_empty()
+            || frame.entries.len() != packet.runs.len()
+        {
+            return None;
+        }
+        poses.with_bricks(|v| {
+            if views.iter().any(|p| p.stamp != stamp(frame.serial, v.deformation_key))
+                || packet.producers.iter().zip(v.materials).any(|(p, m)| {
+                    p.resolved_material != m || p.revision != v.bricks.revision()
+                })
+            {
+                return None;
+            }
+            let ids = std::array::from_fn(|i| packet.producers[i].scene_id);
+            crate::rt_scene::posed::Frame::new(&v, frame.serial, ids)
+        })?
+    }
+
     pub(crate) fn diagnostics(&self) -> serde_json::Value {
         let f = self.state.lock().unwrap();
         let views = f.dispatch;
         serde_json::json!({
             "frame":f.serial, "published_runs":f.entries.len(),
+            "visible_normals":self.visible_normals,
+            "normal_phase":views.filter(|_| self.visible_normals).map(|v|v[0].phase),
             "page_count":f.scene.as_ref().map(|s|s.packet.page_count()),
             "brick_count":f.scene.as_ref().map(|s|s.packet.schedule.len()),
             "pose":f.entries.first().map(|e|e.deformation_key),
@@ -509,8 +548,14 @@ fn empty(d: &Device, label: &str, size: u64, usage: U) -> Buffer {
 #[cfg(test)]
 #[test]
 fn validate_brick_raster_pipeline() {
+    validate_pipeline(false);
+    validate_pipeline(true);
+}
+
+#[cfg(test)]
+fn validate_pipeline(visible_normals: bool) {
     use wgpu::naga;
-    let src = source();
+    let src = source(visible_normals);
     let m =
         naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
     let (_, uniform) = m
@@ -522,6 +567,12 @@ fn validate_brick_raster_pipeline() {
         panic!("brick uniform layout")
     };
     assert_eq!(*span as usize, size_of::<Params>());
+    let site = members.iter().find(|m| m.name.as_deref() == Some("site")).unwrap();
+    let naga::TypeInner::Struct { members: site_members, span: site_span } = &m.types[site.ty].inner else {
+        panic!("missing site scale and frame phase")
+    };
+    assert_eq!((*site_span, site_members.len()), (16, 2));
+    assert_eq!((site.offset + site_members[1].offset) as usize, std::mem::offset_of!(Params, phase));
     for (i, member) in members.iter().enumerate() {
         assert_eq!(
             member.offset as usize,
