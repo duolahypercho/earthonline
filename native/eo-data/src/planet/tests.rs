@@ -212,6 +212,28 @@ fn complete_frontier_while_loading_and_after_teleport() {
 }
 
 #[test]
+fn detail_covers_corner_sites_across_parent_and_face_boundaries() {
+    let mut stream = Stream::globe(TileStore::new(source(), None)).unwrap();
+    for (lat, lon) in [(-35.278, 149.1186), (0., 45.), (90., 0.), (-45., -180.)] {
+        let eye = GeoPos::new(lat, lon, 700.).unwrap();
+        let focus = CellId::at(eye, DETAIL_LEVEL).unwrap();
+        assert!(stream.pump(eye, focus, 1280).unwrap().settled);
+        assert!(stream.resident_count() <= 1280);
+        check_cover(&stream);
+        for e in Edge::ALL {
+            let adjacent = focus.across(e).0;
+            for next in Edge::ALL {
+                let corner = adjacent.across(next).0;
+                assert!(
+                    stream.patches().contains_key(&corner),
+                    "{focus:?} missing {corner:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn bounded_under_pressure_and_cuts_cancel_obsolete_work() {
     let mut stream = Stream::new(TileStore::new(source(), None), 19).unwrap();
     let mut retained = None;
