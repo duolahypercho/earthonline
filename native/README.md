@@ -394,6 +394,12 @@ indexed with the vertices for consumers that need them. Material slots
 and scene indices are local to that draw. Stable identity comes from the
 source, way ID and group, with both model and producer revisions. Remote
 draws do not activate cluster pages or register ray-tracing geometry.
+Each resident building has a local facade record at its terrain anchor.
+Glass uses the ordinary glass material. Remote packages lack baked room
+dimensions so the frame omits procedural interiors. On an origin change,
+world-projected kit and CC0 textures can shift relative to the building
+even when its source UV0 stays fixed. The flat base follows the centroid
+and can leave gaps or intersections along sloping ground.
 
 The v2 `osm` block pins the local frame, profile and SHA-256 of the
 same-stem `.json` extract. The loader accepts up to 16 MiB and 256 OSM
@@ -422,6 +428,14 @@ Set `EO_PLANET_CANBERRA` to an absolute package path to test a separate
 cook. For the heavier CPU play check set `EO_PLANET_CANBERRA_WORLD` to
 the absolute package path and run
 `cargo test --release -p eo-app --bin eo-app planet_canberra_full_play_world`.
+
+For the isolated renderer check, set both `EO_PLANET_CANBERRA` and
+`EO_PLANET_BERLIN` to the absolute package paths. During a GPU fixture
+window run `cargo test --release -p eo-app --bin eo-app planet_registered_regions_gpu -- --nocapture`.
+Set `EO_PLANET_TEST_FRAMES` to a directory to keep the paired frames.
+This test uses an unjittered diagnostic object/material target and kit bake. It
+checks visible opaque and glass IDs, reverse depth, eviction and re-entry.
+It does not assess the full play look, 4K detail or frame budget.
 
 To check the full city load, High play settings, flight, grounded walk,
 SF return and terrain control without a window, run the CPU test alone.

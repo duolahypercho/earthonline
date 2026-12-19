@@ -7,6 +7,8 @@ mod model;
 mod osm;
 #[cfg(test)]
 mod package;
+#[cfg(test)]
+mod regional_gpu;
 use crate::fly::FlyMode;
 use anyhow::{Context, Result, ensure};
 use eo_assets::region::{Exterior, Package};
@@ -784,7 +786,11 @@ pub(crate) mod tests {
         region_options(path, off, "52.51994,13.405,100")
     }
 
-    fn region_options(path: &std::path::Path, off: bool, position: &str) -> Result<Options> {
+    pub(super) fn region_options(
+        path: &std::path::Path,
+        off: bool,
+        position: &str,
+    ) -> Result<Options> {
         let mut line = vec![
             "--play",
             "--planet",
@@ -867,6 +873,8 @@ pub(crate) mod tests {
                 assert_eq!(p.original_material, group.material);
                 assert_eq!(materials.names[p.resolved_material as usize], name);
                 assert_eq!(object.material, kit.palette_base);
+                assert_eq!(object.lod_group as usize, i);
+                assert_eq!(b.appearances[i][2], pose.translation[1] as f32);
                 let is_glass = materials.gpu[p.resolved_material as usize].flags & F_GLASS != 0;
                 assert_eq!(eo_render::kit::is_glass_part(object), is_glass);
                 glass += usize::from(is_glass);
@@ -1299,6 +1307,17 @@ pub(crate) mod tests {
             std::fs::write(&temp, stale.to_string())?;
             cook.package = Some(Package::open(&DataPaths::discover()?.repo_root, &temp)?);
             assert!(matches!(cook.build(p,None),Err(e) if e.to_string().contains(reason)));
+        }
+        if sites[0].0 == 37526819 {
+            // Same projected x/z as the library, opposite side of the ellipsoid.
+            let mut far = original.clone();
+            far["placements"][0]["lat"] = serde_json::json!(35.642115320419926);
+            far["placements"][0]["lon"] = serde_json::json!(-30.881016459132283);
+            std::fs::write(&temp, far.to_string())?;
+            assert!(
+                matches!(Package::open(&DataPaths::discover()?.repo_root, &temp),
+                Err(e) if e.to_string().contains("outside the 2 km package frame"))
+            );
         }
         let mut unknown = original;
         unknown["osm"]["profile"] = serde_json::json!("unknown");
