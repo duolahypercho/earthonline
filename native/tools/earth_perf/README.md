@@ -93,6 +93,30 @@ The next game reads compatible cooked data from disk. The lawn cache treats
 equivalent hardscape draw orders alike and keeps terrain order significant.
 Park variants share verified glTF data and materials within each model load.
 
+### Frozen revision preview
+
+For an owner-selected integration commit that includes package metadata,
+manifest files or tracked data, the managed supervisor supports a temporary
+full-commit preview. Save the current scene and stop the shared engine after
+its jobs and the central release worker are idle. Keep automatic integration
+paused and pause the idle release worker for the preview.
+
+From `native/` in the supervisor's checkout, use the full commit SHA and any
+ordinary play switches required by the test.
+
+```sh
+tools/one_engine.sh --revision <full-commit-sha> --hidden --planet
+```
+
+The launcher owns the normal managed path and engine leases. It builds the
+complete detached revision with its tracked inputs and runs without the
+automatic watcher. When the supervisor stops, its original managed checkout,
+accepted overlays, resident state and saved editor settings are restored.
+The next launch also recovers an interrupted preview. Return to the saved
+scene using `tools/one_engine.sh --resume` and restore the previous release
+worker scheduling state. The preview leaves the original integration pause
+in place.
+
 ### Persistent engine host
 
 The managed Apple silicon engine keeps the loaded city, GPU device,

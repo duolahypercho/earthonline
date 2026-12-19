@@ -49,6 +49,11 @@ class BootstrapTest(unittest.TestCase):
         self.home.mkdir(mode=0o700)
         (self.tools / "earth_perf").mkdir(parents=True)
         shutil.copyfile(bootstrap.__file__, self.tools / "earth_perf/bootstrap.py")
+        shutil.copyfile(TOOLS / "earth_perf/revision_preview.py", self.tools / "earth_perf/revision_preview.py")
+        (self.tools / "earth_perf/release.py").write_text(
+            "import os\nfrom pathlib import Path\ndef default_home(): return Path(os.environ['BENCH_BOT_HOME'])\n")
+        self.bot = self.home / "test-bench-bot"
+        self.bot.mkdir()
         (self.tools / "earth_perf/sync.py").write_text(
             "def recover(home, tree): (tree / 'recovered').touch()\n")
         shutil.copyfile(TOOLS / "earth_perf/ab.py", self.tools / "earth_perf/ab.py")
@@ -97,7 +102,8 @@ class BootstrapTest(unittest.TestCase):
         self.assertEqual(self.git("status", "--porcelain"), "")
 
     def command(self, *args, check=True):
-        env = dict(os.environ, EO_PERF_HOME=str(self.home), EO_ENGINE_QUALITY="hyper")
+        env = dict(os.environ, EO_PERF_HOME=str(self.home), EO_ENGINE_QUALITY="hyper",
+                   BENCH_BOT_HOME=str(self.bot))
         return subprocess.run([sys.executable, "-I", self.tools / "earth_perf/bootstrap.py", *args],
                               env=env, capture_output=True, check=check, text=True, timeout=15)
 
@@ -147,6 +153,31 @@ class BootstrapTest(unittest.TestCase):
         self.assertEqual({self.event()[0], self.event()[0]}, {"host", "watch"})
         (self.home / "fail").write_bytes(b"fail")
         self.assertEqual(self.event()[0], "watch-stop")
+
+    def test_frozen_revision_launches_one_managed_host_and_restores(self):
+        self.pipe()
+        old = self.git("rev-parse", "HEAD")
+        bootstrap.managed_tree(self.home, self.repo)
+        (self.home / "sync/pause").touch()
+        (self.bot / "PAUSE").touch()
+        (self.tree / "original-overlay").write_text("accepted")
+        (self.repo / "native/tools/engine_build.sh").write_text("#!/bin/sh\ntouch ../built\n")
+        (self.repo / "manifest.json").write_text("candidate")
+        self.git("add", ".")
+        self.git("commit", "-qm", "complete revision")
+        revision = self.git("rev-parse", "HEAD")
+        self.command("--revision", revision, "--hidden")
+        role, args, root, _ = self.event()
+        self.assertEqual((role, root), ("host", str(self.tree)))
+        self.assertIn("--live-restart", args)
+        self.assertEqual((self.tree / "manifest.json").read_text(), "candidate")
+        self.assertFalse((self.tree / "original-overlay").exists())
+        self.assertEqual((self.home / "sync/baseline").read_text().strip(), old)
+        self.assertIn("stopped", self.command("stop").stdout)
+        self.assertEqual(self.event()[0], "host-stop")
+        self.assertEqual((self.tree / "original-overlay").read_text(), "accepted")
+        self.assertFalse((self.tree / "manifest.json").exists())
+        self.assertTrue((self.home / "sync/pause").exists())
 
     def test_no_sync_skips_watcher_and_managed_build(self):
         self.pipe()

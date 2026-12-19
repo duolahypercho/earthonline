@@ -2,7 +2,7 @@
 import json
 import os
 
-from . import worker
+from . import revision_preview, worker
 
 
 def status(home):
@@ -10,6 +10,9 @@ def status(home):
 
 
 def _live_status(home):
+    preview = revision_preview.status(home)
+    if preview is not None:
+        return preview
     try:
         report = json.loads((home / "sync/status.json").read_text())
     except FileNotFoundError:
@@ -30,6 +33,8 @@ def _live_status(home):
 def retry(home):
     """Request another pass without changing the session inputs."""
     report = _live_status(home)
+    if report["state"] == "revision preview":
+        raise ValueError("Stop the frozen revision preview before retrying worktree integration")
     if report["state"] == "offline":
         raise ValueError("Start tools/one_engine.sh first")
     (home / "sync/retry").touch()

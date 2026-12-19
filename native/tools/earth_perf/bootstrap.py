@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import threading
+from contextlib import ExitStack
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
@@ -84,19 +85,54 @@ def prepare(home, repo):
 
 
 def run(home, args):
-    from earth_perf import ab
+    """Restore a frozen preview only after its game and launch have stopped."""
+    from earth_perf import revision_preview
+
+    stack = ExitStack()
+    try:
+        return run_host(home, args, stack)
+    finally:
+        _, _, journal = revision_preview.locations(home)
+        if journal.is_file():
+            with (home / "game.lock").open("a") as game:
+                if not exclusive(game):
+                    raise ValueError("Revision preview recovery waits for the shared game lease")
+                stack.close()
+        else:
+            stack.close()
+
+
+def run_host(home, args, stack):
+    from earth_perf import ab, revision_preview
 
     stopped = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stopped.set())
-    sync, offscreen, resume = True, [], False
-    while args and args[0] in ("--no-sync", "--hidden", "--window", "--resume"):
+    sync, offscreen, resume, revision = True, [], False, None
+    while args and args[0] in ("--no-sync", "--hidden", "--window", "--resume", "--revision"):
         switch = args.pop(0)
         if switch == "--no-sync":
             sync = False
         elif switch == "--resume":
             resume = True
+        elif switch == "--revision":
+            if not args or revision is not None:
+                raise ValueError("Specify one full commit SHA after --revision")
+            revision = args.pop(0)
         else:
             offscreen = ["--offscreen"] if switch == "--hidden" else []
+    if revision:
+        from earth_perf import release
+
+        if not sync:
+            raise ValueError("--revision must use the managed supervisor")
+        bot = release.default_home()
+        if not (bot / "PAUSE").is_file():
+            raise ValueError("Pause the idle central release worker before a revision preview")
+        # Keep the release worker's own lease for the short preview, so it
+        # cannot begin a new tick between preparation and scene restoration.
+        bot_lock = stack.enter_context((bot / "bot.lock").open("a+"))
+        if not exclusive(bot_lock):
+            raise ValueError("The central release worker is still active")
     default = Path.home() / "Code/earth/eo-critic/tools/run-eo.sh"
     wrapper = os.environ.get("EO_RUN_WRAPPER", shlex.quote(str(default)) if default.is_file() else "")
     quality = os.environ.get("EO_ENGINE_QUALITY", "high")
@@ -110,8 +146,15 @@ def run(home, args):
     with (home / "game.lock").open("a") as game:
         if not exclusive(game):
             raise ValueError("A shared game or benchmark already owns this workspace")
-        if sync:
-            repo = primary(root)
+        repo = primary(root)
+        revision_preview.restore(home, repo)
+        if revision:
+            root = stack.enter_context(revision_preview.admit(home, repo, revision))
+            print(f"Managed revision preview at {root}, commit {revision}", flush=True)
+            subprocess.run([root / "native/tools/engine_build.sh"], cwd=root / "native",
+                           env=dict(os.environ, EO_RESIDENT_HOST="1"), check=True)
+            sync = False
+        elif sync:
             root = prepare(home, repo)
         if stopped.is_set():
             return 0
