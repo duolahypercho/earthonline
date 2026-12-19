@@ -24,6 +24,7 @@ pub mod one_ground; // (`--one-ground`) one ground height for the streets, the t
 pub mod external; // where the optional open assets are read from (<repo>/external/<set>, or the set's variable)
 pub mod planet;
 pub mod geo; // latitude, longitude and height above mean sea level to game coordinates
+pub mod osm_buildings;
 pub mod stature; // the drawn adults at the mean US adult height of their sex (`--no-real-stature`)
 pub mod groundscale; // the street size (1:1 since 2026-12-03; the withdrawn 1.25 plan for A/B)
 pub mod lidar_buildings; // per-building 3D roof, setback and penthouse massing from external/lidar

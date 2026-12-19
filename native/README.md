@@ -1790,6 +1790,11 @@ affect the numbers.
 
 ### Kill switches
 
+* The offscreen `pcg_buildings` example accepts `--city-pcg` and
+  `--no-city-pcg` (original SF planner, default). This is an offline
+  content cook. No play setting, renderer pass or runtime tier changes.
+  See [the regional building fixture](#regional-building-fixture).
+
 * `--sf-street-profiles` reads local survey cells. Build them once from the
   repository root with `python3 scripts/world-data/build-sf-street-profiles.py`
   (see the script’s help for cache controls). The local
@@ -3572,6 +3577,42 @@ bundled `assets/fonts/kenpixel.ttf` as the fallback.
 hand-off, delta-compressed snapshots with interest management, client
 prediction and reconciliation over UDP.
 
+### Regional building fixture
+
+From `native/`, run both sides on one release build. Each writes the same
+three real SF viewpoints to `target/pcg-frames/`. The optional
+`EO_LIDAR_DIR` points at the USGS survey folders read by
+`eo_data::lidar_buildings`. Without those surveys the source heights,
+level tags and finally the regional inference rules apply. The images
+exercise kit materials and per-pixel object IDs on the GPU. They use the
+test renderer's 512 px material bakes and do not establish play quality.
+
+```sh
+cargo build --release -p eo-render --example pcg_buildings
+./target/release/examples/pcg_buildings --no-city-pcg
+./target/release/examples/pcg_buildings --city-pcg
+```
+
+To test a second place, append `--berlin target/berlin-map.json` to the
+last command. The optional input is an [OSM API JSON map extract](https://api.openstreetmap.org/api/0.6/map.json?bbox=13.40480,52.51910,13.40640,52.52060)
+with apartment outline 23853131 and its three building parts. Keep the
+versioned source and its notice together outside Git. The live map can
+change. The fixture uses the local tangent frame at 52.52° N, 13.4055° E
+and a zero ground datum. Heights from levels and the regional styles are
+estimates. © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright),
+[ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Retain attribution
+and the source offer and share-alike obligations for derived databases
+described in the [data guide](../Docs/CITY_DATA_PIPELINE.md).
+
+Region builders pass complete, projected features from
+`eo_data::osm_buildings` through `eo_kit::pcg::record`, then
+`pipeline::plan_building` and `pcg::cook`. Preserve the source namespace
+and key. Subtract the returned origin once in f64. Part index ranges refer
+to their own material group, including the collision selection. The
+producer revision covers rules, input metadata and geometry. Pin the final
+serialized model separately when packaging. No global material slot or
+streaming policy is assigned by the producer.
+
 ## Tests
 
 ```sh
@@ -3852,7 +3893,9 @@ and `python3 -I -m unittest discover -s tools/tests -p 'test_earth_release.py'`.
 
 ## Licences
 
-The code is Apache-2.0 licensed (see [LICENSE](../LICENSE)). The data and assets
+Independent Earth Online code uses [Apache-2.0](../LICENSE).
+The [eo-kit PCG grammar](eo-kit/LICENSE.md) contains Modified Code under the
+[Unreal Engine EULA](eo-kit/src/grammar/LICENSE.txt). The data and assets
 the program reads keep their own licences, and the Rust dependencies are
 permissively licensed; both are listed in
 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md). OpenStreetMap-derived
