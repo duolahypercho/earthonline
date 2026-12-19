@@ -23,7 +23,7 @@ mod journey_info;
 mod mission_walk;
 pub(crate) mod passenger;
 mod riders;
-pub(crate) use riders::pose_rider;
+pub(crate) use riders::pose_resident;
 mod signs;
 mod station_light;
 mod terminal;
@@ -1106,13 +1106,13 @@ impl Network {
         self.append_with_riders(focus, time, out, people, None);
     }
 
-    pub fn append_with_riders(
+    pub(crate) fn append_with_riders(
         &mut self,
         focus: [f64; 3],
         time: f64,
         out: &mut Vec<GpuAgent>,
         people: Option<&Library>,
-        anchors: Option<&std::cell::RefCell<Vec<eo_sim::activities::Attachment>>>,
+        anchors: Option<&std::cell::RefCell<Vec<riders::RiderPose>>>,
     ) {
         let [x, z, _] = focus;
         self.refresh(cell(x, z));

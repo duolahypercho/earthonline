@@ -154,6 +154,16 @@ fn frame(
         }
         let rgba = crate::bench::read_color(ctx, &color).unwrap();
         let info = crate::trains::passenger::capture::rendering(ctx, r, lib, cam.eye).unwrap();
+        if std::env::var_os("EO_RAIL_FRAME_SCANS").is_some() {
+            let bindings = &info["material_bindings"];
+            assert_eq!(bindings["enabled"], true);
+            for set in super::super::capture::RAIL_SCANS {
+                assert_eq!(
+                    bindings["layers"][set]["resident_px"], 4096,
+                    "{set} missing or reduced"
+                );
+            }
+        }
         eprintln!("rail renderer {name}-{side}: {info}");
         std::fs::write(
             out.join(format!("{name}-{side}.json")),
@@ -301,20 +311,7 @@ fn station_scans(ctx: &GpuContext, r: &Renderer) {
     let mut count = 0;
     for (kind, layer, def) in cc0::all_sets() {
         if !matches!(kind, scans::SetKind::Material)
-            || !matches!(
-                def.id,
-                "Concrete042A"
-                    | "Fabric030"
-                    | "Marble012"
-                    | "Metal009"
-                    | "Rubber004"
-                    | "TactilePaving003"
-                    | "blue_metal_plate"
-                    | "concrete_wall_008"
-                    | "granite_wall"
-                    | "gravel_floor_03"
-                    | "herringbone_pavement"
-            )
+            || !super::super::capture::RAIL_SCANS.contains(&def.id)
         {
             continue;
         }

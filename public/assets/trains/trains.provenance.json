@@ -4,6 +4,8 @@
   "source": "Original Blender meshes and materials. Reference dimensions and visual cues only. No third-party geometry, textures or fonts.",
   "references": {
     "BART cab and side glass": "https://www.bart.gov/sites/default/files/images/basic_page/WelcomeAboard_1000x550px.jpg",
+    "BART D car approaching, amber cab strip": "https://commons.wikimedia.org/wiki/File:BART_16th_Street_Mission_platform_January_2026_2.jpg",
+    "BART D car departing, red cab strip": "https://commons.wikimedia.org/wiki/File:Antioch_train_at_16th_Street_Mission_station,_October_2020.jpg",
     "BART destination panel": "https://www.bart.gov/sites/default/files/images/basic_page/SEPDS_illustration_nopixels.png",
     "Muni cab, stripe and door arrangement": "https://www.sfmta.com/blog/your-first-new-muni-train-san-francisco",
     "Caltrain Stadler factory livery and front": "https://www.caltrain.com/files/calmod/CalMod-6-car.png",
@@ -36,16 +38,16 @@
   "uv": "TEXCOORD_0 metre-scale surface charts and normalized cabin prints, TEXCOORD_1 ambient and ceiling lamp visibility.",
   "doorSlide": "Door leaves tagged door_pos_ and door_neg_ travel 0.68 m along local +Z and -Z respectively.",
   "generator": "scripts/blender-subway/build_trains.py",
-  "generatorSha256": "d48b7945150d73ea7c441f6271b974154a0391213b426d04f6ffd8b2ec4e6f86",
+  "generatorSha256": "ee91fd1ce066d6e5fa479b77ee866aa5018509f66fef83173a51b43b31755494",
   "cabinLight": "scripts/blender-subway/cabin_light.py",
   "cabinLightSha256": "3c4661b98688fe6822a20c9ac20d196bceab147ee7529d8f08623060eb703d06",
   "blender": "5.3.0",
   "models": {
     "bart": {
       "url": "/assets/trains/bart.glb",
-      "sha256": "6dabd9f19b9934db75d5ba3cff3d445b7b5b9602c474a3a489ef4a573755664e",
-      "bytes": 1666140,
-      "triangles": 19998,
+      "sha256": "1028e24c24b4417d10761acebeee2e9f2b12d8ab059b4c9abf8d8c3620dc2a59",
+      "bytes": 1641880,
+      "triangles": 19662,
       "min": [
         -1.625012,
         0,
@@ -61,9 +63,9 @@
     },
     "bart_coach": {
       "url": "/assets/trains/bart_coach.glb",
-      "sha256": "d9741390f8aa7c157f015fadee82929ba23f768021c2aa08cbf1dad7a6d80ffe",
-      "bytes": 1548964,
-      "triangles": 18320,
+      "sha256": "3df34c2492d16c9f5215abf2dfcde0b399d405518a1956c23ebc6356d1fe9f37",
+      "bytes": 1531564,
+      "triangles": 18074,
       "min": [
         -1.6172,
         0,

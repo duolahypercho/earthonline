@@ -457,6 +457,43 @@ impl<'a> HeroFrameUpload<'a> {
             strand_instances: &hero.strand_instances,
         }
     }
+
+    // Jobs are emitted in source order after view, mesh and vertex-budget checks. Morph
+    // rows and strand attachments follow job slots. Live bones use rig_info.x unchanged.
+    fn compact_morphs(self, accepted: u64) -> std::borrow::Cow<'a, [f32]> {
+        use std::borrow::Cow;
+        let count = accepted.count_ones();
+        let len = count as usize * HERO_MORPH_WEIGHTS;
+        if self.morph_weights.is_empty() {
+            return Cow::Borrowed(&[]);
+        }
+        if accepted.trailing_ones() == count && self.morph_weights.len() >= len {
+            return Cow::Borrowed(&self.morph_weights[..len]);
+        }
+        let mut packed = vec![0.0; len];
+        let mut remaining = accepted;
+        for row in packed.chunks_exact_mut(HERO_MORPH_WEIGHTS) {
+            let start = remaining.trailing_zeros() as usize * HERO_MORPH_WEIGHTS;
+            if let Some(src) = self.morph_weights.get(start..start + HERO_MORPH_WEIGHTS) {
+                row.copy_from_slice(src);
+            }
+            remaining &= remaining - 1;
+        }
+        Cow::Owned(packed)
+    }
+
+    fn compact_strands(self, accepted: u64, out: &mut Vec<eo_agents::HeroStrandInstance>) {
+        out.clear();
+        out.extend(self.strand_instances.iter().copied().filter_map(|mut strand| {
+            let bit = 1u64.checked_shl(strand.hero_slot)?;
+            if accepted & bit == 0 {
+                return None;
+            }
+            // Each accepted earlier source record contributes one job.
+            strand.hero_slot = (accepted & (bit - 1)).count_ones();
+            Some(strand)
+        }));
+    }
 }
 
 #[repr(C)]
@@ -564,6 +601,18 @@ struct PrevHeroState {
     uploaded_this_frame: bool,
     /// Whether `prev_*` GPU buffers already hold an exact identity copy of `cur_*` (held-frame fast path).
     prev_synced_to_cur: bool,
+}
+
+impl PrevHeroState {
+    // Match both the current upload and its held-frame promotion, including shorter frames.
+    fn remember_pose(&mut self, instances: &[HeroInstanceData], morphs: &[f32], bones: &[[f32; 4]]) {
+        self.cur_instances.clear();
+        self.cur_instances.extend_from_slice(instances);
+        self.cur_morph_weights.clear();
+        self.cur_morph_weights.extend_from_slice(morphs);
+        self.cur_live_bones.clear();
+        self.cur_live_bones.extend_from_slice(bones);
+    }
 }
 
 /// Dedicated single-sample hero velocity pipeline & previous-frame pose buffers (~405 KiB total;
@@ -3240,6 +3289,7 @@ impl PeopleHeroGpu {
         let mut draws: Vec<ActiveHeroDraw> = Vec::with_capacity(frame.instances.len().min(HERO_MAX_INSTANCES));
         let mut claimed: Vec<u32> = Vec::with_capacity(frame.instances.len().min(HERO_MAX_INSTANCES));
 
+        let mut accepted = 0u64;
         let mut cursor = 0u32;
         for (i, &raw) in frame.instances.iter().take(HERO_MAX_INSTANCES).enumerate() {
             if shown & (1 << i) == 0 {
@@ -3250,6 +3300,7 @@ impl PeopleHeroGpu {
             if vcount == 0 || cursor + vcount > HERO_VERTEX_POOL_CAP {
                 continue;
             }
+            accepted |= 1u64 << i;
             let slot = instances.len() as u32;
             let mut inst = raw;
             inst.mesh_slice[1] = vcount;
@@ -3281,20 +3332,18 @@ impl PeopleHeroGpu {
         }
 
         let n = instances.len();
+        let morphs = frame.compact_morphs(accepted);
+        let bones = &frame.live_bones[..frame.live_bones.len().min(HERO_MAX_INSTANCES * HERO_MAX_JOINTS * 3)];
         let mh_len = self.morph_headers_len.load(Ordering::Relaxed);
         let ex_len = self.extra_len.load(Ordering::Relaxed);
         if n > 0 {
             queue.write_buffer(&self.instances_buf, 0, bytemuck::cast_slice(&instances));
             queue.write_buffer(&self.jobs_buf, 0, bytemuck::cast_slice(&jobs));
-            if !frame.morph_weights.is_empty() {
-                let cap = HERO_MAX_INSTANCES * HERO_MORPH_WEIGHTS;
-                let wlen = frame.morph_weights.len().min(cap);
-                queue.write_buffer(&self.morph_weights_buf, 0, bytemuck::cast_slice(&frame.morph_weights[..wlen]));
+            if !morphs.is_empty() {
+                queue.write_buffer(&self.morph_weights_buf, 0, bytemuck::cast_slice(morphs.as_ref()));
             }
-            if !frame.live_bones.is_empty() {
-                let cap = HERO_MAX_INSTANCES * HERO_MAX_JOINTS * 3;
-                let blen = frame.live_bones.len().min(cap);
-                queue.write_buffer(&self.live_bones_buf, 0, bytemuck::cast_slice(&frame.live_bones[..blen]));
+            if !bones.is_empty() {
+                queue.write_buffer(&self.live_bones_buf, 0, bytemuck::cast_slice(bones));
             }
             let disp = HeroMorphDispatch {
                 counts: [n as u32, cursor, mh_len, ex_len],
@@ -3321,31 +3370,14 @@ impl PeopleHeroGpu {
                     queue.write_buffer(&vel.prev_morph_weights_buf, 0, bytemuck::cast_slice(&state.cur_morph_weights));
                 }
                 state.prev_wind_time = state.cur_wind_time;
-                state.cur_instances.clear();
-                state.cur_instances.extend_from_slice(&instances);
-                if !frame.live_bones.is_empty() {
-                    let cap = HERO_MAX_INSTANCES * HERO_MAX_JOINTS * 3;
-                    let blen = frame.live_bones.len().min(cap);
-                    if state.cur_live_bones.len() < blen {
-                        state.cur_live_bones.resize(blen, [0.0; 4]);
-                    }
-                    state.cur_live_bones[..blen].copy_from_slice(&frame.live_bones[..blen]);
-                }
-                if !frame.morph_weights.is_empty() {
-                    let cap = HERO_MAX_INSTANCES * HERO_MORPH_WEIGHTS;
-                    let wlen = frame.morph_weights.len().min(cap);
-                    if state.cur_morph_weights.len() < wlen {
-                        state.cur_morph_weights.resize(wlen, 0.0);
-                    }
-                    state.cur_morph_weights[..wlen].copy_from_slice(&frame.morph_weights[..wlen]);
-                }
+                state.remember_pose(&instances, &morphs, bones);
                 state.uploaded_this_frame = true;
                 state.prev_synced_to_cur = false;
                 let counts = [n as u32, cursor, mh_len, ex_len];
                 queue.write_buffer(&vel.params_buf, 64, bytemuck::bytes_of(&counts));
                 queue.write_buffer(&vel.params_buf, 80, bytemuck::bytes_of(&state.prev_wind_time));
             } else {
-                state.cur_instances.clear();
+                state.remember_pose(&[], &[], &[]);
                 state.uploaded_this_frame = true;
                 state.prev_synced_to_cur = true;
                 let counts = [0u32, 0, mh_len, ex_len];
@@ -3356,7 +3388,7 @@ impl PeopleHeroGpu {
         let dst_bases: Vec<u32> = jobs.iter().map(|j| j.dst_base).collect();
         *self.last_instances.lock().unwrap() = instances;
         *self.last_dst_bases.lock().unwrap() = dst_bases;
-        *self.pending_strands.lock().unwrap() = frame.strand_instances.to_vec();
+        frame.compact_strands(accepted, &mut self.pending_strands.lock().unwrap());
         *self.active_draws.lock().unwrap() = draws;
         *self.claimed_agents.lock().unwrap() = claimed;
         self.active_verts.store(cursor, Ordering::Relaxed);
@@ -4115,6 +4147,58 @@ mod velocity_tests {
             assert!(msl.contains("hero_vel_vs") && msl.contains("hero_vel_fs"));
         }
         let _ = info;
+    }
+
+    #[test]
+    fn hero_culling_keeps_expressions_and_strands_on_their_original_rigs() {
+        let hero = |id, live_slot| HeroInstanceData {
+            pos_scale: [0.0, 0.0, 0.0, 1.0],
+            rot: [0.0, 0.0, 0.0, 1.0],
+            mesh_slice: [100, 48, 0, id],
+            rig_info: [live_slot, 55, HERO_NO_INDEX, HERO_IFLAG_MORPHS],
+            ..Default::default()
+        };
+        let strand = |hero_slot, groom_id| eo_agents::HeroStrandInstance {
+            hero_slot,
+            groom_id,
+            face_first_index: 400 + groom_id,
+            color_tint: [0.3, 0.2, 0.1, 0.05],
+            ..Default::default()
+        };
+        let actors = [hero(10, 0), hero(20, 3), hero(30, 1), hero(40, 2)];
+        let strands = [strand(0, 11), strand(1, 21), strand(2, 31), strand(3, 41), strand(3, 42), strand(64, 99)];
+        let weights: Vec<_> = (0..4 * HERO_MORPH_WEIGHTS).map(|i| i as f32 / 300.0).collect();
+        let stride = HERO_MAX_JOINTS * 3;
+        let bones: Vec<_> = (0..4 * stride).map(|i| [i as f32; 4]).collect();
+        let frame = HeroFrameUpload { instances: &actors, morph_weights: &weights, live_bones: &bones, strand_instances: &strands };
+
+        // Source 0 is outside the view, source 2 lacks a mesh. Live slots are independent.
+        let accepted = 0b1010;
+        let visible = [actors[1], actors[3]];
+        let packed = frame.compact_morphs(accepted);
+        let row = |i: usize| &weights[i * HERO_MORPH_WEIGHTS..(i + 1) * HERO_MORPH_WEIGHTS];
+        assert_eq!(packed.as_ref(), [row(1), row(3)].concat().as_slice());
+        let mut grooms = Vec::new();
+        frame.compact_strands(accepted, &mut grooms);
+        assert_eq!(grooms, [strand(0, 21), strand(1, 41), strand(1, 42)]);
+        let mut state = PrevHeroState::default();
+        state.remember_pose(&visible, &packed, frame.live_bones);
+
+        // A held frame and a reordered next frame must both find the old face and skeleton.
+        let held = identity_hero_prev_instances(&state.cur_instances, 1.0);
+        let next = [hero(40, 0), hero(20, 1)];
+        let prev = match_hero_prev_instances(&next, &state.cur_instances, 1.0);
+        for (p, source, live) in [(&held[0], 1, 3), (&held[1], 3, 2), (&prev[0], 3, 2), (&prev[1], 1, 3)] {
+            assert_eq!(p.prev_rig[3], 1);
+            let start = p.prev_rig[1] as usize * HERO_MORPH_WEIGHTS;
+            assert_eq!(&state.cur_morph_weights[start..start + HERO_MORPH_WEIGHTS], row(source));
+            assert_eq!(state.cur_live_bones[p.prev_rig[0] as usize * stride], bones[live * stride]);
+        }
+        assert_eq!(frame.compact_morphs(1).as_ref(), row(0));
+        frame.compact_strands(0, &mut grooms);
+        assert!(grooms.is_empty());
+        state.remember_pose(&[], &frame.compact_morphs(0), &[]);
+        assert!(state.cur_instances.is_empty() && state.cur_morph_weights.is_empty() && state.cur_live_bones.is_empty());
     }
 
     #[test]

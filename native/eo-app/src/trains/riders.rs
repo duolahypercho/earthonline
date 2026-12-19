@@ -705,11 +705,73 @@ impl Roster {
 }
 
 pub(super) struct Frame<'a> {
-    pub(super) anchors: Option<&'a std::cell::RefCell<Vec<eo_sim::activities::Attachment>>>,
+    pub(super) anchors: Option<&'a std::cell::RefCell<Vec<RiderPose>>>,
     roster: &'a Roster,
     lib: &'a Library,
     focus: [f32; 2],
     time: f64,
+}
+
+/// The simulation owns identity and the logical activity. Keep the exact display
+/// sample next to the attachment so a delayed resident still follows this door,
+/// step and animation frame. No avatar, outfit or visibility is copied here.
+pub(crate) struct RiderPose {
+    pub(crate) anchor: eo_sim::activities::Attachment,
+    family: Family,
+    clip: u32,
+    clip_phase: f32,
+    walked: f64,
+}
+
+impl RiderPose {
+    fn apply(
+        &self,
+        lib: &Library,
+        slot: &eo_agents::feed::WalkerSlot,
+        body: &mut GpuAgent,
+        time: f64,
+    ) -> Option<GpuAgent> {
+        let key = self.anchor.key as u32;
+        let phase = f64::from(mix(key) >> 8) / 16777216.;
+        body.pos = self.anchor.feet.map(|x| x as f32);
+        body.rot = self.anchor.rotation;
+        body.steer = self.anchor.lighting;
+        body.speed = self.anchor.speed;
+        body.clip = self.clip;
+        body.clip_phase = self.clip_phase;
+        body.anim = if body.speed > 0. {
+            let stride = f64::from(slot.stride_m.max(0.6));
+            lib.meta.motion.walk_anim(slot.style, self.walked / stride + phase)
+        } else {
+            0.
+        };
+        let phone = pose_rider(lib, body, self.family, key, time);
+        if phone.is_none() && self.family.holds_phone() && gestures_enabled() {
+            // The resident's rig, unlike the scheduled stand-in, may lack hand sockets.
+            let family = if self.family == Family::SitBenchPhone { Family::SitBench } else { Family::Wait };
+            let variant = eo_agents::motion::walker_key(slot.id as u32);
+            if lib.apply_motion_loop(body, family, &variant, time, phase) {
+                resting_pose(lib, body, family, key, time, commuters_enabled());
+            }
+        }
+        phone
+    }
+}
+
+pub(crate) fn pose_resident(
+    poses: &[RiderPose],
+    slot: &eo_agents::feed::WalkerSlot,
+    body: &mut GpuAgent,
+    lib: &Library,
+    time: f64,
+) -> Option<GpuAgent> {
+    let key = slot.action?.moving?;
+    let Ok(i) = poses.binary_search_by_key(&key, |p| p.anchor.key) else {
+        // The feed can hold this slot for another tick after the trip is gone.
+        body.scale = 0.;
+        return None;
+    };
+    poses[i].apply(lib, slot, body, time)
 }
 
 // Walk to the next waiting spot, turn to face the tracks and pause.
@@ -773,37 +835,6 @@ impl Frame<'_> {
             _ => Wait,
         };
         let pose = POSES[action as usize];
-        if let Some(anchors) = self.anchors {
-            use eo_sim::activities::{Attachment, Pose};
-            if matches!(action, Sit | SitPhone) && !available(action) {
-                return;
-            }
-            let (pos, rot, speed) = if let Some((speed, _)) = step {
-                (place.pos, place.rot, speed)
-            } else if place.walk > 0. {
-                let (z, yaw, speed, _) = stroll(self.time, phase, place.walk);
-                (
-                    place.pos + place.rot * Vec3::Z * z,
-                    place.rot * Quat::from_rotation_y(yaw),
-                    speed,
-                )
-            } else {
-                (place.pos, place.rot, 0.)
-            };
-            anchors.borrow_mut().push(Attachment {
-                key: u64::from(key),
-                feet: pos.to_array().map(f64::from),
-                rotation: rot.to_array(),
-                lighting: place.light,
-                speed,
-                pose: if speed > 0.05 {
-                    Pose::Walk
-                } else {
-                    crate::dolores_visitors::pose(pose)
-                },
-            });
-            return;
-        }
         let (clip, clip_phase) = if let Some((slot, lp)) = actor.loops[action as usize] {
             // Keep breaths, hand gestures and changes of weight from
             // repeating on the exact same beat in adjacent seats.
@@ -844,14 +875,41 @@ impl Frame<'_> {
                 .map_or(u32::MAX, |g| g.subway(key as usize)),
             ..Default::default()
         };
-        if let Some((speed, distance)) = step {
+        let walked = if let Some((speed, distance)) = step {
             person.speed = speed;
-            person.anim = mo.walk_anim(actor.style, distance / actor.stride + phase);
+            Some(distance)
         } else if place.walk > 0. {
             let (z, yaw, speed, distance) = stroll(self.time, phase, place.walk);
             person.pos = (place.pos + place.rot * Vec3::Z * z).to_array();
             person.rot = (place.rot * Quat::from_rotation_y(yaw)).to_array();
             person.speed = speed;
+            Some(distance)
+        } else {
+            None
+        };
+        if let Some(anchors) = self.anchors {
+            use eo_sim::activities::{Attachment, Pose};
+            anchors.borrow_mut().push(RiderPose {
+                anchor: Attachment {
+                    key: u64::from(key),
+                    feet: person.pos.map(f64::from),
+                    rotation: person.rot,
+                    lighting: person.steer,
+                    speed: person.speed,
+                    pose: if person.speed > 0.05 {
+                        Pose::Walk
+                    } else {
+                        crate::dolores_visitors::pose(pose)
+                    },
+                },
+                family: pose,
+                clip,
+                clip_phase,
+                walked: walked.unwrap_or_default(),
+            });
+            return;
+        }
+        if let Some(distance) = walked {
             person.anim = mo.walk_anim(actor.style, distance / actor.stride + phase);
         }
         let phone = pose_rider(self.lib, &mut person, pose, key, self.time);
@@ -1121,7 +1179,7 @@ fn resting_pose(
 
 // Both the resident feed and the direct cast call this after applying the
 // car transform, before resolving the prop against the final skinned hands.
-pub(crate) fn pose_rider(
+fn pose_rider(
     lib: &Library,
     body: &mut GpuAgent,
     family: Family,
@@ -1927,7 +1985,7 @@ mod tests {
             };
             frame.onboard(car, 0, 3, -2, 0, &mut out);
             assert!(out.is_empty());
-            seats.into_inner()
+            seats.into_inner().into_iter().map(|p| p.anchor).collect::<Vec<_>>()
         };
         let first = sample(0.);
         let moved = sample(4.);
@@ -1939,6 +1997,75 @@ mod tests {
             assert_eq!(a.key, b.key);
             assert!((b.feet[0] - a.feet[0] - 4.).abs() < 1e-5);
         }
+    }
+
+    #[test]
+    fn daily_walk_train_retimes_a_held_resident_through_the_door_and_into_a_seat() {
+        use eo_sim::activities::{Performance, Pose};
+        let lib = library();
+        let mut roster = Roster::cast(&lib).unwrap();
+        roster.gestures = true;
+        let key = 19u32;
+        let actor = &roster.cast[key as usize % roster.cast.len()];
+        // One held feed entry, out of date throughout the whole test.
+        let slot = eo_agents::feed::WalkerSlot {
+            action: Some(Performance {
+                moving: Some(u64::from(key)),
+                pose: Pose::Browse,
+                ..Default::default()
+            }),
+            id: 173,
+            index: 0,
+            feet: [2., 0., 1.],
+            style: actor.style,
+            phase: 0.,
+            stride_m: actor.stride as f32,
+        };
+        let stale = GpuAgent {
+            model: 7,
+            scale: 0.94,
+            color: 0xa04b3215,
+            pos: slot.feet,
+            speed: 0.73,
+            clip: CLIP_IDLE,
+            clip_phase: 0.31,
+            ..Default::default()
+        };
+        let render = |time, action, step| {
+            let mut frame = roster.frame(&lib, [0.; 3], time);
+            let p = Place {
+                key,
+                pos: Vec3::new(1.4, -12., time as f32),
+                rot: Quat::from_rotation_y(1.34) * Quat::from_rotation_x(-0.08),
+                light: CABIN,
+                action,
+                walk: 0.,
+            };
+            let mut direct = vec![];
+            frame.perform(p, step, &mut direct);
+            assert_eq!(direct.len(), 1);
+            let captures = std::cell::RefCell::new(vec![]);
+            frame.anchors = Some(&captures);
+            let mut extra = vec![];
+            frame.perform(p, step, &mut extra);
+            assert!(extra.is_empty());
+            let mut body = stale;
+            assert!(pose_resident(&captures.borrow(), &slot, &mut body, &lib, time).is_none());
+            assert_eq!((body.model, body.color), (stale.model, stale.color));
+            assert_eq!((body.pos, body.rot, body.steer), (direct[0].pos, direct[0].rot, CABIN));
+            assert_eq!((body.speed, body.clip, body.clip_phase), (direct[0].speed, direct[0].clip, direct[0].clip_phase));
+            assert!((body.anim - direct[0].anim).abs() < 1e-5);
+            body
+        };
+        let a = render(3.0, Wait, Some((1.2, 0.8)));
+        let b = render(3.1, Wait, Some((1.2, 0.92)));
+        assert_ne!(a.anim, b.anim);
+        let seated = render(5.0, Sit, None);
+        assert_eq!(seated.speed, 0.);
+        assert_ne!(seated.clip_phase, render(5.25, Sit, None).clip_phase);
+        let mut gone = stale;
+        assert!(pose_resident(&[], &slot, &mut gone, &lib, 9.).is_none());
+        assert_eq!(gone.scale, 0.);
     }
 
     #[test]

@@ -13,6 +13,90 @@ pub(crate) struct Still {
     pub report: Value,
 }
 
+// Keep the names in sync with the cabin and station branches of ag_rail_finish.
+// A material listed in the manifest can still be unbound or tail-only on the GPU.
+pub(super) const RAIL_SCANS: [&str; 11] = [
+    "Concrete042A",
+    "Fabric030",
+    "Marble012",
+    "Metal009",
+    "Rubber004",
+    "TactilePaving003",
+    "blue_metal_plate",
+    "concrete_wall_008",
+    "granite_wall",
+    "gravel_floor_03",
+    "herringbone_pavement",
+];
+
+fn scans(ctx: &eo_render::GpuContext, r: &eo_render::Renderer) -> Result<Value> {
+    use eo_render::{cc0, wgpu};
+    let gpu = &r.cc0;
+    let run = gpu.run_bits();
+    let stream = eo_render::pbr_pipeline::texture_stream();
+    let mut report = json!({"attached":gpu.attached(), "ready":gpu.is_on(),
+        "enabled":run & cc0::RUN_ON != 0, "streaming":stream});
+    if run & cc0::RUN_ON == 0 {
+        return Ok(report);
+    }
+    let (_, table) = gpu
+        .table_buffers()
+        .context("active train scans require a layer table")?;
+    let buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("rail capture material bindings"),
+        size: table.size(),
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut encoder = ctx.device.create_command_encoder(&Default::default());
+    encoder.copy_buffer_to_buffer(table, 0, &buf, 0, table.size());
+    ctx.queue.submit([encoder.finish()]);
+    let raw = eo_render::read_mapped(ctx, &buf)?;
+    let maps = [0, 1, 2].map(|k| gpu.array(k).expect("attached material maps"));
+    let width = maps[0].width();
+    let count = maps[0].depth_or_array_layers();
+    ensure!(
+        maps.iter().all(|m| m.width() == width
+            && m.height() == width
+            && m.depth_or_array_layers() == count),
+        "material map size mismatch"
+    );
+    report["arrays_px"] = width.into();
+    report["formats"] = json!(maps.map(|m| format!("{:?}", m.format())));
+    for name in RAIL_SCANS {
+        let Some(layer) = cc0::layer_of(name) else {
+            report["layers"][name] = Value::Null;
+            continue;
+        };
+        let offset = layer as usize * cc0::LAYER_VEC4 * 16;
+        let row = raw
+            .get(offset..offset + cc0::LAYER_VEC4 * 16)
+            .context("material layer outside GPU table")?;
+        let field = |n: usize| f32::from_le_bytes(row[4 * n..4 * n + 4].try_into().unwrap());
+        let ready = field(10) > 0. && field(11) > 0.;
+        let tail = stream && field(7) < 0.5;
+        let slice = if tail {
+            layer / cc0::STREAM_TAIL_CELLS as u32
+        } else if stream {
+            field(7).round() as u32
+        } else {
+            layer
+        };
+        let px = if !ready || slice >= count {
+            0
+        } else if tail {
+            width / cc0::STREAM_TAIL_GRID as u32
+        } else {
+            width
+        };
+        report["layers"][name] = json!({
+            "index":layer, "slice":slice, "tail":tail, "resident_px":px,
+            "tile_m":[field(10),field(11)]
+        });
+    }
+    Ok(report)
+}
+
 /// Inspect the same submitted frame that produced the pixels. The selected
 /// options, the pipelines, and the live light lists describe different things.
 pub(crate) fn rendering(
@@ -67,7 +151,7 @@ pub(crate) fn rendering(
     Ok(json!({
         "requested": {"rail_cinema":opts.rail_cinema, "rail_rt":opts.rail_rt,
             "rail_finish":opts.rail_finish, "rail_lighting":opts.rail_lighting},
-        "submitted_glass":glass, "ray_passes":trace,
+        "submitted_glass":glass, "ray_passes":trace, "material_bindings":scans(ctx, r)?,
         "rooms": rooms, "camera_in_enclosure":r.look.in_interior_volume(eye.into()),
         "practicals_registered":lamps, "gathered":gathered, "clustered":clustered,
         "shadow_candidates":shadow_candidates, "clustered_shadow_slots":shadowed, "clustered_peak":peak,

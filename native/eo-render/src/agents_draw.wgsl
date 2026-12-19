@@ -1139,7 +1139,7 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
                 let value = max(.003,dot(alb.rgb,CC0_LUMA));
                 // Preserve the woven seams and folds without imprinting the denim's
                 // baked highlights a second time under the actual overhead lamps.
-                let fabric = select(dye*clamp(pow(value/.078,.63),.31,1.56),
+                let fabric = select(dye*clamp(pow(value/.078,.48),.35,1.45),
                                     vec3f(.035,.035,.04)*clamp(value/.33,.23,1.93),pants);
                 alb = vec4f(fabric,alb.a);
                 orm.g = select(.78,.84,pants);
@@ -1149,7 +1149,7 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
                     let tone = dot(weave.alb.rgb,CC0_LUMA)/max(.025,cc0_lmean(CC0_L_FABRIC030).w);
                     alb = vec4f(fabric*clamp(.89+.11*tone,.85,1.18),alb.a);
                     orm.g = clamp(orm.g+.27*(weave.rough-cc0_lmisc(CC0_L_FABRIC030).x),.755,.93);
-                    orm.r *= mix(1.,weave.ao,.46);
+                    orm.r *= mix(1.,weave.ao,.28);
                     nxy = clamp(nxy+.085*weave.n.xy,vec2f(-.68),vec2f(.68));
                 }
             }
@@ -1199,7 +1199,7 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
     if (AG_HAS_RAIL && ag_models[a.model].skeleton == AG_RAIL) {
         let moving = (a.clip & 255u) == 1u;
         let local_n = ag_rotate(vec4f(-a.rot.xyz,a.rot.w),n);
-        ag_rail_finish(&s,&m,a,select(in.world,in.local,moving),in.uv,
+        ag_rail_finish(&s,&m,a,in.world,select(in.world,in.local,moving),in.uv,
                        select(dpx,rail_dx,moving),select(dpy,rail_dy,moving),select(n,local_n,moving));
         s.rough = clamp(s.rough,0.035,1.0);
         return AgSurf(s,m,v,s.n,ng);
@@ -5346,7 +5346,7 @@ fn ag_rail_printed_panel(p: vec2f, family: f32, guide: Material, map: u32) -> ve
 // brushed metal stays on the train. On fixed modules the scan is continuous
 // across bay boundaries. Gradients supplied by ag_surface before divergence.
 fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAgent,
-                  point: vec3f, uv: vec2f, dx: vec3f, dy: vec3f, normal: vec3f) {
+                  world: vec3f, point: vec3f, uv: vec2f, dx: vec3f, dy: vec3f, normal: vec3f) {
     let family = (*m).params.w;
     let moving = (a.clip & 255u) == 1u;
     let wear = (a.clip & 256u) != 0u;
@@ -5459,6 +5459,24 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
         (*g).rough = 0.25;
         return;
     }
+    if (moving && family == 6. && (*m).params.z > 1.) {
+        // Fixed cab brow. Integrate the rectangular dies over each pixel
+        // in local XY. At one pitch the average is constant at any phase.
+        let pitch = vec2f(.025,.034);
+        let duty = vec2f(.018,.014)/pitch;
+        let cell = fract(uv*vec2f((*m).params.z,2.)) - .5*(1.-duty);
+        let width = clamp((abs(dx.xy)+abs(dy.xy))/pitch,vec2f(.001),vec2f(1.));
+        let lo = cell - .5*width;
+        let hi = cell + .5*width;
+        let span = (floor(hi)-floor(lo))*duty + min(fract(hi),duty) - min(fract(lo),duty);
+        let area = saturate(span/width);
+        let coverage = area.x*area.y;
+        let lead = point.z*a.steer > 0.;
+        let lamp = select(vec3f(4.2,.035,.012),vec3f(3.9,1.53,.185),lead);
+        (*g).albedo = vec3f(.03,.033,.038) + lamp*(.08*coverage);
+        (*m).emissive = vec4f(lamp*coverage,0.);
+        return;
+    }
     var pos = point;
     let leaf = (*m).params.z;
     if (layered && leaf != 0. && point.x*a.clip_phase > 0.) {
@@ -5482,9 +5500,16 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
     let plated = family == 3.0 || paint || family == 5.0 || family == 14.0;
     let n = abs(normal);
     let top = n.y > max(n.x, n.z);
-    let tx = select(vec3f(1,0,0),vec3f(0,0,1),n.x>n.z && !top);
-    let ty = select(vec3f(0,1,0),vec3f(0,0,1),top);
-    let p = vec2f(dot(pos,tx),dot(pos,ty));
+    var tx = select(vec3f(1,0,0),vec3f(0,0,1),n.x>n.z && !top);
+    var ty = select(vec3f(0,1,0),vec3f(0,0,1),top);
+    var p = vec2f(dot(pos,tx),dot(pos,ty));
+    if (family == 4. && top && !moving && ag_rail_layered()) {
+        // The tactile strip follows the fitted track, including the
+        // station grade. Anchor the scan at the entrance of each slab.
+        tx = ag_rotate(a.rot,vec3f(1.,0.,0.));
+        ty = ag_rotate(a.rot,vec3f(0.,0.,1.));
+        p = vec2f(dot(pos-a.pos,tx),dot(pos-a.pos,ty)+4.*a.steer);
+    }
     let fired = family == 9.0;
     // The back of a stair tread and the soffit between Caltrain decks
     // share the floor mesh. Only the walking surface carries rubber.
@@ -5509,8 +5534,16 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
         } else if (family == 4.0 && RAIL_TACTILEPAVING003 >= 0) {
             layer = RAIL_TACTILEPAVING003;
         }
-        let scale = cc0_linv(layer);
-        let tap = cc0_tap(p*scale,vec2f(dot(dx,tx),dot(dx,ty))*scale,vec2f(dot(dy,tx),dot(dy,ty))*scale,layer);
+        // The green normal channel points up the image. V increases down
+        // the scan. Use the same chart orientation as the shared cladding.
+        let scale = cc0_linv(layer)*vec2f(1.,-1.);
+        let gx = vec2f(dot(dx,tx),dot(dx,ty))*scale;
+        let gy = vec2f(dot(dy,tx),dot(dy,ty))*scale;
+        // Keep the chart on the car and the view ray in the world. The
+        // shared relief path skips layers without a resident height map.
+        let scan = cc0_scan_view(world,select(dx,ag_rotate(a.rot,dx),moving),
+                                 select(dy,ag_rotate(a.rot,dy),moving),layer);
+        let tap = cc0_view_tap(p*scale,gx,gy,layer,scan);
         var strength = select(select(0.72,0.36,family==2.0),select(0.21,0.055,paint),plated);
         if (lit) {
             // Preserve the rail crown's longitudinal polish and reduce
@@ -5626,13 +5659,13 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
             let chip = smoothstep(.665,.88,seed);
             let dark = 1.-smoothstep(.05,.29,seed);
             let lane = 1.-smoothstep(.27,.84,abs(pos.x));
-            let polish = lane*(.74+.26*st_noise(p*vec2f(4.8,1.7)));
+            let polish = lane*(.82+.18*st_noise(p*vec2f(4.8,1.7)));
             let speck = detail*(1.18*chip-.54*dark-.053);
             let dust = st_noise(p*vec2f(73.,48.))-.5;
             (*g).albedo *= vec3f(1.59,1.36,1.21)*(1.+speck+.28*dust);
             // A rubber tread takes a satin polish only along the routes
             // to the doors. Scuffs break up the long reflected diffusers.
-            (*g).rough = clamp((*g).rough-.168*polish+.13*speck+.095*dust,.255,.76);
+            (*g).rough = clamp((*g).rough-.258*polish+.115*speck+.072*dust,.28,.76);
         }
         if (cushion && fleet!=2u) {
             // Embossed, textured vinyl rather than the fabric contour and
@@ -5642,7 +5675,7 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
             let crease = 1.-smoothstep(.0,.04,abs(level-.478));
             let lip = smoothstep(.10,.65,abs(normal.y))*(1.-smoothstep(.65,1.,abs(normal.y)));
             (*g).albedo *= (.92+.20*grain-.12*crease)*select(vec3f(.99,.93,.77),vec3f(1.09,.97,1.03),(*g).albedo.z>(*g).albedo.x);
-            (*g).rough = clamp(.219+.067*back-.047*lip+.084*crease+.11*grain+.24*((*g).rough-.44),.18,.48);
+            (*g).rough = clamp(.304+.058*back-.028*lip+.07*crease+.082*grain+.18*((*g).rough-.44),.27,.48);
             (*g).n = normalize((*g).n+ag_rotate(a.rot,tx*(grain*.042)));
         }
         if (family==12. && leaf==0.) {
@@ -5773,8 +5806,12 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
 // sf:BRUSHED_METAL+
             // The local projection already removes the door slide. Horizontal
             // tool marks spread the highlight along the panel's vertical axis.
-            (*g).rough = clamp((*g).rough*0.81,0.11,0.64);
+            // The shared brush already polishes a satin surface. Applying
+            // that gain twice turns the outer shell into a mirror.
+            let satin = ag_rail_cinema() && moving && !ag_rail_inside(a,pos);
+            (*g).rough = select(clamp((*g).rough*0.81,0.11,0.64),(*g).rough,satin);
             brushed_finish(g,p.yx,footprint,ag_rotate(a.rot,ty));
+            if (satin) { (*g).rough = max((*g).rough,.30); }
 // sf:BRUSHED_METAL-
             let brush = (st_noise(p*vec2f(6.5,183.))-0.5)*close;
             (*g).albedo *= 1.+0.095*brush;
@@ -5840,6 +5877,15 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
 fn ag_rail_fixture(x: f32, radius: f32, half_width: f32) -> f32 {
     let w = radius+half_width;
     return (1.-smoothstep(0.33*w,w,abs(x)))*half_width/w;
+}
+
+// The GGX lobe integrated across a long strip with finite width.
+// The tails matter on a rubbed floor, where the source spans several
+// pixels even when the centre of the reflected tube is out of view.
+fn ag_strip_coverage(distance_x: f32, half_width: f32, spread: f32) -> f32 {
+    let edges = vec2f(distance_x+half_width,distance_x-half_width);
+    let norm = edges*inverseSqrt(edges*edges + spread*spread);
+    return .5*(norm.x-norm.y);
 }
 
 // The camera switches from the outdoor meter to a fixed exposure at the
@@ -6150,16 +6196,22 @@ fn ag_rail_platform(g: AgSurf, a: AgAgent, local: vec3f, world: vec3f, variance:
                 // The long source reflected in the worn rubber has a
                 // broad halo around a narrow contact streak. Preserve
                 // the reflected direction while softening along its run.
-                let spreadX = max(.04,dist*rough*rough*.54);
-                let band = ag_rail_fixture(abs(hit.x)-bankX,spreadX,.097);
-                let polish = 1.-smoothstep(.275,.56,rough);
-                let glow = ceilingLight*lights*exposure*band*polish;
-                reflected += glow*fresnel*(3.2+3.6*(1.-nv));
+                let spreadX = max(.035,dist*rough*rough*1.42);
+                let polish = 1.-smoothstep(.28,.59,rough);
+                let x = abs(hit.x)-bankX;
+                let band = ag_strip_coverage(x,.095,spreadX);
+                let sheen = ag_strip_coverage(x,.095,spreadX*.38);
+                let footprint = mix(band,sheen,.34*polish)*smoothstep(.035,.17,r.y);
+                let glow = ceilingLight*lights*exposure*footprint*mix(6.8,15.4,polish);
+                reflected = (scene+glow)*fresnel;
             }
             if (mission) {
                 reflected *= (1.-smoothstep(.31,.605,rough)) * vec3f(1.12,1.02,.91);
             }
-            let coated = paint || (cinema && (g.m.params.w==11. || g.m.params.w==12.));
+            // The embossed vinyl and moulded edging have one dielectric
+            // interface. Only enamel and the ceiling laminate have a coat.
+            let coated = paint || (cinema && g.m.params.w==12. && n.y<-.65 &&
+                local.y-ag_rail_deck(fleet,local.y)>1.76);
             let gloss = select(0.,0.041+0.959*pow(1.-nv,5.),coated);
             let body = (diffuse+spec)*lights*exposure+reflected;
             rgb = (body*(1.-gloss)+(scene+bankRad*5.3)*gloss)*ao+emission;

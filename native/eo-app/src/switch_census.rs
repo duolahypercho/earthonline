@@ -187,6 +187,23 @@ mod tests {
     /// followed by `switch_registry.py build` fails here (and in CI).
     #[test]
     fn switch_census_registry_matches_the_parsers() {
+        // The real parsers write process globals, including the one that
+        // switches off all human motion. Keep the complete parser sweep in
+        // a fresh copy of this test binary. Concurrent asset cooks must see
+        // the same defaults throughout a load, even if a probe panics.
+        const CHILD: &str = "EO_CENSUS_TEST_SUBPROCESS";
+        if std::env::var_os(CHILD).is_none() {
+            let test = std::any::type_name_of_val(&switch_census_registry_matches_the_parsers)
+                .split_once("::").unwrap().1;
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test, "--nocapture", "--format", "pretty"])
+                .env(CHILD, "1")
+                .output().expect("run the parser registry test in isolation");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && stdout.contains("1 passed"),
+                "isolated {test} did not pass\n{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+            return;
+        }
         let reg: Value = serde_json::from_str(REGISTRY_JSON).expect("the registry parses");
         let mut want: Vec<(String, Value)> = Vec::new();
         let mut play_look: std::collections::BTreeMap<String, String> = Default::default();

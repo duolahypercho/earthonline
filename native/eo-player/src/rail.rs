@@ -596,8 +596,22 @@ impl CarWalk {
         self.camera_space(eye, direction, back, None)
     }
 
+    /// Remaining shoulder offset during a seat transfer. Follow the walking
+    /// phase in both directions, finishing before the sitting clip lowers the
+    /// eye. The limit on short steps keeps a near seat from causing a cut.
+    pub fn seat_camera_reach(&self) -> f64 {
+        let Some(t) = self.transfer else { return 1. };
+        let approach = t.approach();
+        let elapsed = if t.rising {
+            RISE + approach - t.elapsed
+        } else {
+            t.elapsed
+        };
+        1. - ease(elapsed / approach.max(0.56))
+    }
+
     /// Sweep the entire over-shoulder offset, including its lateral component.
-    /// Ease into eye view on approach to the stairwell and seat transfers.
+    /// Keep the geometric limit independent of the seat animation clock.
     pub fn shoulder_back(&self, eye: DVec3, direction: DVec3, back: f64, people: &[DVec3]) -> f64 {
         let mut room = self.camera_space(eye, direction, back, Some(people));
         if self.layout.double_deck() {
@@ -606,14 +620,6 @@ impl CarWalk {
                 .max(FIRST_STEP - z)
                 .max(z - TOP_POST - BODY - 0.022);
             room = room.min(back * ease(gap / 0.38));
-        }
-        if let Some(t) = self.transfer {
-            let time = if t.rising {
-                RISE + t.approach() - t.elapsed
-            } else {
-                t.elapsed
-            };
-            room *= 1. - ease(time / 0.3);
         }
         room
     }

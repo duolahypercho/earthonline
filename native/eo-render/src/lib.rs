@@ -2818,8 +2818,8 @@ impl Renderer {
     /// and writes the nearby lamps to the shared light buffer.
     pub fn set_rail_stations(&self, queue: &wgpu::Queue, stations: &[interior_volumes::InteriorVolume], lights: &[shop_lights::GpuShopLight]) {
         self.look.rail_stations(stations, lights);
-        if let Some((_, eye, _, _)) = self.look.current_camera() {
-            self.look.update_rail(queue, eye, self.agents.get());
+        if let Some((view_proj, eye, _, _)) = self.look.current_camera() {
+            self.look.update_rail(queue, eye, view_proj, self.agents.get());
         }
     }
 
@@ -4055,7 +4055,7 @@ impl Renderer {
             );
             self.look.set_lighting_params(look::LX_LIQUID_0, &lq_rows);
         }
-        self.look.update_rail(queue, cam.eye, self.agents.get());
+        self.look.update_rail(queue, cam.eye, cam.view_proj(), self.agents.get());
         self.look.update(queue, cam, frame.copy_step[0]); // look
         // photo mode (nothing without a photo set), after the look: this frame's exposure and bloom.
         let out_size = self.look.out_size();

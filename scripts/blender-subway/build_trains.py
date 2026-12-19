@@ -37,6 +37,8 @@ FLEET = {
 }
 SOURCES = {
     "BART cab and side glass": "https://www.bart.gov/sites/default/files/images/basic_page/WelcomeAboard_1000x550px.jpg",
+    "BART D car approaching, amber cab strip": "https://commons.wikimedia.org/wiki/File:BART_16th_Street_Mission_platform_January_2026_2.jpg",
+    "BART D car departing, red cab strip": "https://commons.wikimedia.org/wiki/File:Antioch_train_at_16th_Street_Mission_station,_October_2020.jpg",
     "BART destination panel": "https://www.bart.gov/sites/default/files/images/basic_page/SEPDS_illustration_nopixels.png",
     "Muni cab, stripe and door arrangement": "https://www.sfmta.com/blog/your-first-new-muni-train-san-francisco",
     "Caltrain Stadler factory livery and front": "https://www.caltrain.com/files/calmod/CalMod-6-car.png",
@@ -83,6 +85,7 @@ PALETTE = {
     "glass": ("3e5860", 0., 0.091, 0, 0.32),
     "windshield": ("313a40", 0., 0.073, 0, 0.52),
     "headlamp": ("f2faff", 0.03, 0.15, 9),
+    "cab_brow": ("ffad40", 0., 0.21, 2.2),
     "marker": ("ff2b13", 0.03, 0.21, 2.8),
     "display": ("ffad40", 0, 0.29, 2.2),
     "destination": ("131919", 0.02, 0.325),
@@ -496,9 +499,9 @@ def bart_cab(s, start):
     bart_mark(front, 0, 1.902, 0.026, 1.37)
     patch(front, 0.0, 3.731, 0.014, 0.803, 0.112, "trim", 0.012)
     patch(front, 0.0, 3.731, 0.022, 0.773, 0.091, "gasket", 0.01)
-    for k in range(-14, 15):
-        for row in (-1, 1):
-            patch(front, 0.025 * k, 3.731 + 0.017 * row, 0.026, 0.018, 0.014, "display")
+    # One lens. The rail shader resolves the 18 x 14 mm dies on these
+    # pitches and changes the colour with the direction of the consist.
+    patch(front, 0.0, 3.731, 0.026, 29 * 0.025, 2 * 0.034, "cab_brow")
 
     for t in SIDES:
         # Side windscreens sit within the recessed black surround. The
@@ -1805,14 +1808,18 @@ def bart_seat(frame, mat, *, crosswise, joined=(False, False), priority_back=Fal
     for side, shared in zip(SIDES, joined):
         # The sleeve wraps around the nose and terminates at the crest.
         # At either end it shares the edge of the carrier shell directly.
-        carrier = [
-            at(side * (seam if shared and h <= 0.947 else w), h, d)
-            for _, _, _, h, d, w in profile
-        ]
-        cover = [
-            at(side * (seam - 0.0025 if shared and h < 0.941 else w), h, d)
-            for h, d, w, *_ in profile
-        ]
+        # Only an exposed end has a cutaway shoulder. At a joint the two
+        # shells meet along the entire roll. Sink a narrow 5 mm welt just
+        # inside the vinyl instead of exposing the deep shell return.
+        carrier, cover = [], []
+        for i, (h, d, w, ch, cd, cw) in enumerate(profile):
+            if shared:
+                w, cw = seam - 0.0025, seam
+                if 1 < i < len(profile) - 1:
+                    t = 0.0015 / max(0.0015, math.hypot(ch - h, cd - d))
+                    ch, cd = h + t * (ch - h), d + t * (cd - d)
+            carrier.append(at(side * cw, ch, cd))
+            cover.append(at(side * w, h, d))
         outer.append(carrier)
         inner.append([*carrier[:2], *cover[2:-1], carrier[-1]])
     # Give the padded vinyl a gentle lateral crown. Average the tangent
@@ -1831,7 +1838,7 @@ def bart_seat(frame, mat, *, crosswise, joined=(False, False), priority_back=Fal
         if i in (3, 4):
             crown = 0.08
         else:
-            crown = 0.13 if i in (5, 6) else 0.23
+            crown = 0.13 if i in (5, 6, 7) else 0.23
         normals.append((n - crown * across, n + crown * across))
     for i in range(1, len(profile)):
         finish = "priority" if priority_back and i >= 7 else mat
@@ -1846,20 +1853,22 @@ def bart_seat(frame, mat, *, crosswise, joined=(False, False), priority_back=Fal
                     border.pop()
                 face(border[::side], skin)
     for side, edge, shared in zip(SIDES, outer, joined):
-        edge.extend([at(side * (seam if shared and h <= 0.938 else w), h, d) for h, d, w in [
+        edge.extend([at(side * (seam if shared else w), h, d) for h, d, w in [
             (0.976, -0.316, 0.206), (0.938, -0.329, 0.225),
             (0.428, -0.244, 0.23), (0.383, -0.118, 0.23),
         ]])
-        # Adjacent seats share one carrier. Close only the shoulder
-        # cutout between them, keeping a continuous rolled shell below.
-        exposed = edge[7:len(profile) + 2] if shared else edge
-        rolled_face(exposed[::-side])
+        if not shared:
+            rolled_face(edge[::-side])
     l, r = outer
     if crosswise:
         # A shallow pressed panel turns into the shoulders and the
         # underslung rail. Keep a small relief along both side edges.
-        a = [l[-3], at(-0.210, 0.930, -0.341), at(0.210, 0.930, -0.341), r[-3]]
-        b = [l[-2], at(-0.214, 0.436, -0.257), at(0.214, 0.436, -0.257), r[-2]]
+        def inset(i, w, h, d):
+            panel = [at(s * (seam - 0.013 if join else w), h, d) for s, join in zip(SIDES, joined)]
+            return [l[i], *panel, r[i]]
+
+        a = inset(-3, 0.210, 0.930, -0.341)
+        b = inset(-2, 0.214, 0.436, -0.257)
         rolled_face((l[-5], r[-5], r[-4], l[-4]))
         rolled_face([l[-4], r[-4], *a[::-1]], mat)
         for i in (1, 3):
@@ -1889,8 +1898,7 @@ def bart_seat(frame, mat, *, crosswise, joined=(False, False), priority_back=Fal
         rolled_face([*b, r[-1], l[-1]])
         rolled_face((l[-1], r[-1], r[0], l[0]))
     else:
-        # The rounded shoulders are separate. Below them, the bench
-        # shares one folded carrier across every cushion in the row.
+        # The rolled shoulders meet the single folded carrier below.
         for i in range(len(profile), len(l) - 2):
             rolled_face((l[i - 1], r[i - 1], r[i], l[i]))
         return [(edge[-3], edge[-2], edge[-1], edge[0]) for edge in outer]
@@ -2956,6 +2964,15 @@ def verify_bart_vestibule(mesh, solid, opaque):
     for h, finish in [(0.61, "seat"), (0.86, "priority")]:
         hit = solid.ray_cast((-0.82, -1.261, floor + h), (-1, 0, 0), 0.65)[2]
         assert hit is not None and opaque[hit] == materials[finish], ("priority panel", mesh.name, h)
+    # Probe both sides of the seam just below the shoulder roll. An open
+    # notch here exposes the pale carrier even when the seat centre is sound.
+    for offset, finish in [(-0.012, "priority"), (0.012, "seat")]:
+        start = (-0.82, -(1.495 + offset), floor + 0.935)
+        hit = solid.ray_cast(start, (-1, 0, 0), 0.65)[2]
+        assert hit is not None and opaque[hit] == materials[finish], ("bench shoulder", mesh.name, offset)
+        start = (1.0222 + offset, -1.88, floor + 0.980)
+        hit = solid.ray_cast(start, (0, 1, 0), 0.62)[2]
+        assert hit is not None and opaque[hit] == materials["priority"], ("paired shoulder", mesh.name, offset)
 
 
 def verify_daylight(mesh):
@@ -3086,7 +3103,7 @@ def export(car):
     for name, m in exported.items():
         if name.endswith("glass") or name == "windshield":
             assert m["alphaMode"] == "BLEND"
-        if name in ("display", "light", "marker", "headlamp"):
+        if name in ("display", "light", "marker", "headlamp", "cab_brow"):
             assert max(m["emissiveFactor"]) > 0
     triangles = 0
     binary = memoryview(data)[28 + length:]
@@ -3101,6 +3118,7 @@ def export(car):
         return [row.unpack_from(binary, at + stride * i) for i in range(a["count"])]
 
     boards = dict.fromkeys(("destination", "passenger_display", "door_pos_door_notice", "door_neg_door_notice"), 0)
+    boards["cab_brow"] = 0
     if fleet == "bart":
         boards.update(cabin_safety=0, cabin_priority=0, cabin_poster=0)
     lower, upper = [math.inf] * 3, [-math.inf] * 3
@@ -3131,6 +3149,10 @@ def export(car):
             assert math.isfinite(det) and abs(det) > 1e-13, ("degenerate UV", car, p["material"], a, b, c)
         triangles += doc["accessors"][p["indices"]]["count"] // 3
         attr = doc["accessors"][p["attributes"]["POSITION"]]
+        if finish == "cab_brow":
+            assert attr["min"][2] > 0 and min(n[2] for n in normals) > 0.95
+            for axis, size in enumerate((0.725, 0.068)):
+                assert abs(attr["max"][axis] - attr["min"][axis] - size) < 1e-5
         if finish in boards:
             assert attr["count"] % 4 == 0
             boards[finish] += attr["count"] // 4
@@ -3139,6 +3161,7 @@ def export(car):
         upper = list(map(max, upper, attr["max"]))
     assert triangles < 20000, (car, triangles)
     assert boards["destination"] == {"bart": 7, "bart_coach": 6, "muni": 6, "caltrain": 1, "caltrain_coach": 0}[car]
+    assert boards["cab_brow"] == int(car == "bart")
     assert boards["passenger_display"] == (2 if fleet == "bart" else 0)
     if fleet == "bart":
         assert (boards["cabin_safety"], boards["cabin_priority"], boards["cabin_poster"]) == (8, 10, 6)
