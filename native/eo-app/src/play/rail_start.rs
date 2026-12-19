@@ -99,6 +99,16 @@ mod tests {
         assert!(film.rail_cinema && film.rail_finish && film.rail_lighting);
         assert!(film.anamorphic && film.cinematic_reflections && film.sky.screen_reflect);
         assert!(film.brushed_metal && film.rail_rt);
+        assert!(
+            parse(&["--rail-cinema", "--no-rail-rt", "--rail-rt"])
+                .0
+                .rail_rt
+        );
+        assert!(
+            !parse(&["--rail-cinema", "--rail-rt", "--no-rail-rt"])
+                .0
+                .rail_rt
+        );
         for off in [
             "--no-rail-finish",
             "--no-rail-lighting",
@@ -130,6 +140,28 @@ mod tests {
         let (off, args) = parse(&["--rail-cinema", "--no-rail-cinema"]);
         assert!(!off.rail_cinema);
         assert!(!crate::trains::interior_option_in(&args, "rail-commuters"));
+    }
+
+    #[test]
+    fn train_launch_controls_are_discoverable_as_pairs() {
+        let pairs = crate::switch_census::play_switch_pairs();
+        for setting in [
+            "cinema",
+            "rt",
+            "jacket",
+            "cabin",
+            "glazing",
+            "riders",
+            "shoulder",
+            "grip",
+            "commuters",
+        ] {
+            let name = format!("rail-{setting}");
+            assert!(
+                pairs.contains(&(format!("--{name}"), format!("--no-{name}"))),
+                "{name}"
+            );
+        }
     }
 
     #[test]

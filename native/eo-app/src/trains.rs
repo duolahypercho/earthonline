@@ -72,7 +72,7 @@ pub(super) fn cinema_look(args: &[String], look: &mut eo_render::look::LookOptio
         && look.rail_finish
         && on("rail-cabin")
         && on("rail-glazing")
-        && on("rail-rt");
+        && crate::last_switch_in(args, "rail-rt").unwrap_or(true);
     look.brushed_metal = on("brushed-metal");
     look.cinematic_reflections = on("cinematic-reflections");
     look.sky.screen_reflect = on("screen-reflect") && on("wet-surfaces");
