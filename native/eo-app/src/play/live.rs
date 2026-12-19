@@ -268,6 +268,7 @@ impl Session {
         frozen: bool,
         position: [f32; 3],
         camera: &Camera,
+        planet_view: Option<crate::planet::live::View>,
     ) -> Result<Value> {
         Ok(match cmd {
             Command::Benchmark {
@@ -358,7 +359,7 @@ impl Session {
                 "object.<id>":{"asset":"exact earth_assets key","position":"[x,y,z] metres, see placement_m","yaw":"optional degrees +/-360","scale":"optional 0.1 .. 10","color":"optional RRGGBB"},
                 "delete":"set object.<id> to null","instances":"visual, session only, up to 512","change_limit":128,
                 "activation":"earth_activate transfers one stock-size sedan, sedanLuxe, deliveryVan or compactHatch to gameplay for the rest of this run. Walk up and press F to drive.",
-                "play":"earth_play accepts forward and right inputs (-1..1), turn (degrees/s, positive left), duration_ms up to 1000. Local input takes priority.",
+                "play":"earth_play accepts forward and right inputs (-1..1), turn (degrees/s, positive left), duration_ms up to 1000. Local input takes priority. In --planet, input.planet accepts land/fly/sf/player with duration_ms 0, or walk for 1-1000 ms while walking.",
                 "recording":{"enabled":self.enabled,"step_enabled":self.recording.allow_step,
                 "sources":if self.previews.is_some(){vec!["preview","window"]}else{vec!["window"]},
                 "fps":60,"max_seconds":30,"format":"H.264 MP4, no audio","flow":"earth_record_start then earth_record_status, earth_record_frame for review. Step mode affects shared play timing."},
@@ -460,7 +461,7 @@ impl Session {
                             "resume simulation before moving"
                         );
                         let input = changes.as_ref().context("provide movement")?;
-                        self.move_player(actor, revision, input)?;
+                        self.move_player(actor, revision, input, planet_view)?;
                         input.clone()
                     }
                     Action::Activate => {
@@ -513,6 +514,7 @@ impl Session {
         frozen: bool,
         first_person: bool,
         temporary_view: bool,
+        planet: Option<(&crate::planet::Flight, &crate::fly::FlyMode)>,
     ) {
         if let Some(hot) = &mut self.previews {
             hot.poll(renderer);
@@ -567,11 +569,21 @@ impl Session {
                 if Instant::now() >= request.deadline {
                     continue;
                 }
-                match self.execute(&request.command, renderer, frozen, position, cam) {
+                let view = planet.map(|(p, fly)| p.live_view(fly));
+                match self.execute(&request.command, renderer, frozen, position, cam, view) {
                     Err(e) => {
                         let _ = request.reply.send(Err(e));
                     }
                     Ok(mut data) => {
+                        if let Some((p, fly)) = planet
+                            && matches!(
+                                request.command,
+                                Command::Status { .. } | Command::Frame { .. }
+                            )
+                        {
+                            data["planet"] = p.live_status(fly);
+                            data["planet"]["input_active"] = json!(self.planet_input_active());
+                        }
                         if data.get("revision").is_none() {
                             data["revision"] = json!(self.scene.revision());
                         }

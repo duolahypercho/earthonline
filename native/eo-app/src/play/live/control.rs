@@ -1,11 +1,36 @@
 //! Short-lived input for the existing player. Never synthesize OS events.
 use super::*;
+use crate::planet::live::View;
 use eo_player::{
     CollisionWorld, Player,
     input::InputFrame,
     vehicle::{VehicleConfig, VehicleModel},
 };
 use std::time::Duration;
+use winit::keyboard::KeyCode;
+
+#[derive(Clone, Copy, Deserialize, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum PlanetAction {
+    Land,
+    Walk,
+    Fly,
+    Sf,
+    Player,
+}
+
+impl PlanetAction {
+    fn key(self, view: View) -> Option<KeyCode> {
+        use PlanetAction::*;
+        match (self, view) {
+            (Land, View::Flight) | (Fly, View::Walking | View::Ground) => Some(KeyCode::KeyT),
+            (Walk, View::Walking) => Some(KeyCode::KeyW),
+            (Sf, View::Flight | View::Walking | View::Ground) => Some(KeyCode::Digit5),
+            (Player, View::City) => Some(crate::fly::TOGGLE),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -17,6 +42,7 @@ pub(super) struct Motion {
     #[serde(default)]
     turn: f64,
     duration_ms: u64,
+    planet: Option<PlanetAction>,
 }
 
 pub(super) struct Control {
@@ -32,9 +58,14 @@ pub(super) fn driveable(body: &str) -> Option<VehicleModel> {
         .find(|m| m.body() == body)
 }
 
-impl Session {
-    pub(super) fn move_player(&mut self, actor: &str, revision: &str, args: &Patch) -> Result<()> {
-        ensure!(self.scene.revision() == revision, "stale scene revision");
+impl Control {
+    fn schedule(
+        slot: &mut Option<Self>,
+        actor: &str,
+        args: &Patch,
+        view: Option<View>,
+        now: Instant,
+    ) -> Result<()> {
         let motion: Motion = serde_json::from_value(json!(args))?;
         ensure!(
             motion.forward.abs() <= 1.
@@ -43,19 +74,103 @@ impl Session {
                 && motion.duration_ms <= 1000,
             "movement axes must be in [-1,1], turn within +/-180 degrees/s, duration 0-1000 ms"
         );
-        let now = Instant::now();
         ensure!(
-            self.control
-                .as_ref()
+            slot.as_ref()
                 .is_none_or(|c| c.owner == actor || c.until <= now),
             "player controlled by another session"
         );
-        self.control = (motion.duration_ms > 0).then(|| Control {
+        let mut lifetime_ms = motion.duration_ms;
+        if let Some(action) = motion.planet {
+            ensure!(args.len() == 2, "planet actions take only duration_ms");
+            ensure!(
+                view.and_then(|v| action.key(v)).is_some(),
+                "planet action unavailable in this view"
+            );
+            if action == PlanetAction::Walk {
+                ensure!(lifetime_ms > 0, "walk requires a positive duration");
+            } else {
+                ensure!(lifetime_ms == 0, "planet taps require duration_ms 0");
+                // Drop late taps if a stalled redraw never consumed them.
+                lifetime_ms = 1000;
+            }
+        }
+        *slot = (lifetime_ms > 0).then(|| Control {
             owner: actor.to_owned(),
-            until: now + Duration::from_millis(motion.duration_ms),
+            until: now + Duration::from_millis(lifetime_ms),
             motion,
         });
         Ok(())
+    }
+
+    fn planet_key(slot: &mut Option<Self>, view: Option<View>, now: Instant) -> Option<KeyCode> {
+        let c = slot.as_ref()?;
+        let action = c.motion.planet?;
+        let key = view.filter(|_| now < c.until).and_then(|v| action.key(v));
+        // T, 5 and O are taps. Only forward may survive until another redraw.
+        if key != Some(KeyCode::KeyW) {
+            *slot = None;
+        }
+        key
+    }
+}
+
+// Play advances hour before handling each live request. A planet tap may
+// refer to the last presented scene immediately before that clock tick.
+// No ordinary movement or editor operation uses this allowance.
+fn current_input(scene: &Scene, revision: &str, args: &Patch) -> bool {
+    if scene.revision() == revision {
+        return true;
+    }
+    args.get("planet").is_some_and(Value::is_string)
+        && scene.version > 0
+        && revision == format!("{}-{}", scene.launch, scene.version - 1)
+        && scene.events.back().is_some_and(|last| {
+            last["id"] == scene.version
+                && last["actor"] == "game"
+                && last["kind"] == "external"
+                && last["fields"] == json!(["hour"])
+        })
+}
+
+impl Session {
+    pub(super) fn move_player(
+        &mut self,
+        actor: &str,
+        revision: &str,
+        args: &Patch,
+        view: Option<View>,
+    ) -> Result<()> {
+        ensure!(
+            current_input(&self.scene, revision, args),
+            "stale scene revision"
+        );
+        let view = view.filter(|_| !self.recording.has_pending() && self.resume.is_none());
+        Control::schedule(&mut self.control, actor, args, view, Instant::now())
+    }
+
+    pub(super) fn planet_input_active(&self) -> bool {
+        self.control
+            .as_ref()
+            .is_some_and(|c| c.motion.planet.is_some())
+    }
+
+    pub(in crate::play) fn cancel_planet_input(&mut self) {
+        if self.planet_input_active() {
+            self.control = None;
+        }
+    }
+
+    pub(in crate::play) fn planet_input(&mut self, view: Option<View>) -> Option<KeyCode> {
+        if !self.planet_input_active() {
+            return None;
+        }
+        let view = view.filter(|_| {
+            !self.paused()
+                && !self.recording.has_pending()
+                && self.resume.is_none()
+                && self.drawer.page(&self.scene).is_none()
+        });
+        Control::planet_key(&mut self.control, view, Instant::now())
     }
 
     pub(in crate::play) fn input(
@@ -65,6 +180,9 @@ impl Session {
         blocked: bool,
     ) -> InputFrame {
         if let Some(c) = &self.control {
+            if c.motion.planet.is_some() {
+                return frame; // consumed only by the planetary camera
+            }
             if blocked
                 || c.until <= Instant::now()
                 || !frame.pressed.is_empty()
@@ -146,5 +264,175 @@ impl Session {
             visual.set_vehicle_override(id, model.body().into(), format!("#{}", obj.color));
             self.activated += 1;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fly::FlyMode;
+    use crate::planet::{
+        Flight, Options,
+        tests::{grid, settle},
+    };
+    use eo_data::{Frame, geo::GeoFrame, planet::GeoPos};
+
+    fn input(action: &str, ms: u64) -> Patch {
+        serde_json::from_value(json!({"planet": action, "duration_ms":ms})).unwrap()
+    }
+
+    #[test]
+    fn planet_live_revision_rejects_edits_restarts_and_older_frames() {
+        let mut scene = Scene::new("host".into());
+        scene.version = 3;
+        scene
+            .events
+            .push_back(json!({"id":3,"actor":"game","kind":"external","fields":["hour"]}));
+        let tap = input("land", 0);
+        assert!(current_input(&scene, "host-3", &tap));
+        assert!(current_input(&scene, "host-2", &tap));
+        assert!(!current_input(&scene, "host-1", &tap));
+        assert!(!current_input(&scene, "other-2", &tap));
+        let regular = Patch::from([("duration_ms".into(), json!(200))]);
+        assert!(!current_input(&scene, "host-2", &regular));
+        scene.events.back_mut().unwrap()["fields"] = json!(["hour", "fog"]);
+        assert!(!current_input(&scene, "host-2", &tap));
+        scene.events.back_mut().unwrap()["fields"] = json!(["hour"]);
+        scene.events.back_mut().unwrap()["actor"] = json!("editor");
+        assert!(!current_input(&scene, "host-2", &tap));
+    }
+
+    #[test]
+    fn planet_live_rejects_wrong_modes_and_cancels_expired_or_interrupted_input() -> Result<()> {
+        let mut slot = None;
+        let now = Instant::now();
+        for (view, command) in [
+            (None, input("land", 0)),
+            (Some(View::Player), input("land", 0)),
+            (Some(View::Flight), input("walk", 500)),
+            (Some(View::Ground), input("walk", 500)),
+            (Some(View::Streaming), input("sf", 0)),
+            (Some(View::Flight), input("land", 10)),
+            (Some(View::Flight), input("player", 0)),
+            (Some(View::Walking), input("walk", 1001)),
+            (Some(View::Walking), input("walk", 0)),
+            (Some(View::Walking), input("arbitrary_key", 0)),
+        ] {
+            assert!(Control::schedule(&mut slot, "a", &command, view, now).is_err());
+            assert!(slot.is_none());
+        }
+        let view = Some(View::Walking);
+        let mut mixed = input("walk", 500);
+        mixed.insert("forward".into(), json!(1.));
+        assert!(Control::schedule(&mut slot, "a", &mixed, view, now).is_err());
+        Control::schedule(&mut slot, "a", &input("walk", 500), view, now)?;
+        assert!(Control::schedule(&mut slot, "b", &input("sf", 0), view, now).is_err());
+        assert_eq!(
+            Control::planet_key(&mut slot, view, now),
+            Some(KeyCode::KeyW)
+        );
+        assert_eq!(Control::planet_key(&mut slot, None, now), None);
+        assert!(slot.is_none());
+        Control::schedule(&mut slot, "a", &input("land", 0), Some(View::Flight), now)?;
+        assert_eq!(
+            Control::planet_key(&mut slot, Some(View::Flight), now + Duration::from_secs(1)),
+            None
+        );
+        let regular = Patch::from([
+            ("forward".into(), json!(1.)),
+            ("duration_ms".into(), json!(200)),
+        ]);
+        Control::schedule(&mut slot, "a", &regular, None, now)?;
+        assert_eq!(Control::planet_key(&mut slot, None, now), None);
+        assert_eq!(slot.unwrap().motion.forward, 1.);
+        Ok(())
+    }
+
+    #[test]
+    fn planet_live_berlin_walk_and_sf_return() -> Result<()> {
+        let grid = grid();
+        let mut fly = FlyMode::default();
+        let opts = Options {
+            on: true,
+            no_cache: true,
+            start: GeoPos::new(52.51994, 13.405, 100.),
+            package: std::env::var_os("EO_PLANET_BERLIN").map(Into::into),
+            ..Default::default()
+        };
+        let mut p = Flight::start(
+            &opts,
+            None,
+            GeoFrame::new(Frame::sf(), 1., 1.),
+            &mut fly,
+            &grid,
+        )?;
+        let mut slot = None;
+        let now = Instant::now();
+        let tap = |p: &mut Flight, fly: &mut FlyMode, action: &str| -> Result<()> {
+            let mut slot = None;
+            let view = Some(p.live_view(fly));
+            Control::schedule(&mut slot, "pilot", &input(action, 0), view, now)?;
+            let key = Control::planet_key(&mut slot, view, now).unwrap();
+            assert!(Control::planet_key(&mut slot, view, now).is_none());
+            if key == crate::fly::TOGGLE {
+                p.city_view();
+                fly.leave();
+            } else {
+                assert!(p.key(&format!("{key:?}")));
+                settle(p, fly, &grid);
+            }
+            Ok(())
+        };
+        let status = p.live_status(&fly);
+        assert_eq!(status["view"], "flight");
+        assert_eq!(
+            status["objects"],
+            if opts.package.is_some() { 3 } else { 0 }
+        );
+        tap(&mut p, &mut fly, "land")?;
+        let feet = |p: &Flight, fly: &FlyMode| {
+            let value = p.live_status(fly);
+            assert_eq!(value["view"], "walking");
+            let [lat, lon, h]: [f64; 3] =
+                serde_json::from_value(value["feet_llh"].clone()).unwrap();
+            GeoPos::new(lat, lon, h).unwrap().ecef()
+        };
+        let start = feet(&p, &fly);
+        Control::schedule(
+            &mut slot,
+            "pilot",
+            &input("walk", 1000),
+            Some(p.live_view(&fly)),
+            now,
+        )?;
+        for i in 0..60 {
+            let time = now + Duration::from_millis(i * 1000 / 60);
+            let key = Control::planet_key(&mut slot, Some(p.live_view(&fly)), time).unwrap();
+            let held = std::collections::HashSet::from([format!("{key:?}")]);
+            let before = fly.eye;
+            fly.step(&held, [0.; 2], 1. / 60., &Default::default());
+            p.navigate(&mut fly, &held, 1);
+            p.advance(before, &mut fly, &grid)?;
+        }
+        assert!(
+            Control::planet_key(
+                &mut slot,
+                Some(p.live_view(&fly)),
+                now + Duration::from_secs(1)
+            )
+            .is_none()
+        );
+        let distance = feet(&p, &fly).distance(start);
+        ensure!((1.5..1.7).contains(&distance), "unexpected walk {distance}");
+        tap(&mut p, &mut fly, "fly")?;
+        assert_eq!(p.live_view(&fly), View::Flight);
+        tap(&mut p, &mut fly, "sf")?;
+        assert_eq!(p.live_status(&fly), json!({"view":"city"}));
+        assert!(fly.on && grid.sample(fly.eye.x, fly.eye.z).is_some());
+        tap(&mut p, &mut fly, "player")?;
+        assert!(!fly.on);
+        assert_eq!(p.live_status(&fly), json!({"view":"player"}));
+        eprintln!("planet live {status}, {distance:.4} m in 60 ticks, city then player");
+        Ok(())
     }
 }

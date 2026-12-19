@@ -5217,6 +5217,24 @@ mod window {
         fn redraw(&mut self, el: &ActiveEventLoop) {
             self.run_tap_script(el);
             let photo_on = self.photo.as_ref().is_some_and(|p| p.on);
+            // The same handler as window events and --tap-script. Forward is
+            // sampled per redraw and never latched into the user's raw input.
+            #[cfg(unix)]
+            let planet_walk = {
+                let view = self.planet.as_ref().zip(self.fly.as_ref())
+                    .filter(|_| !self.paused && !photo_on && !self.ride.active && !self.clipper_kiosk_open
+                        && self.raw.held.is_empty() && self.raw.mouse_dx == 0. && self.raw.mouse_dy == 0.)
+                    .map(|(p, fly)| p.live_view(fly));
+                match self.live.as_mut().and_then(|live| live.planet_input(view)) {
+                    Some(KeyCode::KeyW) => true,
+                    Some(key) => {
+                        self.key_input(key, ElementState::Pressed, false);
+                        self.key_input(key, ElementState::Released, false);
+                        false
+                    }
+                    None => false,
+                }
+            };
             // Both detached cameras leave physics at the player, move the streamed
             // scene, simulation focus and sound to the camera, and hide play prompts.
             let fly_on = self.ride.active || self.fly.as_ref().is_some_and(|f| f.on);
@@ -5642,9 +5660,14 @@ mod window {
                 let mouse = [std::mem::take(&mut self.raw.mouse_dx), std::mem::take(&mut self.raw.mouse_dy)];
                 if !self.paused {
                     let before = fl.eye;
-                    fl.step(&self.raw.held, mouse, dt, &self.map.settings);
+                    let held = &self.raw.held;
+                    #[cfg(unix)]
+                    let walk = planet_walk.then(|| std::collections::HashSet::from(["KeyW".to_owned()]));
+                    #[cfg(unix)]
+                    let held = walk.as_ref().unwrap_or(held);
+                    fl.step(held, mouse, dt, &self.map.settings);
                     if let Some(p) = &mut self.planet {
-                        p.navigate(fl, &self.raw.held, self.player.ticks.saturating_sub(tick_before));
+                        p.navigate(fl, held, self.player.ticks.saturating_sub(tick_before));
                     }
                     if let Some(p) = &mut self.planet
                         && let Err(err) = p.advance(before, fl, &self.world.elevation) {
@@ -5708,7 +5731,8 @@ mod window {
                 let available = g.renderer.agents.get().and(g.agents.lib.as_deref());
                 let temporary_view = fly_on || self.ride.active || self.car_access.boarding.is_some();
                 live.begin(&mut g.renderer, &mut cam, &self.cw, &self.player, &mut g.audio, available,
-                    photo_on || self.paused, self.first_person, temporary_view);
+                    photo_on || self.paused, self.first_person, temporary_view,
+                    self.planet.as_ref().zip(self.fly.as_ref()));
                 live.transfer(&mut self.player, &mut self.cw, &mut g.visual, &mut self.first_person);
                 live.upload(&g.renderer.look, &g.ctx.queue);
             }
@@ -6510,6 +6534,10 @@ mod window {
                 }
                 WindowEvent::KeyboardInput { event, .. } => {
                     if let PhysicalKey::Code(code) = event.physical_key {
+                        #[cfg(unix)]
+                        if let Some(live) = &mut self.live {
+                            live.cancel_planet_input();
+                        }
                         self.key_input(code, event.state, event.repeat);
                     }
                 }

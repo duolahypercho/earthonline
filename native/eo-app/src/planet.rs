@@ -1,6 +1,8 @@
 //! Opt-in geographic flight in the play loop. The SF body never becomes
 //! a local render coordinate. One worker owns disk, cooking and residency.
 mod kit;
+#[cfg(unix)]
+pub(crate) mod live;
 mod model;
 mod osm;
 use crate::fly::FlyMode;
@@ -257,7 +259,7 @@ impl Flight {
     }
 
     #[cfg(test)]
-    fn start(
+    pub(crate) fn start(
         options: &Options,
         terrain: Option<Arc<Terrain>>,
         city: GeoFrame,
@@ -548,18 +550,18 @@ impl Flight {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use eo_player::world::{BuildingSet, CollisionWorld, layer};
     use eo_render::{GpuContext, GpuOptions, Renderer, Targets, wgpu};
 
-    fn grid() -> ElevationGrid {
+    pub(crate) fn grid() -> ElevationGrid {
         let paths = DataPaths::discover().unwrap();
         ElevationGrid::decode(&eo_data::read_maybe_gzip(&paths.sf("sf-elevation.bin.gz")).unwrap())
             .unwrap()
     }
 
-    fn settle(f: &mut Flight, fl: &mut FlyMode, grid: &ElevationGrid) {
+    pub(crate) fn settle(f: &mut Flight, fl: &mut FlyMode, grid: &ElevationGrid) {
         let before = fl.eye;
         f.advance(before, fl, grid).unwrap();
         if let Some(p) = f.pending.take() {

@@ -189,6 +189,23 @@ class Performance(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "arguments"):
             self.call("earth_apply", actor="spoof", request="r", changes={"hour": 8}, revision="s")
 
+    def test_planet_controls_use_the_existing_play_request(self):
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(str(self.home / "game.sock"))
+            server.listen(1)
+            server.settimeout(3)
+            def receive():
+                with server.accept()[0] as conn, conn.makefile("rb") as stream:
+                    command = json.loads(stream.readline())
+                    conn.sendall(b'{"result":{"revision":"mode-7"},"png_bytes":0}\n')
+                    return command
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                work = pool.submit(receive)
+                motion = {"planet": "walk", "duration_ms": 800}
+                self.call("earth_play", revision="mode-7", request="step", input=motion)
+                self.assertEqual(work.result(timeout=5), dict(op="edit", action="play", actor="alice",
+                                 request="step", revision="mode-7", changes=motion))
+
     def test_watch_preview_and_disconnect_share_one_session(self):
         with self.assertRaisesRegex(ValueError, "arguments"):
             self.call("earth_watch", actor="spoof", sources={"shaders": ["look_sky.wgsl"]})
