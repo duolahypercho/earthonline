@@ -1128,9 +1128,11 @@ pub(crate) mod tests {
 
     const CANBERRA: &str = "-35.278,149.1186,895";
 
-    #[test]
-    fn planet_canberra_pinned_collision_and_retirement() -> Result<()> {
-        let dir = std::env::temp_dir().join(format!("eo-canberra-{}", std::process::id()));
+    pub(super) fn with_canberra(
+        label: &str,
+        check: impl FnOnce(&std::path::Path) -> Result<()>,
+    ) -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("eo-canberra-{label}-{}", std::process::id()));
         let path = if let Some(path) = std::env::var_os("EO_PLANET_CANBERRA") {
             PathBuf::from(path)
         } else {
@@ -1152,22 +1154,29 @@ pub(crate) mod tests {
                 eo_assets::region::OsmProfile::Canberra,
             )?
         };
-        // Independent node means from the original, unclosed rings (16, 8, 8, 5 nodes).
-        let result = pinned_region(
-            &path,
-            region_options(&path, false, CANBERRA)?,
-            &[
-                (37526819, -35.27718490625, 149.1182181875),
-                (37526820, -35.277809475, 149.11811895),
-                (215140864, -35.27752575, 149.1177043375),
-                (673018080, -35.27771752, 149.11970792),
-            ],
-            59966,
-        );
+        let result = check(&path);
         if path.parent() == Some(dir.as_path()) {
             std::fs::remove_dir_all(dir)?;
         }
         result
+    }
+
+    #[test]
+    fn planet_canberra_pinned_collision_and_retirement() -> Result<()> {
+        with_canberra("collision", |path| {
+            // Independent node means from the original, unclosed rings (16, 8, 8, 5 nodes).
+            pinned_region(
+                path,
+                region_options(path, false, CANBERRA)?,
+                &[
+                    (37526819, -35.27718490625, 149.1182181875),
+                    (37526820, -35.277809475, 149.11811895),
+                    (215140864, -35.27752575, 149.1177043375),
+                    (673018080, -35.27771752, 149.11970792),
+                ],
+                59966,
+            )
+        })
     }
 
     fn pinned_region(

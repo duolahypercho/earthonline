@@ -177,6 +177,101 @@ fn verify_pixels(
     assert!(kinds[0] > 100 && kinds[1] > 0 && changed > 100 && slots.len() >= 2);
 }
 
+fn registry(grid: &ElevationGrid, lib: &KitLibrary) -> Result<(Arc<KitSet>, Arc<AuthoredSet>)> {
+    let mut authored = AuthoredSet::empty();
+    let set = Arc::new(KitSet::prepare(
+        &eo_data::City::load(&DataPaths::discover()?)?,
+        grid,
+        &HashSet::new(),
+        0,
+        &mut authored.materials,
+        lib,
+    ));
+    Ok((set, Arc::new(authored)))
+}
+
+fn across_campus(height: f64) -> GeoPos {
+    GeoPos::new(-35.27795, 149.1196, height).unwrap()
+}
+
+#[test]
+fn planet_canberra_kit_rebase() -> Result<()> {
+    tests::with_canberra("uv", |path| {
+        let opts = tests::region_options(path, false, "-35.278,149.1186,895")?;
+        let mut cook = Cook::new(&opts, None)?;
+        let (set, authored) = registry(&tests::grid(), &KitLibrary::load()?)?;
+        cook.palette = Some((set, authored.clone()));
+        let a = cook.build(opts.start.unwrap(), None)?;
+        let b = cook.build(across_campus(895.), Some(a.scene.frame))?;
+        assert_ne!(a.focus, b.focus);
+        let old = &a.scene.buildings;
+        let new = &b.scene.buildings;
+        // Exercise both halves of binding 11 and signed base vertices. The
+        // source may move to a different group/slot in the new cut.
+        let sample = |cut: &eo_render::planet::Buildings, index: usize| {
+            let packed: &[f32] = bytemuck::cast_slice(&cut.uv0);
+            let at = (index >> 1) * 4 + (index & 1) * 2;
+            [packed[at], packed[at + 1]]
+        };
+        let mut shift = 0f32;
+        let mut corners = [0usize; 2];
+        for p in &old.primitives {
+            let Some(q) = new.primitives.iter().find(|q| q.key == p.key) else {
+                continue;
+            };
+            let left = &old.objects[p.scene_id as usize];
+            let right = &new.objects[q.scene_id as usize];
+            let glass = is_glass_part(left);
+            assert_eq!(is_glass_part(right), glass);
+            assert_eq!(p.resolved_material, q.resolved_material);
+            assert_eq!(left.index_count, right.index_count);
+            assert_eq!(
+                old.appearances[left.lod_group as usize][0],
+                new.appearances[right.lod_group as usize][0]
+            );
+            let source = cook
+                .models
+                .iter()
+                .find(|m| m.placement.object.key == p.key.object)
+                .unwrap();
+            let brick = p.key.object == 37526819
+                && authored.materials.names[p.resolved_material as usize] == "brick-running-bond";
+            for obj in [left, right] {
+                assert_eq!(obj.far_first_index == u32::MAX, !glass);
+                assert_eq!(obj.lod_role, 0);
+            }
+            for i in 0..left.index_count {
+                let local = old.indices[(left.first_index + i) as usize];
+                assert_eq!(local, new.indices[(right.first_index + i) as usize]);
+                let l = local.checked_add_signed(left.base_vertex).unwrap() as usize;
+                let r = local.checked_add_signed(right.base_vertex).unwrap() as usize;
+                let uv = source.model.uv0[local as usize];
+                assert!(uv.iter().all(|x| x.is_finite()));
+                assert_eq!(sample(old, l), uv);
+                assert_eq!(sample(new, r), uv);
+                assert_eq!(old.vertices[l].color, new.vertices[r].color);
+                corners[usize::from(glass)] += 1;
+                if brick {
+                    // Measure what a world-projected wall would have done.
+                    let along = |v: Vertex| {
+                        let n = eo_assets::glb::unpack_normal(v.normal);
+                        let axis = glam::Vec3::new(n.z, 0., -n.x).normalize_or_zero();
+                        glam::Vec3::from_array(v.pos).dot(axis)
+                    };
+                    shift = shift.max((along(old.vertices[l]) - along(new.vertices[r])).abs());
+                }
+            }
+        }
+        assert!(shift > 50. && corners[0] > 0 && corners[1] > 0);
+        eprintln!(
+            "rebase {:016x} -> {:016x}, max old brick shift {shift:.4} m, stable opaque/glass corners {corners:?}",
+            a.focus.raw(),
+            b.focus.raw()
+        );
+        Ok(())
+    })
+}
+
 #[test]
 fn planet_registered_regions_gpu() -> Result<()> {
     let (Some(campus), Some(berlin)) = (
@@ -188,16 +283,7 @@ fn planet_registered_regions_gpu() -> Result<()> {
     };
     let grid = tests::grid();
     let lib = KitLibrary::load()?;
-    let mut authored = AuthoredSet::empty();
-    let set = Arc::new(KitSet::prepare(
-        &eo_data::City::load(&DataPaths::discover()?)?,
-        &grid,
-        &HashSet::new(),
-        0,
-        &mut authored.materials,
-        &lib,
-    ));
-    let authored = Arc::new(authored);
+    let (set, authored) = registry(&grid, &lib)?;
     let table = &authored.materials;
     let opts = GpuOptions::default();
     let ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts)?;
@@ -314,6 +400,60 @@ fn planet_registered_regions_gpu() -> Result<()> {
                 .collect::<Vec<_>>()
         };
         let expected = keys(scene);
+        if name == "campus" {
+            // Keep the optical pose in ECEF while the worker changes cells.
+            let old = scene.frame;
+            let initial = flight.active.focus;
+            flight.jump = Some(across_campus(start.height()));
+            tests::settle(&mut flight, &mut fly, &grid);
+            let moved = &flight.active.scene;
+            assert_ne!(initial, flight.active.focus);
+            let mut fixed = cam;
+            let eye = old.world(cam.eye.as_dvec3().to_array());
+            fixed.eye = DVec3::from_array(moved.frame.local(eye)).as_vec3();
+            let rotate = |v: glam::Vec3| {
+                DVec3::from_array(old.rotate_into(moved.frame, v.as_dvec3().to_array())).as_vec3()
+            };
+            let dir = rotate(cam.forward());
+            fixed.yaw = dir.x.atan2(-dir.z);
+            fixed.pitch = dir.y.atan2(dir.x.hypot(dir.z));
+            let right = rotate(cam.right());
+            fixed.roll = (-right.dot(fixed.up())).atan2(right.dot(fixed.right()));
+            assert!(
+                moved
+                    .frame
+                    .world(fixed.eye.as_dvec3().to_array())
+                    .distance(eye)
+                    < 0.001
+            );
+            assert!(fixed.right().distance(right) < 1e-5);
+            let after = capture(&ctx, &mut renderer, moved, &fixed, "campus-rebase")?;
+            let mut visible = 0usize;
+            let mut same = 0usize;
+            let mut delta = 0u64;
+            for (i, &(id, material)) in on.ids.iter().enumerate() {
+                if id == u32::MAX || authored.materials.gpu[material as usize].flags & F_GLASS != 0
+                {
+                    continue;
+                }
+                visible += 1;
+                let (next, mat) = after.ids[i];
+                if mat == material
+                    && next != u32::MAX
+                    && moved.buildings.primitives[next as usize].key == expected[id as usize].0
+                {
+                    same += 1;
+                    for c in 4 * i..4 * i + 3 {
+                        delta += u64::from(on.rgba[c].abs_diff(after.rgba[c]));
+                    }
+                }
+            }
+            assert!(same > 100 && same * 100 > 99 * visible);
+            eprintln!(
+                "fixed ECEF rebase {same}/{visible} opaque pixels retain way, group and material, mean RGB delta {:.4}/255",
+                delta as f64 / (3 * same) as f64
+            );
+        }
         assert!(flight.key("Digit4"));
         tests::settle(&mut flight, &mut fly, &grid);
         let (pole, away, _) = flight.view(&fly, aspect).context("polar eviction")?;
