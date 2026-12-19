@@ -4255,6 +4255,7 @@ fn sf_select_full(
         "TEXTURE_STREAM" => crate::pbr_pipeline::texture_stream() && weather_fx_floor,
         "TEXTURE_STREAM_ALL" => crate::pbr_pipeline::texture_stream(),
         "FAR_SURFACE" => crate::pbr_pipeline::far_surface(),
+        "MATERIAL_PARALLAX" => crate::pbr_pipeline::material_parallax(),
         "SURFACE_RELIEF" => crate::pbr_pipeline::surface_relief() && weather_fx_floor,
         "DECALS_BY_CAUSE" => crate::pbr_pipeline::decals_by_cause() && weather_fx_floor,
         "TRIM_SHEETS" => crate::pbr_pipeline::trim_sheets() && weather_fx_floor,
@@ -5781,6 +5782,7 @@ pub fn props_city_base_source() -> String {
         crate::cc0::wgsl_constants(crate::cc0::scoring_pitch_m()),
     ) + if shader_features().pbr.materials() { crate::wgsl!("pbr_glass.wgsl") } else { "" }
         + if shader_features().pbr.has(crate::brdf::PbrFeatures::MAPS) { crate::wgsl!("gltf_maps.wgsl") } else { "" }
+        + if shader_features().pbr.has(crate::brdf::PbrFeatures::MAPS) && crate::pbr_pipeline::material_parallax() { crate::wgsl!("gltf_parallax.wgsl") } else { "" }
         + &crate::garage_lights::consts_wgsl(); // (`--garage-lights`) the constants sky_light.wgsl's garage blocks read (the city's come with the rooms')
     // Street props (trees, signs, lamps) sit outdoors and `prop-cutout` stands at Apple's Metal
     // compiler limit: fold `GL_ENCLOSURE` out so `gl_enclosure_info` is dead-code-eliminated.
@@ -6016,6 +6018,7 @@ fn city_shader_parts_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLev
         crate::facade::facade_constants_wgsl()        // facade
     ) + if f.pbr.materials() { crate::wgsl!("pbr_glass.wgsl") } else { "" }
         + if f.pbr.has(crate::brdf::PbrFeatures::MAPS) { crate::wgsl!("gltf_maps.wgsl") } else { "" }
+        + if f.pbr.has(crate::brdf::PbrFeatures::MAPS) && crate::pbr_pipeline::material_parallax() { crate::wgsl!("gltf_parallax.wgsl") } else { "" }
         + "\n" + &crate::rooms::wgsl_constants() + crate::shader_src::live_wgsl!("rooms.wgsl")
         + "\n" + crate::shader_src::live_wgsl!("sky_light_core.wgsl") + "\n" + &crate::sky_reflect::sky_light_source(single_probe && shadow == ShadowLevels::Full) // sky (the reflect track's switches' code out of the props', agents' and far-layer variants, sky_reflect.rs: none has LK_SHADOW_FAR)
         + "\n" + &LOOK_EXT_WGSL // group 1 bindings 12-25
@@ -6404,6 +6407,9 @@ pub fn look_common_source() -> String {
     }
     if sf.continuous_surfaces || sf.physical_materials {
         s.push_str(crate::wgsl!("surface_frame.wgsl"));
+    }
+    if crate::pbr_pipeline::material_parallax() {
+        s.push_str(crate::wgsl!("parallax.wgsl"));
     }
     if sf.cladding_finish {
         s.push_str(crate::wgsl!("cladding.wgsl"));

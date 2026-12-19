@@ -299,6 +299,9 @@ pub const M_DRL: u32 = 1 << 13;
 pub const M_REVERSE: u32 = 1 << 14;
 /// Textured from the person's atlas (layer = person), alpha-tested at 0.5.
 pub const M_ATLAS: u32 = 1 << 15;
+/// Opaque UV0 map with height in ORM alpha. Its otherwise unused thin
+/// absorption carries the authored depth in metres.
+pub const M_HEIGHT: u32 = 1 << 31;
 /// The rim finish multiplies this material (VehicleAlloy).
 pub const M_RIM: u32 = 1 << 16;
 /// A ground-contact patch (`rig::contact_body`): the glass pass darkens the

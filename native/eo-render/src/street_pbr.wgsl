@@ -2100,6 +2100,13 @@ fn sp_pave(la: i32, p: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, world: vec3<f32>
     if (pom_k > 0.0 && v.y > 0.02) {
         let vy = max(v.y, 0.12);
         let full = -v.xz / vy * SP_PAVE_DEPTH * ia * pom_k;
+// sf:MATERIAL_PARALLAX+
+        let slot = cc0_pom_slot(la);
+        if (slot >= 0 && cc0_on(CC0_RUN_POM)) {
+            let ray = pom_ray(full, ugx, ugy, v.y);
+            uvp = pom_trace(cc0_rhm,cc0_samp,slot,uv,ugx,ugy,ray,2u,vec2f(0.,1.),fill).uv;
+        }
+// sf:MATERIAL_PARALLAX-
         let steps = i32(mix(6.0, 16.0, clamp(1.0 - v.y, 0.0, 1.0)));
         let dl = 1.0 / f32(steps);
         var prev_d = 0.0;
@@ -2121,6 +2128,7 @@ fn sp_pave(la: i32, p: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, world: vec3<f32>
             prev_s = s;
             uvp = q;
         }
+// sf:end
     }
     // the shading taps at the hit: the scan's own tiling, the stochastic one, or both across the band between
     var t: SpTaps;

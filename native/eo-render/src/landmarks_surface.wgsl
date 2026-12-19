@@ -1292,6 +1292,14 @@ fn park_pbr4k_pom_plane(
     var self_sh = 1.0;
 
     if (pom_w > 0.01 && eff_depth > 0.0004 && px_shift > 0.65) {
+// sf:MATERIAL_PARALLAX+
+        let delta = vec2f(-dot(v_dir,te), dot(v_dir,be)) * (eff_depth / vz) * inv;
+        let hit = park_trace(q0, gx, gy, layer, pom_ray(delta,gx,gy,nv), hr);
+        q_hit = hit.uv;
+        hit_h = 1. - hit.depth;
+        let shift = (q_hit - q0) / max(inv, vec2f(1e-4));
+        d_world = te * shift.x - be * shift.y;
+// sf:MATERIAL_PARALLAX-
         hit_h = park_pbr4k_norm_h(park_pbr4k_height(q0, gx, gy, layer), hr);
         let n_steps = clamp(i32(ceil(px_shift * 0.65)), 2, 6);
         let inv_st = 1.0 / f32(n_steps);
@@ -1322,6 +1330,7 @@ fn park_pbr4k_pom_plane(
             let dq_m = (q_hit - q0) / max(inv, vec2<f32>(1e-4));
             d_world = te * dq_m.x - be * dq_m.y;
         }
+// sf:end
 
         let l_dir = look.key_dir.xyz;
         let nl_g = dot(l_dir, n);

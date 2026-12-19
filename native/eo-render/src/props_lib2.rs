@@ -1055,7 +1055,7 @@ fn load_glb(out: &mut Out, repo: &std::path::Path, js: &JsProps, name: &str) -> 
             let flat_orm = flat_layer([255, 255, 0, 255], AUX_RES);
             let white = flat_layer([255; 4], ALBEDO_RES);
             let map = |k: usize, res: u32, d: &Vec<u8>| match &g.maps[k] {
-                Some((w, h, rgb)) => resample(*w, *h, rgb, 3, res),
+                Some((w, h, rgb)) => resample(*w, *h, rgb, rgb.len() / (w * h), res),
                 None => d.clone(),
             };
             let layer = [map(0, ALBEDO_RES, &white), map(1, AUX_RES, &flat_n), map(2, AUX_RES, &flat_orm)];
@@ -1117,7 +1117,7 @@ fn glb_model(out: &mut Out, repo: &std::path::Path, js: &JsProps, name: &str, id
         let mut mat_cache: std::collections::HashMap<(u32, u32, bool), u32> = std::collections::HashMap::new();
         let mut mat_for = |tag: u32, wear: u32, is_glow: bool| -> u32 {
             *mat_cache.entry((tag, wear, is_glow)).or_insert_with(|| {
-                let k = glb_mat(out.materials, layer);
+                let k = glb_mat(out.materials, layer, g.pom_m);
                 let mat = &mut out.materials[k as usize];
                 mat.flags |= surface_tag_flags(tag);
                 mat.rough_flatten = wear as f32;
@@ -1164,12 +1164,12 @@ fn glb_model(out: &mut Out, repo: &std::path::Path, js: &JsProps, name: &str, id
         return true;
     }
 
-    let m = glb_mat(out.materials, layer);
+    let m = glb_mat(out.materials, layer, g.pom_m);
     // (`--luminaires`) a district light's lit glass on a material of its own: the GLB's
     // maps, `P_LAMP_GLOW`, and its glass's shading (`luminaire_sockets`; one part's,
     // the parts of a post being alike) in `emissive`.
     let m_glow = glow_params.map(|params| {
-        let k = glb_mat(out.materials, layer);
+        let k = glb_mat(out.materials, layer, g.pom_m);
         let mat = &mut out.materials[k as usize];
         mat.flags |= crate::props_lib::P_LAMP_GLOW;
         mat.emissive = params;
@@ -1293,7 +1293,7 @@ pub(crate) fn cook_extras(out: &mut Out, repo: &std::path::Path, js: &JsProps, x
             };
             if let Ok(g) = read_glb(repo, &prop) {
                 let map = |k: usize, res: u32, d: &Vec<u8>| match &g.maps[k] {
-                    Some((w, h, rgb)) => resample(*w, *h, rgb, 3, res),
+                    Some((w, h, rgb)) => resample(*w, *h, rgb, rgb.len() / (w * h), res),
                     None => d.clone(),
                 };
                 out.layers.push([map(0, ALBEDO_RES, &white_4k), map(1, AUX_RES, &flat_n_4k), map(2, AUX_RES, &flat_orm_4k)]);
@@ -1312,7 +1312,7 @@ pub(crate) fn cook_extras(out: &mut Out, repo: &std::path::Path, js: &JsProps, x
                 let mut mat_cache: std::collections::HashMap<(u32, bool), u32> = std::collections::HashMap::new();
                 let mut mat_for = |tag: u32, is_glow: bool| -> u32 {
                     *mat_cache.entry((tag, is_glow)).or_insert_with(|| {
-                        let k = glb_mat(out.materials, layer);
+                        let k = glb_mat(out.materials, layer, g.pom_m);
                         let mat = &mut out.materials[k as usize];
                         mat.params[3] = hero_param;
                         mat.flags |= surface_tag_flags(tag);
@@ -1453,13 +1453,13 @@ pub(crate) fn cook_extras(out: &mut Out, repo: &std::path::Path, js: &JsProps, x
                 return false;
             };
             let map = |k: usize, res: u32, d: &Vec<u8>| match &g.maps[k] {
-                Some((w, h, rgb)) => resample(*w, *h, rgb, 3, res),
+                Some((w, h, rgb)) => resample(*w, *h, rgb, rgb.len() / (w * h), res),
                 None => d.clone(),
             };
             out.layers.push([map(0, ALBEDO_RES, &white), map(1, AUX_RES, &flat_n), map(2, AUX_RES, &flat_orm)]);
             out.sources.push(format!("{label}: {} (sha256 {})", prop.path, &prop.sha256[..12]));
             let layer = out.layers.len() as i32 - 1;
-            let m = glb_mat(out.materials, layer);
+            let m = glb_mat(out.materials, layer, g.pom_m);
             let (mut mn, mut mx) = ([f32::MAX; 3], [f32::MIN; 3]);
             for p in &g.positions {
                 for a in 0..3 {
@@ -1508,7 +1508,7 @@ pub(crate) fn cook_extras(out: &mut Out, repo: &std::path::Path, js: &JsProps, x
                 return;
             };
             let map = |k: usize, res: u32, d: &Vec<u8>| match &g.maps[k] {
-                Some((w, h, rgb)) => resample(*w, *h, rgb, 3, res),
+                Some((w, h, rgb)) => resample(*w, *h, rgb, rgb.len() / (w * h), res),
                 None => d.clone(),
             };
             out.layers.push([map(0, ALBEDO_RES, &white), map(1, AUX_RES, &flat_n), map(2, AUX_RES, &flat_orm)]);
@@ -1530,7 +1530,7 @@ pub(crate) fn cook_extras(out: &mut Out, repo: &std::path::Path, js: &JsProps, x
             let mut mat_cache: std::collections::HashMap<(u32, u32, bool), u32> = std::collections::HashMap::new();
             let mut mat_for = |tag: u32, wear: u32, is_glow: bool| -> u32 {
                 *mat_cache.entry((tag, wear, is_glow)).or_insert_with(|| {
-                    let k = glb_mat(out.materials, layer);
+                    let k = glb_mat(out.materials, layer, g.pom_m);
                     let mat = &mut out.materials[k as usize];
                     mat.params[3] = hero_param;
                     mat.flags |= surface_tag_flags(tag);
@@ -1623,7 +1623,7 @@ pub(crate) fn cook_extras(out: &mut Out, repo: &std::path::Path, js: &JsProps, x
                     return;
                 };
                 let map = |k: usize, res: u32, d: &Vec<u8>| match &g.maps[k] {
-                    Some((w, h, rgb)) => resample(*w, *h, rgb, 3, res),
+                    Some((w, h, rgb)) => resample(*w, *h, rgb, rgb.len() / (w * h), res),
                     None => d.clone(),
                 };
                 out.layers.push([map(0, ALBEDO_RES, &white), map(1, AUX_RES, &flat_n), map(2, AUX_RES, &flat_orm)]);
@@ -1639,7 +1639,7 @@ pub(crate) fn cook_extras(out: &mut Out, repo: &std::path::Path, js: &JsProps, x
                 let mut mat_cache: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
                 let mut mat_for = |tag: u32| -> u32 {
                     *mat_cache.entry(tag).or_insert_with(|| {
-                        let k = glb_mat(out.materials, layer);
+                        let k = glb_mat(out.materials, layer, g.pom_m);
                         let mat = &mut out.materials[k as usize];
                         mat.params[3] = hero_param;
                         mat.flags |= surface_tag_flags(tag);
@@ -2133,11 +2133,11 @@ fn cook_signal_poles(out: &mut Out, repo: &std::path::Path, sp: &eo_props::signa
                 let flat_orm = flat_layer([255, 255, 0, 255], AUX_RES);
                 let white = flat_layer([255; 4], ALBEDO_RES);
                 let map = |k: usize, res: u32, d: &Vec<u8>| match &g.maps[k] {
-                    Some((w, h, rgb)) => resample(*w, *h, rgb, 3, res),
+                    Some((w, h, rgb)) => resample(*w, *h, rgb, rgb.len() / (w * h), res),
                     None => d.clone(),
                 };
                 out.layers.push([map(0, ALBEDO_RES, &white), map(1, AUX_RES, &flat_n), map(2, AUX_RES, &flat_orm)]);
-                let m = glb_mat(out.materials, out.layers.len() as i32 - 1);
+                let m = glb_mat(out.materials, out.layers.len() as i32 - 1, g.pom_m);
                 atlases.push((albedo, m));
                 m
             }
@@ -2200,11 +2200,11 @@ fn cook_sign_models(out: &mut Out, repo: &std::path::Path, signs: &eo_props::sig
             let flat_orm = flat_layer([255, 255, 0, 255], AUX_RES);
             let white = flat_layer([255; 4], ALBEDO_RES);
             let map = |k: usize, res: u32, d: &Vec<u8>| match &g0.maps[k] {
-                Some((w, h, rgb)) => resample(*w, *h, rgb, 3, res),
+                Some((w, h, rgb)) => resample(*w, *h, rgb, rgb.len() / (w * h), res),
                 None => d.clone(),
             };
             out.layers.push([map(0, ALBEDO_RES, &white), map(1, AUX_RES, &flat_n), map(2, AUX_RES, &flat_orm)]);
-            let m = glb_mat(out.materials, out.layers.len() as i32 - 1);
+            let m = glb_mat(out.materials, out.layers.len() as i32 - 1, g0.pom_m);
             let mut ids = [0u32; 3];
             for (k, g) in glbs.iter().enumerate() {
                 if let Some(&id) = cooked.get(&v.lods[k].sha256) {
@@ -2238,7 +2238,7 @@ fn cook_boats(out: &mut Out, repo: &std::path::Path, bodies: &[eo_props::boats::
                 continue;
             }
         };
-        let m = boat_material(out, &glbs[0].maps, &mut atlases);
+        let m = boat_material(out, &glbs[0].maps, glbs[0].pom_m, &mut atlases);
         let mut ids = [0u32; 3];
         for (k, g) in glbs.iter().enumerate() {
             add_mesh(&mut out.b, m, &g.positions, &g.normals, &g.uvs, &g.indices);
@@ -2255,7 +2255,7 @@ fn cook_boats(out: &mut Out, repo: &std::path::Path, bodies: &[eo_props::boats::
                 continue;
             }
         };
-        let material = if g.maps == glbs[0].maps { m } else { boat_material(out, &g.maps, &mut interior_atlases) };
+        let material = if g.maps == glbs[0].maps && g.pom_m == glbs[0].pom_m { m } else { boat_material(out, &g.maps, g.pom_m, &mut interior_atlases) };
         if let Some(glass) = g.glazing {
             let glass_id = out.materials.len() as u32;
             out.materials.push(glass);
@@ -2302,21 +2302,21 @@ fn read_boat_interior(repo: &std::path::Path, model: &eo_props::data::StreetProp
 type BoatMaps = [Option<(usize, usize, Vec<u8>)>; 3];
 type BoatAtlasKey = [Option<(usize, usize, [u8; 32])>; 3];
 
-fn boat_material(out: &mut Out, maps: &BoatMaps, atlases: &mut Vec<(BoatAtlasKey, u32)>) -> u32 {
+fn boat_material(out: &mut Out, maps: &BoatMaps, pom_m: f32, atlases: &mut Vec<(BoatAtlasKey, u32)>) -> u32 {
     use sha2::Digest;
     // Hulls can share paint colours while differing in polished fittings or relief.
     let key: BoatAtlasKey = maps.each_ref().map(|map| {
         map.as_ref().map(|(w, h, rgb)| (*w, *h, sha2::Sha256::digest(rgb).into()))
     });
-    if let Some((_, material)) = atlases.iter().find(|(other, _)| *other == key) {
+    if let Some((_, material)) = atlases.iter().find(|(other, id)| *other == key && out.materials[*id as usize].thin_absorption == pom_m) {
         return *material;
     }
     let map = |k: usize, res: u32, fallback: [u8; 4]| match &maps[k] {
-        Some((w, h, rgb)) => resample(*w, *h, rgb, 3, res),
+        Some((w, h, rgb)) => resample(*w, *h, rgb, rgb.len() / (w * h), res),
         None => flat_layer(fallback, res),
     };
     out.layers.push([map(0, ALBEDO_RES, [255; 4]), map(1, AUX_RES, [128, 128, 255, 255]), map(2, AUX_RES, [255, 255, 0, 255])]);
-    let material = glb_mat(out.materials, out.layers.len() as i32 - 1);
+    let material = glb_mat(out.materials, out.layers.len() as i32 - 1, pom_m);
     atlases.push((key, material));
     material
 }
@@ -4364,13 +4364,13 @@ mod stand_in_tests {
         };
         let mut atlases = vec![];
         let mut maps = [Some((1, 1, vec![140; 3])), None, None];
-        let paint = boat_material(&mut out, &maps, &mut atlases);
+        let paint = boat_material(&mut out, &maps, 0., &mut atlases);
         maps[2] = Some((1, 1, vec![255, 64, 255]));
-        let polished = boat_material(&mut out, &maps, &mut atlases);
+        let polished = boat_material(&mut out, &maps, 0., &mut atlases);
         assert_ne!(paint, polished);
-        assert_eq!(polished, boat_material(&mut out, &maps, &mut atlases));
+        assert_eq!(polished, boat_material(&mut out, &maps, 0., &mut atlases));
         maps[1] = Some((1, 1, vec![155, 128, 252]));
-        assert_ne!(polished, boat_material(&mut out, &maps, &mut atlases));
+        assert_ne!(polished, boat_material(&mut out, &maps, 0., &mut atlases));
         assert_eq!(out.layers.len(), 3);
         assert_eq!(&out.layers[1][2][..3], &[255, 64, 255]);
         assert_eq!(&out.layers[2][1][..3], &[155, 128, 252]);

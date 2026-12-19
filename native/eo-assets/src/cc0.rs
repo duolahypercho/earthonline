@@ -1066,6 +1066,18 @@ pub fn cook_detail_cached(root: &Path, slot: usize, cache_dir: Option<&Path>) ->
     Ok(s)
 }
 
+fn uv4k_rhm(px: &[u8], with_height: bool) -> [f32; 4] {
+    let height = if with_height { px[3] as f32 / 255. } else { 0.5 };
+    [px[1] as f32 / 255., px[0] as f32 / 255., height, px[2] as f32 / 255.]
+}
+
+#[test]
+fn material_parallax_orm_alpha_is_independent_of_roughness_ao_and_metal() {
+    let texel = [51, 102, 153, 204];
+    assert_eq!(uv4k_rhm(&texel, true), [0.4, 0.2, 0.8, 0.6]);
+    assert_eq!(uv4k_rhm(&texel, false), [0.4, 0.2, 0.5, 0.6]);
+}
+
 /// Cook an arbitrary RGBA8 PBR texture triplet (e.g., 4K `--gas-station` UV0 assets)
 /// into BC7 sRGB albedo, BC5 OpenGL +Y normal, and BC7 RHM (R=rough, G=AO, B=height, A=metal)
 /// mip chains at `material_res()` (4096 by default; 2048 with `--no-cc0-4k`), cached under
@@ -1074,6 +1086,7 @@ pub fn cook_uv4k_cached<F>(
     id: &str,
     digest_tag: &str,
     has_alpha: bool,
+    height_in_orm: bool,
     cache_dir: Option<&Path>,
     load_rgba: F,
 ) -> Result<CookedSet>
@@ -1084,7 +1097,11 @@ where
     let target_res = material_res() as usize;
     let mut h = Sha256::new();
     h.update(COOK_VERSION.as_bytes());
+    let with_height = height_in_orm && !has_alpha;
     h.update(b"uv4k-v1");
+    if with_height {
+        h.update(b"orm-height-v1");
+    }
     h.update((target_res as u32).to_le_bytes());
     if rough_mips() {
         h.update(b"toksvig-v1");
@@ -1115,7 +1132,7 @@ where
         for (i, px) in bytes.chunks_exact(4).enumerate() {
             if remap_orm {
                 // Input ORM is (R=AO, G=Roughness, B=Metalness); CC0 RHM is (R=Rough, G=AO, B=Height, A=Metal).
-                out[i] = [px[1] as f32 / 255.0, px[0] as f32 / 255.0, 0.5, px[2] as f32 / 255.0];
+                out[i] = uv4k_rhm(px, with_height);
             } else if srgb_rgb {
                 out[i] = [lut[px[0] as usize], lut[px[1] as usize], lut[px[2] as usize], px[3] as f32 / 255.0];
             } else {
@@ -1200,6 +1217,7 @@ where
     let rhm = resize_f32(to_f32_rgba(&orm_rgba, false, true), false);
 
     let (mut sum, mut wsum, mut sr, mut sa) = ([0f64; 3], 0f64, 0f64, 0f64);
+    let mut sh = 0f64;
     for (p, r) in alb.iter().zip(&rhm) {
         let a = p[3] as f64;
         for k in 0..3 {
@@ -1207,6 +1225,7 @@ where
         }
         sr += r[0] as f64 * a;
         sa += r[1] as f64 * a;
+        sh += r[2] as f64 * a;
         wsum += a;
     }
     let w = wsum.max(1e-6);
@@ -1230,7 +1249,7 @@ where
         mean_rgb: [(sum[0] / w) as f32, (sum[1] / w) as f32, (sum[2] / w) as f32],
         mean_rough: (sr / w) as f32,
         mean_ao: (sa / w) as f32,
-        mean_height: 0.5,
+        mean_height: (sh / w) as f32,
         size_m: [1.0, 1.0],
         from_cache: false,
         ms: t.elapsed().as_secs_f64() * 1e3,

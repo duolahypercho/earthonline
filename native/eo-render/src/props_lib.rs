@@ -760,7 +760,9 @@ pub(crate) struct Glb {
     pub(crate) normals: Vec<[f32; 3]>,
     pub(crate) uvs: Vec<[f32; 2]>,
     pub(crate) indices: Vec<u32>,
+    // RGB, or RGBA for an explicitly height-bearing ORM atlas.
     pub(crate) maps: [Option<(usize, usize, Vec<u8>)>; 3],
+    pub(crate) pom_m: f32,
     /// (`--luminaires`) the vertex ranges (first, count) of the primitives
     /// whose material emits (a luminaire's `lamp_glass`): the glass its lamp
     /// lights. The loader draws them with the rest unless the cook splits them out.
@@ -890,7 +892,7 @@ pub(crate) fn read_glb(repo: &Path, prop: &eo_props::data::StreetProp) -> Result
     let bytes = eo_assets::glb::read_verified(&path, &asset)?;
     let gltf = gltf::Gltf::from_slice(&bytes).map_err(|e| anyhow!("glTF parse: {e}"))?;
     let blob = gltf.blob.as_deref().ok_or_else(|| anyhow!("GLB without a binary chunk"))?;
-    let mut g = Glb { positions: vec![], normals: vec![], uvs: vec![], indices: vec![], maps: [None, None, None], glow: vec![], glazing: None, parts: vec![] };
+    let mut g = Glb { positions: vec![], normals: vec![], uvs: vec![], indices: vec![], maps: [None, None, None], pom_m: 0., glow: vec![], glazing: None, parts: vec![] };
     let scene = gltf.default_scene().or_else(|| gltf.scenes().next()).ok_or_else(|| anyhow!("no scene"))?;
     let mut stack: Vec<(gltf::Node, glam::Mat4)> = scene.nodes().map(|n| (n, glam::Mat4::IDENTITY)).collect();
     // A v2 file's blended primitives (the shelter's glazing) — and the 4K transit shelter's
@@ -960,8 +962,22 @@ pub(crate) fn read_glb(repo: &Path, prop: &eo_props::data::StreetProp) -> Result
             if let gltf::image::Source::View { view, .. } = t.source().source() {
                 let s = view.offset();
                 let data = &blob[s..s + view.length()];
-                let (w, h, rgb) = eo_assets::jpeg::decode_rgb(data).with_context(|| format!("{}: image {k}", prop.path))?;
-                g.maps[k] = Some((w, h, rgb));
+                if k == 2 && mat.alpha_mode() == gltf::material::AlphaMode::Opaque {
+                    g.pom_m = eo_assets::material_tags::height_depth_m(mat.name().unwrap_or_default());
+                }
+                if data.starts_with(b"\x89PNG") {
+                    let img = eo_assets::park_models::decode_image_bytes(data)?;
+                    let pixels = if k == 2 && g.pom_m > 0. {
+                        img.rgba
+                    } else {
+                        img.rgba.chunks_exact(4).flat_map(|p| [p[0],p[1],p[2]]).collect()
+                    };
+                    g.maps[k] = Some((img.width as usize, img.height as usize, pixels));
+                } else {
+                    let (w, h, rgb) = eo_assets::jpeg::decode_rgb(data).with_context(|| format!("{}: image {k}", prop.path))?;
+                    g.maps[k] = Some((w, h, rgb));
+                    if k == 2 { g.pom_m = 0.; }
+                }
             } else {
                 bail!("{}: external image refused", prop.path);
             }
@@ -1025,8 +1041,10 @@ fn signal_image(repo: &Path, img: &eo_props::signal_models::SignalImage) -> Resu
     Ok(if w == ALBEDO_RES as usize && h == ALBEDO_RES as usize { rgba } else { resample(w, h, &rgba, 4, ALBEDO_RES) })
 }
 
-pub(crate) fn glb_mat(v: &mut Vec<PropMaterial>, layer: i32) -> u32 {
-    v.push(PropMaterial { base: [1.0; 4], emissive: [0.0; 4], params: [1.0, 1.0, 1.0, 0.0], layer, flags: P_TEX | P_GLB_MAPS, rough_flatten: 0.0, thin_absorption: 0.0 });
+pub(crate) fn glb_mat(v: &mut Vec<PropMaterial>, layer: i32, pom_m: f32) -> u32 {
+    // Opaque mapped props do not transmit. Their absorption slot holds
+    // the physical depth of this atlas (zero for a plain RGB map).
+    v.push(PropMaterial { base: [1.0; 4], emissive: [0.0; 4], params: [1.0, 1.0, 1.0, 0.0], layer, flags: P_TEX | P_GLB_MAPS, rough_flatten: 0.0, thin_absorption: pom_m });
     v.len() as u32 - 1
 }
 
@@ -1544,7 +1562,7 @@ impl PropLibrary {
             match read_glb(repo, prop) {
                 Ok(g) => {
                     let map = |k: usize, res: u32, default: &Vec<u8>| match &g.maps[k] {
-                        Some((w, h, rgb)) => resample(*w, *h, rgb, 3, res),
+                        Some((w, h, rgb)) => resample(*w, *h, rgb, rgb.len() / (w * h), res),
                         None => default.clone(),
                     };
                     let white_a = flat_layer([255; 4], ALBEDO_RES);
@@ -1726,7 +1744,7 @@ impl PropLibrary {
         for lod in 0..2 {
             match (&head, lod) {
                 (Some((g, layer)), 0) => {
-                    let m = glb_mat(&mut materials, *layer);
+                    let m = glb_mat(&mut materials, *layer, g.pom_m);
                     let lens_of = |i: u32| if sig_head { LENS_PARTS.iter().position(|n| g.part(n).is_some_and(|(f, c)| i >= f && i < f + c)) } else { None };
                     let base = b.v.len() as u32;
                     for i in 0..g.positions.len() {
@@ -1785,7 +1803,7 @@ impl PropLibrary {
         let (w, h, d) = (num("pedHead", "widthM"), num("pedHead", "heightM"), num("pedHead", "depthM"));
         match (&ped, m_ped_face) {
             (Some((g, layer)), Some(mf)) => {
-                let m = glb_mat(&mut materials, *layer);
+                let m = glb_mat(&mut materials, *layer, g.pom_m);
                 let face = g.part("ped_face");
                 let on_face = |i: u32| face.is_some_and(|(f, c)| i >= f && i < f + c);
                 let (mut fw, mut fh) = (0.0f32, 0.0f32);
@@ -1916,7 +1934,7 @@ impl PropLibrary {
         // Palm: the JS GLBs (palm near, palmFar beyond), unit = 10 m tall.
         {
             let add_glb = |g: &Glb, layer: i32, b: &mut Builder, materials: &mut Vec<PropMaterial>| {
-                let m = glb_mat(materials, layer);
+                let m = glb_mat(materials, layer, g.pom_m);
                 let base = b.v.len() as u32;
                 for i in 0..g.positions.len() {
                     b.vert(g.positions[i], g.normals[i], g.uvs[i], white, m);
@@ -3254,14 +3272,13 @@ fn downsample_hero_rgba(src: &[u8], w: usize, channel: usize) -> Vec<u8> {
                     out[o + 3] = 255;
                 }
                 _ => {
-                    for c in 0..3 {
+                    for c in 0..4 {
                         let sum = src[idx[0] + c] as u32
                             + src[idx[1] + c] as u32
                             + src[idx[2] + c] as u32
                             + src[idx[3] + c] as u32;
                         out[o + c] = ((sum + 2) >> 2) as u8;
                     }
-                    out[o + 3] = 255;
                 }
             }
         }
@@ -3279,6 +3296,9 @@ fn prepare_hero_mip0(map: Option<&(usize, usize, Vec<u8>)>, res: u32, channel: u
         return flat_layer(default_px, res);
     };
     let r = res as usize;
+    if rgb.len() == w * h * 4 {
+        return resample(*w, *h, rgb, 4, res);
+    }
     if *w == r && *h == r {
         let mut out = Vec::with_capacity(r * r * 4);
         for px in rgb.chunks_exact(3) {
@@ -3481,6 +3501,16 @@ mod atlas_tests {
     }
 
     #[test]
+    fn material_parallax_prop_heights_survive_resizing_and_hero_mips() {
+        let rgba: Vec<_> = [0, 100, 140, 240].into_iter().flat_map(|h| [9u8, 80, 4, h]).collect();
+        let mip0 = prepare_hero_mip0(Some(&(2, 2, rgba.clone())), 2, 2);
+        assert_eq!(mip0, rgba);
+        assert_eq!(downsample_hero_rgba(&mip0, 2, 2), [9, 80, 4, 120]);
+        assert_eq!(resample(2, 2, &rgba, 4, 1), [9, 80, 4, 120]);
+        assert_eq!(resample(1, 1, &[9, 80, 4], 3, 1), [9, 80, 4, 255]);
+    }
+
+    #[test]
     fn opaque_material_tags_prop_proxy_reads_orm_without_reclassifying_special_hits() {
         use crate::look::{ShaderFeatures, with_shader_features};
         use crate::rt_scene::{RT_DYN_VTAG_FOLIAGE, RT_DYN_VTAG_GLASS, RT_DYN_VTAG_LAMP_GLOW};
@@ -3488,7 +3518,7 @@ mod atlas_tests {
 
         let mut materials = Vec::new();
         push_mat(&mut materials, [255; 3], 0.4, 0.5, 0, 0);
-        glb_mat(&mut materials, 0);
+        glb_mat(&mut materials, 0, 0.);
         for flags in [P_LAMP_GLOW, crate::authored::F_GLASS, P_LEAF, P_PARK_BOTANICAL, surface_tag_flags(SURFACE_TAG_FOLIAGE)] {
             push_mat(&mut materials, [255; 3], 0.2, 1.0, flags, 0);
         }
@@ -3548,7 +3578,7 @@ mod atlas_tests {
 
         let mut materials = Vec::new();
         for flags in [0, P_LAMP_GLOW, crate::authored::F_GLASS, P_LEAF] {
-            let id = glb_mat(&mut materials, 0);
+            let id = glb_mat(&mut materials, 0, 0.);
             materials[id as usize].flags |= flags;
         }
         let mut albedo = flat_layer([255; 4], ALBEDO_RES);

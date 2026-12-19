@@ -728,6 +728,11 @@ fn cook_model(
                 && (out.materials[local as usize].params[1] < 1. || metallic_map) {
                 out.materials[local as usize].flags |= F_BLEND | F_GLASS;
             }
+            if metallic_map && p.material().alpha_mode() == gltf::material::AlphaMode::Opaque
+                && eo_assets::material_tags::height_depth_m(p.material().name().unwrap_or_default()) > 0.
+            {
+                out.materials[local as usize].flags |= crate::M_HEIGHT;
+            }
             let blend = out.materials[local as usize].flags & F_BLEND != 0;
             // (`--car-materials`) a plate's own coordinates, from its mesh's bounds (before the node's transform).
             let plate = (car_materials && role_of_flags(out.materials[local as usize].flags) == ROLE_PLATE).then(|| {
@@ -743,6 +748,15 @@ fn cook_model(
             } else if private_atlas && p.material().pbr_metallic_roughness().base_color_texture().is_some() {
                 let mat = &mut out.materials[local as usize];
                 mat.layer = crate::library::local_coupe::COUPE_ATLAS;
+                let gltf = p.material();
+                let depth = eo_assets::material_tags::height_depth_m(gltf.name().unwrap_or_default());
+                if depth > 0. && gltf.alpha_mode() == gltf::material::AlphaMode::Opaque
+                    && mat.flags & (F_GLASS | F_BLEND) == 0 && mat.thin_absorption == 0.
+                    && gltf.pbr_metallic_roughness().metallic_roughness_texture().is_some()
+                {
+                    mat.flags |= crate::M_HEIGHT;
+                    mat.thin_absorption = depth;
+                }
                 mat.params[2] = p.material().normal_texture().map_or(1., |t| t.scale());
                 Some(reader.read_tex_coords(0).ok_or_else(|| anyhow!("missing coupe UVs"))?.into_f32())
             } else {

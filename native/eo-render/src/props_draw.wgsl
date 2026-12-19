@@ -2807,6 +2807,25 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
             duy = vec2<f32>(duvy.x, -dly.y * v_scale);
         }
     }
+// sf:MATERIAL_PARALLAX+
+    // Plant transmission and the coverage pass own their original UVs.
+    if ((m.flags & (PR_GLB_MAPS | PR_LEAF | PR_CUT | PR_PARK_BOT | F_GLASS | F_BLEND)) == PR_GLB_MAPS
+        && m.thin_absorption > 0. && m.thin_absorption <= .1) {
+        let eye = frame.cam_pos.xyz - in.world;
+// sf:MATERIAL_PARALLAX&PHOTOREAL+
+        if (pr.extra.w != 0u && m.params.w >= .5) {
+            let hero = min(i32(m.params.w + .5) - 1, i32(pr.extra.w) - 1);
+            uv_s = pom_surface(pr_hero_orm,kit_sampler,hero,3u,uv_s,dux,duy,dpx,dpy,
+                               eye,look.key_dir.xyz,m.thin_absorption,true);
+        } else {
+// sf:MATERIAL_PARALLAX+
+            uv_s = pom_surface(kit_orm,kit_sampler,m.layer,3u,uv_s,dux,duy,dpx,dpy,
+                               eye,look.key_dir.xyz,m.thin_absorption,true);
+// sf:MATERIAL_PARALLAX&PHOTOREAL+
+        }
+// sf:MATERIAL_PARALLAX+
+    }
+// sf:end
     var albedo_tex = vec4<f32>(1.0);
 // sf:MIP_BIAS+
     let gs_pr = taau_grad_scale();

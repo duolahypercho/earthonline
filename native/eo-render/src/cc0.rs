@@ -1201,6 +1201,16 @@ impl LayerInfo {
     }
 }
 
+// For raw scans on the ground, start at the same conservative relief as
+// the wet concrete and forecourt finishes. Kit depths override these values.
+// Missing height is distinct from a genuine flat height channel.
+fn scan_relief_m(id: &str) -> f32 {
+    if ac::Cc0Manifest::get().asset(id).and_then(|a| a.file("height")).is_none() {
+        return 0.0;
+    }
+    if id.contains("asphalt") || id == "road_damaged" { 0.004 } else { 0.003 }
+}
+
 /// The per-layer table (material layers, then decal layers), optionally carrying `--texture-stream` pool slots.
 pub fn layer_table_with_residency(mats: &[LayerInfo], decals: &[LayerInfo], residency: Option<&StreamResidency>) -> Vec<[f32; 4]> {
     let mut v = vec![];
@@ -1622,6 +1632,23 @@ pub fn wgsl_constants(scoring_m: f32) -> String {
         }
     }
     s.push_str(&format!("const CC0_MAT_LAYERS: u32 = {}u;\n", material_layers()));
+    // Derive coverage from this exact layer registry, including optional sets.
+    // Keep the table ABI unchanged so a running game can switch pipelines.
+    if crate::pbr_pipeline::material_parallax() {
+        let mut depths = std::collections::BTreeMap::<u32, Vec<String>>::new();
+        for (kind, i, def) in all_sets() {
+            if kind != ac::SetKind::Material { continue; }
+            let depth = scan_relief_m(def.id);
+            if depth > 0. {
+                depths.entry(depth.to_bits()).or_default().push(i.to_string());
+            }
+        }
+        s.push_str("fn cc0_scan_depth(layer: i32) -> f32 { switch layer {\n");
+        for (bits, layers) in depths {
+            s.push_str(&format!("case {}: {{ return {}; }}\n", layers.join(", "), f32::from_bits(bits)));
+        }
+        s.push_str("default: { return 0.; } } }\n");
+    }
     s.push_str(&format!(
         "const CC0_SLOT_SIDE: i32 = {SLOT_SIDE};\nconst CC0_SLOTS: u32 = {SLOTS}u;\nconst CC0_CELLS: u32 = {}u;\nconst CC0_MAX_DECALS: u32 = {}u;\nconst CC0_TILE_M: f32 = {:.1};\n",
         CELLS,

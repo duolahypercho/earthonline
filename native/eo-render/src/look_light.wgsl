@@ -1886,6 +1886,11 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         key = lk_key_unsh * kv.x;
         lk_sun_vis = kv.x;
 // sf:end
+// sf:MATERIAL_PARALLAX+
+        key *= pom_sun_visibility;
+// sf:MATERIAL_PARALLAX&RT_SHADOWS+
+        lk_key_unsh *= pom_sun_visibility;
+// sf:end
         lk_key_vis = kv.x * kv.y * kv.z; // (`--people-shading`)
 // sf:WEATHER_FX_FLOOR+
         lk_sun_vis_c = lk_key_vis * lm_key_vis * (1.0 - lm_unlit);

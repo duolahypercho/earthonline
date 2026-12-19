@@ -1959,7 +1959,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --rt-emissive-bounce Inject emissive mesh bounce (neon signs, lit windows, streetlamps) into RtScene & DDGI (on with --radiance-cache or --rt-gi unless --no-rt-emissive-bounce)\n\
     --rt-screen-trace    Lumen-style screen-space Hi-Z trace before hardware ray fallback in --rt-gi (on with --rt-gi unless --no-rt-screen-trace)\n\
     --global-patina      Global material-class surface patina, stair wear & grounding citywide (opt-in; off in all presets; --no-global-patina: off)\n\
-    --advanced-pbr       glTF material factors, rough diffuse and multiple-scattering GGX (opt-in, --no-advanced-pbr resets)\n\
+    --advanced-pbr       glTF material factors, rough diffuse, material parallax and multiple-scattering GGX (opt-in, --no-advanced-pbr resets)\n\
     --gltf-materials     Import and shade glTF material extensions (opt-in, --no-gltf-materials resets)\n\
     --rough-diffuse      Oren-Nayar diffuse response under sunlight (opt-in, --no-rough-diffuse resets)\n\
     --ms-ggx             The GGX lobe's multiple-scattering term (Turquin 2019; SU1; opt-in; --no-ms-ggx: off)\n\

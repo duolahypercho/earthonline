@@ -589,6 +589,10 @@ impl Builder {
             let mut key = bytemuck::bytes_of(&m).to_vec();
             key.extend_from_slice(bytemuck::bytes_of(p));
             let mut descriptors = self.lib.gltf_maps.descriptors(maps);
+            let height = if m.flags & (crate::M_HEIGHT | crate::F_GLASS | crate::F_BLEND) == crate::M_HEIGHT && p.optics[1] == 0. {
+                let name = b.material_names.get(i).map(String::as_str).unwrap_or_default();
+                eo_assets::extension_atlas::set_height(&mut descriptors, eo_assets::material_tags::height_depth_m(name))
+            } else { 0 };
             descriptors.extend(p.scatter_row());
             key.extend_from_slice(bytemuck::cast_slice(&descriptors));
             if let Some(&id) = self.mat_ids.get(&key) { return id; }
@@ -596,6 +600,7 @@ impl Builder {
             parent.emissive[3] = -(self.lib.materials.len() as f32 + 1.);
             let mut rows = p.rows();
             rows[1].layer = -1 - descriptors.len() as i32;
+            rows[1].flags = height;
             self.lib.materials.extend(rows.into_iter().chain(descriptors).map(bytemuck::cast::<_, AgentMaterial>));
             let id = self.lib.materials.len() as u32;
             self.lib.materials.push(parent);

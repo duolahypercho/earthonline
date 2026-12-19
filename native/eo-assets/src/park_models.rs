@@ -446,7 +446,7 @@ fn decode_png_rgba(bytes: &[u8]) -> Result<DecodedImage> {
     Ok(DecodedImage { width: info.width, height: info.height, rgba })
 }
 
-fn decode_image_bytes(bytes: &[u8]) -> Result<DecodedImage> {
+pub fn decode_image_bytes(bytes: &[u8]) -> Result<DecodedImage> {
     if bytes.len() >= 8 && &bytes[..8] == b"\x89PNG\r\n\x1a\n" {
         return decode_png_rgba(bytes);
     }
@@ -480,7 +480,7 @@ pub struct ParkAssetMaterial {
     pub albedo: Option<DecodedImage>,
     /// Decoded RGBA8 tangent-space OpenGL (+Y up) normal map.
     pub normal: Option<DecodedImage>,
-    /// Decoded RGBA8 ORM (`[R=AO, G=roughness, B=metalness, A=255]`).
+    /// Decoded RGBA8 ORM (`[R=AO, G=roughness, B=metalness, A=declared height or 255]`).
     /// glTF `roughnessFactor` and `metallicFactor` are folded into G/B so
     /// shaders reading `orm.g` / `orm.b` directly (like `draw.wgsl` `F_UV0_MAPS`)
     /// stay physically accurate for both dielectric and metallic assets.
@@ -878,7 +878,7 @@ fn cook_material(
         None => None,
     };
 
-    // Build ORM [R=AO, G=roughness, B=metalness, A=255], applying glTF factors so
+    // Build ORM [R=AO, G=roughness, B=metalness, A=declared height or 255], applying glTF factors so
     // shaders reading orm.g / orm.b directly match glTF 2.0 semantics.
     let orm = match pbr.metallic_roughness_texture() {
         Some(mr_info) => {
@@ -897,6 +897,7 @@ fn cook_material(
                     let l = u.to_ascii_lowercase();
                     l.contains("_rough") && !l.contains("_arm") && !l.contains("_orm")
                 });
+            let height = alpha_mode == AlphaMode::Opaque && crate::material_tags::height_depth_m(&name) > 0.;
             let px = (img.width * img.height) as usize;
             let occ_matched = separate_occ.map(|o| {
                 if o.width == img.width && o.height == img.height {
@@ -914,7 +915,9 @@ fn cook_material(
                 }
                 img.rgba[o + 1] = ((img.rgba[o + 1] as f32) * roughness).round().clamp(0.0, 255.0) as u8;
                 img.rgba[o + 2] = ((img.rgba[o + 2] as f32) * metallic).round().clamp(0.0, 255.0) as u8;
-                img.rgba[o + 3] = 255;
+                if !height {
+                    img.rgba[o + 3] = 255;
+                }
             }
             Some(img)
         }

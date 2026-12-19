@@ -379,6 +379,11 @@ impl Cc0Runtime {
                     total += 1;
                 }
                 Uv4kSpec::Glb(s) => {
+                    // A packed height map and an ordinary ORM atlas may share RGB.
+                    let mut s = s;
+                    if eo_assets::material_tags::height_depth_m(&s.material_key) > 0. {
+                        s.content_digest.push_str("|height");
+                    }
                     if let Some(&idx) = glb_groups.get(&s.content_digest) {
                         if let CookItem::Uv4kGlbGroup { layers, .. } = &mut items[idx] {
                             if !layers.contains(&layer) {
@@ -456,6 +461,7 @@ impl Cc0Runtime {
                                     &spec.material_key,
                                     &spec.digest_tag(),
                                     spec.has_alpha,
+                                    eo_assets::material_tags::height_depth_m(&spec.material_key) > 0.,
                                     cache.as_deref(),
                                     || {
                                         let (ar, alb) = decode_uv4k_rgba(&spec.root, &spec.albedo)?;
@@ -488,6 +494,7 @@ impl Cc0Runtime {
                                     &spec.cache_id,
                                     &spec.content_digest,
                                     spec.has_alpha,
+                                    eo_assets::material_tags::height_depth_m(&spec.material_key) > 0.,
                                     cache.as_deref(),
                                     || decode_glb_uv4k_rgba(spec),
                                 )

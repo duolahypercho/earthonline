@@ -9,6 +9,7 @@
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+pub const BIT_MATERIAL_PARALLAX: u32 = 1 << 22;
 pub const BIT_STANDING_WATER: u32 = 1 << 21;
 pub const BIT_WET_OPTICS: u32 = 1 << 20;
 pub const BIT_PUDDLE_SHORE: u32 = 1 << 19;
@@ -36,7 +37,8 @@ pub const BIT_TAG_MATERIALS: u32 = 1 << 17;
 pub const DEFAULT_TEXTURE_POOL_MB: u32 = 768;
 
 /// Every on/off switch owned by this module (paired with its bit for `switch_registry.py`).
-pub const SWITCH_BITS: [(&str, &str, u32); 22] = [
+pub const SWITCH_BITS: [(&str, &str, u32); 23] = [
+    ("--material-parallax", "--no-material-parallax", BIT_MATERIAL_PARALLAX),
     ("--standing-water", "--no-standing-water", BIT_STANDING_WATER),
     ("--wet-optics", "--no-wet-optics", BIT_WET_OPTICS),
     ("--puddle-shore", "--no-puddle-shore", BIT_PUDDLE_SHORE),
@@ -100,7 +102,8 @@ pub const PLAY_DEFAULT_MASK: u32 = BIT_ONE_BRDF
     | BIT_TAG_MATERIALS;
 
 /// Flat switch list accepted by `eo-app` parsers (`main.rs`, `play.rs`, `ui.rs`, `net.rs`).
-pub const SWITCHES: [&str; 44] = [
+pub const SWITCHES: [&str; 46] = [
+    "--material-parallax", "--no-material-parallax",
     "--standing-water", "--no-standing-water",
     "--wet-optics", "--no-wet-optics",
     "--puddle-shore", "--no-puddle-shore",
@@ -176,6 +179,13 @@ pub fn mask_from_args<S: AsRef<str>>(args: &[S]) -> u32 {
     let mut m = 0u32;
     for a in args {
         let s = a.as_ref();
+        // The existing opt-in material group includes relief. A later
+        // individual switch can still toggle it in isolation.
+        match s {
+            "--advanced-pbr" => m |= BIT_MATERIAL_PARALLAX,
+            "--no-advanced-pbr" => m &= !BIT_MATERIAL_PARALLAX,
+            _ => {}
+        }
         for &(on, off, bit) in &SWITCH_BITS {
             if s == on {
                 m |= bit;
@@ -240,6 +250,9 @@ fn has(bit: u32) -> bool {
     (mask() & bit) != 0
 }
 
+pub fn material_parallax() -> bool {
+    crate::lab::toggle_bool("material_parallax", has(BIT_MATERIAL_PARALLAX))
+}
 pub fn standing_water() -> bool { has(BIT_STANDING_WATER) }
 pub fn wet_optics() -> bool { has(BIT_WET_OPTICS) }
 pub fn puddle_shore() -> bool { has(BIT_PUDDLE_SHORE) }
@@ -279,6 +292,7 @@ pub fn report_json() -> serde_json::Value {
         "texture_pool_mb": texture_pool_mb(),
         "far_surface": far_surface(),
         "surface_relief": surface_relief(),
+        "material_parallax": material_parallax(),
         "decals_by_cause": decals_by_cause(),
         "cluster_hzb": cluster_hzb(),
         "screen_cull": screen_cull(),
@@ -291,6 +305,10 @@ pub fn report_json() -> serde_json::Value {
         "tag_materials": tag_materials(),
     })
 }
+
+#[cfg(test)]
+#[path = "parallax_tests.rs"]
+mod parallax_tests;
 
 #[cfg(test)]
 mod tests {
@@ -324,31 +342,58 @@ mod tests {
         assert_eq!(mask(), before);
     }
 
+    fn validate(name: &str, src: &str) {
+        let module = wgpu::naga::front::wgsl::parse_str(src)
+            .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));
+        let info = wgpu::naga::valid::Validator::new(
+            wgpu::naga::valid::ValidationFlags::all(),
+            wgpu::naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        #[cfg(target_os = "macos")]
+        {
+            let opts = wgpu::naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
+            wgpu::naga::back::msl::write_string(
+                &module,
+                &info,
+                &opts,
+                &wgpu::naga::back::msl::PipelineOptions::default(),
+            )
+            .unwrap_or_else(|e| panic!("{name} (msl): {e:?}"));
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = info;
+    }
+
+    #[test]
+    fn material_parallax_draw_paths_validate_in_naga_and_msl() {
+        use crate::look::{self, ShaderFeatures};
+        let opt = mask_from_args(&["--material-parallax"]);
+        assert_eq!(opt, BIT_MATERIAL_PARALLAX);
+        assert_eq!(mask_from_args(&["--material-parallax", "--no-material-parallax"]), 0);
+        assert_eq!(PLAY_DEFAULT_MASK & opt, 0);
+        assert_eq!(mask_from_args(&["--advanced-pbr"]), opt);
+        assert_eq!(mask_from_args(&["--advanced-pbr", "--no-material-parallax"]), 0);
+        assert_eq!(mask_from_args(&["--advanced-pbr", "--no-advanced-pbr"]), 0);
+        for (features, mask) in [
+            (ShaderFeatures::NONE, opt),
+            (ShaderFeatures { pbr: crate::brdf::PbrFeatures(crate::brdf::PbrFeatures::ALL | crate::brdf::PbrFeatures::MAPS), ..ShaderFeatures::ALL }, opt | PLAY_DEFAULT_MASK),
+            (ShaderFeatures::ALL, opt | PLAY_DEFAULT_MASK | BIT_TEXTURE_STREAM),
+        ] {
+            with_mask(mask, || look::with_shader_features(features, || {
+                validate("parallax-city", &look::city_shader_source());
+                for class in [look::CITY_LANDMARK, look::CITY_STREET, look::CITY_GENERAL, look::CITY_SPECIAL, look::CITY_GLASS] {
+                    validate("parallax-split", &look::city_shader_source_class(class));
+                }
+                validate("parallax-props", &crate::props::prop_draw_source());
+                validate("parallax-agents", &crate::agents::compact_agent_source(false, true));
+            }));
+        }
+    }
+
     #[test]
     fn one_brdf_and_scan_colour_validate_in_naga_and_msl() {
-        let validate = |name: &str, src: &str| {
-            let module = wgpu::naga::front::wgsl::parse_str(src)
-                .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));
-            let info = wgpu::naga::valid::Validator::new(
-                wgpu::naga::valid::ValidationFlags::all(),
-                wgpu::naga::valid::Capabilities::all(),
-            )
-            .validate(&module)
-            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
-            #[cfg(target_os = "macos")]
-            {
-                let opts = wgpu::naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
-                wgpu::naga::back::msl::write_string(
-                    &module,
-                    &info,
-                    &opts,
-                    &wgpu::naga::back::msl::PipelineOptions::default(),
-                )
-                .unwrap_or_else(|e| panic!("{name} (msl): {e:?}"));
-            }
-            #[cfg(not(target_os = "macos"))]
-            let _ = info;
-        };
         with_mask(BIT_STANDING_WATER | BIT_WET_OPTICS | BIT_CLEAN_PUDDLES | BIT_PUDDLE_SHORE | BIT_ONE_BRDF, || {
             crate::look::with_shader_features(crate::look::ShaderFeatures::ALL, || {
                 validate("standing-water", &crate::look::city_shader_source_class(crate::look::CITY_STREET));

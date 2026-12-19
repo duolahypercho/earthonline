@@ -60,7 +60,7 @@ const F_UV0_MAPS: u32 = 524288u;
 const F_UV0_EMISSIVE: u32 = 2097152u;
 const F_UV0_SIGN: u32 = 131072u;
 // sf:end
-// sf:PARK_AAA+
+// sf:PARK_AAA|MATERIAL_PARALLAX+
 // (`--park-aaa-assets`) alpha-cutout discard (authored.rs F_ALPHA_MASK); base.a holds alpha_cutoff.
 const F_ALPHA_MASK: u32 = 1048576u;
 // sf:UV0_MAPS+
@@ -1221,7 +1221,8 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
         if (cc0_on(CC0_RUN_STREET)) {
             let layer_id = i32(cls - SC_SURVEY_SCAN);
             let inv = cc0_linv(layer_id);
-            let t = cc0_tap_raw(in.world.xz * inv, dpx_raw.xz * inv, dpy_raw.xz * inv, layer_id);
+            let t = cc0_chart(in.world.xz * inv, dpx_raw.xz * inv, dpy_raw.xz * inv, layer_id,
+                              cc0_scan_view(in.world, dpx_raw, dpy_raw, layer_id));
             let tangent = normalize(vec3<f32>(1.0, -n_geom.x / max(n_geom.y, 0.001), 0.0));
             let bitangent = cross(n_geom, tangent);
             let nz = sqrt(max(1.0 - dot(t.n, t.n), 0.001));
@@ -1305,12 +1306,12 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
     let cc0_concrete = concrete && near_scan && cc0_on(CC0_RUN_STREET);
     if (cc0_concrete) {
         // (a surveyed slab plaza: the walk's concrete, not its style's pavers by its tone)
-        cc0_street_concrete(&f, p, gx, gy, in.world, cls, mean, mean_rough, mean_ao, in.color, in.aux.y >= 0.0 || slab_plaza || palace_hall);
+        cc0_street_concrete(&f, p, gx, gy, in.world, dpx_raw, dpy_raw, cls, mean, mean_rough, mean_ao, in.color, in.aux.y >= 0.0 || slab_plaza || palace_hall);
 // sf:STREET_ASPHALT_4K&ASPHALT_CRACKS+
     } else if (!concrete && near_scan && cc0_on(CC0_RUN_STREET)) {
         // (`--no-street-asphalt-4k` off, the play look's set A loaded) the carriageway's base: the 4K
         // CC0 `asphalt_04` (cc0.wgsl)
-        cc0_street_asphalt_base(&f, p, gx, gy, in.world, mean, mean_rough, mean_ao);
+        cc0_street_asphalt_base(&f, p, gx, gy, in.world, dpx_raw, dpy_raw, mean, mean_rough, mean_ao);
 // sf:end
 // sf:STREET_ASPHALT_4K&ASPHALT_CRACKS&STREET_SCAN_CRACKS+
         // (`--no-street-scan-cracks` off) and the 2K scan's cracks where they lay (its tile, the raw
@@ -1355,7 +1356,7 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
     }
     // cracked asphalt under a slow field, and the tile's street decals (scan stage).
     if (!concrete && near_scan && cc0_on(CC0_RUN_STREET)) {
-        cc0_street_asphalt(&f, p, gx, gy, in.world, select(-1.0, in.aux.y * 6.35, cls == SC_ASPHALT), mean, mean_rough, mean_ao);
+        cc0_street_asphalt(&f, p, gx, gy, in.world, dpx_raw, dpy_raw, select(-1.0, in.aux.y * 6.35, cls == SC_ASPHALT), mean, mean_rough, mean_ao);
     }
     // a structure's deck (kind 11) takes none of the street tile's decals below it.
     if (near_scan && (objects[in.object].kind & 255u) != 11u) {
@@ -3927,6 +3928,8 @@ fn shade(in: VOut) -> vec4<f32> {
         pbr_grain = dpx * scan_dy.y - dpy * scan_dx.y;
 // sf:PBR_MAPS+
         pbr_coordinates(in.ft, scan_dx, scan_dy, dpx, dpy);
+// sf:PBR_MAPS&MATERIAL_PARALLAX+
+        pom_gltf(pbr_record, frame.cam_pos.xyz - in.world, look.key_dir.xyz);
 // sf:PBR_MATERIALS+
         m.emissive.w = f32(-1 - materials[pbr_record - 1u].layer) / 65535.;
     }
@@ -4753,15 +4756,28 @@ fn shade(in: VOut) -> vec4<f32> {
         let uv4k = cc0_mats[in.material * 4u];
         if (cc0_on(CC0_RUN_ON) && uv4k.w > 0.5 && uv4k.x >= 0.0) {
             let l4 = i32(uv4k.x + 0.5);
-            alb = cc0_sample_albedo(in.ft, l4, uv0_dx, uv0_dy);
-            let nxy = cc0_sample_normal(in.ft, l4, uv0_dx, uv0_dy).xy * 2.0 - 1.0;
+            var uv4 = in.ft;
+// sf:MATERIAL_PARALLAX&UV0_MAPS+
+            if (m.params.w < 0. && (m.flags & (F_GLASS | F_BLEND | F_ALPHA_MASK)) == 0u) {
+                uv4 = cc0_relief_uv(in.world,dpx,dpy,uv4,scan_dx,scan_dy,l4,-m.params.w,true);
+            }
+// sf:UV0_MAPS+
+            alb = cc0_sample_albedo(uv4, l4, uv0_dx, uv0_dy);
+            let nxy = cc0_sample_normal(uv4, l4, uv0_dx, uv0_dy).xy * 2.0 - 1.0;
             bump = vec3<f32>(nxy, sqrt(max(1.0 - dot(nxy, nxy), 0.0025)));
-            let rhm = cc0_sample_rhm(in.ft, l4, uv0_dx, uv0_dy);
+            let rhm = cc0_sample_rhm(uv4, l4, uv0_dx, uv0_dy);
             orm = vec4<f32>(rhm.y, rhm.x, rhm.w, 1.0);
         } else {
-            alb = textureSampleGrad(kit_albedo, kit_sampler, in.ft, m.layer, uv0_dx, uv0_dy);
-            orm = textureSampleGrad(kit_orm, kit_sampler, in.ft, m.layer, uv0_dx, uv0_dy);
-            bump = textureSampleGrad(kit_normal, kit_sampler, in.ft, m.layer, uv0_dx, uv0_dy).xyz * 2.0 - 1.0;
+            var uv_base = in.ft;
+// sf:MATERIAL_PARALLAX&UV0_MAPS+
+            if (m.params.w < 0. && (m.flags & (F_GLASS | F_BLEND | F_ALPHA_MASK)) == 0u) {
+                uv_base = pom_surface(kit_orm,kit_sampler,m.layer,3u,in.ft,scan_dx,scan_dy,
+                                      dpx,dpy,frame.cam_pos.xyz-in.world,look.key_dir.xyz,-m.params.w,true);
+            }
+// sf:UV0_MAPS+
+            alb = textureSampleGrad(kit_albedo, kit_sampler, uv_base, m.layer, uv0_dx, uv0_dy);
+            orm = textureSampleGrad(kit_orm, kit_sampler, uv_base, m.layer, uv0_dx, uv0_dy);
+            bump = textureSampleGrad(kit_normal, kit_sampler, uv_base, m.layer, uv0_dx, uv0_dy).xyz * 2.0 - 1.0;
         }
         s.albedo = alb.rgb * m.base.rgb;
         if (max(m.emissive.r, max(m.emissive.g, m.emissive.b)) > 0.001) {
