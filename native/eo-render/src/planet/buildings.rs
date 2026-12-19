@@ -137,6 +137,10 @@ impl Buildings {
             // pass. This producer does not emit transparent Tier A interiors.
             if glass {
                 object.far_index_count = GLASS_PART_MARK;
+            } else {
+                // Always-resident kit groups have no far index span. Signal
+                // metre UV0 in the cut's own facade binding (draw.wgsl).
+                object.far_first_index = u32::MAX;
             }
             self.primitives.push(Primitive {
                 key: Key {

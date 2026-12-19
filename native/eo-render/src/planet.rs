@@ -285,8 +285,20 @@ impl Renderer {
                 bytemuck::cast_slice(&kit.objects),
                 wgpu::BufferUsages::STORAGE,
             );
-            let facade =
-                crate::facade::FacadeGpu::new(d, &ctx.queue, kit.appearances.len() as u32, 0);
+            // Only Kit objects use this binding set. Binding 11 normally
+            // holds Blender weather records. Here it carries two full-precision
+            // metre UVs per vec4, padded at the end by the facade allocator.
+            let uv_bytes = bytemuck::cast_slice(&kit.uv0);
+            let records = uv_bytes
+                .len()
+                .div_ceil(crate::facade::WEATHER_RECORD_BYTES as usize);
+            let facade = crate::facade::FacadeGpu::new(
+                d,
+                &ctx.queue,
+                kit.appearances.len() as u32,
+                records as u32,
+            );
+            ctx.queue.write_buffer(&facade.weather_buf, 0, uv_bytes);
             ctx.queue
                 .write_buffer(&facade.age_buf, 0, bytemuck::cast_slice(&kit.appearances));
             *facade.detail.lock().unwrap() = self.facade.detail.lock().unwrap().clone();

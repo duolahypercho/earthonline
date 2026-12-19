@@ -1868,7 +1868,7 @@ impl Renderer {
                 wgpu::BindGroupLayoutEntry { binding: 9, visibility: fs, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
                 // appearance per LOD group, weathering per Blender building, facade-detail-v1.
                 buf_entry(10, fs, storage(true)),
-                buf_entry(11, fs, storage(true)),
+                buf_entry(11, vf, storage(true)), // regional kit vertices read metre UV0
                 wgpu::BindGroupLayoutEntry {
                     binding: 12,
                     visibility: fs,

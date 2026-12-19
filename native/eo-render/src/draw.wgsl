@@ -34,6 +34,12 @@ struct Object {
     far_index_count: u32,
 };
 
+// The regional kit has no far rung. Its opaque groups carry an explicit
+// UV0 marker and share neither the city's weather records nor glass metadata.
+fn regional_kit_uv(o: Object) -> bool {
+    return (o.kind & 255u) == 5u && o.lod_role == 0u && o.far_first_index == 0xffffffffu;
+}
+
 struct Material {
     base: vec4<f32>,
     emissive: vec4<f32>,
@@ -412,6 +418,11 @@ fn vs(
         // (stage S1) a lettered sign's (u, v) in its text box ride in r and g:
         // through ft their screen derivatives come with the others in `shade`.
         out.ft = color.rg;
+        if (regional_kit_uv(o)) {
+            // Indexed draw's vidx already includes base_vertex.
+            let pair = fa_weather_recs[vidx >> 1u];
+            out.ft = select(pair.xy, pair.zw, (vidx & 1u) != 0u);
+        }
         // an envelope wall's normal carries the storey count in y
         // and the bay count in w (kit.rs `facade_test_mark`); its own y is 0.
         if ((u32(frame.copy_step.y) & 256u) != 0u && o.lod_role == 4u && abs(normal.y) < 0.95) {
@@ -3909,6 +3920,31 @@ fn geom_scanned_triplanar_detail(
 }
 // sf:end
 
+// PCG UV0 is measured in building-local metres. Derive the normal-map
+// basis from the same chart as the colour and ORM, even on a fitted footing.
+// Both the atlas and CC0 flip V at sample time, after this +Y frame is built.
+struct KitChart {
+    supplied: bool,
+    uv: vec2f,
+    dx: vec2f,
+    dy: vec2f,
+    basis: FaFrame,
+};
+
+fn kit_chart(uv: vec2f, dx: vec2f, dy: vec2f, px: vec3f, py: vec3f, n: vec3f) -> KitChart {
+    var basis = fa_frame(n);
+    let det = dx.x * dy.y - dy.x * dx.y;
+    let du = (px * dy.y - py * dx.y) * sign(det);
+    let dv = (py * dx.x - px * dy.x) * sign(det);
+    let tangent = du - basis.n * dot(basis.n, du);
+    if (dot(tangent, tangent) > 1e-24) {
+        basis.t = normalize(tangent);
+        let bitangent = cross(basis.n, basis.t);
+        basis.b = select(bitangent, -bitangent, dot(bitangent, dv) < 0.);
+    }
+    return KitChart(true, uv, dx, dy, basis);
+}
+
 fn shade(in: VOut) -> vec4<f32> {
     var m = materials[in.material];
     let ft_du = vec2<f32>(dpdx(in.ft.x), dpdy(in.ft.x));
@@ -4497,13 +4533,13 @@ fn shade(in: VOut) -> vec4<f32> {
             palace_skin(&s, m, in.material, in.world, n, dpx, dpy, in.aux.y);
             vc_hit = true;
         } else {
-            vc_hit = cc0_surface(&s, m, in.material, in.world, n, dpx, dpy, s.albedo, in.object, true);
+            vc_hit = cc0_surface(&s, m, in.material, in.world, n, dpx, dpy, s.albedo, in.object, true, KitChart());
         }
         if (palace_part) {
             palace_finish(&s, m, in.world, n, dpx, dpy, in.aux.y);
         }
 // sf:PALACE_LAGOON-
-        vc_hit = cc0_surface(&s, m, in.material, in.world, n, dpx, dpy, s.albedo, in.object, true);
+        vc_hit = cc0_surface(&s, m, in.material, in.world, n, dpx, dpy, s.albedo, in.object, true, KitChart());
 // sf:end
         if (!vc_hit && m.rough_flatten <= -70.5 && m.rough_flatten >= -75.5) {
             // Procedural PBR detail fallback when `external/cc0` sets are unavailable:
@@ -4606,7 +4642,11 @@ fn shade(in: VOut) -> vec4<f32> {
 // sf:end
     // a kit finish with a CC0 set draws the scan in place of its bake (the per-building paint, tint and ageing as before).
     // material:kit begin
-    let cc0_done = CITY_CLASS != CITY_GLASS && (m.flags & F_TEXTURED) != 0u && (m.flags & F_GLASS) == 0u && cc0_surface(&s, m, in.material, in.world, n, dpx, dpy, vcol, in.object, false);
+    var chart = KitChart();
+    if (regional_kit_uv(objects[in.object])) {
+        chart = kit_chart(in.ft, scan_dx, scan_dy, dpx, dpy, n);
+    }
+    let cc0_done = CITY_CLASS != CITY_GLASS && (m.flags & F_TEXTURED) != 0u && (m.flags & F_GLASS) == 0u && cc0_surface(&s, m, in.material, in.world, n, dpx, dpy, vcol, in.object, false, chart);
     if (cc0_done) {
 // sf:CONTINUOUS_SURFACES+
     } else if (atlas && fa_curved) {
@@ -4627,11 +4667,17 @@ fn shade(in: VOut) -> vec4<f32> {
         s.n = normalize((fr.t * xy.x + fr.b * xy.y) * m.params.z + fr.n * sqrt(max(0., 1. - dot(xy, xy))));
 // sf:end
     } else if (atlas) {
-        let fr = fa_frame(n);
+        var fr = fa_frame(n);
         let k = m.params.w;
-        let uvm = vec2<f32>(dot(in.world, fr.t), dot(in.world, fr.b));
-        let gxm = vec2<f32>(dot(dpx, fr.t), dot(dpx, fr.b));
-        let gym = vec2<f32>(dot(dpy, fr.t), dot(dpy, fr.b));
+        var uvm = vec2<f32>(dot(in.world, fr.t), dot(in.world, fr.b));
+        var gxm = vec2<f32>(dot(dpx, fr.t), dot(dpx, fr.b));
+        var gym = vec2<f32>(dot(dpy, fr.t), dot(dpy, fr.b));
+        if (chart.supplied) {
+            fr = chart.basis;
+            uvm = chart.uv;
+            gxm = chart.dx;
+            gym = chart.dy;
+        }
         // The kit layer is stored top row first; the JS atlas is uploaded with flipY.
         let fl = vec2<f32>(1.0, -1.0);
         let uva = uvm * k * fl;
