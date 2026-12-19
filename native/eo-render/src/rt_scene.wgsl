@@ -819,6 +819,40 @@ fn rt_vnoise3(p: vec3<f32>) -> f32 {
     return mix(mix(x00, x10, u.y), mix(x01, x11, u.y), u.z);
 }
 
+// sf:TRACE_CUTOUTS+
+// A UV0 mask controls coverage, independently of the colour mip used at
+// a bounce. A ray has no screen derivatives. Sample the authored edge at
+// level zero using the same packed UVs, layer, repeat sampler and cutoff
+// as draw.wgsl. Opaque geometry stays hardware-opaque.
+fn rt_covers(h: RayIntersection) -> bool {
+    if ((h.instance_custom_data & RT_DYN_BIT) != 0u) { return true; }
+    let g = rt_geos[h.instance_custom_data + h.geometry_index];
+    if ((g.kind & RT_UV0_CUTOUT) == 0u) { return true; }
+    let m = rt_fetch_mat(g.material);
+    if (m.layer < 0 || u32(m.layer) >= textureNumLayers(rt_albedo_tex)) { return false; }
+    let at = g.first_index + 3u * h.primitive_index;
+    let a = unpack2x16float(rt_verts[(g.base_vertex + rt_idx[at]) * 5u + 4u]);
+    let b = unpack2x16float(rt_verts[(g.base_vertex + rt_idx[at + 1u]) * 5u + 4u]);
+    let c = unpack2x16float(rt_verts[(g.base_vertex + rt_idx[at + 2u]) * 5u + 4u]);
+    let w = h.barycentrics;
+    let uv = a * (1. - w.x - w.y) + b * w.x + c * w.y;
+    return textureSampleLevel(rt_albedo_tex, rt_albedo_samp, uv, m.layer, 0.).a >= m.base.a;
+}
+
+// Used where force-opaque would incorrectly fill the holes. Dynamic
+// foliage keeps its pass-specific treatment after the traversal.
+fn rt_covered_hit(o: vec3f, d: vec3f, tmin: f32, tmax: f32, flags: u32) -> RayIntersection {
+    var rq: ray_query;
+    rayQueryInitialize(&rq, rt_acc, RayDesc(flags, RT_MASK_SCENE, tmin, tmax, o, d));
+    while (rayQueryProceed(&rq)) {
+        let c = rayQueryGetCandidateIntersection(&rq);
+        if (c.kind == RAY_QUERY_INTERSECTION_TRIANGLE && rt_covers(c)) {
+            rayQueryConfirmIntersection(&rq);
+        }
+    }
+    return rayQueryGetCommittedIntersection(&rq);
+}
+
 // sf:SOURCE_LIGHTING+
 fn rt_leaf_face(custom: u32, geo: u32, tri: u32) -> bool {
     if ((custom & RT_DYN_BIT) == 0u) { return false; }
@@ -842,9 +876,13 @@ fn rt_crown_transmission(p: vec3f) -> f32 {
 fn rt_key_segment(o: vec3f, l: vec3f, tmin: f32, reach: f32, primary: bool) -> vec3f {
     if (reach <= tmin) { return vec3f(1., reach, 0.); }
     var rq: ray_query;
+// sf:SOURCE_LIGHTING&TRACE_CUTOUTS+
+    let first = rt_covered_hit(o, l, tmin, reach, RAY_FLAG_NONE);
+// sf:SOURCE_LIGHTING&!TRACE_CUTOUTS+
     rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, RT_MASK_SCENE, tmin, reach, o, l));
     while (rayQueryProceed(&rq)) {}
     let first = rayQueryGetCommittedIntersection(&rq);
+// sf:SOURCE_LIGHTING+
     if (first.kind != RAY_QUERY_INTERSECTION_TRIANGLE) { return vec3f(1., reach, 0.); }
     if (!rt_leaf_face(first.instance_custom_data, first.geometry_index, first.primitive_index)) {
         return vec3f(0., first.t, 0.);
@@ -855,6 +893,9 @@ fn rt_key_segment(o: vec3f, l: vec3f, tmin: f32, reach: f32, primary: bool) -> v
     while (rayQueryProceed(&rq)) {
         let face = rayQueryGetCandidateIntersection(&rq);
         if (face.kind == RAY_QUERY_INTERSECTION_TRIANGLE) {
+// sf:SOURCE_LIGHTING&TRACE_CUTOUTS+
+            if (!rt_covers(face)) { continue; }
+// sf:SOURCE_LIGHTING+
             if (!rt_leaf_face(face.instance_custom_data, face.geometry_index, face.primitive_index)) {
                 rayQueryConfirmIntersection(&rq);
             } else if (!primary && face.t >= start + 0.14) {
@@ -893,9 +934,13 @@ fn rt_sun_visibility(o: vec3<f32>, l: vec3<f32>, tmin: f32, reach: f32) -> vec2<
         if (cur_t >= reach || vis <= 0.02) {
             break;
         }
+// sf:!SOURCE_LIGHTING&TRACE_CUTOUTS+
+        let h = rt_covered_hit(o, l, cur_t, reach, RAY_FLAG_NONE);
+// sf:!SOURCE_LIGHTING&!TRACE_CUTOUTS+
         rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, RT_MASK_SCENE, cur_t, reach, o, l));
         while (rayQueryProceed(&rq)) {}
         let h = rayQueryGetCommittedIntersection(&rq);
+// sf:!SOURCE_LIGHTING+
         if (h.kind != RAY_QUERY_INTERSECTION_TRIANGLE) {
             break;
         }
@@ -989,9 +1034,13 @@ fn rt_sun_visibility_primary(o: vec3<f32>, l: vec3<f32>, tmin: f32, reach: f32) 
         if (cur_t >= reach) {
             break;
         }
+// sf:!SOURCE_LIGHTING&!RT_LEAF_SHADOWS&TRACE_CUTOUTS+
+        let h = rt_covered_hit(o, l, cur_t, reach, RAY_FLAG_NONE);
+// sf:!SOURCE_LIGHTING&!RT_LEAF_SHADOWS&!TRACE_CUTOUTS+
         rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, RT_MASK_SCENE, cur_t, reach, o, l));
         while (rayQueryProceed(&rq)) {}
         let h = rayQueryGetCommittedIntersection(&rq);
+// sf:!SOURCE_LIGHTING&!RT_LEAF_SHADOWS+
         if (h.kind != RAY_QUERY_INTERSECTION_TRIANGLE) {
             break;
         }
@@ -1032,6 +1081,9 @@ fn rt_sun_visibility_primary(o: vec3<f32>, l: vec3<f32>, tmin: f32, reach: f32) 
             if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE) {
                 continue;
             }
+// sf:RT_LEAF_SHADOWS&TRACE_CUTOUTS+
+            if (!rt_covers(c)) { continue; }
+// sf:RT_LEAF_SHADOWS+
             if ((c.instance_custom_data & (RT_DYN_BIT | RT_LEAF_BIT)) == (RT_DYN_BIT | RT_LEAF_BIT)) {
                 if (c.t >= RT_LEAF_SELF_M && rt_leaf_card_blocks(c.instance_custom_data, c.geometry_index, c.primitive_index, c.barycentrics)) {
                     rayQueryConfirmIntersection(&rq);
@@ -1196,6 +1248,7 @@ struct RtHit {
 // sf:PALACE_LAGOON+
     palace_garden: bool,
 // sf:end
+    // lc:member
 };
 
 // S1 lettered-sign ink palette (matching `draw.wgsl` `SGN_INKS`, linear RGB) for RT sign reflections.
@@ -1328,10 +1381,15 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
 // sf:PHOTOREAL-
     rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_NONE, RT_MASK_SCENE, tmin, tmax, o, d));
     while (rayQueryProceed(&rq)) {
-        // Only non-opaque `RT_DYN_PART_FOLIAGE` dynamic triangles enter here; all static city,
-        // buildings, terrain, cars, people, and tree trunks stay hardware-OPAQUE.
+        // The only candidates are authored cutouts and dynamic foliage.
         let ch = rayQueryGetCandidateIntersection(&rq);
         if (ch.kind == RAY_QUERY_INTERSECTION_TRIANGLE) {
+// sf:!PHOTOREAL&TRACE_CUTOUTS+
+            if ((ch.instance_custom_data & RT_DYN_BIT) == 0u) {
+                if (rt_covers(ch)) { rayQueryConfirmIntersection(&rq); }
+                continue;
+            }
+// sf:PHOTOREAL-
             let cp = o + d * ch.t;
             let n1 = rt_vnoise3(cp * 2.8);
             let n2 = rt_vnoise3(cp * 7.8 + vec3<f32>(17.3, 31.7, 11.1));
@@ -1363,9 +1421,13 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
     // with buildings and sky peeking through instead of a solid smooth olive potato blob.
     // Resolve the first forced-opaque hit before inspecting it. At most four
     // gaps can be skipped, so the fifth traversal always supplies the result.
+// sf:PHOTOREAL&TRACE_CUTOUTS+
+    var h = rt_covered_hit(o, d, tmin, tmax, RAY_FLAG_NONE);
+// sf:PHOTOREAL&!TRACE_CUTOUTS+
     rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, RT_MASK_SCENE, tmin, tmax, o, d));
     while (rayQueryProceed(&rq)) {}
     var h = rayQueryGetCommittedIntersection(&rq);
+// sf:PHOTOREAL+
     for (var step_f = 1u; step_f < 5u; step_f = step_f + 1u) {
         if (h.kind != RAY_QUERY_INTERSECTION_TRIANGLE || (h.instance_custom_data & RT_DYN_BIT) == 0u) {
             break;
@@ -1391,9 +1453,13 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
         if (leaf_den >= 0.44 + 0.34 * edge_f || h.t + 0.48 >= tmax) {
             break;
         }
+// sf:PHOTOREAL&TRACE_CUTOUTS+
+        h = rt_covered_hit(o, d, h.t + 0.48, tmax, RAY_FLAG_NONE);
+// sf:PHOTOREAL&!TRACE_CUTOUTS+
         rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, RT_MASK_SCENE, h.t + 0.48, tmax, o, d));
         while (rayQueryProceed(&rq)) {}
         h = rayQueryGetCommittedIntersection(&rq);
+// sf:PHOTOREAL+
     }
 // sf:end
     var r: RtHit;
@@ -1425,6 +1491,7 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
     }
     r.hit = true;
     r.t = h.t;
+    // lc:owner
     if (h.t < distance_only_before) { return r; }
     let hit_p = o + d * h.t;
     // Dynamic instanced street tree, prop, boat, yard fence, vehicle, or pedestrian (`RT_DYN_BIT` set).
@@ -1603,6 +1670,7 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
     // and bits 21..23 (`RT_HF_NEON_SIGN` / `RT_HF_PERSON` / `RT_HF_BACKFACE`) so static material
     // flags (including `BEDROOM_LIGHT_BIT = 1 << 23`) never collide with `RT_HF_*`.
     let m_hit = rt_fetch_mat(mi);
+    // lc:finish
 // sf:UV0_MAPS+
     // A UV0 hit takes its colour from the map below, after sign decoding.
     let is_uv0 = (m_hit.flags & RT_F_UV0_MAPS) != 0u;
@@ -1807,10 +1875,14 @@ fn rt_local_vis(o: vec3<f32>, l: vec3<f32>, max_t: f32) -> f32 {
 // sf:end
         return 1.0;
     }
+// sf:TRACE_CUTOUTS+
+    let h = rt_covered_hit(o, l, near_t, max_t, RAY_FLAG_TERMINATE_ON_FIRST_HIT);
+// sf:TRACE_CUTOUTS-
     var rq: ray_query;
     rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE, RT_MASK_SCENE, near_t, max_t, o, l));
     while (rayQueryProceed(&rq)) {}
     let h = rayQueryGetCommittedIntersection(&rq);
+// sf:end
     return select(1.0, 0.0, h.kind == RAY_QUERY_INTERSECTION_TRIANGLE);
 }
 
@@ -2391,6 +2463,7 @@ fn rt_hit_light_ex(h: RtHit, o: vec3<f32>, d: vec3<f32>, sky: f32, reach: f32, e
     }
 // sf:end
     let l = look.key_dir.xyz;
+    // lc:before-direct
     let nl_raw = dot(h.n, l);
 // sf:PHOTOREAL-
     let nl = select(max(nl_raw, 0.0), max(nl_raw * 0.58 + 0.42, 0.0), is_foliage);
@@ -2573,6 +2646,7 @@ fn rt_hit_light_ex(h: RtHit, o: vec3<f32>, d: vec3<f32>, sky: f32, reach: f32, e
     // the floor's, the ceiling's and the plaster's further bounces.
     var out = (h.albedo / LK_PI) * e * mb * sun_warm * select(1.0, mix(1.0, 1.95, in_enc), RT_PASS_GI);
 // sf:end
+    // lc:after-direct
 // sf:SURFACE_LIGHTING+
     if (h.metal > 0.) {
         out += local_metal + look.key.xyz * (nl * sun_vis * sun_keep) * rt_metal_brdf(h, -d, l);
@@ -2736,12 +2810,14 @@ fn rt_hit_light_ex(h: RtHit, o: vec3<f32>, d: vec3<f32>, sky: f32, reach: f32, e
 // Backwards-compatible wrappers preserving exact `rt_hit_light` arity across `rt_gi`, `rt_reflect`, and `blend`.
 // sf:RT_REFINE-
 fn rt_hit_light(h: RtHit, o: vec3<f32>, d: vec3<f32>, sky: f32, reach: f32) -> vec3<f32> {
+    // lc:lookup
     return rt_hit_light_ex(h, o, d, sky, reach, !RT_PASS_GI);
 }
 // sf:RT_REFINE+
 // (`--rt-refine`) `emissive_scale`: the share of the hit's own emission (1 for a reflection,
 // 0.55 for the one-sample diffuse light).
 fn rt_hit_light(h: RtHit, o: vec3<f32>, d: vec3<f32>, sky: f32, reach: f32, emissive_scale: f32) -> vec3<f32> {
+    // lc:lookup
     return rt_hit_light_ex(h, o, d, sky, reach, emissive_scale, !RT_PASS_GI && emissive_scale >= 0.99);
 }
 // sf:end

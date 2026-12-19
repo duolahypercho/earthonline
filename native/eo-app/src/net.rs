@@ -147,6 +147,7 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
         eo_assets::street_props_4k::set_from_args(&raw);
         eo_render::front_yard::set_frontage_paths_from_args(&raw);
         eo_street::options::set_real_switchbacks_from_args(&raw);
+        args.lighting_launch.apply_auxiliary(&raw, &args.look);
         eo_render::rt_match::set_from_args(&raw); // (`--rt-scene-match`) before the traced scene or the agents
         Ok((args, o))
     }).and_then(|(mut args, o)| match o.mode {
@@ -164,6 +165,7 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
 /// main.rs's defaults, field by field (`Args` has no Default).
 fn base_args() -> Args {
     Args {
+        lighting_launch: Default::default(),
         game: Default::default(),
         interior_lighting: true,
         house_finishes: false,
@@ -719,6 +721,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             // the map's marks over its cartography (map_pois.rs): on by default, `--no-map-pois` leaves the map as before
             "--map-pois" | "--no-map-pois" | "--map-places" | "--no-map-places" | "--map-rail-lines" | "--no-map-rail-lines" | "--map-station-icons" | "--no-map-station-icons" | "--map-layers" | "--no-map-layers" | "--map-hide-lines" | "--no-map-hide-lines" | "--map-declutter" | "--no-map-declutter" | "--map-walk-time" | "--no-map-walk-time" | "--map-palette" | "--no-map-palette" | "--map-palette-harbor" | "--map-palette-signal" | "--map-palette-glass" => {}
             flag if eo_render::transport::is_switch(flag) => {}
+            s if crate::flags::lumen::recognizes(s) => {}
             s if crate::flags::parse_switch(s).is_some() => {}
             other => anyhow::bail!("--connect: unknown argument {other} (see native/eo-app/src/net.rs)"),
         }
@@ -757,6 +760,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
         a.studio_cars = true;
     }
     crate::flags::resolve_cli(raw, &mut a.look);
+    a.lighting_launch = crate::flags::lumen::Launch::resolve(raw, &mut a.look);
     o.weather_physics = a.look.sky.weather_fx;
     Ok((a, o))
 }

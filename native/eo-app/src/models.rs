@@ -592,6 +592,37 @@ fn collect_interior_shop_lights(
     out
 }
 
+/// Resolve hardware-dependent passes before profiling uploaded materials.
+fn resolve_ray_features(args: &Args, features: &mut eo_render::look::ShaderFeatures, ray_query: bool) {
+    features.rt_gi = args.look.lighting.rt_gi && ray_query;
+    features.rt_reflect = args.look.lighting.rt_reflect && ray_query;
+    features.path_trace = args.look.lighting.path_trace && ray_query;
+    features.pt_restir_di = args.look.lighting.pt_restir_di && args.look.rt_local_lights && ray_query;
+    features.sharc = args.look.lighting.sharc && ray_query;
+    features.restir_gi = args.look.lighting.restir_gi && ray_query;
+    features.pt_specular = args.look.lighting.pt_specular && ray_query;
+    features.pt_reference = args.look.lighting.pt_reference && ray_query;
+    // (`--radiance-cache`) 3-cascade toroidal world-space DDGI cache requires hardware ray queries;
+    // gracefully falls back to screen-space GI + ambient volume / probe grid when unavailable.
+    features.radiance_cache = args.look.radiance_cache && ray_query;
+    // (`--restir-di` / `--megalights`) stochastic many-light ReSTIR DI shadowing requires hardware ray queries;
+    // suppressed when `--pt-restir-di` runs full-BRDF direct local lighting so neither double-counts.
+    features.restir_di = args.look.restir_di && ray_query && !features.pt_restir_di;
+    let compact_cache = features.radiance_cache && !features.rt_gi && !features.path_trace && !features.pt_restir_di;
+    features.cache_precision = (compact_cache && crate::last_switch("cache-precision").unwrap_or(false)) || features.path_trace;
+    features.cache_visibility = compact_cache && crate::last_switch("cache-visibility").unwrap_or(false);
+    // (`--light-field`) the one indirect-light path stands on the traced gather and the world cache
+    // (quality.rs `apply_light_field` asks for both); the path tracer, a reference, takes the
+    // gather's place and keeps its own composite, so the light field is off beside it.
+    features.light_field = args.look.light_field && features.rt_gi && features.radiance_cache && !features.path_trace;
+    // (`--contact-visibility`) live only where its traced pass can be made (eo-render
+    // rt_contact.rs): over a traced scene on a device with ray queries (the play look's traced
+    // reflections make one). Elsewhere off, the frame as before, so the sidecar reports what ran.
+    features.contact_visibility = args.light.effective().has(eo_ui::light_switches::CONTACT_VISIBILITY)
+        && ray_query
+        && (features.rt_gi || features.rt_reflect || features.path_trace || features.radiance_cache || features.glass_rt || features.rt_shadows || features.pt_restir_di || features.restir_di);
+}
+
 pub fn make_renderer(ctx: &GpuContext, world: &mut World, args: &Args, format: wgpu::TextureFormat, debug_ids: bool) -> Result<(Renderer, Bases)> {
     anyhow::ensure!(!world.scene_released, "the static scene's vertices were freed after this world's first renderer");
     // the pipelines this thread makes here built on worker threads; each first use waits
@@ -761,7 +792,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     };
     // The ray scene admits opaque static `ObjectKind::Model` objects in these ranges only.
     // static_cells_ranges subdivides them spatially and enforces its BLAS budgets.
-    let traced_models = traced_static_model_ranges(
+    let mut traced_models = traced_static_model_ranges(
         world.supermarket_handles.map(|h| h.objects),
         world.gas_station_objects,
         world.station_objects,
@@ -770,6 +801,12 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         args.look.dynamic_lighting,
         eo_render::rt_scene::rt_underground(),
     );
+    if features.trace_authored && let Some(lm) = &world.landmarks {
+        // Keep moving landmark parts out of the large, immutable city cells.
+        let spans = lm.lift_parts.iter().map(|(_, first, count)| (*first, *count)).chain(lm.ferry_clock_hands);
+        traced_models.extend(moving_landmark_objects(&world.scene.objects, spans));
+        traced_models = merge_non_empty_ranges(traced_models);
+    }
     eo_render::rt_scene::set_traced_model_ranges(traced_models);
     // other players' ground contact: in an online session that draws it (net.rs, `--no-player-contact`).
     let features = eo_render::look::ShaderFeatures { player_contact: args.player_contact, ..features };
@@ -823,24 +860,16 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     features.daylight_highlights = crate::last_switch("daylight-highlights").unwrap_or(false);
     features.shade_tone = light.has(light_sw::SHADE_TONE);
     features.tree_tone = args.props && args.props2.tree_tone;
-    let profiled;
-    if features.physical_materials {
-        profiled = eo_render::finish::with_profiles(materials, &set.materials.names);
-        materials = &profiled;
-    }
     features.cladding_finish = crate::last_switch("cladding-finish").unwrap_or(false);
     features.skip_cladding_flood = !crate::last_switch("cladding-flood").unwrap_or(true);
     features.continuous_surfaces = crate::last_switch("continuous-surfaces").unwrap_or(false);
     features.far_city |= eo_render::facade::far_city_from_args(); // (`--far-city`: no runtime gate, so only with its switch)
     // (`--rt-gi`, `--rt-reflect`, `--path-trace`, `--realtime-pt`) only on a device with ray queries; otherwise off, the frame as before, and one line saying so.
-    features.rt_gi = args.look.lighting.rt_gi && ctx.ray_query;
-    features.rt_reflect = args.look.lighting.rt_reflect && ctx.ray_query;
-    features.path_trace = args.look.lighting.path_trace && ctx.ray_query;
-    features.pt_restir_di = args.look.lighting.pt_restir_di && args.look.rt_local_lights && ctx.ray_query;
-    features.sharc = args.look.lighting.sharc && ctx.ray_query;
-    features.restir_gi = args.look.lighting.restir_gi && ctx.ray_query;
-    features.pt_specular = args.look.lighting.pt_specular && ctx.ray_query;
-    features.pt_reference = args.look.lighting.pt_reference && ctx.ray_query;
+    resolve_ray_features(args, &mut features, ctx.ray_query);
+    let profiled = set.materials.profiles_for_upload(
+        materials, features, ctx.ray_query, args.msaa, debug_ids,
+    );
+    materials = &profiled;
     if (args.look.lighting.rt_gi
         || args.look.lighting.rt_reflect
         || args.look.lighting.path_trace
@@ -853,28 +882,9 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     {
         eprintln!("rt-gi, rt-reflect, path-trace, realtime-pt: off: {} ({:?}) offers no inline ray queries here (Metal with EXPERIMENTAL_RAY_QUERY only); the rig's ambient light and reflections as before", ctx.info.name, ctx.info.backend);
     }
-    // (`--radiance-cache`) 3-cascade toroidal world-space DDGI cache requires hardware ray queries;
-    // gracefully falls back to screen-space GI + ambient volume / probe grid when unavailable.
-    features.radiance_cache = args.look.radiance_cache && ctx.ray_query;
-    // (`--restir-di` / `--megalights`) stochastic many-light ReSTIR DI shadowing requires hardware ray queries;
-    // suppressed when `--pt-restir-di` runs full-BRDF direct local lighting so neither double-counts.
-    features.restir_di = args.look.restir_di && ctx.ray_query && !features.pt_restir_di;
-    let compact_cache = features.radiance_cache && !features.rt_gi && !features.path_trace && !features.pt_restir_di;
-    features.cache_precision = (compact_cache && crate::last_switch("cache-precision").unwrap_or(false)) || features.path_trace;
-    features.cache_visibility = compact_cache && crate::last_switch("cache-visibility").unwrap_or(false);
-    // (`--light-field`) the one indirect-light path stands on the traced gather and the world cache
-    // (quality.rs `apply_light_field` asks for both); the path tracer, a reference, takes the
-    // gather's place and keeps its own composite, so the light field is off beside it.
-    features.light_field = args.look.light_field && features.rt_gi && features.radiance_cache && !features.path_trace;
     if args.look.light_field && !features.light_field {
         eprintln!("light-field: off: needs inline ray queries, --rt-gi and --radiance-cache, and no --path-trace; the play look's indirect light as before");
     }
-    // (`--contact-visibility`) live only where its traced pass can be made (eo-render
-    // rt_contact.rs): over a traced scene on a device with ray queries (the play look's traced
-    // reflections make one). Elsewhere off, the frame as before, so the sidecar reports what ran.
-    features.contact_visibility = light.has(light_sw::CONTACT_VISIBILITY)
-        && ctx.ray_query
-        && (features.rt_gi || features.rt_reflect || features.path_trace || features.radiance_cache || features.glass_rt || features.rt_shadows || features.pt_restir_di || features.restir_di);
     // (`--night-sky`) the clear night sky from its sources: the natural sky, the moonlight, the
     // street lamps' glow (eo-sky night_sky.rs); set here, before the lamps are placed below, which
     // measure the glow (eo-render sky.rs `set_lamps_with_registered_prefix`).
@@ -2853,6 +2863,32 @@ fn merge_non_empty_ranges(mut raw: Vec<std::ops::Range<usize>>) -> Vec<std::ops:
     merged
 }
 
+/// Landmark construction appends a contiguous vertex range per articulated
+/// part. It may emit several draw chunks, each with a distinct base vertex.
+fn moving_landmark_objects(
+    objects: &[eo_render::scene::GpuObject],
+    spans: impl Iterator<Item = (u32, u32)>,
+) -> Vec<std::ops::Range<usize>> {
+    use eo_render::scene::ObjectKind;
+    let mut ranges: Vec<_> = spans.filter(|&(_, n)| n != 0).map(|(start, n)| start..start + n).collect();
+    if ranges.is_empty() {
+        return Vec::new();
+    }
+    ranges.sort_unstable_by_key(|r| r.start);
+    let mut parts = Vec::new();
+    for (i, o) in objects.iter().enumerate() {
+        if o.object_kind() != ObjectKind::Landmark as u32 && o.object_kind() != ObjectKind::LandmarkNoShadow as u32 {
+            continue;
+        }
+        let Ok(v) = u32::try_from(o.base_vertex) else { continue };
+        let at = ranges.partition_point(|r| r.end <= v);
+        if ranges.get(at).is_some_and(|r| r.contains(&v)) {
+            parts.push(i..i + 1);
+        }
+    }
+    parts
+}
+
 /// Static `ObjectKind::Model` object ranges admitted into `RtScene::static_cells_ranges`.
 /// When `rt_underground` is off, matches `traced_shop_models` byte-for-byte for market, gas station,
 /// subway station, and `--beaver-house`, while always admitting `stucco_house` (`--enterable-houses`
@@ -2893,6 +2929,22 @@ fn traced_static_model_ranges(
 
 #[cfg(test)]
 mod supermarket_light_tests {
+    #[test]
+    fn trace_authored_isolates_every_moving_landmark_chunk_without_spanning_other_draws() {
+        use eo_render::scene::{GpuObject, ObjectKind};
+        let draw = |kind, base| GpuObject::new(kind, [0.; 3], [1.; 3], 0, 3, base);
+        let draws = [
+            draw(ObjectKind::Landmark, 9),
+            draw(ObjectKind::Landmark, 10),
+            draw(ObjectKind::LandmarkNoShadow, 14),
+            draw(ObjectKind::Landmark, 18),
+            draw(ObjectKind::Model, 22),
+            draw(ObjectKind::Landmark, 22),
+        ];
+        let moved = super::moving_landmark_objects(&draws, [(22, 3), (10, 8), (18, 0)].into_iter());
+        assert_eq!(super::merge_non_empty_ranges(moved), [1..3, 5..6]);
+    }
+
     #[test]
     fn dynamic_lighting_registers_only_the_adjacent_shop_models() {
         use super::traced_shop_models as range;

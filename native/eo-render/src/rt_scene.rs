@@ -43,7 +43,7 @@
 //! tracing pass exists and eo-app says so in one line.
 
 use crate::kit::RangeAlloc;
-use crate::scene::{BLEND_BIT, GpuObject, LOD_ALWAYS, LOD_FAR, LOD_KIT_BOX, LOD_LANDMARK_NEAR, LOD_STREET_FAR, Vertex};
+use crate::scene::{BLEND_BIT, GpuObject, LOD_ALWAYS, LOD_AUTHORED_DETAIL, LOD_FAR, LOD_KIT_BOX, LOD_LANDMARK_NEAR, LOD_STREET_FAR, Vertex};
 use glam::{Mat3, Quat, Vec3};
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -60,6 +60,8 @@ pub fn set_wanted(on: bool) {
 }
 
 pub fn wanted() -> bool {
+    #[cfg(all(test, target_os = "macos"))]
+    if TEST_RAY_QUERY.get() { return true; }
     WANTED.load(Ordering::Relaxed)
 }
 
@@ -67,6 +69,8 @@ pub fn wanted() -> bool {
 pub const CELL_M: f32 = 256.0;
 /// (`--supermarket`) The traced models' cell (m): the market's fixtures and goods in 8 m chunks.
 const STATIC_MODEL_CELL_M: f32 = 8.0;
+/// The near index range of LOD_AUTHORED_DETAIL in cull.wgsl, measured from the bounds.
+const AUTHORED_DETAIL_M: f32 = 120.0;
 /// (`--supermarket`) A traced model chunk's caps: geometries and triangles (quick builds).
 const STATIC_MODEL_MAX_GEOMS: usize = 256;
 const STATIC_MODEL_MAX_TRIS: u64 = 180_000;
@@ -198,6 +202,10 @@ pub fn with_rt_emissive_bounce<R>(on: bool, body: impl FnOnce() -> R) -> R {
     body()
 }
 
+pub(crate) fn reflection_bounce(f: crate::look::ShaderFeatures) -> bool {
+    f.dynamic_lighting && f.radiance_cache
+}
+
 /// (`--supermarket`, `--rt-underground`) The initial table's objects that are static hand-built
 /// models to trace (the market's, and when `--rt-underground` is active, the underground subway
 /// station's, gas station's, and playable house's: eo-app sets them before it makes the renderer);
@@ -213,7 +221,8 @@ pub fn set_traced_models(objects: std::ops::Range<usize>) {
 
 /// (`--supermarket`, `--rt-underground`) Set one or more non-overlapping ranges of initial-table
 /// `ObjectKind::Model` objects whose opaque meshes join `RtScene` as `RtKey::StaticModel` chunks
-/// (market, underground subway station, gas station, playable house). Empty ranges are dropped.
+/// (market, underground subway station, gas station, playable house). With `--trace-authored`,
+/// registered moving landmarks use the same chunks. Empty ranges are dropped.
 pub fn set_traced_model_ranges(ranges: Vec<std::ops::Range<usize>>) {
     *TRACED_MODELS.lock().unwrap() = ranges.into_iter().filter(|r| !r.is_empty()).collect();
 }
@@ -261,6 +270,35 @@ struct RtInteriorParams {
     y_active: [f32; 4],
     /// x = night units per candela, y = lamps on (0..1), z = the weather's beam (0..1), w = light count
     light_scale: [f32; 4],
+}
+
+// Publishing an empty set retires the last blocker. This applies to
+// standalone probes and reflections even without authored geometry.
+fn publish_trace_set(rebuild: bool, total: usize, was_live: bool, tracked: bool) -> bool {
+    rebuild && (total != 0 || (was_live && tracked))
+}
+
+// A native Lumen view follows the same power switch as raster and the
+// history source key. Other views keep the launch policy for replay.
+fn interior_scale(
+    live: Option<bool>,
+    launch: bool,
+    source_lighting: bool,
+    transport: Option<crate::sky::SourceTransport>,
+    count: u32,
+) -> [f32; 4] {
+    // rt_interior_k mixes from day gain to x using y. Zeroing y would
+    // restore the day gain on a miss. Never discard the registered count.
+    if live == Some(false) {
+        [0., 1., 1., 0.]
+    } else if source_lighting {
+        // The raster scale already includes weather, schedule and exposure.
+        transport.filter(|_| live.unwrap_or(launch)).map_or([0.; 4], |frame| {
+            [frame.indoor_units_per_cd, 1., frame.sun_transmission, count as f32]
+        })
+    } else {
+        [0.0014, 0., 1., count as f32]
+    }
 }
 
 /// (`--interior-pbr`) The box's rows for the shaders (rt_scene.wgsl, rt_composite.wgsl); None
@@ -840,9 +878,13 @@ pub struct RtGeom {
     pub index_count: u32,
     /// The object's material (the kit palette's first entry for a kit building).
     pub material: u32,
-    /// `ObjectKind` (bits 0-7 of the object's kind).
+    /// `ObjectKind` (bits 0-7) and `UV0_CUTOUT` (31).
     pub kind: u32,
 }
+
+/// Private to the traced geometry table. Leave the shared raster object
+/// bits alone, especially bit 20 of its material (also pane transmittance).
+const UV0_CUTOUT: u32 = 1 << 31;
 
 /// What a BLAS is built from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -865,6 +907,9 @@ pub enum RtKey {
     FarBox(i32, i32),
     /// An authored building's `LOD_FAR` stand-in box by `lod_group` (suppressed where `RtKey::Model` is built).
     FarAuthored(u32),
+    /// (`--trace-authored`) Near opaque details of registered models, separate
+    /// from always-drawn geometry so the detail range can retire independently.
+    AuthoredDetail(u32),
     /// (`--rt-scene-match`) A grade-separated road tile's streamed near level by `lod_group`
     /// (structures.rs, once its upload lands).
     StructureNear(u32),
@@ -873,8 +918,110 @@ pub enum RtKey {
     StructureFar(u32),
 }
 
+impl RtKey {
+    fn within_scene(self, distance: f32, radius: f32) -> bool {
+        distance <= radius && (!matches!(self, Self::AuthoredDetail(_)) || distance <= AUTHORED_DETAIL_M)
+    }
+}
+
+/// Reverse index of the vertices actually read by each authored BLAS. Two
+/// draws can share a base vertex, skip vertices or share a boundary, so the
+/// validation range `base_vertex..base_vertex+vertex_count` isn't sufficient.
+#[derive(Clone, Copy)]
+struct VertexSpan {
+    first: u32,
+    end: u32,
+    max_end: u32,
+    key: RtKey,
+}
+
+#[derive(Default)]
+struct AuthoredMotion {
+    spans: Vec<VertexSpan>,
+    /// Allocated only for vertices written by the host. A stationary faregate
+    /// can receive identical poses every frame, and tint-only writes don't
+    /// change the acceleration structure.
+    last: HashMap<(RtKey, u32), [f32; 3]>,
+}
+
+/// Temporary selection at the initial scene upload. Only keys with
+/// actual reverse-index spans have a motion notification path.
+pub(crate) struct InitialHistory {
+    monitored: HashSet<RtKey>,
+    index: crate::rt_gi::lumen::history::Index,
+}
+
+impl InitialHistory {
+    pub(crate) fn for_key(&self, key: RtKey) -> Option<&crate::rt_gi::lumen::history::Index> {
+        self.monitored.contains(&key).then_some(&self.index)
+    }
+}
+
+impl AuthoredMotion {
+    fn history_sources(&self, objects: &[GpuObject]) -> Option<InitialHistory> {
+        if self.spans.is_empty() { return None; }
+        Some(InitialHistory {
+            monitored: self.spans.iter().map(|s| s.key).collect(),
+            index: crate::rt_gi::lumen::history::Index::new(objects, 0),
+        })
+    }
+
+    fn register(&mut self, cells: &[(RtKey, Vec<RtGeom>, Vec3, Vec3)], indices: &[u32]) {
+        let mut vertices = Vec::new();
+        for &(key, ref geoms, ..) in cells {
+            if !matches!(key, RtKey::StaticModel(_) | RtKey::AuthoredDetail(_)) {
+                continue;
+            }
+            // One chunk's indices at a time. Keep only disjoint runs.
+            vertices.clear();
+            for g in geoms {
+                let first = g.first_index as usize;
+                if let Some(ix) = indices.get(first..first + g.index_count as usize) {
+                    vertices.extend(ix.iter().map(|&i| g.base_vertex + i));
+                }
+            }
+            vertices.sort_unstable();
+            for &v in &vertices {
+                if let Some(s) = self.spans.last_mut()
+                    && s.key == key && v <= s.end
+                {
+                    s.end = s.end.max(v + 1);
+                } else {
+                    self.spans.push(VertexSpan { first: v, end: v + 1, max_end: 0, key });
+                }
+            }
+        }
+        self.spans.sort_unstable_by_key(|s| s.first);
+        let mut max_end = 0;
+        for s in &mut self.spans {
+            max_end = max_end.max(s.end);
+            s.max_end = max_end;
+        }
+    }
+
+    fn edits(&mut self, first: u32, vertices: &[Vertex], mut moved: impl FnMut(RtKey)) {
+        let end = first + vertices.len() as u32;
+        let at = self.spans.partition_point(|s| s.max_end <= first);
+        for span in &self.spans[at..] {
+            if span.first >= end {
+                break;
+            }
+            let mut changed = false;
+            for i in span.first.max(first)..span.end.min(end) {
+                let pos = vertices[(i - first) as usize].pos;
+                changed |= self.last.insert((span.key, i), pos) != Some(pos);
+            }
+            if changed {
+                moved(span.key);
+            }
+        }
+    }
+}
+
 struct Built {
     blas: wgpu::Blas,
+    /// Rebuild before putting this source back into a TLAS.
+    moved: bool,
     table_at: u32,
     table_len: u32,
 }
@@ -888,6 +1035,10 @@ struct Entry {
 }
 
 impl Entry {
+    fn ready(&self) -> bool {
+        self.built.as_ref().is_some_and(|b| !b.moved)
+    }
+
     fn distance(&self, p: Vec3) -> f32 {
         (self.min - p).max(p - self.max).max(Vec3::ZERO).length()
     }
@@ -1056,6 +1207,7 @@ impl SpatialGrid {
 }
 
 struct SceneState {
+    history_owners: Option<Box<crate::rt_gi::lumen::history::Owners>>,
     entries: HashMap<RtKey, Entry>,
     spatial: SpatialGrid,
     /// Keys whose `Entry::built` is `Some(_)` (~50-160 entries vs ~16k total `entries`).
@@ -1063,6 +1215,7 @@ struct SceneState {
     table: RangeAlloc,
     /// The static TLAS instances as last built (key order).
     instances: Vec<RtKey>,
+    lumen_ownership: Option<u64>,
     /// Number of dynamic instances placed in the last TLAS build (slots `instances.len()..`).
     dyn_count: usize,
     /// Dynamic model pool (`(RT_DYN_KIND_*, model_id)` -> uploaded mesh + BLAS).
@@ -1103,6 +1256,8 @@ struct SceneState {
 
 /// The traced scene (made only with a tracing pass on a device with ray queries).
 pub struct RtScene {
+    history_bound: bool,
+    surface_cache: Option<crate::rt_gi::lumen::scene::SurfaceCache>,
     pub config: RtSceneConfig,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -1136,6 +1291,7 @@ pub struct RtScene {
     /// (`--interior-pbr`) rt_scene.wgsl bindings 7 and 8 (made only with its code compiled in).
     interior_bufs: Option<(wgpu::Buffer, wgpu::Buffer)>,
     source_lighting: bool,
+    pub(crate) lumen_attached: bool,
     /// (`--interior-volumes`) rt_scene.wgsl binding 18 (compute-only; `blend-rt` reads Group 1's `lx_interiors`).
     interior_volumes_buf: Option<wgpu::Buffer>,
     tlas: Mutex<wgpu::Tlas>,
@@ -1147,6 +1303,7 @@ pub struct RtScene {
     city_blend_bgl: wgpu::BindGroupLayout,
     city_blend_bg: wgpu::BindGroup,
     state: Mutex<SceneState>,
+    authored_motion: Option<Mutex<AuthoredMotion>>,
     /// (`--rt-scene-match`) the skin pass and its slots, made when the agents attach (`attach_skin`).
     skin: std::sync::OnceLock<crate::rt_match::RtSkinGpu>,
     /// Bytes allocated on the GPU (the tables, means, shore field and dynamic pool; BLASes counted by triangle).
@@ -1176,6 +1333,10 @@ pub(crate) fn selected_scene() -> String {
     let mut source = crate::look::sf_select(&SCENE_WGSL);
     let eb = rt_emissive_bounce();
     source.push_str(&format!("\nconst RT_EMISSIVE_BOUNCE: bool = {eb};\n"));
+    let features = crate::look::shader_features();
+    if features.trace_authored && features.park_aaa {
+        source.push_str(&format!("const RT_UV0_CUTOUT: u32 = {UV0_CUTOUT}u;\n"));
+    }
     if source.contains("fn rt_gilt_finish(") {
         let gc = &eo_landmarks::LandmarksJs::get().surfaces.kinds["gilded-cladding"];
         let n = |key| eo_landmarks::data::num(gc, key);
@@ -1196,7 +1357,14 @@ pub(crate) fn selected_scene() -> String {
 /// common code, the street constants, the scene (rt_scene.wgsl), then `pass`.
 pub fn module_source(pass: &str) -> String {
     // (`--supermarket`, `--interior-pbr`, `--rt-refine`, `--unified-reflect`) their blocks (`// sf:`) with their code compiled in.
-    let pass_sel = crate::look::sf_select(pass);
+    let mut pass_sel = crate::look::sf_select(pass);
+    if pass_sel.contains("/* lrc:visibility */") {
+        pass_sel=pass_sel.replace("/* lrc:visibility */ return false;", r#"
+        let delta=probe-origin;
+        let span=length(delta);
+        if(span<=1e-5){return true;}
+        return !rt_hit_ex(origin,delta/span,1e-5,span,false,span+1.).hit;"#);
+    }
     let rt_pass_gi_fallback = if pass_sel.contains("const RT_PASS_GI") {
         ""
     } else if pass.contains("fn rt_trace(") {
@@ -1209,7 +1377,7 @@ pub fn module_source(pass: &str) -> String {
         crate::look::look_common_source(),
         crate::look::street_constants_wgsl(),
         rt_pass_gi_fallback,
-        selected_scene(),
+        crate::rt_gi::lumen::scene::shader(selected_scene(), &pass_sel),
         pass_sel,
     )
 }
@@ -1336,9 +1504,12 @@ fn static_cells_ranges_opt(objects: &[GpuObject], indices: &[u32], vertex_capaci
     let mut cells: HashMap<(i32, i32), (Vec<RtGeom>, Vec3, Vec3)> = HashMap::new();
     let mut street_far: HashMap<u32, (Vec<RtGeom>, Vec3, Vec3)> = HashMap::new();
     let mut structure_far: HashMap<u32, (Vec<RtGeom>, Vec3, Vec3)> = HashMap::new();
-    let mut model_buckets: BTreeMap<(i32, i32, i32), Vec<(RtGeom, Vec3, Vec3)>> = BTreeMap::new();
+    let trace_authored = !models.is_empty() && crate::look::shader_features().trace_authored;
+    let mut model_buckets: BTreeMap<(bool, i32, i32, i32), Vec<(RtGeom, Vec3, Vec3)>> = BTreeMap::new();
     for (i, o) in objects.iter().enumerate() {
-        let model = models.iter().any(|r| r.contains(&i)) && o.kind & 255 == 4 && o.lod_role == LOD_ALWAYS && o.kind & BLEND_BIT == 0;
+        let detail = trace_authored && o.lod_role == LOD_AUTHORED_DETAIL;
+        let authored = o.object_kind() == 4 || (trace_authored && matches!(o.object_kind(), 9 | 10));
+        let model = authored && (o.lod_role == LOD_ALWAYS || detail) && o.kind & BLEND_BIT == 0 && models.iter().any(|r| r.contains(&i));
         if o.index_count < 3 || o.copy != 0 || !(model || static_object_traced(o)) || o.base_vertex < 0 {
             continue;
         }
@@ -1357,12 +1528,14 @@ fn static_cells_ranges_opt(objects: &[GpuObject], indices: &[u32], vertex_capaci
         let g = RtGeom { base_vertex: base, vertex_count, first_index: o.first_index, index_count: count as u32, material: o.material, kind: o.kind & 255 };
         if model {
             let (mn, mx) = (Vec3::from(o.min), Vec3::from(o.max));
-            let key = if (mx.x - mn.x).max(mx.z - mn.z) > 10.0 {
+            // Keep detail local even on large surfaces. Only the full index
+            // range above enters a chunk, never the alternate coarse shell.
+            let key = if !detail && (mx.x - mn.x).max(mx.z - mn.z) > 10.0 {
                 let c = cell_of(o.min, o.max);
-                (0, c.0, c.1)
+                (false, 0, c.0, c.1)
             } else {
                 let c = (mn + mx) * 0.5;
-                (1, (c.x / STATIC_MODEL_CELL_M).floor() as i32, (c.z / STATIC_MODEL_CELL_M).floor() as i32)
+                (detail, 1, (c.x / STATIC_MODEL_CELL_M).floor() as i32, (c.z / STATIC_MODEL_CELL_M).floor() as i32)
             };
             model_buckets.entry(key).or_default().push((g, mn, mx));
             continue;
@@ -1387,12 +1560,13 @@ fn static_cells_ranges_opt(objects: &[GpuObject], indices: &[u32], vertex_capaci
     out.extend(street_far.into_iter().map(|(grp, (g, mn, mx))| (RtKey::StreetFar(grp), g, mn, mx)));
     out.extend(structure_far.into_iter().map(|(grp, (g, mn, mx))| (RtKey::StructureFar(grp), g, mn, mx)));
     let mut chunk = 0u32;
-    for items in model_buckets.into_values() {
+    for ((detail, ..), items) in model_buckets {
+        let key = |id| if detail { RtKey::AuthoredDetail(id) } else { RtKey::StaticModel(id) };
         let (mut geoms, mut mn, mut mx, mut tris) = (Vec::new(), Vec3::splat(f32::MAX), Vec3::splat(f32::MIN), 0u64);
         for (g, g_min, g_max) in items {
             let g_tris = g.index_count as u64 / 3;
             if !geoms.is_empty() && (geoms.len() >= STATIC_MODEL_MAX_GEOMS || tris + g_tris > STATIC_MODEL_MAX_TRIS) {
-                out.push((RtKey::StaticModel(chunk), std::mem::take(&mut geoms), mn, mx));
+                out.push((key(chunk), std::mem::take(&mut geoms), mn, mx));
                 chunk += 1;
                 (mn, mx, tris) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN), 0);
             }
@@ -1402,7 +1576,7 @@ fn static_cells_ranges_opt(objects: &[GpuObject], indices: &[u32], vertex_capaci
             tris += g_tris;
         }
         if !geoms.is_empty() {
-            out.push((RtKey::StaticModel(chunk), geoms, mn, mx));
+            out.push((key(chunk), geoms, mn, mx));
             chunk += 1;
         }
     }
@@ -1777,7 +1951,13 @@ impl RtScene {
             Some(v) => v.clone(),
             None => make_dummy_2d(device, queue, "rt-cloud-refl-dummy"),
         };
+        let cards_on = crate::rt_gi::lumen::scene::requested(features);
+        if cards_on {
+            layout_entries.push(crate::rt_gi::lumen::scene::SurfaceCache::layout_entry());
+        }
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("rt-scene-bgl"), entries: &layout_entries });
+        let surface_cache = cards_on.then(|| crate::rt_gi::lumen::scene::SurfaceCache::new(device, &bgl));
+        let cache_bytes = surface_cache.as_ref().map_or(0, |c| c.bytes());
         let mut city_blend_entries = layout_entries.clone();
         for entry in &mut city_blend_entries {
             if entry.binding == 5 {
@@ -1810,6 +1990,7 @@ impl RtScene {
             &local_lights_buf,
             &local_count_buf,
             interior_volumes_buf.as_ref(),
+            surface_cache.as_ref(),
         );
         let city_blend_bg = Self::make_bg(
             device,
@@ -1833,6 +2014,7 @@ impl RtScene {
             &local_lights_buf,
             &local_count_buf,
             interior_volumes_buf.as_ref(),
+            surface_cache.as_ref(),
         );
         let int_bytes = interior_bufs.as_ref().map_or(0, |(p, l)| p.size() + l.size())
             + interior_volumes_buf.as_ref().map_or(0, |b| b.size());
@@ -1844,6 +2026,7 @@ impl RtScene {
             index_buf: init.index_buf.clone(),
             material_buf: init.material_buf.clone(),
             look_buf: init.look_buf.clone(),
+            history_bound: false,
             geo_buf,
             layer_mean_buf,
             dyn_buf,
@@ -1862,7 +2045,9 @@ impl RtScene {
             dyn_lights_extractor: Mutex::new(crate::rt_dynamic_lights::RtDynamicLightsExtractor::new()),
             interior_bufs,
             source_lighting: features.source_lighting,
+            lumen_attached: false,
             interior_volumes_buf,
+            surface_cache,
             tlas: Mutex::new(tlas),
             bgl,
             bg,
@@ -1872,8 +2057,10 @@ impl RtScene {
                 entries: HashMap::new(),
                 spatial: SpatialGrid::default(),
                 built_set: HashSet::new(),
+                history_owners: None,
                 table: RangeAlloc::new(TABLE_ENTRIES),
                 instances: vec![],
+                lumen_ownership: crate::radiance_cache::native::active().then_some(0),
                 dyn_count: 0,
                 dyn_models: HashMap::new(),
                 dyn_geo_next: 0,
@@ -1902,8 +2089,9 @@ impl RtScene {
                 interior_params: init_int,
                 interior_light_count: 0,
             }),
+            authored_motion: features.trace_authored.then(Default::default),
             skin: std::sync::OnceLock::new(),
-            bytes: TABLE_ENTRIES as u64 * 16 + layers as u64 * 16 + int_bytes + dyn_buf_bytes + water_field_bytes + std::mem::size_of::<RtWaterParams>() as u64 + 96,
+            bytes: cache_bytes + TABLE_ENTRIES as u64 * 16 + layers as u64 * 16 + int_bytes + dyn_buf_bytes + water_field_bytes + std::mem::size_of::<RtWaterParams>() as u64 + 96,
         }
     }
 
@@ -1930,6 +2118,7 @@ impl RtScene {
         local_lights_buf: &wgpu::Buffer,
         local_count_buf: &wgpu::Buffer,
         interior_volumes_buf: Option<&wgpu::Buffer>,
+        surface_cache: Option<&crate::rt_gi::lumen::scene::SurfaceCache>,
     ) -> wgpu::BindGroup {
         let mut entries = vec![
             wgpu::BindGroupEntry { binding: 0, resource: look_buf.as_entire_binding() },
@@ -1964,6 +2153,9 @@ impl RtScene {
         if let Some(iv_buf) = interior_volumes_buf {
             entries.push(wgpu::BindGroupEntry { binding: 18, resource: iv_buf.as_entire_binding() });
         }
+        if let Some(cache) = surface_cache {
+            entries.push(cache.binding());
+        }
         device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("rt-scene-bg"), layout: bgl, entries: &entries })
     }
 
@@ -1991,6 +2183,7 @@ impl RtScene {
             &self.local_lights_buf,
             &self.local_count_buf,
             self.interior_volumes_buf.as_ref(),
+            self.surface_cache.as_ref(),
         );
         self.city_blend_bg = Self::make_bg(
             &self.device,
@@ -2014,6 +2207,7 @@ impl RtScene {
             &self.local_lights_buf,
             &self.sky_count_buf,
             self.interior_volumes_buf.as_ref(),
+            self.surface_cache.as_ref(),
         );
     }
 
@@ -2570,8 +2764,107 @@ impl RtScene {
         self.sync_people(eye, &snap);
     }
 
+    /// Build once from the initial table, before the host begins submitting
+    /// poses. The lookup owns no copies of the city mesh or its index array.
+    pub(crate) fn register_authored_geometry(
+        &self,
+        cells: &mut [(RtKey, Vec<RtGeom>, Vec3, Vec3)],
+        indices: &[u32],
+        materials: &[crate::authored::GpuMaterial],
+    ) {
+        let Some(motion) = &self.authored_motion else { return };
+        motion.lock().unwrap().register(cells, indices);
+        if crate::look::shader_features().park_aaa {
+            for (_, geoms, ..) in cells {
+                for g in geoms {
+                    if materials.get(g.material as usize).is_some_and(|m| m.uses_uv0_cutout()) {
+                        g.kind |= UV0_CUTOUT;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Match the position edits submitted to the shared vertex buffer.
+    /// Writes to the same BLAS coalesce until its next build. A non-resident
+    /// BLAS will pick up the latest positions when it is built.
+    pub(crate) fn vertices_written(&self, first: u32, vertices: &[Vertex]) {
+        let Some(motion) = &self.authored_motion else { return };
+        let mut changed = Vec::new();
+        motion.lock().unwrap().edits(first, vertices, |key| changed.push(key));
+        if changed.is_empty() {
+            return;
+        }
+        let mut guard = self.state.lock().unwrap();
+        let st = &mut *guard;
+        for key in changed {
+            // Any pose write revokes static identity for this registration,
+            // including motion before a resident BLAS has been allocated.
+            if let Some(owners) = &mut st.history_owners {
+                if let Some(b) = st.entries.get(&key).and_then(|e| e.built.as_ref()) {
+                    owners.release(key, b.table_at, b.table_len);
+                }
+                owners.forget(key);
+            }
+            // Do not reuse a card built from an obsolete vertex span.
+            if let Some(cache) = &self.surface_cache {
+                cache.register(&self.queue, key, None);
+            }
+            let Some(e) = st.entries.get_mut(&key) else { continue };
+            let Some(b) = e.built.as_mut() else { continue };
+            if !b.moved && let Some(changes) = &mut st.static_changes {
+                changes.record(&st.instances, key, e.min, e.max);
+            }
+            b.moved = true;
+        }
+    }
+
     /// Register a BLAS source (replacing one of the same key).
     pub fn add(&self, key: RtKey, geoms: Vec<RtGeom>, min: Vec3, max: Vec3) {
+        self.add_prepared(key, geoms, min, max, None);
+    }
+
+    /// Borrow exactly the BLAS input ranges before an upload relinquishes
+    /// its CPU buffers. No work or retained source when cards are disabled.
+    pub(crate) fn prepare_cards(&self, key: RtKey, geoms: &[RtGeom], min: Vec3, max: Vec3,
+        source: crate::rt_gi::lumen::scene::source::Source<'_>,
+    ) -> Option<Box<crate::rt_gi::lumen::scene::source::Plan>> {
+        self.surface_cache.as_ref()?.prepare(key, geoms, min, max, source)
+    }
+
+    pub(crate) fn bind_history_owners(&mut self, objects: &wgpu::Buffer) {
+        if let Some(owners) = crate::rt_gi::lumen::history::Owners::new(&self.device, &self.queue, objects) {
+            self.state.get_mut().unwrap().history_owners = Some(Box::new(owners));
+            self.history_bound = true;
+            self.bytes += crate::rt_gi::lumen::history::BYTES;
+        }
+    }
+
+    pub(crate) fn history_buffers(&self) -> Option<[wgpu::Buffer; 2]> {
+        Some(self.state.lock().unwrap().history_owners.as_ref()?.buffers())
+    }
+
+    pub(crate) fn initial_history(
+        &mut self,
+        objects: &[GpuObject],
+        buffer: &wgpu::Buffer,
+    ) -> Option<InitialHistory> {
+        // An unmonitored range can never pass the static history proof.
+        let sources = self.authored_motion.as_mut()?.get_mut().unwrap().history_sources(objects)?;
+        self.bind_history_owners(buffer);
+        self.history_bound.then_some(sources)
+    }
+
+    pub(crate) fn add_prepared(&self, key: RtKey, geoms: Vec<RtGeom>, min: Vec3, max: Vec3,
+        plan: Option<Box<crate::rt_gi::lumen::scene::source::Plan>>,
+    ) {
+        self.add_registered(key, geoms, min, max, plan, None);
+    }
+
+    pub(crate) fn add_registered(&self, key: RtKey, geoms: Vec<RtGeom>, min: Vec3, max: Vec3,
+        plan: Option<Box<crate::rt_gi::lumen::scene::source::Plan>>,
+        owner_index: Option<&crate::rt_gi::lumen::history::Index>,
+    ) {
         let geoms: Vec<RtGeom> = geoms.into_iter().filter(|g| g.index_count >= 3 && g.vertex_count > 0).collect();
         if geoms.is_empty() {
             self.remove(key);
@@ -2582,7 +2875,16 @@ impl RtScene {
         if let Some(old) = st.entries.insert(key, Entry { geoms, min, max, triangles, built: None }) {
             Self::retire(&mut st, key, old);
         }
+        if let Some(index) = owner_index {
+            let state = &mut *st;
+            if let Some(owners) = &mut state.history_owners {
+                owners.register(key, &state.entries[&key].geoms, index);
+            }
+        }
         st.spatial.insert(key, min, max);
+        if let Some(cache) = &self.surface_cache {
+            cache.register(&self.queue, key, plan);
+        }
     }
 
     /// Forget a source (its BLAS leaves the TLAS at the next encode).
@@ -2590,12 +2892,21 @@ impl RtScene {
         let mut st = self.state.lock().unwrap();
         if let Some(old) = st.entries.remove(&key) {
             Self::retire(&mut st, key, old);
+            if let Some(cache) = &self.surface_cache {
+                cache.register(&self.queue, key, None);
+            }
         }
     }
 
     fn retire(st: &mut SceneState, key: RtKey, old: Entry) {
         st.spatial.remove(key, old.min, old.max);
         st.built_set.remove(&key);
+        if let Some(owners) = &mut st.history_owners {
+            if let Some(b) = &old.built {
+                owners.release(key, b.table_at, b.table_len);
+            }
+            owners.forget(key);
+        }
         if let Some(b) = old.built {
             // A material swap can reuse both the key and the bounds.
             if let Some(changes) = &mut st.static_changes {
@@ -2641,16 +2952,13 @@ impl RtScene {
         if st.interior_box_gpu.is_none() && st.interior_light_count == 0 {
             return;
         }
-        let next = if self.source_lighting {
-            // Raster has already integrated the lamp schedule, sky, deck and
-            // station exposure. Never apply a second day/night blend at a hit.
-            look.sky.source_transport().filter(|_| look.options.sky.lights).map_or([0.; 4], |frame| {
-                [frame.indoor_units_per_cd, 1., frame.sun_transmission, st.interior_light_count as f32]
-            })
-        } else {
-            // Legacy replay. The old sky terms slot was always empty.
-            [0.0014, 0., 1., st.interior_light_count as f32]
-        };
+        let next = interior_scale(
+            self.lumen_attached.then(|| look.sky.options().lights),
+            look.options.sky.lights,
+            self.source_lighting,
+            self.source_lighting.then(|| look.sky.source_transport()).flatten(),
+            st.interior_light_count,
+        );
         if st.interior_params.light_scale != next {
             st.interior_params.light_scale = next;
             let params = st.interior_params;
@@ -2663,6 +2971,48 @@ impl RtScene {
     pub fn interior_box_gpu(&self) -> Option<[[f32; 4]; 3]> {
         self.interior_bufs.as_ref()?;
         self.state.lock().unwrap().interior_box_gpu
+    }
+
+    pub fn lumen_surface_cache_active(&self) -> bool { self.surface_cache.is_some() }
+
+    /// Region cut or departure from traced coverage. Clear the admitted
+    /// owners immediately, then rebuild from the next submitted native set.
+    pub(crate) fn invalidate_lumen_surface_cache(&self) {
+        if let Some(cache) = &self.surface_cache {
+            cache.invalidate(&self.queue);
+        }
+    }
+
+    pub fn lumen_radiosity_active(&self) -> bool {
+        self.surface_cache.as_ref().is_some_and(|c| c.radiosity_active())
+    }
+
+    // Read scene state before acquiring any radiance-cache lock. The third
+    // value covers skin updates that can move vertices without a new TLAS.
+    pub(crate) fn lumen_generation(&self) -> (bool, (u64, u64, u64)) {
+        let st = self.state.lock().unwrap();
+        let live = st.tlas_live && (!st.instances.is_empty() || st.dyn_count > 0 || st.leaf.as_ref().is_some_and(|l| l.placed > 0));
+        (live, (st.lumen_ownership.unwrap_or(st.stats.tlas_builds), st.stats.tlas_builds,
+            if st.stats.skin_people == 0 { 0 } else { st.frame_seq }))
+    }
+
+    pub fn lumen_surface_cache_frames(&self) -> Option<u64> {
+        self.surface_cache.as_ref().map(|c| c.frames())
+    }
+
+    pub fn lumen_surface_cache_report(&self, data: Option<&[u8]>) -> serde_json::Value {
+        self.surface_cache.as_ref().map_or_else(
+            || serde_json::json!({"bound":false,"frames":null,"counters":null}),
+            |c| c.report(data),
+        )
+    }
+
+    pub fn lumen_surface_cache_stats(&self) -> serde_json::Value {
+        self.surface_cache.as_ref().map_or_else(|| serde_json::json!({"bound":false,"frames":null}), |c| c.stats())
+    }
+
+    pub fn lumen_surface_cache_counters(&self, enc: &mut wgpu::CommandEncoder, out: &wgpu::Buffer, offset: u64) -> bool {
+        self.surface_cache.as_ref().is_some_and(|c| c.copy_counts(enc, out, offset))
     }
 
     pub fn stats(&self) -> RtSceneStats {
@@ -2696,6 +3046,13 @@ impl RtScene {
             && changes.publish(eye, &mut st.water_params)
         {
             self.queue.write_buffer(&self.water_buf, 0, bytemuck::bytes_of(&st.water_params));
+        }
+    }
+
+    /// Capture current card lighting once the consuming GI pass can run.
+    pub(crate) fn refresh_lumen_surface_cache(&self, enc: &mut wgpu::CommandEncoder, ts: crate::lighting::Ts<'_>) {
+        if let Some(cache) = &self.surface_cache {
+            cache.encode(enc, &self.queue, &self.bg, false, ts);
         }
     }
 
@@ -2754,11 +3111,17 @@ impl RtScene {
         let mut want: Vec<(f32, RtKey)> = candidates
             .into_iter()
             .filter_map(|k| {
-                let d = st.entries.get(&k)?.distance(eye);
-                (d <= cfg.scene_radius_m).then_some((d, k))
+                let e = st.entries.get(&k)?;
+                let d = e.distance(eye);
+                // Prefer an edited, resident object to an initial build.
+                // A changed BLAS awaiting budget cannot contribute stale hits.
+                let priority = if e.built.as_ref().is_some_and(|b| b.moved) { -1.0 } else { d };
+                k.within_scene(d, cfg.scene_radius_m).then_some((priority, k))
             })
             .collect();
-        want.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        // Break ties in favor of structural geometry before optional details.
+        let priority_key = |k| (matches!(k, RtKey::AuthoredDetail(_)), k);
+        want.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| priority_key(a.1).cmp(&priority_key(b.1))));
         // 2a. build any unbuilt dynamic model BLASes (shared per-model prop/vehicle meshes, built once).
         let mut budget = budget;
         let mut built_now = 0u64;
@@ -2838,7 +3201,7 @@ impl RtScene {
         let mut new_blas: Vec<(RtKey, wgpu::Blas, Vec<wgpu::BlasTriangleGeometrySizeDescriptor>)> = vec![];
         for (_, k) in &want {
             let e = &st.entries[k];
-            if e.built.is_some() {
+            if e.ready() {
                 continue;
             }
             match *k {
@@ -2863,12 +3226,26 @@ impl RtScene {
             let sizes: Vec<wgpu::BlasTriangleGeometrySizeDescriptor> = e
                 .geoms
                 .iter()
-                .map(|g| wgpu::BlasTriangleGeometrySizeDescriptor { vertex_format: wgpu::VertexFormat::Float32x3, vertex_count: g.vertex_count, index_format: Some(wgpu::IndexFormat::Uint32), index_count: Some(g.index_count), flags: wgpu::AccelerationStructureGeometryFlags::OPAQUE })
+                .map(|g| wgpu::BlasTriangleGeometrySizeDescriptor {
+                    vertex_format: wgpu::VertexFormat::Float32x3, vertex_count: g.vertex_count,
+                    index_format: Some(wgpu::IndexFormat::Uint32), index_count: Some(g.index_count),
+                    flags: if g.kind & UV0_CUTOUT != 0 {
+                        wgpu::AccelerationStructureGeometryFlags::empty()
+                    } else {
+                        wgpu::AccelerationStructureGeometryFlags::OPAQUE
+                    },
+                })
                 .collect();
-            let blas = self.device.create_blas(
-                &wgpu::CreateBlasDescriptor { label: Some("rt-blas"), flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE, update_mode: wgpu::AccelerationStructureUpdateMode::Build },
-                wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: sizes.clone() },
-            );
+            // Positions can change without changing the topology, BLAS
+            // capacity, hit table or primitive IDs. Keep those allocations.
+            let blas = if let Some(b) = &e.built {
+                b.blas.clone()
+            } else {
+                self.device.create_blas(
+                    &wgpu::CreateBlasDescriptor { label: Some("rt-blas"), flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE, update_mode: wgpu::AccelerationStructureUpdateMode::Build },
+                    wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: sizes.clone() },
+                )
+            };
             new_blas.push((*k, blas, sizes));
             if budget == 0 {
                 break;
@@ -2877,6 +3254,10 @@ impl RtScene {
         // the new static BLASes' geometry table entries.
         let mut tables = vec![];
         for (k, _, _) in &new_blas {
+            if let Some(b) = &st.entries[k].built {
+                tables.push(Some((b.table_at, b.table_len)));
+                continue;
+            }
             let geos: Vec<[u32; 4]> = st.entries[k].geoms.iter().map(|g| [g.base_vertex, g.first_index, g.material, g.kind]).collect();
             let n = geos.len() as u32;
             let Some(at) = st.table.alloc(n) else {
@@ -2884,6 +3265,9 @@ impl RtScene {
                 continue;
             };
             self.queue.write_buffer(&self.geo_buf, at as u64 * 16, bytemuck::cast_slice(&geos));
+            if let Some(owners) = &st.history_owners {
+                owners.upload(*k, at, n);
+            }
             tables.push(Some((at, n)));
         }
         // 3. drops: built static BLASes now far away (scan only `built_set`, ~50-160 keys).
@@ -2891,6 +3275,9 @@ impl RtScene {
         for k in far {
             st.built_set.remove(&k);
             if let Some(b) = st.entries.get_mut(&k).and_then(|e| e.built.take()) {
+                if let Some(owners) = &st.history_owners {
+                    owners.release(k, b.table_at, b.table_len);
+                }
                 st.table.free(b.table_at, b.table_len);
                 st.stats.blas_dropped += 1;
             }
@@ -2994,7 +3381,7 @@ impl RtScene {
                 }
             }
         }
-        let is_built = |st: &SceneState, k: &RtKey| st.entries.get(k).is_some_and(|e| e.built.is_some()) || built_keys.contains(k);
+        let is_built = |st: &SceneState, k: &RtKey| st.entries.get(k).is_some_and(Entry::ready) || built_keys.contains(k);
         let mut inst: Vec<RtKey> = want
             .iter()
             .map(|(_, k)| *k)
@@ -3024,7 +3411,8 @@ impl RtScene {
         let leaf_changed = !static_changed && !st.dyn_dirty && dyn_due && st.leaf.as_ref().is_some_and(|leaf| {
             leaf.selected.len() != st.props.len() || st.props.iter().zip(&leaf.selected).any(|(p, &id)| leaf.select_mesh(p, eye) != id)
         });
-        let rebuild = static_changed || (st.dyn_dirty && dyn_due) || leaf_changed;
+        let cache_reentered = self.surface_cache.as_ref().is_some_and(|c| c.awaiting_sync());
+        let rebuild = static_changed || (st.dyn_dirty && dyn_due) || leaf_changed || cache_reentered;
         let mut placed: Vec<DynPlaced> = Vec::new();
         // (`--rt-shadows`) leaf card twins: (model, transform, the placed prop it rides with)
         let mut twins: Vec<(u32, [f32; 12], Option<usize>)> = Vec::new();
@@ -3129,7 +3517,18 @@ impl RtScene {
             }
         }
         let total_inst = inst.len() + placed.len() + skin_n + twins.len();
-        if rebuild && total_inst > 0 {
+        // The last blocker can leave the set. Clear the old slots before
+        // forgetting their count, so a smaller future TLAS cannot revive them.
+        let tracked = self.lumen_attached || self.authored_motion.is_some()
+            || self.surface_cache.is_some() || st.lumen_ownership.is_some();
+        let publish = publish_trace_set(rebuild, total_inst, st.tlas_live, tracked);
+        if publish {
+            // Instance membership and BLAS identity control hard resets. A
+            // dynamic-only TLAS rebuild invokes per-segment checks instead.
+            if st.lumen_ownership.is_some() && (!st.tlas_live || inst != st.instances
+                || inst.iter().any(|key| built_keys.contains(key))) {
+                st.lumen_ownership = st.lumen_ownership.map(|v| v.wrapping_add(1));
+            }
             let mut tlas = self.tlas.lock().unwrap();
             let table_of: HashMap<RtKey, u32> = new_blas.iter().zip(&tables).filter_map(|((k, _, _), t)| t.map(|t| (*k, t.0))).collect();
             let blas_of = |k: &RtKey| -> (&wgpu::Blas, u32) {
@@ -3194,8 +3593,12 @@ impl RtScene {
             for i in total_inst..old_total.max(total_inst) {
                 tlas[i] = None;
             }
-            enc.build_acceleration_structures(entries.iter(), std::iter::once(&*tlas));
-            st.stats.tlas_builds += 1;
+            if total_inst > 0 {
+                enc.build_acceleration_structures(entries.iter(), std::iter::once(&*tlas));
+                st.stats.tlas_builds += 1;
+            } else if n_builds > 0 {
+                enc.build_acceleration_structures(entries.iter(), std::iter::empty());
+            }
             drop(tlas);
         } else if n_builds > 0 {
             enc.build_acceleration_structures(entries.iter(), std::iter::empty());
@@ -3210,7 +3613,7 @@ impl RtScene {
                     if st.tlas_live && let Some(changes) = &mut st.static_changes {
                         changes.record(&inst, k, e.min, e.max);
                     }
-                    e.built = Some(Built { blas, table_at: at, table_len: n });
+                    e.built = Some(Built { blas, moved: false, table_at: at, table_len: n });
                     st.built_set.insert(k);
                 }
             }
@@ -3232,8 +3635,8 @@ impl RtScene {
             }
         }
         st.stats.most_triangles_a_frame = st.stats.most_triangles_a_frame.max(built_now);
-        if rebuild && total_inst > 0 {
-            st.tlas_live = true;
+        if publish {
+            st.tlas_live = total_inst > 0;
             st.dyn_dirty = false;
             st.last_tlas_frame = st.frame_seq;
             let dyn_tris: u64 = placed.iter().map(|p| st.dyn_models[&p.model_key].triangles).sum();
@@ -3254,13 +3657,35 @@ impl RtScene {
             st.stats.street_far_instances = inst.iter().filter(|k| matches!(k, RtKey::StreetFar(_))).count();
             st.stats.skin_people = skin_n;
             st.stats.skin_triangles = skin_tris;
+            if let Some(cache) = &self.surface_cache {
+                use crate::rt_gi::lumen::scene::{Instance, Owner};
+                let static_meshes = inst.iter().enumerate().filter_map(|(slot, key)| {
+                    let e = &st.entries[key];
+                    let custom = e.built.as_ref()?.table_at;
+                    Some(Instance {
+                        slot: slot as u32, custom, min: e.min, max: e.max, owner: Owner::Static(*key),
+                    })
+                });
+                let rigid = placed.iter().enumerate().map(|(i, p)| {
+                    let half = Vec3::splat(p.scale_max * st.dyn_models[&p.model_key].radius);
+                    let center = Vec3::from_array(p.pos);
+                    Instance {
+                        slot: (inst.len() + i) as u32, custom: encode_dyn_custom_data(i as u32),
+                        min: center - half, max: center + half,
+                        owner: Owner::Rigid { kind: p.model_key.0, model: p.model_key.1 },
+                    }
+                });
+                cache.sync(&self.queue, eye, total_inst, skin_n, twins.len(), static_meshes.chain(rigid));
+            }
             st.instances = inst;
             st.dyn_count = placed.len() + skin_n;
+        } else if let Some(cache) = &self.surface_cache {
+            cache.update_camera(&self.queue, eye);
         }
         // still to build: wanted static (not suppressed) + any unbuilt dynamic model BLASes.
         let unbuilt_static = want
             .iter()
-            .filter(|(_, k)| st.entries.get(k).is_some_and(|e| e.built.is_none()))
+            .filter(|(_, k)| st.entries.get(k).is_some_and(|e| !e.ready()))
             .filter(|(_, k)| match *k {
                 RtKey::Kit(_, r) if r == crate::kit::RUNG_NEAR => cfg.kit_near,
                 RtKey::Kit(t, r) if r == crate::kit::RUNG_MID => !(cfg.kit_near && st.entries.get(&RtKey::Kit(t, crate::kit::RUNG_NEAR)).is_some_and(|n| n.built.is_some())),
@@ -3279,10 +3704,67 @@ impl RtScene {
     }
 }
 
+#[cfg(all(test, target_os = "macos"))]
+thread_local! { static TEST_RAY_QUERY: Cell<bool> = const { Cell::new(false) }; }
+
+/// Request hardware ray queries on this test thread only. Other GPU tests
+/// can create devices concurrently without racing a process-wide switch.
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn test_context() -> Option<crate::GpuContext> {
+    TEST_RAY_QUERY.set(true);
+    let ctx = crate::GpuContext::new(wgpu::Instance::default(), None, crate::GpuOptions::default());
+    TEST_RAY_QUERY.set(false);
+    let ctx = match ctx {
+        Ok(ctx) => ctx,
+        Err(e) if e.to_string().starts_with("no GPU adapter:") => {
+            eprintln!("SKIP: {e}");
+            return None;
+        }
+        Err(e) => panic!("Metal ray-query device: {e:#}"),
+    };
+    if !ctx.ray_query {
+        eprintln!("SKIP: adapter {} does not expose ray queries", ctx.info.name);
+        return None;
+    }
+    Some(ctx)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::scene::ObjectKind;
+
+    #[test]
+    fn lumen_trace_set_retires_the_last_instance_only_on_rebuild() {
+        // Off and untracked, never built, static-only, moving and re-entry.
+        assert!(!publish_trace_set(true, 0, true, false));
+        assert!(!publish_trace_set(true, 0, false, true));
+        assert!(!publish_trace_set(false, 0, true, true));
+        assert!(publish_trace_set(true, 0, true, true));
+        assert!(publish_trace_set(true, 1, false, true));
+        assert!(publish_trace_set(true, 1, true, false));
+    }
+
+    #[test]
+    fn lumen_interior_rays_follow_live_power_and_keep_the_registration() {
+        let frame = crate::sky::SourceTransport { indoor_units_per_cd: 0.023, sun_transmission: 0.6 };
+        let scaled = [0.023, 1., 0.6, 17.];
+        let legacy = [0.0014, 0., 1., 17.];
+        let off = [0., 1., 1., 0.];
+        for launch in [true, false] {
+            for source in [true, false] {
+                let active = if source { scaled } else { legacy };
+                for power in [false, true, false, false, true] {
+                    assert_eq!(interior_scale(Some(power), launch, source, Some(frame), 17),
+                               if power { active } else { off });
+                }
+                let replay = if !source || launch { active } else { [0.; 4] };
+                assert_eq!(interior_scale(None, launch, source, Some(frame), 17), replay);
+            }
+        }
+        assert_eq!(interior_scale(Some(false), true, true, None, 17), off);
+        assert_eq!(interior_scale(None, true, true, None, 17), [0.; 4]);
+    }
 
     #[test]
     fn active_static_changes_publish_once() {
@@ -3439,6 +3921,166 @@ mod tests {
         assert!(matches!(cells[0].0, RtKey::StaticModel(0)) && matches!(cells[1].0, RtKey::StaticModel(1)));
         assert_eq!((cells[0].1.len(), cells[1].1.len()), (1, 1));
         assert_eq!(cells[1].1[0].base_vertex, 4);
+    }
+
+    #[test]
+    fn trace_authored_distinguishes_uv0_masks_from_blended_panes_and_glass_transmittance() {
+        use crate::authored::{GpuMaterial, F_ALPHA_MASK, F_BLEND, F_GLASS, F_TEXTURED, F_UV0_MAPS};
+        use crate::look::{ShaderFeatures, with_shader_features};
+        let mats = [
+            F_ALPHA_MASK | F_UV0_MAPS,
+            F_TEXTURED | F_GLASS | (1 << crate::rooms::PANE_TV_SHIFT),
+            F_BLEND | F_GLASS | F_UV0_MAPS,
+            F_UV0_MAPS,
+        ].map(|flags| GpuMaterial { flags, ..GpuMaterial::vertex_colour() });
+        let objs = [0, 1, 2, 3].map(|material| GpuObject {
+            material, ..GpuObject::new(ObjectKind::Model, [0.; 3], [1.; 3], 0, 3, 0)
+        });
+        let admitted = |trace_authored, park_aaa| {
+            with_shader_features(ShaderFeatures { trace_authored, park_aaa, ..ShaderFeatures::NONE }, || {
+                let filtered = crate::rt_static_objects(&objs, &mats);
+                filtered.iter().filter(|o| o.copy == 0).map(|o| o.material).collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(admitted(false, true), [2, 3]);
+        assert_eq!(admitted(true, true), [0, 1, 3]);
+        assert_eq!(admitted(true, false), [1, 3]);
+    }
+
+    #[test]
+    fn trace_authored_cutouts_validate_across_lighting_paths() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        for (source_lighting, photoreal, rt_leaf_shadows) in [(false, false, false), (true, true, false), (true, false, true), (false, true, true)] {
+            let f = ShaderFeatures {
+                trace_authored: true, park_aaa: true, rt_shadows: true, source_lighting, photoreal, rt_leaf_shadows,
+                ..ShaderFeatures::ALL
+            };
+            with_shader_features(f, || {
+                for src in [
+                    crate::rt_contact::shader_source(),
+                    crate::restir_di::shader_source(),
+                    crate::rt_gi::shader_source(),
+                    crate::rt_reflect::shader_source(),
+                    crate::rt_path_trace::shader_source(),
+                ] {
+                    let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                    wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+                        .validate(&module).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn trace_authored_isolates_only_the_registered_lift_from_a_static_cell() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        let lift = GpuObject::new(ObjectKind::Landmark, [0.; 3], [1.; 3], 0, 3, 0);
+        let wall = GpuObject { base_vertex: 3, ..lift };
+        let gather = |trace_authored| {
+            with_shader_features(ShaderFeatures { trace_authored, ..ShaderFeatures::NONE }, || {
+                static_cells(&[lift, wall], &[0, 1, 2], 6, 0..1)
+            })
+        };
+        let off = gather(false);
+        assert_eq!(off.len(), 1);
+        assert_eq!(off[0].1.len(), 2);
+        let on = gather(true);
+        assert_eq!(on.len(), 2);
+        assert_eq!(on[0].0, RtKey::Cell(0, 0));
+        assert_eq!(on[0].1[0].base_vertex, 3);
+        assert_eq!(on[1].0, RtKey::StaticModel(0));
+        assert_eq!(on[1].1[0].base_vertex, 0);
+        assert_eq!(on[1].1[0].kind, ObjectKind::Landmark as u32);
+    }
+
+    #[test]
+    fn lumen_screen_probe_temporal_only_keeps_monitored_static_ranges() {
+        let mut motion = AuthoredMotion::default();
+        let a = RtKey::StaticModel(7);
+        let b = RtKey::AuthoredDetail(9);
+        let streamed = RtKey::Model(7);
+        let outside = RtKey::StaticModel(8);
+        let geom = RtGeom { base_vertex: 10, first_index: 0, index_count: 3, vertex_count: 3, material: 0, kind: ObjectKind::Model as u32 };
+        let cell = |key, first_index| (key, vec![RtGeom {first_index, ..geom}], Vec3::ZERO, Vec3::ONE);
+        let cells = [cell(a,0),cell(b,0),cell(streamed,0),cell(outside,3)];
+        let object = GpuObject::new(ObjectKind::Model,[0.;3],[1.;3],0,3,10);
+        assert!(motion.history_sources(&[object]).is_none());
+        motion.register(&cells, &[0,1,2]);
+        let owners = motion.history_sources(&[object]).unwrap();
+        assert!(owners.for_key(a).is_some() && owners.for_key(b).is_some());
+        assert!(owners.for_key(streamed).is_none() && owners.for_key(outside).is_none());
+        let mut notified = HashSet::new();
+        motion.edits(10, &[Vertex { pos: [1.; 3], normal: 0, color: 0 }], |k| { notified.insert(k); });
+        assert_eq!(owners.monitored, notified);
+    }
+
+    #[test]
+    fn trace_authored_vertex_edits_observe_shared_vertices_holes_and_repeated_poses() {
+        let mut motion = AuthoredMotion::default();
+        let (a, b) = (RtKey::StaticModel(0), RtKey::AuthoredDetail(1));
+        let geom = RtGeom { base_vertex: 11, first_index: 0, index_count: 3, vertex_count: 5, material: 0, kind: ObjectKind::Model as u32 };
+        let cells = [
+            (a, vec![geom], Vec3::ZERO, Vec3::ONE),
+            (b, vec![RtGeom { base_vertex: 13, first_index: 3, vertex_count: 3, ..geom }], Vec3::ZERO, Vec3::ONE),
+        ];
+        // a uses 11,13,15. b uses 13,14,15. 12 belongs to neither.
+        motion.register(&cells, &[4, 0, 2, 1, 2, 0]);
+        let v = Vertex { pos: [0.; 3], normal: 0, color: 0 };
+        let mut changed = |first, uploads: &[Vertex]| {
+            let mut keys = Vec::new();
+            motion.edits(first, uploads, |k| keys.push(k));
+            keys.sort();
+            keys.dedup();
+            keys
+        };
+        assert!(changed(12, &[v]).is_empty());
+        assert_eq!(changed(11, &[v, v]), [a]);
+        assert_eq!(changed(13, &[v, v]), [a, b]);
+        assert!(changed(13, &[Vertex { color: 20, normal: 9, ..v }]).is_empty());
+        assert_eq!(changed(14, &[Vertex { pos: [0., 0., 1.], ..v }]), [b]);
+        assert_eq!(changed(15, &[v, v]), [a, b]);
+        assert_eq!(changed(11, &[v; 5]), [b]);
+        assert!(changed(11, &[v; 5]).is_empty());
+    }
+
+    #[test]
+    fn trace_authored_includes_only_registered_opaque_near_ranges() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+
+        let mut detail = GpuObject::new(ObjectKind::Model, [0.; 3], [1.; 3], 0, 6, 0);
+        detail.lod_role = LOD_AUTHORED_DETAIL;
+        detail.far_first_index = 6;
+        detail.far_index_count = 3;
+        let objects = [
+            GpuObject { lod_role: LOD_ALWAYS, base_vertex: 4, ..detail },
+            detail,
+            GpuObject { far_index_count: 0, base_vertex: 8, ..detail },
+            GpuObject { kind: detail.kind | BLEND_BIT, ..detail },
+            GpuObject { lod_role: crate::scene::LOD_NEAR, ..detail },
+            GpuObject { copy: 1, ..detail },
+            GpuObject { base_vertex: 12, ..detail }, // outside the registered range
+        ];
+        let gather = |trace_authored| {
+            with_shader_features(ShaderFeatures { trace_authored, ..ShaderFeatures::NONE }, || {
+                static_cells(&objects, &[0, 1, 2, 2, 3, 0, 1, 2, 3], 16, 0..6)
+            })
+        };
+        let off = gather(false);
+        assert_eq!(off.len(), 1);
+        assert_eq!(off[0].1.len(), 1);
+        assert_eq!(off[0].1[0].base_vertex, 4);
+        let on = gather(true);
+        assert_eq!(on.len(), 2);
+        assert_eq!(on[0], off[0]);
+        let ranges: Vec<_> = on[1].1.iter().map(|g| (g.base_vertex, g.first_index, g.index_count)).collect();
+        assert_eq!(ranges, [(0, 0, 6), (8, 0, 6)]);
+
+        // The nearby BLAS leaves the traced set even while resident. A
+        // smaller configured radius still takes precedence.
+        assert!(on[1].0.within_scene(120., 420.));
+        assert!(!on[1].0.within_scene(120.01, 420.));
+        assert!(!on[1].0.within_scene(80., 60.));
+        assert!(on[0].0.within_scene(120.01, 420.));
     }
 
     #[test]

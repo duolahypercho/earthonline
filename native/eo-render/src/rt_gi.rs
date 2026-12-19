@@ -1,6 +1,6 @@
 //! Ray-traced one-bounce diffuse light (`--rt-gi`; opt-in, no tier turns it
 //! on): hardware ray queries (wgpu `EXPERIMENTAL_RAY_QUERY`) against the
-//! static city (rt_scene.rs), half resolution, one ray a texel from the
+//! shared scene (rt_scene.rs), half resolution, one ray a texel from the
 //! G-buffer's normal (rt_composite.rs), accumulated over frames and filtered
 //! (rt_gi.wgsl); rt_composite.rs adds it in place of the rig's indirect
 //! diffuse in the same frame.
@@ -18,9 +18,9 @@
 //! with a single-sample target; eo-app turns the option off with one line
 //! elsewhere.
 //!
-//! What it leaves out: the surfaces the city's opaque pass does not shade
-//! (props, agents, trees, the far layer, glass drawn blended, water) keep the
-//! rig's light; the traced scene has no props, agents, trees or water.
+//! This gather starts on eligible opaque G-buffer receivers. A ray can
+//! still hit a tree, prop or moving proxy that receives its own lighting
+//! in a forward pass.
 
 use crate::lighting;
 use crate::rt_scene::RtScene;
@@ -29,6 +29,22 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 use wgpu::util::DeviceExt;
+
+#[path = "lumen/mod.rs"]
+pub(crate) mod lumen;
+pub use lumen::scene::radiosity::{
+    LUMEN_RADIOSITY_SWITCHES, lumen_radiosity_enabled, set_lumen_radiosity, with_lumen_radiosity,
+};
+pub use lumen::scene::{
+    LUMEN_SURFACE_CACHE_SWITCHES, lumen_surface_cache_enabled, set_lumen_surface_cache,
+    with_lumen_surface_cache,
+};
+pub use lumen::{
+    LUMEN_PROBE_VISIBILITY_SWITCHES, LUMEN_SCREEN_PROBE_SWITCHES, LUMEN_SCREEN_TRACE_SWITCHES,
+    lumen_probe_visibility_enabled, lumen_screen_probes_enabled, lumen_screen_trace_enabled,
+    set_lumen_probe_visibility, set_lumen_screen_probes, set_lumen_screen_trace,
+    with_lumen_probe_visibility, with_lumen_screen_probes, with_lumen_screen_trace,
+};
 
 /// CLI switch enabling Lumen-style Screen-Trace-First + importance guidance + variance-guided denoising in RTGI.
 pub const RT_SCREEN_TRACE_SWITCH: &str = "--rt-screen-trace";
@@ -44,7 +60,7 @@ thread_local! {
     static RT_SCREEN_TRACE_SCOPED: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
-fn process_args() -> &'static [String] {
+pub(crate) fn process_args() -> &'static [String] {
     PROCESS_ARGS.get_or_init(|| std::env::args().collect())
 }
 
@@ -111,6 +127,9 @@ fn strip_screen_trace(src: &str, on: bool) -> String {
     let mut keep = true;
     for line in src.lines() {
         let trimmed = line.trim();
+        if trimmed.starts_with("// lp:") {
+            continue;
+        }
         if trimmed == "// st:SCREEN_TRACE+" {
             keep = on;
             continue;
@@ -211,6 +230,9 @@ struct RtTrace {
 pub struct RtGiStats {
     pub frames: u64,
     pub traced_frames: u64,
+    pub screen_probe_frames: u64,
+    pub probe_visibility_frames: u64,
+    pub screen_trace_frames: u64,
     pub encode_ms_sum: f64,
     pub encode_ms_max: f64,
 }
@@ -219,6 +241,9 @@ impl RtGiStats {
     pub fn json(&self) -> serde_json::Value {
         serde_json::json!({
             "frames": self.frames, "traced_frames": self.traced_frames,
+            "screen_probe_frames": self.screen_probe_frames,
+            "probe_visibility_frames": self.probe_visibility_frames,
+            "screen_trace_frames": self.screen_trace_frames,
             "encode_cpu_ms_mean": if self.frames > 0 { self.encode_ms_sum / self.frames as f64 } else { 0.0 },
             "encode_cpu_ms_max": self.encode_ms_max,
         })
@@ -231,6 +256,7 @@ struct Cam {
     eye: Vec3,
     fwd: Vec3,
     prev_half: Option<(u32, u32)>,
+    proof_epoch: Option<((u64, u64, u64), [u64; 2])>,
 }
 
 /// Snapshot of the global lighting state used to detect sharp time-of-day or
@@ -301,12 +327,19 @@ struct Targets {
     gi_view: wgpu::TextureView,
     z_view: wgpu::TextureView,
     trace: [wgpu::BindGroup; 2],
+    probes: Option<Box<lumen::Targets>>,
     temporal: [wgpu::BindGroup; 2],
     atrous: [Vec<wgpu::BindGroup>; 2],
     bytes: u64,
 }
 
-type FrameBgKey = (wgpu::Texture, wgpu::Texture, Option<wgpu::Texture>, Option<wgpu::Texture>);
+type FrameBgKey = (
+    wgpu::Texture,
+    wgpu::Texture,
+    Option<wgpu::Texture>,
+    Option<wgpu::Texture>,
+    Option<[wgpu::TextureView; 3]>,
+);
 
 struct State {
     frame: u32,
@@ -319,12 +352,24 @@ struct State {
     /// Active DRS sub-rectangle inside the full-size targets (`None` when DRS is off).
     active_size: Option<(u32, u32)>,
     stats: RtGiStats,
+    // Capture and availability at the most recently submitted guarded pass.
+    last_history: Option<(bool, bool)>,
+}
+
+impl State {
+    fn invalidate(&mut self) {
+        self.frame = 0;
+        self.made = None;
+        self.temporal_resp = TemporalResponsiveness::default();
+        self.last_history = None;
+    }
 }
 
 /// The pass (made only with the option and a device with ray queries).
 pub struct RtGi {
     pub config: RtGiConfig,
     has_radiance_cache: bool,
+    native_cache: bool,
     pub screen_trace: bool,
     pub(crate) directional: bool,
     device: wgpu::Device,
@@ -336,7 +381,11 @@ pub struct RtGi {
     bgl_temporal: wgpu::BindGroupLayout,
     bgl_atrous: wgpu::BindGroupLayout,
     trace: wgpu::ComputePipeline,
+    probes: Option<Box<lumen::Pass>>,
+    probe_visibility: bool,
+    screen_fallback: Option<lumen::screen::Frame>,
     temporal: wgpu::ComputePipeline,
+    history: Option<[wgpu::Buffer; 2]>,
     atrous: wgpu::ComputePipeline,
     state: Mutex<State>,
     /// Bytes allocated on the GPU (uniforms; the targets are `target_bytes`).
@@ -345,9 +394,26 @@ pub struct RtGi {
 
 /// The trace's shader source (compiled with ray queries).
 pub fn shader_source() -> String {
+    assemble(crate::wgsl!("rt_gi.wgsl"), true, None)
+}
+
+pub(crate) fn lumen_source(trace: bool, inspect: bool) -> String {
+    assemble(
+        &lumen::shader(crate::wgsl!("rt_gi.wgsl"), trace, inspect),
+        !trace,
+        lumen_probe_visibility_enabled().then_some(inspect),
+    )
+}
+
+fn assemble(raw: &str, receiver: bool, guarded: Option<bool>) -> String {
     let features = crate::look::shader_features();
     let screen_trace = rt_screen_trace_enabled(features.rt_gi);
-    let mut pass = strip_screen_trace(crate::wgsl!("rt_gi.wgsl"), screen_trace);
+    let specialized = lumen::scene::radiosity::select_receiver(raw);
+    let specialized = crate::radiance_cache::native::receiver(&specialized);
+    let mut pass = strip_screen_trace(&specialized, screen_trace);
+    if features.rt_gi && !features.path_trace && lumen_screen_trace_enabled() {
+        lumen::screen::inject_gi(&mut pass, screen_trace, receiver, guarded);
+    }
     if features.radiance_cache {
         pass = format!("{}\n{}", crate::radiance_cache::sample_wgsl_at(3), pass);
     }
@@ -370,6 +436,10 @@ fn target(device: &wgpu::Device, label: &str, size: (u32, u32), format: wgpu::Te
 }
 
 impl RtGi {
+    pub(crate) fn invalidate_lumen_history(&self) {
+        self.state.lock().unwrap().invalidate();
+    }
+
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, scene: &RtScene) -> Self {
         Self::new_with_radiance_cache(device, queue, scene, None)
     }
@@ -409,8 +479,14 @@ impl RtGi {
         if directional {
             frame_entries.push(e(3, tex));
         }
-        if screen_trace {
+        let screen_fallback =
+            (features.rt_gi && !features.path_trace && lumen_screen_trace_enabled())
+                .then(|| lumen::screen::Frame::unavailable(device));
+        if screen_trace || screen_fallback.is_some() {
             frame_entries.push(e(4, tex));
+        }
+        if screen_fallback.is_some() {
+            frame_entries.extend(lumen::screen::layout_entries(5));
         }
         let bgl_frame = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("rt-gi-bgl-frame"), entries: &frame_entries });
         // An independent directional moment reuses the existing cosine rays.
@@ -420,21 +496,81 @@ impl RtGi {
         let mut filter_entries = vec![e(0, tex), e(1, tex), e(2, tex), e(4, store(GI_FORMAT)), e(7, ubuf)];
         temporal_entries.push(e(11, store(wgpu::TextureFormat::R32Float)));
         filter_entries.push(e(12, tex));
-        // The 3 x 3 variance sum: written by the first pass, read by the rest.
-        filter_entries.extend([e(13, store(VAR_FORMAT)), e(14, tex)]);
+        // Legacy layouts reserve these two slots. The current variance
+        // estimate is computed inline from moments. The guarded path
+        // dedicates the spare slot to a two-channel visibility mask.
+        let guard = features.rt_gi
+            && !features.path_trace
+            && lumen_screen_probes_enabled()
+            && lumen_probe_visibility_enabled();
+        let history = guard.then(|| scene.history_buffers()).flatten();
+        if history.is_some() {
+            temporal_entries.extend([20, 21].map(|i| e(i, wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            })));
+        }
+        let support_format = if guard { wgpu::TextureFormat::Rg32Float } else { VAR_FORMAT };
+        filter_entries.extend([e(13, store(support_format)), e(14, tex)]);
+        if guard {
+            trace_entries.push(e(13, store(support_format)));
+            temporal_entries.extend([e(14, tex), e(18, tex)]);
+        }
         if directional {
-            let moment = e(6, store(wgpu::TextureFormat::Rg32Float));
+            let moment = e(
+                6,
+                store(if guard {
+                    wgpu::TextureFormat::Rgba32Float
+                } else {
+                    wgpu::TextureFormat::Rg32Float
+                }),
+            );
             trace_entries.push(moment);
             temporal_entries.extend([moment, e(9, tex), e(10, tex)]);
             filter_entries.extend([moment, e(9, tex)]);
         } else {
-            filter_entries.push(e(6, store(GI_Z_FORMAT)));
+            filter_entries.push(e(
+                6,
+                store(if guard {
+                    wgpu::TextureFormat::Rgba32Float
+                } else {
+                    GI_Z_FORMAT
+                }),
+            ));
         }
         let layout = |label, entries: &[_]| device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries });
+        let rc_layout = rc_bgl.filter(|_| has_radiance_cache);
+        let probes = (features.rt_gi && !features.path_trace && lumen_screen_probes_enabled())
+            .then(|| {
+                Box::new(lumen::Pass::new(
+                    device,
+                    scene,
+                    &bgl_frame,
+                    e(4, store(GI_FORMAT)),
+                    rc_layout,
+                ))
+            });
+        if probes.is_some() {
+            trace_entries.push(e(0, tex));
+        }
         let bgl_trace = layout("rt-gi-bgl-trace", &trace_entries);
         let bgl_temporal = layout("rt-gi-bgl-temporal", &temporal_entries);
         let bgl_atrous = layout("rt-gi-bgl-atrous", &filter_entries);
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rt_gi.wgsl"), source: wgpu::ShaderSource::Wgsl(shader_source().into()) });
+        let source = if probes.is_some() {
+            lumen_source(false, false)
+        } else {
+            shader_source()
+        };
+        let temporal_source = history.as_ref().map(|_| lumen::history::source(source.clone()));
+        let separate = temporal_source.map(|code| device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("GI static history visibility"),
+            source: wgpu::ShaderSource::Wgsl(code.into()),
+        }));
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rt_gi.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
         let pipe = |label: &str, bgl: &wgpu::BindGroupLayout, with_rc: bool| {
             let layouts: Vec<Option<&wgpu::BindGroupLayout>> = if with_rc {
                 vec![Some(scene.bind_group_layout()), Some(&bgl_frame), Some(bgl), rc_bgl]
@@ -442,7 +578,8 @@ impl RtGi {
                 vec![Some(scene.bind_group_layout()), Some(&bgl_frame), Some(bgl)]
             };
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: &layouts, immediate_size: 0 });
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(label), layout: Some(&layout), module: &module, entry_point: Some(label), compilation_options: Default::default(), cache: None })
+            let module = if label == "rt_temporal" { separate.as_ref().unwrap_or(&module) } else { &module };
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(label), layout: Some(&layout), module, entry_point: Some(label), compilation_options: Default::default(), cache: None })
         };
         let trace = pipe("rt_trace", &bgl_trace, has_radiance_cache);
         let temporal = pipe("rt_temporal", &bgl_temporal, false);
@@ -450,6 +587,7 @@ impl RtGi {
         Self {
             config,
             has_radiance_cache,
+            native_cache: has_radiance_cache && crate::radiance_cache::native::active(),
             screen_trace,
             directional,
             device: device.clone(),
@@ -461,9 +599,22 @@ impl RtGi {
             bgl_temporal,
             bgl_atrous,
             trace,
+            probe_visibility: guard,
+            screen_fallback,
+            probes,
             temporal,
+            history,
             atrous,
-            state: Mutex::new(State { frame: 0, made: None, temporal_resp: TemporalResponsiveness::default(), targets: None, frame_bg: [None, None], active_size: None, stats: RtGiStats::default() }),
+            state: Mutex::new(State {
+                frame: 0,
+                made: None,
+                temporal_resp: TemporalResponsiveness::default(),
+                targets: None,
+                frame_bg: [None, None],
+                active_size: None,
+                stats: RtGiStats::default(),
+                last_history: None,
+            }),
             bytes: 512,
         }
     }
@@ -471,19 +622,79 @@ impl RtGi {
     /// Set the active DRS render sub-rectangle (`None` when DRS is off or at full scale).
     /// Targets stay allocated at the full depth size (zero reallocation).
     pub fn set_active_size(&self, active: Option<(u32, u32)>) {
-        self.state.lock().unwrap().active_size = active;
+        let mut st = self.state.lock().unwrap();
+        if self.probe_visibility && st.active_size != active {
+            // Packed donor rows are only comparable within one extent.
+            st.made = None;
+        }
+        st.active_size = active;
     }
 
     pub fn stats(&self) -> RtGiStats {
         self.state.lock().unwrap().stats
     }
 
-    /// Bytes of the targets (once made).
+    /// Pipeline attachment and allocation are distinct from a submitted gather.
+    pub fn lumen_screen_probes_active(&self) -> bool {
+        self.probes.is_some()
+    }
+
+    pub(crate) fn history_active(&self) -> bool { self.history.is_some() }
+
+    pub(crate) fn history_report(&self, capture: (u64, bool), object_bytes: u64) -> serde_json::Value {
+        let state = self.state.lock().unwrap().last_history;
+        let opaque = self.uses_prior_opaque();
+        serde_json::json!({
+            "guard": self.probe_visibility,
+            "static_centers_supported": lumen::history::Owners::supported(&self.device.limits(), object_bytes),
+            "static_centers_bound": self.history_active(),
+            "owner_table_bytes": self.history.as_ref().map_or(0, |b| b[0].size()),
+            "stable_epoch": state.filter(|_| self.history_active()).map(|s| s.0),
+            "pre_resolve_color": opaque,
+            "color_bytes": capture.0,
+            "prior_color_available": state.filter(|_| opaque).map(|s| s.1),
+            "next_color_ready": opaque.then_some(capture.1),
+            "color_copy_bytes_read_plus_written": if opaque && capture.1 { 2 * capture.0 } else { 0 },
+            "scope": "GI only. A ready opaque snapshot can be used next frame after continuity and depth checks. Reuse requires a matching static Model, side, primitive, material and a clear segment. Kit, streamed and moving geometry cannot qualify."
+        })
+    }
+
+    pub(crate) fn uses_prior_opaque(&self) -> bool {
+        self.probe_visibility && self.screen_fallback.is_some()
+    }
+
+    pub fn lumen_probe_visibility_active(&self) -> bool {
+        self.probe_visibility
+    }
+
+    pub fn lumen_screen_trace_active(&self) -> bool {
+        self.screen_fallback.is_some()
+    }
+
+    fn visibility_bytes(&self, pixels: u64) -> u64 {
+        if !self.probe_visibility { return 0; }
+        let support = 2 * 8 - 4;
+        let depth = if self.directional { 3 * (16 - 8) } else { 16 - 4 };
+        pixels * (support + depth)
+    }
+
+    /// Incremental storage of the atlas and, when active, the donor,
+    /// ownership, and depth targets (including the widened stand-in).
+    pub fn lumen_screen_probe_bytes(&self) -> u64 {
+        self.state.lock().unwrap().targets.as_ref().map_or(0, |t| {
+            t.probes.as_ref().map_or(0, |p| {
+                p.bytes + self.visibility_bytes(u64::from(t.size.0) * u64::from(t.size.1))
+                    + if self.probe_visibility { 4 } else { 0 }
+            })
+        })
+    }
+
+    /// Bytes of the targets (once made), including any screen probes.
     pub fn target_bytes(&self) -> u64 {
         self.state.lock().unwrap().targets.as_ref().map(|t| t.bytes).unwrap_or(0)
     }
 
-    fn make_targets(&self, size: (u32, u32)) -> Targets {
+    fn make_targets(&self, size: (u32, u32), full: (u32, u32)) -> Targets {
         let d = &self.device;
         let s = wgpu::TextureUsages::STORAGE_BINDING;
         let cur = target(d, "rt-gi-sample", size, GI_FORMAT, s);
@@ -493,30 +704,70 @@ impl RtGi {
         // The temporal dispatch finishes reading the raw trace before the
         // first filter writes. Reuse it and spend half the saved space on
         // the shared f32 sky term, leaving both histories untouched.
-        let ping = [cur.clone(), target(d, "rt-gi-b", size, GI_FORMAT, s)];
+        let scratch = cur.clone();
+        let ping = [scratch, target(d, "rt-gi-b", size, GI_FORMAT, s)];
         let sky = target(d, "rt-gi-sky", size, wgpu::TextureFormat::R32Float, s);
-        let var = target(d, "rt-gi-variance", size, VAR_FORMAT, s);
+        let support_format = if self.probe_visibility { wgpu::TextureFormat::Rg32Float } else { VAR_FORMAT };
+        let var = target(
+            d,
+            if self.probe_visibility {
+                "GI verified donor support"
+            } else {
+                "rt-gi-variance"
+            },
+            size,
+            support_format,
+            s,
+        );
         // bound where a pass neither writes nor reads the variance sum
-        let var_stand_in = target(d, "rt-gi-variance-stand-in", (1, 1), VAR_FORMAT, s);
+        let var_stand_in = target(d, "rt-gi-variance-stand-in", (1, 1), support_format, s);
+        // One support image per temporal parity. Probe positions jitter,
+        // so compare neighbors on the same image, never across frames.
+        let second = self
+            .probe_visibility
+            .then(|| target(d, "GI second donor support", size, support_format, s));
+        let masks = [&var, second.as_ref().unwrap_or(&var)];
         let out = target(d, "rt-gi", size, GI_FORMAT, s);
-        let z_format = if self.directional { wgpu::TextureFormat::Rg32Float } else { GI_Z_FORMAT };
+        let z_format = if self.probe_visibility {
+            wgpu::TextureFormat::Rgba32Float
+        } else if self.directional {
+            wgpu::TextureFormat::Rg32Float
+        } else {
+            GI_Z_FORMAT
+        };
         let z = target(d, "rt-gi-z", size, z_format, s);
         let angular = self.directional.then(|| ["rt-gi-direction0", "rt-gi-direction1"].map(|name| target(d, name, size, z_format, s)));
         use wgpu::BindingResource::TextureView as T;
         let bg = |layout: &wgpu::BindGroupLayout, entries: &[wgpu::BindGroupEntry]| d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("rt-gi-bg"), layout, entries });
         let be = |binding: u32, resource| wgpu::BindGroupEntry { binding, resource };
+        let probes = self
+            .probes
+            .as_ref()
+            .map(|pass| Box::new(pass.targets(d, full)));
         let trace = [0, 1].map(|p| {
             let mut entries = vec![be(4, T(&cur)), be(5, T(&g[p]))];
             if self.directional {
                 entries.push(be(6, T(&z)));
+            }
+            if let Some(lp) = &probes {
+                entries.push(be(0, T(&lp.atlas)));
+                if self.probe_visibility {
+                    entries.push(be(13, T(masks[p])));
+                }
             }
             bg(&self.bgl_trace, &entries)
         });
         let temporal = [0, 1].map(|p| {
             let mut entries = vec![be(0, T(&cur)), be(1, T(&g[p])), be(2, T(&g[1 - p])), be(3, T(&hist[1 - p])), be(8, T(&cnt[1 - p])), be(4, T(&hist[p])), be(5, T(&cnt[p]))];
             entries.push(be(11, T(&sky)));
+            if self.probe_visibility {
+                entries.extend([be(14, T(masks[p])), be(18, T(masks[1 - p]))]);
+            }
             if let Some(pair) = &angular {
                 entries.extend([be(6, T(&pair[p])), be(9, T(&z)), be(10, T(&pair[1 - p]))]);
+            }
+            if let Some([owners, objects]) = &self.history {
+                entries.extend([be(20, owners.as_entire_binding()), be(21, objects.as_entire_binding())]);
             }
             bg(&self.bgl_temporal, &entries)
         });
@@ -528,8 +779,11 @@ impl RtGi {
                 let dst = if k + 1 == passes { &out } else { &ping[k % 2] };
                 let mut entries = vec![be(0, T(src)), be(1, T(&g[p])), be(2, T(&cnt[p])), be(4, T(dst)), be(6, T(&z)), be(7, self.step_bufs[k].as_entire_binding())];
                 entries.push(be(12, T(&sky)));
-                // The first pass writes the variance sum; the later passes read it.
-                let (var_out, var_in) = if k == 0 { (&var, &var_stand_in) } else { (&var_stand_in, &var) };
+                let (var_out, var_in) = if k == 0 && !self.probe_visibility {
+                    (&var, &var_stand_in)
+                } else {
+                    (&var_stand_in, masks[p])
+                };
                 entries.extend([be(13, T(var_out)), be(14, T(var_in))]);
                 if let Some(pair) = &angular {
                     entries.push(be(9, T(&pair[p])));
@@ -540,8 +794,32 @@ impl RtGi {
             v
         });
         let px = size.0 as u64 * size.1 as u64;
-        let bytes = px * (8 + 2 * 16 + 2 * 8 + 2 * 16 + 8 + 4 + 8 + 4 + 4 + if self.directional { 20 } else { 0 });
-        Targets { size, gi_view: out, z_view: z, trace, temporal, atrous, bytes }
+        let bytes = px
+            * (8 + 2 * 16
+                + 2 * 8
+                + 2 * 16
+                + 8
+                + 4
+                + 8
+                + 4
+                + 4
+                + if self.directional { 20 } else { 0 });
+        // Two RG32F support planes replace one R32F plane. Guarded
+        // depth (+ angular when active) widens to RGBA32F. Keep the
+        // corner key and full-rate ownership exact through all passes.
+        let bytes = bytes + support_format.block_copy_size(None).unwrap() as u64;
+        let bytes = bytes + self.visibility_bytes(px);
+        let bytes = bytes + probes.as_ref().map_or(0, |p| p.bytes);
+        Targets {
+            size,
+            gi_view: out,
+            z_view: z,
+            trace,
+            probes,
+            temporal,
+            atrous,
+            bytes,
+        }
     }
 
     /// The frame's pass, after the city's opaque pass (its depth and G-buffer
@@ -566,7 +844,7 @@ impl RtGi {
         rc_bg: Option<&wgpu::BindGroup>,
         ts: lighting::Ts<'_>,
     ) -> Option<(wgpu::TextureView, wgpu::TextureView)> {
-        self.encode_with_finish(enc, scene, look, depth, gb_n, None, rc_bg, ts)
+        self.encode_with_finish(enc, scene, look, depth, gb_n, None, rc_bg, ts, None, None, None)
     }
 
     /// The opaque reflection buffer holds the final perceptual roughness.
@@ -581,11 +859,15 @@ impl RtGi {
         finish: Option<&wgpu::TextureView>,
         rc_bg: Option<&wgpu::BindGroup>,
         ts: lighting::Ts<'_>,
+        probe_ts: lighting::Ts<'_>,
+        screen: Option<&lumen::screen::Frame>,
+        object_epoch: Option<[u64; 2]>,
     ) -> Option<(wgpu::TextureView, wgpu::TextureView)> {
         let t0 = std::time::Instant::now();
         let mut guard = self.state.lock().unwrap();
         let st: &mut State = &mut guard;
         st.stats.frames += 1;
+        st.last_history = None;
         let dt = depth.texture();
         let alloc_full = (dt.width(), dt.height());
         let usable = dt.sample_count() == 1 && dt.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING) && dt.format() == crate::DEPTH_FORMAT && gb_n.texture().width() == alloc_full.0 && gb_n.texture().height() == alloc_full.1;
@@ -598,20 +880,47 @@ impl RtGi {
         let cfg = self.config;
 
         let alloc_half = ((alloc_full.0 / 2).max(1), (alloc_full.1 / 2).max(1));
-        if st.targets.as_ref().map(|t| t.size) != Some(alloc_half) {
-            st.targets = Some(self.make_targets(alloc_half));
+        if st.targets.as_ref().is_none_or(|t| {
+            t.size != alloc_half || t.probes.as_ref().is_some_and(|p| p.full != alloc_full)
+        }) {
+            st.targets = Some(self.make_targets(alloc_half, alloc_full));
             st.made = None;
         }
         let size_full = st.active_size.map_or(alloc_full, |(w, h)| (w.clamp(1, alloc_full.0.max(1)), h.clamp(1, alloc_full.1.max(1))));
         let size = ((size_full.0 / 2).max(1), (size_full.1 / 2).max(1));
-        let cur = Cam { vp, eye, fwd, prev_half: st.active_size.map(|_| size) };
+        let cur = Cam {
+            vp, eye, fwd, prev_half: st.active_size.map(|_| size),
+            proof_epoch: self.history.is_some()
+                .then(|| scene.lumen_generation())
+                .and_then(|(live,epoch)| live.then_some(epoch)).zip(object_epoch),
+        };
         // GI-only configurations have no specular target and never consume
         // the angular component. Reuse the normal binding in that case.
         let finish = self.directional.then(|| finish.unwrap_or(gb_n));
         let sky_p = look.sky.parity();
-        let prev_hdr = self.screen_trace.then(|| look.sky.history_view(1 - sky_p).unwrap_or_else(|| look.sky.dummy_hist.clone()));
-        let bg_slot = if self.screen_trace { sky_p & 1 } else { 0 };
-        let key: FrameBgKey = (dt.clone(), gb_n.texture().clone(), finish.map(|v| v.texture().clone()), prev_hdr.as_ref().map(|v| v.texture().clone()));
+        let screen_bound = self
+            .screen_fallback
+            .as_ref()
+            .map(|empty| screen.unwrap_or(empty));
+        let prev_hdr = (self.screen_trace || screen_bound.is_some()).then(|| {
+            if self.uses_prior_opaque() {
+                // The 1x1 stand-in makes the screen route unavailable; the
+                // accepted zero-radiance case still requires a real image.
+                return screen_bound.and_then(lumen::screen::Frame::prior_opaque)
+                    .unwrap_or_else(|| look.sky.dummy_hist.clone());
+            }
+            look.sky
+                .history_view(1 - sky_p)
+                .unwrap_or_else(|| look.sky.dummy_hist.clone())
+        });
+        let bg_slot = if prev_hdr.is_some() { sky_p & 1 } else { 0 };
+        let key: FrameBgKey = (
+            dt.clone(),
+            gb_n.texture().clone(),
+            finish.map(|v| v.texture().clone()),
+            prev_hdr.as_ref().map(|v| v.texture().clone()),
+            screen_bound.map(lumen::screen::Frame::key),
+        );
         if st.frame_bg[bg_slot].as_ref().is_none_or(|(k, _)| *k != key) {
             crate::hitch::mark(crate::hitch::Mark::BindGroupCreated, 1);
             let mut entries = vec![
@@ -624,6 +933,9 @@ impl RtGi {
             }
             if let Some(view) = &prev_hdr {
                 entries.push(wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(view) });
+            }
+            if let Some(frame) = screen_bound {
+                entries.extend(frame.entries(5));
             }
             let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("rt-gi-bg-frame"),
@@ -651,22 +963,75 @@ impl RtGi {
             fade: [cfg.fade_start_m, cfg.fade_end_m, cfg.normal_power, cfg.plane_m],
             size: [size.0, size.1, size_full.0, size_full.1],
         };
-        self.queue.write_buffer(&self.trace_buf, 0, bytemuck::bytes_of(&tr));
-        let p = (st.frame % 2) as usize;
-        let t = st.targets.as_ref().unwrap();
-        {
-            let groups = (size.0.div_ceil(8), size.1.div_ceil(8));
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("rt-gi"), timestamp_writes: lighting::compute_writes(ts, lighting::Q_RT_GI) });
-            pass.set_bind_group(0, scene.bind_group(), &[]);
-            pass.set_bind_group(1, &st.frame_bg[bg_slot].as_ref().unwrap().1, &[]);
-            pass.set_pipeline(&self.trace);
-            pass.set_bind_group(2, &t.trace[p], &[]);
-            if self.has_radiance_cache {
-                if let Some(bg) = rc_bg {
-                    pass.set_bind_group(3, bg, &[]);
+        let tr = {
+            let mut report = tr;
+            if let Some(epoch) = cur.proof_epoch {
+                if prev.and_then(|p| p.proof_epoch) == Some(epoch) {
+                    report.prev_cam[3] = 2.;
                 }
             }
-            pass.dispatch_workgroups(groups.0, groups.1, 1);
+            report
+        };
+        if self.probe_visibility {
+            let prior = self.uses_prior_opaque() && prev.is_some()
+                && screen.and_then(lumen::screen::Frame::prior_opaque).is_some();
+            st.last_history = Some((tr.prev_cam[3] > 1.5, prior));
+        }
+        self.queue.write_buffer(&self.trace_buf, 0, bytemuck::bytes_of(&tr));
+        let p = (st.frame % 2) as usize;
+        let t = st.targets.as_mut().unwrap();
+        let groups = (size.0.div_ceil(8), size.1.div_ceil(8));
+        let frame = &st.frame_bg[bg_slot].as_ref().unwrap().1;
+        let cache = rc_bg.filter(|_| self.has_radiance_cache);
+        // The native cache already read the freshly captured cards earlier in this encoder.
+        if !self.native_cache || cache.is_none() { scene.refresh_lumen_surface_cache(enc, probe_ts); }
+        if let (Some(pipeline), Some(lp)) = (&self.probes, &mut t.probes) {
+            {
+                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("Lumen probe trace"),
+                    timestamp_writes: lighting::compute_writes(probe_ts, lighting::Q_LUMEN_TRACE),
+                });
+                pass.set_bind_group(0, scene.bind_group(), &[]);
+                pass.set_bind_group(1, frame, &[]);
+                pass.set_pipeline(&pipeline.trace);
+                pass.set_bind_group(2, &lp.trace, &[]);
+                if let Some(bg) = cache {
+                    pass.set_bind_group(3, bg, &[]);
+                }
+                pass.dispatch_workgroups(size_full.0.div_ceil(16), size_full.1.div_ceil(16), 1);
+            }
+            {
+                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("Lumen probe integrate"),
+                    timestamp_writes: lighting::compute_writes(
+                        probe_ts,
+                        lighting::Q_LUMEN_INTEGRATE,
+                    ),
+                });
+                pass.set_bind_group(0, scene.bind_group(), &[]);
+                pass.set_bind_group(1, frame, &[]);
+                pass.set_pipeline(&self.trace);
+                pass.set_bind_group(2, &t.trace[p], &[]);
+                if let Some(bg) = cache {
+                    pass.set_bind_group(3, bg, &[]);
+                }
+                pass.dispatch_workgroups(groups.0, groups.1, 1);
+            }
+            st.stats.screen_probe_frames += 1;
+            st.stats.probe_visibility_frames += u64::from(self.probe_visibility);
+        }
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("rt-gi"), timestamp_writes: lighting::compute_writes(ts, lighting::Q_RT_GI) });
+            pass.set_bind_group(0, scene.bind_group(), &[]);
+            pass.set_bind_group(1, frame, &[]);
+            if self.probes.is_none() {
+                pass.set_pipeline(&self.trace);
+                pass.set_bind_group(2, &t.trace[p], &[]);
+                if let Some(bg) = cache {
+                    pass.set_bind_group(3, bg, &[]);
+                }
+                pass.dispatch_workgroups(groups.0, groups.1, 1);
+            }
             pass.set_pipeline(&self.temporal);
             pass.set_bind_group(2, &t.temporal[p], &[]);
             pass.dispatch_workgroups(groups.0, groups.1, 1);
@@ -679,6 +1044,7 @@ impl RtGi {
         let out = (t.gi_view.clone(), t.z_view.clone());
         st.made = Some(cur);
         st.stats.traced_frames += 1;
+        st.stats.screen_trace_frames += u64::from(screen_bound.is_some() && screen.is_some());
         let ms = t0.elapsed().as_secs_f64() * 1e3;
         st.stats.encode_ms_sum += ms;
         st.stats.encode_ms_max = st.stats.encode_ms_max.max(ms);

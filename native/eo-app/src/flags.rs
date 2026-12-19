@@ -25,6 +25,8 @@ pub struct FlagSpec {
 // Built by eo-app/build.rs from the renderer option structs.
 include!(concat!(env!("OUT_DIR"), "/sky_flags_generated.rs"));
 
+pub(crate) mod lumen;
+
 /// Actual attached passes and agent pipeline, inexpensive enough for status.
 pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     use serde_json::json;
@@ -33,7 +35,9 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
         "fallback_reason": agents.compact_pipeline_reason(),
         "rail_reflection_shader": agents.rail_reflection_shader()
     }));
+    let lumen = lumen::state(renderer);
     json!({
+        "lumen":lumen,
         "planet": renderer.planet_scene().map(|scene| json!({
             "objects":scene.objects.len(), "triangles":scene.triangles(), "geometry_bytes":scene.bytes()
         })),
@@ -41,6 +45,13 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
             "ray_queries":renderer.gpu_device().features().contains(eo_render::wgpu::Features::EXPERIMENTAL_RAY_QUERY),
             "traced_scene":renderer.rt_scene_live(),
             "rt_gi":renderer.rt_gi().is_some(),
+            "lumen_screen_probes":lumen["screen_probes"]["active"],
+            "lumen_probe_visibility":lumen["probe_visibility"]["active"],
+            "lumen_screen_trace":lumen["screen_trace"]["active"],
+            "lumen_surface_cache":lumen["surface_cache"]["active"],
+            "lumen_radiosity":lumen["radiosity"]["active"],
+            "lumen_radiance_cache":lumen["radiance_cache"]["active"],
+            "lumen_reflections":lumen["reflections"]["active"],
             "rt_reflect":renderer.rt_reflect().is_some(),
             "rt_shadow":renderer.rt_shadow().is_some(),
             "rt_contact":renderer.rt_contact().is_some(),
@@ -62,7 +73,8 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     let mut look = renderer.look.options;
     look.sky = renderer.look.sky.options();
     let compiled = eo_render::look::shader_features();
-    let registered = crate::switch_census::play_switch_pairs();
+    let mut registered = crate::switch_census::play_switch_pairs();
+    registered.extend(lumen::pairs().map(|[on, off]| (on.to_owned(), off.to_owned())));
     let mut options = serde_json::Map::new();
     let booleans = LOOK_OPTIONS.iter().map(|(name, get)| (*name, get(&look), None));
     let levels = LEVEL_OPTIONS.iter().map(|(name, get)| {
@@ -104,14 +116,17 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         .filter_map(|entry| entry["switches"][0].as_str())
         .collect();
     let args: Vec<_> = std::env::args().collect();
+    let lumen_request = lumen::Request::parse(&args);
     let launch_switches: serde_json::Map<String, Value> = registered.into_iter()
         .filter(|(on, _)| !represented.contains(on.as_str()))
         .map(|(on, off)| {
             let requested = args.iter().rev().find(|arg| **arg == on || **arg == off)
                 .map(|arg| *arg == on);
-            (on[2..].to_owned(), json!({
+            let mut entry = json!({
                 "control":"launch", "switches":[on,off], "requested":requested
-            }))
+            });
+            lumen_request.record_launch(&on, requested, &mut entry);
+            (on[2..].to_owned(), entry)
         }).collect();
     let mut status = rendering_status(renderer);
     status["options"] = json!(options);

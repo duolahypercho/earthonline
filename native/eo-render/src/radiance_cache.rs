@@ -31,6 +31,15 @@ use wgpu::util::DeviceExt;
 /// Number of nested toroidal clipmap cascades.
 pub const CASCADES: usize = 3;
 
+#[path = "lumen/radiance_placement.rs"]
+mod placement;
+#[path = "lumen/radiance_host.rs"]
+pub(crate) mod native;
+pub use native::{
+    LUMEN_RADIANCE_CACHE_SWITCHES, lumen_radiance_cache_enabled, set_lumen_radiance_cache,
+    with_lumen_radiance_cache,
+};
+
 /// Grid dimensions `(nx, ny, nz)` per cascade:
 /// C0 = `24x10x24`, C1 = `24x10x24`, C2 = `24x8x24`.
 pub const CASCADE_DIMS: [[u32; 3]; CASCADES] = [
@@ -108,13 +117,14 @@ fn probe_state_bytes() -> u64 {
 pub fn sample_wgsl_at(group: u32) -> String {
     // read through `wgsl!` so a disk-shaders build takes the file from EO_SHADER_DIR
     let source = crate::look::sf_select(crate::wgsl!("radiance_cache_sample.wgsl"));
+    let source = native::sample(source);
     if group == 3 { source } else { source.replace("@group(3)", &format!("@group({group})")) }
 }
 
 /// Full compute shader source for `radiance_cache.wgsl`, composed through
 /// `rt_scene::module_source(...)` (ray-query extension, `Look`, `RtScene`, `sf_select`).
 pub fn shader_source() -> String {
-    let body = format!("{}\n{}", sample_wgsl_at(1), crate::wgsl!("radiance_cache.wgsl"));
+    let body = format!("{}\n{}", sample_wgsl_at(1), native::updater(crate::wgsl!("radiance_cache.wgsl")));
     crate::rt_scene::module_source(&body)
 }
 
@@ -1071,13 +1081,13 @@ pub fn create_sample_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroup
     })
 }
 
-fn create_atlas(device: &wgpu::Device, label: &str, width: u32, height: u32) -> (wgpu::Texture, wgpu::TextureView) {
+fn create_atlas(device: &wgpu::Device, label: &str, width: u32, height: u32, layers: u32) -> (wgpu::Texture, wgpu::TextureView) {
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d {
             width,
             height,
-            depth_or_array_layers: CASCADES as u32,
+            depth_or_array_layers: layers,
         },
         mip_level_count: 1,
         sample_count: 1,
@@ -1098,6 +1108,7 @@ fn create_atlas(device: &wgpu::Device, label: &str, width: u32, height: u32) -> 
 }
 
 struct RcRuntimeState {
+    native: Option<Box<placement::Clipmaps>>,
     scheduler: ProbeScheduler,
     adaptive: AdaptiveConvergence,
     scratch_resets: Vec<u32>,
@@ -1106,6 +1117,18 @@ struct RcRuntimeState {
     /// Full-budget convergence countdown (96 frames on cold start / teleport = 6 full passes over
     /// all 16,128 probes; 8 frames on small walking slice scrolls) before cruising at 512 probes/frame.
     converge_frames: u32,
+}
+
+impl RcRuntimeState {
+    fn invalidate(&mut self, reason: &'static str) {
+        if let Some(grid) = &mut self.native {
+            grid.invalidate();
+            grid.source.reset(reason, grid.frames + 1);
+        }
+        self.scheduler.reset();
+        self.adaptive.reset();
+        self.converge_frames = 96;
+    }
 }
 
 /// GPU 3-cascade toroidal world-space multi-bounce DDGI radiance cache.
@@ -1134,6 +1157,8 @@ pub struct RadianceCache {
     bg_commit_irr: wgpu::BindGroup,
     bg_commit_vis: wgpu::BindGroup,
     pipe_reset: wgpu::ComputePipeline,
+    relocate: Option<wgpu::ComputePipeline>,
+    revalidate: Option<(wgpu::ComputePipeline, wgpu::BindGroup)>,
     pipe_trace: wgpu::ComputePipeline,
     pipe_blend_irr: wgpu::ComputePipeline,
     pipe_blend_vis: wgpu::ComputePipeline,
@@ -1153,8 +1178,10 @@ impl RadianceCache {
     /// Allocate the 3-cascade DDGI atlases, storage buffers, and compute pipelines
     /// with an explicit [`RadianceCacheConfig`].
     pub fn with_config(device: &wgpu::Device, rt_scene: &RtScene, config: RadianceCacheConfig) -> Self {
-        let (_irr_tex, irr_view) = create_atlas(device, "rc-irr-atlas", IRR_ATLAS_W, IRR_ATLAS_H);
-        let (_vis_tex, vis_view) = create_atlas(device, "rc-vis-atlas", VIS_ATLAS_W, VIS_ATLAS_H);
+        let native = native::active();
+        let banks = if native { 2 } else { 1 };
+        let (_irr_tex, irr_view) = create_atlas(device, "rc-irr-atlas", IRR_ATLAS_W, IRR_ATLAS_H, banks * CASCADES as u32);
+        let (_vis_tex, vis_view) = create_atlas(device, "rc-vis-atlas", VIS_ATLAS_W, VIS_ATLAS_H, CASCADES as u32);
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("rc-atlas-sampler"),
@@ -1201,13 +1228,13 @@ impl RadianceCache {
         });
         let ray_scratch_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rc-ray-scratch"),
-            size: (MAX_ACTIVE_PROBES * MAX_RAYS_PER_PROBE as usize * 16) as u64,
+            size: (MAX_ACTIVE_PROBES * MAX_RAYS_PER_PROBE as usize * 16) as u64 + if native { native::MOTION_BYTES } else { 0 },
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
         let irr_scratch_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rc-irr-scratch"),
-            size: (MAX_ACTIVE_PROBES * (IRR_OCT * IRR_OCT) as usize * 16) as u64,
+            size: (MAX_ACTIVE_PROBES * (IRR_OCT * IRR_OCT) as usize * 16) as u64 * u64::from(banks),
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
@@ -1380,6 +1407,22 @@ impl RadianceCache {
             })
         };
 
+        let revalidate = native.then(|| {
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("lumen prior directional visibility"),
+                layout: &bgl_blend_vis,
+                entries: &[
+                    be(0, uniform_buf.as_entire_binding()),
+                    be(2, probe_state_buf.as_entire_binding()),
+                    be(3, update_list_buf.as_entire_binding()),
+                    be(5, ray_scratch_buf.as_entire_binding()),
+                    be(7, vis_scratch_buf.as_entire_binding()),
+                    be(8, wgpu::BindingResource::TextureView(&irr_view)),
+                ],
+            });
+            (make_pipe("lrc_revalidate", &bgl_empty, &bgl_blend_vis), group)
+        });
+        let relocate = native.then(|| make_pipe("lrc_relocate", &bgl_empty, &bgl_blend_vis));
         let pipe_reset = make_pipe("rc_reset_probes", &bgl_empty, &bgl_reset);
         let pipe_trace = make_pipe("rc_trace", &bgl_sample, &bgl_trace);
         let pipe_blend_irr = make_pipe("rc_blend_irr", &bgl_sample, &bgl_blend_irr);
@@ -1412,12 +1455,15 @@ impl RadianceCache {
             bg_commit_irr,
             bg_commit_vis,
             pipe_reset,
+            relocate,
+            revalidate,
             pipe_trace,
             pipe_blend_irr,
             pipe_blend_vis,
             pipe_commit_irr,
             pipe_commit_vis,
             state: Mutex::new(RcRuntimeState {
+                native: native.then(Box::default),
                 scheduler: ProbeScheduler::new(),
                 adaptive: AdaptiveConvergence::new(),
                 scratch_resets: Vec::with_capacity(TOTAL_PROBES),
@@ -1425,7 +1471,7 @@ impl RadianceCache {
                 stats: RadianceCacheStats::default(),
                 converge_frames: 96,
             }),
-            target_bytes: compute_target_bytes(),
+            target_bytes: compute_target_bytes() + if native { native::EXTRA_BYTES } else { 0 },
         }
     }
 
@@ -1480,8 +1526,23 @@ impl RadianceCache {
         underground: bool,
         frame_idx: u32,
     ) {
+        self.encode_observed_with_look(queue, enc, camera_pos, rt_scene, look, underground, frame_idx, None);
+    }
+
+    pub(crate) fn encode_observed_with_look(
+        &self,
+        queue: &wgpu::Queue,
+        enc: &mut wgpu::CommandEncoder,
+        camera_pos: Vec3,
+        rt_scene: &RtScene,
+        look: &crate::look::LookGpu,
+        underground: bool,
+        frame_idx: u32,
+        probe_ts: crate::lighting::Ts<'_>,
+    ) {
         let snap = LightingSnapshot::from_look(look, camera_pos, underground);
-        self.encode_with_lighting_ts(queue, enc, camera_pos, rt_scene, frame_idx, Some(snap), None);
+        let lights = self.lumen_radiance_cache_active().then(|| look.sky.options().lights);
+        self.encode_observed(queue, enc, camera_pos, rt_scene, frame_idx, Some(snap), None, lights, probe_ts);
     }
 
     /// Interior-mutable entry point accepting an explicit [`LightingSnapshot`].
@@ -1521,11 +1582,30 @@ impl RadianceCache {
         lighting: Option<LightingSnapshot>,
         ts: Option<(&wgpu::QuerySet, u32)>,
     ) {
+        self.encode_observed(queue, enc, camera_pos, rt_scene, frame_idx, lighting, ts, None, None);
+    }
+
+    fn encode_observed(
+        &self,
+        queue: &wgpu::Queue,
+        enc: &mut wgpu::CommandEncoder,
+        camera_pos: Vec3,
+        rt_scene: &RtScene,
+        frame_idx: u32,
+        lighting: Option<LightingSnapshot>,
+        ts: Option<(&wgpu::QuerySet, u32)>,
+        lights: Option<bool>,
+        probe_ts: crate::lighting::Ts<'_>,
+    ) {
         let t0 = std::time::Instant::now();
+        let (live, generation) = if self.lumen_radiance_cache_active() {
+            rt_scene.lumen_generation()
+        } else { (rt_scene.live(), (0, 0, 0)) };
         let mut st = self.state.lock().unwrap();
         st.stats.frames += 1;
 
-        if !camera_pos.is_finite() || !rt_scene.live() {
+        if !camera_pos.is_finite() || !live {
+            if st.native.is_some() { st.invalidate("scene unavailable"); }
             if let Some((q, slot)) = ts {
                 enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("radiance-cache (idle)"),
@@ -1539,8 +1619,16 @@ impl RadianceCache {
             return;
         }
 
-        let rays_per_probe = self.config.rays_per_probe.clamp(8, MAX_RAYS_PER_PROBE);
-        let RcRuntimeState { scheduler, adaptive, scratch_resets, scratch_updates, stats, converge_frames } = &mut *st;
+        let mut revalidate = false;
+        let rays_per_probe = if let Some(grid) = &mut st.native {
+            match grid.source.change(generation, lights, lighting) {
+                native::Action::Reset(reason) => st.invalidate(reason),
+                native::Action::CheckMotion => revalidate = true,
+                native::Action::Reuse => {}
+            }
+            MAX_RAYS_PER_PROBE
+        } else { self.config.rays_per_probe.clamp(8, MAX_RAYS_PER_PROBE) };
+        let RcRuntimeState { scheduler, adaptive, scratch_resets, scratch_updates, stats, converge_frames, native } = &mut *st;
         let adaptive_step = match lighting {
             Some(snap) => adaptive.step(snap, self.config.hysteresis, self.config.adaptive_convergence),
             None => adaptive.step_camera_only(camera_pos, self.config.hysteresis, self.config.adaptive_convergence),
@@ -1549,7 +1637,7 @@ impl RadianceCache {
         // no dirty probes remain, no adaptive lighting transition is active, and the camera is not
         // scrolling a cascade slice, cruise at 512 probes x full 32 rays/probe (zero angular
         // variance loss), bursting back to 1,024 immediately on scroll/warp/lighting shift.
-        let steady_state = *converge_frames == 0
+        let steady_state = native.is_none() && *converge_frames == 0
             && scheduler.dirty_backlog() == 0
             && !scheduler.will_scroll(camera_pos)
             && adaptive_step.c0_boost <= 0.0
@@ -1560,13 +1648,11 @@ impl RadianceCache {
         } else {
             (self.config.active_probes_per_frame as usize).clamp(1, MAX_ACTIVE_PROBES)
         };
-        let (scrolled, active) = scheduler.step_with_c0_boost(
-            camera_pos,
-            budget,
-            adaptive_step.c0_boost,
-            scratch_resets,
-            scratch_updates,
-        );
+        let (scrolled, active) = if let Some(grid) = native {
+            grid.step(camera_pos, budget, scratch_resets, scratch_updates)
+        } else {
+            scheduler.step_with_c0_boost(camera_pos, budget, adaptive_step.c0_boost, scratch_resets, scratch_updates)
+        };
         if scrolled > MAX_ACTIVE_PROBES {
             *converge_frames = 96;
         } else if scrolled > 0 {
@@ -1575,13 +1661,13 @@ impl RadianceCache {
             *converge_frames -= 1;
         }
 
-        let origins = scheduler.origins();
+        let origins = native.as_ref().map_or_else(|| scheduler.origins(), |m| m.origins.map(Some));
         let mut origin_spacing = [[0.0f32; 4]; CASCADES];
         let mut dims_pad = [[0u32; 4]; CASCADES];
         let mut scroll_offset = [[0i32; 4]; CASCADES];
         for c in 0..CASCADES {
             let o = origins[c].unwrap_or([0, 0, 0]);
-            let s = CASCADE_SPACING[c];
+            let s = if native.is_some() { placement::spacing(c) } else { CASCADE_SPACING[c] };
             origin_spacing[c] = [o[0] as f32 * s, o[1] as f32 * s, o[2] as f32 * s, s];
             dims_pad[c] = [CASCADE_DIMS[c][0], CASCADE_DIMS[c][1], CASCADE_DIMS[c][2], CASCADE_OFFSETS[c]];
             scroll_offset[c] = [o[0], o[1], o[2], 0];
@@ -1591,7 +1677,9 @@ impl RadianceCache {
             origin_spacing,
             dims_pad,
             scroll_offset,
-            frame_rot: frame_rotation_quat(frame_idx),
+            frame_rot: if native.is_some() {
+                camera_pos.extend(2. * crate::rt_gi::RtGiConfig::default().reach_m).to_array()
+            } else { frame_rotation_quat(frame_idx) },
             params: [
                 adaptive_step.hysteresis,
                 self.config.normal_bias.max(0.0),
@@ -1611,9 +1699,35 @@ impl RadianceCache {
             queue.write_buffer(&self.update_list_buf, 0, bytemuck::cast_slice(scratch_updates));
         }
 
-        // Pass 1: Atlases bound strictly read-only (`TEXTURE_BINDING`).
-        // Resets scrolled probes, traces 32 rays/probe with recursive multi-bounce,
-        // and blends 8x8 irradiance + 12x12 visibility into per-frame scratch buffers.
+        let native_ts = probe_ts.filter(|_| self.lumen_radiance_cache_active());
+        let ts = ts.or_else(|| native_ts.map(|(q, base)| (q, base + crate::lighting::Q_LUMEN_RADIANCE)));
+        let timed_motion = revalidate && native_ts.is_some();
+        let prepare = |pass: &mut wgpu::ComputePass<'_>| {
+            if reset_count > 0 {
+                pass.set_pipeline(&self.pipe_reset);
+                pass.set_bind_group(1, &self.empty_bg, &[]);
+                pass.set_bind_group(2, &self.bg_reset, &[]);
+                pass.dispatch_workgroups(reset_count.div_ceil(64), 1, 1);
+            }
+            if revalidate && let Some((pipeline, group)) = &self.revalidate {
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(1, &self.empty_bg, &[]);
+                pass.set_bind_group(2, group, &[]);
+                pass.dispatch_workgroups(TOTAL_PROBES as u32, 1, 1);
+            }
+        };
+        // Revalidate the remaining cells after clearing newly scrolled slots. Split
+        // this work only for requested timing. Neither interval includes the other.
+        if timed_motion {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("radiance-cache-motion-and-scroll"),
+                timestamp_writes: crate::lighting::compute_writes(native_ts, crate::lighting::Q_LUMEN_REVALIDATE),
+            });
+            pass.set_bind_group(0, rt_scene.bind_group(), &[]);
+            prepare(&mut pass);
+        }
+        // Pass 1: read-only atlas. Trace the scheduled probes and accumulate
+        // irradiance and visibility into per-frame scratch buffers.
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("radiance-cache-trace-blend"),
@@ -1624,13 +1738,14 @@ impl RadianceCache {
                 }),
             });
             pass.set_bind_group(0, rt_scene.bind_group(), &[]);
-            if reset_count > 0 {
-                pass.set_pipeline(&self.pipe_reset);
-                pass.set_bind_group(1, &self.empty_bg, &[]);
-                pass.set_bind_group(2, &self.bg_reset, &[]);
-                pass.dispatch_workgroups(reset_count.div_ceil(64), 1, 1);
-            }
+            if !timed_motion { prepare(&mut pass); }
             if active > 0 {
+                if let Some(relocate) = &self.relocate {
+                    pass.set_pipeline(relocate);
+                    pass.set_bind_group(1, &self.empty_bg, &[]);
+                    pass.set_bind_group(2, &self.bg_blend_vis, &[]);
+                    pass.dispatch_workgroups(active as u32, 1, 1);
+                }
                 pass.set_pipeline(&self.pipe_trace);
                 pass.set_bind_group(1, &self.sample_bg, &[]);
                 pass.set_bind_group(2, &self.bg_trace, &[]);
@@ -1675,7 +1790,7 @@ impl RadianceCache {
         stats.traced_frames += 1;
         stats.probes_updated += active as u64;
         stats.probes_scrolled += scrolled as u64;
-        stats.dirty_backlog = scheduler.dirty_backlog();
+        stats.dirty_backlog = native.as_ref().map_or_else(|| scheduler.dirty_backlog(), |m| m.pending as _);
         stats.effective_hysteresis = adaptive_step.hysteresis;
         stats.adaptive_stress = adaptive_step.stress;
         let ms = t0.elapsed().as_secs_f64() * 1e3;
@@ -1685,10 +1800,7 @@ impl RadianceCache {
 
     /// Force full cascade invalidation on the next update (e.g. TOD jump or instant warp).
     pub fn reset(&self) {
-        let mut st = self.state.lock().unwrap();
-        st.scheduler.reset();
-        st.adaptive.reset();
-        st.converge_frames = 96;
+        self.state.lock().unwrap().invalidate("world reset");
     }
 
     pub fn irr_view(&self) -> &wgpu::TextureView {

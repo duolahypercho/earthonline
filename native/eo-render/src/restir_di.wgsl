@@ -250,6 +250,9 @@ fn rdi_visibility_ray(world: vec3<f32>, n: vec3<f32>, view_dist: f32, li: RtLoca
         return 1.0;
     }
     let dir = delta / dist;
+// sf:TRACE_CUTOUTS+
+    let h = rt_covered_hit(origin, dir, 0.015, max_t, RAY_FLAG_TERMINATE_ON_FIRST_HIT);
+// sf:TRACE_CUTOUTS-
     var rq: ray_query;
     rayQueryInitialize(
         &rq,
@@ -258,6 +261,7 @@ fn rdi_visibility_ray(world: vec3<f32>, n: vec3<f32>, view_dist: f32, li: RtLoca
     );
     while (rayQueryProceed(&rq)) {}
     let h = rayQueryGetCommittedIntersection(&rq);
+// sf:end
     return select(1.0, 0.0, h.kind == RAY_QUERY_INTERSECTION_TRIANGLE);
 }
 

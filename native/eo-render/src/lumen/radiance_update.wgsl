@@ -1,0 +1,178 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+// Modified Code under the Unreal Engine EULA (LICENSE.txt).
+// Unreal Engine 5.9.0, 3eff67728f3af055923319b71972e86b39cc77bd.
+// LumenRadianceCacheHardwareRayTracing.usf:311–443 (uniform ray tile),
+// LumenRadianceCache.usf:148–302,1197–1286,1305–1460 (relocation,
+// cosine convolution, depth moments and backface validity).
+// Earth has a TLAS and no global distance field. Estimate clearance with
+// six axial queries. Reject offsets reached only by crossing a surface.
+fn lrc_observe(i:u32) {
+    // lrc:observe
+}
+
+fn lrc_clearance(o:vec3f,limit:f32)->f32 {
+    var nearest=limit;
+    for(var i=0u;i<6u;i++){
+        var d=vec3f(0.);
+        d[i/2u]=select(-1.,1.,(i&1u)!=0u);
+        let h=rt_hit_ex(o,d,0.,limit,false,limit+1.);
+        if(h.hit){nearest=min(nearest,h.t);}
+    }
+    return nearest;
+}
+fn lrc_shift(i:u32,cell:f32)->vec3f {
+    let c=vec3u(i%4u,(i/4u)%4u,i/16u);
+    return (vec3f(c)*(2./3.)-1.)*(.25*cell);
+}
+var<workgroup> lrc_dist:array<f32,64>;
+var<workgroup> lrc_move:u32;
+@compute @workgroup_size(64)
+fn lrc_relocate(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) i:u32){
+    let entry=rc_update_list[wid.x];
+    let index=rc_probe_flat_idx_u(rc_stage_u,entry.x,entry.yzw);
+    let cell=rc_stage_u.origin_spacing[entry.x].w;
+    let o=rc_probe_base_world_u(rc_stage_u,entry.x,entry.yzw);
+    let minimum=.05*cell;
+    if(i==0u){lrc_move=u32(lrc_clearance(o,cell)<minimum);}
+    workgroupBarrier();
+    if(lrc_move!=0u){
+        let shift=lrc_shift(i,cell);
+        let len=length(shift);
+        let hit=rt_hit_ex(o,shift/len,0.,len,false,len+1.);
+        var distance=0.;
+        if(!hit.hit){distance=lrc_clearance(o+shift,cell);}
+        lrc_dist[i]=distance;
+    }
+    workgroupBarrier();
+    if(i==0u){
+        var next=vec3f(0.);
+        if(lrc_move!=0u){
+            var best=minimum;
+            for(var q=0u;q<64u;q++){
+                if(lrc_dist[q]>best){best=lrc_dist[q]; next=lrc_shift(q,cell);}
+            }
+            if(any(next!=vec3f(0.))){lrc_observe(35u);}
+        }
+        var probe=rc_state_rw[index];
+        if(any(probe.published.xyz!=next)){
+            probe.published=vec4f(next,0.);
+// sf:DYNAMIC_LIGHTING+
+            probe.queued=probe.published;
+// sf:end
+            rc_state_rw[index]=probe;
+        }
+    }
+}
+fn lrc_ray(i:u32)->vec3f {
+    return lrc_direction((vec2f(f32(i%8u),f32(i/8u))+.5)/8.);
+}
+fn lrc_shade(h:RtHit,o:vec3f,d:vec3f,reach:f32)->vec3f {
+    // lrc:card
+// sf:RT_REFINE-
+    return rt_hit_light_ex(h,o,d,0.,reach,false);
+// sf:RT_REFINE&!SURFACE_LIGHTING+
+    return rt_hit_light_ex(h,o,d,0.,reach,.55,false);
+// sf:RT_REFINE&SURFACE_LIGHTING+
+    return rt_hit_light_ex(h,o,d,0.,reach,1.,false);
+// sf:end
+}
+fn lrc_radiance(h:RtHit,o:vec3f,d:vec3f)->vec3f {
+    // lrc:miss
+    let hit_p=o+d*h.t;
+    var rad=lrc_shade(h,o,d,rc.frame_rot.w);
+    // lrc:attenuate
+    return rad;
+}
+
+// One mask per 32-ray group. Directional depth and backface classification
+// retain their own representation at every distance, including misses.
+var<workgroup> lrc_moving_mask: atomic<u32>;
+@compute @workgroup_size(32)
+fn rc_trace(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) i:u32){
+    let entry=rc_update_list[wid.x];
+    let pidx=rc_probe_flat_idx(entry.x,entry.yzw);
+    let o=rc_probe_base_world_u(rc,entry.x,entry.yzw)+rc_probe_state[pidx].published.xyz;
+    let index=wid.y*32u+i;
+    let d=lrc_ray(index);
+    let out=wid.x*64u+index;
+// sf:SOURCE_LIGHTING+
+    rt_lamp_sequence=rt_pcg(pidx^rt_pcg(index^rt_pcg(rc.update_counts.z)));
+// sf:end
+    let h=rt_hit_ex(o,d,0.,rc.frame_rot.w,true,0.);
+    if(h.lrc_dynamic){atomicOr(&lrc_moving_mask,1u<<i);}
+    workgroupBarrier();
+    if(i==0u){
+        let bits=atomicLoad(&lrc_moving_mask);
+        let offset=rc.update_counts.x*64u+wid.x*2u+wid.y;
+        rc_ray_scratch[offset]=vec4f(f32(bits&65535u),f32(bits>>16u),0.,0.);
+    }
+    lrc_observe(32u);
+    if(h.hit&&(h.flags&RT_HF_BACKFACE)!=0u){
+        lrc_observe(36u);
+        rc_ray_scratch[out]=vec4f(0.,0.,0.,-max(h.t,1e-4));
+        return;
+    }
+    if(!h.hit){lrc_observe(33u);}
+    let lighting=rc_sanitize_rgb(lrc_radiance(h,o,d));
+    // Finite sentinel for the visibility class in RGBA16F. Occlusion
+    // moments use the actual world-space horizon.
+    rc_ray_scratch[out]=vec4f(lighting,select(65504.,h.t,h.hit));
+}
+
+@compute @workgroup_size(8,8)
+fn rc_blend_irr(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) i:u32){
+    let n=lrc_ray(i);
+    var sum=vec3f(0.);
+    var weight=0.;
+    for(var j=0u;j<64u;j++){
+        let w=max(dot(n,lrc_ray(j)),0.);
+        sum+=rc_ray_in[wid.x*64u+j].rgb*w;
+        weight+=w;
+    }
+    // Earth consumers expect irradiance in W/m² before the BRDF's 1/pi.
+    let offset=rc.update_counts.x*64u+wid.x*2u+i/32u;
+    let bits=vec2u(rc_ray_in[offset].xy);
+    let dynamic_hit=(bits[(i/16u)%2u]&(1u<<(i%16u)))!=0u;
+    var value=rc_ray_in[wid.x*64u+i];
+    // Normalize the stored depth before the RGBA16F write, using the exact
+    // same conversion as revalidation even on a truncating texture store.
+    value.w=unpack2x16float(pack2x16float(vec2f(value.w,0.))).x;
+    rc_irr_scratch[wid.x*128u+i]=vec4f(rc_sanitize_rgb(sum*(LK_PI/max(weight,1e-8))),select(1.,2.,dynamic_hit));
+    rc_irr_scratch[wid.x*128u+64u+i]=value;
+}
+
+@compute @workgroup_size(12,12)
+fn rc_blend_vis(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) i:u32){
+    let entry=rc_update_list[wid.x];
+    let index=rc_probe_flat_idx_u(rc_stage_u,entry.x,entry.yzw);
+    let cell=rc_stage_u.origin_spacing[entry.x].w;
+    let n=lrc_direction((vec2f(f32(i%12u),f32(i/12u))+.5)/12.);
+    var depth=vec2f(0.);
+    var total=0.;
+    var closest=rc_stage_u.frame_rot.w;
+    var back=0u;
+    for(var j=0u;j<64u;j++){
+        let t=rc_ray_in[wid.x*64u+j].w;
+        if(t<0.){back++;}else{closest=min(closest,t);}
+        let w=pow(max(dot(n,lrc_ray(j)),0.),128.);
+        if(w>.001){
+            let normalized=min(abs(t),rc_stage_u.frame_rot.w)/cell;
+            depth+=vec2f(normalized,normalized*normalized)*w;
+            total+=w;
+        }
+    }
+    let valid=back<7u&&closest>.01*cell;
+    rc_vis_scratch[wid.x*144u+i]=vec4f(min(depth/max(total,1e-20),vec2f(65504.)),f32(back)/64.,select(0.,1.,valid&&total>0.));
+    if(i==0u){
+        var probe=rc_state_rw[index];
+        if(valid){lrc_observe(37u);}
+        // Zero means unallocated, -1 revoked by motion, -2 backfacing,
+        // -3 too close. A successful fresh trace always starts at age one.
+        let absent=select(-3.,-2.,back>=7u);
+        probe.published.w=select(absent,min(max(0.,probe.published.w)+1.,255.),valid);
+// sf:DYNAMIC_LIGHTING+
+        probe.queued=probe.published;
+// sf:end
+        rc_state_rw[index]=probe;
+    }
+}

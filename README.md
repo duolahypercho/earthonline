@@ -117,12 +117,13 @@ for copyright attribution. You may use, copy, modify and redistribute the
 code under the terms of that licence, including for commercial projects,
 subject to its attribution, change-notice and trademark terms.
 
-**Earth Online includes independently maintained adaptations of Unreal Engine’s Nanite, foliage assembly and PCG shape grammar code.**
-The [Nanite renderer](native/eo-render/src/cluster_geometry/nanite_pages/)
-and [rigid vegetation assembly](native/eo-render/src/rigid_vegetation/assembly/)
+**Earth Online includes independently maintained adaptations of Unreal Engine’s Nanite, foliage assembly, Lumen and PCG shape grammar code.**
+The [Nanite renderer](native/eo-render/src/cluster_geometry/nanite_pages/),
+[rigid vegetation assembly](native/eo-render/src/rigid_vegetation/assembly/)
+and [Lumen renderer](native/eo-render/src/lumen/)
 contain Rust and WGSL adaptations of Unreal Engine 5.9.0 licensed under the
 [Unreal Engine EULA](native/eo-render/src/cluster_geometry/nanite_pages/LICENSE.txt).
-The [renderer licence map](native/eo-render/LICENSE.md) identifies both components
+The [renderer licence map](native/eo-render/LICENSE.md) identifies these components
 and the Imath notice.
 The [building grammar licence map](native/eo-kit/LICENSE.md) records the PCG
 adaptation and its source provenance under the same Unreal Engine agreement.

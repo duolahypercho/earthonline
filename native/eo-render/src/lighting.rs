@@ -91,8 +91,40 @@ pub const PASSES: [(&str, u32); 23] = [
     ("rt_skin", Q_RT_SKIN),
 ];
 
+/// Optional live timer range after the standard slots. The ordinary
+/// benchmark layout remains unchanged with all Lumen passes disabled.
+pub const Q_LUMEN_TRACE: u32 = 0;
+pub const Q_LUMEN_INTEGRATE: u32 = 2;
+pub const Q_LUMEN_CARDS: u32 = 4;
+pub const Q_LUMEN_HZB: u32 = 6;
+pub const Q_LUMEN_REFLECTION_RESOLVE: u32 = 8;
+pub const Q_LUMEN_RADIOSITY: u32 = 10;
+pub const Q_LUMEN_RADIANCE: u32 = 12;
+pub const Q_LUMEN_REVALIDATE: u32 = 14;
+pub const LUMEN_PASSES: [(&str, u32); 8] = [
+    ("lumen_trace", Q_LUMEN_TRACE),
+    ("lumen_integrate", Q_LUMEN_INTEGRATE),
+    ("lumen_cards", Q_LUMEN_CARDS),
+    ("lumen_hzb", Q_LUMEN_HZB),
+    ("lumen_reflection_resolve", Q_LUMEN_REFLECTION_RESOLVE),
+    ("lumen_radiosity", Q_LUMEN_RADIOSITY),
+    ("lumen_radiance_cache", Q_LUMEN_RADIANCE),
+    ("lumen_radiance_revalidate", Q_LUMEN_REVALIDATE),
+];
+pub(crate) const LUMEN_QUERY_COUNT: u32 = LUMEN_PASSES.len() as u32 * 2;
+
 /// This frame's lighting timestamps: the set and its first slot for this frame.
 pub type Ts<'a> = Option<(&'a wgpu::QuerySet, u32)>;
+
+/// Time a group of compute passes from its first dispatch to its last.
+pub fn compute_range_writes(ts: Ts<'_>, slot: u32, first: bool, last: bool) -> Option<wgpu::ComputePassTimestampWrites<'_>> {
+    if !first && !last { return None; }
+    ts.map(|(q,b)| wgpu::ComputePassTimestampWrites {
+        query_set:q,
+        beginning_of_pass_write_index:first.then_some(b+slot),
+        end_of_pass_write_index:last.then_some(b+slot+1),
+    })
+}
 
 /// Begin and end of `slot` for a compute pass.
 pub fn compute_writes(ts: Ts<'_>, slot: u32) -> Option<wgpu::ComputePassTimestampWrites<'_>> {
@@ -115,14 +147,22 @@ pub fn empty_span(enc: &mut wgpu::CommandEncoder, ts: Ts<'_>, slot: u32, label: 
 /// The set the bench hands the renderer for the coming encodes, and the
 /// first slot of the coming frame (`QUERIES_PER_FRAME` a frame).
 #[derive(Default)]
-pub struct LightingTimer(Mutex<Option<(wgpu::QuerySet, u32)>>);
+pub struct LightingTimer(Mutex<Option<(wgpu::QuerySet, u32, bool)>>);
 
 impl LightingTimer {
     pub fn set(&self, ts: Option<(wgpu::QuerySet, u32)>) {
-        *self.0.lock().unwrap() = ts;
+        *self.0.lock().unwrap() = ts.map(|(q,b)| (q,b,false));
     }
 
     pub fn get(&self) -> Option<(wgpu::QuerySet, u32)> {
+        self.frame().map(|(q,b,_)| (q,b))
+    }
+
+    pub(crate) fn set_live(&self, q: wgpu::QuerySet, base: u32, probes: bool) {
+        *self.0.lock().unwrap() = Some((q, base, probes));
+    }
+
+    pub(crate) fn frame(&self) -> Option<(wgpu::QuerySet, u32, bool)> {
         self.0.lock().unwrap().clone()
     }
 }

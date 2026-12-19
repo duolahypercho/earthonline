@@ -99,6 +99,7 @@ use std::time::Instant;
 
 #[derive(Clone, Debug)]
 pub struct Args {
+    pub(crate) lighting_launch: flags::lumen::Launch,
     pub beaver_house: bool,
     pub golden_gate_park: bool,
     pub capture_park: bool,
@@ -626,6 +627,7 @@ pub(crate) fn census_parse_main(raw: &[String]) -> Result<()> {
 fn parse_args_from(raw: &[String]) -> Result<Args> {
     let mut test_character = test_characters::Options::default();
     let mut a = Args {
+        lighting_launch: Default::default(),
         game: Default::default(),
         interior_lighting: true,
         house_finishes: false,
@@ -2091,6 +2093,15 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --no-brushed-metal        Disable directional grain and highlights (--brushed-metal with physical materials)\n\
     --surface-lighting | --no-surface-lighting   Override metal energy and traced lighting (follows physical materials by default)\n\
     --water-reprojection Match Bay reflection samples to the previous camera (--no-water-reprojection restores default)\n\
+    --[no-]lumen           Toggle the listed Lumen components in argument order (launch only, off by default). Keeps the selected tier and RT passes. Active Lumen consumers inherit --trace-authored unless explicitly disabled.\n\
+    --[no-]lumen-probe-visibility Guard probe interpolation when the Lumen gather is active\n\
+    --[no-]lumen-screen-trace Use screen tracing for RT GI and Lumen reflections\n\
+    --[no-]lumen-surface-cache Use the traced scene surface cache where supported\n\
+    --[no-]lumen-radiosity Add card radiosity to an active Lumen surface cache\n\
+    --[no-]lumen-radiance-cache Explicit receiver cache pilot. Needs RT GI and a radiance cache. --no-lumen clears it\n\
+    --[no-]lumen-reflections Use Lumen on the opaque RT reflection pass\n\
+    --[no-]lumen-screen-probes Use the screen-probe gather on active opaque RT GI\n\
+    --[no-]trace-authored       Include nearby detailed static models in the traced scene (opt-in)\n\
     --rt-gi              Ray-traced one-bounce diffuse GI (requires hardware ray queries)\n\
     --rt-reflect         Ray-traced reflections on streets & glazing (requires hardware ray queries)\n\
     --rt-refine          With --rt-gi/--rt-reflect: near-field offsets, emissive hits, normal-aware upsample, shade sky floor\n\
@@ -2180,6 +2191,7 @@ Display, world, capture, streaming & hardware:\n\
             flag if eo_render::light_balance::is_switch(flag) => {}
             flag if eo_render::transport::is_switch(flag) => {}
             flag if test_character.parse(flag, &mut val)? => {}
+            s if crate::flags::lumen::recognizes(s) => {}
             s if crate::flags::parse_switch(s).is_some() => {}
             other => anyhow::bail!("unknown argument {other} (try --help)"),
         }
@@ -2233,7 +2245,6 @@ Display, world, capture, streaming & hardware:\n\
     eo_render::rt_scene::set_wanted(a.look.lighting.rt_gi || a.look.lighting.rt_reflect || rt_pt_any || a.look.glass_rt || a.look.rt_shadows || a.look.radiance_cache || a.look.restir_di);
     // (`--rt-canopy` / `--no-rt-canopy`, `--rt-underground` / `--no-rt-underground`, `--rt-emissive-bounce` / `--no-rt-emissive-bounce`) on with GI/PT unless kill-switched; off by default.
     eo_render::rt_scene::set_rt_canopy(eo_render::rt_scene::rt_canopy_last_given(raw).unwrap_or(a.look.radiance_cache || rt_pt_any));
-    eo_render::rt_scene::set_rt_underground(eo_render::rt_scene::rt_underground_last_given(raw).unwrap_or(a.look.radiance_cache || rt_pt_any));
     eo_render::rt_scene::set_rt_emissive_bounce(eo_render::rt_scene::rt_emissive_bounce_resolved(raw, a.look.radiance_cache || a.look.lighting.rt_gi || rt_pt_any));
     // (`--shade-fix`, off by default; bundled with `--photoreal` unless `--no-shade-fix`) before any pipeline or the traced prop library is made.
     eo_render::shade_fix::set_enabled(quality::photoreal_shade_fix(raw, a.look.photoreal));
@@ -2286,6 +2297,8 @@ Display, world, capture, streaming & hardware:\n\
     eo_agents::motion::set_player_stance(player_stance_from_args(raw));
     if a.game.vehicle_materials { a.look.car_materials = 1; }
     flags::resolve_cli(raw, &mut a.look);
+    a.lighting_launch = crate::flags::lumen::Launch::resolve(raw, &mut a.look);
+    eo_render::rt_scene::set_rt_underground(eo_render::rt_scene::rt_underground_last_given(raw).unwrap_or(a.look.radiance_cache || rt_pt_any || a.look.trace_authored));
     Ok(a)
 }
 
@@ -5216,6 +5229,7 @@ fn main() -> Result<()> {
     }
     // ---- end eo-ui ----
     let args = parse_args()?;
+    args.lighting_launch.lumen.apply();
     // Validate optional tree assets at startup, after parsing, as in play::intercept.
     configure_survey_foliage(&args)?;
     // the ground plants' parts (`--basin-plants` .. `--wall-ivy`; on in the play look).

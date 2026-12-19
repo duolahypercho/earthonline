@@ -55,6 +55,18 @@ with distributions of the source. The voxel sampler also includes the Imath
 Jacobi solver. Retain its [BSD 3-Clause notice](native/eo-render/src/rigid_vegetation/assembly/IMATH-NOTICE.txt)
 in source and binary distributions.
 
+### Unreal Engine Lumen
+
+The [native Lumen source](native/eo-render/src/lumen/) contains Rust and WGSL
+Modified Code adapted from Unreal Engine 5.9.0, revision
+`3eff67728f3af055923319b71972e86b39cc77bd`. Copyright Epic Games, Inc. All Rights
+Reserved. The [source map](native/eo-render/src/lumen/UPSTREAM.json) records
+15 adapted modules, 109 upstream inputs, original source hashes, line ranges
+and modifications. The [Unreal Engine agreement](native/eo-render/src/lumen/LICENSE.txt)
+and required attribution accompany the adapted code. The probe direction
+mapping also attributes Clarberg (2008), *Fast Equal-Area Mapping of the
+(Hemi)Sphere using SIMD*.
+
 ### Unreal Engine PCG shape grammar
 
 The [building grammar](native/eo-kit/src/grammar/mod.rs) adapts Unreal Engine

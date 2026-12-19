@@ -7,14 +7,9 @@
 //! adds it in place of the rig's environment reflection (the sky or probe
 //! along the reflection and the screen-space reflection) in the same frame.
 //!
-//! What it covers: the surfaces the city's opaque pass shades (the streets,
-//! wet or dry, the buildings and their glazing, terrain, structures,
-//! landmarks) up to `max_rough`. What it leaves out: the car paint and other
-//! agents, props, trees and water (drawn after the composite: their
-//! reflections are the rig's), the coats' own reflections (the glazing's
-//! clearcoat, the car paint's), and in what is reflected the props, agents,
-//! trees, water and anything past the traced scene's radius (the sky stands
-//! in); a hit is lit diffusely (no second reflection).
+//! The half-resolution gather starts on eligible G-buffer receivers up
+//! to `max_rough`. It may find a surface on screen or trace against the
+//! shared scene, including dynamic proxies and analytic water.
 //!
 //! The switch: `ShaderFeatures::rt_reflect` composes the G-buffer's hook,
 //! values and `fs_rtg` (with `rt_gi`, one G-buffer for both); without either
@@ -22,7 +17,11 @@
 //! (`--no-rt-reflect` is the frame without it). The pass exists only on a
 //! device with ray queries (Metal), with a single-sample target.
 
+#[path = "lumen/reflection.rs"]
+mod reflection;
+pub use reflection::{LUMEN_REFLECTION_SWITCHES,lumen_reflections_enabled,set_lumen_reflections,with_lumen_reflections};
 use crate::lighting;
+use crate::rt_gi::lumen::screen;
 use crate::rt_scene::RtScene;
 use glam::{Mat4, Vec3};
 use std::sync::Mutex;
@@ -112,6 +111,8 @@ pub struct RtReflectStats {
     pub frames: u64,
     pub traced_frames: u64,
     pub glass_frames: u64,
+    pub lumen_reflection_frames: u64,
+    pub lumen_screen_trace_frames: u64,
     pub encode_ms_sum: f64,
     pub encode_ms_max: f64,
 }
@@ -120,6 +121,8 @@ impl RtReflectStats {
     pub fn json(&self) -> serde_json::Value {
         serde_json::json!({
             "frames": self.frames, "traced_frames": self.traced_frames, "glass_frames": self.glass_frames,
+            "lumen_reflection_frames":self.lumen_reflection_frames,
+            "lumen_screen_trace_frames":self.lumen_screen_trace_frames,
             "encode_cpu_ms_mean": if self.frames > 0 { self.encode_ms_sum / self.frames as f64 } else { 0.0 },
             "encode_cpu_ms_max": self.encode_ms_max,
         })
@@ -158,6 +161,7 @@ struct Targets {
     glass_view: Option<wgpu::TextureView>,
     glass_bg: Option<wgpu::BindGroup>,
     trace: [wgpu::BindGroup; 2],
+    resolve: Option<[wgpu::BindGroup; 2]>,
     temporal: [wgpu::BindGroup; 2],
     atrous: [Vec<wgpu::BindGroup>; 2],
     bytes: u64,
@@ -188,6 +192,7 @@ struct FrameBgKey {
     gb_n: wgpu::Texture,
     skyline: wgpu::Texture,
     prev_hdr: wgpu::Texture,
+    screen: Option<[wgpu::TextureView; 3]>,
     hybrid: Option<(wgpu::Texture, wgpu::Sampler)>,
 }
 
@@ -227,6 +232,8 @@ pub struct RtReflect {
     bgl_temporal: wgpu::BindGroupLayout,
     bgl_atrous: wgpu::BindGroupLayout,
     trace: wgpu::ComputePipeline,
+    lumen: Option<(wgpu::BindGroupLayout, wgpu::ComputePipeline)>,
+    screen_fallback: Option<screen::Frame>,
     trace_glass: wgpu::ComputePipeline,
     temporal: wgpu::ComputePipeline,
     atrous: wgpu::ComputePipeline,
@@ -290,9 +297,27 @@ pub fn glass_reproject_in(args: &[String]) -> bool {
     args.iter().rev().find(|a| *a == "--glass-reproject" || *a == "--no-glass-reproject").is_some_and(|a| a == "--glass-reproject")
 }
 
+pub(crate) use reflection::opaque_enabled as lumen_opaque_enabled;
+
+/// The inline glass pipeline and the separate Lumen reflection pass must
+/// both be attached. Neither a request nor the glass-only G-buffer suffices.
+pub fn thin_sheet_unavailable(
+    features: crate::look::ShaderFeatures, ray_query: bool, samples: u32, debug_ids: bool,
+) -> Option<&'static str> {
+    if !lumen_reflections_enabled() { return Some("Lumen reflections not requested"); }
+    if !ray_query { return Some("ray queries unavailable"); }
+    if samples != 1 { return Some("requires single-sample rendering"); }
+    if debug_ids { return Some("requires ordinary colour attachments"); }
+    if features.pt_specular { return Some("path tracing owns specular"); }
+    if !features.rt_reflect { return Some("opaque RT reflections disabled"); }
+    if !features.glass_rt { return Some("inline glass disabled"); }
+    None
+}
+
+
 pub fn shader_source() -> String {
     let features = crate::look::shader_features();
-    let mut body = String::from(crate::wgsl!("rt_reflect.wgsl"));
+    let mut body = reflection::shader(String::from(crate::wgsl!("rt_reflect.wgsl")));
     if features.dynamic_lighting && features.radiance_cache {
         body = format!("{}\n{}", crate::radiance_cache::sample_wgsl_at(3), body);
     }
@@ -329,7 +354,21 @@ fn dummy_tex(device: &wgpu::Device, label: &str, format: wgpu::TextureFormat) ->
         .create_view(&Default::default())
 }
 
+impl State {
+    /// Drop camera-dependent data only. Light-change counters and allocations
+    /// survive a cut, but no old hit, glass or temporal sample may be reused.
+    fn invalidate_history(&mut self) {
+        self.frame = 0;
+        self.made = None;
+        self.glass_ready = false;
+    }
+}
+
 impl RtReflect {
+    pub(crate) fn invalidate_lumen_history(&self) {
+        self.state.lock().unwrap().invalidate_history();
+    }
+
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, scene: &RtScene) -> Self {
         Self::new_with_cache(device, queue, scene, None)
     }
@@ -373,11 +412,23 @@ impl RtReflect {
         } else {
             None
         };
+        let screen_fallback = (lumen_opaque_enabled() && crate::rt_gi::lumen_screen_trace_enabled()).then(|| {
+            frame_entries.extend(screen::layout_entries(12));
+            screen::Frame::unavailable(device)
+        });
         let bgl_frame = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("rt-reflect-bgl-frame"),
             entries: &frame_entries,
         });
-        let bgl_trace = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("rt-reflect-bgl-trace"), entries: &[e(4, store(RESULT_FORMAT)), e(5, store(G_FORMAT))] });
+        let mut trace_entries = vec![e(4, store(RESULT_FORMAT)), e(5, store(G_FORMAT))];
+        let resolve = lumen_opaque_enabled().then(|| {
+            trace_entries.push(e(9, store(G_FORMAT)));
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("rt-reflect-bgl-lumen-resolve"),
+                entries: &[e(0, tex), e(1, tex), e(10, tex), e(4, store(RESULT_FORMAT))],
+            })
+        });
+        let bgl_trace = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("rt-reflect-bgl-trace"), entries: &trace_entries });
         let bgl_glass = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("rt-reflect-bgl-glass"), entries: &[e(4, store(RESULT_FORMAT))] });
         let bgl_temporal = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("rt-reflect-bgl-temporal"),
@@ -397,6 +448,10 @@ impl RtReflect {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(label), layout: Some(&layout), module: &module, entry_point: Some(label), compilation_options: Default::default(), cache: None })
         };
         let trace = pipe("rr_trace", &bgl_trace);
+        let lumen = resolve.map(|layout| {
+            let pipeline = pipe("lr_resolve", &layout);
+            (layout, pipeline)
+        });
         let trace_glass = pipe("rr_trace_glass", &bgl_glass);
         let temporal = pipe("rr_temporal", &bgl_temporal);
         let atrous = pipe("rr_atrous", &bgl_atrous);
@@ -418,6 +473,8 @@ impl RtReflect {
             bgl_temporal,
             bgl_atrous,
             trace,
+            lumen,
+            screen_fallback,
             trace_glass,
             temporal,
             atrous,
@@ -486,6 +543,9 @@ impl RtReflect {
         st.targets.as_ref().and_then(|t| t.glass_view.clone())
     }
 
+    pub fn lumen_reflections_active(&self) -> bool { self.lumen.is_some() }
+    pub fn lumen_screen_trace_active(&self) -> bool { self.screen_fallback.is_some() }
+
     pub fn stats(&self) -> RtReflectStats {
         self.state.lock().unwrap().stats
     }
@@ -506,7 +566,9 @@ impl RtReflect {
         let z = target(d, "rt-reflect-z", size, Z_FORMAT);
         use wgpu::BindingResource::TextureView as T;
         let bg = |layout: &wgpu::BindGroupLayout, entries: &[wgpu::BindGroupEntry]| d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("rt-reflect-bg"), layout, entries });
-        let be = |binding: u32, resource| wgpu::BindGroupEntry { binding, resource };
+        fn be(binding: u32, resource: wgpu::BindingResource<'_>) -> wgpu::BindGroupEntry<'_> {
+            wgpu::BindGroupEntry { binding, resource }
+        }
         let (glass_view, glass_bg, glass_bytes) = if glass_on {
             let gv = target(d, "rt-reflect-glass", full_size, RESULT_FORMAT);
             let gbg = bg(&self.bgl_glass, &[wgpu::BindGroupEntry { binding: 4, resource: T(&gv) }]);
@@ -515,9 +577,20 @@ impl RtReflect {
         } else {
             (None, None, 0)
         };
-        let trace = [0, 1].map(|p| bg(&self.bgl_trace, &[be(4, T(&cur)), be(5, T(&g[p]))]));
+        let lumen = self.lumen.as_ref().map(|(layout, _)| {
+            let rays = target(d, "rt-reflect-lumen-directions", size, G_FORMAT);
+            let radiance = target(d, "rt-reflect-lumen-resolved", size, RESULT_FORMAT);
+            let groups = [0, 1].map(|p| bg(layout, &[be(0, T(&cur)), be(1, T(&g[p])), be(10, T(&rays)), be(4, T(&radiance))]));
+            (rays, radiance, groups)
+        });
+        let trace = [0, 1].map(|p| {
+            let mut entries = vec![be(4, T(&cur)), be(5, T(&g[p]))];
+            if let Some((rays, _, _)) = &lumen { entries.push(be(9, T(rays))); }
+            bg(&self.bgl_trace, &entries)
+        });
+        let input = lumen.as_ref().map_or(&cur, |(_, radiance, _)| radiance);
         let temporal = [0, 1].map(|p| {
-            bg(&self.bgl_temporal, &[be(0, T(&cur)), be(1, T(&g[p])), be(2, T(&g[1 - p])), be(3, T(&hist[1 - p])), be(8, T(&cnt[1 - p])), be(4, T(&hist[p])), be(5, T(&cnt[p]))])
+            bg(&self.bgl_temporal, &[be(0, T(input)), be(1, T(&g[p])), be(2, T(&g[1 - p])), be(3, T(&hist[1 - p])), be(8, T(&cnt[1 - p])), be(4, T(&hist[p])), be(5, T(&cnt[p]))])
         });
         let passes = self.step_bufs.len();
         let atrous = [0, 1].map(|p| {
@@ -531,8 +604,9 @@ impl RtReflect {
             v
         });
         let px = size.0 as u64 * size.1 as u64;
-        let bytes = px * (8 + 2 * 16 + 2 * 8 + 2 * 16 + 2 * 8 + 8 + 4) + glass_bytes;
-        Targets { size, full_size, out_view: out, z_view: z, glass_view, glass_bg, trace, temporal, atrous, bytes }
+        let bytes = px * (8 + 2 * 16 + 2 * 8 + 2 * 16 + 2 * 8 + 8 + 4) + glass_bytes + if lumen.is_some() { px * 24 } else { 0 };
+        let resolve = lumen.map(|(_, _, groups)| groups);
+        Targets { size, full_size, out_view: out, z_view: z, glass_view, glass_bg, trace, resolve, temporal, atrous, bytes }
     }
 
     /// The frame's pass, after the city's opaque pass and the scene's
@@ -542,6 +616,11 @@ impl RtReflect {
     /// for the composite (and populates `glass_view()`), or None when nothing was traced.
     #[allow(clippy::too_many_arguments)]
     pub fn encode(&self, enc: &mut wgpu::CommandEncoder, scene: &RtScene, look: &crate::look::LookGpu, depth: &wgpu::TextureView, gb_n: &wgpu::TextureView, gb_c: &wgpu::TextureView, gb_d: &wgpu::TextureView, ts: lighting::Ts<'_>) -> Option<(wgpu::TextureView, wgpu::TextureView)> {
+        self.encode_with_screen(enc, scene, look, depth, gb_n, gb_c, gb_d, ts, None, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn encode_with_screen(&self, enc: &mut wgpu::CommandEncoder, scene: &RtScene, look: &crate::look::LookGpu, depth: &wgpu::TextureView, gb_n: &wgpu::TextureView, gb_c: &wgpu::TextureView, gb_d: &wgpu::TextureView, ts: lighting::Ts<'_>, probe_ts: lighting::Ts<'_>, screen: Option<&screen::Frame>) -> Option<(wgpu::TextureView, wgpu::TextureView)> {
         let t0 = std::time::Instant::now();
         let mut guard = self.state.lock().unwrap();
         let st: &mut State = &mut guard;
@@ -593,7 +672,9 @@ impl RtReflect {
         } else {
             None
         };
+        let screen_bound = self.screen_fallback.as_ref().map(|empty| screen.unwrap_or(empty));
         let key = FrameBgKey {
+            screen: screen_bound.map(screen::Frame::key),
             depth: dt.clone(),
             gb_n: gb_n.texture().clone(),
             skyline: skyline_view.texture().clone(),
@@ -618,6 +699,7 @@ impl RtReflect {
                 wgpu::BindGroupEntry { binding: 8, resource: tv(&skyline_view) },
                 wgpu::BindGroupEntry { binding: 9, resource: tv(&prev_hdr) },
             ];
+            if let Some(hzb) = screen_bound { entries.extend(hzb.entries(12)); }
             if let Some((ao_z, ssr_samp)) = &hybrid_views {
                 entries.push(wgpu::BindGroupEntry { binding: 10, resource: tv(ao_z) });
                 entries.push(wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::Sampler(ssr_samp) });
@@ -674,13 +756,37 @@ impl RtReflect {
         let t = st.targets.as_ref().unwrap();
         {
             let groups = (size.0.div_ceil(8), size.1.div_ceil(8));
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("rt-reflect"), timestamp_writes: lighting::compute_writes(ts, lighting::Q_RT_REFLECT) });
+            let split = probe_ts.is_some() && self.lumen.is_some();
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("rt-reflect"), timestamp_writes: lighting::compute_range_writes(ts, lighting::Q_RT_REFLECT, true, !split) });
             pass.set_bind_group(0, scene.bind_group(), &[]);
             pass.set_bind_group(1, &st.frame_bgs[frame_bg_idx].1, &[]);
             pass.set_pipeline(&self.trace);
             pass.set_bind_group(2, &t.trace[p], &[]);
             if let Some(cache) = &self.bounce_cache { pass.set_bind_group(3, cache, &[]); }
             pass.dispatch_workgroups(groups.0, groups.1, 1);
+            if let Some((_, pipeline)) = &self.lumen {
+                if split {
+                    drop(pass);
+                    pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("rt-reflect-lumen-resolve"),
+                        timestamp_writes: lighting::compute_writes(probe_ts, lighting::Q_LUMEN_REFLECTION_RESOLVE),
+                    });
+                    pass.set_bind_group(0, scene.bind_group(), &[]);
+                    pass.set_bind_group(1, &st.frame_bgs[frame_bg_idx].1, &[]);
+                }
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(2, &t.resolve.as_ref().unwrap()[p], &[]);
+                pass.dispatch_workgroups(groups.0, groups.1, 1);
+                if split {
+                    drop(pass);
+                    pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("rt-reflect-temporal"),
+                        timestamp_writes: lighting::compute_range_writes(ts, lighting::Q_RT_REFLECT, false, true),
+                    });
+                    pass.set_bind_group(0, scene.bind_group(), &[]);
+                    pass.set_bind_group(1, &st.frame_bgs[frame_bg_idx].1, &[]);
+                }
+            }
             pass.set_pipeline(&self.temporal);
             pass.set_bind_group(2, &t.temporal[p], &[]);
             pass.dispatch_workgroups(groups.0, groups.1, 1);
@@ -712,6 +818,8 @@ impl RtReflect {
         st.made = Some(Cam { vp, eye, fwd, prev_half: st.active_size.map(|_| size) });
         st.glass_ready = t.glass_view.is_some();
         st.stats.traced_frames += 1;
+        if self.lumen.is_some() { st.stats.lumen_reflection_frames += 1; }
+        if self.screen_fallback.is_some() && screen.is_some() { st.stats.lumen_screen_trace_frames += 1; }
         if st.glass_ready {
             st.stats.glass_frames += 1;
         }

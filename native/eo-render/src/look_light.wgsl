@@ -1765,6 +1765,17 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         }
     }
 // sf:end
+    // Match the material on both sides of the inline trace's distance
+    // fade, including a reflected environment fallback. Separate glazing
+    // and glTF volume contracts keep their own attenuation and F0.
+    // lr:thin var lr_sheet = glass && (m.flags & (F_BLEND | F_THIN_GLASS | F_TEXTURED)) == (F_BLEND | F_THIN_GLASS | F_TEXTURED)
+    // lr:thin     && m.params.z < -1. && m.emissive.w == 0.;
+// sf:INTERIOR_VOLUMES+
+    // lr:thin lr_sheet = lr_sheet && !iv_clear_glass;
+// sf:PBR_MATERIALS+
+    // lr:thin lr_sheet = lr_sheet && !pbr_authored;
+// sf:end
+    // lr:thin if (lr_sheet) { f0 = vec3f(lr_sheet_f0(-m.params.z)); }
     // envMapIntensity class: glass, roads and the street surface (asphalt),
     // terrain (sidewalk), else painted facade.
     let kind = objects[object].kind & 255u;
@@ -2074,7 +2085,9 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
             let opd_glass = 340.0 + 180.0 * sin(world.x * 0.09 + world.z * 0.08 + world.y * 0.05);
             let f_tf = brdf_thin_film_fresnel(brdf_vh, f0, opd_glass, 1.54);
             let tf_ratio = clamp(f_tf / max(brdf_f_schlick(brdf_vh, f0), vec3<f32>(0.02)), vec3<f32>(0.45), vec3<f32>(2.40));
+            // lr:thin if (!lr_sheet) {
             direct_s = direct_s * mix(vec3<f32>(1.0), tf_ratio, 0.78);
+            // lr:thin }
         } else if (ng.y > 0.78 && !is_water && s.env == select(ENV_ASPHALT, ENV_FUEL_SPILL, SF_CLEAN_PUDDLES) && (skyu.wet.x > 0.04 || sky_w2_water > 0.01 || sky_streak_w > 0.01)) {
             // Smooth organic hydrocarbon oil-slick spectral thin-film iridescence on damp/wet asphalt.
             let oil_w = smoothstep(0.04, 0.22, max(skyu.wet.x, max(sky_w2_water, sky_streak_w)));
@@ -3320,7 +3333,9 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         let opd_eg = 360.0 + 190.0 * sin(world.x * 0.08 + world.z * 0.07 + world.y * 0.04);
         let f_eg = brdf_thin_film_fresnel(nv, f0, opd_eg, 1.54);
         let eg_ratio = clamp(f_eg / max(brdf_f_schlick(nv, f0), vec3<f32>(0.02)), vec3<f32>(0.42), vec3<f32>(2.45));
+        // lr:thin if (!lr_sheet) {
         indirect_s = indirect_s * mix(vec3<f32>(1.0), eg_ratio, 0.78);
+        // lr:thin }
     } else if (ng.y > 0.78 && !is_water && s.env == select(ENV_ASPHALT, ENV_FUEL_SPILL, SF_CLEAN_PUDDLES) && (skyu.wet.x > 0.04 || sky_w2_water > 0.01 || sky_streak_w > 0.01 || rough < 0.42)) {
         let oil_ew_wet = smoothstep(0.04, 0.22, max(skyu.wet.x, max(sky_w2_water, max(sky_streak_w, (0.42 - rough) * 0.9))));
         let op_e = world.xz * 0.28;
@@ -4614,6 +4629,9 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         if ((m.flags & F_THIN_GLASS) != 0u) {
             let thin_conserve = SF_GLASS_RT || SF_AAA_BRDF || SF_OPTICS_PBR;
             alpha = lk_thin_glass_alpha(fv, lk_luma(fss), m.thin_absorption, thin_conserve);
+            // The hardware blend multiplies the background by 1 - alpha. Return
+            // the separate foreground once, including actual direct illumination.
+            // lr:thin if (lr_sheet) { alpha = max(1. - lr_sheet_transmission(f0.x, dot(n, v), m.thin_absorption), 1e-6); }
             lit = select(indirect_s + direct_s, (indirect_s + direct_s) / alpha, thin_conserve && (m.flags & F_BLEND) != 0u);
 // sf:RT_SHADOWS+
             lk_sun_u = vec3<f32>(0.0);

@@ -1,0 +1,892 @@
+//! Native card registration for the submitted Earth ray scene.
+//! This file owns the host interface. Source-derived sampling lives in WGSL.
+#[path = "mesh_cards.rs"]
+mod mesh_cards;
+#[path = "scene_radiosity.rs"]
+pub(crate) mod radiosity;
+#[path = "scene_source.rs"]
+pub(crate) mod source;
+
+use std::cell::Cell;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+pub const LUMEN_SURFACE_CACHE_SWITCHES: [&str; 2] =
+    ["--lumen-surface-cache", "--no-lumen-surface-cache"];
+
+static EXPLICIT: AtomicU8 = AtomicU8::new(0);
+thread_local! { static SCOPED: Cell<Option<bool>> = const { Cell::new(None) }; }
+
+pub fn set_lumen_surface_cache(on: bool) {
+    EXPLICIT.store(if on { 2 } else { 1 }, Ordering::Relaxed);
+}
+
+pub fn lumen_surface_cache_enabled() -> bool {
+    SCOPED
+        .with(Cell::get)
+        .unwrap_or_else(|| match EXPLICIT.load(Ordering::Relaxed) {
+            2 => true,
+            1 => false,
+            _ => super::super::process_args()
+                .iter()
+                .rev()
+                .find(|s| LUMEN_SURFACE_CACHE_SWITCHES.contains(&s.as_str()))
+                .is_some_and(|s| s == LUMEN_SURFACE_CACHE_SWITCHES[0]),
+        })
+}
+
+pub fn with_lumen_surface_cache<R>(on: bool, body: impl FnOnce() -> R) -> R {
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SCOPED.with(|s| s.set(self.0));
+        }
+    }
+    let _old = Restore(SCOPED.with(|s| s.replace(Some(on))));
+    body()
+}
+
+use glam::Vec3;
+use serde_json::{Value, json};
+use std::sync::Mutex;
+
+const BINDING: u32 = 21;
+pub(crate) const COUNTER_BYTES: u64 = 72 * 4;
+const SIDES: u32 = 6;
+// UE 5.9 LumenSceneRendering.cpp:108 uses 300 captures per update.
+// Reserve one page per signed direction and assign the remaining pages
+// to the highest-coverage interior clusters. All expire together.
+const PAGES: u32 = 300;
+const MESHES: u32 = PAGES / SIDES;
+const RES: u32 = 16;
+const SLOTS: u32 = crate::rt_scene::MAX_INSTANCES;
+const HEADER_WORDS: u32 = 4 + SLOTS + MESHES * 12 + PAGES * 9;
+const TEXEL_BYTES: u64 = 64;
+const BYTES: u64 =
+    COUNTER_BYTES + (HEADER_WORDS as u64) * 4 + (MESHES * SIDES * RES * RES) as u64 * TEXEL_BYTES;
+
+fn directional_weights(accepted: u32, counters: [u32; 16]) -> serde_json::Value {
+    let total = |index| {
+        let bits = u64::from(counters[index]) | (u64::from(counters[index + 1]) << 32);
+        bits as f64 / 65536.
+    };
+    let cache = total(6usize);
+    let partial = counters[5];
+    json!({
+        "full":accepted-partial,"partial":partial,
+        "cache_sum":cache,"hardware_residual_sum":f64::from(accepted)-cache,
+        "positive_cache_red":counters[8],"out_of_range":counters[9],
+        "q16_low_high":{"cache_sum":&counters[6..8],"cache_y":&counters[10..12],
+            "hardware_residual_y":&counters[12..14],"hardware_before_y":&counters[14..16]},
+        "cache_y":total(10),"hardware_residual_y":total(12),"hardware_before_y":total(14),
+        "uncovered_taps":{"unallocated":counters[2],"backface":counters[3],"clearance":counters[4]},
+        "scope":"Accepted directions before importance and clipping, sums of linear luminance and trilinear weight at 1/65536 resolution. Out-of-range terms omitted. Uncovered taps count visits, including attempts later vetoed."
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn lumen_radiance_cache_measures_coverage_and_hardware_residual_across_wrap() {
+    let mut counts = [0u32; 16];
+    counts[5] = 1;
+    counts[6] = 16384;
+    counts[7] = 1;
+    counts[10] = 1;
+    counts[11] = 2;
+    counts[12] = 32768;
+    counts[14] = 65536;
+    let w = directional_weights(65537, counts);
+    assert_eq!(w["cache_sum"], 65536.25);
+    assert_eq!(w["hardware_residual_sum"], 0.75);
+    assert_eq!(w["cache_y"], 131072. + 1. / 65536.);
+    assert_eq!(w["hardware_residual_y"], 0.5);
+    assert_eq!(w["hardware_before_y"], 1.);
+    assert_eq!(w["partial"], 1);
+    assert_eq!(w["full"], 65536);
+}
+
+#[cfg(test)]
+#[test]
+fn lumen_radiance_cache_q16_split_totals_at_1080p_and_4k() {
+    // Any interleaving of low-word atomic additions has a total order.
+    // Each carry belongs to exactly one prior value. Delaying every high
+    // update until after every low update cannot change the final sum.
+    // Compare with independent u64 products, including at full occupancy
+    // of both half-rate receiver and probe passes.
+    for samples in [960 * 540u32, 1920 * 1080, 2 * 1920 * 1080] {
+        let mut raw = [0u32; 16];
+        raw[5] = samples;
+        // 0.13 weight, 0.13 Y, 0.87 Y and the largest admitted Y.
+        let terms = [
+            (6usize, 8520u32),
+            (10, 8520),
+            (12, 57016),
+            (14, 65535 * 65536),
+        ];
+        for (i, q) in terms {
+            let mut carries = 0u32;
+            for _ in 0..samples {
+                let old = raw[i];
+                raw[i] = old.wrapping_add(q);
+                carries += u32::from(old > u32::MAX - q);
+            }
+            raw[i + 1] = carries;
+        }
+        let report = directional_weights(samples, raw);
+        for ((i, q), name) in terms.into_iter().zip([
+            "cache_sum",
+            "cache_y",
+            "hardware_residual_y",
+            "hardware_before_y",
+        ]) {
+            let expected = u64::from(samples) * u64::from(q);
+            assert!(expected > u64::from(u32::MAX));
+            let pair = &report["q16_low_high"][name];
+            assert_eq!(
+                pair[0].as_u64().unwrap() | (pair[1].as_u64().unwrap() << 32),
+                expected
+            );
+            assert_eq!(report[name].as_f64().unwrap(), expected as f64 / 65536.);
+            assert_eq!(raw[i + 1] as u64, expected >> 32);
+        }
+        assert_eq!(report["out_of_range"], 0);
+        assert_eq!(
+            report["cache_sum"].as_f64().unwrap()
+                + report["hardware_residual_sum"].as_f64().unwrap(),
+            f64::from(samples)
+        );
+    }
+}
+
+pub(crate) fn requested(features: crate::look::ShaderFeatures) -> bool {
+    features.rt_gi && !features.path_trace && lumen_surface_cache_enabled()
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Owner {
+    Static(crate::rt_scene::RtKey),
+    Rigid { kind: u32, model: u32 },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Instance {
+    /// Index in this exact TLAS build, never persisted across builds.
+    pub slot: u32,
+    pub custom: u32,
+    pub min: Vec3,
+    pub max: Vec3,
+    pub owner: Owner,
+}
+
+impl Instance {
+    fn supported(&self) -> bool {
+        self.slot < SLOTS
+            && self.min.is_finite()
+            && self.max.is_finite()
+            && self.min.cmple(self.max).all()
+            && (self.max - self.min).max_element() > 0.
+            && !matches!(
+                self.owner,
+                Owner::Rigid {
+                    kind: crate::rt_scene::RT_DYN_KIND_PERSON,
+                    ..
+                }
+            )
+    }
+
+    fn identity(&self) -> Value {
+        let source = match self.owner {
+            Owner::Static(key) => json!({"rt_key":format!("{key:?}")}),
+            Owner::Rigid { kind, model } => json!({"rigid_kind":kind,"model":model}),
+        };
+        json!({"slot":self.slot,"custom":self.custom,"source":source,
+            "bounds_m":[self.min.to_array(),self.max.to_array()]})
+    }
+}
+
+#[derive(Default)]
+struct Resident {
+    /// Contains exactly the supported candidates from the current TLAS. The
+    /// nearest MESHES are a slot-ordered prefix, including when the camera
+    /// moves without any TLAS rebuild.
+    candidates: Vec<Instance>,
+    plans: std::collections::BTreeMap<crate::rt_scene::RtKey, Box<source::Plan>>,
+    pages: u32,
+    clustered: u32,
+    omitted: u32,
+    eye: Vec3,
+    submitted: u32,
+    skin: u32,
+    leaves: u32,
+    meshes: u32,
+    rigid: u32,
+    generation: u32,
+    invalidations: u64,
+    pending: bool,
+    frames: u64,
+    observed: bool,
+    ready: bool,
+}
+
+fn select(eye: Vec3, objects: &mut [Instance]) -> &[Instance] {
+    let dist = |v: &Instance| eye.distance_squared(eye.clamp(v.min, v.max));
+    let cmp = |a: &Instance, b: &Instance| {
+        dist(a)
+            .total_cmp(&dist(b))
+            .then_with(|| a.slot.cmp(&b.slot))
+    };
+    let count = objects.len().min(MESHES as usize);
+    if count < objects.len() {
+        objects.select_nth_unstable_by(count, cmp);
+    }
+    objects[..count].sort_unstable_by_key(|v| v.slot);
+    &objects[..count]
+}
+
+impl Resident {
+    fn invalidate(&mut self) -> bool {
+        if self.pending || self.submitted == 0 {
+            return false;
+        }
+        self.pending = true;
+        self.invalidations += 1;
+        self.candidates.clear();
+        self.submitted = 0;
+        self.meshes = 0;
+        self.pages = 0;
+        self.clustered = 0;
+        self.omitted = 0;
+        self.rigid = 0;
+        self.skin = 0;
+        self.leaves = 0;
+        self.observed = false;
+        self.ready = false;
+        true
+    }
+    fn directory(&mut self, eye: Vec3) -> Vec<u32> {
+        self.eye = eye;
+        self.generation = self.generation.wrapping_add(1);
+        let meshes = select(eye, &mut self.candidates);
+        self.meshes = meshes.len() as u32;
+        self.rigid = meshes
+            .iter()
+            .filter(|o| matches!(o.owner, Owner::Rigid { .. }))
+            .count() as u32;
+        self.ready = false;
+        self.observed = false;
+        // A new TLAS can reuse an old slot. No reader may see its pages
+        // until a complete capture is ordered before the consuming pass.
+        let mut words = directory(meshes, self.generation);
+        (self.pages, self.clustered, self.omitted) = pages(meshes, &self.plans, &mut words);
+        words[0] = 0;
+        words
+    }
+
+    fn camera_changed_selection(&mut self, eye: Vec3) -> bool {
+        if self.eye == eye || self.candidates.len() <= MESHES as usize {
+            return false;
+        }
+        self.eye = eye;
+        let slots: [u32; MESHES as usize] = std::array::from_fn(|i| self.candidates[i].slot);
+        select(eye, &mut self.candidates)
+            .iter()
+            .zip(slots)
+            .any(|(v, old)| v.slot != old)
+    }
+}
+
+fn directory(meshes: &[Instance], generation: u32) -> Vec<u32> {
+    let mut data = vec![0; HEADER_WORDS as usize];
+    data[0] = meshes.len() as u32;
+    data[2] = generation;
+    data[3] = (crate::rt_gi::RtGiConfig::default().reach_m * 2.).to_bits();
+    for (i, m) in meshes.iter().enumerate() {
+        let slot = 4 + m.slot as usize;
+        assert_eq!(data[slot], 0, "two owners for one ray instance");
+        data[slot] = i as u32 + 1;
+        let at = 4 + SLOTS as usize + 12 * i;
+        let center = (m.max + m.min) * 0.5;
+        // Planar meshes keep their real center. Give the orthographic
+        // projection a near and far plane on either side of the surface.
+        let extent = ((m.max - m.min) * 0.5).max(Vec3::splat(0.01));
+        data[at..at + 3].copy_from_slice(&center.to_array().map(f32::to_bits));
+        data[at + 4..at + 7].copy_from_slice(&extent.to_array().map(f32::to_bits));
+        let (kind, model) = match m.owner {
+            Owner::Static(_) => (0, 0),
+            Owner::Rigid { kind, model } => (kind, model),
+        };
+        data[at + 8..at + 12].copy_from_slice(&[m.slot + 1, m.custom, kind, model]);
+    }
+    data
+}
+
+// Each owner has a list of pages for each of its signed projections.
+// Unrepresented directions keep the outer projection. Interior pages draw
+// only from the remainder of the global page allowance, in score order.
+fn pages(
+    meshes: &[Instance],
+    plans: &std::collections::BTreeMap<crate::rt_scene::RtKey, Box<source::Plan>>,
+    data: &mut [u32],
+) -> (u32, u32, u32) {
+    use mesh_cards::Card;
+    let heads = (4 + SLOTS + MESHES * 12) as usize;
+    let atlas = heads + PAGES as usize;
+    let mut active = Vec::new();
+    let mut extras = Vec::new();
+    let mut cooked = 0;
+    for (i, m) in meshes.iter().enumerate() {
+        let cards = match m.owner {
+            Owner::Static(k) => plans.get(&k).map_or(&[][..], |p| p.cards.as_slice()),
+            _ => &[],
+        };
+        for face in 0..SIDES {
+            let mut matching = cards.iter().filter(|c| c.face == face);
+            if let Some(card) = matching.next() {
+                active.push((i, *card));
+                cooked += 1;
+                extras.extend(matching.map(|c| (i, *c)));
+            } else {
+                active.push((
+                    i,
+                    Card {
+                        center: (m.min + m.max) * 0.5,
+                        extent: ((m.max - m.min) * 0.5).max(Vec3::splat(0.01)),
+                        face,
+                        score: 0.,
+                        near: 0,
+                    },
+                ));
+            }
+        }
+    }
+    extras.sort_by(|a, b| b.1.score.total_cmp(&a.1.score));
+    let admitted = extras.len().min(PAGES as usize - active.len());
+    let dropped = extras.len() - admitted;
+    active.extend(extras.into_iter().take(admitted));
+    for (p, (mesh, card)) in active.iter().enumerate() {
+        let index = heads + mesh * SIDES as usize + card.face as usize;
+        let addr = atlas + 8 * p;
+        data[addr..addr + 3].copy_from_slice(&card.center.to_array().map(f32::to_bits));
+        data[addr + 3] = *mesh as u32 | card.face << 16;
+        data[addr + 4..addr + 7].copy_from_slice(&card.extent.to_array().map(f32::to_bits));
+        data[addr + 7] = data[index];
+        data[index] = p as u32 + 1;
+    }
+    (
+        active.len() as u32,
+        cooked + admitted as u32,
+        dropped as u32,
+    )
+}
+
+pub(crate) struct SurfaceCache {
+    budget: std::sync::Arc<source::Budget>,
+    buffer: wgpu::Buffer,
+    capture: wgpu::ComputePipeline,
+    native_cache: bool,
+    radiosity: Option<radiosity::Pipelines>,
+    state: Mutex<Resident>,
+}
+impl SurfaceCache {
+    pub(crate) fn layout_entry() -> wgpu::BindGroupLayoutEntry {
+        wgpu::BindGroupLayoutEntry {
+            binding: BINDING,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: false },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }
+    }
+    pub(crate) fn binding(&self) -> wgpu::BindGroupEntry<'_> {
+        wgpu::BindGroupEntry {
+            binding: BINDING,
+            resource: self.buffer.as_entire_binding(),
+        }
+    }
+    pub(crate) fn new(d: &wgpu::Device, layout: &wgpu::BindGroupLayout) -> Self {
+        let buffer = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Lumen card pages"),
+            size: BYTES
+                + if radiosity::lumen_radiosity_enabled() {
+                    radiosity::EXTRA_BYTES
+                } else {
+                    0
+                },
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Lumen card capture"),
+            source: wgpu::ShaderSource::Wgsl(capture_source().into()),
+        });
+        let pipeline_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Lumen card capture"),
+            bind_group_layouts: &[Some(layout)],
+            immediate_size: 0,
+        });
+        let capture = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("Lumen card capture"),
+            layout: Some(&pipeline_layout),
+            module: &module,
+            entry_point: Some("lc_capture"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        Self {
+            buffer,
+            capture,
+            native_cache: crate::radiance_cache::native::active(),
+            radiosity: radiosity::lumen_radiosity_enabled()
+                .then(|| radiosity::Pipelines::new(d, &pipeline_layout)),
+            state: Mutex::new(Resident::default()),
+            budget: Default::default(),
+        }
+    }
+    pub(crate) fn radiosity_active(&self) -> bool {
+        self.radiosity.is_some()
+    }
+    pub(crate) fn prepare(
+        &self,
+        key: crate::rt_scene::RtKey,
+        geoms: &[crate::rt_scene::RtGeom],
+        min: Vec3,
+        max: Vec3,
+        source: source::Source<'_>,
+    ) -> Option<Box<source::Plan>> {
+        source.plan(Some(&self.budget), key, geoms, min, max)
+    }
+    pub(crate) fn register(
+        &self,
+        queue: &wgpu::Queue,
+        key: crate::rt_scene::RtKey,
+        prepared: Option<Box<source::Plan>>,
+    ) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(plan) = prepared {
+            state.plans.insert(key, plan);
+        } else {
+            state.plans.remove(&key);
+        }
+        // Replacing a submitted source can reuse the same slot and custom
+        // ID. Do not expose the old projection to any subsequent read.
+        if state
+            .candidates
+            .iter()
+            .any(|i| matches!(i.owner,Owner::Static(k) if k==key))
+            && state.invalidate()
+        {
+            queue.write_buffer(
+                &self.buffer,
+                COUNTER_BYTES,
+                bytemuck::cast_slice(&[0u32; 2]),
+            );
+        }
+    }
+    pub(crate) fn bytes(&self) -> u64 {
+        self.buffer.size()
+    }
+    pub(crate) fn sync(
+        &self,
+        queue: &wgpu::Queue,
+        eye: Vec3,
+        submitted: usize,
+        skin: usize,
+        leaves: usize,
+        objects: impl Iterator<Item = Instance>,
+    ) {
+        let mut s = self.state.lock().unwrap();
+        s.candidates.clear();
+        s.candidates.extend(objects.filter(Instance::supported));
+        s.submitted = submitted as u32;
+        s.pending = false;
+        s.skin = skin as u32;
+        s.leaves = leaves as u32;
+        queue.write_buffer(
+            &self.buffer,
+            COUNTER_BYTES,
+            bytemuck::cast_slice(&s.directory(eye)),
+        );
+    }
+
+    pub(crate) fn invalidate(&self, queue: &wgpu::Queue) {
+        let mut state = self.state.lock().unwrap();
+        if state.invalidate() {
+            queue.write_buffer(
+                &self.buffer,
+                COUNTER_BYTES,
+                bytemuck::cast_slice(&[0u32; 2]),
+            );
+        }
+    }
+    pub(crate) fn awaiting_sync(&self) -> bool {
+        self.state.lock().unwrap().pending
+    }
+    pub(crate) fn update_camera(&self, queue: &wgpu::Queue, eye: Vec3) {
+        let mut s = self.state.lock().unwrap();
+        if s.camera_changed_selection(eye) {
+            queue.write_buffer(
+                &self.buffer,
+                COUNTER_BYTES,
+                bytemuck::cast_slice(&s.directory(eye)),
+            );
+        }
+    }
+
+    pub(crate) fn encode(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        queue: &wgpu::Queue,
+        scene: &wgpu::BindGroup,
+        observe: bool,
+        ts: crate::lighting::Ts<'_>,
+    ) {
+        let mut s = self.state.lock().unwrap();
+        let new_generation = !s.ready;
+        s.observed = observe && s.meshes != 0;
+        s.ready = s.meshes != 0;
+        if !s.ready {
+            return;
+        }
+        queue.write_buffer(
+            &self.buffer,
+            COUNTER_BYTES,
+            bytemuck::cast_slice(&[s.meshes, u32::from(s.observed)]),
+        );
+        if self.radiosity.is_some() {
+            let bank = s.frames as u32 & 1;
+            let [phase, centered] = radiosity::jitter();
+            queue.write_buffer(
+                &self.buffer,
+                BYTES,
+                bytemuck::cast_slice(&[u32::from(new_generation), bank, phase, centered]),
+            );
+        }
+        if s.observed {
+            enc.clear_buffer(&self.buffer, 0, Some(COUNTER_BYTES));
+        }
+        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("Lumen orthographic surface capture and lighting"),
+            timestamp_writes: crate::lighting::compute_writes(ts, crate::lighting::Q_LUMEN_CARDS),
+        });
+        pass.set_pipeline(&self.capture);
+        pass.set_bind_group(0, scene, &[]);
+        pass.dispatch_workgroups(RES.div_ceil(8), RES.div_ceil(8), s.pages);
+        drop(pass);
+        if let Some(radiosity) = &self.radiosity {
+            radiosity.encode(enc, scene, s.pages, ts);
+        }
+        s.frames += 1;
+    }
+    pub(crate) fn copy_counts(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        out: &wgpu::Buffer,
+        offset: u64,
+    ) -> bool {
+        if !self.state.lock().unwrap().observed {
+            return false;
+        }
+        enc.copy_buffer_to_buffer(&self.buffer, 0, out, offset, COUNTER_BYTES);
+        true
+    }
+    pub(crate) fn frames(&self) -> u64 {
+        self.state.lock().unwrap().frames
+    }
+
+    pub(crate) fn report(&self, bytes: Option<&[u8]>) -> Value {
+        fn reason(w: &[u32]) -> Value {
+            json!({"outside_page":w[0],"uncaptured":w[1],"wrong_geometry":w[2],"wrong_primitive":w[3],
+                "wrong_finish":w[4],"back_facing":w[5],"depth_or_zero_weight":w[6],"no_indirect":w[7]})
+        }
+        let mut value = self.stats();
+        let counts = bytes.filter(|b| b.len() == COUNTER_BYTES as usize).map(|data| {
+            let words: [u32; 32] = bytemuck::pod_read_unaligned(&data[..128]);
+            json!({
+                "valid_texels": words[0], "invalid_texels": words[1], "outside_depth": words[2],
+                "emissive_texels": words[3], "lookups": words[4], "unsupported": words[5],
+                "unregistered": words[6], "outside_bounds": words[7], "matched": words[8],
+                "rigid_matches": words[9], "no_coverage": words[10],"no_coverage_reason":reason(&words[16..24]),
+                "fallback": u64::from(words[5])+u64::from(words[6])+u64::from(words[7])+u64::from(words[10]),
+            })
+        });
+        if counts.is_some() {
+            let s = self.state.lock().unwrap();
+            let (selected, others) = s.candidates.split_at(s.meshes as usize);
+            let admitted: Vec<_> = selected
+                .iter()
+                .map(|item| {
+                    let mut id = item.identity();
+                    if let Owner::Static(k) = item.owner {
+                        id["source_registration"] =
+                            s.plans.get(&k).map_or(Value::Null, |p| p.describe());
+                    }
+                    id
+                })
+                .collect();
+            // Include every dropped slot with its submitted source identifier.
+            // Bounds on admitted instances expose stale-position failures.
+            let dropped: Vec<_> = others
+                .iter()
+                .map(|x| match x.owner {
+                    Owner::Static(key) => json!([x.slot, format!("{key:?}")]),
+                    Owner::Rigid { kind, model } => json!([x.slot, kind, model]),
+                })
+                .collect();
+            value["selected"] = json!(admitted);
+            value["over_capacity"] = json!(dropped);
+        }
+        if self.radiosity_active() {
+            value["radiosity"]["counts"] = bytes.filter(|b| b.len()==COUNTER_BYTES as usize).map_or(
+                Value::Null, |raw| {
+                    let w:[u32;32]=bytemuck::pod_read_unaligned(&raw[..128]);
+                    json!({"rays":w[11],"cache_hits":w[12],"sky_misses":w[13],
+                        "uncached_hits":w[11].saturating_sub(w[12]+w[13]),
+                        "integrated":w[14],"no_coverage_reason":reason(&w[24..32]),"invalidation_bits":w[15],"prior_valid":w[15]==0,
+                        "ownership_changed":w[15]&1!=0,"capture_changed":w[15]&2!=0,"ray_source_changed":w[15]&4!=0})
+                });
+        }
+        value["radiance_cache"] = bytes.filter(|b| self.native_cache && b.len() == COUNTER_BYTES as usize).map_or(Value::Null, |raw| {
+            let w: [u32; 16] = bytemuck::pod_read_unaligned(&raw[128..192]);
+            let change: [u32; 8] = bytemuck::pod_read_unaligned(&raw[192..224]);
+            let support: [u32; 16] = bytemuck::pod_read_unaligned(&raw[224..]);
+            let weights = directional_weights(w[7], support);
+            json!({"rays":w[0],"misses":w[1],"matched_cards":w[2],"relocated":w[3],"backfaces":w[4],"valid_probes":w[5],
+                "attempted":w[6],"accepted":w[7],"accepted_geometry":w[15],"weights":weights,
+                "revalidation":{"probes":change[0],"rays":u64::from(change[0])*64,"expired_probes":change[1],
+                    "preserved_probes":change[0]-change[1],"moving_before":change[2],"moving_after":change[3],"distance_changed":change[4],
+                    "became_empty":change[5],"became_occupied":change[6],"static_depth_change":change[7]},
+                "reject":{"unsupported":w[8],"near":w[9],"unavailable":w[10],"projection":w[11],
+                    "visibility_class":w[12],"blocked":w[13],"outside":w[14],"stale_motion":support[0],"moving_owner":support[1]}})
+        });
+        value["counters"] = json!(counts);
+        value
+    }
+
+    pub(crate) fn stats(&self) -> Value {
+        let s = self.state.lock().unwrap();
+        let candidates = s.candidates.len() as u32;
+        json!({"bound":true,"frames":s.frames,"generation":s.generation,"ready":s.ready,
+        "radiosity":{"active":self.radiosity_active(),"frames":self.radiosity_active().then_some(s.frames),
+             "bytes":if self.radiosity_active(){radiosity::EXTRA_BYTES}else{0},"counts":null,
+             "support":"Rigid opaque card hits only. Fixed-index 4x4 ray strata, two-band diffuse, no temporal averaging."},
+        "mesh_cards":s.meshes,"rigid_dynamic":s.rigid,"supported_candidates":candidates,
+        "cards":s.pages,"page_budget":{"capacity":PAGES,"clustered":s.clustered,"outer_fallback":s.pages-s.clustered,"dropped_extra":s.omitted,
+            "registrations":self.budget.describe()},"side_texels":RES,"bytes":self.bytes(),"observed":s.observed,
+        "population":{"submitted":s.submitted,"capacity":MESHES,"over_capacity":candidates-s.meshes,
+            "unavailable":s.submitted-candidates,"leaf_instances":s.leaves,"skinned_instances":s.skin,
+            "invalid_bounds_or_unsupported":s.submitted-candidates-s.leaves-s.skin},
+        "lifecycle":{"identity":"RtKey or native rigid kind/model, TLAS slot and custom data per generation",
+            "reuse_across_builds":false,"invalidations":s.invalidations,"awaiting_sync":s.pending,
+            "planetary_changeset":false,"tile_seams":false,
+            "rebase_transform":false,"nanite_page_events":false},
+        "scope":"Submitted opaque static and rigid TLAS instances. Full refresh per GI frame. No persistence across slot reuse. Skeletal, leaf, unsupported and unrepresented hits use the original shading path."})
+    }
+}
+
+pub(crate) fn shader(earth: String, pass: &str) -> String {
+    let capture = pass.contains("fn lc_capture(");
+    let trace = pass.contains("fn lr_trace(");
+    let native = pass.contains("fn lrc_relocate(");
+    let earth = if native || pass.contains("fn lrc_gather(") {
+        earth
+            .replace("// lc:member", "lrc_dynamic: bool,\n    // lc:member")
+            .replace(
+                "// lc:owner",
+                "r.lrc_dynamic = (h.instance_custom_data & RT_DYN_BIT) != 0u;\n    // lc:owner",
+            )
+    } else {
+        earth
+    };
+    if !capture
+        && !trace
+        && ((!native && !pass.contains("fn rt_trace("))
+            || !requested(crate::look::shader_features()))
+    {
+        return earth;
+    }
+    let radio = radiosity::lumen_radiosity_enabled();
+    let earth = if radio && (capture || trace) {
+        radiosity::direct(earth)
+    } else {
+        earth
+    };
+    let lookup = if capture || trace || radio || native {
+        ""
+    } else {
+        "let cached = lc_surface(h, o + d * h.t, sky, reach);\n    if (cached.w > 0.) { return cached.xyz; }"
+    };
+    let mut s=earth.replace("// lc:member","card: vec4u, card_finish: vec2f, card_material:u32,")
+        .replace("// lc:finish","r.card_finish = m_hit.params.xy; r.card_material=mi;")
+        .replace("// lc:owner","r.card = vec4u(h.instance_index + 1u, h.instance_custom_data, h.geometry_index, h.primitive_index);")
+        .replace("// lc:lookup",lookup);
+    s.push('\n');
+    let cards = crate::look::sf_select(crate::wgsl!("scene.wgsl"));
+    let cards = if radio {
+        radiosity::layout(cards, trace)
+    } else {
+        cards
+    };
+    s.push_str(&cards);
+    s
+}
+
+pub(crate) fn capture_source() -> String {
+    let shader = crate::wgsl!("scene_capture.wgsl");
+    if radiosity::lumen_radiosity_enabled() {
+        crate::rt_scene::module_source(&radiosity::capture(shader))
+    } else {
+        crate::rt_scene::module_source(shader)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wgpu::naga;
+    fn tile(slot: u32, x: f32) -> Instance {
+        Instance {
+            slot,
+            custom: slot + 8,
+            min: Vec3::new(x, -1., -1.),
+            max: Vec3::new(x, 1., 1.),
+            owner: Owner::Static(crate::rt_scene::RtKey::Model(slot)),
+        }
+    }
+    #[test]
+    fn lumen_surface_cache_retires_reused_slots_and_invalid_bounds() {
+        let mut candidates: Vec<_> = (0..64).rev().map(|i| tile(i, i as f32)).collect();
+        let live = select(Vec3::ZERO, &mut candidates);
+        assert_eq!(live.len(), MESHES as usize);
+        let thin = directory(
+            &[Instance {
+                custom: 0,
+                ..tile(0, 0.)
+            }],
+            1,
+        );
+        let at = 4 + SLOTS as usize;
+        assert_eq!(thin[4], 1);
+        assert_eq!(f32::from_bits(thin[at + 4]), 0.01);
+        assert_eq!(thin[at + 8], 1);
+        assert_eq!(thin[at + 9], 0);
+        let words = directory(live, 1);
+        assert_eq!(words[0], MESHES);
+        assert_eq!(words[4], 1);
+        assert_eq!(words[4 + 50], 0);
+        let mut moved: Vec<_> = [tile(0, f32::NAN), tile(21, 50.)]
+            .into_iter()
+            .filter(Instance::supported)
+            .collect();
+        let reloaded = directory(select(Vec3::ZERO, &mut moved), 2);
+        assert_eq!(reloaded[4], 0);
+        assert_eq!(reloaded[4 + 21], 1);
+        assert_eq!(reloaded[2], 2);
+        assert_eq!(reloaded[4 + SLOTS as usize], 50f32.to_bits());
+        assert_eq!(reloaded[12 + SLOTS as usize], 22);
+        assert_eq!(directory(&[], 3)[4 + 21], 0);
+    }
+    #[test]
+    fn lumen_surface_cache_reselects_at_capacity_and_invalidates_before_reuse() {
+        let mut resident = Resident {
+            candidates: (0..53).map(|i| tile(i, i as f32)).collect(),
+            ..Default::default()
+        };
+        let words = resident.directory(Vec3::ZERO);
+        assert_eq!(words[0], 0);
+        assert_eq!(words[4], 1);
+        assert_eq!(words[4 + 52], 0);
+        resident.ready = true;
+        resident.observed = true;
+        assert!(!resident.camera_changed_selection(Vec3::new(1., 0., 0.)));
+        let far = Vec3::new(52., 0., 0.);
+        assert!(resident.camera_changed_selection(far));
+        let words = resident.directory(far);
+        assert!(!resident.ready && !resident.observed);
+        assert_eq!(words[0], 0);
+        assert_eq!(words[4], 0);
+        assert_eq!(words[4 + 52], 50);
+        assert_eq!(resident.generation, 2);
+        resident.submitted = 53;
+        resident.ready = true;
+        assert!(resident.invalidate());
+        assert!(!resident.invalidate());
+        assert!(resident.pending && !resident.ready && resident.candidates.is_empty());
+        assert_eq!(resident.invalidations, 1);
+        let mut person = tile(1, 0.);
+        person.owner = Owner::Rigid {
+            kind: crate::rt_scene::RT_DYN_KIND_PERSON,
+            model: 7,
+        };
+        assert!(!person.supported());
+        let mut stale = tile(2, 0.);
+        stale.slot = SLOTS;
+        assert!(!stale.supported());
+    }
+
+    #[test]
+    fn lumen_surface_cache_shaders_and_switches() {
+        fn validate(src: &str) {
+            let m = naga::front::wgsl::parse_str(src)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::all(),
+            )
+            .validate(&m)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
+        }
+        for f in [
+            crate::look::ShaderFeatures {
+                rt_gi: true,
+                ..crate::look::ShaderFeatures::NONE
+            },
+            crate::look::ShaderFeatures {
+                rt_gi: true,
+                rt_refine: true,
+                ..crate::look::ShaderFeatures::NONE
+            },
+            crate::look::ShaderFeatures {
+                rt_gi: true,
+                rt_refine: true,
+                surface_lighting: true,
+                radiance_cache: true,
+                ..crate::look::ShaderFeatures::NONE
+            },
+        ] {
+            crate::look::with_shader_features(f, || {
+                let source = |on| {
+                    with_lumen_surface_cache(on, || super::super::super::lumen_source(true, false))
+                };
+                let ordinary = source(false);
+                validate(&ordinary);
+                with_lumen_surface_cache(true, || {
+                    assert!(requested(f));
+                    validate(&capture_source());
+                    validate(&crate::rt_gi::shader_source());
+                    validate(&source(true));
+                    validate(&super::super::super::lumen_source(false, true));
+                    radiosity::with_lumen_radiosity(true, || {
+                        validate(&capture_source());
+                        validate(&radiosity::source());
+                        validate(&crate::rt_gi::shader_source());
+                        validate(&source(true));
+                        validate(&super::super::super::lumen_source(false, true));
+                    });
+                });
+                assert_eq!(source(false), ordinary);
+            });
+        }
+        with_lumen_surface_cache(true, || {
+            assert!(!requested(crate::look::ShaderFeatures::NONE));
+            assert!(!requested(crate::look::ShaderFeatures {
+                rt_gi: true,
+                path_trace: true,
+                ..crate::look::ShaderFeatures::NONE
+            }));
+        });
+    }
+}

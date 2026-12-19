@@ -297,12 +297,16 @@ fn rt_guide(v: vec4<f32>, sky_luma: f32) -> f32 {
 // (`--interior-pbr`) rt_scene.wgsl `rt_hit_light`: this pass is the diffuse light.
 const RT_PASS_GI: bool = true;
 // sf:end
+// lp:entry
 @compute @workgroup_size(8, 8)
 fn rt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
+// lp:prepare
     if (gid.x >= rt.size.x || gid.y >= rt.size.y) {
         return;
     }
     let hp = vec2<i32>(gid.xy);
+// lp:clear
+// lp:filter textureStore(lp_support_out, hp, vec4f(0.));
     let px = min(hp * 2, vec2<i32>(rt.size.zw) - 1);
     let gn = textureLoad(rt_gb_n, px, 0);
     let c = rt_pos(px);
@@ -313,7 +317,9 @@ fn rt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
         textureStore(rt_out_b, hp, vec4<f32>(0.0, 1.0, 0.0, RT_NONE));
         return;
     }
+// lp:origin
     let n = normalize(gn.xyz * 2.0 - 1.0);
+// lp:receiver
     let world = c.xyz + rt.cam.xyz;
 // sf:RT_REFINE-
     let o = world + n * (rt.params.x + rt.params.y * vd);
@@ -326,6 +332,7 @@ fn rt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:LIGHT_FIELD+
     var lf_hit = false;
 // sf:end
+// lp:sample
 // st:SCREEN_TRACE+
     let u_main = rt_rand2(gid.xy, u32(rt.cam.w), 0u);
     let u_aux = rt_rand2(gid.xy, u32(rt.cam.w), 1u);
@@ -350,8 +357,11 @@ fn rt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     let inv_pdf = LK_PI;
     let need_hw = true;
 // st:end
+// lp:radiance
     if (need_hw) {
         let h = rt_hit(o, d, 0.0, rt.fwd.w);
+// lp:primary-hit
+// lp:primary-route
 // sf:LIGHT_FIELD-
         l = rt_hemi_radiance(d);
 // sf:LIGHT_FIELD+
@@ -362,6 +372,7 @@ fn rt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:end
         open = 1.0;
         if (h.hit) {
+// lp:lc-radio-hit-begin
 // sf:RADIANCE_CACHE+
             let rc_hit_p = o + d * h.t;
             let rc_mb = rc_sample_irradiance(rc_hit_p, h.n, -d);
@@ -388,6 +399,7 @@ fn rt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 l = l + rc_mb.rgb * (rc_albedo / LK_PI) * (0.85 * rc_w);
             }
 // sf:end
+// lp:lc-radio-hit-end
             open = 0.0;
 // sf:ENCLOSED_LIGHT+
         } else {
@@ -396,6 +408,7 @@ fn rt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
             open = escape.a;
 // sf:end
         }
+// lp:cache-resolve
     }
 // sf:HOUSE_CYCLES_PBR_ALL&INTERIOR_VOLUMES_ALL+
     // (`--house-cycles-pbr`) Boost indoor diffuse 1st-bounce & local-light/emissive indirect
@@ -409,6 +422,7 @@ fn rt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
 // sf:end
+// lp:importance
     // Importance-sampled irradiance estimate: (dot(n, d) / p_mix(d)) * radiance
     // (reduces to pi * radiance for pure cosine sampling), soft-clamped relative
     // to exposure to eliminate single-ray bounce fireflies.
@@ -416,6 +430,7 @@ fn rt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
 // st:SCREEN_TRACE+
     open = clamp(open * (inv_pdf / LK_PI), 0.0, 1.5);
 // st:end
+// lp:limit
 // sf:!RT_REFINE&!LIGHT_FIELD+
     let gi_cap = 14.0 / max(look.key.w, 0.1);
 // sf:RT_REFINE&!LIGHT_FIELD+
@@ -436,6 +451,8 @@ fn rt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:end
         irr = irr * (gi_cap / max(gi_lum, 1e-5));
     }
+// lp:store
+// lp:receiver-route
 // sf:SURFACE_LIGHTING+
     let y = lk_luma(irr);
     let weight = rt_broad_weight(n, normalize(-c.xyz), d, textureLoad(rt_gb_finish, px, 0).a);
@@ -498,8 +515,11 @@ fn rt_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:RT_REFINE+
             let z_tol = 0.03 * expect + min(0.10, 0.02 * expect + 0.008); // (`--rt-refine`) tighter up close
 // sf:end
+// lp:filter let lp_center = clamp(vec2i(floor(f + .5)), vec2i(0), dims - 1);
+// lp:filter let lp_reuse = lp_history_supported(uv, lp_center, rt.size.zw);
             var wsum = 0.0;
             for (var k = 0; k < 4; k++) {
+// lp:filter if (!lp_reuse) { break; }
                 let o = vec2<i32>(k & 1, k >> 1);
                 let q = base + o;
 // sf:DRS-
@@ -509,6 +529,7 @@ fn rt_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:end
                     continue;
                 }
+// lp:filter if (any(q != lp_center) && !lp_common(textureLoad(lp_support_prev, lp_center, 0).x, textureLoad(lp_support_prev, q, 0).x, rt.size.zw)) { continue; }
                 let pg = textureLoad(rt_in_c, q, 0);
 // sf:RT_REFINE-
                 if (pg.w < 0.0 || abs(pg.w - expect) > 0.03 * expect + 0.1 || dot(pg.xyz, g.xyz) < 0.8) {
@@ -550,6 +571,7 @@ fn rt_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
                 for (var dy = -1; dy <= 1; dy++) {
                     for (var dx = -1; dx <= 1; dx++) {
                         let nq = clamp(hp + vec2<i32>(dx, dy), vec2<i32>(0), dims - 1);
+// lp:filter if (any(nq != hp) && !lp_common(textureLoad(lp_support_in, hp, 0).x, textureLoad(lp_support_in, nq, 0).x, rt.size.zw)) { continue; }
                         let ng = textureLoad(rt_in_b, nq, 0);
 // sf:RT_REFINE-
                         if (ng.w >= 0.0 && abs(ng.w - g.w) < 0.06 * g.w + 0.25 && dot(ng.xyz, g.xyz) > 0.75) {
@@ -703,6 +725,8 @@ fn rt_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         return;
     }
+// lp:filter let lp_local = textureLoad(lp_support_in, hp, 0).x;
+// lp:filter let lp_ownership = textureLoad(lp_support_in, hp, 0).y;
     let step = i32(rt_step.x);
     if (step == 0) {
         textureStore(rt_out_a, hp, c0);
@@ -732,6 +756,7 @@ fn rt_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
     var n0 = 0.0;
     for (var k = 0; k < 9; k++) {
         let q = clamp(hp + vec2<i32>(k % 3 - 1, k / 3 - 1), vec2<i32>(0), dims - 1);
+// lp:filter if (any(q != hp) && !lp_common(lp_local, textureLoad(lp_support_in, q, 0).x, rt.size.zw)) { continue; }
         let m = textureLoad(rt_in_c, q, 0);
         var3 = var3 + max(m.z - m.y * m.y, 0.0);
         if (k == 4) {
@@ -776,6 +801,7 @@ fn rt_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (any(q < vec2<i32>(0)) || any(q >= dims)) {
                 continue;
             }
+// lp:filter if (any(q != hp) && !lp_common(lp_local, textureLoad(lp_support_in, q, 0).x, rt.size.zw)) { continue; }
 // sf:TRANSPORT_FAST+
             var sample_q: RtFilterSample;
             if (tiled) {

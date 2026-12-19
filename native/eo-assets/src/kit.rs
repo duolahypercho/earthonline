@@ -34,6 +34,9 @@ pub struct Physical {
     /// three's clearcoat layer (`physical.clearcoat`, 0..1).
     #[serde(default)]
     pub clearcoat: f64,
+    /// Refractive index supplied by the kit for a dielectric surface.
+    #[serde(default)]
+    pub ior: Option<f64>,
 }
 fn one() -> f64 {
     1.0

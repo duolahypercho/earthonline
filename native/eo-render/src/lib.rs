@@ -1158,6 +1158,8 @@ pub struct Renderer {
     rt_composite: Option<rt_composite::RtComposite>,
     rt_receivers: bool,
     rt_gi: Option<rt_gi::RtGi>,
+    lumen_depths: Option<Box<rt_gi::lumen::screen::Depths>>,
+    lumen_lamps: rt_gi::lumen::history::LampState,
     rt_reflect: Option<rt_reflect::RtReflect>,
     rt_shadow: Option<rt_shadow::RtShadow>,
     /// (`--rt-contact`) the traced near-field occlusion folded into the occlusion target.
@@ -1404,8 +1406,8 @@ pub(crate) fn strip_park_bindings_for_blend_rt(mut src: String) -> String {
 /// Filter static city objects before `rt_scene::static_cells` so transparent `cast: false`
 /// landmark glazing (Conservatory dome/barrel/fanlight roof-glazing `SURFACE_PRECAST` `-1.0`
 /// and blended `glass-pane` windows on Conservatory & Windmills), alpha-cutout (`F_ALPHA_MASK`)
-/// park foliage cards (which hardware RT traces as opaque solid quads and inflate BVH traversal
-/// by millions of double-sided micro-triangles inside the Conservatory), and tiny non-shadow
+/// park foliage cards (millions of double-sided micro-triangles inside the
+/// Conservatory), and tiny non-shadow
 /// `LOD_PARK_AAA` tabletop props are excluded from opaque RT acceleration structures.
 /// Array indices are preserved 1:1 (excluded entries get `copy = 1`) so `rt_scene::traced_models()`
 /// ranges stay exact; opaque landmarks, pools, park paths, hero boulders/benches/barrels, and
@@ -1413,14 +1415,22 @@ pub(crate) fn strip_park_bindings_for_blend_rt(mut src: String) -> String {
 fn rt_static_objects(objects: &[GpuObject], materials: &[GpuMaterial]) -> Vec<GpuObject> {
     let mut out = objects.to_vec();
     let no_shadow = scene::ObjectKind::LandmarkNoShadow as u32;
+    let f = look::shader_features();
     for o in &mut out {
         if o.copy != 0 {
             continue;
         }
         let mat = materials.get(o.material as usize);
-        if mat.is_some_and(|m| (m.flags & authored::F_ALPHA_MASK) != 0)
-            || (o.lod_role == scene::LOD_PARK_AAA && o.far_index_count == 0)
-        {
+        // Bit 20 alone is also a glass transmittance bit. Only a UV0
+        // material can request a cutout. Blended panes do not block rays.
+        let skip = if f.trace_authored {
+            (o.kind & scene::BLEND_BIT) != 0 || mat.is_some_and(|m| {
+                m.is_blend() || (m.uses_uv0_cutout() && (!f.park_aaa || o.lod_role == scene::LOD_PARK_AAA))
+            })
+        } else {
+            mat.is_some_and(|m| (m.flags & authored::F_ALPHA_MASK) != 0)
+        };
+        if skip || (o.lod_role == scene::LOD_PARK_AAA && o.far_index_count == 0) {
             o.copy = 1;
             continue;
         }
@@ -2069,7 +2079,7 @@ impl Renderer {
         // (`--rt-gi`, `--rt-reflect`, `--glass-rt`) build the traced scene's GPU shell early so
         // `draw-blend-rt` can be queued onto `pipeline_threads` workers before the opaque classes;
         // the static cells are populated below while the workers compile the heaviest pipelines.
-        let rt_scene = rt_live.then(|| {
+        let mut rt_scene = rt_live.then(|| {
             let rt_albedo_view = array_view(&albedo_tex);
             let mut s = rt_scene::RtScene::new_with_cloud_refl(
                 d,
@@ -2276,14 +2286,24 @@ impl Renderer {
             bytes.draws += s.buffer_bytes - index_bytes - s.vertex_capacity_bytes - s.assembled_index_bytes;
         }
         // Populate the traced scene's static cells and far boxes while pipeline workers compile.
-        if let Some(s) = &rt_scene {
+        if let Some(s) = &mut rt_scene {
             let rt_objs = rt_static_objects(init.objects, init.materials);
             // (`--rt-near-streets`) each street tile's far strips their own source, hidden where its near pack is traced
             let near_streets = street_render::rt_near_streets();
-            let cells = rt_scene::static_cells_ranges(&rt_objs, init.indices, vertex_capacity, &rt_scene::traced_model_ranges(), near_streets);
+            let mut cells = rt_scene::static_cells_ranges(&rt_objs, init.indices, vertex_capacity, &rt_scene::traced_model_ranges(), near_streets);
+            s.register_authored_geometry(&mut cells, init.indices, init.materials);
             eprintln!("rt: scene on ({} static cells, {} triangles; near streets {}; {:?})", cells.len(), cells.iter().flat_map(|c| &c.1).map(|g| g.index_count as u64 / 3).sum::<u64>(), if near_streets { "traced" } else { "not traced (--no-rt-near-streets)" }, s.config);
+            let owners = if rt_features.rt_gi && !rt_features.path_trace
+                && rt_gi::lumen_screen_probes_enabled() && rt_gi::lumen_probe_visibility_enabled() {
+                s.initial_history(init.objects, &object_buf)
+            } else {
+                None
+            };
             for (k, g, mn, mx) in cells {
-                s.add(k, g, mn, mx);
+                let plan = s.prepare_cards(k, &g, mn, mx, rt_gi::lumen::scene::source::Source {
+                    vertices: init.vertices, indices: init.indices, vertex_at: 0, index_at: 0,
+                });
+                s.add_registered(k, g, mn, mx, plan, owners.as_ref().and_then(|a| a.for_key(k)));
             }
             s.sync_far_boxes(init.objects, init.indices, vertex_capacity);
         }
@@ -2423,7 +2443,7 @@ impl Renderer {
             bytes.textures += liquid_gpu.bytes;
         }
         let live_game = live_game::enabled().then(|| live_game::LiveGame::new(city_recipe, init.materials));
-        Ok(Self {
+        let mut renderer = Self {
             object_count,
             base_object_count: init.objects.len() as u32,
             group_count: init.groups.len() as u32,
@@ -2560,6 +2580,10 @@ impl Renderer {
             restir_di,
             rt_receivers: rt_live && rt_composite::receivers_enabled(),
             rt_composite,
+            lumen_lamps: Default::default(),
+            lumen_depths: (rt_gi.as_ref().is_some_and(|g| g.lumen_screen_trace_active())
+                || rt_reflect.as_ref().is_some_and(|r| r.lumen_screen_trace_active()))
+                .then(|| Box::new(rt_gi::lumen::screen::Depths::new(d))),
             rt_gi,
             rt_reflect,
             rt_shadow,
@@ -2578,7 +2602,11 @@ impl Renderer {
             cmaa2: std::sync::OnceLock::new(),
             metalfx: std::sync::OnceLock::new(),
             drs: std::sync::Mutex::new(drs::DrsController::new(drs::DrsConfig::default())),
-        })
+        };
+        if renderer.lumen_history_active() && let Some(scene) = &mut renderer.rt_scene {
+            scene.lumen_attached = true;
+        }
+        Ok(renderer)
     }
 
     /// (`--scale-card`) Keep the scene depth stored after each frame (a bench reads it
@@ -2716,6 +2744,59 @@ impl Renderer {
     /// (`--rt-gi`) The diffuse light's pass, when it runs.
     pub fn rt_gi(&self) -> Option<&rt_gi::RtGi> {
         self.rt_gi.as_ref()
+    }
+
+    fn lumen_history_active(&self) -> bool {
+        self.lumen_depths.is_some()
+            || self.rt_gi.as_ref().is_some_and(|g| g.lumen_screen_probes_active())
+            || self.rt_reflect.as_ref().is_some_and(|r| r.lumen_reflections_active())
+            || self.rt_scene.as_ref().is_some_and(|s| s.lumen_surface_cache_active())
+            || self.radiance_cache.as_ref().is_some_and(|c| c.lumen_radiance_cache_active())
+    }
+
+    /// Explicit loss of the current view's coordinate frame. Region owners
+    /// can notify the renderer even if no draw occurs between replacements.
+    pub(crate) fn invalidate_lumen_region(&self) {
+        self.invalidate_lumen_on_cut(false);
+    }
+
+    fn invalidate_lumen_on_cut(&self, rt_eligible: bool) {
+        if !self.lumen_history_active() { return; }
+        let lamps_changed = rt_eligible && self.lumen_lamps.changed(self.look.sky.options().lights);
+        if rt_eligible && !lamps_changed && !self.look.sky.is_reset_frame() { return; }
+        if let Some(depths) = &self.lumen_depths { depths.invalidate(); }
+        // Sky history is permanently unavailable when post processing
+        // is off. Never lend that screen image, but retain GI between
+        // valid draws. Region loss also takes the explicit path above.
+        if rt_eligible && !lamps_changed && !self.look.sky.options().any_post() { return; }
+        if let Some(gi) = &self.rt_gi { gi.invalidate_lumen_history(); }
+        if let Some(r) = &self.rt_reflect { r.invalidate_lumen_history(); }
+        // A camera-only shot boundary retains world-space cards.
+        let region_lost = !rt_eligible || !self.look.sky.history_available();
+        if (lamps_changed || region_lost) && let Some(s) = &self.rt_scene {
+            s.invalidate_lumen_surface_cache();
+            // Only the native cache has its own lamp key. A legacy cache
+            // can also feed a Lumen view and needs an explicit reset.
+            if let Some(c) = &self.radiance_cache && (region_lost || !c.lumen_radiance_cache_active()) {
+                c.reset();
+            }
+        }
+    }
+
+    /// Reports memory, ownership and previous-frame validity without reading GPU buffers.
+    pub fn lumen_history_report(&self) -> Option<serde_json::Value> {
+        let gi = self.rt_gi.as_ref()?;
+        let capture = self.lumen_depths.as_ref().map_or((0, false), |d| d.opaque_state());
+        Some(gi.history_report(capture, self.object_buf.size()))
+    }
+
+    /// Number of frames that actually built the shared closest-depth chain.
+    pub fn lumen_hzb_frames(&self) -> u64 {
+        self.lumen_depths.as_ref().map_or(0, |d| d.frames.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    pub fn lumen_hzb_bytes(&self) -> u64 {
+        self.lumen_depths.as_ref().map_or(0, |d| d.bytes())
     }
 
     /// (`--rt-reflect`) The reflections' pass, when it runs.
@@ -3201,9 +3282,13 @@ impl Renderer {
     }
 
     /// Rewrite static vertices in place from `vertex_at` (a lift's car and doors, moved on a ride: eo-app
-    /// lifts.rs). Their objects' bounds stay as built; the ray-traced scene keeps the geometry it was built with.
+    /// lifts.rs). Bounds stay as built. With `--trace-authored`, notify only the traced chunks that
+    /// reference these vertices so their next traversal and hit shader see the same pose.
     pub fn write_vertices(&self, queue: &wgpu::Queue, vertex_at: u32, vertices: &[Vertex]) {
         queue.write_buffer(&self.vertex_buf, vertex_at as u64 * std::mem::size_of::<Vertex>() as u64, bytemuck::cast_slice(vertices));
+        if let Some(scene) = &self.rt_scene {
+            scene.vertices_written(vertex_at, vertices);
+        }
     }
 
     fn write_untimed(&self, queue: &wgpu::Queue, target: upload::Target, offset: u64, data: &[u8]) {
@@ -3341,7 +3426,12 @@ impl Renderer {
         if let Some(s) = &self.rt_scene {
             // (`--rt-gi`) the model is traced from the next frame.
             let (g, mn, mx) = rt_scene::model_geoms(objects, index_at, indices);
-            s.add(rt_scene::RtKey::Model(object_at), g, mn, mx);
+            let key = rt_scene::RtKey::Model(object_at);
+            let plan = s.prepare_cards(key, &g, mn, mx, rt_gi::lumen::scene::source::Source {
+                vertices, indices, vertex_at, index_at,
+            });
+            // Streamed models lack the authored motion reverse index.
+            s.add_prepared(key, g, mn, mx, plan);
         }
         self.set_group_ready(queue, group, true);
     }
@@ -4484,8 +4574,10 @@ impl Renderer {
         self.encode_cull(enc, self.compact && self.occlusion_frame.load(std::sync::atomic::Ordering::Relaxed), ts);
         // the lighting additions' own timestamps (their hooks write their slots
         // every frame while a set is given; without one, an idle hook records nothing).
-        let lighting_ts = self.lighting_ts.get();
-        let lts = lighting_ts.as_ref().map(|(q, b)| (q, *b));
+        let lighting_ts = self.lighting_ts.frame();
+        let lts = lighting_ts.as_ref().map(|(q, b, _)| (q, *b));
+        let probe_ts = lighting_ts.as_ref().and_then(|(q, b, probes)|
+            probes.then_some((q, *b + lighting::QUERIES_PER_FRAME)));
         // sun shadow cull + depth passes; the city renders into the HDR
         // target (resolving MSAA into it) and post writes the output.
         // the ground cover's casters go into each refreshed cascade's pass (nothing attached: none).
@@ -4581,6 +4673,7 @@ impl Renderer {
             && resolve.is_none()
             && active_depth.texture().usage().contains(wgpu::TextureUsages::TEXTURE_BINDING)
             && active_depth.texture().sample_count() == 1;
+        self.invalidate_lumen_on_cut(rt_eligible);
         let mut skin_timed = false;
         if rt_eligible {
             if let Some(scene) = &self.rt_scene {
@@ -4611,6 +4704,11 @@ impl Renderer {
             }
             _ => None,
         };
+        // A view can satisfy the attachment checks but lose its final
+        // resident instance during update. Do not bridge that visibility gap.
+        if rt_eligible && rt.is_none() {
+            self.invalidate_lumen_region();
+        }
         // (`EO_LIVE_GAME=1`) the installed real-frame reload, read once for the whole frame.
         let live_game = self.live_game.as_ref().and_then(live_game::LiveGame::current);
         let live_city = live_game.as_ref().and_then(|g| g.city.as_ref());
@@ -5104,7 +5202,8 @@ impl Renderer {
             // `rt_gi`, `rt_reflect`, and `rt_composite` sample it this frame.
             if let (Some(rc), Some((_, eye, _, _))) = (&self.radiance_cache, self.look.current_camera()) {
                 let frame_idx = self.rc_frame.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                rc.encode_with_look(&self.queue, enc, eye, scene, &self.look, ug.below_street, frame_idx);
+                if rc.lumen_radiance_cache_active() { scene.refresh_lumen_surface_cache(enc, probe_ts); }
+                rc.encode_observed_with_look(&self.queue, enc, eye, scene, &self.look, ug.below_street, frame_idx, probe_ts);
             }
             let rc_bg = self.radiance_cache.as_ref().map(|rc| rc.sample_bind_group());
             let rc_debug = self.radiance_cache.as_ref().map_or(0, |rc| rc.config.debug_mode);
@@ -5135,7 +5234,7 @@ impl Renderer {
             // (`--restir-di` / `--path-trace` / `--realtime-pt`) pre-composite moving-agent velocity
             // pass into `t.vel` against read-only static-city depth so RT temporal stages detect
             // moving vehicles/pedestrians (shadows, GI, reflections, and wakes) with zero extra targets.
-            let pre_vel = if self.rt_restir_di.is_some() || self.rt_path_trace.is_some() {
+            let pre_vel = if self.rt_restir_di.is_some() || self.rt_path_trace.is_some() || self.lumen_depths.is_some() {
                 self.look.sky.encode_pre_velocity(enc, &self.look, self.agents.get(), active_depth, render_size, out_size, look::HDR_FORMAT, active_size, drs_subrect, lts)
             } else {
                 lighting::empty_span(enc, lts, lighting::Q_RT_PRE_VEL, "rt-pre-vel (off)");
@@ -5163,11 +5262,22 @@ impl Renderer {
                 }
             });
             let pt_spec_ran = self.rt_path_trace.as_ref().is_some_and(|p| p.has_pt_specular());
+            // Both receiver passes sample the same post-opaque closest depth.
+            // An unknown previous frame or resized viewport cannot lend light.
+            let lumen_screen = self.lumen_depths.as_ref().and_then(|depths| {
+                if !scene.live() || gb(rt_composite::GSlot::N).is_none() || self.look.current_camera().is_none() {
+                    depths.invalidate();
+                    return None;
+                }
+                Some(depths.encode(enc, active_depth, active_size, pre_vel.as_ref(), probe_ts))
+            });
             let gi = match (&self.rt_gi, gb(rt_composite::GSlot::N)) {
                 _ if pt.is_some() => None,
                 (Some(g), Some(n)) => {
                     let finish = g.directional.then(|| gb(rt_composite::GSlot::C)).flatten();
-                    g.encode_with_finish(enc, scene, &self.look, active_depth, &n, finish.as_ref(), rc_bg, lts)
+                    g.encode_with_finish(enc, scene, &self.look, active_depth, &n, finish.as_ref(), rc_bg, lts, probe_ts,
+                        lumen_screen.as_ref(),
+                        g.history_active().then(|| [self.vis_writes(), self.vis_added()]))
                 }
                 _ => {
                     lighting::empty_span(enc, lts, lighting::Q_RT_GI, "rt-gi (off)");
@@ -5179,7 +5289,7 @@ impl Renderer {
                     lighting::empty_span(enc, lts, lighting::Q_RT_GLASS, "rt-glass (pt-spec)");
                     None
                 }
-                (Some(r), Some(n), Some(c), Some(d)) => r.encode(enc, scene, &self.look, active_depth, &n, &c, &d, lts),
+                (Some(r), Some(n), Some(c), Some(d)) => r.encode_with_screen(enc, scene, &self.look, active_depth, &n, &c, &d, lts, probe_ts, lumen_screen.as_ref()),
                 _ => {
                     lighting::empty_span(enc, lts, lighting::Q_RT_REFLECT, "rt-reflect (off)");
                     lighting::empty_span(enc, lts, lighting::Q_RT_GLASS, "rt-glass (off)");
@@ -5255,6 +5365,13 @@ impl Renderer {
                 }
                 _ => comp.encode_all_full(enc, active_depth, &hdr, gi_in, refl_in, glass_view.as_ref(), shad_in, di_in, rc_bg, rc_debug, restir_view.as_ref(), scene.interior_box_gpu(), lts),
             }
+            // Same depth and jitter as the guarded GI pass. All readers of
+            // the prior frame have finished, sky and translucency come later.
+            if gi.is_some() && lumen_screen.is_some()
+                && self.rt_gi.as_ref().is_some_and(rt_gi::RtGi::uses_prior_opaque)
+                && let Some(depths) = &self.lumen_depths {
+                depths.capture_opaque(enc, &hdr);
+            }
             if let Some(m) = samples {
                 m.capture(enc, "composite", &hdr);
                 if comp.rc_compact && rc_bg.is_some() && rc_debug == 0 {
@@ -5263,6 +5380,7 @@ impl Renderer {
             }
             city_pass(enc, true, true, CityPart::Rest, lts.map(|(q, b)| (q, b + lighting::Q_CITY_REST)), None);
         } else {
+            if let Some(depths) = &self.lumen_depths { depths.invalidate(); }
             lighting::empty_span(enc, lts, lighting::Q_RT_SHARC, "rt-sharc (off)");
             lighting::empty_span(enc, lts, lighting::Q_RT_PRE_VEL, "rt-pre-vel (off)");
             lighting::empty_span(enc, lts, lighting::Q_RT_RESTIR_DI, "rt-restir-di (off)");

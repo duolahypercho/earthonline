@@ -1,0 +1,149 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+// Modified Code under the Unreal Engine EULA (LICENSE.txt).
+// Unreal Engine 5.9.0, 3eff67728f3af055923319b71972e86b39cc77bd.
+// LumenSurfaceCacheSampling.ush 99–181, 229–320, 436–524, 572–586.
+// Earth chains independently captured local pages per signed direction.
+// No virtual texture residency or cross-primitive lighting taps.
+
+struct LcMesh {
+    center: vec4f,
+    extent: vec4f,
+    owner: vec4u, // TLAS slot + 1, custom data, dynamic kind and model
+};
+struct LcPage {
+    center: vec3f, slot_face: u32,
+    extent: vec3f, next: u32,
+};
+
+struct LcTexel {
+    lit_depth: vec4f, // direct illumination and emissive, normalized depth
+    sky: vec3f, geometry: u32,
+    material: vec4u, // half-float albedo, roughness, emission and metalness
+    face: vec4u, // oct normal, material ID, primitive and material flags
+};
+struct LcAtlas {
+    counts: array<atomic<u32>, 72>,
+    settings: vec4u, // mesh count, observing, TLAS generation, reach
+    mesh_for_instance: array<u32, 8192>,
+    meshes: array<LcMesh, 50>,
+    heads: array<u32, 300>,
+    pages: array<LcPage, 300>,
+    texels: array<LcTexel>,
+};
+@group(0) @binding(21) var<storage,read_write> lc: LcAtlas;
+const LC_WIDTH = 16u;
+// LumenHardwareRayTracingCommon.cpp 164–168, centimetres to metres.
+const LC_BIAS = .10;
+fn lc_observe(i: u32) {
+    if (lc.settings.y != 0u) { atomicAdd(&lc.counts[i], 1u); }
+}
+fn lc_texel(face: u32, coord: vec2u) -> u32 {
+    return (face * LC_WIDTH + coord.y) * LC_WIDTH + coord.x;
+}
+// Earth keeps the original material ID at the hit after the model/kit
+// offset is applied. Octahedral normals leave one full lane for this ID.
+fn lc_encode_normal(n: vec3f) -> u32 {
+    var uv = n.xy / max(dot(abs(n),vec3f(1.)),1e-20);
+    if(n.z < 0.) { uv = (1.-abs(uv.yx))*select(vec2f(-1.),vec2f(1.),uv>=vec2f(0.)); }
+    return pack2x16snorm(uv);
+}
+fn lc_decode_normal(word:u32) -> vec3f {
+    let xy=unpack2x16snorm(word);
+    let z=1.-abs(xy.x)-abs(xy.y);
+    return normalize(vec3f(xy-select(vec2f(-1.),vec2f(1.),xy>=vec2f(0.))*max(0.,-z),z));
+}
+
+fn lc_finish(hit: RtHit) -> vec2f {
+// sf:SURFACE_LIGHTING+
+    return vec2f(hit.rough, hit.metal);
+// sf:SURFACE_LIGHTING-
+    return hit.card_finish;
+// sf:end
+}
+fn lc_selectable(hit: RtHit) -> bool {
+    return hit.hit && hit.card.x > 0u && hit.card.x <= 8192u && lc_finish(hit).y == 0.
+        && (hit.flags & (RT_F_GLASS | RT_HF_WATER | RT_HF_FOLIAGE | RT_HF_BACKFACE | RT_HF_CAR_PAINT | RT_HF_PERSON)) == 0u;
+}
+// Faces share coordinates with their orthographic capture. +X projects
+// onto YZ, +Y onto ZX, +Z onto XY. Each opposite face reverses depth.
+fn lc_axis(p: vec3f, i: u32) -> vec3f {
+    if (i == 0u) { return p.yzx; }
+    if (i == 1u) { return p.zxy; }
+    return p;
+}
+fn lc_surface(h: RtHit, pos: vec3f, sky: f32, reach: f32) -> vec4f {
+    lc_observe(4u);
+    if (!lc_selectable(h) || reach != bitcast<f32>(lc.settings.w)) {
+        lc_observe(5u);
+        return vec4f(0.);
+    }
+    let slot = lc.mesh_for_instance[h.card.x - 1u];
+    if (slot == 0u || slot > lc.settings.x) {
+        lc_observe(6u);
+        return vec4f(0.);
+    }
+    let m = lc.meshes[slot - 1u];
+    let local = pos - m.center.xyz;
+    if (any(m.owner.xy != h.card.xy) || any(abs(local) > m.extent.xyz + .5 * LC_BIAS)) {
+        lc_observe(7u);
+        return vec4f(0.);
+    }
+    let axis_weights = h.n * h.n;
+    var sum = vec4f(0.);
+    // Record only the deepest successfully tested stage of each failed
+    // lookup. Count once even if several pages reject all four taps.
+    var reason = 16u;
+    for (var axis = 0u; axis < 3u; axis++) {
+        if (axis_weights[axis] <= 0.) { continue; }
+        let positive = h.n[axis] >= 0.;
+        let index = (slot - 1u) * 6u + 2u * axis + u32(positive);
+        var next = lc.heads[index];
+        for (var count=0u; count<24u && next!=0u; count++) {
+            let face = next - 1u;
+            let tile = lc.pages[face];
+            next = tile.next;
+            let extent = lc_axis(tile.extent, axis);
+            let p = lc_axis(pos - tile.center, axis);
+            if (any(abs(p) > extent + vec3f(.5 * LC_BIAS))) {continue;}
+            reason=max(reason,17u);
+            let card_uv = clamp(.5 + .5 * p.xy / extent.xy, vec2f(0.), vec2f(.999999));
+            let eps = 1. / 512.;
+            let page = clamp(card_uv * f32(LC_WIDTH), vec2f(.5), vec2f(f32(LC_WIDTH) - .5 - eps));
+            let corner = vec2u(floor(page - .5));
+            let r = fract(page + .5 + eps);
+            let depth = .5 - .5 * select(-p.z, p.z, positive) / extent.z;
+            let bias = LC_BIAS / extent.z;
+            for (var tap = 0u; tap < 4u; tap++) {
+                let delta = vec2u(tap & 1u, tap >> 1u);
+                let t = lc.texels[lc_texel(face, corner + delta)];
+                // Never borrow illumination from the neighboring triangle of a
+                // different surface, even when its projected depth is identical.
+                if (t.lit_depth.w < 0.) { continue; }
+                reason = max(reason,18u);
+                if (t.geometry != h.card.z) { continue; }
+                reason = max(reason,19u);
+                if (t.face.z != h.card.w) { continue; }
+                reason = max(reason,20u);
+                if (t.face.w != h.flags || t.face.y != h.card_material) { continue; }
+                reason = max(reason,21u);
+                if (dot(h.n, lc_decode_normal(t.face.x)) <= 0.) { continue; }
+                reason = max(reason,22u);
+                let visible = 1. - saturate((abs(depth - t.lit_depth.w) - bias) / (.25 * bias));
+                let wxy = select(1. - r, r, delta != vec2u(0u));
+                let weight = wxy.x * wxy.y * visible * axis_weights[axis];
+                if (!(weight > 0.)) {continue;}
+                // lr:weighted
+                sum += weight * vec4f(t.lit_depth.xyz + sky * t.sky, 1.);
+            }
+        }
+    }
+    if (sum.w > 0.) {
+        // lr:accepted
+        lc_observe(8u);
+        if (m.owner.z != 0u) { lc_observe(9u); }
+        return vec4f(sum.xyz / sum.w, sum.w);
+    }
+    lc_observe(10u);
+    lc_observe(reason);
+    return vec4f(0.);
+}

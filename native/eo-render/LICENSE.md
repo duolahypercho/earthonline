@@ -78,3 +78,17 @@ lines 870–878.
 
 The bundled agreement is the upstream `LICENSE.txt` at this
 revision, SHA-256 `f3335b8899e7f2498fb3a632e83914f4765073acdbe580432befd52575826134`.
+
+## Lumen
+
+The [Lumen directory](src/lumen/) contains Modified Code adapted from Unreal
+Engine 5.9.0-release, revision `3eff67728f3af055923319b71972e86b39cc77bd`.
+Copyright Epic Games, Inc. All Rights Reserved. Thirteen WGSL and two Rust
+modules are governed by the [complete Unreal Engine EULA](src/lumen/LICENSE.txt).
+The [upstream and modification map](src/lumen/UPSTREAM.json) identifies the
+15 adaptations, 109 pinned upstream inputs, precise source paths, line ranges,
+SHA-256 digests and integration contracts. Independently authored Earth Online
+code retains the Apache License 2.0.
+
+The equal-area direction mapping in `src/lumen/probe_trace.wgsl` attributes
+Clarberg (2008), *Fast Equal-Area Mapping of the (Hemi)Sphere using SIMD*.

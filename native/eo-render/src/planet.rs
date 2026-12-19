@@ -150,6 +150,7 @@ impl Renderer {
             return;
         }
         self.look.sky.invalidate_region();
+        self.invalidate_lumen_region();
         let Some(scene) = scene else {
             self.planet = None;
             return;

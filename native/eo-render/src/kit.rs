@@ -2475,7 +2475,10 @@ pub struct KitRuntime {
     retry_scratch: RetryScratch,
     /// (`--rt-gi`) each uploading pack's buildings as acceleration-structure
     /// geometries, handed to the renderer when the pack is resident.
-    rt_pending: HashMap<(u32, u8), (Vec<crate::rt_scene::RtGeom>, Vec3, Vec3)>,
+    rt_pending: HashMap<(u32, u8), (
+        (Vec<crate::rt_scene::RtGeom>, Vec3, Vec3),
+        Option<Box<crate::rt_gi::lumen::scene::source::Plan>>,
+    )>,
     /// (`--hybrid-rooms`) each uploading `RUNG_NEAR` tile's Tier A 3D rooms,
     /// registered into `Renderer::hybrid_rooms` when resident and evicted with the tile.
     rooms_pending: HashMap<u32, Vec<eo_kit::interiors::PlannedRoom>>,
@@ -2999,7 +3002,7 @@ impl KitRuntime {
             let size = self.upload_size(&a);
             match self.admit(key.1, size, reserved) {
                 Some(alloc) => {
-                    let job = self.make_job(&mut a, alloc, renderer.rt_scene_live());
+                    let job = self.make_job(&mut a, alloc, renderer.rt_scene());
                     self.slots.insert(key, Slot::Uploading(alloc));
                     if !candidates.is_empty() {
                         self.cluster_pending.insert(key.0, candidates);
@@ -3146,7 +3149,7 @@ impl KitRuntime {
         [a.nv, a.ni, objects_needed]
     }
 
-    fn make_job(&mut self, a: &mut PackArrival, alloc: Alloc, rt_gi: bool) -> Job {
+    fn make_job(&mut self, a: &mut PackArrival, alloc: Alloc, ray_scene: Option<&crate::rt_scene::RtScene>) -> Job {
         let pack = &a.pack;
         let Alloc { vertex: v, index: i, object: o, objects: objects_needed, .. } = alloc;
         // (`--enterable-houses`) the near pack's door leaves, live once it is resident
@@ -3208,7 +3211,7 @@ impl KitRuntime {
                 objects.push(mk(b.index_start + opaque_count, b.tier_a_index_count, b.tier_a_min, b.tier_a_max, true, false));
             }
         }
-        if rt_gi {
+        if let Some(scene) = ray_scene {
             // (`--rt-gi`) one geometry per active (non-claimed) building, its FULL contiguous range
             // in the arena (opaque + Tier A outward glass panes) so opposing windows stay solid in
             // RT reflections while claimed landmarks (Conservatory, Windmills, Ferry Building,
@@ -3222,7 +3225,20 @@ impl KitRuntime {
                 ar.index_base + i,
                 self.set.palette_base,
             ) {
-                self.rt_pending.insert((pack.tile, pack.rung), entry);
+                // The pack already owns the exact upload buffers. The plan
+                // follows the same pending/resident/cancellation boundary.
+                let plan = if scene.lumen_surface_cache_active() {
+                    bytemuck::try_cast_slice(&a.vbytes).ok()
+                        .zip(bytemuck::try_cast_slice(&a.ibytes).ok())
+                        .and_then(|(vertices, indices)| {
+                            let source = crate::rt_gi::lumen::scene::source::Source {
+                                vertices, indices, vertex_at: ar.vertex_base + v, index_at: ar.index_base + i,
+                            };
+                            scene.prepare_cards(crate::rt_scene::RtKey::Kit(pack.tile, pack.rung),
+                                &entry.0, entry.1, entry.2, source)
+                        })
+                } else { None };
+                self.rt_pending.insert((pack.tile, pack.rung), (entry, plan));
             }
         }
         let tile_id = pack.tile;
@@ -3382,8 +3398,10 @@ impl KitRuntime {
             let key = (((tag >> 8) & 0xffff_ffff) as u32, (tag & 0xff) as u8);
             let Some(Slot::Uploading(a)) = self.slots.remove(&key) else { continue };
             self.slots.insert(key, Slot::Resident(a));
-            if let Some((g, mn, mx)) = self.rt_pending.remove(&key) {
-                renderer.rt_add(crate::rt_scene::RtKey::Kit(key.0, key.1), g, mn, mx); // (`--rt-gi`) traced from the next encode
+            if let Some(((g, mn, mx), plan)) = self.rt_pending.remove(&key)
+                && let Some(scene) = renderer.rt_scene()
+            {
+                scene.add_prepared(crate::rt_scene::RtKey::Kit(key.0, key.1), g, mn, mx, plan);
             }
             if key.1 == RUNG_NEAR {
                 if let Some(candidates) = self.cluster_pending.remove(&key.0) {

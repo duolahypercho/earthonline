@@ -137,7 +137,16 @@ fn ct_hit(o: vec3<f32>, d: vec3<f32>, tmin: f32, reach: f32, p_surf: vec3<f32>, 
             break;
         }
         rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_NONE, RT_MASK_SCENE, cur_t, reach, o, d));
+// sf:TRACE_CUTOUTS+
+        while (rayQueryProceed(&rq)) {
+            let c = rayQueryGetCandidateIntersection(&rq);
+            if (c.kind == RAY_QUERY_INTERSECTION_TRIANGLE && (c.instance_custom_data & RT_DYN_BIT) == 0u && rt_covers(c)) {
+                rayQueryConfirmIntersection(&rq);
+            }
+        }
+// sf:TRACE_CUTOUTS-
         while (rayQueryProceed(&rq)) {}
+// sf:end
         let h = rayQueryGetCommittedIntersection(&rq);
         if (h.kind != RAY_QUERY_INTERSECTION_TRIANGLE) {
             break;

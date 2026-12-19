@@ -881,6 +881,8 @@ pub struct LookOptions {
     pub hyper_tonemap: bool,
     /// Opt-in milder chroma with no extra blue gain in the cinematic tone mapper.
     pub natural_grade: bool,
+    /// Trace nearby detailed static models registered with the scene.
+    pub trace_authored: bool,
     /// Use one hue-preserving response and highlight meter for the entire HDR scene.
     pub scene_tonemap: bool,
     /// Realistic station wear, scratches of time, worn multi-walk stairs, damp reflective recesses,
@@ -1305,6 +1307,7 @@ impl Default for LookOptions {
             photo_tonemap: false,
             hyper_tonemap: false,
             natural_grade: false,
+            trace_authored: false,
             scene_tonemap: false,
             station_patina: false,
             station_gi: false,
@@ -2960,6 +2963,8 @@ pub struct ShaderFeatures {
     pub hyper_tonemap: bool,
     /// Opt-in milder chroma with no extra blue gain in the cinematic tone mapper.
     pub natural_grade: bool,
+    /// Trace nearby detailed static models registered with the scene.
+    pub trace_authored: bool,
     /// Use one hue-preserving response and highlight meter for the entire HDR scene.
     pub scene_tonemap: bool,
     /// Lived-in station wear, multi-walk stairs, damp reflective recesses, deep recessed micro-AO,
@@ -3137,6 +3142,7 @@ impl ShaderFeatures {
         photo_tonemap: false,
         hyper_tonemap: false,
         natural_grade: false,
+        trace_authored: false,
         scene_tonemap: false,
         station_patina: false,
         global_gi: false,
@@ -3278,6 +3284,7 @@ impl ShaderFeatures {
         photo_tonemap: false,
         hyper_tonemap: false,
         natural_grade: false,
+        trace_authored: false,
         scene_tonemap: false,
         station_patina: false,
         global_gi: false,
@@ -3478,6 +3485,7 @@ impl ShaderFeatures {
             photoreal: o.photoreal,
             photo_tonemap: o.photo_tonemap,
             hyper_tonemap: o.hyper_tonemap,
+            trace_authored: o.trace_authored,
             natural_grade: o.natural_grade && o.hyper_tonemap && o.look.is_cinematic() && o.sky.cine_camera,
             scene_tonemap: o.scene_tonemap && o.hyper_tonemap && o.look.is_cinematic() && o.sky.cine_camera && !crate::one_camera::enabled(),
             station_patina: o.station_patina,
@@ -3720,6 +3728,7 @@ impl ShaderFeatures {
         l.photoreal &= self.photoreal;
         l.photo_tonemap &= self.photo_tonemap;
         l.hyper_tonemap &= self.hyper_tonemap;
+        l.trace_authored &= self.trace_authored;
         l.natural_grade &= self.natural_grade && l.hyper_tonemap;
         l.scene_tonemap &= self.scene_tonemap && l.hyper_tonemap;
         l.station_patina &= self.station_patina;
@@ -4234,6 +4243,7 @@ fn sf_select_full(
         "SHADE_TONE" => f.shade_tone,
         "TREE_TONE" => f.tree_tone,
         "SURFACE_LIGHTING" => f.surface_lighting,
+        "TRACE_CUTOUTS" => f.trace_authored && f.park_aaa,
         "PBR_SPECULAR_AA" => f.pbr.has(crate::brdf::PbrFeatures::SPECULAR_AA),
         "PBR_SUBSURFACE" => f.pbr.has(crate::brdf::PbrFeatures::SUBSURFACE),
         "PBR_LIGHTING" => f.pbr.has(crate::brdf::PbrFeatures::LIGHTING),
@@ -4289,6 +4299,7 @@ fn sf_select_full(
         "RESTIR_DI" => f.restir_di,
         "UNDERWATER_GI_ATTEN" => f.underwater_gi_atten,
         "DYNAMIC_LIGHTING" => f.dynamic_lighting && f.radiance_cache,
+        "REFLECTION_BOUNCE" => crate::rt_scene::reflection_bounce(f),
         "LIGHT_FIELD" => f.light_field && f.rt_gi && f.radiance_cache,
         "GLOBAL_PATINA" => f.global_patina && weather_fx_floor,
         "GLOBAL_PATINA_ALL" => f.global_patina,
@@ -5252,6 +5263,9 @@ const BLEND_GLASS_RT_HOOK: &str = r#"    // (`--glass-rt`) inline 3D hardware ra
                 // (`--pane-reflectance`) a clear pane: the clear unit's reflectance from its glass (rooms.wgsl `rm_pane_igu`)
                 b_igu = vec3<f32>(rm_pane_igu(max(dot(n, v), 1e-3)));
             }
+            // An uncoated thin sheet already has its front lobe in fss.
+            // Do not substitute an insulated glazing unit's second lobe.
+            // lr:thin if (lr_sheet) { b_igu = vec3f(0.); }
             let b_fade = 1.0 - smoothstep(180.0, 220.0, b_vd);
             indirect_s = mix(indirect_s, b_rad * max(fss, b_igu) * glass_trace_occ(spec_occ), b_fade);
         }
@@ -5318,6 +5332,14 @@ pub fn city_shader_source_blend_rt(rt_scene_group2_wgsl: &str) -> String {
     assert!(base.contains(BLEND_GLASS_RT_MARKER), "look_light.wgsl lost its BLEND_GLASS_RT_HOOK marker");
     let hook = sf_select(BLEND_GLASS_RT_HOOK);
     let spliced = base.replacen(BLEND_GLASS_RT_MARKER, &hook, 1);
+    // This entry exists only on a single-sample ray-query pipeline, without ID attachments.
+    let spliced = if crate::rt_reflect::thin_sheet_unavailable(f, true, 1, false).is_none() {
+        let mut src = spliced.replace("// lr:thin ", "");
+        src.push_str(crate::wgsl!("lumen/reflection_thin.wgsl"));
+        src
+    } else {
+        spliced
+    };
     // (`--glass-reproject`) the panes' mirror-image distances (lib.rs `GlassHit`, group 3 of `draw-blend-rt` alone)
     // and the entry keeps the fragment's own position (pixel and depth) for the hook
     const FS: &str = "@fragment\nfn fs(in: VOut) -> @location(0) vec4<f32> {\n    return shade(in);\n}";

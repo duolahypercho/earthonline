@@ -112,7 +112,8 @@ pub struct GpuMaterial {
     pub base: [f32; 4],
     /// Linear emissive RGB (factor x strength). W holds coat weight or the glTF extension index.
     pub emissive: [f32; 4],
-    /// roughness, metalness, normal strength, 1 / metres per texture repeat.
+    /// Roughness, metalness, normal strength (or negative IOR for
+    /// uncoated thin kit glass), 1 / metres per texture repeat.
     pub params: [f32; 4],
     /// Texture array layer of the kit maps (-1: none).
     pub layer: i32,
@@ -158,6 +159,8 @@ pub struct MaterialTable {
     layer_of: HashMap<String, i32>,
     pub kit_materials: usize,
     pub factor_materials: usize,
+    /// Material ID and dielectric index for each uncoated kit sheet.
+    sheet_indices: Vec<(u32, f32)>,
     pub gltf_maps: eo_assets::extension_atlas::Atlas,
     // Only models with two UV sets need an indirection in the 20-byte vertex.
     uv_pair_ids: HashMap<[u32; 4], u32>,
@@ -179,6 +182,7 @@ impl MaterialTable {
             layer_of: HashMap::new(),
             kit_materials: 0,
             factor_materials: 0,
+            sheet_indices: Vec::new(),
             gltf_maps: Default::default(),
             uv_pair_ids: HashMap::new(),
             gltf_factors_only: false,
@@ -292,6 +296,36 @@ impl MaterialTable {
         l
     }
 
+    /// Profile only the upload copy, after ray-query capability and the real
+    /// render target are known. Registrations and cached source bytes never
+    /// depend on a launch switch. Streamed geometry reuses these material IDs.
+    pub fn profiles_for_upload<'a>(
+        &self, materials: &'a [GpuMaterial], features: crate::look::ShaderFeatures,
+        ray_query: bool, samples: u32, debug_ids: bool,
+    ) -> std::borrow::Cow<'a, [GpuMaterial]> {
+        let mut rows = if features.physical_materials {
+            std::borrow::Cow::Owned(crate::finish::with_profiles(materials, &self.names))
+        } else {
+            std::borrow::Cow::Borrowed(materials)
+        };
+        if crate::rt_reflect::thin_sheet_unavailable(features, ray_query, samples, debug_ids).is_none() {
+            for &(id, ior) in &self.sheet_indices {
+                let Some(g) = rows.get(id as usize) else { continue };
+                // The planar normal map is disabled on kit glass in raster
+                // and ray shaders. Do not repurpose the lane on a changed
+                // row, a coated pane, a scan or a glTF extension record.
+                let sheet = F_TEXTURED | F_GLASS | F_THIN_GLASS | F_BLEND;
+                if g.flags & sheet == sheet && g.flags & (F_UV0_MAPS | F_ALPHA_MASK) == 0
+                    && g.base[3] == 1. && g.emissive[3] == 0. && g.params[1] == 0. && g.params[2] == 0.
+                    && (0.0..=1.0).contains(&g.thin_absorption)
+                {
+                    rows.to_mut()[id as usize].params[2] = -ior;
+                }
+            }
+        }
+        rows
+    }
+
     /// The material index for a GLB material, adding it on first sight.
     /// Kit-named materials follow `build()` in kit/materials.js; any other
     /// keeps its glTF factors, as `dressScene` in blender/runtime.js does.
@@ -360,7 +394,16 @@ impl MaterialTable {
                 thin_absorption: thin.unwrap_or(0.0) as f32,
             };
             self.kit_materials += 1;
-            return self.gltf(&m.name, g, m);
+            let id = self.gltf(&m.name, g, m);
+            if flags & F_THIN_GLASS != 0 && transparent && opacity == 1. && spec.metal == 0.
+                && thin.is_some_and(|a| (0.0..=1.0).contains(&a))
+                && m.extensions == Default::default() && m.extension_maps.is_empty()
+                && let Some(ior) = physical.filter(|p| p.clearcoat == 0.).and_then(|p| p.ior)
+                && (ior as f32).is_finite() && ior as f32 > 1.
+            {
+                self.sheet_indices.push((id, ior as f32));
+            }
+            return id;
         }
         let key = format!(
             "{}|{:?}|{}|{}|{:?}|{}|{:?}",
@@ -498,9 +541,14 @@ impl MaterialTable {
         if k == 1.0 && c == 1.0 {
             return None;
         }
-        let mut g = self.gpu[self.by_name(name)? as usize];
+        let source = self.by_name(name)?;
+        let mut g = self.gpu[source as usize];
         g.params[3] /= k as f32;
-        Some(self.push(key.to_string(), g))
+        let id = self.push(key.to_string(), g);
+        if let Some(&(_, ior)) = self.sheet_indices.iter().find(|(slot, _)| *slot == source) {
+            self.sheet_indices.push((id, ior));
+        }
+        Some(id)
     }
 
     /// True when any registered material carries `F_UV0_MAPS` (runtime Path B auto-enable).

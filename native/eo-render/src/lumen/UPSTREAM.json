@@ -1,0 +1,1464 @@
+{
+  "agreement": {
+    "lines": [
+      [
+        1,
+        302
+      ]
+    ],
+    "path": "native/eo-render/src/lumen/LICENSE.txt",
+    "sha256": "f3335b8899e7f2498fb3a632e83914f4765073acdbe580432befd52575826134"
+  },
+  "central_owner_files_unchanged": {
+    "README.md": "e1acdc9e0db5601c6caf0dc3989432701a6411600344a52ed122959312376196",
+    "THIRD_PARTY_NOTICES.md": "1a0a298fa0e897dee64b9db5f4ae04adf0263b277a6d3ee900c0e85241524894",
+    "native/eo-render/Cargo.toml": "5e000a0bbe71c5fee3703e216012b18307e733e701289b1701576936a0bb21fe",
+    "native/eo-render/LICENSE.md": "bef6094da1e16acb2f7772ab760c8fdf18aec40a1743b1173ad07e91894d5365",
+    "native/eo-ui/src/screens.rs": "aef687668814c07866bce060dd69bcc8b778ba34fac6ce54223f70e7b4f5d11c"
+  },
+  "controls": {
+    "probe-visibility": {
+      "guards": [
+        {
+          "find": "--lumen-probe-visibility",
+          "line": 14,
+          "path": "native/eo-render/src/lumen/mod.rs",
+          "sha256": "482839a13e9769771e63a08591121571bbe5680b7deec7cd382e30878ddfc72c"
+        },
+        {
+          "find": "lumen_probe_visibility_enabled()",
+          "line": 505,
+          "path": "native/eo-render/src/rt_gi.rs",
+          "sha256": "f4d6de8b1e4c1ab1f0da638ddc9b0169e5a6d5c76cbf5605ea39934683ad481f"
+        },
+        {
+          "find": "lumen_probe_visibility_enabled()",
+          "line": 2297,
+          "path": "native/eo-render/src/lib.rs",
+          "sha256": "c3fa1498643a034a0ab6c5866c861773eade69623a4b3b4cc102834a683efdab"
+        }
+      ],
+      "off": "--no-lumen-probe-visibility",
+      "on": "--lumen-probe-visibility",
+      "requires": "Screen probes. The Earth visibility guard protects gather and temporal use."
+    },
+    "radiance-cache": {
+      "guards": [
+        {
+          "find": "--lumen-radiance-cache",
+          "line": 9,
+          "path": "native/eo-render/src/lumen/radiance_host.rs",
+          "sha256": "f5b438e0df66e00143c023e1ee62734a0b68905263ed5b3d198024e883b849c3"
+        },
+        {
+          "find": "lumen_radiance_cache_enabled()",
+          "line": 40,
+          "path": "native/eo-render/src/lumen/radiance_host.rs",
+          "sha256": "f5b438e0df66e00143c023e1ee62734a0b68905263ed5b3d198024e883b849c3"
+        },
+        {
+          "find": "native::active()",
+          "line": 1181,
+          "path": "native/eo-render/src/radiance_cache.rs",
+          "sha256": "786cb64ed6d144ad6922e863a15db7e644d177c5ae5fb0d9d67ae4b0bfff7575"
+        }
+      ],
+      "off": "--no-lumen-radiance-cache",
+      "on": "--lumen-radiance-cache",
+      "requires": "Explicit launch request with RT GI and a radiance cache, path tracing off. Separate from the six-member group."
+    },
+    "radiosity": {
+      "guards": [
+        {
+          "find": "--lumen-radiosity",
+          "line": 6,
+          "path": "native/eo-render/src/lumen/scene_radiosity.rs",
+          "sha256": "060b148de3914322a282abe5a481fcfffcf0d28d3421f0cda5130d70b5430bee"
+        },
+        {
+          "find": "lumen_radiosity_enabled()",
+          "line": 46,
+          "path": "native/eo-render/src/lumen/scene_radiosity.rs",
+          "sha256": "060b148de3914322a282abe5a481fcfffcf0d28d3421f0cda5130d70b5430bee"
+        },
+        {
+          "find": "lumen_radiosity_enabled()",
+          "line": 443,
+          "path": "native/eo-render/src/lumen/scene.rs",
+          "sha256": "3750a71e1447f5409f58c394e301ae23987a6cc95e2e3d881680e53bdab28f93"
+        }
+      ],
+      "off": "--no-lumen-radiosity",
+      "on": "--lumen-radiosity",
+      "requires": "Active surface cache."
+    },
+    "reflections": {
+      "guards": [
+        {
+          "find": "--lumen-reflections",
+          "line": 6,
+          "path": "native/eo-render/src/lumen/reflection.rs",
+          "sha256": "ad9ba4b8f02e5e15dc2e17cd64be0e07d09fdcfe37f4c46684c0895fdb9aa284"
+        },
+        {
+          "find": "lumen_reflections_enabled()",
+          "line": 31,
+          "path": "native/eo-render/src/lumen/reflection.rs",
+          "sha256": "ad9ba4b8f02e5e15dc2e17cd64be0e07d09fdcfe37f4c46684c0895fdb9aa284"
+        },
+        {
+          "find": "lumen_reflections_enabled()",
+          "line": 307,
+          "path": "native/eo-render/src/rt_reflect.rs",
+          "sha256": "a2df6cf8668e825c53b89d9bc261623330bb271845f2c8622baf5231d9705a26"
+        }
+      ],
+      "off": "--no-lumen-reflections",
+      "on": "--lumen-reflections",
+      "requires": "Opaque RT reflections with path-traced specular off. The thin sheet has additional guards."
+    },
+    "screen-probes": {
+      "guards": [
+        {
+          "find": "--lumen-screen-probes",
+          "line": 11,
+          "path": "native/eo-render/src/lumen/mod.rs",
+          "sha256": "482839a13e9769771e63a08591121571bbe5680b7deec7cd382e30878ddfc72c"
+        },
+        {
+          "find": "lumen_screen_probes_enabled()",
+          "line": 544,
+          "path": "native/eo-render/src/rt_gi.rs",
+          "sha256": "f4d6de8b1e4c1ab1f0da638ddc9b0169e5a6d5c76cbf5605ea39934683ad481f"
+        }
+      ],
+      "off": "--no-lumen-screen-probes",
+      "on": "--lumen-screen-probes",
+      "requires": "Opaque RT GI with path tracing off."
+    },
+    "screen-trace": {
+      "guards": [
+        {
+          "find": "--lumen-screen-trace",
+          "line": 16,
+          "path": "native/eo-render/src/lumen/mod.rs",
+          "sha256": "482839a13e9769771e63a08591121571bbe5680b7deec7cd382e30878ddfc72c"
+        },
+        {
+          "find": "lumen_screen_trace_enabled()",
+          "line": 414,
+          "path": "native/eo-render/src/rt_gi.rs",
+          "sha256": "f4d6de8b1e4c1ab1f0da638ddc9b0169e5a6d5c76cbf5605ea39934683ad481f"
+        },
+        {
+          "find": "lumen_screen_trace_enabled()",
+          "line": 44,
+          "path": "native/eo-render/src/lumen/reflection.rs",
+          "sha256": "ad9ba4b8f02e5e15dc2e17cd64be0e07d09fdcfe37f4c46684c0895fdb9aa284"
+        },
+        {
+          "find": "lumen_screen_trace_active()",
+          "line": 2584,
+          "path": "native/eo-render/src/lib.rs",
+          "sha256": "c3fa1498643a034a0ab6c5866c861773eade69623a4b3b4cc102834a683efdab"
+        }
+      ],
+      "off": "--no-lumen-screen-trace",
+      "on": "--lumen-screen-trace",
+      "requires": "Opaque RT GI or active Lumen reflections. Each consumer reports its own submissions."
+    },
+    "surface-cache": {
+      "guards": [
+        {
+          "find": "--lumen-surface-cache",
+          "line": 14,
+          "path": "native/eo-render/src/lumen/scene.rs",
+          "sha256": "3750a71e1447f5409f58c394e301ae23987a6cc95e2e3d881680e53bdab28f93"
+        },
+        {
+          "find": "lumen_surface_cache_enabled()",
+          "line": 161,
+          "path": "native/eo-render/src/lumen/scene.rs",
+          "sha256": "3750a71e1447f5409f58c394e301ae23987a6cc95e2e3d881680e53bdab28f93"
+        },
+        {
+          "find": "scene::requested(features)",
+          "line": 1954,
+          "path": "native/eo-render/src/rt_scene.rs",
+          "sha256": "77a431b083109eeb2504dd59749dc4995c5e4346187c8085650f04335d584aae"
+        }
+      ],
+      "off": "--no-lumen-surface-cache",
+      "on": "--lumen-surface-cache",
+      "requires": "Registered traced scene and RT GI with path tracing off."
+    }
+  },
+  "controls_are_launch_only": true,
+  "copyright": "Copyright Epic Games, Inc. All Rights Reserved.",
+  "inputs": {
+    "Engine/Shaders/Private/BRDF.ush": "c5942bcc2244dabb2356ce2a951c0ee9180b985d9e0a9256eb3acf0b60f8af35",
+    "Engine/Shaders/Private/BasePassPixelShader.usf": "45960605cddfd3fb6f62ace4439d26c071f619fbe2b97f912f8cd78914659fe9",
+    "Engine/Shaders/Private/ClearCoatCommon.ush": "0d560bb09232eb064d6a2f5f988d802f937263ebb108bfa70d64ac5120265ee8",
+    "Engine/Shaders/Private/Common.ush": "cf05c7e195a173a3a7468e8b3c4ff57b3d4af66c5aebd84ccc9ef1038d8217aa",
+    "Engine/Shaders/Private/ForwardLightingCommon.ush": "cd11577565f50df12cf7cb9c23bf962903f20c1fc6802d0785af787c18a0aeae",
+    "Engine/Shaders/Private/FrontLayerTranslucency.usf": "3243fae3ba949466eeb9d350e6b79bdd6a291528407c58db10dc79703ef87e73",
+    "Engine/Shaders/Private/FrontLayerTranslucencyShared.ush": "85c8f9c7dded9b9246a03bbd6531a7c330c37507787c3990be4b4d1c27f8f2f6",
+    "Engine/Shaders/Private/HZB.ush": "f298854ae5c1701d2f97613e53971ccbbae976abdd0dfbeaec92da9fa405c8c8",
+    "Engine/Shaders/Private/HZBTracing.ush": "c62db5189f2fa8168a012b6995d65939e30cd735866c71ada5dc2da0c41b5bd0",
+    "Engine/Shaders/Private/Lumen/LumenCardBasePass.ush": "f27aa406f34aa800697bf212310a5cabc26447953608321617e7aa1ddd39333a",
+    "Engine/Shaders/Private/Lumen/LumenCardCommon.ush": "b0b47d51a3eb7c7a55aeac8b608691b68a4d4112a98ca5bde2ff11d46ac54eba",
+    "Engine/Shaders/Private/Lumen/LumenCardMaterial.ush": "644215027e62fb9824f8ad63f95eb42353be5c2e087cecc4103207df30d3bbd9",
+    "Engine/Shaders/Private/Lumen/LumenHardwareRayTracingCommon.ush": "f8bef387bbd577b92aeb2fcf15df0f326c7af4a00ca0ac2c98588226ab7bfcc0",
+    "Engine/Shaders/Private/Lumen/LumenHardwareRayTracingPayloadCommon.ush": "66db11593ebd114aed69010ccdd07f42a67d825a5214780e95ba5e49f9435e42",
+    "Engine/Shaders/Private/Lumen/LumenIrradianceFieldGather.usf": "125b1ec8a90f1de0f385030066d1f4d21a66a743fd56813f1055a7042255973f",
+    "Engine/Shaders/Private/Lumen/LumenIrradianceFieldInterpolation.ush": "74489043bf1a7c69178e7a8bb92130c1727641ce2127299edb1f9d24eea7258d",
+    "Engine/Shaders/Private/Lumen/LumenMaterial.ush": "df21dbc2b59c3750f80eee9a2a8d3b421f7ec0d086f8d804bf2a89b429b530d5",
+    "Engine/Shaders/Private/Lumen/LumenPosition.ush": "82d29abe7dce43176a8bef42f61383b751d2654424b422e0ddaea7533cb98445",
+    "Engine/Shaders/Private/Lumen/LumenRadianceCache.usf": "564a19e5aa4808d3e8b22e10b397c0c1cf31d90bd7acd15a7a925670e40aaf86",
+    "Engine/Shaders/Private/Lumen/LumenRadianceCacheCommon.ush": "767e2a0261521729b43f7d2c6f78b9efedfc6786f133a56c451e68bebe629c77",
+    "Engine/Shaders/Private/Lumen/LumenRadianceCacheHardwareRayTracing.usf": "03cf3a32075af67d6413b8b236d400bdd905bbf895fa2eee8a7e5a26215dff99",
+    "Engine/Shaders/Private/Lumen/LumenRadianceCacheInterpolation.ush": "76191e67fa9387f51ffbe3806522ffaeef8a832c510b1a85e06a9b75b2c4bb59",
+    "Engine/Shaders/Private/Lumen/LumenRadianceCacheMarkCommon.ush": "c3cb4003cce509527c3c7a5b9226605e20cc6959fbb59b679d2bf65cc5017fb9",
+    "Engine/Shaders/Private/Lumen/LumenRadianceCacheTracingCommon.ush": "ddd36783bd4cb73d9993bcdc90ef8bb7c25168e26ee489980205dab8e9ab1daf",
+    "Engine/Shaders/Private/Lumen/LumenRadianceCacheUpdate.usf": "c0975cf4464d7b99b17ecd01f9c80133f8f267f9bbdad1297ad92841f310d2f2",
+    "Engine/Shaders/Private/Lumen/LumenRadianceCacheUpdate.ush": "07bd6a15defbef47a8d01c5f948aaae57099224b661e149b811f7d57a58cc6bb",
+    "Engine/Shaders/Private/Lumen/LumenReflectionCommon.ush": "8acc2d1efc5c921039cbcf57532295208e7788bdde16970061727ab5f32a0fa0",
+    "Engine/Shaders/Private/Lumen/LumenReflectionDenoiserCommon.ush": "d4638652a3c12b63bdd9e266d3bbd5d5a5104716e85c33188b6942267d0a729c",
+    "Engine/Shaders/Private/Lumen/LumenReflectionHardwareRayTracing.usf": "88b4839aea42c8486a1666bc706adc73a765d3bce5e7a21358d3250e7c5dee90",
+    "Engine/Shaders/Private/Lumen/LumenReflectionResolve.usf": "1bfb03529b2ae155e2c25ab1b268aebcecd0dbe538432fbabccad0eb7063ef0b",
+    "Engine/Shaders/Private/Lumen/LumenReflectionTracing.usf": "c3574e483e6626c5e8f77033e63d6f92a2a8ee6df23da6771be02a9b5c905949",
+    "Engine/Shaders/Private/Lumen/LumenReflections.usf": "9cbf63b8cf4cbf4e1efa172a364bee9f30b5a1f300e97d4ffe084d3bc6eee117",
+    "Engine/Shaders/Private/Lumen/LumenReflectionsCombine.ush": "2f0d293f3fd65f666df8bb7345f41785ce1bdc00dfa5fa0d7f5cbbba5b8184e9",
+    "Engine/Shaders/Private/Lumen/LumenSceneLighting.usf": "01b46581ec7600fec8c464e0732b56bd492dc8adfa41607a237e9e72cff2dfd8",
+    "Engine/Shaders/Private/Lumen/LumenSceneLighting.ush": "2852b0c973006ec93ce9b3b3ebcd61a2ef8cbf237e5eaed40208bfaf284b6c07",
+    "Engine/Shaders/Private/Lumen/LumenScreenProbeCommon.ush": "865d37bb415d880b46473fb95f90c92b7231c672a48ef896ca04296a3e7f51ec",
+    "Engine/Shaders/Private/Lumen/LumenScreenProbeFiltering.usf": "538655fdc8e15587ca940c092e258a24c01623c5e555a8acbeb0c3882dddc060",
+    "Engine/Shaders/Private/Lumen/LumenScreenProbeGather.usf": "530a8e8c348dfef332afb8f808d752a334984333866b4615eb052ff179267413",
+    "Engine/Shaders/Private/Lumen/LumenScreenProbeHardwareRayTracing.usf": "0a5fd6be30645b25a1c090a034d34b8d75dc53c240669d69d7f210c71f127501",
+    "Engine/Shaders/Private/Lumen/LumenScreenProbeTracing.usf": "5d4d98be2e0f90b6de6858323fb030f8339575d1b53087c6797142b98ae1981a",
+    "Engine/Shaders/Private/Lumen/LumenScreenProbeTracingCommon.ush": "d8e65a50f66f46f7060e0aa5fc8c375287ac73a9523b168cea45f8fc0b7f38b8",
+    "Engine/Shaders/Private/Lumen/LumenScreenTracing.ush": "3e00410017a7796c4fa7617c7a99edaf5201e2064b19c4726bf7dac74cf593c8",
+    "Engine/Shaders/Private/Lumen/LumenTracingCommon.ush": "4c8b8952e619da410749c1361c2c8fe81aacb971391073f857442c9823873d90",
+    "Engine/Shaders/Private/Lumen/Radiosity/LumenRadiosity.usf": "742faff05a786ac994cc571f27ee9cb4a8a28e99c97f9149dc83bb763261b720",
+    "Engine/Shaders/Private/Lumen/Radiosity/LumenRadiosity.ush": "4192221a65d37cd5cf3f49e7f293da87fa317d16f49b9e9c2621b6e8431a9609",
+    "Engine/Shaders/Private/Lumen/Radiosity/LumenRadiosityCulling.usf": "e93fdaa84c2ba417f139e7d1f1fe5dc7a49cb94294d86e03bfe66ba8c61e548d",
+    "Engine/Shaders/Private/Lumen/Radiosity/LumenRadiosityHardwareRayTracing.usf": "cdb207657b431ddd42b4c3e8b4829193d47f570c3415877474b99ca1d6844b6a",
+    "Engine/Shaders/Private/Lumen/RayTracedTranslucency.usf": "fbee0526e98f96243e742ee02930619a57368ef3f29d5b5db7abbb92f033d225",
+    "Engine/Shaders/Private/Lumen/SurfaceCache/LumenSurfaceCache.usf": "d0909f0e41ebcae18102f9dedf8935473f7c1e96097a9a4811a334108ce7573c",
+    "Engine/Shaders/Private/Lumen/SurfaceCache/LumenSurfaceCache.ush": "4cd704ca5b8464854df346c213558672b653b6f1e44be46cca664ba4c190701b",
+    "Engine/Shaders/Private/Lumen/SurfaceCache/LumenSurfaceCacheSampling.ush": "2582cc8014785ff118fa188c5bb995fafd814019ee74bbae2519564797e6ceb1",
+    "Engine/Shaders/Private/MonteCarlo.ush": "8c9da75e34257ff195d491d3ce4238f9d9e50c49609839823dc387a74ef58bea",
+    "Engine/Shaders/Private/PathTracing/Material/PathTracingFresnel.ush": "0b513f3d85c5fb6410026a8556e679f02445649f304378ae5e26270b9eafab21",
+    "Engine/Shaders/Private/Random.ush": "a01ab9ea77904ec2d33a0704099875df81f7a9255548c70f50ce750b44bf491f",
+    "Engine/Shaders/Private/RandomInterleavedGradientNoise.ush": "d1009a7e87e82706f84aa62ea6a8109ab69b8cc63bb44fb92223462a38d72605",
+    "Engine/Shaders/Private/RandomPCG.ush": "4229075a45f4650f19721e454fa98a4876d77be98e88472ebfcf78dd4ca99184",
+    "Engine/Shaders/Private/ReflectionEnvironmentShared.ush": "aaca101c48789ce2962a064dc4a99ed47831182d5c3150eebfa2af3622b26f35",
+    "Engine/Shaders/Private/SHCommon.ush": "bfda004a65c9a86ca26c4dc089eb7698cf64a544d72935e8ee8560f529aeb607",
+    "Engine/Shaders/Private/SSRT/SSRTRayCast.ush": "3595cdd6495cc57c836b771971f025a8fd532abd8b7fe0530fe5305939994719",
+    "Engine/Shaders/Private/SingleLayerWaterCommon.ush": "6b221b5823e84969da922ccae3518eaf07c4662fb5613c2a742828ef2dba4cde",
+    "Engine/Shaders/Private/SingleLayerWaterComposite.usf": "f009f5992b21f8a9d2818c94a2e1d65da1e38302b6db212df5e7432f52e94aa2",
+    "Engine/Shaders/Private/SingleLayerWaterShading.ush": "d6711e090e181ad627b339eaa86b5943ebb84247eeea8b54f967c87dcfaa614c",
+    "Engine/Shaders/Private/ThinTranslucentCommon.ush": "c9cefe7e77dce976fefa3e7ed8b2ba514b2e2d6cd4b00338ff7bda6c40b3d759",
+    "Engine/Shaders/Private/ThinTranslucentTransmittance.ush": "ab4cef91887380d75a1cf919642b19a7e31d24125e795898377f436cb18d87d3",
+    "Engine/Source/Developer/MeshUtilities/Private/MeshCardRepresentationUtilities.cpp": "7c05b58fed2398788d5962061c48606bed7d4cbe6622ea6f47d541dc083e403d",
+    "Engine/Source/Runtime/Engine/Private/MeshCardRepresentation.cpp": "f14fe7245df7a6b185c7372da1064c2ce3fbac4ae60fbb6e28af115e49f85dcd",
+    "Engine/Source/Runtime/Engine/Private/SceneView.cpp": "984c4ec503ce95e999649cc8eb29dc3810f0dd32def0ec8fbfd648e7dff57840",
+    "Engine/Source/Runtime/Engine/Public/MeshCardRepresentation.h": "6018088bb57ca736ebe42c2844b3d15fa3a02adf4d33b7998a78e1ce7685f075",
+    "Engine/Source/Runtime/Engine/Public/SceneView.h": "78195856c4a837696197a8ddf3576efcf193719fa8173247f2620bdf4d09f59e",
+    "Engine/Source/Runtime/Renderer/Private/DeferredShadingRenderer.cpp": "2090e6a231632274d9b731c00f4b8ccd8af9b3a46fc3314d5b8a9854cb604bd7",
+    "Engine/Source/Runtime/Renderer/Private/FrontLayerTranslucency.cpp": "db90078e9ca8e092b53ab23eb9d76ae25b431bdae6131c1fa3fa87c771ef9cd6",
+    "Engine/Source/Runtime/Renderer/Private/FrontLayerTranslucency.h": "fe9f3a6ed4718065f3cb947c61d4fd0a04a3ae7622168bbd33e298c64dce6c2b",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenHardwareRayTracingCommon.cpp": "30a8e16d9ef5904cd2b02a331046d3e3cba9ce844226db7e1a5444cfeafb5895",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenHardwareRayTracingCommon.h": "43b3de2c07f1742842a8d27e3036a395018846fed7940060e4b0f46426d6b22a",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenHardwareRayTracingMaterials.cpp": "fb52512333a055264b6ef8c56a9d0086cb105faa9bfde8507c23b9b84a1f9ee0",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenIrradianceFieldGather.cpp": "f6c79ea867dd8e4aa8997a077a59e2cb326a6c610321db6438814970d8e59539",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenMeshCards.cpp": "ab2fd84aa8415bcd1245004d279441b6b75fc124c81fedd9db90abb8afa2ee7a",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenMeshCards.h": "00c84408c7319d3f7f03f3feb51772504055eb368b446e66f69300ca391163c4",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenMeshSDFCulling.cpp": "2ee3308070f82b3b9eef5a05c1b10e8b0d8b1aedab72815b5bd1034220add308",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenRadianceCache.cpp": "e64e8aadfa56149ccb62c9dc6d368a1bd348c43aa9e649f306e4bf52a9c17c9d",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenRadianceCache.h": "0e28e31c9a089a1ec9e2830d2391e448de2dea1da2dcda73b31ed404b25fb615",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenRadianceCacheHardwareRayTracing.cpp": "47a7154be78df9b5d890040279ead966f9c96b858082dd8def11633bf8884ce1",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenRadianceCacheInternal.h": "4d9931bc77cb57c80349ef371d6b4bc29b00a3a19da941b49b11d4dbc95115cb",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenRadianceCacheInterpolation.h": "82f4208fffe5d0cf6e531bd83193faa39172ee21f5d982ee1295fdd18f8f17a6",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenRadiosity.cpp": "444ef64e0fec3bae39b50948beec06de69a757570105a4b77eae564419fa15c2",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenRadiosity.h": "46c1ca24ba7425817e9bab4cd26f7ea7dcb733d2cf6ca2f27fae5cecc8c9543b",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenReflectionHardwareRayTracing.cpp": "56e6e101e43f95dc868e05167b5bd53c3b5f64824074d6ce84d9fac19b5f2f5d",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenReflectionTracing.cpp": "46f72a8631d8695c0a1382c5035d9919ca6c1a1f9082794a921560f0a37e7f6f",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenReflections.cpp": "342168f1c7ae4ac068221107e6b2e6f231ff58fa8011fc57ca59d5e0e78637a6",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenReflections.h": "31e93bdd983ca4ba576ec849200a4117d78fe53ddd7a4fb97fadb5a8ff7e7137",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenScene.cpp": "11ac3ec4ef47533a3a48337fbde316b470280e035c4812f2aabb7f5c372698c4",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenSceneCardCapture.cpp": "6625fc1f4b5490d529789815933cdbb49c93008785988d1c696d399cb6e01281",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenSceneData.h": "f8d0d701aead9d7722456dc278c0c85bbd0618127b975360ff11f01f60f128e5",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenSceneDirectLighting.cpp": "95d96fbc3e2cb4190fea9d13cfd74458a8ede3a9478a535113425e5d3cd634a2",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenSceneLighting.cpp": "39078864e065cf80ae2d3b7e3f9a069f3fb279a42ea50d7430f6b01ee20e4f51",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenSceneRendering.cpp": "04c31628d7803ca32b1b746d294766bbd587ec3f41b72ec333ca3bc8062c91fd",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenScreenProbeFiltering.cpp": "fe86fe60f1e6532e893d4f808452f26b39346dadc4d0b352c48e9d34095c8d29",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenScreenProbeGather.cpp": "ad18af95713100a3c0e1e147a1678c5c6bcda84e0bf737b6cfb595a1cda76710",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenScreenProbeGather.h": "eea5b7645b333daf38f8dd0b804df93f283bca2fa3143fe3de8592648960676f",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenScreenProbeHardwareRayTracing.cpp": "c0e62bc36ca51b691473726325712095df628704f0dd583d1f26d950ea15a0bb",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenScreenProbeTracing.cpp": "5a89190a7ea4c0402125d019ed9812a38d806d2fb7b4bc97971975d8fa595d23",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenSurfaceCache.cpp": "550f9620a97401acd21b2d934224dc3c6f7c2fafc694171e87a226958dcf6656",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenSurfaceCacheFeedback.cpp": "ded32b4de78451dc452cd0036185bc3801dac633c47722b631ffcd1f6d1533ac",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenSurfaceCacheFeedback.h": "617195d0dbe25b31c397164bf1aa02d7ca9aea63315b19190de41aeecf421808",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenTracingUtils.cpp": "eab1ad6f87562373973e4e4a4b95386d1ea05f17a854f648b6fe76d6fad022e4",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/LumenTracingUtils.h": "4f3d7ad24eee60c04348b6f1df0b9c22a05d5828a050106b954a2fe3f57bae7a",
+    "Engine/Source/Runtime/Renderer/Private/Lumen/RayTracedTranslucency.h": "6fe1d7100217ea0ea4b7f47fee8955379fbeb8cf97e1fdf27742e7329e328fed",
+    "Engine/Source/Runtime/Renderer/Private/ScreenSpaceRayTracing.cpp": "a4f088dc1e7698d3906d3f84b89b5d42314ccbbaf34e15b82fffddc0806c2c57",
+    "LICENSE.txt": "f3335b8899e7f2498fb3a632e83914f4765073acdbe580432befd52575826134"
+  },
+  "inventory_only": [
+    {
+      "lines": 75,
+      "path": "Engine/Shaders/Private/ClearCoatCommon.ush",
+      "sha256": "0d560bb09232eb064d6a2f5f988d802f937263ebb108bfa70d64ac5120265ee8"
+    },
+    {
+      "lines": 1110,
+      "path": "Engine/Source/Runtime/Renderer/Private/FrontLayerTranslucency.cpp",
+      "sha256": "db90078e9ca8e092b53ab23eb9d76ae25b431bdae6131c1fa3fa87c771ef9cd6"
+    },
+    {
+      "lines": 136,
+      "path": "Engine/Source/Runtime/Renderer/Private/FrontLayerTranslucency.h",
+      "sha256": "fe9f3a6ed4718065f3cb947c61d4fd0a04a3ae7622168bbd33e298c64dce6c2b"
+    },
+    {
+      "lines": 301,
+      "path": "Engine/Shaders/Private/FrontLayerTranslucency.usf",
+      "sha256": "3243fae3ba949466eeb9d350e6b79bdd6a291528407c58db10dc79703ef87e73"
+    },
+    {
+      "lines": 85,
+      "path": "Engine/Shaders/Private/FrontLayerTranslucencyShared.ush",
+      "sha256": "85c8f9c7dded9b9246a03bbd6531a7c330c37507787c3990be4b4d1c27f8f2f6"
+    },
+    {
+      "lines": 49,
+      "path": "Engine/Shaders/Private/HZB.ush",
+      "sha256": "f298854ae5c1701d2f97613e53971ccbbae976abdd0dfbeaec92da9fa405c8c8"
+    },
+    {
+      "lines": 38,
+      "path": "Engine/Shaders/Private/Lumen/LumenCardBasePass.ush",
+      "sha256": "f27aa406f34aa800697bf212310a5cabc26447953608321617e7aa1ddd39333a"
+    },
+    {
+      "lines": 424,
+      "path": "Engine/Shaders/Private/Lumen/LumenCardCommon.ush",
+      "sha256": "b0b47d51a3eb7c7a55aeac8b608691b68a4d4112a98ca5bde2ff11d46ac54eba"
+    },
+    {
+      "lines": 152,
+      "path": "Engine/Shaders/Private/Lumen/LumenCardMaterial.ush",
+      "sha256": "644215027e62fb9824f8ad63f95eb42353be5c2e087cecc4103207df30d3bbd9"
+    },
+    {
+      "lines": 487,
+      "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenHardwareRayTracingCommon.h",
+      "sha256": "43b3de2c07f1742842a8d27e3036a395018846fed7940060e4b0f46426d6b22a"
+    },
+    {
+      "lines": 1269,
+      "path": "Engine/Shaders/Private/Lumen/LumenHardwareRayTracingCommon.ush",
+      "sha256": "f8bef387bbd577b92aeb2fcf15df0f326c7af4a00ca0ac2c98588226ab7bfcc0"
+    },
+    {
+      "lines": 109,
+      "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenHardwareRayTracingMaterials.cpp",
+      "sha256": "fb52512333a055264b6ef8c56a9d0086cb105faa9bfde8507c23b9b84a1f9ee0"
+    },
+    {
+      "lines": 121,
+      "path": "Engine/Shaders/Private/Lumen/LumenHardwareRayTracingPayloadCommon.ush",
+      "sha256": "66db11593ebd114aed69010ccdd07f42a67d825a5214780e95ba5e49f9435e42"
+    },
+    {
+      "lines": 706,
+      "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenIrradianceFieldGather.cpp",
+      "sha256": "f6c79ea867dd8e4aa8997a077a59e2cb326a6c610321db6438814970d8e59539"
+    },
+    {
+      "lines": 153,
+      "path": "Engine/Shaders/Private/Lumen/LumenIrradianceFieldGather.usf",
+      "sha256": "125b1ec8a90f1de0f385030066d1f4d21a66a743fd56813f1055a7042255973f"
+    },
+    {
+      "lines": 963,
+      "path": "Engine/Shaders/Private/Lumen/LumenMaterial.ush",
+      "sha256": "df21dbc2b59c3750f80eee9a2a8d3b421f7ec0d086f8d804bf2a89b429b530d5"
+    },
+    {
+      "lines": 72,
+      "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenMeshCards.h",
+      "sha256": "00c84408c7319d3f7f03f3feb51772504055eb368b446e66f69300ca391163c4"
+    },
+    {
+      "lines": 948,
+      "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenMeshSDFCulling.cpp",
+      "sha256": "2ee3308070f82b3b9eef5a05c1b10e8b0d8b1aedab72815b5bd1034220add308"
+    },
+    {
+      "lines": 143,
+      "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenRadianceCache.h",
+      "sha256": "0e28e31c9a089a1ec9e2830d2391e448de2dea1da2dcda73b31ed404b25fb615"
+    },
+    {
+      "lines": 70,
+      "path": "Engine/Shaders/Private/Lumen/LumenRadianceCacheCommon.ush",
+      "sha256": "767e2a0261521729b43f7d2c6f78b9efedfc6786f133a56c451e68bebe629c77"
+    },
+    {
+      "lines": 759,
+      "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenRadianceCacheHardwareRayTracing.cpp",
+      "sha256": "47a7154be78df9b5d890040279ead966f9c96b858082dd8def11633bf8884ce1"
+    },
+    {
+      "lines": 60,
+      "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenRadianceCacheInternal.h",
+      "sha256": "4d9931bc77cb57c80349ef371d6b4bc29b00a3a19da941b49b11d4dbc95115cb"
+    },
+    {
+      "lines": 97,
+      "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenRadianceCacheInterpolation.h",
+      "sha256": "82f4208fffe5d0cf6e531bd83193faa39172ee21f5d982ee1295fdd18f8f17a6"
+    },
+    {
+      "lines": 125,
+      "path": "Engine/Shaders/Private/Lumen/LumenRadianceCacheMarkCommon.ush",
+      "sha256": "c3cb4003cce509527c3c7a5b9226605e20cc6959fbb59b679d2bf65cc5017fb9"
+    },
+    {
+      "lines": 67,
+      "path": "Engine/Shaders/Private/Lumen/LumenRadianceCacheTracingCommon.ush",
+      "sha256": "ddd36783bd4cb73d9993bcdc90ef8bb7c25168e26ee489980205dab8e9ab1daf"
+    },
+    {
+      "lines": 106,
+      "path": "Engine/Shaders/Private/Lumen/LumenRadianceCacheUpdate.ush",
+      "sha256": "07bd6a15defbef47a8d01c5f948aaae57099224b661e149b811f7d57a58cc6bb"
+    },
+    {
+      "lines": 1266,
+      "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenRadiosity.cpp",
+      "sha256": "444ef64e0fec3bae39b50948beec06de69a757570105a4b77eae564419fa15c2"
+    },
+    {
+      "lines": 30,
+      "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenRadiosity.h",
+      "sha256": "46c1ca24ba7425817e9bab4cd26f7ea7dcb733d2cf6ca2f27fae5cecc8c9543b"
+    },
+    {
+      "lines": 109,
+      "path": "Engine/Shaders/Private/Lumen/Radiosity/LumenRadiosityCulling.usf",
+      "sha256": "e93fdaa84c2ba417f139e7d1f1fe5dc7a49cb94294d86e03bfe66ba8c61e548d"
+    },
+    {
+      "lines": 204,
+      "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenReflections.h",
+      "sha256": "31e93bdd983ca4ba576ec849200a4117d78fe53ddd7a4fb97fadb5a8ff7e7137"
+    },
+    {
+      "lines": 2485,
+      "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenSceneDirectLighting.cpp",
+      "sha256": "95d96fbc3e2cb4190fea9d13cfd74458a8ede3a9478a535113425e5d3cd634a2"
+    },
+    {
+      "lines": 931,
+      "path": "Engine/Shaders/Private/Lumen/LumenSceneLighting.usf",
+      "sha256": "01b46581ec7600fec8c464e0732b56bd492dc8adfa41607a237e9e72cff2dfd8"
+    },
+    {
+      "lines": 37,
+      "path": "Engine/Shaders/Private/Lumen/LumenSceneLighting.ush",
+      "sha256": "2852b0c973006ec93ce9b3b3ebcd61a2ef8cbf237e5eaed40208bfaf284b6c07"
+    },
+    {
+      "lines": 767,
+      "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenScreenProbeFiltering.cpp",
+      "sha256": "fe86fe60f1e6532e893d4f808452f26b39346dadc4d0b352c48e9d34095c8d29"
+    },
+    {
+      "lines": 1145,
+      "path": "Engine/Shaders/Private/Lumen/LumenScreenProbeFiltering.usf",
+      "sha256": "538655fdc8e15587ca940c092e258a24c01623c5e555a8acbeb0c3882dddc060"
+    },
+    {
+      "lines": 280,
+      "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenScreenProbeGather.h",
+      "sha256": "eea5b7645b333daf38f8dd0b804df93f283bca2fa3143fe3de8592648960676f"
+    },
+    {
+      "lines": 459,
+      "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenScreenProbeHardwareRayTracing.cpp",
+      "sha256": "c0e62bc36ca51b691473726325712095df628704f0dd583d1f26d950ea15a0bb"
+    },
+    {
+      "lines": 533,
+      "path": "Engine/Shaders/Private/Lumen/SurfaceCache/LumenSurfaceCache.usf",
+      "sha256": "d0909f0e41ebcae18102f9dedf8935473f7c1e96097a9a4811a334108ce7573c"
+    },
+    {
+      "lines": 483,
+      "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenSurfaceCacheFeedback.cpp",
+      "sha256": "ded32b4de78451dc452cd0036185bc3801dac633c47722b631ffcd1f6d1533ac"
+    },
+    {
+      "lines": 56,
+      "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenSurfaceCacheFeedback.h",
+      "sha256": "617195d0dbe25b31c397164bf1aa02d7ca9aea63315b19190de41aeecf421808"
+    },
+    {
+      "lines": 155,
+      "path": "Engine/Shaders/Private/Lumen/LumenTracingCommon.ush",
+      "sha256": "4c8b8952e619da410749c1361c2c8fe81aacb971391073f857442c9823873d90"
+    },
+    {
+      "lines": 143,
+      "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenTracingUtils.cpp",
+      "sha256": "eab1ad6f87562373973e4e4a4b95386d1ea05f17a854f648b6fe76d6fad022e4"
+    },
+    {
+      "lines": 178,
+      "path": "Engine/Source/Runtime/Engine/Public/MeshCardRepresentation.h",
+      "sha256": "6018088bb57ca736ebe42c2844b3d15fa3a02adf4d33b7998a78e1ce7685f075"
+    },
+    {
+      "lines": 179,
+      "path": "Engine/Shaders/Private/PathTracing/Material/PathTracingFresnel.ush",
+      "sha256": "0b513f3d85c5fb6410026a8556e679f02445649f304378ae5e26270b9eafab21"
+    },
+    {
+      "lines": 776,
+      "path": "Engine/Shaders/Private/Random.ush",
+      "sha256": "a01ab9ea77904ec2d33a0704099875df81f7a9255548c70f50ce750b44bf491f"
+    },
+    {
+      "lines": 45,
+      "path": "Engine/Source/Runtime/Renderer/Private/Lumen/RayTracedTranslucency.h",
+      "sha256": "6fe1d7100217ea0ea4b7f47fee8955379fbeb8cf97e1fdf27742e7329e328fed"
+    },
+    {
+      "lines": 724,
+      "path": "Engine/Shaders/Private/Lumen/RayTracedTranslucency.usf",
+      "sha256": "fbee0526e98f96243e742ee02930619a57368ef3f29d5b5db7abbb92f033d225"
+    },
+    {
+      "lines": 266,
+      "path": "Engine/Shaders/Private/ReflectionEnvironmentShared.ush",
+      "sha256": "aaca101c48789ce2962a064dc4a99ed47831182d5c3150eebfa2af3622b26f35"
+    },
+    {
+      "lines": 1441,
+      "path": "Engine/Source/Runtime/Renderer/Private/ScreenSpaceRayTracing.cpp",
+      "sha256": "a4f088dc1e7698d3906d3f84b89b5d42314ccbbaf34e15b82fffddc0806c2c57"
+    },
+    {
+      "lines": 163,
+      "path": "Engine/Shaders/Private/SingleLayerWaterCommon.ush",
+      "sha256": "6b221b5823e84969da922ccae3518eaf07c4662fb5613c2a742828ef2dba4cde"
+    },
+    {
+      "lines": 775,
+      "path": "Engine/Shaders/Private/SingleLayerWaterComposite.usf",
+      "sha256": "f009f5992b21f8a9d2818c94a2e1d65da1e38302b6db212df5e7432f52e94aa2"
+    },
+    {
+      "lines": 247,
+      "path": "Engine/Shaders/Private/SingleLayerWaterShading.ush",
+      "sha256": "d6711e090e181ad627b339eaa86b5943ebb84247eeea8b54f967c87dcfaa614c"
+    }
+  ],
+  "launch": {
+    "members": [
+      "screen-probes",
+      "probe-visibility",
+      "screen-trace",
+      "surface-cache",
+      "radiosity",
+      "reflections"
+    ],
+    "mode": "Launch only. Resolve in order. Group on sets the six members and leaves the explicit receiver cache choice alone. Group off clears all seven. Later individual switches override earlier choices. Explicit trace-authored choices take precedence.",
+    "pair": [
+      "--lumen",
+      "--no-lumen"
+    ],
+    "source": [
+      {
+        "find": "--lumen",
+        "line": 6,
+        "path": "native/eo-app/src/flags/lumen.rs",
+        "sha256": "0059bd473638ef5faf80bd2324c474718cad92107becfd184e5e6f5434c62165"
+      },
+      {
+        "find": "values.radiance_cache = false",
+        "line": 83,
+        "path": "native/eo-app/src/flags/lumen.rs",
+        "sha256": "0059bd473638ef5faf80bd2324c474718cad92107becfd184e5e6f5434c62165"
+      },
+      {
+        "find": "inherited",
+        "line": 157,
+        "path": "native/eo-app/src/flags/lumen.rs",
+        "sha256": "0059bd473638ef5faf80bd2324c474718cad92107becfd184e5e6f5434c62165"
+      },
+      {
+        "find": "requested",
+        "line": 193,
+        "path": "native/eo-app/src/flags/lumen.rs",
+        "sha256": "0059bd473638ef5faf80bd2324c474718cad92107becfd184e5e6f5434c62165"
+      },
+      {
+        "find": "submitted_frames",
+        "line": 194,
+        "path": "native/eo-app/src/flags/lumen.rs",
+        "sha256": "0059bd473638ef5faf80bd2324c474718cad92107becfd184e5e6f5434c62165"
+      }
+    ]
+  },
+  "origin": {
+    "manifests": {
+      "HISTORY_CAPTURE_MANIFEST.json": "6c46bfdee5ad831b476e31a311bc8fe23e6b8ec952a9b4df8d1b450828bc0ecb",
+      "HISTORY_MANIFEST.json": "1b669ab680ac972e97b9dae2bc91547047e2f49030d3053ccd0e1f2ff6c2acb5",
+      "HZB_MANIFEST.json": "e2a907632febd42aedcbf2680d3cb784e8f0365398563fb670bf3a0bdc3a35c3",
+      "IRRADIANCE_MANIFEST.json": "9b2f4c0805fb5d84b7b3e77a216d222e51dc5aa71ad4b9f612b0ef031b05c604",
+      "MANIFEST.json": "fa66935971e76f30839fd267f90acd5c8bb625b38b73164b3054a7f23408726c",
+      "MESH_CARDS_MANIFEST.json": "d8b186c06d8562eb4a98179f7780c548e2055114a30ee7ea1c1aed6416e1fb94",
+      "PAGE_FEEDBACK_MANIFEST.json": "3c86dc6eb6bc21f2d99d11e366cd1a45cb7cd98ac47061b2b449250db9d51abe",
+      "PROJECTION_IMPL_MANIFEST.json": "7f87df48aaa0961c64cc2a010aec2b34936f91c4030f74080734345f3d2d8a73",
+      "PROJECTION_MANIFEST.json": "5e03c835eb2c3b2a2f5194864a10c85f7d2fa5411b0a61b63b4c30dbe121abb2",
+      "RADIANCE_MANIFEST.json": "3942c9384c63d0ffdb12df84ee214150f34d1512b0896a41926c7652a2a23c85",
+      "RADIOSITY_HELPERS_MANIFEST.json": "80a052bfda386afff71ff037b15969eaac6f94121ba6cf4a632c281553a611b8",
+      "RADIOSITY_MANIFEST.json": "0e74cb9a4d39a2e4745c355d65302673475baa4a1f1de97ff44eb477f9ea0789",
+      "RADIOSITY_PCG_MANIFEST.json": "561bc51d5e0e101827657681f87fdbd9013b6612bde68f04b824777cc8d98b44",
+      "REFLECTION_FRONT_LAYER_MANIFEST.json": "4773d6311b15d2516e8896e277e6cd7a3495d375d7117b0b666f15b74fb1a0a9",
+      "REFLECTION_MANIFEST.json": "c0f36e550615feae0a139f13c07a298f927aa65a27bac4ca60062765649d38d2",
+      "REFLECTION_MATERIAL_MANIFEST.json": "3f63c32b7de7850137ca6540157cb5cdd3b0e349837c51f0afa1d535eb57cd40",
+      "REFLECTION_OPTICS_MANIFEST.json": "a0893e71e64acaf2fb070cf1f82341b14d6b6d347672713124b37b11ef1ed214",
+      "SCENE_MANIFEST.json": "bc4d18c7da34ec8a7defbd03afbfdff2e5e99c255661df4e9c9ee329672ed437",
+      "SCREEN_HELPERS_MANIFEST.json": "d3f5119c478b2b7acd3ca6cb283187697799323e39ea1f1939014f8ae87b5e64",
+      "THIN_TRANSLUCENT_MANIFEST.json": "e617ea93d90fff50c4deef6afcb8c5ec5d6859314efd760cb1883d9a77ef572a"
+    },
+    "origin": "https://github.com/UnrealEngine/UnrealEngine",
+    "revision": "3eff67728f3af055923319b71972e86b39cc77bd",
+    "tag": "5.9.0-release"
+  },
+  "original_component_sha256": "69e3d42672cea37c2c7ba073334fdd5ca1e4d0dd201b4ea392459c052a1b573d",
+  "original_review_sha256": "a2c56e41a5168301f9abded8da682fa3c1ec4fcf8f4745249058d09c67d09e76",
+  "other_attribution": "Clarberg 2008, Fast Equal-Area Mapping of the (Hemi)Sphere using SIMD. See native/eo-render/src/lumen/probe_trace.wgsl lines 24-25. Include this attribution in the combined renderer notices.",
+  "ports": [
+    {
+      "consumers": [
+        {
+          "find": "probe_trace.wgsl",
+          "line": 181,
+          "path": "native/eo-render/src/lumen/mod.rs",
+          "sha256": "482839a13e9769771e63a08591121571bbe5680b7deec7cd382e30878ddfc72c"
+        }
+      ],
+      "control": "screen-probes",
+      "derivation": "Uniform probe layout, offset sequence and equal-area directions. Earth traces the native TLAS.",
+      "licence": "native/eo-render/src/lumen/LICENSE.txt",
+      "lines": 71,
+      "notice": "Copyright Epic Games, Inc. All Rights Reserved.",
+      "path": "native/eo-render/src/lumen/probe_trace.wgsl",
+      "sha256": "db9b38a723cb1c4407c02feb144817e63ddf4c3d52e833657239b52d52fa4e85",
+      "sources": [
+        {
+          "lines": 271,
+          "path": "Engine/Shaders/Private/Lumen/LumenScreenProbeCommon.ush",
+          "ranges": "73–82,123–159",
+          "sha256": "865d37bb415d880b46473fb95f90c92b7231c672a48ef896ca04296a3e7f51ec"
+        },
+        {
+          "lines": 551,
+          "path": "Engine/Shaders/Private/MonteCarlo.ush",
+          "ranges": "66–71,157–174",
+          "sha256": "8c9da75e34257ff195d491d3ce4238f9d9e50c49609839823dc387a74ef58bea"
+        },
+        {
+          "lines": 175,
+          "path": "Engine/Shaders/Private/Lumen/LumenScreenProbeTracingCommon.ush",
+          "ranges": "9–22,81–135",
+          "sha256": "d8e65a50f66f46f7060e0aa5fc8c375287ac73a9523b168cea45f8fc0b7f38b8"
+        },
+        {
+          "lines": 1989,
+          "path": "Engine/Shaders/Private/Lumen/LumenScreenProbeGather.usf",
+          "ranges": "120–136",
+          "sha256": "530a8e8c348dfef332afb8f808d752a334984333866b4615eb052ff179267413"
+        }
+      ]
+    },
+    {
+      "consumers": [
+        {
+          "find": "integrate.wgsl",
+          "line": 241,
+          "path": "native/eo-render/src/lumen/mod.rs",
+          "sha256": "482839a13e9769771e63a08591121571bbe5680b7deec7cd382e30878ddfc72c"
+        },
+        {
+          "find": "probe_visibility.wgsl",
+          "line": 244,
+          "path": "native/eo-render/src/lumen/mod.rs",
+          "sha256": "482839a13e9769771e63a08591121571bbe5680b7deec7cd382e30878ddfc72c"
+        }
+      ],
+      "control": "screen-probes",
+      "derivation": "Opaque numerical method 2, Earth material response and original diffuse fallback for unsupported samples.",
+      "licence": "native/eo-render/src/lumen/LICENSE.txt",
+      "lines": 149,
+      "notice": "Copyright Epic Games, Inc. All Rights Reserved.",
+      "path": "native/eo-render/src/lumen/integrate.wgsl",
+      "sha256": "cc151b422acde506ef6eb549d8b59c36ee8e8e4ab8b21986ab4d0851259b8fef",
+      "sources": [
+        {
+          "lines": 1989,
+          "path": "Engine/Shaders/Private/Lumen/LumenScreenProbeGather.usf",
+          "ranges": "36,120–136,150–213,1212–1238,1371–1451,1471",
+          "sha256": "530a8e8c348dfef332afb8f808d752a334984333866b4615eb052ff179267413"
+        },
+        {
+          "lines": 2832,
+          "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenScreenProbeGather.cpp",
+          "ranges": "63–99,119–157,453–484,523–525,1148,2242–2245",
+          "sha256": "ad18af95713100a3c0e1e147a1678c5c6bcda84e0bf737b6cfb595a1cda76710"
+        }
+      ]
+    },
+    {
+      "consumers": [
+        {
+          "find": "screen_trace.wgsl",
+          "line": 196,
+          "path": "native/eo-render/src/lumen/screen.rs",
+          "sha256": "5ea1d1c1168978818d7ca7ed812c3e3ac35a14e74f75b1e36274151a5b81a438"
+        },
+        {
+          "find": "screen::shader(true)",
+          "line": 46,
+          "path": "native/eo-render/src/lumen/reflection.rs",
+          "sha256": "ad9ba4b8f02e5e15dc2e17cd64be0e07d09fdcfe37f4c46684c0895fdb9aa284"
+        }
+      ],
+      "control": "screen-trace",
+      "derivation": "Hierarchical screen trace and history checks for GI and reflections. Earth adds a metric previous-depth guard using current GI temporal tolerances and keeps its authored origins, matrices and motion veto.",
+      "licence": "native/eo-render/src/lumen/LICENSE.txt",
+      "lines": 169,
+      "notice": "Copyright Epic Games, Inc. All Rights Reserved.",
+      "path": "native/eo-render/src/lumen/screen_trace.wgsl",
+      "sha256": "e24d7f874eb1db5203f518e0024ad3ee256e4f743bdc8d6d58aeb46bae1eea8f",
+      "sources": [
+        {
+          "lines": 244,
+          "path": "Engine/Shaders/Private/HZBTracing.ush",
+          "ranges": "34–243",
+          "sha256": "c62db5189f2fa8168a012b6995d65939e30cd735866c71ada5dc2da0c41b5bd0"
+        },
+        {
+          "lines": 213,
+          "path": "Engine/Shaders/Private/Lumen/LumenScreenTracing.ush",
+          "ranges": "28–62",
+          "sha256": "3e00410017a7796c4fa7617c7a99edaf5201e2064b19c4726bf7dac74cf593c8"
+        },
+        {
+          "lines": 1061,
+          "path": "Engine/Shaders/Private/Lumen/LumenScreenProbeTracing.usf",
+          "ranges": "118–160,279–342",
+          "sha256": "5d4d98be2e0f90b6de6858323fb030f8339575d1b53087c6797142b98ae1981a"
+        },
+        {
+          "lines": 937,
+          "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenScreenProbeTracing.cpp",
+          "ranges": "29–95",
+          "sha256": "5a89190a7ea4c0402125d019ed9812a38d806d2fb7b4bc97971975d8fa595d23"
+        },
+        {
+          "lines": 109,
+          "path": "Engine/Shaders/Private/Lumen/LumenPosition.ush",
+          "ranges": "39–62",
+          "sha256": "82d29abe7dce43176a8bef42f61383b751d2654424b422e0ddaea7533cb98445"
+        },
+        {
+          "lines": 750,
+          "path": "Engine/Shaders/Private/SSRT/SSRTRayCast.ush",
+          "ranges": "675–682",
+          "sha256": "3595cdd6495cc57c836b771971f025a8fd532abd8b7fe0530fe5305939994719"
+        },
+        {
+          "lines": 2861,
+          "path": "Engine/Source/Runtime/Engine/Public/SceneView.h",
+          "ranges": "626–628",
+          "sha256": "78195856c4a837696197a8ddf3576efcf193719fa8173247f2620bdf4d09f59e"
+        },
+        {
+          "lines": 3391,
+          "path": "Engine/Source/Runtime/Engine/Private/SceneView.cpp",
+          "ranges": "732",
+          "sha256": "984c4ec503ce95e999649cc8eb29dc3810f0dd32def0ec8fbfd648e7dff57840"
+        }
+      ]
+    },
+    {
+      "consumers": [
+        {
+          "find": "mesh_cards.rs",
+          "line": 3,
+          "path": "native/eo-render/src/lumen/scene.rs",
+          "sha256": "3750a71e1447f5409f58c394e301ae23987a6cc95e2e3d881680e53bdab28f93"
+        },
+        {
+          "find": "mesh_cards",
+          "line": 3,
+          "path": "native/eo-render/src/lumen/scene_source.rs",
+          "sha256": "1681aa7a3169db4fdf74ebc70e564c90f319d7ea2926342df203ee55325c8aa0"
+        }
+      ],
+      "control": "surface-cache",
+      "derivation": "Analytic axis-parallel surfel rasterization and clustering on uploaded Earth triangles. Omits Embree and secondary visibility weighting.",
+      "licence": "native/eo-render/src/lumen/LICENSE.txt",
+      "lines": 291,
+      "notice": "Copyright Epic Games, Inc. All Rights Reserved.",
+      "path": "native/eo-render/src/lumen/mesh_cards.rs",
+      "sha256": "be2e859ad19e24682b584364610d416c1d7dc678a918239ec85e3478e9dd10db",
+      "sources": [
+        {
+          "lines": 1173,
+          "path": "Engine/Source/Developer/MeshUtilities/Private/MeshCardRepresentationUtilities.cpp",
+          "ranges": "127–249,351–599,600–686,690–747,809–960,965–1014",
+          "sha256": "7c05b58fed2398788d5962061c48606bed7d4cbe6622ea6f47d541dc083e403d"
+        },
+        {
+          "lines": 1219,
+          "path": "Engine/Source/Runtime/Engine/Private/MeshCardRepresentation.cpp",
+          "ranges": "55–66",
+          "sha256": "f14fe7245df7a6b185c7372da1064c2ce3fbac4ae60fbb6e28af115e49f85dcd"
+        }
+      ]
+    },
+    {
+      "consumers": [
+        {
+          "find": "scene.wgsl",
+          "line": 727,
+          "path": "native/eo-render/src/lumen/scene.rs",
+          "sha256": "3750a71e1447f5409f58c394e301ae23987a6cc95e2e3d881680e53bdab28f93"
+        },
+        {
+          "find": "scene::shader",
+          "line": 1380,
+          "path": "native/eo-render/src/rt_scene.rs",
+          "sha256": "77a431b083109eeb2504dd59749dc4995c5e4346187c8085650f04335d584aae"
+        }
+      ],
+      "control": "surface-cache",
+      "derivation": "Single-resident-page reconstruction. Squared normal components, signed axes, page centers, depth gating and normalized visible taps. Same owner and primitive required.",
+      "licence": "native/eo-render/src/lumen/LICENSE.txt",
+      "lines": 149,
+      "notice": "Copyright Epic Games, Inc. All Rights Reserved.",
+      "path": "native/eo-render/src/lumen/scene.wgsl",
+      "sha256": "430bfaf52b9a085af7bb7dfd91875619fdc1f8ba4cb2cf3d9c30df62b540eab2",
+      "sources": [
+        {
+          "lines": 667,
+          "path": "Engine/Shaders/Private/Lumen/SurfaceCache/LumenSurfaceCacheSampling.ush",
+          "ranges": "99–181,229–320,436–524,572–586",
+          "sha256": "2582cc8014785ff118fa188c5bb995fafd814019ee74bbae2519564797e6ceb1"
+        },
+        {
+          "lines": 476,
+          "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenHardwareRayTracingCommon.cpp",
+          "ranges": "164–168",
+          "sha256": "30a8e16d9ef5904cd2b02a331046d3e3cba9ce844226db7e1a5444cfeafb5895"
+        }
+      ]
+    },
+    {
+      "consumers": [
+        {
+          "find": "scene_capture.wgsl",
+          "line": 738,
+          "path": "native/eo-render/src/lumen/scene.rs",
+          "sha256": "3750a71e1447f5409f58c394e301ae23987a6cc95e2e3d881680e53bdab28f93"
+        }
+      ],
+      "control": "surface-cache",
+      "derivation": "Single-page axis basis and orthographic material projection. TLAS visibility, Earth hit lighting, emissive and sky response replace a raster card pass.",
+      "licence": "native/eo-render/src/lumen/LICENSE.txt",
+      "lines": 64,
+      "notice": "Copyright Epic Games, Inc. All Rights Reserved.",
+      "path": "native/eo-render/src/lumen/scene_capture.wgsl",
+      "sha256": "042d3772ec3d7d0491ad56525bd411fd59129f330494a61f4917501694fe7c68",
+      "sources": [
+        {
+          "lines": 933,
+          "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenSceneCardCapture.cpp",
+          "ranges": "693–738",
+          "sha256": "6625fc1f4b5490d529789815933cdbb49c93008785988d1c696d399cb6e01281"
+        },
+        {
+          "lines": 1521,
+          "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenMeshCards.cpp",
+          "ranges": "746–789",
+          "sha256": "ab2fd84aa8415bcd1245004d279441b6b75fc124c81fedd9db90abb8afa2ee7a"
+        }
+      ]
+    },
+    {
+      "consumers": [
+        {
+          "find": "radiosity.wgsl",
+          "line": 142,
+          "path": "native/eo-render/src/lumen/scene_radiosity.rs",
+          "sha256": "060b148de3914322a282abe5a481fcfffcf0d28d3421f0cda5130d70b5430bee"
+        }
+      ],
+      "control": "radiosity",
+      "derivation": "Hardware-traced card lighting, two-band diffuse, fixed-index PCG, previous outgoing bank and no temporal filtering.",
+      "licence": "native/eo-render/src/lumen/LICENSE.txt",
+      "lines": 206,
+      "notice": "Copyright Epic Games, Inc. All Rights Reserved.",
+      "path": "native/eo-render/src/lumen/radiosity.wgsl",
+      "sha256": "64a11aba5b398f16d7a0dbbf0a9687fb8edd2ee14820eafe51f0465aa7790d91",
+      "sources": [
+        {
+          "lines": 324,
+          "path": "Engine/Shaders/Private/Lumen/Radiosity/LumenRadiosity.ush",
+          "ranges": "88–92,145–190,203–216,244–281",
+          "sha256": "4192221a65d37cd5cf3f49e7f293da87fa317d16f49b9e9c2621b6e8431a9609"
+        },
+        {
+          "lines": 154,
+          "path": "Engine/Shaders/Private/Lumen/Radiosity/LumenRadiosityHardwareRayTracing.usf",
+          "ranges": "71–145",
+          "sha256": "cdb207657b431ddd42b4c3e8b4829193d47f570c3415877474b99ca1d6844b6a"
+        },
+        {
+          "lines": 570,
+          "path": "Engine/Shaders/Private/Lumen/Radiosity/LumenRadiosity.usf",
+          "ranges": "164–170,326–373,394–450,465–567",
+          "sha256": "742faff05a786ac994cc571f27ee9cb4a8a28e99c97f9149dc83bb763261b720"
+        },
+        {
+          "lines": 342,
+          "path": "Engine/Shaders/Private/SHCommon.ush",
+          "ranges": "222–230,276–289",
+          "sha256": "bfda004a65c9a86ca26c4dc089eb7698cf64a544d72935e8ee8560f529aeb607"
+        },
+        {
+          "lines": 551,
+          "path": "Engine/Shaders/Private/MonteCarlo.ush",
+          "ranges": "28–46,66–71,235–250",
+          "sha256": "8c9da75e34257ff195d491d3ce4238f9d9e50c49609839823dc387a74ef58bea"
+        },
+        {
+          "lines": 110,
+          "path": "Engine/Shaders/Private/Lumen/SurfaceCache/LumenSurfaceCache.ush",
+          "ranges": "51–64",
+          "sha256": "4cd704ca5b8464854df346c213558672b653b6f1e44be46cca664ba4c190701b"
+        },
+        {
+          "lines": 162,
+          "path": "Engine/Shaders/Private/RandomPCG.ush",
+          "ranges": "34–66",
+          "sha256": "4229075a45f4650f19721e454fa98a4876d77be98e88472ebfcf78dd4ca99184"
+        }
+      ]
+    },
+    {
+      "consumers": [
+        {
+          "find": "radiance_placement.rs",
+          "line": 34,
+          "path": "native/eo-render/src/radiance_cache.rs",
+          "sha256": "786cb64ed6d144ad6922e863a15db7e644d177c5ae5fb0d9d67ae4b0bfff7575"
+        },
+        {
+          "find": "placement::spacing",
+          "line": 1670,
+          "path": "native/eo-render/src/radiance_cache.rs",
+          "sha256": "786cb64ed6d144ad6922e863a15db7e644d177c5ae5fb0d9d67ae4b0bfff7575"
+        }
+      ],
+      "control": "radiance-cache",
+      "derivation": "World clipmap geometry and priority-bucket trace allocation. The three resident rectangular Earth grids use ring addresses in lieu of a separate indirection texture.",
+      "licence": "native/eo-render/src/lumen/LICENSE.txt",
+      "lines": 215,
+      "notice": "Copyright Epic Games, Inc. All Rights Reserved.",
+      "path": "native/eo-render/src/lumen/radiance_placement.rs",
+      "sha256": "2d97e7c0e911e5656442e9595c32c01ce516b4a7a5f1c2b02532db073521f7ea",
+      "sources": [
+        {
+          "lines": 3033,
+          "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenRadianceCache.cpp",
+          "ranges": "1240–1376",
+          "sha256": "e64e8aadfa56149ccb62c9dc6d368a1bd348c43aa9e649f306e4bf52a9c17c9d"
+        },
+        {
+          "lines": 611,
+          "path": "Engine/Shaders/Private/Lumen/LumenRadianceCacheUpdate.usf",
+          "ranges": "106–240,268–289,338–461,462–611",
+          "sha256": "c0975cf4464d7b99b17ecd01f9c80133f8f267f9bbdad1297ad92841f310d2f2"
+        },
+        {
+          "lines": 2832,
+          "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenScreenProbeGather.cpp",
+          "ranges": "611",
+          "sha256": "ad18af95713100a3c0e1e147a1678c5c6bcda84e0bf737b6cfb595a1cda76710"
+        }
+      ]
+    },
+    {
+      "consumers": [
+        {
+          "find": "radiance_update.wgsl",
+          "line": 112,
+          "path": "native/eo-render/src/lumen/radiance_host.rs",
+          "sha256": "f5b438e0df66e00143c023e1ee62734a0b68905263ed5b3d198024e883b849c3"
+        }
+      ],
+      "control": "radiance-cache",
+      "derivation": "Uniform 8x8 hardware rays, visibility-aware relocation, cosine integration and depth moments. Earth uses axial TLAS clearance and hardware blocking checks where no global distance field exists. Dynamic owners are tracked separately from half-depth storage.",
+      "licence": "native/eo-render/src/lumen/LICENSE.txt",
+      "lines": 178,
+      "notice": "Copyright Epic Games, Inc. All Rights Reserved.",
+      "path": "native/eo-render/src/lumen/radiance_update.wgsl",
+      "sha256": "6fd67424158df0f11796ffd9dbb8b91f938f654e46e43fc28b3e05ce7e8ec2a8",
+      "sources": [
+        {
+          "lines": 790,
+          "path": "Engine/Shaders/Private/Lumen/LumenRadianceCacheHardwareRayTracing.usf",
+          "ranges": "311–443",
+          "sha256": "03cf3a32075af67d6413b8b236d400bdd905bbf895fa2eee8a7e5a26215dff99"
+        },
+        {
+          "lines": 1594,
+          "path": "Engine/Shaders/Private/Lumen/LumenRadianceCache.usf",
+          "ranges": "148–302,1197–1286,1305–1460",
+          "sha256": "564a19e5aa4808d3e8b22e10b397c0c1cf31d90bd7acd15a7a925670e40aaf86"
+        },
+        {
+          "lines": 3033,
+          "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenRadianceCache.cpp",
+          "ranges": "77–80",
+          "sha256": "e64e8aadfa56149ccb62c9dc6d368a1bd348c43aa9e649f306e4bf52a9c17c9d"
+        }
+      ]
+    },
+    {
+      "consumers": [
+        {
+          "find": "radiance_interpolation.wgsl",
+          "line": 94,
+          "path": "native/eo-render/src/lumen/radiance_host.rs",
+          "sha256": "f5b438e0df66e00143c023e1ee62734a0b68905263ed5b3d198024e883b849c3"
+        }
+      ],
+      "control": "radiance-cache",
+      "derivation": "Equal-area spherical mapping, eight-corner irradiance field sampling, weighted moments and sphere reprojection. Earth stores moments in cell units and irradiance before BRDF division by pi. Ray samplers check each actual segment. Passes without TLAS have no cache confidence and retain existing lighting.",
+      "licence": "native/eo-render/src/lumen/LICENSE.txt",
+      "lines": 145,
+      "notice": "Copyright Epic Games, Inc. All Rights Reserved.",
+      "path": "native/eo-render/src/lumen/radiance_interpolation.wgsl",
+      "sha256": "83fb4b7dd9064745c18d6336b92ce240b6ea54c236fc2193d83e970ff1f996cd",
+      "sources": [
+        {
+          "lines": 531,
+          "path": "Engine/Shaders/Private/Lumen/LumenRadianceCacheInterpolation.ush",
+          "ranges": "109–204,256–305,344–365,412–414,440–504",
+          "sha256": "76191e67fa9387f51ffbe3806522ffaeef8a832c510b1a85e06a9b75b2c4bb59"
+        },
+        {
+          "lines": 459,
+          "path": "Engine/Shaders/Private/Lumen/LumenIrradianceFieldInterpolation.ush",
+          "ranges": "30–47,80–156,196–315,375–385",
+          "sha256": "74489043bf1a7c69178e7a8bb92130c1727641ce2127299edb1f9d24eea7258d"
+        },
+        {
+          "lines": 551,
+          "path": "Engine/Shaders/Private/MonteCarlo.ush",
+          "ranges": "157–214",
+          "sha256": "8c9da75e34257ff195d491d3ce4238f9d9e50c49609839823dc387a74ef58bea"
+        }
+      ]
+    },
+    {
+      "consumers": [
+        {
+          "find": "radiance_resolve.wgsl",
+          "line": 159,
+          "path": "native/eo-render/src/lumen/radiance_host.rs",
+          "sha256": "f5b438e0df66e00143c023e1ee62734a0b68905263ed5b3d198024e883b849c3"
+        }
+      ],
+      "control": "radiance-cache",
+      "derivation": "Deterministic eight-corner directional interpolation through a reprojection sphere at the unbiased receiver. Earth keeps the original hardware response for uncovered spatial weight without renormalizing sampled donors. A stale slot, moving owner, projection error, incompatible visibility class or blocked segment vetoes replacement. The full hardware fallback is an Earth adaptation to the UE transparency handoff.",
+      "licence": "native/eo-render/src/lumen/LICENSE.txt",
+      "lines": 100,
+      "notice": "Copyright Epic Games, Inc. All Rights Reserved.",
+      "path": "native/eo-render/src/lumen/radiance_resolve.wgsl",
+      "sha256": "33eda9334fa82b63da738ba696290b5679b5b6b693af18244356ebb10e2b4b43",
+      "sources": [
+        {
+          "lines": 531,
+          "path": "Engine/Shaders/Private/Lumen/LumenRadianceCacheInterpolation.ush",
+          "ranges": "109–204,256–305,344–365,412–414,440–504",
+          "sha256": "76191e67fa9387f51ffbe3806522ffaeef8a832c510b1a85e06a9b75b2c4bb59"
+        }
+      ]
+    },
+    {
+      "consumers": [
+        {
+          "find": "reflection_weight.wgsl",
+          "line": 41,
+          "path": "native/eo-render/src/lumen/reflection.rs",
+          "sha256": "ad9ba4b8f02e5e15dc2e17cd64be0e07d09fdcfe37f4c46684c0895fdb9aa284"
+        },
+        {
+          "find": "lumen/reflection_weight.wgsl",
+          "line": 521,
+          "path": "native/eo-render/src/rt_composite.rs",
+          "sha256": "1471984be03fcfbba4d31d2806600df5a80f1cd67818554b9a0aac4d01ffd88f"
+        }
+      ],
+      "control": "reflections",
+      "derivation": "Roughness-dependent reflection contribution.",
+      "licence": "native/eo-render/src/lumen/LICENSE.txt",
+      "lines": 10,
+      "notice": "Copyright Epic Games, Inc. All Rights Reserved.",
+      "path": "native/eo-render/src/lumen/reflection_weight.wgsl",
+      "sha256": "d25ae2d4c82743c468ac5650186ea7b3368b338e8fdf0b52ed3e389e796c205e",
+      "sources": [
+        {
+          "lines": 59,
+          "path": "Engine/Shaders/Private/Lumen/LumenReflectionsCombine.ush",
+          "ranges": "12–40",
+          "sha256": "2f0d293f3fd65f666df8bb7345f41785ce1bdc00dfa5fa0d7f5cbbba5b8184e9"
+        },
+        {
+          "lines": 2580,
+          "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenReflections.cpp",
+          "ranges": "134–138",
+          "sha256": "342168f1c7ae4ac068221107e6b2e6f231ff58fa8011fc57ca59d5e0e78637a6"
+        }
+      ]
+    },
+    {
+      "consumers": [
+        {
+          "find": "reflection_math.wgsl",
+          "line": 42,
+          "path": "native/eo-render/src/lumen/reflection.rs",
+          "sha256": "ad9ba4b8f02e5e15dc2e17cd64be0e07d09fdcfe37f4c46684c0895fdb9aa284"
+        }
+      ],
+      "control": "reflections",
+      "derivation": "Visible GGX sampling, working-color luminance and denoising weights. Earth supplies basis and sample seed.",
+      "licence": "native/eo-render/src/lumen/LICENSE.txt",
+      "lines": 106,
+      "notice": "Copyright Epic Games, Inc. All Rights Reserved.",
+      "path": "native/eo-render/src/lumen/reflection_math.wgsl",
+      "sha256": "56d2937a66b50914761584be690dd9e2d380a2dffc0851b5f34455adbd37e28e",
+      "sources": [
+        {
+          "lines": 551,
+          "path": "Engine/Shaders/Private/MonteCarlo.ush",
+          "ranges": "66–71,118–136,390–475",
+          "sha256": "8c9da75e34257ff195d491d3ce4238f9d9e50c49609839823dc387a74ef58bea"
+        },
+        {
+          "lines": 520,
+          "path": "Engine/Shaders/Private/Lumen/LumenReflections.usf",
+          "ranges": "284–390",
+          "sha256": "9cbf63b8cf4cbf4e1efa172a364bee9f30b5a1f300e97d4ffe084d3bc6eee117"
+        },
+        {
+          "lines": 336,
+          "path": "Engine/Shaders/Private/Lumen/LumenReflectionCommon.ush",
+          "ranges": "135–147",
+          "sha256": "8acc2d1efc5c921039cbcf57532295208e7788bdde16970061727ab5f32a0fa0"
+        },
+        {
+          "lines": 60,
+          "path": "Engine/Shaders/Private/Lumen/LumenReflectionDenoiserCommon.ush",
+          "ranges": "15–41",
+          "sha256": "d4638652a3c12b63bdd9e266d3bbd5d5a5104716e85c33188b6942267d0a729c"
+        },
+        {
+          "lines": 2272,
+          "path": "Engine/Shaders/Private/Common.ush",
+          "ranges": "449–465",
+          "sha256": "cf05c7e195a173a3a7468e8b3c4ff57b3d4af66c5aebd84ccc9ef1038d8217aa"
+        },
+        {
+          "lines": 659,
+          "path": "Engine/Shaders/Private/Lumen/LumenReflectionResolve.usf",
+          "ranges": "58–74,467–476,529–577",
+          "sha256": "1bfb03529b2ae155e2c25ab1b268aebcecd0dbe538432fbabccad0eb7063ef0b"
+        }
+      ]
+    },
+    {
+      "consumers": [
+        {
+          "find": "reflection.wgsl",
+          "line": 43,
+          "path": "native/eo-render/src/lumen/reflection.rs",
+          "sha256": "ad9ba4b8f02e5e15dc2e17cd64be0e07d09fdcfe37f4c46684c0895fdb9aa284"
+        }
+      ],
+      "control": "reflections",
+      "derivation": "Opaque reflection ray and spatial resolve using Earth depth, hardware intersections and history handoff.",
+      "licence": "native/eo-render/src/lumen/LICENSE.txt",
+      "lines": 77,
+      "notice": "Copyright Epic Games, Inc. All Rights Reserved.",
+      "path": "native/eo-render/src/lumen/reflection.wgsl",
+      "sha256": "cb1902df072f583950342a74d6b420c74f5dc39905ebf307d13a0f29787156c6",
+      "sources": [
+        {
+          "lines": 520,
+          "path": "Engine/Shaders/Private/Lumen/LumenReflections.usf",
+          "ranges": "284–390",
+          "sha256": "9cbf63b8cf4cbf4e1efa172a364bee9f30b5a1f300e97d4ffe084d3bc6eee117"
+        },
+        {
+          "lines": 965,
+          "path": "Engine/Shaders/Private/Lumen/LumenReflectionTracing.usf",
+          "ranges": "80–228",
+          "sha256": "c3574e483e6626c5e8f77033e63d6f92a2a8ee6df23da6771be02a9b5c905949"
+        },
+        {
+          "lines": 659,
+          "path": "Engine/Shaders/Private/Lumen/LumenReflectionResolve.usf",
+          "ranges": "58–74,390–632",
+          "sha256": "1bfb03529b2ae155e2c25ab1b268aebcecd0dbe538432fbabccad0eb7063ef0b"
+        },
+        {
+          "lines": 2580,
+          "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenReflections.cpp",
+          "ranges": "135,184–242",
+          "sha256": "342168f1c7ae4ac068221107e6b2e6f231ff58fa8011fc57ca59d5e0e78637a6"
+        },
+        {
+          "lines": 213,
+          "path": "Engine/Shaders/Private/Lumen/LumenScreenTracing.ush",
+          "ranges": "17–27",
+          "sha256": "3e00410017a7796c4fa7617c7a99edaf5201e2064b19c4726bf7dac74cf593c8"
+        },
+        {
+          "lines": 19,
+          "path": "Engine/Shaders/Private/RandomInterleavedGradientNoise.ush",
+          "ranges": "12–19",
+          "sha256": "d1009a7e87e82706f84aa62ea6a8109ab69b8cc63bb44fb92223462a38d72605"
+        },
+        {
+          "lines": 1587,
+          "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenReflectionTracing.cpp",
+          "ranges": "40–64",
+          "sha256": "46f72a8631d8695c0a1382c5035d9919ca6c1a1f9082794a921560f0a37e7f6f"
+        }
+      ]
+    },
+    {
+      "consumers": [
+        {
+          "find": "reflection_thin.wgsl",
+          "line": 5338,
+          "path": "native/eo-render/src/look.rs",
+          "sha256": "b67a3db0589b21616cd9498972a2a5ddd2559026c6c1a18098597f138a86f289"
+        },
+        {
+          "find": "thin_sheet_unavailable",
+          "line": 5336,
+          "path": "native/eo-render/src/look.rs",
+          "sha256": "b67a3db0589b21616cd9498972a2a5ddd2559026c6c1a18098597f138a86f289"
+        },
+        {
+          "find": "lr_sheet",
+          "line": 5268,
+          "path": "native/eo-render/src/look.rs",
+          "sha256": "b67a3db0589b21616cd9498972a2a5ddd2559026c6c1a18098597f138a86f289"
+        },
+        {
+          "find": "lr_sheet",
+          "line": 1771,
+          "path": "native/eo-render/src/look_light.wgsl",
+          "sha256": "3f859962c8b035718636fcbdd5e23a2e070a6d38d214e6a3fab8754eae9c26cc"
+        },
+        {
+          "find": "lr_sheet_f0",
+          "line": 1778,
+          "path": "native/eo-render/src/look_light.wgsl",
+          "sha256": "3f859962c8b035718636fcbdd5e23a2e070a6d38d214e6a3fab8754eae9c26cc"
+        },
+        {
+          "find": "lr_sheet_transmission",
+          "line": 4634,
+          "path": "native/eo-render/src/look_light.wgsl",
+          "sha256": "3f859962c8b035718636fcbdd5e23a2e070a6d38d214e6a3fab8754eae9c26cc"
+        },
+        {
+          "find": "thin_sheet",
+          "line": 228,
+          "path": "native/eo-app/src/flags/lumen.rs",
+          "sha256": "0059bd473638ef5faf80bd2324c474718cad92107becfd184e5e6f5434c62165"
+        }
+      ],
+      "control": "reflections",
+      "derivation": "Thin-translucent transmittance for reflected light on a covered dielectric sheet in air. Earth provides neutral normal-incidence absorption, retained materials, hit lighting, geometry and unsupported surface paths. Forward lighting and base-pass composition were consulted as references only.",
+      "licence": "native/eo-render/src/lumen/LICENSE.txt",
+      "lines": 24,
+      "notice": "Copyright Epic Games, Inc. All Rights Reserved.",
+      "path": "native/eo-render/src/lumen/reflection_thin.wgsl",
+      "sha256": "684287a0eebea5dcb2945c5ac5b4c30fa78b3a3d673d65b5bee2f6f85692906b",
+      "sources": [
+        {
+          "lines": 38,
+          "path": "Engine/Shaders/Private/ThinTranslucentTransmittance.ush",
+          "ranges": "15–37",
+          "sha256": "ab4cef91887380d75a1cf919642b19a7e31d24125e795898377f436cb18d87d3"
+        },
+        {
+          "lines": 835,
+          "path": "Engine/Shaders/Private/BRDF.ush",
+          "ranges": "404–411",
+          "sha256": "c5942bcc2244dabb2356ce2a951c0ee9180b985d9e0a9256eb3acf0b60f8af35"
+        },
+        {
+          "lines": 51,
+          "path": "Engine/Shaders/Private/ThinTranslucentCommon.ush",
+          "ranges": "20–47",
+          "sha256": "c9cefe7e77dce976fefa3e7ed8b2ba514b2e2d6cd4b00338ff7bda6c40b3d759"
+        }
+      ]
+    }
+  ],
+  "product_credits": [
+    "Earth Online uses Unreal(R) Engine. Unreal(R) is a trademark or registered trademark of Epic Games, Inc. in the United States of America and elsewhere.",
+    "Unreal(R) Engine, Copyright 1998 - 2026, Epic Games, Inc. All rights reserved."
+  ],
+  "reference_only": [
+    {
+      "also_derivative_input": false,
+      "lines": 2940,
+      "path": "Engine/Shaders/Private/BasePassPixelShader.usf",
+      "ranges": "1786–1800,2323–2326",
+      "sha256": "45960605cddfd3fb6f62ace4439d26c071f619fbe2b97f912f8cd78914659fe9"
+    },
+    {
+      "also_derivative_input": false,
+      "lines": 4568,
+      "path": "Engine/Source/Runtime/Renderer/Private/DeferredShadingRenderer.cpp",
+      "ranges": "4217–4235",
+      "sha256": "2090e6a231632274d9b731c00f4b8ccd8af9b3a46fc3314d5b8a9854cb604bd7"
+    },
+    {
+      "also_derivative_input": false,
+      "lines": 587,
+      "path": "Engine/Shaders/Private/ForwardLightingCommon.ush",
+      "ranges": "467–485,579–586",
+      "sha256": "cd11577565f50df12cf7cb9c23bf962903f20c1fc6802d0785af787c18a0aeae"
+    },
+    {
+      "also_derivative_input": true,
+      "lines": 531,
+      "path": "Engine/Shaders/Private/Lumen/LumenRadianceCacheInterpolation.ush",
+      "ranges": "190–204,288–303,451–526",
+      "sha256": "76191e67fa9387f51ffbe3806522ffaeef8a832c510b1a85e06a9b75b2c4bb59"
+    },
+    {
+      "also_derivative_input": false,
+      "lines": 918,
+      "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenReflectionHardwareRayTracing.cpp",
+      "ranges": "114,253,566",
+      "sha256": "56e6e101e43f95dc868e05167b5bd53c3b5f64824074d6ce84d9fac19b5f2f5d"
+    },
+    {
+      "also_derivative_input": false,
+      "lines": 429,
+      "path": "Engine/Shaders/Private/Lumen/LumenReflectionHardwareRayTracing.usf",
+      "ranges": "364–370",
+      "sha256": "88b4839aea42c8486a1666bc706adc73a765d3bce5e7a21358d3250e7c5dee90"
+    },
+    {
+      "also_derivative_input": true,
+      "lines": 1587,
+      "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenReflectionTracing.cpp",
+      "ranges": "30–37,1079–1178",
+      "sha256": "46f72a8631d8695c0a1382c5035d9919ca6c1a1f9082794a921560f0a37e7f6f"
+    },
+    {
+      "also_derivative_input": true,
+      "lines": 2580,
+      "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenReflections.cpp",
+      "ranges": "56–68,408–411",
+      "sha256": "342168f1c7ae4ac068221107e6b2e6f231ff58fa8011fc57ca59d5e0e78637a6"
+    },
+    {
+      "also_derivative_input": false,
+      "lines": 2374,
+      "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenScene.cpp",
+      "ranges": "907–986, matching lifecycle concepts",
+      "sha256": "11ac3ec4ef47533a3a48337fbde316b470280e035c4812f2aabb7f5c372698c4"
+    },
+    {
+      "also_derivative_input": false,
+      "lines": 1356,
+      "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenSceneData.h",
+      "ranges": "697–713, page suballocation",
+      "sha256": "f8d0d701aead9d7722456dc278c0c85bbd0618127b975360ff11f01f60f128e5"
+    },
+    {
+      "also_derivative_input": false,
+      "lines": 777,
+      "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenSceneLighting.cpp",
+      "ranges": "142, scheduling",
+      "sha256": "39078864e065cf80ae2d3b7e3f9a069f3fb279a42ea50d7430f6b01ee20e4f51"
+    },
+    {
+      "also_derivative_input": false,
+      "lines": 3309,
+      "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenSceneRendering.cpp",
+      "ranges": "108–111, 300 capture reference budget",
+      "sha256": "04c31628d7803ca32b1b746d294766bbd587ec3f41b72ec333ca3bc8062c91fd"
+    },
+    {
+      "also_derivative_input": false,
+      "lines": 230,
+      "path": "Engine/Shaders/Private/Lumen/LumenScreenProbeHardwareRayTracing.usf",
+      "ranges": "132–159",
+      "sha256": "0a5fd6be30645b25a1c090a034d34b8d75dc53c240669d69d7f210c71f127501"
+    },
+    {
+      "also_derivative_input": true,
+      "lines": 937,
+      "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenScreenProbeTracing.cpp",
+      "ranges": "720–740",
+      "sha256": "5a89190a7ea4c0402125d019ed9812a38d806d2fb7b4bc97971975d8fa595d23"
+    },
+    {
+      "also_derivative_input": true,
+      "lines": 1061,
+      "path": "Engine/Shaders/Private/Lumen/LumenScreenProbeTracing.usf",
+      "ranges": "757–770,834–854",
+      "sha256": "5d4d98be2e0f90b6de6858323fb030f8339575d1b53087c6797142b98ae1981a"
+    },
+    {
+      "also_derivative_input": false,
+      "lines": 996,
+      "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenSurfaceCache.cpp",
+      "ranges": "513, page updates",
+      "sha256": "550f9620a97401acd21b2d934224dc3c6f7c2fafc694171e87a226958dcf6656"
+    },
+    {
+      "also_derivative_input": false,
+      "lines": 241,
+      "path": "Engine/Source/Runtime/Renderer/Private/Lumen/LumenTracingUtils.h",
+      "ranges": "22–25,217–225",
+      "sha256": "4f3d7ad24eee60c04348b6f1df0b9c22a05d5828a050106b954a2fe3f57bae7a"
+    }
+  ],
+  "scope": "Private opt-in compatibility candidate for combined source review. No product promotion or distribution. Reconcile shared notices, manifest, credits, licensing and launch flags centrally before integration. No shared build or visual acceptance implied.",
+  "thin_sheet": "Thin glass needs inline glass, ray queries, one sample, ordinary colour attachments and active RT reflections with path-traced specular off. Only eligible full-coverage uncoated thin kit panes with a dielectric index take the sheet branch. The status field reports pipeline capability. It does not count visible samples or establish refraction through a solid."
+}

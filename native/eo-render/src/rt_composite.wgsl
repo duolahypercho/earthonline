@@ -457,7 +457,9 @@ fn rc_upsample_restir(p: vec2<i32>, vd: f32, n_full: vec3<f32>) -> RcSample {
 // Match both value and slope at the configured trace boundary. A rejected
 // ray always leaves the full raster reflection in place.
 fn rc_ray_weight(rough: f32, limit: f32) -> f32 {
-    return 1.0 - smoothstep(max(limit - 0.10, 0.0), max(limit, 1e-5), rough);
+    var weight = 1.0 - smoothstep(max(limit - 0.10, 0.0), max(limit, 1e-5), rough);
+    // lr:weight weight = lr_trace_share(rough, limit);
+    return weight;
 }
 // sf:end
 // sf:UNDERWATER_GI_ATTEN+

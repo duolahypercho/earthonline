@@ -544,6 +544,8 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
         } else if !opts.bench {
             crate::display::apply_settings(&mut args, &raw, &Default::default());
         }
+        args.lighting_launch.refresh(&raw, &mut args.look);
+        args.lighting_launch.lumen.apply();
         // Play intercepts before the capture parser. Resolve the same survey
         // choices here, after the quality tier and stored settings have applied.
         if args.props2.photoreal_trees || args.props2.photoreal_impostors || args.props2.natural_leaves {
@@ -556,7 +558,7 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
         let workshop_rays = args.game.vehicle_workshop && eo_render::agents::car_rt() && args.look.car_materials > 0;
         eo_render::rt_scene::set_wanted(workshop_rays || args.look.lighting.rt_gi || args.look.lighting.rt_reflect || rt_pt_any || args.look.glass_rt || args.look.rt_shadows || args.look.radiance_cache || args.look.restir_di);
         eo_render::rt_scene::set_rt_canopy(eo_render::rt_scene::rt_canopy_last_given(&raw).unwrap_or(args.look.radiance_cache || rt_pt_any));
-        eo_render::rt_scene::set_rt_underground(eo_render::rt_scene::rt_underground_last_given(&raw).unwrap_or(args.look.radiance_cache || rt_pt_any));
+        eo_render::rt_scene::set_rt_underground(eo_render::rt_scene::rt_underground_last_given(&raw).unwrap_or(args.look.radiance_cache || rt_pt_any || args.look.trace_authored));
         eo_render::rt_scene::set_rt_emissive_bounce(eo_render::rt_scene::rt_emissive_bounce_resolved(&raw, args.look.radiance_cache || args.look.lighting.rt_gi || rt_pt_any));
         eo_render::shade_fix::set_enabled(crate::quality::photoreal_shade_fix(&raw, args.look.photoreal)); // (`--shade-fix` / `--photoreal`) before any pipeline or the traced library
         eo_render::rt_match::set_from_args(&raw); // (`--rt-scene-match`) before the traced scene or the agents
@@ -569,6 +571,7 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
 /// main.rs's defaults (`parse_args`), field by field: `Args` has no Default.
 fn base_args() -> Args {
     Args {
+        lighting_launch: Default::default(),
         game: Default::default(),
         interior_lighting: true,
         house_finishes: false,
@@ -1713,6 +1716,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             // Underground stations (opt-in; initialized once at startup by main.rs `subway_flags()`).
             s if crate::SUBWAY_SWITCHES.contains(&s) => {}
             flag if test_character.parse(flag, &mut val)? => {}
+            s if crate::flags::lumen::recognizes(s) => {}
             s if crate::flags::parse_switch(s).is_some() => {}
             other => anyhow::bail!("--play: unknown argument {other} (see native/eo-app/src/play.rs)"),
         }
@@ -1824,6 +1828,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
     if a.game.vehicle_materials { a.look.car_materials = 1; }
     o.vehicle.validated()?;
     crate::flags::resolve_cli(raw, &mut a.look);
+    a.lighting_launch = crate::flags::lumen::Launch::resolve(raw, &mut a.look);
     Ok((a, o, g))
 }
 

@@ -205,8 +205,11 @@ impl LivePerfTracker {
         let gpu = t.last_gpu.as_ref().map(|sample| {
             let passes: std::collections::BTreeMap<_, _> = perf_log::SERIAL_PASSES.iter()
                 .map(|(name, _)| *name).zip(sample.serial_ms).collect();
+            // These nested intervals overlap their parent passes. An unwritten pair stays null.
+            let lumen: std::collections::BTreeMap<_, _> = eo_render::lighting::LUMEN_PASSES.iter()
+                .map(|(name, _)| *name).zip(sample.lumen_ms).collect();
             json!({"frame": sample.frame_id, "total_ms": sample.total_ms,
-                   "serial_ms": sample.serial_sum_ms, "passes_ms": passes})
+                   "serial_ms": sample.serial_sum_ms, "passes_ms": passes, "lumen_ms": lumen})
         });
         json!({"frame": self.frame_id, "cpu_work_ms": t.cpu_ms.last(),
                "wall_ms": t.wall_ms.last(), "present_wait_ms": t.present_ms.last(), "gpu": gpu})

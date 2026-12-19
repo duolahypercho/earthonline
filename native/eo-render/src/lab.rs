@@ -400,6 +400,14 @@ pub const NOT_REBUILT: &[(&str, &[&str])] = &[
     ("finish.wgsl", COMMON),
     ("surface_frame.wgsl", COMMON),
     ("cladding.wgsl", COMMON),
+    // Rebuilding the traced consumers keeps the scene-owned capture,
+    // radiosity pipelines and renderer-owned closest depth pyramid.
+    ("lumen/scene.wgsl", &[LUMEN_CARDS]),
+    ("lumen/scene_capture.wgsl", &[LUMEN_CARDS]),
+    ("lumen/radiosity.wgsl", &[LUMEN_CARDS]),
+    ("lumen/closest.wgsl", &["the Lumen closest depth pyramid"]),
+    ("rt_scene.wgsl", &[LUMEN_CARDS]),
+    ("lumen/radiance_interpolation.wgsl", &["the light field"]),
     // the city's material (look.rs `city_shader_source`)
     ("draw.wgsl", CITY),
     ("look_light.wgsl", CITY),
@@ -453,7 +461,8 @@ pub const NOT_REBUILT: &[(&str, &[&str])] = &[
 ];
 
 const STRANDS: &[&str] = &["the hero people's strand hair (`--strand-hair`)"];
-const COMMON: &[&str] = &["the hero people's strand hair", "motion blur", "the lit fog", "the MetalFX prep", "the model preview"];
+const LUMEN_CARDS: &str = "the Lumen surface cache and radiosity";
+const COMMON: &[&str] = &["the hero people's strand hair", "motion blur", "the lit fog", "the MetalFX prep", "the model preview", LUMEN_CARDS];
 const SKY_COMMON: &[&str] = &["the hero people's strand hair", "motion blur", "the lit fog", "the MetalFX prep", "the model preview", "depth of field", "the lamps' sprites, glare, glitter and rain"];
 const CITY: &[&str] = &["the model preview"];
 
@@ -533,6 +542,20 @@ pub const REBUILT_ELSEWHERE: &[&str] = &[
     "gi_visible_bilinear.wgsl",
     "surf.wgsl",
     "water_velocity.wgsl",
+    "lumen/probe_trace.wgsl", // optional screen probes require launch-time resources
+    "lumen/integrate.wgsl",
+    "lumen/probe_visibility.wgsl",
+    "lumen/support.wgsl",
+    "lumen/radiance_update.wgsl",
+    "lumen/radiance_visibility.wgsl",
+    "lumen/radiance_resolve.wgsl",
+    "lumen/screen_trace.wgsl",
+    "lumen/screen_visibility.wgsl",
+    "lumen/history_support.wgsl",
+    "lumen/reflection.wgsl",
+    "lumen/reflection_math.wgsl",
+    "lumen/reflection_weight.wgsl",
+    "lumen/reflection_thin.wgsl",
     "rt_shadow.wgsl",
     "rt_restir_di.wgsl",
     "restir_di.wgsl",

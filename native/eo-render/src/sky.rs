@@ -2973,6 +2973,10 @@ impl SkyGpu {
         s.cut_hold || !s.history_valid
     }
 
+    pub(crate) fn history_available(&self) -> bool {
+        self.state.lock().unwrap().history_valid
+    }
+
     /// Register the daylight camera around the photographed site.
     pub fn set_exterior_camera(&self, camera: crate::interior_meter::ExteriorCamera) {
         self.state.lock().unwrap().exterior_camera = Some(camera);

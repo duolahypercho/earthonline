@@ -944,6 +944,7 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let hp = vec2<i32>(gid.xy);
+    // lr:opaque textureStore(lr_write, hp, vec4f(0.));
     let px = min(hp * 2, vec2<i32>(rr.size.zw) - 1);
     let gn = textureLoad(rr_gb_n, px, 0);
     // (`--glass-rt`) Architectural glass (`gn.a >= RR_GLASS_ALPHA`) is traced at native full
@@ -973,10 +974,16 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let v = normalize(-c.xyz);
     var n = normalize(gn.xyz * 2.0 - 1.0);
+    // lr:opaque let lumen_opaque = gc.a >= 0. && gn.a < RR_GLASS_ALPHA;
+    // lr:opaque if (lumen_opaque && lr_trace_share(rough, rr.limits.z) <= 0.) {
+    // lr:opaque     textureStore(rr_out_a, hp, vec4f(0.));
+    // lr:opaque     textureStore(rr_out_b, hp, vec4f(0., 1., 0., RR_NONE));
+    // lr:opaque     return;
+    // lr:opaque }
     // Outdoor damp porous vertical concrete/masonry walls (`abs(n.y) < 0.82`, low dielectric
     // reflectance, wide GGX lobe `rough >= 0.34`): keep clean full-res physical sky + SSR + analytic
     // local-light specular instead of noisy 1-spp half-res wide-lobe BVH reflection rays.
-    if (gc.a >= 0.34 && abs(n.y) < 0.82 && max(gd.r, max(gd.g, gd.b)) < 0.14) {
+    if (/* lr:legacy */ gc.a >= 0.34 && abs(n.y) < 0.82 && max(gd.r, max(gd.g, gd.b)) < 0.14) {
         textureStore(rr_out_a, hp, vec4<f32>(0.0));
         textureStore(rr_out_b, hp, vec4<f32>(0.0, 1.0, 0.0, RR_NONE));
         return;
@@ -1009,14 +1016,14 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     // IBL instead of noisy 1-spp half-res BVH traces; horizontal honed floors (`n.y >= 0.70`)
     // and mirror-smooth surfaces (`rough < 0.10`) remain traced.
 // sf:INTERIOR_VOLUMES_ALL&!HOUSE_CYCLES_PBR_ALL&!PHYSICAL_MATERIALS+
-    if (iv_tr.seal_sky > 0.5 && n.y < 0.70 && rough >= 0.10) {
+    if (/* lr:legacy */ iv_tr.seal_sky > 0.5 && n.y < 0.70 && rough >= 0.10) {
         textureStore(rr_out_a, hp, vec4<f32>(0.0));
         textureStore(rr_out_b, hp, vec4<f32>(0.0, 1.0, 0.0, RR_NONE));
         return;
     }
 // sf:INTERIOR_VOLUMES_ALL&HOUSE_CYCLES_PBR_ALL+
     let hc_r_lim = select(0.10, 0.18, (c.y + rr.cam.y) >= 0.0);
-    if (iv_tr.seal_sky > 0.5 && n.y < 0.70 && rough >= hc_r_lim) {
+    if (/* lr:legacy */ iv_tr.seal_sky > 0.5 && n.y < 0.70 && rough >= hc_r_lim) {
         textureStore(rr_out_a, hp, vec4<f32>(0.0));
         textureStore(rr_out_b, hp, vec4<f32>(0.0, 1.0, 0.0, RR_NONE));
         return;
@@ -1026,7 +1033,7 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Underground honed station floors (`SF_STATION_PATINA`, `world.y < 0.0`) use full-res
     // textured SSR + local parallax corridor cubemap probes instead of untextured half-res BVH
     // traces so vivid UV0 gallery posters, procedural 3.55 m louvers, and bright halls reflect cleanly.
-    if (SF_STATION_PATINA && iv_tr.seal_sky > 0.5 && rough >= 0.10 && (c.y + rr.cam.y) < 0.0) {
+    if (/* lr:legacy */ SF_STATION_PATINA && iv_tr.seal_sky > 0.5 && rough >= 0.10 && (c.y + rr.cam.y) < 0.0) {
         textureStore(rr_out_a, hp, vec4<f32>(0.0));
         textureStore(rr_out_b, hp, vec4<f32>(0.0, 1.0, 0.0, RR_NONE));
         return;
@@ -1041,7 +1048,7 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     // (`--hybrid-reflect`) Textured SSR first on every glossy/satin opaque surface globally;
     // skip hardware BVH traversal completely when SSR returns a confident on-screen hit.
     var hyb_ssr = RrHybSsrHit(vec3<f32>(0.0), 0.0, rr.fwd.w);
-    if (rough >= 0.10 && rough <= 0.52) {
+    if (/* lr:legacy */ rough >= 0.10 && rough <= 0.52) {
         hyb_ssr = rr_hybrid_ssr(c.xyz + rr.cam.xyz, n, v, vd, rough, hp);
     }
     if (hyb_ssr.w >= 0.99) {
@@ -1055,12 +1062,35 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 // sf:end
     var l = reflect(-v, n);
+    // lr:opaque if (lumen_opaque) {
+    // lr:opaque     let ray = lr_ray(v, n, rough, gid.xy);
+    // lr:opaque     textureStore(lr_write, hp, ray);
+    // lr:opaque     l = ray.xyz;
+    // lr:opaque     // lp:observe inspection_route(16u, gid.xy, 1u);
+    // lr:opaque     // lp:observe inspection_route(select(23u, 22u, rough < LR_MIRROR), gid.xy, 1u);
+    // lr:opaque     // INSPECTOR_REFLECT inspection_path |= 262144u;
+    // lr:opaque     // INSPECTOR_REFLECT if (rough >= LR_MIRROR) { inspection_path |= 8192u; }
+    // lr:screen     if (rr.prev_cam.w > 0.5 && all(textureDimensions(rr_prev_hdr) > vec2u(1u))) {
+    // lr:screen         let origin = lr_screen_origin(px, c, n);
+    // lr:screen         let jitter = lr_noise(gid.xy, u32(rr.cam.w));
+    // lr:screen         // lp:observe inspection_route(17u, gid.xy, 1u);
+    // lr:screen         let screen = lumen_trace_screen(origin, l, rr.fwd.w, jitter);
+    // lr:screen         if (screen.reason == 1u) {
+    // lr:screen             let rgb = lr_limit_ray(max(vec3f(0.), screen.radiance), max(look.key.w, 0.));
+    // lr:screen             // lp:observe inspection_route(18u, gid.xy, 1u);
+    // lr:screen             // INSPECTOR_REFLECT inspection_path |= 524288u; inspection_result(rgb);
+    // lr:screen             textureStore(rr_out_a, hp, vec4f(rgb, screen.distance));
+    // lr:screen             textureStore(rr_out_b, hp, vec4f(n, vd));
+    // lr:screen             return;
+    // lr:screen         }
+    // lr:screen     }
+    // lr:opaque }
 // sf:!INTERIOR_PBR&!INTERIOR_VOLUMES_ALL+
     let lobe = rough;
 // sf:INTERIOR_PBR|INTERIOR_VOLUMES_ALL+
     let lobe = trace_rough;
 // sf:end
-    if (lobe >= RR_MIRROR) {
+    if (/* lr:legacy */ lobe >= RR_MIRROR) {
         var sample_uv = rt_rand2(gid.xy, u32(rr.cam.w), 0x5bd1e995u);
 // sf:SURFACE_LIGHTING+
         // Temporal filtering can pool up to nine compatible rays. Give
@@ -1085,7 +1115,7 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     // misses, sky gaps, and off-screen treetops (skipping BVH trace completely on solid SSR hits).
     var ssr = RrSsrHit(vec3<f32>(0.0), 0.0, rr.fwd.w);
     var trace_reach = rr.fwd.w;
-    if (n.y > 0.55 && rough <= 0.22) {
+    if (/* lr:legacy */ n.y > 0.55 && rough <= 0.22) {
         var reach_m = min(rr.fwd.w, 165.0);
 // sf:WAVE_OPTICS&LAKE_REFLECTIONS+
         // The far bank can lie outside the nearby acceleration structure.
@@ -1146,7 +1176,7 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
             t = miss.a;
             // Water pixels directly beneath a solid overhead bridge span must not blaze with
             // unoccluded open-sky blue if grazing SSR/RT rays shoot through the arch opening.
-            if (n.y > 0.65 && rough <= 0.22 && l.y > -0.02) {
+            if (/* lr:legacy */ n.y > 0.65 && rough <= 0.22 && l.y > -0.02) {
                 let up_hit = rt_hit(o, vec3<f32>(0.0, 1.0, 0.0), 0.20, 14.0);
 // sf:PALACE_LAGOON+
                 // Garden overhangs are not bridge decks. Only the actual
@@ -1175,6 +1205,9 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (any(rad != rad)) {
         rad = vec3<f32>(0.0);
     }
+    // lr:opaque if (lumen_opaque) {
+    // lr:opaque     rad = lr_limit_ray(rad, max(look.key.w, 0.));
+    // lr:opaque } else {
     // Exposure-aware firefly suppression (tighter on rough stochastic lobes, generous safety ceiling on mirrors).
     // Preserve full saturated contrast on smooth wet film/puddles hitting glowing neon signs, lamps, or vehicles.
     let exp_cap = min(rr.limits.w, 8.0 / max(look.key.w, 0.15));
@@ -1208,6 +1241,8 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
         t = mix(t, hyb_ssr.t, hyb_ssr.w);
     }
 // sf:end
+    // lr:opaque }
+    // INSPECTOR_REFLECT inspection_result(rad);
     textureStore(rr_out_a, hp, vec4<f32>(rad, t));
     textureStore(rr_out_b, hp, vec4<f32>(n, vd));
 }

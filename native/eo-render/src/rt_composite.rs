@@ -512,6 +512,14 @@ pub fn shader_source() -> String {
         String::new()
     };
     let mut s = format!("{}\n{}{}", crate::look::look_common_source(), rc_src, crate::look::sf_select(crate::wgsl!("rt_composite.wgsl")));
+    if sf.rt_gi && !sf.path_trace && crate::rt_gi::lumen_screen_probes_enabled()
+        && crate::rt_gi::lumen_probe_visibility_enabled() {
+        crate::rt_gi::lumen::guarded_composite(&mut s);
+    }
+    if crate::rt_reflect::lumen_opaque_enabled() {
+        s = s.replace("// lr:weight ", "");
+        s.push_str(crate::wgsl!("lumen/reflection_weight.wgsl"));
+    }
     if sf.radiance_cache || sf.path_trace {
         s.push('\n');
         s.push_str(&crate::look::sf_select(crate::wgsl!("cache_precision.wgsl")));

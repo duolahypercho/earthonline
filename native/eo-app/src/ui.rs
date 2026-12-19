@@ -1093,6 +1093,7 @@ impl Flags {
                 "--cc0-res" => {
                     val()?;
                 }
+                s if crate::flags::lumen::recognizes(s) => {}
                 s if crate::flags::parse_switch(s).is_some() => {}
                 other => anyhow::bail!("unknown argument {other} with --ui (see native/eo-app/src/ui.rs)"),
             }
@@ -1110,6 +1111,7 @@ impl Flags {
             }
         }
         crate::flags::resolve_cli(raw, &mut args.look);
+        args.lighting_launch = crate::flags::lumen::Launch::resolve(raw, &mut args.look);
         Ok(Flags { mode, args, raw: raw.to_vec(), apply })
     }
 }
@@ -1197,6 +1199,7 @@ pub(crate) fn live_look(start: &eo_render::look::LookOptions, wanted: &eo_render
     out.unified_reflect = unified_reflect;
     out.window_sunlight = window_sunlight;
     out.street_pbr = street_pbr;
+    out.trace_authored = start.trace_authored;
     out.sky.tsr = tsr;
     out.sky.cmaa2 = cmaa2;
     out.sky.metalfx = metalfx;
@@ -1224,6 +1227,7 @@ pub(crate) fn live_look(start: &eo_render::look::LookOptions, wanted: &eo_render
 /// The app's defaults (`parse_args` in main.rs with no flags).
 fn default_args() -> Args {
     Args {
+        lighting_launch: Default::default(),
         game: Default::default(),
         interior_lighting: true,
         house_finishes: false,
@@ -1387,6 +1391,7 @@ fn default_args() -> Args {
 
 pub fn run(flags: Result<Flags>, process_start: Instant) -> Result<()> {
     let flags = flags?;
+    flags.args.lighting_launch.apply_auxiliary(&flags.raw, &flags.args.look);
     crate::props::ground_plants::apply(&flags.args); // the ground plants' parts, before anything is built
     eo_render::optics_pbr::set_from_args(&flags.raw);
     eo_render::pbr_pipeline::set_from_args(&flags.raw);
