@@ -41,11 +41,12 @@ impl Roof {
                 "lidar",
             )
         } else {
-            let form = match f.tag("roof:shape") {
-                "gabled" | "gable" => RoofForm::Gable,
-                "hipped" | "hip" => RoofForm::Hip,
-                "skillion" | "shed" => RoofForm::Shed,
-                _ => RoofForm::Flat,
+            let (form, source) = match f.tag("roof:shape") {
+                "gabled" | "gable" => (RoofForm::Gable, "osm-shape"),
+                "hipped" | "hip" => (RoofForm::Hip, "osm-shape"),
+                "skillion" | "shed" => (RoofForm::Shed, "osm-shape"),
+                "flat" => (RoofForm::Flat, "osm-shape"),
+                _ => (RoofForm::Flat, "inferred-flat"),
             };
             let long = frame
                 .edges
@@ -69,17 +70,7 @@ impl Roof {
             } else {
                 0.
             };
-            (
-                form,
-                rise,
-                axis,
-                0.,
-                if f.tag("roof:shape").is_empty() {
-                    "inferred-flat"
-                } else {
-                    "osm-shape"
-                },
-            )
+            (form, rise, axis, 0., source)
         };
         if !(0.0..=height - 2.2).contains(&rise) || !axis.is_finite() {
             return None;

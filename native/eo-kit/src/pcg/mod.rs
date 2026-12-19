@@ -187,7 +187,9 @@ impl Site {
             value => value,
         }
         .into();
-        input.shop = f.tag("shop").into();
+        if let Some(shop) = f.tags.get("shop") {
+            input.shop = shop.clone();
+        }
         input.trade_source |= !input.shop.is_empty() || input.building == "retail";
         let mut c = if self.sf {
             classify::classify(&input)
@@ -329,6 +331,7 @@ impl Site {
                 continue;
             };
             let mut bays = vec![];
+            let mut shopfronts = vec![];
             for (index, span) in fit.spans.iter().enumerate() {
                 let entry = span.symbol == "Entry";
                 let lower = if entry {
@@ -367,6 +370,9 @@ impl Site {
                     })
                     .collect();
                 bays.push(json!({"width":span.end-span.start,"storeys":rows}));
+                if self.sf && front && span.symbol == "Shop" && cover.is_none() {
+                    shopfronts.push(index);
+                }
                 if !edge.party
                     && cover.is_none()
                     && edge.convex_start
@@ -390,6 +396,13 @@ impl Site {
                 if front && retail && ground_height >= 3.2 {
                     elevation["signband"] = json!({"height":0.43,"projection":0.09,"offset":0.1});
                     elevation["pilasters"] = json!({"width":0.22,"projection":0.12,"ends":true});
+                    // Shade display windows only. Keep entrances and returns free.
+                    if !shopfronts.is_empty() && edge.allowance >= 0.8 {
+                        elevation["awnings"] = json!({
+                            "bays":shopfronts,"projection":edge.allowance.min(1.1),
+                            "drop":0.35,"valance":0.15
+                        });
+                    }
                 } else {
                     elevation["surround"] = json!({"width":0.1,"projection":0.055});
                 }
