@@ -128,6 +128,7 @@ pub(crate) fn look_at(eye: Vec3, at: Vec3, far: f32, aspect: f32, fov: f32) -> C
     Camera { far, fov_y_deg: fov, ..Camera::new(eye, yaw_of(d), pitch, aspect) }
 }
 
+mod fig_bench; // explicit approach and zoom over tree 190157
 pub(crate) mod fix3_shots;
 pub(crate) mod landmarks_bench; // landmarks
 mod light_shots; // bench JSON stats helpers for lighting passes
@@ -954,6 +955,9 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     }
     eprintln!("startup: segments {:.0} ms", t_s.elapsed().as_secs_f64() * 1e3);
     if let Some(only) = &args.segments {
+        if !skip_segments && !args.perf.occlusion_check {
+            segs.extend(fig_bench::segments(only, args.frames, args.warmup, aspect, args.far));
+        }
         let park_names = ["park_overview", "park_lake"];
         if only.iter().any(|s| park_names.contains(&s.as_str())) {
             for ((_, cam), name) in crate::park::cameras(&world, aspect, args.far).into_iter().zip(park_names) {
@@ -3136,7 +3140,7 @@ fn clear_path_frame(seg: &Segment, i: usize, total: usize) -> (usize, Option<Str
 /// only moves forward to it: a fixed restart value made a capture's last frame
 /// stamp equal the card before's, and the lit fog's composite took that card's
 /// volume when its own passes were skipped (no lamp lit).
-pub(crate) const CAPTURE_PHASE_PERIOD: u32 = 1 << 14;
+pub(crate) const CAPTURE_PHASE_PERIOD: u32 = eo_render::CAPTURE_PHASE_PERIOD;
 
 pub(crate) fn capture(
     ctx: &GpuContext,
