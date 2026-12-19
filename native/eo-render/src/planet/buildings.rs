@@ -71,22 +71,32 @@ impl Buildings {
             eo_kit::appearance::APPEARANCE_FIRST_SILL.0,
             eo_kit::appearance::APPEARANCE_PITCH.0,
         ));
+        // A site fit changes the triangles but never the building's paint seed.
+        let revision = if exterior.geometry_revision() == placement.resource.revision {
+            revision
+        } else {
+            eo_data::tables::sha256(&[revision, exterior.geometry_revision()].concat())
+        };
         let base = i32::try_from(self.vertices.len())?;
         self.uv0.extend_from_slice(&m.uv0);
         self.vertices
-            .extend(m.positions.iter().zip(&m.normals).map(|(&p, &n)| {
-                KitVertex {
-                    pos: (origin + transform * Vec3::from_array(p).as_dvec3())
-                        .as_vec3()
-                        .to_array(),
-                    normal: pack_normal(
-                        (transform * unpack_normal(n).as_dvec3())
+            .extend(
+                exterior
+                    .positions()
+                    .iter()
+                    .zip(exterior.normals())
+                    .map(|(&p, &n)| KitVertex {
+                        pos: (origin + transform * Vec3::from_array(p).as_dvec3())
                             .as_vec3()
-                            .normalize(),
-                    ),
-                    color: 0,
-                }
-            }));
+                            .to_array(),
+                        normal: pack_normal(
+                            (transform * unpack_normal(n).as_dvec3())
+                                .as_vec3()
+                                .normalize(),
+                        ),
+                        color: 0,
+                    }),
+            );
         let vertices = &mut self.vertices[base as usize..];
         for (part_id, part) in m.parts.iter().enumerate() {
             let material = m
