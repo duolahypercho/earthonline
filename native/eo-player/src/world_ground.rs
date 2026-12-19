@@ -50,6 +50,32 @@ pub trait RegionalDem: Send + Sync {
     fn sample_game(&self, x: f64, z: f64) -> Option<f64>;
 }
 
+/// A fixed generation of the planetary near surface for a city collision
+/// cook. Keep the existing inner street provider and border blend in
+/// WorldGround. A miss delegates to optional far-shore coverage, or None
+/// so the caller can wait for detail before admitting a body.
+pub struct PlanetDem {
+    surface: eo_data::planet::NearSurface,
+    frame: eo_data::geo::GeoFrame,
+    fallback: Option<Arc<dyn RegionalDem>>,
+}
+
+impl PlanetDem {
+    pub fn new(surface: eo_data::planet::NearSurface, frame: eo_data::geo::GeoFrame, fallback: Option<Arc<dyn RegionalDem>>) -> Self {
+        Self { surface, frame, fallback }
+    }
+}
+
+impl RegionalDem for PlanetDem {
+    fn sample_game(&self, x: f64, z: f64) -> Option<f64> {
+        let (lat, lon) = self.frame.lat_lon(x, z);
+        let p = eo_data::planet::GeoPos::new(lat, lon, 0.0)?;
+        self.surface.sample_msl(p)
+            .map(|h| eo_data::groundscale::lift_by(h + eo_data::SEA_LEVEL_Y, self.frame.height_scale))
+            .or_else(|| self.fallback.as_ref()?.sample_game(x, z))
+    }
+}
+
 /// Cooked USGS 3DEP regional terrain (`eo_farshore::FarTerrain`) as a
 /// [`RegionalDem`], matching `farshore.wgsl`'s `fs_lift(fs_height)` sampling.
 pub struct FarshoreDem {
