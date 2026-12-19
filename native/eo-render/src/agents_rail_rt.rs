@@ -34,6 +34,16 @@ fn inside(car: &GpuAgent, eye: Vec3) -> bool {
 }
 
 impl super::AgentsGpu {
+    /// Count submitted passengers in the camera car before visibility
+    /// culling. Test the torso, since the seated rig can put a root below
+    /// the floor and a pitched train has different deck heights at each end.
+    pub fn camera_car_population(&self, eye: Vec3, feet: impl Iterator<Item = [f32; 3]>) -> Option<usize> {
+        let cars = self.rail_windows.as_ref()?.cars.lock().unwrap();
+        let car = cars.iter().find(|car| inside(car, eye))?;
+        let volume = crate::rail_interior::Cabin::of(car);
+        Some(feet.filter(|p| volume.contains(Vec3::from(*p) + Vec3::Y * 0.9)).count())
+    }
+
     /// Capture only. Read the transparent draw list after the cull and
     /// report the submitted state separately from launch requests.
     pub fn rail_glass_report(
@@ -230,16 +240,28 @@ fn source(materials: ShaderFeatures, profile: ShaderFeatures, generated: bool) -
                     // hide a rider or cut the reflected luminous strip.
                     let d = h.t+.016;
                     let point = local + r*d;
-                    if (ag_rail_inside(a,point-r*.028)) {
+                    let pane = (h.flags & RT_F_GLASS)!=0u;
+                    // Fixed panes sit 9 mm inside the shell. A sliding
+                    // leaf plugs outward another 64 mm. Neither lies
+                    // inside the smaller passenger clearance envelope.
+                    let halfBody = select(select(1.6002,1.325,fleet==1u),1.4985,fleet==2u);
+                    // The BART body leans in by 101 mm above the sill.
+                    // Match build_trains.py's rake at the height of the hit.
+                    let rake = select(0.,.101*max(0.,point.y-1.728)/(3.3476-1.728),fleet==0u);
+                    let skin = abs(point.x)+rake-halfBody;
+                    let opposite = pane && local.x*point.x<0. && skin>=-.021 && skin<=.078 &&
+                        ag_rail_deck(fleet,point.y)==ag_rail_deck(fleet,local.y) &&
+                        ag_rail_inside(a,vec3f(0.,point.yz));
+                    if (opposite || ag_rail_inside(a,point-r*.028)) {
                         let person = (h.flags & RT_HF_PERSON)!=0u;
-                        let pane = (h.flags & RT_F_GLASS)!=0u;
                         let normal = ag_rotate(inv,h.n);
                         let energy = ag_saloon_diffuse(point,normal,bankX,stripY);
                         let contact = smoothstep(.0,.36,point.y-ag_rail_deck(fleet,point.y));
                         let direct = h.albedo*energy*mix(.44,1.,contact)*.703;
                         // The second pane reflects only a fraction of the
                         // saloon back. Leave the far side transmissive.
-                        let throughPane = mix(vec3f(.019,.021,.023),localEnv,hall*.74);
+                        let beyond = select(hall,smoothstep(-.05,.20,look.sun.y),a.anim<=0.);
+                        let throughPane = mix(vec3f(.019,.021,.023),localEnv,beyond*.74);
                         let lit = select(direct+h.emissive,throughPane,pane);
                         let coneWidth = d*rough*rough;
                         let weight = (1.-smoothstep(.082,.23,rough))*
