@@ -1270,7 +1270,7 @@ const PP_HAIR_BAND: vec2<f32> = vec2<f32>(0.42, 0.47);
 const PP_SKIN_BAND: vec2<f32> = vec2<f32>(0.47, 0.58);
 const PP_CLOTH_BAND: vec2<f32> = vec2<f32>(0.75, 0.95);
 
-fn pp_class(rough: f32, uv: vec2f, bind_y: f32) -> u32 {
+fn pp_class(rough: f32, uv: vec2f, bind_y: f32, flags: u32) -> u32 {
     // GENERATED_SKIN_CLASS
     if (rough >= PP_SKIN_BAND.x && rough < PP_SKIN_BAND.y) {
         return PP_SKIN;
@@ -1903,7 +1903,7 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     // Use the same material class for key visibility, the key and local lamps.
     var person_class = PP_NONE;
     if (is_person && (SF_PEOPLE_SHADING || SF_PEOPLE_LAMPS)) {
-        person_class = pp_class(g.s.rough, in.uv, in.local.y);
+        person_class = pp_class(g.s.rough, in.uv, in.local.y, g.m.flags);
     }
     // Subway riders outside Embarcadero's light volume, or in a moving
     // carriage, travel under the fittings of their own bay.

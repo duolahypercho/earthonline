@@ -5240,7 +5240,13 @@ impl SkyGpu {
             })
         } else {
             // (lab toggle `post_mrt`) the resolve writes the post target too: no copy after the pass.
-            let post_mrt = match (&self.resolve_post_pipe, o.needs_post_hdr() && post_mrt_on()) {
+            // Measured fibre coverage is composited after the atmosphere.
+            // Reuse the wire/lens target, never write fibres into history.
+            let post_needed = o.needs_post_hdr() || agents.and_then(|a| a.resolved_scalp()).is_some();
+            if !post_needed && t.post_hdr.take().is_some() {
+                t.bytes -= t.size.0 as u64 * t.size.1 as u64 * 8;
+            }
+            let post_mrt = match (&self.resolve_post_pipe, post_needed && post_mrt_on()) {
                 (Some(p), true) => {
                     let v = t.post_hdr.get_or_insert_with(|| {
                         let v = make_post_hdr(&self.device, t.size, t.hdr_format);
@@ -5274,7 +5280,7 @@ impl SkyGpu {
             }
             // Copy resolved history into the non-history `post_hdr` target when wire overlays, DoF,
             // Motion Blur, or TAAU are active so downstream passes never contaminate next frame's TAA history.
-            if o.needs_post_hdr() && post_mrt.is_none() {
+            if post_needed && post_mrt.is_none() {
                 let post_view = t.post_hdr.get_or_insert_with(|| {
                     let v = make_post_hdr(&self.device, t.size, t.hdr_format);
                     t.bytes += t.size.0 as u64 * t.size.1 as u64 * 8;

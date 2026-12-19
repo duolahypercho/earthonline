@@ -4767,7 +4767,8 @@ impl Renderer {
         // (`--taa-polish`) draw unjittered tent-CDF street + bridge wires onto non-history `post_hdr`
         // AFTER `sky-resolve` and BEFORE DoF / Motion Blur / `sky-bloom` (never touching `t.hist[parity]`).
         let post_resolve_wires = allow_scale && self.look.taa_polish_active() && self.look.sky.options().any_post();
-        let keep_depth = keep_depth || wire_overlay || post_resolve_wires;
+        let resolved_scalp = self.agents.get().and_then(|a| a.resolved_scalp());
+        let keep_depth = keep_depth || wire_overlay || post_resolve_wires || resolved_scalp.is_some();
         // photo mode's depth of field reads it after the sky passes.
         let keep_depth = keep_depth || (self.photo_mode.active() && active_depth.texture().usage().contains(wgpu::TextureUsages::TEXTURE_BINDING) && active_depth.texture().sample_count() == 1);
         // (`--car-contact`) the cars' occlusion of the street reads it after the city pass.
@@ -5651,6 +5652,11 @@ impl Renderer {
                     }),
                 });
             }
+        }
+        // Depth-zero sky has already acquired its atmospheric radiance.
+        // Preserve it behind subpixel fibres, before camera and lens effects.
+        if let Some(hero) = resolved_scalp {
+            hero.draw_resolved_scalp(enc, &self.look, cur_hdr.as_ref().unwrap_or(&hdr), depth);
         }
         let resolved_fallback = self.look.resolved_view();
         // Pure-WGSL compute CMAA2 spatial anti-aliasing (after post-resolve wires, before DoF, Motion Blur & bloom).

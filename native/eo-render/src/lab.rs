@@ -453,6 +453,7 @@ pub const NOT_REBUILT: &[(&str, &[&str])] = &[
     ("look_meter.wgsl", &["the scene meter"]),
     ("preview_model.wgsl", &["the model preview"]),
     ("people_hero_common.wgsl", STRANDS),
+    ("people_hero_collection.wgsl", STRANDS),
     ("people_hero_strands.wgsl", STRANDS),
     ("ocean_life/fish.wgsl", &["the fish"]),
     ("ocean_life/fish_light.wgsl", &["the fish"]),
@@ -566,6 +567,8 @@ pub const REBUILT_ELSEWHERE: &[&str] = &[
     // (`--probe-sky`); the velocity passes (made on the first moving frame)
     "people_hero_skin.wgsl",
     "people_hero_hair.wgsl",
+    "people_hero_collection.wgsl",
+    "people_hero_inset.wgsl",
     "people_hero_eye.wgsl",
     "people_hero_fur.wgsl",
     "people_hero_ssss.wgsl",

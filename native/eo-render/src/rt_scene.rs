@@ -2520,6 +2520,12 @@ impl RtScene {
         self.state.lock().unwrap().dyn_models.contains_key(&(kind, model))
     }
 
+    /// Last dispatched skin source for a model. This is a slot selection,
+    /// independent of the raster draw, TLAS admission and individual hits.
+    pub fn selected_skin(&self, model: u32) -> Option<crate::rt_match::SkinPick> {
+        self.state.lock().unwrap().skin_active.iter().find(|p| p.model == model).copied()
+    }
+
     fn register_dyn_library(&self, kind: u32, lib: RtDynLibrary) {
         let mut st = self.state.lock().unwrap();
         let mut added = 0usize;

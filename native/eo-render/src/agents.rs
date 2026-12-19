@@ -537,13 +537,27 @@ fn generated_face(uv: vec2f) -> bool {
     return uv.x > 0.5 && uv.x < 0.75 && uv.y > 0.75;
 }
 "#);
+        // Cooked characters use the explicit AgentMaterial role. Keep the
+        // procedural atlas regions only for the original generated bodies.
+        src.push_str(&format!("\nfn person_material_role(flags: u32) -> u32 {{ return (flags >> {}u) & 15u; }}\n",eo_agents::M_PERSON_ROLE_SHIFT));
         src = src.replace("// GENERATED_SKIN_CLASS",
-            "if ((generated_face(uv) && bind_y > 1.53) || generated_lips(uv) || generated_atlas(uv)) { return PP_SKIN; }");
+            "let role = person_material_role(flags);
+             if (role != 0u) {
+                 if (role <= 3u) { return PP_SKIN; }
+                 if (role == 6u || role == 7u) { return PP_HAIR; }
+                 if (role == 9u) { return PP_CLOTH; }
+                 return PP_NONE;
+             }
+             if ((generated_face(uv) && bind_y > 1.53) || generated_lips(uv) || generated_atlas(uv)) { return PP_SKIN; }");
         src = src.replace("// WARDROBE_FRAGMENT", r#"
         let code = ~a.color & 0xffffffu;
         let dist = distance(frame.cam_pos.xyz, in.world);
         let footprint = max(length(dpx), length(dpy));
-        if (code != 0u && in.uv.x > 0.5 && in.uv.y < 0.5) {
+        let role = person_material_role(m.flags);
+        if (role != 0u) {
+            // An authored atlas has no procedural portrait swatches or dye zones.
+            s.albedo = alb.rgb;
+        } else if (code != 0u && in.uv.x > 0.5 && in.uv.y < 0.5) {
             let cloth_uv = (in.uv - vec2(0.5, 0.0)) * 2.0;
             s.albedo = dress_cloth(alb.rgb, code, cloth_uv, in.local, dist);
             s.albedo *= fabric_thread(in.local, footprint);
@@ -654,10 +668,11 @@ fn generated_face(uv: vec2f) -> bool {
             s.rough += skin.w;
         }"#);
         src = src.replace("// GENERATED_SKIN_VISIBILITY", r#"
-    let soft_skin = is_person && (generated_atlas(in.uv) || (in.local.y > 1.42 &&
-        (generated_face(in.uv) || generated_lips(in.uv) || (in.uv.x < 0.25 && in.uv.y > 0.25))));
+    let person_role = person_material_role(g.m.flags);
+    let soft_skin = is_person && select((generated_atlas(in.uv) || (in.local.y > 1.42 &&
+        (generated_face(in.uv) || generated_lips(in.uv) || (in.uv.x < 0.25 && in.uv.y > 0.25)))), person_role <= 3u, person_role != 0u);
     if (soft_skin) { lk_vis_wrap = 0.48; }
-    let cornea = is_person && in.uv.x > 0.5 && in.uv.y > 0.5 && in.uv.y < 0.75;
+    let cornea = is_person && select(in.uv.x > 0.5 && in.uv.y > 0.5 && in.uv.y < 0.75, person_role == 5u, person_role != 0u);
     if (cornea) {
         // Filter the specular lobe over the projected corneal curvature.
         g.s.rough = clamp(sqrt(0.013 + 0.14 * aaa_dn), 0.115, 0.35);
@@ -1557,6 +1572,17 @@ fn glass_draw_end(meshes: &[eo_agents::GpuMesh]) -> u32 {
     meshes.iter().rposition(|m| m.glass_count != 0).map_or(0, |i| (i + 1) as u32)
 }
 
+/// Asset identities from the library used to build the current GPU buffers.
+/// These describe registration. Which mesh was uploaded is a per-frame decision.
+pub struct PortraitRegistration {
+    pub name: String,
+    pub manifest_sha256: String,
+    pub model: u32,
+    pub base_vertex: u32,
+    pub vertices: u32,
+    pub trace_skin_vertices: [Option<u32>; 2],
+}
+
 pub struct AgentsGpu {
     pub(crate) preview_variant: (bool, bool),
     enabled: AtomicBool,
@@ -1671,6 +1697,7 @@ pub struct AgentsGpu {
     pub(crate) dents: Option<crate::agents_dents::DentGpu>,
     /// (`--rt-reflect`, `--rt-gi`, `--rt-shadows`, `--glass-rt`) cooked vehicle body models for `RtScene::set_agent_library` (None when RT off).
     compact_pipeline: Option<&'static str>,
+    portrait: Option<Box<PortraitRegistration>>,
     has_rail: bool,
     rt_lib: Option<crate::rt_scene::RtDynLibrary>,
     rt_vehicle_models: Vec<bool>,
@@ -2160,9 +2187,10 @@ fn build_skin_sources(lib: &Library) -> Option<crate::rt_match::SkinSources> {
     (!src.keys.is_empty()).then_some(src)
 }
 
-/// A person's traced tint from its packed sRGB colour (`GpuAgent::color`; 0 or all ones: neutral).
-fn rt_person_tint(color: u32) -> [f32; 3] {
-    if color == 0 || color == 0xffff_ffff {
+/// The portrait's low 24 bits select fabric swatches. Applying them as
+/// RGB would stain the skin and eyes in both static and skinned traces.
+fn rt_person_tint(color: u32, model: u32, portrait: Option<u32>) -> [f32; 3] {
+    if portrait == Some(model) || color == 0 || color == 0xffff_ffff {
         [1.0, 1.0, 1.0]
     } else {
         [
@@ -2424,6 +2452,27 @@ impl AgentsGpu {
     pub fn new(ctx: &GpuContext, look: &LookGpu, lib: &Library, sample_count: u32, debug_ids: bool, late_bgl: &wgpu::BindGroupLayout, car_detail: u8) -> Result<Self> {
         let d = &ctx.device;
         let q = &ctx.queue;
+        // Assembled appearances reuse target textures, but each mesh has
+        // its own vertices and morph ranges. Check whole-buffer bindings
+        // against this device before allocating the upload buffers.
+        if lib.meta.metahuman_actor.is_some() {
+            let limits = d.limits();
+            let cap = limits.max_buffer_size.min(u64::from(limits.max_storage_buffer_binding_size));
+            for (name, bytes) in [
+                ("vertices", std::mem::size_of_val(lib.vertices.as_slice())),
+                ("indices", std::mem::size_of_val(lib.indices.as_slice())),
+                ("hero attributes", std::mem::size_of_val(lib.hero_extra.as_slice())),
+                ("morph headers", std::mem::size_of_val(lib.morph_headers.as_slice())),
+                ("morph deltas", std::mem::size_of_val(lib.morph_deltas.as_slice())),
+            ] {
+                if bytes as u64 > cap {
+                    return Err(anyhow!("MetaHuman actor {name}: {bytes} B exceeds device storage limit {cap} B"));
+                }
+            }
+            if lib.atlases.len().max(lib.hd_heads.len()) > limits.max_texture_array_layers as usize {
+                return Err(anyhow!("MetaHuman actor exceeds device texture layer limit"));
+            }
+        }
         let js = eo_agents::catalog::AgentsJs::load()?;
         let mesh_count = lib.meshes.len() as u32;
         if mesh_count == 0 || mesh_count > 511 {
@@ -2463,10 +2512,20 @@ impl AgentsGpu {
         let rt_skin_src = if rt_on && crate::rt_match::skin() { build_skin_sources(lib) } else { None };
         let meshes = init("agent-meshes", bytemuck::cast_slice(&lib.meshes), U::STORAGE);
         // (`--car-lamps`) each body's rear lamps in its spare words, for the light gather (agents_lamps.wgsl)
-        let models = if crate::look::shader_features().car_lamps {
-            init("agent-models", bytemuck::cast_slice(&lib.models_with_rear_lamps()), U::STORAGE)
-        } else {
-            init("agent-models", bytemuck::cast_slice(&lib.models), U::STORAGE)
+        let models = {
+            let mut data = if crate::look::shader_features().car_lamps {
+                std::borrow::Cow::Owned(lib.models_with_rear_lamps())
+            } else {
+                std::borrow::Cow::Borrowed(lib.models.as_slice())
+            };
+            if let Some(cast) = &lib.meta.metahuman_actor {
+                // Only the uploaded model uses this marker. Person contact anchors use pad.xy.
+                let models = data.to_mut();
+                for &id in &cast.models {
+                    models[id as usize].pad[3] = u32::from_le_bytes(*b"EOH1");
+                }
+            }
+            init("agent-models", bytemuck::cast_slice(data.as_ref()), U::STORAGE)
         };
         let bones = init("agent-bones", bytemuck::cast_slice(&lib.bones), U::STORAGE | U::COPY_DST);
         let materials = if lib.materials.iter().any(|m| eo_agents::automotive::slot_of(m).is_some()) {
@@ -3450,6 +3509,19 @@ impl AgentsGpu {
             casters,
             dents,
             compact_pipeline,
+            portrait: lib.meta.metahuman_actor.as_ref().and_then(|cast| {
+                let &model = cast.models.first()?;
+                let mesh = lib.meta.hero_models.iter().find(|h| h.model == model)?;
+                Some(Box::new(PortraitRegistration {
+                    name: cast.names.first()?.clone(),
+                    manifest_sha256: cast.manifest_sha256.clone(),
+                    model,
+                    base_vertex: mesh.base_vertex,
+                    vertices: mesh.vertex_count,
+                    trace_skin_vertices: [0, 1].map(|lod| rt_skin_src.as_ref()
+                        .and_then(|s| s.keys.get(&(model, lod))).map(|k| k.vcount)),
+                }))
+            }),
             has_rail,
             rt_lib,
             rt_vehicle_models,
@@ -3550,6 +3622,10 @@ impl AgentsGpu {
     /// Why the agent draw pipeline was reduced, if it was.
     pub fn compact_pipeline_reason(&self) -> Option<&'static str> {
         self.compact_pipeline
+    }
+
+    pub fn portrait(&self) -> Option<&PortraitRegistration> {
+        self.portrait.as_deref()
     }
 
     /// Whether the full rail reflection shader was compiled for this library.
@@ -3805,7 +3881,7 @@ impl AgentsGpu {
                         scale: a.scale,
                         model: a.model,
                         pose,
-                        tint: rt_person_tint(a.color),
+                        tint: rt_person_tint(a.color, a.model, self.portrait.as_ref().map(|p| p.model)),
                         flags: a.flags,
                         agent: agent_i as u32,
                     });
@@ -3818,7 +3894,8 @@ impl AgentsGpu {
             cands.clear();
             for (agent_i, a) in agents[..n].iter().enumerate() {
                 if a.scale > 0.0 && (src.keys.contains_key(&(a.model, 0)) || src.keys.contains_key(&(a.model, 1))) {
-                    cands.push(crate::rt_match::SkinCand { agent: agent_i as u32, model: a.model, pos: a.pos, scale: a.scale, tint: rt_person_tint(a.color) });
+                    let tint = rt_person_tint(a.color, a.model, self.portrait.as_ref().map(|p| p.model));
+                    cands.push(crate::rt_match::SkinCand { agent: agent_i as u32, model: a.model, pos: a.pos, scale: a.scale, tint });
                 }
             }
         }
@@ -3828,6 +3905,12 @@ impl AgentsGpu {
     /// (`--npc-hero`, `--player-dna`) The hero renderer (None without them).
     pub fn hero(&self) -> Option<&crate::people_hero::PeopleHeroGpu> {
         self.hero.as_ref()
+    }
+
+    /// Respect the same visibility switch as the opaque and subsurface passes,
+    /// including when a previously uploaded groom is still resident.
+    pub(crate) fn resolved_scalp(&self) -> Option<&crate::people_hero::PeopleHeroGpu> {
+        self.hero.as_ref().filter(|h| self.enabled() && h.has_resolved_scalp())
     }
 
     /// (`--npc-hero`) The hero instances, their 67 morph weights and live joint matrices alone.
@@ -5676,6 +5759,18 @@ mod tests {
         let rt_lib = rt_lib.expect("vehicle RT library");
         assert_eq!(rt_lib.models.len(), 1);
         assert_eq!(rt_lib.models[0].model_id, 0);
+    }
+
+    #[test]
+    fn traced_actor_keeps_atlas_colour_regardless_of_fabric_or_fade() {
+        use super::rt_person_tint;
+        for color in [0xff35_29f5, 0x8035_29f5, 0x0035_29f5, 0x00fe_0000] {
+            assert_eq!(rt_person_tint(color, 47, Some(47)), [1.; 3]);
+            let other = rt_person_tint(color, 48, Some(47));
+            assert_eq!(other, rt_person_tint(color, 48, None));
+            assert_ne!(other, [1.; 3]);
+        }
+        assert_eq!(rt_person_tint(0xffff_ffff, 1, None), [1.; 3]);
     }
 
     #[test]

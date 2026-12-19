@@ -1,4 +1,10 @@
 // True Metal GPU 3D Strand Hair Renderer (`people_strands.rs`, `--strand-hair`).
+// The measured tangent, hair material and environment response adapt UE
+// 5.9.0-release HairStrandsTangent.usf and HairStrandsEnvironmentLighting.usf
+// under Engine/Shaders/Private/HairStrands, revision
+// 3eff67728f3af055923319b71972e86b39cc77bd, and M_hair_unified.
+// Modified Code. Copyright Epic Games, Inc. All Rights Reserved.
+// See THIRD_PARTY_NOTICES.md and ../../eo-agents/LICENSES/UnrealEngine-5.9.txt.
 //
 // Preprocessed via `#ifdef_sim`, `#ifdef_dom`, and `#ifdef_draw` so each pipeline stays
 // compact and compiles cleanly on Apple Metal without IR pressure:
@@ -193,13 +199,17 @@ fn strand_sim_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
     for (var k = 0u; k < vps; k = k + 1u) {
         let cv_p = control_verts[src_base + k];
         let cv = vec4<f32>(unpack2x16float(cv_p.x), unpack2x16float(cv_p.y));
-        let t = clamp(cv.w, 0.0, 1.0);
+        // The measured EOHR profile stores local metres and radius in mm.
+        // Other grooms still use normalized arc length in w.
+        let measured = job.color_tint.w < 0.0;
+        let t = select(clamp(cv.w, 0.0, 1.0), f32(k) / f32(vps - 1u), measured);
         let rest = root + scale * (cv.x * t_tri + cv.y * b_tri + cv.z * n_tri);
-        let rad = max(mix(st.root_radius, st.tip_radius, pow(t, 1.25)) * rad_scale, 1.5e-5);
+        let rad = select(max(mix(st.root_radius, st.tip_radius, pow(t, 1.25)) * rad_scale, 1.5e-5),
+                         cv.w * 0.001 * scale, measured);
         cur_r[k] = rad;
         cur_t[k] = t;
 
-        if (k == 0u || !can_sway || snap) {
+        if (k == 0u || !can_sway || snap || (measured && stiff >= 1.0)) {
             cur_p[k] = rest;
             prev_pos[dst_base + k] = select(vec4<f32>(0.0, 0.0, 0.0, 1.0), vec4<f32>(root, 1.0), k == 0u);
         } else {
@@ -241,7 +251,16 @@ fn strand_sim_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
     for (var k = 0u; k < vps; k = k + 1u) {
         let p_a = cur_p[select(k - 1u, 0u, k == 0u)];
         let p_b = cur_p[min(k + 1u, vps - 1u)];
-        let td = p_b - p_a;
+        var td = p_b - p_a;
+        if (job.color_tint.w < 0.0) {
+            // HairStrandsTangent MainCS. Knot spacing is adaptive. Average
+            // unit segment directions so long chords do not turn the glint.
+            let a = cur_p[k] - p_a;
+            let b = p_b - cur_p[k];
+            let bisector = a * inverseSqrt(max(dot(a, a), 1e-16))
+                         + b * inverseSqrt(max(dot(b, b), 1e-16));
+            if (dot(bisector, bisector) > 1e-8) { td = bisector; }
+        }
         let tan = select(n_tri, normalize(td), dot(td, td) > 1e-10);
         var o: StrandLiveVert;
         o.pos_r = vec4<f32>(cur_p[k], cur_r[k]);
@@ -307,7 +326,7 @@ fn dom_strand_vertex(vi: u32, job_idx: u32, stride: u32) -> DomVertOut {
     let min_ndc_r = dom_u.params.w * 1.15;
     let world_ndc_r = lv.pos_r.w / max(dom_u.bounds.w, 0.5);
     let r_ndc = max(world_ndc_r, min_ndc_r);
-    let cov = clamp(world_ndc_r / max(r_ndc, 1e-6), 0.12, 1.0);
+    let cov = clamp(world_ndc_r / max(r_ndc, 1e-6), select(0.12, 0.0, job.color_tint.w < 0.0), 1.0);
 
     out.clip = vec4<f32>(clip_c.xy + perp * (side_s * r_ndc * clip_c.w), clip_c.z, clip_c.w);
     out.light_z = clamp(clip_c.z / max(clip_c.w, 1e-5), 0.0, 1.0);
@@ -366,7 +385,7 @@ struct StrandVertOut {
     @location(0) world_t: vec4<f32>,   // xyz = world pos, w = root_to_tip [0..1]
     @location(1) tan_edge: vec4<f32>,  // xyz = unit strand tangent, w = edge_x [-1..+1]
     @location(2) color_cov: vec4<f32>, // rgb = strand albedo, a = pixel AA coverage
-    @location(3) @interpolate(flat) smeta: vec4<u32>, // x = hero_slot, y = kind, z = clump_seed_mel, w = wet_u16
+    @location(3) @interpolate(flat) smeta: vec4<u32>, // slot, kind, clump_seed_mel or measured optics, wet_u16
 };
 
 const STRAND_ALPHA_R: f32 = -0.0908;
@@ -447,6 +466,30 @@ fn sdr_marschner(
 
 @vertex
 fn strand_draw_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ji: u32) -> StrandVertOut {
+    return strand_vertex(vi, ji, false);
+}
+
+@vertex
+fn strand_resolved_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ji: u32) -> StrandVertOut {
+    return strand_vertex(vi, ji, true);
+}
+
+@vertex
+fn strand_ordered_vs(@builtin(vertex_index) vi: u32, @location(0) section: u32) -> StrandVertOut {
+    let key = section & 0xffffffu;
+    let part = key & 3u;
+    // 15 segments per curve, in blocks of 4, 4, 4 and 3. Suppress
+    // the spare quad before reading a control on the following curve.
+    if (part == 3u && vi >= 18u) {
+        var empty: StrandVertOut;
+        empty.clip = vec4<f32>(2., 2., 0., 1.);
+        return empty;
+    }
+    let first = (key >> 2u) * 15u + part * 4u;
+    return strand_vertex(first * 6u + vi, section >> 24u, true);
+}
+
+fn strand_vertex(vi: u32, ji: u32, resolved: bool) -> StrandVertOut {
     let job = sd_jobs[ji];
     let vps = max(job.verts_per_strand, 2u);
     let segs = vps - 1u;
@@ -486,7 +529,9 @@ fn strand_draw_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ji: u
     let is_fine_facial = kind == 1u || kind == 2u || kind == 3u;
     let px_r_true = lv.pos_r.w * sd_u.screen.z / dist;
     let px_r_min = select(0.54, 0.40, is_fine_facial);
-    let px_r = max(px_r_true, px_r_min);
+    // Expand only the support by half a pixel for a unit box filter.
+    let measured = job.color_tint.w < 0.0;
+    let px_r = select(max(px_r_true, px_r_min), px_r_true + 0.5, measured);
     let r_world = px_r * dist / max(sd_u.screen.z, 1.0);
     let ratio = clamp(px_r_true / max(px_r, 1e-5), 0.0, 1.0);
     let cov = select(clamp(pow(ratio, 0.72), 0.32, 1.0), clamp(ratio, 0.06, 1.0), is_fine_facial);
@@ -504,11 +549,86 @@ fn strand_draw_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ji: u
     let col = clamp(base_col * root_grad * var_mul * hue_v * mix(1.0, 0.66, wet), vec3<f32>(0.016, 0.014, 0.012), vec3<f32>(0.94));
 
     out.clip = zstab_project(world, hframe.view_proj, look.view_proj_rel, hframe.cam_pos.xyz, false, 8u, 0u);
+    if (resolved) {
+        // The sky matrix retains the lens shift but omits this temporal sample.
+        // Apply only the XY difference to the camera-relative ray. Depth and
+        // the pre-resolve core retain the opaque pass's projection.
+        let delta = (skyu.vp - hframe.view_proj) * vec4<f32>(world - hframe.cam_pos.xyz, 0.0);
+        out.clip = vec4<f32>(out.clip.xy + delta.xy, out.clip.zw);
+    }
     out.world_t = vec4<f32>(world, t_along);
     out.tan_edge = vec4<f32>(tan, side_s);
-    out.color_cov = vec4<f32>(col, cov);
+    out.color_cov = vec4<f32>(col, select(cov, px_r_true, measured));
     out.smeta = vec4<u32>(job.hero_slot, kind, st.clump_seed_mel, u32(round(wet * 65535.0)));
+    if (measured) {
+        // M_hair_unified, Seed Variations 01/02 into Calculate Base
+        // Specular/Roughness. All regions inherit these defaults in the
+        // verified instance. Use the native groom's stable per-curve seed.
+        let a = fract((vec2<f32>(1.0, 2.0) + 32768.0 * seed_f) / 4093.0);
+        let b = fract(4093.0 * (a * a));
+        let variation = fract(4093.0 * (b * b));
+        let specular = mix(0.4, 0.6, variation.x);
+        let scene_wet = select(0.0, skyu.wet.x, sky_on(skyu.flags.x, SKY_WET));
+        let moisture = saturate(max(scene_wet, wet));
+        let roughness = mix(0.3, 0.5, variation.y) * sqrt(mix(1.0, 0.062 / 0.095, moisture));
+        out.smeta.z = pack2x16unorm(vec2<f32>(roughness, specular));
+        out.color_cov = vec4<f32>(saturate(base_col * mix(1.0, 0.66, moisture)), px_r_true);
+    }
     return out;
+}
+
+fn strand_hdr(rgb: vec3<f32>) -> vec3<f32> {
+    let hl = lk_luma(rgb);
+    let knee = max(skyu.bloom.x * 0.85, 1.4);
+    if (hl > knee) {
+        let soft_l = knee + (hl - knee) / (1.0 + (hl - knee) / max(knee * 0.55, 0.4));
+        return rgb * (soft_l / max(hl, 1e-4));
+    }
+    return rgb;
+}
+
+fn strand_measured_radiance(world: vec3<f32>, t: vec3<f32>, v: vec3<f32>,
+                            color: vec3<f32>, optics: vec2<f32>) -> vec3<f32> {
+    let r = optics.x;
+    let specular = optics.y;
+    let iv = hero_eval_iv(world);
+    let dist = length(hframe.cam_pos.xyz - world);
+    // ReflectionEnvironmentSH projects V into the plane normal to the
+    // fibre. At an end-on view any perpendicular basis is equivalent.
+    let axis = select(vec3<f32>(0., 1., 0.), vec3<f32>(1., 0., 0.), abs(t.y) > 0.95);
+    let perp = v - dot(t, v) * t;
+    let l_env = normalize(select(cross(t, axis), perp, dot(perp, perp) > 1e-8));
+
+    // M_hair_unified has unit transmission. The city's key already
+    // accounts for sun occlusion by geometry, clouds and interiors.
+    let visibility = hero_sun_vis_iv(world, l_env, dist, iv) * hero_strand_dom_vis(world);
+    var radiance = look.key.xyz * visibility
+        * collection_strand(t, v, look.key_dir.xyz, color, r, specular, 1.0, 0.0);
+    let rim = look.rim.xyz * (1.0 - hero_sm_enclosure_iv(world, iv));
+    if (any(rim > vec3<f32>(0.0))) {
+        radiance += rim * collection_strand(t, v, look.rim_dir.xyz, color, r, specular, 1.0, 0.0);
+    }
+    let cl = hero_light_cluster(world);
+    for (var k = 0u; k < cl.y; k++) {
+        let li = sky_lights[sky_clusters[cl.x + k]];
+        let delta = li.pos - world;
+        let d = max(length(delta), 1e-3);
+        let l = delta / d;
+        let e = hero_local_light_e(li, l, d);
+        if (e > 1e-4) {
+            radiance += li.color * e * collection_strand(t, v, l, color, r, specular, 1.0, 0.0);
+        }
+    }
+
+    // UE gathers directional radiance with area 0.2 and TT disabled.
+    // Earth supplies its occluded environment and SH/volume irradiance.
+    // Approximate the residual multiple scattering with native diffuse
+    // fill, excluding the energy already returned by the R/TRT lobes.
+    let irr = hero_indirect_irradiance_iv(world, l_env, dist, iv);
+    let env = hero_env_occluded(hero_surface_env_iv(world, l_env, r, iv, true), irr);
+    let response = saturate(HERO_PI * collection_strand(t, v, l_env, color, r, specular, 0.0, 0.2));
+    radiance += mix(irr * color / HERO_PI, env, response);
+    return hero_apply_fog_iv(world, strand_hdr(max(radiance, vec3<f32>(0.0))), iv);
 }
 
 fn strand_shade(in: StrandVertOut) -> vec4<f32> {
@@ -527,12 +647,24 @@ fn strand_shade(in: StrandVertOut) -> vec4<f32> {
     let tip_fade = 1.0 - smoothstep(0.84, 1.0, t_along);
     let root_fade = select(1.0, smoothstep(0.0, 0.10, t_along), kind == 1u || kind == 3u);
     let kind_alpha = select(select(0.94, 0.74, kind == 1u || kind == 3u), 0.84, kind == 2u);
-    let alpha = clamp(aa_edge * tip_fade * root_fade * in.color_cov.a * kind_alpha, 0.0, 1.0);
-    if (alpha < 0.04) {
+    var alpha = clamp(aa_edge * tip_fade * root_fade * in.color_cov.a * kind_alpha, 0.0, 1.0);
+    let measured = kind == 0u && h_strand_dom_u.params.z == 2.0 + f32(slot);
+    if (measured) {
+        // Integrate the measured shaft across the pixel. Its own knots
+        // already describe the taper, so no second tip fade or alpha floor.
+        let radius = in.color_cov.a;
+        let dx = edge_d * (radius + 0.5);
+        alpha = max(0.0, min(0.5, dx + radius) - max(-0.5, dx - radius));
+    }
+    if (alpha <= 0.0 || (!measured && alpha < 0.04)) {
         return vec4<f32>(0.0);
     }
 
     let v = normalize(hframe.cam_pos.xyz - world);
+    if (measured) {
+        let optics = unpack2x16unorm(in.smeta.z);
+        return vec4<f32>(strand_measured_radiance(world, tan, v, in.color_cov.rgb, optics), alpha);
+    }
     let side_raw = cross(v, tan);
     let side = select(vec3<f32>(1.0, 0.0, 0.0), normalize(side_raw), dot(side_raw, side_raw) > 1e-8);
     let n_cyl = normalize(cross(tan, side) * cyl_z + side * (edge_x * 0.68));
@@ -565,7 +697,7 @@ fn strand_shade(in: StrandVertOut) -> vec4<f32> {
     // Direct sun/key light attenuated by BOTH city shadow cascade AND 4-layer DOM volumetric hair self-shadow!
     let l_key = look.key_dir.xyz;
     let vis_city = hero_sun_vis(world, n_shade);
-    let vis_dom = hero_strand_dom_vis(world);
+    let vis_dom = select(hero_strand_dom_vis(world), 1.0, measured && look.key_dir.w <= 0.0);
     let vis_tot = vis_city * vis_dom;
     let e_key = look.key.xyz * mix(select(0.10, 0.06, is_facial), 1.0, vis_tot) * out_w;
 
@@ -632,22 +764,15 @@ fn strand_shade(in: StrandVertOut) -> vec4<f32> {
 
     let root_ao = mix(0.56, 1.0, smoothstep(0.0, 0.50, t_along)) * mix(0.70, 1.0, cyl_z);
     let dom_amb = mix(0.68, 1.0, vis_dom);
-    var rgb = (acc + (ind_diff + sky_spec + ind_spec) * dom_amb) * root_ao;
-
-    // Bloom-safe soft HDR knee
-    let hl = lk_luma(rgb);
-    let knee = max(skyu.bloom.x * 0.85, 1.4);
-    if (hl > knee) {
-        let soft_l = knee + (hl - knee) / (1.0 + (hl - knee) / max(knee * 0.55, 0.4));
-        rgb = rgb * (soft_l / max(hl, 1e-4));
-    }
+    let rgb = strand_hdr((acc + (ind_diff + sky_spec + ind_spec) * dom_amb) * root_ao);
     return vec4<f32>(hero_apply_fog(world, max(rgb, vec3<f32>(0.0))), alpha);
 }
 
 // Pass C1: Opaque core width (`alpha >= STRAND_CORE_CUT`) writing exact front-to-back hair depth!
 fn strand_core_eval(in: StrandVertOut) -> vec4<f32> {
     let r = strand_shade(in);
-    if (r.a < STRAND_CORE_CUT) {
+    let measured = in.smeta.y == 0u && h_strand_dom_u.params.z == 2.0 + f32(in.smeta.x);
+    if (r.a < select(STRAND_CORE_CUT, 0.99, measured)) {
         discard;
     }
     return vec4<f32>(r.rgb, 1.0);
@@ -662,6 +787,10 @@ fn strand_core_fs(in: StrandVertOut) -> @location(0) vec4<f32> {
 // drawn with hardware ALPHA_BLENDING AFTER `ssss_v_fs` (zero SSSS bleed over forehead hairlines!).
 fn strand_fringe_eval(in: StrandVertOut) -> vec4<f32> {
     let r = strand_shade(in);
+    if (in.smeta.y == 0u && h_strand_dom_u.params.z == 2.0 + f32(in.smeta.x)) {
+        if (r.a >= 0.99 || r.a <= 0.0) { discard; }
+        return r;
+    }
     if (r.a >= STRAND_CORE_CUT || r.a < 0.04) {
         discard;
     }

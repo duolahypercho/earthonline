@@ -300,6 +300,7 @@ fn assign(@builtin(global_invocation_id) gid: vec3<u32>) {
     // around the agent's bounding sphere).
     let r3 = vec3<f32>(s.r);
     // sf:NPC_HERO-
+    let hero_claimed = false;
     if ((views & 1u) != 0u && ag_in_camera(s) && !ag_occluded(s.c - r3, s.c + r3)) {
     // sf:end
     // sf:NPC_HERO+
@@ -326,6 +327,14 @@ fn assign(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (lod < 4u) {
             ag_records[i * AG_VIEWS] = ag_take(0u, m.meshes[lod], lod);
         }
+    }
+    // The camera may be assigned later, after HZB. Its budget cutoffs are
+    // already final. A crowd member in a rejected bin has no body to cast
+    // from, but keep off-camera and occluded casters and the live poses.
+    if ((views & 14u) != 0u && cls == AG_PERSON && m.pad.w == 0x31484f45u &&
+        !hero_claimed && (a.flags & AG_PLAYER) == 0u && ag_in_camera(s) &&
+        ag_bin(d) >= atomicLoad(&ag_hist[3u * AG_BINS + cls * 4u + 3u])) {
+        return;
     }
     // Sun shadow casters: a coarser tier per cascade (the role of the JS
     // caster policy: cascade 0 casts a car at LOD1 or coarser and a person at

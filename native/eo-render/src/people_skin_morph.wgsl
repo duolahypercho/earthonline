@@ -84,7 +84,7 @@ struct HeroMorphDelta {
 struct HeroInstance {
     pos_scale: vec4<f32>,
     rot: vec4<f32>,
-    // x = base_vertex in base_verts, y = vertex_count, z = dyn_vb_offset, w = ag_agent_index
+    // x = base_vertex in base_verts, y = vertex_count, z = dyn_vb_offset, w = wardrobe code (0 keeps authored colour)
     mesh_slice: vec4<u32>,
     // x = live_palette_slot (0..63 or HERO_NO_INDEX), y = joint_count, z = hd_head_layer, w = flags
     rig_info: vec4<u32>,
@@ -161,12 +161,28 @@ fn sm_unpack_unorm16x2(p: u32) -> vec2<f32> {
     return vec2<f32>(f32(p & 0xffffu), f32(p >> 16u)) / 65535.0;
 }
 
-fn sm_morph_weight(hero_slot: u32, shape: u32) -> f32 {
+fn sm_morph_weight_raw(hero_slot: u32, shape: u32) -> f32 {
     if (shape >= 67u) {
         return 0.0;
     }
     let v = hero_morph_weights[hero_slot * HERO_MORPH_WEIGHT_VECS + (shape >> 2u)];
     return v[shape & 3u];
+}
+
+// EOH2 keeps the existing 67 expression channels. A high-bit delta
+// measures either a joint solve of two controls or a half-strength
+// sample of one. Evaluate identically for current and previous poses.
+fn sm_morph_weight(hero_slot: u32, shape: u32) -> f32 {
+    if (shape < 0x8000u) {
+        return sm_morph_weight_raw(hero_slot, shape);
+    }
+    let a = (shape >> 8u) & 0x7fu;
+    let b = shape & 0xffu;
+    let wa = clamp(sm_morph_weight_raw(hero_slot, a), 0.0, 1.0);
+    if (a == b) {
+        return 4.0 * wa * (1.0 - wa);
+    }
+    return wa * clamp(sm_morph_weight_raw(hero_slot, b), 0.0, 1.0);
 }
 
 // Fetch a 3x4 affine skinning matrix (rows r0, r1, r2) from either the
@@ -289,7 +305,19 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
         // Non-micro-groom eyeball vertices pack linear signed 2D iris coords `(ix, iy) in [-2..+2]`
         // in `(attrs.y, attrs.z)` -> pass `attrs.z / 255.0` UNCLAMPED in `head_local_ao.w`!
         let is_eyeball_v = (role == 4u || role == 5u) && (vflags & HERO_VFLAG_MICRO_GROOM) == 0u;
-        cavity_ao = select(clamp(f32(attrs.z) / 255.0, 0.15, 1.0), f32(attrs.z) / 255.0, is_eyeball_v);
+        // A calibrated portrait measures the complete range of visibility.
+        // A closed recess can block the entire specular environment.
+        let measured = attrs.w == 0x11u && (attrs.x == 154u || attrs.x == 157u || attrs.x == 158u);
+        let visibility = f32(attrs.z) / 255.0;
+        cavity_ao = select(max(visibility, 0.15), visibility, is_eyeball_v || measured);
+        // HD_HEAD (bit 0) and EYES (bit 3) select optical shading for
+        // authored globes. The fallback draws their crowd UVs as opaque
+        // atlas surfaces. Its AO must not come from a signed iris ordinate.
+        let source_globe = (attrs.w == 0x54u || attrs.w == 0x55u) && (attrs.x == 152u || attrs.x == 156u);
+        if (source_globe && (dispatch_info.baked.w & 9u) != 9u) {
+            vflags = 0u;
+            cavity_ao = 1.0;
+        }
         // Procedural 3D micro-groom strands (`HERO_VFLAG_MICRO_GROOM`: 3D flyaways, eyebrows, eyelashes)
         // pass their `groom_kind` (`attrs.x`: 1=flyaway, 2=eyebrow, 3=eyelash) in `world_thick.w = 2.0 + kind`.
         if ((vflags & HERO_VFLAG_MICRO_GROOM) != 0u) {
@@ -426,7 +454,9 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
     o.world_thick = vec4<f32>(world, thickness);
     o.normal_root = vec4<f32>(wn, root_to_tip);
     o.tangent_sign = vec4<f32>(wt, tan_sign);
-    o.head_local_ao = vec4<f32>(head_local, cavity_ao);
+    // Keep patterns anchored to the same rest coordinates as the crowd.
+    let dyed = role == HERO_ROLE_CLOTH && inst.mesh_slice.w != 0u;
+    o.head_local_ao = vec4<f32>(select(head_local, bind_pos, dyed), cavity_ao);
     o.uv = uv;
     o.packed_tag = packed_tag;
     o.hero_aux = hero_aux;

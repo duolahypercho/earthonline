@@ -130,7 +130,7 @@ fn hv_unpack_unorm8x4(p: u32) -> vec4<f32> {
     return vec4<f32>(hv_unpack_u8x4(p)) / 255.0;
 }
 
-fn hv_prev_morph_weight(morph_slot: u32, shape: u32) -> f32 {
+fn hv_prev_morph_weight_raw(morph_slot: u32, shape: u32) -> f32 {
     if (shape >= 67u) {
         return 0.0;
     }
@@ -139,6 +139,22 @@ fn hv_prev_morph_weight(morph_slot: u32, shape: u32) -> f32 {
         return 0.0;
     }
     return prev_morph_weights[idx][shape & 3u];
+}
+
+// EOH2 keeps the existing 67 expression channels. A high-bit delta
+// measures either a joint solve of two controls or a half-strength
+// sample of one. Evaluate identically for current and previous poses.
+fn hv_prev_morph_weight(morph_slot: u32, shape: u32) -> f32 {
+    if (shape < 0x8000u) {
+        return hv_prev_morph_weight_raw(morph_slot, shape);
+    }
+    let a = (shape >> 8u) & 0x7fu;
+    let b = shape & 0xffu;
+    let wa = clamp(hv_prev_morph_weight_raw(morph_slot, a), 0.0, 1.0);
+    if (a == b) {
+        return 4.0 * wa * (1.0 - wa);
+    }
+    return wa * clamp(hv_prev_morph_weight_raw(morph_slot, b), 0.0, 1.0);
 }
 
 fn hv_prev_joint_rows(live_slot: u32, joint: u32, job: HeroJob, use_live: bool) -> mat3x4<f32> {

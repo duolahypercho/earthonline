@@ -132,7 +132,7 @@ const HERO_CLUSTER_CAP: u32 = 32u;
 // Deep Opacity Map uniform (96 bytes, shared with `people_strands.rs`).
 struct HeroStrandDomUniform {
     light_vp: mat4x4<f32>,
-    // x = depth_span_m (light far - near), y = sigma_hair, z = active (1/0), w = texel_size
+    // x = depth_span_m (light far - near), y = sigma_hair, z = inactive (0), active (1), measured scalp (2 + compact slot), w = texel_size
     params: vec4<f32>,
     // xyz = cluster center, w = cluster radius
     bounds: vec4<f32>,
@@ -175,6 +175,7 @@ struct HeroStrandDomUniform {
 @group(1) @binding(16) var<storage, read> lx_probe_table: array<vec4<f32>>;
 @group(1) @binding(17) var lx_light_shadow_atlas: texture_depth_2d_array;
 @group(1) @binding(18) var<storage, read> lx_light_shadow_table: array<vec4<f32>>;
+@group(1) @binding(20) var lk_atmo_view: texture_2d<f32>;
 @group(1) @binding(23) var lk_cloud_refl: texture_2d<f32>;
 @group(1) @binding(25) var<storage, read> lx_interiors: array<InteriorVolume>;
 
@@ -295,7 +296,8 @@ fn hero_probe_sh(n: vec3<f32>) -> vec3<f32> {
 
 // Evaluate the 4-layer 256x256 Deep Opacity Map (`--strand-hair`) volumetric hair transmittance at `world`.
 fn hero_strand_dom_vis(world: vec3<f32>) -> f32 {
-    if (!HF_STRAND_HAIR || h_strand_dom_u.params.z < 0.5) {
+    if (!HF_STRAND_HAIR || h_strand_dom_u.params.z < 0.5 ||
+        (h_strand_dom_u.params.z >= 2.0 && look.key_dir.w <= 0.0)) {
         return 1.0;
     }
     let clip = h_strand_dom_u.light_vp * vec4<f32>(world, 1.0);
@@ -588,6 +590,11 @@ fn hero_pg_sample_interior(
 }
 
 fn hero_sun_vis_iv(world: vec3<f32>, ng: vec3<f32>, dist: f32, iv: IvEval) -> f32 {
+    return hero_key_vis_iv(world, ng, dist, iv, 1.0);
+}
+
+// Apply a subject's visibility before the shared strength, cloud and interior terms.
+fn hero_key_vis_iv(world: vec3<f32>, ng: vec3<f32>, dist: f32, iv: IvEval, inset_limit: f32) -> f32 {
     var seal_sun = 0.0;
     var use_iv = false;
     if (SF_INTERIOR_VOLUMES && iv_enabled()) {
@@ -609,7 +616,7 @@ fn hero_sun_vis_iv(world: vec3<f32>, ng: vec3<f32>, dist: f32, iv: IvEval) -> f3
     } else if (vd > look.cascade_split.x) {
         c = 1;
     }
-    var s = hero_shadow_cascade_dist(c, world, ng, dist);
+    let s = min(inset_limit, hero_shadow_cascade_dist(c, world, ng, dist));
     // Cloud deck shadow transmittance matching sky_light_core.wgsl
     var cloud_t = 1.0;
     if (sky_on(skyu.flags.x, SKY_CLOUD_SHADOWS) && look.key_dir.y > 0.02) {
@@ -669,18 +676,19 @@ fn hero_charlie_d(nh: f32, rough: f32) -> f32 {
 }
 
 // Environment specular reflection along `r` at `rough` (sky + cloud dome + night urban cityglow).
-fn hero_env_radiance(r: vec3<f32>, rough: f32) -> vec3<f32> {
+fn hero_env_radiance(r: vec3<f32>, rough: f32, physical: bool) -> vec3<f32> {
     let dome = lk_js_dome(r);
     let sh_rad = hero_sh(r) / HERO_PI;
     var env = mix(dome, sh_rad, clamp(rough * rough, 0.0, 1.0));
     // Volumetric cloud dome reflection when bound (>1x1)
     let cdims = textureDimensions(lk_cloud_refl);
+    var cloud = vec4<f32>(0.0);
     if (cdims.x > 1u && r.y > -0.05) {
         let du = normalize(vec3<f32>(r.x, max(r.y, 0.004), r.z));
         let p = du.xz / max(abs(du.x) + abs(du.y) + abs(du.z), 1e-5);
         let cuv = vec2<f32>(p.x + p.y, p.x - p.y) * 0.5 + 0.5;
-        let cl = textureSampleLevel(lk_cloud_refl, lk_ao_samp, cuv, rough * 4.0);
-        env = mix(env, cl.rgb, cl.a * smoothstep(-0.02, 0.08, r.y) * 0.85);
+        cloud = textureSampleLevel(lk_cloud_refl, lk_ao_samp, cuv, rough * 4.0);
+        env = mix(env, cloud.rgb, cloud.a * smoothstep(-0.02, 0.08, r.y) * 0.85);
     }
     // Urban horizon / ground bounce + subtle night skyglow reflection floor (prevents dead black night hair/eyes)
     let below = smoothstep(0.06, -0.18, r.y);
@@ -690,7 +698,20 @@ fn hero_env_radiance(r: vec3<f32>, rough: f32) -> vec3<f32> {
     env = max(env, night_glow);
     env = mix(env, max(look.hemi_ground.xyz * 0.48, sh_rad), below * 0.70);
     let env_i = max(look.ambient.w, 0.34);
-    return max(env * env_i, vec3<f32>(0.0));
+    var reflected = env * env_i;
+    // The collection uses the same atmosphere table and radiometric
+    // scale as look_light::lk_phys_sky. The painted rig's intensity
+    // must not rescale the sky. Below the horizon receive the ground.
+    let daylight = lk_phys();
+    if (physical && daylight > 0.0 && textureDimensions(lk_atmo_view).x > 1u) {
+        let up = normalize(vec3<f32>(r.x, max(r.y, 0.0) + 1e-4, r.z));
+        let uv = at_view_uv(up, skyu.atmo.xyz);
+        let sky = at_spectral(textureSampleLevel(lk_atmo_view, lk_ao_samp, uv, 0.0).rgb * skyu.atmo4.rgb, 1.0);
+        let sharp = smoothstep(-0.03, 0.02, r.y) * (1.0 - saturate(rough * rough));
+        let radiance = mix(sh_rad, mix(sky, cloud.rgb, cloud.a), sharp);
+        reflected = mix(reflected, radiance, daylight);
+    }
+    return max(reflected, vec3<f32>(0.0));
 }
 
 // The sky a hero's skin, hair and cloth reflect is no brighter than the light that reaches them:
@@ -708,7 +729,7 @@ fn hero_env_occluded(env: vec3<f32>, irr: vec3<f32>) -> vec3<f32> {
 // World-aware environment reflection unified with `look_light.wgsl` across all registered
 // `InteriorVolume`s (parallax-corrected local cubemap probes + `iv_env_fallback`), keeping the
 // legacy Bay Market gradient strictly behind `--no-interior-volumes`.
-fn hero_env_radiance_at_iv(world: vec3<f32>, r: vec3<f32>, rough: f32, iv: IvEval) -> vec3<f32> {
+fn hero_surface_env_iv(world: vec3<f32>, r: vec3<f32>, rough: f32, iv: IvEval, physical: bool) -> vec3<f32> {
     if (SF_INTERIOR_VOLUMES && iv_enabled()) {
         if (iv.seal_sky > 0.001 || (iv.weight > 0.05 && (iv.flags & IV_PARALLAX_PROBE) != 0u)) {
             var iv_base = iv.ambient_floor.w;
@@ -727,11 +748,11 @@ fn hero_env_radiance_at_iv(world: vec3<f32>, r: vec3<f32>, rough: f32, iv: IvEva
             if (spec_w >= 0.999) {
                 return max(iv_env, vec3<f32>(0.0));
             }
-            return max(mix(hero_env_radiance(r, rough), iv_env, spec_w), vec3<f32>(0.0));
+            return max(mix(hero_env_radiance(r, rough, physical), iv_env, spec_w), vec3<f32>(0.0));
         }
-        return max(hero_env_radiance(r, rough), vec3<f32>(0.0));
+        return hero_env_radiance(r, rough, physical);
     }
-    var env = hero_env_radiance(r, rough);
+    var env = hero_env_radiance(r, rough, physical);
     let sm_enc = hero_legacy_sm_enclosure(world);
     if (sm_enc > 0.001) {
         let env_i = look.ambient.w * max(look.env_class.x, 0.45);
@@ -740,6 +761,10 @@ fn hero_env_radiance_at_iv(world: vec3<f32>, r: vec3<f32>, rough: f32, iv: IvEva
         env = mix(env, hero_sm_env_rad(r, sm_base), sm_enc);
     }
     return max(env, vec3<f32>(0.0));
+}
+
+fn hero_env_radiance_at_iv(world: vec3<f32>, r: vec3<f32>, rough: f32, iv: IvEval) -> vec3<f32> {
+    return hero_surface_env_iv(world, r, rough, iv, false);
 }
 
 fn hero_env_radiance_at(world: vec3<f32>, r: vec3<f32>, rough: f32) -> vec3<f32> {

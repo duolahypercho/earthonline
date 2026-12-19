@@ -4,6 +4,17 @@ Independently authored Earth Online renderer code uses the
 [Apache License 2.0](../../LICENSES/Apache-2.0.txt) and the
 [project notice](../../NOTICE). Other third-party code retains its own terms.
 
+## MetaHuman materials
+
+The [collection shader](src/people_hero_collection.wgsl) and the material
+adaptations listed in the [source inventory](../../THIRD_PARTY_NOTICES.md#metahuman-collection-materials)
+contain Modified Code from Unreal Engine 5.9.0-release, revision
+`3eff67728f3af055923319b71972e86b39cc77bd`. Copyright Epic Games, Inc.
+All Rights Reserved. Recipients may use that code only as Licensed Technology
+under the [Unreal Engine EULA](../eo-agents/LICENSES/UnrealEngine-5.9.txt)
+dated December 10, 2026. Keep the agreement with source distributions.
+The optional character files retain their own source terms.
+
 ## Rigid vegetation assembly
 
 The [assembly source directory](src/rigid_vegetation/assembly/) contains

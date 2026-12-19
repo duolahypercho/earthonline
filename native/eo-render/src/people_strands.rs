@@ -6,7 +6,7 @@
 //!    the live morphed+skinned LOD0 `hero_out` triangle (`dna_face_skin`) + barycentrics,
 //!    integrates damped spring inertia & SF breeze sway with teleport-snap & skull-sphere
 //!    collision protection.
-//! 2. **Deep Opacity Map (`256x256`, 4 transmittance slabs):** Soft volumetric hair-on-hair
+//! 2. **Deep Opacity Map (`384x384`, 4 transmittance slabs):** Soft volumetric hair-on-hair
 //!    and hair-on-forehead self-shadowing from the key/sun direction.
 //! 3. **Camera-Facing Tapered Micro-Ribbon Draw (`strand_core` + `strand_fringe`):**
 //!    Minimum `>= 1.15 px` AA width with sub-pixel coverage compensation, distance-based
@@ -24,6 +24,8 @@ use anyhow::{Result, bail};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use std::sync::Mutex;
+
+mod order;
 
 pub const STRAND_MAX_JOBS: usize = 256;
 pub const STRAND_SIM_VERT_CAP: u32 = 1_835_008; // ~183k live strands @ 10 verts (84 MiB live+prev only when ON; +0 B on medium)
@@ -258,9 +260,23 @@ struct StrandDrawUniform {
     screen: [f32; 4],
 }
 
+const LIVE_BYTES: u64 = STRAND_SIM_VERT_CAP as u64 * 32;
+const HISTORY_BYTES: u64 = STRAND_SIM_VERT_CAP as u64 * 16;
+const JOB_BYTES: u64 = (STRAND_MAX_JOBS * std::mem::size_of::<StrandJobGpu>()) as u64;
+
+fn strand_resource_bytes(roots: u64, controls: u64) -> u64 {
+    let uniforms = std::mem::size_of::<StrandSimUniform>()
+        + std::mem::size_of::<HeroStrandDomUniform>()
+        + std::mem::size_of::<StrandDrawUniform>();
+    // One single-sample Depth32Float and one Rgba16Float, both without mips.
+    let dom = u64::from(STRAND_DOM_SIZE).pow(2) * (4 + 8);
+    LIVE_BYTES + HISTORY_BYTES + JOB_BYTES + uniforms as u64 + dom + roots + controls
+}
+
 #[derive(Clone, Copy, Debug)]
 struct GroomMeta {
     kind: u32,
+    measured: bool,
     strand_offset: u32,
     strand_count: u32,
     vert_offset: u32,
@@ -270,12 +286,46 @@ struct GroomMeta {
 
 #[derive(Clone, Copy, Debug)]
 struct ActiveDraw {
+    measured: bool,
+    ordered: bool,
     job_idx: u32,
     hero_slot: u32,
     active_strands: u32,
     vert_count: u32,
     dom_vert_count: u32,
     casts_dom: bool,
+}
+
+pub(super) fn supported(limits: wgpu::Limits) -> bool {
+    LIVE_BYTES <= limits.max_buffer_size && LIVE_BYTES <= u64::from(limits.max_storage_buffer_binding_size)
+        && limits.max_storage_buffers_per_shader_stage >= 8
+}
+
+/// Morph and strand jobs use the compact slot, while rig_info.x retains
+/// the original palette index. Drop jobs for rejected and invisible heroes.
+pub(super) fn compact_jobs(input: &[HeroStrandInstance], slots: &[Option<u32>]) -> Vec<HeroStrandInstance> {
+    input.iter().filter_map(|job| {
+        let hero_slot = (*slots.get(job.hero_slot as usize)?)?;
+        Some(HeroStrandInstance { hero_slot, ..*job })
+    }).collect()
+}
+
+fn all_fit(demands: &[(u32, u32, u32)]) -> bool {
+    let mut left = u64::from(STRAND_SIM_VERT_CAP);
+    for &(_, n, knots) in demands {
+        let Some(next) = left.checked_sub(u64::from(n) * u64::from(knots)) else { return false };
+        left = next;
+    }
+    true
+}
+
+fn nearest_scalp(jobs: &[HeroStrandInstance], catalog: &[GroomMeta], heads: &[Option<Vec3>], eye: Vec3) -> Option<usize> {
+    jobs.iter().enumerate().filter_map(|(i, job)| {
+        let g = catalog.get(job.groom_id as usize)?;
+        let head = (*heads.get(job.hero_slot as usize)?)?;
+        let distance = eye.distance_squared(head);
+        (g.measured && g.strand_count > 0 && distance < 16.).then_some((i, distance))
+    }).min_by(|a,b| a.1.total_cmp(&b.1)).map(|(i,_)| i)
 }
 
 fn preprocess_ifdef(src: &str, key: &str) -> String {
@@ -304,16 +354,21 @@ pub fn sim_shader_source() -> String {
     preprocess_ifdef(crate::wgsl!("people_hero_strands.wgsl"), "sim")
 }
 
+pub fn order_shader_source() -> String {
+    crate::wgsl!("people_strands/order.wgsl").to_string()
+}
+
 pub fn dom_shader_source() -> String {
     preprocess_ifdef(crate::wgsl!("people_hero_strands.wgsl"), "dom")
 }
 
 pub fn draw_shader_source(features: HeroPeopleFeatures, debug_ids: bool) -> String {
     let header = format!(
-        "{}\n{}\n{}\n{}\n",
+        "{}\n{}\n{}\n{}\n{}\n",
         crate::look::look_common_source(),
         features.wgsl_consts(),
         crate::wgsl!("people_hero_common.wgsl"),
+        crate::wgsl!("people_hero_collection.wgsl"),
         crate::people_hero::hero_ambient_source(),
     );
     let body = preprocess_ifdef(crate::wgsl!("people_hero_strands.wgsl"), "draw");
@@ -328,8 +383,8 @@ pub fn draw_shader_source(features: HeroPeopleFeatures, debug_ids: bool) -> Stri
 }
 
 struct CatalogBuffers {
-    _strands: wgpu::Buffer,
-    _control_verts: wgpu::Buffer,
+    strands: wgpu::Buffer,
+    control_verts: wgpu::Buffer,
     grooms: Vec<GroomMeta>,
     sim_bg: wgpu::BindGroup,
     draw_bg: wgpu::BindGroup,
@@ -353,6 +408,8 @@ pub struct PeopleStrandsGpu {
     draw_bgl: wgpu::BindGroupLayout,
     core_pipe: wgpu::RenderPipeline,
     fringe_pipe: wgpu::RenderPipeline,
+    resolved_pipe: Option<wgpu::RenderPipeline>,
+    ordered: Option<(order::Order, wgpu::RenderPipeline)>,
     core_ids_pipe: Option<wgpu::RenderPipeline>,
     fringe_ids_pipe: Option<wgpu::RenderPipeline>,
 
@@ -374,7 +431,6 @@ pub struct PeopleStrandsGpu {
 
     catalog: Mutex<CatalogBuffers>,
     state: Mutex<FrameState>,
-    pub bytes: u64,
 }
 
 impl PeopleStrandsGpu {
@@ -390,6 +446,7 @@ impl PeopleStrandsGpu {
         hero_instances_buf: &wgpu::Buffer,
         sample_count: u32,
         debug_ids: bool,
+        measured_scalp: bool,
     ) -> Self {
         let cs = wgpu::ShaderStages::COMPUTE;
         let vs = wgpu::ShaderStages::VERTEX;
@@ -421,21 +478,19 @@ impl PeopleStrandsGpu {
         });
         let jobs_buf = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("hero-strands-jobs"),
-            size: (STRAND_MAX_JOBS * std::mem::size_of::<StrandJobGpu>()) as u64,
+            size: JOB_BYTES,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let live_bytes = STRAND_SIM_VERT_CAP as u64 * 32;
         let live_verts_buf = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("hero-strands-live"),
-            size: live_bytes,
+            size: LIVE_BYTES,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
-        let prev_bytes = STRAND_SIM_VERT_CAP as u64 * 16;
         let prev_pos_buf = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("hero-strands-prev"),
-            size: prev_bytes,
+            size: HISTORY_BYTES,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -605,15 +660,28 @@ impl PeopleStrandsGpu {
             bind_group_layouts: &[Some(hero_bgl), Some(look_bgl), Some(&draw_bgl)],
             immediate_size: 0,
         });
-        let make_draw_pipe = |label: &str, fs: &str, blend: Option<wgpu::BlendState>, depth_write: bool, cmp: wgpu::CompareFunction, ids: bool| {
-            let mut targets = vec![Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend, write_mask: wgpu::ColorWrites::ALL })];
+        let sections = [Some(wgpu::VertexBufferLayout {
+            array_stride: 4,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![0 => Uint32],
+        })];
+        let make_draw_pipe = |label: &str, fs: &str, blend: Option<wgpu::BlendState>, depth_write: bool, cmp: wgpu::CompareFunction, ids: bool, resolved: bool, ordered: bool| {
+            // After resolve alpha stores camera distance. Blended hair
+            // affects radiance only, never the focus metadata.
+            let write_mask = if resolved { wgpu::ColorWrites::COLOR } else { wgpu::ColorWrites::ALL };
+            let mut targets = vec![Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend, write_mask })];
             if ids {
                 targets.push(Some(wgpu::ColorTargetState { format: IDS_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL }));
             }
             d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&draw_layout),
-                vertex: wgpu::VertexState { module: &draw_mod, entry_point: Some("strand_draw_vs"), compilation_options: Default::default(), buffers: &[] },
+                vertex: wgpu::VertexState {
+                    module: &draw_mod,
+                    entry_point: Some(if ordered { "strand_ordered_vs" } else if resolved { "strand_resolved_vs" } else { "strand_draw_vs" }),
+                    compilation_options: Default::default(),
+                    buffers: if ordered { &sections } else { &[] },
+                },
                 primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH_FORMAT,
@@ -628,10 +696,17 @@ impl PeopleStrandsGpu {
                 cache: None,
             })
         };
-        let core_pipe = make_draw_pipe("hero-strands-core", "strand_core_fs", None, true, wgpu::CompareFunction::Greater, false);
-        let fringe_pipe = make_draw_pipe("hero-strands-fringe", "strand_fringe_fs", Some(wgpu::BlendState::ALPHA_BLENDING), false, wgpu::CompareFunction::GreaterEqual, false);
-        let core_ids_pipe = debug_ids.then(|| make_draw_pipe("hero-strands-core-ids", "strand_core_fs_ids", None, true, wgpu::CompareFunction::Greater, true));
-        let fringe_ids_pipe = debug_ids.then(|| make_draw_pipe("hero-strands-fringe-ids", "strand_fringe_fs_ids", Some(wgpu::BlendState::ALPHA_BLENDING), false, wgpu::CompareFunction::GreaterEqual, true));
+        let core_pipe = make_draw_pipe("hero-strands-core", "strand_core_fs", None, true, wgpu::CompareFunction::Greater, false, false, false);
+        let fringe_pipe = make_draw_pipe("hero-strands-fringe", "strand_fringe_fs", Some(wgpu::BlendState::ALPHA_BLENDING), false, wgpu::CompareFunction::GreaterEqual, false, false, false);
+        let core_ids_pipe = debug_ids.then(|| make_draw_pipe("hero-strands-core-ids", "strand_core_fs_ids", None, true, wgpu::CompareFunction::Greater, true, false, false));
+        let fringe_ids_pipe = debug_ids.then(|| make_draw_pipe("hero-strands-fringe-ids", "strand_fringe_fs_ids", Some(wgpu::BlendState::ALPHA_BLENDING), false, wgpu::CompareFunction::GreaterEqual, true, false, false));
+        let measured = |label: &str, ordered| make_draw_pipe(label, "strand_fringe_fs", Some(wgpu::BlendState::ALPHA_BLENDING),
+            false, wgpu::CompareFunction::GreaterEqual, false, true, ordered);
+        let resolved_pipe = measured_scalp.then(|| measured("hero-strands-resolved", false));
+        let ordered = (measured_scalp && features.strand_depth_order).then(|| {
+            let pipe = measured("hero-strands-ordered", true);
+            (order::Order::new(d, &live_verts_buf), pipe)
+        });
 
         let empty_cat = Self::build_catalog_buffers(
             d,
@@ -648,8 +723,6 @@ impl PeopleStrandsGpu {
             &draw_u_buf,
             &[],
         );
-        let dom_bytes = (STRAND_DOM_SIZE as u64).pow(2) * (4 + 8);
-        let bytes = live_bytes + prev_bytes + dom_bytes + (STRAND_MAX_JOBS * 64) as u64;
 
         Self {
             sim_bgl,
@@ -661,6 +734,8 @@ impl PeopleStrandsGpu {
             draw_bgl,
             core_pipe,
             fringe_pipe,
+            resolved_pipe,
+            ordered,
             core_ids_pipe,
             fringe_ids_pipe,
             sim_u_buf,
@@ -678,7 +753,6 @@ impl PeopleStrandsGpu {
             hero_instances_buf: hero_instances_buf.clone(),
             catalog: Mutex::new(empty_cat),
             state: Mutex::new(FrameState { total_strands: 0, active_draws: Vec::new(), dom_active: false, frame_index: 0, last_cam: None }),
-            bytes,
         }
     }
 
@@ -716,10 +790,14 @@ impl PeopleStrandsGpu {
             for &cv in &g.control_verts[..s_cnt * vps as usize] {
                 all_verts.push(pack_f16x4(cv));
             }
+            let measured = g.kind == STRAND_KIND_SCALP && g.flags & 2 != 0;
+            // Never replace an entire scalp with a truncated catalog entry.
+            let complete = !measured || (s_cnt == g.strands.len() && vps == 16);
             meta.push(GroomMeta {
                 kind: g.kind,
+                measured,
                 strand_offset: s_off,
-                strand_count: s_cnt as u32,
+                strand_count: if complete { s_cnt as u32 } else { 0 },
                 vert_offset: v_off,
                 verts_per_strand: vps,
                 default_color_lin: g.default_color_lin,
@@ -772,7 +850,7 @@ impl PeopleStrandsGpu {
                 wgpu::BindGroupEntry { binding: 3, resource: draw_u_buf.as_entire_binding() },
             ],
         });
-        CatalogBuffers { _strands: strands_buf, _control_verts: verts_buf, grooms: meta, sim_bg, draw_bg }
+        CatalogBuffers { strands: strands_buf, control_verts: verts_buf, grooms: meta, sim_bg, draw_bg }
     }
 
     /// Replace the uploaded `.eohair` strand groom catalog.
@@ -805,6 +883,21 @@ impl PeopleStrandsGpu {
         self.catalog.lock().unwrap().grooms.len()
     }
 
+    /// Logical GPU bytes owned by strands, including the current catalog
+    /// or its empty stand-ins. Excludes shared skinning inputs, CPU copies,
+    /// transient uploads and driver allocation overhead.
+    pub fn bytes(&self) -> u64 {
+        let cat = self.catalog.lock().unwrap();
+        strand_resource_bytes(cat.strands.size(), cat.control_verts.size())
+            + self.ordered.as_ref().map_or(0, |(order, _)| order.bytes())
+    }
+
+    /// Measured sections scheduled for the resolved fringe in the current frame.
+    pub fn ordered_sections(&self) -> u32 {
+        self.state.lock().unwrap().active_draws.iter()
+            .filter(|d| d.ordered).map(|d| d.active_strands * order::SECTIONS).sum()
+    }
+
     pub fn has_active_strands(&self) -> bool {
         self.state.lock().unwrap().total_strands > 0
     }
@@ -828,6 +921,7 @@ impl PeopleStrandsGpu {
         hero_instances: &[HeroInstanceData],
         hero_dst_bases: &[u32],
         strand_instances: &[HeroStrandInstance],
+        heads: &[Option<Vec3>],
     ) {
         let cat = self.catalog.lock().unwrap();
         let mut st = self.state.lock().unwrap();
@@ -856,7 +950,8 @@ impl PeopleStrandsGpu {
         }
         let mut pending: Vec<PendingJob> = Vec::with_capacity(strand_instances.len().min(STRAND_MAX_JOBS));
         let mut demands: Vec<(u32, u32, u32)> = Vec::with_capacity(strand_instances.len().min(STRAND_MAX_JOBS));
-        for &si in strand_instances {
+        let selected = nearest_scalp(strand_instances, &cat.grooms, heads, cam.eye);
+        for (index, &si) in strand_instances.iter().enumerate() {
             if pending.len() >= STRAND_MAX_JOBS {
                 break;
             }
@@ -867,11 +962,15 @@ impl PeopleStrandsGpu {
             }
             let inst = hero_instances[slot];
             let g = cat.grooms[gid];
-            if g.strand_count == 0 {
+            if g.strand_count == 0 || (g.measured && selected != Some(index)) {
                 continue;
             }
             let scale = inst.pos_scale[3].max(0.25);
-            let head_pos = Vec3::from_slice(&inst.pos_scale[0..3]) + Vec3::new(0.0, 1.58 * scale, 0.0);
+            let head_pos = if g.measured {
+                heads[slot].unwrap() // validated by nearest_scalp
+            } else {
+                Vec3::from_slice(&inst.pos_scale[0..3]) + Vec3::new(0.0, 1.58 * scale, 0.0)
+            };
             let dist_m = head_pos.distance(cam.eye);
             let keep = strand_keep_ratio(dist_m, g.kind);
             if keep <= 0.0 {
@@ -892,7 +991,17 @@ impl PeopleStrandsGpu {
 
         // Pass 2: fair-share vertex allocation (100% pass-through when total <= STRAND_SIM_VERT_CAP;
         // proportional scalp scaling + full facial reservation when 12–16+ heroes crowd close-up!).
+        // The optional measured scalp consumes only spare capacity. Do not
+        // thin existing subjects or hide the proxy if the full job cannot fit.
+        let measured = pending.iter().position(|pj| pj.g.measured);
+        if let Some(i) = measured {
+            if !all_fit(&demands) {
+                pending.remove(i);
+                demands.remove(i);
+            }
+        }
         let allocs = allocate_fair_strand_budgets(&demands, STRAND_SIM_VERT_CAP);
+        let mut scalp_slot = None;
 
         let mut jobs: Vec<StrandJobGpu> = Vec::with_capacity(pending.len());
         let mut dst_vert_cursor = 0u32;
@@ -909,11 +1018,17 @@ impl PeopleStrandsGpu {
             let inst = hero_instances[pj.slot];
             let eff_keep = pj.keep * (active as f32 / pj.desired.max(1) as f32);
             let rad_lod_scale = (1.0 / eff_keep.clamp(0.16, 1.0).sqrt()).min(2.2);
-            let tint = if pj.si.color_tint[3] > 0.01 {
+            let mut tint = if pj.si.color_tint[3] > 0.01 {
                 [pj.si.color_tint[0], pj.si.color_tint[1], pj.si.color_tint[2], pj.si.color_tint[3]]
             } else {
                 [pj.g.default_color_lin[0], pj.g.default_color_lin[1], pj.g.default_color_lin[2], 1.0]
             };
+            if pj.g.measured {
+                // Negative alpha is GPU-only. The ECS tint remains in [0,1].
+                // It marks mm radius in each control point's fourth component.
+                tint[3] = -1.;
+                scalp_slot = Some(pj.slot);
+            }
             let job_idx = jobs.len() as u32;
             jobs.push(StrandJobGpu {
                 hero_slot: pj.si.hero_slot,
@@ -927,6 +1042,13 @@ impl PeopleStrandsGpu {
                 params: [pj.g.kind as f32, rad_lod_scale, inst.hair_dynamics[3], pj.dist_m],
                 color_tint: tint,
             });
+            // nearest_scalp selects at most one measured job. Its order
+            // stream is local to that job, including when other grooms
+            // precede it in the compacted list.
+            let ordered = pj.g.measured && pj.g.verts_per_strand == order::KNOTS && self.ordered.is_some();
+            if ordered && let Some((order, _)) = &self.ordered {
+                order.prepare(q, job_idx, &jobs[job_idx as usize], pj.head_pos, pj.scale, cam.forward());
+            }
             dst_vert_cursor += active * pj.g.verts_per_strand;
             st.total_strands += active;
 
@@ -939,6 +1061,8 @@ impl PeopleStrandsGpu {
             }
             let segs = pj.g.verts_per_strand - 1;
             st.active_draws.push(ActiveDraw {
+                measured: pj.g.measured,
+                ordered,
                 job_idx,
                 hero_slot: pj.si.hero_slot,
                 active_strands: active,
@@ -989,7 +1113,9 @@ impl PeopleStrandsGpu {
             );
             let dom_u = HeroStrandDomUniform {
                 light_vp: light_vp.to_cols_array_2d(),
-                params: [span, 1.35, 1.0, 2.0 / STRAND_DOM_SIZE as f32],
+                // z = 0 disabled, 1 ordinary, 2+slot measured. Only this
+                // accepted compact slot may suppress its scalp proxies.
+                params: [span, 1.35, scalp_slot.map_or(1., |s| s as f32 + 2.), 2.0 / STRAND_DOM_SIZE as f32],
                 bounds: [center.x, center.y, center.z, radius],
             };
             q.write_buffer(&self.dom_u_buf, 0, bytemuck::bytes_of(&dom_u));
@@ -1014,6 +1140,9 @@ impl PeopleStrandsGpu {
             cpass.set_pipeline(&self.sim_pipe);
             cpass.set_bind_group(0, &cat.sim_bg, &[]);
             cpass.dispatch_workgroups(total_strands.div_ceil(64), 1, 1);
+        }
+        if let Some((order, _)) = &self.ordered && let Some(draw) = draws.iter().find(|d| d.ordered) {
+            order.encode(enc, draw.active_strands);
         }
         if !dom_active {
             return;
@@ -1084,6 +1213,31 @@ impl PeopleStrandsGpu {
         }
     }
 
+    pub(super) fn measured_slot(&self) -> Option<u32> {
+        self.state.lock().unwrap().active_draws.iter().find(|d| d.measured).map(|d| d.hero_slot)
+    }
+
+    /// Draw only measured edges here. The atmosphere has already been
+    /// composited against any uncovered sky behind the translucent fibres.
+    pub(super) fn draw_resolved(&self, pass: &mut wgpu::RenderPass<'_>, hero_bg: &wgpu::BindGroup, look: &LookGpu) {
+        let Some(resolved) = self.resolved_pipe.as_ref() else { return };
+        let draws = self.state.lock().unwrap().active_draws.clone();
+        let cat = self.catalog.lock().unwrap();
+        pass.set_pipeline(resolved);
+        pass.set_bind_group(0, hero_bg, &[]);
+        look.bind_main_resolved(pass);
+        pass.set_bind_group(2, &cat.draw_bg, &[]);
+        for d in draws.iter().filter(|d| d.measured) {
+            if d.ordered && let Some((order, pipe)) = &self.ordered {
+                pass.set_pipeline(pipe);
+                pass.set_vertex_buffer(0, order.stream.slice(..));
+                pass.draw(0..24, 0..d.active_strands * order::SECTIONS);
+                continue;
+            }
+            pass.draw(0..d.vert_count, d.job_idx..d.job_idx + 1);
+        }
+    }
+
     /// Pass C2: Feathered antialiased strand edges & tips (runs AFTER `ssss_v_fs` with `ALPHA_BLENDING`).
     pub fn draw_fringe(&self, pass: &mut wgpu::RenderPass<'_>, hero_bg: &wgpu::BindGroup, look: &LookGpu, debug_ids: bool) {
         let draws = self.state.lock().unwrap().active_draws.clone();
@@ -1091,12 +1245,13 @@ impl PeopleStrandsGpu {
             return;
         }
         let cat = self.catalog.lock().unwrap();
+        if draws.iter().all(|d| d.measured) { return; }
         let pipe = if debug_ids { self.fringe_ids_pipe.as_ref().unwrap_or(&self.fringe_pipe) } else { &self.fringe_pipe };
         pass.set_pipeline(pipe);
         pass.set_bind_group(0, hero_bg, &[]);
         look.bind_main(pass);
         pass.set_bind_group(2, &cat.draw_bg, &[]);
-        for d in &draws {
+        for d in draws.iter().filter(|d| !d.measured) {
             if d.vert_count > 0 {
                 pass.draw(0..d.vert_count, d.job_idx..d.job_idx + 1);
             }
@@ -1105,5 +1260,51 @@ impl PeopleStrandsGpu {
 
     pub fn live_verts_buf(&self) -> &wgpu::Buffer {
         &self.live_verts_buf
+    }
+}
+
+#[cfg(test)]
+mod measured_tests {
+    use super::*;
+
+    #[test]
+    fn measured_scalp_bytes_replace_the_empty_catalog() {
+        let root = std::mem::size_of::<EoHairStrand>() as u64;
+        let knot = std::mem::size_of::<[u32; 2]>() as u64;
+        // Empty binds a single root and two knots. The full scalp replaces
+        // them with one record and sixteen half-precision knots per curve.
+        assert_eq!(strand_resource_bytes(root, 2 * knot), 89_866_448);
+        let curves = 111_789;
+        assert_eq!(strand_resource_bytes(curves * root, curves * 16 * knot), 107_752_640);
+    }
+
+    #[test]
+    fn measured_scalp_follows_the_same_compact_subject_and_rejects_hidden_jobs() {
+        let job = |hero_slot| HeroStrandInstance { hero_slot, face_first_index: 318, ..Default::default() };
+        let jobs = compact_jobs(&[job(0), job(1), job(2), job(3), job(72)], &[None, Some(0), None, Some(1)]);
+        assert_eq!(jobs, [job(0), job(1)]);
+        let scalp = GroomMeta {
+            measured: true, kind: STRAND_KIND_SCALP, strand_count: 111789,
+            verts_per_strand: 16, strand_offset: 0, vert_offset: 0, default_color_lin: [0.; 3],
+        };
+        let heads = [Some(Vec3::Z * 3.), Some(Vec3::Z)];
+        assert_eq!(nearest_scalp(&jobs, &[scalp], &heads, Vec3::ZERO), Some(1));
+        assert_eq!(nearest_scalp(&jobs, &[scalp], &heads, Vec3::Z * 2.5), Some(0));
+        assert_eq!(nearest_scalp(&jobs, &[scalp], &heads, Vec3::Z * 9.), None);
+        assert_eq!(nearest_scalp(&jobs, &[scalp], &[None, None], Vec3::ZERO), None);
+        assert_eq!(nearest_scalp(&jobs, &[GroomMeta { measured: false, ..scalp }], &heads, Vec3::ZERO), None);
+        assert_eq!(nearest_scalp(&jobs, &[GroomMeta { strand_count: 0, ..scalp }], &heads, Vec3::ZERO), None);
+    }
+
+    #[test]
+    fn measured_scalp_fits_only_as_a_complete_job() {
+        let measured = (STRAND_KIND_SCALP, 111789, 16);
+        let available = STRAND_SIM_VERT_CAP - measured.1 * measured.2;
+        let full = [measured, (STRAND_KIND_EYEBROW, available / 4, 4)];
+        assert!(all_fit(&full));
+        assert_eq!(allocate_fair_strand_budgets(&full, STRAND_SIM_VERT_CAP), [111789, available / 4]);
+        assert!(!all_fit(&[measured, (STRAND_KIND_EYEBROW, available / 4 + 1, 4)]));
+        assert!(!all_fit(&[measured, measured]));
+        assert!(!all_fit(&[(STRAND_KIND_SCALP, u32::MAX, u32::MAX)]));
     }
 }
