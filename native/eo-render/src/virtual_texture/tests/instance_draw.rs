@@ -294,9 +294,10 @@ fn shared_city_vt_gpu_instance_slices_fallback_and_vote_limit() -> anyhow::Resul
             let table = (layout.feedback() / 4) as usize;
             let a = asset::page_id(0, 5, 9).unwrap();
             let b = asset::page_id(0, 6, 9).unwrap();
-            // Nonzero rows and columns in each physical slice, well
-            // beyond the pinned prefix. B stays resident beside A. Remove
-            // A on alternating groups of four scans.
+            let parent_id = asset::page_id(1, 2, 4).unwrap();
+            // B stays resident. Remove A on alternating groups of four
+            // scans. Half the misses can use a mip-1 parent before the
+            // pinned tail. Store those parents two rows below the pairs.
             let pair = |i: usize| {
                 let group = i / layout.slices;
                 let slot = i % layout.slices * runtime::SLOTS
@@ -304,13 +305,18 @@ fn shared_city_vt_gpu_instance_slices_fallback_and_vote_limit() -> anyhow::Resul
                     + 3
                     + 2 * (group % 8);
                 assert!(slot >= layout.locked() && slot + 1 < layout.slots());
-                (slot, group % 2 != 0)
+                let parent = (group % 4 == 3).then_some(slot + 2 * runtime::GRID);
+                assert!(parent.is_none_or(|p| p / runtime::SLOTS == slot / runtime::SLOTS));
+                (slot, group % 2 != 0, parent)
             };
             for i in 0..layout.sets() {
-                let (slot, missing) = pair(i);
+                let (slot, missing, parent) = pair(i);
                 let scan = table + i * asset::PAGES;
                 if !missing {
                     words[scan + a] = (slot + 1) as u32;
+                }
+                if let Some(p) = parent {
+                    words[scan + parent_id] = (p + 1) as u32;
                 }
                 words[scan + b] = (slot + 2) as u32;
                 for pin in 0..asset::PINNED {
@@ -330,12 +336,16 @@ fn shared_city_vt_gpu_instance_slices_fallback_and_vote_limit() -> anyhow::Resul
                 CHARTS.len() as u32,
             );
             for i in 0..layout.sets() {
-                let (slot, missing) = pair(i);
+                let (slot, missing, parent) = pair(i);
                 let tail = i * asset::PINNED;
                 words[i * asset::PAGES + a] = 1;
                 words[i * asset::PAGES + b] = 8;
                 words[layout.count()] += u32::from(missing);
-                let (left, level) = if missing {
+                // Only the fine request votes. Resolving it through an
+                // intermediate page must not vote for that page as well.
+                let (left, level) = if let Some(p) = parent {
+                    (p, 1)
+                } else if missing {
                     (tail, asset::TAIL)
                 } else {
                     (slot, 0)
