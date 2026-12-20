@@ -14,7 +14,7 @@
 use std::sync::Mutex;
 
 /// Timestamps the lighting hooks write per frame: begin/end pairs.
-pub const QUERIES_PER_FRAME: u32 = 50;
+pub const QUERIES_PER_FRAME: u32 = 52;
 /// The far sun shadow map (`far_shadow`).
 pub const Q_FAR_SHADOW: u32 = 0;
 /// The ambient volume's uploads (`ambient`).
@@ -66,8 +66,9 @@ pub const Q_LIGHT_FIELD: u32 = 42;
 pub const Q_RT_SKIN: u32 = 44;
 pub const Q_VSM_DEPTH: u32 = 46;
 pub const Q_VSM_REQUESTS: u32 = 48;
+pub const Q_VSM_CULL: u32 = 50;
 /// Every pass and its slot, in slot order (the bench's `lighting_passes_ms` names).
-pub const PASSES: [(&str, u32); 25] = [
+pub const PASSES: [(&str, u32); 26] = [
     ("far_shadow", Q_FAR_SHADOW),
     ("ambient_upload", Q_AMBIENT_UPLOAD),
     ("probe_grid", Q_PROBE_GRID),
@@ -93,6 +94,7 @@ pub const PASSES: [(&str, u32); 25] = [
     ("rt_skin", Q_RT_SKIN),
     ("vsm_depth", Q_VSM_DEPTH),
     ("vsm_requests", Q_VSM_REQUESTS),
+    ("vsm_cull", Q_VSM_CULL),
 ];
 
 /// Optional live timer range after the standard slots. The ordinary

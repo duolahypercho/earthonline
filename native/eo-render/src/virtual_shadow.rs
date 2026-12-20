@@ -10,6 +10,8 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
+const COMMANDS: u32 = 512;
+const BIN_BYTES: u64 = 48;
 const REQUEST_BYTES: u64 = CELLS as u64 * 4;
 pub(crate) const VIEW_COUNT: u64 = SLOTS as u64;
 pub(crate) const TABLE_ROWS: usize = residency::ROWS;
@@ -17,6 +19,14 @@ const TABLE_OFFSET: u64 = (look::LOOK_LX_OFFSET + 16 * look::LX_VSM) as u64;
 
 pub(crate) fn supported(options: &look::LookOptions) -> bool {
     options.virtual_shadow_maps && options.shadows && options.shadow_map >= 2048
+}
+
+fn cull_source() -> String {
+    format!(
+        "{}\n{}",
+        crate::wgsl!("look_shadow_draw.wgsl"),
+        crate::wgsl!("virtual_shadow_cull.wgsl")
+    )
 }
 
 fn source() -> String {
@@ -43,6 +53,7 @@ struct State {
     cutoff: u64,
     generation: [u64; SLOTS],
     confirmed: [u64; SLOTS],
+    overflow: u32,
     pending: Option<Ticket>,
     stats: serde_json::Value,
 }
@@ -54,6 +65,7 @@ impl State {
         self.last = None;
         self.pending = None;
         self.confirmed.fill(0);
+        self.overflow = 0;
     }
 }
 
@@ -64,6 +76,10 @@ pub(crate) struct Maps {
     clear: wgpu::RenderPipeline,
     gather: wgpu::ComputePipeline,
     counts: wgpu::Buffer,
+    cull: wgpu::ComputePipeline,
+    bins: wgpu::Buffer,
+    draws: wgpu::Buffer,
+    indirect_count: bool,
 }
 
 impl Maps {
@@ -110,12 +126,41 @@ impl Maps {
                 | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
+        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("virtual_shadow_cull.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(cull_source().into()),
+        });
+        let cull = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("sun page cull"),
+            layout: None,
+            module: &shader,
+            entry_point: Some("bin_pages"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let indirect = |label, size| {
+            d.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage: wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::INDIRECT
+                    | wgpu::BufferUsages::COPY_SRC
+                    | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let bins = indirect("sun page counts", BIN_BYTES);
+        let draws = indirect(
+            "sun page commands",
+            SLOTS as u64 * u64::from(COMMANDS) * crate::DRAW_ARGS_BYTES,
+        );
         let state = State {
             frame: 0,
             current: None,
             previous: None,
             cache: Cache::default(),
-            feedback: bounds::Feedback::new(d, REQUEST_BYTES),
+            feedback: bounds::Feedback::new(d, REQUEST_BYTES + BIN_BYTES),
+            overflow: 0,
             last: None,
             cutoff: 0,
             generation: [0; SLOTS],
@@ -130,11 +175,21 @@ impl Maps {
             clear,
             gather,
             counts,
+            cull,
+            bins,
+            draws,
+            indirect_count: d
+                .features()
+                .contains(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT),
         }
     }
 
     pub fn buffer_bytes(&self) -> u64 {
-        REQUEST_BYTES + (REQUEST_BYTES + 16) * bounds::FEEDBACK_SLOTS as u64 + 16
+        self.draws.size()
+            + REQUEST_BYTES
+            + BIN_BYTES
+            + (REQUEST_BYTES + BIN_BYTES + 16) * bounds::FEEDBACK_SLOTS as u64
+            + 16
     }
 
     pub fn source_changed(&self) {
@@ -178,6 +233,8 @@ impl Renderer {
         stats["atlas_bytes"] = (2 * u64::from(self.look.options.shadow_map).pow(2)).into();
         stats["tile_px"] = maps.tile.into();
         stats["capacity"] = SLOTS.into();
+        stats["caster_capacity_per_page"] = COMMANDS.into();
+        stats["buffers_bytes"] = (maps.buffer_bytes() + 256 * VIEW_COUNT).into();
         stats
     }
 
@@ -190,10 +247,11 @@ impl Renderer {
     pub(crate) fn encode_virtual_depth(
         &self,
         enc: &mut wgpu::CommandEncoder,
-        rest: u32,
+        receivers: bool,
         ts: lighting::Ts<'_>,
     ) {
         let idle = |enc: &mut wgpu::CommandEncoder| {
+            lighting::empty_span(enc, ts, lighting::Q_VSM_CULL, "sun page cull idle");
             lighting::empty_span(enc, ts, lighting::Q_VSM_DEPTH, "sun pages idle")
         };
         let Some(maps) = &self.look.virtual_maps else {
@@ -213,9 +271,12 @@ impl Renderer {
             self.look.encoded_shadow_mask() & 1 != 0
                 && !brick
                 && self.planet_scene().is_none()
-                && rest & 7 == 0
+                && receivers
         }) else {
             st.invalidate();
+            // Also cover encodes with no intervening Look upload.
+            self.queue
+                .write_buffer(self.look.look_buffer(), TABLE_OFFSET, &[0; 16]);
             st.stats = serde_json::json!({"active":false,"projected_points":brick});
             return idle(enc);
         };
@@ -227,6 +288,7 @@ impl Renderer {
             feedback,
             last,
             confirmed,
+            overflow,
             cutoff,
             ..
         } = &mut *st;
@@ -237,8 +299,11 @@ impl Renderer {
                 {
                     return;
                 }
-                for (dst, src) in confirmed.iter_mut().zip(t.written) {
-                    *dst = (*dst).max(src);
+                *overflow = words[CELLS + SLOTS] & 0xff;
+                for (slot, (dst, src)) in confirmed.iter_mut().zip(t.written).enumerate() {
+                    if *overflow & (1 << slot) == 0 {
+                        *dst = (*dst).max(src);
+                    }
                 }
                 *last = Some((t, words[..CELLS].try_into().unwrap()));
             },
@@ -274,7 +339,9 @@ impl Renderer {
             }
             views[i][..16].copy_from_slice(&page.view(&frame, maps.tile).as_flattened()[..]);
             views[i][16] = frame.copy_step;
+            views[i][17] = u32::from(page.redraw) as f32;
         }
+        views[0][18] = u32::from(self.compact) as f32;
         st.pending = Some(ticket);
         self.queue.write_buffer(
             self.look.look_buffer(),
@@ -285,8 +352,9 @@ impl Renderer {
         st.stats = serde_json::json!({"active":!plan.pages.is_empty(),"requested":plan.requests,"mapped":plan.pages.len(),
             "static_redraws":redraws,"posed_redraws":plan.pages.len(),"evicted":plan.evictions,
             "receivers":plan.receivers,"covered":plan.covered,"feedback_age":hints.map(|(t,_)|serial-t.frame),
-            "prepare_us":start.elapsed().as_micros() as u64});
+            "last_overflow_pages":st.overflow.count_ones(),"prepare_us":start.elapsed().as_micros() as u64});
         drop(st);
+        enc.clear_buffer(&maps.bins, 0, None);
         if plan.pages.is_empty() {
             return idle(enc);
         }
@@ -295,6 +363,44 @@ impl Renderer {
             3 * 256,
             bytemuck::cast_slice(&views),
         );
+        if redraws > 0 {
+            if !maps.indirect_count {
+                enc.clear_buffer(&maps.draws, 0, None);
+            }
+            let resources = [
+                &self.object_buf,
+                self.look.sun_commands(),
+                self.look.shadow_counter_buffer(),
+                self.look.shadow_view_buffer(),
+                &maps.draws,
+                &maps.bins,
+            ];
+            let entries = std::array::from_fn::<_, 6, _>(|i| wgpu::BindGroupEntry {
+                binding: i as u32 + 1,
+                resource: resources[i].as_entire_binding(),
+            });
+            let bg = self
+                .gpu_device()
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("sun page cull"),
+                    layout: &maps.cull.get_bind_group_layout(0),
+                    entries: &entries,
+                });
+            {
+                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("sun page cull"),
+                    timestamp_writes: lighting::compute_writes(ts, lighting::Q_VSM_CULL),
+                });
+                pass.set_pipeline(&maps.cull);
+                pass.set_bind_group(0, &bg, &[]);
+                pass.dispatch_workgroups(self.object_count.div_ceil(64), 1, 1);
+            }
+            // Same-submit rejection: a partial page cannot reach a receiver
+            // while the CPU is waiting for the counters to come back.
+            enc.copy_buffer_to_buffer(&maps.bins, 32, self.look.look_buffer(), TABLE_OFFSET + 4, 4);
+        } else {
+            lighting::empty_span(enc, ts, lighting::Q_VSM_CULL, "sun pages cached");
+        }
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("virtual sun pages"),
             color_attachments: &[],
@@ -336,7 +442,19 @@ impl Renderer {
                     }
                 } else {
                     self.look
-                        .draw_near_page(&mut pass, view, &self.vertex_buf, &self.index_buf);
+                        .bind_casters(&mut pass, view, &self.vertex_buf, &self.index_buf);
+                    let offset = page.slot as u64 * u64::from(COMMANDS) * crate::DRAW_ARGS_BYTES;
+                    if maps.indirect_count {
+                        pass.multi_draw_indexed_indirect_count(
+                            &maps.draws,
+                            offset,
+                            &maps.bins,
+                            page.slot as u64 * 4,
+                            COMMANDS,
+                        );
+                    } else {
+                        pass.multi_draw_indexed_indirect(&maps.draws, offset, COMMANDS);
+                    }
                 }
             }
         }
@@ -402,8 +520,15 @@ impl Renderer {
             pass.dispatch_workgroups(size.0.div_ceil(64), size.1.div_ceil(64), 1);
         }
         st.feedback.stamp(&self.queue, t.frame);
-        st.feedback
-            .record(enc, t.frame, &[(&maps.counts, REQUEST_BYTES, 0)], t);
+        st.feedback.record(
+            enc,
+            t.frame,
+            &[
+                (&maps.counts, REQUEST_BYTES, 0),
+                (&maps.bins, BIN_BYTES, REQUEST_BYTES),
+            ],
+            t,
+        );
     }
 }
 
@@ -414,15 +539,16 @@ mod tests {
 
     #[test]
     fn receiver_depth_and_scissored_clear_validate() {
-        let src = source();
-        let module = naga::front::wgsl::parse_str(&src)
+        for src in [source(), cull_source()] {
+            let module = naga::front::wgsl::parse_str(&src)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
-        naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::all(),
-        )
-        .validate(&module)
-        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+        }
     }
 
     #[test]

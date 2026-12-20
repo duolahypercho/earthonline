@@ -4640,7 +4640,11 @@ impl Renderer {
         }
         // All near caster lists and live poses are ready. Use the rock list
         // before the next ground-cover cull replaces it.
-        self.encode_virtual_depth(enc, rest_meas, lts);
+        let page_receivers = self.look.virtual_maps.is_some()
+            && !ug.no_sky_portal && !self.debug_ids && rest_meas & 7 == 0
+            && depth.texture().sample_count() == 1
+            && depth.texture().usage().contains(wgpu::TextureUsages::TEXTURE_BINDING);
+        self.encode_virtual_depth(enc, page_receivers, lts);
         if !ug.no_sky_portal {
             if rest_meas & 4 == 0 { self.groundcover.encode_pre(enc, &self.look); }
             if let Some(hr) = &self.hybrid_rooms {
@@ -4697,7 +4701,7 @@ impl Renderer {
         let (color, resolve) = if resolve.is_some() { (color, Some(&hdr)) } else { (&hdr, None) };
         // the occlusion pass reads the depth after the city pass.
         // only a single-sample depth (the pyramid also reads MSAA depth, so usage alone no longer says it).
-        let keep_depth = scaled_depth.is_some()
+        let keep_depth = page_receivers || scaled_depth.is_some()
             || ((self.look.options.ao || self.look.sky_wants_depth())
                 && active_depth.texture().usage().contains(wgpu::TextureUsages::TEXTURE_BINDING)
                 && active_depth.texture().sample_count() == 1); // + the sky passes

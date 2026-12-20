@@ -234,6 +234,7 @@ needs-gpu  eo-render  test:integration  light_shadow::off_the_passes_never_run_a
 needs-gpu  eo-render  test:integration  light_shadow::the_selection_is_stable_and_no_frame_draws_more_than_its_budget_of_new_maps
 needs-gpu  eo-render  test:integration  lighting::every_lighting_slot_is_written_and_the_set_resolves
 needs-gpu  eo-render  test:integration  lighting::lighting_options_and_resources_leave_the_frame_unchanged
+needs-gpu  eo-render  test:integration  lighting::virtual_shadow_maps_light_receivers_reuse_expire_and_roll_back
 needs-gpu  eo-render  test:integration  liquid::gpu_600_substep_stress_deep_seawall_storm_and_impulses
 needs-gpu  eo-render  test:integration  liquid::gpu_impulse_propagation_wake_reflection_and_no_solid_blob
 needs-gpu  eo-render  test:integration  liquid::gpu_lake_at_rest_sloped_beach_seawall_and_obstacle
@@ -316,6 +317,7 @@ needs-gpu  eo-render  test:integration  sky::a_waterside_lamp_glitters_on_the_se
 needs-gpu  eo-render  test:integration  sky::live_point_light_changes_a_frame_and_removal_restores_the_city
 needs-gpu  eo-render  test:integration  agents::agent_colour_pipeline_draws_a_sedan_on_the_ground
 needs-gpu  eo-render  test:integration  agents::worktree_previews_keep_pixels_private_and_reject_invalid_replacements
+needs-gpu  eo-render  test:integration  agents::virtual_shadow_maps_move_the_vehicle_shadow_on_the_upload_frame
 needs-gpu  eo-render  test:integration  sky::an_overcast_deck_greys_the_sky_and_clear_air_keeps_it_blue
 needs-gpu  eo-render  test:integration  sky::the_temporal_resolve_converges_on_a_still_scene
 needs-gpu  eo-render  test:integration  smooth_time::a_turn_moves_the_smooth_exposure_a_little_each_frame

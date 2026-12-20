@@ -781,7 +781,8 @@ var<private> lk_far_vertex: f32 = 1.0;
 fn lk_virtual_page(world: vec3f, ng: vec3f, soft: bool, level: u32) -> f32 {
     let layout_v = look.lx[59];
     let span = layout_v[2u + level];
-    let texel = span / layout_v.y;
+    let interior = layout_v.x - 8.;
+    let texel = span / interior;
     let b = look.cascade_bias[0];
     if (texel >= b.z) { return -1.; }
     let grazing = 1. - lk_smooth(0.02, 0.42, dot(ng, look.key_dir.xyz));
@@ -801,9 +802,10 @@ fn lk_virtual_page(world: vec3f, ng: vec3f, soft: bool, level: u32) -> f32 {
     if (address == 0u) { return -1.; }
 
     let slot = address - 1u;
+    if ((bitcast<u32>(layout_v.y) & (1u << slot)) != 0u) { return -1.; }
     let tile = vec2f(f32(slot % 4u), f32(slot / 4u)) * layout_v.x;
     let xy = fract(grid);
-    let at = tile + vec2f(4.) + vec2f(xy.x, 1. - xy.y) * layout_v.y;
+    let at = tile + vec2f(4.) + vec2f(xy.x, 1. - xy.y) * interior;
     let posed = vec2f(0., 2. * layout_v.x);
     let z = clip.z + b.y * scale * (1. + 1.8 * grazing) - select(0., 1.5 / 65535., SF_Z_STABILIZE);
     // Nearest blocker over the two depth sets. The solar half angle is

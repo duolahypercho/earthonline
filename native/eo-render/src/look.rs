@@ -6686,7 +6686,7 @@ impl LookGpu {
         let uni = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
         let look_buf = buffer("look", std::mem::size_of::<LookUniform>() as u64, uni);
         let cull_buf = buffer("shadow-cull", std::mem::size_of::<ShadowCullParams>() as u64, uni);
-        let view_buf = buffer("shadow-views", VIEW_STRIDE * (CASCADES as u64 + crate::virtual_shadow::VIEW_COUNT), uni);
+        let view_buf = buffer("shadow-views", VIEW_STRIDE * (CASCADES as u64 + if shader_features().virtual_shadow_maps { crate::virtual_shadow::VIEW_COUNT } else { 0 }), uni);
         let n = init.object_count.max(1) as u64;
         let draws_bytes = n * CASCADES as u64 * crate::DRAW_ARGS_BYTES;
         let shadow_draws = buffer("shadow-draws", draws_bytes, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST); // COPY_DST: the count emulation and the bounded draws zero it
@@ -9195,22 +9195,25 @@ impl LookGpu {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            self.draw_casters(&mut pass, c, c, vertex, index, bounds);
+            self.draw_casters(&mut pass, c, vertex, index, bounds);
             casters(&mut pass, c);
         }
     }
 
-    pub(crate) fn draw_near_page(&self, pass: &mut wgpu::RenderPass<'_>, view: usize, vertex: &wgpu::Buffer, index: &wgpu::Buffer) {
-        let bounds = self.bounded.then(|| self.shadow_bounds.lock().unwrap().unwrap_or([0; 3]));
-        self.draw_casters(pass, 0, view, vertex, index, bounds);
+    pub(crate) fn sun_commands(&self) -> &wgpu::Buffer {
+        &self.shadow_draws
     }
 
-    fn draw_casters(&self, pass: &mut wgpu::RenderPass<'_>, c: usize, view: usize, vertex: &wgpu::Buffer, index: &wgpu::Buffer, bounds: Option<[u32; 3]>) {
-        let n = self.object_count;
+    pub(crate) fn bind_casters(&self, pass: &mut wgpu::RenderPass<'_>, view: usize, vertex: &wgpu::Buffer, index: &wgpu::Buffer) {
         pass.set_pipeline(if self.options.shadow_slope_bias || self.options.z_stabilize { &self.depth_pipeline_sloped } else { &self.depth_pipeline });
         pass.set_bind_group(0, &self.depth_bg, &[(view as u64 * VIEW_STRIDE) as u32]);
         pass.set_vertex_buffer(0, vertex.slice(..));
         pass.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);
+    }
+
+    fn draw_casters(&self, pass: &mut wgpu::RenderPass<'_>, c: usize, vertex: &wgpu::Buffer, index: &wgpu::Buffer, bounds: Option<[u32; 3]>) {
+        let n = self.object_count;
+        self.bind_casters(pass, c, vertex, index);
         let offset = c as u64 * n as u64 * crate::DRAW_ARGS_BYTES;
         if self.compact {
             crate::draw_compacted(pass, bounds.map(|b| b[c]), self.shadow_lists.as_ref(), c, &self.shadow_draws, offset, &self.shadow_counters, c as u64 * 4, n);

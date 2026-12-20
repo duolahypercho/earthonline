@@ -155,7 +155,7 @@ impl Cache {
             }
         }
         let tile_px = tile as f32;
-        plan.table[0] = [tile_px, (tile - 2 * BORDER) as f32, SPANS[0], SPANS[1]];
+        plan.table[0] = [tile_px, 0., SPANS[0], SPANS[1]]; // y receives the GPU overflow mask
         for a in 0..2 {
             let [x, y, z] = frame.axes[a];
             plan.table[1 + a] = [x, y, z, 0.];
@@ -330,13 +330,17 @@ mod tests {
                 for y in -16..16 {
                     for x in -32..32 {
                         let d = 2. + (16 - y) as f32 * 0.45;
-                        let level = usize::from(d > 8.);
-                        let key = Key {
-                            level,
-                            x: ((f.eye[0] + x as f32 * d / 32.) / SPANS[level]).floor() as i32,
-                            y: (d / SPANS[level]).floor() as i32,
-                        };
-                        counts[key.cell(old).unwrap()] += 1;
+                        for (level, span) in SPANS.into_iter().enumerate() {
+                            if (level == 1 && d < 7.) || (level == 0 && d >= 9.) {
+                                continue;
+                            }
+                            let key = Key {
+                                level,
+                                x: ((f.eye[0] + x as f32 * d / 32.) / span).floor() as i32,
+                                y: (d / span).floor() as i32,
+                            };
+                            counts[key.cell(old).unwrap()] += 1;
+                        }
                     }
                 }
                 f.eye[0] += speed / 60.;
