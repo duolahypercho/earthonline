@@ -38,6 +38,17 @@ fn feed_share() -> f32 {
     std::env::var("EO_LIGHT_FIELD_FEED").ok().and_then(|s| s.parse::<f32>().ok()).map_or(1.0, |v| v.clamp(0.0, 1.0))
 }
 
+pub const RECEIVER_SWITCHES: [&str; 2] = ["--light-field-receivers", "--no-light-field-receivers"];
+
+fn receiver_requested(raw: &[String]) -> bool {
+    raw.iter().rev().find(|arg| RECEIVER_SWITCHES.contains(&arg.as_str()))
+        .is_some_and(|arg| arg == RECEIVER_SWITCHES[0])
+}
+
+fn receiver_active() -> bool {
+    crate::radiance_cache::native::active() && receiver_requested(crate::rt_gi::process_args())
+}
+
 // Match the AO pass: half-rate receiver pixels, reconstructed in the
 // current full-rate viewport. Textures keep their allocation across DRS changes.
 fn feed_extent(alloc: (u32, u32), active: Option<(u32, u32)>) -> [u32; 4] {
@@ -49,7 +60,17 @@ fn feed_extent(alloc: (u32, u32), active: Option<(u32, u32)>) -> [u32; 4] {
 /// Full shader source (ray-query extension + look common + rt_scene + the cache's sampler at
 /// group 2 + light_field).
 pub fn shader_source() -> String {
-    let pass = format!("{}\n{}", crate::radiance_cache::sample_wgsl_at(2), crate::wgsl!("light_field.wgsl"));
+    compose(receiver_active())
+}
+
+fn compose(guard: bool) -> String {
+    let sample = if guard {
+        "return lrc_surface_irradiance(p,n,v,lf_receiver_start());"
+    } else {
+        "return rc_sample_irradiance(p,n,v);"
+    };
+    let pass = format!("{}\nfn lf_irradiance(p:vec3f,n:vec3f,v:vec3f)->vec4f {{ {sample} }}\n{}",
+        crate::radiance_cache::sample_wgsl_at(2), crate::wgsl!("light_field.wgsl"));
     crate::rt_scene::module_source(&pass)
 }
 
@@ -72,8 +93,16 @@ pub struct LightField {
     bgl_frame: wgpu::BindGroupLayout,
     feed: wgpu::ComputePipeline,
     share: f32,
+    receiver_guard: bool,
     record: bool,
     state: Mutex<State>,
+}
+
+impl crate::Renderer {
+    /// True when the forward field pipeline was built with receiver bias.
+    pub fn light_field_receiver_guard(&self) -> bool {
+        self.light_field.as_ref().is_some_and(|field| field.receiver_guard)
+    }
 }
 
 impl LightField {
@@ -122,6 +151,7 @@ impl LightField {
             bgl_frame,
             feed,
             share: feed_share(),
+            receiver_guard: receiver_active(),
             record,
             state: Mutex::new(State { src: None, frame_bg: None, frames: 0, evidence: None, candidate_contact: None, skipped: Some("no_frame") }),
         }
@@ -291,6 +321,75 @@ mod tests {
                     assert_eq!((outputs(&plain), outputs(&proof)), (4, 5));
                 });
             });
+        }
+    }
+
+    #[test]
+    fn light_field_receiver_guard_requires_explicit_request() {
+        let [a,b] = RECEIVER_SWITCHES;
+        assert!(!receiver_requested(&["--light-field".into()]));
+        assert!(!receiver_requested(&[a.into(),b.into()]));
+        assert!(receiver_requested(&[b.into(),a.into()]));
+    }
+
+    // Run the production forward cache interpolation against analytical
+    // planes. The raster point differs from the receiver by 0.49 mm
+    // at 1411 m and ±6000 m. A second plane 2 mm away must still block every corner.
+    #[test]
+    fn light_field_gpu_rejects_close_blockers_but_not_its_own_receiver() {
+        let source = crate::radiance_cache::with_lumen_radiance_cache(true, || {
+            with_shader_features(on(true, true), || compose(true))
+        });
+        validate(&source, "guarded forward field");
+        let mut src = String::new();
+        for name in ["lrc_edge", "lrc_corner", "lrc_weight", "lrc_weighted_visibility", "lf_receiver_start", "lrc_surface_cascade"] {
+            let body = &source[source.find(&format!("fn {name}(")).unwrap()..];
+            src.push_str(&body[..body.find("\n}").unwrap() + 2]);
+            src.push('\n');
+        }
+        src += r#"
+struct Grid {
+    origin_spacing: array<vec4f, 1>, dims_pad: array<vec4u, 1>,
+    scroll_offset: array<vec4i, 1>, frame_rot: vec4f,
+}
+struct Probe { published: vec4f }
+var<private> rc: Grid;
+var<private> rc_probe_state: array<Probe, 1>;
+var<private> surface_x: f32;
+var<private> side: f32;
+var<private> shutter: bool;
+fn rc_toroidal_coord(q: vec3i, dims: vec3u) -> vec3u { return vec3u(q); }
+fn rc_probe_flat_idx(c: u32, slot: vec3u) -> u32 { return 0u; }
+fn lrc_moments(c: u32, slot: vec3u, d: vec3f) -> vec4f { return vec4f(10., 100., 0., 1.); }
+fn lrc_light(c: u32, slot: vec3u, d: vec3f, directional: bool) -> vec4f { return vec4f(.25, .5, 1., 1.); }
+fn lrc_connected(origin: vec3f, probe: vec3f) -> bool {
+    let a = (origin.x - surface_x) * side;
+    let b = (probe.x - surface_x) * side;
+    return a*b > 0. && (!shutter || (a - .002)*(b - .002) > 0.);
+}
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    surface_x = select(select(-6000.,6000.,id.y >= 4u), 1411., id.y < 2u);
+    side = select(-1., 1., (id.y & 1u) == 1u);
+    let n = vec3f(side, 0., 0.);
+    let world = vec3f(surface_x, 13., -1017.) + n * select(-.00048828125, .00048828125, id.x == 1u);
+    rc.origin_spacing[0] = vec4f(surface_x - 7., 6., -1024., 2.);
+    rc.dims_pad[0] = vec4u(8u);
+    rc.frame_rot = vec4f(world + n * 3., 0.);
+    rc_probe_state[0].published.w = 1.;
+    let i = 2u * (id.y * 2u + id.x);
+    shutter = false;
+    results[i] = lrc_surface_cascade(0u, world, n, n, lf_receiver_start());
+    shutter = true;
+    results[i + 1u] = lrc_surface_cascade(0u, world, n, n, lf_receiver_start());
+}
+"#;
+        let Some(samples) = crate::metal_energy_tests::read_grid(src, 2, 6) else { return; };
+        for sample in samples {
+            for (got, want) in sample.into_iter().zip([0.25, 0.5, 1., 1., 0., 0., 0., 0.]) {
+                assert!((got - want).abs() < 1e-4, "forward visibility {sample:?}");
+            }
         }
     }
 

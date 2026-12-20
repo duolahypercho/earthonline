@@ -31,6 +31,9 @@ use wgpu::util::DeviceExt;
 /// Number of nested toroidal clipmap cascades.
 pub const CASCADES: usize = 3;
 
+pub const MOTION_REFRESH_SWITCHES: [&str; 2] =
+    ["--lumen-motion-refresh", "--no-lumen-motion-refresh"];
+
 #[path = "lumen/radiance_placement.rs"]
 mod placement;
 #[path = "lumen/radiance_host.rs"]
@@ -1463,7 +1466,7 @@ impl RadianceCache {
             pipe_commit_irr,
             pipe_commit_vis,
             state: Mutex::new(RcRuntimeState {
-                native: native.then(Box::default),
+                native: native.then(|| Box::new(placement::Clipmaps::for_launch(crate::rt_gi::process_args()))),
                 scheduler: ProbeScheduler::new(),
                 adaptive: AdaptiveConvergence::new(),
                 scratch_resets: Vec::with_capacity(TOTAL_PROBES),

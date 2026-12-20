@@ -20,7 +20,13 @@ pub(crate) const CACHE: [&str; 2] = eo_render::radiance_cache::LUMEN_RADIANCE_CA
 const TRACE: [&str; 2] = ["--trace-authored", "--no-trace-authored"];
 
 pub(super) fn pairs() -> impl Iterator<Item = [&'static str; 2]> {
-    [GROUP, TRACE, CACHE].into_iter().chain(PAIRS)
+    [
+        GROUP,
+        TRACE,
+        CACHE,
+        eo_render::light_field::RECEIVER_SWITCHES,
+        eo_render::radiance_cache::MOTION_REFRESH_SWITCHES,
+    ].into_iter().chain(PAIRS)
 }
 
 pub(crate) fn recognizes(value: &str) -> bool {
@@ -277,6 +283,23 @@ pub(super) fn state(r: &Renderer) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lighting_controls_lumen_experiments_do_not_activate_missing_consumers() {
+        for pair in [
+            eo_render::light_field::RECEIVER_SWITCHES,
+            eo_render::radiance_cache::MOTION_REFRESH_SWITCHES,
+        ] {
+            for flag in pair {
+                assert!(recognizes(flag));
+                assert_eq!(pairs().filter(|p| p.contains(&flag)).count(), 1);
+                let request = Request::parse(&[flag.to_owned()]);
+                assert!(!request.members().any(|(_, requested)| requested));
+                assert!(!request.radiance_cache);
+                assert_eq!(request.requested(flag), None);
+            }
+        }
+    }
 
     #[test]
     fn lighting_controls_lumen_restart_distinguishes_group_from_member_overrides() {

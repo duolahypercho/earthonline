@@ -75,14 +75,21 @@ fn lrc_connected(origin:vec3f, probe:vec3f)->bool{
 }
 
 fn rc_eval_cascade(c:u32, world:vec3f, n:vec3f, v:vec3f)->vec4f {
+    return lrc_surface_cascade(c,world,n,v,0.);
+}
+
+// Only the visibility segment moves off a reconstructed surface. Probes,
+// moments and trilinear confidence stay at the original receiver.
+fn lrc_surface_cascade(c:u32, receiver:vec3f, n:vec3f, v:vec3f, start_m:f32)->vec4f {
     let os=rc.origin_spacing[c];
     if (!(os.w>0.)) {return vec4f(0.);}
     let dims=rc.dims_pad[c].xyz;
-    let view=rc.frame_rot.xyz-world;
+    let view=rc.frame_rot.xyz-receiver;
     let bias=.8*saturate(length(view)/os.w);
     let normal=n*inverseSqrt(max(dot(n,n),1e-12));
     let offset=(.2*normal+v*bias)*(.75*os.w*.8);
-    let sample_pos=world+offset;
+    let sample_pos=receiver+offset;
+    let world=receiver+normal*start_m;
     let g=(sample_pos-os.xyz)/os.w;
     let coverage=lrc_edge(g,dims);
     if (coverage<=0.) {return vec4f(0.);}
@@ -106,7 +113,7 @@ fn rc_eval_cascade(c:u32, world:vec3f, n:vec3f, v:vec3f)->vec4f {
         let sample=lrc_light(c,slot,normal,false);
         if(!(sample.w>0.)){continue;}
         let tri=lrc_weight(f,q);
-        let weight=tri*lrc_weighted_visibility(pos-world,normal,dist/os.w,moments);
+        let weight=tri*lrc_weighted_visibility(pos-receiver,normal,dist/os.w,moments);
         value+=weight*sqrt(max(sample.rgb,vec3f(0.)));
         total+=weight;
         valid+=tri;
@@ -117,10 +124,13 @@ fn rc_eval_cascade(c:u32, world:vec3f, n:vec3f, v:vec3f)->vec4f {
 }
 
 fn rc_sample_irradiance(world:vec3f,n:vec3f,v:vec3f)->vec4f {
+    return lrc_surface_irradiance(world,n,v,0.);
+}
+fn lrc_surface_irradiance(world:vec3f,n:vec3f,v:vec3f,start_m:f32)->vec4f {
     var light=vec3f(0.);
     var coverage=0.;
     for(var c=0u;c<RC_CASCADES;c++){
-        let tap=rc_eval_cascade(c,world,n,v);
+        let tap=lrc_surface_cascade(c,world,n,v,start_m);
         let w=(1.-coverage)*tap.w;
         light+=w*tap.rgb;
         coverage+=w;

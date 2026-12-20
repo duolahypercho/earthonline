@@ -206,6 +206,14 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     let mut status = rendering_status(renderer);
     status["options"] = json!(options);
     status["launch_switches"] = json!(launch_switches);
+    status["launch_switches"]["light-field-receivers"]["requires"] =
+        json!(["--light-field", "--lumen-radiance-cache", "--radiance-cache", "--rt-gi", "ray queries"]);
+    status["launch_switches"]["light-field-receivers"]["specialized"] =
+        json!(renderer.light_field_receiver_guard());
+    status["launch_switches"]["lumen-motion-refresh"]["requires"] =
+        json!(["--lumen-radiance-cache", "--radiance-cache", "--rt-gi", "ray queries", "motion revalidation", "1024-probe budget"]);
+    status["launch_switches"]["lumen-motion-refresh"]["configured"] =
+        json!(renderer.radiance_cache().is_some_and(|cache| cache.lumen_motion_refresh_configured()));
     status["launch_switches"]["grove-ovate"]["requires"] =
         json!(["--nanite-groves", "resident understory"]);
     status["launch_switches"]["grove-transmission"]["requires"] =

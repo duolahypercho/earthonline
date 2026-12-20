@@ -44,6 +44,10 @@ impl RadianceCache {
     pub fn lumen_radiance_cache_active(&self) -> bool {
         self.relocate.is_some()
     }
+    pub fn lumen_motion_refresh_configured(&self) -> bool {
+        self.state.lock().unwrap().native.as_ref().is_some_and(|grid| grid.motion_refresh)
+    }
+
     pub fn lumen_radiance_cache_frames(&self) -> u64 {
         self.state
             .lock()
@@ -66,6 +70,7 @@ impl RadianceCache {
         };
         serde_json::json!({"active":true,"frames":native.frames,"resets":native.resets,
             "pending_cells":native.pending,"last_updates":native.levels,
+            "motion_refresh":native.motion_refresh,"refresh_cells":native.refreshed,
             "pending_cells_scope":"Unscheduled cells since placement or reset. GPU visibility and motion rejection are counted separately.",
             "history":native.source.report(),"oldest_before_update_frames":native.max_age,"tile_resolution":8,
             "irradiance_visibility":"TLAS segment per corner before moment weighting on ray passes. Composite and half-evaluation have no TLAS and defer to non-cache lighting.",

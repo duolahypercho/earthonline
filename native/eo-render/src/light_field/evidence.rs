@@ -95,7 +95,7 @@ impl Renderer {
         let state = field.state.lock().unwrap();
         let mut report = json!({
             "status":state.skipped.unwrap_or("recorded"), "feed_share":field.share,
-            "feed_dispatches":state.frames,
+            "feed_dispatches":state.frames, "receiver_guard":field.receiver_guard,
             "lumen_cache":self.radiance_cache().is_some_and(|cache| cache.lumen_radiance_cache_active()),
         });
         if state.skipped.is_none() {

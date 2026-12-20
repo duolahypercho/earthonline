@@ -88,6 +88,13 @@ fn lf_open_irradiance(n: vec3<f32>) -> vec3<f32> {
     return hemi + rt_sh(n) * env_i;
 }
 
+// A 10 micrometre ray start is below f32 position precision in this
+// scene. A fixed millimetre covers near-field reconstruction error
+// without scaling the offset through thin barriers at the map edge.
+fn lf_receiver_start()->f32 {
+    return 0.001;
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn lf_feed(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gid.x >= lf.size.x || gid.y >= lf.size.y) {
@@ -103,7 +110,7 @@ fn lf_feed(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let n = lf_normal(px, c.xyz);
-    let e = rc_sample_irradiance(c.xyz + lf.cam.xyz, n, normalize(-c.xyz));
+    let e = lf_irradiance(c.xyz + lf.cam.xyz, n, normalize(-c.xyz));
     let w = clamp(e.a, 0.0, 1.0) * lf.params.x;
     // lf-proof: lf_record(hp, c.w, e.a, w);
     if (w <= 0.0) {

@@ -50,6 +50,8 @@ pub(super) struct Clipmaps {
     pub frames: u64,
     pub resets: u64,
     pub pending: usize,
+    pub motion_refresh: bool,
+    pub refreshed: usize,
     pub max_age: u64,
     pub levels: [u32; CASCADES],
 }
@@ -64,6 +66,8 @@ impl Default for Clipmaps {
             frames: 0,
             resets: 0,
             pending: 0,
+            motion_refresh: false,
+            refreshed: 0,
             max_age: 0,
             levels: [0; CASCADES],
         }
@@ -71,6 +75,13 @@ impl Default for Clipmaps {
 }
 
 impl Clipmaps {
+    pub(super) fn for_launch(args: &[String]) -> Self {
+        let pair = super::MOTION_REFRESH_SWITCHES;
+        let motion_refresh = args.iter().rev().find(|arg| pair.contains(&arg.as_str()))
+            .is_some_and(|arg| arg == pair[0]);
+        Self { motion_refresh, ..Self::default() }
+    }
+
     pub(super) fn invalidate(&mut self) {
         if !self.restart {
             self.resets += 1;
@@ -90,6 +101,13 @@ impl Clipmaps {
         self.levels = [0; CASCADES];
         self.max_age = 0;
         self.pending = 0;
+        self.refreshed = 0;
+        // When a moving surface invalidates a probe, the GPU must still
+        // reject it. Retrace the C0 cells surrounding the eye in this frame
+        // instead of waiting for a full sweep through the far cascades.
+        // Reserve 64 of 1024 tickets only at the regular full budget.
+        let refresh = self.motion_refresh && self.source.current_revalidation
+            && !self.restart && budget >= super::MAX_ACTIVE_PROBES;
         for queue in &mut self.buckets {
             queue.clear();
         }
@@ -112,6 +130,19 @@ impl Clipmaps {
                             self.pending += 1;
                         } else {
                             self.max_age = self.max_age.max(self.frames - entry.traced);
+                        }
+                        // A cell is the interval [floor(eye), floor(eye)+1].
+                        // Include the two bounding planes and one beyond each.
+                        if refresh && level == 0 && (0..3).all(|a| {
+                            let middle = dims[a] / 2;
+                            (middle - 1..=middle + 2).contains(&coord[a])
+                        }) {
+                            self.pending -= usize::from(entry.traced == 0);
+                            entry.traced = self.frames;
+                            self.levels[0] += 1;
+                            self.refreshed += 1;
+                            updates.push([0, t[0], t[1], t[2]]);
+                            continue;
                         }
                         let distance = (0..3)
                             .map(|a| (coord[a].abs_diff(dims[a] / 2)).pow(2))
@@ -197,6 +228,63 @@ mod tests {
         assert_eq!(reset.len(), TOTAL_PROBES);
         assert_eq!(work.len(), 55);
     }
+    #[test]
+    fn lumen_radiance_cache_motion_refresh_keeps_sweep_and_current_owners() {
+        use super::super::{MAX_ACTIVE_PROBES, MOTION_REFRESH_SWITCHES};
+        use std::collections::BTreeSet;
+        let [on, off] = MOTION_REFRESH_SWITCHES;
+        assert!(!Clipmaps::for_launch(&[]).motion_refresh);
+        assert!(!Clipmaps::for_launch(&[on.into(), off.into()]).motion_refresh);
+        let mut grid = Clipmaps::for_launch(&[off.into(), on.into()]);
+        let (mut reset, mut work) = (vec![], vec![]);
+        let eye = Vec3::new(-0.005, 0., 104.8);
+        let mut seen = BTreeSet::new();
+        for frame in 0..17 {
+            grid.source.current_revalidation = true;
+            grid.step(eye, MAX_ACTIVE_PROBES, &mut reset, &mut work);
+            assert_eq!(reset.len(), if frame == 0 { TOTAL_PROBES } else { 0 });
+            assert_eq!(grid.refreshed, if frame == 0 { 0 } else { 64 });
+            assert_eq!(work.len(), MAX_ACTIVE_PROBES);
+            assert_eq!(work.iter().collect::<BTreeSet<_>>().len(), MAX_ACTIVE_PROBES);
+            seen.extend(work.iter().copied());
+            assert_eq!(grid.pending, TOTAL_PROBES - seen.len());
+        }
+        assert_eq!(grid.pending, 0);
+        for shifted in [eye + Vec3::X, eye - 8. * Vec3::Z] {
+            grid.step(shifted, MAX_ACTIVE_PROBES, &mut reset, &mut work);
+            assert!(!reset.is_empty());
+            assert_eq!(grid.refreshed, 64);
+            let mut expected = BTreeSet::new();
+            let cell = origin(shifted, 0);
+            for z in -1..=2 {
+                for y in -1..=2 {
+                    for x in -1..=2 {
+                        let dims = CASCADE_DIMS[0];
+                        let world: [i32; 3] = std::array::from_fn(|a|
+                            cell[a] + (dims[a] / 2) as i32 + [x,y,z][a]);
+                        let t = std::array::from_fn(|a| toroidal_wrap(world[a], dims[a]));
+                        let slot = grid.slots[probe_flat_index(0, t)];
+                        assert_eq!(slot.world, world);
+                        assert_eq!(slot.traced, grid.frames);
+                        expected.insert([0, t[0], t[1], t[2]]);
+                    }
+                }
+            }
+            assert_eq!(expected.len(), 64);
+            assert!(expected.iter().all(|ticket| work.contains(ticket)));
+            assert_eq!(work.iter().collect::<BTreeSet<_>>().len(), MAX_ACTIVE_PROBES);
+        }
+        grid.step(eye, 8, &mut reset, &mut work);
+        assert_eq!((work.len(), grid.refreshed), (8, 0));
+        grid.source.current_revalidation = false;
+        grid.step(eye, MAX_ACTIVE_PROBES, &mut reset, &mut work);
+        assert_eq!(grid.refreshed, 0);
+        grid.invalidate();
+        grid.source.current_revalidation = true;
+        grid.step(eye, MAX_ACTIVE_PROBES, &mut reset, &mut work);
+        assert_eq!((reset.len(), grid.refreshed), (TOTAL_PROBES, 0));
+    }
+
     #[test]
     fn lumen_radiance_cache_priority_selects_untraced_then_older_and_finer() {
         assert_eq!(priority(8, 0, 2), 0);
