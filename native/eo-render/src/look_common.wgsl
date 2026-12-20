@@ -138,7 +138,8 @@ struct Look {
     //   28     nearby emitter and filter counts
     //   29-44  projected sun filters, 45-52 local emissive samples
     // 53-58 active interior bounds, four boxes in parallel (min/max x, y, z)
-    lx: array<vec4<f32>, 59>,
+    // 59-62 sun tile size, axes and clip origins. 63-70 packed page addresses.
+    lx: array<vec4<f32>, 71>,
 };
 
 // Multi-volume interior lighting descriptor (interior_volumes.rs `InteriorVolume`, 128 B = 8 x vec4<f32>).

@@ -57,6 +57,10 @@ fn all_on() -> LightingOptions {
 /// Render `frames` frames (the lighting set, if given, gets slot `QUERIES_PER_FRAME * k` on frame k);
 /// returns the HDR scene target's bytes.
 fn render(ctx: &GpuContext, r: &Renderer, frames: u32, set: Option<&wgpu::QuerySet>) -> Vec<u8> {
+    render_view(ctx, r, frames, set, camera())
+}
+
+fn render_view(ctx: &GpuContext, r: &Renderer, frames: u32, set: Option<&wgpu::QuerySet>, cam: Camera) -> Vec<u8> {
     let d = &ctx.device;
     let out = d.create_texture(&wgpu::TextureDescriptor {
         label: None,
@@ -70,7 +74,6 @@ fn render(ctx: &GpuContext, r: &Renderer, frames: u32, set: Option<&wgpu::QueryS
     });
     let ov = out.create_view(&Default::default());
     let targets = Targets::new(d, W, H, wgpu::TextureFormat::Rgba8UnormSrgb, 1);
-    let cam = camera();
     for k in 0..frames {
         r.set_lighting_timestamps(set.map(|q| (q.clone(), lighting::QUERIES_PER_FRAME * k)));
         r.update(&ctx.queue, &cam);
@@ -194,4 +197,47 @@ fn every_lighting_slot_is_written_and_the_set_resolves() {
         // Empty passes may leave a timestamp unwritten on some drivers (the bench sees it on Metal); say how many were.
         eprintln!("lighting {name}: {written} of {n} timestamps non-zero; per pass (frame 2): {:?}", lighting::PASSES.map(|(p, q)| (p, ts[(lighting::QUERIES_PER_FRAME + q + 1) as usize].wrapping_sub(ts[(lighting::QUERIES_PER_FRAME + q) as usize]))));
     }
+}
+
+
+/// Read back the ordinary linear scene, including its real visibility function.
+/// Each readback also retires asynchronous depth votes before the next update.
+#[test]
+fn virtual_shadow_maps_light_receivers_reuse_expire_and_roll_back() {
+    use eo_render::look::{ShaderFeatures, with_shader_features};
+    let ctx = ctx();
+    let opts = LookOptions { virtual_shadow_maps: true, ao: false, shadow_map: 2048, ..Default::default() };
+    with_shader_features(ShaderFeatures::of(&opts, false, false, false), || {
+        let mut r = scene(&ctx);
+        let off = LookOptions { virtual_shadow_maps: false, shadow_map: opts.shadow_map, ..r.look.options };
+        let on = LookOptions { virtual_shadow_maps: true, ..off };
+        let view = || Camera::new(Vec3::new(0., 8., 10.), 0., -0.72, W as f32 / H as f32);
+        let draw = |r: &Renderer| render_view(&ctx, r, 1, None, view());
+        r.look.set_options(&ctx.device, off);
+        let baseline = draw(&r);
+        assert_eq!(r.virtual_shadow_stats()["allocated"], false);
+        r.look.set_options(&ctx.device, on);
+        assert!(draw(&r) == baseline, "cold page table must sample ordinary shadows");
+        let active = draw(&r);
+        let stats = r.virtual_shadow_stats();
+        assert_eq!(stats["active"], true, "{stats}");
+        assert_eq!(stats["atlas_bytes"], 8 * 1024 * 1024);
+        assert!(stats["covered"].as_u64().unwrap() > 0 && stats["mapped"].as_u64().unwrap() <= 8);
+        assert!(active != baseline, "resident depth never reached ordinary lighting");
+        let warm = draw(&r);
+        assert!(active == warm, "a still shadow moved on a cache hit");
+        let stats = r.virtual_shadow_stats();
+        assert_eq!(stats["static_redraws"], 0, "{stats}");
+        assert_eq!(stats["posed_redraws"], stats["mapped"]);
+        r.note_vis_write();
+        assert!(draw(&r) == warm);
+        let stats = r.virtual_shadow_stats();
+        assert_eq!(stats["static_redraws"], stats["mapped"]);
+        render_view(&ctx, &r, 1, None, camera());
+        assert_eq!(r.virtual_shadow_stats()["active"], false);
+        assert!(draw(&r) == baseline, "a cut exposed an old page");
+        r.look.set_options(&ctx.device, off);
+        assert!(draw(&r) == baseline, "rollback changed the original HDR view");
+        assert_eq!(r.virtual_shadow_stats()["allocated"], false);
+    });
 }

@@ -520,6 +520,13 @@ impl Raster {
         })?
     }
 
+    pub(crate) fn shadow_in_view(&self) -> bool {
+        self.state.lock().unwrap().dispatch.is_some_and(|views| {
+            let [_, _, width, height] = views[1].rect;
+            width != 0 && height != 0
+        })
+    }
+
     pub(crate) fn diagnostics(&self) -> serde_json::Value {
         let f = self.state.lock().unwrap();
         let views = f.dispatch;

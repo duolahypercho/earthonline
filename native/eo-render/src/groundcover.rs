@@ -306,8 +306,12 @@ impl GroundCover {
     /// (`LookGpu::encode_shadows_with`), beside the props' caster passes: the
     /// near LODs' shadow casters (the lists the previous frame's `encode_pre` made).
     pub fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>, cascade: usize, look: &LookGpu) {
+        self.draw_shadow_view(pass, cascade, cascade, look);
+    }
+
+    pub(crate) fn draw_shadow_view(&self, pass: &mut wgpu::RenderPass<'_>, cascade: usize, view: usize, look: &LookGpu) {
         if let Some(r) = self.rock() {
-            r.draw_shadow(pass, cascade, look.options.z_stabilize);
+            r.draw_shadow(pass, cascade, view, look.options.z_stabilize);
         }
     }
 

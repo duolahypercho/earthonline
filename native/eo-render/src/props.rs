@@ -3863,16 +3863,25 @@ impl PropsGpu {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_bind_group(0, &self.view_bg, &[(c as u64 * 256) as u32]);
-            pass.set_bind_group(2, &self.data_bg, &[]);
-            pass.set_vertex_buffer(0, self.vbuf.slice(..));
-            pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-            let v = 1 + c as u64;
-            pass.set_pipeline(if look.options.z_stabilize { &self.shadow_sloped } else { &self.shadow });
-            self.draw_list(&mut pass, v * 2);
-            pass.set_pipeline(if look.options.z_stabilize { &self.shadow_cut_sloped } else { &self.shadow_cut });
-            self.draw_list(&mut pass, v * 2 + 1);
+            self.draw_shadow_view(&mut pass, c, c, look);
         }
+    }
+
+    pub(crate) fn projected_shadow_points(&self) -> bool {
+        self.brick_raster.as_ref().is_some_and(|r| r.shadow_in_view())
+    }
+
+    pub(crate) fn draw_shadow_view(&self, pass: &mut wgpu::RenderPass<'_>, c: usize, view: usize, look: &LookGpu) {
+        if !self.enabled() || self.high_water() == 0 || !self.shadow_in_range.load(Ordering::Relaxed) { return; }
+        pass.set_bind_group(0, &self.view_bg, &[(view as u64 * 256) as u32]);
+        pass.set_bind_group(2, &self.data_bg, &[]);
+        pass.set_vertex_buffer(0, self.vbuf.slice(..));
+        pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+        let v = 1 + c as u64;
+        pass.set_pipeline(if look.options.z_stabilize { &self.shadow_sloped } else { &self.shadow });
+        self.draw_list(pass, v * 2);
+        pass.set_pipeline(if look.options.z_stabilize { &self.shadow_cut_sloped } else { &self.shadow_cut });
+        self.draw_list(pass, v * 2 + 1);
     }
 
     /// One compacted command list (props2): count-driven where the device can,

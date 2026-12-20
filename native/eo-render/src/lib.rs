@@ -41,6 +41,7 @@ mod city_draws;
 pub mod counted; // the count-driven draws where MULTI_DRAW_INDIRECT_COUNT is missing (Metal)
 pub mod brdf; // (`--ms-ggx`) the surface model's multiple-scattering term (SU1)
 pub mod geom_polish; // (`--edge-round`, `--organic-warp`) global rounded-edge bevel & organic surface imperfection shaders
+mod virtual_shadow;
 pub mod micro_shadow; // (`--micro-shadow`) the material occlusion's shadow over the key light
 pub mod surface_ranges; // (SU1) the surface validator: drawn pavement albedos against measured classes
 pub mod cc0; // the CC0 scanned sets
@@ -3253,17 +3254,20 @@ impl Renderer {
     /// Streamed bytes accounted for probe deferral without marking cull tables dirty
     /// (for bulk vertex, index, texture, or prop uploads that do not change cull selection).
     pub fn note_streamed_bytes(&self, bytes: u64) {
+        if bytes != 0 { self.invalidate_shadow_sources(); }
         self.frame_upload_bytes.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// A structural write that can change what the cull selects (counted.rs `ViewStep::quiet`).
     pub fn note_vis_write(&self) {
+        self.invalidate_shadow_sources();
         self.vis_writes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// An incremental object/group streaming delta (upper bound on newly visible objects).
     pub fn note_vis_added(&self, objs: u64) {
         if objs > 0 {
+            self.invalidate_shadow_sources();
             self.vis_added.fetch_add(objs, std::sync::atomic::Ordering::Relaxed);
         }
     }
@@ -3287,6 +3291,7 @@ impl Renderer {
     /// lifts.rs). Bounds stay as built. With `--trace-authored`, notify only the traced chunks that
     /// reference these vertices so their next traversal and hit shader see the same pose.
     pub fn write_vertices(&self, queue: &wgpu::Queue, vertex_at: u32, vertices: &[Vertex]) {
+        self.invalidate_shadow_sources();
         queue.write_buffer(&self.vertex_buf, vertex_at as u64 * std::mem::size_of::<Vertex>() as u64, bytemuck::cast_slice(vertices));
         if let Some(scene) = &self.rt_scene {
             scene.vertices_written(vertex_at, vertices);
@@ -3294,6 +3299,9 @@ impl Renderer {
     }
 
     fn write_untimed(&self, queue: &wgpu::Queue, target: upload::Target, offset: u64, data: &[u8]) {
+        if matches!(target, upload::Target::Vertex | upload::Target::Index | upload::Target::Texture { .. }) {
+            self.invalidate_shadow_sources();
+        }
         use upload::Target;
         match target {
             Target::Vertex => queue.write_buffer(&self.vertex_buf, offset, data),
@@ -3400,6 +3408,7 @@ impl Renderer {
         if self.look.options.pbr.has(brdf::PbrFeatures::LIGHTING) {
             self.look.pbr_sources.lock().unwrap().ingest(objects, vertices, indices, vertex_at, index_at);
         }
+        self.invalidate_shadow_sources();
         queue.write_buffer(&self.vertex_buf, vertex_at as u64 * std::mem::size_of::<Vertex>() as u64, bytemuck::cast_slice(vertices));
         queue.write_buffer(&self.index_buf, index_at as u64 * 4, bytemuck::cast_slice(indices));
         for k in 0..self.multiplier {
@@ -4629,6 +4638,9 @@ impl Renderer {
                 p.discard_brick_selection(enc);
             }
         }
+        // All near caster lists and live poses are ready. Use the rock list
+        // before the next ground-cover cull replaces it.
+        self.encode_virtual_depth(enc, rest_meas, lts);
         if !ug.no_sky_portal {
             if rest_meas & 4 == 0 { self.groundcover.encode_pre(enc, &self.look); }
             if let Some(hr) = &self.hybrid_rooms {
@@ -5220,6 +5232,7 @@ impl Renderer {
             }
         }
         if let Some(c) = &self.cluster_draw { c.feedback(enc); }
+        self.request_virtual_pages(enc, active_depth, drs_active_size.unwrap_or(render_size), lts);
         // (`--glass-reproject`) the RT G-buffer's normal and the glass's traced reflection for the resolve
         let samples = self.light_samples.get();
         if let Some(m) = samples {

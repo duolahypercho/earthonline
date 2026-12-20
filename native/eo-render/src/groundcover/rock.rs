@@ -836,8 +836,8 @@ impl RockGpu {
         self.draws(pass, 0, &self.opaque, &self.clipped);
     }
 
-    pub fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>, cascade: usize, sloped: bool) {
-        pass.set_bind_group(0, &self.view_bg, &[(cascade as u64 * 256) as u32]);
+    pub fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>, cascade: usize, view: usize, sloped: bool) {
+        pass.set_bind_group(0, &self.view_bg, &[(view as u64 * 256) as u32]);
         pass.set_bind_group(2, &self.data_bg, &[]);
         pass.set_vertex_buffer(0, self.vbuf.slice(..));
         pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);

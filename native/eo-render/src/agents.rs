@@ -4353,7 +4353,6 @@ impl AgentsGpu {
             }
         }
         let layers = look.shadow_layer_views();
-        let m = self.mesh_count as u64;
         if list.is_empty() {
             if let Some((q, b)) = &ts {
                 // Keep the query pair written.
@@ -4364,7 +4363,6 @@ impl AgentsGpu {
             }
             return;
         }
-        let shadow_pipe = if look.options.shadow_slope_bias || look.options.stable_car_shadows || look.options.z_stabilize { &self.shadow_sloped } else { &self.shadow };
         for (k, &c) in list.iter().enumerate() {
             let tw = ts.as_ref().and_then(|(q, b)| {
                 let begin = (k == 0).then_some(*b + 2);
@@ -4383,16 +4381,23 @@ impl AgentsGpu {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(shadow_pipe);
-            pass.set_bind_group(0, &self.view_bg, &[(c as u64 * 256) as u32]);
-            pass.set_bind_group(2, &self.data_bg, &[]);
-            pass.set_vertex_buffer(0, self.vbuf.slice(..));
-            pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-            pass.multi_draw_indexed_indirect(&self.cmds, (2 + c as u64) * m * DRAW_ARGS_BYTES, self.mesh_count);
-            // (`--npc-hero`) the heroes cast into the first cascade themselves (the crowd left them out of it).
-            if let Some(h) = self.hero.as_ref().filter(|_| c == 0) {
-                h.draw_shadow(&mut pass, &self.view_bg, look.options.z_stabilize);
-            }
+            self.draw_shadow_view(&mut pass, c, c, look);
+        }
+    }
+
+    pub(crate) fn draw_shadow_view(&self, pass: &mut wgpu::RenderPass<'_>, c: usize, view: usize, look: &LookGpu) {
+        if !self.active.load(Ordering::Relaxed) { return; }
+        let m = self.mesh_count as u64;
+        let shadow_pipe = if look.options.shadow_slope_bias || look.options.stable_car_shadows || look.options.z_stabilize { &self.shadow_sloped } else { &self.shadow };
+        pass.set_pipeline(shadow_pipe);
+        pass.set_bind_group(0, &self.view_bg, &[(view as u64 * 256) as u32]);
+        pass.set_bind_group(2, &self.data_bg, &[]);
+        pass.set_vertex_buffer(0, self.vbuf.slice(..));
+        pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+        pass.multi_draw_indexed_indirect(&self.cmds, (2 + c as u64) * m * DRAW_ARGS_BYTES, self.mesh_count);
+        // (`--npc-hero`) the heroes cast into the first cascade themselves (the crowd left them out of it).
+        if let Some(h) = self.hero.as_ref().filter(|_| c == 0) {
+            h.draw_shadow(pass, &self.view_bg, look.options.z_stabilize, view);
         }
     }
 
