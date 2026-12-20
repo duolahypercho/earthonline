@@ -747,6 +747,630 @@ mod tests {
         }
     }
 
+
+    // A registered prop consists of small convex pieces (each capped tube,
+    // carton, fruit, etc.) and open sheets (the bag walls and leaf blades).
+    // Derive the planes from the registered triangles, after any seating
+    // of the groceries. Shared-position edges reconnect UV seams but keep
+    // touching pieces with separate cap fans apart.
+    type ClearanceTriangle = [Vec3; 3];
+
+    fn triangle_bounds(tri: ClearanceTriangle) -> (Vec3, Vec3) {
+        (tri[0].min(tri[1]).min(tri[2]), tri[0].max(tri[1]).max(tri[2]))
+    }
+
+    fn overlap(a: (Vec3, Vec3), b: (Vec3, Vec3)) -> bool {
+        a.0.cmple(b.1).all() && b.0.cmple(a.1).all()
+    }
+
+    struct ClearancePiece {
+        bounds: (Vec3, Vec3),
+        planes: Vec<(Vec3, f32)>,
+        faces: Vec<ClearanceTriangle>,
+    }
+
+    fn clearance_pieces(lib: &Library, kind: HeldPropKind) -> Vec<ClearancePiece> {
+        use std::collections::BTreeMap;
+        let model = lib.meta.handheld_prop_models[prop_slot(kind).unwrap()];
+        let mesh = lib.meshes[lib.models[model as usize].meshes[0] as usize];
+        assert_eq!(mesh.glass_count, 0);
+        let mut faces = Vec::new();
+        let mut edges = BTreeMap::<_, Vec<usize>>::new();
+        for tri in lib.indices[mesh.first_index as usize..][..mesh.index_count as usize].chunks_exact(3) {
+            let vertices: [_; 3] = std::array::from_fn(|k| &lib.vertices[mesh.base_vertex as usize + tri[k] as usize]);
+            let positions = vertices.map(|v| Vec3::from(v.pos));
+            let corners = positions.map(|p| (p * 100_000.).round().as_ivec3().to_array());
+            if corners[0] == corners[1] || corners[1] == corners[2] || corners[2] == corners[0] {
+                continue;
+            }
+            assert!((positions[1] - positions[0]).cross(positions[2] - positions[0]).length_squared() > 0.);
+            let material = vertices[0].tag & 0xffff;
+            assert!(vertices.iter().all(|v| v.tag & 0xffff == material));
+            for k in 0..3 {
+                let mut edge = [corners[k], corners[(k + 1) % 3]];
+                edge.sort_unstable();
+                edges.entry((material, edge)).or_default().push(faces.len());
+            }
+            faces.push(positions);
+        }
+
+        let mut adjacent = vec![Vec::new(); faces.len()];
+        for incident in edges.values() {
+            if let [a, b] = incident.as_slice() {
+                adjacent[*a].push(*b);
+                adjacent[*b].push(*a);
+            }
+        }
+        let mut components = Vec::<Vec<ClearanceTriangle>>::new();
+        let mut group = vec![usize::MAX; faces.len()];
+        for i in 0..faces.len() {
+            if group[i] != usize::MAX {
+                continue;
+            }
+            let id = components.len();
+            let mut triangles = Vec::new();
+            let mut pending = vec![i];
+            group[i] = id;
+            while let Some(face) = pending.pop() {
+                triangles.push(faces[face]);
+                for &next in &adjacent[face] {
+                    if group[next] == usize::MAX {
+                        pending.push(next);
+                        group[next] = id;
+                    }
+                }
+            }
+            components.push(triangles);
+        }
+        let mut closed = vec![true; components.len()];
+        for incident in edges.values() {
+            for &face in incident {
+                let id = group[face];
+                if incident.iter().filter(|&&f| group[f] == id).count() != 2 {
+                    closed[id] = false;
+                }
+            }
+        }
+
+        let mut pieces = Vec::new();
+        for (triangles, closed) in components.into_iter().zip(closed) {
+            let (lo, hi) = triangles.iter().map(|&t| triangle_bounds(t))
+                .fold((Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+                    |(lo, hi), (a, b)| (lo.min(a), hi.max(b)));
+            if !closed && kind == HeldPropKind::GroceryBag {
+                // Paper walls and leaf sheets have no closed interior.
+                // Test crossings of their actual surfaces, including the
+                // open bag rim, without filling the mouth with phantom food.
+                pieces.push(ClearancePiece { bounds: (lo, hi), planes: Vec::new(), faces: triangles });
+                continue;
+            }
+
+            let center = (lo + hi) * 0.5;
+            let mut planes: Vec<(Vec3, f32)> = Vec::new();
+            for [a, b, c] in triangles.iter().copied() {
+                let mut normal = (b - a).cross(c - a).normalize();
+                if normal.dot(center - a) < 0. {
+                    normal = -normal;
+                }
+                let offset = normal.dot(a);
+                // Every component used as a solid must be convex. A new
+                // concave asset needs a different clearance representation.
+                assert!(triangles.iter().flatten().all(|&p| normal.dot(p) >= offset - 0.00005),
+                    "non-convex clearance piece in {kind:?} at {center:?}");
+                if !planes.iter().any(|&(n, d)| n.dot(normal) > 0.99999 && (d - offset).abs() < 0.00001) {
+                    planes.push((normal, offset));
+                }
+            }
+            if !closed {
+                // The open-ended coffee sleeve and its ribs enclose the
+                // solid cup. Close them at their measured axial ends.
+                planes.extend([(Vec3::Y, lo.y), (-Vec3::Y, -hi.y)]);
+            }
+            pieces.push(ClearancePiece { bounds: (lo, hi), planes, faces: triangles });
+        }
+        assert!(pieces.iter().any(|p| !p.planes.is_empty()));
+        if kind == HeldPropKind::GroceryBag {
+            assert!(pieces.iter().any(|p| !p.planes.is_empty() && p.bounds.1.y > -0.04),
+                "cooked contents or carry handles missing");
+            assert!(pieces.iter().any(|p| p.planes.is_empty() && !p.faces.is_empty()), "open bag walls missing");
+        }
+        pieces
+    }
+
+    // Clip the full skinned triangle to inward half-spaces. Unlike a
+    // vertex or centroid probe, this catches a large triangle that passes
+    // through a small solid even when every original corner is outside.
+    fn clip_clearance_triangle(
+        tri: ClearanceTriangle, planes: &[(Vec3, f32)], inset: f32,
+    ) -> Vec<Vec3> {
+        let mut polygon = tri.to_vec();
+        let mut clipped = Vec::new();
+        for &(normal, offset) in planes {
+            clipped.clear();
+            let Some(&last) = polygon.last() else { break };
+            let mut previous = last;
+            let mut distance = normal.dot(last) - offset - inset;
+            for &current in &polygon {
+                let next = normal.dot(current) - offset - inset;
+                if (distance >= 0.) != (next >= 0.) {
+                    clipped.push(previous.lerp(current, distance / (distance - next)));
+                }
+                if next >= 0. {
+                    clipped.push(current);
+                }
+                previous = current;
+                distance = next;
+            }
+            std::mem::swap(&mut polygon, &mut clipped);
+        }
+        polygon
+    }
+
+
+    const CLEARANCE_TOLERANCE: f32 = 0.002;
+
+    fn solid_crossing(tri: ClearanceTriangle, piece: &ClearancePiece) -> bool {
+        overlap(triangle_bounds(tri), piece.bounds)
+            && !piece.planes.iter().any(|&(n, d)| tri.iter().all(|p| n.dot(*p) < d + CLEARANCE_TOLERANCE))
+            && !clip_clearance_triangle(tri, &piece.planes, CLEARANCE_TOLERANCE).is_empty()
+    }
+
+    type ProbeFace = ([usize; 3], usize, ClearanceTriangle);
+    type Weld = [i32; 3];
+
+    fn weld(p: Vec3) -> Weld {
+        (p * 100_000.).round().as_ivec3().to_array()
+    }
+
+    struct ClearanceSheet {
+        bounds: (Vec3, Vec3),
+        normal: Vec3,
+        offset: f32,
+        sides: Vec<(Vec3, f32)>,
+    }
+
+    fn clearance_sheets(pieces: &[ClearancePiece]) -> Vec<ClearanceSheet> {
+        use std::collections::BTreeMap;
+        let mut sheets = Vec::new();
+        for piece in pieces.iter().filter(|p| p.planes.is_empty()) {
+            let mut groups: Vec<(Vec3, f32, Vec<ClearanceTriangle>)> = Vec::new();
+            for &[a, b, c] in &piece.faces {
+                let face = [a, b, c];
+                let n = (b - a).cross(c - a).normalize();
+                let d = n.dot(a);
+                if let Some((_, _, faces)) = groups.iter_mut().find(|(m, e, _)| {
+                    (m.dot(n) > 0.99999 && (*e - d).abs() < 0.00001)
+                        || (m.dot(n) < -0.99999 && (*e + d).abs() < 0.00001)
+                }) {
+                    faces.push(face);
+                } else {
+                    groups.push((n, d, vec![face]));
+                }
+            }
+            // Merge the triangles of each convex paper panel. Its
+            // internal diagonal should never hide a crossing.
+            for (normal, offset, faces) in groups {
+                let mut edges = BTreeMap::<[Weld; 2], (Vec3, Vec3, usize)>::new();
+                let center = faces.iter().flatten().copied().sum::<Vec3>() / (3 * faces.len()) as f32;
+                for face in &faces {
+                    for k in 0..3 {
+                        let (a, b) = (face[k], face[(k + 1) % 3]);
+                        let mut key = [weld(a), weld(b)];
+                        key.sort_unstable();
+                        edges.entry(key).or_insert((a, b, 0)).2 += 1;
+                    }
+                }
+                let mut sides = Vec::new();
+                for (a, b, count) in edges.into_values() {
+                    if count == 2 {
+                        continue;
+                    }
+                    assert_eq!(count, 1, "non-manifold paper panel");
+                    let mut n = normal.cross(b - a).normalize();
+                    if n.dot(center - a) < 0. {
+                        n = -n;
+                    }
+                    let d = n.dot(a);
+                    assert!(faces.iter().flatten().all(|&p| n.dot(p) >= d - 0.00005),
+                        "non-convex paper panel");
+                    sides.push((n, d));
+                }
+                let bounds = faces.iter().map(|&t| triangle_bounds(t))
+                    .fold((Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+                        |(lo, hi), (a, b)| (lo.min(a), hi.max(b)));
+                sheets.push(ClearanceSheet { bounds, normal, offset, sides });
+            }
+        }
+        sheets
+    }
+
+    fn segment_in_sheet(a: Vec3, b: Vec3, sides: &[(Vec3, f32)]) -> bool {
+        let (mut lo, mut hi) = (0.0_f32, 1.0_f32);
+        for &(n, d) in sides {
+            let (start, end) = (n.dot(a) - d, n.dot(b) - d);
+            if start < 0. && end < 0. {
+                return false;
+            }
+            if (start < 0.) != (end < 0.) {
+                let t = start / (start - end);
+                if start < 0. { lo = lo.max(t); } else { hi = hi.min(t); }
+            }
+        }
+        lo <= hi
+    }
+
+    fn sheet_crossings(
+        sheet: &ClearanceSheet, faces: &[ProbeFace],
+    ) -> (usize, [Option<[usize; 3]>; 2]) {
+        use std::collections::BTreeMap;
+        let pad = Vec3::splat(2. * CLEARANCE_TOLERANCE);
+        let bounds = (sheet.bounds.0 - pad, sheet.bounds.1 + pad);
+        let mut raw = 0;
+        let mut candidates = Vec::new();
+        let mut edges = BTreeMap::<[Weld; 2], Vec<usize>>::new();
+        for &(ids, part, tri) in faces {
+            if !overlap(bounds, triangle_bounds(tri)) {
+                continue;
+            }
+            let polygon = clip_clearance_triangle(tri, &sheet.sides, 0.);
+            if polygon.is_empty() {
+                continue;
+            }
+            let (lo, hi) = polygon.iter().map(|&p| sheet.normal.dot(p) - sheet.offset)
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), d| (lo.min(d), hi.max(d)));
+            let crossing = lo <= 0. && hi >= 0.;
+            raw += usize::from(crossing);
+            let i = candidates.len();
+            candidates.push((ids, part, lo, hi, crossing));
+            for k in 0..3 {
+                let (a, b) = (tri[k], tri[(k + 1) % 3]);
+                if segment_in_sheet(a, b, &sheet.sides) {
+                    let mut key = [weld(a), weld(b)];
+                    key.sort_unstable();
+                    if key[0] != key[1] {
+                        edges.entry(key).or_default().push(i);
+                    }
+                }
+            }
+        }
+        let mut adjacent = vec![Vec::new(); candidates.len()];
+        for incident in edges.into_values() {
+            for pair in incident.windows(2) {
+                adjacent[pair[0]].push(pair[1]);
+                adjacent[pair[1]].push(pair[0]);
+            }
+        }
+        let mut seen = vec![false; candidates.len()];
+        let mut hit = [None; 2];
+        for i in 0..candidates.len() {
+            if seen[i] { continue; }
+            seen[i] = true;
+            let mut pending = vec![i];
+            let (mut lo, mut hi, mut crosses) = (f32::INFINITY, f32::NEG_INFINITY, false);
+            let mut parts = [None; 2];
+            while let Some(j) = pending.pop() {
+                let (ids, part, a, b, crossing) = candidates[j];
+                lo = lo.min(a);
+                hi = hi.max(b);
+                crosses |= crossing;
+                if crossing || parts[part].is_none() { parts[part] = Some(ids); }
+                for &next in &adjacent[j] {
+                    if !seen[next] {
+                        seen[next] = true;
+                        pending.push(next);
+                    }
+                }
+            }
+            // Connected faces can cross the paper beyond tolerance even
+            // when none of the individual faces spans both signed depths.
+            if crosses && lo < -CLEARANCE_TOLERANCE && hi > CLEARANCE_TOLERANCE {
+                for part in 0..2 { hit[part] = hit[part].or(parts[part]); }
+            }
+        }
+        (raw, hit)
+    }
+
+    #[test]
+    fn carry_grip_fitted_actor_swap_clearance_on_published_rows_sheet_strip() {
+        let sheet = ClearanceSheet {
+            bounds: (Vec3::new(-0.03, 0., -0.03), Vec3::new(0.03, 0., 0.03)),
+            normal: Vec3::Y, offset: 0.,
+            sides: vec![(Vec3::X, -0.03), (-Vec3::X, -0.03), (Vec3::Z, -0.03), (-Vec3::Z, -0.03)],
+        };
+        let mut faces = Vec::new();
+        let rows = [-0.005, -0.001, 0.001, 0.005];
+        for i in 0..3 {
+            let x = (i as f32 - 1.5) * 0.01;
+            let a = Vec3::new(x, rows[i], -0.01);
+            let b = Vec3::new(x, rows[i], 0.01);
+            let c = Vec3::new(x + 0.01, rows[i + 1], -0.01);
+            let d = Vec3::new(x + 0.01, rows[i + 1], 0.01);
+            faces.extend([([2 * i, 2 * i + 1, 2 * i + 2], 0, [a, b, c]),
+                ([2 * i + 1, 2 * i + 3, 2 * i + 2], 0, [b, d, c])]);
+        }
+        assert!(faces.iter().all(|(_, _, tri)| {
+            !tri.iter().any(|p| p.y < -CLEARANCE_TOLERANCE)
+                || !tri.iter().any(|p| p.y > CLEARANCE_TOLERANCE)
+        }));
+        let (raw, hit) = sheet_crossings(&sheet, &faces);
+        assert!(raw > 0 && hit[0].is_some());
+        let (raw, hit) = sheet_crossings(&sheet, &faces[2..4]);
+        assert!(raw > 0 && hit[0].is_none(), "single shallow crossing stays below tolerance");
+    }
+
+    fn point_segment_gap(p: Vec3, a: Vec3, b: Vec3) -> f32 {
+        let ab = b - a;
+        let t = ((p - a).dot(ab) / ab.length_squared()).clamp(0., 1.);
+        p.distance(a + t * ab)
+    }
+
+    fn point_in_face(p: Vec3, face: ClearanceTriangle, normal: Vec3) -> bool {
+        (0..3).all(|k| normal.dot((face[(k + 1) % 3] - face[k]).cross(p - face[k])) >= -1e-9)
+    }
+
+    fn point_face_gap(p: Vec3, face: ClearanceTriangle, n: Vec3) -> f32 {
+        let d = n.dot(p - face[0]);
+        if point_in_face(p - d * n, face, n) { return d.abs(); }
+        (0..3).map(|k| point_segment_gap(p, face[k], face[(k + 1) % 3])).fold(f32::INFINITY, f32::min)
+    }
+
+    fn face_gap(a: ClearanceTriangle, b: ClearanceTriangle) -> f32 {
+        let unit = |t: ClearanceTriangle| (t[1] - t[0]).cross(t[2] - t[0]).normalize();
+        let (na, nb) = (unit(a), unit(b));
+        let edge_hits = |edges: ClearanceTriangle, face: ClearanceTriangle, n: Vec3| {
+            (0..3).any(|k| {
+                let (a, b) = (edges[k], edges[(k + 1) % 3]);
+                let (da, db) = (n.dot(a - face[0]), n.dot(b - face[0]));
+                (da < 0.) != (db < 0.) && point_in_face(a.lerp(b, da / (da - db)), face, n)
+            })
+        };
+        if edge_hits(a, b, nb) || edge_hits(b, a, na) { return 0.; }
+        let mut gap = a.iter().map(|&p| point_face_gap(p, b, nb))
+            .chain(b.iter().map(|&p| point_face_gap(p, a, na))).fold(f32::INFINITY, f32::min);
+        for i in 0..3 {
+            for j in 0..3 {
+                gap = gap.min(distance(a[i], a[(i + 1) % 3], b[j], b[(j + 1) % 3]));
+            }
+        }
+        gap
+    }
+
+    type ContactFace = (ClearanceTriangle, (Vec3, Vec3));
+
+    fn contact_surfaces(pieces: &[ClearancePiece], kind: HeldPropKind) -> Vec<Vec<ContactFace>> {
+        let mut contacts = vec![Vec::new(); if kind == HeldPropKind::CoffeeCup { 1 } else { 2 }];
+        for piece in pieces {
+            let (lo, hi) = piece.bounds;
+            // Identify the sleeve/ribs and two distinct paper loops of the
+            // matching verified props. The distance uses registered faces.
+            let slot = if kind == HeldPropKind::CoffeeCup {
+                (lo.y >= -0.027 && hi.y <= 0.029).then_some(0)
+            } else {
+                (lo.y >= -0.075 && hi.y <= 0.013 && (hi - lo).max_element() < 0.075
+                    && (lo.z > 0. || hi.z < 0.)).then_some(usize::from(lo.z > 0.))
+            };
+            if let Some(slot) = slot {
+                contacts[slot].extend(piece.faces.iter().map(|&t| (t, triangle_bounds(t))));
+            }
+        }
+        assert!(contacts.iter().all(|c| !c.is_empty()), "missing grip contact geometry for {kind:?}");
+        contacts
+    }
+
+    fn closest_hand_gap(hand: &[ClearanceTriangle], contact: &[ContactFace]) -> f32 {
+        let mut closest = f32::INFINITY;
+        for &tri in hand {
+            let (a, b) = triangle_bounds(tri);
+            if (tri[1] - tri[0]).cross(tri[2] - tri[0]).length_squared() <= 1e-18 { continue; }
+            for &(surface, (c, d)) in contact {
+                let lower = (a - d).max(c - b).max(Vec3::ZERO);
+                if lower.length_squared() < closest * closest {
+                    closest = closest.min(face_gap(tri, surface));
+                }
+            }
+        }
+        closest
+    }
+
+    fn clearance_morph_position(lib: &Library, vertex: usize, weights: &[f32], flags: u32) -> Vec3 {
+        let mut p = Vec3::from(lib.vertices[vertex].pos);
+        if flags & crate::HERO_FLAG_MORPHS == 0 { return p; }
+        let morph = lib.hero_extra[vertex].morph_vertex;
+        if morph == u32::MAX { return p; }
+        let header = lib.morph_headers[morph as usize];
+        let weight = |i: usize| if i < crate::HERO_MORPH_COUNT { weights[i] } else { 0. };
+        for &delta in &lib.morph_deltas[header.delta_offset as usize..][..header.delta_count as usize] {
+            let (shape, dp, _) = crate::morphs::unpack_morph_delta(delta);
+            let w = if shape < 0x8000 {
+                weight(shape as usize)
+            } else {
+                let a = ((shape >> 8) & 0x7f) as usize;
+                let b = (shape & 0xff) as usize;
+                let wa = weight(a).clamp(0., 1.);
+                if a == b { 4. * wa * (1. - wa) } else { wa * weight(b).clamp(0., 1.) }
+            };
+            if w.abs() > 1e-4 { p += w * dp; }
+        }
+        p
+    }
+
+
+    #[test]
+    fn carry_grip_fitted_actor_swap_clearance_on_published_rows() {
+        let Some(dir) = std::env::var_os("EO_METAHUMAN_FIT") else {
+            eprintln!("skipping optional fitted actor swap clearance");
+            return;
+        };
+        let source = std::env::var_os("EO_METAHUMAN_ACTOR").unwrap();
+        let repo = eo_data::DataPaths::discover().unwrap().repo_root;
+        let lib = with_runtime_models(crowd(true), &repo)
+            .with_metahuman_fit(source.as_ref(), dir.as_ref()).unwrap();
+        let model = lib.meta.metahuman_actor.as_ref().unwrap().models[0];
+        let mesh = lib.meshes[lib.models[model as usize].meshes[0] as usize];
+        assert!(lib.meta.carry_grip[prop_slot(HeldPropKind::CoffeeCup).unwrap()]);
+        assert!(lib.meta.carry_grip[prop_slot(HeldPropKind::GroceryBag).unwrap()]);
+        let cup = clearance_pieces(&lib, HeldPropKind::CoffeeCup);
+        let bag = clearance_pieces(&lib, HeldPropKind::GroceryBag);
+        let cup_contacts = contact_surfaces(&cup, HeldPropKind::CoffeeCup);
+        let bag_contacts = contact_surfaces(&bag, HeldPropKind::GroceryBag);
+        let bag_sheets = clearance_sheets(&bag);
+
+        let right_hand = |v: &crate::AgentVertex| {
+            v.joints.into_iter().zip(v.weights)
+                .filter(|(j, _)| (J_R_HAND..=J_R_FINGER4 + 2).contains(&(*j as usize)))
+                .map(|(_, w)| u32::from(w)).sum::<u32>() >= 128
+        };
+        let base = mesh.base_vertex as usize;
+        let vertex = |i: usize| &lib.vertices[base + i];
+        let role = |i: usize| {
+            let extra = u32::from(lib.hero_extra[base + i].attrs[3] & 15);
+            if extra != 0 { extra } else { crate::vertex_role(vertex(i).tag) }
+        };
+        let mut triangles = Vec::new();
+        let mut indices = Vec::new();
+        for tri in lib.indices[mesh.first_index as usize..][..mesh.index_count as usize].chunks_exact(3) {
+            let ids: [usize; 3] = std::array::from_fn(|k| tri[k] as usize);
+            if !ids.iter().all(|&i| matches!(role(i), crate::M_ROLE_BODY_SKIN | crate::M_ROLE_CLOTH)) {
+                continue;
+            }
+            let hand = ids.iter().filter(|&&i| right_hand(vertex(i))).count() >= 2;
+            let hand_skin = hand && ids.iter().all(|&i| role(i) == crate::M_ROLE_BODY_SKIN);
+            triangles.push((ids, usize::from(!hand), hand_skin));
+            indices.extend(ids);
+        }
+        assert!(triangles.iter().any(|t| t.2) && triangles.iter().any(|t| t.1 == 1));
+        indices.sort_unstable();
+        indices.dedup();
+        let mut skinned = vec![Vec3::ZERO; indices.last().unwrap() + 1];
+
+        // Counts are ordered [transition, settled] and [right hand, other body].
+        let mut hits = [[0; 2]; 2];
+        let mut raw_sheet = [0; 2];
+        // Contact columns: cup sleeve, negative-Z hook, positive-Z hook.
+        let mut farthest = [[0.0_f32; 3]; 2];
+        let mut detached = [[0; 3]; 2];
+        for (walking, yaw, bank, scale) in [(false, 0., 0., 1.), (true, 1.7, 0.07, 1.08)] {
+            let mut pool = LivePosePool::new(1);
+            let rot = Quat::from_rotation_y(yaw) * Quat::from_rotation_z(bank);
+            let mut tick = 0;
+            for kind in [None, Some(HeldPropKind::CoffeeCup), Some(HeldPropKind::GroceryBag), Some(HeldPropKind::CoffeeCup)] {
+                let held: Vec<_> = kind.into_iter().map(|p| (3, p, 2)).collect();
+                let mut phases = [0; 2];
+                for step in 0..if kind.is_some() { 12 } else { 3 } {
+                    let time = tick as f64 / 30.;
+                    let agent = GpuAgent {
+                        model, pos: [2150., 3., -1761.], rot: rot.to_array(), scale, color: u32::MAX,
+                        clip: if walking { crate::CLIP_WALK } else { crate::CLIP_IDLE },
+                        speed: if walking { 1.3 } else { 0. },
+                        anim: (0.83 + time as f32 * 1.5).fract(),
+                        clip_phase: (0.81 + time as f32 * 0.9).fract(),
+                        ..Default::default()
+                    };
+                    tick += 1;
+                    let (frame, heroes) = pool.evaluate_with_attachment(
+                        &lib, &[request(&agent)], time, &held, 16., |_, _| 3.,
+                    );
+                    let h = &heroes[0];
+                    assert_eq!(h.instance.mesh_slice[0], mesh.base_vertex as u32);
+                    assert_eq!(h.carry_origin.map(|origin| origin.kind), kind);
+                    let Some(kind) = kind else { continue };
+                    let phase = usize::from(h.carry_origin.unwrap().transition_settled);
+                    phases[phase] += 1;
+                    let slot = prop_slot(kind).unwrap();
+                    let item = emit_with_grip(
+                        &lib, &agent, kind, Some(&h.live_hands()), 3., h.carry_origin,
+                    ).unwrap();
+                    assert_eq!(item.model, lib.meta.handheld_prop_models[slot]);
+                    assert_eq!(item.scale, 1.);
+                    let (pieces, contacts, sheets, first_contact) = if kind == HeldPropKind::CoffeeCup {
+                        (&cup, &cup_contacts, &[][..], 0)
+                    } else {
+                        (&bag, &bag_contacts, bag_sheets.as_slice(), 1)
+                    };
+                    let item_rot = Quat::from_array(item.rot);
+                    assert!((item_rot * Vec3::Y).distance(Vec3::Y) < 1e-5);
+                    let instance = h.instance;
+                    // The fitted actor uses the live palette and no generated
+                    // DNA cloth sway. Include any active sparse position morphs.
+                    assert!(h.dna.is_none());
+                    assert_eq!(instance.rig_info[3] & crate::HERO_FLAG_HUMAN_DNA, 0);
+                    assert!((instance.rig_info[0] as usize) < crate::HERO_MAX_SLOTS);
+                    assert!(*indices.last().unwrap() < instance.mesh_slice[1] as usize);
+                    let to_item = item_rot.inverse() * Quat::from_array(instance.rot);
+                    let delta = item_rot.inverse() * (Vec3::new(
+                        instance.pos_scale[0], instance.pos_scale[1], instance.pos_scale[2],
+                    ) - Vec3::from(item.pos));
+                    let start = instance.rig_info[0] as usize * crate::HERO_MAX_JOINTS * 3;
+                    let morph_start = instance.rig_info[0] as usize * crate::HERO_MORPH_WEIGHTS;
+                    let weights = &frame.morph_weights[morph_start..][..crate::HERO_MORPH_WEIGHTS];
+                    assert!(weights.iter().all(|w| w.is_finite()));
+                    for &i in &indices {
+                        let v = vertex(i);
+                        let p = clearance_morph_position(&lib, base + i, weights, instance.rig_info[3]);
+                        let total: u32 = v.weights.into_iter().map(u32::from).sum();
+                        let local = if total == 0 { p } else {
+                            v.joints.into_iter().zip(v.weights).filter(|(_, w)| *w != 0)
+                                .map(|(joint, w)| {
+                                    assert!((joint as u32) < instance.rig_info[1]);
+                                    let rows = &frame.live_bones[start + joint as usize * 3..];
+                                    Vec3::from_array(std::array::from_fn(|k| Vec4::from(rows[k]).dot(p.extend(1.))))
+                                        * (f32::from(w) / total as f32)
+                                }).sum::<Vec3>()
+                        };
+                        skinned[i] = delta + to_item * (instance.pos_scale[3] * local);
+                        assert!(skinned[i].is_finite());
+                    }
+                    let (lo, hi) = pieces.iter().map(|p| p.bounds)
+                        .fold((Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+                            |(lo, hi), (a, b)| (lo.min(a), hi.max(b)));
+                    let pad = Vec3::splat(2. * CLEARANCE_TOLERANCE);
+                    let bounds = (lo - pad, hi + pad);
+                    let mut nearby = Vec::new();
+                    let mut hand = Vec::new();
+                    let mut hit = [None; 2];
+                    for &(ids, part, hand_skin) in &triangles {
+                        let tri = ids.map(|i| skinned[i]);
+                        if hand_skin { hand.push(tri); }
+                        if !overlap(bounds, triangle_bounds(tri)) { continue; }
+                        nearby.push((ids, part, tri));
+                        if hit[part].is_none() && pieces.iter().filter(|p| !p.planes.is_empty())
+                            .any(|p| solid_crossing(tri, p)) {
+                            hit[part] = Some(ids);
+                        }
+                    }
+                    let mut raw_frame = 0;
+                    for sheet in sheets {
+                        let (raw, crossings) = sheet_crossings(sheet, &nearby);
+                        raw_frame += raw;
+                        for part in 0..2 { hit[part] = hit[part].or(crossings[part]); }
+                    }
+                    raw_sheet[phase] += raw_frame;
+                    let mut gaps = Vec::new();
+                    for (i, surface) in contacts.iter().enumerate() {
+                        let gap = closest_hand_gap(&hand, surface);
+                        assert!(gap.is_finite());
+                        let col = first_contact + i;
+                        farthest[phase][col] = farthest[phase][col].max(gap);
+                        // 12 mm is a visible separation for these contacts.
+                        // Both paper handles must remain within hand reach.
+                        detached[phase][col] += usize::from(gap > 0.012);
+                        gaps.push(gap);
+                    }
+                    eprintln!("{kind:?} walk={walking} sample={step} settled={} crossings={hit:?} raw_sheet={raw_frame} gap_m={gaps:?}", phase == 1);
+                    for (part, hit) in hit.into_iter().enumerate() {
+                        hits[phase][part] += usize::from(hit.is_some());
+                    }
+                }
+                if kind.is_some() {
+                    assert!(phases.into_iter().all(|n| n > 0), "transition or settled phase not sampled: {kind:?}");
+                }
+            }
+        }
+        eprintln!("raw paper crossings={raw_sheet:?}; max closest skin gaps_m={farthest:?}; detached frames={detached:?}");
+        assert_eq!(hits, [[0; 2]; 2], "clearance crossing frames: {hits:?}; detached: {detached:?}");
+        assert_eq!(detached, [[0; 3]; 2], "detached contact frames: {detached:?}; gaps_m: {farthest:?}");
+    }
+
     #[test]
     fn carry_grip_metahuman_fit_and_original_use_their_own_binds() {
         let Some(dir) = std::env::var_os("EO_METAHUMAN_FIT") else {
