@@ -627,6 +627,19 @@ impl SurfaceCache {
     }
 
     pub(crate) fn report(&self, bytes: Option<&[u8]>) -> Value {
+        self.describe(bytes, true)
+    }
+
+    pub(crate) fn page_count(&self) -> u32 {
+        self.state.lock().unwrap().pages
+    }
+
+    /// Keep the still receipt bounded even when thousands of candidates overflow.
+    pub(crate) fn shot_report(&self, bytes: &[u8]) -> Value {
+        self.describe(Some(bytes), false)
+    }
+
+    fn describe(&self, bytes: Option<&[u8]>, include_instances: bool) -> Value {
         fn reason(w: &[u32]) -> Value {
             json!({"outside_page":w[0],"uncaptured":w[1],"wrong_geometry":w[2],"wrong_primitive":w[3],
                 "wrong_finish":w[4],"back_facing":w[5],"depth_or_zero_weight":w[6],"no_indirect":w[7]})
@@ -642,7 +655,7 @@ impl SurfaceCache {
                 "fallback": u64::from(words[5])+u64::from(words[6])+u64::from(words[7])+u64::from(words[10]),
             })
         });
-        if counts.is_some() {
+        if include_instances && counts.is_some() {
             let s = self.state.lock().unwrap();
             let (selected, others) = s.candidates.split_at(s.meshes as usize);
             let admitted: Vec<_> = selected

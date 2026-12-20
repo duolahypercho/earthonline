@@ -1,5 +1,6 @@
 //! Earth host interface for the opt-in native world-space probe cache.
 use super::RadianceCache;
+use crate::rt_scene::lumen_evidence::{self, Stage};
 use std::{
     cell::Cell,
     sync::atomic::{AtomicU8, Ordering},
@@ -112,6 +113,9 @@ pub(super) fn updater(source: &str) -> String {
     let mut update = crate::wgsl!("radiance_update.wgsl").to_string();
     update.push_str(crate::wgsl!("radiance_visibility.wgsl"));
     if observed_cards() {
+        if lumen_evidence::enabled() {
+            lumen_evidence::instrument(&mut update, Stage::Update);
+        }
         update = update.replace(
             "// lrc:card",
             r#"
@@ -158,12 +162,21 @@ const RESOLVE_TAP: &str = r#"
         }"#;
 
 pub(crate) fn receiver(raw: &str) -> std::borrow::Cow<'_, str> {
-    if !active() || !raw.contains("// lp:cache-resolve") {
+    if !active() {
+        return std::borrow::Cow::Borrowed(raw);
+    }
+    let observe = observed_cards() && lumen_evidence::enabled();
+    if observe {
+        assert_eq!(raw.matches("// lp:cache-resolve").count(), 1, "GI cache receiver");
+    } else if !raw.contains("// lp:cache-resolve") {
         return std::borrow::Cow::Borrowed(raw);
     }
     let mut s = raw.replace("// lp:cache-resolve", RESOLVE_TAP);
     s.push('\n');
     append_resolver(&mut s);
+    if observe {
+        lumen_evidence::instrument(&mut s, Stage::Gather);
+    }
     std::borrow::Cow::Owned(s)
 }
 

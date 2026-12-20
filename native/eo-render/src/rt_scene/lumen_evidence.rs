@@ -1,0 +1,333 @@
+//! EO_LUMEN_EVIDENCE=1 enables diagnostic shader hooks and the still-shot
+//! readback. The extra atomics make this unsuitable for timing measurements.
+use super::RtScene;
+use crate::{GpuContext, Renderer, rt_gi::lumen::scene::COUNTER_BYTES};
+use anyhow::{Result, ensure};
+use serde_json::{Value, json};
+use std::{cell::Cell, sync::OnceLock};
+
+// The live host accepts still requests after pipeline construction. Decide
+// once for the process so evidence cannot be armed against uninstrumented GI.
+fn capture_mode(args: &[String]) -> bool {
+    let has = |flag: &str| args.iter().any(|a| a == flag);
+    if has("--bench") {
+        return false;
+    }
+    if has("--play") {
+        return args.iter().rev().find(|a| matches!(a.as_str(), "--devlogs" | "--no-devlogs"))
+            .is_some_and(|a| a == "--devlogs");
+    }
+    has("--shots") || has("--scene-cards") || has("--scale-card")
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_OBSERVE: Cell<bool> = const { Cell::new(false) };
+}
+
+pub fn enabled() -> bool {
+    #[cfg(test)]
+    if TEST_OBSERVE.get() {
+        return true;
+    }
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("EO_LUMEN_EVIDENCE").as_deref() == Ok("1")
+            && capture_mode(crate::rt_gi::process_args())
+    })
+}
+
+pub(crate) enum Stage {
+    Update,
+    Gather,
+}
+
+// The atlas owns all 72 counters. Only the native updater and the GI trace
+// with the atlas bound can report directional transport. Accumulate Q16
+// totals as two atomic words so even a bright HD shot cannot wrap at 65536.
+pub(crate) fn instrument(source: &mut String, stage: Stage) {
+    assert_eq!(source.matches("// lrc:observe").count(), 1, "Lumen observation hook");
+    *source = source.replace("// lrc:observe", "lc_observe(i);");
+    if matches!(stage, Stage::Gather) {
+        assert_eq!(source.matches("// lrc:applied").count(), 1, "Lumen transport hook");
+        source.push_str(r#"
+fn lrc_sum(slot:u32, value:f32) {
+    if (!(value >= 0. && value < 65536.)) {
+        atomicAdd(&lc.counts[65u], 1u);
+        return;
+    }
+    let q = u32(round(value * 65536.));
+    let prev = atomicAdd(&lc.counts[slot], q);
+    if (prev + q < prev) { atomicAdd(&lc.counts[slot + 1u], 1u); }
+}
+"#);
+        *source = source.replace("// lrc:applied", r#"
+    if (lc.settings.y != 0u) {
+        lrc_sum(62u, tap.w);
+        if (tap.r > 0.) { atomicAdd(&lc.counts[64u], 1u); }
+        lrc_sum(66u, lk_luma(tap.rgb));
+        lrc_sum(68u, lk_luma(residual));
+        lrc_sum(70u, lk_luma(hardware));
+    }"#);
+    }
+}
+
+// Only the selected view may consume this request. The pointer is used
+// solely for equality during the synchronous draw, never dereferenced.
+thread_local! {
+    static ARMED: Cell<Option<*const RtScene>> = const { Cell::new(None) };
+}
+
+fn during_draw(owner: Option<*const RtScene>, draw: impl FnOnce()) {
+    struct Restore(Option<*const RtScene>);
+    impl Drop for Restore {
+        fn drop(&mut self) { ARMED.set(self.0); }
+    }
+    let _restore = Restore(ARMED.replace(owner));
+    draw();
+}
+
+pub(super) fn take(owner: *const RtScene) -> bool {
+    if ARMED.get() != Some(owner) {
+        return false;
+    }
+    ARMED.set(None);
+    true
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stamp {
+    capture: u64,
+    gi: u64,
+    // Cumulative traced updates and updated probes for the directional cache.
+    native: Option<(u64, u64)>,
+}
+
+fn stamp(renderer: &Renderer) -> Option<Stamp> {
+    Some(Stamp {
+        capture: renderer.view_rt_scene()?.lumen_surface_cache_frames()?,
+        gi: renderer.rt_gi()?.stats().traced_frames,
+        native: renderer.radiance_cache().filter(|c| c.lumen_radiance_cache_active()).map(|c| {
+            let stats = c.stats();
+            (stats.traced_frames, stats.probes_updated)
+        }),
+    })
+}
+
+fn validate_updates(before: Stamp, after: Stamp, words: &[u32; 72]) -> Result<()> {
+    match (before.native, after.native) {
+        (None, None) => ensure!(words[32..].iter().all(|&w| w == 0), "Unexpected directional counters"),
+        (Some((a, start)), Some((b, end))) => {
+            let rays = end.checked_sub(start)
+                .and_then(|n| n.checked_mul(u64::from(crate::radiance_cache::MAX_RAYS_PER_PROBE)));
+            ensure!(b.checked_sub(a) == Some(1) && rays == Some(u64::from(words[32])),
+                "Directional rays do not match the scheduled Lumen update");
+        }
+        _ => anyhow::bail!("Directional cache changed within one shot frame"),
+    }
+    Ok(())
+}
+
+fn validate_counts(words: &[u32; 72], pages: u32) -> Result<()> {
+    let sum = |slots: &[usize]| slots.iter().map(|&i| u64::from(words[i])).sum::<u64>();
+    ensure!(pages > 0 && sum(&[0, 1, 2]) == u64::from(pages) * 16 * 16,
+        "Incomplete Lumen card capture");
+    ensure!(sum(&[5, 6, 7, 8, 10]) == u64::from(words[4]) && words[34] <= words[8],
+        "Unbalanced Lumen card lookups");
+    ensure!(sum(&[39, 40, 41, 42, 43, 44, 45, 46, 56, 57]) == u64::from(words[38])
+        && words[47] <= words[39] && words[61] <= words[39] && words[49] <= words[48],
+        "Unbalanced Lumen directional cache counters");
+    let weight = u64::from(words[62]) | (u64::from(words[63]) << 32);
+    let full = u64::from(words[39] - words[61]);
+    ensure!((full << 16..=u64::from(words[39]) << 16).contains(&weight) && words[64] <= words[39],
+        "Directional weight does not match accepted Lumen samples");
+    Ok(())
+}
+
+fn status(before: Option<Stamp>, after: Option<Stamp>) -> &'static str {
+    match (before, after) {
+        (Some(a), Some(b)) if a.gi == b.gi => "gi_not_traced",
+        (Some(a), Some(b)) if a.capture == b.capture => "no_card_capture",
+        (Some(a), Some(b)) if b.capture.checked_sub(a.capture) == Some(1)
+            && b.gi.checked_sub(a.gi) == Some(1) => "recorded",
+        (None, None) => "no_surface_cache_or_gi",
+        _ => "unpaired_passes",
+    }
+}
+
+pub struct Candidate<'a> {
+    renderer: &'a Renderer,
+    frame: usize,
+    before: Option<Stamp>,
+    after: Option<Stamp>,
+}
+
+impl<'a> Candidate<'a> {
+    pub fn sample(renderer: &'a Renderer, frame: usize, draw: impl FnOnce()) -> Self {
+        let before = stamp(renderer);
+        during_draw(renderer.view_rt_scene().map(std::ptr::from_ref), draw);
+        Self { renderer, frame, before, after: stamp(renderer) }
+    }
+
+    /// Called only after the winning draw has submitted the full frame,
+    /// while the shot still owns the device and before any other view.
+    pub fn read(self, ctx: &GpuContext, saved: usize) -> Result<Value> {
+        ensure!(self.frame == saved && self.after == stamp(self.renderer),
+            "Lumen evidence does not belong to saved frame {saved}");
+        let state = status(self.before, self.after);
+        let mut out = json!({
+            "shot_frame": saved, "status": state, "regional": self.renderer.planet_scene().is_some(),
+            "scope": "Single draw. Card matches include cache updates. Directional sums precede clipping and compositing. No visible pixel attribution.",
+        });
+        if state != "recorded" {
+            return Ok(out);
+        }
+        let scene = self.renderer.view_rt_scene().unwrap();
+        let buffer = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("shot Lumen counters"),
+            size: COUNTER_BYTES,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = ctx.device.create_command_encoder(&Default::default());
+        ensure!(scene.lumen_surface_cache_counters(&mut enc, &buffer, 0),
+            "Lumen counters unavailable for frame {saved}");
+        ctx.queue.submit([enc.finish()]);
+        let bytes = crate::read_mapped(ctx, &buffer)?;
+        ensure!(bytes.len() == COUNTER_BYTES as usize, "Incomplete Lumen readback");
+        let cache = scene.surface_cache.as_ref().unwrap();
+        let words: [u32; 72] = std::array::from_fn(|i| {
+            u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap())
+        });
+        validate_counts(&words, cache.page_count())?;
+        validate_updates(self.before.unwrap(), self.after.unwrap(), &words)?;
+        // The radiance updater reads cards first. The radiosity trace has its
+        // own counters, so only the remaining matches belong to the GI gather.
+        out["gi_card_matches"] = (words[8] - words[34]).into();
+        out["gi_trace"] = self.after.unwrap().gi.into();
+        out["surface_cache"] = cache.shot_report(&bytes);
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lumen_evidence_excludes_timing_and_ordinary_play() {
+        let allowed = |args: &str| capture_mode(&args.split_whitespace().map(String::from).collect::<Vec<_>>());
+        assert!(allowed("--shots views.json --play-look"));
+        assert!(allowed("--play --play-look --quality high --devlogs --no-audio"));
+        assert!(!allowed("--play --devlogs --no-devlogs"));
+        assert!(!allowed("--play --quality high"));
+        assert!(!allowed("--bench --play-look --devlogs"));
+        assert!(!allowed("--bench --shots views.json"));
+    }
+
+    #[test]
+    fn lumen_evidence_rejects_missing_or_stale_updater_rays() {
+        let mut words = [0; 72];
+        let start = Stamp { capture: 8, gi: 17, native: Some((9, 128)) };
+        let finish = Stamp { capture: 9, gi: 18, native: Some((10, 130)) };
+        assert!(validate_updates(start, finish, &words).is_err());
+        words[32] = 128;
+        assert!(validate_updates(start, finish, &words).is_ok());
+        assert!(validate_updates(start, Stamp { native: Some((9, 130)), ..finish }, &words).is_err());
+        assert!(validate_updates(start, Stamp { native: Some((10, 127)), ..finish }, &words).is_err());
+        let absent = Stamp { native: None, ..start };
+        assert!(validate_updates(absent, absent, &words).is_err());
+    }
+
+    #[test]
+    fn lumen_evidence_pairs_one_cache_capture_and_one_traced_gather() {
+        let start = Some(Stamp { capture: 8, gi: 17, native: None });
+        let finish = |capture, gi| status(start, Some(Stamp { capture, gi, native: None }));
+        assert_eq!(finish(9, 18), "recorded");
+        assert_eq!(finish(8, 18), "no_card_capture");
+        assert_eq!(finish(9, 17), "gi_not_traced");
+        assert_eq!(finish(10, 19), "unpaired_passes");
+        assert_eq!(finish(0, 1), "unpaired_passes");
+        assert_eq!(status(None, None), "no_surface_cache_or_gi");
+        assert_eq!(status(start, None), "unpaired_passes");
+    }
+
+    #[test]
+    fn lumen_evidence_distinguishes_empty_gather_from_missing_capture() {
+        let mut counts = [0; 72];
+        assert!(validate_counts(&counts, 1).is_err());
+        counts[1] = 256;
+        assert!(validate_counts(&counts, 1).is_ok());
+        counts[38] = 2;
+        counts[39] = 1;
+        counts[56] = 1;
+        assert!(validate_counts(&counts, 1).is_err());
+        counts[62] = 65536;
+        assert!(validate_counts(&counts, 1).is_ok());
+        counts[61] = 2;
+        assert!(validate_counts(&counts, 1).is_err());
+        counts[61] = 0;
+        counts[34] = 1;
+        assert!(validate_counts(&counts, 1).is_err());
+    }
+
+    #[test]
+    fn lumen_evidence_is_scoped_to_a_single_draw_and_view() {
+        let owner = std::ptr::dangling::<RtScene>();
+        let other = std::ptr::null::<RtScene>();
+        during_draw(Some(owner), || {
+            assert!(!take(other));
+            assert!(take(owner));
+            assert!(!take(owner));
+        });
+        during_draw(Some(owner), || {});
+        assert!(!take(owner));
+        let _ = std::panic::catch_unwind(|| during_draw(Some(owner), || panic!("aborted shot")));
+        assert!(!take(owner));
+    }
+
+    #[test]
+    fn lumen_evidence_validates_split_and_light_field_with_and_without_cards() {
+        use crate::{look, radiance_cache, rt_gi};
+        use wgpu::naga;
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) { TEST_OBSERVE.set(false); }
+        }
+        let _reset = Reset;
+        TEST_OBSERVE.set(true);
+        for (light_field, cards) in [(false, true), (true, true), (true, false)] {
+            let features = look::ShaderFeatures {
+                rt_gi: true, radiance_cache: true, light_field, ..look::ShaderFeatures::NONE
+            };
+            look::with_shader_features(features, || rt_gi::with_lumen_surface_cache(cards, || {
+                rt_gi::with_lumen_radiosity(cards && light_field, || {
+                    radiance_cache::with_lumen_radiance_cache(true, || {
+                        for (entry, source) in [
+                            ("lrc_revalidate", radiance_cache::shader_source()),
+                            ("rt_trace", rt_gi::shader_source()),
+                            ("rt_trace", rt_gi::lumen_source(true, false)),
+                            ("rt_trace", rt_gi::lumen_source(false, false)),
+                        ] {
+                            let module = naga::front::wgsl::parse_str(&source)
+                                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+                            let info = naga::valid::Validator::new(
+                                naga::valid::ValidationFlags::all(),
+                                naga::valid::Capabilities::all(),
+                            ).validate(&module).unwrap();
+                            let index = module.entry_points.iter().position(|ep| ep.name == entry).unwrap();
+                            let uses = info.get_entry_point(index);
+                            let atlas = module.global_variables.iter().find(|(_, g)|
+                                g.binding.is_some_and(|b| b.group == 0 && b.binding == 21));
+                            assert_eq!(atlas.is_some(), cards, "{entry}");
+                            if let Some((handle, _)) = atlas {
+                                assert!(uses[handle].intersects(naga::valid::GlobalUse::ATOMIC | naga::valid::GlobalUse::WRITE),
+                                    "{entry} does not write the observation buffer");
+                            }
+                        }
+                    });
+                });
+            }));
+        }
+    }
+}

@@ -42,6 +42,7 @@
 //! Metal (the one backend tested) where the adapter has it; without it no
 //! tracing pass exists and eo-app says so in one line.
 
+pub mod lumen_evidence;
 pub(crate) mod posed;
 #[cfg(test)]
 mod regional_tests;
@@ -3230,7 +3231,7 @@ impl RtScene {
     /// Capture current card lighting once the consuming GI pass can run.
     pub(crate) fn refresh_lumen_surface_cache(&self, enc: &mut wgpu::CommandEncoder, ts: crate::lighting::Ts<'_>) {
         if let Some(cache) = &self.surface_cache {
-            cache.encode(enc, &self.queue, &self.bg, false, ts);
+            cache.encode(enc, &self.queue, &self.bg, lumen_evidence::take(self), ts);
         }
     }
 

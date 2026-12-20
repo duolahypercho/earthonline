@@ -1327,6 +1327,8 @@ impl Io<'_> {
         let mut feedback = ShotFeedback::new(pages, clusters.is_some());
         let mut water_gi = None;
         let mut forward_feed = None;
+        let observe_lumen = eo_render::rt_scene::lumen_evidence::enabled();
+        let mut lumen_receipt = None;
         let probe = Renderer::city_coverage_requested();
         let car_probe = self.renderer.agents.get().filter(|_| {
             std::env::var_os("EO_METAL_FRAME_TIMES").as_deref() == Some(std::ffi::OsStr::new("1"))
@@ -1345,6 +1347,7 @@ impl Io<'_> {
                 eo_render::lab_smoke::Smoke::new(&self.ctx.device, self.color.format(), &self.targets.depth, self.args.msaa));
             let mut car_slots = 0;
             let mut skin_sample = None;
+            let mut lumen_sample = None;
             let img = loop {
                 for _ in 0..TAA_STEP {
                     if feedback.before_draw() {
@@ -1363,7 +1366,16 @@ impl Io<'_> {
                         self.renderer.prepare_light_field_candidate();
                     }
                     let mut render = || {
-                        let scene = || draw(self.ctx, self.renderer, self.attach, self.resolve, &self.targets.depth, cam);
+                        let mut scene = || {
+                            let submit = || draw(self.ctx, self.renderer, self.attach, self.resolve, &self.targets.depth, cam);
+                            if observe_lumen && candidate {
+                                lumen_sample = Some(eo_render::rt_scene::lumen_evidence::Candidate::sample(
+                                    self.renderer, frames + 1, submit,
+                                ));
+                            } else {
+                                submit();
+                            }
+                        };
                         if let Some(a) = car_probe.filter(|_| candidate) {
                             let cars = || a.sample_car_receiver(scene);
                         (car_slots, skin_sample) = match a.hero().zip(a.portrait()) {
@@ -1422,10 +1434,15 @@ impl Io<'_> {
                     break img;
                 }
                 sample = None; // This candidate did not produce the saved image.
+                lumen_sample = None;
                 prev = Some(img.rgba);
             };
             // Read only after the saved image drained the queue, under
             // the same GPU lease and before any other camera can cull.
+            if observe_lumen {
+                let candidate = lumen_sample.ok_or_else(|| anyhow!("no Lumen candidate for frame {frames}"))?;
+                lumen_receipt = Some(candidate.read(self.ctx, frames)?);
+            }
             if let Some(a) = car_probe {
                 let commands = if car_slots == 0 { Vec::new() } else { a.commands_readback(self.ctx)? };
                 car_receipt = Some(car_receiver_receipt(car_slots, &commands)?);
@@ -1467,6 +1484,9 @@ impl Io<'_> {
         }
         if let Some(skin) = skin_receipt {
             receipt["portrait_skin"] = skin;
+        }
+        if let Some(lumen) = lumen_receipt {
+            receipt["lumen_evidence"] = lumen;
         }
         if let Some(feed) = forward_feed {
             receipt["forward_feed_for_next_frame"] = feed;
