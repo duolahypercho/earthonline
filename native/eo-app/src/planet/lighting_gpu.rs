@@ -4,6 +4,16 @@
 use super::*;
 use eo_render::{look, radiance_cache, rt_gi, rt_reflect, rt_scene};
 
+#[path = "surface_gpu.rs"]
+mod surface_gpu;
+
+#[derive(Clone, Copy)]
+enum Check<'a> {
+    Comparison,
+    Flight,
+    Surface(&'a Path),
+}
+
 struct RayRequest(bool);
 impl Drop for RayRequest {
     fn drop(&mut self) {
@@ -13,15 +23,15 @@ impl Drop for RayRequest {
 
 #[test]
 fn planet_lumen_registered_surface_and_retirement() -> Result<()> {
-    check_lighting(false)
+    check_lighting(Check::Comparison)
 }
 
 #[test]
 fn planet_lumen_one_flight_across_registered_packages() -> Result<()> {
-    check_lighting(true)
+    check_lighting(Check::Flight)
 }
 
-fn check_lighting(travel: bool) -> Result<()> {
+fn check_lighting(test: Check<'_>) -> Result<()> {
     let (Some(campus), Some(berlin)) = (
         std::env::var_os("EO_PLANET_CANBERRA"),
         std::env::var_os("EO_PLANET_BERLIN"),
@@ -46,7 +56,7 @@ fn check_lighting(travel: bool) -> Result<()> {
         surface_lighting: true,
         ..look::ShaderFeatures::NONE
     };
-    let run = || exercise(&ctx, Path::new(&campus), Path::new(&berlin), travel);
+    let run = || exercise(&ctx, Path::new(&campus), Path::new(&berlin), test);
     let with_refl = || rt_reflect::with_lumen_reflections(true, run);
     let with_cache = || radiance_cache::with_lumen_radiance_cache(true, with_refl);
     let with_bounce = || rt_gi::with_lumen_radiosity(true, with_cache);
@@ -58,11 +68,11 @@ fn check_lighting(travel: bool) -> Result<()> {
     })
 }
 
-fn exercise(ctx: &GpuContext, campus: &Path, berlin: &Path, travel: bool) -> Result<()> {
+fn exercise(ctx: &GpuContext, campus: &Path, berlin: &Path, test: Check<'_>) -> Result<()> {
     let grid = tests::grid();
     let lib = KitLibrary::load()?;
     let (set, authored) = registry(&grid, &lib)?;
-    let mut renderer = registered_renderer(ctx, &lib, &authored, false)?;
+    let (mut renderer, means) = renderer_and_means(ctx, &lib, &authored, false)?;
     renderer.set_keep_depth(true);
     let mut options = renderer.look.options;
     options.lighting.rt_gi = true;
@@ -75,7 +85,19 @@ fn exercise(ctx: &GpuContext, campus: &Path, berlin: &Path, travel: bool) -> Res
     let initial = renderer.rt_scene().context("parked city")?.stats();
     let scaled = std::env::var_os("EO_PLANET_TEST_FRAMES").is_some();
     let (width, height) = if scaled { (1920, 1080) } else { (W, H) };
-    if travel {
+    if let Check::Surface(cache) = test {
+        return surface_gpu::compare(
+            ctx,
+            &mut renderer,
+            (set, authored),
+            &means,
+            cache,
+            campus,
+            width,
+            height,
+        );
+    }
+    if matches!(test, Check::Flight) {
         return fly_route(
             ctx,
             &mut renderer,

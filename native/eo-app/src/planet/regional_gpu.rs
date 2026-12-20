@@ -281,6 +281,15 @@ fn registered_renderer(
     authored: &AuthoredSet,
     debug_ids: bool,
 ) -> Result<Renderer> {
+    Ok(renderer_and_means(ctx, lib, authored, debug_ids)?.0)
+}
+
+fn renderer_and_means(
+    ctx: &GpuContext,
+    lib: &KitLibrary,
+    authored: &AuthoredSet,
+    debug_ids: bool,
+) -> Result<(Renderer, Vec<[f32; 3]>)> {
     let table = &authored.materials;
     let base = GpuObject::new(ObjectKind::Terrain, [-1.; 3], [1.; 3], 0, 3, 0);
     let vertices = [[-1., 0., -1.], [1., 0., -1.], [0., 0., 1.]].map(|pos| Vertex {
@@ -315,7 +324,10 @@ fn registered_renderer(
         maps::HIGH_RES,
         Some(&eo_assets::default_cache_dir()),
     )?;
-    renderer.upload_kit(&ctx.queue, &KitUpload::build(&maps))?;
+    let kit = KitUpload::build(&maps);
+    let means = crate::cc0_runtime::kit_means(&kit);
+    renderer.upload_kit(&ctx.queue, &kit)?;
+    drop(kit);
     drop(maps);
     // Compare the same optical samples at every cut, including after
     // re-entry. IDs and depth are read before temporal reconstruction.
@@ -326,7 +338,7 @@ fn registered_renderer(
     sky.render_scale = 1.;
     renderer.look.set_sky_options(sky);
     renderer.look.set_time_of_day(13.);
-    Ok(renderer)
+    Ok((renderer, means))
 }
 
 #[path = "lighting_gpu.rs"]
