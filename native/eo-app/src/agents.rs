@@ -3666,6 +3666,7 @@ impl AgentRuntime {
             vehicle_poses: opts.occupants || args.vehicle_entry || args.bicycle,
             bicycle: args.bicycle,
             handheld_props: opts.npc.props || eo_landmarks::features::subway(),
+            carry_grip: opts.npc.carry_grip,
             // (`--npc-hero`) the HD heads, the morphs and the close-up cast; (`--player-dna`) the digital-human pack.
             hd_head: opts.npc.hd_head,
             hd_head_2k: opts.npc.hd_head && opts.hero_hyper,

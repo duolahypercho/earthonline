@@ -10,6 +10,7 @@
 //! Distant NPCs (>22 m) remain on the zero-CPU-cost baked joint table.
 
 pub(crate) mod actor_retarget;
+mod carry;
 
 use crate::human_dna::CitizenDna;
 use crate::library::Library;
@@ -977,6 +978,7 @@ pub fn build_car_transfer_pose(
 #[derive(Clone, Debug)]
 struct LiveSlotState {
     fitted: bool,
+    carry: Option<Box<carry::Transition>>,
     last_pose: BipPose,
     blend_from: BipPose,
     blend_elapsed: f32,
@@ -1036,6 +1038,7 @@ pub struct EvaluatedHero {
     pub facial: FacialOutput,
     pub left_hand: HandSocketWorld,
     pub right_hand: HandSocketWorld,
+    pub(crate) carry_origin: Option<(HeldPropKind, Vec3, f32)>,
     pub pelvis_world: Vec3,
     pub dna: Option<CitizenDna>,
 }
@@ -1087,7 +1090,7 @@ impl LivePosePool {
     where
         F: Fn(f64, f64) -> f64,
     {
-        self.evaluate_with_attachment(lib, requests, time, None, ground_fn)
+        self.evaluate_with_attachment(lib, requests, time, &[], LIVE_POSE_RADIUS_M, ground_fn)
     }
 
     pub(crate) fn evaluate_with_attachment<F>(
@@ -1095,7 +1098,8 @@ impl LivePosePool {
         lib: &Library,
         requests: &[LiveHeroRequest<'_>],
         time: f64,
-        attached: Option<(usize, HeldPropKind)>,
+        attached: &[(usize, HeldPropKind, usize)],
+        live_radius: f32,
         ground_fn: F,
     ) -> (HeroFrameOutput, Vec<EvaluatedHero>)
     where
@@ -1114,12 +1118,14 @@ impl LivePosePool {
             order[..=i].rotate_right(1);
         }
         let cap = self.max_slots.min(HERO_MAX_SLOTS);
+        let admission = order.get(cap).map_or(live_radius, |&i| requests[i].dist_to_cam.min(live_radius));
         order.truncate(cap);
 
         let mut out = HeroFrameOutput::default();
         let mut evaluated = Vec::with_capacity(order.len());
         let mut dyn_vb_offset = 0u32;
 
+        let grip_enabled = lib.meta.carry_grip.iter().any(|&p| p);
         for &req_i in &order {
             let req = &requests[req_i];
             let Some(m) = lib.models.get(req.agent.model as usize) else { continue };
@@ -1166,18 +1172,35 @@ impl LivePosePool {
             });
             let wheel_local = req.seated_wheel_local.unwrap_or(Vec3::new(0.0, 0.56, 0.31));
 
+            let walker = req.pose_override.is_none() && !is_seated && car_transfer.is_none();
+            let index = req.agent_index as usize;
+            let attached = if walker && (rest.is_some() || grip_enabled) {
+                attached.binary_search_by_key(&index, |a| a.0).ok().map(|k| (index, attached[k].1))
+            } else {
+                None
+            };
+            let carry = attached.map(|a| a.1).filter(|&kind| {
+                req.agent.flags & crate::AGENT_PLAYER == 0
+                    && crate::props::prop_slot(kind).is_some_and(|i| lib.meta.carry_grip[i])
+            });
+            let edge = if portrait { live_radius } else { admission };
+            let weight = 1. - smoothstep(edge - 2., edge, req.dist_to_cam);
+            let mut baked = None;
             let mut pose = if let Some(ov) = req.pose_override {
                 ov.clone()
             } else if is_seated {
                 build_seated_driver_pose(bind, req.seated_steer_rad, wheel_local)
             } else {
                 let mut base = sample_agent_base_pose(lib, req.agent, bind).unwrap_or_else(|| BipPose::bind(bind));
+                if carry.is_some() && weight < 1. {
+                    baked = Some(carry::Arm::read(&base));
+                }
                 if let Some((entering, prog)) = car_transfer {
                     base = build_car_transfer_pose(&base, bind, entering, prog, wheel_local);
                 } else {
                     // Upper-body / arm layering when carrying a prop or pushing a cart.
-                    let held = req.rich.map_or(HeldPropKind::None, |r| r.held_prop);
-                    if held != HeldPropKind::None {
+                    let held = carry.unwrap_or_else(|| req.rich.map_or(HeldPropKind::None, |r| r.held_prop));
+                    if held != HeldPropKind::None && carry.is_none() {
                         // Layer baked prop standing clip if available, then refine hand grip with IK.
                         if req.agent.speed > 0.15 {
                             let stand_prop = sample_baked_slot(lib, mesh.pad[0] as usize, mesh.pad[1] as usize, req.agent.clip as usize, req.agent.clip_phase, bind);
@@ -1240,6 +1263,7 @@ impl LivePosePool {
             }
             let slot_state = self.states.entry(req.citizen_key).or_insert_with(|| LiveSlotState {
                 fitted: rest.is_some(),
+                carry: None,
                 last_pose: pose.clone(),
                 blend_from: pose.clone(),
                 blend_elapsed: 1.0,
@@ -1384,6 +1408,32 @@ impl LivePosePool {
                 let vertices = &lib.vertices[mesh.base_vertex as usize..];
                 rest.clear_hands(&mut pose, held, vertices, world_rot);
             }
+            // Keep the constrained arm out of clip history. The emitted item
+            // follows the final wrist through a pickup or a live-slot change.
+            let carry_origin = if grip_enabled && walker
+                && req.agent.flags & crate::AGENT_PLAYER == 0
+                && (carry.is_some() || occupied_prop(req.agent_index, req.rich, attached) == HeldPropKind::None)
+            {
+                if !(0.0..=0.5).contains(&elapsed) {
+                    slot_state.carry = None;
+                }
+                let origin = carry.map(|kind| {
+                    let local = carry::solve(&mut pose, bind, kind, world_rot, scale);
+                    let offset = pose.dq[J_R_HAND].inverse() * (local - pose.pos[J_R_HAND]);
+                    (kind, offset)
+                });
+                carry::transition(&mut slot_state.carry, &mut pose, bind, carry, time);
+                if let Some(arm) = baked {
+                    arm.mix_into(&mut pose, bind, 1. - weight);
+                }
+                origin.map(|(kind, offset)| {
+                    let local = pose.pos[J_R_HAND] + pose.dq[J_R_HAND] * offset;
+                    (kind, world_pos + world_rot * (local * scale), weight)
+                })
+            } else {
+                slot_state.carry = None;
+                None
+            };
             // Transform eye target into exact post-clip + post-IK head-local space for binocular vergence.
             let head_local_target = look_local_for_eyes.map(|v| pose.dq[J_HEAD].inverse() * v);
 
@@ -1605,6 +1655,7 @@ impl LivePosePool {
                 facial,
                 left_hand,
                 right_hand,
+                carry_origin,
                 pelvis_world,
                 dna: resolved_dna,
             });

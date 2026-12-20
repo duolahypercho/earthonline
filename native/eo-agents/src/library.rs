@@ -128,6 +128,9 @@ pub struct Meta {
     /// after loading (`Library::install_handheld_props`): not cooked, not cached.
     #[serde(skip)]
     pub handheld_prop_models: Vec<u32>,
+    /// Which active prop slots support live grips. Rebuilt after every cache read.
+    #[serde(skip)]
+    pub carry_grip: [bool; crate::props::HANDHELD_PROP_COUNT],
     /// (`--npc-life`) The companion dog's procedural model, appended with the props.
     #[serde(skip)]
     pub dog_model: Option<u32>,
@@ -309,6 +312,8 @@ pub struct CookOptions {
     /// loading (`Library::install_handheld_props`). Not cooked: the cache and its key
     /// are the same with or without it.
     pub handheld_props: bool,
+    /// Launch-only. The variant is appended after disk cache publication.
+    pub carry_grip: bool,
     /// `--people-gait`: symmetric Rocketbox avatar facing, flat-grounded foot
     /// retargeting, stance foot-lock IK, natural everyday arm swing, and 100STYLE
     /// jog/run/sprint/crouch cycles. Off: the cook and cache key are as before.
@@ -1328,13 +1333,7 @@ impl Library {
                     Ok(mut lib) => {
                         if opts.bicycle { crate::bicycle::Manifest::compiled().verified(repo_root)?; }
                         lib.from_cache = true;
-                        lib.add_contact_model();
-                        if opts.handheld_props {
-                            lib.install_handheld_props(repo_root);
-                        }
-                        if opts.creatures {
-                            lib.install_creatures(repo_root);
-                        }
+                        lib.install_runtime_models(repo_root, opts);
                         lib.load_ms = t.elapsed().as_secs_f64() * 1e3;
                         lib.cache_path = Some(p);
                         say_people(&lib, people, &motions);
@@ -1352,15 +1351,7 @@ impl Library {
                         if opts.generate_outfits { crate::humans::skin::verified(repo_root)?; }
                         if opts.bicycle { crate::bicycle::Manifest::compiled().verified(repo_root)?; }
                         lib.from_cache = true;
-                        lib.add_contact_model();
-                        if opts.handheld_props || opts.corridor_life {
-                            lib.install_handheld_props(repo_root);
-                        }
-                        if opts.creatures {
-                            lib.install_creatures(repo_root);
-                        } else if opts.corridor_life {
-                            lib.install_corridor_dog(repo_root);
-                        }
+                        lib.install_runtime_models(repo_root, opts);
                         lib.load_ms = t.elapsed().as_secs_f64() * 1e3;
                         lib.cache_path = Some(p);
                         say_people(&lib, people, &motions);
@@ -1394,15 +1385,7 @@ impl Library {
                 }
             }
         }
-        lib.add_contact_model();
-        if opts.handheld_props || opts.corridor_life {
-            lib.install_handheld_props(repo_root);
-        }
-        if opts.creatures {
-            lib.install_creatures(repo_root);
-        } else if opts.corridor_life {
-            lib.install_corridor_dog(repo_root);
-        }
+        lib.install_runtime_models(repo_root, opts);
         lib.load_ms = t.elapsed().as_secs_f64() * 1e3;
         say_people(&lib, people, &motions);
         say_vehicles(&lib);
@@ -1442,10 +1425,28 @@ impl Library {
         self.meta.contact_model = Some(m);
     }
 
+    // Appended only after cache publication. Keep the HUM1 and ordinary
+    // warm paths in lockstep with a fresh cook, including corridor-only dogs.
+    pub(crate) fn install_runtime_models(&mut self, repo_root: &Path, opts: CookOptions) {
+        self.add_contact_model();
+        if opts.handheld_props || opts.corridor_life {
+            self.install_props_with_grip(repo_root, opts.carry_grip);
+        }
+        if opts.creatures {
+            self.install_creatures(repo_root);
+        } else if opts.corridor_life {
+            self.install_corridor_dog(repo_root);
+        }
+    }
+
     /// (`--npc-life`) Append the handheld prop models (`props::ALL_PROPS`) and the
     /// companion dog after loading, where the cull can still address their meshes.
     /// Not cooked: the cache is the same with or without them. Idempotent.
     pub fn install_handheld_props(&mut self, repo_root: &Path) {
+        self.install_props_with_grip(repo_root, false);
+    }
+
+    pub(crate) fn install_props_with_grip(&mut self, repo_root: &Path, carry_grip: bool) {
         if self.meta.handheld_prop_models.len() == crate::props::HANDHELD_PROP_COUNT {
             return;
         }
@@ -1454,8 +1455,21 @@ impl Library {
             if self.meshes.len() >= MAX_MESHES {
                 break;
             }
-            let body = crate::props::load_prop_body(repo_root, kind);
-            models[slot] = self.append_static_body(&body, crate::props::prop_model_name(kind), 0.15);
+            let mut body = crate::props::load_prop_with_uv(repo_root, kind, carry_grip);
+            let name = crate::props::prop_model_name(kind);
+            if carry_grip {
+                use eo_sim::output::HeldPropKind;
+                self.meta.carry_grip[slot] = match kind {
+                    HeldPropKind::CoffeeCup => true,
+                    HeldPropKind::GroceryBag if crate::props::seat_groceries(&mut body) => true,
+                    HeldPropKind::GroceryBag => {
+                        eprintln!("agents: no matching paper loops or packing clearance, keeping the original grocery grip");
+                        false
+                    }
+                    _ => false,
+                };
+            }
+            models[slot] = self.append_static_body(&body, name, 0.15);
         }
         self.meta.handheld_prop_models = models;
         if let Some(slot) = crate::props::prop_slot(eo_sim::output::HeldPropKind::Phone) {

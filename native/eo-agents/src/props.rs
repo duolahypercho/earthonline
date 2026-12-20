@@ -109,16 +109,78 @@ pub fn read_verified_glb(glb_path: &Path) -> Result<Vec<u8>> {
 /// against its companion `*.provenance.json`), falling back to a procedural mesh with
 /// the same origin and physical dimensions if absent or refused.
 pub fn load_prop_body(repo_root: &Path, kind: HeldPropKind) -> CookedBody {
+    load_prop_with_uv(repo_root, kind, false)
+}
+
+pub(crate) fn load_prop_with_uv(repo_root: &Path, kind: HeldPropKind, carry: bool) -> CookedBody {
+    let uv = carry && matches!(kind, HeldPropKind::CoffeeCup | HeldPropKind::GroceryBag);
     if let Some(fname) = prop_glb_name(kind) {
         let path = repo_root.join("public/assets/props/handheld").join(fname);
         if path.is_file() {
-            match load_prop_glb(&path) {
+            match read_verified_glb(&path).and_then(|bytes| cook_static_glb(&bytes, uv)) {
                 Ok(body) => return body,
                 Err(e) => eprintln!("agents: handheld prop {} refused ({e:#}); using procedural fallback", path.display()),
             }
         }
     }
     procedural_prop_body(kind)
+}
+
+// The raised paper loops in build-handheld-props-v1.py are centred
+// 6 mm above the origin. The carton crosses the negative-Z loop even
+// before a hand is added. Set the intact load 5 mm above the liner floor
+// (-350 mm). Do this only on the matching verified bag, before appending
+// the static body and computing its culling sphere.
+pub(crate) fn seat_groceries(body: &mut CookedBody) -> bool {
+    let contents = [
+        "milk-carton", "milk-cap-blue", "baguette-crust", "leafy-greens",
+        "produce-apple", "produce-orange",
+    ];
+    let materials = &body.material_names;
+    let name = |v: &AgentVertex| {
+        materials.get((v.tag & 0xffff) as usize).map(String::as_str).unwrap_or("")
+    };
+    let mut floor = f32::INFINITY;
+    let mut packed = [false; 6];
+    let mut loops = [false; 2];
+    for v in &body.vertices {
+        let [x, y, z] = v.pos;
+        if let Some(i) = contents.iter().position(|&n| n == name(v)) {
+            packed[i] = true;
+            floor = floor.min(y);
+        } else if name(v) == "kraft-crease" && (x.abs() - 0.025).abs() < 0.001
+            && (y - 0.006).abs() < 0.001 && (z.abs() - 0.012).abs() < 0.001
+        {
+            loops[usize::from(z > 0.)] = true;
+        }
+    }
+    let drop = floor + 0.345;
+    if !packed.into_iter().all(|p| p) || loops != [true; 2] || !(0.16..0.17).contains(&drop) {
+        return false;
+    }
+    // Two supporting planes keep even the long diagonal triangles clear
+    // of the central 104 mm of the bag above -40 mm. The tips of the
+    // bread and greens may project above the rim outside this space.
+    for v in &body.vertices {
+        let [x, y, z] = v.pos;
+        let y = y - drop;
+        let clear = match name(v) {
+            "baguette-crust" => x >= 0.052 + (y + 0.040) * 0.25,
+            "leafy-greens" => -x >= 0.052 + (y + 0.040),
+            n if contents.contains(&n) => y <= -0.040,
+            _ => continue,
+        };
+        if !clear || !(-0.346..0.04).contains(&y) || x.abs() > 0.15 || z.abs() > 0.09 {
+            return false;
+        }
+    }
+    for v in &mut body.vertices {
+        if contents.contains(&name(v)) {
+            v.pos[1] -= drop;
+        }
+    }
+    finalize_bounds(body);
+    true
 }
 
 /// Parse a verified static PBR prop GLB into a `CookedBody`.
@@ -448,6 +510,19 @@ pub fn emit_handheld_prop(
     live: Option<&LiveHands>,
     ground_y: f32,
 ) -> Option<GpuAgent> {
+    emit_with_grip(lib, npc, kind, live, ground_y, None)
+}
+
+/// A live grip is the prop origin solved against the final hand in the same
+/// publication. Baked and filtered agents still use their own hand sockets.
+pub(crate) fn emit_with_grip(
+    lib: &Library,
+    npc: &GpuAgent,
+    kind: HeldPropKind,
+    live: Option<&LiveHands>,
+    ground_y: f32,
+    solution: Option<(HeldPropKind, Vec3, f32)>,
+) -> Option<GpuAgent> {
     let slot = prop_slot(kind)?;
     let model = *lib.meta.handheld_prop_models.get(slot).filter(|&&m| m != crate::NO_MESH)?;
     let npc_rot = Quat::from_array(npc.rot).normalize();
@@ -486,14 +561,24 @@ pub fn emit_handheld_prop(
             Some(HandSocketWorld { wrist: w, fingers: f, palm_normal: n, lateral: l })
         }
     };
-    let right_socket = || -> Option<HandSocketWorld> {
-        if let Some(hands) = live {
-            Some(hands.right)
-        } else {
-            let (w, f, n, l) = crate::rig::right_hand(lib, npc)?;
-            Some(HandSocketWorld { wrist: w, fingers: f, palm_normal: n, lateral: l })
+    let baked_right = || -> Option<HandSocketWorld> {
+        if let Some((w, f, n, l)) = crate::rig::right_hand(lib, npc) {
+            return Some(HandSocketWorld { wrist: w, fingers: f, palm_normal: n, lateral: l });
         }
+        // A single unfitted actor shares generator zero's verified bind,
+        // but is deliberately outside the general population pool.
+        if !lib.meta.carry_grip[slot] || !lib.meta.metahuman_actor.as_ref()?.models.contains(&npc.model) {
+            return None;
+        }
+        let bind = lib.meta.motion.group_bind.get(*lib.meta.motion.person_group.first()? as usize)?;
+        let joint = |i: usize| crate::rig::point(lib, npc, i, Vec3::from(*bind.get(i)?));
+        use crate::pose_pool::{J_R_HAND, J_R_FINGER1, J_R_FINGER2, J_R_FINGER4};
+        let wrist = joint(J_R_HAND)?;
+        let fingers = (joint(J_R_FINGER2)? - wrist).try_normalize()?;
+        let palm_normal = (joint(J_R_FINGER1)? - joint(J_R_FINGER4)?).cross(fingers).try_normalize()?;
+        Some(HandSocketWorld { wrist, fingers, palm_normal, lateral: fingers.cross(palm_normal) })
     };
+    let right_socket = || live.map(|h| h.right).or_else(baked_right);
 
     let s = npc.scale;
     let hand: HandSocketWorld = if kind == HeldPropKind::ShoppingBasket {
@@ -522,16 +607,27 @@ pub fn emit_handheld_prop(
     let side_yaw = yaw_rot * Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
     let hook_grip = hand.wrist + hand.fingers * (0.105 * s) + hand.palm_normal * (0.024 * s);
     let bag_grip = hand.wrist + hand.fingers * (0.056 * s) + hand.palm_normal * (0.022 * s);
+    let solved = solution.filter(|(k, _, _)| *k == kind && live.is_some());
+    // A single upright yaw convention spans live and baked ownership.
+    // Near the admission boundary converge on the actual row-sampled
+    // socket, including the crowd's linear frame interpolation.
+    let place = |offset: fn(HandSocketWorld, f32) -> Vec3| {
+        let Some((_, p, weight)) = solved else { return offset(hand, s) };
+        if weight >= 1. { return p; }
+        offset(baked_right().unwrap_or(hand), s).lerp(p, weight)
+    };
     let (pos, rot) = match kind {
         HeldPropKind::Briefcase => {
             // Briefcase long axis already runs along Z; seat handle directly inside hooked right fingers.
             (hook_grip, yaw_rot)
         }
         HeldPropKind::GroceryBag => {
-            // Kraft paper bag body rim sits at local y = -0.06 m (with crease flap up to +0.01 m);
-            // raise 4.9 cm relative to basket hook_grip so the opaque paper rim & top fold clench
-            // snugly inside the hooked right fingers with zero hover gap.
-            (bag_grip, side_yaw)
+            let fallback = if lib.meta.carry_grip[slot] {
+                place(|h, s| h.wrist + h.fingers * (0.105 * s) + h.palm_normal * (0.024 * s) - Vec3::Y * 0.006)
+            } else {
+                bag_grip
+            };
+            (fallback, side_yaw)
         }
         HeldPropKind::ShoppingBasket => {
             // Rotate 90 deg so the basket's handle bar runs front-to-back along Z, seated cleanly inside
@@ -542,10 +638,10 @@ pub fn emit_handheld_prop(
             // Seat the 4.1 cm radius kraft sleeve dead-center across the index/middle/ring finger grip
             // (2.0 cm down along `-lateral` from wrist center, 4.4 cm tangent to palm).
             (
-                hand.wrist
-                    + hand.fingers * (0.062 * s)
-                    + hand.palm_normal * (0.044 * s)
-                    - hand.lateral * (0.020 * s),
+                place(|h, s| h.wrist
+                    + h.fingers * (0.062 * s)
+                    + h.palm_normal * (0.044 * s)
+                    - h.lateral * (0.020 * s)),
                 yaw_rot,
             )
         }

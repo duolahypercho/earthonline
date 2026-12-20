@@ -201,6 +201,8 @@ pub struct NpcLifeOptions {
     pub social: bool,
     /// Handheld props in residents' hands (eo-agents `props`).
     pub props: bool,
+    /// Post-blend grip constraints for live walkers with emitted bags and cups.
+    pub carry_grip: bool,
     /// (`--no-npc-dogs`) The companion dogs drawn as before (the box dog, no
     /// leash) instead of the skinned bulldog on its leash. Kept whatever the
     /// order of `--npc-life` and `--no-npc-dogs` on the line; not a part bit.
@@ -259,6 +261,7 @@ impl NpcLifeOptions {
             vehicles: mask & NPC_VEHICLES != 0,
             social: mask & NPC_SOCIAL != 0,
             props: mask & NPC_PROPS != 0,
+            carry_grip: false,
             no_dogs: false,
             live_pose: mask & NPC_LIVE_POSE != 0,
             hd_head: mask & NPC_HD_HEAD != 0,
@@ -773,6 +776,7 @@ pub struct Switches {
     // (`--npc-hero`, `--player-dna [preset|seed]`, `--portrait-dof`, granular `--people-*` / `--hero-probe`;
     // no quality tier sets them; `--play` / `--play-look` enables `--npc-hero` via `play::play_tier`).
     npc_hero: Option<bool>,
+    carry_grip: bool,
     hero_set: u32,
     hero_clr: u32,
     portrait_dof: Option<bool>,
@@ -1685,6 +1689,10 @@ impl Switches {
                 self.no_human_cache = true;
                 0
             }
+            "--npc-carry-grip" | "--no-npc-carry-grip" => {
+                self.carry_grip = flag == "--npc-carry-grip";
+                0
+            }
             "--npc-hero" | "--no-npc-hero" => {
                 self.npc_hero = Some(flag == "--npc-hero");
                 self.hero_set = 0;
@@ -2161,6 +2169,7 @@ impl Switches {
         a.npc = NpcLifeOptions::from_mask((a.npc.mask() & !NPC_HERO_ALL) | hero);
         a.npc.daily = daily;
         a.npc.no_dogs = no_dogs;
+        a.npc.carry_grip = self.carry_grip && a.npc.live_pose;
         a.metahuman_actor = self.metahuman_actor.clone();
         a.metahuman_fit = self.metahuman_fit.clone();
         a.npc.human_generator = self.human_generator;
@@ -3387,6 +3396,18 @@ mod tests {
         assert_eq!(no_cast.npc, parse(&["--play-look", flag]).npc);
         let off = parse(&["--play-look", "--metahuman-actor", flag, "--no-people-inset-shadows"]);
         assert_eq!(off.npc, parse(&["--play-look", "--metahuman-actor"]).npc);
+    }
+
+    #[test]
+    fn npc_carry_grip_requires_live_poses_and_rolls_back() {
+        let on = "--npc-carry-grip";
+        assert!(!parse(&[on]).npc.carry_grip);
+        assert!(!parse(&["--play-look"]).npc.carry_grip);
+        assert!(parse(&[on, "--play-look"]).npc.carry_grip);
+        assert!(parse(&["--npc-life", "--npc-hero", on]).npc.carry_grip);
+        assert!(!parse(&["--play-look", on, "--no-people-live-pose"]).npc.carry_grip);
+        let off = parse(&["--play-look", on, "--no-npc-carry-grip"]);
+        assert_eq!(off.npc, parse(&["--play-look"]).npc);
     }
 
     #[test]
