@@ -1,0 +1,351 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Contact for fitted walkers after clip blending and shoulder breathing.
+//! The measurements are LOD0 indices. The immutable vertex stream already
+//! contains their skin weights, so a live pose needs no duplicate mesh.
+
+use super::{ActorRest, AgentVertex, BipPose, M_ROLE_BODY_SKIN, M_ROLE_CLOTH, N};
+use crate::pose_pool::{J_L_HAND, J_R_HAND, hand_local_basis};
+use anyhow::{Result, ensure};
+use eo_sim::output::HeldPropKind;
+use glam::{Affine3A, Quat, Vec3, Vec4};
+
+pub(super) const GAP: f32 = 0.0035;
+const WRISTS: [usize; 2] = [J_L_HAND, J_R_HAND];
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct Contacts {
+    pub(super) palms: [Vec<u32>; 2],
+    pub(super) lower: Vec<u32>,
+    pub(super) slopes: [f32; 2],
+}
+
+impl Contacts {
+    pub(super) fn measure(mesh: &[AgentVertex], waist_y: f32) -> Result<Self> {
+        let mut result = Self::default();
+        for (i, v) in mesh.iter().enumerate() {
+            match crate::vertex_role(v.tag) {
+                M_ROLE_BODY_SKIN => {
+                    for (side, w) in WRISTS.into_iter().enumerate() {
+                        let weight: u16 = v.joints.iter().zip(v.weights)
+                            .filter(|(j, _)| (w..w + 16).contains(&usize::from(**j)))
+                            .map(|(_, x)| u16::from(x))
+                            .sum();
+                        if weight > 127 {
+                            result.palms[side].push(i as u32);
+                        }
+                    }
+                }
+                M_ROLE_CLOTH if v.uv[0] >= 32768 && v.uv[1] < 16384
+                    && v.pos[1] < waist_y + 0.025 => result.lower.push(i as u32),
+                _ => {}
+            }
+        }
+        ensure!(
+            !result.lower.is_empty() && result.palms.iter().all(|a| !a.is_empty()),
+            "missing hand/garment measurements"
+        );
+        Ok(result)
+    }
+}
+
+impl ActorRest {
+    pub(in crate::pose_pool) fn clear_hands(
+        &self,
+        pose: &mut BipPose,
+        held: HeldPropKind,
+        mesh: &[AgentVertex],
+        rotation: Quat,
+    ) {
+        use HeldPropKind::*;
+        let free = match held {
+            None => [true, true],
+            ShoppingBasket => {
+                self.hook_grip(pose, rotation);
+                [false, true]
+            }
+            // The phone can be socketed to whichever hand is higher.
+            ShoppingCart | Phone => return,
+            _ => [true, false],
+        };
+        let skin: [Affine3A; N] = std::array::from_fn(|j| {
+            let q = pose.dq[j];
+            Affine3A::from_rotation_translation(q, pose.pos[j] - q * Vec3::from(self.bind[j]))
+        });
+        let point = |&i: &u32| {
+            let v = &mesh[i as usize];
+            let rest = Vec3::from(v.pos);
+            if v.weights[0] == 255 {
+                return skin[v.joints[0] as usize].transform_point3(rest);
+            }
+            let mut p = Vec3::ZERO;
+            for (joint, weight) in v.joints.into_iter().zip(v.weights) {
+                if weight != 0 {
+                    p += skin[joint as usize].transform_point3(rest)
+                        * (f32::from(weight) / 255.);
+                }
+            }
+            p
+        };
+        // Three horizontal supports and a vertical distance in four lanes.
+        // The first plane is fitted to this actor's gait. The diagonal
+        // planes let a swinging hand pass in front of or behind the hip.
+        let project = |side: usize, p: Vec3| {
+            let x = if side == 0 { p.x } else { -p.x };
+            Vec4::new(x + self.hands.slopes[side] * p.z, x + p.z, x - p.z, p.y)
+        };
+        let mut cloth = [Vec4::splat(f32::NEG_INFINITY); 2];
+        for p in self.hands.lower.iter().map(point) {
+            for side in 0..2 {
+                if free[side] {
+                    cloth[side] = cloth[side].max(project(side, p));
+                }
+            }
+        }
+        for (side, wrist) in WRISTS.into_iter().enumerate() {
+            if !free[side] {
+                continue;
+            }
+            let hand = self.hands.palms[side].iter().map(point)
+                .map(|p| project(side, p))
+                .fold(Vec4::splat(f32::INFINITY), Vec4::min);
+            let sign = if side == 0 { 1. } else { -1. };
+            let shift = displacement(cloth[side] - hand, self.hands.slopes[side]);
+            swing_clear(pose, wrist, sign * shift);
+        }
+    }
+
+    // Use the measured phalanges instead of adding a second curl to a
+    // pre-flexed hand. The socket uses the wrist and the finger bases, so
+    // only their rotations and the more distal joints can change.
+    fn hook_grip(&self, pose: &mut BipPose, rotation: Quat) {
+        let wrist = J_L_HAND;
+        let (along, lateral, palm) = hand_local_basis(pose, false);
+        // props::emit_handheld_prop translates with the hand but keeps the
+        // bar level in the walker's heading, including on banked ground.
+        let center = pose.pos[wrist] + along * 0.105 + palm * 0.024;
+        let forward = rotation * Vec3::Z;
+        let across = (forward.cross(Vec3::Y)).normalize_or(Vec3::NEG_X);
+        let inward = rotation.inverse() * across;
+        let down = rotation.inverse() * Vec3::NEG_Y;
+        let weight = crate::pose_pool::smoothstep(0.5, 0.95, along.dot(down).min(palm.dot(inward)));
+        if weight == 0. {
+            return;
+        }
+        // build-handheld-props-v1.py places the two 8 mm tubes at +/-12 mm.
+        const TUBE: f32 = 0.008;
+        let pad = TUBE + PAD;
+        let near = center - inward * 0.012;
+        let far = center + inward * 0.012;
+        let outer = near + (down - inward) * pad;
+        let under = far + down * pad;
+        let inner = far + inward * pad;
+        let aim = |p: &mut BipPose, joint: usize, dir: Vec3| {
+            // Extend the last measured segment along the unjointed tip.
+            let bone = if (joint - wrist) % 3 == 0 { joint } else { joint + 1 };
+            let current = p.dq[joint] * self.offset[bone];
+            if let Ok(q) = super::swing(current, dir) {
+                p.rotate_subtree(joint, Quat::IDENTITY.slerp(q, weight).normalize());
+            }
+        };
+
+        // Oppose the thumb over the upper surface. Limit its base swing
+        // from bind, then the two successive bends from their parent rays.
+        let index = wrist + 4;
+        let edge = (pose.pos[index] - pose.pos[wrist]).dot(lateral);
+        let top = far - down * pad;
+        let mut axis = pose.dq[wrist] * self.offset[wrist + 2];
+        for (i, (target, limit)) in [
+            (top + lateral * (edge + 2. * PAD), 45.0_f32),
+            (top + lateral * edge, 60.),
+            (near - down * pad, 75.),
+        ].into_iter().enumerate() {
+            let j = wrist + i + 1;
+            let Ok(q) = super::swing(axis, target - pose.pos[j]) else { break };
+            let fraction = (limit.to_radians() / q.to_axis_angle().1.max(1.0e-6)).min(1.);
+            axis = Quat::IDENTITY.slerp(q, fraction) * axis;
+            aim(pose, j, axis);
+        }
+
+        // A short finger still descends on the near side while a longer
+        // one can already reach around the second tube. Keep each knuckle
+        // in its own flexion plane with limited extension at the base.
+        for base in (index..wrist + 16).step_by(3) {
+            let mut bend = 0.0;
+            for (i, (min, max)) in [(-15.0_f32, 80.0_f32), (0., 95.), (0., 65.)]
+                .into_iter().enumerate()
+            {
+                let j = base + i;
+                let offset = pose.pos[j] - center;
+                let below = crate::pose_pool::smoothstep(0., pad, offset.dot(down));
+                let inside = crate::pose_pool::smoothstep(-0.012, 0.012, offset.dot(inward));
+                let target = match i {
+                    0 => outer,
+                    1 => outer.lerp(under, below),
+                    _ => outer.lerp(under, below).lerp(inner, inside),
+                };
+                let ray = target - pose.pos[j];
+                let angle = ray.dot(palm).atan2(ray.dot(along));
+                bend = angle.clamp(bend + min.to_radians(), bend + max.to_radians());
+                let (s, c) = bend.sin_cos();
+                aim(pose, j, along * c + palm * s);
+            }
+        }
+    }
+}
+
+const PAD: f32 = 0.009;
+
+fn displacement(delta: Vec4, slope: f32) -> f32 {
+    let diagonal = std::f32::consts::SQRT_2;
+    let needed = delta.truncate() + GAP * Vec3::new((1. + slope * slope).sqrt(), diagonal, diagonal);
+    // Start the lateral correction two finger widths above the waistband
+    // so arrival and departure are continuous. It is full by first contact.
+    let overlap = crate::pose_pool::smoothstep(-4. * PAD, 0., delta.w);
+    needed.min_element().max(0.) * overlap
+}
+
+// Preserve reach and elbow flexion. A rotation about the shoulder followed
+// by the inverse at the wrist translates the whole hand without changing
+// the gesture. Bound the swing for unreachable or crossed-arm poses.
+fn swing_clear(pose: &mut BipPose, wrist: usize, shift: f32) {
+    let shoulder = wrist - 2;
+    let d = pose.pos[wrist] - pose.pos[shoulder];
+    if shift.abs() < 1.0e-6 || d.y >= 0. {
+        return;
+    }
+    let r = d.x.hypot(d.y);
+    let angle = ((d.x + shift) / r).clamp(-1., 1.).asin() - d.x.atan2(-d.y);
+    let turn = Quat::from_rotation_z(angle.clamp(-0.14, 0.14));
+    pose.rotate_subtree(shoulder, turn);
+    pose.rotate_subtree(wrist, turn.inverse());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> (ActorRest, BipPose) {
+        let mut library = crate::library::Library::default();
+        crate::humans::bake(&mut library, false, true);
+        let bind: [[f32; 3]; N] = library.meta.motion.group_bind[0].as_slice().try_into().unwrap();
+        (ActorRest::from_metres(bind, bind).unwrap(), BipPose::bind(&bind))
+    }
+
+    fn contacts(right_x: f32) -> (ActorRest, BipPose, Vec<AgentVertex>) {
+        let (mut rest, pose) = fixture();
+        let mut mesh = Vec::new();
+        for (joint, x, role) in [
+            (J_L_HAND, 0.18, M_ROLE_BODY_SKIN),
+            (J_R_HAND, right_x, M_ROLE_BODY_SKIN),
+            (0, 0.20, M_ROLE_CLOTH),
+            (0, -0.20, M_ROLE_CLOTH),
+        ] {
+            mesh.push(AgentVertex {
+                pos: [x, 0.8, 0.],
+                joints: [joint as u8; 4],
+                weights: [255, 0, 0, 0],
+                uv: [32768, 0],
+                tag: crate::tag_with_role(0, 0, role),
+                ..Default::default()
+            });
+        }
+        rest.hands = Contacts::measure(&mesh, 0.9).unwrap();
+        (rest, pose, mesh)
+    }
+
+    #[test]
+    fn metahuman_fit_translates_only_the_intersecting_free_hand() {
+        let (rest, mut pose, mesh) = contacts(-0.25);
+        let before = pose.clone();
+        rest.clear_hands(&mut pose, HeldPropKind::None, &mesh, Quat::IDENTITY);
+        for w in WRISTS {
+            for k in w..w + 16 {
+                let delta = pose.pos[k] - before.pos[k];
+                if w == J_L_HAND {
+                    assert!((delta.x - 0.020 - GAP).abs() < 1.0e-5);
+                    assert!(pose.dq[k].dot(before.dq[k]).abs() > 0.99999);
+                } else {
+                    assert_eq!(delta, Vec3::ZERO);
+                }
+            }
+        }
+        let mut check = pose.clone();
+        check.solve_fk(&rest.bind);
+        for k in 0..N {
+            assert!(check.pos[k].distance(pose.pos[k]) < 1.0e-5);
+        }
+    }
+
+    #[test]
+    fn metahuman_fit_wraps_digits_without_moving_the_basket_socket() {
+        let (rest, mut pose) = fixture();
+        crate::pose_pool::apply_prop_upper_body_layer_with_bind(
+            &mut pose, Some(&rest.bind), HeldPropKind::ShoppingBasket, 1.,
+        );
+        let before = pose.clone();
+        rest.hook_grip(&mut pose, Quat::IDENTITY);
+        let w = J_L_HAND;
+        for joint in [w, w + 1, w + 4, w + 7, w + 10, w + 13] {
+            assert_eq!(pose.pos[joint], before.pos[joint]);
+        }
+        let mut check = pose.clone();
+        check.solve_fk(&rest.bind);
+        for k in w..w + 16 {
+            assert!(check.pos[k].distance(pose.pos[k]) < 1.0e-5);
+        }
+        let (along, _, inward) = hand_local_basis(&pose, false);
+        let grip = pose.pos[w] + along * 0.105 + inward * 0.024;
+        assert!((pose.pos[w + 3] - grip).dot(along) < 0.);
+        assert!((pose.pos[w + 9] - grip).dot(along) > 0.);
+
+        let mut previous = pose.dq[w] * rest.offset[w + 2];
+        for (i, limit) in [45.0_f32, 60., 75.].into_iter().enumerate() {
+            let ray = pose.dq[w + 1 + i] * rest.offset[w + 1 + (i + 1).min(2)];
+            assert!(previous.angle_between(ray).to_degrees() <= limit + 0.2);
+            previous = ray;
+        }
+        for j in (w + 4..w + 16).step_by(3) {
+            let mut source = along;
+            for (i, max) in [80.0_f32, 95., 65.].into_iter().enumerate() {
+                let axis = pose.dq[j + i] * rest.offset[j + (i + 1).min(2)];
+                assert!(source.angle_between(axis).to_degrees() <= max + 0.2);
+                source = axis;
+            }
+        }
+    }
+
+    #[test]
+    fn metahuman_fit_raises_clearance_before_waist_contact() {
+        let shift = |height| displacement(Vec4::new(0.02, 0.05, 0.05, height), 0.);
+        assert_eq!(shift(-0.10), 0.);
+        assert!(shift(-0.01) > shift(-0.02) && shift(-0.02) > 0.);
+        assert!((shift(0.) - shift(-0.0001)).abs() < 1.0e-5);
+        assert_eq!(shift(0.), shift(0.10));
+    }
+
+    #[test]
+    fn metahuman_fit_keeps_ambient_attachments_on_the_selected_agent_only() {
+        use crate::pose_pool::occupied_prop;
+        use eo_sim::output::NpcRichState;
+        let (rest, original, mesh) = contacts(-0.18);
+        let rich = NpcRichState::default();
+        for kind in [
+            HeldPropKind::CoffeeCup, HeldPropKind::GroceryBag, HeldPropKind::Briefcase,
+            HeldPropKind::Phone, HeldPropKind::ShoppingCart,
+        ] {
+            let attachment = Some((9, kind));
+            assert_eq!(occupied_prop(8, None, attachment), HeldPropKind::None);
+            for source in [None, Some(&rich)] {
+                let mut pose = original.clone();
+                let held = occupied_prop(9, source, attachment);
+                rest.clear_hands(&mut pose, held, &mesh, Quat::IDENTITY);
+                assert_eq!(pose.pos[J_R_HAND..J_R_HAND + 16], original.pos[J_R_HAND..J_R_HAND + 16]);
+                if matches!(kind, HeldPropKind::Phone | HeldPropKind::ShoppingCart) {
+                    assert_eq!(pose.pos, original.pos);
+                } else {
+                    assert!(pose.pos[J_L_HAND].x > original.pos[J_L_HAND].x + 0.02);
+                }
+            }
+        }
+    }
+}

@@ -1829,7 +1829,7 @@ impl Feeder {
 
     /// (`--npc-hero`) Pose the people within the live radius (seated drivers a little
     /// further): this frame's `hero_output`, and each posed person by agent index.
-    fn pose_live(&mut self, lib: &Library, frame: &Frame, out: &[GpuAgent], pending: &[PendingPerson], cam: Vec3) -> HashMap<usize, EvaluatedHero> {
+    fn pose_live(&mut self, lib: &Library, frame: &Frame, out: &[GpuAgent], pending: &[PendingPerson], cam: Vec3, attached: Option<(usize, HeldPropKind)>) -> HashMap<usize, EvaluatedHero> {
         let radius = self.hero.live_radius_m.max(4.0);
         let wind = Vec3::from(self.context.wind_world);
         let emit_strands = self.hero.strand_hair && !lib.strand_grooms.is_empty();
@@ -1869,7 +1869,7 @@ impl Feeder {
             .collect();
         self.pose_pool.max_slots = self.hero.max_live_slots.clamp(1, HERO_MAX_SLOTS);
         let (ground, plazas, decks, bridge_walk) = (&self.ground, self.plazas.as_deref(), self.decks.as_deref(), self.bridge_walk.as_deref());
-        let (hero_out, evaluated) = self.pose_pool.evaluate(lib, &reqs, frame.time, |wx, wz| walker_y_parts(ground, plazas, decks, bridge_walk, wx, wz, None));
+        let (hero_out, evaluated) = self.pose_pool.evaluate_with_attachment(lib, &reqs, frame.time, attached, |wx, wz| walker_y_parts(ground, plazas, decks, bridge_walk, wx, wz, None));
         self.hero_output = hero_out;
         self.pose_pool.prune(frame.time);
         evaluated.into_iter().map(|ev| (ev.instance.mesh_slice[3] as usize, ev)).collect()
@@ -3295,7 +3295,14 @@ impl Feeder {
                 self.add_player(&lib, p, out, &mut pending);
             }
             if !pending.is_empty() {
-                posed = self.pose_live(&lib, frame, out, &pending, cam_ref);
+                // Only the fitted portrait needs the final contact constraint.
+                // The emission list follows draw order and includes ambient
+                // errands that have no corresponding rich-state prop.
+                let attached = self.portrait.and_then(|p| p.agent_index).and_then(|i| {
+                    let k = held.binary_search_by_key(&i, |h| h.0).ok()?;
+                    Some((i, held[k].1))
+                });
+                posed = self.pose_live(&lib, frame, out, &pending, cam_ref, attached);
             }
         }
         // Even an empty feed can interrupt a live pose without changing

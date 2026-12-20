@@ -1016,6 +1016,19 @@ pub struct LiveHeroRequest<'a> {
     pub pose_override: Option<&'a BipPose>,
 }
 
+// Resolve only for contact. Fabricating a rich state would change the
+// original clip, gaze and grip IK before the hand socket has been sampled.
+fn occupied_prop(
+    agent: u32,
+    rich: Option<&NpcRichState>,
+    attached: Option<(usize, HeldPropKind)>,
+) -> HeldPropKind {
+    attached.filter(|p| p.0 == agent as usize)
+        .map(|p| p.1)
+        .or_else(|| rich.map(|r| r.held_prop))
+        .unwrap_or(HeldPropKind::None)
+}
+
 /// Output of evaluating one live hero slot (including post-IK hand sockets for props).
 #[derive(Clone, Debug)]
 pub struct EvaluatedHero {
@@ -1069,6 +1082,20 @@ impl LivePosePool {
         lib: &Library,
         requests: &[LiveHeroRequest<'_>],
         time: f64,
+        ground_fn: F,
+    ) -> (HeroFrameOutput, Vec<EvaluatedHero>)
+    where
+        F: Fn(f64, f64) -> f64,
+    {
+        self.evaluate_with_attachment(lib, requests, time, None, ground_fn)
+    }
+
+    pub(crate) fn evaluate_with_attachment<F>(
+        &mut self,
+        lib: &Library,
+        requests: &[LiveHeroRequest<'_>],
+        time: f64,
+        attached: Option<(usize, HeldPropKind)>,
         ground_fn: F,
     ) -> (HeroFrameOutput, Vec<EvaluatedHero>)
     where
@@ -1347,6 +1374,15 @@ impl LivePosePool {
                 let lift = breath * 0.0085;
                 pose.rotate_subtree(J_L_CLAV, Quat::from_rotation_z(lift));
                 pose.rotate_subtree(J_R_CLAV, Quat::from_rotation_z(-lift));
+            }
+            // Breathing moves the shoulders after the clip crossfade. Keep
+            // this constraint out of the next frame's blend history.
+            if let Some(rest) = rest
+                && req.pose_override.is_none() && !is_seated && car_transfer.is_none()
+            {
+                let held = occupied_prop(req.agent_index, req.rich, attached);
+                let vertices = &lib.vertices[mesh.base_vertex as usize..];
+                rest.clear_hands(&mut pose, held, vertices, world_rot);
             }
             // Transform eye target into exact post-clip + post-IK head-local space for binocular vergence.
             let head_local_target = look_local_for_eyes.map(|v| pose.dq[J_HEAD].inverse() * v);

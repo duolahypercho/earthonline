@@ -5,6 +5,7 @@
 //! Do not pass the actor bind to a sampler reading the generator's rows.
 
 mod contact;
+mod hands;
 
 use super::{BipPose, JOINT_PARENT, LIVE_POSE_JOINTS, sample_baked_frame};
 use crate::{
@@ -27,6 +28,7 @@ pub(crate) struct ActorRest {
     rotate: [Quat; N],
     root_lift: f32,
     shoes: [contact::Shoe; 2],
+    hands: hands::Contacts,
 }
 
 fn swing(from: Vec3, to: Vec3) -> Result<Quat> {
@@ -177,6 +179,7 @@ impl ActorRest {
             rotate,
             root_lift: j[0].y - base[0].y,
             shoes: Default::default(),
+            hands: Default::default(),
         })
     }
 
@@ -306,40 +309,15 @@ impl ActorRest {
             .map(|frame| sample_baked_frame(lib, src as usize, N, frame, canonical))
             .collect();
         let mut clearance = vec![[0.; 2]; total];
+        self.hands = hands::Contacts::measure(mesh, self.bind[0][1])?;
         let regress = |prefix: usize| -> Result<_> {
-            let hands = [12u8, 31].map(|w| {
-                mesh.iter()
-                    .filter(|v| {
-                        crate::vertex_role(v.tag) == M_ROLE_BODY_SKIN
-                            && v.joints
-                                .iter()
-                                .zip(v.weights)
-                                .filter(|(j, _)| (w..w + 16).contains(*j))
-                                .map(|(_, x)| x as u16)
-                                .sum::<u16>()
-                                > 127
-                    })
-                    .collect::<Vec<_>>()
-            });
-            let lower: Vec<_> = mesh
-                .iter()
-                .filter(|v| {
-                    crate::vertex_role(v.tag) == M_ROLE_CLOTH
-                        && v.uv[0] >= 32768
-                        && v.uv[1] < 16384
-                        && v.pos[1] < self.bind[0][1] + 0.025
-                })
-                .collect();
-            ensure!(
-                !lower.is_empty() && hands.iter().all(|a| !a.is_empty()),
-                "missing hand/garment measurements"
-            );
             (0..prefix)
                 .map(|k| {
                     let p = self
                         .pose(&inputs[k], 0., [0.; 2])
                         .with_context(|| format!("initial arm fit on frame {k}"))?;
-                    let skin = |v: &&AgentVertex| {
+                    let skin = |&index: &u32| {
+                        let v = &mesh[index as usize];
                         let mut point = Vec3::ZERO;
                         for (joint, weight) in v.joints.into_iter().zip(v.weights) {
                             if weight > 0 {
@@ -350,10 +328,10 @@ impl ActorRest {
                         }
                         point
                     };
-                    let palms = hands
+                    let palms = self.hands.palms
                         .each_ref()
                         .map(|hand| hand.iter().map(skin).collect::<Vec<_>>());
-                    let cloth = lower.iter().map(skin).collect::<Vec<_>>();
+                    let cloth = self.hands.lower.iter().map(skin).collect::<Vec<_>>();
                     Ok((palms, cloth, p.dq[0] * Vec3::X))
                 })
                 .collect::<Result<Vec<_>>>()
@@ -369,8 +347,9 @@ impl ActorRest {
             .collect::<Vec<_>>();
         // One shared separating direction handles all phases of the free
         // arms. A raised hand already clear of the waist needs no correction.
-        let gap = 0.0035;
+        let gap = hands::GAP;
         let slopes = Support::fit_slopes(&supports[..starts[2]], gap)?;
+        self.hands.slopes = slopes;
         for (slot, &start) in starts.iter().enumerate() {
             let count = if slot == phone { seat } else { counts[slot] };
             let closed = slot != CLIP_WALK as usize;
