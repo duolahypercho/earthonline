@@ -1373,6 +1373,12 @@ fn aaa_sky_with_clouds(dir: vec3<f32>, rough: f32) -> vec3<f32> {
 fn aaa_building_env(r: vec3<f32>, rough: f32, world: vec3<f32>, ng: vec3<f32>, allow_tower_refl: bool) -> vec3<f32> {
     let up_dir = normalize(vec3<f32>(r.x, max(r.y, 0.015), r.z) + vec3<f32>(1e-5, 0.0, 0.0));
     let sky_up = aaa_sky_with_clouds(up_dir, rough);
+    // The Bay shoreline and tower field only describe San Francisco.
+    // Keep the same horizon transition into the regional ground lobe.
+    if (lk_regional_view()) {
+        if (r.y >= 0.03) { return sky_up; }
+        return mix(lk_sh(r) / LK_PI, sky_up, smoothstep(-0.04, 0.03, r.y));
+    }
     let r_hz = normalize(r.xz + vec2<f32>(1e-5, 0.0));
     let sun_hz = normalize(look.sun.xz + vec2<f32>(1e-5, 0.0));
     let day_w = smoothstep(-0.02, 0.10, look.sun.y);
@@ -1475,6 +1481,16 @@ const LK_STREAKS: bool = true;
 const LK_FRAG_SSR_COMPLEX: bool = true;
 const LK_FRAG_SSR_ANY: bool = true;
 const LK_RT_OPAQUE_REFL: bool = false;
+
+// The full-weight region ends before the deferred fade starts at 300 m.
+// During a regional cut upload the forward pipeline can have glass enabled
+// without any deferred pass. Keep its environment as the fallback.
+fn lk_full_reflection(world: vec3f, vd: f32) -> bool {
+    if (!(vd > 0. && vd < 290.)) { return false; }
+    if (!lk_regional_view()) { return true; }
+    return LK_RT_OPAQUE_REFL && dot(world.xz, world.xz) < 290. * 290.;
+}
+
 // sf:INTERIOR_PBR+
 
 /// (`--interior-pbr`) The walkable market's enclosure weight (look.rs `InteriorEnclosure`, its
@@ -3003,6 +3019,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     // ambient volume or environment intensity over it.
     let kitchen = SF_HOUSE && (s.env == ENV_LOCAL_PROBE || s.env == ENV_INTERIOR_FLOOR);
     let lk_vd = dot(world - look.cam_pos.xyz, look.cam_fwd.xyz);
+    let lk_rt_near = lk_full_reflection(world, lk_vd);
     // (`--glass-rt`) Within the full-weight hardware RT reflection zone (< 290 m opaque,
     // < 180 m inline F_BLEND glass), `rt_composite` / `BLEND_GLASS_RT_HOOK` replaces
     // `indirect_s` completely; skip redundant 2.5D heightfield & vertical SSR ray-marches.
@@ -3071,7 +3088,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     }
 // sf:end
 // sf:LIGHT_BALANCE&GLASS_RT-
-    let lk_rt_opaque_cov = !wet_receiver && (SF_GLASS_RT || LK_RT_OPAQUE_REFL) && frame.copy_step.z < 0.5 && (m.flags & F_BLEND) == 0u && rough <= 0.58 && lk_vd > 0.0 && lk_vd < 290.0 && !gc_wet_film && !lk_iv_skip_rt && !gl_rt_skip;
+    let lk_rt_opaque_cov = !wet_receiver && (SF_GLASS_RT || LK_RT_OPAQUE_REFL) && frame.copy_step.z < 0.5 && (m.flags & F_BLEND) == 0u && rough <= 0.58 && lk_rt_near && !gc_wet_film && !lk_iv_skip_rt && !gl_rt_skip;
 // sf:LIGHT_BALANCE&GLASS_RT+
     // (`--light-balance`, light_balance.rs) the wet film on the ground is not traced: its one
     // ~0.45-0.5 lobe at half resolution is mostly sky misses, a light grey wash over the wet
@@ -3079,9 +3096,9 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     // near-mirror water (puddles, ponds: LB_MIRROR_ROUGH) stays traced.
     let lb_wet_cut = select(LB_MIRROR_ROUGH, 0.38, SF_PHOTOREAL);
     let lb_wet_film = (LB_PARTS & LB_PART_WET) != 0u && !glass && !kitchen && ng.y > 0.6 && sky_w2_water > 0.0 && rough > lb_wet_cut;
-    let lk_rt_opaque_cov = !wet_receiver && (SF_GLASS_RT || LK_RT_OPAQUE_REFL) && frame.copy_step.z < 0.5 && (m.flags & F_BLEND) == 0u && rough <= 0.58 && lk_vd > 0.0 && lk_vd < 290.0 && !lb_wet_film && !gc_wet_film && !lk_iv_skip_rt && !gl_rt_skip;
+    let lk_rt_opaque_cov = !wet_receiver && (SF_GLASS_RT || LK_RT_OPAQUE_REFL) && frame.copy_step.z < 0.5 && (m.flags & F_BLEND) == 0u && rough <= 0.58 && lk_rt_near && !lb_wet_film && !gc_wet_film && !lk_iv_skip_rt && !gl_rt_skip;
 // sf:end
-    let lk_rt_blend_cov = SF_GLASS_RT && frame.copy_step.z < 0.5 && glass && (m.flags & F_BLEND) != 0u && !kitchen && !(SF_HOUSE && room_enclosure > 0.5) && !lk_blend_rt_skip && rough <= 0.20 && lk_vd > 0.0 && lk_vd < 180.0;
+    let lk_rt_blend_cov = SF_GLASS_RT && frame.copy_step.z < 0.5 && glass && (m.flags & F_BLEND) != 0u && !kitchen && !(SF_HOUSE && room_enclosure > 0.5) && !lk_blend_rt_skip && rough <= 0.20 && lk_vd > 0.0 && lk_vd < 180.0 && !lk_regional_view();
 // sf:UNIFIED_REFLECT+
     let ur_cls = lk_refl_class(rough, s.metal, glass, coat_on, sky_streak_w, s.env);
     var ur_outdoor = (SF_UNIFIED_REFLECT || SF_GLASS_RT) && !kitchen && ur_cls != REFL_NONE && !(SF_HOUSE && room_enclosure > 0.5);
@@ -3831,7 +3848,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
             let g_fres = aaa_glass_f0 + (vec3<f32>(1.0) - aaa_glass_f0) * pow(1.0 - gnv, 3.6);
             let g_fss = max(aaa_glass_f0 * g_dfg.x + vec3<f32>(g_dfg.y), g_fres * 0.98);
             let gr_vec = reflect(-v, gn);
-            let g_rt_cov = SF_GLASS_RT && frame.copy_step.z < 0.5 && (m.flags & F_BLEND) == 0u && lk_vd > 0.0 && lk_vd < 290.0 && gcov > 0.35 && abs(ng.y) < 0.72;
+            let g_rt_cov = SF_GLASS_RT && frame.copy_step.z < 0.5 && (m.flags & F_BLEND) == 0u && lk_rt_near && gcov > 0.35 && abs(ng.y) < 0.72;
             var g_env: vec3<f32>;
             if (g_rt_cov) {
                 g_env = lk_sh(gr_vec) / LK_PI;

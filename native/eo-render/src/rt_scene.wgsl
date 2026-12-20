@@ -954,12 +954,36 @@ fn rt_key_segment(o: vec3f, l: vec3f, tmin: f32, reach: f32, primary: bool) -> v
 }
 // sf:end
 
+// Reflected hits and probe texels can be much farther from the tangent
+// origin than screen receivers. Limit secondary lighting to the continuous
+// portion of the ray inside planet::LIGHTING_REACH_M. A visibility test
+// between two known points must still test its entire original segment.
+fn rt_secondary_reach(o: vec3f, d: vec3f, requested: f32) -> f32 {
+    if (!lk_regional_view()) { return requested; }
+    let radius2 = 768. * 768.;
+    let inside = radius2 - dot(o.xz, o.xz);
+    if (inside < 0.) { return 0.; }
+    let end = o.xz + requested * d.xz;
+    if (dot(end, end) <= radius2) { return requested; }
+
+    // Positive root of a*t² + 2*b*t - inside = 0. For outward rays
+    // use the equivalent quotient to avoid cancellation near the rim.
+    let a = dot(d.xz, d.xz);
+    let b = dot(o.xz, d.xz);
+    let root = sqrt(b * b + a * inside);
+    if (b > 0.) { return min(requested, inside / (root + b)); }
+    return min(requested, (root - b) / a);
+}
+
 // Key-light visibility + nearest blocker distance from `o` along unit sun direction `l`
 // within `[tmin, reach]`: returns `vec2(vis, blocker_dist_m)` for secondary reflections & GI.
 // Static city geometry (including hollow-shell `RT_F_GLASS` building facades) and dynamic
 // vehicles (including cabins/glass) are 100% opaque so direct sun never punches through
 // solid buildings or car interiors; dynamic foliage crowns transmit soft dappled sunlight.
-fn rt_sun_visibility(o: vec3<f32>, l: vec3<f32>, tmin: f32, reach: f32) -> vec2<f32> {
+fn rt_sun_visibility(o: vec3<f32>, l: vec3<f32>, tmin: f32, requested: f32) -> vec2<f32> {
+    // Keep every blocker up to the local horizon. An empty segment
+    // retains the rig's sunlight and reports only the distance tested.
+    let reach = rt_secondary_reach(o, l, requested);
 // sf:SOURCE_LIGHTING+
     return rt_key_segment(o, l, tmin, reach, false).xy;
 // sf:SOURCE_LIGHTING-
@@ -2722,7 +2746,11 @@ fn rt_hit_light_ex(h: RtHit, o: vec3<f32>, d: vec3<f32>, sky: f32, reach: f32, e
         let u = rt_rand2(bitcast<vec2u>(d.xy), bitcast<u32>(d.z), 0x371c4a21u);
         let scatter = rt_metal_scatter(h, -d, u);
         if (dot(scatter.dir,h.n) > 0.) {
-            let source = rt_hit(p, scatter.dir, 0.006, reach);
+            // An unsupported continuation uses the same environment as a
+            // miss. Never submit an inverted ray interval at the boundary.
+            let limit = rt_secondary_reach(p, scatter.dir, reach);
+            var source: RtHit;
+            if (limit > 0.006) { source = rt_hit(p, scatter.dir, 0.006, limit); }
             var incoming = vec3f(0.);
             if (!source.hit) {
                 incoming = rt_open_radiance(scatter.dir);

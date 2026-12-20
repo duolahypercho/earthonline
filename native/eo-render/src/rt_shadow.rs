@@ -514,6 +514,16 @@ impl RtShadow {
 mod tests {
     use super::*;
 
+    fn wgsl_functions(functions: &[(&str, &str)]) -> String {
+        let mut src = String::new();
+        for &(shader, name) in functions {
+            let body = &shader[shader.find(&format!("fn {name}(")).unwrap()..];
+            src.push_str(&body[..body.find("\n}").unwrap() + 2]);
+            src.push('\n');
+        }
+        src
+    }
+
     #[test]
     fn regional_shadows_use_the_supported_cut_without_changing_city_fades() {
         let base = RtShadowConfig::default();
@@ -547,18 +557,13 @@ mod tests {
     fn regional_receivers_gpu_follow_the_cut_and_keep_axial_depth() {
         let common = crate::wgsl!("look_common.wgsl");
         let composite = crate::wgsl!("rt_composite.wgsl");
-        let mut src = String::new();
-        for (shader, name) in [
+        let mut src = wgsl_functions(&[
             (common, "lk_regional_view"), (common, "lk_smooth"), (common, "lk_rt_cut_end"),
             (common, "lk_rt_radius_squared"), (common, "lk_rt_receiver"),
             (composite, "rc_receiver_radius"), (composite, "rc_receiver_fade"),
             (crate::wgsl!("rt_shadow.wgsl"), "rs_pos"), (crate::wgsl!("rt_reflect.wgsl"), "rr_pos"),
             (crate::wgsl!("rt_gi.wgsl"), "rt_pos_from_depth"), (crate::wgsl!("rt_gi.wgsl"), "rt_pos"),
-        ] {
-            let body = &shader[shader.find(&format!("fn {name}(")).unwrap()..];
-            src.push_str(&body[..body.find("\n}").unwrap() + 2]);
-            src.push('\n');
-        }
+        ]);
         for target in ["rs_depth", "rt_depth", "rr_depth"] {
             src = src.replace(&format!("textureLoad({target}, p, 0)"), "0.25");
         }
@@ -626,6 +631,66 @@ fn furnace(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) gr
                 let expected = fade(end, dx.abs()).min(fade(radial_end, radius));
                 assert!((row[j + 4] - expected).abs() < 1e-5, "case {i}, pass {j}: {row:?}, expected {expected}");
             }
+        }
+    }
+
+    #[test]
+    fn regional_secondary_gpu_keeps_supported_blockers_and_raster_fallback() {
+        let flags = crate::look::ShaderFeatures { source_lighting: true, ..crate::look::ShaderFeatures::NONE };
+        let scene = crate::look::with_shader_features(flags, || crate::look::sf_select(crate::wgsl!("rt_scene.wgsl")));
+        let mut src = wgsl_functions(&[
+            (crate::wgsl!("look_common.wgsl"), "lk_regional_view"),
+            (crate::wgsl!("look_light.wgsl"), "lk_full_reflection"),
+            (&scene, "rt_secondary_reach"), (&scene, "rt_sun_visibility"),
+        ]);
+        // Replay the two pipeline specializations. Stand in for geometry
+        // with one blocker immediately inside or outside the resident disk.
+        src += r#"
+struct Camera { lx: array<vec4f, 1> }
+var<private> look: Camera;
+var<private> LK_RT_OPAQUE_REFL: bool;
+var<private> blocker: f32;
+fn rt_key_segment(o: vec3f, d: vec3f, near: f32, far: f32, primary: bool) -> vec3f {
+    if (near < blocker && blocker <= far) { return vec3f(0., blocker, 0.); }
+    return vec3f(1., far, 0.);
+}
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    let i = 2u * (2u * id.y + id.x);
+    look.lx[0].x = bitcast<f32>(select(0x3f800000u, 0x3f800100u, id.y == 1u));
+    let o = vec3f(500., 812., 0.);
+    let d = vec3f(1., 0., 0.);
+    blocker = select(267., 269., id.x == 1u);
+    let shade = rt_sun_visibility(o, d, .006, 760.);
+    if (id.x == 0u) {
+        results[i] = vec4f(shade, rt_secondary_reach(o, -d, 760.), rt_secondary_reach(o, d.yzx, 760.));
+        results[i+1u] = vec4f(rt_secondary_reach(o, d.zxy, 760.),
+            rt_secondary_reach(o, vec3f(.5, sqrt(.75), 0.), 760.),
+            rt_secondary_reach(vec3f(767.9375, 0., 0.), d, 760.),
+            rt_secondary_reach(vec3f(769., 0., 0.), -d, 760.));
+    } else {
+        results[i] = vec4f(shade, rt_secondary_reach(o, d, 220.), rt_secondary_reach(o, d, 440.));
+        let p = vec3f(200., 812., 100.);
+        let cold = lk_full_reflection(p, 100.);
+        LK_RT_OPAQUE_REFL = true;
+        results[i+1u] = select(vec4f(0.), vec4f(1.), vec4<bool>(
+            cold, lk_full_reflection(p, 100.), lk_full_reflection(p, 310.), lk_full_reflection(o, 200.)));
+    }
+}
+"#;
+        let Some(rows) = crate::metal_energy_tests::read_grid(src, 2, 2) else { return };
+        let radius = crate::planet::LIGHTING_REACH_M;
+        let reach = radius - 500.;
+        let tangent = (radius * radius - 500. * 500.).sqrt();
+        let expected = [
+            [0., 267., 760., 760., 760., 760., 760., 760.],
+            [0., 269., 220., 440., 1., 1., 0., 1.],
+            [0., 267., 760., tangent, 760., 2. * reach, 0.0625, 0.],
+            [1., reach, 220., reach, 0., 1., 0., 0.],
+        ];
+        for (row, want) in rows.into_iter().zip(expected) {
+            assert!(row.iter().zip(want).all(|(x, y)| (*x - y).abs() < 0.001), "{row:?} expected {want:?}");
         }
     }
 
