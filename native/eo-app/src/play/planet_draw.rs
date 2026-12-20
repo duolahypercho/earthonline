@@ -98,6 +98,7 @@ fn verify_high_route(graded: bool) -> Result<()> {
     ensure!(eo_kit::pcg::city_infill_enabled());
     use eo_render::pbr_pipeline as p;
     ensure!(p::virtual_texturing() && p::vt_city() && !p::texture_stream());
+    ensure!(p::vt_expanded_sources() == crate::last_switch_in(&raw, "vt-expanded-sources").unwrap_or(false));
     ensure!(p::vt_split_feedback() && p::periodic_road_detail());
     ensure!(p::metahuman_trace_pose() && eo_render::rt_match::skin());
     ensure!(agent.live_pose && agent.morphs && agent.eyes && agent.hd_head && agent.sss);
