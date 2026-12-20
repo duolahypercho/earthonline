@@ -58,6 +58,46 @@ impl Layout {
     fn instance(self, i: usize) -> usize { self.metadata + i * DYN_INST_WORDS }
     fn geometry(self, i: usize) -> usize { self.metadata + MAX_SLOTS * DYN_INST_WORDS + i * DYN_GEO_WORDS }
 
+    // Only an affordable request with no contiguous fit reaches this path.
+    // Try vacating one previously admitted range. Keep the cheapest move,
+    // resolving ties by address, without a scratch layout or recursive search.
+    fn relocate(self, used: &mut [(usize, usize, usize)], earlier: &[(usize, Pair, Option<usize>)],
+        admission: &mut Admission, count: usize, spare: u64,
+    ) -> Option<(usize, u64)> {
+        let head = self.data.next_multiple_of(VERTEX);
+        if head + count + used.iter().map(|r| r.1 - r.0).sum::<usize>() > self.end {
+            return None;
+        }
+        let start = |k: usize| if k == 0 { head } else { used[k - 1].1.next_multiple_of(VERTEX) };
+        let end = |k: usize| used.get(k).map_or(self.end, |r| r.0);
+        let (charge, j, slot, to, at) = used.iter().enumerate().filter_map(|(j, &(lo, hi, owner))| {
+            // Removing j coalesces the gaps on either side of it.
+            let (first, limit) = (start(j), end(j + 1));
+            if first + count > limit { return None; }
+            let &(_, p, old) = earlier.iter().find(|r| r.0 == owner)?;
+            let charge = if old == Some(lo) { u64::from(p.indices / 3) } else { 0 };
+            if charge > spare { return None; }
+            let size = hi - lo;
+            let after_old = (first + size).next_multiple_of(VERTEX);
+            let after_new = (first + count).next_multiple_of(VERTEX);
+            let (to, at) = if after_old + count <= limit {
+                (first, after_old)
+            } else if after_new + size <= limit {
+                (after_new, first)
+            } else {
+                // The incumbent needs a separate hole outside the merged span.
+                let k = (0..=used.len()).find(|&k| k != j && k != j + 1 && start(k) + size <= end(k))?;
+                (start(k), first)
+            };
+            Some((charge, j, p.slot, to, at))
+        }).min()?;
+        let (lo, hi, owner) = used[j];
+        used[j] = (to, to + (hi - lo), owner);
+        used.sort_unstable();
+        admission.vertices[slot] = Some(to);
+        Some((at, charge))
+    }
+
     // Preserve clean addresses where possible. A sun-only allocation
     // must not permanently exclude a higher-priority camera request.
     fn admit(self, snapshot: &Snapshot, demand: &[Demand], pairs: &mut [Option<Pair>],
@@ -85,12 +125,17 @@ impl Layout {
         requests.sort_unstable_by_key(|&(i, _, at)| (Reverse(priority(i)), at.is_none(), i));
         let unavailable = a.deferred;
         let mut fragmented = false;
-        for &(i, pair, at) in &requests {
+        for (rank, &(i, pair, at)) in requests.iter().enumerate() {
             if at.is_some() && used.iter().any(|&(_, _, owner)| owner == i) {
                 a.vertices[pair.slot] = at;
                 continue;
             }
             let cost = u64::from(pair.indices / 3);
+            if cost > left {
+                pairs[i] = None;
+                a.deferred += 1;
+                continue;
+            }
             let count = words(pair);
             let gap = |minimum| {
                 let mut start = self.data.next_multiple_of(VERTEX);
@@ -104,13 +149,17 @@ impl Layout {
             // Try every hole first. Displace only overlapping lower-priority
             // reservations, and only for an affordable replacement. Their
             // requests run later and pay for a rebuild if they can relocate.
-            if cost <= left && let Some(start) = gap(0).or_else(|| gap(priority(i))) {
+            let direct = gap(0).or_else(|| gap(priority(i)));
+            let placement = direct.map(|at| (at, 0)).or_else(|| {
+                self.relocate(&mut used, &requests[..rank], &mut a, count, left - cost)
+            });
+            if let Some((start, relocation)) = placement {
                 used.retain(|&(lo, hi, _)| hi <= start || lo >= start + count);
                 used.insert(used.partition_point(|&(v, _, _)| v < start), (start, start + count, i));
                 a.vertices[pair.slot] = Some(start);
-                left -= cost;
+                left -= cost + relocation;
             } else {
-                fragmented |= cost <= left && used.iter().any(|&(lo, _, _)| lo > self.data);
+                fragmented |= used.iter().any(|&(lo, _, _)| lo > self.data);
                 pairs[i] = None;
                 a.deferred += 1;
             }

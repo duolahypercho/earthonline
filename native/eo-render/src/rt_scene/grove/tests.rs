@@ -147,6 +147,35 @@ fn grove_rt_compaction_charges_relocated_clean_geometry() {
 }
 
 #[test]
+fn grove_rt_fragmented_tail_moves_only_the_affordable_owner() {
+    let prefix = (super::super::posed::TOTAL_WORDS * 4) as u64;
+    let layout = Layout::new(prefix, 128 << 20, 400_000).unwrap();
+    let head = layout.data.next_multiple_of(VERTEX);
+    let anchor = Pair { vertices: 18_000, indices: 30_000, ..pair(7) };
+    let small = Pair { vertices: 4_800, indices: 6_000, ..pair(5) };
+    let incoming = Pair { vertices: 20_000, indices: 30_000, ..pair(3) };
+    let wanted = [Some(anchor), Some(small), Some(incoming)];
+    let old = [Some(head + 80_000), Some(head + 250_000), None];
+    let demand = [16_800, 16_700, 16_600].map(|camera| Demand { camera, c0: 0 });
+    // No existing gap fits the new 130k words. Moving the 30k range
+    // into the first hole leaves the 120k anchor at its original address.
+    assert!(head + 330_000 <= layout.end && layout.end < head + 410_000);
+    for (allowance, fits) in [(11_999, false), (12_000, true), (22_000, true)] {
+        let request = Snapshot { allowance, ready: vec![true; 3], ..Default::default() };
+        let mut pairs = wanted;
+        let plan = layout.admit(&request, &demand, &mut pairs, |i, _| old[i]);
+        assert_eq!(pairs, [Some(anchor), Some(small), fits.then_some(incoming)]);
+        assert_eq!(plan.deferred, usize::from(!fits));
+        assert_eq!(plan.vertices[anchor.slot], old[0]);
+        assert_eq!(plan.vertices[small.slot], if fits { Some(head) } else { old[1] });
+        assert_eq!(plan.vertices[incoming.slot], fits.then_some(head + 200_000));
+        let quiet = Snapshot { allowance: 0, ..request };
+        let retained = layout.admit(&quiet, &demand, &mut pairs, |_, p| plan.vertices[p.slot]);
+        assert_eq!(retained.vertices, plan.vertices);
+    }
+}
+
+#[test]
 fn grove_rt_cold_stream_progresses_under_skin_and_wind_without_settling() {
     use super::super::BuildBudget;
     let layout = Layout::new((super::super::DYN_TOTAL_WORDS * 4) as u64, 128 << 20, 400_000).unwrap();
