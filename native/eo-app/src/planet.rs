@@ -11,6 +11,8 @@ mod osm;
 mod package;
 #[cfg(test)]
 mod regional_gpu;
+#[cfg(test)]
+mod residency;
 use crate::fly::FlyMode;
 use anyhow::{Context, Result, ensure};
 use eo_assets::region::{Exterior, Package};
@@ -138,6 +140,8 @@ impl Cook {
         );
         let frame = LocalFrame::at(GeoPos::new(p.lat(), p.lon(), 0.).unwrap());
         let ground = Arc::new(PlanetGround::new(&self.stream, frame));
+        #[cfg(test)]
+        let surface = start.elapsed();
         if let Some(pkg) = &self.package {
             self.models = pkg.resolve_generated(
                 &self.stream,
@@ -157,6 +161,8 @@ impl Cook {
                 catalog.fit_foundations(&self.stream, &mut self.models);
             }
         }
+        #[cfg(test)]
+        let fitted = start.elapsed();
         let palette = self
             .palette
             .as_ref()
@@ -168,6 +174,8 @@ impl Cook {
             &self.models,
             palette,
         )?);
+        #[cfg(test)]
+        let visual = start.elapsed();
         // Reuse the engine's static mesh colliders. Only an admitted walking
         // cut needs them. Publish as one generation with the render geometry.
         let island = (walking && focus.level() == DETAIL_LEVEL).then(|| {
@@ -194,6 +202,14 @@ impl Cook {
             }
             WalkIsland::cook(ground.clone(), focus, solids)
         });
+        #[cfg(test)]
+        eprintln!(
+            "planet stages us surface={} sites={} geometry={} collision={}",
+            surface.as_micros(),
+            (fitted - surface).as_micros(),
+            (visual - fitted).as_micros(),
+            (start.elapsed() - visual).as_micros(),
+        );
         eprintln!(
             "planet {:016x} {} leaves {} resident {} reads {} objects {} triangles {} bytes {:.1} ms worker",
             focus.raw(),
