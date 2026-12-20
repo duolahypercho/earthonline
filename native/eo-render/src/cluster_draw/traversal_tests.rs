@@ -1,4 +1,7 @@
 //! End-to-end selection and index readback through the native camera pipeline.
+#[path = "camera_feedback.rs"]
+mod camera_feedback;
+
 use super::*;
 use crate::cluster_geometry::{MISSING, PageReport, nanite_pages::triangles};
 use crate::scene::GpuObject;

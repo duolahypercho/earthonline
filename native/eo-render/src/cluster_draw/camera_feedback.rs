@@ -1,0 +1,360 @@
+//! Exercise actual production culling, route publication and feedback
+//! readback before the separate hardware visibility/material test.
+use crate::{
+    COUNTER_WORDS, CullParams, RendererInit,
+    authored::{GpuLodGroup, GpuMaterial},
+    cluster_draw::*,
+    cluster_geometry::Storage,
+    scene::{BLEND_BIT, GpuObject, LOD_KIT_BOX, LOD_KIT_NEAR, LOD_NEAR, ObjectKind, Vertex},
+};
+use bytemuck::Zeroable;
+use glam::Vec3;
+use wgpu::util::DeviceExt;
+
+#[test]
+fn nanite_camera_gpu_cull_turns_and_rejects_stale_feedback() {
+    let opts = crate::GpuOptions::default();
+    let ctx = match GpuContext::new(GpuContext::create_instance(&opts), None, opts) {
+        Ok(ctx) => ctx,
+        Err(e) if e.to_string().contains("no GPU adapter") => {
+            eprintln!("SKIP camera GPU cull: {e}");
+            return;
+        }
+        Err(e) => panic!("{e}"),
+    };
+    let (d, q) = (&ctx.device, &ctx.queue);
+    if d.limits().max_storage_buffers_per_shader_stage < 11
+        || !d.features().contains(wgpu::Features::PRIMITIVE_INDEX)
+        || !ctx
+            .adapter
+            .get_downlevel_capabilities()
+            .flags
+            .contains(wgpu::DownlevelFlags::FRAGMENT_WRITABLE_STORAGE)
+    {
+        eprintln!("SKIP camera GPU cull: streamed visibility unavailable");
+        return;
+    }
+
+    // Cross two bitmap words and a cull workgroup. The three opaque
+    // parents occupy disjoint ranges. A fourth blend draw never qualifies.
+    const N: usize = 67;
+    const KIT: usize = 31;
+    const MODEL: usize = 32;
+    const BOX: usize = 65;
+    let mut objects = [GpuObject::zeroed(); N];
+    let mut vertices = Vec::new();
+    let mut indices = Vec::<u32>::new();
+    for (slot, kind, role, z) in [
+        (KIT, ObjectKind::Kit, LOD_KIT_NEAR, -10.),
+        (MODEL, ObjectKind::Model, LOD_NEAR, 10.),
+        (BOX, ObjectKind::Building, LOD_KIT_BOX, -10.),
+    ] {
+        let mut o = GpuObject::new(
+            kind,
+            [-2., -1., z],
+            [2., 1., z],
+            indices.len() as u32,
+            12,
+            vertices.len() as i32,
+        );
+        o.lod_group = 0;
+        o.lod_role = role;
+        objects[slot] = o;
+        vertices.extend(
+            [[-2., -1., z], [2., -1., z], [2., 1., z], [-2., 1., z]].map(|pos| Vertex {
+                pos,
+                normal: 0,
+                color: 0,
+            }),
+        );
+        indices.extend([0, 1, 2, 0, 2, 3].repeat(2));
+    }
+    objects[KIT - 1] = objects[KIT];
+    objects[KIT - 1].kind |= BLEND_BIT;
+    let mut group = GpuLodGroup {
+        ready: 1,
+        detailed: 1,
+        ..GpuLodGroup::zeroed()
+    };
+    let materials = [GpuMaterial::vertex_colour()];
+    let init = RendererInit {
+        vertices: &vertices,
+        indices: &indices,
+        objects: &objects,
+        extra_vertices: 0,
+        extra_indices: 0,
+        materials: &materials,
+        groups: &[group],
+        hlod_enter_m: 0.,
+        hlod_exit_m: 0.,
+        kit_layers: 0,
+        kit_res: 0,
+        color_format: crate::IDS_FORMAT,
+        sample_count: 1,
+        multiplier: 1,
+        // Requiring a real material path catches debug-only admission.
+        debug_ids: false,
+        blend_first_object: 0,
+    };
+    let cooked = Cooked {
+        stream_kit: Some(KitConfig {
+            camera: true,
+            cache_dir: None,
+            storage: Storage::Shared,
+        }),
+        shared: true,
+        ..Default::default()
+    };
+    let plan = arena::Plan::reserve(
+        &cooked,
+        size_of_val(vertices.as_slice()) as u64,
+        size_of_val(indices.as_slice()) as u64,
+        &d.limits(),
+    )
+    .unwrap()
+    .unwrap();
+    let buffer = |contents: &[u8], usage| {
+        d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents,
+            usage,
+        })
+    };
+    let rw = Usage::STORAGE | Usage::COPY_SRC | Usage::COPY_DST;
+    let ib = d.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: plan.ib_bytes,
+        usage: rw | Usage::INDEX,
+        mapped_at_creation: false,
+    });
+    q.write_buffer(&ib, 0, bytemuck::cast_slice(&indices));
+    let vb = buffer(bytemuck::cast_slice(&vertices), Usage::VERTEX);
+    let ob = buffer(bytemuck::cast_slice(&objects), Usage::STORAGE);
+    let params = buffer(
+        bytemuck::bytes_of(&CullParams::zeroed()),
+        Usage::UNIFORM | Usage::COPY_DST,
+    );
+    let counts = buffer(bytemuck::cast_slice(&[0u32; COUNTER_WORDS]), rw);
+    let commands = buffer(
+        bytemuck::cast_slice(&[[0u32; 5]; N * 15]),
+        rw | Usage::INDIRECT,
+    );
+    let draw = ClusterDraw::new(
+        &ctx,
+        cooked,
+        &ob,
+        &params,
+        &counts,
+        1,
+        1,
+        1.,
+        None,
+        Some(plan.bind(&vb, &ib, &commands)),
+        Some(&init),
+    )
+    .unwrap();
+    assert!(draw.material_layout().is_some());
+    let groups = buffer(bytemuck::bytes_of(&group), rw);
+    let history = buffer(bytemuck::cast_slice(&[0u32; N]), rw);
+    let hlod = buffer(&[0; 16], Usage::STORAGE);
+    let hlod_state = buffer(&[0; 16], rw);
+    let mat = buffer(bytemuck::cast_slice(&materials), Usage::STORAGE);
+    let look = buffer(&[0; crate::look::LOOK_UNIFORM_BYTES], Usage::UNIFORM);
+    let volumes = buffer(&[0; 128], Usage::STORAGE);
+    let inputs = [
+        &params,
+        &ob,
+        &commands,
+        &counts,
+        &groups,
+        &history,
+        &hlod,
+        &hlod_state,
+        &hlod,
+        &mat,
+        &look,
+        &volumes,
+    ];
+    let entries = (0..12)
+        .map(|binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: if matches!(binding, 0 | 10) {
+                    wgpu::BufferBindingType::Uniform
+                } else {
+                    wgpu::BufferBindingType::Storage {
+                        read_only: matches!(binding, 1 | 6 | 8 | 9 | 11),
+                    }
+                },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        })
+        .collect::<Vec<_>>();
+    let bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: None,
+        entries: &layout_entries(&entries, Some(&draw)),
+    });
+    let bindings = inputs
+        .iter()
+        .enumerate()
+        .map(|(i, b)| wgpu::BindGroupEntry {
+            binding: i as u32,
+            resource: b.as_entire_binding(),
+        })
+        .collect::<Vec<_>>();
+    let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &bgl,
+        entries: &bind_entries(&bindings, Some(&draw)),
+    });
+    let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: None,
+        bind_group_layouts: &[Some(&bgl)],
+        immediate_size: 0,
+    });
+    let module = crate::pipeline_threads::module(d, None, &crate::city_cull_source(true, true));
+    let cull = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: None,
+        layout: Some(&layout),
+        module: &module,
+        entry_point: Some("cull"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let staging = d.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: draw.routes.size() + DRAW_ARGS_BYTES,
+        usage: Usage::COPY_DST | Usage::MAP_READ,
+        mapped_at_creation: false,
+    });
+
+    // At 90 degrees and 100 px tall, the nearest AABB depth gives
+    // 0.8 px, while the projected sphere exceeds 1 px. Only the latter
+    // requests the fine page in an otherwise empty startup cell.
+    let o = objects[KIT];
+    draw.offer_kit(
+        12,
+        KIT as u32,
+        1,
+        vec![kit::Candidate {
+            object: 0,
+            kind: ObjectKind::Kit,
+            materials: vec![0],
+            vertex_start: 0,
+            vertex_count: 4,
+            min: o.min.into(),
+            max: o.max.into(),
+            mesh: Arc::new(Cooked {
+                shared: true,
+                object_ids: vec![0],
+                coarse_indices: vec![0, 1, 2],
+                pages: vec![vec![0, 3, 6, 9]],
+                clusters: vec![Cluster {
+                    min: o.min,
+                    max: o.max,
+                    error_m: 0.16,
+                    coarse_count: 3,
+                    fine_count: 12,
+                    page: 0,
+                    ..Cluster::zeroed()
+                }],
+                ..Default::default()
+            }),
+        }],
+    );
+    let install_model = || {
+        draw.queue_model(
+            MODEL as u32,
+            &objects[MODEL..=MODEL],
+            &vertices[4..8],
+            &indices[12..24],
+            12,
+        );
+        draw.model_resident(MODEL as u32);
+    };
+    install_model();
+    let frame = |id: usize, routed: bool, expected: u32| {
+        let mut cam = Camera::new(
+            Vec3::ZERO,
+            if id == MODEL {
+                std::f32::consts::PI
+            } else {
+                0.
+            },
+            0.,
+            1.,
+        );
+        cam.fov_y_deg = 90.;
+        let p = CullParams {
+            planes: crate::frustum_planes(cam.view_proj()).map(|v| v.to_array()),
+            view_proj: cam.view_proj().to_cols_array_2d(),
+            object_count: N as u32,
+            compact: 1,
+            group_count: 1,
+            blend_base: N as u32,
+            ..CullParams::zeroed()
+        };
+        q.write_buffer(&params, 0, bytemuck::bytes_of(&p));
+        draw.discover_buildings(&objects, cam.eye);
+        draw.update(q, &cam, 100);
+        let mut enc = d.create_command_encoder(&Default::default());
+        draw.clear(&mut enc);
+        enc.clear_buffer(&counts, 0, None);
+        enc.clear_buffer(&commands, 0, None);
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&cull);
+            pass.set_bind_group(0, &bg, &[]);
+            pass.dispatch_workgroups((N as u32).div_ceil(64), 1, 1);
+            draw.encode(&mut pass);
+        }
+        draw.feedback(&mut enc);
+        enc.copy_buffer_to_buffer(&draw.routes, 0, &staging, 0, draw.routes.size());
+        enc.copy_buffer_to_buffer(&commands, 0, &staging, draw.routes.size(), DRAW_ARGS_BYTES);
+        q.submit([enc.finish()]);
+        let result: Vec<u32> =
+            bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &staging).unwrap());
+        draw.take_feedback(q);
+        let (mask, cmd) = result.split_at(draw.routes.size() as usize / 4);
+        let mut active = [0u32; N.div_ceil(32)];
+        active[id / 32] = 1 << (id % 32);
+        assert_eq!(&mask[N * 2..], &active, "actual cull bitmap");
+        assert_eq!(mask[id], if routed { 2 } else { 0 });
+        assert_eq!(
+            (cmd[0], cmd[1], cmd[3] as i32, cmd[4]),
+            (expected, 1, objects[id].base_vertex, id as u32)
+        );
+        assert_eq!(
+            cmd[2],
+            if routed {
+                mask[N + id]
+            } else {
+                objects[id].first_index
+            }
+        );
+        let stats = draw.stats();
+        assert_eq!(stats.consumed_serial, stats.submitted_serial);
+        stats
+    };
+    frame(KIT, false, 12);
+    let cold = frame(KIT, true, 3);
+    assert_eq!((cold.fallback, cold.uploaded_pages), (1, 1));
+    assert_eq!(frame(KIT, true, 12).fine, 1);
+    frame(MODEL, false, 12);
+    frame(MODEL, true, 12);
+    draw.remove_model(q, MODEL as u32);
+    install_model();
+    // The preceding visibility bit belongs to the old reservation.
+    frame(MODEL, false, 12);
+    frame(MODEL, true, 12);
+    group.level = 2;
+    q.write_buffer(&groups, 0, bytemuck::bytes_of(&group));
+    frame(BOX, false, 12);
+    frame(BOX, true, 12);
+    group.level = 0;
+    q.write_buffer(&groups, 0, bytemuck::bytes_of(&group));
+    assert_eq!(frame(KIT, true, 12).fine, 1);
+}
