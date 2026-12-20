@@ -5883,8 +5883,8 @@ pub fn props_city_base_source() -> String {
     props_base(false)
 }
 
-/// Only the material draws bind the city's feedback table. Leaf lighting also
-/// composes props_draw.wgsl, with a separate layout and an ordinary CC0 header.
+/// Only material draws sample the city's feedback table. The leaf modules
+/// compose the same body with an ordinary CC0 header on the shared prop layout.
 pub(crate) fn prop_draw_sources(body: &str) -> (String, String) {
     let shared = crate::virtual_texture::shared_city();
     let draw = sf_select_full(body, true, true, true, true, false, WD_ALL, shared, false);
