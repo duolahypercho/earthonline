@@ -37,19 +37,28 @@ impl Scene {
         objects: &[Exterior],
         palette: Option<(&crate::kit::KitSet, &crate::authored::MaterialTable)>,
     ) -> anyhow::Result<Self> {
+        const SIDE: usize = INTERVALS + 1;
+        let count = stream.patches().len();
+        let origin = DVec3::from_array(frame.world([0.; 3]).0);
         let mut scene = Self {
             frame,
             previous,
             objects: vec![],
             buildings: Buildings::default(),
-            vertices: vec![],
-            indices: vec![],
+            vertices: Vec::with_capacity(count * SIDE * SIDE),
+            indices: Vec::with_capacity(count * INTERVALS * INTERVALS * 6),
         };
         for patch in stream.patches().values() {
+            // A stitched point contributes to its own position and up to
+            // four adjacent normals. Keep just this patch in f64, since the
+            // same tile can have different stitched edges on the next cut.
+            let points: [DVec3; SIDE * SIDE] =
+                std::array::from_fn(|i| DVec3::from_array(patch.point(i % SIDE, i / SIDE).0));
+            let p = |x: usize, y: usize| points[y * SIDE + x];
             let base = scene.vertices.len() as u32;
             for y in 0..=INTERVALS {
                 for x in 0..=INTERVALS {
-                    let pos = patch.local_vertex(x, y, frame);
+                    let pos = frame.local(Ecef(p(x, y).to_array())).map(|v| v as f32);
                     let h = patch.tile.height_msl(x, y);
                     let albedo = if h <= 0. {
                         Vec3::new(0.032, 0.075, 0.128)
@@ -57,14 +66,12 @@ impl Scene {
                         Vec3::new(0.115, 0.151, 0.081)
                             .lerp(Vec3::new(0.41, 0.35, 0.26), (h / 4000.).min(1.))
                     };
-                    let p = |x, y| DVec3::from_array(patch.point(x, y).0);
                     let u = p((x + 1).min(INTERVALS), y) - p(x.saturating_sub(1), y);
                     let v = p(x, (y + 1).min(INTERVALS)) - p(x, y.saturating_sub(1));
                     let mut n = u.cross(v).normalize();
                     if n.dot(p(x, y)) < 0. {
                         n = -n;
                     }
-                    let origin = DVec3::from_array(frame.world([0.; 3]).0);
                     let normal = frame.local(Ecef((origin + n).to_array())).map(|c| c as f32);
                     scene.vertices.push(Vertex {
                         pos,
@@ -144,6 +151,54 @@ pub(super) fn surface_flags(configured: u32, remote: bool) -> u32 {
     } else {
         configured
     }
+}
+
+#[test]
+fn planet_stitched_positions_and_normals_survive_cell_changes() -> anyhow::Result<()> {
+    let relief = Relief::load(&eo_data::DataPaths::discover()?)?;
+    let terrain = Terrain::new(relief, 0.)?.with_sea_surface();
+    let mut stream = Stream::globe(TileStore::new(terrain, None))?;
+    let mut stitched = 0;
+    for (lat, lon) in [
+        (-35.278, 149.1186),
+        (-35.27795, 149.1196),
+        (0., -179.9999),
+        (89.9999, 0.),
+    ] {
+        let eye = GeoPos::new(lat, lon, 0.).unwrap();
+        let focus = CellId::at(eye, DETAIL_LEVEL).unwrap();
+        assert!(stream.pump(eye, focus, 1280)?.settled);
+        let frame = LocalFrame::at(eye);
+        let scene = Scene::new(&stream, frame, None, &[], None)?;
+        let mut read = scene.vertices.iter();
+        let origin = DVec3::from_array(frame.world([0.; 3]).0);
+        for patch in stream.patches().values() {
+            let point = |x, y| DVec3::from_array(patch.point(x, y).0);
+            for y in 0..=INTERVALS {
+                for x in 0..=INTERVALS {
+                    let v = read.next().unwrap();
+                    let xyz = patch.point(x, y);
+                    stitched += usize::from(xyz != patch.tile.point(x, y));
+                    assert_eq!(v.pos, patch.local_vertex(x, y, frame));
+                    let dx = point((x + 1).min(INTERVALS), y) - point(x.saturating_sub(1), y);
+                    let dy = point(x, (y + 1).min(INTERVALS)) - point(x, y.saturating_sub(1));
+                    let n = dx.cross(dy).normalize();
+                    let up = if n.dot(DVec3::from_array(xyz.0)) < 0. {
+                        -n
+                    } else {
+                        n
+                    };
+                    let local = frame
+                        .local(Ecef((origin + up).to_array()))
+                        .map(|c| c as f32);
+                    assert_eq!(v.normal, local);
+                }
+            }
+        }
+        assert!(read.next().is_none());
+    }
+    assert!(stitched > 0);
+    Ok(())
 }
 
 #[test]
