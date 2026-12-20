@@ -137,22 +137,22 @@ impl Layout {
                 continue;
             }
             let count = words(pair);
-            let gap = |minimum| {
+            let gap = |used: &[(usize, usize, usize)], minimum| {
                 let mut start = self.data.next_multiple_of(VERTEX);
-                for &(lo, hi, owner) in &used {
+                for &(lo, hi, owner) in used {
                     if priority(owner) < minimum { continue; }
                     if start + count <= lo { break; }
                     start = hi.next_multiple_of(VERTEX);
                 }
                 (start + count <= self.end).then_some(start)
             };
-            // Try every hole first. Displace only overlapping lower-priority
-            // reservations, and only for an affordable replacement. Their
-            // requests run later and pay for a rebuild if they can relocate.
-            let direct = gap(0).or_else(|| gap(priority(i)));
-            let placement = direct.map(|at| (at, 0)).or_else(|| {
+            // Moving an affordable earlier owner can preserve a clean sun
+            // caster whose own rebuild would exceed the remaining allowance.
+            // Displace overlapping lower-priority reservations only as a last
+            // resort. They still get a chance to rebuild later in this pass.
+            let placement = gap(&used, 0).map(|at| (at, 0)).or_else(|| {
                 self.relocate(&mut used, &requests[..rank], &mut a, count, left - cost)
-            });
+            }).or_else(|| gap(&used, priority(i)).map(|at| (at, 0)));
             if let Some((start, relocation)) = placement {
                 used.retain(|&(lo, hi, _)| hi <= start || lo >= start + count);
                 used.insert(used.partition_point(|&(v, _, _)| v < start), (start, start + count, i));

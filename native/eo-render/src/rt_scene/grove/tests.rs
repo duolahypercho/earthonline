@@ -176,6 +176,36 @@ fn grove_rt_fragmented_tail_moves_only_the_affordable_owner() {
 }
 
 #[test]
+fn grove_rt_relocates_before_displacing_an_expensive_clean_caster() {
+    let prefix = (super::super::posed::TOTAL_WORDS * 4) as u64;
+    let layout = Layout::new(prefix, 128 << 20, 400_000).unwrap();
+    let head = layout.data.next_multiple_of(VERTEX);
+    let first = Pair { vertices: 4_800, indices: 6_000, ..pair(5) };
+    let sun = Pair { vertices: 16_000, indices: 30_000, ..pair(8) };
+    let eye = Pair { vertices: 20_000, indices: 30_000, ..pair(2) };
+    let demand = [
+        Demand { camera: 16_800, c0: 0 },
+        Demand { camera: 0, c0: 100 },
+        Demand { camera: 16_500, c0: 5 },
+    ];
+    let old = [Some(head + 100_000), Some(head + 210_000), None];
+    assert!(head + 320_000 <= layout.end && layout.end < head + 450_000);
+    for (allowance, preserve) in [(11_999, false), (12_000, true)] {
+        let request = Snapshot { allowance, ready: vec![true; 3], ..Default::default() };
+        let mut pairs = [Some(first), Some(sun), Some(eye)];
+        let plan = layout.admit(&request, &demand, &mut pairs, |i, _| old[i]);
+        assert_eq!(pairs, [Some(first), preserve.then_some(sun), Some(eye)]);
+        assert_eq!(plan.deferred, usize::from(!preserve));
+        assert_eq!(plan.vertices[sun.slot], preserve.then_some(head + 210_000));
+        assert_eq!(plan.vertices[first.slot], if preserve { Some(head) } else { old[0] });
+        assert_eq!(plan.vertices[eye.slot], Some(head + if preserve { 30_000 } else { 130_000 }));
+        let quiet = Snapshot { allowance: 0, ..request };
+        let retained = layout.admit(&quiet, &demand, &mut pairs, |_, p| plan.vertices[p.slot]);
+        assert_eq!(retained.vertices, plan.vertices);
+    }
+}
+
+#[test]
 fn grove_rt_cold_stream_progresses_under_skin_and_wind_without_settling() {
     use super::super::BuildBudget;
     let layout = Layout::new((super::super::DYN_TOTAL_WORDS * 4) as u64, 128 << 20, 400_000).unwrap();
