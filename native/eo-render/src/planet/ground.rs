@@ -1,0 +1,416 @@
+//! A detail cut borrows the same CC0 arrays and look as the city draw.
+//! Only the signed relief classification and the chart follow the cut.
+use super::Scene;
+use crate::{Renderer, cc0};
+use eo_data::planet::{DETAIL_LEVEL, INTERVALS, LocalFrame, Patch, Stream};
+use glam::DVec3;
+use std::sync::atomic::{AtomicU64, Ordering};
+use wgpu::util::DeviceExt;
+
+const SCANS: [&str; 2] = ["park_dirt", "gravel_floor_03"];
+
+// A multiple of both measured repeats (3 m and 2.5 m). Reduce only the
+// origin in double precision. Local offsets remain continuous through
+// chart boundaries, patch boundaries and the longitude seam.
+const PERIOD_M: f64 = 15.;
+type Chart = [[f32; 4]; 3];
+
+fn chart(frame: LocalFrame) -> Chart {
+    let origin = DVec3::from_array(frame.world([0.; 3]).0);
+    let axes = [DVec3::X, DVec3::Y, DVec3::Z]
+        .map(|v| DVec3::from_array(frame.world(v.to_array()).0) - origin);
+    std::array::from_fn(|i| {
+        axes[i]
+            .extend(origin[i].rem_euclid(PERIOD_M))
+            .as_vec4()
+            .to_array()
+    })
+}
+
+// Match Patch::point on a T-junction. Interpolate coverage, not the
+// classification of the discarded fine sample or a blend of RGB colours.
+fn water_mask(patch: &Patch, x: usize, y: usize) -> f32 {
+    let water = |i, j| {
+        if patch.tile.height_msl(i, j) <= 0. {
+            1.
+        } else {
+            0.
+        }
+    };
+    let [left, right, bottom, top] = patch.coarse_edges;
+    if y % 2 == 1 && (x == 0 && left || x == INTERVALS && right) {
+        (water(x, y - 1) + water(x, y + 1)) * 0.5
+    } else if x % 2 == 1 && (y == 0 && bottom || y == INTERVALS && top) {
+        (water(x - 1, y) + water(x + 1, y)) * 0.5
+    } else {
+        water(x, y)
+    }
+}
+
+pub(super) struct Surface {
+    mask: Box<[f32]>,
+    chart: Chart,
+    terrain: usize,
+    ocean: usize,
+}
+
+impl Scene {
+    /// Call on the worker with the same cut as Scene::new. Orbital views
+    /// and legacy exterior triangles keep the far-shore colour path.
+    pub fn with_surface_detail(mut self, stream: &Stream) -> Self {
+        self.surface = None;
+        if stream.focus().is_none_or(|id| id.level() != DETAIL_LEVEL) {
+            return self;
+        }
+        let terrain = stream.patches().len() * (INTERVALS + 1).pow(2);
+        if terrain == 0 || terrain > self.vertices.len() {
+            return self;
+        }
+        let mut mask = Vec::with_capacity(self.vertices.len());
+        for patch in stream.patches().values() {
+            if self.vertices[mask.len()].pos != patch.local_vertex(0, 0, self.frame) {
+                return self;
+            }
+            for y in 0..=INTERVALS {
+                for x in 0..=INTERVALS {
+                    mask.push(water_mask(patch, x, y));
+                }
+            }
+        }
+        let ocean = mask.iter().filter(|&&m| m == 1.).count();
+        mask.resize(self.vertices.len(), -1.);
+        self.surface = Some(Surface {
+            mask: mask.into_boxed_slice(),
+            chart: chart(self.frame),
+            terrain,
+            ocean,
+        });
+        self
+    }
+}
+
+pub(super) const MASK_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+    array_stride: size_of::<f32>() as u64,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &wgpu::vertex_attr_array![3=>Float32],
+};
+pub(super) const CHART_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+    array_stride: size_of::<Chart>() as u64,
+    step_mode: wgpu::VertexStepMode::Instance,
+    attributes: &wgpu::vertex_attr_array![4=>Float32x4,5=>Float32x4,6=>Float32x4],
+};
+
+pub(super) struct Draw {
+    mask: wgpu::Buffer,
+    chart: wgpu::Buffer,
+    submissions: AtomicU64,
+}
+
+impl Surface {
+    pub(super) fn bytes(&self) -> usize {
+        size_of_val(&*self.mask) + size_of::<Chart>()
+    }
+
+    pub(super) fn upload(&self, device: &wgpu::Device) -> Draw {
+        let buffer = |label, contents| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents,
+                usage: wgpu::BufferUsages::VERTEX,
+            })
+        };
+        Draw {
+            mask: buffer("regional sea mask", bytemuck::cast_slice(&self.mask)),
+            chart: buffer("regional ECEF chart", bytemuck::bytes_of(&self.chart)),
+            submissions: AtomicU64::new(0),
+        }
+    }
+}
+
+impl Draw {
+    pub(super) fn bind(&self, pass: &mut wgpu::RenderPass<'_>, renderer: &Renderer) {
+        // Fetch the current binding after any CC0 upload or table refresh.
+        // No parked-city objects, probes or shadow maps are read here.
+        let bindings = renderer.draw_bg.lock().unwrap();
+        pass.set_bind_group(0, &bindings[renderer.probe.front().0], &[]);
+        pass.set_vertex_buffer(1, self.mask.slice(..));
+        pass.set_vertex_buffer(2, self.chart.slice(..));
+        self.submissions.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+// These are ordinary, shared 4K layers even with the current VT registry.
+// Never index an atlas slice as though it held a whole scan.
+fn layers() -> Option<[u32; 2]> {
+    let [soil, gravel] = SCANS.map(cc0::layer_of);
+    let pair = [soil?, gravel?];
+    pair.iter()
+        .all(|&l| crate::virtual_texture::index(l).is_none())
+        .then_some(pair)
+}
+
+impl Renderer {
+    /// Counts describe the submitted cut, not pixel visibility.
+    pub fn planet_surface_status(&self) -> Option<serde_json::Value> {
+        let draw = self.planet.as_ref()?;
+        let surface = draw._scene.surface.as_ref();
+        let active = draw.surface.is_some();
+        let scans = layers();
+        let ready = active && scans.is_some() && self.cc0.run_bits() & cc0::RUN_GROUND != 0;
+        let res = self.cc0.array(0).map(wgpu::Texture::width);
+        Some(serde_json::json!({
+            "requested": surface.is_some(),
+            "active": active,
+            "ground_ready": ready,
+            "scan_resolution": res,
+            "source": SCANS,
+            "layers": scans,
+            "streamed_pool": crate::pbr_pipeline::texture_stream(),
+            "surface_bytes": surface.map_or(0, Surface::bytes),
+            "surface_gpu_bytes": draw.surface.as_ref().map_or(0, |s| s.mask.size() + s.chart.size()),
+            "terrain_vertices": surface.map_or(0, |s| s.terrain),
+            "ocean_vertices": surface.map_or(0, |s| s.ocean),
+            "submissions": draw.surface.as_ref().map_or(0, |s| s.submissions.load(Ordering::Relaxed)),
+            "traced_submissions": if active { draw.trace_frames.load(Ordering::Relaxed) } else { 0 },
+        }))
+    }
+}
+// Retain the city's Frame layout, mip bias and direct/pool/tail taps. The
+// two ground layers are not virtual page addresses. Only include the
+// functions needed by this pass, without the city object/lighting code.
+fn section<'a>(src: &'a str, first: &str, next: &str) -> &'a str {
+    let start = src.find(first).expect("shared WGSL declaration");
+    src[start..]
+        .split_once(next)
+        .expect("shared WGSL boundary")
+        .0
+}
+
+pub(super) fn shader_source(traced: bool) -> String {
+    let mut shader = crate::farshore::shader_source();
+    let cc = crate::wgsl!("../cc0.wgsl");
+    let [soil, gravel] = layers()
+        .map(|pair| pair.map(|l| l as i32))
+        .unwrap_or([-1; 2]);
+    let f0 = eo_water::optics::fresnel_dielectric(1., eo_water::optics::IOR);
+    shader.push_str(&format!(
+        "\nconst GROUND_SOIL: i32 = {soil};\nconst GROUND_GRAVEL: i32 = {gravel};
+        const WO_F0: f32 = {f0};
+        const CC0_RUN_ON: u32 = {}u;
+        const CC0_RUN_GROUND: u32 = {}u;\n",
+        cc0::RUN_ON,
+        cc0::RUN_GROUND,
+    ));
+    for src in [
+        section(
+            crate::wgsl!("../draw.wgsl"),
+            "struct Frame {",
+            "struct Object {",
+        ),
+        section(cc, "@group(0) @binding(17)", "// sf:!VIRTUAL_TEXTURES+"),
+        section(cc, "@group(0) @binding(22)", "@group(0) @binding(23)"),
+        section(cc, "fn cc0_run(", "struct Cc0View"),
+        section(cc, "fn cc0_tap_raw(", "fn cc0_sample_albedo("),
+        section(cc, "fn cc0_linv(", "fn cc0_dmean("),
+        section(
+            crate::wgsl!("../water.wgsl"),
+            "fn wo_mean_fresnel(",
+            "fn wo_beckmann_lambda(",
+        ),
+    ] {
+        shader.push_str(&crate::look::sf_select(src));
+        shader.push('\n');
+    }
+    shader.push_str(crate::wgsl!("ground.wgsl"));
+    if traced {
+        shader.push_str(&crate::look::sf_select(
+            &crate::rt_composite::receiver_wgsl("GroundV", "ground_receiver(in)"),
+        ));
+        shader.push_str(crate::wgsl!("ground_receiver.wgsl"));
+    }
+    shader
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{look, pbr_pipeline as pbr};
+    use eo_assets::cc0 as assets;
+    use eo_data::planet::{CellId, Ecef, GeoPos, Relief, Terrain, TileStore};
+    use glam::{Mat3, Vec3};
+    use wgpu::naga;
+
+    #[test]
+    fn regional_scans_have_complete_maps_and_fit_the_chart_period() {
+        for name in SCANS {
+            let scan = assets::Cc0Manifest::get().asset(name).unwrap();
+            assert_eq!(scan.licence, "CC0-1.0");
+            assert_eq!(scan.size_m.len(), 2);
+            for &size in &scan.size_m {
+                assert!(size > 0. && PERIOD_M % size < 1e-9);
+            }
+            for role in ["albedo", "normal", "arm"] {
+                let file = scan.file(role).unwrap();
+                assert!(assets::is_4k_resolution(&file.resolution));
+                assert_eq!(file.sha256.len(), 64);
+            }
+        }
+    }
+
+    fn chart_position(frame: LocalFrame, point: Ecef) -> Vec3 {
+        let c = chart(frame);
+        let axes = Mat3::from_cols_array_2d(&c.map(|a| [a[0], a[1], a[2]]));
+        let p = Vec3::from_array(frame.local(point).map(|x| x as f32));
+        axes * p + Vec3::from_array(c.map(|a| a[3]))
+    }
+
+    #[test]
+    fn regional_chart_rebases_without_wrapping_inside_a_triangle() {
+        for ((lat, lon), (lat2, lon2)) in [
+            ((-35.278, 149.1186), (-35.27795, 149.1196)),
+            ((0., -179.9999), (0., 179.9999)),
+            ((89.9999, 0.), (89.9999, 180.)),
+        ] {
+            let before = LocalFrame::at(GeoPos::new(lat, lon, 0.).unwrap());
+            let after = LocalFrame::at(GeoPos::new(lat2, lon2, 0.).unwrap());
+            let a = before.world([-65., 550., 100.]);
+            let b = before.world([28., 560., 101.]);
+            let mid = Ecef(std::array::from_fn(|i| (a.0[i] + b.0[i]) * 0.5));
+            for p in [a, b, mid] {
+                let d = chart_position(before, p) - chart_position(after, p);
+                let period = PERIOD_M as f32;
+                assert!((d - (d / period).round() * period).length() < 0.00025);
+            }
+            let coarse = (chart_position(after, a) + chart_position(after, b)) * 0.5;
+            assert!((chart_position(after, mid) - coarse).length() < 0.00015);
+        }
+    }
+
+    #[test]
+    fn regional_mask_accounts_for_the_cut_and_stitched_edges() -> anyhow::Result<()> {
+        let terrain =
+            Terrain::new(Relief::load(&eo_data::DataPaths::discover()?)?, 0.)?.with_sea_surface();
+        let mut stream = Stream::globe(TileStore::new(terrain, None))?;
+        let eye = GeoPos::new(0., -179.9999, 0.).unwrap();
+        let frame = LocalFrame::at(eye);
+        let focus = CellId::at(eye, DETAIL_LEVEL).unwrap();
+        assert!(stream.pump(eye, focus, 1280)?.settled);
+        let mut scene = Scene::new(&stream, frame, None, &[], None)?;
+        assert!(scene.surface.is_none());
+        // A same-colour legacy vertex appended after the terrain is still
+        // preview geometry, even if it looks like a sea vertex.
+        scene.vertices.push(scene.vertices[0]);
+        let bytes = scene.bytes();
+        let scene = scene.with_surface_detail(&stream);
+        let s = scene.surface.as_ref().unwrap();
+        assert_eq!(
+            scene.bytes() - bytes,
+            scene.vertices.len() * 4 + size_of::<Chart>()
+        );
+        assert!(s.ocean > 0 && s.terrain > s.ocean);
+        assert_eq!(s.mask[s.terrain], -1.);
+        let mut cursor = 0;
+        let mut stitched = 0;
+        for patch in stream.patches().values() {
+            for y in 0..=INTERVALS {
+                for x in 0..=INTERVALS {
+                    let m = s.mask[cursor];
+                    if patch.point(x, y) != patch.tile.point(x, y) {
+                        let step = if x == 0 || x == INTERVALS {
+                            INTERVALS + 1
+                        } else {
+                            1
+                        };
+                        assert_eq!(m, (s.mask[cursor - step] + s.mask[cursor + step]) * 0.5);
+                        stitched += 1;
+                    } else {
+                        assert_eq!(
+                            m,
+                            if patch.tile.height_msl(x, y) <= 0. {
+                                1.
+                            } else {
+                                0.
+                            }
+                        );
+                    }
+                    cursor += 1;
+                }
+            }
+        }
+        assert!(stitched > 0);
+        let far = CellId::at(eye, 3).unwrap();
+        assert!(stream.pump(eye, far, 1280)?.settled);
+        assert!(scene.with_surface_detail(&stream).surface.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn regional_surface_material_bindings_and_targets() {
+        for (traced, mask) in [
+            (false, 0),
+            (true, pbr::BIT_TEXTURE_STREAM),
+            (
+                true,
+                pbr::BIT_ONE_BRDF | pbr::BIT_VIRTUAL_TEXTURES | pbr::BIT_VT_CITY,
+            ),
+        ] {
+            let features = look::ShaderFeatures {
+                rt_gi: traced,
+                rt_reflect: traced,
+                rt_shadows: traced,
+                radiance_cache: traced,
+                physical_materials: traced,
+                tsr: traced,
+                ..look::ShaderFeatures::NONE
+            };
+            pbr::with_mask(mask, || {
+                look::with_shader_features(features, || {
+                    let [soil, gravel] = layers().expect("two ordinary material layers");
+                    assert_ne!(soil, gravel);
+                    let src = shader_source(traced);
+                    let m = naga::front::wgsl::parse_str(&src)
+                        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                    let info = naga::valid::Validator::new(
+                        naga::valid::ValidationFlags::all(),
+                        naga::valid::Capabilities::all(),
+                    )
+                    .validate(&m)
+                    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                    let entry = if traced { "fs_rtg" } else { "ground_fs" };
+                    let index = m
+                        .entry_points
+                        .iter()
+                        .position(|ep| ep.name == entry)
+                        .unwrap();
+                    let used = info.get_entry_point(index);
+                    let mut bindings = m
+                        .global_variables
+                        .iter()
+                        .filter_map(|(h, v)| {
+                            let b = v.binding.as_ref()?;
+                            (b.group == 0 && !used[h].is_empty()).then_some(b.binding)
+                        })
+                        .collect::<Vec<_>>();
+                    bindings.sort_unstable();
+                    assert_eq!(bindings, [0, 17, 18, 19, 20, 22]);
+                    if traced {
+                        let output = m.entry_points[index].function.result.as_ref().unwrap();
+                        let naga::TypeInner::Struct { members, .. } = &m.types[output.ty].inner
+                        else {
+                            panic!("missing ground G-buffer")
+                        };
+                        assert_eq!(members.len(), crate::rt_composite::receiver_targets().len());
+                    }
+                    #[cfg(target_os = "macos")]
+                    {
+                        let options = naga::back::msl::Options {
+                            lang_version: (2, 4),
+                            ..Default::default()
+                        };
+                        naga::back::msl::write_string(&m, &info, &options, &Default::default())
+                            .unwrap();
+                    }
+                })
+            });
+        }
+    }
+}

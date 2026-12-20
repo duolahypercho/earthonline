@@ -1,6 +1,7 @@
 //! Alternative far-shore geometry for a non-city view. Same HDR target,
 //! jitter, look, reverse Z and resolve as the city, no second render pass.
 mod buildings;
+mod ground;
 mod lighting;
 
 pub(crate) const LIGHTING_REACH_M: f32 = 768.;
@@ -30,6 +31,7 @@ pub struct Scene {
     pub buildings: Buildings,
     lighting: Option<lighting::Lighting>,
     lighting_requested: bool,
+    surface: Option<ground::Surface>,
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
 }
@@ -52,6 +54,7 @@ impl Scene {
             buildings: Buildings::default(),
             lighting: None,
             lighting_requested: false,
+            surface: None,
             vertices: Vec::with_capacity(count * SIDE * SIDE),
             indices: Vec::with_capacity(count * INTERVALS * INTERVALS * 6),
         };
@@ -144,6 +147,7 @@ impl Scene {
         self.vertices.len() * std::mem::size_of::<Vertex>()
             + self.indices.len() * 4
             + self.buildings.bytes()
+            + self.surface.as_ref().map_or(0, ground::Surface::bytes)
             + self.lighting.as_ref().map_or(0, lighting::Lighting::bytes)
     }
     pub fn triangles(&self) -> usize {
@@ -232,6 +236,7 @@ pub(crate) struct Draw {
     trace_pipeline: Option<wgpu::RenderPipeline>,
     trace_frames: std::sync::atomic::AtomicU64,
     trace_start: lighting::Submissions,
+    surface: Option<ground::Draw>,
     buildings: Option<BuildingDraw>,
     pipeline: wgpu::RenderPipeline,
     vertices: wgpu::Buffer,
@@ -265,6 +270,9 @@ impl Draw {
             &self.pipeline
         };
         pass.set_pipeline(pipeline);
+        if let Some(surface) = &self.surface {
+            surface.bind(pass, renderer);
+        }
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
         pass.draw_indexed(0..self.count, 0, 0..1);
@@ -335,37 +343,60 @@ impl Renderer {
             return;
         };
         let d = &ctx.device;
+        let surface = scene.surface.as_ref().filter(|_| !space).map(|s| s.upload(d));
+        let detail = surface.is_some();
+        let reusable = self.planet.as_ref().filter(|draw| draw.surface.is_some() == detail);
         let build_pipeline = |traced: bool| crate::look::with_shader_features(self.look.compiled_features(), || {
             let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("farshore globe"), bind_group_layouts: &[None,Some(self.look.main_bind_group_layout())], immediate_size: 0
+                label: Some("farshore globe"), bind_group_layouts: &[detail.then_some(&self.draw_bgl), Some(self.look.main_bind_group_layout())], immediate_size: 0
             });
-            let source = if traced { lighting::shader_source() } else { crate::farshore::shader_source() };
+            let source = if detail {
+                ground::shader_source(traced)
+            } else if traced {
+                lighting::shader_source()
+            } else {
+                crate::farshore::shader_source()
+            };
             let shader = crate::pipeline_threads::module(d,Some("farshore globe"),&source);
             let rt_targets = crate::rt_composite::receiver_targets();
             let targets = [
                 Some(wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL }),
                 Some(wgpu::ColorTargetState { format: crate::IDS_FORMAT, blend: None, write_mask: wgpu::ColorWrites::empty() }),
             ];
+            let buffers = [
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x3],
+                }),
+                Some(ground::MASK_LAYOUT),
+                Some(ground::CHART_LAYOUT),
+            ];
             d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("farshore globe"), layout: Some(&layout),
-                vertex: wgpu::VertexState { module: &shader, entry_point: Some("planet_vs"),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: std::mem::size_of::<Vertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x3],
-                    })], compilation_options: Default::default() },
+                vertex: wgpu::VertexState { module: &shader,
+                    entry_point: Some(if detail { "ground_vs" } else { "planet_vs" }),
+                    buffers: if detail { &buffers } else { &buffers[..1] },
+                    compilation_options: Default::default() },
                 primitive: Default::default(),
                 depth_stencil: Some(wgpu::DepthStencilState { format: crate::DEPTH_FORMAT,
                     depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Greater),
                     stencil: Default::default(), bias: Default::default() }),
                 multisample: wgpu::MultisampleState { count:self.sample_count, ..Default::default() },
                 fragment: Some(wgpu::FragmentState { module:&shader,
-                    entry_point:Some(if traced { "fs_rtg" } else if self.debug_ids { "planet_fs_ids" } else { "planet_fs" }),
+                    entry_point: Some(match (traced, detail, self.debug_ids) {
+                        (true, _, _) => "fs_rtg",
+                        (_, true, true) => "ground_fs_ids",
+                        (_, true, false) => "ground_fs",
+                        (_, false, true) => "planet_fs_ids",
+                        (_, false, false) => "planet_fs",
+                    }),
                     compilation_options:Default::default(),
                     targets: if traced { &rt_targets } else if self.debug_ids { &targets } else { &targets[..1] },
                 }), multiview_mask:None,cache:None
             })
         });
-        let pipeline = self.planet.as_ref().map(|p| p.pipeline.clone())
+        let pipeline = reusable.map(|p| p.pipeline.clone())
             .unwrap_or_else(|| build_pipeline(false));
         // A regional TLAS has no parked city's light set, moving actors or
         // reservoirs. Use the live Lumen path only on compatible detail cuts.
@@ -375,7 +406,7 @@ impl Renderer {
                 && self.rt_composite.is_some() && self.rt_path_trace.is_none()
                 && self.rt_restir_di.is_none() && self.rt_sharc.is_none())
             .map(|(light, city)| Box::new(light.upload(self, ctx, city)));
-        let trace_pipeline = trace.as_ref().map(|_| self.planet.as_ref()
+        let trace_pipeline = trace.as_ref().map(|_| reusable
             .and_then(|p| p.trace_pipeline.clone()).unwrap_or_else(|| build_pipeline(true)));
         let buffer = |contents, usage| {
             d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -427,6 +458,7 @@ impl Renderer {
             trace_pipeline,
             trace_frames: std::sync::atomic::AtomicU64::new(0),
             trace_start: lighting::Submissions::snapshot(self),
+            surface,
             buildings,
             pipeline,
             space,
