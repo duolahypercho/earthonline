@@ -264,14 +264,14 @@ fn sample_chart(input:Raster)->Out {
     if (input.surface==1u && vote<material) {
         return Out(vec4f(0.),vec4f(0.),vec4f(0.));
     }
-    let cell=vec2f((material*13u+5u)%32u,(material*7u+11u)%32u);
+    let cell=vec2f(vec2u((material*13u+5u)%32u,(material*7u+11u)%32u));
     let fine_px=vec2f(local)+vec2f(60.5);
     var level=0u;
     var uv=(cell*128.+fine_px)/VT_SIDE;
     if (pos.y>=8u) {
         level=VT_TAIL+(pos.y-8u)/4u;
         let side=VT_SIDE/exp2(f32(level));
-        uv=(vec2f(local.x+material*3u,local.y+material*5u)+.5)/side-vec2f(1.);
+        uv=(vec2f(vec2u(local.x+material*3u,local.y+material*5u))+.5)/side-vec2f(1.);
     }
 "#;
     let sample = match reference {
@@ -286,8 +286,8 @@ fn sample_chart(input:Raster)->Out {
     // Analytic expected source from the chart column, independent of the
     // city's material entries and physical page table. Direct BC samples
     // use the ordinary six-level tail or raw mip-zero interior.
-    let set=(material*7u+3u)%VT_SET_COUNT;
-    var layer=i32(set);
+    let source=(material*7u+3u)%VT_SET_COUNT;
+    var layer=i32(source);
     var lod=f32(max(level,VT_TAIL)-VT_TAIL);
     var chart_uv=uv;
     if (level==0u && resident_fine) {
