@@ -1237,10 +1237,13 @@ impl Io<'_> {
     /// Stream until the view is resident (the upload queue empty, every
     /// tile the view wants in), the parked cars in, and again.
     pub fn settle(&mut self, cam: &Camera, timeout_s: f64) -> Result<Value> {
-        // (`--capture-lock`) this camera's packs stream into empty arenas, in the workers' own
-        // order (in view first, then nearest), whatever the shot before left.
+        // (`--capture-lock`) Only the fixed pose after a successful flush gets
+        // ordered admission. Moving clips and live play keep normal streaming.
         let decal_busy = self.models.street.as_ref().map(|s| s.stats.decal_slot_busy);
         let flush = if capture_lock() { Some(self.flush_packs(cam)?) } else { None };
+        let _kit_admission = self.models.kit.as_mut()
+            .filter(|_| matches!(flush, Some((_, true))))
+            .map(|kit| kit.lock_capture_admission());
         let mut a = settle_p(self.ctx, self.renderer, self.world, self.models, Some(&mut *self.props), cam, timeout_s)?;
         // what an earlier shot's camera left resident (kit packs and models
         // no longer wanted here, evicted a few a pump) goes before the frame
@@ -2481,13 +2484,10 @@ pub fn run(io: &mut Io, mode: Mode, dir: &Path) -> Result<()> {
     }
     // Keep worker ordering through a moving clip as well as its
     // initial settle. The live host gets its order back on every exit.
-    let order = io.models.kit.as_mut().map(|kit| {
-        std::mem::replace(&mut kit.capture_order, crate::last_switch("sync-capture").unwrap_or(false))
-    });
+    let _kit_order = io.models.kit.as_ref()
+        .filter(|_| crate::last_switch("sync-capture").unwrap_or(false))
+        .map(|kit| kit.sort_capture_keys());
     let result = run_mode(io, mode, dir, timeout);
-    if let (Some(kit), Some(order)) = (&mut io.models.kit, order) {
-        kit.capture_order = order;
-    }
     let base = io.args.look.sky;
     // back to the live calendar (the game's date at the start, `--no-live-calendar` always)
     eo_look::sun::release_day();

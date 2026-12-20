@@ -2489,6 +2489,26 @@ struct RetryScratch {
     offscreen: Vec<(f32, u32, Alloc)>,
 }
 
+type WorkerPack = (PackArrival, crate::cluster_draw::kit::Upload, u32);
+
+const LIVE_ORDER: usize = 0;
+const SORT_KEYS: usize = 1;
+const LOCK_ADMISSION: usize = 2;
+
+/// A live host resumes its previous streaming policy even if a shot unwinds.
+/// A fixed-camera settle can nest inside a clip's sorted-key scope.
+#[must_use]
+pub struct CaptureOrder {
+    order: Arc<AtomicUsize>,
+    previous: usize,
+}
+
+impl Drop for CaptureOrder {
+    fn drop(&mut self) {
+        self.order.store(self.previous, Ordering::Release);
+    }
+}
+
 pub struct KitRuntime {
     pub set: Arc<KitSet>,
     pub arena: KitArena,
@@ -2499,9 +2519,9 @@ pub struct KitRuntime {
     idx: RangeAlloc,
     obj: RangeAlloc,
     slots: HashMap<(u32, u8), Slot>,
-    /// Break equal-priority request and eviction ties in a repeatable
-    /// order during offline capture. Worker count and budgets are unchanged.
-    pub capture_order: bool,
+    capture_order: Arc<AtomicUsize>,
+    // At most one locked wave. Unconsumed replies stay with the runtime on unwind.
+    capture_ready: Vec<WorkerPack>,
     mirror: Vec<GpuLodGroup>,
     // Only partial uploads need a list. Indices are relative to the kit mirror.
     omitted_pending: HashMap<(u32, u8), Vec<u32>>,
@@ -2509,7 +2529,7 @@ pub struct KitRuntime {
     /// requests and cancellations not yet applied to `pending`.
     outbox: crate::hitch::Outbox<(u32, u8)>,
     camera: Arc<Mutex<Vec3>>,
-    rx: Receiver<(PackArrival, crate::cluster_draw::kit::Upload, u32)>,
+    rx: Receiver<WorkerPack>,
     cluster_config: Arc<std::sync::OnceLock<crate::cluster_geometry::KitConfig>>,
     cluster_pending: HashMap<(u32, u8), crate::cluster_draw::kit::Upload>,
     stop: Arc<AtomicBool>,
@@ -2744,6 +2764,89 @@ mod pressure_tests {
         assert_eq!(ready(&rt), [0, 2, 2, 0, 0]);
     }
 
+    fn worker_pack(tile: u32, count: u32) -> WorkerPack {
+        let pack = Pack {
+            tile, rung: RUNG_MID,
+            buildings: vec![PackBuilding { index_count: count, ..Default::default() }],
+            ..Default::default()
+        };
+        let a = PackArrival {
+            pack, source: PackSource::Cache, ms: 0., stats: CookStats::default(),
+            vbytes: vec![], ibytes: vec![], nv: count, ni: count, opaque_glass_counts: vec![],
+        };
+        (a, Default::default(), count)
+    }
+
+    #[test]
+    fn capture_wave_full_arena_ignores_worker_finish_order() {
+        // 1 and 2 tie in view, 0 is farther, 3 is close but behind the camera.
+        // 0 arriving first would leave too little space for either 1 or 2.
+        for order in [[0, 1, 2], [2, 1, 0], [1, 0, 2]] {
+            let (mut rt, cone) = fixture(&[-120., -10., -10., 5.]);
+            let (tx, rx) = std::sync::mpsc::channel();
+            rt.rx = rx;
+            rt.updates = 1;
+            let _guard = rt.lock_capture_admission();
+            rt.wanted_scratch.extend((0..4).map(|tile| (tile, RUNG_MID)));
+            assert!(rt.capture_wave(Vec3::ZERO, Some(&cone), 3));
+            assert!(rt.outbox.flush(&rt.pending));
+            let requests = std::mem::take(&mut *rt.pending.lock().unwrap());
+            assert_eq!(requests, [(1, RUNG_MID), (2, RUNG_MID), (0, RUNG_MID)]);
+            rt.in_flight.store(3, Ordering::SeqCst);
+            for tile in order {
+                tx.send(worker_pack(tile, [8, 7, 5][tile as usize])).unwrap();
+                assert!(!rt.collect_capture_wave(Vec3::ZERO, Some(&cone)));
+                assert!(rt.next_arrival(true).is_none());
+                rt.in_flight.fetch_sub(1, Ordering::SeqCst);
+            }
+            assert!(rt.collect_capture_wave(Vec3::ZERO, Some(&cone)));
+            let mut admitted = vec![];
+            while let Some((a, _, _)) = rt.next_arrival(true) {
+                let key = (a.pack.tile, a.pack.rung);
+                let size = rt.upload_size(&a);
+                let slot = match rt.admit(key.1, size, None) {
+                    Some(alloc) => {
+                        admitted.push((key.0, alloc.vertex));
+                        Slot::Resident(alloc)
+                    }
+                    None => Slot::Deferred(size),
+                };
+                rt.slots.insert(key, slot);
+            }
+            assert_eq!(admitted, [(1, 0), (2, 7)]);
+            assert_eq!(rt.deferred_count(), 1);
+            assert!(!rt.settled(), "a wave ended but a wanted key remains");
+            assert!(rt.capture_wave(Vec3::ZERO, Some(&cone), 3));
+            assert!(rt.outbox.flush(&rt.pending));
+            assert_eq!(*rt.pending.lock().unwrap(), [(3, RUNG_MID)]);
+        }
+    }
+
+    #[test]
+    fn capture_wave_unwind_restores_play_and_keeps_unread_replies() {
+        let (mut rt, _) = fixture(&[-10., -20.]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        rt.rx = rx;
+        rt.updates = 1;
+        tx.send(worker_pack(0, 99)).unwrap(); // cancelled before the away flush ended
+        let sorted = rt.sort_capture_keys();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = rt.lock_capture_admission();
+            rt.slots.insert((0, RUNG_MID), Slot::Requested);
+            tx.send(worker_pack(0, 7)).unwrap();
+            assert!(rt.collect_capture_wave(Vec3::ZERO, None));
+            panic!("shot abandoned");
+        }));
+        assert!(result.is_err());
+        assert_eq!(rt.capture_order.load(Ordering::Acquire), SORT_KEYS);
+        drop(sorted);
+        assert_eq!(rt.capture_order.load(Ordering::Acquire), LIVE_ORDER);
+        tx.send(worker_pack(1, 5)).unwrap();
+        assert_eq!(rt.next_arrival(false).unwrap().0.nv, 7);
+        assert_eq!(rt.next_arrival(false).unwrap().0.nv, 5);
+        assert!(rt.next_arrival(false).is_none());
+    }
+
     #[test]
     fn one_release_reserves_only_the_best_fitting_request() {
         let (mut rt, cone) = fixture(&[20., -300., -100., -50.]);
@@ -2877,7 +2980,9 @@ impl KitRuntime {
         }
         let split_glass = crate::city_glass_active();
         let mut handles = vec![];
+        let capture_order = Arc::new(AtomicUsize::new(LIVE_ORDER));
         for _ in 0..threads.max(1) {
+            let capture_order = capture_order.clone();
             let (tx, pending, cam, stop, in_flight, ctx_slot, set) =
                 (tx.clone(), pending.clone(), cam.clone(), stop.clone(), in_flight.clone(), ctx_slot.clone(), set.clone());
             let (view, tile_y) = (view.clone(), tile_y.clone());
@@ -2909,6 +3014,13 @@ impl KitRuntime {
                     let Some(((tile, rung), cluster_view)) = next else {
                         std::thread::sleep(std::time::Duration::from_millis(5));
                         continue;
+                    };
+                    // A worker can have read the old view before taking the pending lock.
+                    // The locked shot publishes its cone before dispatching any of its keys.
+                    let cluster_view = if capture_order.load(Ordering::Acquire) == LOCK_ADMISSION {
+                        *view.lock().unwrap()
+                    } else {
+                        cluster_view
                     };
                     let mut arrival = load_pack(&ctx, tile, rung)
                         .into_upload_for_glass(worker_split_glass.then_some(ctx.set.palette_glass.as_slice()));
@@ -2959,7 +3071,8 @@ impl KitRuntime {
             split_materials,
             split_glass,
             slots: HashMap::new(),
-            capture_order: false,
+            capture_order,
+            capture_ready: Vec::new(),
             mirror,
             omitted_pending: HashMap::new(),
             pending,
@@ -3015,6 +3128,82 @@ impl KitRuntime {
         usize::from(!split || rung != RUNG_NEAR)
     }
 
+    fn order_scope(&self, mode: usize) -> CaptureOrder {
+        CaptureOrder {
+            order: self.capture_order.clone(),
+            previous: self.capture_order.swap(mode, Ordering::AcqRel),
+        }
+    }
+
+    /// Break equal-priority request and eviction ties throughout a synced capture.
+    pub fn sort_capture_keys(&self) -> CaptureOrder {
+        self.order_scope(SORT_KEYS)
+    }
+
+    /// Enter only after the away-camera flush has emptied both arenas and workers.
+    pub fn lock_capture_admission(&mut self) -> CaptureOrder {
+        assert!(self.slots.is_empty() && self.settled());
+        // A cancelled worker can send between the flush's last try_recv and
+        // its idle check. Never let this reply satisfy a new shot's same key.
+        for (arrival, _, _) in self.rx.try_iter() {
+            self.stats.packs_dropped_unneeded += 1;
+            crate::upload::bury(Box::new(arrival));
+        }
+        self.order_scope(LOCK_ADMISSION)
+    }
+
+    // The shot starts empty. Give the workers one wave of the best missing
+    // requests at a time. Only retry after all first admissions and uploads,
+    // so a trade cannot depend on which upload happened to finish this pump.
+    fn capture_wave(&mut self, cam: Vec3, cone: Option<&crate::view_detail::ViewCone>, limit: usize) -> bool {
+        if self.slots.values().any(|s| matches!(s, Slot::Requested | Slot::Reserved(_) | Slot::Uploading(_))) {
+            return true;
+        }
+        let mut missing: Vec<_> = self.wanted_scratch.iter().copied()
+            .filter(|k| !self.slots.contains_key(k))
+            .map(|k| (self.set.pack_rank(k, cam, cone, &self.tile_y), k))
+            .collect();
+        if missing.is_empty() {
+            return false;
+        }
+        missing.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        for (_, key) in missing.into_iter().take(limit) {
+            self.slots.insert(key, Slot::Requested);
+            self.outbox.request(key);
+        }
+        true
+    }
+
+    fn workers_idle(&self) -> bool {
+        self.outbox.is_empty()
+            && self.pending.lock().unwrap().is_empty()
+            && self.in_flight.load(Ordering::SeqCst) == 0
+    }
+
+    fn collect_capture_wave(&mut self, cam: Vec3, cone: Option<&crate::view_detail::ViewCone>) -> bool {
+        // Workers increment under the pending lock and send before decrementing.
+        // Never block on a reply: the normal settle timeout still applies.
+        if !self.workers_idle() {
+            return false;
+        }
+        self.capture_ready.extend(self.rx.try_iter());
+        let priority = |(a, _, _): &WorkerPack| {
+            let key = (a.pack.tile, a.pack.rung);
+            (self.set.pack_rank(key, cam, cone, &self.tile_y), key)
+        };
+        // Pop the most important first, breaking exact ties by tile and rung.
+        self.capture_ready.sort_unstable_by(|a, b| {
+            let (a, ka) = priority(a);
+            let (b, kb) = priority(b);
+            b.total_cmp(&a).then(kb.cmp(&ka))
+        });
+        true
+    }
+
+    fn next_arrival(&mut self, locked: bool) -> Option<WorkerPack> {
+        self.capture_ready.pop().or_else(|| if locked { None } else { self.rx.try_recv().ok() })
+    }
+
     /// Requests and evictions for the camera, then arrivals into upload jobs.
     /// Per-tile work only (the tiles around the camera).
     pub fn update(&mut self, renderer: &crate::Renderer, queue: &wgpu::Queue, uploads: &mut UploadQueue, cam: Vec3) {
@@ -3026,7 +3215,13 @@ impl KitRuntime {
         // the mid packs stay radial; a near pack is wanted only while
         // its tile is in the widened view (or was, within the hold).
         let cone = renderer.view_cone();
-        crate::hitch::try_set(&self.view, cone);
+        let order = self.capture_order.load(Ordering::Acquire);
+        let locked = order == LOCK_ADMISSION;
+        if locked {
+            *self.view.lock().unwrap() = cone;
+        } else {
+            crate::hitch::try_set(&self.view, cone);
+        }
         self.near_out_of_view = 0;
         // While a pack waits, that part of the arena is under pressure:
         // near packs out of view are not held, and mid packs
@@ -3090,7 +3285,7 @@ impl KitRuntime {
         let mut evictable = 0;
         let mut gone = Vec::new();
         let stale = self.slots.keys().filter(|k| !self.wanted_scratch.contains(*k)).copied();
-        visit_pack_keys(stale, self.capture_order, |k| {
+        visit_pack_keys(stale, order != LIVE_ORDER, |k| {
             if matches!(self.slots[&k], Slot::Resident(_)) {
                 evictable += 1;
                 if evictable > EVICTIONS_PER_FRAME {
@@ -3130,25 +3325,31 @@ impl KitRuntime {
         }
         // A turn can expose a waiting mid pack even when nothing leaves
         // the load radius. Revisit those cases every eight frames.
-        let mut refill = std::mem::take(&mut self.refill);
-        if split && cone.is_some() && self.updates.is_multiple_of(8) {
-            refill[1] = true;
+        if !locked || !self.capture_wave(cam, cone.as_ref(), self.threads.len()) {
+            let mut refill = std::mem::take(&mut self.refill);
+            if split && cone.is_some() && self.updates.is_multiple_of(8) {
+                refill[1] = true;
+            }
+            if (pressure[0] && refill[0]) || (pressure[1] && refill[1]) {
+                self.retry_deferred(cam, cone.as_ref(), refill, evictable < EVICTIONS_PER_FRAME, |kit, k, a| {
+                    kit.evict(renderer, queue, k, a);
+                });
+            }
         }
-        if (pressure[0] && refill[0]) || (pressure[1] && refill[1]) {
-            self.retry_deferred(cam, cone.as_ref(), refill, evictable < EVICTIONS_PER_FRAME, |kit, k, a| {
-                kit.evict(renderer, queue, k, a);
+        if !locked {
+            visit_pack_keys(self.wanted_scratch.iter().copied(), order == SORT_KEYS, |k| {
+                if !self.slots.contains_key(&k) {
+                    self.slots.insert(k, Slot::Requested);
+                    self.outbox.request(k); // hitch
+                }
             });
         }
-        // Request what is wanted and absent.
-        visit_pack_keys(self.wanted_scratch.iter().copied(), self.capture_order, |k| {
-            if !self.slots.contains_key(&k) {
-                self.slots.insert(k, Slot::Requested);
-                self.outbox.request(k); // hitch
-            }
-        });
         self.outbox.flush(&self.pending); // try_lock only
+        if locked && !self.collect_capture_wave(cam, cone.as_ref()) {
+            return;
+        }
         // Arrivals: allocate and queue the upload.
-        while let Ok((mut a, mut candidates, source_vertices)) = self.rx.try_recv() {
+        while let Some((mut a, mut candidates, source_vertices)) = self.next_arrival(locked) {
             crate::hitch::count(crate::hitch::Event::Arrival, 1); // hitch
             self.stats.worker_ms += a.ms;
             match a.source {
@@ -3244,7 +3445,12 @@ impl KitRuntime {
         }
         scratch.waiting.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         scratch.offscreen.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        let mut permits = if self.capture_order.load(Ordering::Acquire) == LOCK_ADMISSION { self.threads.len() } else { usize::MAX };
         for (_, key, size) in scratch.waiting.drain(..) {
+            if permits == 0 {
+                self.refill = [true; 2];
+                break;
+            }
             let mut alloc = self.alloc_ranges(key.1 == RUNG_NEAR, size);
             // At most one trade within the frame's eviction cap. The farther
             // pack alone must supply all three ranges, even with fragmentation.
@@ -3265,6 +3471,7 @@ impl KitRuntime {
                 }
             }
             if let Some(ranges) = alloc {
+                permits -= 1;
                 self.slots.insert(key, Slot::Reserved(ranges));
                 self.outbox.request(key);
             }
@@ -3663,9 +3870,10 @@ impl KitRuntime {
                 matches!(s, Slot::Deferred(_)) && self.refill[Self::pool_of(split, k.1)]
             });
         self.updates > 0
-            && self.outbox.is_empty() // hitch
-            && self.pending.lock().unwrap().is_empty()
-            && self.in_flight.load(Ordering::SeqCst) == 0
+            && self.workers_idle()
+            && self.capture_ready.is_empty()
+            && (self.capture_order.load(Ordering::Acquire) != LOCK_ADMISSION
+                || self.wanted_scratch.iter().all(|k| self.slots.contains_key(k)))
             && !deferred_waiting_on_refill
             && self.slots.values().all(|s| matches!(s, Slot::Resident(_) | Slot::Deferred(_))) // + deferred (waits for space, not for work)
     }

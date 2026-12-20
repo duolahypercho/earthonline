@@ -4053,8 +4053,12 @@ the image for visibility. A still capture cannot verify frame time.
 
 A live host can also take `--sync-capture --capture-lock` at startup.
 These controls apply to its still jobs. They wait for the simulation and
-feed at each step and empty the pack arenas before settling a pose. The
-live player keeps the usual simulation clock between jobs.
+feed at each step and empty the pack arenas before settling a pose.
+After a successful flush, `--capture-lock` admits kit packs in camera
+priority order with tile and rung breaking ties. Each batch holds at most
+one pack per configured worker. A slow worker can extend the settle.
+The arena and upload budgets stay fixed. Moving frames and live play
+keep their normal admission order.
 
 For High 1920×1080 Metal stills at 1× with occlusion and the city class
 pipelines, set `EO_LAB_CITY_PROBE=coverage`, `EO_LAB_CITY_PROBE_COPY=1` and
