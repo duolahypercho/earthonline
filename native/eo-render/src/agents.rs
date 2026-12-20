@@ -361,6 +361,61 @@ const CAR_DI_LAMP: &str = r#"if (ag_trace_diffuse && li.kind != 5u && li.kind !=
                 diffuse = vec3f(0.);
             }"#;
 
+/// The opaque vehicle receiver carries six extra outputs. Evaluate the
+/// cluster loop before accumulating sun and indirect lighting so these
+/// values need not survive the loop on Metal. Move the existing AO and
+/// garage code with it, leaving every composition step in its old order.
+/// Other shader permutations keep the original order.
+fn car_lamps_first(src: &str, garage: bool) -> Option<String> {
+    // Check the actual agent module, not the city's requested features.
+    // Only SF_GLASS_RT can set lk_rt_is_glass in this module. Interior
+    // tubes and full BRDF DI have their own local-light inputs.
+    for required in [
+        "const AG_PIPE: u32 = 1u;",
+        "const SF_GLASS_RT: bool = false;",
+        "const SF_INTERIOR_VOLUMES: bool = false;",
+        "const SF_RESTIR_DI: bool = false;",
+        "const SF_AAA_BUILDINGS: bool = false;",
+    ] {
+        if !src.contains(required) {
+            return None;
+        }
+    }
+    let start = src.find("\nfn look_light(")?;
+    let (body, _) = src[start..].split_once("\n}\n")?;
+    let at = |marker: &str| body.find(marker).map(|i| start + i);
+    let insert = at("    let kind = objects[object].kind")?;
+    let ao = at("    var ao4 = vec4<f32>(")?..at("    var ao_d = vec3<f32>(ao);")?;
+    let deck = if garage {
+        at("    let gl_e = select(")?..at("    rim = rim * gl_e;")?
+    } else {
+        ao.start..ao.start
+    };
+    let setup = at("    var rough_loc = rough;")?;
+    let call = at("    var local_lit = sky_local_lights_ao(world, n, v, diffuse, f0, rough_loc, ao);")?;
+    let end = call + src[call..].find('\n')? + 1;
+    let inputs = src.get(setup..call)?;
+    if !inputs.contains("ag_trace_diffuse = !lk_rt_is_glass && ") || inputs.contains("sky_restir_direct_scale") {
+        return None;
+    }
+    let inputs = inputs.replacen("ag_trace_diffuse = !lk_rt_is_glass && ", "ag_trace_diffuse = ", 1);
+    // The AO diagnostic returns before the normal loop, including its
+    // private clearcoat-light accumulation. Preserve that bypass.
+    Some([
+        &src[..insert],
+        src.get(deck.clone())?,
+        src.get(ao.clone())?,
+        &inputs,
+        "    var local_lit = vec3f(0.);\n    if (!(look.ao_params.z > 0.5 && look.ao_params.z < 9.5)) {\n        ",
+        src[call..end].strip_prefix("    var ")?,
+        "    }\n",
+        src.get(insert..deck.start)?,
+        src.get(deck.end..ao.start)?,
+        src.get(ao.end..setup)?,
+        &src[end..],
+    ].concat())
+}
+
 /// The forward shader is shared with glass and untraced frames. Only
 /// specialize the opaque receiver. A blocked lamp returns zero DI, so
 /// ownership depends on coverage, never on the irradiance sample.
@@ -377,6 +432,7 @@ fn car_receiver_source(cars: &str, input: &str, shade: &str) -> String {
             src = src.replacen(marker, code, 1);
         }
         src.push_str("\nvar<private> ag_trace_diffuse: bool;\n");
+        src = car_lamps_first(&src, f.garage_lights).unwrap_or(src);
     }
     src
 }
