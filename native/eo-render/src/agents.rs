@@ -1717,6 +1717,8 @@ pub struct AgentsGpu {
     cmds: wgpu::Buffer,
     stats: wgpu::Buffer,
     player_probe: Option<crate::rt_match::player::Probe>,
+    #[cfg(test)]
+    pub(crate) test_visible: wgpu::Buffer,
     cull_bg: wgpu::BindGroup,
     cull: [wgpu::ComputePipeline; 5],
     /// the camera view's cull after the pyramid (assign, offsets, scatter)
@@ -3553,6 +3555,8 @@ impl AgentsGpu {
             enabled: AtomicBool::new(true),
             active: AtomicBool::new(false),
             player_probe,
+            #[cfg(test)]
+            test_visible: visible,
             sampled_car_slots: std::sync::OnceLock::new(),
             count: AtomicU32::new(0),
             mesh_count,

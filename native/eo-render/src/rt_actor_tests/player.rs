@@ -52,18 +52,27 @@ fn library() -> Library {
 
 #[test]
 fn rt_player_lod_gpu_two_poses_and_fallback() {
+    run_player("--rt-player-lod", true);
+}
+
+#[test]
+fn player_caster_rollback_keeps_the_lower_shadow_tier() {
+    run_player("--no-rt-player-lod", false);
+}
+
+fn run_player(switch: &str, enabled: bool) {
     let Some(ctx) = crate::rt_scene::test_context() else { return };
     let opts = LookOptions { rt_shadows: true, ao: false, ..Default::default() };
     with_shader_features(ShaderFeatures::of(&opts, false, false, false), || {
         with_hero_features(HeroPeopleFeatures::NONE, || {
             rt_match::with_enabled(true, || crate::rt_scene::with_test_ray_queries(|| {
-                rt_match::player::with_player(|| draw_player(&ctx, opts));
+                rt_match::player::with_player(switch, || draw_player(&ctx, opts, enabled));
             }))
         })
     });
 }
 
-fn draw_player(ctx: &GpuContext, opts: LookOptions) {
+fn draw_player(ctx: &GpuContext, opts: LookOptions, enabled: bool) {
     let lib = library();
     let verts = [[-12., 0., -12.], [-12., 0., 12.], [12., 0., 12.], [12., 0., -12.]]
         .map(|pos| Vertex { pos, normal: 0x00007f00, color: 0xff808080 });
@@ -86,6 +95,42 @@ fn draw_player(ctx: &GpuContext, opts: LookOptions) {
         color: u32::MAX, ..Default::default() };
     let hidden = GpuAgent { model: 0, flags: 0, pos: [500., 0., 0.], ..player };
     gpu.upload(&ctx.queue, &[hidden, player]);
+    // Follow the C0 command's first_instance into the actual scatter buffer.
+    // A mesh can serve multiple rows and tiers. Ignore atomic insertion order.
+    let c0_entries = |cmd: [u32; 5]| {
+        let [_, count, _, _, first] = cmd;
+        let cap = crate::agents::AGENT_CAPACITY;
+        assert!(count > 0 && count <= cap && first >= cap && first <= 2 * cap - count);
+        let size = u64::from(count) * 4;
+        let staging = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test-c0-scatter"), size, mapped_at_creation: false,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        });
+        let mut enc = ctx.device.create_command_encoder(&Default::default());
+        enc.copy_buffer_to_buffer(&gpu.test_visible, u64::from(first) * 4, &staging, 0, size);
+        ctx.queue.submit([enc.finish()]);
+        let mut entries: Vec<u32> = bytemuck::pod_collect_to_vec(&read_mapped(ctx, &staging).unwrap());
+        entries.sort_unstable();
+        entries
+    };
+    if !enabled {
+        // Same close rig, palette and camera. A witness alone must not promote C0.
+        assert_eq!(gpu.upload_hero_player(&ctx.queue, &lib.bones[3..]), 96);
+        let cam = Camera::new(Vec3::new(0., 1., 2.), 0., 0., 16. / 9.);
+        r.update(&ctx.queue, &cam);
+        let mut enc = ctx.device.create_command_encoder(&Default::default());
+        r.encode(&mut enc, &view, None, &targets.depth, None);
+        ctx.queue.submit([enc.finish()]);
+        assert_ne!(r.look.encoded_shadow_mask() & 1, 0);
+        let cmds = gpu.commands_readback(ctx).unwrap();
+        let report = gpu.player_trace_sample().unwrap();
+        assert_eq!(report["state"], "current", "{report}");
+        assert_eq!(report["requested"], false, "{report}");
+        assert_eq!(report["camera"]["scatter_entry"], 1, "{report}");
+        let mid = lib.models[1].meshes[2] as usize;
+        assert_eq!(c0_entries(cmds[2 * lib.meshes.len() + mid]), [1 | (2 << 28)]);
+        return;
+    }
     let draw = |shift: f32, distance, lod: u32| {
         let mut rows = lib.bones[3..].to_vec();
         rows[3][3] = shift;
@@ -127,6 +172,7 @@ fn draw_player(ctx: &GpuContext, opts: LookOptions) {
         let id = lib.models[1].meshes[lod as usize] as usize;
         assert_eq!(cmds[2 * n + id][1], 1);
         assert_eq!(&cmds[2 * n + id][..4], &cmds[id][..4]);
+        assert_eq!(c0_entries(cmds[2 * n + id]), [1 | (lod << 28)]);
         let (positions, indices) = bytes.split_at(count as usize * 20);
         let mut moving = None;
         for (j, word) in indices.chunks_exact(4).enumerate() {
@@ -181,4 +227,5 @@ fn draw_player(ctx: &GpuContext, opts: LookOptions) {
     let n = lib.meshes.len();
     let mid = lib.models[1].meshes[2] as usize;
     assert_eq!(cmds[2 * n + mid][1], 2);
+    assert_eq!(c0_entries(cmds[2 * n + mid]), [2 << 28, 1 | (2 << 28)]);
 }

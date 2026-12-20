@@ -133,28 +133,29 @@ pub(crate) use probe::Probe;
 
 #[cfg(test)]
 thread_local! {
-    static TEST_PLAYER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    // Both explicit switch settings retain the camera witness.
+    static TEST_PLAYER: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 fn enabled() -> bool {
     #[cfg(test)]
-    if TEST_PLAYER.get() { return true; }
+    if let Some(enabled) = TEST_PLAYER.get() { return enabled; }
     REQUESTED.load(Ordering::Relaxed)
 }
 
 pub(crate) fn witness() -> bool {
     #[cfg(test)]
-    if TEST_PLAYER.get() { return true; }
+    if TEST_PLAYER.get().is_some() { return true; }
     std::env::var("EO_RT_PLAYER_WITNESS").is_ok_and(|s| s == "1")
 }
 
 #[cfg(test)]
-pub(crate) fn with_player<T>(f: impl FnOnce() -> T) -> T {
-    struct Reset(bool);
+pub(crate) fn with_player<T>(switch: &str, f: impl FnOnce() -> T) -> T {
+    struct Reset(Option<bool>);
     impl Drop for Reset {
         fn drop(&mut self) { TEST_PLAYER.set(self.0); }
     }
-    let _reset = Reset(TEST_PLAYER.replace(true));
+    let _reset = Reset(TEST_PLAYER.replace(Some(requested(&[switch]))));
     f()
 }
 
