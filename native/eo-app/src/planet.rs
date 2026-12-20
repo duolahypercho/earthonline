@@ -194,12 +194,11 @@ impl Cook {
     fn walk_island(&self, ground: Arc<PlanetGround>, focus: CellId) -> WalkIsland {
         let frame = ground.frame;
         let mut solids = MeshSolids::new();
-        let mut support_span = 0_f64;
+        let mut supports = Vec::new();
         for exterior in &self.models {
             let pose = exterior.placement.in_frame(frame);
             if exterior.placement.resource.family.as_ref() == osm::bench::FAMILY {
-                let b = pose.bounds;
-                support_span = support_span.max((b.max[0] - b.min[0]).hypot(b.max[2] - b.min[2]));
+                supports.push(pose.bounds);
             }
             let origin = DVec3::from_array(pose.translation);
             let axes = glam::DMat3::from_cols_array_2d(&pose.basis);
@@ -219,7 +218,7 @@ impl Cook {
                     .map_or(exterior.model.indices.as_slice(), |c| &c.indices),
             );
         }
-        WalkIsland::cook_with_support(ground, focus, solids, support_span)
+        WalkIsland::cook_with_support(ground, focus, solids, supports)
     }
 
     fn build(&mut self, p: GeoPos, previous: Option<LocalFrame>) -> Result<Cut> {
@@ -416,7 +415,7 @@ pub struct Flight {
     eye: Option<GeoPos>,
     grounded: bool,
     walker: Option<Walker>,
-    held_seat: Option<Bounds>,
+    held_seats: Option<Box<[Bounds]>>,
     jump_held: bool,
     jump_pressed: bool,
 }
@@ -596,7 +595,7 @@ impl Flight {
             eye: None,
             grounded: false,
             walker: None,
-            held_seat: None,
+            held_seats: None,
             jump_held: false,
             jump_pressed: false,
         };
@@ -639,7 +638,7 @@ impl Flight {
     fn leave_walk(&mut self) {
         self.grounded = false;
         self.walker = None;
-        self.held_seat = None;
+        self.held_seats = None;
         self.jump_held = false;
         self.jump_pressed = false;
     }
@@ -783,8 +782,9 @@ impl Flight {
                 input.jump = std::mem::take(&mut self.jump_pressed);
                 walker.step(island, fly.yaw, &input);
                 if CellId::at(walker.position(), DETAIL_LEVEL) != Some(island.owner)
-                    && !self.held_seat.is_some_and(|b| {
-                        osm::bench::overlaps(b, walker.contact_bounds_in(island.ground.frame))
+                    && !self.held_seats.as_ref().is_some_and(|seats| {
+                        let body = walker.contact_bounds_in(island.ground.frame);
+                        seats.iter().any(|&b| osm::bench::overlaps(b, body))
                     })
                 {
                     break;
@@ -808,11 +808,11 @@ impl Flight {
                 &cut.scene, &next.scene, w.contact_bounds_in(cut.ground.frame),
             )
         {
-            self.held_seat = Some(bounds);
+            self.held_seats = Some(bounds);
             self.retire_worker();
             return self.commit(p, fly, grid);
         }
-        self.held_seat = None;
+        self.held_seats = None;
         if !self.jumping {
             self.reorient(fly, next.scene.frame);
         }
@@ -940,14 +940,15 @@ impl Flight {
         if Self::is_city(&self.city, p, grid) {
             return self.commit(p, fly, grid);
         }
-        // One failed replacement per contact, even while moving on the
-        // supported part of the slats beyond the owner boundary.
-        if let (Some(b), Some(w), Some(cut)) = (self.held_seat, &self.walker, &self.active)
-            && osm::bench::overlaps(b, w.contact_bounds_in(cut.ground.frame))
-        {
-            return self.commit(p, fly, grid);
+        // One failed replacement per continuous contact, including a
+        // crossing from one missing support onto the next.
+        if let (Some(seats), Some(w), Some(cut)) = (&self.held_seats, &self.walker, &self.active) {
+            let body = w.contact_bounds_in(cut.ground.frame);
+            if seats.iter().any(|&b| osm::bench::overlaps(b, body)) {
+                return self.commit(p, fly, grid);
+            }
         }
-        self.held_seat = None;
+        self.held_seats = None;
         let preferred = requested.or_else(|| self.active.as_ref().and_then(|cut| cut.pinned));
         let same = self
             .active

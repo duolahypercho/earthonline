@@ -2,7 +2,7 @@
 //! stitched mesh once, then intersect in the same local XZ as the camera.
 //! The high resolution ring alone authorizes contact.
 use crate::world::{GroundProvider, SurfaceMesh, TILE_SIZE_M, TileKey};
-use eo_data::planet::{DETAIL_LEVEL, INTERVALS, LocalFrame, Stream};
+use eo_data::planet::{Bounds, DETAIL_LEVEL, INTERVALS, LocalFrame, Stream};
 use glam::DVec3;
 use std::collections::HashMap;
 
@@ -145,16 +145,53 @@ pub struct WalkIsland {
     pub owner: CellId,
 }
 
+// Extend the original load radius only along reachable chains of published
+// supports. Seed from the owner disk, then flood overlapping horizontal
+// capsule footprints, allowing one fixed stride between contacts. Reuse the
+// input as the queue. The worker supplies at most 32 admitted bounds.
+fn support_reach(radius: f64, mut supports: Vec<Bounds>) -> f64 {
+    let r = tuning::capsule::RADIUS_M + tuning::capsule::CONTROLLER_OFFSET_M;
+    let step = tuning::speed::RUN_MPS * tuning::FIXED_STEP_S;
+    let mut end = 0;
+    for i in 0..supports.len() {
+        let b = supports[i];
+        let near = |k: usize| (b.min[k].max(-b.max[k]) - r).max(0.);
+        if near(0).hypot(near(2)) <= radius + step {
+            supports.swap(i, end);
+            end += 1;
+        }
+    }
+    let mut reach = radius;
+    let mut at = 0;
+    while at < end {
+        let a = supports[at];
+        at += 1;
+        let far = |k: usize| a.min[k].abs().max(a.max[k].abs()) + r;
+        reach = reach.max(far(0).hypot(far(2)));
+        for i in end..supports.len() {
+            let b = supports[i];
+            let gap = |k: usize| {
+                ((a.min[k] - b.max[k]).max(b.min[k] - a.max[k]) - 2. * r).max(0.)
+            };
+            if gap(0).hypot(gap(2)) <= step {
+                supports.swap(i, end);
+                end += 1;
+            }
+        }
+    }
+    reach
+}
+
 impl WalkIsland {
     pub fn cook(ground: Arc<PlanetGround>, owner: CellId, solids: MeshSolids) -> Self {
-        Self::cook_with_support(ground, owner, solids, 0.)
+        Self::cook_with_support(ground, owner, solids, Vec::new())
     }
 
     pub fn cook_with_support(
         ground: Arc<PlanetGround>,
         owner: CellId,
         solids: MeshSolids,
-        support_span: f64,
+        supports: Vec<Bounds>,
     ) -> Self {
         assert_eq!(owner.level(), DETAIL_LEVEL);
         let buildings = Arc::new(BuildingSet::empty().with_solids(vec![Arc::new(solids)]));
@@ -172,15 +209,8 @@ impl WalkIsland {
                 x.hypot(z)
             })
             .fold(0.0, f64::max);
-        // A held contact can extend beyond the owner. Cover its horizontal
-        // bounds plus the capsule at both ends before leaving the worker.
-        let margin = if support_span > 0. {
-            let r = tuning::capsule::RADIUS_M + tuning::capsule::CONTROLLER_OFFSET_M;
-            support_span + 2. * r.hypot(r)
-        } else {
-            0.
-        };
-        world.load_blocking(DVec3::ZERO, radius + margin + 2. * tuning::capsule::RADIUS_M);
+        let reach = support_reach(radius, supports);
+        world.load_blocking(DVec3::ZERO, reach + 2. * tuning::capsule::RADIUS_M);
         Self {
             ground,
             world,
@@ -307,6 +337,20 @@ impl Walker {
         let (dx, dz) = if dry { (dx, dz) } else { (0., 0.) };
         self.body.step(&island.world, dx, dz, true);
     }
+}
+
+#[test]
+fn planet_walk_reaches_connected_supports_without_loading_isolated_rows() {
+    let seat = |x: f64| Bounds { min: [x - 0.96, 0., -0.2], max: [x + 0.96, 0.9, 0.2] };
+    let radius = 124.;
+    // A reverse-ordered chain crosses the 128 m collision tile boundary.
+    let row = [130.3, 128.2, 126.1, 124.].map(seat);
+    let mut seats = row.to_vec();
+    seats.extend([133.3, 135.4, 300.].map(seat));
+    let reach = support_reach(radius, seats);
+    assert!(reach > 131.6 && reach < 131.7, "{reach}");
+    assert_eq!(support_reach(radius, row.to_vec()), reach);
+    assert_eq!(support_reach(radius, vec![seat(130.)]), radius);
 }
 
 #[test]

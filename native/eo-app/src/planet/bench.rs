@@ -147,14 +147,18 @@ pub(crate) fn lost_contact(
     current: &eo_render::planet::Scene,
     next: &eo_render::planet::Scene,
     capsule: Bounds,
-) -> Option<Bounds> {
-    current.objects.iter().rev().find_map(|(p, _)| {
-        if p.resource.family.as_ref() != FAMILY || p.object.source.as_ref() != "osm/node" {
+) -> Option<Box<[Bounds]>> {
+    // Keep the precise boxes, never their union. Adjacent supports can
+    // overlap the same capsule even with the required 2.08 m spacing.
+    let missing: Box<[_]> = current.objects.iter().rev().filter_map(|(p, _)| {
+        if p.resource.family.as_ref() != FAMILY || p.object.source.as_ref() != "osm/node"
+            || present(next, p)
+        {
             return None;
         }
-        let bounds = p.in_frame(current.frame).bounds;
-        (overlaps(bounds, capsule) && !present(next, p)).then_some(bounds)
-    })
+        Some(p.in_frame(current.frame).bounds)
+    }).collect();
+    missing.iter().any(|&b| overlaps(b, capsule)).then_some(missing)
 }
 
 fn centre(eye: GeoPos) -> Ecef {

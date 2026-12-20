@@ -228,9 +228,18 @@ fn planet_furniture_walk_defers_occupied_replacement_and_cancels_return() -> Res
 
 #[test]
 fn planet_furniture_walk_keeps_support_across_a_full_leaf() -> Result<()> {
+    walk_across_leaf(false)
+}
+
+#[test]
+fn planet_furniture_walk_holds_connected_seats_until_clear() -> Result<()> {
+    walk_across_leaf(true)
+}
+
+fn walk_across_leaf(chain: bool) -> Result<()> {
     use std::{collections::HashSet, fs};
 
-    let dir = std::env::temp_dir().join(format!("eo-seat-seam-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("eo-seat-seam-{chain}-{}", std::process::id()));
     fs::create_dir(&dir)?;
     let result = (|| -> Result<()> {
         let from = focus(parse_pos("52.5199759,13.4059575,0")?);
@@ -248,7 +257,12 @@ fn planet_furniture_walk_keeps_support_across_a_full_leaf() -> Result<()> {
         let bearing = dir_x.z.atan2(dir_x.x).to_degrees().rem_euclid(360.);
         let path = seat_package(&dir, edge, point, |id| {
             if id == 1 { return point(-0.25, 0.); }
-            let p = point(5. + ((id - 2) % 4) as f64 * 3., ((id - 2) / 4) as f64 * 3. - 10.5);
+            let p = if chain && id <= 4 {
+                point(-0.25 + (id - 1) as f64 * 2.1, 0.)
+            } else {
+                let offset = if chain { 12. } else { 5. };
+                point(offset + ((id - 2) % 4) as f64 * 3., ((id - 2) / 4) as f64 * 3. - 10.5)
+            };
             assert_eq!(focus(p), to);
             p
         }, bearing)?;
@@ -265,7 +279,8 @@ fn planet_furniture_walk_keeps_support_across_a_full_leaf() -> Result<()> {
         // Save a real building-only cut for a return that cannot admit any
         // optional furniture. Its collision and trace lists agree.
         cook.furniture = false;
-        let empty = cook.cook(start, None, true)?;
+        let arrival = if chain { point(0.1, 0.2) } else { start };
+        let empty = cook.cook(arrival, None, true)?;
         assert_eq!(empty.scene.regional_trace_exteriors(), Some(1));
         cook.furniture = true;
         let mut fly = FlyMode::default();
@@ -293,6 +308,43 @@ fn planet_furniture_walk_keeps_support_across_a_full_leaf() -> Result<()> {
         check(&f, from);
         fly.yaw = dir_x.x.atan2(-dir_x.z);
         let forward = HashSet::from(["KeyW".to_owned()]);
+        if chain {
+            // A zero allowance at the outward seam. Walk along all four
+            // live slats without queuing another cook at each small gap.
+            let mut empty = Some(empty);
+            let mut crossed = 0;
+            for _ in 0..360 {
+                let before = fly.eye;
+                f.navigate(&mut fly, &forward, 1);
+                let w = f.walker.as_ref().unwrap();
+                let p = w.position();
+                let x = DVec3::from_array(frame.local(p.ecef())).dot(dir_x);
+                if focus(p) == to && empty.is_some() {
+                    f.install(empty.take().unwrap(), p, &mut fly, &grid)?;
+                } else {
+                    f.advance(before, &mut fly, &grid)?;
+                }
+                if f.pending.is_some() {
+                    assert!(x > 7., "retried before leaving the last seat at {x}");
+                    break;
+                }
+                assert_eq!(f.active().focus, from);
+                if x > 1.85 + crossed as f64 * 2.1 && crossed < 3 {
+                    let island = f.active().island.as_ref().unwrap();
+                    let feet = f.walker.as_ref().unwrap().body.feet();
+                    let hit = island.world.raycast(
+                        feet + DVec3::Y * 0.1, -DVec3::Y, 0.2, layer::WORLD, None,
+                    ).context("missing support across the seam")?;
+                    assert!(hit.point.y - island.ground.support(feet.x, feet.z).unwrap() > 0.35);
+                    crossed += 1;
+                }
+            }
+            assert_eq!(crossed, 3);
+            assert!(f.pending.is_some());
+            tests::settle(&mut f, &mut fly, &grid);
+            assert_eq!(f.active().focus, to);
+            return Ok(());
+        }
         for _ in 0..24 {
             let before = fly.eye;
             f.navigate(&mut fly, &forward, 1);
