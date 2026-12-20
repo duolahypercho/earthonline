@@ -296,7 +296,7 @@ pub(crate) fn prop_draw_source() -> String {
 #[cfg(test)]
 fn prop_draw_source_with(prop_types: &str) -> String {
     let draw = marker_select(&marker_select(&crate::props_yards::draw_wgsl(), "po", true), "pc", true);
-    format!("{}\n{}\n{}", crate::look::props_city_base_source(), prop_types,
+    format!("{}\n{}\n{}", crate::look::prop_draw_base(), prop_types,
         signal_light_select(&crate::look::sf_select(&marker_select(&draw, "fig", prop_types.contains("const PR_FIG: bool = true;")))))
 }
 
@@ -321,7 +321,7 @@ fn prop_opaque_source_with(prop_types: &str) -> String {
     let draw = marker_select(&marker_select(&raw, "po", true), "pc", false);
     format!(
         "{}\n{}\n{}",
-        crate::look::props_city_base_source(),
+        crate::look::prop_draw_base(),
         prop_types,
         signal_light_select(&crate::look::sf_select(&marker_select(&draw, "fig", prop_types.contains("const PR_FIG: bool = true;"))))
     )
@@ -351,7 +351,7 @@ fn prop_cutout_source_with(prop_types: &str) -> String {
         );
         format!(
             "{}\n{}\n{}",
-            crate::look::props_city_base_source(),
+            crate::look::prop_draw_base(),
             prop_types,
             crate::look::sf_select(&marker_select(&draw, "fig", prop_types.contains("const PR_FIG: bool = true;")))
         )
@@ -2642,6 +2642,51 @@ pub(crate) fn preserve_coverage(chain: &mut [Vec<u8>], res: usize, test: f32) {
     }
 }
 
+/// Both instance libraries have an analytic sky and a zero SH stand-in.
+/// The shared VT variant spends exactly that storage slot on the city's
+/// page table. A writable placeholder cannot alias the layer table.
+pub(super) enum InstanceTable {
+    Probe(wgpu::Buffer),
+    Pages(wgpu::Buffer),
+}
+
+impl InstanceTable {
+    pub(super) fn new(d: &wgpu::Device, probe: &wgpu::Buffer) -> Self {
+        if crate::virtual_texture::shared_city() {
+            Self::Pages(d.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("instance-vt-stand-in"),
+                size: crate::virtual_texture::layout().bytes() + 16,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            }))
+        } else {
+            Self::Probe(probe.clone())
+        }
+    }
+
+    pub(super) fn layout(&self) -> wgpu::BindGroupLayoutEntry {
+        let probe = matches!(self, Self::Probe(_));
+        wgpu::BindGroupLayoutEntry {
+            binding: if probe { 16 } else { 21 },
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: probe },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }
+    }
+
+    fn entry<'a>(&'a self, cc0: Option<&'a crate::cc0::Bind>) -> wgpu::BindGroupEntry<'a> {
+        let table = match self {
+            Self::Probe(probe) => probe,
+            Self::Pages(dummy) => cc0.map_or(dummy, |b| &b.mats),
+        };
+        wgpu::BindGroupEntry { binding: self.layout().binding, resource: table.as_entire_binding() }
+    }
+}
+
 /// What the props' and agents' group 0 binds, kept so it can be bound again with the CC0 sets.
 pub(super) struct DrawParts {
     /// Only vehicle materials reference the optional extension atlas.
@@ -2653,19 +2698,19 @@ pub(super) struct DrawParts {
     pub(super) kit: [wgpu::TextureView; 3],
     pub(super) sampler: wgpu::Sampler,
     pub(super) probe: wgpu::TextureView,
-    pub(super) probe_sh: wgpu::Buffer,
+    pub(super) table: InstanceTable,
     /// the CC0 stand-ins: a one-texel array and a small table.
     pub(super) cc0_tex: wgpu::TextureView,
     pub(super) cc0_layers: wgpu::Buffer,
 }
 
 impl DrawParts {
-    pub(super) fn bind(&self, d: &wgpu::Device, label: &str, cc0: Option<(&[wgpu::TextureView; 3], &wgpu::Sampler, &wgpu::Buffer)>) -> wgpu::BindGroup {
+    pub(super) fn bind(&self, d: &wgpu::Device, label: &str, cc0: Option<(&crate::cc0::Bind, &wgpu::Sampler)>) -> wgpu::BindGroup {
         fn tv(binding: u32, v: &wgpu::TextureView) -> wgpu::BindGroupEntry<'_> {
             wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(v) }
         }
         let (mat, samp, layers) = match cc0 {
-            Some((m, s, l)) => ([&m[0], &m[1], &m[2]], s, l),
+            Some((b, s)) => (b.mat.each_ref(), s, &b.layers),
             None => ([&self.cc0_tex, &self.cc0_tex, &self.cc0_tex], &self.sampler, &self.cc0_layers),
         };
         let mut entries = vec![
@@ -2678,7 +2723,7 @@ impl DrawParts {
             wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&self.sampler) },
             tv(14, &self.probe),
             wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-            wgpu::BindGroupEntry { binding: 16, resource: self.probe_sh.as_entire_binding() },
+            self.table.entry(cc0.map(|(b, _)| b)),
             tv(17, mat[0]),
             tv(18, mat[1]),
             tv(19, mat[2]),
@@ -2700,13 +2745,13 @@ impl DrawParts {
         &self,
         d: &wgpu::Device,
         label: &str,
-        cc0: Option<(&[wgpu::TextureView; 3], &[wgpu::TextureView; 3], &wgpu::Sampler, &wgpu::Buffer)>,
+        cc0: Option<(&crate::cc0::Bind, &wgpu::Sampler)>,
     ) -> wgpu::BindGroup {
         fn tv(binding: u32, v: &wgpu::TextureView) -> wgpu::BindGroupEntry<'_> {
             wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(v) }
         }
         let (mat, dec, samp, layers) = match cc0 {
-            Some((m, dc, s, l)) => ([&m[0], &m[1], &m[2]], [&dc[0], &dc[1], &dc[2]], s, l),
+            Some((b, s)) => (b.mat.each_ref(), b.decal.each_ref(), s, &b.layers),
             None => ([&self.cc0_tex, &self.cc0_tex, &self.cc0_tex], [&self.cc0_tex, &self.cc0_tex, &self.cc0_tex], &self.sampler, &self.cc0_layers),
         };
         d.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -2722,7 +2767,7 @@ impl DrawParts {
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                 tv(14, &self.probe),
                 wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                wgpu::BindGroupEntry { binding: 16, resource: self.probe_sh.as_entire_binding() },
+                self.table.entry(cc0.map(|(b, _)| b)),
                 tv(17, mat[0]),
                 tv(18, mat[1]),
                 tv(19, mat[2]),
@@ -3077,6 +3122,7 @@ impl PropsGpu {
         });
         let data_bg = bind_data(&instances, &visible);
         let grove = grove_arena.map(|arena| arena.bind(d, bind_data, &prop_types, &params_s, &vbuf, &ibuf, &materials, &bv, &sampler));
+        let table = InstanceTable::new(d, &empty("prop-probe-sh-stand-in", 160, U::STORAGE));
         let draw_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("prop-draw-bgl"),
             entries: &[
@@ -3093,7 +3139,7 @@ impl PropsGpu {
                 // stand-in; the props' frame says no probe.
                 tex(14, fs),
                 entry(15, fs, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
-                entry(16, fs, sbuf(true)),
+                table.layout(),
                 // the CC0 material sets, layer table, and 1K decal/micro-detail arrays
                 // (cc0.wgsl bindings 17-20, 22, 23-25): tree basins' soil scan & scanned
                 // triplanar prop micro-detail; stand-ins until `bind_cc0`.
@@ -3118,7 +3164,6 @@ impl PropsGpu {
             view_formats: &[],
         });
         let probe_view = view(&probe_stand_in);
-        let probe_sh = empty("prop-probe-sh-stand-in", 160, U::STORAGE);
         let cc0_stand_in = d.create_texture(&wgpu::TextureDescriptor {
             label: Some("prop-cc0-stand-in"),
             size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
@@ -3138,7 +3183,7 @@ impl PropsGpu {
             kit: [av.clone(), nv.clone(), ov.clone()],
             sampler: sampler.clone(),
             probe: probe_view,
-            probe_sh,
+            table,
             cc0_tex: view(&cc0_stand_in),
             cc0_layers: empty("prop-cc0-layers-stand-in", 64, U::STORAGE),
         };
@@ -3696,13 +3741,11 @@ impl PropsGpu {
     pub fn bind_cc0(
         &self,
         d: &wgpu::Device,
-        mat: &[wgpu::TextureView; 3],
-        decal: &[wgpu::TextureView; 3],
+        scans: &crate::cc0::Bind,
         sampler: &wgpu::Sampler,
-        layers: &wgpu::Buffer,
     ) {
         if self.draw_bg_cc0.get().is_none() {
-            let _ = self.draw_bg_cc0.set(self.draw_parts.bind_with_decals(d, "prop-draw-bg-cc0", Some((mat, decal, sampler, layers))));
+            let _ = self.draw_bg_cc0.set(self.draw_parts.bind_with_decals(d, "prop-draw-bg-cc0", Some((scans, sampler))));
         }
     }
 

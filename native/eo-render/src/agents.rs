@@ -1110,7 +1110,7 @@ pub(crate) fn compact_agent_source(generated: bool, cars_only: bool) -> String {
     use crate::look::{ShaderFeatures, ShadowLevels, with_shader_features};
     with_shader_features(ShaderFeatures::NONE, || {
         let mut src = [
-            crate::look::city_shader_source_variant_probes(crate::ambient::ShaderLevels::Plane, ShadowLevels::Near, false),
+            crate::look::agent_shader_source(crate::ambient::ShaderLevels::Plane, ShadowLevels::Near),
             "const SF_PEOPLE_SHADING: bool = false;\nconst SF_PEOPLE_BOUNCE: bool = false;\nconst SF_PEOPLE_LAMPS: bool = false;".to_owned(),
             car_wgsl(),
             crate::wgsl!("agents_types.wgsl").to_string(),
@@ -1253,7 +1253,7 @@ fn agents_city_source_for(with_interior_volumes: bool, strip_car_features: bool)
         crate::look::ShadowLevels::Full
     };
     let mut src = crate::look::with_shader_features(ag_f, || {
-        crate::look::city_shader_source_variant_probes(ambient, shadows, false)
+        crate::look::agent_shader_source(ambient, shadows)
     });
     // (`--car-paint-master`, CM4) the paint's lobes in the cars' copy of the light alone
     if car_paint::cars_light(&f, strip_car_features) {
@@ -2905,6 +2905,8 @@ impl AgentsGpu {
             entry(binding, fs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false })
         };
         let (draw_features, gltf_maps) = crate::prepare_gltf_materials(ctx, bytemuck::cast_slice(&lib.materials), Some(&lib.gltf_maps))?;
+        let layer_stub = empty("agent-cc0-layers-stand-in", 160, wgpu::BufferUsages::STORAGE);
+        let table = crate::props::InstanceTable::new(d, &layer_stub);
         let mut draw_entries = vec![
             entry(0, vf, ubuf),
             entry(1, vf, sbuf(true)),
@@ -2917,7 +2919,7 @@ impl AgentsGpu {
             // (their frame says no probe), so a 1 x 1 stand-in is bound.
             tex(14),
             entry(15, fs, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
-            entry(16, fs, sbuf(true)),
+            table.layout(),
             // Scanned surfaces on rail sections. The same slots as the street props.
             tex(17),
             tex(18),
@@ -2944,7 +2946,6 @@ impl AgentsGpu {
             view_formats: &[],
         });
         let probe_view = view(&probe_stand_in); // facade
-        let probe_sh = d.create_buffer(&wgpu::BufferDescriptor { label: Some("agent-probe-sh-stand-in"), size: 160, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false }); // facade
         let draw_parts = crate::props::DrawParts {
             gltf_maps,
             layout: draw_bgl.clone(),
@@ -2956,9 +2957,9 @@ impl AgentsGpu {
             // Until the scans are resident reuse the placeholder array and zeroed
             // storage buffer. The frame advertises no CC0 sets during this interval.
             cc0_tex: probe_view.clone(),
-            cc0_layers: probe_sh.clone(),
+            cc0_layers: layer_stub,
             probe: probe_view,
-            probe_sh,
+            table,
         };
         let draw_bg = draw_parts.bind(d, "agent-draw-bg", None);
         let has_rail = lib.models.iter().any(|m| m.skeleton == eo_agents::rail::RAIL);
@@ -3694,8 +3695,8 @@ impl AgentsGpu {
         self.receiver.is_some()
     }
 
-    pub(super) fn bind_cc0(&self, d: &wgpu::Device, mat: &[wgpu::TextureView; 3], sampler: &wgpu::Sampler, layers: &wgpu::Buffer) {
-        self.draw_bg_cc0.get_or_init(|| self.draw_parts.bind(d, "agent-draw-bg-cc0", Some((mat, sampler, layers))));
+    pub(super) fn bind_cc0(&self, d: &wgpu::Device, scans: &crate::cc0::Bind, sampler: &wgpu::Sampler) {
+        self.draw_bg_cc0.get_or_init(|| self.draw_parts.bind(d, "agent-draw-bg-cc0", Some((scans, sampler))));
     }
 
     /// Only an edit or loading a saved finish writes this range. It never

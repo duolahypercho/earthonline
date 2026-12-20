@@ -3604,7 +3604,7 @@ impl Renderer {
         }
         if self.cc0.is_on() {
             let b = self.cc0.bind();
-            a.bind_cc0(&self.look.device, &b.mat, &self.cc0.sampler, &b.layers);
+            a.bind_cc0(&self.look.device, &b, &self.cc0.sampler);
         }
         Ok(a)
     }
@@ -3964,10 +3964,10 @@ impl Renderer {
         }
         let b = self.cc0.bind();
         if let Some(p) = self.props.get() {
-            p.bind_cc0(&self.look.device, &b.mat, &b.decal, &self.cc0.sampler, &b.layers);
+            p.bind_cc0(&self.look.device, &b, &self.cc0.sampler);
         }
         if let Some(a) = self.agents.get() {
-            a.bind_cc0(&self.look.device, &b.mat, &self.cc0.sampler, &b.layers);
+            a.bind_cc0(&self.look.device, &b, &self.cc0.sampler);
         }
         self.groundcover.bind_lawn_cc0(&self.look.device, &b.mat, &self.cc0.sampler);
     }

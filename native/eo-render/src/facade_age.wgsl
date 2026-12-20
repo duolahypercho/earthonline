@@ -25,7 +25,9 @@
 @group(0) @binding(14) var fa_probe_tex: texture_2d_array<f32>;
 @group(0) @binding(15) var fa_probe_samp: sampler;
 // [0] lobe sums, [1..10) the front capture's irradiance SH9 (cosine-convolved).
+// sf:VT_PROBE_STAND_IN-
 @group(0) @binding(16) var<storage, read> fa_probe_sh: array<vec4<f32>, 10>;
+// sf:end
 
 const FA_RUN_AGE: u32 = 1u;
 const FA_RUN_DETAIL: u32 = 2u;
@@ -1022,6 +1024,10 @@ fn fa_glazing(dir: vec3<f32>, world: vec3<f32>, rough: f32) -> vec3<f32> {
 
 // The front capture's irradiance (the probe's diffuse, as three reads the bound bake).
 fn fa_probe_irradiance(n: vec3<f32>) -> vec3<f32> {
+// sf:VT_PROBE_STAND_IN+
+    // Equal to the agents' zeroed SH stand-in. Their frame has no scene probe.
+    return vec3<f32>(0.);
+// sf:VT_PROBE_STAND_IN-
     let x = n.x;
     let y = n.y;
     let z = n.z;
@@ -1030,6 +1036,7 @@ fn fa_probe_irradiance(n: vec3<f32>) -> vec3<f32> {
     e = e + fa_probe_sh[5].xyz * (1.092548 * x * y) + fa_probe_sh[6].xyz * (1.092548 * y * z) + fa_probe_sh[7].xyz * (0.315392 * (3.0 * z * z - 1.0));
     e = e + fa_probe_sh[8].xyz * (1.092548 * x * z) + fa_probe_sh[9].xyz * (0.546274 * (x * x - y * y));
     return max(e, vec3<f32>(0.0));
+// sf:end
 }
 
 // ---- (`--facade-weather`, facade.rs `weather_from_args`) the kit walls' run-off and foot ----

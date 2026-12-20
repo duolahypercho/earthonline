@@ -2202,7 +2202,7 @@ const WD_ALL: u32 = WD_STATION | WD_PLAZA | WD_LANDMARK;
 
 pub fn city_shader_source_far() -> String {
     fold_const_false(
-        city_shader_source_variant_ex(crate::ambient::ShaderLevels::Plane, ShadowLevels::Far, true, false, false, false, false, 0, false, false),
+        city_shader_source_variant_ex(crate::ambient::ShaderLevels::Plane, ShadowLevels::Far, CityReceiver::City, false, false, false, false, 0, false, false),
         &[
             "SF_HOUSE",
             "SF_STRUCTURES",
@@ -2277,7 +2277,7 @@ pub fn city_shader_source_far() -> String {
 /// house, vehicle, structure and seabed features wires never reach.
 pub fn city_shader_source_wire() -> String {
     fold_const_false(
-        city_shader_source_variant_ex(crate::ambient::ShaderLevels::Full, ShadowLevels::Full, true, false, false, false, false, 0, false, false),
+        city_shader_source_variant_ex(crate::ambient::ShaderLevels::Full, ShadowLevels::Full, CityReceiver::City, false, false, false, false, 0, false, false),
         &[
             "SF_HOUSE",
             "SF_STRUCTURES",
@@ -4328,6 +4328,10 @@ fn sf_select_full(
         "TEXTURE_STREAM" => crate::pbr_pipeline::texture_stream() && weather_fx_floor,
         "TEXTURE_STREAM_ALL" => crate::pbr_pipeline::texture_stream(),
         "VIRTUAL_TEXTURES" => virtual_textures,
+        // The full city builder passes single_probe as its building capability.
+        // Only the instance variant pairs VT with an analytic probe stand-in.
+        "VT_PROBE_STAND_IN" => virtual_textures && !aaa_buildings,
+        "SHARED_CITY_VT" => crate::virtual_texture::shared_city(),
         "FAR_SURFACE" => crate::pbr_pipeline::far_surface(),
         "MATERIAL_PARALLAX" => crate::pbr_pipeline::material_parallax(),
         "SURFACE_RELIEF" => crate::pbr_pipeline::surface_relief() && weather_fx_floor,
@@ -4865,7 +4869,7 @@ fn city_class_receiver(class: u32, glass_split: bool, landmark_trim: bool, page_
         _ => WD_ALL,
     };
     let terrain = matches!(class, 0 | CITY_GENERAL);
-    let src = city_shader_source_variant_ex(crate::ambient::ShaderLevels::Full, ShadowLevels::Full, true, house_v, streetscape_v, park_aaa_mask, park_pbr4k, wd_mask, terrain, page_first);
+    let src = city_shader_source_variant_ex(crate::ambient::ShaderLevels::Full, ShadowLevels::Full, CityReceiver::City, house_v, streetscape_v, park_aaa_mask, park_pbr4k, wd_mask, terrain, page_first);
     debug_assert_eq!(src.matches(CITY_CLASS_ALL_WGSL).count(), 1);
     let s = src.replacen(CITY_CLASS_ALL_WGSL, &format!("const CITY_CLASS: u32 = {class}u; // (look.rs city_shader_source_class)\n"), 1);
     match class {
@@ -5115,7 +5119,7 @@ fn city_class_receiver(class: u32, glass_split: bool, landmark_trim: bool, page_
 pub fn city_shader_source_blend() -> String {
     let f = shader_features();
     fold_const_false(
-        city_shader_source_variant_ex(crate::ambient::ShaderLevels::Full, ShadowLevels::Full, true, f.house, false, false, false, 0, false, false),
+        city_shader_source_variant_ex(crate::ambient::ShaderLevels::Full, ShadowLevels::Full, CityReceiver::City, f.house, false, false, false, 0, false, false),
         &[
             "SF_STREET_PBR",
             "SF_STREET_WEAR",
@@ -5184,7 +5188,7 @@ pub fn city_shader_source_probe() -> String {
     // Omit `PARK_AAA` (`discard`) and 4K park PBR arrays from 128 px cubemap probe faces so the
     // combined `CITY_ALL` probe shader stays well under Apple AGX's Metal compiler IR limit.
     fold_const_false(
-        city_shader_source_variant_ex(crate::ambient::ShaderLevels::Full, ShadowLevels::Full, true, false, false, false, false, 0, false, false),
+        city_shader_source_variant_ex(crate::ambient::ShaderLevels::Full, ShadowLevels::Full, CityReceiver::City, false, false, false, false, 0, false, false),
         &[
             // Strictly dead when `frame.copy_step.z > 0.5` or skipped by `probe_cull.wgsl`:
             "SF_SOFT_SHADOWS",
@@ -5351,7 +5355,7 @@ pub fn city_shader_source_blend_rt(rt_scene_group2_wgsl: &str) -> String {
         city_shader_source_variant_ex(
             crate::ambient::ShaderLevels::Full,
             ShadowLevels::Full,
-            true,
+            CityReceiver::City,
             f.house,
             false,
             false,
@@ -5722,6 +5726,9 @@ struct Cc0Tap {
 };
 
 fn cc0_tap(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32) -> Cc0Tap {
+// sf:VIRTUAL_TEXTURES+
+    if (vt_layer(layer)) { return vt_tap(uv, gx, gy, layer); }
+// sf:end
     var t: Cc0Tap;
     t.alb = textureSampleGrad(cc0_albedo, cc0_samp, uv, layer, gx, gy);
     t.n = textureSampleGrad(cc0_normal, cc0_samp, uv, layer, gx, gy).xy * 2.0 - 1.0;
@@ -5873,6 +5880,14 @@ fn look_light_source(rt_gbuf: bool) -> String {
 /// identical shading to `props_city_source(city_shader_source_variant_probes(Plane, Near, false))`,
 /// without the ~16,500 lines of unreachable city/facade/room/landmark/street/house WGSL.
 pub fn props_city_base_source() -> String {
+    props_base(false)
+}
+
+pub(crate) fn prop_draw_base() -> String {
+    props_base(crate::virtual_texture::shared_city())
+}
+
+fn props_base(virtual_textures: bool) -> String {
     let raw = format!(
         "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}{}\n{}\n{}\n{}{}",
         PROPS_CITY_HEADER_WGSL,
@@ -5903,7 +5918,17 @@ pub fn props_city_base_source() -> String {
     // Keep CSM there unless the one-level specialization is requested.
     let mut features = shader_features();
     features.virtual_shadow_maps &= !cfg!(target_os = "macos") || features.vsm_compact_receivers;
-    let props = with_shader_features(features, || props_city_source(sf_select_with(&raw, false, false)));
+    let mut props = with_shader_features(features, || {
+        let src = if virtual_textures {
+            sf_select_full(&raw, false, false, true, false, false, 0, true, false)
+        } else {
+            sf_select_with(&raw, false, false)
+        };
+        props_city_source(src)
+    });
+    if virtual_textures {
+        props.push_str(&crate::virtual_texture::specialization::instance_shader());
+    }
     props.replacen("const GL_ENCLOSURE: bool = true;", "const GL_ENCLOSURE: bool = false;", 1)
 }
 
@@ -5912,15 +5937,26 @@ pub fn city_shader_source_variant_probes(ambient: crate::ambient::ShaderLevels, 
     let streetscape_on = single_probe && shadow != ShadowLevels::Far && (f.street & (STREETSCAPE_LOOK | REAL_SWITCHBACKS) != 0);
     let terrain = single_probe && shadow != ShadowLevels::Far;
     let wd_mask = if terrain { WD_ALL } else { 0 };
-    city_shader_source_variant_ex(ambient, shadow, single_probe, f.house && terrain, streetscape_on, single_probe, terrain, wd_mask, terrain, false)
+    let receiver = if single_probe { CityReceiver::City } else { CityReceiver::Other };
+    city_shader_source_variant_ex(ambient, shadow, receiver, f.house && terrain, streetscape_on, single_probe, terrain, wd_mask, terrain, false)
 }
 
-fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLevels, single_probe: bool, house_varyings: bool, streetscape_varyings: bool, park_aaa_mask: bool, park_pbr4k: bool, world_decals_mask: u32, terrain: bool, vsm_page_first: bool) -> String {
+// Other analytic-sky users (lawns, rocks, preview models) have independent
+// layouts. Only the agent library shares the instance table with props.
+#[derive(Clone, Copy, PartialEq)]
+enum CityReceiver { City, Agents, Other }
+
+pub(crate) fn agent_shader_source(ambient: crate::ambient::ShaderLevels, shadow: ShadowLevels) -> String {
+    city_shader_source_variant_ex(ambient, shadow, CityReceiver::Agents, false, false, false, false, 0, false, false)
+}
+
+fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLevels, receiver: CityReceiver, house_varyings: bool, streetscape_varyings: bool, park_aaa_mask: bool, park_pbr4k: bool, world_decals_mask: u32, terrain: bool, vsm_page_first: bool) -> String {
     // The far layer (`ShadowLevels::Far`: hlod-draw, hlod-trees, hlod-lights) lies past
     // street-level puddle/rain-ring range and stands at Apple's shader compiler's limit.
     // `single_probe` is true for city & far-layer building shaders and false for props/agents,
     // keeping `AAA_BUILDINGS` compiled out of `prop-cutout` and `agents` while keeping
     // `INTERIOR_VOLUMES` active for agents (`props_city_source` strips the tagged IV blocks).
+    let single_probe = receiver == CityReceiver::City;
     let weather_fx_floor = single_probe && shadow != ShadowLevels::Far;
     let interior_volumes = shadow != ShadowLevels::Far;
     // Only the opaque terrain draw (including its coarse tiles) shades lawns.
@@ -5929,9 +5965,11 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
     let mut features = shader_features();
     features.natural_grass &= terrain && features.nature & NATURE_TURF != 0;
     features.clump_sward &= terrain && features.nature & NATURE_TURF != 0;
-    // Only city receivers bind the virtual texture table. They keep both
-    // sun page levels regardless of the specialized object shader choice.
-    let virtual_textures = single_probe && crate::virtual_texture::enabled();
+    let virtual_textures = match receiver {
+        CityReceiver::City => crate::virtual_texture::enabled(),
+        CityReceiver::Agents => crate::virtual_texture::shared_city(),
+        CityReceiver::Other => false,
+    };
     features.vsm_compact_receivers &= !single_probe;
     features.virtual_shadow_maps &= single_probe || !cfg!(target_os = "macos") || features.vsm_compact_receivers;
     let mut s = with_shader_features(features, || {
@@ -5949,11 +5987,14 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
     });
     if virtual_textures {
         // Keep the material array's runtime length and all existing readers.
-        // Only city shaders bind this writable prefix. In particular the park
-        // and glTF relief paths use their ordinary channel numbers (0..3).
+        // Park and glTF relief paths use their ordinary channel numbers (0..3).
         s = s.replace("cc0_mats", "vt_materials.entries")
             .replace("// VT_HEIGHT_SAMPLE", "if (channel == 4u) { return cc0_sample_rhm(uv, layer, dx, dy).z; }");
-        s.push_str(&crate::virtual_texture::shader());
+        if receiver == CityReceiver::Agents {
+            s.push_str(&crate::virtual_texture::specialization::instance_shader());
+        } else {
+            s.push_str(&crate::virtual_texture::shader());
+        }
     }
     if weather_fx_floor && (shader_features().water_profiles || shader_features().water_waves) {
         s.push_str(&eo_water::profiles::wgsl_constants());

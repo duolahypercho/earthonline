@@ -4,6 +4,9 @@ use super::{fixture_draw::draw, fixture_packs};
 use crate::{pbr_pipeline as p, virtual_texture as runtime};
 use eo_assets::{cc0 as ac, virtual_texture as asset};
 
+#[path = "instance_draw.rs"]
+mod instance_draw;
+
 const PRE: &str = r#"
 @group(0) @binding(0) var cc0_albedo:texture_2d_array<f32>;
 @group(0) @binding(1) var cc0_normal:texture_2d_array<f32>;

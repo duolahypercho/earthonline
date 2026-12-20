@@ -2716,6 +2716,16 @@ fn geom_scan_tap(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, dl: i32, ml: i32, 
         let r = textureSampleGrad(cc0_drhm, cc0_samp, uv, dl, gx, gy);
         return GeomScanTap(dn, r.x - 0.5, r.y, r.z);
     }
+// sf:SMOOTH_UV_ALL&SHARED_CITY_VT+
+    if (vt_layer(ml)) {
+        // Both maps have the same footprint. Walk and vote only once.
+        let pair = vt_pair(ml, uv, vt_filter(gx, gy));
+        let n = vt_map(cc0_normal, pair).xy * 2.0 - 1.0;
+        let maps = vt_map(cc0_rhm, pair);
+        return GeomScanTap(n, clamp(maps.x - mean_r, -0.45, 0.45),
+            clamp(maps.y / max(mean_ao, 0.25), 0.55, 1.05), maps.z);
+    }
+// sf:SMOOTH_UV_ALL+
     let dn = cc0_sample_normal(uv, ml, gx, gy).xy * 2.0 - 1.0;
     let r = cc0_sample_rhm(uv, ml, gx, gy);
     let dr = clamp(r.x - mean_r, -0.45, 0.45);
@@ -2725,7 +2735,7 @@ fn geom_scan_tap(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, dl: i32, ml: i32, 
 
 // Height-weighted 3-axis triplanar sampler over real scanned CC0 micro-detail:
 // prefers 1K high-pass `cc0_dnormal`/`cc0_drhm` (`CC0_DETAIL_BASE + 0..7`) when `--detail-layer`
-// is on, else falls back seamlessly to always-resident 4K/2K `cc0_normal`/`cc0_rhm`.
+// is on, else taps the corresponding 4K/2K material maps through their backing store.
 // Uses explicit `textureSampleGrad` derivatives & footprint/distance fade for zero aliasing.
 fn geom_scanned_triplanar_detail(
     p: vec3<f32>,
@@ -5251,6 +5261,9 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
     if (look.ao_params.z == 0. && pr_tone_tree(inst.model)) {
         c = tree_tone(c, look.key.w, look.sun.y, lk_fog_out);
     }
+// sf:end
+// sf:SHARED_CITY_VT+
+    vt_commit();
 // sf:end
     return c;
 }

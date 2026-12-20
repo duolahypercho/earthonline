@@ -3,17 +3,34 @@
 //! the two feedback increments. Validate generated stages before use.
 use wgpu::naga;
 
-pub(crate) fn no_feedback(source: String) -> String {
-    const WRITES: &str = "        if (mip == level) {
+const WRITES: &str = "        if (mip == level) {
             atomicAdd(&vt_materials.counts[id], 1u);
             if (entry == 0u) { atomicAdd(&vt_materials.counts[VT_COUNT], 1u); }
         }";
+
+fn specialize_votes(source: String, votes: &str) -> String {
     assert_eq!(
         source.matches(WRITES).count(),
         1,
         "unknown VT lookup source"
     );
-    source.replacen(WRITES, "", 1)
+    source.replacen(WRITES, votes, 1)
+}
+
+pub(crate) fn no_feedback(source: String) -> String {
+    specialize_votes(source, "")
+}
+
+/// Use exactly the city's lookup, physical atlas, derivatives and filtering.
+/// These lists have a final alpha/fade/hole test, so hold their requests
+/// privately until the owning fragment survives.
+pub(crate) fn instance_shader() -> String {
+    let mut src = specialize_votes(
+        super::shader(),
+        "        if (mip == level) { vt_remember(id, entry); }",
+    );
+    src.push_str(crate::wgsl!("instance_feedback.wgsl"));
+    src
 }
 
 /// The writer evaluates the original material branches and derivatives. Change

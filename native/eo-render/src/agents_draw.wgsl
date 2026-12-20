@@ -1747,6 +1747,10 @@ fn ag_shade(in: AgOut) -> vec4<f32> {
     if (ag_hole) {
         discard;
     }
+// sf:SHARED_CITY_VT+
+    // Blended glass can sample the atlas, but never requests a page.
+    if ((ag_selected.flags & F_BLEND) == 0u) { vt_commit(); }
+// sf:end
     return c;
 }
 
@@ -4850,6 +4854,10 @@ fn ag_shade_bore(in: AgOut) -> vec4<f32> {
     if (ag_hole) {
         discard;
     }
+// sf:SHARED_CITY_VT+
+    // Blended glass can sample the atlas, but never requests a page.
+    if ((ag_selected.flags & F_BLEND) == 0u) { vt_commit(); }
+// sf:end
     return c;
 }
 
