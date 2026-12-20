@@ -484,10 +484,16 @@ fn ls_invalidate(t: u32) {
     ls_table[1u + t * 5u + 4u] = vec4<f32>(0.0);
 }
 
+// A stored depth is linear in this interval. The same head can
+// acquire a different reach when its first ranked emitter changes.
+fn ls_lamp_interval(reach: f32) -> vec2<f32> {
+    return vec2<f32>(ls_p.lamp.y, max(reach, ls_p.lamp.y + 1.0));
+}
+
 /// A lamp's map: straight down from its luminaire (view x = world x, y = world z, along = down).
 fn ls_lamp_tile(t: u32, head: vec3<f32>, reach: f32) {
     let tn = ls_p.lamp.x;
-    ls_write_tile(t, vec4<f32>(1.0, 0.0, 0.0, -head.x), vec4<f32>(0.0, 0.0, 1.0, -head.z), vec4<f32>(0.0, -1.0, 0.0, head.y), vec4<f32>(1.0 / tn, 1.0 / tn, 0.0, 0.0), vec4<f32>(ls_p.lamp.y, max(reach, ls_p.lamp.y + 1.0), 1.0, 2.0 * tn / LS_TILE_PX));
+    ls_write_tile(t, vec4<f32>(1.0, 0.0, 0.0, -head.x), vec4<f32>(0.0, 0.0, 1.0, -head.z), vec4<f32>(0.0, -1.0, 0.0, head.y), vec4<f32>(1.0 / tn, 1.0 / tn, 0.0, 0.0), vec4<f32>(ls_lamp_interval(reach), 1.0, 2.0 * tn / LS_TILE_PX));
 }
 
 /// The six planes (world, inside >= 0) of tile `t`'s frustum, into redraw slot `r`.
@@ -562,9 +568,17 @@ fn ls_select() {
         for (var t = 0u; t < L; t = t + 1u) {
             let st = ls_state[t];
             if (st.w == 1u && kept[t] == 0u && all(st.xyz == ls_frame.sel[s].xyz)) {
-                tile[s] = t;
-                kept[t] = 1u;
-                break;
+                // The table's z flag only says whether the map was selected
+                // last frame. An idle tile can still hold valid depth.
+                let interval = ls_table[5u + t * 5u].xy;
+                if (tile[s] == LS_NONE && all(interval == ls_lamp_interval(reach[s]))) {
+                    tile[s] = t;
+                    kept[t] = 1u;
+                } else {
+                    // Retire mismatched and duplicate keys even if the draw
+                    // budget cannot refresh this head until a later frame.
+                    ls_state[t].w = 0u;
+                }
             }
         }
     }
