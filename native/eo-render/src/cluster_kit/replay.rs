@@ -259,6 +259,64 @@ pub(super) fn cook_near(
     Ok(mesh)
 }
 
+// An exact tail can leave enough room for every leaf but not all
+// optional group cuts. On worker overflow only, promote the same leaves
+// to roots. Keep fine offsets and moving source faces at full precision.
+pub(super) fn fit_wide_kit(mesh: &mut Cooked) -> Option<CookCheck> {
+    let (nodes, _) = capacity(true);
+    let slots = mesh.camera_slots();
+    let check = if mesh.clusters.len() > nodes {
+        CookCheck::budget("fitted_leaf_nodes", mesh.clusters.len(), nodes)
+    } else if slots > CAMERA_SLOTS {
+        CookCheck::budget("fitted_leaf_slots", slots, CAMERA_SLOTS)
+    } else {
+        return None;
+    };
+    if !mesh.shared || !mesh.clusters.iter().any(|c| c.children != 0) {
+        return None;
+    }
+    let mut roots = Vec::new();
+    let mut pinned = Vec::new();
+    let mut fine_words = vec![0; mesh.pages.len()];
+    for &leaf in mesh.clusters.iter().filter(|c| c.children == 0) {
+        let src = if leaf.parent == 0 {
+            &mesh.coarse_indices
+        } else {
+            let group = mesh.clusters.get(leaf.parent as usize - 1)?;
+            mesh.pages.get(group.page as usize)?
+        };
+        let len = if leaf.page == MISSING {
+            leaf.coarse_count / 3
+        } else {
+            // shared::pack lays out the exact face offsets first in
+            // each page. Only the group packets after them are retired.
+            let end = leaf.fine_first.checked_add(leaf.fine_count / 3)? as usize;
+            let words = fine_words.get_mut(leaf.page as usize)?;
+            *words = (*words).max(end);
+            leaf.coarse_count
+        } as usize;
+        if pinned.len() + len > WORDS || roots.len() == nodes {
+            return None;
+        }
+        let start = leaf.coarse_first as usize;
+        roots.push(Cluster { parent: 0, coarse_first: pinned.len() as u32, ..leaf });
+        pinned.extend_from_slice(src.get(start..start + len)?);
+    }
+    let pages = fine_words.iter().rposition(|&n| n != 0)? + 1;
+    if fine_words[..pages].contains(&0)
+        || !crate::cluster_geometry::hierarchy::valid(&roots, pinned.len(), &mesh.pages, true)
+    {
+        return None;
+    }
+    mesh.clusters = roots;
+    mesh.coarse_indices = pinned;
+    mesh.pages.truncate(pages);
+    for (page, words) in mesh.pages.iter_mut().zip(fine_words) {
+        page.truncate(words);
+    }
+    Some(check)
+}
+
 #[derive(Default)]
 pub(crate) struct Upload {
     pub(super) candidates: Vec<Candidate>,
@@ -515,7 +573,9 @@ impl Catalog {
             "paged"
         };
         let replay_reason = (path == "exact_replay").then_some(match check.reason {
-            "cooked_paged" | "cooked_exact" => "candidate_no_longer_retained",
+            "cooked_paged" | "cooked_exact" | "fitted_leaf_slots" | "fitted_leaf_nodes" => {
+                "candidate_no_longer_retained"
+            }
             reason => reason,
         });
         Some(serde_json::json!({
@@ -1483,6 +1543,127 @@ mod tests {
             expected
         );
         assert_eq!((a.vbytes, a.ibytes), original);
+    }
+
+    fn wide_door() -> (PackBuilding, Vec<Vertex>, Vec<u32>) {
+        let mut v = Vec::new();
+        let mut indices = Vec::new();
+        for y in 0..=32 {
+            for x in 0..=64 {
+                let i = y * 65 + x;
+                v.push(Vertex {
+                    pos: [x as f32 * 0.05, y as f32 * 0.05, -3.],
+                    normal: i + 1,
+                    color: 2 << 24,
+                });
+                if x < 64 && y < 32 {
+                    indices.extend([i, i + 1, i + 66, i, i + 66, i + 65]);
+                }
+            }
+        }
+        assert_eq!(indices.len(), WORDS / 4);
+        let door = v.len() as u32;
+        v.extend(vertices().into_iter().take(3));
+        indices.extend([door, door + 1, door + 2].repeat((CAMERA_WORDS - indices.len()) / 3));
+        let b = PackBuilding {
+            min: [-2., -1., -4.],
+            max: [4., 2., -2.],
+            vertex_count: v.len() as u32,
+            index_count: CAMERA_WORDS as u32,
+            door_first: door,
+            door_count: 3,
+            ..Default::default()
+        };
+        (b, v, indices)
+    }
+
+    #[test]
+    fn camera_kit_rejects_split_palette_overflow_before_packing_corners() {
+        use crate::cluster_geometry::Storage;
+        let (mut b, mut v, mut indices) = wide_door();
+        b.door_count = 0;
+        let next = v.len() as u32;
+        v.extend(vertices().into_iter().skip(3).take(3));
+        b.vertex_count = v.len() as u32;
+        // The exact sort can place all 4,096 A faces together. The
+        // worker must store 4,095 A + 1 B in the fixed prefix and
+        // 1 A + 28,671 B in the tail, costing two more raster slots.
+        let boundary = WORDS / 4;
+        let face = [next, next + 1, next + 2];
+        indices[boundary - 3..boundary].copy_from_slice(&face);
+        for tri in indices[boundary + 3..].chunks_exact_mut(3) {
+            tri.copy_from_slice(&face);
+        }
+        let exact = Source::near(&b, 40, &v, &indices).unwrap().candidate(0);
+        assert_eq!(exact.mesh.camera_slots(), CAMERA_SLOTS);
+        let config = KitConfig { camera: true, storage: Storage::Shared, cache_dir: None };
+        let mut mesh = cook_near(&b, &v, &indices, 40, &config).unwrap();
+        fit_wide_kit(&mut mesh);
+        let failure = capacity_failure(&mesh, true, true).unwrap();
+        assert_eq!(failure.reason, "raster_slots");
+        assert_eq!(failure.observed as usize, CAMERA_SLOTS + 2);
+        assert_eq!(failure.limit as usize, CAMERA_SLOTS);
+        // A malformed worker result over the node budget must also fail
+        // even when no material change would require a second block.
+        let leaf = mesh.clusters[0];
+        mesh.clusters.resize(capacity(true).0 + 1, leaf);
+        assert_eq!(capacity_failure(&mesh, true, true).unwrap().reason, "nodes");
+    }
+
+    #[test]
+    fn camera_kit_wide_page_fit_preserves_all_leaf_faces_and_live_door() {
+        use crate::cluster_geometry::{Storage, hierarchy, shared};
+        let (b, v, indices) = wide_door();
+        let tail = (WORDS / 4) as u32;
+        let dir = std::env::temp_dir().join(format!(
+            "eo-wide-kit-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let config = KitConfig { camera: true, storage: Storage::Shared, cache_dir: Some(dir.clone()) };
+        let mut mesh = cook_near(&b, &v, &indices, 40, &config).unwrap();
+        let mut warm = cook_near(&b, &v, &indices, 40, &config).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!mesh.cache_hit && warm.cache_hit);
+        assert!(!mesh.extra_vertices.is_empty());
+        assert!(mesh.camera_slots() > CAMERA_SLOTS);
+        let before: Vec<_> = mesh.clusters.iter().filter(|c| c.children == 0)
+            .map(|c| {
+                let words = if c.parent == 0 {
+                    &mesh.coarse_indices
+                } else {
+                    &mesh.pages[mesh.clusters[c.parent as usize - 1].page as usize]
+                };
+                let start = c.coarse_first as usize;
+                let len = if c.page == MISSING { c.coarse_count / 3 } else { c.coarse_count };
+                (shared::faces(&mesh, c).to_vec(), words[start..start + len as usize].to_vec())
+            }).collect();
+        assert!(fit_wide_kit(&mut mesh).is_some());
+        assert!(fit_wide_kit(&mut warm).is_some());
+        assert_eq!(mesh.coarse_indices, warm.coarse_indices);
+        assert_eq!(mesh.pages, warm.pages);
+        assert!(capacity_failure(&mesh, true, true).is_none());
+        assert_eq!(mesh.camera_slots(), CAMERA_SLOTS);
+        assert!(!mesh.pages.is_empty());
+        assert!(hierarchy::valid(&mesh.clusters, mesh.coarse_indices.len(), &mesh.pages, true));
+        assert!(mesh.coarse_indices.len() <= WORDS);
+        assert!(palette_materials(&mesh, &v, &indices, 40).unwrap().iter().all(|&m| m == 42));
+        assert_eq!(mesh.clusters.len(), before.len());
+        let mut seen = Vec::new();
+        for (leaf, (original, coarse)) in mesh.clusters.iter().zip(before) {
+            assert_eq!(leaf.parent, 0);
+            let start = leaf.coarse_first as usize;
+            assert_eq!(mesh.coarse_indices[start..start + coarse.len()], coarse);
+            let offsets = shared::faces(&mesh, leaf);
+            assert_eq!(offsets, original);
+            if offsets.iter().any(|&offset| offset >= tail) {
+                assert_eq!(leaf.page, MISSING);
+                assert_eq!((leaf.min, leaf.max), (b.min, b.max));
+            }
+            seen.extend_from_slice(offsets);
+        }
+        seen.sort_unstable();
+        assert_eq!(seen, (0..CAMERA_WORDS as u32).step_by(3).collect::<Vec<_>>());
+        assert!(fit_wide_kit(&mut mesh).is_none());
     }
 
     #[test]

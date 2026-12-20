@@ -55,6 +55,30 @@ impl CookCheck {
     }
 }
 
+// Reject before appending corners to the tile. Even a leaf-only cut
+// can need more raster blocks than an exact replay when the two halves
+// split the same material at different face offsets.
+fn capacity_failure(mesh: &Cooked, virtual_geometry: bool, camera: bool) -> Option<CookCheck> {
+    let (nodes, pages) = capacity(virtual_geometry);
+    for (reason, observed, limit) in [
+        ("nodes", mesh.clusters.len(), nodes),
+        ("pinned_words", mesh.coarse_indices.len(), WORDS),
+        ("pages", mesh.pages.len(), pages),
+        ("extra_vertices", mesh.extra_vertices.len(), 2048),
+    ] {
+        if observed > limit {
+            return Some(CookCheck::budget(reason, observed, limit));
+        }
+    }
+    if camera {
+        let slots = mesh.camera_slots();
+        if slots > CAMERA_SLOTS {
+            return Some(CookCheck::budget("raster_slots", slots, CAMERA_SLOTS));
+        }
+    }
+    None
+}
+
 pub(crate) struct Candidate {
     pub(super) object: u32,
     pub(super) kind: ObjectKind,
@@ -173,7 +197,7 @@ fn prepare_filtered(
             let i = indices
                 .get(b.index_start as usize..)?
                 .get(..size.0 as usize)?;
-            let mesh = if camera {
+            let mut mesh = if camera {
                 match replay::cook_near(b, v, i, palette_base, config) {
                     Ok(mesh) => mesh,
                     Err(check) => {
@@ -185,18 +209,15 @@ fn prepare_filtered(
                 let parent = GpuObject::new(ObjectKind::Kit, b.min, b.max, 0, size.0, 0);
                 cook_kit_cached(v, i, parent, config).ok()?
             };
-            let (nodes, pages) =
-                capacity(config.storage != crate::cluster_geometry::Storage::Indices);
-            for (reason, observed, limit) in [
-                ("nodes", mesh.clusters.len(), nodes),
-                ("pinned_words", mesh.coarse_indices.len(), WORDS),
-                ("pages", mesh.pages.len(), pages),
-                ("extra_vertices", mesh.extra_vertices.len(), 2048),
-            ] {
-                if observed > limit {
-                    record(CookCheck::budget(reason, observed, limit));
-                    return None;
-                }
+            let fitted = if camera && i.len() > WORDS {
+                replay::fit_wide_kit(&mut mesh)
+            } else {
+                None
+            };
+            let virtual_geometry = config.storage != crate::cluster_geometry::Storage::Indices;
+            if let Some(failure) = capacity_failure(&mesh, virtual_geometry, camera) {
+                record(failure);
+                return None;
             }
             if mesh.object_ids != [0] || mesh.clusters.is_empty()
                 || mesh.clusters.iter().any(|c| c.coarse_count == 0)
@@ -209,11 +230,11 @@ fn prepare_filtered(
                     record(CookCheck::new("mixed_palette"));
                     return None;
                 };
-                record(CookCheck::new(if mesh.pages.is_empty() {
+                record(fitted.unwrap_or_else(|| CookCheck::new(if mesh.pages.is_empty() {
                     "cooked_exact"
                 } else {
                     "cooked_paged"
-                }));
+                })));
                 materials
             } else {
                 Vec::new()
