@@ -1024,6 +1024,9 @@ mod tests {
             slots: Box::default(),
         };
         roster["active"][1]["pages"] = json!(0);
+        roster["active"][1]["kit_cook"] = json!({
+            "path":"exact_replay", "worker_result":"raster_slots", "observed":269, "limit":256
+        });
         let no_serial = sample.measure_with_keys(
             Some(bytemuck::cast_slice(&keys)), Some(&roster), std::slice::from_ref(&bank),
         ).unwrap();
@@ -1035,6 +1038,7 @@ mod tests {
         ).unwrap();
         let source = &replay["by_object"][0]["cluster_source"];
         assert_eq!(source["pages"], 0);
+        assert_eq!(source["kit_cook"], roster["active"][1]["kit_cook"]);
         assert_eq!(source["selection"]["exact_replay_pixels"], 2);
         assert_eq!(source["selection"]["fine_page_pixels"], 0);
         assert_eq!(source["selection"]["page_table_source"], "cpu_mirror");

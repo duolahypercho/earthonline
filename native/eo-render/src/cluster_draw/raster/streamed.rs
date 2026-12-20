@@ -13,7 +13,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-const PER_BANK: usize = crate::cluster_draw::kit::CAMERA_WORDS / (3 * 128);
+const PER_BANK: usize = crate::cluster_draw::kit::CAMERA_SLOTS;
 pub(super) const MAX_SLOTS: usize = BANKS * PER_BANK;
 
 pub(in crate::cluster_draw) struct Streamed {
@@ -60,7 +60,13 @@ impl Streamed {
                 .materials
                 .iter()
                 .all(|&m| self.opaque.get(m as usize) == Some(&true))
-            && mesh.clusters.iter().map(blocks).sum::<usize>() <= PER_BANK
+            && mesh.camera_slots() <= PER_BANK
+    }
+}
+
+impl crate::cluster_geometry::Cooked {
+    pub(in crate::cluster_draw) fn camera_slots(&self) -> usize {
+        self.clusters.iter().map(blocks).sum()
     }
 }
 

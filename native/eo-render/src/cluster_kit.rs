@@ -23,6 +23,7 @@ pub(super) const WORDS: usize = CLUSTERS * CLUSTER_TRIANGLES * 3;
 // Two 128-face visibility slots per exact node. The immutable pinned
 // buffer stays at WORDS. Only the camera's expanded index tails can grow.
 pub(super) const CAMERA_WORDS: usize = 2 * WORDS;
+pub(super) const CAMERA_SLOTS: usize = CAMERA_WORDS / (3 * 128);
 pub(super) const PAGES: usize = CLUSTERS.div_ceil(PAGE_INDICES / (3 * CLUSTER_TRIANGLES));
 // At most one group per four leaves and one per pair of groups.
 // Each group can require at most one new page. Physical slots stay fixed.
@@ -33,6 +34,26 @@ pub(super) fn capacity(virtual_geometry: bool) -> (usize, usize) {
 }
 const PER_TILE: usize = 4;
 const OFFERS: usize = BANKS * 4;
+const MIN_COOK: usize = CLUSTER_TRIANGLES * 3 * 2;
+
+// Attached to the resident source recipe, never to a reusable bank or
+// cached mesh. The observed value and limit apply only to capacity checks.
+#[derive(Clone, Copy, Debug)]
+struct CookCheck {
+    reason: &'static str,
+    observed: u32,
+    limit: u32,
+}
+
+impl CookCheck {
+    fn new(reason: &'static str) -> Self {
+        Self { reason, observed: 0, limit: 0 }
+    }
+
+    fn budget(reason: &'static str, observed: usize, limit: usize) -> Self {
+        Self { reason, observed: observed as u32, limit: limit as u32 }
+    }
+}
 
 pub(crate) struct Candidate {
     pub(super) object: u32,
@@ -84,7 +105,7 @@ pub(crate) fn prepare_pack(
     view: Option<&crate::view_detail::ViewCone>,
     palette_base: u32,
 ) -> Vec<Candidate> {
-    prepare_filtered(a, config, view, palette_base, |_, _| true)
+    prepare_filtered(a, config, view, palette_base, |_| true, None)
 }
 
 fn prepare_filtered(
@@ -92,7 +113,8 @@ fn prepare_filtered(
     config: &KitConfig,
     view: Option<&crate::view_detail::ViewCone>,
     palette_base: u32,
-    eligible: impl Fn(u32, u32) -> bool,
+    eligible: impl Fn(u32) -> bool,
+    mut sources: Option<&mut [(u32, replay::Source)]>,
 ) -> Vec<Candidate> {
     if a.pack.rung != RUNG_NEAR {
         return Vec::new();
@@ -114,8 +136,9 @@ fn prepare_filtered(
             .saturating_sub(b.tier_a_index_count)
             .saturating_sub(glass);
         if (camera || b.door_count == 0)
-            && eligible(b.building, object)
-            && (CLUSTER_TRIANGLES * 3 * 2..=limit).contains(&(count as usize))
+            && eligible(b.building)
+            && sources.as_deref().is_none_or(|s| s.binary_search_by_key(&object, |(id, _)| *id).is_ok())
+            && (MIN_COOK..=limit).contains(&(count as usize))
         {
             let key = (
                 priority(view, b.min.into(), b.max.into()),
@@ -137,6 +160,13 @@ fn prepare_filtered(
         .into_iter()
         .filter_map(|(_, size, object, bi)| {
             let b = &a.pack.buildings[bi];
+            let mut record = |check| {
+                if let Some(s) = sources.as_deref_mut()
+                    && let Ok(at) = s.binary_search_by_key(&object, |(id, _)| *id)
+                {
+                    s[at].1.check = check;
+                }
+            };
             let v = vertices
                 .get(b.vertex_start as usize..)?
                 .get(..b.vertex_count as usize)?;
@@ -144,25 +174,47 @@ fn prepare_filtered(
                 .get(b.index_start as usize..)?
                 .get(..size.0 as usize)?;
             let mesh = if camera {
-                replay::cook_near(b, v, i, palette_base, config)?
+                match replay::cook_near(b, v, i, palette_base, config) {
+                    Ok(mesh) => mesh,
+                    Err(check) => {
+                        record(check);
+                        return None;
+                    }
+                }
             } else {
                 let parent = GpuObject::new(ObjectKind::Kit, b.min, b.max, 0, size.0, 0);
                 cook_kit_cached(v, i, parent, config).ok()?
             };
             let (nodes, pages) =
                 capacity(config.storage != crate::cluster_geometry::Storage::Indices);
-            if mesh.object_ids != [0]
-                || mesh.clusters.is_empty()
-                || mesh.clusters.len() > nodes
-                || mesh.coarse_indices.len() > WORDS
-                || mesh.pages.len() > pages
-                || mesh.extra_vertices.len() > 2048
+            for (reason, observed, limit) in [
+                ("nodes", mesh.clusters.len(), nodes),
+                ("pinned_words", mesh.coarse_indices.len(), WORDS),
+                ("pages", mesh.pages.len(), pages),
+                ("extra_vertices", mesh.extra_vertices.len(), 2048),
+            ] {
+                if observed > limit {
+                    record(CookCheck::budget(reason, observed, limit));
+                    return None;
+                }
+            }
+            if mesh.object_ids != [0] || mesh.clusters.is_empty()
                 || mesh.clusters.iter().any(|c| c.coarse_count == 0)
             {
+                record(CookCheck::new("invalid_cut"));
                 return None;
             }
             let materials = if config.camera {
-                palette_materials(&mesh, v, i, palette_base)?
+                let Some(materials) = palette_materials(&mesh, v, i, palette_base) else {
+                    record(CookCheck::new("mixed_palette"));
+                    return None;
+                };
+                record(CookCheck::new(if mesh.pages.is_empty() {
+                    "cooked_exact"
+                } else {
+                    "cooked_paged"
+                }));
+                materials
             } else {
                 Vec::new()
             };
@@ -575,6 +627,7 @@ impl ClusterDraw {
             Some(json!({
                 "bank": bank, "source": format!("{:?}", parent.kind), "tile": tile, "object": id, "first_serial": r.born[bank],
                 "clusters": mesh.clusters.len(), "pages": mesh.pages.len(), "cache": mesh.cache_id,
+                "kit_cook": r.catalog.kit_cook(id, *tile, parent),
             }))
         }).collect();
         json!({
@@ -632,6 +685,10 @@ impl ClusterDraw {
                                 .map(Cluster::original_count).sum::<u32>() > limit
                     })
             {
+                if c.object < count && c.kind == ObjectKind::Kit {
+                    let limit = self.arena.as_ref().map_or(WORDS as u32, |a| a.kit_stride());
+                    r.catalog.rejected(base + c.object, tile, first, &c, limit);
+                }
                 continue;
             }
             let id = base + c.object;

@@ -176,7 +176,7 @@ fn origin(
         "path":"camera_bank","bank":bank,"first_serial":a["first_serial"],
         "roster_owner":a["tile"],"cache":a["cache"],
         "clusters":n, "pages":a["pages"], "capture_serial":r["capture_serial"],
-        "selection":cut
+        "kit_cook":a["kit_cook"], "selection":cut
     }))
 }
 

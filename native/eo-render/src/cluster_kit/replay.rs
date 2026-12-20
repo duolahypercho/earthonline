@@ -18,6 +18,7 @@ struct Block {
 }
 
 pub(super) struct Source {
+    pub(super) check: CookCheck,
     kind: ObjectKind,
     min: Vec3,
     max: Vec3,
@@ -136,6 +137,7 @@ impl Source {
             return None;
         }
         Some(Self {
+            check: CookCheck::new("not_near"),
             kind,
             min,
             max,
@@ -220,8 +222,8 @@ pub(super) fn cook_near(
     indices: &[u32],
     palette: u32,
     config: &KitConfig,
-) -> Option<Cooked> {
-    let door = door(b)?;
+) -> Result<Cooked, CookCheck> {
+    let door = door(b).ok_or(CookCheck::new("door_bounds"))?;
     let mut n = indices.len();
     if n > WORDS {
         // A replay tail needs one pinned word per face. Leave headroom
@@ -234,9 +236,13 @@ pub(super) fn cook_near(
         n = first - first % 3;
     }
     let parent = GpuObject::new(ObjectKind::Kit, b.min, b.max, 0, n as u32, 0);
-    let mut mesh = cook_kit_cached(vertices, &indices[..n], parent, config).ok()?;
+    if n < 12 {
+        return Err(CookCheck::budget("short_fixed_prefix", n, 12));
+    }
+    let mut mesh = cook_kit_cached(vertices, &indices[..n], parent, config)
+        .map_err(|_| CookCheck::new("cook_error"))?;
     if mesh.object_ids != [0] || !mesh.shared {
-        return None;
+        return Err(CookCheck::new("invalid_prefix"));
     }
     if n < indices.len() {
         Source::ordered(
@@ -246,10 +252,11 @@ pub(super) fn cook_near(
             &indices[n..],
             door,
             Box::default(),
-        )?
+        )
+        .ok_or(CookCheck::new("exact_tail"))?
         .append(&mut mesh, n as u32);
     }
-    Some(mesh)
+    Ok(mesh)
 }
 
 #[derive(Default)]
@@ -289,16 +296,13 @@ impl Upload {
                 })
             });
             // Reserve the worker's four cooks for validated sources.
-            upload.candidates = prepare_filtered(a, config, view, set.palette_base, |_, object| {
-                upload
-                    .sources
-                    .binary_search_by_key(&object, |(id, _)| *id)
-                    .is_ok()
-            });
+            upload.candidates = prepare_filtered(
+                a, config, view, set.palette_base, |_| true, Some(&mut upload.sources),
+            );
             upload.check_palette(set.palette_base, set.palette.len());
         } else {
             upload.candidates =
-                prepare_filtered(a, config, view, set.palette_base, |b, _| eligible(b));
+                prepare_filtered(a, config, view, set.palette_base, eligible, None);
         }
         if config.storage != crate::cluster_geometry::Storage::Packets {
             pack_corners(a, &mut upload.candidates);
@@ -315,11 +319,14 @@ impl Upload {
         };
         self.sources.retain(|(_, source)| source.opaque(inside));
         self.candidates.retain(|c| {
-            c.materials.iter().copied().all(inside)
-                && self
-                    .sources
-                    .binary_search_by_key(&c.object, |(id, _)| *id)
-                    .is_ok()
+            let Ok(at) = self.sources.binary_search_by_key(&c.object, |(id, _)| *id) else {
+                return false;
+            };
+            if !c.materials.iter().copied().all(inside) {
+                self.sources[at].1.check = CookCheck::new("outside_palette");
+                return false;
+            }
+            true
         });
     }
 
@@ -352,12 +359,19 @@ impl Upload {
                 && let Some(i) = indices
                     .get(b.index_start as usize..)
                     .and_then(|i| i.get(..count as usize))
-                && let Some(source) = (if a.pack.rung == RUNG_NEAR {
+                && let Some(mut source) = (if a.pack.rung == RUNG_NEAR {
                     Source::near(b, palette, v, i)
                 } else {
                     Source::read(ObjectKind::Kit, palette, v, i)
                 })
             {
+                if a.pack.rung == RUNG_NEAR {
+                    source.check = if (count as usize) < MIN_COOK {
+                        CookCheck::budget("below_minimum", count as usize, MIN_COOK)
+                    } else {
+                        CookCheck::new("outside_worker_shortlist")
+                    };
+                }
                 result.push((object, source));
             }
             object +=
@@ -392,6 +406,11 @@ impl Upload {
         }
         a.nv = self.original_nv;
         a.vbytes.truncate(a.nv as usize * size_of::<Vertex>());
+        for c in &self.candidates {
+            if let Ok(at) = self.sources.binary_search_by_key(&c.object, |(id, _)| *id) {
+                self.sources[at].1.check = CookCheck::new("corner_allocation_failed");
+            }
+        }
         self.candidates.clear();
         true
     }
@@ -459,6 +478,54 @@ pub(super) struct Catalog {
 }
 
 impl Catalog {
+    pub(super) fn rejected(&mut self, id: u32, owner: u32, first: u64, c: &Candidate, stride: u32) {
+        if let Some(r) = self.resident.get_mut(&id)
+            && r.owner == owner && r.first_serial == first
+            && let Some(source) = r.source.as_mut()
+        {
+            let slots = c.mesh.camera_slots();
+            let count = c.mesh.clusters.iter().filter(|n| n.parent == 0)
+                .map(Cluster::original_count).sum::<u32>();
+            source.check = if slots > CAMERA_SLOTS {
+                CookCheck::budget("raster_slots", slots, CAMERA_SLOTS)
+            } else {
+                if count > stride {
+                    CookCheck::budget("arena_stride", count as usize, stride as usize)
+                } else {
+                    CookCheck::new("raster_material")
+                }
+            };
+        }
+    }
+
+    // This describes the worker result separately from the current cut.
+    // A paged candidate can leave the shortlist before its first draw.
+    pub(super) fn kit_cook(&self, id: u32, owner: u32, c: &Candidate) -> Option<serde_json::Value> {
+        let r = self.resident.get(&id)?;
+        let source = r.source.as_ref()?;
+        if r.owner != owner || source.kind != ObjectKind::Kit || c.kind != ObjectKind::Kit {
+            return None;
+        }
+        let check = source.check;
+        let path = if c.vertex_count == 0 && c.mesh.pages.is_empty() {
+            "exact_replay"
+        } else if c.mesh.pages.is_empty() {
+            "pinned_exact"
+        } else {
+            "paged"
+        };
+        let replay_reason = (path == "exact_replay").then_some(match check.reason {
+            "cooked_paged" | "cooked_exact" => "candidate_no_longer_retained",
+            reason => reason,
+        });
+        Some(serde_json::json!({
+            "path": path, "worker_result": check.reason, "replay_reason": replay_reason,
+            "observed": (check.limit != 0).then_some(check.observed),
+            "limit": (check.limit != 0).then_some(check.limit),
+            "active_slots": c.mesh.camera_slots(), "slot_capacity": CAMERA_SLOTS,
+        }))
+    }
+
     fn saved_bytes(&self) -> usize {
         self.saved.capacity() * size_of::<SavedKit>()
             + self.saved.iter().map(|item| item.bytes).sum::<usize>()
@@ -922,6 +989,44 @@ mod tests {
     }
 
     #[test]
+    fn camera_kit_cook_reason_tracks_slot_pressure_and_retires_with_owner() {
+        let (source, mut candidate) = paged_kit();
+        let exact = source.candidate(42);
+        let mut catalog = Catalog::default();
+        catalog.register(42, 7, 10, Some(source));
+        let mesh = Arc::get_mut(&mut candidate.mesh).unwrap();
+        // The four paged faces need one slot. Each 255-face exact run
+        // needs two. Together these fit the node and face limits but
+        // require one raster slot more than a camera bank contains.
+        for _ in 0..CAMERA_SLOTS / 2 {
+            mesh.clusters.push(Cluster {
+                coarse_first: mesh.coarse_indices.len() as u32,
+                coarse_count: 255 * 3,
+                page: MISSING,
+                ..Cluster::zeroed()
+            });
+            let start = 12 + 3 * (mesh.coarse_indices.len() as u32 - 3);
+            mesh.coarse_indices.extend((start..start + 255 * 3).step_by(3));
+        }
+        assert!(mesh.clusters.len() <= capacity(true).0);
+        assert!(mesh.coarse_indices.len() <= WORDS);
+        assert_eq!(mesh.camera_slots(), CAMERA_SLOTS + 1);
+        catalog.rejected(42, 7, 10, &candidate, CAMERA_WORDS as u32);
+        let report = catalog.kit_cook(42, 7, &exact).unwrap();
+        assert_eq!(report["path"], "exact_replay");
+        assert_eq!(report["worker_result"], "raster_slots");
+        assert_eq!(report["observed"], CAMERA_SLOTS + 1);
+        assert_eq!(report["limit"], CAMERA_SLOTS);
+        assert_eq!(report["active_slots"], 1);
+        assert!(catalog.kit_cook(42, 8, &exact).is_none());
+        catalog.remove_range(42..43);
+        assert!(catalog.kit_cook(42, 7, &exact).is_none());
+        catalog.register(42, 7, 12, Some(paged_kit().0));
+        catalog.rejected(42, 7, 10, &candidate, CAMERA_WORDS as u32);
+        assert_ne!(catalog.kit_cook(42, 7, &exact).unwrap()["worker_result"], "raster_slots");
+    }
+
+    #[test]
     fn camera_replay_kit_return_restores_pages_after_a_full_turn_and_park() {
         let mut r = turn_away();
         r.retire_camera();
@@ -1340,6 +1445,8 @@ mod tests {
             [33, 36]
         );
         assert_eq!(upload.candidates.len(), 1);
+        assert_eq!(upload.sources[0].1.check.reason, "cooked_paged");
+        assert_eq!(upload.sources[1].1.check.reason, "below_minimum");
         let c = &upload.candidates[0];
         assert_eq!(c.object, 33);
         assert!(c.materials.iter().all(|&m| m == 42));
@@ -1369,6 +1476,8 @@ mod tests {
         assert_eq!(indices[at..at + 9], tail);
         assert_eq!(indices[at + 9..at + 15], glass.repeat(2));
         assert!(upload.discard_corners(&mut a));
+        assert_eq!(upload.sources[0].1.check.reason, "corner_allocation_failed");
+        assert_eq!(upload.sources[1].1.check.reason, "below_minimum");
         assert_eq!(
             upload.sources[0].1.candidate(33).mesh.coarse_indices,
             expected
