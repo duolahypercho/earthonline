@@ -42,12 +42,6 @@ const AG_FAM_OPAQUE: bool = true;
 // bit r: role r (`AG_ROLE_*`)
 const AG_FAM_ROLES: u32 = 0xffffu;
 
-// The split opaque receiver uses the exact layers of its indirect range.
-const AG_RCV_ATLAS: bool = true;
-const AG_RCV_OPTICS: bool = true;
-const AG_RCV_COVER: bool = true;
-const AG_RCV_SINGLE_WHEEL: bool = false;
-
 fn ag_fam_role(r: u32) -> bool {
     return (AG_FAM_ROLES & (1u << r)) != 0u;
 }
@@ -1064,7 +1058,7 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
     if ((m.flags & AG_M_PAINT) != 0u) {
         s.albedo = ag_unpack_srgb(a.color);
     }
-    let coupe = AG_RCV_ATLAS && ag_pipe_cars() && m.layer == -2;
+    let coupe = ag_pipe_cars() && m.layer == -2;
     if (coupe || (ag_pipe_people() && (m.flags & AG_M_ATLAS) != 0u)) {
         var alb: vec4f;
         var orm: vec4f;
@@ -1210,7 +1204,7 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
                 }
             }
         }
-        if (AG_RCV_OPTICS && (m.layer == -3 || m.layer == -4)) {
+        if (m.layer == -3 || m.layer == -4) {
             em = ag_coupe_optic(&s, lamp, m.layer == -4, in.uv, abs(duvx)+abs(duvy), em);
             if ((ag.misc.z & 2048u) != 0u) {
                 // The projector is more directional than a diffusing guide.
@@ -1825,11 +1819,11 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     let ag_role = (g.m.flags >> AG_ROLE_SHIFT) & 15u;
     let ag_is_car = !rail && ag_pipe_cars() && ag_models[rail_agent.model].model_class == AG_VEHICLE;
     // Layer -2 is the private coupe atlas. Other cars keep their normal finish.
-    lk_coupe_finish = AG_RCV_ATLAS && ag_is_car && g.m.layer == -2 && (ag.misc.z & 512u) != 0u;
+    lk_coupe_finish = ag_is_car && g.m.layer == -2 && (ag.misc.z & 512u) != 0u;
     // Note: `M_ROLE_SHIFT` is only populated when `--car-materials` is enabled, whereas
     // `vehicles.rs` sets `F_GLASS` unconditionally on `VehicleGlass` and `VehicleGlassTint` alone.
-    lk_coupe_lacquer = AG_RCV_ATLAS && ag_is_car && g.m.layer == -2 && (g.m.flags & AG_M_PAINT) != 0u && (ag.misc.z & 1024u) != 0u;
-    let coupe_cover = AG_RCV_COVER && ag_is_car && g.m.layer == -5 && (ag.misc.z & 2048u) != 0u;
+    lk_coupe_lacquer = ag_is_car && g.m.layer == -2 && (g.m.flags & AG_M_PAINT) != 0u && (ag.misc.z & 1024u) != 0u;
+    let coupe_cover = ag_is_car && g.m.layer == -5 && (ag.misc.z & 2048u) != 0u;
     let ag_is_window = ag_is_car && !coupe_cover && ag_fam_glass(g.m.flags) && (ag_role == 0u || ag_role == AG_ROLE_GLASS || ag_role == AG_ROLE_GLASS_TINT);
     let ag_is_lamp = AG_FAM_LAMP && (g.m.flags & (AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE)) != 0u;
     if (SF_CINEMATIC && AG_FAM_PAINT && ag_pipe_cars() && (g.m.flags & AG_M_PAINT) != 0u && sky_on(skyu.flags.x, SKY_CINEMATIC)) {
@@ -3050,7 +3044,7 @@ fn ag_wheel_finish(g: ptr<function, AgSurf>, a: AgAgent, local: vec3f, pivot: ve
     var k = AgCar(role, false, vec3f(0.), 0u, 0., vec4f(0.), 1.);
 // sf:end
     let mat = ag_selected;
-    let atlas = AG_RCV_ATLAS && mat.layer == -2;
+    let atlas = mat.layer == -2;
     let angle = select(0., a.steer, front);
     let axis = vec3f(cos(angle), 0., -sin(angle));
     let side = select(-1., 1., pivot.x > 0.);
@@ -3380,7 +3374,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
     }
     (*g).s.ao = (*g).s.ao * clamp(occ, 0.0, 1.0);
     if (AG_FAM_LAMP && lamp != 0u) {
-        if (AG_RCV_OPTICS && (base.layer == -3 || base.layer == -4)) {
+        if (base.layer == -3 || base.layer == -4) {
             return k; // smooth diffusers already filtered in ag_surface
         }
         // Lamps (lit as ag_lamp lights them): LED colours, the LEDs' structure.
@@ -3446,7 +3440,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         let rgb = ag_unpack_srgb(a.color);
         let pigment = min(rgb * (0.85 / max(0.85, max(rgb.r, max(rgb.g, rgb.b)))) + 0.003, vec3f(0.86));
         let face = saturate(dot((*g).s.n, (*g).v));
-        let coverage = select(0., clamp((*g).s.metal - 0.46, -0.20, 0.20), AG_RCV_ATLAS && base.layer == -2);
+        let coverage = select(0., clamp((*g).s.metal - 0.46, -0.20, 0.20), base.layer == -2);
         var metal = select(base.params.y, 0.46, body_vinyl);
         var rough = select(base.params.x, 0.39, body_vinyl);
         // Workshop glTF: carry the sampled binder and flake coverage
@@ -3469,7 +3463,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         // Panel joints and recessed handles share the coupe's atlas.
         // Its bare channels peak at 46/255 and its two pigment plates
         // start near 158/255. Keep the neutral recesses and mip transitions.
-        if (AG_RCV_ATLAS && base.layer == -2) {
+        if (base.layer == -2) {
             let plate = (*g).s.albedo;
             let value = max(plate.r, max(plate.g, plate.b));
             painted_fraction = smoothstep(0.028, 0.32, value);
@@ -3631,26 +3625,21 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
     // The same surface, lighting, and shadow paths serve all vehicle types.
     // Filter object-space detail away once the pattern is below a pixel.
     let amount = base.rough_flatten;
-    let mapped = AG_RCV_ATLAS && base.layer == -2;
+    let mapped = base.layer == -2;
     if (mapped && (family == 4. || family == 5. || family == 9.)) {
         // Mapped pieces carry a relative tint. Retain holes, wear and recesses.
         (*g).s.albedo = saturate((*g).s.albedo * base.base.rgb);
         (*g).s.rough = mix((*g).s.rough, base.params.x, 0.25);
         (*g).s.metal *= base.params.y;
     }
-    // Both routes call the same large wheel shader. Share the call site
-    // in the split receiver so Metal needs only one inlined copy. Explicit
-    // rotor and caliper maps remain independent of the wheel radius test.
-    let brake_map = ag_fam_role(AG_ROLE_BRAKE) && role == AG_ROLE_BRAKE && (((ag.misc.z & 16384u) != 0u && family == 4.)
-            || ((ag.misc.z & 32768u) != 0u && family == 5.));
-    if (!AG_RCV_SINGLE_WHEEL && brake_map) {
+    if (ag_fam_role(AG_ROLE_BRAKE) && role == AG_ROLE_BRAKE && (((ag.misc.z & 16384u) != 0u && family == 4.)
+            || ((ag.misc.z & 32768u) != 0u && family == 5.))) {
         return ag_wheel_finish(g,a,local,piv,r,wi < 2u,role,d);
     }
     // (`--car-split`) the wheels' finish only where a wheel or a brake is drawn
-    if ((AG_RCV_SINGLE_WHEEL && brake_map)
-        || ((ag_fam_role(AG_ROLE_WHEEL) || ag_fam_role(AG_ROLE_BRAKE)) && (ag.misc.z & 8192u) != 0u && ((role == AG_ROLE_WHEEL && family == 5.)
+    if ((ag_fam_role(AG_ROLE_WHEEL) || ag_fam_role(AG_ROLE_BRAKE)) && (ag.misc.z & 8192u) != 0u && ((role == AG_ROLE_WHEEL && family == 5.)
             || (role == AG_ROLE_BRAKE && (family == 4. || family == 5.)))
-        && dot(local-piv,local-piv) < 1.21*r*r)) {
+        && dot(local-piv,local-piv) < 1.21*r*r) {
         return ag_wheel_finish(g,a,local,piv,r,wi < 2u,role,d);
     }
     if (family == 4.) {
