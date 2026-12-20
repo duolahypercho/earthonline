@@ -135,7 +135,15 @@ fn project(frame: LocalFrame, point: Point) -> Result<[f64; 2]> {
 
 /// The caller already verifies the sibling extract's size and digest.
 /// Support both OSM API node references and Overpass inline geometry.
-pub(super) fn read(bytes: &[u8], frame: LocalFrame) -> Result<Vec<Footway>> {
+#[cfg(test)]
+fn read(bytes: &[u8], frame: LocalFrame) -> Result<Vec<Footway>> {
+    Ok(survey(bytes, frame, true, false)?.0)
+}
+
+pub(super) fn survey(
+    bytes: &[u8], frame: LocalFrame, ways: bool, furniture: bool,
+) -> Result<(Vec<Footway>, Vec<super::bench::Bench>)> {
+    let mut benches = Vec::new();
     let extract: Extract = serde_json::from_slice(bytes)?;
     let mut nodes = BTreeMap::new();
     for node in extract.elements.iter().filter(|e| e.kind == "node") {
@@ -148,6 +156,18 @@ pub(super) fn read(bytes: &[u8], frame: LocalFrame) -> Result<Vec<Footway>> {
             "duplicate OSM node {}",
             node.id
         );
+        if furniture && tag(&node.tags, "amenity") == Some("bench") && on_grade(&node.tags)
+            && let Some(bench) = super::bench::Bench::surveyed(
+                node.id, point.lat, point.lon, &node.tags, frame,
+            )
+        {
+            ensure!(benches.len() < 256, "regional bench survey budget exceeded");
+            benches.push(bench);
+        }
+    }
+    benches.sort_unstable_by_key(|b| b.key);
+    if !ways {
+        return Ok((Vec::new(), benches));
     }
     let mut seen = BTreeSet::new();
     let mut paths = Vec::new();
@@ -222,7 +242,7 @@ pub(super) fn read(bytes: &[u8], frame: LocalFrame) -> Result<Vec<Footway>> {
         });
     }
     paths.sort_unstable_by_key(|path| path.key);
-    Ok(paths)
+    Ok((paths, benches))
 }
 
 #[cfg(test)]

@@ -54,6 +54,24 @@ impl Lighting {
             <= MAX_INPUT_BYTES
     }
 
+    // Failure on a required placement rejects the trace input. A refusal
+    // on the optional suffix instead returns the end of the admitted prefix.
+    fn admit(
+        &self,
+        group: usize,
+        required: usize,
+        vertices: usize,
+        indices: usize,
+    ) -> Option<bool> {
+        if self.sources.len() < crate::rt_scene::MAX_INSTANCES as usize
+            && self.fits(vertices, indices)
+        {
+            Some(true)
+        } else {
+            (group >= required).then_some(false)
+        }
+    }
+
     fn patch(&mut self, id: usize, vertices: &[Vertex], indices: &[u32]) -> Option<()> {
         let mut min = Vec3::splat(f32::INFINITY);
         let mut max = Vec3::splat(f32::NEG_INFINITY);
@@ -112,8 +130,9 @@ impl Lighting {
         Some(())
     }
 
-    fn from_cut(scene: &Scene) -> Option<Self> {
+    fn from_cut(scene: &Scene, required: usize) -> Option<(Self, usize)> {
         let kit = &scene.buildings;
+        let mut admitted = scene.objects.len();
         // A legacy base-colour preview can append unrelated triangles to
         // the terrain. Never interpret that stream as registered geometry.
         if scene.objects.len() != kit.appearances.len()
@@ -161,8 +180,10 @@ impl Lighting {
                 .get(..count as usize)?;
             let len = *indices.iter().max()? as usize + 1;
             let vertices = kit.vertices.get(first.base_vertex as usize..)?.get(..len)?;
-            if !result.fits(vertices.len(), indices.len()) {
-                return None;
+            let group = first.lod_group as usize;
+            if !result.admit(group, required, vertices.len(), indices.len())? {
+                admitted = group;
+                break;
             }
             result.sources.push(Source {
                 key: RtKey::StaticModel(first.lod_group),
@@ -201,7 +222,7 @@ impl Lighting {
                 .map(|s| (s.key, s.geometry, s.min, s.max)),
             remaining,
         );
-        Some(result)
+        Some((result, admitted))
     }
 
     fn reserved_bytes(&self) -> usize {
@@ -327,10 +348,67 @@ fn regional_range_follows_the_tangent_surface_and_rejects_overviews() {
 impl Scene {
     /// Prepare on the regional worker. A cut is either completely registered
     /// inside the trace radius or remains on the existing forward path.
-    pub fn with_regional_lighting(mut self) -> Self {
+    pub fn with_regional_lighting(self) -> Self {
+        let required = self.objects.len();
+        self.with_optional_exteriors(required)
+    }
+
+    /// Prepare regional lighting, dropping only lower-priority registered
+    /// exteriors after the mandatory prefix if the trace pool is full.
+    /// The worker must publish collision for the returned prefix only.
+    pub fn with_optional_exteriors(mut self, required: usize) -> Self {
+        assert!(required <= self.objects.len());
+        if required < self.objects.len() && self.objects.len() != self.buildings.appearances.len() {
+            // Legacy previews share the terrain buffers, not the kit tail.
+            return self.with_regional_lighting();
+        }
         self.lighting_requested = true;
-        self.lighting = Lighting::from_cut(&self);
+        if let Some((input, admitted)) = Lighting::from_cut(&self, required) {
+            self.keep_exteriors(admitted);
+            self.lighting = Some(input);
+        } else if required < self.objects.len() {
+            // An incomplete cut or an allocation with excess capacity must
+            // not make a previously traceable mandatory scene fall back.
+            self.keep_exteriors(required);
+            self.lighting = Lighting::from_cut(&self, required).map(|(input, _)| input);
+        } else {
+            self.lighting = None;
+        }
         self
+    }
+
+    fn keep_exteriors(&mut self, count: usize) {
+        if count == self.objects.len() {
+            return;
+        }
+        let kit = &mut self.buildings;
+        // Buildings::push emits one contiguous group per placement, with
+        // all of its materials sharing the same signed vertex offset.
+        let part = kit
+            .objects
+            .partition_point(|o| (o.lod_group as usize) < count);
+        let first = &kit.objects[part];
+        kit.vertices.truncate(first.base_vertex as usize);
+        kit.uv0.truncate(first.base_vertex as usize);
+        kit.indices.truncate(first.first_index as usize);
+        kit.objects.truncate(part);
+        kit.primitives.truncate(part);
+        kit.appearances.truncate(count);
+        kit.producer_revisions.truncate(count);
+        self.objects.truncate(count);
+    }
+
+    /// Worker-side registration only. Rendering still needs an attached
+    /// device scene and an in-range camera.
+    pub fn regional_trace_exteriors(&self) -> Option<usize> {
+        Some(
+            self.lighting
+                .as_ref()?
+                .sources
+                .iter()
+                .filter(|s| matches!(s.key, RtKey::StaticModel(_)))
+                .count(),
+        )
     }
 }
 
@@ -484,6 +562,24 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn regional_trace_keeps_required_geometry_when_optional_placements_overflow() {
+        let mut input = Lighting::default();
+        let patch = [Vertex {
+            pos: [0.; 3],
+            normal: [0., 1., 0.],
+            albedo: [1.; 3],
+        }; 3];
+        input.patch(0, &patch, &[0, 2, 1]).unwrap();
+        let free =
+            MAX_INPUT_BYTES - input.bytes() - size_of::<Source>() - 3 * size_of::<TraceVertex>();
+        let last = free / size_of::<u32>();
+        assert_eq!(input.admit(0, 1, 3, last), Some(true));
+        assert_eq!(input.admit(1, 1, 3, last + 1), Some(false));
+        assert_eq!(input.admit(0, 1, 3, last + 1), None);
+        assert_eq!(input.terrain_triangles, 1);
     }
 
     #[test]

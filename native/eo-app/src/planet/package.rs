@@ -16,7 +16,7 @@ fn hex(bytes: [u8; 32]) -> String {
 }
 
 pub(super) fn cook(input: &Path, lat: f64, lon: f64, profile: OsmProfile) -> Result<PathBuf> {
-    cook_recipe(input, lat, lon, profile, false, false, false)
+    cook_recipe(input, lat, lon, profile, false, false, false, false)
 }
 
 pub(super) fn cook_recipe(
@@ -27,6 +27,7 @@ pub(super) fn cook_recipe(
     neighborhood: bool,
     graded_roofs: bool,
     footways: bool,
+    furniture: bool,
 ) -> Result<PathBuf> {
     let path = input.with_extension("region");
     ensure!(
@@ -42,6 +43,7 @@ pub(super) fn cook_recipe(
         neighborhood,
         graded_roofs: None,
         footways,
+        furniture_sha256: furniture.then(osm::bench::pin).transpose()?,
     };
     let frame = source.frame()?;
     let mut catalog = osm::Catalog::open(&path, &source)?;
@@ -116,7 +118,7 @@ fn planet_package_footways_are_opt_in_and_pinned() -> Result<()> {
         let bytes = serde_json::to_vec(&map)?;
         let source_hash = sha256_hex(&bytes);
         fs::write(&input, &bytes)?;
-        let path = cook_recipe(&input, -35.278, 149.1186, OsmProfile::Canberra, false, false, true)?;
+        let path = cook_recipe(&input, -35.278, 149.1186, OsmProfile::Canberra, false, false, true, false)?;
         let root = eo_data::DataPaths::discover()?.repo_root;
         let package = Package::open(&root, &path)?;
         let source = package.osm.as_ref().unwrap();

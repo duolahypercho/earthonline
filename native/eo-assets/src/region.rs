@@ -70,6 +70,9 @@ pub struct OsmSource {
     /// Retain mapped linear footways from the same pinned OSM extract.
     #[serde(default, skip_serializing_if = "is_false")]
     pub footways: bool,
+    /// Optional pin for the armless four-seat wood bench from surveyed nodes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub furniture_sha256: Option<String>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -134,6 +137,13 @@ pub struct Exterior {
     pub collision: Option<Arc<GeneratedCollision>>,
 }
 
+impl Exterior {
+    /// Place a rigid kit resource without fitting a building foundation.
+    pub fn rigid(placement: Placement, model: Arc<CookedModel>, collision: Arc<GeneratedCollision>) -> Self {
+        Self { placement, model, collision: Some(collision), foundation: None }
+    }
+}
+
 /// The producer's revision includes part identity and collision eligibility.
 /// The v2 placement still pins the exact final render model independently.
 pub struct GeneratedCollision {
@@ -182,6 +192,9 @@ impl Package {
                 ensure!(meta.neighborhood && bounds.len() == manifest.placements.len()
                     && manifest.placements.iter().all(|r| bounds.get(&r.key).is_some_and(|[l,h]| l <= h)),
                     "invalid graded roof package");
+            }
+            if let Some(pin) = &meta.furniture_sha256 {
+                digest(pin)?;
             }
         }
         let registry = load_blender_buildings(root)?;

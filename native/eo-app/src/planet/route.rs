@@ -141,7 +141,7 @@ impl Cook {
             );
             let survey = pkg.osm.as_ref().context("missing OSM source")?;
             self.osm = Some(
-                osm::Catalog::open(&stop.file, survey)
+                osm::Catalog::open_for(&stop.file, survey, self.furniture)
                     .with_context(|| format!("loading region {}", stop.file.display()))?,
             );
             self.package = Some(pkg);

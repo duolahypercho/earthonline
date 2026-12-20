@@ -102,11 +102,14 @@ fn combined_high_launch_contract() -> Result<()> {
     if raw.iter().any(|s| s == "--planet-footways") {
         ensure!(route.footways);
     }
+    let mut furniture_pinned = false;
     for path in route.package.iter().chain(&route.more_packages) {
         let source = eo_assets::region::Package::open(&repo, path)?.osm.context("no regional survey")?;
+        furniture_pinned |= source.furniture_sha256.is_some();
         ensure!(source.neighborhood, "missing neighborhood cook in {}", path.display());
         ensure!(!route.footways || source.footways, "missing footway cook in {}", path.display());
     }
+    ensure!(!route.furniture || furniture_pinned, "no package with a furniture cook");
     eprintln!("High launch parsed, {} regional packages", route.more_packages.len() + 1);
     Ok(())
 }

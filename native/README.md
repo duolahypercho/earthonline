@@ -386,6 +386,20 @@ depth and lighting. The grid is bounded to 4,096 segments and 65,536 cell
 references. An oversized grid leaves the original ground in place.
 `--no-planet-footways` restores that finish and unbinds the spatial index.
 
+Append `furniture` to pin the four-seat bench model in the same v2 cook.
+Use `--planet-furniture` to load up to 32 public benches beside resident
+buildings, within the existing regional mesh and trace limits. The
+current cell takes priority, then distance and OSM node ID. The source must
+specify a surveyed ground-floor node, direction, wooden seat, backrest
+and no armrests. The 1.92 m profile and frame finish come from the kit.
+The centre and four feet must stand on dry, detailed terrain. A kit
+palette is required. When the trace budget fills, the remaining benches
+are omitted from both rendering and collision. Resident benches use
+regional lighting and the shared wood and painted steel CC0 maps when
+loaded. Older packages and `--no-planet-furniture`
+leave both the geometry and collision out. `--no-planet-cache` also
+bypasses the shared bench model cache.
+
 Keep the attributed
 [Berlin extract](https://api.openstreetmap.org/api/0.6/map.json?bbox=13.40480,52.51910,13.40640,52.52060)
 and its source notice together outside Git. For the surveyed fixture use
@@ -2300,6 +2314,7 @@ online, and crate-level kill switches.
 | Regional exteriors (`--play --planet --planet-package FILE`) | `--no-planet-package` |
 | Regional ground and sea (`--planet-surface-detail`) | `--no-planet-surface-detail` |
 | Surveyed regional paths (`--planet-footways`) | `--no-planet-footways` |
+| Surveyed regional benches (`--planet-furniture`) | `--no-planet-furniture` |
 | Regional lighting (`--planet-lumen`) | `--no-planet-lumen` |
 | Secondary kit walls (`--pcg-city-infill`) | `--no-pcg-city-infill` |
 | Compact sun receivers (`--vsm-compact-receivers`) | `--no-vsm-compact-receivers` |

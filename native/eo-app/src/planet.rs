@@ -1,6 +1,8 @@
 //! Opt-in geographic flight in the play loop. The SF body never becomes
 //! a local render coordinate. One worker owns disk, cooking and residency.
 #[cfg(test)]
+mod bench_tests;
+#[cfg(test)]
 mod foundation_tests;
 mod kit;
 #[cfg(unix)]
@@ -47,6 +49,7 @@ pub struct Options {
     pub lumen: bool,
     pub surface_detail: bool,
     pub footways: bool,
+    pub furniture: bool,
 }
 
 impl Options {
@@ -105,6 +108,7 @@ struct Cook {
     lumen: bool,
     surface_detail: bool,
     footways: bool,
+    furniture: bool,
     stream: Stream,
     package: Option<Package>,
     route: Option<route::Route>,
@@ -156,7 +160,7 @@ impl Cook {
             .map(|p| Package::open(&paths.repo_root, p))
             .transpose()?;
         let osm = match (path, package.as_ref().and_then(|p| p.osm.as_ref())) {
-            (Some(file), Some(source)) => Some(osm::Catalog::open(file, source)?),
+            (Some(file), Some(source)) => Some(osm::Catalog::open_for(file, source, options.furniture)?),
             _ => None,
         };
         if let Some(p) = &package {
@@ -166,6 +170,7 @@ impl Cook {
             lumen: options.lumen,
             surface_detail: options.surface_detail,
             footways: options.footways,
+            furniture: options.furniture,
             stream,
             package,
             route,
@@ -242,6 +247,7 @@ impl Cook {
         } else {
             previous
         };
+        let mut optional = 0;
         if let Some(pkg) = &self.package {
             let mut models = pkg.resolve_generated(
                 &self.stream,
@@ -259,6 +265,17 @@ impl Cook {
             )?;
             if let Some(catalog) = &self.osm {
                 catalog.fit_foundations(&self.stream, &mut models, &self.models);
+                // Benches are dependencies of a resident building package.
+                // Append after foundation fitting and before both consumers.
+                if self.furniture && focus.level() == DETAIL_LEVEL && !models.is_empty()
+                    && let Some(pin) = pkg.osm.as_ref().and_then(|o| o.furniture_sha256.as_deref())
+                    && let Some((kit, _)) = &self.palette
+                    && ["wood-siding", "painted-steel"].iter().all(|&k| kit.palette_index.contains_key(k))
+                {
+                    let required = models.len();
+                    catalog.append_benches(&self.stream, p, pin, self.cache.as_deref(), &self.models, &mut models)?;
+                    optional = models.len() - required;
+                }
             }
             self.models = models;
         }
@@ -295,7 +312,13 @@ impl Cook {
             scene
         };
         let scene = Arc::new(if self.lumen && focus.level() == DETAIL_LEVEL {
-            scene.with_regional_lighting()
+            if optional == 0 {
+                scene.with_regional_lighting()
+            } else {
+                let scene = scene.with_optional_exteriors(self.models.len() - optional);
+                self.models.truncate(scene.objects.len());
+                scene
+            }
         } else {
             scene
         });

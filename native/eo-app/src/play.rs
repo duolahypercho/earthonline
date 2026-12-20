@@ -1253,6 +1253,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--planet-lumen" | "--no-planet-lumen" => o.planet.lumen = s == "--planet-lumen",
             "--planet-surface-detail" | "--no-planet-surface-detail" => o.planet.surface_detail = s == "--planet-surface-detail",
             "--planet-footways" | "--no-planet-footways" => o.planet.footways = s == "--planet-footways",
+            "--planet-furniture" | "--no-planet-furniture" => o.planet.furniture = s == "--planet-furniture",
             "--no-planet" => o.planet.off = true,
             "--no-planet-cache" => o.planet.no_cache = true,
             "--planet-at" => o.planet.start = Some(crate::planet::parse_pos(&val()?)?),
@@ -8490,6 +8491,9 @@ mod play_defaults_tests {
         assert!(!live.surface_detail);
         assert!(read(&["--play","--planet","--no-planet-surface-detail","--planet-surface-detail"]).surface_detail);
         assert!(!read(&["--play","--planet","--planet-surface-detail","--no-planet-surface-detail"]).surface_detail);
+        assert!(!live.furniture);
+        assert!(read(&["--play","--planet","--no-planet-furniture","--planet-furniture"]).furniture);
+        assert!(!read(&["--play","--planet","--planet-furniture","--no-planet-furniture"]).furniture);
         assert!(!live.footways);
         assert!(read(&["--play","--planet","--no-planet-footways","--planet-footways"]).footways);
         assert!(!read(&["--play","--planet","--planet-footways","--no-planet-footways"]).footways);

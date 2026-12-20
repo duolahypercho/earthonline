@@ -244,6 +244,14 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
             && s["early_ground"]==false && s["submissions"].as_u64().unwrap_or(0)>0
             && s["surveyed_paths"]["scans"].as_array().is_some_and(|rows| rows.iter().any(|r| r["backing"]["resolution"].is_number())))
     });
+    status["launch_switches"]["planet-furniture"] = json!({
+        "control":"launch", "switches":["--planet-furniture","--no-planet-furniture"],
+        "requested":args.iter().rev().find(|a| matches!(a.as_str(), "--planet-furniture"|"--no-planet-furniture"))
+            .is_some_and(|a| a=="--planet-furniture"),
+        "requires":["--planet","furniture cook","resident regional buildings","kit palette","supported detail terrain"],
+        "resident_benches":renderer.planet_scene().map_or(0, |s| s.objects.iter()
+            .filter(|(p,_)| p.object.source.as_ref()=="osm/node" && p.resource.family.as_ref()=="kit:bench-wood-four").count())
+    });
     status["launch_switches"]["planet-package"] = json!({
         "control":"launch", "switches":["--planet-package","--no-planet-package"],
         "requested":args.iter().any(|a| a=="--planet-package") && !args.iter().any(|a| a=="--no-planet-package"),

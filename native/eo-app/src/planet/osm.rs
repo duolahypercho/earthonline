@@ -1,5 +1,7 @@
 //! Read the local OSM map paired with a v2 package. Only records and the
 //! neighbourhood index persist here. The stream owns mesh residency.
+#[path = "bench.rs"]
+pub(super) mod bench;
 #[path = "footways.rs"]
 mod footways;
 
@@ -40,6 +42,7 @@ pub(super) struct Catalog {
     models: ModelCook,
     elevated: HashSet<u64>,
     footways: Vec<Footway>,
+    benches: Vec<bench::Bench>,
 }
 
 const LIMIT: u64 = 16 * 1024 * 1024;
@@ -70,6 +73,10 @@ fn explicit_part_height(part: &osm_buildings::Footprint) -> bool {
 
 impl Catalog {
     pub(super) fn open(path: &Path, meta: &OsmSource) -> Result<Self> {
+        Self::open_for(path, meta, true)
+    }
+
+    pub(super) fn open_for(path: &Path, meta: &OsmSource, furniture: bool) -> Result<Self> {
         let mut bytes = Vec::new();
         source_file(path)?.take(LIMIT + 1).read_to_end(&mut bytes)?;
         ensure!(
@@ -77,10 +84,11 @@ impl Catalog {
             "OSM source size or digest mismatch"
         );
         let frame = meta.frame()?;
-        let footways = if meta.footways {
-            footways::read(&bytes, frame)?
+        let furniture = furniture && meta.furniture_sha256.is_some();
+        let (footways, mut benches) = if meta.footways || furniture {
+            footways::survey(&bytes, frame, meta.footways, furniture)?
         } else {
-            Vec::new()
+            Default::default()
         };
         // Inference for missing tags only. The campus sample shares the
         // existing low-rise priors. Keep this out of the kit producer hash.
@@ -141,6 +149,14 @@ impl Catalog {
             };
             records.push(record.map_err(anyhow::Error::msg)?);
         }
+        // The rigid bench must clear every mapped building, including
+        // buildings whose current render leaf has already retired.
+        benches.retain(|bench| {
+            let [x, _, z] = frame.local(bench.survey.ecef());
+            records.iter().all(|r| {
+                eo_kit::frame::signed_distance_to_footprint(x, z, &r.polygon) > 1.04
+            })
+        });
         let world = KitWorld {
             streets: StreetIndex::build([]),
             occlusion: pcg::regional_occlusion(&records, meta.graded_roofs.as_ref(), &measured)
@@ -156,6 +172,7 @@ impl Catalog {
             models: ModelCook::new()?,
             elevated,
             footways,
+            benches,
         })
     }
 
