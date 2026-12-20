@@ -6204,7 +6204,7 @@ mod window {
             }
             g.perf.frame_end(&g.renderer, cam.eye, fg);
             #[cfg(unix)]
-            if self.live.as_mut().is_some_and(|s| s.presented(self.counters.presented_frames, &cam, &g.config, &g.perf)) {
+            if self.live.as_mut().is_some_and(|s| s.presented(self.counters.presented_frames, &cam, &g.config, &g.perf, &g.renderer)) {
                 el.exit();
             }
             #[cfg(unix)]

@@ -331,7 +331,7 @@ impl Session {
                 json!({"actor":actor,"offscreen":self.offscreen,"recent_sessions":self.actors.len(),"editable":self.enabled&&!frozen,
                     "frozen":frozen,"values":self.scene.values,"placement_m":position,"player":self.player,
                     "recording":recording,"restart_blocked":restart_blocked,
-                    "assets":self.scene.catalog.models.len(),"devlogs":eo_render::devlog::enabled(),"rendering":crate::flags::rendering_status(renderer)})
+                    "assets":self.scene.catalog.models.len(),"devlogs":eo_render::devlog::enabled()})
             }
             Command::Assets {
                 actor,
@@ -351,7 +351,7 @@ impl Session {
                 json!({"assets":&keys[start..end],"total":keys.len(),"next":(end<keys.len()).then_some(end),"missing":self.scene.catalog.missing})
             }
             Command::Features {} => {
-                json!({"rendering":crate::flags::rendering(renderer, &self.scene.catalog.models), "panels":PAGES,"boolean":crate::flags::names().collect::<Vec<_>>(),"hour":"0 <= hour < 24","fov":"25-110 degrees or null",
+                json!({"panels":PAGES,"boolean":crate::flags::names().collect::<Vec<_>>(),"hour":"0 <= hour < 24","fov":"25-110 degrees or null",
                 "weather":WEATHER_CYCLE.map(weather_label),"panel":"page name or null to close",
                 "flags":{"actions":["on","off","toggle"],"prefix":"optional name prefix matching live fields or CLI parameters, e.g. cloud, lamp, wet; empty, all or * selects every flag",
                     "controller":"set flags to on, off or toggle, or {action, prefix}; expands to the live boolean fields in one undoable change",
@@ -699,12 +699,26 @@ impl Session {
         cam: &Camera,
         config: &wgpu::SurfaceConfiguration,
         perf: &crate::perf_log::LivePerfTracker,
+        renderer: &eo_render::Renderer,
     ) -> bool {
         self.frame = frame;
         if !self.pending.is_empty() || self.drawer.page(&self.scene).is_some() {
             self.stats = perf.live_sample();
         }
         for mut p in self.pending.drain(..) {
+            // The flight worker may have installed a new cut before begin(),
+            // while the renderer still owned the previous cut. Sample after
+            // encode so the camera, pass counters and readback agree.
+            match &p.request.command {
+                Command::Status { .. } | Command::Frame { .. } => {
+                    p.data["rendering"] = crate::flags::rendering_status(renderer);
+                }
+                Command::Features {} => {
+                    p.data["rendering"] =
+                        crate::flags::rendering(renderer, &self.scene.catalog.models);
+                }
+                _ => {}
+            }
             p.data["presented_frame"] = json!(frame);
             p.data["presented_revision"] = json!(self.scene.revision());
             #[cfg(eo_resident_host)]
