@@ -117,7 +117,7 @@ struct Site {
 
 /// Re-evaluate only a crowded cut. No geography lookups, terrain samples,
 /// model loads or allocations are needed on the playback thread.
-pub(in crate::planet) struct Window {
+pub(crate) struct Window {
     origin: Ecef,
     sites: Box<[Site]>,
     indices: [usize; MAX_VISIBLE],
@@ -157,14 +157,14 @@ impl Window {
 
     /// The lighting budget may retain a shorter prefix than the exterior
     /// budget. Use exactly the drawn count as the collision and ranking limit.
-    pub(in crate::planet) fn retained(mut self, n: usize) -> Option<Arc<Self>> {
+    pub(crate) fn retained(mut self, n: usize) -> Option<Arc<Self>> {
         assert!(n <= self.count);
         if n < self.count { self.limit = n; }
         self.count = n;
         (n > 0 && n < self.sites.len()).then(|| Arc::new(self))
     }
 
-    pub(in crate::planet) fn current(&self, eye: GeoPos) -> bool {
+    pub(crate) fn current(&self, eye: GeoPos) -> bool {
         let eye = centre(eye);
         // Avoid an entire regional rebuild for footfall jitter at a bisector.
         if self.origin.distance(eye) < 0.5 { return true; }
