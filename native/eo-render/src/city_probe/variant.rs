@@ -16,6 +16,20 @@ pub(crate) fn no_feedback(source: String) -> String {
     source.replacen(WRITES, "", 1)
 }
 
+pub(crate) fn check_control(source: &str, no_write: bool) {
+    if no_write {
+        verify(source);
+    } else if super::vt_null() {
+        verify_original(source);
+    }
+}
+
+fn verify_original(source: &str) {
+    // Prove the only possible writes are the two known increments.
+    // The actual pipeline still uses the original, unmodified source.
+    verify(&no_feedback(source.to_owned()));
+}
+
 // This extra draw reuses the real targets before the production clears.
 // No vertex or fragment stage in the control may write a shared resource.
 pub(crate) fn verify(source: &str) {

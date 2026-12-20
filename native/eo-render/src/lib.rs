@@ -5234,10 +5234,13 @@ impl Renderer {
             c.submit_visible(enc, &draw_bg, self, active_size, !occlusion, issued);
         }
         if occlusion {
-            // An eligible diagnostic draw has no storage side effects. Its
-            // outputs are cleared in full by the original pass below before
-            // HZB, the late cull, VT collection or any production consumer.
-            if let Some(control) = &self.vt_control && !self.cc0.is_on() && self.cc0.attached() {
+            // The control cannot write storage. The null trial uses the
+            // original pipelines and restores the sole writable prefix.
+            // Production clears all attachments before HZB and late culling.
+            let control = if self.city_probe.is_some() && city_probe::vt_null() {
+                self.class_rt_pipelines.as_ref()
+            } else { self.vt_control.as_ref() };
+            if let Some(control) = control && !self.cc0.is_on() && self.cc0.attached() {
                 city_pass(enc, false, false, first, ts.map(|(q, b)| (q, b + 2)), None, Some(control));
             }
             city_pass(enc, false, false, first, ts.map(|(q, b)| (q, b + 2)), None, None);

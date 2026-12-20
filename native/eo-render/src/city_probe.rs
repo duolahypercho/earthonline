@@ -4,6 +4,7 @@
 //! every 32nd frame. Exclude the copy and its later CPU poll from timings.
 //! With EO_LAB_CITY_PROBE=vt, alternate original frames and an additional
 //! early no-feedback draw before the original, only while the scans are off.
+//! "vt-null" runs that same protocol with the original pipeline twice.
 //! Separate render passes can change tile traffic, hidden-surface rejection,
 //! overlap and VT feedback. Their nested spans are never production timings.
 
@@ -13,6 +14,7 @@ use sha2::{Digest, Sha256};
 use std::sync::{Mutex, OnceLock};
 
 mod geometry;
+mod surface_delta;
 pub(crate) mod variant;
 mod vt_prefix;
 
@@ -26,6 +28,13 @@ enum Mode {
     Timed,
     Cycle,
     Vt,
+    VtNull,
+}
+
+impl Mode {
+    fn vt(self) -> bool {
+        matches!(self, Self::Vt | Self::VtNull)
+    }
 }
 
 fn setting() -> Option<Mode> {
@@ -36,12 +45,17 @@ fn setting() -> Option<Mode> {
         Ok("timed") => Some(Mode::Timed),
         Ok("cycle") => Some(Mode::Cycle),
         Ok("vt") => Some(Mode::Vt),
+        Ok("vt-null") => Some(Mode::VtNull),
         _ => None,
     })
 }
 
 pub(super) fn vt_control() -> bool {
     setting() == Some(Mode::Vt) && crate::virtual_texture::enabled()
+}
+
+pub(super) fn vt_null() -> bool {
+    setting() == Some(Mode::VtNull) && crate::virtual_texture::enabled()
 }
 
 pub(super) fn copies() -> bool {
@@ -138,10 +152,10 @@ impl Frame {
     }
 
     pub(super) fn start_control(&mut self, r: &Renderer, enc: &mut wgpu::CommandEncoder) -> bool {
-        if self.mode != Mode::Vt || self.id % 2 != 0 || self.vt.is_some() {
+        if !self.mode.vt() || self.id % 2 != 0 || self.vt.is_some() {
             return false;
         }
-        let Some(samples) = vt_prefix::Samples::begin(r, enc) else {
+        let Some(samples) = vt_prefix::Samples::begin(r, enc, self.mode == Mode::VtNull) else {
             return false;
         };
         self.vt = Some(Comparison {
@@ -215,7 +229,7 @@ impl Frame {
                 vt.samples.end_real(enc);
             }
         }
-        if copies() && self.id % 32 == 16 && (self.mode != Mode::Vt || self.vt.is_some()) {
+        if copies() && self.id % 32 == 16 && (!self.mode.vt() || self.vt.is_some()) {
             self.snapshot = Snapshot::capture(r, enc, depth.texture(), colors, &self.lanes);
         }
         if control {
@@ -251,7 +265,7 @@ impl Frame {
                 json!({"list":l.name, "word":l.word, "issued_slots":l.bound, "interval_ms":span})
             })
             .collect::<Vec<_>>();
-        let wanted = copies() && self.id % 32 == 16 && (self.mode != Mode::Vt || self.vt.is_some());
+        let wanted = copies() && self.id % 32 == 16 && (!self.mode.vt() || self.vt.is_some());
         let copy = wanted.then(|| {
             self.snapshot.as_ref().map_or_else(
                 || json!({"state":"unsupported"}),
@@ -266,9 +280,12 @@ impl Frame {
             let other = vt.snapshot.as_ref().map(|s| s.describe(&vt.lanes));
             let match_copy =
                 wanted.then(|| other.as_ref().is_some_and(|d| d["state"] == "ok") && other == copy);
+            let differences = wanted
+                .then(|| self.snapshot.as_ref()?.differences(vt.snapshot.as_ref()?))
+                .flatten();
             let gap_ms = control_ms.map(|_| (start as i128 - b as i128) as f64 * period_ns / 1e6);
             json!({"extra_ms":control_ms,"gap_to_city_ms":gap_ms,"lists_match":vt.lanes==self.lanes,
-                "feedback":vt.samples.report(),"copy_match":match_copy,
+                "feedback":vt.samples.report(),"copy_match":match_copy,"differences":differences,
                 "extra_copy":if match_copy==Some(false){other}else{None}})
         });
         let complete = valid
@@ -293,6 +310,7 @@ struct Snapshot {
     geometry_bytes: usize,
     // Depth first, then HDR and G-buffer in actual attachment order.
     surfaces: Vec<std::ops::Range<usize>>,
+    formats: Vec<(&'static str, wgpu::TextureFormat)>,
     state: std::sync::Arc<std::sync::atomic::AtomicU8>,
 }
 
@@ -369,6 +387,7 @@ impl Snapshot {
             pos += bytes;
         }
         let mut surfaces = Vec::new();
+        let mut formats = Vec::new();
         for (texture, aspect, row, range) in targets {
             enc.copy_texture_to_buffer(
                 wgpu::TexelCopyTextureInfo {
@@ -387,6 +406,23 @@ impl Snapshot {
                 },
                 texture.size(),
             );
+            let name = match surfaces.len() {
+                0 => "depth",
+                1 => "HDR",
+                _ => {
+                    use crate::rt_composite::GSlot::*;
+                    [(A, "A"), (B, "B"), (N, "N"), (C, "C"), (D, "D"), (K, "K")]
+                        .into_iter()
+                        .find(|(slot, _)| {
+                            r.rt_composite
+                                .as_ref()
+                                .and_then(|c| c.view(*slot))
+                                .is_some_and(|v| v.texture() == texture)
+                        })
+                        .map_or("unidentified", |(_, name)| name)
+                }
+            };
+            formats.push((name, texture.format()));
             surfaces.push(range.start as usize..range.end as usize);
         }
         let state = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
@@ -402,8 +438,36 @@ impl Snapshot {
             objects: r.object_count,
             geometry_bytes: geometry as usize,
             surfaces,
+            formats,
             state,
         })
+    }
+
+    // Numeric diagnostics never change the exact draw or digest gate.
+    fn differences(&self, control: &Self) -> Option<Vec<serde_json::Value>> {
+        use std::sync::atomic::Ordering;
+        if self.state.load(Ordering::Acquire) != 1
+            || control.state.load(Ordering::Acquire) != 1
+            || self.formats != control.formats
+            || self.surfaces != control.surfaces
+        {
+            return None;
+        }
+        let reference = self.buf.slice(..).get_mapped_range().ok()?;
+        let extra = control.buf.slice(..).get_mapped_range().ok()?;
+        self.formats
+            .iter()
+            .zip(&self.surfaces)
+            .map(|(&(name, format), range)| {
+                let stats = surface_delta::compare(
+                    format,
+                    1920,
+                    &reference[range.clone()],
+                    &extra[range.clone()],
+                )?;
+                Some(json!({"name":name,"format":format!("{format:?}"),"stats":stats}))
+            })
+            .collect()
     }
 
     // The live timer already defers its own readback. Do not wait on a probe.

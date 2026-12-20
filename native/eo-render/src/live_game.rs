@@ -212,16 +212,14 @@ impl CityRecipe {
                 if class != look::CITY_GENERAL {
                     rt_csrc = rt_csrc.replacen("const LK_FRAG_SSR_ANY: bool = true;", "const LK_FRAG_SSR_ANY: bool = false;", 1);
                 }
-                if probe { crate::city_probe::variant::verify(&rt_csrc); }
+                crate::city_probe::variant::check_control(&rt_csrc, probe);
                 let rt_mod = crate::pipeline_threads::module(&d, Some(rt_label), &rt_csrc);
                 let p = self.pipeline(d, layout, &rt_mod, rt_label, false, true);
                 perf_log::log_shader(rt_label, &rt_csrc, rt0.elapsed().as_secs_f64() * 1e3);
                 p
             } else {
-                let module = module.unwrap_or_else(|| {
-                    crate::city_probe::variant::verify(&csrc);
-                    crate::pipeline_threads::module(d, Some(rt_label), &csrc)
-                });
+                crate::city_probe::variant::check_control(&csrc, probe);
+                let module = module.unwrap_or_else(|| crate::pipeline_threads::module(d, Some(rt_label), &csrc));
                 let p = self.pipeline(d, layout, &module, rt_label, false, true);
                 perf_log::log_shader(rt_label, &csrc, rt0.elapsed().as_secs_f64() * 1e3);
                 p
