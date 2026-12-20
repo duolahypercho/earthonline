@@ -261,6 +261,8 @@ pub(crate) fn page_status(s: &eo_render::cluster_draw::ClusterStats) -> Value {
 }
 
 pub fn stats(r: &eo_render::Renderer) -> Option<Value> {
+    // The parked city can retain a roster and counters from its last frame.
+    if r.planet_scene().is_some() { return None; }
     let c = r.cluster_draw.as_ref()?;
     let s = c.stats();
     let mut result = json!({

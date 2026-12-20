@@ -117,7 +117,8 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
             "registered_interior_volumes":renderer.look.interior_volume_count()
         },
         "agents":agents,
-        "nanite_pages":renderer.cluster_draw.as_ref().map(|draw| crate::cluster_scene::page_status(&draw.stats()))
+        "nanite_pages":renderer.cluster_draw.as_ref().filter(|_| renderer.planet_scene().is_none())
+            .map(|draw| crate::cluster_scene::page_status(&draw.stats()))
     })
 }
 
