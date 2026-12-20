@@ -287,7 +287,7 @@ fn planet_furniture_rotated_row_releases_a_clear_walker() -> Result<()> {
         // Start on the front slat and let the ordinary controller check
         // support. A ray-only landing can start inside the backrest.
         let landed = f.walker.as_ref().unwrap().body.feet();
-        f.navigate(&mut fly, &HashSet::new(), 1);
+        f.navigate(&mut fly, &std::collections::HashSet::new(), 1);
         assert!(f.walker.as_ref().unwrap().body.feet().distance(landed) < 0.03);
 
         // A real landing on the seat prevents the mandatory replacement.

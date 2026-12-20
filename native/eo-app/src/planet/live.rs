@@ -52,7 +52,9 @@ impl super::Cut {
                 "anchor_llh": [near.anchor.lat(), near.anchor.lon(), near.anchor.height()],
                 "distance_m": d2.sqrt(), "front": front.to_array(),
                 "triangles": indices.len() / 3,
-                "primitives": scene.buildings.primitives.iter().filter(|p| p.key == near.object).count(),
+                "primitives": scene.buildings.primitives.iter().filter(|p| {
+                    p.key.source == near.object.source && p.key.object == near.object.key
+                }).count(),
                 "world_hit_height_m": down
             }
         }))
