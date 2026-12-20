@@ -76,6 +76,9 @@ fn combined_high_launch_contract() -> Result<()> {
     }
     ensure!(look.rt_shadows && look.virtual_shadow_maps && look.vsm_compact_receivers);
     ensure!(lighting.light_shadows > 0 && lighting.headlight_shadows > 0);
+    ensure!(look.light_field && look.radiance_cache && look.dynamic_lighting);
+    ensure!(look.rt_refine && look.rt_local_lights && lighting.ambient_volume > 0);
+    ensure!(look.water_features & eo_render::water::FEAT_WATER_GI != 0);
     ensure!(args.supermarket && look.interior_pbr && look.interior_volumes);
     ensure!(crate::last_switch("nanite-city") == Some(true));
     ensure!(crate::groves_requested(&args, &raw));
@@ -84,7 +87,7 @@ fn combined_high_launch_contract() -> Result<()> {
     ensure!(p::virtual_texturing() && p::vt_city() && !p::texture_stream());
     ensure!(p::vt_split_feedback() && p::periodic_road_detail());
     ensure!(p::metahuman_trace_pose() && eo_render::rt_match::skin());
-    ensure!(agent.live_pose && agent.morphs && agent.eyes && agent.hd_head);
+    ensure!(agent.live_pose && agent.morphs && agent.eyes && agent.hd_head && agent.sss);
     ensure!(agent.strand_hair && agent.strand_depth_order && agent.inset_shadows);
     args.metahuman_actor.context("no cast")?.checked_root(&repo)?;
     let fit = args.metahuman_fit.context("no fit")?.fit_root(&repo)?;
