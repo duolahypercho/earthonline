@@ -128,6 +128,13 @@ impl Layout {
             }
             false
         };
+        // Each slot has one owner. Higher bits encode earlier requests,
+        // so minimizing the overlap mask preserves the best clean suffix.
+        const _: () = assert!(MAX_SLOTS <= u64::BITS as usize);
+        let mut loss = [0u64; MAX_SLOTS];
+        for (rank, &(_, p, _)) in requests.iter().enumerate() {
+            loss[p.slot] = 1u64 << (MAX_SLOTS - 1 - rank);
+        }
         let place = |relocate: bool| {
             let mut a = Admission { deferred: unavailable, ..Default::default() };
             let mut used: Vec<_> = requests.iter().filter_map(|&(i, p, at)| {
@@ -148,25 +155,36 @@ impl Layout {
                     continue;
                 }
                 let count = words(pair);
-                let gap = |used: &[(usize, usize, usize)], minimum| {
-                    let mut start = self.data.next_multiple_of(VERTEX);
-                    for &(lo, hi, owner) in used {
-                        if priority(owner) < minimum { continue; }
-                        if start + count <= lo { break; }
-                        start = hi.next_multiple_of(VERTEX);
-                    }
-                    (start + count <= self.end).then_some(start)
+                let head = self.data.next_multiple_of(VERTEX);
+                let starts = |k: usize, spans: &[(usize, usize, usize)]| {
+                    if k == 0 { head } else { spans[k - 1].1.next_multiple_of(VERTEX) }
                 };
+                let direct = (0..=used.len()).map(|k| (k, starts(k, &used)))
+                    .find(|&(k, v)| v + count <= used.get(k).map_or(self.end, |s| s.0));
                 // Moving an affordable earlier owner can preserve a clean sun
                 // caster whose own rebuild would exceed the remaining allowance.
                 // Displace overlapping lower-priority reservations only as a last
                 // resort. They still get a chance to rebuild later in this pass.
-                let placement = gap(&used, 0).map(|at| (at, 0)).or_else(|| {
+                let placement = direct.map(|(_, at)| (at, 0)).or_else(|| {
                     if !relocate { return None; }
                     let moved = self.relocate(&mut used, &requests[..rank], &mut a, count, left - cost);
                     changed |= moved.is_some();
                     moved
-                }).or_else(|| gap(&used, priority(i)).map(|at| (at, 0)));
+                }).or_else(|| {
+                    // A fit can always slide left to an aligned interval
+                    // boundary without touching an extra owner.
+                    (0..=used.len()).filter_map(|k| {
+                        let at = starts(k, &used);
+                        if at + count > self.end { return None; }
+                        let mut mask = 0;
+                        for &(lo, _, owner) in &used[k..] {
+                            if lo >= at + count { break; }
+                            if priority(owner) >= priority(i) { return None; }
+                            mask |= loss[pairs[owner]?.slot];
+                        }
+                        Some((mask, at))
+                    }).min().map(|(_, at)| (at, 0))
+                });
                 if let Some((start, relocation)) = placement {
                     used.retain(|&(lo, hi, _)| hi <= start || lo >= start + count);
                     used.insert(used.partition_point(|&(v, _, _)| v < start), (start, start + count, i));

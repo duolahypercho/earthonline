@@ -219,6 +219,34 @@ fn grove_rt_relocates_before_displacing_an_expensive_clean_caster() {
 }
 
 #[test]
+fn grove_rt_displacement_prefers_two_cameras_to_a_clean_sun_only_slot() {
+    let prefix = (super::super::posed::TOTAL_WORDS * 4) as u64;
+    let layout = Layout::new(prefix, 128 << 20, 400_000).unwrap();
+    let head = layout.data.next_multiple_of(VERTEX);
+    let low = Pair { vertices: 16_000, indices: 30_000, ..pair(1) };
+    let sun = Pair { slot: 7, ..low };
+    let high = Pair { vertices: 20_000, indices: 30_000, ..pair(4) };
+    let demand = [
+        Demand { camera: 16_400, c0: 0 },
+        Demand { camera: 0, c0: 100 },
+        Demand { camera: 16_500, c0: 5 },
+    ];
+    let request = Snapshot { allowance: 10_000, ready: vec![true; 3], ..Default::default() };
+    for (camera, caster) in [(50_000, 210_000), (210_000, 50_000)] {
+        let old = [Some(head + camera), Some(head + caster), None];
+        let mut pairs = [Some(low), Some(sun), Some(high)];
+        let plan = layout.admit(&request, &demand, &mut pairs, |i, _| old[i]);
+        assert_eq!(pairs, [Some(low), None, Some(high)]);
+        assert_eq!(plan.deferred, 1);
+        assert_eq!(plan.vertices[low.slot], old[0]);
+        let at = plan.vertices[high.slot].unwrap();
+        let kept = old[0].unwrap();
+        assert!(at + words(high) <= kept || at >= kept + words(low));
+        assert!(at + words(high) <= layout.end);
+    }
+}
+
+#[test]
 fn grove_rt_cold_stream_progresses_under_skin_and_wind_without_settling() {
     use super::super::BuildBudget;
     let layout = Layout::new((super::super::DYN_TOTAL_WORDS * 4) as u64, 128 << 20, 400_000).unwrap();
