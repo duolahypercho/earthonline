@@ -21,15 +21,21 @@ fn main() -> Result<()> {
         args.next().unwrap_or_else(|| "berlin".into()),
     ))
     .context("unknown OSM profile")?;
-    let detail = args.next();
+    let mut neighborhood = false;
+    let mut footways = false;
+    for detail in args {
+        match detail.as_str() {
+            "neighborhood" if !neighborhood => neighborhood = true,
+            "footways" if !footways => footways = true,
+            _ => anyhow::bail!("unknown or repeated regional recipe: {detail}"),
+        }
+    }
     ensure!(
-        args.next().is_none()
-            && input.extension().is_some_and(|s| s == "json")
-            && matches!(detail.as_deref(), None | Some("neighborhood")),
-        "expected map.json latitude longitude [berlin|canberra] [neighborhood]"
+        input.extension().is_some_and(|s| s == "json"),
+        "expected map.json latitude longitude [berlin|canberra] [neighborhood] [footways]"
     );
-    if detail.is_some() {
-        package::cook_recipe(&input, lat, lon, profile, true)?;
+    if neighborhood || footways {
+        package::cook_recipe(&input, lat, lon, profile, neighborhood, footways)?;
     } else {
         package::cook(&input, lat, lon, profile)?;
     }

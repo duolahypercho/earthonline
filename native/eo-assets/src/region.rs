@@ -54,7 +54,7 @@ pub enum OsmProfile {
 
 /// Only a sibling OSM JSON extract can supply records. Never read a path
 /// from a package. The origin is the original survey tangent frame.
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct OsmSource {
     pub lat: f64,
@@ -62,8 +62,15 @@ pub struct OsmSource {
     pub sha256: String,
     pub profile: OsmProfile,
     /// Optional producer recipe. Never infer this from the active game.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub neighborhood: bool,
+    /// Retain mapped linear footways from the same pinned OSM extract.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub footways: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl OsmSource {

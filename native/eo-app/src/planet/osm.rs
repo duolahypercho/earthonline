@@ -1,5 +1,8 @@
 //! Read the local OSM map paired with a v2 package. Only records and the
 //! neighbourhood index persist here. The stream owns mesh residency.
+#[path = "footways.rs"]
+mod footways;
+
 use super::model::ModelCook;
 use anyhow::{Context, Result, ensure};
 use eo_assets::region::{Generated, OsmProfile, OsmSource};
@@ -12,10 +15,31 @@ use eo_kit::{
 };
 use std::{collections::HashSet, fs::File, io::Read, path::Path};
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FootwayKind {
+    Footway,
+    Path,
+    Cycleway,
+}
+
+/// An OSM way in the survey's east/south metre frame. Width stays optional;
+/// consumers must resolve the mapped surface and eligibility before draping.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Footway {
+    pub key: u64,
+    pub kind: FootwayKind,
+    pub points: Vec<[f64; 2]>,
+    pub width_m: Option<f64>,
+    pub surface: Option<String>,
+    pub ground: bool,
+    pub tags: osm_buildings::Tags,
+}
+
 pub(super) struct Catalog {
     city: KitCity,
     models: ModelCook,
     elevated: HashSet<u64>,
+    footways: Vec<Footway>,
 }
 
 const LIMIT: u64 = 16 * 1024 * 1024;
@@ -45,6 +69,11 @@ impl Catalog {
             "OSM source size or digest mismatch"
         );
         let frame = meta.frame()?;
+        let footways = if meta.footways {
+            footways::read(&bytes, frame)?
+        } else {
+            Vec::new()
+        };
         // Inference for missing tags only. The campus sample shares the
         // existing low-rise priors. Keep this out of the kit producer hash.
         let profile = match meta.profile {
@@ -117,7 +146,12 @@ impl Catalog {
             },
             models: ModelCook::new()?,
             elevated,
+            footways,
         })
+    }
+
+    pub(super) fn footways(&self) -> &[Footway] {
+        &self.footways
     }
 
     pub(super) fn fit_foundations(
