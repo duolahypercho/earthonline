@@ -368,6 +368,7 @@ var<private> look: Look;
 var<private> skyu: Sky;
 var<private> rr: Refl;
 var<private> skyline: vec3f;
+var<private> sea: vec4f;
 var<private> lut_reads: f32;
 const SKY_CINE_FULL = false;
 const rr_atmo_view = 0u;
@@ -385,7 +386,7 @@ fn at_view_uv(d: vec3f, sun: vec3f) -> vec2f { return d.xz; }
 fn sf_field_on() -> bool { return true; }
 fn sf_reflect_occlusion(p: vec3f, n: vec3f, d: vec3f) -> vec2f { return skyline.xy; }
 fn rr_skyline_far_hit(p: vec3f, d: vec3f, start: f32) -> vec3f { return skyline; }
-fn rt_eval_far_water(o: vec3f, d: vec3f, a: f32, b: f32, env: f32) -> vec4f { return vec4f(0.); }
+fn rt_eval_far_water(o: vec3f, d: vec3f, a: f32, b: f32, env: f32) -> vec4f { return sea; }
 fn rt_hit(o: vec3f, d: vec3f, a: f32, b: f32) -> RtHit { return RtHit(0u, 0., vec3f(0.), false); }
 fn rt_hit_light_ex(h: RtHit, o: vec3f, d: vec3f, e: f32, r: f32, b: bool) -> vec3f { return vec3f(0.); }
 
@@ -393,7 +394,7 @@ fn rt_hit_light_ex(h: RtHit, o: vec3f, d: vec3f, e: f32, r: f32, b: bool) -> vec
 @compute @workgroup_size(1)
 fn furnace(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) grid: vec3u) {
     let i = id.x;
-    let day = i == 4u || i == 5u || i == 8u || i == 9u;
+    let day = i == 4u || i == 5u || i == 8u || i == 9u || i == 13u || i == 14u || i == 16u;
     let gain = array<f32,3>(0.25, 1., 4.)[id.y];
     let night = select(1., 0., day);
     look.key.w = gain;
@@ -425,11 +426,24 @@ fn furnace(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) gr
         dir = normalize(vec3f(0., 0.1, 1.));
     }
     if (pane) { dir = normalize(vec3f(0., -0.15, 1.)); }
+    // A downward ray with known ground radiance and no probe. Regional
+    // misses must ignore even a bright SF tower or a nearer Bay hit.
+    if (i >= 12u) {
+        dir = vec3f(0., -0.6, 0.8);
+        look.sh[0] = vec4f(1., 2., 3., 0.);
+        if (i <= 14u) {
+            look.lx[0].x = bitcast<f32>(0x3f800100u);
+            skyline = vec3f(1., 1., 800.);
+            if (day) { look.key = vec4f(8., 4., 2., gain); }
+            if (i == 14u) { sea = vec4f(2., 3., 4., 500.); }
+        }
+    }
+    let env = select(1., 0.5, i == 14u);
     let p = vec3f(0., 1., 0.);
     let n = vec3f(0., 0., -1.);
     let emitter = select(vec3f(0.), vec3f(0.25, 0.5, 1.), i == 6u);
-    let raster = lk_unified_env(dir, 0.08, p, n, emitter, select(0., 1., pane), true, 1.);
-    var ray = rr_eval_miss(p, n, p, dir, 0.08, 1.).rgb;
+    let raster = lk_unified_env(dir, 0.08, p, n, emitter, select(0., 1., pane), true, 1.) * env;
+    var ray = rr_eval_miss(p, n, p, dir, 0.08, env).rgb;
     if (pane) {
         let h = RtHit(RT_F_GLASS | RT_HF_FACADE, 2., n, true);
         ray = wg_window_hit(h, p, -n, emitter, 1.);
@@ -973,10 +987,11 @@ fn source_response_gpu_dedicated_room_miss_needs_a_source() {
 
 #[test]
 fn source_response_gpu_night_reflections_need_incident_light() {
+    const LANES: usize = 17;
     let mut baseline: Vec<[f32; 8]> = Vec::new();
     for source_lighting in [false, true] {
-        let Some(rows) = read_grid(night_fixture_source(source_lighting), 12, 3) else { return };
-        for (view, lanes) in rows.chunks_exact(12).enumerate() {
+        let Some(rows) = read_grid(night_fixture_source(source_lighting), LANES as u32, 3) else { return };
+        for (view, lanes) in rows.chunks_exact(LANES).enumerate() {
             let gain = [0.25, 1., 4.][view];
             eprintln!("source_lighting={source_lighting} gain={gain} [raster RGB, LUT count, RT RGB, gain] sky={:?} skyline={:?} pane={:?} airglow={:?}",
                 lanes[0], lanes[2], lanes[7], lanes[11]);
@@ -986,6 +1001,17 @@ fn source_response_gpu_night_reflections_need_incident_light() {
                 assert_eq!(row[7], gain);
             }
             for c in 0..3 {
+                let ground = (c + 1) as f32 * 0.282095 / std::f32::consts::PI;
+                for i in [12, 13, 14] {
+                    let expected = ground * if i == 14 { 0.5 } else { 1. };
+                    let row = lanes[i];
+                    assert!((row[c] - expected).abs() < 1e-6, "regional raster {i}: {row:?}");
+                    assert!((row[c + 4] - row[c]).abs() < 1e-6, "regional miss {i}: {row:?}");
+                }
+                // The SF ground lobe keeps its original night and day tints.
+                for (i, tint) in [(15, [0.42, 0.56, 0.88]), (16, [0.62, 0.68, 0.76])] {
+                    assert!((lanes[i][c + 4] - ground * tint[c]).abs() < 1e-6, "SF miss {i}, channel {c}");
+                }
                 for ch in [c, c + 4] {
                     for i in [0, 1, 2, 7] {
                         if source_lighting {
@@ -1004,14 +1030,14 @@ fn source_response_gpu_night_reflections_need_incident_light() {
                         assert!((lanes[10][ch] - 2. * sky).abs() < 1e-6);
                         assert!(lanes[11][ch] > 0., "real airglow disappeared");
                         for i in [4, 5] {
-                            assert!((lanes[i][ch] - baseline[view * 12 + i][ch]).abs() < 1e-6);
+                            assert!((lanes[i][ch] - baseline[view * LANES + i][ch]).abs() < 1e-6);
                         }
                         // Probe geometry weight for glass and transmission through
                         // a two-interface F0 = 0.04 pane at normal incidence.
                         let emit = [0.25, 0.5, 1.][c];
                         let k = if ch < 4 { 0.52 } else { 12. / 13. };
                         assert!((lanes[6][ch] - k * emit).abs() < 1e-6);
-                        for i in 0..12 {
+                        for i in 0..LANES {
                             assert!((lanes[i][ch] - rows[i][ch]).abs() < 1e-6, "gain changed lane {i}");
                         }
                     }
@@ -1019,7 +1045,7 @@ fn source_response_gpu_night_reflections_need_incident_light() {
             }
         }
         if !source_lighting {
-            assert!(rows[2][4] > rows[26][4] * 10., "legacy exposure coupling not exercised");
+            assert!(rows[2][4] > rows[2 * LANES + 2][4] * 10., "legacy exposure coupling not exercised");
             baseline = rows;
         }
     }

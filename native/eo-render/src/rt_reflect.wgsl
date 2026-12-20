@@ -256,8 +256,15 @@ fn rr_miss_sky(l: vec3<f32>, rough: f32, env_i: f32) -> vec3<f32> {
     if (l.y >= 0.03) {
         return sky;
     }
-    let below_env = mix(env_i, 1.0, phys);
-    let below = (rt_sh(l) / LK_PI) * below_env * mix(vec3<f32>(0.62, 0.68, 0.76), vec3<f32>(0.42, 0.56, 0.88), night_w);
+    var below = rt_sh(l) / LK_PI;
+    if (lk_regional_view()) {
+        // Match aaa_building_env during regional warm-up and fade. The
+        // G-buffer environment gain already includes physical daylight.
+        below = below * env_i;
+    } else {
+        let below_env = mix(env_i, 1.0, phys);
+        below = below * below_env * mix(vec3<f32>(0.62, 0.68, 0.76), vec3<f32>(0.42, 0.56, 0.88), night_w);
+    }
     return mix(below, sky, smoothstep(-0.04, 0.03, l.y));
 }
 
@@ -347,9 +354,14 @@ fn rr_eval_miss(world: vec3<f32>, n: vec3<f32>, o: vec3<f32>, l: vec3<f32>, roug
 // sf:end
     var rad = rr_miss_sky(l, rough, env_i);
     var t = rr.fwd.w;
-    let far = rr_skyline_far_hit(world, l, rr.fwd.w * 0.78);
+    // Neither the skyline nor the analytic sea describes a regional cut.
+    var far = vec3f(0.);
+    var fw = vec4f(0.);
+    if (!lk_regional_view()) {
+        far = rr_skyline_far_hit(world, l, rr.fwd.w * 0.78);
+        fw = rt_eval_far_water(o, l, rr.fwd.w * 0.95, rr.fwd.w * 5.0, env_i);
+    }
     var sea_d = 1e6;
-    let fw = rt_eval_far_water(o, l, rr.fwd.w * 0.95, rr.fwd.w * 5.0, env_i);
     if (fw.a > 0.0) {
         sea_d = fw.a;
         let sea_w = 1.0 - smoothstep(rr.fwd.w * 2.5, rr.fwd.w * 5.0, fw.a);
