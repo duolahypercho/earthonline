@@ -32,6 +32,7 @@ mod attribution;
 mod coverage;
 mod demand;
 mod geometry;
+pub(crate) mod instance_votes;
 pub(crate) mod shaded;
 pub(crate) mod split;
 mod surface_delta;
@@ -155,6 +156,7 @@ pub(super) struct Frame {
     abba: Option<u8>,
     actual_writers: Vec<usize>,
     coverage: Option<coverage::Capture>,
+    instance_votes: Option<instance_votes::Readback>,
 }
 
 struct Comparison {
@@ -208,6 +210,7 @@ impl Frame {
             abba: None,
             actual_writers: vec![],
             coverage: None,
+            instance_votes: None,
         }
     }
 
@@ -584,11 +587,24 @@ impl ShotCoverage {
         let Some(frame) = self.0 else {
             return json!({"state":"unavailable"});
         };
-        json!({
-            "scope": "shot_early_opaque",
-            "shot_frame": frame.id,
-            "copy": frame.describe_copy(),
-        })
+        // A regional view can have real instance shading without an early
+        // city pass. Keep the original early coverage verdict independent.
+        let mut report = if frame.lanes.is_empty() {
+            json!({"state":"unavailable", "shot_frame":frame.id})
+        } else {
+            json!({
+                "scope": "shot_early_opaque",
+                "shot_frame": frame.id,
+                "copy": frame.describe_copy(),
+            })
+        };
+        if instance_votes::enabled() {
+            report["instance_vt"] = frame.instance_votes.as_ref().map_or_else(
+                || json!({"state":"unavailable"}),
+                instance_votes::Readback::report,
+            );
+        }
+        report
     }
 }
 
@@ -608,7 +624,7 @@ impl Renderer {
         let captured = slot.and_then(|pending| {
             pending.lock().unwrap().take_if(|f| f.set.is_none() && f.id == shot_frame)
         });
-        ShotCoverage(captured.filter(|f| !f.lanes.is_empty()))
+        ShotCoverage(captured.filter(|f| !f.lanes.is_empty() || instance_votes::enabled()))
     }
 }
 
@@ -722,7 +738,7 @@ impl Snapshot {
         }
         // The optional pixel and feedback copy shares the snapshot budget.
         let reserved = if coverage_enabled() {
-            coverage::extra_bytes()
+            coverage::extra_bytes() + if shot && instance_votes::enabled() { instance_votes::BYTES } else { 0 }
         } else {
             0
         };

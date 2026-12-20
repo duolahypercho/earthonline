@@ -1,7 +1,7 @@
 //! Exercise the production instance shader variants and actual page lookups.
 //! These tests do not establish visibility in a player camera.
 use super::{MAIN, PRE, asset, draw, p, runtime};
-use crate::{agents, look, props};
+use crate::{agents, city_probe::instance_votes::Receiver, look, props};
 use wgpu::naga::{self, valid::GlobalUse};
 
 const CITY: u32 = p::BIT_VIRTUAL_TEXTURES | p::BIT_VT_CITY;
@@ -159,6 +159,28 @@ fn shared_city_vt_instance_shader_validates() {
     p::with_mask(CITY, || {
         runtime::with_shared_city_test(|| {
             crate::cache_visibility_test::validate(&synthetic_shader());
+            for receiver in [Receiver::Props, Receiver::Agents] {
+                let source = receiver.instrument(synthetic_shader());
+                crate::cache_visibility_test::validate(&source);
+                let module = naga::front::wgsl::parse_str(&source).unwrap();
+                let (_, storage) = module
+                    .global_variables
+                    .iter()
+                    .find(|(_, g)| g.binding.is_some_and(|b| b.binding == 21))
+                    .unwrap();
+                let naga::TypeInner::Struct { members, .. } = &module.types[storage.ty].inner
+                else {
+                    panic!("missing diagnostic VT table");
+                };
+                let layout = runtime::layout();
+                assert_eq!(members[1].offset as u64, layout.feedback());
+                assert_eq!(
+                    members[2].offset as u64,
+                    layout.feedback() + 4 * layout.count() as u64
+                );
+                assert_eq!(members[2].offset as u64 + 8, layout.bytes());
+                assert_eq!(members[3].offset as u64, layout.bytes());
+            }
         })
     });
 }
@@ -213,6 +235,7 @@ fn shared_city_vt_gpu_instance_slices_fallback_and_vote_limit() -> anyhow::Resul
                 let slot = (i % layout.slices) * runtime::SLOTS + i;
                 words[table + i * asset::PAGES + offset] = (slot + 1) as u32;
             }
+            let original = words.clone();
             let (image, requests) = draw(
                 device,
                 queue,
@@ -248,6 +271,37 @@ fn shared_city_vt_gpu_instance_slices_fallback_and_vote_limit() -> anyhow::Resul
             assert_eq!(got.len(), words.len());
             for (i, (a, b)) in got.iter().zip(&words).enumerate() {
                 assert_eq!(a, b, "VT word {i}");
+            }
+            // The saved-draw variant must leave every page, sentinel,
+            // material and color/depth byte identical to normal rendering.
+            let gap = table + layout.count();
+            let total = 9 * layout.sets() as u32;
+            for (receiver, index, seed, expected) in [
+                (Receiver::Props, 0, 0, total),
+                (Receiver::Agents, 1, 0, total),
+                (Receiver::Agents, 1, u32::MAX - 1, u32::MAX),
+            ] {
+                let mut initial = original.clone();
+                initial[gap + index] = seed;
+                let (colors, bytes) = draw(
+                    device,
+                    queue,
+                    &views,
+                    &sampler,
+                    bytemuck::cast_slice(&initial),
+                    &receiver.instrument(synthetic_shader()),
+                    false,
+                    64,
+                    3,
+                );
+                assert_eq!(colors, image);
+                let mut reference = words.clone();
+                reference[gap + index] = expected;
+                let measured: Vec<u32> = bytemuck::pod_collect_to_vec(&bytes);
+                assert_eq!(measured.len(), reference.len());
+                for (i, (a, b)) in measured.iter().zip(&reference).enumerate() {
+                    assert_eq!(a, b, "diagnostic VT word {i}");
+                }
             }
         })
     });

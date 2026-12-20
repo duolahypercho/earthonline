@@ -5927,7 +5927,7 @@ fn props_base(virtual_textures: bool) -> String {
         props_city_source(src)
     });
     if virtual_textures {
-        props.push_str(&crate::virtual_texture::specialization::instance_shader());
+        props.push_str(&crate::city_probe::instance_votes::Receiver::Props.shader());
     }
     props.replacen("const GL_ENCLOSURE: bool = true;", "const GL_ENCLOSURE: bool = false;", 1)
 }
@@ -5991,7 +5991,7 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
         s = s.replace("cc0_mats", "vt_materials.entries")
             .replace("// VT_HEIGHT_SAMPLE", "if (channel == 4u) { return cc0_sample_rhm(uv, layer, dx, dy).z; }");
         if receiver == CityReceiver::Agents {
-            s.push_str(&crate::virtual_texture::specialization::instance_shader());
+            s.push_str(&crate::city_probe::instance_votes::Receiver::Agents.shader());
         } else {
             s.push_str(&crate::virtual_texture::shader());
         }

@@ -4954,6 +4954,7 @@ impl Renderer {
         // (`--scale-card`) a bench reads the scene depth back after the frame.
         let rest_skip = if rt.is_some() { lab::toggle_u32("rest_skip", 0) } else { 0 };
         let post_rest_probe = city_probe::shot_depth_requested(self);
+        let instance_votes = city_probe::instance_votes::begin(self, enc);
         let keep_depth = keep_depth || post_rest_probe || self.keep_depth_readback.load(std::sync::atomic::Ordering::Relaxed);
         let draw_bg = self.draw_bg.lock().unwrap()[self.probe.front().0].clone(); // the front cube's
         let blend_rt_draw_bg = self.blend_rt_draw_bg.as_ref().map(|m| m.lock().unwrap()[self.probe.front().0].clone());
@@ -6073,6 +6074,7 @@ impl Renderer {
             cur_hdr.as_ref(),
             true,
         );
+        if let Some(votes) = instance_votes { votes.finish(self, enc); }
         for preview in previews {
             preview.encode(self, enc, &self.look.post_source_view(&hdr), out_size, |enc, target, version, timing| {
                 let replay = Some((target, version));
