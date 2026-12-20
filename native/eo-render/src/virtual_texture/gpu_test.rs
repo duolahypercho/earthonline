@@ -693,6 +693,50 @@ fn virtual_texture_gpu_batched_bc_uploads_preserve_physical_tiles() -> anyhow::R
         }
     }
 
+    // Check the fixture itself before any page write. Keep independent
+    // compressed block copies on distinct aligned buffer rows.
+    let check_guards = |phase: &str| -> anyhow::Result<()> {
+        let spacing = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize;
+        let read = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("VT guard blocks"),
+            size: (guards.len() * textures.len() * spacing) as u64,
+            usage: U::COPY_DST | U::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = d.create_command_encoder(&Default::default());
+        for (i, (level, origin)) in guards.iter().copied().enumerate() {
+            for (map, texture) in textures.iter().enumerate() {
+                enc.copy_texture_to_buffer(
+                    wgpu::TexelCopyTextureInfo {
+                        texture, mip_level: level, origin, aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: &read,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: ((i * textures.len() + map) * spacing) as u64,
+                            bytes_per_row: Some(spacing as u32),
+                            rows_per_image: Some(1),
+                        },
+                    },
+                    one_block,
+                );
+            }
+        }
+        q.submit([enc.finish()]);
+        let actual = crate::read_mapped(&ctx, &read)?;
+        for (i, (level, origin)) in guards.iter().enumerate() {
+            for map in 0..textures.len() {
+                let start = (i * textures.len() + map) * spacing;
+                assert_eq!(
+                    &actual[start..start + 16], &guard_bytes(map),
+                    "{phase} guard mip {level}, {origin:?}, map {map}",
+                );
+            }
+        }
+        Ok(())
+    };
+    check_guards("initial")?;
+
     let mut batch = PageBatch::default();
     for p in &pages {
         batch.push(q, &textures, base, p.slot, payload(p.slot));
@@ -706,10 +750,9 @@ fn virtual_texture_gpu_batched_bc_uploads_preserve_physical_tiles() -> anyhow::R
     // Read only the tested pages and guards, in raw compressed block rows.
     let stride = row_bytes.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize);
     let plane = stride * blocks;
-    let guard_start = pages.len() * textures.len() * plane;
     let read = d.create_buffer(&wgpu::BufferDescriptor {
         label: Some("batched VT BC block readback"),
-        size: (guard_start + guards.len() * textures.len() * 16) as u64,
+        size: (pages.len() * textures.len() * plane) as u64,
         usage: U::COPY_DST | U::MAP_READ,
         mapped_at_creation: false,
     });
@@ -732,23 +775,6 @@ fn virtual_texture_gpu_batched_bc_uploads_preserve_physical_tiles() -> anyhow::R
             );
         }
     }
-    for (i, (level, origin)) in guards.iter().copied().enumerate() {
-        for (map, texture) in textures.iter().enumerate() {
-            enc.copy_texture_to_buffer(
-                wgpu::TexelCopyTextureInfo {
-                    texture, mip_level: level, origin, aspect: wgpu::TextureAspect::All,
-                },
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &read,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: (guard_start + (i * textures.len() + map) * 16) as u64,
-                        ..block_layout
-                    },
-                },
-                one_block,
-            );
-        }
-    }
     q.submit([enc.finish()]);
     let actual = crate::read_mapped(&ctx, &read)?;
     for (i, p) in pages.iter().enumerate() {
@@ -764,14 +790,6 @@ fn virtual_texture_gpu_batched_bc_uploads_preserve_physical_tiles() -> anyhow::R
             }
         }
     }
-    for (i, (level, origin)) in guards.iter().enumerate() {
-        for map in 0..textures.len() {
-            let start = guard_start + (i * textures.len() + map) * 16;
-            assert_eq!(
-                &actual[start..start + 16], &guard_bytes(map),
-                "overwritten guard mip {level}, {origin:?}, map {map}",
-            );
-        }
-    }
+    check_guards("after upload")?;
     Ok(())
 }
