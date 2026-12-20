@@ -47,7 +47,7 @@ pub fn with_lumen_surface_cache<R>(on: bool, body: impl FnOnce() -> R) -> R {
 
 use glam::Vec3;
 use serde_json::{Value, json};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 const BINDING: u32 = 21;
 pub(crate) const COUNTER_BYTES: u64 = 72 * 4;
@@ -209,7 +209,7 @@ struct Resident {
     /// nearest MESHES are a slot-ordered prefix, including when the camera
     /// moves without any TLAS rebuild.
     candidates: Vec<Instance>,
-    plans: std::collections::BTreeMap<crate::rt_scene::RtKey, Box<source::Plan>>,
+    plans: std::collections::BTreeMap<crate::rt_scene::RtKey, Arc<source::Plan>>,
     pages: u32,
     clustered: u32,
     omitted: u32,
@@ -324,7 +324,7 @@ fn directory(meshes: &[Instance], generation: u32) -> Vec<u32> {
 // only from the remainder of the global page allowance, in score order.
 fn pages(
     meshes: &[Instance],
-    plans: &std::collections::BTreeMap<crate::rt_scene::RtKey, Box<source::Plan>>,
+    plans: &std::collections::BTreeMap<crate::rt_scene::RtKey, Arc<source::Plan>>,
     data: &mut [u32],
 ) -> (u32, u32, u32) {
     use mesh_cards::Card;
@@ -378,12 +378,18 @@ fn pages(
     )
 }
 
-pub(crate) struct SurfaceCache {
-    budget: std::sync::Arc<source::Budget>,
-    buffer: wgpu::Buffer,
+// Only immutable kernels follow the parked renderer into a new tangent frame.
+struct Pipelines {
     capture: wgpu::ComputePipeline,
     native_cache: bool,
     radiosity: Option<radiosity::Pipelines>,
+}
+
+pub(crate) struct SurfaceCache {
+    pipelines: Arc<Pipelines>,
+    regional: bool,
+    budget: Arc<source::Budget>,
+    buffer: wgpu::Buffer,
     state: Mutex<Resident>,
 }
 impl SurfaceCache {
@@ -406,19 +412,6 @@ impl SurfaceCache {
         }
     }
     pub(crate) fn new(d: &wgpu::Device, layout: &wgpu::BindGroupLayout) -> Self {
-        let buffer = d.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Lumen card pages"),
-            size: BYTES
-                + if radiosity::lumen_radiosity_enabled() {
-                    radiosity::EXTRA_BYTES
-                } else {
-                    0
-                },
-            usage: wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::COPY_SRC
-                | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Lumen card capture"),
             source: wgpu::ShaderSource::Wgsl(capture_source().into()),
@@ -436,18 +429,49 @@ impl SurfaceCache {
             compilation_options: Default::default(),
             cache: None,
         });
-        Self {
-            buffer,
+        let pipelines = Arc::new(Pipelines {
             capture,
             native_cache: crate::radiance_cache::native::active(),
             radiosity: radiosity::lumen_radiosity_enabled()
                 .then(|| radiosity::Pipelines::new(d, &pipeline_layout)),
+        });
+        Self::allocate(d, pipelines, None)
+    }
+
+    pub(crate) fn for_region(&self, d: &wgpu::Device, plans: &source::RegionalPlans) -> Self {
+        Self::allocate(d, self.pipelines.clone(), Some(plans))
+    }
+
+    fn allocate(
+        d: &wgpu::Device,
+        pipelines: Arc<Pipelines>,
+        plans: Option<&source::RegionalPlans>,
+    ) -> Self {
+        let buffer = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Lumen card pages"),
+            size: BYTES
+                + if pipelines.radiosity.is_some() {
+                    radiosity::EXTRA_BYTES
+                } else {
+                    0
+                },
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Self {
+            pipelines,
+            regional: plans.is_some(),
+            budget: plans
+                .and_then(source::RegionalPlans::budget)
+                .unwrap_or_default(),
+            buffer,
             state: Mutex::new(Resident::default()),
-            budget: Default::default(),
         }
     }
     pub(crate) fn radiosity_active(&self) -> bool {
-        self.radiosity.is_some()
+        self.pipelines.radiosity.is_some()
     }
     pub(crate) fn prepare(
         &self,
@@ -457,16 +481,21 @@ impl SurfaceCache {
         max: Vec3,
         source: source::Source<'_>,
     ) -> Option<Box<source::Plan>> {
+        if self.regional {
+            return None;
+        }
         source.plan(Some(&self.budget), key, geoms, min, max)
     }
     pub(crate) fn register(
         &self,
         queue: &wgpu::Queue,
         key: crate::rt_scene::RtKey,
-        prepared: Option<Box<source::Plan>>,
+        prepared: Option<Arc<source::Plan>>,
     ) {
         let mut state = self.state.lock().unwrap();
-        if let Some(plan) = prepared {
+        // Different cuts may reuse the same key, offsets and local bounds.
+        // A foreign reservation can never supply pages to this generation.
+        if let Some(plan) = prepared.filter(|p| p.belongs_to(&self.budget)) {
             state.plans.insert(key, plan);
         } else {
             state.plans.remove(&key);
@@ -556,7 +585,7 @@ impl SurfaceCache {
             COUNTER_BYTES,
             bytemuck::cast_slice(&[s.meshes, u32::from(s.observed)]),
         );
-        if self.radiosity.is_some() {
+        if self.radiosity_active() {
             let bank = s.frames as u32 & 1;
             let [phase, centered] = radiosity::jitter();
             queue.write_buffer(
@@ -572,11 +601,11 @@ impl SurfaceCache {
             label: Some("Lumen orthographic surface capture and lighting"),
             timestamp_writes: crate::lighting::compute_writes(ts, crate::lighting::Q_LUMEN_CARDS),
         });
-        pass.set_pipeline(&self.capture);
+        pass.set_pipeline(&self.pipelines.capture);
         pass.set_bind_group(0, scene, &[]);
         pass.dispatch_workgroups(RES.div_ceil(8), RES.div_ceil(8), s.pages);
         drop(pass);
-        if let Some(radiosity) = &self.radiosity {
+        if let Some(radiosity) = &self.pipelines.radiosity {
             radiosity.encode(enc, scene, s.pages, ts);
         }
         s.frames += 1;
@@ -649,7 +678,7 @@ impl SurfaceCache {
                         "ownership_changed":w[15]&1!=0,"capture_changed":w[15]&2!=0,"ray_source_changed":w[15]&4!=0})
                 });
         }
-        value["radiance_cache"] = bytes.filter(|b| self.native_cache && b.len() == COUNTER_BYTES as usize).map_or(Value::Null, |raw| {
+        value["radiance_cache"] = bytes.filter(|b| self.pipelines.native_cache && b.len() == COUNTER_BYTES as usize).map_or(Value::Null, |raw| {
             let w: [u32; 16] = bytemuck::pod_read_unaligned(&raw[128..192]);
             let change: [u32; 8] = bytemuck::pod_read_unaligned(&raw[192..224]);
             let support: [u32; 16] = bytemuck::pod_read_unaligned(&raw[224..]);
@@ -670,6 +699,8 @@ impl SurfaceCache {
         let s = self.state.lock().unwrap();
         let candidates = s.candidates.len() as u32;
         json!({"bound":true,"frames":s.frames,"generation":s.generation,"ready":s.ready,
+        "shared_pipelines":self.regional,
+        "registered_sources":s.plans.values().filter(|p| !p.cards.is_empty()).count(),
         "radiosity":{"active":self.radiosity_active(),"frames":self.radiosity_active().then_some(s.frames),
              "bytes":if self.radiosity_active(){radiosity::EXTRA_BYTES}else{0},"counts":null,
              "support":"Rigid opaque card hits only. Fixed-index 4x4 ray strata, two-band diffuse, no temporal averaging."},

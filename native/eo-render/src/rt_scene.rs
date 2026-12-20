@@ -46,6 +46,7 @@ pub(crate) mod posed;
 pub use posed::PosedFigStats;
 
 use crate::kit::RangeAlloc;
+use crate::rt_gi::lumen::scene::{SurfaceCache, source::{Plan as CardPlan, RegionalPlans}};
 use crate::scene::{BLEND_BIT, GpuObject, LOD_ALWAYS, LOD_AUTHORED_DETAIL, LOD_FAR, LOD_KIT_BOX, LOD_LANDMARK_NEAR, LOD_STREET_FAR, Vertex};
 use glam::{Mat3, Quat, Vec3};
 use std::cell::Cell;
@@ -1296,7 +1297,8 @@ pub struct RtScene {
     dyn_lights_extractor: Mutex<crate::rt_dynamic_lights::RtDynamicLightsExtractor>,
     /// (`--interior-pbr`) rt_scene.wgsl bindings 7 and 8 (made only with its code compiled in).
     interior_bufs: Option<(wgpu::Buffer, wgpu::Buffer)>,
-    source_lighting: bool,
+    compiled_features: crate::look::ShaderFeatures,
+    native_cache: bool,
     pub(crate) lumen_attached: bool,
     /// (`--interior-volumes`) rt_scene.wgsl binding 18 (compute-only; `blend-rt` reads Group 1's `lx_interiors`).
     interior_volumes_buf: Option<wgpu::Buffer>,
@@ -1837,24 +1839,32 @@ impl RtScene {
         Self::new_for_view(device, queue, init, cloud_refl_view, None)
     }
 
-    /// The regional scene shares only the verified material table and maps.
-    /// Its TLAS, cards, interior and light bindings have a different origin.
-    pub(crate) fn new_static_region(&self, device: &wgpu::Device, queue: &wgpu::Queue, init: RtSceneInit, clouds: &wgpu::TextureView) -> Self {
-        Self::new_for_view(device, queue, init, Some(clouds), Some(&self.layer_mean_buf))
+    /// Use the parked renderer's material library and immutable GPU programs.
+    /// Its TLAS, card pages, interior and light data have a different origin.
+    pub(crate) fn new_static_region(&self, device: &wgpu::Device, queue: &wgpu::Queue,
+        init: RtSceneInit, clouds: &wgpu::TextureView, plans: &RegionalPlans,
+    ) -> Self {
+        Self::new_for_view(device, queue, init, Some(clouds), Some((self, plans)))
     }
 
-    fn new_for_view(device: &wgpu::Device, queue: &wgpu::Queue, init: RtSceneInit, cloud_refl_view: Option<&wgpu::TextureView>, shared_means: Option<&wgpu::Buffer>) -> Self {
+    fn new_for_view(device: &wgpu::Device, queue: &wgpu::Queue, init: RtSceneInit,
+        cloud_refl_view: Option<&wgpu::TextureView>, shared: Option<(&Self, &RegionalPlans)>,
+    ) -> Self {
         // Static cuts have one geometry per source, no streaming mutations,
         // and no writes through the dynamic registration path.
-        let regional = shared_means.is_some();
+        let parked = shared.map(|(city, _)| city);
+        let regional = parked.is_some();
         let entries = if regional { MAX_INSTANCES } else { TABLE_ENTRIES };
-        let features = crate::look::shader_features();
+        // Bindings must match the already compiled pipelines, even if this
+        // upload runs outside the original renderer's feature scope.
+        let features = parked.map_or_else(crate::look::shader_features, |city| city.compiled_features);
+        let native_cache = parked.map_or_else(crate::radiance_cache::native::active, |city| city.native_cache);
         let mut config = RtSceneConfig::from_env();
         // (`--rt-scene-match`) the kit's near rung where it is resident, as the raster draws it.
         config.kit_near = kit_near_for(features.glass_rt, crate::facade::window_depth_from_args()) || crate::rt_match::kit();
         let geo_buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("rt-geometries"), size: entries as u64 * 16, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let layers = init.kit_layers.max(1);
-        let layer_mean_buf = shared_means.cloned().unwrap_or_else(|| {
+        let layer_mean_buf = parked.map(|city| city.layer_mean_buf.clone()).unwrap_or_else(|| {
             let grey: Vec<[f32; 4]> = vec![[0.5, 0.5, 0.5, 1.0]; layers as usize];
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("rt-layer-means"), contents: bytemuck::cast_slice(&grey), usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST })
         });
@@ -1874,16 +1884,6 @@ impl RtScene {
             mapped_at_creation: false,
         });
         let tlas = device.create_tlas(&wgpu::CreateTlasDescriptor { label: Some("rt-tlas"), max_instances: MAX_INSTANCES, flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE, update_mode: wgpu::AccelerationStructureUpdateMode::Build });
-        let vis = wgpu::ShaderStages::COMPUTE | wgpu::ShaderStages::FRAGMENT;
-        let e = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: vis, ty, count: None };
-        let ec = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty, count: None };
-        let ubuf = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None };
-        let sbuf = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None };
-        let tex_arr = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false };
-        let tex_2d = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false };
-        // Binding 0 (`look`) is COMPUTE-only: `blend_rt_pipeline` strips it and reads Group 1's `look`,
-        // freeing 1 fragment buffer slot so binding 17 (`rt_local_count`) stays within Metal's 31-buffer limit.
-        let mut layout_entries = vec![ec(0, ubuf), e(1, wgpu::BindingType::AccelerationStructure { vertex_return: false }), e(2, sbuf), e(3, sbuf), e(4, sbuf), e(5, sbuf), e(6, sbuf)];
         // (`--interior-pbr`) the market's enclosure and practicals: bindings 7 and 8, only with its code.
         let init_int = RtInteriorParams { light_scale: [0.0014, 0.0, 1.0, 0.0], ..Default::default() };
         let interior_bufs = (features.interior_pbr && features.supermarket).then(|| {
@@ -1892,35 +1892,14 @@ impl RtScene {
             let lights = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("rt-interior-lights"), contents: bytemuck::cast_slice(&zero), usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST });
             (params, lights)
         });
-        if interior_bufs.is_some() {
-            layout_entries.extend([e(7, ubuf), e(8, sbuf)]);
-        }
-        // Bindings 9-17 are always present so every RT pass samples textured facades, volumetric cloud
-        // dome on secondary glass hits, dynamic instanced trees/props/vehicles/pedestrians, shore-masked
-        // SF Bay / Pacific Ocean water, and real night local lights (`SkyGpu` `lt_frame` + `lt_count`).
-        // Binding 16 (`rt_local_lights`) is COMPUTE-only (`blend_rt_pipeline` reads Group 1 `sky_lights`).
-        layout_entries.extend([
-            e(9, tex_arr),
-            e(10, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
-            e(11, tex_2d),
-            e(12, sbuf),
-            e(13, tex_2d),
-            e(14, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
-            e(15, ubuf),
-            ec(16, sbuf),
-            e(17, sbuf),
-        ]);
-        // (`--interior-volumes`) multi-volume interior descriptors: COMPUTE-only binding 18 so
-        // `blend-rt` keeps zero additional fragment buffer slots (reads Group 1's `lx_interiors`).
         let interior_volumes_buf = features.interior_volumes_active().then(|| {
-            layout_entries.push(ec(18, sbuf));
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("rt-interior-volumes-dummy"),
                 contents: &[0u8; 128],
                 usage: wgpu::BufferUsages::STORAGE,
             })
         });
-        let albedo_samp = device.create_sampler(&wgpu::SamplerDescriptor {
+        let albedo_samp = parked.map(|city| city.albedo_samp.clone()).unwrap_or_else(|| device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("rt-albedo-sampler"),
             address_mode_u: wgpu::AddressMode::Repeat,
             address_mode_v: wgpu::AddressMode::Repeat,
@@ -1929,8 +1908,8 @@ impl RtScene {
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
-        });
-        let water_samp = device.create_sampler(&wgpu::SamplerDescriptor {
+        }));
+        let water_samp = parked.map(|city| city.water_samp.clone()).unwrap_or_else(|| device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("rt-water-sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
@@ -1939,7 +1918,7 @@ impl RtScene {
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Nearest,
             ..Default::default()
-        });
+        }));
         // Never bind the parked bay in a different tangent frame. The
         // regional water geometry is carried by the resident cut itself.
         let shore_res = if regional { 1 } else { RT_WATER_FIELD_RES };
@@ -1966,7 +1945,6 @@ impl RtScene {
             usage: wgpu::BufferUsages::STORAGE,
         });
         let kit_finish_views = features.physical_materials.then(|| {
-            layout_entries.extend([e(19, tex_arr), e(20, tex_arr)]);
             [init.kit_orm_view, init.kit_normal_view].map(|view| {
                 view.cloned().unwrap_or_else(|| make_dummy_2d_array(device, queue, "rt-finish-dummy"))
             })
@@ -1979,23 +1957,15 @@ impl RtScene {
             Some(v) => v.clone(),
             None => make_dummy_2d(device, queue, "rt-cloud-refl-dummy"),
         };
-        let cards_on = crate::rt_gi::lumen::scene::requested(features);
-        if cards_on {
-            layout_entries.push(crate::rt_gi::lumen::scene::SurfaceCache::layout_entry());
-        }
-        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("rt-scene-bgl"), entries: &layout_entries });
-        let surface_cache = cards_on.then(|| crate::rt_gi::lumen::scene::SurfaceCache::new(device, &bgl));
+        let (bgl, city_blend_bgl, surface_cache) = match shared {
+            Some((city, plans)) => (
+                city.bgl.clone(),
+                city.city_blend_bgl.clone(),
+                city.surface_cache.as_ref().map(|c| c.for_region(device, plans)),
+            ),
+            None => Self::create_layouts(device, features),
+        };
         let cache_bytes = surface_cache.as_ref().map_or(0, |c| c.bytes());
-        let mut city_blend_entries = layout_entries.clone();
-        for entry in &mut city_blend_entries {
-            if entry.binding == 5 {
-                entry.visibility = wgpu::ShaderStages::COMPUTE;
-            }
-        }
-        let city_blend_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("rt-scene-city-blend-bgl"),
-            entries: &city_blend_entries,
-        });
         let bg = Self::make_bg(
             device,
             &bgl,
@@ -2073,7 +2043,8 @@ impl RtScene {
             dyn_lights_gpu: None,
             dyn_lights_extractor: Mutex::new(crate::rt_dynamic_lights::RtDynamicLightsExtractor::new()),
             interior_bufs,
-            source_lighting: features.source_lighting,
+            compiled_features: features,
+            native_cache,
             lumen_attached: false,
             interior_volumes_buf,
             surface_cache,
@@ -2089,7 +2060,7 @@ impl RtScene {
                 history_owners: None,
                 table: RangeAlloc::new(entries),
                 instances: vec![],
-                lumen_ownership: crate::radiance_cache::native::active().then_some(0),
+                lumen_ownership: native_cache.then_some(0),
                 dyn_count: 0,
                 dyn_models: HashMap::new(),
                 dyn_geo_next: 0,
@@ -2123,6 +2094,64 @@ impl RtScene {
             skin: std::sync::OnceLock::new(),
             bytes: cache_bytes + entries as u64 * 16 + if regional { 0 } else { layers as u64 * 16 } + int_bytes + dyn_buf_bytes + water_field_bytes + std::mem::size_of::<RtWaterParams>() as u64 + 96,
         }
+    }
+
+    fn create_layouts(device: &wgpu::Device, features: crate::look::ShaderFeatures)
+        -> (wgpu::BindGroupLayout, wgpu::BindGroupLayout, Option<SurfaceCache>)
+    {
+        let vis = wgpu::ShaderStages::COMPUTE | wgpu::ShaderStages::FRAGMENT;
+        let e = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: vis, ty, count: None };
+        let ec = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty, count: None };
+        let ubuf = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None };
+        let sbuf = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None };
+        let tex_arr = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false };
+        let tex_2d = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false };
+        // Binding 0 (`look`) is COMPUTE-only: `blend_rt_pipeline` strips it and reads Group 1's `look`,
+        // freeing 1 fragment buffer slot so binding 17 (`rt_local_count`) stays within Metal's 31-buffer limit.
+        let mut layout_entries = vec![ec(0, ubuf), e(1, wgpu::BindingType::AccelerationStructure { vertex_return: false }), e(2, sbuf), e(3, sbuf), e(4, sbuf), e(5, sbuf), e(6, sbuf)];
+        if features.interior_pbr && features.supermarket {
+            layout_entries.extend([e(7, ubuf), e(8, sbuf)]);
+        }
+        // Bindings 9-17 are always present so every RT pass samples textured facades, volumetric cloud
+        // dome on secondary glass hits, dynamic instanced trees/props/vehicles/pedestrians, shore-masked
+        // SF Bay / Pacific Ocean water, and real night local lights (`SkyGpu` `lt_frame` + `lt_count`).
+        // Binding 16 (`rt_local_lights`) is COMPUTE-only (`blend_rt_pipeline` reads Group 1 `sky_lights`).
+        layout_entries.extend([
+            e(9, tex_arr),
+            e(10, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+            e(11, tex_2d),
+            e(12, sbuf),
+            e(13, tex_2d),
+            e(14, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+            e(15, ubuf),
+            ec(16, sbuf),
+            e(17, sbuf),
+        ]);
+        // (`--interior-volumes`) multi-volume interior descriptors: COMPUTE-only binding 18 so
+        // `blend-rt` keeps zero additional fragment buffer slots (reads Group 1's `lx_interiors`).
+        if features.interior_volumes_active() {
+            layout_entries.push(ec(18, sbuf));
+        }
+        if features.physical_materials {
+            layout_entries.extend([e(19, tex_arr), e(20, tex_arr)]);
+        }
+        let cards_on = crate::rt_gi::lumen::scene::requested(features);
+        if cards_on {
+            layout_entries.push(SurfaceCache::layout_entry());
+        }
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("rt-scene-bgl"), entries: &layout_entries });
+        let surface_cache = cards_on.then(|| SurfaceCache::new(device, &bgl));
+        let mut city_blend_entries = layout_entries;
+        for entry in &mut city_blend_entries {
+            if entry.binding == 5 {
+                entry.visibility = wgpu::ShaderStages::COMPUTE;
+            }
+        }
+        let city_blend_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("rt-scene-city-blend-bgl"),
+            entries: &city_blend_entries,
+        });
+        (bgl, city_blend_bgl, surface_cache)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2926,8 +2955,18 @@ impl RtScene {
         self.add_registered(key, geoms, min, max, plan, None);
     }
 
+    /// Register the geometry even when there is no source-derived card.
+    /// Terrain and refused projections keep the ordinary outer pages.
+    pub(crate) fn add_region_source(&self, key: RtKey, geom: RtGeom, min: Vec3, max: Vec3,
+        plans: &RegionalPlans,
+    ) {
+        debug_assert!(self.regional);
+        let plan = self.surface_cache.as_ref().and_then(|_| plans.get(key, geom, min, max));
+        self.add_registered(key, vec![geom], min, max, plan, None);
+    }
+
     pub(crate) fn add_registered(&self, key: RtKey, geoms: Vec<RtGeom>, min: Vec3, max: Vec3,
-        plan: Option<Box<crate::rt_gi::lumen::scene::source::Plan>>,
+        plan: Option<impl Into<std::sync::Arc<CardPlan>>>,
         owner_index: Option<&crate::rt_gi::lumen::history::Index>,
     ) {
         let geoms: Vec<RtGeom> = geoms.into_iter().filter(|g| g.index_count >= 3 && g.vertex_count > 0).collect();
@@ -2948,7 +2987,7 @@ impl RtScene {
         }
         st.spatial.insert(key, min, max);
         if let Some(cache) = &self.surface_cache {
-            cache.register(&self.queue, key, plan);
+            cache.register(&self.queue, key, plan.map(Into::into));
         }
     }
 
@@ -3020,8 +3059,8 @@ impl RtScene {
         let next = interior_scale(
             self.lumen_attached.then(|| look.sky.options().lights),
             look.options.sky.lights,
-            self.source_lighting,
-            self.source_lighting.then(|| look.sky.source_transport()).flatten(),
+            self.compiled_features.source_lighting,
+            self.compiled_features.source_lighting.then(|| look.sky.source_transport()).flatten(),
             st.interior_light_count,
         );
         if st.interior_params.light_scale != next {

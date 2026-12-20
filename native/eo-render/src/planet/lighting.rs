@@ -29,6 +29,7 @@ pub(super) struct Lighting {
     indices: Vec<u32>,
     sources: Vec<Source>,
     terrain_triangles: usize,
+    cards: crate::rt_gi::lumen::scene::source::RegionalPlans,
 }
 
 fn intersects(lo: Vec3, hi: Vec3) -> bool {
@@ -41,6 +42,7 @@ impl Lighting {
         std::mem::size_of_val(self.vertices.as_slice())
             + std::mem::size_of_val(self.indices.as_slice())
             + std::mem::size_of_val(self.sources.as_slice())
+            + self.cards.bytes()
     }
 
     fn fits(&self, vertices: usize, indices: usize) -> bool {
@@ -172,7 +174,35 @@ impl Lighting {
             result.vertices.extend_from_slice(vertices);
             result.indices.extend_from_slice(indices);
         }
-        (result.sources.len() <= crate::rt_scene::MAX_INSTANCES as usize).then_some(result)
+        if result.sources.len() > crate::rt_scene::MAX_INSTANCES as usize {
+            return None;
+        }
+        // Charge the retained allocation, including any unused Vec slots.
+        result.vertices.shrink_to_fit();
+        result.indices.shrink_to_fit();
+        result.sources.shrink_to_fit();
+        let remaining = MAX_INPUT_BYTES.checked_sub(result.reserved_bytes())?;
+        result.cards = crate::rt_gi::lumen::scene::source::RegionalPlans::prepare(
+            crate::rt_gi::lumen::scene::source::Source {
+                vertices: &result.vertices,
+                indices: &result.indices,
+                vertex_at: 0,
+                index_at: 0,
+            },
+            result
+                .sources
+                .iter()
+                .map(|s| (s.key, s.geometry, s.min, s.max)),
+            remaining,
+        );
+        Some(result)
+    }
+
+    fn reserved_bytes(&self) -> usize {
+        self.vertices.capacity() * size_of::<TraceVertex>()
+            + self.indices.capacity() * size_of::<u32>()
+            + self.sources.capacity() * size_of::<Source>()
+            + self.cards.bytes()
     }
 
     pub(super) fn upload(&self, renderer: &Renderer, ctx: &GpuContext, city: &RtScene) -> RtScene {
@@ -207,23 +237,11 @@ impl Lighting {
                 kit_layers: renderer.texture_layers,
             },
             renderer.look.sky.cloud_refl_view(),
+            &self.cards,
         );
         rt.lumen_attached = true;
         for src in &self.sources {
-            let geoms = vec![src.geometry];
-            let cards = rt.prepare_cards(
-                src.key,
-                &geoms,
-                src.min,
-                src.max,
-                crate::rt_gi::lumen::scene::source::Source {
-                    vertices: &self.vertices,
-                    indices: &self.indices,
-                    vertex_at: 0,
-                    index_at: 0,
-                },
-            );
-            rt.add_prepared(src.key, geoms, src.min, src.max, cards);
+            rt.add_region_source(src.key, src.geometry, src.min, src.max, &self.cards);
         }
         rt
     }
@@ -256,6 +274,10 @@ impl Renderer {
             "attached": draw.trace.is_some(),
             "live": draw.trace.as_deref().is_some_and(RtScene::live),
             "input_bytes": input.map(Lighting::bytes),
+            "input_reserved_bytes": input.map(Lighting::reserved_bytes),
+            "input_limit_bytes": MAX_INPUT_BYTES,
+            "worker_cards": input.map(|l| l.cards.describe()),
+            "memory_scope": "Trace input and owned scene buffers. Excludes acceleration structures, parked city, raster targets and retiring cuts.",
             "scene_bytes": draw.trace.as_ref().map(|s| s.bytes),
             "ground_triangles": input.map(|l| l.terrain_triangles),
             "building_triangles": input.map(|l| l.indices.len()/3-l.terrain_triangles),

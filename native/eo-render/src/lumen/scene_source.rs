@@ -1,5 +1,9 @@
 //! Borrow the submitted render buffers only at registration. Retain no
 //! vertices or indices. Every admission failure leaves ordinary RT intact.
+#[path = "scene_region.rs"]
+mod region;
+pub(crate) use region::RegionalPlans;
+
 use super::mesh_cards::{Card, build};
 use crate::{
     rt_scene::{RtGeom, RtKey},
@@ -94,6 +98,8 @@ impl Reservation {
 }
 const MAX_PROJECTED_CELLS: u64 = 750_000;
 const MAX_TRIANGLES: usize = 180_000;
+const INCOMPLETE: &str = "incomplete source";
+const NO_CLUSTERS: &str = "no supported clusters";
 
 #[derive(Clone, Copy)]
 pub(crate) struct Source<'a> {
@@ -114,6 +120,10 @@ pub(crate) struct Plan {
     material_range: Option<(u32, u32)>,
 }
 impl Plan {
+    pub(super) fn belongs_to(&self, budget: &Arc<Budget>) -> bool {
+        Arc::ptr_eq(&self.reservation.budget, budget)
+    }
+
     pub(super) fn describe(&self) -> serde_json::Value {
         json!({"result":self.reason,"triangles":self.triangles,"model_geometries":self.model,
             "kit_geometries":self.kit,"material_id_range":self.material_range,"projected_cells":self.reservation.cells,"dropped_per_source":self.dropped,
@@ -164,15 +174,29 @@ impl Source<'_> {
         lo: Vec3,
         hi: Vec3,
     ) -> Option<Box<Plan>> {
+        self.plan_limited(budget?, key, geoms, lo, hi, MAX_PROJECTED_CELLS)
+    }
+
+    fn plan_limited(
+        self,
+        budget: &Arc<Budget>,
+        key: RtKey,
+        geoms: &[RtGeom],
+        lo: Vec3,
+        hi: Vec3,
+        cell_limit: u64,
+    ) -> Option<Box<Plan>> {
         if !matches!(
             key,
             RtKey::Model(_) | RtKey::StaticModel(_) | RtKey::AuthoredDetail(_) | RtKey::Kit(..)
         ) {
             return None;
         }
-        let budget = budget?;
         let triangles: usize = geoms.iter().map(|g| g.index_count as usize / 3).sum();
-        let reservation = Reservation::take(budget, triangles.min(MAX_TRIANGLES))?;
+        let mut reservation = Reservation::take(budget, triangles.min(MAX_TRIANGLES))?;
+        if reservation.cells > cell_limit {
+            reservation.release_cells(reservation.cells - cell_limit);
+        }
         let mut plan = Box::new(Plan {
             reservation,
             cards: Vec::new(),
@@ -198,7 +222,7 @@ impl Source<'_> {
             })
             .is_none()
         {
-            plan.reason = "incomplete source";
+            plan.reason = INCOMPLETE;
             plan.reservation.release_cells(work);
             plan.reservation.retain_diagnostic()?;
             return Some(plan);
@@ -210,7 +234,7 @@ impl Source<'_> {
             &mut work,
         ) {
             None => plan.reason = "projection budget or invalid extent",
-            Some((cards, _)) if cards.is_empty() => plan.reason = "no supported clusters",
+            Some((cards, _)) if cards.is_empty() => plan.reason = NO_CLUSTERS,
             Some((cards, dropped)) => {
                 plan.cards = cards;
                 plan.dropped = dropped;
@@ -349,7 +373,7 @@ mod tests {
             owner: super::super::Owner::Static(key),
         };
         state.candidates.push(instance);
-        state.plans.insert(key, plan);
+        state.plans.insert(key, plan.into());
         let words = state.directory(Vec3::ZERO);
         assert_eq!((state.pages, state.clustered, state.omitted), (7, 2, 0));
         let heads = (4 + super::super::SLOTS + super::super::MESHES * 12) as usize;
