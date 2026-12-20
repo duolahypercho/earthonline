@@ -3736,6 +3736,10 @@ impl PropsGpu {
         self.grove.as_ref()?.trace_frame(pool)
     }
 
+    pub(crate) fn local_shadow_grove(&self) -> Option<&grove::Runtime> {
+        self.grove.as_ref()
+    }
+
     pub fn take_grove_worker(&self) -> Option<grove::Worker> {
         self.grove.as_ref()?.take_worker()
     }

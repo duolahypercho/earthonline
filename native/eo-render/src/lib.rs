@@ -4392,6 +4392,9 @@ impl Renderer {
             p.set_cc0_run(self.cc0.run_bits()); // the tree basins' soil scan
             let view = self.rt_scene.as_ref().map(|s| (s, self.agents.get(), cam.eye));
             p.update_with_cameras(queue, &cameras, &self.look, occlusion && self.compact, ug.no_sky_portal, view); // props
+            if let Some(grove) = p.local_shadow_grove() {
+                self.light_shadow.update_grove(queue, grove, &self.look.sky);
+            }
         }
         if city_view && !ug.no_sky_portal {
             self.groundcover.update(queue, cam, &self.look, occlusion && self.compact, self.structures.get().map(|s| s.world()));

@@ -41,6 +41,13 @@ struct LsLt {
     shops: vec4<f32>,
 };
 
+struct LsGrove {
+    // original crown, original trunk, stable placement, spare
+    owner: vec4<u32>,
+    // first index, base vertex, triangle count, spare
+    mesh: vec4<u32>,
+};
+
 struct LsParams {
     // x city objects, y prop slots in use, z agents, w props present (1) | agents present (2)
     counts: vec4<u32>,
@@ -52,6 +59,8 @@ struct LsParams {
     lamp: vec4<f32>,
     // x tan of the headlights' half width, y tan up, z tan down
     head: vec4<f32>,
+    grove: vec4<u32>,
+    draws: array<LsGrove, LS_GROVE_SLOTS>,
 };
 
 struct LsFrame {
@@ -676,7 +685,7 @@ fn ls_select() {
     let tot = ls_frame.totals;
     ls_frame.totals = vec4<u32>(tot.x + fresh, tot.y + 1u, nh, nc);
     let draw = nr + nh > 0u;
-    let groups = vec3<u32>((ls_p.counts.x + 63u) / 64u, select(0u, (ls_p.counts.y + 63u) / 64u, (ls_p.counts.w & 1u) != 0u), select(0u, (ls_p.counts.z + 63u) / 64u, (ls_p.counts.w & 2u) != 0u));
+    let groups = vec3<u32>((max(ls_p.counts.x, ls_p.grove.x) + 63u) / 64u, select(0u, (ls_p.counts.y + 63u) / 64u, (ls_p.counts.w & 1u) != 0u), select(0u, (ls_p.counts.z + 63u) / 64u, (ls_p.counts.w & 2u) != 0u));
     for (var k = 0u; k < 3u; k = k + 1u) {
         ls_args[4u * k] = select(0u, groups[k], draw);
         ls_args[4u * k + 1u] = 1u;
@@ -759,10 +768,21 @@ fn ls_redraw_used(r: u32) -> bool {
     return r - LS_LAMP_REDRAWS < ls_frame.head.y;
 }
 
+fn ls_record_base(list: u32) -> u32 {
+    if (list < LS_LISTS) {
+        return list * LS_REC_CAP;
+    }
+    return LS_LISTS * LS_REC_CAP + (list - LS_LISTS) * LS_GROVE_CAP;
+}
+
+fn ls_record_cap(list: u32) -> u32 {
+    return select(LS_REC_CAP, LS_GROVE_CAP, list >= LS_LISTS);
+}
+
 fn ls_append(list: u32, rec: LsRec) {
     let slot = atomicAdd(&ls_lists[list * LS_LIST_WORDS], 1u);
-    if (slot < LS_REC_CAP) {
-        ls_recs[list * LS_REC_CAP + slot] = rec;
+    if (slot < ls_record_cap(list)) {
+        ls_recs[ls_record_base(list) + slot] = rec;
     }
 }
 
@@ -805,9 +825,41 @@ fn ls_city_casts(o: LsObject) -> bool {
     return base && kind != 10u;
 }
 
+// Cached street lamps retain the stable original planting: a single
+// frame of wind or a temporary slot must never be baked into that cache.
+// A moving lamp and each headlight redraw their depth every frame.
+fn ls_grove_owns(o: LsObject) -> bool {
+    return ls_p.grove.x != 0u && o.lod_role == 10u && (o.kind & 255u) == 9u
+        && o.far_first_index == 2u && o.far_index_count == 0u;
+}
+
+fn ls_cull_grove(g: LsGrove) {
+    let crown = ls_objects[g.owner.x];
+    let trunk = ls_objects[g.owner.y];
+    if (!ls_grove_owns(crown) || !ls_grove_owns(trunk) || !ls_city_casts(crown)) {
+        return;
+    }
+    // Same combined envelope and wind travel as grove/owners.rs.
+    let lo = min(crown.min, trunk.min) - vec3f(1.5);
+    let hi = max(crown.max, trunk.max) + vec3f(1.5);
+    for (var r = 0u; r < LS_REDRAWS; r++) {
+        if (!ls_redraw_used(r) || ls_frame.redraw[r].y == LS_MODE_LAMP || !ls_box_in(r, lo, hi)) {
+            continue;
+        }
+        let list = LS_LISTS + select(0u, 1u, r >= LS_LAMP_REDRAWS);
+        // Blades use real triangles with no card alpha or extra flutter.
+        ls_append(list, LsRec(ls_frame.redraw[r].x, g.mesh.x, g.mesh.z, i32(g.mesh.y), g.owner.z, 0u, 0u, 0u));
+    }
+}
+
 @compute @workgroup_size(64)
 fn ls_cull_city(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
+    // The owner table remains available even on adapters that cannot
+    // bind city vertices. The grove geometry uses the prop buffers.
+    if (i < ls_p.grove.x) {
+        ls_cull_grove(ls_p.draws[i]);
+    }
     if (i >= ls_p.counts.x) {
         return;
     }
@@ -817,6 +869,9 @@ fn ls_cull_city(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     for (var r = 0u; r < LS_REDRAWS; r = r + 1u) {
         if (!ls_redraw_used(r) || !ls_box_in(r, o.min, o.max)) {
+            continue;
+        }
+        if (ls_frame.redraw[r].y != LS_MODE_LAMP && ls_grove_owns(o)) {
             continue;
         }
         let list = select(3u, 0u, r < LS_LAMP_REDRAWS);
@@ -929,13 +984,14 @@ var<workgroup> lss_sums: array<u32, 256>;
 @compute @workgroup_size(256)
 fn ls_scan(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
     let l = wid.x;
-    let n = min(atomicLoad(&ls_lists[l * LS_LIST_WORDS]), LS_REC_CAP);
+    let n = min(atomicLoad(&ls_lists[l * LS_LIST_WORDS]), ls_record_cap(l));
+    let base = ls_record_base(l);
     let per = (n + 255u) / 256u;
     let b0 = min(lid * per, n);
     let b1 = min(b0 + per, n);
     var s = 0u;
     for (var k = b0; k < b1; k = k + 1u) {
-        s = s + ls_recs[l * LS_REC_CAP + k].tris;
+        s = s + ls_recs[base + k].tris;
     }
     lss_sums[lid] = s;
     workgroupBarrier();
@@ -950,7 +1006,7 @@ fn ls_scan(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_inde
     }
     var run = lss_sums[lid] - s;
     for (var k = b0; k < b1; k = k + 1u) {
-        let at = l * LS_REC_CAP + k;
+        let at = base + k;
         ls_recs[at].start = run;
         run = run + ls_recs[at].tris;
     }

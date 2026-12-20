@@ -135,6 +135,10 @@ impl Site {
         changed
     }
 
+    pub(super) fn owner_rows(&self, index: usize) -> [u32; 2] {
+        self.draws.each_ref().map(|part| (part.start + index) as u32)
+    }
+
     pub(super) fn bounds(&self) -> Bounds { Bounds(self.min, self.max) }
 
     /// Accept only inside the near *enter* radius. This stays correct for
@@ -239,7 +243,7 @@ impl crate::Renderer {
             // copy keeps this numbering, even for excluded geometry.
             let rows = landmarks.grove_sites.iter().flat_map(|site| {
                 (0..site.plants.len()).map(move |i| {
-                    site.draws.each_ref().map(|part| (part.start + i) as u32)
+                    site.owner_rows(i)
                 })
             }).collect();
             let Some(bank) = scene.grove_bank(rows, objects) else {

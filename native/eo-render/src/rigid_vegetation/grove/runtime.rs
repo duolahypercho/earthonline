@@ -474,6 +474,31 @@ impl Runtime {
         if let Some(trace) = &self.trace { trace.park(); }
     }
 
+    pub(crate) fn local_data(&self) -> &wgpu::BindGroup {
+        &self.data
+    }
+
+    // Same publication and retirement as camera and C0. A cold or parked
+    // frame cannot offer the previous frame's arena addresses.
+    pub(crate) fn local_draws(&self, mut add: impl FnMut([u32; 2], u32, u32, i32, u32)) {
+        let state = self.inner.lock().unwrap();
+        if state.parked || state.draws.is_empty() {
+            return;
+        }
+        let mut sites = state.sources.sites.iter();
+        let mut site = sites.next().unwrap();
+        let mut start = 0;
+        // Draws are emitted in increasing source order, independent of slot.
+        for d in &state.draws {
+            let i = d.source as usize;
+            while i >= start + site.plants.len() {
+                start += site.plants.len();
+                site = sites.next().unwrap();
+            }
+            add(site.owner_rows(i - start), d.source, d.first, d.base, d.count);
+        }
+    }
+
     pub(crate) fn trace_frame(&self, pool: &Buffer) -> Option<traced::Plan<'_>> {
         let trace = self.trace.as_ref()?;
         let state = self.inner.lock().unwrap();
