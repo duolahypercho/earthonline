@@ -18,7 +18,7 @@ fn lrc_revalidate(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_ind
         let old=textureLoad(rc_vis_prev,pixel,i32(c+RC_CASCADES),0).w;
         let moving=textureLoad(rc_vis_prev,pixel,i32(c),0).w>1.5;
         let reach=rc_stage_u.frame_rot.w;
-        let h=rt_hit_ex(origin,lrc_ray(i),0.,reach,false,reach+1.);
+        let h=lrc_probe_hit(origin,lrc_ray(i),reach,false);
         // Negative depths mark prior backfaces. Replay the writer's nonzero
         // clamp there. Changed dynamic owners are rejected independently.
         let depth=select(h.t,max(h.t,1e-4),old<0.);

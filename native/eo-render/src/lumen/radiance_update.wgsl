@@ -10,12 +10,20 @@ fn lrc_observe(i:u32) {
     // lrc:observe
 }
 
+// Trace and revalidate exactly the same resident interval. Only the
+// traversal is clipped; card lookup and lighting still use the cache reach.
+fn lrc_probe_hit(o:vec3f,d:vec3f,reach:f32,shade:bool)->RtHit {
+    let limit=rt_secondary_reach(o,d,reach);
+    if(limit<=0.){return RtHit();}
+    return rt_hit_ex(o,d,0.,limit,shade,select(reach+1.,0.,shade));
+}
+
 fn lrc_clearance(o:vec3f,limit:f32)->f32 {
     var nearest=limit;
     for(var i=0u;i<6u;i++){
         var d=vec3f(0.);
         d[i/2u]=select(-1.,1.,(i&1u)!=0u);
-        let h=rt_hit_ex(o,d,0.,limit,false,limit+1.);
+        let h=lrc_probe_hit(o,d,limit,false);
         if(h.hit){nearest=min(nearest,h.t);}
     }
     return nearest;
@@ -98,7 +106,7 @@ fn rc_trace(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) i:
 // sf:SOURCE_LIGHTING+
     rt_lamp_sequence=rt_pcg(pidx^rt_pcg(index^rt_pcg(rc.update_counts.z)));
 // sf:end
-    let h=rt_hit_ex(o,d,0.,rc.frame_rot.w,true,0.);
+    let h=lrc_probe_hit(o,d,rc.frame_rot.w,true);
     if(h.lrc_dynamic){atomicOr(&lrc_moving_mask,1u<<i);}
     workgroupBarrier();
     if(i==0u){
