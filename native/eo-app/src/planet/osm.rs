@@ -108,10 +108,11 @@ impl Catalog {
         &self,
         stream: &eo_data::planet::Stream,
         models: &mut [eo_assets::region::Exterior],
+        previous: &[eo_assets::region::Exterior],
     ) {
         for e in models {
             if !self.elevated.contains(&e.placement.object.key) {
-                e.fit_foundation(stream);
+                e.fit_foundation_from(stream, previous);
             }
         }
     }
