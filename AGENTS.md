@@ -25,6 +25,27 @@ workspace in `native/`.
 | `scripts/world-data/sources/` | The cited California street-standards table | [Docs/CALIFORNIA-STREET-STANDARDS.md](Docs/CALIFORNIA-STREET-STANDARDS.md) |
 | `Docs/` | Data pipeline, street standards, asset store, visual gate | |
 
+### Native runtime and asset integration
+
+Every current and future engine feature must run through the Earth Online
+native Cargo runtime and its renderer, simulation and asset interfaces.
+Adopt external algorithms and assets through those interfaces. Runtime
+execution, rendering, streaming, physics and animation must be independent
+of Unreal Engine, Unreal Editor and other game-engine runtimes.
+
+New assets, including third-party and player-authored content, must have
+an engine-owned import or cook path into supported native formats. Register
+their geometry, textures, materials, animation and collision through the
+existing shared systems as applicable, and preserve stable identities for
+streaming and multiplayer. Verify them in the normal playable engine,
+including missing-content fallback. Authoring tools may supply source
+files. The native import and runtime must work independently of the tools.
+
+Native integration supports assets shipped with the game or loaded on
+demand from its asset store, optional packs and regional packages. Keep
+large source and runtime assets outside Git under the existing manifest,
+hash, licensing and provenance rules.
+
 ### Crates and what each owns
 
 Assign each change to one owning crate. A change that spans several is an
