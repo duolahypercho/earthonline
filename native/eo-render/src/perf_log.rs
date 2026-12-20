@@ -344,6 +344,7 @@ fn lumen_tick_mask(before: LumenCounts, after: LumenCounts) -> [bool; LUMEN_N] {
     std::array::from_fn(|i| after[i] > before[i])
 }
 
+use crate::city_probe;
 const MAIN_Q: u32 = QUERIES_PER_FRAME;
 const LIGHT_Q: u32 = lighting::QUERIES_PER_FRAME;
 const MAX_LIGHT_Q: u32 = LIGHT_Q + lighting::LUMEN_QUERY_COUNT;
@@ -354,6 +355,8 @@ const LIGHT_BYTES: u64 = MAX_LIGHT_Q as u64 * 8;
 const LIGHT_RESOLVE_OFFSET: u64 = MAIN_BYTES.div_ceil(QUERY_RESOLVE_ALIGN) * QUERY_RESOLVE_ALIGN;
 const SLOT_BUF_BYTES: u64 =
     LIGHT_RESOLVE_OFFSET + LIGHT_BYTES.div_ceil(QUERY_RESOLVE_ALIGN) * QUERY_RESOLVE_ALIGN;
+// The optional inner city endpoints fit before the existing aligned lighting data.
+const _: () = assert!(city_probe::MAX_Q as u64 * 8 <= LIGHT_RESOLVE_OFFSET);
 const RING_SLOTS: usize = 8;
 
 const STATE_FREE: u8 = 0;
@@ -470,7 +473,8 @@ struct TimerSlot {
     read_buf: wgpu::Buffer,
     state: Arc<AtomicU8>,
     frame_id: u64,
-    prev_main: [u64; MAIN_Q as usize],
+    prev_main: [u64; city_probe::MAX_Q as usize],
+    city: Option<city_probe::Frame>,
     light_count: u32,
     probes_before: Option<LumenCounts>,
     probes_written: [bool; LUMEN_N],
@@ -492,6 +496,8 @@ pub struct LiveGpuTimer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     main_qs: wgpu::QuerySet,
+    main_stride: u32,
+    last_begin: u64,
     light_qs: wgpu::QuerySet,
     light_stride: u32,
     probe_queries: u32,
@@ -513,10 +519,11 @@ impl LiveGpuTimer {
         if !(period_ns.is_finite() && period_ns > 0.0) {
             return None;
         }
+        let main_stride = if city_probe::enabled() { city_probe::MAX_Q } else { MAIN_Q };
         let main_qs = device.create_query_set(&wgpu::QuerySetDescriptor {
             label: Some("perf-live-ts-main"),
             ty: wgpu::QueryType::Timestamp,
-            count: MAIN_Q * RING_SLOTS as u32,
+            count: main_stride * RING_SLOTS as u32,
         });
         let probe_queries = if crate::rt_gi::lumen_screen_probes_enabled()
             || crate::rt_gi::lumen_surface_cache_enabled()
@@ -553,7 +560,8 @@ impl LiveGpuTimer {
                 read_buf,
                 state: Arc::new(AtomicU8::new(STATE_FREE)),
                 frame_id: 0,
-                prev_main: [0u64; MAIN_Q as usize],
+                prev_main: [0u64; city_probe::MAX_Q as usize],
+                city: None,
                 light_count: LIGHT_Q,
                 probes_before: None,
                 probes_written: [false; LUMEN_N],
@@ -564,6 +572,8 @@ impl LiveGpuTimer {
             device: device.clone(),
             queue: queue.clone(),
             main_qs,
+            main_stride,
+            last_begin: 0,
             light_qs,
             light_stride,
             probe_queries,
@@ -578,6 +588,7 @@ impl LiveGpuTimer {
 
     /// Acquire a free query-set slot for this frame. Never blocks.
     pub fn begin_frame(&mut self, renderer: &Renderer, frame_id: u64) -> Option<(&wgpu::QuerySet, u32)> {
+        self.last_begin = frame_id;
         // Recover cleanly if a previous frame abandoned its command encoder before `after_submit`.
         if let Some(prev) = self.active.take() {
             let _ = self.slots[prev].state.compare_exchange(
@@ -601,6 +612,9 @@ impl LiveGpuTimer {
             .map(|off| (self.next_slot + off) % n)
             .find(|&i| self.slots[i].state.load(Ordering::Acquire) == STATE_FREE);
         let Some(i) = idx else {
+            if self.main_stride > MAIN_Q {
+                eprintln!("[CITY_PROBE_MISS] frame={frame_id} reason=no_slot");
+            }
             self.skipped_frames += 1;
             renderer.set_lighting_timestamps(None);
             return None;
@@ -615,7 +629,11 @@ impl LiveGpuTimer {
         renderer.lighting_ts.set_live(self.light_qs.clone(), base, slot.probes_before.is_some());
         slot.light_count = LIGHT_Q;
         self.active = Some(i);
-        Some((&self.main_qs, i as u32 * MAIN_Q))
+        let main_base = i as u32 * self.main_stride;
+        if self.main_stride > MAIN_Q {
+            city_probe::arm(renderer, &self.main_qs, main_base, frame_id);
+        }
+        Some((&self.main_qs, main_base))
     }
 
     /// Resolve and copy any previously completed (`STATE_GPU_DONE`) slots into
@@ -629,6 +647,12 @@ impl LiveGpuTimer {
         // Store submission evidence alongside the slot before asynchronous readback.
         if let Some(i) = self.active {
             let slot = &mut self.slots[i];
+            if self.main_stride > MAIN_Q {
+                slot.city = city_probe::take(renderer, &self.main_qs, i as u32 * self.main_stride, slot.frame_id);
+                if slot.city.is_none() && renderer.planet.is_none() {
+                    eprintln!("[CITY_PROBE_MISS] frame={} reason=ineligible", slot.frame_id);
+                }
+            }
             if let Some(before) = slot.probes_before {
                 slot.probes_written = lumen_tick_mask(before, lumen_counts(renderer));
                 if slot.probes_written.contains(&true) {
@@ -649,9 +673,10 @@ impl LiveGpuTimer {
             if slot.state.load(Ordering::Acquire) != STATE_GPU_DONE {
                 continue;
             }
-            let main_base = i as u32 * MAIN_Q;
+            let main_base = i as u32 * self.main_stride;
+            let count = slot.city.as_ref().map_or(MAIN_Q, city_probe::Frame::count);
             let light_base = i as u32 * self.light_stride;
-            enc.resolve_query_set(&self.main_qs, main_base..main_base + MAIN_Q, &slot.resolve_buf, 0);
+            enc.resolve_query_set(&self.main_qs, main_base..main_base + count, &slot.resolve_buf, 0);
             enc.resolve_query_set(
                 &self.light_qs,
                 light_base..light_base + slot.light_count,
@@ -695,14 +720,15 @@ impl LiveGpuTimer {
             match slot.state.load(Ordering::Acquire) {
                 STATE_READY => {
                     if let Ok(view) = slot.read_buf.slice(..).get_mapped_range() {
-                        let raw_main: &[u64] = bytemuck::cast_slice(&view[..(MAIN_Q as usize * 8)]);
+                        let count = slot.city.as_ref().map_or(MAIN_Q, city_probe::Frame::count) as usize;
+                        let raw_main: &[u64] = bytemuck::cast_slice(&view[..count * 8]);
                         let lx_start = LIGHT_RESOLVE_OFFSET as usize;
                         let raw_lx: &[u64] = bytemuck::cast_slice(&view[lx_start..lx_start + slot.light_count as usize * 8]);
                         // Metal does not clear MTLCounterSampleBuffer entries between
                         // reuses; any query whose value is unchanged from the slot's
                         // prior frame was not written this frame.
-                        let mut clean_main = [0u64; MAIN_Q as usize];
-                        for j in 0..MAIN_Q as usize {
+                        let mut clean_main = [0u64; city_probe::MAX_Q as usize];
+                        for j in 0..count {
                             let v = raw_main[j];
                             if v != 0 && v != slot.prev_main[j] {
                                 clean_main[j] = v;
@@ -715,17 +741,25 @@ impl LiveGpuTimer {
                                 clean_lx[j] = v;
                             }
                         }
-                        slot.prev_main.copy_from_slice(raw_main);
+                        slot.prev_main[..count].copy_from_slice(raw_main);
+                        if let Some(city) = slot.city.take() {
+                            city.report(&clean_main[..count], period_ns, self.last_begin);
+                        }
                         slot.prev_lx[..raw_lx.len()].copy_from_slice(raw_lx);
                         let probes = slot.probes_before.is_some() && slot.light_count > LIGHT_Q;
-                        if let Some(sample) = Self::decode_ranges(period_ns, slot.frame_id, &clean_main, &clean_lx[..raw_lx.len()], probes.then_some(slot.probes_written)) {
+                        if let Some(sample) = Self::decode_ranges(period_ns, slot.frame_id, &clean_main[..MAIN_Q as usize], &clean_lx[..raw_lx.len()], probes.then_some(slot.probes_written)) {
                             out.push(sample);
                         }
+                    } else if slot.city.take().is_some() {
+                        eprintln!("[CITY_PROBE_MISS] frame={} reason=timer_range", slot.frame_id);
                     }
                     slot.read_buf.unmap();
                     slot.state.store(STATE_FREE, Ordering::Release);
                 }
                 STATE_FAILED => {
+                    if slot.city.take().is_some() {
+                        eprintln!("[CITY_PROBE_MISS] frame={} reason=timer_map", slot.frame_id);
+                    }
                     slot.state.store(STATE_FREE, Ordering::Release);
                 }
                 _ => {}

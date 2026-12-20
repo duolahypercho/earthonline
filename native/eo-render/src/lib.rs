@@ -38,6 +38,7 @@ pub mod interior_meter;
 pub mod interior_volumes;
 pub mod clouds; // the cloud noise, blue noise and cloud-shadow map
 mod city_draws;
+mod city_probe;
 pub mod counted; // the count-driven draws where MULTI_DRAW_INDIRECT_COUNT is missing (Metal)
 pub mod brdf; // (`--ms-ggx`) the surface model's multiple-scattering term (SU1)
 pub mod geom_polish; // (`--edge-round`, `--organic-warp`) global rounded-edge bevel & organic surface imperfection shaders
@@ -1147,6 +1148,7 @@ pub struct Renderer {
     pub light_shadow: light_shadow::LightShadowGpu,
     pub lit_fog: lit_fog::LitFogGpu,
     lighting_ts: lighting::LightingTimer,
+    city_probe: Option<city_probe::Pending>,
     /// (empty unless `--split-finish`) the workers that finish an armed
     /// frame's parts (split_finish.rs, `attach_split_finish`).
     split_finish: std::sync::OnceLock<split_finish::FinishPool>,
@@ -2576,6 +2578,9 @@ impl Renderer {
             light_shadow: light_shadow::LightShadowGpu::new(d),
             lit_fog: lit_fog::LitFogGpu::new(d),
             lighting_ts: Default::default(),
+            city_probe: (city_probe::enabled() && ctx.info.backend == wgpu::Backend::Metal
+                && ctx.adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::DEPTH_TEXTURE_AND_BUFFER_COPIES))
+                .then(Default::default),
             split_finish: std::sync::OnceLock::new(),
             structures: std::sync::OnceLock::new(),
             queue: ctx.queue.clone(),
@@ -4848,7 +4853,22 @@ impl Renderer {
             let active_blend = if replay.is_some() { &self.blend_pipeline } else { active_blend };
             let opaque_city = if replay.is_some() { self.opaque_pipeline.as_ref().unwrap_or(opaque_city) } else { opaque_city };
             let car_rt_bg = car_rt_bg.filter(|_| replay.is_none());
-            let tw = tsw.map(|(q, slot)| wgpu::RenderPassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(slot), end_of_pass_write_index: Some(slot + 1) });
+            // Only the real full-size early G-buffer pass. The ownership layout
+            // implies Nanite is drawing through the same city command arena.
+            let mut pending = self.city_probe.as_ref().filter(|_| {
+                part == CityPart::Opaque && !late && !last && occlusion && self.compact && self.sample_count == 1
+                    && self.planet.is_none() && self.class_rt_pipelines.is_some() && !self.debug_ids
+                    && drs_active_size.is_none() && scaled_depth.is_none() && active_size == (1920, 1080)
+                    && replay.is_none() && previews.is_empty() && live_city.is_none()
+                    && !drs_subrect && city_bounds.is_some() && lab::toggle_u32("city_skip", 0) == 0
+                    && (self.cluster_draw.is_none() || ownership.is_some())
+            }).map(|p| p.lock().unwrap());
+            let mut probe = pending.as_mut().and_then(|p| p.as_mut()).filter(|p| p.matches(tsw));
+            let mut tw = tsw.map(|(q, slot)| wgpu::RenderPassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(slot), end_of_pass_write_index: Some(slot + 1) });
+            if let Some(p) = probe.as_ref().filter(|p| p.split()) {
+                // The early class path always has general, street and landmark.
+                tw = p.timestamps(false);
+            }
             let mut attachments = vec![Some(wgpu::RenderPassColorAttachment {
                 view: color,
                 depth_slice: None,
@@ -4982,7 +5002,29 @@ impl Renderer {
             // 5 agents, 6 hybrid rooms, 7 far shore, 8 mesh decals, 9 sky. 0 (default): all drawn.
             let skip = if part == CityPart::Rest { lab::toggle_u32("rest_skip", 0) } else { 0 };
             let on = |bit: u32| skip & (1 << bit) == 0;
-            for &(pipeline, offset, counter) in &lists {
+            for (i, &(pipeline, offset, counter)) in lists.iter().enumerate() {
+                if i > 0 && let Some(p) = probe.as_ref().filter(|p| p.split()) {
+                    drop(pass);
+                    for attachment in attachments.iter_mut().flatten() {
+                        attachment.ops.load = wgpu::LoadOp::Load;
+                    }
+                    pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("city-probe-resume"),
+                        color_attachments: &attachments,
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: active_depth,
+                            depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                            stencil_ops: None,
+                        }),
+                        timestamp_writes: p.timestamps(i + 1 == lists.len()),
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    pass.set_bind_group(0, &draw_bg, &[]);
+                    self.look.bind_main(&mut pass);
+                    pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
+                    pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+                }
                 if std::ptr::eq(pipeline, active_blend) {
                     if !ug.no_sky_portal
                         && on(0)
@@ -5106,6 +5148,9 @@ impl Renderer {
                     // early / only opaque, glass, late opaque).
                     let list = match counter / 4 { 0 => 0, 1 => 1, 10 => 2, w => 3 + (w - CLASS_WORD as u64) as usize };
                     let bound = fb.map(|m| m.city[[0, 2, 1][list.min(2)]]).or_else(|| city_bounds.as_ref().map(|b| b[list]));
+                    if let Some(p) = probe.as_deref_mut() {
+                        p.record(counter, offset, bound.expect("probe requires bounded draws").min(self.object_count));
+                    }
                     draw_compacted(&mut pass, bound, self.main_lists.as_ref(), list, &self.draw_buf, offset, &self.counter_buf, counter, self.object_count);
                 } else {
                     let k = (offset != 0) as usize;
@@ -5151,6 +5196,10 @@ impl Renderer {
                         p.draw_wires_in_pass(&mut pass, &self.look);
                     }
                 }
+            }
+            if let Some(p) = probe {
+                drop(pass);
+                p.capture(self, enc, active_depth, &attachments);
             }
         };
         // Previews can replay the same lists with different geometry.
@@ -6072,6 +6121,11 @@ impl Targets {
         let mk = |format, label| {
             // the depth target is read by the pyramid build.
             let usage = if format == DEPTH_FORMAT { wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING } else { wgpu::TextureUsages::RENDER_ATTACHMENT };
+            let usage = if format == DEPTH_FORMAT && sample_count == 1 && (w, h) == (1920, 1080)
+                && city_probe::copies() && device.adapter_info().backend == wgpu::Backend::Metal
+            {
+                usage | wgpu::TextureUsages::COPY_SRC
+            } else { usage };
             device
                 .create_texture(&wgpu::TextureDescriptor {
                     label: Some(label),
