@@ -4102,6 +4102,7 @@ impl Renderer {
             jitter: [cam.jitter[0] + temporal[0], cam.jitter[1] + temporal[1]],
             ..*cam
         };
+        let source_camera = cam;
         let cam = &jittered;
         let mapped_ocean = self.ocean_life.get().filter(|_| self.planet.is_none()).map(|ocean| ocean.update(queue, cam, self.water_clock(), self.water.get().and_then(|w| w.canopy_map.as_ref()), &self.look));
         // stage L5 (the cinematic look): the sea's "all fogged" test reads the fog in use
@@ -4374,7 +4375,7 @@ impl Renderer {
         }
         if city_view && let Some(p) = self.props.get() {
             p.set_cc0_run(self.cc0.run_bits()); // the tree basins' soil scan
-            p.update_with_suppress(queue, cam, &self.look, occlusion && self.compact, ug.no_sky_portal); // props
+            p.update_with_source_camera(queue, cam, &self.look, occlusion && self.compact, ug.no_sky_portal, source_camera); // props
         }
         if city_view && !ug.no_sky_portal {
             self.groundcover.update(queue, cam, &self.look, occlusion && self.compact, self.structures.get().map(|s| s.world()));

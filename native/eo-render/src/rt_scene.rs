@@ -858,12 +858,17 @@ struct LeafState {
 }
 
 impl LeafState {
-    fn select_mesh(&self, p: &RtPropInstance, eye: Vec3) -> Option<u32> {
+    fn sphere(&self, p: &RtPropInstance) -> Option<(&crate::rt_leaf::RtLeafPick, Vec3, f32)> {
         let pick = self.picks.get(&p.model)?;
         let [x, y, z] = pick.center;
         let m = prop_transform_3x4(p.pos, p.yaw, p.scale);
         let center = Vec3::from_array([0, 4, 8].map(|i| m[i] * x + m[i + 1] * y + m[i + 2] * z + m[i + 3]));
         let radius = pick.radius * Vec3::from_array(p.scale).abs().max_element();
+        Some((pick, center, radius))
+    }
+
+    fn select_mesh(&self, p: &RtPropInstance, eye: Vec3) -> Option<u32> {
+        let (pick, center, radius) = self.sphere(p)?;
         Some(pick.mesh_at((eye.distance(center) - radius).max(0.0)))
     }
 }
@@ -3813,6 +3818,7 @@ impl RtScene {
             st.stats.wind.placed = wind_plan.picks.len();
             st.stats.wind.triangles = wind_plan.triangles;
             st.stats.wind.candidates = wind_plan.candidates;
+            st.stats.wind.preferred = wind_plan.preferred;
             // Instance membership and BLAS identity control hard resets. A
             // dynamic-only TLAS rebuild invokes per-segment checks instead.
             if st.lumen_ownership.is_some() && (!st.tlas_live || inst != st.instances
@@ -3878,10 +3884,9 @@ impl RtScene {
                 self.queue.write_buffer(&self.dyn_buf, 0, bytemuck::cast_slice(&gpu_insts));
             }
             if let Some(leaf) = &st.leaf {
-                let mut moving = wind_plan.picks.iter().enumerate().peekable();
                 for (ti, &(id, source, _)) in twins.iter().enumerate() {
                     let custom = RT_DYN_BIT | RT_LEAF_BIT | leaf.models[&id].geo_base;
-                    let (blas, transform) = if let Some((i, _)) = moving.next_if(|(_, pick)| pick.twin == ti) {
+                    let (blas, transform) = if let Some(i) = wind_plan.slot_of(ti) {
                         (&wind.unwrap().blas[i], [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.])
                     } else {
                         let p = &st.props[source];

@@ -1265,8 +1265,11 @@ Core world, view, and quality switches:
 ### Wind in traced leaf shadows
 
 Add `--rt-wind-leaf-shadows` to `--rt-shadows --rt-leaf-shadows` with prop
-wind active. The closest eight eligible trees within 16 m can reuse the
-uploaded prop pose in primary sun rays. Each slot accepts one alpha mask
+wind active. Up to eight eligible trees within 16 m can reuse the
+uploaded prop pose in primary sun rays. Trees whose crowns or projected
+shadows could enter the camera view get first choice of slots, ordered by
+distance. The estimate uses the camera before temporal jitter. Traced
+cards can use a coarser crown than the camera. Each slot accepts one alpha mask
 and at most 8192 vertices and 4096 triangles. Larger and mixed crowns
 keep their rest geometry. Posed figs have their own allocation.
 

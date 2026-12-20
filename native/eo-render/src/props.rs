@@ -3705,6 +3705,13 @@ impl PropsGpu {
     /// As [`Self::update`], optionally suppressing all exterior props/wires/shadow casters
     /// when the camera is deep inside an enclosed underground station (`--no-underground-cull`).
     pub fn update_with_suppress(&self, queue: &wgpu::Queue, cam: &Camera, look: &LookGpu, occlusion: bool, suppress: bool) {
+        self.update_with_source_camera(queue, cam, look, occlusion, suppress, cam);
+    }
+
+    pub(crate) fn update_with_source_camera(
+        &self, queue: &wgpu::Queue, cam: &Camera, look: &LookGpu,
+        occlusion: bool, suppress: bool, source_camera: &Camera,
+    ) {
         if suppress {
             if let Some(grove) = &self.grove {
                 grove.update(queue, &self.vbuf, &self.ibuf, cam, look, false, (0, 0));
@@ -3781,6 +3788,12 @@ impl PropsGpu {
         self.shadow_in_range.store(shadow_in, Ordering::Relaxed);
         self.wires_in_range.store(wires_in, Ordering::Relaxed);
         let lf = look.frame();
+        if let Some(wind) = &self.rt_wind {
+            // The stable lens includes authored offsets but excludes this
+            // frame's temporal sample. Ranking must survive a held camera.
+            let stable = frustum_planes(source_camera.view_proj()).map(|p| p.to_array());
+            wind.set_view(source_camera.eye, stable, lf.key_dir, look.sun_shadow_active());
+        }
         let exposure = lf.exposure.max(1e-6) as f32;
         // (`--look cinematic`, stage L2) at night a lit signal's lens bright enough to bloom (`CINE_SIGNAL_LENS_GAIN`).
         let lens_gain = if look.options.look.is_cinematic() { 1.0 + (CINE_SIGNAL_LENS_GAIN - 1.0) * eo_sky::night::lamps_on(lf.model.sun.altitude_deg) as f32 } else { 1.0 };

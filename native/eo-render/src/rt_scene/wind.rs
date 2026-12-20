@@ -83,7 +83,7 @@ impl Catalog {
             wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: vec![size(VERTICES, TRIANGLES * 3)] },
         ));
         let bytes = positions.size() + jobs.size() + remap.size();
-        Some(Gpu { meshes: self.meshes, pipeline, bindings, jobs, positions, blas, bytes })
+        Some(Gpu { meshes: self.meshes, pipeline, bindings, jobs, positions, blas, bytes, view: Default::default() })
     }
 }
 
@@ -98,7 +98,45 @@ fn source(types: &str) -> String {
     format!("{types}\nconst WIND_SLOT_VERTICES: u32 = {VERTICES}u;\n{}", crate::wgsl!("wind.wgsl"))
 }
 
+// A preference only. A rest sphere may cross the frustum itself or throw a
+// shadow into it. This makes no claim about occlusion, alpha or actual hits.
+#[derive(Clone, Copy)]
+struct View {
+    eye: Vec3,
+    planes: [glam::Vec4; 6],
+    away: Vec3,
+}
+
+impl View {
+    fn new(eye: Vec3, planes: [[f32; 4]; 6], key: [f64; 3]) -> Option<Self> {
+        let planes = planes.map(glam::Vec4::from_array);
+        let away = -Vec3::from_array(key.map(|x| x as f32)).try_normalize()?;
+        (eye.is_finite() && planes.iter().all(|p| p.is_finite())).then_some(Self { eye, planes, away })
+    }
+
+    fn may_cast(&self, center: Vec3, radius: f32) -> bool {
+        // Clip the sphere's sweep against the normalized planes. Require an
+        // overlapping interval on all six, including the camera near plane.
+        let mut first = 0.0f32;
+        let mut last = crate::rt_shadow::RtShadowConfig::default().reach_m;
+        for plane in self.planes {
+            let offset = plane.dot(center.extend(1.)) + radius;
+            let slope = plane.truncate().dot(self.away);
+            if slope > 0. {
+                first = first.max(-offset / slope);
+            } else if slope < 0. {
+                last = last.min(-offset / slope);
+            } else if offset < 0. {
+                return false;
+            }
+            if first > last { return false; }
+        }
+        true
+    }
+}
+
 pub(crate) struct Gpu {
+    view: std::sync::Mutex<Option<View>>,
     meshes: HashMap<u32, (u32, u32)>,
     pipeline: wgpu::ComputePipeline,
     bindings: wgpu::BindGroup,
@@ -120,10 +158,17 @@ pub(super) struct Plan {
     pub picks: Vec<Pick>,
     pub triangles: u64,
     pub candidates: u32,
+    pub preferred: Option<usize>,
     jobs: [[u32; 12]; SLOTS],
 }
 
 impl Plan {
+    // Priority order can differ from the TLAS order. A moving twin keeps
+    // its own compute output, index range and BLAS slot in either order.
+    pub(super) fn slot_of(&self, twin: usize) -> Option<usize> {
+        self.picks.iter().position(|pick| pick.twin == twin)
+    }
+
     fn admit(&mut self, twin: usize, slot: u32, p: &RtPropInstance, base: u32, n: u32, index: u32, count: u32, budget: u64) {
         self.candidates += 1;
         let i = self.picks.len();
@@ -161,6 +206,11 @@ fn geometry(leaf: &LeafState, id: u32, n: u32) -> Option<(u32, u32)> {
 }
 
 impl Gpu {
+    // Use the same view as the prop uniforms. Never acquire the scene lock here.
+    pub(crate) fn set_view(&self, eye: Vec3, planes: [[f32; 4]; 6], key: [f64; 3], active: bool) {
+        *self.view.lock().unwrap() = if active { View::new(eye, planes, key) } else { None };
+    }
+
     pub(super) fn in_range(&self, leaf: &LeafState, props: &[RtPropInstance], eye: Vec3, budget: u64) -> bool {
         // Only an admitted twin can wake an idle TLAS. A model dropped
         // for missing masks or a full arena stays on its normal fallback.
@@ -172,17 +222,8 @@ impl Gpu {
     }
 
     pub(super) fn plan(&self, leaf: &LeafState, props: &[RtPropInstance], twins: &[(u32, usize, Option<usize>)], eye: Vec3, budget: u64) -> Plan {
-        let mut plan = Plan::default();
-        for (twin, &(id, src, _)) in twins.iter().enumerate() {
-            let Some(&slot) = leaf.wind_slots.get(src).filter(|&&i| i < crate::props::INSTANCE_CAPACITY) else { continue };
-            let p = &props[src];
-            if Vec3::from_array(p.pos).distance_squared(eye) > DISTANCE_M * DISTANCE_M { continue; }
-            let Some(&(base, n)) = self.meshes.get(&id) else { continue };
-            if let Some((first, count)) = geometry(leaf, id, n) {
-                plan.admit(twin, slot, p, base, n, first, count, budget);
-            }
-        }
-        plan
+        let view = *self.view.lock().unwrap();
+        choose(&self.meshes, leaf, props, twins, eye, budget, view)
     }
 
     pub(super) fn dispatch(&self, enc: &mut wgpu::CommandEncoder, queue: &wgpu::Queue, plan: &Plan) {
@@ -196,8 +237,39 @@ impl Gpu {
     }
 }
 
+fn choose(
+    meshes: &HashMap<u32, (u32, u32)>, leaf: &LeafState, props: &[RtPropInstance],
+    twins: &[(u32, usize, Option<usize>)], eye: Vec3, budget: u64, view: Option<View>,
+) -> Plan {
+    let mut plan = Plan::default();
+    let view = view.filter(|v| v.eye == eye);
+    // At most one twin per ranked prop. Keep distance order within each
+    // group and let all other casters use any remaining triangle budget.
+    let mut deferred = [false; super::MAX_RT_PROPS];
+    for fallback in [false, true] {
+        for (twin, &(id, src, _)) in twins.iter().enumerate() {
+            if fallback && !deferred[twin] { continue; }
+            let Some(&slot) = leaf.wind_slots.get(src).filter(|&&i| i < crate::props::INSTANCE_CAPACITY) else { continue };
+            let p = &props[src];
+            if Vec3::from_array(p.pos).distance_squared(eye) > DISTANCE_M * DISTANCE_M { continue; }
+            let Some(&(base, n)) = meshes.get(&id) else { continue };
+            let Some((first, count)) = geometry(leaf, id, n) else { continue };
+            if !fallback && let Some(v) = &view && let Some((_, center, radius)) = leaf.sphere(p)
+                && !v.may_cast(center, radius) {
+                deferred[twin] = true;
+                continue;
+            }
+            plan.admit(twin, slot, p, base, n, first, count, budget);
+        }
+        if view.is_none() { break; }
+        if !fallback { plan.preferred = Some(plan.picks.len()); }
+    }
+    plan
+}
+
 #[derive(Clone, Copy, Default, Debug)]
 pub(super) struct Stats {
+    pub preferred: Option<usize>,
     pub bytes: u64,
     pub candidates: u32,
     pub placed: usize,
@@ -208,6 +280,7 @@ impl Stats {
     pub(super) fn json(self) -> Option<serde_json::Value> {
         (self.bytes != 0).then(|| serde_json::json!({
             "eligible":self.candidates, "scheduled":self.placed, "triangles":self.triangles,
+            "scheduled_swept_frustum_estimate":self.preferred,
             "buffer_bytes":self.bytes, "blas_slots":SLOTS, "blas_capacity_triangles":SLOTS * TRIANGLES as usize,
             "driver_blas_and_scratch_bytes":serde_json::Value::Null,
         }))
@@ -319,6 +392,71 @@ mod tests {
             assert_eq!(pick.first_vertex, i as u32 * VERTICES);
         }
         assert_eq!(plan.triangles, SLOTS as u64 * 2);
+    }
+
+    #[test]
+    fn rt_wind_leaf_shadows_favour_visible_and_offscreen_sun_casters_without_losing_slots() {
+        let cam = crate::camera::Camera::new(Vec3::ZERO, 0., 0., 1.);
+        let planes = crate::camera::frustum_planes(cam.view_proj()).map(|p| p.to_array());
+        let view = View::new(cam.eye, planes, [-1., 0.2, 0.]).unwrap();
+        let tree = RtPropInstance { pos: [0.; 3], yaw: 0., scale: [1.; 3], model: 6, variant: 2, color: [1.; 3] };
+        let mut props = vec![tree; SLOTS + 2];
+        for (i, p) in props[..SLOTS].iter_mut().enumerate() {
+            p.pos[2] = 1. + i as f32 * 0.5;
+        }
+        props[SLOTS].pos = [0., 0., -7.];
+        props[SLOTS + 1].pos = [-9., 1., -5.];
+        props[SLOTS].model = 7;
+        let twins: Vec<_> = (0..props.len()).map(|i| (if i == SLOTS { 5 } else { 4 }, i, Some(i))).collect();
+        let mut leaf = LeafState { wind_slots: (20..20 + props.len() as u32).collect(), ..Default::default() };
+        leaf.picks.insert(tree.model, crate::rt_leaf::RtLeafPick {
+            model_id: tree.model, near: 4, far: 4, close: u32::MAX,
+            close_m: 0., level1_m: 68., center: [0.; 3], radius: 0.2,
+        });
+        leaf.models.insert(4, super::super::LeafModelEntry {
+            geo_base: 0, parts: vec![(0, 4, 15, 6, false)], triangles: 2, blas: None,
+        });
+        leaf.picks.insert(7, crate::rt_leaf::RtLeafPick {
+            model_id: 7, near: 5, far: 5, close: u32::MAX,
+            close_m: 0., level1_m: 68., center: [0.; 3], radius: 0.2,
+        });
+        leaf.models.insert(5, super::super::LeafModelEntry {
+            geo_base: 1, parts: vec![(4, 4, 21, 6, false)], triangles: 2, blas: None,
+        });
+        let meshes = HashMap::from([(4, (0, 4)), (5, (4, 4))]);
+        let rank = |view, budget| choose(&meshes, &leaf, &props, &twins, cam.eye, budget, view);
+        let plan = rank(Some(view), 16);
+        assert_eq!(plan.preferred, Some(2));
+        assert_eq!(plan.picks.len(), SLOTS);
+        assert_eq!(plan.candidates as usize, props.len());
+        for (slot, twin) in [SLOTS, SLOTS + 1, 0].into_iter().enumerate() {
+            assert_eq!(plan.slot_of(twin), Some(slot));
+            assert_eq!(plan.jobs[slot][0], 20 + twin as u32);
+            assert_eq!(plan.picks[slot].first_vertex, slot as u32 * VERTICES);
+        }
+        assert_eq!(plan.picks[0].first_index, 21);
+        assert_eq!(plan.jobs[0][1], 4);
+        assert_eq!(plan.jobs[0][11], 7);
+        let turned = crate::camera::Camera { yaw: std::f32::consts::PI, ..cam };
+        let opposite = crate::camera::frustum_planes(turned.view_proj()).map(|p| p.to_array());
+        let back = rank(View::new(turned.eye, opposite, [-1., 0.2, 0.]), 16);
+        assert_eq!(back.preferred, Some(SLOTS));
+        assert_eq!(back.slot_of(SLOTS), None);
+        for i in 0..SLOTS {
+            assert_eq!(back.slot_of(i), Some(i));
+            assert_eq!(back.picks[i].first_index, 15);
+            assert_eq!(back.jobs[i][1], 0);
+            assert_eq!(back.jobs[i][11], tree.model);
+        }
+        let reversed = View::new(cam.eye, planes, [1., 0.2, 0.]);
+        assert_eq!(rank(reversed, 16).preferred, Some(1));
+        assert_eq!(rank(Some(view), 2).slot_of(SLOTS), Some(0));
+        for missing in [None, View::new(cam.eye, planes, [0.; 3]), Some(View { eye: Vec3::Y, ..view })] {
+            let plan = rank(missing, 16);
+            assert_eq!(plan.preferred, None);
+            assert_eq!(plan.slot_of(0), Some(0));
+            assert_eq!(plan.slot_of(SLOTS), None);
+        }
     }
 
     #[test]
