@@ -133,8 +133,9 @@ fn shared_city_vt_instances_use_the_city_table_only_on_admission() {
 
 fn synthetic_shader() -> String {
     // One direct slice below four atlas slices. A and B are adjacent
-    // charts. The last two rows (B's tail, then a second point on A)
-    // and the discarded triangle never cast votes.
+    // charts. The tail, a second point on A and the discarded triangle
+    // never cast votes. The overflow round also draws a fractional
+    // virtual mip and a 16-tap anisotropic footprint.
     let count = runtime::layout().sets();
     let pre = PRE.replace("=4u;", &format!("={}u;", count + 1));
     let (head, _) = MAIN.split_once("fn sample_chart(").unwrap();
@@ -144,17 +145,20 @@ fn synthetic_shader() -> String {
 @fragment fn fs_rtg(input: Raster) -> Out {
     let pixel = vec2u(input.clip.xy);
     if (pixel.x >= VT_SET_COUNT) { discard; }
-    let charts = array<vec2f, 4>(vec2f(664.,1240.), vec2f(792.,1240.),
-                                 vec2f(792.,1240.), vec2f(728.,1208.));
+    let charts = array<vec2f, 6>(vec2f(664.,1240.), vec2f(792.,1240.),
+                                 vec2f(792.,1240.), vec2f(728.,1208.),
+                                 vec2f(664.,1240.), vec2f(691.,1240.));
     let uv = charts[pixel.y] / VT_SIDE;
-    let step_uv = select(0., 32., pixel.y == 2u) / VT_SIDE;
+    let step_uv = select(select(0., 32., pixel.y == 2u), sqrt(2.), pixel.y == 4u);
+    let dx = select(step_uv, 16., pixel.y == 5u) / VT_SIDE;
+    let dy = select(step_uv, 1., pixel.y == 5u) / VT_SIDE;
     var value: Cc0Tap;
     let repeats = select(1u, 10u, pixel.y == 1u);
     for (var n = 0u; n < repeats; n++) {
-        value = vt_tap(uv, vec2f(step_uv,0.), vec2f(0.,step_uv), i32(pixel.x + 1u));
+        value = vt_tap(uv, vec2f(dx,0.), vec2f(0.,dy), i32(pixel.x + 1u));
     }
     if (input.surface == 1u) { discard; }
-    if (pixel.y < 2u) { vt_commit(); }
+    if (pixel.y < 2u || pixel.y >= 4u) { vt_commit(); }
     return Out(value.alb, vec4f(value.n, value.rough, value.ao), vec4f(value.h, value.metal, 0., 1.));
 }
 "#
@@ -197,10 +201,21 @@ fn shared_city_vt_instance_shader_validates() {
 const SIDE: usize = 128;
 const WIDTH: usize = 64;
 const CHARTS: [[usize; 2]; 4] = [[664, 1240], [792, 1240], [792, 1240], [728, 1208]];
+const OVERFLOW_BASE: usize = 2500;
+const OVERFLOW_GRID: usize = 12;
+const OVERFLOW_ROWS: usize = 6;
 
-fn pattern(map: usize, slice: usize, x: usize, y: usize) -> [f32; 4] {
+fn pattern(map: usize, slice: usize, x: usize, y: usize, physical_mip: usize) -> [f32; 4] {
+    // Opposite signs distinguish the physical levels on every map.
+    // The larger adjacent-texel contrast at mip 1 makes the anisotropic
+    // footprint sensitive to a factor-of-two error in its scale.
+    let (x, y, sign) = if physical_mip == 0 {
+        (x, y, 1.)
+    } else {
+        (37 * x, 43 * y, -1.)
+    };
     let signals = [x + 13 * slice, y + 7 * slice, slice, x + 3 * y + 5 * slice];
-    std::array::from_fn(|ch| ((4 * map + ch) * SIDE + signals[ch] % SIDE) as f32 / 2048.)
+    std::array::from_fn(|ch| sign * ((4 * map + ch) * SIDE + signals[ch] % SIDE) as f32 / 2048.)
 }
 
 fn maps(device: &wgpu::Device, queue: &wgpu::Queue, slices: usize) -> [wgpu::TextureView; 3] {
@@ -213,64 +228,222 @@ fn maps(device: &wgpu::Device, queue: &wgpu::Queue, slices: usize) -> [wgpu::Tex
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some(["VT albedo", "VT normal", "VT RHM"][map]),
             size,
-            mip_level_count: 1,
+            mip_level_count: 2,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba16Float,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        let mut data = Vec::with_capacity((1 + slices) * SIDE * SIDE);
-        for slice in 0..=slices {
-            for y in 0..SIDE {
-                for x in 0..SIDE {
-                    data.push(pattern(map, slice, x, y).map(|v| f16::from_f32(v).to_bits()));
+        for physical_mip in 0..2 {
+            let side = SIDE >> physical_mip;
+            let size = wgpu::Extent3d {
+                width: side as u32,
+                height: side as u32,
+                ..size
+            };
+            let mut data = Vec::with_capacity((1 + slices) * side * side);
+            for slice in 0..=slices {
+                for y in 0..side {
+                    for x in 0..side {
+                        data.push(
+                            pattern(map, slice, x, y, physical_mip)
+                                .map(|v| f16::from_f32(v).to_bits()),
+                        );
+                    }
                 }
             }
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    mip_level: physical_mip as u32,
+                    ..texture.as_image_copy()
+                },
+                bytemuck::cast_slice(&data),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(size.width * 8),
+                    rows_per_image: Some(size.height),
+                },
+                size,
+            );
         }
-        queue.write_texture(
-            texture.as_image_copy(),
-            bytemuck::cast_slice(&data),
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(size.width * 8),
-                rows_per_image: Some(size.height),
-            },
-            size,
-        );
         texture.create_view(&Default::default())
     })
 }
 
-fn assert_tap(image: &[u8], scan: usize, row: usize, slot: usize, mip: usize) {
+fn tap_colors(chart: [usize; 2], slot: usize, mip: usize, offset: f32) -> [[f32; 4]; 3] {
     // The CPU oracle starts from the intended physical tile and the
     // unwrapped source coordinates. It never decodes the GPU page table.
-    let slice = 1 + slot / runtime::SLOTS;
-    let local = slot % runtime::SLOTS;
-    let texel = |tile: usize, pos: usize| {
-        let at = tile * asset::PITCH + asset::BORDER + ((pos >> mip) % asset::TILE);
-        at * SIDE / asset::SIDE
+    let (physical_mip, grid, atlas_slot) = if slot < OVERFLOW_BASE {
+        (0, runtime::GRID, slot)
+    } else {
+        (1, OVERFLOW_GRID, slot - OVERFLOW_BASE)
     };
-    let [u, v] = CHARTS[row];
-    let x = texel(local % runtime::GRID, u);
-    let y = texel(local / runtime::GRID, v);
-    let [alb, normal, rhm] = [0, 1, 2].map(|map| pattern(map, slice, x, y));
-    let expected = [
+    let slice = 1 + atlas_slot / (grid * grid);
+    let local = atlas_slot % (grid * grid);
+    let texel = |tile: usize, pos: usize, delta: f32| {
+        let source = pos as f32 / (1 << mip) as f32;
+        let at = (tile * asset::PITCH + asset::BORDER) as f32
+            + source % asset::TILE as f32
+            + delta / (1 << mip) as f32;
+        (at / (asset::SIDE / SIDE) as f32) as usize
+    };
+    let [u, v] = chart;
+    let x = texel(local % grid, u, offset);
+    let y = texel(local / grid, v, 0.);
+    let [alb, normal, rhm] = [0, 1, 2].map(|map| pattern(map, slice, x, y, physical_mip));
+    [
         alb,
         [normal[0] * 2. - 1., normal[1] * 2. - 1., rhm[0], rhm[1]],
         [rhm[2], rhm[3], 0., 1.],
-    ];
+    ]
+}
+
+fn assert_colors(
+    image: &[u8],
+    rows: usize,
+    scan: usize,
+    row: usize,
+    expected: [[f32; 4]; 3],
+    tolerance: f32,
+) {
     for (plane, channels) in expected.into_iter().enumerate() {
-        let start = ((plane * CHARTS.len() + row) * WIDTH + scan) * 8;
+        let start = ((plane * rows + row) * WIDTH + scan) * 8;
         for (ch, value) in channels.into_iter().enumerate() {
             let at = start + 2 * ch;
-            let actual = f16::from_bits(u16::from_le_bytes([image[at], image[at + 1]]));
-            assert_eq!(
-                actual.to_f32(),
-                value,
-                "scan {scan}, row {row}, slot {slot}, mip {mip}, attachment {plane}, channel {ch}"
+            let actual = f16::from_bits(u16::from_le_bytes([image[at], image[at + 1]])).to_f32();
+            assert!(
+                (actual - value).abs() <= tolerance,
+                "scan {scan}, row {row}, attachment {plane}, channel {ch}: {actual} vs {value}"
             );
         }
+    }
+}
+
+fn assert_tap(image: &[u8], scan: usize, row: usize, slot: usize, mip: usize) {
+    assert_colors(
+        image,
+        CHARTS.len(),
+        scan,
+        row,
+        tap_colors(CHARTS[row], slot, mip, 0.),
+        0.,
+    );
+}
+
+fn check_overflow(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    views: &[wgpu::TextureView; 3],
+    sampler: &wgpu::Sampler,
+    layout: runtime::Layout,
+) {
+    let overflow_slots = OVERFLOW_GRID * OVERFLOW_GRID;
+    assert_eq!(layout.slots(), OVERFLOW_BASE + 4 * overflow_slots);
+    let pair = |scan: usize| {
+        let slice = scan % 4;
+        let group = scan / 4;
+        // Cover all four corners in every slice, including slots 2500
+        // and 3075. Later scans have unique interior placements.
+        let corner = match group {
+            0 => 0,
+            1 => OVERFLOW_GRID - 1,
+            2 => overflow_slots - OVERFLOW_GRID,
+            3 => overflow_slots - 1,
+            _ => 2 * OVERFLOW_GRID + group,
+        };
+        let overflow = OVERFLOW_BASE + slice * overflow_slots + corner;
+        let base = layout.locked() + 2 * scan;
+        match group % 4 {
+            0 => (
+                Some(overflow),
+                if scan == 0 { OVERFLOW_BASE - 1 } else { base },
+                base + 1,
+            ),
+            1 => (None, base, overflow),
+            2 => (Some(base), base + 1, overflow),
+            _ => (Some(base), overflow, base + 1),
+        }
+    };
+    let mut words = vec![0u32; (layout.bytes() / 4) as usize + 4];
+    let table = (layout.feedback() / 4) as usize;
+    let a = asset::page_id(0, 5, 9).unwrap();
+    let b = asset::page_id(0, 6, 9).unwrap();
+    let parent_id = asset::page_id(1, 2, 4).unwrap();
+    for i in 0..layout.sets() {
+        let (fine, neighbor, parent) = pair(i);
+        let scan = table + i * asset::PAGES;
+        if let Some(slot) = fine {
+            words[scan + a] = (slot + 1) as u32;
+        }
+        words[scan + b] = (neighbor + 1) as u32;
+        words[scan + parent_id] = (parent + 1) as u32;
+        for pin in 0..asset::PINNED {
+            words[scan + asset::FINE + pin] = (1 + i * asset::PINNED + pin) as u32;
+        }
+    }
+    let (image, requests) = draw(
+        device,
+        queue,
+        views,
+        sampler,
+        bytemuck::cast_slice(&words),
+        &synthetic_shader(),
+        false,
+        WIDTH as u32,
+        OVERFLOW_ROWS as u32,
+    );
+    for i in 0..layout.sets() {
+        let (fine, neighbor, parent) = pair(i);
+        let mip = usize::from(fine.is_none());
+        let left = fine.unwrap_or(parent);
+        let tail = i * asset::PINNED;
+        words[i * asset::PAGES + a] = 3;
+        words[i * asset::PAGES + b] = 8;
+        words[i * asset::PAGES + parent_id] = 1;
+        words[layout.count()] += 3 * u32::from(fine.is_none());
+        for (row, slot, level) in [
+            (0, left, mip),
+            (1, neighbor, 0),
+            (2, tail, asset::TAIL),
+            (3, left, mip),
+        ] {
+            assert_colors(
+                &image,
+                OVERFLOW_ROWS,
+                i,
+                row,
+                tap_colors(CHARTS[row], slot, level, 0.),
+                0.,
+            );
+        }
+        // The two requested virtual mips can reside on either physical
+        // level. A missing fine page resolves to its resident parent.
+        let lo = tap_colors(CHARTS[0], left, mip, 0.);
+        let hi = tap_colors(CHARTS[0], parent, 1, 0.);
+        let blend = std::array::from_fn(|p| {
+            std::array::from_fn(|ch| (lo[p][ch] + hi[p][ch]) / 2.)
+        });
+        assert_colors(&image, OVERFLOW_ROWS, i, 4, blend, 1. / 1024.);
+
+        // At virtual mip 0, the chart is three source pixels from a
+        // downsampled texel boundary. Incorrect physical UV scale moves
+        // some of the 16 taps to the wrong side of that boundary.
+        let mut filtered = [[0.; 4]; 3];
+        for n in 0..16 {
+            let sample = tap_colors([691, 1240], left, mip, n as f32 - 7.5);
+            for (plane, channels) in filtered.iter_mut().zip(sample) {
+                for (sum, value) in plane.iter_mut().zip(channels) {
+                    *sum += value / 16.;
+                }
+            }
+        }
+        assert_colors(&image, OVERFLOW_ROWS, i, 5, filtered, 1. / 1024.);
+    }
+    let got: Vec<u32> = bytemuck::pod_collect_to_vec(&requests);
+    assert_eq!(got.len(), words.len());
+    for (i, (a, b)) in got.iter().zip(&words).enumerate() {
+        assert_eq!(a, b, "overflow VT word {i}");
     }
 }
 
@@ -391,6 +564,7 @@ fn shared_city_vt_gpu_instance_slices_fallback_and_vote_limit() -> anyhow::Resul
                     assert_eq!(a, b, "diagnostic VT word {i}");
                 }
             }
+            check_overflow(device, queue, &views, &sampler, layout);
         })
     });
     Ok(())
