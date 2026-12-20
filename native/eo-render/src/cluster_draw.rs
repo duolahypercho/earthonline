@@ -972,6 +972,12 @@ impl ClusterDraw {
         self.shading.as_ref().map(|s| s.camera() != s.ownership.empty)
     }
 
+    /// Existing material header, per-object offsets and face keys. The
+    /// diagnostic must copy these before a subsequent cull reuses them.
+    pub(crate) fn coverage_ownership(&self) -> Option<&Buffer> {
+        self.shading.as_ref().map(|s| &s.ownership.data)
+    }
+
     /// Consume visibility before the matching camera draw. A failed or
     /// unavailable attachment leaves the original assembled draw intact.
     pub(crate) fn submit_visible(&self, enc: &mut wgpu::CommandEncoder, draw: &wgpu::BindGroup,

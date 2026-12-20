@@ -5957,6 +5957,9 @@ mod window {
             let previews = [];
             {
                 let ts = g.perf.gpu_ts_begin(&g.renderer, &fg);
+                if g.renderer.city_coverage_frame(fg.frame_id) {
+                    g.models.report_city_coverage(&self.world, &g.renderer, cam.eye, fg.frame_id);
+                }
                 detail!("encode");
                 eo_render::hitch::timed(eo_render::hitch::Phase::Encode, || {
                     g.renderer.arm_split_finish(); // (`--split-finish`; off: nothing) its parts finish on workers

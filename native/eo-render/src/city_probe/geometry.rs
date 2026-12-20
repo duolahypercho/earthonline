@@ -4,9 +4,21 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, mem::size_of};
 
+const COVERAGE_ROW_LIMIT: usize = 4096;
+
 /// Decode the readback taken after the early city draws and before the late cull.
 /// The source offsets are metadata; the staged prefixes are tightly packed.
 pub(super) fn describe(lanes: &[Lane], objects: u32, bytes: &[u8]) -> Option<Value> {
+    let coverage_limit = super::coverage_enabled().then_some(COVERAGE_ROW_LIMIT);
+    describe_with_coverage(lanes, objects, bytes, coverage_limit)
+}
+
+fn describe_with_coverage(
+    lanes: &[Lane],
+    objects: u32,
+    bytes: &[u8],
+    coverage_limit: Option<usize>,
+) -> Option<Value> {
     let (counter_bytes, rest) = bytes.split_at_checked(COUNTER_WORDS * size_of::<u32>())?;
     let counters = bytemuck::try_pod_read_unaligned::<[u32; COUNTER_WORDS]>(counter_bytes).ok()?;
     let object_stride = size_of::<GpuObject>();
@@ -22,6 +34,7 @@ pub(super) fn describe(lanes: &[Lane], objects: u32, bytes: &[u8]) -> Option<Val
     let mut total_nonempty = 0u64;
     let mut total_triangles = 0u64;
     let mut total_above_bound = 0u64;
+    let mut coverage_remaining = coverage_limit.unwrap_or(0);
 
     for lane in lanes {
         let counter = *counters.get(lane.word)?;
@@ -41,9 +54,10 @@ pub(super) fn describe(lanes: &[Lane], objects: u32, bytes: &[u8]) -> Option<Val
         let mut triangles = 0u64;
         let mut zero_index_slots = 0u32;
         let mut nonempty_after_counter = 0u32;
+        let mut coverage_rows = Vec::new();
 
         for (slot, command_bytes) in commands.chunks_exact(command_stride).enumerate() {
-            let [index_count, instance_count, _, _, first_instance] =
+            let [index_count, instance_count, first_index, base_vertex, first_instance] =
                 bytemuck::try_pod_read_unaligned::<[u32; 5]>(command_bytes).ok()?;
             if instance_count == 0 {
                 continue;
@@ -79,6 +93,36 @@ pub(super) fn describe(lanes: &[Lane], objects: u32, bytes: &[u8]) -> Option<Val
             digest.update([1]);
             digest.update(command_bytes);
             digest.update(object_bytes);
+
+            // A row identifies an issued nonempty command, including any beyond
+            // the cull counter. It is not a claim that a fragment survived.
+            if coverage_remaining > 0 {
+                let object_sha256 = Sha256::digest(object_bytes)
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>();
+                coverage_rows.push(json!([
+                    slot,
+                    first_instance,
+                    index_count,
+                    instance_count,
+                    first_index,
+                    base_vertex as i32,
+                    object.object_kind(),
+                    object.kind,
+                    object.lod_role,
+                    object.material,
+                    object.lod_group,
+                    object.copy,
+                    object.first_index,
+                    object.index_count,
+                    object.base_vertex,
+                    object.far_first_index,
+                    object.far_index_count,
+                    object_sha256,
+                ]));
+                coverage_remaining -= 1;
+            }
         }
 
         let above_bound = counter.saturating_sub(lane.bound);
@@ -89,7 +133,7 @@ pub(super) fn describe(lanes: &[Lane], objects: u32, bytes: &[u8]) -> Option<Val
         let by_kind_role = groups.into_iter().map(|((kind, role), (draws, triangles))| {
             json!({"kind": kind, "lod_role": role, "draws": draws, "triangles": triangles})
         }).collect::<Vec<_>>();
-        lane_reports.push(json!({
+        let mut lane_report = json!({
             "name": lane.name,
             "word": lane.word,
             "source_offset": lane.offset,
@@ -101,7 +145,12 @@ pub(super) fn describe(lanes: &[Lane], objects: u32, bytes: &[u8]) -> Option<Val
             "nonempty_after_counter": nonempty_after_counter,
             "triangles": triangles,
             "by_kind_role": by_kind_role,
-        }));
+        });
+        if coverage_limit.is_some() {
+            lane_report["coverage_omitted_rows"] = json!(nonempty as usize - coverage_rows.len());
+            lane_report["coverage_rows"] = json!(coverage_rows);
+        }
+        lane_reports.push(lane_report);
     }
     if !prefixes.is_empty() {
         return None;
@@ -112,7 +161,7 @@ pub(super) fn describe(lanes: &[Lane], objects: u32, bytes: &[u8]) -> Option<Val
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
-    Some(json!({
+    let mut report = json!({
         "object_count": objects,
         "issued_slots": total_issued,
         "nonempty_slots": total_nonempty,
@@ -120,7 +169,26 @@ pub(super) fn describe(lanes: &[Lane], objects: u32, bytes: &[u8]) -> Option<Val
         "counter_above_bound": total_above_bound,
         "draw_identity_sha256": draw_identity_sha256,
         "lanes": lane_reports,
-    }))
+    });
+    if let Some(limit) = coverage_limit {
+        let reported_rows = (limit - coverage_remaining) as u64;
+        let omitted_rows = total_nonempty - reported_rows;
+        report["coverage"] = json!({
+            "scope": "issued_nonempty_indirect_commands",
+            "columns": [
+                "slot", "object_id", "index_count", "instance_count", "first_index",
+                "base_vertex", "kind", "kind_bits", "lod_role", "material_base_id",
+                "lod_group", "copy", "source_first_index", "source_index_count",
+                "source_base_vertex", "source_far_first_index", "source_far_index_count",
+                "object_sha256",
+            ],
+            "row_limit": limit,
+            "reported_rows": reported_rows,
+            "omitted_rows": omitted_rows,
+            "overflow": omitted_rows != 0,
+        });
+    }
+    Some(report)
 }
 
 #[cfg(test)]
@@ -256,6 +324,113 @@ mod tests {
         let report = describe(&[lane("general", 0, 0, 1)], 1, &bytes).unwrap();
         assert_eq!(report["triangles"], 1); // Two trailing indices form no triangle.
         assert_eq!(report["lanes"][0]["nonempty_after_counter"], 1);
+    }
+
+    #[test]
+    fn coverage_reports_issued_commands_with_lane_slots_and_base_materials() {
+        let mut objects = [
+            object(ObjectKind::Kit, scene::LOD_KIT_NEAR),
+            object(ObjectKind::Landmark, scene::LOD_LANDMARK_NEAR),
+            object(ObjectKind::Kit, scene::LOD_KIT_NEAR),
+            object(ObjectKind::Kit, scene::LOD_KIT_NEAR),
+        ];
+        objects[0].material = 42;
+        objects[0].first_index = 20;
+        objects[0].base_vertex = -7;
+        objects[0].lod_group = 17;
+        objects[0].far_first_index = 800;
+        objects[0].far_index_count = 90;
+        objects[1].material = 99;
+        let lanes = [lane("general", 0, 0, 4), lane("landmark", 22, 80, 1)];
+        let mut counters = [0; COUNTER_WORDS];
+        counters[0] = 1;
+        counters[22] = 1;
+        let bytes = staging(
+            counters,
+            &objects,
+            &[
+                [9, 1, 105, (-3i32) as u32, 0],
+                [0, 1, 0, 0, u32::MAX], // no surviving triangles
+                [30, 0, 0, 0, u32::MAX], // inactive padding
+                [6, 1, 109, 5, 0], // nonempty command beyond the cull counter
+                [12, 1, 35, 0, 1],
+            ],
+        );
+        let legacy = describe_with_coverage(&lanes, objects.len() as u32, &bytes, None).unwrap();
+        let mut report = describe_with_coverage(&lanes, objects.len() as u32, &bytes, Some(4)).unwrap();
+        let coverage = &report["coverage"];
+        assert_eq!(coverage["scope"], "issued_nonempty_indirect_commands");
+        assert_eq!(coverage["reported_rows"], 3);
+        assert_eq!(coverage["omitted_rows"], 0);
+        assert_eq!(coverage["overflow"], false);
+        let columns = coverage["columns"].as_array().unwrap();
+        let col = |name: &str| columns.iter().position(|v| v.as_str() == Some(name)).unwrap();
+        let rows = report["lanes"][0]["coverage_rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].as_array().unwrap().len(), columns.len());
+        assert_eq!(rows[0][col("slot")], 0);
+        assert_eq!(rows[1][col("slot")], 3);
+        assert_eq!(rows[1][col("object_id")], 0);
+        assert_eq!(rows[0][col("index_count")], 9);
+        assert_eq!(rows[0][col("instance_count")], 1);
+        assert_eq!(rows[0][col("first_index")], 105);
+        assert_eq!(rows[0][col("base_vertex")], -3);
+        assert_eq!(rows[0][col("kind")], objects[0].object_kind());
+        assert_eq!(rows[0][col("kind_bits")], objects[0].kind);
+        assert_eq!(rows[0][col("lod_role")], objects[0].lod_role);
+        assert_eq!(rows[0][col("material_base_id")], 42);
+        assert_eq!(rows[0][col("source_first_index")], 20);
+        assert_eq!(rows[0][col("source_base_vertex")], -7);
+        assert_eq!(rows[0][col("source_far_index_count")], 90);
+        let digest = Sha256::digest(bytemuck::bytes_of(&objects[0]))
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        assert_eq!(rows[0][col("object_sha256")], digest);
+        assert_eq!(rows[1][col("object_sha256")], digest);
+        let landmark = &report["lanes"][1]["coverage_rows"][0];
+        assert_eq!(landmark[col("slot")], 0);
+        assert_eq!(landmark[col("object_id")], 1);
+        assert_eq!(landmark[col("material_base_id")], 99);
+
+        // The new metadata is purely additive; all ordinary summaries and the
+        // historical identity digest remain exactly the same.
+        report.as_object_mut().unwrap().remove("coverage");
+        for lane in report["lanes"].as_array_mut().unwrap() {
+            let lane = lane.as_object_mut().unwrap();
+            lane.remove("coverage_rows");
+            lane.remove("coverage_omitted_rows");
+        }
+        assert_eq!(report, legacy);
+    }
+
+    #[test]
+    fn coverage_limit_is_global_without_skipping_validation_or_digesting() {
+        let objects = [object(ObjectKind::Kit, scene::LOD_KIT_NEAR); 2];
+        let lanes = [lane("general", 0, 0, 2), lane("landmark", 22, 40, 2)];
+        let commands = [[3, 1, 10, 0, 0], [3, 1, 20, 0, 0], [3, 1, 30, 0, 0], [3, 1, 40, 0, 0]];
+        let bytes = staging([0; COUNTER_WORDS], &objects, &commands);
+        let too_narrow = staging([0; COUNTER_WORDS], &objects[..1], &commands);
+        assert!(describe_with_coverage(&lanes, 1, &too_narrow, Some(4)).is_none());
+        let full = describe_with_coverage(&lanes, objects.len() as u32, &bytes, Some(4)).unwrap();
+        let capped = describe_with_coverage(&lanes, objects.len() as u32, &bytes, Some(3)).unwrap();
+        assert_eq!(capped["coverage"]["reported_rows"], 3);
+        assert_eq!(capped["coverage"]["omitted_rows"], 1);
+        assert_eq!(capped["coverage"]["overflow"], true);
+        assert_eq!(capped["lanes"][0]["coverage_rows"].as_array().unwrap().len(), 2);
+        assert_eq!(capped["lanes"][0]["coverage_omitted_rows"], 0);
+        assert_eq!(capped["lanes"][1]["coverage_rows"].as_array().unwrap().len(), 1);
+        assert_eq!(capped["lanes"][1]["coverage_omitted_rows"], 1);
+        assert_eq!(capped["draw_identity_sha256"], full["draw_identity_sha256"]);
+        assert_eq!(capped["triangles"], full["triangles"]);
+
+        for invalid in [[3, 1, 40, 0, objects.len() as u32], [3, 2, 40, 0, 0]] {
+            let mut commands = commands;
+            commands[3] = invalid;
+            let bytes = staging([0; COUNTER_WORDS], &objects, &commands);
+            // An invalid command after the row limit must still fail.
+            assert!(describe_with_coverage(&lanes, objects.len() as u32, &bytes, Some(3)).is_none());
+        }
     }
 
     #[test]
