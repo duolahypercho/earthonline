@@ -13,7 +13,7 @@ use wgpu::util::DeviceExt;
 const SIDE: usize = INTERVALS + 1;
 const PATCH_VERTICES: usize = SIDE * SIDE;
 const PATCH_INDICES: usize = INTERVALS * INTERVALS * 6;
-const REACH_M: f32 = 768.;
+const REACH_M: f32 = super::LIGHTING_REACH_M;
 const MAX_INPUT_BYTES: usize = 64 << 20;
 
 struct Source {

@@ -2,6 +2,8 @@
 //! jitter, look, reverse Z and resolve as the city, no second render pass.
 mod buildings;
 mod lighting;
+
+pub(crate) const LIGHTING_REACH_M: f32 = 768.;
 use crate::{GpuContext, Renderer};
 pub use buildings::Buildings;
 use eo_assets::region::Exterior;

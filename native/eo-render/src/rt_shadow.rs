@@ -64,6 +64,21 @@ impl Default for RtShadowConfig {
 }
 
 impl RtShadowConfig {
+    /// No cascade is defined in a remote tangent frame. Retain the normal
+    /// caster reach and fade receivers within the cut's terrain support.
+    pub(crate) fn for_view(self, regional: bool) -> Self {
+        if !regional {
+            return self;
+        }
+        Self {
+            fade_start_m: 320.,
+            fade_end_m: 384.,
+            // Limit detached shadows on the outer, coarser terrain.
+            origin_per_m: self.origin_per_m * 0.5,
+            ..self
+        }
+    }
+
     pub fn from_env() -> Self {
         let mut cfg = Self::default();
         if let Ok(v) = std::env::var("EO_RT_SHADOW_DEBUG") {
@@ -400,7 +415,7 @@ impl RtShadow {
             lighting::empty_span(enc, ts, lighting::Q_RT_SHADOW, "rt-shadow (idle)");
             return None;
         };
-        let cfg = self.config;
+        let cfg = self.config.for_view(scene.regional);
         let alloc_half = ((alloc_full.0 / 2).max(1), (alloc_full.1 / 2).max(1));
         if st.targets.as_ref().map(|t| t.size) != Some(alloc_half) {
             st.targets = Some(self.make_targets(alloc_half));
@@ -481,7 +496,11 @@ impl RtShadow {
 
     /// Composite input for `RtComposite::encode_all` (`keep` carries `reach_m` for the shadow pass).
     pub fn composite_input<'a>(&self, result: &'a wgpu::TextureView, z: &'a wgpu::TextureView) -> crate::rt_composite::RtResult<'a> {
-        let c = self.config;
+        self.composite_input_for_view(result, z, false)
+    }
+
+    pub(crate) fn composite_input_for_view<'a>(&self, result: &'a wgpu::TextureView, z: &'a wgpu::TextureView, regional: bool) -> crate::rt_composite::RtResult<'a> {
+        let c = self.config.for_view(regional);
         crate::rt_composite::RtResult { result, z, weight: c.weight, fade: (c.fade_start_m, c.fade_end_m), keep: c.reach_m, debug: c.debug }
     }
 
@@ -494,6 +513,16 @@ impl RtShadow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regional_shadows_use_the_supported_cut_without_changing_city_fades() {
+        let base = RtShadowConfig::default();
+        let regional = base.for_view(true);
+        assert_eq!(base.for_view(false), base);
+        assert!(regional.fade_start_m > base.fade_end_m);
+        assert!(regional.reach_m + regional.fade_end_m <= crate::planet::LIGHTING_REACH_M);
+        assert!(regional.origin_per_m * regional.fade_end_m < 0.4);
+    }
 
     #[test]
     fn the_uniform_matches_its_wgsl_struct() {

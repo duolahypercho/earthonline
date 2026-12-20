@@ -8828,7 +8828,7 @@ impl LookGpu {
                 // bit 4 (`--sun-bounce-reach`) the sun bounce's disc out to its reach,
                 // bit 5 (`--no-underground-cull`) z-only fast path inside enclosed baked stations (`sky_ssr` keeps exact `lk_ao_z`),
                 // bit 6 (`--bounce-color`) the sun bounce reads ring 1's albedo layer (compiled in and attached).
-                (if self.ao_sun && self.options.sun_bounce && self.options.ao && self.options.lighting.far_shadows > 0 { 1.0 } else { 0.0 })
+                (if !regional && self.ao_sun && self.options.sun_bounce && self.options.ao && self.options.lighting.far_shadows > 0 { 1.0 } else { 0.0 })
                     + if self.options.ao_albedo { 2.0 } else { 0.0 }
                     + if self.options.occluder_light { 4.0 } else { 0.0 }
                     + if self.sky.options().sky_vis { 8.0 } else { 0.0 }
@@ -9016,6 +9016,7 @@ impl LookGpu {
             // Light grids, probes and liquid simulations belong to SF.
             // Preserve daylight and weather in the regional tangent frame.
             u.lx[LX_FLAGS] = [f32::from_bits(0x3f80_0000 | LX_BIT_REGIONAL), 0., 0., 0.];
+            u.lx[LX_FAR_SHADOW_VP..=LX_FAR_SHADOW_PARAMS].fill([0.; 4]);
             u.lx[LX_SPARE] = [0.; 4];
             u.lx[LX_LIQUID_0] = [0.; 4];
             u.lx[LX_LIQUID_1] = [0.; 4];

@@ -886,7 +886,9 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
             // quality tiers; all street-scale RT shadows (0..85 m: tires, walkers, hydrants,
             // poles, signs, trunks, canyon facades) stay 100% hardware RT while far-LOD
             // skyscrapers never darken ground beneath sunlit pedestrians and vehicles.
-            if (vis_raw < 0.995 && s.v.g < rc_view.shadow_dbg.y * 0.95) {
+            // A regional cut carries its own casters. There is no city
+            // cascade to take over a distant opaque hit in this frame.
+            if (!lk_regional_view() && vis_raw < 0.995 && s.v.g < rc_view.shadow_dbg.y * 0.95) {
                 let long_w = smoothstep(85.0, 130.0, s.v.g);
                 vis_rt = mix(vis_rt, vis_csm, long_w);
             }

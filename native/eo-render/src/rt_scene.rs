@@ -1261,6 +1261,7 @@ struct SceneState {
 
 /// The traced scene (made only with a tracing pass on a device with ray queries).
 pub struct RtScene {
+    pub(crate) regional: bool,
     history_bound: bool,
     surface_cache: Option<crate::rt_gi::lumen::scene::SurfaceCache>,
     pub config: RtSceneConfig,
@@ -1781,8 +1782,7 @@ pub fn resample_shore_rg16f(src_w: u32, src_h: u32, src: &[u16], dst: u32) -> Ve
     out
 }
 
-fn make_water_field_tex(device: &wgpu::Device, queue: &wgpu::Queue) -> (wgpu::Texture, wgpu::TextureView, u64) {
-    let res = RT_WATER_FIELD_RES;
+fn make_water_field_tex(device: &wgpu::Device, queue: &wgpu::Queue, res: u32) -> (wgpu::Texture, wgpu::TextureView, u64) {
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("rt-water-shore-field"),
         size: wgpu::Extent3d { width: res, height: res, depth_or_array_layers: 1 },
@@ -1940,7 +1940,10 @@ impl RtScene {
             mipmap_filter: wgpu::MipmapFilterMode::Nearest,
             ..Default::default()
         });
-        let (water_field_tex, water_field_view, water_field_bytes) = make_water_field_tex(device, queue);
+        // Never bind the parked bay in a different tangent frame. The
+        // regional water geometry is carried by the resident cut itself.
+        let shore_res = if regional { 1 } else { RT_WATER_FIELD_RES };
+        let (water_field_tex, water_field_view, water_field_bytes) = make_water_field_tex(device, queue, shore_res);
         let init_water = RtWaterParams {
             field: [0.0, 0.0, 1.0, 1.0],
             sea: [0.0, 0.0, 0.0, 0.16],
@@ -2051,6 +2054,7 @@ impl RtScene {
             index_buf: init.index_buf.clone(),
             material_buf: init.material_buf.clone(),
             look_buf: init.look_buf.clone(),
+            regional,
             history_bound: false,
             geo_buf,
             layer_mean_buf,
@@ -2498,6 +2502,8 @@ impl RtScene {
 
     /// Upload a raw interleaved `RG16Float` shore field (`width x height`, 2 `u16`s/texel) and its world-space frame.
     pub fn set_water_shore_raw(&self, width: u32, height: u32, rg16f: &[u16], field_frame: [f32; 4], sea_level_y: f32) {
+        // A static regional cut never borrows the city's shore field.
+        if self.regional { return; }
         let res = RT_WATER_FIELD_RES;
         let data = resample_shore_rg16f(width, height, rg16f, res);
         self.queue.write_texture(

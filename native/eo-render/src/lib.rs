@@ -5541,7 +5541,7 @@ impl Renderer {
             }
             let gi_in = self.rt_gi.as_ref().zip(gi.as_ref()).map(|(g, (r, z))| g.composite_input(r, z));
             let mut refl_in = self.rt_reflect.as_ref().zip(refl.as_ref()).map(|(p, (r, z))| p.composite_input(r, z));
-            let shad_in = self.rt_shadow.as_ref().zip(shad.as_ref()).map(|(sh, (r, z))| sh.composite_input(r, z));
+            let shad_in = self.rt_shadow.as_ref().zip(shad.as_ref()).map(|(sh, (r, z))| sh.composite_input_for_view(r, z, scene.regional));
             let di_in = self.rt_restir_di.as_ref().zip(di.as_ref()).map(|(rdi, (r, z))| rdi.composite_input(r, z));
             let glass_view = self.rt_reflect.as_ref().and_then(|r| r.glass_view());
             if crate::look::shader_features().glass_reproject {
