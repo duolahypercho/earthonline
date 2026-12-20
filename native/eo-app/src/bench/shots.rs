@@ -237,6 +237,16 @@ const LOCK_FEED_WAIT_S: f64 = 5.0;
 /// (`--capture-lock`) The resident kit packs, the resident street packs, and the packs each defers for space.
 type PackState = (Option<Vec<(u32, u8, u32)>>, Option<Vec<(u32, u32, bool)>>, Option<usize>, Option<usize>);
 
+fn packs_flushed((kit, street, kit_deferred, street_deferred): &PackState, idle: bool) -> bool {
+    idle && kit.as_ref().is_none_or(Vec::is_empty) && street.as_ref().is_none_or(Vec::is_empty)
+        && kit_deferred.unwrap_or(0) == 0 && street_deferred.unwrap_or(0) == 0
+}
+
+// A stalled queue can show the same pack list as a fully resident scene.
+fn stable_rounds(previous: usize, unchanged: bool, ready: bool, stale: usize) -> usize {
+    if unchanged && ready && stale == 0 { previous + 1 } else { 0 }
+}
+
 /// FNV-1a of the bytes as 16 hex digits: a list's fingerprint in the sidecar.
 fn digest(bytes: &[u8]) -> String {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
@@ -1157,13 +1167,6 @@ impl Io<'_> {
         )
     }
 
-    /// (`--capture-lock`) No kit or street pack resident or deferred.
-    fn packs_empty(&self) -> bool {
-        let (kit, street, kit_deferred, street_deferred) = self.pack_state();
-        kit.is_none_or(|k| k.is_empty()) && street.is_none_or(|s| s.is_empty())
-            && kit_deferred.unwrap_or(0) == 0 && street_deferred.unwrap_or(0) == 0
-    }
-
     /// (`--capture-lock`) No kit or street pack asked for, cooking or uploading.
     fn packs_idle(&self) -> bool {
         self.models.kit.as_ref().is_none_or(|k| k.settled()) && self.models.street.as_ref().is_none_or(|s| s.settled())
@@ -1177,13 +1180,15 @@ impl Io<'_> {
         let away = cam.eye + Vec3::new(0.0, 0.0, LOCK_FLUSH_AWAY_M);
         self.models.set_camera(away);
         let mut pumps = 0;
-        while !(self.packs_empty() && self.packs_idle()) && pumps < LOCK_FLUSH_PUMPS_MAX {
+        let mut flushed = packs_flushed(&self.pack_state(), self.packs_idle());
+        while !flushed && pumps < LOCK_FLUSH_PUMPS_MAX {
             let _ = self.models.pump(self.ctx, self.renderer, self.world, away)?;
             std::thread::sleep(std::time::Duration::from_millis(1));
             pumps += 1;
+            flushed = packs_flushed(&self.pack_state(), self.packs_idle());
         }
         self.renderer.observe_view(cam, Some(super::view_bench::advance(LOCK_VIEW_GAP_S)));
-        Ok((pumps, self.packs_empty()))
+        Ok((pumps, flushed))
     }
 
     /// Pump with dt 0 until the instance list stops changing (the feed caught up).
@@ -1214,9 +1219,18 @@ impl Io<'_> {
     /// Stream until the view is resident (the upload queue empty, every
     /// tile the view wants in), the parked cars in, and again.
     pub fn settle(&mut self, cam: &Camera, timeout_s: f64) -> Result<Value> {
-        if let Some(kit) = &mut self.models.kit {
-            kit.capture_order = crate::last_switch("sync-capture").unwrap_or(false);
+        // A hosted job borrows the live streamer. Restore its order even on error.
+        let order = self.models.kit.as_mut().map(|kit| {
+            std::mem::replace(&mut kit.capture_order, crate::last_switch("sync-capture").unwrap_or(false))
+        });
+        let result = self.settle_scene(cam, timeout_s);
+        if let (Some(kit), Some(order)) = (&mut self.models.kit, order) {
+            kit.capture_order = order;
         }
+        result
+    }
+
+    fn settle_scene(&mut self, cam: &Camera, timeout_s: f64) -> Result<Value> {
         // (`--capture-lock`) this camera's packs stream into empty arenas, in the workers' own
         // order (in view first, then nearest), whatever the shot before left.
         let decal_busy = self.models.street.as_ref().map(|s| s.stats.decal_slot_busy);
@@ -1232,20 +1246,21 @@ impl Io<'_> {
             pumps += 1;
         }
         crate::props::sync_parked(self.ctx, self.renderer, self.props, self.agents, cam);
-        let b = settle_p(self.ctx, self.renderer, self.world, self.models, Some(&mut *self.props), cam, timeout_s)?;
+        let (b, mut ready) = super::settle_p_mode(self.ctx, self.renderer, self.world, self.models, Some(&mut *self.props), cam, timeout_s, true)?;
         // (`--capture-lock`) "settled" counts a pack deferred for space as done, and an eviction
         // can free room that a deferred pack is then asked into: the list must have stopped moving.
         let mut held = None;
         if let Some((flush_pumps, flushed)) = flush {
             let mut state = self.pack_state();
             let (mut same, mut rounds, mut changes) = (0, 0, 0);
-            while same < LOCK_STABLE_ROUNDS && rounds < LOCK_ROUNDS_MAX {
-                a += settle_p(self.ctx, self.renderer, self.world, self.models, Some(&mut *self.props), cam, timeout_s)?;
+            while ready && same < LOCK_STABLE_ROUNDS && rounds < LOCK_ROUNDS_MAX {
+                let (ms, complete) = super::settle_p_mode(self.ctx, self.renderer, self.world, self.models, Some(&mut *self.props), cam, timeout_s, true)?;
+                a += ms;
+                ready = complete;
                 let now = self.pack_state();
-                if now == state {
-                    same += 1;
-                } else {
-                    same = 0;
+                let unchanged = now == state;
+                same = stable_rounds(same, unchanged, ready, self.models.stale());
+                if !unchanged {
                     changes += 1;
                     state = now;
                 }
@@ -1261,7 +1276,7 @@ impl Io<'_> {
                 "pack_digest": digest(format!("{state:?}").as_bytes()),
             }));
         }
-        let settled = self.models.settled() && self.props.settled();
+        let settled = ready && self.models.settled() && self.props.settled();
         let mut out = json!({
             "ms": a + b, "timeout_s": timeout_s, "settled": settled, "stale_pumps": pumps, "stale_left": self.models.stale(),
             "unsettled": (!settled).then(|| self.models.unsettled()),
@@ -2520,6 +2535,31 @@ mod tests {
     #[test]
     fn capture_lock_is_off_unless_asked_for() {
         assert!(!capture_lock());
+    }
+
+    #[test]
+    fn capture_lock_flush_waits_for_workers_and_deferred_packs() {
+        let mut packs: PackState = (Some(vec![]), Some(vec![]), Some(0), Some(0));
+        assert!(!packs_flushed(&packs, false), "empty arenas can still have work in flight");
+        assert!(packs_flushed(&packs, true));
+        packs.2 = Some(1);
+        assert!(!packs_flushed(&packs, true));
+        packs.2 = Some(0);
+        packs.1 = Some(vec![(1, 4, true)]);
+        assert!(!packs_flushed(&packs, true));
+        assert!(packs_flushed(&(None, None, None, None), true));
+    }
+
+    #[test]
+    fn capture_lock_needs_consecutive_ready_rounds() {
+        let mut same = 0;
+        for _ in 1..LOCK_STABLE_ROUNDS {
+            same = stable_rounds(same, true, true, 0);
+        }
+        assert_eq!(stable_rounds(same, true, false, 0), 0, "timeout before the final round");
+        assert_eq!(stable_rounds(same, true, true, 1), 0, "eviction pending");
+        assert_eq!(stable_rounds(same, false, true, 0), 0, "packs changed");
+        assert_eq!(stable_rounds(same, true, true, 0), LOCK_STABLE_ROUNDS);
     }
 
     /// (`--capture-lock`) The sidecar's fingerprints are FNV-1a 64 (the algorithm's published test vectors).

@@ -789,18 +789,19 @@ fn hold_gpu_gate_across_settle() -> bool {
 
 /// `settle`, also until the street props around `cam` are resident.
 fn settle_p(ctx: &GpuContext, renderer: &Renderer, world: &World, models: &mut ModelRuntime, props: Option<&mut crate::props::PropsRuntime>, cam: &Camera, timeout_s: f64) -> Result<f64> {
-    settle_p_mode(ctx, renderer, world, models, props, cam, timeout_s, true)
+    settle_p_mode(ctx, renderer, world, models, props, cam, timeout_s, true).map(|(ms, _)| ms)
 }
 
 /// `settle_p`, optionally deferring RT acceleration-structure builds (`run_rt = false`) so CPU
 /// and streaming settles can run outside an `EO_GPU_GATE` turn without touching GPU compute/RT.
-fn settle_p_mode(ctx: &GpuContext, renderer: &Renderer, world: &World, models: &mut ModelRuntime, mut props: Option<&mut crate::props::PropsRuntime>, cam: &Camera, timeout_s: f64, run_rt: bool) -> Result<f64> {
+/// Return milliseconds and whether the full readiness check passed before timing out.
+fn settle_p_mode(ctx: &GpuContext, renderer: &Renderer, world: &World, models: &mut ModelRuntime, mut props: Option<&mut crate::props::PropsRuntime>, cam: &Camera, timeout_s: f64, run_rt: bool) -> Result<(f64, bool)> {
     let t = Instant::now();
     models.set_camera(cam.eye);
     let mut last = Instant::now(); // the view clock moves with the wall while settling
     let mut next_note_s = 60.0; // a long settle says what it waits on once a minute
     let pace = SETTLE_PACE.load(std::sync::atomic::Ordering::Relaxed);
-    loop {
+    let ready = loop {
         let now = Instant::now();
         let vis_writes = renderer.vis_writes();
         renderer.observe_view(cam, Some(view_bench::advance((now - last).as_secs_f64())));
@@ -820,12 +821,12 @@ fn settle_p_mode(ctx: &GpuContext, renderer: &Renderer, world: &World, models: &
         // Reclaim finished submissions' staging memory, as a presenting loop would.
         let _ = ctx.device.poll(wgpu::PollType::Poll);
         if models.settled() && props.as_deref().is_none_or(|p| p.settled()) && renderer.ambient.settled() && rt_ready { // props // the ambient volume (lighting)
-            break;
+            break true;
         }
         if t.elapsed().as_secs_f64() > timeout_s {
             // say what never settled instead of passing silently.
             eprintln!("settle: timed out after {timeout_s:.0} s at eye ({:.0}, {:.0}, {:.0}): {}, props settled {}{} {}", cam.eye.x, cam.eye.y, cam.eye.z, models.unsettled(), props.as_deref().is_none_or(|p| p.settled()), props.as_deref().map(|p| p.unsettled()).unwrap_or_default(), renderer.ambient.unsettled());
-            break;
+            break false;
         }
         if t.elapsed().as_secs_f64() > next_note_s {
             eprintln!("settle: still waiting after {next_note_s:.0} s: {}, props settled {}{} {}", models.unsettled(), props.as_deref().is_none_or(|p| p.settled()), props.as_deref().map(|p| p.unsettled()).unwrap_or_default(), renderer.ambient.unsettled());
@@ -842,9 +843,9 @@ fn settle_p_mode(ctx: &GpuContext, renderer: &Renderer, world: &World, models: &
             || !renderer.ambient.settled()
             || !rt_ready;
         std::thread::sleep(if pace && !busy { SETTLE_IDLE_PERIOD.saturating_sub(now.elapsed()) } else { SETTLE_BUSY_PAUSE });
-    }
+    };
     ctx.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| anyhow!("{e}"))?;
-    Ok(t.elapsed().as_secs_f64() * 1e3)
+    Ok((t.elapsed().as_secs_f64() * 1e3, ready))
 }
 
 /// Finish the RT acceleration-structure builds for `cam` (runs inside a GPU turn).
@@ -1286,7 +1287,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         } else {
             // Stream tiles, models, props and ambient outside the GPU gate, then take the turn
             // for RT scene builds and timed frames so concurrent A/B runs overlap their settles.
-            let stream_ms = settle_p_mode(&ctx, &renderer, &world, &mut models, Some(&mut props), &start_cam, 600.0, false)?;
+            let (stream_ms, _) = settle_p_mode(&ctx, &renderer, &world, &mut models, Some(&mut props), &start_cam, 600.0, false)?;
             eo_render::gpu_turn::take()?;
             stream_ms + settle_rt(&ctx, &renderer, &start_cam, 600.0)?
         };
