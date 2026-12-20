@@ -13,9 +13,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use eo_render::devlog::{self, Channel, Level};
 use winit::keyboard::KeyCode;
 
-/// True when `--devlogs` or `--no-devlogs` was explicitly passed on the CLI,
-/// so CLI switches always win over stored `settings.json` (`player.devlogs`).
-static CLI_OVERRIDDEN: AtomicBool = AtomicBool::new(false);
+/// An explicit CLI flag or an F9 choice before lazy UI creation wins over
+/// the persisted preference for the remainder of this session.
+static RUN_OVERRIDE: AtomicBool = AtomicBool::new(false);
 
 /// Process-local visibility preference independent of the log sinks and filters.
 static SHOW_HUD: AtomicBool = AtomicBool::new(true);
@@ -75,7 +75,7 @@ pub fn init_from_cli_and_env() {
     }
 
     if cli_set {
-        CLI_OVERRIDDEN.store(true, Ordering::Relaxed);
+        RUN_OVERRIDE.store(true, Ordering::Relaxed);
         devlog::configure(enable, path.as_deref(), filter.as_deref());
     }
 }
@@ -94,7 +94,7 @@ pub fn consume_cli_flag(flag: &str, next: Option<&str>) -> Option<usize> {
 /// Apply the persisted `settings.player.devlogs` preference at window startup
 /// before `Ui` exists, unless `--devlogs` or `--no-devlogs` was set on the CLI.
 pub fn apply_stored_bool(stored_on: bool) {
-    if !CLI_OVERRIDDEN.load(Ordering::Relaxed) && !devlog::enabled() && stored_on {
+    if !RUN_OVERRIDE.load(Ordering::Relaxed) && !devlog::enabled() && stored_on {
         devlog::set_enabled(true);
     }
 }
@@ -102,7 +102,7 @@ pub fn apply_stored_bool(stored_on: bool) {
 /// Apply the persisted `settings.player.devlogs` preference at window startup,
 /// unless `--devlogs` or `--no-devlogs` was explicitly passed on the CLI.
 pub fn apply_stored_setting(ui: &mut eo_ui::Ui) {
-    if CLI_OVERRIDDEN.load(Ordering::Relaxed) || devlog::enabled() {
+    if RUN_OVERRIDE.load(Ordering::Relaxed) || devlog::enabled() {
         // Mirror runtime CLI/env state into the UI toggle display without writing disk.
         ui.settings.player.devlogs = devlog::enabled();
     } else if ui.settings.player.devlogs {
@@ -140,6 +140,10 @@ pub fn handle_hotkey(code: KeyCode, shift: bool, ui: Option<&mut eo_ui::Ui>) -> 
     if let Some(u) = ui {
         u.settings.player.devlogs = now_on;
         u.save_settings();
+    } else {
+        // With a hidden drawer we may never have allocated the settings UI.
+        // Opening pause later must not undo a hotkey press.
+        RUN_OVERRIDE.store(true, Ordering::Relaxed);
     }
     if now_on {
         devlog::info(Channel::Ui, "DevLogs Mode toggled ON (F9)");
