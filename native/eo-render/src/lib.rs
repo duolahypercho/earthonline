@@ -2828,6 +2828,7 @@ impl Renderer {
     /// Explicit loss of the current view's coordinate frame. Region owners
     /// can notify the renderer even if no draw occurs between replacements.
     pub(crate) fn invalidate_lumen_region(&self) {
+        if let Some(w) = self.water.get() { w.invalidate_water_gi(); }
         self.invalidate_lumen_on_cut(false);
     }
 
@@ -3679,7 +3680,10 @@ impl Renderer {
     /// build the sea over its shore field and spectrum (once; later calls are ignored).
     pub fn attach_water(&self, ctx: &GpuContext, init: &water::WaterInit) {
         if self.water.get().is_none() {
-            let w = water::WaterGpu::new(&ctx.device, &ctx.queue, &self.look, &self.occlusion.late_bgl, init);
+            let w = water::WaterGpu::new_with_cache(
+                &ctx.device, &ctx.queue, &self.look, &self.occlusion.late_bgl, init,
+                self.rt_scene.as_ref().zip(self.radiance_cache.as_ref()),
+            );
             if let Some(s) = &self.rt_scene {
                 s.set_water_shore(&init.data.field, w.sea_level_y());
             }
@@ -4947,6 +4951,8 @@ impl Renderer {
         // late (newly visible objects, agents, the sky, the glass); off, one pass.
         let occlusion = self.planet.is_none() && self.compact && self.occlusion_frame.load(std::sync::atomic::Ordering::Relaxed);
         // with the water pass on, the glass is drawn after the water (its own pass below).
+        // Only this frame's native cache can publish sea irradiance.
+        if let Some(w) = self.water.get() { w.invalidate_water_gi(); }
         let water = self.water.get().filter(|_| self.planet.is_none() && self.water_active() && !ug.below_street);
         let water_on = water.is_some();
         // When single-sample with no debug_ids or visible surf strip (and not deferred to post-resolve
@@ -5514,6 +5520,9 @@ impl Renderer {
                 let frame_idx = self.rc_frame.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 if rc.lumen_radiance_cache_active() { scene.refresh_lumen_surface_cache(enc, probe_ts); }
                 rc.encode_observed_with_look(&self.queue, enc, eye, scene, &self.look, ug.below_street, frame_idx, probe_ts);
+                if let Some(w) = water {
+                    w.resolve_water_gi(enc, scene, rc, eye, frame_idx);
+                }
             }
             let rc_bg = self.radiance_cache.as_ref().map(|rc| rc.sample_bind_group());
             let rc_debug = self.radiance_cache.as_ref().map_or(0, |rc| rc.config.debug_mode);

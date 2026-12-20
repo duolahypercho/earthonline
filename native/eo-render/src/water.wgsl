@@ -4123,7 +4123,10 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
         vol_shadow = vol_shadow * (max(vc_tr, 0.03) / max(cloud_t, 1e-4));
     }
     let sun = look.key.xyz * vol_shadow;
-    var sky_irr = look.hemi_sky.xyz / WG_PI;
+    // One diffuse field for the column and bubbles. Specular light,
+    // surface Fresnel, refraction and the direct sun stay independent.
+    let downwelling = wi_read(world.xz, wu.cam.xz, w_clamp);
+    var sky_irr = wi_fill(look.hemi_sky.xyz, downwelling, 1.) / WG_PI;
     if (vc_on && vc_sh > 0.001) {
         // Overhead cumulus deck blocks bright zenith/circumsolar skylight, shifting shadowed
         // Bay water from luminous sunlit teal to deep cool slate-navy.
@@ -4177,7 +4180,8 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
         let t_in = (1.0 - wo_fresnel(max(l.y, 0.0), WO_IOR)) / (1.0 - WO_F0);
         let up = vec3<f32>(0.0, 1.0, 0.0);
         var e_sky = look.hemi_sky.xyz + look.ambient.xyz + w_sh(up) * look.ambient.w * look.env_class.w;
-        e_sky = e_sky * (1.0 - 0.45 * contact_occ); // (shore) a face beside the water hides half its sky
+        // The field already tests each probe against the shore geometry.
+        e_sky = wi_fill(e_sky * (1.0 - 0.45 * contact_occ), downwelling, 1.);
         let e_d = look.key.xyz * max(l.y, 0.0) * vol_shadow * t_in + e_sky;
         e_d_body = e_d;
         w_dbg_ed = vec3<f32>(lk_luma(look.key.xyz) * max(l.y, 0.0), lk_luma(e_sky), vol_shadow);
@@ -4328,7 +4332,7 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
             var sky_cool = mix(vec3<f32>(lk_luma(sky_fill)) * vec3<f32>(0.86, 0.95, 1.08), sky_fill, 0.52);
             sky_cool = mix(sky_cool, vec3<f32>(lk_luma(sky_cool)) * vec3<f32>(0.95, 0.99, 1.04), 0.72 * deck);
             let crevice_tint = mix(vec3<f32>(0.86, 0.93, 1.04), vec3<f32>(1.0), fm_ao);
-            var e_amb = sky_cool * fm_ao * crevice_tint;
+            var e_amb = wi_foam(sky_cool, downwelling, 1., nf) * fm_ao * crevice_tint;
             if (vc_on && vc_sh > 0.001) {
                 e_amb = e_amb * mix(vec3<f32>(1.0), vec3<f32>(0.68, 0.75, 0.86), vc_sh);
             }
@@ -4354,6 +4358,7 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
         if (vc_on && vc_sh > 0.001) {
             foam_amb = foam_amb * mix(vec3<f32>(1.0), vec3<f32>(0.70, 0.75, 0.84), vc_sh);
         }
+        foam_amb = wi_foam(foam_amb, downwelling, 1. / WG_PI, n);
         var foam_own = foam_tone * 0.88 * (look.key.xyz * ndl * shadow * (1.0 - 0.85 * clamp(look.wx.x, 0.0, 1.0)) / WG_PI + foam_amb);
         if (wv_feat(128u)) {
             // (foam lit) foam is a diffuser lit as the city's surfaces are: the
@@ -4368,9 +4373,9 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
             let nf = normalize(vec3<f32>(n.x * 0.5, 1.0, n.z * 0.5));
             let e_sun = look.key.xyz * max(dot(nf, l), 0.0) * shadow * (1.0 - 0.85 * clamp(look.wx.x, 0.0, 1.0));
             let e_amb = mix(look.hemi_ground.xyz, look.hemi_sky.xyz, nf.y * 0.5 + 0.5) + look.ambient.xyz + w_sh(nf) * look.ambient.w * look.env_class.x;
-            foam_own = alb * (e_sun + e_amb) / WG_PI;
+            foam_own = alb * (e_sun + wi_foam(e_amb, downwelling, 1., nf)) / WG_PI;
         }
-        foam_rad = sf_foam_light(foam_own, foam, sf_foam_share(foam, surf_cov, beach, p.x), n, shadow, relief, v); // the surf's foam lit by the light it receives (water_surf.wgsl)
+        foam_rad = sf_foam_light(foam_own, foam, sf_foam_share(foam, surf_cov, beach, p.x), n, shadow, relief, v, downwelling); // the surf's foam lit by the light it receives (water_surf.wgsl)
     }
 
     // --- the fog (three's range fog on view depth).

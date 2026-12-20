@@ -141,7 +141,10 @@ pub const FEAT_AERIAL_OCEAN: u32 = 16384;
 const FEAT_PROFILES: u32 = 32768;
 /// Close-up bubble caps, opt-in until the visual review.
 pub const FEAT_BUBBLES: u32 = 65536;
+/// --water-gi uses the active native radiance cache on sea and surf. Off by default.
+pub const FEAT_WATER_GI: u32 = 1 << 17;
 mod foam_cells;
+mod irradiance;
 pub const FEAT_ALL: u32 = FEAT_BRDF | FEAT_BODY | FEAT_FOAM | FEAT_INSTANCED | FEAT_GLINT | FEAT_TURBID | FEAT_SHORE | FEAT_FOAM_LIT | FEAT_PPR | FEAT_WIND | FEAT_GRAZE | FEAT_BASIN | FEAT_HULLS | FEAT_FOAM_LACE | FEAT_AERIAL_OCEAN;
 
 /// (dry hulls) The most floating hulls the sea knows each frame (the nearest the camera).
@@ -670,7 +673,8 @@ pub struct WaterGpu {
     /// the projection's bind group, made when the depth or the buffer is new.
     ppr_bg: Mutex<Option<(wgpu::Texture, wgpu::Buffer, wgpu::BindGroup)>>,
     /// per probe front cube, both made when the depth or the frame copy is new.
-    draw_bg: Mutex<Option<(wgpu::Texture, wgpu::Texture, [wgpu::BindGroup; 2])>>,
+    draw_bg: Mutex<Option<(wgpu::Texture, wgpu::Texture, [wgpu::BindGroup; 2], bool)>>,
+    irradiance: Option<irradiance::Receiver>,
     readbacks: Mutex<Vec<Readback>>,
     state: Mutex<State>,
     extent: [f32; 4],
@@ -983,12 +987,16 @@ pub(crate) fn common_source(cove_detail: bool, bits: ShaderBits) -> String {
     common_source_with_reprojection(cove_detail, bits, water_reprojection_from_args())
 }
 
+fn common_wgsl() -> &'static str {
+    crate::wgsl!("water_common.wgsl")
+}
+
 fn common_source_with_reprojection(cove_detail: bool, bits: ShaderBits, reproject: bool) -> String {
     format!(
         "{}\n{}\n{}\n{}\nconst W_COVE_DETAIL: bool = {cove_detail};\nconst W_COVE_SCALE: f32 = {:.8};\nconst W_FEAT: u32 = {}u;\nconst W_GG2: u32 = {}u;\nconst W_DEBUG: f32 = {:.3};\nconst W_OPTICS: bool = {};\nconst W_CAUSTIC_DETILE: bool = {};\nconst W_LIQUID_PHYSICS: bool = {};\n",
         eo_water::optics::wgsl_constants(),
         eo_water::surface::wgsl_constants(),
-        crate::wgsl!("water_common.wgsl"),
+        common_wgsl(),
         crate::wgsl!("cove_daylight.wgsl"),
         eo_data::groundscale::scale(),
         bits.features,
@@ -1003,6 +1011,7 @@ fn common_source_with_reprojection(cove_detail: bool, bits: ShaderBits, reprojec
         + crate::wgsl!("water_capillary.wgsl")
         + "\n" + crate::wgsl!("water_foam.wgsl")
         + "\n" + crate::wgsl!("water_roller.wgsl")
+        + &irradiance::draw_source(bits.features)
 }
 
 pub use eo_water::transport::{doppler_gain, DOPPLER_MAX};
@@ -1083,6 +1092,14 @@ impl WaterGpu {
     }
 
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, look: &crate::look::LookGpu, late_bgl: &wgpu::BindGroupLayout, init: &WaterInit) -> Self {
+        Self::new_with_cache(device, queue, look, late_bgl, init, None)
+    }
+
+    pub(crate) fn new_with_cache(
+        device: &wgpu::Device, queue: &wgpu::Queue, look: &crate::look::LookGpu,
+        late_bgl: &wgpu::BindGroupLayout, init: &WaterInit,
+        source: Option<(&crate::rt_scene::RtScene, &crate::radiance_cache::RadianceCache)>,
+    ) -> Self {
         let d = device;
         let fld = &init.data.field;
         let mut bytes = 0u64;
@@ -1387,7 +1404,16 @@ impl WaterGpu {
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&land_view) },
             ],
         });
-        let features = look.options.water_features | if look.options.water_profiles { FEAT_PROFILES } else { 0 };
+        let mut features = look.options.water_features | if look.options.water_profiles { FEAT_PROFILES } else { 0 };
+        let irradiance = source.filter(|(scene, rc)| {
+            features & FEAT_WATER_GI != 0 && !scene.regional && rc.lumen_radiance_cache_active()
+                && crate::radiance_cache::native::active()
+        }).map(|(scene, rc)| irradiance::Receiver::new(d, scene, rc, &uniform_buf));
+        if irradiance.is_some() {
+            bytes += irradiance::BYTES;
+        } else {
+            features &= !FEAT_WATER_GI;
+        }
         let bits = ShaderBits { features, parts: gg2, debug: debug_mode(), optics: look.options.water_optics };
         let plain_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("water-cull"), bind_group_layouts: &[Some(&cull_bgl)], immediate_size: 0 });
         let hzb_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("water-cull-hzb"), bind_group_layouts: &[Some(&cull_bgl), Some(late_bgl)], immediate_size: 0 });
@@ -1444,6 +1470,9 @@ impl WaterGpu {
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, view_formats: &[],
             })
         });
+        if irradiance.is_some() {
+            draw_entries.push(entry(23, fs, tex(filt, wgpu::TextureViewDimension::D2)));
+        }
         let canopy_view = canopy_map.as_ref().map(|t| t.create_view(&Default::default()));
         let draw_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("water-draw-bgl"), entries: &draw_entries });
         // (ppr) the projection pass: the uniform, the opaque depth, the target buffer.
@@ -1531,6 +1560,7 @@ impl WaterGpu {
             ppr_pipe,
             ppr_bg: Mutex::new(None),
             draw_bg: Mutex::new(None),
+            irradiance,
             readbacks: Mutex::new(readbacks),
             state: Mutex::new(State {
                 frame: 0,
@@ -1596,6 +1626,7 @@ impl WaterGpu {
     /// On / off (`--no-water` keeps the flat sea instead).
     pub fn set_on(&self, on: bool) {
         self.on.store(on, Ordering::Relaxed);
+        if !on { self.invalidate_water_gi(); }
     }
     pub fn on(&self) -> bool {
         self.on.load(Ordering::Relaxed)
@@ -2344,7 +2375,8 @@ impl WaterGpu {
         let bg = {
             let mut cache = self.draw_bg.lock().unwrap();
             let dt = depth.texture();
-            let stale = cache.as_ref().is_none_or(|(d, s, _)| d != dt || *s != scene_view.0);
+            let received = self.water_gi_active();
+            let stale = cache.as_ref().is_none_or(|(d, s, _, lit)| d != dt || *s != scene_view.0 || *lit != received);
             if stale {
                 crate::hitch::mark(crate::hitch::Mark::BindGroupCreated, 2);
                 let g = probe_views.map(|probe_view| {
@@ -2371,6 +2403,9 @@ impl WaterGpu {
                         wgpu::BindGroupEntry { binding: 22, resource: wgpu::BindingResource::TextureView(&self.foam_view) },
                         wgpu::BindGroupEntry { binding: 30, resource: self.hulls_buf.as_entire_binding() },
                     ];
+                    if let Some(r) = &self.irradiance {
+                        entries.push(wgpu::BindGroupEntry { binding: 23, resource: wgpu::BindingResource::TextureView(r.texture(received)) });
+                    }
                     if let Some(view) = &self.canopy_view {
                         entries.push(wgpu::BindGroupEntry { binding: 20, resource: wgpu::BindingResource::TextureView(view) });
                     }
@@ -2381,7 +2416,7 @@ impl WaterGpu {
                     }
                     self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("water-draw-bg"), layout: &self.draw_bgl, entries: &entries })
                 });
-                *cache = Some((dt.clone(), scene_view.0.clone(), g)); // one per probe cube
+                *cache = Some((dt.clone(), scene_view.0.clone(), g, received)); // one per probe cube
             }
             cache.as_ref().unwrap().2[probe_front].clone()
         };

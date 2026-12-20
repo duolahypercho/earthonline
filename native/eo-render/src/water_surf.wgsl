@@ -616,7 +616,7 @@ fn sf_sky_irradiance(deck: f32) -> vec3<f32> {
 // lumps lighter and darker with the foam's relief. Its top faces the sky (the bubbles scatter
 // every way), the wave's tilt a little. Replaces `old`, the sea's foam light (held at the sky's
 // own brightness), by the surf's `share`.
-fn sf_foam_light(old: vec3<f32>, foam: f32, share: f32, n: vec3<f32>, shadow: f32, relief: f32, v: vec3<f32>) -> vec3<f32> {
+fn sf_foam_light(old: vec3<f32>, foam: f32, share: f32, n: vec3<f32>, shadow: f32, relief: f32, v: vec3<f32>, downwelling: vec4f) -> vec3<f32> {
     if (share <= 0.001) {
         return old;
     }
@@ -630,7 +630,7 @@ fn sf_foam_light(old: vec3<f32>, foam: f32, share: f32, n: vec3<f32>, shadow: f3
     // Looking toward a low sun the eye sees the lumps' shaded sides: the sun's share drops.
     let toward = wg_smooth(0.2, 0.9, dot(normalize(-v.xz + vec2<f32>(1e-5, 0.0)), normalize(l.xz + vec2<f32>(1e-5, 0.0)))) * wg_smooth(0.6, 0.15, l.y);
     let sun = look.key.xyz * cos_e * shadow * (1.0 - 0.85 * clamp(look.wx.x, 0.0, 1.0)) * (1.0 - 0.55 * toward) / WG_PI;
-    let rad = alb * (sun + sf_sky_irradiance(deck));
+    let rad = alb * (sun + wi_foam(sf_sky_irradiance(deck), downwelling, 1. / WG_PI, nf));
     return mix(old, rad, share);
 }
 
@@ -648,7 +648,7 @@ fn sf_spray_colour(haze: vec3<f32>, over: f32, veil: f32, shadow: f32, v: vec3<f
     if (over <= 0.001 || sf_inj.on > 0.5 || wg_ocean_surf(x) < 0.35) {
         return haze;
     }
-    let spray = sf_foam_light(vec3<f32>(0.0), 0.6, 1.0, vec3<f32>(0.0, 1.0, 0.0), shadow, 0.0, v);
+    let spray = sf_foam_light(vec3<f32>(0.0), 0.6, 1.0, vec3<f32>(0.0, 1.0, 0.0), shadow, 0.0, v, vec4f(0.));
     return mix(haze, max(spray, haze), over / max(over + veil, 1e-4) * (1.0 - 0.7 * w_storm()));
 }
 
