@@ -137,6 +137,20 @@ impl fmt::Debug for PendingPipelines {
 }
 
 impl PendingPipelines {
+    /// Finish only the builds submitted by `f` under an existing defer scope.
+    /// Its caller handles these errors before publishing the pipeline handles.
+    /// The outer scope still owns every other build. Outside a defer scope,
+    /// creation stays synchronous and errors go through wgpu as usual.
+    pub fn checked<R>(f: impl FnOnce() -> R) -> (R, Vec<String>) {
+        if DEFER_DEPTH.with(|d| d.get()) == 0 {
+            return (f(), Vec::new());
+        }
+        let first = STARTED.with(|s| s.borrow().len());
+        let value = f();
+        let batch = STARTED.with(|s| s.borrow_mut().split_off(first));
+        (value, Self(batch).failed())
+    }
+
     pub fn total(&self) -> usize {
         self.0.len()
     }

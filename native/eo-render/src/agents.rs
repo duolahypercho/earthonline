@@ -3342,15 +3342,18 @@ impl AgentsGpu {
         let mut compact = std::env::var("EO_COMPACT_AGENT_PIPELINES").as_deref() == Ok("1");
         anyhow::ensure!(!require_full || !compact, "full agent pipeline required but compact pipeline requested");
         let mut compact_pipeline = compact.then_some("requested by EO_COMPACT_AGENT_PIPELINES");
-        let draws = match build_draws(compact, true) {
+        // Only the inner opaque/glass scope can request compact lighting.
+        // The receiver, people and remaining draws must succeed in either mode.
+        // Live reload calls build_draws directly under the outer lab scopes.
+        let draws = crate::pipeline_threads::checked(d, || match build_draws(compact, true) {
             Err(e) if !require_full && !compact && e.to_string().contains("XPC_ERROR_CONNECTION_INTERRUPTED") => {
                 compact = true;
                 compact_pipeline = Some("Metal interrupted full agent pipeline compilation");
                 eprintln!("gpu: Metal interrupted agent pipeline compilation, retrying with compact agent lighting");
-                build_draws(true, true)?
+                build_draws(true, true)
             }
-            result => result?,
-        };
+            result => result,
+        })?;
         eprintln!("agents: car receiver ready={}, eligible={receive}, restir_di={}, compact={compact}", draws.receiver.is_some(), sf.restir_di);
         let lab_build: Option<LabAgentBuild> = crate::lab::enabled().then(|| (compact, sf, Box::new(build_draws) as _));
         let LabAgentDraws { module: draw_module, cars_src: cars_draw_src, cars_glass_src, opaque, glass, receiver, people_pipes, split_alt, solid_depth, contact, velocity, velocity_glass, people_contact: people_contact_pipe, shadow, shadow_sloped, cull, cull_c, .. } = draws;

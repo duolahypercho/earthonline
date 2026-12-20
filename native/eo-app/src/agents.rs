@@ -4505,6 +4505,9 @@ impl AgentRuntime {
                             if let Err(e) = attached {
                                 self.errors.push(format!("agent renderer: {e:#}"));
                                 eprintln!("agents: renderer failed: {e:#}");
+                                // The loader is consumed. Keep startup_failed() true and
+                                // never report a library ready without its renderer.
+                                return st;
                             }
                             if let Some(a) = renderer.agents.get() {
                                 self.dress_gpu(a);

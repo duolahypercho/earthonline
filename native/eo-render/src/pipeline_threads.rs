@@ -106,6 +106,25 @@ pub fn detach<R>(f: impl FnOnce() -> R) -> (R, Pending) {
     (f(), Pending::default())
 }
 
+/// Validate a startup batch before its handles are installed. Metal workers
+/// report directly to the enclosing queue, outside wgpu error scopes.
+pub(crate) fn checked<T>(device: &wgpu::Device, build: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
+    let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    #[cfg(target_vendor = "apple")]
+    let (value, mut errors) = Pending::checked(build);
+    #[cfg(not(target_vendor = "apple"))]
+    let (value, mut errors) = (build(), Vec::<String>::new());
+    for scope in [validation, internal, oom] {
+        if let Some(e) = pollster::block_on(scope.pop()) {
+            errors.push(e.to_string());
+        }
+    }
+    anyhow::ensure!(errors.is_empty(), "pipeline initialization failed: {}", errors.join("\n"));
+    value
+}
+
 /// Whether pipelines this thread creates now are built on a worker.
 pub fn deferring_here() -> bool {
     DEFERRING.with(|d| d.get() > 0)
@@ -359,6 +378,39 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> }
         });
         assert!(here.0.iter().any(|&b| b != 0) && here.1.iter().any(|&b| b != 0), "the test draws something");
         assert!(here == threaded, "the pictures and buffers differ");
+    }
+
+    #[test]
+    fn failed_startup_batch_never_publishes_invalid_handles() {
+        let opts = crate::GpuOptions::default();
+        let Ok(ctx) = crate::GpuContext::new(crate::GpuContext::create_instance(&opts), None, opts) else {
+            eprintln!("no GPU adapter for pipeline attachment");
+            return;
+        };
+        let d = &ctx.device;
+        let shader = module(d, Some("startup batch"), SHADER);
+        let build = |entry| d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("startup batch"),
+            layout: None,
+            module: &shader,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let outer = d.push_error_scope(wgpu::ErrorFilter::Validation);
+        let ((before, accepted, after), pending) = detach(|| {
+            let before = build("cs");
+            let rejected = checked(d, || Ok(build("missing_entry")));
+            assert!(rejected.is_err(), "invalid handle escaped its startup batch");
+            let accepted = checked(d, || Ok(build("cs"))).unwrap();
+            (before, accepted, build("cs"))
+        });
+        assert!(pending.failed().is_empty());
+        assert!(pollster::block_on(outer.pop()).is_none());
+        // The sibling pipelines must remain usable after the rejected batch.
+        for pipe in [before, accepted, after] {
+            let _ = pipe.get_bind_group_layout(0);
+        }
     }
 
     #[test]
