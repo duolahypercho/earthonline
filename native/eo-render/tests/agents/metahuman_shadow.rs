@@ -432,7 +432,7 @@ fn fitted_skin_query_measures_only_the_candidate_with_the_current_camera() {
         r.look.set_time_of_day(10.);
         let model = lib.meta.metahuman_actor.as_ref().unwrap().models[0];
         let mesh = lib.meta.hero_models.iter().find(|m| m.model == model).unwrap();
-        let (a, mut frame, cam, _) = fitted_portrait_pose(&lib, &r, mesh);
+        let (a, mut frame, cam, head) = fitted_portrait_pose(&lib, &r, mesh);
         frame.strand_instances.clear();
         let agents = r.agents.get().unwrap();
         let h = agents.hero().unwrap();
@@ -458,6 +458,37 @@ fn fitted_skin_query_measures_only_the_candidate_with_the_current_camera() {
         assert!(sample(&cam).is_none());
         assert_eq!(agents.upload_hero_output(&ctx.queue, &[a], &frame), (1, 1));
         assert_eq!(sample(&cam).unwrap()["skin_visible"], true);
+
+        // Lower the camera and the posed walker together. Their projection
+        // stays fixed while the opaque slab at y=0 passes between them.
+        let mut view = cam.clone();
+        view.eye = head - cam.forward() * 2.5 + Vec3::Y * 2.5;
+        view.pitch = -std::f32::consts::FRAC_PI_4;
+        for blocked in [false, true, false] {
+            let drop_m = if blocked { head.y + 1.5 } else { 0. };
+            let mut eye = view.clone();
+            eye.eye.y -= drop_m;
+            let mut walker = a;
+            walker.pos[1] -= drop_m;
+            let mut pose = frame.clone();
+            pose.instances[0].pos_scale[1] -= drop_m;
+            h.set_selection_camera(&eye);
+            assert_eq!(agents.upload_hero_output(&ctx.queue, &[walker], &pose), (1, 1));
+            let (image, query) = h.sample_portrait_skin(model, mesh.base_vertex, || portrait(&ctx, &r, &eye));
+            let receipt = query.unwrap().read(&ctx).unwrap();
+            let draws = h.portrait_draws();
+            assert_eq!(draws[0]["body_in_frustum"], true);
+            assert!(draws[0]["encoded"]["skin_cloth_indices"].as_u64().unwrap() > 0);
+            assert_eq!(receipt["slot"], front["slot"]);
+            assert_eq!(receipt["agent_index"], front["agent_index"]);
+            if blocked {
+                let ndc = eye.view_proj().project_point3(head - Vec3::Y * drop_m);
+                assert!(ndc.x.abs() < 0.001 && ndc.y.abs() < 0.001 && (0.0..1.0).contains(&ndc.z));
+                // Reversed Z. The centre ray hits the slab before the face.
+                assert!(image.depth[((PH / 2) * PW + PW / 2) as usize] > ndc.z);
+            }
+            assert_eq!(receipt["skin_visible"], !blocked, "{receipt}, draws {draws}");
+        }
     }));
 }
 
