@@ -435,9 +435,10 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
     let assembled = 3 * plane + camera.size();
     let bank_bytes = u64::from(WIDE_WORDS) * 4;
     let shaded = assembled + bank_bytes;
+    let visibility_args = shaded + bank_bytes;
     let staging = d.create_buffer(&wgpu::BufferDescriptor {
         label: None,
-        size: shaded + bank_bytes,
+        size: visibility_args + (WIDE_SLOTS as u64 + 2) * crate::DRAW_ARGS_BYTES,
         usage: Usage::COPY_DST | Usage::MAP_READ,
         mapped_at_creation: false,
     });
@@ -538,6 +539,15 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
         };
         copy_ids(&mut enc, plane);
         enc.copy_buffer_to_buffer(&view.pixels, 0, &staging, 0, u64::from(WIDTH * HEIGHT * 8));
+        if wide {
+            enc.copy_buffer_to_buffer(
+                &view.commands,
+                view.command_offset,
+                &staging,
+                visibility_args,
+                view.slots.len() as u64 * crate::DRAW_ARGS_BYTES,
+            );
+        }
         shading.encode(d, &mut enc, &view, [u32::MAX; 16]);
         if wide {
             let delta = pass.arena.as_ref().unwrap().shading().unwrap().1;
@@ -630,6 +640,35 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
                     [slot[0], slot[1]]
                 });
             assert_eq!(decoded, want, "{phase} visibility record at pixel {pixel}");
+            if wide && want[0] == KIT {
+                // Distinct visibility IDs alone cannot detect triangles
+                // mislabeled within the same palette. Follow the GPU slot
+                // command to the actual assembled source triple.
+                let (slot, primitive, _) = visibility::unpack(packed).unwrap();
+                let at = (visibility_args / 4) as usize + slot as usize * 5;
+                let cmd = &words[at..at + 5];
+                assert_eq!(
+                    (cmd[1], cmd[3], cmd[4]),
+                    (1, wide_base, slot),
+                    "{phase} slot draw at pixel {pixel}"
+                );
+                assert!(
+                    primitive < cmd[0] / 3,
+                    "{phase} primitive outside slot at pixel {pixel}"
+                );
+                let first = u64::from(cmd[2]) + 3 * u64::from(primitive);
+                assert!(
+                    first >= kit_start && first + 3 <= kit_start + u64::from(WIDE_WORDS),
+                    "{phase} primitive outside kit bank at pixel {pixel}"
+                );
+                let at = (assembled / 4 + first - kit_start) as usize;
+                let expected = 3 * (pixel.min(WIDE_LEAF) - WIDE_HEAD);
+                assert_eq!(
+                    &words[at..at + 3],
+                    &[expected, expected + 1, expected + 2],
+                    "{phase} source face at pixel {pixel}"
+                );
+            }
             let at = (plane / 4) as usize + (y * (pitch / 4) + 2 * x) as usize;
             assert_eq!(
                 &words[at..at + 2],
