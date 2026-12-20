@@ -15,11 +15,24 @@ use crate::cluster_geometry::nanite_pages::streaming::Streaming;
 /// The shared shader addresses the source index stream and the camera
 /// output through one binding. Smaller devices can still bind just the
 /// output range and use independent packets.
-pub fn shared_index_capacity(limits: &wgpu::Limits, city_indices: u64) -> Option<u64> {
+fn output_words(limits: &wgpu::Limits, city_indices: u64) -> Option<u64> {
     let alignment = u64::from(limits.min_storage_buffer_offset_alignment);
     let start = city_indices.checked_mul(4)?.checked_next_multiple_of(alignment)?;
-    let words = limits.max_storage_buffer_binding_size.checked_sub(start)? / 4;
-    words.checked_sub((kit::BANKS * kit::WORDS) as u64)
+    let bytes = limits.max_storage_buffer_binding_size.min(limits.max_buffer_size)
+        .min(4 * u64::from(u32::MAX));
+    Some(bytes.checked_sub(start)? / 4)
+}
+
+fn shared_index_capacity(limits: &wgpu::Limits, city_indices: u64) -> Option<u64> {
+    output_words(limits, city_indices)?.checked_sub((kit::BANKS * kit::WORDS) as u64)
+}
+
+/// Keep the matching shade range when the device supports camera banks.
+/// Arena::reserve widens those banks only if both copies still fit.
+pub fn city_index_capacity(limits: &wgpu::Limits, city_indices: u64) -> Option<u64> {
+    let words = output_words(limits, city_indices)?;
+    let banks = (kit::BANKS * kit::WORDS) as u64;
+    (words / 2).checked_sub(banks).or_else(|| words.checked_sub(banks))
 }
 
 pub fn can_share_indices(limits: &wgpu::Limits, city_indices: u64, selected_indices: u64) -> bool {
@@ -41,6 +54,11 @@ fn shared_binding_accounts_for_alignment_and_kit_output() {
     assert_eq!(shared_index_capacity(&limits, u64::MAX), None);
     limits.max_storage_buffer_binding_size -= 51;
     assert_eq!(shared_index_capacity(&limits, 64), Some(0));
+    assert_eq!(city_index_capacity(&limits, 64), Some(0));
+    limits.max_storage_buffer_binding_size = 256 + 8 * (12 + kit::BANKS * kit::WORDS) as u64;
+    assert_eq!(city_index_capacity(&limits, 64), Some(12));
+    limits.max_buffer_size = limits.max_storage_buffer_binding_size - 1;
+    assert_eq!(city_index_capacity(&limits, 64), Some(11));
 }
 use crate::cluster_geometry::{Cooked, PAGE_INDICES, Residency};
 use crate::{Camera, DRAW_ARGS_BYTES, GpuContext, counted};

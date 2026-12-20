@@ -177,7 +177,7 @@ pub(crate) fn prepare(
     let s = &world.scene;
     let limits = ctx.device.limits();
     let city_indices = s.indices.len() as u64 + u64::from(extra_indices);
-    let city_limit = city.then(|| eo_render::cluster_draw::shared_index_capacity(&limits, city_indices))
+    let city_limit = city.then(|| eo_render::cluster_draw::city_index_capacity(&limits, city_indices))
         .flatten().map(|n| n.min(MAX_INDICES as u64) as usize);
     let mut ids = match city_limit {
         Some(n) => rank_where(&s.objects, eye, n, |id, o| city_candidate(world, id, o)),
