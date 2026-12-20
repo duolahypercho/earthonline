@@ -540,14 +540,27 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
 
         // No map or CPU fence between submissions. Every readback must
         // retain the shape and pose that belonged to its own TLAS.
-        let burst = [10, 11, 8, 10, 9, 8, 10, 9].into_iter().enumerate().map(|(i, generation)| {
-            let builds = if i == 0 { 2 } else { 1 };
-            submit(13 + i as u64, [camera, sun], 1., generation, [true; 2], builds)
+        let burst = [
+            (10, 1., true, 2), (11, 1., true, 1), (8, 1., true, 1),
+            (10, 3., true, 2), (9, 3., false, 0), (9, 3., true, 1),
+            (10, 1., true, 2), (9, 3., false, 1), (10, 3., true, 1),
+            (9, 1., true, 2), (8, 1., true, 1), (9, 3., true, 2),
+        ].into_iter().enumerate().map(|(i, (generation, time, present, builds))| {
+            let demand = [if present { camera } else { off }, sun];
+            (time, submit(13 + i as u64, demand, time, generation, [present, true], builds))
         }).collect::<Vec<_>>();
-        for proof in burst {
-            let expected = if proof.1 == 8 { shifted[0][3] } else { initial[0][3] };
+        assert!((moved[3][3] - initial[3][3]).abs() > 0.002);
+        for (time, proof) in burst {
+            let (serial, generation, active, _) = &proof;
+            let reference = if time == 3. { &moved } else if *generation == 8 { &shifted } else { &initial };
+            let (serial, active) = (*serial, *active);
             let frame = verify(proof);
-            assert!((frame[0][3] - expected).abs() < 0.002);
+            for i in 0..2 {
+                if active[i] {
+                    assert!((frame[3*i][3] - reference[3*i][3]).abs() < 0.002,
+                        "frame {serial}, grove {i}, wrong wind pose");
+                }
+            }
         }
     });
 }
