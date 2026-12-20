@@ -993,6 +993,18 @@ fn leaf_fall_shaders_validate() {
     }
 }
 
+// Mirror the High, single-sample play look with Lumen and compact sun
+// receivers. Only city draws bind VT. Props consume the forward GI feed
+// and retain their own material bindings. Use the production descriptor
+// with inferred layouts to avoid building the rest of the city in this test.
+#[cfg(target_os = "macos")]
+#[test]
+fn leaf_fall_high_compact_receivers_compile_on_metal() {
+    crate::cache_visibility_test::high_receiver_pipeline("prop-leaf-fall", |d| {
+        leaf_fall_pipeline(d, None, 1, false)
+    });
+}
+
 /// (the vegetation programme's shader seams) `--leaf-diag`: off, the leaf module is the file's
 /// with the `ld:on+` blocks left out (no `LP_DIAG`); each mode 1-5 parses and validates with the
 /// colour module's feature sets. `--legacy-leaf-hue`: every props module gets one leaf chroma,
@@ -1194,10 +1206,50 @@ struct PropVel {
     leaf_fall: Option<(wgpu::RenderPipeline, wgpu::BindGroup)>,
 }
 
-/// (`--leaf-fall`) The falling leaves' module: the leaf pipeline's (`leaf_pbr_source_for(0)`, its
-/// lighting) with props_leaf_fall.wgsl appended.
+/// Falling leaves draw only in the camera pass. PrFrame always writes zero
+/// for the probe flag and probe weight, and Near uses the same tent filter
+/// with a precomputed key. Keep this specialization local to falling leaves.
 pub(crate) fn leaf_fall_source() -> String {
-    format!("{}\n{}", leaf_pbr_source_for(0), crate::wgsl!("props_leaf_fall.wgsl"))
+    let lighting = leaf_pbr_source_for(0)
+        .replacen("const LK_SUN_PRE: bool = false;", "const LK_SUN_PRE: bool = true;", 1)
+        .replace("frame.copy_step.z", "(0.0)")
+        .replace("frame.probe_info.w", "(0.0)");
+    format!("{lighting}\n{}", crate::wgsl!("props_leaf_fall.wgsl"))
+}
+
+fn leaf_fall_pipeline(
+    d: &wgpu::Device,
+    layout: Option<&wgpu::PipelineLayout>,
+    sample_count: u32,
+    debug_ids: bool,
+) -> wgpu::RenderPipeline {
+    let module = crate::pipeline_threads::module(d, Some("props_leaf_fall.wgsl"), &leaf_fall_source());
+    let color = wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
+    let ids = wgpu::ColorTargetState { format: IDS_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
+    let targets_ids = [Some(color.clone()), Some(ids)];
+    let targets = [Some(color)];
+    d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("prop-leaf-fall"),
+        layout,
+        vertex: wgpu::VertexState { module: &module, entry_point: Some("lf_vs"), compilation_options: Default::default(), buffers: &[] },
+        primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Greater),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState { count: sample_count, ..Default::default() },
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some(if debug_ids { "lf_fs_ids" } else { "lf_fs" }),
+            compilation_options: Default::default(),
+            targets: if debug_ids { &targets_ids } else { &targets },
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 /// props_leaf_legacy.wgsl with its `llh:` block for `--legacy-leaf-hue` (`on`).
@@ -3237,36 +3289,7 @@ impl PropsGpu {
                 cache: None,
             })
         });
-        let leaf_fall = lf_layout.clone().map(|layout| {
-            let module = crate::pipeline_threads::module(&d, Some("props_leaf_fall.wgsl"), &leaf_fall_source());
-            let color = wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
-            let ids = wgpu::ColorTargetState { format: IDS_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
-            let targets_ids = [Some(color.clone()), Some(ids)];
-            let targets = [Some(color)];
-            let pipe = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("prop-leaf-fall"),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState { module: &module, entry_point: Some("lf_vs"), compilation_options: Default::default(), buffers: &[] },
-                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::Greater),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: wgpu::MultisampleState { count: sample_count, ..Default::default() },
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some(if debug_ids { "lf_fs_ids" } else { "lf_fs" }),
-                    compilation_options: Default::default(),
-                    targets: if debug_ids { &targets_ids } else { &targets },
-                }),
-                multiview_mask: None,
-                cache: None,
-            });
-            pipe
-        });
+        let leaf_fall = lf_layout.as_ref().map(|layout| leaf_fall_pipeline(d, Some(layout), sample_count, debug_ids));
         LabPropMore { cull_s, cull_c, shadow: [shadow, shadow_cut, shadow_sloped, shadow_cut_sloped], wire_cull: [wire_cull_s, wire_cull_c], wire: wire_pipe, wire_overlay: wire_overlay_pipe, leaf_fall, vel: None }
             }
         };

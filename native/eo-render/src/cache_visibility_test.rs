@@ -163,3 +163,61 @@ fn compact_cache_gpu_subpixel_and_silhouette() {
         g[6], g[31], g[56], g[81], g[106]
     );
 }
+
+/// Compile the actual camera fragment entry with the High play options,
+/// with and without the forward irradiance feed. Inferred layouts avoid
+/// constructing a complete city for a single material regression.
+#[cfg(target_os = "macos")]
+pub(crate) fn high_receiver_pipeline(
+    label: &str,
+    build: impl Fn(&wgpu::Device) -> wgpu::RenderPipeline,
+) {
+    use crate::{GpuContext, GpuOptions, look, pbr_pipeline};
+
+    let opts = GpuOptions { backends: wgpu::Backends::METAL, ..Default::default() };
+    let ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts).unwrap();
+    let mask = pbr_pipeline::PLAY_DEFAULT_MASK | pbr_pipeline::mask_from_args(&[
+        "--material-parallax", "--virtual-texturing", "--virtual-texturing-city",
+        "--vt-split-feedback", "--periodic-road-detail", "--metahuman-trace-pose",
+    ]);
+    let high = look::ShaderFeatures {
+        lx_bits: look::LX_BIT_CASCADE_BLEND | look::LX_BIT_FAR_SHADOWS | look::LX_BIT_AMBIENT_VOLUME
+            | look::LX_BIT_LIGHT_SHADOWS | look::LX_BIT_HEADLIGHT_SHADOWS | look::LX_BIT_LIT_FOG | look::LX_BIT_SMOOTH_TIME,
+        nature: look::NATURE_ALL,
+        aaa_buildings: look::AAA_ALL,
+        camera_bits: crate::cine_post::CAM_BIT_RESOLVE,
+        street: look::STREET_WEAR | look::STREET_GLARE | look::STREET_AGGREGATE | look::PLAZA_SETTS
+            | look::WALK_RELIEF | look::MATTE_WHEEL_PATHS | look::AGED_AGGREGATE | look::ROAD_WEAR
+            | look::PAVEMENT_AGE | look::REAL_SWITCHBACKS,
+        rt_gi: true, rt_reflect: true, blender_camera: false, player_contact: false, far_facades: false,
+        facade_patina: true, window_depth: true, street_pbr: true, probe_sky: false, car_finish: true,
+        npc_hero: true, supermarket: true, park_aaa: true, uv0_maps: true, interior_pbr: true,
+        house_cycles_pbr: true, garage_lights: true, rt_refine: true, unified_reflect: true,
+        window_sunlight: true, glass_rt: true, hybrid_rooms: true, rt_shadows: true, foliage_velocity: true,
+        clump_sward: true, taa_polish: true, taau: true, rcas: true, auto_exposure_v2: true,
+        motion_blur: true, bloom_karis: true, motion_vectors: true, tsr: true, drs: true, station: true,
+        escalators: true, lift_car: true, cinematic_shaders: true, neutral_sun_key: true, night_light: true,
+        window_glass: true, car_rt: true, rt_contact: true, interior_volumes: true, far_haze: true,
+        far_filter: true, anamorphic: true, shadow_grain: true, virtual_shadow_maps: true,
+        vsm_compact_receivers: true, photo_tonemap: true, hyper_tonemap: true, trace_authored: true,
+        station_patina: true, hybrid_reflect: true, radiance_cache: true, restir_di: true,
+        underwater_gi_atten: true, aniso_16x: true, ssaa: true, procedural_aa: true,
+        ..look::ShaderFeatures::ALL
+    };
+    pbr_pipeline::with_mask(mask, || {
+        for feed in [false, true] {
+            let features = look::ShaderFeatures { light_field: feed, gi_visibility: feed, ..high };
+            look::with_shader_features(features, || {
+                let device = &ctx.device;
+                let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+                let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+                let _pipeline = crate::pipeline_threads::defer(|| build(device));
+                device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                let errors = [pollster::block_on(validation.pop()), pollster::block_on(internal.pop())];
+                if let Some(error) = errors.into_iter().flatten().next() {
+                    panic!("{label} (light field and GI visibility = {feed}): {error}");
+                }
+            });
+        }
+    });
+}

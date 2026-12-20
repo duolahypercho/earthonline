@@ -323,6 +323,11 @@ fn lf_shade(in: LfOut) -> vec4<f32> {
     if (dot(n, v) < 0.0) {
         n = -n;
     }
+    // This leaf has no normal map or diffuse wrap. Only one face receives
+    // the key. Keep the original bias normal for that face and share the
+    // lookup between direct light (+n) and transmission (-n).
+    let backlit = dot(-n, look.key_dir.xyz) > 0.0;
+    lk_sun_pre = lk_shadow(in.world, select(n, -n, backlit));
     // the midrib (and on a plane its five main veins) a little paler, the edge a little darker
     var vein = abs(in.uv.x);
     if (kind == LF_KIND_PLANE) {
@@ -345,12 +350,7 @@ fn lf_shade(in: LfOut) -> vec4<f32> {
     m.params = vec4<f32>(0.55, 0.0, 0.0, 0.0);
     m.layer = 0;
     m.flags = 0u;
-    // the light through the blade (the sun behind it, shadowed where the far face is)
-    var sh = 0.0;
-    if (dot(-n, look.key_dir.xyz) > 0.0) {
-        sh = lk_shadow(in.world, -n);
-    }
-    let through = pr_lp_through(albedo * LF_T_OVER_R, n, v, in.world, sh, 1.0);
+    let through = pr_lp_through(albedo * LF_T_OVER_R, n, v, in.world, lk_sun_pre, 1.0);
     m.emissive = vec4<f32>(through / lk_practical_gain(), 0.0);
     m.rough_flatten = 0.0;
     m.thin_absorption = 0.0;
