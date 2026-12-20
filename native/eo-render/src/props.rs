@@ -2664,6 +2664,15 @@ impl InstanceTable {
         }
     }
 
+    /// Only this library's writable fallback. The resident page table
+    /// belongs to the shared CC0 resources and is counted there.
+    pub(super) fn page_bytes(&self) -> u64 {
+        match self {
+            Self::Pages(buffer) => buffer.size(),
+            Self::Probe(_) => 0,
+        }
+    }
+
     pub(super) fn layout(&self) -> wgpu::BindGroupLayoutEntry {
         let probe = matches!(self, Self::Probe(_));
         wgpu::BindGroupLayoutEntry {
@@ -3533,6 +3542,7 @@ impl PropsGpu {
             + b2
             + b3
             + b_hero
+            + draw_parts.table.page_bytes()
             + foliage.as_ref().map_or(0, Population::bytes)
             + grove.as_ref().map_or(0, |g| g.bytes)
             + brick_raster.as_ref().map_or(0, |r| r.extras_bytes())

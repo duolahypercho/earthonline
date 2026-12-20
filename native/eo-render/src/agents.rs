@@ -3530,6 +3530,7 @@ impl AgentsGpu {
             + vel_prev_buf.as_ref().map_or(0, |b| b.size())
             + vel_prev_live_bones_buf.as_ref().map_or(0, |b| b.size())
             + tex_bytes
+            + draw_parts.table.page_bytes()
             + hero_bytes
             + dents.as_ref().map_or(0, |g| g.bytes().0 + g.bytes().1);
         // (lighting) what the lamp and headlight shadow maps draw the agents with.
