@@ -42,7 +42,7 @@
 //! builds the local collision world on a thread.
 
 use crate::agents::{AgentRuntime, PlayerVisual};
-use crate::models::{ModelRuntime, make_renderer};
+use crate::models::{ModelRuntime, make_renderer_at};
 use crate::{Args, World, load_world};
 use anyhow::{Result, anyhow};
 use eo_agents::remote::{RemoteBody, RemoteInput, emote_family};
@@ -683,6 +683,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             s if eo_render::ocean_life::is_env_switch(s) => {}
             // the underwater light and effects (render-only, eo-render `water::UNDERWATER_FX_*` reads them)
             "--dynamic-lighting" | "--no-dynamic-lighting" | "--cluster-geometry" | "--no-cluster-geometry" => {}
+            "--foliage-light" => a.look.nature |= eo_render::look::NATURE_FOLIAGE,
+            "--no-foliage-light" => a.look.nature &= !eo_render::look::NATURE_FOLIAGE,
             "--virtual-geometry" | "--no-virtual-geometry" | "--shared-geometry" | "--no-shared-geometry" => {}
             "--nanite-pages" | "--no-nanite-pages" | "--nanite-lod" | "--no-nanite-lod"
             | "--nanite-foliage" | "--no-nanite-foliage"
@@ -1868,7 +1870,7 @@ fn offscreen(world: &mut World, args: &Args, eye: Vec3, process_start: Instant) 
     let opts = GpuOptions { indirect_validation: args.indirect_validation, force_no_indirect_count: args.no_indirect_count, force_no_count_emulation: args.no_count_emulation, bounded_draws: args.bounded_draws, ..Default::default() };
     let ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts)?;
     let format = crate::display::capture_format(args.hdr);
-    let (renderer, bases) = make_renderer(&ctx, world, args, format, false)?;
+    let (renderer, bases) = make_renderer_at(&ctx, world, args, format, false, Some([eye.x, eye.z]))?;
     let color = ctx.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("net-offscreen"),
         size: wgpu::Extent3d { width: args.width, height: args.height, depth_or_array_layers: 1 },
@@ -2405,11 +2407,13 @@ mod window {
             let size = window.inner_size();
             let (config, display) = crate::display::Display::configure(&ctx, &surface, size, &self.args, crate::display::Overlay::Hud)?;
             let format = config.format;
-            let (renderer, base) = make_renderer(&ctx, &mut self.world, &self.args, format, false)?;
+            let eye = Vec3::new(self.spawn[0] as f32, 0.0, self.spawn[1] as f32);
+            let (renderer, base) = make_renderer_at(
+                &ctx, &mut self.world, &self.args, format, false, Some([eye.x, eye.z]),
+            )?;
             let mut perf = crate::perf_log::LivePerfTracker::new(&ctx);
             perf.set_drs_active(renderer.look.drs_active());
             let targets = Targets::new(&ctx.device, config.width, config.height, format, 1);
-            let eye = Vec3::new(self.spawn[0] as f32, 0.0, self.spawn[1] as f32);
             let models = ModelRuntime::start(&mut self.world, &self.args, base, eye, self.process_start);
             let agents = AgentRuntime::start_remote(&self.world, &self.args);
             let props = crate::props::PropsRuntime::start(&self.world, &self.args);

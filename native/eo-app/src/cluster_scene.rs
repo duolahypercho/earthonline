@@ -378,6 +378,20 @@ mod tests {
     }
 
     #[test]
+    fn connected_grove_light_follows_explicit_rollback() {
+        let mut raw: Vec<_> = [
+            "--connect", "local", "--nanite-pages", "--nanite-lod", "--nanite-foliage",
+            "--grove-trees", "--nanite-groves", "--grove-transmission",
+        ].into_iter().map(String::from).collect();
+        for (switch, enabled) in [("--foliage-light", true), ("--no-foliage-light", false),
+            ("--foliage-light", true), ("--no-nanite-groves", false)] {
+            raw.push(switch.into());
+            let args = crate::net::parse_args_for_test(&raw).unwrap();
+            assert_eq!(crate::grove_transmission_requested(&args, &raw), enabled, "{switch}");
+        }
+    }
+
+    #[test]
     fn virtual_geometry_switches_are_available_for_all_camera_modes() {
         for flag in [
             "--virtual-geometry",
