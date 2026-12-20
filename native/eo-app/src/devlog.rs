@@ -1,6 +1,7 @@
 //! App-side DevLogs mode driver (`--devlogs [PATH]`, `--no-devlogs`,
-//! `--devlogs-filter CSV`, `EO_DEVLOGS`, `EO_DEVLOGS_FILTER`, `F9` / `Shift+F9`,
-//! and UI Settings -> Interface -> DevLogs Mode).
+//! `--devlogs-filter CSV`, `--devlogs-hud` / `--no-devlogs-hud`,
+//! `EO_DEVLOGS`, `EO_DEVLOGS_FILTER`, `F9` / `Shift+F9`, and UI Settings ->
+//! Interface -> DevLogs Mode).
 //!
 //! Unifies all subsystem debug logs (`PERF:*`, `GPU`, `STREAM`, `ASSETS`,
 //! `WORLD`, `SIM`, `UI`, `AUDIO`, `NET`, `APP`) into stderr, optional file
@@ -16,11 +17,28 @@ use winit::keyboard::KeyCode;
 /// so CLI switches always win over stored `settings.json` (`player.devlogs`).
 static CLI_OVERRIDDEN: AtomicBool = AtomicBool::new(false);
 
+/// Process-local visibility preference independent of the log sinks and filters.
+static SHOW_HUD: AtomicBool = AtomicBool::new(true);
+
+fn drawer_requested(args: &[String]) -> bool {
+    args.iter().rev().find_map(|arg| match arg.as_str() {
+        "--devlogs-hud" => Some(true),
+        "--no-devlogs-hud" => Some(false),
+        _ => None,
+    }).unwrap_or(true)
+}
+
+/// Whether the host should draw the DevLogs drawer this frame.
+pub fn hud_visible() -> bool {
+    devlog::enabled() && SHOW_HUD.load(Ordering::Relaxed)
+}
+
 /// Parse `--devlogs [PATH]`, `--no-devlogs`, `--devlogs-filter CSV` plus
 /// `EO_DEVLOGS` / `EO_DEVLOGS_FILTER` env vars once at process start.
 pub fn init_from_cli_and_env() {
     devlog::init_from_env();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    SHOW_HUD.store(drawer_requested(&args), Ordering::Relaxed);
     let mut enable = devlog::enabled();
     let mut path: Option<PathBuf> = devlog::log_path();
     let mut filter: Option<String> = std::env::var("EO_DEVLOGS_FILTER").ok();
@@ -67,7 +85,7 @@ pub fn init_from_cli_and_env() {
 pub fn consume_cli_flag(flag: &str, next: Option<&str>) -> Option<usize> {
     match flag {
         "--devlogs" => Some(usize::from(next.is_some_and(|s| !s.starts_with('-')))),
-        "--no-devlogs" => Some(0),
+        "--no-devlogs" | "--devlogs-hud" | "--no-devlogs-hud" => Some(0),
         "--devlogs-filter" => Some(usize::from(next.is_some())),
         _ => None,
     }
@@ -131,10 +149,10 @@ pub fn handle_hotkey(code: KeyCode, shift: bool, ui: Option<&mut eo_ui::Ui>) -> 
 
 /// Synchronize the live DevLogs ring buffer into `eo_ui::Ui::devlogs`.
 ///
-/// Zero allocations when DevLogs mode is off or no new log lines arrived since
+/// Zero allocations when the drawer is hidden or no new log lines arrived since
 /// the last frame.
 pub fn sync_ui(ui: &mut eo_ui::Ui, last_seq: &mut u64) {
-    if !devlog::enabled() {
+    if !hud_visible() {
         if ui.devlogs.visible || !ui.devlogs.lines.is_empty() {
             ui.devlogs.visible = false;
             ui.devlogs.lines.clear();
@@ -197,8 +215,19 @@ mod tests {
         assert_eq!(consume_cli_flag("--devlogs", Some("--play")), Some(0));
         assert_eq!(consume_cli_flag("--devlogs", Some("/tmp/eo-dev.log")), Some(1));
         assert_eq!(consume_cli_flag("--no-devlogs", Some("--play")), Some(0));
+        assert_eq!(consume_cli_flag("--devlogs-hud", Some("--play")), Some(0));
+        assert_eq!(consume_cli_flag("--no-devlogs-hud", Some("--play")), Some(0));
         assert_eq!(consume_cli_flag("--devlogs-filter", Some("gpu,sim,ui")), Some(1));
         assert_eq!(consume_cli_flag("--devlogs-filter", None), Some(0));
         assert_eq!(consume_cli_flag("--quality", Some("hyper")), None);
+    }
+
+    #[test]
+    fn drawer_switches_are_independent_and_last_wins() {
+        assert!(drawer_requested(&[]));
+        assert!(drawer_requested(&["--no-devlogs".into()]));
+        assert!(!drawer_requested(&["--no-devlogs-hud".into(), "--devlogs".into()]));
+        assert!(drawer_requested(&["--no-devlogs-hud".into(), "--devlogs-hud".into()]));
+        assert!(!drawer_requested(&["--devlogs-hud".into(), "--no-devlogs-hud".into()]));
     }
 }

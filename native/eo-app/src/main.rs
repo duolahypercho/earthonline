@@ -2164,6 +2164,8 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
   Diagnostics & DevLogs:\n\
     --devlogs [PATH]     Enable DevLogs mode (all debug channels + [PERF:*] + live F9 HUD drawer; optional log file)\n\
     --no-devlogs         Disable DevLogs mode (overrides EO_DEVLOGS and saved settings)\n\
+    --devlogs-hud        Show the DevLogs drawer when logging is enabled (default)\n\
+    --no-devlogs-hud     Hide the DevLogs drawer while retaining logging and live log access\n\
     --devlogs-filter CSV Filter DevLogs channels (all, perf, gpu, stream, assets, world, sim, ui, audio, net, app; -name excludes)\n\
     --perf-log [PATH]    Enable tagged [PERF:*] performance logs only (optional log file)\n\
     --perf-tags CSV      Filter [PERF:*] tags (config, shader, window, gpu, cpu, draws, hitch, sync)\n\

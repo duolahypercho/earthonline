@@ -5305,7 +5305,7 @@ mod window {
                     || self.player.lift_hud(&self.cw).is_some()
                     || self.player.lift_prompt(&self.cw).is_some()
                     || self.player.lift_choice(&self.cw).is_some());
-            if (eo_render::devlog::enabled() || want_hud) && self.gfx.as_ref().is_some_and(|g| g.ui.is_none()) {
+            if (crate::devlog::hud_visible() || want_hud) && self.gfx.as_ref().is_some_and(|g| g.ui.is_none()) {
                 self.ensure_ui();
             }
             let now = Instant::now();
@@ -6138,7 +6138,7 @@ mod window {
                     ui.hud.prompt = hud_prompt;
                     ui.hud.clipper_badge = clipper_badge;
                     ui.set_time(self.process_start.elapsed().as_secs_f64());
-                    if eo_render::devlog::enabled() {
+                    if crate::devlog::hud_visible() {
                         crate::devlog::sync_ui(ui, &mut g.devlogs_seq);
                     } else {
                         ui.devlogs.visible = false;
@@ -6151,7 +6151,7 @@ mod window {
                     let _ = ui.prepare(&g.ctx.device, &g.ctx.queue, &mut enc, g.config.width, g.config.height, &eo_ui::Input::default());
                     ui.draw(&g.ctx.device, &mut enc, &ui_view, ui_format, None);
                 }
-            } else if eo_render::devlog::enabled() {
+            } else if crate::devlog::hud_visible() {
                 // Live DevLogs HUD drawer over gameplay (no other HUD chrome).
                 if let Some(ui) = g.ui.as_mut() {
                     ui.set_screen(eo_ui::Screen::Hud);
