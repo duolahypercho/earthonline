@@ -927,12 +927,20 @@ fn compare_surveyed_path(
             // Reclaim readback slots from retired cuts. Keep this cut installed
             // from the pinned reference through the resolved capture.
             let _ = uploads.pump(renderer, &ctx.queue);
+            let (votes_before, _, misses_before) = concrete_feedback(renderer)?;
+            let vt_before = renderer.cc0.virtual_report();
+            let previous = feedback_scan(&vt_before, "concrete_floor_worn_001")?;
             cold = Some(survey_frame(
                 ctx, renderer, &camera, width, height, "path-concrete-cold", None,
             )?);
             let _ = uploads.pump(renderer, &ctx.queue);
             let (samples, fine, misses) = concrete_feedback(renderer)?;
-            assert!(samples > 0 && fine == 0 && misses > 0, "expected cold concrete demand");
+            assert!(samples > votes_before && fine == 0 && misses > misses_before,
+                "expected fresh cold concrete demand");
+            let vt_after = renderer.cc0.virtual_report();
+            let now = feedback_scan(&vt_after, "concrete_floor_worn_001")?;
+            assert!(now["estimated_misses"].as_u64().unwrap()
+                > previous["estimated_misses"].as_u64().unwrap(), "expected concrete page misses");
         }
         let image = if shared && !enabled {
             // Both off frames must resolve the soil before comparing the
