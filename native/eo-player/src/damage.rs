@@ -217,6 +217,26 @@ pub struct DamageRecord {
 }
 
 impl DamageRecord {
+    /// Drop references to car IDs that will identify different cars after a world replacement.
+    /// The recorded impacts, scuffs and dents themselves stay with this car.
+    pub fn retire_peers(&mut self, retired: impl Fn(u64) -> bool) {
+        self.map_peers(|key| (!retired(key)).then_some(key));
+    }
+
+    fn map_peers(&mut self, map: impl Fn(u64) -> Option<u64>) {
+        let mut changed = false;
+        for hit in &mut self.hits {
+            let mapped = hit.other.and_then(&map);
+            if mapped != hit.other {
+                hit.other = mapped;
+                changed = true;
+            }
+        }
+        if changed {
+            self.rev = self.rev.wrapping_add(1);
+        }
+    }
+
     fn add_hit(&mut self, hit: DamageHit) {
         let at = DVec3::from(hit.point.map(f64::from));
         let nearest = self
@@ -416,6 +436,11 @@ impl DamageBook {
             self.cars.insert(to, r);
             self.evict(to);
         }
+        // Hits on other cars name the adopted vehicle too. Its old traffic ID
+        // may be reused on the next cut even if no new contact is made.
+        for record in self.cars.values_mut() {
+            record.map_peers(|key| Some(if key == from { to } else { key }));
+        }
         if let Some(m) = self.marks.remove(&from) {
             self.marks.insert(to, m);
         }
@@ -438,6 +463,23 @@ impl DamageBook {
         }
     }
 
+    /// Retire cars whose IDs are about to be reused. Keep the surviving cars' damage, including
+    /// impacts they received in still-open contact windows and any dents they are gathering.
+    pub fn retire_vehicles(&mut self, retired: impl Fn(u64) -> bool) {
+        self.cars.retain(|&key, _| !retired(key));
+        self.marks.retain(|&key, _| !retired(key));
+        let pairs: Vec<_> = self.open.keys().copied()
+            .filter(|&(a, b)| retired(a) || retired(b))
+            .collect();
+        for pair in pairs {
+            let episode = self.open.remove(&pair).unwrap();
+            self.close(&episode, |key| !retired(key));
+        }
+        for record in self.cars.values_mut() {
+            record.retire_peers(&retired);
+        }
+    }
+
     /// Everything kept, emptied (a server takes a world's book).
     pub fn take(&mut self) -> BTreeMap<u64, DamageRecord> {
         std::mem::take(&mut self.cars)
@@ -454,7 +496,7 @@ impl DamageBook {
         let (i, j) = if flip { (1, 0) } else { (0, 1) };
         if self.open.get(&pair).is_some_and(|e| tick.wrapping_sub(e.first) >= SETTLE_STEPS) {
             let e = self.open.remove(&pair).unwrap();
-            self.close(&e);
+            self.close(&e, |_| true);
         }
         // Resting contact (cars parked touching) loses nothing and opens no window.
         if !(step.energy_j > 0.0) && !self.open.contains_key(&pair) {
@@ -515,7 +557,7 @@ impl DamageBook {
             .collect();
         for k in done {
             let e = self.open.remove(&k).unwrap();
-            self.close(&e);
+            self.close(&e, |_| true);
         }
         let now_s = f64::from(tick) * FIXED_STEP_S;
         let keys: Vec<u64> = self.marks.keys().copied().collect();
@@ -540,13 +582,13 @@ impl DamageBook {
     }
 
     /// Judge a closed window: each car whose threshold it passed gets one entry.
-    fn close(&mut self, e: &Episode) {
+    fn close(&mut self, e: &Episode, keep: impl Fn(u64) -> bool) {
         if !(e.energy_j > 0.0) {
             return;
         }
         for k in 0..2 {
             let (me, other) = (e.cars[k], e.cars[1 - k]);
-            if me.key == WORLD_KEY {
+            if me.key == WORLD_KEY || !keep(me.key) {
                 continue;
             }
             let point = e.weighted_point[k] / e.energy_j;

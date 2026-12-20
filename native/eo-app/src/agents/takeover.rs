@@ -124,18 +124,18 @@ pub(super) fn without_taken(
     slots: &[VehicleSlot],
     taken: &HashSet<u64>,
     drivers: &std::collections::HashMap<u64,usize>,
-) -> Vec<GpuAgent> {
-    let mut kept = base.to_vec();
-    // Drivers are emitted at the end of the feed, after all vehicle slots.
-    let mut indices: Vec<_> = taken.iter().filter_map(|id|drivers.get(id).copied()).collect();
+) -> (Vec<GpuAgent>, Vec<usize>) {
+    // Keep the original indices removed by this pass for the damage table.
+    let mut indices: Vec<_> = taken.iter().filter_map(|id| drivers.get(id).copied()).collect();
+    indices.extend(slots.iter().filter(|s| taken.contains(&s.id)).map(|s| s.index));
+    indices.retain(|&i| i < base.len());
     indices.sort_unstable();
-    for i in indices.into_iter().rev() { if i < kept.len() {kept.remove(i);} }
-    for slot in slots.iter().rev() {
-        if taken.contains(&slot.id) && slot.index < kept.len() {
-            kept.remove(slot.index);
-        }
+    indices.dedup();
+    let mut kept = base.to_vec();
+    for &i in indices.iter().rev() {
+        kept.remove(i);
     }
-    kept
+    (kept, indices)
 }
 
 #[cfg(test)]
@@ -349,7 +349,8 @@ mod tests {
                 index: 3,
             },
         ];
-        let kept = without_taken(&drawn, &slots, &HashSet::from([slots[1].id, slots[2].id]), &Default::default());
+        let (kept, removed) = without_taken(&drawn, &slots, &HashSet::from([slots[1].id, slots[2].id]), &Default::default());
         assert_eq!(kept, drawn[..2]);
+        assert_eq!(removed, [2, 3]);
     }
 }

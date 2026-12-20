@@ -3085,6 +3085,12 @@ pub(crate) fn parked_id(instance: &GpuAgent) -> u64 {
     (1 << 62) | (hash.finish() & ((1 << 62) - 1))
 }
 
+// Regional and corridor fleets allocate IDs anew each simulation; the parked coordinate
+// hashes and the player's own (including adopted) car keys survive the replacement.
+fn ambient_vehicle_key(key: u64) -> bool {
+    key < eo_player::damage::PLAYER_KEY || key >> 32 == 1 << 31
+}
+
 fn apply_walker_poses(agents: &mut [GpuAgent], slots: &[eo_agents::feed::WalkerSlot],
     poses: &std::collections::HashMap<u64, eo_player::people_contact::WalkerPose>, library: Option<&Library>) {
     for slot in slots {
@@ -3713,6 +3719,7 @@ impl AgentRuntime {
         self.stolen_sim_vehicles.clear();
         self.occupied_stalls.clear();
         self.damage_marks.clear();
+        self.dent_cars.retire(ambient_vehicle_key);
         self.reset_traffic = true;
         self.reset_gpu_history = true;
         self.interp.clear();
@@ -3966,6 +3973,7 @@ impl AgentRuntime {
         // The first replacement feed can arrive before physics next runs.
         // Release old bodies before matching even identical IDs and models.
         if std::mem::take(&mut self.reset_traffic) {
+            cw.damage.book.retire_vehicles(ambient_vehicle_key);
             ContactTraffic::sync(cw, bodies, near, speed, weather, []);
         }
         let (Some(sim), Some(lib), Some(models)) = (self.sim.as_mut().filter(|_| self.opts.on && self.last.is_some()), self.lib.as_deref(), self.traffic_models.as_ref()) else {
@@ -4363,6 +4371,8 @@ impl AgentRuntime {
     /// (`--car-damage`) the drawn cars' crash marks from `book` (`damage_marks`), each frame
     /// the record is kept (the play world's own, or the server's copy online).
     pub fn publish_damage(&mut self, book: &eo_player::damage::DamageBook) {
+        // Physics may be paused after the cut and still own the retired world's records.
+        if self.reset_traffic && !self.remote_mode { return; }
         damage_marks(&self.vehicle_slots, book, &mut self.damage_marks);
         if self.lib.as_ref().is_some_and(|l| l.dents.is_some()) {
             self.dent_cars.publish(book); // (the dents drawn: the library holds the cars' cages)
@@ -4546,6 +4556,7 @@ impl AgentRuntime {
         if let Some(g) = gpu {
             if std::mem::take(&mut self.reset_gpu_history) {
                 g.retire_simulation(&ctx.queue);
+                g.set_dents(&ctx.queue, &[]);
             }
             g.set_enabled(self.opts.on);
         }
@@ -4758,13 +4769,14 @@ impl AgentRuntime {
                     base
                 } else {
                     remaining = takeover::without_taken(base, &self.vehicle_slots, &self.stolen_sim_vehicles, &self.drivers);
-                    remaining.as_slice()
+                    self.dent_cars.removed(&remaining.1);
+                    remaining.0.as_slice()
                 };
                 // without the simulated people (the people pass A/B).
-                let filtered: Vec<GpuAgent>;
+                let mut filtered = Vec::new();
                 let base: &[GpuAgent] = if self.hide_people {
-                    let lib = self.lib.clone();
-                    filtered = base.iter().copied().filter(|a| lib.as_ref().is_none_or(|l| l.models.get(a.model as usize).is_none_or(|m| m.class != eo_agents::CLASS_PERSON))).collect();
+                    let lib = self.lib.as_deref();
+                    self.dent_cars.filter(base, &mut filtered, |a| lib.is_none_or(|l| l.models.get(a.model as usize).is_none_or(|m| m.class != eo_agents::CLASS_PERSON)));
                     &filtered
                 } else {
                     base
@@ -4803,7 +4815,7 @@ impl AgentRuntime {
                         self.scratch.extend_from_slice(base);
                     } else if lens_clear_on {
                         let lib = self.lib.as_deref();
-                        self.scratch.extend(base.iter().filter(|a| !should_clear_lens_agent(a, focus, lib, SHOT_LENS_PERSON_CLEAR_M)));
+                        self.dent_cars.filter(base, &mut self.scratch, |a| !should_clear_lens_agent(a, focus, lib, SHOT_LENS_PERSON_CLEAR_M));
                     } else {
                         // captures only. An agent is hidden when its body's
                         // bounding radius comes within `r` of a point (a bus as well as a car).
@@ -4814,7 +4826,7 @@ impl AgentRuntime {
                         let near = PEOPLE_NEAR.load(std::sync::atomic::Ordering::Relaxed);
                         let person = |a: &GpuAgent| lib.and_then(|l| l.models.get(a.model as usize)).is_some_and(|m| m.class == eo_agents::CLASS_PERSON);
                         let clear = |a: &GpuAgent, r: f32| if near && person(a) { r.min(PEOPLE_NEAR_CLEAR_M) } else { r };
-                        self.scratch.extend(base.iter().filter(|a| !hide.iter().any(|(p, r)| (a.pos[0] - p[0]).hypot(a.pos[2] - p[2]) < clear(a, *r) + body(a))));
+                        self.dent_cars.filter(base, &mut self.scratch, |a| !hide.iter().any(|(p, r)| (a.pos[0] - p[0]).hypot(a.pos[2] - p[2]) < clear(a, *r) + body(a)));
                     }
                     if !self.remap_people.is_empty() {
                         let lib = self.lib.as_deref();
@@ -4969,7 +4981,7 @@ impl AgentRuntime {
                 }
                 // (`--car-damage`) the dented ones of the cars just uploaded (each frame: the upload forgets them)
                 if let Some(dents) = self.lib.as_ref().and_then(|l| l.dents.as_ref()).filter(|_| g.dents_on()) {
-                    g.set_dents(&ctx.queue, &self.dent_cars.draws(dents, list, focus));
+                    g.set_dents(&ctx.queue, &self.dent_cars.draws(dents, &list[..st.uploaded], focus));
                 }
                 st.upload_bytes = st.uploaded * std::mem::size_of::<GpuAgent>()
                     + g.upload_test_player(&ctx.queue, &self.test_rows)

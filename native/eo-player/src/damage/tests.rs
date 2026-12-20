@@ -553,6 +553,65 @@ fn car_damage_a_wall_hit_writes_one_entry_and_dents_as_the_barrier_anchor() {
 }
 
 #[test]
+fn car_damage_reused_keys_cannot_resurrect_retired_crash_records() {
+    let ambient = 13;
+    let player = PLAYER_KEY | 1;
+    let parked = (1u64 << 62) | 17;
+    let car = |key| CarRef {
+        key, mass_kg: 1575.0, min: DVec3::new(-0.9, 0.2, -2.4),
+        max: DVec3::new(0.9, 1.5, 2.4), crush: crush_for(SEDAN),
+    };
+    let hit = PairStep {
+        cars: [car(player), car(ambient)],
+        point: [DVec3::new(0.0, 0.5, 2.4), DVec3::new(0.0, 0.5, -2.4)],
+        inward: [DVec3::NEG_Z, DVec3::Z],
+        width_m: 1.4, impulse_ns: 10_000.0, closing_mps: 12.0, energy_j: 50_000.0,
+        slide: [DVec3::ZERO; 2],
+    };
+    let mut book = DamageBook::default();
+    book.feed(0, &hit);
+    book.settle(SETTLE_STEPS + 1);
+    assert!(book.get(ambient).is_some());
+    let before = book.get(player).unwrap().clone();
+    assert_eq!(before.hits[0].other, Some(ambient));
+    assert!(!before.dents.is_empty());
+    let mut parked_record = before.clone();
+    parked_record.hits[0].other = Some(WORLD_KEY);
+    book.put(parked, parked_record.clone());
+
+    // In a parallel handoff, the peer in a settled scuff and in an open window
+    // follows the adopted car. A later cut cannot erase or steal its identity.
+    let adopted = PLAYER_KEY | 2;
+    let mut handoff = book.clone();
+    handoff.feed(SETTLE_STEPS + 2, &hit);
+    handoff.rekey(ambient, adopted);
+    let peer = handoff.get(player).unwrap();
+    assert_eq!(peer.hits[0].other, Some(adopted));
+    assert_ne!(peer.rev, before.rev);
+    handoff.retire_vehicles(|key| key == ambient);
+    handoff.settle(2 * SETTLE_STEPS + 3);
+    assert_eq!(handoff.get(player).unwrap().hits[0].other, Some(adopted));
+    assert_eq!(handoff.get(adopted).unwrap().hits[0].hits, 2);
+    assert!(handoff.get(ambient).is_none());
+
+    // Cut in the middle of another hit. Its surviving participant still receives damage.
+    book.feed(SETTLE_STEPS + 2, &hit);
+    book.retire_vehicles(|key| key == ambient);
+    assert!(book.get(ambient).is_none());
+    let after = book.get(player).unwrap();
+    assert_eq!(after.hits[0].hits, before.hits[0].hits + 1);
+    assert_eq!(after.hits[0].other, None);
+    assert_eq!(after.dents, before.dents);
+    assert_eq!(book.get(parked), Some(&parked_record));
+
+    book.settle(2 * SETTLE_STEPS + 3);
+    assert!(book.get(ambient).is_none(), "the old open hit and dent cannot attach to a replacement car");
+    let energy = |r: &DamageRecord| r.dents.iter().map(|d| d.energy_j).sum::<f64>();
+    assert!(energy(book.get(player).unwrap()) > energy(&before));
+    assert!(!book.gathering());
+}
+
+#[test]
 fn car_damage_a_taken_over_car_keeps_its_record() {
     // Dent the parked car, then take it over (`TrafficBodies::handoff`, as eo-app's takeover
     // does): its record, dents and all, is the player's new car's.

@@ -10,9 +10,8 @@
 //! and their gradients fitted (eo-agents `dent_stream::draw_block`). A block is made again only when
 //! its record's revision or its car's body changes; the GPU's copy only then too.
 //!
-//! The cars are found where they are drawn: the traffic by its slot in the feed's list as posed
-//! (before the list's filters move it), the player's and the other players' cars by their place
-//! in the extras; then by body and place in the list uploaded.
+//! Traffic uses its feed slot. Player cars use their index in the extras immediately after
+//! the feed. Every filter remaps those indices before the draw list is uploaded.
 use eo_agents::GpuAgent;
 use eo_agents::automotive::dent_stream::{DentModel, DentStream, WheelSolid, car_block, draw_block, held_tyres};
 use eo_agents::feed::{DamageMark, MARK_DENT, MARK_SCUFF, VehicleSlot, mark_paint};
@@ -95,8 +94,8 @@ pub struct DentCars {
     /// Each one's block: (its revision, the body it was made for, its scuffs' paints as found,
     /// the block).
     blocks: HashMap<u64, (u16, u32, u64, Vec<[u32; 4]>)>,
-    /// This frame's marked cars as found: (record key, the car as drawn).
-    found: Vec<(u64, GpuAgent)>,
+    /// This frame's marked cars, by record key and current draw index.
+    found: Vec<(u64, usize)>,
     /// (CM11's paint transfer) The paint of each car a record's entry was with, as last found
     /// drawn (`feed::mark_paint`); kept while some record names it.
     paints: HashMap<u64, u32>,
@@ -117,6 +116,17 @@ impl DentCars {
         self.paints.retain(|k, _| named.contains(k));
     }
 
+    /// Retire the old simulation's IDs and pose matches. Retained cars keep their damage.
+    pub fn retire(&mut self, retired: impl Fn(u64) -> bool) {
+        self.records.retain(|&key, _| !retired(key));
+        self.blocks.retain(|&key, _| !retired(key));
+        self.paints.retain(|&key, _| !retired(key));
+        for record in self.records.values_mut() {
+            record.retire_peers(&retired);
+        }
+        self.found.clear();
+    }
+
     /// This frame's marked cars: the traffic in `base` (the feed's list as posed) by its slots,
     /// and the cars in `extras` a record names (`(key, place, body)`, the body as drawn there);
     /// and the paint of each car drawn that a record's entry was with.
@@ -130,7 +140,7 @@ impl DentCars {
         for s in slots {
             let Some(a) = base.get(s.index) else { continue };
             if self.records.contains_key(&s.id) {
-                self.found.push((s.id, *a));
+                self.found.push((s.id, s.index));
             }
             if with(s.id) {
                 seen.push((s.id, mark_paint(a.color)));
@@ -139,13 +149,44 @@ impl DentCars {
         for &(key, i, model) in named {
             let Some(a) = extras.get(i).filter(|a| a.model == model) else { continue };
             if self.records.contains_key(&key) {
-                self.found.push((key, *a));
+                self.found.push((key, base.len() + i));
             }
             if with(key) {
                 seen.push((key, mark_paint(a.color)));
             }
         }
         self.paints.extend(seen);
+    }
+
+    /// Each removal shifts later cars, including the extras. A hidden car
+    /// must never transfer its damage to an identical car still in view.
+    pub fn removed(&mut self, indices: &[usize]) {
+        if indices.is_empty() { return; }
+        self.found.retain_mut(|(_, i)| {
+            let n = indices.partition_point(|&removed| removed < *i);
+            if indices.get(n).copied() == Some(*i) { return false; }
+            *i -= n;
+            true
+        });
+    }
+
+    /// Run the draw list's actual predicate once. Only track removals while
+    /// there are visible candidates for damage.
+    pub fn filter(&mut self, base: &[GpuAgent], out: &mut Vec<GpuAgent>, keep: impl Fn(&GpuAgent) -> bool) {
+        debug_assert!(out.is_empty());
+        if self.found.is_empty() {
+            out.extend(base.iter().copied().filter(keep));
+            return;
+        }
+        let mut removed = Vec::new();
+        for (i, agent) in base.iter().enumerate() {
+            if keep(agent) {
+                out.push(*agent);
+            } else {
+                removed.push(i);
+            }
+        }
+        self.removed(&removed);
     }
 
     /// The paint of whom an entry was with, as found (0: the world, or not found drawn).
@@ -158,8 +199,8 @@ impl DentCars {
     /// as found changed). A car whose body has no cage is drawn undented, its marks drawn.
     pub fn draws(&mut self, dents: &DentStream, list: &[GpuAgent], focus: [f64; 3]) -> Vec<DentDraw<'_>> {
         let mut at: Vec<(f32, u32, u64, u32)> = Vec::new(); // (distance², place, key, body)
-        for &(key, car) in &self.found {
-            let Some(i) = list.iter().position(|a| a.model == car.model && a.pos == car.pos) else { continue };
+        for &(key, i) in &self.found {
+            let Some(car) = list.get(i) else { continue };
             let d = [0, 1, 2].map(|k| car.pos[k] - focus[k] as f32);
             at.push((d[0] * d[0] + d[1] * d[1] + d[2] * d[2], i as u32, key, car.model));
         }
@@ -549,6 +590,72 @@ mod tests {
         }
         std::fs::write(&output, serde_json::to_vec(&out).unwrap()).unwrap();
         eprintln!("car marks: {} cars' blocks written ({} cage points)", out.len(), cage.points.len());
+    }
+
+    #[test]
+    fn retired_ambient_dents_cannot_match_reused_ids() {
+        use eo_player::damage::PLAYER_KEY;
+        let regional = (2u64 << 32) | 17;
+        let corridor = (1u64 << 63) | 17;
+        let retired = crate::agents::ambient_vehicle_key;
+        assert!(!retired((1u64 << 62) | PLAYER_KEY | 17));
+        assert!(!retired(WORLD_KEY));
+        let player = PLAYER_KEY | 17;
+        let hit = DamageHit { point: [0.6, 0.5, 2.4], dir: [0.0, 0.0, -1.0], energy_j: 480.0, closing_mps: 1.1, other_kg: 1575.0, tick: 61, hits: 1, slide: [0.3, 0.0, 0.0], other: Some(regional) };
+        let mut book = DamageBook::default();
+        for key in [regional, corridor, player] {
+            book.put(key, DamageRecord { hits: vec![hit], rev: 1, ..Default::default() });
+        }
+        let mut cars = DentCars::default();
+        let stream = DentStream { models: vec![DentModel { model: 3, points: vec![[0.0; 3]; 5], wheels: Default::default() }], ..Default::default() };
+        let car = GpuAgent { model: 3, color: 0xff11_2233, ..Default::default() };
+        let draws = [car; 3];
+        let slots = [VehicleSlot { id: regional, index: 0 }, VehicleSlot { id: corridor, index: 1 }];
+        let named = [(player, 0, 3)];
+        cars.publish(&book);
+        cars.find(&draws[..2], &slots, &draws[2..], &named);
+        let first = cars.draws(&stream, &draws, [0.0; 3]);
+        assert_eq!(first.iter().map(|d| d.agent).collect::<Vec<_>>(), [0, 1, 2]);
+
+        cars.retire(retired);
+        // The replacement fleet's same IDs and models must have no dent blocks.
+        cars.find(&draws[..2], &slots, &draws[2..], &named);
+        assert!(cars.draws(&stream, &draws[..2], [0.0; 3]).is_empty());
+        let kept = cars.draws(&stream, &draws, [0.0; 3]);
+        assert_eq!(kept.iter().map(|d| (d.key, d.agent)).collect::<Vec<_>>(), [(player, 2)]);
+        for d in kept {
+            let mark: DamageMark = bytemuck::cast([d.block[6], d.block[7], d.block[8], d.block[9]]);
+            assert_eq!((mark.point, mark.paint), (hit.point, 0));
+        }
+
+        // Reuse the same ID, revision, pose, model and paint with a different scuff.
+        book.retire_vehicles(retired);
+        let fresh = DamageHit { point: [-0.5, 0.4, -2.2], ..hit };
+        book.put(regional, DamageRecord { hits: vec![fresh], rev: 1, ..Default::default() });
+        cars.publish(&book);
+        cars.find(&draws[..2], &slots, &draws[2..], &named);
+        let next = cars.draws(&stream, &draws, [0.0; 3]);
+        assert_eq!(next.iter().map(|d| (d.key, d.agent)).collect::<Vec<_>>(), [(regional, 0), (player, 2)]);
+        let b = next[0].block;
+        let mark: DamageMark = bytemuck::cast([b[6], b[7], b[8], b[9]]);
+        assert_eq!(mark.point, fresh.point);
+        let kept = next[1].block;
+        let scuff: DamageMark = bytemuck::cast([kept[6], kept[7], kept[8], kept[9]]);
+        assert_eq!((scuff.point, scuff.paint), (hit.point, 0));
+
+        // Removing a stale takeover and a hidden bystander shifts the player twice.
+        let base = [car, GpuAgent { model: 1, ..car }, car];
+        let slots = [VehicleSlot { id: regional, index: 0 }, VehicleSlot { id: corridor, index: 2 }];
+        cars.find(&base, &slots, &[car], &named);
+        let (rest, removed) = crate::agents::takeover::without_taken(
+            &base, &slots, &std::collections::HashSet::from([regional]), &Default::default(),
+        );
+        cars.removed(&removed);
+        let mut filtered = Vec::new();
+        cars.filter(&rest, &mut filtered, |a| a.model != 1);
+        filtered.push(car);
+        let last = cars.draws(&stream, &filtered, [0.0; 3]);
+        assert_eq!(last.iter().map(|d| (d.key, d.agent)).collect::<Vec<_>>(), [(player, 1)]);
     }
 
     /// (CM11's marks) A car with an entry and no dent gets a block of its marks alone (no cage
