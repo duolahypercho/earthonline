@@ -143,18 +143,25 @@ pub(super) fn updater(source: &str) -> String {
 fn observed_cards() -> bool {
     crate::rt_gi::lumen::scene::requested(crate::look::shader_features())
 }
+// A fully open cached direction carries the hemisphere and the sky together.
+// In the split rig the composite already integrates the sky from the open
+// fraction. Keep that hardware miss and its visibility unchanged. The
+// light-field rig integrates the entire sky on the ray, so it can use both.
+const RESOLVE_TAP: &str = r#"
+// sf:LIGHT_FIELD+
+        if (h.hit || open >= 1.) {
+// sf:LIGHT_FIELD-
+        if (h.hit) {
+// sf:end
+            let directional = lrc_gather(world,o,d,h);
+            if (directional.w>0.) {l=lrc_apply(l,directional);}
+        }"#;
+
 pub(crate) fn receiver(raw: &str) -> std::borrow::Cow<'_, str> {
     if !active() || !raw.contains("// lp:cache-resolve") {
         return std::borrow::Cow::Borrowed(raw);
     }
-    let mut s = raw.replace(
-        "// lp:cache-resolve",
-        r#"
-        if (h.hit || open >= 1.) {
-            let directional = lrc_gather(world,o,d,h);
-            if (directional.w>0.) {l=lrc_apply(l,directional);}
-        }"#,
-    );
+    let mut s = raw.replace("// lp:cache-resolve", RESOLVE_TAP);
     s.push('\n');
     let resolver = crate::wgsl!("radiance_resolve.wgsl");
     s.push_str(resolver);
@@ -421,6 +428,57 @@ mod tests {
                     }
                 },
             );
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn native_directional_sky_contributes_once() {
+    use crate::look::{ShaderFeatures, sf_select, with_shader_features};
+
+    // A constant dome separates hemisphere (1/4) and sky (1/2). A cached
+    // ray sees both. Also exercise a different cached sky in the full-field
+    // rig, a partly enclosed miss, a surface hit and incomplete coverage.
+    let resolver = crate::wgsl!("radiance_resolve.wgsl");
+    let apply = &resolver[resolver.find("fn lrc_apply(").unwrap()..];
+    let apply = &apply[..apply.find("\n}").unwrap() + 2];
+    for field in [false, true] {
+        let features = ShaderFeatures { light_field: field, rt_gi: true, radiance_cache: true, ..ShaderFeatures::NONE };
+        let tap = with_shader_features(features, || sf_select(RESOLVE_TAP));
+        let probe = format!(r#"
+{apply}
+struct Hit {{ hit: bool }}
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+fn lrc_gather(world: vec3f, o: vec3f, d: vec3f, h: Hit) -> vec4f {{
+    let source = select(select(.75, .875, world.x == 3.), .5, h.hit);
+    return vec4f(vec3f(source * d.y), d.y);
+}}
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {{
+    let world = vec3f(id);
+    let o = vec3f(0.);
+    let d = vec3f(0., f32(id.y)*.5, 0.);
+    let h = Hit(id.x == 1u);
+    let open = select(select(1., .5, id.x == 2u), 0., h.hit);
+    var l = vec3f(select(.25, .75, {field}) * open + select(0., .125, h.hit));
+    {tap}
+    let sky = select(.5 * open, 0., {field});
+    let i = (id.y * 4u + id.x) * 2u;
+    results[i] = vec4f(l + vec3f(sky), open);
+    results[i + 1u] = vec4f(0.);
+}}
+"#);
+        let Some(rows) = crate::metal_energy_tests::read_grid(probe, 4, 3) else { return };
+        for (i, row) in rows.iter().enumerate() {
+            let weight = (i / 4) as f32 * 0.5;
+            let (energy, open) = match i % 4 {
+                1 => (0.125 + 0.375 * weight, 0.0),
+                2 => (0.375, 0.5),
+                3 if field => (0.75 + 0.125 * weight, 1.0),
+                _ => (0.75, 1.0),
+            };
+            assert_eq!(row[..4], [energy, energy, energy, open], "field={field}, case={i}");
         }
     }
 }
