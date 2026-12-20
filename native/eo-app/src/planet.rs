@@ -625,9 +625,16 @@ impl Flight {
     }
 
     pub fn city_view(&mut self) {
+        self.clear_region();
+        self.camera_cut = true;
+    }
+
+    fn clear_region(&mut self) {
+        // Do not consume a cut on a skipped surface acquisition. A quick
+        // remote detour can return to the exact same renderer scene.
+        self.camera_cut |= self.eye.is_some();
         self.active = None;
         self.retire_worker();
-        self.camera_cut = false;
         self.jump = None;
         self.jumping = false;
         self.jump_revision = None;
@@ -691,6 +698,7 @@ impl Flight {
     fn commit(&mut self, p: GeoPos, fly: &mut FlyMode, grid: &ElevationGrid) -> Result<()> {
         let jumping = std::mem::take(&mut self.jumping);
         self.commit_eye(p, fly, grid)?;
+        self.camera_cut |= jumping;
         // The destination orientation belongs to the replacement camera.
         // Keep displaying the old pose while the worker is cooking.
         if jumping {
@@ -713,7 +721,7 @@ impl Flight {
                 .eye
                 .y
                 .max(grid.sample(fly.eye.x, fly.eye.z).unwrap() + 1.7);
-            self.city_view();
+            self.clear_region();
             return Ok(());
         }
         let active = self.active.as_ref().context("missing remote surface")?;
@@ -824,11 +832,6 @@ impl Flight {
                 "no receiving collision surface"
             );
         }
-        self.camera_cut |= self.jumping
-            && self
-                .active
-                .as_ref()
-                .is_some_and(|a| Arc::ptr_eq(&next.scene, &a.scene));
         self.active = Some(next);
         self.commit(p, fly, grid)
     }
@@ -938,12 +941,7 @@ impl Flight {
             p
         };
         if Self::is_city(&self.city, p, grid) {
-            // SF to SF has no renderer scene change. Publish the jump
-            // after city_view clears any superseded regional camera cut.
-            let city_jump = self.jumping && self.eye.is_none();
-            self.commit(p, fly, grid)?;
-            self.camera_cut |= city_jump;
-            return Ok(());
+            return self.commit(p, fly, grid);
         }
         // One failed replacement per continuous contact, including a
         // crossing from one missing support onto the next.
@@ -967,7 +965,6 @@ impl Flight {
                 })
             }));
         if same.is_some_and(|c| !self.grounded || c.island.is_some()) {
-            self.camera_cut |= self.jumping;
             return self.commit(p, fly, grid);
         }
         if self.pending.is_some() {
@@ -1060,6 +1057,17 @@ pub(crate) mod tests {
         assert!(!flight.take_camera_cut());
         flight.advance(fly.eye, &mut fly, &grid)?;
         assert!(fly.eye.distance(origin) < 0.01);
+        assert!(flight.view(&fly, 1.).is_none());
+        assert!(flight.take_camera_cut());
+        assert!(!flight.take_camera_cut());
+
+        // Two complete transitions during a skipped presentation. The
+        // renderer still owns SF and must retire that view exactly once.
+        assert!(flight.key("Digit2"));
+        settle(&mut flight, &mut fly, &grid);
+        assert!(flight.view(&fly, 1.).is_some());
+        assert!(flight.key("Digit5"));
+        settle(&mut flight, &mut fly, &grid);
         assert!(flight.view(&fly, 1.).is_none());
         assert!(flight.take_camera_cut());
         assert!(!flight.take_camera_cut());

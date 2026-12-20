@@ -324,24 +324,25 @@ impl Renderer {
         self.invalidate_lumen_region();
     }
 
+    /// Returns true when replacing the view already retired its history and VT reads.
     pub fn set_planet(
         &mut self,
         ctx: &GpuContext,
         scene: Option<&std::sync::Arc<Scene>>,
         space: bool,
-    ) {
-        if let Some(draw) = &mut self.planet {
+    ) -> bool {
+        if let Some(draw) = &self.planet {
             if scene.is_some_and(|s| std::sync::Arc::ptr_eq(&draw._scene, s)) && draw.space == space
             {
-                return;
+                return false;
             }
         } else if scene.is_none() {
-            return;
+            return false;
         }
         self.invalidate_planet_history();
         let Some(scene) = scene else {
             self.planet = None;
-            return;
+            return true;
         };
         // A regional view may be replaced before its first update or draw.
         // Retire SF demand at the boundary even in that case.
@@ -484,5 +485,6 @@ impl Renderer {
             ),
             count: scene.indices.len() as u32,
         });
+        true
     }
 }

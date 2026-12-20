@@ -5773,7 +5773,7 @@ mod window {
             // pump can advance the simulation after this point. The vehicle
             // instance and the camera must use exactly the same sample.
             g.agents.rail_view_time = None;
-            if self.ride.active {
+            if self.ride.active && !remote_visible {
                 let mouse = [std::mem::take(&mut self.raw.mouse_dx), std::mem::take(&mut self.raw.mouse_dy)];
                 let time = g.agents.sim_time;
                 if let Some(pose) = g.agents.trains.as_ref().and_then(|rail| self.ride.pose(rail, time)) {
@@ -5834,19 +5834,17 @@ mod window {
             // The local streamers still use the SF pose until renderer.update.
             let remote = self.fly.as_ref().filter(|fl| fl.on)
                 .and_then(|fl| self.planet.as_ref()?.view(fl, aspect as f32));
-            let remote_camera = if let Some((eye, scene, space)) = remote {
-                g.renderer.set_planet(&g.ctx, Some(scene), space);
-                Some(eye)
+            let (remote_camera, replaced) = if let Some((eye, scene, space)) = remote {
+                (Some(eye), g.renderer.set_planet(&g.ctx, Some(scene), space))
             } else {
-                g.renderer.set_planet(&g.ctx, None, false);
-                None
+                (None, g.renderer.set_planet(&g.ctx, None, false))
             };
-            if self.ride.camera_cut(g.agents.rail_view_time.map(|_| cam.eye)) {
-                g.renderer.cc0.retire_virtual_interest();
-            }
-            // A jump within one scene can keep every GPU buffer.
-            if self.planet.as_mut().is_some_and(|p| p.take_camera_cut()) {
-                if remote_visible {
+            // Consume both view changes even when the replacement already
+            // invalidated this generation. Multiple inputs can share a frame.
+            let rail_cut = self.ride.camera_cut(g.agents.rail_view_time.map(|_| cam.eye));
+            let jump = self.planet.as_mut().is_some_and(|p| p.take_camera_cut());
+            if !replaced && (jump || rail_cut) {
+                if remote_camera.is_some() {
                     g.renderer.invalidate_planet_history();
                 } else {
                     g.renderer.cc0.retire_virtual_interest();
@@ -6488,13 +6486,12 @@ mod window {
         fn toggle_fly(&mut self) {
             let (Some(fl), Some(g)) = (self.fly.as_mut(), self.gfx.as_ref()) else { return };
             if fl.on {
-                if let Some(p) = &mut self.planet { p.city_view(); }
-                fl.leave();
-                // A regional return cuts at set_planet. A city landing or
-                // map pin in flight can keep that same renderer scene.
-                if g.renderer.planet_scene().is_none() {
+                if let Some(p) = &mut self.planet {
+                    p.city_view();
+                } else {
                     g.renderer.cc0.retire_virtual_interest();
                 }
+                fl.leave();
             } else {
                 let aspect = g.config.width as f64 / g.config.height.max(1) as f64;
                 let pos = self.player.position(&self.cw);

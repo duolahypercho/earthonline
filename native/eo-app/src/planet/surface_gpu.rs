@@ -930,7 +930,18 @@ fn compare_surveyed_path(
     let mut cold = None;
     let mut capture = |scene: &Arc<Scene>, enabled: bool, label: &str| {
         renderer.set_planet(ctx, None, false);
-        renderer.set_planet(ctx, Some(scene), false);
+        assert!(!renderer.set_planet(ctx, None, false));
+        let before = renderer.cc0.virtual_report();
+        assert!(renderer.set_planet(ctx, Some(scene), false));
+        assert!(!renderer.set_planet(ctx, Some(scene), false));
+        if shared {
+            let after = renderer.cc0.virtual_report();
+            let cache = &after["cache"];
+            assert_eq!(cache["generation"], before["cache"]["generation"].as_u64().unwrap() + 1);
+            assert_eq!(cache["pending"], 0);
+            assert_eq!(cache["resident_fine"], before["cache"]["resident_fine"]);
+            assert!(cache["transfers"]["retiring_reads"].as_u64().unwrap() <= 48);
+        }
         if enabled {
             // Reclaim readback slots from retired cuts. Keep this cut installed
             // from the pinned reference through the resolved capture.
