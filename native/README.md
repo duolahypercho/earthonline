@@ -3940,6 +3940,15 @@ shader. Use matching shadow settings and scene inputs on both sides.
 
 ### Metal frame timing
 
+With `EO_METAL_FRAME_TIMES=1`, add `EO_LAB_FRAME_DETAIL=1` and
+`--perf-tags draws,gpu` for phase diagnostics. The `metal_frame` record
+adds wall and render-thread CPU intervals from one redraw start to the
+next. The `gpu_frame_detail` record uses existing timestamp pairs. Join by
+`frame` because readback can trail the encoded frame. Missing endpoints
+remain null. Pass intervals may overlap and the signed gaps between them
+may include other work. The extra logging costs CPU time. Leave it off for
+ordinary timing comparisons.
+
 `EO_METAL_FRAME_TIMES=1` collects the GPU intervals of Metal command buffers
 submitted through wgpu on the render thread. This includes uploads and posed
 geometry builds submitted before or during encoding. `union_ms` counts overlaps
