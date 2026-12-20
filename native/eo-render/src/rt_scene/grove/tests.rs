@@ -300,7 +300,8 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
                     continue;
                 }
                 assert_eq!([a,b,card], [1.,1.,-1.]);
-                assert!((ray - blade).abs() < 0.002 && (contact - 0.055).abs() < 0.002);
+                assert!((ray - blade).abs() < 0.002 && (contact - 0.055).abs() < 0.002,
+                    "frame {serial}, grove {i}, expected blade {blade}, ray {ray}, contact {contact}: {result:?}");
                 assert!(n < -0.99 && (blade - (4. + i as f32)).abs() < 0.7);
                 assert!((wood - (4. + i as f32)).abs() < 0.7);
                 let [r,g,b,rough] = result[i*3+2];
