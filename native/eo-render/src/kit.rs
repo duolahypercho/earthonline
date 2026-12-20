@@ -2503,6 +2503,8 @@ pub struct KitRuntime {
     /// order during offline capture. Worker count and budgets are unchanged.
     pub capture_order: bool,
     mirror: Vec<GpuLodGroup>,
+    // Only partial uploads need a list. Indices are relative to the kit mirror.
+    omitted_pending: HashMap<(u32, u8), Vec<u32>>,
     pending: Arc<Mutex<Vec<(u32, u8)>>>,
     /// requests and cancellations not yet applied to `pending`.
     outbox: crate::hitch::Outbox<(u32, u8)>,
@@ -2601,15 +2603,20 @@ mod pressure_tests {
     // A closed city channel keeps these allocator tests independent of disk,
     // GPU and worker arrival order. The camera looks along negative Z.
     fn fixture(z: &[f32]) -> (KitRuntime, crate::view_detail::ViewCone) {
+        fixture_with(z, |_| {})
+    }
+
+    fn fixture_with(z: &[f32], configure: impl FnOnce(&mut KitSet)) -> (KitRuntime, crate::view_detail::ViewCone) {
         let tiles = z.iter().enumerate().map(|(i, &z)| KitTile {
             key: (i as i32, 0), buildings: vec![], group_first: 0,
             min: [-1., z - 1.], max: [1., z + 1.],
         }).collect();
-        let set = KitSet {
+        let mut set = KitSet {
             tiles, tile_of_key: Default::default(), building_group: vec![], group_base: 0,
             groups: vec![], base_y: vec![], palette_base: 0, palette: vec![],
             palette_index: Default::default(), palette_glass: vec![], buildings: 0, excluded: 0, streets: None,
         };
+        configure(&mut set);
         let arena = KitArena { vertex_capacity: 12, index_capacity: 12, object_capacity: 12, ..Default::default() };
         let rt = KitRuntime::start(Arc::new(set), std::sync::mpsc::channel().1, None, arena,
             KitRadii::default(), 1, Vec3::ZERO, false, Instant::now());
@@ -2685,6 +2692,56 @@ mod pressure_tests {
         rt.cancel_upload((0, RUNG_NEAR), alloc);
         assert!(rt.doors_pending.is_empty());
         assert!(rt.alloc_ranges(true, [12; 3]).is_some());
+    }
+
+    #[test]
+    fn kit_partial_upload_keeps_other_rung_or_box_and_forgets_cancelled_gaps() {
+        let (mut rt, _) = fixture_with(&[-10.], |set| {
+            set.group_base = 10;
+            set.tiles[0].group_first = 1;
+            set.tiles[0].buildings = vec![3, 0, 2, 1];
+            set.building_group = vec![12, 14, 13, 11];
+            set.groups = vec![GpuLodGroup {
+                center: [0.; 3], radius: 1., ready: 0, detailed: 2, kind: GROUP_KIND_KIT, level: 2,
+            }; 5];
+        });
+        let stage = |rt: &mut KitRuntime, rung, ids: &[u32]| {
+            let mut pack = Pack { rung, ..Default::default() };
+            for &building in ids {
+                pack.buildings.push(PackBuilding {
+                    building, vertex_start: pack.vertices.len() as u32, vertex_count: 3,
+                    index_start: pack.indices.len() as u32, index_count: 3, ..Default::default()
+                });
+                pack.vertices.extend((0..3).map(|color| Vertex { pos: [0.; 3], normal: 0, color }));
+                pack.indices.extend([0, 1, 2]);
+            }
+            let mut a = PackArrival {
+                pack, source: PackSource::Cooked, ms: 0., stats: Default::default(),
+                vbytes: vec![], ibytes: vec![], nv: 0, ni: 0, opaque_glass_counts: vec![],
+            }.into_upload();
+            let alloc = rt.alloc_ranges(rung == RUNG_NEAR, rt.upload_size(&a)).unwrap();
+            let nv = a.nv;
+            rt.make_job(&mut a, nv, alloc, None).unwrap();
+            alloc
+        };
+        let ready = |rt: &KitRuntime| [0, 1, 2, 3, 4].map(|i| rt.group_ready(i));
+        let cancelled = stage(&mut rt, RUNG_NEAR, &[0]);
+        rt.cancel_upload((0, RUNG_NEAR), cancelled);
+        assert_eq!(ready(&rt), [0; 5]);
+        let full = stage(&mut rt, RUNG_NEAR, &[3, 0, 2, 1]);
+        rt.set_ready(0, RUNG_NEAR, true);
+        assert_eq!(ready(&rt), [0, 1, 1, 1, 1]);
+        rt.set_ready(0, RUNG_NEAR, false);
+        rt.free(full);
+        stage(&mut rt, RUNG_MID, &[3, 0]);
+        rt.set_ready(0, RUNG_MID, true);
+        assert_eq!(ready(&rt), [0, 2, 2, 0, 0]);
+        stage(&mut rt, RUNG_NEAR, &[3, 2]);
+        assert_eq!(ready(&rt), [0, 2, 2, 0, 0]);
+        rt.set_ready(0, RUNG_NEAR, true);
+        assert_eq!(ready(&rt), [0, 3, 2, 1, 0]);
+        rt.set_ready(0, RUNG_NEAR, false);
+        assert_eq!(ready(&rt), [0, 2, 2, 0, 0]);
     }
 
     #[test]
@@ -2904,6 +2961,7 @@ impl KitRuntime {
             slots: HashMap::new(),
             capture_order: false,
             mirror,
+            omitted_pending: HashMap::new(),
             pending,
             outbox: Default::default(),
             camera: cam,
@@ -3227,6 +3285,7 @@ impl KitRuntime {
     }
 
     fn cancel_upload(&mut self, key: (u32, u8), a: Alloc) {
+        self.omitted_pending.remove(&key);
         self.rt_pending.remove(&key);
         self.cluster_pending.remove(&key);
         if key.1 == RUNG_NEAR {
@@ -3306,7 +3365,11 @@ impl KitRuntime {
         let ar = self.arena;
         let role = if pack.rung == RUNG_NEAR { LOD_KIT_NEAR } else { LOD_KIT_MID };
         let mut objects = Vec::with_capacity(objects_needed as usize);
+        let tile = &self.set.tiles[pack.tile as usize];
+        let mut next = tile.group_first;
+        let mut omitted = Vec::new();
         for (bi, b) in pack.buildings.iter().enumerate() {
+            let before = objects.len();
             let group = self.set.building_group[b.building as usize];
             let base_vertex = (ar.vertex_base + v + b.vertex_start) as i32;
             let mk = |first: u32, count: u32, mn: [f32; 3], mx: [f32; 3], blend: bool, glass: bool| {
@@ -3343,6 +3406,17 @@ impl KitRuntime {
             if b.tier_a_index_count > 0 {
                 objects.push(mk(b.index_start + opaque_count, b.tier_a_index_count, b.tier_a_min, b.tier_a_max, true, false));
             }
+            // The cook and checked cache preserve tile order. Gaps, including
+            // buildings with no drawable split, still need their previous LOD.
+            if objects[before..].iter().any(|o| o.index_count >= 3) {
+                let relative = group - self.set.group_base;
+                omitted.extend(next..relative);
+                next = relative + 1;
+            }
+        }
+        omitted.extend(next..tile.group_first + tile.buildings.len() as u32);
+        if !omitted.is_empty() {
+            self.omitted_pending.insert((pack.tile, pack.rung), omitted);
         }
         if let Some(scene) = ray_scene {
             // (`--rt-gi`) one geometry per active (non-claimed) building, its FULL contiguous range
@@ -3446,6 +3520,13 @@ impl KitRuntime {
                 g.ready |= bit;
             } else {
                 g.ready &= !bit;
+            }
+        }
+        // Correct the mirror before the single group write. Never clear the
+        // other rung when one pack omitted a building.
+        if on && let Some(omitted) = self.omitted_pending.remove(&(tile, rung)) {
+            for index in omitted {
+                self.mirror[index as usize].ready &= !bit;
             }
         }
     }
