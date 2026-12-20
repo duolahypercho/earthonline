@@ -34,8 +34,157 @@ pub const CASCADES: usize = 3;
 pub const MOTION_REFRESH_SWITCHES: [&str; 2] =
     ["--lumen-motion-refresh", "--no-lumen-motion-refresh"];
 
-#[path = "lumen/radiance_placement.rs"]
-mod placement;
+// Compile the pinned placement module and the Earth scheduling hook in
+// one scope. This lets the hook give a slot priority without exposing
+// mutable slot or bucket storage to the rest of the renderer.
+macro_rules! placement_with_refresh {
+    (#[path = $port:literal] mod $module:ident; $($extension:item)*) => {
+        mod $module {
+            include!($port);
+            $($extension)*
+        }
+    };
+}
+
+placement_with_refresh! {
+    #[path = "lumen/radiance_placement.rs"]
+    mod placement;
+
+    impl Clipmaps {
+        // Promote only the CPU scheduling dates. None of these entries
+        // can suppress a reset on a ring wrap or bypass the GPU motion veto.
+        pub(super) fn prioritize_near(&mut self, eye: Vec3) -> Option<u64> {
+            if self.restart {
+                return None;
+            }
+            let dims = CASCADE_DIMS[0];
+            let first = origin(eye, 0);
+            let mut age = 0;
+            for z in -1..=2 {
+                for y in -1..=2 {
+                    for x in -1..=2 {
+                        let world = std::array::from_fn(|a| {
+                            first[a] + (dims[a] / 2) as i32 + [x, y, z][a]
+                        });
+                        let t = std::array::from_fn(|a| toroidal_wrap(world[a], dims[a]));
+                        let cell = &mut self.slots[probe_flat_index(0, t)];
+                        if cell.world == world && cell.traced != 0 {
+                            age = age.max(self.frames + 1 - cell.traced);
+                            cell.traced = 0;
+                        }
+                    }
+                }
+            }
+            Some(age)
+        }
+
+        #[cfg(test)]
+        pub(super) fn owner(&self, slot: usize) -> ([i32; 3], u64) {
+            let cell = self.slots[slot];
+            (cell.world, cell.traced)
+        }
+    }
+}
+
+#[derive(Default)]
+struct MotionRefresh {
+    enabled: bool,
+    cells: usize,
+}
+
+impl MotionRefresh {
+    fn for_launch(args: &[String]) -> Self {
+        let pair = MOTION_REFRESH_SWITCHES;
+        let enabled = args.iter().rev().find(|arg| pair.contains(&arg.as_str()))
+            .is_some_and(|arg| arg == pair[0]);
+        Self { enabled, cells: 0 }
+    }
+
+    fn schedule(
+        &mut self, grid: &mut placement::Clipmaps, eye: Vec3, budget: usize,
+        reset: &mut Vec<u32>, updates: &mut Vec<[u32; 4]>,
+    ) -> (usize, usize) {
+        // All 64 C0 cells lie within squared scheduling distance 12.
+        // Even a full scroll has at most 7³ + 3³ + 1 candidates that
+        // close across C0/C1/C2. They fit without evicting any issued
+        // ticket, and the normal sweep retains the rest of the budget.
+        const { assert!(MAX_ACTIVE_PROBES >= 343 + 27 + 1); }
+        let promoted = if self.enabled && grid.source.current_revalidation && budget >= MAX_ACTIVE_PROBES {
+            grid.prioritize_near(eye)
+        } else {
+            None
+        };
+        let counts = grid.step(eye, budget, reset, updates);
+        grid.max_age = grid.max_age.max(promoted.unwrap_or(0));
+        self.cells = if promoted.is_some() { 64 } else { 0 };
+        counts
+    }
+}
+
+#[cfg(test)]
+mod motion_tests {
+    #[test]
+    fn lumen_radiance_cache_motion_refresh_keeps_sweep_and_current_owners() {
+        use super::*;
+        use std::collections::BTreeSet;
+        let [on, off] = MOTION_REFRESH_SWITCHES;
+        assert!(!MotionRefresh::for_launch(&[]).enabled);
+        assert!(!MotionRefresh::for_launch(&[on.into(), off.into()]).enabled);
+        let mut grid = placement::Clipmaps::default();
+        let mut motion = MotionRefresh::for_launch(&[off.into(), on.into()]);
+        let (mut reset, mut work) = (vec![], vec![]);
+        let eye = Vec3::new(-0.005, 0., 104.8);
+        let mut seen = BTreeSet::new();
+        for frame in 0..17 {
+            grid.source.current_revalidation = true;
+            motion.schedule(&mut grid, eye, MAX_ACTIVE_PROBES, &mut reset, &mut work);
+            assert_eq!(reset.len(), if frame == 0 { TOTAL_PROBES } else { 0 });
+            assert_eq!(motion.cells, if frame == 0 { 0 } else { 64 });
+            assert_eq!(work.len(), MAX_ACTIVE_PROBES);
+            assert_eq!(work.iter().collect::<BTreeSet<_>>().len(), MAX_ACTIVE_PROBES);
+            seen.extend(work.iter().copied());
+            assert_eq!(grid.pending, TOTAL_PROBES - seen.len());
+        }
+        assert_eq!(grid.pending, 0);
+        for shifted in [eye + Vec3::X, eye - 8. * Vec3::Z, Vec3::splat(-5000.)] {
+            motion.schedule(&mut grid, shifted, MAX_ACTIVE_PROBES, &mut reset, &mut work);
+            assert!(!reset.is_empty());
+            assert_eq!(motion.cells, 64);
+            let mut expected = BTreeSet::new();
+            let cell: [i32; 3] = std::array::from_fn(|a| {
+                (shifted[a] as f64 / placement::spacing(0) as f64).floor() as i32
+                    - (CASCADE_DIMS[0][a] / 2) as i32
+            });
+            for z in -1..=2 {
+                for y in -1..=2 {
+                    for x in -1..=2 {
+                        let dims = CASCADE_DIMS[0];
+                        let world: [i32; 3] = std::array::from_fn(|a|
+                            cell[a] + (dims[a] / 2) as i32 + [x,y,z][a]);
+                        let t = std::array::from_fn(|a| toroidal_wrap(world[a], dims[a]));
+                        let slot = grid.owner(probe_flat_index(0, t));
+                        assert_eq!(slot.0, world);
+                        assert_eq!(slot.1, grid.frames);
+                        expected.insert([0, t[0], t[1], t[2]]);
+                    }
+                }
+            }
+            assert_eq!(expected.len(), 64);
+            assert!(expected.iter().all(|ticket| work.contains(ticket)));
+            assert_eq!(work.iter().collect::<BTreeSet<_>>().len(), MAX_ACTIVE_PROBES);
+        }
+        motion.schedule(&mut grid, eye, 8, &mut reset, &mut work);
+        assert_eq!((work.len(), motion.cells), (8, 0));
+        grid.source.current_revalidation = false;
+        motion.schedule(&mut grid, eye, MAX_ACTIVE_PROBES, &mut reset, &mut work);
+        assert_eq!(motion.cells, 0);
+        grid.invalidate();
+        grid.source.current_revalidation = true;
+        motion.schedule(&mut grid, eye, MAX_ACTIVE_PROBES, &mut reset, &mut work);
+        assert_eq!((reset.len(), motion.cells), (TOTAL_PROBES, 0));
+    }
+}
+
 #[path = "lumen/radiance_host.rs"]
 pub(crate) mod native;
 pub use native::{
@@ -1111,6 +1260,7 @@ fn create_atlas(device: &wgpu::Device, label: &str, width: u32, height: u32, lay
 }
 
 struct RcRuntimeState {
+    motion: MotionRefresh,
     native: Option<Box<placement::Clipmaps>>,
     scheduler: ProbeScheduler,
     adaptive: AdaptiveConvergence,
@@ -1466,7 +1616,8 @@ impl RadianceCache {
             pipe_commit_irr,
             pipe_commit_vis,
             state: Mutex::new(RcRuntimeState {
-                native: native.then(|| Box::new(placement::Clipmaps::for_launch(crate::rt_gi::process_args()))),
+                native: native.then(|| Box::new(placement::Clipmaps::default())),
+                motion: MotionRefresh::for_launch(crate::rt_gi::process_args()),
                 scheduler: ProbeScheduler::new(),
                 adaptive: AdaptiveConvergence::new(),
                 scratch_resets: Vec::with_capacity(TOTAL_PROBES),
@@ -1631,7 +1782,7 @@ impl RadianceCache {
             }
             MAX_RAYS_PER_PROBE
         } else { self.config.rays_per_probe.clamp(8, MAX_RAYS_PER_PROBE) };
-        let RcRuntimeState { scheduler, adaptive, scratch_resets, scratch_updates, stats, converge_frames, native } = &mut *st;
+        let RcRuntimeState { scheduler, adaptive, scratch_resets, scratch_updates, stats, converge_frames, native, motion } = &mut *st;
         let adaptive_step = match lighting {
             Some(snap) => adaptive.step(snap, self.config.hysteresis, self.config.adaptive_convergence),
             None => adaptive.step_camera_only(camera_pos, self.config.hysteresis, self.config.adaptive_convergence),
@@ -1652,7 +1803,7 @@ impl RadianceCache {
             (self.config.active_probes_per_frame as usize).clamp(1, MAX_ACTIVE_PROBES)
         };
         let (scrolled, active) = if let Some(grid) = native {
-            grid.step(camera_pos, budget, scratch_resets, scratch_updates)
+            motion.schedule(grid, camera_pos, budget, scratch_resets, scratch_updates)
         } else {
             scheduler.step_with_c0_boost(camera_pos, budget, adaptive_step.c0_boost, scratch_resets, scratch_updates)
         };
