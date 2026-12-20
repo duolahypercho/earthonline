@@ -22,6 +22,9 @@ pub(super) struct Source {
     min: Vec3,
     max: Vec3,
     blocks: Box<[Block]>,
+    // Usually empty. Interleaved palettes can require a new triangle
+    // order even when the geometry uses only two materials.
+    permutation: Box<[u16]>,
 }
 
 impl Source {
@@ -29,6 +32,16 @@ impl Source {
         if !(12..=WORDS).contains(&indices.len()) || indices.len() % 3 != 0 {
             return None;
         }
+        Self::ordered(kind, material, vertices, indices, Box::default())
+    }
+
+    fn ordered(
+        kind: ObjectKind,
+        material: u32,
+        vertices: &[Vertex],
+        indices: &[u32],
+        permutation: Box<[u16]>,
+    ) -> Option<Self> {
         let mut blocks = Vec::<Block>::new();
         let mut min = Vec3::splat(f32::INFINITY);
         let mut max = Vec3::splat(f32::NEG_INFINITY);
@@ -39,13 +52,26 @@ impl Source {
                 Some(material)
             }
         };
-        for face in indices.chunks_exact(3) {
+        for tri in 0..indices.len() / 3 {
+            let first = permutation.get(tri).map_or(3 * tri, |&i| usize::from(i));
+            let face = &indices[first..first + 3];
             let m = id(vertices.get(face[0] as usize)?)?;
             if blocks
                 .last()
                 .is_none_or(|b| b.material != m || b.count >= (CLUSTER_TRIANGLES * 3) as u32)
             {
-                if blocks.len() >= CLUSTERS {
+                if blocks.len() == CLUSTERS && kind == ObjectKind::Kit && permutation.is_empty() {
+                    // One bounded worker retry. The face offsets stay
+                    // relative to the immutable source index range.
+                    const { assert!(WORDS <= u16::MAX as usize) };
+                    let mut order = (0..indices.len() as u16).step_by(3).collect::<Vec<_>>();
+                    order.sort_unstable_by_key(|&i| {
+                        let v = vertices.get(indices[usize::from(i)] as usize);
+                        (v.map(|v| v.color >> 24), i)
+                    });
+                    return Self::ordered(kind, material, vertices, indices, order.into());
+                }
+                if blocks.len() >= CLUSTERS + GROUPS {
                     return None;
                 }
                 blocks.push(Block {
@@ -74,6 +100,7 @@ impl Source {
             min,
             max,
             blocks: blocks.into(),
+            permutation,
         })
     }
 
@@ -99,7 +126,11 @@ impl Source {
             });
             count += b.count;
         }
-        mesh.coarse_indices = (0..count).step_by(3).collect();
+        mesh.coarse_indices = if self.permutation.is_empty() {
+            (0..count).step_by(3).collect()
+        } else {
+            self.permutation.iter().copied().map(u32::from).collect()
+        };
         Candidate {
             object: id,
             kind: self.kind,
@@ -142,11 +173,29 @@ impl Upload {
         upload.candidates = prepare_filtered(a, config, view, set.palette_base, &eligible);
         if config.camera {
             upload.sources = Self::sources(a, set.palette_base, eligible);
+            upload.check_palette(set.palette_base, set.palette.len());
         }
         if config.storage != crate::cluster_geometry::Storage::Packets {
             pack_corners(a, &mut upload.candidates);
         }
         upload
+    }
+
+    // A globally valid material can still lie outside this kit palette.
+    // Only publish a cooked range if it also has a complete replay recipe.
+    fn check_palette(&mut self, base: u32, entries: usize) {
+        let inside = |id: u32| {
+            id.checked_sub(base)
+                .is_some_and(|offset| (offset as usize) < entries)
+        };
+        self.sources.retain(|(_, source)| source.opaque(inside));
+        self.candidates.retain(|c| {
+            c.materials.iter().copied().all(inside)
+                && self
+                    .sources
+                    .binary_search_by_key(&c.object, |(id, _)| *id)
+                    .is_ok()
+        });
     }
 
     // Match both rungs of KitRuntime::make_job *after* the glass split.
@@ -212,7 +261,8 @@ struct Resident {
 #[derive(Default)]
 pub(super) struct Catalog {
     // Object IDs live only as long as the allocator's range. Records
-    // are at most 128 x 32 bytes per source, never copies of the meshes.
+    // are at most 176 x 32 bytes per source, plus at most 16,384 u16
+    // offsets for a kit range that overflows its original palette order.
     resident: BTreeMap<u32, Resident>,
     pending: BTreeMap<u32, Vec<(u32, Source)>>,
     bits: Vec<u32>,
@@ -536,6 +586,50 @@ mod tests {
         v[4].normal = 26 << 24;
         assert!(Source::read(ObjectKind::Model, 7, &v, &i).is_none());
         assert!(Source::read(ObjectKind::Model, 7, &v, &[0; 12]).is_some());
+    }
+
+    #[test]
+    fn camera_replay_interleaved_kit_survives_shortlist_pressure_and_palette_bounds() {
+        let mut r = Roster::with_camera(&[], 3);
+        r.feedback(1, &[u32::MAX, u32::MAX, 0]);
+        let v = vertices();
+        let alternating = [0, 1, 2, 3, 4, 5].repeat(128);
+        let source = Source::read(ObjectKind::Kit, 800, &v, &alternating).unwrap();
+        let mut upload = Upload {
+            candidates: vec![source.candidate(64)],
+            sources: vec![(64, source)],
+            ..Default::default()
+        };
+        upload.check_palette(800, 8);
+        let (_, source) = upload.sources.pop().unwrap();
+        for id in 0..64 {
+            r.offer(id, 1, source.candidate(id));
+        }
+        r.offer(64, 2, upload.candidates.pop().unwrap());
+        r.catalog.register(64, 2, 1, Some(source));
+        assert!(!r.candidates.contains_key(&64));
+        r.feedback(2, &[0, 0, 1]);
+        r.rediscover();
+        assert_eq!(r.next(), Some((0, 64)));
+        let c = &r.candidates[&64].1;
+        assert_eq!(c.materials, [802, 807]);
+        assert_eq!(c.mesh.clusters.len(), 2);
+        let mut offsets = c.mesh.coarse_indices.clone();
+        for (block, &m) in c.mesh.clusters.iter().zip(&c.materials) {
+            for &i in &offsets[block.coarse_first as usize..][..block.coarse_count as usize / 3] {
+                assert_eq!(m, 800 + (v[alternating[i as usize] as usize].color >> 24));
+            }
+        }
+        offsets.sort_unstable();
+        assert_eq!(
+            offsets,
+            (0..alternating.len() as u32).step_by(3).collect::<Vec<_>>()
+        );
+        let source = Source::read(ObjectKind::Kit, 800, &v, &alternating).unwrap();
+        upload.candidates.push(source.candidate(64));
+        upload.sources.push((64, source));
+        upload.check_palette(800, 7);
+        assert!(upload.is_empty());
     }
 
     #[test]

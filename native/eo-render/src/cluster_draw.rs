@@ -593,10 +593,13 @@ impl ClusterDraw {
         if !camera && let Some(r) = &mut raster {
             r.disable_streamed();
         }
+        // An empty startup cell has no packed static pages to report.
+        // Camera admission already requires both page and LOD switches.
+        let projected = cooked.page_report.nanite_lod || (camera && static_clusters == 0);
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cluster selection"),
             source: wgpu::ShaderSource::Wgsl(
-                selection_source(cooked.page_report.nanite_lod, packed, prepared.hierarchy.is_some(), raster.is_some()).into(),
+                selection_source(projected, packed, prepared.hierarchy.is_some(), raster.is_some()).into(),
             ),
         });
         let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -1172,6 +1175,7 @@ mod tests {
             city(true).as_str(),
             selection_source(false, false, false, false).as_str(),
             selection_source(false, true, false, false).as_str(),
+            selection_source(true, false, false, true).as_str(),
             selection_source(true, true, false, false).as_str(),
             selection_source(true, true, true, false).as_str(),
             selection_source(true, true, true, true).as_str(),
