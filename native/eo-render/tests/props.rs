@@ -891,7 +891,9 @@ fn virtual_shadow_maps_follow_the_current_tree_wind_phase() {
     let opts = LookOptions { virtual_shadow_maps: true, ao: false, ..Default::default() };
     with_shader_features(ShaderFeatures::of(&opts, false, false, false), || {
         let (mut r, lib) = setup2(&ctx);
-        r.look.set_options(&ctx.device, opts);
+        // Preserve setup2's fixed sky. A moving subpixel jitter would
+        // change the sample positions even at identical wind phases.
+        r.look.set_options(&ctx.device, LookOptions { sky: r.look.options.sky, ..opts });
         r.look.set_time_of_day(15.);
         let [x, y, z] = r.look.frame().key_dir.map(|v| v as f32);
         let away = -Vec3::new(x, 0., z).normalize();
@@ -919,6 +921,7 @@ fn virtual_shadow_maps_follow_the_current_tree_wind_phase() {
         assert!(a == repeat, "wind phase did not restore the same canopy shadow");
         let changed = a.chunks_exact(3).zip(b.chunks_exact(3))
             .filter(|(a,b)| (a[1] - b[1]).abs() > 0.01).count();
+        eprintln!("{changed} wind-responsive ground pixels, pages {st}");
         assert!(changed > 8, "only {changed} ground pixels followed the wind");
         props.set_features(0);
         assert!(draw(1.) == draw(5.), "time changed the receiver with wind disabled");

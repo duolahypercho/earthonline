@@ -1118,6 +1118,10 @@ fn agents_city_source_for(with_interior_volumes: bool, strip_car_features: bool)
     ag_f.pt_reference = false;
     ag_f.rt_refine = false;
     ag_f.rt_shadows = false;
+    // The divergent page lookup interrupts AGXMetalG17X compilation of
+    // agent-opaque. Keep full material lighting and receive cascades here.
+    // The agent still casts into both the pages and the fallback.
+    if cfg!(target_os = "macos") { ag_f.virtual_shadow_maps = false; }
     ag_f.rt_contact = false;
     ag_f.turf_sward = false;
     ag_f.natural_ground = false;

@@ -937,7 +937,10 @@ fn virtual_shadow_maps_move_the_vehicle_shadow_on_the_upload_frame() {
         let agents = r.agents.get().unwrap();
         let [x, _, z] = r.look.frame().key_dir;
         let away = -Vec3::new(x as f32, 0., z as f32).normalize();
-        let cam = Camera::new(away * 6. + Vec3::Y * 9., (-away.x).atan2(away.z), -1.19, W as f32 / H as f32);
+        // Keep the old receiver visible past the bus at its SECOND pose.
+        // The ray to the old point crosses the near edge of that body at
+        // more than 5 m, above the 3 m roof.
+        let cam = Camera::new(away * 3.5 + Vec3::Y * 12., (-away.x).atan2(away.z), -1.46, W as f32 / H as f32);
         let draw = || render(&ctx, &r, &cam, 1);
         let at = |image: &[f32], center: f32| {
             // The same sunward cross section as a_car_casts_a_sun_shadow_and_people_draw.
@@ -956,6 +959,9 @@ fn virtual_shadow_maps_move_the_vehicle_shadow_on_the_upload_frame() {
         let stats = r.virtual_shadow_stats();
         assert_eq!(stats["active"], true, "{stats}");
         assert_eq!(stats["posed_redraws"], stats["mapped"]);
+        for center in [-2.7, 2.7] {
+            eprintln!("ground {center} empty/first/moved {} {} {}", at(&empty, center), at(&first, center), at(&moved, center));
+        }
         assert!(at(&first, -2.7) < 0.6 * at(&empty, -2.7));
         assert!(at(&moved, 2.7) < 0.6 * at(&empty, 2.7));
         assert!((at(&moved, -2.7) - at(&empty, -2.7)).abs() < 0.05 * at(&empty, -2.7),

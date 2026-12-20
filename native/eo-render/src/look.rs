@@ -5837,7 +5837,12 @@ pub fn props_city_base_source() -> String {
         + &crate::garage_lights::consts_wgsl(); // (`--garage-lights`) the constants sky_light.wgsl's garage blocks read (the city's come with the rooms')
     // Street props (trees, signs, lamps) sit outdoors and `prop-cutout` stands at Apple's Metal
     // compiler limit: fold `GL_ENCLOSURE` out so `gl_enclosure_info` is dead-code-eliminated.
-    let props = props_city_source(sf_select_with(&raw, false, false));
+    // Adding the page lookup to prop-cutout interrupts AGXMetalG17X
+    // compilation. Only the prop receiver keeps CSM. Its current posed
+    // caster still writes the page used by the street and building shaders.
+    let mut features = shader_features();
+    if cfg!(target_os = "macos") { features.virtual_shadow_maps = false; }
+    let props = with_shader_features(features, || props_city_source(sf_select_with(&raw, false, false)));
     props.replacen("const GL_ENCLOSURE: bool = true;", "const GL_ENCLOSURE: bool = false;", 1)
 }
 
