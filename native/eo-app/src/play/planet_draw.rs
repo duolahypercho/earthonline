@@ -102,8 +102,8 @@ fn verify_high_route(graded: bool) -> Result<()> {
     ensure!(p::metahuman_trace_pose() && eo_render::rt_match::skin());
     ensure!(agent.live_pose && agent.morphs && agent.eyes && agent.hd_head && agent.sss);
     ensure!(agent.strand_hair && agent.strand_depth_order && agent.inset_shadows);
-    args.metahuman_actor.context("no cast")?.checked_root(&repo)?;
-    let fit = args.metahuman_fit.context("no fit")?.fit_root(&repo)?;
+    args.metahuman_actor.as_ref().context("no cast")?.checked_root(&repo)?;
+    let fit = args.metahuman_fit.as_ref().context("no fit")?.fit_root(&repo)?;
     ensure!(fit.is_dir(), "missing fit {}", fit.display());
     let route = &opts.planet;
     ensure!(route.lumen && route.surface_detail && !route.package_off);
