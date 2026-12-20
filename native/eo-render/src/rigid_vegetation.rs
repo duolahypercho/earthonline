@@ -3,6 +3,7 @@
 
 pub mod assembly;
 pub mod models;
+pub mod grove;
 pub(crate) mod population;
 pub(crate) mod caster;
 

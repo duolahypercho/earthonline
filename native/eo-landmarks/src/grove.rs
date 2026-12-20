@@ -142,6 +142,9 @@ pub fn model_tree_count() -> usize {
     MODEL_TREES.read().unwrap_or_else(|e| e.into_inner()).len()
 }
 
+mod ranges;
+pub use ranges::{LowSource, low_sources};
+
 /// A site's trees split for `--grove-trees`: the ones that keep their lumps,
 /// and the ones the coastal models draw.
 pub fn split_for_models(trees: &[Tree]) -> (Vec<Tree>, Vec<ModelTree>) {
