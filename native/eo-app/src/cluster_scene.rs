@@ -233,6 +233,7 @@ pub(crate) fn prepare(
         });
     }
     cooked.stream_kit = Some(cluster_geometry::KitConfig {
+        camera: shared && nanite_pages && nanite_lod,
         cache_dir: dir.map(|p| p.join("kit")),
         storage: if shared {
             cluster_geometry::Storage::Shared

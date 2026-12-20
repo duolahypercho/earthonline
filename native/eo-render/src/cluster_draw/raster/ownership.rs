@@ -5,7 +5,7 @@ use wgpu::{BindGroup, BindGroupLayout, Buffer, BufferUsages as Usage, Device};
 
 pub(in crate::cluster_draw) struct Ownership {
     pub(in crate::cluster_draw) data: Buffer,
-    pub(super) object_count: u32,
+    pub(in crate::cluster_draw) object_count: u32,
     pub(in crate::cluster_draw) layout: BindGroupLayout,
     pub(in crate::cluster_draw) empty: BindGroup,
 }

@@ -1,10 +1,10 @@
 // Emitted by the same lane that appends to the parent draw. The prefix
-// maps each static cluster to its first 128-triangle visibility slot.
+// maps every allocated cluster to its first 128-triangle visibility slot.
 // First instance is the slot number, not the ordinary scene draw ID.
 @group(0) @binding(17) var<storage, read_write> visibility_args: array<u32>;
 
 fn record_visibility(id: u32, dest: u32, count: u32) {
-    let n = projection.sample_info.z;
+    let n = arrayLength(&clusters);
     if (id >= n) { return; }
     let slot = visibility_args[id];
     if (slot == 0xffffffffu) { return; }

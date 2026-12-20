@@ -9,7 +9,7 @@ use crate::{
     scene::{GpuObject, ObjectKind, Vertex},
 };
 use glam::Vec3;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 pub(super) const BANKS: usize = 16;
@@ -28,6 +28,8 @@ const OFFERS: usize = BANKS * 4;
 
 pub(crate) struct Candidate {
     pub(super) object: u32,
+    pub(super) kind: ObjectKind,
+    pub(super) materials: Vec<u32>,
     pub(super) vertex_start: u32,
     pub(super) vertex_count: u32,
     pub(super) min: Vec3,
@@ -58,10 +60,20 @@ fn priority(view: Option<&crate::view_detail::ViewCone>, min: Vec3, max: Vec3) -
 /// Runs on the kit worker after the exact opaque/glass partition. Counts
 /// use the same order as KitRuntime::make_job. A cache miss or unsupported
 /// layout always leaves the original draw available.
-pub(crate) fn prepare(
+#[cfg(test)]
+fn prepare(
     a: &PackArrival,
     config: &KitConfig,
     view: Option<&crate::view_detail::ViewCone>,
+) -> Vec<Candidate> {
+    prepare_pack(a, config, view, 0)
+}
+
+pub(crate) fn prepare_pack(
+    a: &PackArrival,
+    config: &KitConfig,
+    view: Option<&crate::view_detail::ViewCone>,
+    palette_base: u32,
 ) -> Vec<Candidate> {
     if a.pack.rung != RUNG_NEAR {
         return Vec::new();
@@ -121,7 +133,14 @@ pub(crate) fn prepare(
             {
                 return None;
             }
+            let materials = if config.camera {
+                palette_materials(&mesh, v, i, palette_base)?
+            } else {
+                Vec::new()
+            };
             Some(Candidate {
+                kind: ObjectKind::Kit,
+                materials,
                 object,
                 vertex_start: b.vertex_start,
                 vertex_count: b.vertex_count,
@@ -129,6 +148,54 @@ pub(crate) fn prepare(
                 max: b.max.into(),
                 mesh: Arc::new(mesh),
             })
+        })
+        .collect()
+}
+
+/// Check every replacement cut against the same per-vertex material
+/// used by the city shader before rebasing any synthesized corners.
+fn palette_materials(mesh: &Cooked, v: &[Vertex], indices: &[u32], base: u32) -> Option<Vec<u32>> {
+    if !mesh.shared {
+        return None;
+    }
+    let material = |index: u32| {
+        let i = index as usize;
+        let vertex = if i < v.len() {
+            v.get(i)
+        } else {
+            mesh.extra_vertices.get(i - v.len())
+        }?;
+        base.checked_add(vertex.color >> 24)
+    };
+    mesh.clusters
+        .iter()
+        .map(|c| {
+            let mut id = None;
+            let mut check = |i| {
+                let m = material(i)?;
+                (*id.get_or_insert(m) == m).then_some(())
+            };
+            if c.children == 0 {
+                for &face in crate::cluster_geometry::shared::faces(mesh, c) {
+                    for &index in indices.get(face as usize..)?.get(..3)? {
+                        check(index)?;
+                    }
+                }
+            }
+            if c.page != MISSING {
+                let src = if c.parent == 0 {
+                    &mesh.coarse_indices
+                } else {
+                    &mesh.pages[mesh.clusters[c.parent as usize - 1].page as usize]
+                };
+                for &index in src
+                    .get(c.coarse_first as usize..)?
+                    .get(..c.coarse_count as usize)?
+                {
+                    check(index)?;
+                }
+            }
+            id
         })
         .collect()
 }
@@ -177,9 +244,37 @@ pub(super) struct Roster {
     born: [u64; BANKS],
     eye: Vec3,
     planes: [glam::Vec4; 6],
+    pub(super) pinned: BTreeSet<u32>,
+    cursor: usize,
+    pending: BTreeMap<u32, Vec<(u32, GpuObject)>>,
+    dirty: bool,
 }
 
 impl Roster {
+    pub(super) fn new(pinned: &[u32]) -> Self {
+        Self {
+            pinned: pinned.iter().copied().collect(),
+            ..Self::default()
+        }
+    }
+
+    fn offer(&mut self, id: u32, owner: u32, c: Candidate) {
+        if self.pinned.contains(&id) {
+            return;
+        }
+        self.candidates.entry(id).or_insert((owner, c));
+        if self.candidates.len() > OFFERS {
+            let victim = self
+                .candidates
+                .iter()
+                .filter(|&(id, _)| !self.active.contains(&Some(*id)))
+                .max_by_key(|(id, (_, c))| (c.score(self), **id))
+                .map(|(&id, _)| id)
+                .unwrap();
+            self.candidates.remove(&victim);
+        }
+    }
+
     pub(super) fn current(&self, bank: usize, serial: u64) -> bool {
         self.active[bank].is_some() && self.born[bank] <= serial
     }
@@ -211,7 +306,164 @@ impl Roster {
     }
 }
 
+// Immutable source offsets are enough to reproduce the exact GPU draw.
+// These parents have no independent simplification or corner stream. The
+// current city object still supplies its signed base and first index.
+fn exact(id: u32, kind: ObjectKind, o: &GpuObject) -> Option<Candidate> {
+    let count = o.index_count as usize;
+    let min = Vec3::from(o.min);
+    let max = Vec3::from(o.max);
+    if !(12..=WORDS).contains(&count)
+        || count % 3 != 0
+        || o.kind != kind as u32
+        || o.copy != 0
+        || !min.is_finite()
+        || !max.is_finite()
+        || !min.cmple(max).all()
+        || !matches!(kind, ObjectKind::Building | ObjectKind::Model)
+    {
+        return None;
+    }
+    let mut mesh = Cooked {
+        shared: true,
+        object_ids: vec![0],
+        coarse_indices: (0..o.index_count).step_by(3).collect(),
+        ..Default::default()
+    };
+    for first in (0..count).step_by(CLUSTER_TRIANGLES * 3) {
+        mesh.clusters.push(Cluster {
+            min: o.min,
+            max: o.max,
+            page: MISSING,
+            coarse_first: (first / 3) as u32,
+            coarse_count: (count - first).min(CLUSTER_TRIANGLES * 3) as u32,
+            ..Cluster::zeroed()
+        });
+    }
+    Some(Candidate {
+        object: id,
+        kind,
+        min,
+        max,
+        vertex_start: 0,
+        vertex_count: 0,
+        materials: vec![o.material; mesh.clusters.len()],
+        mesh: Arc::new(mesh),
+    })
+}
+
 impl ClusterDraw {
+    /// Walk only a bounded strip of the existing immutable object metadata
+    /// per streaming tick. Do not retain or recook the city's CPU vertex data.
+    pub fn discover_buildings(&self, objects: &[GpuObject], eye: Vec3) {
+        let Some(dynamic) = self.raster.as_ref().and_then(|r| r.dynamic()) else {
+            return;
+        };
+        let mut s = self.stream.lock().unwrap();
+        let r = &mut s.kit;
+        r.eye = eye;
+        let start = r.cursor.min(objects.len());
+        let end = (start + 8192).min(objects.len());
+        r.cursor = if end == objects.len() { 0 } else { end };
+        let mut nearest = std::collections::BinaryHeap::new();
+        for (offset, o) in objects[start..end].iter().enumerate() {
+            if o.kind != ObjectKind::Building as u32
+                || o.lod_role != crate::scene::LOD_ALWAYS
+                || o.index_count < 12
+                || o.index_count as usize > WORDS
+            {
+                continue;
+            }
+            let id = (start + offset) as u32;
+            let (lo, hi) = (Vec3::from(o.min), Vec3::from(o.max));
+            if !lo.cmple(hi).all() || !crate::camera::aabb_visible(&r.planes, lo, hi) {
+                continue;
+            }
+            let distance = eye.distance_squared(eye.clamp(lo, hi));
+            if distance > 512.0 * 512.0 || r.pinned.contains(&id) || r.candidates.contains_key(&id)
+            {
+                continue;
+            }
+            nearest.push((distance.to_bits(), id));
+            if nearest.len() > PER_TILE {
+                nearest.pop();
+            }
+        }
+        for (_, id) in nearest {
+            if (id as u64) < self.object_count
+                && let Some(c) = exact(id, ObjectKind::Building, &objects[id as usize])
+                && dynamic.accepts(&c)
+            {
+                r.offer(id, id, c);
+            }
+        }
+    }
+
+    /// Keep only candidate descriptors until the upload queue publishes
+    /// the matching object and ready word. The model streamer has at most
+    /// four outstanding uploads and fixed object IDs per model.
+    pub fn queue_model(&self, base: u32, objects: &[GpuObject]) {
+        let Some(dynamic) = self.raster.as_ref().and_then(|r| r.dynamic()) else {
+            return;
+        };
+        let mut stream = self.stream.lock().unwrap();
+        let r = &mut stream.kit;
+        if r.pending.len() >= 4 || u64::from(base) + objects.len() as u64 > self.object_count {
+            return;
+        }
+        let mut parts = objects
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| {
+                o.kind == ObjectKind::Model as u32
+                    && o.lod_role == crate::scene::LOD_NEAR
+                    && (12..=WORDS).contains(&(o.index_count as usize))
+                    && dynamic.opaque(o.material)
+            })
+            .map(|(i, o)| (base + i as u32, *o))
+            .collect::<Vec<_>>();
+        parts.sort_unstable_by_key(|(id, o)| (std::cmp::Reverse(o.index_count), *id));
+        parts.truncate(PER_TILE);
+        r.pending.insert(base, parts);
+    }
+
+    pub fn model_resident(&self, base: u32) {
+        let Some(dynamic) = self.raster.as_ref().and_then(|r| r.dynamic()) else {
+            return;
+        };
+        let mut stream = self.stream.lock().unwrap();
+        let r = &mut stream.kit;
+        let Some(parts) = r.pending.remove(&base) else {
+            return;
+        };
+        for (id, o) in parts {
+            if let Some(c) = exact(id, ObjectKind::Model, &o)
+                && dynamic.accepts(&c)
+            {
+                r.offer(id, base, c);
+            }
+        }
+    }
+
+    pub fn remove_model(&self, queue: &wgpu::Queue, base: u32) {
+        if !self.kit_config.as_ref().is_some_and(|k| k.camera) {
+            return;
+        }
+        let mut s = self.stream.lock().unwrap();
+        s.kit.pending.remove(&base);
+        for (bank, id) in s.kit.active.into_iter().enumerate() {
+            if id.is_some_and(|id| {
+                let (owner, c) = &s.kit.candidates[&id];
+                *owner == base && c.kind == ObjectKind::Model
+            }) {
+                self.detach(queue, &mut s, bank);
+            }
+        }
+        s.kit
+            .candidates
+            .retain(|_, (owner, c)| c.kind != ObjectKind::Model || *owner != base);
+    }
+
     /// Bind dynamic GPU IDs to immutable bake records for independent
     /// replay. The bank layout is fixed even while the active counts vary.
     pub fn roster(&self) -> serde_json::Value {
@@ -223,7 +475,7 @@ impl ClusterDraw {
             let (tile, parent) = &r.candidates[&id];
             let mesh = &parent.mesh;
             Some(json!({
-                "bank": bank, "tile": tile, "object": id, "first_serial": r.born[bank],
+                "bank": bank, "source": format!("{:?}", parent.kind), "tile": tile, "object": id, "first_serial": r.born[bank],
                 "clusters": mesh.clusters.len(), "pages": mesh.pages.len(), "cache": mesh.cache_id,
             }))
         }).collect();
@@ -244,21 +496,17 @@ impl ClusterDraw {
         let mut stream = self.stream.lock().unwrap();
         let r = &mut stream.kit;
         for c in candidates {
-            if c.object >= count {
+            if c.object >= count
+                || self
+                    .raster
+                    .as_ref()
+                    .and_then(|r| r.dynamic())
+                    .is_some_and(|d| !d.accepts(&c))
+            {
                 continue;
             }
             let id = base + c.object;
-            r.candidates.entry(id).or_insert((tile, c));
-            if r.candidates.len() > OFFERS {
-                let victim = r
-                    .candidates
-                    .iter()
-                    .filter(|&(id, _)| !r.active.contains(&Some(*id)))
-                    .max_by_key(|(id, (_, c))| (c.score(r), **id))
-                    .map(|(&id, _)| id)
-                    .unwrap();
-                r.candidates.remove(&victim);
-            }
+            r.offer(id, tile, c);
         }
     }
 
@@ -268,18 +516,27 @@ impl ClusterDraw {
         }
         let mut s = self.stream.lock().unwrap();
         for (bank, active) in s.kit.active.into_iter().enumerate() {
-            if active.is_some_and(|id| s.kit.candidates[&id].0 == tile) {
+            if active.is_some_and(|id| {
+                let (owner, c) = &s.kit.candidates[&id];
+                *owner == tile && c.kind == ObjectKind::Kit
+            }) {
                 self.detach(queue, &mut s, bank);
             }
         }
-        s.kit.candidates.retain(|_, (owner, _)| *owner != tile);
+        s.kit
+            .candidates
+            .retain(|_, (owner, c)| c.kind != ObjectKind::Kit || *owner != tile);
     }
 
     fn count_tiles(s: &Stream) -> u32 {
         let mut tiles = [0u32; BANKS];
         let mut n = 0;
         for id in s.kit.active.iter().flatten() {
-            let tile = s.kit.candidates[id].0;
+            let (tile, c) = &s.kit.candidates[id];
+            if c.kind != ObjectKind::Kit {
+                continue;
+            }
+            let tile = *tile;
             if !tiles[..n].contains(&tile) {
                 tiles[n] = tile;
                 n += 1;
@@ -292,7 +549,10 @@ impl ClusterDraw {
         let Some(id) = s.kit.active[bank].take() else {
             return;
         };
-        let mesh = &s.kit.candidates[&id].1.mesh;
+        s.kit.dirty = true;
+        let candidate = &s.kit.candidates[&id].1;
+        let kit = candidate.kind == ObjectKind::Kit;
+        let mesh = &candidate.mesh;
         let page = self.static_pages + bank * self.bank_pages;
         let cluster = self.static_clusters + bank * self.bank_clusters;
         // Clear metadata too: the object arena may recycle this ID before
@@ -322,7 +582,7 @@ impl ClusterDraw {
         s.stats.resident_pages -= removed;
         s.stats.evicted_pages += u64::from(removed);
         s.stats.objects -= 1;
-        s.stats.kit_objects -= 1;
+        s.stats.kit_objects -= u32::from(kit);
         s.stats.clusters -= mesh.clusters.len() as u32;
         s.stats.pages -= mesh.pages.len() as u32;
         s.stats.kit_tiles = Self::count_tiles(s);
@@ -339,10 +599,30 @@ impl ClusterDraw {
             }
             .view_proj(),
         );
-        let Some((bank, id)) = s.kit.next() else {
-            return;
-        };
-        self.detach(queue, &mut s, bank);
+        if let Some((bank, id)) = s.kit.next() {
+            self.admit(queue, &mut s, bank, id);
+        }
+        if std::mem::take(&mut s.kit.dirty)
+            && let (Some(raster), Some(shading)) = (&self.raster, &self.shading)
+        {
+            let active = s.kit.active.iter().enumerate().filter_map(|(bank, id)| {
+                let id = (*id)?;
+                Some((bank, id, &s.kit.candidates[&id].1))
+            });
+            raster.publish(
+                queue,
+                shading,
+                self.static_clusters,
+                self.bank_clusters,
+                active,
+            );
+        }
+    }
+
+    fn admit(&self, queue: &wgpu::Queue, s: &mut Stream, bank: usize, id: u32) {
+        self.detach(queue, s, bank);
+        s.kit.dirty = true;
+        let kit = s.kit.candidates[&id].1.kind == ObjectKind::Kit;
         let mesh = s.kit.candidates[&id].1.mesh.clone();
         let cluster = self.static_clusters + bank * self.bank_clusters;
         let page = self.static_pages + bank * self.bank_pages;
@@ -410,15 +690,100 @@ impl ClusterDraw {
         queue.write_buffer(&self.routes, u64::from(id) * 4, bytemuck::bytes_of(&1u32));
         s.kit.active[bank] = Some(id);
         s.kit.born[bank] = s.stats.submitted_serial + 1;
-        s.stats.kit_coarse_bytes += (mesh.coarse_indices.len() * 4) as u64;
-        s.stats.kit_cache_hits += u64::from(mesh.cache_hit);
-        s.stats.kit_switches += 1;
+        if kit {
+            s.stats.kit_coarse_bytes += (mesh.coarse_indices.len() * 4) as u64;
+            s.stats.kit_cache_hits += u64::from(mesh.cache_hit);
+            s.stats.kit_switches += 1;
+        }
         s.stats.objects += 1;
-        s.stats.kit_objects += 1;
+        s.stats.kit_objects += u32::from(kit);
         s.stats.clusters += mesh.clusters.len() as u32;
         s.stats.pages += mesh.pages.len() as u32;
         s.stats.kit_tiles = Self::count_tiles(&s);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn camera_palette_preserves_interleaved_source_faces_and_rejects_mixed_triangles() {
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    for i in 0..600 {
+        let x = (i % 20) as f32;
+        let y = (i / 20) as f32;
+        for pos in [[x, y, 0.], [x + 0.7, y, 0.], [x, y + 0.5, 0.]] {
+            indices.push(vertices.len() as u32);
+            vertices.push(Vertex {
+                pos,
+                color: (2 + (i % 2) * 5) << 24,
+                normal: 0,
+            });
+        }
+    }
+    let object = GpuObject::new(
+        ObjectKind::Kit,
+        [0.; 3],
+        [20., 30., 0.],
+        0,
+        indices.len() as u32,
+        0,
+    );
+    let config = KitConfig {
+        camera: true,
+        cache_dir: None,
+        storage: crate::cluster_geometry::Storage::Shared,
+    };
+    let mesh = cook_kit_cached(&vertices, &indices, object, &config).unwrap();
+    let materials = palette_materials(&mesh, &vertices, &indices, 800).unwrap();
+    assert_eq!(
+        materials.iter().copied().collect::<BTreeSet<_>>(),
+        BTreeSet::from([802, 807])
+    );
+    let mut faces = Vec::new();
+    for (c, &m) in mesh.clusters.iter().zip(&materials) {
+        if c.children == 0 {
+            for &offset in crate::cluster_geometry::shared::faces(&mesh, c) {
+                assert_eq!(m, 802 + (offset / 3 % 2) * 5);
+                faces.push(offset);
+            }
+        }
+    }
+    faces.sort_unstable();
+    assert_eq!(faces, (0..1800).step_by(3).collect::<Vec<_>>());
+    vertices[2].color = 7 << 24;
+    assert!(palette_materials(&mesh, &vertices, &indices, 800).is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn camera_banks_retain_relative_offsets_and_never_admit_a_pinned_parent_twice() {
+    let mut object = GpuObject::new(ObjectKind::Model, [0.; 3], [1.; 3], 701, 3 * 257, -48);
+    object.material = 90;
+    let candidate = exact(14, ObjectKind::Model, &object).unwrap();
+    assert_eq!(candidate.materials, [90; 3]);
+    assert_eq!(
+        candidate
+            .mesh
+            .clusters
+            .iter()
+            .map(|c| (c.coarse_first, c.coarse_count))
+            .collect::<Vec<_>>(),
+        [(0, 384), (128, 384), (256, 3)]
+    );
+    assert_eq!(
+        candidate.mesh.coarse_indices,
+        (0..object.index_count).step_by(3).collect::<Vec<_>>()
+    );
+    let mut roster = Roster::new(&[14]);
+    roster.offer(14, 0, candidate);
+    assert_eq!(roster.next(), None);
+    roster.offer(15, 0, exact(15, ObjectKind::Model, &object).unwrap());
+    assert_eq!(roster.next(), Some((0, 15)));
+    object.index_count = WORDS as u32 + 3;
+    assert!(exact(16, ObjectKind::Model, &object).is_none());
+    object.index_count = 12;
+    object.kind |= crate::scene::BLEND_BIT;
+    assert!(exact(16, ObjectKind::Model, &object).is_none());
 }
 
 #[cfg(test)]
@@ -441,6 +806,8 @@ fn view_prioritizes_a_small_visible_frontage_and_keeps_it_stable() {
         let min = Vec3::new(x, -1., z);
         Candidate {
             object: 0,
+            materials: Vec::new(),
+            kind: ObjectKind::Kit,
             vertex_start: 0,
             vertex_count: 0,
             min,
@@ -545,6 +912,7 @@ fn check_dense_blocks(virtual_geometry: bool) {
             .as_nanos()
     ));
     let config = KitConfig {
+        camera: false,
         cache_dir: Some(cache.clone()),
         storage: if virtual_geometry {
             crate::cluster_geometry::Storage::Packets
@@ -695,6 +1063,7 @@ fn check_dense_blocks(virtual_geometry: bool) {
             }
             let mut shared = if virtual_geometry {
                 let cfg = KitConfig {
+                    camera: false,
                     storage: crate::cluster_geometry::Storage::Shared,
                     cache_dir: config.cache_dir.clone(),
                 };

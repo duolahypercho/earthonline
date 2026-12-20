@@ -2732,7 +2732,7 @@ impl KitRuntime {
                         .into_upload_for_glass(worker_split_glass.then_some(ctx.set.palette_glass.as_slice()));
                     let mut clusters = match cluster_config.get() {
                         Some(config) if rung == RUNG_NEAR && !split_materials =>
-                            crate::cluster_draw::kit::prepare(&arrival, config, cluster_view.as_ref()),
+                            crate::cluster_draw::kit::prepare_pack(&arrival, config, cluster_view.as_ref(), ctx.set.palette_base),
                         _ => Vec::new(),
                     };
                     // Only independent vertex packets already contain the new hard-edge corners.

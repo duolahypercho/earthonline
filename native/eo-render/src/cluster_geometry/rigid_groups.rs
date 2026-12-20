@@ -306,7 +306,8 @@ mod tests {
                 p.packed_uv0 = mapped;
             }
             let mut offsets = Vec::new();
-            let mut mesh = cluster_geometry::build(&parts, false, Some(&mut offsets)).unwrap();
+            let mut mesh =
+                cluster_geometry::build(&parts, false, false, Some(&mut offsets)).unwrap();
             let pinned = mesh.coarse_indices.len();
             hierarchy::build_nanite_groups(&parts, &mut mesh).unwrap();
             assert!(
@@ -371,7 +372,7 @@ mod tests {
         let objects = [object];
         let parts = cluster_geometry::select(&vertices, &indices, &objects, &[0]);
         let mut offsets = Vec::new();
-        let mut mesh = cluster_geometry::build(&parts, false, Some(&mut offsets)).unwrap();
+        let mut mesh = cluster_geometry::build(&parts, false, false, Some(&mut offsets)).unwrap();
         let original = mesh.coarse_indices.clone();
         hierarchy::build_nanite_groups(&parts, &mut mesh).unwrap();
         assert_eq!(mesh.coarse_indices, original);

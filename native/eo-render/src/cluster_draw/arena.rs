@@ -41,19 +41,26 @@ impl Plan {
         let output = ib.next_multiple_of(u64::from(limits.min_storage_buffer_offset_alignment));
         let kit_output = output / 4 + static_words;
         let mut end = kit_output + (banks * kit::WORDS) as u64;
+        let camera = mesh.stream_kit.as_ref().is_some_and(|k| k.camera);
+        let shade_words = if camera {
+            end - output / 4
+        } else {
+            static_words
+        };
         // Preserve the assembled triangles until the final visibility
         // export. A bounded second range holds only material draw indices.
-        let shading_delta = if mesh.page_report.nanite_groups
+        let shading_delta = if (mesh.page_report.nanite_groups
+            || (camera && mesh.clusters.is_empty()))
             && mesh.shared
-            && static_words > 0
-            && end + static_words <= u32::MAX as u64
-            && (end + static_words) * 4
+            && shade_words > 0
+            && end + shade_words <= u32::MAX as u64
+            && (end + shade_words) * 4
                 <= limits
                     .max_buffer_size
                     .min(limits.max_storage_buffer_binding_size)
         {
             let delta = end - output / 4;
-            end += static_words;
+            end += shade_words;
             Some(delta as u32)
         } else {
             None

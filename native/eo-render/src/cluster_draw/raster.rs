@@ -13,6 +13,8 @@ use crate::{
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub(crate) mod ownership;
+mod streamed;
+use streamed::Streamed;
 pub(super) mod shading;
 #[cfg(test)]
 mod shading_tests;
@@ -70,6 +72,7 @@ pub(crate) struct Raster {
     records: Buffer,
     material_words: Buffer,
     slots: Arc<[[u32; 4]]>,
+    streamed: Option<Streamed>,
     atomic64: bool,
     gpu: OnceLock<Pipelines>,
     frame: Mutex<Option<Frame>>,
@@ -161,6 +164,8 @@ impl Raster {
         ctx: &GpuContext,
         init: &RendererInit<'_>,
         clusters: &[Cluster],
+        cluster_capacity: usize,
+        camera: bool,
     ) -> Option<Self> {
         let d = &ctx.device;
         let limits = d.limits();
@@ -203,8 +208,14 @@ impl Raster {
                 slots.push([c.object_id, m, id as u32, block * 128]);
             }
         }
-        let bytes = (table.len() + slots.len() * 5) as u64 * 4;
-        if slots.is_empty()
+        // The mapping prefix covers the full bank address space, even
+        // when a bank has not been assigned or the view is diagnostic-only.
+        table.resize(cluster_capacity, u32::MAX);
+        let extra = if camera { streamed::MAX_SLOTS } else { 0 };
+        let capacity = slots.len() + extra;
+        let bytes = (table.len() + capacity * 5) as u64 * 4;
+        if capacity == 0
+            || capacity > visibility::MAX_VISIBLE_INDEX as usize + 1
             || bytes
                 > limits
                     .max_storage_buffer_binding_size
@@ -212,17 +223,30 @@ impl Raster {
         {
             return None;
         }
-        let words = material_table(&slots, |id| {
+        let mut words = material_table(&slots, |id| {
             let c = &clusters[id as usize];
             [
                 c.coarse_count / 3,
                 if c.children == 0 { c.fine_count / 3 } else { 0 },
             ]
         })?;
+        // Reserve all headers before the existing palette. Dynamic
+        // stream slots append their own full-width material IDs.
+        let palette = slots.len() * 4;
+        if camera {
+            for header in words[..palette].chunks_exact_mut(4) {
+                header[0] += (extra * 4) as u32;
+            }
+            let ids = words.split_off(palette);
+            words.resize(capacity * 4, 0);
+            words.extend(ids);
+        }
+        let streamed = camera.then(|| Streamed::new(&slots, words.len(), init));
+        words.resize(words.len() + extra, 0);
         let material_words = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Nanite material ranges and palette"),
             contents: bytemuck::cast_slice(&words),
-            usage: Usage::STORAGE,
+            usage: Usage::STORAGE | Usage::COPY_DST,
         });
         let first = table.len() as u64 * 4;
         table.resize(bytes as usize / 4, 0);
@@ -231,17 +255,23 @@ impl Raster {
             contents: bytemuck::cast_slice(&table),
             usage: Usage::STORAGE | Usage::INDIRECT | Usage::COPY_DST | Usage::COPY_SRC,
         });
-        let records = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let records = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Nanite visible slot owners"),
-            contents: bytemuck::cast_slice(&slots),
-            usage: Usage::VERTEX | Usage::STORAGE,
+            size: capacity as u64 * 16,
+            usage: Usage::VERTEX | Usage::STORAGE | Usage::COPY_DST,
+            mapped_at_creation: false,
         });
+        if !slots.is_empty() {
+            ctx.queue
+                .write_buffer(&records, 0, bytemuck::cast_slice(&slots));
+        }
         Some(Self {
             commands,
             first,
             records,
             material_words,
             slots: slots.into(),
+            streamed,
             atomic64: d.features().contains(ATOMIC64),
             gpu: OnceLock::new(),
             frame: Mutex::new(None),
@@ -502,7 +532,10 @@ impl Raster {
         {
             *frame = self.create_frame(d, gpu, size.0, size.1);
         }
-        let Some(f) = frame.as_ref() else { return };
+        let Some(f) = frame.as_mut() else { return };
+        if let Some(streamed) = &self.streamed {
+            f.view.slots = streamed.slots.lock().unwrap().clone();
+        }
         enc.clear_buffer(&f.view.pixels, 0, None);
         let depth = |store| wgpu::RenderPassDepthStencilAttachment {
             view: &f.depth,
@@ -527,7 +560,7 @@ impl Raster {
             pass.set_vertex_buffer(0, vb.slice(..));
             pass.set_vertex_buffer(1, self.records.slice(..));
             pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-            pass.multi_draw_indexed_indirect(&self.commands, self.first, self.slots.len() as u32);
+            pass.multi_draw_indexed_indirect(&self.commands, self.first, f.view.slots.len() as u32);
         }
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Nanite scene ID and depth export"),

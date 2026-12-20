@@ -44,6 +44,7 @@ pub(super) struct Capture {
     view: Option<VisibilityView>,
     material_bound: Option<bool>,
     owner_bytes: usize,
+    owner_objects: u32,
     source: Option<wgpu::Buffer>,
     vt: Value,
     buffer: wgpu::Buffer,
@@ -65,14 +66,17 @@ impl Capture {
                     && v.pixels.size() == PIXEL_BYTES
                     && v.pixels.usage().contains(wgpu::BufferUsages::COPY_SRC)
             });
-        let ownership = draw
-            .filter(|_| view.is_some())
-            .and_then(|c| c.coverage_ownership())
-            .filter(|b| {
-                (8..=MAX_OWNER_BYTES).contains(&b.size())
-                    && b.usage().contains(wgpu::BufferUsages::COPY_SRC)
-            });
-        let owner_bytes = ownership.map_or(0, wgpu::Buffer::size);
+        // The dynamic arena reserves spare suffix capacity. Only the
+        // current slots and the fixed scene prefix belong to this frame.
+        let ownership = draw.and_then(|c| {
+            let (b, scene) = c.coverage_ownership()?;
+            let used = 4 * (2 + u64::from(scene) + view.as_ref()?.slots.len() as u64 * 128);
+            ((8..=MAX_OWNER_BYTES).contains(&used)
+                && used <= b.size()
+                && b.usage().contains(wgpu::BufferUsages::COPY_SRC))
+                .then_some((b, scene, used))
+        });
+        let owner_bytes = ownership.map_or(0, |(_, _, used)| used);
         let mut vt = r.cc0.virtual_report();
         let source = r.cc0.active_vt().filter(|a| a.ready()).and_then(|a| {
             let (src, _) = r.cc0.table_buffers()?;
@@ -100,7 +104,7 @@ impl Capture {
         if let Some(v) = &view {
             enc.copy_buffer_to_buffer(&v.pixels, 0, &buffer, 0, PIXEL_BYTES);
         }
-        if let Some(b) = ownership {
+        if let Some((b, _, _)) = ownership {
             enc.copy_buffer_to_buffer(b, 0, &buffer, PIXEL_BYTES, owner_bytes);
         }
         if let Some(src) = &source {
@@ -110,6 +114,7 @@ impl Capture {
             view,
             material_bound,
             owner_bytes: owner_bytes as usize,
+            owner_objects: ownership.map_or(0, |(_, n, _)| n),
             source,
             vt,
             buffer,
@@ -166,7 +171,7 @@ impl Capture {
         });
         let ownership = self.view.as_ref().and_then(|v| {
             let bytes = raw.get(PIXEL_BYTES as usize..PIXEL_BYTES as usize + self.owner_bytes)?;
-            owners(bytes, &v.slots, geometry, &keys)
+            owners(bytes, &v.slots, self.owner_objects, geometry, &keys)
         });
         let complete = winners.as_ref().is_some_and(|v| v["rows"].is_array())
             && requests.is_some()
@@ -185,6 +190,7 @@ impl Capture {
 fn owners(
     data: &[u8],
     slots: &[[u32; 4]],
+    scene: u32,
     geometry: &Value,
     winners: &std::collections::BTreeSet<u32>,
 ) -> Option<Value> {
@@ -195,7 +201,7 @@ fn owners(
         ))
     };
     let header = [word(0)?, word(1)?];
-    let scene = slots.iter().map(|s| s[0]).max()?.checked_add(1)?;
+    if scene == 0 || slots.iter().any(|s| s[0] >= scene) { return None; }
     let prefix = data.get(8..8 + 4 * scene as usize)?;
     if geometry["coverage"]["overflow"] != false
         || geometry["counter_above_bound"] != 0
@@ -354,19 +360,19 @@ fn decode(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::virtual_texture::BYTES;
     #[test]
     fn ownership_uses_only_current_routes_and_issued_face_counts() {
         let slots = [[2, 9, 0, 0], [0, 42, 1, 0]];
         let winners = [256, 513].into_iter().collect();
         let g = json!({"coverage":{"columns":["object_id","index_count"],"overflow":false},
             "counter_above_bound":0,"lanes":[{"nonempty_after_counter":0,"coverage_rows":[[0,3],[2,9]]}]});
-    use crate::virtual_texture::BYTES;
         let mut data = vec![0u32; 5 + 2 * 128];
         data[..5].copy_from_slice(&[3, 1920, 5, 0, 0]);
         data[5] = 513;
         data[6] = u32::MAX; // stale face beyond object 0's current count
         data[133] = 256; // a hit with no active object 2 route
-        let read = |data: &[u32]| owners(bytemuck::cast_slice(data), &slots, &g, &winners);
+        let read = |data: &[u32]| owners(bytemuck::cast_slice(data), &slots, 3, &g, &winners);
         let v = read(&data).unwrap();
         assert_eq!(v["routes"], json!([[0, 5, 1]]));
         assert_eq!(v["issued_face_keys"], json!([513]));
@@ -384,10 +390,10 @@ mod tests {
         assert_eq!(read(&data).unwrap()["state"], "bypass");
         let mut bad = g.clone();
         bad["coverage"]["overflow"] = json!(true);
-        assert!(owners(bytemuck::cast_slice(&data), &slots, &bad, &winners).is_none());
+        assert!(owners(bytemuck::cast_slice(&data), &slots, 3, &bad, &winners).is_none());
         bad = g.clone();
         bad["counter_above_bound"] = json!(1);
-        assert!(owners(bytemuck::cast_slice(&data), &slots, &bad, &winners).is_none());
+        assert!(owners(bytemuck::cast_slice(&data), &slots, 3, &bad, &winners).is_none());
         assert!(read(&data[..1]).is_none());
     }
     #[test]

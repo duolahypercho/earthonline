@@ -82,6 +82,7 @@ fn fixture(d: &wgpu::Device, atomic64: bool) -> (Raster, Buffer, Buffer) {
         first,
         records: buffer(bytemuck::cast_slice(&SLOTS), Usage::VERTEX | Usage::STORAGE),
         material_words: buffer(bytemuck::cast_slice(&words), Usage::STORAGE),
+        streamed: None,
         slots: Arc::from(SLOTS),
         atomic64,
         gpu: OnceLock::new(),

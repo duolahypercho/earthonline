@@ -25,7 +25,12 @@ impl Cluster {
     }
 }
 
-pub(super) fn build_groups(parts: &[Part<'_>], kit: bool, out: &mut Cooked) -> Result<()> {
+pub(super) fn build_groups(
+    parts: &[Part<'_>],
+    kit: bool,
+    palette: bool,
+    out: &mut Cooked,
+) -> Result<()> {
     // Children come first. Build in a scratch index arena, then keep only
     // the roots pinned. A failed merge leaves all its input nodes intact.
     let mut arena = std::mem::take(&mut out.coarse_indices);
@@ -33,17 +38,37 @@ pub(super) fn build_groups(parts: &[Part<'_>], kit: bool, out: &mut Cooked) -> R
     let mut start = 0;
     for part in parts {
         let end = start + out.clusters[start..leaves].partition_point(|c| c.object_id == part.id);
-        for block in (start..end).step_by(2 * FANOUT) {
-            let mut parents = Vec::with_capacity(2);
-            for first in (block..end.min(block + 2 * FANOUT)).step_by(FANOUT) {
-                let ids: Vec<_> = (first..end.min(first + FANOUT)).collect();
-                if let Some(i) = merge(part, kit, &ids, &mut arena, out, None)? {
-                    parents.push(i);
+        // A parent may only replace children of the same palette entry.
+        // Kit reductions may synthesize a hard-edge corner, so inspect
+        // both the input and appended corner arenas.
+        let mut run = start;
+        while run < end {
+            let mut stop = end;
+            if palette {
+                let key = |i: usize| {
+                    let vertex = arena[out.clusters[i].coarse_first as usize] as usize;
+                    part.vertices
+                        .get(vertex)
+                        .unwrap_or_else(|| &out.extra_vertices[vertex - part.vertices.len()])
+                        .color
+                        >> 24
+                };
+                let first = key(run);
+                stop = (run + 1..end).find(|&i| key(i) != first).unwrap_or(end);
+            }
+            for block in (run..stop).step_by(2 * FANOUT) {
+                let mut parents = Vec::with_capacity(2);
+                for first in (block..stop.min(block + 2 * FANOUT)).step_by(FANOUT) {
+                    let ids: Vec<_> = (first..stop.min(first + FANOUT)).collect();
+                    if let Some(i) = merge(part, kit, &ids, &mut arena, out, None)? {
+                        parents.push(i);
+                    }
+                }
+                if parents.len() == 2 {
+                    merge(part, kit, &parents, &mut arena, out, None)?;
                 }
             }
-            if parents.len() == 2 {
-                merge(part, kit, &parents, &mut arena, out, None)?;
-            }
+            run = stop;
         }
         start = end;
     }

@@ -357,6 +357,7 @@ mod tests {
         let objects = [o];
         let parts = select(&v, &i[3..], &objects, &[0]);
         let config = KitConfig {
+            camera: false,
             cache_dir: None,
             storage: Storage::Shared,
         };

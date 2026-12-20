@@ -26,7 +26,6 @@ pub(in crate::cluster_draw) struct Shading {
     material_words: Buffer,
     info: [u32; 3],
     refs: [Buffer; 7],
-    slots: u32,
 }
 
 impl Shading {
@@ -43,7 +42,7 @@ impl Shading {
         delta: u32,
         count_word: u32,
     ) -> Option<Self> {
-        let n = raster.slots.len() as u32;
+        let n = (raster.records.size() / 16) as u32;
         if n > d.limits().max_compute_workgroups_per_dimension
             || camera.size() > d.limits().max_storage_buffer_binding_size
         {
@@ -52,7 +51,11 @@ impl Shading {
         // Reserve a contiguous face-ID range per object. The GPU writes
         // each ID at the same rank as its emitted triangle, irrespective
         // of the execution order of workgroups.
-        let count = raster.slots.iter().map(|s| s[0]).max()?.checked_add(1)?;
+        let count = if raster.streamed.is_some() {
+            u32::try_from(objects.len()).ok()?
+        } else {
+            raster.slots.iter().map(|s| s[0]).max()?.checked_add(1)?
+        };
         let mut words = count.checked_add(2)?;
         let mut ranges = BTreeMap::<u32, u32>::new();
         for slot in raster.slots.iter() {
@@ -63,9 +66,10 @@ impl Shading {
             words = words.checked_add(*size)?;
             *size = first;
         }
+        words = words.checked_add((n - raster.slots.len() as u32).checked_mul(128)?)?;
         let ownership = Ownership::new(d, count, words)?;
         let mut seen = HashSet::new();
-        let groups = raster
+        let mut groups = raster
             .slots
             .iter()
             .map(|s| {
@@ -85,10 +89,11 @@ impl Shading {
                 ]
             })
             .collect::<Vec<_>>();
+        groups.resize(n as usize, [0; 4]);
         let eligible = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Nanite eligible object slots"),
             contents: bytemuck::cast_slice(&groups),
-            usage: Usage::STORAGE,
+            usage: Usage::STORAGE | Usage::COPY_DST,
         });
         let masks = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Nanite triangle coverage"),
@@ -120,7 +125,6 @@ impl Shading {
             masks,
             material_words: raster.material_words.clone(),
             info: [(raster.first / 4) as u32, delta, count_word],
-            slots: n,
             refs: [
                 raster.commands.clone(),
                 routes.clone(),
@@ -135,6 +139,12 @@ impl Shading {
 
     pub(in crate::cluster_draw) fn bytes(&self) -> u64 {
         self.masks.size() + self.refs[2].size() + self.ownership.data.size()
+    }
+
+    pub(super) fn publish(&self, queue: &wgpu::Queue, groups: &[[u32; 4]]) {
+        if !groups.is_empty() {
+            queue.write_buffer(&self.refs[2], 0, bytemuck::cast_slice(groups));
+        }
     }
 
     fn bindings(&self, d: &wgpu::Device, view: &VisibilityView, bounds: [u32; 16]) -> Bindings {
@@ -204,6 +214,7 @@ impl Shading {
         view: &VisibilityView,
         bounds: [u32; 16],
     ) {
+        let active = view.slots.len() as u32;
         let mut cached = self.bindings.lock().unwrap();
         if cached
             .as_ref()
@@ -226,8 +237,8 @@ impl Shading {
                 view.width.div_ceil(8),
                 view.height.div_ceil(8),
             ),
-            (&self.start, start, self.slots.div_ceil(64), 1),
-            (&self.emit, emit, self.slots, 1),
+            (&self.start, start, active.div_ceil(64), 1),
+            (&self.emit, emit, active, 1),
         ] {
             pass.set_pipeline(pipe);
             pass.set_bind_group(0, bg, &[]);

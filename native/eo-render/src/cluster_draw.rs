@@ -400,9 +400,13 @@ impl ClusterDraw {
         let prepared = traversal::Prepared::new(&mut cooked, &d.limits(),
             banks * kit::WORDS + slot_count * PAGE_INDICES);
         let packed = prepared.streaming.is_some();
-        let raster = scene.filter(|s| prepared.hierarchy.is_some() && (s.debug_ids || arena.as_ref().and_then(arena::Arena::shading).is_some()))
-            .and_then(|init| raster::Raster::new(ctx, init, &cooked.clusters));
-        let counter_words = if packed { traversal::FEEDBACK } else { 0 };
+        let shade = arena.as_ref().and_then(arena::Arena::shading).is_some();
+        let camera = shade && cooked.stream_kit.as_ref().is_some_and(|k| k.camera);
+        let raster = scene.filter(|s| (prepared.hierarchy.is_some() || camera && static_clusters == 0)
+                && (s.debug_ids || shade))
+            .and_then(|init| raster::Raster::new(ctx, init, &cooked.clusters,
+                cluster_count as usize, camera));
+        let counter_words = if packed || raster.is_some() { traversal::FEEDBACK } else { 0 };
         let static_indices = cooked.coarse_indices.len();
         ensure!(
             cluster_count > 0 && (static_indices != 0 || banks != 0),
@@ -560,6 +564,9 @@ impl ClusterDraw {
             raster::shading::Shading::new(d, r, scene?.objects, &routes, &commands, ib,
                 &feedback, city_counts, delta, (HEADER_WORDS + page_count) as u32)
         });
+        if let Some(config) = &mut cooked.stream_kit {
+            config.camera &= shading.is_some();
+        }
         let raster = raster.filter(|_| shading.is_some() || scene.is_some_and(|s| s.debug_ids));
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cluster selection"),
@@ -694,7 +701,7 @@ impl ClusterDraw {
             stats,
             reads,
             snapshot: Vec::new(),
-            kit: kit::Roster::default(),
+            kit: kit::Roster::new(&cooked.object_ids),
             samples,
             pages: cooked.pages,
             vertices,
@@ -974,8 +981,9 @@ impl ClusterDraw {
 
     /// Existing material header, per-object offsets and face keys. The
     /// diagnostic must copy these before a subsequent cull reuses them.
-    pub(crate) fn coverage_ownership(&self) -> Option<&Buffer> {
-        self.shading.as_ref().map(|s| &s.ownership.data)
+    pub(crate) fn coverage_ownership(&self) -> Option<(&Buffer, u32)> {
+        let owner = &self.shading.as_ref()?.ownership;
+        Some((&owner.data, owner.object_count))
     }
 
     /// Consume visibility before the matching camera draw. A failed or
@@ -1521,6 +1529,7 @@ mod tests {
             &ctx,
             Cooked {
                 stream_kit: Some(KitConfig {
+                    camera: false,
                     cache_dir: None,
                     storage: crate::cluster_geometry::Storage::Indices,
                 }),
@@ -1549,6 +1558,8 @@ mod tests {
                 1,
                 1,
                 vec![kit::Candidate {
+                    kind: crate::scene::ObjectKind::Kit,
+                    materials: Vec::new(),
                     object: 0,
                     vertex_start: 0,
                     vertex_count: 6,

@@ -68,6 +68,8 @@ pub enum Storage {
 pub struct KitConfig {
     pub cache_dir: Option<std::path::PathBuf>,
     pub storage: Storage,
+    /// Split streamed opaque leaves at palette boundaries for the visibility pass.
+    pub camera: bool,
 }
 
 #[derive(Default, Debug)]
@@ -729,11 +731,22 @@ pub fn unpack_cluster_cone(c: &Cluster) -> Option<([f32; 3], f32, f32)> {
     Some((axis, cutoff, radius))
 }
 
-fn build(parts: &[Part<'_>], kit: bool, mut source: Option<&mut Vec<u32>>) -> Result<Cooked> {
+fn build(parts: &[Part<'_>], kit: bool, palette: bool, mut source: Option<&mut Vec<u32>>) -> Result<Cooked> {
     let mut out = Cooked::default();
     let mut fine = Vec::with_capacity(3 * CLUSTER_TRIANGLES);
     for p in parts {
-        for block in partition(p).chunks(CLUSTER_TRIANGLES) {
+        let mut ordered = partition(p);
+        // Keep the spatial sort inside each material. The source offsets
+        // remain relative to the original (unmodified) object.
+        let material = |&(_, first): &(u32, usize)| {
+            if palette { p.vertex(p.indices[first]).color >> 24 } else { 0 }
+        };
+        if palette {
+            ordered.sort_by_key(material);
+        }
+        for block in ordered.chunk_by(|a, b| material(a) == material(b))
+            .flat_map(|run| run.chunks(CLUSTER_TRIANGLES))
+        {
             fine.clear();
             let mut min = [f32::INFINITY; 3];
             let mut max = [f32::NEG_INFINITY; 3];
@@ -821,7 +834,7 @@ pub fn cook(
     objects: &[GpuObject],
     object_ids: &[u32],
 ) -> Result<Cooked> {
-    build(&select(vertices, indices, objects, object_ids), false, None)
+    build(&select(vertices, indices, objects, object_ids), false, false, None)
 }
 
 fn key(parts: &[Part<'_>]) -> [u8; 32] {
@@ -1015,6 +1028,7 @@ enum CookTarget<'a> {
         nanite_groups: bool,
     },
     Kit,
+    KitPalette,
 }
 
 /// Optional per-batch content cache. An unreadable, incomplete or stale file
@@ -1177,7 +1191,7 @@ pub(crate) fn cook_kit_cached(
         &[object],
         &[0],
         config.cache_dir.as_deref(),
-        CookTarget::Kit,
+        if config.camera { CookTarget::KitPalette } else { CookTarget::Kit },
         config.storage,
     )
 }
@@ -1193,7 +1207,8 @@ fn cook_cached_inner(
 ) -> Result<Cooked> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SERIAL: AtomicU64 = AtomicU64::new(0);
-    let kit = target == CookTarget::Kit;
+    let palette = target == CookTarget::KitPalette;
+    let kit = palette || target == CookTarget::Kit;
     let mut parts = select(vertices, indices, objects, object_ids);
     let (nanite, nanite_groups) = if let CookTarget::Shared {
         uv0_objects,
@@ -1214,13 +1229,14 @@ fn cook_cached_inner(
         let mut out = build(
             &parts,
             kit,
+            palette,
             (storage == Storage::Shared).then_some(&mut offsets),
         )?;
         if storage != Storage::Indices {
             if nanite_groups {
                 hierarchy::build_nanite_groups(&parts, &mut out)?;
             } else {
-                hierarchy::build_groups(&parts, kit, &mut out)?;
+                hierarchy::build_groups(&parts, kit, palette, &mut out)?;
             }
             if storage == Storage::Shared {
                 shared::pack(&mut out, &offsets)?;
@@ -1266,6 +1282,7 @@ fn cook_cached_inner(
     if kit {
         let mut h = Sha256::new();
         h.update(b"kit-local");
+        if palette { h.update(b"palette-clusters"); }
         h.update((vertices.len() as u64).to_le_bytes());
         h.update(key);
         key = h.finalize().into();

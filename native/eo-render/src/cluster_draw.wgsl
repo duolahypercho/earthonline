@@ -51,7 +51,7 @@ fn select_one(id: u32, share_source: bool) -> vec4u {
     let route = routes[c.object_id];
     if (route < 2u) { return vec4u(0u); }
     let source_count = select(max(c.fine_count, c.coarse_count), c.source_or_cone, c.children != 0u);
-    if (id >= projection.sample_info.z && c.parent == 0u) {
+    if (id >= projection.sample_info.z && c.parent == 0u && (objects[c.object_id].kind & 255u) == 5u) {
         // Full camera draw cost of this visible parent, before submesh culling.
         atomicAdd(&feedback[24], source_count / 3u);
     }
@@ -144,7 +144,7 @@ fn select_one(id: u32, share_source: bool) -> vec4u {
     }
     if (c.children != 0u) { atomicAdd(&feedback[25], 1u); }
     atomicAdd(&feedback[27], source_count / 3u);
-    if (id >= projection.sample_info.z) {
+    if (id >= projection.sample_info.z && (obj.kind & 255u) == 5u) {
         atomicAdd(&feedback[20], 1u);
         if (selection == 2u) { atomicAdd(&feedback[21], 1u); }
         atomicAdd(&feedback[22], count / 3u);
