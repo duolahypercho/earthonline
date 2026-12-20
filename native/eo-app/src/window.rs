@@ -243,7 +243,7 @@ impl App {
         // Streamed models and kit packs: nearest to the camera first, at most
         // the upload budget per frame.
         g.models.set_camera(self.cam.eye);
-        if let Err(e) = g.models.pump(&g.ctx, &g.renderer, &self.world, self.cam.eye) {
+        if let Err(e) = g.models.pump(&g.ctx, &g.renderer, &self.world, &self.cam) {
             eprintln!("model streaming: {e:#}");
         }
         eo_render::hitch::timed(eo_render::hitch::Phase::PropsPump, || {

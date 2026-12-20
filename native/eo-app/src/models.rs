@@ -2127,9 +2127,23 @@ impl ModelRuntime {
     /// One frame of streaming: queue what arrived (kit maps first; models and
     /// kit packs only once the maps are on the GPU, so nothing draws
     /// untextured), then write at most the budget.
-    pub fn pump(&mut self, ctx: &GpuContext, renderer: &Renderer, world: &World, cam: Vec3) -> Result<PumpFrame> {
+    pub fn pump(&mut self, ctx: &GpuContext, renderer: &Renderer, world: &World, view: &eo_render::camera::Camera) -> Result<PumpFrame> {
+        self.pump_frame(ctx, renderer, world, view.eye, Some(view))
+    }
+
+    /// Settle or flush packs at an auxiliary position without submitting
+    /// visibility feedback from a different camera.
+    pub fn pump_at(&mut self, ctx: &GpuContext, renderer: &Renderer, world: &World, eye: Vec3) -> Result<PumpFrame> {
+        self.pump_frame(ctx, renderer, world, eye, None)
+    }
+
+    fn pump_frame(&mut self, ctx: &GpuContext, renderer: &Renderer, world: &World, cam: Vec3,
+        view: Option<&eo_render::camera::Camera>,
+    ) -> Result<PumpFrame> {
         let t = Instant::now();
-        if let Some(draw) = &renderer.cluster_draw { draw.discover_city(&world.scene.objects, world.landmarks.as_deref(), cam); }
+        if let (Some(draw), Some(view)) = (&renderer.cluster_draw, view) {
+            draw.discover_city(&world.scene.objects, world.landmarks.as_deref(), view);
+        }
         // the load's street tiles held until streaming first settles (startup.rs `hold_street_tiles`).
         if crate::startup::street_tiles_held() {
             crate::startup::release_street_tiles(self.settled());

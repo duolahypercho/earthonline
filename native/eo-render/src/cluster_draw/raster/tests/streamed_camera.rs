@@ -492,7 +492,7 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
             pass.discover_city(
                 &rows,
                 landmark_registered.get().then_some(&landmarks),
-                cam.eye,
+                &cam,
             );
         }
         pass.update(q, &cam, HEIGHT);

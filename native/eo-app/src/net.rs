@@ -1906,7 +1906,7 @@ fn settle(g: &mut Offscreen, world: &World, props: &mut crate::props::PropsRunti
     let t = Instant::now();
     g.models.set_camera(cam.eye);
     loop {
-        g.models.pump(&g.ctx, &g.renderer, world, cam.eye)?;
+        g.models.pump(&g.ctx, &g.renderer, world, &cam)?;
         props.pump(&g.ctx, &g.renderer, &mut g.models.uploads, cam.eye, None, 0.0);
         agents.pump(&g.ctx, &g.renderer, [cam.eye.x as f64, cam.eye.z as f64, 0.0], 0.0);
         g.renderer.update(&g.ctx.queue, cam);
@@ -2033,7 +2033,7 @@ fn bench(args: &Args, o: &NetOpts, process_start: Instant) -> Result<()> {
         s.net_ms += tp0.elapsed().as_secs_f64() * 1e3;
         let n = s.net_ms;
         g.models.set_camera(cam.eye);
-        g.models.pump(&g.ctx, &g.renderer, &world, cam.eye)?;
+        g.models.pump(&g.ctx, &g.renderer, &world, &cam)?;
         let tp = Instant::now();
         props.pump(&g.ctx, &g.renderer, &mut g.models.uploads, cam.eye, Some(s.sim_time), dt);
         if props.on {
@@ -2243,7 +2243,7 @@ fn capture(args: &Args, o: &NetOpts, process_start: Instant) -> Result<()> {
             s.poll();
             s.draw(&mut agents, Some(tick), 0.0, true, DVec3::ZERO);
             g.models.set_camera(cam.eye);
-            g.models.pump(&g.ctx, &g.renderer, &world, cam.eye)?;
+            g.models.pump(&g.ctx, &g.renderer, &world, &cam)?;
             props.pump(&g.ctx, &g.renderer, &mut g.models.uploads, cam.eye, Some(s.sim_time), 0.0);
             if props.on {
                 agents.parked = props.parked_agents(agents.lib.as_deref(), cam.eye).to_vec();
@@ -2515,7 +2515,7 @@ mod window {
             let plain = g.config.format.remove_srgb_suffix();
             let (ui_view, ui_format) = if g.config.view_formats.contains(&plain) { (surf.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(plain), ..Default::default() }), plain) } else { (surf.texture.create_view(&Default::default()), g.config.format) };
             g.models.set_camera(cam.eye);
-            if let Err(e) = g.models.pump(&g.ctx, &g.renderer, &self.world, cam.eye) {
+            if let Err(e) = g.models.pump(&g.ctx, &g.renderer, &self.world, &cam) {
                 eprintln!("model streaming: {e:#}");
             }
             g.props.pump(&g.ctx, &g.renderer, &mut g.models.uploads, cam.eye, Some(s.sim_time), dt);
@@ -3247,7 +3247,7 @@ mod net_shots {
 
     fn draw_frame(g: &mut Offscreen, world: &World, props: &mut crate::props::PropsRuntime, agents: &mut AgentRuntime, cam: &Camera, dt: f64) -> Result<()> {
         g.models.set_camera(cam.eye);
-        g.models.pump(&g.ctx, &g.renderer, world, cam.eye)?;
+        g.models.pump(&g.ctx, &g.renderer, world, &cam)?;
         props.pump(&g.ctx, &g.renderer, &mut g.models.uploads, cam.eye, None, dt);
         if props.on {
             agents.parked = props.parked_agents(agents.lib.as_deref(), cam.eye).to_vec();

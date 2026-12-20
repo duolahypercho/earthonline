@@ -1200,7 +1200,7 @@ impl Io<'_> {
         let mut pumps = 0;
         let mut flushed = packs_flushed(&self.pack_state(), self.packs_idle());
         while !flushed && pumps < LOCK_FLUSH_PUMPS_MAX {
-            let _ = self.models.pump(self.ctx, self.renderer, self.world, away)?;
+            let _ = self.models.pump_at(self.ctx, self.renderer, self.world, away)?;
             std::thread::sleep(std::time::Duration::from_millis(1));
             pumps += 1;
             flushed = packs_flushed(&self.pack_state(), self.packs_idle());
@@ -1365,7 +1365,7 @@ impl Io<'_> {
                     // drawn. Keep consuming its completed culls in play
                     // order while the packs remain fixed for convergence.
                     if let Some(cluster) = clusters.filter(|_| self.renderer.planet_scene().is_none()) {
-                        cluster.discover_city(&self.world.scene.objects, self.world.landmarks.as_deref(), cam.eye);
+                        cluster.discover_city(&self.world.scene.objects, self.world.landmarks.as_deref(), &cam);
                     }
                     let candidate = shot_candidate(frames + 1, fixed);
                     if candidate {

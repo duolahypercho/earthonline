@@ -496,7 +496,7 @@ pub(super) fn run(
             let t = Instant::now();
             while !p.settled() && t.elapsed().as_secs_f64() < 600.0 {
                 p.pump(ctx, renderer, &mut models.uploads, first.eye, None, 0.0);
-                models.pump(ctx, renderer, world, first.eye)?;
+                models.pump(ctx, renderer, world, &first)?;
                 ctx.queue.submit([]);
                 std::thread::sleep(std::time::Duration::from_millis(2));
             }
@@ -657,7 +657,7 @@ pub(super) fn run(
         }));
         if let Some((ctx, renderer, color, tv, targets, models)) = gpu_state.as_mut() {
             models.set_camera(cam.eye);
-            models.pump(ctx, renderer, world, cam.eye)?;
+            models.pump(ctx, renderer, world, &cam)?;
             if let (Some(p), Some(rt)) = (props_rt.as_mut(), agents_rt.as_mut()) {
                 p.pump(ctx, renderer, &mut models.uploads, cam.eye, Some(rt.sim_time), dt);
                 p.set_occupied_stalls(rt.occupied_stalls());

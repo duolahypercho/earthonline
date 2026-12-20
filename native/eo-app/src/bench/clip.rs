@@ -511,7 +511,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         }
         io.renderer.observe_view(&cam, Some(view_t0 + i as f64 / 60.0));
         io.models.set_camera(cam.eye);
-        let pf = io.models.pump(io.ctx, io.renderer, io.world, cam.eye)?;
+        let pf = io.models.pump(io.ctx, io.renderer, io.world, &cam)?;
         if io.props.on {
             io.props.pump(io.ctx, io.renderer, &mut io.models.uploads, cam.eye, Some(io.agents.sim_time), 1.0 / 60.0);
             io.agents.parked = io.props.parked_agents(io.agents.lib.as_deref(), cam.eye).to_vec();

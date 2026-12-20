@@ -1611,7 +1611,7 @@ fn settle(ctx: &GpuContext, renderer: &Renderer, world: &World, models: &mut Mod
     let t = Instant::now();
     models.set_camera(cam.eye);
     loop {
-        models.pump(ctx, renderer, world, cam.eye)?;
+        models.pump(ctx, renderer, world, &cam)?;
         renderer.update(&ctx.queue, cam);
         ctx.queue.submit([]);
         let _ = ctx.device.poll(wgpu::PollType::Poll);
@@ -1654,7 +1654,7 @@ impl Street {
         let t = Instant::now();
         while !self.props.settled() && t.elapsed().as_secs_f64() < timeout_s {
             self.props.pump(ctx, &self.renderer, &mut self.models.uploads, eye, None, 0.0);
-            self.models.pump(ctx, &self.renderer, &self.world, eye)?;
+            self.models.pump_at(ctx, &self.renderer, &self.world, eye)?;
             ctx.queue.submit([]);
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
@@ -2705,7 +2705,7 @@ mod window {
             if let Some(rcam) = render_cam {
                 eye_for_perf = rcam.eye;
                 g.models.set_camera(rcam.eye);
-                let _ = g.models.pump(&g.ctx, &g.renderer, &self.world, rcam.eye);
+                let _ = g.models.pump(&g.ctx, &g.renderer, &self.world, &rcam);
                 eo_render::hitch::timed(eo_render::hitch::Phase::PropsPump, || {
                     g.props.pump(&g.ctx, &g.renderer, &mut g.models.uploads, rcam.eye, None, dt as f64);
                 });

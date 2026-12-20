@@ -806,7 +806,7 @@ fn settle_p_mode(ctx: &GpuContext, renderer: &Renderer, world: &World, models: &
         let vis_writes = renderer.vis_writes();
         renderer.observe_view(cam, Some(view_bench::advance((now - last).as_secs_f64())));
         last = now;
-        let pumped = models.pump(ctx, renderer, world, cam.eye)?;
+        let pumped = models.pump(ctx, renderer, world, &cam)?;
         if let Some(p) = props.as_deref_mut() {
             p.pump(ctx, renderer, &mut models.uploads, cam.eye, None, 0.0); // props
             if !p.on && let Some(error) = p.errors.first() {
@@ -1496,7 +1496,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
             // Streaming on the render thread: queue arrivals, write <= the upload budget.
             let mut pf = if streams {
                 models.set_camera(cam.eye);
-                models.pump(&ctx, &renderer, &world, cam.eye)?
+                models.pump(&ctx, &renderer, &world, &cam)?
             } else {
                 Default::default()
             };

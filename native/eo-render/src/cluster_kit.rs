@@ -321,6 +321,13 @@ impl Roster {
         }
     }
 
+    fn view(&mut self, cam: &Camera) {
+        self.eye = cam.eye;
+        self.planes = crate::camera::frustum_planes(
+            Camera { jitter: [0.; 2], ..*cam }.view_proj(),
+        );
+    }
+
     fn offer(&mut self, id: u32, owner: u32, c: Candidate) {
         if self.pinned.contains(&id) {
             return;
@@ -658,15 +665,7 @@ impl ClusterDraw {
 
     pub(super) fn advance_kit(&self, queue: &wgpu::Queue, cam: &Camera) {
         let mut s = self.stream.lock().unwrap();
-        s.kit.eye = cam.eye;
-        // Subpixel temporal jitter must never churn the roster.
-        s.kit.planes = crate::camera::frustum_planes(
-            Camera {
-                jitter: [0.; 2],
-                ..*cam
-            }
-            .view_proj(),
-        );
+        s.kit.view(cam);
         s.kit.rediscover();
         if let Some((bank, id)) = s.kit.next() {
             self.admit(queue, &mut s, bank, id);

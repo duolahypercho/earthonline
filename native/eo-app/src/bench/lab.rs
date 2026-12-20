@@ -1161,7 +1161,7 @@ fn time_path(io: &mut Io, seg: &Segment, job: &Job) -> Result<PathRun> {
         io.renderer.observe_view(&cam, Some(path_t0 + i as f64 * FRAME_PERIOD_S));
         if seg.streams {
             io.models.set_camera(cam.eye);
-            io.models.pump(ctx, io.renderer, io.world, cam.eye)?;
+            io.models.pump(ctx, io.renderer, io.world, &cam)?;
         }
         if io.props.on {
             io.props.pump(ctx, io.renderer, &mut io.models.uploads, cam.eye, Some(io.agents.sim_time), 0.0);

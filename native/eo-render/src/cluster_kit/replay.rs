@@ -543,7 +543,7 @@ impl ClusterDraw {
         &self,
         objects: &[GpuObject],
         landmarks: Option<&crate::landmarks::LandmarkStatic>,
-        eye: Vec3,
+        cam: &Camera,
     ) {
         let Some(dynamic) = self.raster.as_ref().and_then(|r| r.dynamic()) else {
             return;
@@ -556,8 +556,10 @@ impl ClusterDraw {
         // fits this device's colour and shading copies of the actual bank.
         let limit = self.arena.as_ref().map_or(WORDS, |a| a.kit_stride() as usize);
         let r = &mut s.kit;
-        r.eye = eye;
         if r.catalog.recent.is_empty() { return; }
+        // Delayed visibility bits can describe an earlier direction. The
+        // single static offer must still be in the current unjittered view.
+        r.view(cam);
         let choices = r.choices();
         let nearest = r
             .catalog
@@ -579,7 +581,8 @@ impl ClusterDraw {
                 if !lo.is_finite() || !hi.is_finite() || !lo.cmple(hi).all() {
                     return None;
                 }
-                let d = eye.distance_squared(eye.clamp(lo, hi));
+                if !crate::camera::aabb_visible(&r.planes, lo, hi) { return None; }
+                let d = r.eye.distance_squared(r.eye.clamp(lo, hi));
                 let k = bank_class(kind);
                 choices.destination(k, (false, (1. + d).to_bits()))?;
                 Some((choices.visible[k] != 0, d.to_bits(), id, kind))

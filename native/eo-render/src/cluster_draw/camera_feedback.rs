@@ -341,7 +341,7 @@ fn nanite_camera_gpu_cull_turns_and_rejects_stale_feedback() {
             ..CullParams::zeroed()
         };
         q.write_buffer(&params, 0, bytemuck::bytes_of(&p));
-        draw.discover_city(&city, Some(&landmarks), cam.eye);
+        draw.discover_city(&city, Some(&landmarks), &cam);
         draw.update(q, &cam, 100);
         let mut enc = d.create_command_encoder(&Default::default());
         draw.clear(&mut enc);

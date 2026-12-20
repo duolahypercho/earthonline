@@ -2863,7 +2863,7 @@ fn settle(g: &Gpu, world: &World, models: &mut ModelRuntime, cam: &Camera, timeo
     let t = Instant::now();
     models.set_camera(cam.eye);
     loop {
-        models.pump(g.ctx, g.renderer, world, cam.eye)?;
+        models.pump(g.ctx, g.renderer, world, &cam)?;
         g.renderer.update(&g.ctx.queue, cam);
         g.ctx.queue.submit([]);
         let _ = g.ctx.device.poll(wgpu::PollType::Poll);
@@ -3241,7 +3241,7 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
                 let t = Instant::now();
                 while !p.settled() && t.elapsed().as_secs_f64() < 600.0 {
                     p.pump(ctx, renderer, &mut models.uploads, first.eye, None, 0.0);
-                    models.pump(ctx, renderer, &world, first.eye)?;
+                    models.pump(ctx, renderer, &world, &first)?;
                     ctx.queue.submit([]);
                     std::thread::sleep(std::time::Duration::from_millis(2));
                 }
@@ -3854,7 +3854,7 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
                     d.upload(kit, renderer, &ctx.queue);
                 }
                 models.set_camera(cam.eye);
-                models.pump(ctx, renderer, &world, cam.eye)?;
+                models.pump(ctx, renderer, &world, &cam)?;
                 if let Some(hi) = house_interact.as_mut() {
                     hi.step(dt, &mut player, false, kit_doors.as_ref(), &mut cw);
                     visual.house_action = hi.player_action_pose();
@@ -5828,7 +5828,7 @@ mod window {
             let editor_panel: Option<eo_ui::photo::PhotoPanel> = None;
             let tv = frame_texture.create_view(&Default::default());
             g.models.set_camera(cam.eye);
-            if let Err(e) = g.models.pump(&g.ctx, &g.renderer, &self.world, cam.eye) {
+            if let Err(e) = g.models.pump(&g.ctx, &g.renderer, &self.world, &cam) {
                 eprintln!("model streaming: {e:#}");
             }
             self.last_cam_ray = Some((cam.eye.as_dvec3(), cam.forward().as_dvec3()));
