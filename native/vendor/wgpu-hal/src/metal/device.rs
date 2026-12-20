@@ -356,9 +356,23 @@ impl super::Device {
                 // Report the declaration and Naga usage, never shader or asset data.
                 let label = pipeline_label.unwrap_or_default();
                 if stage.entry_point == "fs_rtg"
-                    && (label.starts_with("draw-opaque-rt-") || label.starts_with("vt-control-"))
-                    && matches!(std::env::var("EO_LAB_CITY_PROBE").as_deref(), Ok("vt" | "vt-null"))
+                    && (label.starts_with("draw-opaque-rt-") || label.starts_with("vt-control-") || label.starts_with("vt-feedback-"))
+                    && matches!(std::env::var("EO_LAB_CITY_PROBE").as_deref(), Ok("vt" | "vt-null" | "vt-split"))
                 {
+                    if std::env::var("EO_LAB_CITY_PROBE").as_deref() == Ok("vt-split") {
+                        // Audit the actual fragment MSL without dumping proprietary inputs.
+                        // This is a source-level census, not the backend's machine code.
+                        eprintln!(
+                            "[VT_SPLIT_MSL] label={label} lighting={} lookup={} filter={} ownership={} ddx={} ddy={} discard={} bytes={} void={}",
+                            source.matches("look_light(").count(),
+                            source.matches("vt_lookup(").count(),
+                            source.matches("vt_filter(").count(),
+                            source.matches("nanite_owns_fragment(").count(),
+                            source.matches("dfdx(").count(),source.matches("dfdy(").count(),
+                            source.matches("discard_fragment(").count(),source.len(),
+                            module.entry_points[ep_index].function.result.is_none(),
+                        );
+                    }
                     let mut found = false;
                     for (h, var) in module.global_variables.iter() {
                         if var.name.as_deref() != Some("vt_materials")

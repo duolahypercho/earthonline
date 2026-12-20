@@ -43,10 +43,12 @@ the handles. Presentation has its own buffer. The `objc2-core-foundation`
 feature on the existing `objc2-metal` dependency exposes those timestamp
 accessors. The observer inserts no GPU commands, waits or completion handlers.
 
-With `EO_LAB_CITY_PROBE=vt` or `vt-null`, `src/metal/device.rs` logs the declared and
+With `EO_LAB_CITY_PROBE=vt`, `vt-null` or `vt-split`, `src/metal/device.rs` logs the declared and
 actual resource access for the city G-buffer fragment's virtual texture
 binding, plus the presence of a Metal const qualifier, atomics and explicit
-early fragment tests. The diagnostic observes the emitted MSL without
+early fragment tests. The split trial also counts material lookup, derivative,
+lighting, ownership and discard symbols and reports the fragment result type.
+The diagnostic observes the emitted MSL without
 changing the shader or the compile options.
 
 ## Why
