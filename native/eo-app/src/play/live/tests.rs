@@ -199,6 +199,64 @@ fn game_frame_preview_preserves_colour_across_padded_rows() {
     }
 }
 
+
+#[test]
+fn game_hdr_frame_preview_and_stream_tone_map_padded_rows() {
+    use eo_render::{GpuContext, GpuOptions};
+    let opts = GpuOptions::default();
+    let ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts)
+        .expect("a GPU adapter is required");
+    let device = &ctx.device;
+    let size = wgpu::Extent3d { width: 65, height: 3, depth_or_array_layers: 1 };
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("test HDR live readback"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: crate::display::HDR_FORMAT,
+        usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let rows = [
+        [0x3800_u16, 0x3c00, 0x4000, 0x3c00],
+        [0x4000_u16, 0x3800, 0x3400, 0x3c00],
+        [0x4400_u16, 0x4000, 0x3c00, 0x3c00],
+    ].map(|row| row.map(u16::to_le_bytes).concat());
+    let expected = rows.each_ref().map(|pixel| crate::display::preview(pixel));
+    let bytes: Vec<u8> = rows.iter().flat_map(|row| row.repeat(65)).collect();
+    ctx.queue.write_texture(
+        tex.as_image_copy(), &bytes,
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(520), rows_per_image: None },
+        size,
+    );
+    let mut enc = device.create_command_encoder(&Default::default());
+    let capture = frame::Readback::record(device, &mut enc, &tex).unwrap();
+    ctx.queue.submit([enc.finish()]);
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let png = capture.png().unwrap();
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(png)).read_info().unwrap();
+    let mut rgb = vec![0; decoder.output_buffer_size().unwrap()];
+    let info = decoder.next_frame(&mut rgb).unwrap();
+    assert_eq!((info.width, info.height), (65, 3));
+    for (row, pixel) in rgb.chunks_exact(65 * 3).zip(expected) {
+        assert_eq!(row, pixel[..3].repeat(65));
+    }
+    let mut recycled = None;
+    for count in [2, 1] {
+        let mut enc = device.create_command_encoder(&Default::default());
+        let capture = frame::Readback::copy(device, &mut enc, &tex, recycled).unwrap();
+        ctx.queue.submit([enc.finish()]);
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let mut raw = vec![];
+        recycled = Some(capture.stream(&mut raw, count).unwrap());
+        assert_eq!(raw.len(), 512 * 3 * count as usize);
+        for (row, pixel) in raw.chunks_exact(512).zip(expected.iter().cycle()) {
+            assert_eq!(&row[..260], &pixel.repeat(65));
+        }
+    }
+}
+
 #[test]
 fn animation_scrubs_and_resumes_using_the_simulation_clock() {
     let mut s = scene();

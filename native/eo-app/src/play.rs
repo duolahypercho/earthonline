@@ -4529,6 +4529,14 @@ mod window {
         let planet = if let (Some(terrain), Some(fl)) = (terrain, fly.as_mut()) {
             Some(crate::planet::Flight::in_world(&opts.planet, terrain, &mut world, fl)?)
         } else { None };
+        // A supervised on-foot restart must restore the player camera.
+        // The planetary controller remains available through the flight key.
+        #[cfg(unix)]
+        if live.as_ref().is_some_and(live::Session::has_resume_pose)
+            && let Some(fly) = &mut fly
+        {
+            fly.on = false;
+        }
         let mut app = App {
             #[cfg(unix)]
             live,
