@@ -13,6 +13,15 @@ impl Drop for RayRequest {
 
 #[test]
 fn planet_lumen_registered_surface_and_retirement() -> Result<()> {
+    check_lighting(false)
+}
+
+#[test]
+fn planet_lumen_one_flight_across_registered_packages() -> Result<()> {
+    check_lighting(true)
+}
+
+fn check_lighting(travel: bool) -> Result<()> {
     let (Some(campus), Some(berlin)) = (
         std::env::var_os("EO_PLANET_CANBERRA"),
         std::env::var_os("EO_PLANET_BERLIN"),
@@ -37,7 +46,7 @@ fn planet_lumen_registered_surface_and_retirement() -> Result<()> {
         surface_lighting: true,
         ..look::ShaderFeatures::NONE
     };
-    let run = || exercise(&ctx, Path::new(&campus), Path::new(&berlin));
+    let run = || exercise(&ctx, Path::new(&campus), Path::new(&berlin), travel);
     let with_refl = || rt_reflect::with_lumen_reflections(true, run);
     let with_cache = || radiance_cache::with_lumen_radiance_cache(true, with_refl);
     let with_bounce = || rt_gi::with_lumen_radiosity(true, with_cache);
@@ -49,7 +58,7 @@ fn planet_lumen_registered_surface_and_retirement() -> Result<()> {
     })
 }
 
-fn exercise(ctx: &GpuContext, campus: &Path, berlin: &Path) -> Result<()> {
+fn exercise(ctx: &GpuContext, campus: &Path, berlin: &Path, travel: bool) -> Result<()> {
     let grid = tests::grid();
     let lib = KitLibrary::load()?;
     let (set, authored) = registry(&grid, &lib)?;
@@ -66,6 +75,18 @@ fn exercise(ctx: &GpuContext, campus: &Path, berlin: &Path) -> Result<()> {
     let initial = renderer.rt_scene().context("parked city")?.stats();
     let scaled = std::env::var_os("EO_PLANET_TEST_FRAMES").is_some();
     let (width, height) = if scaled { (1920, 1080) } else { (W, H) };
+    if travel {
+        return fly_route(
+            ctx,
+            &mut renderer,
+            &grid,
+            campus,
+            berlin,
+            (set, authored),
+            width,
+            height,
+        );
+    }
     for (name, file, pos, way) in [
         ("campus", campus, "-35.278,149.1186,806", 37526820),
         ("berlin", berlin, "52.51994,13.405,100", 1571120657),
@@ -82,17 +103,7 @@ fn exercise(ctx: &GpuContext, campus: &Path, berlin: &Path) -> Result<()> {
             &mut fly,
             &grid,
         )?;
-        let scene = &flight.active().scene;
-        let placement = &scene
-            .objects
-            .iter()
-            .find(|(p, _)| p.object.key == way)
-            .context("missing registered test way")?
-            .0;
-        let mut dir = DVec3::from_array(placement.in_frame(scene.frame).translation) - fly.eye;
-        dir.y += (placement.local_bounds.max[1] + placement.local_bounds.min[1]) * 0.5;
-        fly.yaw = dir.x.atan2(-dir.z);
-        fly.pitch = dir.y.atan2(dir.x.hypot(dir.z));
+        let center = aim(&flight, &mut fly, way)?;
         let aspect = width as f32 / height as f32;
         let (cam, scene, space) = flight.view(&fly, aspect).context("regional view")?;
         assert!(!space && !scene.objects.is_empty());
@@ -173,7 +184,6 @@ fn exercise(ctx: &GpuContext, campus: &Path, berlin: &Path) -> Result<()> {
         );
         // Aim from the shade side so both the ground immediately behind
         // the surveyed building and the sunlit margin stay in view.
-        let center = DVec3::from_array(placement.in_frame(scene.frame).translation).as_vec3();
         let sun = renderer.look.frame().key_dir;
         let to_sun = glam::Vec3::new(sun[0] as f32, 0., sun[2] as f32).normalize();
         let mut back = cam;
@@ -226,6 +236,181 @@ fn exercise(ctx: &GpuContext, campus: &Path, berlin: &Path) -> Result<()> {
             renderer.rt_scene().unwrap()
         ));
     }
+    Ok(())
+}
+
+fn aim(flight: &Flight, fly: &mut FlyMode, way: u64) -> Result<glam::Vec3> {
+    let scene = &flight.active().scene;
+    let placement = &scene
+        .objects
+        .iter()
+        .find(|(p, _)| p.object.key == way)
+        .context("missing registered test way")?
+        .0;
+    let mut dir = DVec3::from_array(placement.in_frame(scene.frame).translation) - fly.eye;
+    dir.y += (placement.local_bounds.max[1] + placement.local_bounds.min[1]) * 0.5;
+    fly.yaw = dir.x.atan2(-dir.z);
+    fly.pitch = dir.y.atan2(dir.x.hypot(dir.z));
+    let center = DVec3::from_array(placement.in_frame(scene.frame).translation).as_vec3();
+    Ok(center)
+}
+
+fn fly_route(
+    ctx: &GpuContext,
+    renderer: &mut Renderer,
+    grid: &ElevationGrid,
+    campus: &Path,
+    berlin: &Path,
+    palette: (Arc<KitSet>, Arc<AuthoredSet>),
+    width: u32,
+    height: u32,
+) -> Result<()> {
+    let sf = Frame::sf();
+    let mut opt = tests::region_options(
+        campus,
+        false,
+        &format!("{},{},700", sf.center_lat, sf.center_lon),
+    )?;
+    opt.add_package(berlin.to_path_buf());
+    opt.lumen = true;
+    opt.surface_detail = true;
+    let mut cook = Cook::new(&opt, None)?;
+    cook.palette = Some(palette);
+    let mut fly = FlyMode::default();
+    let mut flight = Flight::start_cooked(cook, &opt, GeoFrame::new(sf, 1., 1.), &mut fly, grid)?;
+    assert!(flight.active.is_none());
+    let initial = renderer.rt_scene().context("city trace")?.stats().updates;
+    for (key, name, way) in [
+        ("Digit6", "campus-a", 37526820),
+        ("Digit7", "berlin", 1571120657),
+        ("Digit6", "campus-b", 37526820),
+    ] {
+        let retired = flight
+            .active
+            .as_ref()
+            .map(|cut| (Arc::downgrade(&cut.scene), Arc::downgrade(&cut.ground)));
+        assert!(flight.key(key));
+        tests::settle(&mut flight, &mut fly, grid);
+        aim(&flight, &mut fly, way)?;
+        let (cam, scene, space) = flight
+            .view(&fly, width as f32 / height as f32)
+            .context("regional view after travel")?;
+        assert!(!space);
+        renderer.set_planet(ctx, Some(scene), space);
+        if let Some((old_scene, old_ground)) = retired {
+            assert!(old_scene.upgrade().is_none() && old_ground.upgrade().is_none());
+        }
+        let fresh = renderer
+            .planet_lighting_status()
+            .context("new trace scene")?;
+        assert_eq!(fresh["attached"], true, "{fresh}");
+        let submitted = &fresh["submissions_since_attach"];
+        assert_eq!(submitted.as_object().unwrap().len(), 7);
+        assert!(
+            submitted.as_object().unwrap().values().all(|n| n == 0),
+            "{fresh}"
+        );
+        assert!(
+            fresh["input_reserved_bytes"].as_u64().unwrap()
+                <= fresh["input_limit_bytes"].as_u64().unwrap()
+        );
+        let worker = &fresh["worker_cards"];
+        assert!(worker["registered"].as_u64().unwrap() > 0);
+        assert_eq!(worker["registered"], worker["eligible"]);
+        let pre = crate::flags::rendering_status(renderer);
+        assert!(pre["lumen"]["radiance_coverage"].is_null());
+        assert!(pre["nanite_pages"].is_null());
+        draw(
+            ctx,
+            renderer,
+            &cam,
+            width,
+            height,
+            3,
+            &format!("travel-{name}"),
+        )?;
+        let live = crate::flags::rendering_status(renderer);
+        let lit = &live["planet"]["lighting"];
+        let surface = &live["planet"]["surface"];
+        assert_eq!(lit["live"], true, "{lit}");
+        assert_eq!(live["gpu_passes"]["tlas_live"], true);
+        assert_eq!(surface["active"], true, "{surface}");
+        assert!(surface["traced_submissions"].as_u64().unwrap() > 0);
+        let counts = &lit["submissions_since_attach"];
+        assert!(
+            counts
+                .as_object()
+                .unwrap()
+                .values()
+                .all(|n| n.as_u64().unwrap() > 0),
+            "{lit}"
+        );
+        let cards = renderer
+            .view_rt_scene()
+            .unwrap()
+            .lumen_surface_cache_stats();
+        assert_eq!(cards["shared_pipelines"], true);
+        assert_eq!(cards["registered_sources"], worker["registered"]);
+        assert!(cards["page_budget"]["clustered"].as_u64().unwrap() > 0);
+        assert!(
+            cards["cards"].as_u64().unwrap() <= cards["page_budget"]["capacity"].as_u64().unwrap()
+        );
+        assert!(
+            live["lumen"]["radiance_coverage"].is_object(),
+            "{}",
+            live["lumen"]
+        );
+        eprintln!(
+            "travel {name}: {counts}, cards {}, budget {}, surface {surface}",
+            cards["cards"], cards["page_budget"]["capacity"]
+        );
+        if key == "Digit7" {
+            // Test a same-cut loss of ray eligibility and a return to
+            // exactly the old camera, which defeats motion-only rejection.
+            let mut high = cam;
+            high.eye.y += 650.;
+            draw(ctx, renderer, &high, width, height, 1, "travel-high")?;
+            let gap = crate::flags::rendering_status(renderer);
+            let paused = &gap["planet"]["lighting"];
+            assert_eq!(paused["in_range"], false);
+            assert_eq!(paused["live"], false);
+            assert_eq!(paused["submissions_since_attach"], *counts);
+            assert_eq!(gap["gpu_passes"]["rt_gi"], false);
+            assert!(gap["lumen"]["radiance_coverage"].is_null());
+            assert_eq!(
+                renderer
+                    .view_rt_scene()
+                    .unwrap()
+                    .lumen_surface_cache_stats()["ready"],
+                false
+            );
+            draw(ctx, renderer, &cam, width, height, 2, "travel-reenter")?;
+            let resumed = renderer.planet_lighting_status().unwrap();
+            assert_eq!(resumed["live"], true);
+            for (pass, before) in counts.as_object().unwrap() {
+                assert!(
+                    resumed["submissions_since_attach"][pass].as_u64().unwrap()
+                        > before.as_u64().unwrap(),
+                    "{pass}: {resumed}"
+                );
+            }
+        }
+    }
+    let scene = Arc::downgrade(&flight.active().scene);
+    let ground = Arc::downgrade(&flight.active().ground);
+    assert!(flight.key("Digit5"));
+    tests::settle(&mut flight, &mut fly, grid);
+    renderer.set_planet(ctx, None, false);
+    assert!(flight.active.is_none() && flight.view(&fly, 1.).is_none());
+    assert!(scene.upgrade().is_none() && ground.upgrade().is_none());
+    assert!(
+        renderer.planet_lighting_status().is_none() && renderer.planet_surface_status().is_none()
+    );
+    assert_eq!(renderer.rt_scene().unwrap().stats().updates, initial);
+    assert!(std::ptr::eq(
+        renderer.view_rt_scene().unwrap(),
+        renderer.rt_scene().unwrap()
+    ));
     Ok(())
 }
 
