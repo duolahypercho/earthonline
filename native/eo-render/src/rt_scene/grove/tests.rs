@@ -348,7 +348,7 @@ fn grove_rt_gpu_swaps_both_originals_and_traces_physical_blades() {
         let end = contact[from..].find("    return reach;\n}").unwrap()
             + from + "    return reach;\n}".len();
         let probe = r#"
-@group(1) @binding(0) var<storage,read_write> result: array<vec4f,8>;
+@group(1) @binding(0) var<storage,read_write> result: array<vec4f,9>;
 fn masked(o: vec3f, mask: u32) -> f32 {
     var rq: ray_query;
     rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, mask, 0.001, 9., o, vec3f(1.,0.,0.)));
@@ -356,10 +356,10 @@ fn masked(o: vec3f, mask: u32) -> f32 {
     let h = rayQueryGetCommittedIntersection(&rq);
     return select(-1., h.t, h.kind == RAY_QUERY_INTERSECTION_TRIANGLE);
 }
-fn blade_id(o: vec3f, d: vec3f) -> f32 {
+fn blade_id(o: vec3f, d: vec3f, face: u32) -> f32 {
     let h = rt_covered_hit(o, d, 0.005, 9., RAY_FLAG_TERMINATE_ON_FIRST_HIT);
     if (h.kind != RAY_QUERY_INTERSECTION_TRIANGLE) { return -1.; }
-    if (h.geometry_index != 0u || h.primitive_index != 1u) { return -2.; }
+    if (h.geometry_index != 0u || h.primitive_index != face) { return -2.; }
     return f32(h.instance_custom_data);
 }
 @compute @workgroup_size(1)
@@ -379,7 +379,13 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
     result[i+2u] = vec4f(blade.albedo, blade.rough);
     let far = o + 9. * d;
     result[6u+id.x] = vec4f(rt_local_vis(o,d,9.), rt_local_vis(far,-d,9.),
-        blade_id(o,d), blade_id(far,-d));
+        blade_id(o,d,1u), blade_id(far,-d,1u));
+    if (id.x == 0u) {
+        let extra = vec3f(0.,0.,5.5);
+        let opposite = extra + d * 9.;
+        result[8] = vec4f(rt_local_vis(extra,d,9.), rt_local_vis(opposite,-d,9.),
+            blade_id(extra,d,2u), blade_id(opposite,-d,2u));
+    }
 }
 "#;
         let probe = format!("{}\n{probe}", &contact[from..end]);
@@ -400,14 +406,14 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
             label: None, layout: Some(&layout), module: &module, entry_point: Some("probe"),
             compilation_options: Default::default(), cache: None,
         });
-        let output = alloc(128, U::STORAGE | U::COPY_SRC);
-        let readback = alloc(128, U::MAP_READ | U::COPY_DST);
+        let output = alloc(144, U::STORAGE | U::COPY_SRC);
+        let readback = alloc(144, U::MAP_READ | U::COPY_DST);
         let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None, layout: &bgl, entries: &[wgpu::BindGroupEntry {
                 binding: 0, resource: output.as_entire_binding(),
             }],
         });
-        let step = |serial, demand: [Demand;2], time: f32, generation, active: [bool;2], expected_builds| -> [[f32;4];8] {
+        let step = |serial, demand: [Demand;2], time: f32, generation, active: [bool;2], expected_builds| -> [[f32;4];9] {
             q.write_buffer(&params, 0, &wind_probe_params(time, 2));
             // A stale generation must fail even if the slot ID is unchanged.
             let mut current = plants;
@@ -439,9 +445,12 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
                 pass.set_bind_group(1, &group, &[]);
                 pass.dispatch_workgroups(2, 1, 1);
             }
-            enc.copy_buffer_to_buffer(&output, 0, &readback, 0, 128);
+            enc.copy_buffer_to_buffer(&output, 0, &readback, 0, 144);
             q.submit([enc.finish()]);
-            let result: [[f32;4];8] = bytemuck::pod_read_unaligned(&crate::read_mapped(&ctx, &readback).unwrap());
+            let result: [[f32;4];9] = bytemuck::pod_read_unaligned(&crate::read_mapped(&ctx, &readback).unwrap());
+            let slot_one = (RT_DYN_BIT | (gpu.bank.layout.instance(1) / DYN_INST_WORDS) as u32) as f32;
+            let third_face = if generation == 10 { [0.,0.,slot_one,slot_one] } else { [1.,1.,-1.,-1.] };
+            assert_eq!(result[8], third_face, "frame {serial}, resized blade must follow the active range");
             for i in 0..2 {
                 let [a,b,wood,blade] = result[i*3];
                 let [ray,card,contact,n] = result[i*3+1];
