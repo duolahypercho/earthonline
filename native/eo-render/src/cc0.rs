@@ -506,6 +506,49 @@ pub fn gpu_material_slices() -> usize {
     }
 }
 
+/// Validate the final allocation, including the ordinary fallback and
+/// separate decal array, before creating textures on a limited device.
+pub fn check_allocation(limits: &wgpu::Limits, material_count: usize) -> Result<(), String> {
+    let mat = gpu_material_slices();
+    let decals = decal_layers();
+    for (name, side, layers) in [("materials", ac::material_res(), mat), ("decals", ac::DECAL_RES, decals)] {
+        if side > limits.max_texture_dimension_2d || layers > limits.max_texture_array_layers as usize {
+            return Err(format!("CC0 {name} need {side}px x {layers} layers, adapter supports {}px x {} layers",
+                limits.max_texture_dimension_2d, limits.max_texture_array_layers));
+        }
+    }
+    let prefix = if vt::enabled() { vt::layout().bytes() } else { 0 };
+    let grid = GRID_VEC4 + if crate::street_life::level() > 0 { LIFE_GRID_VEC4 } else { 0 };
+    let cap = limits.max_buffer_size.min(limits.max_storage_buffer_binding_size as u64);
+    for (name, size) in [
+        ("materials", prefix + (material_count.max(1) * MAT_VEC4 * 16) as u64),
+        ("layers", ((material_layers() + decals) * LAYER_VEC4 * 16) as u64),
+        ("grid", grid * 16),
+        ("decals", DECAL_VEC4 * 16),
+    ] {
+        if size > cap {
+            return Err(format!("CC0 {name} need a {size} byte storage binding, adapter supports {cap}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn full_cc0_allocation_checks_arrays_and_storage_after_fallback() {
+    crate::pbr_pipeline::with_mask(0, || {
+        let mut limits = wgpu::Limits::default();
+        check_allocation(&limits, 8).unwrap();
+        limits.max_texture_array_layers = 4;
+        assert!(check_allocation(&limits, 8).is_err());
+        limits.max_texture_array_layers = 256;
+        limits.max_texture_dimension_2d = 512;
+        assert!(check_allocation(&limits, 8).is_err());
+        limits.max_texture_dimension_2d = 8192;
+        limits.max_storage_buffer_binding_size = 1024;
+        assert!(check_allocation(&limits, 8).is_err());
+    });
+}
+
 /// Priority score for promoting a material layer into the bounded 4K streaming pool:
 /// streets, sidewalks, primary walls, stone, brick, concrete, and lawns get top residency.
 pub fn stream_layer_priority(layer: usize) -> u32 {

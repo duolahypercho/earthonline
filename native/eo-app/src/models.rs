@@ -1337,7 +1337,9 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     r.cc0.set_options(args.look.cc0);
     if args.look.cc0 != 0 {
         let t = std::time::Instant::now();
-        match crate::cc0_runtime::availability(ctx) {
+        match crate::cc0_runtime::availability(ctx).and_then(|()| {
+            eo_render::cc0::check_allocation(&ctx.device.limits(), r.material_count as usize)
+        }) {
             Ok(()) => {
                 let checked = t.elapsed().as_secs_f64() * 1e3;
                 let b = r.attach_cc0(ctx);
