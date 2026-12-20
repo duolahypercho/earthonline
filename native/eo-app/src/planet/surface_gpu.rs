@@ -38,6 +38,306 @@ fn planet_regional_surface_uses_city_4k_and_traced_water() -> Result<()> {
     check_lighting(Check::Surface(cache))
 }
 
+/// The expanded registry freezes process-wide before any receiver pipeline is
+/// built. Use a distinct opt-in fixture and a single exact test process.
+#[test]
+fn planet_regional_surface_uses_expanded_shared_vt() -> Result<()> {
+    let Some(cache) = std::env::var_os("EO_PLANET_TEST_SHARED_VT") else {
+        eprintln!("SKIP optional expanded regional VT fixture absent");
+        return Ok(());
+    };
+    let args: Vec<_> = std::env::args().collect();
+    assert!(args.iter().any(|s| s == "--exact"));
+    assert!(args.iter().any(|s| s == "--test-threads=1"));
+    let paths = std::env::var_os("EO_PLANET_PATHS")
+        .context("EO_PLANET_PATHS must name the surveyed Canberra fixture")?;
+    let cache = Path::new(&cache);
+    anyhow::ensure!(cache.join("cc0").is_dir(), "expected a prepared CC0 cache");
+    let _restore = Restore(pbr::snapshot(), eo_assets::cc0::rough_mips());
+    eo_assets::cc0::set_rough_mips(true);
+    assert_eq!(eo_assets::cc0::material_res(), 4096);
+    pbr::set_from_args(&[
+        "--vt-expanded-sources",
+        "--virtual-texturing-city",
+        "--virtual-texturing",
+    ]);
+    assert!(pbr::vt_expanded_sources());
+    eo_render::virtual_texture::set_upload_budget(4 << 20);
+    let _ray_request = RayRequest(rt_scene::wanted());
+    rt_scene::set_wanted(true);
+    let opts = GpuOptions::default();
+    let ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts)?;
+    anyhow::ensure!(ctx.bc && ctx.ray_query, "expanded regional proof requires BC and native ray queries");
+
+    let grid = tests::grid();
+    let lib = KitLibrary::load()?;
+    let (set, authored) = registry(&grid, &lib)?;
+    eo_render::virtual_texture::freeze_city_sources_with_shared(authored.materials.gpu.len())?;
+    let features = look::ShaderFeatures {
+        rt_gi: true,
+        rt_reflect: true,
+        rt_shadows: true,
+        physical_materials: true,
+        radiance_cache: true,
+        surface_lighting: true,
+        ..look::ShaderFeatures::NONE
+    };
+    let run = || {
+        let (mut renderer, means) = renderer_and_means(&ctx, &lib, &authored, false)?;
+        renderer.set_keep_depth(true);
+        let mut options = renderer.look.options;
+        options.lighting.rt_gi = true;
+        options.lighting.rt_reflect = true;
+        options.shadows = true;
+        options.rt_shadows = true;
+        options.radiance_cache = true;
+        options.physical_materials = true;
+        renderer.look.set_options(&ctx.device, options);
+        let (width, height) = if std::env::var_os("EO_PLANET_TEST_FRAMES").is_some() {
+            (1920, 1080)
+        } else {
+            (W, H)
+        };
+        compare_shared(
+            &ctx, &mut renderer, (set, authored.clone()), &means,
+            cache, Path::new(&paths), width, height,
+        )
+    };
+    let with_refl = || rt_reflect::with_lumen_reflections(true, run);
+    let with_cache = || radiance_cache::with_lumen_radiance_cache(true, with_refl);
+    let with_bounce = || rt_gi::with_lumen_radiosity(true, with_cache);
+    let with_cards = || rt_gi::with_lumen_surface_cache(true, with_bounce);
+    let with_screen = || rt_gi::with_lumen_screen_trace(true, with_cards);
+    let with_visibility = || rt_gi::with_lumen_probe_visibility(true, with_screen);
+    look::with_shader_features(features, || {
+        rt_gi::with_lumen_screen_probes(true, with_visibility)
+    })
+}
+
+const REGIONAL_SCANS: [&str; 2] = ["park_dirt", "gravel_floor_03"];
+
+fn compare_shared(
+    ctx: &GpuContext,
+    renderer: &mut Renderer,
+    palette: (Arc<KitSet>, Arc<AuthoredSet>),
+    means: &[[f32; 3]],
+    cache: &Path,
+    package: &Path,
+    width: u32,
+    height: u32,
+) -> Result<()> {
+    use eo_assets::{cc0::Cc0Manifest, virtual_texture as vt};
+    // The source metadata, the content-keyed pager, and the renderer's
+    // resident source receipt describe different parts of the same contract.
+    for name in REGIONAL_SCANS.into_iter().chain(["concrete_floor_worn_001"]) {
+        let asset = Cc0Manifest::get().asset(name).context("missing scan provenance")?;
+        assert_eq!(asset.licence, "CC0-1.0");
+        assert!(!asset.page.is_empty() && !asset.authors.is_empty());
+        for role in ["albedo", "normal", "arm"] {
+            let file = asset.file(role).context("missing regional PBR map")?;
+            assert!(eo_assets::cc0::is_4k_resolution(&file.resolution));
+            assert_eq!(file.sha256.len(), 64);
+        }
+        eprintln!("shared regional source {name}: {} {}", asset.page, asset.licence);
+        assert!(eo_render::virtual_texture::city_source(name), "{name} was not admitted");
+    }
+
+    // Twin Peaks has surveyed slopes in the planetary detail cut and no
+    // package-dependent buildings or footways. Select an actual mixed soil
+    // and gravel receiver from its elevation mesh before rendering.
+    let position = parse_pos("37.7545,-122.4477,300")?;
+    let opts = Options {
+        on: true, start: Some(position), no_cache: true, lumen: true,
+        surface_detail: true, ..Default::default()
+    };
+    let mut cook = Cook::new(&opts, None)?;
+    let cut = cook.build(position, None)?;
+    assert!(cut.scene.objects.is_empty());
+    assert!(cut.scene.surveyed_paths().is_empty());
+    assert!(cut.scene.direct_ground_layers().is_none());
+    let camera = mixed_slope_camera(&cook, &cut, width, height)?;
+
+    renderer.set_planet(ctx, Some(&cut.scene), false);
+    assert!(renderer.attach_cc0(ctx) > 0);
+    renderer.cc0.set_options(cc0::RUN_DEFAULT);
+    assert_shared_ground(renderer, false)?;
+    let unpublished = survey_frame(
+        ctx, renderer, &camera, width, height, "shared-ground-unpublished", None,
+    )?;
+    let started = Instant::now();
+    let mut runtime = crate::cc0_runtime::Cc0Runtime::start(
+        Some(cache.to_owned()), started, vec![], cut.scene.direct_ground_layers(),
+    );
+    let mut uploads = UploadQueue::new(32 << 20);
+    while !runtime.settled() {
+        anyhow::ensure!(
+            started.elapsed() < Duration::from_secs(240),
+            "expanded city 4K queue did not settle, {}", runtime.report()
+        );
+        assert_shared_ground(renderer, false)?;
+        runtime.pump(renderer, &ctx.queue, &mut uploads, &palette.1.materials, Some(means));
+        let (stats, done) = uploads.pump(renderer, &ctx.queue);
+        runtime.after_pump(&done);
+        if stats.bytes > 0 {
+            ctx.queue.submit([]);
+            ctx.device.poll(wgpu::PollType::wait_indefinitely())?;
+        } else {
+            std::thread::yield_now();
+        }
+    }
+    let report = runtime.report();
+    eprintln!("expanded regional runtime: {report}");
+    assert_eq!(report["all_sources_loaded"], true, "{report}");
+    assert_eq!(report["material_res"], vt::SIDE as u64);
+    assert_shared_ground(renderer, true)?;
+    let ready = renderer.cc0.virtual_report();
+    let registration = &ready["registration"];
+    let paged = &ready["cache"];
+    assert_eq!(ready["requested"], true, "{ready}");
+    assert_eq!(ready["compiled"], true, "{ready}");
+    assert_eq!(ready["active"], true, "{ready}");
+    assert_eq!(registration["shared_requested"], true, "{registration}");
+    assert_eq!(registration["shared_active"], true, "{registration}");
+    assert_eq!(registration["deferred_reason"], serde_json::Value::Null);
+    assert_eq!(registration["requested_sources"], registration["admitted_sources"]);
+    assert!(registration["deferred_sources"].as_array().unwrap().is_empty());
+    let scans = paged["scans"].as_array().context("shared scans")?;
+    let admitted = registration["admitted_sources"].as_array().context("shared registration")?;
+    assert!(scans.len() > 27);
+    assert_eq!(scans.len(), admitted.len());
+    assert_eq!(paged["atlas_slices"], 4);
+    assert_eq!(paged["all_scans_pageable"], true, "{paged}");
+    assert!(paged["fallback_sources"].as_array().unwrap().is_empty());
+    assert_eq!(paged["pinned_pages"].as_u64().unwrap(), (scans.len() * vt::PINNED) as u64);
+    for (scan, name) in scans.iter().zip(admitted) {
+        assert_eq!(&scan["source"], name);
+        assert_eq!(scan["pageable"], true, "{scan}");
+        assert_eq!(scan["fallback"], false, "{scan}");
+        assert_eq!(scan["pinned"].as_u64().unwrap(), vt::PINNED as u64, "{scan}");
+        assert_eq!(scan["resident_fine"], 0, "{scan}");
+    }
+    eprintln!("expanded regional negotiated cache: {ready}");
+
+    renderer.cc0.set_options(cc0::RUN_DEFAULT & !cc0::RUN_GROUND);
+    assert_shared_ground(renderer, false)?;
+    let masked = survey_frame(ctx, renderer, &camera, width, height, "shared-ground-masked", None)?;
+    renderer.cc0.set_options(cc0::RUN_DEFAULT);
+    let pinned = survey_frame(ctx, renderer, &camera, width, height, "shared-ground-pinned", None)?;
+    let _ = uploads.pump(renderer, &ctx.queue);
+    let demand = renderer.cc0.virtual_report();
+    for name in REGIONAL_SCANS {
+        let scan = feedback_scan(&demand, name)?;
+        assert!(scan["samples"].as_u64().unwrap() > 0, "no visible {name} demand: {scan}");
+        assert!(scan["estimated_misses"].as_u64().unwrap() > 0, "no cold {name} misses: {scan}");
+        assert_eq!(scan["resident_fine"], 0, "{scan}");
+    }
+    assert!(demand["cache"]["misses"].as_u64().unwrap() > 0, "{demand}");
+    eprintln!("expanded regional cold feedback: {demand}");
+    let detail = survey_frame_for_scans(
+        ctx, renderer, &camera, width, height, "shared-ground-resolved",
+        Some(&mut uploads), &REGIONAL_SCANS,
+    )?;
+    assert_shared_ground(renderer, true)?;
+    let surface = renderer.planet_surface_status().unwrap();
+    assert!(surface["traced_submissions"].as_u64().unwrap() > 0);
+    assert_eq!(surface["surface_bytes"], surface["surface_gpu_bytes"]);
+    assert_eq!(renderer.planet_lighting_status().unwrap()["live"], true);
+    let resolved = renderer.cc0.virtual_report();
+    for name in REGIONAL_SCANS {
+        let a = feedback_scan(&demand, name)?;
+        let b = feedback_scan(&resolved, name)?;
+        assert!(b["samples"].as_u64().unwrap() > a["samples"].as_u64().unwrap());
+        assert!(b["resident_fine"].as_u64().unwrap() > 0, "{b}");
+        assert_eq!(b["pinned"].as_u64().unwrap(), vt::PINNED as u64);
+        assert_eq!(b["fallback"], false);
+    }
+    assert_eq!(resolved["cache"]["failed"], 0, "{resolved}");
+    assert!(resolved["cache"]["resident_fine"].as_u64().unwrap()
+        <= resolved["cache"]["fine_capacity"].as_u64().unwrap());
+    eprintln!("expanded regional resolved feedback: {resolved}");
+
+    renderer.cc0.set_options(cc0::RUN_DEFAULT & !cc0::RUN_GROUND);
+    let restored = survey_frame(ctx, renderer, &camera, width, height, "shared-ground-restored", None)?;
+    assert_shared_ground(renderer, false)?;
+    let normals = |a: &SurveyFrame, b: &SurveyFrame| {
+        a.normal.iter().zip(&b.normal).filter(|(x, y)| SeaPatch::different(**x, **y)).count()
+    };
+    for frame in [&unpublished, &masked, &pinned, &detail, &restored] {
+        assert_eq!(frame.depth, masked.depth, "ground texture residency changed the depth");
+        assert!(frame.depth.iter().all(|z| z.is_finite() && *z > 0.));
+        assert!(frame.normal.iter().all(|n| n >> 30 == 2), "camera did not see opaque terrain");
+    }
+    let coarse = normals(&masked, &pinned);
+    let refined = normals(&pinned, &detail);
+    let rollback = normals(&masked, &restored);
+    let cold_rollback = normals(&unpublished, &masked);
+    let count = detail.normal.len();
+    eprintln!("shared pathless ground: {coarse}/{count} pinned fallback normal changes, {refined}/{count} refined normals, {rollback} mask rollback, {cold_rollback} unpublished-to-mask");
+    assert!(coarse > count / 1000 && coarse > rollback, "pinned fallback did not reach the visible receiver");
+    assert!(refined > count / 100 && refined > rollback * 5, "fine pages did not change the visible receiver");
+    assert!(rollback <= count / 1000 && cold_rollback <= count / 1000);
+    verify_difference("expanded soil/gravel", width, height, &masked.color, &detail.color, &restored.color);
+    renderer.set_planet(ctx, None, false);
+    renderer.cc0.set_options(cc0::RUN_DEFAULT);
+
+    compare_surveyed_path(ctx, renderer, palette, package, width, height, &mut uploads, true)
+}
+
+fn assert_shared_ground(renderer: &Renderer, ground_ready: bool) -> Result<()> {
+    let surface = renderer.planet_surface_status().context("shared regional receiver")?;
+    assert_eq!(surface["active"], true, "{surface}");
+    assert_eq!(surface["early_direct_eligible"], false, "{surface}");
+    assert_eq!(surface["early_ground"], false, "{surface}");
+    assert_eq!(surface["virtual_scans"], serde_json::json!([true, true]), "{surface}");
+    assert_eq!(surface["ground_ready"], ground_ready, "{surface}");
+    if ground_ready {
+        assert_eq!(surface["scan_resolution"], eo_assets::virtual_texture::TILE as u64);
+        for scan in surface["scan_backing"].as_array().context("regional backing")? {
+            assert_eq!(scan["source"], "virtual", "{scan}");
+            assert_eq!(scan["ready"], true, "{scan}");
+        }
+    } else if !renderer.cc0.is_on() {
+        assert_eq!(renderer.cc0.run_bits(), 0);
+        assert_eq!(renderer.cc0.virtual_report()["active"], false);
+    }
+    Ok(())
+}
+
+// Use the exact regional stencil on the surveyed mesh. A middle-weight
+// mineral slope gives both scans nonzero contributions in the same view.
+fn mixed_slope_camera(cook: &Cook, cut: &Cut, width: u32, height: u32) -> Result<Camera> {
+    let frame = cut.scene.frame;
+    let mut best: Option<(f64, glam::DVec3, f64)> = None;
+    for patch in cook.stream.patches().values().filter(|p| p.tile.id.level() == DETAIL_LEVEL) {
+        let p = |x, y| glam::DVec3::from_array(frame.local(patch.point(x, y)));
+        for y in 1..INTERVALS {
+            for x in 1..INTERVALS {
+                let point = p(x, y);
+                let u = p(x + 1, y) - p(x - 1, y);
+                let v = p(x, y + 1) - p(x, y - 1);
+                let ny = u.cross(v).normalize().y.abs();
+                if !(0.77..0.89).contains(&ny) || patch.tile.height_msl(x, y) < 2. {
+                    continue;
+                }
+                let score = (ny - 0.83).abs() + point.x.hypot(point.z) * 0.00001;
+                if best.as_ref().is_none_or(|(old, _, _)| score < *old) {
+                    best = Some((score, point, ny));
+                }
+            }
+        }
+    }
+    let (_, point, ny) = best.context("no mixed soil/gravel slope in surveyed detail cut")?;
+    let floor = cut.ground.support(point.x, point.z).context("mixed slope collision")?;
+    assert!((floor - point.y).abs() < 0.001);
+    eprintln!("shared slope camera point {point:?}, surveyed normal y={ny}");
+    let mut camera = Camera::new(
+        glam::Vec3::new(point.x as f32, floor as f32 + 3., point.z as f32),
+        0.42, -1.52, width as f32 / height as f32,
+    );
+    camera.fov_y_deg = 54.;
+    Ok(camera)
+}
+
 /// The shared normal attachment isolates wave motion from cloud, exposure and
 /// GI history. This uses the actual Pacific flight cut and requires no CC0 cook.
 #[test]
@@ -516,7 +816,7 @@ pub(super) fn compare(
     }
     if let Some(paths) = std::env::var_os("EO_PLANET_PATHS") {
         compare_surveyed_path(
-            ctx, renderer, palette, Path::new(&paths), width, height, &mut uploads,
+            ctx, renderer, palette, Path::new(&paths), width, height, &mut uploads, false,
         )?;
     }
     Ok(())
@@ -530,6 +830,7 @@ fn compare_surveyed_path(
     width: u32,
     height: u32,
     uploads: &mut UploadQueue,
+    shared: bool,
 ) -> Result<()> {
     // Canberra OSM way 545136855: its first surveyed segment is an explicit
     // one-metre concrete footway, away from the package's building footprints.
@@ -617,13 +918,25 @@ fn compare_surveyed_path(
             let (samples, fine, misses) = concrete_feedback(renderer)?;
             assert!(samples > 0 && fine == 0 && misses > 0, "expected cold concrete demand");
         }
-        let image = survey_frame(
-            ctx, renderer, &camera, width, height, label, enabled.then_some(&mut *uploads),
-        )?;
+        let image = if shared && !enabled {
+            // Both off frames must resolve the soil before comparing the
+            // surveyed stripe with the adjacent ground.
+            survey_frame_for_scans(
+                ctx, renderer, &camera, width, height, label, Some(&mut *uploads), &["park_dirt"],
+            )?
+        } else {
+            survey_frame(
+                ctx, renderer, &camera, width, height, label, enabled.then_some(&mut *uploads),
+            )?
+        };
         let surface = renderer.planet_surface_status().context("path ground draw")?;
         assert_eq!(surface["paths_bound"], enabled, "{surface}");
         assert_eq!(surface["ground_ready"], true, "{surface}");
-        assert_eq!(surface["scan_resolution"], 4096);
+        if shared {
+            assert_shared_ground(renderer, true)?;
+        } else {
+            assert_eq!(surface["scan_resolution"], 4096);
+        }
         assert_eq!(surface["early_ground"], false);
         assert!(surface["traced_submissions"].as_u64().unwrap() > 0);
         if enabled {
@@ -747,14 +1060,18 @@ struct SurveyFrame {
 fn concrete_feedback(renderer: &Renderer) -> Result<(u64, u64, u64)> {
     let vt = renderer.cc0.virtual_report();
     let cache = &vt["cache"];
-    let scan = cache["scans"].as_array().unwrap().iter()
-        .find(|scan| scan["source"] == "concrete_floor_worn_001")
-        .context("concrete feedback")?;
+    let scan = feedback_scan(&vt, "concrete_floor_worn_001")?;
     Ok((
         scan["samples"].as_u64().unwrap(),
         scan["resident_fine"].as_u64().unwrap(),
         cache["misses"].as_u64().unwrap(),
     ))
+}
+
+fn feedback_scan<'a>(vt: &'a serde_json::Value, name: &str) -> Result<&'a serde_json::Value> {
+    vt["cache"]["scans"].as_array().context("scan feedback")?.iter()
+        .find(|scan| scan["source"] == name)
+        .with_context(|| format!("no {name} scan in VT report"))
 }
 
 fn survey_frame(
@@ -764,7 +1081,22 @@ fn survey_frame(
     width: u32,
     height: u32,
     label: &str,
+    warm: Option<&mut UploadQueue>,
+) -> Result<SurveyFrame> {
+    survey_frame_for_scans(
+        ctx, renderer, camera, width, height, label, warm, &["concrete_floor_worn_001"],
+    )
+}
+
+fn survey_frame_for_scans(
+    ctx: &GpuContext,
+    renderer: &mut Renderer,
+    camera: &Camera,
+    width: u32,
+    height: u32,
+    label: &str,
     mut warm: Option<&mut UploadQueue>,
+    sources: &[&str],
 ) -> Result<SurveyFrame> {
     let size = wgpu::Extent3d {
         width,
@@ -801,19 +1133,30 @@ fn survey_frame(
         ctx.queue.submit([encoder.finish()]);
         if let Some(uploads) = warm.as_deref_mut() {
             ctx.device.poll(wgpu::PollType::wait_indefinitely())?;
-            let (previous, _, previous_misses) = concrete_feedback(renderer)?;
+            let previous = renderer.cc0.virtual_report();
             let _ = uploads.pump(renderer, &ctx.queue);
-            let (samples, fine, misses) = concrete_feedback(renderer)?;
-            if frames >= 3 && samples > previous && fine > 0 && misses == previous_misses {
-                eprintln!(
-                    "concrete resolved in {frames} frames, {fine} pages, {} votes, zero misses",
-                    samples - previous
-                );
+            let current = renderer.cc0.virtual_report();
+            let mut feedback = Vec::new();
+            for name in sources {
+                let a = feedback_scan(&previous, name)?;
+                let b = feedback_scan(&current, name)?;
+                feedback.push((
+                    name,
+                    b["samples"].as_u64().unwrap() - a["samples"].as_u64().unwrap(),
+                    b["resident_fine"].as_u64().unwrap(),
+                ));
+            }
+            if frames >= 3
+                && feedback.iter().all(|(_, votes, fine)| *votes > 0 && *fine > 0)
+                && current["cache"]["misses"] == previous["cache"]["misses"]
+            {
+                eprintln!("regional VT resolved in {frames} frames: {feedback:?} (scan, votes, fine pages), zero misses");
                 break;
             }
             anyhow::ensure!(
                 frames < 96 && started.elapsed() < Duration::from_secs(20),
-                "path VT did not resolve after {frames} frames, {samples} votes, {fine} pages, {misses} misses"
+                "regional VT did not resolve after {frames} frames, {feedback:?}, {} total misses",
+                current["cache"]["misses"]
             );
         } else if frames == 3 {
             break;
