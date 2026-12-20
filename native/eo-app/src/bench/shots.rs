@@ -1219,18 +1219,6 @@ impl Io<'_> {
     /// Stream until the view is resident (the upload queue empty, every
     /// tile the view wants in), the parked cars in, and again.
     pub fn settle(&mut self, cam: &Camera, timeout_s: f64) -> Result<Value> {
-        // A hosted job borrows the live streamer. Restore its order even on error.
-        let order = self.models.kit.as_mut().map(|kit| {
-            std::mem::replace(&mut kit.capture_order, crate::last_switch("sync-capture").unwrap_or(false))
-        });
-        let result = self.settle_scene(cam, timeout_s);
-        if let (Some(kit), Some(order)) = (&mut self.models.kit, order) {
-            kit.capture_order = order;
-        }
-        result
-    }
-
-    fn settle_scene(&mut self, cam: &Camera, timeout_s: f64) -> Result<Value> {
         // (`--capture-lock`) this camera's packs stream into empty arenas, in the workers' own
         // order (in view first, then nearest), whatever the shot before left.
         let decal_busy = self.models.street.as_ref().map(|s| s.stats.decal_slot_busy);
@@ -2384,13 +2372,35 @@ fn stage_subject(io: &mut Io, spec_name: &str, shot: &mut Shot) {
 
 pub fn run(io: &mut Io, mode: Mode, dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+    let timeout = arg_f64("--settle-timeout")?.unwrap_or(600.0);
     // A still must not depend on how long anything ran: the water's clock is fixed, its FFT runs every frame.
     if let Some(w) = io.renderer.water.get() {
         w.set_time(WATER_CLOCK_S);
         w.set_always(true);
     }
-    let timeout = arg_f64("--settle-timeout")?.unwrap_or(600.0);
-    let r = match mode {
+    // Keep worker ordering through a moving clip as well as its
+    // initial settle. The live host gets its order back on every exit.
+    let order = io.models.kit.as_mut().map(|kit| {
+        std::mem::replace(&mut kit.capture_order, crate::last_switch("sync-capture").unwrap_or(false))
+    });
+    let result = run_mode(io, mode, dir, timeout);
+    if let (Some(kit), Some(order)) = (&mut io.models.kit, order) {
+        kit.capture_order = order;
+    }
+    let base = io.args.look.sky;
+    // back to the live calendar (the game's date at the start, `--no-live-calendar` always)
+    eo_look::sun::release_day();
+    eo_sky::clouds::set_sky_state(None);
+    eo_sky::clouds::set_sky_oktas(None);
+    eo_sky::clouds::set_game_day(None);
+    io.renderer.look.set_time_of_day(io.args.time_of_day);
+    io.renderer.look.set_sky_options(base);
+    set_world_clock(io.renderer, io.renderer.look.sky.world_time(), FRAME_S);
+    result
+}
+
+fn run_mode(io: &mut Io, mode: Mode, dir: &Path, timeout: f64) -> Result<()> {
+    match mode {
         Mode::File(path) => {
             let specs = load_specs(&path)?;
             let gf = GeoFrame::of_city(&io.world.city.meta);
@@ -2421,9 +2431,9 @@ pub fn run(io: &mut Io, mode: Mode, dir: &Path) -> Result<()> {
                 shot.info.insert("transport_fast".into(), json!(eo_render::transport::fast()));
                 let result = shoot(io, &common, &shot, dir, timeout);
                 io.renderer.look.set_transport_selection(Default::default());
-                result?;
                 eo_render::deck_rooms::set_player(None);
                 io.agents.hide_near.clear();
+                result?;
                 n += 1;
             }
             println!("shots: {n} shots in {}", dir.display());
@@ -2432,17 +2442,7 @@ pub fn run(io: &mut Io, mode: Mode, dir: &Path) -> Result<()> {
         Mode::SceneCards => super::scene_cards::run(io, dir, timeout),
         Mode::Clip(path) => super::clip::run(io, &path, dir, timeout),
         Mode::ScaleCard => super::scale_card::run(io, dir, timeout),
-    };
-    let base = io.args.look.sky;
-    // back to the live calendar (the game's date at the start, `--no-live-calendar` always)
-    eo_look::sun::release_day();
-    eo_sky::clouds::set_sky_state(None);
-    eo_sky::clouds::set_sky_oktas(None);
-    eo_sky::clouds::set_game_day(None);
-    io.renderer.look.set_time_of_day(io.args.time_of_day);
-    io.renderer.look.set_sky_options(base);
-    set_world_clock(io.renderer, io.renderer.look.sky.world_time(), FRAME_S);
-    r
+    }
 }
 
 #[cfg(test)]
