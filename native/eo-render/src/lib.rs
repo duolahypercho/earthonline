@@ -2455,7 +2455,7 @@ impl Renderer {
         let vt_class_path = classes && init.sample_count == 1 && !init.debug_ids
             && ctx.info.backend == wgpu::Backend::Metal;
         let vt_split = if vt_class_path && pbr_pipeline::vt_split_feedback()
-            && !city_probe::enabled() && virtual_texture::enabled()
+            && (!city_probe::enabled() || city_probe::writer_cost()) && virtual_texture::enabled()
             && city_recipe.volume_classes && city_recipe.special_active && city_recipe.glass_active
             && let Some(original) = class_rt_pipelines.as_ref()
         {
@@ -4896,7 +4896,7 @@ impl Renderer {
             if control.is_some() {
                 let Some(p) = probe.as_deref_mut() else { return };
                 if !p.start_control(self, enc) { return; }
-                tw = (!p.isolated_original()).then(|| p.control_timestamps());
+                tw = (!p.isolated_original() || city_probe::writer_cost()).then(|| p.control_timestamps());
             } else if let Some(p) = probe.as_deref_mut() {
                 p.arm_abba(self);
                 if p.split() {
@@ -5191,6 +5191,14 @@ impl Renderer {
                 }
                 let (pipeline, writer) = if let Some(split) = feedback {
                     split.pipelines.pair(self.class_rt_pipelines.as_ref().unwrap(), virtual_texture::split::PARTIAL, counter)
+                } else if control.is_some() && city_probe::writer_cost() {
+                    // Only a private redraw may suppress a feedback writer.
+                    // Always keep the actual reader and original street-near.
+                    let trial = probe.as_ref().expect("private VT redraw");
+                    let (reader, writer) = self.vt_split.as_ref().unwrap().pipelines.pair(
+                        self.class_rt_pipelines.as_ref().unwrap(), virtual_texture::split::PARTIAL, counter,
+                    );
+                    (reader, writer.filter(|_| trial.private_writer(counter)))
                 } else if let Some(mask) = probe.as_ref().and_then(|p| p.draw_mask(control.is_some())) {
                     self.vt_control.as_ref().unwrap().pair(self.class_rt_pipelines.as_ref().unwrap(), mask, counter)
                 } else { (pipeline, None) };
@@ -5211,6 +5219,9 @@ impl Renderer {
                         if let Some(split) = feedback {
                             if bound.is_some_and(|n| n.min(self.object_count) > 0) {
                                 split.record(counter);
+                                if let Some(p) = probe.as_deref_mut() {
+                                    p.record_production_writer(counter);
+                                }
                             }
                         } else {
                             probe.as_deref_mut().expect("active split trial").record_writer();
@@ -5296,10 +5307,15 @@ impl Renderer {
             // HZB, late culling and any consumer of the camera framebuffer.
             let control = if self.city_probe.is_some() && city_probe::vt_null() {
                 self.class_rt_pipelines.as_ref()
+            } else if self.city_probe.is_some() && city_probe::writer_cost() {
+                self.class_rt_pipelines.as_ref().filter(|cp| {
+                    self.vt_split.as_ref().is_some_and(|s| s.matches_classes(cp))
+                        && pbr_pipeline::vt_split_feedback() && virtual_texture::enabled()
+                })
             } else { self.vt_control.as_ref().map(|c| &c.read) };
             if let Some(control) = control && self.cc0.is_on() == city_probe::vt_split() && self.cc0.attached() {
                 city_pass(enc, false, false, first, ts.map(|(q, b)| (q, b + 2)), None, Some(control));
-                if city_probe::vt_partial() {
+                if city_probe::vt_partial() || city_probe::writer_cost() {
                     // An attribution frame uses two private class passes. The
                     // ordinary global comparison declines this second call.
                     city_pass(enc, false, false, first, ts.map(|(q, b)| (q, b + 2)), None, Some(control));

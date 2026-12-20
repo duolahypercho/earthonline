@@ -100,6 +100,14 @@ impl Active {
     pub(crate) fn matches(&self, lists: &[(&RenderPipeline, u64, u64)]) -> bool {
         matches_lists(&self.original, lists)
     }
+    pub(crate) fn matches_classes(&self, cp: &ClassPipelines) -> bool {
+        full_layout(cp)
+            && self
+                .original
+                .iter()
+                .enumerate()
+                .all(|(i, p)| p == select(cp, i as u8))
+    }
     pub(crate) fn begin_frame(&self) {
         self.last.store(0, Ordering::Relaxed);
     }

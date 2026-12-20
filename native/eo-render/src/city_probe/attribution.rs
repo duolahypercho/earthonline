@@ -79,12 +79,21 @@ impl Attribution {
             });
         }
     }
-    pub(super) fn report(&self, before: &[u8], real: &[u8]) -> Option<Value> {
+    pub(super) fn report(
+        &self,
+        before: &[u8],
+        real: &[u8],
+        trial: Option<super::writer_cost::Trial>,
+    ) -> Option<Value> {
         if self.state.load(Ordering::Acquire) != 1 {
             return None;
         }
         let mapped = self.staging.slice(..).get_mapped_range().ok()?;
-        compare(&mapped, before, real)
+        let report = compare(&mapped, before, real)?;
+        Some(match trial {
+            Some(t) => super::writer_cost::compare(t, &mapped, before, real, report),
+            None => report,
+        })
     }
 }
 
@@ -159,6 +168,66 @@ mod tests {
 
     fn set(bytes: &mut [u8], i: usize, n: u32) {
         bytes[i..i + 4].copy_from_slice(&n.to_le_bytes());
+    }
+
+    #[test]
+    fn cost_pair_requires_unchanged_global_and_only_the_selected_private_difference() {
+        use super::super::writer_cost;
+        let n = BYTES as usize;
+        let c = FEEDBACK_BYTES as usize;
+        let mut before = vec![0; n];
+        set(&mut before, 0, 7);
+        let mut real = before.clone();
+        set(&mut real, 0, 12);
+        set(&mut real, 4, 6);
+        set(&mut real, c - 8, 11);
+        for reference in 0..2 {
+            let t = writer_cost::Trial {
+                omit: 2,
+                reference,
+                copy: false,
+            };
+            let mut data = vec![0; 2 * LANES * n];
+            let offset = |arm: usize, lane: usize| (LANES * arm + lane) * n;
+            for arm in 0..2 {
+                // General and near-general share one page. Unsplit street-near
+                // owns a different page and must survive both draws.
+                for (lane, id, count) in [(0, 0, 2), (1, 0, 3), (3, 1, 6)] {
+                    if lane == 1 && arm != reference {
+                        continue;
+                    }
+                    set(&mut data, offset(arm, lane) + id * 4, count);
+                    set(&mut data, offset(arm, lane) + c - 8, count);
+                }
+            }
+            let verify = |raw: &[u8], global: &[u8]| {
+                let strict = compare(raw, &before, global).unwrap();
+                writer_cost::compare(t, raw, &before, global, strict)
+            };
+            let valid = verify(&data, &real);
+            assert_eq!(valid["equal"], false);
+            assert_eq!(valid["selection_matches"], true);
+            let mut dropped = real.clone();
+            set(&mut dropped, 0, 9);
+            set(&mut dropped, c - 8, 8);
+            assert_eq!(verify(&data, &dropped)["selection_matches"], false);
+            let contrast = 1 - reference;
+            for off in [
+                offset(contrast, 1),
+                offset(contrast, 3) + 4,
+                offset(contrast, 0) + c - 8,
+                offset(reference, 2) + c - 4,
+                n - 1,
+            ] {
+                data[off] ^= 1;
+                assert_eq!(verify(&data, &real)["selection_matches"], false);
+                data[off] ^= 1;
+            }
+            // Correct totals and misses cannot conceal a changed private page.
+            set(&mut data, offset(contrast, 0), 0);
+            set(&mut data, offset(contrast, 0) + 4, 2);
+            assert_eq!(verify(&data, &real)["selection_matches"], false);
+        }
     }
 
     #[test]

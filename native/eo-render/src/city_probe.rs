@@ -7,6 +7,10 @@
 //! "vt-null" runs that same protocol with the original pipeline twice.
 //! "vt-split" compares separate request and shading draws only after VT
 //! activates. It copies every eighth frame to cover each mask in turn.
+//! "vt-writer-cost" with --vt-split-feedback and COPY=1 compares two
+//! private per-class redraws with the true global 119 draw still in place.
+//! Counter/table readbacks are required every pair. Attachment snapshots
+//! run only on flagged pairs. Exclude copies and their later poll frames.
 //! Separate render passes can change tile traffic, hidden-surface rejection,
 //! overlap and VT feedback. Their nested spans are never production timings.
 
@@ -23,6 +27,7 @@ mod surface_delta;
 #[cfg(test)]
 pub(crate) use crate::virtual_texture::specialization as variant;
 mod vt_prefix;
+mod writer_cost;
 
 // Up to seven class lists. The two outside endpoints remain city queries 2 and 3.
 pub(super) const MAX_Q: u32 = QUERIES_PER_FRAME + 2 * (7 - 1);
@@ -38,13 +43,19 @@ enum Mode {
     VtSplit,
     VtPartial,
     VtAbba,
+    VtWriterCost,
 }
 
 impl Mode {
     fn vt(self) -> bool {
         matches!(
             self,
-            Self::Vt | Self::VtNull | Self::VtSplit | Self::VtPartial | Self::VtAbba
+            Self::Vt
+                | Self::VtNull
+                | Self::VtSplit
+                | Self::VtPartial
+                | Self::VtAbba
+                | Self::VtWriterCost
         )
     }
 }
@@ -61,6 +72,7 @@ fn setting() -> Option<Mode> {
         Ok("vt-split") => Some(Mode::VtSplit),
         Ok("vt-partial") => Some(Mode::VtPartial),
         Ok("vt-abba") => Some(Mode::VtAbba),
+        Ok("vt-writer-cost") => Some(Mode::VtWriterCost),
         _ => None,
     })
 }
@@ -75,8 +87,12 @@ pub(super) fn vt_control() -> bool {
 pub(super) fn vt_split() -> bool {
     matches!(
         setting(),
-        Some(Mode::VtSplit | Mode::VtPartial | Mode::VtAbba)
+        Some(Mode::VtSplit | Mode::VtPartial | Mode::VtAbba | Mode::VtWriterCost)
     ) && crate::virtual_texture::enabled()
+}
+
+pub(super) fn writer_cost() -> bool {
+    setting() == Some(Mode::VtWriterCost)
 }
 
 pub(super) fn vt_partial() -> bool {
@@ -122,6 +138,7 @@ struct Comparison {
     samples: vt_prefix::Samples,
     attribution: Option<attribution::Attribution>,
     writers: Vec<usize>,
+    first_writers: Vec<usize>,
     lanes: Vec<Lane>,
     snapshot: Option<Snapshot>,
 }
@@ -173,7 +190,9 @@ impl Frame {
 
     pub(super) fn count(&self) -> u32 {
         QUERIES_PER_FRAME
-            + if self.vt.is_some() {
+            + if self.trial().is_some() {
+                4
+            } else if self.vt.is_some() {
                 2
             } else if self.mode == Mode::Timed {
                 2 * self.lanes.len().saturating_sub(1) as u32
@@ -190,6 +209,7 @@ impl Frame {
         self.vt.as_ref()?;
         match self.mode {
             Mode::VtSplit => Some(split::mask(self.id)),
+            Mode::VtWriterCost => Some(split::PARTIAL),
             Mode::VtPartial => Some(if self.isolated_original() {
                 0
             } else {
@@ -197,6 +217,24 @@ impl Frame {
             }),
             _ => None,
         }
+    }
+
+    fn trial(&self) -> Option<writer_cost::Trial> {
+        self.vt.as_ref()?;
+        (self.mode == Mode::VtWriterCost)
+            .then(|| writer_cost::Trial::at(self.id))
+            .flatten()
+    }
+
+    // Called only while encoding one of the two private redraws.
+    pub(super) fn private_writer(&self, counter: u64) -> bool {
+        let t = self.trial().expect("writer contrast was not armed");
+        let arm = usize::from(!self.isolated_original());
+        t.retained(arm, split::lane(counter / 4) as usize)
+    }
+
+    pub(super) fn record_production_writer(&mut self, counter: u64) {
+        self.actual_writers.push((counter / 4) as usize);
     }
 
     pub(super) fn isolated_original(&self) -> bool {
@@ -230,6 +268,9 @@ impl Frame {
     }
 
     fn wants_copy(&self) -> bool {
+        if self.mode == Mode::VtWriterCost {
+            return self.trial().is_some_and(|t| t.copy);
+        }
         if matches!(self.mode, Mode::VtSplit | Mode::VtPartial) {
             copies() && self.vt.is_some() && self.id % 8 == 0
         } else {
@@ -238,12 +279,17 @@ impl Frame {
     }
 
     pub(super) fn start_control(&mut self, r: &Renderer, enc: &mut wgpu::CommandEncoder) -> bool {
-        if self.mode == Mode::VtPartial {
+        if self.mode == Mode::VtWriterCost {
+            if !copies() || writer_cost::Trial::at(self.id).is_none() || r.vt_split.is_none() {
+                return false;
+            }
+        }
+        if matches!(self.mode, Mode::VtPartial | Mode::VtWriterCost) {
             if let Some(vt) = &self.vt {
                 return vt.attribution.as_ref().is_some_and(|a| a.first.is_some())
                     && vt.lanes.is_empty();
             }
-            if !copies() || self.id % 8 != 0 {
+            if self.mode == Mode::VtPartial && (!copies() || self.id % 8 != 0) {
                 return false;
             }
         }
@@ -253,7 +299,9 @@ impl Frame {
         let Some(samples) = vt_prefix::Samples::begin(r, enc, self.mode) else {
             return false;
         };
-        let attribution = if self.mode == Mode::VtPartial && self.id % 16 == 0 {
+        let attribution = if self.mode == Mode::VtWriterCost
+            || (self.mode == Mode::VtPartial && self.id % 16 == 0)
+        {
             let Some(proof) = attribution::Attribution::new(r, enc) else {
                 return false;
             };
@@ -265,6 +313,7 @@ impl Frame {
             samples,
             attribution,
             writers: vec![],
+            first_writers: vec![],
             lanes: vec![],
             snapshot: None,
         });
@@ -272,7 +321,13 @@ impl Frame {
     }
 
     pub(super) fn control_timestamps(&self) -> wgpu::RenderPassTimestampWrites<'_> {
-        let q = self.base + QUERIES_PER_FRAME;
+        let q = self.base
+            + QUERIES_PER_FRAME
+            + if self.trial().is_some() && self.isolated_original() {
+                2
+            } else {
+                0
+            };
         wgpu::RenderPassTimestampWrites {
             query_set: &self.set,
             beginning_of_pass_write_index: Some(q),
@@ -344,10 +399,17 @@ impl Frame {
         colors: &[Option<wgpu::RenderPassColorAttachment<'_>>],
         control: bool,
     ) {
-        if control && let Some(a) = self.vt.as_mut().and_then(|v| v.attribution.as_mut()) {
+        let take_snapshot = self.wants_copy();
+        if control
+            && let Some(vt) = self.vt.as_mut()
+            && let Some(a) = vt.attribution.as_mut()
+        {
             a.collect(enc);
             if a.first.is_none() {
-                let copy = Snapshot::capture(r, enc, depth.texture(), colors, &self.lanes);
+                vt.first_writers = std::mem::take(&mut vt.writers);
+                let copy = take_snapshot
+                    .then(|| Snapshot::capture(r, enc, depth.texture(), colors, &self.lanes))
+                    .flatten();
                 a.first = Some((std::mem::take(&mut self.lanes), copy));
                 return;
             }
@@ -419,14 +481,34 @@ impl Frame {
                 let exact=c.as_ref().is_some_and(|s|s["state"]=="ok") && c==copy;
                 json!({"lists_match":first.is_some_and(|(l,_)|l==&self.lanes),"copy_match":exact,"failed_copy":if exact {None}else{c}})
             });
+            let trial = self.trial();
+            let timing = trial.map(|t| t.timing(ts,period_ns,valid));
             let gap_ms = control_ms.map(|_| (start as i128 - b as i128) as f64 * period_ns / 1e6);
-            json!({"extra_ms":control_ms,"gap_to_city_ms":gap_ms,"lists_match":vt.lanes==self.lanes,
-                "split_mask":self.split_mask(),"writer_words":vt.writers,"calibration":calibration,"feedback":vt.samples.report(vt.attribution.as_ref()),"copy_match":match_copy,"differences":differences,
-                "extra_copy":if match_copy==Some(false){other}else{None}})
+            let mut result = json!({"extra_ms":control_ms,"gap_to_city_ms":gap_ms,"lists_match":vt.lanes==self.lanes,
+                "split_mask":self.split_mask(),"writer_words":vt.writers,"calibration":calibration,"feedback":vt.samples.report(vt.attribution.as_ref(), trial),"copy_match":match_copy,"differences":differences,
+                "extra_copy":if match_copy==Some(false){other}else{None}});
+            if let Some(t) = timing {
+                result["writer_cost"] = t;
+                result["first_writer_words"] = json!(vt.first_writers);
+                if wanted && result["calibration"]["copy_match"] != true {
+                    let first = vt.attribution.as_ref().and_then(|a| a.first.as_ref()).and_then(|(_,s)| s.as_ref());
+                    result["calibration"]["differences"] = json!(self.snapshot.as_ref().zip(first)
+                        .and_then(|(actual, private)| actual.differences(private)));
+                }
+                if !wanted {
+                    result["calibration"]["copy_match"] = serde_json::Value::Null;
+                }
+            }
+            result
         });
         let complete = valid
             && end > start
             && paired.as_ref().is_none_or(|v| v["extra_ms"].is_number())
+            && (self.trial().is_none()
+                || paired.as_ref().is_some_and(|v| {
+                    v["writer_cost"]["reference_ms"].is_number()
+                        && v["writer_cost"]["contrast_ms"].is_number()
+                }))
             && (self.mode != Mode::Timed || spans.iter().all(|l| !l["interval_ms"].is_null()));
         eprintln!(
             "[CITY_PROBE] {}",
