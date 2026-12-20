@@ -172,7 +172,7 @@ impl DentCars {
 
     /// Run the draw list's actual predicate once. Only track removals while
     /// there are visible candidates for damage.
-    pub fn filter(&mut self, base: &[GpuAgent], out: &mut Vec<GpuAgent>, keep: impl Fn(&GpuAgent) -> bool) {
+    pub fn filter(&mut self, base: &[GpuAgent], out: &mut Vec<GpuAgent>, mut keep: impl FnMut(&GpuAgent) -> bool) {
         debug_assert!(out.is_empty());
         if self.found.is_empty() {
             out.extend(base.iter().copied().filter(keep));

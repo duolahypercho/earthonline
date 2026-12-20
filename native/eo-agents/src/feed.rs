@@ -1186,9 +1186,18 @@ pub fn mark_paint(color: u32) -> u32 {
     (color & 0x00ff_ffff) | 1 << 24
 }
 
+/// Both indices belong to the same publication, before draw-list filtering.
+#[derive(Clone, Copy, Debug)]
+pub struct HeldSlot {
+    pub index: usize,
+    pub kind: HeldPropKind,
+    pub live: bool,
+}
+
 /// A simulation identity and its draw instance in this particular feed result.
 #[derive(Clone, Copy, Debug)]
 pub struct WalkerSlot {
+    pub held: Option<HeldSlot>,
     pub action: Option<eo_sim::activities::Performance>,
     pub id: u64,
     pub index: usize,
@@ -1197,6 +1206,18 @@ pub struct WalkerSlot {
     pub style: usize,
     pub phase: f32,
     pub stride_m: f32,
+}
+
+impl WalkerSlot {
+    /// Sample the same socket as the feed after physics changes the stride
+    /// or a filtered list switches a live actor to the baked pose.
+    pub fn baked_prop(&self, lib: &Library, body: &GpuAgent) -> Option<GpuAgent> {
+        let held = self.held?;
+        if let Some(action) = self.action {
+            return person_held_phone_instance(lib, body, visit_motion(action.pose)?);
+        }
+        crate::props::emit_handheld_prop(lib, body, held.kind, None, body.pos[1])
+    }
 }
 
 /// One drawn companion dog in `FeedOutput::agents`, paired with its owner and
@@ -2320,7 +2341,7 @@ impl Feeder {
             };
             (style, phase, stride_m)
         };
-        self.walker_slots.push(WalkerSlot { action:None, id, index, feet, style, phase, stride_m });
+        self.walker_slots.push(WalkerSlot { held: None, action:None, id, index, feet, style, phase, stride_m });
     }
 
     /// The corridor layer's vehicles and walkers (eo-sim `corridor`): placed
@@ -2492,8 +2513,8 @@ impl Feeder {
         if is_cut_or_init { self.last_feet.clear(); }
         let spawn_first_seen = if is_cut_or_init { frame.time - 10.0 } else { frame.time };
         let mut crowd = CrowdFrame::default();
-        // (`--npc-life`) the residents whose hands hold a prop: (agent index, prop, ground y).
-        let mut held: Vec<(usize, HeldPropKind, f32)> = vec![];
+        // (`--npc-life`) the residents whose hands hold a prop: (agent index, prop, walker slot).
+        let mut held: Vec<(usize, HeldPropKind, usize)> = vec![];
         // (`FeedLifeConfig::skinned_dogs`) the dogs, drawn once their owners are, and the owners by (region, citizen).
         let mut dogs: Vec<PendingDog> = vec![];
         let mut owners: HashMap<(usize, u32), (usize, u64)> = HashMap::new();
@@ -3076,7 +3097,9 @@ impl Feeder {
                         self.portrait_slots.push(self.walker_slots.len() - 1);
                     }
                 }
-                if has_handheld_pool && action.is_none() {
+                // The transition pose owns both hands. The last carried prop
+                // can survive one simulation tick into car entry.
+                if has_handheld_pool && action.is_none() && !in_car_access {
                     let prop_kind = effective_prop
                         .or_else(|| on_phone.then_some(HeldPropKind::Phone))
                         .or_else(|| {
@@ -3087,7 +3110,7 @@ impl Feeder {
                             })
                         });
                     if let Some(kind) = prop_kind {
-                        held.push((agent_index, kind, y as f32));
+                        held.push((agent_index, kind, self.walker_slots.len() - 1));
                     }
                 }
                 // (`--no-corridor-life`, `--no-npc-dogs`) Citywide neighborhood dog walkers: a
@@ -3240,7 +3263,7 @@ impl Feeder {
             }
         }
         if self.walk_map.is_some() {
-            for slot in &self.walker_slots {
+            for slot in &mut self.walker_slots {
                 let Some(action)=slot.action else {continue};
                 let a=&mut out[slot.index];
                 if action.moving.is_some() {a.rot=action.tilt;}
@@ -3253,7 +3276,10 @@ impl Feeder {
                 } else {
                     lib.apply_motion_loop(a, family, &key, frame.time, phase);
                 }
-                if action.moving.is_none() && family.holds_phone() && let Some(phone)=person_held_phone_instance(&lib,a,family){ out.push(phone); }
+                if action.moving.is_none() && family.holds_phone() && let Some(phone)=person_held_phone_instance(&lib,a,family) {
+                    slot.held = Some(HeldSlot { index: out.len(), kind: HeldPropKind::Phone, live: false });
+                    out.push(phone);
+                }
             }
         }
         // (`FeedLifeConfig::skinned_dogs`) the dogs beside their owners as drawn, each on its leash.
@@ -3315,10 +3341,11 @@ impl Feeder {
         // (`--npc-life`) the residents' handheld props, in the baked pose's hands
         // (`--npc-hero`: in the live pose's, after its IK, for a person posed live).
         if !held.is_empty() && !lib.meta.handheld_prop_models.is_empty() {
-            for (i, kind, ground_y) in held {
+            for (i, kind, owner) in held {
                 let npc = out[i];
                 let hands = posed.get(&i).map(EvaluatedHero::live_hands);
-                if let Some(prop) = crate::props::emit_handheld_prop(&lib, &npc, kind, hands.as_ref(), ground_y) {
+                if let Some(prop) = crate::props::emit_handheld_prop(&lib, &npc, kind, hands.as_ref(), npc.pos[1]) {
+                    self.walker_slots[owner].held = Some(HeldSlot { index: out.len(), kind, live: hands.is_some() });
                     out.push(prop);
                 }
             }
@@ -3992,6 +4019,37 @@ mod crowd_model_tests {
     }
 
     #[test]
+    fn held_slot_records_only_emitted_props_and_retires_on_reuse() {
+        let (mut feeder, mut frame) = scene(1, &[(0, -3.)], true);
+        feeder.corridor_life = false;
+        let lib = Arc::get_mut(&mut feeder.lib).unwrap();
+        lib.meta.handheld_prop_models = vec![crate::NO_MESH; crate::props::HANDHELD_PROP_COUNT];
+        let cart = HeldPropKind::ShoppingCart;
+        lib.meta.handheld_prop_models[crate::props::prop_slot(cart).unwrap()] = 1;
+        lib.models.push(crate::GpuModel::default());
+        frame.regions[0].npc_rich[0].held_prop = cart;
+        let mut out = vec![GpuAgent::default()];
+        feeder.build(&frame, &mut out);
+        let owner = feeder.walker_slots[0];
+        let held = owner.held.unwrap();
+        assert_eq!((owner.index, held.index, held.kind, out[held.index].model), (1, 3, cart, 1));
+        assert!(feeder.walker_slots[1].held.is_none());
+        frame.regions[0].walkers.swap(0, 1);
+        frame.regions[0].npc_rich[0].held_prop = HeldPropKind::ShoppingBasket;
+        out.truncate(1);
+        feeder.build(&frame, &mut out);
+        assert!(feeder.walker_slots.iter().all(|s| s.held.is_none()));
+        assert_eq!(out.len(), 3);
+        frame.regions[0].npc_rich[0].held_prop = cart;
+        for phase in [CarAccessPhase::EnterCar, CarAccessPhase::ExitCar] {
+            frame.regions[0].npc_rich[0].car_access = phase;
+            out.truncate(1);
+            feeder.build(&frame, &mut out);
+            assert!(out.iter().all(|a| a.model != 1), "transfer leaked the previous cart");
+        }
+    }
+
+    #[test]
     fn daily_walk_follows_identity_through_reordering_and_never_blends_across_a_hole() {
         let (mut feeder, mut frame) = scene(3, &[(0, -12.)], true);
         let mut map = eo_sim::navigation::WalkMap::default();
@@ -4118,7 +4176,7 @@ mod generated_people_tests {
         feed.hero.live_radius_m = 16.;
         // Both route targets are in front. Only one ends up there after separation.
         let slot = |id, index| WalkerSlot {
-            id, index, feet: [0., 0., -2.], action: None, style: 0, phase: 0., stride_m: 1.,
+            id, index, feet: [0., 0., -2.], held: None, action: None, style: 0, phase: 0., stride_m: 1.,
         };
         feed.walker_slots = vec![slot(1, 0), slot(2, 1)];
         feed.portrait_slots = vec![0, 1];
@@ -4760,6 +4818,21 @@ mod lamp_flag_tests {
         lib.meta.handheld_prop_models[crate::props::prop_slot(HeldPropKind::Phone).unwrap()] = 99;
         let ph2 = person_held_phone_instance(&lib, &person, Family::SitBenchPhone).expect("seated phone instance");
         assert_eq!(ph2.model, 99, "must prefer detailed Blender smartphone model when installed");
+
+        // The selfie socket and bore flags differ from an everyday phone.
+        let slot = WalkerSlot {
+            held: Some(HeldSlot { index: 1, kind: HeldPropKind::Phone, live: false }),
+            action: Some(eo_sim::activities::Performance {
+                pose: eo_sim::activities::Pose::Photo, ..Default::default()
+            }),
+            id: 7, index: 0, feet: person.pos, style: 0, phase: 0., stride_m: 1.,
+        };
+        let moved = GpuAgent {
+            pos: [13., -4., 24.], rot: Quat::from_rotation_y(0.7).to_array(), ..person
+        };
+        let photo = person_held_phone_instance(&lib, &moved, Family::Photo).unwrap();
+        assert_eq!(slot.baked_prop(&lib, &moved), Some(photo));
+        assert_eq!(crate::bore_depth_of_flags(photo.flags), Some(12.5));
     }
 
     #[test]

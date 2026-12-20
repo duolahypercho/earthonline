@@ -2465,23 +2465,8 @@ fn clamp_fed_output_with_surfaces_layer(
         return;
     }
     let list = Arc::make_mut(agents);
-    for &(idx, old_pos, new_pos) in &shifts {
+    for &(idx, _, new_pos) in &shifts {
         list[idx].pos = new_pos;
-        if let Some(l) = lib {
-            if !l.meta.handheld_prop_models.is_empty() {
-                let d = [new_pos[0] - old_pos[0], new_pos[1] - old_pos[1], new_pos[2] - old_pos[2]];
-                for prop in list.iter_mut() {
-                    if l.meta.handheld_prop_models.contains(&prop.model)
-                        && (prop.pos[0] - old_pos[0]).hypot(prop.pos[2] - old_pos[2]) < 0.85
-                        && (prop.pos[1] - old_pos[1]).abs() < 2.2
-                    {
-                        prop.pos[0] += d[0];
-                        prop.pos[1] += d[1];
-                        prop.pos[2] += d[2];
-                    }
-                }
-            }
-        }
     }
     // Keep deflected pedestrians from stacking onto a neighbor's personal space along
     // an obstacle boundary (re-checked against zones & re-grounded on decks).
@@ -2513,18 +2498,12 @@ fn clamp_fed_output_with_surfaces_layer(
             let old = list[idx].pos;
             let ny = resolve_y(p[0], p[1], f64::from(old[0]), f64::from(old[2]), py);
             list[idx].pos = [p[0] as f32, ny, p[1] as f32];
-            if let Some(slot) = walkers.iter_mut().find(|s| s.index == idx) {
-                slot.feet = list[idx].pos;
-            }
         }
     }
     for slot in walkers.iter_mut() {
-        if let Some(&(_, _, new_pos)) = shifts.iter().find(|&&(idx, _, _)| idx == slot.index) {
-            if let Some(a) = list.get(slot.index) {
-                slot.feet = a.pos;
-            } else {
-                slot.feet = new_pos;
-            }
+        if let Some(&(_, old, _)) = shifts.iter().find(|&&(idx, _, _)| idx == slot.index) {
+            slot.feet = list[slot.index].pos;
+            translate_held(list, slot, old);
         }
     }
     if let Some(h) = hero.as_mut() {
@@ -2602,9 +2581,48 @@ fn clamp_posed_walkers_around_subway_openings(
                 } else {
                     eo_agents::feed::walker_y_parts(ground, plazas, decks, bridge_walk, nx, nz, Some(([wx, wz], cur_y))) as f32
                 };
+                let old = a.pos;
                 a.pos = [nx as f32, ny, nz as f32];
+                translate_held(agents, slot, old);
             }
         }
+    }
+}
+
+// The vehicle filter ran first. A held object must now pass or fail
+// the lens and visibility filters with its owner at the remapped index.
+fn filter_carriers(
+    cars: &mut dents::DentCars,
+    base: &[GpuAgent],
+    out: &mut Vec<GpuAgent>,
+    slots: &[eo_agents::feed::WalkerSlot],
+    removed: &[usize],
+    keep: impl Fn(&GpuAgent) -> bool,
+) {
+    let mut pairs = slots.iter().filter_map(|s| Some((s.index, s.held?.index))).peekable();
+    if pairs.peek().is_none() {
+        cars.filter(base, out, keep);
+        return;
+    }
+    let remap = |i| {
+        let n = removed.partition_point(|&gone| gone < i);
+        (removed.get(n) != Some(&i)).then_some(i - n)
+    };
+    let mut visible: Vec<_> = base.iter().map(keep).collect();
+    for (owner, prop) in pairs {
+        if let Some(i) = remap(prop) {
+            visible[i] = remap(owner).is_some_and(|o| visible[o]);
+        }
+    }
+    let mut mask = visible.into_iter();
+    cars.filter(base, out, |_| mask.next().unwrap());
+}
+
+fn translate_held(agents: &mut [GpuAgent], owner: &eo_agents::feed::WalkerSlot, old: [f32; 3]) {
+    if let Some(held) = owner.held {
+        let shift = Vec3::from(agents[owner.index].pos) - Vec3::from(old);
+        let prop = &mut agents[held.index];
+        prop.pos = (Vec3::from(prop.pos) + shift).to_array();
     }
 }
 
@@ -3097,6 +3115,7 @@ fn apply_walker_poses(agents: &mut [GpuAgent], slots: &[eo_agents::feed::WalkerS
         if let Some(p) = poses.get(&slot.id) {
             let a = &mut agents[slot.index];
             if a.model != p.model || glam::Vec3::from_array(slot.feet).distance_squared(glam::Vec3::from_array(p.route_feet)) >= 36.0 { continue; }
+            let old = (a.pos, a.rot);
             a.pos = p.feet;
             a.rot = p.rotation;
             a.speed = p.walking_speed;
@@ -3111,6 +3130,24 @@ fn apply_walker_poses(agents: &mut [GpuAgent], slots: &[eo_agents::feed::WalkerS
                 } else if a.clip != eo_agents::CLIP_WALK {
                     let cur_w = (a.steer - 1.0).clamp(0.0, 1.0);
                     a.steer = eo_agents::locomotion::encode_blend(cur_w.min(phys_w));
+                }
+            }
+            if let Some(held) = slot.held {
+                // A baked walker now uses a different stride phase. A live
+                // hero keeps its post-IK bones, with only the root replaced.
+                if (!held.live || held.kind == eo_sim::output::HeldPropKind::ShoppingCart)
+                    && let Some(lib) = library
+                    && let Some(prop) = slot.baked_prop(lib, a)
+                {
+                    agents[held.index] = prop;
+                } else if old.1 == p.rotation {
+                    translate_held(agents, slot, old.0);
+                } else {
+                    let turn = glam::Quat::from_array(p.rotation) * glam::Quat::from_array(old.1).inverse();
+                    let prop = &mut agents[held.index];
+                    let arm = Vec3::from(prop.pos) - Vec3::from(old.0);
+                    prop.pos = (Vec3::from(p.feet) + turn * arm).to_array();
+                    prop.rot = (turn * glam::Quat::from_array(prop.rot)).normalize().to_array();
                 }
             }
         }
@@ -4708,10 +4745,42 @@ impl AgentRuntime {
                         map.activities.attachments(self.rail_anchors.clone());
                     }
                 }
+                let lens_clear_on = self.hide_near.is_empty()
+                    && self.on_foot_player.is_none()
+                    && self.driver_eye.is_none()
+                    && self.opts.crowd
+                    && !self.opts.npc.any_hero()
+                    && eo_landmarks::features::corridor_plaza_arch();
+                // Moving riders attach phones after the feed and append them
+                // with the train. Test the settled rider against the same
+                // capture exclusions that filter the original feed below.
+                let hide = &self.hide_near;
+                let lib = self.lib.as_deref();
+                let near = !hide.is_empty() && PEOPLE_NEAR.load(Ordering::Relaxed);
+                let visible = |a: &GpuAgent| {
+                    if lens_clear_on {
+                        return !should_clear_lens_agent(a, focus, lib, SHOT_LENS_PERSON_CLEAR_M);
+                    }
+                    if hide.is_empty() { return true; }
+                    let model = lib.and_then(|l| l.models.get(a.model as usize));
+                    let body = model.map_or(3., |m| m.radius * a.scale.max(1.));
+                    let person = near && model.is_some_and(|m| m.class == eo_agents::CLASS_PERSON);
+                    !hide.iter().any(|(p, r)| {
+                        let clear = if person { r.min(PEOPLE_NEAR_CLEAR_M) } else { *r };
+                        (a.pos[0] - p[0]).hypot(a.pos[2] - p[2]) < clear + body
+                    })
+                };
+                let ordered = !self.hide_people && self.hide_near.is_empty() && !lens_clear_on
+                    && self.stolen_sim_vehicles.is_empty();
+                let city = matches!(view, AgentView::City(_));
+                // A filtered list draws baked people. Resolve the same hand
+                // before the prop and owner indices are compacted.
+                let baked_props = city && !ordered && !self.hide_people && self.last_hero.is_some()
+                    && self.walker_slots.iter().any(|s| s.held.is_some_and(|h| h.live));
                 let riders = self.walk_map.is_some() && self.walker_slots.iter().any(|s|
                     s.action.is_some_and(|a|a.moving.is_some()));
                 let base: &[GpuAgent] = if drawn_interp { &self.interp_drawn } else { self.last.as_deref().map(|v| v.as_slice()).unwrap_or(&[]) };
-                let base = if !riders && self.physical_walkers.is_empty() && self.physical_traffic.is_empty() && self.physical_dogs.is_empty() {
+                let base = if !baked_props && !riders && self.physical_walkers.is_empty() && self.physical_traffic.is_empty() && self.physical_dogs.is_empty() {
                     base
                 } else {
                     self.posed_agents.clear();
@@ -4752,10 +4821,20 @@ impl AgentRuntime {
                             body.pos = anchor.feet.map(|x|x as f32);
                             body.rot = anchor.rotation;
                             body.steer = anchor.lighting;
-                            if let Some(lib) = self.lib.as_deref()
+                            if !self.hide_people && visible(body)
+                                && let Some(lib) = lib
                                 && let Some(family) = eo_agents::feed::visit_motion(action.pose)
                                 && let Some(phone) = eo_agents::feed::person_held_phone_instance(lib,body,family) {
                                 rail.push(phone);
+                            }
+                        }
+                    }
+                    if baked_props && let Some(lib) = self.lib.as_deref() {
+                        for slot in &self.walker_slots {
+                            let Some(held) = slot.held.filter(|h| h.live) else { continue };
+                            let body = &self.posed_agents[slot.index];
+                            if let Some(prop) = slot.baked_prop(lib, body) {
+                                self.posed_agents[held.index] = prop;
                             }
                         }
                     }
@@ -4765,22 +4844,25 @@ impl AgentRuntime {
                 self.dent_cars.find(base, &self.vehicle_slots, &self.extras, &self.dent_extras);
                 // Only stale feed frames can still contain the original traffic car.
                 let remaining;
-                let base = if self.stolen_sim_vehicles.is_empty() {
-                    base
+                let (base, removed): (&[GpuAgent], &[usize]) = if self.stolen_sim_vehicles.is_empty() {
+                    (base, &[])
                 } else {
                     remaining = takeover::without_taken(base, &self.vehicle_slots, &self.stolen_sim_vehicles, &self.drivers);
                     self.dent_cars.removed(&remaining.1);
-                    remaining.0.as_slice()
+                    (&remaining.0, &remaining.1)
                 };
                 // without the simulated people (the people pass A/B).
                 let mut filtered = Vec::new();
                 let base: &[GpuAgent] = if self.hide_people {
                     let lib = self.lib.as_deref();
-                    self.dent_cars.filter(base, &mut filtered, |a| lib.is_none_or(|l| l.models.get(a.model as usize).is_none_or(|m| m.class != eo_agents::CLASS_PERSON)));
+                    filter_carriers(&mut self.dent_cars, base, &mut filtered, &self.walker_slots, removed,
+                        |a| lib.is_none_or(|l| l.models.get(a.model as usize).is_none_or(|m| m.class != eo_agents::CLASS_PERSON)));
                     &filtered
                 } else {
                     base
                 };
+                // Hiding people above also retired all their handheld slots.
+                let carriers = if self.hide_people { &[][..] } else { self.walker_slots.as_slice() };
                 let dolores_on = self.walk_map.is_none() && !self.hide_people && crate::dolores_visitors::active_near(focus);
                 if !self.hide_people && self.lib.as_ref().is_some_and(|l| !l.meta.people_models.is_empty()) {
                     if let Some(footing) = &mut self.footing {
@@ -4798,12 +4880,6 @@ impl AgentRuntime {
                 });
                 let subway_extra_on = self.walk_map.is_none() && !self.hide_people && !self.extra_people.is_empty();
                 let subway_capture_on = self.walk_map.is_none() && !self.hide_people && !subway_extra_on && crate::subway_life::active_near(focus);
-                let lens_clear_on = self.hide_near.is_empty()
-                    && self.on_foot_player.is_none()
-                    && self.driver_eye.is_none()
-                    && self.opts.crowd
-                    && !self.opts.npc.any_hero()
-                    && eo_landmarks::features::corridor_plaza_arch();
                 let tod_now = renderer.look.time_of_day();
                 let night_headlight_cull_on = eo_landmarks::features::corridor_plaza_arch()
                     && (tod_now < 6.5 || tod_now > 17.5);
@@ -4813,20 +4889,8 @@ impl AgentRuntime {
                     self.scratch.clear();
                     if self.hide_near.is_empty() && !lens_clear_on {
                         self.scratch.extend_from_slice(base);
-                    } else if lens_clear_on {
-                        let lib = self.lib.as_deref();
-                        self.dent_cars.filter(base, &mut self.scratch, |a| !should_clear_lens_agent(a, focus, lib, SHOT_LENS_PERSON_CLEAR_M));
                     } else {
-                        // captures only. An agent is hidden when its body's
-                        // bounding radius comes within `r` of a point (a bus as well as a car).
-                        let hide = &self.hide_near;
-                        let lib = self.lib.as_deref();
-                        let body = |a: &GpuAgent| lib.and_then(|l| l.models.get(a.model as usize)).map(|m| m.radius * a.scale.max(1.0)).unwrap_or(3.0);
-                        // (`--people-near`) the people cleared only from round the lens.
-                        let near = PEOPLE_NEAR.load(std::sync::atomic::Ordering::Relaxed);
-                        let person = |a: &GpuAgent| lib.and_then(|l| l.models.get(a.model as usize)).is_some_and(|m| m.class == eo_agents::CLASS_PERSON);
-                        let clear = |a: &GpuAgent, r: f32| if near && person(a) { r.min(PEOPLE_NEAR_CLEAR_M) } else { r };
-                        self.dent_cars.filter(base, &mut self.scratch, |a| !hide.iter().any(|(p, r)| (a.pos[0] - p[0]).hypot(a.pos[2] - p[2]) < clear(a, *r) + body(a)));
+                        filter_carriers(&mut self.dent_cars, base, &mut self.scratch, carriers, removed, visible);
                     }
                     if !self.remap_people.is_empty() {
                         let lib = self.lib.as_deref();
@@ -4917,9 +4981,6 @@ impl AgentRuntime {
                     &self.scratch
                 };
                 // (`--npc-hero`) with the heroes when the list keeps the feed's order (no person hidden).
-                let ordered = !self.hide_people && self.hide_near.is_empty() && !lens_clear_on
-                    && self.stolen_sim_vehicles.is_empty();
-                let city = matches!(view, AgentView::City(_));
                 let hero = self.last_hero.as_deref().filter(|h| city && ordered && !h.instances.is_empty());
                 st.uploaded = match hero {
                     // no new hero frame: the list alone, as without the hero (a capture's people
@@ -6883,7 +6944,7 @@ mod tests {
     fn walker_render_pose_follows_identity_across_slot_reuse() {
         use eo_agents::feed::WalkerSlot;
         use eo_player::people_contact::WalkerPose;
-        let slot = |id, index| WalkerSlot { id, index, action: None, feet: [7., 0., 8.], style: 0, phase: 0., stride_m: 1.4 };
+        let slot = |id, index| WalkerSlot { id, index, held: None, action: None, feet: [7., 0., 8.], style: 0, phase: 0., stride_m: 1.4 };
         let pose = WalkerPose { model: 5, route_feet: [7., 0., 8.], feet: [8., 0.1, 9.],
             rotation: glam::Quat::from_rotation_z(0.7).to_array(), walking_speed: 0.2, phase: 0.24 };
         let poses = [(41, pose)].into_iter().collect();
@@ -6899,6 +6960,60 @@ mod tests {
         let distant = WalkerSlot { feet: [80., 0., 8.], ..slot(41, 0) };
         apply_walker_poses(&mut bodies, &[distant], &poses, None);
         assert_eq!(bodies, [original; 2]);
+    }
+
+    #[test]
+    fn held_props_share_their_owners_visibility_after_vehicle_removal() {
+        use eo_agents::feed::{HeldSlot, WalkerSlot};
+        let slot = |index, prop| WalkerSlot {
+            id: index as u64, index, action: None, feet: [0.; 3],
+            held: Some(HeldSlot { index: prop, kind: eo_sim::output::HeldPropKind::CoffeeCup, live: true }),
+            style: 0, phase: 0., stride_m: 1.,
+        };
+        let body = GpuAgent { pos: [1., 0., 0.], ..Default::default() };
+        let hidden = GpuAgent { pos: [-1., 0., 0.], ..body };
+        let cup = GpuAgent { model: 2, ..hidden };
+        let other = GpuAgent { model: 2, ..body };
+        let mut out = vec![];
+        filter_carriers(&mut dents::DentCars::default(), &[body, hidden, cup, other], &mut out,
+            &[slot(1, 4), slot(3, 5)], &[0, 2], |a| a.pos[0] > 0.);
+        assert_eq!(out, [body, cup]);
+    }
+
+    #[test]
+    fn held_props_follow_their_live_roots_through_contact_and_separation() {
+        use eo_agents::feed::{HeldSlot, WalkerSlot};
+        use eo_player::people_contact::WalkerPose;
+        use glam::Quat;
+        let owner = |index, prop| WalkerSlot {
+            id: index as u64, index, action: None, feet: [2., 0., 5.],
+            held: Some(HeldSlot { index: prop, kind: eo_sim::output::HeldPropKind::Phone, live: true }),
+            style: 0, phase: 0., stride_m: 1.,
+        };
+        let slots = [owner(0, 3), owner(1, 2)];
+        let start = Quat::from_rotation_y(0.6);
+        let end = Quat::from_rotation_y(-0.8) * Quat::from_rotation_z(0.35);
+        let hand = Vec3::new(0.19, 1.15, 0.14);
+        let grip = Quat::from_rotation_x(-0.4);
+        let body = GpuAgent { pos: slots[0].feet, rot: start.to_array(), ..Default::default() };
+        let phone = GpuAgent {
+            pos: (Vec3::from(body.pos) + start * hand).to_array(),
+            rot: (start * grip).to_array(), model: 2, ..body
+        };
+        let mut list = [body, body, phone, phone];
+        let pose = WalkerPose {
+            model: body.model, route_feet: body.pos, feet: [3., 0.2, 7.],
+            rotation: end.to_array(), walking_speed: 0.1, phase: 0.5,
+        };
+        let poses = [(slots[0].id, pose)].into_iter().collect();
+        apply_walker_poses(&mut list, &slots, &poses, None);
+        let moved = list[0].pos;
+        list[0].pos[0] += 0.6;
+        translate_held(&mut list, &slots[0], moved);
+        let expected = Vec3::from(list[0].pos) + end * hand;
+        assert!(expected.distance(Vec3::from(list[3].pos)) < 1e-5);
+        assert!((end * grip).dot(Quat::from_array(list[3].rot)).abs() > 0.99999);
+        assert_eq!([list[1], list[2]], [body, phone]);
     }
 
     #[test]
@@ -7126,7 +7241,7 @@ mod tests {
         rt.posed_agents.push(a);
         rt.interp_drawn.push(a);
         rt.walker_slots.push(eo_agents::feed::WalkerSlot {
-            id: 3, index: 0, action: None, feet: a.pos, style: 0, phase: 0., stride_m: 1.,
+            id: 3, index: 0, held: None, action: None, feet: a.pos, style: 0, phase: 0., stride_m: 1.,
         });
         rt.vehicle_slots.push(eo_agents::feed::VehicleSlot { id: 7, index: 1 });
         rt.physical_traffic.insert(7, (a.pos, a.rot, a.speed));
@@ -7884,7 +7999,7 @@ mod tests {
     #[test]
     fn daily_walk_wave_reaches_only_visible_people_on_the_players_floor() {
         use eo_agents::feed::WalkerSlot;
-        let spot=|id,feet| WalkerSlot {id,feet,index:0,action:None,style:0,phase:0.,stride_m:1.};
+        let spot=|id,feet| WalkerSlot {id,feet,index:0,held:None,action:None,style:0,phase:0.,stride_m:1.};
         let mut map=eo_sim::navigation::WalkMap::default();
         let people=[spot(1,[0.,-4.,1.]),spot(2,[0.,0.,-2.]),spot(3,[0.,0.,3.]),spot(4,[3.,0.,3.])];
         let choose=|map: &eo_sim::navigation::WalkMap| greeting_target(&people,glam::DVec3::ZERO,0.,map);
@@ -8003,6 +8118,7 @@ mod tests {
             ]);
             let mut slots = vec![eo_agents::feed::WalkerSlot {
                 id: 7,
+                held: None,
                 action: None,
                 index: 0,
                 feet: [pit_pt[0] as f32, 2.5, pit_pt[1] as f32],
