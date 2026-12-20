@@ -367,6 +367,14 @@ fn camera_gpu_cull(pressure: bool) {
         draw.update(q, &cam, 100);
         let mut enc = d.create_command_encoder(&Default::default());
         draw.clear(&mut enc);
+        if pressure && id == KIT && routed {
+            // A prior owner drew identical triangles. A skipped assembly
+            // must not be able to borrow even the end of its index range.
+            let arena = draw.arena.as_ref().unwrap();
+            for bank in 0..kit::BANKS {
+                enc.clear_buffer(&ib, u64::from(arena.kit_output(bank)) * 4, Some(12 * 4));
+            }
+        }
         enc.clear_buffer(&counts, 0, None);
         enc.clear_buffer(&commands, 0, None);
         {
@@ -402,7 +410,7 @@ fn camera_gpu_cull(pressure: bool) {
                 source.first_index
             }
         );
-        if routed && source.kind == ObjectKind::Landmark as u32 {
+        if routed && (source.kind == ObjectKind::Landmark as u32 || (pressure && id == KIT)) {
             let bytes = u64::from(expected) * 4;
             let readback = d.create_buffer(&wgpu::BufferDescriptor {
                 label: None, size: bytes, usage: Usage::COPY_DST | Usage::MAP_READ,
@@ -419,7 +427,7 @@ fn camera_gpu_cull(pressure: bool) {
                 bytemuck::pod_collect_to_vec(&indices[start..start + expected as usize]);
             got.sort_unstable();
             original.sort_unstable();
-            assert!(got == original, "landmark {id} must replay the original oriented triangles");
+            assert!(got == original, "object {id} must replay the original oriented triangles");
         }
         let stats = draw.stats();
         assert_eq!(stats.consumed_serial, stats.submitted_serial);
@@ -778,6 +786,10 @@ impl KitPixels {
         const RAW: u64 = (SIZE * SIZE * 8) as u64;
         let d = &ctx.device;
         let raster = draw.raster.as_ref().unwrap();
+        let (_, banks) = draw.coverage_roster();
+        let bank = banks.iter().find(|b| b.object == id).expect("active visibility owner");
+        let ordinal = (bank.cluster_base as usize - draw.static_clusters) / draw.bank_clusters;
+        let first = draw.arena.as_ref().unwrap().kit_output(ordinal);
         let mut enc = d.create_command_encoder(&Default::default());
         raster.encode_with(
             d, &mut enc, &self.scene, |p| p.set_bind_group(1, &self.empty, &[]),
@@ -815,12 +827,12 @@ impl KitPixels {
             if hit {
                 assert_eq!(&words[at..at + 2], &[id, material], "GPU material winner");
                 let (record, primitive, _) = view.decode(pixel).unwrap();
-                assert_eq!(&record[..2], &[id, material]);
+                assert_eq!(record, [id, material, bank.cluster_base, 0]);
                 let (slot, _, _) =
                     crate::cluster_geometry::nanite_pages::visibility::unpack(pixel).unwrap();
                 let at = ((PLANE + RAW) / 4) as usize + slot as usize * 5;
                 let cmd = &words[at..at + 5];
-                assert_eq!((cmd[0], cmd[1], cmd[3], cmd[4]), (index_count, 1, 0, slot));
+                assert_eq!(cmd, &[index_count, 1, first, 0, slot]);
                 assert!(primitive < cmd[0] / 3, "winner must lie in its current GPU slot");
             } else {
                 assert_eq!(&words[at..at + 2], &[u32::MAX; 2], "clear GPU material pixel");
