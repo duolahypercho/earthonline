@@ -3809,7 +3809,10 @@ impl SkyGpu {
         // (the full night's sky radiance, not this hour's: the city's light does
         // not grow with the twilight; it shows once the sky is darker than it,
         // from nautical twilight: sun -6 .. -12 deg)
-        let glow = terms.lamps_on * (1.0 - eo_look::math::smoothstep(-12.0, -6.0, f.model.sun.altitude_deg)) * w.profile.urban_glow / eo_sky::weather::CLEAR.urban_glow;
+        let glow = if regional { 0.0 } else {
+            terms.lamps_on * (1.0 - eo_look::math::smoothstep(-12.0, -6.0, f.model.sun.altitude_deg))
+                * w.profile.urban_glow / eo_sky::weather::CLEAR.urban_glow
+        };
         // (`--night-sky`) the glow's ramp and weather without the practical gain below: the
         // switch's glow is the lamps' own flux, already on their photometric scale.
         let ns_glow = glow;
@@ -4138,7 +4141,7 @@ impl SkyGpu {
         // centre and spread, and the zenith over the centre in the lamps' units (the lamps' colour,
         // the city's ground albedo, the frame's medium), x the glow's night ramp and weather.
         let ns_on = crate::look::shader_features().night_sky;
-        let (glow_c, glow_l) = match s.city_glow.filter(|_| ns_on) {
+        let (glow_c, glow_l) = match s.city_glow.filter(|_| !regional && ns_on) {
             Some(c) => {
                 let z = c.zenith(pool, eo_look::atmosphere::URBAN_GROUND_ALBEDO, &eo_sky::night_sky::Medium::from_atmosphere(&atm));
                 let k = lamp_k * ns_glow;
