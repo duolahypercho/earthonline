@@ -3761,6 +3761,20 @@ impl AgentsGpu {
         self.rt_skin_cands.lock().unwrap().iter().find(|c| c.player_center.is_some()).copied()
     }
 
+    /// AgParams.misc.w, above the corridor bit. The live source validates
+    /// both close palettes. Its camera candidate excludes cabin and hero
+    /// claims and refers to the current upload, independent of BLAS pressure.
+    fn player_caster(&self) -> u32 {
+        const { assert!(AGENT_CAPACITY <= 1 << 15); };
+        let Some(source) = self.rt_skin_src.as_ref().and_then(|s| s.player).filter(|p| p.enabled)
+            else { return 0 };
+        let Some(body) = self.rt_player() else { return 0 };
+        if body.model != source.model || body.model >= u16::MAX as u32 {
+            return 0;
+        }
+        ((body.model + 1) << 16) | (body.agent << 1)
+    }
+
     pub(crate) fn sample_player_trace(&self, enc: &mut wgpu::CommandEncoder, scene: &crate::rt_scene::RtScene) {
         let Some(probe) = &self.player_probe else { return };
         if !self.active.load(Ordering::Relaxed) { return }
@@ -4440,7 +4454,7 @@ impl AgentsGpu {
             // y: (`--car-materials`) the cars' materials' level (agents_draw.wgsl `ag_car_on`; 0 as before).
             // z: bit 0 `--car-lamps`, bit 1 `--car-wet`, bit 2 `--car-finish`, bit 3 `--car-signals`, bit 4 `injury_fx` (`!no_injury_fx`), bit 5 `--stable-car-shadows`.
             // z continued: bit 6 hero, bits 7/8 rail lighting/finish, bit 9 coupe reflections, bit 10 coupe metallic paint, bit 11 lamp covers, bit 12 world shadows, bit 13 wheel finish.
-            // w: corridor boxes to the far plane (agents_cull.wgsl).
+            // w: bit 0 corridor boxes, bits 1..15 player row, bits 16..31 player model + 1 (zero disables).
             misc: [
                 ((look.encoded_shadow_mask() & 0b111) << 1) | if self.camera_late.load(Ordering::Relaxed) { 0 } else { 1 },
                 look.options.car_materials as u32,
@@ -4460,7 +4474,7 @@ impl AgentsGpu {
                     | (look.options.rotor_pbr as u32) << 14
                     | (look.options.caliper_pbr as u32) << 15
                     | self.dents.as_ref().map_or(0, |g| crate::agents_dents::MISC_DENTS_LIVE * g.live() as u32), // bit 24 (`--car-damage`): a drawn car is dented
-                1,
+                1 | self.player_caster(),
             ],
             view_proj: vp.to_cols_array_2d(),
             cre_radius: t.cre_radius,

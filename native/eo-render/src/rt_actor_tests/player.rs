@@ -31,12 +31,12 @@ fn library() -> Library {
     }
     // Distinct LOD1 starts at the final triangle. Model 0 sets the
     // normal hero capacity and is never shown. Model 1 needs both spans.
-    for (first_index, index_count) in [(3, 65_535), (3, 65_538), (65_538, 3)] {
+    for (first_index, index_count) in [(3, 65_535), (3, 65_538), (65_538, 3), (3, 3)] {
         lib.meshes.push(GpuMesh { first_index, index_count, base_vertex: 3, pad: [1, 2, 1], ..Default::default() });
     }
     for lod0 in [0, 1] {
         lib.models.push(GpuModel {
-            meshes: [lod0, 2, 2, 2], center: [0., 1., 0.], radius: 1.,
+            meshes: [lod0, 2, 3, 3], center: [0., 1., 0.], radius: 1.,
             skeleton: 1, joints: 2, class: CLASS_PERSON, ..Default::default()
         });
     }
@@ -72,6 +72,7 @@ fn draw_player(ctx: &GpuContext, opts: LookOptions) {
     let mut r = Renderer::from_parts(ctx, &verts, &[0, 1, 2, 2, 3, 0], &[obj], format, 1).unwrap();
     r.attach_agents(ctx, &lib).unwrap();
     r.look.set_options(&ctx.device, LookOptions { sky: r.look.options.sky, ..opts });
+    r.look.set_time_of_day(10.);
     let scene = r.rt_scene().unwrap();
     let gpu = r.agents.get().unwrap();
     let targets = Targets::new(&ctx.device, 160, 90, format, 1);
@@ -113,6 +114,13 @@ fn draw_player(ctx: &GpuContext, opts: LookOptions) {
         assert_eq!(report["source_age_frames"], 0);
         assert_eq!(report["camera"]["scatter_entry"], 1 | (lod << 28), "{report}");
         assert_eq!(report["same_indexed_mesh"], true, "{report}");
+        // Read the actual indirect list shared by cascade zero and its virtual pages.
+        assert_ne!(r.look.encoded_shadow_mask() & 1, 0);
+        let cmds = gpu.commands_readback(ctx).unwrap();
+        let n = lib.meshes.len();
+        let id = lib.models[1].meshes[lod as usize] as usize;
+        assert_eq!(cmds[2 * n + id][1], 1);
+        assert_eq!(&cmds[2 * n + id][..4], &cmds[id][..4]);
         let (positions, indices) = bytes.split_at(count as usize * 20);
         let mut moving = None;
         for (j, word) in indices.chunks_exact(4).enumerate() {
@@ -150,4 +158,17 @@ fn draw_player(ctx: &GpuContext, opts: LookOptions) {
     let report = gpu.player_trace_sample().unwrap();
     assert_eq!(report["state"], "absent");
     assert!(report["camera"].is_null());
+
+    // Reuse the rows after retirement. Neither a nearby crowd copy of
+    // the live model nor a player flag on the wrong rig can promote C0.
+    gpu.upload(&ctx.queue, &[GpuAgent { flags: 0, ..player }, GpuAgent { model: 0, ..player }]);
+    r.update(&ctx.queue, &cam);
+    let mut enc = ctx.device.create_command_encoder(&Default::default());
+    r.encode(&mut enc, &view, None, &targets.depth, None);
+    ctx.queue.submit([enc.finish()]);
+    assert_ne!(r.look.encoded_shadow_mask() & 1, 0);
+    let cmds = gpu.commands_readback(ctx).unwrap();
+    let n = lib.meshes.len();
+    let mid = lib.models[1].meshes[2] as usize;
+    assert_eq!(cmds[2 * n + mid][1], 2);
 }

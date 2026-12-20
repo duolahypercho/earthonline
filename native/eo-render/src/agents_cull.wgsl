@@ -320,7 +320,7 @@ fn assign(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
             lod = max(lod, by_distance);
             // a corridor vehicle past the box tier keeps its box (the frustum's far plane ends it).
-            if (lod >= 4u && cls == 0u && (a.flags & AG_CORRIDOR) != 0u && ag.misc.w != 0u) {
+            if (lod >= 4u && cls == 0u && (a.flags & AG_CORRIDOR) != 0u && (ag.misc.w & 1u) != 0u) {
                 lod = 3u;
             }
         }
@@ -356,6 +356,12 @@ fn assign(@builtin(global_invocation_id) gid: vec3<u32>) {
         var floor_lod = 1u + c;
         if (cls == 1u) {
             floor_lod = min(2u + c, 3u);
+            // C0 also supplies the virtual sun pages. Only the opted-in
+            // live player bypasses this floor, as in the camera assignment.
+            if (c == 0u && (a.flags & AG_PLAYER) != 0u &&
+                (ag.misc.w >> 16u) == a.model + 1u && ((ag.misc.w >> 1u) & 32767u) == i) {
+                floor_lod = 0u;
+            }
         } else if (c == 0u && (a.flags & AG_PLAYER) != 0u && (ag.misc.z & 64u) != 0u) {
             floor_lod = 0u;
         }

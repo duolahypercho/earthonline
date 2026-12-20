@@ -25,8 +25,9 @@ struct AgParams {
     lamp_misc: vec4<f32>,
     // x the views this cull dispatch serves (bit 0 the camera, bits 1..3
     // the cascades): before the shadows the cascades (and the camera without
-    // an occlusion pass), after the pyramid the camera alone. y 1: corridor
-    // vehicles keep their box rung past the box tier's radius.
+    // an occlusion pass), after the pyramid the camera alone.
+    // w bit 0 keeps corridor boxes. Bits 1..15 identify the player row
+    // for C0. Bits 16..31 store the model index plus one, or zero to disable.
     misc: vec4<u32>,
     // the camera's view-projection (the pyramid test).
     view_proj: mat4x4<f32>,
