@@ -245,6 +245,9 @@ pub(crate) struct Gpu {
     jobs: Buffer,
     bindings: wgpu::BindGroup,
     pipeline: wgpu::ComputePipeline,
+    // Slot capacity survives ownership changes and scene retirement.
+    // The active cache below is the sole source of reusable contents.
+    slots: [std::sync::OnceLock<Blas>; MAX_SLOTS],
     state: Mutex<State>,
 }
 
@@ -279,7 +282,7 @@ impl Gpu {
         let bindings = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("grove trace"), layout: &pipeline.get_bind_group_layout(0), entries: &entries,
         });
-        Self { epoch, bank, device: d.clone(), jobs, bindings, pipeline, state: Default::default() }
+        Self { epoch, bank, device: d.clone(), jobs, bindings, pipeline, slots: std::array::from_fn(|_| Default::default()), state: Default::default() }
     }
 
     pub(crate) fn bytes(&self) -> u64 { self.jobs.size() }
@@ -341,6 +344,8 @@ impl Gpu {
         let active = if valid { st.cache.as_slice() } else { &[] };
         let triangles: u64 = active.iter().map(|i| u64::from(i.owner.pair.indices / 3)).sum();
         serde_json::json!({
+            "allocated_blas_slots": self.slots.iter().filter(|s| s.get().is_some()).count(),
+            "blas_slot_limit": MAX_SLOTS,
             "epoch": self.epoch, "capacity_bytes": (l.end - l.prefix) * 4, "job_bytes": self.bytes(),
             "triangle_cap": l.triangles, "allowance": st.allowance.min(l.triangles),
             "deferred": st.admission.deferred, "admission": st.serial, "parked": st.parked,
@@ -374,20 +379,28 @@ impl Gpu {
                 pair.vertices, pair.indices, l.instance(i) as u32, l.geometry(i) as u32,
                 vertex as u32, index as u32, 0, 0,
             ];
-            // Keep a compatible slot resource stable in the indirect TLAS.
-            // A generation change still rewrites every word and rebuilds it.
-            let previous = st.cache.iter().find(|v| {
-                let old = v.owner.pair;
-                old.slot == i && old.vertices == pair.vertices && old.indices == pair.indices
+            // Metal's indirect instances need a stable acceleration structure
+            // across retire/re-admit cycles. Allocate each slot on first use,
+            // sized for its *bounded* raster range. Only the live prefix is
+            // built. Reusing a handle does not confer content ownership.
+            let dirty = !st.cache.iter().any(|v| {
+                v.owner == owner && v.job == job && v.pose == st.pose
             });
-            let dirty = previous.is_none_or(|v| v.owner != owner || v.job != job || v.pose != st.pose);
-            let blas = previous.map_or_else(|| self.device.create_blas(
-                &wgpu::CreateBlasDescriptor {
-                    label: Some("grove triangles"), flags: wgpu::AccelerationStructureFlags::PREFER_FAST_BUILD,
-                    update_mode: wgpu::AccelerationStructureUpdateMode::Build,
-                },
-                wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: vec![size(pair)] },
-            ), |v| v.blas.clone());
+            let blas = self.slots[i].get_or_init(|| {
+                use crate::rigid_vegetation::grove::{SLOT_BYTES, VERTEX_BYTES};
+                let capacity = wgpu::BlasTriangleGeometrySizeDescriptor {
+                    vertex_count: (VERTEX_BYTES / 32) as u32,
+                    index_count: Some(((SLOT_BYTES - VERTEX_BYTES) / 4) as u32),
+                    ..size(pair)
+                };
+                self.device.create_blas(
+                    &wgpu::CreateBlasDescriptor {
+                        label: Some("grove triangles"), flags: wgpu::AccelerationStructureFlags::PREFER_FAST_BUILD,
+                        update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+                    },
+                    wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: vec![capacity] },
+                )
+            }).clone();
             plan.owners.push(owner);
             plan.items.push(Item { owner, pose: st.pose, job, blas, dirty });
         }

@@ -251,8 +251,12 @@ fn grove_rt_gpu_swaps_both_originals_and_traces_physical_blades() {
                 }));
             }
         }
+        detail.extend_from_within(3..9);
+        detail.extend(face(4., 3.5).map(|pos| PropVertex {
+            pos, material: 0, normal: [127,0,0,0], ..Default::default()
+        }));
         let v = upload(bytemuck::cast_slice(&detail), U::STORAGE);
-        let ix = upload(bytemuck::cast_slice(&[0u32,0,0,0,1,2,3,4,5,0,1,2,3,4,5]), U::STORAGE);
+        let ix = upload(bytemuck::cast_slice(&[0u32,0,0,0,1,2,3,4,5,0,1,2,3,4,5,0,1,2,3,4,5,6,7,8]), U::STORAGE);
         let params = upload(&wind_probe_params(0., 2), U::UNIFORM | U::COPY_DST);
         let plants = [2.,10.].map(|z| GpuPropInstance {
             pos: [0.,0.,z], model: eo_props::Model::Tree as u32,
@@ -355,14 +359,17 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
             q.write_buffer(&positions, 0, bytemuck::cast_slice(&current));
             let mut pending = std::array::from_fn::<_, 2, _>(|i| {
                 (demand[i].camera.max(demand[i].c0) > 0).then_some(Pair {
-                    generation: if i == 0 { generation } else { 7 }, ..pair(1+2*i)
+                    generation: if i == 0 { generation } else { 7 },
+                    indices: if i == 0 && generation == 10 { 9 } else { 6 },
+                    vertices: if i == 0 && generation == 10 { 9 } else { 6 },
+                    ..pair(1+2*i)
                 })
             });
             let snapshot = gpu.snapshot((&scene, None, Vec3::ZERO), pose(F_WIND, time, [1., 0.], 0.6, 0.));
             gpu.admit(snapshot, &demand, &mut pending, serial);
             assert_eq!(pending.map(|p| p.is_some()), active);
             let draws = pending.into_iter().enumerate().filter_map(|(i,p)| {
-                let first = 3 + i as u32 * 6;
+                let first = if i == 0 && generation == 10 { 15 } else { 3 + i as u32 * 6 };
                 p.map(|p| (i as u32, p, first, first))
             });
             let plan = gpu.plan(&scene.dyn_buf, serial, draws).unwrap();
@@ -426,5 +433,8 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
         assert!(gpu.report(8)["encoded"].is_null());
         step(9, [off,off], 3., 9, [false;2], 0);
         step(10, [camera,sun], 3., 9, [true;2], 2);
+        step(11, [camera,sun], 3., 10, [true;2], 1);
+        step(12, [camera,sun], 3., 11, [true;2], 1);
+        assert_eq!(gpu.report(12)["allocated_blas_slots"], 2);
     });
 }
