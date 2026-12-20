@@ -377,7 +377,7 @@ fn every_builtin_foliage_level_round_trips() -> Result<()> {
             assert!(first as usize + count as usize <= prepared.indices.len());
         }
     }
-    drop(prepared);
+    prepared.replay_entire_library(&lib);
     let report = Inventory::from_library(&lib).diagnostics();
     let mut meshes = BTreeSet::new();
     let mut pages = 0u64;

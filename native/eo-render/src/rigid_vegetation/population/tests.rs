@@ -2,6 +2,114 @@ use super::*;
 use crate::cluster_draw::brick::trace_source::tests::library;
 use crate::props_lib2::SURVEY_BASE;
 
+// Exercise the exact address writes made by Population::update without a device.
+// Spatial page ordering may reorder faces, never the corners of a face.
+fn verify_sections(lib: &PropLibrary, source: usize, mesh: Mesh, indices: &[u32]) {
+    let original = lib.meshes[source];
+    let mut placed = original;
+    placed.first = mesh.first;
+    placed.cut_first = mesh.cut_first;
+    assert_eq!(bytemuck::bytes_of(&placed), bytemuck::bytes_of(&mesh));
+    for (old, new, count) in [
+        (original.first, mesh.first, mesh.count),
+        (
+            original.cut_first,
+            mesh.cut_first,
+            mesh.cut_count.max(mesh.glass_count),
+        ),
+    ] {
+        if count == 0 {
+            continue;
+        }
+        let a = &lib.indices[old as usize..][..count as usize];
+        let b = &indices[new as usize..][..count as usize];
+        if a != b {
+            let sorted = |s: &[u32]| {
+                let (triangles, rest) = s.as_chunks::<3>();
+                assert!(rest.is_empty());
+                let mut faces = triangles.to_vec();
+                faces.sort_unstable();
+                faces
+            };
+            assert!(sorted(a) == sorted(b), "changed faces for source {source}");
+        }
+    }
+}
+
+impl Prepared {
+    pub(crate) fn replay_entire_library(mut self, lib: &PropLibrary) {
+        let n = self.meshes.len();
+        let mut fallback = vec![None; n];
+        let mut ids = Vec::new();
+        for pool in &self.stream.pools {
+            for g in &pool.groups {
+                ids.push(g.id);
+                // Independently derive the expected cold descriptor from every
+                // owner. Any disagreement should have kept this detail pinned.
+                for model in &lib.models {
+                    if model.meshes.contains(&(g.id as u32)) {
+                        let mid = model.meshes[1] as usize;
+                        assert_ne!(g.id, mid);
+                        let wanted = &self.meshes[mid];
+                        assert_eq!(bytemuck::bytes_of(&g.parent), bytemuck::bytes_of(wanted));
+                        fallback[g.id] = Some(mid);
+                    }
+                }
+                assert!(fallback[g.id].is_some());
+            }
+        }
+        assert!(!ids.is_empty());
+        for (i, &m) in self.meshes.iter().enumerate() {
+            verify_sections(lib, fallback[i].unwrap_or(i), m, &self.indices);
+        }
+        let cold = self.meshes.clone();
+        let mut counts = vec![0; n * 6];
+        for view in [0, 1] {
+            for &id in &ids {
+                counts[view * n + id] = 1;
+                let mut published = false;
+                self.stream.advance(&counts, |i, m, upload| {
+                    if let Some(words) = upload {
+                        assert_eq!(i, id);
+                        assert!(words.len() <= MAX_WORDS);
+                        self.indices[m.first as usize..][..words.len()].copy_from_slice(words);
+                        published = true;
+                    } else {
+                        assert_eq!(bytemuck::bytes_of(&m), bytemuck::bytes_of(&cold[i]));
+                    }
+                    self.meshes[i] = m;
+                });
+                assert!(published, "missing upload for view {view}, mesh {id}");
+                verify_sections(lib, id, self.meshes[id], &self.indices);
+                counts[view * n + id] = 0;
+            }
+        }
+        let slots = self
+            .stream
+            .pools
+            .iter()
+            .map(|p| p.owners.len())
+            .sum::<usize>();
+        assert_eq!(self.stream.evictions as usize, 2 * ids.len() - slots);
+        for pool in &self.stream.pools {
+            for (g, &slot) in pool.groups.iter().zip(pool.table.slots()) {
+                let expected = if slot == MISSING {
+                    fallback[g.id].unwrap()
+                } else {
+                    g.id
+                };
+                verify_sections(lib, expected, self.meshes[g.id], &self.indices);
+            }
+        }
+        println!(
+            "CPU camera and C0 replay {} groups each, {} evictions, {} bytes",
+            ids.len(),
+            self.stream.evictions,
+            self.stream.uploads
+        );
+    }
+}
+
 fn fixture() -> PropLibrary {
     let mut lib = library(SURVEY_BASE as usize + 3);
     for m in &mut lib.models {

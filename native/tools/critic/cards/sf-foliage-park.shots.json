@@ -1,0 +1,62 @@
+[
+  {
+    "name": "foliage-park-reported",
+    "eye": [-6318.79, 46.31, 1373.76],
+    "look_at": [-6270.373, 57.288, 1460.566],
+    "fov": 50,
+    "weather": "marine",
+    "time_of_day": 13.5,
+    "world_time_s": 0,
+    "what": "Supplied approximate camera. Inspect crown silhouettes against the sky."
+  },
+  {
+    "name": "foliage-park-zoom",
+    "eye": [-6318.79, 46.31, 1373.76],
+    "look_at": [-6270.373, 57.288, 1460.566],
+    "fov": 24,
+    "weather": "marine",
+    "time_of_day": 13.5,
+    "world_time_s": 0,
+    "what": "Fixed eye and direction. Check close leaf silhouettes and projected detail."
+  },
+  {
+    "name": "foliage-park-wide",
+    "eye": [-6318.79, 46.31, 1373.76],
+    "look_at": [-6270.373, 57.288, 1460.566],
+    "fov": 78,
+    "weather": "marine",
+    "time_of_day": 13.5,
+    "world_time_s": 0,
+    "what": "Fixed eye and direction. Check the transition to smaller projected crowns."
+  },
+  {
+    "name": "foliage-park-ground",
+    "eye": [-6318.79, 46.31, 1373.76],
+    "look_at": [-6270.373, 11.31, 1460.566],
+    "fov": 50,
+    "weather": "marine",
+    "time_of_day": 13.5,
+    "world_time_s": 0,
+    "what": "Derived downward tilt. Check for dark cards among clumps and shrubs."
+  },
+  {
+    "name": "foliage-park-feet",
+    "eye": [-6318.79, 46.31, 1373.76],
+    "look_at": [-6270.373, -48.69, 1460.566],
+    "fov": 50,
+    "weather": "marine",
+    "time_of_day": 13.5,
+    "world_time_s": 0,
+    "what": "Derived steep tilt. Check blade roots, cast shadows and ground contact."
+  },
+  {
+    "name": "foliage-park-return",
+    "eye": [-6318.79, 46.31, 1373.76],
+    "look_at": [-6270.373, 57.288, 1460.566],
+    "fov": 50,
+    "weather": "marine",
+    "time_of_day": 13.5,
+    "world_time_s": 0,
+    "what": "Repeat the initial view after the ground views. Check coverage and residency."
+  }
+]
