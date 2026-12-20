@@ -32,8 +32,8 @@
 //!   `rt_water`, bindings 13..=15), analytically intersected against `y = sea_level_y`
 //!   ahead of submerged seabed terrain in `rt_scene.wgsl::rt_hit`.
 //!
-//! One top-level structure (TLAS) over what lies within `scene_radius_m`,
-//! rebuilt when that set changes; BLAS builds are spread over frames
+//! One top-level structure (TLAS) over the city's `scene_radius_m` or the
+//! complete static regional cut. BLAS builds are spread over frames
 //! (`build_triangles` a frame, nearest first). `update` runs once a frame,
 //! before the first pass that traces.
 //!
@@ -43,6 +43,8 @@
 //! tracing pass exists and eo-app says so in one line.
 
 pub(crate) mod posed;
+#[cfg(test)]
+mod regional_tests;
 pub use posed::PosedFigStats;
 
 use crate::kit::RangeAlloc;
@@ -848,7 +850,8 @@ impl LeafState {
 /// The scene's tunables.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RtSceneConfig {
-    /// Instances within this of the camera (m, to their bounds); BLASes dropped past `drop_radius_m`.
+    /// City instances within this of the camera (m, to their bounds). Regional
+    /// sources are admitted together by the cut and retire together with it.
     pub scene_radius_m: f32,
     pub drop_radius_m: f32,
     /// Triangles built into BLASes a frame at most (the nearest first; one larger is built alone).
@@ -1209,6 +1212,25 @@ impl SpatialGrid {
             }
         }
     }
+}
+
+/// The city streams around the eye. A regional worker already bounded the
+/// full set, including off-camera casters and reflection targets. Eye
+/// distance still orders their builds, but cannot remove them from the cut.
+fn wanted_static(entries: &HashMap<RtKey, Entry>, eye: Vec3, city: Option<(&SpatialGrid, f32)>) -> Vec<(f32, RtKey)> {
+    let Some((grid, radius)) = city else {
+        return entries.iter().map(|(&key, entry)| (entry.distance(eye), key)).collect();
+    };
+    let mut candidates = Vec::with_capacity(256);
+    grid.query_radius(eye, radius, &mut candidates);
+    candidates.into_iter().filter_map(|k| {
+        let e = entries.get(&k)?;
+        let d = e.distance(eye);
+        // Prefer an edited, resident object to an initial build.
+        // A changed BLAS awaiting budget cannot contribute stale hits.
+        let priority = if e.built.as_ref().is_some_and(|b| b.moved) { -1.0 } else { d };
+        k.within_scene(d, radius).then_some((priority, k))
+    }).collect()
 }
 
 struct SceneState {
@@ -2985,7 +3007,9 @@ impl RtScene {
                 owners.register(key, &state.entries[&key].geoms, index);
             }
         }
-        st.spatial.insert(key, min, max);
+        if !self.regional {
+            st.spatial.insert(key, min, max);
+        }
         if let Some(cache) = &self.surface_cache {
             cache.register(&self.queue, key, plan.map(Into::into));
         }
@@ -3198,6 +3222,17 @@ impl RtScene {
     fn update_scene(&self, st: &mut SceneState, enc: &mut wgpu::CommandEncoder, eye: Vec3, budget: u64, force_dyn: bool) -> usize {
         const KIT_TILE_M: f32 = crate::kit::KIT_TILE_M as f32;
         let cfg = self.config;
+        // A published regional TLAS is complete and static. A camera move
+        // may reselect cards, and a history reset still needs a full sync.
+        let cache_reentered = self.surface_cache.as_ref().is_some_and(|c| c.awaiting_sync());
+        if self.regional && st.tlas_live && !cache_reentered
+            && st.instances.len() == st.entries.len() && st.built_set.len() == st.entries.len()
+        {
+            if let Some(cache) = &self.surface_cache {
+                cache.update_camera(&self.queue, eye);
+            }
+            return 0;
+        }
         // 0. Identify all 128 m tiles overlapped by built kit BLASes and authored model bounds
         //    so FarBox / FarAuthored stand-ins never overlap or z-fight detailed geometry.
         let mark_kit_cells = |mn: Vec3, mx: Vec3, out: &mut HashSet<(i32, i32)>| {
@@ -3225,22 +3260,9 @@ impl RtScene {
             let c = (mn + mx) * 0.5;
             boxes.iter().any(|(bmin, bmax)| c.x >= bmin.x - 2.0 && c.x <= bmax.x + 2.0 && c.z >= bmin.z - 2.0 && c.z <= bmax.z + 2.0)
         };
-        // 1. what is traced: every source within the radius (queried via the 256 m spatial grid
-        //    rather than scanning all ~16k citywide entries); for a kit tile, the near rung where
-        //    it is built (and wanted), else the mid one.
-        let mut candidates: Vec<RtKey> = Vec::with_capacity(256);
-        st.spatial.query_radius(eye, cfg.scene_radius_m, &mut candidates);
-        let mut want: Vec<(f32, RtKey)> = candidates
-            .into_iter()
-            .filter_map(|k| {
-                let e = st.entries.get(&k)?;
-                let d = e.distance(eye);
-                // Prefer an edited, resident object to an initial build.
-                // A changed BLAS awaiting budget cannot contribute stale hits.
-                let priority = if e.built.as_ref().is_some_and(|b| b.moved) { -1.0 } else { d };
-                k.within_scene(d, cfg.scene_radius_m).then_some((priority, k))
-            })
-            .collect();
+        // 1. All admitted regional geometry or the city's local grid cells.
+        let city = (!self.regional).then_some((&st.spatial, cfg.scene_radius_m));
+        let mut want = wanted_static(&st.entries, eye, city);
         // Break ties in favor of structural geometry before optional details.
         let priority_key = |k| (matches!(k, RtKey::AuthoredDetail(_)), k);
         want.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| priority_key(a.1).cmp(&priority_key(b.1))));
@@ -3393,7 +3415,11 @@ impl RtScene {
             tables.push(Some((at, n)));
         }
         // 3. drops: built static BLASes now far away (scan only `built_set`, ~50-160 keys).
-        let far: Vec<RtKey> = st.built_set.iter().copied().filter(|k| st.entries.get(k).is_some_and(|e| e.distance(eye) > cfg.drop_radius_m)).collect();
+        let far: Vec<RtKey> = if self.regional {
+            Vec::new()
+        } else {
+            st.built_set.iter().copied().filter(|k| st.entries.get(k).is_some_and(|e| e.distance(eye) > cfg.drop_radius_m)).collect()
+        };
         for k in far {
             st.built_set.remove(&k);
             if let Some(b) = st.entries.get_mut(&k).and_then(|e| e.built.take()) {
@@ -3524,6 +3550,11 @@ impl RtScene {
             })
             .take(MAX_INSTANCES as usize)
             .collect();
+        // Keep the forward fallback while a budgeted regional build is
+        // incomplete. A partial TLAS would treat missing blockers as sky.
+        if self.regional && inst.len() != st.entries.len() {
+            inst.clear();
+        }
         inst.sort();
         // Keep room for every existing instance and its possible leaf twin.
         // The posed tree either fits in full or keeps the ordinary representation.
@@ -3544,7 +3575,6 @@ impl RtScene {
         let leaf_changed = !static_changed && !st.dyn_dirty && dyn_due && st.leaf.as_ref().is_some_and(|leaf| {
             leaf.selected.len() != st.props.len() || st.props.iter().zip(&leaf.selected).any(|(p, &id)| leaf.select_mesh(p, eye) != id)
         });
-        let cache_reentered = self.surface_cache.as_ref().is_some_and(|c| c.awaiting_sync());
         let rebuild = static_changed || (st.dyn_dirty && dyn_due) || leaf_changed || cache_reentered || fig.changed;
         let mut placed: Vec<DynPlaced> = Vec::new();
         // (`--rt-shadows`) leaf card twins: (model, transform, the placed prop it rides with)

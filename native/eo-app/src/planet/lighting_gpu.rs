@@ -333,6 +333,11 @@ fn fly_route(
         let lit = &live["planet"]["lighting"];
         let surface = &live["planet"]["surface"];
         assert_eq!(lit["live"], true, "{lit}");
+        assert_eq!(
+            lit["tlas_triangles"].as_u64().unwrap(),
+            lit["ground_triangles"].as_u64().unwrap() + lit["building_triangles"].as_u64().unwrap(),
+            "the published cut must include every admitted triangle"
+        );
         assert_eq!(live["gpu_passes"]["tlas_live"], true);
         assert_eq!(surface["active"], true, "{surface}");
         assert!(surface["traced_submissions"].as_u64().unwrap() > 0);
