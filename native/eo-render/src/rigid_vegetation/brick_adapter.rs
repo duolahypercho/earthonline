@@ -16,7 +16,6 @@ use crate::cluster_geometry::{MISSING, brick, submission};
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
-    array,
     collections::{BTreeMap, BTreeSet},
     ops::Range,
 };

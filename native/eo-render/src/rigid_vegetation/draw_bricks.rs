@@ -13,7 +13,7 @@ use crate::rigid_vegetation::{
 use anyhow::{Result, ensure};
 use glam::DVec3;
 use std::sync::{
-    Arc, Mutex,
+    Mutex,
     atomic::{AtomicU64, Ordering},
 };
 

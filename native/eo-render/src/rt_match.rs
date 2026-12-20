@@ -33,7 +33,7 @@
 //! Off: the dynamic pool, the geometry table's capacity, the kit rung choice and every pass are
 //! today's, so the frame and its cost are unchanged.
 
-use crate::rt_scene::{DYN_GEO_CAP, DYN_IDX_BASE_W, DYN_TOTAL_WORDS, DYN_VERT_BASE_W, LEAF_TOTAL_WORDS, RT_DYN_PART_OPAQUE};
+use crate::rt_scene::{DYN_GEO_CAP, DYN_IDX_BASE_W, DYN_VERT_BASE_W, LEAF_TOTAL_WORDS, RT_DYN_PART_OPAQUE};
 use glam::Vec3;
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -680,7 +680,7 @@ mod tests {
 
     #[test]
     fn slots_sit_past_the_shared_pool_on_whole_vertices() {
-        assert!(SKIN_VERT_BASE_W >= DYN_TOTAL_WORDS);
+        assert!(SKIN_VERT_BASE_W >= crate::rt_scene::DYN_TOTAL_WORDS);
         assert_eq!(SKIN_VERT_BASE_W % 5, 0);
         assert_eq!((SKIN_VERT_BASE_W - DYN_VERT_BASE_W) % 5, 0);
         let l = SkinLayout { hero_slots: 2, near_slots: 3, hero_v: 100, hero_i: 300, near_v: 40, near_i: 90 };
