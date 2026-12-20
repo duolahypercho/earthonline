@@ -49,6 +49,21 @@ fn metahuman_fit_preserves_generator_and_routes_all_tiers() {
         let id = cast.models[0];
         let bind = cast.actor_bind(id).unwrap();
         let model = lib.models[id as usize];
+        assert!(cast.actor_lod1_sources(0).is_none());
+        let sources = cast.actor_lod1_sources(id).unwrap();
+        let lod0 = lib.meshes[model.meshes[0] as usize].base_vertex as usize;
+        let lod1 = lib.meshes[model.meshes[1] as usize].base_vertex as usize;
+        let lod2 = lib.meshes[model.meshes[2] as usize].base_vertex as usize;
+        assert_eq!(sources.len(), lod2 - lod1);
+        for (&source, &vertex) in sources.iter().zip(&lib.vertices[lod1..lod2]) {
+            assert!((source as usize) < lod1 - lod0);
+            let mut original = lib.vertices[lod0 + source as usize];
+            for axis in 0..2 {
+                assert!(vertex.uv[axis].abs_diff(original.uv[axis]) <= 1);
+            }
+            original.uv = vertex.uv;
+            assert_eq!(vertex, original);
+        }
         assert_eq!(model.skeleton as usize * 3,old_rows.len());
         assert_eq!(lib.bones.len(),old_rows.len()+old_frames.iter().sum::<u32>() as usize * 55 * 3);
         for mesh in model.meshes {
@@ -113,6 +128,7 @@ fn metahuman_fit_live_rows_plant_the_drawn_shoes_and_retain_the_source_rig() {
     let vertices = &lib.vertices[hero.base_vertex as usize..][..hero.vertex_count as usize];
     {
         let source = base(false).with_metahuman_actor(&root).unwrap();
+        assert!(source.meta.metahuman_actor.as_ref().unwrap().actor_lod1_sources(id).is_none());
         let old = source.meta.hero_models.iter().find(|h| h.model == id).unwrap();
         let original = &source.vertices[old.base_vertex as usize..][..old.vertex_count as usize];
         assert_eq!(vertices.len(), original.len());

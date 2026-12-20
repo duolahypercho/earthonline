@@ -26,6 +26,7 @@ pub struct Installed {
     /// Mesh-space crown height. The fitted outsole may sit below the bind origin.
     pub(crate) crown_y: Option<f32>,
     rest: Option<Box<crate::pose_pool::actor_retarget::ActorRest>>,
+    lod1_sources: Option<Vec<u32>>,
     pub models: Vec<u32>,
     pub names: Vec<String>,
     pub first_pool: usize,
@@ -44,6 +45,15 @@ impl Installed {
     /// cache and all other models continue using their original motion groups.
     pub fn actor_bind(&self, model: u32) -> Option<&[[f32; 3]]> {
         self.rest(model).map(|r| r.bind.as_slice())
+    }
+
+    /// Return the mesh-local LOD0 vertex ID for each mesh-local LOD1
+    /// vertex of the fitted actor, including duplicates created to repair
+    /// packed UV charts.
+    pub fn actor_lod1_sources(&self, model: u32) -> Option<&[u32]> {
+        self.lod1_sources
+            .as_deref()
+            .filter(|_| self.models.first() == Some(&model))
     }
 
     /// Draw m5 attenuation first and the m7 wet margin second, in source order.
@@ -817,6 +827,7 @@ fn smaller(
     tolerance: f32,
     extra: &[HeroVertexExtra],
     preserve_fit: bool,
+    mut sources: Option<&mut Vec<u32>>,
 ) -> Result<CookedTier> {
     ensure!(
         extra.is_empty() || extra.len() == src.vertices.len(),
@@ -891,6 +902,9 @@ fn smaller(
         if *new == u32::MAX {
             *new = out.vertices.len() as u32;
             out.vertices.push(src.vertices[index as usize]);
+            if let Some(sources) = sources.as_deref_mut() {
+                sources.push(index);
+            }
         }
         out.indices.push(*new);
     }
@@ -906,6 +920,9 @@ fn smaller(
             uv[1][0] ^= 1;
             let mut v = out.vertices[tri[1] as usize];
             v.uv = uv[1];
+            if let Some(sources) = sources.as_deref_mut() {
+                sources.push(sources[tri[1] as usize]);
+            }
             tri[1] = out.vertices.len() as u32;
             out.vertices.push(v);
         }
@@ -914,6 +931,9 @@ fn smaller(
             uv[2][axis] ^= 1;
             let mut v = out.vertices[tri[2] as usize];
             v.uv = uv[2];
+            if let Some(sources) = sources.as_deref_mut() {
+                sources.push(sources[tri[2] as usize]);
+            }
             tri[2] = out.vertices.len() as u32;
             out.vertices.push(v);
         }
@@ -1075,6 +1095,7 @@ impl Library {
             stature_m: None,
             crown_y: None,
             rest: None,
+            lod1_sources: None,
             first_pool,
             models: Vec::new(),
             names: Vec::new(),
@@ -1245,7 +1266,19 @@ impl Library {
                         } else {
                             &[]
                         };
-                        smaller(&lod, budget, tolerance, extra, fit.is_some() && level >= 2)?
+                        let sources = if level == 1 && fit.is_some() {
+                            Some(installed.lod1_sources.insert(Vec::new()))
+                        } else {
+                            None
+                        };
+                        smaller(
+                            &lod,
+                            budget,
+                            tolerance,
+                            extra,
+                            fit.is_some() && level >= 2,
+                            sources,
+                        )?
                     };
                 }
                 ensure!(
@@ -1543,17 +1576,48 @@ mod validation_tests {
         for v in &mut extra[3..] {
             v.attrs = [crate::HERO_GROOM_FLYAWAY, 127, 128, 0x86];
         }
-        let baseline = smaller(src, 20, 0.0, &[], false).unwrap();
-        let legacy = smaller(src, 20, 0.0, &extra, false).unwrap();
+        let baseline = smaller(src, 20, 0.0, &[], false, None).unwrap();
+        let legacy = smaller(src, 20, 0.0, &extra, false, None).unwrap();
         assert_eq!(baseline.indices, legacy.indices);
         assert_eq!(legacy.indices.len(), 6);
         for v in &mut extra[..3] {
             v.attrs[0] = 0xfd;
         }
-        let reduced = smaller(src, 20, 0.0, &extra, false).unwrap();
+        let reduced = smaller(src, 20, 0.0, &extra, false, None).unwrap();
         assert_eq!(reduced.indices.len(), 3);
         assert_eq!(reduced.vertices.len(), 3);
         assert!(reduced.vertices.iter().all(|v| v.pos[2] == 0.0));
+    }
+
+    #[test]
+    fn metahuman_lod1_sources_follow_uv_repair_duplicates() {
+        let mut src = decode(&triangle()).unwrap().tier;
+        // Model the atlas collapse that the simplifier is allowed to leave.
+        // All three UVs coincide, requiring both repair branches to split
+        // a vertex while keeping its skin binding.
+        src.indices = vec![2, 0, 1];
+        for (i, v) in src.vertices.iter_mut().enumerate() {
+            v.uv = [32768, 32768];
+            v.joints = [i as u8, 25, 0, 0];
+            v.weights = [215 - i as u8, 40 + i as u8, 0, 0];
+        }
+        let mut sources = Vec::new();
+        let lod = smaller(&src, 1, 0.0, &[], false, Some(&mut sources)).unwrap();
+        let without_sources = smaller(&src, 1, 0.0, &[], false, None).unwrap();
+        assert_eq!(lod.vertices, without_sources.vertices);
+        assert_eq!(lod.indices, without_sources.indices);
+        assert_eq!(sources.len(), lod.vertices.len());
+        assert_eq!(sources.len(), src.vertices.len() + 2);
+        for (&source, vertex) in sources.iter().zip(&lod.vertices) {
+            let mut original = src.vertices[source as usize];
+            for axis in 0..2 {
+                assert!(vertex.uv[axis].abs_diff(original.uv[axis]) <= 1);
+            }
+            original.uv = vertex.uv;
+            assert_eq!(*vertex, original);
+        }
+        let uv = [0, 1, 2].map(|i| lod.vertices[lod.indices[i] as usize].uv);
+        assert!(valid_chart(uv));
     }
 
     fn corrective_head(keys: &[u32]) -> Vec<u8> {
