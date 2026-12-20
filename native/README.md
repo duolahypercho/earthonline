@@ -3923,10 +3923,17 @@ path, from matched runs with and without it (use the kill switches).
 
 `EO_METAL_FRAME_TIMES=1` collects the GPU intervals of Metal command buffers
 submitted through wgpu on the render thread. This includes uploads and posed
-geometry builds submitted before the main encoder. `union_ms` counts overlaps
-once. `earlier_ms` is the part submitted before the final submit and is already
-included. `span_ms` also includes the gaps. Work submitted independently on
-another thread or directly through a platform API falls outside this scope.
+geometry builds submitted before or during encoding. `union_ms` counts overlaps
+once. In rows with `boundary=explicit-main-submit-v1`, `earlier_ms` covers
+submissions before the main frame submit. This includes submissions before
+encoder creation (`pre_encoder_ms`) and
+submissions during encoding and finish (`encode_aux_ms`). `main_submit_ms`
+includes writes flushed in the main queue call. `post_submit_ms` includes
+subsequent submissions such as a signal before presentation. All four
+groups are in the union and can overlap. `span_ms` also includes the gaps.
+Work submitted independently on another thread or directly through a platform
+API falls outside this scope. Older rows without the boundary marker can
+include the main frame in `earlier_ms` when presentation submits a signal.
 
 In `--bench` the extra check charges each CPU frame plus the larger of the
 command buffer union and the existing cull-to-post time. Missing timings fail

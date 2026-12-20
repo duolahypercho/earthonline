@@ -66,6 +66,10 @@ impl Redraw {
         })
     }
 
+    pub fn capture(&self) -> &Capture {
+        self.capture.as_ref().expect("unfinished redraw")
+    }
+
     pub fn finish(
         mut self,
         id: u64,
@@ -94,8 +98,7 @@ impl Redraw {
                 p.data["present_command_completed"] = json!(p.commands.present_command_completed());
                 p.data["present_gpu_ms"] = json!(p.commands.present_seconds().map(|s| s * 1000.));
                 if let Some(t) = p.commands.times().and_then(measure) {
-                    p.data["gpu"] = json!({"union_ms":t.union_ms, "span_ms":t.span_ms,
-                        "earlier_ms":t.earlier_ms, "buffers":t.buffers, "earlier_buffers":t.earlier_buffers});
+                    p.data["gpu"] = json!(t);
                 } else {
                     p.data["gpu"] = Value::Null;
                 }

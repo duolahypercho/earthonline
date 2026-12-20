@@ -5921,6 +5921,8 @@ mod window {
                 }
                 g.renderer.update(&g.ctx.queue, &cam);
             });
+            #[cfg(target_os = "macos")]
+            if let Some(p) = &profile { p.capture().begin_encoder(); }
             let mut enc = g.ctx.device.create_command_encoder(&Default::default());
             let (attach, resolve) = match &g.targets.msaa {
                 Some(m) => (m, Some(&tv)),
@@ -6119,9 +6121,13 @@ mod window {
             #[cfg(unix)]
             if let Some(live) = &mut self.live { live.capture(&g.ctx.device, &mut enc, frame_texture); }
             let cbs = eo_render::hitch::timed(eo_render::hitch::Phase::Finish, || g.renderer.finish_frame(enc)); // (and the parts' workers)
+            #[cfg(target_os = "macos")]
+            if let Some(p) = &profile { p.capture().begin_main_submit(); }
             let submitted = eo_render::hitch::timed(eo_render::hitch::Phase::Submit, || {
                 eo_render::pace::submit(&g.ctx.queue, cbs) // counted
             });
+            #[cfg(target_os = "macos")]
+            if let Some(p) = &profile { p.capture().end_main_submit(); }
             if std::mem::take(&mut self.grab_frame) {
                 // (`--tap-script`) the frame the player sees, HUD and all, as presented
                 let dir = self.args.out_dir.clone().unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../bench-out"));

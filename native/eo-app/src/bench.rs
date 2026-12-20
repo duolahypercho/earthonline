@@ -1522,6 +1522,8 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
             }
             hitch::timed(hitch::Phase::CameraUpdate, || renderer.update(&ctx.queue, &cam));
             let enc_span = hitch::span(hitch::Phase::Encode);
+            #[cfg(target_os = "macos")]
+            if let Some(p) = &metal_frame { p.begin_encoder(); }
             let mut enc = ctx.device.create_command_encoder(&Default::default());
             let slot = (!qsets.is_empty()).then(|| (i / TS_FRAMES) % ring);
             let ts = slot.map(|k| (&qsets[k], QUERIES_PER_FRAME * (i % TS_FRAMES) as u32));
@@ -1570,7 +1572,11 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
             }
             let cmds = hitch::timed(hitch::Phase::Finish, || renderer.finish_frame(enc)); // (and the parts' workers)
             let t1 = Instant::now();
+            #[cfg(target_os = "macos")]
+            if let Some(p) = &metal_frame { p.begin_main_submit(); }
             subs.push(hitch::timed(hitch::Phase::Submit, || eo_render::pace::submit(&ctx.queue, cmds))); // counted
+            #[cfg(target_os = "macos")]
+            if let Some(p) = &metal_frame { p.end_main_submit(); }
             if let (Some(slots), Some(idx)) = (drs_ring.as_mut(), drs_pending_slot) {
                 slots[idx].state.store(1, std::sync::atomic::Ordering::Release);
                 let st = std::sync::Arc::clone(&slots[idx].state);

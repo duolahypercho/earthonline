@@ -695,9 +695,6 @@ impl crate::Queue for Queue {
         (signal_fence, signal_value): (&Fence, crate::FenceValue),
     ) -> Result<(), crate::DeviceError> {
         autoreleasepool(|_| {
-            // Earth Online change: group the following buffers by submit.
-            #[cfg(target_os = "macos")]
-            frame_timing::begin_submit();
             // Drain caller-staged waits onto a dedicated command buffer
             // committed before the user CBs.
             //
@@ -744,7 +741,7 @@ impl crate::Queue for Queue {
                         wait_cb.encodeSignalEvent_value(relay.event.as_ref(), release);
                     }
                     #[cfg(target_os = "macos")]
-                    frame_timing::observe(&wait_cb);
+                    frame_timing::observe(&wait_cb, false);
                     wait_cb.commit();
                 }
             }
@@ -799,7 +796,7 @@ impl crate::Queue for Queue {
             // Earth Online change: observe the buffers before commit.
             for cmd_buffer in command_buffers {
                 #[cfg(target_os = "macos")]
-                frame_timing::observe(&cmd_buffer.raw);
+                frame_timing::observe(&cmd_buffer.raw, true);
                 cmd_buffer.raw.commit();
                 // One command buffer per `end_encoding` call moves from the
                 // "created but not yet submitted" bucket into the submitted
@@ -813,7 +810,7 @@ impl crate::Queue for Queue {
 
             if let Some(raw) = extra_command_buffer {
                 #[cfg(target_os = "macos")]
-                frame_timing::observe(&raw);
+                frame_timing::observe(&raw, false);
                 raw.commit();
             }
             Ok(())

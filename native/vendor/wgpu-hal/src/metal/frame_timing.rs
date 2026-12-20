@@ -19,7 +19,10 @@ pub struct Capture(PhantomData<Rc<()>>);
 #[derive(Default)]
 pub struct Submitted {
     buffers: Vec<Buffer>,
-    last_submit: usize,
+    encoder: Option<usize>,
+    main_start: Option<usize>,
+    main_end: Option<usize>,
+    main_has_commands: bool,
     presentation: Option<Buffer>,
 }
 
@@ -30,6 +33,31 @@ impl Capture {
             *slot = Some(Submitted::default());
         });
         Self(PhantomData)
+    }
+
+    /// Record boundaries at the application call sites. Presentation can
+    /// submit another signal buffer after the main queue submission.
+    pub fn begin_encoder(&self) {
+        self.mark(|frame| &mut frame.encoder);
+    }
+
+    pub fn begin_main_submit(&self) {
+        self.mark(|frame| &mut frame.main_start);
+    }
+
+    pub fn end_main_submit(&self) {
+        self.mark(|frame| &mut frame.main_end);
+    }
+
+    fn mark(&self, field: fn(&mut Submitted) -> &mut Option<usize>) {
+        CAPTURE.with_borrow_mut(|slot| {
+            let frame = slot.as_mut().expect("active Metal frame capture");
+            let index = frame.buffers.len();
+            assert!(
+                field(frame).replace(index).is_none(),
+                "duplicate Metal frame marker"
+            );
+        });
     }
 
     pub fn finish(self) -> Submitted {
@@ -43,17 +71,14 @@ impl Drop for Capture {
     }
 }
 
-pub(super) fn begin_submit() {
+pub(super) fn observe(buffer: &Buffer, submitted_work: bool) {
     CAPTURE.with_borrow_mut(|slot| {
         if let Some(frame) = slot {
-            frame.last_submit = frame.buffers.len();
-        }
-    });
-}
-
-pub(super) fn observe(buffer: &Buffer) {
-    CAPTURE.with_borrow_mut(|slot| {
-        if let Some(frame) = slot {
+            // Internal wait and signal buffers can have valid timestamps
+            // even when the application submitted no command buffers.
+            if submitted_work && frame.main_start.is_some() && frame.main_end.is_none() {
+                frame.main_has_commands = true;
+            }
             frame.buffers.push(buffer.clone());
         }
     });
@@ -95,11 +120,11 @@ impl Submitted {
         (start > 0.0 && end >= start && end.is_finite()).then_some(end - start)
     }
 
-    /// Absolute GPU start/end in seconds, in submission order. The index
-    /// splits out the final submit (which can itself have multiple buffers).
+    /// Absolute GPU start/end in seconds, in submission order. Indices
+    /// mark encoder creation, main submission start and main submission end.
     /// Reject the entire frame if even one interval is missing or invalid.
-    pub fn times(&self) -> Option<(usize, Vec<(f64, f64)>)> {
-        if self.buffers.is_empty() {
+    pub fn times(&self) -> Option<([usize; 3], Vec<(f64, f64)>)> {
+        if !self.main_has_commands {
             return None;
         }
         let mut times = Vec::with_capacity(self.buffers.len());
@@ -114,6 +139,6 @@ impl Submitted {
             }
             times.push((start, end));
         }
-        Some((self.last_submit, times))
+        Some(([self.encoder?, self.main_start?, self.main_end?], times))
     }
 }
