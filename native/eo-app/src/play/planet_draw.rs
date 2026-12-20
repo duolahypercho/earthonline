@@ -139,6 +139,57 @@ fn survey_camera(
     })
 }
 
+fn play_context(args: &Args) -> Result<GpuContext> {
+    let gpu = GpuOptions {
+        indirect_validation: args.indirect_validation,
+        force_no_indirect_count: args.no_indirect_count,
+        force_no_count_emulation: args.no_count_emulation,
+        bounded_draws: args.bounded_draws,
+        ..Default::default()
+    };
+    GpuContext::new(GpuContext::create_instance(&gpu), None, gpu)
+}
+
+// WGSL validation cannot catch a platform compiler rejecting the car
+// receiver. Use the actual people split, city lighting and materials.
+#[test]
+fn combined_high_agent_pipelines() -> Result<()> {
+    let _guard = world_lock();
+    let Some((args, _)) = launch()? else {
+        return Ok(());
+    };
+    ensure!(args.quality == crate::quality::Quality::High && args.agents);
+    ensure!(crate::last_switch("car-split") == Some(true));
+    let mut world = load_world(&args)?;
+    let [x, z] = crate::bench::spawn();
+    let focus = [x as f64, z as f64, 0.0];
+    let mut agents = crate::agents::AgentRuntime::start(&world, &args, focus);
+    let ctx = play_context(&args)?;
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let (renderer, _) = make_renderer(&ctx, &mut world, &args, format, false)?;
+    let features = eo_render::look::shader_features();
+    ensure!(features.car_finish && features.car_rt && features.restir_di);
+    ensure!(features.virtual_shadow_maps && features.rt_shadows && features.rt_reflect);
+    let scopes = [
+        wgpu::ErrorFilter::OutOfMemory,
+        wgpu::ErrorFilter::Internal,
+        wgpu::ErrorFilter::Validation,
+    ]
+    .map(|filter| ctx.device.push_error_scope(filter));
+    let ready = agents.wait_ready(&ctx, &renderer, focus, 60.0);
+    let errors = scopes
+        .into_iter()
+        .rev()
+        .filter_map(|s| pollster::block_on(s.pop()))
+        .collect::<Vec<_>>();
+    ensure!(errors.is_empty(), "agent attachment: {errors:?}");
+    ensure!(ready && !agents.startup_failed(), "agent attachment failed");
+    let gpu = renderer.agents.get().context("agent renderer missing")?;
+    ensure!(gpu.compact_pipeline_reason().is_none(), "compact agent substitution");
+    ensure!(gpu.car_receiver_ready(), "missing opaque receiver");
+    Ok(())
+}
+
 #[test]
 fn combined_play_reentry() -> Result<()> {
     let _guard = world_lock();
@@ -162,14 +213,7 @@ fn combined_play_reentry() -> Result<()> {
         .filter(|o| eo_render::kit::is_glass_part(o))
         .count();
     ensure!(objects.len() == 22 && glass == 4 && !space);
-    let gpu = GpuOptions {
-        indirect_validation: args.indirect_validation,
-        force_no_indirect_count: args.no_indirect_count,
-        force_no_count_emulation: args.no_count_emulation,
-        bounded_draws: args.bounded_draws,
-        ..Default::default()
-    };
-    let ctx = GpuContext::new(GpuContext::create_instance(&gpu), None, gpu)?;
+    let ctx = play_context(&args)?;
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let (mut r, _) = make_renderer(&ctx, &mut world, &args, format, false)?;
     ensure!(
