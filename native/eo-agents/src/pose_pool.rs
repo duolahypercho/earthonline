@@ -1181,7 +1181,7 @@ impl LivePosePool {
                     }
                     // Foot-locking 2-bone IK on SF slopes & curbs (skip inside flat interiors with explicit interior_y).
                     let flat_interior = req.rich.is_some_and(|r| r.interior_y.is_finite());
-                    if !flat_interior {
+                    if rest.is_none() && !flat_interior {
                         apply_foot_slope_ik(&mut base, bind, world_pos, world_rot, scale, &ground_fn);
                     }
                 }
@@ -1238,6 +1238,22 @@ impl LivePosePool {
                 slot_state.last_state_key = state_key;
             }
             slot_state.last_pose = pose.clone();
+
+            // The fitted sole must meet the ground in the final blended pose.
+            // Its toe roll is independent of the shin, even on a flat floor.
+            if let Some(rest) = rest
+                && req.pose_override.is_none() && !is_seated && car_transfer.is_none()
+            {
+                let interior = req.rich.is_some_and(|r| r.interior_y.is_finite());
+                let floor = |x, z| if interior { f64::from(world_pos.y) } else { ground_fn(x, z) };
+                match rest.grounded(&pose, world_pos, world_rot, scale, floor) {
+                    Ok(aligned) => pose = aligned,
+                    Err(error) => {
+                        static WARN: std::sync::Once = std::sync::Once::new();
+                        WARN.call_once(|| eprintln!("MetaHuman: keeping authored pose for unreachable foot contact: {error}"));
+                    }
+                }
+            }
 
             // 3. Head + Neck look-at IK toward attention target, plus residual eye target.
             let mut look_local_for_eyes: Option<Vec3> = None;

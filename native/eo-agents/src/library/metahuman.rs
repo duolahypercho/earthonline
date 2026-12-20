@@ -1226,7 +1226,7 @@ impl Library {
             if single {
                 installed.stature_m = Some(stature);
             }
-            if let Some(fit) = &fit {
+            if let Some(fit) = &mut fit {
                 ensure!(n == 0, "authored LODs require matched rest surfaces");
                 gpu.skeleton = fit.rest.bake(&mut builder.lib, old.skeleton, &cast.pivots, &lod.vertices)?;
             }

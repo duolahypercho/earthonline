@@ -96,3 +96,105 @@ fn metahuman_fit_preserves_generator_and_routes_all_tiers() {
             model.meshes.map(|i| lib.meshes[i as usize].index_count/3),hero.vertex_count,lib.morph_deltas.len());
     }
 }
+
+#[test]
+fn metahuman_fit_live_rows_plant_the_drawn_shoes_and_retain_the_source_rig() {
+    use crate::pose_pool::{LiveHeroRequest, LivePosePool};
+    use crate::{CLIP_IDLE, CLIP_PHONE, CLIP_TALK, GpuAgent};
+    use glam::{Quat, Vec4};
+
+    let Some((root, dir)) = optional() else { return };
+    let lib = base(false).with_metahuman_fit(&root, &dir).unwrap();
+    let cast = lib.meta.metahuman_actor.as_ref().unwrap();
+    let id = cast.models[0];
+    let bind = cast.actor_bind(id).unwrap();
+    let hero = lib.meta.hero_models.iter().find(|h| h.model == id).unwrap();
+    let groom = &lib.strand_grooms[hero.default_grooms[0] as usize];
+    let vertices = &lib.vertices[hero.base_vertex as usize..][..hero.vertex_count as usize];
+    {
+        let source = base(false).with_metahuman_actor(&root).unwrap();
+        let old = source.meta.hero_models.iter().find(|h| h.model == id).unwrap();
+        let original = &source.vertices[old.base_vertex as usize..][..old.vertex_count as usize];
+        assert_eq!(vertices.len(), original.len());
+        for (a, b) in vertices.iter().zip(original) {
+            assert_eq!((a.joints, a.weights, a.uv), (b.joints, b.weights, b.uv));
+        }
+        assert!(lib.morph_headers == source.morph_headers);
+        assert!(lib.morph_deltas == source.morph_deltas);
+        let scalp = &source.strand_grooms[old.default_grooms[0] as usize];
+        assert_eq!(groom.strands.len(), 111_789);
+        assert!(groom.strands == scalp.strands && groom.control_verts == scalp.control_verts);
+    }
+
+    // Independently skin the actual indexed footwear using only the emitted
+    // matrices. A joint reaching its target does not prove sole contact.
+    let mesh = lib.meshes[hero.lod0_mesh as usize];
+    let mut indices = lib.indices[mesh.first_index as usize..][..mesh.index_count as usize].to_vec();
+    indices.sort_unstable();
+    indices.dedup();
+    let shoes: Vec<_> = indices.iter().map(|&i| vertices[i as usize])
+        .filter(|v| crate::vertex_role(v.tag) == crate::M_ROLE_CLOTH && v.pos[1] < bind[48][1])
+        .collect();
+    assert!(!shoes.is_empty());
+    let mut peak = 0.0f32;
+    let mut steps = 0;
+    for (dx, dz, bank) in [(0., 0., 0.), (0.13, -0.04, 0.03), (-0.09, 0.22, -0.04)] {
+        let mut pool = LivePosePool::new(1);
+        let rot = Quat::from_rotation_y(1.3) * Quat::from_rotation_z(bank);
+        let origin = Vec3::new(2074., 2.4, -1717.);
+        let ground = |x: f64, z: f64| {
+            f64::from(origin.y) + dx * (x - f64::from(origin.x)) + dz * (z - f64::from(origin.z))
+        };
+        for (clip, weight, count) in [
+            (CLIP_IDLE, 0., lib.meta.clip_frames[CLIP_IDLE as usize]),
+            (CLIP_IDLE, 1., lib.meta.clip_frames[0]),
+            (CLIP_TALK, 0., lib.meta.clip_frames[CLIP_TALK as usize]),
+            (CLIP_PHONE, 0., lib.meta.clip_frames[CLIP_PHONE as usize]),
+            (CLIP_IDLE, 0.5, lib.meta.clip_frames[0]),
+        ] {
+            for i in 0..count {
+                let agent = GpuAgent {
+                    model: id, pos: origin.to_array(), rot: rot.to_array(), scale: 1.07,
+                    clip, clip_phase: i as f32 / count as f32, anim: (i as f32 + 0.5) / count as f32,
+                    speed: 1.25 * weight, steer: 1. + weight, ..Default::default()
+                };
+                let request = LiveHeroRequest {
+                    citizen_key: 44, agent_index: 3, agent: &agent, rich: None, region_origin: [0.; 2],
+                    dist_to_cam: 2., seated_wheel_local: None, seated_steer_rad: 0.,
+                    ev100: 10., cold_fog: 0., rain_wetness: 0., wind_world: Vec3::ZERO, dna: None,
+                    emit_strands: true, pose_override: None,
+                };
+                let (frame, _) = pool.evaluate(&lib, &[request], steps as f64 / 30., ground);
+                steps += 1;
+                let instance = frame.instances[0];
+                assert_eq!(instance.rig_info[1], 55);
+                assert_eq!(frame.strand_instances[0].groom_id, hero.default_grooms[0]);
+                assert!(frame.live_bones.iter().flatten().all(|x| x.is_finite()));
+                assert!(frame.morph_weights.iter().all(|x| x.is_finite()));
+                let mut low = [f32::INFINITY; 2];
+                for v in &shoes {
+                    let point = Vec3::from(v.pos).extend(1.);
+                    let mut skin = Vec3::ZERO;
+                    for (joint, w) in v.joints.into_iter().zip(v.weights) {
+                        if w == 0 { continue; }
+                        let rows = &frame.live_bones[3 * joint as usize..];
+                        let q = Vec3::from_array(std::array::from_fn(|j| Vec4::from(rows[j]).dot(point)));
+                        skin += q * (f32::from(w) / 255.);
+                    }
+                    let delta = Quat::from_array(instance.rot) * (skin * instance.pos_scale[3]);
+                    let gap = delta.y - dx as f32 * delta.x - dz as f32 * delta.z;
+                    let side = usize::from(v.pos[0] < 0.);
+                    low[side] = low[side].min(gap);
+                }
+                let error = low[0].min(low[1]).abs();
+                assert!(error < 0.001, "clip {clip}, frame {i}, grade [{dx},{dz}]: {low:?}");
+                peak = peak.max(error);
+                if weight == 1. && dx == 0. && i == count / 3 {
+                    assert!(low[0].max(low[1]) > 0.035, "lost swing clearance: {low:?}");
+                }
+            }
+        }
+    }
+    eprintln!("{steps} fitted live poses, {} shoe vertices, worst support {} mm, {} roots, {} morph deltas",
+        shoes.len(), peak * 1000., groom.strands.len(), lib.morph_deltas.len());
+}

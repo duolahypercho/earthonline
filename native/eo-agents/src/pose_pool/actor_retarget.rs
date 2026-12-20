@@ -4,6 +4,8 @@
 //! in metres. The motion library retains its original group and skin table.
 //! Do not pass the actor bind to a sampler reading the generator's rows.
 
+mod contact;
+
 use super::{BipPose, JOINT_PARENT, LIVE_POSE_JOINTS, sample_baked_frame};
 use crate::{
     AgentVertex, CLIP_PHONE, CLIP_WALK, M_ROLE_BODY_SKIN, M_ROLE_CLOTH, library::Library,
@@ -24,6 +26,7 @@ pub(crate) struct ActorRest {
     offset: [Vec3; N],
     rotate: [Quat; N],
     root_lift: f32,
+    shoes: [contact::Shoe; 2],
 }
 
 fn swing(from: Vec3, to: Vec3) -> Result<Quat> {
@@ -173,6 +176,7 @@ impl ActorRest {
             offset,
             rotate,
             root_lift: j[0].y - base[0].y,
+            shoes: Default::default(),
         })
     }
 
@@ -267,12 +271,15 @@ impl ActorRest {
 /// unchanged. The new table uses the exact same clip offsets and phases.
 impl ActorRest {
     pub(crate) fn bake(
-        &self,
+        &mut self,
         lib: &mut Library,
         src: u32,
         canonical: &[[f32; 3]],
         mesh: &[AgentVertex],
     ) -> Result<u32> {
+        for (shoe, foot) in self.shoes.iter_mut().zip([super::J_L_FOOT, super::J_R_FOOT]) {
+            *shoe = contact::Shoe::measured(mesh, foot, Vec3::from(self.bind[foot]))?;
+        }
         let starts = lib.meta.clip_base.map(|v| v as usize);
         let counts = lib.meta.clip_frames.map(|v| v as usize);
         let total: usize = counts.iter().sum();
