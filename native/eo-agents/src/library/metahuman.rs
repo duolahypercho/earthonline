@@ -1759,9 +1759,9 @@ mod validation_tests {
             (flags & crate::M_PERSON_ROLE_MASK) >> crate::M_PERSON_ROLE_SHIFT,
             crate::M_ROLE_FACE_SKIN
         );
-        let cast = installed.meta.metahuman_actor.as_ref().unwrap();
-        assert_eq!(&installed.meta.people_models[..cast.first_pool], &[0]);
-        assert_eq!(installed.meta.people_models[1], cast.models[0]);
+        let binding = installed.meta.metahuman_actor.as_ref().unwrap();
+        assert_eq!(&installed.meta.people_models[..binding.first_pool], &[0]);
+        assert_eq!(installed.meta.people_models[1], binding.models[0]);
         assert_eq!(installed.models[1].skeleton, 7);
         assert_eq!(installed.meshes.len(), 4);
         assert_eq!(installed.morph_deltas.len(), 3);

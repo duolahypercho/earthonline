@@ -6416,7 +6416,7 @@ mod tests {
         };
         let mut previous = None;
         let eye = Vec3::new(0., 1.65, 0.);
-        for step in 0..10 {
+        for step in 0..13 {
             if step == 1 {
                 let camera = eo_render::camera::Camera::new(eye, 0., 0., 1.);
                 on.context.cam_planes = Some(eo_render::camera::frustum_planes(camera.view_proj()));
@@ -6447,10 +6447,16 @@ mod tests {
             if step >= 8 {
                 on.life.npc_fade = true;
                 off.life.npc_fade = true;
-                frame.time += 1.;
                 frame.regions[0].npc_rich[2].visibility = if step == 8 { 0.4 } else { 1. };
             }
-            frame.time += 1. / 15.;
+            // Gaps over 0.5 s restart the spawn ramp. Check the portal
+            // while continuously visible, then exercise re-entry separately.
+            frame.time += match step {
+                8 => 0.45,
+                10 => 1.,
+                11 | 12 => 0.33,
+                _ => 1. / 15.,
+            };
             for w in &mut frame.regions[0].walkers { w.anim += 0.2; }
             let mut a = Vec::new();
             let mut b = Vec::new();
@@ -6463,7 +6469,14 @@ mod tests {
                 assert_eq!(b[i].model, model);
                 assert_eq!(b[i].color & 0xffffff, 0xffffff);
                 assert_eq!(b[i].color >> 24, a[i].color >> 24);
-                if step == 8 { assert_eq!(b[i].color >> 24, 102); }
+                let alpha = b[i].color >> 24;
+                match step {
+                    8 => assert_eq!(alpha, 102, "40% portal visibility"),
+                    9 | 12 => assert_eq!(alpha, 255, "full coverage"),
+                    10 => assert_eq!(alpha, 0, "returned after an absence"),
+                    11 => assert!((120..=140).contains(&alpha), "mid-fade alpha {alpha}"),
+                    _ => {}
+                }
                 b[i].model = a[i].model;
                 b[i].color = a[i].color;
             }
@@ -6472,7 +6485,8 @@ mod tests {
             assert!(hero.instances.len() <= 12);
             if step == 7 { assert_eq!(hero.instances.len(), 12); }
             let active = hero.instances.iter().find(|h| h.mesh_slice[0] == base_vertex);
-            assert_eq!(active.is_some(), target.is_some() && !matches!(step, 5 | 8));
+            assert_eq!(active.is_some(), target.is_some() && !matches!(step, 5 | 8 | 10 | 11),
+                       "wrong pose owner at step {step}");
             assert_eq!(hero.strand_instances.len(), usize::from(active.is_some()));
             if let Some(h) = active {
                 assert_eq!(h.mesh_slice[3] as usize, target.unwrap().index);
