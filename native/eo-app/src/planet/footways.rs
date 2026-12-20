@@ -161,7 +161,7 @@ pub(super) fn survey(
                 node.id, point.lat, point.lon, &node.tags, frame,
             )
         {
-            ensure!(benches.len() < 256, "regional bench survey budget exceeded");
+            ensure!(benches.len() < super::bench::MAX_SURVEY, "regional bench survey budget exceeded");
             benches.push(bench);
         }
     }

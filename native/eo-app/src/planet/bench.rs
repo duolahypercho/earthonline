@@ -10,7 +10,7 @@ use eo_assets::{
 use eo_data::{
     osm_buildings::Tags,
     planet::{
-        Bounds, CellId, DETAIL_LEVEL, GeoPos, LocalFrame, ObjectId, Placement, Resource, Stream,
+        Bounds, CellId, DETAIL_LEVEL, Ecef, GeoPos, LocalFrame, ObjectId, Placement, Resource, Stream,
     },
     tables::sha256_hex,
 };
@@ -97,47 +97,111 @@ impl Bench {
 const INDICES: usize = 16 * 8 * (2 + 2) * 3;
 
 fn budget(placements: usize, indices: usize) -> usize {
-    32.min(256usize.saturating_sub(placements))
+    MAX_VISIBLE.min(256usize.saturating_sub(placements))
         .min(3_000_000usize.saturating_sub(indices) / INDICES)
 }
 
 // Preserve the walking leaf first. Across the seam, a large node number
 // must not lose a seat to a distant bench in the same priority class.
+const MAX_VISIBLE: usize = 32;
+pub(super) const MAX_SURVEY: usize = 256;
+
+struct Site {
+    index: usize,
+    key: u64,
+    neighbour: bool,
+    ground: Ecef,
+    anchor: GeoPos,
+    anchored: Ecef,
+}
+
+/// Re-evaluate only a crowded cut. No geography lookups, terrain samples,
+/// model loads or allocations are needed on the playback thread.
+pub(in crate::planet) struct Window {
+    origin: Ecef,
+    sites: Box<[Site]>,
+    indices: [usize; MAX_VISIBLE],
+    count: usize,
+    limit: usize,
+}
+
+fn centre(eye: GeoPos) -> Ecef {
+    GeoPos::new(eye.lat(), eye.lon(), 0.).unwrap().ecef()
+}
+
+impl Window {
+    fn nearest(&self, eye: Ecef, limit: usize) -> ([usize; MAX_VISIBLE], usize) {
+        let mut order = [(false, 0u64, 0u64, 0u16); MAX_SURVEY];
+        for (i, s) in self.sites.iter().enumerate() {
+            order[i] = (s.neighbour, s.ground.distance(eye).to_bits(), s.key, i as u16);
+        }
+        let order = &mut order[..self.sites.len()];
+        order.sort_unstable();
+        let mut picked = [0usize; MAX_VISIBLE];
+        let mut n = 0;
+        for &(_, _, _, i) in order.iter() {
+            if n == limit { break; }
+            let index = i as usize;
+            let here = self.sites[index].anchored;
+            if picked[..n].iter().all(|&j| self.sites[j].anchored.distance(here) >= 2.08) {
+                picked[n] = index;
+                n += 1;
+            }
+        }
+        (picked, n)
+    }
+
+    fn chosen(&self) -> impl Iterator<Item = &Site> {
+        self.indices[..self.count].iter().map(|&i| &self.sites[i])
+    }
+
+    /// The lighting budget may retain a shorter prefix than the exterior
+    /// budget. Use exactly the drawn count as the collision and ranking limit.
+    pub(in crate::planet) fn retained(mut self, n: usize) -> Option<Arc<Self>> {
+        assert!(n <= self.count);
+        if n < self.count { self.limit = n; }
+        self.count = n;
+        (n > 0 && n < self.sites.len()).then(|| Arc::new(self))
+    }
+
+    pub(in crate::planet) fn current(&self, eye: GeoPos) -> bool {
+        let eye = centre(eye);
+        // Avoid an entire regional rebuild for footfall jitter at a bisector.
+        if self.origin.distance(eye) < 0.5 { return true; }
+        let (next, n) = self.nearest(eye, self.limit);
+        n == self.count && next[..n].iter().all(|i| self.indices[..n].contains(i))
+    }
+}
+
 fn select(
     benches: &[Bench],
     eye: GeoPos,
     limit: usize,
     geoid: f64,
     sample: impl Fn(GeoPos) -> Option<f64>,
-) -> Vec<(&Bench, GeoPos)> {
+) -> Window {
     let focus = CellId::at(eye, DETAIL_LEVEL);
-    let center = GeoPos::new(eye.lat(), eye.lon(), 0.).unwrap().ecef();
-    let mut ordered: Vec<_> = benches.iter().collect();
-    ordered.sort_by_cached_key(|b| {
-        (
-            CellId::at(b.survey, DETAIL_LEVEL) != focus,
-            b.survey.ecef().distance(center).to_bits(),
-            b.key,
-        )
-    });
-    let mut chosen: Vec<(&Bench, GeoPos)> = Vec::with_capacity(limit);
-    for bench in ordered {
-        if chosen.len() == limit {
-            break;
-        }
-        if let Some(anchor) = bench.anchor(geoid, &sample)
-            && chosen
-                .iter()
-                .all(|(_, p)| p.ecef().distance(anchor.ecef()) >= 2.08)
-        {
-            chosen.push((bench, anchor));
-        }
-    }
-    chosen
+    let mut window = Window {
+        origin: centre(eye),
+        sites: benches.iter().enumerate().filter_map(|(index, b)| {
+            let anchor = b.anchor(geoid, &sample)?;
+            Some(Site {
+                index,
+                key: b.key,
+                neighbour: CellId::at(b.survey, DETAIL_LEVEL) != focus,
+                ground: b.survey.ecef(),
+                anchor,
+                anchored: anchor.ecef(),
+            })
+        }).collect(),
+        indices: [0; MAX_VISIBLE],
+        count: 0,
+        limit,
+    };
+    (window.indices, window.count) = window.nearest(window.origin, limit);
+    window
 }
 
-// Extrude the shared chamfered profile along its local Y axis. Keep the
-// broad faces flat and blend the tiny bevel into its adjoining face.
 fn rail(out: &mut Sink, center: [f64; 3], size: [f64; 3], rotation: DQuat) {
     let mut mesh = MeshArrays::new("bench");
     let [a, b, c] = size.map(|d| d / 2.);
@@ -292,19 +356,19 @@ impl Catalog {
         cache_dir: Option<&Path>,
         previous: &[Exterior],
         models: &mut Vec<Exterior>,
-    ) -> Result<()> {
+    ) -> Result<Option<Window>> {
         let limit = budget(
             models.len(),
             models.iter().map(|e| e.model.indices.len()).sum(),
         );
         if limit == 0 || self.benches.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let sites = select(&self.benches, eye, limit, stream.store().geoid_m(), |p| {
             stream.detail_surface(p)?.geodetic().map(|p| p.height())
         });
-        if sites.is_empty() {
-            return Ok(());
+        if sites.count == 0 {
+            return Ok(None);
         }
         let (model, collision, resource) = if let Some(old) = previous.iter().find(|e| {
             e.placement.resource.family.as_ref() == FAMILY
@@ -329,7 +393,9 @@ impl Catalog {
             };
             (m, collision, resource)
         };
-        for (b, anchor) in sites {
+        for site in sites.chosen() {
+            let b = &self.benches[site.index];
+            let anchor = site.anchor;
             let placement = Placement {
                 object: ObjectId {
                     source: "osm/node".into(),
@@ -346,7 +412,7 @@ impl Catalog {
             };
             models.push(Exterior::rigid(placement, model.clone(), collision.clone()));
         }
-        Ok(())
+        Ok(Some(sites))
     }
 }
 
@@ -401,8 +467,8 @@ mod tests {
         sites.push(bench(1001, east.point([0.04, 0.5])));
         let chosen = |seats: &[Bench], p| {
             select(seats, p, budget(1, 0), 0., |_| Some(2.))
-                .iter()
-                .map(|(b, _)| b.key)
+                .chosen()
+                .map(|b| b.key)
                 .collect::<Vec<_>>()
         };
         let left = west.point([0.99, 0.5]);
@@ -416,6 +482,37 @@ mod tests {
         assert_eq!(&after[..2], &[1001, 1000]);
         sites.reverse();
         assert_eq!(chosen(&sites, right), after);
+    }
+
+    #[test]
+    fn planet_furniture_follows_a_walk_inside_a_crowded_cell() {
+        let cell = CellId::from_xy(0, DETAIL_LEVEL, 32768, 32768).unwrap();
+        let from = cell.point([0.15, 0.2]);
+        let to = cell.point([0.9, 0.8]);
+        let mut sites: Vec<_> = (0..32).map(|i| {
+            let x = 0.13 + (i % 8) as f64 * 0.06;
+            let z = 0.2 + (i / 8) as f64 * 0.09;
+            bench(i, cell.point([x, z]))
+        }).collect();
+        sites.push(bench(82, to));
+        let at = |p| select(&sites, p, budget(1, 0), 0., |_| Some(2.));
+        let a = at(from);
+        assert_eq!(a.count, 32);
+        assert!(!a.chosen().any(|b| b.key == 82));
+        let window = a.retained(32).unwrap();
+        // Vertical flight does not change a ground-distance ranking.
+        assert!(window.current(GeoPos::new(from.lat(), from.lon(), 512.).unwrap()));
+        assert!(window.current(cell.point([0.15001, 0.2])));
+        assert!(!window.current(to));
+        let b = at(to);
+        assert_eq!(b.chosen().next().unwrap().key, 82);
+        assert!(b.retained(32).unwrap().current(to));
+
+        // Even below the exterior cap, a trace budget can trim a tail.
+        let seats = |p| select(&sites[31..], p, 32, 0., |_| Some(2.));
+        assert!(seats(from).retained(2).is_none());
+        assert!(!seats(from).retained(1).unwrap().current(to));
+        assert!(seats(from).retained(0).is_none());
     }
 
     #[test]

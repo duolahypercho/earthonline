@@ -102,6 +102,7 @@ struct Cut {
     scene: Arc<Scene>,
     ground: Arc<PlanetGround>,
     island: Option<WalkIsland>,
+    benches: Option<Arc<osm::bench::Window>>,
 }
 
 struct Cook {
@@ -248,6 +249,7 @@ impl Cook {
             previous
         };
         let mut optional = 0;
+        let mut benches = None;
         if let Some(pkg) = &self.package {
             let mut models = pkg.resolve_generated(
                 &self.stream,
@@ -273,7 +275,7 @@ impl Cook {
                     && ["wood-siding", "painted-steel"].iter().all(|&k| kit.palette_index.contains_key(k))
                 {
                     let required = models.len();
-                    catalog.append_benches(&self.stream, p, pin, self.cache.as_deref(), &self.models, &mut models)?;
+                    benches = catalog.append_benches(&self.stream, p, pin, self.cache.as_deref(), &self.models, &mut models)?;
                     optional = models.len() - required;
                 }
             }
@@ -311,11 +313,12 @@ impl Cook {
         } else {
             scene
         };
+        let required = self.models.len() - optional;
         let scene = Arc::new(if self.lumen && focus.level() == DETAIL_LEVEL {
             if optional == 0 {
                 scene.with_regional_lighting()
             } else {
-                let scene = scene.with_optional_exteriors(self.models.len() - optional);
+                let scene = scene.with_optional_exteriors(required);
                 self.models.truncate(scene.objects.len());
                 scene
             }
@@ -353,6 +356,7 @@ impl Cook {
             scene,
             ground,
             island,
+            benches: benches.and_then(|b| b.retained(self.models.len() - required)),
         })
     }
 }
@@ -377,6 +381,7 @@ enum Work {
         target: GeoPos,
         scene: Arc<Scene>,
         ground: Arc<PlanetGround>,
+        benches: Option<Arc<osm::bench::Window>>,
     },
 }
 
@@ -521,6 +526,7 @@ impl Flight {
                                 target,
                                 scene,
                                 ground,
+                                benches,
                             } => {
                                 if fitted.ptr_eq(&Arc::downgrade(&ground)) {
                                     let start = std::time::Instant::now();
@@ -539,6 +545,7 @@ impl Flight {
                                         scene,
                                         ground,
                                         island: Some(island),
+                                        benches,
                                     })
                                 } else {
                                     cook.cook_for(target, Some(ground.frame), true, preferred)
@@ -901,7 +908,10 @@ impl Flight {
         let same = self
             .active
             .as_ref()
-            .filter(|c| c.focus == focus(p) && requested.is_none_or(|pin| c.pinned == Some(pin)));
+            .filter(|c| c.focus == focus(p) && requested.is_none_or(|pin| c.pinned == Some(pin)))
+            // Crossing a distance boundary in a crowded cell needs the same
+            // atomic replacement of scenery and collision as crossing a tile.
+            .filter(|c| c.benches.as_ref().is_none_or(|b| b.current(p)));
         if same.is_some_and(|c| !self.grounded || c.island.is_some()) {
             self.camera_cut |= self.jumping;
             return self.commit(p, fly, grid);
@@ -916,6 +926,7 @@ impl Flight {
                     target: p,
                     scene: cut.scene.clone(),
                     ground: cut.ground.clone(),
+                    benches: cut.benches.clone(),
                 }
             } else {
                 let previous = self

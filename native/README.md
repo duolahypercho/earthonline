@@ -389,7 +389,10 @@ references. An oversized grid leaves the original ground in place.
 Append `furniture` to pin the four-seat bench model in the same v2 cook.
 Use `--planet-furniture` to load up to 32 public benches beside resident
 buildings, within the existing regional mesh and trace limits. The
-current cell takes priority, then distance and OSM node ID. The source must
+current cell takes priority, then distance and OSM node ID. In a crowded
+cell a change of at least 0.5 m from the last selection may reorder seats.
+When the visible set changes, the worker replaces drawing and collision
+together, including on a walk within one cell. The source must
 specify a surveyed ground-floor node, direction, wooden seat, backrest
 and no armrests. The 1.92 m profile and frame finish come from the kit.
 The centre and four feet must stand on dry, detailed terrain. A kit
