@@ -467,6 +467,9 @@ impl Runtime {
         let mut state = self.inner.lock().unwrap();
         if state.parked { return; }
         state.parked = true;
+        // A regional view breaks camera continuity even if the same slots
+        // survive our return. Keep residency but seed new motion history.
+        state.previous.fill(None);
         state.issued.fill(0);
         if let Some(trace) = &self.trace { trace.park(); }
     }
