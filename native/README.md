@@ -4018,6 +4018,23 @@ With the same variable set, `--shots` records `rendering_at_shot_end` beside
 each capture. Check attached passes and actor uploads there, then inspect
 the image for visibility. A still capture cannot verify frame time.
 
+For High 1920×1080 Metal stills at 1× with occlusion and the city class
+pipelines, set `EO_LAB_CITY_PROBE=coverage`, `EO_LAB_CITY_PROBE_COPY=1` and
+`EO_LAB_CITY_PROBE_SHADED=1` at launch. The early opaque pass writes an
+extra face key per pixel. Each still's `taa.city_probe.shot_frame` must
+equal `taa.frames`. Under `taa.city_probe.copy.coverage.early_virtualized`,
+check for measured pixels and complete object export before attributing
+coverage. Late draws, glazing and final compositing are outside this pass.
+The diagnostic may omit trailing G-buffer copies to stay within 128 MiB.
+Exclude these captures and live samples from performance comparisons.
+
+To locate a generated facade, add `EO_LAB_CITY_PROBE_BUILDINGS` with up
+to 16 comma-separated SF building IDs. The still records the source plan
+and proposed camera poses under `kit_sources`. Match the absolute LOD group
+and tile to a shaded near kit object in the same shot. Inspect paired
+images at the opening to check glazing and reveals. A plan alone cannot
+establish visibility.
+
 In `--bench` the extra check charges each CPU frame plus the larger of the
 command buffer union and the existing cull-to-post time. Missing timings fail
 the extra check. `--check-max` enforces it on every path and `--check-budget`
