@@ -3965,8 +3965,8 @@ impl PropsGpu {
         }
     }
 
-    pub(crate) fn projected_shadow_points(&self) -> bool {
-        self.brick_raster.as_ref().is_some_and(|r| r.shadow_in_view())
+    pub(crate) fn projected_shadow_rect(&self, compact: bool) -> Option<[u32; 4]> {
+        self.brick_raster.as_ref()?.shadow_rect(compact)
     }
 
     pub(crate) fn draw_shadow_view(&self, pass: &mut wgpu::RenderPass<'_>, c: usize, view: usize, look: &LookGpu) {
@@ -3981,7 +3981,13 @@ impl PropsGpu {
             let consumer = if view == 0 { grove::Consumer::Sun } else { grove::Consumer::Page };
             grove.draw(pass, consumer, &self.data_bg);
         }
-        self.draw_list(pass, v * 2);
+        // Projected points are in the original cascade's clip coordinates.
+        // Only the indexed casters can follow a virtual page's cropped view.
+        if view == c {
+            self.draw_list(pass, v * 2);
+        } else {
+            self.draw_indexed_population(pass, v * 2);
+        }
         pass.set_pipeline(if look.options.z_stabilize { &self.shadow_cut_sloped } else { &self.shadow_cut });
         self.draw_list(pass, v * 2 + 1);
     }
@@ -3999,6 +4005,10 @@ impl PropsGpu {
         if matches!(list, 0 | 2) && let Some(raster) = &self.brick_raster {
             raster.draw(pass, &self.cmds, &self.vbuf, list == 2);
         }
+        self.draw_indexed_population(pass, list);
+    }
+
+    fn draw_indexed_population(&self, pass: &mut wgpu::RenderPass<'_>, list: u64) {
         let m = self.mesh_count as u64;
         // (`--leaf-pbr`) a camera view's alpha-tested list ends where the routed meshes' slots begin
         let max = match &self.leaf_pbr {

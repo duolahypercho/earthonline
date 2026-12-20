@@ -82,6 +82,85 @@ impl Frame {
     }
 }
 
+#[derive(Default)]
+pub(super) struct Excluded {
+    pub cells: usize,
+    pub votes: u32,
+    pub invalid: bool,
+}
+
+impl Frame {
+    // Enclose all depths along the swept C0 crop in the *current* light
+    // axes. Inverting C0 also handles snapped/translated projections. The
+    // guard allows 6 texels of PCSS search, 1 of bilinear support, 4 each
+    // for C0 and page normal offsets at grazing angles, and 1 for rounding.
+    fn c0_bounds(self, side: u32, rect: [u32; 4]) -> Option<[glam::DVec2; 2]> {
+        use glam::{DMat4, DVec2, DVec3, DVec4};
+        const GUARD: f64 = 16.;
+        let vp = DMat4::from_cols_array_2d(&self.vp.map(|col| col.map(f64::from)));
+        let [x, y, w, h] = rect.map(f64::from);
+        let size = f64::from(side);
+        if side / 4 <= 2 * BORDER || x + w > size || y + h > size
+            || vp.row(3) != DVec4::W || !vp.is_finite() || vp.determinant() == 0.
+        {
+            return None;
+        }
+        let inv = vp.inverse();
+        let [u, v] = self.axes.map(|a| DVec3::from_array(a.map(f64::from)));
+        let mut lo = DVec2::splat(f64::INFINITY);
+        let mut hi = -lo;
+        for px in [x - GUARD, x + w + GUARD] {
+            for py in [y - GUARD, y + h + GUARD] {
+                for z in [0., 1.] {
+                    let clip = DVec3::new(2. * px / size - 1., 1. - 2. * py / size, z);
+                    let p = inv.transform_point3(clip);
+                    let point = DVec2::new(p.dot(u), p.dot(v));
+                    if !point.is_finite() {
+                        return None;
+                    }
+                    lo = lo.min(point);
+                    hi = hi.max(point);
+                }
+            }
+        }
+        Some([lo, hi])
+    }
+
+    // Miss both levels where an unprojectable caster may contribute. Filter
+    // before ranking, even for a cached slot, and leave the feedback intact.
+    pub fn reserve_c0(
+        self,
+        side: u32,
+        rect: [u32; 4],
+        old_origin: [[i32; 2]; 2],
+        counts: &mut [u32; CELLS],
+    ) -> Excluded {
+        let bounds = self.c0_bounds(side, rect);
+        let mut excluded = Excluded { invalid: bounds.is_none(), ..Default::default() };
+        let origin = self.origin();
+        for (i, n) in counts.iter_mut().enumerate().filter(|(_, n)| **n > 0) {
+            let key = Key::from_cell(i, old_origin);
+            if key.cell(origin).is_none() {
+                continue;
+            }
+            if let Some([lo, hi]) = bounds {
+                let span = f64::from(SPANS[key.level]);
+                let pad = span * f64::from(BORDER) / f64::from(side / 4 - 2 * BORDER);
+                let a = glam::DVec2::new(f64::from(key.x), f64::from(key.y)) * span;
+                if a.x - pad > hi.x || a.x + span + pad < lo.x
+                    || a.y - pad > hi.y || a.y + span + pad < lo.y
+                {
+                    continue;
+                }
+            }
+            excluded.cells += 1;
+            excluded.votes += *n;
+            *n = 0;
+        }
+        excluded
+    }
+}
+
 #[derive(Default, Clone, Copy, Debug)]
 pub(super) struct Allocation {
     pub slot: usize,
@@ -218,6 +297,84 @@ mod tests {
     }
     fn address(p: &Plan, cell: usize) -> usize {
         (p.table[4 + cell / 16][cell / 4 % 4] as usize >> (cell % 4 * 4)) & 15
+    }
+
+    // A 64 m square, 48 C0 pixels per metre. Centre means world (0, 0).
+    fn city_c0() -> Frame {
+        let mut f = frame();
+        f.vp[0][0] = 1. / 32.;
+        f.vp[1][1] = 1. / 32.;
+        f
+    }
+
+    #[test]
+    fn vsm_projected_c0_rechecks_cached_pages_and_both_levels_at_handoff() {
+        let mut cache = Cache::default();
+        let f = city_c0();
+        let mut votes = [0; CELLS];
+        for (i, n) in [(36, 8), (100, 7), (35, 6), (99, 5)] {
+            votes[i] = n;
+        }
+        let mut draw = |crop: Option<[u32; 4]>| {
+            let mut counts = votes;
+            if let Some(rect) = crop {
+                let ex = f.reserve_c0(3072, rect, f.origin(), &mut counts);
+                assert!(!ex.invalid);
+                assert_eq!(ex.cells, 2);
+                assert_eq!(ex.votes + counts.iter().sum::<u32>(), 26);
+            }
+            let p = cache.plan(f, 1, 768, f.origin(), &counts);
+            [36, 100, 35, 99].map(|i| address(&p, i) != 0)
+        };
+        assert_eq!(draw(None), [true; 4]);
+        // x = +3 then -3 m, y = +3 m. A hidden cached address must
+        // disappear immediately, even with identical delayed votes.
+        assert_eq!(draw(Some([1679, 1391, 2, 2])), [false, false, true, true]);
+        assert_eq!(draw(Some([1391, 1391, 2, 2])), [true, true, false, false]);
+        assert_eq!(draw(None), [true; 4]);
+    }
+
+    #[test]
+    fn vsm_projected_c0_guards_seams_and_reassigns_budget_before_ranking() {
+        let mut f = city_c0();
+        let old = f.origin();
+        f.eye[0] = -0.25;
+        let mut counts = [0; CELLS];
+        for i in [35, 36, 99, 100] {
+            counts[i] = 200;
+        }
+        // Eight other keys still fit. The old origin differs by a cell.
+        counts[0..4].fill(1);
+        counts[8..12].fill(1);
+        let ex = f.reserve_c0(3072, [1544, 1391, 2, 2], old, &mut counts);
+        assert_eq!((ex.cells, ex.votes), (4, 800));
+        let p = Cache::default().plan(f, 1, 768, old, &counts);
+        assert_eq!((p.pages.len(), p.covered), (SLOTS, 8));
+        for i in [36, 37, 100, 101] {
+            assert_eq!(address(&p, i), 0);
+        }
+    }
+
+    #[test]
+    fn vsm_projected_c0_rotated_crop_and_unknown_projection_are_conservative() {
+        let mut f = city_c0();
+        // C0 x = -world z + 3, C0 y = world y - 6 metres.
+        f.vp[0][0] = 0.;
+        f.vp[2][0] = -1. / 32.;
+        f.vp[2][2] = 0.;
+        f.vp[0][2] = 0.25;
+        f.vp[3][0] = 3. / 32.;
+        f.vp[3][1] = -6. / 32.;
+        f.axes[0] = [0., 0., -1.];
+        let mut counts = [0; CELLS];
+        counts[43] = 9; // (-3, 9) is in cell (-1, 1).
+        counts[36] = 5;
+        let ex = f.reserve_c0(3072, [1535, 1391, 2, 2], f.origin(), &mut counts);
+        assert_eq!((ex.votes, counts[43], counts[36]), (9, 0, 5));
+        f.vp = [[0.; 4]; 4];
+        let ex = f.reserve_c0(3072, [0, 0, 1, 1], f.origin(), &mut counts);
+        assert!(ex.invalid);
+        assert_eq!((ex.cells, ex.votes, counts[36]), (1, 5, 0));
     }
 
     #[test]

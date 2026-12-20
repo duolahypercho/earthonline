@@ -520,11 +520,9 @@ impl Raster {
         })?
     }
 
-    pub(crate) fn shadow_in_view(&self) -> bool {
-        self.state.lock().unwrap().dispatch.is_some_and(|views| {
-            let [_, _, width, height] = views[1].rect;
-            width != 0 && height != 0
-        })
+    pub(crate) fn shadow_rect(&self, compact: bool) -> Option<[u32; 4]> {
+        let views = self.state.lock().unwrap().dispatch?;
+        projected_c0_rect(&views, compact)
     }
 
     pub(crate) fn diagnostics(&self) -> serde_json::Value {
@@ -550,6 +548,38 @@ fn empty(d: &Device, label: &str, size: u64, usage: U) -> Buffer {
         usage,
         mapped_at_creation: false,
     })
+}
+
+// This is a possible draw, never a readback of this frame's GPU cut.
+fn projected_c0_rect(views: &[Params; 2], compact: bool) -> Option<[u32; 4]> {
+    let [camera, sun] = views;
+    if sun.rect[2..].contains(&0) {
+        return None;
+    }
+    // Before compact receivers, any nonempty C0 crop disabled all pages.
+    // A point command needs a fitting pair (locate) AND camera winners
+    // (classify). A clipped or oversized camera can only use indexed casters.
+    if compact && (camera.instance[3] == 0 || camera.rect[2..].contains(&0)) {
+        return None;
+    }
+    Some(sun.rect)
+}
+
+#[test]
+fn vsm_projected_c0_crop_keeps_legacy_rollback_and_requires_a_possible_pair() {
+    let mut views = [Params::default(); 2];
+    let rect = [8, 9, 30, 40];
+    views[1].rect = rect;
+    assert_eq!(projected_c0_rect(&views, false), Some(rect));
+    assert_eq!(projected_c0_rect(&views, true), None);
+    views[0].instance[3] = 1;
+    assert_eq!(projected_c0_rect(&views, true), None);
+    views[0].rect = [0, 0, 8, 4];
+    assert_eq!(projected_c0_rect(&views, true), Some(rect));
+    views[1].rect[2] = 0;
+    for compact in [false, true] {
+        assert_eq!(projected_c0_rect(&views, compact), None);
+    }
 }
 
 #[cfg(test)]

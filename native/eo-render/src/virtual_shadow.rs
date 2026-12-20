@@ -331,32 +331,43 @@ impl Renderer {
         let start = std::time::Instant::now();
         let mut state = maps.state.lock().unwrap();
         let MapsState { pages: st, feedback } = &mut *state;
-        let brick = self
-            .props
-            .get()
-            .is_some_and(|p| p.projected_shadow_points());
-        // Brick points are already rasterized in C0 coordinates. A cropped
-        // matrix cannot transform them. Never replay their commands here.
-        let frame = st.current.filter(|_| {
-            self.look.encoded_shadow_mask() & 1 != 0
-                && !brick
-                && self.planet_scene().is_none()
-                && receivers
-        });
+        let compact = self.look.options.vsm_compact_receivers
+            && self.look.compiled_features().vsm_compact_receivers;
+        let rect = self.props.get().and_then(|p| p.projected_shadow_rect(compact));
+        let disabled = if self.planet_scene().is_some() {
+            Some("regional_view")
+        } else if self.look.encoded_shadow_mask() & 1 == 0 {
+            Some("no_current_c0")
+        } else if rect.is_some() && !compact {
+            Some("projected_c0")
+        } else if !receivers {
+            Some("no_receiver_pass")
+        } else if st.current.is_none() {
+            Some("no_projection")
+        } else {
+            None
+        };
+        let frame = st.current.filter(|_| disabled.is_none());
         let serial = st.begin_frame(frame);
         let Some(frame) = frame else {
             // Also cover encodes with no intervening Look upload.
             self.queue
                 .write_buffer(self.look.look_buffer(), TABLE_OFFSET, &[0; 16]);
-            st.stats = serde_json::json!({"active":false,"projected_points":brick});
+            st.stats = serde_json::json!({"active":false, "projected_points":rect.is_some(),
+                "projected_c0_rect":rect, "fallback_reason":disabled});
             return idle(enc);
         };
         feedback.collect(|t| t.frame, |t, words| st.receive(t, words));
         // Votes expire when readback stalls.
         let hints = st.hints();
-        let (origin, counts) = hints
+        let (origin, mut counts) = hints
             .map(|r| (r.ticket.origin, r.votes))
             .unwrap_or((frame.origin(), [0; CELLS]));
+        // Filter only this submission. Keep voting through a fully blocked
+        // frame so leaving the swept crop does not require another warmup.
+        let excluded = rect.map(|area| {
+            frame.reserve_c0(self.look.options.shadow_map, area, origin, &mut counts)
+        }).unwrap_or_default();
         let mut plan = st.cache.plan(
             frame,
             maps.epoch.load(Ordering::Relaxed),
@@ -391,9 +402,24 @@ impl Renderer {
             bytemuck::cast_slice(&plan.table),
         );
         let redraws = plan.pages.iter().filter(|p| p.redraw).count();
-        st.stats = serde_json::json!({"active":!plan.pages.is_empty(),"requested":plan.requests,"mapped":plan.pages.len(),
+        let reason = if excluded.invalid {
+            Some("invalid_c0_projection")
+        } else if excluded.cells > 0 {
+            Some("projected_c0_overlap")
+        } else if hints.is_none() {
+            Some("awaiting_feedback")
+        } else if plan.pages.is_empty() {
+            Some("no_current_requests")
+        } else {
+            None
+        };
+        st.stats = serde_json::json!({"active":!plan.pages.is_empty(),
+            "requested":plan.requests + excluded.cells,"mapped":plan.pages.len(),
+            "projected_points":rect.is_some(),"projected_c0_rect":rect,
+            "projected_c0_cells":excluded.cells,"projected_c0_votes":excluded.votes,
+            "fallback_reason":reason,
             "static_redraws":redraws,"posed_redraws":plan.pages.len(),"evicted":plan.evictions,
-            "receivers":plan.receivers,"covered":plan.covered,"feedback_age":hints.map(|r|serial-r.ticket.frame),
+            "receivers":plan.receivers + excluded.votes,"covered":plan.covered,"feedback_age":hints.map(|r|serial-r.ticket.frame),
             "depth_samples":hints.as_ref().map(Receipt::depth_samples),
             "last_overflow_pages":st.overflow.count_ones(),"prepare_us":start.elapsed().as_micros() as u64});
         drop(state);
