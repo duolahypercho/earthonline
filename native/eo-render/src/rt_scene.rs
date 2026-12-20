@@ -589,6 +589,21 @@ struct RtWaterParams {
     changes: [[[f32; 4]; 2]; 4],
 }
 
+impl RtWaterParams {
+    /// Update just the sea state and report a discontinuity in analytic water coverage.
+    fn update_sea(&mut self, active: bool, shore_ready: bool, sea_level_y: f32, clock_s: f32, wind_rough: f32) -> bool {
+        let [prev_level, prev_on, _, _] = self.sea;
+        let valid_height = sea_level_y.is_finite();
+        let level = if valid_height { sea_level_y } else { prev_level };
+        let on = if active && shore_ready && valid_height { 1.0 } else { 0.0 };
+        self.sea = [level, on, clock_s, wind_rough.clamp(0.04, 0.55)];
+        // A jump beyond the finest probe's clearance invalidates its visibility and radiance.
+        // Ordinary tide motion and height changes while the water is off retain the history.
+        prev_on != on
+            || (on != 0.0 && (level - prev_level).abs() > 0.05 * crate::radiance_cache::CASCADE_SPACING[0])
+    }
+}
+
 /// Retain only active, edited static geometry. A dynamic TLAS refresh or a
 /// camera crossing a residency boundary is not itself a lighting event.
 #[derive(Default)]
@@ -2572,26 +2587,31 @@ impl RtScene {
         let mut st = self.state.lock().unwrap();
         st.water_shore_ready = width > 0 && height > 0 && field_frame[2] > 1.0 && field_frame[3] > 1.0;
         st.water_params.field = field_frame;
-        st.water_params.sea[0] = sea_level_y;
-        st.water_params.sea[1] = if st.water_shore_ready { 1.0 } else { 0.0 };
-        let wp = st.water_params;
+        let ready = st.water_shore_ready;
+        let [_, _, clock_s, wind_rough] = st.water_params.sea;
+        st.water_params.update_sea(true, ready, sea_level_y, clock_s, wind_rough);
+        let params = st.water_params;
         drop(st);
-        self.queue.write_buffer(&self.water_buf, 0, bytemuck::bytes_of(&wp));
+        self.queue.write_buffer(&self.water_buf, 0, bytemuck::bytes_of(&params));
     }
 
-    /// Update per-frame water animation clock (`clock_s`), wave roughness (`wind_rough`, ~0.08..0.45),
-    /// and whether analytic water is active (`active && shore_ready`).
-    pub fn sync_water(&self, active: bool, clock_s: f32, wind_rough: f32) {
+    /// Update the live still sea height, animation clock, roughness, and shore-masked activity.
+    /// Returns true when analytic water changes abruptly enough to invalidate the radiance cache.
+    pub fn sync_water(&self, active: bool, sea_level_y: f32, clock_s: f32, wind_rough: f32) -> bool {
         let mut st = self.state.lock().unwrap();
-        let on = if active && st.water_shore_ready { 1.0 } else { 0.0 };
-        let rough = wind_rough.clamp(0.04, 0.55);
-        let next_sea = [st.water_params.sea[0], on, clock_s, rough];
-        if st.water_params.sea != next_sea {
-            st.water_params.sea = next_sea;
-            let wp = st.water_params;
-            drop(st);
-            self.queue.write_buffer(&self.water_buf, 0, bytemuck::bytes_of(&wp));
+        let previous = st.water_params.sea;
+        let ready = st.water_shore_ready;
+        let cut = st.water_params.update_sea(active, ready, sea_level_y, clock_s, wind_rough);
+        let sea = st.water_params.sea;
+        drop(st);
+        if previous != sea {
+            self.queue.write_buffer(
+                &self.water_buf,
+                std::mem::offset_of!(RtWaterParams, sea) as u64,
+                bytemuck::bytes_of(&sea),
+            );
         }
+        cut
     }
 
     /// Whether a dynamic geometry model has a slot in the traced scene.
@@ -3941,6 +3961,59 @@ pub(crate) fn test_context() -> Option<crate::GpuContext> {
 mod tests {
     use super::*;
     use crate::scene::ObjectKind;
+
+    #[test]
+    fn analytic_water_follows_live_tide_and_only_cuts_on_large_wet_steps() {
+        let mut params = RtWaterParams {
+            field: [12.0, 20.0, 100.0, 200.0],
+            sea: [0.0, 1.0, 10.0, 0.16],
+            lights: [1.0, 1.0, 1024.0, 1.0],
+            changes: [[[8.0, 9.0, 10.0, 0.0], [11.0, 12.0, 13.0, 0.0]]; 4],
+        };
+        let original = params;
+        let clearance = 0.05 * crate::radiance_cache::CASCADE_SPACING[0];
+
+        assert!(!params.update_sea(true, true, clearance, 11.0, 0.2));
+        assert_eq!(params.sea, [clearance, 1.0, 11.0, 0.2]);
+        let small_step = clearance * 1.25;
+        assert!(!params.update_sea(true, true, small_step, 12.0, 0.01));
+        assert_eq!(params.sea, [small_step, 1.0, 12.0, 0.04]);
+
+        let high_tide = clearance * 4.0;
+        assert!(params.update_sea(true, true, high_tide, 13.0, 1.0));
+        assert_eq!(params.sea, [high_tide, 1.0, 13.0, 0.55]);
+        assert!(params.update_sea(true, true, 0.0, 14.0, 0.3));
+        assert!(!params.update_sea(true, true, 0.0, 15.0, 0.3));
+        assert_eq!(params.sea, [0.0, 1.0, 15.0, 0.3]);
+
+        assert_eq!(params.field, original.field);
+        assert_eq!(params.lights, original.lights);
+        assert_eq!(params.changes, original.changes);
+    }
+
+    #[test]
+    fn analytic_water_requires_valid_tide_and_shore_and_cuts_when_toggled() {
+        let mut params = RtWaterParams::default();
+        assert!(!params.update_sea(true, true, f32::NAN, 1.0, 0.2));
+        assert_eq!(params.sea, [0.0, 0.0, 1.0, 0.2]);
+        assert!(!params.update_sea(true, false, 0.4, 2.0, 0.2));
+        assert_eq!(params.sea, [0.4, 0.0, 2.0, 0.2]);
+
+        assert!(params.update_sea(true, true, 0.4, 3.0, 0.2));
+        assert!(params.update_sea(false, true, 0.4, 4.0, 0.2));
+        assert!(!params.update_sea(false, true, 2.0, 5.0, 0.2));
+        assert_eq!(params.sea, [2.0, 0.0, 5.0, 0.2]);
+        assert!(params.update_sea(true, true, 2.0, 6.0, 0.2));
+        assert!(params.update_sea(true, false, 2.0, 7.0, 0.2));
+        assert!(params.update_sea(true, true, 2.0, 8.0, 0.2));
+
+        assert!(params.update_sea(true, true, f32::INFINITY, 9.0, 0.2));
+        assert_eq!(params.sea, [2.0, 0.0, 9.0, 0.2]);
+        assert!(!params.update_sea(true, true, f32::NEG_INFINITY, 10.0, 0.2));
+        assert_eq!(params.sea, [2.0, 0.0, 10.0, 0.2]);
+        assert!(params.update_sea(true, true, 1.0, 11.0, 0.2));
+        assert_eq!(params.sea, [1.0, 1.0, 11.0, 0.2]);
+    }
 
     #[test]
     fn lumen_trace_set_retires_the_last_instance_only_on_rebuild() {

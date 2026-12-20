@@ -4855,7 +4855,11 @@ impl Renderer {
                 scene.set_local_lights_enabled(self.look.options.rt_local_lights);
                 if let Some(w) = self.water.get() {
                     let wind_rough = w.plan().map(|p| (p.state.bay.u10 as f32 / 14.0).clamp(0.12, 1.0)).unwrap_or(0.35);
-                    scene.sync_water(self.water_active(), self.water_clock() as f32, wind_rough);
+                    if scene.sync_water(self.water_active(), w.sea_level_y(), self.water_clock() as f32, wind_rough) {
+                        if let Some(rc) = &self.radiance_cache {
+                            rc.reset();
+                        }
+                    }
                 }
                 if let Some((_, eye, _, _)) = self.look.current_camera() {
                     if let Some(a) = self.agents.get() {
