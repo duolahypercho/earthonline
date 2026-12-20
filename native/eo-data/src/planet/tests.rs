@@ -474,3 +474,27 @@ fn globe_residency_covers_all_faces_and_keeps_depth_separate() {
         }
     }
 }
+
+#[test]
+fn graded_roof_ranges_bound_actual_detail_anchors() {
+    let p = GeoPos::new(52.52076, 13.40519, 0.).unwrap();
+    let frame = LocalFrame::at(GeoPos::new(52.52, 13.4055, 0.).unwrap());
+    let mut stream = Stream::globe(TileStore::new(source(), None)).unwrap();
+    let focus = CellId::at(p, DETAIL_LEVEL).unwrap();
+    assert!(stream.pump(p, focus, 1280).unwrap().settled);
+    let mut count = 0;
+    let mut stitched = false;
+    for (&id, patch) in stream.patches().iter().filter(|(id, _)| id.level() == DETAIL_LEVEL) {
+        stitched |= patch.coarse_edges.iter().any(|&v| v);
+        for uv in [[0.01, 0.06], [0.94, 0.99], [0.5, 0.5], [0.06, 0.01], [0.99, 0.94]] {
+            let survey = id.point(uv);
+            let [lo, hi] = anchor_range_mm(patch.tile.clone(), survey, frame).unwrap();
+            let grade = stream.detail_surface(survey).unwrap().geodetic().unwrap();
+            let anchor = GeoPos::new(survey.lat(), survey.lon(), grade.height()).unwrap();
+            let mm = frame.local(anchor.ecef())[1] * 1000.;
+            assert!(f64::from(lo) <= mm && mm <= f64::from(hi));
+            count += 1;
+        }
+    }
+    assert!(stitched && count > 0);
+}

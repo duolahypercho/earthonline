@@ -389,6 +389,96 @@ fn pcg_region_neighborhood_preserves_source_envelope_uv_glass_and_stock_pin() {
 }
 
 #[test]
+fn pcg_region_neighborhood_exposes_only_windows_above_a_shared_roof() {
+    let _settings = crate::facade_settings();
+    let part = |key, levels: &str, parent| {
+        let mut f = region_feature("apartments");
+        f.key = key;
+        f.parent = Some(("osm/way".into(), parent));
+        f.tags.remove("height");
+        f.tags.remove("roof:height");
+        f.tags.insert("building:part".into(), "yes".into());
+        f.tags.insert("building:levels".into(), levels.into());
+        f.tags.insert("roof:shape".into(), "flat".into());
+        f
+    };
+    let tower = part(41, "13", 100);
+    let mut wing = part(42, "2", 100);
+    // The joint closes the wing ring. Both parts have the same ground datum.
+    wing.outer = vec![[0., 0.], [0., -5.], [24., -5.], [24., 0.]];
+    let plan = |features: &[Footprint], range: Option<[i32; 2]>, measured_wing: bool| {
+        let records: Vec<_> = std::iter::once(&tower)
+            .chain(features)
+            .cloned()
+            .map(|f| pcg::record_with_neighborhood(f, pcg::BERLIN, None, None).unwrap())
+            .collect();
+        let ranges = range.map(|wing_y| {
+            std::iter::once((tower.key, [0, 0]))
+                .chain(features.iter().map(|f| (f.key, wing_y)))
+                .collect()
+        });
+        let measured = [41, 42, 43].into_iter().filter(|&k| measured_wing || k != 42).collect();
+        let world = KitWorld {
+            streets: StreetIndex::build([]),
+            occlusion: pcg::regional_occlusion(&records, ranges.as_ref(), &measured).unwrap(),
+        };
+        pipeline::plan_building(&records[0], &world, 0, 0.).unwrap()
+    };
+    let joined = std::slice::from_ref(&wing);
+    let flat = Some([0, 0]);
+    let exposed = plan(joined, flat, true);
+    let edge = exposed.frame.edges.iter().find(|e| e.start.z == 0. && e.end.z == 0.).unwrap().index;
+    let panes = openings(&exposed.plan, edge);
+    assert_eq!(exposed.plan.envelope.roof_top, 39.);
+    for row in 2..13 {
+        assert!(panes.iter().any(|p| p.1 == row), "missing exposed row {row}");
+    }
+    for (kind, row, [s0, s1, y0, y1]) in &panes {
+        assert!(kind == "punched" && *row >= 2 && *y0 >= 6.3);
+        let crosses = |p: &eo_kit::elevation::Part| {
+            p.edge == Some(edge) && p.s0 < *s1 - 1e-4 && p.s1 > *s0 + 1e-4
+                && p.y0 < *y1 - 1e-4 && p.y1 > *y0 + 1e-4
+        };
+        assert!(exposed.plan.parts.iter().any(|p| p.kind == "glass" && crosses(p)));
+        assert!(!exposed.plan.parts.iter().any(|p| p.kind == "wall" && p.is_box() && crosses(p)));
+    }
+    assert!(!exposed.plan.parts.iter().any(|p| p.edge == Some(edge) && p.kind.starts_with("balcony")));
+
+    // Even when the lowest stitch is flush, +0.56 m at another
+    // stitch leaves just 0.29 m from the upper window to the roof.
+    let raised = openings(&plan(joined, Some([0, 560]), true).plan, edge);
+    assert!(raised.iter().all(|p| p.1 > 2 && p.2[2] >= 6.56 + 0.3));
+    assert!(raised.iter().any(|p| p.1 == 3));
+    assert!(openings(&plan(joined, flat, false).plan, edge).is_empty());
+    assert!(openings(&plan(joined, None, true).plan, edge).is_empty());
+
+    let mut high = wing.clone();
+    high.tags.insert("building:levels".into(), "13".into());
+    let mut unknown = wing.clone();
+    unknown.tags.remove("building:levels");
+    let mut other = wing.clone();
+    other.parent = Some(("osm/way".into(), 101));
+    let mut detached = wing.clone();
+    for p in &mut detached.outer {
+        p[1] -= 0.5;
+    }
+    for blocked in [high, unknown, other, detached] {
+        assert!(openings(&plan(&[blocked], flat, true).plan, edge).is_empty());
+    }
+
+    // A thin, taller part between probes must still shield the whole bay.
+    let (_, _, [a, b, ..]) = panes[0];
+    let x = exposed.frame.edges[edge].basis.at(a + (b - a) * 0.2, 0.).0;
+    let mut cap = part(43, "5", 100);
+    cap.outer = vec![[x, -0.9], [x + 0.02, -0.9], [x + 0.02, -0.5], [x, -0.5]];
+    let capped = plan(&[wing, cap], flat, true);
+    let limited = openings(&capped.plan, edge);
+    let here = |p: &(String, usize, [f64; 4])| p.2[0] == a && p.2[1] == b;
+    assert!(!limited.iter().any(here));
+    assert!(limited.iter().any(|p| !here(p) && p.1 == 2));
+}
+
+#[test]
 fn pcg_region_neighborhood_uses_full_bay_clearance() {
     let f = region_feature("apartments");
     let record = pcg::record_with_neighborhood(f, pcg::BERLIN, None, None).unwrap();

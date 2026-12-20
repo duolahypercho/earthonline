@@ -16,7 +16,7 @@ fn hex(bytes: [u8; 32]) -> String {
 }
 
 pub(super) fn cook(input: &Path, lat: f64, lon: f64, profile: OsmProfile) -> Result<PathBuf> {
-    cook_recipe(input, lat, lon, profile, false, false)
+    cook_recipe(input, lat, lon, profile, false, false, false)
 }
 
 pub(super) fn cook_recipe(
@@ -25,6 +25,7 @@ pub(super) fn cook_recipe(
     lon: f64,
     profile: OsmProfile,
     neighborhood: bool,
+    graded_roofs: bool,
     footways: bool,
 ) -> Result<PathBuf> {
     let path = input.with_extension("region");
@@ -33,16 +34,22 @@ pub(super) fn cook_recipe(
         "OSM source exceeds 16 MiB"
     );
     let hash = sha256_hex(&fs::read(input)?);
-    let source = OsmSource {
+    let mut source = OsmSource {
         lat,
         lon,
         sha256: hash.clone(),
         profile,
         neighborhood,
+        graded_roofs: None,
         footways,
     };
     let frame = source.frame()?;
-    let catalog = osm::Catalog::open(&path, &source)?;
+    let mut catalog = osm::Catalog::open(&path, &source)?;
+    if graded_roofs {
+        ensure!(neighborhood, "graded-roofs requires neighborhood");
+        source.graded_roofs = Some(catalog.grade_ranges(frame)?);
+        catalog = osm::Catalog::open(&path, &source)?;
+    }
     let mut rows = vec![];
     let mut indices = 0;
     for key in catalog.keys() {
@@ -109,7 +116,7 @@ fn planet_package_footways_are_opt_in_and_pinned() -> Result<()> {
         let bytes = serde_json::to_vec(&map)?;
         let source_hash = sha256_hex(&bytes);
         fs::write(&input, &bytes)?;
-        let path = cook_recipe(&input, -35.278, 149.1186, OsmProfile::Canberra, false, true)?;
+        let path = cook_recipe(&input, -35.278, 149.1186, OsmProfile::Canberra, false, false, true)?;
         let root = eo_data::DataPaths::discover()?.repo_root;
         let package = Package::open(&root, &path)?;
         let source = package.osm.as_ref().unwrap();

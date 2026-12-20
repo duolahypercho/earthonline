@@ -207,6 +207,16 @@ fn part_of(part: &Ring, outline: &Footprint) -> bool {
 /// Pass a complete, bounded region including relation members. Clip by object
 /// ownership only after assembly. Never close a missing edge across a tile.
 pub fn read(bytes: &[u8], project: impl Fn(f64, f64) -> [f64; 2]) -> Result<Vec<Footprint>> {
+    read_with_parts(bytes, project, |_| {})
+}
+
+/// Observe the part before merging outline tags. The outline's height or
+/// storey count cannot establish a shorter wing's own roof clearance.
+pub fn read_with_parts(
+    bytes: &[u8],
+    project: impl Fn(f64, f64) -> [f64; 2],
+    mut inspect: impl FnMut(&Footprint),
+) -> Result<Vec<Footprint>> {
     let extract: Extract = serde_json::from_slice(bytes)?;
     let point = |lat: f64, lon: f64| -> Result<_> {
         ensure!(
@@ -334,6 +344,7 @@ pub fn read(bytes: &[u8], project: impl Fn(f64, f64) -> [f64; 2]) -> Result<Vec<
             .filter(|(_, b)| !tagged(&b.tags, "building:part") && part_of(&out[i].outer, b))
             .min_by(|(_, a), (_, b)| area(&a.outer).total_cmp(&area(&b.outer)));
         if let Some((j, b)) = parent {
+            inspect(&out[i]);
             let id = (b.source.clone(), b.key);
             let mut tags = b.tags.clone();
             if out[i].tags.contains_key("building:levels") {

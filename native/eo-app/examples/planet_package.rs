@@ -22,20 +22,23 @@ fn main() -> Result<()> {
     ))
     .context("unknown OSM profile")?;
     let mut neighborhood = false;
+    let mut graded_roofs = false;
     let mut footways = false;
     for detail in args {
         match detail.as_str() {
             "neighborhood" if !neighborhood => neighborhood = true,
+            "graded-roofs" if !graded_roofs => graded_roofs = true,
             "footways" if !footways => footways = true,
             _ => anyhow::bail!("unknown or repeated regional recipe: {detail}"),
         }
     }
     ensure!(
         input.extension().is_some_and(|s| s == "json"),
-        "expected map.json latitude longitude [berlin|canberra] [neighborhood] [footways]"
+        "expected map.json latitude longitude [berlin|canberra] [neighborhood [graded-roofs]] [footways]"
     );
+    ensure!(!graded_roofs || neighborhood, "graded-roofs requires neighborhood");
     if neighborhood || footways {
-        package::cook_recipe(&input, lat, lon, profile, neighborhood, footways)?;
+        package::cook_recipe(&input, lat, lon, profile, neighborhood, graded_roofs, footways)?;
     } else {
         package::cook(&input, lat, lon, profile)?;
     }

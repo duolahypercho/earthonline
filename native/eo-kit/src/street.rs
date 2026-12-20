@@ -217,6 +217,9 @@ pub struct Shape {
 #[derive(Default)]
 pub struct OcclusionIndex {
     pub shapes: Vec<Shape>,
+    /// Record id to common outline and survey-frame Y range (mm).
+    /// Empty for ordinary city and legacy cooks.
+    pub(crate) part_groups: HashMap<u32, (u32, [i32; 2])>,
     pub cells: HashMap<(i64, i64), Vec<u32>>,
 }
 
@@ -271,6 +274,15 @@ impl OcclusionIndex {
     /// Reject any footprint whose bounds in the edge's own basis enter the
     /// strip, including a thin neighbour between the usual party-wall probes.
     pub(crate) fn strip_clear(&self, edge: &Edge, s0: f64, s1: f64, depth: f64, self_id: u32) -> bool {
+        self.strip_top(edge, s0, s1, depth, self_id).is_none()
+    }
+
+    /// Only a mapped joint between parts of one building can expose upper
+    /// rows. Detached neighbours, unmeasured tops and unrelated buildings
+    /// block the entire strip. Include every overlapping part in the maximum.
+    pub(crate) fn strip_top(&self, edge: &Edge, s0: f64, s1: f64, depth: f64, self_id: u32) -> Option<f64> {
+        let owner = self.part_groups.get(&self_id);
+        let mut top: Option<f64> = None;
         let corners = [(s0, 0.0), (s1, 0.0), (s1, depth), (s0, depth)].map(|(s, w)| edge.basis.at(s, w));
         let min_x = corners.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
         let max_x = corners.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
@@ -297,12 +309,30 @@ impl OcclusionIndex {
                         far = far.max(w);
                     }
                     if lo <= s1 && hi >= s0 && near <= depth && far >= 0.0 {
-                        return false;
+                        let Some((&(group, [base, _]), &(other, [_, high]))) =
+                            owner.zip(self.part_groups.get(&shape.id))
+                        else {
+                            return Some(f64::INFINITY);
+                        };
+                        // Every blocker must independently share this segment.
+                        // Test both windings and the closing segment.
+                        let ring = &shape.polygon;
+                        let joint = ring.iter().zip(ring.iter().cycle().skip(1)).any(|(&a, &b)| {
+                            (a == edge.start && b == edge.end) || (a == edge.end && b == edge.start)
+                        });
+                        if group != other || !joint {
+                            return Some(f64::INFINITY);
+                        }
+                        // Highest possible roof relative to the lowest possible
+                        // owner anchor. The resolver enforces these intervals.
+                        let h = shape.height.unwrap_or(f64::INFINITY)
+                            + (f64::from(high) - f64::from(base)) * 0.001;
+                        top = Some(top.unwrap_or(h).max(h));
                     }
                 }
             }
         }
-        true
+        top
     }
 
     fn cell(&self, x: f64, z: f64) -> Option<&Vec<u32>> {

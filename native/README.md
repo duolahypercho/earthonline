@@ -370,6 +370,13 @@ The [regional cook](eo-app/examples/planet_package.rs) also accepts a
 bounded OSM API JSON map. Select `berlin` (default) or `canberra` after
 the coordinates. Append `neighborhood` after that name to cook the
 additional facade detail into a distinct, revision-checked package.
+For mapped building parts, append `graded-roofs` after `neighborhood`
+to allow upper windows above a lower wing. Each obstructing part must
+have its own recorded height or level count, share the outline and match
+the exact wall segment. The cook records the range of terrain elevations
+possible at each anchor. A placement outside that range requires a fresh
+cook. Omit `graded-roofs` to restore full-height blocking. Rebuild both
+packages from their attributed extracts after a kit producer change.
 Append `footways` to keep path, cycleway and footway surveys from the
 same pinned source. Use `--planet-footways --planet-surface-detail`
 to show measured, on-grade widths in the active building package. Only

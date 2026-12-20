@@ -64,6 +64,9 @@ pub struct OsmSource {
     /// Optional producer recipe. Never infer this from the active game.
     #[serde(default, skip_serializing_if = "is_false")]
     pub neighborhood: bool,
+    /// Offline survey-frame Y limits of the actual terrain anchors (mm).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graded_roofs: Option<BTreeMap<u64, [i32; 2]>>,
     /// Retain mapped linear footways from the same pinned OSM extract.
     #[serde(default, skip_serializing_if = "is_false")]
     pub footways: bool,
@@ -74,6 +77,16 @@ fn is_false(value: &bool) -> bool {
 }
 
 impl OsmSource {
+    fn check_anchor(&self, key: u64, anchor: GeoPos) -> Result<()> {
+        if let Some(bounds) = &self.graded_roofs {
+            let &[lo, hi] = bounds.get(&key).context("missing grade pin")?;
+            let y = self.frame()?.local(anchor.ecef())[1] * 1000.;
+            ensure!(f64::from(lo) <= y && y <= f64::from(hi),
+                "site {key} outside graded roof interval, recook the region");
+        }
+        Ok(())
+    }
+
     pub fn frame(&self) -> Result<LocalFrame> {
         Ok(LocalFrame::at(
             GeoPos::new(self.lat, self.lon, 0.).context("OSM origin")?,
@@ -165,6 +178,11 @@ impl Package {
                 "unsupported OSM package"
             );
             digest(&meta.sha256)?;
+            if let Some(bounds) = &meta.graded_roofs {
+                ensure!(meta.neighborhood && bounds.len() == manifest.placements.len()
+                    && manifest.placements.iter().all(|r| bounds.get(&r.key).is_some_and(|[l,h]| l <= h)),
+                    "invalid graded roof package");
+            }
         }
         let registry = load_blender_buildings(root)?;
         let source: Arc<str> = manifest.source.into();
@@ -312,6 +330,11 @@ impl Package {
                 .context("missing grade")?;
             let anchor = GeoPos::new(p.lat(), p.lon(), grade.height() + p.height())
                 .context("site height")?;
+            // Recheck even for retained models. A different terrain layer or
+            // stitch can change this placement without changing the model.
+            if let Some(meta) = &self.osm {
+                meta.check_anchor(site.id.key, anchor)?;
+            }
             let revision = site.revision;
             let (model, collision) = match previous.iter().chain(&out).find(|e| {
                 e.placement.resource.revision == revision
@@ -385,4 +408,19 @@ impl Package {
 /// material names, colours, positions, normals and indices.
 pub fn generated_revision(model: &CookedModel) -> [u8; 32] {
     Sha256::digest(cache::encode(model)).into()
+}
+
+#[test]
+fn graded_roof_guard_uses_survey_y_and_rejects_stale_terrain() {
+    let mut source: OsmSource = serde_json::from_value(serde_json::json!({
+        "lat":52.52, "lon":13.4055, "sha256":"", "profile":"berlin", "neighborhood":true,
+        "graded_roofs":{"8":[29998, 30002]}
+    })).unwrap();
+    let at = |h| GeoPos::new(source.lat, source.lon, h).unwrap();
+    let moved = at(30.56);
+    assert!(source.check_anchor(8, at(30.)).is_ok());
+    assert!(source.check_anchor(8, moved).is_err());
+    assert!(source.check_anchor(9, at(30.)).is_err());
+    source.graded_roofs = None;
+    assert!(source.check_anchor(8, moved).is_ok());
 }

@@ -302,7 +302,33 @@ impl NearSurface {
 
 fn sample_surface(patches: &BTreeMap<CellId, Patch>, p: GeoPos) -> Option<Ecef> {
     let (id, uv) = CellId::locate(p, DETAIL_LEVEL)?;
-    let patch = patches.get(&id)?;
+    Some(detail_triangle(patches.get(&id)?, uv))
+}
+
+/// Bounds for the final anchor in the survey frame, including every
+/// possible detail edge stitch. Used only by the offline package writer.
+pub fn anchor_range_mm(tile: Arc<Tile>, p: GeoPos, frame: LocalFrame) -> Option<[i32; 2]> {
+    let (id, uv) = CellId::locate(p, DETAIL_LEVEL)?;
+    if tile.id != id || p.height() != 0. {
+        return None;
+    }
+    let mut range = [i32::MAX, i32::MIN];
+    for mask in 0..16 {
+        let patch = Patch {
+            tile: tile.clone(),
+            coarse_edges: std::array::from_fn(|i| mask & (1 << i) != 0),
+        };
+        let grade = detail_triangle(&patch, uv).geodetic()?;
+        let anchor = GeoPos::new(p.lat(), p.lon(), grade.height())?;
+        let mm = frame.local(anchor.ecef())[1] * 1000.;
+        // Round outwards and allow for the JSON coordinate round trip.
+        range[0] = range[0].min((mm.floor() as i32).checked_sub(1)?);
+        range[1] = range[1].max((mm.ceil() as i32).checked_add(1)?);
+    }
+    Some(range)
+}
+
+fn detail_triangle(patch: &Patch, uv: [f64; 2]) -> Ecef {
     let [(x, s), (y, t)] = uv.map(|v| {
         let r = v * INTERVALS as f64;
         let i = (r as usize).min(INTERVALS - 1);
@@ -316,7 +342,7 @@ fn sample_surface(patches: &BTreeMap<CellId, Patch>, p: GeoPos) -> Option<Ecef> 
     let a = patch.point(i, j);
     let b = patch.point(x + (i == x) as usize, j);
     let c = patch.point(i, y + (j == y) as usize);
-    Some(Ecef([0, 1, 2].map(|k| {
+    Ecef([0, 1, 2].map(|k| {
         a.0[k] + s * (b.0[k] - a.0[k]) + t * (c.0[k] - a.0[k])
-    })))
+    }))
 }

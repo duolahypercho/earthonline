@@ -201,6 +201,40 @@ pub fn record_with_neighborhood(
     Ok(rec)
 }
 
+/// Keep the source outline identity alongside the package-local record ids.
+/// A regional prior alone cannot establish the height of a shared wall.
+pub fn regional_occlusion(
+    records: &[LoadedRecord],
+    ranges: Option<&std::collections::BTreeMap<u64, [i32; 2]>>,
+    measured: &std::collections::HashSet<u64>,
+) -> Result<crate::street::OcclusionIndex, &'static str> {
+    let mut index = crate::street::OcclusionIndex::build(
+        records.iter().enumerate().map(|(i, r)| (i as u32, r.polygon.clone(), r.height)),
+    );
+    let Some(ranges) = ranges else { return Ok(index) };
+    if ranges.len() != records.len() {
+        return Err("graded roof coverage mismatch");
+    }
+    let mut groups = std::collections::HashMap::new();
+    for (i, record) in records.iter().enumerate() {
+        let site = record.pcg.as_deref().ok_or("missing regional site")?;
+        let key = site.feature.key;
+        let &range = ranges.get(&key).ok_or("missing graded roof range")?;
+        if !site.neighborhood || site.sf || range[0] > range[1] {
+            return Err("invalid graded roof recipe");
+        }
+        if measured.contains(&key)
+            && matches!(site.height_source, "osm-height" | "inferred-levels")
+            && let Some(parent) = &site.feature.parent
+        {
+            let id = i as u32;
+            let group = *groups.entry(parent).or_insert(id);
+            index.part_groups.insert(id, (group, range));
+        }
+    }
+    Ok(index)
+}
+
 impl Site {
     pub(crate) fn classify(&self, rec: &LoadedRecord, mut input: ClassifyInput) -> Classified {
         let f = &self.feature;
@@ -314,6 +348,7 @@ impl Site {
             spec["materials"]["trim"] = json!(d.trim);
             spec["materials"]["metal"] = json!("painted-steel-mid");
         }
+        const SILL_HEIGHT: f64 = 0.08;
         let bay = detail.as_ref().map_or(p.bay, |d| d.bay);
         let pair_scale = detail.as_ref().map_or(1.45, |d| d.pair_scale);
         let facade_rule = detail.as_ref().map_or(p.facade_rule, |d| d.rule);
@@ -393,26 +428,37 @@ impl Site {
                 } else {
                     "punched"
                 };
-                let cover = [0.05, 0.5, 0.95]
-                    .into_iter()
-                    .filter_map(|t| {
-                        let (x, z) = edge
-                            .basis
-                            .at(start + span.start + t * (span.end - span.start), 0.1);
-                        neighbours.cover_top(x, z, self_id)
-                    })
-                    .reduce(f64::max);
-                // A new package's openings require actual separation across
-                // the whole bay, including neighbours between point probes.
                 let (s0, s1) = (start + span.start, start + span.end);
-                let blocked = detail.is_some() && (!frame.strip_clear(edge, s0, s1, 2.0)
-                    || !neighbours.strip_clear(edge, s0, s1, 2.0, self_id));
+                let cover = if detail.is_some() {
+                    if frame.strip_clear(edge, s0, s1, 2.0) {
+                        neighbours.strip_top(edge, s0, s1, 2.0, self_id)
+                    } else {
+                        Some(f64::INFINITY)
+                    }
+                } else {
+                    [0.05, 0.5, 0.95]
+                        .into_iter()
+                        .filter_map(|t| {
+                            let (x, z) = edge
+                                .basis
+                                .at(start + span.start + t * (span.end - span.start), 0.1);
+                            neighbours.cover_top(x, z, self_id)
+                        })
+                        .reduce(f64::max)
+                };
                 let rows: Vec<_> = floors
                     .spans
                     .iter()
                     .enumerate()
                     .map(|(i, floor)| {
-                        if blocked || cover.is_some_and(|h| self.bottom + floor.start < h + 0.3) {
+                        // A window can clear a lower roof even when the floor
+                        // itself is level with it. Keep entrances and fittings off
+                        // the joint, and leave legacy floor-based clearance intact.
+                        let blocked = cover.is_some_and(|h| match &detail {
+                            Some(d) => i == 0 || self.bottom + floor.start + d.sill - SILL_HEIGHT < h + 0.3,
+                            None => self.bottom + floor.start < h + 0.3,
+                        });
+                        if blocked {
                             "blind"
                         } else if i == 0 {
                             lower
@@ -427,12 +473,11 @@ impl Site {
                     bay["openingWidth"] = json!((span.end-span.start)*ratio);
                 }
                 bays.push(bay);
-                if self.sf && front && span.symbol == "Shop" && cover.is_none() && !blocked {
+                if self.sf && front && span.symbol == "Shop" && cover.is_none() {
                     shopfronts.push(index);
                 }
                 if !edge.party
                     && cover.is_none()
-                    && !blocked
                     && edge.convex_start
                     && edge.convex_end
                     && edge.allowance >= 0.8
@@ -450,7 +495,7 @@ impl Site {
             });
             if let Some(d) = &detail {
                 elevation["windowSpec"] = json!({"sillHeight":d.sill,"headClear":0.45,"frameWidth":0.065,"frameDepth":0.095,"mullions":d.divisions,"transoms":0});
-                elevation["sill"] = json!({"height":0.08,"projection":0.06,"overhang":0.06,"profile":"sloped","slot":"trim"});
+                elevation["sill"] = json!({"height":SILL_HEIGHT,"projection":0.06,"overhang":0.06,"profile":"sloped","slot":"trim"});
                 elevation["reveal"] = json!(d.reveal);
             }
             if front || edge.street_return {
@@ -487,6 +532,9 @@ impl Site {
             "roofSource":roof.source,"form":format!("{:?}",roof.form)}));
         if let Some(d) = &detail {
             plan.extra["pcg"]["neighborhoodFamily"] = json!(d.family);
+        }
+        if let Some((_, range)) = neighbours.part_groups.get(&self_id) {
+            plan.extra["pcg"]["anchorRangeMm"] = json!(range);
         }
         if self.levels.is_some_and(|n| n != count) {
             plan.warnings

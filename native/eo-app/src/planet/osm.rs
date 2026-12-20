@@ -11,9 +11,9 @@ use eo_kit::{
     city::KitCity,
     pcg,
     pipeline::KitWorld,
-    street::{OcclusionIndex, StreetIndex},
+    street::StreetIndex,
 };
-use std::{collections::HashSet, fs::File, io::Read, path::Path};
+use std::{collections::{BTreeMap, HashSet}, fs::File, io::Read, path::Path};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FootwayKind {
@@ -60,6 +60,14 @@ pub(super) fn source_file(path: &Path) -> Result<File> {
     Ok(file)
 }
 
+fn explicit_part_height(part: &osm_buildings::Footprint) -> bool {
+    if part.tags.contains_key("height") {
+        part.metres("height").is_some_and(|h| h > 0.)
+    } else {
+        part.tag("building:levels").parse::<usize>().is_ok_and(|n| (1..=512).contains(&n))
+    }
+}
+
 impl Catalog {
     pub(super) fn open(path: &Path, meta: &OsmSource) -> Result<Self> {
         let mut bytes = Vec::new();
@@ -85,7 +93,8 @@ impl Catalog {
                 ..pcg::SAN_FRANCISCO
             },
         };
-        let features = osm_buildings::read(&bytes, |lat, lon| {
+        let mut measured = HashSet::new();
+        let features = osm_buildings::read_with_parts(&bytes, |lat, lon| {
             let Some(p) = GeoPos::new(lat, lon, 0.) else {
                 return [f64::NAN; 2];
             };
@@ -96,6 +105,10 @@ impl Catalog {
                 return [f64::NAN; 2];
             }
             [x, z]
+        }, |part| {
+            if part.source == "osm/way" && explicit_part_height(part) {
+                measured.insert(part.key);
+            }
         })?;
         ensure!(
             (1..=256).contains(&features.len()),
@@ -130,12 +143,8 @@ impl Catalog {
         }
         let world = KitWorld {
             streets: StreetIndex::build([]),
-            occlusion: OcclusionIndex::build(
-                records
-                    .iter()
-                    .enumerate()
-                    .map(|(i, r)| (i as u32, r.polygon.clone(), r.height)),
-            ),
+            occlusion: pcg::regional_occlusion(&records, meta.graded_roofs.as_ref(), &measured)
+                .map_err(anyhow::Error::msg)?,
         };
         Ok(Self {
             city: KitCity {
@@ -148,6 +157,33 @@ impl Catalog {
             elevated,
             footways,
         })
+    }
+
+    /// Offline only. The centroid and tangent projection are the same
+    /// ones used for the manifest position in package::cook_recipe.
+    pub(super) fn grade_ranges(
+        &self,
+        frame: eo_data::planet::LocalFrame,
+    ) -> Result<BTreeMap<u64, [i32; 2]>> {
+        use eo_data::planet::{CellId, DETAIL_LEVEL, TileStore, anchor_range_mm};
+        use eo_kit::frame::footprint_frame;
+        let terrain = eo_farshore::planet::terrain(&eo_data::DataPaths::discover()?, None)?;
+        let mut store = TileStore::new(terrain, None);
+        let mut tiles = BTreeMap::new();
+        let mut ranges = BTreeMap::new();
+        for r in &self.city.records {
+            let c = footprint_frame(&r.polygon, 0, &Default::default())
+                .context("bad graded roof outline")?.centroid;
+            let pos = frame.world([c.x, 0., c.z]).geodetic().context("bad site")?;
+            let p = GeoPos::new(pos.lat(), pos.lon(), 0.).context("bad grade site")?;
+            let id = CellId::at(p, DETAIL_LEVEL).context("grade tile")?;
+            if let std::collections::btree_map::Entry::Vacant(slot) = tiles.entry(id) {
+                slot.insert(store.load(id)?);
+            }
+            let range = anchor_range_mm(tiles[&id].clone(), p, frame).context("grade sample")?;
+            ranges.insert(r.key.parse()?, range);
+        }
+        Ok(ranges)
     }
 
     pub(super) fn footways(&self) -> &[Footway] {
@@ -180,4 +216,25 @@ impl Catalog {
         let g = pcg::cook_package(r, &self.city.world, i as u32).map_err(anyhow::Error::msg)?;
         self.models.adapt(&g)
     }
+}
+
+#[test]
+fn graded_roof_eligibility_precedes_osm_outline_inheritance() {
+    let data = br#"{"elements":[
+      {"type":"way","id":1,"tags":{"building":"apartments","building:levels":"13"},
+       "geometry":[{"lat":0,"lon":0},{"lat":0,"lon":4},{"lat":4,"lon":4},{"lat":4,"lon":0},{"lat":0,"lon":0}]},
+      {"type":"way","id":2,"tags":{"building:part":"yes"},
+       "geometry":[{"lat":0,"lon":0},{"lat":0,"lon":2},{"lat":4,"lon":2},{"lat":4,"lon":0},{"lat":0,"lon":0}]},
+      {"type":"way","id":3,"tags":{"building:part":"yes","building:levels":"2"},
+       "geometry":[{"lat":0,"lon":2},{"lat":0,"lon":4},{"lat":4,"lon":4},{"lat":4,"lon":2},{"lat":0,"lon":2}]}
+    ]}"#;
+    let mut measured = vec![];
+    let parts = osm_buildings::read_with_parts(data, |lat, lon| [lon, lat], |part| {
+        if explicit_part_height(part) {
+            measured.push(part.key);
+        }
+    }).unwrap();
+    assert_eq!(measured, vec![3]);
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0].tag("building:levels"), "13");
 }
