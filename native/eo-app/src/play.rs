@@ -5935,6 +5935,9 @@ mod window {
                 let following = !photo_on && !fly_on && !self.ride.active && boarding.is_none() && transfer.is_none()
                     && g.agents.lib.is_some() && !self.player.is_swimming(&self.cw);
                 self.walking_lens.apply_focus(&g.renderer, &self.player, &view, following);
+                if self.planet.as_mut().is_some_and(|p| p.take_camera_cut()) {
+                    g.renderer.invalidate_planet_history();
+                }
                 let remote = self.fly.as_ref().filter(|fl| fl.on)
                     .and_then(|fl| self.planet.as_ref()?.view(fl, aspect as f32));
                 if let Some((eye, scene, space)) = remote {
