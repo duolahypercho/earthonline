@@ -607,6 +607,10 @@ impl Gpu {
         serde_json::json!({
             "sources":layout.sources, "scans":scans,
             "detail_fallback_sources":s.neutral_detail,
+            "logical_layers":s.slice as usize + layout.sets(), "atlas_base":s.slice,
+            "physical_layers":s.slice as usize + layout.slices,
+            "all_scans_pageable":s.reader.is_some() && s.tail.is_empty() && s.pageable.iter().all(|&v| v)
+                && !s.fallback.iter().any(|&v| v) && m.coarse as usize == layout.locked(),
             "fallback_sources":layout.sources.iter().enumerate().filter_map(|(i, name)| s.fallback[i].then_some(*name)).collect::<Vec<_>>(), "atlas_slices":layout.slices, "generation":s.cache.generation, "frames":m.frames, "views_read":s.cache.epoch,
             "samples":m.samples, "hits":m.hits, "misses":m.misses,"pressure":m.pressure,
             "physical_bytes":3*crate::cc0::array_bytes(vt::SIDE as u32,layout.slices),"table_and_feedback_bytes":layout.overhead(),

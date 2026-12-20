@@ -177,6 +177,9 @@ pub struct Cc0Stats {
     pub cooked: usize,
     pub neutral_scans: Vec<&'static str>,
     pub neutral_detail: Vec<&'static str>,
+    pub pinned_only_scans: Vec<&'static str>,
+    pub unregistered_uv4k: Vec<String>,
+    pub unqueued_uv4k_layers: usize,
     pub longest_set_ms: f64,
     pub first_set_at_ms: Option<f64>,
     pub all_received_at_ms: Option<f64>,
@@ -205,7 +208,12 @@ impl Cc0Stats {
         match item {
             Payload::Virtual(id, pack) if pack.fallback => self.neutral_scans.push(id),
             Payload::NeutralDetail(id, _) => self.neutral_detail.push(id),
-            Payload::Virtual(_, pack) => return self.loaded(pack.cached),
+            Payload::Virtual(id, pack) => {
+                if !pack.pageable() {
+                    self.pinned_only_scans.push(id);
+                }
+                return self.loaded(pack.cached);
+            }
             Payload::Full(set) => return self.loaded(set.from_cache),
         }
         "neutral"
@@ -415,11 +423,14 @@ impl Cc0Runtime {
             }
         }
         let mut glb_groups: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-        let mut total = items.len();
+        let base_payloads = items.len();
+        let mut total = base_payloads;
+        let mut unregistered_uv4k = Vec::new();
         let mut seen_keys = HashSet::new();
         for spec in uv4k_specs {
             if !seen_keys.insert(spec.material_key().to_owned()) { continue; }
             let Some(layer) = rc::uv4k_layer_of(spec.material_key()) else {
+                unregistered_uv4k.push(spec.material_key().to_owned());
                 continue;
             };
             match spec {
@@ -617,6 +628,9 @@ impl Cc0Runtime {
             started,
             stats: Cc0Stats {
                 sets: total,
+                unqueued_uv4k_layers: (rc::material_layers() - rc::uv4k_base_layer())
+                    .saturating_sub(total - base_payloads),
+                unregistered_uv4k,
                 stream_on,
                 stream_pool_slots: rc::stream_pool_slots(),
                 stream_monolithic_bytes: monolithic_bytes,
@@ -783,7 +797,11 @@ impl Cc0Runtime {
             "process_start_to_on_ms": s.ready_at_ms, "failed": s.failed, "gpu_block_bytes": s.gpu_block_bytes,
             "materials_mapped": s.materials_mapped, "coverage": s.coverage, "on": self.finished,
             "neutral_scans":s.neutral_scans, "neutral_detail":s.neutral_detail,
-            "all_sources_loaded":self.finished && s.neutral_scans.is_empty() && s.neutral_detail.is_empty() && s.failed.is_empty(),
+            "pinned_only_scans": s.pinned_only_scans, "unregistered_uv4k": s.unregistered_uv4k,
+            "unqueued_uv4k_layers": s.unqueued_uv4k_layers,
+            "all_sources_loaded": self.finished && s.neutral_scans.is_empty() && s.neutral_detail.is_empty()
+                && s.pinned_only_scans.is_empty() && s.unregistered_uv4k.is_empty()
+                && s.unqueued_uv4k_layers == 0 && s.failed.is_empty(),
             "texture_stream": s.stream_on, "stream_pool_slots": s.stream_pool_slots,
             "stream_resident_4k": s.stream_resident_4k, "stream_monolithic_bytes": s.stream_monolithic_bytes,
         })
