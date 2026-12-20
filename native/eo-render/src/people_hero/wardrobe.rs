@@ -119,6 +119,7 @@ mod tests {
     #[test]
     fn people_wardrobe_composes_with_optics_fur_and_selection_ids() {
         use super::super::{HeroPeopleFeatures, hero_shader_sources};
+        use wgpu::naga;
         for on in [false, true] {
             for debug in [false, true] {
                 let src = hero_shader_sources(HeroPeopleFeatures { people_wardrobe: on, ..HeroPeopleFeatures::ALL }, debug);
