@@ -274,14 +274,6 @@ fn digest(value: &str) -> asset::Key {
     key
 }
 
-#[derive(serde::Deserialize, serde::Serialize)]
-struct CityReceipt {
-    scan: String,
-    key: String,
-    index_sha256: String,
-    checked_pages: usize,
-}
-
 fn index_pin(path: &std::path::Path) -> asset::Key {
     use std::io::{Read, Seek, SeekFrom};
     let mut file = std::fs::File::open(path).unwrap();
@@ -343,12 +335,14 @@ fn compare_pages(pack: &asset::Pack, cooked: &ac::CookedSet) {
 }
 
 fn current_city_pack(cache: &std::path::Path, root: &std::path::Path, def: &ac::SetDef) -> asset::Pack {
-    let receipt: CityReceipt = serde_json::from_slice(&std::fs::read(receipt_path(cache, def.id)).unwrap()).unwrap();
-    assert_eq!(receipt.scan, def.id);
-    assert_eq!(receipt.checked_pages, asset::PAGES);
-    let path = cache.join("cc0/vt").join(format!("{}.eovt", receipt.key));
+    let receipt: serde_json::Value = serde_json::from_slice(&std::fs::read(receipt_path(cache, def.id)).unwrap()).unwrap();
+    assert_eq!(receipt["scan"], def.id);
+    assert_eq!(receipt["checked_pages"], asset::PAGES);
+    let key = receipt["key"].as_str().expect("pack key");
+    let pin = receipt["index_sha256"].as_str().expect("index digest");
+    let path = cache.join("cc0/vt").join(format!("{key}.eovt"));
     // First require the exact private receipt and complete pinned chain.
-    let pinned = asset::Pack::open_verified(&path, digest(&receipt.key), digest(&receipt.index_sha256)).unwrap();
+    let pinned = asset::Pack::open_verified(&path, digest(key), digest(pin)).unwrap();
     // The regular loader computes the *compiled* cook key. A stale receipt
     // can never count as an exact warm hit, even if the old pack opens.
     let current = asset::load_scan(root, def, Some(cache), false).unwrap();
@@ -399,9 +393,9 @@ fn prepare_city_verified_packs() {
         let cooked = ac::load_cached(&root, &def, Some(&cache)).unwrap();
         compare_pages(&verified, &cooked);
         verify_missing_source(&cache, &def, &verified);
-        let receipt = CityReceipt {
-            scan: def.id.to_owned(), key, index_sha256: hex(&pin), checked_pages: asset::PAGES,
-        };
+        let receipt = serde_json::json!({
+            "scan": def.id, "key": key, "index_sha256": hex(&pin), "checked_pages": asset::PAGES,
+        });
         let dest = receipt_path(&cache, def.id);
         let staging = dest.with_extension("tmp");
         std::fs::write(&staging, serde_json::to_vec_pretty(&receipt).unwrap()).unwrap();
@@ -409,7 +403,7 @@ fn prepare_city_verified_packs() {
         let warm = current_city_pack(&cache, &root, &def);
         assert_eq!(warm.key, first.key);
         eprintln!("VT city verified {} key={} index={} pages={} first_cached={}",
-            def.id, receipt.key, receipt.index_sha256, receipt.checked_pages, first.cached);
+            def.id, key, hex(&pin), asset::PAGES, first.cached);
     }
     ac::set_rough_mips(previous);
 }
