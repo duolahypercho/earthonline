@@ -868,6 +868,9 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
         let mut val = || it.next().cloned().ok_or_else(|| anyhow!("{s} needs a value"));
         match s.as_str() {
             "--play" | "--play-look" | "--no-play-look" | "--ui" | "--no-settings-apply" => {}
+            // Hosted stills use the same pack and feed controls as --shots.
+            // Neither switch changes the live simulation or the play clock.
+            "--sync-capture" | "--no-sync-capture" | "--capture-lock" | "--no-capture-lock" => {}
             "--switch-report" => {} // main.rs prints the `switch report:` line (switch_census.rs)
             "--vehicle" => o.vehicle.model = match val()?.as_str() {
                 "local-coupe" => VehicleModel::LocalCoupe,
@@ -6940,6 +6943,19 @@ mod house_tests {
     #[test]
     fn photo_terrace_keeps_the_door_bed_and_stairs_reachable() {
         check_beaver_walk(true, true, true, true, false);
+    }
+
+    #[test]
+    fn play_allows_hosted_shot_controls_without_entering_bench_mode() {
+        for switches in [
+            ["--sync-capture", "--capture-lock"],
+            ["--no-sync-capture", "--no-capture-lock"],
+        ] {
+            let input = ["--play", switches[0], switches[1]].map(str::to_owned);
+            let (_, opts, _) = parse_full(&input).unwrap();
+            assert!(!opts.bench);
+            assert!(opts.render);
+        }
     }
 
     /// `--play` accepts the underwater light-and-effects switches (eo-render reads them).

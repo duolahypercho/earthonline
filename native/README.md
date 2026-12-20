@@ -4018,6 +4018,11 @@ With the same variable set, `--shots` records `rendering_at_shot_end` beside
 each capture. Check attached passes and actor uploads there, then inspect
 the image for visibility. A still capture cannot verify frame time.
 
+A live host can also take `--sync-capture --capture-lock` at startup.
+These controls apply to its still jobs. They wait for the simulation and
+feed at each step and empty the pack arenas before settling a pose. The
+live player keeps the usual simulation clock between jobs.
+
 For High 1920×1080 Metal stills at 1× with occlusion and the city class
 pipelines, set `EO_LAB_CITY_PROBE=coverage`, `EO_LAB_CITY_PROBE_COPY=1` and
 `EO_LAB_CITY_PROBE_SHADED=1` at launch. The early opaque pass writes an
