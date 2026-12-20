@@ -664,6 +664,15 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
         }
         copy_ids(&mut enc, 2 * plane);
         enc.copy_buffer_to_buffer(&camera, 0, &staging, 3 * plane, camera.size());
+        // The first bank has one visible pixel per triangle. Read its real
+        // shading counters on the existing image readback completion.
+        let first = (serial.get() == 1).then_some(crate::cluster_draw::PresentedFrame {
+            frame: serial.get(),
+            revision: Some((0xab, 1)),
+        });
+        if first.is_some() {
+            pass.feedback_for(&mut enc, first, true);
+        }
         q.submit([enc.finish()]);
         let words: Vec<u32> =
             bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &staging).unwrap());
@@ -792,6 +801,17 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
                 );
                 assert_eq!(cmd[4], id);
             }
+        }
+        if let Some(presented) = first {
+            let measured = pass.observe_nanite(presented).unwrap();
+            assert_eq!(measured["source_shading_active"], true);
+            assert_eq!(measured["visibility_input"], KIT_FACES as u32);
+            assert_eq!(measured["shading_triangles"], kit_visible);
+            assert_eq!(measured["consumed_serial"], 0);
+            pass.take_feedback(q);
+            let runtime = pass.stats().nanite_runtime();
+            assert_eq!(runtime["shading_triangles"], measured["shading_triangles"]);
+            assert_eq!(runtime["feedback"]["source_serial"], measured["observed_serial"]);
         }
         (view, [words[0], words[1]])
     };

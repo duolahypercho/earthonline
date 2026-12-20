@@ -6274,7 +6274,10 @@ mod window {
                 forward_feed::record(&g.ctx, &g.renderer, self.counters.presented_frames, cam.eye.to_array(), cam.forward().to_array(), cam.fov_y_deg);
             }
             #[cfg(unix)]
-            if self.live.as_mut().is_some_and(|s| s.presented(self.counters.presented_frames, &cam, &g.config, &g.perf, &g.renderer)) {
+            if self.live.as_mut().is_some_and(|s| s.presented(
+                self.counters.presented_frames, &cam, &g.config, &g.perf, &g.renderer,
+                self.planet.as_ref().zip(self.fly.as_ref()),
+            )) {
                 el.exit();
             }
             #[cfg(unix)]

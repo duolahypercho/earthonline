@@ -1,6 +1,29 @@
 use super::*;
 
 #[test]
+fn city_return_keeps_the_first_local_receipt_until_another_park() {
+    let mut state = CityReturn::default();
+    let unexpected = || -> Value { panic!("unexpected rendering status request") };
+    state.presented(false, unexpected);
+    state.presented(true, unexpected);
+    state.presented(true, unexpected);
+    assert!(state.receipt.is_none());
+    let first = json!({"presented_frame": 6550, "rendering": {"nanite_observation": null}});
+    state.presented(false, || first.clone());
+    state.presented(false, unexpected);
+    assert_eq!(state.receipt.as_ref(), Some(&first));
+    state.presented(false, unexpected);
+    assert_eq!(state.receipt.as_ref(), Some(&first));
+    state.presented(true, unexpected);
+    assert!(state.receipt.is_none());
+    state.presented(false, || json!(7000));
+    state.presented(true, unexpected);
+    assert!(state.receipt.is_none());
+    state.presented(false, || json!(7100));
+    assert_eq!(state.receipt.take(), Some(json!(7100)));
+}
+
+#[test]
 fn a_restart_snapshot_gives_back_feet_and_yaw_and_rejects_bad_poses() {
     let dir = std::env::temp_dir().join(format!("eo-resume-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

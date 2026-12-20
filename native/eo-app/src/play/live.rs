@@ -101,8 +101,26 @@ struct Pending {
     image: Option<Result<frame::Readback>>,
 }
 
+/// Only the attached renderer can establish a return. A pending jump may
+/// still be presenting the previous route for several frames.
+#[derive(Default)]
+struct CityReturn {
+    parked: bool,
+    receipt: Option<Value>,
+}
+
+impl CityReturn {
+    fn presented(&mut self, regional: bool, capture: impl FnOnce() -> Value) {
+        if regional != self.parked {
+            self.receipt = (!regional).then(capture);
+            self.parked = regional;
+        }
+    }
+}
+
 pub(super) struct Session {
     pub(super) offscreen: bool,
+    city_return: CityReturn,
     recording: record::Recorder,
     previews: Option<hot::Previews>,
     _server: bridge::Server,
@@ -202,6 +220,7 @@ impl Session {
         let launch_ns = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_nanos();
         Ok(Some(Self {
             offscreen: std::env::var("EO_LIVE_OFFSCREEN").as_deref() == Ok("1"),
+            city_return: CityReturn::default(),
             recording: record::Recorder::new(
                 dir,
                 enabled && std::env::var("EO_LIVE_RECORD_STEP").as_deref() == Ok("1"),
@@ -702,10 +721,44 @@ impl Session {
         config: &wgpu::SurfaceConfiguration,
         perf: &crate::perf_log::LivePerfTracker,
         renderer: &eo_render::Renderer,
+        planet: Option<(&crate::planet::Flight, &crate::fly::FlyMode)>,
     ) -> bool {
         self.frame = frame;
         if !self.pending.is_empty() || self.drawer.page(&self.scene).is_some() {
             self.stats = perf.live_sample();
+        }
+        let camera = || json!({
+            "eye_m": cam.eye.to_array(), "forward": cam.forward().to_array(), "fov_y_deg": cam.fov_y_deg
+        });
+        let viewport = [config.width, config.height];
+        let revision = self.camera_revision();
+        let offscreen = self.offscreen;
+        let rendering = || {
+            let mut status = crate::flags::rendering_status(renderer);
+            if offscreen && renderer.planet_scene().is_none() {
+                let presented = eo_render::cluster_draw::PresentedFrame {
+                    frame,
+                    revision: Some(revision),
+                };
+                status["nanite_observation"] = renderer.cluster_draw.as_ref()
+                    .and_then(|draw| draw.observe_nanite(presented))
+                    .unwrap_or(Value::Null);
+            }
+            status
+        };
+        if offscreen {
+            // The existing offscreen submission wait has already serviced
+            // map callbacks. Preserve this frame even if no RPC is pending.
+            self.city_return.presented(renderer.planet_scene().is_some(), || {
+                let mut receipt = json!({
+                    "offscreen": true, "route": "city", "launch": format!("{:x}", revision.0),
+                    "presented_frame": frame, "presented_revision": self.scene.revision(),
+                    "revision": self.scene.revision(), "viewport": viewport, "camera": camera(),
+                    "planet": {"view": planet.map(|(p, fly)| p.live_view(fly))},
+                });
+                receipt["rendering"] = rendering();
+                receipt
+            });
         }
         for mut p in self.pending.drain(..) {
             // The flight worker may have installed a new cut before begin(),
@@ -713,7 +766,13 @@ impl Session {
             // encode so the camera, pass counters and readback agree.
             match &p.request.command {
                 Command::Status { .. } | Command::Frame { .. } => {
-                    p.data["rendering"] = crate::flags::rendering_status(renderer);
+                    p.data["rendering"] = rendering();
+                    if matches!(p.request.command, Command::Status { .. })
+                        // The RPC may time out. Retain one receipt until the next regional attachment.
+                        && let Some(receipt) = self.city_return.receipt.clone()
+                    {
+                        p.data["city_return"] = receipt;
+                    }
                 }
                 Command::Features {} => {
                     p.data["rendering"] =
@@ -736,8 +795,8 @@ impl Session {
                         ..
                     }
             ) {
-                p.data["viewport"] = json!([config.width, config.height]);
-                p.data["camera"] = json!({"eye_m":cam.eye.to_array(),"forward":cam.forward().to_array(),"fov_y_deg":cam.fov_y_deg});
+                p.data["viewport"] = json!(viewport);
+                p.data["camera"] = camera();
                 p.data["performance"] = self.stats.clone();
             }
             let _ = p.request.reply.send(p.image.transpose().map(|image| Reply {

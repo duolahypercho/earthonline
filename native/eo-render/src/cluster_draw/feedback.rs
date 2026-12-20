@@ -61,7 +61,61 @@ impl Feedback {
     }
 }
 
+impl super::ClusterDraw {
+    /// Observe only the presented camera counters already mapped. Keep
+    /// the slot mapped for the next update, which still owns page demand.
+    pub fn observe_nanite(&self, frame: PresentedFrame) -> Option<Value> {
+        use super::{HEADER_WORDS, READY, traversal::FEEDBACK};
+        use std::sync::atomic::Ordering;
+
+        let (serial, consumed, retired, slot, source, counts) = {
+            let stream = self.stream.lock().unwrap();
+            if stream.parked || self.counter_words != FEEDBACK {
+                return None;
+            }
+            let serial = stream.stats.pending_observation(frame)?;
+            let (slot, r) = stream.reads.iter().enumerate().find(|(_, r)| {
+                r.serial == serial && r.origin.frame == Some(frame)
+                    && r.state.load(Ordering::Acquire) == READY
+            })?;
+            // Get the same aligned view as consume_ready. The counter block
+            // itself can start on an odd word after the page priorities.
+            let view = r.buf.slice(..r.bytes).get_mapped_range().ok()?;
+            let start = (HEADER_WORDS + self.page_count) * 4;
+            let bytes = view.get(start..start + FEEDBACK * 4)?;
+            let counts = bytemuck::pod_read_unaligned::<[u32; FEEDBACK]>(bytes);
+            (serial, stream.stats.consumed_serial, stream.stats.retired_through, slot, r.origin, counts)
+        };
+
+        let mut n = super::NaniteStats::default();
+        n.read(&counts);
+        Some(json!({
+            "observed_serial": serial,
+            "observed_slot": slot,
+            "observed_frame": frame.frame,
+            "observed_revision": frame.revision_string(),
+            "consumed_serial": consumed,
+            "retired_through": retired,
+            "source_shading_active": source.shading_active,
+            "visibility_input": source.shading_active.then_some(n.visibility_input),
+            "shading_triangles": source.shading_active.then_some(n.shading_triangles),
+            "visited": source.traversal.then_some(n.visited),
+            "candidates": source.traversal.then_some(n.candidates),
+            "overflow": source.traversal.then_some(n.overflow),
+            "decoded": source.packed.then_some(n.decoded),
+        }))
+    }
+}
+
 impl ClusterStats {
+    fn pending_observation(&self, frame: PresentedFrame) -> Option<u64> {
+        let f = &self.feedback;
+        let serial = self.submitted_serial;
+        (f.counters && !f.skipped && f.submitted.frame == Some(frame)
+            && serial > self.consumed_serial && serial > self.retired_through
+            && serial > f.after).then_some(serial)
+    }
+
     pub(super) fn retire_feedback(&mut self) {
         self.retired_through = self.submitted_serial;
         self.feedback = Feedback {
@@ -173,6 +227,28 @@ mod tests {
             traversal: true,
             packed: true,
         }
+    }
+
+    #[test]
+    fn nanite_feedback_observation_requires_the_exact_pending_copy() {
+        let mut s = stats();
+        let camera = frame(9).frame.unwrap();
+        s.submit_feedback(frame(9), false);
+        assert_eq!(s.pending_observation(camera), Some(1));
+        assert_eq!(s.pending_observation(PresentedFrame { frame: 8, ..camera }), None);
+        assert_eq!(s.pending_observation(PresentedFrame {
+            revision: Some((0xab, 18)), ..camera
+        }), None);
+        assert!(s.accept_feedback(1, 0, frame(9)));
+        assert_eq!(s.pending_observation(camera), None);
+        s.submit_feedback(frame(10), true);
+        assert_eq!(s.pending_observation(frame(10).frame.unwrap()), None);
+        s.submit_feedback(frame(11), false);
+        s.retire_feedback();
+        assert_eq!(s.pending_observation(frame(11).frame.unwrap()), None);
+        let mut unavailable = ClusterStats::default();
+        unavailable.submit_feedback(frame(9), false);
+        assert_eq!(unavailable.pending_observation(camera), None);
     }
 
     #[test]

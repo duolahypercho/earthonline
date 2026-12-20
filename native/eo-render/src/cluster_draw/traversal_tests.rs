@@ -149,12 +149,23 @@ fn nanite_native_sparse_frontiers_and_compressed_draws() {
             let mut pass = enc.begin_compute_pass(&Default::default());
             draw.encode(&mut pass);
         }
-        draw.feedback_for(&mut enc, Some(PresentedFrame {
-            frame,
-            revision: Some((0xab, frame + 7)),
-        }), false);
+        let presented = PresentedFrame { frame, revision: Some((0xab, frame + 7)) };
+        draw.feedback_for(&mut enc, Some(presented), false);
+        assert!(draw.observe_nanite(presented).is_none());
         enc.copy_buffer_to_buffer(&ib, 0, &read, 0, read.size());
-        ctx.queue.submit([enc.finish()]);
+        let submitted = ctx.queue.submit([enc.finish()]);
+        // Match the offscreen presentation boundary, before any image readback.
+        ctx.device.poll(wgpu::PollType::Wait {
+            submission_index: Some(submitted),
+            timeout: None,
+        }).unwrap();
+        let before = draw.stats().nanite_runtime();
+        let observed = draw.observe_nanite(presented).unwrap();
+        assert_eq!(draw.observe_nanite(presented).unwrap(), observed);
+        assert_eq!(draw.stats().nanite_runtime(), before);
+        assert_eq!(observed["consumed_serial"], before["feedback"]["consumed_serial"]);
+        assert_eq!(observed["observed_serial"], before["feedback"]["submitted_serial"]);
+        assert_eq!(observed["retired_through"], before["feedback"]["retired_through"]);
         let all: Vec<u32> = bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &read).unwrap());
         if frame == RETURN_FRAME {
             // The image is available, but no city update has consumed its feedback.
@@ -171,6 +182,13 @@ fn nanite_native_sparse_frontiers_and_compressed_draws() {
         let stats = draw.stats();
         let runtime = stats.nanite_runtime();
         let sample = &runtime["feedback"];
+        assert!(draw.observe_nanite(presented).is_none());
+        assert_eq!(observed["observed_slot"], sample["source_slot"]);
+        assert_eq!(observed["observed_frame"], sample["source_frame"]);
+        assert_eq!(observed["observed_revision"], sample["source_revision"]);
+        for key in ["candidates", "decoded", "visited", "overflow", "visibility_input", "shading_triangles"] {
+            assert_eq!(observed[key], runtime[key], "{key}");
+        }
         assert_eq!(sample["source_serial"], stats.submitted_serial);
         assert_eq!(sample["source_frame"], frame);
         assert_eq!(sample["source_revision"], format!("ab-{}", frame + 7));
