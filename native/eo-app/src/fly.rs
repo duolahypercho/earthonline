@@ -112,14 +112,24 @@ impl FlyMode {
     /// One frame: look by the mouse (the player's look settings), fly by the held keys.
     pub fn step(&mut self, held: &HashSet<String>, mouse: [f64; 2], dt: f64, look: &InputSettings) {
         let invert = if look.invert_y { -1.0 } else { 1.0 };
+        let delta = [
+            mouse[0] * MOUSE_YAW_RAD_PER_PX * look.look_x,
+            -(mouse[1] * MOUSE_PITCH_RAD_PER_PX * look.look_y * invert),
+        ];
+        self.step_with_look(held, delta, dt);
+    }
+
+    /// One frame using relative yaw and pitch in radians, from either mouse
+    /// motion or the live planet controller. The same camera applies the limits.
+    pub(crate) fn step_with_look(&mut self, held: &HashSet<String>, delta: [f64; 2], dt: f64) {
         let k = |c: &str| held.contains(c);
         let axis = |a: bool, b: bool| (a as i32 - b as i32) as f64;
         let input = FlyInput {
             eye: self.eye.to_array(),
             yaw: self.yaw,
             pitch: self.pitch,
-            yaw_delta: mouse[0] * MOUSE_YAW_RAD_PER_PX * look.look_x,
-            pitch_delta: -(mouse[1] * MOUSE_PITCH_RAD_PER_PX * look.look_y * invert),
+            yaw_delta: delta[0],
+            pitch_delta: delta[1],
             pitch_limit: PITCH_LIMIT,
             axes: [
                 axis(k("KeyW") || k("ArrowUp"), k("KeyS") || k("ArrowDown")),

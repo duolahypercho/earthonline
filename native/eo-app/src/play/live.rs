@@ -10,6 +10,7 @@ mod record;
 #[cfg(test)]
 mod tests;
 
+pub(super) use control::PlanetInput;
 use super::window::{WEATHER_CYCLE, weather_label};
 use anyhow::{Context, Result, bail, ensure};
 use editor::{Patch, Scene};
@@ -363,7 +364,7 @@ impl Session {
                 "object.<id>":{"asset":"exact earth_assets key","position":"[x,y,z] metres, see placement_m","yaw":"optional degrees +/-360","scale":"optional 0.1 .. 10","color":"optional RRGGBB"},
                 "delete":"set object.<id> to null","instances":"visual, session only, up to 512","change_limit":128,
                 "activation":"earth_activate transfers one stock-size sedan, sedanLuxe, deliveryVan or compactHatch to gameplay for the rest of this run. Walk up and press F to drive.",
-                "play":"earth_play accepts forward and right inputs (-1..1), turn (degrees/s, positive left), duration_ms up to 1000. Local input takes priority. With --planet and the fly camera active, input.planet accepts land/fly/sf/player or a mounted region1 through region4 with duration_ms 0, or walk for 1-1000 ms while walking.",
+                "play":"earth_play accepts forward and right inputs (-1..1), turn (degrees/s, positive left), duration_ms up to 1000. Local input takes priority. With --planet and the fly camera active, input.planet accepts land/fly/sf/player or a mounted region1 through region4 with duration_ms 0, walk for 1-1000 ms while walking, or look for 1-1000 ms while flying or walking with turn (left positive) and/or pitch (up positive), each +/-180 degrees/s.",
                 "recording":{"enabled":self.enabled,"step_enabled":self.recording.allow_step,
                 "sources":if self.previews.is_some(){vec!["preview","window"]}else{vec!["window"]},
                 "fps":60,"max_seconds":30,"format":"H.264 MP4, no audio","flow":"earth_record_start then earth_record_status, earth_record_frame for review. Step mode affects shared play timing."},

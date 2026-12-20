@@ -5275,22 +5275,23 @@ mod window {
             }
             self.run_tap_script(el);
             let photo_on = self.photo.as_ref().is_some_and(|p| p.on);
-            // The same handler as window events and --tap-script. Forward is
-            // sampled per redraw and never latched into the user's raw input.
+            // The same handler as window events and --tap-script. Walking and
+            // looking are sampled per redraw and never latched into raw input.
             #[cfg(unix)]
-            let planet_walk = {
+            let (planet_walk, planet_look) = {
                 let view = self.planet.as_ref().zip(self.fly.as_ref())
                     .filter(|_| !self.paused && !photo_on && !self.ride.active && !self.clipper_kiosk_open
                         && self.raw.held.is_empty() && self.raw.mouse_dx == 0. && self.raw.mouse_dy == 0.)
                     .map(|(p, fly)| p.live_view(fly));
                 match self.live.as_mut().and_then(|live| live.planet_input(view)) {
-                    Some(KeyCode::KeyW) => true,
-                    Some(key) => {
+                    Some(live::PlanetInput::Key(KeyCode::KeyW)) => (true, None),
+                    Some(live::PlanetInput::Key(key)) => {
                         self.key_input(key, ElementState::Pressed, false);
                         self.key_input(key, ElementState::Released, false);
-                        false
+                        (false, None)
                     }
-                    None => false,
+                    Some(live::PlanetInput::Look(look)) => (false, Some(look)),
+                    None => (false, None),
                 }
             };
             // Both detached cameras leave physics at the player, move the streamed
@@ -5727,7 +5728,15 @@ mod window {
                     let walk = planet_walk.then(|| std::collections::HashSet::from(["KeyW".to_owned()]));
                     #[cfg(unix)]
                     let held = walk.as_ref().unwrap_or(held);
-                    fl.step(held, mouse, dt, &self.map.settings);
+                    #[cfg(unix)]
+                    let relative_look = planet_look.map(|look| look.delta(dt));
+                    #[cfg(not(unix))]
+                    let relative_look = None;
+                    if let Some(delta) = relative_look {
+                        fl.step_with_look(held, delta, dt);
+                    } else {
+                        fl.step(held, mouse, dt, &self.map.settings);
+                    }
                     if let Some(p) = &mut self.planet {
                         p.navigate(fl, held, self.player.ticks.saturating_sub(tick_before));
                     }

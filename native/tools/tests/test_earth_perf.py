@@ -200,11 +200,15 @@ class Performance(unittest.TestCase):
                     conn.sendall(b'{"result":{"revision":"mode-7"},"png_bytes":0}\n')
                     return command
             with ThreadPoolExecutor(max_workers=1) as pool:
-                work = pool.submit(receive)
-                motion = {"planet": "walk", "duration_ms": 800}
-                self.call("earth_play", revision="mode-7", request="step", input=motion)
-                self.assertEqual(work.result(timeout=5), dict(op="edit", action="play", actor="alice",
-                                 request="step", revision="mode-7", changes=motion))
+                for index, motion in enumerate([
+                    {"planet": "walk", "duration_ms": 800},
+                    {"planet": "look", "turn": -60, "pitch": 30, "duration_ms": 800},
+                ]):
+                    work = pool.submit(receive)
+                    request = f"step-{index}"
+                    self.call("earth_play", revision="mode-7", request=request, input=motion)
+                    self.assertEqual(work.result(timeout=5), dict(op="edit", action="play", actor="alice",
+                                     request=request, revision="mode-7", changes=motion))
 
     def test_watch_preview_and_disconnect_share_one_session(self):
         with self.assertRaisesRegex(ValueError, "arguments"):

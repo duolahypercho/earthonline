@@ -332,6 +332,7 @@ request ID, the latest revision and just the indicated `input`.
 | `{"planet":"region1","duration_ms":0}` through `region4` | 6–9 | A mounted survey in launch order, up to `planet.regional_stops` when present. Check the new package revision before landing. |
 | `{"planet":"land","duration_ms":0}` | T | `walking` and `feet_llh` once the collision surface arrives |
 | `{"planet":"walk","duration_ms":1000}` | W | Changed feet and camera, then `input_active: false` |
+| `{"planet":"look","turn":-60,"pitch":30,"duration_ms":1000}` | Mouse look | Camera turns right and looks up in flight or while walking; no movement input |
 | `{"planet":"fly","duration_ms":0}` | T | `flight` |
 | `{"planet":"sf","duration_ms":0}` | 5 | `city` and the detailed SF camera |
 | `{"planet":"player","duration_ms":0}` | O | `player` and the original on-foot pose |
@@ -341,9 +342,13 @@ reported view before the next action. `streaming` keeps the previous cut until
 the worker returns. `ground` means a ground-following camera without a walkable
 surface. Resume flight there with `fly`. Remote `eye_llh` and `feet_llh` are
 latitude and longitude in degrees and ellipsoid height in metres. The ordinary
-`player.feet` remains the SF player. Only `walk` takes 1–1000 ms. The distance
-depends on completed simulation ticks. Held local input, pause or recording
-interrupts the action. Never combine these inputs with movement axes. A named
+`player.feet` remains the SF player. Both `walk` and `look` take 1–1000 ms.
+Walking distance depends on completed simulation ticks. Look accepts relative
+angular rates in degrees per second (positive `turn` left, positive `pitch`
+up, each within ±180), sampled by the normal fly camera on each redraw.
+Omit either axis to leave it still. Slow or stalled frames may deliver less
+rotation before the command expires. Held local input, pause or recording
+interrupts the action. Never combine planet inputs with movement axes. A named
 planet action can span one automatic hour update. Other stale revisions require
 a fresh status read. `--no-planet` disables this interface.
 

@@ -14,6 +14,7 @@ use winit::keyboard::KeyCode;
 enum PlanetAction {
     Land,
     Walk,
+    Look,
     Fly,
     Sf,
     Player,
@@ -34,6 +35,11 @@ impl PlanetAction {
         }
     }
 
+    fn available(self, view: View) -> bool {
+        (self == Self::Look && matches!(view, View::Flight | View::Walking))
+            || self.key(view).is_some()
+    }
+
     fn key(self, view: View) -> Option<KeyCode> {
         use PlanetAction::*;
         match (self, view) {
@@ -51,6 +57,25 @@ impl PlanetAction {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::play) enum PlanetInput {
+    Key(KeyCode),
+    Look(PlanetLook),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::play) struct PlanetLook {
+    radians_per_second: [f64; 2],
+    elapsed: f64,
+}
+
+impl PlanetLook {
+    pub(in crate::play) fn delta(self, dt: f64) -> [f64; 2] {
+        // The command owns only the interval since its scheduling or previous redraw.
+        self.radians_per_second.map(|rate| rate * dt.min(self.elapsed))
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Motion {
@@ -60,6 +85,8 @@ pub(super) struct Motion {
     right: f64,
     #[serde(default)]
     turn: f64,
+    #[serde(default)]
+    pitch: f64,
     duration_ms: u64,
     planet: Option<PlanetAction>,
 }
@@ -68,6 +95,7 @@ pub(super) struct Control {
     owner: String,
     motion: Motion,
     until: Instant,
+    sampled: Instant,
 }
 
 pub(super) fn driveable(body: &str) -> Option<VehicleModel> {
@@ -91,8 +119,13 @@ impl Control {
             motion.forward.abs() <= 1.
                 && motion.right.abs() <= 1.
                 && motion.turn.abs() <= 180.
+                && motion.pitch.abs() <= 180.
                 && motion.duration_ms <= 1000,
-            "movement axes must be in [-1,1], turn within +/-180 degrees/s, duration 0-1000 ms"
+            "movement axes must be in [-1,1], turn and pitch within +/-180 degrees/s, duration 0-1000 ms"
+        );
+        ensure!(
+            motion.planet == Some(PlanetAction::Look) || !args.contains_key("pitch"),
+            "pitch requires planet look"
         );
         ensure!(
             slot.as_ref()
@@ -101,9 +134,18 @@ impl Control {
         );
         let mut lifetime_ms = motion.duration_ms;
         if let Some(action) = motion.planet {
-            ensure!(args.len() == 2, "planet actions take only duration_ms");
+            if action == PlanetAction::Look {
+                ensure!(
+                    !args.contains_key("forward")
+                        && !args.contains_key("right")
+                        && (args.contains_key("turn") || args.contains_key("pitch")),
+                    "planet look takes turn and/or pitch and duration_ms"
+                );
+            } else {
+                ensure!(args.len() == 2, "planet actions take only duration_ms");
+            }
             ensure!(
-                view.and_then(|v| action.key(v)).is_some(),
+                view.is_some_and(|v| action.available(v)),
                 "planet action unavailable in this view"
             );
             // The launch route cannot change while a tap is pending.
@@ -111,8 +153,8 @@ impl Control {
                 action.stop().is_none_or(|i| i < stops),
                 "regional stop is not mounted"
             );
-            if action == PlanetAction::Walk {
-                ensure!(lifetime_ms > 0, "walk requires a positive duration");
+            if matches!(action, PlanetAction::Walk | PlanetAction::Look) {
+                ensure!(lifetime_ms > 0, "walk and look require a positive duration");
             } else {
                 ensure!(lifetime_ms == 0, "planet taps require duration_ms 0");
                 // Drop late taps if a stalled redraw never consumed them.
@@ -122,24 +164,39 @@ impl Control {
         *slot = (lifetime_ms > 0).then(|| Control {
             owner: actor.to_owned(),
             until: now + Duration::from_millis(lifetime_ms),
+            sampled: now,
             motion,
         });
         Ok(())
     }
 
-    fn planet_key(slot: &mut Option<Self>, view: Option<View>, now: Instant) -> Option<KeyCode> {
-        let c = slot.as_ref()?;
+    fn planet_input(
+        slot: &mut Option<Self>,
+        view: Option<View>,
+        now: Instant,
+    ) -> Option<PlanetInput> {
+        let c = slot.as_mut()?;
         let action = c.motion.planet?;
-        let key = view.filter(|_| now < c.until).and_then(|v| action.key(v));
-        // Only forward may survive until another redraw.
+        let view = view.filter(|v| now < c.until && action.available(*v));
+        if action == PlanetAction::Look && view.is_some() {
+            let elapsed = now.saturating_duration_since(c.sampled).as_secs_f64();
+            c.sampled = now;
+            return Some(PlanetInput::Look(PlanetLook {
+                // The protocol's positive turn is left; fly yaw is clockwise.
+                radians_per_second: [-c.motion.turn.to_radians(), c.motion.pitch.to_radians()],
+                elapsed,
+            }));
+        }
+        let key = view.and_then(|v| action.key(v));
+        // Only walking and looking may survive until another redraw.
         if key != Some(KeyCode::KeyW) {
             *slot = None;
         }
-        key
+        key.map(PlanetInput::Key)
     }
 }
 
-// Play advances hour before handling each live request. A planet tap may
+// Play advances hour before handling each live request. A planet action may
 // refer to the last presented scene immediately before that clock tick.
 // No ordinary movement or editor operation uses this allowance.
 fn current_input(scene: &Scene, revision: &str, args: &Patch) -> bool {
@@ -187,7 +244,7 @@ impl Session {
         }
     }
 
-    pub(in crate::play) fn planet_input(&mut self, view: Option<View>) -> Option<KeyCode> {
+    pub(in crate::play) fn planet_input(&mut self, view: Option<View>) -> Option<PlanetInput> {
         if !self.planet_input_active() {
             return None;
         }
@@ -197,7 +254,7 @@ impl Session {
                 && self.resume.is_none()
                 && self.drawer.page(&self.scene).is_none()
         });
-        Control::planet_key(&mut self.control, view, Instant::now())
+        Control::planet_input(&mut self.control, view, Instant::now())
     }
 
     pub(in crate::play) fn input(
@@ -308,6 +365,108 @@ mod tests {
         serde_json::from_value(json!({"planet": action, "duration_ms":ms})).unwrap()
     }
 
+    fn planet_key(slot: &mut Option<Control>, view: Option<View>, now: Instant) -> Option<KeyCode> {
+        Control::planet_input(slot, view, now).map(|input| match input {
+            PlanetInput::Key(key) => key,
+            PlanetInput::Look(_) => panic!("expected a planet key"),
+        })
+    }
+
+    fn look(turn: f64, pitch: f64, ms: u64) -> Patch {
+        serde_json::from_value(json!({
+            "planet": "look", "turn": turn, "pitch": pitch, "duration_ms": ms
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn planet_live_look_is_bounded_and_uses_native_camera_rotation() -> Result<()> {
+        let now = Instant::now();
+        let held = std::collections::HashSet::new();
+        for view in [View::Flight, View::Walking] {
+            let mut slot = None;
+            let mut fly = FlyMode {
+                on: true,
+                yaw: 0.2,
+                pitch: -0.2,
+                eye: glam::DVec3::new(3., 10., 5.),
+                ..Default::default()
+            };
+            let eye = fly.eye;
+            let view = Some(view);
+            Control::schedule(&mut slot, "pilot", &look(60., 30., 500), view, 0, now)?;
+            for i in 1..=20 {
+                let time = now + Duration::from_millis(i * 20);
+                let Some(PlanetInput::Look(look)) = Control::planet_input(&mut slot, view, time)
+                else {
+                    panic!("expected live camera look");
+                };
+                fly.step_with_look(&held, look.delta(0.02), 0.02);
+            }
+            let expected_yaw = (0.2 - 24_f64.to_radians()).rem_euclid(std::f64::consts::TAU);
+            assert!((fly.yaw - expected_yaw).abs() < 1e-10);
+            assert!((fly.pitch - (-0.2 + 12_f64.to_radians())).abs() < 1e-10);
+            assert_eq!(fly.eye, eye);
+            assert!(
+                Control::planet_input(&mut slot, view, now + Duration::from_millis(500)).is_none()
+            );
+            assert!(slot.is_none());
+
+            // A request just before a redraw receives only its own look time.
+            Control::schedule(&mut slot, "pilot", &look(-180., -180., 10), view, 0, now)?;
+            let Some(PlanetInput::Look(look)) =
+                Control::planet_input(&mut slot, view, now + Duration::from_millis(1))
+            else {
+                panic!("expected live camera look");
+            };
+            let [yaw, pitch] = look.delta(0.1);
+            assert!((yaw - 0.18_f64.to_radians()).abs() < 1e-10);
+            assert!((pitch + 0.18_f64.to_radians()).abs() < 1e-10);
+            assert!(
+                Control::planet_input(&mut slot, view, now + Duration::from_millis(10)).is_none()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn planet_live_look_rejects_mixed_inputs_and_cancels_like_walk() -> Result<()> {
+        let mut slot = None;
+        let now = Instant::now();
+        let view = Some(View::Flight);
+        let mut mixed = look(30., 0., 500);
+        mixed.insert("right".into(), json!(0.));
+        let mut player = look(0., 30., 500);
+        player.remove("planet");
+        for (view, command) in [
+            (None, look(30., 0., 500)),
+            (Some(View::Ground), look(30., 0., 500)),
+            (Some(View::Streaming), look(30., 0., 500)),
+            (Some(View::Player), look(30., 0., 500)),
+            (Some(View::City), look(30., 0., 500)),
+            (view, look(180.1, 0., 500)),
+            (view, look(0., -180.1, 500)),
+            (view, look(30., 0., 0)),
+            (view, look(30., 0., 1001)),
+            (view, input("look", 500)),
+            (view, mixed),
+            (view, player),
+        ] {
+            assert!(Control::schedule(&mut slot, "pilot", &command, view, 0, now).is_err());
+            assert!(slot.is_none());
+        }
+        let mut only_pitch = input("look", 500);
+        only_pitch.insert("pitch".into(), json!(30.));
+        Control::schedule(&mut slot, "pilot", &only_pitch, view, 0, now)?;
+        assert!(Control::schedule(&mut slot, "other", &look(0., 30., 500), view, 0, now).is_err());
+        assert!(Control::planet_input(&mut slot, None, now).is_none()); // local input
+        assert!(slot.is_none());
+        Control::schedule(&mut slot, "pilot", &look(0., 30., 500), view, 0, now)?;
+        assert!(Control::planet_input(&mut slot, Some(View::Streaming), now).is_none());
+        assert!(slot.is_none());
+        Ok(())
+    }
+
     #[test]
     fn planet_live_revision_rejects_edits_restarts_and_older_frames() {
         let mut scene = Scene::new("host".into());
@@ -355,14 +514,14 @@ mod tests {
         Control::schedule(&mut slot, "a", &input("walk", 500), view, 0, now)?;
         assert!(Control::schedule(&mut slot, "b", &input("sf", 0), view, 0, now).is_err());
         assert_eq!(
-            Control::planet_key(&mut slot, view, now),
+            planet_key(&mut slot, view, now),
             Some(KeyCode::KeyW)
         );
-        assert_eq!(Control::planet_key(&mut slot, None, now), None);
+        assert_eq!(planet_key(&mut slot, None, now), None);
         assert!(slot.is_none());
         Control::schedule(&mut slot, "a", &input("land", 0), Some(View::Flight), 0, now)?;
         assert_eq!(
-            Control::planet_key(&mut slot, Some(View::Flight), now + Duration::from_secs(1)),
+            planet_key(&mut slot, Some(View::Flight), now + Duration::from_secs(1)),
             None
         );
         let regular = Patch::from([
@@ -370,7 +529,7 @@ mod tests {
             ("duration_ms".into(), json!(200)),
         ]);
         Control::schedule(&mut slot, "a", &regular, None, 0, now)?;
-        assert_eq!(Control::planet_key(&mut slot, None, now), None);
+        assert_eq!(planet_key(&mut slot, None, now), None);
         assert_eq!(slot.unwrap().motion.forward, 1.);
         Ok(())
     }
@@ -396,11 +555,11 @@ mod tests {
             for view in [View::Flight, View::City, View::Walking, View::Ground] {
                 let view = Some(view);
                 Control::schedule(&mut slot, "pilot", &tap, view, n + 1, now)?;
-                assert_eq!(Control::planet_key(&mut slot, view, now), Some(key));
+                assert_eq!(planet_key(&mut slot, view, now), Some(key));
                 assert!(slot.is_none());
             }
             Control::schedule(&mut slot, "pilot", &tap, Some(View::City), 4, now)?;
-            assert!(Control::planet_key(&mut slot, Some(View::Player), now).is_none());
+            assert!(planet_key(&mut slot, Some(View::Player), now).is_none());
             assert!(slot.is_none());
         }
         Ok(())
@@ -430,8 +589,8 @@ mod tests {
             let mut slot = None;
             let view = Some(p.live_view(fly));
             Control::schedule(&mut slot, "pilot", &input(action, 0), view, p.live_stops(), now)?;
-            let key = Control::planet_key(&mut slot, view, now).unwrap();
-            assert!(Control::planet_key(&mut slot, view, now).is_none());
+            let key = planet_key(&mut slot, view, now).unwrap();
+            assert!(planet_key(&mut slot, view, now).is_none());
             if key == crate::fly::TOGGLE {
                 p.city_view();
                 fly.leave();
@@ -466,7 +625,7 @@ mod tests {
         )?;
         for i in 0..60 {
             let time = now + Duration::from_millis(i * 1000 / 60);
-            let key = Control::planet_key(&mut slot, Some(p.live_view(&fly)), time).unwrap();
+            let key = planet_key(&mut slot, Some(p.live_view(&fly)), time).unwrap();
             let held = std::collections::HashSet::from([format!("{key:?}")]);
             let before = fly.eye;
             fly.step(&held, [0.; 2], 1. / 60., &Default::default());
@@ -474,7 +633,7 @@ mod tests {
             p.advance(before, &mut fly, &grid)?;
         }
         assert!(
-            Control::planet_key(
+            planet_key(
                 &mut slot,
                 Some(p.live_view(&fly)),
                 now + Duration::from_secs(1)
