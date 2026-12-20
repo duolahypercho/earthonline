@@ -3919,6 +3919,15 @@ Timings are only meaningful on an otherwise idle machine: no build, no other
 GPU program. A change that costs frame time should say how much, per bench
 path, from matched runs with and without it (use the kill switches).
 
+### Virtual shadow timing
+
+With `--virtual-shadow-maps`, set `EO_LAB_VSM_PAGE_FIRST=1` before launching
+to test page lookup before cascade filtering in the split opaque city shaders.
+A valid fine page can supply the entire result within 7 m. Between 7 and 9 m
+both pages must be valid. The coarse-only range keeps the original cascade
+input to the blend. Leave the variable unset or set it to `0` for the original
+shader. Use matching shadow settings and scene inputs on both sides.
+
 ### Metal frame timing
 
 `EO_METAL_FRAME_TIMES=1` collects the GPU intervals of Metal command buffers
