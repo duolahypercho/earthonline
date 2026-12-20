@@ -101,13 +101,15 @@ pub fn reduce_plan_to_lod(plan: &Plan, frame: &Frame, rung: u32) -> Vec<Part> {
                 .cloned()
                 .collect(),
         ),
-        2 => collapse_wall_bands(
-            plan.parts
+        2 => {
+            let mut parts = collapse_wall_bands(plan.parts
                 .iter()
                 .filter(|p| (!lod2_drops(&p.kind) && !drops_by_meta_lod(p, 2)) || grant_sign(p) || fg_keep(p))
                 .cloned()
-                .collect(),
-        ),
+                .collect());
+            crate::pcg::city_infill::complete_coarse_glass(plan, &mut parts);
+            parts
+        }
         _ => envelope_parts(plan, frame),
     }
 }

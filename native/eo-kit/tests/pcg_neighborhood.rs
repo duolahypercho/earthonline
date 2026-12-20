@@ -190,6 +190,56 @@ fn pcg_city_infill_rejects_a_narrow_neighbor_and_protected_record() {
 }
 
 #[test]
+fn pcg_city_infill_coarse_glass_fills_the_openings_when_frames_drop() {
+    let _settings = crate::facade_settings();
+    let (rec, world) = city_fixture(false);
+    let plan = city_plan(&rec, &world, true);
+    let selected = plan.plan.extra["pcgCityInfill"]["edges"]
+        .as_array()
+        .unwrap();
+    let near = pipeline::rung_parts(&plan, 0);
+    let mid = pipeline::rung_parts(&plan, 2);
+    let mut filled = 0;
+    for p in near.iter().filter(|p| p.kind == "glass") {
+        let Some(id) = p.meta["opening"].as_str() else {
+            continue;
+        };
+        let Some(q) = mid
+            .iter()
+            .find(|q| q.kind == "glass" && q.meta["opening"].as_str() == Some(id))
+        else {
+            continue;
+        };
+        let is_infill = p
+            .edge
+            .is_some_and(|edge| selected.iter().any(|e| e.as_u64() == Some(edge as u64)));
+        if is_infill {
+            let opening = plan
+                .plan
+                .edges
+                .iter()
+                .flat_map(|e| &e.openings)
+                .find(|o| o.id == id)
+                .unwrap();
+            assert!(
+                p.s0 > opening.s0 && p.s1 < opening.s1 && p.y0 > opening.y0 && p.y1 < opening.y1
+            );
+            assert_eq!(
+                [q.s0, q.s1, q.y0, q.y1],
+                [opening.s0, opening.s1, opening.y0, opening.y1]
+            );
+            assert_eq!([q.w0, q.w1], [p.w0, p.w1]);
+            assert_eq!(q.slot, p.slot);
+            filled += 1;
+        } else {
+            assert_eq!([q.s0, q.s1, q.y0, q.y1], [p.s0, p.s1, p.y0, p.y1]);
+        }
+    }
+    assert_eq!(filled, pcg::city_infill_coverage(&plan.plan).openings);
+    assert!(filled > 0);
+}
+
+#[test]
 fn pcg_city_infill_emits_existing_sf_kit_geometry() {
     let _settings = crate::facade_settings();
     let (_, city) = KitCity::load(&eo_kit::repo_root().unwrap()).unwrap();
@@ -375,4 +425,141 @@ fn pcg_region_neighborhood_uses_full_bay_clearance() {
     let obstructed = ep.bays.iter().find(|b| b.s0 < s && b.s1 > s).unwrap();
     assert!(!ep.openings.iter().any(|o| o.bay == obstructed.index));
     assert!(plan.plan.edges.iter().flat_map(|e| &e.openings).count() > 0);
+}
+
+#[test]
+fn pcg_region_neighborhood_clearance_uses_centered_rigid_bay() {
+    let mut f = region_feature("office");
+    f.outer = vec![[0., 0.], [5.6, 0.], [5.6, 9.], [0., 9.]];
+    let record = pcg::record_with_neighborhood(f, pcg::BERLIN, None, None).unwrap();
+    let road = [[-5., -4.], [12., -4.]];
+    let world = |neighbor: Option<f64>| {
+        let mut shapes = vec![(0, record.polygon.clone(), record.height)];
+        if let Some(s) = neighbor {
+            // The road anchors the front's orientation; use a tiny adjacent
+            // footprint between the street-front probe points.
+            shapes.push((
+                1,
+                vec![
+                    P2::new(s - 0.03, -0.55),
+                    P2::new(s + 0.03, -0.55),
+                    P2::new(s + 0.03, -0.45),
+                    P2::new(s - 0.03, -0.45),
+                ],
+                3.0,
+            ));
+        }
+        KitWorld {
+            streets: StreetIndex::build([("residential", road.as_slice())]),
+            occlusion: OcclusionIndex::build(shapes),
+        }
+    };
+    let clean = pipeline::plan_building(&record, &world(None), 0, 0.).unwrap();
+    let front = clean.frame.front_edge_index;
+    let edge = &clean.frame.edges[front];
+    assert!(edge.start.z == 0. && edge.end.z == 0.);
+    let entrance = clean.plan.edges.iter().find(|e| e.index == front).unwrap();
+    assert_eq!(entrance.bays.len(), 1);
+    assert!((entrance.bays[0].s0 - 1.625).abs() < 1e-6);
+    assert!((entrance.bays[0].s1 - 3.975).abs() < 1e-6);
+    assert!(entrance.openings.iter().any(|o| o.type_ == "entrance"));
+    let world_s = |s: f64| edge.basis.at(s, 0.).0;
+    let blocked = pipeline::plan_building(&record, &world(Some(world_s(3.2))), 0, 0.).unwrap();
+    let margin = pipeline::plan_building(&record, &world(Some(world_s(0.8))), 0, 0.).unwrap();
+    assert_eq!(blocked.frame.front_edge_index, front);
+    assert_eq!(margin.frame.front_edge_index, front);
+    assert!(openings(&blocked.plan, front).is_empty());
+    assert_eq!(openings(&clean.plan, front), openings(&margin.plan, front));
+}
+
+#[test]
+fn pcg_region_neighborhood_rejects_its_own_opposite_courtyard_wing() {
+    let mut f = region_feature("apartments");
+    f.outer = vec![
+        [0., 0.],
+        [8., 0.],
+        [8., 8.],
+        [4.8, 8.],
+        [4.8, 2.],
+        [3., 2.],
+        [3., 8.],
+        [0., 8.],
+    ];
+    f.tags.insert("roof:shape".into(), "flat".into());
+    f.tags.remove("roof:height");
+    let record = pcg::record_with_neighborhood(f, pcg::BERLIN, None, None).unwrap();
+    let world = KitWorld {
+        streets: StreetIndex::build([]),
+        occlusion: OcclusionIndex::build([(0, record.polygon.clone(), record.height)]),
+    };
+    let plan = pipeline::plan_building(&record, &world, 0, 0.).unwrap();
+    let inner: Vec<_> = plan
+        .frame
+        .edges
+        .iter()
+        .filter(|e| [3.0, 4.8].contains(&e.start.x) && e.start.x == e.end.x)
+        .collect();
+    assert_eq!(inner.len(), 2);
+    for edge in inner {
+        assert!(
+            openings(&plan.plan, edge.index).is_empty(),
+            "the opposite wing is less than 2m away"
+        );
+        assert!(
+            !plan
+                .plan
+                .parts
+                .iter()
+                .any(|p| p.edge == Some(edge.index) && p.kind.starts_with("balcony"))
+        );
+    }
+    assert!(plan.plan.edges.iter().any(|e| !e.openings.is_empty()));
+}
+
+#[test]
+fn pcg_region_neighborhood_canberra_uses_recorded_campus_programs() {
+    let raw = include_bytes!("../../eo-app/tests/osm-derived/v1/canberra.json");
+    let features = eo_data::osm_buildings::read(raw, |lat, lon| {
+        [(lon - 149.1186) * 90_800., (lat + 35.278) * 111_000.]
+    })
+    .unwrap();
+    let profile = pcg::Profile {
+        name: "Canberra",
+        wall: "brick-running-bond",
+        facade_rule: "Window+",
+        ..pcg::SAN_FRANCISCO
+    };
+    let records: Vec<_> = features
+        .into_iter()
+        .map(|f| pcg::record_with_neighborhood(f, profile, None, None).unwrap())
+        .collect();
+    let world = KitWorld {
+        streets: StreetIndex::build([]),
+        occlusion: OcclusionIndex::build(
+            records
+                .iter()
+                .enumerate()
+                .map(|(i, r)| (i as u32, r.polygon.clone(), r.height)),
+        ),
+    };
+    assert_eq!(records.len(), 4);
+    for (i, rec) in records.iter().enumerate() {
+        let plan = pipeline::plan_building(rec, &world, i as u32, 0.).unwrap();
+        let expected = match rec.name.as_str() {
+            "Hancock Library East Wing" => "campus-library",
+            "FSES Field Services" | "Central Plant Building" => "campus-services",
+            "Sports Centre and Pool" => "sports-hall",
+            name => panic!("unknown fixture {name}"),
+        };
+        assert_eq!(plan.plan.extra["pcg"]["neighborhoodFamily"], expected);
+        assert_eq!(plan.plan.material("wall"), Some("brick-running-bond"));
+        let cooked = pcg::cook_package(rec, &world, i as u32).unwrap();
+        assert_eq!(cooked.key.to_string(), rec.key);
+        assert!(cooked.mesh.triangles() > 12 && cooked.collision().count() > 0);
+        eprintln!(
+            "canberra {expected}: {} triangles {} openings",
+            cooked.mesh.triangles(),
+            plan.plan.edges.iter().flat_map(|e| &e.openings).count()
+        );
+    }
 }

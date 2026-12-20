@@ -349,6 +349,8 @@ impl Site {
         let entrance = Grammar::compile(
             if retail {
                 "Shop*,Entry,Shop*"
+            } else if detail.as_ref().is_some_and(|d| matches!(d.family, "campus-services" | "sports-hall" | "service-building")) {
+                "{Window:1,Blank:5}*,Entry,{Window:1,Blank:5}*"
             } else {
                 "Window*,Entry,Window*"
             },
@@ -368,6 +370,9 @@ impl Site {
             let Ok(fit) = grammar.fit(width, seed) else {
                 continue;
             };
+            // layout_bays centers any unspent span around the requested
+            // bays. Legacy packages retain their original producer.
+            let start = end + if detail.is_some() { fit.remaining * 0.5 } else { 0.0 };
             let mut bays = vec![];
             let mut shopfronts = vec![];
             for (index, span) in fit.spans.iter().enumerate() {
@@ -393,13 +398,15 @@ impl Site {
                     .filter_map(|t| {
                         let (x, z) = edge
                             .basis
-                            .at(end + span.start + t * (span.end - span.start), 0.1);
+                            .at(start + span.start + t * (span.end - span.start), 0.1);
                         neighbours.cover_top(x, z, self_id)
                     })
                     .reduce(f64::max);
                 // A new package's openings require actual separation across
                 // the whole bay, including neighbours between point probes.
-                let blocked = detail.is_some() && !neighbours.strip_clear(edge, end + span.start, end + span.end, 2.0, self_id);
+                let (s0, s1) = (start + span.start, start + span.end);
+                let blocked = detail.is_some() && (!frame.strip_clear(edge, s0, s1, 2.0)
+                    || !neighbours.strip_clear(edge, s0, s1, 2.0, self_id));
                 let rows: Vec<_> = floors
                     .spans
                     .iter()
@@ -432,7 +439,7 @@ impl Site {
                     && span.symbol == "Pair"
                     && f.tag("building") == "apartments"
                 {
-                    balconies.push((edge, index, end + span.start + 0.2, end + span.end - 0.2));
+                    balconies.push((edge, index, s0 + 0.2, s1 - 0.2));
                 }
             }
             let mut elevation = json!({

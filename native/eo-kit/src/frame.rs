@@ -110,6 +110,19 @@ pub struct Frame {
 }
 
 impl Frame {
+    /// The outward strip of an edge must miss every other section of this
+    /// footprint, including an opposite wing in a narrow light court. Use
+    /// conservative segment bounds in the local edge basis.
+    pub(crate) fn strip_clear(&self, edge: &Edge, s0: f64, s1: f64, depth: f64) -> bool {
+        self.edges.iter().filter(|e| e.index != edge.index).all(|e| {
+            let [a, b] = [e.start, e.end].map(|p| {
+                let x = p.x - edge.start.x;
+                let z = p.z - edge.start.z;
+                [x * edge.u.x + z * edge.u.z, x * edge.n.x + z * edge.n.z]
+            });
+            a[0].max(b[0]) < s0 || a[0].min(b[0]) > s1 || a[1].max(b[1]) < 0.0 || a[1].min(b[1]) > depth
+        })
+    }
     pub fn to_world(&self, px: f64, pz: f64) -> P2 {
         P2::new(
             self.center.x + self.right.x * px + self.front.x * pz,
