@@ -20,7 +20,8 @@ mod demand;
 mod geometry;
 pub(crate) mod split;
 mod surface_delta;
-pub(crate) mod variant;
+#[cfg(test)]
+pub(crate) use crate::virtual_texture::specialization as variant;
 mod vt_prefix;
 
 // Up to seven class lists. The two outside endpoints remain city queries 2 and 3.

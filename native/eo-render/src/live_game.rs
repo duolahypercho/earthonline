@@ -206,10 +206,10 @@ impl CityRecipe {
         } else { csrc };
         let csrc = match variant {
             Variant::Original => csrc,
-            Variant::NoWrite => crate::city_probe::variant::no_feedback(csrc),
-            Variant::Feedback => crate::city_probe::variant::feedback_only(csrc),
+            Variant::NoWrite => crate::virtual_texture::specialization::no_feedback(csrc),
+            Variant::Feedback => crate::virtual_texture::specialization::feedback_only(csrc),
         };
-        // Only the G-buffer pipeline is used by the extra diagnostic pass.
+        // The two VT specializations only apply to the G-buffer path.
         let module = (!probe).then(|| crate::pipeline_threads::module(d, Some(label), &csrc));
         let pipe = module.as_ref().map(|m| self.pipeline(d, layout, m, label, false, false));
         if !probe { perf_log::log_shader(label, &csrc, ct0.elapsed().as_secs_f64() * 1e3); }
@@ -229,20 +229,24 @@ impl CityRecipe {
                 if class != look::CITY_GENERAL {
                     rt_csrc = rt_csrc.replacen("const LK_FRAG_SSR_ANY: bool = true;", "const LK_FRAG_SSR_ANY: bool = false;", 1);
                 }
-                crate::city_probe::variant::check_control(&rt_csrc, probe, feedback);
+                if probe || crate::city_probe::vt_null() || crate::city_probe::vt_split() {
+                    crate::virtual_texture::specialization::check_control(&rt_csrc, probe, feedback);
+                }
                 let rt_mod = crate::pipeline_threads::module(&d, Some(rt_label), &rt_csrc);
                 let p = self.pipeline_for(d, layout, &rt_mod, rt_label, false, true, feedback);
                 perf_log::log_shader(rt_label, &rt_csrc, rt0.elapsed().as_secs_f64() * 1e3);
                 p
             } else {
-                crate::city_probe::variant::check_control(&csrc, probe, feedback);
+                if probe || crate::city_probe::vt_null() || crate::city_probe::vt_split() {
+                    crate::virtual_texture::specialization::check_control(&csrc, probe, feedback);
+                }
                 let module = module.unwrap_or_else(|| crate::pipeline_threads::module(d, Some(rt_label), &csrc));
                 let p = self.pipeline_for(d, layout, &module, rt_label, false, true, feedback);
                 perf_log::log_shader(rt_label, &csrc, rt0.elapsed().as_secs_f64() * 1e3);
                 p
             }
         });
-        // A diagnostic caller requests only the second element.
+        // VT specializations request only the second element.
         (pipe.unwrap_or_else(|| rt_pipe.as_ref().expect("VT probe needs a G-buffer").clone()), rt_pipe)
     }
 
@@ -252,13 +256,13 @@ impl CityRecipe {
         self.build_classes(d, materials, Variant::Original)
     }
 
-    pub(crate) fn vt_control(&self, d: &wgpu::Device, materials: &[crate::GpuMaterial]) -> Option<crate::city_probe::split::Control> {
+    pub(crate) fn vt_pipelines(&self, d: &wgpu::Device, materials: &[crate::GpuMaterial], writer: bool) -> Option<crate::virtual_texture::split::Pipelines> {
         if !self.rt_live { return None; }
         let read = self.build_classes(d, materials, Variant::NoWrite).1?;
-        let feedback = if crate::city_probe::vt_split() {
+        let feedback = if writer {
             Some(self.build_classes(d, materials, Variant::Feedback).1?)
         } else { None };
-        Some(crate::city_probe::split::Control { read, feedback })
+        Some(crate::virtual_texture::split::Pipelines { read, feedback })
     }
 
     fn build_classes(&self, d: &wgpu::Device, materials: &[crate::GpuMaterial], variant: Variant) -> (ClassPipelines, Option<ClassPipelines>) {

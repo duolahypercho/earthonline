@@ -1,6 +1,6 @@
-//! A transient control for the early opaque pass. This is not a streaming
-//! mode. Keep the entire material table (including its writable declaration),
-//! address calculation and filtering. Only remove the feedback increments.
+//! The VT writer retains material selection, derivatives, discards and
+//! ownership. The reader uses the same page addresses and omits exactly
+//! the two feedback increments. Validate generated stages before use.
 use wgpu::naga;
 
 pub(crate) fn no_feedback(source: String) -> String {
@@ -54,7 +54,7 @@ pub(crate) fn feedback_only(mut source: String) -> String {
 }
 
 fn validated(source: &str) -> (naga::Module, naga::valid::ModuleInfo) {
-    let module = naga::front::wgsl::parse_str(source).expect("city probe WGSL");
+    let module = naga::front::wgsl::parse_str(source).expect("VT city WGSL");
     let info = naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
         naga::valid::Capabilities::all(),
@@ -95,7 +95,7 @@ pub(crate) fn check_control(source: &str, probe: bool, feedback: bool) {
         verify_feedback(source);
     } else if probe {
         verify(source);
-    } else if super::vt_null() || super::vt_split() {
+    } else {
         verify_original(source);
     }
 }
@@ -106,8 +106,7 @@ fn verify_original(source: &str) {
     verify(&no_feedback(source.to_owned()));
 }
 
-// This extra draw reuses the real targets before the production clears.
-// No vertex or fragment stage in the control may write a shared resource.
+// No vertex or fragment stage in the reader may write a shared resource.
 pub(crate) fn verify(source: &str) {
     let (module, info) = validated(source);
     let binding = module
@@ -128,7 +127,7 @@ pub(crate) fn verify(source: &str) {
             .entry_points
             .iter()
             .position(|entry| entry.name == name)
-            .expect("city probe entry");
+            .expect("VT city entry");
         let ep = info.get_entry_point(index);
         for (handle, var) in module.global_variables.iter() {
             if var.binding.is_some() {

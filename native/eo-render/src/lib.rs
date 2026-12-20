@@ -1019,7 +1019,7 @@ pub struct Renderer {
     /// (`CityClasses` + `--rt-gi`/`--rt-reflect`/`--glass-rt`/`--rt-shadows`) matching class
     /// pipelines writing the traced passes' G-buffer, avoiding monolithic uber-shader draws when RT is active.
     class_rt_pipelines: Option<ClassPipelines>,
-    vt_control: Option<city_probe::split::Control>,
+    vt_control: Option<virtual_texture::split::Pipelines>,
     /// (`EO_LIVE_GAME=1`) the class recipe and the installed real-frame reload, if any.
     live_game: Option<live_game::LiveGame>,
     /// (the resident lab, `EO_LAB_DIR`) the city's class pipelines' builder, kept (lab.rs).
@@ -2453,7 +2453,7 @@ impl Renderer {
         }
         let vt_control = if classes && init.sample_count == 1 && !init.debug_ids
             && ctx.info.backend == wgpu::Backend::Metal && city_probe::vt_control() {
-            city_recipe.vt_control(d, init.materials)
+            city_recipe.vt_pipelines(d, init.materials, city_probe::vt_split())
         } else { None };
         let live_game = live_game::enabled().then(|| live_game::LiveGame::new(city_recipe, init.materials));
         let mut renderer = Self {

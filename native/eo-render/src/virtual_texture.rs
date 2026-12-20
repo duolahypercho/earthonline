@@ -3,6 +3,9 @@
 //! full content identity and a view generation, never a destination slot.
 use crate::bounds::Feedback;
 use eo_assets::virtual_texture::{self as vt, Key, Pack};
+
+pub(crate) mod specialization;
+pub(crate) mod split;
 use std::{
     sync::{
         Arc, Mutex,
