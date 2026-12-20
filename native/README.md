@@ -1850,8 +1850,8 @@ blender -b artifacts/ocean/sf-habitats.blend --python-exit-code 1 --python scrip
 ### HDR output
 
 Choose **Settings → Display → HDR Output** in the title or pause menu.
-New and existing profiles without a saved choice start in SDR. Restart
-to change modes. **Auto** checks the screen at launch. **On**
+New and existing profiles without a saved choice start in **Auto**.
+Restart to change modes. Auto checks the screen at launch. **On**
 requests a linear extended sRGB surface with 16-bit floating-point channels
 even when the system cannot report the panel's potential. **Off** keeps
 the original SDR surface. Play, the interface and multiplayer share the
