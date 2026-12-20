@@ -1197,6 +1197,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--hyper-tonemap" => a.look.hyper_tonemap = true,
             "--no-hyper-tonemap" => a.look.hyper_tonemap = false,
             "--natural-grade" | "--no-natural-grade" => a.look.natural_grade = s == "--natural-grade",
+            "--neutral-sun-key" | "--no-neutral-sun-key" => a.look.neutral_sun_key = s == "--neutral-sun-key",
             "--scene-tonemap" | "--no-scene-tonemap" => a.look.scene_tonemap = s == "--scene-tonemap",
             // canonical group 3: volumetric clouds (`--volumetric-clouds` / `--no-volumetric-clouds`)
             "--volumetric-clouds" | "--no-volumetric-clouds" => {
@@ -2056,6 +2057,8 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --no-scene-tonemap   Restore the previous exposure and color response (default)\n\
     --natural-grade      Gentler color with no extra blue boost under --hyper-tonemap (off by default)\n\
     --no-natural-grade   Restore the usual color strength\n\
+    --neutral-sun-key    Use physical clear high-sun chroma in the city, holding direct luminance (opt-in)\n\
+    --no-neutral-sun-key Restore the usual near-city sunlight tint\n\
     --adapt-glare        Transient dark-to-light eye-adaptation glare burst & decaying streak on bright lights (on in --play / --play-look; --no-adapt-glare: off)\n\
     --light-transport    Enable all twelve experimental lighting options (see Kill switches in native/README.md)\n\
     --transport-fast     Specialize enabled lighting and share repeated work (--no-transport-fast to compare)\n\

@@ -467,6 +467,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--hyper-tonemap" => a.look.hyper_tonemap = true,
             "--no-hyper-tonemap" => a.look.hyper_tonemap = false,
             "--natural-grade" | "--no-natural-grade" => a.look.natural_grade = s == "--natural-grade",
+            "--neutral-sun-key" | "--no-neutral-sun-key" => a.look.neutral_sun_key = s == "--neutral-sun-key",
             "--scene-tonemap" | "--no-scene-tonemap" => a.look.scene_tonemap = s == "--scene-tonemap",
             "--shade-exposure" => a.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE,
             "--no-shade-exposure" => a.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE,
