@@ -307,6 +307,7 @@ struct Item {
     pose: Pose,
     job: Job,
     blas: Blas,
+    size: wgpu::BlasTriangleGeometrySizeDescriptor,
     dirty: bool,
 }
 
@@ -485,7 +486,7 @@ impl Gpu {
                 )
             }).clone();
             plan.owners.push(owner);
-            plan.items.push(Item { owner, pose: st.pose, job, blas, dirty });
+            plan.items.push(Item { owner, pose: st.pose, job, blas, size: size(pair), dirty });
         }
         Some(plan)
     }
@@ -527,15 +528,12 @@ impl Plan<'_> {
         self.items.iter().filter(|i| i.dirty).map(|i| u64::from(i.owner.pair.indices / 3)).sum()
     }
 
-    pub(super) fn submit(&self, q: &wgpu::Queue) {
+    pub(super) fn encode<'a>(&'a self, q: &wgpu::Queue, enc: &mut wgpu::CommandEncoder,
+        entries: &mut Vec<wgpu::BlasBuildEntry<'a>>,
+    ) {
         let Some(gpu) = self.gpu else { return };
         let jobs: Vec<Job> = self.items.iter().filter(|i| i.dirty).map(|i| i.job).collect();
         if !jobs.is_empty() {
-            // As in posed::State::prepare, Metal resolves indirect BLAS
-            // resource IDs only after this build batch has been submitted.
-            let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("grove BLAS publication"),
-            });
             let work = jobs.iter().map(|j| j[4].max(j[5])).max().unwrap();
             q.write_buffer(&gpu.jobs, 0, bytemuck::cast_slice(&jobs));
             {
@@ -547,20 +545,16 @@ impl Plan<'_> {
                 pass.dispatch_workgroups(work.div_ceil(64), jobs.len() as u32, 1);
             }
             let pool = &gpu.bank.pool;
-            let builds: Vec<_> = self.items.iter().filter(|i| i.dirty).map(|i| {
-                let p = i.owner.pair;
-                (i, size(p))
-            }).collect();
-            let entries: Vec<_> = builds.iter().map(|(i, size)| wgpu::BlasBuildEntry {
+            // Keep the pose, BLAS writes and all referring TLAS instances
+            // in one ordered build so the backend can declare dependencies.
+            entries.extend(self.items.iter().filter(|i| i.dirty).map(|i| wgpu::BlasBuildEntry {
                 blas: &i.blas,
                 geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
-                    size, vertex_buffer: pool, first_vertex: i.job[8] / 5, vertex_stride: 20,
+                    size: &i.size, vertex_buffer: pool, first_vertex: i.job[8] / 5, vertex_stride: 20,
                     index_buffer: Some(pool), first_index: Some(i.job[9]),
                     transform_buffer: None, transform_buffer_offset: None,
                 }]),
-            }).collect();
-            enc.build_acceleration_structures(entries.iter(), std::iter::empty());
-            q.submit([enc.finish()]);
+            }));
         }
     }
 

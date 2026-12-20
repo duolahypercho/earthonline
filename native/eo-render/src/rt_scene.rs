@@ -3881,7 +3881,7 @@ impl RtScene {
         let tracked = grove_changed || st.skin_changed || st.stats.wind.bytes != 0 || st.posed.is_some() || self.lumen_attached || self.authored_motion.is_some()
             || self.surface_cache.is_some() || st.lumen_ownership.is_some();
         let publish = publish_trace_set(rebuild, total_inst, st.tlas_live, tracked);
-        if publish { groves.submit(&self.queue); }
+        if publish { groves.encode(&self.queue, enc, &mut entries); }
         st.stats.blas_builds += groves.builds();
         st.stats.built_triangles += grove_build;
         if publish {
