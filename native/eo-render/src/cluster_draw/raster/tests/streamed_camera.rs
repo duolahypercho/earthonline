@@ -20,6 +20,8 @@ const WIDE_WORDS: u32 = WIDE_FACES * 3;
 const WIDE_SLOTS: usize = WIDE_FACES as usize / CLUSTER_TRIANGLES;
 const WIDE_HEAD: u32 = 64;
 const WIDE_LEAF: u32 = WIDE_HEAD + WIDE_FACES - 1;
+const LANDMARK_MATERIAL: u32 = 207;
+const LANDMARK_TAIL: u32 = WIDE_FACES - CLUSTER_TRIANGLES as u32;
 const KIT: u32 = 1;
 const MODEL: u32 = 2;
 const KIT_FACES: usize = 63;
@@ -100,6 +102,22 @@ fn check_wide_indices(words: &[u32], phase: &str) {
         *hit = true;
     }
     assert!(seen.into_iter().all(|hit| hit), "{phase} incomplete bank");
+}
+
+// Translate the final visibility block by a pixel, leaving a clear gap
+// at its start. This makes the last 128 faces independently identifiable.
+fn landmark_pixel(ordinal: u32) -> u32 {
+    WIDE_HEAD + ordinal + u32::from(ordinal >= LANDMARK_TAIL)
+}
+
+fn landmark_ordinal(pixel: u32) -> Option<u32> {
+    if (WIDE_HEAD..WIDE_HEAD + LANDMARK_TAIL).contains(&pixel) {
+        Some(pixel - WIDE_HEAD)
+    } else if (landmark_pixel(LANDMARK_TAIL)..=landmark_pixel(WIDE_FACES - 1)).contains(&pixel) {
+        Some(pixel - WIDE_HEAD - 1)
+    } else {
+        None
+    }
 }
 
 fn kit_mesh(base_material: u32, offsets: &[u32]) -> kit::Candidate {
@@ -298,6 +316,15 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
         opaque_glass_counts: vec![],
     }
     .into_upload();
+    // A separate immutable static range, including one extra valid triangle
+    // for the over-limit fallback. Unlike kit palettes, kind 9 uses the row's
+    // material even when the packed vertex colour has a high byte.
+    let landmark_base = vertices.len() as u32;
+    let landmark_first = indices.len() as u32;
+    for i in 0..WIDE_FACES {
+        indices.extend(face(&mut vertices, landmark_pixel(i), 19, landmark_base));
+    }
+    indices.extend([0, 1, 2]);
     let model_base = vertices.len() as u32;
     let model_first = indices.len() as u32;
     indices.extend(face(&mut vertices, 0, 0, model_base));
@@ -446,11 +473,27 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
     cam.fov_y_deg = 90.;
     let serial = Cell::new(0);
     let door_pixel = Cell::new(65);
+    // Reuse the released kit scene row for the landmark; its static source
+    // has a distinct base vertex, index range and fixed material.
+    let landmark_row: Cell<Option<GpuObject>> = Cell::new(None);
+    let landmark_registered = Cell::new(false);
+    let mut landmarks = crate::landmarks::LandmarkStatic::default();
+    landmarks.note_rigid(KIT as usize);
 
     let frame = |phase: &str, kit_count: usize, exact: bool| {
         let wide = kit_count == WIDE_SLOTS;
         serial.set(serial.get() + 1);
         pass.test_feedback(serial.get(), &[KIT, MODEL]);
+        let landmark = landmark_row.get();
+        let stock_landmark = landmark.filter(|_| !wide);
+        if let Some(row) = landmark {
+            let rows = [GpuObject::zeroed(), row, model];
+            pass.discover_city(
+                &rows,
+                landmark_registered.get().then_some(&landmarks),
+                cam.eye,
+            );
+        }
         pass.update(q, &cam, HEIGHT);
         let roster = pass.roster();
         let active = roster["active"].as_array().unwrap();
@@ -463,6 +506,15 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
         // The actual selection/assembly pipeline writes all triangle commands.
         let mut routes = [0; 3];
         let mut draws = [[0u32; 5]; 3 * 15];
+        if let Some(row) = stock_landmark {
+            draws[KIT as usize] = [
+                row.index_count,
+                1,
+                row.first_index,
+                row.base_vertex as u32,
+                KIT,
+            ];
+        }
         for item in active {
             let id = item["object"].as_u64().unwrap() as u32;
             let bank = item["bank"].as_u64().unwrap() as usize;
@@ -484,6 +536,22 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
         }
         if wide {
             let start = draws[KIT as usize][2];
+            if landmark.is_some() {
+                let row = active.iter().find(|item| item["object"] == KIT).unwrap();
+                assert_eq!(row["source"], "Landmark", "{phase} source kind");
+                assert_eq!(row["pages"], 0, "{phase} exact replay has no pages");
+                assert_eq!(pass.arena.as_ref().unwrap().kit_stride(), WIDE_WORDS);
+                let (_, banks) = pass.coverage_roster();
+                let bank = banks.iter().find(|bank| bank.object == KIT).unwrap();
+                assert!(bank.exact_replay, "{phase} immutable source replay");
+                assert!(bank.slots.is_empty(), "{phase} no page leases");
+                assert_eq!(bank.clusters.len() * 2, WIDE_SLOTS);
+                assert_eq!(
+                    bank.clusters.iter().map(|c| c.coarse_count).sum::<u32>(),
+                    WIDE_WORDS,
+                    "{phase} bank index capacity"
+                );
+            }
             assert_eq!(membership[3 + KIT as usize], start, "{phase} kit route");
             if exact {
                 let neighbor = draws[MODEL as usize][2];
@@ -613,7 +681,11 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
             let want = if exact && matches!(pixel, 0 | 63) {
                 model_visible += 1;
                 [MODEL, 220]
-            } else if wide && ((WIDE_HEAD..WIDE_LEAF).contains(&pixel) || pixel == door_pixel.get()) {
+            } else if wide && landmark.is_some() && landmark_ordinal(pixel).is_some() {
+                kit_visible += 1;
+                [KIT, LANDMARK_MATERIAL]
+            } else if wide && landmark.is_none()
+                && ((WIDE_HEAD..WIDE_LEAF).contains(&pixel) || pixel == door_pixel.get()) {
                 kit_visible += 1;
                 let ordinal = pixel.min(WIDE_LEAF) - WIDE_HEAD;
                 [KIT, 181 + (ordinal / 256) % 7]
@@ -649,7 +721,7 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
                 let cmd = &words[at..at + 5];
                 assert_eq!(
                     (cmd[1], cmd[3], cmd[4]),
-                    (1, wide_base, slot),
+                    (1, landmark.map_or(wide_base, |row| row.base_vertex as u32), slot),
                     "{phase} slot draw at pixel {pixel}"
                 );
                 assert!(
@@ -662,7 +734,12 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
                     "{phase} primitive outside kit bank at pixel {pixel}"
                 );
                 let at = (assembled / 4 + first - kit_start) as usize;
-                let expected = 3 * (pixel.min(WIDE_LEAF) - WIDE_HEAD);
+                let ordinal = if landmark.is_some() {
+                    landmark_ordinal(pixel).unwrap()
+                } else {
+                    pixel.min(WIDE_LEAF) - WIDE_HEAD
+                };
+                let expected = 3 * ordinal;
                 assert_eq!(
                     &words[at..at + 3],
                     &[expected, expected + 1, expected + 2],
@@ -676,9 +753,14 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
                 "{phase} visibility export at pixel {pixel}"
             );
             let at = at + (plane / 4) as usize;
+            let shaded_want = if stock_landmark.is_some() && landmark_ordinal(pixel).is_some() {
+                [KIT, LANDMARK_MATERIAL]
+            } else {
+                want
+            };
             assert_eq!(
                 &words[at..at + 2],
-                &want,
+                &shaded_want,
                 "{phase} shaded material at pixel {pixel}"
             );
         }
@@ -688,6 +770,10 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
         let draw_words = &words[(3 * plane / 4) as usize..];
         for (id, visible) in [(KIT, kit_visible), (MODEL, model_visible)] {
             let cmd = &draw_words[id as usize * 5..id as usize * 5 + 5];
+            if id == KIT && stock_landmark.is_some() {
+                assert_eq!(cmd, &draws[id as usize], "{phase} ordinary fallback draw");
+                continue;
+            }
             assert_eq!(
                 cmd[0],
                 visible * 3,
@@ -816,4 +902,47 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
     frame("retire wide kit without losing neighbor", 0, true);
     pass.remove_model(q, MODEL);
     frame("retire neighbor", 0, false);
+
+    let mut landmark = object(
+        ObjectKind::Landmark,
+        landmark_first,
+        WIDE_WORDS,
+        landmark_base as i32,
+        LANDMARK_MATERIAL,
+    );
+    landmark.lod_role = crate::scene::LOD_ALWAYS;
+    landmark.lod_group = crate::scene::NO_GROUP;
+    let publish_landmark = |row: GpuObject| {
+        landmark_row.set(Some(row));
+        q.write_buffer(
+            &ob,
+            u64::from(KIT) * size_of::<GpuObject>() as u64,
+            bytemuck::bytes_of(&row),
+        );
+    };
+    publish_landmark(landmark);
+    frame("landmark without rigid validation uses stock draw", 0, false);
+    landmark_registered.set(true);
+    frame("validated wide landmark replay", WIDE_SLOTS, false);
+    pass.queue_model(MODEL, &[model], &vertices[model_base as usize..], &indices, 0);
+    pass.model_resident(MODEL);
+    frame("wide landmark with adjacent model", WIDE_SLOTS, true);
+
+    // Withdraw the scene row after retiring its bank. The neighbor remains live.
+    pass.remove_kit_range(q, KIT, 1);
+    landmark_row.set(None);
+    q.write_buffer(
+        &ob,
+        u64::from(KIT) * size_of::<GpuObject>() as u64,
+        bytemuck::bytes_of(&GpuObject::zeroed()),
+    );
+    frame("retire wide landmark without losing neighbor", 0, true);
+
+    // A validated row one triangle over the camera bank must remain in
+    // the ordinary material pass; the neighbor must still use visibility.
+    landmark.index_count += 3;
+    publish_landmark(landmark);
+    frame("over-limit landmark stock fallback with neighbor", 0, true);
+    pass.remove_model(q, MODEL);
+    frame("over-limit fallback without neighbor", 0, false);
 }
