@@ -4888,7 +4888,7 @@ impl Renderer {
             }
             if let Some(planet) = &self.planet {
                 self.look.bind_main(&mut pass);
-                planet.encode(&mut pass, self, opaque_city);
+                planet.encode(&mut pass, self, opaque_city, ownership.as_ref());
                 if !planet.space { self.look.draw_sky(&mut pass); }
                 return;
             }
@@ -5137,7 +5137,7 @@ impl Renderer {
         // Previews can replay the same lists with different geometry.
         // Only filter draws when visibility describes every consumer.
         let issued = self.cluster_draw.as_ref().filter(|c| c.raster.is_some())
-            .filter(|_| previews.is_empty() && live_city.is_none()
+            .filter(|_| self.planet.is_none() && previews.is_empty() && live_city.is_none()
                 && lab::toggle_u32("city_skip", 0) == 0
                 && (self.compact || frame_ranges.is_none()))
             .map(|_| {

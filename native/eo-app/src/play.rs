@@ -523,7 +523,15 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
         return None;
     }
     apply_population_default(&mut raw);
-    Some(parse_full(&raw).and_then(|(mut args, opts, globals)| {
+    Some(prepare_play(&raw).and_then(|(args, opts, settings_apply)| {
+        if opts.bench { bench(&args, &opts, process_start) } else { window::run(&args, &opts, &raw, settings_apply, process_start) }
+    }))
+}
+
+// Offscreen pipeline checks need the same switch resolution as play before
+// constructing the World and its renderer. They stop short of the window.
+fn prepare_play(raw: &[String]) -> Result<(Args, PlayOpts, bool)> {
+    parse_full(raw).and_then(|(mut args, opts, globals)| {
         let settings_apply = !opts.bench && !raw.iter().any(|a| a == "--no-settings-apply");
         eo_render::lawn_blades::sward::set_lawn_mix_from_args(&raw);
         eo_render::lawn_blades::sward::set_lawn_kinds_from_args(&raw);
@@ -564,9 +572,12 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
         eo_render::rt_match::set_from_args(&raw); // (`--rt-scene-match`) before the traced scene or the agents
         eo_render::hybrid_rooms::set_enabled(args.look.hybrid_rooms);
         eo_render::light_balance::set_enabled(crate::quality::photoreal_light_balance(&raw, args.look.photoreal)); // (`--light-balance` / `--photoreal`)
-        if opts.bench { bench(&args, &opts, process_start) } else { window::run(&args, &opts, &raw, settings_apply, process_start) }
-    }))
+        Ok((args, opts, settings_apply))
+    })
 }
+
+#[cfg(test)]
+mod planet_draw;
 
 /// main.rs's defaults (`parse_args`), field by field: `Args` has no Default.
 fn base_args() -> Args {
