@@ -241,3 +241,34 @@ fn virtual_shadow_maps_light_receivers_reuse_expire_and_roll_back() {
         assert_eq!(r.virtual_shadow_stats()["allocated"], false);
     });
 }
+
+/// Submit one more than the fixed per-page limit. All commands reference
+/// the same box, with loose (conservative) city bounds touching every page.
+/// A cropped result would differ from the matching C0 edge on the first hit.
+#[test]
+fn virtual_shadow_maps_reject_overflow_before_readback() {
+    use eo_render::look::{ShaderFeatures, with_shader_features};
+    let ctx = ctx();
+    let opts = LookOptions { virtual_shadow_maps: true, ao: false, shadow_map: 2048, ..Default::default() };
+    with_shader_features(ShaderFeatures::of(&opts, false, false, false), || {
+        let (mut v, mut i, mut o) = (vec![], vec![], vec![]);
+        quad_box(Vec3::new(-60., -1., -60.), Vec3::new(60., 0., 60.), ObjectKind::Terrain, &mut v, &mut i, &mut o);
+        quad_box(Vec3::new(-2., 0., -2.), Vec3::new(2., 10., 2.), ObjectKind::Building, &mut v, &mut i, &mut o);
+        o[1].min = [-60.; 3];
+        o[1].max = [60.; 3];
+        o.resize(514, o[1]);
+        let mut r = Renderer::from_parts(&ctx, &v, &i, &o, wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
+        r.look.set_time_of_day(15.);
+        let draw = |r: &Renderer| render_view(&ctx, r, 1, None, Camera::new(Vec3::new(0., 8., 10.), 0., -0.72, W as f32 / H as f32));
+        r.look.set_options(&ctx.device, LookOptions { virtual_shadow_maps: false, ..opts });
+        let baseline = draw(&r);
+        r.look.set_options(&ctx.device, opts);
+        assert!(draw(&r) == baseline);
+        assert!(draw(&r) == baseline, "partial depth escaped before GPU feedback");
+        assert!(draw(&r) == baseline, "overflow was confirmed as a static cache hit");
+        let st = r.virtual_shadow_stats();
+        assert_eq!(st["active"], true, "{st}");
+        assert_eq!(st["last_overflow_pages"], st["mapped"], "{st}");
+        assert_eq!(st["static_redraws"], st["mapped"], "{st}");
+    });
+}
