@@ -73,8 +73,12 @@ impl Builder {
             .position(|r| r.key == key)
             .context("unknown surveyed building")?;
         let rec = &self.city.records[i];
-        let plan = pipeline::plan_building(rec, &self.city.world, i as u32, 0.)
-            .context("building has no native plan")?;
+        // Legacy digests describe the original city builder. Never let
+        // a live city decoration switch alter the pinned fallback.
+        let plan = eo_kit::pcg::with_city_infill(false, || {
+            pipeline::plan_building(rec, &self.city.world, i as u32, 0.)
+        })
+        .context("building has no native plan")?;
         let origin = [plan.frame.centroid.x, 0., plan.frame.centroid.z];
         let mesh = pipeline::build_rung_with(&plan, 0, 0);
         self.models.from_rung(&mesh, origin)

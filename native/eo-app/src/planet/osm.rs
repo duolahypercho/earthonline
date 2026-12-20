@@ -81,7 +81,12 @@ impl Catalog {
             {
                 elevated.insert(f.key);
             }
-            records.push(pcg::record(f, profile, None, None).map_err(anyhow::Error::msg)?);
+            let record = if meta.neighborhood {
+                pcg::record_with_neighborhood(f, profile, None, None)
+            } else {
+                pcg::record(f, profile, None, None)
+            };
+            records.push(record.map_err(anyhow::Error::msg)?);
         }
         let world = KitWorld {
             streets: StreetIndex::build([]),

@@ -61,6 +61,9 @@ pub struct OsmSource {
     pub lon: f64,
     pub sha256: String,
     pub profile: OsmProfile,
+    /// Optional producer recipe. Never infer this from the active game.
+    #[serde(default)]
+    pub neighborhood: bool,
 }
 
 impl OsmSource {

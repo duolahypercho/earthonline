@@ -184,6 +184,11 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     status["launch_switches"] = json!(launch_switches);
     // Flight allocates a worker, collision provider and a far-shore pipeline.
     // Expose it even before the next coordinated switch census.
+    status["launch_switches"]["pcg-city-infill"] = json!({
+        "control":"launch", "switches":["--pcg-city-infill","--no-pcg-city-infill"],
+        "requested":eo_kit::pcg::city_infill_enabled(),
+        "requires":["native kit","eligible exposed secondary wall"]
+    });
     status["launch_switches"]["planet"] = json!({
         "control":"launch", "switches":["--planet","--no-planet"],
         "requested":args.iter().any(|a| a=="--planet") && !args.iter().any(|a| a=="--no-planet"),

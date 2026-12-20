@@ -21,10 +21,17 @@ fn main() -> Result<()> {
         args.next().unwrap_or_else(|| "berlin".into()),
     ))
     .context("unknown OSM profile")?;
+    let detail = args.next();
     ensure!(
-        args.next().is_none() && input.extension().is_some_and(|s| s == "json"),
-        "expected map.json latitude longitude [berlin|canberra]"
+        args.next().is_none()
+            && input.extension().is_some_and(|s| s == "json")
+            && matches!(detail.as_deref(), None | Some("neighborhood")),
+        "expected map.json latitude longitude [berlin|canberra] [neighborhood]"
     );
-    package::cook(&input, lat, lon, profile)?;
+    if detail.is_some() {
+        package::cook_recipe(&input, lat, lon, profile, true)?;
+    } else {
+        package::cook(&input, lat, lon, profile)?;
+    }
     Ok(())
 }

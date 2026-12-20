@@ -16,6 +16,16 @@ fn hex(bytes: [u8; 32]) -> String {
 }
 
 pub(super) fn cook(input: &Path, lat: f64, lon: f64, profile: OsmProfile) -> Result<PathBuf> {
+    cook_recipe(input, lat, lon, profile, false)
+}
+
+pub(super) fn cook_recipe(
+    input: &Path,
+    lat: f64,
+    lon: f64,
+    profile: OsmProfile,
+    neighborhood: bool,
+) -> Result<PathBuf> {
     let path = input.with_extension("region");
     ensure!(
         fs::metadata(input)?.len() <= 16 * 1024 * 1024,
@@ -27,6 +37,7 @@ pub(super) fn cook(input: &Path, lat: f64, lon: f64, profile: OsmProfile) -> Res
         lon,
         sha256: hash.clone(),
         profile,
+        neighborhood,
     };
     let frame = source.frame()?;
     let catalog = osm::Catalog::open(&path, &source)?;
@@ -52,9 +63,13 @@ pub(super) fn cook(input: &Path, lat: f64, lon: f64, profile: OsmProfile) -> Res
     }
     let attribution = "© OpenStreetMap contributors, https://www.openstreetmap.org/copyright";
     let license = "ODbL 1.0 https://opendatacommons.org/licenses/odbl/1-0/";
+    let mut metadata = serde_json::json!({"lat":lat,"lon":lon,"sha256":hash,"profile":source.profile});
+    if neighborhood {
+        metadata["neighborhood"] = true.into();
+    }
     let bytes = serde_json::to_vec_pretty(&serde_json::json!({
         "version":2,"source":"osm/way","attribution":attribution,"license":license,
-        "osm":{"lat":lat,"lon":lon,"sha256":hash,"profile":source.profile},"placements":rows
+        "osm":metadata,"placements":rows
     }))?;
     let notice = path.with_extension("region.NOTICE.txt");
     ensure!(
