@@ -5712,6 +5712,7 @@ mod window {
                 cam = ph.camera(aspect, self.args.far);
                 view.body_visible = true; // the player is in the picture
             }
+            let mut remote_visible = false;
             if let Some(fl) = self.fly.as_mut().filter(|fl| fl.on) {
                 let mouse = [std::mem::take(&mut self.raw.mouse_dx), std::mem::take(&mut self.raw.mouse_dy)];
                 if !self.paused {
@@ -5734,7 +5735,8 @@ mod window {
                 }
                 // Keep SF streamers and the local audio listener in their own
                 // coordinates. Install a remote camera only at submission.
-                if fl.on && self.planet.as_ref().and_then(|p| p.view(fl, aspect as f32)).is_none() {
+                remote_visible = fl.on && self.planet.as_ref().and_then(|p| p.view(fl, aspect as f32)).is_some();
+                if fl.on && !remote_visible {
                     cam = fl.camera(aspect as f32, self.args.far);
                 }
                 view.body_visible = true; // the player is left standing in the world
@@ -5876,7 +5878,12 @@ mod window {
             eo_render::hitch::timed(eo_render::hitch::Phase::Agents, || {
                 // The scene upload belongs to SF. On return from a regional cut
                 // the last submitted view is still in its own tangent frame.
-                g.agents.pump_for_view(&g.ctx, &g.renderer, focus, wdt, Some(&cam));
+                let agent_view = if remote_visible {
+                    crate::agents::AgentView::Parked
+                } else {
+                    crate::agents::AgentView::City(Some(&cam))
+                };
+                g.agents.pump_for_scene(&g.ctx, &g.renderer, focus, wdt, agent_view);
             });
             detail!("post_agents_and_water");
             g.agents.fit_player_vehicles(&mut g.visual, &mut self.player, &mut self.cw);

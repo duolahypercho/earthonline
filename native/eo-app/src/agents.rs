@@ -697,19 +697,28 @@ pub fn resolve_player_dna_input(lib: &Library, spec: Option<&str>, default_prese
     }
 }
 
-/// A capture seeds the crowd before its first draw. Use the incoming view
-/// for casting, even on a turn in place. Never carry it into the next shot.
-fn portrait_camera(incoming: Option<&eo_render::camera::Camera>, drawn: Option<(glam::Mat4, Vec3, Vec3, f32)>, focus: [f64; 3]) -> Option<(glam::Mat4, Vec3)> {
-    if let Some(cam) = incoming {
-        return Some((cam.view_proj(), cam.eye));
+#[derive(Clone, Copy)]
+pub(crate) enum AgentView<'a> {
+    City(Option<&'a eo_render::camera::Camera>),
+    /// SF keeps simulating while the displayed camera belongs to another tangent frame.
+    Parked,
+}
+
+/// A capture seeds the crowd before its first draw. A parked city must
+/// never bind a new portrait, even if the last eye was near the player.
+fn portrait_camera(view: AgentView<'_>, drawn: Option<(glam::Mat4, Vec3, Vec3, f32)>, focus: [f64; 3]) -> Option<(glam::Mat4, Vec3)> {
+    match view {
+        AgentView::Parked => return None,
+        AgentView::City(Some(cam)) => return Some((cam.view_proj(), cam.eye)),
+        AgentView::City(None) => {}
     }
     drawn.filter(|(_, e, _, _)| (f64::from(e.x) - focus[0]).hypot(f64::from(e.z) - focus[1]) < 40.0)
         .map(|(vp, eye, ..)| (vp, eye))
 }
 
-fn hero_feed_context(renderer: &Renderer, focus: [f64; 3], last_hour: f64, player: Option<eo_agents::feed::PlayerHeroInput>, collection: bool, incoming: Option<&eo_render::camera::Camera>) -> eo_agents::feed::FeedContext {
+fn hero_feed_context(renderer: &Renderer, focus: [f64; 3], last_hour: f64, player: Option<eo_agents::feed::PlayerHeroInput>, collection: bool, view: AgentView<'_>) -> eo_agents::feed::FeedContext {
     let w = renderer.look.sky.weather();
-    let camera = portrait_camera(incoming, renderer.look.current_camera(), focus);
+    let camera = portrait_camera(view, renderer.look.current_camera(), focus);
     let eye = camera.map(|(_, eye)| eye);
     // the focus's ground height is found by the feed's thread (`cam_on_ground`).
     let cam_pos = eye.map_or([focus[0] as f32, 0.0, focus[1] as f32], |e| e.to_array());
@@ -4385,6 +4394,10 @@ impl AgentRuntime {
     }
 
     pub(crate) fn pump_for_view(&mut self, ctx: &GpuContext, renderer: &Renderer, focus: [f64; 3], dt: f64, incoming: Option<&eo_render::camera::Camera>) -> AgentFrameStats {
+        self.pump_for_scene(ctx, renderer, focus, dt, AgentView::City(incoming))
+    }
+
+    pub(crate) fn pump_for_scene(&mut self, ctx: &GpuContext, renderer: &Renderer, focus: [f64; 3], dt: f64, view: AgentView<'_>) -> AgentFrameStats {
         let t0 = Instant::now();
         let mut st = AgentFrameStats::default();
         if let Some(rx) = &self.lib_rx {
@@ -4516,13 +4529,16 @@ impl AgentRuntime {
         let collection = self.lib.as_ref().and_then(|l| l.meta.metahuman_actor.as_ref()).is_some_and(|c| c.uses_collection());
         // Use the same view for the pose request and the upload's draw
         // selection. Frozen shots can reuse a pose without a new feed frame.
-        let incoming = incoming.filter(|_| collection);
-        if let Some(cam) = incoming && let Some(hero) = gpu.and_then(|g| g.hero()) {
+        let view = match view {
+            AgentView::City(_) if !collection => AgentView::City(None),
+            view => view,
+        };
+        if let AgentView::City(Some(cam)) = view && let Some(hero) = gpu.and_then(|g| g.hero()) {
             hero.set_selection_camera(cam);
         }
         let needs_context = self.opts.npc.any_hero() || collection;
         let (last_hour, player) = (self.last_hour, self.player_hero_input.clone());
-        let feed_ctx = || needs_context.then(|| hero_feed_context(renderer, focus, last_hour, player.clone(), collection, incoming));
+        let feed_ctx = || needs_context.then(|| hero_feed_context(renderer, focus, last_hour, player.clone(), collection, view));
         if let Some(sim) = &mut self.sim {
             if let Some(obs) = self.traffic_observations.take() {
                 sim.set_traffic_observations(obs);
@@ -6356,12 +6372,13 @@ mod tests {
                 let old = Camera::new(p, std::f32::consts::PI, 0., 16./9.);
                 (old.view_proj(), p, old.forward(), old.fov_y_deg)
             });
-            let (vp, e) = portrait_camera(Some(&cam), stale, focus).unwrap();
+            assert!(portrait_camera(AgentView::Parked, stale, focus).is_none());
+            let (vp, e) = portrait_camera(AgentView::City(Some(&cam)), stale, focus).unwrap();
             assert_eq!(e, eye);
             let inside = |p: Vec3| frustum_planes(vp).iter().all(|n| n.truncate().dot(p) + n.w >= 0.);
             assert!(inside(eye + cam.forward() * 4.));
             assert!(!inside(eye - cam.forward() * 4.));
-            assert_eq!(portrait_camera(None, stale, focus).is_some(), prev == Some(eye));
+            assert_eq!(portrait_camera(AgentView::City(None), stale, focus).is_some(), prev == Some(eye));
         }
     }
 
