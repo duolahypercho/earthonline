@@ -43,10 +43,31 @@ fn planet_regional_surface_uses_expanded_shared_vt() -> Result<()> {
         eprintln!("SKIP optional expanded regional VT fixture absent");
         return Ok(());
     };
-    require_serial_gpu_case(true)?;
     let paths = std::env::var_os("EO_PLANET_PATHS")
         .context("EO_PLANET_PATHS must name the surveyed Canberra fixture")?;
-    let cache = Path::new(&cache);
+    expanded_shared_vt(Path::new(&cache), Path::new(&paths), SharedCase::Paths)
+}
+
+#[test]
+fn planet_regional_surveyed_asphalt_uses_expanded_shared_vt() -> Result<()> {
+    let (Some(cache), Some(berlin)) = (
+        std::env::var_os("EO_PLANET_TEST_SHARED_VT"),
+        std::env::var_os("EO_PLANET_BERLIN"),
+    ) else {
+        eprintln!("SKIP optional Berlin surveyed asphalt and expanded VT fixture absent");
+        return Ok(());
+    };
+    expanded_shared_vt(Path::new(&cache), Path::new(&berlin), SharedCase::Asphalt)
+}
+
+#[derive(Clone, Copy)]
+enum SharedCase {
+    Paths,
+    Asphalt,
+}
+
+fn expanded_shared_vt(cache: &Path, package: &Path, case: SharedCase) -> Result<()> {
+    require_serial_gpu_case(true)?;
     anyhow::ensure!(cache.join("cc0").is_dir(), "expected a prepared CC0 cache");
     let _restore = Restore(pbr::snapshot(), eo_assets::cc0::rough_mips());
     eo_assets::cc0::set_rough_mips(true);
@@ -88,14 +109,16 @@ fn planet_regional_surface_uses_expanded_shared_vt() -> Result<()> {
         options.radiance_cache = true;
         options.physical_materials = true;
         renderer.look.set_options(&ctx.device, options);
-        let (width, height) = if std::env::var_os("EO_PLANET_TEST_FRAMES").is_some() {
+        let (width, height) = if matches!(case, SharedCase::Asphalt)
+            || std::env::var_os("EO_PLANET_TEST_FRAMES").is_some()
+        {
             (1920, 1080)
         } else {
             (W, H)
         };
         compare_shared(
             &ctx, &mut renderer, (set, authored.clone()), &means,
-            cache, Path::new(&paths), width, height,
+            cache, package, width, height, case,
         )
     };
     let with_refl = || rt_reflect::with_lumen_reflections(true, run);
@@ -120,11 +143,16 @@ fn compare_shared(
     package: &Path,
     width: u32,
     height: u32,
+    case: SharedCase,
 ) -> Result<()> {
     use eo_assets::{cc0::Cc0Manifest, virtual_texture as vt};
     // The source metadata, the content-keyed pager, and the renderer's
     // resident source receipt describe different parts of the same contract.
-    for name in REGIONAL_SCANS.into_iter().chain(["concrete_floor_worn_001"]) {
+    let finish = match case {
+        SharedCase::Paths => "concrete_floor_worn_001",
+        SharedCase::Asphalt => "clean_asphalt",
+    };
+    for name in REGIONAL_SCANS.into_iter().chain([finish]) {
         let asset = Cc0Manifest::get().asset(name).context("missing scan provenance")?;
         assert_eq!(asset.licence, "CC0-1.0");
         assert!(!asset.page.is_empty() && !asset.authors.is_empty());
@@ -212,6 +240,11 @@ fn compare_shared(
         assert_eq!(scan["resident_fine"], 0, "{scan}");
     }
     eprintln!("expanded regional negotiated cache: {ready}");
+
+    if matches!(case, SharedCase::Asphalt) {
+        renderer.set_planet(ctx, None, false);
+        return compare_surveyed_asphalt(ctx, renderer, palette, package, width, height, &mut uploads);
+    }
 
     renderer.cc0.set_options(cc0::RUN_DEFAULT & !cc0::RUN_GROUND);
     assert_shared_ground(renderer, false)?;
@@ -1085,6 +1118,521 @@ fn compare_surveyed_path(
     assert!(leaked <= outside / 1000, "path finish painted beyond its surveyed width");
     assert!(rollback <= before.depth.len() / 1000, "path normals did not roll back");
     renderer.set_planet(ctx, None, false);
+    Ok(())
+}
+
+
+// Berlin's two adjoining road outlines are mapped, but only the junction
+// has sufficiently corroborated asphalt centrelines. Derive an independent
+// footprint oracle directly from the pinned OSM source nodes.
+fn compare_surveyed_asphalt(
+    ctx: &GpuContext,
+    renderer: &mut Renderer,
+    palette: (Arc<KitSet>, Arc<AuthoredSet>),
+    package: &Path,
+    width: u32,
+    height: u32,
+    uploads: &mut UploadQueue,
+) -> Result<()> {
+    use eo_kit::frame::{P2, signed_distance_to_footprint};
+    use glam::DVec2;
+    const JUNCTION: u64 = 375901772;
+    const NEIGHBOUR: u64 = 375901781;
+    const CYCLEWAY: u64 = 5597954;
+    const CYCLE_OUTER: u64 = 375901778;
+    const CYCLE_HOLES: [u64; 2] = [375901773, 375901785];
+    const SOURCES: [u64; 5] = [4790828, 24913523, 72157174, 171826985, 202156994];
+    const ASPHALT: &str = "clean_asphalt";
+
+    assert_eq!((width, height), (1920, 1080));
+    let mut opts = tests::region_options(package, false, "52.52030,13.40508,100")?;
+    opts.lumen = true;
+    opts.surface_detail = true;
+    opts.cover = true;
+    // The mask must coexist with the linear-path switch. This pinned Berlin
+    // extract has no measured linear widths, so none may be invented.
+    opts.footways = true;
+    let pos = opts.start.context("Berlin road cut focus")?;
+    let mut cook = Cook::new(&opts, None)?;
+    cook.palette = Some(palette);
+    let survey = cook.package.as_ref().and_then(|p| p.osm.as_ref())
+        .context("Berlin road outline source")?.frame()?;
+    let source: serde_json::Value = serde_json::from_reader(osm::source_file(package)?)?;
+    let elements = source["elements"].as_array().context("OSM source elements")?;
+    let mut nodes = std::collections::BTreeMap::new();
+    for node in elements.iter().filter(|e| e["type"] == "node") {
+        let p = GeoPos::new(node["lat"].as_f64().unwrap(), node["lon"].as_f64().unwrap(), 0.)
+            .context("OSM geodetic node")?;
+        let [x, _, z] = survey.local(p.ecef());
+        nodes.insert(node["id"].as_u64().unwrap(), P2::new(x, z));
+    }
+    let polygon = |id: u64| -> Result<Vec<P2>> {
+        let way = elements.iter().find(|e| e["type"] == "way" && e["id"] == id)
+            .context("missing original OSM road outline")?;
+        if id == JUNCTION || id == NEIGHBOUR {
+            assert_eq!(way["tags"]["area:highway"], "primary");
+            assert!(way["tags"]["surface"].is_null(), "finish is inferred from centrelines");
+        }
+        let ids = way["nodes"].as_array().context("surveyed ring")?;
+        assert_eq!(ids.first(), ids.last());
+        ids[..ids.len() - 1].iter().map(|id| {
+            nodes.get(&id.as_u64().unwrap()).copied().context("unresolved survey node")
+        }).collect()
+    };
+    let junction = polygon(JUNCTION)?;
+    let neighbour = polygon(NEIGHBOUR)?;
+    let relation = elements.iter().find(|e| e["type"] == "relation" && e["id"] == CYCLEWAY)
+        .context("missing surveyed cycleway relation")?;
+    assert_eq!(relation["tags"]["type"], "multipolygon");
+    assert_eq!(relation["tags"]["area:highway"], "cycleway");
+    assert_eq!(relation["members"], serde_json::json!([
+        {"type": "way", "ref": CYCLE_OUTER, "role": "outer"},
+        {"type": "way", "ref": CYCLE_HOLES[0], "role": "inner"},
+        {"type": "way", "ref": CYCLE_HOLES[1], "role": "inner"}
+    ]));
+    let outer = polygon(CYCLE_OUTER)?;
+    let holes = [polygon(CYCLE_HOLES[0])?, polygon(CYCLE_HOLES[1])?];
+    let masks = serde_json::json!([
+        [CYCLEWAY, CYCLE_OUTER, false],
+        [CYCLEWAY, CYCLE_HOLES[0], true],
+        [CYCLEWAY, CYCLE_HOLES[1], true]
+    ]);
+    for id in SOURCES {
+        let line = elements.iter().find(|e| e["type"] == "way" && e["id"] == id)
+            .context("missing asphalt centreline witness")?;
+        assert_eq!(line["tags"]["highway"], "primary");
+        assert_eq!(line["tags"]["surface"], "asphalt");
+    }
+
+    cook.cover = false;
+    let off = cook.build(pos, None)?;
+    cook.cover = true;
+    let on = cook.build(pos, None)?;
+    assert!(off.scene.surveyed_asphalt_areas().is_empty());
+    assert_eq!(on.scene.surveyed_asphalt_areas(), &[JUNCTION]);
+    assert_eq!(off.scene.surveyed_paths(), on.scene.surveyed_paths());
+    let catalog = cook.osm.as_ref().context("Berlin surveyed paths")?;
+    assert_eq!(catalog.footways().len(), 24);
+    assert!(catalog.footways().iter().all(|w| w.width_m.is_none()));
+    assert!(on.scene.surveyed_paths().is_empty());
+    assert_eq!(off.scene.triangles(), on.scene.triangles());
+    assert_eq!(off.scene.objects.len(), on.scene.objects.len());
+    assert_eq!(off.scene.buildings.objects.len(), on.scene.buildings.objects.len());
+    eprintln!("Berlin junction {JUNCTION}: mapped outline, asphalt inferred from {SOURCES:?}; adjacent {NEIGHBOUR} unclassified");
+
+    // The first view crosses the boundary shared with the unsupported
+    // neighbouring outline. The second crosses an ordinary perimeter.
+    // Near-nadir views isolate ground finish and resolve fine VT demand.
+    let frame = off.scene.frame;
+    let edge = |endpoints: [u64; 2]| {
+        let [a, b] = endpoints.map(|id| {
+            let p = nodes[&id];
+            DVec2::new(p.x, p.z)
+        });
+        ((a + b) * 0.5, (b - a).normalize())
+    };
+    let point = |lat, lon| {
+        let [x, _, z] = survey.local(GeoPos::new(lat, lon, 0.).unwrap().ecef());
+        DVec2::new(x, z)
+    };
+    let witness = point(52.5198595, 13.4048296);
+    let signed = |p: DVec2, outline: &[P2]| signed_distance_to_footprint(p.x, p.y, outline);
+    assert!(signed(witness, &junction) < -1.);
+    assert!(signed(witness, &outer) < -1.);
+    assert!(holes.iter().all(|h| signed(witness, h) > 1.));
+    let tangent = DVec2::new(0.7695, -0.63865).normalize();
+    // The first mask view includes the small triangular island. The second
+    // crosses the larger island edge and sees the separate cycleway witness.
+    for (label, (middle, along), camera_height, mask_view) in [
+        ("seam", edge([3792418611, 3792418617]), 4., None),
+        ("perimeter", edge([3792418579, 3792411134]), 4., None),
+        ("cycle-hole-1", (point(52.5202201, 13.4048461), DVec2::Y), 4., Some(0usize)),
+        ("cycle-hole-2", (point(52.5198768, 13.4048060), tangent), 5.5, Some(1usize)),
+    ] {
+        let seam = label == "seam";
+        let crossing_center = middle + tangent * 1.8;
+        let into_hole = DVec2::new(tangent.y, -tangent.x);
+        let [x, _, z] = frame.local(survey.world([middle.x, 0., middle.y]));
+        let [dx, _, dz] = survey.rotate_into(frame, [along.x, 0., along.y]);
+        let floor = off.ground.support(x, z).context("surveyed road contact")?;
+        for forward in [-1.5, 0., 1.5] {
+            for across in [-1.5, 0., 1.5] {
+                let px = x + dx * forward - dz * across;
+                let pz = z + dz * forward + dx * across;
+                let prior = off.ground.support(px, pz).context("legacy road support")?;
+                let current = on.ground.support(px, pz).context("surveyed road support")?;
+                assert!((prior - current).abs() < 0.001);
+            }
+        }
+        let mut camera = Camera::new(
+            glam::Vec3::new(x as f32, floor as f32 + camera_height, z as f32),
+            dx.atan2(-dz) as f32,
+            -1.52,
+            width as f32 / height as f32,
+        );
+        camera.fov_y_deg = 54.;
+        renderer.cc0.set_options(cc0::RUN_DEFAULT);
+        assert!(renderer.set_planet(ctx, Some(&off.scene), false));
+        let off_start = renderer.cc0.virtual_report();
+        let before = survey_frame_for_scans(
+            ctx, renderer, &camera, width, height, &format!("berlin-asphalt-{label}-before"),
+            Some(&mut *uploads), &["park_dirt"],
+        )?;
+        let off_vt = renderer.cc0.virtual_report();
+        let asphalt_before = feedback_scan(&off_vt, ASPHALT)?;
+        let before_votes = asphalt_before["samples"].as_u64().unwrap();
+        assert_eq!(asphalt_before["samples"], feedback_scan(&off_start, ASPHALT)?["samples"],
+            "disabled area voted for asphalt");
+        assert_eq!(renderer.planet_surface_status().unwrap()["paths_bound"], false);
+
+        assert!(renderer.set_planet(ctx, Some(&on.scene), false));
+        let _ = uploads.pump(renderer, &ctx.queue);
+        assert_shared_ground(renderer, true)?;
+        let surface = renderer.planet_surface_status().context("mapped asphalt ground")?;
+        assert_eq!(surface["paths_bound"], true, "{surface}");
+        let paths = &surface["surveyed_paths"];
+        assert_eq!(paths["asphalt_areas"], serde_json::json!([JUNCTION]));
+        assert_eq!(paths["asphalt_inferred_from_centrelines"], serde_json::json!([JUNCTION]));
+        assert_eq!(paths["asphalt_centreline_ids"], serde_json::json!(SOURCES));
+        assert_eq!(paths["asphalt_centreline_ends"], serde_json::json!([SOURCES.len()]));
+        assert_eq!(paths["asphalt_exclusion_rings"], masks);
+        assert_eq!(paths["ways"], serde_json::json!(off.scene.surveyed_paths()));
+        let scan = paths["scans"].as_array().context("area scans")?.iter()
+            .find(|s| s["name"] == ASPHALT).context("surveyed asphalt backing")?;
+        assert_eq!(scan["backing"]["ready"], true, "{scan}");
+        assert_eq!(scan["backing"]["source"], "virtual", "{scan}");
+        let cold = if seam {
+            assert_eq!(asphalt_before["resident_fine"], 0);
+            let image = survey_frame(
+                ctx, renderer, &camera, width, height, "berlin-asphalt-seam-pinned", None,
+            )?;
+            let _ = uploads.pump(renderer, &ctx.queue);
+            let vt = renderer.cc0.virtual_report();
+            let demand = feedback_scan(&vt, ASPHALT)?;
+            assert!(demand["samples"].as_u64().unwrap() > before_votes, "{demand}");
+            assert!(demand["estimated_misses"].as_u64().unwrap()
+                > asphalt_before["estimated_misses"].as_u64().unwrap(), "{demand}");
+            assert_eq!(demand["resident_fine"], 0, "{demand}");
+            assert!(vt["cache"]["misses"].as_u64().unwrap() > off_vt["cache"]["misses"].as_u64().unwrap());
+            eprintln!("Berlin asphalt pinned demand {demand}");
+            Some(image)
+        } else {
+            None
+        };
+        let detail = survey_frame_for_scans(
+            ctx, renderer, &camera, width, height, &format!("berlin-asphalt-{label}-on"),
+            Some(&mut *uploads), &[ASPHALT, "park_dirt"],
+        )?;
+        let drawn = renderer.planet_surface_status().context("drawn asphalt")?;
+        assert!(drawn["traced_submissions"].as_u64().unwrap() > 0, "{drawn}");
+        let on_vt = renderer.cc0.virtual_report();
+        let resolved = feedback_scan(&on_vt, ASPHALT)?;
+        assert_eq!(resolved["pageable"], true, "{resolved}");
+        assert_eq!(resolved["fallback"], false, "{resolved}");
+        assert_eq!(resolved["pinned"], eo_assets::virtual_texture::PINNED as u64);
+        assert!(resolved["samples"].as_u64().unwrap() > before_votes);
+        assert!(resolved["resident_fine"].as_u64().unwrap() > 0, "{resolved}");
+        eprintln!("Berlin asphalt {label} resolved {resolved}");
+
+        assert!(renderer.set_planet(ctx, Some(&off.scene), false));
+        let restored = survey_frame_for_scans(
+            ctx, renderer, &camera, width, height, &format!("berlin-asphalt-{label}-restored"),
+            Some(&mut *uploads), &["park_dirt"],
+        )?;
+        let ready = renderer.cc0.virtual_report();
+        assert_eq!(feedback_scan(&ready, ASPHALT)?["samples"], resolved["samples"]);
+        assert_eq!(renderer.planet_surface_status().unwrap()["paths_bound"], false);
+        assert!(before.depth == detail.depth, "surveyed outline moved the terrain");
+        assert!(restored.depth == before.depth, "rollback moved terrain");
+        if let Some(cold) = &cold {
+            assert!(cold.depth == detail.depth, "page refinement moved terrain");
+        }
+
+        // Test-only metric ribbons isolate the shared path/area receiver.
+        // No linear width is present in the Berlin source. Keep the surveyed
+        // cuts intact and compare the same probes with and without the real
+        // asphalt polygon and cycleway mask. The second crosses from the
+        // exclusion into the larger hole where asphalt is actually eligible.
+        const PROBE: u64 = u64::MAX;
+        const CROSSING: u64 = u64::MAX - 1;
+        const PROBES: [u64; 2] = [CROSSING, PROBE];
+        const CONCRETE: &str = "concrete_floor_worn_001";
+        let mixed = if mask_view == Some(1) {
+            use eo_render::planet::{PathFinish, SurveyedPath};
+            let ends = [witness - tangent, witness + tangent];
+            let points = ends.map(|p| p.to_array());
+            for p in ends {
+                assert!(signed(p, &junction) < -0.5 && signed(p, &outer) < -0.5);
+                assert!(holes.iter().all(|h| signed(p, h) > 0.5));
+            }
+            let crossing_ends = [
+                crossing_center - into_hole,
+                crossing_center + into_hole * 2.9,
+            ];
+            for p in crossing_ends {
+                assert!(signed(p, &junction) < -0.5 && signed(p, &outer) < -0.5);
+                assert!(signed(p, &holes[0]) > 0.5);
+            }
+            assert!(signed(crossing_ends[0], &holes[1]) > 0.5);
+            assert!(signed(crossing_ends[1], &holes[1]) < -0.5);
+            let crossing_points = crossing_ends.map(|p| p.to_array());
+            let ribbons = || vec![
+                SurveyedPath {
+                    key: PROBE, points: &points, width_m: 0.8, finish: PathFinish::Concrete,
+                },
+                SurveyedPath {
+                    key: CROSSING, points: &crossing_points, width_m: 0.8, finish: PathFinish::Concrete,
+                },
+            ];
+            let extra = cook.build(pos, None)?;
+            let scene = Arc::try_unwrap(extra.scene).ok().context("private test cut")?;
+            let scene = Arc::new(scene.with_surveyed_finishes(survey, ribbons(), vec![]));
+            assert_eq!(scene.surveyed_paths(), &PROBES);
+            assert!(scene.surveyed_asphalt_areas().is_empty());
+            assert!(renderer.set_planet(ctx, Some(&scene), false));
+            let start = renderer.cc0.virtual_report();
+            let line = survey_frame_for_scans(
+                ctx, renderer, &camera, width, height, "berlin-ribbon-only",
+                Some(&mut *uploads), &[CONCRETE, "park_dirt"],
+            )?;
+            let line_vt = renderer.cc0.virtual_report();
+            let concrete = feedback_scan(&line_vt, CONCRETE)?;
+            assert!(concrete["samples"].as_u64().unwrap() > feedback_scan(&start, CONCRETE)?["samples"].as_u64().unwrap());
+            assert!(concrete["resident_fine"].as_u64().unwrap() > 0);
+            assert_eq!(concrete["fallback"], false);
+            assert_eq!(feedback_scan(&line_vt, ASPHALT)?["samples"], feedback_scan(&start, ASPHALT)?["samples"]);
+            assert!(renderer.set_planet(ctx, None, false));
+            let scene = Arc::try_unwrap(scene).ok().context("retired test cut")?;
+            let catalog = cook.osm.as_ref().context("Berlin cover")?;
+            let scene = Arc::new(scene.with_surveyed_finishes_and_masks(
+                survey, ribbons(),
+                catalog.asphalt_areas().iter().map(|a| (a.key, a.ring.as_slice(), a.sources.as_slice(), a.inferred)).collect(),
+                catalog.road_masks().iter().map(|m| (m.relation, m.way, m.inner, m.ring.as_slice())).collect(),
+            ));
+            assert_eq!(scene.surveyed_paths(), &PROBES);
+            assert_eq!(scene.surveyed_asphalt_areas(), &[JUNCTION]);
+            assert!(renderer.set_planet(ctx, Some(&scene), false));
+            let shared = survey_frame_for_scans(
+                ctx, renderer, &camera, width, height, "berlin-ribbon-and-asphalt",
+                Some(&mut *uploads), &[CONCRETE, ASPHALT, "park_dirt"],
+            )?;
+            let shared_vt = renderer.cc0.virtual_report();
+            for name in [CONCRETE, ASPHALT] {
+                let scan = feedback_scan(&shared_vt, name)?;
+                assert!(scan["samples"].as_u64().unwrap() > feedback_scan(&line_vt, name)?["samples"].as_u64().unwrap());
+                assert!(scan["resident_fine"].as_u64().unwrap() > 0);
+                assert_eq!(scan["fallback"], false);
+            }
+            let status = renderer.planet_surface_status().context("mixed regional receiver")?;
+            assert_eq!(status["surveyed_paths"]["ways"], serde_json::json!(PROBES));
+            assert_eq!(status["surveyed_paths"]["asphalt_areas"], serde_json::json!([JUNCTION]));
+            assert_eq!(status["surveyed_paths"]["asphalt_exclusion_rings"], masks);
+            assert_eq!(before.depth, line.depth);
+            assert_eq!(before.depth, shared.depth);
+            renderer.set_planet(ctx, None, false);
+            Some((line, shared))
+        } else {
+            None
+        };
+
+        let inv = camera.view_proj_rel().inverse();
+        let (mut core, mut changed, mut color_changed) = (0, 0, 0);
+        let (mut near_edge, mut edge_changed, mut refined) = (0, 0, 0);
+        let (mut outside, mut leaked, mut adjacent, mut adjacent_leaks) = (0, 0, 0, 0);
+        let (mut rollback, mut contact, mut color_rollback) = (0, 0, 0);
+        let (mut outside_color, mut adjacent_color) = (0, 0);
+        let (mut excluded, mut mask_leaks, mut mask_color) = (0, 0, 0);
+        let (mut mask_edge, mut mask_edge_leaks, mut mask_edge_color) = (0, 0, 0);
+        let (mut island, mut island_changed, mut island_color) = (0, 0, 0);
+        let (mut witness_pixels, mut witness_leaks) = (0, 0);
+        let (mut ribbon_pixels, mut ribbon_changed, mut ribbon_regressed) = (0, 0, 0);
+        let (mut mixed_hole, mut mixed_asphalt) = (0, 0);
+        let (mut crossing_mask, mut crossing_mask_changed, mut crossing_mask_regressed) = (0, 0, 0);
+        let (mut overlap, mut overlap_line, mut overlap_road, mut overlap_distinct, mut overlap_regressed) = (0, 0, 0, 0, 0);
+        let (mut beside, mut beside_road, mut beside_line_leaks, mut beside_regressed) = (0, 0, 0, 0);
+        // A spatially uniform sample of the 1080p attachments keeps the
+        // independent geometry oracle bounded. Full depth arrays match above.
+        for py in (0..height).step_by(4) {
+            for px in (0..width).step_by(4) {
+                let i = (py * width + px) as usize;
+                let depth = before.depth[i];
+                assert!(depth.is_finite() && depth > 0.);
+                assert_eq!(before.normal[i] >> 30, 2, "expected opaque ground");
+                assert_eq!(detail.normal[i] >> 30, 2);
+                assert_eq!(restored.normal[i] >> 30, 2);
+                let point = camera.eye + inv.project_point3(glam::vec3(
+                    2. * (px as f32 + 0.5) / width as f32 - 1.,
+                    1. - 2. * (py as f32 + 0.5) / height as f32,
+                    depth,
+                ));
+                let y = off.ground.support(point.x as f64, point.z as f64)
+                    .context("raster ground support")?;
+                assert!((point.y as f64 - y).abs() < 0.02, "depth versus contact");
+                contact += 1;
+                let geo = frame.world(point.as_dvec3().to_array()).geodetic()
+                    .context("road receiver position")?;
+                let [east, _, south] = survey.local(GeoPos::new(geo.lat(), geo.lon(), 0.).unwrap().ecef());
+                let distance = signed_distance_to_footprint(east, south, &junction);
+                let next = signed_distance_to_footprint(east, south, &neighbour);
+                let p = DVec2::new(east, south);
+                let outer_distance = signed(p, &outer);
+                let hole_distances = holes.each_ref().map(|h| signed(p, h));
+                // Negative distance denotes the cycleway, with its two inner
+                // members removed. This oracle is independent of GPU winding.
+                let exclusion_distance = outer_distance
+                    .max(-hole_distances[0]).max(-hole_distances[1]);
+                let noise = SeaPatch::different(before.normal[i], restored.normal[i]);
+                let effect = SeaPatch::different(before.normal[i], detail.normal[i]) && !noise;
+                let j = 4 * i;
+                let delta = |shot: &SurveyFrame| {
+                    (0..3).map(|c| before.color[j + c].abs_diff(shot.color[j + c])).max().unwrap()
+                };
+                let color_noise = delta(&restored);
+                let color_effect = delta(&detail) > color_noise.saturating_add(3);
+                // A wider RGB tolerance for leakage accommodates small
+                // indirect-light changes around the material boundary.
+                let color_leak = delta(&detail) > color_noise.saturating_add(8);
+                rollback += usize::from(noise);
+                color_rollback += usize::from(color_noise > 8);
+                if distance < -0.25 && exclusion_distance > 0.25 {
+                    core += 1;
+                    changed += usize::from(effect);
+                    color_changed += usize::from(color_effect);
+                    if distance > -0.75 {
+                        near_edge += 1;
+                        edge_changed += usize::from(effect);
+                    }
+                    if let Some(cold) = &cold {
+                        refined += usize::from(SeaPatch::different(cold.normal[i], detail.normal[i]));
+                    }
+                } else if distance > 0.25 {
+                    outside += 1;
+                    leaked += usize::from(effect);
+                    outside_color += usize::from(color_leak);
+                    if next < -0.25 {
+                        adjacent += 1;
+                        adjacent_leaks += usize::from(effect);
+                        adjacent_color += usize::from(color_leak);
+                    }
+                }
+                if distance < -0.25 && exclusion_distance < -0.05 {
+                    excluded += 1;
+                    mask_leaks += usize::from(effect);
+                    mask_color += usize::from(color_leak);
+                    if exclusion_distance > -0.10 {
+                        mask_edge += 1;
+                        mask_edge_leaks += usize::from(effect);
+                        mask_edge_color += usize::from(color_leak);
+                    }
+                    if p.distance(witness) < 0.25 {
+                        witness_pixels += 1;
+                        witness_leaks += usize::from(effect || color_leak);
+                    }
+                }
+                if let Some(which) = mask_view
+                    && distance < -0.25 && outer_distance < -0.25
+                    && hole_distances[which] < -0.25
+                {
+                    island += 1;
+                    island_changed += usize::from(effect);
+                    island_color += usize::from(color_effect);
+                }
+                if let Some((line, shared)) = &mixed {
+                    let v = p - witness;
+                    let across = v.perp_dot(tangent).abs();
+                    if v.dot(tangent).abs() < 0.75 && across < 0.2 {
+                        assert!(exclusion_distance < -0.25 && distance < -0.25);
+                        ribbon_pixels += 1;
+                        ribbon_changed += usize::from(SeaPatch::different(before.normal[i], line.normal[i]));
+                        ribbon_regressed += usize::from(SeaPatch::different(line.normal[i], shared.normal[i]));
+                    }
+                    assert_eq!(line.normal[i] >> 30, 2);
+                    assert_eq!(shared.normal[i] >> 30, 2);
+                    let v = p - crossing_center;
+                    let along = v.dot(into_hole);
+                    let across = v.dot(tangent).abs();
+                    let line_effect = SeaPatch::different(before.normal[i], line.normal[i]);
+                    let line_regression = SeaPatch::different(line.normal[i], shared.normal[i]);
+                    // Sample well within the 0.8 m ribbon, away from its
+                    // ends and the mask's antialiasing fringe. Confirm the
+                    // same finish on both sides of the surveyed hole edge.
+                    if (-0.75..2.65).contains(&along) && across < 0.2 {
+                        assert!(distance < -0.25 && outer_distance < -0.25 && hole_distances[0] > 0.25);
+                        if exclusion_distance < -0.35 {
+                            crossing_mask += 1;
+                            crossing_mask_changed += usize::from(line_effect);
+                            crossing_mask_regressed += usize::from(line_regression);
+                        }
+                        if hole_distances[1] < -0.35 {
+                            assert!(exclusion_distance > 0.25);
+                            overlap += 1;
+                            overlap_line += usize::from(line_effect);
+                            overlap_road += usize::from(effect);
+                            overlap_distinct += usize::from(SeaPatch::different(detail.normal[i], line.normal[i]));
+                            overlap_regressed += usize::from(line_regression);
+                        }
+                    }
+                    // Adjacent pixels in the same hole are outside both
+                    // ribbons. Asphalt must equal the road-only draw there.
+                    if (1.3..2.65).contains(&along) && (0.6..1.0).contains(&across)
+                        && distance < -0.25 && outer_distance < -0.25 && hole_distances[1] < -0.35
+                    {
+                        assert!(exclusion_distance > 0.25);
+                        beside += 1;
+                        beside_road += usize::from(effect);
+                        beside_line_leaks += usize::from(line_effect);
+                        beside_regressed += usize::from(SeaPatch::different(detail.normal[i], shared.normal[i]));
+                    }
+                    if distance < -0.25 && hole_distances[1] < -0.25 {
+                        mixed_hole += 1;
+                        mixed_asphalt += usize::from(SeaPatch::different(line.normal[i], shared.normal[i]));
+                    }
+                }
+            }
+        }
+        eprintln!("Berlin asphalt {label}: core {changed}/{core}, color {color_changed}/{core}, near boundary {edge_changed}/{near_edge}, outside leaks {leaked}/{outside}, unsupported area leaks {adjacent_leaks}/{adjacent}, fine refinement {refined}, rollback {rollback}/{contact}, color rollback {color_rollback}/{contact}, exterior color {outside_color}/{outside}");
+        assert!(core > 1000 && changed > core / 5, "mapped asphalt missing in road interior");
+        assert!(color_changed > core / 10, "no optical change on the mapped asphalt");
+        assert!(rollback <= contact / 1000, "asphalt normals did not roll back");
+        assert!(color_rollback <= contact / 100, "asphalt color did not roll back: {color_rollback}/{contact}");
+        assert!(leaked <= outside / 1000, "asphalt escaped the surveyed outline");
+        assert!(outside_color <= outside / 100, "outside color leakage: {outside_color}/{outside}");
+        if mask_view.is_none() {
+            assert!(near_edge > 1000 && edge_changed > near_edge / 5, "missing finish along surveyed boundary");
+            assert!(outside > 1000);
+        }
+        if seam {
+            assert!(adjacent > 1000 && adjacent_leaks <= adjacent / 1000, "unsupported neighbour received asphalt");
+            assert!(adjacent_color <= adjacent / 100, "unsupported neighbour color leakage: {adjacent_color}/{adjacent}");
+            assert!(refined > core / 100, "fine asphalt pages failed to alter the visible receiver");
+        }
+        if let Some(which) = mask_view {
+            eprintln!("Berlin mask {label}: excluded normals {mask_leaks}/{excluded}, color {mask_color}/{excluded}, 5–10 cm inside mask {mask_edge_leaks}/{mask_edge}, color {mask_edge_color}/{mask_edge}, retained hole {} normals {island_changed}/{island}, color {island_color}/{island}, witness leaks {witness_leaks}/{witness_pixels}", CYCLE_HOLES[which]);
+            assert!(excluded > 1000 && mask_leaks <= excluded / 1000);
+            assert!(mask_color <= excluded / 100, "cycleway color leakage");
+            assert!(mask_edge > 100 && mask_edge_leaks <= mask_edge / 1000, "asphalt crossed mapped mask");
+            assert!(mask_edge_color <= mask_edge / 100, "color crossed mapped mask");
+            assert!(island > 1000 && island_changed > island / 5, "no asphalt retained in hole");
+            assert!(island_color > island / 10, "hole did not receive asphalt color");
+            if which == 1 {
+                assert!(witness_pixels > 100 && witness_leaks == 0, "cycleway witness received asphalt");
+                eprintln!("Berlin shared receiver: ribbon normal changes {ribbon_changed}/{ribbon_pixels}, with-area regressions {ribbon_regressed}/{ribbon_pixels}, simultaneous asphalt {mixed_asphalt}/{mixed_hole}");
+                assert!(ribbon_pixels > 100 && ribbon_changed > ribbon_pixels / 5);
+                assert!(ribbon_regressed <= ribbon_pixels / 1000, "asphalt activation disturbed the linear finish");
+                assert!(mixed_hole > 1000 && mixed_asphalt > mixed_hole / 5, "linear finish suppressed asphalt");
+                eprintln!("Berlin crossing: excluded ribbon changed {crossing_mask_changed}/{crossing_mask}, mixed regressions {crossing_mask_regressed}; over eligible asphalt line {overlap_line}/{overlap}, road-only {overlap_road}/{overlap}, distinct {overlap_distinct}/{overlap}, mixed regressions {overlap_regressed}; beside ribbon asphalt {beside_road}/{beside}, line leaks {beside_line_leaks}, mixed regressions {beside_regressed}");
+                assert!(crossing_mask > 100 && crossing_mask_changed > crossing_mask / 5);
+                assert!(crossing_mask_regressed <= crossing_mask / 1000, "crossing ribbon changed inside exclusion");
+                assert!(overlap > 100 && overlap_line > overlap / 5 && overlap_road > overlap / 5);
+                assert!(overlap_distinct > overlap / 5, "road and line controls are indistinguishable");
+                assert!(overlap_regressed <= overlap / 1000, "eligible asphalt overrode linear finish");
+                assert!(beside > 100 && beside_road > beside / 5);
+                assert!(beside_line_leaks <= beside / 1000, "linear finish escaped its ribbon");
+                assert!(beside_regressed <= beside / 1000, "linear finish disturbed adjacent asphalt");
+            }
+        }
+        renderer.set_planet(ctx, None, false);
+    }
     Ok(())
 }
 
