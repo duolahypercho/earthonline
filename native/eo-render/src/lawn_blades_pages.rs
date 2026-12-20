@@ -734,6 +734,129 @@ mod tests {
         }
     }
 
+    // ALL leaves VSM and interior volumes off. Request the market through
+    // its launch flags so the shared receiver includes those volumes.
+    fn compact_receiver_source(shape: Shape) -> String {
+        let features = ShaderFeatures {
+            nature: NATURE_ALL,
+            turf_sward: shape == Shape::Sward,
+            clump_sward: shape == Shape::Clump,
+            natural_grass: true,
+            virtual_shadow_maps: true,
+            vsm_compact_receivers: true,
+            rt_shadows: true,
+            supermarket: true,
+            interior_pbr: true,
+            ..ShaderFeatures::ALL
+        };
+        with_shader_features(features, || {
+            super::super::sward::with_lawn_photoreal(true, || {
+                shape.source(if shape == Shape::Sward {
+                    super::super::sward::draw_wgsl()
+                } else {
+                    super::super::draw_wgsl()
+                })
+            })
+        })
+    }
+
+    #[test]
+    fn nanite_grass_compact_receivers_keep_sun_cloud_and_interior_inputs() {
+        for shape in [Shape::Tuft(true), Shape::Clump, Shape::Sward] {
+            let source = compact_receiver_source(shape);
+            let module = naga::front::wgsl::parse_str(&source)
+                .unwrap_or_else(|e| panic!("{shape:?}: {}", e.emit_to_string(&source)));
+            let info = naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{shape:?}: {}", e.emit_to_string(&source)));
+            #[cfg(target_os = "macos")]
+            let (_, metal) = naga::back::msl::write_string(
+                &module,
+                &info,
+                &naga::back::msl::Options {
+                    lang_version: (2, 4),
+                    ..Default::default()
+                },
+                &Default::default(),
+            )
+            .unwrap();
+            let (vs, fs, ids) = if shape == Shape::Sward {
+                ("sward_vs", "sward_fs", "sward_fs_ids")
+            } else {
+                ("lawn_vs", "lawn_fs", "lawn_fs_ids")
+            };
+            for name in [vs, "grass_page_vs", fs, ids] {
+                let index = module
+                    .entry_points
+                    .iter()
+                    .position(|e| e.name == name)
+                    .unwrap_or_else(|| panic!("{shape:?} missing {name}"));
+                #[cfg(target_os = "macos")]
+                metal.entry_point_names[index].as_ref().expect("Metal translation");
+                if name == fs || name == ids {
+                    let fragment = info.get_entry_point(index);
+                    for binding in [1, 7, 25] {
+                        assert!(
+                            module.global_variables.iter().any(|(handle, var)| {
+                                var.binding.is_some_and(|b| b.group == 1 && b.binding == binding)
+                                    && !fragment[handle].is_empty()
+                            }),
+                            "{shape:?} {name} lost lighting binding {binding}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // MSL translation succeeded even when the device compiler aborted. Build
+    // one clump pipeline with inferred bindings and no world allocation.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn nanite_grass_compact_receivers_compile_on_metal() {
+        use crate::{GpuContext, GpuOptions};
+        let opts = GpuOptions {
+            backends: wgpu::Backends::METAL,
+            ..Default::default()
+        };
+        let ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts).unwrap();
+        let device = &ctx.device;
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("lawn_blades_draw.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(compact_receiver_source(Shape::Clump).into()),
+        });
+        let _pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("lb-draw"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("grass_page_vs"),
+                compilation_options: Default::default(),
+                buffers: &vertex_buffers(true),
+            },
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: crate::DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Greater),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("lawn_fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(crate::look::HDR_FORMAT.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+    }
+
     #[test]
     fn nanite_grass_passes_validate_every_source() {
         let validate = |source: &str| {
