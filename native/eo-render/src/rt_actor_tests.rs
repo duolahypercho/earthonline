@@ -243,6 +243,10 @@ fn exercise(ctx: &GpuContext, lib: &Library, opts: LookOptions) {
     };
     upload(&a, &idle);
     let initial = check();
+    let first = scene.stats();
+    assert_eq!(first.skin_people, 1);
+    assert!(first.skin_triangles > 0);
+    assert_eq!(first.dyn_people, 0, "duplicate quantized body");
     let held = check();
     assert_eq!(held, initial, "held skin changed with no new pose");
     let mut smile = idle.clone();
@@ -284,9 +288,19 @@ fn exercise(ctx: &GpuContext, lib: &Library, opts: LookOptions) {
     );
     draw();
     assert_eq!(scene.selected_skin(model).unwrap().live_vertex_count(), 0);
+    // Other dynamic bodies can wait three frames. An old skinned mesh
+    // must leave the acceleration structure on the removal frame.
+    let resident = scene.stats();
+    assert_eq!(resident.skin_people, 1);
+    scene.set_dyn_tlas_min_gap(3);
     assert_eq!(gpu.upload_hero_output(&ctx.queue, &[], &empty), (0, 0));
     draw();
     assert!(scene.selected_skin(model).is_none());
+    let retired = scene.stats();
+    assert_eq!(retired.skin_people, 0);
+    assert_eq!(retired.skin_triangles, 0);
+    assert_eq!(retired.dyn_people, 0);
+    assert!(retired.tlas_builds > resident.tlas_builds);
     ctx.device
         .poll(wgpu::PollType::wait_indefinitely())
         .unwrap();
