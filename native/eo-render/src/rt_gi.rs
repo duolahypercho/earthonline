@@ -330,6 +330,7 @@ struct Targets {
     size: (u32, u32),
     gi_view: wgpu::TextureView,
     z_view: wgpu::TextureView,
+    moments: [wgpu::TextureView; 2],
     trace: [wgpu::BindGroup; 2],
     probes: Option<Box<lumen::Targets>>,
     temporal: [wgpu::BindGroup; 2],
@@ -818,6 +819,7 @@ impl RtGi {
             size,
             gi_view: out,
             z_view: z,
+            moments: cnt,
             trace,
             probes,
             temporal,
@@ -848,7 +850,7 @@ impl RtGi {
         rc_bg: Option<&wgpu::BindGroup>,
         ts: lighting::Ts<'_>,
     ) -> Option<(wgpu::TextureView, wgpu::TextureView)> {
-        self.encode_with_finish(enc, scene, look, depth, gb_n, None, rc_bg, ts, None, None, None)
+        self.encode_with_finish(enc, scene, look, depth, gb_n, None, rc_bg, ts, None, None, None, None)
     }
 
     /// The opaque reflection buffer holds the final perceptual roughness.
@@ -865,6 +867,7 @@ impl RtGi {
         ts: lighting::Ts<'_>,
         probe_ts: lighting::Ts<'_>,
         screen: Option<&lumen::screen::Frame>,
+        samples: Option<&crate::light_samples::Samples>,
         object_epoch: Option<[u64; 2]>,
     ) -> Option<(wgpu::TextureView, wgpu::TextureView)> {
         let t0 = std::time::Instant::now();
@@ -1044,6 +1047,11 @@ impl RtGi {
                 pass.set_bind_group(2, b, &[]);
                 pass.dispatch_workgroups(groups.0, groups.1, 1);
             }
+        }
+        if let Some(samples) = samples {
+            // cur aliases filter scratch. Read the actual composite inputs and
+            // this dispatch's moments after the final write, before parity flips.
+            samples.capture_gi(enc, st.frame, size_full, [&t.gi_view, &t.z_view, &t.moments[p]]);
         }
         let out = (t.gi_view.clone(), t.z_view.clone());
         st.made = Some(cur);

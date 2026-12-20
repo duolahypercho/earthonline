@@ -10,7 +10,10 @@ use wgpu::{BufferUsages, TextureFormat as F};
 const SIDE: u32 = 31;
 const PITCH: u32 = 256;
 const BYTES: u64 = (SIDE * PITCH) as u64;
+// Raster + six G-buffer views + two reflection inputs + three GI
+// inputs + composite, scene, resolved and display. Cache-only omits GI.
 const MAX_LAYERS: usize = 16;
+mod gi;
 const STATE: u64 = 256;
 
 struct Layer {
@@ -24,6 +27,7 @@ struct Frame {
     layers: Vec<Layer>,
     camera: bool,
     serial: u64,
+    gi: Option<gi::Capture>,
 }
 pub struct Samples {
     uv: Vec<[f32; 2]>,
@@ -33,7 +37,8 @@ pub struct Samples {
 
 fn bytes_per_pixel(f: F) -> Option<usize> {
     match f {
-        F::Rgba16Float => Some(8),
+        F::Rgba32Float => Some(16),
+        F::Rgba16Float | F::Rg32Float => Some(8),
         F::R32Float
         | F::Rgb10a2Unorm
         | F::Rgba8Unorm
@@ -47,7 +52,13 @@ fn bytes_per_pixel(f: F) -> Option<usize> {
 fn decode(f: F, p: &[u8]) -> [f32; 4] {
     match f {
         F::Rgba16Float => [0, 2, 4, 6].map(|i| f16_value(u16::from_le_bytes([p[i], p[i + 1]]))),
-        F::R32Float => [f32::from_le_bytes(p[..4].try_into().unwrap()), 0., 0., 1.],
+        F::Rgba32Float | F::Rg32Float | F::R32Float => {
+            let mut v = [0., 0., 0., 1.];
+            for (x, raw) in v.iter_mut().zip(p[..bytes_per_pixel(f).unwrap()].chunks_exact(4)) {
+                *x = f32::from_le_bytes(raw.try_into().unwrap());
+            }
+            v
+        }
         F::Rgb10a2Unorm => {
             let v = u32::from_le_bytes(p[..4].try_into().unwrap());
             [
@@ -90,12 +101,23 @@ fn patch_side(full: [u32; 2], size: [u32; 2]) -> u32 {
     ((SIDE as f32 * scale).round() as u32).clamp(1, SIDE.min(size[0]).min(size[1]))
 }
 
-fn origin(uv: [f32; 2], size: [u32; 2], side: u32) -> [u32; 2] {
-    [0, 1].map(|i| {
-        ((uv[i] * size[i] as f32).round() as u32)
-            .saturating_sub(side / 2)
-            .min(size[i] - side)
-    })
+fn pixel(uv: [f32; 2], size: [u32; 2]) -> [u32; 2] {
+    [0, 1].map(|i| ((uv[i] * size[i] as f32).round() as u32).min(size[i] - 1))
+}
+
+impl Layer {
+    fn location(&self, uv: [f32; 2], full: [u32; 2]) -> ([u32; 2], [u32; 2]) {
+        // Match the composite's floor(p / 2) on an already addressed
+        // raster pixel. Rounding the UV again moves odd pixels one texel.
+        let center = if gi::NAMES.contains(&self.name) {
+            let p = pixel(uv, full);
+            [0, 1].map(|i| (p[i] / 2).min(self.size[i] - 1))
+        } else {
+            pixel(uv, self.size)
+        };
+        let origin = [0, 1].map(|i| center[i].saturating_sub(self.side / 2).min(self.size[i] - self.side));
+        (origin, center)
+    }
 }
 
 impl Samples {
@@ -124,6 +146,7 @@ impl Samples {
     pub(crate) fn begin(&self) {
         let mut f = self.frame.lock().unwrap();
         f.layers.clear();
+        f.gi = None;
         f.camera = false;
         f.serial += 1;
     }
@@ -149,9 +172,10 @@ impl Samples {
         assert!(layer < MAX_LAYERS);
         let size = [tex.width(), tex.height()];
         let full = f.layers.first().map_or(size, |raster| raster.size);
-        let side = patch_side(full, size);
+        let side = patch_side(full, size).min(PITCH / bytes_per_pixel(tex.format()).unwrap() as u32);
+        let info = Layer { name, format: tex.format(), size, side };
         for (i, &uv) in self.uv.iter().enumerate() {
-            let [x, y] = origin(uv, size, side);
+            let ([x, y], _) = info.location(uv, full);
             enc.copy_texture_to_buffer(
                 wgpu::TexelCopyTextureInfo {
                     texture: tex,
@@ -174,12 +198,7 @@ impl Samples {
                 },
             );
         }
-        f.layers.push(Layer {
-            name,
-            format: tex.format(),
-            size,
-            side,
-        });
+        f.layers.push(info);
     }
 
     pub fn read(&self, ctx: &GpuContext) -> Result<Value> {
@@ -224,15 +243,19 @@ impl Samples {
                 let n = (l.side * l.side) as f64;
                 // Keep the addressed texel too. A 31-pixel mean can hide
                 // a 2-pixel silhouette or mix different compact HDR scales.
-                let start_xy = origin(uv, l.size, l.side);
-                let center = [0, 1].map(|axis| {
-                    ((uv[axis] * l.size[axis] as f32).round() as u32).min(l.size[axis] - 1)
-                });
+                let (start_xy, center) = l.location(uv, f.layers[0].size);
                 let at = start + (center[1] - start_xy[1]) as usize * PITCH as usize
                     + (center[0] - start_xy[0]) as usize * bytes_per_pixel(l.format).unwrap();
                 let pixel = l.linear_sample(&bytes[at..]);
                 let mut patch = json!({"origin":start_xy,"mean":sums.map(|s|s/n),"pixel":center,"rgba":pixel});
-                if l.format == F::R32Float {
+                if l.format == F::Rgba16Float {
+                    let bits = [0, 2, 4, 6].map(|k| u16::from_le_bytes([bytes[at+k], bytes[at+k+1]]));
+                    patch["rgba_f16_bits"] = json!(bits);
+                }
+                if l.name == "gi_depth" {
+                    // Averaging packed donor keys or ownership bits is meaningless.
+                    patch.as_object_mut().unwrap().remove("mean");
+                } else if l.format == F::R32Float {
                     patch["valid_fraction"] = json!(valid as f64 / n);
                 } else if matches!(
                     l.name,
@@ -244,6 +267,7 @@ impl Samples {
                         | "environment"
                         | "direct"
                         | "ray_radiance"
+                        | "gi_irradiance"
                 ) {
                     patch["y"] = json!(y_sum / n);
                     patch["sigma"] = json!((y2 / n - (y_sum / n).powi(2)).max(0.).sqrt());
@@ -251,6 +275,9 @@ impl Samples {
                 patches.push(patch);
             }
             result["layers"][l.name] = json!({"size":l.size,"side":l.side,"format":format!("{:?}",l.format),"patches":patches});
+        }
+        if let Some(gi) = &f.gi {
+            result["gi_route"] = gi.read(&f.layers, &self.uv, &bytes)?;
         }
         Ok(result)
     }
@@ -285,8 +312,9 @@ mod tests {
         assert_eq!(patch_side(full, [960, 540]), 16);
         assert_eq!(patch_side(full, [480, 270]), 8);
         assert_eq!(patch_side(full, [1, 1]), 1);
-        assert_eq!(origin([1., 0.], [1920, 1080], 31), [1889, 0]);
-        assert_eq!(origin([0.5, 0.5], [1920, 1080], 31), [945, 525]);
+        let raster = Layer { name: "raster", format: F::Rgba16Float, size: full, side: 31 };
+        assert_eq!(raster.location([1., 0.], full).0, [1889, 0]);
+        assert_eq!(raster.location([0.5, 0.5], full).0, [945, 525]);
         assert_eq!(
             decode(F::Rgba16Float, &[0, 60, 0, 64, 0, 56, 0, 0]),
             [1., 2., 0.5, 0.]

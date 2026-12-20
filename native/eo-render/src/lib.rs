@@ -5612,7 +5612,7 @@ impl Renderer {
                 (Some(g), Some(n)) => {
                     let finish = g.directional.then(|| gb(rt_composite::GSlot::C)).flatten();
                     g.encode_with_finish(enc, scene, &self.look, active_depth, &n, finish.as_ref(), rc_bg, lts, probe_ts,
-                        lumen_screen.as_ref(),
+                        lumen_screen.as_ref(), samples,
                         (self.planet.is_none() && g.history_active()).then(|| [self.vis_writes(), self.vis_added()]))
                 }
                 _ => {
