@@ -192,6 +192,7 @@ fn game_frame_preview_preserves_colour_across_padded_rows() {
         size,
     );
     let mut enc = device.create_command_encoder(&Default::default());
+    assert!(frame::Readback::shared(device, &mut enc, &tex, true, true, Some("1920")).is_err());
     let capture = frame::Readback::record(device, &mut enc, &tex).unwrap();
     ctx.queue.submit([enc.finish()]);
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
@@ -219,6 +220,54 @@ fn game_frame_preview_preserves_colour_across_padded_rows() {
         for (row, expected) in raw.chunks_exact(512).zip(rows.iter().cycle()) {
             assert_eq!(&row[..260], expected.repeat(65));
         }
+    }
+
+    // The bottom right texel is skipped in the ordinary 2:1 preview.
+    let surface = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("live game surface"),
+        size: wgpu::Extent3d {
+            width: 1920,
+            height: 1080,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Bgra8Unorm,
+        usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let mut corner = surface.as_image_copy();
+    corner.origin = wgpu::Origin3d { x: 1919, y: 1079, z: 0 };
+    ctx.queue.write_texture(
+        corner,
+        &[3, 17, 41, 255],
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: None, rows_per_image: None },
+        wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+    );
+    for (hidden, edge) in [(true, None), (false, Some("1920")), (true, Some("4096"))] {
+        let mut enc = device.create_command_encoder(&Default::default());
+        assert!(frame::Readback::shared(device, &mut enc, &surface, true, hidden, edge).is_err());
+    }
+    // Alternate requests to one enabled host. The private preview path
+    // always uses record(), even for a texture of the same size.
+    for request in [Some(false), Some(true), None, Some(true), Some(false)] {
+        let mut enc = device.create_command_encoder(&Default::default());
+        let readback = match request {
+            Some(native) => frame::Readback::shared(device, &mut enc, &surface, native, true, Some("1920")),
+            None => frame::Readback::record(device, &mut enc, &surface),
+        }.unwrap();
+        let native = request == Some(true);
+        ctx.queue.submit([enc.finish()]);
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let png = readback.png().unwrap();
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(png)).read_info().unwrap();
+        let mut rgb = vec![0; decoder.output_buffer_size().unwrap()];
+        let info = decoder.next_frame(&mut rgb).unwrap();
+        let size = if native { (1920, 1080) } else { (960, 540) };
+        assert_eq!((info.width, info.height), size);
+        let expected = if native { [41, 17, 3] } else { [0; 3] };
+        assert_eq!(&rgb[rgb.len() - 3..], &expected);
     }
 }
 

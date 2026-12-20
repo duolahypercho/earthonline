@@ -57,6 +57,8 @@ enum Command {
     },
     Frame {
         revision: Option<String>,
+        #[serde(default)]
+        native_frame: bool,
     },
     Memory {},
     Logs {
@@ -440,7 +442,7 @@ impl Session {
                 json!({"next":self.scene.version,"gap":self.scene.events.front().is_some_and(|e|e["id"].as_u64().unwrap()>n.saturating_add(1))||n>self.scene.version,
                     "events":self.scene.events.iter().filter(|e|e["id"].as_u64().unwrap()>n).collect::<Vec<_>>()})
             }
-            Command::Frame { revision } => {
+            Command::Frame { revision, .. } => {
                 ensure!(
                     revision
                         .as_ref()
@@ -711,8 +713,15 @@ impl Session {
             previews.resolve(enc);
         }
         for p in &mut self.pending {
-            if matches!(p.request.command, Command::Frame { .. }) {
-                p.image = Some(frame::Readback::record(device, enc, surface));
+            if let Command::Frame { native_frame, .. } = p.request.command {
+                let image = frame::Readback::shared(
+                    device, enc, surface, native_frame, self.offscreen,
+                    std::env::var("EO_LIVE_FRAME_EDGE").ok().as_deref(),
+                );
+                if native_frame && image.is_ok() {
+                    p.data["native_frame"] = json!(true);
+                }
+                p.image = Some(image);
             } else if matches!(
                 p.request.command,
                 Command::Reload {

@@ -25,6 +25,7 @@ role = "watch" if sys.argv[-1] == "watch" else "host"
 if sys.argv[-1] == "status":
     sys.exit(0)
 def report(event):
+    (home / (role + "-edge")).write_text(os.environ.get("EO_LIVE_FRAME_EDGE", ""))
     with (home / "events").open("a") as out:
         print(json.dumps([event, sys.argv[1:], os.environ.get("EO_REPO_ROOT"), os.getcwd()]), file=out)
 def stop(*_):
@@ -97,7 +98,8 @@ class BootstrapTest(unittest.TestCase):
         self.assertEqual(self.git("status", "--porcelain"), "")
 
     def command(self, *args, check=True):
-        env = dict(os.environ, EO_PERF_HOME=str(self.home), EO_ENGINE_QUALITY="hyper")
+        env = dict(os.environ, EO_PERF_HOME=str(self.home), EO_ENGINE_QUALITY="hyper",
+                   EO_LIVE_FRAME_EDGE="1920")
         return subprocess.run([sys.executable, "-I", self.tools / "earth_perf/bootstrap.py", *args],
                               env=env, capture_output=True, check=check, text=True, timeout=15)
 
@@ -127,6 +129,8 @@ class BootstrapTest(unittest.TestCase):
         self.assertEqual(set(events), {"host", "watch"})
         args, root, cwd = events["host"]
         self.assertIn("--offscreen", args)
+        self.assertEqual((self.home / "host-edge").read_text(), "1920")
+        self.assertEqual((self.home / "watch-edge").read_text(), "")
         self.assertIn("--no-trains", args)
         self.assertEqual(args[args.index("--quality") + 1], "hyper")
         self.assertEqual(root, str(self.tree))
@@ -154,6 +158,7 @@ class BootstrapTest(unittest.TestCase):
         role, args, root, _ = self.event()
         self.assertEqual((role, root), ("host", str(self.repo)))
         self.assertNotIn("--no-sync", args)
+        self.assertEqual((self.home / "host-edge").read_text(), "")
         self.assertFalse(self.tree.exists())
         self.command("stop")
         self.assertEqual(self.event()[0], "host-stop")

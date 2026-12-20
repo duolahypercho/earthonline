@@ -142,8 +142,8 @@ TOOLS = {t["name"]: t for t in (
                          "turn": {"type": "number", "minimum": -180, "maximum": 180},
                          "pitch": {"type": "number", "minimum": -180, "maximum": 180}},
           "required": ["duration_ms"], "additionalProperties": False}),
-    tool("earth_frame", "PNG from the shared game surface, including panels. Optional exact revision. Shared previews may be 180 ms old.",
-         ("revision",), revision=ID),
+    tool("earth_frame", "PNG from the shared game surface, including panels. Optional exact revision. Shared previews may be 180 ms old. Request native_frame only for an enabled offscreen 1920x1080 host.",
+         ("revision", "native_frame"), revision=ID, native_frame={"type": "boolean"}),
     *(tool("earth_" + verb, desc + " Use the latest revision and a unique request ID. Retry with the same ID only for the same action.",
            revision=ID, request=ID, changes={"type": "object", "minProperties": 1, "maxProperties": 64})
       for verb, desc in [("apply", "Atomically edit live fields. Consult earth_features. Set object.my_id to {asset,position} to place a model, null to remove it. Set flags to on/off/toggle or {action,prefix} to control all live booleans; actual --flag/--no-flag keys are also accepted."),

@@ -8,6 +8,7 @@ import os
 import shlex
 import shutil
 import socket
+import struct
 import subprocess
 import threading
 import tempfile
@@ -134,12 +135,23 @@ def request(home, actor, name, args):
                 raise ValueError(f"The game is running the A/B job {job}. Ask again in a few seconds." if job else reply["error"])
             result = reply["result"]
             n = reply["png_bytes"]
+            native = op == "frame" and args.get("native_frame") is True
+            if type(n) is not int or n < 0:
+                raise ValueError("Unexpected frame payload")
+            if native and (not n or result.get("native_frame") is not True
+                           or result.get("viewport") != [1920, 1080]):
+                raise ValueError("Expected a native 1920x1080 frame")
             if n:
-                if (op != "frame" and not preview_image) or not 0 < n < 4 * 1024 * 1024:
+                # An incompressible 1080p RGB frame needs about 6 MiB.
+                limit = (8 if native else 4) * 1024 * 1024
+                if ((op != "frame" and not preview_image) or n >= limit
+                        or (not native and result.get("native_frame") is True)):
                     raise ValueError("Unexpected frame payload")
                 png = f.read(n)
                 if len(png) != n or not png.startswith(b"\x89PNG\r\n\x1a\n"):
                     raise ValueError("Invalid preview")
+                if native and png[8:24] != struct.pack(">I4sII", 13, b"IHDR", 1920, 1080):
+                    raise ValueError("Expected a native 1920x1080 frame")
                 result["image"] = dict(type="image", mimeType="image/png", data=base64.b64encode(png).decode())
             if op == "status":
                 try:

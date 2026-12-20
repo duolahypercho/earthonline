@@ -376,6 +376,17 @@ to avoid reusing a different scene. For `earth_events` and `earth_logs`,
 use `next` as the next `after` cursor. `earth_memory` reports process
 memory, including physical footprint on macOS.
 
+By default the PNG has a 960 pixel long-edge limit. To capture every
+pixel of a 1920×1080 game surface, set `EO_LIVE_FRAME_EDGE=1920` when
+starting the managed host with `tools/one_engine.sh --hidden` and pass
+`{"native_frame": true}` to `earth_frame`. The reply confirms
+`native_frame: true` and `viewport: [1920, 1080]`. The request fails on
+visible windows, other sizes or a host without the setting. Only these
+explicit requests allow a PNG under 8 MiB. Ordinary requests and private
+previews retain the 960 pixel limit and the 4 MiB payload cap. Switching
+sizes invalidates the shared frame cache. Rendering resolution, HDR
+preview conversion and recording are unchanged.
+
 #### A/B in the shared engine
 
 **Release checks.** The `release` section of `tools/one_engine.sh status` and

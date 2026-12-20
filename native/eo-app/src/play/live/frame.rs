@@ -13,6 +13,7 @@ pub(super) struct Readback {
     stride: u32,
     bytes_per_pixel: u32,
     bgra: bool,
+    native_frame: bool,
 }
 
 impl Readback {
@@ -80,6 +81,7 @@ impl Readback {
             stride,
             bytes_per_pixel,
             bgra,
+            native_frame: false,
         })
     }
 
@@ -110,11 +112,33 @@ impl Readback {
         Ok(self.buffer)
     }
 
+    /// Only the shared game surface can request a full-size PNG. Check the
+    /// real texture before queuing a readback or allocating the RGB image.
+    pub(super) fn shared(
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        surface: &wgpu::Texture,
+        native_frame: bool,
+        offscreen: bool,
+        edge: Option<&str>,
+    ) -> Result<Self> {
+        if native_frame {
+            ensure!(
+                offscreen && edge == Some("1920") && (surface.width(), surface.height()) == (1920, 1080),
+                "native_frame needs an offscreen 1920x1080 host with EO_LIVE_FRAME_EDGE=1920"
+            );
+        }
+        let mut capture = Self::record(device, encoder, surface)?;
+        capture.native_frame = native_frame;
+        Ok(capture)
+    }
+
     pub(super) fn png(self) -> Result<Vec<u8>> {
         self.ready.recv_timeout(Duration::from_secs(4))??;
         let mapped = self.buffer.slice(..).get_mapped_range()?;
         let edge = self.width.max(self.height);
-        let scale = |v: u32| (v * edge.min(960) / edge).max(1);
+        let limit = if self.native_frame { edge } else { edge.min(960) };
+        let scale = |v: u32| (v * limit / edge).max(1);
         let (w, h) = (scale(self.width), scale(self.height));
         let mut rgb = Vec::with_capacity((w * h * 3) as usize);
         for y in 0..h {

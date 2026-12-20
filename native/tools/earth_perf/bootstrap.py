@@ -100,6 +100,7 @@ def run(home, args):
     default = Path.home() / "Code/earth/eo-critic/tools/run-eo.sh"
     wrapper = os.environ.get("EO_RUN_WRAPPER", shlex.quote(str(default)) if default.is_file() else "")
     quality = os.environ.get("EO_ENGINE_QUALITY", "high")
+    native_frame = bool(offscreen) and os.environ.get("EO_LIVE_FRAME_EDGE") == "1920"
     for key in list(os.environ):
         if key.startswith("EO_") or key in ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR",
                                             "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
@@ -124,6 +125,8 @@ def run(home, args):
         settings.write_text("{}")
     env = dict(os.environ, EO_RUN_WRAPPER=wrapper, EO_LIVE_AB="1", EO_LIVE_GAME="1",
                EO_REPO_ROOT=str(root), EO_UI_SETTINGS=str(settings))
+    if native_frame:
+        env["EO_LIVE_FRAME_EDGE"] = "1920"
     if resume:
         if not (home / "restart-snapshot.json").is_file():
             raise ValueError("No saved scene is available to resume")

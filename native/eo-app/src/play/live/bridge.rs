@@ -110,14 +110,47 @@ impl Drop for Server {
     }
 }
 
-type Preview = Mutex<Option<(Instant, serde_json::Value, Vec<u8>)>>;
+// Slow readers of one frame share its encoded bytes. A native request
+// never upgrades a subsequent ordinary frame or a supervisor restore.
+type Payload = (serde_json::Value, Arc<Vec<u8>>);
+type Preview = Mutex<Option<(Instant, Payload)>>;
+
+fn matches_frame(command: &Command, data: &serde_json::Value) -> bool {
+    let Command::Frame { revision, native_frame } = command else {
+        return false;
+    };
+    *native_frame == (data["native_frame"] == true)
+        && revision.as_ref().is_none_or(|r| data["revision"] == *r)
+}
+
+#[test]
+fn shared_frame_cache_separates_native_and_ordinary_requests() {
+    let ordinary = json!({"revision":"ab-7"});
+    let native = json!({"revision":"ab-7","native_frame":true});
+    for (args, standard, full) in [
+        (json!({"op":"frame"}), true, false),
+        (json!({"op":"frame","native_frame":true}), false, true),
+        (json!({"op":"frame","native_frame":false}), true, false),
+        (json!({"op":"frame","native_frame":true,"revision":"ab-7"}), false, true),
+        (json!({"op":"frame","native_frame":true,"revision":"ab-6"}), false, false),
+        (json!({"op":"frame","revision":"ab-6"}), false, false),
+        (json!({"op":"reload","actor":"alice","action":"preview_frame"}), false, false),
+    ] {
+        let cmd: Command = serde_json::from_value(args).unwrap();
+        assert_eq!(matches_frame(&cmd, &ordinary), standard);
+        assert_eq!(matches_frame(&cmd, &native), full);
+    }
+    assert!(serde_json::from_value::<Command>(json!({
+        "op":"reload", "actor":"alice", "action":"preview_frame", "native_frame":true
+    })).is_err());
+}
 
 fn serve(mut stream: UnixStream, tx: &mpsc::SyncSender<Request>, preview: &Preview) -> Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     stream.set_write_timeout(Some(FRAME_TIMEOUT))?;
     let (header, image) = match execute(&stream, tx, preview) {
         Ok((result, png)) => (json!({"result": result, "png_bytes": png.len()}), png),
-        Err(e) => (json!({"error": e.to_string()}), Vec::new()),
+        Err(e) => (json!({"error": e.to_string()}), Arc::default()),
     };
     writeln!(stream, "{header}")?;
     stream.write_all(&image)?;
@@ -128,7 +161,7 @@ fn execute(
     stream: &UnixStream,
     tx: &mpsc::SyncSender<Request>,
     preview: &Preview,
-) -> Result<(serde_json::Value, Vec<u8>)> {
+) -> Result<Payload> {
     let mut line = String::new();
     BufReader::new(stream.take(REQUEST_BYTES)).read_line(&mut line)?;
     ensure!(
@@ -137,24 +170,24 @@ fn execute(
     );
     let command = serde_json::from_str::<Command>(&line)?;
     if let Command::Logs { after, limit } = command {
-        return Ok((logs(after, limit.unwrap_or(30))?, Vec::new()));
+        return Ok((logs(after, limit.unwrap_or(30))?, Arc::default()));
     }
     if let Command::Memory {} = command {
         let (a, b, c) = crate::bench::process_memory();
         return Ok((
             json!({"rss_bytes":a,"peak_bytes":b,"footprint_bytes":c}),
-            Vec::new(),
+            Arc::default(),
         ));
     }
-    let mut cached = if let Command::Frame { ref revision } = command {
+    let mut cached = if matches!(command, Command::Frame { .. }) {
         let guard = preview
             .lock()
             .map_err(|_| anyhow::anyhow!("preview unavailable"))?;
-        if let Some((time, data, png)) = guard.as_ref()
+        if let Some((time, payload)) = guard.as_ref()
             && time.elapsed() < Duration::from_millis(180)
-            && revision.as_ref().is_none_or(|r| data["revision"] == *r)
+            && matches_frame(&command, &payload.0)
         {
-            return Ok((data.clone(), png.clone()));
+            return Ok(payload.clone());
         }
         Some(guard)
     } else {
@@ -174,10 +207,11 @@ fn execute(
         .map(|readback| readback.png())
         .transpose()?
         .unwrap_or_default();
+    let payload = (data, Arc::new(png));
     if let Some(c) = cached.as_mut() {
-        **c = Some((Instant::now(), data.clone(), png.clone()));
+        **c = Some((Instant::now(), payload.clone()));
     }
-    Ok((data, png))
+    Ok(payload)
 }
 
 fn logs(after: Option<u64>, limit: usize) -> Result<serde_json::Value> {

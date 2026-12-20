@@ -189,6 +189,46 @@ class Performance(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "arguments"):
             self.call("earth_apply", actor="spoof", request="r", changes={"hour": 8}, revision="s")
 
+    def test_only_native_game_frames_have_a_larger_payload_limit(self):
+        mib = 1024 * 1024
+        native = dict(native_frame=True, viewport=[1920, 1080])
+        def receive(op, result, n, payload=b"", **args):
+            with patch.object(socket, "socket") as factory:
+                sock = factory.return_value.__enter__.return_value
+                header = json.dumps(dict(result=result, png_bytes=n)).encode() + b"\n"
+                sock.makefile.return_value = io.BytesIO(header + payload)
+                return self.call(op, **args)
+
+        with self.assertRaisesRegex(ValueError, "arguments"):
+            self.call("earth_preview_frame", native_frame=True)
+        with self.assertRaisesRegex(ValueError, "Invalid native_frame"):
+            self.call("earth_frame", native_frame=1)
+        for op, result, size in [
+                ("earth_frame", dict(viewport=[1920, 1080]), 4),
+                ("earth_frame", dict(native_frame=True, viewport=[960, 540]), 4),
+                ("earth_preview_frame", native, 4),
+                ("earth_frame", native, 4)]:
+            with self.assertRaisesRegex(ValueError, "Unexpected frame payload"):
+                receive(op, result, size * mib)
+        with self.assertRaisesRegex(ValueError, "Unexpected frame payload"):
+            receive("earth_frame", native, 8 * mib, native_frame=True)
+        for result, size in [(native, 0), (dict(viewport=[1920, 1080]), 10),
+                             (dict(native_frame=True, viewport=[960, 540]), 10)]:
+            with self.assertRaisesRegex(ValueError, "1920x1080"):
+                receive("earth_frame", result, size, native_frame=True)
+        signature = b"\x89PNG\r\n\x1a\n"
+        with self.assertRaisesRegex(ValueError, "1920x1080"):
+            receive("earth_frame", native, len(signature), signature, native_frame=True)
+        header = signature + b"\x00\x00\x00\x0dIHDR" + (1920).to_bytes(4, "big") + (1080).to_bytes(4, "big")
+        payload = header.ljust(4 * mib, b"\0")
+        for request in ({}, {"native_frame": True}, {"native_frame": False}, {"native_frame": True}, {}):
+            full = request.get("native_frame", False)
+            image = payload if full else signature
+            reply = receive("earth_frame", native if full else {}, len(image), image, **request)
+            self.assertEqual(base64.b64decode(reply["image"]["data"]), image)
+        with self.assertRaisesRegex(ValueError, "Unexpected frame payload"):
+            receive("earth_frame", native, len(payload), payload)
+
     def test_planet_controls_use_the_existing_play_request(self):
         with socket.socket(socket.AF_UNIX) as server:
             server.bind(str(self.home / "game.sock"))
