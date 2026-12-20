@@ -2540,10 +2540,10 @@ fn clamp_fed_output_with_surfaces_layer(
             let hm = Arc::make_mut(h);
             for inst in &mut hm.instances {
                 let idx = inst.mesh_slice[3] as usize;
-                if let Some(&(_, _, new_pos)) = shifts.iter().find(|&&(s_idx, _, _)| s_idx == idx) {
-                    inst.pos_scale[0] = new_pos[0];
-                    inst.pos_scale[1] = new_pos[1];
-                    inst.pos_scale[2] = new_pos[2];
+                if shifts.iter().any(|&(s_idx, _, _)| s_idx == idx) {
+                    // Neighbour separation may have moved the walker a second
+                    // time. Raster, RT and shadows need the same final root.
+                    inst.pos_scale[..3].copy_from_slice(&list[idx].pos);
                 }
             }
         }
@@ -7888,11 +7888,13 @@ mod tests {
         // keeps HeroFrameOutput & WalkerSlot in sync, leaves AGENT_PLAYER untouched, and never touches
         // SubwayLife's extra_people commuters (which are appended separately after base).
         let paths = eo_data::DataPaths::discover().expect("city data");
-        let lib = Library::load_with(&paths.repo_root, None, &eo_agents::library::PeopleSource::Off).expect("lib");
-        let person_model = lib.models.iter().position(|m| m.class == eo_agents::CLASS_PERSON).map(|i| i as u32).unwrap_or(0);
-        let has_person_model = lib.models.get(person_model as usize).is_some_and(|m| m.class == eo_agents::CLASS_PERSON);
+        let mut lib = Library::load_with(&paths.repo_root, None, &eo_agents::library::PeopleSource::Off).expect("lib");
+        let person_model = lib.models.iter().position(|m| m.class == eo_agents::CLASS_PERSON).unwrap_or_else(|| {
+            lib.models.push(eo_agents::GpuModel { class: eo_agents::CLASS_PERSON, ..Default::default() });
+            lib.models.len() - 1
+        }) as u32;
 
-        if has_person_model {
+        {
             let pit_pt = built.wells[0].xz(3.0, 0.0);
             let mut agents = Arc::new(vec![
                 // Exterior fed walker pushed into the stairwell pit
@@ -7931,6 +7933,22 @@ mod tests {
 
             // Player inside stairwell stays completely untouched!
             assert_eq!(agents[1].pos, [pit_pt[0] as f32, 1.0, pit_pt[1] as f32], "AGENT_PLAYER inside stairwell must not be deflected");
+
+            // Crowd the landing from each side. The well blocks some escapes,
+            // but the free side must allow a second, outward correction.
+            let mut separated = false;
+            for k in 0..8 {
+                let (sin, cos) = (k as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+                let mut pair = Arc::new(vec![
+                    GpuAgent { pos: [pit_pt[0] as f32, 2.5, pit_pt[1] as f32], ..ext },
+                    GpuAgent { pos: [ext.pos[0] + 0.15 * cos, ext.pos[1], ext.pos[2] + 0.15 * sin], ..ext },
+                ]);
+                clamp_fed_output_with_zones(&mut pair, &mut slots, &mut hero, Some(&lib), &Ground::Flat, &zones, SUBWAY_WELL_CLEARANCE_M);
+                separated |= pair[0].pos != ext.pos;
+                assert_eq!(slots[0].feet, pair[0].pos);
+                assert_eq!(hero.as_ref().unwrap().instances[0].pos_scale[..3], pair[0].pos);
+            }
+            assert!(separated, "exercise neighbour separation after deflection");
         }
 
         // 3. Verify SubwayLife commuters descending the street stairwells exist inside stairwell openings
