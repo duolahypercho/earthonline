@@ -114,10 +114,12 @@ impl Catalog {
         } else {
             Default::default()
         };
-        // Inference for missing tags only. The campus sample shares the
-        // existing low-rise priors. Keep this out of the kit producer hash.
+        // Priors for missing tags only. The Bay Area shares the San Francisco
+        // low-rise defaults; regional records still use their surveyed tags.
+        // The Canberra campus sample retains its original material and grammar.
         let profile = match meta.profile {
             OsmProfile::Berlin => pcg::BERLIN,
+            OsmProfile::BayArea => pcg::SAN_FRANCISCO,
             OsmProfile::Canberra => pcg::Profile {
                 name: "Canberra",
                 wall: "brick-running-bond",
@@ -266,6 +268,73 @@ impl Catalog {
         let g = pcg::cook_package(r, &self.city.world, i as u32).map_err(anyhow::Error::msg)?;
         self.models.adapt(&g)
     }
+}
+
+#[test]
+fn planet_bay_area_profile_preserves_surveyed_tags_and_pins_generated_models() -> Result<()> {
+    use eo_assets::{glb::sha256_hex, region::{Package, generated_revision}};
+    use serde_json::Value;
+    use std::fs;
+
+    let tmp = std::env::temp_dir().join(format!("eo-bay-area-package-{}", std::process::id()));
+    fs::create_dir(&tmp)?;
+    let result = (|| -> Result<()> {
+        // Synthetic OSM-format rectangles, independent of any external extract.
+        let bytes = br#"{"elements":[
+          {"type":"way","id":1,"tags":{"building":"yes","roof:shape":"flat"},
+           "geometry":[{"lat":37.6540,"lon":-122.4120},{"lat":37.6540,"lon":-122.4118},
+                       {"lat":37.65415,"lon":-122.4118},{"lat":37.65415,"lon":-122.4120},
+                       {"lat":37.6540,"lon":-122.4120}]},
+          {"type":"way","id":2,"tags":{"building":"detached","height":"7.75","building:levels":"2",
+                                      "building:material":"wood","roof:shape":"flat"},
+           "geometry":[{"lat":37.6543,"lon":-122.4120},{"lat":37.6543,"lon":-122.4118},
+                       {"lat":37.65445,"lon":-122.4118},{"lat":37.65445,"lon":-122.4120},
+                       {"lat":37.6543,"lon":-122.4120}]}
+        ]}"#;
+        let input = tmp.join("bay-area.json");
+        fs::write(&input, bytes)?;
+        let path = super::package::cook_recipe(
+            &input, 37.654, -122.412, OsmProfile::BayArea, true, false, false, false,
+        )?;
+        let root = eo_data::DataPaths::discover()?.repo_root;
+        let package = Package::open(&root, &path)?;
+        let source = package.osm.as_ref().context("missing OSM metadata")?;
+        assert!(matches!(source.profile, OsmProfile::BayArea));
+        assert_eq!(source.sha256, sha256_hex(bytes));
+        assert!(source.neighborhood);
+
+        let manifest: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        assert_eq!(manifest["version"], 2);
+        assert_eq!(manifest["osm"]["profile"], "bay-area");
+        let placements = manifest["placements"].as_array().unwrap();
+        assert_eq!(placements.len(), 2);
+        let catalog = Catalog::open(&path, source)?;
+        let hex = |digest: [u8; 32]| digest.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        for (key, height, inferred, wall) in [
+            (1, 6.4, true, "painted-stucco"),
+            (2, 7.75, false, "wood-siding"),
+        ] {
+            let id = key.to_string();
+            let record = catalog.city.records.iter().find(|r| r.key == id).unwrap();
+            assert_eq!(record.id, format!("osm/way/{key}"));
+            assert_eq!(record.height, height);
+            assert_eq!(record.stories, 2.);
+            assert_eq!(record.height_guessed, inferred);
+            let built = catalog.build(&id)?;
+            assert!(built.model.materials.iter().any(|m| {
+                eo_kit::pipeline::base_material_name(&m.name) == wall
+            }));
+            assert!(!built.model.indices.is_empty());
+            let collision = built.collision.context("missing producer collision")?;
+            assert!(!collision.indices.is_empty());
+            let row = placements.iter().find(|p| p["key"].as_u64() == Some(key)).unwrap();
+            assert_eq!(row["sha256"], hex(generated_revision(&built.model)));
+            assert_eq!(row["producer_sha256"], hex(collision.producer_revision));
+        }
+        Ok(())
+    })();
+    fs::remove_dir_all(tmp)?;
+    result
 }
 
 #[test]

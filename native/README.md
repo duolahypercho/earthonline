@@ -367,8 +367,13 @@ exact older model hashes. Those and v1 Blender models retain whole-mesh
 collision. Interiors and interactive doors are absent.
 
 The [regional cook](eo-app/examples/planet_package.rs) also accepts a
-bounded OSM API JSON map. Select `berlin` (default) or `canberra` after
-the coordinates. Append `neighborhood` after that name to cook the
+bounded OSM API JSON map. Select `berlin` (default), `canberra` or
+`bay-area` after the coordinates. The Bay Area profile uses the existing
+San Francisco low-rise height, facade and material priors for regional
+surveys. Recorded OSM geometry, heights, levels and supported material
+tags retain priority. Untagged buildings receive procedural estimates.
+Optional regional footways and road cover use the same pinned survey.
+Append `neighborhood` after the profile name to cook the
 additional facade detail into a distinct, revision-checked package.
 For mapped building parts, append `graded-roofs` after `neighborhood`
 to allow upper windows above a lower wing. Each obstructing part must

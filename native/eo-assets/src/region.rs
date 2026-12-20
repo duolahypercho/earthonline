@@ -50,6 +50,8 @@ struct Record {
 pub enum OsmProfile {
     Berlin,
     Canberra,
+    #[serde(rename = "bay-area")]
+    BayArea,
 }
 
 /// Only a sibling OSM JSON extract can supply records. Never read a path
@@ -421,6 +423,23 @@ impl Package {
 /// material names, colours, positions, normals and indices.
 pub fn generated_revision(model: &CookedModel) -> [u8; 32] {
     Sha256::digest(cache::encode(model)).into()
+}
+
+#[test]
+fn osm_profile_names_remain_explicit() {
+    for (name, profile) in [
+        ("berlin", OsmProfile::Berlin),
+        ("canberra", OsmProfile::Canberra),
+        ("bay-area", OsmProfile::BayArea),
+    ] {
+        let value = serde_json::Value::String(name.into());
+        assert_eq!(serde_json::to_value(profile).unwrap(), value);
+        let parsed = serde_json::from_value::<OsmProfile>(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(parsed).unwrap(), value);
+    }
+    for unknown in ["bay_area", "unknown", ""] {
+        assert!(serde_json::from_value::<OsmProfile>(unknown.into()).is_err());
+    }
 }
 
 #[test]

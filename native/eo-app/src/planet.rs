@@ -1063,6 +1063,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn planet_bay_area_stops_use_regional_flight() {
+        let grid = grid();
+        let sf = Frame::sf();
+        let city = GeoFrame::new(sf, 1., 1.);
+        assert!(Flight::is_city(
+            &city, GeoPos::new(sf.center_lat, sf.center_lon, 100.).unwrap(), &grid,
+        ));
+        for (lat, lon) in [(37.6549, -122.4122), (37.6261, -122.4118)] {
+            let p = GeoPos::new(lat, lon, 100.).unwrap();
+            assert!(!Flight::is_city(&city, p, &grid));
+        }
+    }
+
+    #[test]
     fn planet_same_city_jump_cuts_once_at_publication() -> Result<()> {
         let grid = grid();
         let mut fly = FlyMode::default();

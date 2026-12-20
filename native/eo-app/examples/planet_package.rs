@@ -36,7 +36,7 @@ fn main() -> Result<()> {
     }
     ensure!(
         input.extension().is_some_and(|s| s == "json"),
-        "expected map.json latitude longitude [berlin|canberra] [neighborhood [graded-roofs]] [footways] [furniture]"
+        "expected map.json latitude longitude [berlin|canberra|bay-area] [neighborhood [graded-roofs]] [footways] [furniture]"
     );
     ensure!(!graded_roofs || neighborhood, "graded-roofs requires neighborhood");
     if neighborhood || footways || furniture {
