@@ -4114,6 +4114,14 @@ one pack per configured worker. A slow worker can extend the settle.
 The arena and upload budgets stay fixed. Moving frames and live play
 keep their normal admission order.
 
+Each file-based still restarts the seeded simulation. Set `"agent_steps": 119`
+in a `--shots` entry or a lab shots file to advance traffic and walkers by
+119 fixed 60 Hz steps after warm-up. The range is 1 through 600 whole steps
+and the default is 120. Explicit counts require both `--sync-capture` and
+`--capture-lock`. An incorrect simulation step, late feed or unsettled scene
+fails the shot. Check `agents.steps` and `agents.sim_time_s` in the
+sidecar. The separate `agent_sim_time_s` control selects the railway timetable.
+
 For High 1920×1080 Metal stills at 1× with occlusion and the city class
 pipelines, set `EO_LAB_CITY_PROBE=coverage`, `EO_LAB_CITY_PROBE_COPY=1` and
 `EO_LAB_CITY_PROBE_SHADED=1` at launch. The early opaque pass writes an

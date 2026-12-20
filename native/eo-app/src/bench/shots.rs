@@ -95,6 +95,8 @@ use std::time::Instant;
 pub const WATER_CLOCK_S: f64 = 20.0;
 /// Frames of 1/60 s the rebuilt traffic is stepped before a still (it moves, its lights are on).
 const AGENT_STEPS: usize = 120;
+// At most ten seconds of extra simulation after the seeded warm-up.
+const MAX_AGENT_STEPS: u64 = 600;
 const FRAME_S: f64 = 1.0 / 60.0;
 /// The temporal resolve: at least this many frames, compared one jitter cycle
 /// (8 frames, the Halton sequence's period) apart, until the 8-bit RMS
@@ -337,6 +339,7 @@ pub enum Pose {
 #[derive(Clone, Debug)]
 pub struct Spec {
     pub name: String,
+    pub agent_steps: Option<usize>,
     pub pose: Pose,
     /// Vertical field of view, degrees.
     pub fov: f64,
@@ -371,7 +374,7 @@ pub struct Spec {
     pub input: Value,
 }
 
-const SHOT_KEYS: &[&str] = &["name", "geo", "geo_eye", "lat", "lon", "alt", "range", "heading", "tilt", "fov", "eye", "yaw", "pitch", "look_at", "far", "time_of_day", "day_of_year", "sky", "sky_oktas", "game_day", "world_time_s", "calendar", "weather", "what", "note", "water_clock", "bay_wind_mps", "photo", "subject", "person", "vehicles", "frame", "agent_sim_time_s", "lift_pose", "transport_only"];
+const SHOT_KEYS: &[&str] = &["name", "geo", "geo_eye", "lat", "lon", "alt", "range", "heading", "tilt", "fov", "eye", "yaw", "pitch", "look_at", "far", "time_of_day", "day_of_year", "sky", "sky_oktas", "game_day", "world_time_s", "calendar", "weather", "what", "note", "water_clock", "bay_wind_mps", "photo", "subject", "person", "vehicles", "frame", "agent_steps", "agent_sim_time_s", "lift_pose", "transport_only"];
 
 // ---------------------------------------------------------------------------
 // Photo mode's shots.
@@ -743,6 +746,12 @@ pub fn parse_specs(v: &Value) -> Result<Vec<Spec>> {
                 bail!("shot {name}: bay_wind_mps must be between 0.5 and 17 m/s");
             }
         }
+        let agent_steps = o.get("agent_steps").map(|value| {
+            value.as_u64()
+                .filter(|n| (1..=MAX_AGENT_STEPS).contains(n))
+                .map(|n| n as usize)
+                .ok_or_else(|| anyhow!("shot {name}: agent_steps must be an integer from 1 to {MAX_AGENT_STEPS}"))
+        }).transpose()?;
         let water_clock = num(o, "water_clock")?;
         if water_clock.is_some_and(|c| !(0.0..=1.0e6).contains(&c)) {
             bail!("shot \"{name}\": water_clock {water_clock:?} is not 0 to 1e6 s");
@@ -768,7 +777,7 @@ pub fn parse_specs(v: &Value) -> Result<Vec<Spec>> {
             Some(value) => value.as_str().and_then(eo_render::transport::Selection::only)
                 .ok_or_else(|| anyhow!("shot {name}: unknown transport_only option {value}"))?,
         };
-        out.push(Spec { name, pose, fov, far, hour, day, sky, game_day, sky_oktas, world_time, live_calendar, weather, what, water_clock, photo, subject, person, vehicles, transport, input: e.clone() });
+        out.push(Spec { name, agent_steps, pose, fov, far, hour, day, sky, game_day, sky_oktas, world_time, live_calendar, weather, what, water_clock, photo, subject, person, vehicles, transport, input: e.clone() });
     }
     if out.is_empty() {
         bail!("no shots");
@@ -824,6 +833,7 @@ fn geodetic_json(gf: &GeoFrame, world: &World, p: DVec3) -> Value {
 /// A shot ready to take.
 pub struct Shot {
     pub name: String,
+    pub agent_steps: Option<usize>,
     pub cam: Camera,
     pub hour: f64,
     pub weather: WeatherMode,
@@ -1009,6 +1019,7 @@ pub fn resolve(spec: &Spec, world: &World, gf: &GeoFrame, args: &Args, aspect: f
     };
     Shot {
         name: spec.name.clone(),
+        agent_steps: spec.agent_steps,
         cam,
         hour: spec.hour.unwrap_or(args.time_of_day),
         weather: spec.weather.map(WeatherMode::Preset).unwrap_or(args.look.sky.weather),
@@ -1098,6 +1109,10 @@ impl Io<'_> {
     /// seeded warm-up (nothing posted while it loads), stepped `AGENT_STEPS`
     /// frames, then held until the instance list stops changing.
     pub fn place_agents(&mut self, focus: [f64; 3], cam: &Camera) -> Value {
+        self.place_agents_after(focus, cam, AGENT_STEPS)
+    }
+
+    fn place_agents_after(&mut self, focus: [f64; 3], cam: &Camera, steps: usize) -> Value {
         if !self.agents.opts.on {
             return json!({ "on": false });
         }
@@ -1124,7 +1139,7 @@ impl Io<'_> {
         // motion `walk_step`), so steps it skipped on a busy machine left another gait pose.
         let lock = capture_lock();
         let mut feed_late = 0;
-        for _ in 0..AGENT_STEPS {
+        for _ in 0..steps {
             self.agents.pump_for_view(self.ctx, self.renderer, focus, FRAME_S, Some(cam));
             if lock && !self.feed_step(focus, cam) {
                 feed_late += 1;
@@ -1145,7 +1160,7 @@ impl Io<'_> {
             .count();
         let mut out = json!({
             "on": true, "ready": true, "density": self.agents.opts.density,
-            "focus": focus, "steps": AGENT_STEPS, "sim_time_s": self.agents.sim_time, "sync_capture": sync,
+            "focus": focus, "steps": steps, "sim_time_s": self.agents.sim_time, "sync_capture": sync,
             "instances": snap.len(), "vehicles": vehicles, "people": people,
             "people_drawable": self.people_drawable(),
             "people_source": lib.as_ref().map(|l| l.meta.people_source.clone()),
@@ -2096,8 +2111,73 @@ fn frame_creature(io: &Io, spec: &Value, cam: &mut Camera) -> Value {
     json!({ "creature": which, "found": true, "drawn": count, "flock": flock, "near": near_list, "target": [target.x, target.y, target.z], "distance_m": ds, "height_m": height, "side_deg": sd.to_degrees(), "clear_view": clear, "tried": tried, "nearest_rank": rank, "candidates": near.len().min(CANDIDATES) })
 }
 
+fn still_steps(request: Option<usize>, sync: bool, lock: bool) -> Result<usize> {
+    if request.is_some() && !(sync && lock) {
+        bail!("agent_steps requires --sync-capture and --capture-lock");
+    }
+    Ok(request.unwrap_or(AGENT_STEPS))
+}
+
+fn check_still_step(
+    steps: usize, agents: &Value, published: Option<(u64, f64)>, drawn_time: f64,
+    caught_up: bool, settle: &Value,
+) -> Result<()> {
+    let expected = (crate::agents::WARMUP_STEPS + steps) as u64;
+    let at_step = |t: f64| (t - expected as f64 * FRAME_S).abs() <= 1e-6;
+    if agents["ready"] != true || agents["sync_capture"] != true || agents["feed_late_steps"] != 0
+        || !caught_up || !agents["sim_time_s"].as_f64().is_some_and(at_step) || !at_step(drawn_time)
+        || !published.is_some_and(|(n, t)| n == expected && at_step(t))
+    {
+        bail!("agent_steps {steps}: expected simulation step {expected}, got {published:?} and view time {drawn_time}, feed late steps {}", agents["feed_late_steps"]);
+    }
+    if settle["settled"] != true || settle["stale_left"] != 0
+        || settle["lock"]["locked"] != true || settle["lock"]["flushed"] != true
+    {
+        bail!("agent_steps {steps}: the scene did not settle with capture lock");
+    }
+    Ok(())
+}
+
+// Do not let a previous timetable override affect seeded placement. Restore
+// the caller's timetable even if settling, rendering or writing fails.
+fn with_still_rail<T, R>(
+    state: &mut T,
+    replace: fn(&mut T, Option<f64>) -> Option<f64>,
+    capture: impl FnOnce(&mut T) -> Result<R>,
+) -> Result<R> {
+    let saved = replace(state, None);
+    let result = capture(state);
+    replace(state, saved);
+    result
+}
+
+fn replace_rail(io: &mut Io, time: Option<f64>) -> Option<f64> {
+    let old = std::mem::replace(&mut io.agents.rail_view_time, time);
+    if old.is_some() || time.is_some() {
+        crate::subway_life::sync_capture_faregates(
+            &io.ctx.queue, io.renderer, &io.world.hero_faregate_leaves,
+            &io.world.hero_faregate_beacons, time, io.agents.daily_walkers(),
+        );
+    }
+    old
+}
+
 /// Take one still: look, traffic, settle, converge, PNG and manifest.
 pub fn shoot(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, timeout_s: f64) -> Result<Value> {
+    let steps = still_steps(shot.agent_steps, crate::last_switch("sync-capture") == Some(true), capture_lock())?;
+    let result = with_still_rail(io, replace_rail, |io| shoot_held(io, common, shot, dir, timeout_s, steps));
+    if shot.info.get("input").and_then(|i| i.get("lift_pose")).is_some() {
+        if let Some(Ok(mut cars)) = io.world.lift_cars.as_ref().map(|c| c.lock()) {
+            for (at, v) in cars.update(None, 10.0) {
+                io.renderer.write_vertices(&io.ctx.queue, at, &v);
+            }
+        }
+    }
+    io.agents.extras.clear();
+    result
+}
+
+fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, timeout_s: f64, steps: usize) -> Result<Value> {
     let t0 = Instant::now();
     let mut cam = shot.cam;
     eprintln!("shots: {}: eye ({:.1}, {:.1}, {:.1}), heading {:.1}, pitch {:.1}, {} h, {}", shot.name, cam.eye.x, cam.eye.y, cam.eye.z, compass(cam.yaw as f64), (cam.pitch as f64).to_degrees(), shot.hour, weather_name(shot.weather));
@@ -2134,7 +2214,7 @@ pub fn shoot(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, 
     }
     // each shot meters afresh (its clock is stopped: an exposure carried from the last shot never adapts).
     io.renderer.look.sky.snap_adaptation();
-    let agents = io.place_agents(shot.focus, &cam);
+    let agents = io.place_agents_after(shot.focus, &cam, steps);
     let custom_sim_time = shot.info.get("input").and_then(|i| i.get("agent_sim_time_s")).and_then(Value::as_f64);
     io.agents.rail_view_time = custom_sim_time;
     if let Some(t_s) = custom_sim_time {
@@ -2179,6 +2259,13 @@ pub fn shoot(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, 
         io.agents.keep_focus(crate::agents::AgentRuntime::focus_of(cam.eye, cam.forward()), io.renderer.look.time_of_day());
     }
     let settle = io.settle(&cam, timeout_s)?;
+    if shot.agent_steps.is_some() {
+        let published = io.agents.sim.as_mut().map(|sim| {
+            let frame = sim.latest();
+            (frame.steps, frame.time)
+        });
+        check_still_step(steps, &agents, published, io.agents.sim_time, io.agents.feed_caught_up(), &settle)?;
+    }
     // the look frame, and the daylight's ground albedo with it, is made on an hour or weather
     // change from the camera drawn last (the shot before's): once this shot's camera has
     // been drawn, make it again so the ground is this eye's (eo-look `phys::ground_albedo_at`).
@@ -2240,24 +2327,6 @@ pub fn shoot(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, 
     if taa["converged"] != json!(true) {
         notes.push(format!("the temporal resolve did not converge in {} frames (RMS {})", taa["frames"], taa["rms_8bit"]));
     }
-    if custom_sim_time.is_some() {
-        crate::subway_life::sync_capture_faregates(
-            &io.ctx.queue,
-            io.renderer,
-            &io.world.hero_faregate_leaves,
-            &io.world.hero_faregate_beacons,
-            None,
-            None,
-        );
-    }
-    if custom_lift.is_some() {
-        if let Some(Ok(mut cars)) = io.world.lift_cars.as_ref().map(|c| c.lock()) {
-            for (at, v) in cars.update(None, 10.0) {
-                io.renderer.write_vertices(&io.ctx.queue, at, &v);
-            }
-        }
-    }
-    io.agents.extras.clear();
     let mut m = common.clone();
     capture_stats(io, &mut m);
     if eo_render::rigid_vegetation::foliage_enabled() {
@@ -2867,7 +2936,80 @@ mod tests {
         }
     }
 
-    /// A photographer's stand (`geo_eye`, a reference photo's EXIF position).
+    #[test]
+    fn explicit_shot_agent_steps_require_both_capture_controls_and_an_accepted_frame() {
+        for (sync, lock) in [(false, false), (true, false), (false, true)] {
+            assert!(still_steps(Some(120), sync, lock).is_err());
+            assert_eq!(still_steps(None, sync, lock).unwrap(), 120);
+        }
+        assert_eq!(still_steps(Some(119), true, true).unwrap(), 119);
+        let agents = json!({"ready":true,"sync_capture":true,"feed_late_steps":0,"sim_time_s":12.0});
+        let settle = json!({"settled":true,"stale_left":0,"lock":{"locked":true,"flushed":true}});
+        let frame = Some((720, 12.0));
+        assert!(check_still_step(120, &agents, frame, 12., true, &settle).is_ok());
+        for wrong in [None, Some((719, 12.)), Some((720, 11.99))] {
+            assert!(check_still_step(120, &agents, wrong, 12., true, &settle).is_err());
+        }
+        assert!(check_still_step(120, &agents, frame, 11.99, true, &settle).is_err());
+        assert!(check_still_step(120, &agents, frame, 12., false, &settle).is_err());
+        for key in ["ready", "sync_capture", "feed_late_steps", "sim_time_s"] {
+            let mut missing = agents.clone();
+            missing.as_object_mut().unwrap().remove(key);
+            assert!(check_still_step(120, &missing, frame, 12., true, &settle).is_err());
+        }
+        let mut stale = settle.clone();
+        stale["stale_left"] = json!(1);
+        assert!(check_still_step(120, &agents, frame, 12., true, &stale).is_err());
+        stale.as_object_mut().unwrap().remove("stale_left");
+        assert!(check_still_step(120, &agents, frame, 12., true, &stale).is_err());
+        for key in ["/settled", "/lock/locked", "/lock/flushed"] {
+            let mut failed = settle.clone();
+            *failed.pointer_mut(key).unwrap() = json!(false);
+            assert!(check_still_step(120, &agents, frame, 12., true, &failed).is_err());
+        }
+    }
+
+    #[test]
+    fn shot_agent_steps_never_inherit_an_override_and_restore_the_callers_rail_time() {
+        for saved in [None, Some(48.0)] {
+            let mut rail = saved;
+            for fail in [true, false] {
+                let result = with_still_rail(&mut rail, std::mem::replace, |time| {
+                    assert_eq!(*time, None);
+                    *time = Some(3.0);
+                    if fail { bail!("interrupted capture"); }
+                    Ok(())
+                });
+                assert_eq!(result.is_err(), fail);
+                assert_eq!(rail, saved);
+            }
+        }
+    }
+
+    #[test]
+    fn shot_agent_steps_are_independent_of_neighbors_and_rail_time() {
+        let shots = parse_specs(&json!([
+            {"name":"start","eye":[0,3,0],"yaw":0,"pitch":0,"agent_steps":1},
+            {"name":"default","eye":[0,3,0],"yaw":0,"pitch":0,"agent_sim_time_s":3},
+            {"name":"end","eye":[0,3,0],"yaw":0,"pitch":0,"agent_steps":600},
+            {"name":"again","eye":[0,3,0],"yaw":0,"pitch":0}
+        ])).unwrap();
+        assert_eq!(shots.iter().map(|s| s.agent_steps).collect::<Vec<_>>(), [Some(1), None, Some(600), None]);
+    }
+
+    #[test]
+    fn shot_agent_steps_reject_invalid_counts_and_unknown_keys() {
+        let mut input = json!([{"name":"eye","eye":[0,3,0],"yaw":0,"pitch":0}]);
+        input[0]["agent_step"] = json!(119);
+        assert!(parse_specs(&input).is_err());
+        input[0].as_object_mut().unwrap().remove("agent_step");
+        for value in [json!(null), json!(false), json!("119"), json!([]), json!({}),
+                      json!(-1), json!(0), json!(1.5), json!(601), json!(u64::MAX), json!(1e100)] {
+            input[0]["agent_steps"] = value;
+            assert!(parse_specs(&input).is_err(), "{input}");
+        }
+    }
+
     #[test]
     fn bay_wind_shots_reject_out_of_range_speeds() {
         let shot = |u: f64| parse_specs(&json!([{"name":"bay", "eye":[0,3,0], "yaw":0, "pitch":0, "bay_wind_mps":u}]));

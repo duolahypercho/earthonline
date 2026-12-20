@@ -1891,6 +1891,7 @@ fn take(io: &mut Io, common: &Map<String, Value>, pose: &mut Pose, dir: &Path, t
     let focus = AgentRuntime::focus_of(pose.cam.eye, pose.cam.forward());
     let shot = Shot {
         name: pose.name.to_string(),
+        agent_steps: None,
         cam: pose.cam,
         hour: HOUR,
         weather: WeatherMode::Preset(Kind::Clear),

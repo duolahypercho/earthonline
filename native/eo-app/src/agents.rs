@@ -77,7 +77,7 @@ const PROPS_STALL_RADIUS_M: f64 = 240.0;
 /// (`--npc-life`) Distance the focus moves before the props' stalls are handed over again.
 const PROPS_STALL_RESTREAM_M: f64 = 120.0;
 /// Fixed steps run before the first frame so the population has filled in.
-const WARMUP_STEPS: usize = 600;
+pub(crate) const WARMUP_STEPS: usize = 600;
 pub const SEED_INT: u32 = eo_sim::vehicle_catalogue::RENDERED_SEED;
 /// `--crowd`: a focus jump (m, between two pumps) or a drawn-hour jump (h)
 /// this large is a cut, and the steps a cut's new simulation runs before it
