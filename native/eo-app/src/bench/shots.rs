@@ -1332,6 +1332,7 @@ impl Io<'_> {
             std::env::var_os("EO_METAL_FRAME_TIMES").as_deref() == Some(std::ffi::OsStr::new("1"))
         });
         let mut car_receipt = None;
+        let mut skin_receipt = None;
         let mut sample = None;
         let res = (|| -> Result<(crate::display::Frame, usize, Option<&'static str>, (f64, f64), Vec<(usize, f64, f64)>, Option<f64>, Value)> {
             let mut frames = 0;
@@ -1343,6 +1344,7 @@ impl Io<'_> {
             let smoke = (self.args.shader_lab && self.args.lab_smoke).then(||
                 eo_render::lab_smoke::Smoke::new(&self.ctx.device, self.color.format(), &self.targets.depth, self.args.msaa));
             let mut car_slots = 0;
+            let mut skin_sample = None;
             let img = loop {
                 for _ in 0..TAA_STEP {
                     if feedback.before_draw() {
@@ -1363,7 +1365,11 @@ impl Io<'_> {
                     let mut render = || {
                         let scene = || draw(self.ctx, self.renderer, self.attach, self.resolve, &self.targets.depth, cam);
                         if let Some(a) = car_probe.filter(|_| candidate) {
-                            car_slots = a.sample_car_receiver(scene);
+                            let cars = || a.sample_car_receiver(scene);
+                        (car_slots, skin_sample) = match a.hero().zip(a.portrait()) {
+                            Some((hero, p)) => hero.sample_portrait_skin(p.model, p.base_vertex, cars),
+                            None => (cars(), None),
+                        };
                         } else {
                             scene();
                         }
@@ -1423,6 +1429,7 @@ impl Io<'_> {
             if let Some(a) = car_probe {
                 let commands = if car_slots == 0 { Vec::new() } else { a.commands_readback(self.ctx)? };
                 car_receipt = Some(car_receiver_receipt(car_slots, &commands)?);
+                skin_receipt = skin_sample.map(|sample| sample.read(self.ctx)).transpose()?;
             }
             // (`--scene-light-capture`, CA0; nothing when off) the frame's scene light beside it.
             // Read the current field for the winning candidate while we still
@@ -1457,6 +1464,9 @@ impl Io<'_> {
         }
         if let Some(car) = car_receipt {
             receipt["car_receiver"] = car;
+        }
+        if let Some(skin) = skin_receipt {
+            receipt["portrait_skin"] = skin;
         }
         if let Some(feed) = forward_feed {
             receipt["forward_feed_for_next_frame"] = feed;

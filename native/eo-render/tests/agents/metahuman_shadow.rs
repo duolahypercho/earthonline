@@ -417,6 +417,47 @@ fn fitted_portrait_surface_mask(
 }
 
 #[test]
+fn fitted_skin_query_measures_only_the_candidate_with_the_current_camera() {
+    let Some(lib) = fitted_library() else { return };
+    let ctx = ctx();
+    let opts = LookOptions { ao: false, ..Default::default() };
+    let features = HeroPeopleFeatures {
+        live_pose: true, hd_head: true, morphs: true, sss: true, eyes: true,
+        ..HeroPeopleFeatures::NONE
+    };
+    let shaders = ShaderFeatures { npc_hero: true, ..ShaderFeatures::of(&opts, false, false, false) };
+    with_shader_features(shaders, || with_hero_features(features, || {
+        let mut r = renderer(&ctx, &lib);
+        r.look.set_options(&ctx.device, LookOptions { sky: r.look.options.sky, ..opts });
+        r.look.set_time_of_day(10.);
+        let model = lib.meta.metahuman_actor.as_ref().unwrap().models[0];
+        let mesh = lib.meta.hero_models.iter().find(|m| m.model == model).unwrap();
+        let (a, mut frame, cam, _) = fitted_portrait_pose(&lib, &r, mesh);
+        frame.strand_instances.clear();
+        let agents = r.agents.get().unwrap();
+        let h = agents.hero().unwrap();
+        let sample = |eye: &Camera| {
+            let (_, query) = h.sample_portrait_skin(model, mesh.base_vertex, || portrait(&ctx, &r, eye));
+            query.map(|q| q.read(&ctx).unwrap())
+        };
+        assert!(sample(&cam).is_none());
+        assert_eq!(agents.upload_hero_output(&ctx.queue, &[a], &frame), (1, 1));
+        let front = sample(&cam).unwrap();
+        eprintln!("visible skin {front}");
+        assert_eq!(front["skin_visible"], true);
+        assert_eq!(front["agent_index"], 0);
+        let mut away = cam.clone();
+        away.yaw += std::f32::consts::PI;
+        let back = sample(&away).unwrap();
+        eprintln!("turned away {back}");
+        assert_ne!(back["skin_visible"], true);
+        let (_, omitted) = h.sample_portrait_skin(model, mesh.base_vertex, || ());
+        assert!(omitted.unwrap().read(&ctx).unwrap()["skin_visible"].is_null());
+        assert_eq!(sample(&cam).unwrap()["skin_visible"], true);
+    }));
+}
+
+#[test]
 fn fitted_portrait_pixels_follow_expression_groom_and_inset() {
     let Some(lib) = fitted_library() else { return };
     let ctx = ctx();

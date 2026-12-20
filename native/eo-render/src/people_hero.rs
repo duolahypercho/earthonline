@@ -32,6 +32,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use wgpu::util::DeviceExt;
 
 mod inset;
+mod skin_sample;
+pub use skin_sample::PortraitSkinSample;
 
 /// Maximum LOD0 hero characters processed per frame.
 pub const HERO_MAX_INSTANCES: usize = 64;
@@ -826,6 +828,7 @@ pub struct PeopleHeroGpu {
     /// Reset on both upload and camera update. No per-draw queries or
     /// readbacks. Only the status request expands the flags per subject.
     portrait_passes: AtomicU32,
+    skin_sample: std::sync::OnceLock<Mutex<Option<PortraitSkinSample>>>,
     inset: Option<inset::Shadow>,
     features: HeroPeopleFeatures,
     sample_count: u32,
@@ -2982,6 +2985,7 @@ impl PeopleHeroGpu {
             velocity,
             active_draws: Mutex::new(Vec::new()),
             portrait_passes: AtomicU32::new(0),
+            skin_sample: Default::default(),
             last_instances: Mutex::new(Vec::new()),
             last_dst_bases: Mutex::new(Vec::new()),
             pending_strands: Mutex::new(Vec::new()),
@@ -4224,6 +4228,9 @@ impl PeopleHeroGpu {
                     Some(msaa) => (msaa, Some(&targets.spec_view)),
                     None => (&targets.spec_view, None),
                 };
+                let sample = self.skin_sample.get()
+                    .and_then(|pending| pending.lock().unwrap().take())
+                    .filter(|sample| sample.matches(&draws));
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("people-hero-sss-mask"),
                     color_attachments: &[
@@ -4246,7 +4253,7 @@ impl PeopleHeroGpu {
                         stencil_ops: None,
                     }),
                     timestamp_writes: None,
-                    occlusion_query_set: None,
+                    occlusion_query_set: sample.as_ref().map(PortraitSkinSample::query),
                     multiview_mask: None,
                 });
                 if (aw, ah) != (w, h) {
@@ -4258,9 +4265,11 @@ impl PeopleHeroGpu {
                 look.bind_main(&mut pass);
                 pass.set_vertex_buffer(0, self.skinned_vb.slice(..));
                 pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                for d in draws.iter() {
+                for (slot, d) in draws.iter().enumerate() {
                     if d.split.skin_count > 0 && d.world_pos.distance_squared(cam_eye) <= reach_sq {
+                        let measured = sample.as_ref().is_some_and(|s| s.begin(slot, &mut pass));
                         pass.draw_indexed(d.split.skin_first..d.split.skin_first + d.split.skin_count, d.dst_base, 0..1);
+                        if measured { pass.end_occlusion_query(); }
                     }
                 }
             }
