@@ -7,6 +7,7 @@ mod lighting;
 pub(crate) const LIGHTING_REACH_M: f32 = 768.;
 use crate::{GpuContext, Renderer};
 pub use buildings::Buildings;
+pub use ground::{PathFinish, SurveyedPath};
 use eo_assets::region::Exterior;
 use eo_data::planet::*;
 use glam::{DMat3, DVec3, Vec3};
@@ -345,13 +346,18 @@ impl Renderer {
         let d = &ctx.device;
         let surface = scene.surface.as_ref().filter(|_| !space).map(|s| s.upload(d));
         let detail = surface.is_some();
-        let reusable = self.planet.as_ref().filter(|draw| draw.surface.is_some() == detail);
+        let paths = surface.as_ref().and_then(|s| s.paths.as_ref());
+        let reusable = self.planet.as_ref().filter(|draw| {
+            draw.surface.is_some() == detail
+                && draw.surface.as_ref().is_some_and(|s| s.paths.is_some()) == paths.is_some()
+        });
         let build_pipeline = |traced: bool| crate::look::with_shader_features(self.look.compiled_features(), || {
+            let groups = [detail.then_some(&self.draw_bgl), Some(self.look.main_bind_group_layout()), paths.map(|p| &p.layout)];
             let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("farshore globe"), bind_group_layouts: &[detail.then_some(&self.draw_bgl), Some(self.look.main_bind_group_layout())], immediate_size: 0
+                label: Some("farshore globe"), bind_group_layouts: &groups[..2 + usize::from(paths.is_some())], immediate_size: 0
             });
             let source = if detail {
-                ground::shader_source(traced)
+                ground::shader_source(traced, paths.is_some())
             } else if traced {
                 lighting::shader_source()
             } else {

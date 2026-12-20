@@ -1,5 +1,8 @@
 //! A detail cut borrows the same CC0 arrays and look as the city draw.
 //! Only the surface heights and the chart follow the cut.
+mod paths;
+pub use paths::{PathFinish, SurveyedPath};
+
 use super::Scene;
 use crate::{Renderer, cc0};
 use eo_data::planet::{DETAIL_LEVEL, INTERVALS, LocalFrame, Patch, Stream};
@@ -48,6 +51,8 @@ fn surface_height_m(patch: &Patch, x: usize, y: usize) -> f32 {
 }
 
 pub(super) struct Surface {
+    paths: Option<paths::Paths>,
+    paths_requested: usize,
     mask: Box<[f32]>,
     chart: Chart,
     terrain: usize,
@@ -87,6 +92,8 @@ impl Scene {
         let ocean = mask.iter().filter(|&&m| m == 0.).count();
         mask.resize(self.vertices.len(), -1.);
         self.surface = Some(Surface {
+            paths: None,
+            paths_requested: 0,
             mask: mask.into_boxed_slice(),
             chart: chart(self.frame),
             terrain,
@@ -108,6 +115,7 @@ pub(super) const CHART_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexB
 };
 
 pub(super) struct Draw {
+    pub(super) paths: Option<paths::Bindings>,
     mask: wgpu::Buffer,
     chart: wgpu::Buffer,
     submissions: AtomicU64,
@@ -115,7 +123,7 @@ pub(super) struct Draw {
 
 impl Surface {
     pub(super) fn bytes(&self) -> usize {
-        size_of_val(&*self.mask) + size_of::<Chart>()
+        size_of_val(&*self.mask) + size_of::<Chart>() + self.paths.as_ref().map_or(0, paths::Paths::bytes)
     }
 
     pub(super) fn upload(&self, device: &wgpu::Device) -> Draw {
@@ -127,6 +135,7 @@ impl Surface {
             })
         };
         Draw {
+            paths: self.paths.as_ref().and_then(|grid| grid.upload(device)),
             mask: buffer(
                 "regional surface MSL heights",
                 bytemuck::cast_slice(&self.mask),
@@ -143,6 +152,9 @@ impl Draw {
         // No parked-city objects, probes or shadow maps are read here.
         let bindings = renderer.draw_bg.lock().unwrap();
         pass.set_bind_group(0, &bindings[renderer.probe.front().0], &[]);
+        if let Some(grid) = &self.paths {
+            grid.bind(pass, renderer);
+        }
         pass.set_vertex_buffer(1, self.mask.slice(..));
         pass.set_vertex_buffer(2, self.chart.slice(..));
         self.submissions.fetch_add(1, Ordering::Relaxed);
@@ -219,7 +231,10 @@ impl Renderer {
             "layers": scans,
             "streamed_pool": crate::pbr_pipeline::texture_stream(),
             "surface_bytes": surface.map_or(0, Surface::bytes),
-            "surface_gpu_bytes": draw.surface.as_ref().map_or(0, |s| s.mask.size() + s.chart.size()),
+            "surface_gpu_bytes": draw.surface.as_ref().map_or(0, |s| s.mask.size() + s.chart.size() + s.paths.as_ref().map_or(0, paths::Bindings::gpu_bytes)),
+            "path_candidates": surface.map_or(0, |s| s.paths_requested),
+            "paths_bound": draw.surface.as_ref().is_some_and(|s| s.paths.is_some()),
+            "surveyed_paths": surface.and_then(|s| s.paths.as_ref()).map(|grid| grid.status(self)),
             "terrain_vertices": surface.map_or(0, |s| s.terrain),
             "ocean_vertices": surface.map_or(0, |s| s.ocean),
             "sea_mask": "Same sea-level approximation as navigation. Includes inland depressions.",
@@ -240,7 +255,7 @@ fn section<'a>(src: &'a str, first: &str, next: &str) -> &'a str {
         .0
 }
 
-pub(super) fn shader_source(traced: bool) -> String {
+pub(super) fn shader_source(traced: bool, with_paths: bool) -> String {
     let mut shader = crate::farshore::shader_source();
     let cc = crate::wgsl!("../cc0.wgsl");
     let [soil, gravel] = layers()
@@ -281,7 +296,17 @@ pub(super) fn shader_source(traced: bool) -> String {
         shader.push_str(&crate::look::sf_select(src));
         shader.push('\n');
     }
-    shader.push_str(crate::wgsl!("ground.wgsl"));
+    let surface = crate::wgsl!("ground.wgsl");
+    if with_paths {
+        let (before, after) = surface.split_once("// SURVEYED_PATH_FINISH")
+            .expect("ground shader lost path material hook");
+        shader.push_str(&paths::shader());
+        shader.push_str(before);
+        shader.push_str(paths::FINISH);
+        shader.push_str(after);
+    } else {
+        shader.push_str(surface);
+    }
     if traced {
         shader.push_str(&crate::look::sf_select(
             &crate::rt_composite::receiver_wgsl("GroundV", "ground_receiver(in)"),
@@ -468,6 +493,47 @@ mod tests {
     }
 
     #[test]
+    fn surveyed_paths_use_the_registered_arrays_and_lookup_table() {
+        for mask in [0, pbr::BIT_TEXTURE_STREAM, pbr::BIT_VIRTUAL_TEXTURES | pbr::BIT_VT_CITY] {
+            pbr::with_mask(mask, || {
+                for traced in [false, true] {
+                    let features = look::ShaderFeatures {
+                        rt_gi: traced, rt_reflect: traced, rt_shadows: traced,
+                        ..look::ShaderFeatures::NONE
+                    };
+                    look::with_shader_features(features, || {
+                        let src = shader_source(traced, true);
+                        let m = naga::front::wgsl::parse_str(&src)
+                            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                        let info = naga::valid::Validator::new(
+                            naga::valid::ValidationFlags::all(),
+                            naga::valid::Capabilities::all(),
+                        ).validate(&m).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                        let entry = if traced { "fs_rtg" } else { "ground_fs" };
+                        let index = m.entry_points.iter().position(|e| e.name == entry).unwrap();
+                        let used = info.get_entry_point(index);
+                        let bound = |group, binding| m.global_variables.iter().any(|(h, v)| {
+                            v.binding.as_ref().is_some_and(|b| b.group == group && b.binding == binding)
+                                && !used[h].is_empty()
+                        });
+                        assert!(bound(2, 0) && bound(2, 1));
+                        assert!(bound(0, 17) && bound(0, 18) && bound(0, 19));
+                        assert_eq!(bound(0, 21), crate::virtual_texture::enabled());
+                        #[cfg(target_os = "macos")]
+                        {
+                            let options = naga::back::msl::Options {
+                                lang_version: (2, 4),
+                                ..Default::default()
+                            };
+                            naga::back::msl::write_string(&m, &info, &options, &Default::default()).unwrap();
+                        }
+                    });
+                }
+            });
+        }
+    }
+
+    #[test]
     fn regional_surface_material_bindings_and_targets() {
         for (traced, mask) in [
             (false, 0),
@@ -490,7 +556,7 @@ mod tests {
                 look::with_shader_features(features, || {
                     let [soil, gravel] = layers().expect("two ordinary material layers");
                     assert_ne!(soil, gravel);
-                    let src = shader_source(traced);
+                    let src = shader_source(traced, false);
                     let m = naga::front::wgsl::parse_str(&src)
                         .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
                     let info = naga::valid::Validator::new(

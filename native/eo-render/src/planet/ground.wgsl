@@ -266,6 +266,7 @@ fn ground_shade(v: GroundV) -> GroundLight {
         albedo = mix(albedo, min(albedo * scan.rgb, vec3f(0.85)), weight);
         rough = mix(rough, clamp(scan.rough, 0.65, 0.95), weight);
         ao = mix(ao, scan.ao, weight);
+        // SURVEYED_PATH_FINISH
     }
 
     // Only shade the waves. The vertex positions, shoreline and collision
