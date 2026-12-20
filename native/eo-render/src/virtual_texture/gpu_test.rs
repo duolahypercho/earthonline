@@ -555,6 +555,9 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
     let feedback = &stats["feedback"];
     assert_eq!(feedback["ring_full"], 0);
     assert_eq!(feedback["recorded"], 7);
+    // The very first draw was retired before it could contribute votes.
+    assert_eq!(stats["views_read"], 6);
+    assert_eq!(stats["samples"], 6 * 8);
     assert_eq!(feedback["last_observed"], 7);
     state.retire();
     assert!(state.report()["feedback"]["last_observed"].is_null());
@@ -568,10 +571,15 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
     assert_eq!(filled["ring_full"], 1);
     assert!(filled["last_observed"].is_null());
     state.pump(q, &textures, MAX_UPLOAD, regular());
-    assert_eq!(state.report()["feedback"]["last_observed"], 7 + slots);
+    let collected = state.report();
+    assert_eq!(collected["feedback"]["last_observed"], 7 + slots);
+    assert_eq!(collected["samples"], (6 + slots) * 8);
     draw(0., 0., 0.);
     state.pump(q, &textures, MAX_UPLOAD, regular());
-    let resumed = &state.report()["feedback"];
+    let after = state.report();
+    let resumed = &after["feedback"];
+    assert_eq!(after["views_read"], 7 + slots);
+    assert_eq!(after["samples"], (7 + slots) * 8);
     assert_eq!(resumed["last_observed"], 9 + slots);
     assert_eq!(resumed["ring_full"], 1);
     assert!(stats["hits"].as_u64().unwrap() > 0 && stats["misses"].as_u64().unwrap() > 0);
