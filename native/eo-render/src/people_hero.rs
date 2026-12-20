@@ -3606,7 +3606,7 @@ impl PeopleHeroGpu {
 
     /// Update per-frame camera/time uniforms (kept for direct standalone tests without LookGpu).
     pub fn update(&self, queue: &wgpu::Queue, cam: &Camera, seconds: f64) {
-        self.update_inner(queue, cam, Vec3::new(0.35, 0.85, 0.35), [0.0; 3], (1920, 1080), seconds);
+        self.update_inner(queue, cam, Vec3::new(0.35, 0.85, 0.35), [0.0; 3], 1080, [0.; 2], seconds);
     }
 
     /// Update per-frame camera, wind, cloth-sway clock, and 3D strand sim/DOM uniforms (`AgentsGpu::update`).
@@ -3623,8 +3623,8 @@ impl PeopleHeroGpu {
             let s = light.model.sun;
             Vec3::new(s.x as f32, s.y as f32, s.z as f32).normalize_or(Vec3::new(0.35, 0.85, 0.35))
         };
-        let screen_wh = look.out_size();
-        self.update_inner(queue, cam, key_dir, wind_xy_gust, screen_wh, seconds);
+        let temporal = if self.strands.is_some() { look.sky.jitter() } else { [0.; 2] };
+        self.update_inner(queue, cam, key_dir, wind_xy_gust, look.out_size().1, temporal, seconds);
     }
 
     /// The frame count and clock from the start (the lab's matched pictures).
@@ -3633,7 +3633,7 @@ impl PeopleHeroGpu {
         *self.last_time_sec.lock().unwrap() = None;
     }
 
-    fn update_inner(&self, queue: &wgpu::Queue, cam: &Camera, key_dir: Vec3, wind_xy_gust: [f32; 3], screen_wh: (u32, u32), seconds: f64) {
+    fn update_inner(&self, queue: &wgpu::Queue, cam: &Camera, key_dir: Vec3, wind_xy_gust: [f32; 3], height: u32, temporal: [f32; 2], seconds: f64) {
         self.portrait_passes.store(0, Ordering::Relaxed);
         self.set_selection_camera(cam);
         let fidx = self.frame_counter.fetch_add(1, Ordering::Relaxed);
@@ -3705,7 +3705,7 @@ impl PeopleHeroGpu {
                     *head = d.visible_head(planes.as_ref());
                 }
             }
-            strands.prepare_frame(queue, cam, key_dir, wind_xy_gust, t_mod, dt_sec, screen_wh, &insts, &bases, &sinsts, &heads);
+            strands.prepare_frame(queue, cam, key_dir, wind_xy_gust, t_mod, dt_sec, height, temporal, &insts, &bases, &sinsts, &heads);
             self.portrait_passes.store(Self::PREPARED, Ordering::Relaxed);
         }
     }

@@ -375,7 +375,7 @@ fn strand_dom_accum_fs(in: DomVertOut) -> @location(0) vec4<f32> {
 @group(2) @binding(2) var<storage, read> sd_live: array<StrandLiveVert>;
 
 struct StrandDrawUniform {
-    // x = viewport_w, y = viewport_h, z = focal_px_y, w = core_alpha_cutoff
+    // xy = applied temporal offset in NDC, z = focal_px_y, w = core_alpha_cutoff
     screen: vec4<f32>,
 };
 @group(2) @binding(3) var<uniform> sd_u: StrandDrawUniform;
@@ -550,11 +550,10 @@ fn strand_vertex(vi: u32, ji: u32, resolved: bool) -> StrandVertOut {
 
     out.clip = zstab_project(world, hframe.view_proj, look.view_proj_rel, hframe.cam_pos.xyz, false, 8u, 0u);
     if (resolved) {
-        // The sky matrix retains the lens shift but omits this temporal sample.
-        // Apply only the XY difference to the camera-relative ray. Depth and
-        // the pre-resolve core retain the opaque pass's projection.
-        let delta = (skyu.vp - hframe.view_proj) * vec4<f32>(world - hframe.cam_pos.xyz, 0.0);
-        out.clip = vec4<f32>(out.clip.xy + delta.xy, out.clip.zw);
+        // Remove only the sample added to the lens by Renderer::update.
+        // The sky matrix may be absent or from a previous weather mode.
+        // Keep the camera's own lens shift and the opaque depth.
+        out.clip = vec4<f32>(out.clip.xy - sd_u.screen.xy * out.clip.w, out.clip.zw);
     }
     out.world_t = vec4<f32>(world, t_along);
     out.tan_edge = vec4<f32>(tan, side_s);

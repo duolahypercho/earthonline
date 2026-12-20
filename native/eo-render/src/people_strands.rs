@@ -919,7 +919,8 @@ impl PeopleStrandsGpu {
         wind_xy_gust: [f32; 3],
         time_sec: f32,
         dt_sec: f32,
-        screen_wh: (u32, u32),
+        height: u32,
+        temporal: [f32; 2],
         hero_instances: &[HeroInstanceData],
         hero_dst_bases: &[u32],
         strand_instances: &[HeroStrandInstance],
@@ -1087,10 +1088,9 @@ impl PeopleStrandsGpu {
         };
         q.write_buffer(&self.sim_u_buf, 0, bytemuck::bytes_of(&sim_u));
 
-        let h = screen_wh.1.max(1) as f32;
-        let w = screen_wh.0.max(1) as f32;
+        let h = height.max(1) as f32;
         let focal_y = 0.5 * h / (cam.fov_y_deg.to_radians() * 0.5).tan().max(1e-3);
-        q.write_buffer(&self.draw_u_buf, 0, bytemuck::bytes_of(&StrandDrawUniform { screen: [w, h, focal_y, 0.48] }));
+        q.write_buffer(&self.draw_u_buf, 0, bytemuck::bytes_of(&StrandDrawUniform { screen: [temporal[0], temporal[1], focal_y, 0.48] }));
 
         // Tight orthographic Deep Opacity Map frustum fitted around active close-up hero cluster (covers wide 16-hero lineups)
         if has_dom_casters && cluster_min.x.is_finite() {
