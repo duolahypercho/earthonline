@@ -120,6 +120,33 @@ fn grove_rt_camera_can_displace_a_clean_caster_in_the_posed_tail() {
 }
 
 #[test]
+fn grove_rt_compaction_charges_relocated_clean_geometry() {
+    let prefix = (super::super::posed::TOTAL_WORDS * 4) as u64;
+    let layout = Layout::new(prefix, 128 << 20, 400_000).unwrap();
+    let small = Pair { vertices: 8_000, indices: 12_000, ..pair(1) };
+    let tea = Pair { vertices: 27_325, indices: 85_584, ..pair(2) };
+    let both = [Some(small), Some(tea)];
+    let demand = [Demand { camera: 16_500, c0: 0 }, Demand { camera: 16_400, c0: 1 }];
+    let head = layout.data.next_multiple_of(VERTEX);
+    let old = head + 150_000;
+    assert!(old - head < words(tea) && old + words(small) + words(tea) > layout.end);
+    let cost = u64::from((small.indices + tea.indices) / 3);
+    for (allowance, fits) in [(cost - 1, false), (cost, true)] {
+        let range = Snapshot { allowance, ready: vec![true; 2], ..Default::default() };
+        let mut pairs = both;
+        let plan = layout.admit(&range, &demand, &mut pairs, |i, _| (i == 0).then_some(old));
+        assert_eq!(pairs[0], Some(small));
+        assert_eq!(pairs[1].is_some(), fits);
+        assert_eq!(plan.deferred, usize::from(!fits));
+        assert_eq!(plan.vertices[1], Some(if fits { head } else { old }));
+        assert_eq!(plan.vertices[2], fits.then_some(head + words(small)));
+        let warm = Snapshot { allowance: 0, ..range };
+        let held = layout.admit(&warm, &demand, &mut pairs, |_, p| plan.vertices[p.slot]);
+        assert_eq!(held.vertices, plan.vertices);
+    }
+}
+
+#[test]
 fn grove_rt_cold_stream_progresses_under_skin_and_wind_without_settling() {
     use super::super::BuildBudget;
     let layout = Layout::new((super::super::DYN_TOTAL_WORDS * 4) as u64, 128 << 20, 400_000).unwrap();

@@ -83,7 +83,9 @@ impl Layout {
         used.sort_unstable();
         let priority = |i: usize| demand[i].camera.max(demand[i].c0);
         requests.sort_unstable_by_key(|&(i, _, at)| (Reverse(priority(i)), at.is_none(), i));
-        for (i, pair, at) in requests {
+        let unavailable = a.deferred;
+        let mut fragmented = false;
+        for &(i, pair, at) in &requests {
             if at.is_some() && used.iter().any(|&(_, _, owner)| owner == i) {
                 a.vertices[pair.slot] = at;
                 continue;
@@ -108,8 +110,40 @@ impl Layout {
                 a.vertices[pair.slot] = Some(start);
                 left -= cost;
             } else {
+                fragmented |= cost <= left && used.iter().any(|&(lo, _, _)| lo > self.data);
                 pairs[i] = None;
                 a.deferred += 1;
+            }
+        }
+        if fragmented && requests.iter().any(|r| r.2.is_some()) {
+            // A small retained plant can split the ray pool into two gaps.
+            // Try one compact layout. Every relocation needs a fresh build,
+            // and no previously admitted higher priority owner may be lost.
+            let mut packed = Admission { deferred: unavailable, ..Default::default() };
+            let mut remaining = snapshot.allowance.min(self.triangles);
+            let mut next = self.data.next_multiple_of(VERTEX);
+            let mut improved = false;
+            for &(i, pair, old) in &requests {
+                let end = next + words(pair);
+                let rebuild = if old == Some(next) { 0 } else { u64::from(pair.indices / 3) };
+                let fits = rebuild <= remaining && end <= self.end;
+                if !improved && fits != pairs[i].is_some() {
+                    if !fits { return a; }
+                    improved = true;
+                }
+                if fits {
+                    packed.vertices[pair.slot] = Some(next);
+                    next = end.next_multiple_of(VERTEX);
+                    remaining -= rebuild;
+                } else {
+                    packed.deferred += 1;
+                }
+            }
+            if improved {
+                for &(i, pair, _) in &requests {
+                    pairs[i] = packed.vertices[pair.slot].map(|_| pair);
+                }
+                return packed;
             }
         }
         a
