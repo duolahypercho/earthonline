@@ -4054,9 +4054,9 @@ pub fn sync_parked(ctx: &GpuContext, renderer: &Renderer, props: &mut PropsRunti
         props.set_occupied_stalls(agents.occupied_stalls()); // (`--npc-life`; empty without it)
         let hide = &agents.hide_parked; // (`--scale-card`; empty: every car)
         agents.parked = props.parked_agents(agents.lib.as_deref(), cam.eye).iter().filter(|a| !hide.iter().any(|p| (Vec3::from(a.pos) - Vec3::from(*p)).length() < 0.05)).copied().collect();
-        agents.pump(ctx, renderer, focus, 0.0);
+        agents.pump_for_view(ctx, renderer, focus, 0.0, Some(cam));
     }
-    agents.settle(ctx, renderer, focus, 120.0); // `--crowd`: a cut's street, settled (nothing without it)
+    agents.settle(ctx, renderer, focus, cam, 120.0); // `--crowd`: a cut's street, settled (nothing without it)
 }
 
 // ---- one runtime for the modes that hold their GPU state behind shared references (window, agents captures)

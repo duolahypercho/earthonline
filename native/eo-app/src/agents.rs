@@ -5037,15 +5037,15 @@ impl AgentRuntime {
 
     /// Pump (time held) until a pending cut's street is drawn, at most
     /// `timeout_s` (`--crowd`; returns at once without it or without a cut).
-    pub fn settle(&mut self, ctx: &GpuContext, renderer: &Renderer, focus: [f64; 3], timeout_s: f64) {
+    pub fn settle(&mut self, ctx: &GpuContext, renderer: &Renderer, focus: [f64; 3], cam: &eo_render::camera::Camera, timeout_s: f64) {
         if !self.opts.crowd {
             return;
         }
         let t = Instant::now();
-        self.pump(ctx, renderer, focus, 0.0);
+        self.pump_for_view(ctx, renderer, focus, 0.0, Some(cam));
         while self.cut_pending() && t.elapsed().as_secs_f64() < timeout_s {
             std::thread::sleep(std::time::Duration::from_millis(2));
-            self.pump(ctx, renderer, focus, 0.0);
+            self.pump_for_view(ctx, renderer, focus, 0.0, Some(cam));
         }
         if self.cut_pending() {
             eprintln!("agents: cut still pending after {timeout_s:.0} s");
