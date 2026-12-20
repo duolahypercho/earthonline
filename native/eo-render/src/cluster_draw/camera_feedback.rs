@@ -509,7 +509,7 @@ fn camera_gpu_cull(pressure: bool) {
                 bits[id / 32] |= 1 << (id % 32);
             }
             assert_eq!(&words[2 * N..2 * N + bits.len()], &bits, "turned GPU cull");
-            assert_ne!(words[KIT], 2, "offscreen Kit must never contribute");
+            assert!(words[KIT] <= 1, "offscreen Kit must never contribute");
             assert_eq!(draw.stats().consumed_serial, draw.stats().submitted_serial);
             words[KIT]
         };

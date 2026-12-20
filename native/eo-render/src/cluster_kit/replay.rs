@@ -522,8 +522,14 @@ impl Catalog {
             if item.owner == r.owner && item.first_serial == r.first_serial
                 && item.last_owned == r.last_owned
             {
+                // Reuse the opaque bounds used by discovery. The original
+                // worker also saw glass and other independently drawn parts.
+                let source = r.source.as_ref().unwrap();
+                let mut candidate = item.candidate;
+                candidate.min = source.min;
+                candidate.max = source.max;
                 self.restored += 1;
-                return (r.owner, item.candidate);
+                return (r.owner, candidate);
             }
             self.dropped += 1;
         }
@@ -933,6 +939,30 @@ mod tests {
         assert!(c.mesh.clusters[0].error_m > 0.);
         assert!(r.catalog.saved.is_empty());
         assert_eq!(r.catalog.restored, 1);
+    }
+
+    #[test]
+    fn camera_replay_kit_return_uses_the_same_opaque_distance_as_a_cold_source() {
+        let mut r = turn_away();
+        r.retire_camera();
+        r.view(&Camera::new(Vec3::ZERO, 0., 0., 1.));
+        // The full building reaches the camera. Only its opaque wall
+        // should compete against the closer building at two metres.
+        r.catalog.saved[0].candidate.max.z = 0.;
+        r.feedback(20, &[0, 0, 3]);
+        r.rediscover();
+        let (mut source, mut closer) = paged_kit();
+        source.min.z = -2.;
+        source.max.z = -2.;
+        closer.min = source.min;
+        closer.max = source.max;
+        r.catalog.register(65, 8, 1, Some(source));
+        r.offer(65, 8, closer);
+        assert_eq!(r.next().unwrap().1, 65);
+        let (_, saved) = &r.candidates[&64];
+        let cold = r.catalog.resident[&64].source.as_ref().unwrap().candidate(64);
+        assert_eq!(saved.score(&r), cold.score(&r));
+        assert_eq!(saved.mesh.pages.len(), 1);
     }
 
     #[test]
