@@ -1063,6 +1063,11 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
             eo_render::cc0::FILLMORE_GEARY_UV4K_KEYS.iter().map(|s| (*s).to_string()),
         );
     }
+    // Freeze after every site and UV4K source has a stable identity, before
+    // resolving any table rows or compiling receiver shaders.
+    if eo_render::pbr_pipeline::vt_expanded_sources() {
+        eo_render::virtual_texture::freeze_city_sources_with_shared(materials.len())?;
+    }
     if let Some(t) = &world.station_textures {
         let (axis, table) = t.resolve(|set| eo_render::cc0::layer_of(set));
         eprintln!("subway: {} of {} station materials textured from the CC0 sets", table.len(), t.sets().count());

@@ -600,6 +600,7 @@ impl GpuContext {
             ..Default::default()
         }))
         .context("request_device")?;
+        virtual_texture::set_device_limits(&device.limits());
         let _ = props::SURVEY_LIMITS.set(device.limits());
         // wgpu reports a lost device only through this callback (its errors
         // after the loss are dropped, and submissions quietly do nothing), so

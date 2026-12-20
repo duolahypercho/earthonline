@@ -1975,6 +1975,14 @@ affect the numbers.
   Shared prop and character scans retain their original 4K layers.
   `--no-virtual-texturing-city`
   returns to the four facade scans. Both modes require `--virtual-texturing`.
+* `--vt-expanded-sources` opts into a single page table for the active
+  repeatable 4K scans with `--virtual-texturing --virtual-texturing-city`.
+  These include shared prop and character scans, regional soil and gravel,
+  and optional site scans when loaded. Authored UV4K layers keep their own
+  storage. Four atlas slices reserve six coarse pages per scan. The
+  registration report lists admitted and deferred scans. Smaller device
+  or per-frame upload limits can reduce the admitted set.
+  `--no-vt-expanded-sources` restores the 27-scan city.
 * `--vt-split-feedback` opts into a separate feedback draw for six early
   opaque city lists on the full-size Metal G-buffer path. It needs
   active `--virtual-texturing`, class and volume lists, single-sample depth

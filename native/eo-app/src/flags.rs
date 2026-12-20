@@ -145,6 +145,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--metahuman-trace-pose".into(), "--no-metahuman-trace-pose".into()));
     registered.insert(("--virtual-texturing".into(), "--no-virtual-texturing".into()));
     registered.insert(("--virtual-texturing-city".into(), "--no-virtual-texturing-city".into()));
+    registered.insert(("--vt-expanded-sources".into(), "--no-vt-expanded-sources".into()));
     registered.insert(("--vt-split-feedback".into(), "--no-vt-split-feedback".into()));
     registered.insert(("--virtual-texturing-cache".into(), "--no-virtual-texturing-cache".into()));
     registered.extend(lumen::pairs().map(|[on, off]| (on.to_owned(), off.to_owned())));

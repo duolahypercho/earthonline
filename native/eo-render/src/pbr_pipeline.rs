@@ -14,6 +14,7 @@ pub const BIT_REBUILD_VT: u32 = 1 << 24;
 pub const BIT_PERIODIC_ROAD_DETAIL: u32 = 1 << 25;
 pub const BIT_VT_SPLIT_FEEDBACK: u32 = 1 << 26;
 pub const BIT_VT_CITY: u32 = 1 << 27;
+pub const BIT_VT_EXPANDED_SOURCES: u32 = 1 << 29;
 pub const BIT_METAHUMAN_TRACE_POSE: u32 = 1 << 28;
 pub const BIT_MATERIAL_PARALLAX: u32 = 1 << 22;
 pub const BIT_STANDING_WATER: u32 = 1 << 21;
@@ -43,7 +44,8 @@ pub const BIT_TAG_MATERIALS: u32 = 1 << 17;
 pub const DEFAULT_TEXTURE_POOL_MB: u32 = 768;
 
 /// Every on/off switch owned by this module (paired with its bit for `switch_registry.py`).
-pub const SWITCH_BITS: [(&str, &str, u32); 28] = [
+pub const SWITCH_BITS: [(&str, &str, u32); 29] = [
+    ("--vt-expanded-sources", "--no-vt-expanded-sources", BIT_VT_EXPANDED_SOURCES),
     ("--metahuman-trace-pose", "--no-metahuman-trace-pose", BIT_METAHUMAN_TRACE_POSE),
     ("--periodic-road-detail", "--no-periodic-road-detail", BIT_PERIODIC_ROAD_DETAIL),
     ("--virtual-texturing-city", "--no-virtual-texturing-city", BIT_VT_CITY),
@@ -113,7 +115,8 @@ pub const PLAY_DEFAULT_MASK: u32 = BIT_ONE_BRDF
     | BIT_TAG_MATERIALS;
 
 /// Flat switch list accepted by `eo-app` parsers (`main.rs`, `play.rs`, `ui.rs`, `net.rs`).
-pub const SWITCHES: [&str; 58] = [
+pub const SWITCHES: [&str; 60] = [
+    "--vt-expanded-sources", "--no-vt-expanded-sources",
     "--metahuman-trace-pose", "--no-metahuman-trace-pose",
     "--periodic-road-detail", "--no-periodic-road-detail",
     "--virtual-texturing-city", "--no-virtual-texturing-city",
@@ -286,6 +289,7 @@ pub fn texture_stream() -> bool { has(BIT_TEXTURE_STREAM) }
 pub fn virtual_texturing() -> bool { has(BIT_VIRTUAL_TEXTURES) }
 pub fn metahuman_trace_pose() -> bool { has(BIT_METAHUMAN_TRACE_POSE) }
 pub fn vt_city() -> bool { has(BIT_VT_CITY) }
+pub fn vt_expanded_sources() -> bool { has(BIT_VT_EXPANDED_SOURCES) }
 pub fn vt_split_feedback() -> bool { has(BIT_VT_SPLIT_FEEDBACK) }
 pub fn rebuild_vt() -> bool { has(BIT_REBUILD_VT) }
 pub fn far_surface() -> bool { has(BIT_FAR_SURFACE) }
@@ -317,6 +321,7 @@ pub fn report_json() -> serde_json::Value {
         "texture_stream": texture_stream(),
         "virtual_texturing": virtual_texturing(),
         "vt_city_requested": vt_city(),
+        "vt_expanded_sources_requested": vt_expanded_sources(),
         "metahuman_trace_pose_requested": metahuman_trace_pose(),
         "vt_split_feedback_requested": vt_split_feedback(),
         "texture_pool_mb": texture_pool_mb(),
@@ -347,6 +352,9 @@ mod tests {
     #[test]
     fn switches_default_off_and_last_given_wins() {
         assert_eq!(mask_from_args::<&str>(&[]), 0);
+        assert_eq!(mask_from_args(&["--vt-expanded-sources"]), BIT_VT_EXPANDED_SOURCES);
+        assert_eq!(mask_from_args(&["--virtual-texturing-city", "--vt-expanded-sources",
+            "--no-vt-expanded-sources"]), BIT_VT_CITY);
         assert_eq!(mask_from_args(&["--standing-water", "--no-standing-water"]), 0);
         assert_eq!(mask_from_args(&["--no-standing-water", "--standing-water"]), BIT_STANDING_WATER);
         assert_eq!(mask_from_args(&["--clean-puddles", "--no-clean-puddles"]), 0);
