@@ -71,6 +71,28 @@ fn nanite_camera_gpu_cull_turns_and_rejects_stale_feedback() {
     }
     objects[KIT - 1] = objects[KIT];
     objects[KIT - 1].kind |= BLEND_BIT;
+    // An unassigned replacement source, first at the kit limit and then
+    // one triangle over it. Both draws retain valid backing geometry.
+    let mut wide = objects[KIT];
+    wide.first_index = indices.len() as u32;
+    wide.base_vertex = vertices.len() as i32;
+    for y in 0..=128u32 {
+        for x in 0..=128u32 {
+            vertices.push(Vertex {
+                pos: [x as f32 / 32. - 2., y as f32 / 64. - 1., -10.],
+                normal: 0,
+                color: 0,
+            });
+            if x < 128 && y < 128 {
+                let i = y * 129 + x;
+                indices.extend([i, i + 1, i + 130, i, i + 130, i + 129]);
+            }
+        }
+    }
+    wide.index_count = indices.len() as u32 - wide.first_index;
+    assert_eq!(wide.index_count, 98_304);
+    indices.extend([0, 128, 129 * 128]);
+
     let mut group = GpuLodGroup {
         ready: 1,
         detailed: 1,
@@ -129,7 +151,7 @@ fn nanite_camera_gpu_cull_turns_and_rejects_stale_feedback() {
     });
     q.write_buffer(&ib, 0, bytemuck::cast_slice(&indices));
     let vb = buffer(bytemuck::cast_slice(&vertices), Usage::VERTEX);
-    let ob = buffer(bytemuck::cast_slice(&objects), Usage::STORAGE);
+    let ob = buffer(bytemuck::cast_slice(&objects), Usage::STORAGE | Usage::COPY_DST);
     let params = buffer(
         bytemuck::bytes_of(&CullParams::zeroed()),
         Usage::UNIFORM | Usage::COPY_DST,
@@ -276,7 +298,7 @@ fn nanite_camera_gpu_cull_turns_and_rejects_stale_feedback() {
         draw.model_resident(MODEL as u32);
     };
     install_model();
-    let frame = |id: usize, routed: bool, expected: u32| {
+    let check = |id: usize, source: GpuObject, routed: bool, expected: u32, reported: bool| {
         let mut cam = Camera::new(
             Vec3::ZERO,
             if id == MODEL {
@@ -320,25 +342,28 @@ fn nanite_camera_gpu_cull_turns_and_rejects_stale_feedback() {
         draw.take_feedback(q);
         let (mask, cmd) = result.split_at(draw.routes.size() as usize / 4);
         let mut active = [0u32; N.div_ceil(32)];
-        active[id / 32] = 1 << (id % 32);
+        if reported {
+            active[id / 32] = 1 << (id % 32);
+        }
         assert_eq!(&mask[N * 2..], &active, "actual cull bitmap");
         assert_eq!(mask[id], if routed { 2 } else { 0 });
         assert_eq!(
             (cmd[0], cmd[1], cmd[3] as i32, cmd[4]),
-            (expected, 1, objects[id].base_vertex, id as u32)
+            (expected, 1, source.base_vertex, id as u32)
         );
         assert_eq!(
             cmd[2],
             if routed {
                 mask[N + id]
             } else {
-                objects[id].first_index
+                source.first_index
             }
         );
         let stats = draw.stats();
         assert_eq!(stats.consumed_serial, stats.submitted_serial);
         stats
     };
+    let frame = |id: usize, routed, expected| check(id, objects[id], routed, expected, true);
     frame(KIT, false, 12);
     let cold = frame(KIT, true, 3);
     assert_eq!((cold.fallback, cold.uploaded_pages), (1, 1));
@@ -357,4 +382,14 @@ fn nanite_camera_gpu_cull_turns_and_rejects_stale_feedback() {
     group.level = 0;
     q.write_buffer(&groups, 0, bytemuck::bytes_of(&group));
     assert_eq!(frame(KIT, true, 12).fine, 1);
+
+    // The ordinary draw discovers the 98,304-index source. Adding one
+    // triangle must keep the stock draw intact without requesting a bank.
+    draw.remove_kit_range(q, KIT as u32, 1);
+    let offset = (KIT * size_of::<GpuObject>()) as u64;
+    q.write_buffer(&ob, offset, bytemuck::bytes_of(&wide));
+    check(KIT, wide, false, wide.index_count, true);
+    wide.index_count += 3;
+    q.write_buffer(&ob, offset, bytemuck::bytes_of(&wide));
+    check(KIT, wide, false, wide.index_count, false);
 }
