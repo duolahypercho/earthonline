@@ -331,6 +331,8 @@ mod tests {
         let mut objects = [
             object(ObjectKind::Kit, scene::LOD_KIT_NEAR),
             object(ObjectKind::Landmark, scene::LOD_LANDMARK_NEAR),
+            object(ObjectKind::Kit, scene::LOD_KIT_NEAR),
+            object(ObjectKind::Kit, scene::LOD_KIT_NEAR),
         ];
         objects[0].material = 42;
         objects[0].first_index = 20;
@@ -354,8 +356,8 @@ mod tests {
                 [12, 1, 35, 0, 1],
             ],
         );
-        let legacy = describe_with_coverage(&lanes, 2, &bytes, None).unwrap();
-        let mut report = describe_with_coverage(&lanes, 2, &bytes, Some(4)).unwrap();
+        let legacy = describe_with_coverage(&lanes, objects.len() as u32, &bytes, None).unwrap();
+        let mut report = describe_with_coverage(&lanes, objects.len() as u32, &bytes, Some(4)).unwrap();
         let coverage = &report["coverage"];
         assert_eq!(coverage["scope"], "issued_nonempty_indirect_commands");
         assert_eq!(coverage["reported_rows"], 3);
@@ -404,12 +406,14 @@ mod tests {
 
     #[test]
     fn coverage_limit_is_global_without_skipping_validation_or_digesting() {
-        let objects = [object(ObjectKind::Kit, scene::LOD_KIT_NEAR)];
+        let objects = [object(ObjectKind::Kit, scene::LOD_KIT_NEAR); 2];
         let lanes = [lane("general", 0, 0, 2), lane("landmark", 22, 40, 2)];
         let commands = [[3, 1, 10, 0, 0], [3, 1, 20, 0, 0], [3, 1, 30, 0, 0], [3, 1, 40, 0, 0]];
         let bytes = staging([0; COUNTER_WORDS], &objects, &commands);
-        let full = describe_with_coverage(&lanes, 1, &bytes, Some(4)).unwrap();
-        let capped = describe_with_coverage(&lanes, 1, &bytes, Some(3)).unwrap();
+        let too_narrow = staging([0; COUNTER_WORDS], &objects[..1], &commands);
+        assert!(describe_with_coverage(&lanes, 1, &too_narrow, Some(4)).is_none());
+        let full = describe_with_coverage(&lanes, objects.len() as u32, &bytes, Some(4)).unwrap();
+        let capped = describe_with_coverage(&lanes, objects.len() as u32, &bytes, Some(3)).unwrap();
         assert_eq!(capped["coverage"]["reported_rows"], 3);
         assert_eq!(capped["coverage"]["omitted_rows"], 1);
         assert_eq!(capped["coverage"]["overflow"], true);
@@ -420,12 +424,12 @@ mod tests {
         assert_eq!(capped["draw_identity_sha256"], full["draw_identity_sha256"]);
         assert_eq!(capped["triangles"], full["triangles"]);
 
-        for invalid in [[3, 1, 40, 0, 1], [3, 2, 40, 0, 0]] {
+        for invalid in [[3, 1, 40, 0, objects.len() as u32], [3, 2, 40, 0, 0]] {
             let mut commands = commands;
             commands[3] = invalid;
             let bytes = staging([0; COUNTER_WORDS], &objects, &commands);
             // An invalid command after the row limit must still fail.
-            assert!(describe_with_coverage(&lanes, 1, &bytes, Some(3)).is_none());
+            assert!(describe_with_coverage(&lanes, objects.len() as u32, &bytes, Some(3)).is_none());
         }
     }
 
