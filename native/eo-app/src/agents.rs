@@ -5478,6 +5478,29 @@ impl AgentRuntime {
         self.feed.as_ref().map(|f| f.moved_to_footway()).unwrap_or(0)
     }
 
+    /// A held still can identify the walker only while the live hero and
+    /// its ordered feed are current. A reused array index alone is ambiguous.
+    pub(crate) fn capture_walker_id(&self, model: u32, index: usize, position_scale: [f32; 4]) -> Option<u64> {
+        let publication = self.feed.as_ref().map(|_| (self.feed_posted, self.feed_taken));
+        self.published_walker_id(model, index, position_scale, publication)
+    }
+
+    fn published_walker_id(
+        &self, model: u32, index: usize, position_scale: [f32; 4], publication: Option<(u64, u64)>,
+    ) -> Option<u64> {
+        let (posted, taken) = publication?;
+        if !self.hero_on_gpu || taken == 0 || posted != taken {
+            return None;
+        }
+        let a = self.last.as_ref()?.get(index)?;
+        if a.model != model || [a.pos[0], a.pos[1], a.pos[2], a.scale] != position_scale {
+            return None;
+        }
+        let mut owners = self.walker_slots.iter().filter(|w| w.index == index);
+        let id = owners.next()?.id;
+        owners.next().is_none().then_some(id)
+    }
+
     /// The newest simulated instances (captures pick their subjects from them).
     pub fn snapshot(&self) -> Vec<GpuAgent> {
         let mut agents = self.last.as_deref().cloned().unwrap_or_default();
@@ -7707,6 +7730,35 @@ mod tests {
             stolen_sim_vehicles: std::collections::HashSet::new(),
             recipe: None,
         }
+    }
+
+    #[test]
+    fn capture_walker_id_requires_a_unique_current_upload_owner() {
+        let mut rt = make_rt(true, false);
+        let a = GpuAgent { model: 58, pos: [1., 2., 3.], scale: 0.875, ..Default::default() };
+        let placement = [1., 2., 3., 0.875];
+        rt.last = Some(Arc::new(vec![a, a]));
+        rt.walker_slots.push(eo_agents::feed::WalkerSlot {
+            id: 108, index: 1, held: None, action: None, feet: a.pos, style: 0, phase: 0., stride_m: 1.,
+        });
+        assert_eq!(rt.capture_walker_id(58, 1, placement), None);
+        rt.hero_on_gpu = true;
+        assert_eq!(rt.capture_walker_id(58, 1, placement), None); // no active feed
+        for publication in [Some((0, 0)), Some((4, 3)), Some((3, 4))] {
+            assert_eq!(rt.published_walker_id(58, 1, placement, publication), None);
+        }
+        let current = Some((4, 4));
+        assert_eq!(rt.published_walker_id(58, 1, placement, current), Some(108));
+        assert_eq!(rt.published_walker_id(58, 0, placement, current), None);
+        assert_eq!(rt.published_walker_id(59, 1, placement, current), None);
+        assert_eq!(rt.published_walker_id(58, 1, [1., 2., 3., 1.], current), None);
+        rt.walker_slots.push(eo_agents::feed::WalkerSlot {
+            id: 109, index: 1, held: None, action: None, feet: a.pos, style: 0, phase: 0., stride_m: 1.,
+        });
+        assert_eq!(rt.published_walker_id(58, 1, placement, current), None);
+        rt.walker_slots.pop();
+        rt.retire_publication();
+        assert_eq!(rt.published_walker_id(58, 1, placement, current), None);
     }
 
     #[test]

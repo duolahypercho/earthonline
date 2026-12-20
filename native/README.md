@@ -4103,7 +4103,11 @@ near-volume lists, which older reports omitted. These are objects selected
 for city lists before draw bounds. Separate cluster commands are excluded.
 With the same variable set, `--shots` records `rendering_at_shot_end` beside
 each capture. Check attached passes and actor uploads there, then inspect
-the image for visibility. A still capture cannot verify frame time.
+the image for visibility. For a fitted portrait, `uploaded.walker_id`
+identifies the matching held walker when available. The matching draw's
+`pose_upload.blink_lr` gives the left and right eyelid morph weights.
+Inspect the eyes in the image to assess lid closure and shading.
+A still capture cannot verify frame time.
 
 A live host can also take `--sync-capture --capture-lock` at startup.
 These controls apply to its still jobs. They wait for the simulation and

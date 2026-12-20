@@ -629,7 +629,7 @@ impl PrevHeroState {
             if !values.iter().all(|x| x.is_finite()) {
                 return None;
             }
-            Some(sha256_hex(bytemuck::cast_slice(values)))
+            Some(values)
         } else {
             None
         };
@@ -652,7 +652,10 @@ impl PrevHeroState {
         };
         Some(serde_json::json!({
             "bone_sha256": sha256_hex(bytemuck::cast_slice(bones)),
-            "morph_sha256": weights,
+            "morph_sha256": weights.map(|v| sha256_hex(bytemuck::cast_slice(v))),
+            // The shader's optical blink is the larger of the two. Keep both
+            // source channels from this exact compacted upload for diagnostics.
+            "blink_lr": weights.map(|v| [v[eo_agents::morphs::AK_EYE_BLINK_L], v[eo_agents::morphs::AK_EYE_BLINK_R]]),
             "hand_relative": [relative(J_L_HAND), relative(J_R_HAND)],
             // Exact rows from the live-palette upload mirror; these are skin
             // transforms, so apply them to the fitted rest joints.
@@ -4525,6 +4528,20 @@ mod portrait_tests {
         assert_ne!(walking["morph_sha256"], blink["morph_sha256"]);
         assert_eq!(walking["bone_sha256"], blink["bone_sha256"]);
         assert_eq!(walking["foot_relative"], blink["foot_relative"]);
+
+        use eo_agents::morphs::{AK_EYE_BLINK_L, AK_EYE_BLINK_R};
+        state.cur_morph_weights[AK_EYE_BLINK_L] = 1.0;
+        state.cur_morph_weights[HERO_MORPH_WEIGHTS + AK_EYE_BLINK_L] = 0.25;
+        state.cur_morph_weights[HERO_MORPH_WEIGHTS + AK_EYE_BLINK_R] = 0.75;
+        let lids = state.portrait_pose(1, &inst).unwrap();
+        assert_eq!(lids["blink_lr"], serde_json::json!([0.25, 0.75]));
+        assert_ne!(lids["morph_sha256"], blink["morph_sha256"]);
+        let mut disabled = inst;
+        disabled.rig_info[3] &= !HERO_IFLAG_MORPHS;
+        state.cur_instances[1] = disabled;
+        let off = state.portrait_pose(1, &disabled).unwrap();
+        assert!(off["morph_sha256"].is_null() && off["blink_lr"].is_null());
+        state.cur_instances[1] = inst;
 
         for rows in state.cur_live_bones[start..].chunks_exact_mut(3) {
             let x = rows[0];

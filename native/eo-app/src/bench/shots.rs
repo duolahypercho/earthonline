@@ -2421,7 +2421,16 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
     {
         m.insert("kit_sources".into(), rows);
     }
-    if let Some(status) = rendering {
+    if let Some(mut status) = rendering {
+        // Join to the final upload only. The target chosen at the start of
+        // the warm-up may since have left the frustum or lost its live slot.
+        if let Some(actor) = status.pointer_mut("/agents/metahuman_actor")
+            && let Some(model) = actor["model"].as_u64().and_then(|x| u32::try_from(x).ok())
+            && let Some(index) = actor["uploaded"]["agent_index"].as_u64().and_then(|x| usize::try_from(x).ok())
+            && let Ok(placement) = serde_json::from_value(actor["uploaded"]["position_scale"].clone())
+        {
+            actor["uploaded"]["walker_id"] = json!(io.agents.capture_walker_id(model, index, placement));
+        }
         m.insert("rendering_at_shot_end".into(), status);
     }
     m.insert("blocked_view".into(), json!(blocked));
