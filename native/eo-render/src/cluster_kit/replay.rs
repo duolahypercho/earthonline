@@ -561,6 +561,9 @@ impl ClusterDraw {
         if s.parked {
             return;
         }
+        // Feedback is an upper bound. Only publish an exact range that
+        // fits this device's colour and shading copies of the actual bank.
+        let limit = self.arena.as_ref().map_or(WORDS, |a| a.kit_stride() as usize);
         let r = &mut s.kit;
         r.eye = eye;
         let nearest = r
@@ -571,7 +574,7 @@ impl ClusterDraw {
                 let o = objects.get(id as usize)?;
                 let kind = static_kind(id, o, landmarks)?;
                 if o.copy != 0
-                    || !(12..=WORDS).contains(&(o.index_count as usize))
+                    || !(12..=limit).contains(&(o.index_count as usize))
                     || o.index_count % 3 != 0
                     || !dynamic.opaque(o.material)
                     || r.pinned.contains(&id)
@@ -590,6 +593,7 @@ impl ClusterDraw {
         if let Some((d, id, kind)) = nearest
             && r.worth_promoting(f32::from_bits(d))
             && let Some(c) = exact(id, kind, &objects[id as usize])
+            && dynamic.accepts(&c)
         {
             r.offer(id, id, c);
         }

@@ -347,7 +347,8 @@ fn exact(id: u32, kind: ObjectKind, o: &GpuObject) -> Option<Candidate> {
     let count = o.index_count as usize;
     let min = Vec3::from(o.min);
     let max = Vec3::from(o.max);
-    if !(12..=WORDS).contains(&count)
+    let limit = if kind == ObjectKind::Model { WORDS } else { CAMERA_WORDS };
+    if !(12..=limit).contains(&count)
         || count % 3 != 0
         || o.kind != kind as u32
         || o.copy != 0
@@ -364,13 +365,16 @@ fn exact(id: u32, kind: ObjectKind, o: &GpuObject) -> Option<Candidate> {
         coarse_indices: (0..o.index_count).step_by(3).collect(),
         ..Default::default()
     };
-    for first in (0..count).step_by(CLUSTER_TRIANGLES * 3) {
+    // As in Source::ordered, paired 128-triangle runs share one bounds
+    // record. The visibility pass still emits a separate block per run.
+    let step = CLUSTER_TRIANGLES * 3 * if count > WORDS { 2 } else { 1 };
+    for first in (0..count).step_by(step) {
         mesh.clusters.push(Cluster {
             min: o.min,
             max: o.max,
             page: MISSING,
             coarse_first: (first / 3) as u32,
-            coarse_count: (count - first).min(CLUSTER_TRIANGLES * 3) as u32,
+            coarse_count: (count - first).min(step) as u32,
             ..Cluster::zeroed()
         });
     }

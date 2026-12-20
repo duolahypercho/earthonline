@@ -308,6 +308,12 @@ fn nanite_camera_gpu_cull_turns_and_rejects_stale_feedback() {
     mark.lod_group = crate::scene::NO_GROUP;
     city[MARK] = mark;
     let mut landmarks = crate::landmarks::LandmarkStatic::default();
+    const WIDE_MARK: usize = 64;
+    let wide_mark = GpuObject {
+        kind: mark.kind, lod_role: mark.lod_role, lod_group: mark.lod_group, ..wide
+    };
+    city[WIDE_MARK] = wide_mark;
+    landmarks.note_rigid(WIDE_MARK);
     landmarks.note_rigid(MARK);
     let check = |id: usize, source: GpuObject, routed: bool, expected: u32, reported: bool| {
         let mut cam = Camera::new(
@@ -370,6 +376,25 @@ fn nanite_camera_gpu_cull_turns_and_rejects_stale_feedback() {
                 source.first_index
             }
         );
+        if routed && source.kind == ObjectKind::Landmark as u32 {
+            let bytes = u64::from(expected) * 4;
+            let readback = d.create_buffer(&wgpu::BufferDescriptor {
+                label: None, size: bytes, usage: Usage::COPY_DST | Usage::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut copy = d.create_command_encoder(&Default::default());
+            copy.copy_buffer_to_buffer(&ib, u64::from(cmd[2]) * 4, &readback, 0, bytes);
+            q.submit([copy.finish()]);
+            // Workgroups may finish out of order. Keep face winding and multiplicity.
+            let mut got: Vec<[u32; 3]> =
+                bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &readback).unwrap());
+            let start = source.first_index as usize;
+            let mut original: Vec<[u32; 3]> =
+                bytemuck::pod_collect_to_vec(&indices[start..start + expected as usize]);
+            got.sort_unstable();
+            original.sort_unstable();
+            assert!(got == original, "landmark {id} must replay the original oriented triangles");
+        }
         let stats = draw.stats();
         assert_eq!(stats.consumed_serial, stats.submitted_serial);
         stats
@@ -430,4 +455,8 @@ fn nanite_camera_gpu_cull_turns_and_rejects_stale_feedback() {
     assert!(draw.roster()["active"].as_array().unwrap().iter().any(|row| {
         row["object"] == MARK && row["source"] == "Landmark" && row["pages"] == 0
     }));
+    q.write_buffer(&ob, (MARK * size_of::<GpuObject>()) as u64, bytemuck::bytes_of(&GpuObject::zeroed()));
+    q.write_buffer(&ob, (WIDE_MARK * size_of::<GpuObject>()) as u64, bytemuck::bytes_of(&wide_mark));
+    check(WIDE_MARK, wide_mark, false, wide_mark.index_count, true);
+    check(WIDE_MARK, wide_mark, true, wide_mark.index_count, true);
 }
