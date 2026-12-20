@@ -2778,6 +2778,34 @@ mod pressure_tests {
     }
 
     #[test]
+    fn capture_wave_jobs_restore_the_live_cameras_held_tiles() {
+        let (mut rt, mut shot) = fixture(&[50., -50.]);
+        shot.t = 10.;
+        shot.hold_s = 2.5;
+        let live = crate::view_detail::ViewCone { yaw: std::f32::consts::PI, t: 300., ..shot };
+        let (back_min, back_max) = rt.set.tile_box(0, &rt.tile_y);
+        let (front_min, front_max) = rt.set.tile_box(1, &rt.tile_y);
+        assert!(rt.hold.wanted(&live, 0, back_min, back_max));
+        assert!(!shot.sees_box(back_min, back_max));
+        assert!(!live.sees_box(front_min, front_max));
+        let mut saved = Default::default();
+        rt.exchange_view_hold(&mut saved);
+        assert!(!rt.hold.wanted(&shot, 0, back_min, back_max));
+        assert!(rt.hold.wanted(&shot, 1, front_min, front_max));
+        rt.exchange_view_hold(&mut Default::default());
+        let next = crate::view_detail::ViewCone { t: 10.1, ..live };
+        assert!(!rt.hold.wanted(&next, 1, front_min, front_max));
+        let long_job = crate::view_detail::ViewCone { t: 600., ..shot };
+        assert!(rt.hold.wanted(&long_job, 1, front_min, front_max));
+        rt.exchange_view_hold(&mut saved);
+        assert!(!rt.hold.wanted(&live, 1, front_min, front_max));
+        let turned = crate::view_detail::ViewCone { t: 301., ..shot };
+        assert!(rt.hold.wanted(&turned, 0, back_min, back_max));
+        let expired = crate::view_detail::ViewCone { t: 303., ..shot };
+        assert!(!rt.hold.wanted(&expired, 0, back_min, back_max));
+    }
+
+    #[test]
     fn capture_wave_full_arena_ignores_worker_finish_order() {
         // 1 and 2 tie in view, 0 is farther, 3 is close but behind the camera.
         // 0 arriving first would leave too little space for either 1 or 2.
@@ -2917,6 +2945,11 @@ mod pressure_tests {
 }
 
 impl KitRuntime {
+    /// Hysteresis timestamps belong to the camera clock that observed them.
+    pub fn exchange_view_hold(&mut self, other: &mut crate::view_detail::ViewHold<u32>) {
+        std::mem::swap(&mut self.hold, other);
+    }
+
     /// give the near packs (rung 0) their own part of the arena,
     /// at its end: `vertices`, `indices` and `objects` of the capacities. The
     /// mid packs (the radial layer) keep the rest, so a full near part can

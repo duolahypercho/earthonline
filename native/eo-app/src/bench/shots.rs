@@ -1241,6 +1241,11 @@ impl Io<'_> {
         // ordered admission. Moving clips and live play keep normal streaming.
         let decal_busy = self.models.street.as_ref().map(|s| s.stats.decal_slot_busy);
         let flush = if capture_lock() { Some(self.flush_packs(cam)?) } else { None };
+        if matches!(flush, Some((_, true))) {
+            // A fully flushed, fixed pose also starts with a fresh view
+            // history. Other poses in this job use a different camera.
+            super::lab::ViewHolds::default().exchange(self.models);
+        }
         let _kit_admission = self.models.kit.as_mut()
             .filter(|_| matches!(flush, Some((_, true))))
             .map(|kit| kit.lock_capture_admission());

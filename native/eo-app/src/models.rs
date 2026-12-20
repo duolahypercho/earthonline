@@ -1959,6 +1959,10 @@ pub fn spawn_shop_lights(city: KitCityRx, set: std::sync::Arc<eo_render::kit::Ki
 }
 
 impl ModelRuntime {
+    pub(crate) fn exchange_view_hold(&mut self, other: &mut eo_render::view_detail::ViewHold<usize>) {
+        std::mem::swap(&mut self.model_hold, other);
+    }
+
     pub fn start(world: &mut World, args: &Args, bases: Bases, camera: Vec3, process_start: Instant) -> Self {
         let gated = args.perf.view_detail.enabled;
         let streamer = (!world.authored.buildings.is_empty()).then(|| {

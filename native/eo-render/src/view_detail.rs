@@ -46,9 +46,9 @@ pub fn install_predictor(f: fn(&abi::ViewInput) -> abi::ViewOutput) {
     PREDICTOR.set(Some(f));
 }
 
-#[cfg(eo_resident_host)]
 impl crate::Renderer {
     /// Receipt for the live scene's three buffer handles, valid in this process.
+    #[cfg(eo_resident_host)]
     pub fn resident_buffers(&self) -> u64 {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut hash = DefaultHasher::new();

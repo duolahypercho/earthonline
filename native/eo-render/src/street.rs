@@ -1265,6 +1265,11 @@ pub fn cook_pack(set: &StreetSet, tile: u32) -> StreetPack {
 }
 
 impl StreetRuntime {
+    /// Hysteresis timestamps belong to the camera clock that observed them.
+    pub fn exchange_view_hold(&mut self, other: &mut crate::view_detail::ViewHold<u32>) {
+        std::mem::swap(&mut self.hold, other);
+    }
+
     pub fn start(set: Arc<StreetSet>, arena: StreetArena, radii: StreetRadii, threads: usize, camera: Vec3) -> Self {
         let (arrivals, tx) = Arrivals::new(threads);
         let pending: Arc<Mutex<Vec<u32>>> = Arc::new(Mutex::new(vec![]));

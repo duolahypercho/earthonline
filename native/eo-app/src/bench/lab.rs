@@ -81,6 +81,31 @@ pub struct Io<'a> {
     pub world_s: f64,
 }
 
+// The lab has its own ViewTracker. Its tile timestamps must move with
+// that clock, including the flush and any error during the job.
+#[derive(Default)]
+pub(super) struct ViewHolds {
+    authored: eo_render::view_detail::ViewHold<usize>,
+    kit: eo_render::view_detail::ViewHold<u32>,
+    street: eo_render::view_detail::ViewHold<u32>,
+    structures: eo_render::view_detail::ViewHold<u32>,
+}
+
+impl ViewHolds {
+    pub(super) fn exchange(&mut self, models: &mut ModelRuntime) {
+        models.exchange_view_hold(&mut self.authored);
+        if let Some(kit) = &mut models.kit {
+            kit.exchange_view_hold(&mut self.kit);
+        }
+        if let Some(street) = &mut models.street {
+            street.exchange_view_hold(&mut self.street);
+        }
+        if let Some(structures) = &mut models.structures {
+            structures.exchange_view_hold(&mut self.structures);
+        }
+    }
+}
+
 impl Io<'_> {
     fn settle_s(&self) -> f64 {
         if self.here.is_some() { SETTLE_S.1 } else { SETTLE_S.0 }
@@ -740,8 +765,9 @@ impl Host {
         // what a job moves: the look, the clocks, the sea, the watched shaders in the frame, the rail view.
         let was = (renderer.look.time_of_day(), renderer.look.sky.options(), renderer.look.sky.world_time(), renderer.look.sky.frame_dt());
         let watched = renderer.take_live_game();
-        #[cfg(eo_resident_host)]
         let live_view = renderer.take_resident_view();
+        let mut live_holds = ViewHolds::default();
+        live_holds.exchange(models);
         #[cfg(eo_resident_host)]
         let footing = agents.exchange_prediction(Default::default());
         let rail = agents.rail_view_time.take();
@@ -763,11 +789,10 @@ impl Host {
         self.lab.city_cache.clear();
         eo_render::lab::set_toggles(None);
         io.agents.rail_view_time = rail;
+        live_holds.exchange(io.models);
+        io.renderer.restore_resident_view(live_view);
         #[cfg(eo_resident_host)]
-        {
-            io.renderer.restore_resident_view(live_view);
-            io.agents.exchange_prediction(footing);
-        }
+        io.agents.exchange_prediction(footing);
         let r = &*io.renderer;
         r.set_live_game(watched);
         if let Some(w) = r.water.get() {
@@ -1194,6 +1219,9 @@ fn time_path(io: &mut Io, seg: &Segment, job: &Job) -> Result<PathRun> {
     }
     eo_render::pace::submit(&ctx.queue, [enc.finish()]);
     io.renderer.set_lighting_timestamps(None);
+    // Commit the last simulated camera time, just as the standalone
+    // segment runner does. The next settle must not rewind hysteresis.
+    super::view_bench::set_clock(path_t0 + path_frames.saturating_sub(1) as f64 * FRAME_PERIOD_S);
     super::sky_shots::leave(io.renderer, sky_restore);
     let ts = super::read_resolved(ctx, &ts_target, sets, QUERIES_PER_FRAME, ts_stride)?;
     let li = super::read_resolved(ctx, &li_target, sets, lq, li_stride)?;
@@ -1309,12 +1337,13 @@ fn capture_side(io: &mut Io, lab: &mut Lab, side: &Side, cam: &Camera, frames: u
         r.update(&ctx.queue, &Camera { eye: cam.eye + glam::Vec3::Y * 100.0, ..*cam });
         r.look.align_frame_phase(CAPTURE_PHASE_PERIOD);
         r.lab_restart_frames();
-        super::view_bench::set_clock(0.0);
+        // Hold the view at the end of settle, independent of world time.
+        let pose_s = super::view_bench::clock();
         for _ in 0..frames {
             if let Some(w) = r.water.get() {
                 w.set_time(0.0);
             }
-            r.observe_view(cam, Some(0.0));
+            r.observe_view(cam, Some(pose_s));
             super::draw(ctx, r, io.attach, io.resolve, &io.targets.depth, cam);
         }
         ctx.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| anyhow!("{e}"))?;

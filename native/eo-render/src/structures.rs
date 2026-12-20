@@ -1537,6 +1537,11 @@ pub struct StructuresRuntime {
 }
 
 impl StructuresRuntime {
+    /// Hysteresis timestamps belong to the camera clock that observed them.
+    pub fn exchange_view_hold(&mut self, other: &mut crate::view_detail::ViewHold<u32>) {
+        std::mem::swap(&mut self.hold, other);
+    }
+
     pub fn start(set: Arc<StructureSet>, placement: Placement, arena: StructuresArena, threads: usize, camera: Vec3) -> Self {
         let (tx, rx): (Sender<StructurePack>, Receiver<StructurePack>) = std::sync::mpsc::channel();
         let pending: Arc<Mutex<Vec<u32>>> = Arc::new(Mutex::new(vec![]));
