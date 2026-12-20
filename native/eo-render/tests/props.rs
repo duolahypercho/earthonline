@@ -70,6 +70,11 @@ fn inst(model: Model, p: Vec3, scale: [f32; 3]) -> GpuPropInstance {
 }
 
 fn frame(ctx: &GpuContext, r: &Renderer, cam: &Camera, frames: usize) -> Vec<f32> {
+    let targets = Targets::new(&ctx.device, W, H, wgpu::TextureFormat::Rgba8UnormSrgb, 1);
+    frame_at_depth(ctx, r, cam, frames, &targets.depth)
+}
+
+fn frame_at_depth(ctx: &GpuContext, r: &Renderer, cam: &Camera, frames: usize, depth: &wgpu::TextureView) -> Vec<f32> {
     let d = &ctx.device;
     let out = d.create_texture(&wgpu::TextureDescriptor {
         label: None,
@@ -82,11 +87,10 @@ fn frame(ctx: &GpuContext, r: &Renderer, cam: &Camera, frames: usize) -> Vec<f32
         view_formats: &[],
     });
     let ov = out.create_view(&Default::default());
-    let targets = Targets::new(d, W, H, wgpu::TextureFormat::Rgba8UnormSrgb, 1);
     for _ in 0..frames {
         r.update(&ctx.queue, cam);
         let mut enc = d.create_command_encoder(&Default::default());
-        r.encode(&mut enc, &ov, None, &targets.depth, None);
+        r.encode(&mut enc, &ov, None, depth, None);
         ctx.queue.submit([enc.finish()]);
     }
     let hdr = r.look.hdr_target(W, H);
@@ -220,6 +224,13 @@ fn setup2(ctx: &GpuContext) -> (Renderer, eo_render::props_lib::PropLibrary) {
 
 /// `setup2`, with the procedural stand-ins for absent GLBs (`LibExtras::stand_ins`) or without.
 fn setup2_with(ctx: &GpuContext, stand_ins: bool) -> (Renderer, eo_render::props_lib::PropLibrary) {
+    setup2_configured(ctx, stand_ins, |_| {})
+}
+
+#[path = "props/foliage_receivers.rs"]
+mod foliage_receivers;
+
+fn setup2_configured(ctx: &GpuContext, stand_ins: bool, prepare: impl FnOnce(&mut PropLibrary)) -> (Renderer, PropLibrary) {
     let (mut v, mut i, mut o) = (vec![], vec![], vec![]);
     boxed(&mut v, &mut i, &mut o, Vec3::new(-300.0, -1.0, -300.0), Vec3::new(300.0, 0.0, 300.0));
     boxed(&mut v, &mut i, &mut o, Vec3::new(-20.0, 0.0, -31.0), Vec3::new(20.0, 8.0, -30.0));
@@ -234,7 +245,8 @@ fn setup2_with(ctx: &GpuContext, stand_ins: bool) -> (Renderer, eo_render::props
     let (signs, _) = eo_props::sign_atlas::load_or_cook(&cache, &js, &fonts, &[], eo_props::sign_atlas::SIGN_FALLBACK_STREETS).unwrap();
     let oh = eo_props::overhead::OverheadJs::load().unwrap();
     let x = LibExtras { ez: Some(&ez), signs: Some(&signs), overhead: Some(&oh), stand_ins, ..Default::default() };
-    let lib = eo_render::props_lib::PropLibrary::cook_full(&paths.repo_root, &js, lens, &x, lib2::dome_standards(&ca).unwrap()).unwrap();
+    let mut lib = eo_render::props_lib::PropLibrary::cook_full(&paths.repo_root, &js, lens, &x, lib2::dome_standards(&ca).unwrap()).unwrap();
+    prepare(&mut lib);
     r.attach_props(ctx, &lib).unwrap();
     (r, lib)
 }
@@ -272,7 +284,11 @@ fn nanite_foliage_mixed_instances_and_casters() {
         let stats = p.foliage_diagnostics().unwrap();
         println!("{stats}");
         assert_eq!(stats["feedback"]["camera_instances"], serde_json::json!([1,1,1]));
-        assert_eq!(stats["feedback"]["c0_casters"][0], 1);
+        let (_, texel) = r.look.cascade_summary()[0];
+        let h0 = lib2::plant_cast_h0(texel, r.look.frame().model.sun.altitude_deg);
+        let height = f32::from_bits(lib.models[V_GRASS as usize].cast[3]);
+        // Both positions are inside the clump's unthinned 12 m radius.
+        assert_eq!(stats["feedback"]["c0_casters"], serde_json::json!([1, 1, u32::from(height >= h0)]));
     }
     eo_render::rigid_vegetation::set_foliage_enabled(false);
 }

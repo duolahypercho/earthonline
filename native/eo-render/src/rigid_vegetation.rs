@@ -4,6 +4,7 @@
 pub mod assembly;
 pub mod models;
 pub(crate) mod population;
+pub(crate) mod caster;
 
 static FOLIAGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 

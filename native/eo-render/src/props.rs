@@ -3679,7 +3679,11 @@ impl PropsGpu {
         // cull reads the models' own tables as before.
         let mut plant_h0 = 0u32;
         if feat & F_PLANT_CAST != 0 {
-            match (eo_landmarks::vegetation::plant_detail().plant_cast_rule, look.cascade_summary().first()) {
+            let height_rule = crate::rigid_vegetation::caster::height_rule(
+                self.foliage.is_some(),
+                eo_landmarks::vegetation::plant_detail().plant_cast_rule,
+            );
+            match (height_rule, look.cascade_summary().first()) {
                 (true, Some(&(_, texel))) => {
                     let h0 = crate::props_lib2::plant_cast_h0(texel, lf.model.sun.altitude_deg);
                     plant_h0 = h0.to_bits();
