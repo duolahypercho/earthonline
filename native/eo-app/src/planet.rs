@@ -10,6 +10,8 @@ mod osm;
 #[cfg(test)]
 mod package;
 #[cfg(test)]
+mod pcg_cost;
+#[cfg(test)]
 mod regional_gpu;
 use crate::fly::FlyMode;
 use anyhow::{Context, Result, ensure};
@@ -139,7 +141,7 @@ impl Cook {
         let frame = LocalFrame::at(GeoPos::new(p.lat(), p.lon(), 0.).unwrap());
         let ground = Arc::new(PlanetGround::new(&self.stream, frame));
         if let Some(pkg) = &self.package {
-            self.models = pkg.resolve_generated(
+            let mut models = pkg.resolve_generated(
                 &self.stream,
                 &self.models,
                 self.cache.as_deref(),
@@ -154,8 +156,9 @@ impl Cook {
                 },
             )?;
             if let Some(catalog) = &self.osm {
-                catalog.fit_foundations(&self.stream, &mut self.models);
+                catalog.fit_foundations(&self.stream, &mut models, &self.models);
             }
+            self.models = models;
         }
         let palette = self
             .palette

@@ -177,7 +177,10 @@ fn verify_pixels(
     assert!(kinds[0] > 100 && kinds[1] > 0 && changed > 100 && slots.len() >= 2);
 }
 
-fn registry(grid: &ElevationGrid, lib: &KitLibrary) -> Result<(Arc<KitSet>, Arc<AuthoredSet>)> {
+pub(super) fn registry(
+    grid: &ElevationGrid,
+    lib: &KitLibrary,
+) -> Result<(Arc<KitSet>, Arc<AuthoredSet>)> {
     let mut authored = AuthoredSet::empty();
     let set = Arc::new(KitSet::prepare(
         &eo_data::City::load(&DataPaths::discover()?)?,

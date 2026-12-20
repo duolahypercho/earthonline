@@ -94,3 +94,52 @@ pub(super) fn check_rebase(cook: &mut Cook, cut: &Cut) -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn pcg_fit_requires_same_pose_and_resident_support() -> Result<()> {
+    tests::with_canberra("fit", |path| {
+        let options = tests::region_options(path, false, "-35.278,149.1186,895")?;
+        let mut cook = Cook::new(&options, None)?;
+        let p = options.start.unwrap();
+        let cut = cook.build(p, None)?;
+        let previous = cook.models.clone();
+        let next = GeoPos::new(-35.27795, 149.1196, 895.).unwrap();
+        let rebased = cook.build(next, Some(cut.scene.frame))?;
+        assert_ne!(cut.focus, rebased.focus);
+        assert_eq!(previous.len(), 4);
+        assert_eq!(cook.models.len(), previous.len());
+        for (before, after) in previous.iter().zip(&cook.models) {
+            assert_ne!(
+                before.geometry_revision(),
+                before.placement.resource.revision
+            );
+            assert!(std::ptr::eq(before.positions(), after.positions()));
+            assert!(std::ptr::eq(before.normals(), after.normals()));
+            assert_eq!(
+                before.placement.local_bounds.min,
+                after.placement.local_bounds.min
+            );
+            assert_eq!(
+                before.placement.local_bounds.max,
+                after.placement.local_bounds.max
+            );
+        }
+        let mut shifted = previous[0].clone();
+        let a = shifted.placement.anchor;
+        shifted.placement.anchor = GeoPos::new(a.lat(), a.lon(), a.height() + 0.05).unwrap();
+        shifted.fit_foundation_from(&cook.stream, &previous);
+        assert_ne!(shifted.geometry_revision(), previous[0].geometry_revision());
+        let mut fresh = shifted.clone();
+        fresh.fit_foundation(&cook.stream);
+        assert_eq!(fresh.geometry_revision(), shifted.geometry_revision());
+        cook.build(GeoPos::new(-90., 0., 70.).unwrap(), None)?;
+        let mut missing = previous[0].clone();
+        missing.fit_foundation_from(&cook.stream, &previous);
+        assert_eq!(
+            missing.geometry_revision(),
+            missing.placement.resource.revision
+        );
+        assert_eq!(missing.positions(), missing.model.positions);
+        Ok(())
+    })
+}
