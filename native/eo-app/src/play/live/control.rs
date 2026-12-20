@@ -17,9 +17,23 @@ enum PlanetAction {
     Fly,
     Sf,
     Player,
+    Region1,
+    Region2,
+    Region3,
+    Region4,
 }
 
 impl PlanetAction {
+    fn stop(self) -> Option<usize> {
+        match self {
+            Self::Region1 => Some(0),
+            Self::Region2 => Some(1),
+            Self::Region3 => Some(2),
+            Self::Region4 => Some(3),
+            _ => None,
+        }
+    }
+
     fn key(self, view: View) -> Option<KeyCode> {
         use PlanetAction::*;
         match (self, view) {
@@ -27,6 +41,11 @@ impl PlanetAction {
             (Walk, View::Walking) => Some(KeyCode::KeyW),
             (Sf, View::Flight | View::Walking | View::Ground) => Some(KeyCode::Digit5),
             (Player, View::City) => Some(crate::fly::TOGGLE),
+            (action, View::Flight | View::Walking | View::Ground | View::City) => {
+                [KeyCode::Digit6, KeyCode::Digit7, KeyCode::Digit8, KeyCode::Digit9]
+                    .get(action.stop()?)
+                    .copied()
+            }
             _ => None,
         }
     }
@@ -64,6 +83,7 @@ impl Control {
         actor: &str,
         args: &Patch,
         view: Option<View>,
+        stops: usize,
         now: Instant,
     ) -> Result<()> {
         let motion: Motion = serde_json::from_value(json!(args))?;
@@ -86,6 +106,11 @@ impl Control {
                 view.and_then(|v| action.key(v)).is_some(),
                 "planet action unavailable in this view"
             );
+            // The launch route cannot change while a tap is pending.
+            ensure!(
+                action.stop().is_none_or(|i| i < stops),
+                "regional stop is not mounted"
+            );
             if action == PlanetAction::Walk {
                 ensure!(lifetime_ms > 0, "walk requires a positive duration");
             } else {
@@ -106,7 +131,7 @@ impl Control {
         let c = slot.as_ref()?;
         let action = c.motion.planet?;
         let key = view.filter(|_| now < c.until).and_then(|v| action.key(v));
-        // T, 5 and O are taps. Only forward may survive until another redraw.
+        // Only forward may survive until another redraw.
         if key != Some(KeyCode::KeyW) {
             *slot = None;
         }
@@ -138,14 +163,16 @@ impl Session {
         actor: &str,
         revision: &str,
         args: &Patch,
-        view: Option<View>,
+        planet: Option<(View, usize)>,
     ) -> Result<()> {
         ensure!(
             current_input(&self.scene, revision, args),
             "stale scene revision"
         );
-        let view = view.filter(|_| !self.recording.has_pending() && self.resume.is_none());
-        Control::schedule(&mut self.control, actor, args, view, Instant::now())
+        let (view, stops) = planet
+            .filter(|_| !self.recording.has_pending() && self.resume.is_none())
+            .map_or((None, 0), |(view, n)| (Some(view), n));
+        Control::schedule(&mut self.control, actor, args, view, stops, Instant::now())
     }
 
     pub(super) fn planet_input_active(&self) -> bool {
@@ -318,22 +345,22 @@ mod tests {
             (Some(View::Walking), input("walk", 0)),
             (Some(View::Walking), input("arbitrary_key", 0)),
         ] {
-            assert!(Control::schedule(&mut slot, "a", &command, view, now).is_err());
+            assert!(Control::schedule(&mut slot, "a", &command, view, 0, now).is_err());
             assert!(slot.is_none());
         }
         let view = Some(View::Walking);
         let mut mixed = input("walk", 500);
         mixed.insert("forward".into(), json!(1.));
-        assert!(Control::schedule(&mut slot, "a", &mixed, view, now).is_err());
-        Control::schedule(&mut slot, "a", &input("walk", 500), view, now)?;
-        assert!(Control::schedule(&mut slot, "b", &input("sf", 0), view, now).is_err());
+        assert!(Control::schedule(&mut slot, "a", &mixed, view, 0, now).is_err());
+        Control::schedule(&mut slot, "a", &input("walk", 500), view, 0, now)?;
+        assert!(Control::schedule(&mut slot, "b", &input("sf", 0), view, 0, now).is_err());
         assert_eq!(
             Control::planet_key(&mut slot, view, now),
             Some(KeyCode::KeyW)
         );
         assert_eq!(Control::planet_key(&mut slot, None, now), None);
         assert!(slot.is_none());
-        Control::schedule(&mut slot, "a", &input("land", 0), Some(View::Flight), now)?;
+        Control::schedule(&mut slot, "a", &input("land", 0), Some(View::Flight), 0, now)?;
         assert_eq!(
             Control::planet_key(&mut slot, Some(View::Flight), now + Duration::from_secs(1)),
             None
@@ -342,9 +369,40 @@ mod tests {
             ("forward".into(), json!(1.)),
             ("duration_ms".into(), json!(200)),
         ]);
-        Control::schedule(&mut slot, "a", &regular, None, now)?;
+        Control::schedule(&mut slot, "a", &regular, None, 0, now)?;
         assert_eq!(Control::planet_key(&mut slot, None, now), None);
         assert_eq!(slot.unwrap().motion.forward, 1.);
+        Ok(())
+    }
+
+    #[test]
+    fn planet_live_visits_only_the_mounted_stops_from_flight() -> Result<()> {
+        let mut slot = None;
+        let now = Instant::now();
+        for (n, key) in [KeyCode::Digit6, KeyCode::Digit7, KeyCode::Digit8, KeyCode::Digit9]
+            .into_iter()
+            .enumerate()
+        {
+            let tap = input(&format!("region{}", n + 1), 0);
+            for (view, stops) in [
+                (Some(View::Flight), n),
+                (Some(View::Streaming), 4),
+                (Some(View::Player), 4),
+                (None, 4),
+            ] {
+                assert!(Control::schedule(&mut slot, "pilot", &tap, view, stops, now).is_err());
+                assert!(slot.is_none());
+            }
+            for view in [View::Flight, View::City, View::Walking, View::Ground] {
+                let view = Some(view);
+                Control::schedule(&mut slot, "pilot", &tap, view, n + 1, now)?;
+                assert_eq!(Control::planet_key(&mut slot, view, now), Some(key));
+                assert!(slot.is_none());
+            }
+            Control::schedule(&mut slot, "pilot", &tap, Some(View::City), 4, now)?;
+            assert!(Control::planet_key(&mut slot, Some(View::Player), now).is_none());
+            assert!(slot.is_none());
+        }
         Ok(())
     }
 
@@ -371,7 +429,7 @@ mod tests {
         let tap = |p: &mut Flight, fly: &mut FlyMode, action: &str| -> Result<()> {
             let mut slot = None;
             let view = Some(p.live_view(fly));
-            Control::schedule(&mut slot, "pilot", &input(action, 0), view, now)?;
+            Control::schedule(&mut slot, "pilot", &input(action, 0), view, p.live_stops(), now)?;
             let key = Control::planet_key(&mut slot, view, now).unwrap();
             assert!(Control::planet_key(&mut slot, view, now).is_none());
             if key == crate::fly::TOGGLE {
@@ -403,6 +461,7 @@ mod tests {
             "pilot",
             &input("walk", 1000),
             Some(p.live_view(&fly)),
+            p.live_stops(),
             now,
         )?;
         for i in 0..60 {

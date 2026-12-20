@@ -272,7 +272,7 @@ impl Session {
         frozen: bool,
         position: [f32; 3],
         camera: &Camera,
-        planet_view: Option<crate::planet::live::View>,
+        planet_view: Option<(crate::planet::live::View, usize)>,
     ) -> Result<Value> {
         Ok(match cmd {
             Command::Benchmark {
@@ -363,7 +363,7 @@ impl Session {
                 "object.<id>":{"asset":"exact earth_assets key","position":"[x,y,z] metres, see placement_m","yaw":"optional degrees +/-360","scale":"optional 0.1 .. 10","color":"optional RRGGBB"},
                 "delete":"set object.<id> to null","instances":"visual, session only, up to 512","change_limit":128,
                 "activation":"earth_activate transfers one stock-size sedan, sedanLuxe, deliveryVan or compactHatch to gameplay for the rest of this run. Walk up and press F to drive.",
-                "play":"earth_play accepts forward and right inputs (-1..1), turn (degrees/s, positive left), duration_ms up to 1000. Local input takes priority. In --planet, input.planet accepts land/fly/sf/player with duration_ms 0, or walk for 1-1000 ms while walking.",
+                "play":"earth_play accepts forward and right inputs (-1..1), turn (degrees/s, positive left), duration_ms up to 1000. Local input takes priority. With --planet and the fly camera active, input.planet accepts land/fly/sf/player or a mounted region1 through region4 with duration_ms 0, or walk for 1-1000 ms while walking.",
                 "recording":{"enabled":self.enabled,"step_enabled":self.recording.allow_step,
                 "sources":if self.previews.is_some(){vec!["preview","window"]}else{vec!["window"]},
                 "fps":60,"max_seconds":30,"format":"H.264 MP4, no audio","flow":"earth_record_start then earth_record_status, earth_record_frame for review. Step mode affects shared play timing."},
@@ -573,7 +573,7 @@ impl Session {
                 if Instant::now() >= request.deadline {
                     continue;
                 }
-                let view = planet.map(|(p, fly)| p.live_view(fly));
+                let view = planet.map(|(p, fly)| (p.live_view(fly), p.live_stops()));
                 match self.execute(&request.command, renderer, frozen, position, cam, view) {
                     Err(e) => {
                         let _ = request.reply.send(Err(e));

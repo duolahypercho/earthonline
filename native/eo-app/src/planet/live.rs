@@ -32,8 +32,15 @@ impl Flight {
         }
     }
 
+    pub(crate) fn live_stops(&self) -> usize {
+        self.arrivals.len()
+    }
+
     pub(crate) fn live_status(&self, fly: &FlyMode) -> Value {
         let mut result = json!({"view":self.live_view(fly)});
+        if !self.arrivals.is_empty() {
+            result["regional_stops"] = json!(self.live_stops());
+        }
         if fly.on
             && let (Some(eye), Some(cut)) = (self.eye, self.active.as_ref())
         {

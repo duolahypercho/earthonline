@@ -329,6 +329,7 @@ request ID, the latest revision and just the indicated `input`.
 
 | Input | Window control | Observe in a subsequent `earth_frame` or `earth_status` |
 | --- | --- | --- |
+| `{"planet":"region1","duration_ms":0}` through `region4` | 6–9 | A mounted survey in launch order, up to `planet.regional_stops` when present. Check the new package revision before landing. |
 | `{"planet":"land","duration_ms":0}` | T | `walking` and `feet_llh` once the collision surface arrives |
 | `{"planet":"walk","duration_ms":1000}` | W | Changed feet and camera, then `input_active: false` |
 | `{"planet":"fly","duration_ms":0}` | T | `flight` |
