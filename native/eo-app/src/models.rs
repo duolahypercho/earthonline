@@ -2129,7 +2129,7 @@ impl ModelRuntime {
     /// untextured), then write at most the budget.
     pub fn pump(&mut self, ctx: &GpuContext, renderer: &Renderer, world: &World, cam: Vec3) -> Result<PumpFrame> {
         let t = Instant::now();
-        if let Some(draw) = &renderer.cluster_draw { draw.discover_buildings(&world.scene.objects, cam); }
+        if let Some(draw) = &renderer.cluster_draw { draw.discover_city(&world.scene.objects, world.landmarks.as_deref(), cam); }
         // the load's street tiles held until streaming first settles (startup.rs `hold_street_tiles`).
         if crate::startup::street_tiles_held() {
             crate::startup::release_street_tiles(self.settled());

@@ -184,6 +184,7 @@ mod tests {
     #[test]
     fn both_lobes_and_the_fork_form_one_closed_surface() {
         let mut mesh = Chunk {
+            shader_motion: false,
             verts: vec![],
             idx: vec![],
             min: [f32::INFINITY; 3],

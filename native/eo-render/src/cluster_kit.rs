@@ -354,7 +354,7 @@ fn exact(id: u32, kind: ObjectKind, o: &GpuObject) -> Option<Candidate> {
         || !min.is_finite()
         || !max.is_finite()
         || !min.cmple(max).all()
-        || !matches!(kind, ObjectKind::Building | ObjectKind::Model)
+        || !matches!(kind, ObjectKind::Building | ObjectKind::Model | ObjectKind::Landmark)
     {
         return None;
     }

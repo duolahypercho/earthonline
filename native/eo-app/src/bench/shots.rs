@@ -1362,7 +1362,7 @@ impl Io<'_> {
                     // drawn. Keep consuming its completed culls in play
                     // order while the packs remain fixed for convergence.
                     if let Some(cluster) = clusters.filter(|_| self.renderer.planet_scene().is_none()) {
-                        cluster.discover_buildings(&self.world.scene.objects, cam.eye);
+                        cluster.discover_city(&self.world.scene.objects, self.world.landmarks.as_deref(), cam.eye);
                     }
                     let candidate = shot_candidate(frames + 1, fixed);
                     if candidate {

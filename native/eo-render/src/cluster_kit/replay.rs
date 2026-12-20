@@ -5,7 +5,7 @@ use super::*;
 use crate::{
     cluster_geometry::submission::moves_in_shader,
     kit::{GROUP_KIND_CLAIMED, KitSet, PackBuilding},
-    scene::{LOD_ALWAYS, LOD_FAR, LOD_KIT_BOX, LOD_NEAR},
+    scene::{LOD_ALWAYS, LOD_FAR, LOD_KIT_BOX, LOD_LANDMARK_NEAR, LOD_NEAR},
 };
 
 /// One exact source run with one owner, palette and bounds. The upload
@@ -525,10 +525,35 @@ impl Roster {
     }
 }
 
+fn static_kind(
+    id: u32,
+    o: &GpuObject,
+    landmarks: Option<&crate::landmarks::LandmarkStatic>,
+) -> Option<ObjectKind> {
+    if o.kind == ObjectKind::Building as u32
+        && matches!(o.lod_role, LOD_ALWAYS | LOD_KIT_BOX | LOD_FAR)
+    {
+        Some(ObjectKind::Building)
+    } else if o.kind == ObjectKind::Landmark as u32
+        && matches!(o.lod_role, LOD_ALWAYS | LOD_LANDMARK_NEAR)
+        && !crate::rigid_vegetation::grove::is_source(o)
+        && landmarks.is_some_and(|table| table.rigid_row(id as usize))
+    {
+        Some(ObjectKind::Landmark)
+    } else {
+        None
+    }
+}
+
 impl ClusterDraw {
-    /// Immutable footprints need no source copies. Only inspect IDs from
+    /// Immutable footprints and rigid landmark chunks need no source copies. Only inspect IDs from
     /// a completed camera cull, including the kit and authored far roles.
-    pub fn discover_buildings(&self, objects: &[GpuObject], eye: Vec3) {
+    pub fn discover_city(
+        &self,
+        objects: &[GpuObject],
+        landmarks: Option<&crate::landmarks::LandmarkStatic>,
+        eye: Vec3,
+    ) {
         let Some(dynamic) = self.raster.as_ref().and_then(|r| r.dynamic()) else {
             return;
         };
@@ -544,9 +569,8 @@ impl ClusterDraw {
             .iter()
             .filter_map(|&id| {
                 let o = objects.get(id as usize)?;
-                if o.kind != ObjectKind::Building as u32
-                    || o.copy != 0
-                    || !matches!(o.lod_role, LOD_ALWAYS | LOD_KIT_BOX | LOD_FAR)
+                let kind = static_kind(id, o, landmarks)?;
+                if o.copy != 0
                     || !(12..=WORDS).contains(&(o.index_count as usize))
                     || o.index_count % 3 != 0
                     || !dynamic.opaque(o.material)
@@ -560,12 +584,12 @@ impl ClusterDraw {
                     return None;
                 }
                 let d = eye.distance_squared(eye.clamp(lo, hi));
-                Some((d.to_bits(), id))
+                Some((d.to_bits(), id, kind))
             })
-            .min();
-        if let Some((d, id)) = nearest
+            .min_by_key(|&(d, id, _)| (d, id));
+        if let Some((d, id, kind)) = nearest
             && r.worth_promoting(f32::from_bits(d))
-            && let Some(c) = exact(id, ObjectKind::Building, &objects[id as usize])
+            && let Some(c) = exact(id, kind, &objects[id as usize])
         {
             r.offer(id, id, c);
         }
@@ -704,6 +728,33 @@ mod tests {
                 })
             })
             .collect()
+    }
+
+    #[test]
+    fn camera_replay_admits_only_immutable_landmark_rows() {
+        let mut table = crate::landmarks::LandmarkStatic::default();
+        for i in [0, 1, 2, 5, 7, 8] {
+            table.note_rigid(i);
+        }
+        let mut row = GpuObject::new(ObjectKind::Landmark, [0.; 3], [1.; 3], 0, 12, 0);
+        let accepted = |id, o| static_kind(id, o, Some(&table));
+        assert_eq!(accepted(2, &row), Some(ObjectKind::Landmark));
+        assert_eq!(accepted(5, &row), Some(ObjectKind::Landmark));
+        for i in [3, 4, 6, 9, u32::MAX] {
+            assert_eq!(accepted(i, &row), None);
+        }
+        assert_eq!(static_kind(2, &row, None), None);
+        row.kind |= crate::scene::BLEND_BIT;
+        assert_eq!(accepted(2, &row), None);
+        row.kind = ObjectKind::Landmark as u32;
+        row.lod_role = LOD_LANDMARK_NEAR;
+        assert_eq!(accepted(2, &row), Some(ObjectKind::Landmark));
+        for flag in [1, 2] {
+            row.far_first_index = flag;
+            assert_eq!(accepted(2, &row), None);
+        }
+        row.lod_role = crate::scene::LOD_LANDMARK_FAR;
+        assert_eq!(accepted(2, &row), None);
     }
 
     #[test]

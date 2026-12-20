@@ -298,6 +298,17 @@ fn nanite_camera_gpu_cull_turns_and_rejects_stale_feedback() {
         draw.model_resident(MODEL as u32);
     };
     install_model();
+    // A rigid landmark shares the static source arena with the box but
+    // occupies its own scene row. Publish that row only after the turn.
+    const MARK: usize = 66;
+    let mut city = objects;
+    let mut mark = objects[BOX];
+    mark.kind = ObjectKind::Landmark as u32;
+    mark.lod_role = crate::scene::LOD_ALWAYS;
+    mark.lod_group = crate::scene::NO_GROUP;
+    city[MARK] = mark;
+    let mut landmarks = crate::landmarks::LandmarkStatic::default();
+    landmarks.note_rigid(MARK);
     let check = |id: usize, source: GpuObject, routed: bool, expected: u32, reported: bool| {
         let mut cam = Camera::new(
             Vec3::ZERO,
@@ -320,7 +331,7 @@ fn nanite_camera_gpu_cull_turns_and_rejects_stale_feedback() {
             ..CullParams::zeroed()
         };
         q.write_buffer(&params, 0, bytemuck::bytes_of(&p));
-        draw.discover_buildings(&objects, cam.eye);
+        draw.discover_city(&city, Some(&landmarks), cam.eye);
         draw.update(q, &cam, 100);
         let mut enc = d.create_command_encoder(&Default::default());
         draw.clear(&mut enc);
@@ -411,4 +422,12 @@ fn nanite_camera_gpu_cull_turns_and_rejects_stale_feedback() {
     wide.index_count += 3;
     q.write_buffer(&ob, offset, bytemuck::bytes_of(&wide));
     check(KIT, wide, false, wide.index_count, false);
+
+    q.write_buffer(&ob, offset, bytemuck::bytes_of(&GpuObject::zeroed()));
+    q.write_buffer(&ob, (MARK * size_of::<GpuObject>()) as u64, bytemuck::bytes_of(&mark));
+    check(MARK, mark, false, mark.index_count, true);
+    check(MARK, mark, true, mark.index_count, true);
+    assert!(draw.roster()["active"].as_array().unwrap().iter().any(|row| {
+        row["object"] == MARK && row["source"] == "Landmark" && row["pages"] == 0
+    }));
 }

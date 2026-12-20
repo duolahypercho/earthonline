@@ -184,7 +184,12 @@ pub(crate) fn prepare(
         if nanite_lod {
             // Alpha-test descriptors can override an otherwise opaque parent.
             // Leave these primitives entirely in their original raster path.
-            ids.retain(|&id| opaque_candidate(&s.objects[id as usize], &materials.gpu));
+            ids.retain(|&id| {
+                let o = &s.objects[id as usize];
+                opaque_candidate(o, &materials.gpu)
+                    && (!city || o.object_kind() != ObjectKind::Landmark as u32
+                        || world.landmarks.as_deref().is_some_and(|l| l.rigid_row(id as usize)))
+            });
         }
         let mapped: Vec<_> = ids
             .iter()

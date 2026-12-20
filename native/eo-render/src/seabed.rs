@@ -152,6 +152,7 @@ fn append_bed(
     cove: bool,
 ) {
     let mut mesh = Chunk {
+        shader_motion: false,
         verts: vec![],
         idx: vec![],
         min: [f32::INFINITY; 3],
@@ -270,6 +271,7 @@ pub fn intertidal_site_with_options(
     scene: &mut Scene, centre: Vec2, bed: &mut impl FnMut(Vec2) -> f32, options: IntertidalOptions,
 ) -> Option<(Vec3, Vec3)> {
     let mut mesh = Chunk {
+        shader_motion: false,
         verts: vec![],
         idx: vec![],
         min: [f32::INFINITY; 3],
@@ -328,6 +330,7 @@ pub fn intertidal_site_with_options(
 /// The same geometry is sampled by the refracting surface and the submerged view.
 pub fn cove_shore(scene: &mut Scene, shore: Vec2, bed: &mut impl FnMut(Vec2) -> f32) {
     let mut mesh = Chunk {
+        shader_motion: false,
         verts: vec![],
         idx: vec![],
         min: [f32::INFINITY; 3],

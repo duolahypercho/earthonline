@@ -100,7 +100,7 @@ fn virtual_draw(i: u32, o: Object, slot: u32, first: u32, count: u32) -> bool {
     let feedback = 2u * params.object_count + i / 32u;
     let limit = select(CAMERA_WORDS, KIT_CAMERA_WORDS, o.kind == 5u);
     if (feedback < arrayLength(&cluster_route) && count >= 12u && count <= limit &&
-        (o.kind == 0u || o.kind == 4u || o.kind == 5u)) {
+        (o.kind == 0u || o.kind == 4u || o.kind == 5u || o.kind == 9u)) {
         atomicOr(&cluster_route[feedback], 1u << (i % 32u));
     }
     if (atomicLoad(&cluster_route[i]) == 0u) { return false; }

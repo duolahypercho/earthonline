@@ -256,6 +256,9 @@ pub struct WireVertex {
 /// What the scene build added, for the renderer.
 #[derive(Default)]
 pub struct LandmarkStatic {
+    // Contiguous source ranges recorded by the native emitter. After upload the
+    // CPU vertex and index arrays are released, leaving just these ranges.
+    rigid_rows: Vec<std::ops::Range<usize>>,
     pub(crate) grove_sites: Vec<crate::rigid_vegetation::grove::Site>,
     pub group_base: u32,
     pub groups: Vec<GpuLodGroup>,
@@ -290,6 +293,35 @@ pub struct LandmarkStatic {
     /// Surveyed Ferry Building floor datum `base_y` (world Y, metres) paired with `ferry_clock_hands`
     /// so `eo_landmarks::ferry_building::clock_face_specs(ferry_base_y)` matches the emitted dial hubs.
     pub ferry_base_y: f64,
+}
+
+impl LandmarkStatic {
+    /// Only the loader owns this list. Never infer rigidity from the material
+    /// or a Landmark kind shared with lifts and articulated props.
+    pub fn rigid_row(&self, id: usize) -> bool {
+        let i = self.rigid_rows.partition_point(|range| range.end <= id);
+        self.rigid_rows.get(i).is_some_and(|range| range.contains(&id))
+    }
+
+    fn note_chunks(&mut self, start: usize, chunks: &[Chunk]) {
+        for (offset, chunk) in chunks.iter().enumerate() {
+            if chunk.shader_motion {
+                continue;
+            }
+            self.note_rigid(start + offset);
+        }
+    }
+
+    pub(crate) fn note_rigid(&mut self, id: usize) {
+        if let Some(last) = self.rigid_rows.last_mut() {
+            debug_assert!(last.end <= id);
+            if last.end == id {
+                last.end += 1;
+                return;
+            }
+        }
+        self.rigid_rows.push(id..id + 1);
+    }
 }
 
 fn srgb_byte(c: f32) -> u32 {
@@ -910,6 +942,9 @@ pub fn append_with_water_profiles(
                 Role::Always => out.always_triangles += tris,
             }
             let start = scene.objects.len();
+            if kind == ObjectKind::Landmark && grove.is_none() {
+                out.note_chunks(start, &draw_chunks);
+            }
             out.objects += push_chunks(scene, draw_chunks, kind, role, group, mat);
             if let Some(site) = &mut grove {
                 site.record(&d.key, start, &mut scene.objects[start..]);
@@ -1357,7 +1392,15 @@ pub fn append_with_water_profiles(
             Some(gid) if s.name.starts_with("ferry-interior:") => (crate::scene::LOD_LANDMARK_NEAR, gid),
             _ => (crate::scene::LOD_ALWAYS, crate::scene::NO_GROUP),
         };
-        out.objects += push_chunks(scene, next_chunks(), kind, role, group, mat);
+        let chunks = next_chunks();
+        if kind == ObjectKind::Landmark
+            && !s.name.contains(":lift-")
+            && !s.name.contains(":esc-steps")
+            && s.name != "ferry-building:clock-hands"
+        {
+            out.note_chunks(first, &chunks);
+        }
+        out.objects += push_chunks(scene, chunks, kind, role, group, mat);
         if s.name == "ferry-building:clock-hands" {
             let v_count = scene.vertices.len() as u32 - v_start;
             if v_count > 0 {
@@ -1427,6 +1470,8 @@ const LED_ROPE_MAX_RADIUS_M: f32 = 0.06;
 
 /// One plan cell of a mesh as GPU vertices and indices, with its bounds.
 pub struct Chunk {
+    /// A vertex moves outside the visibility raster in the full draw shader.
+    pub shader_motion: bool,
     pub verts: Vec<Vertex>,
     pub idx: Vec<u32>,
     pub min: [f32; 3],
@@ -1497,7 +1542,7 @@ fn filter_chunks_max_y(chunks: Vec<Chunk>, max_y: f32) -> Vec<Chunk> {
             }
         }
         if !idx.is_empty() {
-            out.push(Chunk { verts: c.verts, idx, min: mn, max: mx });
+            out.push(Chunk { shader_motion: c.shader_motion, verts: c.verts, idx, min: mn, max: mx });
         }
     }
     out
@@ -1506,7 +1551,7 @@ fn filter_chunks_max_y(chunks: Vec<Chunk>, max_y: f32) -> Vec<Chunk> {
 /// Push chunks as objects of the static table. Returns the objects pushed.
 pub fn push_chunks(scene: &mut Scene, chunks: Vec<Chunk>, kind: ObjectKind, role: u32, group: u32, material: u32) -> usize {
     let n = chunks.len();
-    for Chunk { verts, idx, min: mn, max: mx } in chunks {
+    for Chunk { verts, idx, min: mn, max: mx, .. } in chunks {
         let base_vertex = scene.vertices.len() as i32;
         let first_index = scene.indices.len() as u32;
         scene.vertices.extend_from_slice(&verts);
@@ -1669,13 +1714,15 @@ fn pack_chunks<'a>(
             remap[i as usize] = u32::MAX;
         }
         let (mut mn, mut mx) = ([f32::MAX; 3], [f32::MIN; 3]);
+        let mut shader_motion = false;
         for v in &verts {
+            shader_motion |= crate::cluster_geometry::submission::moves_in_shader(ObjectKind::Landmark as u32, v);
             for k in 0..3 {
                 mn[k] = mn[k].min(v.pos[k]);
                 mx[k] = mx[k].max(v.pos[k]);
             }
         }
-        out.push(Chunk { verts, idx, min: mn, max: mx });
+        out.push(Chunk { shader_motion, verts, idx, min: mn, max: mx });
     }
     out
 }
@@ -3518,6 +3565,12 @@ mod bridge_pavement_tests {
         let ch_obj = scene.objects.iter().find(|o| o.material as usize == ch_idx).expect("clock-hands object");
         assert_eq!(ch_obj.kind & 255, ObjectKind::Landmark as u32, "clock-hands must cast sun shadows");
         assert_eq!(ch_obj.base_vertex as u32, v_start, "clock-hands object base_vertex must align with captured v_start");
+        assert!(scene.objects.iter().enumerate().any(|(i, _)| lm_out.rigid_row(i)));
+        for (i, o) in scene.objects.iter().enumerate() {
+            if (v_start..v_start + v_count).contains(&(o.base_vertex as u32)) {
+                assert!(!lm_out.rigid_row(i), "moving clock hand entered static camera replay");
+            }
+        }
 
         // Verify absent clock-hands leaves `ferry_clock_hands == None`.
         let mut empty_set = LandmarkSet::default();
