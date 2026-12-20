@@ -261,6 +261,13 @@ fn compare_shared(
         assert_eq!(b["fallback"], false);
     }
     assert_eq!(resolved["cache"]["failed"], 0, "{resolved}");
+    assert_eq!(resolved["cache"]["atlas_mip1_slots"], 576);
+    let need = resolved["cache"]["last_fine_demand"].as_u64().unwrap();
+    let got = resolved["cache"]["resident_fine"].as_u64().unwrap();
+    assert!(need > 0 && need <= got, "{resolved}");
+    if need + resolved["cache"]["pinned_pages"].as_u64().unwrap() > 2500 {
+        assert!(resolved["cache"]["atlas_mip1_resident"].as_u64().unwrap() > 0);
+    }
     assert!(resolved["cache"]["resident_fine"].as_u64().unwrap()
         <= resolved["cache"]["fine_capacity"].as_u64().unwrap());
     eprintln!("expanded regional resolved feedback: {resolved}");
@@ -1156,6 +1163,23 @@ fn survey_frame_for_scans(
             let previous = renderer.cc0.virtual_report();
             let _ = uploads.pump(renderer, &ctx.queue);
             let current = renderer.cc0.virtual_report();
+            let before = &previous["cache"];
+            let after = &current["cache"];
+            if pbr::vt_expanded_sources() {
+                assert_eq!(after["generation"], before["generation"]);
+                assert_eq!(after["failed"], 0);
+                assert_eq!(after["views_read"].as_u64().unwrap(),
+                    before["views_read"].as_u64().unwrap() + 1, "{label} draw {frames}");
+                assert!(after["max_upload_bytes"].as_u64().unwrap() <= 3 << 20);
+                if frames == 1 || frames % 12 == 0 {
+                    let misses = after["misses"].as_u64().unwrap() - before["misses"].as_u64().unwrap();
+                    let pages = after["uploaded_pages"].as_u64().unwrap()
+                        - before["uploaded_pages"].as_u64().unwrap();
+                    eprintln!("{label} draw {frames} demand={} resident={}/{} mip1={} uploaded={pages} pending={} stale={} misses={misses} pump_max_us={}",
+                        after["last_fine_demand"], after["resident_fine"], after["fine_capacity"],
+                        after["atlas_mip1_resident"], after["pending"], after["stale"], after["max_pump_us"]);
+                }
+            }
             let mut feedback = Vec::new();
             for name in sources {
                 let a = feedback_scan(&previous, name)?;
