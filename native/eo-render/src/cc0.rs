@@ -607,8 +607,9 @@ pub fn decal_layers() -> usize {
     ac::DECAL_SETS.len() + if crate::pbr_pipeline::detail_layer() { ac::DETAIL_LAYER_COUNT } else { 0 }
 }
 
-/// Every set the runtime loads: eo-assets `all_sets`, then the terrain's, set A's, stations', gas station's.
-pub fn all_sets() -> Vec<(ac::SetKind, u32, ac::SetDef)> {
+/// Scanned material and decal definitions before virtual registration.
+/// Authored UV4K layers follow these definitions.
+pub(crate) fn unregistered_sets() -> Vec<(ac::SetKind, u32, ac::SetDef)> {
     let mut v = ac::all_sets();
     if terrain_sets_on() {
         v.extend(TERRAIN_SETS.iter().enumerate().map(|(k, d)| (ac::SetKind::Material, (ac::MATERIAL_SETS.len() + k) as u32, *d)));
@@ -619,6 +620,13 @@ pub fn all_sets() -> Vec<(ac::SetKind, u32, ac::SetDef)> {
     v.extend(station_loaded().enumerate().map(|(k, d)| (ac::SetKind::Material, (base + k) as u32, *d)));
     let base = base + station_loaded().count();
     v.extend(gas_station_loaded().enumerate().map(|(k, d)| (ac::SetKind::Material, (base + k) as u32, *d)));
+    v
+}
+
+/// Every set the runtime loads, with the same remap as the material table
+/// and shader constants.
+pub fn all_sets() -> Vec<(ac::SetKind, u32, ac::SetDef)> {
+    let mut v = unregistered_sets();
     if vt::enabled() {
         let count = material_layers();
         for (kind, layer, _) in &mut v {
@@ -2060,6 +2068,7 @@ impl Cc0Gpu {
         serde_json::json!({
             "requested":crate::pbr_pipeline::virtual_texturing(), "compiled":vt::enabled(),
             "active":self.active_vt().is_some(),
+            "registration":vt::registration_report(),
             "cache":self.res.get().and_then(|r| r.vt.as_ref()).map(vt::Gpu::report)
         })
     }

@@ -247,6 +247,131 @@ fn city_virtual_registration_and_physical_capacity() {
     });
 }
 
+fn complete_scan_catalog() -> Vec<&'static str> {
+    let mut catalog: Vec<_> = eo_assets::cc0::MATERIAL_SETS.iter().map(|d| d.id).collect();
+    let optional = cc0::TERRAIN_SETS.iter()
+        .chain(cc0::SET_A_SETS.iter().map(|(_, d)| d))
+        .chain(cc0::STATION_SETS.iter())
+        .chain(cc0::GAS_STATION_SETS.iter());
+    for d in optional {
+        if !catalog.contains(&d.id) {
+            catalog.push(d.id);
+        }
+    }
+    catalog
+}
+
+#[test]
+fn expanded_city_registration_maps_active_scans_and_ordinary_uv4k() {
+    let catalog = complete_scan_catalog();
+    assert_eq!(catalog.len(), 52);
+    let authored: Vec<_> = (0..76).map(|i| format!("uv4k-layer-{i}")).collect();
+    for shared in [false, true] {
+        let r = CityRegistration::select(
+            catalog.clone(), authored.clone(), 5097, shared,
+            DeviceLimits::UNBOUNDED, MAX_UPLOAD,
+        );
+        assert!(r.active);
+        assert_eq!(r.shared_active, shared);
+        assert!(r.deferred_reason.is_none());
+        assert_eq!(r.slices, 4);
+        assert_eq!(&r.sources[..CITY.len()], &CITY);
+        assert_eq!(r.sources.len(), if shared { catalog.len() } else { 36 });
+        let first_virtual = r.remap.len() - r.sources.len();
+        let mut permutation = r.remap.clone();
+        permutation.sort_unstable();
+        assert_eq!(permutation, (0..r.remap.len()).collect::<Vec<_>>());
+        for (i, id) in catalog.iter().enumerate() {
+            if let Some(source) = r.sources.iter().position(|name| name == id) {
+                assert_eq!(r.remap[i], first_virtual + source);
+            } else {
+                assert!(!shared);
+                assert!(r.remap[i] < first_virtual);
+            }
+        }
+        for i in catalog.len()..r.remap.len() {
+            assert!(r.remap[i] < first_virtual, "authored UV0 must be ordinary");
+        }
+        for id in CITY_ONLY_OPTIONAL {
+            assert!(r.sources.contains(&id), "{id}");
+        }
+        for id in ["white_stucco", "park_dirt", "gravel_floor_03", "Rubber004", "Marble012"] {
+            assert_eq!(r.sources.contains(&id), shared, "{id}");
+        }
+        assert!(r.slices * SLOTS - r.sources.len() * vt::PINNED
+            >= CITY_LAYOUT.slots() - CITY_LAYOUT.locked());
+    }
+    // Disabled launch features have no definition in the ordinary registry,
+    // including optional scans that also serve a station.
+    let mut active: Vec<_> = eo_assets::cc0::MATERIAL_SETS.iter().map(|d| d.id).collect();
+    active.push("forest_leaves_04");
+    let r = CityRegistration::select(active, vec![], 5100, false, DeviceLimits::UNBOUNDED, MAX_UPLOAD);
+    assert_eq!(r.sources.len(), 28);
+    assert_eq!(r.sources.last(), Some(&"forest_leaves_04"));
+    assert!(!r.sources.contains(&"asphalt_04"));
+    assert!(!r.sources.contains(&"plastered_wall_02"));
+}
+
+#[test]
+fn expanded_city_registration_defers_only_when_capacity_requires() {
+    let catalog = complete_scan_catalog();
+    let select = |limits, budget| CityRegistration::select(
+        catalog.clone(), vec![], 5097, true, limits, budget,
+    );
+    let city_budget = table_bytes(36) + vt::PAGE_BYTES as u64;
+    let r = select(DeviceLimits::UNBOUNDED, city_budget);
+    assert!(r.active);
+    assert!(!r.shared_active);
+    assert_eq!(r.sources.len(), 36);
+    assert_eq!(r.deferred_reason, Some("page and table exceed upload budget"));
+
+    let original_budget = CITY_LAYOUT.table() + vt::PAGE_BYTES as u64;
+    let r = select(DeviceLimits::UNBOUNDED, original_budget);
+    assert!(r.active);
+    assert_eq!(r.sources, CITY);
+    assert_eq!(r.slices, 3);
+    assert!(!r.shared_active);
+
+    let no_page = select(DeviceLimits::UNBOUNDED, original_budget - 1);
+    assert!(!no_page.active);
+    assert!(!no_page.shared_active);
+
+    // Page-table prefix and existing material records occupy the same
+    // storage binding. This limit admits the original city table only.
+    let original_binding = CITY_LAYOUT.bytes() + 5097 * cc0::MAT_VEC4 as u64 * 16;
+    let limited = DeviceLimits { storage_bytes: original_binding, ..DeviceLimits::UNBOUNDED };
+    let r = select(limited, MAX_UPLOAD);
+    assert!(r.active);
+    assert_eq!(r.sources, CITY);
+    assert_eq!(r.deferred_reason, Some("adapter storage buffer size"));
+
+    // Expanding saves array slices even though the page atlas grows.
+    let limited = DeviceLimits { array_layers: 4, ..DeviceLimits::UNBOUNDED };
+    let r = select(limited, MAX_UPLOAD);
+    assert!(r.shared_active);
+    assert_eq!(r.remap.len() - r.sources.len() + r.slices, 4);
+    assert!(!select(DeviceLimits { array_layers: 3, ..limited }, MAX_UPLOAD).active);
+    assert!(!select(DeviceLimits { texture_side: 2048, ..DeviceLimits::UNBOUNDED }, MAX_UPLOAD).active);
+}
+
+#[test]
+fn shared_city_test_scope_uses_all_base_scans_and_restores_legacy() {
+    p::with_mask(p::BIT_VIRTUAL_TEXTURES | p::BIT_VT_CITY, || {
+        assert!(!shared_city());
+        with_shared_city_test(|| {
+            assert!(shared_city());
+            assert_eq!(layout().sets(), eo_assets::cc0::MATERIAL_SETS.len());
+            assert_eq!(layout().slices, 4);
+            for def in eo_assets::cc0::MATERIAL_SETS {
+                let layer = cc0::layer_of(def.id).unwrap();
+                assert_eq!(layout().sources[index(layer).unwrap()], def.id);
+            }
+        });
+        assert!(!shared_city());
+        assert_eq!(layout().sets(), 27);
+    });
+}
+
 #[test]
 fn city_virtual_weighted_eviction_and_shared_ancestor() {
     let l = CITY_LAYOUT;

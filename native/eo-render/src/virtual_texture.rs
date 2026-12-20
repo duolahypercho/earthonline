@@ -5,7 +5,7 @@ use crate::bounds::Feedback;
 use eo_assets::virtual_texture::{self as vt, Key, Pack};
 use std::{
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
@@ -21,8 +21,8 @@ const PILOT: [&str; 4] = [
     "brick_wall_006",
     "yellow_bricks",
 ];
-// Compact prop/agent shaders sample nine common sets directly. They retain
-// ordinary 4K backing; the remaining base scans support city VT.
+// These base scans are used by VT-aware city receivers. The remaining
+// base scans join once compact receivers have a page-table path.
 const CITY: [&str; 27] = [
     "WoodSiding009", "WoodSiding011", "brick_wall_006", "yellow_bricks",
     "white_sandstone_blocks_02", "wood_textured_concrete",
@@ -58,9 +58,9 @@ impl Layout {
     pub const fn count(self) -> usize { self.sets() * vt::PAGES }
     pub const fn slots(self) -> usize { self.slices * SLOTS }
     pub const fn locked(self) -> usize { self.sets() * vt::PINNED }
-    const fn table(self) -> u64 { self.count() as u64 * 4 }
+    const fn table(self) -> u64 { table_bytes(self.sets()) }
     pub const fn feedback(self) -> u64 { self.table() + 8 }
-    pub const fn bytes(self) -> u64 { (self.feedback() + self.table()).next_multiple_of(16) }
+    pub const fn bytes(self) -> u64 { prefix_bytes(self.sets()) }
     pub const fn overhead(self) -> u64 {
         self.bytes() + (self.feedback() + 16) * crate::bounds::FEEDBACK_SLOTS as u64 + 16
     }
@@ -68,12 +68,264 @@ impl Layout {
 const PILOT_LAYOUT: Layout = Layout { sources: &PILOT, slices: 1 };
 pub(crate) const CITY_LAYOUT: Layout = Layout { sources: &CITY, slices: 3 };
 
+// Repeatable optional scans used by city terrain, buildings, station
+// surfaces and machinery. The rail, vehicle and prop scans join separately.
+const CITY_ONLY_OPTIONAL: [&str; 9] = [
+    "seaside_rock", "bitumen", "plastered_wall_02", "asphalt_04",
+    "forest_leaves_04", "rocky_trail", "Granite001B", "DiamondPlate008C", "Metal029",
+];
+
+const fn table_bytes(sets: usize) -> u64 {
+    (sets * vt::PAGES) as u64 * 4
+}
+
+const fn prefix_bytes(sets: usize) -> u64 {
+    (2 * table_bytes(sets) + 8).next_multiple_of(16)
+}
+
+#[derive(Clone, Copy)]
+struct DeviceLimits {
+    array_layers: u32,
+    texture_side: u32,
+    storage_bytes: u64,
+    buffer_bytes: u64,
+}
+
+impl DeviceLimits {
+    const UNBOUNDED: Self = Self {
+        array_layers: u32::MAX, texture_side: u32::MAX,
+        storage_bytes: u64::MAX, buffer_bytes: u64::MAX,
+    };
+
+    fn check(
+        self, sources: usize, slices: usize, logical_layers: usize,
+        material_count: usize, upload_budget: u64,
+    ) -> Result<(), &'static str> {
+        if self.texture_side < vt::SIDE as u32 {
+            return Err("adapter texture dimension");
+        }
+        if logical_layers - sources + slices > self.array_layers as usize {
+            return Err("adapter texture array layers");
+        }
+        let entries = material_count.max(1) as u64 * crate::cc0::MAT_VEC4 as u64 * 16;
+        let binding_bytes = prefix_bytes(sources).saturating_add(entries);
+        if binding_bytes > self.storage_bytes || binding_bytes > self.buffer_bytes {
+            return Err("adapter storage buffer size");
+        }
+        if table_bytes(sources) + vt::PAGE_BYTES as u64 > upload_budget.min(MAX_UPLOAD) {
+            return Err("page and table exceed upload budget");
+        }
+        if slices * SLOTS < sources * vt::PINNED + CITY_LAYOUT.slots() - CITY_LAYOUT.locked() {
+            return Err("insufficient fine pages after pinning tails");
+        }
+        Ok(())
+    }
+}
+
+static DEVICE_LIMITS: Mutex<DeviceLimits> = Mutex::new(DeviceLimits::UNBOUNDED);
+
+/// Record the actual device limits before freezing the material registration.
+pub fn set_device_limits(limits: &wgpu::Limits) {
+    *DEVICE_LIMITS.lock().unwrap() = DeviceLimits {
+        array_layers: limits.max_texture_array_layers,
+        texture_side: limits.max_texture_dimension_2d,
+        storage_bytes: limits.max_storage_buffer_binding_size as u64,
+        buffer_bytes: limits.max_buffer_size,
+    };
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CityRegistration {
+    catalog: Vec<&'static str>,
+    uv4k: Vec<String>,
+    requested: Vec<&'static str>,
+    sources: Vec<&'static str>,
+    remap: Vec<usize>,
+    slices: usize,
+    active: bool,
+    shared_requested: bool,
+    shared_active: bool,
+    deferred_reason: Option<&'static str>,
+}
+
+fn city_sources(catalog: &[&'static str], shared: bool) -> Vec<&'static str> {
+    // Preserve the original scan order and append newly admitted scans in
+    // their ordinary layer order. Every entry has an actual upload job.
+    let mut sources = CITY.to_vec();
+    sources.extend(catalog.iter().copied().filter(|id| {
+        !CITY.contains(id) && (shared || CITY_ONLY_OPTIONAL.contains(id))
+    }));
+    sources
+}
+
+fn city_slices(sources: usize) -> usize {
+    // Keep the original 1713 fine slots after pinning and provide headroom
+    // for requests from the newly admitted scans.
+    if sources <= CITY.len() { CITY_LAYOUT.slices } else { 4 }
+}
+
+fn remap_city_layers(catalog: &[&str], sources: &[&str], count: usize) -> Vec<usize> {
+    let first_virtual = count - sources.len();
+    let mut ordinary = 0;
+    (0..count).map(|i| {
+        let source = catalog.get(i)
+            .and_then(|id| sources.iter().position(|known| known == id));
+        if let Some(source) = source {
+            first_virtual + source
+        } else {
+            let layer = ordinary;
+            ordinary += 1;
+            layer
+        }
+    }).collect()
+}
+
+impl CityRegistration {
+    fn select(
+        catalog: Vec<&'static str>, uv4k: Vec<String>, material_count: usize,
+        shared_requested: bool, limits: DeviceLimits, upload_budget: u64,
+    ) -> Self {
+        let count = catalog.len() + uv4k.len();
+        let requested = city_sources(&catalog, shared_requested);
+        let city_only = city_sources(&catalog, false);
+        let mut deferred_reason = None;
+        let mut sources = CITY.to_vec();
+        let mut active = false;
+        for candidate in [&requested[..], &city_only[..], &CITY[..]] {
+            let slices = city_slices(candidate.len());
+            match limits.check(candidate.len(), slices, count, material_count, upload_budget) {
+                Ok(()) => {
+                    sources = candidate.to_vec();
+                    active = true;
+                    break;
+                }
+                Err(reason) => {
+                    deferred_reason.get_or_insert(reason);
+                }
+            }
+        }
+        let shared_active = active && shared_requested && sources == requested;
+        let remap = remap_city_layers(&catalog, &sources, count);
+        let slices = city_slices(sources.len());
+        Self { catalog, uv4k, requested, sources, remap, slices, active,
+            shared_requested, shared_active, deferred_reason }
+    }
+
+    fn report(&self) -> serde_json::Value {
+        let active_sources = if self.active && enabled() { &self.sources[..] } else { &[] };
+        serde_json::json!({
+            "catalog_sources": self.catalog,
+            "requested_sources": self.requested,
+            "admitted_sources": active_sources,
+            "ordinary_sources": self.catalog.iter().filter(|id| !active_sources.contains(id)).collect::<Vec<_>>(),
+            "deferred_sources": self.requested.iter().filter(|id| !active_sources.contains(id)).collect::<Vec<_>>(),
+            "deferred_reason": self.deferred_reason,
+            "shared_requested": self.shared_requested,
+            "shared_active": self.shared_active && enabled(),
+            "authored_uv4k_layers": self.uv4k.len(),
+        })
+    }
+}
+
+// Pipeline constants, table offsets and asset workers share one registration
+// selected after launch flags and authored UV4K keys have been resolved.
+static CITY_REGISTRATION: OnceLock<CityRegistration> = OnceLock::new();
+
+/// Freeze the city-only catalog, keeping compact receiver layers ordinary.
+pub fn freeze_city_sources(material_count: usize) -> anyhow::Result<()> {
+    freeze(material_count, false)
+}
+
+/// Freeze all repeatable scans. Requires compact page-table sampling and
+/// camera-visible feedback for its consumers.
+pub fn freeze_city_sources_with_shared(material_count: usize) -> anyhow::Result<()> {
+    freeze(material_count, true)
+}
+
+fn freeze(material_count: usize, shared: bool) -> anyhow::Result<()> {
+    if !crate::pbr_pipeline::virtual_texturing() || !crate::pbr_pipeline::vt_city()
+        || crate::pbr_pipeline::texture_stream() || eo_assets::cc0::material_res() as usize != vt::SIDE
+    {
+        return Ok(());
+    }
+    let catalog: Vec<_> = crate::cc0::unregistered_sets().into_iter()
+        .filter(|(kind, _, _)| *kind == eo_assets::cc0::SetKind::Material)
+        .enumerate().map(|(i, (_, layer, def))| {
+            assert_eq!(i, layer as usize, "ordinary scan registration");
+            def.id
+        }).collect();
+    let mut proposed = CityRegistration::select(
+        catalog, crate::cc0::uv4k_materials(), material_count, shared,
+        *DEVICE_LIMITS.lock().unwrap(), UPLOAD_BUDGET.load(Ordering::Relaxed),
+    );
+    if !SUPPORTED.load(Ordering::Relaxed) {
+        proposed.active = false;
+        proposed.shared_active = false;
+        proposed.deferred_reason = Some("adapter BC or writable fragment storage");
+    }
+    let registered = CITY_REGISTRATION.get_or_init(|| proposed.clone());
+    anyhow::ensure!(*registered == proposed, "incompatible re-freeze of the city VT catalog");
+    Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_SHARED_CITY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_shared_city_test<R>(body: impl FnOnce() -> R) -> R {
+    let old = TEST_SHARED_CITY.with(|value| value.replace(true));
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) { TEST_SHARED_CITY.with(|value| value.set(self.0)); }
+    }
+    let _restore = Restore(old);
+    body()
+}
+
+#[cfg(test)]
+fn test_shared_sources() -> &'static [&'static str] {
+    static SOURCES: OnceLock<Vec<&'static str>> = OnceLock::new();
+    SOURCES.get_or_init(|| {
+        let catalog: Vec<_> = eo_assets::cc0::MATERIAL_SETS.iter().map(|d| d.id).collect();
+        city_sources(&catalog, true)
+    })
+}
+
+fn registration() -> Option<&'static CityRegistration> {
+    #[cfg(test)]
+    if TEST_SHARED_CITY.with(|value| value.get()) {
+        return None;
+    }
+    CITY_REGISTRATION.get()
+}
+
 pub(crate) fn layout() -> Layout {
-    if crate::pbr_pipeline::vt_city() { CITY_LAYOUT } else { PILOT_LAYOUT }
+    if !crate::pbr_pipeline::vt_city() {
+        return PILOT_LAYOUT;
+    }
+    #[cfg(test)]
+    if TEST_SHARED_CITY.with(|value| value.get()) {
+        return Layout { sources: test_shared_sources(), slices: 4 };
+    }
+    registration().map_or(CITY_LAYOUT, |r| Layout { sources: &r.sources, slices: r.slices })
+}
+
+pub(crate) fn shared_city() -> bool {
+    if !enabled() || !crate::pbr_pipeline::vt_city() { return false; }
+    #[cfg(test)]
+    if TEST_SHARED_CITY.with(|value| value.get()) { return true; }
+    registration().is_some_and(|r| r.shared_active)
+}
+
+pub(crate) fn registration_report() -> Option<serde_json::Value> {
+    if !crate::pbr_pipeline::vt_city() { return None; }
+    registration().map(CityRegistration::report)
 }
 
 pub fn city_source(id: &str) -> bool {
-    enabled() && crate::pbr_pipeline::vt_city() && CITY.contains(&id)
+    enabled() && crate::pbr_pipeline::vt_city() && layout().sources.contains(&id)
 }
 
 static UPLOAD_BUDGET: AtomicU64 = AtomicU64::new(u64::MAX);
@@ -86,8 +338,9 @@ pub fn enabled() -> bool {
     crate::pbr_pipeline::virtual_texturing()
         && !crate::pbr_pipeline::texture_stream()
         && eo_assets::cc0::material_res() as usize == vt::SIDE
-        && UPLOAD_BUDGET.load(Ordering::Relaxed) >= layout().table() + vt::PAGE_BYTES as u64
         && SUPPORTED.load(Ordering::Relaxed)
+        && (!crate::pbr_pipeline::vt_city() || registration().is_none_or(|r| r.active))
+        && UPLOAD_BUDGET.load(Ordering::Relaxed) >= layout().table() + vt::PAGE_BYTES as u64
 }
 static SUPPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 pub(crate) fn set_supported(ok: bool) {
@@ -112,6 +365,10 @@ pub(crate) fn register(layer: usize, count: usize) -> usize {
             if layer == virtual_id { return original; }
         }
         return layer;
+    }
+    if let Some(r) = registration() {
+        assert_eq!(count, r.remap.len(), "frozen city VT logical layer count");
+        return r.remap[layer];
     }
     if let Some(id) = sets.get(layer).map(|s| s.id) {
         if let Some(i) = active.sources.iter().position(|&name| name == id) {
