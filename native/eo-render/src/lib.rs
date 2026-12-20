@@ -4926,6 +4926,7 @@ impl Renderer {
                 full_early() && active_size == (1920, 1080) && lab::toggle_u32("city_skip", 0) == 0
             }).map(|p| p.lock().unwrap());
             let mut probe = pending.as_mut().and_then(|p| p.as_mut()).filter(|p| p.matches(tsw));
+            let mut shaded = None;
             let mut tw = tsw.map(|(q, slot)| wgpu::RenderPassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(slot), end_of_pass_write_index: Some(slot + 1) });
             if control.is_some() {
                 let Some(p) = probe.as_deref_mut() else { return };
@@ -4934,6 +4935,7 @@ impl Renderer {
             } else if let Some(p) = probe.as_deref_mut() {
                 p.arm_abba(self);
                 p.begin_coverage(self, enc);
+                shaded = p.shaded(self);
                 if p.split() {
                     // The early class path always has general, street and landmark.
                     tw = p.timestamps(false);
@@ -4971,7 +4973,6 @@ impl Renderer {
                     }));
                 }
             }
-            let shaded = probe.as_ref().and_then(|p| p.shaded(self));
             if let Some(keys) = shaded {
                 attachments.push(Some(keys.attachment()));
             }
