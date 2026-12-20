@@ -1268,6 +1268,40 @@ fn wanted_static(entries: &HashMap<RtKey, Entry>, eye: Vec3, city: Option<(&Spat
     }).collect()
 }
 
+/// Skinning is mandatory every frame. It consumes space, but cannot
+/// count as progress on any of the three queues of unbuilt geometry.
+struct BuildBudget {
+    left: u64,
+    posed_reserve: u64,
+    discretionary: u64,
+    pressure: u64,
+}
+
+impl BuildBudget {
+    fn new(limit: u64, skin: u64, groves: u64, posed_reserve: u64) -> Self {
+        Self {
+            left: limit.saturating_sub(skin).saturating_sub(groves),
+            posed_reserve,
+            discretionary: groves,
+            pressure: 0,
+        }
+    }
+
+    fn take(&mut self, triangles: u64) -> bool {
+        // Remember demand even at zero remaining budget and on a successful
+        // retry. Sustained cold loads should not repeatedly evict warm pairs.
+        self.pressure = self.pressure.max(triangles);
+        if triangles > self.left.saturating_sub(self.posed_reserve) && self.discretionary != 0 {
+            return false;
+        }
+        // One indivisible job may borrow the pose reserve or exceed the
+        // remaining budget when it is the only discretionary build.
+        self.left = self.left.saturating_sub(triangles);
+        self.discretionary += triangles;
+        true
+    }
+}
+
 struct SceneState {
     history_owners: Option<Box<crate::rt_gi::lumen::history::Owners>>,
     entries: HashMap<RtKey, Entry>,
@@ -3409,29 +3443,25 @@ impl RtScene {
         let grove_n = groves.len();
         let grove_build = groves.build_triangles();
         let grove_changed = groves.owners != st.grove_owners;
-        let paired_scene = groves.requested() || !st.grove_owners.is_empty();
-        let skin_charge = if paired_scene {
+        // Deferred pairs participate in demand feedback, but own no
+        // triangles and cannot reserve ahead of a cold ordinary build.
+        let track_pressure = grove_n != 0 || groves.deferred;
+        let skin_charge = if track_pressure {
             st.skin_active.iter().map(|p| u64::from(p.key.index_count / 3)).sum()
         } else { 0 };
-        let mut built_now = grove_build + skin_charge;
-        let mut budget = budget.saturating_sub(built_now);
-        let mut blocked = 0;
-        let posed_reserve = if paired_scene {
+        let posed_reserve = if grove_n != 0 {
             st.posed.as_ref().filter(|p| p.pending() > 0)
-                .map_or(0, posed::State::next_build_triangles).min(budget)
+                .map_or(0, posed::State::next_build_triangles)
         } else { 0 };
-        budget -= posed_reserve;
+        let mut builds = BuildBudget::new(budget, skin_charge, grove_build, posed_reserve);
         let mut dyn_to_build: Vec<(u32, u32)> = st.dyn_models.iter().filter(|(_, m)| m.blas.is_none()).map(|(&k, _)| k).collect();
         dyn_to_build.sort_unstable();
         let mut new_dyn_blas: Vec<((u32, u32), wgpu::Blas, Vec<wgpu::BlasTriangleGeometrySizeDescriptor>)> = vec![];
         for mk in dyn_to_build {
             let m = &st.dyn_models[&mk];
-            if m.triangles > budget && (built_now > 0 || posed_reserve != 0) {
-                blocked = blocked.max(m.triangles);
+            if !builds.take(m.triangles) {
                 break;
             }
-            budget = budget.saturating_sub(m.triangles);
-            built_now += m.triangles;
             let sizes: Vec<wgpu::BlasTriangleGeometrySizeDescriptor> = m
                 .parts
                 .iter()
@@ -3455,9 +3485,6 @@ impl RtScene {
                 wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: sizes.clone() },
             );
             new_dyn_blas.push((mk, blas, sizes));
-            if budget == 0 {
-                break;
-            }
         }
         // 2a'. (`--rt-shadows`, rt_leaf.rs) the leaf card twins' BLASes (built once, shared): the
         // cards non-opaque (the primary shadow ray tests each candidate's texel), a crown's wood
@@ -3467,16 +3494,10 @@ impl RtScene {
             let mut to_build: Vec<u32> = leaf.models.iter().filter(|(_, m)| m.blas.is_none()).map(|(&k, _)| k).collect();
             to_build.sort_unstable();
             for id in to_build {
-                if budget == 0 {
-                    break;
-                }
                 let m = &leaf.models[&id];
-                if m.triangles > budget && (built_now > 0 || posed_reserve != 0) {
-                    blocked = blocked.max(m.triangles);
+                if !builds.take(m.triangles) {
                     break;
                 }
-                budget = budget.saturating_sub(m.triangles);
-                built_now += m.triangles;
                 let sizes: Vec<wgpu::BlasTriangleGeometrySizeDescriptor> = m
                     .parts
                     .iter()
@@ -3516,12 +3537,9 @@ impl RtScene {
                 RtKey::StructureFar(g) if st.entries.get(&RtKey::StructureNear(g)).is_some_and(|n| n.built.is_some()) => continue,
                 _ => {}
             }
-            if e.triangles > budget && (built_now > 0 || posed_reserve != 0) {
-                blocked = blocked.max(e.triangles);
+            if !builds.take(e.triangles) {
                 break;
             }
-            budget = budget.saturating_sub(e.triangles);
-            built_now += e.triangles;
             let sizes: Vec<wgpu::BlasTriangleGeometrySizeDescriptor> = e
                 .geoms
                 .iter()
@@ -3546,9 +3564,6 @@ impl RtScene {
                 )
             };
             new_blas.push((*k, blas, sizes));
-            if budget == 0 {
-                break;
-            }
         }
         // the new static BLASes' geometry table entries.
         let mut tables = vec![];
@@ -3720,14 +3735,14 @@ impl RtScene {
         let others = st.props.len() + st.agents.len() + st.people.len() + skin_n;
         let room = others + posed::COUNT <= DYN_INST_CAP
             && inst.len() + grove_n + others + st.props.len() + posed::COUNT <= MAX_INSTANCES as usize;
-        budget += posed_reserve;
         if !force_dyn && !st.grove_pairs.is_empty() {
-            st.grove_pressure.observe(if paired_scene { blocked } else { 0 });
+            st.grove_pressure.observe(if track_pressure { builds.pressure } else { 0 });
         }
+        let budget = builds.left;
         let fig = st.posed.as_mut().map_or_else(posed::Decision::default, |p| {
-            p.prepare(&self.device, &self.queue, &self.dyn_buf, budget, built_now == 0, room)
+            p.prepare(&self.device, &self.queue, &self.dyn_buf, budget, builds.discretionary == 0, room)
         });
-        built_now += fig.built_triangles;
+        let mut built_now = skin_charge + builds.discretionary + fig.built_triangles;
         st.stats.blas_builds += fig.builds;
         st.stats.built_triangles += fig.built_triangles;
         // 5. decide TLAS rebuild before computing dynamic instance 3x4 transforms (skips up to

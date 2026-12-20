@@ -58,13 +58,13 @@ impl Layout {
     fn instance(self, i: usize) -> usize { self.metadata + i * DYN_INST_WORDS }
     fn geometry(self, i: usize) -> usize { self.metadata + MAX_SLOTS * DYN_INST_WORDS + i * DYN_GEO_WORDS }
 
-    // Stable metadata and nonoverlapping storage for the exact previous
-    // allocations. Moving the camera must not repack a clean wind-off BLAS.
+    // Preserve clean addresses where possible. A sun-only allocation
+    // must not permanently exclude a higher-priority camera request.
     fn admit(self, snapshot: &Snapshot, demand: &[Demand], pairs: &mut [Option<Pair>],
         clean: impl Fn(usize, Pair) -> Option<usize>,
     ) -> Admission {
         let mut a = Admission::default();
-        let mut dirty = Vec::new();
+        let mut requests = Vec::new();
         let mut used = Vec::new();
         let mut left = snapshot.allowance.min(self.triangles);
         for (i, entry) in pairs.iter_mut().enumerate() {
@@ -72,30 +72,44 @@ impl Layout {
             if !snapshot.ready.get(i).copied().unwrap_or(false) {
                 *entry = None;
                 a.deferred += 1;
-            } else if let Some(at) = clean(i, p) {
-                used.push((at, at + words(p)));
-                a.vertices[p.slot] = Some(at);
             } else {
-                dirty.push((i, p));
+                let at = clean(i, p);
+                if let Some(start) = at {
+                    used.push((start, start + words(p), i));
+                }
+                requests.push((i, p, at));
             }
         }
         used.sort_unstable();
-        dirty.sort_unstable_by_key(|(i, _)| (Reverse(demand[*i].camera.max(demand[*i].c0)), *i));
-        for (i, pair) in dirty {
-            let cost = u64::from(pair.indices / 3);
-            let mut start = self.data.next_multiple_of(VERTEX);
-            let count = words(pair);
-            for &(lo, hi) in &used {
-                if start + count <= lo { break; }
-                start = hi.next_multiple_of(VERTEX);
+        let priority = |i: usize| demand[i].camera.max(demand[i].c0);
+        requests.sort_unstable_by_key(|&(i, _, at)| (Reverse(priority(i)), at.is_none(), i));
+        for (i, pair, at) in requests {
+            if at.is_some() && used.iter().any(|&(_, _, owner)| owner == i) {
+                a.vertices[pair.slot] = at;
+                continue;
             }
-            if cost > left || start + count > self.end {
-                pairs[i] = None;
-                a.deferred += 1;
-            } else {
-                used.insert(used.partition_point(|&(v, _)| v < start), (start, start + count));
+            let cost = u64::from(pair.indices / 3);
+            let count = words(pair);
+            let gap = |minimum| {
+                let mut start = self.data.next_multiple_of(VERTEX);
+                for &(lo, hi, owner) in &used {
+                    if priority(owner) < minimum { continue; }
+                    if start + count <= lo { break; }
+                    start = hi.next_multiple_of(VERTEX);
+                }
+                (start + count <= self.end).then_some(start)
+            };
+            // Try every hole first. Displace only overlapping lower-priority
+            // reservations, and only for an affordable replacement. Their
+            // requests run later and pay for a rebuild if they can relocate.
+            if cost <= left && let Some(start) = gap(0).or_else(|| gap(priority(i))) {
+                used.retain(|&(lo, hi, _)| hi <= start || lo >= start + count);
+                used.insert(used.partition_point(|&(v, _, _)| v < start), (start, start + count, i));
                 a.vertices[pair.slot] = Some(start);
                 left -= cost;
+            } else {
+                pairs[i] = None;
+                a.deferred += 1;
             }
         }
         a
@@ -121,9 +135,8 @@ pub(crate) struct Snapshot {
     allowance: u64,
 }
 
-/// The last blocked job can be larger than one frame's ordinary share.
-/// Remember its actual cost briefly. Repeated misses then retain the same
-/// affordable subset instead of dropping all pairs every other update.
+/// Remember the largest recent ordinary job, including successful retries.
+/// A sustained load then keeps a stable affordable subset of moving pairs.
 #[derive(Default)]
 pub(super) struct Pressure([u64; 4]);
 
@@ -158,7 +171,9 @@ pub(super) fn static_owners(
             if out.len() + 2 > capacity || !available.remove(&key) || !available.remove(&partner) {
                 continue;
             }
+            out.push(key);
             out.push(partner);
+            continue;
         }
         out.push(key);
     }
@@ -347,6 +362,7 @@ impl Gpu {
         let mut plan = Plan { gpu: Some(self), serial, ..Default::default() };
         let l = self.bank.layout;
         if st.parked || serial != st.serial { return Some(plan); }
+        plan.deferred = st.admission.deferred != 0;
         for (source, pair, base, first) in draws {
             let i = pair.slot;
             let owner = Owner { epoch: self.epoch, rows: self.bank.rows[source as usize], pair };
@@ -358,8 +374,13 @@ impl Gpu {
                 pair.vertices, pair.indices, l.instance(i) as u32, l.geometry(i) as u32,
                 vertex as u32, index as u32, 0, 0,
             ];
-            let previous = st.cache.iter().find(|v| v.owner == owner);
-            let dirty = previous.is_none_or(|v| v.job != job || v.pose != st.pose);
+            // Keep a compatible slot resource stable in the indirect TLAS.
+            // A generation change still rewrites every word and rebuilds it.
+            let previous = st.cache.iter().find(|v| {
+                let old = v.owner.pair;
+                old.slot == i && old.vertices == pair.vertices && old.indices == pair.indices
+            });
+            let dirty = previous.is_none_or(|v| v.owner != owner || v.job != job || v.pose != st.pose);
             let blas = previous.map_or_else(|| self.device.create_blas(
                 &wgpu::CreateBlasDescriptor {
                     label: Some("grove triangles"), flags: wgpu::AccelerationStructureFlags::PREFER_FAST_BUILD,
@@ -393,6 +414,7 @@ pub(crate) struct Plan<'a> {
     gpu: Option<&'a Gpu>,
     serial: u64,
     pub(super) owners: Vec<Owner>,
+    pub(super) deferred: bool,
     items: Vec<Item>,
 }
 
@@ -401,12 +423,6 @@ impl Plan<'_> {
         matches!(key, RtKey::Grove(row) if self.owners.iter().any(|o| o.rows.contains(&row)))
     }
     pub(super) fn len(&self) -> usize { self.owners.len() }
-    pub(super) fn requested(&self) -> bool {
-        self.gpu.is_some_and(|gpu| {
-            let st = gpu.state.lock().unwrap();
-            !st.parked && (!self.owners.is_empty() || st.admission.deferred != 0)
-        })
-    }
     pub(super) fn triangles(&self) -> u64 {
         self.owners.iter().map(|o| u64::from(o.pair.indices / 3)).sum()
     }

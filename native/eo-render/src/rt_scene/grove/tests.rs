@@ -83,6 +83,80 @@ fn grove_rt_sustained_pressure_keeps_a_subset_and_charges_only_new_builds() {
 }
 
 #[test]
+fn grove_rt_camera_can_displace_a_clean_caster_in_the_posed_tail() {
+    let prefix = (super::super::posed::TOTAL_WORDS * 4) as u64;
+    let layout = Layout::new(prefix, 128 << 20, 400_000).unwrap();
+    let tea = |slot| Pair { vertices: 27_325, indices: 85_584, ..pair(slot) };
+    let sun = Demand { camera: 0, c0: 120 };
+    let camera = Demand { camera: 16_400, c0: 20 };
+    let demand = [sun, camera];
+    let mut request = Snapshot { allowance: 400_000, ready: vec![true; 2], ..Default::default() };
+    let mut first = [Some(tea(0)), None];
+    let warm = layout.admit(&request, &demand, &mut first, |_, _| None);
+    let at = warm.vertices[0].unwrap();
+    assert!(at + words(tea(0)) <= layout.end && at + 2 * words(tea(0)) > layout.end);
+    let both = [Some(tea(0)), Some(tea(1))];
+    // If the replacement cannot be built, retain the old caster.
+    request.allowance = 0;
+    let mut pairs = both;
+    let held = layout.admit(&request, &demand, &mut pairs, |_, p| warm.vertices[p.slot]);
+    assert_eq!(pairs, first);
+    assert_eq!(held.deferred, 1);
+
+    request.allowance = u64::from(tea(1).indices / 3);
+    let mut pairs = both;
+    let eye = layout.admit(&request, &demand, &mut pairs, |_, p| held.vertices[p.slot]);
+    assert_eq!(pairs, [None, Some(tea(1))]);
+    assert_eq!(eye.vertices[0], None);
+    assert_eq!(eye.vertices[1], Some(at));
+    // With wind back on, every allocation is dirty on every frame.
+    for _ in 0..8 {
+        let mut pairs = both;
+        let moving = layout.admit(&request, &demand, &mut pairs, |_, _| None);
+        assert_eq!(pairs, [None, Some(tea(1))]);
+        assert_eq!(moving.deferred, 1);
+        assert_eq!(moving.vertices, eye.vertices);
+    }
+}
+
+#[test]
+fn grove_rt_cold_stream_progresses_under_skin_and_wind_without_settling() {
+    use super::super::BuildBudget;
+    let layout = Layout::new((super::super::DYN_TOTAL_WORDS * 4) as u64, 128 << 20, 400_000).unwrap();
+    let mut pressure = Pressure::default();
+    let demand = [Demand { camera: 16_385, c0: 0 }; 8];
+    let mut remaining = 16;
+    for frame in 0..22 {
+        let allowance = pressure.allowance(400_000, 52_000, 31_000, 7_000);
+        let request = Snapshot { allowance, ready: vec![true; 8], ..Default::default() };
+        let mut pairs = std::array::from_fn::<_, 8, _>(|slot| {
+            Some(Pair { indices: 75_000, vertices: 26_000, ..pair(slot) })
+        });
+        layout.admit(&request, &demand, &mut pairs, |_, _| None);
+        let moving = pairs.iter().flatten().count() as u64 * 25_000;
+        assert_eq!(moving, if frame == 0 || frame == 21 { 200_000 } else { 0 });
+        let mut budget = BuildBudget::new(400_000, 52_000, moving, 31_000);
+        if remaining > 0 && budget.take(350_000) {
+            remaining -= 1;
+            assert_eq!(budget.left, 0);
+            assert_eq!(budget.discretionary, 350_000);
+            assert!(!budget.take(1));
+        }
+        pressure.observe(budget.pressure);
+    }
+    assert_eq!(remaining, 0);
+
+    // Even a zero remainder must record the first waiting leaf job.
+    let mut full = BuildBudget::new(400_000, 100_000, 300_000, 0);
+    assert!(!full.take(80_000));
+    assert_eq!(full.pressure, 80_000);
+    let mut reserved = BuildBudget::new(400_000, 52_000, 0, 31_000);
+    assert!(reserved.take(330_000));
+    assert_eq!(reserved.left, 18_000);
+    assert!(!reserved.take(1));
+}
+
+#[test]
 fn grove_rt_tlas_boundary_never_keeps_half_a_fallback() {
     let [a,b,c,d] = [0,1,2,3].map(RtKey::Grove);
     let ordinary = RtKey::Cell(1,1);
@@ -184,7 +258,7 @@ fn grove_rt_gpu_swaps_both_originals_and_traces_physical_blades() {
             pos: [0.,0.,z], model: eo_props::Model::Tree as u32,
             scale: [1.; 3], ..Default::default()
         });
-        let positions = upload(bytemuck::cast_slice(&plants), U::STORAGE);
+        let positions = upload(bytemuck::cast_slice(&plants), U::STORAGE | U::COPY_DST);
         let mats = [
             PropMaterial { base: [1.;4], params: [0.85,0.,1.,0.], layer: -1, ..Default::default() },
             PropMaterial { base: [1.;4], params: [0.70,0.,1.,0.], flags: P_BIG | P_TEX, ..Default::default() },
@@ -214,13 +288,19 @@ fn grove_rt_gpu_swaps_both_originals_and_traces_physical_blades() {
         let end = contact[from..].find("    return reach;\n}").unwrap()
             + from + "    return reach;\n}".len();
         let probe = r#"
-@group(1) @binding(0) var<storage,read_write> result: array<vec4f,6>;
+@group(1) @binding(0) var<storage,read_write> result: array<vec4f,8>;
 fn masked(o: vec3f, mask: u32) -> f32 {
     var rq: ray_query;
     rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, mask, 0.001, 9., o, vec3f(1.,0.,0.)));
     while (rayQueryProceed(&rq)) {}
     let h = rayQueryGetCommittedIntersection(&rq);
     return select(-1., h.t, h.kind == RAY_QUERY_INTERSECTION_TRIANGLE);
+}
+fn blade_id(o: vec3f, d: vec3f) -> f32 {
+    let h = rt_covered_hit(o, d, 0.005, 9., RAY_FLAG_TERMINATE_ON_FIRST_HIT);
+    if (h.kind != RAY_QUERY_INTERSECTION_TRIANGLE) { return -1.; }
+    if (h.geometry_index != 0u || h.primitive_index != 1u) { return -2.; }
+    return f32(h.instance_custom_data);
 }
 @compute @workgroup_size(1)
 fn probe(@builtin(global_invocation_id) id: vec3u) {
@@ -237,6 +317,9 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
     result[i+1u] = vec4f(masked(o, 127u), masked(o, 128u),
         ct_hit(start,d,0.001,0.12,start,d), blade.n.x);
     result[i+2u] = vec4f(blade.albedo, blade.rough);
+    let far = o + 9. * d;
+    result[6u+id.x] = vec4f(rt_local_vis(o,d,9.), rt_local_vis(far,-d,9.),
+        blade_id(o,d), blade_id(far,-d));
 }
 "#;
         let probe = format!("{}\n{probe}", &contact[from..end]);
@@ -257,15 +340,19 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
             label: None, layout: Some(&layout), module: &module, entry_point: Some("probe"),
             compilation_options: Default::default(), cache: None,
         });
-        let output = alloc(96, U::STORAGE | U::COPY_SRC);
-        let readback = alloc(96, U::MAP_READ | U::COPY_DST);
+        let output = alloc(128, U::STORAGE | U::COPY_SRC);
+        let readback = alloc(128, U::MAP_READ | U::COPY_DST);
         let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None, layout: &bgl, entries: &[wgpu::BindGroupEntry {
                 binding: 0, resource: output.as_entire_binding(),
             }],
         });
-        let step = |serial, demand: [Demand;2], time: f32, generation, active: [bool;2], expected_builds| -> [[f32;4];6] {
+        let step = |serial, demand: [Demand;2], time: f32, generation, active: [bool;2], expected_builds| -> [[f32;4];8] {
             q.write_buffer(&params, 0, &wind_probe_params(time, 2));
+            // A stale generation must fail even if the slot ID is unchanged.
+            let mut current = plants;
+            if generation == 8 { current[0].pos[0] -= 0.25; }
+            q.write_buffer(&positions, 0, bytemuck::cast_slice(&current));
             let mut pending = std::array::from_fn::<_, 2, _>(|i| {
                 (demand[i].camera.max(demand[i].c0) > 0).then_some(Pair {
                     generation: if i == 0 { generation } else { 7 }, ..pair(1+2*i)
@@ -289,16 +376,20 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
                 pass.set_bind_group(1, &group, &[]);
                 pass.dispatch_workgroups(2, 1, 1);
             }
-            enc.copy_buffer_to_buffer(&output, 0, &readback, 0, 96);
+            enc.copy_buffer_to_buffer(&output, 0, &readback, 0, 128);
             q.submit([enc.finish()]);
-            let result: [[f32;4];6] = bytemuck::pod_read_unaligned(&crate::read_mapped(&ctx, &readback).unwrap());
+            let result: [[f32;4];8] = bytemuck::pod_read_unaligned(&crate::read_mapped(&ctx, &readback).unwrap());
             for i in 0..2 {
                 let [a,b,wood,blade] = result[i*3];
                 let [ray,card,contact,n] = result[i*3+1];
                 if !active[i] {
+                    assert_eq!(result[6+i], [1.,1.,-1.,-1.], "frame {serial}, retired grove {i}");
                     assert_eq!([a,b,wood,blade,ray,card], [0.,0.,-1.,-1.,-1.,-1.]);
                     continue;
                 }
+                let slot = 1 + 2 * i;
+                let custom = (RT_DYN_BIT | (gpu.bank.layout.instance(slot) / DYN_INST_WORDS) as u32) as f32;
+                assert_eq!(result[6+i], [0.,0.,custom,custom], "frame {serial}, local shadows {i}, {result:?}");
                 assert_eq!([a,b,card], [1.,1.,-1.]);
                 assert!((ray - blade).abs() < 0.002 && (contact - 0.055).abs() < 0.002,
                     "frame {serial}, grove {i}, expected blade {blade}, ray {ray}, contact {contact}: {result:?}");
@@ -323,8 +414,10 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
         step(3, [sun,camera], 1., 7, [true;2], 0);
         assert_eq!(scene.stats().tlas_builds, before);
         step(4, [off,camera], 1., 7, [false,true], 0);
-        step(5, [camera,sun], 1., 8, [true;2], 1);
-        step(6, [camera,sun], 1., 9, [true;2], 1);
+        let shifted = step(5, [camera,sun], 1., 8, [true;2], 1);
+        let restored = step(6, [camera,sun], 1., 9, [true;2], 1);
+        assert!((restored[0][3] - shifted[0][3]) > 0.2);
+        assert!((restored[0][3] - initial[0][3]).abs() < 0.002);
         let moved = step(7, [camera,camera], 3., 9, [true;2], 2);
         assert!((moved[0][3] - initial[0][3]).abs() > 0.05);
         gpu.park();
