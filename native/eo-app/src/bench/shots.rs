@@ -1337,6 +1337,12 @@ impl Io<'_> {
                             .map_err(|e| anyhow!("retire shot feedback before frame {}: {e}", frames + 1))?;
                     }
                     self.renderer.cc0.pump_virtual(&self.ctx.queue, self.args.upload_budget);
+                    // Settling pumps the streamer before this camera has
+                    // drawn. Keep consuming its completed culls in play
+                    // order while the packs remain fixed for convergence.
+                    if let Some(cluster) = clusters.filter(|_| self.renderer.planet_scene().is_none()) {
+                        cluster.discover_buildings(&self.world.scene.objects, cam.eye);
+                    }
                     let render = || draw(self.ctx, self.renderer, self.attach, self.resolve, &self.targets.depth, cam);
                     if probe && shot_candidate(frames + 1, fixed) {
                         sample = Some(self.renderer.sample_shot_city((frames + 1) as u64, render));
