@@ -282,7 +282,9 @@ mod tests {
         });
         during_draw(Some(owner), || {});
         assert!(!take(owner));
-        let _ = std::panic::catch_unwind(|| during_draw(Some(owner), || panic!("aborted shot")));
+        assert!(std::panic::catch_unwind(|| {
+            during_draw(Some(std::ptr::dangling::<RtScene>()), || panic!("aborted shot"));
+        }).is_err());
         assert!(!take(owner));
     }
 
