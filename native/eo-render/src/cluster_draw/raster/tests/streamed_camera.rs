@@ -324,7 +324,8 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
     for i in 0..WIDE_FACES {
         indices.extend(face(&mut vertices, landmark_pixel(i), 19, landmark_base));
     }
-    indices.extend([0, 1, 2]);
+    // The over-limit triangle alone fills the untouched separator.
+    indices.extend(face(&mut vertices, WIDE_HEAD + LANDMARK_TAIL, 19, landmark_base));
     let model_base = vertices.len() as u32;
     let model_first = indices.len() as u32;
     indices.extend(face(&mut vertices, 0, 0, model_base));
@@ -753,7 +754,10 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
                 "{phase} visibility export at pixel {pixel}"
             );
             let at = at + (plane / 4) as usize;
-            let shaded_want = if stock_landmark.is_some() && landmark_ordinal(pixel).is_some() {
+            let shaded_want = if stock_landmark.is_some_and(|row| {
+                landmark_ordinal(pixel).is_some()
+                    || (row.index_count > WIDE_WORDS && pixel == WIDE_HEAD + LANDMARK_TAIL)
+            }) {
                 [KIT, LANDMARK_MATERIAL]
             } else {
                 want

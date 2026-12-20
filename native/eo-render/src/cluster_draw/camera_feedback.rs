@@ -312,6 +312,10 @@ fn nanite_camera_gpu_cull_turns_and_rejects_stale_feedback() {
     let wide_mark = GpuObject {
         kind: mark.kind, lod_role: mark.lod_role, lod_group: mark.lod_group, ..wide
     };
+    const OVERSIZE_MARK: usize = 63;
+    let oversize = GpuObject { index_count: wide_mark.index_count + 3, ..wide_mark };
+    city[OVERSIZE_MARK] = oversize;
+    landmarks.note_rigid(OVERSIZE_MARK);
     city[WIDE_MARK] = wide_mark;
     landmarks.note_rigid(WIDE_MARK);
     landmarks.note_rigid(MARK);
@@ -456,6 +460,11 @@ fn nanite_camera_gpu_cull_turns_and_rejects_stale_feedback() {
         row["object"] == MARK && row["source"] == "Landmark" && row["pages"] == 0
     }));
     q.write_buffer(&ob, (MARK * size_of::<GpuObject>()) as u64, bytemuck::bytes_of(&GpuObject::zeroed()));
+    let row = (OVERSIZE_MARK * size_of::<GpuObject>()) as u64;
+    q.write_buffer(&ob, row, bytemuck::bytes_of(&oversize));
+    check(OVERSIZE_MARK, oversize, false, oversize.index_count, false);
+    check(OVERSIZE_MARK, oversize, false, oversize.index_count, false);
+    q.write_buffer(&ob, row, bytemuck::bytes_of(&GpuObject::zeroed()));
     q.write_buffer(&ob, (WIDE_MARK * size_of::<GpuObject>()) as u64, bytemuck::bytes_of(&wide_mark));
     check(WIDE_MARK, wide_mark, false, wide_mark.index_count, true);
     check(WIDE_MARK, wide_mark, true, wide_mark.index_count, true);
