@@ -1088,7 +1088,7 @@ fn vol_footprint(t: f32) -> f32 {
 fn vol_sun_visibility(p: vec3<f32>) -> f32 {
     let vd = dot(p - look.cam_pos.xyz, look.cam_fwd.xyz);
     let split = look.cascade_split;
-    if (vd >= split.z || look.key_dir.w <= 0.0) {
+    if (lk_regional_view() || vd >= split.z || look.key_dir.w <= 0.0) {
         return 1.0;
     }
     var c = 0;

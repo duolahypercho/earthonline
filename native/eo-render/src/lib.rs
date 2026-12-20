@@ -4703,9 +4703,10 @@ impl Renderer {
             // (the bounded draws: the face's planned bound, unless the list stays in the count emulation)
             let probe_bound = fb.filter(|_| !self.probe.in_count_emulation()).map(|m| m.probe.map(|p| p.2).unwrap_or(0));
             let _flipped = self.probe.encode(enc, &self.vertex_buf, &self.index_buf, &pbg, &self.look, ts.map(|(q, b)| (q, b + Q_PROBE)), probe_bound);
-        }
-        if self.planet.is_none() {
             self.probe_grid.encode(enc, self, lts);
+        } else {
+            lighting::empty_span(enc, ts, Q_PROBE, "city probe (regional view)");
+            lighting::empty_span(enc, lts, lighting::Q_PROBE_GRID, "city probe grid (regional view)");
         }
         // (`--npc-hero`) the hero probe's faces.
         if self.planet.is_none() && let (Some(hp), Some(hp_bgs)) = (&self.hero_probe, &self.hero_probe_draw_bgs) {
@@ -4713,9 +4714,15 @@ impl Renderer {
             hp.encode(enc, &self.vertex_buf, &self.index_buf, &bgs, &self.look);
         }
         // the frame's lights (lamps, headlamps) gathered and clustered before the city reads them.
-        self.look.encode_sky_lights(enc, self.agents.get(), self.props.get(), ts);
-        // lamp and headlight shadow maps from this frame's lights, before the city samples them (lighting).
-        self.light_shadow.encode(enc, self, lts);
+        if self.planet.is_none() {
+            self.look.encode_sky_lights(enc, self.agents.get(), self.props.get(), ts);
+            self.light_shadow.encode(enc, self, lts);
+        } else {
+            // The sky pass also builds the current view's cloud shadows.
+            self.look.encode_sky_lights(enc, None, None, ts);
+            lighting::empty_span(enc, lts, lighting::Q_LIGHT_SHADOWS, "city lamps (regional view)");
+            lighting::empty_span(enc, lts, lighting::Q_HEADLIGHT_SHADOWS, "city headlights (regional view)");
+        }
         // unified 2D liquid SWE physics + phase memory + micro-ripple compute substeps, before the city & water read them.
         self.liquid.encode_compute(enc, ts.map(|(q, b)| (q, b + Q_LIQUID_SIM)));
         self.cut_frame(enc); // (split finish) the culls, shadows, probes and lights finish on a worker
@@ -4827,18 +4834,19 @@ impl Renderer {
         }
         let active_blend = if use_blend_rt { self.blend_rt_pipeline.as_ref().unwrap() } else { &self.blend_pipeline };
         // the bridges' wire members over the resolved frame (single-sample depth only), not in the glass pass.
-        let wire_overlay = !ug.no_sky_portal && !self.debug_ids && depth.texture().sample_count() == 1 && self.landmarks.get().is_some_and(|l| l.overlay());
+        let city_view = self.planet.is_none();
+        let wire_overlay = city_view && !ug.no_sky_portal && !self.debug_ids && depth.texture().sample_count() == 1 && self.landmarks.get().is_some_and(|l| l.overlay());
         // (`--taa-polish`) draw unjittered tent-CDF street + bridge wires onto non-history `post_hdr`
         // AFTER `sky-resolve` and BEFORE DoF / Motion Blur / `sky-bloom` (never touching `t.hist[parity]`).
-        let post_resolve_wires = allow_scale && self.look.taa_polish_active() && self.look.sky.options().any_post();
-        let resolved_scalp = self.agents.get().and_then(|a| a.resolved_scalp());
+        let post_resolve_wires = city_view && allow_scale && self.look.taa_polish_active() && self.look.sky.options().any_post();
+        let resolved_scalp = self.agents.get().filter(|_| city_view).and_then(|a| a.resolved_scalp());
         let keep_depth = keep_depth || wire_overlay || post_resolve_wires || resolved_scalp.is_some();
         // photo mode's depth of field reads it after the sky passes.
         let keep_depth = keep_depth || (self.photo_mode.active() && active_depth.texture().usage().contains(wgpu::TextureUsages::TEXTURE_BINDING) && active_depth.texture().sample_count() == 1);
         // (`--car-contact`) the cars' occlusion of the street reads it after the city pass.
-        let keep_depth = keep_depth || self.agents.get().is_some_and(|a| a.contact_reads(active_depth));
+        let keep_depth = keep_depth || city_view && self.agents.get().is_some_and(|a| a.contact_reads(active_depth));
         // (`--npc-hero`) the heroes' subsurface pass reads it after the city pass.
-        let keep_depth = keep_depth || self.agents.get().is_some_and(|a| a.hero_reads_depth(active_depth));
+        let keep_depth = keep_depth || city_view && self.agents.get().is_some_and(|a| a.hero_reads_depth(active_depth));
         // (`--scale-card`) a bench reads the scene depth back after the frame.
         let keep_depth = keep_depth || self.keep_depth_readback.load(std::sync::atomic::Ordering::Relaxed);
         let draw_bg = self.draw_bg.lock().unwrap()[self.probe.front().0].clone(); // the front cube's
@@ -5609,10 +5617,10 @@ impl Renderer {
             lighting::empty_span(enc, lts, lighting::Q_RT_COMPOSITE, "rt-composite (off)");
             lighting::empty_span(enc, lts, lighting::Q_CITY_REST, "city rest (in the city pass)");
         }
-        if !ug.no_sky_portal && rest_meas & 4 == 0 && rigid_vegetation::foliage_enabled() {
+        if city_view && !ug.no_sky_portal && rest_meas & 4 == 0 && rigid_vegetation::foliage_enabled() {
             self.groundcover.encode_grass_feedback(enc);
         }
-        if let Some(a) = self.agents.get() {
+        if let Some(a) = self.agents.get().filter(|_| city_view) {
             if drs_subrect {
                 a.encode_contact_active(enc, &self.look, &hdr, active_depth, active_size); // (`--car-contact`) DRS-clamped
                 a.encode_hero_ssss_active(enc, &self.look, &hdr, active_depth, active_size); // (`--npc-hero`) DRS-clamped
@@ -5694,7 +5702,7 @@ impl Renderer {
             }
         }
         if let Some(p) = self.props.get() {
-            if fold_wires || post_resolve_wires {
+            if !city_view || fold_wires || post_resolve_wires {
                 p.empty_wires_ts(enc);
             } else {
                 p.draw_wires(enc, color, resolve, active_depth, &self.look); // the overhead wires, a timed pass of their own

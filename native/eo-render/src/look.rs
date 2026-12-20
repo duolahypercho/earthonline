@@ -8203,6 +8203,20 @@ impl LookGpu {
         if atmo_ap { 2.0e7 } else { self.frame().aerial.far as f32 }
     }
 
+    /// A different tangent frame may start at the same eye and orientation.
+    /// Camera motion alone cannot invalidate the parked lighting history.
+    pub(crate) fn invalidate_region(&self) {
+        let mut st = self.state.lock().unwrap();
+        st.ao_made = None;
+        st.pending = None;
+        st.last_eye = None;
+        st.cur_cam = None;
+        st.force_all = true;
+        st.cascade_dirs.fill(None);
+        drop(st);
+        self.sky.invalidate_region();
+    }
+
     /// Drop the cached look frame, so the next `frame()` rebuilds it (for a
     /// change the frame's weather key does not see, such as a shot's date or
     /// sky). Called by nothing yet.
@@ -8612,7 +8626,7 @@ impl LookGpu {
                 } else {
                     daylight.as_deref().map(std::borrow::Cow::Borrowed)
                 };
-                let e = self.sky.update(queue, &unjittered, &f, &t, out_size, self.sky_depth_ok.load(std::sync::atomic::Ordering::Relaxed), sky_daylight.as_deref(), scene, source_lens);
+                let e = self.sky.update(queue, &unjittered, &f, &t, out_size, self.sky_depth_ok.load(std::sync::atomic::Ordering::Relaxed), sky_daylight.as_deref(), scene, source_lens, regional);
                 if self.scene_meter_active() && !station_fixed {
                     // the first frame of a new view must be metered (a free readback slot)
                     self.meter.ensure_free(&self.device, self.sky.meter_snap_pending().is_some());

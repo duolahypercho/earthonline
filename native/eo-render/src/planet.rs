@@ -304,7 +304,8 @@ impl Renderer {
     pub fn invalidate_planet_history(&self) {
         if let Some(maps) = &self.look.virtual_maps { maps.cut(); }
         self.cc0.retire_virtual_interest();
-        self.look.sky.invalidate_region();
+        self.look.invalidate_region();
+        if let Some(contact) = &self.rt_contact { contact.restart(); }
         if let Some(shadow) = &self.rt_shadow { shadow.invalidate_region(); }
         self.invalidate_lumen_region();
     }

@@ -3539,7 +3539,7 @@ impl SkyGpu {
     /// (`--no-scene-meter`: None, the dome estimate below meters the frame).
     /// `source_lens`: the playable house's calibrated source camera (`--blender-camera`) may take the ground floor's lens.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn update(&self, queue: &wgpu::Queue, cam: &Camera, f: &eo_look::LookFrame, terms: &eo_sky::SkyTerms, out_size: (u32, u32), depth_ok: bool, daylight: Option<&eo_look::phys::Daylight>, scene: Option<(Option<eo_sky::night::SceneMeterReading>, f64)>, source_lens: bool) -> f64 {
+    pub(crate) fn update(&self, queue: &wgpu::Queue, cam: &Camera, f: &eo_look::LookFrame, terms: &eo_sky::SkyTerms, out_size: (u32, u32), depth_ok: bool, daylight: Option<&eo_look::phys::Daylight>, scene: Option<(Option<eo_sky::night::SceneMeterReading>, f64)>, source_lens: bool, regional: bool) -> f64 {
         if !self.sheet_ready.swap(true, Ordering::Relaxed) {
             let sheet = eo_sky::clouds::bake_sheet(0x5eed_c10d);
             for (mip, level) in eo_sky::clouds::sheet_mips(&sheet).iter().enumerate() {
@@ -3554,7 +3554,12 @@ impl SkyGpu {
         }
         self.clouds.upload_once(queue); // the blue-noise tile, once
         let mut s = self.state.lock().unwrap();
-        let o = s.opts;
+        // Lamp tables and the vehicle gather belong to the parked city.
+        // Preserve authored options so returning restores the next frame.
+        let mut o = s.opts;
+        if regional {
+            o.lights = false;
+        }
         s.frame = s.frame.wrapping_add(1);
         let dt = s.dt;
         s.world_s += dt;
