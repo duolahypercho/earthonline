@@ -357,9 +357,9 @@ impl super::Device {
                 let label = pipeline_label.unwrap_or_default();
                 if stage.entry_point == "fs_rtg"
                     && (label.starts_with("draw-opaque-rt-") || label.starts_with("vt-control-") || label.starts_with("vt-feedback-"))
-                    && matches!(std::env::var("EO_LAB_CITY_PROBE").as_deref(), Ok("vt" | "vt-null" | "vt-split"))
+                    && matches!(std::env::var("EO_LAB_CITY_PROBE").as_deref(), Ok("vt" | "vt-null" | "vt-split" | "vt-partial" | "vt-abba"))
                 {
-                    if std::env::var("EO_LAB_CITY_PROBE").as_deref() == Ok("vt-split") {
+                    if matches!(std::env::var("EO_LAB_CITY_PROBE").as_deref(), Ok("vt-split" | "vt-partial" | "vt-abba")) {
                         // Audit the actual fragment MSL without dumping proprietary inputs.
                         // This is a source-level census, not the backend's machine code.
                         eprintln!(
