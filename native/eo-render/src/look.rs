@@ -527,6 +527,8 @@ pub struct LookOptions {
     /// normals for vehicle shadow bias, casts player car at LOD 0 in C0, and
     /// suppresses stale previous-frame half-res contact shadows on vehicles.
     pub stable_car_shadows: bool,
+    /// Launch-only near directional pages. Keep the cascades for misses.
+    pub virtual_shadow_maps: bool,
     /// Smooth clearcoat and shadow normals on the private coupe atlas only.
     pub coupe_reflections: bool,
     /// Use the textured coupe's metallic base coat beneath its clear lacquer.
@@ -1240,6 +1242,7 @@ impl Default for LookOptions {
             lighting: LightingOptions::OFF,
             shadow_slope_bias: false,
             stable_car_shadows: true,
+            virtual_shadow_maps: false,
             coupe_reflections: false,
             coupe_metallic: false,
             coupe_lens_glass: false,
@@ -1406,7 +1409,8 @@ pub const LX_BIT_SMOOTH_TIME: u32 = 1 << 7;
 /// Rows 16..24 carry frame-constant ambient occluder/soffit/lobe terms precomputed
 /// once per frame on CPU in `LookGpu::update` so `ambient.wgsl` avoids per-pixel SH loads.
 /// Rows 24..26 carry the unified camera-local liquid simulation window and parameters.
-pub const LX_LEN: usize = 59;
+pub(crate) const LX_VSM: usize = 59;
+pub const LX_LEN: usize = LX_VSM + crate::virtual_shadow::TABLE_ROWS;
 /// Six rows of conservative bounds for active interior volumes.
 const LX_INTERIOR_BOUNDS: usize = 53;
 /// The existing sea field's origin and span in metres. Zero when the field is absent.
@@ -2026,6 +2030,7 @@ pub struct LookGpu {
     /// the renderer after `update`; None: nothing planned, nothing drawn).
     shadow_bounds: Mutex<Option<[u32; 3]>>,
     shadow_layers: Vec<wgpu::TextureView>,
+    pub(crate) virtual_maps: Option<crate::virtual_shadow::Maps>,
     main_bgl: wgpu::BindGroupLayout,
     /// one per history parity (the previous resolved frame differs).
     main_bg: Mutex<[wgpu::BindGroup; 2]>,
@@ -2932,6 +2937,7 @@ pub struct ShaderFeatures {
     pub bore_probe: bool,
     /// Use a stable sampling phase and consistent cascade transitions.
     pub stable_shadows: bool,
+    pub virtual_shadow_maps: bool,
     /// Keep the daytime highlight knee above middle grey in shade-dominated frames.
     pub daylight_highlights: bool,
     /// (`--shade-tone`) open shade at street-photo contrast in the photographic camera's display.
@@ -3128,6 +3134,7 @@ impl ShaderFeatures {
         cache_visibility: false,
         bore_probe: false,
         stable_shadows: false,
+        virtual_shadow_maps: false,
         daylight_highlights: false,
         shade_tone: false,
         tree_tone: false,
@@ -3270,6 +3277,7 @@ impl ShaderFeatures {
         cache_visibility: false,
         bore_probe: false,
         stable_shadows: false,
+        virtual_shadow_maps: false,
         daylight_highlights: false,
         shade_tone: false,
         tree_tone: false,
@@ -3472,6 +3480,7 @@ impl ShaderFeatures {
             cache_visibility: false,
             bore_probe: (18..=25).contains(&(probe_channel().round() as i32)),
             stable_shadows: false,
+            virtual_shadow_maps: o.virtual_shadow_maps,
             daylight_highlights: false,
             shade_tone: false,
             tree_tone: false,
@@ -4239,6 +4248,7 @@ fn sf_select_full(
         "CACHE_VISIBILITY" => f.cache_visibility && f.radiance_cache,
         "BORE_PROBE" => f.bore_probe,
         "STABLE_SHADOWS" => f.stable_shadows,
+        "VIRTUAL_SHADOW_MAPS" => f.virtual_shadow_maps,
         "DAYLIGHT_HIGHLIGHTS" => f.daylight_highlights,
         "SHADE_TONE" => f.shade_tone,
         "TREE_TONE" => f.tree_tone,
@@ -5827,7 +5837,12 @@ pub fn props_city_base_source() -> String {
         + &crate::garage_lights::consts_wgsl(); // (`--garage-lights`) the constants sky_light.wgsl's garage blocks read (the city's come with the rooms')
     // Street props (trees, signs, lamps) sit outdoors and `prop-cutout` stands at Apple's Metal
     // compiler limit: fold `GL_ENCLOSURE` out so `gl_enclosure_info` is dead-code-eliminated.
-    let props = props_city_source(sf_select_with(&raw, false, false));
+    // Adding the page lookup to prop-cutout interrupts AGXMetalG17X
+    // compilation. Only the prop receiver keeps CSM. Its current posed
+    // caster still writes the page used by the street and building shaders.
+    let mut features = shader_features();
+    if cfg!(target_os = "macos") { features.virtual_shadow_maps = false; }
+    let props = with_shader_features(features, || props_city_source(sf_select_with(&raw, false, false)));
     props.replacen("const GL_ENCLOSURE: bool = true;", "const GL_ENCLOSURE: bool = false;", 1)
 }
 
@@ -6607,10 +6622,11 @@ fn ao_texture_with(device: &wgpu::Device, format: wgpu::TextureFormat, size: (u3
         .create_view(&Default::default())
 }
 
-fn shadow_texture(device: &wgpu::Device, size: u32) -> (Vec<wgpu::TextureView>, wgpu::TextureView, u64) {
+fn shadow_texture(device: &wgpu::Device, size: u32, pages: bool) -> (Vec<wgpu::TextureView>, wgpu::TextureView, u64) {
+    let count = CASCADES as u32 + u32::from(pages);
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("sun-shadow-cascades"),
-        size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: CASCADES as u32 },
+        size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: count },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -6618,7 +6634,7 @@ fn shadow_texture(device: &wgpu::Device, size: u32) -> (Vec<wgpu::TextureView>, 
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
-    let layers = (0..CASCADES as u32)
+    let layers = (0..count)
         .map(|l| {
             tex.create_view(&wgpu::TextureViewDescriptor {
                 dimension: Some(wgpu::TextureViewDimension::D2),
@@ -6629,7 +6645,7 @@ fn shadow_texture(device: &wgpu::Device, size: u32) -> (Vec<wgpu::TextureView>, 
         })
         .collect();
     let array = tex.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
-    (layers, array, size as u64 * size as u64 * 2 * CASCADES as u64)
+    (layers, array, size as u64 * size as u64 * 2 * u64::from(count))
 }
 
 // The rig's second directional light represents open sky opposite the
@@ -6675,7 +6691,7 @@ impl LookGpu {
         let uni = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
         let look_buf = buffer("look", std::mem::size_of::<LookUniform>() as u64, uni);
         let cull_buf = buffer("shadow-cull", std::mem::size_of::<ShadowCullParams>() as u64, uni);
-        let view_buf = buffer("shadow-views", VIEW_STRIDE * CASCADES as u64, uni);
+        let view_buf = buffer("shadow-views", VIEW_STRIDE * (CASCADES as u64 + if shader_features().virtual_shadow_maps { crate::virtual_shadow::VIEW_COUNT } else { 0 }), uni);
         let n = init.object_count.max(1) as u64;
         let draws_bytes = n * CASCADES as u64 * crate::DRAW_ARGS_BYTES;
         let shadow_draws = buffer("shadow-draws", draws_bytes, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST); // COPY_DST: the count emulation and the bounded draws zero it
@@ -6691,7 +6707,7 @@ impl LookGpu {
             let opts = crate::counted::EntryOptions { min_window: REFRESH_SCHEDULE.len(), ..Default::default() };
             c.register_with("shadow", &shadow_counters, lists, opts)
         });
-        let (shadow_layers, shadow_array, shadow_bytes) = shadow_texture(device, options.shadow_map);
+        let (shadow_layers, shadow_array, shadow_bytes) = shadow_texture(device, options.shadow_map, false);
         let cmp_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("shadow-compare"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -7020,6 +7036,7 @@ impl LookGpu {
             shadow_ranges: Mutex::new(None),
             shadow_bounds: Mutex::new(None),
             shadow_layers,
+            virtual_maps: None,
             main_bgl,
             main_bg: Mutex::new(main_bg),
             shadow_array,
@@ -7599,10 +7616,15 @@ impl LookGpu {
     /// Re-allocate the shadow map at another size (quality setting).
     pub fn set_options(&mut self, device: &wgpu::Device, mut options: LookOptions) {
         options.sky.aaa_aerial = (options.aaa_buildings & AAA_AERIAL) != 0;
-        if options.shadow_map != self.options.shadow_map {
-            let (layers, array, bytes) = shadow_texture(device, options.shadow_map.max(256));
-            let old = self.options.shadow_map as u64 * self.options.shadow_map as u64 * 2 * CASCADES as u64;
-            self.bytes = self.bytes - old + bytes;
+        let pages = self.compiled.virtual_shadow_maps && crate::virtual_shadow::supported(&options);
+        if options.shadow_map != self.options.shadow_map || pages != self.virtual_maps.is_some() {
+            let side = options.shadow_map.max(256);
+            let (layers, array, bytes) = shadow_texture(device, side, pages);
+            let old = u64::from(self.shadow_array.texture().width()).pow(2) * 2 * self.shadow_layers.len() as u64;
+            self.bytes -= old + self.virtual_maps.as_ref().map_or(0, |m| m.buffer_bytes());
+            self.virtual_maps = pages.then(|| crate::virtual_shadow::Maps::new(device, side));
+            self.bytes += bytes + self.virtual_maps.as_ref().map_or(0, |m| m.buffer_bytes());
+            self.state.lock().unwrap().force_all = true;
             self.shadow_layers = layers;
             self.shadow_array = array;
             let _ = device;
@@ -8909,6 +8931,12 @@ impl LookGpu {
             u.lx[20][3] = 0.0;
             u.lx[21][3] = 0.0;
         }
+        // A missing page pass (including a cold frame) must see only cascades.
+        u.lx[LX_VSM..].fill([0.; 4]);
+        if let Some(maps) = &self.virtual_maps {
+            maps.update(cascades[0].view_proj, f.key_dir, cam.eye.to_array(), fwd.to_array(), copy_step,
+                self.options.shadow_slope_bias || self.options.z_stabilize);
+        }
         queue.write_buffer(&self.look_buf, 0, bytemuck::bytes_of(&u));
         // `--photo-finish`: the photo pass's frame (the camera's ISO from the scene's light, the noise's seed, the lens).
         if let (Some(p), true) = (&self.photo, self.options.photo_finish > 0) {
@@ -9139,7 +9167,6 @@ impl LookGpu {
             }
         }
         self.encode_shadow_cull(enc, active, ts);
-        let n = self.object_count;
         // Only the refreshed cascades get a pass; the others keep their maps.
         // With nothing to refresh, one empty pass still carries the timestamps.
         let list: Vec<usize> = (0..CASCADES).filter(|c| mask & (1 << c) != 0).collect();
@@ -9173,20 +9200,33 @@ impl LookGpu {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(if self.options.shadow_slope_bias || self.options.z_stabilize { &self.depth_pipeline_sloped } else { &self.depth_pipeline });
-            pass.set_bind_group(0, &self.depth_bg, &[(c as u64 * VIEW_STRIDE) as u32]);
-            pass.set_vertex_buffer(0, vertex.slice(..));
-            pass.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);
-            let offset = c as u64 * n as u64 * crate::DRAW_ARGS_BYTES;
-            if self.compact {
-                crate::draw_compacted(&mut pass, bounds.map(|b| b[c]), self.shadow_lists.as_ref(), c, &self.shadow_draws, offset, &self.shadow_counters, c as u64 * 4, n);
-            } else if let Some(r) = self.shadow_ranges.lock().unwrap().as_ref() {
-                // the blocks of slots the cascade's cull can fill, in slot order
-                crate::draw_ranges::draw(&mut pass, &self.shadow_draws, offset, &r[c]);
-            } else {
-                pass.multi_draw_indexed_indirect(&self.shadow_draws, offset, n);
-            }
+            self.draw_casters(&mut pass, c, vertex, index, bounds);
             casters(&mut pass, c);
+        }
+    }
+
+    pub(crate) fn sun_commands(&self) -> &wgpu::Buffer {
+        &self.shadow_draws
+    }
+
+    pub(crate) fn bind_casters(&self, pass: &mut wgpu::RenderPass<'_>, view: usize, vertex: &wgpu::Buffer, index: &wgpu::Buffer) {
+        pass.set_pipeline(if self.options.shadow_slope_bias || self.options.z_stabilize { &self.depth_pipeline_sloped } else { &self.depth_pipeline });
+        pass.set_bind_group(0, &self.depth_bg, &[(view as u64 * VIEW_STRIDE) as u32]);
+        pass.set_vertex_buffer(0, vertex.slice(..));
+        pass.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);
+    }
+
+    fn draw_casters(&self, pass: &mut wgpu::RenderPass<'_>, c: usize, vertex: &wgpu::Buffer, index: &wgpu::Buffer, bounds: Option<[u32; 3]>) {
+        let n = self.object_count;
+        self.bind_casters(pass, c, vertex, index);
+        let offset = c as u64 * n as u64 * crate::DRAW_ARGS_BYTES;
+        if self.compact {
+            crate::draw_compacted(pass, bounds.map(|b| b[c]), self.shadow_lists.as_ref(), c, &self.shadow_draws, offset, &self.shadow_counters, c as u64 * 4, n);
+        } else if let Some(r) = self.shadow_ranges.lock().unwrap().as_ref() {
+            // the blocks of slots the cascade's cull can fill, in slot order
+            crate::draw_ranges::draw(pass, &self.shadow_draws, offset, &r[c]);
+        } else {
+            pass.multi_draw_indexed_indirect(&self.shadow_draws, offset, n);
         }
     }
 

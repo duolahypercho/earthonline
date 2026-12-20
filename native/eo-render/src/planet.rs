@@ -246,6 +246,7 @@ impl Renderer {
         } else if scene.is_none() {
             return;
         }
+        if let Some(maps) = &self.look.virtual_maps { maps.cut(); }
         self.look.sky.invalidate_region();
         self.invalidate_lumen_region();
         let Some(scene) = scene else {

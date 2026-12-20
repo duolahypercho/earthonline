@@ -1307,6 +1307,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         let lq = eo_render::lighting::QUERIES_PER_FRAME;
         let lighting_qsets: Vec<wgpu::QuerySet> = if ctx.timestamps
             && (args.look.lighting.any()
+                || args.look.virtual_shadow_maps
                 || args.look.rt_shadows
                 || args.look.sky.dof
                 || args.look.sky.motion_blur
@@ -2242,6 +2243,9 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         report["water"]["underwater_habitats"] = args.underwater_habitats.into();
         report["water"]["dive_exposure"] = args.look.dive_exposure.into();
         report["view_detail"] = vd_json; // outside the json! above: its recursion limit
+        if args.look.virtual_shadow_maps {
+            report["virtual_shadow_maps"] = renderer.virtual_shadow_stats();
+        }
         report["lighting_passes_ms"] = serde_json::Value::Object(lighting_passes); // on: whether this path timed them
         if let Some(r) = renderer.rt_gi() {
             // (`--rt-gi`) what was traced on this path so far (cumulative over the run's paths).
@@ -2526,6 +2530,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
             "shadows": renderer.look.options.shadows,
             "shadow_slope_bias": renderer.look.options.shadow_slope_bias,
             "stable_car_shadows": renderer.look.options.stable_car_shadows,
+            "virtual_shadow_maps": renderer.look.options.virtual_shadow_maps,
             "z_stabilize": renderer.look.options.z_stabilize,
             "rail_lighting": renderer.look.options.rail_lighting,
             "rail_finish": renderer.look.options.rail_lighting && renderer.look.options.rail_finish,

@@ -775,6 +775,63 @@ fn lk_soft_resolves(c: i32, vd: f32) -> bool {
 // (props_draw.wgsl `pr_far_sun`); 1 everywhere else, as before.
 var<private> lk_far_vertex: f32 = 1.0;
 // sf:end
+// sf:VIRTUAL_SHADOW_MAPS+
+// The near cascade's volume supplies every page draw. A miss, a cut or
+// insufficient caster coverage leaves the existing cascade authoritative.
+fn lk_virtual_page(world: vec3f, ng: vec3f, soft: bool, level: u32) -> f32 {
+    let layout_v = look.lx[59];
+    let span = layout_v[2u + level];
+    let interior = layout_v.x - 8.;
+    let texel = span / interior;
+    let b = look.cascade_bias[0];
+    if (texel >= b.z) { return -1.; }
+    let grazing = 1. - lk_smooth(0.02, 0.42, dot(ng, look.key_dir.xyz));
+    let scale = texel / b.z;
+    let p = world + ng * (b.x * scale + texel * 1.65 * grazing);
+    let clip = look.cascade_vp[0] * vec4f(p, 1.);
+    let dims = f32(textureDimensions(lk_shadow_map).x);
+    if (any(abs(clip.xy) > vec2f(1. - 8. / dims)) || clip.z <= 0. || clip.z >= 1.) {
+        return -1.;
+    }
+    let grid = vec2f(dot(p, look.lx[60].xyz), dot(p, look.lx[61].xyz)) / span;
+    let cell = floor(grid) - select(look.lx[62].xy, look.lx[62].zw, level != 0u);
+    if (any(cell < vec2f(0.)) || any(cell >= vec2f(8.))) { return -1.; }
+    let i = level * 64u + u32(cell.y) * 8u + u32(cell.x);
+    let word = u32(look.lx[63u + i / 16u][i / 4u % 4u]);
+    let address = (word >> ((i % 4u) * 4u)) & 15u;
+    if (address == 0u) { return -1.; }
+
+    let slot = address - 1u;
+    if ((bitcast<u32>(layout_v.y) & (1u << slot)) != 0u) { return -1.; }
+    let tile = vec2f(f32(slot % 4u), f32(slot / 4u)) * layout_v.x;
+    let xy = fract(grid);
+    let at = tile + vec2f(4.) + vec2f(xy.x, 1. - xy.y) * interior;
+    let posed = vec2f(0., 2. * layout_v.x);
+    let z = clip.z + b.y * scale * (1. + 1.8 * grazing) - select(0., 1.5 / 65535., SF_Z_STABILIZE);
+    // Nearest blocker over the two depth sets. The solar half angle is
+    // shared with the ordinary penumbra. Longer edges use its wider search.
+    var radius = 0.5 + 0.35 * grazing;
+    if (soft && b.w > 0.) {
+        let d = min(textureLoad(lk_shadow_map, vec2i(at), 3, 0),
+                    textureLoad(lk_shadow_map, vec2i(at + posed), 3, 0));
+        let spread = max(z - d, 0.) * b.w * 0.004655 / texel;
+        if (spread > 3.) { return -1.; }
+        radius = max(radius, spread * 0.75);
+    }
+    // The four-pixel guard contains the complete comparison footprint.
+    var sum = 0.;
+    for (var tap = 0u; tap < 4u; tap++) {
+        let offset = vec2f(select(-radius, radius, (tap & 1u) != 0u),
+                           select(-radius, radius, (tap & 2u) != 0u));
+        let uv = (at + offset) / dims;
+        let fixed = textureSampleCompareLevel(lk_shadow_map, lk_shadow_cmp, uv, 3, z);
+        let moving = textureSampleCompareLevel(lk_shadow_map, lk_shadow_cmp, uv + posed / dims, 3, z);
+        sum += min(fixed, moving);
+    }
+    return 0.25 * sum;
+}
+// sf:end
+
 fn lk_shadow_ex(world: vec3<f32>, ng: vec3<f32>, soft: bool) -> f32 {
     var vd = dot(world - look.cam_pos.xyz, look.cam_fwd.xyz);
     let probe = frame.copy_step.z > 0.5;
@@ -830,6 +887,21 @@ fn lk_shadow_ex(world: vec3<f32>, ng: vec3<f32>, soft: bool) -> f32 {
             }
         }
     }
+// sf:VIRTUAL_SHADOW_MAPS+
+    if (!probe && c == 0 && look.lx[59].x > 0.) {
+        let distance_m = distance(world, look.cam_pos.xyz);
+        if (distance_m < 18. && vd >= 0.) {
+            var fine = -1.;
+            var coarse = -1.;
+            if (distance_m < 9.) { fine = lk_virtual_page(world, ng, soft, 0u); }
+            if (distance_m >= 7.) { coarse = lk_virtual_page(world, ng, soft, 1u); }
+            let a = select(vis, fine, fine >= 0.);
+            let b = select(vis, coarse, coarse >= 0.);
+            let pages = mix(a, b, lk_smooth(7., 9., distance_m));
+            vis = mix(pages, vis, lk_smooth(16., 18., distance_m));
+        }
+    }
+// sf:end
     let fade = lk_smooth(split.w, split.z, vd);
     if (far && fade > 0.0) {
         return mix(1.0, mix(vis, lk_far_shadow(world, ng), fade), look.key_dir.w);

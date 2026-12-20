@@ -14,7 +14,7 @@
 use std::sync::Mutex;
 
 /// Timestamps the lighting hooks write per frame: begin/end pairs.
-pub const QUERIES_PER_FRAME: u32 = 46;
+pub const QUERIES_PER_FRAME: u32 = 52;
 /// The far sun shadow map (`far_shadow`).
 pub const Q_FAR_SHADOW: u32 = 0;
 /// The ambient volume's uploads (`ambient`).
@@ -64,8 +64,11 @@ pub const Q_METALFX: u32 = 40;
 pub const Q_LIGHT_FIELD: u32 = 42;
 /// The posed people and animals for the traced scene (`rt_match`, `--rt-scene-match`).
 pub const Q_RT_SKIN: u32 = 44;
+pub const Q_VSM_DEPTH: u32 = 46;
+pub const Q_VSM_REQUESTS: u32 = 48;
+pub const Q_VSM_CULL: u32 = 50;
 /// Every pass and its slot, in slot order (the bench's `lighting_passes_ms` names).
-pub const PASSES: [(&str, u32); 23] = [
+pub const PASSES: [(&str, u32); 26] = [
     ("far_shadow", Q_FAR_SHADOW),
     ("ambient_upload", Q_AMBIENT_UPLOAD),
     ("probe_grid", Q_PROBE_GRID),
@@ -89,6 +92,9 @@ pub const PASSES: [(&str, u32); 23] = [
     ("metalfx", Q_METALFX),
     ("light_field", Q_LIGHT_FIELD),
     ("rt_skin", Q_RT_SKIN),
+    ("vsm_depth", Q_VSM_DEPTH),
+    ("vsm_requests", Q_VSM_REQUESTS),
+    ("vsm_cull", Q_VSM_CULL),
 ];
 
 /// Optional live timer range after the standard slots. The ordinary
@@ -305,6 +311,21 @@ mod tests {
                 };
                 assert!(ok, "{label}: group 1 binding {} is {inner:?} in {:?}, the layout says {:?}", e.binding, g.space, e.ty);
             }
+        }
+    }
+
+    #[test]
+    fn virtual_shadow_maps_validate_with_the_shared_receivers() {
+        for enabled in [false, true] {
+            let options = look::LookOptions { virtual_shadow_maps: enabled, ..Default::default() };
+            let features = look::ShaderFeatures::of(&options, false, false, false);
+            assert_eq!(features.virtual_shadow_maps, enabled);
+            look::with_shader_features(features, || {
+                for (name, source) in group1_shaders() {
+                    parse(name, &source);
+                }
+                parse("props", &crate::props::prop_draw_source());
+            });
         }
     }
 

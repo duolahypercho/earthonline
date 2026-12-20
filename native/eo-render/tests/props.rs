@@ -881,3 +881,49 @@ fn plant_cast_rule_census() {
     assert!(unreached.is_empty(), "leaf or meadow models that cast nothing and are no plant: {unreached:?}");
     assert!(ruled >= 20 && over >= 15 && emergent == 2, "{ruled} ruled, {over} over h0, {emergent} emergent");
 }
+
+/// Look down at the ground from below the canopy on the shadow side.
+/// Moving leaf pixels in the camera must not be mistaken for moving shade.
+#[test]
+fn virtual_shadow_maps_follow_the_current_tree_wind_phase() {
+    use eo_render::look::{LookOptions, ShaderFeatures, with_shader_features};
+    let ctx = ctx();
+    let opts = LookOptions { virtual_shadow_maps: true, ao: false, ..Default::default() };
+    with_shader_features(ShaderFeatures::of(&opts, false, false, false), || {
+        let (mut r, lib) = setup2(&ctx);
+        // Preserve setup2's fixed sky. A moving subpixel jitter would
+        // change the sample positions even at identical wind phases.
+        r.look.set_options(&ctx.device, LookOptions { sky: r.look.options.sky, ..opts });
+        r.look.set_time_of_day(15.);
+        let [x, y, z] = r.look.frame().key_dir.map(|v| v as f32);
+        let away = -Vec3::new(x, 0., z).normalize();
+        let props = r.props.get().unwrap();
+        let tree = lib.models[lib2::TREE_BASE as usize];
+        let scale = 3.5 / tree.center[1];
+        let instance = inst_id(lib2::TREE_BASE, Vec3::ZERO, [scale; 3], 0);
+        r.write(&ctx.queue, Target::PropInstances, 0, bytemuck::bytes_of(&instance));
+        props.set_high_water(1);
+        props.set_features(eo_render::props::F_WIND);
+        let reach = 4.5 * x.hypot(z) / y;
+        let cam = Camera::new(away * (reach + 1.) + Vec3::Y * 2., (-away.x).atan2(away.z), -1.11, W as f32 / H as f32);
+        let draw = |time| {
+            props.set_time(time);
+            frame(&ctx, &r, &cam, 1)
+        };
+        draw(1.);
+        let a = draw(1.);
+        let b = draw(5.);
+        let repeat = draw(1.);
+        let st = r.virtual_shadow_stats();
+        assert_eq!(st["active"], true, "{st}");
+        assert_eq!(st["posed_redraws"], st["mapped"], "{st}");
+        assert_eq!(st["static_redraws"], 0, "{st}");
+        assert!(a == repeat, "wind phase did not restore the same canopy shadow");
+        let changed = a.chunks_exact(3).zip(b.chunks_exact(3))
+            .filter(|(a,b)| (a[1] - b[1]).abs() > 0.01).count();
+        eprintln!("{changed} wind-responsive ground pixels, pages {st}");
+        assert!(changed > 8, "only {changed} ground pixels followed the wind");
+        props.set_features(0);
+        assert!(draw(1.) == draw(5.), "time changed the receiver with wind disabled");
+    });
+}

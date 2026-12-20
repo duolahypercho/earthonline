@@ -3656,14 +3656,14 @@ impl PeopleHeroGpu {
 
     /// Stage 1b (inside cascade 0 `agents-casters` pass): cast exact live morphed+skinned
     /// hero shadows so shadows on sidewalks and faces match the live pose & slope foot-IK 1:1.
-    pub fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>, shadow_view_bg: &wgpu::BindGroup, sloped: bool) {
+    pub fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>, shadow_view_bg: &wgpu::BindGroup, sloped: bool, view: usize) {
         let draws = self.active_draws.lock().unwrap();
         if draws.is_empty() {
             return;
         }
         let ibuf = self.hero_ibuf.lock().unwrap();
         pass.set_pipeline(if sloped { &self.pipes.shadow_pipe_sloped } else { &self.pipes.shadow_pipe });
-        pass.set_bind_group(0, shadow_view_bg, &[0]);
+        pass.set_bind_group(0, shadow_view_bg, &[(view * 256) as u32]);
         pass.set_vertex_buffer(0, self.skinned_vb.slice(..));
         pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
         // Cast solid live-posed head/body shadows (`skin_count` only).

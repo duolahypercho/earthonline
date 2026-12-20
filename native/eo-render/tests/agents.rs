@@ -923,3 +923,51 @@ fn a_creature_is_skinned_from_its_own_clips_and_culled_in_its_own_tiers() {
     // steer 0: the standing slot's Idle at phase 0 (the bind), whatever the walk's phase.
     assert!(diff(&standing, &start) <= noise + diff(&turned, &start) / 4, "steer 0 plays the standing clip: {} vs {} (noise {noise})", diff(&standing, &start), diff(&turned, &start));
 }
+
+#[test]
+fn virtual_shadow_maps_move_the_vehicle_shadow_on_the_upload_frame() {
+    use eo_render::look::{LookOptions, ShaderFeatures, with_shader_features};
+    let ctx = ctx();
+    let lib = library();
+    let opts = LookOptions { virtual_shadow_maps: true, ao: false, ..Default::default() };
+    with_shader_features(ShaderFeatures::of(&opts, false, false, false), || {
+        let mut r = renderer(&ctx, &lib);
+        r.look.set_options(&ctx.device, LookOptions { virtual_shadow_maps: true, ao: false, ..r.look.options });
+        r.look.set_time_of_day(12.);
+        let agents = r.agents.get().unwrap();
+        let [x, _, z] = r.look.frame().key_dir;
+        let away = -Vec3::new(x as f32, 0., z as f32).normalize();
+        // Keep the old receiver visible past the bus at its SECOND pose.
+        // The ray to the old point crosses the near edge of that body at
+        // more than 5 m, above the 3 m roof.
+        let cam = Camera::new(away * 3.5 + Vec3::Y * 12., (-away.x).atan2(away.z), -1.46, W as f32 / H as f32);
+        let draw = || render(&ctx, &r, &cam, 1);
+        let at = |image: &[f32], center: f32| {
+            // The same sunward cross section as a_car_casts_a_sun_shadow_and_people_draw.
+            let (x, y) = project(&cam, away * (center + 2.4));
+            assert!(x < W && y < H);
+            image[(y * W + x) as usize]
+        };
+        draw();
+        let empty = draw();
+        let upload = |center| agents.upload(&ctx.queue, &[car(&lib, "cityBus", away * center,
+            away.x.atan2(away.z) + std::f32::consts::FRAC_PI_2)]);
+        upload(-2.7);
+        let first = draw();
+        upload(2.7);
+        let moved = draw();
+        let stats = r.virtual_shadow_stats();
+        assert_eq!(stats["active"], true, "{stats}");
+        assert_eq!(stats["posed_redraws"], stats["mapped"]);
+        for center in [-2.7, 2.7] {
+            eprintln!("ground {center} empty/first/moved {} {} {}", at(&empty, center), at(&first, center), at(&moved, center));
+        }
+        assert!(at(&first, -2.7) < 0.6 * at(&empty, -2.7));
+        assert!(at(&moved, 2.7) < 0.6 * at(&empty, 2.7));
+        assert!((at(&moved, -2.7) - at(&empty, -2.7)).abs() < 0.05 * at(&empty, -2.7),
+            "the old vehicle shadow survived a pose upload");
+        agents.set_enabled(false);
+        let gone = draw();
+        assert!((at(&gone, 2.7) - at(&empty, 2.7)).abs() < 0.05 * at(&empty, 2.7));
+    });
+}

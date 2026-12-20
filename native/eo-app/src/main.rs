@@ -1099,6 +1099,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-blender-camera" => a.look.blender_camera = false,
             "--no-shadows" => a.look.shadows = false,
             "--stable-car-shadows" | "--no-stable-car-shadows" => a.look.stable_car_shadows = s == "--stable-car-shadows",
+            "--virtual-shadow-maps" | "--no-virtual-shadow-maps" => a.look.virtual_shadow_maps = s == "--virtual-shadow-maps",
             "--wheel-finish" | "--no-wheel-finish" => a.look.wheel_finish = s == "--wheel-finish",
             "--rotor-pbr" | "--no-rotor-pbr" => a.look.rotor_pbr = s == "--rotor-pbr",
             "--caliper-pbr" | "--no-caliper-pbr" => a.look.caliper_pbr = s == "--caliper-pbr",
@@ -2155,7 +2156,7 @@ Display, world, capture, streaming & hardware:\n\
   --cc0-4k --no-cc0-4k --cc0-res 2048|4096 --rough-mips --no-rough-mips --no-cc0\n\
   --no-rt-near-streets --no-street-asphalt-4k --no-street-sharp --no-street-bank-pbr --no-street-near-zone --no-smooth-carriageway\n\
   --ground-scale F --height-scale F --people-scale F --vehicle-scale F --low-camera|--default-camera\n\
-  --no-models --no-kit --no-streets --no-props --no-agents --no-landmarks --no-water --no-farshore --no-sky --no-shadows --stable-car-shadows|--no-stable-car-shadows --no-audio --audio-null\n\
+  --no-models --no-kit --no-streets --no-props --no-agents --no-landmarks --no-water --no-farshore --no-sky --no-shadows --stable-car-shadows|--no-stable-car-shadows --virtual-shadow-maps|--no-virtual-shadow-maps --no-audio --audio-null\n\
   --no-occlusion --occlusion-check --no-view-detail --no-upload-ring --no-submit-pacing --no-thread-priority --no-indirect-count --no-count-emulation --bounded-draws|--no-bounded-draws\n\
   --play --test-character ID [--test-clip NAME] [--car-door-animation] [--no-test-character]"
                 );
@@ -5874,6 +5875,15 @@ mod tests {
         assert!(args(&["--bounded-draws"]).bounded_draws);
         assert!(!args(&["--no-bounded-draws", "--bounded-draws"]).bounded_draws);
         assert!(!args(&["--bounded-draws", "--no-bounded-draws"]).bounded_draws);
+    }
+
+    #[test]
+    fn virtual_shadow_maps_are_explicit_even_in_the_play_look() {
+        let args = |line: &[&str]| super::parse_args_from(&line.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
+        assert!(!args(&[]).look.virtual_shadow_maps);
+        assert!(!args(&["--play-look"]).look.virtual_shadow_maps);
+        assert!(args(&["--play-look", "--virtual-shadow-maps"]).look.virtual_shadow_maps);
+        assert!(!args(&["--virtual-shadow-maps", "--no-virtual-shadow-maps"]).look.virtual_shadow_maps);
     }
 
     #[test]
