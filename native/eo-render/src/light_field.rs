@@ -36,6 +36,14 @@ fn feed_share() -> f32 {
     std::env::var("EO_LIGHT_FIELD_FEED").ok().and_then(|s| s.parse::<f32>().ok()).map_or(1.0, |v| v.clamp(0.0, 1.0))
 }
 
+// Match the AO pass: half-rate receiver pixels, reconstructed in the
+// current full-rate viewport. Textures keep their allocation across DRS changes.
+fn feed_extent(alloc: (u32, u32), active: Option<(u32, u32)>) -> [u32; 4] {
+    let (w, h) = active.unwrap_or(alloc);
+    let (w, h) = (w.clamp(1, alloc.0), h.clamp(1, alloc.1));
+    [(w / 2).max(1), (h / 2).max(1), w, h]
+}
+
 /// Full shader source (ray-query extension + look common + rt_scene + the cache's sampler at
 /// group 2 + light_field).
 pub fn shader_source() -> String {
@@ -117,6 +125,11 @@ impl LightField {
     /// right after it, before `--rt-contact`'s fold). Does nothing when the target or the
     /// scene is not there.
     pub fn encode(&self, enc: &mut wgpu::CommandEncoder, scene: &RtScene, rc_bg: &wgpu::BindGroup, look: &crate::look::LookGpu, depth: &wgpu::TextureView, lts: crate::lighting::Ts<'_>) {
+        let active = look.drs_active().then(|| look.drs_active_size());
+        self.encode_active(enc, scene, rc_bg, look, depth, active, lts);
+    }
+
+    pub(crate) fn encode_active(&self, enc: &mut wgpu::CommandEncoder, scene: &RtScene, rc_bg: &wgpu::BindGroup, look: &crate::look::LookGpu, depth: &wgpu::TextureView, active: Option<(u32, u32)>, lts: crate::lighting::Ts<'_>) {
         let mut guard = self.state.lock().unwrap();
         let st: &mut State = &mut guard;
         let dt = depth.texture();
@@ -165,16 +178,16 @@ impl LightField {
             });
             st.frame_bg = Some((key, bg));
         }
-        let u = LfFeed { cam: [eye.x, eye.y, eye.z, 0.0], params: [self.share, 0.0, 0.0, 0.0], size: [size.0, size.1, dt.width(), dt.height()] };
+        let u = LfFeed { cam: [eye.x, eye.y, eye.z, 0.0], params: [self.share, 0.0, 0.0, 0.0], size: feed_extent((dt.width(), dt.height()), active) };
         self.queue.write_buffer(&self.uni_buf, 0, bytemuck::bytes_of(&u));
-        enc.copy_texture_to_texture(at.as_image_copy(), src.texture().as_image_copy(), wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 });
+        enc.copy_texture_to_texture(at.as_image_copy(), src.texture().as_image_copy(), wgpu::Extent3d { width: u.size[0], height: u.size[1], depth_or_array_layers: 1 });
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("light-field-feed"), timestamp_writes: crate::lighting::compute_writes(lts, crate::lighting::Q_LIGHT_FIELD) });
             pass.set_pipeline(&self.feed);
             pass.set_bind_group(0, scene.bind_group(), &[]);
             pass.set_bind_group(1, &st.frame_bg.as_ref().unwrap().1, &[]);
             pass.set_bind_group(2, rc_bg, &[]);
-            pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
+            pass.dispatch_workgroups(u.size[0].div_ceil(8), u.size[1].div_ceil(8), 1);
         }
         st.frames += 1;
     }
@@ -196,6 +209,20 @@ mod tests {
     /// The light field's features: what eo-app models.rs turns on with `--light-field`.
     fn on(dynamic_lighting: bool, rt_refine: bool) -> ShaderFeatures {
         ShaderFeatures { rt_shadows: true, rt_gi: true, radiance_cache: true, light_field: true, dynamic_lighting, rt_refine, ..ShaderFeatures::NONE }
+    }
+
+    #[test]
+    fn light_field_matches_active_ao_and_depth_across_scale_changes() {
+        let alloc = (1920, 1080);
+        for (active, size) in [
+            (Some((1440, 810)), [720, 405, 1440, 810]),
+            (Some((960, 540)), [480, 270, 960, 540]),
+            (None, [960, 540, 1920, 1080]),
+            (Some((2000, 1001)), [960, 500, 1920, 1001]),
+        ] {
+            assert_eq!(feed_extent(alloc, active), size);
+        }
+        assert_eq!(feed_extent((1, 1), None), [1; 4]);
     }
 
     #[test]

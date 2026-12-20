@@ -5812,7 +5812,7 @@ impl Renderer {
         if let Some(m) = samples { m.capture(enc, "scene", &hdr); }
         self.look.encode_ao(enc, active_depth, &hdr, ts); // surfaces
         if let (Some(f), Some(rc), Some((scene, _, _))) = (&self.light_field, &self.radiance_cache, &rt) {
-            f.encode(enc, scene, rc.sample_bind_group(), &self.look, active_depth, lts); // (`--light-field`) the cache into the occlusion target
+            f.encode_active(enc, scene, rc.sample_bind_group(), &self.look, active_depth, drs_active_size, lts); // (`--light-field`) the cache into the occlusion target
         } else {
             lighting::empty_span(enc, lts, lighting::Q_LIGHT_FIELD, "light-field-feed (off)");
         }
