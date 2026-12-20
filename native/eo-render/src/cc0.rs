@@ -2043,6 +2043,11 @@ impl Cc0Gpu {
         }
     }
 
+    pub(crate) fn cold_pin_reserve(&self, budget: u64) -> u64 {
+        if self.is_on() || !crate::pbr_pipeline::vt_city() { return 0; }
+        self.res.get().and_then(|r| r.vt.as_ref()).map_or(0, |vt| vt.cold_reserve(budget))
+    }
+
     pub fn virtual_ready(&self) -> bool {
         self.res.get().and_then(|r| r.vt.as_ref()).is_none_or(vt::Gpu::ready)
     }

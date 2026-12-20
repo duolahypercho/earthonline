@@ -555,6 +555,17 @@ impl Gpu {
         }
     }
 
+    /// Cost of admitting cold pages, including the table publication. A
+    /// share larger than half the pump means the two queues need turns.
+    pub(crate) fn cold_reserve(&self, budget: u64) -> u64 {
+        let s = self.stream.lock().unwrap();
+        let one = s.cache.layout.table() + vt::PAGE_BYTES as u64;
+        if s.tail.is_empty() || budget < one {
+            return 0;
+        }
+        (budget / 2).clamp(one, MAX_UPLOAD)
+    }
+
     pub fn ready(&self) -> bool {
         let s = self.stream.lock().unwrap();
         s.reader.is_some() && s.tail.is_empty()

@@ -9,6 +9,16 @@ use wgpu::BufferUsages as U;
 /// replaces the placeholder. Keep this opt-in like the BC comparison.
 #[test]
 fn virtual_texture_gpu_attach_city_and_queue() -> anyhow::Result<()> {
+    run_attachment(crate::pbr_pipeline::BIT_VIRTUAL_TEXTURES)
+}
+
+#[test]
+fn virtual_texture_gpu_city_pins_under_bulk_pressure() -> anyhow::Result<()> {
+    use crate::pbr_pipeline as p;
+    run_attachment(p::BIT_VIRTUAL_TEXTURES | p::BIT_VT_CITY)
+}
+
+fn run_attachment(mask: u32) -> anyhow::Result<()> {
     use crate::{
         Renderer, RendererInit,
         authored::GpuMaterial,
@@ -21,7 +31,7 @@ fn virtual_texture_gpu_attach_city_and_queue() -> anyhow::Result<()> {
     let root = ac::root().ok_or_else(|| anyhow::anyhow!("missing CC0 pack"))?;
     let options = GpuOptions::default();
     let ctx = GpuContext::new(GpuContext::create_instance(&options), None, options)?;
-    crate::pbr_pipeline::with_mask(crate::pbr_pipeline::BIT_VIRTUAL_TEXTURES, || {
+    crate::pbr_pipeline::with_mask(mask, || {
         assert!(enabled());
         let r = Renderer::from_init(
             &ctx,
@@ -42,7 +52,7 @@ fn virtual_texture_gpu_attach_city_and_queue() -> anyhow::Result<()> {
                 )],
                 materials: &[GpuMaterial::vertex_colour()],
                 extra_vertices: 0,
-                extra_indices: 0,
+                extra_indices: if crate::pbr_pipeline::vt_city() { BULK_WORDS } else { 0 },
                 groups: &[],
                 hlod_enter_m: 0.,
                 hlod_exit_m: 0.,
@@ -59,6 +69,19 @@ fn virtual_texture_gpu_attach_city_and_queue() -> anyhow::Result<()> {
         assert!(r.attach_cc0(&ctx) > 0);
         assert!(!r.cc0.virtual_ready());
         assert_eq!(r.cc0.run_bits(), 0);
+        if crate::pbr_pipeline::vt_city() {
+            assert_eq!(layout().sets(), CITY.len());
+            for (case, ring) in [false, true].into_iter().enumerate() {
+                // First four verified packs arrive while other scans are
+                // still loading. Each path gets two fresh tails.
+                for i in case * 2..case * 2 + 2 {
+                    let def = ac::MATERIAL_SETS.iter().find(|s| s.id == CITY[i]).unwrap();
+                    r.cc0.install_virtual(i, vt::load_city_scan(&root, def, Some(&cache), false)?);
+                }
+                exercise_city_queue(&r, &ctx, ring)?;
+            }
+            return Ok(());
+        }
         for (i, name) in PILOT.iter().enumerate() {
             let def = ac::MATERIAL_SETS.iter().find(|s| s.id == *name).unwrap();
             r.cc0
@@ -87,6 +110,70 @@ fn virtual_texture_gpu_attach_city_and_queue() -> anyhow::Result<()> {
         ctx.device.poll(wgpu::PollType::wait_indefinitely())?;
         Ok(())
     })
+}
+
+const BULK_WORDS: u32 = 1 << 19;
+
+fn exercise_city_queue(r: &crate::Renderer, ctx: &GpuContext, ring: bool) -> anyhow::Result<()> {
+    use crate::upload::{Data, Job, Target, UploadQueue, Write};
+    let one = CITY_LAYOUT.table() + vt::PAGE_BYTES as u64;
+    assert_eq!(r.cc0.cold_pin_reserve(one - 1), 0);
+    let mut uploads = UploadQueue::new(2 * one).with_ring(ring);
+    // An indivisible finish exceeds the half share by one word. It
+    // must not underflow the direct pump or delay pins a third turn.
+    let finish_bytes = one + 4;
+    let finish = Write {
+        target: Target::Index,
+        offset: 3 * 4,
+        data: Data::Words(vec![0; (finish_bytes / 4) as usize]),
+    };
+    uploads.push(Job::new(41, vec![], vec![finish]));
+    let bulk = Write {
+        target: Target::Index,
+        offset: 3 * 4,
+        data: Data::Words(vec![0; BULK_WORDS as usize]),
+    };
+    uploads.push(Job::new(42, vec![bulk], vec![]));
+    let cache = |key: &str| r.cc0.virtual_report()["cache"][key].as_u64().unwrap();
+    let start = cache("upload_bytes");
+    let pins = cache("pinned_pages");
+    let (stats, done) = uploads.pump(r, &ctx.queue);
+    assert_eq!(done, [41]);
+    assert_eq!(stats.bytes, finish_bytes);
+    ctx.queue.submit([]);
+    let (stats, done) = uploads.pump(r, &ctx.queue);
+    assert!(stats.bytes <= uploads.budget && done.is_empty());
+    assert!(cache("pinned_pages") > pins);
+    ctx.queue.submit([]);
+    for budget in [one, 262_144, 2 * one - 1, 2 * one] {
+        uploads.budget = budget;
+        let pins = cache("pinned_pages");
+        let before = cache("upload_bytes");
+        let total = uploads.total_bytes;
+        for _ in 0..2 {
+            let (stats, done) = uploads.pump(r, &ctx.queue);
+            assert!(stats.bytes <= budget && done.is_empty());
+            ctx.queue.submit([]);
+        }
+        assert!(uploads.pending_tag(42));
+        assert!(cache("pinned_pages") > pins, "pin starved at {budget}, ring={ring}");
+        assert!(uploads.total_bytes - total > cache("upload_bytes") - before,
+            "bulk starved at {budget}, ring={ring}");
+    }
+    let deadline = Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let (stats, done) = uploads.pump(r, &ctx.queue);
+        assert!(stats.bytes <= uploads.budget);
+        ctx.queue.submit([]);
+        ctx.device.poll(wgpu::PollType::wait_indefinitely())?;
+        if !done.is_empty() {
+            assert_eq!(done, [42]);
+            break;
+        }
+        assert!(Instant::now() < deadline, "bulk did not retire, ring={ring}");
+    }
+    assert_eq!(uploads.total_bytes, finish_bytes + BULK_WORDS as u64 * 4 + cache("upload_bytes") - start);
+    Ok(())
 }
 
 #[test]
@@ -173,6 +260,11 @@ fn virtual_texture_gpu_bc_edges_fallback_eviction_and_reentry() -> anyhow::Resul
         }
     }
     assert_eq!(state.pump(q, &textures, 4096), (0, 0));
+    assert_eq!(state.cold_reserve(4096), 0);
+    let reserve = state.cold_reserve(MAX_UPLOAD);
+    assert!(reserve > 0 && reserve <= MAX_UPLOAD / 2);
+    let (bytes, _) = state.pump(q, &textures, reserve);
+    assert!(bytes > 0 && bytes <= reserve);
     for _ in 0..LOCKED {
         if state.ready() {
             break;
@@ -180,6 +272,7 @@ fn virtual_texture_gpu_bc_edges_fallback_eviction_and_reentry() -> anyhow::Resul
         assert!(state.pump(q, &textures, MAX_UPLOAD).0 <= MAX_UPLOAD);
     }
     assert!(state.ready());
+    assert_eq!(state.cold_reserve(MAX_UPLOAD), 0);
     let common = include_str!("../cc0.wgsl");
     let tap = common
         .split_once("struct Cc0Tap")

@@ -133,6 +133,8 @@ pub struct UploadQueue {
     pub ring: bool,
     stager: Option<Stager>,
     next_id: u64,
+    /// A bulk pump left too little space for a pending city tail page.
+    pin_due: bool,
 }
 
 /// largest single buffer write (so the time budget can stop between pieces).
@@ -142,7 +144,7 @@ pub const DEFAULT_TIME_BUDGET: std::time::Duration = std::time::Duration::from_m
 
 impl UploadQueue {
     pub fn new(budget: u64) -> Self {
-        Self { jobs: VecDeque::new(), budget: budget.max(4096), max_bytes_in_a_pump: 0, total_bytes: 0, time_budget: DEFAULT_TIME_BUDGET, ring: true, stager: None, next_id: 1 }
+        Self { jobs: VecDeque::new(), budget: budget.max(4096), max_bytes_in_a_pump: 0, total_bytes: 0, time_budget: DEFAULT_TIME_BUDGET, ring: true, stager: None, next_id: 1, pin_due: false }
     }
 
     /// stage the bulk writes (true) or write them with `queue.write_buffer` here (false).
@@ -234,12 +236,20 @@ impl UploadQueue {
     /// larger than the budget went out in one pump).
     /// Returns the stats and the tags of jobs completed this call.
     pub fn pump(&mut self, renderer: &Renderer, queue: &wgpu::Queue) -> (PumpStats, Vec<u64>) {
-        let (mut stats, done) = if self.ring {
-            self.pump_staged(renderer, queue)
+        // Normally split the pump. If a page needs more than half, let
+        // bulk use a full turn. Any missed pin (also possible with an
+        // indivisible first row or finish) gets the next turn to itself.
+        let reserve = renderer.cc0.cold_pin_reserve(self.budget);
+        let bulk = if reserve > self.budget / 2 { self.budget } else { self.budget - reserve };
+        let (mut stats, done) = if self.pin_due && reserve != 0 {
+            (PumpStats::default(), Vec::new())
+        } else if self.ring {
+            self.pump_staged(renderer, queue, bulk)
         } else {
-            self.pump_direct(renderer, queue)
+            self.pump_direct(renderer, queue, bulk)
         };
         let (bytes, writes) = renderer.cc0.pump_virtual(queue, self.budget.saturating_sub(stats.bytes));
+        self.pin_due = reserve != 0 && bytes == 0;
         stats.bytes += bytes;
         stats.writes += writes;
         self.total_bytes += bytes;
@@ -248,10 +258,9 @@ impl UploadQueue {
     }
 
     /// The bulk writes with `queue.write_buffer` on this thread (before hitch2; `--no-upload-ring`).
-    fn pump_direct(&mut self, renderer: &Renderer, queue: &wgpu::Queue) -> (PumpStats, Vec<u64>) {
+    fn pump_direct(&mut self, renderer: &Renderer, queue: &wgpu::Queue, budget: u64) -> (PumpStats, Vec<u64>) {
         let mut st = PumpStats::default();
         let mut done = vec![];
-        let budget = self.budget;
         // a time budget besides the byte budget. Under CPU contention a
         // 3.9 MB frame measured 3.5 ms inside write_buffer (+2.7 ms finish,
         // 1.0 ms submit); buffer writes go in pieces of at most WRITE_PIECE
@@ -265,7 +274,7 @@ impl UploadQueue {
                     out_of_time = true;
                     break;
                 }
-                let left = budget - st.bytes;
+                let left = budget.saturating_sub(st.bytes);
                 if left == 0 {
                     break;
                 }
@@ -342,10 +351,9 @@ impl UploadQueue {
     /// only reserves room in a mapped chunk and hands the copy to the copier
     /// thread (measured before: ~0.4 ms of render-thread time per MiB copied
     /// into the mapped staging memory, `write_buffer`'s own memcpy).
-    fn pump_staged(&mut self, renderer: &Renderer, queue: &wgpu::Queue) -> (PumpStats, Vec<u64>) {
+    fn pump_staged(&mut self, renderer: &Renderer, queue: &wgpu::Queue, budget: u64) -> (PumpStats, Vec<u64>) {
         let mut st = PumpStats::default();
         let mut done = vec![];
-        let budget = self.budget;
         let t0 = std::time::Instant::now();
         let stager = self.stager.get_or_insert_with(|| Stager::new(renderer.gpu_device(), RING_PREWARM_CHUNKS));
         // (1) Retire what the copier finished.
