@@ -221,13 +221,22 @@ fn compare_shared(
     renderer.cc0.set_options(cc0::RUN_DEFAULT & !cc0::RUN_GROUND);
     assert_shared_ground(renderer, false)?;
     let masked = survey_frame(ctx, renderer, &camera, width, height, "shared-ground-masked", None)?;
+    let _ = uploads.pump(renderer, &ctx.queue);
+    let withheld = renderer.cc0.virtual_report();
+    for name in REGIONAL_SCANS {
+        let scan = feedback_scan(&withheld, name)?;
+        assert_eq!(scan["samples"], feedback_scan(&ready, name)?["samples"], "masked {name} votes");
+        assert_eq!(scan["resident_fine"], 0, "{scan}");
+    }
     renderer.cc0.set_options(cc0::RUN_DEFAULT);
     let pinned = survey_frame(ctx, renderer, &camera, width, height, "shared-ground-pinned", None)?;
     let _ = uploads.pump(renderer, &ctx.queue);
     let demand = renderer.cc0.virtual_report();
     for name in REGIONAL_SCANS {
         let scan = feedback_scan(&demand, name)?;
-        assert!(scan["samples"].as_u64().unwrap() > 0, "no visible {name} demand: {scan}");
+        let before = feedback_scan(&withheld, name)?;
+        assert!(scan["samples"].as_u64().unwrap() > before["samples"].as_u64().unwrap(),
+            "no visible {name} demand: {scan}");
         assert!(scan["estimated_misses"].as_u64().unwrap() > 0, "no cold {name} misses: {scan}");
         assert_eq!(scan["resident_fine"], 0, "{scan}");
     }
@@ -1129,8 +1138,19 @@ fn survey_frame_for_scans(
         renderer.update(&ctx.queue, camera);
         assert_eq!(renderer.look.sky.jitter(), [0.; 2]);
         let mut encoder = ctx.device.create_command_encoder(&Default::default());
+        let lighting = pbr::vt_expanded_sources().then(|| renderer.planet_lighting_status().unwrap());
         renderer.encode(&mut encoder, &color, None, &depth, None);
         ctx.queue.submit([encoder.finish()]);
+        if let Some(before) = lighting {
+            let after = renderer.planet_lighting_status().context("regional trace after encode")?;
+            assert_eq!(after["live"], true, "{label}: {after}");
+            assert_eq!(after["opaque_submissions"].as_u64().unwrap(),
+                before["opaque_submissions"].as_u64().unwrap() + 1, "{label} draw {frames}");
+            for pass in ["screen_probes", "reflections"] {
+                let n = |v: &serde_json::Value| v["submissions_since_attach"][pass].as_u64().unwrap();
+                assert!(n(&after) > n(&before), "{label} draw {frames} missing {pass}: {after}");
+            }
+        }
         if let Some(uploads) = warm.as_deref_mut() {
             ctx.device.poll(wgpu::PollType::wait_indefinitely())?;
             let previous = renderer.cc0.virtual_report();
