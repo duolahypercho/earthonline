@@ -100,6 +100,13 @@ struct Parent {
     lane: Option<usize>,
     cluster_min: u32,
     cluster_max: u32,
+    shaded_slots: Vec<ShadedSlot>,
+}
+
+struct ShadedSlot {
+    cluster: u32,
+    required_triangles: u32,
+    pixels: usize,
 }
 
 #[derive(Default)]
@@ -107,6 +114,7 @@ struct Faces {
     parent: usize,
     issued: u128,
     seen: u128,
+    shaded: usize,
 }
 
 #[derive(Default)]
@@ -177,13 +185,14 @@ pub(super) struct Sample<'a> {
 impl Sample<'_> {
     #[cfg(test)]
     pub(super) fn measure(&self) -> Check<Value> {
-        self.measure_with_keys(None, None)
+        self.measure_with_keys(None, None, &[])
     }
 
     pub(super) fn measure_with_keys(
         &self,
         keys: Option<&[u8]>,
         roster: Option<&Value>,
+        banks: &[crate::cluster_draw::kit::CapturedBank],
     ) -> Check<Value> {
         let scene = self.plan.scene;
         let data = self.owners;
@@ -397,6 +406,7 @@ impl Sample<'_> {
                 if shaded_key != key || f.issued & mask == 0 || camera == 0. {
                     return Err("invalid_shaded_face");
                 }
+                f.shaded += 1;
                 c.shaded += 1;
                 c.shaded_depth_matches += usize::from(camera.to_bits() == raster.to_bits());
             }
@@ -467,7 +477,20 @@ impl Sample<'_> {
                 "final_shaded_pixels":c.shaded, "shaded_depth_matches":c.shaded_depth_matches,
                 "shaded_depth_mismatches":c.shaded-c.shaded_depth_matches,
             })).collect::<Vec<_>>());
-            objects::export(&mut result, &parents, &counts, objects, lanes, roster)?;
+            for (slot, face) in self.slots.iter().zip(&faces) {
+                if face.shaded == 0 {
+                    continue;
+                }
+                let p = parents.get_mut(&slot[0]).ok_or("missing_shaded_parent")?;
+                p.shaded_slots.push(ShadedSlot {
+                    cluster: slot[2],
+                    required_triangles: slot[3]
+                        .checked_add(128 - face.issued.leading_zeros())
+                        .ok_or("bad_slot_offset")?,
+                    pixels: face.shaded,
+                });
+            }
+            objects::export(&mut result, &parents, &counts, objects, lanes, roster, banks)?;
         }
         Ok(result)
     }
@@ -667,7 +690,7 @@ mod tests {
             depth: bytemuck::cast_slice(&depth),
         };
         let measure =
-            |keys: &[u32]| sample.measure_with_keys(Some(bytemuck::cast_slice(keys)), None);
+            |keys: &[u32]| sample.measure_with_keys(Some(bytemuck::cast_slice(keys)), None, &[]);
         let result = measure(&[0, 256, 512, 0, 0, 0]).unwrap();
         assert_eq!(result["totals"]["depth_matched_pixels"], 3);
         assert_eq!(result["final_shaded_pixels"], 2);
@@ -741,7 +764,7 @@ mod tests {
         });
         let read = |roster: &Value| {
             sample
-                .measure_with_keys(Some(bytemuck::cast_slice(&keys)), Some(roster))
+                .measure_with_keys(Some(bytemuck::cast_slice(&keys)), Some(roster), &[])
                 .unwrap()
         };
         let result = read(&roster);
@@ -767,9 +790,44 @@ mod tests {
         assert_eq!(rows[0]["cluster_source"]["path"], "camera_bank");
         assert_eq!(rows[0]["cluster_source"]["bank"], 1);
         assert_eq!(rows[0]["cluster_source"]["first_serial"], 9);
+        assert_eq!(rows[0]["cluster_source"]["clusters"], 2);
+        assert!(rows[0]["cluster_source"]["pages"].is_null());
+        assert!(rows[0]["cluster_source"]["selection"].is_null());
         assert_eq!(rows[0]["issued_minus_shaded_pixels"], 1);
         assert_eq!(rows[2]["cluster_source"]["path"], "static");
         assert_eq!(result["object_export"]["unresolved_exported_sources"], 0);
+        assert_eq!(result["object_export"]["shaded_camera_bank_objects"], 2);
+        assert_eq!(result["object_export"]["unavailable_camera_selection_objects"], 2);
+        assert_eq!(result["object_export"]["unavailable_camera_selection_shaded_pixels"], 3);
+        // Join the two shaded Kit slots to one source replay. The second
+        // pixel of key 256 lost to ordinary geometry and must not count.
+        use bytemuck::Zeroable;
+        let bank = crate::cluster_draw::kit::CapturedBank {
+            object: 2, first_serial: 9, serial: 10, cluster_base: 148, exact_replay: true,
+            clusters: vec![crate::cluster_geometry::Cluster {
+                page: crate::cluster_geometry::MISSING, coarse_count: 3,
+                ..crate::cluster_geometry::Cluster::zeroed()
+            }; 2].into(),
+            slots: Box::default(),
+        };
+        roster["active"][1]["pages"] = json!(0);
+        let no_serial = sample.measure_with_keys(
+            Some(bytemuck::cast_slice(&keys)), Some(&roster), std::slice::from_ref(&bank),
+        ).unwrap();
+        assert!(no_serial["by_object"][0]["cluster_source"]["selection"].is_null());
+        assert_eq!(no_serial["object_export"]["unavailable_camera_selection_objects"], 2);
+        roster["capture_serial"] = json!(10);
+        let replay = sample.measure_with_keys(
+            Some(bytemuck::cast_slice(&keys)), Some(&roster), &[bank],
+        ).unwrap();
+        let source = &replay["by_object"][0]["cluster_source"];
+        assert_eq!(source["pages"], 0);
+        assert_eq!(source["selection"]["exact_replay_pixels"], 2);
+        assert_eq!(source["selection"]["fine_page_pixels"], 0);
+        assert_eq!(source["selection"]["page_table_source"], "cpu_mirror");
+        assert_eq!(replay["object_export"]["shaded_camera_bank_objects"], 2);
+        assert_eq!(replay["object_export"]["unavailable_camera_selection_objects"], 1);
+        assert_eq!(replay["object_export"]["unavailable_camera_selection_shaded_pixels"], 1);
         // A new bank owner cannot relabel an earlier GPU result.
         roster["active"][1]["object"] = json!(77);
         let stale = read(&roster);
@@ -778,6 +836,7 @@ mod tests {
             "unavailable"
         );
         assert_eq!(stale["object_export"]["unresolved_exported_sources"], 1);
+        assert_eq!(stale["object_export"]["unavailable_camera_selection_objects"], 1);
         assert_eq!(stale["final_shaded_pixels"], 3);
     }
 }

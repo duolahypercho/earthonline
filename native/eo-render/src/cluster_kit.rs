@@ -377,12 +377,59 @@ fn exact(id: u32, kind: ObjectKind, o: &GpuObject) -> Option<Candidate> {
     })
 }
 
+/// Frozen for the sampled early pass only. Keep the local cluster layout
+/// and the CPU mirror of the page table, never a geometry payload or lease.
+pub(crate) struct CapturedBank {
+    pub object: u32,
+    pub first_serial: u64,
+    pub serial: u64,
+    pub cluster_base: u32,
+    pub exact_replay: bool,
+    pub clusters: Box<[Cluster]>,
+    pub slots: Box<[u32]>,
+}
+
 impl ClusterDraw {
     /// Bind dynamic GPU IDs to immutable bake records for independent
     /// replay. The bank layout is fixed even while the active counts vary.
     pub fn roster(&self) -> serde_json::Value {
-        use serde_json::json;
+        self.describe_roster(&self.stream.lock().unwrap())
+    }
+
+    pub(crate) fn coverage_roster(&self) -> (serde_json::Value, Vec<CapturedBank>) {
         let stream = self.stream.lock().unwrap();
+        let r = &stream.kit;
+        // Early visibility was encoded before this frame's feedback() call.
+        let capture_serial = stream.stats.submitted_serial.checked_add(1);
+        let mut roster = self.describe_roster(&stream);
+        roster["capture_serial"] = serde_json::json!(capture_serial);
+        let banks = r.active.iter().enumerate().filter_map(|(bank, id)| {
+            let object = (*id)?;
+            let parent = &r.candidates.get(&object)?.1;
+            let mesh = &parent.mesh;
+            let base = self.static_pages + bank * self.bank_pages;
+            let slots = stream.residency.slots().get(base..base + mesh.pages.len())?;
+            if !r.catalog.enabled() || mesh.pages.len() > self.bank_pages
+                || slots.iter().any(|&s| s != MISSING && s >= stream.stats.slots)
+            {
+                return None;
+            }
+            Some(CapturedBank {
+                object,
+                first_serial: r.born[bank],
+                serial: capture_serial?,
+                cluster_base: (self.static_clusters + bank * self.bank_clusters) as u32,
+                // Only source replay has no cooked vertex range.
+                exact_replay: parent.vertex_count == 0 && mesh.pages.is_empty(),
+                clusters: mesh.clusters.as_slice().into(),
+                slots: slots.into(),
+            })
+        }).collect();
+        (roster, banks)
+    }
+
+    fn describe_roster(&self, stream: &Stream) -> serde_json::Value {
+        use serde_json::json;
         let r = &stream.kit;
         let active: Vec<_> = r.active.iter().enumerate().filter_map(|(bank, id)| {
             let id = (*id)?;

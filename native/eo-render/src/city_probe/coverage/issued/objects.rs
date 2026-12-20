@@ -2,7 +2,7 @@
 //! numbers are reusable. The object ID is slot[0] in this frame's scene
 //! array. Use the GPU record digest to check a same-frame command join.
 use super::{Check, Counts, GpuObject, ObjectKind, Parent};
-use crate::scene;
+use crate::{cluster_draw::kit::CapturedBank, cluster_geometry::MISSING, scene};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{cmp::Reverse, collections::BTreeMap};
@@ -27,9 +27,91 @@ fn role(lod: u32) -> &'static str {
     }
 }
 
+// A visible slot records the ordinal before material compaction. One
+// issued ordinal outside the coarse range proves a fine selection for
+// that entire slot. Occupancy alone cannot resolve the shared prefix.
+fn selection(bank: &CapturedBank, p: &Parent, capture_serial: u64) -> Option<Value> {
+    if bank.serial != capture_serial
+        || bank.first_serial == 0
+        || bank.first_serial > bank.serial
+        || p.shaded_slots.is_empty()
+    {
+        return None;
+    }
+    let mut fine = BTreeMap::<u32, usize>::new();
+    let (mut replay, mut exact, mut coarse, mut ambiguous) = (0, 0, 0, 0);
+    for hit in &p.shaded_slots {
+        let local = hit.cluster.checked_sub(bank.cluster_base)? as usize;
+        let c = bank.clusters.get(local)?;
+        let required = hit.required_triangles.checked_mul(3)?;
+        if required == 0 || c.coarse_count == 0 || c.coarse_count % 3 != 0 {
+            return None;
+        }
+        // The camera bank path in select_one checks both ancestor pages.
+        // The cooker stores one-based, strictly forward parent links.
+        // Require a root within two steps. The issued key already witnesses
+        // the GPU's projection test, which we need not repeat on the CPU.
+        let mut child = local;
+        for _ in 0..2 {
+            let link = bank.clusters.get(child)?.parent;
+            if link == 0 {
+                break;
+            }
+            let index = link as usize - 1;
+            let parent = bank.clusters.get(index)?;
+            if index <= child
+                || parent.children == 0
+                || *bank.slots.get(parent.page as usize)? == MISSING
+            {
+                return None;
+            }
+            child = index;
+        }
+        if bank.clusters.get(child)?.parent != 0 {
+            return None;
+        }
+        if c.page == MISSING {
+            if c.children != 0 || c.fine_count != 0 || required > c.coarse_count {
+                return None;
+            }
+            if c.parent != 0 {
+                coarse += hit.pixels;
+            } else if bank.exact_replay {
+                replay += hit.pixels;
+            } else {
+                exact += hit.pixels;
+            }
+            continue;
+        }
+        let slot = *bank.slots.get(c.page as usize)?;
+        if c.children != 0 || slot == MISSING {
+            // A group never emits its own fine range. Its children do.
+            if required > c.coarse_count {
+                return None;
+            }
+            coarse += hit.pixels;
+        } else if c.fine_count % 3 != 0 || required > c.fine_count || !(c.error_m > 0.) {
+            return None;
+        } else if required > c.coarse_count {
+            *fine.entry(slot).or_default() += hit.pixels;
+        } else {
+            ambiguous += hit.pixels;
+        }
+    }
+    Some(json!({
+        "serial":bank.serial, "page_table_source":"cpu_mirror",
+        "resident_pages":bank.slots.iter().filter(|&&s| s != MISSING).count(),
+        "fine_page_pixels":fine.values().sum::<usize>(), "fine_pixels_by_physical_slot":fine,
+        "exact_replay_pixels":replay, "pinned_exact_pixels":exact,
+        "coarse_or_ancestor_pixels":coarse, "ambiguous_pixels":ambiguous,
+    }))
+}
+
 // The origin of the cluster range is independent of the source object's
 // arena. In particular, a static footprint can enter a camera bank.
-fn origin(roster: Option<&Value>, id: u32, kind: u32, p: &Parent) -> Check<Value> {
+fn origin(
+    roster: Option<&Value>, banks: &[CapturedBank], id: u32, kind: u32, p: &Parent,
+) -> Check<Value> {
     let r = roster.ok_or("missing_roster")?;
     let prefix = r["static_clusters"]
         .as_u64()
@@ -74,10 +156,17 @@ fn origin(roster: Option<&Value>, id: u32, kind: u32, p: &Parent) -> Check<Value
     {
         return Err("mismatched_bank_owner");
     }
+    let cut = banks.iter().find(|b| {
+        b.object == id && a["first_serial"] == b.first_serial
+            && u64::from(b.cluster_base) == prefix + bank * stride
+            && b.clusters.len() as u64 == n && a["pages"] == b.slots.len() as u64
+    }).and_then(|b| selection(b, p, r["capture_serial"].as_u64()?));
     // The roster's tile field is an owner key, not necessarily a map tile.
     Ok(json!({
         "path":"camera_bank","bank":bank,"first_serial":a["first_serial"],
-        "roster_owner":a["tile"],"cache":a["cache"]
+        "roster_owner":a["tile"],"cache":a["cache"],
+        "clusters":n, "pages":a["pages"], "capture_serial":r["capture_serial"],
+        "selection":cut
     }))
 }
 
@@ -88,6 +177,7 @@ pub(super) fn export(
     objects: &[u8],
     lanes: &[Value],
     roster: Option<&Value>,
+    banks: &[CapturedBank],
 ) -> Check<()> {
     let mut ordered: Vec<_> = parents
         .iter()
@@ -96,16 +186,26 @@ pub(super) fn export(
     ordered.sort_unstable_by_key(|&(id, _, _, c)| (Reverse(c.shaded), id));
     let mut rows = Vec::with_capacity(ordered.len().min(LIMIT));
     let mut unresolved = 0;
+    let mut shaded_banks = 0usize;
+    let mut unavailable = 0usize;
+    let mut unavailable_pixels = 0usize;
     for &(id, p, lane, c) in ordered.iter().take(LIMIT) {
         let stride = size_of::<GpuObject>();
         let start = id as usize * stride;
         let bytes = objects.get(start..start + stride).ok_or("missing_object")?;
         let o =
             bytemuck::try_pod_read_unaligned::<GpuObject>(bytes).map_err(|_| "invalid_object")?;
-        let source = origin(roster, id, o.object_kind(), p).unwrap_or_else(|reason| {
+        let source = origin(roster, banks, id, o.object_kind(), p).unwrap_or_else(|reason| {
             unresolved += 1;
             json!({"path":"unavailable","reason":reason})
         });
+        if c.shaded > 0 && source["path"] == "camera_bank" {
+            shaded_banks += 1;
+            if source["selection"].is_null() {
+                unavailable += 1;
+                unavailable_pixels += c.shaded;
+            }
+        }
         let digest = Sha256::digest(bytes)
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -128,9 +228,100 @@ pub(super) fn export(
         "issued_objects":ordered.len(), "omitted_objects":ordered.len()-rows.len(),
         "omitted_shaded_pixels":ordered.iter().skip(LIMIT).map(|(_,_,_,c)| c.shaded).sum::<usize>(),
         "unresolved_exported_sources":unresolved,
+        "shaded_camera_bank_objects":shaded_banks,
+        "unavailable_camera_selection_objects":unavailable,
+        "unavailable_camera_selection_shaded_pixels":unavailable_pixels,
     });
     result["by_object"] = Value::Array(rows);
     Ok(())
+}
+
+#[test]
+fn bank_selection_requires_an_issued_witness_and_matching_generation() {
+    use super::ShadedSlot;
+    use crate::cluster_geometry::Cluster;
+    use bytemuck::Zeroable;
+
+    let mut bank = CapturedBank {
+        object: 7, first_serial: 4, serial: 6, cluster_base: 17, exact_replay: false,
+        clusters: vec![Cluster {
+            coarse_count: 6, fine_count: 12, page: 0, error_m: 0.5, ..Cluster::zeroed()
+        }].into(),
+        slots: vec![3].into(),
+    };
+    let mut p = Parent {
+        cluster_min: 17, cluster_max: 17,
+        shaded_slots: vec![ShadedSlot { cluster: 17, required_triangles: 2, pixels: 9 }],
+        ..Default::default()
+    };
+    let roster = json!({"camera":true, "capture_serial":6, "banks":1, "static_clusters":17, "bank_clusters":176,
+        "active":[{"bank":0,"object":7,"source":"Kit","clusters":1,"pages":1,"first_serial":4}]});
+    let read = |b: &CapturedBank, p: &Parent| {
+        origin(Some(&roster), std::slice::from_ref(b), 7, ObjectKind::Kit as u32, p)
+            .unwrap()["selection"].clone()
+    };
+    assert_eq!(read(&bank, &p)["ambiguous_pixels"], 9);
+    assert_eq!(read(&bank, &p)["fine_page_pixels"], 0);
+    bank.slots[0] = MISSING;
+    assert_eq!(read(&bank, &p)["coarse_or_ancestor_pixels"], 9);
+    p.shaded_slots[0].required_triangles = 3;
+    assert!(read(&bank, &p).is_null());
+    bank.slots[0] = 3;
+    assert_eq!(read(&bank, &p)["fine_pixels_by_physical_slot"]["3"], 9);
+    bank.first_serial = 5;
+    assert!(read(&bank, &p).is_null());
+    bank.first_serial = 4;
+    bank.serial = 5; // Same allocation, different frame's physical slots.
+    assert!(read(&bank, &p).is_null());
+    bank.serial = 7;
+    assert!(read(&bank, &p).is_null());
+    bank.serial = 3;
+    assert!(read(&bank, &p).is_null());
+    bank.serial = 6;
+    bank.clusters[0].page = MISSING;
+    bank.clusters[0].coarse_count = 12;
+    bank.clusters[0].fine_count = 0;
+    bank.slots = Box::default();
+    bank.exact_replay = true;
+    assert_eq!(selection(&bank, &p, 6).unwrap()["exact_replay_pixels"], 9);
+    p.shaded_slots.clear();
+    assert!(selection(&bank, &p, 6).is_none());
+}
+
+#[test]
+fn camera_selection_needs_both_ancestor_pages_and_a_root() {
+    use super::ShadedSlot;
+    use crate::cluster_geometry::Cluster;
+    use bytemuck::Zeroable;
+
+    let leaf = Cluster {
+        coarse_count: 6, fine_count: 12, page: 0, parent: 2, error_m: 0.5, ..Cluster::zeroed()
+    };
+    let group = Cluster { page: 1, children: 2, parent: 3, error_m: 1., ..leaf };
+    let root = Cluster { page: 2, parent: 0, error_m: 2., ..group };
+    let mut bank = CapturedBank {
+        object: 7, first_serial: 4, serial: 6, cluster_base: 17, exact_replay: false,
+        clusters: vec![leaf, group, root].into(),
+        slots: vec![3, 7, 11].into(),
+    };
+    let p = Parent {
+        shaded_slots: vec![ShadedSlot { cluster: 17, required_triangles: 3, pixels: 9 }],
+        ..Default::default()
+    };
+    assert_eq!(selection(&bank, &p, 6).unwrap()["fine_page_pixels"], 9);
+    bank.slots[2] = MISSING;
+    assert!(selection(&bank, &p, 6).is_none());
+    bank.slots[2] = 11;
+    bank.slots[1] = MISSING;
+    assert!(selection(&bank, &p, 6).is_none());
+    bank.slots[1] = 7;
+    bank.clusters[1].parent = 4; // Missing grandparent.
+    assert!(selection(&bank, &p, 6).is_none());
+    bank.clusters[1].parent = 2; // Self-cycle.
+    assert!(selection(&bank, &p, 6).is_none());
+    bank.clusters[1].parent = 3;
+    bank.clusters[2].parent = 2; // Cycle from the second ancestor.
+    assert!(selection(&bank, &p, 6).is_none());
 }
 
 #[test]
@@ -166,6 +357,7 @@ fn bounded_rows_keep_largest_shaded_parent_then_lowest_ids_and_report_omissions(
         bytemuck::cast_slice(&objects),
         &[json!({"word":0})],
         Some(&json!({"static_clusters":1,"active":[]})),
+        &[],
     )
     .unwrap();
     let rows = result["by_object"].as_array().unwrap();
