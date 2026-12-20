@@ -180,7 +180,10 @@ impl Capture {
                 measured = issued::Sample {
                     slots: &v.slots, objects: s.objects, geometry,
                     commands: images.get(..s.geometry_bytes)?, plan, owners, pixels, depth,
-                }.measure_with_keys(face_keys, self.roster.as_ref(), &self.banks);
+                }.measure_with_depth(
+                    face_keys, self.roster.as_ref(), &self.banks,
+                    s.post_rest.clone().and_then(|range| images.get(range)),
+                );
             }
             let mut summary = decode(pixels, depth, s.objects, |hit| v.decode(hit))?;
             if summary["state"] == "winner_limit_exceeded" {

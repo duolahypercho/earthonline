@@ -178,6 +178,7 @@ pub(super) fn export(
     lanes: &[Value],
     roster: Option<&Value>,
     banks: &[CapturedBank],
+    post_rest: bool,
 ) -> Check<()> {
     let mut ordered: Vec<_> = parents
         .iter()
@@ -218,6 +219,8 @@ pub(super) fn export(
             "source_base_vertex":o.base_vertex,
             "slot_cluster_min":p.cluster_min, "slot_cluster_max":p.cluster_max,
             "cluster_source":source,
+            "post_rest_depth_retained_pixels":post_rest.then_some(c.retained),
+            "post_rest_depth_occluded_pixels":post_rest.then_some(c.shaded - c.retained),
             "issued_faces":c.faces, "issued_winner_pixels":c.issued_pixels(),
             "final_shaded_pixels":c.shaded, "issued_minus_shaded_pixels":c.issued_pixels()-c.shaded,
         }));
@@ -358,6 +361,7 @@ fn bounded_rows_keep_largest_shaded_parent_then_lowest_ids_and_report_omissions(
         &[json!({"word":0})],
         Some(&json!({"static_clusters":1,"active":[]})),
         &[],
+        false,
     )
     .unwrap();
     let rows = result["by_object"].as_array().unwrap();

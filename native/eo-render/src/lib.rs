@@ -4929,7 +4929,9 @@ impl Renderer {
         // (`--npc-hero`) the heroes' subsurface pass reads it after the city pass.
         let keep_depth = keep_depth || city_view && self.agents.get().is_some_and(|a| a.hero_reads_depth(active_depth));
         // (`--scale-card`) a bench reads the scene depth back after the frame.
-        let keep_depth = keep_depth || self.keep_depth_readback.load(std::sync::atomic::Ordering::Relaxed);
+        let rest_skip = if rt.is_some() { lab::toggle_u32("rest_skip", 0) } else { 0 };
+        let post_rest_probe = city_probe::shot_depth_requested(self);
+        let keep_depth = keep_depth || post_rest_probe || self.keep_depth_readback.load(std::sync::atomic::Ordering::Relaxed);
         let draw_bg = self.draw_bg.lock().unwrap()[self.probe.front().0].clone(); // the front cube's
         let blend_rt_draw_bg = self.blend_rt_draw_bg.as_ref().map(|m| m.lock().unwrap()[self.probe.front().0].clone());
         // Take all city bounds under one lock after any second-encode
@@ -5156,7 +5158,7 @@ impl Renderer {
             // (perf lab `rest_skip`) a bit per draw group of the rest pass, left out to time it by
             // subtraction: 0 far layer, 1 far trees, 2 props, 3 ocean life, 4 ground cover,
             // 5 agents, 6 hybrid rooms, 7 far shore, 8 mesh decals, 9 sky. 0 (default): all drawn.
-            let skip = if part == CityPart::Rest { lab::toggle_u32("rest_skip", 0) } else { 0 };
+            let skip = if part == CityPart::Rest { rest_skip } else { 0 };
             let on = |bit: u32| skip & (1 << bit) == 0;
             for (i, &(pipeline, offset, counter)) in lists.iter().enumerate() {
                 if i > 0 && let Some(p) = probe.as_ref().filter(|p| p.split()) {
@@ -5698,6 +5700,9 @@ impl Renderer {
                 }
             }
             city_pass(enc, true, true, CityPart::Rest, lts.map(|(q, b)| (q, b + lighting::Q_CITY_REST)), None, None);
+            if post_rest_probe {
+                city_probe::finish_shot_depth(self, enc, active_depth, rest_skip == 0 && rest_meas == 0);
+            }
         } else {
             if let Some(depths) = &self.lumen_depths { depths.invalidate(); }
             // The same terrain cut can straddle trace range. Re-entering at

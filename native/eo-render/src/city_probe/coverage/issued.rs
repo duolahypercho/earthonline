@@ -128,6 +128,7 @@ struct Counts {
     farther: usize,
     shaded: usize,
     shaded_depth_matches: usize,
+    retained: usize,
 }
 
 impl Counts {
@@ -145,6 +146,7 @@ impl Counts {
         self.farther += other.farther;
         self.shaded += other.shaded;
         self.shaded_depth_matches += other.shaded_depth_matches;
+        self.retained += other.retained;
     }
 
     fn report(&self, measured: bool) -> Value {
@@ -188,11 +190,22 @@ impl Sample<'_> {
         self.measure_with_keys(None, None, &[])
     }
 
-    pub(super) fn measure_with_keys(
+    #[cfg(test)]
+    fn measure_with_keys(
         &self,
         keys: Option<&[u8]>,
         roster: Option<&Value>,
         banks: &[crate::cluster_draw::kit::CapturedBank],
+    ) -> Check<Value> {
+        self.measure_with_depth(keys, roster, banks, None)
+    }
+
+    pub(super) fn measure_with_depth(
+        &self,
+        keys: Option<&[u8]>,
+        roster: Option<&Value>,
+        banks: &[crate::cluster_draw::kit::CapturedBank],
+        post_rest: Option<&[u8]>,
     ) -> Check<Value> {
         let scene = self.plan.scene;
         let data = self.owners;
@@ -373,6 +386,13 @@ impl Sample<'_> {
         if keys.is_some_and(|data| data.len() != self.depth.len()) {
             return Err("bad_shaded_extent");
         }
+        // Invalid auxiliary evidence must not discard a valid early capture
+        // or expose partial retention counts from the start of the image.
+        let mut later = match post_rest {
+            None => Err("missing_post_rest_depth"),
+            Some(d) if d.len() != self.depth.len() => Err("bad_post_rest_extent"),
+            Some(d) => Ok(d),
+        };
         let mut clear = 0usize;
         for (pixel, (raw, z)) in self
             .pixels
@@ -409,6 +429,16 @@ impl Sample<'_> {
                 f.shaded += 1;
                 c.shaded += 1;
                 c.shaded_depth_matches += usize::from(camera.to_bits() == raster.to_bits());
+                if let Ok(data) = later {
+                    // Both values come from the camera D32. The virtualized
+                    // raster can differ by one ULP even for the winning face.
+                    let depth = f32::from_bits(word(data, pixel)?);
+                    if !(camera..=1.).contains(&depth) {
+                        later = Err("invalid_or_receding_post_rest_depth");
+                    } else if depth.to_bits() == camera.to_bits() {
+                        c.retained += 1;
+                    }
+                }
             }
             if f.issued & mask == 0 {
                 c.unissued += 1;
@@ -490,7 +520,18 @@ impl Sample<'_> {
                     pixels: face.shaded,
                 });
             }
-            objects::export(&mut result, &parents, &counts, objects, lanes, roster, banks)?;
+            result["post_rest"] = match later {
+                Ok(_) => json!({
+                    "state":"measured", "scope":"early_shaded_after_city_rest",
+                    "comparison":"same_attachment_reversed_d32_bits",
+                    "depth_retained_pixels":totals.retained,
+                    "depth_occluded_pixels":totals.shaded - totals.retained,
+                    "equal_depth_replacements_excluded":false,
+                    "final_color_ownership":false,
+                }),
+                Err(reason) => json!({"state":"unavailable", "reason":reason}),
+            };
+            objects::export(&mut result, &parents, &counts, objects, lanes, roster, banks, later.is_ok())?;
         }
         Ok(result)
     }
@@ -516,6 +557,61 @@ mod tests {
             "coverage":{"overflow":n>4096},
             "lanes":[{"word":0,"counter":n,"issued_slots":n,"nonempty_after_counter":0}],
         })
+    }
+
+    #[test]
+    fn post_rest_depth_uses_material_winners_and_fails_closed() {
+        let kit = GpuObject::new(ObjectKind::Kit, [0.; 3], [1.; 3], 0, 3, 0);
+        let args = bytes(&[kit], &[[3, 1, 100, 0, 0]]);
+        let geometry = report(1);
+        let slots = [[0, kit.material, 0, 0]];
+        let plan = CopyPlan::new(1, &slots, u64::MAX).unwrap();
+        let mut owners = [0u32; 3 + 128];
+        owners[..4].copy_from_slice(&[1, 1920, 3, 256]);
+        let z = 0.5f32;
+        let nearer = f32::from_bits(z.to_bits() + 1);
+        let pixels = [[256u32, z.to_bits()]; 3];
+        let depth = [nearer, z, z];
+        let keys = [256u32, 256, 0];
+        let sample = Sample {
+            slots: &slots,
+            objects: 1,
+            geometry: &geometry,
+            commands: &args,
+            plan: &plan,
+            owners: bytemuck::cast_slice(&owners),
+            pixels: bytemuck::cast_slice(&pixels),
+            depth: bytemuck::cast_slice(&depth),
+        };
+        let compare = |after: Option<&[f32]>| {
+            sample.measure_with_depth(
+                Some(bytemuck::cast_slice(&keys)), None, &[], after.map(bytemuck::cast_slice),
+            ).unwrap()
+        };
+        // The third pixel has equal depth but no early material key.
+        let hit = compare(Some(&[nearer, nearer, z]));
+        assert_eq!(hit["post_rest"]["depth_retained_pixels"], 1);
+        assert_eq!(hit["post_rest"]["depth_occluded_pixels"], 1);
+        assert_eq!(hit["by_object"][0]["post_rest_depth_retained_pixels"], 1);
+        assert_eq!(hit["by_object"][0]["post_rest_depth_occluded_pixels"], 1);
+        assert_eq!(hit["late_pass_included"], false);
+        for invalid in [
+            None,
+            Some(&[nearer, z][..]),
+            Some(&[z, z, z][..]),
+            Some(&[nearer, f32::NAN, z][..]),
+            Some(&[nearer, 1.1, z][..]),
+        ] {
+            let v = compare(invalid);
+            assert_eq!(v["post_rest"]["state"], "unavailable");
+            assert!(v["by_object"][0]["post_rest_depth_retained_pixels"].is_null());
+            assert_eq!(v["final_shaded_pixels"], 2);
+        }
+        assert_eq!(
+            sample.measure_with_depth(Some(bytemuck::cast_slice(&[512u32, 256, 0])), None,
+                &[], Some(bytemuck::cast_slice(&depth))),
+            Err("invalid_shaded_face")
+        );
     }
 
     #[test]

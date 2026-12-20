@@ -17,6 +17,9 @@
 //! draws. It records the final early opaque city surface before late cull.
 //! A still reserves the same untimed capture for a candidate convergence
 //! frame. Only the frame read back into the resulting image is reported.
+//! Tagged stills also compare this same depth attachment after CityPart::Rest,
+//! before water and temporal resolve. Unchanged depth cannot establish final
+//! color or exclude equal-depth replacements and non-depth-writing overlays.
 //! Separate render passes can change tile traffic, hidden-surface rejection,
 //! overlap and VT feedback. Their nested spans are never production timings.
 
@@ -448,7 +451,7 @@ impl Frame {
             if a.first.is_none() {
                 vt.first_writers = std::mem::take(&mut vt.writers);
                 let copy = take_snapshot
-                    .then(|| Snapshot::capture(r, enc, depth.texture(), colors, &self.lanes))
+                    .then(|| Snapshot::capture(r, enc, depth.texture(), colors, &self.lanes, false))
                     .flatten();
                 a.first = Some((std::mem::take(&mut self.lanes), copy));
                 return;
@@ -462,7 +465,8 @@ impl Frame {
             }
         }
         if self.wants_copy() {
-            self.snapshot = Snapshot::capture(r, enc, depth.texture(), colors, &self.lanes);
+            let shot = self.set.is_none() && self.mode == Mode::Coverage;
+            self.snapshot = Snapshot::capture(r, enc, depth.texture(), colors, &self.lanes, shot);
         }
         if control {
             let vt = self.vt.as_mut().expect("control was armed");
@@ -608,6 +612,52 @@ impl Renderer {
     }
 }
 
+pub(super) fn shot_depth_requested(r: &Renderer) -> bool {
+    r.city_shaded.is_some() && r.city_probe.as_ref().is_some_and(|pending| {
+        pending.lock().unwrap().as_ref().is_some_and(|f| {
+            f.set.is_none() && f.mode == Mode::Coverage
+        })
+    })
+}
+
+pub(super) fn finish_shot_depth(
+    r: &Renderer,
+    enc: &mut wgpu::CommandEncoder,
+    depth: &wgpu::TextureView,
+    complete: bool,
+) {
+    let Some(pending) = &r.city_probe else { return };
+    let mut guard = pending.lock().unwrap();
+    let Some(snapshot) = guard.as_mut().and_then(|f| f.snapshot.as_mut()) else { return };
+    let Some(source) = snapshot.pending_depth.take() else { return };
+    // The early copy validated format, extent, sample count and row alignment.
+    // Never compare a replacement texture or a history/upsampled depth.
+    if complete && &source == depth.texture() && source.usage().contains(wgpu::TextureUsages::COPY_SRC) {
+        let offset = snapshot.buf.size() - SHOT_DEPTH_BYTES;
+        enc.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &source,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::DepthOnly,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &snapshot.buf,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset,
+                    bytes_per_row: Some(source.width() * 4),
+                    rows_per_image: Some(source.height()),
+                },
+            },
+            source.size(),
+        );
+        snapshot.post_rest = Some(offset as usize..snapshot.buf.size() as usize);
+    }
+    snapshot.map(enc);
+}
+
+const SHOT_DEPTH_BYTES: u64 = 1920 * 1080 * 4;
+
 struct Snapshot {
     buf: wgpu::Buffer,
     objects: u32,
@@ -616,6 +666,9 @@ struct Snapshot {
     surfaces: Vec<std::ops::Range<usize>>,
     formats: Vec<(&'static str, wgpu::TextureFormat)>,
     omitted_gbuffer_targets: usize,
+    // Keep the post-Rest copy out of the ordered early attachment hashes.
+    pending_depth: Option<wgpu::Texture>,
+    post_rest: Option<std::ops::Range<usize>>,
     state: std::sync::Arc<std::sync::atomic::AtomicU8>,
 }
 
@@ -626,6 +679,7 @@ impl Snapshot {
         depth: &wgpu::Texture,
         colors: &[Option<wgpu::RenderPassColorAttachment<'_>>],
         lanes: &[Lane],
+        shot: bool,
     ) -> Option<Self> {
         if r.object_count == 0 || depth.format() != crate::DEPTH_FORMAT {
             return None;
@@ -677,6 +731,12 @@ impl Snapshot {
         let tagged = r.city_shaded.as_ref().is_some_and(|p| {
             targets.last().is_some_and(|(texture, ..)| p.owns(texture))
         });
+        // Reserve a second D32 in the same mapped buffer only for a tagged
+        // still. If commands + D32 + HDR + keys barely fit, keep early proof.
+        let reserve_depth = shot && tagged
+            && targets.get(1)?.3.end + shaded::BYTES + SHOT_DEPTH_BYTES <= limit;
+        let extra = if reserve_depth { SHOT_DEPTH_BYTES } else { 0 };
+        let limit = limit.checked_sub(extra)?;
         let mut omitted_gbuffer_targets = 0;
         if total > limit {
             if !tagged {
@@ -694,7 +754,7 @@ impl Snapshot {
         let buf = r.look.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("city-probe-snapshot"),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            size: total,
+            size: total + extra,
             mapped_at_creation: false,
         });
         enc.copy_buffer_to_buffer(&r.counter_buf, 0, &buf, 0, counters);
@@ -748,22 +808,31 @@ impl Snapshot {
             surfaces.push(range.start as usize..range.end as usize);
         }
         let state = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
-        let status = state.clone();
-        enc.map_buffer_on_submit(&buf, wgpu::MapMode::Read, .., move |r| {
-            status.store(
-                if r.is_ok() { 1 } else { 2 },
-                std::sync::atomic::Ordering::Release,
-            );
-        });
-        Some(Self {
+        let snapshot = Self {
             buf,
             objects: r.object_count,
             geometry_bytes: geometry as usize,
             surfaces,
             formats,
             omitted_gbuffer_targets,
+            pending_depth: reserve_depth.then(|| depth.clone()),
+            post_rest: None,
             state,
-        })
+        };
+        if !reserve_depth {
+            snapshot.map(enc);
+        }
+        Some(snapshot)
+    }
+
+    fn map(&self, enc: &mut wgpu::CommandEncoder) {
+        let status = self.state.clone();
+        enc.map_buffer_on_submit(&self.buf, wgpu::MapMode::Read, .., move |r| {
+            status.store(
+                if r.is_ok() { 1 } else { 2 },
+                std::sync::atomic::Ordering::Release,
+            );
+        });
     }
 
     // Numeric diagnostics never change the exact draw or digest gate.
@@ -818,6 +887,11 @@ impl Snapshot {
         let key_digest = tagged.then(|| hashes.pop().unwrap());
         let mut result = json!({"state":if geometry.is_some() {"ok"} else {"geometry_failed"},
                 "bytes":view.len(), "depth_sha256":hashes[0],"color_sha256":hashes[1..],"geometry":geometry});
+        if let Some(range) = &self.post_rest {
+            let digest = Sha256::digest(&view[range.clone()])
+                .iter().map(|b| format!("{b:02x}")).collect::<String>();
+            result["post_rest_depth_sha256"] = json!(digest);
+        }
         if shaded::requested() {
             result["early_face_keys"] = json!({
                 "captured":tagged, "sha256":key_digest,
