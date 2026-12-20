@@ -521,8 +521,15 @@ impl GrassPages {
         self.feedback.diagnostics(active, self.shape[1], self.bytes)
     }
 
-    pub fn feedback(&self, enc: &mut wgpu::CommandEncoder, visibility: Option<&wgpu::Buffer>) {
-        self.feedback.copy(enc, &self.cuts, visibility);
+    pub fn observe_grass(&self, frame: crate::cluster_draw::PresentedFrame, active: bool) -> Option<serde_json::Value> {
+        self.feedback.observe_grass(frame, active, self.shape[1])
+    }
+
+    pub fn feedback(
+        &self, enc: &mut wgpu::CommandEncoder, visibility: Option<&wgpu::Buffer>,
+        origin: Option<crate::cluster_draw::PresentedFrame>,
+    ) {
+        self.feedback.copy(enc, &self.cuts, visibility, origin);
     }
 
     pub fn reset_camera(&self, enc: &mut wgpu::CommandEncoder) {

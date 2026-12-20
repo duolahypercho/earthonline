@@ -6042,7 +6042,12 @@ mod window {
                         frame: self.counters.presented_frames,
                         revision,
                     };
-                    g.renderer.encode_camera(&mut enc, attach, resolve, &g.targets.depth, None, ts, &previews, Some(origin));
+                    #[cfg(unix)]
+                    let sample_live_grass = self.live.as_ref().is_some_and(|live| live.grass_observation_requested());
+                    #[cfg(not(unix))]
+                    let sample_live_grass = false;
+                    g.renderer.encode_camera(&mut enc, attach, resolve, &g.targets.depth, None, ts,
+                        &previews, Some(origin), sample_live_grass);
                 });
                 detail!("post_encode_ui_audio_capture");
             }

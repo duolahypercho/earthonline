@@ -467,14 +467,29 @@ impl GroundCover {
         })
     }
 
-    pub(crate) fn encode_grass_feedback(&self, enc: &mut wgpu::CommandEncoder, sample: Option<&GrassSample>) {
+    /// Observes only mapped depth-tested grass feedback from this presented frame.
+    /// No waits, extra draws or old camera results.
+    pub fn observe_grass(&self, frame: crate::cluster_draw::PresentedFrame) -> Option<serde_json::Value> {
+        let lawn = self.lawn().and_then(|l| l.observe_grass(frame));
+        let sward = self.sward().and_then(|s| s.observe_grass(frame));
+        (lawn.is_some() || sward.is_some()).then(|| serde_json::json!({
+            "observed_frame":frame.frame,
+            "observed_revision":frame.revision.map(|(launch, version)| format!("{launch:x}-{version}")),
+            "lawn":lawn, "sward":sward,
+        }))
+    }
+
+    pub(crate) fn encode_grass_feedback(
+        &self, enc: &mut wgpu::CommandEncoder, sample: Option<&GrassSample>,
+        origin: Option<crate::cluster_draw::PresentedFrame>,
+    ) {
         if let Some(l) = self.lawn() {
             let visibility = sample.and_then(|g| g.resolve(enc, GrassSample::LAWN));
-            l.encode_grass_feedback(enc, visibility);
+            l.encode_grass_feedback(enc, visibility, origin);
         }
         if let Some(s) = self.sward() {
             let visibility = sample.and_then(|g| g.resolve(enc, GrassSample::SWARD));
-            s.encode_grass_feedback(enc, visibility);
+            s.encode_grass_feedback(enc, visibility, origin);
         }
     }
 

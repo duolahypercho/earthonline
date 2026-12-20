@@ -4720,7 +4720,7 @@ impl Renderer {
         ts: Option<(&wgpu::QuerySet, u32)>,
         previews: &[reload::Output],
     ) {
-        self.encode_camera(enc, color, resolve, depth, ids, ts, previews, None);
+        self.encode_camera(enc, color, resolve, depth, ids, ts, previews, None, false);
     }
 
     /// Only the presenting owner knows its frame counter and live scene revision.
@@ -4736,6 +4736,7 @@ impl Renderer {
         ts: Option<(&wgpu::QuerySet, u32)>,
         previews: &[reload::Output],
         origin: Option<cluster_draw::PresentedFrame>,
+        sample_live_grass: bool,
     ) {
         if let Some(agents) = self.agents.get() { agents.begin_player_trace(); }
         if let Some(split) = &self.vt_split {
@@ -4972,8 +4973,11 @@ impl Renderer {
         // (`--scale-card`) a bench reads the scene depth back after the frame.
         let rest_skip = if rt.is_some() { lab::toggle_u32("rest_skip", 0) } else { 0 };
         let post_rest_probe = city_probe::shot_depth_requested(self);
-        let grass_sample = (city_probe::grass_requested(self) && city_view
+        let grass_requested = city_probe::grass_requested(self)
+            || (origin.is_some() && sample_live_grass && city_probe::coverage_enabled());
+        let grass_sample = (grass_requested && city_view
             && !ug.no_sky_portal && !self.debug_ids && rest_skip == 0 && rest_meas == 0
+            && lab::toggle_u32("city_skip", 0) == 0
             && rigid_vegetation::foliage_enabled() && self.groundcover.has_grass_feedback())
             .then(|| groundcover::GrassSample::new(&self.look.device));
         let instance_votes = city_probe::instance_votes::begin(self, enc);
@@ -5786,7 +5790,7 @@ impl Renderer {
             lighting::empty_span(enc, lts, lighting::Q_CITY_REST, "city rest (in the city pass)");
         }
         if city_view && !ug.no_sky_portal && rest_meas & 4 == 0 && rigid_vegetation::foliage_enabled() {
-            self.groundcover.encode_grass_feedback(enc, grass_sample.as_ref());
+            self.groundcover.encode_grass_feedback(enc, grass_sample.as_ref(), origin);
         }
         if let Some(a) = self.agents.get().filter(|_| city_view) {
             if drs_subrect {

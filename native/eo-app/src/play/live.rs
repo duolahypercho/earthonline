@@ -668,6 +668,12 @@ impl Session {
         }
     }
 
+    pub(super) fn grass_observation_requested(&self) -> bool {
+        self.offscreen && (self.city_return.parked || self.pending.iter().any(|p| {
+            matches!(p.request.command, Command::Status { .. } | Command::Frame { .. })
+        }))
+    }
+
     pub(super) fn camera_revision(&self) -> (u128, u64) {
         (self.launch_ns, self.scene.version)
     }
@@ -769,6 +775,9 @@ impl Session {
                 status["nanite_observation"] = renderer.cluster_draw.as_ref()
                     .and_then(|draw| draw.observe_nanite(presented))
                     .unwrap_or(Value::Null);
+                if let Some(grass) = renderer.groundcover.observe_grass(presented) {
+                    status["grass_observation"] = grass;
+                }
             }
             status
         };

@@ -3231,9 +3231,16 @@ impl LawnBladesGpu {
         self.pages.is_some()
     }
 
-    pub(crate) fn encode_grass_feedback(&self, enc: &mut wgpu::CommandEncoder, visibility: Option<&wgpu::Buffer>) {
+    pub(crate) fn observe_grass(&self, frame: crate::cluster_draw::PresentedFrame) -> Option<serde_json::Value> {
+        self.pages.as_ref()?.observe_grass(frame, self.active.load(Ordering::Relaxed))
+    }
+
+    pub(crate) fn encode_grass_feedback(
+        &self, enc: &mut wgpu::CommandEncoder, visibility: Option<&wgpu::Buffer>,
+        origin: Option<crate::cluster_draw::PresentedFrame>,
+    ) {
         if let Some(pages) = &self.pages && self.active.load(Ordering::Relaxed) {
-            pages.feedback(enc, visibility);
+            pages.feedback(enc, visibility, origin);
         }
     }
 

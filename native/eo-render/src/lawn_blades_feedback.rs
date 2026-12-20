@@ -1,6 +1,6 @@
 //! Stamp paired camera and shadow submissions through the renderer's readback ring.
 use super::Shape;
-use crate::bounds;
+use crate::{bounds, cluster_draw::PresentedFrame};
 use serde_json::{Value, json};
 use std::sync::Mutex;
 
@@ -30,6 +30,7 @@ struct Sample {
     copy_missed: bool,
     queried: bool,
     visible: Option<bool>,
+    presented: Option<PresentedFrame>,
 }
 
 impl Sample {
@@ -44,6 +45,23 @@ impl Sample {
         }
         Some(self)
     }
+
+    fn observation(self, current: Sample, frame: PresentedFrame) -> Option<bool> {
+        if current.copy_missed || self.serial != current.serial || self.presented != Some(frame)
+            || !self.drawn || !self.queried {
+            return None;
+        }
+        self.visible
+    }
+}
+
+fn counts(cmd: &[u32], capacity: u32) -> Value {
+    json!({
+        "root": cmd[1], "detail": cmd[6],
+        "instances": cmd[1]+cmd[6],
+        "at_capacity": cmd[1]+cmd[6] >= capacity,
+        "submitted_triangles": (cmd[0]*cmd[1]+cmd[5]*cmd[6])/3,
+    })
 }
 
 struct State {
@@ -133,7 +151,10 @@ impl Feedback {
         s.selected.then_some(s.hzb)
     }
 
-    pub fn copy(&self, enc: &mut wgpu::CommandEncoder, commands: &wgpu::Buffer, visibility: Option<&wgpu::Buffer>) {
+    pub fn copy(
+        &self, enc: &mut wgpu::CommandEncoder, commands: &wgpu::Buffer,
+        visibility: Option<&wgpu::Buffer>, origin: Option<PresentedFrame>,
+    ) {
         let mut state = self.state.lock().unwrap();
         let mut sample = state.current;
         if sample.drawn {
@@ -141,6 +162,7 @@ impl Feedback {
             let counts = (commands, COMMAND_BYTES, 0);
             let recorded = if let Some(query) = visibility {
                 sample.queried = true;
+                sample.presented = origin;
                 state.staging.record(enc, sample.serial, &[
                     counts, (query, QUERY_BYTES, COMMAND_BYTES),
                 ], sample)
@@ -151,6 +173,22 @@ impl Feedback {
         }
     }
 
+    pub fn observe_grass(&self, frame: PresentedFrame, active: bool, capacity: u32) -> Option<Value> {
+        if !active { return None; }
+        let mut state = self.state.lock().unwrap();
+        state.collect();
+        let sample = state.completed?;
+        let passed = sample.observation(state.current, frame)?;
+        Some(json!({
+            "serial":sample.serial, "hzb":sample.hzb,
+            "camera":counts(&sample.commands[if sample.hzb {10} else {0}..], capacity),
+            "c0":sample.c0.then(|| counts(&sample.commands[..10], capacity)),
+            "c0_tile_replays":sample.tile_views,
+            "passed_camera_depth":passed,
+            "may_include_thatch_floor":self.may_include_thatch_floor,
+        }))
+    }
+
     pub fn diagnostics(&self, active: bool, capacity: u32, bytes: u64) -> Value {
         let mut state = self.state.lock().unwrap();
         state.collect();
@@ -159,14 +197,7 @@ impl Feedback {
             .completed
             .filter(|s| active && !current.copy_missed && s.serial == current.serial);
         drop(state);
-        let counts = |cmd: &[u32]| {
-            json!({
-                "root": cmd[1], "detail": cmd[6],
-                "instances": cmd[1]+cmd[6],
-                "at_capacity": cmd[1]+cmd[6] >= capacity,
-                "submitted_triangles": (cmd[0]*cmd[1]+cmd[5]*cmd[6])/3,
-            })
-        };
+
         let kinds: &[&str] = match self.source {
             Shape::Clump => &[
                 "live",
@@ -210,10 +241,10 @@ impl Feedback {
             "gpu": sample.map(|s| json!({
                 "serial": s.serial, "world_clock_s_mod_3600": s.clock, "eye": s.eye,
                 "hzb": s.hzb,
-                "pre_hzb": counts(&s.commands[..10]),
+                "pre_hzb": counts(&s.commands[..10], capacity),
                 "c0_tile_replays": s.tile_views,
-                "camera": counts(&s.commands[if s.hzb {10} else {0}..]),
-                "c0": s.c0.then(|| counts(&s.commands[..10])),
+                "camera": counts(&s.commands[if s.hzb {10} else {0}..], capacity),
+                "c0": s.c0.then(|| counts(&s.commands[..10], capacity)),
             })),
         });
         if let Some(passed) = sample.and_then(|s| s.visible) {
@@ -227,6 +258,21 @@ impl Feedback {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nanite_grass_observation_matches_presented_frame_revision_and_copy() {
+        let source = PresentedFrame { frame: 20, revision: Some((0xab, 4)) };
+        let current = Sample { serial: 12, ..Default::default() };
+        let sample = Sample { serial: 12, drawn: true, queried: true, visible: Some(false),
+            presented: Some(source), ..Default::default() };
+        assert_eq!(sample.observation(current, source), Some(false));
+        assert_eq!(sample.observation(current, PresentedFrame { frame: 21, ..source }), None);
+        assert_eq!(sample.observation(current, PresentedFrame { revision: Some((0xab, 5)), ..source }), None);
+        assert_eq!(sample.observation(Sample { serial: 13, ..current }, source), None);
+        assert_eq!(sample.observation(Sample { copy_missed: true, ..current }, source), None);
+        assert_eq!(Sample { queried: false, ..sample }.observation(current, source), None);
+        assert_eq!(Sample { presented: None, ..sample }.observation(current, source), None);
+    }
 
     #[test]
     fn nanite_grass_visibility_requires_this_draw_and_the_current_camera() {
