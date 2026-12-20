@@ -36,11 +36,69 @@ fn ground_mix(a: GroundScan, b: GroundScan, amount: f32) -> GroundScan {
                       mix(a.rough, b.rough, amount), mix(a.ao, b.ao, amount));
 }
 
+// The CPU chart rebases by whole 15 m periods on each ECEF axis.
+// Stagger eight rows of eight centres per period. Wrap only the integer
+// seed, never a derivative or the displacement from a centre.
+const GROUND_PERIOD_M = 15.;
+fn ground_patch(p: vec2f, dx: vec2f, dy: vec2f, layer: i32, axis: u32) -> GroundScan {
+    let spacing = GROUND_PERIOD_M / 8.;
+    let grid = vec2f(p.x - 0.5 * p.y, p.y) / spacing;
+    let f = fract(grid);
+    let upper = f.x + f.y > 1.;
+    let step_dir = select(1., -1., upper);
+    let base = floor(grid) + select(0., 1., upper);
+    let q = select(f, 1. - f, upper);
+    // A centre has zero weight before the edge opposite it. Adjacent
+    // triangles thus agree exactly and often need just one or two scans.
+    let bary = vec3f(1. - q.x - q.y, q);
+    let blend = smoothstep(vec3f(0.19), vec3f(0.72), bary);
+    let weights = blend / dot(blend, vec3f(1.));
+    let inv = cc0_linv(layer) * vec2f(1., -1.);
+    let misc = cc0_lmisc(layer);
+    let mean = GroundScan(cc0_lmean(layer).rgb, vec3f(0.), misc.x, misc.y);
+    // Once a pixel covers a patch, its random choice is itself unresolved.
+    let footprint = max(length(dx), length(dy)) / spacing;
+    let detail = 1. - smoothstep(0.25, 0.8, footprint);
+    if (detail <= 0.) { return mean; }
+
+    var result: GroundScan;
+    for (var j = 0u; j < 3u; j++) {
+        let w = weights[j];
+        if (w == 0.) { continue; }
+        let corner = vec2f(select(0., 1., j == 1u), select(0., 1., j == 2u));
+        let cell = vec2i(base + corner * step_dir);
+        let id = vec2f(f32((2 * cell.x + cell.y) & 15), f32(cell.y & 7) + 8. * f32(axis));
+        let offset = vec2f(fs_hash(id + 1.7), fs_hash(id + 26.3));
+        let angle = 2. * FS_PI * fs_hash(id + 13.2);
+        let dir = vec2f(cos(angle), sin(angle));
+        let rot = mat2x2f(dir, vec2f(-dir.y, dir.x));
+        let d = (q - corner) * (step_dir * spacing);
+        let uv = (rot * vec2f(d.x + 0.5 * d.y, d.y)) * inv + offset;
+        let gx = (rot * dx) * inv;
+        let gy = (rot * dy) * inv;
+        var weight = w * detail;
+        if (misc.w < 0.) {
+            // An unpromoted stream tail shares a slice with other materials.
+            // Use this scan's mean where the filter would reach another cell.
+            let edge = 0.5 - abs(fract(uv) - 0.5);
+            let radius = max(1e-5, max(length(gx), length(gy)) * cc0_grad_scale());
+            weight *= smoothstep(radius, 2. * radius, min(edge.x, edge.y));
+        }
+        let tap = cc0_tap_raw(uv, gx, gy, layer);
+        let nz = sqrt(max(1. - dot(tap.n, tap.n), 0.04));
+        // The +Y OpenGL map is already image-up. Undo the chart rotation
+        // on its slopes, with the V flip applied only to the texture lookup.
+        result.slope += vec3f(transpose(rot) * tap.n, 0.) * (weight / nz);
+        result.rgb += mean.rgb * w + (tap.alb.rgb - mean.rgb) * weight;
+        result.rough += mean.rough * w + (tap.rough - mean.rough) * weight;
+        result.ao += mean.ao * w + (tap.ao - mean.ao) * weight;
+    }
+    return result;
+}
+
 // Map in ECEF metres, independent of the current local east and north.
-// U follows the tangent, V runs against the OpenGL map's image-up axis.
 // Blend surface gradients so a flat normal texel never changes the DEM.
 fn ground_scan(p: vec3f, dx: vec3f, dy: vec3f, n: vec3f, layer: i32) -> GroundScan {
-    let inv = cc0_linv(layer);
     let w2 = n * n;
     let w4 = w2 * w2;
     let weights = w4 / dot(w4, vec3f(1.));
@@ -51,19 +109,77 @@ fn ground_scan(p: vec3f, dx: vec3f, dy: vec3f, n: vec3f, layer: i32) -> GroundSc
         if (w < 0.0001) { continue; }
         let t = axes[(i + 1u) % 3u];
         let b = axes[(i + 2u) % 3u] * sign(n[i]);
-        let projection = transpose(mat2x3f(t * inv.x, -b * inv.y));
-        let tap = cc0_tap_raw(projection * p, projection * dx, projection * dy, layer);
-        let nz = sqrt(max(1. - dot(tap.n, tap.n), 0.04));
-        result.slope += (t * tap.n.x + b * tap.n.y) * (w / nz);
-        result.rgb += tap.alb.rgb * w;
-        result.rough += tap.rough * w;
-        result.ao += tap.ao * w;
+        let plane = mat2x3f(t, b);
+        let project = transpose(plane);
+        let material = ground_patch(project * p, project * dx, project * dy, layer, i);
+        result.slope += (plane * material.slope.xy) * w;
+        result.rgb += material.rgb * w;
+        result.rough += material.rough * w;
+        result.ao += material.ao * w;
     }
     // Use the measured mean to preserve the terrain tint shared by the
     // coarse cut, the surface cards and ray hits. Mix relative reflectance
     // only after each scan has been calibrated against its own mean.
     result.rgb = clamp(result.rgb / max(cc0_lmean(layer).rgb, vec3f(0.001)), vec3f(0.35), vec3f(2.2));
     return result;
+}
+
+// Wind sea without the city's bathymetry or FFT textures. Each ECEF wave
+// makes an integer number of cycles along a chart period. Spread the
+// directions over the sphere so the tangent projection works at both poles.
+// The result is the normal perturbation in ECEF and remaining slope variance.
+fn ground_waves(p: vec3f, dx: vec3f, dy: vec3f, up: vec3f, view: vec3f,
+                wind: vec3f, amount: f32) -> vec4f {
+    let modes = array<vec3f, 24>(
+        vec3f(  1,   2,   -1), vec3f( -3,   -1,    2), vec3f(  2,   -3,   1), vec3f( -1,    3,   4),
+        vec3f(  4,  -2,   -5), vec3f( -5,    5,   -2), vec3f(  3,    7,   5), vec3f(  7,   -4,   6),
+        vec3f( -9, -10,    7), vec3f( 11,   12,    3), vec3f(  7,   -5, -17), vec3f(-14,    7, -13),
+        vec3f( 13,  21,  -19), vec3f(-28,   -9,   17), vec3f( 36,  -15,  11), vec3f( -8,  -39, -24),
+        vec3f( 19, -29,   47), vec3f(-34,   56,   13), vec3f( 54,   23, -49), vec3f(-51,  -58, -44),
+        vec3f(-73,   9,  -93), vec3f( 45, -123,  -40), vec3f(106,   79,  91), vec3f(-91, -126, 110),
+    );
+    let speed = length(wind);
+    let direction = wind / max(speed, 0.01);
+    let hours = skyu.wet.w / 3600.;
+    let chart = fract(p / GROUND_PERIOD_M);
+    var slope = vec3f(0.);
+    var total = 0.;
+    var resolved = 0.;
+    for (var i = 0u; i < 24u; i++) {
+        let k = modes[i];
+        let freq = length(k) / GROUND_PERIOD_M;
+        let dir = normalize(k);
+        // Cross seas in a calm, cosine spreading with a sustained wind.
+        // A reversing mode goes through zero before it changes direction.
+        let spread = mix(1., dot(dir, direction), smoothstep(0., 1.5, speed));
+        let axis = (dir - up * dot(dir, up)) * spread;
+        let energy = dot(axis, axis);
+        total += energy;
+        // Filter each direction separately, including at grazing incidence.
+        let cycles = max(abs(dot(k, dx)), abs(dot(k, dy))) / GROUND_PERIOD_M;
+        let visible = amount * (1. - smoothstep(0.12, 0.48, cycles));
+        if (visible <= 0.) { continue; }
+        // Deep-water dispersion. Round to whole cycles per animation hour
+        // so a wrapped sky clock and a changed local chart preserve phase.
+        let turns = round(3600. * sqrt(9.81 * freq / (2. * FS_PI)));
+        let phase = dot(k, chart) + f32(i) * 0.618034 - sign(spread) * fract(hours * turns);
+        slope += axis * (visible * cos(2. * FS_PI * fract(phase)));
+        resolved += energy * visible * visible;
+    }
+    // As in water.wgsl, preserve the Cox-Munk wind budget as detail fades.
+    // Reserve a quarter for short capillaries. A cosine's mean square is 1/2.
+    let mss = 0.003 + 0.00512 * speed;
+    let scale = 0.75 * mss / max(total, 1e-5);
+    // At grazing incidence a steep facet can send the mirror ray through
+    // the still sea or even flip the two-sided RT receiver. For up + f*s
+    // the reflected ray reaches the tangent plane at
+    // 1/f = q + sqrt(q*q + dot(s,s)), q = -dot(s,view) / dot(up,view).
+    // Stay inside that bound smoothly and return hidden variance to GGX.
+    let s = slope * sqrt(2. * scale);
+    let q = max(0., -dot(s, view)) / max(dot(up, view), 1e-4);
+    let limit = q + sqrt(q * q + dot(s, s));
+    let keep = inverseSqrt(1. + limit * limit);
+    return vec4f(s * keep, max(mss - scale * resolved * keep * keep, 0.25 * mss));
 }
 
 struct GroundLight {
@@ -96,8 +212,8 @@ fn ground_shade(v: GroundV) -> GroundLight {
     var albedo = v.albedo;
     var rough = 0.9;
     var ao = 1.;
+    let basis = mat3x3f(v.east, v.up, v.south);
     if (ready && wet < 1.) {
-        let basis = mat3x3f(v.east, v.up, v.south);
         let geom = normalize(basis * n0);
         // A granular mineral finish for steeper relief, with no inferred
         // land use or vegetation class. Natural soil and gravel are dielectrics.
@@ -118,13 +234,19 @@ fn ground_shade(v: GroundV) -> GroundLight {
         ao = mix(ao, scan.ao, weight);
     }
 
-    // Unresolved ocean waves. Convert Cox-Munk mean square slope to an
-    // equivalent microfacet width (alpha = roughness squared). Use the
-    // shared water shader's visible-facet Fresnel, never a local bay map.
-    let mss = 0.003 + 0.00512 * length(skyu.wind.xy);
-    let sea = wet * amount;
-    rough = mix(rough, min(sqrt(sqrt(mss)), 1.), sea);
+    // Only shade the waves. The vertex positions, shoreline and collision
+    // keep the same still-sea datum. Filtered slope feeds both GGX and the
+    // shared water shader's visible-facet Fresnel.
     let view = -v.eye_ray / max(distance_m, 1e-5);
+    let sea = wet * amount;
+    var mss = 0.;
+    if (sea > 0.) {
+        let wind = v.east * skyu.wind.x + v.south * skyu.wind.y;
+        let waves = ground_waves(v.metres, dx, dy, normalize(basis * n), basis * view, wind, sea);
+        n = normalize(n + transpose(basis) * waves.xyz);
+        mss = waves.w;
+        rough = mix(rough, min(sqrt(sqrt(mss)), 1.), sea);
+    }
     let nv = clamp(dot(n, view), 0.001, 1.);
     let f0 = mix(0.04, WO_F0, sea);
     let soil_f = mix(0.04, max(1. - rough, 0.04), pow(1. - nv, 5.));
@@ -145,7 +267,8 @@ fn ground_shade(v: GroundV) -> GroundLight {
     // A rough surface sees a wider sky lobe. Keep the exact radiance added
     // and its multiplier so the deferred composite can replace it once.
     let r = reflect(-view, n);
-    let sky = lk_sky_dome(vec3f(r.x, max(r.y, 0.004), r.z));
+    let rise = sea * 1.3 * sqrt(mss) * (1. - max(r.y, 0.));
+    let sky = lk_sky_dome(vec3f(r.x, max(r.y, 0.004) + rise, r.z));
     let radiance = mix(sky, fs_sh(n) / FS_PI, rough * rough);
     let weight = vec3f(fresnel * ao);
     let reflection = radiance * weight * (look.ambient.w * look.env_class.w);
