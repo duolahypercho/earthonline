@@ -108,6 +108,233 @@ fn mixed_chart_shader_writes_only_for_original_and_feedback_entries() {
     }
 }
 
+
+/// The same source composition as the native opaque city recipe, including
+/// volume-free lists, the G-buffer and the optional Nanite ownership route.
+fn production_city_source(class: u32, free: bool, routed: bool) -> String {
+    use crate::{look, rt_composite};
+
+    let src = look::city_material_source(&[], class, true);
+    let src = if free { look::volume_free(src) } else { src };
+    let src = rt_composite::ensure_rt_gbuf_wgsl(src, true, true, false);
+    if routed {
+        crate::cluster_draw::raster::ownership::source(src)
+    } else {
+        src
+    }
+}
+
+fn production_city_features() -> crate::look::ShaderFeatures {
+    crate::look::ShaderFeatures {
+        rt_gi: true,
+        rt_reflect: true,
+        rt_shadows: false,
+        virtual_shadow_maps: true,
+        street_pbr: true,
+        ..crate::look::ShaderFeatures::ALL
+    }
+}
+
+fn assert_production_variant(
+    src: &str,
+    label: &str,
+    sets: usize,
+    logical_layers: usize,
+    variant: Option<bool>,
+    coverage: bool,
+) {
+    use wgpu::naga;
+    use naga::valid::GlobalUse;
+
+    let module = naga::front::wgsl::parse_str(src)
+        .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+    let info = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+
+    let constant = |name: &str, expected: naga::Literal| {
+        let (_, c) = module.constants.iter()
+            .find(|(_, c)| c.name.as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("{label}: missing {name}"));
+        assert_eq!(
+            module.global_expressions[c.init],
+            naga::Expression::Literal(expected),
+            "{label}: {name}"
+        );
+    };
+    constant("CC0_MAT_LAYERS", naga::Literal::U32(logical_layers as u32));
+    if sets != 0 {
+        let layout = runtime::layout();
+        assert_eq!(layout.sets(), sets);
+        constant("VT_SET_COUNT", naga::Literal::U32(sets as u32));
+        constant("VT_COUNT", naga::Literal::U32((sets * asset::PAGES) as u32));
+        constant("VT_BASE", naga::Literal::I32((logical_layers - sets) as i32));
+        for (i, id) in layout.sources.iter().enumerate() {
+            let layer = logical_layers - sets + i;
+            assert_eq!(crate::cc0::layer_of(id), Some(layer as u32), "{label}: {id}");
+            constant(
+                &format!("CC0_L_{}", id.to_uppercase()),
+                naga::Literal::I32(layer as i32),
+            );
+        }
+    } else {
+        assert!(!module.constants.iter().any(|(_, c)| c.name.as_deref() == Some("VT_SET_COUNT")));
+        for (layer, set) in ac::MATERIAL_SETS.iter().enumerate() {
+            constant(
+                &format!("CC0_L_{}", set.id.to_uppercase()),
+                naga::Literal::I32(layer as i32),
+            );
+        }
+    }
+
+    let mut bindings = module.global_variables.iter()
+        .filter(|(_, v)| v.binding.is_some_and(|b| b.group == 0 && b.binding == 21));
+    let (material, global) = bindings.next().expect("city material binding");
+    assert!(bindings.next().is_none(), "{label}: duplicate material binding");
+    let access = if sets == 0 {
+        assert_eq!(global.name.as_deref(), Some("cc0_mats"));
+        naga::StorageAccess::LOAD
+    } else {
+        assert_eq!(global.name.as_deref(), Some("vt_materials"));
+        let naga::TypeInner::Struct { members, .. } = &module.types[global.ty].inner else {
+            panic!("{label}: missing VT material table");
+        };
+        assert_eq!(members[1].offset as u64, runtime::layout().feedback());
+        assert_eq!(members[2].offset as u64, runtime::layout().bytes());
+        naga::StorageAccess::LOAD | naga::StorageAccess::STORE
+    };
+    assert_eq!(global.space, naga::AddressSpace::Storage { access });
+
+    let vs = module.entry_points.iter()
+        .position(|e| e.name == "vs" && e.stage == naga::ShaderStage::Vertex)
+        .expect("city vertex entry");
+    assert!(info.get_entry_point(vs)[material].is_empty(), "{label}: vertex samples materials");
+    let (fs, entry) = module.entry_points.iter().enumerate()
+        .find(|(_, e)| e.name == "fs_rtg" && e.stage == naga::ShaderStage::Fragment)
+        .expect("city G-buffer entry");
+    let uses = info.get_entry_point(fs);
+    let writes = sets != 0 && variant != Some(false);
+    assert!(uses[material].contains(GlobalUse::READ), "{label}: no material reads");
+    assert_eq!(uses[material].contains(GlobalUse::WRITE), writes, "{label}: feedback access");
+    for (h, v) in module.global_variables.iter() {
+        if v.binding.is_some() && h != material {
+            assert!(!uses[h].intersects(GlobalUse::WRITE | GlobalUse::ATOMIC),
+                "{label}: unexpected shared write {:?}", v.binding);
+        }
+    }
+
+    // Color + diffuse/reflective G-buffer MRTs, with a trailing integer
+    // face-key attachment for coverage. The feedback entry exports none.
+    if variant == Some(true) {
+        assert!(entry.function.result.is_none(), "{label}: writer has output");
+    } else {
+        let result = entry.function.result.as_ref().expect("city fragment output");
+        let naga::TypeInner::Struct { members, .. } = &module.types[result.ty].inner else {
+            panic!("{label}: expected G-buffer MRT struct");
+        };
+        assert_eq!(members.len(), 6 + usize::from(coverage), "{label}");
+        for (slot, member) in members.iter().enumerate() {
+            assert!(matches!(member.binding.as_ref(), Some(naga::Binding::Location { location, .. }) if *location as usize == slot),
+                "{label}: MRT location {slot}");
+            if coverage && slot == 6 {
+                assert!(matches!(module.types[member.ty].inner, naga::TypeInner::Scalar(naga::Scalar::U32)));
+            } else {
+                assert!(matches!(module.types[member.ty].inner,
+                    naga::TypeInner::Vector { size: naga::VectorSize::Quad, scalar: naga::Scalar::F32 }));
+            }
+        }
+    }
+}
+
+#[test]
+fn production_city_vt_split_shader_matrix() {
+    use crate::{city_probe::shaded, look, virtual_texture::specialization};
+
+    // Other renderer tests may temporarily register optional material
+    // layers. Use the same registry lock and the generated layer count.
+    let _switches = crate::garage_lights::SWITCHES.lock().unwrap_or_else(|e| e.into_inner());
+    let original_mask =
+        p::PLAY_DEFAULT_MASK | p::BIT_VIRTUAL_TEXTURES | p::BIT_VT_CITY | p::BIT_MATERIAL_PARALLAX;
+    let split_mask = original_mask | p::BIT_VT_SPLIT_FEEDBACK;
+    p::with_mask(split_mask, || {
+        assert!(runtime::enabled(), "city VT requires the native 4K registry");
+        assert_eq!(runtime::layout().sets(), 27);
+        let logical_layers = crate::cc0::material_layers();
+        assert!(logical_layers >= ac::MATERIAL_SETS.len() + 1);
+        assert_eq!(crate::cc0::gpu_material_slices(), logical_layers - 27 + runtime::CITY_LAYOUT.slices);
+
+        look::with_shader_features(production_city_features(), || {
+            // All seven compiled production pipelines, including the
+            // street-near original that is excluded from split submission.
+            for (class, free) in [
+                (look::CITY_GENERAL, true),
+                (look::CITY_GENERAL, false),
+                (look::CITY_STREET, true),
+                (look::CITY_STREET, false),
+                (look::CITY_LANDMARK, false),
+                (look::CITY_SPECIAL, false),
+                (look::CITY_GLASS, false),
+            ] {
+                let routed = matches!(class, look::CITY_GENERAL | look::CITY_LANDMARK);
+                let src = production_city_source(class, free, routed);
+                // Removing the split switch preserves the combined shader.
+                assert_eq!(src, p::with_mask(original_mask, || production_city_source(class, free, routed)));
+                for variant in [None, Some(false), Some(true)] {
+                    let text = match variant {
+                        None => src.clone(),
+                        Some(false) => specialization::no_feedback(src.clone()),
+                        Some(true) => specialization::feedback_only(src.clone()),
+                    };
+                    let label = format!("class {class} free={free} writer={variant:?}");
+                    assert_production_variant(&text, &label, 27, logical_layers, variant, false);
+                    // The face-key variant is used only for color-producing
+                    // stages. The writer retains its empty output.
+                    if variant != Some(true) {
+                        let tagged = shaded::source(&text, 6, routed);
+                        assert_production_variant(
+                            &tagged, &format!("{label} coverage"), 27, logical_layers, variant, true,
+                        );
+                    }
+                }
+            }
+        });
+    });
+}
+
+#[test]
+fn production_city_vt_shader_registry_rollback() {
+    use crate::look;
+
+    let _switches = crate::garage_lights::SWITCHES.lock().unwrap_or_else(|e| e.into_inner());
+    let base = p::PLAY_DEFAULT_MASK | p::BIT_MATERIAL_PARALLAX | p::BIT_VT_SPLIT_FEEDBACK;
+    // Keep the split request present. The city kill switch falls back to
+    // the four-pilot registry, and the VT master kill switch restores the
+    // ordinary CC0 material binding even when the city option is present.
+    for (mask, sets) in [
+        (base | p::BIT_VIRTUAL_TEXTURES, 4),
+        (base | p::BIT_VT_CITY, 0),
+    ] {
+        p::with_mask(mask, || {
+            assert_eq!(runtime::enabled(), sets != 0);
+            let count = crate::cc0::material_layers();
+            let expected_slices = if sets == 0 { count } else { count - sets + runtime::layout().slices };
+            assert_eq!(crate::cc0::gpu_material_slices(), expected_slices);
+            look::with_shader_features(production_city_features(), || {
+                for class in [look::CITY_GENERAL, look::CITY_STREET] {
+                    let routed = class == look::CITY_GENERAL;
+                    let src = production_city_source(class, true, routed);
+                    assert_production_variant(
+                        &src, &format!("rollback sets={sets} class={class}"), sets, count, None, false,
+                    );
+                }
+            });
+        });
+    }
+}
+
 #[test]
 fn four_real_packs_compare_feedback_and_outputs() {
     if std::env::var_os("EO_LAB_VT_FIXTURE_CACHE").is_none() {
