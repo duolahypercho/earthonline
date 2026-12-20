@@ -262,10 +262,16 @@ fn compare_shared(
     }
     assert_eq!(resolved["cache"]["failed"], 0, "{resolved}");
     let transfers = &resolved["cache"]["transfers"];
-    let writes = transfers["texture_writes"].as_u64().unwrap();
-    let uploaded = resolved["cache"]["uploaded_pages"].as_u64().unwrap();
+    let start = &demand["cache"];
+    let writes = transfers["texture_writes"].as_u64().unwrap()
+        - start["transfers"]["texture_writes"].as_u64().unwrap();
+    let uploaded = resolved["cache"]["uploaded_pages"].as_u64().unwrap()
+        - start["uploaded_pages"].as_u64().unwrap();
+    let fills = transfers["fill_frames"].as_u64().unwrap()
+        - start["transfers"]["fill_frames"].as_u64().unwrap();
     assert!(writes > 0 && writes <= 3 * uploaded);
-    if transfers["fill_frames"].as_u64().unwrap() > 0 {
+    if (width, height) == (1920, 1080) { assert!(fills > 0, "{transfers}"); }
+    if fills > 0 {
         assert!(writes < 3 * uploaded, "no adjacent transfers coalesced: {transfers}");
     }
     assert_eq!(resolved["cache"]["atlas_mip1_slots"], 576);
@@ -1209,6 +1215,8 @@ fn survey_frame_for_scans(
                 && feedback.iter().all(|(_, votes, fine)| *votes > 0 && *fine > 0)
                 && current["cache"]["misses"] == previous["cache"]["misses"]
             {
+                anyhow::ensure!(started.elapsed() < Duration::from_secs(20),
+                    "regional VT resolved after deadline at frame {frames}: {feedback:?}");
                 eprintln!("regional VT resolved in {frames} frames: {feedback:?} (scan, votes, fine pages), zero misses");
                 break;
             }
