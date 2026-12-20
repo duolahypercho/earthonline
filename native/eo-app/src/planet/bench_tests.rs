@@ -260,7 +260,7 @@ fn planet_furniture_rotated_row_releases_a_clear_walker() -> Result<()> {
             2 => point(1.05, 0.),
             _ => point(12. + ((id - 3) % 6) as f64 * 3., 3. + ((id - 3) / 6) as f64 * 3.),
         }, 135.)?;
-        let start = point(-1.05, 0.03);
+        let start = point(-1.05, 0.20);
         let opts = Options {
             on: true, no_cache: true, furniture: true, lumen: true, package: Some(path),
             start: GeoPos::new(start.lat(), start.lon(), 100.),
@@ -284,6 +284,11 @@ fn planet_furniture_rotated_row_releases_a_clear_walker() -> Result<()> {
             p.object.source.as_ref() == "osm/node" && matches!(p.object.key, 1 | 2)
         }).map(|(p, _)| p.in_frame(old.frame).bounds).collect();
         assert_eq!(row.len(), 2);
+        // Start on the front slat and let the ordinary controller check
+        // support. A ray-only landing can start inside the backrest.
+        let landed = f.walker.as_ref().unwrap().body.feet();
+        f.navigate(&mut fly, &HashSet::new(), 1);
+        assert!(f.walker.as_ref().unwrap().body.feet().distance(landed) < 0.03);
 
         // A real landing on the seat prevents the mandatory replacement.
         let w = f.walker.as_ref().unwrap();
