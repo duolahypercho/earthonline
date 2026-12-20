@@ -23,6 +23,8 @@ pub struct Installed {
     pub manifest_sha256: String,
     pub fit_sha256: Option<String>,
     pub stature_m: Option<f32>,
+    /// Mesh-space crown height. The fitted outsole may sit below the bind origin.
+    pub(crate) crown_y: Option<f32>,
     rest: Option<Box<crate::pose_pool::actor_retarget::ActorRest>>,
     pub models: Vec<u32>,
     pub names: Vec<String>,
@@ -1071,6 +1073,7 @@ impl Library {
             manifest_sha256: hex_digest(&manifest),
             fit_sha256: None,
             stature_m: None,
+            crown_y: None,
             rest: None,
             first_pool,
             models: Vec::new(),
@@ -1212,6 +1215,9 @@ impl Library {
                     sole.abs() < 0.12 && (1.2..2.5).contains(&(crown - sole)),
                     "invalid fitted target stature"
                 );
+                if single {
+                    installed.crown_y = Some(crown);
+                }
                 crown - sole
             } else {
                 hi.y - lo.y.min(0.0)

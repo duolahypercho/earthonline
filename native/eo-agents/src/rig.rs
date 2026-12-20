@@ -100,7 +100,7 @@ pub fn head(lib: &Library, a: &GpuAgent) -> Option<Head> {
     let eyes = (Vec3::from(*bind.get(joint("Bip01 LEye"))?) + Vec3::from(*bind.get(joint("Bip01 REye"))?)) * 0.5;
     let height = lib.meta.people_models.iter().position(|&m| m == a.model)
         .and_then(|i| lib.meta.family_heights.get(i).copied())
-        .or_else(|| lib.meta.metahuman_actor.as_ref().filter(|c| c.actor_bind(a.model).is_some())?.stature_m)
+        .or_else(|| lib.meta.metahuman_actor.as_ref().filter(|c| c.actor_bind(a.model).is_some())?.crown_y)
         .unwrap_or(h.y + 0.2).max(h.y + 0.12);
     Some(Head {
         centre: point(lib, a, hj, Vec3::new(eyes.x, eyes.y + 0.015, eyes.z - 0.075))?,

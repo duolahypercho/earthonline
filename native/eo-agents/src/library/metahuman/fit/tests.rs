@@ -84,6 +84,7 @@ fn metahuman_fit_preserves_generator_and_routes_all_tiers() {
             .map(|v| v.pos[1]).fold(f32::INFINITY, f32::min);
         let crown = drawn.filter(|v| crate::vertex_role(v.tag) == crate::M_ROLE_FACE_SKIN)
             .map(|v| v.pos[1]).fold(f32::NEG_INFINITY, f32::max);
+        assert!((cast.crown_y.unwrap() - crown).abs() < 0.001);
         assert!((cast.stature_m.unwrap() - (crown - sole)).abs() < 0.001);
         let hero = lib.meta.hero_models.iter().find(|h| h.model==id).unwrap();
         for (p,eye) in [(bind[7],hero.eye_left),(bind[8],hero.eye_right)] {
