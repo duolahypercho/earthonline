@@ -153,10 +153,46 @@ fn exercise(ctx: &GpuContext, campus: &Path, berlin: &Path) -> Result<()> {
                 .as_bool()
                 .unwrap_or(true)
         );
+
+        let reflection = read_rays(
+            ctx,
+            renderer
+                .rt_reflect()
+                .unwrap()
+                .result_views()
+                .context("reflection results")?,
+        )?;
+        let reflected = reflection
+            .iter()
+            .filter(|(rgba, depth)| *depth > 0. && rgba[..3].iter().any(|v| *v > 1e-4))
+            .count();
+        eprintln!("regional {name} positive-depth reflected samples {reflected}");
+        assert!(
+            reflected > 8,
+            "dispatch had no reflective receivers on {name}"
+        );
+        // Aim from the shade side so both the ground immediately behind
+        // the surveyed building and the sunlit margin stay in view.
+        let center = DVec3::from_array(placement.in_frame(scene.frame).translation).as_vec3();
+        let sun = renderer.look.frame().key_dir;
+        let to_sun = glam::Vec3::new(sun[0] as f32, 0., sun[2] as f32).normalize();
+        let mut back = cam;
+        let side = glam::Vec3::Y.cross(to_sun);
+        let distant = name == "berlin";
+        let direction = (to_sun + 0.44 * side).normalize();
+        back.eye = center - direction * if distant { 210. } else { 70. }
+            + glam::Vec3::Y * if distant { 105. } else { 30. };
+        let target = center - 6.0 * to_sun;
+        let d = target - back.eye;
+        back.yaw = d.x.atan2(-d.z);
+        back.pitch = d.y.atan2(d.x.hypot(d.z));
+        back.fov_y_deg = 52.;
+        shadow_pair(ctx, &mut renderer, &back, width, height, name, distant)?;
         // Orbit, then the same package with the lighting switch rolled
         // back. A parked TLAS must never qualify for either of these.
         renderer.set_planet(ctx, Some(scene), true);
         assert!(renderer.view_rt_scene().is_none());
+        let since_shadow_pair = renderer.rt_gi().unwrap().stats().screen_probe_frames;
         opt.lumen = false;
         let mut forward = Cook::new(&opt, None)?;
         forward.palette = Some((set.clone(), authored.clone()));
@@ -181,7 +217,7 @@ fn exercise(ctx: &GpuContext, campus: &Path, berlin: &Path) -> Result<()> {
         eprintln!("regional {name} {width}x{height} changed pixels {changed}");
         assert!(changed > 100);
         assert_eq!(
-            after.screen_probe_frames,
+            since_shadow_pair,
             renderer.rt_gi().unwrap().stats().screen_probe_frames
         );
         renderer.set_planet(ctx, None, false);
@@ -270,4 +306,136 @@ fn draw(
         png.write_header()?.write_image_data(&rgba)?;
     }
     Ok(rgba)
+}
+
+fn read_plane(ctx: &GpuContext, view: &wgpu::TextureView, bpp: u32) -> Result<Vec<u8>> {
+    let texture = view.texture();
+    let row = texture.width() * bpp;
+    let stride = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let buffer = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("regional illumination readback"),
+        size: u64::from(stride) * u64::from(texture.height()),
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut enc = ctx.device.create_command_encoder(&Default::default());
+    enc.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(stride),
+                rows_per_image: None,
+            },
+        },
+        texture.size(),
+    );
+    ctx.queue.submit([enc.finish()]);
+    Ok(eo_render::read_mapped(ctx, &buffer)?
+        .chunks_exact(stride as usize)
+        .flat_map(|r| r[..row as usize].iter().copied())
+        .collect())
+}
+
+/// Only the stored positive-depth results are receivers. Count the
+/// actual samples of a pass even when the dispatch covered the whole sky.
+fn read_rays(
+    ctx: &GpuContext,
+    views: (wgpu::TextureView, wgpu::TextureView),
+) -> Result<Vec<([f32; 4], f32)>> {
+    use eo_farshore::half::f16;
+    let (color, depth) = views;
+    assert_eq!(color.texture().format(), wgpu::TextureFormat::Rgba16Float);
+    assert_eq!(depth.texture().format(), wgpu::TextureFormat::R32Float);
+    assert_eq!(color.texture().size(), depth.texture().size());
+    let rgba = read_plane(ctx, &color, 8)?;
+    let z = read_plane(ctx, &depth, 4)?;
+    Ok(rgba
+        .chunks_exact(8)
+        .zip(z.chunks_exact(4))
+        .map(|(c, d)| {
+            let depth = f32::from_le_bytes(d.try_into().unwrap());
+            let rgba = std::array::from_fn(|i| {
+                f16::from_bits(u16::from_le_bytes([c[i * 2], c[i * 2 + 1]])).to_f32()
+            });
+            assert!(depth.is_finite() && rgba.iter().all(|v| v.is_finite()));
+            (rgba, depth)
+        })
+        .collect())
+}
+
+fn shadow_pair(
+    ctx: &GpuContext,
+    renderer: &mut Renderer,
+    cam: &Camera,
+    width: u32,
+    height: u32,
+    name: &str,
+    distant: bool,
+) -> Result<()> {
+    renderer.invalidate_planet_history();
+    let lit = draw(
+        ctx,
+        renderer,
+        cam,
+        width,
+        height,
+        3,
+        &format!("{name}-shadow"),
+    )?;
+    let sh = renderer.rt_shadow().context("primary RT sun")?;
+    let samples = read_rays(ctx, sh.result_views().context("sun results")?)?;
+    let before = sh.stats().traced_frames;
+    let options = renderer.look.options;
+    let mut unshadowed = options;
+    unshadowed.shadows = false;
+    renderer.look.set_options(&ctx.device, unshadowed);
+    renderer.invalidate_planet_history();
+    let control = draw(
+        ctx,
+        renderer,
+        cam,
+        width,
+        height,
+        3,
+        &format!("{name}-no-shadow"),
+    )?;
+    assert_eq!(renderer.rt_shadow().unwrap().stats().traced_frames, before);
+    renderer.look.set_options(&ctx.device, options);
+    renderer.invalidate_planet_history();
+    let mut occluded = 0;
+    let mut darkened = 0;
+    let mut clear = 0;
+    let mut changed_clear = 0;
+    let min_depth = if distant { 180. } else { 0. };
+    for (i, (rgba, depth)) in samples.into_iter().enumerate() {
+        if depth <= min_depth {
+            continue;
+        }
+        let (x, y) = (i % (width / 2) as usize, i / (width / 2) as usize);
+        let first = (y * 2 * width as usize + x * 2) * 4;
+        let attenuation = (0..3)
+            .map(|j| i32::from(control[first + j]) - i32::from(lit[first + j]))
+            .sum::<i32>();
+        if rgba[0] < 0.35 && rgba[1] > 0.0 {
+            occluded += 1;
+            darkened += usize::from(attenuation > 12);
+        } else if rgba[0] > 0.99 {
+            clear += 1;
+            changed_clear += usize::from(attenuation > 12);
+        }
+    }
+    eprintln!(
+        "regional {name} darkened {darkened}/{occluded} blocked, {changed_clear}/{clear} clear"
+    );
+    assert!(
+        darkened >= 8 && clear >= 32,
+        "no visible ray shadow on {name}"
+    );
+    assert!(
+        darkened * clear > changed_clear * occluded,
+        "only a global change on {name}"
+    );
+    Ok(())
 }
