@@ -1292,20 +1292,7 @@ fn furnace() {
 
     #[test]
     fn hybrid_reflect_gpu_compute_pipelines_compile_and_accept_ssr_inputs() {
-        struct ResetRtWanted(bool);
-        impl Drop for ResetRtWanted {
-            fn drop(&mut self) {
-                crate::rt_scene::set_wanted(self.0);
-            }
-        }
-        let _guard = ResetRtWanted(crate::rt_scene::wanted());
-        crate::rt_scene::set_wanted(true);
-        let Ok(ctx) = crate::GpuContext::new(wgpu::Instance::default(), None, crate::GpuOptions::default()) else {
-            return;
-        };
-        if !ctx.ray_query {
-            return;
-        }
+        let Some(ctx) = crate::rt_scene::test_context() else { return };
         let f = crate::look::ShaderFeatures {
             rt_reflect: true,
             rt_refine: true,
@@ -1324,7 +1311,7 @@ fn furnace() {
             let vbuf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&verts), usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::BLAS_INPUT });
             let ibuf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&idx), usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::BLAS_INPUT });
             let mbuf = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: 256, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false });
-            let lbuf = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: 4096, usage: wgpu::BufferUsages::UNIFORM, mapped_at_creation: false });
+            let lbuf = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: crate::look::LOOK_UNIFORM_BYTES as u64, usage: wgpu::BufferUsages::UNIFORM, mapped_at_creation: false });
             let scene = crate::rt_scene::RtScene::new(d, &ctx.queue, crate::rt_scene::RtSceneInit { vertex_buf: &vbuf, index_buf: &ibuf, material_buf: &mbuf, look_buf: &lbuf, kit_albedo_view: None, kit_orm_view: None, kit_normal_view: None, kit_layers: 1 });
             let rr = RtReflect::new(d, &ctx.queue, &scene);
             assert!(rr.hybrid_reflect());
