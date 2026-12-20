@@ -239,37 +239,88 @@ fn four_real_packs_compare_feedback_and_outputs() {
 }
 
 
-fn city_shader() -> String {
+fn city_shader(logical_layers: usize, reference: Option<bool>) -> String {
     let vt = p::with_mask(
-        p::BIT_VIRTUAL_TEXTURES | p::BIT_VT_CITY | p::BIT_MATERIAL_PARALLAX,
+        p::PLAY_DEFAULT_MASK | p::BIT_VIRTUAL_TEXTURES | p::BIT_VT_CITY | p::BIT_MATERIAL_PARALLAX,
         runtime::shader,
     );
     assert!(!vt.is_empty());
-    let pre = PRE.replace("CC0_MAT_LAYERS:u32=4u", "CC0_MAT_LAYERS:u32=VT_SET_COUNT");
+    let pre = PRE.replace("CC0_MAT_LAYERS:u32=4u",
+        &format!("CC0_MAT_LAYERS:u32={logical_layers}u"));
     let (head, rest) = MAIN.split_once("fn sample_chart(").unwrap();
     let (_, tail) = rest.split_once("@fragment fn fs_rtg").unwrap();
-    format!("{pre}\n{vt}\n{head}") + r#"
+    let chart = r#"
 fn sample_chart(input:Raster)->Out {
     let pos=vec2u(input.clip.xy);
     let material=pos.x/8u;
     if (material >= VT_SET_COUNT) {
         return Out(vec4f(0.),vec4f(0.),vec4f(0.));
     }
-    let entry=vt_materials.entries[material];
-    let layer=i32(entry.x);
-    let set=u32(layer);
+    let local=pos%vec2u(8u);
+    // Unique request counts per chart, on each mip. The UV cell uses the
+    // chart column, never the fetched material or source's layer.
+    var vote=local.y*8u+local.x;
+    if (pos.y>=8u) { vote=(pos.y-8u)%4u*8u+local.x; }
+    if (input.surface==1u && vote<material) {
+        return Out(vec4f(0.),vec4f(0.),vec4f(0.));
+    }
+    let cell=vec2f((material*13u+5u)%32u,(material*7u+11u)%32u);
+    let fine_px=vec2f(local)+vec2f(60.5);
     var level=0u;
-    var uv=(vec2f(set%32u,(set*7u)%32u)*128.+vec2f(60.)+vec2f(pos%vec2u(8u)))/VT_SIDE;
+    var uv=(cell*128.+fine_px)/VT_SIDE;
     if (pos.y>=8u) {
         level=VT_TAIL+(pos.y-8u)/4u;
         let side=VT_SIDE/exp2(f32(level));
-        uv=(vec2f(pos%vec2u(8u))+.5)/side-vec2f(1.);
+        uv=(vec2f(local.x+material*3u,local.y+material*5u)+.5)/side-vec2f(1.);
     }
+"#;
+    let sample = match reference {
+        None => r#"
+    let entry=vt_materials.entries[material];
+    let layer=i32(entry.x);
     let step=exp2(f32(level))/VT_SIDE;
     let t=vt_tap(uv,vec2f(step,0.),vec2f(0.,step),layer);
     return Out(t.alb,vec4f(t.n,t.rough,t.ao),vec4f(t.h,t.metal,entry.y,1.));
+"#.to_owned(),
+        Some(fine) => format!("let resident_fine = {fine};") + r#"
+    // Analytic expected source from the chart column, independent of the
+    // city's material entries and physical page table. Direct BC samples
+    // use the ordinary six-level tail or raw mip-zero interior.
+    let set=(material*7u+3u)%VT_SET_COUNT;
+    var layer=i32(set);
+    var lod=f32(max(level,VT_TAIL)-VT_TAIL);
+    var chart_uv=uv;
+    if (level==0u && resident_fine) {
+        layer+=i32(VT_SET_COUNT);
+        lod=0.;
+        chart_uv=fine_px/128.;
+    }
+    let alb=textureSampleLevel(cc0_albedo,cc0_samp,chart_uv,layer,lod);
+    let n=textureSampleLevel(cc0_normal,cc0_samp,chart_uv,layer,lod).xy*2.-1.;
+    let r=textureSampleLevel(cc0_rhm,cc0_samp,chart_uv,layer,lod);
+    return Out(alb,vec4f(n,r.xy),vec4f(r.zw,f32(material+1u)/32.,1.));
+"#,
+    };
+    format!("{pre}\n{vt}\n{head}{chart}{sample}\n}}\n@fragment fn fs_rtg{tail}")
 }
-@fragment fn fs_rtg"# + tail
+
+fn compare_direct_bc(image: &[u8], reference: &[u8], pixels: usize) -> f32 {
+    use eo_farshore::half::f16;
+    assert_eq!(image.len(), pixels * 28);
+    assert_eq!(reference.len(), image.len());
+    assert_eq!(&image[pixels * 24..], &reference[pixels * 24..]);
+    let mut max = 0.0f32;
+    for (i, (a, b)) in image[..pixels * 24].chunks_exact(2)
+        .zip(reference[..pixels * 24].chunks_exact(2)).enumerate()
+    {
+        let a = f16::from_bits(u16::from_le_bytes([a[0], a[1]])).to_f32();
+        let b = f16::from_bits(u16::from_le_bytes([b[0], b[1]])).to_f32();
+        assert!(a.is_finite() && b.is_finite());
+        let difference = (a-b).abs();
+        max = max.max(difference);
+        assert!(difference <= 0.002, "ordinary BC mismatch at component {i}: VT={a}, direct={b}");
+    }
+    max
 }
 
 #[test]
@@ -281,42 +332,79 @@ fn city_real_packs_compare_feedback_and_outputs() {
     let old = ac::rough_mips();
     ac::set_rough_mips(true);
     let packs = fixture_packs::city_packs().expect("explicit city fixture");
-    ac::set_rough_mips(old);
     let options = crate::GpuOptions { backends: wgpu::Backends::METAL, ..Default::default() };
     let ctx = crate::GpuContext::new(crate::GpuContext::create_instance(&options), None, options)
         .expect("no native city fixture adapter");
     assert_eq!(ctx.info.backend, wgpu::Backend::Metal);
     let (device, queue) = (&ctx.device, &ctx.queue);
     let layout = runtime::CITY_LAYOUT;
-    let src = city_shader();
+    let mask = p::PLAY_DEFAULT_MASK | p::BIT_VIRTUAL_TEXTURES | p::BIT_VT_CITY | p::BIT_MATERIAL_PARALLAX;
+    let (logical_layers, layers) = p::with_mask(mask, || {
+        let generated = crate::cc0::material_layers();
+        // Optional UV0, terrain and station layers raise the atlas base.
+        // Use the measured launch count if supplied; otherwise exercise
+        // the real current registry with its ordinary base scan offset.
+        let count = std::env::var("EO_LAB_VT_CITY_MAT_LAYERS").ok()
+            .map(|s| s.parse::<usize>().expect("logical material count")).unwrap_or(generated);
+        assert!(count >= ac::MATERIAL_SETS.len());
+        let layers = layout.sources.iter().enumerate().map(|(set, name)| {
+            let source = ac::MATERIAL_SETS.iter().position(|d| d.id == *name).unwrap();
+            let layer = runtime::register(source, count);
+            if count == generated {
+                assert_eq!(crate::cc0::layer_of(name), Some(layer as u32));
+            }
+            assert_eq!(layer, count - layout.sets() + set);
+            layer
+        }).collect::<Vec<_>>();
+        if count == generated {
+            assert_eq!(crate::cc0::gpu_material_slices(), count - layout.sets() + layout.slices);
+        }
+        (count, layers)
+    });
+    let base = u32::try_from(logical_layers - layout.sets()).unwrap();
+    let src = city_shader(logical_layers, None);
+    let (reference_views, reference_sampler) = fixture_packs::city_reference(device, queue);
+    ac::set_rough_mips(old);
+    let mut atlas = fixture_packs::city_atlas(device, queue, &packs, base);
     let (width, height) = (256u32, 32u32);
     let pixels = (width * height) as usize;
     let mut previous: Option<Vec<u8>> = None;
     let at = layout.feedback() as usize;
     for fine in [false, true] {
-        let atlas = fixture_packs::city_atlas(device, queue, &packs, fine);
+        if fine { atlas.add_fine(queue, &packs); }
         let mut bytes = vec![0; layout.bytes() as usize];
         bytes[at..at + layout.table() as usize].copy_from_slice(bytemuck::cast_slice(&atlas.table));
-        let permutation = (0..layout.sets()).map(|i| (i * 7 + 3) % layout.sets()).collect::<Vec<_>>();
-        for &id in &permutation {
-            bytes.extend_from_slice(bytemuck::cast_slice(&[id as f32, 1.0, 0.0, 1.0]));
+        for column in 0..layout.sets() {
+            let id = fixture_packs::city_set(column);
+            let metadata = (column + 1) as f32 / 32.;
+            bytes.extend_from_slice(bytemuck::cast_slice(&[layers[id] as f32, metadata, 0.0, 1.0]));
         }
         let render = |split| draw(device, queue, &atlas.views, &atlas.sampler, &bytes, &src, split, width, height);
         let (image, feedback) = render(false);
         let (other, candidate) = render(true);
-        assert_eq!(image, other, "all native city scan outputs with fine={fine}");
-        assert_eq!(feedback, candidate, "all city feedback with fine={fine}");
+        assert!(image == other, "all native city scan outputs with fine={fine}");
+        assert!(feedback == candidate, "all city feedback with fine={fine}");
         assert_eq!(image.len(), pixels * 28);
         assert!(feedback[at..] == bytes[at..]);
+        let reference_src = city_shader(logical_layers, Some(fine));
+        let (reference, read_only) = draw(device, queue, &reference_views, &reference_sampler, &bytes,
+            &reference_src, false, width, height);
+        assert!(read_only == bytes, "ordinary reference must not write the VT table or counters");
+        let max_direct_difference = compare_direct_bc(&image, &reference, pixels);
         let counts = feedback[..at].chunks_exact(4)
             .map(|v| u32::from_le_bytes(v.try_into().unwrap())).collect::<Vec<_>>();
-        for (material, &set) in permutation.iter().enumerate() {
+        let mut expected_misses = 0u32;
+        for material in 0..layout.sets() {
+            let set = fixture_packs::city_set(material);
             let requested = &counts[set * asset::PAGES..(set + 1) * asset::PAGES];
-            let page = fixture_packs::city_fine_page(set);
-            assert_eq!(requested[page], 128, "fine request count for {}", layout.sources[set]);
-            assert_eq!(requested[..asset::FINE].iter().sum::<u32>(), 128);
-            assert!(requested[asset::FINE..].iter().all(|&n| n == 64),
-                "pinned request counts for {}", layout.sources[set]);
+            let page = fixture_packs::city_fine_page(material);
+            let fine_votes = 128 - material as u32;
+            let pin_votes = 64 - material as u32;
+            assert_eq!(requested[page], fine_votes, "chart-specific page count for {}", layout.sources[set]);
+            assert_eq!(requested[..asset::FINE].iter().sum::<u32>(), fine_votes);
+            assert!(requested[asset::FINE..].iter().all(|&n| n == pin_votes),
+                "chart-specific pinned request counts for {}", layout.sources[set]);
+            if !fine { expected_misses += fine_votes; }
             if let Some(coarse) = &previous {
                 let changed = (0..3).any(|plane| {
                     (0..8).any(|y| {
@@ -336,11 +424,11 @@ fn city_real_packs_compare_feedback_and_outputs() {
                 }
             }
         }
-        let total_misses = if fine { 0 } else { layout.sets() * 128 };
-        assert_eq!(counts[layout.count()], total_misses as u32);
+        assert_eq!(counts[layout.count()], expected_misses);
         assert_eq!(counts[layout.count() + 1], 0);
-        eprintln!("VT city {} scans fine={} samples={} misses={} identical split",
-            layout.sets(), fine, counts[..layout.count()].iter().sum::<u32>(), total_misses);
+        eprintln!("VT city {} scans logical_layers={} base={} fine={} samples={} misses={} direct_max_err={} identical split",
+            layout.sets(), logical_layers, base, fine, counts[..layout.count()].iter().sum::<u32>(),
+            expected_misses, max_direct_difference);
         previous = Some(image);
     }
 }

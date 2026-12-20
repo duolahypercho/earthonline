@@ -472,25 +472,64 @@ pub(super) fn city_packs() -> Option<Vec<asset::Pack>> {
 }
 
 
-pub(super) fn city_fine_page(set: usize) -> usize {
-    let grid = asset::SIDE / asset::TILE;
-    asset::page_id(0, set % grid, set * 7 % grid).unwrap()
+/// Each chart column has an independently chosen source and mip-zero cell.
+pub(super) fn city_set(column: usize) -> usize {
+    (column * 7 + 3) % runtime::CITY_LAYOUT.sets()
 }
 
-/// Install every source's pinned chain and optionally one real fine page
-/// per source. Spread fine pages from the first free slot to the last
-/// physical slot, including all three atlas slices.
+pub(super) fn city_cell(column: usize) -> (usize, usize) {
+    let grid = asset::SIDE / asset::TILE;
+    ((column * 13 + 5) % grid, (column * 7 + 11) % grid)
+}
+
+pub(super) fn city_fine_page(column: usize) -> usize {
+    let (x, y) = city_cell(column);
+    asset::page_id(0, x, y).unwrap()
+}
+
+pub(super) struct CityAtlas {
+    pub views: [wgpu::TextureView; 3],
+    pub sampler: wgpu::Sampler,
+    pub table: Vec<u32>,
+    textures: [wgpu::Texture; 3],
+    base: u32,
+}
+
+impl CityAtlas {
+    /// Add one authentic fine page per source, distributed through all
+    /// three physical atlas slices, retaining the existing pinned chain.
+    pub fn add_fine(&mut self, queue: &wgpu::Queue, packs: &[asset::Pack]) {
+        let layout = runtime::CITY_LAYOUT;
+        for column in 0..layout.sets() {
+            let set = city_set(column);
+            let page = city_fine_page(column);
+            let slot = layout.locked() + column * (layout.slots() - layout.locked() - 1) / (layout.sets() - 1);
+            let bytes = packs[set].read(page).expect("authenticated real fine page");
+            runtime::upload(queue, &self.textures, self.base, slot, &bytes);
+            self.table[set * asset::PAGES + page] = (slot + 1) as u32;
+        }
+        assert_eq!(self.table.iter().filter(|&&n| n != 0).count(),
+            layout.locked() + layout.sets());
+    }
+}
+
+/// Keep the normal production array layer offset and allocate only its
+/// physical base level. Only the three shared atlas slices receive uploads.
 pub(super) fn city_atlas(
-    device: &wgpu::Device, queue: &wgpu::Queue,
-    packs: &[asset::Pack], fine: bool,
-) -> Atlas {
+    device: &wgpu::Device, queue: &wgpu::Queue, packs: &[asset::Pack], base: u32,
+) -> CityAtlas {
     let layout = runtime::CITY_LAYOUT;
     assert_eq!(packs.len(), layout.sets());
+    let physical_layers = base.checked_add(layout.slices as u32).unwrap();
+    assert!(physical_layers <= device.limits().max_texture_array_layers);
+    let bytes = 3 * asset::SIDE.pow(2) as u64 * u64::from(physical_layers);
+    eprintln!("VT city fixture physical layers={physical_layers} base={base} atlas={} MiB, ordinary offsets unpopulated",
+        bytes / (1024 * 1024));
     let textures = cc0::FORMATS.map(|format| device.create_texture(&wgpu::TextureDescriptor {
         label: Some("VT city real source atlas"),
         size: wgpu::Extent3d {
             width: asset::SIDE as u32, height: asset::SIDE as u32,
-            depth_or_array_layers: layout.slices as u32,
+            depth_or_array_layers: physical_layers,
         },
         mip_level_count: 1,
         sample_count: 1,
@@ -511,18 +550,75 @@ pub(super) fn city_atlas(
             let slot = set * asset::PINNED + tail;
             let id = set * asset::PAGES + asset::FINE + tail;
             assert_eq!(bytes.len(), asset::PAGE_BYTES);
-            runtime::upload(queue, &textures, 0, slot, bytes);
+            runtime::upload(queue, &textures, base, slot, bytes);
             table[id] = (slot + 1) as u32;
         }
-        if fine {
-            let page = city_fine_page(set);
-            let slot = layout.locked() + set * (layout.slots() - layout.locked() - 1) / (layout.sets() - 1);
-            let bytes = pack.read(page).expect("authenticated real fine page");
-            runtime::upload(queue, &textures, 0, slot, &bytes);
-            table[set * asset::PAGES + page] = (slot + 1) as u32;
+    }
+    assert_eq!(table.iter().filter(|&&n| n != 0).count(), layout.locked());
+    CityAtlas { views, sampler: cc0::Cc0Gpu::new(device).sampler, table, textures, base }
+}
+
+/// Ordinary compressed source texels, with no virtual lookup. The first 27
+/// layers hold the full 128..4 px ordinary mip tails. The next 27 hold raw
+/// 128 px fine interiors extracted directly from the ordinary 4K BC mip.
+/// Only the small representative source regions enter the reference device.
+pub(super) fn city_reference(
+    device: &wgpu::Device, queue: &wgpu::Queue,
+) -> ([wgpu::TextureView; 3], wgpu::Sampler) {
+    let (cache, root) = city_fixture().expect("prepared city sources");
+    assert!(ac::rough_mips());
+    let sets = runtime::CITY_LAYOUT.sets();
+    let textures = cc0::FORMATS.map(|format| device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("ordinary BC representative city source maps"),
+        size: wgpu::Extent3d {
+            width: asset::TILE as u32, height: asset::TILE as u32,
+            depth_or_array_layers: (sets * 2) as u32,
+        },
+        mip_level_count: asset::PINNED as u32,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    }));
+    let write = |tex: &wgpu::Texture, layer: usize, mip: usize, side: usize, bytes: &[u8]| {
+        assert_eq!(bytes.len(), side * side);
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: tex, mip_level: mip as u32,
+                origin: wgpu::Origin3d { x: 0, y: 0, z: layer as u32 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            bytes,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0, bytes_per_row: Some((side * 4) as u32), rows_per_image: None,
+            },
+            wgpu::Extent3d { width: side as u32, height: side as u32, depth_or_array_layers: 1 },
+        );
+    };
+    for column in 0..sets {
+        let set = city_set(column);
+        let def = ac::MATERIAL_SETS.iter().find(|d| d.id == runtime::CITY_LAYOUT.sources[set]).unwrap();
+        let cooked = ac::load_cached(&root, def, Some(&cache)).unwrap();
+        assert!(cooked.from_cache && cooked.res as usize == asset::SIDE && cooked.kind == ac::SetKind::Material);
+        let (x, y) = city_cell(column);
+        let blocks = asset::TILE / 4;
+        let src_blocks = asset::SIDE / 4;
+        for (tex, map) in textures.iter().zip(&cooked.maps) {
+            for mip in asset::TAIL..asset::LEVELS {
+                write(tex, set, mip - asset::TAIL, asset::SIDE >> mip, &map[mip]);
+            }
+            let mut interior = Vec::with_capacity(asset::TILE.pow(2));
+            for row in 0..blocks {
+                let start = ((y * blocks + row) * src_blocks + x * blocks) * 16;
+                interior.extend_from_slice(&map[0][start..start + blocks * 16]);
+            }
+            write(tex, sets + set, 0, asset::TILE, &interior);
         }
     }
-    assert_eq!(table.iter().filter(|&&n| n != 0).count(),
-        layout.locked() + if fine { layout.sets() } else { 0 });
-    Atlas { views, sampler: cc0::Cc0Gpu::new(device).sampler, table }
+    let views = textures.each_ref().map(|texture| texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    }));
+    (views, cc0::Cc0Gpu::new(device).sampler)
 }
