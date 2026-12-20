@@ -282,7 +282,7 @@ impl GroundCover {
         }
         if let Some(l) = self.lawn() {
             let impulses = self.bend_impulses.lock().map(|g| g.clone()).unwrap_or_default();
-            l.update(queue, cam, occlusion, &impulses);
+            l.update(queue, cam, look, occlusion, &impulses);
         }
         if let Some(s) = self.sward() {
             s.update(queue, cam, look, occlusion);
@@ -302,6 +302,32 @@ impl GroundCover {
         }
     }
 
+    pub fn foliage_diagnostics(&self, look: &LookGpu) -> serde_json::Value {
+        if look.sky.city_visibility().0.no_sky_portal { return serde_json::json!({"hidden": true}); }
+        serde_json::json!({
+            "lawn": self.lawn().and_then(|l| l.foliage_diagnostics()),
+            "sward": self.sward().and_then(|s| s.foliage_diagnostics())
+        })
+    }
+
+    pub(crate) fn encode_grass_feedback(&self, enc: &mut wgpu::CommandEncoder) {
+        if let Some(l) = self.lawn() {
+            l.encode_grass_feedback(enc);
+        }
+        if let Some(s) = self.sward() {
+            s.encode_grass_feedback(enc);
+        }
+    }
+
+    pub(crate) fn encode_grass_pre(&self, enc: &mut wgpu::CommandEncoder) {
+        if let Some(l) = self.lawn() {
+            l.encode_grass_pre(enc);
+        }
+        if let Some(s) = self.sward() {
+            s.encode_grass_pre(enc);
+        }
+    }
+
     /// Inside cascade `cascade`'s shadow-depth pass, after the city's casters
     /// (`LookGpu::encode_shadows_with`), beside the props' caster passes: the
     /// near LODs' shadow casters (the lists the previous frame's `encode_pre` made).
@@ -312,6 +338,14 @@ impl GroundCover {
     pub(crate) fn draw_shadow_view(&self, pass: &mut wgpu::RenderPass<'_>, cascade: usize, view: usize, look: &LookGpu) {
         if let Some(r) = self.rock() {
             r.draw_shadow(pass, cascade, view, look.options.z_stabilize);
+        }
+        if crate::rigid_vegetation::foliage_enabled() && crate::lab::toggle_u32("rest_meas", 0) & 4 == 0 {
+            if let Some(l) = self.lawn() {
+                l.draw_shadow(pass, cascade, view, look);
+            }
+            if let Some(s) = self.sward() {
+                s.draw_shadow(pass, cascade, view, look);
+            }
         }
     }
 

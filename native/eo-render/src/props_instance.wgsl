@@ -130,3 +130,67 @@ fn pr_world_leaf(i: PrInstance, p: vec3<f32>, uv: vec2<f32>, w: f32, is_leaf: bo
     }
     return world;
 }
+
+// Bark and white cells share the foliage atlas. Its 1x1 alpha passes the
+// leaf test everywhere. Keep at least eight samples across the quarter-width
+// spray and grass tiles or the half-width botanical layers. Scale both axes
+// together to retain anisotropy, even for a card viewed along its edge.
+fn pr_card_filter(dx: vec2f, dy: vec2f, big: bool) -> f32 {
+    let limit = select(0.0625, 0.03125, big);
+    let span = max(dot(dx, dx), dot(dy, dy));
+    if (span <= limit * limit) { return 1.0; }
+    return limit * inverseSqrt(span);
+}
+
+// The verge tuft tapers at 24..56 m in every view of the same frame.
+fn pr_verge_vertex(inst: PrInstance, pos: vec3f) -> vec3f {
+    if (PR_VERGE_LIFE && inst.model == PR_VERGE_BASE + 6u) {
+        let cam_d = distance(inst.pos, pr.cam.xyz);
+        let keep = mix(1.0, 0.24, clamp((cam_d - 34.0) / 30.0, 0.0, 1.0));
+        let thin_k = 1.0 - smoothstep(keep, keep + 0.12, inst.slope);
+        let far_fade = 1.0 - smoothstep(24.0, 56.0, cam_d);
+        let lh = thin_k * far_fade;
+        return vec3<f32>(pos.x * mix(0.45, 1.0, lh), pos.y * lh, pos.z * mix(0.45, 1.0, lh));
+    }
+    return pos;
+}
+
+// Colour and velocity must query identical texels. Keep analytical survey
+// blades and crown cores outside this helper. They have no texture mask.
+fn pr_mask_alpha(
+    atlas: texture_2d_array<f32>, albedo: texture_2d_array<f32>, smp: sampler,
+    layer: i32, uv: vec2f, dx: vec2f, dy: vec2f, model: u32, world: vec3f,
+    big: bool, botanical: bool, leaf: bool, bias: f32,
+) -> f32 {
+    var k = bias;
+    if (PR_NANITE_FOLIAGE && (leaf || botanical)) {
+        k *= pr_card_filter(dx, dy, big);
+    }
+    if (big) {
+        if (pr_is_veg(model)) {
+            // Thin grass blades start two mips sharper and soften into
+            // the ground at distance. Sprigs keep their sharper profile.
+            var sharpness = 0.25;
+            if (model >= PR_VEG_BASE + PR_VEG_GRASS && model < PR_VEG_BASE + PR_VEG_ROCK) {
+                sharpness = mix(0.25, 1.0, smoothstep(10.0, 40.0, distance(world, pr.cam.xyz)));
+            }
+            k *= sharpness;
+        }
+        return textureSampleGrad(atlas, smp, uv, layer, dx * k, dy * k).a;
+    }
+    if (botanical) { k *= 0.5; }
+    return textureSampleGrad(albedo, smp, uv, layer, dx * k, dy * k).a;
+}
+
+// Share the exact silhouette between arbor lighting and velocity. Across a
+// diagonal edge fwidth(alpha) can reach 2. A coverage ramp that wide gives
+// fully transparent texels a nonzero chance to write depth and motion.
+fn pr_arbor_coverage(a: f32, dx: vec3f, dy: vec3f, eye: vec3f, edge: vec2f) -> f32 {
+    let width = max(fwidth(a), 1e-3);
+    let normal = cross(dx, dy);
+    if (PR_NANITE_FOLIAGE && (a <= 0.0 || dot(normal, normal) == 0.0 || dot(eye, eye) == 0.0)) {
+        return 0.0;
+    }
+    let face = abs(dot(normalize(normal), normalize(eye)));
+    return clamp((a - pr.lens.y) / width + 0.5, 0.0, 1.0) * smoothstep(edge.x, edge.y, face);
+}

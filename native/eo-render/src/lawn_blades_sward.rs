@@ -62,6 +62,7 @@
 //! - Nothing assumes 80 m chunks or 2.5 m cells: the terrain grid step is detected
 //!   (8 m / 2 m at 1.0x, 10 m / 2.5 m at 1.25x).
 
+use super::pages;
 use super::{CHUNK_SIDE, CHUNK_VERTS, LawnBladesData, LbFrame, LbVert, MASK_SIDE, MASK_WORDS};
 use crate::camera::{Camera, frustum_planes};
 use crate::look::LookGpu;
@@ -898,6 +899,7 @@ pub struct SwardGpu {
     sample_count: u32,
     debug_ids: bool,
     vel: OnceLock<Option<wgpu::RenderPipeline>>,
+    pages: Option<pages::GrassPages>,
     camera_late: AtomicBool,
     active: AtomicBool,
 }
@@ -1117,12 +1119,15 @@ impl SwardGpu {
             bind_group_layouts: &[Some(&draw_bgl), Some(main_bgl), Some(&data_bgl)],
             immediate_size: 0,
         });
+        let shape = pages::Shape::Sward;
+        let pages = pages::GrassPages::new(d, shape, &clumps_buf, &args, &draw_bgl, main_bgl, &data_bgl, &hzb_bgl, sample_count == 1 && !debug_ids);
+        let paged = pages.is_some();
         // (the resident lab keeps this builder to build the draw again from other shaders)
         let build_draw = {
             let (d, draw_layout) = (d.clone(), draw_layout.clone());
             move || {
         let d = &d;
-        let draw_mod = crate::pipeline_threads::module(&d, Some("lawn_blades_sward_draw.wgsl"), &draw_wgsl());
+        let draw_mod = crate::pipeline_threads::module(&d, Some("lawn_blades_sward_draw.wgsl"), &if paged { shape.source(draw_wgsl()) } else { draw_wgsl() });
         let color = wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
         let ids = wgpu::ColorTargetState { format: IDS_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
         let targets_ids = [Some(color.clone()), Some(ids)];
@@ -1131,7 +1136,7 @@ impl SwardGpu {
             d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("sw-draw"),
             layout: Some(&draw_layout),
-            vertex: wgpu::VertexState { module: &draw_mod, entry_point: Some("sward_vs"), compilation_options: Default::default(), buffers: &[] },
+            vertex: wgpu::VertexState { module: &draw_mod, entry_point: Some(if paged { "grass_page_vs" } else { "sward_vs" }), compilation_options: Default::default(), buffers: &pages::vertex_buffers(paged) },
             primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH_FORMAT,
@@ -1164,7 +1169,8 @@ impl SwardGpu {
         store.dirty = (0..store.data.chunk_count).collect();
         store.grid_dirty = true;
         Self {
-            bytes,
+            bytes: bytes + pages.as_ref().map_or(0, |p| p.bytes),
+            pages,
             store: Mutex::new(store),
             tree_count,
             hm,
@@ -1245,6 +1251,7 @@ impl SwardGpu {
         self.flush(queue);
         let near = self.store.lock().map(|s| s.data.has_lawn_near(cam.eye.x, cam.eye.z)).unwrap_or(false);
         if !near {
+            if let Some(p) = &self.pages { p.leave(); }
             self.active.store(false, Ordering::Relaxed);
             return;
         }
@@ -1257,9 +1264,14 @@ impl SwardGpu {
         let vp = cam.view_proj();
         let lx = (cam.eye.x / CLUMP_PITCH_M).floor() as i32 - LATTICE_HALF;
         let lz = (cam.eye.z / CLUMP_PITCH_M).floor() as i32 - LATTICE_HALF;
-        let px_per_m = 2.0 * (cam.fov_y_deg.to_radians() * 0.5).tan() / 1080.0;
+        let height = if self.pages.is_some() { look.render_size().1.max(1) as f32 } else { 1080.0 };
+        let px_per_m = 2.0 * (cam.fov_y_deg.to_radians() * 0.5).tan() / height;
         let p = SwParams {
-            planes: frustum_planes(vp).map(|v| v.to_array()),
+            planes: if self.pages.is_some() && look.sun_shadow_active() {
+                pages::caster_planes(cam, look.shadow_refresh().2, 0.18)
+            } else {
+                frustum_planes(vp).map(|v| v.to_array())
+            },
             cam: [cam.eye.x, cam.eye.y, cam.eye.z, self.tree_count as f32],
             view_proj: vp.to_cols_array_2d(),
             grid_origin: [origin[0], origin[1], origin[2], step],
@@ -1294,14 +1306,53 @@ impl SwardGpu {
         let t = look.sky.world_time().rem_euclid(3600.0) as f32;
         let w = SwDraw { wind: [dir[0], dir[1], sway, storm], clock: [t, CLUMP_PITCH_M, CLUMP_PITCH_M * 0.62, FLOOR_M] };
         queue.write_buffer(&self.draw_u, 0, bytemuck::bytes_of(&w));
+        if let Some(p) = &self.pages {
+            p.update(queue, cam, look, pages::Motion { eye: cam.eye.extend(1.0).to_array(), wind: w.wind, clock: w.clock, bend: super::LbBendU::zeroed() });
+        }
+    }
+
+    pub(crate) fn encode_grass_feedback(&self, enc: &mut wgpu::CommandEncoder) {
+        if let Some(pages) = &self.pages && self.active.load(Ordering::Relaxed) {
+            pages.feedback(enc);
+        }
+    }
+
+    pub(crate) fn foliage_diagnostics(&self) -> Option<serde_json::Value> {
+        let pages = self.pages.as_ref()?;
+        let mut stats = pages.diagnostics(self.active.load(Ordering::Relaxed));
+        stats["presets"] = serde_json::json!(presets().iter().map(|p| &p.name).collect::<Vec<_>>());
+        Some(stats)
+    }
+
+    pub(crate) fn encode_grass_pre(&self, enc: &mut wgpu::CommandEncoder) {
+        if let Some(pages) = &self.pages && self.active.load(Ordering::Relaxed) {
+            self.encode_roots(enc);
+            pages.select(enc);
+        }
+    }
+
+    pub(crate) fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>, cascade: usize, view: usize, look: &LookGpu) {
+        if cascade == 0 && self.active.load(Ordering::Relaxed) && let Some(pages) = &self.pages {
+            pages.shadow(pass, view, look, &self.draw_bg, &self.data_bg);
+        }
     }
 
     pub fn encode_pre(&self, enc: &mut wgpu::CommandEncoder) {
+        if let Some(pages) = &self.pages {
+            if self.active.load(Ordering::Relaxed) && self.camera_late.load(Ordering::Relaxed) {
+                pages.reset_camera(enc);
+            }
+        } else {
+            self.encode_roots(enc);
+        }
+    }
+
+    fn encode_roots(&self, enc: &mut wgpu::CommandEncoder) {
         if !self.active.load(Ordering::Relaxed) {
             return;
         }
         enc.copy_buffer_to_buffer(&self.args_template, 0, &self.args, 0, 16);
-        if !self.camera_late.load(Ordering::Relaxed) {
+        if self.pages.is_some() || !self.camera_late.load(Ordering::Relaxed) {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("sw-cull-plain"), timestamp_writes: None });
             pass.set_pipeline(&self.cull_plain);
             pass.set_bind_group(0, &self.cull_bg, &[]);
@@ -1312,6 +1363,9 @@ impl SwardGpu {
     pub fn cull_camera(&self, pass: &mut wgpu::ComputePass<'_>, hzb_bg: &wgpu::BindGroup) {
         if !self.active.load(Ordering::Relaxed) || !self.camera_late.load(Ordering::Relaxed) {
             return;
+        }
+        if let Some(pages) = &self.pages {
+            return pages.camera(pass, hzb_bg);
         }
         pass.set_pipeline(&self.cull_hzb);
         pass.set_bind_group(0, &self.cull_bg, &[]);
@@ -1327,7 +1381,11 @@ impl SwardGpu {
         pass.set_bind_group(0, &self.draw_bg, &[]);
         look.bind_main(pass);
         pass.set_bind_group(2, &self.data_bg, &[]);
-        pass.draw_indirect(&self.args, 0);
+        if let Some(pages) = &self.pages {
+            pages.draw(pass);
+        } else {
+            pass.draw_indirect(&self.args, 0);
+        }
         true
     }
 
@@ -1375,6 +1433,9 @@ impl SwardGpu {
     pub fn draw_velocity(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
         if !self.active.load(Ordering::Relaxed) || self.sample_count != 1 || self.debug_ids {
             return;
+        }
+        if let Some(pages) = &self.pages {
+            return pages.velocity(pass, look, &self.draw_bg, &self.data_bg);
         }
         let Some(pipe) = self.vel.get_or_init(|| self.init_velocity()).as_ref() else {
             return;
@@ -1520,6 +1581,39 @@ mod tests {
         // within reach of the target densities (brief: 2,000-3,000 /m2 near, 300-600 to 20 m)
         let dens = |d: f32| 2500.0 * if d > FULL_M { (FULL_M / d).powf(1.6) } else { 1.0 };
         assert!(dens(4.0) >= 2000.0 && dens(10.0) <= 800.0 && dens(16.0) >= 250.0);
+    }
+
+    #[test]
+    fn nanite_grass_streamed_presets_reuse_a_single_slot_without_stale_roots() {
+        let grass = pack_rgba(84, 120, 62, 255);
+        let mut verts = make_grid(0.0, 0.0, 10.0, 20.0, grass);
+        let offset = verts.len() as i32;
+        verts.extend(make_grid(640.0, 0.0, 10.0, 20.0, pack_rgba(150, 150, 148, 255)));
+        let objects = [
+            GpuObject::new(ObjectKind::Terrain, [0.0, 20.0, 0.0], [320.0, 20.0, 320.0], 0, 0, 0),
+            GpuObject::new(ObjectKind::Terrain, [640.0, 20.0, 0.0], [960.0, 20.0, 320.0], 0, 0, offset),
+        ];
+        let data = LawnBladesData::build_with(&objects, &verts, &[], true, None).unwrap();
+        let mut s = SwardStore::from_data(data, 1);
+        let count = presets().len();
+        assert!(count >= 3);
+        for i in 0..count * 3 {
+            let preset = (i % count) as u32;
+            let x = if i % 2 == 0 { 700.0 } else { 780.0 };
+            let y = 20.0 + 0.1 * i as f32;
+            let patch = LawnPatch {
+                outline: vec![[x,y,100.0], [x+6.0,y,100.0], [x+6.0,y,106.0], [x,y,106.0]],
+                preset, wear: 0.25,
+            };
+            s.upsert_lawn_patches(i as u64, &[patch]);
+            let (slot, ..) = s.slot_at(x+3.0,103.0).expect("loaded root");
+            assert_eq!(s.slot_info[slot as usize], slot_word(preset,false,0.25));
+            assert!((s.site(x+3.0,103.0).unwrap().1-y).abs() < 0.001);
+            assert!(s.slots_used() <= s.capacity());
+            s.remove_lawn_patches(i as u64);
+            assert!(s.site(x+3.0,103.0).is_none(), "previous owner survived eviction");
+            assert!(s.site(50.0,50.0).is_some(), "terrain roots were lost");
+        }
     }
 
     #[test]

@@ -389,15 +389,7 @@ fn prop_vel_vs(
 
     let mflags = pr_materials[material].flags;
     let is_leaf = (mflags & PR_LEAF) != 0u || ((mflags & (PR_PARK_BOT | PR_CUT)) == (PR_PARK_BOT | PR_CUT));
-    var vpos = pos;
-    if (PR_VERGE_LIFE && inst.model == PR_VERGE_BASE + 6u) {
-        let cam_d = distance(inst.pos, pr.cam.xyz);
-        let keep = mix(1.0, 0.24, clamp((cam_d - 34.0) / 30.0, 0.0, 1.0));
-        let thin_k = 1.0 - smoothstep(keep, keep + 0.12, inst.slope);
-        let far_fade = 1.0 - smoothstep(24.0, 56.0, cam_d);
-        let lh = thin_k * far_fade;
-        vpos = vec3<f32>(pos.x * mix(0.45, 1.0, lh), pos.y * lh, pos.z * mix(0.45, 1.0, lh));
-    }
+    let vpos = pr_verge_vertex(inst, pos);
 
     // Current world position uses `pr_world_leaf` directly for bit-identical depth parity with `prop_vs`.
     let cur_world = pr_world_leaf(inst, vpos, uv, sway, is_leaf);
@@ -423,6 +415,14 @@ fn prop_vel_vs(
 
     var out: PrVelOut;
     out.clip = frame.view_proj * vec4<f32>(cur_world, 1.0);
+    if (PR_NANITE_FOLIAGE && SF_Z_STABILIZE && is_leaf) {
+        let slot = zstab_hash(bitcast<u32>(i32(round(inst.pos.x * 100.0))),
+                              bitcast<u32>(i32(round(inst.pos.y * 100.0))),
+                              bitcast<u32>(i32(round(inst.pos.z * 100.0))),
+                              (inst.model << 12u) ^ material) & 31u;
+        out.clip = zstab_project(cur_world, frame.view_proj, look.view_proj_rel, frame.cam_pos.xyz,
+                                frame.copy_step.z > 0.5, 7u, slot);
+    }
     if (resolved) {
         out.clip = pr_brick_point_clip(at, pr_brick_point_delta(src_sway, true));
     }
@@ -503,28 +503,19 @@ fn pr_vel_cut(in: PrVelOut, duvx: vec2<f32>, duvy: vec2<f32>, dlx: vec3<f32>, dl
     if ((m.flags & PR_MEADOW) != 0u) {
         return;
     }
-    var a = 1.0;
-    if ((m.flags & PR_BIG) != 0u) {
-        let vm = inst.model;
+    let vm = inst.model;
 // lsh:on+
-        if (pr_lsh_cut(in.uv, duvx, duvy, in.clip.xy, m.flags, m.layer, vm)) {
-            return;
-        }
-// lsh:end
-        if (pr_is_veg(vm)) {
-            var k = 0.25;
-            if (vm >= PR_VEG_BASE + PR_VEG_GRASS && vm < PR_VEG_BASE + PR_VEG_ROCK) {
-                k = mix(0.25, 1.0, smoothstep(10.0, 40.0, distance(in.world, pr.cam.xyz)));
-            }
-            a = textureSampleGrad(pr_big, pr_sampler, in.uv, m.layer, duvx * k, duvy * k).a;
-        } else {
-            a = textureSampleGrad(pr_big, pr_sampler, in.uv, m.layer, duvx, duvy).a;
-        }
-    } else if ((m.flags & PR_PARK_BOT) != 0u) {
-        a = textureSampleGrad(pr_albedo, pr_sampler, in.uv, m.layer, duvx * 0.5, duvy * 0.5).a;
-    } else {
-        a = textureSampleGrad(pr_albedo, pr_sampler, in.uv, m.layer, duvx, duvy).a;
+    if (pr_lsh_cut(in.uv, duvx, duvy, in.clip.xy, m.flags, m.layer, vm)) {
+        return;
     }
+// lsh:end
+// sf:MIP_BIAS-
+    let bias = 1.0;
+// sf:MIP_BIAS+
+    let bias = select(1.0, taau_grad_scale(), PR_NANITE_FOLIAGE);
+// sf:end
+    let a = pr_mask_alpha(pr_big, pr_albedo, pr_sampler, m.layer, in.uv, duvx, duvy, vm, in.world,
+        (m.flags & PR_BIG) != 0u, (m.flags & PR_PARK_BOT) != 0u, (m.flags & PR_LEAF) != 0u, bias);
     if (a < pr.lens.y) {
         discard;
     }
@@ -600,20 +591,25 @@ fn prop_vel_cut_fade_fs(in: PrVelOut) -> @location(0) vec4<f32> {
     return pr_vel_encode(in);
 }
 
-@fragment
-fn prop_vel_leaf_pbr_fs(in: PrVelOut) -> @location(0) vec4<f32> {
-    let duvx = dpdx(in.uv);
-    let duvy = dpdy(in.uv);
+fn pr_vel_arbor(in: PrVelOut, fade: bool) -> vec4<f32> {
+    var duvx = dpdx(in.uv);
+    var duvy = dpdy(in.uv);
     let dpx = dpdx(in.world);
     let dpy = dpdy(in.world);
     let m = pr_materials[in.material];
-    let a = textureSampleGrad(pr_albedo, pr_sampler, in.uv, m.layer, duvx * LP_ALPHA_K, duvy * LP_ALPHA_K).a;
-    let fa = max(fwidth(a), 1e-3);
-    if (in.motion_m < 1e-6) {
-        discard;
+    if (PR_NANITE_FOLIAGE) {
+        let k = pr_card_filter(duvx, duvy, false);
+        duvx *= k;
+        duvy *= k;
+// sf:MIP_BIAS+
+        duvx *= taau_grad_scale();
+        duvy *= taau_grad_scale();
+// sf:end
     }
-    let face = abs(dot(normalize(cross(dpx, dpy)), normalize(frame.cam_pos.xyz - in.world)));
-    let cov = clamp((a - pr.lens.y) / fa + 0.5, 0.0, 1.0) * smoothstep(LP_EDGE_FACE.x, LP_EDGE_FACE.y, face);
+    let a = textureSampleGrad(pr_albedo, pr_sampler, in.uv, m.layer, duvx * LP_ALPHA_K, duvy * LP_ALPHA_K).a;
+    let cov = pr_arbor_coverage(a, dpx, dpy, frame.cam_pos.xyz - in.world, LP_EDGE_FACE);
+    if (in.motion_m < 1e-6) { discard; }
+    if (fade) { pr_vel_fade_test(in); }
     if (cov <= pr_dither(floor(in.clip.xy) + vec2<f32>(5.588238 * look.post2.w))) {
         discard;
     }
@@ -621,22 +617,11 @@ fn prop_vel_leaf_pbr_fs(in: PrVelOut) -> @location(0) vec4<f32> {
 }
 
 @fragment
+fn prop_vel_leaf_pbr_fs(in: PrVelOut) -> @location(0) vec4<f32> {
+    return pr_vel_arbor(in, false);
+}
+
+@fragment
 fn prop_vel_leaf_pbr_fade_fs(in: PrVelOut) -> @location(0) vec4<f32> {
-    let duvx = dpdx(in.uv);
-    let duvy = dpdy(in.uv);
-    let dpx = dpdx(in.world);
-    let dpy = dpdy(in.world);
-    let m = pr_materials[in.material];
-    let a = textureSampleGrad(pr_albedo, pr_sampler, in.uv, m.layer, duvx * LP_ALPHA_K, duvy * LP_ALPHA_K).a;
-    let fa = max(fwidth(a), 1e-3);
-    if (in.motion_m < 1e-6) {
-        discard;
-    }
-    pr_vel_fade_test(in);
-    let face = abs(dot(normalize(cross(dpx, dpy)), normalize(frame.cam_pos.xyz - in.world)));
-    let cov = clamp((a - pr.lens.y) / fa + 0.5, 0.0, 1.0) * smoothstep(LP_EDGE_FACE.x, LP_EDGE_FACE.y, face);
-    if (cov <= pr_dither(floor(in.clip.xy) + vec2<f32>(5.588238 * look.post2.w))) {
-        discard;
-    }
-    return pr_vel_encode(in);
+    return pr_vel_arbor(in, true);
 }

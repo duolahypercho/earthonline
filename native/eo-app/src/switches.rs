@@ -205,6 +205,8 @@ pub const SWITCHES: &[Switch] = &[
     row("--tree-basins", "--no-tree-basins", C::Tier, L::Tier, true, true, "eo-props basins::set_tree_basins (eo-app props.rs)", "the street trees' basins (on in every tier)")
         .group("--no-street-trees")
         .probe(|a, _| Some(a.props2.tree_basins)),
+    row("--nanite-foliage", "--no-nanite-foliage", C::Args, L::Leaves, false, false, "eo-render rigid_vegetation", "native vegetation pages and projected detail with --nanite-pages --nanite-lod")
+        .probe(|a, raw| Some(crate::cluster_scene::foliage_requested(a, |k| crate::last_switch_in(raw, k)))),
     row("--fig-assembly", "--no-fig-assembly", C::Args, L::Leaves, false, false, "eo-app props/fig.rs", "optional posed fig at DataSF TreeID 190157, with distant bricks when Nanite pages and LOD are enabled")
         .probe(|a, _| Some(a.props2.fig_assembly)),
     row("--fig-visible-normals", "--no-fig-visible-normals", C::Args, L::Leaves, false, false, "eo-render cluster_draw/brick/raster.wgsl", "sample the paired fig's visible normal distribution for camera bricks")

@@ -244,6 +244,40 @@ fn inst_id(model: u32, p: Vec3, scale: [f32; 3], variant: u32) -> GpuPropInstanc
 }
 
 #[test]
+#[ignore = "isolated native device fixture with process-wide foliage specialization"]
+fn nanite_foliage_mixed_instances_and_casters() {
+    use eo_render::props_lib2::vegetation_models::{V_TREE, V_SHRUB, V_GRASS};
+    eo_render::rigid_vegetation::set_foliage_enabled(true);
+    // Keep the existing tree-on-ground contrast check and object occlusion oracle.
+    check_cull_shadow_and_lamps(false);
+    let ctx = ctx();
+    let (r, lib) = setup2(&ctx);
+    let p = r.props.get().unwrap();
+    let mut cam = Camera::new(Vec3::new(0.0, 1.7, 0.0), 0.0, -0.12, W as f32 / H as f32);
+    let mut plants = Vec::new();
+    for (i, model) in [V_TREE, V_SHRUB, V_GRASS].into_iter().enumerate() {
+        assert_ne!(lib.models[model as usize].meshes[0], u32::MAX);
+        plants.push(inst_id(model, Vec3::new(2.0 * (i as f32 - 1.0), 0.0, -7.0), [1.; 3], 0));
+    }
+    r.write(&ctx.queue, Target::PropInstances, 0, bytemuck::cast_slice(&plants));
+    p.set_high_water(plants.len() as u32);
+    r.set_occlusion(false);
+    for (z, fov) in [(0., 52.), (4., 32.), (0., 52.)] {
+        cam.eye.z = z;
+        cam.fov_y_deg = fov;
+        // frame() waits for a readback. The next update consumes the completed cut.
+        let _ = frame(&ctx, &r, &cam, 3);
+        let hdr = frame(&ctx, &r, &cam, 1);
+        assert!(hdr.iter().all(|v| v.is_finite()));
+        let stats = p.foliage_diagnostics().unwrap();
+        println!("{stats}");
+        assert_eq!(stats["feedback"]["camera_instances"], serde_json::json!([1,1,1]));
+        assert_eq!(stats["feedback"]["c0_casters"][0], 1);
+    }
+    eo_render::rigid_vegetation::set_foliage_enabled(false);
+}
+
+#[test]
 fn props2_kinds_fade_wires_lights() {
     let ctx = ctx();
     let (r, lib) = setup2(&ctx);

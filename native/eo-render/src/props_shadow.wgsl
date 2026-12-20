@@ -71,7 +71,9 @@ fn prop_shadow_vs(
     let sway = blade.sway;
     let mf = pr_materials[material].flags;
     let is_leaf = (mf & PR_LEAF) != 0u || ((mf & (PR_S_PARK_BOT | PR_S_CUT)) == (PR_S_PARK_BOT | PR_S_CUT));
-    let world = pr_world_leaf(inst, pos, uv, sway, is_leaf);
+    var vpos = pos;
+    if (PR_NANITE_FOLIAGE) { vpos = pr_verge_vertex(inst, pos); }
+    let world = pr_world_leaf(inst, vpos, uv, sway, is_leaf);
     var out: PrShadowOut;
     // A crown core casts only where its tree draws it: past the near ring
     // (material params.w, to the trunk), not from a near tree's caster.

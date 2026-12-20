@@ -103,7 +103,7 @@ pub const HERO_BARK_PERIOD_M: f32 = 1.2;
 pub(crate) fn bark_cell(repo: &std::path::Path, js: &JsProps) -> Option<([f32; 3], Vec<u8>)> {
     let atlas = &js.consts["vegetationAtlas"];
     let path = repo.join("public").join(atlas["url"].as_str().unwrap_or("assets/vegetation/ez-vegetation-atlas-v1.png"));
-    let (w, h, rgba) = std::fs::read(&path).map_err(anyhow::Error::from).and_then(|b| decode_png(&b)).ok()?;
+    let (w, h, rgba) = crate::props_lib::read_vegetation_atlas(&path, |_| {}).ok()?;
     let c = &eo_props::eztree::EzData::get().ok()?.bark;
     // UVs y-up; the PNG rows top first
     let (x0, x1) = ((c.u0 * w as f64) as usize, ((c.u1 * w as f64) as usize).min(w));

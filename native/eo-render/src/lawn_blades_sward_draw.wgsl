@@ -65,11 +65,10 @@ fn sw_off() -> SwOut {
 
 // The weather's travelling gust field at `p` (props_types.wgsl `pr_wind`'s gust front
 // and cross-wind sway, on the clock the props get): the tip's sway (x, z), metres.
-fn sw_wind(p: vec2<f32>, phase: f32) -> vec2<f32> {
-    let t = sw_draw.clock.x;
-    let wd = sw_draw.wind.xy;
+fn sw_wind(p: vec2<f32>, phase: f32, t: f32, wind: vec4f) -> vec2<f32> {
+    let wd = wind.xy;
     let perp = vec2<f32>(-wd.y, wd.x);
-    let ws = sw_draw.wind.w;
+    let ws = wind.w;
     let adv = dot(p, wd) * 0.042;
     let cross_p = dot(p, perp) * 0.029;
     let wave_spd = 1.15 + 2.35 * ws;
@@ -78,11 +77,19 @@ fn sw_wind(p: vec2<f32>, phase: f32) -> vec2<f32> {
     let g2 = sin(adv * 1.75 - t * (wave_spd * 1.95) + phase * 1.15);
     let along = (0.30 + 0.58 * squall) * (0.55 * ws) + (g1 * 0.62 + g2 * 0.34) * (0.55 + 0.55 * squall);
     let across = (sin(t * (1.05 + 1.45 * ws) + phase * 1.7) * 0.36) * (0.35 + 0.65 * ws);
-    return (wd * along + perp * across) * sw_draw.wind.z;
+    return (wd * along + perp * across) * wind.z;
 }
 
 @vertex
 fn sward_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> SwOut {
+    return grass_live(vi, ii);
+}
+
+fn grass_live(vi: u32, ii: u32) -> SwOut {
+    return grass_pose(vi, ii, frame.cam_pos.xyz, sw_draw.clock.x, sw_draw.wind);
+}
+
+fn grass_pose(vi: u32, ii: u32, grass_eye: vec3f, grass_clock: f32, grass_wind: vec4f) -> SwOut {
     if (ii >= arrayLength(&sw_clumps)) {
         return sw_off();
     }
@@ -127,7 +134,7 @@ fn sward_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) ->
         }
         // world-aligned squares 1.9 pitches wide on the ground's plane: neighbours overlap at any jitter
         let reach = sw_draw.clock.w;
-        let dcam = distance(root, frame.cam_pos.xyz);
+        let dcam = distance(root, grass_eye);
         let qr = q * (sw_draw.clock.y * 0.95);
         let dy = -(n_terr.x * qr.x + n_terr.y * 0.0 + n_terr.z * qr.y) / max(n_terr.y, 0.3);
         let world = root + vec3<f32>(qr.x, dy + 0.004, qr.y);
@@ -174,7 +181,7 @@ fn sward_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) ->
     let t = select(tseg[seg], tseg[seg + 1u], top);
 
     // the blade from the clump's crown
-    let dcam = distance(root, frame.cam_pos.xyz);
+    let dcam = distance(root, grass_eye);
     let fade_far = smoothstep(13.0, 20.5, dcam);
     let a = 6.2831853 * sw_hb(seed, i, 0x11u);
     let r_norm = sqrt(sw_hb(seed, i, 0x12u));
@@ -241,7 +248,7 @@ fn sward_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) ->
             kind_w_mul = kind_w_mul * 0.82;
         }
     }
-    let wv2 = sw_wind(root.xz, seed * 6.2831853 + f32(i) * 0.37);
+    let wv2 = sw_wind(root.xz, seed * 6.2831853 + f32(i) * 0.37, grass_clock, grass_wind);
     let wv = vec3<f32>(wv2.x, 0.0, wv2.y) * select(1.0, 0.35, kind_id >= 2u);
     var pos: vec3<f32>;
     var tang: vec3<f32>;
@@ -259,7 +266,7 @@ fn sward_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) ->
     }
     var width_dir = normalize(cross(up, lean_dir));
     // a blade seen edge-on turns part way toward the eye (no razor-thin shimmer)
-    let to_cam = normalize(frame.cam_pos.xyz - base);
+    let to_cam = normalize(grass_eye - base);
     let ch = to_cam - up * dot(to_cam, up);
     let ch_len = length(ch);
     if (ch_len > 1e-4) {
@@ -319,6 +326,9 @@ fn sward_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) ->
     out.extra = vec4<f32>(side, r_norm, fade_far, tuft_sp);
     return out;
 }
+
+// The thin floor is part of the ground, never a second shadow caster.
+fn grass_cut(blade: vec4f, extra: vec4f) -> bool { return blade.x < 0.0; }
 
 fn sw_shade(in: SwOut, front: bool) -> vec4<f32> {
     let v = normalize(frame.cam_pos.xyz - in.world);

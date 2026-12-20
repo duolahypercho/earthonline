@@ -4618,6 +4618,9 @@ impl Renderer {
         // sun shadow cull + depth passes; the city renders into the HDR
         // target (resolving MSAA into it) and post writes the output.
         // the ground cover's casters go into each refreshed cascade's pass (nothing attached: none).
+        if !ug.no_sky_portal && rigid_vegetation::foliage_enabled() && lab::toggle_u32("rest_meas", 0) & 4 == 0 {
+            self.groundcover.encode_grass_pre(enc);
+        }
         self.look.encode_shadows_with(enc, &self.vertex_buf, &self.index_buf, ts, &|pass, c| {
             if !ug.no_sky_portal {
                 self.groundcover.draw_shadow(pass, c, &self.look);
@@ -5239,6 +5242,9 @@ impl Renderer {
             }
         }
         if let Some(c) = &self.cluster_draw { c.feedback(enc); }
+        if rest_meas & 2 == 0 && let Some(p) = self.props.get() {
+            p.foliage_feedback(enc);
+        }
         self.request_virtual_pages(enc, active_depth, drs_active_size.unwrap_or(render_size), lts);
         // (`--glass-reproject`) the RT G-buffer's normal and the glass's traced reflection for the resolve
         let samples = self.light_samples.get();
@@ -5441,6 +5447,9 @@ impl Renderer {
             lighting::empty_span(enc, lts, lighting::Q_RESTIR_DI, "restir-di (off)");
             lighting::empty_span(enc, lts, lighting::Q_RT_COMPOSITE, "rt-composite (off)");
             lighting::empty_span(enc, lts, lighting::Q_CITY_REST, "city rest (in the city pass)");
+        }
+        if !ug.no_sky_portal && rest_meas & 4 == 0 && rigid_vegetation::foliage_enabled() {
+            self.groundcover.encode_grass_feedback(enc);
         }
         if let Some(a) = self.agents.get() {
             if drs_subrect {

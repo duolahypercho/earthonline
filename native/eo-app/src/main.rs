@@ -1730,7 +1730,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if s == eo_render::water::SEA_EASE_SWITCH => {} // read by its crate (a new sea plan eased in)
             "--dynamic-lighting" | "--no-dynamic-lighting" | "--cluster-geometry" | "--no-cluster-geometry" => {}
             "--virtual-geometry" | "--no-virtual-geometry" | "--shared-geometry" | "--no-shared-geometry" => {}
-            "--nanite-pages" | "--no-nanite-pages" | "--nanite-lod" | "--no-nanite-lod" => {}
+            "--nanite-pages" | "--no-nanite-pages" | "--nanite-lod" | "--no-nanite-lod"
+            | "--nanite-foliage" | "--no-nanite-foliage" => {}
             "--light-field" | "--no-light-field" => {} // quality.rs `apply_light_field`
             "--cluster-cache" | "--no-cluster-cache" | "--cluster-view" | "--no-cluster-view" => {}
             "--light-samples" | "--no-light-samples" => {}
@@ -2064,6 +2065,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --virtual-geometry   Stream detail for opaque objects (on in play, --play-look and multiplayer windows)\n\
     --shared-geometry    Reuse city vertices and faces for virtual draws (default with virtual geometry)\n\
     --nanite-pages       Repack static shared pages at launch (off by default, --no-nanite-pages restores the original layout)\n\
+    --nanite-foliage     Page native plant models and lawn topology with --nanite-pages --nanite-lod (default --no-nanite-foliage)\n\
     --nanite-lod         Select rigid detail by projected sphere with --nanite-pages (default --no-nanite-lod)\n\
     --no-shared-geometry Store independent virtual vertex and index packets for comparison\n\
     --no-virtual-geometry Restore ordinary geometry unless --cluster-geometry is selected\n\
@@ -3104,6 +3106,7 @@ fn set_tree_list_switches(args: &Args) {
 /// the landmarks' meshes are kept for it and the planner's city shared with it.
 fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool) -> Result<World> {
     let mut laps = startup::Laps::new();
+    eo_render::rigid_vegetation::set_foliage_enabled(cluster_scene::foliage_requested(args, last_switch));
     let palm_leaflets = args.palm_leaflets;
     // (`--palm-leaf-albedo`, opt-in) the corridor palms' leaflets at their measured reflectance.
     eo_landmarks::features::set_palm_leaf_albedo(args.props2.palm_leaf_albedo);

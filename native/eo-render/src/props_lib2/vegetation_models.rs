@@ -4,7 +4,8 @@
 //! rock outcrop blocks. The app plants them (`eo_landmarks::vegetation`
 //! decides where); nothing draws without instances.
 //!
-//! * Grass: bunches of crossed cards on the vegetation atlas's grass cell
+//! * Grass and tufts use tapered live blades with native foliage enabled.
+//!   The original path uses crossed cards on the vegetation atlas's grass cell
 //!   (`ez-vegetation-v1`, the ez-tree grass model's card, MIT), alpha-tested,
 //!   with near-vertical shading normals and a wind weight rising to the tips.
 //!   The atlas cell is grey: each instance carries its tint (the ground it
@@ -1644,6 +1645,36 @@ fn bunch(b: &mut Builder, m: u32, n: u32, r: f32, h0: f32, h1: f32, aspect: f32,
     }
 }
 
+/// Keep the surviving blades rooted in exactly the same place at every
+/// distance. A two-segment curved blade fills about two thirds of its
+/// bounding rectangle. The next tiers use fewer, wider single triangles
+/// with similar total projected area. Widths follow the meadow's sward
+/// and annual grasses. The clump's instance carries the ground colour
+/// multiplied by GRASS_GAIN, so the blades supply neutral relative shade.
+fn clump_blades(b: &mut Builder, live: u32, tuft: bool, level: usize) {
+    let (count, radius, min_h, max_h, seed) = if tuft {
+        (128u32, 0.45, 0.12, 0.30, 23)
+    } else {
+        (256u32, 0.65, 0.28, 0.65, 11)
+    };
+    let width = [0.009, 0.024, 0.048][level] * if tuft { 0.75 } else { 1.0 };
+    let segments = if level == 0 { 2 } else { 1 };
+    for k in 0..(count >> level) {
+        let (x, z) = disc(k, radius, seed);
+        let sample = |channel| hash3(k as i32, channel, 7, seed);
+        let yaw = sample(4) * std::f32::consts::TAU;
+        let h = min_h + (max_h - min_h) * sample(3);
+        let reach = h * (0.10 + 0.35 * sample(5));
+        let droop = 0.10 + 0.35 * sample(6);
+        let w = width * (0.8 + 0.4 * sample(7));
+        let shade = vary([eo_landmarks::vegetation::GRASS_GAIN.recip(); 3], k, seed);
+        // The instance already stands a fixed 7 cm below the terrain. Keep
+        // the root at zero so even a small instance on a slope stays planted.
+        blade(b, live, [x, 0.0, z], yaw, h, w, reach, droop, segments,
+            shade.map(|v| v * 0.84), shade.map(|v| v * 1.32), h);
+    }
+}
+
 /// Small opaque flower heads (a squashed octahedron each) over a bunch.
 fn heads(b: &mut Builder, m: u32, n: u32, r: f32, h0: f32, h1: f32, size: f32, col: [u8; 3], seed: u32) {
     for k in 0..n {
@@ -1902,6 +1933,15 @@ pub(crate) fn cook_with(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>,
             }
         }
     }
+    let g2 = eo_landmarks::vegetation::grass2();
+    let pbr = if g2.blade_shading { P_BLADE_PBR } else { 0 };
+    let live_blades = |materials: &mut Vec<PropMaterial>| {
+        push_mat(materials, [255; 3], 0.55, 0.0, P_MEADOW | P_MEADOW_LIVE | pbr, 0)
+    };
+    let clump_material = crate::rigid_vegetation::foliage_enabled().then(|| live_blades(out.materials));
+    if clump_material.is_some() {
+        out.sources.push("grass and tuft: tapered meadow blades at all three levels".into());
+    }
     // --- grass: near (dense), mid, far.
     // a patch of sward about 1.3 m across (the layer sets one a square metre, so
     // they overlap). The mid and far levels are wider, lower cards, more of them
@@ -1911,7 +1951,11 @@ pub(crate) fn cook_with(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>,
     let grass_lods: [(u32, f32, f32, f32, f32); 3] = [(28, 0.65, 0.28, 0.65, 0.95), (16, 0.7, 0.22, 0.45, 1.7), (9, 0.7, 0.18, 0.34, 2.4)];
     let mut ids = [NONE; 3];
     for (k, (n, r, h0, h1, a)) in grass_lods.iter().enumerate() {
-        bunch(&mut out.b, m_leaf, *n, *r, *h0, *h1, *a, 11 + k as u32);
+        if let Some(live) = clump_material {
+            clump_blades(&mut out.b, live, false, k);
+        } else {
+            bunch(&mut out.b, m_leaf, *n, *r, *h0, *h1, *a, 11 + k as u32);
+        }
         ids[k] = out.finish();
     }
     let (z, w) = thin(V_GRASS);
@@ -1919,7 +1963,11 @@ pub(crate) fn cook_with(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>,
     // --- short tufts.
     let mut ids = [NONE; 3];
     for (k, (n, a)) in [(16u32, 1.0f32), (7, 1.2), (3, 1.4)].iter().enumerate() {
-        bunch(&mut out.b, m_leaf, *n, 0.45, 0.12, 0.3, *a, 23 + k as u32);
+        if let Some(live) = clump_material {
+            clump_blades(&mut out.b, live, true, k);
+        } else {
+            bunch(&mut out.b, m_leaf, *n, 0.45, 0.12, 0.3, *a, 23 + k as u32);
+        }
         ids[k] = out.finish();
     }
     let (z, w) = thin(V_TUFT);
@@ -1961,11 +2009,9 @@ pub(crate) fn cook_with(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>,
         out.set(model, ids, [30.0, 110.0, z, w], 3, 0.0);
     }
     // --- the meadow patches (the second grass pass; drawn only where the app plants them).
-    let g2 = eo_landmarks::vegetation::grass2();
-    let pbr = if g2.blade_shading { P_BLADE_PBR } else { 0 };
     let thatch = eo_landmarks::vegetation::MEADOW_THATCH_ALBEDO.map(to_srgb8);
     let mats = MeadowMats {
-        live: push_mat(out.materials, [255, 255, 255], 0.55, 0.0, P_MEADOW | P_MEADOW_LIVE | pbr, 0),
+        live: clump_material.unwrap_or_else(|| live_blades(out.materials)),
         dead: push_mat(out.materials, [255, 255, 255], 0.75, 0.0, P_MEADOW | pbr, 0),
         mat: push_mat(out.materials, thatch, 0.9, 0.0, P_MEADOW | P_MEADOW_LIVE | P_MEADOW_MAT | P_CUT, 0),
         flesh: push_mat(out.materials, [255, 255, 255], 0.35, 0.0, P_MEADOW | P_MEADOW_LIVE | P_MEADOW_THICK | pbr, 0),
@@ -3914,8 +3960,12 @@ fn meadow(b: &mut Builder, mats: &MeadowMats, kind: u8, lod: u32, seed: u32) {
             }
         }
         v::MEADOW_ICE_PLANT => {
-            let leaves = [80u32, 28, 0][lod as usize];
-            let big = [1.0f32, 1.5, 1.0][lod as usize];
+            // The old far level only contains its ground mat. With mats off
+            // keep one leaf in four and double both radius and reach so the
+            // overhead projected area stays close to the middle level.
+            let far_leaves = crate::rigid_vegetation::foliage_enabled() && v::grass3().mats_free;
+            let leaves = [80u32, 28, if far_leaves { 7 } else { 0 }][lod as usize];
+            let big = [1.0f32, 1.5, 3.0][lod as usize];
             let red = [0.22, 0.05, 0.035];
             for k in 0..leaves {
                 let (x, z) = disc(k, 0.78, seed + 17);
@@ -5117,6 +5167,51 @@ fn park_specimen(b: &mut Builder, pb: &ParkBotanicalMats, kind: u8, lod: u32, se
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clump_blades_have_stable_tips_anchored_roots_and_live_uvs() {
+        for tuft in [false, true] {
+            let mut previous_tips = Vec::new();
+            let mut previous_area = None;
+            for level in 0..3 {
+                let mut b = Builder::default();
+                clump_blades(&mut b, 7, tuft, level);
+                assert!(b.cut.is_empty() && !b.opaque.is_empty());
+                let mut tips = Vec::new();
+                let mut roots = 0;
+                for v in &b.v {
+                    assert_eq!(v.material, 7);
+                    assert!(v.normal[..3].iter().any(|&a| a != 0));
+                    let sway = f32::from_bits(v.pad);
+                    if v.uv[1] == 0 {
+                        assert_eq!((sway, v.pos[1]), (0.0, 0.0));
+                        roots += 1;
+                    } else if v.uv[1] == u16::MAX {
+                        assert!(sway > 0.0 && v.pos[1] > MEADOW_GROUND);
+                        tips.push((v.pos, v.pad));
+                    }
+                }
+                assert_eq!(roots, 2 * tips.len());
+                assert!(!tips.is_empty());
+                if level != 0 {
+                    assert!(previous_tips.len() > tips.len());
+                    assert_eq!(&previous_tips[..tips.len()], &tips);
+                }
+                previous_tips = tips;
+                let mut area = 0.0;
+                for tri in b.opaque.chunks_exact(3) {
+                    let [a, c, d] = [0, 1, 2].map(|k| glam::Vec3::from_array(b.v[tri[k] as usize].pos));
+                    let face = (c - a).cross(d - a).length() * 0.5;
+                    assert!(face > 0.0);
+                    area += face;
+                }
+                if let Some(prev) = previous_area {
+                    assert!((0.7..1.3).contains(&(area / prev)), "projected cover changes at level {level}: {prev} to {area}");
+                }
+                previous_area = Some(area);
+            }
+        }
+    }
 
     #[test]
     fn thin_table_matches_the_wgsl() {

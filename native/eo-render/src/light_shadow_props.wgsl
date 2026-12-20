@@ -16,6 +16,9 @@ struct LsPrMaterial {
 
 const LS_PR_S_BIG: u32 = 32768u;
 const LS_PR_LEAF: u32 = 65536u;
+const LS_PR_CUT: u32 = 512u;
+const LS_PR_PARK_BOT: u32 = 134217728u;
+const LS_PR_CROWN: u32 = 67108864u;
 
 @group(2) @binding(0) var<uniform> pr: PrParams;
 @group(2) @binding(1) var<storage, read> pr_instances: array<PrInstance>;
@@ -37,8 +40,17 @@ fn ls_prop_vs(@builtin(vertex_index) v: u32) -> LsOut {
     let inst = pr_instances[rec.payload];
     let uv = unpack2x16unorm(ls_vtx[w + 4u]);
     let mat_id = ls_vtx[w + 6u];
-    let is_leaf = (pr_materials[mat_id].flags & LS_PR_LEAF) != 0u;
-    var o = ls_project(rec.tile, pr_world_leaf(inst, p, uv, bitcast<f32>(ls_vtx[w + 7u]), is_leaf));
+    let m = pr_materials[mat_id];
+    let botanical = (m.flags & (LS_PR_CUT | LS_PR_PARK_BOT)) == (LS_PR_CUT | LS_PR_PARK_BOT);
+    let is_leaf = (m.flags & LS_PR_LEAF) != 0u || (PR_NANITE_FOLIAGE && botanical);
+    var vpos = p;
+    if (PR_NANITE_FOLIAGE) {
+        if ((m.flags & LS_PR_CROWN) != 0u && distance(inst.pos, pr.cam.xyz) < m.params.w) {
+            return ls_none();
+        }
+        vpos = pr_verge_vertex(inst, p);
+    }
+    var o = ls_project(rec.tile, pr_world_leaf(inst, vpos, uv, bitcast<f32>(ls_vtx[w + 7u]), is_leaf));
     o.uv = uv;
     o.mat = vec2<u32>(mat_id, rec.flags);
     return o;
@@ -56,7 +68,9 @@ fn ls_prop_fs(in: LsIn) -> @builtin(frag_depth) f32 {
         if ((m.flags & LS_PR_S_BIG) != 0u) {
             a = textureSampleLevel(pr_big, pr_sampler, in.uv, m.layer, 1.0).a;
         } else if ((m.flags & 8192u) == 0u) {
-            a = textureSampleLevel(pr_albedo, pr_sampler, in.uv, m.layer, 1.0).a;
+            // Same mask as the sun cascade and the traced leaf twin.
+            let mip = select(1.0, 0.0, PR_NANITE_FOLIAGE && (m.flags & LS_PR_PARK_BOT) != 0u);
+            a = textureSampleLevel(pr_albedo, pr_sampler, in.uv, m.layer, mip).a;
         }
         if (a < pr.lens.y) {
             discard;

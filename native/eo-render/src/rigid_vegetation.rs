@@ -2,6 +2,19 @@
 //! in its native Y-up metre frame. This module never registers or submits a draw.
 
 pub mod assembly;
+pub mod models;
+pub(crate) mod population;
+
+static FOLIAGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Launch-only. The prop library, lawn topology and shader variants must agree.
+pub fn set_foliage_enabled(on: bool) {
+    FOLIAGE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn foliage_enabled() -> bool {
+    FOLIAGE.load(std::sync::atomic::Ordering::Relaxed)
+}
 pub mod brick_adapter;
 pub mod draw;
 pub mod motion;

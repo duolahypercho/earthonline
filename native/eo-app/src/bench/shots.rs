@@ -2027,6 +2027,12 @@ pub fn shoot(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, 
     io.agents.extras.clear();
     let mut m = common.clone();
     capture_stats(io, &mut m);
+    if eo_render::rigid_vegetation::foliage_enabled() {
+        m.insert("nanite_foliage".into(), serde_json::json!({
+            "props": io.renderer.props.get().and_then(|p| p.foliage_diagnostics()),
+            "grass": io.renderer.groundcover.foliage_diagnostics(&io.renderer.look)
+        }));
+    }
     if let Some(fig) = fig {
         m.insert("fig_assembly".into(), fig);
     }
