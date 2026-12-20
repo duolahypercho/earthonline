@@ -105,6 +105,7 @@ fn combined_high_launch_contract() -> Result<()> {
     for path in route.package.iter().chain(&route.more_packages) {
         let source = eo_assets::region::Package::open(&repo, path)?.osm.context("no regional survey")?;
         ensure!(source.neighborhood, "missing neighborhood cook in {}", path.display());
+        ensure!(!route.footways || source.footways, "missing footway cook in {}", path.display());
     }
     eprintln!("High launch parsed, {} regional packages", route.more_packages.len() + 1);
     Ok(())
