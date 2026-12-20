@@ -442,7 +442,7 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
                         load: wgpu::LoadOp::Clear(0.),
                         store: wgpu::StoreOp::Discard,
                     }),
-                    ..Default::default()
+                    stencil_ops: None,
                 }),
                 ..Default::default()
             });
