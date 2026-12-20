@@ -860,7 +860,7 @@ pub struct PeopleHeroGpu {
     pending_strands: Mutex<Vec<eo_agents::HeroStrandInstance>>,
     last_time_sec: Mutex<Option<f64>>,
     cam_eye: Mutex<Vec3>,
-    /// The drawn camera's frustum planes (the last `update`): a hero out of view is the crowd's.
+    /// The selection camera's frustum. A hero out of view is the crowd's.
     cam_planes: Mutex<Option<[glam::Vec4; 6]>>,
     /// Runtime hero draw budget (`HERO_DRAW_RADIUS_M` / `HERO_MAX_INSTANCES` by default; tightened by `eo-app` on non-hyper).
     draw_radius_m: Mutex<f32>,
@@ -3324,6 +3324,14 @@ impl PeopleHeroGpu {
         self.needs_ssss_blur_locked(&draws, cam_eye)
     }
 
+    /// A capture can upload its frozen poses before the first draw. Share
+    /// that view with the normal visibility test without stepping wind,
+    /// velocity history, frame counters or any GPU buffers.
+    pub fn set_selection_camera(&self, cam: &Camera) {
+        *self.cam_eye.lock().unwrap() = cam.eye;
+        *self.cam_planes.lock().unwrap() = Some(crate::camera::frustum_planes(cam.view_proj()));
+    }
+
     /// Which of `instances` the hero draws (bit i: the i-th): up to `max_draw_slots` closest
     /// people within `draw_radius_m` of the drawn eye and in its view (a sphere round the body).
     /// The others stay the crowd's, as they are without the hero: a camera high over the street
@@ -3539,8 +3547,7 @@ impl PeopleHeroGpu {
     }
 
     fn update_inner(&self, queue: &wgpu::Queue, cam: &Camera, key_dir: Vec3, wind_xy_gust: [f32; 3], screen_wh: (u32, u32), seconds: f64) {
-        *self.cam_eye.lock().unwrap() = cam.eye;
-        *self.cam_planes.lock().unwrap() = Some(crate::camera::frustum_planes(cam.view_proj()));
+        self.set_selection_camera(cam);
         let fidx = self.frame_counter.fetch_add(1, Ordering::Relaxed);
         let t_mod = seconds.rem_euclid(3600.0) as f32;
         let dt_sec = {
@@ -4741,6 +4748,25 @@ mod velocity_tests {
                         hair_tint: [0.0; 4],
                     };
 
+                    // Before frame 0 the capture can aim away from the
+                    // origin and turn in place. Neither view advances time.
+                    let hero = ag.hero().unwrap();
+                    let eye = Vec3::new(1200., 1.6, -800.);
+                    let forward = Camera::new(eye, 0., 0., cam.aspect);
+                    let reverse = Camera::new(eye, std::f32::consts::PI, 0., cam.aspect);
+                    let pair = [
+                        mk_inst([eye.x, 0., eye.z - 4.], 10, 0),
+                        mk_inst([eye.x, 0., eye.z + 4.], 20, 1),
+                    ];
+                    let before = hero.frame_counter.load(Ordering::Relaxed);
+                    hero.set_selection_camera(&forward);
+                    assert_eq!(hero.hero_selection(&pair), 0b01);
+                    hero.set_selection_camera(&reverse);
+                    assert_eq!(hero.hero_selection(&pair), 0b10);
+                    hero.set_selection_camera(&cam);
+                    assert_eq!(hero.hero_selection(&pair), 0);
+                    assert_eq!(hero.frame_counter.load(Ordering::Relaxed), before);
+
                     // Frame 0 (spawn): two heroes side-by-side (`dst_base = 0` and `dst_base = 4`).
                     let h0_f0 = mk_inst([-0.9, 0.0, -3.5], 10, 0);
                     let h1_f0 = mk_inst([0.9, 0.0, -3.5], 20, 1);
@@ -4759,6 +4785,13 @@ mod velocity_tests {
                     assert!(s1[0].abs() < 1e-3 && s1[1].abs() < 1e-3, "Frame 0 hero 1 must emit 0 spawn velocity, got {s1:?}");
                     // Background sky pixel at top-left corner stays untouched at VEL_NONE.
                     assert!(v0[0][0] > 60_000.0, "background must remain VEL_NONE, got {:?}", v0[0]);
+
+                    // Reselect a held upload and return to its original
+                    // view before checking the exact next-frame motion.
+                    hero.set_selection_camera(&reverse);
+                    assert!(hero.selection_changed(&[h0_f0, h1_f0]));
+                    hero.set_selection_camera(&cam);
+                    assert!(!hero.selection_changed(&[h0_f0, h1_f0]));
 
                     // Frame 1: reorder heroes (`h1` now at slot 0 `dst_base=0`, `h0` at slot 1 `dst_base=4`!),
                     // move `h0` by +0.25 X + bone +0.10 X + morph shape 5 (+0.10 Y); move `h1` by -0.20 X.

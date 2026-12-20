@@ -709,7 +709,7 @@ fn portrait_camera(incoming: Option<&eo_render::camera::Camera>, drawn: Option<(
 
 fn hero_feed_context(renderer: &Renderer, focus: [f64; 3], last_hour: f64, player: Option<eo_agents::feed::PlayerHeroInput>, collection: bool, incoming: Option<&eo_render::camera::Camera>) -> eo_agents::feed::FeedContext {
     let w = renderer.look.sky.weather();
-    let camera = portrait_camera(incoming.filter(|_| collection), renderer.look.current_camera(), focus);
+    let camera = portrait_camera(incoming, renderer.look.current_camera(), focus);
     let eye = camera.map(|(_, eye)| eye);
     // the focus's ground height is found by the feed's thread (`cam_on_ground`).
     let cam_pos = eye.map_or([focus[0] as f32, 0.0, focus[1] as f32], |e| e.to_array());
@@ -4513,8 +4513,13 @@ impl AgentRuntime {
             self.life_shared.rain_bits.store(rain.to_bits(), Ordering::Relaxed);
         }
         // The portrait selects an existing adult in the camera even with live poses disabled.
-        // Only read a camera when there is a new frame for the feed.
         let collection = self.lib.as_ref().and_then(|l| l.meta.metahuman_actor.as_ref()).is_some_and(|c| c.uses_collection());
+        // Use the same view for the pose request and the upload's draw
+        // selection. Frozen shots can reuse a pose without a new feed frame.
+        let incoming = incoming.filter(|_| collection);
+        if let Some(cam) = incoming && let Some(hero) = gpu.and_then(|g| g.hero()) {
+            hero.set_selection_camera(cam);
+        }
         let needs_context = self.opts.npc.any_hero() || collection;
         let (last_hour, player) = (self.last_hour, self.player_hero_input.clone());
         let feed_ctx = || needs_context.then(|| hero_feed_context(renderer, focus, last_hour, player.clone(), collection, incoming));
