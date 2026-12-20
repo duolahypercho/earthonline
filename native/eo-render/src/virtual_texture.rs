@@ -39,6 +39,12 @@ pub const SETS: usize = PILOT.len();
 const COUNT: usize = SETS * vt::PAGES;
 const GRID: usize = vt::SIDE / vt::PITCH;
 const SLOTS: usize = GRID * GRID;
+// The expanded atlas already owns the complete mip chains. Mip 1 holds
+// full-resolution page payloads in the same slices, including both gutters.
+const SHARED_SLICES: usize = 4;
+const MIP_GRID: usize = (vt::SIDE / 2) / vt::PITCH;
+const MIP_START: usize = SHARED_SLICES * SLOTS;
+const MIP_SLOTS: usize = SHARED_SLICES * MIP_GRID * MIP_GRID;
 #[cfg(test)]
 const LOCKED: usize = SETS * vt::PINNED;
 const IN_FLIGHT: usize = 24;
@@ -52,11 +58,14 @@ pub(crate) const BYTES: u64 = (COUNT as u64 * 4 + FEEDBACK_BYTES).next_multiple_
 pub(crate) struct Layout {
     pub sources: &'static [&'static str],
     pub slices: usize,
+    pub extra_level: bool,
 }
 impl Layout {
     pub const fn sets(self) -> usize { self.sources.len() }
     pub const fn count(self) -> usize { self.sets() * vt::PAGES }
-    pub const fn slots(self) -> usize { self.slices * SLOTS }
+    pub const fn slots(self) -> usize {
+        self.slices * SLOTS + if self.extra_level { MIP_SLOTS } else { 0 }
+    }
     pub const fn locked(self) -> usize { self.sets() * vt::PINNED }
     const fn table(self) -> u64 { table_bytes(self.sets()) }
     pub const fn feedback(self) -> u64 { self.table() + 8 }
@@ -65,8 +74,8 @@ impl Layout {
         self.bytes() + (self.feedback() + 16) * crate::bounds::FEEDBACK_SLOTS as u64 + 16
     }
 }
-const PILOT_LAYOUT: Layout = Layout { sources: &PILOT, slices: 1 };
-pub(crate) const CITY_LAYOUT: Layout = Layout { sources: &CITY, slices: 3 };
+const PILOT_LAYOUT: Layout = Layout { sources: &PILOT, slices: 1, extra_level: false };
+pub(crate) const CITY_LAYOUT: Layout = Layout { sources: &CITY, slices: 3, extra_level: false };
 
 // Repeatable optional scans used by city terrain, buildings, station
 // surfaces and machinery. The rail, vehicle and prop scans join separately.
@@ -161,7 +170,7 @@ fn city_sources(catalog: &[&'static str], shared: bool) -> Vec<&'static str> {
 fn city_slices(sources: usize) -> usize {
     // Keep the original 1713 fine slots after pinning and provide headroom
     // for requests from the newly admitted scans.
-    if sources <= CITY.len() { CITY_LAYOUT.slices } else { 4 }
+    if sources <= CITY.len() { CITY_LAYOUT.slices } else { SHARED_SLICES }
 }
 
 fn remap_city_layers(catalog: &[&str], sources: &[&str], count: usize) -> Vec<usize> {
@@ -307,9 +316,13 @@ pub(crate) fn layout() -> Layout {
     }
     #[cfg(test)]
     if TEST_SHARED_CITY.with(|value| value.get()) {
-        return Layout { sources: test_shared_sources(), slices: 4 };
+        return Layout { sources: test_shared_sources(), slices: SHARED_SLICES, extra_level: true };
     }
-    registration().map_or(CITY_LAYOUT, |r| Layout { sources: &r.sources, slices: r.slices })
+    registration().map_or(CITY_LAYOUT, |r| Layout {
+        sources: &r.sources,
+        slices: r.slices,
+        extra_level: r.shared_active && r.slices == SHARED_SLICES,
+    })
 }
 
 pub(crate) fn shared_city() -> bool {
@@ -395,6 +408,7 @@ pub(crate) fn shader() -> String {
     let active = layout();
     let count = active.count();
     let sets = active.sets();
+    let extra = active.extra_level;
     let mut source = format!(
         "
 const VT_COUNT: u32 = {count}u;
@@ -406,6 +420,8 @@ const VT_TILE: u32 = {}u;
 const VT_GUTTER: u32 = {}u;
 const VT_PITCH: u32 = {}u;
 const VT_GRID: u32 = {GRID}u;
+const VT_EXTRA_LEVEL: bool = {extra};
+const VT_MIP_START: u32 = {MIP_START}u;
 const VT_TAIL: u32 = {}u;
 const VT_LAST: u32 = {}u;
 ",
@@ -418,7 +434,11 @@ const VT_LAST: u32 = {}u;
         vt::TAIL,
         vt::LEVELS - 1
     );
-    source.push_str(crate::wgsl!("virtual_texture.wgsl"));
+    let lookup = crate::wgsl!("virtual_texture.wgsl");
+    // A stale disk override could compile yet index slice 4 for page 2500.
+    assert!(!extra || lookup.contains("const VT_ATLAS_VERSION: u32 = 2u;"),
+        "expanded VT needs matching physical mip atlas shaders");
+    source.push_str(lookup);
     source
 }
 
@@ -883,6 +903,10 @@ impl Gpu {
             "samples":m.samples, "hits":m.hits, "misses":m.misses,"pressure":m.pressure,
             "physical_bytes":3*crate::cc0::array_bytes(vt::SIDE as u32,layout.slices),"table_and_feedback_bytes":layout.overhead(),
             "pinned_pages":m.coarse,"resident_fine":slots,"fine_capacity":layout.slots()-layout.locked(),
+            "atlas_mip1_slots":layout.slots() - layout.slices * SLOTS,
+            "atlas_mip1_resident":s.cache.owners.iter().skip(MIP_START - layout.locked()).flatten().count(),
+            "last_fine_demand":s.cache.direct.iter().enumerate()
+                .filter(|(i, votes)| *i % vt::PAGES < vt::FINE && **votes != 0).count(),
             "resident_payload_bytes":(slots as u64+m.coarse)*vt::PAGE_BYTES as u64,
             "read_queue_cap":IN_FLIGHT,"read_us":m.reads_us,"pending":s.outstanding,
             "evictions":m.evictions,"weighted_replacements":m.replacements, "stale":m.stale,"failed":m.failed,
@@ -892,18 +916,32 @@ impl Gpu {
     }
 }
 
+// Keep the level-zero layout stable for pinned, pilot, and city-only pages.
+// Remaining expanded slot ids continue from the last level-zero slice.
+fn physical_page(slot: usize) -> (u32, wgpu::Origin3d) {
+    debug_assert!(slot < MIP_START + MIP_SLOTS);
+    let (level, grid, index) = if slot < MIP_START {
+        (0, GRID, slot)
+    } else {
+        (1, MIP_GRID, slot - MIP_START)
+    };
+    (level, wgpu::Origin3d {
+        x: ((index % grid) * vt::PITCH) as u32,
+        y: ((index / grid % grid) * vt::PITCH) as u32,
+        z: (index / (grid * grid)) as u32,
+    })
+}
+
 fn upload(queue: &wgpu::Queue, mat: &[wgpu::Texture; 3], layer: u32, slot: usize, bytes: &[u8]) {
     let p = vt::PITCH as u32;
+    let (mip_level, mut origin) = physical_page(slot);
+    origin.z += layer;
     for (tex, data) in mat.iter().zip(bytes.chunks_exact(vt::PITCH.pow(2))) {
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: tex,
-                mip_level: 0,
-                origin: wgpu::Origin3d {
-                    x: (slot % GRID) as u32 * p,
-                    y: ((slot % SLOTS) / GRID) as u32 * p,
-                    z: layer + (slot / SLOTS) as u32,
-                },
+                mip_level,
+                origin,
                 aspect: wgpu::TextureAspect::All,
             },
             data,

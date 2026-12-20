@@ -373,6 +373,27 @@ fn shared_city_test_scope_uses_all_base_scans_and_restores_legacy() {
 }
 
 #[test]
+fn shared_city_vt_pages_are_distinct_and_fit_the_allocated_mips() {
+    let mut pages = std::collections::HashSet::new();
+    let layout = Layout { sources: test_shared_sources(), slices: 4, extra_level: true };
+    assert_eq!(layout.slots(), 3076);
+    assert!(layout.slots() >= complete_scan_catalog().len() * vt::PINNED + 2 * vt::FINE);
+    assert_eq!(Layout { extra_level: false, ..layout }.slots(), 2500);
+    assert_eq!(CITY_LAYOUT.slots(), 1875);
+    assert_eq!(PILOT_LAYOUT.slots(), 625);
+    for slot in 0..layout.slots() {
+        let (mip, at) = physical_page(slot);
+        assert_eq!(mip, u32::from(slot >= 2500));
+        assert!(at.z < 4);
+        for axis in [at.x, at.y] {
+            assert_eq!(axis as usize % vt::PITCH, 0);
+            assert!(axis as usize + vt::PITCH <= vt::SIDE >> mip);
+        }
+        assert!(pages.insert((mip, at.z, at.x, at.y)));
+    }
+}
+
+#[test]
 fn city_virtual_weighted_eviction_and_shared_ancestor() {
     let l = CITY_LAYOUT;
     let mut c = Residency::for_layout(l, 2);
