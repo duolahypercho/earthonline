@@ -42,6 +42,20 @@ fn planet_furniture_berlin_collision_and_retirement() -> Result<()> {
         .filter(|e| e.placement.object.source.as_ref() == "osm/node")
         .collect();
     assert_eq!(benches.len(), 19);
+    #[cfg(unix)]
+    {
+        assert!(baseline.seat_status(p).is_none());
+        let anchor = benches.iter().find(|b| b.placement.object.key == 10196222643)
+            .context("missing reference bench")?.placement.anchor;
+        let seats = cut.seat_status(anchor).context("missing seat status")?;
+        let near = &seats["nearest"];
+        assert_eq!(seats["resident"], 19);
+        assert!(seats["nodes"].as_array().unwrap().contains(&near["id"]));
+        assert_eq!(near["id"], 10196222643_u64);
+        assert_eq!(near["primitives"], 2);
+        assert!(near["triangles"].as_u64().unwrap() > 0);
+        assert!((near["world_hit_height_m"].as_f64().unwrap() - 0.453).abs() < 0.002);
+    }
     assert_eq!(cut.scene.objects.len(), baseline.scene.objects.len() + 19);
     assert_eq!(
         cut.scene
