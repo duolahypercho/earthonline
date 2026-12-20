@@ -5874,7 +5874,9 @@ mod window {
             }
             detail!("agents_pump");
             eo_render::hitch::timed(eo_render::hitch::Phase::Agents, || {
-                g.agents.pump(&g.ctx, &g.renderer, focus, wdt);
+                // The scene upload belongs to SF. On return from a regional cut
+                // the last submitted view is still in its own tangent frame.
+                g.agents.pump_for_view(&g.ctx, &g.renderer, focus, wdt, Some(&cam));
             });
             detail!("post_agents_and_water");
             g.agents.fit_player_vehicles(&mut g.visual, &mut self.player, &mut self.cw);
