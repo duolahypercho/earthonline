@@ -2104,7 +2104,7 @@ fn sp_pave(la: i32, p: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, world: vec3<f32>
         let slot = cc0_pom_slot(la);
         if (slot >= 0 && cc0_on(CC0_RUN_POM)) {
             let ray = pom_ray(full, ugx, ugy, v.y);
-            uvp = pom_trace(cc0_rhm,cc0_samp,slot,uv,ugx,ugy,ray,2u,vec2f(0.,1.),fill).uv;
+            uvp = pom_trace(cc0_rhm,cc0_samp,slot,uv,ugx,ugy,ray,cc0_pom_channel(la),vec2f(0.,1.),fill).uv;
         }
 // sf:MATERIAL_PARALLAX-
         let steps = i32(mix(6.0, 16.0, clamp(1.0 - v.y, 0.0, 1.0)));

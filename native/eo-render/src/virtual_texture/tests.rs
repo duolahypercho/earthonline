@@ -291,3 +291,108 @@ fn city_virtual_weighted_eviction_and_shared_ancestor() {
     assert!(c.admit(sibling).is_none());
     assert_ne!(c.table[ancestor], 0);
 }
+
+
+#[test]
+fn city_virtual_capacity_one_direct_and_fallback_reclaim() {
+    let layout = CITY_LAYOUT;
+    let child = vt::page_id(0, 0, 0).unwrap();
+    let sibling = vt::page_id(0, 1, 0).unwrap();
+    let parent = parent_page(child).unwrap();
+    let elsewhere = vt::PAGES + child;
+    let elsewhere_sibling = vt::PAGES + sibling;
+    let elsewhere_parent = parent_page(elsewhere).unwrap();
+    let mut words = vec![0; layout.count() + 2];
+    let mut c = Residency::for_layout(layout, 1);
+
+    // Equal inherited and direct weight must schedule the actual requested
+    // page, even though its coarser ancestor has a larger page ID.
+    words[child] = 100;
+    c.observe(&words);
+    assert_eq!(c.wanted, [child]);
+    let request = c.wanted.pop().unwrap();
+    let slot = c.admit(request).unwrap();
+    c.observe(&words);
+    assert!(c.wanted.is_empty());
+    assert_eq!(c.table[child], slot as u32 + 1);
+
+    // A very recent owner remains protected until it is demonstrably cold.
+    words.fill(0);
+    words[elsewhere] = 1000;
+    c.observe(&words);
+    assert!(c.wanted.is_empty());
+    assert_eq!(c.admit(elsewhere), None);
+    c.observe(&words);
+    assert!(c.wanted.is_empty());
+    c.observe(&words);
+    assert_eq!(c.wanted.pop(), Some(elsewhere));
+    assert_eq!(c.admit(elsewhere), Some(slot));
+    assert_eq!(c.table[child], 0);
+    c.retire();
+    words.fill(0);
+    words[child] = 100;
+    c.observe(&words);
+    assert_eq!(c.wanted.pop(), Some(child));
+    assert_eq!(c.admit(child), Some(slot));
+    assert_eq!(c.table[elsewhere], 0);
+
+    // A parent gaining independent demand from two leaves may win under
+    // pressure. When only one leaf remains, it must reclaim its own parent.
+    let mut c = Residency::for_layout(layout, 1);
+    words[sibling] = 100;
+    c.observe(&words);
+    assert_eq!(c.wanted.pop(), Some(parent));
+    assert_eq!(c.admit(parent), Some(slot));
+    c.observe(&words);
+    assert!(c.wanted.is_empty());
+    assert_eq!(c.admit(child), None);
+    words[sibling] = 0;
+    words[parent] = 1;
+    c.observe(&words);
+    assert!(c.wanted.is_empty());
+    words[parent] = 0;
+    c.observe(&words);
+    assert_eq!(c.wanted.pop(), Some(child));
+    assert_eq!(c.admit(child), Some(slot));
+    assert_eq!(c.table[parent], 0);
+    assert_eq!(c.metrics.replacements, 1);
+
+    // A shared fallback for another scan stays resident despite an equally
+    // weighted child, and an unreadable child cannot be admitted.
+    let mut c = Residency::for_layout(layout, 1);
+    words.fill(0);
+    words[elsewhere] = 200;
+    words[elsewhere_sibling] = 200;
+    c.observe(&words);
+    assert_eq!(c.wanted.pop(), Some(elsewhere_parent));
+    assert_eq!(c.admit(elsewhere_parent), Some(slot));
+    words[child] = 100;
+    c.observe(&words);
+    assert!(c.wanted.is_empty());
+    assert_eq!(c.admit(child), None);
+    c.retire();
+    c.blocked_until[child] = u64::MAX;
+    words.fill(0);
+    words[child] = 100;
+    c.observe(&words);
+    assert!(!c.wanted.contains(&child));
+    assert_eq!(c.admit(child), None);
+    assert_eq!(c.wanted.pop(), Some(parent));
+    assert_eq!(c.admit(parent), Some(slot));
+    assert_eq!(c.table[elsewhere_parent], 0);
+}
+
+
+#[test]
+fn city_virtual_paver_parallax_shader_variants() {
+    let base = p::PLAY_DEFAULT_MASK | p::BIT_VIRTUAL_TEXTURES | p::BIT_MATERIAL_PARALLAX;
+    for mask in [base, base | p::BIT_VT_CITY] {
+        p::with_mask(mask, || {
+            look::with_shader_features(look::ShaderFeatures::ALL, || {
+                for class in [look::CITY_GENERAL, look::CITY_STREET] {
+                    validate(look::city_shader_source_class(class));
+                }
+            });
+        });
+    }
+}

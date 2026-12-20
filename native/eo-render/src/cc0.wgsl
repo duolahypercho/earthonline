@@ -775,17 +775,18 @@ fn cc0_pom_slot(layer: i32) -> i32 {
 }
 
 // sf:MATERIAL_PARALLAX+
+fn cc0_pom_channel(layer: i32) -> u32 {
+// sf:MATERIAL_PARALLAX&VIRTUAL_TEXTURES+
+    if (vt_layer(layer)) { return 4u; }
+// sf:MATERIAL_PARALLAX+
+    return 2u;
+}
+
 fn cc0_relief_uv(world: vec3f, px: vec3f, py: vec3f, uv: vec2f, dx: vec2f, dy: vec2f,
                  layer: i32, metres: f32, bounded: bool) -> vec2f {
     if (metres <= 0. || !cc0_on(CC0_RUN_POM) || layer < 0) { return uv; }
     if (!bounded && cc0_scan_depth(layer) <= 0.) { return uv; }
-// sf:MATERIAL_PARALLAX&VIRTUAL_TEXTURES+
-    if (vt_layer(layer)) {
-        return pom_surface(cc0_rhm, cc0_samp, layer, 4u, uv, dx, dy, px, py,
-                           frame.cam_pos.xyz - world, look.key_dir.xyz, metres, bounded);
-    }
-// sf:MATERIAL_PARALLAX+
-    return pom_surface(cc0_rhm, cc0_samp, cc0_pom_slot(layer), 2u, uv, dx, dy, px, py,
+    return pom_surface(cc0_rhm, cc0_samp, cc0_pom_slot(layer), cc0_pom_channel(layer), uv, dx, dy, px, py,
                        frame.cam_pos.xyz - world, look.key_dir.xyz, metres, bounded);
 }
 // sf:end

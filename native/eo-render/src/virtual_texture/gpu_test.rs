@@ -306,3 +306,155 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
     assert!(stats["hits"].as_u64().unwrap() > 0 && stats["misses"].as_u64().unwrap() > 0);
     Ok(())
 }
+
+
+/// Exercise both sides of each physical slice boundary using deliberately
+/// distinct BC roughness values. The production POM channel and read
+/// functions come from the city's composed shader, not a separate sampler.
+#[test]
+fn virtual_texture_gpu_city_slice_ends_and_pave_height() -> anyhow::Result<()> {
+    if std::env::var_os("EO_VT_TEST_CACHE").is_none() {
+        eprintln!("SKIP EO_VT_TEST_CACHE not set");
+        return Ok(());
+    }
+    let options = GpuOptions::default();
+    let ctx = GpuContext::new(GpuContext::create_instance(&options), None, options)?;
+    let (d, q) = (&ctx.device, &ctx.queue);
+    if !ctx.bc {
+        eprintln!("SKIP no BC textures");
+        return Ok(());
+    }
+    use crate::{look, pbr_pipeline as p};
+    let mask = p::BIT_VIRTUAL_TEXTURES | p::BIT_VT_CITY | p::BIT_MATERIAL_PARALLAX;
+    let (city, src) = p::with_mask(mask, || {
+        (look::city_shader_source(), shader())
+    });
+    assert!(!src.is_empty());
+    let function = |name: &str| {
+        let (_, start) = city.split_once(&format!("fn {name}(")).unwrap();
+        let (body, _) = start.split_once("\n}").unwrap();
+        format!("fn {name}({body}\n}}\n")
+    };
+    let common = include_str!("../cc0.wgsl");
+    let tap = common.split_once("struct Cc0Tap").unwrap().1.split_once("};").unwrap().0;
+    let layout = CITY_LAYOUT;
+    let names = ["cobblestone_floor_08", "patterned_concrete_pavers"];
+    let layers = names.map(|name| layout.sources.iter().position(|&n| n == name).unwrap());
+    let probe = format!(
+        "struct Cc0Tap {tap}}};\n{src}{}{}{}{}\nconst CC0_MAT_LAYERS = {}u;\nconst PAVERS = array<i32,2>({}i,{}i);",
+        function("cc0_pom_slot"), function("cc0_pom_channel"), function("cc0_sample_rhm"),
+        function("pom_read"), layout.sets(), layers[0], layers[1],
+    ) + r#"
+@group(0) @binding(17) var cc0_albedo: texture_2d_array<f32>;
+@group(0) @binding(18) var cc0_normal: texture_2d_array<f32>;
+@group(0) @binding(19) var cc0_rhm: texture_2d_array<f32>;
+@group(0) @binding(20) var cc0_samp: sampler;
+@group(0) @binding(1) var<storage,read_write> output: array<vec4f>;
+@compute @workgroup_size(1)
+fn probe(@builtin(global_invocation_id) id: vec3u) {
+    let layer = PAVERS[id.x & 1u];
+    let uv = (vec2f(f32(id.x) * 128. + 64., 64.)) / VT_SIDE;
+    let dx = vec2f(1. / VT_SIDE, 0.);
+    let dy = vec2f(0., 1. / VT_SIDE);
+    let address = vt_lookup(layer, uv, 0u);
+    let tap = vt_tap(uv, dx, dy, layer);
+    let channel = cc0_pom_channel(layer);
+    let h = pom_read(cc0_rhm, cc0_samp, cc0_pom_slot(layer), uv, dx, dy, channel);
+    output[id.x] = vec4f(f32(address.slice), tap.rough, h, f32(channel));
+}
+"#;
+    let textures = cc0::FORMATS.map(|format| {
+        d.create_texture(&wgpu::TextureDescriptor {
+            label: Some("city VT fixture atlas"),
+            size: wgpu::Extent3d {
+                width: vt::SIDE as u32,
+                height: vt::SIDE as u32,
+                depth_or_array_layers: layout.slices as u32,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        })
+    });
+    let slots = [SLOTS - 1, SLOTS, 2 * SLOTS - 1, 2 * SLOTS, 3 * SLOTS - 1];
+    let rough = [0.2, 0.35, 0.5, 0.65, 0.8];
+    let mut table = vec![0u32; layout.count()];
+    let fallback = |i: usize, rough_default| {
+        let mut def = *ac::MATERIAL_SETS.iter().find(|s| s.id == names[i & 1]).unwrap();
+        def.rough_default = rough_default;
+        vt::unavailable_scan(&def)
+    };
+    for (i, (&slot, &r)) in slots.iter().zip(rough.iter()).enumerate() {
+        let pack = fallback(i, r);
+        assert!(!pack.pageable());
+        upload(q, &textures, 0, slot, &pack.tail[0]);
+        let id = layers[i & 1] * vt::PAGES + vt::page_id(0, i, 0).unwrap();
+        table[id] = (slot + 1) as u32;
+    }
+    let coarse = fallback(0, 0.95);
+    let coarse_id = layers[0] * vt::PAGES + vt::FINE;
+    let coarse_slot = layers[0] * vt::PINNED;
+    upload(q, &textures, 0, coarse_slot, &coarse.tail[0]);
+    table[coarse_id] = (coarse_slot + 1) as u32;
+    let fine_id = layers[0] * vt::PAGES + vt::page_id(0, 0, 0).unwrap();
+    let buffer = |size, usage| d.create_buffer(&wgpu::BufferDescriptor {
+        label: None, size, usage, mapped_at_creation: false,
+    });
+    let prefix = buffer(layout.bytes() + 16, U::COPY_DST | U::STORAGE);
+    let bytes = (slots.len() * 16) as u64;
+    let output = buffer(bytes, U::STORAGE | U::COPY_SRC);
+    let views = textures.each_ref().map(|t| t.create_view(&Default::default()));
+    let sampler = cc0::Cc0Gpu::new(d).sampler;
+    let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(probe.into()),
+    });
+    let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: None, layout: None, module: &module, entry_point: Some("probe"),
+        compilation_options: Default::default(), cache: None,
+    });
+    let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[
+            wgpu::BindGroupEntry { binding: 1, resource: output.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 17, resource: wgpu::BindingResource::TextureView(&views[0]) },
+            wgpu::BindGroupEntry { binding: 18, resource: wgpu::BindingResource::TextureView(&views[1]) },
+            wgpu::BindGroupEntry { binding: 19, resource: wgpu::BindingResource::TextureView(&views[2]) },
+            wgpu::BindGroupEntry { binding: 20, resource: wgpu::BindingResource::Sampler(&sampler) },
+            wgpu::BindGroupEntry { binding: 21, resource: prefix.as_entire_binding() },
+        ],
+    });
+    let draw = |table: &[u32], expected: [f32; 5], first_slice: usize| {
+        q.write_buffer(&prefix, layout.feedback(), bytemuck::cast_slice(table));
+        let read = buffer(bytes, U::COPY_DST | U::MAP_READ);
+        let mut enc = d.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(slots.len() as u32, 1, 1);
+        }
+        enc.copy_buffer_to_buffer(&output, 0, &read, 0, bytes);
+        q.submit([enc.finish()]);
+        let values: Vec<[f32; 4]> = bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &read).unwrap());
+        for (i, [slice, roughness, height, channel]) in values.into_iter().enumerate() {
+            let expected_slice = if i == 0 { first_slice } else { slots[i] / SLOTS };
+            assert_eq!(slice, expected_slice as f32, "physical slice {i}");
+            assert!((roughness - expected[i]).abs() < 0.02, "roughness {i}: {roughness}");
+            assert!((height - 0.5).abs() < 0.02, "POM height {i}: {height}");
+            assert_eq!(channel, 4.0, "virtual POM channel {i}");
+        }
+    };
+    draw(&table, rough, slots[0] / SLOTS);
+    table[fine_id] = 0;
+    let mut degraded = rough;
+    degraded[0] = 0.95;
+    draw(&table, degraded, coarse_slot / SLOTS);
+    table[fine_id] = (slots[0] + 1) as u32;
+    draw(&table, rough, slots[0] / SLOTS);
+    Ok(())
+}

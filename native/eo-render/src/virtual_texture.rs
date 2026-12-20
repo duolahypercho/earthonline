@@ -250,6 +250,7 @@ struct Residency {
     owners: Vec<Option<usize>>,
     last: Vec<u64>,
     weights: Vec<u64>,
+    direct: Vec<u64>,
     scan_samples: Vec<u64>,
     scan_misses: Vec<u64>,
     pending: Vec<bool>,
@@ -274,6 +275,7 @@ impl Residency {
             owners: vec![None; slots],
             last: vec![0; count],
             weights: vec![0; count],
+            direct: vec![0; count],
             scan_samples: vec![0; layout.sets()],
             scan_misses: vec![0; layout.sets()],
             pending: vec![false; count],
@@ -288,6 +290,7 @@ impl Residency {
         self.pending.fill(false);
         self.last.fill(0);
         self.weights.fill(0);
+        self.direct.fill(0);
         self.wanted.clear();
     }
 
@@ -301,6 +304,7 @@ impl Residency {
         self.metrics.samples += samples;
         self.wanted.clear();
         self.weights.fill(0);
+        self.direct.fill(0);
         for (id, &weight) in words[..count].iter().enumerate() {
             if weight == 0 { continue; }
             let scan = id / vt::PAGES;
@@ -309,6 +313,7 @@ impl Residency {
             if id % vt::PAGES >= vt::FINE { continue; }
             self.last[id] = self.epoch;
             self.weights[id] += u64::from(weight);
+            self.direct[id] = u64::from(weight);
         }
         // Missing fine pages contribute demand to coarser parents and credit
         // the actual sampled ancestor so eviction preserves fallback.
@@ -335,47 +340,107 @@ impl Residency {
             }
         }
         let available = self.owners.iter().filter(|slot| {
-            slot.is_none_or(|old| self.last[old] == 0 || self.last[old] + 2 < self.epoch)
+            slot.is_none_or(|old| !self.hot(old))
         }).count();
+        self.wanted.sort_unstable_by_key(|&id| (self.weights[id], self.direct[id], id));
+        if self.layout.sets() == SETS {
+            let excess = self.wanted.len().saturating_sub(available);
+            self.metrics.pressure += excess as u64;
+            self.wanted.drain(..excess);
+            return;
+        }
+
         let weakest = self.owners.iter().flatten()
             .filter(|&&old| self.last[old] == self.epoch)
             .map(|&old| self.weights[old]).min();
-        let mut replacements = 0;
-        if self.layout.sets() != SETS && let Some(weight) = weakest {
-            replacements = self.wanted.iter()
-                .filter(|&&id| self.weights[id] > weight.saturating_mul(2)).count()
-                .min(IN_FLIGHT).min(self.owners.len());
+        let mut free = available;
+        let mut replacements = self.owners.len().saturating_sub(available).min(IN_FLIGHT);
+        let mut selected = Vec::with_capacity(self.wanted.len().min(free + replacements));
+        // Match admission eligibility: there can be strong aggregate parent
+        // requests that cannot evict anyone, while a child can reclaim the
+        // ancestor that serves only that child's own request.
+        for &id in self.wanted.iter().rev() {
+            if free > 0 {
+                free -= 1;
+            } else if replacements > 0
+                && (weakest.is_some_and(|weight| self.dominates(id, weight))
+                    || self.own_fallback(id).is_some())
+            {
+                replacements -= 1;
+            } else {
+                continue;
+            }
+            selected.push(id);
         }
-        let limit = available + replacements;
-        self.wanted.sort_unstable_by_key(|&id| (self.weights[id], id));
-        let excess = self.wanted.len().saturating_sub(limit);
-        self.metrics.pressure += excess as u64;
-        self.wanted.drain(..excess);
+        self.metrics.pressure += (self.wanted.len() - selected.len()) as u64;
+        selected.reverse();
+        self.wanted = selected;
+    }
+
+    fn hot(&self, id: usize) -> bool {
+        self.last[id] > 0 && self.last[id] + 2 >= self.epoch
+    }
+
+    fn dominates(&self, id: usize, old_weight: u64) -> bool {
+        self.layout.sets() != SETS && self.last[id] == self.epoch
+            && self.weights[id] > old_weight.saturating_mul(2).max(1)
+    }
+
+    // Reclaim only the first resident ancestor actually serving this
+    // request, and only if it has no independent direct or sibling demand.
+    fn own_fallback(&self, id: usize) -> Option<usize> {
+        if self.layout.sets() == SETS || self.direct[id] == 0 || self.last[id] != self.epoch {
+            return None;
+        }
+        let mut page = id;
+        let mut own = self.direct[id];
+        while let Some(parent) = parent_page(page) {
+            let entry = self.table[parent] as usize;
+            if entry != 0 {
+                let slot = entry.checked_sub(self.layout.locked() + 1)?;
+                return (self.owners.get(slot) == Some(&Some(parent))
+                    && self.direct[parent] == 0 && self.weights[parent] <= own)
+                    .then_some(slot);
+            }
+            own = own.div_ceil(2);
+            page = parent;
+        }
+        None
     }
 
     fn admit(&mut self, id: usize) -> Option<usize> {
+        if id % vt::PAGES >= vt::FINE || self.table[id] != 0
+            || self.blocked_until[id] > self.epoch
+        {
+            return None;
+        }
         if self.last[id] == 0 || self.last[id] + 4 < self.epoch {
             self.metrics.stale += 1;
             return None;
         }
-        let slot = self.owners.iter().position(Option::is_none).or_else(|| {
-            self.owners.iter().enumerate().min_by_key(|(_, owner)| {
-                let old = owner.unwrap();
-                let hot = self.last[old] > 0 && self.last[old] + 2 >= self.epoch;
-                (hot, self.weights[old], self.last[old])
-            }).map(|(i, _)| i)
-        })?;
+        let slot = self.owners.iter().position(Option::is_none)
+            .or_else(|| {
+                self.owners.iter().enumerate()
+                    .filter_map(|(slot, &old)| old.map(|id| (slot, id)))
+                    .filter(|&(_, old)| !self.hot(old))
+                    .min_by_key(|&(_, old)| self.last[old])
+                    .map(|(slot, _)| slot)
+            })
+            .or_else(|| self.own_fallback(id))
+            .or_else(|| {
+                self.owners.iter().enumerate()
+                    .filter_map(|(slot, &old)| old.map(|id| (slot, id)))
+                    .filter(|&(_, old)| self.last[old] == self.epoch
+                        && self.dominates(id, self.weights[old]))
+                    .min_by_key(|&(_, old)| self.weights[old])
+                    .map(|(slot, _)| slot)
+            });
+        let Some(slot) = slot else {
+            self.metrics.pressure += 1;
+            return None;
+        };
         if let Some(old) = self.owners[slot] {
-            let hot = self.last[old] > 0 && self.last[old] + 2 >= self.epoch;
-            if hot {
-                let replaces = self.layout.sets() != SETS && self.last[id] == self.epoch
-                    && self.weights[id] > self.weights[old].saturating_mul(2).max(1);
-                if !replaces {
-                    self.metrics.pressure += 1;
-                    return None;
-                }
-                self.metrics.replacements += 1;
-            }
+            if self.hot(old) { self.metrics.replacements += 1; }
             self.table[old] = 0;
             self.metrics.evictions += 1;
         }
@@ -384,6 +449,7 @@ impl Residency {
         self.table[id] = (physical + 1) as u32;
         Some(physical)
     }
+
 }
 
 // IDs use the asset pack's row-major mip order.
