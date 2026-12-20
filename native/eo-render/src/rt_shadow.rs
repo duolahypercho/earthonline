@@ -525,6 +525,111 @@ mod tests {
     }
 
     #[test]
+    fn regional_primary_rays_fit_even_with_grazing_and_glass_bias() {
+        let sun = RtShadowConfig::default().for_view(true);
+        let gi = crate::rt_gi::RtGiConfig::default();
+        let refl = crate::rt_reflect::RtReflectConfig::default();
+        let sun_bias = sun.origin_m + sun.origin_per_m * sun.fade_end_m + 0.015 * (1. + 0.01 * sun.fade_end_m);
+        let gi_bias = gi.origin_m + gi.origin_per_m * gi.fade_end_m;
+        let glass_bias = refl.origin_m.max(0.065) + refl.origin_per_m.max(0.0028) * refl.fade_end_m;
+        for (end, reach, bias) in [
+            (sun.fade_end_m, sun.reach_m, sun_bias),
+            (gi.fade_end_m, gi.reach_m, gi_bias),
+            (refl.fade_end_m, refl.reach_m, glass_bias),
+        ] {
+            assert!(end.min(sun.fade_end_m) + bias + reach <= crate::planet::LIGHTING_REACH_M);
+        }
+    }
+
+    // Use all three production position reconstructions. Supply one synthetic
+    // depth sample and an inverse projection with a non-unit homogeneous W.
+    #[test]
+    fn regional_receivers_gpu_follow_the_cut_and_keep_axial_depth() {
+        let common = crate::wgsl!("look_common.wgsl");
+        let composite = crate::wgsl!("rt_composite.wgsl");
+        let mut src = String::new();
+        for (shader, name) in [
+            (common, "lk_regional_view"), (common, "lk_smooth"), (common, "lk_rt_cut_end"),
+            (common, "lk_rt_radius_squared"), (common, "lk_rt_receiver"),
+            (composite, "rc_receiver_radius"), (composite, "rc_receiver_fade"),
+            (crate::wgsl!("rt_shadow.wgsl"), "rs_pos"), (crate::wgsl!("rt_reflect.wgsl"), "rr_pos"),
+            (crate::wgsl!("rt_gi.wgsl"), "rt_pos_from_depth"), (crate::wgsl!("rt_gi.wgsl"), "rt_pos"),
+        ] {
+            let body = &shader[shader.find(&format!("fn {name}(")).unwrap()..];
+            src.push_str(&body[..body.find("\n}").unwrap() + 2]);
+            src.push('\n');
+        }
+        for target in ["rs_depth", "rt_depth", "rr_depth"] {
+            src = src.replace(&format!("textureLoad({target}, p, 0)"), "0.25");
+        }
+        let city = RtShadowConfig::default();
+        let cut = city.for_view(true);
+        let gi = crate::rt_gi::RtGiConfig::default();
+        let refl = crate::rt_reflect::RtReflectConfig::default();
+        let limits = [
+            (city.fade_start_m, city.fade_end_m), (cut.fade_start_m, cut.fade_end_m),
+            (gi.fade_start_m, gi.fade_end_m), (refl.fade_start_m, refl.fade_end_m),
+        ];
+        for (name, (lo, hi)) in ["CITY", "CUT", "GI", "REFL"].into_iter().zip(limits) {
+            src += &format!("const {name} = vec2f({lo:?}, {hi:?});\n");
+        }
+        // Eye XZ, camera-relative XZ. Views face along positive or negative X.
+        let cases: [[f32; 4]; 12] = [
+            [200., 0., 300., 0.], [0., 0., 300., -250.], [348., 0., -390., 0.],
+            [-200., 0., -152., 0.], [0., 0., 352., 0.], [0., -200., 198., -64.],
+            [200., 0., 142., 0.], [200., 0., 180., 0.], [200., 0., 183., 0.],
+            [200., 0., 184., 0.], [348., 0., -348., 0.], [1200., -600., 80., 50.],
+        ];
+        let points = cases.map(|[x, z, dx, dz]| format!("vec4f({x:?}, {z:?}, {dx:?}, {dz:?})"));
+        src += &format!("const CASES = array({});\n", points.join(", "));
+        src += r#"
+struct Camera { cam_pos: vec4f, lx: array<vec4f, 1>, inv_view_proj: mat4x4f }
+struct PassData { size: vec4u, fade: vec2f, limits: vec2f }
+var<private> look: Camera;
+var<private> rs: PassData;
+var<private> rt: PassData;
+var<private> rr: PassData;
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) grid: vec3u) {
+    let regional = id.y == 1u;
+    let c = CASES[id.x];
+    look.lx[0].x = bitcast<f32>(select(0x3f800000u, 0x3f800100u, regional));
+    look.cam_pos = vec4f(c.x, 812., c.y, 1.);
+    look.inv_view_proj[3] = vec4f(c.z, 0., c.w, 1.) * .5;
+    rs.size = vec4u(1u);
+    rr.size = rs.size;
+    rt.size = rs.size;
+    rs.limits = select(CITY, CUT, regional);
+    rt.fade = GI;
+    rr.limits = REFL;
+    let sun = rs_pos(vec2i(0));
+    let vd = abs(sun.x);
+    let r = rc_receiver_radius(sun.xyz);
+    let i = 2u * (id.y * grid.x + id.x);
+    results[i] = vec4f(sun.w, rt_pos(vec2i(0)).w, rr_pos(vec2i(0)).w, vd);
+    results[i+1u] = vec4f(rc_receiver_fade(rs.limits, vd, r),
+        rc_receiver_fade(GI, vd, r), rc_receiver_fade(REFL, vd, r), r);
+}
+"#;
+        let Some(rows) = crate::metal_energy_tests::read_grid(src, cases.len() as u32, 2) else { return };
+        for (i, row) in rows.iter().enumerate() {
+            let regional = i >= cases.len();
+            let [x, z, dx, dz] = cases[i % cases.len()];
+            let radius = if regional { (x + dx).hypot(z + dz) } else { 0. };
+            assert_eq!(row[3], dx.abs());
+            assert!((row[7] - radius).abs() < 0.001, "case {i}: {row:?}");
+            for (j, (start, end)) in [limits[regional as usize], limits[2], limits[3]].into_iter().enumerate() {
+                let radial_end = end.min(cut.fade_end_m);
+                assert_eq!(row[j], if radius < radial_end { 0.25 } else { 0. }, "case {i}, pass {j}");
+                let fade = |far: f32, d: f32| 1. - eo_look::math::smoothstep(start as f64, far as f64, d as f64) as f32;
+                let expected = fade(end, dx.abs()).min(fade(radial_end, radius));
+                assert!((row[j + 4] - expected).abs() < 1e-5, "case {i}, pass {j}: {row:?}, expected {expected}");
+            }
+        }
+    }
+
+    #[test]
     fn the_uniform_matches_its_wgsl_struct() {
         let src = shader_source();
         let m = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));

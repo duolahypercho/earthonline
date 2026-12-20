@@ -498,6 +498,20 @@ struct RcOut {
     @location(0) color: vec4<f32>,
 };
 
+fn rc_receiver_radius(rel: vec3f) -> f32 {
+    if (!lk_regional_view()) { return 0.; }
+    return sqrt(lk_rt_radius_squared(rel));
+}
+
+// Apply the stronger of the view-depth and tangent-radius fades once.
+// A reflection looking back into the cut keeps its full axial range.
+fn rc_receiver_fade(limits: vec2f, vd: f32, radius: f32) -> f32 {
+    let axial = lk_smooth(limits.x, limits.y, vd);
+    if (radius <= limits.x) { return 1. - axial; }
+    let radial = lk_smooth(limits.x, lk_rt_cut_end(limits.y), radius);
+    return 1. - max(axial, radial);
+}
+
 @fragment
 fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
     let p = vec2<i32>(frag.xy);
@@ -509,10 +523,11 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
     let d = textureLoad(rc_depth, p, 0);
     let uv = (vec2<f32>(p) + 0.5) / dims;
     let w4 = look.inv_view_proj * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
-    let vd = dot(w4.xyz / w4.w, look.cam_fwd.xyz);
+    let rel = w4.xyz / w4.w;
+    let vd = dot(rel, look.cam_fwd.xyz);
+    let radius = rc_receiver_radius(rel);
     let n_up = normalize(gn.xyz * 2.0 - 1.0);
 // sf:INTERIOR_PBR|INTERIOR_VOLUMES_ALL|RADIANCE_CACHE|UNDERWATER_GI_ATTEN+
-    let rel = w4.xyz / w4.w;
     var in_box = 0.0;
 // sf:end
 // sf:INTERIOR_PBR+
@@ -535,7 +550,7 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
 // sf:end
 // sf:PATH_TRACE+
     if (rc_view.misc.x > 1.5) {
-        let fade = (1.0 - lk_smooth(rc_view.gi.z, rc_view.gi.w, vd)) * rc_view.gi.y;
+        let fade = rc_receiver_fade(rc_view.gi.zw, vd, radius) * rc_view.gi.y;
         var s = rc_value(vec4f(0.), 0.);
         if (fade > 0.0) {
             s = rc_upsample_pt(rc_gi, rc_gi_z, p, vd, w4.xyz / w4.w, n_up);
@@ -581,7 +596,7 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
             day_gi = 1.0;
         }
 // sf:end
-        let fade = (1.0 - lk_smooth(rc_view.gi.z, rc_view.gi.w, vd)) * rc_view.gi.y * day_gi;
+        let fade = rc_receiver_fade(rc_view.gi.zw, vd, radius) * rc_view.gi.y * day_gi;
         if (fade > 0.0) {
 // sf:RT_REFINE-
         let s = rc_upsample(rc_gi, rc_gi_z, p, vd, true);
@@ -677,7 +692,7 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
             }
             any_term = true;
         } else {
-            let dist_fade = 1.0 - lk_smooth(220.0, 320.0, vd);
+            let dist_fade = rc_receiver_fade(vec2f(220., 320.), vd, radius);
             if (dist_fade > 0.001) {
                 let gb = textureLoad(rc_gb_b, p, 0);
                 let gb_rgb = gb.rgb * select(1.0, 1.0 / 3.0, rc_view.shadow_dbg.z > 1.5);
@@ -737,7 +752,7 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
     }
 // sf:end
     if (rc_view.misc.y > 0.5) {
-        let fade = (1.0 - lk_smooth(rc_view.refl.z, rc_view.refl.w, vd)) * rc_view.refl.y;
+        let fade = rc_receiver_fade(rc_view.refl.zw, vd, radius) * rc_view.refl.y;
         let is_glass = rc_view.refl.x > 0.5 && gn.a >= RC_GLASS_ALPHA;
         var rc_skip_refl = false;
 // sf:PHYSICAL_MATERIALS+
@@ -865,7 +880,7 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
         }
     }
     if (rc_view.shadow.x > 0.5) {
-        let fade = (1.0 - lk_smooth(rc_view.shadow.z, rc_view.shadow.w, vd)) * rc_view.shadow.y;
+        let fade = rc_receiver_fade(rc_view.shadow.zw, vd, radius) * rc_view.shadow.y;
         let gk = textureLoad(rc_gb_k, p, 0);
         var s = rc_value(vec4f(0.), 0.);
         if (fade > 0.0 && (debug_view || any(gk.rgb > vec3f(0.)))) {

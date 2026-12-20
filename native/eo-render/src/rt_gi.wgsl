@@ -126,7 +126,7 @@ fn rt_pos(px: vec2<i32>) -> vec4<f32> {
     let dims = vec2<i32>(rt.size.zw);
     let p = clamp(px, vec2<i32>(0), dims - 1);
     let d = textureLoad(rt_depth, p, 0);
-    return vec4<f32>(rt_pos_from_depth(p, d), d);
+    return lk_rt_receiver(rt_pos_from_depth(p, d), d, rt.fade.y);
 }
 
 // st:SCREEN_TRACE+

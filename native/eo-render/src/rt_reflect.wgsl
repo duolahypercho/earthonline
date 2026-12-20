@@ -94,7 +94,7 @@ fn rr_pos(px: vec2<i32>) -> vec4<f32> {
     let uv = (vec2<f32>(p) + 0.5) / vec2<f32>(dims);
     let ndc = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
     let w = look.inv_view_proj * ndc;
-    return vec4<f32>(w.xyz / w.w, d);
+    return lk_rt_receiver(w.xyz / w.w, d, rr.limits.y);
 }
 
 // sf:SURFACE_LIGHTING&STABLE_REFLECTIONS+
@@ -1124,7 +1124,9 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
         // off-screen bank if it is resident. No extra rays or streamed tiles.
         if (gc.a < 0.0 && r_mirror.y >= 0.0) {
             reach_m = mix(reach_m, rr.fwd.w * 5.0, 1.0 - smoothstep(0.05, 0.23, r_mirror.y));
-            trace_reach = max(rr.fwd.w, reach_m);
+            // A regional screen hit may be distant, but its hardware
+            // fallback must stay within the resident caster disk.
+            if (!lk_regional_view()) { trace_reach = max(rr.fwd.w, reach_m); }
         }
 // sf:end
         ssr = rr_ssr_water(world, r_mirror, rough, reach_m);

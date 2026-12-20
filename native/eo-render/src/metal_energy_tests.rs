@@ -1350,7 +1350,7 @@ fn stable_shadows_gpu_track_the_same_receiver_through_both_splits() {
             src.push('\n');
         }
         let common = crate::wgsl!("look_common.wgsl");
-        for name in ["lk_smooth", "lk_lx_on", "transport_enabled"] {
+        for name in ["lk_smooth", "lk_lx_on", "lk_regional_view", "transport_enabled"] {
             let start = common.find(&format!("fn {name}(")).unwrap();
             let end = start + common[start..].find("\n}").unwrap() + 2;
             src.push_str(&common[start..end]);

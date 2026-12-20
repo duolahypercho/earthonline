@@ -289,6 +289,31 @@ fn lk_regional_view() -> bool {
     return (bitcast<u32>(look.lx[0].x) & 256u) != 0u;
 }
 
+// The regional acceleration structure covers 768 m around the tangent
+// origin. Reserve 380 m for the longest primary ray and 4 m for its bias.
+fn lk_rt_cut_end(fade_end: f32) -> f32 {
+    return min(fade_end, 384.);
+}
+
+// The inverse projection undoes camera rotation but omits eye translation.
+// Use the same XZ disk as planet::lighting::intersects, even at elevation.
+fn lk_rt_radius_squared(rel: vec3f) -> f32 {
+    let xz = rel.xz + look.cam_pos.xz;
+    return dot(xz, xz);
+}
+
+// Keep XYZ camera-relative for reprojection. Zero depth marks an invalid
+// receiver for every consumer, including probe donors and contact samples.
+fn lk_rt_receiver(rel: vec3f, depth: f32, fade_end: f32) -> vec4f {
+    if (lk_regional_view()) {
+        let limit = lk_rt_cut_end(fade_end);
+        if (!(lk_rt_radius_squared(rel) < limit * limit)) {
+            return vec4f(rel, 0.);
+        }
+    }
+    return vec4f(rel, depth);
+}
+
 // Whether a lighting addition is on this frame (`bit`: one of LX_BIT_*).
 // SF_LX_BITS (look.rs `ShaderFeatures`) are the additions compiled in: one
 // off at start folds to false here and its code leaves the pipeline.

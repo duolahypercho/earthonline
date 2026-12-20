@@ -78,7 +78,7 @@ fn rs_pos(px: vec2<i32>) -> vec4<f32> {
     let uv = (vec2<f32>(p) + 0.5) / vec2<f32>(dims);
     let ndc = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
     let w = look.inv_view_proj * ndc;
-    return vec4<f32>(w.xyz / w.w, d);
+    return lk_rt_receiver(w.xyz / w.w, d, rs.limits.y);
 }
 
 fn rs_ray_rel(hp: vec2<i32>, vd: f32) -> vec3<f32> {
@@ -179,10 +179,10 @@ fn rs_contact_sample(px: vec2<i32>, c0: vec3<f32>, n0: vec3<f32>, vd0: f32, salt
         return vec3<f32>(-1.0, 0.0, 0.0);
     }
     let c = rs_pos(px);
-    if (c.w <= 0.0) {
+    let vd = dot(c.xyz, rs.fwd.xyz);
+    if (c.w <= 0.0 || (lk_regional_view() && (vd <= 0.0 || vd >= rs.limits.y))) {
         return vec3<f32>(-1.0, 0.0, 0.0);
     }
-    let vd = dot(c.xyz, rs.fwd.xyz);
     // the texel's own surface only (the composite tests the texel's depth against the pixel's)
     if (abs(dot(c.xyz - c0, n0)) > 0.02 + 0.004 * vd0) {
         return vec3<f32>(-1.0, 0.0, 0.0);
