@@ -11,14 +11,21 @@ const BOTTOM: u8 = 252;
 const SHOE: u8 = 253;
 
 #[derive(Default)]
-pub(super) struct Wardrobe {
+pub(crate) struct Wardrobe {
     models: Vec<bool>,
     meshes: Vec<bool>,
 }
 
 impl Wardrobe {
     pub(super) fn new(lib: &Library) -> Self {
-        if !crate::pbr_pipeline::rt_wardrobe() || lib.generator.is_none() || lib.meta.people_source != "original" {
+        if !crate::pbr_pipeline::rt_wardrobe() {
+            return Self::default();
+        }
+        Self::original(lib)
+    }
+
+    pub(crate) fn original(lib: &Library) -> Self {
+        if lib.generator.is_none() || lib.meta.people_source != "original" {
             return Self::default();
         }
         // A fitted collection appends its own models to the same people pool.
@@ -54,7 +61,7 @@ impl Wardrobe {
         Self { models, meshes }
     }
 
-    pub(super) fn contains(&self, model: u32) -> bool {
+    pub(crate) fn contains(&self, model: u32) -> bool {
         self.models.get(model as usize).copied().unwrap_or(false)
     }
 

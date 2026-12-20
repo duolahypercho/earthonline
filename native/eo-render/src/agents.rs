@@ -4109,7 +4109,7 @@ impl AgentsGpu {
         let Some(h) = &self.hero else {
             return (self.upload(queue, agents), 0);
         };
-        let nh = h.upload_frame(queue, hero_frame);
+        let nh = h.upload_crowd_frame(queue, hero_frame, agents);
         (self.upload_claimed(queue, agents, &h.claimed_agent_indices()), nh)
     }
 

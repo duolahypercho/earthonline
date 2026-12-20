@@ -84,7 +84,7 @@ struct HeroMorphDelta {
 struct HeroInstance {
     pos_scale: vec4<f32>,
     rot: vec4<f32>,
-    // x = base_vertex in base_verts, y = vertex_count, z = dyn_vb_offset, w = wardrobe code (0 keeps authored colour)
+    // x = base_vertex in base_verts, y = vertex_count, z = dyn_vb_offset, w = original crowd index or standalone sentinel
     mesh_slice: vec4<u32>,
     // x = live_palette_slot (0..63 or HERO_NO_INDEX), y = joint_count, z = hd_head_layer, w = flags
     rig_info: vec4<u32>,
@@ -455,8 +455,10 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
     o.normal_root = vec4<f32>(wn, root_to_tip);
     o.tangent_sign = vec4<f32>(wt, tan_sign);
     // Keep patterns anchored to the same rest coordinates as the crowd.
-    let dyed = role == HERO_ROLE_CLOTH && inst.mesh_slice.w != 0u;
-    o.head_local_ao = vec4<f32>(select(head_local, bind_pos, dyed), cavity_ao);
+    // Preserve the existing local coordinates for ordinary claims, including
+    // the standalone sentinel. Job.pad opts in the first walker too.
+    let use_bind = role == HERO_ROLE_CLOTH && (inst.mesh_slice.w != 0u || job.pad != 0u);
+    o.head_local_ao = vec4<f32>(select(head_local, bind_pos, use_bind), cavity_ao);
     o.uv = uv;
     o.packed_tag = packed_tag;
     o.hero_aux = hero_aux;

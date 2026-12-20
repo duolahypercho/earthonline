@@ -67,6 +67,7 @@ struct HeroFrame {
     ambient_ground: vec4<f32>,
     // x = frame_index, y = time_sec, z = sample_count, w = has_detail_pack
     misc: vec4<f32>,
+    // HERO_CLOTH_RECORDS
 };
 
 // Matches eo_agents::AgentMaterial (64 bytes).

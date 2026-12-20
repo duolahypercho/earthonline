@@ -32,6 +32,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use wgpu::util::DeviceExt;
 
 mod inset;
+mod wardrobe;
 mod skin_sample;
 pub use skin_sample::PortraitSkinSample;
 
@@ -154,6 +155,7 @@ pub struct HeroPeopleFeatures {
     pub inset_shadows: bool,
     pub eye_chart: bool,
     pub strand_depth_order: bool,
+    pub people_wardrobe: bool,
 }
 
 impl HeroPeopleFeatures {
@@ -174,6 +176,7 @@ impl HeroPeopleFeatures {
         inset_shadows: false,
         eye_chart: false,
         strand_depth_order: false,
+        people_wardrobe: false,
     };
 
     pub const ALL: Self = Self {
@@ -193,6 +196,7 @@ impl HeroPeopleFeatures {
         inset_shadows: true,
         eye_chart: true,
         strand_depth_order: true,
+        people_wardrobe: true,
     };
 
     /// Whether any dedicated hero shader/pipeline feature is enabled.
@@ -253,6 +257,7 @@ impl HeroPeopleFeatures {
             | ((self.inset_shadows as u32) << 13)
             | ((self.eye_chart as u32) << 14)
             | ((self.strand_depth_order as u32) << 15)
+            | ((self.people_wardrobe as u32) << 16)
     }
 
     pub fn from_bits(bits: u32) -> Self {
@@ -273,6 +278,7 @@ impl HeroPeopleFeatures {
             inset_shadows: bits & 8192 != 0,
             eye_chart: bits & (1 << 14) != 0,
             strand_depth_order: bits & (1 << 15) != 0,
+            people_wardrobe: bits & (1 << 16) != 0,
         }
     }
 
@@ -769,6 +775,8 @@ fn identity_hero_prev_instances(cur: &[HeroInstanceData], prev_time_sec: f32) ->
 /// Pre-split index ranges in `hero_ibuf` for one person mesh (relative to mesh base_vertex = 0).
 #[derive(Clone, Copy, Debug, Default)]
 struct MeshSplit {
+    generated_wardrobe: bool,
+    wardrobe_origin: [f32; 3],
     measured_head: bool,
     portrait: bool,
     model: u32,
@@ -798,6 +806,7 @@ struct MeshSplit {
 /// Recorded per-frame draw range for one active hero slot in `hero_skinned_vb`.
 #[derive(Clone, Copy, Debug, Default)]
 struct ActiveHeroDraw {
+    outfit: u32,
     complete_pose: bool,
     inset_center: Option<Vec3>,
     dst_base: i32,
@@ -1105,11 +1114,13 @@ pub fn hero_shader_sources(features: HeroPeopleFeatures, debug_ids: bool) -> Her
             "fn hero_inset_receiver(world: vec3<f32>, ng: vec3<f32>, slot: u32, globe: bool) -> f32 { return 1.0; }",
         ).to_string()
     };
+    let cloth = wardrobe::source(features.people_wardrobe);
+    let skin_header = wardrobe::header(features.people_wardrobe, &header);
     let ssss_raw = crate::wgsl!("people_hero_ssss.wgsl");
     HeroShaderSources {
         morph: crate::wgsl!("people_skin_morph.wgsl").to_string(),
         ground_bounce: format!("{}\n{}", crate::look::look_common_source(), crate::wgsl!("people_hero_ground_bounce.wgsl")),
-        skin: format!("{header}{inset}\n{}\n{}", crate::wgsl!("people_hero_skin.wgsl"), ids_wrap(&[("hero_skin_fs", "hero_skin_eval")])),
+        skin: format!("{skin_header}{inset}\n{cloth}\n{}\n{}", crate::wgsl!("people_hero_skin.wgsl"), ids_wrap(&[("hero_skin_fs", "hero_skin_eval")])),
         eye: format!("{header}{inset}\nconst HEYE_SOURCE_CHART: bool = {};\n{}\n{}", features.eye_chart, crate::wgsl!("people_hero_eye.wgsl"), ids_wrap(&[("hero_eye_fs", "hero_eye_eval")])),
         hair: format!(
             "{header}{}\n{}",
@@ -1965,6 +1976,8 @@ fn build_hd_arrays(device: &wgpu::Device, queue: &wgpu::Queue, layers: &[HeroHdH
 fn build_mesh_splits(lib: &Library, extra: &[HeroVertexExtra], features: HeroPeopleFeatures) -> (Vec<u32>, HashMap<u32, MeshSplit>) {
     let mut out_idx: Vec<u32> = Vec::new();
     let mut map: HashMap<u32, MeshSplit> = HashMap::new();
+    let wardrobe = (features.people_wardrobe && features.live_pose)
+        .then(|| crate::agents::rt_wardrobe::Wardrobe::original(lib));
 
     // Map each person model index to its bind-space eye midpoint + face height from `HeroModelMeta`
     // so 3D head-local anatomical zones stay 100% locked across all 115 Rocketbox avatars.
@@ -2116,6 +2129,8 @@ fn build_mesh_splits(lib: &Library, extra: &[HeroVertexExtra], features: HeroPeo
             map.insert(
                 base,
                 MeshSplit {
+                    wardrobe_origin: [m.wheel[0][0], m.wheel[0][1], m.wheel[0][2]],
+                    generated_wardrobe: collection.is_none() && wardrobe.as_ref().is_some_and(|w| w.contains(model_idx as u32)),
                     measured_head,
                     portrait: collection.is_some(),
                     model: model_idx as u32,
@@ -2216,7 +2231,9 @@ impl PeopleHeroGpu {
         let live_bones_buf = empty("hero-live-bones", (HERO_MAX_INSTANCES * HERO_MAX_JOINTS * 48) as u64, U::STORAGE | U::COPY_DST);
         let jobs_buf = empty("hero-jobs", (HERO_MAX_INSTANCES * std::mem::size_of::<HeroJob>()) as u64, U::STORAGE | U::COPY_DST);
         let skinned_vb = empty("hero-skinned-vb", (HERO_VERTEX_POOL_CAP as u64) * std::mem::size_of::<HeroSkinnedVertex>() as u64, U::STORAGE | U::VERTEX | U::COPY_SRC);
-        let frame_buf = empty("hero-frame", std::mem::size_of::<HeroFrame>() as u64, U::UNIFORM | U::COPY_DST);
+        let frame_bytes = std::mem::size_of::<HeroFrame>() +
+            if features.people_wardrobe { HERO_MAX_INSTANCES * 16 } else { 0 };
+        let frame_buf = empty("hero-frame", frame_bytes as u64, U::UNIFORM | U::COPY_DST);
         let ssss_params_buf = empty("hero-ssss-params", std::mem::size_of::<SsssParams>() as u64, U::UNIFORM | U::COPY_DST);
         let ground_bounce_buf = empty("hero-ground-bounce", (HERO_MAX_INSTANCES * 16) as u64, U::STORAGE | U::COPY_DST);
 
@@ -3372,6 +3389,14 @@ impl PeopleHeroGpu {
         self.features
     }
 
+    /// Compact pose uploads, independent of visibility or a successful depth test.
+    pub fn wardrobe_upload(&self) -> Option<serde_json::Value> {
+        if !self.features.people_wardrobe { return None; }
+        let draws = self.active_draws.lock().unwrap().clone();
+        let instances = self.last_instances.lock().unwrap();
+        Some(wardrobe::report(&draws, &instances))
+    }
+
     pub fn active_count(&self) -> u32 {
         self.active_heroes.load(Ordering::Relaxed)
     }
@@ -3541,6 +3566,10 @@ impl PeopleHeroGpu {
     /// Upload this frame's LOD0 hero instances, 67-weight morph vectors, and 64-slot live bones
     /// (of those the drawn camera shows, `hero_selection`).
     pub fn upload_frame(&self, queue: &wgpu::Queue, frame: HeroFrameUpload<'_>) -> usize {
+        self.upload_crowd_frame(queue, frame, &[])
+    }
+
+    pub(super) fn upload_crowd_frame(&self, queue: &wgpu::Queue, frame: HeroFrameUpload<'_>, crowd: &[eo_agents::GpuAgent]) -> usize {
         self.portrait_passes.store(0, Ordering::Relaxed);
         let shown = self.hero_selection(frame.instances);
         // The shader indexes expressions by compact draw slot. Bone palettes
@@ -3585,6 +3614,7 @@ impl PeopleHeroGpu {
             inst.mesh_slice[1] = vcount;
             inst.mesh_slice[2] = cursor;
             instances.push(inst);
+            let outfit = wardrobe::outfit(&split, &raw, crowd);
             jobs.push(HeroJob {
                 hero_slot: slot,
                 src_base: split.base_vertex,
@@ -3593,7 +3623,7 @@ impl PeopleHeroGpu {
                 baked_skel: split.baked_skel,
                 baked_joints: split.baked_joints,
                 baked_frame: 0,
-                pad: 0,
+                pad: u32::from(outfit != 0),
                 head_origin: split.head_origin,
             });
             let inset_center = if (self.inset.is_some() || self.strands.is_some()) && split.measured_head && split.portrait
@@ -3609,6 +3639,7 @@ impl PeopleHeroGpu {
                 && frame.live_bones.len() >= (pose * HERO_MAX_JOINTS + eo_agents::pose_pool::LIVE_POSE_JOINTS) * 3
                 && (inst.rig_info[3] & HERO_IFLAG_MORPHS == 0 || frame.morph_weights.len() >= offset + HERO_MORPH_WEIGHTS);
             draws.push(ActiveHeroDraw {
+                outfit,
                 complete_pose,
                 inset_center,
                 dst_base: cursor as i32,
@@ -3629,6 +3660,13 @@ impl PeopleHeroGpu {
         let ex_len = self.extra_len.load(Ordering::Relaxed);
         if n > 0 {
             queue.write_buffer(&self.instances_buf, 0, bytemuck::cast_slice(&instances));
+            if self.features.people_wardrobe {
+                // Compact slots, including undyed ones, are rewritten together.
+                // Per-camera updates touch only the fixed frame prefix.
+                let table = wardrobe::table(&draws);
+                queue.write_buffer(&self.frame_buf, std::mem::size_of::<HeroFrame>() as u64,
+                    bytemuck::cast_slice(&table[..n]));
+            }
             queue.write_buffer(&self.jobs_buf, 0, bytemuck::cast_slice(&jobs));
             queue.write_buffer(&self.morph_weights_buf, 0, bytemuck::cast_slice(&weights));
             if !frame.live_bones.is_empty() {
