@@ -1738,7 +1738,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--virtual-geometry" | "--no-virtual-geometry" | "--shared-geometry" | "--no-shared-geometry" => {}
             "--nanite-pages" | "--no-nanite-pages" | "--nanite-lod" | "--no-nanite-lod"
             | "--nanite-foliage" | "--no-nanite-foliage"
-            | "--nanite-groves" | "--no-nanite-groves" => {}
+            | "--nanite-groves" | "--no-nanite-groves"
+            | "--nanite-city" | "--no-nanite-city" => {}
             "--light-field" | "--no-light-field" => {} // quality.rs `apply_light_field`
             "--cluster-cache" | "--no-cluster-cache" | "--cluster-view" | "--no-cluster-view" => {}
             "--light-samples" | "--no-light-samples" => {}
@@ -2075,6 +2076,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --virtual-geometry   Stream detail for opaque objects (on in play, --play-look and multiplayer windows)\n\
     --shared-geometry    Reuse city vertices and faces for virtual draws (default with virtual geometry)\n\
     --nanite-pages       Repack static shared pages at launch (off by default, --no-nanite-pages restores the original layout)\n\
+    --nanite-city        Admit visible kit, streamed models and city buildings with --nanite-pages --nanite-lod (default --no-nanite-city)\n\
     --nanite-groves      Stream low grove plants with --nanite-foliage and --grove-trees (default --no-nanite-groves)\n\
     --nanite-foliage     Page native plant models and lawn topology with --nanite-pages --nanite-lod (default --no-nanite-foliage)\n\
     --nanite-lod         Select rigid detail by projected sphere with --nanite-pages (default --no-nanite-lod)\n\

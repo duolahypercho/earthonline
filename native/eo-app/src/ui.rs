@@ -1059,7 +1059,8 @@ impl Flags {
                 "--virtual-geometry" | "--no-virtual-geometry" | "--shared-geometry" | "--no-shared-geometry"
                 | "--nanite-pages" | "--no-nanite-pages" | "--nanite-lod" | "--no-nanite-lod"
                 | "--nanite-foliage" | "--no-nanite-foliage"
-                | "--nanite-groves" | "--no-nanite-groves" => {}
+                | "--nanite-groves" | "--no-nanite-groves"
+                | "--nanite-city" | "--no-nanite-city" => {}
                 s if args.props2.parse_flag(s) => {}
                 // read by main's `groundscale_flags`.
                 "--ground-scale" | "--height-scale" | "--people-scale" | "--vehicle-scale" => {

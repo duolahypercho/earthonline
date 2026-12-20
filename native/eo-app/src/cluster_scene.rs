@@ -233,7 +233,7 @@ pub(crate) fn prepare(
         });
     }
     cooked.stream_kit = Some(cluster_geometry::KitConfig {
-        camera: shared && nanite_pages && nanite_lod,
+        camera: shared && nanite_pages && nanite_lod && crate::last_switch("nanite-city") == Some(true),
         cache_dir: dir.map(|p| p.join("kit")),
         storage: if shared {
             cluster_geometry::Storage::Shared
@@ -346,6 +346,8 @@ mod tests {
             "--no-nanite-pages",
             "--nanite-lod",
             "--no-nanite-lod",
+            "--nanite-city",
+            "--no-nanite-city",
             "--nanite-foliage",
             "--no-nanite-foliage",
         ] {

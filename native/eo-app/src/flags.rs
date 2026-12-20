@@ -117,6 +117,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     look.sky = renderer.look.sky.options();
     let compiled = eo_render::look::shader_features();
     let mut registered = crate::switch_census::play_switch_pairs();
+    registered.insert(("--nanite-city".into(), "--no-nanite-city".into()));
     registered.insert(("--nanite-groves".into(), "--no-nanite-groves".into()));
     registered.insert(("--metahuman-fit".into(), "--no-metahuman-fit".into()));
     registered.insert(("--virtual-texturing".into(), "--no-virtual-texturing".into()));
