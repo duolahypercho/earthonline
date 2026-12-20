@@ -22,7 +22,7 @@ pub(super) struct Samples {
 impl Samples {
     pub(super) fn begin(r: &Renderer, enc: &mut wgpu::CommandEncoder, mode: Mode) -> Option<Self> {
         let mut eligibility = r.cc0.virtual_report();
-        let active = mode == Mode::VtSplit;
+        let active = matches!(mode, Mode::VtSplit | Mode::VtPartial);
         let restore = active || mode == Mode::VtNull;
         if r.cc0.is_on() != active
             || (r.cc0.run_bits() != 0) != active
@@ -145,7 +145,7 @@ impl Samples {
         });
     }
 
-    pub(super) fn report(&self) -> Value {
+    pub(super) fn report(&self, private: Option<&super::attribution::Attribution>) -> Value {
         let failure = match self.state.load(Ordering::Acquire) {
             0 => Some("missing_probe_end"),
             1 => Some("missing_real_end"),
@@ -167,6 +167,27 @@ impl Samples {
                 return fail("length_failed");
             }
             let restored = self.backup.is_some() && view[..n] == view[2 * n..3 * n];
+            if let Some(private) = private {
+                let before = &view[..n];
+                let real = &view[3 * n..];
+                let Some(attribution) = private.report(before, real) else {
+                    return fail("missing_private_readback");
+                };
+                // Private material copies must not touch the real counters.
+                // Validate the actual production histogram independently and
+                // report class totals separately from shared-binding trials.
+                let pristine = before == &view[n..2 * n];
+                let Some(production) = super::demand::report(before, real, real) else {
+                    return fail("invalid_production");
+                };
+                let valid = restored
+                    && pristine
+                    && attribution["equal"] == true
+                    && production["equal"] == true;
+                return json!({"state":if valid{"isolated"}else{"attribution_mismatch"},
+                    "eligibility":self.eligibility,"restored":restored,"pristine":pristine,
+                    "prefix_bytes":FEEDBACK_BYTES,"stride":self.stride,"production_only":production,"attribution":attribution});
+            }
             let Some(demand) = super::demand::report(&view[..n], &view[n..2 * n], &view[3 * n..])
             else {
                 return fail("invalid_demand");

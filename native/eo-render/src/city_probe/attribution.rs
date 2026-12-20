@@ -1,0 +1,149 @@
+//! Calibration-only copies of binding 21. Retain source data and the
+//! installed table, zero just the private counters, and issue the original
+//! and candidate draw lists at the same camera. The real draw uses the
+//! unchanged global binding a third time, after both calibration passes.
+use super::{Lane, Snapshot, split};
+use crate::{
+    Renderer,
+    virtual_texture::{BYTES, FEEDBACK_BYTES},
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU8, Ordering},
+};
+
+const LANES: usize = 7;
+
+pub(super) struct Attribution {
+    groups: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
+    staging: wgpu::Buffer,
+    state: Arc<AtomicU8>,
+    pub(super) first: Option<(Vec<Lane>, Option<Snapshot>)>,
+}
+impl Attribution {
+    pub(super) fn new(r: &Renderer, enc: &mut wgpu::CommandEncoder) -> Option<Self> {
+        let (source, _) = r.cc0.table_buffers()?;
+        if source.size() < BYTES || source.size() % 4 != 0 {
+            return None;
+        }
+        let device = &r.look.device;
+        let front = r.probe.front().0;
+        let groups = (0..LANES)
+            .map(|_| {
+                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("private-vt-camera-materials"),
+                    size: source.size(),
+                    usage: wgpu::BufferUsages::STORAGE
+                        | wgpu::BufferUsages::COPY_SRC
+                        | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                enc.copy_buffer_to_buffer(source, 0, &buffer, 0, source.size());
+                enc.clear_buffer(&buffer, 0, Some(FEEDBACK_BYTES));
+                let bindings =
+                    r.camera_material_bindings(device, &r.object_buf, &r.facade, Some(&buffer));
+                (buffer, bindings[front].clone())
+            })
+            .collect();
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("private-vt-class-demand"),
+            size: BYTES * 2 * LANES as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Some(Self {
+            groups,
+            staging,
+            state: Arc::new(AtomicU8::new(0)),
+            first: None,
+        })
+    }
+    pub(super) fn group(&self, counter: u64) -> &wgpu::BindGroup {
+        &self.groups[split::lane(counter / 4) as usize].1
+    }
+    pub(super) fn collect(&self, enc: &mut wgpu::CommandEncoder) {
+        let second = self.first.is_some();
+        for (i, (buffer, _)) in self.groups.iter().enumerate() {
+            let slot = i + if second { LANES } else { 0 };
+            enc.copy_buffer_to_buffer(buffer, 0, &self.staging, slot as u64 * BYTES, BYTES);
+            if !second {
+                enc.clear_buffer(buffer, 0, Some(FEEDBACK_BYTES));
+            }
+        }
+        if second {
+            let state = self.state.clone();
+            enc.map_buffer_on_submit(&self.staging, wgpu::MapMode::Read, .., move |result| {
+                state.store(if result.is_ok() { 1 } else { 2 }, Ordering::Release);
+            });
+        }
+    }
+    pub(super) fn report(&self, before: &[u8], real: &[u8]) -> Option<Value> {
+        if self.state.load(Ordering::Acquire) != 1 {
+            return None;
+        }
+        let mapped = self.staging.slice(..).get_mapped_range().ok()?;
+        compare(&mapped, before, real)
+    }
+}
+
+// Compare every counter, including the miss and reserved words. Table
+// padding is part of the immutable comparison. No wraparound is allowed.
+fn compare(mapped: &[u8], before: &[u8], real: &[u8]) -> Option<Value> {
+    let n = BYTES as usize;
+    let c = FEEDBACK_BYTES as usize;
+    if mapped.len() != 2 * LANES * n || before.len() != n || real.len() != n {
+        return None;
+    }
+    let word = |bytes: &[u8], i: usize| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
+    let mut table_ok = before[c..] == real[c..];
+    let mut exact = true;
+    let mut rows = Vec::new();
+    let mut mismatched_sums = 0;
+    let mut sums = [[0u64; 2]; LANES];
+    let mut missing = [[0u64; 2]; LANES];
+    let mut misses_ok = true;
+    let sha256 = mapped
+        .chunks_exact(n)
+        .map(|d| format!("{:x}", Sha256::digest(d)))
+        .collect::<Vec<_>>();
+    for k in 0..2 * LANES {
+        table_ok &= mapped[k * n + c..(k + 1) * n] == before[c..];
+    }
+    for i in (0..c).step_by(4) {
+        let mut aggregate = [u64::from(word(before, i)); 2];
+        for lane in 0..LANES {
+            let pair = [
+                word(mapped, lane * n + i),
+                word(mapped, (lane + LANES) * n + i),
+            ];
+            exact &= pair[0] == pair[1];
+            if pair != [0, 0] {
+                rows.push([lane as u32, (i / 4) as u32, pair[0], pair[1]]);
+            }
+            for arm in 0..2 {
+                aggregate[arm] += u64::from(pair[arm]);
+                if i < c - 8 {
+                    sums[lane][arm] += u64::from(pair[arm]);
+                    if word(before, c + i) == 0 {
+                        missing[lane][arm] += u64::from(pair[arm]);
+                    }
+                } else if i == c - 8 {
+                    misses_ok &= missing[lane][arm] == u64::from(pair[arm]);
+                } else {
+                    misses_ok &= pair[arm] == 0;
+                }
+            }
+        }
+        if aggregate != [u64::from(word(real, i)); 2] {
+            mismatched_sums += 1;
+        }
+    }
+    Some(
+        json!({"table_ok":table_ok,"same_classes":exact,"mismatched_sums":mismatched_sums,"sums":sums,
+        "misses_ok":misses_ok,"missing":missing,"sha256":sha256,
+        "equal":table_ok && exact && mismatched_sums==0 && misses_ok,
+        "columns":["lane","word","original","partial"],"rows":rows}),
+    )
+}

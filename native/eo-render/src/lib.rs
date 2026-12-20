@@ -1284,6 +1284,7 @@ fn make_draw_bg(
     probe_sampler: &wgpu::Sampler,
     probe_sh: &wgpu::Buffer,
     cc0: &cc0::Cc0Gpu, // cc0
+    counter_clone: Option<&wgpu::Buffer>,
     signs: &wgpu::TextureView, // the shop signs' lettering (stage S1)
     aerial: &wgpu::TextureView, // the open ground's colour from the aerial survey (`--no-aerial-ground`)
     rooms: &wgpu::TextureView, // 24-room interior parallax texture array (rooms.rs)
@@ -1325,7 +1326,7 @@ fn make_draw_bg(
             wgpu::BindGroupEntry { binding: 18, resource: wgpu::BindingResource::TextureView(&cb.mat[1]) },
             wgpu::BindGroupEntry { binding: 19, resource: wgpu::BindingResource::TextureView(&cb.mat[2]) },
             wgpu::BindGroupEntry { binding: 20, resource: wgpu::BindingResource::Sampler(&cc0.sampler) },
-            wgpu::BindGroupEntry { binding: 21, resource: cb.mats.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 21, resource: counter_clone.unwrap_or(&cb.mats).as_entire_binding() },
             wgpu::BindGroupEntry { binding: 22, resource: cb.layers.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 23, resource: wgpu::BindingResource::TextureView(&cb.decal[0]) },
             wgpu::BindGroupEntry { binding: 24, resource: wgpu::BindingResource::TextureView(&cb.decal[1]) },
@@ -2248,8 +2249,8 @@ impl Renderer {
         });
         let yard_gpu = yards::YardGroundGpu::new(d); // the rear yards' ground (`--yard-detail`)
         let street_sem_gpu = street::StreetSemGpu::new(d); // per-vertex streetscape semantics (`--streetscape-look`)
-        let draw_bg = [0, 1].map(|f| make_draw_bg(d, &draw_bgl, &frame_buf, &object_buf, &material_buf, [&albedo_tex, &normal_tex, &orm_tex], &sampler, [&street_albedo, &street_nra], &street_sampler, &facade_gpu, &probe_gpu.cube_views[f], &probe_gpu.sampler, &probe_gpu.lobe_buf, &cc0_gpu, &sign_gpu.view, &aerial_gpu.view, &rooms_gpu.view, rooms_gpu.nrd_view(), Some(&yard_gpu.buf), street_sem_gpu.buffer(), park_margins.as_ref(), park_aerial.as_ref(), park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref()));
-        let probe_bg = [0, 1].map(|f| make_draw_bg(d, &draw_bgl, &probe_gpu.frame_buf, &object_buf, &material_buf, [&albedo_tex, &normal_tex, &orm_tex], &sampler, [&street_albedo, &street_nra], &street_sampler, &facade_gpu, &probe_gpu.cube_views[f], &probe_gpu.sampler, &probe_gpu.lobe_buf, &cc0_gpu, &sign_gpu.view, &aerial_gpu.view, &rooms_gpu.view, rooms_gpu.nrd_view(), Some(&yard_gpu.buf), street_sem_gpu.buffer(), park_margins.as_ref(), park_aerial.as_ref(), park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref()));
+        let draw_bg = [0, 1].map(|f| make_draw_bg(d, &draw_bgl, &frame_buf, &object_buf, &material_buf, [&albedo_tex, &normal_tex, &orm_tex], &sampler, [&street_albedo, &street_nra], &street_sampler, &facade_gpu, &probe_gpu.cube_views[f], &probe_gpu.sampler, &probe_gpu.lobe_buf, &cc0_gpu, None, &sign_gpu.view, &aerial_gpu.view, &rooms_gpu.view, rooms_gpu.nrd_view(), Some(&yard_gpu.buf), street_sem_gpu.buffer(), park_margins.as_ref(), park_aerial.as_ref(), park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref()));
+        let probe_bg = [0, 1].map(|f| make_draw_bg(d, &draw_bgl, &probe_gpu.frame_buf, &object_buf, &material_buf, [&albedo_tex, &normal_tex, &orm_tex], &sampler, [&street_albedo, &street_nra], &street_sampler, &facade_gpu, &probe_gpu.cube_views[f], &probe_gpu.sampler, &probe_gpu.lobe_buf, &cc0_gpu, None, &sign_gpu.view, &aerial_gpu.view, &rooms_gpu.view, rooms_gpu.nrd_view(), Some(&yard_gpu.buf), street_sem_gpu.buffer(), park_margins.as_ref(), park_aerial.as_ref(), park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref()));
         // (`--npc-hero`) the hero probe, made only with it.
         let (hero_probe, hero_probe_draw_bgs) = if people_hero::hero_features().hero_probe {
             let hp = people_hero_probe::HeroProbeGpu::new(
@@ -2268,7 +2269,7 @@ impl Renderer {
             );
             let bgs = [0, 1].map(|f| {
                 std::array::from_fn(|face| {
-                    make_draw_bg(d, &draw_bgl, &hp.frame_bufs[face], &object_buf, &material_buf, [&albedo_tex, &normal_tex, &orm_tex], &sampler, [&street_albedo, &street_nra], &street_sampler, &facade_gpu, &probe_gpu.cube_views[f], &probe_gpu.sampler, &probe_gpu.lobe_buf, &cc0_gpu, &sign_gpu.view, &aerial_gpu.view, &rooms_gpu.view, rooms_gpu.nrd_view(), Some(&yard_gpu.buf), street_sem_gpu.buffer(), park_margins.as_ref(), park_aerial.as_ref(), park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref())
+                    make_draw_bg(d, &draw_bgl, &hp.frame_bufs[face], &object_buf, &material_buf, [&albedo_tex, &normal_tex, &orm_tex], &sampler, [&street_albedo, &street_nra], &street_sampler, &facade_gpu, &probe_gpu.cube_views[f], &probe_gpu.sampler, &probe_gpu.lobe_buf, &cc0_gpu, None, &sign_gpu.view, &aerial_gpu.view, &rooms_gpu.view, rooms_gpu.nrd_view(), Some(&yard_gpu.buf), street_sem_gpu.buffer(), park_margins.as_ref(), park_aerial.as_ref(), park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref())
                 })
             });
             (Some(hp), Some(std::sync::Mutex::new(bgs)))
@@ -2331,7 +2332,7 @@ impl Renderer {
                     &probe_gpu.cube_views[f],
                     &probe_gpu.sampler,
                     &probe_gpu.lobe_buf,
-                    &cc0_gpu,
+                    &cc0_gpu, None,
                     &sign_gpu.view,
                     &aerial_gpu.view,
                     &rooms_gpu.view,
@@ -3757,11 +3758,15 @@ impl Renderer {
 
     /// Bind the same kit maps, palettes and probes for either object buffer.
     fn city_draw_bindings(&self, device: &wgpu::Device, objects: &wgpu::Buffer, facade: &facade::FacadeGpu) -> [wgpu::BindGroup; 2] {
+        self.camera_material_bindings(device, objects, facade, None)
+    }
+
+    fn camera_material_bindings(&self, device: &wgpu::Device, objects: &wgpu::Buffer, facade: &facade::FacadeGpu, counter_clone: Option<&wgpu::Buffer>) -> [wgpu::BindGroup; 2] {
         let st = self.street_textures.lock().unwrap();
         let kit = [&self.kit_textures[0], &self.kit_textures[1], &self.kit_textures[2]];
         let station_signs_view = self.station_signs.as_ref().map(|(_, v)| v);
         let gltf_maps = &self.gltf_maps;
-        [0, 1].map(|f| make_draw_bg(device, &self.draw_bgl, &self.frame_buf, objects, &self._material_buf, kit, &self.kit_sampler, [&st[0], &st[1]], &self.street_sampler, facade, &self.probe.cube_views[f], &self.probe.sampler, &self.probe.lobe_buf, &self.cc0, &self.signs.view, &self.aerial.view, &self.rooms.view, self.rooms.nrd_view(), Some(&self.yards.buf), self.street_sem.buffer(), self.park_margins.as_ref(), self.park_aerial.as_ref(), self.park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref()))
+        [0, 1].map(|f| make_draw_bg(device, &self.draw_bgl, &self.frame_buf, objects, &self._material_buf, kit, &self.kit_sampler, [&st[0], &st[1]], &self.street_sampler, facade, &self.probe.cube_views[f], &self.probe.sampler, &self.probe.lobe_buf, &self.cc0, counter_clone, &self.signs.view, &self.aerial.view, &self.rooms.view, self.rooms.nrd_view(), Some(&self.yards.buf), self.street_sem.buffer(), self.park_margins.as_ref(), self.park_aerial.as_ref(), self.park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref()))
     }
 
     /// rebuild group 0 of the city pass and of the probe face pass
@@ -3778,7 +3783,7 @@ impl Renderer {
         let kit = [&self.kit_textures[0], &self.kit_textures[1], &self.kit_textures[2]];
         let station_signs_view = self.station_signs.as_ref().map(|(_, v)| v);
         let gltf_maps = &self.gltf_maps;
-        let pbg = [0, 1].map(|f| make_draw_bg(device, &self.draw_bgl, &self.probe.frame_buf, &self.object_buf, &self._material_buf, kit, &self.kit_sampler, [&st[0], &st[1]], &self.street_sampler, &self.facade, &self.probe.cube_views[f], &self.probe.sampler, &self.probe.lobe_buf, &self.cc0, &self.signs.view, &self.aerial.view, &self.rooms.view, self.rooms.nrd_view(), Some(&self.yards.buf), self.street_sem.buffer(), self.park_margins.as_ref(), self.park_aerial.as_ref(), self.park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref()));
+        let pbg = [0, 1].map(|f| make_draw_bg(device, &self.draw_bgl, &self.probe.frame_buf, &self.object_buf, &self._material_buf, kit, &self.kit_sampler, [&st[0], &st[1]], &self.street_sampler, &self.facade, &self.probe.cube_views[f], &self.probe.sampler, &self.probe.lobe_buf, &self.cc0, None, &self.signs.view, &self.aerial.view, &self.rooms.view, self.rooms.nrd_view(), Some(&self.yards.buf), self.street_sem.buffer(), self.park_margins.as_ref(), self.park_aerial.as_ref(), self.park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref()));
         *self.draw_bg.lock().unwrap() = bg;
         if let (Some(bgl), Some(slot)) = (&self.blend_rt_draw_bgl, &self.blend_rt_draw_bg) {
             let brt = [0, 1].map(|f| {
@@ -3796,7 +3801,7 @@ impl Renderer {
                     &self.probe.cube_views[f],
                     &self.probe.sampler,
                     &self.probe.lobe_buf,
-                    &self.cc0,
+                    &self.cc0, None,
                     &self.signs.view,
                     &self.aerial.view,
                     &self.rooms.view,
@@ -3817,7 +3822,7 @@ impl Renderer {
         if let (Some(hp), Some(hp_bgs)) = (&self.hero_probe, &self.hero_probe_draw_bgs) {
             let bgs = [0, 1].map(|f| {
                 std::array::from_fn(|face| {
-                    make_draw_bg(device, &self.draw_bgl, &hp.frame_bufs[face], &self.object_buf, &self._material_buf, kit, &self.kit_sampler, [&st[0], &st[1]], &self.street_sampler, &self.facade, &self.probe.cube_views[f], &self.probe.sampler, &self.probe.lobe_buf, &self.cc0, &self.signs.view, &self.aerial.view, &self.rooms.view, self.rooms.nrd_view(), Some(&self.yards.buf), self.street_sem.buffer(), self.park_margins.as_ref(), self.park_aerial.as_ref(), self.park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref())
+                    make_draw_bg(device, &self.draw_bgl, &hp.frame_bufs[face], &self.object_buf, &self._material_buf, kit, &self.kit_sampler, [&st[0], &st[1]], &self.street_sampler, &self.facade, &self.probe.cube_views[f], &self.probe.sampler, &self.probe.lobe_buf, &self.cc0, None, &self.signs.view, &self.aerial.view, &self.rooms.view, self.rooms.nrd_view(), Some(&self.yards.buf), self.street_sem.buffer(), self.park_margins.as_ref(), self.park_aerial.as_ref(), self.park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref())
                 })
             });
             *hp_bgs.lock().unwrap() = bgs;
@@ -4874,10 +4879,13 @@ impl Renderer {
             if control.is_some() {
                 let Some(p) = probe.as_deref_mut() else { return };
                 if !p.start_control(self, enc) { return; }
-                tw = Some(p.control_timestamps());
-            } else if let Some(p) = probe.as_ref().filter(|p| p.split()) {
-                // The early class path always has general, street and landmark.
-                tw = p.timestamps(false);
+                tw = (!p.isolated_original()).then(|| p.control_timestamps());
+            } else if let Some(p) = probe.as_deref_mut() {
+                p.arm_abba(self);
+                if p.split() {
+                    // The early class path always has general, street and landmark.
+                    tw = p.timestamps(false);
+                }
             }
             let mut attachments = vec![Some(wgpu::RenderPassColorAttachment {
                 view: color,
@@ -5154,7 +5162,10 @@ impl Renderer {
                 // The active comparison uses the exact original handles on
                 // every unselected list. Never substitute a live reload or a
                 // production pass. Only the bounded early pass is admitted.
-                let (pipeline, writer) = if control.is_some() && let Some(mask) = probe.as_ref().and_then(|p| p.split_mask()) {
+                if control.is_some() && let Some(private) = probe.as_ref().and_then(|p| p.private_group(counter)) {
+                    pass.set_bind_group(0, private, &[]);
+                }
+                let (pipeline, writer) = if let Some(mask) = probe.as_ref().and_then(|p| p.draw_mask(control.is_some())) {
                     self.vt_control.as_ref().unwrap().pair(self.class_rt_pipelines.as_ref().unwrap(), mask, counter)
                 } else { (pipeline, None) };
                 pass.set_pipeline(writer.unwrap_or_else(|| preview.map_or(pipeline, |v| v.city(pipeline))));
@@ -5256,6 +5267,11 @@ impl Renderer {
             } else { self.vt_control.as_ref().map(|c| &c.read) };
             if let Some(control) = control && self.cc0.is_on() == city_probe::vt_split() && self.cc0.attached() {
                 city_pass(enc, false, false, first, ts.map(|(q, b)| (q, b + 2)), None, Some(control));
+                if city_probe::vt_partial() {
+                    // An attribution frame uses two private class passes. The
+                    // ordinary global comparison declines this second call.
+                    city_pass(enc, false, false, first, ts.map(|(q, b)| (q, b + 2)), None, Some(control));
+                }
             }
             city_pass(enc, false, false, first, ts.map(|(q, b)| (q, b + 2)), None, None);
             {

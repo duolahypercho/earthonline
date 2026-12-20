@@ -15,6 +15,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::sync::{Mutex, OnceLock};
 
+mod attribution;
 mod demand;
 mod geometry;
 pub(crate) mod split;
@@ -34,11 +35,16 @@ enum Mode {
     Vt,
     VtNull,
     VtSplit,
+    VtPartial,
+    VtAbba,
 }
 
 impl Mode {
     fn vt(self) -> bool {
-        matches!(self, Self::Vt | Self::VtNull | Self::VtSplit)
+        matches!(
+            self,
+            Self::Vt | Self::VtNull | Self::VtSplit | Self::VtPartial | Self::VtAbba
+        )
     }
 }
 
@@ -52,16 +58,28 @@ fn setting() -> Option<Mode> {
         Ok("vt") => Some(Mode::Vt),
         Ok("vt-null") => Some(Mode::VtNull),
         Ok("vt-split") => Some(Mode::VtSplit),
+        Ok("vt-partial") => Some(Mode::VtPartial),
+        Ok("vt-abba") => Some(Mode::VtAbba),
         _ => None,
     })
 }
 
 pub(super) fn vt_control() -> bool {
-    matches!(setting(), Some(Mode::Vt | Mode::VtSplit)) && crate::virtual_texture::enabled()
+    matches!(
+        setting(),
+        Some(Mode::Vt | Mode::VtSplit | Mode::VtPartial | Mode::VtAbba)
+    ) && crate::virtual_texture::enabled()
 }
 
 pub(super) fn vt_split() -> bool {
-    setting() == Some(Mode::VtSplit) && crate::virtual_texture::enabled()
+    matches!(
+        setting(),
+        Some(Mode::VtSplit | Mode::VtPartial | Mode::VtAbba)
+    ) && crate::virtual_texture::enabled()
+}
+
+pub(super) fn vt_partial() -> bool {
+    setting() == Some(Mode::VtPartial)
 }
 
 pub(super) fn vt_null() -> bool {
@@ -95,10 +113,13 @@ pub(super) struct Frame {
     lanes: Vec<Lane>,
     snapshot: Option<Snapshot>,
     vt: Option<Comparison>,
+    abba: Option<u8>,
+    actual_writers: Vec<usize>,
 }
 
 struct Comparison {
     samples: vt_prefix::Samples,
+    attribution: Option<attribution::Attribution>,
     writers: Vec<usize>,
     lanes: Vec<Lane>,
     snapshot: Option<Snapshot>,
@@ -119,6 +140,8 @@ pub(super) fn arm(renderer: &Renderer, set: &wgpu::QuerySet, base: u32, id: u64)
             lanes: Vec::with_capacity(7),
             snapshot: None,
             vt: None,
+            abba: None,
+            actual_writers: vec![],
         });
     }
 }
@@ -163,11 +186,50 @@ impl Frame {
     }
 
     pub(super) fn split_mask(&self) -> Option<u8> {
-        (self.mode == Mode::VtSplit && self.vt.is_some()).then(|| split::mask(self.id))
+        self.vt.as_ref()?;
+        match self.mode {
+            Mode::VtSplit => Some(split::mask(self.id)),
+            Mode::VtPartial => Some(if self.isolated_original() {
+                0
+            } else {
+                split::PARTIAL
+            }),
+            _ => None,
+        }
+    }
+
+    pub(super) fn isolated_original(&self) -> bool {
+        self.vt
+            .as_ref()
+            .and_then(|v| v.attribution.as_ref())
+            .is_some_and(|v| v.first.is_none())
+    }
+
+    pub(super) fn private_group(&self, counter: u64) -> Option<&wgpu::BindGroup> {
+        Some(self.vt.as_ref()?.attribution.as_ref()?.group(counter))
+    }
+
+    pub(super) fn arm_abba(&mut self, r: &Renderer) {
+        if self.mode == Mode::VtAbba
+            && !copies()
+            && r.vt_control.is_some()
+            && r.cc0.run_bits() != 0
+            && r.cc0.active_vt().is_some_and(|v| v.ready())
+        {
+            self.abba = Some(split::abba(self.id));
+        }
+    }
+
+    pub(super) fn draw_mask(&self, control: bool) -> Option<u8> {
+        if control {
+            self.split_mask()
+        } else {
+            self.abba
+        }
     }
 
     fn wants_copy(&self) -> bool {
-        if self.mode == Mode::VtSplit {
+        if matches!(self.mode, Mode::VtSplit | Mode::VtPartial) {
             copies() && self.vt.is_some() && self.id % 8 == 0
         } else {
             copies() && self.id % 32 == 16 && (!self.mode.vt() || self.vt.is_some())
@@ -175,14 +237,32 @@ impl Frame {
     }
 
     pub(super) fn start_control(&mut self, r: &Renderer, enc: &mut wgpu::CommandEncoder) -> bool {
-        if !self.mode.vt() || self.id % 2 != 0 || self.vt.is_some() {
+        if self.mode == Mode::VtPartial {
+            if let Some(vt) = &self.vt {
+                return vt.attribution.as_ref().is_some_and(|a| a.first.is_some())
+                    && vt.lanes.is_empty();
+            }
+            if !copies() || self.id % 8 != 0 {
+                return false;
+            }
+        }
+        if !self.mode.vt() || self.mode == Mode::VtAbba || self.id % 2 != 0 || self.vt.is_some() {
             return false;
         }
         let Some(samples) = vt_prefix::Samples::begin(r, enc, self.mode) else {
             return false;
         };
+        let attribution = if self.mode == Mode::VtPartial && self.id % 16 == 0 {
+            let Some(proof) = attribution::Attribution::new(r, enc) else {
+                return false;
+            };
+            Some(proof)
+        } else {
+            None
+        };
         self.vt = Some(Comparison {
             samples,
+            attribution,
             writers: vec![],
             lanes: vec![],
             snapshot: None,
@@ -242,6 +322,10 @@ impl Frame {
             .last()
             .expect("feedback draw lacks a matching list")
             .word;
+        if self.abba.is_some() {
+            self.actual_writers.push(word);
+            return;
+        }
         self.vt
             .as_mut()
             .expect("feedback draw was not armed")
@@ -259,6 +343,14 @@ impl Frame {
         colors: &[Option<wgpu::RenderPassColorAttachment<'_>>],
         control: bool,
     ) {
+        if control && let Some(a) = self.vt.as_mut().and_then(|v| v.attribution.as_mut()) {
+            a.collect(enc);
+            if a.first.is_none() {
+                let copy = Snapshot::capture(r, enc, depth.texture(), colors, &self.lanes);
+                a.first = Some((std::mem::take(&mut self.lanes), copy));
+                return;
+            }
+        }
         if let Some(vt) = &self.vt {
             if control {
                 vt.samples.end_probe(enc);
@@ -320,9 +412,15 @@ impl Frame {
             let differences = wanted
                 .then(|| self.snapshot.as_ref()?.differences(vt.snapshot.as_ref()?))
                 .flatten();
+            let calibration=vt.attribution.as_ref().map(|a|{
+                let first=a.first.as_ref();
+                let c=first.and_then(|(lanes,s)|s.as_ref().map(|snapshot|snapshot.describe(lanes)));
+                let exact=c.as_ref().is_some_and(|s|s["state"]=="ok") && c==copy;
+                json!({"lists_match":first.is_some_and(|(l,_)|l==&self.lanes),"copy_match":exact,"failed_copy":if exact {None}else{c}})
+            });
             let gap_ms = control_ms.map(|_| (start as i128 - b as i128) as f64 * period_ns / 1e6);
             json!({"extra_ms":control_ms,"gap_to_city_ms":gap_ms,"lists_match":vt.lanes==self.lanes,
-                "split_mask":self.split_mask(),"writer_words":vt.writers,"feedback":vt.samples.report(),"copy_match":match_copy,"differences":differences,
+                "split_mask":self.split_mask(),"writer_words":vt.writers,"calibration":calibration,"feedback":vt.samples.report(vt.attribution.as_ref()),"copy_match":match_copy,"differences":differences,
                 "extra_copy":if match_copy==Some(false){other}else{None}})
         });
         let complete = valid
@@ -335,7 +433,7 @@ impl Frame {
                 "frame":self.id, "mode":format!("{:?}", self.mode), "last_begin_before_poll":drained_at,
                 "early_ms":valid.then(|| (end-start) as f64 * period_ns / 1e6),
                 "timing_complete":complete, "queries":self.count(), "vt_control":paired,
-                "lists":spans, "copy_requested":wanted, "copy":copy,
+                "abba_mask":self.abba,"actual_writer_words":self.actual_writers,"lists":spans, "copy_requested":wanted, "copy":copy,
             })
         );
     }

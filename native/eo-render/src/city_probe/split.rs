@@ -8,6 +8,13 @@ mod tests;
 use crate::ClassPipelines;
 use wgpu::RenderPipeline;
 
+// Keep street-near (bit 3) on its unmodified production pipeline.
+pub(super) const PARTIAL: u8 = 127 & !(1 << 3);
+
+pub(super) fn abba(id: u64) -> u8 {
+    [0, PARTIAL, PARTIAL, 0][(id / 24 % 4) as usize]
+}
+
 const MASKS: [u8; 9] = [0, 1, 2, 4, 8, 16, 32, 64, 127];
 
 pub(super) fn mask(id: u64) -> u8 {
@@ -16,7 +23,7 @@ pub(super) fn mask(id: u64) -> u8 {
 
 /// Counter offsets identify the seven original *early* command ranges.
 /// A mask must never be interpreted as a material or asset identifier.
-fn lane(word: u64) -> u8 {
+pub(super) fn lane(word: u64) -> u8 {
     match word {
         0 => 0,
         28 => 1,
