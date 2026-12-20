@@ -343,15 +343,18 @@ fn machinery_scans(station: bool, grain: bool) -> impl Iterator<Item = &'static 
 }
 
 fn enterable_fabric_present() -> bool {
+    // The availability decision is part of the physical array layout.
+    // A download that finishes while playing belongs to the next launch.
+    static PRESENT: OnceLock<bool> = OnceLock::new();
     crate::kit::enterable_houses()
         && crate::enterable::house_interior_detail()
-        && ac::root().is_some_and(|root| {
+        && *PRESENT.get_or_init(|| ac::root().is_some_and(|root| {
             ac::Cc0Manifest::get().asset("Fabric030").is_some_and(|a| {
                 a.files.iter().filter(|f| f.role != "archive").all(|f| {
                     std::fs::metadata(root.join(&f.path)).is_ok_and(|m| m.is_file() && m.len() == f.bytes)
                 })
             })
-        })
+        }))
 }
 
 // Vehicles share the existing verified BC7/BC5 layers. Missing optional
