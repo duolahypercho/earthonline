@@ -1,0 +1,162 @@
+//! A transient control for the early opaque pass. This is not a streaming
+//! mode. Keep the entire material table (including its writable declaration),
+//! address calculation and filtering. Only remove the feedback increments.
+use wgpu::naga;
+
+pub(crate) fn no_feedback(source: String) -> String {
+    const WRITES: &str = "        if (mip == level) {
+            atomicAdd(&vt_materials.counts[id], 1u);
+            if (entry == 0u) { atomicAdd(&vt_materials.counts[VT_COUNT], 1u); }
+        }";
+    assert_eq!(
+        source.matches(WRITES).count(),
+        1,
+        "unknown VT lookup source"
+    );
+    source.replacen(WRITES, "", 1)
+}
+
+// This extra draw reuses the real targets before the production clears.
+// No vertex or fragment stage in the control may write a shared resource.
+pub(crate) fn verify(source: &str) {
+    let module = naga::front::wgsl::parse_str(source).expect("city probe WGSL");
+    let info = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .expect("city probe validation");
+    let binding = module
+        .global_variables
+        .iter()
+        .find(|(_, v)| v.binding.is_some_and(|b| b.group == 0 && b.binding == 21))
+        .expect("missing VT prefix")
+        .1;
+    assert_eq!(binding.name.as_deref(), Some("vt_materials"));
+    assert_eq!(
+        binding.space,
+        naga::AddressSpace::Storage {
+            access: naga::StorageAccess::LOAD | naga::StorageAccess::STORE
+        }
+    );
+    for name in ["vs", "fs_rtg"] {
+        let index = module
+            .entry_points
+            .iter()
+            .position(|entry| entry.name == name)
+            .expect("city probe entry");
+        let ep = info.get_entry_point(index);
+        for (handle, var) in module.global_variables.iter() {
+            if var.binding.is_some() {
+                assert!(
+                    !ep[handle]
+                        .intersects(naga::valid::GlobalUse::WRITE | naga::valid::GlobalUse::ATOMIC),
+                    "unexpected city probe write in {name}: {:?}",
+                    var.binding
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vt_control_has_no_storage_writes_in_the_opaque_camera_classes() {
+        use crate::{look, pbr_pipeline as p};
+        let mask = p::PLAY_DEFAULT_MASK | p::BIT_VIRTUAL_TEXTURES | p::BIT_MATERIAL_PARALLAX;
+        p::with_mask(mask, || {
+            let features = look::ShaderFeatures {
+                rt_gi: true,
+                rt_reflect: true,
+                virtual_shadow_maps: true,
+                rt_shadows: false,
+                ..look::ShaderFeatures::ALL
+            };
+            look::with_shader_features(features, || {
+                for class in [
+                    look::CITY_GENERAL,
+                    look::CITY_STREET,
+                    look::CITY_LANDMARK,
+                    look::CITY_SPECIAL,
+                    look::CITY_GLASS,
+                ] {
+                    let src = look::city_shader_source_class(class);
+                    let src = crate::rt_composite::ensure_rt_gbuf_wgsl(src, true, true, false);
+                    let src = if matches!(class, look::CITY_GENERAL | look::CITY_LANDMARK) {
+                        crate::cluster_draw::raster::ownership::source(src)
+                    } else {
+                        src
+                    };
+                    let alt = no_feedback(src);
+                    verify(&alt);
+                    #[cfg(target_os = "macos")]
+                    {
+                        let m = naga::front::wgsl::parse_str(&alt).unwrap();
+                        let v = naga::valid::Validator::new(
+                            naga::valid::ValidationFlags::all(),
+                            naga::valid::Capabilities::all(),
+                        )
+                        .validate(&m)
+                        .unwrap();
+                        let options = naga::back::msl::Options {
+                            lang_version: (2, 4),
+                            ..Default::default()
+                        };
+                        naga::back::msl::write_string(&m, &v, &options, &Default::default())
+                            .expect("MSL control");
+                    }
+                }
+            })
+        })
+    }
+
+    #[test]
+    fn inactive_control_keeps_lookup_and_writable_layout_without_feedback() {
+        let vt = include_str!("../virtual_texture.wgsl");
+        let prefix = vt.split_once("struct VtFilter").unwrap().0;
+        let src = format!(
+            "const VT_COUNT:u32=24u;
+            const VT_SET_COUNT:u32=4u; const CC0_MAT_LAYERS:u32=36u;
+            const VT_PAGES:u32=6u; const VT_SIDE:f32=4096.; const VT_TILE:u32=128u;
+            const VT_FINE:u32=0u; const VT_TAIL:u32=0u; const VT_LAST:u32=5u;
+            const VT_GRID:u32=25u; const VT_PITCH:u32=160u; const VT_GUTTER:u32=16u;
+            {prefix}
+            @vertex fn vs()->@builtin(position) vec4f {{return vec4f(0.);}}
+            @fragment fn fs_rtg()->@location(0) vec4f {{
+                let v=vt_lookup(32,vec2f(0.5),0u);
+                return vec4f(v.uv,v.scale,1.);
+            }}"
+        );
+        let alt = no_feedback(src.clone());
+        verify(&alt);
+        let access = |source: &str| {
+            let module = naga::front::wgsl::parse_str(source).unwrap();
+            let info = naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
+            .unwrap();
+            let (h, g) = module
+                .global_variables
+                .iter()
+                .find(|(_, v)| v.binding.is_some_and(|b| b.group == 0 && b.binding == 21))
+                .unwrap();
+            let fs = module
+                .entry_points
+                .iter()
+                .position(|ep| ep.name == "fs_rtg")
+                .unwrap();
+            (g.space, info.get_entry_point(fs)[h])
+        };
+        let (original, used) = access(&src);
+        let (same, read) = access(&alt);
+        assert_eq!(original, same);
+        assert!(used.contains(naga::valid::GlobalUse::WRITE));
+        assert!(read.contains(naga::valid::GlobalUse::READ));
+        assert!(!read.contains(naga::valid::GlobalUse::WRITE));
+    }
+}

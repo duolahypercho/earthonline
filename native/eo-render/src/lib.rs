@@ -1019,6 +1019,7 @@ pub struct Renderer {
     /// (`CityClasses` + `--rt-gi`/`--rt-reflect`/`--glass-rt`/`--rt-shadows`) matching class
     /// pipelines writing the traced passes' G-buffer, avoiding monolithic uber-shader draws when RT is active.
     class_rt_pipelines: Option<ClassPipelines>,
+    vt_control: Option<ClassPipelines>,
     /// (`EO_LIVE_GAME=1`) the class recipe and the installed real-frame reload, if any.
     live_game: Option<live_game::LiveGame>,
     /// (the resident lab, `EO_LAB_DIR`) the city's class pipelines' builder, kept (lab.rs).
@@ -2449,6 +2450,10 @@ impl Renderer {
             }
             bytes.textures += liquid_gpu.bytes;
         }
+        let vt_control = if classes && init.sample_count == 1 && !init.debug_ids
+            && ctx.info.backend == wgpu::Backend::Metal && city_probe::vt_control() {
+            city_recipe.vt_control(d, init.materials)
+        } else { None };
         let live_game = live_game::enabled().then(|| live_game::LiveGame::new(city_recipe, init.materials));
         let mut renderer = Self {
             object_count,
@@ -2508,6 +2513,7 @@ impl Renderer {
             class_pipelines,
             volume_classes,
             class_rt_pipelines,
+            vt_control,
             live_game,
             lab_city,
             lab_traced: None,
@@ -4838,7 +4844,7 @@ impl Renderer {
             Rest,
         }
         // (`tsw`: the timestamp set and the slot of the pass's begin; its end is the next.)
-        let city_pass = |enc: &mut wgpu::CommandEncoder, late: bool, last: bool, part: CityPart, tsw: Option<(&wgpu::QuerySet, u32)>, replay: Option<(&reload::Targets, &reload::Version)>| {
+        let city_pass = |enc: &mut wgpu::CommandEncoder, late: bool, last: bool, part: CityPart, tsw: Option<(&wgpu::QuerySet, u32)>, replay: Option<(&reload::Targets, &reload::Version)>, control: Option<&ClassPipelines>| {
             // Reuse the real early/late lists and camera for private raster previews.
             // No second cull, simulation tick, temporal write or shared target.
             let preview = replay.map(|(_, version)| version);
@@ -4865,7 +4871,11 @@ impl Renderer {
             }).map(|p| p.lock().unwrap());
             let mut probe = pending.as_mut().and_then(|p| p.as_mut()).filter(|p| p.matches(tsw));
             let mut tw = tsw.map(|(q, slot)| wgpu::RenderPassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(slot), end_of_pass_write_index: Some(slot + 1) });
-            if let Some(p) = probe.as_ref().filter(|p| p.split()) {
+            if control.is_some() {
+                let Some(p) = probe.as_deref_mut() else { return };
+                if !p.start_control(self, enc) { return; }
+                tw = Some(p.control_timestamps());
+            } else if let Some(p) = probe.as_ref().filter(|p| p.split()) {
                 // The early class path always has general, street and landmark.
                 tw = p.timestamps(false);
             }
@@ -4957,7 +4967,7 @@ impl Renderer {
             // (for both the standard 1-MRT path and the traced passes' G-buffer path).
             let classes = match part {
                 CityPart::All => live_city.map(|c| &c.0).or(self.class_pipelines.as_ref()),
-                CityPart::Opaque => live_city.map_or(self.class_rt_pipelines.as_ref(), |c| c.1.as_ref()),
+                CityPart::Opaque => control.or_else(|| live_city.map_or(self.class_rt_pipelines.as_ref(), |c| c.1.as_ref())),
                 CityPart::Rest => None,
             };
             // (perf lab `city_skip`) a bit per class list left out, to time it by subtraction:
@@ -5199,7 +5209,7 @@ impl Renderer {
             }
             if let Some(p) = probe {
                 drop(pass);
-                p.capture(self, enc, active_depth, &attachments);
+                p.capture(self, enc, active_depth, &attachments, control.is_some());
             }
         };
         // Previews can replay the same lists with different geometry.
@@ -5224,7 +5234,13 @@ impl Renderer {
             c.submit_visible(enc, &draw_bg, self, active_size, !occlusion, issued);
         }
         if occlusion {
-            city_pass(enc, false, false, first, ts.map(|(q, b)| (q, b + 2)), None);
+            // An eligible diagnostic draw has no storage side effects. Its
+            // outputs are cleared in full by the original pass below before
+            // HZB, the late cull, VT collection or any production consumer.
+            if let Some(control) = &self.vt_control && !self.cc0.is_on() && self.cc0.attached() {
+                city_pass(enc, false, false, first, ts.map(|(q, b)| (q, b + 2)), None, Some(control));
+            }
+            city_pass(enc, false, false, first, ts.map(|(q, b)| (q, b + 2)), None, None);
             {
                 if look::shader_features().drs {
                     self.occlusion.set_active_size(&self.queue, active_depth, active_size);
@@ -5273,9 +5289,9 @@ impl Renderer {
             if let Some(c) = &self.cluster_draw {
                 c.submit_visible(enc, &draw_bg, self, active_size, true, issued);
             }
-            city_pass(enc, true, rt.is_none(), first, ts.map(|(q, b)| (q, b + Q_LATE_DRAW)), None);
+            city_pass(enc, true, rt.is_none(), first, ts.map(|(q, b)| (q, b + Q_LATE_DRAW)), None, None);
         } else {
-            city_pass(enc, false, rt.is_none(), first, ts.map(|(q, b)| (q, b + 2)), None);
+            city_pass(enc, false, rt.is_none(), first, ts.map(|(q, b)| (q, b + 2)), None, None);
             // The occlusion slots are still written (empty passes), so every
             // query a frame resolves is defined.
             if let Some((q, b)) = ts {
@@ -5477,7 +5493,7 @@ impl Renderer {
                     comp.capture_cache_half(enc, m);
                 }
             }
-            city_pass(enc, true, true, CityPart::Rest, lts.map(|(q, b)| (q, b + lighting::Q_CITY_REST)), None);
+            city_pass(enc, true, true, CityPart::Rest, lts.map(|(q, b)| (q, b + lighting::Q_CITY_REST)), None, None);
         } else {
             if let Some(depths) = &self.lumen_depths { depths.invalidate(); }
             lighting::empty_span(enc, lts, lighting::Q_RT_SHARC, "rt-sharc (off)");
@@ -5816,9 +5832,9 @@ impl Renderer {
             preview.encode(self, enc, &self.look.post_source_view(&hdr), out_size, |enc, target, version, timing| {
                 let replay = Some((target, version));
                 if occlusion {
-                    city_pass(enc, false, false, CityPart::All, timing, replay);
+                    city_pass(enc, false, false, CityPart::All, timing, replay, None);
                 }
-                city_pass(enc, occlusion, true, CityPart::All, timing.map(|(q, i)| (q, i + if occlusion { 2 } else { 0 })), replay);
+                city_pass(enc, occlusion, true, CityPart::All, timing.map(|(q, i)| (q, i + if occlusion { 2 } else { 0 })), replay, None);
                 occlusion
             });
         }

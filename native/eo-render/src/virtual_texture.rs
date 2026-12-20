@@ -26,7 +26,7 @@ const SLOTS: usize = GRID * GRID;
 const LOCKED: usize = SETS * vt::PINNED;
 const IN_FLIGHT: usize = 24;
 const MAX_UPLOAD: u64 = 1 << 20;
-const FEEDBACK_BYTES: u64 = TABLE_BYTES + 8;
+pub(crate) const FEEDBACK_BYTES: u64 = TABLE_BYTES + 8;
 pub(crate) const BYTES: u64 = (TABLE_BYTES + FEEDBACK_BYTES).next_multiple_of(16);
 pub(crate) const OVERHEAD: u64 =
     BYTES + (FEEDBACK_BYTES + 16) * crate::bounds::FEEDBACK_SLOTS as u64 + 16;

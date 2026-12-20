@@ -163,7 +163,7 @@ impl CityRecipe {
     }
 
     /// One class and (with the traced passes) its G-buffer twin.
-    fn class(&self, d: &wgpu::Device, materials: &[crate::GpuMaterial], class: u32, label: &str, rt_label: &str, free: bool) -> (RenderPipeline, Option<RenderPipeline>) {
+    fn class(&self, d: &wgpu::Device, materials: &[crate::GpuMaterial], class: u32, label: &str, rt_label: &str, free: bool, probe: bool) -> (RenderPipeline, Option<RenderPipeline>) {
         let ct0 = std::time::Instant::now();
         let mut class_features = self.features;
         // Do not inline a whole unrelated map and extension evaluator
@@ -191,9 +191,11 @@ impl CityRecipe {
         let csrc = if visibility.is_some() {
             crate::cluster_draw::raster::ownership::source(csrc)
         } else { csrc };
-        let module = crate::pipeline_threads::module(&d, Some(label), &csrc);
-        let pipe = self.pipeline(d, layout, &module, label, false, false);
-        perf_log::log_shader(label, &csrc, ct0.elapsed().as_secs_f64() * 1e3);
+        let csrc = if probe { crate::city_probe::variant::no_feedback(csrc) } else { csrc };
+        // Only the G-buffer pipeline is used by the extra diagnostic pass.
+        let module = (!probe).then(|| crate::pipeline_threads::module(d, Some(label), &csrc));
+        let pipe = module.as_ref().map(|m| self.pipeline(d, layout, m, label, false, false));
+        if !probe { perf_log::log_shader(label, &csrc, ct0.elapsed().as_secs_f64() * 1e3); }
         let rt_pipe = self.rt_live.then(|| {
             let rt0 = std::time::Instant::now();
             // When hardware compute `rt_reflect` replaces opaque reflections (`!light_balance`),
@@ -210,23 +212,44 @@ impl CityRecipe {
                 if class != look::CITY_GENERAL {
                     rt_csrc = rt_csrc.replacen("const LK_FRAG_SSR_ANY: bool = true;", "const LK_FRAG_SSR_ANY: bool = false;", 1);
                 }
+                if probe { crate::city_probe::variant::verify(&rt_csrc); }
                 let rt_mod = crate::pipeline_threads::module(&d, Some(rt_label), &rt_csrc);
                 let p = self.pipeline(d, layout, &rt_mod, rt_label, false, true);
                 perf_log::log_shader(rt_label, &rt_csrc, rt0.elapsed().as_secs_f64() * 1e3);
                 p
             } else {
+                let module = module.unwrap_or_else(|| {
+                    crate::city_probe::variant::verify(&csrc);
+                    crate::pipeline_threads::module(d, Some(rt_label), &csrc)
+                });
                 let p = self.pipeline(d, layout, &module, rt_label, false, true);
                 perf_log::log_shader(rt_label, &csrc, rt0.elapsed().as_secs_f64() * 1e3);
                 p
             }
         });
-        (pipe, rt_pipe)
+        // A diagnostic caller requests only the second element.
+        (pipe.unwrap_or_else(|| rt_pipe.as_ref().expect("VT probe needs a G-buffer").clone()), rt_pipe)
     }
 
     /// The city's class pipelines, ordered longest-compile-first
     /// (landmark -> special -> glass -> general -> street), and their traced twins.
     pub fn classes(&self, d: &wgpu::Device, materials: &[crate::GpuMaterial]) -> (ClassPipelines, Option<ClassPipelines>) {
-        let build = |class, label, rt_label, free| self.class(d, materials, class, label, rt_label, free);
+        self.build_classes(d, materials, false)
+    }
+
+    pub(crate) fn vt_control(&self, d: &wgpu::Device, materials: &[crate::GpuMaterial]) -> Option<ClassPipelines> {
+        self.rt_live.then(|| self.build_classes(d, materials, true).1).flatten()
+    }
+
+    fn build_classes(&self, d: &wgpu::Device, materials: &[crate::GpuMaterial], probe: bool) -> (ClassPipelines, Option<ClassPipelines>) {
+        let build = |class, label, rt_label: &str, free| {
+            let control_label;
+            let rt_label = if probe {
+                control_label = format!("vt-control-{rt_label}");
+                &control_label
+            } else { rt_label };
+            self.class(d, materials, class, label, rt_label, free, probe)
+        };
         let (landmark, rt_landmark) = build(look::CITY_LANDMARK, "draw-opaque-landmark", "draw-opaque-rt-landmark", false);
         let (special, rt_special) = if self.special_active {
             let (s, rs) = build(look::CITY_SPECIAL, "draw-opaque-special", "draw-opaque-rt-special", false);

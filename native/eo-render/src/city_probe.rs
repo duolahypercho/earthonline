@@ -2,6 +2,8 @@
 //! EO_LAB_CITY_PROBE=unsplit|split|timed or cycle (32 frames per mode).
 //! EO_LAB_CITY_PROBE_COPY=1 also snapshots commands and early attachments
 //! every 32nd frame. Exclude the copy and its later CPU poll from timings.
+//! With EO_LAB_CITY_PROBE=vt, alternate original frames and an additional
+//! early no-feedback draw before the original, only while the scans are off.
 //! Separate render passes can change tile traffic, hidden-surface rejection,
 //! overlap and VT feedback. Their nested spans are never production timings.
 
@@ -11,6 +13,8 @@ use sha2::{Digest, Sha256};
 use std::sync::{Mutex, OnceLock};
 
 mod geometry;
+pub(crate) mod variant;
+mod vt_prefix;
 
 // Up to seven class lists. The two outside endpoints remain city queries 2 and 3.
 pub(super) const MAX_Q: u32 = QUERIES_PER_FRAME + 2 * (7 - 1);
@@ -21,6 +25,7 @@ enum Mode {
     Split,
     Timed,
     Cycle,
+    Vt,
 }
 
 fn setting() -> Option<Mode> {
@@ -30,8 +35,13 @@ fn setting() -> Option<Mode> {
         Ok("split") => Some(Mode::Split),
         Ok("timed") => Some(Mode::Timed),
         Ok("cycle") => Some(Mode::Cycle),
+        Ok("vt") => Some(Mode::Vt),
         _ => None,
     })
+}
+
+pub(super) fn vt_control() -> bool {
+    setting() == Some(Mode::Vt) && crate::virtual_texture::enabled()
 }
 
 pub(super) fn copies() -> bool {
@@ -45,6 +55,7 @@ pub(super) fn enabled() -> bool {
 
 pub(super) type Pending = Mutex<Option<Frame>>;
 
+#[derive(PartialEq, Eq)]
 struct Lane {
     name: &'static str,
     word: usize,
@@ -57,6 +68,13 @@ pub(super) struct Frame {
     set: wgpu::QuerySet,
     base: u32,
     mode: Mode,
+    lanes: Vec<Lane>,
+    snapshot: Option<Snapshot>,
+    vt: Option<Comparison>,
+}
+
+struct Comparison {
+    samples: vt_prefix::Samples,
     lanes: Vec<Lane>,
     snapshot: Option<Snapshot>,
 }
@@ -75,6 +93,7 @@ pub(super) fn arm(renderer: &Renderer, set: &wgpu::QuerySet, base: u32, id: u64)
             mode,
             lanes: Vec::with_capacity(7),
             snapshot: None,
+            vt: None,
         });
     }
 }
@@ -105,7 +124,9 @@ impl Frame {
 
     pub(super) fn count(&self) -> u32 {
         QUERIES_PER_FRAME
-            + if self.mode == Mode::Timed {
+            + if self.vt.is_some() {
+                2
+            } else if self.mode == Mode::Timed {
                 2 * self.lanes.len().saturating_sub(1) as u32
             } else {
                 0
@@ -113,7 +134,31 @@ impl Frame {
     }
 
     pub(super) fn split(&self) -> bool {
-        self.mode != Mode::Unsplit
+        matches!(self.mode, Mode::Split | Mode::Timed)
+    }
+
+    pub(super) fn start_control(&mut self, r: &Renderer, enc: &mut wgpu::CommandEncoder) -> bool {
+        if self.mode != Mode::Vt || self.id % 2 != 0 || self.vt.is_some() {
+            return false;
+        }
+        let Some(samples) = vt_prefix::Samples::begin(r, enc) else {
+            return false;
+        };
+        self.vt = Some(Comparison {
+            samples,
+            lanes: vec![],
+            snapshot: None,
+        });
+        true
+    }
+
+    pub(super) fn control_timestamps(&self) -> wgpu::RenderPassTimestampWrites<'_> {
+        let q = self.base + QUERIES_PER_FRAME;
+        wgpu::RenderPassTimestampWrites {
+            query_set: &self.set,
+            beginning_of_pass_write_index: Some(q),
+            end_of_pass_write_index: Some(q + 1),
+        }
     }
 
     pub(super) fn timestamps(&self, last: bool) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
@@ -161,9 +206,22 @@ impl Frame {
         enc: &mut wgpu::CommandEncoder,
         depth: &wgpu::TextureView,
         colors: &[Option<wgpu::RenderPassColorAttachment<'_>>],
+        control: bool,
     ) {
-        if copies() && self.id % 32 == 16 {
+        if let Some(vt) = &self.vt {
+            if control {
+                vt.samples.end_probe(enc);
+            } else {
+                vt.samples.end_real(enc);
+            }
+        }
+        if copies() && self.id % 32 == 16 && (self.mode != Mode::Vt || self.vt.is_some()) {
             self.snapshot = Snapshot::capture(r, enc, depth.texture(), colors, &self.lanes);
+        }
+        if control {
+            let vt = self.vt.as_mut().expect("control was armed");
+            vt.lanes = std::mem::take(&mut self.lanes);
+            vt.snapshot = self.snapshot.take();
         }
     }
 
@@ -193,21 +251,36 @@ impl Frame {
                 json!({"list":l.name, "word":l.word, "issued_slots":l.bound, "interval_ms":span})
             })
             .collect::<Vec<_>>();
-        let wanted = copies() && self.id % 32 == 16;
+        let wanted = copies() && self.id % 32 == 16 && (self.mode != Mode::Vt || self.vt.is_some());
         let copy = wanted.then(|| {
             self.snapshot.as_ref().map_or_else(
                 || json!({"state":"unsupported"}),
                 |s| s.describe(&self.lanes),
             )
         });
+        let paired = self.vt.as_ref().map(|vt| {
+            let a = ts[QUERIES_PER_FRAME as usize];
+            let b = ts[QUERIES_PER_FRAME as usize + 1];
+            let control_ms = (valid && a >= ts[0] && b > a && b <= end)
+                .then(|| (b - a) as f64 * period_ns / 1e6);
+            let other = vt.snapshot.as_ref().map(|s| s.describe(&vt.lanes));
+            let match_copy =
+                wanted.then(|| other.as_ref().is_some_and(|d| d["state"] == "ok") && other == copy);
+            let gap_ms = control_ms.map(|_| (start as i128 - b as i128) as f64 * period_ns / 1e6);
+            json!({"extra_ms":control_ms,"gap_to_city_ms":gap_ms,"lists_match":vt.lanes==self.lanes,
+                "feedback":vt.samples.report(),"copy_match":match_copy,
+                "extra_copy":if match_copy==Some(false){other}else{None}})
+        });
         let complete = valid
+            && end > start
+            && paired.as_ref().is_none_or(|v| v["extra_ms"].is_number())
             && (self.mode != Mode::Timed || spans.iter().all(|l| !l["interval_ms"].is_null()));
         eprintln!(
             "[CITY_PROBE] {}",
             json!({
                 "frame":self.id, "mode":format!("{:?}", self.mode), "last_begin_before_poll":drained_at,
                 "early_ms":valid.then(|| (end-start) as f64 * period_ns / 1e6),
-                "timing_complete":complete, "queries":self.count(),
+                "timing_complete":complete, "queries":self.count(), "vt_control":paired,
                 "lists":spans, "copy_requested":wanted, "copy":copy,
             })
         );
