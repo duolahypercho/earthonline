@@ -2158,8 +2158,8 @@ impl Renderer {
                 },
                 Some(look_gpu.sky.cloud_refl_view()),
             );
-            let rt_local_on = look_gpu.options.rt_local_lights || rt_restir_on || rt_features.pt_restir_di;
-            let dyn_lights_on = rt_dynamic_lights::rt_dynamic_lights_enabled(rt_features.radiance_cache || rt_restir_on || rt_features.pt_restir_di || rt_features.sharc || rt_features.path_trace, rt_local_on);
+            let (rt_local_on, dyn_lights_on) =
+                rt_dynamic_lights::scene_light_inputs(look_gpu.options.rt_local_lights, rt_features);
             s.bind_local_lights_with_dynamic(look_gpu.sky.lights_buffer(), look_gpu.sky.light_count_buffer(), rt_local_on, dyn_lights_on);
             s.bind_interior_volumes(look_gpu.interior_volumes_buffer());
             if rt_shad_on {
@@ -4850,7 +4850,9 @@ impl Renderer {
                 }
             } else if let Some(scene) = &self.rt_scene {
                 scene.sync_interior_scale(&self.look); // (`--interior-pbr`) the practicals at the hour (nothing without them)
-                scene.set_local_lights_enabled(self.look.options.rt_local_lights || self.restir_di.is_some()); // (`--rt-local-lights` / `--no-rt-local-lights`, always on with `--restir-di`)
+                // DI reads the bound frame light count directly. This flag only
+                // gates local bounce on secondary rays.
+                scene.set_local_lights_enabled(self.look.options.rt_local_lights);
                 if let Some(w) = self.water.get() {
                     let wind_rough = w.plan().map(|p| (p.state.bay.u10 as f32 / 14.0).clamp(0.12, 1.0)).unwrap_or(0.35);
                     scene.sync_water(self.water_active(), self.water_clock() as f32, wind_rough);

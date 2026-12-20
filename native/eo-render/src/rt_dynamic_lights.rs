@@ -139,6 +139,15 @@ pub fn rt_dynamic_lights_enabled(radiance_cache_on: bool, rt_local_lights_on: bo
     }
 }
 
+/// ReSTIR always needs the frame light list. Only select the merged list
+/// when sync_dynamic_lights_with_ts will actually populate it. With local
+/// bounce off, the sky light buffers remain a complete direct-light source.
+pub(crate) fn scene_light_inputs(local_bounce: bool, f: crate::look::ShaderFeatures) -> (bool, bool) {
+    let direct = f.restir_di || f.pt_restir_di;
+    let merge = rt_dynamic_lights_enabled(f.radiance_cache || direct || f.sharc || f.path_trace, local_bounce);
+    (local_bounce, merge)
+}
+
 /// Mirrors `RtLocalLight` (`rt_scene.wgsl`) and `SkyLight` (`sky_light_core.wgsl`), 64 bytes.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
@@ -723,6 +732,20 @@ mod tests {
             lamps_on: 0.0,
             lamp_units_per_lux: eo_sky::night::lamp_units_per_lux() as f32,
             lights_on: true,
+        }
+    }
+
+    #[test]
+    fn direct_lamps_do_not_force_local_bounce_or_an_empty_merge() {
+        use crate::look::ShaderFeatures;
+        for (restir_di, pt_restir_di) in [(true, false), (false, true), (false, false)] {
+            let f = ShaderFeatures { restir_di, pt_restir_di, radiance_cache: true, ..ShaderFeatures::NONE };
+            for dynamic in [false, true] {
+                with_rt_dynamic_lights(dynamic, || {
+                    assert_eq!(scene_light_inputs(false, f), (false, false));
+                    assert_eq!(scene_light_inputs(true, f), (true, dynamic));
+                });
+            }
         }
     }
 
