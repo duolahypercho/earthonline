@@ -548,7 +548,7 @@ impl Cc0Runtime {
         // without the cache, takes a few minutes on six.)
         let threads = (std::thread::available_parallelism().map(|p| p.get()).unwrap_or(4) / 4).clamp(2, 6);
         for _ in 0..threads {
-            let front = front.clone();
+            let mut front = priority.map(|_| front.clone());
             let (tx, next, items, root, cache) = (tx.clone(), next.clone(), items.clone(), root.clone(), cache.clone());
             std::thread::Builder::new()
                 .name("eo-cc0-cook".into())
@@ -556,6 +556,12 @@ impl Cc0Runtime {
                     eo_render::hitch::worker_started(); // below the render thread
                     loop {
                         let i = next.fetch_add(1, Ordering::SeqCst);
+                        // The increasing index gives us no more priority work.
+                        // Do not keep that receiver connected if an earlier
+                        // worker exits before delivering its scan.
+                        if i >= 2 {
+                            front = None;
+                        }
                         let Some(item) = items.get(i) else { break };
                         match item {
                             CookItem::Cc0(kind, layer, def) => {
@@ -573,7 +579,7 @@ impl Cc0Runtime {
                                 } else {
                                     ac::load_cached(&root, def, cache.as_deref()).map(Payload::Full)
                                 }.map_err(|e| format!("{}: {e:#}", def.id));
-                                let sender = if priority.is_some() && i < 2 { &front } else { &tx };
+                                let sender = front.as_ref().unwrap_or(&tx);
                                 if sender.send((*kind, *layer, r)).is_err() {
                                     break;
                                 }
@@ -644,14 +650,14 @@ impl Cc0Runtime {
                                                 set.as_ref().expect("cooked set available").clone()
                                             };
                                             if tx.send((ac::SetKind::Material, layer, Ok(Payload::Full(payload)))).is_err() {
-                                                break;
+                                                return;
                                             }
                                         }
                                     }
                                     Err(err) => {
                                         for &layer in layers {
                                             if tx.send((ac::SetKind::Material, layer, Err(err.clone()))).is_err() {
-                                                break;
+                                                return;
                                             }
                                         }
                                     }
