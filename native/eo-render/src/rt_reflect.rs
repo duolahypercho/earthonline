@@ -722,12 +722,14 @@ impl RtReflect {
         let prev = st.made.filter(|p| crate::camera::history_continues(p.vp, p.eye, vp, eye));
         let sky_o = look.sky.options();
         let clouds_on = if sky_o.clouds && sky_o.volumetric_clouds { 1.0 } else { 0.0 };
-        let phys_on = if sky_o.phys_sky { 1.0 } else { 0.0 };
+        let phys_on = if sky_o.phys_sky && (!scene.regional || sky_o.atmosphere) { 1.0 } else { 0.0 };
         // The raster key includes cloud and deck transmission. Severity
         // alone cannot reconstruct it. Legacy misses used an unobscured sun.
         let beam = look.sky.source_transport().map_or(1.0, |frame| frame.sun_transmission);
         // Exact top-of-atmosphere solar spectral scale matching `sky.rs::atmo4` & `look_light.wgsl::lk_phys_sky`.
-        let [atmo_gain, sky_weather] = if look.options.cinematic_reflections || crate::optics_pbr::enabled() {
+        // Regional misses use the raster frame's gain and atmosphere switch
+        // even when the cinematic weather correction is compiled out.
+        let [atmo_gain, sky_weather] = if scene.regional || look.options.cinematic_reflections || crate::optics_pbr::enabled() {
             look.sky.reflection_daylight()
         } else if sky_o.phys_sky {
             let gain = eo_look::phys::last_daylight().map_or([0.0; 4], |d| [d.sun_toa[0] as f32, d.sun_toa[1] as f32, d.sun_toa[2] as f32, d.weight.clamp(0.0, 1.0) as f32]);

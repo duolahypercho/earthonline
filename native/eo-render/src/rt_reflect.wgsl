@@ -161,7 +161,9 @@ fn rr_hemi_oct(d: vec3<f32>) -> vec2<f32> {
 fn rr_sea_sky(l: vec3f, rough: f32, env: f32, gain: vec4f, weather: vec4f,
               clouds: bool, atmosphere: texture_2d<f32>, dome: texture_2d<f32>, samp: sampler) -> vec3f {
     let up = normalize(vec3f(l.x + 1e-5, max(l.y, 0.004), l.z));
-    let phys = clamp(gain.w, 0., 1.);
+    // The sun may still light the scene with --no-atmosphere. In that
+    // case the sky view is unpopulated or belongs to a previous frame.
+    let phys = clamp(gain.w, 0., 1.) * weather.z;
     var sky = lk_sky_sample(up) * env;
     if (phys > 0.001) {
         let sun = look.sun.xyz;

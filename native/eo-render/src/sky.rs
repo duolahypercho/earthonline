@@ -1548,6 +1548,8 @@ fn shadow_sources_on(lights: bool, ordinary: bool, lamp_maps: bool, interior: Op
 
 struct State {
     opts: SkyOptions,
+    /// Regional water reads this frame's sky before the volume pass.
+    regional: bool,
     frame: u32,
     rain_start_s: f64,
     world_s: f64,
@@ -1694,7 +1696,37 @@ struct State {
     has_garage_lights: bool,
 }
 
+/// The sky textures have one producer per frame. A cloud refresh is
+/// absent, staggered (false), or a full rebuild on a cut (true).
+#[derive(Default)]
+struct SkyTables {
+    atmosphere: bool,
+    spectral_sky: bool,
+    ap_lut: bool,
+    radiance: Option<bool>,
+    reflection: Option<bool>,
+}
+
 impl State {
+    fn take_sky_tables(&mut self, before_ground: bool) -> SkyTables {
+        if before_ground != self.regional || self.ug_frame.no_sky_portal {
+            return SkyTables::default();
+        }
+        let o = &self.opts;
+        let volume = o.needs_volume();
+        SkyTables {
+            // The regional sky view needs neither scene depth nor fog.
+            // Build the aerial table only when the volume will use it.
+            atmosphere: o.atmosphere && (volume || (self.regional && o.phys_sky)),
+            spectral_sky: o.spectral_sky,
+            ap_lut: o.ap_lut && volume,
+            radiance: (o.cloud_sculpt && o.volumetric_clouds && o.clouds)
+                .then(|| std::mem::take(&mut self.rad_full_refresh)),
+            reflection: (o.volumetric_clouds && (o.clouds || (o.fog && o.marine_fog)))
+                .then(|| std::mem::take(&mut self.refl_full_refresh)),
+        }
+    }
+
     /// (continuous weather) The schedule's walk and ground water for the seed in force.
     fn continuous_schedule(&mut self) -> &mut eo_sky::weather::ContinuousSchedule {
         let seed = self.opts.seed;
@@ -2649,6 +2681,7 @@ impl SkyGpu {
             targets: Mutex::new(None),
             state: Mutex::new(State {
                 opts: SkyOptions::off(),
+                regional: false,
                 frame: 0,
                 rain_start_s: 0.0,
                 world_s: 0.0,
@@ -2851,12 +2884,13 @@ impl SkyGpu {
     /// look_common helpers `at_sky(view, sampler, dir, look.sun.xyz,
     /// lk_luma(lk_sky_dome(vec3(0, 1, 0))))` (the sky as the volume draws it) and
     /// `at_sun(transmittance, sampler, height_m, look.sun.y)` (the sun through the
-    /// atmosphere to a height). Rebuilt each frame before the volume pass.
+    /// atmosphere to a height). Updated on key changes before regional
+    /// geometry or, for SF, before the volume pass.
     pub fn atmo_tables(&self) -> (&wgpu::TextureView, &wgpu::TextureView) {
         (&self.atmo_views[2], &self.atmo_views[0])
     }
     /// Hemispherical off-screen cloud reflection dome (`128 x 128` RGBA16F, 5 mips, hemi-octahedral),
-    /// refreshed each frame in the volume pass when `--volumetric-clouds` is on.
+    /// refreshed before regional geometry or in the SF volume pass when clouds are on.
     pub fn cloud_refl_view(&self) -> &wgpu::TextureView {
         &self.clouds.refl_view
     }
@@ -2935,6 +2969,14 @@ impl SkyGpu {
             s.terms = None;
             s.transport = None;
         }
+        // A live switch can retain TAA history. The staggered caches no
+        // longer represent this sky, even if the sun and eye did not move.
+        let cloud_inputs = |o: &SkyOptions| (o.clouds, o.volumetric_clouds, o.cloud_sculpt, o.fog, o.marine_fog, o.atmosphere, o.spectral_sky);
+        if cloud_inputs(&s.opts) != cloud_inputs(&o) {
+            s.shadow_full_refresh = true;
+            s.rad_full_refresh = true;
+            s.refl_full_refresh = true;
+        }
         if s.opts.weather != o.weather || s.opts.seed != o.seed || s.opts.continuous_weather != o.continuous_weather || s.opts.wet_override != o.wet_override {
             s.weather_cache = None;
             s.weather_now = None;
@@ -2959,6 +3001,20 @@ impl SkyGpu {
     /// Whether `resolve_fs_pre_aa` was compiled into `SkyGpu` (enabling live MetalFX toggles).
     pub fn metalfx_compiled(&self) -> bool {
         self.resolve_pre_aa_pipe.is_some()
+    }
+
+    /// The exact legacy look has no weather terms. Regional water still
+    /// binds Sky, so restore its cold-start state once when leaving a live
+    /// sky. The cached textures remain reusable by their original keys.
+    pub(crate) fn update_off(&self, queue: &wgpu::Queue, regional: bool) {
+        let mut s = self.state.lock().unwrap();
+        let was_regional = std::mem::replace(&mut s.regional, regional);
+        if (regional || was_regional) && s.atmo_view_key.take().is_some() {
+            s.reflection_daylight = [[0.; 4]; 2];
+            s.prev_vp = None;
+            s.history_valid = false;
+            queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&SkyUniform::zeroed()));
+        }
     }
 
     pub(crate) fn invalidate_region(&self) {
@@ -3557,6 +3613,7 @@ impl SkyGpu {
         // Lamp tables and the vehicle gather belong to the parked city.
         // Preserve authored options so returning restores the next frame.
         let mut o = s.opts;
+        s.regional = regional;
         if regional {
             o.lights = false;
         }
@@ -4127,7 +4184,6 @@ impl SkyGpu {
         } else {
             s.prev_rad_origin = None;
             s.prev_rad_sun = None;
-            s.rad_full_refresh = false;
         }
         let (eff_wetness, eff_puddle) = surface_water(&o, w, world_s - s.rain_start_s);
         let damp_on = match o.wet_override {
@@ -4476,6 +4532,87 @@ impl SkyGpu {
         })
     }
 
+    fn encode_atmosphere(&self, enc: &mut wgpu::CommandEncoder, tables: &SkyTables) {
+        if tables.atmosphere {
+            // Rebuild transmittance + multi-scatter only on medium changes, and sky-view + aerial-perspective
+            // LUTs only when `(medium, sun_dir, AT_R + max(eye.y, 1.0) * 0.001)` changes (bit-identical).
+            let (rebuild_base, rebuild_view, rebuild_ap) = {
+                let mut s = self.state.lock().unwrap();
+                let base = s.atmo_built != Some(s.atmo_medium);
+                if base {
+                    s.atmo_built = Some(s.atmo_medium);
+                }
+                let view = base || s.atmo_view_built != s.atmo_view_key;
+                if view {
+                    s.atmo_view_built = s.atmo_view_key;
+                    // (`--sky-fit`) the reach counter: what the fit moved in this table
+                    if let Some((med, sun, r0)) = s.atmo_view_key.filter(|k| (k.0[4][3] + 0.5) as u32 & 2 != 0) {
+                        sky_fit_report(&med, sun.map(f32::from_bits), f32::from_bits(r0));
+                    }
+                }
+                let ap = tables.ap_lut && (base || s.ap_built != s.atmo_view_key);
+                if ap {
+                    s.ap_built = s.atmo_view_key;
+                }
+                (base, view, ap)
+            };
+            // (`--photo-finish`'s measured air reaches these passes through the medium: `update`'s `atmo_m`.)
+            if rebuild_base || rebuild_view || rebuild_ap {
+                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("sky-atmosphere"), timestamp_writes: None });
+                if tables.spectral_sky {
+                    if rebuild_base {
+                        // 0: 256x64 Rayleigh/Mie/Ozone column airmass LUT
+                        pass.set_pipeline(&self.atmo_spec_pipes[0]);
+                        pass.set_bind_group(0, &self.atmo_spec_bgs[0], &[]);
+                        pass.dispatch_workgroups(self.atmo_sizes[0].0.div_ceil(8), self.atmo_sizes[0].1.div_ceil(8), 1);
+                        // 1: 256x64 12-band CIE transmittance LUT (for clouds, water, direct sun)
+                        pass.set_pipeline(&self.atmo_pipes[0]);
+                        pass.set_bind_group(0, &self.atmo_spec_bgs[1], &[]);
+                        pass.dispatch_workgroups(self.atmo_sizes[0].0.div_ceil(8), self.atmo_sizes[0].1.div_ceil(8), 1);
+                        // 2: 4-pass coupled 12-band multi-scattering (L_2 -> L_2+L_3 -> L_2..L_4 -> L_2..L_5 -> ms_spec)
+                        let (ms_gx, ms_gy) = (self.atmo_sizes[1].0.div_ceil(8), self.atmo_sizes[1].1.div_ceil(8));
+                        pass.set_pipeline(&self.atmo_spec_pipes[1]);
+                        pass.set_bind_group(0, &self.atmo_spec_bgs[2], &[]);
+                        pass.dispatch_workgroups(ms_gx, ms_gy, 1);
+                        pass.set_pipeline(&self.atmo_spec_pipes[2]);
+                        for &bg_i in &[3usize, 4usize, 3usize] {
+                            pass.set_bind_group(0, &self.atmo_spec_bgs[bg_i], &[]);
+                            pass.dispatch_workgroups(ms_gx, ms_gy, 1);
+                        }
+                    }
+                    if rebuild_view {
+                        pass.set_pipeline(&self.atmo_pipes[2]);
+                        pass.set_bind_group(0, &self.atmo_spec_bgs[5], &[]);
+                        pass.dispatch_workgroups(self.atmo_sizes[2].0.div_ceil(8), self.atmo_sizes[2].1.div_ceil(8), 1);
+                    }
+                    if rebuild_ap {
+                        pass.set_pipeline(&self.ap_pipe);
+                        pass.set_bind_group(0, &self.ap_spec_bg, &[]);
+                        pass.dispatch_workgroups(AP_SIZE[0].div_ceil(8), AP_SIZE[1].div_ceil(8), 1);
+                    }
+                } else {
+                    if rebuild_base {
+                        for k in 0..2 {
+                            pass.set_pipeline(&self.atmo_pipes[k]);
+                            pass.set_bind_group(0, &self.atmo_bgs[k], &[]);
+                            pass.dispatch_workgroups(self.atmo_sizes[k].0.div_ceil(8), self.atmo_sizes[k].1.div_ceil(8), 1);
+                        }
+                    }
+                    if rebuild_view {
+                        pass.set_pipeline(&self.atmo_pipes[2]);
+                        pass.set_bind_group(0, &self.atmo_bgs[2], &[]);
+                        pass.dispatch_workgroups(self.atmo_sizes[2].0.div_ceil(8), self.atmo_sizes[2].1.div_ceil(8), 1);
+                    }
+                    if rebuild_ap {
+                        pass.set_pipeline(&self.ap_pipe);
+                        pass.set_bind_group(0, &self.ap_bg, &[]);
+                        pass.dispatch_workgroups(AP_SIZE[0].div_ceil(8), AP_SIZE[1].div_ceil(8), 1);
+                    }
+                }
+            }
+        }
+    }
+
     /// Gather + cluster the lights (before the city pass).
     pub(crate) fn encode_lights(&self, enc: &mut wgpu::CommandEncoder, ts: Option<(&wgpu::QuerySet, u32)>) {
         let tw = ts.map(|(q, b)| wgpu::ComputePassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(b + Q_SKY_LIGHTS), end_of_pass_write_index: Some(b + Q_SKY_LIGHTS + 1) });
@@ -4491,12 +4628,14 @@ impl SkyGpu {
                 pass.dispatch_workgroups(r.div_ceil(4), r.div_ceil(4), r.div_ceil(4));
             }
         }
-        let (vol_clouds, ground_light, shadow_refresh, no_sky_portal) = {
+        let (vol_clouds, ground_light, shadow_refresh, no_sky_portal, tables) = {
             let mut s = self.state.lock().unwrap();
             let no_sky = s.ug_frame.no_sky_portal;
             let refresh = if no_sky { false } else { std::mem::take(&mut s.shadow_full_refresh) };
-            (s.opts.volumetric_clouds, s.opts.ground_light, refresh, no_sky)
+            (s.opts.volumetric_clouds, s.opts.ground_light, refresh, no_sky, s.take_sky_tables(true))
         };
+        // Both the shadow map and the reflection dome read the sky view.
+        self.encode_atmosphere(enc, &tables);
         // the cloud noise (once) and this frame's cloud-shadow (+ optional near ground-light) map, before the city pass reads it
         if no_sky_portal {
             if let Some((q, b)) = ts.map(|(q, b)| (q, b + Q_CLOUD_SHADOW)) {
@@ -4514,7 +4653,16 @@ impl SkyGpu {
         let ncl = CLUSTERS[0] * CLUSTERS[1] * CLUSTERS[2];
         if !on {
             enc.clear_buffer(&self.clusters, 0, Some(ncl as u64 * 4));
-            enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("sky-lights (off)"), timestamp_writes: tw });
+        }
+        let label = if tables.reflection.is_some() { "regional-cloud-reflection" } else if on { "sky-lights" } else { "sky-lights (off)" };
+        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(label), timestamp_writes: tw });
+        if let Some(full) = tables.radiance {
+            self.clouds.encode_rad(&mut pass, full);
+        }
+        if let Some(full) = tables.reflection {
+            self.clouds.encode_refl(&mut pass, full);
+        }
+        if !on {
             return;
         }
         if s.agents_bg.is_none() && s.lights_bg0.is_none() {
@@ -4525,7 +4673,6 @@ impl SkyGpu {
             None => s.lights_bg0.as_ref().unwrap(),
         };
         let agents = s.agents_bg.as_ref().map(|a| a.0).unwrap_or(0);
-        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("sky-lights"), timestamp_writes: tw });
         pass.set_bind_group(0, bg, &[]);
         let lamps = self.lamp_count.load(Ordering::Relaxed) + self.signal_count.load(Ordering::Relaxed); // (`--signal-spill`: its lenses after the lamps)
         if lamps > 0 {
@@ -4857,13 +5004,12 @@ impl SkyGpu {
                 });
             }
         };
-        let (o, parity, history_valid, reset_frame, jitter_ndc, frame_bloom, sprites_live, rain_live, refl_refresh, rad_refresh, no_sky_portal, cur_render_size) = {
+        let (o, parity, history_valid, reset_frame, jitter_ndc, frame_bloom, sprites_live, rain_live, tables, no_sky_portal, cur_render_size) = {
             let mut s = self.state.lock().unwrap();
             let no_sky = s.ug_frame.no_sky_portal;
-            let refl = if no_sky { false } else { std::mem::take(&mut s.refl_full_refresh) };
-            let rad = if no_sky { false } else { std::mem::take(&mut s.rad_full_refresh) };
+            let tables = if depth_now && s.opts.needs_volume() { s.take_sky_tables(false) } else { SkyTables::default() };
             let reset = s.cut_hold || !s.history_valid;
-            (s.opts, s.parity, s.history_valid, reset, s.jitter, s.frame_bloom, s.sprites_live, s.rain_live, refl, rad, no_sky, s.cur_render_size)
+            (s.opts, s.parity, s.history_valid, reset, s.jitter, s.frame_bloom, s.sprites_live, s.rain_live, tables, no_sky, s.cur_render_size)
         };
         let depth_ok = depth_now;
         if !o.any_post() || !depth_ok {
@@ -5078,85 +5224,7 @@ impl SkyGpu {
             t.scene = Some((dt.clone(), ht.clone(), SceneBinds { volume: [volume(0), volume(1)], recon: [recon(0), recon(1)], resolve: [resolve(0), resolve(1)] }));
         }
         let sb = &t.scene.as_ref().unwrap().2;
-        // the atmosphere tables, before the volume reads them.
-        if o.atmosphere && o.needs_volume() && !no_sky_portal {
-            // Rebuild transmittance + multi-scatter only on medium changes, and sky-view + aerial-perspective
-            // LUTs only when `(medium, sun_dir, AT_R + max(eye.y, 1.0) * 0.001)` changes (bit-identical).
-            let (rebuild_base, rebuild_view, rebuild_ap) = {
-                let mut s = self.state.lock().unwrap();
-                let base = s.atmo_built != Some(s.atmo_medium);
-                if base {
-                    s.atmo_built = Some(s.atmo_medium);
-                }
-                let view = base || s.atmo_view_built != s.atmo_view_key;
-                if view {
-                    s.atmo_view_built = s.atmo_view_key;
-                    // (`--sky-fit`) the reach counter: what the fit moved in this table
-                    if let Some((med, sun, r0)) = s.atmo_view_key.filter(|k| (k.0[4][3] + 0.5) as u32 & 2 != 0) {
-                        sky_fit_report(&med, sun.map(f32::from_bits), f32::from_bits(r0));
-                    }
-                }
-                let ap = o.ap_lut && (base || s.ap_built != s.atmo_view_key);
-                if ap {
-                    s.ap_built = s.atmo_view_key;
-                }
-                (base, view, ap)
-            };
-            // (`--photo-finish`'s measured air reaches these passes through the medium: `update`'s `atmo_m`.)
-            if rebuild_base || rebuild_view || rebuild_ap {
-                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("sky-atmosphere"), timestamp_writes: None });
-                if o.spectral_sky {
-                    if rebuild_base {
-                        // 0: 256x64 Rayleigh/Mie/Ozone column airmass LUT
-                        pass.set_pipeline(&self.atmo_spec_pipes[0]);
-                        pass.set_bind_group(0, &self.atmo_spec_bgs[0], &[]);
-                        pass.dispatch_workgroups(self.atmo_sizes[0].0.div_ceil(8), self.atmo_sizes[0].1.div_ceil(8), 1);
-                        // 1: 256x64 12-band CIE transmittance LUT (for clouds, water, direct sun)
-                        pass.set_pipeline(&self.atmo_pipes[0]);
-                        pass.set_bind_group(0, &self.atmo_spec_bgs[1], &[]);
-                        pass.dispatch_workgroups(self.atmo_sizes[0].0.div_ceil(8), self.atmo_sizes[0].1.div_ceil(8), 1);
-                        // 2: 4-pass coupled 12-band multi-scattering (L_2 -> L_2+L_3 -> L_2..L_4 -> L_2..L_5 -> ms_spec)
-                        let (ms_gx, ms_gy) = (self.atmo_sizes[1].0.div_ceil(8), self.atmo_sizes[1].1.div_ceil(8));
-                        pass.set_pipeline(&self.atmo_spec_pipes[1]);
-                        pass.set_bind_group(0, &self.atmo_spec_bgs[2], &[]);
-                        pass.dispatch_workgroups(ms_gx, ms_gy, 1);
-                        pass.set_pipeline(&self.atmo_spec_pipes[2]);
-                        for &bg_i in &[3usize, 4usize, 3usize] {
-                            pass.set_bind_group(0, &self.atmo_spec_bgs[bg_i], &[]);
-                            pass.dispatch_workgroups(ms_gx, ms_gy, 1);
-                        }
-                    }
-                    if rebuild_view {
-                        pass.set_pipeline(&self.atmo_pipes[2]);
-                        pass.set_bind_group(0, &self.atmo_spec_bgs[5], &[]);
-                        pass.dispatch_workgroups(self.atmo_sizes[2].0.div_ceil(8), self.atmo_sizes[2].1.div_ceil(8), 1);
-                    }
-                    if rebuild_ap {
-                        pass.set_pipeline(&self.ap_pipe);
-                        pass.set_bind_group(0, &self.ap_spec_bg, &[]);
-                        pass.dispatch_workgroups(AP_SIZE[0].div_ceil(8), AP_SIZE[1].div_ceil(8), 1);
-                    }
-                } else {
-                    if rebuild_base {
-                        for k in 0..2 {
-                            pass.set_pipeline(&self.atmo_pipes[k]);
-                            pass.set_bind_group(0, &self.atmo_bgs[k], &[]);
-                            pass.dispatch_workgroups(self.atmo_sizes[k].0.div_ceil(8), self.atmo_sizes[k].1.div_ceil(8), 1);
-                        }
-                    }
-                    if rebuild_view {
-                        pass.set_pipeline(&self.atmo_pipes[2]);
-                        pass.set_bind_group(0, &self.atmo_bgs[2], &[]);
-                        pass.dispatch_workgroups(self.atmo_sizes[2].0.div_ceil(8), self.atmo_sizes[2].1.div_ceil(8), 1);
-                    }
-                    if rebuild_ap {
-                        pass.set_pipeline(&self.ap_pipe);
-                        pass.set_bind_group(0, &self.ap_bg, &[]);
-                        pass.dispatch_workgroups(AP_SIZE[0].div_ceil(8), AP_SIZE[1].div_ceil(8), 1);
-                    }
-                }
-            }
-        }
+        self.encode_atmosphere(enc, &tables);
         // Volume.
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -5164,8 +5232,8 @@ impl SkyGpu {
                 timestamp_writes: tw(Q_SKY_VOLUME).map(|(q, b)| wgpu::ComputePassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(b), end_of_pass_write_index: Some(b + 1) }),
             });
             if o.needs_volume() && !no_sky_portal {
-                if o.cloud_sculpt && o.volumetric_clouds && o.clouds {
-                    self.clouds.encode_rad(&mut pass, rad_refresh);
+                if let Some(full) = tables.radiance {
+                    self.clouds.encode_rad(&mut pass, full);
                 }
                 let half = ((active_render_size.0 / VOL_DIV).max(1), (active_render_size.1 / VOL_DIV).max(1));
                 pass.set_pipeline(&self.volume_pipe);
@@ -5175,8 +5243,8 @@ impl SkyGpu {
                 pass.set_pipeline(&self.recon_pipe);
                 pass.set_bind_group(0, &sb.recon[parity], &[]);
                 pass.dispatch_workgroups(active_render_size.0.div_ceil(8), active_render_size.1.div_ceil(8), 1);
-                if o.volumetric_clouds && (o.clouds || (o.fog && o.marine_fog)) {
-                    self.clouds.encode_refl(&mut pass, refl_refresh);
+                if let Some(full) = tables.reflection {
+                    self.clouds.encode_refl(&mut pass, full);
                 }
             }
         }

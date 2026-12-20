@@ -8639,7 +8639,10 @@ impl LookGpu {
                 }
                 e
             }
-            None => f.exposure,
+            None => {
+                self.sky.update_off(queue, regional);
+                f.exposure
+            }
         };
         let render_size = self.render_size();
         let out_h = render_size.1 as f32;

@@ -101,3 +101,224 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
         assert!(rows.iter().any(|r| r[sampler] == 1.), "no valid reflections");
     }
 }
+
+/// Probe immediately before the regional draw, including a cold start
+/// with no depth or volume and a live cloud switch with valid TAA history.
+#[test]
+fn regional_water_sky_gpu_first_frame_cut_and_fallback() {
+    use crate::look::{LookGpu, LookInit, ShaderFeatures, with_shader_features};
+    use crate::sky::SkyOptions;
+    use wgpu::{BindingResource as Resource, BufferUsages as Usage};
+
+    let options = crate::GpuOptions::default();
+    let ctx =
+        match crate::GpuContext::new(crate::GpuContext::create_instance(&options), None, options) {
+            Ok(ctx) => ctx,
+            Err(e) if e.to_string().starts_with("no GPU adapter:") => {
+                eprintln!("SKIP: {e}");
+                return;
+            }
+            Err(e) => panic!("regional sky device: {e:#}"),
+        };
+    let d = &ctx.device;
+    let q = &ctx.queue;
+    let buffer = |size, usage| {
+        d.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size,
+            usage,
+            mapped_at_creation: false,
+        })
+    };
+    let empty = buffer(1024, Usage::STORAGE);
+    let output = buffer(32, Usage::COPY_SRC | Usage::STORAGE);
+    let read = buffer(32, Usage::COPY_DST | Usage::MAP_READ);
+    let (look, src) = with_shader_features(ShaderFeatures::NONE, || {
+        let look = LookGpu::new(
+            d,
+            LookInit {
+                object_buf: &empty,
+                group_buf: &empty,
+                object_count: 1,
+                compact: false,
+                counts: None,
+                bounded: false,
+                output_format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                sample_count: 1,
+                debug_ids: false,
+                vertex_stride: 20,
+            },
+        );
+        let mut src = crate::look::look_common_source();
+        src.push_str(&crate::look::sf_select(section(
+            crate::wgsl!("../../rt_reflect.wgsl"),
+            "fn rr_hemi_oct(",
+            "fn rr_miss_sky(",
+        )));
+        src.push_str(section(
+            crate::wgsl!("../ground.wgsl"),
+            "fn ground_sea_sky(",
+            "fn ground_gain(",
+        ));
+        src.push_str(r#"
+@group(0) @binding(0) var<uniform> look: Look;
+@group(0) @binding(1) var<uniform> skyu: Sky;
+@group(0) @binding(2) var ground_atmo: texture_2d<f32>;
+@group(0) @binding(3) var ground_cloud: texture_2d<f32>;
+@group(0) @binding(4) var ground_samp: sampler;
+@group(0) @binding(5) var<storage, read_write> response: array<vec4f, 2>;
+@compute @workgroup_size(1) fn sample_water() {
+    let light = ground_sea_sky(vec3f(0., 1., 0.), 0.2, 1., look.hemi_sky.w);
+    let analytic = lk_sky_sample(normalize(vec3f(1e-5, 1., 0.)));
+    let texel = textureSampleLevel(ground_atmo, ground_samp, vec2f(0.25, 0.75), 0.);
+    response[0] = vec4f(lk_luma(texel.rgb), lk_luma(light), distance(light, analytic), look.hemi_sky.w);
+    // Inspect a 16x16 zenith patch. A staggered update alone can fill
+    // only 16 of these texels when clouds are first enabled.
+    var covered = 0.;
+    let center = vec2i(textureDimensions(ground_cloud, 0)) / 2;
+    for (var y = -8; y < 8; y++) {
+        for (var x = -8; x < 8; x++) {
+            let cloud = textureLoad(ground_cloud, center + vec2i(x, y), 0);
+            covered += select(0., 1., cloud.a > 0.);
+        }
+    }
+    response[1] = vec4f(covered, skyu.taa.y, f32(skyu.flags.x), length(skyu.wind));
+}
+"#);
+        (look, src)
+    });
+    let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("regional water sky probe"),
+        source: wgpu::ShaderSource::Wgsl(src.into()),
+    });
+    let pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: None,
+        layout: None,
+        module: &shader,
+        entry_point: Some("sample_water"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let sky = &look.sky;
+    let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipe.get_bind_group_layout(0),
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: look.look_buffer().as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: sky.uniform.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: Resource::TextureView(sky.atmo_tables().0),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: Resource::TextureView(sky.cloud_refl_view()),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: Resource::Sampler(sky.linear_sampler()),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: output.as_entire_binding(),
+            },
+        ],
+    });
+    let cam = crate::camera::Camera::new(glam::Vec3::Y * 3., 0., 0., 1.);
+    let frame = |hour, options: SkyOptions, regional: bool| -> [f32; 8] {
+        look.set_sky_options(options);
+        look.set_time_of_day(hour);
+        look.update_in_region(q, &cam, 0., regional);
+        let mut enc = d.create_command_encoder(&Default::default());
+        look.encode_sky_lights(&mut enc, None, None, None);
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipe);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        enc.copy_buffer_to_buffer(&output, 0, &read, 0, 32);
+        q.submit([enc.finish()]);
+        bytemuck::pod_read_unaligned(&crate::read_mapped(&ctx, &read).unwrap())
+    };
+    let day = SkyOptions {
+        atmosphere: true,
+        phys_sky: true,
+        ..SkyOptions::off()
+    };
+    let noon = frame(12., day, true);
+    let morning = frame(9., day, true);
+    for sample in [noon, morning] {
+        assert!(
+            sample.iter().all(|x| x.is_finite())
+                && sample[0] > 0.
+                && sample[1] > 0.
+                && sample[3] > 0.,
+            "{sample:?}"
+        );
+    }
+    assert_ne!(
+        noon[0], morning[0],
+        "the fixed table coordinate kept the old sun"
+    );
+    assert!(
+        noon[2] > 1e-5,
+        "water never left the analytic dome: {noon:?}"
+    );
+    let fallback = frame(
+        12.,
+        SkyOptions {
+            atmosphere: false,
+            ..day
+        },
+        true,
+    );
+    assert!(
+        fallback[1] > 0. && fallback[2] < 1e-5 && fallback[3] > 0.,
+        "analytic sky: {fallback:?}"
+    );
+    let city = frame(12., SkyOptions { fog: true, ..day }, false);
+    assert_eq!(
+        city[0], morning[0],
+        "SF must leave its table writes to the volume pass"
+    );
+
+    // Settle the two history resets from the clock cut without clouds.
+    let fixed = SkyOptions {
+        taa: true,
+        weather: crate::sky::WeatherMode::Preset(eo_sky::Kind::Overcast),
+        spectral_sky: true,
+        ..day
+    };
+    look.set_sky_options(fixed);
+    let hdr = look.hdr_target(32, 32);
+    let depth = crate::Targets::new(d, 32, 32, crate::look::HDR_FORMAT, 1).depth;
+    for _ in 0..3 {
+        look.update_in_region(q, &cam, 0., true);
+        let mut enc = d.create_command_encoder(&Default::default());
+        look.encode_sky_lights(&mut enc, None, None, None);
+        look.encode_sky_after(&mut enc, &depth, &hdr, None, None);
+        q.submit([enc.finish()]);
+    }
+    let cloudy = frame(
+        12.,
+        SkyOptions {
+            clouds: true,
+            volumetric_clouds: true,
+            cloud_sculpt: true,
+            ..fixed
+        },
+        true,
+    );
+    assert!(cloudy[5] > 0., "cloud switch lost TAA history: {cloudy:?}");
+    assert!(cloudy[4] > 16., "partial cloud dome: {cloudy:?}");
+    let off = frame(12., SkyOptions::off(), true);
+    assert_eq!(&off[6..], &[0., 0.], "stale sky flags or wind");
+    assert!(off[2] < 1e-5, "legacy sky: {off:?}");
+}

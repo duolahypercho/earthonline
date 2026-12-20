@@ -128,6 +128,14 @@ fn ground_scan(p: vec3f, dx: vec3f, dy: vec3f, n: vec3f, layer: i32) -> GroundSc
     return result;
 }
 
+fn ground_sea_sky(r: vec3f, rough: f32, env: f32, phys: f32) -> vec3f {
+    let clouds = sky_vol_clouds_on(skyu.cirrus) && sky_on(skyu.flags.x, SKY_CLOUDS);
+    let weather = vec4f(skyu.atmo3.x, max(skyu.cloud0.z, skyu.prev_eye.w), skyu.atmo2.xy);
+    let gain = vec4f(skyu.atmo4.rgb, phys);
+    return rr_sea_sky(r, rough, env, gain, weather, clouds,
+                      ground_atmo, ground_cloud, ground_samp);
+}
+
 // As in look_light, measured daylight is already in physical radiance
 // units. Fade to the coarse gain as the detailed surface disappears.
 fn ground_gain(coarse: f32, rig: f32, wet: f32, phys: f32, amount: f32) -> f32 {
@@ -301,10 +309,7 @@ fn ground_shade(v: GroundV) -> GroundLight {
         radiance = mix(sky, sh / FS_PI, rough * rough) * env;
     }
     if (sea > 0.) {
-        let clouds = sky_vol_clouds_on(skyu.cirrus) && sky_on(skyu.flags.x, SKY_CLOUDS);
-        let weather = vec4f(skyu.atmo3.x, max(skyu.cloud0.z, skyu.prev_eye.w), skyu.atmo2.xy);
-        let water = rr_sea_sky(r, rough, env, skyu.atmo4, weather, clouds,
-                               ground_atmo, ground_cloud, ground_samp);
+        let water = ground_sea_sky(r, rough, env, phys);
         radiance = mix(radiance, water, sea);
     }
     let weight = vec3f(fresnel * ao);
