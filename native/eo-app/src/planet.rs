@@ -572,13 +572,20 @@ impl Flight {
         let delta = fly.eye - before;
         fly.eye = before;
         if let Some(p) = self.pending {
-            let next = match self.rx.try_recv() {
+            // The SF world is already resident. A jump back, and subsequent
+            // movement inside SF, need not wait for a discarded remote cook.
+            let returning = self.jump.is_some_and(|j| self.is_city(j, grid));
+            let in_city = self.cancelled && self.eye.is_none() && self.jump.is_none();
+            match self.rx.try_recv() {
+                Ok(next) => {
+                    self.pending = None;
+                    if !self.cancelled && self.jump.is_none() {
+                        return self.install(next?, p, fly, grid);
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) if returning || in_city => {}
                 Err(mpsc::TryRecvError::Empty) => return Ok(()),
-                result => result.context("planet worker stopped")??,
-            };
-            self.pending = None;
-            if !self.cancelled && self.jump.is_none() {
-                return self.install(next, p, fly, grid);
+                Err(mpsc::TryRecvError::Disconnected) => anyhow::bail!("planet worker stopped"),
             }
         }
         self.jumping = self.jump.is_some();
@@ -627,6 +634,10 @@ impl Flight {
         if same && (!self.grounded || self.active.island.is_some()) {
             self.camera_cut |= self.jumping;
             return self.commit(p, fly, grid);
+        }
+        if self.pending.is_some() {
+            // Reached the SF boundary while the single worker was draining.
+            return Ok(());
         }
         let work = if same && self.grounded && self.active.focus.level() == DETAIL_LEVEL {
             Work::Land {

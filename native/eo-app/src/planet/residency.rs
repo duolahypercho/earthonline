@@ -140,3 +140,74 @@ fn planet_residency_transitions() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn planet_residency_prioritizes_sf_over_cancelled_work() -> Result<()> {
+    let grid = tests::grid();
+    let mut fly = FlyMode::default();
+    let mut f = Flight::start(
+        &Options {
+            on: true,
+            no_cache: true,
+            ..Default::default()
+        },
+        None,
+        GeoFrame::new(Frame::sf(), 1., 1.),
+        &mut fly,
+        &grid,
+    )?;
+    // Hold the response rather than relying on a timing race with the worker.
+    let (send, delayed) = mpsc::sync_channel(1);
+    f.rx = delayed;
+    let remote = parse_pos("0,179.99,20")?;
+    f.pending = Some(remote);
+    assert!(f.key("Digit5"));
+    f.advance(fly.eye, &mut fly, &grid)?;
+    assert!(f.view(&fly, 1.).is_none() && f.pending.is_some());
+    #[cfg(unix)]
+    assert_eq!(f.live_view(&fly), live::View::City);
+    let before = fly.eye;
+    fly.eye.x += 1.;
+    f.advance(before, &mut fly, &grid)?;
+    assert_eq!(fly.eye.x, before.x + 1.);
+    send.send(Err(anyhow::anyhow!("cancelled load"))).unwrap();
+    f.advance(fly.eye, &mut fly, &grid)?;
+    assert!(f.pending.is_none() && f.view(&fly, 1.).is_none());
+    // A fault in the desired generation must still reach the player.
+    f.pending = Some(remote);
+    f.cancelled = false;
+    send.send(Err(anyhow::anyhow!("active load"))).unwrap();
+    assert_eq!(
+        f.advance(fly.eye, &mut fly, &grid).unwrap_err().to_string(),
+        "active load"
+    );
+    Ok(())
+}
+
+#[test]
+fn planet_residency_offline_package_controls() -> Result<()> {
+    let missing = std::env::temp_dir().join(format!("absent-planet-{}.region", std::process::id()));
+    assert!(!missing.exists());
+    let here = "-35.278,149.1186,895";
+    let off = tests::region_options(&missing, true, here)?;
+    let terrain = Arc::new(eo_farshore::planet::terrain(&DataPaths::discover()?, None)?);
+    let mut cook = Cook::new(&off, Some(terrain.clone()))?;
+    let bare = cook.build(off.start.unwrap(), None)?;
+    assert!(bare.scene.objects.is_empty() && bare.scene.triangles() > 0);
+    assert!(bare.ground.support(0., 0.).is_some());
+    let requested = tests::region_options(&missing, false, here)?;
+    assert!(Cook::new(&requested, Some(terrain)).is_err());
+    let disabled = crate::play::planet_options_for_test(
+        &[
+            "--play",
+            "--no-planet",
+            "--planet",
+            "--planet-package",
+            missing.to_str().unwrap(),
+        ]
+        .map(String::from),
+    )?;
+    assert!(!disabled.enabled(true) && !Options::default().enabled(true));
+    assert!(!requested.enabled(false));
+    Ok(())
+}
