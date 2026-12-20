@@ -391,11 +391,45 @@ fn shared_city_vt_fill_respects_other_work_and_configured_limits() {
     assert_eq!(cache.fill_budget(4 << 20, 0, true, 48), normal);
     assert_eq!(cache.fill_budget(4 << 20, 1000, false, 48), normal);
     assert_eq!(cache.fill_budget(4 << 20, 1000, true, 2), normal);
+    cache.epoch = 1;
+    cache.last[..64].fill(cache.epoch);
     for i in 0..63 { cache.owners[i] = Some(i); }
     assert_eq!(cache.fill_budget(4 << 20, 1000, true, 48).0,
         shared.table() + vt::PAGE_BYTES as u64);
     cache.owners[63] = Some(63);
     assert_eq!(cache.fill_budget(4 << 20, 1000, true, 48), normal);
+}
+
+#[test]
+fn shared_city_vt_cut_reclaims_only_unneeded_slots_at_fill_rate() {
+    let shared = Layout { sources: test_shared_sources(), slices: 4, extra_level: true };
+    let mut cache = Residency::for_layout(shared, 64);
+    let mut words = vec![0; shared.count() + 2];
+    words[..64].fill(1);
+    cache.observe(&words);
+    for id in 0..64 { cache.admit(id).unwrap(); }
+    assert_eq!(cache.fill_budget(4 << 20, 1000, true, 48).0, MAX_UPLOAD);
+    cache.retire();
+    words[..64].fill(0);
+    words[64..128].fill(1);
+    cache.observe(&words);
+    let (burst, _) = cache.fill_budget(4 << 20, 1000, true, 48);
+    assert_eq!(burst, 3 << 20);
+    let fill = ((burst - shared.table()) / vt::PAGE_BYTES as u64) as usize;
+    assert!(fill > 24);
+    for id in 64..64 + fill { cache.admit(id).unwrap(); }
+    assert_eq!(cache.metrics.evictions, fill as u64);
+    assert_eq!(cache.metrics.replacements, 0);
+    // Reactivating all but one old page must bound the next burst.
+    words[..64].fill(1);
+    let old = cache.owners.iter().flatten().find(|&&id| id < 64).unwrap();
+    words[*old] = 0;
+    cache.observe(&words);
+    assert_eq!(cache.fill_budget(4 << 20, 1000, true, 48).0,
+        shared.table() + vt::PAGE_BYTES as u64);
+    cache.admit(64 + fill).unwrap();
+    assert_eq!(cache.metrics.replacements, 0);
+    assert_eq!(cache.fill_budget(4 << 20, 1000, true, 48).0, MAX_UPLOAD);
 }
 
 #[test]

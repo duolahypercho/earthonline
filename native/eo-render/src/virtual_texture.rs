@@ -580,21 +580,21 @@ impl Residency {
     }
 
     fn fill_budget(&self, bytes: u64, idle_us: u128, pins_ready: bool, reads: usize) -> (u64, u128) {
-        // Slots fill in order. A full cache keeps the ordinary transfer
-        // budget even under sustained replacement pressure.
-        let empty = self.owners.last().is_some_and(Option::is_none);
-        if self.layout.extra_level && pins_ready && empty && idle_us > PUMP_US
-            && bytes > MAX_UPLOAD && reads > IN_FLIGHT / 2
+        let ordinary = (bytes.min(MAX_UPLOAD), PUMP_US);
+        if !self.layout.extra_level || !pins_ready || idle_us <= PUMP_US
+            || bytes <= MAX_UPLOAD || reads <= IN_FLIGHT / 2
         {
-            // Stop a burst at the last empty slot. The next frame can
-            // service replacement requests at normal cost.
-            let free = self.owners.len() - self.owners.partition_point(Option::is_some);
-            let fill = self.layout.table() + free as u64 * vt::PAGE_BYTES as u64;
-            (bytes.min(SHARED_FILL_BYTES).min(fill),
-                idle_us.min(crate::upload::DEFAULT_TIME_BUDGET.as_micros()))
-        } else {
-            (bytes.min(MAX_UPLOAD), PUMP_US)
+            return ordinary;
         }
+        // Count after collecting the latest feedback. Camera cuts retire
+        // interest, keeping old tiles valid until another view needs them.
+        // admit() always consumes these slots before any hot replacement.
+        let free = self.owners.iter()
+            .filter(|slot| slot.is_none_or(|old| !self.hot(old))).count();
+        if free == 0 { return ordinary; }
+        let fill = self.layout.table() + free as u64 * vt::PAGE_BYTES as u64;
+        (bytes.min(SHARED_FILL_BYTES).min(fill),
+            idle_us.min(crate::upload::DEFAULT_TIME_BUDGET.as_micros()))
     }
 
     fn observe(&mut self, words: &[u32]) {
@@ -878,8 +878,7 @@ impl Gpu {
         &self, queue: &wgpu::Queue, mat: &[wgpu::Texture; 3], budget: u64, idle_us: u128,
     ) -> (u64, u32) {
         let mut s = self.stream.lock().unwrap();
-        let (bytes, time_us) = s.cache.fill_budget(budget, idle_us, s.tail.is_empty(), s.outstanding);
-        s.pump(queue, mat, &self.buffer, bytes, time_us)
+        s.pump(queue, mat, &self.buffer, budget, idle_us)
     }
 
     pub fn stamp(&self, queue: &wgpu::Queue) {
@@ -995,7 +994,7 @@ impl Stream {
         mat: &[wgpu::Texture; 3],
         table: &wgpu::Buffer,
         budget: u64,
-        time_us: u128,
+        idle_us: u128,
     ) -> (u64, u32) {
         let t = Instant::now();
         let cache = &mut self.cache;
@@ -1008,6 +1007,7 @@ impl Stream {
                 }
             },
         );
+        let (budget, time_us) = cache.fill_budget(budget, idle_us, self.tail.is_empty(), self.outstanding);
         let mut count = 0u32;
         let layout = cache.layout;
         let table_bytes = layout.table();
