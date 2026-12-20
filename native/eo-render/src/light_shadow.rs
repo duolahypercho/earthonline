@@ -1399,6 +1399,8 @@ mod tests {
     use super::*;
     use wgpu::naga;
 
+    mod grove_depth;
+
     fn validate(label: &str, src: &str) -> naga::Module {
         let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).unwrap_or_else(|e| panic!("{label}: {e:?}"));
