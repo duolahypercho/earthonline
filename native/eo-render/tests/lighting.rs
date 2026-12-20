@@ -247,6 +247,10 @@ fn virtual_shadow_maps_light_receivers_reuse_expire_and_roll_back() {
         assert!(r.virtual_shadow_stats()["depth_samples"].is_null());
         assert!(draw(&r) == baseline, "a cut exposed an old page");
         assert!(r.virtual_shadow_stats()["depth_samples"].is_null());
+        assert!(draw(&r) == warm, "the first post-cut votes did not restore mapped depth");
+        let resumed = r.virtual_shadow_stats();
+        assert_eq!(resumed["active"], true, "{resumed}");
+        assert_eq!(resumed["feedback_age"], 1, "{resumed}");
         r.look.set_options(&ctx.device, off);
         assert!(draw(&r) == baseline, "rollback changed the original HDR view");
         assert_eq!(r.virtual_shadow_stats()["allocated"], false);

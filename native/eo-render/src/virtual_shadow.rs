@@ -78,12 +78,12 @@ impl Receipt {
     }
 }
 
+#[derive(Default)]
 struct State {
     frame: u64,
     current: Option<Frame>,
     previous: Option<Frame>,
     cache: Cache,
-    feedback: bounds::Feedback<Ticket>,
     last: Option<Receipt>,
     cutoff: u64,
     generation: [u64; SLOTS],
@@ -97,16 +97,61 @@ impl State {
     fn invalidate(&mut self) {
         self.cutoff = self.frame;
         self.cache = Cache::default();
+        self.previous = None;
         self.last = None;
         self.stats = serde_json::json!({"active":false});
         self.pending = None;
+        self.generation.fill(0);
         self.confirmed.fill(0);
         self.overflow = 0;
     }
+
+    fn begin_frame(&mut self, current: Option<Frame>) -> u64 {
+        if let Some(frame) = current {
+            if self.previous.is_some_and(|last| frame.cut(last)) {
+                self.invalidate();
+            }
+            self.previous = Some(frame);
+        }
+        self.frame += 1;
+        if current.is_none() {
+            self.invalidate();
+        }
+        self.frame
+    }
+
+    fn receive(&mut self, ticket: Ticket, words: &[u32]) {
+        if ticket.frame <= self.cutoff
+            || self.last.as_ref().is_some_and(|old| ticket.frame <= old.ticket.frame)
+        {
+            return;
+        }
+        self.overflow = words[REQUEST_WORDS + SLOTS] & 0xff;
+        for (slot, (dst, src)) in self.confirmed.iter_mut().zip(ticket.written).enumerate() {
+            if self.overflow & (1 << slot) == 0 {
+                *dst = (*dst).max(src);
+            }
+        }
+        self.last = Some(Receipt {
+            ticket,
+            votes: words[..CELLS].try_into().unwrap(),
+            samples: words[CELLS..REQUEST_WORDS].try_into().unwrap(),
+        });
+    }
+
+    fn hints(&self) -> Option<Receipt> {
+        self.last
+            .filter(|r| self.frame - r.ticket.frame <= bounds::FEEDBACK_SLOTS as u64)
+    }
+}
+
+struct MapsState {
+    pages: State,
+    feedback: bounds::Feedback<Ticket>,
 }
 
 pub(crate) struct Maps {
-    state: Mutex<State>,
+    state: Mutex<MapsState>,
     epoch: AtomicU64,
     tile: u32,
     clear: wgpu::RenderPipeline,
@@ -190,19 +235,9 @@ impl Maps {
             "sun page commands",
             SLOTS as u64 * u64::from(COMMANDS) * crate::DRAW_ARGS_BYTES,
         );
-        let state = State {
-            frame: 0,
-            current: None,
-            previous: None,
-            cache: Cache::default(),
+        let state = MapsState {
+            pages: State::default(),
             feedback: bounds::Feedback::new(d, REQUEST_BYTES + BIN_BYTES),
-            overflow: 0,
-            last: None,
-            cutoff: 0,
-            generation: [0; SLOTS],
-            confirmed: [0; SLOTS],
-            pending: None,
-            stats: serde_json::Value::Null,
         };
         Self {
             state: Mutex::new(state),
@@ -234,8 +269,8 @@ impl Maps {
 
     pub fn cut(&self) {
         let mut state = self.state.lock().unwrap();
-        state.invalidate();
-        state.current = None;
+        state.pages.invalidate();
+        state.pages.current = None;
     }
 
     pub fn update(
@@ -248,7 +283,7 @@ impl Maps {
         sloped: bool,
     ) {
         let [x, y, _] = eo_look::shadow::light_basis(sun);
-        self.state.lock().unwrap().current = Some(Frame {
+        self.state.lock().unwrap().pages.current = Some(Frame {
             vp,
             axes: [x, y].map(|a| a.map(|v| v as f32)),
             eye,
@@ -264,7 +299,7 @@ impl Renderer {
         let Some(maps) = &self.look.virtual_maps else {
             return serde_json::json!({"allocated":false,"active":false});
         };
-        let mut stats = maps.state.lock().unwrap().stats.clone();
+        let mut stats = maps.state.lock().unwrap().pages.stats.clone();
         stats["allocated"] = true.into();
         stats["atlas_bytes"] = (2 * u64::from(self.look.options.shadow_map).pow(2)).into();
         stats["tile_px"] = maps.tile.into();
@@ -294,64 +329,31 @@ impl Renderer {
             return idle(enc);
         };
         let start = std::time::Instant::now();
-        let mut st = maps.state.lock().unwrap();
-        st.frame += 1;
-        let serial = st.frame;
+        let mut state = maps.state.lock().unwrap();
+        let MapsState { pages: st, feedback } = &mut *state;
         let brick = self
             .props
             .get()
             .is_some_and(|p| p.projected_shadow_points());
         // Brick points are already rasterized in C0 coordinates. A cropped
         // matrix cannot transform them. Never replay their commands here.
-        let Some(frame) = st.current.filter(|_| {
+        let frame = st.current.filter(|_| {
             self.look.encoded_shadow_mask() & 1 != 0
                 && !brick
                 && self.planet_scene().is_none()
                 && receivers
-        }) else {
-            st.invalidate();
+        });
+        let serial = st.begin_frame(frame);
+        let Some(frame) = frame else {
             // Also cover encodes with no intervening Look upload.
             self.queue
                 .write_buffer(self.look.look_buffer(), TABLE_OFFSET, &[0; 16]);
             st.stats = serde_json::json!({"active":false,"projected_points":brick});
             return idle(enc);
         };
-        if st.previous.is_some_and(|last| frame.cut(last)) {
-            st.invalidate();
-        }
-        st.previous = Some(frame);
-        let State {
-            feedback,
-            last,
-            confirmed,
-            overflow,
-            cutoff,
-            ..
-        } = &mut *st;
-        feedback.collect(
-            |t| t.frame,
-            |t, words| {
-                if t.frame <= *cutoff || last.as_ref().is_some_and(|old| t.frame <= old.ticket.frame)
-                {
-                    return;
-                }
-                *overflow = words[REQUEST_WORDS + SLOTS] & 0xff;
-                for (slot, (dst, src)) in confirmed.iter_mut().zip(t.written).enumerate() {
-                    if *overflow & (1 << slot) == 0 {
-                        *dst = (*dst).max(src);
-                    }
-                }
-                *last = Some(Receipt {
-                    ticket: t,
-                    votes: words[..CELLS].try_into().unwrap(),
-                    samples: words[CELLS..REQUEST_WORDS].try_into().unwrap(),
-                });
-            },
-        );
-        // Votes are hints only. Stop requesting from a stalled readback.
-        let hints = st
-            .last
-            .filter(|r| serial - r.ticket.frame <= bounds::FEEDBACK_SLOTS as u64);
+        feedback.collect(|t| t.frame, |t, words| st.receive(t, words));
+        // Votes expire when readback stalls.
+        let hints = st.hints();
         let (origin, counts) = hints
             .map(|r| (r.ticket.origin, r.votes))
             .unwrap_or((frame.origin(), [0; CELLS]));
@@ -394,7 +396,7 @@ impl Renderer {
             "receivers":plan.receivers,"covered":plan.covered,"feedback_age":hints.map(|r|serial-r.ticket.frame),
             "depth_samples":hints.as_ref().map(Receipt::depth_samples),
             "last_overflow_pages":st.overflow.count_ones(),"prepare_us":start.elapsed().as_micros() as u64});
-        drop(st);
+        drop(state);
         enc.clear_buffer(&maps.bins, 0, None);
         if plan.pages.is_empty() {
             return idle(enc);
@@ -514,7 +516,8 @@ impl Renderer {
         let Some(maps) = &self.look.virtual_maps else {
             return idle(enc);
         };
-        let mut st = maps.state.lock().unwrap();
+        let mut state = maps.state.lock().unwrap();
+        let MapsState { pages: st, feedback } = &mut *state;
         let Some(t) = st.pending.take() else {
             return idle(enc);
         };
@@ -564,8 +567,8 @@ impl Renderer {
             pass.set_bind_group(0, &bg, &[]);
             pass.dispatch_workgroups(size.0.div_ceil(64), size.1.div_ceil(64), 1);
         }
-        st.feedback.stamp(&self.queue, t.frame);
-        st.feedback.record(
+        feedback.stamp(&self.queue, t.frame);
+        feedback.record(
             enc,
             t.frame,
             &[
@@ -581,6 +584,139 @@ impl Renderer {
 mod tests {
     use super::*;
     use wgpu::naga;
+
+    fn view() -> Frame {
+        Frame {
+            vp: [
+                [1., 0., 0., 0.],
+                [0., 1., 0., 0.],
+                [0., 0., 0.25, 0.],
+                [0., 0., 0.5, 1.],
+            ],
+            axes: [[1., 0., 0.], [0., 1., 0.]],
+            eye: [0.; 3],
+            forward: [0., 0., -1.],
+            copy_step: 0.,
+            sloped: false,
+        }
+    }
+
+    fn ticket(frame: u64, view: Frame) -> Ticket {
+        Ticket {
+            frame,
+            origin: view.origin(),
+            written: [0; SLOTS],
+        }
+    }
+
+    fn votes(count: u32, overflow: u32) -> [u32; REQUEST_WORDS + BIN_BYTES as usize / 4] {
+        let mut words = [0; REQUEST_WORDS + BIN_BYTES as usize / 4];
+        words[36] = count;
+        words[REQUEST_WORDS + SLOTS] = overflow;
+        words
+    }
+
+    #[test]
+    fn vsm_feedback_camera_cut_accepts_the_first_new_vote() {
+        let mut state = State::default();
+        let old_view = view();
+        let new_view = Frame { forward: [1., 0., 0.], ..old_view };
+        let mut old = ticket(state.begin_frame(Some(old_view)), old_view);
+        old.written[0] = old.frame;
+        state.generation[0] = old.frame;
+        state.begin_frame(Some(old_view));
+        state.receive(old, &votes(22, 0));
+        assert_eq!(state.confirmed[0], old.frame);
+        assert_eq!(state.hints().unwrap().votes[36], 22);
+        state.pending = Some(old);
+
+        let fresh = ticket(state.begin_frame(Some(new_view)), new_view);
+        assert_eq!(fresh.origin, old.origin);
+        assert!(state.pending.is_none());
+        assert_eq!(state.confirmed, [0; SLOTS]);
+        assert_eq!(state.generation, [0; SLOTS]);
+        assert!(state.hints().is_none());
+        state.begin_frame(Some(new_view));
+        state.receive(old, &votes(99, 1));
+        assert!(state.hints().is_none());
+        assert_eq!(state.overflow, 0);
+
+        state.receive(fresh, &votes(7, 0));
+        let receipt = state.hints().unwrap();
+        assert_eq!(receipt.ticket.frame, fresh.frame);
+        assert_eq!(receipt.votes[36], 7);
+        let plan = state.cache.plan(new_view, 0, 512, receipt.ticket.origin, &receipt.votes);
+        assert_eq!((plan.receivers, plan.covered, plan.pages.len()), (7, 7, 1));
+        assert!(plan.pages[0].redraw);
+        state.receive(old, &votes(99, 1));
+        assert_eq!(state.hints().unwrap().votes[36], 7);
+        assert_eq!(state.confirmed, [0; SLOTS]);
+        assert_eq!(state.overflow, 0);
+    }
+
+    #[test]
+    fn vsm_feedback_invalidation_retires_same_pose_votes_and_static_depth() {
+        for inactive in [false, true] {
+            let mut state = State::default();
+            let pose = view();
+            let mut old = ticket(state.begin_frame(Some(pose)), pose);
+            let mut counts = [0; CELLS];
+            counts[36] = 9;
+            let plan = state.cache.plan(pose, 0, 512, pose.origin(), &counts);
+            assert!(plan.pages[0].redraw);
+            let slot = plan.pages[0].slot;
+            old.written[slot] = old.frame;
+            state.generation[slot] = old.frame;
+            state.begin_frame(Some(pose));
+            state.receive(old, &votes(9, 0));
+            assert_eq!(state.confirmed[slot], old.frame);
+            assert!(!state.cache.plan(pose, 0, 512, pose.origin(), &counts).pages[0].redraw);
+
+            if inactive {
+                state.begin_frame(None);
+            } else {
+                state.invalidate();
+            }
+            assert!(state.previous.is_none());
+            let cutoff = state.frame;
+            let fresh = ticket(state.begin_frame(Some(pose)), pose);
+            assert_eq!(fresh.frame, cutoff + 1);
+            assert_eq!(state.cutoff, cutoff);
+            state.begin_frame(Some(pose));
+            state.receive(old, &votes(99, 0));
+            assert!(state.hints().is_none());
+            assert_eq!(state.confirmed, [0; SLOTS]);
+            state.receive(fresh, &votes(9, 0));
+            let receipt = state.hints().unwrap();
+            let plan = state.cache.plan(pose, 0, 512, receipt.ticket.origin, &receipt.votes);
+            assert!(plan.pages[0].redraw);
+            assert_eq!(state.frame - receipt.ticket.frame, 1);
+
+            // Honor the readback deadline even when no later ticket arrives.
+            for _ in 1..bounds::FEEDBACK_SLOTS {
+                state.begin_frame(Some(pose));
+            }
+            assert!(state.hints().is_some());
+            state.begin_frame(Some(pose));
+            assert!(state.hints().is_none());
+        }
+    }
+
+    #[test]
+    fn vsm_feedback_reentry_after_explicit_cut_uses_the_next_serial() {
+        let mut state = State::default();
+        let pose = view();
+        state.begin_frame(Some(pose));
+        state.invalidate();
+        let cutoff = state.frame;
+        let moved = Frame { eye: [100., 0., 0.], ..pose };
+        let fresh = ticket(state.begin_frame(Some(moved)), moved);
+        assert_eq!(state.cutoff, cutoff);
+        assert_eq!(fresh.frame, cutoff + 1);
+        state.begin_frame(Some(moved));
+        state.receive(fresh, &votes(9, 0));
+        assert_eq!(state.hints().unwrap().ticket.frame, fresh.frame);
+    }
 
     #[test]
     fn receiver_depth_and_scissored_clear_validate() {
