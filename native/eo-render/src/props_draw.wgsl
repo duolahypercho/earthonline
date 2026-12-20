@@ -5159,6 +5159,9 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         let channel = i32(round(look.ao_params.z));
         let back = pr_grove_light(channel, grove_sun, grove_sky, grove_lamps, lk_fog_out);
         c = vec4f(c.rgb + back, c.a);
+        // Preserve the linear light components and AO debug values. The
+        // display transform belongs only to the regular beauty pass.
+        if (channel != 0) { return c; }
     }
 // sf:end
 // sf:FOLIAGE-
