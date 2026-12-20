@@ -1716,6 +1716,7 @@ pub struct AgentsGpu {
     hist: wgpu::Buffer,
     cmds: wgpu::Buffer,
     stats: wgpu::Buffer,
+    player_probe: Option<crate::rt_match::player::Probe>,
     cull_bg: wgpu::BindGroup,
     cull: [wgpu::ComputePipeline; 5],
     /// the camera view's cull after the pyramid (assign, offsets, scatter)
@@ -2236,6 +2237,7 @@ fn build_skin_sources(lib: &Library) -> Option<crate::rt_match::SkinSources> {
     use crate::rt_match::{SkinKey, SkinSources};
     use std::collections::{HashMap, HashSet};
     let mut src = SkinSources {
+        player: crate::rt_match::player::Source::new(lib),
         radius: lib.models.iter().map(|m| m.radius).collect(),
         creature: lib.models.iter().map(|m| m.class == eo_agents::CLASS_CREATURE).collect(),
         ..Default::default()
@@ -2652,8 +2654,10 @@ impl AgentsGpu {
         let params = empty("agent-params", std::mem::size_of::<AgParams>() as u64, U::UNIFORM | U::COPY_DST);
         let params_c = empty("agent-params-camera", std::mem::size_of::<AgParams>() as u64, U::UNIFORM | U::COPY_DST);
         let frame = empty("agent-frame", std::mem::size_of::<AgFrame>() as u64, U::UNIFORM | U::COPY_DST);
-        let records = empty("agent-records", n * VIEWS * 4, U::STORAGE);
-        let visible = empty("agent-visible", n * VIEWS * 4, U::STORAGE);
+        let probe = rt_skin_src.as_ref().is_some_and(|s| s.player.is_some()) && crate::rt_match::player::witness();
+        let records = empty("agent-records", n * VIEWS * 4, if probe { U::STORAGE | U::COPY_SRC } else { U::STORAGE });
+        let visible = empty("agent-visible", n * VIEWS * 4, if probe { U::STORAGE | U::COPY_SRC } else { U::STORAGE });
+        let player_probe = probe.then(|| crate::rt_match::player::Probe::new(d, &records, &visible));
         let counts = empty("agent-counts", m * VIEWS * 2 * 4, U::STORAGE | U::COPY_DST);
         let hist = empty("agent-hist", (3 * BINS + 12) * 4, U::STORAGE | U::COPY_DST);
         let cmds = empty("agent-draws", m * LISTS * DRAW_ARGS_BYTES, U::STORAGE | U::INDIRECT | U::COPY_SRC);
@@ -3532,12 +3536,14 @@ impl AgentsGpu {
             + tex_bytes
             + draw_parts.table.page_bytes()
             + hero_bytes
+            + player_probe.as_ref().map_or(0, |p| p.bytes())
             + dents.as_ref().map_or(0, |g| g.bytes().0 + g.bytes().1);
         // (lighting) what the lamp and headlight shadow maps draw the agents with.
         let casters = crate::light_shadow::Casters { vertices: vbuf.clone(), indices: ibuf.clone(), instances: agents.clone(), models: models.clone(), meshes: meshes.clone(), data_bgl: data_bgl.clone(), data_bg: data_bg.clone() };
         Ok(Self {
             enabled: AtomicBool::new(true),
             active: AtomicBool::new(false),
+            player_probe,
             sampled_car_slots: std::sync::OnceLock::new(),
             count: AtomicU32::new(0),
             mesh_count,
@@ -3737,6 +3743,30 @@ impl AgentsGpu {
         out.extend_from_slice(&self.rt_skin_cands.lock().unwrap());
     }
 
+    pub(crate) fn begin_player_trace(&self) {
+        if let Some(probe) = &self.player_probe { probe.begin_frame(); }
+    }
+
+    pub(crate) fn rt_player(&self) -> Option<crate::rt_match::SkinCand> {
+        self.rt_skin_cands.lock().unwrap().iter().find(|c| c.player_center.is_some()).copied()
+    }
+
+    pub(crate) fn sample_player_trace(&self, enc: &mut wgpu::CommandEncoder, scene: &crate::rt_scene::RtScene) {
+        let Some(probe) = &self.player_probe else { return };
+        if !self.active.load(Ordering::Relaxed) { return }
+        let Some(inputs) = self.rt_skin_inputs() else { return };
+        let Some(source) = inputs.sources.player else { return };
+        let Some(body) = self.rt_player() else { return };
+        if let Some((frame, trace)) = scene.player_trace(&inputs, body.agent) {
+            probe.encode(enc, &self.cmds, source, body, frame, trace);
+        }
+    }
+
+    /// Most recent completed GPU sample. The scene frame identifies its age.
+    pub fn player_trace_sample(&self) -> Option<serde_json::Value> {
+        self.player_probe.as_ref().map(|p| p.report())
+    }
+
     /// Why the agent draw pipeline was reduced, if it was.
     pub fn compact_pipeline_reason(&self) -> Option<&'static str> {
         self.compact_pipeline
@@ -3837,6 +3867,7 @@ impl AgentsGpu {
 
     /// Agents on or off (off: no pass runs, nothing is drawn).
     pub fn set_enabled(&self, on: bool) {
+        if on != self.enabled() { self.begin_player_trace(); }
         self.enabled.store(on, Ordering::Relaxed);
     }
 
@@ -3876,6 +3907,7 @@ impl AgentsGpu {
         if !bytes.is_empty() && bytes.len() as u64 == self.hero_palette_bytes {
             debug_assert!(offset + bytes.len() as u64 <= self.bones.size());
             queue.write_buffer(&self.bones, offset, bytes);
+            if let Some(probe) = &self.player_probe { probe.pose_changed(); }
             if let Some(prev_buf) = &self.vel_prev_live_bones_buf {
                 let n = rows.len().min(self.hero_player_joints as usize * 3);
                 if n > 0 {
@@ -4022,8 +4054,12 @@ impl AgentsGpu {
             for (agent_i, a) in agents[..n].iter().enumerate() {
                 if a.scale > 0.0 && (src.keys.contains_key(&(a.model, 0)) || src.keys.contains_key(&(a.model, 1))) {
                     let tint = rt_person_tint(a.color, a.model, self.portrait.as_ref().map(|p| p.model));
-                    cands.push(crate::rt_match::SkinCand { agent: agent_i as u32, model: a.model, pos: a.pos, scale: a.scale, tint });
+                    let player_center = src.player.and_then(|p| p.camera_center(a));
+                    cands.push(crate::rt_match::SkinCand { player_center, agent: agent_i as u32, model: a.model, pos: a.pos, scale: a.scale, tint });
                 }
+            }
+            if let Some(probe) = &self.player_probe {
+                probe.upload(cands.iter().find(|c| c.player_center.is_some()).copied());
             }
         }
         n

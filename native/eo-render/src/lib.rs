@@ -4737,6 +4737,7 @@ impl Renderer {
         previews: &[reload::Output],
         origin: Option<cluster_draw::PresentedFrame>,
     ) {
+        if let Some(agents) = self.agents.get() { agents.begin_player_trace(); }
         if let Some(split) = &self.vt_split {
             split.begin_frame();
         }
@@ -5751,6 +5752,9 @@ impl Renderer {
                 }
             }
             city_pass(enc, true, true, CityPart::Rest, lts.map(|(q, b)| (q, b + lighting::Q_CITY_REST)), None, None);
+            if city_view && skin_timed && rest_skip == 0 && rest_meas == 0 && let Some(agents) = self.agents.get() {
+                agents.sample_player_trace(enc, scene);
+            }
             if post_rest_probe {
                 city_probe::finish_shot_depth(self, enc, active_depth, rest_skip == 0 && rest_meas == 0);
             }

@@ -1,5 +1,7 @@
 //! Optional Metal check with a real source pack. Compare the bytes sent
 //! to the triangle builder against the same frame's raster skin.
+mod player;
+
 use crate::{
     GpuContext, Renderer, Targets,
     camera::Camera,

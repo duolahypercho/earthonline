@@ -42,7 +42,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// The switch and its kill switch (eo-app's parsers accept both; the last one given wins).
 pub const SWITCH: &str = "--rt-scene-match";
 pub const NO_SWITCH: &str = "--no-rt-scene-match";
-pub const SWITCHES: [&str; 2] = [SWITCH, NO_SWITCH];
+pub const SWITCHES: [&str; 4] = [SWITCH, NO_SWITCH, player::ON, player::OFF];
+
+pub(crate) mod player;
 
 /// Which parts run with the switch on (a bit mask; unset: all).
 pub const PARTS_ENV: &str = "EO_RT_MATCH_PARTS";
@@ -70,6 +72,7 @@ pub fn set_enabled(on: bool) {
 
 /// Sets the flag from a command line: the last of `--rt-scene-match` / `--no-rt-scene-match`, else off.
 pub fn set_from_args<S: AsRef<str>>(args: &[S]) {
+    player::REQUESTED.store(player::requested(args), Ordering::Relaxed);
     FIG_REQUESTED.store(fig_requested(args), Ordering::Relaxed);
     set_enabled(last_given(args).unwrap_or(false));
 }
@@ -184,6 +187,7 @@ pub struct SkinKey {
 /// each level of detail that has a mesh, with per-vertex baked colours (the traced people's bake).
 #[derive(Clone, Debug, Default)]
 pub struct SkinSources {
+    pub(crate) player: Option<player::Source>,
     pub(crate) portrait: Option<PortraitMap>,
     /// `(model, lod)` -> the level's range.
     pub keys: HashMap<(u32, u32), SkinKey>,
@@ -227,6 +231,8 @@ impl SkinSources {
 /// One agent this frame that the slots could pose (agents.rs `upload`, only with the part on).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SkinCand {
+    /// Camera tier origin for a generated player on its dedicated live palette.
+    pub player_center: Option<[f32; 3]>,
     /// Its index in this frame's agent buffer (the entry `ag_pose` takes).
     pub agent: u32,
     pub model: u32,
@@ -480,6 +486,7 @@ pub struct SkinInputs<'a> {
 /// The skin pass and its slots (made once, when the agents attach to the traced scene).
 pub struct RtSkinGpu {
     pub layout: SkinLayout,
+    pub(crate) player_pair: Option<player::Pair>,
     agent_buffer: wgpu::Buffer,
     hero_vertices: Option<wgpu::Buffer>,
     pipeline: wgpu::ComputePipeline,
@@ -492,7 +499,7 @@ pub struct RtSkinGpu {
     pub color_bytes: u64,
 }
 
-/// The largest level a slot takes (vertices): LOD0 of the library's avatars is a few thousand.
+/// Upper bound for one ordinary slot. A paired player can borrow two adjacent spans.
 pub const SKIN_MAX_VERTS: u32 = 65_536;
 
 impl RtSkinGpu {
@@ -556,16 +563,17 @@ impl RtSkinGpu {
             layout: &bgl2,
             entries: &[bge(0, inp.params), bge(1, inp.agents), bge(2, inp.models), bge(3, inp.meshes), bge(4, inp.bones)],
         });
+        let player_pair = player::Pair::plan(inp.sources, &layout);
         let blas = (0..layout.slots())
             .map(|s| {
-                let (v, i) = layout.capacity(s);
+                let (v, i) = player::blas_capacity(&layout, player_pair, s);
                 device.create_blas(
                     &wgpu::CreateBlasDescriptor { label: Some("rt-skin-blas"), flags: wgpu::AccelerationStructureFlags::PREFER_FAST_BUILD, update_mode: wgpu::AccelerationStructureUpdateMode::Build },
                     wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: vec![size_descriptor(v, i)] },
                 )
             })
             .collect();
-        Some(RtSkinGpu { layout, agent_buffer: inp.agents.clone(), hero_vertices: hero_vertices.cloned(), pipeline, bg0, bg2, jobs, blas, color_bytes: color_buf.size() })
+        Some(RtSkinGpu { layout, player_pair, agent_buffer: inp.agents.clone(), hero_vertices: hero_vertices.cloned(), pipeline, bg0, bg2, jobs, blas, color_bytes: color_buf.size() })
     }
 
     /// A lab library swap does not rebind the traced scene. Never combine a
@@ -602,7 +610,7 @@ impl RtSkinGpu {
 
     /// The slots' triangle capacity (what their BLASes were created for).
     pub fn capacity_triangles(&self) -> u64 {
-        (0..self.layout.slots()).map(|s| self.layout.capacity(s).1 as u64 / 3).sum()
+        (0..self.layout.slots()).map(|s| player::blas_capacity(&self.layout, self.player_pair, s).1 as u64 / 3).sum()
     }
 }
 
@@ -712,7 +720,7 @@ mod tests {
         keys.insert((0, 2), k(900, 1000));
         keys.insert((1, 0), k(2500, 3000)); // a dog
         keys.insert((2, 1), k(200_000, 300_000)); // too large for a slot
-        SkinSources { portrait: None, keys, colors: vec![], radius: vec![0.9, 0.4, 0.9], creature: vec![false, true, false] }
+        SkinSources { player: None, portrait: None, keys, colors: vec![], radius: vec![0.9, 0.4, 0.9], creature: vec![false, true, false] }
     }
 
     #[test]
@@ -734,7 +742,7 @@ mod tests {
         let l = SkinLayout { hero_slots: 1, near_slots: 2, hero_v: 9000, hero_i: 36000, near_v: 3000, near_i: 12000 };
         let ped = [6.0, 34.0, 145.0, 240.0];
         let cre = [1.5, 6.0, 20.0, 60.0];
-        let c = |agent, model, x: f32| SkinCand { agent, model, pos: [x, 0.0, 0.0], scale: 1.0, tint: [1.0; 3] };
+        let c = |agent, model, x: f32| SkinCand { player_center: None, agent, model, pos: [x, 0.0, 0.0], scale: 1.0, tint: [1.0; 3] };
         let cands = [c(5, 0, 20.0), c(1, 0, 2.0), c(2, 0, 3.0), c(3, 1, 4.0), c(4, 0, 50.0), c(6, 2, 1.0)];
         let picks = select(Vec3::ZERO, &cands, &src, &l, ped, cre);
         let got: Vec<(u32, u32, u32)> = picks.iter().map(|p| (p.agent, p.slot, p.lod)).collect();
@@ -773,7 +781,7 @@ mod tests {
         src.map_fitted_actor(0, 140, 88, &[3, 5, 14, 72, 14]);
         let map = src.portrait.unwrap();
         let layout = SkinLayout::plan(&src, SKIN_REGION_WORDS, SKIN_MAX_VERTS);
-        let walker = SkinCand { agent: 32, model: 0, pos: [1., 2., -3.], scale: 1., tint: [1.; 3] };
+        let walker = SkinCand { player_center: None, agent: 32, model: 0, pos: [1., 2., -3.], scale: 1., tint: [1.; 3] };
         let pick = select(Vec3::ZERO, &[walker], &src, &layout, [6., 34., 145., 240.], [0.; 4])[0];
         let inst = eo_agents::HeroInstanceData {
             mesh_slice: [140, 88, 1000, walker.agent], pos_scale: [1., 2., -3., 1.], ..Default::default()

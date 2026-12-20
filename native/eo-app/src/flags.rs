@@ -86,6 +86,8 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
         "fallback_reason": agents.compact_pipeline_reason(),
         "rail_reflection_shader": agents.rail_reflection_shader(),
         "car_receiver_ready": agents.car_receiver_ready(),
+        "player_trace_sample": (renderer.planet_scene().is_none() && agents.enabled() && renderer.trace_camera_supported())
+            .then(|| agents.player_trace_sample()).flatten(),
         "metahuman_actor": portrait_status(renderer, agents)
     }));
     let lumen = lumen::state(renderer);
@@ -141,6 +143,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--grove-transmission".into(), "--no-grove-transmission".into()));
     registered.insert(("--nanite-city".into(), "--no-nanite-city".into()));
     registered.insert(("--nanite-groves".into(), "--no-nanite-groves".into()));
+    registered.insert(("--rt-player-lod".into(), "--no-rt-player-lod".into()));
     registered.insert(("--metahuman-fit".into(), "--no-metahuman-fit".into()));
     registered.insert(("--npc-carry-grip".into(), "--no-npc-carry-grip".into()));
     registered.insert(("--metahuman-trace-pose".into(), "--no-metahuman-trace-pose".into()));

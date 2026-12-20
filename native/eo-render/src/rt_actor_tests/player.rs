@@ -1,0 +1,153 @@
+//! Exercise real camera scatter and both slot spans with a tiny scene.
+//! Nonzero mesh base, first index, agent index, palette and local shift.
+use super::*;
+use eo_agents::{AGENT_PLAYER, AgentMaterial, AgentVertex, CLASS_PERSON, GpuMesh, GpuModel, M_ATLAS};
+
+fn library() -> Library {
+    let mut lib = Library::default();
+    lib.generator = Some(eo_agents::wardrobe::Generator::new(42));
+    lib.meta.clip_frames = [1; 4];
+    lib.meta.atlas_res = 4;
+    let mut atlas = eo_agents::people::Atlas { res: 4, ..Default::default() };
+    for map in &mut atlas.maps { *map = [180, 180, 180, 255].repeat(16); }
+    lib.atlases.push(atlas);
+    lib.materials.push(AgentMaterial { base: [1.; 4], layer: 0, flags: M_ATLAS, ..Default::default() });
+    lib.vertices.resize(5, AgentVertex::default());
+    lib.indices.extend([0, 1, 2]);
+    for i in 0..65_538u32 {
+        let tile = i / 3;
+        let x = (tile % 150) as f32 * 0.004 - 0.3;
+        let y = (tile / 150) as f32 * 0.004 + 0.75;
+        let pos = match i % 3 {
+            0 => [x, y, 0.],
+            1 => [x + 0.003, y, 0.],
+            _ => [x, y + 0.003, 0.],
+        };
+        lib.vertices.push(AgentVertex {
+            pos, normal: [0, 0, 127, 0], joints: [(tile % 2) as u8, 0, 0, 0],
+            weights: [255, 0, 0, 0], ..Default::default()
+        });
+        lib.indices.push(i + 2);
+    }
+    // Distinct LOD1 starts at the final triangle. Model 0 sets the
+    // normal hero capacity and is never shown. Model 1 needs both spans.
+    for (first_index, index_count) in [(3, 65_535), (3, 65_538), (65_538, 3)] {
+        lib.meshes.push(GpuMesh { first_index, index_count, base_vertex: 3, pad: [1, 2, 1], ..Default::default() });
+    }
+    for lod0 in [0, 1] {
+        lib.models.push(GpuModel {
+            meshes: [lod0, 2, 2, 2], center: [0., 1., 0.], radius: 1.,
+            skeleton: 1, joints: 2, class: CLASS_PERSON, ..Default::default()
+        });
+    }
+    lib.meta.people_models = vec![0];
+    lib.meta.player_model = 0;
+    lib.meta.model_names = vec!["body".into(), "live".into()];
+    lib.player_live_rig = Some(eo_agents::player_rig::PlayerLiveRig {
+        model: 1, palette: 1, joints: 2, bind: vec![[0.; 3]; 2],
+    });
+    lib.bones = [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]].repeat(3);
+    lib
+}
+
+#[test]
+fn rt_player_lod_gpu_two_poses_and_fallback() {
+    let Some(ctx) = crate::rt_scene::test_context() else { return };
+    let opts = LookOptions { rt_shadows: true, ao: false, ..Default::default() };
+    with_shader_features(ShaderFeatures::of(&opts, false, false, false), || {
+        with_hero_features(HeroPeopleFeatures::NONE, || {
+            rt_match::with_enabled(true, || crate::rt_scene::with_test_ray_queries(|| {
+                rt_match::player::with_player(|| draw_player(&ctx, opts));
+            }))
+        })
+    });
+}
+
+fn draw_player(ctx: &GpuContext, opts: LookOptions) {
+    let lib = library();
+    let verts = [[-12., 0., -12.], [-12., 0., 12.], [12., 0., 12.], [12., 0., -12.]]
+        .map(|pos| Vertex { pos, normal: 0x00007f00, color: 0xff808080 });
+    let obj = GpuObject::new(ObjectKind::Terrain, [-12., -0.01, -12.], [12., 0., 12.], 0, 6, 0);
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let mut r = Renderer::from_parts(ctx, &verts, &[0, 1, 2, 2, 3, 0], &[obj], format, 1).unwrap();
+    r.attach_agents(ctx, &lib).unwrap();
+    r.look.set_options(&ctx.device, LookOptions { sky: r.look.options.sky, ..opts });
+    let scene = r.rt_scene().unwrap();
+    let gpu = r.agents.get().unwrap();
+    let targets = Targets::new(&ctx.device, 160, 90, format, 1);
+    let color = ctx.device.create_texture(&wgpu::TextureDescriptor {
+        label: None, size: wgpu::Extent3d { width: 160, height: 90, depth_or_array_layers: 1 },
+        mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+        format, usage: wgpu::TextureUsages::RENDER_ATTACHMENT, view_formats: &[],
+    });
+    let view = color.create_view(&Default::default());
+    let player = GpuAgent { model: 1, flags: AGENT_PLAYER, scale: 1., rot: [0., 0., 0., 1.],
+        color: u32::MAX, ..Default::default() };
+    let hidden = GpuAgent { model: 0, flags: 0, pos: [500., 0., 0.], ..player };
+    gpu.upload(&ctx.queue, &[hidden, player]);
+    let draw = |shift: f32, distance, lod: u32| {
+        let mut rows = lib.bones[3..].to_vec();
+        rows[3][3] = shift;
+        assert_eq!(gpu.upload_hero_player(&ctx.queue, &rows), 96);
+        assert!(gpu.player_trace_sample().unwrap()["camera"].is_null());
+        let cam = Camera::new(Vec3::new(0., 1., distance), 0., 0., 16. / 9.);
+        r.update(&ctx.queue, &cam);
+        let mut enc = ctx.device.create_command_encoder(&Default::default());
+        r.encode(&mut enc, &view, None, &targets.depth, None);
+        let p = scene.selected_skin(1).unwrap();
+        assert_eq!((p.agent, p.lod), (1, lod));
+        let (rt, v, i) = scene.player_ranges(p.slot);
+        let mesh = lib.meshes[lib.models[1].meshes[lod as usize] as usize];
+        let count = u64::from(mesh.index_count);
+        assert_eq!(p.key.vcount, mesh.index_count);
+        let staging = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size: count * 24, mapped_at_creation: false,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        });
+        enc.copy_buffer_to_buffer(rt, v, &staging, 0, count * 20);
+        enc.copy_buffer_to_buffer(rt, i, &staging, count * 20, count * 4);
+        ctx.queue.submit([enc.finish()]);
+        let bytes = read_mapped(ctx, &staging).unwrap();
+        let report = gpu.player_trace_sample().unwrap();
+        assert_eq!(report["state"], "current", "{report}");
+        assert_eq!(report["source_age_frames"], 0);
+        assert_eq!(report["camera"]["scatter_entry"], 1 | (lod << 28), "{report}");
+        assert_eq!(report["same_indexed_mesh"], true, "{report}");
+        let (positions, indices) = bytes.split_at(count as usize * 20);
+        let mut moving = None;
+        for (j, word) in indices.chunks_exact(4).enumerate() {
+            let local = u32::from_le_bytes(word.try_into().unwrap());
+            let raw = lib.indices[mesh.first_index as usize + j];
+            let abs = mesh.base_vertex as u32 + raw;
+            assert_eq!(local + p.key.src_first, abs);
+            let v = lib.vertices[abs as usize];
+            let at = local as usize * 20;
+            let got = Vec3::from_array(bytemuck::pod_read_unaligned(&positions[at..at + 12]));
+            let mut expected = Vec3::from(v.pos);
+            if v.joints[0] == 1 { expected.x += shift; moving = Some(got.x); }
+            assert!(got.distance(expected) < 1e-5, "vertex {j}, {got} vs {expected}");
+        }
+        moving.unwrap()
+    };
+    let start = draw(0., 2., 0);
+    let moved = draw(0.25, 2., 0);
+    assert!((moved - start - 0.25).abs() < 1e-5);
+    draw(0.1, gpu.tiers().ped_radius[0] + 1., 1);
+    let previous = gpu.player_trace_sample().unwrap();
+    assert_eq!(gpu.upload_hero_player(&ctx.queue, &[]), 0);
+    assert_eq!(gpu.player_trace_sample().unwrap(), previous);
+    gpu.retire_simulation(&ctx.queue);
+    let cam = Camera::new(Vec3::new(0., 1., 2.), 0., 0., 16. / 9.);
+    r.update(&ctx.queue, &cam);
+    let mut enc = ctx.device.create_command_encoder(&Default::default());
+    r.encode(&mut enc, &view, None, &targets.depth, None);
+    let submission = ctx.queue.submit([enc.finish()]);
+    ctx.device.poll(wgpu::PollType::Wait {
+        submission_index: Some(submission),
+        timeout: None,
+    }).unwrap();
+    assert!(scene.selected_skin(1).is_none());
+    let report = gpu.player_trace_sample().unwrap();
+    assert_eq!(report["state"], "absent");
+    assert!(report["camera"].is_null());
+}

@@ -414,7 +414,8 @@ impl Gpu {
             })).collect();
             let posed = st.posed.as_ref().map_or(0, super::posed::State::next_build_triangles);
             let settled_skin: u64 = st.skin_active.iter().map(|p| u64::from(p.key.index_count / 3)).sum();
-            (ready, posed, st.stats.wind.triangles, Pressure(st.grove_pressure.0), settled_skin)
+            // The optional player upgrade only consumes surplus after grove admission.
+            (ready, posed, st.stats.wind.triangles, Pressure(st.grove_pressure.0), settled_skin.saturating_sub(st.player_extra))
         };
         // No actor snapshot on an ordinary street outside the grove region.
         let skin = if ready.iter().any(|&r| r) {

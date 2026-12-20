@@ -1329,6 +1329,8 @@ struct SceneState {
     dyn_geo_cap: usize,
     /// (`--rt-scene-match`) this frame's posed bodies (`skin_people`; empty without it).
     skin_active: Vec<crate::rt_match::SkinPick>,
+    player_pending: Option<crate::rt_match::player::Pending>,
+    player_extra: u64,
     /// A change of ownership between skinned and quantized bodies must
     /// reach the TLAS before the next ray, even if the last slot emptied.
     skin_changed: bool,
@@ -2195,6 +2197,8 @@ impl RtScene {
                 leaf: leaf_on.then(|| LeafState { mask_next: LEAF_MASK_HEADER_W as u32, ..Default::default() }),
                 dyn_geo_cap: if skin_on { crate::rt_match::SKIN_GEO_FIRST } else { DYN_GEO_CAP },
                 skin_active: vec![],
+                player_pending: None,
+                player_extra: 0,
                 skin_changed: false,
                 posed: None,
                 props: vec![],
@@ -2709,6 +2713,12 @@ impl RtScene {
         self.state.lock().unwrap().skin_active.iter().find(|p| p.model == model).copied()
     }
 
+    #[cfg(test)]
+    pub(crate) fn player_ranges(&self, slot: u32) -> (&wgpu::Buffer, u64, u64) {
+        let (v, i) = self.skin.get().unwrap().layout.words(slot as usize);
+        (&self.dyn_buf, 4 * v as u64, 4 * i as u64)
+    }
+
     /// RT byte offset, vertex count and source base for comparing against the live skin.
     #[cfg(test)]
     pub(crate) fn live_skin_readback(&self, model: u32) -> Option<(&wgpu::Buffer, u64, u32, u32)> {
@@ -2989,7 +2999,12 @@ impl RtScene {
         if !picks.is_empty() && crate::pbr_pipeline::metahuman_trace_pose() {
             skin.gather_portrait(agents, &mut picks);
         }
-        skin.dispatch(&self.queue, enc, &picks, lts);
+        let pending = skin.player_pair.and_then(|pair| {
+            pair.offer(&picks, agents.rt_player()?, eye, agents.tiers().ped_radius[0], lts)
+        });
+        if pending.is_none() {
+            skin.dispatch(&self.queue, enc, &picks, lts);
+        }
         let skip: Vec<u32> = picks.iter().map(|p| p.agent).collect();
         {
             let mut st = self.state.lock().unwrap();
@@ -3002,6 +3017,8 @@ impl RtScene {
                 st.people_synced_once = false;
                 st.people.clear();
             }
+            st.player_pending = pending;
+            st.player_extra = 0;
             st.skin_active = picks;
         }
         if agents.enabled() {
@@ -3323,6 +3340,16 @@ impl RtScene {
         self.update_with_props(enc, eye, None);
     }
 
+    pub(crate) fn player_trace(&self, inputs: &crate::rt_match::SkinInputs<'_>, agent: u32)
+        -> Option<(u64, Option<crate::rt_match::SkinPick>)> {
+        self.skin.get().filter(|s| s.owns(inputs))?;
+        let st = self.state.lock().unwrap();
+        if !st.tlas_live || st.frame_seq != st.last_tlas_frame || st.player_pending.is_some() {
+            return None;
+        }
+        Some((st.frame_seq, st.skin_active.iter().find(|p| p.agent == agent).copied()))
+    }
+
     fn skin_selection(&self, agents: &crate::agents::AgentsGpu, eye: Vec3) -> Vec<crate::rt_match::SkinPick> {
         let Some(skin) = self.skin.get() else { return Vec::new() };
         if !agents.enabled() || eye.y > RT_OVERVIEW_SKIP_ALT_M {
@@ -3446,9 +3473,10 @@ impl RtScene {
         // Deferred pairs participate in demand feedback, but own no
         // triangles and cannot reserve ahead of a cold ordinary build.
         let track_pressure = grove_n != 0 || groves.deferred;
-        let skin_charge = if track_pressure {
-            st.skin_active.iter().map(|p| u64::from(p.key.index_count / 3)).sum()
-        } else { 0 };
+        let skin_cost: u64 = st.skin_active.iter().map(|p| u64::from(p.key.index_count / 3)).sum();
+        // Keep the existing cold-build policy. Only an optional upgrade
+        // must wait for *all* mandatory skin and every other build.
+        let skin_charge = if track_pressure { skin_cost } else { 0 };
         let posed_reserve = if grove_n != 0 {
             st.posed.as_ref().filter(|p| p.pending() > 0)
                 .map_or(0, posed::State::next_build_triangles)
@@ -3604,8 +3632,7 @@ impl RtScene {
         // builds, never refits), which also rebuilds the TLAS below (a BLAS never newer than it).
         let skin = self.skin.get().filter(|_| !st.skin_active.is_empty());
         let skin_n = if skin.is_some() { st.skin_active.len() } else { 0 };
-        let skin_sizes: Vec<wgpu::BlasTriangleGeometrySizeDescriptor> =
-            if skin.is_some() { st.skin_active.iter().map(|p| crate::rt_match::size_descriptor(p.key.vcount, p.key.index_count)).collect() } else { Vec::new() };
+        let skin_sizes: Vec<wgpu::BlasTriangleGeometrySizeDescriptor>;
         let wind_plan;
         // All BLAS build entries this frame (static + newly uploaded dynamic models).
         let mut entries: Vec<wgpu::BlasBuildEntry> = new_blas
@@ -3670,25 +3697,7 @@ impl RtScene {
                 });
             }
         }
-        if let Some(sk) = skin {
-            for (p, s) in st.skin_active.iter().zip(&skin_sizes) {
-                let (v, i) = sk.layout.words(p.slot as usize);
-                entries.push(wgpu::BlasBuildEntry {
-                    blas: &sk.blas[p.slot as usize],
-                    geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
-                        size: s,
-                        vertex_buffer: &self.dyn_buf,
-                        first_vertex: (v / 5) as u32,
-                        vertex_stride: STRIDE,
-                        index_buffer: Some(&self.dyn_buf),
-                        first_index: Some(i as u32),
-                        transform_buffer: None,
-                        transform_buffer_offset: None,
-                    }]),
-                });
-            }
-        }
-        let n_builds = entries.len();
+        let n_builds = entries.len() + skin_n;
         // 4. static instances: what is wanted and built (or built this frame), suppressing superseded stand-ins.
         let built_keys: HashSet<RtKey> = new_blas.iter().zip(&tables).filter(|(_, t)| t.is_some()).map(|((k, _, _), _)| *k).collect();
         for k in &built_keys {
@@ -3738,11 +3747,14 @@ impl RtScene {
         if !force_dyn && !st.grove_pairs.is_empty() {
             st.grove_pressure.observe(if track_pressure { builds.pressure } else { 0 });
         }
+        let frame_limit = budget;
         let budget = builds.left;
         let fig = st.posed.as_mut().map_or_else(posed::Decision::default, |p| {
             p.prepare(&self.device, &self.queue, &self.dyn_buf, budget, builds.discretionary == 0, room)
         });
-        let mut built_now = skin_charge + builds.discretionary + fig.built_triangles;
+        // Record the same measured workload with either setting. The cold
+        // build policy above uses skin_charge independently of these totals.
+        let mut built_now = skin_cost + builds.discretionary + fig.built_triangles;
         st.stats.blas_builds += fig.builds;
         st.stats.built_triangles += fig.built_triangles;
         // 5. decide TLAS rebuild before computing dynamic instance 3x4 transforms (skips up to
@@ -3761,7 +3773,6 @@ impl RtScene {
         // of eligibility even when a stationary camera sees no other changes.
         rebuild |= st.stats.wind.placed != 0 || grove_changed || grove_build != 0;
         let wind_budget = if wind.is_some() {
-            let skin_cost: u64 = skin_sizes.iter().map(|s| u64::from(s.index_count.unwrap_or(0) / 3)).sum();
             budget.saturating_sub(fig.built_triangles).saturating_sub(skin_cost.saturating_sub(skin_charge))
         } else { 0 };
         if !rebuild && let (Some(gpu), Some(leaf)) = (wind, &st.leaf) {
@@ -3903,6 +3914,37 @@ impl RtScene {
                 st.stats.built_triangles += wind_plan.triangles;
             } else {
                 wind_plan = wind::Plan::default();
+            }
+            // Only now do we know the exact remaining build capacity.
+            // Keep the original occupants until static, dynamic, posed,
+            // grove and moving leaf jobs have all been admitted.
+            if let Some(sk) = skin {
+                let mut total = skin_cost;
+                if let Some(pending) = st.player_pending.take() {
+                    st.player_extra = pending.admit(&mut st.skin_active, frame_limit, built_now);
+                    built_now += st.player_extra;
+                    total += st.player_extra;
+                    sk.dispatch(&self.queue, enc, &st.skin_active, pending.lts.as_ref().map(|(q, n)| (q, *n)));
+                }
+                st.stats.blas_builds += skin_n as u64;
+                st.stats.built_triangles += total;
+                skin_sizes = st.skin_active.iter().map(|p| crate::rt_match::size_descriptor(p.key.vcount, p.key.index_count)).collect();
+                for (p, s) in st.skin_active.iter().zip(&skin_sizes) {
+                    let (v, i) = sk.layout.words(p.slot as usize);
+                    entries.push(wgpu::BlasBuildEntry {
+                        blas: &sk.blas[p.slot as usize],
+                        geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
+                            size: s,
+                            vertex_buffer: &self.dyn_buf,
+                            first_vertex: (v / 5) as u32,
+                            vertex_stride: STRIDE,
+                            index_buffer: Some(&self.dyn_buf),
+                            first_index: Some(i as u32),
+                            transform_buffer: None,
+                            transform_buffer_offset: None,
+                        }]),
+                    });
+                }
             }
             st.stats.wind.placed = wind_plan.picks.len();
             st.stats.wind.triangles = wind_plan.triangles;
