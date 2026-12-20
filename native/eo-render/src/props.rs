@@ -2135,6 +2135,35 @@ pub struct FigBrickCapture {
     pub payload: Option<Result<serde_json::Value>>,
 }
 
+/// A simulation phase already reduced to the packed prop uniform's precision.
+#[derive(Clone, Copy)]
+pub struct PropPhase(u32);
+
+impl PropPhase {
+    fn at(seconds: f64) -> Self {
+        Self((seconds.rem_euclid(3600.0) as f32).to_bits())
+    }
+
+    fn load(bits: &AtomicU32) -> Self {
+        Self(bits.load(Ordering::Relaxed))
+    }
+
+    fn store(self, bits: &AtomicU32) {
+        bits.store(self.0, Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn prop_phase_restores_the_last_fraction_of_an_hour_without_selecting_weather_time() {
+    let clock = AtomicU32::new(0);
+    PropPhase::at(3599.9999).store(&clock);
+    let before = PropPhase::load(&clock);
+    PropPhase::at(3600.0).store(&clock);
+    assert_eq!(f32::from_bits(PropPhase::load(&clock).0), 0.0);
+    before.store(&clock);
+    assert_eq!(f32::from_bits(PropPhase::load(&clock).0), 3600.0);
+}
+
 pub struct PropsGpu {
     enabled: AtomicBool,
     active: AtomicBool,
@@ -3629,12 +3658,17 @@ impl PropsGpu {
 
     /// the clock the wind runs on (the simulation's, seconds).
     pub fn set_time(&self, seconds: f64) {
-        self.time_bits.store((seconds.rem_euclid(3600.0) as f32).to_bits(), Ordering::Relaxed);
+        PropPhase::at(seconds).store(&self.time_bits);
     }
 
-    /// Authored or simulated prop time before the weather clock fallback.
-    pub fn time_seconds(&self) -> f32 {
-        f32::from_bits(self.time_bits.load(Ordering::Relaxed))
+    pub fn phase(&self) -> PropPhase {
+        PropPhase::load(&self.time_bits)
+    }
+
+    /// A value just below the hour can round up to 3600 in f32. Reducing
+    /// it modulo the hour again would select the weather fallback.
+    pub fn restore_phase(&self, phase: PropPhase) {
+        phase.store(&self.time_bits);
     }
 
     /// the wire constants (`STREET_OVERHEAD`).
@@ -3833,7 +3867,7 @@ impl PropsGpu {
                 _ => feat &= !F_PLANT_CAST,
             }
         }
-        let mut t = self.time_seconds();
+        let mut t = f32::from_bits(self.phase().0);
         let w = self.wire_look;
         // Default: a light westerly (the bay breeze), amplitude 6 cm at the crown of a 1x tree.
         // Under `--weather-fx`, wind direction, gusting sway amplitude and normalized speed follow

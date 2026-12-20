@@ -918,12 +918,15 @@ fn serve(io: &mut Io, lab: &mut Lab, file: &Path) -> Result<bool> {
             // The live simulation can feed a different phase from the
             // elapsed prop clock. Keep both across clips, shots and errors.
             let host_clock = io.props.clock();
-            let gpu_clock = io.renderer.props.get().map(|p| p.time_seconds());
+            let gpu_clock = io.renderer.props.get().map(|p| p.phase());
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_job(io, lab, &job, &out)))
                 .unwrap_or_else(|p| Err(anyhow!("panic: {}", p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default())));
             io.props.set_clock(host_clock);
             if let Some(p) = io.renderer.props.get() {
-                p.set_time(gpu_clock.map(f64::from).unwrap_or(host_clock));
+                match gpu_clock {
+                    Some(phase) => p.restore_phase(phase),
+                    None => p.set_time(host_clock),
+                }
             }
             // the engine's own assets, and the GPU turn back between jobs, whatever happened.
             let keep = job.keep_new.then_some(&job.new.cars).filter(|_| r.is_ok());
