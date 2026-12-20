@@ -226,6 +226,17 @@ fn combined_high_agent_pipelines() -> Result<()> {
 
 #[test]
 fn combined_play_reentry() -> Result<()> {
+    play_reentry(false)
+}
+
+/// The graded neighborhood has seven additional material groups on the
+/// same four buildings. Exercise both packages with the same GPU checks.
+#[test]
+fn combined_graded_play_reentry() -> Result<()> {
+    play_reentry(true)
+}
+
+fn play_reentry(graded: bool) -> Result<()> {
     let _guard = world_lock();
     let Some((args, opts)) = launch()? else {
         return Ok(());
@@ -246,7 +257,25 @@ fn combined_play_reentry() -> Result<()> {
         .iter()
         .filter(|o| eo_render::kit::is_glass_part(o))
         .count();
-    ensure!(objects.len() == 22 && glass == 4 && !space);
+    if graded {
+        let package = opts.planet.package.as_deref().context("graded package")?;
+        let pkg = eo_assets::region::Package::open(
+            &eo_data::DataPaths::discover()?.repo_root, package,
+        )?;
+        let source = pkg.osm.as_ref().context("missing graded OSM package")?;
+        let revision = pkg.revision.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        ensure!(flight.live_status(&fly)["package_revision"].as_str() == Some(revision.as_str()));
+        for (index, (placement, _)) in scene.objects.iter().enumerate() {
+            ensure!(pkg.members(placement.owner()).any(|id| id == &placement.object));
+            ensure!(scene.objects[..index].iter().all(|(p, _)| p.object != placement.object));
+        }
+        ensure!(source.neighborhood && source.graded_roofs.is_some() && source.footways);
+        ensure!(scene.objects.len() == 4 && scene.surveyed_paths().len() == 10);
+        ensure!(objects.len() == 29 && glass == 4 && !space,
+            "graded groups={} glass={glass} space={space}", objects.len());
+    } else {
+        ensure!(objects.len() == 22 && glass == 4 && !space);
+    }
     let ctx = play_context(&args)?;
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let (mut r, _) = make_renderer(&ctx, &mut world, &args, format, false)?;
@@ -319,6 +348,7 @@ fn combined_play_reentry() -> Result<()> {
         let scope = ctx.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let before = r.cluster_draw.as_ref().unwrap().stats();
         r.set_planet(&ctx, regional.then_some(scene), false);
+        let lighting = (graded && regional).then(|| r.planet_lighting_status()).flatten();
         let camera = if regional {
             &remote
         } else if street_frame > 0 {
@@ -360,6 +390,18 @@ fn combined_play_reentry() -> Result<()> {
             anyhow::bail!("{label}: {error}");
         }
         let bytes = eo_render::read_mapped(&ctx, &read)?;
+        if graded && regional {
+            let prior = lighting.context("missing regional lighting before draw")?;
+            let current = r.planet_lighting_status().context("missing regional lighting after draw")?;
+            ensure!(current["live"] == true);
+            ensure!(current["opaque_submissions"].as_u64().context("after")?
+                == prior["opaque_submissions"].as_u64().context("before")? + 1);
+            for pass in ["screen_probes", "reflections"] {
+                let count = |v: &serde_json::Value| v["submissions_since_attach"][pass].as_u64();
+                ensure!(count(&current).context("missing pass")? > count(&prior).context("before")?,
+                    "{label}: no {pass} on graded terrain");
+            }
+        }
         let (rgba, counts) = bytes.split_at(pixels_bytes as usize);
         let (city_counts, c0) = counts.split_at(city_bytes as usize);
         let casters = u32::from_le_bytes(c0.try_into().unwrap());
