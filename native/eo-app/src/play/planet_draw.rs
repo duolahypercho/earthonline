@@ -53,6 +53,51 @@ fn combined_play_options() -> Result<()> {
     Ok(())
 }
 
+/// Exercise the full High launch tuple in an isolated test process. This
+/// checks parser dependencies and the local package references before a
+/// shared preview. It provides no evidence about rendered pixels.
+#[test]
+fn combined_high_launch_contract() -> Result<()> {
+    let Some((args, opts)) = launch()? else {
+        return Ok(());
+    };
+    let raw: Vec<_> = std::env::args().skip_while(|a| a != "--play").collect();
+    let repo = eo_data::DataPaths::discover()?.repo_root;
+    let agent = args.npc.hero_features();
+    let look = &args.look;
+    let lighting = &look.lighting;
+    ensure!(
+        args.quality == crate::quality::Quality::High
+            && (args.width, args.height) == (1920, 1080)
+            && look.sky.drs_target_fps == 0.0
+    );
+    for (member, requested) in args.lighting_launch.lumen.members() {
+        ensure!(requested, "{member} is missing from the launch");
+    }
+    ensure!(look.rt_shadows && look.virtual_shadow_maps && look.vsm_compact_receivers);
+    ensure!(lighting.light_shadows > 0 && lighting.headlight_shadows > 0);
+    ensure!(args.supermarket && look.interior_pbr && look.interior_volumes);
+    ensure!(crate::last_switch("nanite-city") == Some(true));
+    ensure!(crate::groves_requested(&args, &raw));
+    ensure!(eo_kit::pcg::city_infill_enabled());
+    use eo_render::pbr_pipeline as p;
+    ensure!(p::virtual_texturing() && p::vt_city() && !p::texture_stream());
+    ensure!(p::vt_split_feedback() && p::periodic_road_detail());
+    ensure!(agent.live_pose && agent.morphs && agent.eyes && agent.hd_head);
+    ensure!(agent.strand_hair && agent.strand_depth_order && agent.inset_shadows);
+    args.metahuman_actor.context("no cast")?.checked_root(&repo)?;
+    let fit = args.metahuman_fit.context("no fit")?.fit_root(&repo)?;
+    ensure!(fit.is_dir(), "missing fit {}", fit.display());
+    let route = &opts.planet;
+    ensure!(route.lumen && route.surface_detail && !route.package_off);
+    ensure!(!route.more_packages.is_empty());
+    for path in route.package.iter().chain(&route.more_packages) {
+        ensure!(eo_assets::region::Package::open(&repo, path)?.osm.is_some());
+    }
+    eprintln!("High launch parsed, {} regional packages", route.more_packages.len() + 1);
+    Ok(())
+}
+
 // Play transfers the index and vertex streams to the renderer. The culling
 // bounds persist, so point both comparison frames at a large admitted parent
 // that is independent of the model streamer if one is available.
