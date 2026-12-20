@@ -123,10 +123,10 @@ impl MotionRefresh {
 
 #[cfg(test)]
 mod motion_tests {
-    #[test]
-    fn lumen_radiance_cache_motion_receipt_expires_before_another_schedule() {
-        use super::*;
-        let mut state = RcRuntimeState {
+    use super::*;
+
+    fn runtime() -> RcRuntimeState {
+        RcRuntimeState {
             native: Some(Box::default()),
             motion: MotionRefresh::for_launch(&[MOTION_REFRESH_SWITCHES[0].into()]),
             scheduler: ProbeScheduler::new(),
@@ -135,7 +135,73 @@ mod motion_tests {
             scratch_updates: vec![],
             stats: RadianceCacheStats::default(),
             converge_frames: 0,
-        };
+        }
+    }
+
+    fn update(state: &mut RcRuntimeState, scene: (u64, u64, u64), power: bool) -> bool {
+        let revalidate = state.observe_source(scene, Some(power), None);
+        let grid = state.native.as_mut().unwrap();
+        state.motion.schedule(grid, Vec3::ZERO, MAX_ACTIVE_PROBES,
+            &mut state.scratch_resets, &mut state.scratch_updates);
+        assert_eq!(grid.source.current_revalidation, revalidate);
+        revalidate
+    }
+
+    #[test]
+    fn lumen_radiance_cache_external_reset_skips_previous_world_motion() {
+        let mut state = runtime();
+        assert!(!update(&mut state, (1, 1, 0), true));
+        assert!(update(&mut state, (1, 2, 0), true));
+        state.invalidate("world reset");
+        assert!(!update(&mut state, (1, 3, 1), true));
+        let grid = state.native.as_ref().unwrap();
+        assert_eq!(grid.source.last_reset, grid.frames);
+        assert_eq!(grid.source.stable_frames, 0);
+        assert_eq!(grid.source.revalidated, 1);
+        assert_eq!((state.scratch_resets.len(), state.motion.cells), (TOTAL_PROBES, 0));
+        assert!(update(&mut state, (1, 4, 1), true));
+        let grid = state.native.as_ref().unwrap();
+        assert_eq!(grid.source.revalidated, 2);
+        assert_eq!(grid.source.stable_frames, 1);
+        assert_eq!((state.scratch_resets.len(), state.motion.cells), (0, 64));
+    }
+
+    #[test]
+    fn lumen_radiance_cache_unavailable_frames_coalesce_and_keep_latest_reason() {
+        let mut state = runtime();
+        assert!(!update(&mut state, (1, 1, 0), true));
+        state.invalidate("world reset");
+        state.invalidate("scene unavailable");
+        state.invalidate("scene unavailable");
+        let grid = state.native.as_ref().unwrap();
+        assert_eq!((grid.frames, grid.resets, grid.source.last_reset), (1, 1, 2));
+        assert!(grid.source.report()["static_epoch"].is_null());
+        assert!(!update(&mut state, (2, 1, 0), false));
+        let grid = state.native.as_ref().unwrap();
+        assert_eq!(grid.source.reset_reason, Some("scene unavailable"));
+        assert_eq!((grid.frames, grid.resets, grid.source.stable_frames), (2, 1, 0));
+        assert_eq!(state.scratch_resets.len(), TOTAL_PROBES);
+        assert!(!update(&mut state, (2, 1, 0), false));
+        assert!(state.scratch_resets.is_empty());
+        assert_eq!(state.native.as_ref().unwrap().source.stable_frames, 1);
+    }
+
+    #[test]
+    fn lumen_radiance_cache_lamp_reset_retains_new_key_for_immediate_motion() {
+        let mut state = runtime();
+        assert!(!update(&mut state, (1, 1, 0), true));
+        assert!(!update(&mut state, (1, 2, 0), false));
+        assert_eq!(state.scratch_resets.len(), TOTAL_PROBES);
+        assert!(update(&mut state, (1, 2, 1), false));
+        let grid = state.native.as_ref().unwrap();
+        assert!(state.scratch_resets.is_empty());
+        assert_eq!(grid.source.reset_reason, Some("lamp switch"));
+        assert_eq!((grid.source.last_reset, grid.source.stable_frames, grid.source.revalidated), (2, 1, 1));
+    }
+
+    #[test]
+    fn lumen_radiance_cache_motion_receipt_expires_before_another_schedule() {
+        let mut state = runtime();
         for reason in ["scene unavailable", "world reset"] {
             state.native.as_mut().unwrap().source.current_revalidation = true;
             state.motion.cells = 64;
@@ -1297,6 +1363,28 @@ struct RcRuntimeState {
 
 impl RcRuntimeState {
     fn invalidate(&mut self, reason: &'static str) {
+        if let Some(grid) = &mut self.native {
+            grid.source.forget_source();
+        }
+        self.restart(reason);
+    }
+
+    fn observe_source(&mut self, generation: (u64, u64, u64), lights: Option<bool>, lighting: Option<LightingSnapshot>) -> bool {
+        let Some(grid) = &mut self.native else { return false };
+        match grid.source.change(generation, lights, lighting) {
+            native::Action::CheckMotion => true,
+            native::Action::Reuse => false,
+            native::Action::Reset(reason) => {
+                // The new key already belongs to the frame about to be scheduled.
+                self.restart(reason);
+                false
+            }
+        }
+    }
+
+    // Multiple causes before a scheduled update share one clipmap restart.
+    // Report the latest explicit cause, even when a restart is already pending.
+    fn restart(&mut self, reason: &'static str) {
         self.motion.cells = 0;
         if let Some(grid) = &mut self.native {
             grid.invalidate();
@@ -1797,13 +1885,8 @@ impl RadianceCache {
             return;
         }
 
-        let mut revalidate = false;
-        let rays_per_probe = if let Some(grid) = &mut st.native {
-            match grid.source.change(generation, lights, lighting) {
-                native::Action::Reset(reason) => st.invalidate(reason),
-                native::Action::CheckMotion => revalidate = true,
-                native::Action::Reuse => {}
-            }
+        let revalidate = st.observe_source(generation, lights, lighting);
+        let rays_per_probe = if st.native.is_some() {
             MAX_RAYS_PER_PROBE
         } else { self.config.rays_per_probe.clamp(8, MAX_RAYS_PER_PROBE) };
         let RcRuntimeState { scheduler, adaptive, scratch_resets, scratch_updates, stats, converge_frames, native, motion } = &mut *st;

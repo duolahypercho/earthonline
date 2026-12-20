@@ -219,6 +219,10 @@ pub(super) struct History {
     pub stable_frames: u64,
 }
 impl History {
+    /// An external invalidation precedes the next valid source observation.
+    pub(super) fn forget_source(&mut self) {
+        self.last = None;
+    }
     pub(super) fn reset(&mut self, reason: &'static str, frame: u64) {
         self.reset_reason = Some(reason);
         self.last_reset = frame;
