@@ -36,7 +36,18 @@ fn sample(ctx: &GpuContext, r: &Renderer, cam: &Camera, time: f64, frames: usize
         view_formats: &[],
     });
     r.props.get().unwrap().set_time(time);
-    let rgb = frame_at_depth(ctx, r, cam, frames, &depth.create_view(&Default::default()));
+    let view = depth.create_view(&Default::default());
+    let rgb = frame_at_depth(ctx, r, cam, frames, &view);
+    let scene = r.scene_depth(&view);
+    let stored = scene.texture();
+    assert_eq!(
+        stored.size(),
+        size,
+        "the receiver mask must match the HDR pixels"
+    );
+    assert_eq!(stored.format(), eo_render::DEPTH_FORMAT);
+    assert_eq!(stored.sample_count(), 1);
+    assert!(stored.usage().contains(wgpu::TextureUsages::COPY_SRC));
     assert!(rgb.iter().all(|x| x.is_finite()));
     let light = rgb
         .chunks_exact(3)
@@ -50,7 +61,7 @@ fn sample(ctx: &GpuContext, r: &Renderer, cam: &Camera, time: f64, frames: usize
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
     });
     let mut encoder = d.create_command_encoder(&Default::default());
-    let mut src = depth.as_image_copy();
+    let mut src = stored.as_image_copy();
     src.aspect = wgpu::TextureAspect::DepthOnly;
     encoder.copy_texture_to_buffer(
         src,
@@ -65,7 +76,12 @@ fn sample(ctx: &GpuContext, r: &Renderer, cam: &Camera, time: f64, frames: usize
         size,
     );
     ctx.queue.submit([encoder.finish()]);
-    let z = bytemuck::pod_collect_to_vec(&read_mapped(ctx, &buf).unwrap());
+    let z: Vec<f32> = bytemuck::pod_collect_to_vec(&read_mapped(ctx, &buf).unwrap());
+    assert_eq!(z.len(), (W * H) as usize);
+    assert!(
+        z.iter().all(|d| (0.0..=1.0).contains(d)),
+        "invalid reversed depth"
+    );
     Sample { z, light }
 }
 
@@ -130,6 +146,23 @@ fn check_holes(ctx: &GpuContext, r: &Renderer, lib: &PropLibrary) {
     let clear = sample(ctx, r, &cam, 1., 2);
     props.set_enabled(true);
     let card = sample(ctx, r, &cam, 1., 3);
+    let counts = props.stats_readback(ctx).unwrap();
+    // The lower quarter looks into the slab, well in front of the wall.
+    let floor = &clear.z[(3 * H / 4 * W) as usize..];
+    let slab = floor.iter().filter(|&&z| z > 0.).count();
+    let drawn = card.z.iter().filter(|&&z| z > 0.).count();
+    let changed = clear
+        .light
+        .iter()
+        .zip(&card.light)
+        .filter(|(a, b)| (**a - **b).abs() > 0.002)
+        .count();
+    eprintln!(
+        "atlas depth: slab={slab}/{} nonzero_after={drawn} camera_instances={} camera_triangles={} luminance_changes={changed}",
+        floor.len(),
+        counts[0],
+        counts[1]
+    );
     let half = H as f32 * 0.5 / (3. * (cam.fov_y_deg.to_radians() * 0.5).tan());
     let mut holes = 0;
     let mut leaks = 0;
@@ -162,6 +195,16 @@ fn check_holes(ctx: &GpuContext, r: &Renderer, lib: &PropLibrary) {
         }
     }
     eprintln!("grass atlas: {holes} holes, {leaks} leaks, {hits} covered, {edges} transitions");
+    assert_eq!(
+        slab,
+        floor.len(),
+        "missing background depth on the bare slab"
+    );
+    assert_eq!(
+        (counts[0], counts[1]),
+        (1, 2),
+        "expected the single cutout quad"
+    );
     assert!(holes > 300 && hits > 200 && edges > 100);
     assert_eq!(leaks, 0);
 }
@@ -184,6 +227,9 @@ fn check_receivers(ctx: &GpuContext, paged: bool, virtual_maps: bool) {
         );
         r.look.set_time_of_day(15.);
         r.set_occlusion(false);
+        // COPY_SRC alone cannot preserve a discarded depth attachment. The
+        // fixture reads it even when no screen-space pass needs it.
+        r.set_keep_depth(true);
         let [x, _, z] = r.look.frame().key_dir.map(|v| v as f32);
         let away = -Vec3::new(x, 0., z).normalize();
         let props = r.props.get().unwrap();
@@ -199,6 +245,9 @@ fn check_receivers(ctx: &GpuContext, paged: bool, virtual_maps: bool) {
             place(ctx, &r, model, height / h);
             props.set_enabled(false);
             let base = sample(ctx, &r, &cam, 1., 3);
+            let slab = base.z.iter().filter(|&&z| z > 0.).count();
+            eprintln!("paged={paged} vsm={virtual_maps} model={model} bare_slab={slab}");
+            assert!(slab > 1000, "missing bare receiver depth");
             props.set_enabled(true);
             let a = sample(ctx, &r, &cam, 1., 5);
             let (_, texel) = r.look.cascade_summary()[0];
