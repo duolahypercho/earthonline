@@ -308,6 +308,8 @@ struct Readback {
 }
 struct Stream {
     parked: bool,
+    // Draining a mapped copy and accepting its camera demand are separate.
+    retired_through: u64,
     residency: Residency,
     stats: ClusterStats,
     reads: [Readback; FEEDBACK_SLOTS],
@@ -751,6 +753,7 @@ impl ClusterDraw {
         cooked.pages.resize_with(page_count, Vec::new);
         let stream = Mutex::new(Stream {
             parked: false,
+            retired_through: 0,
             residency: Residency::new(page_count, slot_count),
             stats,
             reads,
@@ -806,6 +809,8 @@ impl ClusterDraw {
             return;
         }
         stream.parked = true;
+        stream.retired_through = stream.stats.submitted_serial;
+        stream.kit.retire_camera();
         stream.snapshot.clear();
         let s = &mut stream.stats;
         s.nanite.read(&[0; traversal::FEEDBACK]);
@@ -827,7 +832,8 @@ impl ClusterDraw {
             }
             let serial = stream.stats.submitted_serial;
             let ready = |r: &Readback| r.state.load(Ordering::Acquire) == READY;
-            if serial > stream.stats.consumed_serial
+            if serial > stream.retired_through
+                && serial > stream.stats.consumed_serial
                 && !stream.reads.iter().any(|r| r.serial == serial && ready(r))
             {
                 // Reuse an older staging slot. Do not process its demand or
@@ -873,13 +879,14 @@ impl ClusterDraw {
             return;
         };
         let serial = stream.reads[next].serial;
-        let words = if serial > stream.stats.consumed_serial {
-            stream.reads[next]
-                .buf
-                .slice(..stream.reads[next].bytes)
-                .get_mapped_range()
-                .ok()
-                .map(|v| bytemuck::pod_collect_to_vec::<u8, u32>(&v))
+        let slot = &stream.reads[next];
+        let words = if serial > stream.stats.consumed_serial
+            && let Ok(view) = slot.buf.slice(..slot.bytes).get_mapped_range()
+        {
+            // A late map still retires the copy. Only post-return culls can
+            // publish visibility, wake a bank or change page residency.
+            stream.stats.consumed_serial = serial;
+            (serial > stream.retired_through).then(|| bytemuck::pod_collect_to_vec::<u8, u32>(&view))
         } else {
             None
         };
@@ -892,7 +899,6 @@ impl ClusterDraw {
         let Some(words) = words else {
             return;
         };
-        stream.stats.consumed_serial = serial;
         let (words, bits) = words.split_at(words.len() - (self.camera_bytes() / 4) as usize);
         if !bits.is_empty() {
             stream.kit.feedback(serial, bits);
@@ -1618,6 +1624,41 @@ mod tests {
         capture.capture_feedback(&ctx);
         assert_eq!(capture.stats().uploaded_bytes, copied.uploaded_bytes);
         frame(&capture, 2, 100);
+
+        // The old camera filled the ring and missed its last copy. Complete
+        // the maps only after reentry, before any new city cull. Neither the
+        // delayed demand nor the diagnostic recovery may page in the old view.
+        let cut = make(1);
+        cut.set_diagnostics(true);
+        cut.update(&ctx.queue, &cam, 100);
+        ctx.queue.write_buffer(&cut.routes, 4, bytemuck::bytes_of(&2u32));
+        let mut enc = d.create_command_encoder(&Default::default());
+        cut.clear(&mut enc);
+        {
+            let mut compute = enc.begin_compute_pass(&Default::default());
+            cut.encode(&mut compute);
+        }
+        ctx.queue.submit([enc.finish()]);
+        let mut enc = d.create_command_encoder(&Default::default());
+        for _ in 0..=FEEDBACK_SLOTS {
+            cut.feedback(&mut enc);
+        }
+        cut.park();
+        cut.capture_feedback(&ctx);
+        assert_eq!(cut.stats().consumed_serial, 0);
+        let away = Camera::new(glam::Vec3::ZERO, std::f32::consts::PI, 0., 1.);
+        cut.update(&ctx.queue, &away, 100);
+        assert_eq!(cut.stats().consumed_serial, 0);
+        ctx.queue.submit([enc.finish()]);
+        d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        cut.capture_feedback(&ctx);
+        let drained = cut.stats();
+        assert_eq!(drained.consumed_serial, FEEDBACK_SLOTS as u64);
+        assert_eq!(drained.submitted_serial, drained.consumed_serial + 1);
+        assert_eq!((drained.visible, drained.requested_pages, drained.uploaded_bytes), (0, 0, 0));
+        assert!(cut.snapshot().is_empty());
+        let (fresh, _) = frame(&cut, 2, 100);
+        assert_eq!((fresh.uploaded_pages, fresh.missed_copies), (1, 1));
 
         // A tile can complete after launch and the same arena object can
         // be reused at another address in world space after its eviction.

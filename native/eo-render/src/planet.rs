@@ -343,6 +343,11 @@ impl Renderer {
             self.planet = None;
             return;
         };
+        // A regional view may be replaced before its first update or draw.
+        // Retire SF demand at the boundary even in that case.
+        if let Some(clusters) = &self.cluster_draw {
+            clusters.park();
+        }
         let d = &ctx.device;
         let surface = scene.surface.as_ref().filter(|_| !space).map(|s| s.upload(d));
         let detail = surface.is_some();

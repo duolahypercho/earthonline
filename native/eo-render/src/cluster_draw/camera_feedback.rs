@@ -365,9 +365,28 @@ fn nanite_camera_gpu_cull_turns_and_rejects_stale_feedback() {
     };
     let frame = |id: usize, routed, expected| check(id, objects[id], routed, expected, true);
     frame(KIT, false, 12);
+    // Leave with a real, already collected kit vote and another in flight.
+    // No bank may wake from either vote before a new camera cull.
+    let mut enc = d.create_command_encoder(&Default::default());
+    draw.feedback(&mut enc);
+    q.submit([enc.finish()]);
+    draw.park();
+    d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    draw.capture_feedback(&ctx);
+    let parked = draw.stats();
+    assert_eq!(parked.consumed_serial + 1, parked.submitted_serial);
+    let returned = frame(KIT, false, 12);
+    assert_eq!(returned.kit_switches, parked.kit_switches);
     let cold = frame(KIT, true, 3);
     assert_eq!((cold.fallback, cold.uploaded_pages), (1, 1));
     assert_eq!(frame(KIT, true, 12).fine, 1);
+    let resident = draw.stats();
+    draw.park();
+    let warm = frame(KIT, true, 12);
+    assert_eq!(warm.fine, 1);
+    assert_eq!(warm.kit_switches, resident.kit_switches);
+    assert_eq!(warm.uploaded_bytes, resident.uploaded_bytes);
+    assert_eq!(warm.evicted_pages, resident.evicted_pages);
     frame(MODEL, false, 12);
     frame(MODEL, true, 12);
     draw.remove_model(q, MODEL as u32);

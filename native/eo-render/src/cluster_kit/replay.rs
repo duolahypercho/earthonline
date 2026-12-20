@@ -453,6 +453,11 @@ impl Roster {
         r
     }
 
+    pub(in crate::cluster_draw) fn retire_camera(&mut self) {
+        self.catalog.bits.fill(0);
+        self.catalog.recent.clear();
+    }
+
     pub(in crate::cluster_draw) fn feedback(&mut self, serial: u64, bits: &[u32]) {
         let catalog = &mut self.catalog;
         if serial <= catalog.serial || !catalog.enabled() || bits.len() != catalog.bits.len() {
@@ -528,6 +533,9 @@ impl ClusterDraw {
             return;
         };
         let mut s = self.stream.lock().unwrap();
+        if s.parked {
+            return;
+        }
         let r = &mut s.kit;
         r.eye = eye;
         let nearest = r
@@ -790,6 +798,25 @@ mod tests {
         r.rediscover();
         assert_eq!(r.next(), Some((0, 64)));
         assert_eq!(r.candidates[&64].1.materials, [1000]);
+    }
+
+    #[test]
+    fn camera_replay_reentry_waits_for_new_visibility_without_losing_resident_sources() {
+        let mut r = Roster::with_camera(&[], 3);
+        let v = vertices();
+        let source = Source::read(ObjectKind::Model, 7, &v, &[0, 1, 2].repeat(4)).unwrap();
+        r.catalog.register(64, 2, 1, Some(source));
+        r.feedback(1, &[0, 0, 1]);
+        r.retire_camera();
+        r.rediscover();
+        assert!(!r.candidates.contains_key(&64));
+        r.feedback(2, &[0, 0, 1]);
+        r.rediscover();
+        assert_eq!(r.next(), Some((0, 64)));
+        r.retire_camera();
+        assert_eq!(r.next(), None);
+        r.feedback(3, &[0, 0, 1]);
+        assert_eq!(r.next(), Some((0, 64)));
     }
 
     #[test]
