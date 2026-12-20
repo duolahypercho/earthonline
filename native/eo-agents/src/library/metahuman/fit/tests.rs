@@ -198,3 +198,67 @@ fn metahuman_fit_live_rows_plant_the_drawn_shoes_and_retain_the_source_rig() {
     eprintln!("{steps} fitted live poses, {} shoe vertices, worst support {} mm, {} roots, {} morph deltas",
         shoes.len(), peak * 1000., groom.strands.len(), lib.morph_deltas.len());
 }
+
+#[test]
+fn metahuman_fit_daily_gaze_preserves_target_height_on_hills() {
+    use crate::feed::{Feeder, Ground};
+    use eo_data::{ElevationGrid, ElevationMeta};
+    use eo_sim::navigation::WalkMap;
+    use eo_sim::output::{AgentBuffer, AgentInstance, ID_NONE, KIND_WALKER_BASE, NpcRichState};
+    use eo_sim::world::Frame;
+    use glam::Vec4;
+    use std::sync::Arc;
+
+    let Some((root, dir)) = optional() else { return };
+    let lib = Arc::new(base(false).with_metahuman_fit(&root, &dir).unwrap());
+    let model = lib.meta.metahuman_actor.as_ref().unwrap().models[0];
+    let gaze = |floor: f32, daily: bool, citizen_id: u32, interior: bool, rise: f32| {
+        let ground = Ground::Elevation(Arc::new(ElevationGrid {
+            meta: ElevationMeta {
+                version: eo_data::SF_ELEVATION_GRID_VERSION.into(),
+                origin_x: -10., origin_z: -10., cell_size: 10.,
+                width: 2, height: 2, nodata: -32768,
+            },
+            lidar: vec![floor; 4], topobathy: vec![-32768; 4], height_scale: 1.,
+        }));
+        let mut feeder = Feeder::new(lib.clone(), ground, None, 42).unwrap();
+        if daily {
+            let mut map = WalkMap::default();
+            map.elevation = Some(Arc::new(move |_| f64::from(floor)));
+            feeder.walk_map = Some(Arc::new(map));
+        }
+        feeder.hero.live_pose = true;
+        feeder.context.cam_pos = [0., floor + 1.6, 0.];
+        feeder.context.cam_planes = Some([
+            Vec4::new(1., 0., 0., 4.), Vec4::new(-1., 0., 0., 4.),
+            Vec4::new(0., 1., 0., 1. - floor), Vec4::new(0., -1., 0., floor + 4.),
+            Vec4::new(0., 0., 1., 8.), Vec4::new(0., 0., -1., -0.1),
+        ]);
+        let y = if interior || (daily && citizen_id == 7) { floor } else { 0. };
+        let actor = AgentInstance { id: 7, kind: KIND_WALKER_BASE, pos: [0., 0., -3.], ..Default::default() };
+        let state = NpcRichState {
+            walker_id: 7, citizen_id, look_at_weight: 1., look_at: [0.25, y + 1.62 + rise, 0.],
+            interior_y: if interior { floor } else { f32::NAN }, ..Default::default()
+        };
+        let frame = Frame {
+            regions: vec![AgentBuffer { walkers: vec![actor], npc_rich: vec![state], ..Default::default() }],
+            ..Default::default()
+        };
+        let mut agents = Vec::new();
+        feeder.build(&frame, &mut agents);
+        let instance = feeder.hero_output.instances[0];
+        assert_eq!(agents[instance.mesh_slice[3] as usize].model, model);
+        assert!((instance.pos_scale[1] - floor).abs() < 1.0e-4);
+        instance.eye_target[1] - floor
+    };
+    let level = gaze(0., true, 7, false, 0.);
+    for y in [0.2, 42.] {
+        for (daily, citizen, inside) in [
+            (true, 7, false), (false, 7, false), (true, ID_NONE, false), (true, 7, true),
+        ] {
+            let actual = gaze(y, daily, citizen, inside, 0.);
+            assert!((actual - level).abs() < 0.001, "gaze {actual} vs {level} on floor {y}");
+        }
+        assert!(gaze(y, true, 7, false, 0.55) > level + 0.15, "lost uphill gaze");
+    }
+}

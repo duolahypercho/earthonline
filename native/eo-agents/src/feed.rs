@@ -3212,6 +3212,20 @@ impl Feeder {
             out[index].model = model;
             // Zero dye code preserves the source pigment while keeping the portal fade.
             out[index].color |= 0x00ff_ffff;
+            // The daily map supplies world elevation to ambient social
+            // targets. The live pose expects an offset above the drawn
+            // outdoor floor. Convert the selected walker's copy once, after
+            // separation has settled the feet. Direct and indoor requests
+            // already use the pose pool's convention.
+            if self.walk_map.as_ref().is_some_and(|m| m.elevation.is_some())
+                && lib.meta.metahuman_actor.as_ref().is_some_and(|cast| cast.actor_bind(model).is_some())
+                && let Some(rich) = pending.iter_mut().find(|p| p.agent_index == index).and_then(|p| p.rich.as_mut())
+                && rich.walker_id == rich.citizen_id && rich.walker_id != ID_NONE
+                && rich.car_access == CarAccessPhase::None && rich.activity_hint != NpcActivityHint::SeatedDriver
+                && !rich.interior_y.is_finite() && rich.look_at[1].is_finite()
+            {
+                rich.look_at[1] -= out[index].pos[1];
+            }
         }
         // (`--npc-hero`) the live poses: the player among the people, then the pool.
         let mut posed: HashMap<usize, EvaluatedHero> = HashMap::new();
