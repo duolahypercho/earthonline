@@ -2216,7 +2216,6 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
             "wall_interval_ms_two_frames_in_flight": summary(&interval_ms),
             "gpu": gpu,
             "objects_drawn_per_frame": summary(&drawn_objects),
-            "city_cull_lists": city_counts,
             "transparent_objects_drawn_per_frame": summary(&drawn_blend),
             // without multi-draw-indirect-count: slots the fixed-slot lists issued (draw_ranges) and held, per frame
             "triangles_drawn_per_frame": summary(&drawn_tris),
@@ -2273,6 +2272,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         report["water"]["underwater_habitats"] = args.underwater_habitats.into();
         report["water"]["dive_exposure"] = args.look.dive_exposure.into();
         report["view_detail"] = vd_json; // outside the json! above: its recursion limit
+        report["city_cull_lists"] = city_counts;
         #[cfg(target_os = "macos")]
         if let Some(recorder) = metal {
             let (mut timings, worst) = recorder.finish(warmup, cpu_meas, &gpu_total_ms);
