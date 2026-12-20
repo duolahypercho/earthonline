@@ -30,10 +30,14 @@ fn vt_split_feedback_is_independent_and_last_switch_wins() {
 
 #[test]
 fn virtual_texturing_requires_an_explicit_launch_and_respects_rollback() {
-    use eo_render::pbr_pipeline::{BIT_VIRTUAL_TEXTURES, BIT_REBUILD_VT, PLAY_DEFAULT_MASK};
+    use eo_render::pbr_pipeline::{BIT_VIRTUAL_TEXTURES, BIT_REBUILD_VT, BIT_VT_CITY, PLAY_DEFAULT_MASK};
+    assert_eq!(PLAY_DEFAULT_MASK & BIT_VT_CITY, 0);
     for (flags, extra) in [
         (vec![], 0),
         (vec!["--virtual-texturing"], BIT_VIRTUAL_TEXTURES),
+        (vec!["--virtual-texturing", "--virtual-texturing-city"], BIT_VIRTUAL_TEXTURES | BIT_VT_CITY),
+        (vec!["--virtual-texturing", "--virtual-texturing-city", "--no-virtual-texturing-city"], BIT_VIRTUAL_TEXTURES),
+        (vec!["--virtual-texturing-city", "--no-virtual-texturing"], BIT_VT_CITY),
         (vec!["--virtual-texturing", "--no-virtual-texturing-cache"], BIT_VIRTUAL_TEXTURES | BIT_REBUILD_VT),
         (vec!["--virtual-texturing", "--no-virtual-texturing"], 0),
     ] {

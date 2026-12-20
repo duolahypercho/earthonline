@@ -120,6 +120,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--nanite-groves".into(), "--no-nanite-groves".into()));
     registered.insert(("--metahuman-fit".into(), "--no-metahuman-fit".into()));
     registered.insert(("--virtual-texturing".into(), "--no-virtual-texturing".into()));
+    registered.insert(("--virtual-texturing-city".into(), "--no-virtual-texturing-city".into()));
     registered.insert(("--vt-split-feedback".into(), "--no-vt-split-feedback".into()));
     registered.insert(("--virtual-texturing-cache".into(), "--no-virtual-texturing-cache".into()));
     registered.extend(lumen::pairs().map(|[on, off]| (on.to_owned(), off.to_owned())));

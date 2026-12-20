@@ -1897,6 +1897,11 @@ affect the numbers.
   frame budget. `--no-virtual-texturing-cache` rebuilds the page packs in
   `<cache>/cc0/vt`. Bench, shot and rendering status report
   `virtual_texturing` with sample counts, misses, residency and upload costs.
+* `--virtual-texturing-city` extends `--virtual-texturing` to the base
+  scans sampled exclusively by the city material path. Shared prop and
+  character scans stay on their original 4K layers. The city pool reserves
+  coarse ancestors before admitting fine pages. `--no-virtual-texturing-city`
+  returns to the four facade scans. Both modes require `--virtual-texturing`.
 * `--vt-split-feedback` opts into a separate feedback draw for six early
   opaque city lists on the full-size Metal G-buffer path. It needs
   active `--virtual-texturing`, class and volume lists, single-sample depth
