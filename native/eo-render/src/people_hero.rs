@@ -3497,6 +3497,11 @@ impl PeopleHeroGpu {
                 continue;
             }
             let vcount = if raw.mesh_slice[1] > 0 { raw.mesh_slice[1].min(split.vert_count) } else { split.vert_count };
+            // Every fitted index range addresses the full mesh. A partial skin
+            // job would read the following slot or data from an earlier pose.
+            if split.portrait && vcount != split.vert_count {
+                continue;
+            }
             if vcount == 0 || cursor + vcount > HERO_VERTEX_POOL_CAP {
                 continue;
             }

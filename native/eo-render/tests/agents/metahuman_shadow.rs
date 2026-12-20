@@ -459,6 +459,12 @@ fn fitted_skin_query_measures_only_the_candidate_with_the_current_camera() {
         assert_eq!(agents.upload_hero_output(&ctx.queue, &[a], &frame), (1, 1));
         assert_eq!(sample(&cam).unwrap()["skin_visible"], true);
 
+        let mut short = frame.clone();
+        short.instances[0].mesh_slice[1] -= 1;
+        assert_eq!(agents.upload_hero_output(&ctx.queue, &[a], &short), (1, 0));
+        assert!(h.claimed_agent_indices().is_empty());
+        assert!(sample(&cam).is_none());
+
         // Lower the camera and the posed walker together. Their projection
         // stays fixed while the opaque slab at y=0 passes between them.
         let mut view = cam.clone();
