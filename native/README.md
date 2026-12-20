@@ -1897,6 +1897,16 @@ affect the numbers.
   frame budget. `--no-virtual-texturing-cache` rebuilds the page packs in
   `<cache>/cc0/vt`. Bench, shot and rendering status report
   `virtual_texturing` with sample counts, misses, residency and upload costs.
+* `--vt-split-feedback` opts into a separate feedback draw for six early
+  opaque city lists on the full-size Metal G-buffer path. It needs
+  active `--virtual-texturing`, class and volume lists, single-sample depth
+  and the ordinary compact occlusion path. The writer uses the original
+  material and coverage tests before the color draw. Streets near volumes,
+  late passes and glass drawn after water keep their original shaders.
+  Reloaded, unsupported and unready paths use the original draw.
+  `--no-vt-split-feedback` (default) restores the original VT path.
+  The live `vt_split_feedback` counters distinguish a request from actual
+  split submissions.
 
 * The offscreen `pcg_buildings` example can compare the regional PCG
   planner with the original SF planner. See its [example-specific

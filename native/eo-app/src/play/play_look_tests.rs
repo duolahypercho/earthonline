@@ -8,6 +8,27 @@ fn raw(flags: &[&str]) -> Vec<String> {
 }
 
 #[test]
+fn vt_split_feedback_is_independent_and_last_switch_wins() {
+    use eo_render::pbr_pipeline::{BIT_VIRTUAL_TEXTURES as VT, BIT_VT_SPLIT_FEEDBACK as SPLIT, PLAY_DEFAULT_MASK};
+    assert_eq!(PLAY_DEFAULT_MASK & (VT | SPLIT), 0);
+    for (flags, extra) in [
+        (vec![], 0),
+        (vec!["--vt-split-feedback"], SPLIT),
+        (vec!["--virtual-texturing", "--vt-split-feedback"], VT | SPLIT),
+        (vec!["--virtual-texturing", "--vt-split-feedback", "--no-vt-split-feedback"], VT),
+        (vec!["--no-vt-split-feedback", "--vt-split-feedback", "--no-virtual-texturing"], SPLIT),
+    ] {
+        let (_, g) = play(&flags);
+        let mut shot = vec!["--play-look"];
+        shot.extend(flags);
+        assert_eq!(g.pbr_pipeline_mask, Some(PLAY_DEFAULT_MASK | extra));
+        assert_eq!(main_parse(&shot).play_globals.unwrap().pbr_pipeline_mask, g.pbr_pipeline_mask);
+        shot.push("--bench");
+        assert_eq!(main_parse(&shot).play_globals.unwrap().pbr_pipeline_mask, g.pbr_pipeline_mask);
+    }
+}
+
+#[test]
 fn virtual_texturing_requires_an_explicit_launch_and_respects_rollback() {
     use eo_render::pbr_pipeline::{BIT_VIRTUAL_TEXTURES, BIT_REBUILD_VT, PLAY_DEFAULT_MASK};
     for (flags, extra) in [

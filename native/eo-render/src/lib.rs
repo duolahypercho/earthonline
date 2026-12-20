@@ -1020,6 +1020,7 @@ pub struct Renderer {
     /// pipelines writing the traced passes' G-buffer, avoiding monolithic uber-shader draws when RT is active.
     class_rt_pipelines: Option<ClassPipelines>,
     vt_control: Option<virtual_texture::split::Pipelines>,
+    vt_split: Option<virtual_texture::split::Active>,
     /// (`EO_LIVE_GAME=1`) the class recipe and the installed real-frame reload, if any.
     live_game: Option<live_game::LiveGame>,
     /// (the resident lab, `EO_LAB_DIR`) the city's class pipelines' builder, kept (lab.rs).
@@ -2451,8 +2452,17 @@ impl Renderer {
             }
             bytes.textures += liquid_gpu.bytes;
         }
-        let vt_control = if classes && init.sample_count == 1 && !init.debug_ids
-            && ctx.info.backend == wgpu::Backend::Metal && city_probe::vt_control() {
+        let vt_class_path = classes && init.sample_count == 1 && !init.debug_ids
+            && ctx.info.backend == wgpu::Backend::Metal;
+        let vt_split = if vt_class_path && pbr_pipeline::vt_split_feedback()
+            && !city_probe::enabled() && virtual_texture::enabled()
+            && city_recipe.volume_classes && city_recipe.special_active && city_recipe.glass_active
+            && let Some(original) = class_rt_pipelines.as_ref()
+        {
+            city_recipe.vt_pipelines(d, init.materials, true)
+                .and_then(|pipes| virtual_texture::split::Active::new(original, pipes))
+        } else { None };
+        let vt_control = if vt_class_path && city_probe::vt_control() {
             city_recipe.vt_pipelines(d, init.materials, city_probe::vt_split())
         } else { None };
         let live_game = live_game::enabled().then(|| live_game::LiveGame::new(city_recipe, init.materials));
@@ -2515,6 +2525,7 @@ impl Renderer {
             volume_classes,
             class_rt_pipelines,
             vt_control,
+            vt_split,
             live_game,
             lab_city,
             lab_traced: None,
@@ -4609,6 +4620,9 @@ impl Renderer {
         ts: Option<(&wgpu::QuerySet, u32)>,
         previews: &[reload::Output],
     ) {
+        if let Some(split) = &self.vt_split {
+            split.begin_frame();
+        }
         // Isolated draws need neither the city's cull nor its render
         // targets. Issue before city work to reduce GPU pipeline overlap.
         for preview in previews {
@@ -4866,13 +4880,16 @@ impl Renderer {
             let car_rt_bg = car_rt_bg.filter(|_| replay.is_none());
             // Only the real full-size early G-buffer pass. The ownership layout
             // implies Nanite is drawing through the same city command arena.
-            let mut pending = self.city_probe.as_ref().filter(|_| {
+            let full_early = || {
                 part == CityPart::Opaque && !late && !last && occlusion && self.compact && self.sample_count == 1
                     && self.planet.is_none() && self.class_rt_pipelines.is_some() && !self.debug_ids
-                    && drs_active_size.is_none() && scaled_depth.is_none() && active_size == (1920, 1080)
+                    && drs_active_size.is_none() && scaled_depth.is_none()
                     && replay.is_none() && previews.is_empty() && live_city.is_none()
-                    && !drs_subrect && city_bounds.is_some() && lab::toggle_u32("city_skip", 0) == 0
+                    && !drs_subrect && city_bounds.is_some()
                     && (self.cluster_draw.is_none() || ownership.is_some())
+            };
+            let mut pending = self.city_probe.as_ref().filter(|_| {
+                full_early() && active_size == (1920, 1080) && lab::toggle_u32("city_skip", 0) == 0
             }).map(|p| p.lock().unwrap());
             let mut probe = pending.as_mut().and_then(|p| p.as_mut()).filter(|p| p.matches(tsw));
             let mut tw = tsw.map(|(q, slot)| wgpu::RenderPassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(slot), end_of_pass_write_index: Some(slot + 1) });
@@ -5015,6 +5032,13 @@ impl Renderer {
                     _ => lists.push((pipeline, offset, counter)),
                 }
             }
+            let feedback = self.vt_split.as_ref().filter(|split| {
+                control.is_none() && full_early() && city_skip == 0
+                    // Retaining builders in the managed host is safe. Only
+                    // the unchanged pipelines from this renderer are eligible.
+                    && split.matches(&lists) && pbr_pipeline::vt_split_feedback() && virtual_texture::enabled()
+                    && self.cc0.run_bits() != 0 && self.cc0.active_vt().is_some_and(|vt| vt.ready())
+            });
             // (perf lab `rest_skip`) a bit per draw group of the rest pass, left out to time it by
             // subtraction: 0 far layer, 1 far trees, 2 props, 3 ocean life, 4 ground cover,
             // 5 agents, 6 hybrid rooms, 7 far shore, 8 mesh decals, 9 sky. 0 (default): all drawn.
@@ -5165,7 +5189,9 @@ impl Renderer {
                 if control.is_some() && let Some(private) = probe.as_ref().and_then(|p| p.private_group(counter)) {
                     pass.set_bind_group(0, private, &[]);
                 }
-                let (pipeline, writer) = if let Some(mask) = probe.as_ref().and_then(|p| p.draw_mask(control.is_some())) {
+                let (pipeline, writer) = if let Some(split) = feedback {
+                    split.pipelines.pair(self.class_rt_pipelines.as_ref().unwrap(), virtual_texture::split::PARTIAL, counter)
+                } else if let Some(mask) = probe.as_ref().and_then(|p| p.draw_mask(control.is_some())) {
                     self.vt_control.as_ref().unwrap().pair(self.class_rt_pipelines.as_ref().unwrap(), mask, counter)
                 } else { (pipeline, None) };
                 pass.set_pipeline(writer.unwrap_or_else(|| preview.map_or(pipeline, |v| v.city(pipeline))));
@@ -5182,7 +5208,13 @@ impl Renderer {
                         // Issue feedback first against the pre-class depth.
                         // The writer cannot change any color or depth target.
                         // The subsequent reader alone produces the image.
-                        probe.as_deref_mut().expect("active split trial").record_writer();
+                        if let Some(split) = feedback {
+                            if bound.is_some_and(|n| n.min(self.object_count) > 0) {
+                                split.record(counter);
+                            }
+                        } else {
+                            probe.as_deref_mut().expect("active split trial").record_writer();
+                        }
                         draw_compacted(&mut pass, bound, self.main_lists.as_ref(), list, &self.draw_buf, offset, &self.counter_buf, counter, self.object_count);
                         pass.set_pipeline(pipeline);
                     }
