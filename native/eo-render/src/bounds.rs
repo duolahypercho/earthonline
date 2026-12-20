@@ -316,6 +316,16 @@ impl<M> Feedback<M> {
         queue.write_buffer(&self.stamp, 0, bytemuck::cast_slice(&[frame as u32, (frame >> 32) as u32, 0, 0]));
     }
 
+    /// Retire old samples without recycling a buffer still owned by the GPU.
+    /// A late callback still unmaps through collect, but has no view to publish.
+    pub(crate) fn discard_through(&mut self, frame: u64) {
+        for slot in &mut self.slots {
+            if slot.since <= frame {
+                slot.meta = None;
+            }
+        }
+    }
+
     /// Copy `sources` ((buffer, bytes, offset in the slot past the stamp)) into
     /// a free slot and map it on submit. Returns false when no slot is free.
     pub fn record(&mut self, enc: &mut wgpu::CommandEncoder, frame: u64, sources: &[(&wgpu::Buffer, u64, u64)], meta: M) -> bool {
@@ -375,6 +385,47 @@ mod tests {
 
     fn key(yaw_deg: f32, eye: Vec3) -> ViewKey {
         ViewKey::of(&Camera::new(eye, yaw_deg.to_radians(), 0.0, 16.0 / 9.0), RING_MOVE_M)
+    }
+
+    #[test]
+    fn parked_city_bounds_reject_late_samples_at_the_same_eye() {
+        let opts = crate::GpuOptions::default();
+        let ctx = match crate::GpuContext::new(crate::GpuContext::create_instance(&opts), None, opts) {
+            Ok(ctx) => ctx,
+            Err(e) if e.to_string().contains("no GPU adapter") => {
+                eprintln!("SKIP bounded feedback readback: {e}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        let (d, q) = (&ctx.device, &ctx.queue);
+        let mut b = crate::DrawBounds::new(d, 100_000);
+        let eye = Vec3::ZERO;
+        let view = key(0.0, eye);
+        b.frame = 2;
+        b.opaque.sample(1, view, Guard { count: 1, wide: 2, ring: 3 }, 100_000);
+        b.probe_faces = Some((eye, [1; 6]));
+        b.probe_asked = Some((eye, 1));
+        let prior = crate::FrameBounds { frame: 2, view, probe_count: Some(eye), ..Default::default() };
+        b.now = Some(prior);
+        let mut enc = d.create_command_encoder(&Default::default());
+        b.feedback.stamp(q, 2);
+        assert!(b.feedback.record(&mut enc, 2, &[], prior));
+        b.park();
+        b.park();
+        assert!(b.now.is_none() && b.probe_faces.is_none() && b.probe_asked.is_none());
+        assert_eq!(b.opaque.bound(3, 8, |k| k.cover(&view)), 100_000);
+        // The old encoder completes after the cut, before a fresh sample
+        // at the very same pose. Both callbacks arrive before collection.
+        q.submit([enc.finish()]);
+        let mut enc = d.create_command_encoder(&Default::default());
+        b.feedback.stamp(q, 3);
+        assert!(b.feedback.record(&mut enc, 3, &[], crate::FrameBounds { frame: 3, ..prior }));
+        q.submit([enc.finish()]);
+        d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let mut delivered = Vec::new();
+        b.feedback.collect(|m| m.frame, |m, _| delivered.push(m.frame));
+        assert_eq!(delivered, [3]);
     }
 
     #[test]

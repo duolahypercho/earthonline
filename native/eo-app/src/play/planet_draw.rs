@@ -168,20 +168,38 @@ fn combined_play_reentry() -> Result<()> {
     });
     let [x, z] = crate::bench::spawn();
     let mut city = Camera::new(Vec3::new(x, 125., z + 95.), 0., -0.85, aspect);
+    let y = world.elevation.ground(x as f64, z as f64) as f32 + crate::bench::EYE_HEIGHT_M;
+    let street = Camera::new(Vec3::new(x, y, z), 0., -0.35, aspect);
     let mut sf = None;
     let mut sf_casters = false;
-    for (label, regional) in [
-        ("first", true),
-        ("locate", false),
-        ("sf", false),
-        ("region", true),
-        ("region-still", true),
-        ("return", false),
-    ] {
+    let mut views = vec![
+        ("first", true, 0),
+        ("locate", false, 0),
+        ("sf", false, 0),
+        ("region", true, 0),
+        ("region-still", true, 0),
+        ("return", false, 0),
+    ];
+    if args.look.virtual_shadow_maps {
+        // The survey target may be hundreds of metres away. Use the same
+        // street eye on both sides of a second cut for the 18 m receiver pass.
+        // First depth votes, then page draws, then their mapped depth receipt.
+        views.extend((1..=3).map(|frame| ("street", false, frame)));
+        views.push(("street-region", true, 0));
+        views.extend((1..=3).map(|frame| ("street-return", false, frame)));
+    }
+    for (label, regional, street_frame) in views {
         let scope = ctx.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let before = r.cluster_draw.as_ref().unwrap().stats();
         r.set_planet(&ctx, regional.then_some(scene), false);
-        r.update(&ctx.queue, if regional { &remote } else { &city });
+        let camera = if regional {
+            &remote
+        } else if street_frame > 0 {
+            &street
+        } else {
+            &city
+        };
+        r.update(&ctx.queue, camera);
         let mut enc = ctx.device.create_command_encoder(&Default::default());
         r.encode(&mut enc, &output, None, &targets.depth, None);
         let draw = r.cluster_draw.as_ref().unwrap();
@@ -256,7 +274,26 @@ fn combined_play_reentry() -> Result<()> {
             if regional { objects.len() } else { 0 },
             if regional { glass } else { 0 }
         );
-        if !regional {
+        if street_frame > 0 {
+            ensure!(mask & 1 != 0 && casters > 0, "{label} frame {street_frame}: no C0 casters");
+            let pages = r.virtual_shadow_stats();
+            if street_frame == 1 && label == "street-return" {
+                ensure!(pages["feedback_age"].is_null(), "pre-cut votes survived: {pages}");
+            }
+            if street_frame == 3 {
+                let depth = &pages["depth_samples"];
+                ensure!(
+                    pages["active"] == true
+                        && pages["feedback_age"].as_u64() == Some(1)
+                        && pages["receivers"].as_u64().unwrap_or(0) > 0
+                        && pages["covered"].as_u64().unwrap_or(0) > 0
+                        && depth["mapped"].as_u64().unwrap_or(0) > 0
+                        && depth["static_depth"].as_u64().unwrap_or(0) > 0,
+                    "{label}: missing mapped SF sun receivers: {pages}"
+                );
+                eprintln!("{label}: C0 casters={casters} virtual shadows={pages}");
+            }
+        } else if !regional {
             let view = draw.visibility().context("SF has no visibility output")?;
             if label == "locate" {
                 city = survey_camera(&world.scene, &view.slots, aspect)?;

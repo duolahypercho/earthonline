@@ -750,6 +750,46 @@ struct DrawBounds {
     feedback: bounds::Feedback<FrameBounds>,
 }
 
+impl DrawBounds {
+    fn new(device: &wgpu::Device, object_count: u32) -> Self {
+        Self {
+            frame: 0,
+            opaque: bounds::ListBound::new(object_count),
+            blend: bounds::ListBound::new(object_count),
+            shadow: [0; 3].map(|_| bounds::ListBound::new(object_count)),
+            probe: bounds::ListBound::new(object_count),
+            probe_faces: None,
+            probe_asked: None,
+            motion: (None, 0.0),
+            trees: bounds::ListBound::new(hlod_trees::MAX_BLOCKS),
+            hlod: bounds::ListBound::new(hlod::MAX_CELLS),
+            now: None,
+            feedback: bounds::Feedback::new(device, FB_BYTES),
+        }
+    }
+
+    fn reset(&mut self) {
+        self.feedback.discard_through(self.frame);
+        self.opaque.reset();
+        self.blend.reset();
+        for s in &mut self.shadow {
+            s.reset();
+        }
+        self.probe.reset();
+        self.probe_faces = None;
+        self.probe_asked = None;
+        self.motion = (None, 0.0);
+        self.trees.reset();
+        self.hlod.reset();
+    }
+
+    fn park(&mut self) {
+        if self.now.take().is_some() {
+            self.reset();
+        }
+    }
+}
+
 /// Bytes of the read-back ring's regions (past its stamp): the city's counters,
 /// the shadow counters, the probe's, the distant trees', the far layer's.
 /// (The sea's patches are one instanced draw: no list to bound.)
@@ -2495,20 +2535,7 @@ impl Renderer {
             debug_ids: init.debug_ids,
             blend_first: if n > 1 { 0 } else { init.blend_first_object.min(object_count) },
             bounded: ctx.bounded_draws,
-            draw_bounds: std::sync::Mutex::new(DrawBounds {
-                frame: 0,
-                opaque: bounds::ListBound::new(object_count),
-                blend: bounds::ListBound::new(object_count),
-                shadow: [0; 3].map(|_| bounds::ListBound::new(object_count)),
-                probe: bounds::ListBound::new(object_count),
-                probe_faces: None,
-                probe_asked: None,
-                motion: (None, 0.0),
-                trees: bounds::ListBound::new(hlod_trees::MAX_BLOCKS),
-                hlod: bounds::ListBound::new(hlod::MAX_CELLS),
-                now: None,
-                feedback: bounds::Feedback::new(d, FB_BYTES),
-            }),
+            draw_bounds: std::sync::Mutex::new(DrawBounds::new(d, object_count)),
             vertex_buf,
             index_buf,
             object_buf,
@@ -3995,6 +4022,11 @@ impl Renderer {
             if let Some(c) = &self.counts && self.last_view.lock().unwrap().take().is_some() {
                 c.force_full();
             }
+            if self.bounded {
+                // Guarded lists don't use the count emulation's recovery.
+                // Their previous samples may predate streamed city changes.
+                self.draw_bounds.lock().unwrap().park();
+            }
         } else if let Some(c) = &self.counts {
             // a cut (the camera moved CUT_M or turned past CUT_COS since the last
             // update): recover bounds for the new view while read-backs catch up.
@@ -4524,15 +4556,7 @@ impl Renderer {
 
     /// Forget the bounded lists' samples (the next frames draw at capacity until new ones arrive).
     pub fn reset_bounds(&self) {
-        let mut b = self.draw_bounds.lock().unwrap();
-        b.opaque.reset();
-        b.blend.reset();
-        for s in &mut b.shadow {
-            s.reset();
-        }
-        b.probe.reset();
-        b.trees.reset();
-        b.hlod.reset();
+        self.draw_bounds.lock().unwrap().reset();
     }
 
     /// (the bounded draws) this frame's city lists emptied to their bounds
