@@ -284,13 +284,20 @@ pub(crate) fn prepare(
             eye,
             shortlist,
             city_limit,
+            camera_preparation: match (city, shared) {
+                (false, _) => "disabled",
+                (true, false) => "shared_binding_unavailable",
+                (true, true) => "shared",
+            },
             material_filter_applied: nanite_pages && shared && nanite_lod,
             post_filter: ids,
             cooked_parents: cooked.object_ids.clone(),
         });
     }
     cooked.stream_kit = Some(cluster_geometry::KitConfig {
-        camera: shared && city,
+        // Preserve the request through adapter selection. ClusterDraw
+        // records any fallback before publishing the effective cook config.
+        camera: city,
         cache_dir: dir.map(|p| p.join("kit")),
         storage: if shared {
             cluster_geometry::Storage::Shared

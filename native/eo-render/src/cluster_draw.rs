@@ -644,6 +644,8 @@ impl ClusterDraw {
         });
         let camera_fallback = if !cooked.stream_kit.as_ref().is_some_and(|k| k.camera) {
             None
+        } else if !cooked.shared {
+            Some("shared_binding_unavailable")
         } else if !shade {
             Some("no_matching_shading_range")
         } else if !camera {
