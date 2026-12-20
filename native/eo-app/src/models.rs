@@ -625,10 +625,21 @@ fn resolve_ray_features(args: &Args, features: &mut eo_render::look::ShaderFeatu
 }
 
 pub fn make_renderer(ctx: &GpuContext, world: &mut World, args: &Args, format: wgpu::TextureFormat, debug_ids: bool) -> Result<(Renderer, Bases)> {
+    make_renderer_at(ctx, world, args, format, debug_ids, None)
+}
+
+pub(crate) fn make_renderer_at(
+    ctx: &GpuContext,
+    world: &mut World,
+    args: &Args,
+    format: wgpu::TextureFormat,
+    debug_ids: bool,
+    city_start: Option<[f32; 2]>,
+) -> Result<(Renderer, Bases)> {
     anyhow::ensure!(!world.scene_released, "the static scene's vertices were freed after this world's first renderer");
     // the pipelines this thread makes here built on worker threads; each first use waits
     // for its own (`--no-pipeline-threads`: one at a time, here, as before)
-    let made = eo_render::pipeline_threads::defer(|| build_renderer(ctx, world, args, format, debug_ids))?;
+    let made = eo_render::pipeline_threads::defer(|| build_renderer(ctx, world, args, format, debug_ids, city_start))?;
     if args.split_finish {
         made.0.attach_split_finish(&ctx.device); // the frame loops that arm it finish their parts on workers
     }
@@ -636,7 +647,7 @@ pub fn make_renderer(ctx: &GpuContext, world: &mut World, args: &Args, format: w
     Ok(made)
 }
 
-fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::TextureFormat, debug_ids: bool) -> Result<(Renderer, Bases)> {
+fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::TextureFormat, debug_ids: bool, city_start: Option<[f32; 2]>) -> Result<(Renderer, Bases)> {
     let set = &world.authored;
     let mut objects = world.scene.objects.clone();
     let models = ArenaBase {
@@ -1092,6 +1103,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     let mut startup_coverage = None;
     let cluster_set = crate::cluster_scene::prepare(
         world, args, ctx, extra_indices,
+        city_start,
         coverage_requested.then_some(&mut startup_coverage),
     )?;
     let coverage = coverage_requested.then(|| crate::cluster_scene::coverage::Coverage::new(

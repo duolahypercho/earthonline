@@ -4664,7 +4664,10 @@ mod window {
             let format = config.format;
             let offscreen = hidden.then(|| off_screen(&ctx, &config));
             let t_r = Instant::now();
-            let (renderer, base) = make_renderer(&ctx, &mut self.world, &self.args, format, false)?;
+            let p = self.player.position(&self.cw);
+            let (renderer, base) = crate::models::make_renderer_at(
+                &ctx, &mut self.world, &self.args, format, false, Some([p.x as f32, p.z as f32]),
+            )?;
             let ab = ab.then(|| crate::bench::lab::Host::new(&ctx, format, &self.args)).and_then(|h| {
                 h.inspect_err(|e| eprintln!("live A/B: off: {e:#}")).ok()
             });
@@ -4674,7 +4677,6 @@ mod window {
             let mut perf = crate::perf_log::LivePerfTracker::new(&ctx);
             perf.set_drs_active(renderer.look.drs_active());
             let targets = Targets::new(&ctx.device, config.width, config.height, format, self.args.msaa);
-            let p = self.player.position(&self.cw);
             let models = ModelRuntime::start(&mut self.world, &self.args, base, Vec3::new(p.x as f32, p.y as f32, p.z as f32), self.process_start);
             let model = if self.player.vehicles.iter().any(|v| v.spec.config.model == VehicleModel::LocalCoupe) {
                 VehicleModel::LocalCoupe

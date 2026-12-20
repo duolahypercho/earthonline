@@ -54,6 +54,13 @@ fn cell_center(eye: [f32; 2]) -> [f32; 2] {
     eye.map(|v| ((v / CELL_M).floor() + 0.5) * CELL_M)
 }
 
+// The controller resolves saved positions, named starts and explicit spawns
+// before the first city cook. An explicit shot supplies its own opening frame.
+fn startup_eye(shot: Option<[f32; 2]>, player: Option<[f32; 2]>, city: bool) -> [f32; 2] {
+    shot.or_else(|| player.filter(|p| city && p.iter().all(|x| x.is_finite())))
+        .unwrap_or_else(crate::bench::spawn)
+}
+
 fn candidates(objects: &[scene::GpuObject], eye: [f32; 2]) -> Vec<u32> {
     rank_candidates(objects, eye, |_| {})
 }
@@ -129,6 +136,7 @@ pub(crate) fn prepare(
     args: &Args,
     ctx: &eo_render::GpuContext,
     extra_indices: u32,
+    city_start: Option<[f32; 2]>,
     startup_coverage: Option<&mut Option<coverage::Startup>>,
 ) -> anyhow::Result<Option<Cooked>> {
     // A standalone cluster-HZB request still opts an ordinary camera into
@@ -148,8 +156,14 @@ pub(crate) fn prepare(
     }
     let virtual_geometry = args.geometry == Geometry::Virtual;
     let start = std::time::Instant::now();
-    let eye = crate::bench::shots::first_camera(world, args, 1.0)?
-        .map_or_else(crate::bench::spawn, |c| [c.eye.x, c.eye.z]);
+    let city = virtual_geometry && nanite_pages && nanite_lod
+        && crate::last_switch("shared-geometry") != Some(false)
+        && crate::last_switch("nanite-city") == Some(true);
+    let eye = startup_eye(
+        crate::bench::shots::first_camera(world, args, 1.0)?.map(|c| [c.eye.x, c.eye.z]),
+        city_start,
+        city,
+    );
     let s = &world.scene;
     let mut ids = candidates(&s.objects, eye);
     let shortlist = startup_coverage.as_ref().map(|_| ids.clone());
@@ -233,7 +247,7 @@ pub(crate) fn prepare(
         });
     }
     cooked.stream_kit = Some(cluster_geometry::KitConfig {
-        camera: shared && nanite_pages && nanite_lod && crate::last_switch("nanite-city") == Some(true),
+        camera: shared && city,
         cache_dir: dir.map(|p| p.join("kit")),
         storage: if shared {
             cluster_geometry::Storage::Shared
@@ -487,6 +501,22 @@ mod tests {
                 .geometry,
             Virtual
         );
+    }
+
+    #[test]
+    fn city_startup_cooks_the_player_cell_and_keeps_shot_and_rollback_selection() {
+        let downtown = crate::bench::spawn();
+        let park = [downtown[0] - 5000., downtown[1] + 1500.];
+        let landmark = |[x, z]: [f32; 2]| {
+            GpuObject::new(ObjectKind::Landmark, [x, 0., z], [x + 5., 8., z + 7.], 0, 600, 0)
+        };
+        let objects = [landmark(downtown), landmark(park)];
+        let visible = |shot, player, city| candidates(&objects, startup_eye(shot, player, city));
+        assert_eq!(visible(None, Some(park), true), [1]);
+        assert_eq!(visible(Some(park), Some(downtown), true), [1]);
+        assert_eq!(visible(None, Some(park), false), [0]);
+        assert_eq!(visible(None, Some([f32::NAN; 2]), true), [0]);
+        assert_eq!(visible(None, None, true), [0]);
     }
 
     #[test]
