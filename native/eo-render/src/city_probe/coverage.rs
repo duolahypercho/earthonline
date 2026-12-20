@@ -343,7 +343,7 @@ fn decode(
         .collect::<Vec<_>>();
     Some(
         json!({"columns":["object","registered_material","cluster","slot_first_triangle","primitive","equal_d32","early_d32_less","early_d32_greater","face_key"],
-       "rows":rows,"totals":totals,"clear":clear,"pixels":pixels.len()/8,"sha256":format!("{:x}",Sha256::digest(pixels))}),
+       "rows":rows,"totals":totals,"clear":clear,"pixels":pixels.len()/8,"sha256":Sha256::digest(pixels).iter().map(|byte|format!("{byte:02x}")).collect::<String>()}),
     )
 }
 
