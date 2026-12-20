@@ -59,6 +59,7 @@ mod boarding_bench;
 mod bicycle_bench;
 mod handling_bench;
 mod vehicle_scenes;
+mod forward_feed;
 mod counters; // the play window's game-lane counters (`play-counters.json`)
 mod tap_script; // (`--tap-script N`) scripted Jump taps through the play window's own key handler
 mod tap_bench; // the scripted Jump taps at 144 and 240 fps (`--segments jump_taps`, `--latch-taps`)
@@ -4400,6 +4401,7 @@ mod window {
         /// (`--play-hud`) The HUD drawn on every frame of play, minimal unless the player chose.
         play_hud: bool,
         /// The game lane's counters of this run (`play-counters.json`, play/counters.rs).
+        forward_field: forward_feed::Window,
         counters: counters::PlayCounters,
         /// (`--tap-script N`) the scripted taps fed through `key_input`, and their clock.
         tap_script: Option<tap_script::TapScript>,
@@ -4612,6 +4614,7 @@ mod window {
             lift_floor_requested: 0,
             vehicle_toggle_requested: false,
             play_hud: args.game.play_hud,
+            forward_field: forward_feed::Window::from_env(),
             counters: counters::PlayCounters::default(),
             tap_script: (args.game.tap_script > 0).then(|| tap_script::TapScript::new(args.game.tap_script)),
             script_t0: None,
@@ -6016,6 +6019,7 @@ mod window {
             let previews = self.live.as_mut().map(|live|live.outputs(&g.ctx.device, &tv)).unwrap_or_default();
             #[cfg(not(unix))]
             let previews = [];
+            let field_sample = self.forward_field.arm(&g.renderer, !fly_on && !photo_on && !self.paused);
             {
                 let ts = g.perf.gpu_ts_begin(&g.renderer, &fg);
                 if g.renderer.city_coverage_frame(fg.frame_id) {
@@ -6256,6 +6260,9 @@ mod window {
                 profile.finish(fg.frame_id, &g.renderer, &cam, (g.config.width, g.config.height), offscreen);
             }
             g.perf.frame_end(&g.renderer, cam.eye, fg);
+            if field_sample {
+                forward_feed::record(&g.ctx, &g.renderer, self.counters.presented_frames, cam.eye.to_array(), cam.forward().to_array(), cam.fov_y_deg);
+            }
             #[cfg(unix)]
             if self.live.as_mut().is_some_and(|s| s.presented(self.counters.presented_frames, &cam, &g.config, &g.perf, &g.renderer)) {
                 el.exit();
