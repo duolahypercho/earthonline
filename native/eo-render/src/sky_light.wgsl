@@ -747,7 +747,7 @@ fn sky_lamp_window(r2: f32, dist: f32, y: f32, height: f32) -> f32 {
 }
 
 fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: vec3<f32>, f0: vec3<f32>, rough: f32, ao: f32) -> vec3<f32> {
-    if (!sky_on(skyu.flags.x, SKY_LIGHTS) || skyu.lights.x == 0u || frame.copy_step.z > 0.5) {
+    if (lk_regional_view() || !sky_on(skyu.flags.x, SKY_LIGHTS) || skyu.lights.x == 0u || frame.copy_step.z > 0.5) {
         return vec3<f32>(0.0);
     }
     let rel = world - skyu.eye.xyz;
@@ -1617,7 +1617,7 @@ const GL_ENCLOSURE_EYE: bool = false;
 /// factor + multi-bounce (`0.55` at bay edge, `0.073` at 5 m, `0.017` at 15 m, clamped to
 /// `0.012` deep inside; `1.0` outside every storey or when `--no-garage-enclosure`).
 fn gl_enclosure(world: vec3<f32>) -> f32 {
-    if (!GL_ENCLOSURE || !GL_DECK_ON || !sky_on(skyu.flags.x, SKY_LIGHTS) || skyu.lights.x == 0u || frame.copy_step.z > 0.5) {
+    if (!GL_ENCLOSURE || !GL_DECK_ON || lk_regional_view() || !sky_on(skyu.flags.x, SKY_LIGHTS) || skyu.lights.x == 0u || frame.copy_step.z > 0.5) {
         return 1.0;
     }
     let rel = world - skyu.eye.xyz;
@@ -1699,7 +1699,7 @@ fn gl_enclosure(world: vec3<f32>) -> f32 {
 /// road's.
 fn sky_far_windows(world: vec3<f32>, n: vec3<f32>, object: u32, dpx: vec3<f32>, dpy: vec3<f32>) -> vec3<f32> {
     let dusk = look.rooms_env.x;
-    if (!sky_on(skyu.flags.x, SKY_LIGHTS) || dusk <= 0.0 || abs(n.y) > 0.3 || frame.copy_step.z > 0.5) {
+    if (lk_regional_view() || !sky_on(skyu.flags.x, SKY_LIGHTS) || dusk <= 0.0 || abs(n.y) > 0.3 || frame.copy_step.z > 0.5) {
         return vec3<f32>(0.0);
     }
     let t = normalize(vec2<f32>(-n.z, n.x) + vec2<f32>(1e-5, 0.0));

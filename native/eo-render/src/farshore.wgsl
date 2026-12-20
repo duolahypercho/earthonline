@@ -763,12 +763,17 @@ struct PlanetV {
                      @location(2) albedo: vec3<f32>) -> PlanetV {
     return PlanetV(look.view_proj_rel * vec4<f32>(p - look.cam_pos.xyz, 1.0), n, albedo);
 }
+fn planet_direct(n: vec3<f32>) -> vec3<f32> {
+    return look.key.xyz * max(0.0, dot(n, look.key_dir.xyz));
+}
+fn planet_indirect(n: vec3<f32>) -> vec3<f32> {
+    let hemi = mix(look.hemi_ground.xyz, look.hemi_sky.xyz, n.y * 0.5 + 0.5);
+    let ambient = look.ambient.xyz + fs_sh(n) * look.ambient.w * look.env_class.w;
+    return hemi + ambient;
+}
 fn planet_color(v: PlanetV) -> vec4<f32> {
     let n = normalize(v.normal);
-    let hemi = mix(look.hemi_ground.xyz, look.hemi_sky.xyz, n.y * 0.5 + 0.5);
-    let direct = look.key.xyz * max(0.0, dot(n, look.key_dir.xyz));
-    let ambient = look.ambient.xyz + fs_sh(n) * look.ambient.w * look.env_class.w;
-    return vec4<f32>(v.albedo * max(vec3<f32>(0.0), hemi + ambient + direct) / FS_PI, 1.0);
+    return vec4<f32>(v.albedo * max(vec3<f32>(0.0), planet_indirect(n) + planet_direct(n)) / FS_PI, 1.0);
 }
 
 @fragment fn planet_fs(v: PlanetV) -> @location(0) vec4<f32> {

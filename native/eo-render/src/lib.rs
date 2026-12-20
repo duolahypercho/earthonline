@@ -2714,7 +2714,7 @@ impl Renderer {
     /// (`--rt-gi`) Whether a traced scene exists (a ray-traced pass runs: the
     /// option compiled in and a device with ray queries).
     pub fn rt_scene_live(&self) -> bool {
-        self.rt_scene.is_some()
+        self.view_rt_scene().is_some()
     }
 
     /// (`--hybrid-rooms`) Whether the Tier A instanced 3D interior rooms runtime is active.
@@ -2745,7 +2745,7 @@ impl Renderer {
     /// the last `update` without drawing; true when it is whole (always true
     /// without one).
     pub fn rt_prepare(&self) -> bool {
-        self.rt_scene.as_ref().is_none_or(|s| s.prepare_with_props(&self.look, self.props.get()))
+        self.view_rt_scene().is_none_or(|s| s.prepare_with_props(&self.look, self.props.get().filter(|_| self.planet.is_none())))
     }
 
     /// (`--interior-pbr` with `--rt-gi` or `--rt-reflect`) Set (or clear) the market's enclosure and
@@ -2803,8 +2803,8 @@ impl Renderer {
         if let Some(r) = &self.rt_reflect { r.invalidate_lumen_history(); }
         // A camera-only shot boundary retains world-space cards.
         let region_lost = !rt_eligible || !self.look.sky.history_available();
-        if (lamps_changed || region_lost) && let Some(s) = &self.rt_scene {
-            s.invalidate_lumen_surface_cache();
+        if lamps_changed || region_lost {
+            if let Some(s) = self.view_rt_scene() { s.invalidate_lumen_surface_cache(); }
             // Only the native cache has its own lamp key. A legacy cache
             // can also feed a Lumen view and needs an explicit reset.
             if let Some(c) = &self.radiance_cache && (region_lost || !c.lumen_radiance_cache_active()) {
@@ -3968,7 +3968,7 @@ impl Renderer {
         let inland = self.water.get().filter(|w| self.planet.is_none() && self.look.options.wave_optics && !ug.below_street && w.on() && !self.debug_ids && self.sample_count == 1)
             .and_then(|w| w.inland_view(cam));
         let eff_water_active = self.planet.is_none() && (self.water_active() || inland.is_some()) && !ug.below_street;
-        self.look.set_shadows_suppressed(ug.deep_enclosed);
+        self.look.set_shadows_suppressed(ug.deep_enclosed || self.planet.is_some());
         if self.planet.is_none() && !self.compact && let Some(w) = self.water.get() {
             w.locate_fallback_dive(cam, inland.is_some());
         }
@@ -4115,7 +4115,7 @@ impl Renderer {
         }
         // A fixed afternoon sun from the south-west, for readability only.
         let sun = glam::Vec3::new(-0.45, 0.75, 0.48).normalize();
-        let probe_on = self.compact && self.facade_flags.load(std::sync::atomic::Ordering::Relaxed) & facade::RUN_PROBE != 0; // facade
+        let probe_on = self.planet.is_none() && self.compact && self.facade_flags.load(std::sync::atomic::Ordering::Relaxed) & facade::RUN_PROBE != 0; // facade
         let surface_flags = planet::surface_flags(
             self.facade_flags.load(std::sync::atomic::Ordering::Relaxed) | facade::grime_bits(self.look.options.grime)
                 | facade::street_life_bits(self.look.options.street_life) | facade::track_run_bits(),
@@ -4136,7 +4136,7 @@ impl Renderer {
         };
         queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame));
         // the probe's face for this frame (compacted lists only).
-        {
+        if self.planet.is_none() {
             let sky_up = self.look.frame().sky_irradiance_up;
             let probe_eye = if self.look.options.cove_detail && self.water_active() {
                 self.water.get().map_or(cam.eye, |w| w.cove_reflection_eye(cam.eye))
@@ -4221,7 +4221,7 @@ impl Renderer {
             );
             self.look.set_lighting_params(look::LX_LIQUID_0, &lq_rows);
         }
-        self.look.update(queue, cam, frame.copy_step[0]); // look
+        self.look.update_in_region(queue, cam, frame.copy_step[0], self.planet.is_some());
         // photo mode (nothing without a photo set), after the look: this frame's exposure and bloom.
         let out_size = self.look.out_size();
         self.photo_mode.update(queue, cam, out_size, self.look.post_bloom(), self.look.sky.drawn_exposure().unwrap_or(1.0));
@@ -4651,7 +4651,7 @@ impl Renderer {
         // sun shadow cull + depth passes; the city renders into the HDR
         // target (resolving MSAA into it) and post writes the output.
         // the ground cover's casters go into each refreshed cascade's pass (nothing attached: none).
-        if !ug.no_sky_portal && rigid_vegetation::foliage_enabled() && lab::toggle_u32("rest_meas", 0) & 4 == 0 {
+        if self.planet.is_none() && !ug.no_sky_portal && rigid_vegetation::foliage_enabled() && lab::toggle_u32("rest_meas", 0) & 4 == 0 {
             self.groundcover.encode_grass_pre(enc);
         }
         self.look.encode_shadows_with(enc, &self.vertex_buf, &self.index_buf, ts, &|pass, c| {
@@ -4659,7 +4659,7 @@ impl Renderer {
                 self.groundcover.draw_shadow(pass, c, &self.look);
             }
         });
-        if ug.no_sky_portal {
+        if ug.no_sky_portal || self.planet.is_some() {
             lighting::empty_span(enc, lts, lighting::Q_FAR_SHADOW, "far shadow (underground)");
         } else {
             self.far_shadow.encode(enc, self, lts); // the far sun shadow map (lighting)
@@ -4667,11 +4667,11 @@ impl Renderer {
         self.ambient.encode(enc, &self.look, lts); // the ambient volume's uploads (lighting)
         // TEMP (rest track, measurement only): `rest_meas` bits leave parts of the frame out.
         let rest_meas = lab::toggle_u32("rest_meas", 0);
-        if let Some(a) = self.agents.get().filter(|_| rest_meas & 1 == 0) {
+        if let Some(a) = self.agents.get().filter(|_| self.planet.is_none() && rest_meas & 1 == 0) {
             a.encode(enc, &self.look); // cull + LOD compute, casters into the refreshed cascades
         }
         if let Some(p) = self.props.get() {
-            if rest_meas & 2 == 0 {
+            if self.planet.is_none() && rest_meas & 2 == 0 {
                 p.encode_pre(enc, &self.look); // cascade cull + casters (and the camera cull with occlusion off)
             } else {
                 p.discard_brick_selection(enc);
@@ -4679,19 +4679,19 @@ impl Renderer {
         }
         // All near caster lists and live poses are ready. Use the rock list
         // before the next ground-cover cull replaces it.
-        let page_receivers = self.look.virtual_maps.is_some()
+        let page_receivers = self.planet.is_none() && self.look.virtual_maps.is_some()
             && !ug.no_sky_portal && !self.debug_ids && rest_meas & 7 == 0
             && depth.texture().sample_count() == 1
             && depth.texture().usage().contains(wgpu::TextureUsages::TEXTURE_BINDING);
         self.encode_virtual_depth(enc, page_receivers, lts);
-        if !ug.no_sky_portal {
+        if self.planet.is_none() && !ug.no_sky_portal {
             if rest_meas & 4 == 0 { self.groundcover.encode_pre(enc, &self.look); }
             if let Some(hr) = &self.hybrid_rooms {
                 hr.encode_pre(enc, self.compact && self.occlusion_frame.load(std::sync::atomic::Ordering::Relaxed));
             }
         }
         // the scene probe's face for this frame (after the shadows it is lit with).
-        {
+        if self.planet.is_none() {
             let pbg = self.probe_draw_bg.lock().unwrap()[self.probe.front().0].clone();
             // a finished capture flips the front cube; the city pass below
             // takes that cube's bind group (made in advance), nothing is rebuilt.
@@ -4704,9 +4704,11 @@ impl Renderer {
             let probe_bound = fb.filter(|_| !self.probe.in_count_emulation()).map(|m| m.probe.map(|p| p.2).unwrap_or(0));
             let _flipped = self.probe.encode(enc, &self.vertex_buf, &self.index_buf, &pbg, &self.look, ts.map(|(q, b)| (q, b + Q_PROBE)), probe_bound);
         }
-        self.probe_grid.encode(enc, self, lts); // the probe grid's face (lighting)
+        if self.planet.is_none() {
+            self.probe_grid.encode(enc, self, lts);
+        }
         // (`--npc-hero`) the hero probe's faces.
-        if let (Some(hp), Some(hp_bgs)) = (&self.hero_probe, &self.hero_probe_draw_bgs) {
+        if self.planet.is_none() && let (Some(hp), Some(hp_bgs)) = (&self.hero_probe, &self.hero_probe_draw_bgs) {
             let bgs = hp_bgs.lock().unwrap()[self.probe.front().0].clone();
             hp.encode(enc, &self.vertex_buf, &self.index_buf, &bgs, &self.look);
         }
@@ -4751,8 +4753,11 @@ impl Renderer {
         // `eye.y > 420 m` or `scene.live()` is false) skip the 4-MRT G-buffer and `CityPart::Rest`
         // split altogether.
         let rt_alt_ok = self.look.current_camera().is_none_or(|(_, eye, _, _)| eye.y <= 420.0);
-        let rt_eligible = self.planet.is_none() && rt_alt_ok
-            && self.rt_scene.is_some()
+        // Regional detail eligibility is set while cooking the cut. Its
+        // local eye height can exceed the city's 420 m sea-level bound.
+        let view_scene = self.view_rt_scene();
+        let rt_eligible = (self.planet.is_some() || rt_alt_ok)
+            && view_scene.is_some()
             && self.rt_composite.is_some()
             && resolve.is_none()
             && active_depth.texture().usage().contains(wgpu::TextureUsages::TEXTURE_BINDING)
@@ -4760,7 +4765,11 @@ impl Renderer {
         self.invalidate_lumen_on_cut(rt_eligible);
         let mut skin_timed = false;
         if rt_eligible {
-            if let Some(scene) = &self.rt_scene {
+            if self.planet.is_some() {
+                if let (Some(scene), Some((_, eye, _, _))) = (view_scene, self.look.current_camera()) {
+                    scene.update(enc, eye);
+                }
+            } else if let Some(scene) = &self.rt_scene {
                 scene.sync_interior_scale(&self.look); // (`--interior-pbr`) the practicals at the hour (nothing without them)
                 scene.set_local_lights_enabled(self.look.options.rt_local_lights || self.restir_di.is_some()); // (`--rt-local-lights` / `--no-rt-local-lights`, always on with `--restir-di`)
                 if let Some(w) = self.water.get() {
@@ -4782,7 +4791,7 @@ impl Renderer {
         if !skin_timed {
             lighting::empty_span(enc, lts, lighting::Q_RT_SKIN, "rt-skin (off)");
         }
-        let rt = match (&self.rt_scene, &self.rt_composite) {
+        let rt = match (view_scene, &self.rt_composite) {
             (Some(s), Some(c)) if rt_eligible && s.live() => {
                 Some((s, c, c.gbuffer_views(render_size)))
             }
@@ -4804,7 +4813,7 @@ impl Renderer {
         // (`--glass-rt`) bind `blend_rt_pipeline` ONLY when `rt.is_some()` (i.e. `eye.y <= 420 m`,
         // `scene.update()` ran for this view, and `scene.live()` is true); fall back to `blend_pipeline`
         // otherwise so high-altitude or frame-0 glass never traces an unbuilt or stale TLAS.
-        let use_blend_rt = rt.is_some() && self.blend_rt_pipeline.is_some();
+        let use_blend_rt = self.planet.is_none() && rt.is_some() && self.blend_rt_pipeline.is_some();
         // (`--glass-reproject`) the panes' mirror-image distances at the scene's size, cleared to
         // 0 (no pane) before the transparent glass writes them
         let glass_hit = match (&self.glass_hit_bgl, use_blend_rt) {
@@ -4812,7 +4821,7 @@ impl Renderer {
             _ => None,
         };
         // (`--car-rt`) the traced scene's group for the cars' traced pipelines, when it was built for this view.
-        let car_rt_bg = rt.as_ref().map(|(s, _, _)| s.bind_group());
+        let car_rt_bg = rt.as_ref().filter(|_| self.planet.is_none()).map(|(s, _, _)| s.bind_group());
         if let (Some(a), Some(bg)) = (self.agents.get(), car_rt_bg) {
             a.encode_car_rt_maps(enc, bg); // (`--car-rt-maps`) the near cars' traced maps; nothing without it
         }
@@ -4969,8 +4978,10 @@ impl Renderer {
             }
             if let Some(planet) = &self.planet {
                 self.look.bind_main(&mut pass);
-                planet.encode(&mut pass, self, opaque_city, ownership.as_ref());
-                if !planet.space { self.look.draw_sky(&mut pass); }
+                if part != CityPart::Rest {
+                    planet.encode(&mut pass, self, opaque_city, ownership.as_ref(), part == CityPart::Opaque);
+                }
+                if !planet.space && part != CityPart::Opaque { self.look.draw_sky(&mut pass); }
                 return;
             }
             pass.set_bind_group(0, &draw_bg, &[]);
@@ -5441,7 +5452,7 @@ impl Renderer {
             // pass into `t.vel` against read-only static-city depth so RT temporal stages detect
             // moving vehicles/pedestrians (shadows, GI, reflections, and wakes) with zero extra targets.
             let pre_vel = if self.rt_restir_di.is_some() || self.rt_path_trace.is_some() || self.lumen_depths.is_some() {
-                self.look.sky.encode_pre_velocity(enc, &self.look, self.agents.get(), active_depth, render_size, out_size, look::HDR_FORMAT, active_size, drs_subrect, lts)
+                self.look.sky.encode_pre_velocity(enc, &self.look, self.agents.get().filter(|_| self.planet.is_none()), active_depth, render_size, out_size, look::HDR_FORMAT, active_size, drs_subrect, lts)
             } else {
                 lighting::empty_span(enc, lts, lighting::Q_RT_PRE_VEL, "rt-pre-vel (off)");
                 None
@@ -5483,7 +5494,7 @@ impl Renderer {
                     let finish = g.directional.then(|| gb(rt_composite::GSlot::C)).flatten();
                     g.encode_with_finish(enc, scene, &self.look, active_depth, &n, finish.as_ref(), rc_bg, lts, probe_ts,
                         lumen_screen.as_ref(),
-                        g.history_active().then(|| [self.vis_writes(), self.vis_added()]))
+                        (self.planet.is_none() && g.history_active()).then(|| [self.vis_writes(), self.vis_added()]))
                 }
                 _ => {
                     lighting::empty_span(enc, lts, lighting::Q_RT_GI, "rt-gi (off)");
@@ -5711,10 +5722,11 @@ impl Renderer {
             enc,
             active_depth,
             &hdr,
-            self.agents.get(),
+            self.agents.get().filter(|_| self.planet.is_none()),
             ts,
             &mut |enc, chain| self.lit_fog.encode(enc, &self.look, active_depth, chain, lts),
             &mut |pass, all_motion| {
+                if self.planet.is_some() { return; }
                 if let Some(p) = self.props.get() {
                     p.draw_velocity(pass, &self.look);
                 }

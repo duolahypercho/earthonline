@@ -1834,23 +1834,39 @@ impl RtScene {
     }
 
     pub fn new_with_cloud_refl(device: &wgpu::Device, queue: &wgpu::Queue, init: RtSceneInit, cloud_refl_view: Option<&wgpu::TextureView>) -> Self {
+        Self::new_for_view(device, queue, init, cloud_refl_view, None)
+    }
+
+    /// The regional scene shares only the verified material table and maps.
+    /// Its TLAS, cards, interior and light bindings have a different origin.
+    pub(crate) fn new_static_region(&self, device: &wgpu::Device, queue: &wgpu::Queue, init: RtSceneInit, clouds: &wgpu::TextureView) -> Self {
+        Self::new_for_view(device, queue, init, Some(clouds), Some(&self.layer_mean_buf))
+    }
+
+    fn new_for_view(device: &wgpu::Device, queue: &wgpu::Queue, init: RtSceneInit, cloud_refl_view: Option<&wgpu::TextureView>, shared_means: Option<&wgpu::Buffer>) -> Self {
+        // Static cuts have one geometry per source, no streaming mutations,
+        // and no writes through the dynamic registration path.
+        let regional = shared_means.is_some();
+        let entries = if regional { MAX_INSTANCES } else { TABLE_ENTRIES };
         let features = crate::look::shader_features();
         let mut config = RtSceneConfig::from_env();
         // (`--rt-scene-match`) the kit's near rung where it is resident, as the raster draws it.
         config.kit_near = kit_near_for(features.glass_rt, crate::facade::window_depth_from_args()) || crate::rt_match::kit();
-        let geo_buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("rt-geometries"), size: TABLE_ENTRIES as u64 * 16, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let geo_buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("rt-geometries"), size: entries as u64 * 16, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let layers = init.kit_layers.max(1);
-        let grey: Vec<[f32; 4]> = vec![[0.5, 0.5, 0.5, 1.0]; layers as usize];
-        let layer_mean_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("rt-layer-means"), contents: bytemuck::cast_slice(&grey), usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST });
+        let layer_mean_buf = shared_means.cloned().unwrap_or_else(|| {
+            let grey: Vec<[f32; 4]> = vec![[0.5, 0.5, 0.5, 1.0]; layers as usize];
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("rt-layer-means"), contents: bytemuck::cast_slice(&grey), usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST })
+        });
         // (`--rt-shadows`, rt_leaf.rs) the leaf region after the shared pool, with the pass only.
-        let leaf_on = crate::rt_leaf::enabled();
+        let leaf_on = !regional && crate::rt_leaf::enabled();
         // (`--rt-scene-match`) the skin slots' words past the shared pool and leaf region.
-        let skin_on = crate::rt_match::skin() && (crate::rt_match::SKIN_TOTAL_WORDS as u64 * 4) <= device.limits().max_storage_buffer_binding_size as u64;
+        let skin_on = !regional && crate::rt_match::skin() && (crate::rt_match::SKIN_TOTAL_WORDS as u64 * 4) <= device.limits().max_storage_buffer_binding_size as u64;
         let posed_bytes = posed::TOTAL_WORDS as u64 * 4;
         let posed_on = skin_on && crate::rt_match::posed_fig()
             && posed_bytes <= device.limits().max_buffer_size
             && posed_bytes <= u64::from(device.limits().max_storage_buffer_binding_size);
-        let dyn_buf_bytes = if posed_on { posed::TOTAL_WORDS } else if skin_on { crate::rt_match::SKIN_TOTAL_WORDS } else if leaf_on { LEAF_TOTAL_WORDS } else { DYN_TOTAL_WORDS } as u64 * 4;
+        let dyn_buf_bytes = if regional { 64 } else if posed_on { posed::TOTAL_WORDS } else if skin_on { crate::rt_match::SKIN_TOTAL_WORDS } else if leaf_on { LEAF_TOTAL_WORDS } else { DYN_TOTAL_WORDS } as u64 * 4;
         let dyn_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rt-dyn-pool"),
             size: dyn_buf_bytes,
@@ -2067,7 +2083,7 @@ impl RtScene {
                 spatial: SpatialGrid::default(),
                 built_set: HashSet::new(),
                 history_owners: None,
-                table: RangeAlloc::new(TABLE_ENTRIES),
+                table: RangeAlloc::new(entries),
                 instances: vec![],
                 lumen_ownership: crate::radiance_cache::native::active().then_some(0),
                 dyn_count: 0,
@@ -2101,7 +2117,7 @@ impl RtScene {
             }),
             authored_motion: features.trace_authored.then(Default::default),
             skin: std::sync::OnceLock::new(),
-            bytes: cache_bytes + TABLE_ENTRIES as u64 * 16 + layers as u64 * 16 + int_bytes + dyn_buf_bytes + water_field_bytes + std::mem::size_of::<RtWaterParams>() as u64 + 96,
+            bytes: cache_bytes + entries as u64 * 16 + if regional { 0 } else { layers as u64 * 16 } + int_bytes + dyn_buf_bytes + water_field_bytes + std::mem::size_of::<RtWaterParams>() as u64 + 96,
         }
     }
 

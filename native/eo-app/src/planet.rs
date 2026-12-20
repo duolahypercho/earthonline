@@ -42,6 +42,7 @@ pub struct Options {
     pub start: Option<GeoPos>,
     pub package: Option<PathBuf>,
     pub package_off: bool,
+    pub lumen: bool,
 }
 
 impl Options {
@@ -85,6 +86,7 @@ struct Cut {
 }
 
 struct Cook {
+    lumen: bool,
     stream: Stream,
     package: Option<Package>,
     models: Vec<Exterior>,
@@ -118,6 +120,7 @@ impl Cook {
             eprintln!("planet package {} ({})", p.attribution, p.license);
         }
         Ok(Self {
+            lumen: options.lumen,
             stream,
             package,
             models: vec![],
@@ -197,13 +200,12 @@ impl Cook {
             .palette
             .as_ref()
             .map(|(k, a)| (k.as_ref(), &a.materials));
-        let scene = Arc::new(Scene::new(
-            &self.stream,
-            frame,
-            previous,
-            &self.models,
-            palette,
-        )?);
+        let scene = Scene::new(&self.stream, frame, previous, &self.models, palette)?;
+        let scene = Arc::new(if self.lumen && focus.level() == DETAIL_LEVEL {
+            scene.with_regional_lighting()
+        } else {
+            scene
+        });
         #[cfg(test)]
         let visual = start.elapsed();
         let island = (walking && focus.level() == DETAIL_LEVEL)

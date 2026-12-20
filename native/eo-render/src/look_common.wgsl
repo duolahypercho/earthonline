@@ -284,6 +284,11 @@ const LX_BIT_HEADLIGHT_SHADOWS: u32 = 32u;
 const LX_BIT_LIT_FOG: u32 = 64u;
 const LX_BIT_SMOOTH_TIME: u32 = 128u;
 
+// Unlike feature switches this is a per-view coordinate-space marker.
+fn lk_regional_view() -> bool {
+    return (bitcast<u32>(look.lx[0].x) & 256u) != 0u;
+}
+
 // Whether a lighting addition is on this frame (`bit`: one of LX_BIT_*).
 // SF_LX_BITS (look.rs `ShaderFeatures`) are the additions compiled in: one
 // off at start folds to false here and its code leaves the pipeline.

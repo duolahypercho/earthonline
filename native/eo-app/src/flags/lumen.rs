@@ -178,7 +178,7 @@ fn prerequisites(scene: bool, gi: bool, reflection: bool, f: &eo_render::look::S
 pub(super) fn state(r: &Renderer) -> Value {
     let gi = r.rt_gi();
     let refl = r.rt_reflect();
-    let scene = r.rt_scene();
+    let scene = r.view_rt_scene();
     let cards = scene.map(|s| s.lumen_surface_cache_stats());
     let cache = r.radiance_cache();
     let compiled = eo_render::look::shader_features();

@@ -1243,6 +1243,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-audio" | "--audio-null" => {} // read by audio::AudioRuntime::start
             "--no-photo-mode" => {} // read by photo.rs (`--no-dof` is handled by quality::Switches + photo.rs)
             "--planet" => o.planet.on = true,
+            "--planet-lumen" | "--no-planet-lumen" => o.planet.lumen = s == "--planet-lumen",
             "--no-planet" => o.planet.off = true,
             "--no-planet-cache" => o.planet.no_cache = true,
             "--planet-at" => o.planet.start = Some(crate::planet::parse_pos(&val()?)?),
@@ -8437,7 +8438,9 @@ mod play_defaults_tests {
         let read = |line: &[&str]| parse_full(&raw(line)).unwrap().1.planet;
         assert!(!read(&["--play"]).on);
         let live = read(&["--play","--planet","--planet-at","0,180,90","--no-planet-cache","--planet-package","local.json"]);
-        assert!(live.on && live.no_cache && live.package.is_some());
+        assert!(live.on && live.no_cache && live.package.is_some() && !live.lumen);
+        assert!(read(&["--play","--planet","--no-planet-lumen","--planet-lumen"]).lumen);
+        assert!(!read(&["--play","--planet","--planet-lumen","--no-planet-lumen"]).lumen);
         assert_eq!(live.start.unwrap().lon(),-180.);
         assert!(read(&["--play","--no-planet","--planet"]).off);
         assert!(!live.enabled(false));

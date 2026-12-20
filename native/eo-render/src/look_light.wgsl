@@ -839,7 +839,7 @@ fn lk_shadow_ex(world: vec3<f32>, ng: vec3<f32>, soft: bool) -> f32 {
         vd = distance(world, look.cam_pos.xyz); // probe pass
     }
     let split = look.cascade_split;
-    if (look.key_dir.w <= 0.0) {
+    if (look.key_dir.w <= 0.0 || lk_regional_view()) {
         return 1.0;
     }
     let far = LK_SHADOW_FAR && lk_far_on();

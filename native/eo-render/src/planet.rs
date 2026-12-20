@@ -1,6 +1,7 @@
 //! Alternative far-shore geometry for a non-city view. Same HDR target,
 //! jitter, look, reverse Z and resolve as the city, no second render pass.
 mod buildings;
+mod lighting;
 use crate::{GpuContext, Renderer};
 pub use buildings::Buildings;
 use eo_assets::region::Exterior;
@@ -25,6 +26,7 @@ pub struct Scene {
     /// have their own building-local index buffer and signed base vertex.
     pub objects: Vec<(Placement, std::ops::Range<u32>)>,
     pub buildings: Buildings,
+    lighting: Option<lighting::Lighting>,
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
 }
@@ -45,6 +47,7 @@ impl Scene {
             previous,
             objects: vec![],
             buildings: Buildings::default(),
+            lighting: None,
             vertices: Vec::with_capacity(count * SIDE * SIDE),
             indices: Vec::with_capacity(count * INTERVALS * INTERVALS * 6),
         };
@@ -137,6 +140,7 @@ impl Scene {
         self.vertices.len() * std::mem::size_of::<Vertex>()
             + self.indices.len() * 4
             + self.buildings.bytes()
+            + self.lighting.as_ref().map_or(0, lighting::Lighting::bytes)
     }
     pub fn triangles(&self) -> usize {
         (self.indices.len() + self.buildings.indices.len()) / 3
@@ -220,6 +224,9 @@ struct BuildingDraw {
 }
 
 pub(crate) struct Draw {
+    trace: Option<Box<crate::rt_scene::RtScene>>,
+    trace_pipeline: Option<wgpu::RenderPipeline>,
+    trace_frames: std::sync::atomic::AtomicU64,
     buildings: Option<BuildingDraw>,
     pipeline: wgpu::RenderPipeline,
     vertices: wgpu::Buffer,
@@ -244,8 +251,15 @@ impl Draw {
         renderer: &Renderer,
         opaque: &wgpu::RenderPipeline,
         ownership: Option<&wgpu::BindGroup>,
+        traced: bool,
     ) {
-        pass.set_pipeline(&self.pipeline);
+        let pipeline = if traced {
+            self.trace_frames.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.trace_pipeline.as_ref().expect("regional MRT pipeline with its TLAS")
+        } else {
+            &self.pipeline
+        };
+        pass.set_pipeline(pipeline);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
         pass.draw_indexed(0..self.count, 0, 0..1);
@@ -254,10 +268,8 @@ impl Draw {
         pass.set_bind_group(0, &bindings[renderer.probe.front().0], &[]);
         pass.set_vertex_buffer(0, draw.vertices.slice(..));
         pass.set_index_buffer(draw.indices.slice(..), wgpu::IndexFormat::Uint32);
-        let glass = renderer
-            .class_pipelines
-            .as_ref()
-            .and_then(|cp| cp.glass.as_ref());
+        let classes = if traced { &renderer.class_rt_pipelines } else { &renderer.class_pipelines };
+        let glass = classes.as_ref().and_then(|cp| cp.glass.as_ref());
         // General and unsplit pipelines still expect the ownership layout
         // when no faces are virtualized. submit_visible has selected the
         // unfiltered camera binding for this view. Split glass uses only 0/1.
@@ -293,6 +305,7 @@ impl Renderer {
         if let Some(maps) = &self.look.virtual_maps { maps.cut(); }
         self.cc0.retire_virtual_interest();
         self.look.sky.invalidate_region();
+        if let Some(shadow) = &self.rt_shadow { shadow.invalidate_region(); }
         self.invalidate_lumen_region();
     }
 
@@ -316,11 +329,13 @@ impl Renderer {
             return;
         };
         let d = &ctx.device;
-        let pipeline = self.planet.as_ref().map(|p| p.pipeline.clone()).unwrap_or_else(|| {
+        let build_pipeline = |traced: bool| {
             let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("farshore globe"), bind_group_layouts: &[None,Some(self.look.main_bind_group_layout())], immediate_size: 0
             });
-            let shader = crate::pipeline_threads::module(d,Some("farshore globe"),&crate::farshore::shader_source());
+            let source = if traced { lighting::shader_source() } else { crate::farshore::shader_source() };
+            let shader = crate::pipeline_threads::module(d,Some("farshore globe"),&source);
+            let rt_targets = crate::rt_composite::receiver_targets();
             let targets = [
                 Some(wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL }),
                 Some(wgpu::ColorTargetState { format: crate::IDS_FORMAT, blend: None, write_mask: wgpu::ColorWrites::empty() }),
@@ -338,12 +353,24 @@ impl Renderer {
                     stencil: Default::default(), bias: Default::default() }),
                 multisample: wgpu::MultisampleState { count:self.sample_count, ..Default::default() },
                 fragment: Some(wgpu::FragmentState { module:&shader,
-                    entry_point:Some(if self.debug_ids { "planet_fs_ids" } else { "planet_fs" }),
+                    entry_point:Some(if traced { "fs_rtg" } else if self.debug_ids { "planet_fs_ids" } else { "planet_fs" }),
                     compilation_options:Default::default(),
-                    targets: if self.debug_ids { &targets } else { &targets[..1] },
+                    targets: if traced { &rt_targets } else if self.debug_ids { &targets } else { &targets[..1] },
                 }), multiview_mask:None,cache:None
             })
-        });
+        };
+        let pipeline = self.planet.as_ref().map(|p| p.pipeline.clone())
+            .unwrap_or_else(|| build_pipeline(false));
+        // A regional TLAS has no parked city's light set, moving actors or
+        // reservoirs. Use the live Lumen path only on compatible detail cuts.
+        let trace = scene.lighting.as_ref().zip(self.rt_scene.as_ref())
+            .filter(|_| !space && !self.debug_ids && self.sample_count == 1
+                && self.rt_gi.as_ref().is_some_and(|g| g.lumen_screen_probes_active())
+                && self.rt_composite.is_some() && self.rt_path_trace.is_none()
+                && self.rt_restir_di.is_none() && self.rt_sharc.is_none())
+            .map(|(light, city)| Box::new(light.upload(self, ctx, city)));
+        let trace_pipeline = trace.as_ref().map(|_| self.planet.as_ref()
+            .and_then(|p| p.trace_pipeline.clone()).unwrap_or_else(|| build_pipeline(true)));
         let buffer = |contents, usage| {
             d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("resident globe"),
@@ -390,6 +417,9 @@ impl Renderer {
             }
         });
         self.planet = Some(Draw {
+            trace,
+            trace_pipeline,
+            trace_frames: std::sync::atomic::AtomicU64::new(0),
             buildings,
             pipeline,
             space,

@@ -1408,6 +1408,7 @@ pub const LX_BIT_LIGHT_SHADOWS: u32 = 1 << 4;
 pub const LX_BIT_HEADLIGHT_SHADOWS: u32 = 1 << 5;
 pub const LX_BIT_LIT_FOG: u32 = 1 << 6;
 pub const LX_BIT_SMOOTH_TIME: u32 = 1 << 7;
+const LX_BIT_REGIONAL: u32 = 1 << 8;
 /// Rows of `Look.lx` (see `LookUniform::lx` for who owns which).
 /// Rows 16..24 carry frame-constant ambient occluder/soffit/lobe terms precomputed
 /// once per frame on CPU in `LookGpu::update` so `ambient.wgsl` avoids per-pixel SH loads.
@@ -8486,6 +8487,10 @@ impl LookGpu {
 
     /// Write this frame's uniforms (the look, the cascade boxes and matrices).
     pub fn update(&self, queue: &wgpu::Queue, cam: &Camera, copy_step: f32) {
+        self.update_in_region(queue, cam, copy_step, false);
+    }
+
+    pub(crate) fn update_in_region(&self, queue: &wgpu::Queue, cam: &Camera, copy_step: f32, regional: bool) {
         if self.camera_look_active() {
             self.cam_lut.upload(queue);
         }
@@ -8726,11 +8731,13 @@ impl LookGpu {
         let deck = crate::deck_rooms::uniform([cam.eye.x as f64, cam.eye.y as f64, cam.eye.z as f64]);
         // (`--interior-pbr`) the market's enclosure in nine lanes no shader read before; zero
         // (the uniform as before) without the option or an enclosure.
-        let enc = self.options.interior_pbr.then_some(self.interior_enclosure).flatten();
+        let enc = (self.options.interior_pbr && !regional).then_some(self.interior_enclosure).flatten();
         let enc_lanes = enc.map_or([0.0f32; 9], |e| [1.0, e.origin_xz[0], e.origin_xz[1], e.floor_y, e.ceiling_y, e.inv_across_xz[0], e.inv_across_xz[1], e.inv_back_xz[0], e.inv_back_xz[1]]);
         crate::scene_light::note_exposure(exposure, m.sun.altitude_deg); // (`--scene-light-capture`; nothing when off)
         let u = LookUniform {
-            key_dir: v4(f.key_dir, if shadows_on { f.shadow_strength } else { 0.0 }),
+            // The parked city's depth maps are suppressed in other frames.
+            // Keep the strength for a sun ray in a resident regional TLAS.
+            key_dir: v4(f.key_dir, if shadows_on || regional && self.options.shadows { f.shadow_strength } else { 0.0 }),
             key: v4(f.key, exposure), // adapted (f.exposure with every sky stage off)
             rim_dir: v4(f.rim_dir, enc_lanes[7] as f64), // w: (`--interior-pbr`) the enclosure's inverse back, x
             rim: v4(f.rim, enc_lanes[8] as f64), // w: (`--interior-pbr`) its inverse back, z
@@ -8880,7 +8887,7 @@ impl LookGpu {
             u.key_dir[3] > 0.0 && u.sun[1] > -0.02 && l_len2 >= 1e-6,
             std::sync::atomic::Ordering::Relaxed,
         );
-        if self.options.pbr.has(crate::brdf::PbrFeatures::LIGHTING) {
+        if !regional && self.options.pbr.has(crate::brdf::PbrFeatures::LIGHTING) {
             self.pbr_sources.lock().unwrap().write(cam.eye, glam::Vec3::from_slice(&u.key_dir), &mut u.lx);
             if self.options.lighting.rt_gi && crate::rt_scene::rt_emissive_bounce() {
                 u.lx[28][0] = 0.;
@@ -8908,7 +8915,7 @@ impl LookGpu {
         // Explicit volumes are culled on CPU to those within 450 m of the camera (covering all
         // 420 m RT/DDGI/probe rays in every direction) or intersecting the view frustum, avoiding
         // 16-entry SSBO scans on every pixel when outdoors far from interior boxes.
-        if self.options.interior_volumes && self.compiled.interior_volumes_active() {
+        if !regional && self.options.interior_volumes && self.compiled.interior_volumes_active() {
             let explicit = self.interior_volumes.lock().unwrap();
             let count = if !explicit.is_empty() {
                 let planes = crate::frustum_planes(cam.view_proj());
@@ -8984,9 +8991,21 @@ impl LookGpu {
             u.lx[20][3] = 0.0;
             u.lx[21][3] = 0.0;
         }
+        if regional {
+            // Light grids, probes and liquid simulations belong to SF.
+            // Preserve daylight and weather in the regional tangent frame.
+            u.lx[LX_FLAGS] = [f32::from_bits(0x3f80_0000 | LX_BIT_REGIONAL), 0., 0., 0.];
+            u.lx[LX_SPARE] = [0.; 4];
+            u.lx[LX_LIQUID_0] = [0.; 4];
+            u.lx[LX_LIQUID_1] = [0.; 4];
+            u.lx[17][3] = 0.;
+            u.lx[28][0] = 0.;
+            u.deck_room_min = [0.; 4];
+            u.deck_room_max = [0.; 4];
+        }
         // A missing page pass (including a cold frame) must see only cascades.
         u.lx[LX_VSM..].fill([0.; 4]);
-        if let Some(maps) = &self.virtual_maps {
+        if let Some(maps) = self.virtual_maps.as_ref().filter(|_| !regional) {
             maps.update(cascades[0].view_proj, f.key_dir, cam.eye.to_array(), fwd.to_array(), copy_step,
                 self.options.shadow_slope_bias || self.options.z_stabilize);
         }

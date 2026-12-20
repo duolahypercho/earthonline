@@ -288,7 +288,7 @@ fn receiver_lobes(f: crate::look::ShaderFeatures) -> (bool, bool) {
     (f.rt_gi || traced, ((f.rt_reflect || f.glass_rt) && !f.pt_specular) || traced)
 }
 
-fn receiver_wgsl(input: &str, shade: &str) -> String {
+pub(crate) fn receiver_wgsl(input: &str, shade: &str) -> String {
     let f = crate::look::shader_features();
     let (gi, refl) = receiver_lobes(f);
     output_wgsl(gi, refl, f.rt_shadows, f.pt_restir_di, input, shade)

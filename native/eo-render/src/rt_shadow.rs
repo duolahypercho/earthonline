@@ -300,6 +300,11 @@ impl RtShadow {
         self.state.lock().unwrap().active_size = active;
     }
 
+    pub(crate) fn invalidate_region(&self) {
+        // Distinct tangent frames may have the same local camera and hour.
+        self.state.lock().unwrap().made = None;
+    }
+
     pub fn stats(&self) -> RtShadowStats {
         self.state.lock().unwrap().stats
     }

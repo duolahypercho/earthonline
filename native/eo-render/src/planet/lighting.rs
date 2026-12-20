@@ -1,0 +1,358 @@
+//! One bounded trace input in the resident cut's tangent frame. Neither the
+//! SF object table nor its dynamic lights are meaningful in this frame.
+use super::{Scene, Vertex};
+use crate::{
+    GpuContext, Renderer,
+    rt_scene::{RtGeom, RtKey, RtScene, RtSceneInit},
+    scene::{ObjectKind, Vertex as TraceVertex},
+};
+use eo_data::planet::INTERVALS;
+use glam::Vec3;
+use wgpu::util::DeviceExt;
+
+const SIDE: usize = INTERVALS + 1;
+const PATCH_VERTICES: usize = SIDE * SIDE;
+const PATCH_INDICES: usize = INTERVALS * INTERVALS * 6;
+const REACH_M: f32 = 768.;
+const MAX_INPUT_BYTES: usize = 64 << 20;
+
+struct Source {
+    key: RtKey,
+    geometry: RtGeom,
+    min: Vec3,
+    max: Vec3,
+}
+
+#[derive(Default)]
+pub(super) struct Lighting {
+    vertices: Vec<TraceVertex>,
+    indices: Vec<u32>,
+    sources: Vec<Source>,
+    terrain_triangles: usize,
+}
+
+fn intersects(lo: Vec3, hi: Vec3) -> bool {
+    let near = Vec3::ZERO.clamp(lo, hi);
+    near.x * near.x + near.z * near.z <= REACH_M * REACH_M && hi.y > -1000.
+}
+
+impl Lighting {
+    pub(super) fn bytes(&self) -> usize {
+        std::mem::size_of_val(self.vertices.as_slice())
+            + std::mem::size_of_val(self.indices.as_slice())
+            + std::mem::size_of_val(self.sources.as_slice())
+    }
+
+    fn fits(&self, vertices: usize, indices: usize) -> bool {
+        self.bytes()
+            + std::mem::size_of::<Source>()
+            + vertices * std::mem::size_of::<TraceVertex>()
+            + indices * 4
+            <= MAX_INPUT_BYTES
+    }
+
+    fn patch(&mut self, id: usize, vertices: &[Vertex], indices: &[u32]) -> Option<()> {
+        let mut min = Vec3::splat(f32::INFINITY);
+        let mut max = Vec3::splat(f32::NEG_INFINITY);
+        for v in vertices {
+            let p = Vec3::from_array(v.pos);
+            min = min.min(p);
+            max = max.max(p);
+        }
+        if !intersects(min, max) {
+            return Some(());
+        }
+        if !self.fits(vertices.len(), indices.len()) {
+            return None;
+        }
+        let start = self.vertices.len() as u32;
+        let first = self.indices.len() as u32;
+        for v in vertices {
+            // Material zero is the renderer's vertex-colour material. The
+            // tracer decodes the stored paint with pow(rgb, 2.2).
+            let [r, g, b] = v
+                .albedo
+                .map(|c| (c.clamp(0., 1.).powf(1. / 2.2) * 255.).round() as u8);
+            self.vertices.push(TraceVertex {
+                pos: v.pos,
+                normal: eo_assets::glb::pack_normal(Vec3::from_array(v.normal)),
+                color: u32::from_le_bytes([r, g, b, 255]),
+            });
+        }
+        let base = (id * PATCH_VERTICES) as u32;
+        for &index in indices {
+            let local = index.checked_sub(base)?;
+            if local >= vertices.len() as u32 {
+                return None;
+            }
+            self.indices.push(local);
+        }
+        self.sources.push(Source {
+            key: RtKey::Cell(id as i32, 0),
+            geometry: RtGeom {
+                base_vertex: start,
+                vertex_count: vertices.len() as u32,
+                first_index: first,
+                index_count: indices.len() as u32,
+                kind: ObjectKind::Terrain as u32,
+                material: 0,
+            },
+            min,
+            max,
+        });
+        self.terrain_triangles += indices.len() / 3;
+        Some(())
+    }
+
+    fn from_cut(scene: &Scene) -> Option<Self> {
+        let kit = &scene.buildings;
+        // A legacy base-colour preview can append unrelated triangles to
+        // the terrain. Never interpret that stream as registered geometry.
+        if scene.objects.len() != kit.appearances.len()
+            || scene.vertices.len() % PATCH_VERTICES != 0
+            || scene.indices.len() != scene.vertices.len() / PATCH_VERTICES * PATCH_INDICES
+        {
+            return None;
+        }
+        let mut result = Self::default();
+        for (id, (v, i)) in scene
+            .vertices
+            .chunks_exact(PATCH_VERTICES)
+            .zip(scene.indices.chunks_exact(PATCH_INDICES))
+            .enumerate()
+        {
+            result.patch(id, v, i)?;
+        }
+        if result.terrain_triangles == 0 {
+            return None;
+        }
+        // One BLAS per registered placement. Parts use local indices and
+        // carry the exact resolved kit slot in the high byte of each colour.
+        for parts in kit.objects.chunk_by(|a, b| a.lod_group == b.lod_group) {
+            let first = parts.first()?;
+            let mut min = Vec3::from(first.min);
+            let mut max = Vec3::from(first.max);
+            let mut count = 0;
+            for p in parts {
+                if p.base_vertex != first.base_vertex
+                    || p.material != first.material
+                    || p.first_index != first.first_index + count
+                {
+                    return None;
+                }
+                min = min.min(Vec3::from(p.min));
+                max = max.max(Vec3::from(p.max));
+                count += p.index_count;
+            }
+            if !intersects(min, max) {
+                continue;
+            }
+            let indices = kit
+                .indices
+                .get(first.first_index as usize..)?
+                .get(..count as usize)?;
+            let len = *indices.iter().max()? as usize + 1;
+            let vertices = kit.vertices.get(first.base_vertex as usize..)?.get(..len)?;
+            if !result.fits(vertices.len(), indices.len()) {
+                return None;
+            }
+            result.sources.push(Source {
+                key: RtKey::StaticModel(first.lod_group),
+                geometry: RtGeom {
+                    base_vertex: result.vertices.len() as u32,
+                    first_index: result.indices.len() as u32,
+                    index_count: count,
+                    vertex_count: len as u32,
+                    kind: ObjectKind::Kit as u32,
+                    material: first.material,
+                },
+                min,
+                max,
+            });
+            result.vertices.extend_from_slice(vertices);
+            result.indices.extend_from_slice(indices);
+        }
+        (result.sources.len() <= crate::rt_scene::MAX_INSTANCES as usize).then_some(result)
+    }
+
+    pub(super) fn upload(&self, renderer: &Renderer, ctx: &GpuContext, city: &RtScene) -> RtScene {
+        let d = &ctx.device;
+        let upload = |name, contents| {
+            d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(name),
+                contents,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::BLAS_INPUT,
+            })
+        };
+        let vertices = upload(
+            "regional trace vertices",
+            bytemuck::cast_slice(&self.vertices),
+        );
+        let indices = upload(
+            "regional trace indices",
+            bytemuck::cast_slice(&self.indices),
+        );
+        let textures = renderer.kit_textures.each_ref().map(crate::array_view);
+        let mut rt = city.new_static_region(
+            d,
+            &ctx.queue,
+            RtSceneInit {
+                vertex_buf: &vertices,
+                index_buf: &indices,
+                material_buf: &renderer._material_buf,
+                look_buf: renderer.look.look_buffer(),
+                kit_albedo_view: Some(&textures[0]),
+                kit_normal_view: Some(&textures[1]),
+                kit_orm_view: Some(&textures[2]),
+                kit_layers: renderer.texture_layers,
+            },
+            renderer.look.sky.cloud_refl_view(),
+        );
+        rt.lumen_attached = true;
+        for src in &self.sources {
+            let geoms = vec![src.geometry];
+            let cards = rt.prepare_cards(
+                src.key,
+                &geoms,
+                src.min,
+                src.max,
+                crate::rt_gi::lumen::scene::source::Source {
+                    vertices: &self.vertices,
+                    indices: &self.indices,
+                    vertex_at: 0,
+                    index_at: 0,
+                },
+            );
+            rt.add_prepared(src.key, geoms, src.min, src.max, cards);
+        }
+        rt
+    }
+}
+
+impl Scene {
+    /// Prepare on the regional worker. A cut is either completely registered
+    /// inside the trace radius or remains on the existing forward path.
+    pub fn with_regional_lighting(mut self) -> Self {
+        self.lighting = Lighting::from_cut(&self);
+        self
+    }
+}
+
+impl Renderer {
+    /// The city scene stays parked, so model streaming still updates it.
+    /// All ray dispatches use just the scene that owns the current view.
+    pub fn view_rt_scene(&self) -> Option<&RtScene> {
+        match &self.planet {
+            Some(draw) => draw.trace.as_deref(),
+            None => self.rt_scene.as_ref(),
+        }
+    }
+
+    pub fn planet_lighting_status(&self) -> Option<serde_json::Value> {
+        let draw = self.planet.as_ref()?;
+        let input = draw._scene.lighting.as_ref();
+        let stats = draw.trace.as_deref().map(RtScene::stats);
+        Some(serde_json::json!({
+            "attached": draw.trace.is_some(),
+            "live": draw.trace.as_deref().is_some_and(RtScene::live),
+            "input_bytes": input.map(Lighting::bytes),
+            "scene_bytes": draw.trace.as_ref().map(|s| s.bytes),
+            "ground_triangles": input.map(|l| l.terrain_triangles),
+            "building_triangles": input.map(|l| l.indices.len()/3-l.terrain_triangles),
+            "tlas_instances": stats.as_ref().map(|s|s.instances),
+            "tlas_triangles": stats.as_ref().map(|s|s.instance_triangles),
+            "updates": stats.as_ref().map(|s|s.updates),
+            "opaque_submissions": draw.trace_frames.load(std::sync::atomic::Ordering::Relaxed),
+        }))
+    }
+}
+
+pub(super) fn shader_source() -> String {
+    let mut shader = crate::farshore::shader_source();
+    shader.push_str(&crate::look::sf_select(
+        &crate::rt_composite::receiver_wgsl("PlanetV", "planet_receiver(in)"),
+    ));
+    shader.push_str(crate::wgsl!("planet/lighting.wgsl"));
+    shader
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::look::{ShaderFeatures, with_shader_features};
+    use wgpu::naga;
+
+    #[test]
+    fn regional_receiver_matches_the_shared_opaque_targets() {
+        for (reflect, shadows, precision) in [
+            (false, false, false),
+            (true, false, false),
+            (true, true, true),
+        ] {
+            let f = ShaderFeatures {
+                rt_gi: true,
+                rt_reflect: reflect,
+                rt_shadows: shadows,
+                cache_precision: precision,
+                physical_materials: true,
+                radiance_cache: true,
+                ..ShaderFeatures::NONE
+            };
+            with_shader_features(f, || {
+                let src = shader_source();
+                let module = naga::front::wgsl::parse_str(&src)
+                    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                naga::valid::Validator::new(
+                    naga::valid::ValidationFlags::all(),
+                    naga::valid::Capabilities::all(),
+                )
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                let entry = module
+                    .entry_points
+                    .iter()
+                    .find(|ep| ep.name == "fs_rtg")
+                    .unwrap();
+                let ty = &module.types[entry.function.result.as_ref().unwrap().ty].inner;
+                let naga::TypeInner::Struct { members, .. } = ty else {
+                    panic!("expected MRT output")
+                };
+                let targets = crate::rt_composite::receiver_targets();
+                assert_eq!(members.len(), targets.len());
+                for (i, m) in members.iter().enumerate() {
+                    assert!(
+                        matches!(m.binding,Some(naga::Binding::Location{location,..}) if location==i as u32)
+                    );
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn regional_patches_rebase_indices_and_skip_the_far_hemisphere() {
+        let v = |x, y, z| Vertex {
+            pos: [x, y, z],
+            normal: [0., 1., 0.],
+            albedo: [0.25, 0.5, 0.],
+        };
+        let mut data = Lighting::default();
+        let patch = [v(0., 550., 0.), v(1., 550., 0.), v(0., 550., 1.)];
+        let first = PATCH_VERTICES as u32;
+        data.patch(0, &patch, &[0, 2, 1]).unwrap();
+        data.patch(1, &patch, &[first, first + 2, first + 1])
+            .unwrap();
+        assert_eq!(data.terrain_triangles, 2);
+        assert_eq!(data.indices, [0, 2, 1, 0, 2, 1]);
+        let g = data.sources[1].geometry;
+        assert_eq!((g.base_vertex, g.first_index, g.index_count), (3, 3, 3));
+        let color = data.vertices[3].color.to_le_bytes();
+        assert!(((color[1] as f32 / 255.).powf(2.2) - 0.5).abs() < 0.005);
+        data.patch(2, &[v(0., -12_000_000., 0.); 3], &[0, 2, 1])
+            .unwrap();
+        data.patch(3, &[v(REACH_M + 1., 550., 0.); 3], &[0, 2, 1])
+            .unwrap();
+        assert_eq!(data.sources.len(), 2);
+        assert!(!data.fits(MAX_INPUT_BYTES, 1));
+        assert!(data.patch(4, &patch, &[0, 2, 1]).is_none());
+    }
+}

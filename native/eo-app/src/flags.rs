@@ -82,7 +82,8 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
         "virtual_texturing":renderer.cc0.virtual_report(),
         "vt_split_feedback":renderer.vt_split_status(),
         "planet": renderer.planet_scene().map(|scene| json!({
-            "objects":scene.objects.len(), "triangles":scene.triangles(), "geometry_bytes":scene.bytes()
+            "objects":scene.objects.len(), "triangles":scene.triangles(), "geometry_bytes":scene.bytes(),
+            "lighting":renderer.planet_lighting_status()
         })),
         "gpu_passes": {
             "ray_queries":renderer.gpu_device().features().contains(eo_render::wgpu::Features::EXPERIMENTAL_RAY_QUERY),
@@ -187,6 +188,13 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         "control":"launch", "switches":["--planet","--no-planet"],
         "requested":args.iter().any(|a| a=="--planet") && !args.iter().any(|a| a=="--no-planet"),
         "requires":["--play","fly-mode"], "active":renderer.planet_scene().is_some()
+    });
+    status["launch_switches"]["planet-lumen"] = json!({
+        "control":"launch", "switches":["--planet-lumen","--no-planet-lumen"],
+        "requested":args.iter().rev().find(|a| matches!(a.as_str(), "--planet-lumen"|"--no-planet-lumen"))
+            .is_some_and(|a| a=="--planet-lumen"),
+        "requires":["--planet","--lumen","surface detail","ray queries"],
+        "active":renderer.planet_lighting_status().is_some_and(|s|s["live"]==true && s["opaque_submissions"].as_u64().unwrap_or(0)>0)
     });
     status["launch_switches"]["planet-package"] = json!({
         "control":"launch", "switches":["--planet-package","--no-planet-package"],
