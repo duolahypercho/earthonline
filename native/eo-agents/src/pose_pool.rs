@@ -1183,6 +1183,7 @@ impl LivePosePool {
                 req.agent.flags & crate::AGENT_PLAYER == 0
                     && crate::props::prop_slot(kind).is_some_and(|i| lib.meta.carry_grip[i])
             });
+            let portrait = portrait_model == Some(req.agent.model);
             let edge = if portrait { live_radius } else { admission };
             let weight = 1. - smoothstep(edge - 2., edge, req.dist_to_cam);
             let mut baked = None;
@@ -1255,7 +1256,6 @@ impl LivePosePool {
             };
             let forward = world_rot * Vec3::Z;
             let yaw = forward.x.atan2(forward.z);
-            let portrait = portrait_model == Some(req.agent.model);
             // Honour the same expiry as prune even for small pools.
             if self.states.get(&req.citizen_key).is_some_and(|s| s.fitted != rest.is_some()
                 || portrait && !(0.0..4.0).contains(&(time - s.last_time))) {
