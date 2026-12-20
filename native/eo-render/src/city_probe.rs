@@ -12,7 +12,8 @@
 //! Counter/table readbacks are required every pair. Attachment snapshots
 //! run only on flagged pairs. Exclude copies and their later poll frames.
 //! With coverage + COPY=1, snapshot static raster and VT ownership
-//! using the existing early draw. Regional and inactive data remain absent.
+//! using the existing early draw. The submitted kit route audit also
+//! copies the bounded late opaque commands. Regional frames remain absent.
 //! EO_LAB_CITY_PROBE_SHADED=1 adds a face-key attachment on those sampled
 //! draws. It records the final early opaque city surface before late cull.
 //! A still reserves the same untimed capture for a candidate convergence
@@ -32,6 +33,8 @@ mod attribution;
 mod coverage;
 mod demand;
 mod geometry;
+#[path = "city_probe/coverage/routes.rs"]
+mod routes;
 pub(crate) mod instance_votes;
 pub(crate) mod shaded;
 pub(crate) mod split;
@@ -157,6 +160,7 @@ pub(super) struct Frame {
     actual_writers: Vec<usize>,
     coverage: Option<coverage::Capture>,
     instance_votes: Option<instance_votes::Readback>,
+    late_routes: Option<Result<routes::Late, &'static str>>,
 }
 
 struct Comparison {
@@ -211,6 +215,7 @@ impl Frame {
             actual_writers: vec![],
             coverage: None,
             instance_votes: None,
+            late_routes: None,
         }
     }
 
@@ -484,6 +489,8 @@ impl Frame {
             |s| s.describe(&self.lanes),
         );
         if self.mode == Mode::Coverage {
+            data["submitted_kit_routes"] = routes::report(self.snapshot.as_ref(), &self.lanes, self.late_routes.as_ref(),
+                self.coverage.as_ref().and_then(coverage::Capture::route_inputs));
             data["coverage"] = self.coverage.as_ref().map_or_else(
                 || json!({"state":"unavailable"}),
                 |c| c.report(self.snapshot.as_ref(), &data["geometry"]),
@@ -626,6 +633,39 @@ impl Renderer {
         });
         ShotCoverage(captured.filter(|f| !f.lanes.is_empty() || instance_votes::enabled()))
     }
+}
+
+/// Only the real late opaque draw paired with a coverage-mode early copy.
+pub(super) fn late_routes_requested(r: &Renderer) -> bool {
+    r.city_probe.as_ref().is_some_and(|pending| {
+        pending.lock().unwrap().as_ref().is_some_and(|f| {
+            f.mode == Mode::Coverage && f.snapshot.is_some() && f.late_routes.is_none()
+        })
+    })
+}
+
+pub(super) fn capture_late_routes(
+    r: &Renderer, enc: &mut wgpu::CommandEncoder, lanes: Vec<(u64, u64, u32)>,
+) {
+    let Some(pending) = &r.city_probe else { return };
+    let mut guard = pending.lock().unwrap();
+    let Some(f) = guard.as_mut().filter(|f| f.mode == Mode::Coverage && f.late_routes.is_none()) else { return };
+    let Some(snapshot) = f.snapshot.as_ref() else { return };
+    if snapshot.objects != r.object_count {
+        f.late_routes = Some(Err("late_object_table_changed"));
+        return;
+    }
+    if f.coverage.as_ref().is_some_and(|c| !c.routes_current(r)) {
+        f.late_routes = Some(Err("late_bank_roster_changed"));
+        return;
+    }
+    // Keep the combined upper bound used by the early coverage capture.
+    // A large snapshot may leave no room; its existing evidence still maps.
+    let reserved = coverage::extra_bytes()
+        + if f.set.is_none() && instance_votes::enabled() { instance_votes::BYTES } else { 0 };
+    let budget = r.look.device.limits().max_buffer_size.min(128 * 1024 * 1024)
+        .saturating_sub(reserved).saturating_sub(snapshot.buf.size());
+    f.late_routes = Some(routes::Late::capture(r, enc, &f.lanes, lanes, budget));
 }
 
 pub(super) fn shot_depth_requested(r: &Renderer) -> bool {

@@ -5020,6 +5020,9 @@ impl Renderer {
                     && !drs_subrect && city_bounds.is_some()
                     && (self.cluster_draw.is_none() || ownership.is_some())
             };
+            let mut late_routes = (late && occlusion && part == CityPart::Opaque
+                && control.is_none() && replay.is_none() && city_probe::late_routes_requested(self))
+                .then(Vec::new);
             let mut pending = self.city_probe.as_ref().filter(|_| {
                 full_early() && active_size == (1920, 1080) && lab::toggle_u32("city_skip", 0) == 0
             }).map(|p| p.lock().unwrap());
@@ -5355,6 +5358,9 @@ impl Renderer {
                     if let Some(p) = probe.as_deref_mut() {
                         p.record(counter, offset, bound.expect("probe requires bounded draws").min(self.object_count));
                     }
+                    if let (Some(lanes), Some(bound)) = (&mut late_routes, bound) {
+                        lanes.push((counter, offset, bound.min(self.object_count)));
+                    }
                     if writer.is_some() {
                         // Issue feedback first against the pre-class depth.
                         // The writer cannot change any color or depth target.
@@ -5421,6 +5427,9 @@ impl Renderer {
             if let Some(p) = probe {
                 drop(pass);
                 p.capture(self, enc, active_depth, &attachments, control.is_some());
+            } else if let Some(lanes) = late_routes {
+                drop(pass);
+                city_probe::capture_late_routes(self, enc, lanes);
             }
         };
         // Previews can replay the same lists with different geometry.

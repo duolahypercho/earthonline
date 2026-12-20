@@ -5,6 +5,7 @@
 //! Optional early face keys resolve actual material ownership at this stage.
 mod issued;
 use super::shaded;
+use crate::cluster_draw::kit::ShadedBank;
 use crate::{Renderer, cluster_draw::VisibilityView, virtual_texture as vt};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -45,6 +46,7 @@ pub(super) fn sample(frame: u64) -> bool {
 
 pub(super) struct Capture {
     view: Option<VisibilityView>,
+    route_banks: Option<Vec<ShadedBank>>,
     roster: Option<Value>,
     banks: Vec<crate::cluster_draw::kit::CapturedBank>,
     material_bound: Option<bool>,
@@ -56,6 +58,18 @@ pub(super) struct Capture {
 }
 
 impl Capture {
+    pub(super) fn route_inputs(&self) -> Option<(&[[u32; 4]], &[ShadedBank])> {
+        Some((self.view.as_ref()?.slots.as_ref(), self.route_banks.as_deref()?))
+    }
+
+    pub(super) fn routes_current(&self, r: &Renderer) -> bool {
+        let (Some(early), Some(banks)) = (&self.view, &self.route_banks) else { return true };
+        r.cluster_draw.as_ref().is_some_and(|draw| {
+            draw.shaded_banks().as_ref() == Some(banks)
+                && draw.visibility().is_some_and(|late| Arc::ptr_eq(&late.slots, &early.slots))
+        })
+    }
+
     pub(super) fn can_measure_faces(&self) -> bool {
         self.view.is_some() && self.owner_plan.is_ok()
     }
@@ -122,6 +136,7 @@ impl Capture {
             enc.copy_buffer_to_buffer(src, 0, &buffer, size - 2 * vt::layout().bytes(), vt::layout().bytes());
         }
         Some(Self {
+            route_banks: view.as_ref().and_then(|_| draw?.shaded_banks()),
             view,
             roster,
             banks,

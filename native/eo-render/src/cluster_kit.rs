@@ -17,7 +17,7 @@ mod replay;
 use replay::Catalog;
 pub(crate) use replay::Upload;
 
-pub(super) const BANKS: usize = 16;
+pub(crate) const BANKS: usize = 16;
 pub(super) const CLUSTERS: usize = 128;
 pub(super) const WORDS: usize = CLUSTERS * CLUSTER_TRIANGLES * 3;
 // Two 128-face visibility slots per exact node. The immutable pinned
@@ -469,7 +469,64 @@ pub(crate) struct CapturedBank {
     pub slots: Box<[u32]>,
 }
 
+/// Frozen CPU addresses used by the camera material pass. A bank may be
+/// reused between sampled frames, so keep the generation with its owner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ShadedBank {
+    pub bank: usize,
+    pub object: u32,
+    pub kind: u32,
+    pub born: u64,
+    pub serial: u64,
+    pub clusters: std::ops::Range<u32>,
+    pub source_limit: u32,
+    pub source_count: u32,
+    pub shaded_first: u32,
+}
+
 impl ClusterDraw {
+    /// At most one entry per active camera bank. Assembly writes at
+    /// kit_output(bank). Only start_ranges adds the material output delta.
+    pub(crate) fn shaded_banks(&self) -> Option<Vec<ShadedBank>> {
+        if !self.kit_config.as_ref()?.camera || self.material_visibility_active() != Some(true) {
+            return None;
+        }
+        let arena = self.arena.as_ref()?;
+        let (indices, delta) = arena.shading()?;
+        let stream = self.stream.lock().unwrap();
+        let roster = &stream.kit;
+        if stream.parked || roster.dirty || !roster.catalog.enabled() {
+            return None;
+        }
+        let serial = stream.stats.submitted_serial.checked_add(1)?;
+        let mut result = Vec::with_capacity(BANKS);
+        for (bank, &active) in roster.active.iter().enumerate() {
+            let Some(object) = active else { continue };
+            let candidate = &roster.candidates.get(&object)?.1;
+            if !matches!(candidate.kind, ObjectKind::Kit | ObjectKind::Building) {
+                continue;
+            }
+            let clusters = &candidate.mesh.clusters;
+            let source_count = clusters.iter().filter(|c| c.parent == 0)
+                .try_fold(0u32, |n, c| n.checked_add(c.original_count()))?;
+            let shaded_first = arena.kit_output(bank).checked_add(delta)?;
+            let end = shaded_first.checked_add(source_count)?;
+            if !roster.current(bank, serial) || roster.born[bank] == 0
+                || clusters.len() > self.bank_clusters || source_count == 0
+                || source_count > arena.kit_stride() || u64::from(end) * 4 > indices.size()
+            {
+                return None;
+            }
+            let base = u32::try_from(self.static_clusters + bank * self.bank_clusters).ok()?;
+            result.push(ShadedBank {
+                bank, object, kind: candidate.kind as u32, born: roster.born[bank], serial,
+                clusters: base..base.checked_add(u32::try_from(clusters.len()).ok()?)?,
+                source_limit: arena.output(), source_count, shaded_first,
+            });
+        }
+        Some(result)
+    }
+
     /// Bind dynamic GPU IDs to immutable bake records for independent
     /// replay. The bank layout is fixed even while the active counts vary.
     pub fn roster(&self) -> serde_json::Value {
