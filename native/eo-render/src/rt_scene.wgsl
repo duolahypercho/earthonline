@@ -379,6 +379,8 @@ const RT_DYN_VTAG_TAILLIGHT: u32 = 5u;
 const RT_DYN_VTAG_LAMP_GLOW: u32 = 6u;
 const RT_DYN_VTAG_PERSON: u32 = 7u;
 const RT_DYN_VTAG_EMISSIVE: u32 = 248u;
+const RT_DYN_VTAG_BLADE: u32 = 249u;
+const RT_DYN_VTAG_GROVE_WOOD: u32 = 250u;
 
 // (`--rt-emissive-bounce`) Lumen-style emissive mesh bounce clamp & gain constants (mirrored in rt_scene.rs).
 const RT_EMISSIVE_DIFFUSE_KNEE: f32 = 2.5;
@@ -1615,7 +1617,9 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
         let colour = rt_dyn[RT_DYN_VERT_BASE_W + i0 * 5u + 4u];
         let vc = unpack4x8unorm(colour);
         let vtag = u32(round(vc.a * 255.0));
-        let blade = rt_is_fig_blade(dyn_kind, part_flags);
+        let grove_blade = dyn_kind == RT_DYN_KIND_PROP && vtag == RT_DYN_VTAG_BLADE;
+        let grove_wood = dyn_kind == RT_DYN_KIND_PROP && vtag == RT_DYN_VTAG_GROVE_WOOD;
+        let blade = grove_blade || rt_is_fig_blade(dyn_kind, part_flags);
         if (stop_on_bf && !blade && part_flags != RT_DYN_PART_FOLIAGE && vtag != RT_DYN_VTAG_FOLIAGE && dot(n, d) > 0.05) {
             r.n = n;
             r.flags = RT_HF_BACKFACE;
@@ -1626,8 +1630,9 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
         }
         let base_rgb = rt_srgb(vc.rgb);
         r.n = n;
-        if (dyn_kind == RT_DYN_KIND_FIG) {
-            // trace.wgsl already baked the source pigment and mapped material.
+        if (dyn_kind == RT_DYN_KIND_FIG || grove_blade || grove_wood) {
+            // The pose pass already baked the source pigment and finish.
+            // Never shade an open geometric blade as a closed canopy proxy.
             // Both sides of a blade use the same opaque dielectric response.
             let c1 = rt_srgb(unpack4x8unorm(rt_dyn[RT_DYN_VERT_BASE_W + i1 * 5u + 4u]).rgb);
             let c2 = rt_srgb(unpack4x8unorm(rt_dyn[RT_DYN_VERT_BASE_W + i2 * 5u + 4u]).rgb);

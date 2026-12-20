@@ -33,6 +33,7 @@ impl Materials {
 }
 
 pub(super) struct Packed {
+    pub wood_vertices: u32,
     pub vertices: Vec<PropVertex>,
     pub indices: Vec<u32>,
 }
@@ -72,11 +73,22 @@ impl Packed {
                 };
             }
         }
+        // Ray hits use the vertex tag, since these are the actual open
+        // blades, not a closed canopy proxy. Never let a triangle straddle
+        // the two tags, or reference a vertex outside its slot.
+        if wood == 0 || wood >= b.v.len() || b.opaque.is_empty() || b.cut.is_empty()
+            || !b.opaque.len().is_multiple_of(3) || !b.cut.len().is_multiple_of(3)
+            || b.opaque.iter().any(|&i| i as usize >= wood)
+            || b.cut.iter().any(|&i| !(wood..b.v.len()).contains(&(i as usize)))
+        {
+            return None;
+        }
         b.opaque.append(&mut b.cut);
         if b.opaque != mesh.indices {
             return None;
         }
         Some(Self {
+            wood_vertices: wood as u32,
             vertices: b.v,
             indices: b.opaque,
         })

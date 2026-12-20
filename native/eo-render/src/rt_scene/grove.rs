@@ -1,0 +1,471 @@
+//! Ray ownership for paired grove ranges. Real open blade triangles already
+//! have gaps. Keep them opaque in the BLAS and carry the exact blade
+//! vertex tag, leaving the lacy proxy path and shadow-only card twins alone.
+#[cfg(test)]
+mod tests;
+
+use super::{
+    DYN_GEO_BASE_W, DYN_GEO_WORDS, DYN_IDX_BASE_W, DYN_INST_WORDS, DYN_VERT_BASE_W, RT_DYN_BIT,
+    RT_DYN_KIND_PROP, RT_DYN_PART_OPAQUE, RT_DYN_VTAG_BLADE, RT_DYN_VTAG_GROVE_WOOD, RT_LEAF_BIT,
+    RT_MASK_SCENE, RtKey, RtScene,
+};
+use crate::{
+    props::{F_WEATHER_WIND, F_WIND},
+    rigid_vegetation::grove::{Demand, MAX_SLOTS, Pair},
+    scene::GpuObject,
+};
+use std::{cmp::Reverse, collections::HashSet, sync::Mutex};
+use wgpu::{Blas, Buffer, Device};
+
+pub(crate) type View<'a> = (&'a RtScene, Option<&'a crate::agents::AgentsGpu>, glam::Vec3);
+const LIVE: usize = MAX_SLOTS - 2;
+const VERTEX: usize = 5;
+const RECORD: usize = DYN_INST_WORDS + DYN_GEO_WORDS;
+const _: () = assert!(RECORD == 16 && DYN_INST_WORDS == 12 && DYN_GEO_WORDS == 4);
+const JOB_BYTES: usize = 48;
+type Job = [u32; JOB_BYTES / 4];
+pub(crate) type Pose = [u32; 6];
+
+#[derive(Clone, Copy)]
+pub(super) struct Layout {
+    prefix: usize,
+    metadata: usize,
+    data: usize,
+    end: usize,
+    triangles: u64,
+}
+
+impl Layout {
+    // Only the selected set is expanded for tracing. Metadata words at
+    // either end of the prefix stay reserved, including every skin and fig.
+    pub(super) fn new(bytes: u64, limit: u64, budget: u64) -> Option<Self> {
+        let prefix = usize::try_from(bytes / 4).ok()?;
+        let metadata = prefix.checked_next_multiple_of(DYN_INST_WORDS)?;
+        let data = metadata.checked_add(RECORD * MAX_SLOTS)?;
+        if metadata < super::DYN_TOTAL_WORDS || data / DYN_INST_WORDS >= RT_LEAF_BIT as usize {
+            return None;
+        }
+        let triangles = (budget - budget.div_ceil(4)).min(300_000);
+        // Worst case: three unique 5-word vertices and three indices per
+        // triangle. The exact words are checked again on each admission.
+        let end = (data + triangles as usize * 18 + LIVE * (VERTEX - 1))
+            .min(usize::try_from(limit / 4).ok()?);
+        (triangles > 0 && end > data).then_some(Self { prefix, metadata, data, end, triangles })
+    }
+
+    pub(super) fn bytes(self) -> u64 { self.end as u64 * 4 }
+
+    fn instance(self, i: usize) -> usize { self.metadata + i * DYN_INST_WORDS }
+    fn geometry(self, i: usize) -> usize { self.metadata + MAX_SLOTS * DYN_INST_WORDS + i * DYN_GEO_WORDS }
+
+    // Stable metadata and nonoverlapping storage for the exact previous
+    // allocations. Moving the camera must not repack a clean wind-off BLAS.
+    fn admit(self, snapshot: &Snapshot, demand: &[Demand], pairs: &mut [Option<Pair>],
+        clean: impl Fn(usize, Pair) -> Option<usize>,
+    ) -> Admission {
+        let mut a = Admission::default();
+        let mut dirty = Vec::new();
+        let mut used = Vec::new();
+        let mut left = snapshot.allowance.min(self.triangles);
+        for (i, entry) in pairs.iter_mut().enumerate() {
+            let Some(p) = *entry else { continue };
+            if !snapshot.ready.get(i).copied().unwrap_or(false) {
+                *entry = None;
+                a.deferred += 1;
+            } else if let Some(at) = clean(i, p) {
+                used.push((at, at + words(p)));
+                a.vertices[p.slot] = Some(at);
+            } else {
+                dirty.push((i, p));
+            }
+        }
+        used.sort_unstable();
+        dirty.sort_unstable_by_key(|(i, _)| (Reverse(demand[*i].camera.max(demand[*i].c0)), *i));
+        for (i, pair) in dirty {
+            let cost = u64::from(pair.indices / 3);
+            let mut start = self.data.next_multiple_of(VERTEX);
+            let count = words(pair);
+            for &(lo, hi) in &used {
+                if start + count <= lo { break; }
+                start = hi.next_multiple_of(VERTEX);
+            }
+            if cost > left || start + count > self.end {
+                pairs[i] = None;
+                a.deferred += 1;
+            } else {
+                used.insert(used.partition_point(|&(v, _)| v < start), (start, start + count));
+                a.vertices[pair.slot] = Some(start);
+                left -= cost;
+            }
+        }
+        a
+    }
+}
+
+fn words(p: Pair) -> usize {
+    p.vertices as usize * VERTEX + p.indices as usize
+}
+
+struct Admission {
+    vertices: [Option<usize>; MAX_SLOTS],
+    deferred: usize,
+}
+impl Default for Admission {
+    fn default() -> Self { Self { vertices: [None; MAX_SLOTS], deferred: 0 } }
+}
+
+#[derive(Default)]
+pub(crate) struct Snapshot {
+    ready: Vec<bool>,
+    pose: Pose,
+    allowance: u64,
+}
+
+/// The last blocked job can be larger than one frame's ordinary share.
+/// Remember its actual cost briefly. Repeated misses then retain the same
+/// affordable subset instead of dropping all pairs every other update.
+#[derive(Default)]
+pub(super) struct Pressure([u64; 4]);
+
+impl Pressure {
+    pub(super) fn observe(&mut self, blocked: u64) {
+        self.0.rotate_right(1);
+        self.0[0] = blocked;
+    }
+    fn allowance(&self, budget: u64, skin: u64, posed: u64, wind: u64) -> u64 {
+        let regular = self.0.iter().copied().max().unwrap_or(0);
+        budget.saturating_sub(skin).saturating_sub(posed).saturating_sub(wind).saturating_sub(regular)
+    }
+}
+
+/// A pair in range can enter the static TLAS together or defer together.
+/// Do not leave half an original at the build or the instance limit.
+pub(super) fn static_owners(
+    candidates: impl Iterator<Item = RtKey>, capacity: usize,
+    partners: &std::collections::HashMap<RtKey, RtKey>,
+) -> Vec<RtKey> {
+    if partners.is_empty() { return candidates.take(capacity).collect(); }
+    let mut keys: Vec<_> = candidates.collect();
+    if !keys.iter().any(|k| matches!(k, RtKey::Grove(_))) {
+        keys.truncate(capacity);
+        return keys;
+    }
+    let mut available: HashSet<_> = keys.iter().copied().filter(|k| matches!(k, RtKey::Grove(_))).collect();
+    let mut out = Vec::with_capacity(keys.len().min(capacity));
+    for key in keys {
+        if out.len() == capacity { break; }
+        if let RtKey::Grove(_) = key && let Some(&partner) = partners.get(&key) {
+            if out.len() + 2 > capacity || !available.remove(&key) || !available.remove(&partner) {
+                continue;
+            }
+            out.push(partner);
+        }
+        out.push(key);
+    }
+    out
+}
+
+#[derive(Clone)]
+pub(crate) struct Bank {
+    layout: Layout,
+    pool: Buffer,
+    rows: Vec<[u32; 2]>,
+}
+
+impl RtScene {
+    pub(crate) fn grove_bank(&self, rows: Vec<[u32; 2]>, objects: &[GpuObject]) -> Option<Bank> {
+        let layout = self.grove_layout?;
+        let mut state = self.state.lock().unwrap();
+        let mut seen = HashSet::new();
+        for &row in rows.iter().flatten() {
+            let object = objects.get(row as usize)?;
+            let entry = state.entries.get(&RtKey::Grove(row))?;
+            let [g] = entry.geoms.as_slice() else { return None };
+            if !seen.insert(row) || object.base_vertex < 0 || object.base_vertex as u32 != g.base_vertex
+                || object.first_index != g.first_index || object.index_count != g.index_count
+                || object.material != g.material || !crate::rigid_vegetation::grove::is_source(object)
+            {
+                return None;
+            }
+        }
+        for &[a, b] in &rows {
+            state.grove_pairs.insert(RtKey::Grove(a), RtKey::Grove(b));
+            state.grove_pairs.insert(RtKey::Grove(b), RtKey::Grove(a));
+        }
+        Some(Bank { layout, pool: self.dyn_buf.clone(), rows })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Owner {
+    epoch: u64,
+    rows: [u32; 2],
+    pair: Pair,
+}
+
+#[derive(Clone)]
+struct Item {
+    owner: Owner,
+    pose: Pose,
+    job: Job,
+    blas: Blas,
+    dirty: bool,
+}
+
+#[derive(Default)]
+struct State {
+    serial: u64,
+    admission: Admission,
+    allowance: u64,
+    parked: bool,
+    pose: Pose,
+    cache: Vec<Item>,
+    encoded: Option<(u64, u64, bool)>,
+}
+
+pub(crate) struct Gpu {
+    epoch: u64,
+    bank: Bank,
+    device: Device,
+    jobs: Buffer,
+    bindings: wgpu::BindGroup,
+    pipeline: wgpu::ComputePipeline,
+    state: Mutex<State>,
+}
+
+fn shader(types: &str) -> String {
+    let atlas = crate::props_lib::P_BIG | crate::props_lib::P_TEX;
+    format!("{types}\nconst GR_ATLAS:u32={atlas}u;\nconst GR_PROP:u32={RT_DYN_KIND_PROP}u;\nconst GR_WOOD:u32={RT_DYN_VTAG_GROVE_WOOD}u;
+        const GR_BLADE:u32={RT_DYN_VTAG_BLADE}u;\nconst GR_PART:u32={RT_DYN_PART_OPAQUE}u;
+        const GR_GEOMETRY:u32={DYN_GEO_BASE_W}u;\nconst GR_VERTEX:u32={DYN_VERT_BASE_W}u;
+        const GR_INDEX:u32={DYN_IDX_BASE_W}u;\n{}", crate::wgsl!("grove.wgsl"))
+}
+
+impl Gpu {
+    pub(crate) fn new(d: &Device, types: &str, bank: Bank, epoch: u64, inputs: [&Buffer; 4],
+        materials: &Buffer, atlas: &wgpu::TextureView, sampler: &wgpu::Sampler,
+    ) -> Self {
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("grove trace"), source: wgpu::ShaderSource::Wgsl(shader(types).into()),
+        });
+        let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("grove trace"), layout: None, module: &module, entry_point: Some("grove_trace"),
+            compilation_options: Default::default(), cache: None,
+        });
+        let jobs = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("grove trace jobs"), size: (JOB_BYTES * LIVE) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
+        });
+        let mut entries: Vec<_> = inputs.into_iter().chain([&jobs, &bank.pool, materials]).enumerate().map(|(i, b)| {
+            wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }
+        }).collect();
+        entries.push(wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(atlas) });
+        entries.push(wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::Sampler(sampler) });
+        let bindings = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("grove trace"), layout: &pipeline.get_bind_group_layout(0), entries: &entries,
+        });
+        Self { epoch, bank, device: d.clone(), jobs, bindings, pipeline, state: Default::default() }
+    }
+
+    pub(crate) fn bytes(&self) -> u64 { self.jobs.size() }
+
+    pub(crate) fn snapshot(&self, (scene, agents, eye): View<'_>, pose: Pose) -> Option<Snapshot> {
+        if scene.dyn_buf != self.bank.pool { return None; }
+        let limit = scene.config.scene_radius_m.min(scene.config.drop_radius_m);
+        let (ready, posed, wind, pressure, settled_skin) = {
+            let st = scene.state.lock().unwrap();
+            let ready: Vec<bool> = self.bank.rows.iter().map(|rows| rows.iter().all(|&row| {
+                st.entries.get(&RtKey::Grove(row)).is_some_and(|entry| entry.ready() && entry.distance(eye) <= limit)
+            })).collect();
+            let posed = st.posed.as_ref().map_or(0, super::posed::State::next_build_triangles);
+            let settled_skin: u64 = st.skin_active.iter().map(|p| u64::from(p.key.index_count / 3)).sum();
+            (ready, posed, st.stats.wind.triangles, Pressure(st.grove_pressure.0), settled_skin)
+        };
+        // No actor snapshot on an ordinary street outside the grove region.
+        let skin = if ready.iter().any(|&r| r) {
+            agents.map_or(0, |a| scene.skin_selection(a, eye).iter()
+                .map(|p| u64::from(p.key.index_count / 3)).sum::<u64>())
+        } else { 0 };
+        let allowance = pressure.allowance(scene.config.build_triangles, skin.max(settled_skin), posed, wind);
+        Some(Snapshot { ready, allowance, pose })
+    }
+
+    pub(crate) fn admit(&self, snapshot: Option<Snapshot>, demand: &[Demand], pairs: &mut [Option<Pair>], serial: u64) {
+        let snapshot = snapshot.unwrap_or_default();
+        let mut st = self.state.lock().unwrap();
+        let admission = self.bank.layout.admit(&snapshot, demand, pairs, |source, p| {
+            st.cache.iter().find(|item| item.job[0] as usize == source
+                && item.owner.pair == p && item.pose == snapshot.pose).map(|v| v.job[8] as usize)
+        });
+        st.parked = false;
+        st.serial = serial;
+        st.pose = snapshot.pose;
+        st.allowance = snapshot.allowance;
+        st.admission = admission;
+    }
+
+    pub(crate) fn idle(&self, serial: u64) {
+        let mut st = self.state.lock().unwrap();
+        st.parked = false;
+        st.serial = serial;
+        st.allowance = 0;
+        st.admission = Admission::default();
+    }
+
+    pub(crate) fn park(&self) {
+        let mut st = self.state.lock().unwrap();
+        st.parked = true;
+        st.encoded = None;
+    }
+
+    pub(crate) fn report(&self, current: u64) -> serde_json::Value {
+        let st = self.state.lock().unwrap();
+        let l = self.bank.layout;
+        let (serial, builds, published) = st.encoded.unwrap_or_default();
+        let valid = !st.parked && st.encoded.is_some() && current == st.serial && current == serial;
+        let active = if valid { st.cache.as_slice() } else { &[] };
+        let triangles: u64 = active.iter().map(|i| u64::from(i.owner.pair.indices / 3)).sum();
+        serde_json::json!({
+            "epoch": self.epoch, "capacity_bytes": (l.end - l.prefix) * 4, "job_bytes": self.bytes(),
+            "triangle_cap": l.triangles, "allowance": st.allowance.min(l.triangles),
+            "deferred": st.admission.deferred, "admission": st.serial, "parked": st.parked,
+            "encoded": valid.then_some(serial), "rebuilt_tlas": valid && published, "instances": active.len(),
+            "triangles": triangles, "built_triangles": if valid { builds } else { 0 }, "mask": RT_MASK_SCENE,
+            "owners": active.iter().map(|item| {
+                let p = item.owner.pair;
+                [u64::from(item.job[0]), p.slot as u64, p.generation,
+                    u64::from(item.owner.rows[0]), u64::from(item.owner.rows[1])]
+            }).collect::<Vec<_>>(),
+        })
+    }
+
+    pub(crate) fn plan(&self, pool: &Buffer, serial: u64,
+        draws: impl Iterator<Item = (u32, Pair, u32, u32)>,
+    ) -> Option<Plan<'_>> {
+        if pool != &self.bank.pool { return None; }
+        let st = self.state.lock().unwrap();
+        let mut plan = Plan { gpu: Some(self), serial, ..Default::default() };
+        let l = self.bank.layout;
+        if st.parked || serial != st.serial { return Some(plan); }
+        for (source, pair, base, first) in draws {
+            let i = pair.slot;
+            let owner = Owner { epoch: self.epoch, rows: self.bank.rows[source as usize], pair };
+            let vertex = st.admission.vertices[i].expect("admitted raster pair has reserved ray storage");
+            let index = vertex + pair.vertices as usize * VERTEX;
+            debug_assert!(i < MAX_SLOTS && index + pair.indices as usize <= l.end);
+            let job = [
+                source, base, first, pair.wood_vertices,
+                pair.vertices, pair.indices, l.instance(i) as u32, l.geometry(i) as u32,
+                vertex as u32, index as u32, 0, 0,
+            ];
+            let previous = st.cache.iter().find(|v| v.owner == owner);
+            let dirty = previous.is_none_or(|v| v.job != job || v.pose != st.pose);
+            let blas = previous.map_or_else(|| self.device.create_blas(
+                &wgpu::CreateBlasDescriptor {
+                    label: Some("grove triangles"), flags: wgpu::AccelerationStructureFlags::PREFER_FAST_BUILD,
+                    update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+                },
+                wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: vec![size(pair)] },
+            ), |v| v.blas.clone());
+            plan.owners.push(owner);
+            plan.items.push(Item { owner, pose: st.pose, job, blas, dirty });
+        }
+        Some(plan)
+    }
+}
+
+pub(crate) fn pose(flags: u32, t: f32, dir: [f32; 2], amp: f32, speed: f32) -> Pose {
+    if flags & F_WIND == 0 { return [0; 6]; }
+    [flags & (F_WIND | F_WEATHER_WIND), t.to_bits(), dir[0].to_bits(), dir[1].to_bits(),
+        amp.to_bits(), speed.to_bits()]
+}
+
+fn size(p: Pair) -> wgpu::BlasTriangleGeometrySizeDescriptor {
+    wgpu::BlasTriangleGeometrySizeDescriptor {
+        vertex_format: wgpu::VertexFormat::Float32x3, vertex_count: p.vertices,
+        index_format: Some(wgpu::IndexFormat::Uint32), index_count: Some(p.indices),
+        flags: wgpu::AccelerationStructureGeometryFlags::OPAQUE,
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Plan<'a> {
+    gpu: Option<&'a Gpu>,
+    serial: u64,
+    pub(super) owners: Vec<Owner>,
+    items: Vec<Item>,
+}
+
+impl Plan<'_> {
+    pub(super) fn replaces(&self, key: RtKey) -> bool {
+        matches!(key, RtKey::Grove(row) if self.owners.iter().any(|o| o.rows.contains(&row)))
+    }
+    pub(super) fn len(&self) -> usize { self.owners.len() }
+    pub(super) fn requested(&self) -> bool {
+        self.gpu.is_some_and(|gpu| {
+            let st = gpu.state.lock().unwrap();
+            !st.parked && (!self.owners.is_empty() || st.admission.deferred != 0)
+        })
+    }
+    pub(super) fn triangles(&self) -> u64 {
+        self.owners.iter().map(|o| u64::from(o.pair.indices / 3)).sum()
+    }
+    pub(super) fn builds(&self) -> u64 { self.items.iter().filter(|i| i.dirty).count() as u64 }
+    pub(super) fn build_triangles(&self) -> u64 {
+        self.items.iter().filter(|i| i.dirty).map(|i| u64::from(i.owner.pair.indices / 3)).sum()
+    }
+
+    pub(super) fn submit(&self, q: &wgpu::Queue) {
+        let Some(gpu) = self.gpu else { return };
+        let jobs: Vec<Job> = self.items.iter().filter(|i| i.dirty).map(|i| i.job).collect();
+        if !jobs.is_empty() {
+            // As in posed::State::prepare, Metal resolves indirect BLAS
+            // resource IDs only after this build batch has been submitted.
+            let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("grove BLAS publication"),
+            });
+            let work = jobs.iter().map(|j| j[4].max(j[5])).max().unwrap();
+            q.write_buffer(&gpu.jobs, 0, bytemuck::cast_slice(&jobs));
+            {
+                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("grove trace poses"), timestamp_writes: None,
+                });
+                pass.set_pipeline(&gpu.pipeline);
+                pass.set_bind_group(0, &gpu.bindings, &[]);
+                pass.dispatch_workgroups(work.div_ceil(64), jobs.len() as u32, 1);
+            }
+            let pool = &gpu.bank.pool;
+            let builds: Vec<_> = self.items.iter().filter(|i| i.dirty).map(|i| {
+                let p = i.owner.pair;
+                (i, size(p))
+            }).collect();
+            let entries: Vec<_> = builds.iter().map(|(i, size)| wgpu::BlasBuildEntry {
+                blas: &i.blas,
+                geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
+                    size, vertex_buffer: pool, first_vertex: i.job[8] / 5, vertex_stride: 20,
+                    index_buffer: Some(pool), first_index: Some(i.job[9]),
+                    transform_buffer: None, transform_buffer_offset: None,
+                }]),
+            }).collect();
+            enc.build_acceleration_structures(entries.iter(), std::iter::empty());
+            q.submit([enc.finish()]);
+        }
+    }
+
+    pub(super) fn publish(&self, publish: bool) {
+        let Some(gpu) = self.gpu else { return };
+        let mut st = gpu.state.lock().unwrap();
+        if publish { st.cache.clone_from(&self.items); }
+        st.encoded = Some((self.serial, self.build_triangles(), publish));
+    }
+
+    pub(super) fn place(&self, tlas: &mut wgpu::Tlas, first: usize) {
+        for (i, item) in self.items.iter().enumerate() {
+            let custom = RT_DYN_BIT | (item.job[6] / DYN_INST_WORDS as u32);
+            debug_assert_eq!(custom & RT_LEAF_BIT, 0);
+            tlas[first + i] = Some(wgpu::TlasInstance::new(
+                &item.blas, [1.,0.,0.,0., 0.,1.,0.,0., 0.,0.,1.,0.], custom, RT_MASK_SCENE as u8,
+            ));
+        }
+    }
+}

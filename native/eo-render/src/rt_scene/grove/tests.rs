@@ -1,0 +1,336 @@
+use super::*;
+use crate::{
+    look::{ShaderFeatures, with_shader_features},
+    props::{GpuPropInstance, wind_probe_params},
+    props_lib::{P_BIG, P_TEX, PropMaterial, PropVertex},
+    rt_scene::{RtSceneInit, module_source, static_cells, test_context},
+    scene::{LOD_LANDMARK_NEAR, ObjectKind, Vertex},
+};
+use glam::Vec3;
+use wgpu::{BufferUsages as U, util::DeviceExt};
+
+fn pair(slot: usize) -> Pair {
+    Pair { slot, generation: 7, indices: 6, vertices: 6, wood_vertices: 3 }
+}
+
+fn original(row: u32) -> GpuObject {
+    let mut o = GpuObject::new(ObjectKind::Landmark, [3.99, -1., -1.], [4.01, 1., 15.], row * 3, 3, 0);
+    o.lod_role = LOD_LANDMARK_NEAR;
+    o.far_first_index = 1;
+    o
+}
+
+#[test]
+fn grove_rt_limits_keep_existing_slots_and_camera_priority() {
+    let prefix = (super::super::posed::TOTAL_WORDS * 4) as u64;
+    assert!(Layout::new(prefix, prefix, 400_000).is_none());
+    let layout = Layout::new(prefix, 128 << 20, 400_000).unwrap();
+    assert!(layout.bytes() <= 128 << 20);
+    for i in 0..MAX_SLOTS {
+        assert!(layout.instance(i) >= layout.prefix);
+        assert_eq!(layout.instance(i) % 12, 0);
+        assert_eq!(layout.geometry(i) % 4, 0);
+        assert!(layout.instance(i) + 12 <= layout.geometry(0));
+        assert!(layout.geometry(i) + 4 <= layout.data);
+        assert_eq!((layout.instance(i) as u32 / 12) & RT_LEAF_BIT, 0);
+    }
+    let camera = Demand { camera: 100, c0: 0 };
+    let sun = Demand { camera: 0, c0: 40 };
+    let mut a = [Some(pair(0)), Some(pair(1))];
+    let mut request = Snapshot { allowance: 2, ready: vec![true; 2], ..Default::default() };
+    assert_eq!(layout.admit(&request, &[sun, camera], &mut a, |_,_| None).deferred, 1);
+    assert_eq!(a, [None, Some(pair(1))]);
+    request.allowance = 0;
+    assert_eq!(layout.admit(&request, &[sun, camera], &mut a, |_,_| None).deferred, 1);
+    assert_eq!(a, [None, None]);
+    request.allowance = 2;
+    let mut a = [Some(pair(1))];
+    assert_eq!(layout.admit(&request, &[sun], &mut a, |_,_| None).deferred, 0);
+    assert_eq!(a[0], Some(pair(1)));
+}
+
+#[test]
+fn grove_rt_sustained_pressure_keeps_a_subset_and_charges_only_new_builds() {
+    let layout = Layout::new((super::super::DYN_TOTAL_WORDS * 4) as u64, 128 << 20, 400_000).unwrap();
+    let mut pressure = Pressure::default();
+    let camera = Demand { camera: 16_384, c0: 0 };
+    let sun = Demand { camera: 0, c0: 80 };
+    let demand = [camera, camera, camera, sun, sun, sun, sun, sun];
+    let mut previous = None;
+    for frame in 0..60 {
+        // Missing one large ordinary job every third frame must not
+        // alternately disable all groves and re-upload them.
+        pressure.observe(if frame % 3 == 0 { 210_000 } else { 0 });
+        let mut pairs = std::array::from_fn::<_, 8, _>(|slot| {
+            Some(Pair { indices: 75_000, vertices: 26_000, ..pair(slot) })
+        });
+        let allowance = pressure.allowance(400_000, 52_000, 31_000, 7_000);
+        let request = Snapshot { allowance, ready: vec![true; pairs.len()], ..Default::default() };
+        let a = layout.admit(&request, &demand, &mut pairs, |_, _| None);
+        assert_eq!(pairs.iter().flatten().count(), 4);
+        assert!(pairs[..4].iter().all(Option::is_some));
+        assert_eq!(a.deferred, 4);
+        assert_eq!(allowance, 100_000);
+        let quiet = Snapshot { allowance: 0, ..request };
+        let retained = layout.admit(&quiet, &demand, &mut pairs, |_, p| a.vertices[p.slot]);
+        assert_eq!(retained.deferred, 0);
+        assert_eq!(retained.vertices, a.vertices);
+        if let Some(last) = previous { assert_eq!(last, a.vertices); }
+        previous = Some(a.vertices);
+    }
+    for _ in 0..4 { pressure.observe(0); }
+    assert_eq!(pressure.allowance(400_000, 52_000, 31_000, 7_000), 310_000);
+}
+
+#[test]
+fn grove_rt_tlas_boundary_never_keeps_half_a_fallback() {
+    let [a,b,c,d] = [0,1,2,3].map(RtKey::Grove);
+    let ordinary = RtKey::Cell(1,1);
+    let pairs = std::collections::HashMap::from([(a,b),(b,a),(c,d),(d,c)]);
+    for remaining in 0..=5 {
+        let selected = static_owners([a,c,ordinary,d,b].into_iter(), remaining, &pairs);
+        assert!(selected.len() <= remaining);
+        assert_eq!(selected.contains(&a), selected.contains(&b));
+        assert_eq!(selected.contains(&c), selected.contains(&d));
+    }
+    assert_eq!(static_owners([a,c,d].into_iter(), 3, &pairs), vec![c,d]);
+    assert_eq!(static_owners([a,ordinary,b].into_iter(), 1, &pairs), vec![ordinary]);
+}
+
+#[test]
+fn grove_rt_ownership_is_whole_and_generation_sensitive() {
+    let mut regular = original(2);
+    regular.far_first_index = 0;
+    let cells = static_cells(&[original(0), original(1), regular], &[0,1,2].repeat(3), 3, 0..0);
+    assert_eq!(cells.len(), 3);
+    assert_eq!(cells.iter().filter(|(key, ..)| matches!(key, RtKey::Grove(_))).count(), 2);
+    let mut plan = Plan::default();
+    let owner = Owner { epoch: 1, rows: [0,1], pair: pair(0) };
+    for k in [RtKey::Grove(0), RtKey::Grove(1)] { assert!(!plan.replaces(k)); }
+    plan.owners.push(owner);
+    for k in [RtKey::Grove(0), RtKey::Grove(1)] { assert!(plan.replaces(k)); }
+    assert!(!plan.replaces(RtKey::Grove(2)));
+    assert!(!plan.replaces(RtKey::Cell(0, 0)));
+    let mut recycled = owner;
+    recycled.pair.generation += 1;
+    assert!(plan.owners != [recycled]);
+    assert!(plan.owners != [Owner { epoch: 2, ..owner }]);
+    let stamp = |flags, t| pose(flags, t, [0.,1.], 0.4, 0.2);
+    assert_eq!(stamp(0, 2.), stamp(0, 3.));
+    assert_ne!(stamp(F_WIND, 2.), stamp(F_WIND, 3.));
+    assert_ne!(stamp(F_WIND, 2.), stamp(F_WIND | F_WEATHER_WIND, 2.));
+}
+
+#[test]
+fn grove_rt_pose_abi() {
+    use wgpu::naga;
+    let code = shader(&crate::props::pr_types_src());
+    let m = naga::front::wgsl::parse_str(&code).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&code)));
+    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+        .validate(&m).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&code)));
+    let (_, job) = m.types.iter().find(|(_, ty)| ty.name.as_deref() == Some("GroveJob")).unwrap();
+    let naga::TypeInner::Struct { span, .. } = job.inner else { panic!() };
+    assert_eq!(span as usize, std::mem::size_of::<Job>());
+}
+
+#[test]
+fn grove_rt_gpu_swaps_both_originals_and_traces_physical_blades() {
+    let Some(ctx) = test_context() else { return };
+    let features = ShaderFeatures {
+        rt_shadows: true, rt_leaf_shadows: true, rt_reflect: true,
+        source_lighting: true, surface_lighting: true, photoreal: true,
+        park_aaa: true, trace_authored: true, ..ShaderFeatures::NONE
+    };
+    with_shader_features(features, || {
+        let d = &ctx.device;
+        let q = &ctx.queue;
+        let upload = |contents: &[u8], usage| d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None, contents, usage,
+        });
+        let alloc = |size, usage| d.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size, usage, mapped_at_creation: false,
+        });
+        let face = |x: f32, z: f32| [[x,-1.,z-0.75], [x,1.,z], [x,-1.,z+0.75]];
+        let shell: Vec<_> = [0.,6.,8.,14.].into_iter().flat_map(|z| face(4., z))
+            .map(|pos| Vertex { pos, normal: 0, color: 0x00ffffff }).collect();
+        let indices: Vec<u32> = (0..12).collect();
+        let vb = upload(bytemuck::cast_slice(&shell), U::STORAGE | U::BLAS_INPUT);
+        let ib = upload(bytemuck::cast_slice(&indices), U::STORAGE | U::BLAS_INPUT);
+        let material = alloc(256, U::STORAGE);
+        let look = alloc(crate::look::LOOK_UNIFORM_BYTES as u64, U::UNIFORM);
+        let scene = RtScene::new_city(d, q, RtSceneInit {
+            vertex_buf: &vb, index_buf: &ib, material_buf: &material, look_buf: &look,
+            kit_albedo_view: None, kit_orm_view: None, kit_normal_view: None, kit_layers: 1,
+        }, None, true);
+        let objects = [0,1,2,3].map(original);
+        for (key, g, lo, hi) in static_cells(&objects, &indices, 12, 0..0) {
+            scene.add(key, g, lo, hi);
+        }
+        assert!(scene.grove_bank(vec![[0,0]], &objects).is_none());
+        let bank = scene.grove_bank(vec![[0,1],[2,3]], &objects).unwrap();
+        let mut detail = vec![PropVertex::default(); 3];
+        for (owner, x) in [4., 5.].into_iter().enumerate() {
+            for z in [0.,2.] {
+                detail.extend(face(x,z).map(|pos| PropVertex {
+                    pos, normal: [127,0,0,0], material: owner as u32,
+                    color: [180,140,84,255], pad: 1f32.to_bits(), ..Default::default()
+                }));
+            }
+        }
+        let v = upload(bytemuck::cast_slice(&detail), U::STORAGE);
+        let ix = upload(bytemuck::cast_slice(&[0u32,0,0,0,1,2,3,4,5,0,1,2,3,4,5]), U::STORAGE);
+        let params = upload(&wind_probe_params(0., 2), U::UNIFORM | U::COPY_DST);
+        let plants = [2.,10.].map(|z| GpuPropInstance {
+            pos: [0.,0.,z], model: eo_props::Model::Tree as u32,
+            scale: [1.; 3], ..Default::default()
+        });
+        let positions = upload(bytemuck::cast_slice(&plants), U::STORAGE);
+        let mats = [
+            PropMaterial { base: [1.;4], params: [0.85,0.,1.,0.], layer: -1, ..Default::default() },
+            PropMaterial { base: [1.;4], params: [0.70,0.,1.,0.], flags: P_BIG | P_TEX, ..Default::default() },
+        ];
+        let materials = upload(bytemuck::cast_slice(&mats), U::STORAGE);
+        let extent = wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 };
+        let atlas = d.create_texture(&wgpu::TextureDescriptor {
+            label: None, size: extent, mip_level_count: 1, sample_count: 1,
+            dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        q.write_texture(atlas.as_image_copy(), &[180,128,192,255], wgpu::TexelCopyBufferLayout {
+            offset: 0, bytes_per_row: Some(4), rows_per_image: Some(1),
+        }, extent);
+        let atlas = atlas.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default()
+        });
+        let sampler = d.create_sampler(&wgpu::SamplerDescriptor::default());
+        let gpu = Gpu::new(d, &crate::props::pr_types_src(), bank, 1, [&params, &positions, &v, &ix],
+            &materials, &atlas, &sampler);
+        assert!(gpu.plan(&ib, 0, std::iter::empty()).is_none());
+
+        // Use the actual contact query without the screen-space pass.
+        let contact = crate::wgsl!("../../rt_contact.wgsl");
+        let from = contact.find("fn ct_coincident(").unwrap();
+        let end = contact[from..].find("    return reach;\n}").unwrap()
+            + from + "    return reach;\n}".len();
+        let probe = r#"
+@group(1) @binding(0) var<storage,read_write> result: array<vec4f,6>;
+fn masked(o: vec3f, mask: u32) -> f32 {
+    var rq: ray_query;
+    rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, mask, 0.001, 9., o, vec3f(1.,0.,0.)));
+    while (rayQueryProceed(&rq)) {}
+    let h = rayQueryGetCommittedIntersection(&rq);
+    return select(-1., h.t, h.kind == RAY_QUERY_INTERSECTION_TRIANGLE);
+}
+@compute @workgroup_size(1)
+fn probe(@builtin(global_invocation_id) id: vec3u) {
+    let i = 3u * id.x;
+    let z = 8. * f32(id.x);
+    let d = vec3f(1.,0.,0.);
+    let o = vec3f(0.,0.,z+4.);
+    let wood = rt_hit_ex(vec3f(0.,0.,z+2.), d, 0.01, 9., false, 0.);
+    let blade = rt_hit_ex(o, d, 0.01, 9., true, 0.);
+    let shadow = rt_sun_visibility_primary(o, d, 0.01, 9.);
+    result[i] = vec4f(rt_local_vis(vec3f(0.,0.,z),d,9.), rt_local_vis(vec3f(0.,0.,z+6.),d,9.),
+        select(-1., wood.t, wood.hit), select(-1., shadow.y, blade.hit && shadow.x == 0.));
+    let start = o + d * (blade.t - 0.055);
+    result[i+1u] = vec4f(masked(o, 127u), masked(o, 128u),
+        ct_hit(start,d,0.001,0.12,start,d), blade.n.x);
+    result[i+2u] = vec4f(blade.albedo, blade.rough);
+}
+"#;
+        let probe = format!("{}\n{probe}", &contact[from..end]);
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None, source: wgpu::ShaderSource::Wgsl(module_source(&probe).into()),
+        });
+        let bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None, entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0, visibility: wgpu::ShaderStages::COMPUTE, count: None,
+                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: false },
+                    has_dynamic_offset: false, min_binding_size: None },
+            }],
+        });
+        let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None, bind_group_layouts: &[Some(scene.bind_group_layout()), Some(&bgl)], immediate_size: 0,
+        });
+        let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None, layout: Some(&layout), module: &module, entry_point: Some("probe"),
+            compilation_options: Default::default(), cache: None,
+        });
+        let output = alloc(96, U::STORAGE | U::COPY_SRC);
+        let readback = alloc(96, U::MAP_READ | U::COPY_DST);
+        let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None, layout: &bgl, entries: &[wgpu::BindGroupEntry {
+                binding: 0, resource: output.as_entire_binding(),
+            }],
+        });
+        let step = |serial, demand: [Demand;2], time: f32, generation, active: [bool;2], expected_builds| -> [[f32;4];6] {
+            q.write_buffer(&params, 0, &wind_probe_params(time, 2));
+            let mut pending = std::array::from_fn::<_, 2, _>(|i| {
+                (demand[i].camera.max(demand[i].c0) > 0).then_some(Pair {
+                    generation: if i == 0 { generation } else { 7 }, ..pair(1+2*i)
+                })
+            });
+            let snapshot = gpu.snapshot((&scene, None, Vec3::ZERO), pose(F_WIND, time, [1., 0.], 0.6, 0.));
+            gpu.admit(snapshot, &demand, &mut pending, serial);
+            assert_eq!(pending.map(|p| p.is_some()), active);
+            let draws = pending.into_iter().enumerate().filter_map(|(i,p)| {
+                let first = 3 + i as u32 * 6;
+                p.map(|p| (i as u32, p, first, first))
+            });
+            let plan = gpu.plan(&scene.dyn_buf, serial, draws).unwrap();
+            assert_eq!(plan.builds(), expected_builds);
+            let mut enc = d.create_command_encoder(&Default::default());
+            scene.update_scene(&mut scene.state.lock().unwrap(), &mut enc, Vec3::ZERO, 400_000, false, None, plan);
+            {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&pipeline);
+                pass.set_bind_group(0, scene.bind_group(), &[]);
+                pass.set_bind_group(1, &group, &[]);
+                pass.dispatch_workgroups(2, 1, 1);
+            }
+            enc.copy_buffer_to_buffer(&output, 0, &readback, 0, 96);
+            q.submit([enc.finish()]);
+            let result: [[f32;4];6] = bytemuck::pod_read_unaligned(&crate::read_mapped(&ctx, &readback).unwrap());
+            for i in 0..2 {
+                let [a,b,wood,blade] = result[i*3];
+                let [ray,card,contact,n] = result[i*3+1];
+                if !active[i] {
+                    assert_eq!([a,b,wood,blade,ray,card], [0.,0.,-1.,-1.,-1.,-1.]);
+                    continue;
+                }
+                assert_eq!([a,b,card], [1.,1.,-1.]);
+                assert!((ray - blade).abs() < 0.002 && (contact - 0.055).abs() < 0.002);
+                assert!(n < -0.99 && (blade - (4. + i as f32)).abs() < 0.7);
+                assert!((wood - (4. + i as f32)).abs() < 0.7);
+                let [r,g,b,rough] = result[i*3+2];
+                let decode = |byte: f32| ((byte / 255. + 0.055) / 1.055).powf(2.4);
+                for ((actual, pigment), atlas) in [r,g,b].into_iter().zip([180.,140.,84.]).zip([180.,128.,192.]) {
+                    let target = decode(pigment) * if i == 0 { 1. } else { decode(atlas) };
+                    assert!((actual - target).abs() < 0.008, "{actual} vs {target}");
+                }
+                assert!((rough - [0.85,0.70][i]).abs() < 0.008);
+            }
+            result
+        };
+        let camera = Demand { camera: 1, c0: 0 };
+        let sun = Demand { camera: 0, c0: 1 };
+        let off = Demand::default();
+        step(1, [camera,sun], 1., 7, [false;2], 0); // fallback BLASes cold
+        let initial = step(2, [camera,sun], 1., 7, [true;2], 2);
+        let before = scene.stats().tlas_builds;
+        step(3, [sun,camera], 1., 7, [true;2], 0);
+        assert_eq!(scene.stats().tlas_builds, before);
+        step(4, [off,camera], 1., 7, [false,true], 0);
+        step(5, [camera,sun], 1., 8, [true;2], 1);
+        step(6, [camera,sun], 1., 9, [true;2], 1);
+        let moved = step(7, [camera,camera], 3., 9, [true;2], 2);
+        assert!((moved[0][3] - initial[0][3]).abs() > 0.05);
+        gpu.park();
+        assert_eq!(gpu.report(7)["instances"], 0);
+        gpu.idle(8);
+        assert!(gpu.report(8)["encoded"].is_null());
+        step(9, [off,off], 3., 9, [false;2], 0);
+        step(10, [camera,sun], 3., 9, [true;2], 2);
+    });
+}

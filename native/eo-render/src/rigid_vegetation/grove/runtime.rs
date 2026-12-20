@@ -13,6 +13,7 @@ use crate::{
     props_lib::{PropLibrary, PropMaterial},
     scene::GpuObject,
 };
+use crate::rt_scene::grove as traced;
 use eo_props::survey_models::GroveCook;
 use std::{
     mem::size_of,
@@ -26,7 +27,7 @@ use wgpu::{Buffer, Device, Queue, util::DeviceExt};
 
 // Peak of 34 overlapping camera and C0 requests in the two park sweeps
 // plus a filling and a retiring slot. Shrink to device limits before upload.
-const MAX_SLOTS: usize = 36;
+pub(crate) const MAX_SLOTS: usize = 36;
 static EPOCH: AtomicU64 = AtomicU64::new(1);
 
 fn slots(vertices: usize, indices: usize, limit: usize) -> Option<usize> {
@@ -142,6 +143,13 @@ impl Arena {
         self,
         d: &Device,
         bind: impl FnOnce(&Buffer, &Buffer) -> wgpu::BindGroup,
+        types: &str,
+        params: &Buffer,
+        vertices: &Buffer,
+        indices: &Buffer,
+        materials: &Buffer,
+        atlas: &wgpu::TextureView,
+        sampler: &wgpu::Sampler,
     ) -> Runtime {
         // Stable per-source IDs in their own group-2 view. The prop cull
         // already uses every bit of its 17-bit placement address space.
@@ -167,11 +175,22 @@ impl Arena {
         };
         let positions = storage("grove placements", bytemuck::cast_slice(&instances));
         let visible = storage("grove source ids", bytemuck::cast_slice(&ids));
-        let bytes = positions.size() + visible.size();
+        let trace = self.sources.trace.as_ref().map(|bank| {
+            traced::Gpu::new(d, types, bank.clone(), self.stream.epoch,
+                [params, &positions, vertices, indices], materials, atlas, sampler)
+        });
+        let bytes = positions.size() + visible.size() + trace.as_ref().map_or(0, traced::Gpu::bytes);
         let (submit, jobs) = sync_channel(1);
         let (results, receive) = sync_channel(1);
         let n = self.stream.sources.len();
+        let trace_bounds = if trace.is_some() {
+            self.sources.sites.iter().map(super::owners::Site::bounds).collect()
+        } else {
+            Vec::new()
+        };
         Runtime {
+            trace_bounds,
+            trace,
             data: bind(&positions, &visible),
             bytes,
             completed: Arc::default(),
@@ -197,6 +216,7 @@ impl Arena {
                 changes: 0,
                 issued: [0; 4],
                 worker_lost: false,
+                parked: false,
             }),
         }
     }
@@ -219,6 +239,8 @@ impl Worker {
 }
 
 pub(crate) struct Runtime {
+    pub(crate) trace: Option<traced::Gpu>,
+    trace_bounds: Vec<super::owners::Bounds>,
     data: wgpu::BindGroup,
     pub bytes: u64,
     completed: Arc<AtomicU64>,
@@ -251,9 +273,11 @@ struct State {
     changes: u64,
     issued: [usize; 4],
     worker_lost: bool,
+    parked: bool,
 }
 
 struct Draw {
+    pair: Pair,
     source: u32,
     first: u32,
     base: i32,
@@ -277,8 +301,16 @@ impl Runtime {
         look: &LookGpu,
         allowed: bool,
         (mut bytes, mut writes): (usize, usize),
+        view: Option<(traced::View<'_>, traced::Pose)>,
     ) -> (bool, bool) {
+        // Scene -> runtime -> trace. Never try the reverse order or make a
+        // handoff depend on which thread happens to acquire a mutex first.
+        let compatible = self.trace.is_some() == view.is_some();
+        let snapshot = self.trace.as_ref().zip(view)
+            .filter(|_| allowed && self.trace_bounds.iter().any(|b| b.contains(camera.eye)))
+            .and_then(|(gpu, (view, pose))| gpu.snapshot(view, pose));
         let mut state = self.inner.lock().unwrap();
+        state.parked = false;
         state.serial += 1;
         state.issued.fill(0);
         state.traffic = Traffic::default();
@@ -298,6 +330,8 @@ impl Runtime {
                 && crate::look::one_cascade().is_none()
                 && look.encoded_shadow_mask() & 1 != 0);
         let ready = allowed
+            && compatible
+            && (self.trace.is_none() || snapshot.is_some())
             && !state.worker_lost
             && paired
             && super::enabled()
@@ -327,6 +361,9 @@ impl Runtime {
             && state.stream.pending.is_none()
             && !state.demand.iter().any(|d| d.camera != 0 || d.c0 != 0)
         {
+            if let Some(trace) = &self.trace {
+                trace.idle(state.serial);
+            }
             return (false, false);
         }
         // Use only the remaining population geometry budget. Owner rows
@@ -348,6 +385,9 @@ impl Runtime {
             queue.write_buffer(destination, start as u64, data);
             true
         });
+        if let Some(trace) = &self.trace {
+            trace.admit(snapshot, demand, &mut frame.pairs, serial);
+        }
         let written = available_bytes - bytes;
         state.traffic.payload_bytes = written;
         state.traffic.payload_writes = available_writes - writes;
@@ -389,6 +429,7 @@ impl Runtime {
             camera_on |= camera;
             c0_on |= sun;
             draws.push(Draw {
+                pair,
                 source: i as u32,
                 first: (ibase / 4 + pair.slot * INDICES) as u32,
                 base: (vbase / 32 + pair.slot * VERTICES) as i32,
@@ -422,6 +463,22 @@ impl Runtime {
         (camera_on, c0_on)
     }
 
+    pub(crate) fn park(&self) {
+        let mut state = self.inner.lock().unwrap();
+        if state.parked { return; }
+        state.parked = true;
+        state.issued.fill(0);
+        if let Some(trace) = &self.trace { trace.park(); }
+    }
+
+    pub(crate) fn trace_frame(&self, pool: &Buffer) -> Option<traced::Plan<'_>> {
+        let trace = self.trace.as_ref()?;
+        let state = self.inner.lock().unwrap();
+        trace.plan(pool, state.serial, state.draws.iter().map(|d| {
+            (d.source, d.pair, d.base as u32, d.first)
+        }))
+    }
+
     // The callback belongs to the encoder that actually reads these pages,
     // even when the queue held several uploads before the first draw.
     pub(crate) fn retire(&self, enc: &mut wgpu::CommandEncoder) {
@@ -449,6 +506,7 @@ impl Runtime {
         ordinary: &wgpu::BindGroup,
     ) {
         let mut state = self.inner.lock().unwrap();
+        if state.parked { return; }
         let mut issued = 0;
         for draw in &state.draws {
             let active = match consumer {
@@ -489,9 +547,12 @@ impl Runtime {
             "completed_serial": self.completed.load(Ordering::Acquire),
             "slots": stream.slots.len(), "geometry_bytes": stream.slots.len() * SLOT_BYTES,
             "camera_draws": camera, "c0_draws": sun, "virtual_page_draws": pages, "velocity_draws": velocity,
-            "requested": requested, "original_fallback": requested - state.draws.len(),
+            "requested": if state.parked { 0 } else { requested },
+            "original_fallback": if state.parked { 0 } else { requested - state.draws.len() },
             "resident": stream.slots.iter().filter(|s| s.ready.is_some()).count(),
-            "active_pairs": state.draws.len(),
+            "parked": state.parked,
+            "active_pairs": if state.parked { 0 } else { state.draws.len() },
+            "rays": self.trace.as_ref().map(|g| g.report(state.serial)),
             "pending": stream.pending.is_some(), "worker_lost": state.worker_lost,
             "failed_cooks": stream.failed.iter().filter(|f| **f).count(),
             "handoff_frames": state.changes, "uploaded_bytes": state.copies,

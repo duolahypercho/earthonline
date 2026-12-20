@@ -13,7 +13,7 @@ mod pack;
 mod runtime;
 pub(crate) use owners::{Site, Sources};
 pub use runtime::Worker;
-pub(crate) use runtime::{Arena, Consumer, Runtime};
+pub(crate) use runtime::{Arena, Consumer, Runtime, MAX_SLOTS};
 #[cfg(test)]
 mod tests;
 
@@ -76,6 +76,8 @@ pub struct Pair {
     pub slot: usize,
     pub generation: u64,
     pub indices: u32,
+    pub vertices: u32,
+    pub wood_vertices: u32,
 }
 
 #[derive(Default)]
@@ -438,6 +440,8 @@ impl Stream {
                     slot,
                     generation: p.ticket.generation,
                     indices: m.indices.len() as u32,
+                    vertices: m.vertices.len() as u32,
+                    wood_vertices: m.wood_vertices,
                 });
                 self.pending = None;
             }

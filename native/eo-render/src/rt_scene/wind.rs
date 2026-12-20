@@ -345,7 +345,7 @@ pub(crate) fn pose_probe(scene: &super::RtScene, points: [[f32; 3]; 4], probe: P
     let mut enc = d.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
     {
         let mut st = scene.state.lock().unwrap();
-        scene.update_scene(&mut st, &mut enc, Vec3::ZERO, 2, true, Some((&vi, &gpu)));
+        scene.update_scene(&mut st, &mut enc, Vec3::ZERO, 2, true, Some((&vi, &gpu)), Default::default());
         assert_eq!(st.stats.wind.placed, 1);
         assert_eq!(st.stats.wind.triangles, 2);
         let leaf = st.leaf.as_mut().unwrap();
@@ -367,7 +367,7 @@ pub(crate) fn pose_probe(scene: &super::RtScene, points: [[f32; 3]; 4], probe: P
             let mut st = scene.state.lock().unwrap();
             st.frame_seq += 1;
             assert!(!st.dyn_dirty);
-            scene.update_scene(&mut st, &mut enc, eye, 2, false, Some((&vi, &gpu)));
+            scene.update_scene(&mut st, &mut enc, eye, 2, false, Some((&vi, &gpu)), Default::default());
             assert_eq!(st.stats.wind.placed, expected);
         }
         scene.queue.submit([enc.finish()]);

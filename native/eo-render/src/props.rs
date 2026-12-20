@@ -3076,7 +3076,7 @@ impl PropsGpu {
             ],
         });
         let data_bg = bind_data(&instances, &visible);
-        let grove = grove_arena.map(|arena| arena.bind(d, bind_data));
+        let grove = grove_arena.map(|arena| arena.bind(d, bind_data, &prop_types, &params_s, &vbuf, &ibuf, &materials, &bv, &sampler));
         let draw_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("prop-draw-bgl"),
             entries: &[
@@ -3722,6 +3722,20 @@ impl PropsGpu {
         }
     }
 
+    pub(crate) fn park_grove_trace(&self) {
+        if let Some(g) = &self.grove { g.park(); }
+    }
+
+    pub(crate) fn retire_grove_prepare(&self, enc: &mut wgpu::CommandEncoder) {
+        if let Some(g) = self.grove.as_ref().filter(|g| g.trace.is_some()) {
+            g.retire(enc);
+        }
+    }
+
+    pub(crate) fn grove_frame(&self, pool: &wgpu::Buffer) -> Option<crate::rt_scene::grove::Plan<'_>> {
+        self.grove.as_ref()?.trace_frame(pool)
+    }
+
     pub fn take_grove_worker(&self) -> Option<grove::Worker> {
         self.grove.as_ref()?.take_worker()
     }
@@ -3894,17 +3908,18 @@ impl PropsGpu {
     /// As [`Self::update`], optionally suppressing all exterior props/wires/shadow casters
     /// when the camera is deep inside an enclosed underground station (`--no-underground-cull`).
     pub fn update_with_suppress(&self, queue: &wgpu::Queue, cam: &Camera, look: &LookGpu, occlusion: bool, suppress: bool) {
-        self.update_with_cameras(queue, &crate::FrameCameras::new(cam, [0.; 2]), look, occlusion, suppress);
+        self.update_with_cameras(queue, &crate::FrameCameras::new(cam, [0.; 2]), look, occlusion, suppress, None);
     }
 
     pub(crate) fn update_with_cameras(
         &self, queue: &wgpu::Queue, cameras: &crate::FrameCameras<'_>, look: &LookGpu,
         occlusion: bool, suppress: bool,
+        trace: Option<crate::rt_scene::grove::View<'_>>,
     ) {
         let cam = &cameras.sampled;
         if suppress {
             if let Some(grove) = &self.grove {
-                grove.update(queue, &self.vbuf, &self.ibuf, cam, look, false, (0, 0));
+                grove.update(queue, &self.vbuf, &self.ibuf, cam, look, false, (0, 0), None);
             }
             // Settling can prepare the TLAS before the next cull pass. A
             // suppressed exterior must never offer the last outdoor pose.
@@ -3926,12 +3941,41 @@ impl PropsGpu {
             }
             return;
         }
+        let mut feat = self.features.load(Ordering::Relaxed);
+        let mut t = f32::from_bits(self.phase().0);
+        let w = self.wire_look;
+        // Default: a light westerly (the bay breeze), amplitude 6 cm at the crown of a 1x tree.
+        // Under `--weather-fx`, wind direction, gusting sway amplitude and normalized speed follow
+        // the live weather state (gentle bay breeze in clear air, brisk sway in rain, gale in storm).
+        let mut fig_air = None;
+        let (wind_dir, wind_amp, wind_speed_norm, rain_milli) = if (feat & F_WIND) != 0 && look.sky.options().weather_fx {
+            feat |= F_WEATHER_WIND;
+            if t == 0.0 {
+                t = look.sky.world_time().rem_euclid(3600.0) as f32;
+            }
+            let wx = look.sky.weather();
+            // WeatherState.wind already includes the gust. Only the phase
+            // clock uses sustained wind in continuous weather.
+            fig_air = Some(wx.wind);
+            let (d, a, mut sn) = weather_wind_params(&wx);
+            // (continuous weather) the sway's rates (`pr.wire.w`, phases on the clock) from the
+            // sustained wind, the gust in its amplitude only (sky.rs `clock_wind`)
+            let (wind, gust) = crate::sky::clock_wind(&look.sky.options(), &wx);
+            if gust != wx.gust {
+                sn = weather_wind_params(&eo_sky::WeatherState { wind, gust, ..wx }).2;
+            }
+            let rm = ((wx.rain_mm_h / 22.0).clamp(0.0, 1.0) * 1000.0).round() as u32;
+            (d, a, sn, rm)
+        } else {
+            ([0.94f32, 0.34], 0.06, 0.0, 0)
+        };
         let mut grove_draws = (false, false);
         if let Some(f) = &self.foliage {
             let left = f.update(queue, &self.ibuf, &self.casters.meshes, cam.eye.to_array(), look.encoded_shadow_mask());
             if let Some(grove) = &self.grove {
                 grove_draws = grove.update(queue, &self.vbuf, &self.ibuf, cam, look,
-                    self.enabled() && self.high_water() > 0, left);
+                    self.enabled() && self.high_water() > 0, left,
+                    trace.map(|view| (view, crate::rt_scene::grove::pose(feat, t, wind_dir, wind_amp, wind_speed_norm))));
             }
         }
         let vp = cam.view_proj();
@@ -3986,7 +4030,6 @@ impl PropsGpu {
         let lens_gain = if look.options.look.is_cinematic() { 1.0 + (CINE_SIGNAL_LENS_GAIN - 1.0) * eo_sky::night::lamps_on(lf.model.sun.altitude_deg) as f32 } else { 1.0 };
         let aces = *self.lens_scale.lock().unwrap() * lens_gain;
         let counts = [self.high_water(), self.mesh_count, INSTANCE_CAPACITY, self.model_count];
-        let mut feat = self.features.load(Ordering::Relaxed);
         // (G2) the least drawn height a plant casts into the near cascade at, from that cascade's
         // texel and the sun (`PrParams.mode.w`); `--no-plant-cast-rule` clears the bit and the
         // cull reads the models' own tables as before.
@@ -4012,33 +4055,6 @@ impl PropsGpu {
                 _ => feat &= !F_PLANT_CAST,
             }
         }
-        let mut t = f32::from_bits(self.phase().0);
-        let w = self.wire_look;
-        // Default: a light westerly (the bay breeze), amplitude 6 cm at the crown of a 1x tree.
-        // Under `--weather-fx`, wind direction, gusting sway amplitude and normalized speed follow
-        // the live weather state (gentle bay breeze in clear air, brisk sway in rain, gale in storm).
-        let mut fig_air = None;
-        let (wind_dir, wind_amp, wind_speed_norm, rain_milli) = if (feat & F_WIND) != 0 && look.sky.options().weather_fx {
-            feat |= F_WEATHER_WIND;
-            if t == 0.0 {
-                t = look.sky.world_time().rem_euclid(3600.0) as f32;
-            }
-            let wx = look.sky.weather();
-            // WeatherState.wind already includes the gust. Only the phase
-            // clock uses sustained wind in continuous weather.
-            fig_air = Some(wx.wind);
-            let (d, a, mut sn) = weather_wind_params(&wx);
-            // (continuous weather) the sway's rates (`pr.wire.w`, phases on the clock) from the
-            // sustained wind, the gust in its amplitude only (sky.rs `clock_wind`)
-            let (wind, gust) = crate::sky::clock_wind(&look.sky.options(), &wx);
-            if gust != wx.gust {
-                sn = weather_wind_params(&eo_sky::WeatherState { wind, gust, ..wx }).2;
-            }
-            let rm = ((wx.rain_mm_h / 22.0).clamp(0.0, 1.0) * 1000.0).round() as u32;
-            (d, a, sn, rm)
-        } else {
-            ([0.94f32, 0.34], 0.06, 0.0, 0)
-        };
         if crate::pbr_pipeline::screen_cull() {
             feat |= F_SCREEN_CULL;
         }

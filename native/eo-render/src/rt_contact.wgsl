@@ -179,6 +179,9 @@ fn ct_hit(o: vec3<f32>, d: vec3<f32>, tmin: f32, reach: f32, p_surf: vec3<f32>, 
             let i2 = v_rel + rt_dyn[ia + 2u];
             let w0 = rt_dyn[RT_DYN_VERT_BASE_W + i0 * 5u + 4u];
             let vtag = u32(round(unpack4x8unorm(w0).a * 255.0));
+            // Exact blades have two real sides. Respect the caller's tmin,
+            // without the enclosing proxy's exit and coincident-layer skips.
+            if (kind == RT_DYN_KIND_PROP && vtag == RT_DYN_VTAG_BLADE) { return h.t; }
             if (part_flags == RT_DYN_PART_FOLIAGE || vtag == RT_DYN_VTAG_FOLIAGE) {
                 cur_t = h.t + 0.05; // a canopy proxy: the leaves are drawn, the proxy is not
                 continue;

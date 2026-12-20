@@ -135,6 +135,8 @@ impl Site {
         changed
     }
 
+    pub(super) fn bounds(&self) -> Bounds { Bounds(self.min, self.max) }
+
     /// Accept only inside the near *enter* radius. This stays correct for
     /// either previous state of the GPU landmark's hysteresis bit.
     pub(super) fn demand(&self, view: &View, out: &mut [Demand]) {
@@ -187,6 +189,15 @@ impl Site {
     }
 }
 
+/// Immutable site bounds for the same coarse rejection before taking
+/// scene locks or snapshotting the actor list.
+pub(super) struct Bounds([f32; 3], [f32; 3]);
+impl Bounds {
+    pub(super) fn contains(&self, eye: glam::Vec3) -> bool {
+        prop_aabb_dist(eye, self.0, self.1) < MAX_REACH
+    }
+}
+
 const NEAR: f32 = 16.;
 const MAX_REACH: f32 = NEAR * 4.;
 pub(super) struct View<'a> {
@@ -201,6 +212,7 @@ pub(super) struct View<'a> {
 pub(crate) struct Sources {
     pub(super) sites: Vec<Site>,
     pub(super) objects: wgpu::Buffer,
+    pub(super) trace: Option<crate::rt_scene::grove::Bank>,
 }
 
 impl crate::Renderer {
@@ -222,7 +234,24 @@ impl crate::Renderer {
             eprintln!("startup: grove owner mismatch, retaining original near draws");
             return;
         }
+        let trace = if let Some(scene) = &self.rt_scene {
+            // Exact rows in the immutable initial object table. The traced
+            // copy keeps this numbering, even for excluded geometry.
+            let rows = landmarks.grove_sites.iter().flat_map(|site| {
+                (0..site.plants.len()).map(move |i| {
+                    site.draws.each_ref().map(|part| (part.start + i) as u32)
+                })
+            }).collect();
+            let Some(bank) = scene.grove_bank(rows, objects) else {
+                eprintln!("grove: missing paired RT bank or source, retaining original draws and rays");
+                return;
+            };
+            Some(bank)
+        } else {
+            None
+        };
         self.grove_sources = Some(Sources {
+            trace,
             sites: landmarks.grove_sites.clone(),
             objects: self.object_buf.clone(),
         });

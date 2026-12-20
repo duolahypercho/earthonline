@@ -199,6 +199,15 @@ impl State {
         b.latest = frame;
     }
 
+    /// Next indivisible build, including a changed deformed root at
+    /// steady state. The admission snapshot can precede this frame's
+    /// palette, so retain room for one root on an installed tree.
+    pub(super) fn next_build_triangles(&self) -> u64 {
+        if self.binding.owner.is_none() { return 0; }
+        let next = self.gpu.groups.get(self.next).unwrap_or(&self.gpu.groups[0]);
+        u64::from(next.triangles)
+    }
+
     pub(super) fn pending(&self) -> usize {
         self.binding.latest.as_ref().map_or(0, |f| {
             GROUPS - self.next + usize::from(self.root != f.pose.current()[..97])
