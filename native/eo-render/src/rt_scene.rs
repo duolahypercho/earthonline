@@ -3905,10 +3905,22 @@ thread_local! { static TEST_RAY_QUERY: Cell<bool> = const { Cell::new(false) }; 
 /// Request hardware ray queries on this test thread only. Other GPU tests
 /// can create devices concurrently without racing a process-wide switch.
 #[cfg(all(test, target_os = "macos"))]
+pub(crate) fn with_test_ray_queries<R>(draw: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_RAY_QUERY.set(self.0);
+        }
+    }
+    let _reset = Restore(TEST_RAY_QUERY.replace(true));
+    draw()
+}
+
+#[cfg(all(test, target_os = "macos"))]
 pub(crate) fn test_context() -> Option<crate::GpuContext> {
-    TEST_RAY_QUERY.set(true);
-    let ctx = crate::GpuContext::new(wgpu::Instance::default(), None, crate::GpuOptions::default());
-    TEST_RAY_QUERY.set(false);
+    let ctx = with_test_ray_queries(|| {
+        crate::GpuContext::new(wgpu::Instance::default(), None, crate::GpuOptions::default())
+    });
     let ctx = match ctx {
         Ok(ctx) => ctx,
         Err(e) if e.to_string().starts_with("no GPU adapter:") => {

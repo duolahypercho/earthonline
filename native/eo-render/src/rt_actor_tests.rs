@@ -64,7 +64,9 @@ fn fitted_actor_rt_skin_tracks_current_pose_and_retires() {
     with_shader_features(features, || {
         with_hero_features(hero, || {
             rt_match::with_enabled(true, || {
-                pbr::with_mask(pbr::BIT_METAHUMAN_TRACE_POSE, || exercise(&ctx, &lib, look));
+                crate::rt_scene::with_test_ray_queries(|| {
+                    pbr::with_mask(pbr::BIT_METAHUMAN_TRACE_POSE, || exercise(&ctx, &lib, look));
+                });
             })
         })
     });
