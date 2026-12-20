@@ -33,7 +33,9 @@ fn portrait_status(renderer: &eo_render::Renderer, agents: &eo_render::agents::A
     use serde_json::json;
     let p = agents.portrait()?;
     let hero = agents.hero();
-    let uploaded = hero.and_then(|h| {
+    // The regional renderer parks SF models and can retain the last city upload.
+    let current = hero.filter(|_| renderer.planet_scene().is_none());
+    let uploaded = current.and_then(|h| {
         let (slot, inst) = h.uploaded_mesh(p.base_vertex)?;
         let [pose_slot, joints, layers, flags] = inst.rig_info;
         let head = layers & 0xffff;
@@ -58,10 +60,14 @@ fn portrait_status(renderer: &eo_render::Renderer, agents: &eo_render::agents::A
         "idle_proxy_registered":renderer.rt_scene().is_some_and(|s| agents.model_ray_tracing(s, p.model)),
         "trace_source_vertices_lod0_lod1":p.trace_skin_vertices,
         "trace_slot_vertex_limit":eo_render::rt_match::SKIN_MAX_VERTS,
-        "trace_skin_dispatch":renderer.view_rt_scene().and_then(|scene| scene.selected_skin(p.model))
+        "trace_skin_dispatch":renderer.view_rt_scene()
+            .filter(|_| renderer.planet_scene().is_none() && renderer.trace_camera_supported())
+            .and_then(|scene| scene.selected_skin(p.model))
             .map(|pick| json!({"agent_index":pick.agent, "slot":pick.slot, "lod":pick.lod, "vertices":pick.key.vcount})),
         "hero_feature_bits":hero.map(|h| h.features().to_bits()),
         "hero_resource_bytes":hero.map(|h| h.bytes),
+        "in_city_view":renderer.planet_scene().is_none(),
+        "portrait_draws":current.map(|h| h.portrait_draws()),
         "uploaded":uploaded
     }))
 }

@@ -709,6 +709,8 @@ fn identity_hero_prev_instances(cur: &[HeroInstanceData], prev_time_sec: f32) ->
 struct MeshSplit {
     measured_head: bool,
     portrait: bool,
+    model: u32,
+    lod: u32,
     base_vertex: u32,
     vert_count: u32,
     baked_skel: u32,
@@ -795,6 +797,9 @@ pub(crate) struct HeroPipes {
 type LabHeroBuild = (crate::look::ShaderFeatures, Box<dyn Fn() -> HeroPipes + Send + Sync>);
 
 pub struct PeopleHeroGpu {
+    /// Reset on both upload and camera update. No per-draw queries or
+    /// readbacks. Only the status request expands the flags per subject.
+    portrait_passes: AtomicU32,
     inset: Option<inset::Shadow>,
     features: HeroPeopleFeatures,
     sample_count: u32,
@@ -1898,7 +1903,7 @@ fn build_mesh_splits(lib: &Library, extra: &[HeroVertexExtra], features: HeroPeo
         }
         let head_origin = head_origins.get(&(model_idx as u32)).copied().unwrap_or([0.0; 4]);
         // Register LOD0 (hero) and LOD1 (near) person meshes
-        for &mesh_id in m.meshes.iter().take(2) {
+        for (lod, &mesh_id) in m.meshes.iter().take(2).enumerate() {
             if mesh_id == eo_agents::NO_MESH || mesh_id as usize >= lib.meshes.len() {
                 continue;
             }
@@ -2024,6 +2029,8 @@ fn build_mesh_splits(lib: &Library, extra: &[HeroVertexExtra], features: HeroPeo
                 MeshSplit {
                     measured_head,
                     portrait: collection.is_some(),
+                    model: model_idx as u32,
+                    lod: lod as u32,
                     base_vertex: base,
                     vert_count: max_local + 1,
                     baked_skel: gm.pad[0],
@@ -2948,6 +2955,7 @@ impl PeopleHeroGpu {
             ssss_targets: Mutex::new(None),
             velocity,
             active_draws: Mutex::new(Vec::new()),
+            portrait_passes: AtomicU32::new(0),
             last_instances: Mutex::new(Vec::new()),
             last_dst_bases: Mutex::new(Vec::new()),
             pending_strands: Mutex::new(Vec::new()),
@@ -3286,6 +3294,61 @@ impl PeopleHeroGpu {
             .map(|(slot, inst)| (slot as u32, inst))
     }
 
+    const PREPARED: u32 = 1;
+    const MORPH: u32 = 2;
+    const OPAQUE: u32 = 4;
+    const SCALP: u32 = 8;
+
+    /// One row per accepted portrait, including repeated instances of a
+    /// single model. Frustum tests are conservative and encoded passes
+    /// describe commands, never depth-test results or visible pixels.
+    pub fn portrait_draws(&self) -> serde_json::Value {
+        use serde_json::{Value, json};
+        let passes = self.portrait_passes.load(Ordering::Relaxed);
+        let draws = self.active_draws.lock().unwrap().clone();
+        let instances = self.last_instances.lock().unwrap().clone();
+        let eye = *self.cam_eye.lock().unwrap();
+        let planes = *self.cam_planes.lock().unwrap();
+        let inset_base = self.inset.as_ref().and_then(inset::Shadow::caster_destination);
+        let strands = self.strands.as_ref().filter(|_| passes & Self::PREPARED != 0);
+        let measured = strands.and_then(|s| s.measured_slot());
+        let jobs = strands.map(|s| s.active_job_strands()).unwrap_or_default();
+        let mut rows = Vec::new();
+        for (slot, (d, inst)) in draws.iter().zip(instances).enumerate() {
+            if !d.split.portrait {
+                continue;
+            }
+            let slot = slot as u32;
+            let feet = Vec3::from_slice(&inst.pos_scale);
+            let body = planes.as_ref().map(|p| {
+                eo_agents::pose_pool::hero_view_distance(eye, Some(p), feet, d.scale, f32::INFINITY).is_some()
+            });
+            let head = d.inset_center.zip(planes.as_ref()).map(|(c, p)| {
+                p.iter().all(|plane| plane.dot(c.extend(1.0)) >= -d.split.head_origin[3] * d.scale)
+            });
+            let scheduled: u32 = jobs.iter().filter(|(id, _)| *id == slot).map(|(_, n)| *n).sum();
+            let opaque = passes & Self::OPAQUE != 0;
+            let inset = inset_base == Some(d.dst_base);
+            rows.push(json!({
+                "agent_index": inst.mesh_slice[3], "model": d.split.model, "lod": d.split.lod,
+                "slot": slot, "pose_slot": inst.rig_info[0], "joints": inst.rig_info[1],
+                "mesh_slice": inst.mesh_slice, "position_scale": inst.pos_scale,
+                "body_in_frustum": body, "head_in_frustum": head,
+                "head_world_m": d.inset_center.map(|c| c.to_array()),
+                "head_distance_m": d.inset_center.map(|c| c.distance(eye)),
+                "inset_selected": inset, "scheduled_strands": scheduled,
+                "encoded": {
+                    "morph_skin": passes & Self::MORPH != 0,
+                    "skin_cloth_indices": if opaque { d.split.skin_count } else { 0 },
+                    "opaque_eye_indices": if opaque && self.pipes.eye_opaque_pipe.is_some() { d.split.eye_opaque_count } else { 0 },
+                    "inset_shadow": inset && passes & Self::MORPH != 0,
+                    "measured_scalp": measured == Some(slot) && passes & Self::SCALP != 0,
+                },
+            }));
+        }
+        Value::Array(rows)
+    }
+
     /// Mesh actually selected for the current key-light inset, if any.
     pub fn inset_caster_base(&self) -> Option<u32> {
         self.inset.as_ref().and_then(inset::Shadow::caster_base)
@@ -3367,6 +3430,7 @@ impl PeopleHeroGpu {
     /// Upload this frame's LOD0 hero instances, 67-weight morph vectors, and 64-slot live bones
     /// (of those the drawn camera shows, `hero_selection`).
     pub fn upload_frame(&self, queue: &wgpu::Queue, frame: HeroFrameUpload<'_>) -> usize {
+        self.portrait_passes.store(0, Ordering::Relaxed);
         let shown = self.hero_selection(frame.instances);
         // The shader indexes expressions by compact draw slot. Bone palettes
         // retain their original rig_info.x index even across visibility cuts.
@@ -3547,6 +3611,7 @@ impl PeopleHeroGpu {
     }
 
     fn update_inner(&self, queue: &wgpu::Queue, cam: &Camera, key_dir: Vec3, wind_xy_gust: [f32; 3], screen_wh: (u32, u32), seconds: f64) {
+        self.portrait_passes.store(0, Ordering::Relaxed);
         self.set_selection_camera(cam);
         let fidx = self.frame_counter.fetch_add(1, Ordering::Relaxed);
         let t_mod = seconds.rem_euclid(3600.0) as f32;
@@ -3615,6 +3680,7 @@ impl PeopleHeroGpu {
                 }
             }
             strands.prepare_frame(queue, cam, key_dir, wind_xy_gust, t_mod, dt_sec, screen_wh, &insts, &bases, &sinsts, &heads);
+            self.portrait_passes.store(Self::PREPARED, Ordering::Relaxed);
         }
     }
 
@@ -3658,6 +3724,7 @@ impl PeopleHeroGpu {
             if let Some(shadow) = &self.inset {
                 shadow.encode(self, enc);
             }
+            self.portrait_passes.fetch_or(Self::MORPH, Ordering::Relaxed);
         }
     }
 
@@ -3882,6 +3949,7 @@ impl PeopleHeroGpu {
         {
             strands.draw_fringe(pass, &*draw_bg, look, self.debug_ids);
         }
+        self.portrait_passes.fetch_or(Self::OPAQUE, Ordering::Relaxed);
     }
 
     pub(crate) fn has_resolved_scalp(&self) -> bool {
@@ -3910,6 +3978,7 @@ impl PeopleHeroGpu {
             ..Default::default()
         });
         strands.draw_resolved(&mut pass, &self.draw_bg.lock().unwrap(), look);
+        self.portrait_passes.fetch_or(Self::SCALP, Ordering::Relaxed);
     }
 
     /// Inside the `sky-velocity` pass (`Rg16Float`, read-only city depth): emit exact screen-space

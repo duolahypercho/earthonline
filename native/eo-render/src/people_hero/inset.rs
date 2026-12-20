@@ -212,6 +212,11 @@ impl Shadow {
             .map(|d| d.split.base_vertex)
     }
 
+    /// The output stream, unlike the source mesh, is unique per draw.
+    pub(super) fn caster_destination(&self) -> Option<i32> {
+        self.state.lock().unwrap().caster.map(|d| d.dst_base)
+    }
+
     pub(super) fn encode(&self, gpu: &PeopleHeroGpu, enc: &mut wgpu::CommandEncoder) {
         let Some(d) = self.state.lock().unwrap().caster else {
             return;
