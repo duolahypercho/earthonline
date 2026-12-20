@@ -491,6 +491,133 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
 }
 
 #[test]
+fn grove_blade_receivers_validate() {
+    use crate::cache_visibility_test::validate;
+    use crate::look::{NATURE_ALL, NATURE_FOLIAGE, ShaderFeatures, with_shader_features};
+    for nature in [0, NATURE_FOLIAGE, NATURE_ALL] {
+        let features = ShaderFeatures {
+            nature, physical_materials: true, rt_gi: true, rt_reflect: true, rt_shadows: true,
+            virtual_shadow_maps: true, vsm_compact_receivers: true, ..ShaderFeatures::ALL
+        };
+        with_shader_features(features, || {
+            let facts = PrTypesFacts { population: true, grove_rows: [2, 4], ..pr_types_facts(None) };
+            let opaque = prop_opaque_source_with(&pr_types_src_from(facts));
+            validate(&opaque);
+            validate(&prop_receiver_source(&opaque));
+        });
+    }
+}
+
+// Use the actual specialized WGSL for both the row and energy probes.
+#[cfg(test)]
+fn grove_probe_source(grove_rows: [u32; 2]) -> String {
+    use crate::look::{NATURE_FOLIAGE, NATURE_LEAF_SHADE, ShaderFeatures, with_shader_features};
+    let nature = NATURE_FOLIAGE | NATURE_LEAF_SHADE;
+    with_shader_features(ShaderFeatures { nature, ..ShaderFeatures::NONE }, || {
+        let facts = PrTypesFacts { population: true, grove_rows, ..pr_types_facts(None) };
+        let draw = prop_opaque_source_with(&pr_types_src_from(facts));
+        let constants = ["PR_GROVE_ROWS", "PR_NONE", "PR_TREE", "PR_TAG_FOLIAGE",
+            "PR_NANITE_FOLIAGE", "PR_LEAF_T_OVER_R", "LK_PI"];
+        let mut src = draw.lines().map(str::trim_start)
+            .filter(|l| constants.iter().any(|c| l.starts_with(&format!("const {c}:"))))
+            .collect::<Vec<_>>().join("\n");
+        for name in ["lk_diffuse_transmission", "lk_luma", "pr_grove_blade", "pr_grove_transmission",
+            "pr_grove_sun", "pr_grove_light"] {
+            let body = &draw[draw.find(&format!("fn {name}(")).unwrap()..];
+            src.push('\n');
+            src += &body[..body.find("\n}").unwrap() + 2];
+        }
+        src
+    })
+}
+
+#[test]
+fn grove_blade_transmission_only_on_admitted_rows() {
+    use crate::props_lib::{P_CUT, P_LEAF, PropMaterial, SURFACE_TAG_FOLIAGE, surface_tag_of};
+    let mut rows = vec![PropMaterial::default()];
+    let admitted = grove::Materials::register(&mut rows, true).blade_rows();
+    assert_eq!(admitted, [2, 4]);
+    assert_eq!(grove::Materials::register(&mut Vec::new(), false).blade_rows(), [1, u32::MAX]);
+    // Two non-grove materials match the model, tag, flags and parameters.
+    rows[0] = rows[2];
+    rows.push(rows[4]);
+    for m in &rows {
+        assert_eq!(surface_tag_of(m.flags), SURFACE_TAG_FOLIAGE);
+        assert_eq!(m.flags & (P_CUT | P_LEAF), 0);
+        assert_eq!(m.emissive, [0.; 4]);
+    }
+    for ids in [admitted, [u32::MAX; 2]] {
+        let mut source = grove_probe_source(ids);
+        source += r#"
+@group(0) @binding(0) var<storage, read_write> meter: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    let row = id.x;
+    let valid = pr_grove_blade(row, PR_TREE, PR_TAG_FOLIAGE);
+    let wrong = pr_grove_blade(row, PR_TREE + 1u, PR_TAG_FOLIAGE)
+        || pr_grove_blade(row, PR_TREE, 0u) || pr_grove_blade(PR_NONE, PR_TREE, PR_TAG_FOLIAGE);
+    let r = vec3f(0.05, 0.07, 0.035);
+    meter[2u*row] = vec4f(pr_grove_transmission(r), select(0., 1., valid));
+    meter[2u*row+1u] = vec4f(pr_grove_transmission(vec3f(0., 0.875, 1.)), select(0., 1., wrong));
+}"#;
+        let Some(samples) = crate::metal_energy_tests::read_grid(source, rows.len() as u32, 1) else { return };
+        for (i, sample) in samples.iter().enumerate() {
+            assert_eq!(sample[3], if ids.contains(&(i as u32)) { 1. } else { 0. }, "row {i}");
+            for (actual, expected) in sample[..3].iter().zip([0.05 * 0.8, 0.07 * 0.95, 0.035 * 0.35]) {
+                assert!((actual - expected).abs() < 1e-6);
+            }
+            assert_eq!(&sample[4..], &[0., 0.125, 0., 0.]);
+        }
+    }
+}
+
+#[test]
+fn grove_blade_sun_integral_and_grazing_continuity() {
+    const N: usize = 64;
+    let mut source = grove_probe_source([2, 4]);
+    source += r#"
+@group(0) @binding(0) var<storage, read_write> meter: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) grid: vec3u) {
+    let nv = (f32(id.x) + 0.5) / f32(grid.x);
+    let angles = array<f32, 7>(-1e-5, 0., 1e-5, 0.25, 0.5, 0.875, 1.);
+    let light = pr_grove_sun(pr_grove_transmission(vec3f(0.5)), 0.7, nv, angles[id.y]);
+    let sun = vec3f(1., 0., 0.);
+    let sky = vec3f(0., 1., 0.);
+    let bulbs = vec3f(0., 0., 1.);
+    let i = 2u * (id.y * grid.x + id.x);
+    meter[i] = vec4f(light, length(pr_grove_light(15, sun, sky, bulbs, 0.5)));
+    meter[i+1u] = vec4f(pr_grove_light(11, sun, sky, bulbs, 0.5).x,
+        pr_grove_light(13, sun, sky, bulbs, 0.5).y, pr_grove_light(22, sun, sky, bulbs, 0.5).y,
+        pr_grove_light(0, sun, sky, bulbs, 0.5).z);
+}"#;
+    let angles = [-1e-5f32, 0., 1e-5, 0.25, 0.5, 0.875, 1.];
+    let Some(samples) = crate::metal_energy_tests::read_grid(source, N as u32, angles.len() as u32) else { return };
+    for (nl, row) in angles.into_iter().zip(samples.chunks_exact(N)) {
+        let mut outgoing = [0.; 3];
+        for (i, sample) in row.iter().enumerate() {
+            let nv = (i as f32 + 0.5) / N as f32;
+            for band in 0..3 {
+                let radiance = sample[band];
+                assert!(radiance >= 0. && radiance <= nl.max(0.) / std::f32::consts::PI);
+                outgoing[band] += radiance * std::f32::consts::TAU * nv / N as f32;
+            }
+            assert_eq!(sample[3], 0., "transmission in bounce channel");
+            for (actual, expected) in sample[4..].iter().zip([1., 1., 0.0722, 0.5]) {
+                assert!((actual - expected).abs() < 1e-6);
+            }
+        }
+        if nl > 0. {
+            for (flux, t) in outgoing.into_iter().zip([0.4, 0.475, 0.175]) {
+                let transmitted = flux / nl;
+                assert!(transmitted > 0. && transmitted <= t * 0.96 * 0.96 + 1e-6);
+                assert!(0.5 + transmitted <= 1.);
+            }
+        }
+    }
+}
+
+#[test]
 fn physical_materials_prop_receivers_validate() {
     use crate::look::{ShaderFeatures, with_shader_features};
     for features in [
@@ -1341,6 +1468,7 @@ fn opaque_material_flags(lib: &PropLibrary) -> Option<(u32, bool)> {
 #[derive(Clone, Copy)]
 pub(crate) struct PrTypesFacts {
     opaque_flags: u32,
+    grove_rows: [u32; 2],
     park_leaf: bool,
     sign_atlas: bool,
     birds: bool,
@@ -1376,7 +1504,7 @@ fn pr_types_facts(library: Option<&PropLibrary>) -> PrTypesFacts {
     // the chain-link fabric (props_lib2.rs `CHAIN_LINK_BASE`, `--underpass-dressing`): sheared along its length by its grade.
     // and switchback terrace botanicals (`SWITCHBACK_PLANT_BASE`, `--switchback-streets`): sheared to exact terrace slope via `pr_veg_grad`.
     let fig = library.is_some_and(|lib| lib.fig.is_some());
-    PrTypesFacts { opaque_flags, park_leaf, sign_atlas, birds, bank_flowers, verge_life, mats, fig, population: crate::rigid_vegetation::foliage_enabled() }
+    PrTypesFacts { opaque_flags, grove_rows: [u32::MAX; 2], park_leaf, sign_atlas, birds, bank_flowers, verge_life, mats, fig, population: crate::rigid_vegetation::foliage_enabled() }
 }
 
 fn pr_types_src_with(library: Option<&PropLibrary>) -> String {
@@ -1384,7 +1512,7 @@ fn pr_types_src_with(library: Option<&PropLibrary>) -> String {
 }
 
 fn pr_types_src_from(f: PrTypesFacts) -> String {
-    let PrTypesFacts { opaque_flags, park_leaf, sign_atlas, birds, bank_flowers, verge_life, mats, fig, population } = f;
+    let PrTypesFacts { opaque_flags, grove_rows: [understory, tea], park_leaf, sign_atlas, birds, bank_flowers, verge_life, mats, fig, population } = f;
     let (ferry_nw, ferry_u, ferry_n, _) = eo_props::embarcadero_props::ferry_frame();
     let emb_scale = eo_data::groundscale::scale() as f32;
     let chain = format!(
@@ -1416,6 +1544,7 @@ fn pr_types_src_from(f: PrTypesFacts) -> String {
     let growth = eo_props::survey_models::box_growth();
     let chain = chain + &format!(
         "const PR_OPAQUE_FLAGS: u32 = {opaque_flags}u;\n\
+         const PR_GROVE_ROWS: vec2u = vec2u({understory}u, {tea}u);\n\
          const PR_OPAQUE_PARK_LEAF: bool = {park_leaf};\n\
          const PR_SIGN_ATLAS: bool = {sign_atlas};\n\
          const PR_HAS_MEADOW_MATS: bool = {mats};\n\
@@ -2194,6 +2323,7 @@ pub struct PropsGpu {
     foliage: Option<crate::rigid_vegetation::population::Population>,
     foliage_failure: Option<String>,
     grove: Option<grove::Runtime>,
+    grove_transmission: bool,
     instances: wgpu::Buffer,
     lamps: wgpu::Buffer,
     fig_poses: Option<crate::rigid_vegetation::draw::Poses>,
@@ -2879,6 +3009,14 @@ impl PropsGpu {
         let capacity = offsets_capacity(mesh_count, eo_props::survey_models::natural_leaves(), d.limits().max_compute_workgroup_storage_size);
         let (offsets, offsets_groups) = if capacity.is_some() { ("offsets", PROP_CULL_VIEWS) } else { ("offsets_large", 1) };
         let mut pr_facts = pr_types_facts(Some(lib));
+        // Specialize only the two admitted blade rows. Identical tags on
+        // the supporting wood and other tree materials must not opt in.
+        if let Some(arena) = &grove_arena
+            && grove::transmission_requested()
+            && crate::look::shader_features().nature & crate::look::NATURE_FOLIAGE != 0
+        {
+            pr_facts.grove_rows = arena.blade_rows();
+        }
         for m in &material_rows[lib.materials.len()..] {
             pr_facts.opaque_flags |= m.flags;
         }
@@ -3421,6 +3559,7 @@ impl PropsGpu {
             foliage,
             foliage_failure,
             grove,
+            grove_transmission: pr_facts.grove_rows[0] != u32::MAX,
             instances,
             lamps,
             fig_poses,
@@ -3597,6 +3736,7 @@ impl PropsGpu {
             })));
             if let Some(grove) = &self.grove {
                 report["groves"] = grove.diagnostics();
+                report["groves"]["transmission_specialized"] = serde_json::json!(self.grove_transmission);
             } else if grove::enabled() {
                 report["groves"] = serde_json::json!({"fallback": "original landmark draws"});
             }
@@ -3604,6 +3744,11 @@ impl PropsGpu {
         }).or_else(|| {
             self.foliage_failure.as_ref().map(|why| serde_json::json!({"fallback":why}))
         })
+    }
+
+    /// A shader specialization. Submitted plants are counted separately.
+    pub fn grove_transmission_specialized(&self) -> bool {
+        self.grove_transmission
     }
 
     pub fn fig_diagnostics(&self) -> serde_json::Value {

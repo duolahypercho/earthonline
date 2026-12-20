@@ -687,6 +687,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--nanite-pages" | "--no-nanite-pages" | "--nanite-lod" | "--no-nanite-lod"
             | "--nanite-foliage" | "--no-nanite-foliage"
             | "--nanite-groves" | "--no-nanite-groves"
+            | "--grove-transmission" | "--no-grove-transmission"
             | "--nanite-city" | "--no-nanite-city" => {}
             "--light-field" | "--no-light-field" => {} // render-only (quality.rs `apply_light_field`)
             "--cluster-cache" | "--no-cluster-cache" | "--cluster-view" | "--no-cluster-view" => {}

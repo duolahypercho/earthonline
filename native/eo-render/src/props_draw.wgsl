@@ -1017,8 +1017,43 @@ const PR_LEAF_FWD_SHARE: f32 = 0.3;
 // read as a sky-blue sheen over a whole crown at night).
 const PR_LEAF_WET_ROUGH: f32 = 0.5;
 
-// Light through a leaf toward the eye (radiance, before the fog): `n` the face the eye
-// sees, `sh` the key light's shadow on the far face.
+// The admitted blade IDs are independent of the card flags that
+// control wind, alpha coverage and velocity. Wood shares the same tag.
+fn pr_grove_blade(row: u32, model: u32, tag: u32) -> bool {
+    return PR_NANITE_FOLIAGE && row != PR_NONE && any(vec2u(row) == PR_GROVE_ROWS)
+        && model == PR_TREE && tag == PR_TAG_FOLIAGE;
+}
+
+fn pr_grove_transmission(albedo: vec3f) -> vec3f {
+    // A measured ratio applies only to the light the pigment can still
+    // transmit. Keep R + T <= 1 in every band, including bright atlas texels.
+    let r = saturate(albedo);
+    return min(r * PR_LEAF_T_OVER_R, vec3f(1.) - r);
+}
+
+// A single folded blade has a diffuse transmission lobe. Its projected
+// area goes continuously to zero at grazing. Account for the cuticle on
+// entry and exit with the same dielectric response as the reflecting side.
+fn pr_grove_sun(t: vec3f, rough: f32, nv: f32, nl: f32) -> vec3f {
+    let mu = saturate(nl);
+    return t * lk_diffuse_transmission(vec3f(0.04), rough, nv, mu) * (mu / LK_PI);
+}
+
+// The probe channels follow look_light. Channel 15 contains bounce and
+// emission only. Transmitted sunlight, skylight and lamps are independent.
+fn pr_grove_light(channel: i32, sun: vec3f, sky: vec3f, lamps: vec3f, fog: f32) -> vec3f {
+    switch channel {
+        case 0, 10: { return (sun + sky + lamps) * (1. - fog); }
+        case 11: { return sun; }
+        case 13: { return sky; }
+        case 20: { return vec3f(lk_luma(sun), lk_luma(sky), 0.); }
+        case 22: { return vec3f(0., lk_luma(lamps), 0.); }
+        default: { return vec3f(0.); }
+    }
+}
+
+// Light through a leaf toward the eye (radiance, before the fog): n faces
+// the eye and sh is the key light's shadow on the far face.
 fn pr_foliage(albedo: vec3<f32>, n: vec3<f32>, v: vec3<f32>, world: vec3<f32>, sh: f32) -> vec3<f32> {
     let t = albedo * PR_LEAF_T_OVER_R;
     let b = -n;
@@ -1037,7 +1072,11 @@ fn pr_foliage(albedo: vec3<f32>, n: vec3<f32>, v: vec3<f32>, world: vec3<f32>, s
         let sss_gain = bl * phase * LK_PI + wrap_bl * back_sss * 0.72;
         e = look.key.xyz * sss_gain * sh * sky_cloud_transmittance(world);
     }
-    let env_i = look.ambient.w * look.env_class.x;
+    let ambient = pr_leaf_irradiance(b, world, look.ambient.w * look.env_class.x);
+    return t * (e + ambient) / LK_PI;
+}
+
+fn pr_leaf_irradiance(b: vec3f, world: vec3f, env_i: f32) -> vec3f {
     var irr = mix(look.hemi_ground.xyz, look.hemi_sky.xyz, b.y * 0.5 + 0.5) + look.ambient.xyz + lk_sh(b) * env_i;
     if (amb_on()) {
         irr = amb_irradiance(amb_sample(world, b), b, lk_sh(b) * env_i);
@@ -1051,7 +1090,7 @@ fn pr_foliage(albedo: vec3<f32>, n: vec3<f32>, v: vec3<f32>, world: vec3<f32>, s
     ao = ao * pr_crown_sky; // (`--crown-light`) the sky through the leaves above
 // sf:end
 // sf:FOLIAGE+
-    return t * (e + irr * ao) / LK_PI;
+    return irr * ao;
 }
 
 // sf:end
@@ -2837,6 +2876,11 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
     let is_park_bot = (m.flags & PR_PARK_BOT) != 0u;
     let is_park_leaf = (allow_cut || PR_OPAQUE_PARK_LEAF) && is_park_bot && (m.flags & PR_CUT) != 0u;
     let is_park_bark = is_park_bot && !is_park_leaf;
+// sf:FOLIAGE+
+    let grove_blade = !allow_cut && pr_grove_blade(in.material, inst.model, pr_stag);
+// sf:FOLIAGE-
+    let grove_blade = false;
+// sf:end
     var uv_s = in.uv;
     var dux = duvx;
     var duy = duvy;
@@ -4698,7 +4742,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         if (inst.model == PR_WET_PALM && in.uv.x < 0.5) {
             let run = smoothstep(0.45, 0.75, st_noise(vec2<f32>(in.uv.x * 44.0, in.local.y * 0.35)));
             pr_wet_bark(&s, skyu.wet.x, run);
-        } else if (inst.model == PR_WET_TREE && (m.flags & PR_LEAF) == 0u) {
+        } else if (inst.model == PR_WET_TREE && (m.flags & PR_LEAF) == 0u && !grove_blade) {
             let run = smoothstep(0.45, 0.75, st_noise(vec2<f32>((in.local.x + in.local.z) * 9.0, in.local.y * 0.8)));
             pr_wet_bark(&s, skyu.wet.x, run);
         }
@@ -4707,7 +4751,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
 // sf:FOLIAGE+
     // (`--foliage-light`) a leaf card, or a palm's frond (the palm's one
     // material: its green parts; with `--palm-detail` its leaflets by the atlas).
-    var leaf = select(0.0, 1.0, (m.flags & PR_LEAF) != 0u || is_park_leaf);
+    var leaf = select(0.0, 1.0, (m.flags & PR_LEAF) != 0u || is_park_leaf || grove_blade);
     if (inst.model == PR_PALM) {
         leaf = select(smoothstep(1.0, 1.3, s.albedo.g / max(s.albedo.r, 1e-4)), palm_leaf, palm_leaf >= 0.0);
     }
@@ -4732,6 +4776,34 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         }
 // sf:end
 // sf:FOLIAGE+
+    }
+    // Reuse the same shadow and clustered light lookups for both leaf
+    // representations. A folded blade gets its own pigment and normal.
+    let is_palm_pr = SF_PHOTOREAL && inst.model == PR_PALM;
+    var leaf_sh = 0.0;
+    var grove_sun = vec3f(0.);
+    var grove_sky = vec3f(0.);
+    var grove_lamps = vec3f(0.);
+    var lamp_t = vec3f(0.);
+    var lamp_gain = 1.;
+    if (leaf > 0.0 && (dot(-n, look.key_dir.xyz) > select(-0.28, 0., grove_blade) || (is_palm_pr && look.sun.y > -0.02))) {
+        let sh_n_lf = select(-n, select(-n, n, n.y > 0.0), is_palm_pr);
+        leaf_sh = lk_shadow(in.world, sh_n_lf);
+    }
+    if (grove_blade) {
+        let t = pr_grove_transmission(s.albedo);
+        let nv = dot(n, v);
+        if (leaf_sh > 0.) {
+            let nl = dot(-n, look.key_dir.xyz);
+            grove_sun = look.key.xyz * pr_grove_sun(t, s.rough, nv, nl)
+                * (leaf_sh * sky_cloud_transmittance(in.world));
+        }
+        // For diffuse illumination use the cosine-weighted hemisphere's
+        // mean incidence (2/3) in the cuticle term.
+        lamp_t = t * lk_diffuse_transmission(vec3f(0.04), s.rough, nv, 2. / 3.);
+        let env_i = sky_w2_env(mix(look.ambient.w * look.env_class.x, 1., lk_phys()));
+        grove_sky = lamp_t * pr_leaf_irradiance(-n, in.world, env_i) / LK_PI;
+    } else if (leaf > 0.0) {
         // a seen leaf faces the eye (see PR_LEAF_NV_MIN)
         let lnv = dot(s.n, v);
         if (lnv < PR_LEAF_NV_MIN) {
@@ -4839,20 +4911,14 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         }
 // sf:end
 // sf:FOLIAGE+
-        // it passes the light on its far face (in the emissive slot: look_light
-        // adds it before its fog); sample shadow across backlit & oblique grazing sun angles.
-        var leaf_sh = 0.0;
-        let is_palm_pr = SF_PHOTOREAL && inst.model == PR_PALM;
-        if (dot(-n, look.key_dir.xyz) > -0.28 || (is_palm_pr && look.sun.y > -0.02)) {
-            let sh_n_lf = select(-n, select(-n, n, n.y > 0.0), is_palm_pr);
-            leaf_sh = lk_shadow(in.world, sh_n_lf);
-        }
         // (the light through the leaf rides on the emission, which look_light takes at the
         // practicals' gain with `--night-photometry`: it is light, not a practical, so it
         // is carried over that gain, as the lenses' radiance is above)
         let leaf_g = leaf * leaf_through / lk_practical_gain();
         let leaf_tr = pr_foliage(s.albedo, n, v, in.world, leaf_sh) * leaf_g;
         let tr_w = select(1.0, bot_trans, is_park_leaf);
+        lamp_t = s.albedo * PR_LEAF_T_OVER_R * tr_w;
+        lamp_gain = leaf_g;
         var tr_boost = select(
             vec3<f32>(1.14, 1.18, 0.72) * mix(0.88, 1.46, smoothstep(0.28, 0.86, s.ao)),
             vec3<f32>(1.16, 1.14, 0.56) * mix(0.16, 1.30, smoothstep(0.24, 0.90, s.ao * v_exp)),
@@ -4965,14 +5031,15 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         }
 // sf:end
 // sf:FOLIAGE+
-        // The street's lamps light the leaves from every side: what falls on
-        // the far face passes through as the sun's does (T = R x T/R), so a
-        // crown over a lamp glows a warm green from below. The same lights'
-        // loop on the far face (-n) with the leaf's transmittance as its
-        // diffuse; no specular there (f0 0, the eye on that face's normal).
-        if (skyu.lights.x != 0u) {
-            let tl = s.albedo * PR_LEAF_T_OVER_R * tr_w;
-            m.emissive = vec4<f32>(m.emissive.rgb + sky_local_lights_ao(in.world, -n, -n, tl, vec3<f32>(0.0), 1.0, 1.0) * leaf_g, m.emissive.w);
+    }
+    if (leaf > 0.0 && skyu.lights.x != 0u) {
+        // The far face passes the street lamps through as diffuse light.
+        let pigment = select(lamp_t, vec3f(1.), grove_blade);
+        let lamps = sky_local_lights_ao(in.world, -n, -n, pigment, vec3f(0.), 1., 1.) * lamp_gain;
+        if (grove_blade) {
+            grove_lamps = lamp_t * lamps;
+        } else {
+            m.emissive = vec4f(m.emissive.rgb + lamps, m.emissive.w);
         }
     }
 // sf:end
@@ -5030,7 +5097,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
     }
 // sf:end
 // sf:EDGE_ROUND_ALL|ORGANIC_WARP_ALL+
-    if ((m.flags & PR_LEAF) == 0u && !is_park_leaf) {
+    if ((m.flags & PR_LEAF) == 0u && !is_park_leaf && !grove_blade) {
         let gp_fw = max(length(dpx), length(dpy));
         let gp_dist = length(look.cam_pos.xyz - in.world);
         let gp_curv = length(gc_pnx) + length(gc_pny);
@@ -5083,6 +5150,16 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
     var c = look_light(s, m, v, in.world, n_light, 0u);
 // sf:SOURCE_LIGHTING+
     sky_retroreflector = false;
+// sf:end
+// sf:FOLIAGE+
+    // Front-face GI and reflection remain in look_light's receiver.
+    // Light through the back of the blade is separate from both and
+    // from material emission. Fog it once, before tree tone mapping.
+    if (grove_blade) {
+        let channel = i32(round(look.ao_params.z));
+        let back = pr_grove_light(channel, grove_sun, grove_sky, grove_lamps, lk_fog_out);
+        c = vec4f(c.rgb + back, c.a);
+    }
 // sf:end
 // sf:FOLIAGE-
     if (((m.flags & PR_LEAF) != 0u || is_park_leaf) && (pr.mode.z & PR_F_LEAF) != 0u) {

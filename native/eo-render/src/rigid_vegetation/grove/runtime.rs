@@ -107,6 +107,10 @@ impl Arena {
         })
     }
 
+    pub(crate) fn blade_rows(&self) -> [u32; 2] {
+        self.stream.materials.blade_rows()
+    }
+
     pub(crate) fn tails(&self) -> (usize, usize) {
         let n = self.stream.slots.len();
         (n * VERTEX_BYTES, n * INDICES * 4)

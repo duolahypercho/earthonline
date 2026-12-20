@@ -14,6 +14,11 @@ pub struct Materials {
 }
 
 impl Materials {
+    /// No P_LEAF flag here. Independent card sway would detach the root.
+    pub(crate) fn blade_rows(self) -> [u32; 2] {
+        [self.generic[1], self.tea.map_or(u32::MAX, |pair| pair[1])]
+    }
+
     /// Call once before material upload. Only the successful native atlas
     /// path can supply the species texture. A white fallback is not an atlas.
     pub fn register(materials: &mut Vec<PropMaterial>, atlas_ready: bool) -> Self {

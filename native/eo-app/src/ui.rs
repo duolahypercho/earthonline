@@ -1063,6 +1063,7 @@ impl Flags {
                 | "--nanite-pages" | "--no-nanite-pages" | "--nanite-lod" | "--no-nanite-lod"
                 | "--nanite-foliage" | "--no-nanite-foliage"
                 | "--nanite-groves" | "--no-nanite-groves"
+                | "--grove-transmission" | "--no-grove-transmission"
                 | "--nanite-city" | "--no-nanite-city" => {}
                 s if args.props2.parse_flag(s) => {}
                 // read by main's `groundscale_flags`.

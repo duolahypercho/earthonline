@@ -24,6 +24,17 @@ pub fn set_enabled(on: bool) {
     ENABLED.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+static TRANSMISSION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Launch only. The opaque shader specializes on the admitted material IDs.
+pub fn set_transmission(on: bool) {
+    TRANSMISSION.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn transmission_requested() -> bool {
+    TRANSMISSION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub(crate) fn enabled() -> bool {
     ENABLED.load(std::sync::atomic::Ordering::Relaxed)
         && super::foliage_enabled()

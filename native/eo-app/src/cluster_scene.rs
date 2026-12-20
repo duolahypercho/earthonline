@@ -357,6 +357,27 @@ mod tests {
     }
 
     #[test]
+    fn grove_transmission_needs_both_gates_and_explicit_opt_in() {
+        let mut flags = vec!["--bench", "--nanite-pages", "--nanite-lod", "--nanite-foliage",
+            "--grove-trees", "--nanite-groves", "--foliage-light"];
+        let active = |flags: &[&str]| {
+            let raw: Vec<_> = flags.iter().map(|s| s.to_string()).collect();
+            crate::grove_transmission_requested(&crate::parse_args_from(&raw).unwrap(), &raw)
+        };
+        assert!(!active(&flags));
+        flags.push("--grove-transmission");
+        assert!(active(&flags));
+        for off in ["--no-grove-transmission", "--no-foliage-light", "--no-nanite-groves",
+            "--no-grove-trees", "--no-nanite-foliage", "--no-nanite-pages", "--no-nanite-lod"] {
+            flags.push(off);
+            assert!(!active(&flags), "{off}");
+            flags.pop();
+        }
+        flags.extend(["--no-grove-transmission", "--grove-transmission"]);
+        assert!(active(&flags));
+    }
+
+    #[test]
     fn virtual_geometry_switches_are_available_for_all_camera_modes() {
         for flag in [
             "--virtual-geometry",
@@ -371,6 +392,8 @@ mod tests {
             "--no-nanite-city",
             "--nanite-foliage",
             "--no-nanite-foliage",
+            "--grove-transmission",
+            "--no-grove-transmission",
         ] {
             crate::parse_args_from(&["--bench".into(), flag.into()]).unwrap();
             crate::parse_args_from(&["--play-look".into(), flag.into()]).unwrap();

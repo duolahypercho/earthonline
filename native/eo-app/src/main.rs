@@ -1743,6 +1743,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--nanite-pages" | "--no-nanite-pages" | "--nanite-lod" | "--no-nanite-lod"
             | "--nanite-foliage" | "--no-nanite-foliage"
             | "--nanite-groves" | "--no-nanite-groves"
+            | "--grove-transmission" | "--no-grove-transmission"
             | "--nanite-city" | "--no-nanite-city" => {}
             "--light-field" | "--no-light-field" => {} // quality.rs `apply_light_field`
             "--cluster-cache" | "--no-cluster-cache" | "--cluster-view" | "--no-cluster-view" => {}
@@ -2083,6 +2084,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --nanite-pages       Repack static shared pages at launch (off by default, --no-nanite-pages restores the original layout)\n\
     --nanite-city        Admit visible kit, streamed models, city buildings and rigid landmarks with --nanite-pages --nanite-lod (default --no-nanite-city)\n\
     --nanite-groves      Stream low grove plants with --nanite-foliage and --grove-trees (default --no-nanite-groves)\n\
+    --grove-transmission  Transmit light through modeled blades with --nanite-groves and --foliage-light (default --no-grove-transmission)\n\
     --nanite-foliage     Page native plant models and lawn topology with --nanite-pages --nanite-lod (default --no-nanite-foliage)\n\
     --nanite-lod         Select rigid detail by projected sphere with --nanite-pages (default --no-nanite-lod)\n\
     --no-shared-geometry Store independent virtual vertex and index packets for comparison\n\
@@ -3125,6 +3127,12 @@ fn groves_requested(args: &Args, raw: &[String]) -> bool {
             .unwrap_or_else(|| props::grove_trees::from_args(raw))
 }
 
+fn grove_transmission_requested(args: &Args, raw: &[String]) -> bool {
+    last_switch_in(raw, "grove-transmission") == Some(true)
+        && args.look.nature & eo_render::look::NATURE_FOLIAGE != 0
+        && groves_requested(args, raw)
+}
+
 /// The tree list's switches, before any list is loaded (the props, the corridor palms, the
 /// far tree cards), so every one reads the same list: (`--inventory-trees`) the inventory's
 /// trees the exported list lacks.
@@ -3139,6 +3147,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     let launch = std::env::args().skip(1).collect::<Vec<_>>();
     eo_render::rigid_vegetation::set_foliage_enabled(cluster_scene::foliage_requested(args, &launch));
     eo_render::rigid_vegetation::grove::set_enabled(groves_requested(args, &launch));
+    eo_render::rigid_vegetation::grove::set_transmission(grove_transmission_requested(args, &launch));
     let palm_leaflets = args.palm_leaflets;
     // (`--palm-leaf-albedo`, opt-in) the corridor palms' leaflets at their measured reflectance.
     eo_landmarks::features::set_palm_leaf_albedo(args.props2.palm_leaf_albedo);

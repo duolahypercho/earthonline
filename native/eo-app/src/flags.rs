@@ -137,6 +137,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     look.sky = renderer.look.sky.options();
     let compiled = renderer.look.compiled_features();
     let mut registered = crate::switch_census::play_switch_pairs();
+    registered.insert(("--grove-transmission".into(), "--no-grove-transmission".into()));
     registered.insert(("--nanite-city".into(), "--no-nanite-city".into()));
     registered.insert(("--nanite-groves".into(), "--no-nanite-groves".into()));
     registered.insert(("--metahuman-fit".into(), "--no-metahuman-fit".into()));
@@ -203,6 +204,10 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     let mut status = rendering_status(renderer);
     status["options"] = json!(options);
     status["launch_switches"] = json!(launch_switches);
+    status["launch_switches"]["grove-transmission"]["requires"] =
+        json!(["--nanite-groves", "--foliage-light", "resident modeled blades"]);
+    status["launch_switches"]["grove-transmission"]["specialized"] =
+        json!(renderer.props.get().is_some_and(|p| p.grove_transmission_specialized()));
     status["launch_switches"]["water-gi"] = json!({
         "control":"launch", "switches":["--water-gi","--no-water-gi"],
         "requested":look.water_features & eo_render::water::FEAT_WATER_GI != 0,
