@@ -2097,9 +2097,9 @@ impl Cc0Gpu {
         }
     }
 
-    pub(crate) fn cold_pin_reserve(&self, budget: u64) -> u64 {
-        if self.is_on() || !crate::pbr_pipeline::vt_city() { return 0; }
-        self.res.get().and_then(|r| r.vt.as_ref()).map_or(0, |vt| vt.cold_reserve(budget))
+    pub(crate) fn virtual_reserve(&self, budget: u64) -> u64 {
+        let Some(vt) = self.res.get().and_then(|r| r.vt.as_ref()) else { return 0 };
+        if self.is_on() { vt.fine_reserve(budget) } else { vt.cold_reserve(budget) }
     }
 
     pub fn virtual_ready(&self) -> bool {
@@ -2126,14 +2126,14 @@ impl Cc0Gpu {
     /// Called once per upload pump, or directly by fixed-scene capture frames
     /// that intentionally freeze all other world uploads.
     pub fn pump_virtual(&self, q: &wgpu::Queue, budget: u64) -> (u64, u32) {
-        self.pump_virtual_with_idle(q, budget, crate::upload::DEFAULT_TIME_BUDGET.as_micros())
+        self.pump_virtual_timed(q, budget, crate::upload::PumpWindow::new(crate::upload::DEFAULT_TIME_BUDGET))
     }
 
-    pub(crate) fn pump_virtual_with_idle(
-        &self, q: &wgpu::Queue, budget: u64, idle_us: u128,
+    pub(crate) fn pump_virtual_timed(
+        &self, q: &wgpu::Queue, budget: u64, window: crate::upload::PumpWindow,
     ) -> (u64, u32) {
         let Some(r) = self.res.get() else { return (0, 0) };
-        r.vt.as_ref().map_or((0, 0), |vt| vt.pump(q, &r.mat, budget, idle_us))
+        r.vt.as_ref().map_or((0, 0), |vt| vt.pump(q, &r.mat, budget, window))
     }
 
     /// The switches the frame uniform carries: the options, plus `RUN_ON` once ready.

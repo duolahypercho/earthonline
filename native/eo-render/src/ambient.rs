@@ -806,7 +806,7 @@ impl AmbientGpu {
                 self.recentre(r, &mut st, l, eye);
             }
         }
-        let (pump, done) = st.uploads.pump(renderer, queue);
+        let (pump, done) = st.uploads.pump_bulk(renderer, queue);
         st.stats.uploaded_bytes += pump.bytes;
         for tag in done {
             if tag & TAG_PLANE_BAND != 0 {

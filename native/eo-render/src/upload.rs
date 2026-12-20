@@ -22,6 +22,7 @@ use crate::Renderer;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::time::{Duration, Instant};
 
 /// Where a write lands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,9 +117,40 @@ impl Job {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PumpStats {
+    /// New staging work plus immediate writes, charged once to total_bytes.
     pub bytes: u64,
+    /// Live ring copies submitted this pump plus those same immediate writes.
+    pub submitted_bytes: u64,
     pub writes: u32,
     pub jobs_done: u32,
+}
+
+/// A single clock for reservation, bulk work, feedback and page admission.
+/// The first transfer gets a turn even under a zero-duration test budget.
+#[derive(Clone, Copy)]
+pub(crate) struct PumpWindow {
+    start: Instant,
+    limit: Duration,
+    idle: bool,
+    pub(crate) bulk: bool,
+}
+
+impl PumpWindow {
+    pub(crate) fn new(limit: Duration) -> Self {
+        Self { start: Instant::now(), limit, idle: true, bulk: false }
+    }
+
+    pub(crate) fn expired(self) -> bool {
+        self.start.elapsed() >= self.limit
+    }
+
+    pub(crate) fn idle_us(self) -> u128 {
+        if self.idle && !self.bulk {
+            self.limit.saturating_sub(self.start.elapsed()).as_micros()
+        } else {
+            0
+        }
+    }
 }
 
 pub struct UploadQueue {
@@ -133,8 +165,8 @@ pub struct UploadQueue {
     pub ring: bool,
     stager: Option<Stager>,
     next_id: u64,
-    /// A bulk pump left too little space for a pending city tail page.
-    pin_due: bool,
+    /// Bulk work left too little time or space for a pin or a ready page.
+    page_due: bool,
 }
 
 /// largest single buffer write (so the time budget can stop between pieces).
@@ -144,7 +176,7 @@ pub const DEFAULT_TIME_BUDGET: std::time::Duration = std::time::Duration::from_m
 
 impl UploadQueue {
     pub fn new(budget: u64) -> Self {
-        Self { jobs: VecDeque::new(), budget: budget.max(4096), max_bytes_in_a_pump: 0, total_bytes: 0, time_budget: DEFAULT_TIME_BUDGET, ring: true, stager: None, next_id: 1, pin_due: false }
+        Self { jobs: VecDeque::new(), budget: budget.max(4096), max_bytes_in_a_pump: 0, total_bytes: 0, time_budget: DEFAULT_TIME_BUDGET, ring: true, stager: None, next_id: 1, page_due: false }
     }
 
     /// stage the bulk writes (true) or write them with `queue.write_buffer` here (false).
@@ -236,51 +268,82 @@ impl UploadQueue {
         dropped
     }
 
+    /// A GPU fence does not wait for the independent CPU staging worker.
+    /// Make readiness deterministic outside the test pump's deadline.
+    #[cfg(test)]
+    pub(crate) fn wait_for_copier(&self) {
+        let Some(stager) = &self.stager else { return };
+        let end = Instant::now() + Duration::from_secs(5);
+        for (_, pieces) in &stager.closed {
+            for piece in pieces {
+                while !piece.done.load(Ordering::Acquire) {
+                    assert!(Instant::now() < end, "upload copier stalled");
+                    std::thread::yield_now();
+                }
+            }
+        }
+    }
+
+    /// Run just this queue. The ambient volume has its own budget and must
+    /// neither charge VT to its statistics nor run a second VT pump.
+    pub(crate) fn pump_bulk(&mut self, renderer: &Renderer, queue: &wgpu::Queue) -> (PumpStats, Vec<u64>) {
+        self.transfer(renderer, queue, self.budget, PumpWindow::new(self.time_budget))
+    }
+
+    fn transfer(
+        &mut self, renderer: &Renderer, queue: &wgpu::Queue, budget: u64, window: PumpWindow,
+    ) -> (PumpStats, Vec<u64>) {
+        if self.ring {
+            self.pump_staged(renderer, queue, budget, window)
+        } else {
+            self.pump_direct(renderer, queue, budget, window)
+        }
+    }
+
     /// Write up to `budget` bytes. Buffer writes split at 4-byte boundaries;
     /// a texture mip at whole rows (it was written whole, so a mip
     /// larger than the budget went out in one pump).
     /// Returns the stats and the tags of jobs completed this call.
     pub fn pump(&mut self, renderer: &Renderer, queue: &wgpu::Queue) -> (PumpStats, Vec<u64>) {
-        // Normally split the pump. If a page needs more than half, let
-        // bulk use a full turn. Any missed pin (also possible with an
-        // indivisible first row or finish) gets the next turn to itself.
-        let idle = self.jobs.is_empty().then(std::time::Instant::now);
-        let reserve = renderer.cc0.cold_pin_reserve(self.budget);
-        let bulk = if reserve > self.budget / 2 { self.budget } else { self.budget - reserve };
-        let (mut stats, done) = if self.pin_due && reserve != 0 {
+        // Split the pump when both queues can make progress. A large page
+        // or an indivisible bulk row/finish may need alternating full turns.
+        let mut window = PumpWindow::new(self.time_budget);
+        window.idle = self.jobs.is_empty();
+        let reserve = renderer.cc0.virtual_reserve(self.budget);
+        let (mut stats, done) = if self.page_due && reserve != 0 {
             (PumpStats::default(), Vec::new())
-        } else if self.ring {
-            self.pump_staged(renderer, queue, bulk)
         } else {
-            self.pump_direct(renderer, queue, bulk)
+            let shared = if reserve > self.budget / 2 { 0 } else { reserve };
+            self.transfer(renderer, queue, self.budget - shared, window)
         };
-        let idle_us = idle.filter(|_| stats.bytes == 0)
-            .map_or(0, |start| self.time_budget.saturating_sub(start.elapsed()).as_micros());
-        let (bytes, writes) = renderer.cc0.pump_virtual_with_idle(
-            queue, self.budget.saturating_sub(stats.bytes), idle_us,
-        );
-        self.pin_due = reserve != 0 && bytes == 0;
+        // Immediate writes use both budgets. A previously staged full chunk
+        // can retire even when this pump reserved space for a page.
+        let used = stats.bytes.max(stats.submitted_bytes);
+        window.bulk = used != 0;
+        let remaining = self.budget.saturating_sub(used);
+        let (bytes, writes) = renderer.cc0.pump_virtual_timed(queue, remaining, window);
+        // A page-only turn always clears the debt, even on a stale read.
+        self.page_due = window.bulk && reserve != 0 && bytes == 0;
         stats.bytes += bytes;
+        stats.submitted_bytes += bytes;
         stats.writes += writes;
         self.total_bytes += bytes;
-        self.max_bytes_in_a_pump = self.max_bytes_in_a_pump.max(stats.bytes);
+        self.max_bytes_in_a_pump = self.max_bytes_in_a_pump.max(stats.bytes.max(stats.submitted_bytes));
         (stats, done)
     }
 
     /// The bulk writes with `queue.write_buffer` on this thread (before hitch2; `--no-upload-ring`).
-    fn pump_direct(&mut self, renderer: &Renderer, queue: &wgpu::Queue, budget: u64) -> (PumpStats, Vec<u64>) {
+    fn pump_direct(&mut self, renderer: &Renderer, queue: &wgpu::Queue, budget: u64, window: PumpWindow) -> (PumpStats, Vec<u64>) {
         let mut st = PumpStats::default();
         let mut done = vec![];
         // a time budget besides the byte budget. Under CPU contention a
         // 3.9 MB frame measured 3.5 ms inside write_buffer (+2.7 ms finish,
         // 1.0 ms submit); buffer writes go in pieces of at most WRITE_PIECE
         // and no new piece starts once the pump has spent `time_budget`.
-        let t0 = std::time::Instant::now();
-        let time_budget = self.time_budget;
         let mut out_of_time = false;
         while let Some(job) = self.jobs.front_mut() {
             while job.next < job.bulk.len() {
-                if st.bytes > 0 && t0.elapsed() >= time_budget {
+                if st.bytes > 0 && window.expired() {
                     out_of_time = true;
                     break;
                 }
@@ -335,7 +398,7 @@ impl UploadQueue {
                 break;
             }
             let finish_bytes: u64 = job.finish.iter().map(|w| w.data.bytes().len() as u64).sum();
-            if st.bytes > 0 && st.bytes + finish_bytes > budget {
+            if finish_bytes > 0 && st.bytes > 0 && (st.bytes + finish_bytes > budget || window.expired()) {
                 break;
             }
             for w in &job.finish {
@@ -350,6 +413,7 @@ impl UploadQueue {
         }
         self.max_bytes_in_a_pump = self.max_bytes_in_a_pump.max(st.bytes);
         self.total_bytes += st.bytes;
+        st.submitted_bytes = st.bytes;
         (st, done)
     }
 
@@ -361,25 +425,32 @@ impl UploadQueue {
     /// only reserves room in a mapped chunk and hands the copy to the copier
     /// thread (measured before: ~0.4 ms of render-thread time per MiB copied
     /// into the mapped staging memory, `write_buffer`'s own memcpy).
-    fn pump_staged(&mut self, renderer: &Renderer, queue: &wgpu::Queue, budget: u64) -> (PumpStats, Vec<u64>) {
+    fn pump_staged(&mut self, renderer: &Renderer, queue: &wgpu::Queue, budget: u64, window: PumpWindow) -> (PumpStats, Vec<u64>) {
         let mut st = PumpStats::default();
         let mut done = vec![];
-        let t0 = std::time::Instant::now();
         let stager = self.stager.get_or_insert_with(|| Stager::new(renderer.gpu_device(), RING_PREWARM_CHUNKS));
         // (1) Retire what the copier finished.
-        for id in stager.retire(renderer, queue, budget) {
+        let (jobs, submitted) = stager.retire(renderer, queue, budget);
+        st.submitted_bytes = submitted;
+        for id in jobs {
             if let Some(j) = self.jobs.iter_mut().find(|j| j.id == id) {
                 j.staged = j.staged.saturating_sub(1);
             }
         }
         // (2) Finish the jobs at the front whose bulk is all on its way (their
-        // finish writes count against this pump's budget, as before).
+        // finish writes count against both staging and submission).
+        let mut finish_blocked = false;
         while let Some(job) = self.jobs.front_mut() {
             if job.next < job.bulk.len() || job.staged > 0 {
                 break;
             }
             let fb: u64 = job.finish.iter().map(|w| w.data.bytes().len() as u64).sum();
-            if st.bytes > 0 && st.bytes + fb > budget {
+            if fb > 0 && st.submitted_bytes > 0
+                && (st.submitted_bytes + fb > budget || window.expired())
+            {
+                // Leave room on the next turn instead of staging newer
+                // jobs whose retirement could keep blocking this finish.
+                finish_blocked = true;
                 break;
             }
             for w in &job.finish {
@@ -387,6 +458,7 @@ impl UploadQueue {
                 st.writes += 1;
             }
             st.bytes += fb;
+            st.submitted_bytes += fb;
             st.jobs_done += 1;
             done.push(job.tag);
             crate::hitch::count(crate::hitch::Event::JobDone, 1); // hitch
@@ -400,7 +472,7 @@ impl UploadQueue {
         let mut staged_bytes = 0u64;
         'jobs: for job in self.jobs.iter_mut() {
             while job.next < job.bulk.len() {
-                if staged_bytes > 0 && t0.elapsed() >= self.time_budget {
+                if finish_blocked || ((st.submitted_bytes != 0 || staged_bytes != 0) && window.expired()) {
                     break 'jobs;
                 }
                 let left = budget.saturating_sub(st.bytes + staged_bytes);
@@ -439,7 +511,8 @@ impl UploadQueue {
                     // A texture of another shape, or bytes the GPU copy cannot take: written here, as before.
                     let w = &job.bulk[job.next];
                     let texture = matches!(w.target, Target::Texture { .. } | Target::Cc0Texture { .. } | Target::AmbientVolume { .. } | Target::AmbientPlane { .. });
-                    if texture && remain as u64 > left && st.bytes + staged_bytes > 0 {
+                    let used = st.submitted_bytes.max(st.bytes + staged_bytes);
+                    if used > 0 && used + remain as u64 > budget {
                         break 'jobs;
                     }
                     if !texture && job.staged > 0 {
@@ -448,6 +521,7 @@ impl UploadQueue {
                     }
                     renderer.write(queue, w.target, w.offset + job.at as u64, &w.data.bytes()[job.at..]);
                     staged_bytes += remain as u64;
+                    st.submitted_bytes += remain as u64;
                     st.writes += 1;
                     free_payload(&mut job.bulk[job.next].data);
                     job.next += 1;
@@ -485,7 +559,7 @@ impl UploadQueue {
         }
         stager.close();
         st.bytes += staged_bytes;
-        self.max_bytes_in_a_pump = self.max_bytes_in_a_pump.max(st.bytes);
+        self.max_bytes_in_a_pump = self.max_bytes_in_a_pump.max(st.bytes.max(st.submitted_bytes));
         self.total_bytes += st.bytes;
         (st, done)
     }
@@ -707,7 +781,7 @@ impl Stager {
     /// order; returns the job of every piece submitted (voided ones excluded).
     /// At most `budget` bytes of GPU copies a call (at least one chunk), so a
     /// copier that fell behind does not put several frames' bytes in one.
-    fn retire(&mut self, renderer: &Renderer, queue: &wgpu::Queue, budget: u64) -> Vec<u64> {
+    fn retire(&mut self, renderer: &Renderer, queue: &wgpu::Queue, budget: u64) -> (Vec<u64>, u64) {
         let mut jobs = vec![];
         let mut ready = vec![];
         let mut taken = 0u64;
@@ -720,7 +794,7 @@ impl Stager {
             ready.push(self.closed.pop_front().unwrap());
         }
         if ready.is_empty() {
-            return jobs;
+            return (jobs, 0);
         }
         let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("upload-stager") });
         let mut bytes = 0;
@@ -758,7 +832,7 @@ impl Stager {
             let state = c.state.clone();
             c.buf.map_async(wgpu::MapMode::Write, .., move |r| state.store(if r.is_ok() { CHUNK_MAPPED } else { CHUNK_FAILED }, Ordering::Release));
         }
-        jobs
+        (jobs, bytes)
     }
 }
 

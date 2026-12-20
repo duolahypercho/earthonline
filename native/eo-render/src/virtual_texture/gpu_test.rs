@@ -18,6 +18,12 @@ fn virtual_texture_gpu_city_pins_under_bulk_pressure() -> anyhow::Result<()> {
     run_attachment(p::BIT_VIRTUAL_TEXTURES | p::BIT_VT_CITY)
 }
 
+#[test]
+fn virtual_texture_gpu_shared_city_fine_under_bulk_pressure() -> anyhow::Result<()> {
+    use crate::pbr_pipeline as p;
+    with_shared_city_test(|| run_attachment(p::BIT_VIRTUAL_TEXTURES | p::BIT_VT_CITY))
+}
+
 fn run_attachment(mask: u32) -> anyhow::Result<()> {
     use crate::{
         Renderer, RendererInit,
@@ -69,6 +75,21 @@ fn run_attachment(mask: u32) -> anyhow::Result<()> {
         assert!(r.attach_cc0(&ctx) > 0);
         assert!(!r.cc0.virtual_ready());
         assert_eq!(r.cc0.run_bits(), 0);
+        if TEST_SHARED_CITY.with(|flag| flag.get()) {
+            assert!(shared_city());
+            // Only the first scan receives fine demand. Keep real pinned
+            // fallbacks for the rest so this needs just one verified pack.
+            for (i, &name) in layout().sources.iter().enumerate() {
+                let def = ac::MATERIAL_SETS.iter().find(|s| s.id == name).unwrap();
+                let pack = if i == 0 {
+                    vt::load_city_scan(&root, def, Some(&cache), false)?
+                } else {
+                    vt::unavailable_scan(def)
+                };
+                r.cc0.install_virtual(i, pack);
+            }
+            return exercise_fine_queue(&r, &ctx);
+        }
         if crate::pbr_pipeline::vt_city() {
             assert_eq!(layout().sets(), CITY.len());
             for (case, ring) in [false, true].into_iter().enumerate() {
@@ -114,10 +135,144 @@ fn run_attachment(mask: u32) -> anyhow::Result<()> {
 
 const BULK_WORDS: u32 = 1 << 19;
 
+fn exercise_fine_queue(r: &crate::Renderer, ctx: &GpuContext) -> anyhow::Result<()> {
+    use crate::upload::{Data, Job, Target, UploadQueue, Write};
+    let layout = layout();
+    let one = layout.table() + vt::PAGE_BYTES as u64;
+    let write = |words| Write {
+        target: Target::Index,
+        offset: 3 * 4,
+        data: Data::Words(vec![0; words]),
+    };
+    for ring in [false, true] {
+        let mut pins = UploadQueue::new(2 * one).with_ring(ring);
+        pins.time_budget = std::time::Duration::ZERO;
+        for tag in 1..=2 { pins.push(Job::new(tag, vec![], vec![write(1)])); }
+        let (stats, done) = pins.pump(r, &ctx.queue);
+        assert_eq!((stats.bytes, done), (4, vec![1]));
+        let (stats, done) = pins.pump(r, &ctx.queue);
+        assert!(stats.bytes == one && done.is_empty());
+        assert_eq!(pins.pump_bulk(r, &ctx.queue).1, [2]);
+        ctx.queue.submit([]);
+    }
+    let mut startup = UploadQueue::new(MAX_UPLOAD).with_ring(false);
+    for _ in 0..layout.locked() {
+        if r.cc0.virtual_ready() { break; }
+        let (stats, _) = startup.pump(r, &ctx.queue);
+        assert!((one..=MAX_UPLOAD).contains(&stats.bytes));
+        ctx.queue.submit([]);
+    }
+    assert!(r.cc0.virtual_ready());
+    r.cc0_finish(&ctx.queue, &[[0.; 4]; cc0::MAT_VEC4], &[[0.; 4]; cc0::LAYER_VEC4]);
+    let gpu = r.cc0.active_vt().unwrap();
+    let mut words = vec![0; layout.count() + 2];
+    words[..1024].fill(1);
+    gpu.stream.lock().unwrap().cache.observe(&words);
+    assert_eq!(r.cc0.pump_virtual(&ctx.queue, 0), (0, 0)); // dispatch only
+    let uploaded = || gpu.stream.lock().unwrap().cache.metrics.bytes;
+    let ready = || -> anyhow::Result<()> {
+        // Wait for actual disk I/O outside the timed pump.
+        let mut stream = gpu.stream.lock().unwrap();
+        assert_eq!(stream.outstanding, layout.read_limit());
+        let reader = stream.reader.as_mut().unwrap();
+        if reader.front.is_none() {
+            reader.front = Some(reader.receive.recv_timeout(std::time::Duration::from_secs(2))?);
+        }
+        Ok(())
+    };
+    let submit = || -> anyhow::Result<()> {
+        ctx.queue.submit([]);
+        ctx.device.poll(wgpu::PollType::wait_indefinitely())?;
+        Ok(())
+    };
+    // A full chunk staged before the first ready read can occupy the
+    // entire next submission. Its finish and VT must both wait.
+    let normal = (4 << 20) - crate::kit::KIT_FRAME_RESERVE_BYTES;
+    let mut old = UploadQueue::new(normal);
+    old.time_budget = std::time::Duration::from_secs(5);
+    old.push(Job::new(9, vec![write(normal as usize / 8), write(normal as usize / 8)], vec![write(1)]));
+    let (stats, _) = old.pump_bulk(r, &ctx.queue);
+    assert_eq!((stats.bytes, stats.submitted_bytes), (normal, 0));
+    old.wait_for_copier();
+    ready()?;
+    let (stats, done) = old.pump(r, &ctx.queue);
+    assert!(done.is_empty());
+    assert_eq!((stats.bytes, stats.submitted_bytes), (0, normal));
+    submit()?;
+    ready()?;
+    let (stats, done) = old.pump(r, &ctx.queue);
+    assert!(done.is_empty() && stats.bytes >= one);
+    assert_eq!(old.pump_bulk(r, &ctx.queue).1, [9]);
+    submit()?;
+    drop(old);
+
+    for ring in [false, true] {
+        let mut uploads = UploadQueue::new(one).with_ring(ring);
+        let mut submitted = 0;
+        let mut expected = 0;
+        let initial = uploaded();
+        for pair in 0..40 {
+            // Grow the budget so an older chunk always fits. Exercise
+            // alternating, shared and expired turns on the same queue.
+            uploads.budget = match pair {
+                0..=9 => one,
+                10..=29 => 2 * one,
+                _ => normal,
+            };
+            if pair >= 20 { uploads.time_budget = std::time::Duration::ZERO; }
+            if uploads.pending() < 2 {
+                uploads.push(Job::new(pair, vec![write(BULK_WORDS as usize)], vec![]));
+                expected += BULK_WORDS as u64 * 4;
+            }
+            let before = uploaded();
+            let mut bulk = 0;
+            for _ in 0..2 {
+                uploads.wait_for_copier();
+                ready()?;
+                let start = uploaded();
+                let (stats, _) = uploads.pump(r, &ctx.queue);
+                let pages = uploaded() - start;
+                let used = stats.bytes.max(stats.submitted_bytes);
+                assert!(used <= uploads.budget);
+                if pair >= 20 && pages > 0 {
+                    assert_eq!((pages, used), (one, one), "late admission, ring={ring}");
+                }
+                bulk += used - pages;
+                submitted += stats.submitted_bytes;
+                submit()?;
+            }
+            assert!(uploaded() > before, "fine page starved, ring={ring}, pair={pair}");
+            assert!(bulk > 0, "bulk starved, ring={ring}, pair={pair}");
+        }
+        // Bulk-only pumps must finish staged copies without advancing VT.
+        let before = uploaded();
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        while uploads.pending() != 0 {
+            uploads.wait_for_copier();
+            let (stats, _) = uploads.pump_bulk(r, &ctx.queue);
+            assert!(stats.bytes.max(stats.submitted_bytes) <= uploads.budget);
+            submitted += stats.submitted_bytes;
+            submit()?;
+            assert!(Instant::now() < deadline, "bulk failed to drain, ring={ring}");
+        }
+        assert_eq!(uploaded(), before);
+        assert_eq!(uploads.total_bytes, expected + uploaded() - initial);
+        assert_eq!(submitted, uploads.total_bytes);
+    }
+    let stream = gpu.stream.lock().unwrap();
+    assert_eq!(stream.cache.metrics.coarse, layout.locked() as u64);
+    assert_eq!(stream.cache.metrics.failed, 0);
+    assert_eq!(stream.cache.metrics.fill_frames, 0);
+    assert!(stream.cache.metrics.page_budget_misses > 0);
+    assert!(stream.cache.metrics.page_deadline_misses > 0);
+    assert!(stream.cache.owners.iter().flatten().count() >= 80);
+    Ok(())
+}
+
 fn exercise_city_queue(r: &crate::Renderer, ctx: &GpuContext, ring: bool) -> anyhow::Result<()> {
     use crate::upload::{Data, Job, Target, UploadQueue, Write};
     let one = CITY_LAYOUT.table() + vt::PAGE_BYTES as u64;
-    assert_eq!(r.cc0.cold_pin_reserve(one - 1), 0);
+    assert_eq!(r.cc0.virtual_reserve(one - 1), 0);
     let mut uploads = UploadQueue::new(2 * one).with_ring(ring);
     // An indivisible finish exceeds the half share by one word. It
     // must not underflow the direct pump or delay pins a third turn.
@@ -259,17 +414,18 @@ fn virtual_texture_gpu_bc_edges_fallback_eviction_and_reentry() -> anyhow::Resul
             }
         }
     }
-    assert_eq!(state.pump(q, &textures, 4096, 0), (0, 0));
+    let regular = || crate::upload::PumpWindow::new(std::time::Duration::from_micros(PUMP_US as u64));
+    assert_eq!(state.pump(q, &textures, 4096, regular()), (0, 0));
     assert_eq!(state.cold_reserve(4096), 0);
     let reserve = state.cold_reserve(MAX_UPLOAD);
     assert!(reserve > 0 && reserve <= MAX_UPLOAD / 2);
-    let (bytes, _) = state.pump(q, &textures, reserve, 0);
+    let (bytes, _) = state.pump(q, &textures, reserve, regular());
     assert!(bytes > 0 && bytes <= reserve);
     for _ in 0..LOCKED {
         if state.ready() {
             break;
         }
-        assert!(state.pump(q, &textures, MAX_UPLOAD, 0).0 <= MAX_UPLOAD);
+        assert!(state.pump(q, &textures, MAX_UPLOAD, regular()).0 <= MAX_UPLOAD);
     }
     assert!(state.ready());
     assert_eq!(state.cold_reserve(MAX_UPLOAD), 0);
@@ -380,7 +536,7 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
         let t = Instant::now();
         let mut bytes = 0;
         while bytes == 0 || state.stream.lock().unwrap().outstanding > 0 {
-            let (b, _) = state.pump(q, &textures, MAX_UPLOAD, 0);
+            let (b, _) = state.pump(q, &textures, MAX_UPLOAD, regular());
             assert!(b <= MAX_UPLOAD);
             bytes += b;
             assert!(
@@ -391,7 +547,7 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
             std::thread::yield_now();
         }
         draw(x, 0., 0.);
-        state.pump(q, &textures, MAX_UPLOAD, 0);
+        state.pump(q, &textures, MAX_UPLOAD, regular());
     }
     let stats = state.report();
     eprintln!("VT GPU {stats}");

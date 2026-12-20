@@ -407,9 +407,60 @@ fn stalled_reader(limit: usize) -> (Worker, mpsc::Receiver<Request>, mpsc::SyncS
         generation: Arc::new(AtomicU64::new(0)),
         send,
         receive,
+        front: None,
         retiring: 0,
     };
     (worker, jobs, results)
+}
+
+#[test]
+fn shared_city_vt_ready_pages_share_bulk_and_stay_charged_across_cuts() {
+    let shared = Layout { sources: &["scan"; 50], slices: 4, extra_level: true };
+    let table = shared.table();
+    let page = vt::PAGE_BYTES as u64;
+    let one = table + page;
+    let limit = shared.read_limit();
+    let (mut worker, jobs, results) = stalled_reader(limit);
+    let mut cache = Residency::for_layout(shared, shared.slots() - shared.locked());
+    let keys = vec![[3; 32]; shared.sets()];
+    let mut outstanding = 0;
+    let mut words = vec![0; shared.count() + 2];
+    for scan in 0..4 {
+        let start = scan * vt::PAGES;
+        words[start..start + 1024].fill(1);
+    }
+    for cut in 1..=4 {
+        cache.observe(&words);
+        worker.dispatch(&mut cache, &keys, &mut outstanding);
+        assert_eq!(outstanding, limit);
+        // A full queue with slow I/O must leave all bytes available to bulk.
+        assert_eq!(worker.fine_reserve(shared, 4 << 20, outstanding), 0);
+        let mut first = None;
+        while let Ok(request) = jobs.try_recv() {
+            first.get_or_insert(request.id);
+            assert!(results.try_send(Read {
+                request, data: Some(vec![0; vt::PAGE_BYTES]), us: 1,
+            }).is_ok());
+        }
+        assert_eq!(worker.fine_reserve(shared, one - 1, outstanding), 0);
+        for budget in [one, 2 * one - 1, 2 * one, 1 << 20, 4 << 20] {
+            let reserve = worker.fine_reserve(shared, budget, outstanding);
+            assert!((one..=budget.min(MAX_UPLOAD)).contains(&reserve));
+            assert_eq!((reserve - table) % page, 0);
+            assert!(reserve <= budget / 2 || reserve == one);
+            assert_eq!(worker.front.as_ref().map(|r| r.request.id), first);
+            assert_eq!(outstanding, limit);
+        }
+        // A cut between reservation and publication retires the peeked
+        // response together with the rest, even when all 48 have arrived.
+        cache.retire();
+        worker.retire(cache.generation, &mut outstanding);
+        assert_eq!(worker.fine_reserve(shared, 4 << 20, outstanding), 0);
+        worker.drain_retired(&mut cache);
+        assert_eq!(worker.retiring + outstanding, 0);
+        assert_eq!(cache.metrics.stale, cut * limit as u64);
+        assert!(worker.take_read().is_none());
+    }
 }
 
 #[test]

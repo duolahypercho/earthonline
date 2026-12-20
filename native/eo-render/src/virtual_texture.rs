@@ -468,6 +468,8 @@ struct Metrics {
     fill_total_us: u64,
     texture_writes: u64,
     reader_empty: u64,
+    page_budget_misses: u64,
+    page_deadline_misses: u64,
     pump_us: u64,
     max_us: u64,
     reads_us: u64,
@@ -490,6 +492,9 @@ struct Worker {
     generation: Arc<AtomicU64>,
     send: mpsc::SyncSender<Request>,
     receive: mpsc::Receiver<Read>,
+    // Peek one result before sharing the upload budget. It stays charged
+    // to outstanding (or retiring after a cut) until taken in FIFO order.
+    front: Option<Read>,
     // A single FIFO reader acknowledges every accepted request. Keep old
     // reads charged to the same cap until their results have been dropped.
     retiring: usize,
@@ -529,8 +534,29 @@ impl Worker {
             generation,
             send,
             receive,
+            front: None,
             retiring: 0,
         }
+    }
+
+    fn fine_reserve(&mut self, layout: Layout, budget: u64, outstanding: usize) -> u64 {
+        let table = layout.table();
+        let page = vt::PAGE_BYTES as u64;
+        if self.retiring != 0 || outstanding == 0 || budget.min(MAX_UPLOAD) < table + page {
+            return 0;
+        }
+        if self.front.is_none() {
+            self.front = self.receive.try_recv().ok();
+            if self.front.is_none() { return 0; }
+        }
+        // A single page may require alternating turns. Otherwise leave at
+        // least half for bulk, and reserve only whole pages plus one table.
+        let fit = (budget / 2).min(MAX_UPLOAD).saturating_sub(table) / page;
+        table + fit.max(1).min(outstanding as u64) * page
+    }
+
+    fn take_read(&mut self) -> Option<Read> {
+        self.front.take().or_else(|| self.receive.try_recv().ok())
     }
 
     fn retire(&mut self, generation: u64, outstanding: &mut usize) {
@@ -542,7 +568,7 @@ impl Worker {
     // overlap. Drain them without spending a page or replacement allowance.
     fn drain_retired(&mut self, cache: &mut Residency) {
         while self.retiring > 0 {
-            let Ok(read) = self.receive.try_recv() else { break };
+            let Some(read) = self.take_read() else { break };
             debug_assert_ne!(read.request.generation, cache.generation);
             self.retiring -= 1;
             cache.metrics.stale += 1;
@@ -909,16 +935,22 @@ impl Gpu {
         (budget / 2).clamp(one, MAX_UPLOAD)
     }
 
+    pub(crate) fn fine_reserve(&self, budget: u64) -> u64 {
+        let mut s = self.stream.lock().unwrap();
+        let Stream { cache, outstanding, reader, .. } = &mut *s;
+        reader.as_mut().map_or(0, |worker| worker.fine_reserve(cache.layout, budget, *outstanding))
+    }
+
     pub fn ready(&self) -> bool {
         let s = self.stream.lock().unwrap();
         s.reader.is_some() && s.tail.is_empty()
     }
 
     pub(crate) fn pump(
-        &self, queue: &wgpu::Queue, mat: &[wgpu::Texture; 3], budget: u64, idle_us: u128,
+        &self, queue: &wgpu::Queue, mat: &[wgpu::Texture; 3], budget: u64, window: crate::upload::PumpWindow,
     ) -> (u64, u32) {
         let mut s = self.stream.lock().unwrap();
-        s.pump(queue, mat, &self.buffer, budget, idle_us)
+        s.pump(queue, mat, &self.buffer, budget, window)
     }
 
     pub fn stamp(&self, queue: &wgpu::Queue) {
@@ -983,6 +1015,7 @@ impl Gpu {
         });
         report["transfers"] = serde_json::json!({
             "texture_writes":m.texture_writes,"reader_empty":m.reader_empty,
+            "page_budget_misses":m.page_budget_misses,"page_deadline_misses":m.page_deadline_misses,
             "retiring_reads":s.reader.as_ref().map_or(0, |worker| worker.retiring),
             "fill_frames":m.fill_frames,"fill_feedback_us":m.fill_feedback_us,
             "fill_total_us":m.fill_total_us,"batch_scratch_bytes":s.batch.row.capacity(),
@@ -1101,9 +1134,10 @@ impl Stream {
         mat: &[wgpu::Texture; 3],
         table: &wgpu::Buffer,
         budget: u64,
-        idle_us: u128,
+        window: crate::upload::PumpWindow,
     ) -> (u64, u32) {
         let t = Instant::now();
+        let idle_us = window.idle_us();
         let cache = &mut self.cache;
         self.feedback.collect(
             |meta| meta.0,
@@ -1129,8 +1163,15 @@ impl Stream {
         let layout = cache.layout;
         let table_bytes = layout.table();
         let limit = budget.saturating_sub(table_bytes) / vt::PAGE_BYTES as u64;
-        for _ in 0..limit {
-            if count > 0 && t.elapsed().as_micros() >= time_us {
+        let ready = !self.tail.is_empty() || self.reader.as_ref().is_some_and(|w| w.front.is_some());
+        if limit == 0 && ready {
+            cache.metrics.page_budget_misses += 1;
+        }
+        for attempt in 0..limit {
+            // Feedback, cancellations and dispatch still run on expired
+            // pumps. Only an otherwise empty turn gets a guaranteed attempt.
+            if (window.bulk || attempt > 0) && (window.expired() || t.elapsed().as_micros() >= time_us) {
+                if attempt == 0 && ready { cache.metrics.page_deadline_misses += 1; }
                 break;
             }
             if let Some((id, bytes)) = self.tail.pop() {
@@ -1139,9 +1180,9 @@ impl Stream {
                 cache.table[id] = (slot + 1) as u32;
                 cache.metrics.coarse += 1;
             } else {
-                let Some(worker) = &self.reader else { break };
+                let Some(worker) = &mut self.reader else { break };
                 if worker.retiring != 0 { break; }
-                let Ok(read) = worker.receive.try_recv() else {
+                let Some(read) = worker.take_read() else {
                     if self.outstanding != 0 { cache.metrics.reader_empty += 1; }
                     break;
                 };
