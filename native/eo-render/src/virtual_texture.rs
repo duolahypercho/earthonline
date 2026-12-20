@@ -575,6 +575,43 @@ impl Worker {
         }
     }
 
+    // A stale FIFO prefix must not spend every transfer turn during motion.
+    // Only already completed work is examined, bounded by the reader cap.
+    // A fresh page still gets just one admission attempt under pressure.
+    fn take_fine(
+        &mut self, cache: &mut Residency, keys: &[Key], outstanding: &mut usize,
+    ) -> Option<(usize, Vec<u8>)> {
+        while self.retiring == 0 && *outstanding != 0 {
+            let Some(read) = self.take_read() else {
+                cache.metrics.reader_empty += 1;
+                break;
+            };
+            let Request { id, generation, key } = read.request;
+            if generation != cache.generation {
+                cache.metrics.stale += 1;
+                continue;
+            }
+            *outstanding -= 1;
+            cache.pending[id] = false;
+            cache.metrics.reads_us += read.us;
+            if key != keys[id / vt::PAGES] {
+                cache.metrics.stale += 1;
+                continue;
+            }
+            let Some(data) = read.data else {
+                cache.metrics.failed += 1;
+                cache.blocked_until[id] = cache.epoch + 120;
+                continue;
+            };
+            if cache.expired(id) {
+                cache.metrics.stale += 1;
+                continue;
+            }
+            return Some((id, data));
+        }
+        None
+    }
+
     fn dispatch(&self, cache: &mut Residency, keys: &[Key], outstanding: &mut usize) {
         while self.retiring + *outstanding < cache.layout.read_limit() {
             let Some(&id) = cache.wanted.last() else { break };
@@ -777,13 +814,17 @@ impl Residency {
         None
     }
 
+    fn expired(&self, id: usize) -> bool {
+        self.last[id] == 0 || self.last[id] + 4 < self.epoch
+    }
+
     fn admit(&mut self, id: usize) -> Option<usize> {
         if id % vt::PAGES >= vt::FINE || self.table[id] != 0
             || self.blocked_until[id] > self.epoch
         {
             return None;
         }
-        if self.last[id] == 0 || self.last[id] + 4 < self.epoch {
+        if self.expired(id) {
             self.metrics.stale += 1;
             return None;
         }
@@ -1181,28 +1222,8 @@ impl Stream {
                 cache.metrics.coarse += 1;
             } else {
                 let Some(worker) = &mut self.reader else { break };
-                if worker.retiring != 0 { break; }
-                let Some(read) = worker.take_read() else {
-                    if self.outstanding != 0 { cache.metrics.reader_empty += 1; }
-                    break;
-                };
-                let Request {
-                    id,
-                    generation,
-                    key,
-                } = read.request;
-                if generation != cache.generation || key != self.keys[id / vt::PAGES] {
-                    cache.metrics.stale += 1;
-                    continue;
-                }
-                self.outstanding -= 1;
-                cache.pending[id] = false;
-                cache.metrics.reads_us += read.us;
-                let Some(data) = read.data else {
-                    cache.metrics.failed += 1;
-                    cache.blocked_until[id] = cache.epoch + 120;
-                    continue;
-                };
+                let Some((id, data)) = worker.take_fine(cache, &self.keys, &mut self.outstanding)
+                else { break };
                 let Some(slot) = cache.admit(id) else {
                     continue;
                 };

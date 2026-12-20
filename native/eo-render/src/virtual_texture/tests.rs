@@ -464,6 +464,50 @@ fn shared_city_vt_ready_pages_share_bulk_and_stay_charged_across_cuts() {
 }
 
 #[test]
+fn shared_city_vt_expired_prefix_cannot_starve_a_moving_view() {
+    let layout = Layout { sources: &["scan"; 50], slices: 4, extra_level: true };
+    let mut cache = Residency::for_layout(layout, layout.slots() - layout.locked());
+    let limit = layout.read_limit();
+    let (mut worker, jobs, results) = stalled_reader(limit);
+    let keys = vec![[3; 32]; layout.sets()];
+    let mut outstanding = 0;
+    let mut words = vec![0; layout.count() + 2];
+    let mut replies = 0;
+    // No cuts. Shift the visible set every eight feedback epochs, with
+    // one transfer attempt per two pumps as on expired bulk turns.
+    for scan in 0..4 {
+        let first = scan * vt::PAGES;
+        words.fill(0);
+        words[first] = 10000;
+        words[first + 64..first + 256].fill(1);
+        for view in 1..=8 {
+            while let Ok(request) = jobs.try_recv() {
+                assert!(results.try_send(Read { request, data: Some(vec![7]), us: 1 }).is_ok());
+                replies += 1;
+            }
+            cache.observe(&words);
+            if view % 2 == 0 {
+                assert!(worker.fine_reserve(layout, MAX_UPLOAD, outstanding) > 0);
+                let (id, _) = worker.take_fine(&mut cache, &keys, &mut outstanding).unwrap();
+                cache.admit(id).unwrap();
+            }
+            worker.dispatch(&mut cache, &keys, &mut outstanding);
+            assert_eq!(outstanding, limit);
+            assert_eq!(cache.pending.iter().filter(|&&v| v).count(), limit);
+            if view == 6 {
+                // The previous view expired after four epochs. The current
+                // highest-weight request was ready behind it since view 3.
+                assert_ne!(cache.table[first], 0, "starved scan {scan}");
+            }
+        }
+    }
+    assert!(cache.metrics.stale >= (3 * (limit - 4)) as u64);
+    assert_eq!(cache.metrics.reads_us, cache.metrics.stale + 16);
+    assert_eq!(replies + jobs.try_iter().count() as u64, cache.metrics.reads_us + outstanding as u64);
+    assert_eq!((cache.metrics.failed, cache.metrics.reader_empty), (0, 0));
+}
+
+#[test]
 fn cut_retry_preserves_the_highest_unsent_request_without_another_view() {
     let mut cache = Residency::for_layout(PILOT_LAYOUT, 2);
     let (worker, jobs, _results) = stalled_reader(1);
@@ -544,6 +588,57 @@ fn shared_city_vt_overlapping_cuts_keep_one_reader_cap_and_reclaim_cold_slots() 
     assert_eq!(cache.table[request.id], slot as u32 + 1);
     assert_eq!(cache.table[vt::FINE], 1);
     assert_eq!((cache.metrics.evictions, cache.metrics.replacements), (1, 0));
+}
+
+#[test]
+fn fine_reader_respects_slow_io_expiry_failures_and_cuts() {
+    let (mut worker, jobs, results) = stalled_reader(4);
+    let mut cache = Residency::for_layout(PILOT_LAYOUT, 4);
+    let keys = [[9; 32]; SETS];
+    let mut words = vec![0; COUNT + 2];
+    let mut outstanding = 0;
+    words[..4].copy_from_slice(&[4, 3, 2, 1]);
+    cache.observe(&words);
+    worker.dispatch(&mut cache, &keys, &mut outstanding);
+    let reply = |id: usize, data| {
+        let request = jobs.try_recv().unwrap();
+        assert_eq!(request.id, id);
+        assert!(results.try_send(Read { request, data, us: 2 }).is_ok());
+    };
+    // The third page is exactly four epochs old when the FIFO recovers.
+    words[..2].fill(0);
+    cache.observe(&words);
+    words[2] = 0;
+    for _ in 0..4 { cache.observe(&words); }
+    reply(0, Some(vec![0]));
+    reply(1, None);
+    assert!(worker.take_fine(&mut cache, &keys, &mut outstanding).is_none());
+    assert_eq!(outstanding, 2);
+    assert_eq!(&cache.pending[..4], &[false, false, true, true]);
+    assert_eq!(cache.blocked_until[1], cache.epoch + 120);
+    assert_eq!((cache.metrics.stale, cache.metrics.failed, cache.metrics.reader_empty), (1, 1, 1));
+    reply(2, Some(vec![2]));
+    assert_eq!(worker.take_fine(&mut cache, &keys, &mut outstanding), Some((2, vec![2])));
+    assert_eq!(cache.metrics.reads_us, 6);
+    reply(3, Some(vec![3]));
+    assert!(worker.fine_reserve(PILOT_LAYOUT, MAX_UPLOAD, outstanding) > 0);
+    cache.retire();
+    worker.retire(cache.generation, &mut outstanding);
+    // A replacement request for the same page is now live. Neither its
+    // pending bit nor the cancelled reply belongs to this transfer turn.
+    cache.observe(&words);
+    worker.dispatch(&mut cache, &keys, &mut outstanding);
+    assert_eq!((worker.retiring, outstanding), (1, 1));
+    assert!(worker.take_fine(&mut cache, &keys, &mut outstanding).is_none());
+    assert_eq!((worker.retiring, outstanding), (1, 1));
+    worker.drain_retired(&mut cache);
+    assert_eq!((worker.retiring, cache.metrics.stale), (0, 2));
+    assert!(cache.pending[3]);
+    reply(3, Some(vec![4]));
+    let changed = [[1; 32]; SETS];
+    assert!(worker.take_fine(&mut cache, &changed, &mut outstanding).is_none());
+    assert!(!cache.pending[3]);
+    assert_eq!((outstanding, cache.metrics.stale), (0, 3));
 }
 
 #[test]
