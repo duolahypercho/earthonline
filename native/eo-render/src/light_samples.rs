@@ -99,6 +99,11 @@ fn origin(uv: [f32; 2], size: [u32; 2], side: u32) -> [u32; 2] {
 }
 
 impl Samples {
+    /// Normalized UVs in the same order as the readback patches.
+    pub fn sample_coordinates(&self) -> &[[f32; 2]] {
+        &self.uv
+    }
+
     pub fn new(d: &wgpu::Device, uv: Vec<[f32; 2]>) -> Result<Self> {
         ensure!(
             (1..=32).contains(&uv.len()) && uv.iter().flatten().all(|x| (0.0..=1.).contains(x)),

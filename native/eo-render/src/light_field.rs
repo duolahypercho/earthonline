@@ -15,6 +15,8 @@
 //!
 //! Without the switch the pass is not made: the frame and its cost are today's.
 
+mod evidence;
+
 use crate::rt_scene::RtScene;
 use std::sync::Mutex;
 
@@ -57,6 +59,9 @@ struct State {
     /// The frame group and what it was made over (depth, occlusion target, copy).
     frame_bg: Option<((wgpu::Texture, wgpu::Texture, wgpu::Texture), wgpu::BindGroup)>,
     frames: u64,
+    evidence: Option<evidence::Targets>,
+    candidate_contact: Option<bool>,
+    skipped: Option<&'static str>,
 }
 
 /// The forward feed (made only with `--light-field` on a traced scene with the radiance cache).
@@ -67,6 +72,7 @@ pub struct LightField {
     bgl_frame: wgpu::BindGroupLayout,
     feed: wgpu::ComputePipeline,
     share: f32,
+    record: bool,
     state: Mutex<State>,
 }
 
@@ -79,18 +85,22 @@ impl LightField {
             mapped_at_creation: false,
         });
         let e = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty, count: None };
+        let record = evidence::enabled();
+        let layout_entries = [
+            e(0, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }),
+            e(1, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
+            e(2, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
+            e(3, wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format: AO_FORMAT, view_dimension: wgpu::TextureViewDimension::D2 }),
+            e(4, wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format: evidence::FORMAT, view_dimension: wgpu::TextureViewDimension::D2 }),
+        ];
         let bgl_frame = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("light-field-bgl-frame"),
-            entries: &[
-                e(0, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }),
-                e(1, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
-                e(2, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
-                e(3, wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format: AO_FORMAT, view_dimension: wgpu::TextureViewDimension::D2 }),
-            ],
+            entries: &layout_entries[..if record { 5 } else { 4 }],
         });
+        let source = if record { evidence::shader_source() } else { shader_source() };
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("light_field.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(shader_source().into()),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("light-field"),
@@ -112,7 +122,16 @@ impl LightField {
             bgl_frame,
             feed,
             share: feed_share(),
-            state: Mutex::new(State { src: None, frame_bg: None, frames: 0 }),
+            record,
+            state: Mutex::new(State { src: None, frame_bg: None, frames: 0, evidence: None, candidate_contact: None, skipped: Some("no_frame") }),
+        }
+    }
+
+    pub(crate) fn skip_evidence(&self) {
+        if self.record {
+            let mut state = self.state.lock().unwrap();
+            state.candidate_contact = None;
+            state.skipped = Some("no_rt_frame_or_cache");
         }
     }
 
@@ -132,20 +151,32 @@ impl LightField {
     pub(crate) fn encode_active(&self, enc: &mut wgpu::CommandEncoder, scene: &RtScene, rc_bg: &wgpu::BindGroup, look: &crate::look::LookGpu, depth: &wgpu::TextureView, active: Option<(u32, u32)>, lts: crate::lighting::Ts<'_>) {
         let mut guard = self.state.lock().unwrap();
         let st: &mut State = &mut guard;
+        let candidate = st.candidate_contact.take();
         let dt = depth.texture();
         let usable = dt.sample_count() == 1 && dt.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING) && dt.format() == crate::DEPTH_FORMAT;
         let views = look.ao_target_views().filter(|_| usable && scene.live() && self.share > 0.0);
         let (Some((ao_view, _)), Some((_, eye, _, _))) = (views, look.current_camera()) else {
+            if self.record {
+                st.skipped = Some(if !(self.share > 0.0) { "disabled" }
+                    else if !usable { "unusable_depth" }
+                    else if !scene.live() { "no_live_scene" }
+                    else if look.current_camera().is_none() { "no_camera" }
+                    else { "no_ao" });
+            }
             crate::lighting::empty_span(enc, lts, crate::lighting::Q_LIGHT_FIELD, "light-field-feed (idle)");
             return;
         };
         let at = ao_view.texture();
         let size = (at.width(), at.height());
         if at.format() != AO_FORMAT || !at.usage().contains(wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::STORAGE_BINDING) {
+            if self.record {
+                st.skipped = Some("unusable_ao");
+            }
             crate::lighting::empty_span(enc, lts, crate::lighting::Q_LIGHT_FIELD, "light-field-feed (no target)");
             return;
         }
         if st.src.as_ref().map(|(s, _)| *s) != Some(size) {
+            st.evidence = self.record.then(|| evidence::Targets::new(&self.device, size));
             let src = self
                 .device
                 .create_texture(&wgpu::TextureDescriptor {
@@ -155,7 +186,8 @@ impl LightField {
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
                     format: AO_FORMAT,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST
+                        | if self.record { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() },
                     view_formats: &[],
                 })
                 .create_view(&Default::default());
@@ -166,19 +198,21 @@ impl LightField {
         let key = (dt.clone(), at.clone(), src.texture().clone());
         if st.frame_bg.as_ref().is_none_or(|(k, _)| *k != key) {
             crate::hitch::mark(crate::hitch::Mark::BindGroupCreated, 1);
+            let entries = [
+                wgpu::BindGroupEntry { binding: 0, resource: self.uni_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(depth) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(src) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&ao_view) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(st.evidence.as_ref().map_or(src, |t| &t.view)) },
+            ];
             let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("light-field-bg-frame"),
                 layout: &self.bgl_frame,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: self.uni_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(depth) },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(src) },
-                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&ao_view) },
-                ],
+                entries: &entries[..if self.record { 5 } else { 4 }],
             });
             st.frame_bg = Some((key, bg));
         }
-        let u = LfFeed { cam: [eye.x, eye.y, eye.z, 0.0], params: [self.share, 0.0, 0.0, 0.0], size: feed_extent((dt.width(), dt.height()), active) };
+        let u = LfFeed { cam: [eye.x, eye.y, eye.z, 0.0], params: [self.share, if candidate.is_some() { 1.0 } else { 0.0 }, 0.0, 0.0], size: feed_extent((dt.width(), dt.height()), active) };
         self.queue.write_buffer(&self.uni_buf, 0, bytemuck::bytes_of(&u));
         enc.copy_texture_to_texture(at.as_image_copy(), src.texture().as_image_copy(), wgpu::Extent3d { width: u.size[0], height: u.size[1], depth_or_array_layers: 1 });
         {
@@ -188,6 +222,14 @@ impl LightField {
             pass.set_bind_group(1, &st.frame_bg.as_ref().unwrap().1, &[]);
             pass.set_bind_group(2, rc_bg, &[]);
             pass.dispatch_workgroups(u.size[0].div_ceil(8), u.size[1].div_ceil(8), 1);
+        }
+        if let Some(t) = &mut st.evidence {
+            if let Some(contact) = candidate {
+                t.candidate(&self.device, enc, at, u.size, contact);
+                st.skipped = None;
+            } else {
+                st.skipped = Some("not_requested");
+            }
         }
         st.frames += 1;
     }
@@ -234,6 +276,21 @@ mod tests {
             let (_, ty) = m.types.iter().find(|(_, t)| t.name.as_deref() == Some("LfFeed")).expect("LfFeed");
             let wgpu::naga::TypeInner::Struct { span, .. } = ty.inner else { panic!() };
             assert_eq!(span as usize, std::mem::size_of::<LfFeed>());
+        }
+    }
+
+    #[test]
+    fn light_field_evidence_validates_with_both_cache_samplers() {
+        for native in [false, true] {
+            crate::radiance_cache::with_lumen_radiance_cache(native, || {
+                with_shader_features(on(true, true), || {
+                    let proof = validate(&evidence::shader_source(), "light field evidence");
+                    let plain = validate(&shader_source(), "light field");
+                    let outputs = |m: &wgpu::naga::Module| m.global_variables.iter()
+                        .filter(|(_, var)| var.binding.as_ref().is_some_and(|b| b.group == 1)).count();
+                    assert_eq!((outputs(&plain), outputs(&proof)), (4, 5));
+                });
+            });
         }
     }
 

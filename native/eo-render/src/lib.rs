@@ -5814,6 +5814,9 @@ impl Renderer {
         if let (Some(f), Some(rc), Some((scene, _, _))) = (&self.light_field, &self.radiance_cache, &rt) {
             f.encode_active(enc, scene, rc.sample_bind_group(), &self.look, active_depth, drs_active_size, lts); // (`--light-field`) the cache into the occlusion target
         } else {
+            if let Some(f) = &self.light_field {
+                f.skip_evidence();
+            }
             lighting::empty_span(enc, lts, lighting::Q_LIGHT_FIELD, "light-field-feed (off)");
         }
         if let (Some(c), Some((scene, _, _))) = (&self.rt_contact, &rt) {

@@ -1326,6 +1326,7 @@ impl Io<'_> {
         let missed = clusters.map(|c| c.stats().missed_copies);
         let mut feedback = ShotFeedback::new(pages, clusters.is_some());
         let mut water_gi = None;
+        let mut forward_feed = None;
         let probe = Renderer::city_coverage_requested();
         let car_probe = self.renderer.agents.get().filter(|_| {
             std::env::var_os("EO_METAL_FRAME_TIMES").as_deref() == Some(std::ffi::OsStr::new("1"))
@@ -1356,6 +1357,9 @@ impl Io<'_> {
                         cluster.discover_buildings(&self.world.scene.objects, cam.eye);
                     }
                     let candidate = shot_candidate(frames + 1, fixed);
+                    if candidate {
+                        self.renderer.prepare_light_field_candidate();
+                    }
                     let mut render = || {
                         let scene = || draw(self.ctx, self.renderer, self.attach, self.resolve, &self.targets.depth, cam);
                         if let Some(a) = car_probe.filter(|_| candidate) {
@@ -1428,6 +1432,9 @@ impl Io<'_> {
                     water_gi = Some(water.water_gi_report(self.ctx)?);
                 }
             }
+            // The feed drawn here becomes available to the next frame.
+            let uv = self.renderer.light_samples.get().map_or(&[][..], |s| s.sample_coordinates());
+            forward_feed = self.renderer.light_field_evidence(self.ctx, uv)?;
             let scene_light = super::write_scene_light(self.ctx, self.renderer, png)?;
             Ok((img, frames, converged, last, trace, meter_gap, scene_light))
         })();
@@ -1450,6 +1457,9 @@ impl Io<'_> {
         }
         if let Some(car) = car_receipt {
             receipt["car_receiver"] = car;
+        }
+        if let Some(feed) = forward_feed {
+            receipt["forward_feed_for_next_frame"] = feed;
         }
         if let Some(sample) = sample {
             receipt["city_probe"] = sample.report();

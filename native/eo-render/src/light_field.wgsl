@@ -19,7 +19,7 @@
 struct LfFeed {
     // xyz the eye, w spare
     cam: vec4<f32>,
-    // x the share of the cache's answer (0: the target untouched), yzw spare
+    // x the share of the cache's answer (0: the target untouched), y selects evidence, zw spare
     params: vec4<f32>,
     // xy half-resolution size (the occlusion target's), zw the depth's
     size: vec4<u32>,
@@ -30,6 +30,14 @@ struct LfFeed {
 // the occlusion target as `encode_ao` left it (a copy) and the target itself
 @group(1) @binding(2) var lf_ao_in: texture_2d<f32>;
 @group(1) @binding(3) var lf_ao_out: texture_storage_2d<rgba16float, write>;
+
+// Only the diagnostic pipeline binds these texels. Zero in w means unwritten.
+// lf-proof: @group(1) @binding(4) var lf_proof: texture_storage_2d<rgba32float, write>;
+// lf-proof: fn lf_record(hp: vec2i, depth: f32, confidence: f32, weight: f32) {
+// lf-proof:     if (lf.params.y == 0.) { return; }
+// lf-proof:     let stamp = f32(1u + (rc.update_counts.z & 0xffffffu));
+// lf-proof:     textureStore(lf_proof, hp, vec4f(depth, confidence, weight, stamp));
+// lf-proof: }
 
 // Camera-relative position of a full-resolution pixel; w the raw depth (0: sky, reverse-Z).
 fn lf_pos(px: vec2<i32>) -> vec4<f32> {
@@ -90,12 +98,14 @@ fn lf_feed(@builtin(global_invocation_id) gid: vec3<u32>) {
     let px = min(hp * 2, vec2<i32>(lf.size.zw) - 1);
     let c = lf_pos(px);
     if (c.w <= 0.0 || lf.params.x <= 0.0) {
+        // lf-proof: lf_record(hp, c.w, 0., 0.);
         textureStore(lf_ao_out, hp, src);
         return;
     }
     let n = lf_normal(px, c.xyz);
     let e = rc_sample_irradiance(c.xyz + lf.cam.xyz, n, normalize(-c.xyz));
     let w = clamp(e.a, 0.0, 1.0) * lf.params.x;
+    // lf-proof: lf_record(hp, c.w, e.a, w);
     if (w <= 0.0) {
         textureStore(lf_ao_out, hp, src);
         return;
