@@ -1980,7 +1980,12 @@ affect the numbers.
   These include shared prop and character scans, regional soil and gravel,
   and optional site scans when loaded. Authored UV4K layers keep their own
   storage. Four atlas slices reserve six coarse pages per scan. The
-  registration report lists admitted and deferred scans. Smaller device
+  shared path uses 2,500 slots at physical mip 0 and 576 more in the
+  same slices at mip 1. Both store full 128 px tiles with 16 px borders.
+  Up to 48 reads can be pending. When the bulk queue is idle, filling
+  empty fine slots can use up to 3 MiB of the remaining upload budget
+  and the unused queue time up to 1 ms. Pinning and a full cache keep
+  the 1 MiB cap. The registration report lists admitted and deferred scans. Smaller device
   or per-frame upload limits can reduce the admitted set.
   `--no-vt-expanded-sources` restores the 27-scan city.
 * `--vt-split-feedback` opts into a separate feedback draw for six early

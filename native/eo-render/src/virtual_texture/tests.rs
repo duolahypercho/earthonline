@@ -373,6 +373,32 @@ fn shared_city_test_scope_uses_all_base_scans_and_restores_legacy() {
 }
 
 #[test]
+fn shared_city_vt_fill_respects_other_work_and_configured_limits() {
+    let shared = Layout { sources: test_shared_sources(), slices: 4, extra_level: true };
+    let fallback = Layout { extra_level: false, ..shared };
+    let normal = (1 << 20, 350);
+    for layer in [PILOT_LAYOUT, CITY_LAYOUT, fallback] {
+        assert_eq!(layer.read_limit(), 24);
+        let cache = Residency::for_layout(layer, 64);
+        assert_eq!(cache.fill_budget(4 << 20, 2000, true, 24), normal);
+    }
+    let mut cache = Residency::for_layout(shared, 64);
+    assert_eq!(shared.read_limit(), 48);
+    assert_eq!(cache.fill_budget(4 << 20, 2000, true, 48), (3 << 20, 1000));
+    assert_eq!(cache.fill_budget(2 << 20, 450, true, 48), (2 << 20, 450));
+    assert_eq!(cache.fill_budget(1 << 19, 1000, true, 48), (1 << 19, 350));
+    assert_eq!(cache.fill_budget(0, 1000, true, 48).0, 0);
+    assert_eq!(cache.fill_budget(4 << 20, 0, true, 48), normal);
+    assert_eq!(cache.fill_budget(4 << 20, 1000, false, 48), normal);
+    assert_eq!(cache.fill_budget(4 << 20, 1000, true, 2), normal);
+    for i in 0..63 { cache.owners[i] = Some(i); }
+    assert_eq!(cache.fill_budget(4 << 20, 1000, true, 48).0,
+        shared.table() + vt::PAGE_BYTES as u64);
+    cache.owners[63] = Some(63);
+    assert_eq!(cache.fill_budget(4 << 20, 1000, true, 48), normal);
+}
+
+#[test]
 fn shared_city_vt_pages_are_distinct_and_fit_the_allocated_mips() {
     let mut pages = std::collections::HashSet::new();
     let layout = Layout { sources: test_shared_sources(), slices: 4, extra_level: true };

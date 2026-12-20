@@ -259,17 +259,17 @@ fn virtual_texture_gpu_bc_edges_fallback_eviction_and_reentry() -> anyhow::Resul
             }
         }
     }
-    assert_eq!(state.pump(q, &textures, 4096), (0, 0));
+    assert_eq!(state.pump(q, &textures, 4096, 0), (0, 0));
     assert_eq!(state.cold_reserve(4096), 0);
     let reserve = state.cold_reserve(MAX_UPLOAD);
     assert!(reserve > 0 && reserve <= MAX_UPLOAD / 2);
-    let (bytes, _) = state.pump(q, &textures, reserve);
+    let (bytes, _) = state.pump(q, &textures, reserve, 0);
     assert!(bytes > 0 && bytes <= reserve);
     for _ in 0..LOCKED {
         if state.ready() {
             break;
         }
-        assert!(state.pump(q, &textures, MAX_UPLOAD).0 <= MAX_UPLOAD);
+        assert!(state.pump(q, &textures, MAX_UPLOAD, 0).0 <= MAX_UPLOAD);
     }
     assert!(state.ready());
     assert_eq!(state.cold_reserve(MAX_UPLOAD), 0);
@@ -380,7 +380,7 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
         let t = Instant::now();
         let mut bytes = 0;
         while bytes == 0 || state.stream.lock().unwrap().outstanding > 0 {
-            let (b, _) = state.pump(q, &textures, MAX_UPLOAD);
+            let (b, _) = state.pump(q, &textures, MAX_UPLOAD, 0);
             assert!(b <= MAX_UPLOAD);
             bytes += b;
             assert!(
@@ -391,7 +391,7 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
             std::thread::yield_now();
         }
         draw(x, 0., 0.);
-        state.pump(q, &textures, MAX_UPLOAD);
+        state.pump(q, &textures, MAX_UPLOAD, 0);
     }
     let stats = state.report();
     eprintln!("VT GPU {stats}");

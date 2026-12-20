@@ -49,6 +49,11 @@ const MIP_SLOTS: usize = SHARED_SLICES * MIP_GRID * MIP_GRID;
 const LOCKED: usize = SETS * vt::PINNED;
 const IN_FLIGHT: usize = 24;
 const MAX_UPLOAD: u64 = 1 << 20;
+const PUMP_US: u128 = 350;
+// Only use spare bulk upload capacity to fill free shared slots.
+// Keep the pin reserve and hot replacement limit unchanged.
+const SHARED_READS: usize = 48;
+const SHARED_FILL_BYTES: u64 = 3 << 20;
 #[cfg(test)]
 pub(crate) const FEEDBACK_BYTES: u64 = (COUNT as u64 + 2) * 4;
 #[cfg(test)]
@@ -65,6 +70,9 @@ impl Layout {
     pub const fn count(self) -> usize { self.sets() * vt::PAGES }
     pub const fn slots(self) -> usize {
         self.slices * SLOTS + if self.extra_level { MIP_SLOTS } else { 0 }
+    }
+    const fn read_limit(self) -> usize {
+        if self.extra_level { SHARED_READS } else { IN_FLIGHT }
     }
     pub const fn locked(self) -> usize { self.sets() * vt::PINNED }
     const fn table(self) -> u64 { table_bytes(self.sets()) }
@@ -480,9 +488,9 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(packs: Vec<Pack>) -> Self {
-        let (send, jobs) = mpsc::sync_channel::<Request>(IN_FLIGHT);
-        let (results, receive) = mpsc::sync_channel(IN_FLIGHT);
+    fn new(packs: Vec<Pack>, limit: usize) -> Self {
+        let (send, jobs) = mpsc::sync_channel::<Request>(limit);
+        let (results, receive) = mpsc::sync_channel(limit);
         let generation = Arc::new(AtomicU64::new(0));
         let active = generation.clone();
         std::thread::Builder::new()
@@ -569,6 +577,24 @@ impl Residency {
         self.weights.fill(0);
         self.direct.fill(0);
         self.wanted.clear();
+    }
+
+    fn fill_budget(&self, bytes: u64, idle_us: u128, pins_ready: bool, reads: usize) -> (u64, u128) {
+        // Slots fill in order. A full cache keeps the ordinary transfer
+        // budget even under sustained replacement pressure.
+        let empty = self.owners.last().is_some_and(Option::is_none);
+        if self.layout.extra_level && pins_ready && empty && idle_us > PUMP_US
+            && bytes > MAX_UPLOAD && reads > IN_FLIGHT / 2
+        {
+            // Stop a burst at the last empty slot. The next frame can
+            // service replacement requests at normal cost.
+            let free = self.owners.len() - self.owners.partition_point(Option::is_some);
+            let fill = self.layout.table() + free as u64 * vt::PAGE_BYTES as u64;
+            (bytes.min(SHARED_FILL_BYTES).min(fill),
+                idle_us.min(crate::upload::DEFAULT_TIME_BUDGET.as_micros()))
+        } else {
+            (bytes.min(MAX_UPLOAD), PUMP_US)
+        }
     }
 
     fn observe(&mut self, words: &[u32]) {
@@ -813,7 +839,7 @@ impl Gpu {
         s.packs[index] = Some(pack);
         if s.packs.iter().all(Option::is_some) {
             let packs = s.packs.drain(..).map(Option::unwrap).collect();
-            let worker = Worker::new(packs);
+            let worker = Worker::new(packs, s.cache.layout.read_limit());
             worker
                 .generation
                 .store(s.cache.generation, Ordering::Release);
@@ -848,9 +874,12 @@ impl Gpu {
         s.reader.is_some() && s.tail.is_empty()
     }
 
-    pub fn pump(&self, queue: &wgpu::Queue, mat: &[wgpu::Texture; 3], budget: u64) -> (u64, u32) {
+    pub(crate) fn pump(
+        &self, queue: &wgpu::Queue, mat: &[wgpu::Texture; 3], budget: u64, idle_us: u128,
+    ) -> (u64, u32) {
         let mut s = self.stream.lock().unwrap();
-        s.pump(queue, mat, &self.buffer, budget.min(MAX_UPLOAD))
+        let (bytes, time_us) = s.cache.fill_budget(budget, idle_us, s.tail.is_empty(), s.outstanding);
+        s.pump(queue, mat, &self.buffer, bytes, time_us)
     }
 
     pub fn stamp(&self, queue: &wgpu::Queue) {
@@ -908,7 +937,7 @@ impl Gpu {
             "last_fine_demand":s.cache.direct.iter().enumerate()
                 .filter(|(i, votes)| *i % vt::PAGES < vt::FINE && **votes != 0).count(),
             "resident_payload_bytes":(slots as u64+m.coarse)*vt::PAGE_BYTES as u64,
-            "read_queue_cap":IN_FLIGHT,"read_us":m.reads_us,"pending":s.outstanding,
+            "read_queue_cap":layout.read_limit(),"read_us":m.reads_us,"pending":s.outstanding,
             "evictions":m.evictions,"weighted_replacements":m.replacements, "stale":m.stale,"failed":m.failed,
             "upload_bytes":m.bytes,"uploaded_pages":m.uploads,"max_upload_bytes":m.peak,
             "pump_us":m.pump_us,"max_pump_us":m.max_us
@@ -966,6 +995,7 @@ impl Stream {
         mat: &[wgpu::Texture; 3],
         table: &wgpu::Buffer,
         budget: u64,
+        time_us: u128,
     ) -> (u64, u32) {
         let t = Instant::now();
         let cache = &mut self.cache;
@@ -983,7 +1013,7 @@ impl Stream {
         let table_bytes = layout.table();
         let limit = budget.saturating_sub(table_bytes) / vt::PAGE_BYTES as u64;
         for _ in 0..limit {
-            if count > 0 && t.elapsed().as_micros() >= 350 {
+            if count > 0 && t.elapsed().as_micros() >= time_us {
                 break;
             }
             if let Some((id, bytes)) = self.tail.pop() {
@@ -1028,7 +1058,7 @@ impl Stream {
             bytes = table_bytes + count as u64 * vt::PAGE_BYTES as u64;
         }
         if let Some(worker) = &self.reader {
-            while self.outstanding < IN_FLIGHT {
+            while self.outstanding < layout.read_limit() {
                 let Some(id) = cache.wanted.pop() else { break };
                 let req = Request {
                     id,

@@ -2126,8 +2126,14 @@ impl Cc0Gpu {
     /// Called once per upload pump, or directly by fixed-scene capture frames
     /// that intentionally freeze all other world uploads.
     pub fn pump_virtual(&self, q: &wgpu::Queue, budget: u64) -> (u64, u32) {
+        self.pump_virtual_with_idle(q, budget, crate::upload::DEFAULT_TIME_BUDGET.as_micros())
+    }
+
+    pub(crate) fn pump_virtual_with_idle(
+        &self, q: &wgpu::Queue, budget: u64, idle_us: u128,
+    ) -> (u64, u32) {
         let Some(r) = self.res.get() else { return (0, 0) };
-        r.vt.as_ref().map_or((0, 0), |vt| vt.pump(q, &r.mat, budget))
+        r.vt.as_ref().map_or((0, 0), |vt| vt.pump(q, &r.mat, budget, idle_us))
     }
 
     /// The switches the frame uniform carries: the options, plus `RUN_ON` once ready.

@@ -244,6 +244,7 @@ impl UploadQueue {
         // Normally split the pump. If a page needs more than half, let
         // bulk use a full turn. Any missed pin (also possible with an
         // indivisible first row or finish) gets the next turn to itself.
+        let idle = self.jobs.is_empty().then(std::time::Instant::now);
         let reserve = renderer.cc0.cold_pin_reserve(self.budget);
         let bulk = if reserve > self.budget / 2 { self.budget } else { self.budget - reserve };
         let (mut stats, done) = if self.pin_due && reserve != 0 {
@@ -253,7 +254,11 @@ impl UploadQueue {
         } else {
             self.pump_direct(renderer, queue, bulk)
         };
-        let (bytes, writes) = renderer.cc0.pump_virtual(queue, self.budget.saturating_sub(stats.bytes));
+        let idle_us = idle.filter(|_| stats.bytes == 0)
+            .map_or(0, |start| self.time_budget.saturating_sub(start.elapsed()).as_micros());
+        let (bytes, writes) = renderer.cc0.pump_virtual_with_idle(
+            queue, self.budget.saturating_sub(stats.bytes), idle_us,
+        );
         self.pin_due = reserve != 0 && bytes == 0;
         stats.bytes += bytes;
         stats.writes += writes;
