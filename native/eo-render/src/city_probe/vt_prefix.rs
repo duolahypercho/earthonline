@@ -22,7 +22,7 @@ pub(super) struct Samples {
 impl Samples {
     pub(super) fn begin(r: &Renderer, enc: &mut wgpu::CommandEncoder, mode: Mode) -> Option<Self> {
         let mut eligibility = r.cc0.virtual_report();
-        let active = matches!(mode, Mode::VtSplit | Mode::VtPartial);
+        let active = matches!(mode, Mode::VtSplit | Mode::VtPartial | Mode::VtWriterCost);
         let restore = active || mode == Mode::VtNull;
         if r.cc0.is_on() != active
             || (r.cc0.run_bits() != 0) != active
@@ -145,7 +145,11 @@ impl Samples {
         });
     }
 
-    pub(super) fn report(&self, private: Option<&super::attribution::Attribution>) -> Value {
+    pub(super) fn report(
+        &self,
+        private: Option<&super::attribution::Attribution>,
+        trial: Option<super::writer_cost::Trial>,
+    ) -> Value {
         let failure = match self.state.load(Ordering::Acquire) {
             0 => Some("missing_probe_end"),
             1 => Some("missing_real_end"),
@@ -170,7 +174,7 @@ impl Samples {
             if let Some(private) = private {
                 let before = &view[..n];
                 let real = &view[3 * n..];
-                let Some(attribution) = private.report(before, real) else {
+                let Some(attribution) = private.report(before, real, trial) else {
                     return fail("missing_private_readback");
                 };
                 // Private material copies must not touch the real counters.
@@ -180,6 +184,16 @@ impl Samples {
                 let Some(production) = super::demand::report(before, real, real) else {
                     return fail("invalid_production");
                 };
+                if trial.is_some() {
+                    let valid = pristine
+                        && restored
+                        && production["equal"] == true
+                        && attribution["selection_matches"] == true;
+                    return json!({"state":if valid {"writer_contrast"} else {"invalid_contrast"},
+                        "eligibility":self.eligibility, "pristine":pristine, "restored":restored,
+                        "prefix_bytes":FEEDBACK_BYTES, "stride":self.stride,
+                        "attribution":attribution, "production":production});
+                }
                 let valid = restored
                     && pristine
                     && attribution["equal"] == true
