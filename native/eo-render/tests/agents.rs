@@ -6,6 +6,8 @@
 //! draw people need the Rocketbox people set too (`external/people`, filled by
 //! `scripts/setup-assets.py --only people`, or `EO_PEOPLE_ROOT`).
 
+mod metahuman_shadow;
+
 use eo_agents::library::Library;
 use eo_agents::{GpuAgent, CLIP_IDLE};
 use eo_render::camera::Camera;
