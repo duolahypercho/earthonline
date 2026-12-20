@@ -43,6 +43,12 @@ the handles. Presentation has its own buffer. The `objc2-core-foundation`
 feature on the existing `objc2-metal` dependency exposes those timestamp
 accessors. The observer inserts no GPU commands, waits or completion handlers.
 
+With `EO_LAB_CITY_PROBE=vt`, `src/metal/device.rs` logs the declared and
+actual resource access for the city G-buffer fragment's virtual texture
+binding, plus the presence of a Metal const qualifier, atomics and explicit
+early fragment tests. The diagnostic observes the emitted MSL without
+changing the shader or the compile options.
+
 ## Why
 
 With fast math, Apple's shader compiler miscompiles the agents' draw shader

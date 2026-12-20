@@ -166,6 +166,7 @@ impl super::Device {
         layout: &super::PipelineLayout,
         primitive_class: MTLPrimitiveTopologyClass,
         naga_stage: naga::ShaderStage,
+        pipeline_label: crate::Label<'_>, // Earth Online change: VT diagnostic identity.
     ) -> Result<CompiledShader, crate::PipelineError> {
         match *stage.module.source {
             ShaderModuleSource::Naga(ref naga_shader) => {
@@ -351,6 +352,35 @@ impl super::Device {
 
                 // collect sizes indices, immutable buffers, and work group memory sizes
                 let ep_info = &module_info.get_entry_point(ep_index);
+                // Earth Online change: audit actual MSL for the opt-in VT control.
+                // Report the declaration and Naga usage, never shader or asset data.
+                let label = pipeline_label.unwrap_or_default();
+                if stage.entry_point == "fs_rtg"
+                    && (label.starts_with("draw-opaque-rt-") || label.starts_with("vt-control-"))
+                    && std::env::var("EO_LAB_CITY_PROBE").as_deref() == Ok("vt")
+                {
+                    let mut found = false;
+                    for (h, var) in module.global_variables.iter() {
+                        if var.name.as_deref() != Some("vt_materials")
+                            || !var.binding.is_some_and(|br| br.group == 0 && br.binding == 21)
+                        {
+                            continue;
+                        }
+                        found = true;
+                        let declaration = source.lines().find(|line| {
+                            line.contains("vt_materials") && line.contains("[[buffer(")
+                        });
+                        eprintln!(
+                            "[VT_MSL] label={label} b21={:?} usage={:?} adds={} early_tests={} const_device={:?}",
+                            var.space, ep_info[h], source.matches("atomic_fetch_add").count(),
+                            source.contains("[[early_fragment_tests]]"),
+                            declaration.map(|s| s.contains("const") && s.contains("device")),
+                        );
+                    }
+                    if !found {
+                        eprintln!("[VT_MSL] label={label} b21=absent");
+                    }
+                }
                 let mut wg_memory_sizes = Vec::new();
                 let mut sized_bindings = Vec::new();
                 let mut immutable_buffer_mask = 0;
@@ -1524,6 +1554,7 @@ impl crate::Device for super::Device {
                             desc.layout,
                             primitive_class,
                             naga::ShaderStage::Vertex,
+                            desc.label,
                         )?;
 
                         descriptor.setVertexFunction(Some(&vs.function));
@@ -1621,6 +1652,7 @@ impl crate::Device for super::Device {
                             desc.layout,
                             primitive_class,
                             naga::ShaderStage::Task,
+                            desc.label,
                         )?;
                         unsafe { descriptor.setObjectFunction(Some(&ts.function)) };
                         if supports_mutability {
@@ -1650,6 +1682,7 @@ impl crate::Device for super::Device {
                             desc.layout,
                             primitive_class,
                             naga::ShaderStage::Mesh,
+                            desc.label,
                         )?;
                         unsafe { descriptor.setMeshFunction(Some(&ms.function)) };
                         if supports_mutability {
@@ -1691,6 +1724,7 @@ impl crate::Device for super::Device {
                         desc.layout,
                         primitive_class,
                         naga::ShaderStage::Fragment,
+                        desc.label,
                     )?;
 
                     unsafe { descriptor.setFragmentFunction(Some(&fs.function)) };
@@ -1935,6 +1969,7 @@ impl crate::Device for super::Device {
                     desc.layout,
                     MTLPrimitiveTopologyClass::Unspecified,
                     naga::ShaderStage::Compute,
+                    desc.label,
                 )?
             };
 
