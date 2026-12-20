@@ -114,6 +114,12 @@ impl View {
         (eye.is_finite() && planes.iter().all(|p| p.is_finite())).then_some(Self { eye, planes, away })
     }
 
+    fn for_frame(cameras: &crate::FrameCameras<'_>, key: [f64; 3]) -> Option<Self> {
+        let lens = cameras.source;
+        let planes = crate::camera::frustum_planes(lens.view_proj()).map(|p| p.to_array());
+        Self::new(lens.eye, planes, key)
+    }
+
     fn may_cast(&self, center: Vec3, radius: f32) -> bool {
         // Clip the sphere's sweep against the normalized planes. Require an
         // overlapping interval on all six, including the camera near plane.
@@ -206,9 +212,10 @@ fn geometry(leaf: &LeafState, id: u32, n: u32) -> Option<(u32, u32)> {
 }
 
 impl Gpu {
-    // Use the same view as the prop uniforms. Never acquire the scene lock here.
-    pub(crate) fn set_view(&self, eye: Vec3, planes: [[f32; 4]; 6], key: [f64; 3], active: bool) {
-        *self.view.lock().unwrap() = if active { View::new(eye, planes, key) } else { None };
+    // Rank against the authored lens, independent of temporal sampling.
+    pub(crate) fn set_view(&self, cameras: &crate::FrameCameras<'_>, key: [f64; 3], active: bool) {
+        let view = if active { View::for_frame(cameras, key) } else { None };
+        *self.view.lock().unwrap() = view;
     }
 
     pub(super) fn in_range(&self, leaf: &LeafState, props: &[RtPropInstance], eye: Vec3, budget: u64) -> bool {
@@ -392,6 +399,52 @@ mod tests {
             assert_eq!(pick.first_vertex, i as u32 * VERTICES);
         }
         assert_eq!(plan.triangles, SLOTS as u64 * 2);
+    }
+
+    #[test]
+    fn rt_wind_leaf_shadows_keep_the_authored_lens_across_temporal_samples() {
+        use crate::{FrameCameras, camera::Camera};
+        let mut cam = Camera::new(Vec3::ZERO, 0., 0., 1.);
+        cam.fov_y_deg = 90.;
+        cam.jitter = [0.25, 0.];
+        let tree = RtPropInstance { pos: [0.; 3], yaw: 0., scale: [1.; 3], model: 6, variant: 2, color: [1.; 3] };
+        let mut props = vec![tree; SLOTS + 1];
+        for (i, p) in props[..SLOTS - 1].iter_mut().enumerate() {
+            p.pos[2] = -(i as f32 + 1.);
+        }
+        // At z = -8 the shifted right plane is x = 6. A 20 cm sphere
+        // grazes it at x = 6.25. A half-pixel sample can bridge the gap.
+        let edge = SLOTS - 1;
+        let central = SLOTS;
+        props[edge].pos = [6.251, 0., -8.];
+        props[central].pos = [0., 0., -12.];
+        let twins: Vec<_> = (0..props.len()).map(|i| (4, i, Some(i))).collect();
+        let meshes = HashMap::from([(4, (0, 4))]);
+        let mut leaf = LeafState { wind_slots: (20..20 + props.len() as u32).collect(), ..Default::default() };
+        leaf.picks.insert(tree.model, crate::rt_leaf::RtLeafPick {
+            model_id: tree.model, near: 4, far: 4, close: u32::MAX,
+            close_m: 0., level1_m: 68., center: [0.; 3], radius: 0.2,
+        });
+        leaf.models.insert(4, super::super::LeafModelEntry {
+            geo_base: 0, parts: vec![(0, 4, 15, 6, false)], triangles: 2, blas: None,
+        });
+        // A vertical sun cannot project an excluded sphere back through a side plane.
+        let winner = |frame: &FrameCameras<'_>| {
+            let view = View::for_frame(frame, [0., 1., 0.]).unwrap();
+            let plan = choose(&meshes, &leaf, &props, &twins, cam.eye, u64::MAX, Some(view));
+            assert_eq!(plan.preferred, Some(SLOTS));
+            plan.jobs[SLOTS - 1][0]
+        };
+        let centered = Camera { jitter: [0.; 2], ..cam };
+        assert_eq!(winner(&FrameCameras::new(&centered, [0.; 2])), leaf.wind_slots[edge]);
+        for dx in [-1. / 1920., 1. / 1920.] {
+            let frame = FrameCameras::new(&cam, [dx, 0.]);
+            assert_eq!(winner(&frame), leaf.wind_slots[central]);
+            // Counterfactual: if this sample were an authored lens shift,
+            // the negative offset would promote the nearer edge tree.
+            let shifted = FrameCameras::new(&frame.sampled, [0.; 2]);
+            assert_eq!(winner(&shifted), leaf.wind_slots[if dx < 0. { edge } else { central }]);
+        }
     }
 
     #[test]
