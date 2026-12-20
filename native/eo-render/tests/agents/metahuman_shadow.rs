@@ -450,9 +450,13 @@ fn fitted_skin_query_measures_only_the_candidate_with_the_current_camera() {
         away.yaw += std::f32::consts::PI;
         let back = sample(&away).unwrap();
         eprintln!("turned away {back}");
-        assert_ne!(back["skin_visible"], true);
+        assert_eq!(back["skin_visible"], false);
         let (_, omitted) = h.sample_portrait_skin(model, mesh.base_vertex, || ());
         assert!(omitted.unwrap().read(&ctx).unwrap()["skin_visible"].is_null());
+        assert_eq!(sample(&cam).unwrap()["skin_visible"], true);
+        agents.upload_heroes(&ctx.queue, Default::default());
+        assert!(sample(&cam).is_none());
+        assert_eq!(agents.upload_hero_output(&ctx.queue, &[a], &frame), (1, 1));
         assert_eq!(sample(&cam).unwrap()["skin_visible"], true);
     }));
 }

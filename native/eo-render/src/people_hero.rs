@@ -4230,7 +4230,7 @@ impl PeopleHeroGpu {
                 };
                 let sample = self.skin_sample.get()
                     .and_then(|pending| pending.lock().unwrap().take())
-                    .filter(|sample| sample.matches(&draws));
+                    .filter(|sample| sample.matches(&draws, self.portrait_passes.load(Ordering::Relaxed)));
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("people-hero-sss-mask"),
                     color_attachments: &[

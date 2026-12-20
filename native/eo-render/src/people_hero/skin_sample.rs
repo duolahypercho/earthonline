@@ -50,9 +50,10 @@ impl PeopleHeroGpu {
 }
 
 impl PortraitSkinSample {
-    pub(super) fn matches(&self, draws: &[ActiveHeroDraw]) -> bool {
-        draws.get(self.slot as usize).is_some_and(|d| {
-            d.split.portrait && d.split.model == self.model && d.dst_base >= 0
+    pub(super) fn matches(&self, draws: &[ActiveHeroDraw], passes: u32) -> bool {
+        let required = PeopleHeroGpu::PREPARED | PeopleHeroGpu::MORPH | PeopleHeroGpu::OPAQUE;
+        passes & required == required && draws.get(self.slot as usize).is_some_and(|d| {
+            d.complete_pose && d.split.portrait && d.split.model == self.model && d.dst_base >= 0
                 && d.dst_base as u32 == self.dst && d.split.skin_count > 0
         })
     }
