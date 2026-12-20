@@ -237,3 +237,110 @@ fn four_real_packs_compare_feedback_and_outputs() {
         "different fixture outputs or requests at {failures:?}"
     );
 }
+
+
+fn city_shader() -> String {
+    let vt = p::with_mask(
+        p::BIT_VIRTUAL_TEXTURES | p::BIT_VT_CITY | p::BIT_MATERIAL_PARALLAX,
+        runtime::shader,
+    );
+    assert!(!vt.is_empty());
+    let pre = PRE.replace("CC0_MAT_LAYERS:u32=4u", "CC0_MAT_LAYERS:u32=VT_SET_COUNT");
+    let (head, rest) = MAIN.split_once("fn sample_chart(").unwrap();
+    let (_, tail) = rest.split_once("@fragment fn fs_rtg").unwrap();
+    format!("{pre}\n{vt}\n{head}") + r#"
+fn sample_chart(input:Raster)->Out {
+    let pos=vec2u(input.clip.xy);
+    let material=pos.x/8u;
+    if (material >= VT_SET_COUNT) {
+        return Out(vec4f(0.),vec4f(0.),vec4f(0.));
+    }
+    let entry=vt_materials.entries[material];
+    let layer=i32(entry.x);
+    let set=u32(layer);
+    var level=0u;
+    var uv=(vec2f(set%32u,(set*7u)%32u)*128.+vec2f(60.)+vec2f(pos%vec2u(8u)))/VT_SIDE;
+    if (pos.y>=8u) {
+        level=VT_TAIL+(pos.y-8u)/4u;
+        let side=VT_SIDE/exp2(f32(level));
+        uv=(vec2f(pos%vec2u(8u))+.5)/side-vec2f(1.);
+    }
+    let step=exp2(f32(level))/VT_SIDE;
+    let t=vt_tap(uv,vec2f(step,0.),vec2f(0.,step),layer);
+    return Out(t.alb,vec4f(t.n,t.rough,t.ao),vec4f(t.h,t.metal,entry.y,1.));
+}
+@fragment fn fs_rtg"# + tail
+}
+
+#[test]
+fn city_real_packs_compare_feedback_and_outputs() {
+    if std::env::var_os("EO_LAB_VT_CITY_FIXTURE_CACHE").is_none() {
+        eprintln!("SKIP 27 real packs require private city fixtures and managed keys");
+        return;
+    }
+    let old = ac::rough_mips();
+    ac::set_rough_mips(true);
+    let packs = fixture_packs::city_packs().expect("explicit city fixture");
+    ac::set_rough_mips(old);
+    let options = crate::GpuOptions { backends: wgpu::Backends::METAL, ..Default::default() };
+    let ctx = crate::GpuContext::new(crate::GpuContext::create_instance(&options), None, options)
+        .expect("no native city fixture adapter");
+    assert_eq!(ctx.info.backend, wgpu::Backend::Metal);
+    let (device, queue) = (&ctx.device, &ctx.queue);
+    let layout = runtime::CITY_LAYOUT;
+    let src = city_shader();
+    let (width, height) = (256u32, 32u32);
+    let pixels = (width * height) as usize;
+    let mut previous: Option<Vec<u8>> = None;
+    let at = layout.feedback() as usize;
+    for fine in [false, true] {
+        let atlas = fixture_packs::city_atlas(device, queue, &packs, fine);
+        let mut bytes = vec![0; layout.bytes() as usize];
+        bytes[at..at + layout.table() as usize].copy_from_slice(bytemuck::cast_slice(&atlas.table));
+        let permutation = (0..layout.sets()).map(|i| (i * 7 + 3) % layout.sets()).collect::<Vec<_>>();
+        for &id in &permutation {
+            bytes.extend_from_slice(bytemuck::cast_slice(&[id as f32, 1.0, 0.0, 1.0]));
+        }
+        let render = |split| draw(device, queue, &atlas.views, &atlas.sampler, &bytes, &src, split, width, height);
+        let (image, feedback) = render(false);
+        let (other, candidate) = render(true);
+        assert_eq!(image, other, "all native city scan outputs with fine={fine}");
+        assert_eq!(feedback, candidate, "all city feedback with fine={fine}");
+        assert_eq!(image.len(), pixels * 28);
+        assert!(feedback[at..] == bytes[at..]);
+        let counts = feedback[..at].chunks_exact(4)
+            .map(|v| u32::from_le_bytes(v.try_into().unwrap())).collect::<Vec<_>>();
+        for (material, &set) in permutation.iter().enumerate() {
+            let requested = &counts[set * asset::PAGES..(set + 1) * asset::PAGES];
+            let page = fixture_packs::city_fine_page(set);
+            assert_eq!(requested[page], 128, "fine request count for {}", layout.sources[set]);
+            assert_eq!(requested[..asset::FINE].iter().sum::<u32>(), 128);
+            assert!(requested[asset::FINE..].iter().all(|&n| n == 64),
+                "pinned request counts for {}", layout.sources[set]);
+            if let Some(coarse) = &previous {
+                let changed = (0..3).any(|plane| {
+                    (0..8).any(|y| {
+                        let first = (plane * pixels + y * width as usize + material * 8) * 8;
+                        image[first..first + 64] != coarse[first..first + 64]
+                    })
+                });
+                assert!(changed, "fine pages never changed sampled texels for {}", layout.sources[set]);
+                // Only the mip-zero band may change when the same six pinned
+                // pages are preserved and the real fine sample is admitted.
+                for plane in 0..3 {
+                    for y in 8..height as usize {
+                        let first = (plane * pixels + y * width as usize + material * 8) * 8;
+                        assert_eq!(image[first..first + 64], coarse[first..first + 64],
+                            "pinned output changed for {}", layout.sources[set]);
+                    }
+                }
+            }
+        }
+        let total_misses = if fine { 0 } else { layout.sets() * 128 };
+        assert_eq!(counts[layout.count()], total_misses as u32);
+        assert_eq!(counts[layout.count() + 1], 0);
+        eprintln!("VT city {} scans fine={} samples={} misses={} identical split",
+            layout.sets(), fine, counts[..layout.count()].iter().sum::<u32>(), total_misses);
+        previous = Some(image);
+    }
+}
