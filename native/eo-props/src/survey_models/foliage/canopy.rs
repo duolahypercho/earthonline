@@ -4,6 +4,8 @@
 use super::*;
 
 pub(super) mod box_tree;
+#[cfg(test)]
+mod grove;
 
 const SHOOTS: usize = 540;
 #[cfg(test)]
@@ -71,6 +73,7 @@ impl Twig {
 
 // `canvas` (`--leaf-shapes`): the polygon's cell of tile 15 and how much of
 // the fold it keeps. The renderer cuts the kind's leaves out of the polygon.
+// Keep the street clearance rule outside the botanical surface emitter.
 fn blade(
     mesh: &mut EzMesh,
     base: V,
@@ -80,6 +83,7 @@ fn blade(
     outline: &[u8; 9],
     twist: f32,
     canvas: Option<(AtlasRect, f32)>,
+    fit_point: impl Fn(V) -> V,
 ) {
     let surface = canvas.map_or_else(|| tile(15), |c| c.0);
     let first = mesh.positions.len() as u32;
@@ -126,7 +130,7 @@ fn blade(
         };
         vertex(
             mesh,
-            if x == 0 { base } else { fit(p) },
+            if x == 0 { base } else { fit_point(p) },
             n,
             mul(tint, 0.83 + u * 0.28),
             1,
@@ -158,8 +162,6 @@ impl Crown {
             return box_tree::grow(self, tree, mesh, nodes, bark);
         }
         let supports = branches(nodes);
-        let group = family(&tree.key, &self.kind);
-        let slim = matches!(group, 9..=14);
         // (`--leaf-shapes`) each polygon the canvas of its kind's leaves
         let shaped = crate::survey_models::leaf_shapes::enabled();
         let mut twigs = Vec::with_capacity(SHOOTS);
@@ -206,17 +208,7 @@ impl Crown {
         let pigment = tree
             .rgb
             .map(|x| ((x as f32 / 255. + 0.055) / 1.055).powf(2.4));
-        for twig in twigs {
-            let shapes = self
-                .variants
-                .get(twig.variant)
-                .filter(|v| !v.is_empty())
-                .ok_or_else(|| anyhow::anyhow!("no close blades for {}", tree.key))?;
-            let f = unit(sub(twig.tip, twig.joint));
-            let right = side(twig.normal, f);
-            let top = cross(f, right);
-            let [phase, vigor, age, count] = variation(twig.seed, 0);
-            let number = (if slim { 7 } else { 5 }) + (count * 2.98) as usize;
+        let shade = |twig: Twig, vigor: f32, age: f32| {
             let sun = (0.49
                 + 0.059 * (twig.tip[1] - 4.)
                 + 0.116 * twig.tip[0].hypot(twig.tip[2])
@@ -228,7 +220,34 @@ impl Crown {
                 1. - 0.13 * senescence,
                 1. - 0.25 * senescence,
             ];
-            let shoot_color = std::array::from_fn(|i| pigment[i] * tint[i] * sun);
+            std::array::from_fn(|i| pigment[i] * tint[i] * sun)
+        };
+        self.grow_blades(mesh, &tree.key, twigs, shaped, shade, fit)
+    }
+
+    fn grow_blades(
+        &self,
+        mesh: &mut EzMesh,
+        key: &str,
+        twigs: impl IntoIterator<Item = Twig>,
+        shaped: bool,
+        shade: impl Fn(Twig, f32, f32) -> V,
+        fit_point: impl Fn(V) -> V + Copy,
+    ) -> Result<()> {
+        let group = family(key, &self.kind);
+        let slim = matches!(group, 9..=14);
+        for twig in twigs {
+            let shapes = self
+                .variants
+                .get(twig.variant)
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("no close blades for {}", key))?;
+            let f = unit(sub(twig.tip, twig.joint));
+            let right = side(twig.normal, f);
+            let top = cross(f, right);
+            let [phase, vigor, age, count] = variation(twig.seed, 0);
+            let number = (if slim { 7 } else { 5 }) + (count * 2.98) as usize;
+            let shoot_color = shade(twig, vigor, age);
             for j in 0..number {
                 let [a, b, c, d] = variation(twig.seed, j + 1);
                 let shape = &shapes[(j + twig.variant) % shapes.len()];
@@ -297,7 +316,13 @@ impl Crown {
                         };
                         let own = (own + 5 * k as u32) & 15;
                         let (cell, aspect, scale, fold) = leaf_shapes::canvas(group, own as u8);
-                        let size = size * scale * if k == 0 { 1. } else { 0.82 + 0.12 * (b * 7. + kf).fract() };
+                        let size = size
+                            * scale
+                            * if k == 0 {
+                                1.
+                            } else {
+                                0.82 + 0.12 * (b * 7. + kf).fract()
+                            };
                         blade(
                             mesh,
                             base,
@@ -307,6 +332,7 @@ impl Crown {
                             &[255; 9],
                             (c - 0.5) * 0.83,
                             Some((cell, fold)),
+                            fit_point,
                         );
                     }
                     continue;
@@ -320,6 +346,7 @@ impl Crown {
                     &self.outline,
                     (c - 0.5) * 0.83,
                     None,
+                    fit_point,
                 );
             }
         }
