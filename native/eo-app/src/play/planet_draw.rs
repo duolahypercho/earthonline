@@ -232,7 +232,7 @@ fn combined_play_reentry() -> Result<()> {
             let bytes = eo_render::read_mapped(&ctx, &copy)?;
             let ids: Vec<_> = bytemuck::cast_slice::<u8, [u32; 2]>(&bytes)
                 .iter()
-                .map(|p| view.decode(*p).map(|(slot, _, _)| slot[0]))
+                .map(|p| view.decode(*p).map(|(slot, _, _)| (slot[0], slot[1])))
                 .collect();
             let hits = ids.iter().filter(|id| id.is_some()).count();
             ensure!(hits > 0, "no SF page hits");
@@ -243,8 +243,8 @@ fn combined_play_reentry() -> Result<()> {
                     .zip(sf.as_ref().unwrap())
                     .filter(|(a, b)| a.is_some() && a == b)
                     .count();
-                ensure!(same > 0, "no overlapping SF ownership on return");
-                eprintln!("{same} SF hits retain the same owner after reentry");
+                ensure!(same > 0, "no overlapping SF owner and material on return");
+                eprintln!("{same} SF hits retain the same owner and material after reentry");
             }
         }
     }
