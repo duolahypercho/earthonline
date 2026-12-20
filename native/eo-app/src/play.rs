@@ -1875,6 +1875,11 @@ pub fn play_look_defaults(raw: &[String], a: &mut Args, g: &mut PlayGlobals) {
     play_look_defaults_with(a, g, &mut |on, off, group| match group {
         Some(grp) if grp == ROUND3 => group_flag_default(raw, on, off, grp.0, grp.1, false),
         Some((g_on, g_off)) => group_flag_default(raw, on, off, g_on, g_off, true),
+        None if on == "--dof" => flag_default(
+            raw, on, off,
+            flag_default(raw, "--portrait-dof", "--no-portrait-dof", false)
+                || flag_default(raw, "--player-focus", "--no-player-focus", false),
+        ),
         None => flag_default(raw, on, off, true),
     });
     // Preserve explicit opt-in bits (`--scan-colour`, `--texture-stream`, `--cluster-hzb`)
@@ -1924,6 +1929,7 @@ pub(crate) fn play_look_default_table() -> Vec<(String, String, bool)> {
         let on_by_default = match group {
             Some(grp) if grp == ROUND3 => group_flag_default(&raw, on, off, grp.0, grp.1, false),
             Some((g_on, g_off)) => group_flag_default(&raw, on, off, g_on, g_off, true),
+            None if on == "--dof" => false,
             None => flag_default(&raw, on, off, true),
         };
         rows.push((on.to_string(), off.to_string(), on_by_default));
@@ -2279,6 +2285,7 @@ fn play_look_defaults_with(
     a.look.sky.taa_polish = query("--taa-polish", "--no-taa-polish", None);
     a.look.sky.rcas = query("--rcas", "--no-rcas", None);
     a.look.sky.auto_exposure_v2 = query("--auto-exposure-v2", "--no-auto-exposure-v2", None);
+    // Gameplay stays sharp unless a deliberate focus or cinematic effect is requested.
     a.look.sky.dof = query("--dof", "--no-dof", None);
     a.look.sky.motion_blur = query("--motion-blur", "--no-motion-blur", None);
     a.look.sky.bloom_karis = query("--bloom-karis", "--no-bloom-karis", None);
