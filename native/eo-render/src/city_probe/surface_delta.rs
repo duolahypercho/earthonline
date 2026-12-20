@@ -1,3 +1,7 @@
+#[cfg(test)]
+#[path = "surface_delta_tests.rs"]
+mod tests;
+
 use eo_farshore::half::f16;
 use serde_json::{Value, json};
 

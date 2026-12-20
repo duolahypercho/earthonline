@@ -144,6 +144,12 @@ mod tests {
                 return vec4f(v.uv,v.scale,1.);
             }}"
         );
+        verify_original(&src);
+        let unexpected = src.replace(
+            "let v=vt_lookup",
+            "atomicAdd(&vt_materials.counts[0], 1u); let v=vt_lookup",
+        );
+        assert!(std::panic::catch_unwind(|| verify_original(&unexpected)).is_err());
         let alt = no_feedback(src.clone());
         verify(&alt);
         let access = |source: &str| {
