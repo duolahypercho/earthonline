@@ -327,13 +327,19 @@ impl Roster {
         }
         self.candidates.entry(id).or_insert((owner, c));
         if self.candidates.len() > OFFERS {
-            // Keep the only visible offer of each kind in the bounded
-            // shortlist even if a denser, closer class owns all the banks.
-            let mut count = [0u8; 4];
+            // Active owners already have a place. Retain the nearest
+            // visible challenger of each class too, so a closer model
+            // can replace an older one even in a wall of landmarks.
+            let mut best = [(u32::MAX, u32::MAX); 4];
             if self.catalog.enabled() {
                 for (&object, (_, c)) in &self.candidates {
-                    if self.catalog.visible(object) && !c.score(self).0 {
-                        count[bank_class(c.kind)] += 1;
+                    if !self.catalog.visible(object) || self.active.contains(&Some(object)) {
+                        continue;
+                    }
+                    let (outside, distance) = c.score(self);
+                    if !outside {
+                        let k = bank_class(c.kind);
+                        best[k] = best[k].min((distance, object));
                     }
                 }
             }
@@ -344,7 +350,7 @@ impl Roster {
                 .max_by_key(|(id, (_, c))| {
                     let score = c.score(self);
                     let absent = !self.catalog.visible(**id);
-                    let replaceable = absent || score.0 || count[bank_class(c.kind)] != 1;
+                    let replaceable = absent || score.0 || best[bank_class(c.kind)].1 != **id;
                     (absent, score.0, replaceable, score.1, **id)
                 })
                 .map(|(&id, _)| id)

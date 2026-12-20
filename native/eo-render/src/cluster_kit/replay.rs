@@ -766,6 +766,33 @@ mod tests {
     }
 
     #[test]
+    fn camera_replay_keeps_a_nearer_challenger_to_an_active_class_at_capacity() {
+        let mut r = Roster::with_camera(&[], 3);
+        r.planes = crate::camera::frustum_planes(Camera::new(Vec3::ZERO, 0., 0., 1.).view_proj());
+        r.feedback(1, &[u32::MAX, u32::MAX, 0b111]);
+        let source = |kind, z| {
+            let mut v = vertices();
+            for p in &mut v { p.pos[2] = z; }
+            Source::read(kind, 7, &v, &[0, 1, 2].repeat(4)).unwrap()
+        };
+        let dense = source(ObjectKind::Landmark, -4.);
+        for id in 0..(OFFERS as u32 - 1) { r.offer(id, id, dense.candidate(id)); }
+        let old = OFFERS as u32 - 1;
+        r.offer(old, old, source(ObjectKind::Model, -90.).candidate(old));
+        for i in 0..BANKS - 1 { r.active[i] = Some(i as u32); }
+        r.active[BANKS - 1] = Some(old);
+        r.catalog.register(old + 1, 2, 1, Some(source(ObjectKind::Model, -50.)));
+        r.rediscover();
+        assert_eq!(r.candidates.len(), OFFERS);
+        assert_eq!(r.next(), Some((BANKS - 1, old + 1)));
+        r.active[BANKS - 1] = Some(old + 1);
+        // Further away or only marginally closer must not churn the bank.
+        r.catalog.register(old + 2, 3, 1, Some(source(ObjectKind::Model, -49.)));
+        r.rediscover();
+        assert_eq!(r.next(), None);
+    }
+
+    #[test]
     fn camera_replay_admits_only_immutable_landmark_rows() {
         let mut table = crate::landmarks::LandmarkStatic::default();
         for i in [0, 1, 2, 5, 7, 8] {
