@@ -70,26 +70,41 @@ fn metahuman_fit_preserves_generator_and_routes_all_tiers() {
             assert_eq!(lib.meshes[mesh as usize].pad[..2],[model.skeleton,55]);
         }
         // Compare the actual indexed skin and garment including joint weights.
+        use crate::pose_pool::{J_HEAD, J_NECK};
+        let neck_top = (bind[J_NECK][1] + bind[J_HEAD][1]) * 0.5;
         let surfaces = |level: usize| {
             let m = lib.meshes[model.meshes[level] as usize];
             let indices = &lib.indices[m.first_index as usize..][..m.index_count as usize];
             let mut tris = Vec::new();
+            let mut neck = Vec::new();
             for tri in indices.chunks_exact(3) {
                 let vertices = [0,1,2].map(|i| lib.vertices[m.base_vertex as usize + tri[i] as usize]);
                 if vertices.iter().all(|v| matches!(crate::vertex_role(v.tag),
                     crate::M_ROLE_BODY_SKIN | crate::M_ROLE_CLOTH)) {
                     let mut posed = vertices.map(|v| (v.pos.map(f32::to_bits), v.joints, v.weights));
-                    posed.sort();
+                    let start = (0..3).min_by_key(|&k| posed[k]).unwrap();
+                    posed.rotate_left(start);
                     tris.push(posed);
+                }
+                if vertices.iter().any(|v| {
+                    crate::vertex_role(v.tag) == crate::M_ROLE_FACE_SKIN && v.pos[1] <= neck_top
+                }) {
+                    let mut face = vertices.map(|v| (v.pos.map(f32::to_bits), v.joints, v.weights));
+                    let start = (0..3).min_by_key(|&k| face[k]).unwrap();
+                    face.rotate_left(start);
+                    neck.push(face);
                 }
             }
             tris.sort();
-            tris
+            neck.sort();
+            (tris, neck)
         };
-        let near = surfaces(1);
+        let (near, collar) = surfaces(1);
         assert!(!near.is_empty());
+        assert!(!collar.is_empty());
         for level in [2,3] {
-            let distant = surfaces(level);
+            let (distant, neck) = surfaces(level);
+            assert!(neck == collar, "LOD {level} changed fitted neck triangles");
             assert!(distant == near, "LOD {level} changed fitted surfaces ({} vs {})", distant.len(), near.len());
         }
         let m = lib.meshes[model.meshes[0] as usize];

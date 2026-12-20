@@ -819,6 +819,43 @@ fn decode_mesh(bytes: &[u8], assembled: bool) -> Result<Mesh> {
     })
 }
 
+// Use the spatial scale of the first simplification pass to protect the
+// rolled collar. Two vertices less than one cell apart always share a
+// corner of their cells. Keep neck vertices where those corners coincide,
+// including UV splits, without a pairwise search or changing skin weights.
+fn lock_collar(src: &CookedTier, bottom: f32, top: f32, tolerance: f32) -> Vec<bool> {
+    use glam::IVec3;
+    use std::collections::HashSet;
+
+    fn corners(cell: IVec3) -> impl Iterator<Item = IVec3> {
+        (0..8).map(move |i| cell + IVec3::new(i & 1, (i >> 1) & 1, i >> 2))
+    }
+
+    let mut locked = vec![false; src.vertices.len()];
+    let span = Vec3::from(src.max) - Vec3::from(src.min);
+    let cell_size = span.max_element() * tolerance;
+    if cell_size <= 0.0 {
+        return locked;
+    }
+    let mut cloth = HashSet::new();
+    let mut neck = Vec::new();
+    for (index, v) in src.vertices.iter().enumerate() {
+        if !(bottom..=top).contains(&v.pos[1]) {
+            continue;
+        }
+        let cell = (Vec3::from(v.pos) / cell_size).floor().as_ivec3();
+        match crate::vertex_role(v.tag) {
+            crate::M_ROLE_FACE_SKIN => neck.push((index, cell)),
+            crate::M_ROLE_CLOTH => cloth.extend(corners(cell)),
+            _ => {}
+        }
+    }
+    for (index, cell) in neck {
+        locked[index] = corners(cell).any(|c| cloth.contains(&c));
+    }
+    locked
+}
+
 // Preserve seams through the first reduction. Subpixel brow and eyelash
 // ribbons are replaced by the baked distant colour, not one-pixel streaks.
 fn smaller(
@@ -826,7 +863,7 @@ fn smaller(
     budget: usize,
     tolerance: f32,
     extra: &[HeroVertexExtra],
-    preserve_fit: bool,
+    fitted: Option<(&fit::Fit, usize)>,
     mut sources: Option<&mut Vec<u32>>,
 ) -> Result<CookedTier> {
     ensure!(
@@ -873,11 +910,42 @@ fn smaller(
         attrs.extend(v.normal[..3].iter().map(|&a| f32::from(a) / 127.0));
         attrs.extend(v.uv.map(|a| f32::from(a) / 65535.0));
     }
-    // Keep the fitted clothes and underlying skin paired after the first
-    // reduction. Independent collapses pierce the shirt and shorts in motion.
-    let locked: Vec<_> = src.vertices.iter().map(|v| preserve_fit &&
-        matches!(crate::vertex_role(v.tag), crate::M_ROLE_BODY_SKIN | crate::M_ROLE_CLOTH)
-    ).collect();
+    // The face chart extends below the neckline. Preserve the neck near
+    // cloth at LOD1, then retain its first triangle ring and both fitted
+    // surfaces for the more aggressive distant reductions.
+    let locked = if let Some((fit, level)) = fitted {
+        use crate::pose_pool::{J_HEAD, J_NECK, J_SPINE2};
+        let top = (fit.rest.bind[J_NECK][1] + fit.rest.bind[J_HEAD][1]) * 0.5;
+        if level == 1 {
+            lock_collar(src, fit.rest.bind[J_SPINE2][1], top, tolerance)
+        } else {
+            let neckline = |v: &AgentVertex| {
+                crate::vertex_role(v.tag) == crate::M_ROLE_FACE_SKIN && v.pos[1] <= top
+            };
+            let mut fixed: Vec<_> = src
+                .vertices
+                .iter()
+                .map(|v| {
+                    matches!(
+                        crate::vertex_role(v.tag),
+                        crate::M_ROLE_BODY_SKIN | crate::M_ROLE_CLOTH
+                    )
+                })
+                .collect();
+            // Lock the first ring outside the cut as well. Otherwise an
+            // edge above the collar can collapse onto its fixed boundary.
+            for tri in indices.chunks_exact(3) {
+                if tri.iter().any(|&i| neckline(&src.vertices[i as usize])) {
+                    for &i in tri {
+                        fixed[i as usize] = true;
+                    }
+                }
+            }
+            fixed
+        }
+    } else {
+        vec![false; src.vertices.len()]
+    };
     let reduced = meshopt::simplify_with_attributes_and_locks(
         &indices,
         &vertices,
@@ -1276,7 +1344,7 @@ impl Library {
                             budget,
                             tolerance,
                             extra,
-                            fit.is_some() && level >= 2,
+                            fit.as_ref().map(|f| (f, level)),
                             sources,
                         )?
                     };
@@ -1576,17 +1644,46 @@ mod validation_tests {
         for v in &mut extra[3..] {
             v.attrs = [crate::HERO_GROOM_FLYAWAY, 127, 128, 0x86];
         }
-        let baseline = smaller(src, 20, 0.0, &[], false, None).unwrap();
-        let legacy = smaller(src, 20, 0.0, &extra, false, None).unwrap();
+        let baseline = smaller(src, 20, 0.0, &[], None, None).unwrap();
+        let legacy = smaller(src, 20, 0.0, &extra, None, None).unwrap();
         assert_eq!(baseline.indices, legacy.indices);
         assert_eq!(legacy.indices.len(), 6);
         for v in &mut extra[..3] {
             v.attrs[0] = 0xfd;
         }
-        let reduced = smaller(src, 20, 0.0, &extra, false, None).unwrap();
+        let reduced = smaller(src, 20, 0.0, &extra, None, None).unwrap();
         assert_eq!(reduced.indices.len(), 3);
         assert_eq!(reduced.vertices.len(), 3);
         assert!(reduced.vertices.iter().all(|v| v.pos[2] == 0.0));
+    }
+
+    #[test]
+    fn metahuman_fit_keeps_neck_seams_near_the_collar_across_cell_boundaries() {
+        use crate::{M_ROLE_CLOTH, M_ROLE_FACE_SKIN, M_ROLE_HAIR};
+        let point = |x, role| AgentVertex {
+            pos: [x, 1.5, 0.0],
+            tag: crate::tag_with_role(0, 0, role),
+            ..Default::default()
+        };
+        let mut split = point(-0.003, M_ROLE_FACE_SKIN);
+        split.uv = [1, 1];
+        let src = CookedTier {
+            vertices: vec![
+                point(-0.003, M_ROLE_FACE_SKIN),
+                split,
+                point(0.003, M_ROLE_CLOTH),
+                point(0.003, M_ROLE_HAIR),
+                point(0.08, M_ROLE_CLOTH),
+                point(-0.08, M_ROLE_FACE_SKIN),
+            ],
+            min: [-0.08, 0.0, 0.0],
+            max: [0.08, 1.8, 0.0],
+            ..Default::default()
+        };
+        assert_eq!(
+            lock_collar(&src, 1.35, 1.57, 0.004),
+            [true, true, false, false, false, false]
+        );
     }
 
     #[test]
@@ -1602,8 +1699,8 @@ mod validation_tests {
             v.weights = [215 - i as u8, 40 + i as u8, 0, 0];
         }
         let mut sources = Vec::new();
-        let lod = smaller(&src, 1, 0.0, &[], false, Some(&mut sources)).unwrap();
-        let without_sources = smaller(&src, 1, 0.0, &[], false, None).unwrap();
+        let lod = smaller(&src, 1, 0.0, &[], None, Some(&mut sources)).unwrap();
+        let without_sources = smaller(&src, 1, 0.0, &[], None, None).unwrap();
         assert_eq!(lod.vertices, without_sources.vertices);
         assert_eq!(lod.indices, without_sources.indices);
         assert_eq!(sources.len(), lod.vertices.len());
