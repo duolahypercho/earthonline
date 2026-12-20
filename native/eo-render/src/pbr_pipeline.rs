@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 pub const BIT_VIRTUAL_TEXTURES: u32 = 1 << 23;
 pub const BIT_REBUILD_VT: u32 = 1 << 24;
+pub const BIT_PERIODIC_ROAD_DETAIL: u32 = 1 << 25;
 pub const BIT_VT_SPLIT_FEEDBACK: u32 = 1 << 26;
 pub const BIT_VT_CITY: u32 = 1 << 27;
 pub const BIT_MATERIAL_PARALLAX: u32 = 1 << 22;
@@ -41,7 +42,8 @@ pub const BIT_TAG_MATERIALS: u32 = 1 << 17;
 pub const DEFAULT_TEXTURE_POOL_MB: u32 = 768;
 
 /// Every on/off switch owned by this module (paired with its bit for `switch_registry.py`).
-pub const SWITCH_BITS: [(&str, &str, u32); 26] = [
+pub const SWITCH_BITS: [(&str, &str, u32); 27] = [
+    ("--periodic-road-detail", "--no-periodic-road-detail", BIT_PERIODIC_ROAD_DETAIL),
     ("--virtual-texturing-city", "--no-virtual-texturing-city", BIT_VT_CITY),
     ("--vt-split-feedback", "--no-vt-split-feedback", BIT_VT_SPLIT_FEEDBACK),
     ("--virtual-texturing", "--no-virtual-texturing", BIT_VIRTUAL_TEXTURES),
@@ -109,7 +111,8 @@ pub const PLAY_DEFAULT_MASK: u32 = BIT_ONE_BRDF
     | BIT_TAG_MATERIALS;
 
 /// Flat switch list accepted by `eo-app` parsers (`main.rs`, `play.rs`, `ui.rs`, `net.rs`).
-pub const SWITCHES: [&str; 54] = [
+pub const SWITCHES: [&str; 56] = [
+    "--periodic-road-detail", "--no-periodic-road-detail",
     "--virtual-texturing-city", "--no-virtual-texturing-city",
     "--vt-split-feedback", "--no-vt-split-feedback",
     "--virtual-texturing", "--no-virtual-texturing",
@@ -274,6 +277,7 @@ pub fn one_brdf() -> bool { has(BIT_ONE_BRDF) }
 pub fn scan_colour() -> bool { has(BIT_SCAN_COLOUR) }
 pub fn hex_tiling() -> bool { has(BIT_HEX_TILING) }
 pub fn detail_layer() -> bool { has(BIT_DETAIL_LAYER) }
+pub fn periodic_road_detail() -> bool { detail_layer() && has(BIT_PERIODIC_ROAD_DETAIL) }
 pub fn age_model() -> bool { has(BIT_AGE_MODEL) }
 pub fn texture_stream() -> bool { has(BIT_TEXTURE_STREAM) }
 pub fn virtual_texturing() -> bool { has(BIT_VIRTUAL_TEXTURES) }
@@ -304,6 +308,7 @@ pub fn report_json() -> serde_json::Value {
         "scan_colour": scan_colour(),
         "hex_tiling": hex_tiling(),
         "detail_layer": detail_layer(),
+        "periodic_road_detail": periodic_road_detail(),
         "age_model": age_model(),
         "texture_stream": texture_stream(),
         "virtual_texturing": virtual_texturing(),
@@ -347,6 +352,17 @@ mod tests {
         assert_ne!(m & BIT_TRIM_SHEETS, 0);
         assert_eq!(pool_mb_from_args(&["--texture-pool-mb", "512"]), 512);
         assert_eq!(pool_mb_from_args::<&str>(&[]), DEFAULT_TEXTURE_POOL_MB);
+    }
+
+    #[test]
+    fn periodic_road_detail_is_opt_in_and_requires_detail() {
+        let on = "--periodic-road-detail";
+        let off = "--no-periodic-road-detail";
+        assert_eq!(PLAY_DEFAULT_MASK & BIT_PERIODIC_ROAD_DETAIL, 0);
+        assert!(SWITCHES.contains(&on) && SWITCHES.contains(&off));
+        with_mask(mask_from_args(&[on]), || assert!(!periodic_road_detail()));
+        with_mask(mask_from_args(&["--detail-layer", on, off]), || assert!(!periodic_road_detail()));
+        with_mask(mask_from_args(&["--detail-layer", off, on]), || assert!(periodic_road_detail()));
     }
 
     #[test]

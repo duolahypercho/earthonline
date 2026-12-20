@@ -944,26 +944,70 @@ pub fn extract_highpass_detail(src_xyr: &[[f32; 3]], res: usize, rad: usize) -> 
     out
 }
 
-/// (`--detail-layer`, Priority 3) Cook one of the 8 substrate-matched 1024×1024 high-pass
-/// micro-detail BC5/BC7 sets directly from its verified CC0-1.0 4K source, cached on disk.
-pub fn cook_detail_cached(root: &Path, slot: usize, cache_dir: Option<&Path>) -> Result<CookedSet> {
-    let t = std::time::Instant::now();
-    let id = *DETAIL_SOURCES.get(slot).ok_or_else(|| anyhow!("detail slot {slot} out of range"))?;
-    let man = Cc0Manifest::get();
-    let a = man.asset(id).ok_or_else(|| anyhow!("detail source {id} is not in the manifest"))?;
-    let res = DECAL_RES as usize;
+const DETAIL_RADIUS: usize = 16;
+const DETAIL_OVERLAP: usize = 32;
+
+fn periodic_road_source(id: &str, enabled: bool) -> bool {
+    enabled && id == "worn_asphalt"
+}
+
+fn detail_cache_key(a: &Cc0Asset, periodic: bool, rough_mips: bool) -> String {
     let mut h = Sha256::new();
     h.update(COOK_VERSION.as_bytes());
-    h.update(b"detail-v1");
-    h.update((res as u32).to_le_bytes());
-    if rough_mips() {
+    let version: &[u8] = if periodic { b"detail-v2-seam" } else { b"detail-v1" };
+    h.update(version);
+    h.update(DECAL_RES.to_le_bytes());
+    if rough_mips {
         h.update(b"toksvig-v1");
     }
     for f in &a.files {
         h.update(f.role.as_bytes());
         h.update(f.sha256.as_bytes());
     }
-    let key: String = h.finalize().iter().take(10).map(|b| format!("{b:02x}")).collect();
+    h.finalize().iter().take(10).map(|b| format!("{b:02x}")).collect()
+}
+
+// At the first texel use the scan just past the opposite edge. Blend back to
+// the center crop over the overlap. Unit-length weights preserve the variance
+// of the two high-pass signals, including where the two strips intersect.
+fn overlap_detail(base: [f32; 3], extension: [f32; 3], distance: usize) -> [f32; 3] {
+    let t = distance as f32 / DETAIL_OVERLAP as f32;
+    let w = t * t * (3.0 - 2.0 * t);
+    let v = 1.0 - w;
+    let norm = (w * w + v * v).sqrt();
+    std::array::from_fn(|i| (base[i] * w + extension[i] * v) / norm)
+}
+
+fn periodic_detail_at(hp: &[[f32; 3]], res: usize, x: usize, y: usize) -> [f32; 3] {
+    let pitch = res + DETAIL_OVERLAP + 2 * DETAIL_RADIUS;
+    let row = |sy: usize| {
+        let i = (sy + DETAIL_RADIUS) * pitch + x + DETAIL_RADIUS;
+        if x < DETAIL_OVERLAP { overlap_detail(hp[i], hp[i + res], x) } else { hp[i] }
+    };
+    if y < DETAIL_OVERLAP { overlap_detail(row(y), row(y + res), y) } else { row(y) }
+}
+
+/// Cook a detail map with the original border fade.
+pub fn cook_detail_cached(root: &Path, slot: usize, cache_dir: Option<&Path>) -> Result<CookedSet> {
+    cook_detail_cached_with_options(root, slot, cache_dir, false)
+}
+
+/// The periodic cook changes only the worn asphalt detail source. The same
+/// verified maps, crop origin, texel pitch, compression and mip chain apply.
+pub fn cook_detail_cached_with_options(
+    root: &Path,
+    slot: usize,
+    cache_dir: Option<&Path>,
+    periodic_roads: bool,
+) -> Result<CookedSet> {
+    let t = std::time::Instant::now();
+    let id = *DETAIL_SOURCES.get(slot).ok_or_else(|| anyhow!("detail slot {slot} out of range"))?;
+    let man = Cc0Manifest::get();
+    let a = man.asset(id).ok_or_else(|| anyhow!("detail source {id} is not in the manifest"))?;
+    let res = DECAL_RES as usize;
+    let periodic = periodic_road_source(id, periodic_roads);
+    let use_rough_mips = rough_mips();
+    let key = detail_cache_key(a, periodic, use_rough_mips);
     let file = cache_root(cache_dir).map(|c| c.join(format!("detail-{id}-{key}.eocc")));
     let dummy_def = SetDef { id, kind: SetKind::Decal, scale: Scale::Metres([0.4, 0.4]), rough_default: 0.5 };
     if let Some(f) = &file {
@@ -984,12 +1028,15 @@ pub fn cook_detail_cached(root: &Path, slot: usize, cache_dir: Option<&Path>) ->
     let arm = load("arm", 3)?;
     let rough = load("roughness", 1)?;
     // Crop a native 1024x1024 tile from the center of the 4K scan so high-frequency micro-pores survive 1:1.
-    let mut src_xyr = vec![[0f32; 3]; res * res];
-    let ox = normal.w.saturating_sub(res) / 2;
-    let oy = normal.h.saturating_sub(res) / 2;
-    for y in 0..res {
+    // Keep a blur radius outside the overlap so the filter sees real neighbors.
+    let pad = if periodic { DETAIL_RADIUS } else { 0 };
+    let pitch = if periodic { res + DETAIL_OVERLAP + 2 * pad } else { res };
+    let mut src_xyr = vec![[0f32; 3]; pitch * pitch];
+    let ox = normal.w.saturating_sub(res) / 2 + normal.w - pad % normal.w;
+    let oy = normal.h.saturating_sub(res) / 2 + normal.h - pad % normal.h;
+    for y in 0..pitch {
         let sy = (oy + y) % normal.h;
-        for x in 0..res {
+        for x in 0..pitch {
             let sx = (ox + x) % normal.w;
             let ni = (sy * normal.w + sx) * 3;
             let nx = normal.px[ni] * 2.0 - 1.0;
@@ -1005,22 +1052,38 @@ pub fn cook_detail_cached(root: &Path, slot: usize, cache_dir: Option<&Path>) ->
                 }
                 _ => 0.5,
             };
-            src_xyr[y * res + x] = [nx, ny, r_val];
+            src_xyr[y * pitch + x] = [nx, ny, r_val];
         }
     }
-    let hp = extract_highpass_detail(&src_xyr, res, 16);
-    // Tile-fade edges smoothly over 32 px so the center crop wraps seamlessly with zero border step.
+    let hp = extract_highpass_detail(&src_xyr, pitch, DETAIL_RADIUS);
+    let mut s = pack_detail_tile(id, &hp, periodic, use_rough_mips);
+    s.ms = t.elapsed().as_secs_f64() * 1e3;
+    if let Some(f) = &file {
+        let _ = std::fs::create_dir_all(f.parent().unwrap());
+        let tmp = f.with_extension(format!("{}.{}.{:?}.tmp", std::process::id(), slot, std::thread::current().id()));
+        if std::fs::write(&tmp, encode_cache(&s)).and_then(|_| std::fs::rename(&tmp, f)).is_err() {
+            let _ = std::fs::remove_file(tmp);
+        }
+    }
+    Ok(s)
+}
+
+fn pack_detail_tile(id: &str, hp: &[[f32; 3]], periodic: bool, use_rough_mips: bool) -> CookedSet {
+    let res = DECAL_RES as usize;
     let mut alb = vec![[0.5f32, 0.5, 0.5, 1.0]; res * res];
     let mut nrm = vec![[0.5f32, 0.5, 0.0, 1.0]; res * res];
     let mut rhm = vec![[0.5f32, 1.0, 0.5, 0.0]; res * res];
-    let border = 32.0_f32;
+    let border = DETAIL_OVERLAP as f32;
     for y in 0..res {
         let wy = ((y as f32).min((res - 1 - y) as f32) / border).clamp(0.0, 1.0);
         for x in 0..res {
             let wx = ((x as f32).min((res - 1 - x) as f32) / border).clamp(0.0, 1.0);
-            let fade = wx * wy;
             let idx = y * res + x;
-            let d = hp[idx];
+            let (d, fade) = if periodic {
+                (periodic_detail_at(hp, res, x, y), 1.0)
+            } else {
+                (hp[idx], wx * wy)
+            };
             let dx = (d[0] * 1.35 * fade).clamp(-0.92, 0.92);
             let dy = (d[1] * 1.35 * fade).clamp(-0.92, 0.92);
             let dr = (d[2] * 1.50 * fade).clamp(-0.48, 0.48);
@@ -1032,7 +1095,7 @@ pub fn cook_detail_cached(root: &Path, slot: usize, cache_dir: Option<&Path>) ->
         }
     }
     let ca = mips_rgba(alb, res, false);
-    let (cn, cr) = mips_normal_and_rough(nrm, rhm, res, rough_mips());
+    let (cn, cr) = mips_normal_and_rough(nrm, rhm, res, use_rough_mips);
     let mut maps: [Vec<Vec<u8>>; 3] = [vec![], vec![], vec![]];
     for (k, level) in ca.iter().enumerate() {
         maps[0].push(bc7(&to_bytes4(level, true), (res >> k) as u32, false));
@@ -1043,7 +1106,7 @@ pub fn cook_detail_cached(root: &Path, slot: usize, cache_dir: Option<&Path>) ->
     for (k, level) in cr.iter().enumerate() {
         maps[2].push(bc7(&to_bytes4(level, false), (res >> k) as u32, true));
     }
-    let s = CookedSet {
+    CookedSet {
         id: format!("detail-{id}"),
         kind: SetKind::Decal,
         res: res as u32,
@@ -1054,16 +1117,8 @@ pub fn cook_detail_cached(root: &Path, slot: usize, cache_dir: Option<&Path>) ->
         mean_height: 0.5,
         size_m: [0.4, 0.4],
         from_cache: false,
-        ms: t.elapsed().as_secs_f64() * 1e3,
-    };
-    if let Some(f) = &file {
-        let _ = std::fs::create_dir_all(f.parent().unwrap());
-        let tmp = f.with_extension("tmp");
-        if std::fs::write(&tmp, encode_cache(&s)).is_ok() {
-            let _ = std::fs::rename(&tmp, f);
-        }
+        ms: 0.0,
     }
-    Ok(s)
 }
 
 fn uv4k_rhm(px: &[u8], with_height: bool) -> [f32; 4] {
@@ -1473,6 +1528,87 @@ mod tests {
         let k_on = cache_key(def, a);
         set_rough_mips(prev);
         assert_ne!(k_off, k_on, "--rough-mips must separate cooked cache keys");
+    }
+
+    #[test]
+    fn periodic_road_detail_separates_only_asphalt_caches() {
+        let man = Cc0Manifest::get();
+        for id in DETAIL_SOURCES {
+            let asset = man.asset(id).unwrap();
+            assert!(!periodic_road_source(id, false));
+            for rough in [false, true] {
+                let legacy = detail_cache_key(asset, false, rough);
+                let periodic = detail_cache_key(asset, periodic_road_source(id, true), rough);
+                assert_eq!(legacy != periodic, id == "worn_asphalt", "{id}");
+                assert_ne!(periodic, detail_cache_key(asset, periodic_road_source(id, true), !rough));
+            }
+        }
+    }
+
+    #[test]
+    fn periodic_road_detail_wraps_through_real_neighbor_samples() {
+        let res = 128;
+        let pitch = res + DETAIL_OVERLAP + 2 * DETAIL_RADIUS;
+        let mut seed = 1729_u32;
+        let mut sample = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as f32 / 16777216.0 - 0.5
+        };
+        let src: Vec<_> = (0..pitch * pitch).map(|_| [sample(), sample(), sample()]).collect();
+        let hp = extract_highpass_detail(&src, pitch, DETAIL_RADIUS);
+        let scan = |x: usize, y: usize| hp[(y + DETAIL_RADIUS) * pitch + x + DETAIL_RADIUS];
+        let tile = |x, y| periodic_detail_at(&hp, res, x, y);
+        for i in DETAIL_OVERLAP..res {
+            assert_eq!(tile(0, i), scan(res, i));
+            assert_eq!(tile(i, 0), scan(i, res));
+            assert_eq!(tile(res - 1, i), scan(res - 1, i));
+            assert_eq!(tile(i, res - 1), scan(i, res - 1));
+        }
+        assert_eq!(tile(0, 0), scan(res, res));
+        // Average squared high-pass amplitude should hold through both overlaps.
+        for channel in 0..3 {
+            let mut energy = [0.0; 2];
+            let mut count = [0; 2];
+            for y in 0..res {
+                for x in 0..res {
+                    let ring = usize::from(x < DETAIL_OVERLAP || y < DETAIL_OVERLAP);
+                    energy[ring] += tile(x, y)[channel].powi(2);
+                    count[ring] += 1;
+                }
+            }
+            let ratio = (energy[1] / count[1] as f32) / (energy[0] / count[0] as f32);
+            assert!((0.90..1.10).contains(&ratio), "channel {channel} energy ratio {ratio}");
+        }
+    }
+
+    #[test]
+    fn periodic_road_detail_preserves_packed_detail_through_cache_round_trip() {
+        let res = DECAL_RES as usize;
+        let def = SetDef { id: "worn_asphalt", kind: SetKind::Decal, scale: Scale::Metres([0.4, 0.4]), rough_default: 0.5 };
+        let cook = |periodic| {
+            let pitch = if periodic { res + DETAIL_OVERLAP + 2 * DETAIL_RADIUS } else { res };
+            let hp: Vec<_> = (0..pitch * pitch).map(|i| {
+                let sign = if (i / pitch + i % pitch) % 2 == 0 { 1.0 } else { -1.0 };
+                [sign * 0.35, sign * 0.15, sign * 0.1]
+            }).collect();
+            let tile = pack_detail_tile(def.id, &hp, periodic, true);
+            let decoded = decode_cache(&encode_cache(&tile), &def).unwrap();
+            assert_eq!(decoded.maps, tile.maps);
+            assert_eq!(decoded.size_m, [0.4, 0.4]);
+            decoded
+        };
+        let legacy = cook(false);
+        let periodic = cook(true);
+        assert_eq!(legacy.bytes(), periodic.bytes());
+        let center = ((res / 8) * (res / 4) + res / 8) * 16;
+        for (before, after) in legacy.maps.iter().zip(&periodic.maps) {
+            assert_eq!(&before[0][center..center + 16], &after[0][center..center + 16]);
+            assert_ne!(&before[0][..16], &after[0][..16]);
+        }
+        // BC5 stores the red-channel endpoints in the first two bytes of each block.
+        let contrast = |map: &[u8]| map[0].abs_diff(map[1]);
+        assert!(contrast(&legacy.maps[1][0]) < 20);
+        assert!(contrast(&periodic.maps[1][0]) > 100);
     }
 
     #[test]
