@@ -5,7 +5,7 @@
 use super::{Lane, Snapshot, split};
 use crate::{
     Renderer,
-    virtual_texture::{BYTES, FEEDBACK_BYTES},
+    virtual_texture as vt,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -25,7 +25,7 @@ pub(super) struct Attribution {
 impl Attribution {
     pub(super) fn new(r: &Renderer, enc: &mut wgpu::CommandEncoder) -> Option<Self> {
         let (source, _) = r.cc0.table_buffers()?;
-        if source.size() < BYTES || source.size() % 4 != 0 {
+        if source.size() < vt::layout().bytes() || source.size() % 4 != 0 {
             return None;
         }
         let device = &r.look.device;
@@ -41,7 +41,7 @@ impl Attribution {
                     mapped_at_creation: false,
                 });
                 enc.copy_buffer_to_buffer(source, 0, &buffer, 0, source.size());
-                enc.clear_buffer(&buffer, 0, Some(FEEDBACK_BYTES));
+                enc.clear_buffer(&buffer, 0, Some(vt::layout().feedback()));
                 let bindings =
                     r.camera_material_bindings(device, &r.object_buf, &r.facade, Some(&buffer));
                 (buffer, bindings[front].clone())
@@ -49,7 +49,7 @@ impl Attribution {
             .collect();
         let staging = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("private-vt-class-demand"),
-            size: BYTES * 2 * LANES as u64,
+            size: vt::layout().bytes() * 2 * LANES as u64,
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -67,9 +67,9 @@ impl Attribution {
         let second = self.first.is_some();
         for (i, (buffer, _)) in self.groups.iter().enumerate() {
             let slot = i + if second { LANES } else { 0 };
-            enc.copy_buffer_to_buffer(buffer, 0, &self.staging, slot as u64 * BYTES, BYTES);
+            enc.copy_buffer_to_buffer(buffer, 0, &self.staging, slot as u64 * vt::layout().bytes(), vt::layout().bytes());
             if !second {
-                enc.clear_buffer(buffer, 0, Some(FEEDBACK_BYTES));
+                enc.clear_buffer(buffer, 0, Some(vt::layout().feedback()));
             }
         }
         if second {
@@ -100,8 +100,8 @@ impl Attribution {
 // Compare every counter, including the miss and reserved words. Table
 // padding is part of the immutable comparison. No wraparound is allowed.
 fn compare(mapped: &[u8], before: &[u8], real: &[u8]) -> Option<Value> {
-    let n = BYTES as usize;
-    let c = FEEDBACK_BYTES as usize;
+    let n = vt::layout().bytes() as usize;
+    let c = vt::layout().feedback() as usize;
     if mapped.len() != 2 * LANES * n || before.len() != n || real.len() != n {
         return None;
     }
@@ -165,6 +165,7 @@ fn compare(mapped: &[u8], before: &[u8], real: &[u8]) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::virtual_texture::{BYTES, FEEDBACK_BYTES};
 
     fn set(bytes: &mut [u8], i: usize, n: u32) {
         bytes[i..i + 4].copy_from_slice(&n.to_le_bytes());

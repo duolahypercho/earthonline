@@ -1,4 +1,4 @@
-//! A single CC0 slice backs four façade scans. Feedback indices are valid
+//! A fixed physical cache backs scanned city materials. Feedback indices are valid
 //! only for this renderer's immutable registration. Disk reads carry the
 //! full content identity and a view generation, never a destination slot.
 use crate::bounds::Feedback;
@@ -21,36 +21,72 @@ const PILOT: [&str; 4] = [
     "brick_wall_006",
     "yellow_bricks",
 ];
+// Compact prop/agent shaders sample nine common sets directly. They retain
+// ordinary 4K backing; the remaining base scans support city VT.
+const CITY: [&str; 27] = [
+    "WoodSiding009", "WoodSiding011", "brick_wall_006", "yellow_bricks",
+    "white_sandstone_blocks_02", "wood_textured_concrete",
+    "corrugated_iron_02", "box_profile_metal_sheet", "rectangular_facade_tiles",
+    "concrete_block_wall", "painted_metal_shutter", "tarred_gravel",
+    "clay_roof_tiles_02", "worn_asphalt", "road_damaged", "clean_asphalt",
+    "dirty_concrete", "concrete_floor_worn_001", "patterned_concrete_pavers",
+    "cobblestone_floor_08", "leafy_grass", "withered_grass", "forest_floor",
+    "coast_sand_04", "damp_beach_sand", "Grass004", "SolarPanel001",
+];
+
 pub const SETS: usize = PILOT.len();
+#[cfg(test)]
 const COUNT: usize = SETS * vt::PAGES;
-const TABLE_BYTES: u64 = COUNT as u64 * 4;
 const GRID: usize = vt::SIDE / vt::PITCH;
 const SLOTS: usize = GRID * GRID;
+#[cfg(test)]
 const LOCKED: usize = SETS * vt::PINNED;
 const IN_FLIGHT: usize = 24;
 const MAX_UPLOAD: u64 = 1 << 20;
-pub(crate) const FEEDBACK_BYTES: u64 = TABLE_BYTES + 8;
-pub(crate) const BYTES: u64 = (TABLE_BYTES + FEEDBACK_BYTES).next_multiple_of(16);
-pub(crate) const OVERHEAD: u64 =
-    BYTES + (FEEDBACK_BYTES + 16) * crate::bounds::FEEDBACK_SLOTS as u64 + 16;
+#[cfg(test)]
+pub(crate) const FEEDBACK_BYTES: u64 = (COUNT as u64 + 2) * 4;
+#[cfg(test)]
+pub(crate) const BYTES: u64 = (COUNT as u64 * 4 + FEEDBACK_BYTES).next_multiple_of(16);
 
-static UPLOAD_FITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+#[derive(Clone, Copy)]
+pub(crate) struct Layout {
+    pub sources: &'static [&'static str],
+    pub slices: usize,
+}
+impl Layout {
+    pub const fn sets(self) -> usize { self.sources.len() }
+    pub const fn count(self) -> usize { self.sets() * vt::PAGES }
+    pub const fn slots(self) -> usize { self.slices * SLOTS }
+    pub const fn locked(self) -> usize { self.sets() * vt::PINNED }
+    const fn table(self) -> u64 { self.count() as u64 * 4 }
+    pub const fn feedback(self) -> u64 { self.table() + 8 }
+    pub const fn bytes(self) -> u64 { (self.feedback() + self.table()).next_multiple_of(16) }
+    pub const fn overhead(self) -> u64 {
+        self.bytes() + (self.feedback() + 16) * crate::bounds::FEEDBACK_SLOTS as u64 + 16
+    }
+}
+const PILOT_LAYOUT: Layout = Layout { sources: &PILOT, slices: 1 };
+pub(crate) const CITY_LAYOUT: Layout = Layout { sources: &CITY, slices: 3 };
 
-/// One complete page and a coherent table must fit after the kit reserve.
-/// A smaller launch budget keeps ordinary row-band uploads.
+pub(crate) fn layout() -> Layout {
+    if crate::pbr_pipeline::vt_city() { CITY_LAYOUT } else { PILOT_LAYOUT }
+}
+
+pub fn city_source(id: &str) -> bool {
+    enabled() && crate::pbr_pipeline::vt_city() && CITY.contains(&id)
+}
+
+static UPLOAD_BUDGET: AtomicU64 = AtomicU64::new(u64::MAX);
+
 pub fn set_upload_budget(bytes: u64) {
-    UPLOAD_FITS.store(
-        bytes.saturating_sub(crate::kit::KIT_FRAME_RESERVE_BYTES)
-            >= TABLE_BYTES + vt::PAGE_BYTES as u64,
-        Ordering::Relaxed,
-    );
+    UPLOAD_BUDGET.store(bytes.saturating_sub(crate::kit::KIT_FRAME_RESERVE_BYTES), Ordering::Relaxed);
 }
 
 pub fn enabled() -> bool {
     crate::pbr_pipeline::virtual_texturing()
         && !crate::pbr_pipeline::texture_stream()
         && eo_assets::cc0::material_res() as usize == vt::SIDE
-        && UPLOAD_FITS.load(Ordering::Relaxed)
+        && UPLOAD_BUDGET.load(Ordering::Relaxed) >= layout().table() + vt::PAGE_BYTES as u64
         && SUPPORTED.load(Ordering::Relaxed)
 }
 static SUPPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
@@ -66,36 +102,46 @@ pub(crate) fn register(layer: usize, count: usize) -> usize {
         return layer;
     }
     let sets = &eo_assets::cc0::MATERIAL_SETS;
-    for (i, name) in PILOT.iter().enumerate() {
-        let original = sets.iter().position(|s| s.id == *name).unwrap();
-        let virtual_id = count - SETS + i;
-        if layer == original {
-            return virtual_id;
+    let active = layout();
+    if count < sets.len() || layer >= count { return layer; }
+    if active.sets() == SETS {
+        for (i, name) in PILOT.iter().enumerate() {
+            let original = sets.iter().position(|s| s.id == *name).unwrap();
+            let virtual_id = count - SETS + i;
+            if layer == original { return virtual_id; }
+            if layer == virtual_id { return original; }
         }
-        if layer == virtual_id {
-            return original;
+        return layer;
+    }
+    if let Some(id) = sets.get(layer).map(|s| s.id) {
+        if let Some(i) = active.sources.iter().position(|&name| name == id) {
+            return count - active.sets() + i;
         }
     }
-    layer
+    let earlier = sets[..layer.min(sets.len())].iter()
+        .filter(|s| active.sources.contains(&s.id)).count();
+    layer - earlier
 }
 
 pub fn index(layer: u32) -> Option<usize> {
-    if !enabled() {
-        return None;
-    }
+    if !enabled() { return None; }
+    let sets = layout().sets();
     (layer as usize)
-        .checked_sub(crate::cc0::material_layers() - SETS)
-        .filter(|&i| i < SETS)
+        .checked_sub(crate::cc0::material_layers() - sets)
+        .filter(|&i| i < sets)
 }
 
 pub(crate) fn shader() -> String {
     if !enabled() {
         return String::new();
     }
+    let active = layout();
+    let count = active.count();
+    let sets = active.sets();
     let mut source = format!(
         "
-const VT_COUNT: u32 = {COUNT}u;
-const VT_SET_COUNT: u32 = {SETS}u;
+const VT_COUNT: u32 = {count}u;
+const VT_SET_COUNT: u32 = {sets}u;
 const VT_PAGES: u32 = {}u;
 const VT_FINE: u32 = {}u;
 const VT_SIDE: f32 = {}.;
@@ -136,6 +182,7 @@ struct Metrics {
     max_us: u64,
     reads_us: u64,
     coarse: u64,
+    replacements: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -196,11 +243,15 @@ impl Worker {
 }
 
 struct Residency {
+    layout: Layout,
     generation: u64,
     epoch: u64,
     table: Vec<u32>, // slot+1, zero is a miss
     owners: Vec<Option<usize>>,
     last: Vec<u64>,
+    weights: Vec<u64>,
+    scan_samples: Vec<u64>,
+    scan_misses: Vec<u64>,
     pending: Vec<bool>,
     blocked_until: Vec<u64>,
     wanted: Vec<usize>,
@@ -208,15 +259,25 @@ struct Residency {
 }
 
 impl Residency {
+    #[cfg(test)]
     fn new(slots: usize) -> Self {
+        Self::for_layout(layout(), slots)
+    }
+
+    fn for_layout(layout: Layout, slots: usize) -> Self {
+        let count = layout.count();
         Self {
+            layout,
             generation: 0,
             epoch: 0,
-            table: vec![0; COUNT],
+            table: vec![0; count],
             owners: vec![None; slots],
-            last: vec![0; COUNT],
-            pending: vec![false; COUNT],
-            blocked_until: vec![0; COUNT],
+            last: vec![0; count],
+            weights: vec![0; count],
+            scan_samples: vec![0; layout.sets()],
+            scan_misses: vec![0; layout.sets()],
+            pending: vec![false; count],
+            blocked_until: vec![0; count],
             wanted: vec![],
             metrics: Metrics::default(),
         }
@@ -226,71 +287,121 @@ impl Residency {
         self.generation += 1;
         self.pending.fill(false);
         self.last.fill(0);
+        self.weights.fill(0);
         self.wanted.clear();
     }
 
     fn observe(&mut self, words: &[u32]) {
         self.epoch += 1;
-        let samples = words[..COUNT].iter().map(|&n| u64::from(n)).sum::<u64>();
-        let misses = u64::from(words[COUNT]);
+        let count = self.layout.count();
+        let misses = u64::from(words[count]);
+        let samples = words[..count].iter().map(|&n| u64::from(n)).sum::<u64>();
         self.metrics.hits += samples.saturating_sub(misses);
         self.metrics.misses += misses;
         self.metrics.samples += samples;
         self.wanted.clear();
-        for (id, &weight) in words[..COUNT].iter().enumerate() {
-            if weight == 0 || id % vt::PAGES >= vt::FINE {
-                continue;
-            }
+        self.weights.fill(0);
+        for (id, &weight) in words[..count].iter().enumerate() {
+            if weight == 0 { continue; }
+            let scan = id / vt::PAGES;
+            self.scan_samples[scan] += u64::from(weight);
+            if self.table[id] == 0 { self.scan_misses[scan] += u64::from(weight); }
+            if id % vt::PAGES >= vt::FINE { continue; }
             self.last[id] = self.epoch;
-            if self.table[id] == 0 && !self.pending[id] && self.blocked_until[id] <= self.epoch {
+            self.weights[id] += u64::from(weight);
+        }
+        // Missing fine pages contribute demand to coarser parents and credit
+        // the actual sampled ancestor so eviction preserves fallback.
+        if self.layout.sets() != SETS {
+            for (id, &weight) in words[..count].iter().enumerate() {
+                if weight == 0 || self.table[id] != 0 { continue; }
+                let mut page = id;
+                let mut inherited = u64::from(weight);
+                while let Some(parent) = parent_page(page) {
+                    self.last[parent] = self.epoch;
+                    self.weights[parent] += inherited;
+                    if self.table[parent] != 0 { break; }
+                    inherited = inherited.div_ceil(2);
+                    page = parent;
+                }
+            }
+        }
+        for id in 0..count {
+            if self.weights[id] > 0 && id % vt::PAGES < vt::FINE
+                && self.table[id] == 0 && !self.pending[id]
+                && self.blocked_until[id] <= self.epoch
+            {
                 self.wanted.push(id);
             }
         }
-        // Suppress redundant disk reads when every slot is still hot.
-        let available = self
-            .owners
-            .iter()
-            .filter(|slot| {
-                slot.is_none_or(|old| self.last[old] == 0 || self.last[old] + 2 < self.epoch)
-            })
-            .count();
-        if available == 0 {
-            self.metrics.pressure += self.wanted.len() as u64;
-            self.wanted.clear();
-        } else {
-            self.wanted.sort_unstable_by_key(|&id| (words[id], id));
-            let excess = self.wanted.len().saturating_sub(available);
-            self.wanted.drain(..excess);
+        let available = self.owners.iter().filter(|slot| {
+            slot.is_none_or(|old| self.last[old] == 0 || self.last[old] + 2 < self.epoch)
+        }).count();
+        let weakest = self.owners.iter().flatten()
+            .filter(|&&old| self.last[old] == self.epoch)
+            .map(|&old| self.weights[old]).min();
+        let mut replacements = 0;
+        if self.layout.sets() != SETS && let Some(weight) = weakest {
+            replacements = self.wanted.iter()
+                .filter(|&&id| self.weights[id] > weight.saturating_mul(2)).count()
+                .min(IN_FLIGHT).min(self.owners.len());
         }
+        let limit = available + replacements;
+        self.wanted.sort_unstable_by_key(|&id| (self.weights[id], id));
+        let excess = self.wanted.len().saturating_sub(limit);
+        self.metrics.pressure += excess as u64;
+        self.wanted.drain(..excess);
     }
 
-    // Never evict a page still being sampled to admit another miss. When
-    // the demand exceeds capacity, keep the working set stable until it moves.
     fn admit(&mut self, id: usize) -> Option<usize> {
         if self.last[id] == 0 || self.last[id] + 4 < self.epoch {
             self.metrics.stale += 1;
             return None;
         }
         let slot = self.owners.iter().position(Option::is_none).or_else(|| {
-            self.owners
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, owner)| self.last[owner.unwrap()])
-                .map(|(i, _)| i)
+            self.owners.iter().enumerate().min_by_key(|(_, owner)| {
+                let old = owner.unwrap();
+                let hot = self.last[old] > 0 && self.last[old] + 2 >= self.epoch;
+                (hot, self.weights[old], self.last[old])
+            }).map(|(i, _)| i)
         })?;
         if let Some(old) = self.owners[slot] {
-            if self.last[old] > 0 && self.last[old] + 2 >= self.epoch {
-                self.metrics.pressure += 1;
-                return None;
+            let hot = self.last[old] > 0 && self.last[old] + 2 >= self.epoch;
+            if hot {
+                let replaces = self.layout.sets() != SETS && self.last[id] == self.epoch
+                    && self.weights[id] > self.weights[old].saturating_mul(2).max(1);
+                if !replaces {
+                    self.metrics.pressure += 1;
+                    return None;
+                }
+                self.metrics.replacements += 1;
             }
             self.table[old] = 0;
             self.metrics.evictions += 1;
         }
         self.owners[slot] = Some(id);
-        self.table[id] = (LOCKED + slot + 1) as u32;
-        Some(LOCKED + slot)
+        let physical = self.layout.locked() + slot;
+        self.table[id] = (physical + 1) as u32;
+        Some(physical)
     }
 }
+
+// IDs use the asset pack's row-major mip order.
+fn parent_page(id: usize) -> Option<usize> {
+    let local = id % vt::PAGES;
+    if local >= vt::FINE { return None; }
+    for mip in 0..vt::TAIL {
+        let grid = (vt::SIDE >> mip) / vt::TILE;
+        let start = vt::page_id(mip, 0, 0).unwrap();
+        if local >= start && local < start + grid * grid {
+            let offset = local - start;
+            let parent = vt::page_id(mip + 1, (offset % grid) / 2, (offset / grid) / 2)?;
+            return Some(id / vt::PAGES * vt::PAGES + parent);
+        }
+    }
+    None
+}
+
 
 pub(crate) struct Gpu {
     pub buffer: wgpu::Buffer,
@@ -302,7 +413,9 @@ struct Stream {
     last_feedback: u64,
     feedback: Feedback<(u64, u64)>,
     cache: Residency,
-    keys: [Key; SETS],
+    keys: Vec<Key>,
+    pageable: Vec<bool>,
+    fallback: Vec<bool>,
     packs: Vec<Option<Pack>>,
     tail: Vec<(usize, Vec<u8>)>,
     reader: Option<Worker>,
@@ -312,15 +425,18 @@ struct Stream {
 
 impl Gpu {
     pub fn new(device: &wgpu::Device, slice: u32, buffer: wgpu::Buffer) -> Self {
+        let layout = layout();
         Self {
             buffer,
             stream: Mutex::new(Stream {
                 frame: 0,
                 last_feedback: 0,
-                feedback: Feedback::new(device, FEEDBACK_BYTES),
-                cache: Residency::new(SLOTS - LOCKED),
-                keys: [[0; 32]; SETS],
-                packs: (0..SETS).map(|_| None).collect(),
+                feedback: Feedback::new(device, layout.feedback()),
+                cache: Residency::for_layout(layout, layout.slots() - layout.locked()),
+                keys: vec![[0; 32]; layout.sets()],
+                pageable: vec![false; layout.sets()],
+                fallback: vec![false; layout.sets()],
+                packs: (0..layout.sets()).map(|_| None).collect(),
                 tail: vec![],
                 reader: None,
                 outstanding: 0,
@@ -333,6 +449,8 @@ impl Gpu {
         let mut s = self.stream.lock().unwrap();
         assert!(s.reader.is_none() && s.packs[index].is_none() && pack.tail.len() == vt::PINNED);
         s.keys[index] = pack.key;
+        s.pageable[index] = pack.pageable();
+        s.fallback[index] = pack.fallback;
         if !pack.pageable() {
             s.cache.blocked_until[index * vt::PAGES..(index + 1) * vt::PAGES].fill(u64::MAX);
         }
@@ -381,34 +499,44 @@ impl Gpu {
         let mut s = self.stream.lock().unwrap();
         let frame = s.frame;
         let generation = s.cache.generation;
+        let feedback_bytes = s.cache.layout.feedback();
         s.feedback.record(
             enc,
             frame,
-            &[(&self.buffer, FEEDBACK_BYTES, 0)],
+            &[(&self.buffer, feedback_bytes, 0)],
             (frame, generation),
         );
-        enc.clear_buffer(&self.buffer, 0, Some(FEEDBACK_BYTES));
+        enc.clear_buffer(&self.buffer, 0, Some(feedback_bytes));
     }
 
     /// Actual installed pack identities for paired active feedback trials.
-    pub(crate) fn probe_keys(&self) -> [String; SETS] {
-        self.stream.lock().unwrap().keys.map(|key| {
+    pub(crate) fn probe_keys(&self) -> Vec<String> {
+        self.stream.lock().unwrap().keys.iter().map(|key| {
             key.iter().map(|b| format!("{b:02x}")).collect()
-        })
+        }).collect()
     }
 
     pub fn report(&self) -> serde_json::Value {
         let s = self.stream.lock().unwrap();
         let m = &s.cache.metrics;
         let slots = s.cache.owners.iter().flatten().count();
+        let layout = s.cache.layout;
+        let scans: Vec<_> = layout.sources.iter().enumerate().map(|(i, name)| {
+            let pages = &s.cache.table[i * vt::PAGES..(i + 1) * vt::PAGES];
+            serde_json::json!({"source":name, "pageable":s.pageable[i], "fallback":s.fallback[i],
+                "samples":s.cache.scan_samples[i], "estimated_misses":s.cache.scan_misses[i],
+                "resident_fine":pages[..vt::FINE].iter().filter(|&&n| n != 0).count(),
+                "pinned":pages[vt::FINE..].iter().filter(|&&n| n != 0).count()})
+        }).collect();
         serde_json::json!({
-            "sources":PILOT, "generation":s.cache.generation, "frames":m.frames, "views_read":s.cache.epoch,
+            "sources":layout.sources, "scans":scans,
+            "fallback_sources":layout.sources.iter().enumerate().filter_map(|(i, name)| s.fallback[i].then_some(*name)).collect::<Vec<_>>(), "atlas_slices":layout.slices, "generation":s.cache.generation, "frames":m.frames, "views_read":s.cache.epoch,
             "samples":m.samples, "hits":m.hits, "misses":m.misses,"pressure":m.pressure,
-            "physical_bytes":3*crate::cc0::array_bytes(vt::SIDE as u32,1),"table_and_feedback_bytes":OVERHEAD,
-            "pinned_pages":m.coarse,"resident_fine":slots,"fine_capacity":SLOTS-LOCKED,
+            "physical_bytes":3*crate::cc0::array_bytes(vt::SIDE as u32,layout.slices),"table_and_feedback_bytes":layout.overhead(),
+            "pinned_pages":m.coarse,"resident_fine":slots,"fine_capacity":layout.slots()-layout.locked(),
             "resident_payload_bytes":(slots as u64+m.coarse)*vt::PAGE_BYTES as u64,
             "read_queue_cap":IN_FLIGHT,"read_us":m.reads_us,"pending":s.outstanding,
-            "evictions":m.evictions, "stale":m.stale,"failed":m.failed,
+            "evictions":m.evictions,"weighted_replacements":m.replacements, "stale":m.stale,"failed":m.failed,
             "upload_bytes":m.bytes,"uploaded_pages":m.uploads,"max_upload_bytes":m.peak,
             "pump_us":m.pump_us,"max_pump_us":m.max_us
         })
@@ -424,8 +552,8 @@ fn upload(queue: &wgpu::Queue, mat: &[wgpu::Texture; 3], layer: u32, slot: usize
                 mip_level: 0,
                 origin: wgpu::Origin3d {
                     x: (slot % GRID) as u32 * p,
-                    y: (slot / GRID) as u32 * p,
-                    z: layer,
+                    y: ((slot % SLOTS) / GRID) as u32 * p,
+                    z: layer + (slot / SLOTS) as u32,
                 },
                 aspect: wgpu::TextureAspect::All,
             },
@@ -464,7 +592,9 @@ impl Stream {
             },
         );
         let mut count = 0u32;
-        let limit = budget.saturating_sub(TABLE_BYTES) / vt::PAGE_BYTES as u64;
+        let layout = cache.layout;
+        let table_bytes = layout.table();
+        let limit = budget.saturating_sub(table_bytes) / vt::PAGE_BYTES as u64;
         for _ in 0..limit {
             if count > 0 && t.elapsed().as_micros() >= 350 {
                 break;
@@ -507,8 +637,8 @@ impl Stream {
         if count > 0 {
             // Queue writes are ordered after previous submissions. Publish
             // all removals and replacements together, after all three maps.
-            q.write_buffer(table, FEEDBACK_BYTES, bytemuck::cast_slice(&cache.table));
-            bytes = TABLE_BYTES + count as u64 * vt::PAGE_BYTES as u64;
+            q.write_buffer(table, layout.feedback(), bytemuck::cast_slice(&cache.table));
+            bytes = table_bytes + count as u64 * vt::PAGE_BYTES as u64;
         }
         if let Some(worker) = &self.reader {
             while self.outstanding < IN_FLIGHT {

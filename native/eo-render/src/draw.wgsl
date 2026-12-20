@@ -1230,7 +1230,7 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
     // Preserve rectangular brick and board joints under hex tiling.
     if (cls >= SC_SURVEY_SCAN && cls < SC_SURVEY_SCAN + CC0_MAT_LAYERS) {
         if (cc0_on(CC0_RUN_STREET)) {
-            let layer_id = i32(cls - SC_SURVEY_SCAN);
+            let layer_id = cc0_registered_layer(i32(cls - SC_SURVEY_SCAN));
             let inv = cc0_linv(layer_id);
             let t = cc0_chart(in.world.xz * inv, dpx_raw.xz * inv, dpy_raw.xz * inv, layer_id,
                               cc0_scan_view(in.world, dpx_raw, dpy_raw, layer_id));

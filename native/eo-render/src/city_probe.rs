@@ -615,7 +615,7 @@ impl Snapshot {
         }
         // The optional pixel and feedback copy shares the snapshot budget.
         let reserved = if coverage_enabled() {
-            coverage::EXTRA_BYTES
+            coverage::extra_bytes()
         } else {
             0
         };

@@ -15,6 +15,7 @@ fn vt_layer(layer: i32) -> bool {
 struct VtAddress {
     uv: vec2f,
     scale: f32,
+    slice: i32,
 }
 
 // Resolve the requested mip, then walk towards a pinned ancestor. Recompute
@@ -39,9 +40,11 @@ fn vt_lookup(layer: i32, uv: vec2f, level: u32) -> VtAddress {
         }
         if (entry != 0u || mip == VT_LAST) {
             let slot = max(entry, 1u) - 1u;
-            let corner = vec2u(slot % VT_GRID, slot / VT_GRID) * VT_PITCH + VT_GUTTER;
+            let local_slot = slot % (VT_GRID * VT_GRID);
+            let slice = VT_BASE + i32(slot / (VT_GRID * VT_GRID));
+            let corner = vec2u(local_slot % VT_GRID, local_slot / VT_GRID) * VT_PITCH + VT_GUTTER;
             let local = pos - vec2f(cell * VT_TILE);
-            address = VtAddress((vec2f(corner) + local) / VT_SIDE, f32(side) / VT_SIDE);
+            address = VtAddress((vec2f(corner) + local) / VT_SIDE, f32(side) / VT_SIDE, slice);
             break;
         }
         mip++;
@@ -81,7 +84,7 @@ fn vt_level(tex: texture_2d_array<f32>, address: VtAddress, filter_info: VtFilte
     for (var i = 0u; i < filter_info.taps; i++) {
         let offset = (f32(i) + .5) * inv - .5;
         let uv = address.uv + filter_info.span * (address.scale * offset);
-        sum += textureSampleLevel(tex, cc0_samp, uv, VT_BASE, 0.);
+        sum += textureSampleLevel(tex, cc0_samp, uv, address.slice, 0.);
     }
     return sum * inv;
 }

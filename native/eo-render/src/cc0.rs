@@ -497,7 +497,7 @@ pub fn gpu_material_slices() -> usize {
     if crate::pbr_pipeline::texture_stream() {
         (stream_tail_slices() + stream_pool_slots()).min(material_layers())
     } else if vt::enabled() {
-        material_layers() - vt::SETS + 1
+        material_layers() - vt::layout().sets() + vt::layout().slices
     } else {
         material_layers()
     }
@@ -1594,6 +1594,14 @@ pub fn wgsl_constants(scoring_m: f32) -> String {
         let i = vt::register(i, count);
         s.push_str(&format!("const CC0_L_{}: i32 = {i};\n", d.id.to_uppercase()));
     }
+    s.push_str("fn cc0_registered_layer(source: i32) -> i32 { switch source {\n");
+    for i in 0..ac::MATERIAL_SETS.len() {
+        let layer = vt::register(i, count);
+        if layer != i {
+            s.push_str(&format!("case {i}: {{ return {layer}; }}\n"));
+        }
+    }
+    s.push_str("default: { return source; } } }\n");
     for (i, d) in ac::DECAL_SETS.iter().enumerate() {
         s.push_str(&format!("const CC0_D_{}: i32 = {i};\n", d.id.to_uppercase()));
     }
@@ -1917,7 +1925,7 @@ impl Cc0Gpu {
         Self {
             placeholder: placeholder(d, "cc0-placeholder"),
             dummy: storage(d, "cc0-dummy", 16),
-            vt_dummy: vt::enabled().then(|| storage(d, "cc0-vt-dummy", vt::BYTES + 16)),
+            vt_dummy: vt::enabled().then(|| storage(d, "cc0-vt-dummy", vt::layout().bytes() + 16)),
             res: OnceLock::new(),
             sampler,
             options: AtomicU32::new(0),
@@ -2048,10 +2056,10 @@ impl Cc0Gpu {
         // the street life's own cells after the grid, with its level on (none by default)
         let life = crate::street_life::level() > 0;
         let grid_vec4 = GRID_VEC4 + if life { LIFE_GRID_VEC4 } else { 0 };
-        let prefix = if vt::enabled() { vt::BYTES } else { 0 };
+        let prefix = if vt::enabled() { vt::layout().bytes() } else { 0 };
         let buffer = storage(d, "cc0-mats", mats + prefix);
         let r = Res {
-            vt: vt::enabled().then(|| vt::Gpu::new(d, mat_slices as u32 - 1, buffer.clone())),
+            vt: vt::enabled().then(|| vt::Gpu::new(d, (mat_slices - vt::layout().slices) as u32, buffer.clone())),
             mat,
             decal,
             mats: buffer,
@@ -2060,7 +2068,7 @@ impl Cc0Gpu {
             decals: storage(d, "cc0-decals", DECAL_VEC4 * 16),
         };
         let bytes = 3 * (array_bytes(mat_res, mat_slices) + array_bytes(ac::DECAL_RES, dec_layers)) + mats + layers + grid_vec4 * 16 + DECAL_VEC4 * 16;
-        let bytes = bytes + if vt::enabled() { vt::OVERHEAD + vt::BYTES + 16 } else { 0 };
+        let bytes = bytes + if vt::enabled() { vt::layout().overhead() + vt::layout().bytes() + 16 } else { 0 };
         if self.res.set(r).is_err() {
             return 0;
         }
@@ -2147,7 +2155,7 @@ impl Cc0Gpu {
     /// Write both tables and switch the sets on (the caller rebinds group 0: `Renderer::cc0_finish`).
     pub fn finish(&self, q: &wgpu::Queue, mats: &[[f32; 4]], layers: &[[f32; 4]]) {
         let Some(r) = self.res.get() else { return };
-        let offset = if r.vt.is_some() { vt::BYTES } else { 0 };
+        let offset = if r.vt.is_some() { vt::layout().bytes() } else { 0 };
         if offset + (mats.len() * 16) as u64 <= r.mats.size() {
             q.write_buffer(&r.mats, offset, bytemuck::cast_slice(mats));
         }

@@ -1,7 +1,7 @@
 use super::Mode;
 use crate::{
     Renderer,
-    virtual_texture::{BYTES, FEEDBACK_BYTES},
+    virtual_texture as vt,
 };
 use serde_json::{Value, json};
 use std::sync::{
@@ -54,10 +54,10 @@ impl Samples {
         }
         // The active experiment captures the complete page table as well
         // as the counter prefix. Also verify the rollback before production.
-        let stride = if active { BYTES } else { FEEDBACK_BYTES };
+        let stride = if active { vt::layout().bytes() } else { vt::layout().feedback() };
         let total = stride.checked_mul(if active { 4 } else { 3 })?;
-        if FEEDBACK_BYTES < 8
-            || FEEDBACK_BYTES % 4 != 0
+        if vt::layout().feedback() < 8
+            || vt::layout().feedback() % 4 != 0
             || source.size() < stride
             || !source.usage().contains(wgpu::BufferUsages::COPY_SRC)
             || (restore && !source.usage().contains(wgpu::BufferUsages::COPY_DST))
@@ -77,11 +77,11 @@ impl Samples {
         let backup = restore.then(|| {
             let b = r.look.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("city-probe-vt-rollback"),
-                size: FEEDBACK_BYTES,
+                size: vt::layout().feedback(),
                 usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
-            enc.copy_buffer_to_buffer(source, 0, &b, 0, FEEDBACK_BYTES);
+            enc.copy_buffer_to_buffer(source, 0, &b, 0, vt::layout().feedback());
             b
         });
         Some(Self {
@@ -105,7 +105,7 @@ impl Samples {
         }
         enc.copy_buffer_to_buffer(&self.source, 0, &self.staging, self.stride, self.stride);
         if let Some(backup) = &self.backup {
-            enc.copy_buffer_to_buffer(backup, 0, &self.source, 0, FEEDBACK_BYTES);
+            enc.copy_buffer_to_buffer(backup, 0, &self.source, 0, vt::layout().feedback());
             if self.active {
                 enc.copy_buffer_to_buffer(
                     &self.source,
@@ -191,7 +191,7 @@ impl Samples {
                         && attribution["selection_matches"] == true;
                     return json!({"state":if valid {"writer_contrast"} else {"invalid_contrast"},
                         "eligibility":self.eligibility, "pristine":pristine, "restored":restored,
-                        "prefix_bytes":FEEDBACK_BYTES, "stride":self.stride,
+                        "prefix_bytes":vt::layout().feedback(), "stride":self.stride,
                         "attribution":attribution, "production":production});
                 }
                 let valid = restored
@@ -200,7 +200,7 @@ impl Samples {
                     && production["equal"] == true;
                 return json!({"state":if valid{"isolated"}else{"attribution_mismatch"},
                     "eligibility":self.eligibility,"restored":restored,"pristine":pristine,
-                    "prefix_bytes":FEEDBACK_BYTES,"stride":self.stride,"production_only":production,"attribution":attribution});
+                    "prefix_bytes":vt::layout().feedback(),"stride":self.stride,"production_only":production,"attribution":attribution});
             }
             let Some(demand) = super::demand::report(&view[..n], &view[n..2 * n], &view[3 * n..])
             else {
@@ -208,10 +208,10 @@ impl Samples {
             };
             let equal = view[n..2 * n] == view[3 * n..] && demand["equal"].as_bool() == Some(true);
             return json!({"eligibility":self.eligibility,"restored":restored,"equal":equal,
-                "prefix_bytes":FEEDBACK_BYTES,"stride":self.stride,"demand":demand,
+                "prefix_bytes":vt::layout().feedback(),"stride":self.stride,"demand":demand,
                 "state": if restored && equal {"paired"} else {"feedback_mismatch"}});
         }
-        let n = FEEDBACK_BYTES as usize;
+        let n = vt::layout().feedback() as usize;
         if view.len() != 3 * n {
             return fail("length_failed");
         }

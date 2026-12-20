@@ -123,7 +123,26 @@ pub fn availability(ctx: &GpuContext) -> Result<(), String> {
         return Err("the adapter has no BC texture compression".into());
     }
     let root = ac::root().ok_or_else(|| eo_data::external::CC0.looked_in())?;
-    ac::available(&root).map_err(|e| format!("{} ({e:#})", root.display()))
+    if eo_render::virtual_texture::enabled() && eo_render::pbr_pipeline::vt_city() {
+        if !root.is_dir() {
+            return Err(format!("{} is not there", root.display()));
+        }
+        for def in ac::MATERIAL_SETS.iter().chain(ac::DECAL_SETS.iter()) {
+            if eo_render::virtual_texture::city_source(def.id) { continue; }
+            let asset = ac::Cc0Manifest::get().asset(def.id)
+                .ok_or_else(|| format!("{} is not in the manifest", def.id))?;
+            for f in asset.files.iter().filter(|f| f.role != "archive") {
+                let path = root.join(&f.path);
+                let len = std::fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?.len();
+                if len != f.bytes {
+                    return Err(format!("{} is {len} B, the manifest records {}", path.display(), f.bytes));
+                }
+            }
+        }
+        Ok(())
+    } else {
+        ac::available(&root).map_err(|e| format!("{} ({e:#})", root.display()))
+    }
 }
 
 /// Said once per process.
@@ -451,7 +470,16 @@ impl Cc0Runtime {
                         match item {
                             CookItem::Cc0(kind, layer, def) => {
                                 let r = if *kind == ac::SetKind::Material && eo_render::virtual_texture::index(*layer).is_some() {
-                                    eo_assets::virtual_texture::load_scan(&root, def, cache.as_deref(), rebuild).map(Payload::Virtual)
+                                    if eo_render::pbr_pipeline::vt_city() {
+                                        let pack = eo_assets::virtual_texture::load_city_scan(&root, def, cache.as_deref(), rebuild)
+                                            .unwrap_or_else(|err| {
+                                                eprintln!("vt: {} unavailable, using neutral pinned fallback: {err:#}", def.id);
+                                                eo_assets::virtual_texture::unavailable_scan(def)
+                                            });
+                                        Ok(Payload::Virtual(pack))
+                                    } else {
+                                        eo_assets::virtual_texture::load_scan(&root, def, cache.as_deref(), rebuild).map(Payload::Virtual)
+                                    }
                                 } else {
                                     ac::load_cached(&root, def, cache.as_deref()).map(Payload::Full)
                                 }.map_err(|e| format!("{}: {e:#}", def.id));
@@ -461,6 +489,12 @@ impl Cc0Runtime {
                             }
                             CookItem::Detail(layer, slot) => {
                                 let r = ac::cook_detail_cached(&root, *slot, cache.as_deref())
+                                    .or_else(|err| {
+                                        if eo_render::virtual_texture::city_source(ac::DETAIL_SOURCES[*slot]) {
+                                            eprintln!("vt: detail-{} unavailable, using neutral detail fallback: {err:#}", slot);
+                                            Ok(eo_assets::virtual_texture::unavailable_detail(*slot))
+                                        } else { Err(err) }
+                                    })
                                     .map_err(|e| format!("detail-{slot}: {e:#}"));
                                 if tx.send((ac::SetKind::Decal, *layer, r.map(Payload::Full))).is_err() { break; }
                             }

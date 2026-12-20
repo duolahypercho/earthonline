@@ -2,7 +2,7 @@
 //! side of that same draw. No extra cull, draw, clear, queue submit or wait.
 //! A static raster winner need not own the final surface: ordinary geometry
 //! can be nearer, exact depth ties can occur, and the late pass is separate.
-use crate::{Renderer, cluster_draw::VisibilityView, virtual_texture::BYTES};
+use crate::{Renderer, cluster_draw::VisibilityView, virtual_texture as vt};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -16,7 +16,11 @@ use std::{
 const EXTENT: (u32, u32) = (1920, 1080);
 const PIXEL_BYTES: u64 = EXTENT.0 as u64 * EXTENT.1 as u64 * 8;
 const MAX_OWNER_BYTES: u64 = 4 * 1024 * 1024;
-pub(super) const EXTRA_BYTES: u64 = PIXEL_BYTES + 2 * BYTES + MAX_OWNER_BYTES;
+#[cfg(test)]
+pub(super) const EXTRA_BYTES: u64 = PIXEL_BYTES + 2 * vt::BYTES + MAX_OWNER_BYTES;
+pub(super) fn extra_bytes() -> u64 {
+    PIXEL_BYTES + 2 * vt::layout().bytes() + MAX_OWNER_BYTES
+}
 const MAX_KEYS: usize = 4096;
 
 impl Renderer {
@@ -73,7 +77,7 @@ impl Capture {
         let source = r.cc0.active_vt().filter(|a| a.ready()).and_then(|a| {
             let (src, _) = r.cc0.table_buffers()?;
             if &a.buffer != src
-                || src.size() < BYTES
+                || src.size() < vt::layout().bytes()
                 || !src.usage().contains(wgpu::BufferUsages::COPY_SRC)
             {
                 return None;
@@ -83,7 +87,7 @@ impl Capture {
         });
         let size = owner_bytes
             + if view.is_some() { PIXEL_BYTES } else { 0 }
-            + if source.is_some() { 2 * BYTES } else { 0 };
+            + if source.is_some() { 2 * vt::layout().bytes() } else { 0 };
         if size == 0 || size > r.look.device.limits().max_buffer_size {
             return None;
         }
@@ -100,7 +104,7 @@ impl Capture {
             enc.copy_buffer_to_buffer(b, 0, &buffer, PIXEL_BYTES, owner_bytes);
         }
         if let Some(src) = &source {
-            enc.copy_buffer_to_buffer(src, 0, &buffer, size - 2 * BYTES, BYTES);
+            enc.copy_buffer_to_buffer(src, 0, &buffer, size - 2 * vt::layout().bytes(), vt::layout().bytes());
         }
         Some(Self {
             view,
@@ -115,7 +119,7 @@ impl Capture {
 
     pub(super) fn end(&self, enc: &mut wgpu::CommandEncoder) {
         if let Some(src) = &self.source {
-            enc.copy_buffer_to_buffer(src, 0, &self.buffer, self.buffer.size() - BYTES, BYTES);
+            enc.copy_buffer_to_buffer(src, 0, &self.buffer, self.buffer.size() - vt::layout().bytes(), vt::layout().bytes());
         }
         let state = self.state.clone();
         enc.map_buffer_on_submit(&self.buffer, wgpu::MapMode::Read, .., move |result| {
@@ -134,8 +138,8 @@ impl Capture {
         };
         let requests = self.source.as_ref().and_then(|_| {
             let len = raw.len();
-            let before = &raw[len - 2 * BYTES as usize..len - BYTES as usize];
-            let after = &raw[len - BYTES as usize..];
+            let before = &raw[len - 2 * vt::layout().bytes() as usize..len - vt::layout().bytes() as usize];
+            let after = &raw[len - vt::layout().bytes() as usize..];
             demand(before, after)
         });
         let mut keys = std::collections::BTreeSet::new();
@@ -356,6 +360,7 @@ mod tests {
         let winners = [256, 513].into_iter().collect();
         let g = json!({"coverage":{"columns":["object_id","index_count"],"overflow":false},
             "counter_above_bound":0,"lanes":[{"nonempty_after_counter":0,"coverage_rows":[[0,3],[2,9]]}]});
+    use crate::virtual_texture::BYTES;
         let mut data = vec![0u32; 5 + 2 * 128];
         data[..5].copy_from_slice(&[3, 1920, 5, 0, 0]);
         data[5] = 513;

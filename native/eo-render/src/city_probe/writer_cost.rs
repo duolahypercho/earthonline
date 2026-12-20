@@ -3,7 +3,7 @@
 //! street-near pipeline, every reader, the same tables, and all seven lists.
 //! A contrast is a cost diagnostic, never an eligible rendering variant.
 use super::split::PARTIAL;
-use crate::virtual_texture::{BYTES, FEEDBACK_BYTES};
+use crate::virtual_texture as vt;
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Debug)]
@@ -74,11 +74,11 @@ pub(super) fn compare(
     real: &[u8],
     mut report: Value,
 ) -> Value {
-    let stride = BYTES as usize;
+    let stride = vt::layout().bytes() as usize;
     let word = |buf: &[u8], off: usize| u32::from_le_bytes(buf[off..off + 4].try_into().unwrap());
     let mut bad_reference = 0;
     let mut bad_contrast = 0;
-    for i in (0..FEEDBACK_BYTES as usize).step_by(4) {
+    for i in (0..vt::layout().feedback() as usize).step_by(4) {
         let mut sum = u64::from(word(before, i));
         for lane in 0..7 {
             let value = |arm: usize| word(mapped, (7 * arm + lane) * stride + i);

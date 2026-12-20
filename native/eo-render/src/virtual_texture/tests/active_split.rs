@@ -134,7 +134,7 @@ fn four_real_packs_compare_feedback_and_outputs() {
         let a = fixture_packs::atlas(device, queue, &mut packs, fine);
         let mut bytes = vec![0; runtime::BYTES as usize];
         let at = runtime::FEEDBACK_BYTES as usize;
-        bytes[at..at + runtime::TABLE_BYTES as usize]
+        bytes[at..at + runtime::PILOT_LAYOUT.table() as usize]
             .copy_from_slice(bytemuck::cast_slice(&a.table));
         // Nontrivial slot order, independent of the index of a draw command.
         for id in [2, 0, 3, 1] {

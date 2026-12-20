@@ -168,6 +168,7 @@ pub struct Pack {
     pub means: [f32; 8],
     pub tail: Vec<Vec<u8>>,
     pub cached: bool,
+    pub fallback: bool,
     pub ms: f64,
     data: Option<(PathBuf, Vec<u8>)>,
 }
@@ -205,6 +206,7 @@ impl Pack {
             means,
             tail: vec![],
             cached: true,
+            fallback: false,
             ms: 0.,
             data: Some((path.to_owned(), index)),
         };
@@ -237,6 +239,16 @@ impl Pack {
 /// The ordinary CC0 availability gate still applies. A read-only or full
 /// cache keeps the complete coarse chain without holding a full set in RAM.
 pub fn load_scan(root: &Path, def: &SetDef, cache: Option<&Path>, rebuild: bool) -> Result<Pack> {
+    load_scan_inner(root, def, cache, rebuild, false)
+}
+
+/// City mode can recover a content-keyed verified cache even when its
+/// optional source files are absent. A cold missing source still fails.
+pub fn load_city_scan(root: &Path, def: &SetDef, cache: Option<&Path>, rebuild: bool) -> Result<Pack> {
+    load_scan_inner(root, def, cache, rebuild, true)
+}
+
+fn load_scan_inner(root: &Path, def: &SetDef, cache: Option<&Path>, rebuild: bool, allow_cached_only: bool) -> Result<Pack> {
     let start = Instant::now();
     ensure!(
         cc0::material_res() as usize == SIDE && def.kind == SetKind::Material,
@@ -245,7 +257,7 @@ pub fn load_scan(root: &Path, def: &SetDef, cache: Option<&Path>, rebuild: bool)
     let asset = cc0::Cc0Manifest::get()
         .asset(def.id)
         .context("missing scan")?;
-    for f in asset.files.iter().filter(|f| f.role != "archive") {
+    for f in asset.files.iter().filter(|f| f.role != "archive" && !allow_cached_only) {
         ensure!(
             fs::metadata(root.join(&f.path))?.len() == f.bytes,
             "incomplete source {}",
@@ -290,6 +302,7 @@ pub fn load_scan(root: &Path, def: &SetDef, cache: Option<&Path>, rebuild: bool)
             ],
             tail: (TAIL..LEVELS).map(|m| tile(&set, m, 0, 0)).collect(),
             cached: false,
+            fallback: false,
             ms: 0.,
             data: None,
         }
@@ -297,6 +310,75 @@ pub fn load_scan(root: &Path, def: &SetDef, cache: Option<&Path>, rebuild: bool)
     pack.cached = false;
     pack.ms = start.elapsed().as_secs_f64() * 1e3;
     Ok(pack)
+}
+
+// Uniform neutral BC maps for a genuinely missing optional scan. These
+// blocks are never persisted under the scan's key or advertised as its data.
+fn uniform_blocks(rough: u8) -> [Vec<u8>; 3] {
+    let color = [188u8, 188, 188, 255].repeat(16);
+    let normal = [128u8, 128].repeat(16);
+    let rhm = [rough, 255u8, 128, 0].repeat(16);
+    let rgba = |bytes: &[u8], alpha| {
+        let settings = if alpha { intel_tex_2::bc7::alpha_fast_settings() }
+            else { intel_tex_2::bc7::opaque_fast_settings() };
+        intel_tex_2::bc7::compress_blocks(&settings, &intel_tex_2::RgbaSurface {
+            data: bytes, width: 4, height: 4, stride: 16,
+        })
+    };
+    [
+        rgba(&color, false),
+        intel_tex_2::bc5::compress_blocks(&intel_tex_2::RgSurface {
+            data: &normal, width: 4, height: 4, stride: 8,
+        }),
+        rgba(&rhm, true),
+    ]
+}
+
+pub fn unavailable_scan(def: &SetDef) -> Pack {
+    let rough = (def.rough_default * 255.).round() as u8;
+    let blocks = uniform_blocks(rough);
+    let page: Vec<u8> = blocks.iter().flat_map(|block| block.repeat(PITCH.pow(2) / 16)).collect();
+    let asset = cc0::Cc0Manifest::get().asset(def.id);
+    let mut size = [1., 1.];
+    if let Some(asset) = asset && asset.size_m.len() >= 2 {
+        size = [asset.size_m[0] as f32, asset.size_m[1] as f32];
+    }
+    if let cc0::Scale::Metres(metres) = def.scale { size = metres; }
+    Pack {
+        key: content_key(format!("unavailable-v1 {} {}", def.id, rough).as_bytes(), &[]),
+        means: [0.5, 0.5, 0.5, def.rough_default, 1., 0.5, size[0].max(0.01), size[1].max(0.01)],
+        tail: vec![page; PINNED],
+        cached: false,
+        fallback: true,
+        ms: 0.,
+        data: None,
+    }
+}
+
+/// Missing high-pass inputs have zero detail. Keep other substrate maps
+/// active by writing a neutral BC tile into only this detail slot.
+pub fn unavailable_detail(slot: usize) -> CookedSet {
+    let blocks = uniform_blocks(128);
+    let res = cc0::DECAL_RES;
+    let maps = blocks.map(|block| {
+        (0..cc0::mip_count(res)).map(|m| {
+            let side = (res >> m) as usize;
+            block.repeat(side.pow(2) / 16)
+        }).collect()
+    });
+    CookedSet {
+        id: format!("unavailable-detail-{slot}"),
+        kind: SetKind::Decal,
+        res,
+        maps,
+        mean_rgb: [0.5; 3],
+        mean_rough: 0.5,
+        mean_ao: 1.,
+        mean_height: 0.5,
+        size_m: [0.4; 2],
+        from_cache: false,
+        ms: 0.,
+    }
 }
 
 #[cfg(test)]

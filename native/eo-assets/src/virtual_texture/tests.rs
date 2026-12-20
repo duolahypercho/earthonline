@@ -132,3 +132,23 @@ fn installed_scans_match_the_existing_bc_mip_chains() -> Result<()> {
     }
     Ok(())
 }
+
+
+#[test]
+fn city_virtual_missing_source_has_own_identity_and_neutral_chain() {
+    let def = cc0::MATERIAL_SETS.iter().find(|s| s.id == "worn_asphalt").unwrap();
+    let fallback = unavailable_scan(def);
+    assert!(fallback.fallback);
+    assert!(!fallback.pageable());
+    assert_ne!(fallback.key, scan_key(def).unwrap());
+    assert_eq!(fallback.tail.len(), PINNED);
+    assert!(fallback.tail.iter().all(|bytes| bytes.len() == PAGE_BYTES));
+    let detail = unavailable_detail(1);
+    assert_eq!(detail.kind, SetKind::Decal);
+    for map in detail.maps {
+        assert_eq!(map.len(), cc0::mip_count(cc0::DECAL_RES) as usize);
+        for (mip, bytes) in map.iter().enumerate() {
+            assert_eq!(bytes.len(), ((cc0::DECAL_RES >> mip) as usize).pow(2));
+        }
+    }
+}

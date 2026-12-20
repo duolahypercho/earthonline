@@ -115,8 +115,8 @@ fn validate(src: String) {
     let naga::TypeInner::Struct { members, .. } = &module.types[global.ty].inner else {
         panic!("missing material table")
     };
-    assert_eq!(members[1].offset as u64, FEEDBACK_BYTES);
-    assert_eq!(members[2].offset as u64, BYTES);
+    assert_eq!(members[1].offset as u64, layout().feedback());
+    assert_eq!(members[2].offset as u64, layout().bytes());
     for (i, entry) in module.entry_points.iter().enumerate() {
         if entry.stage != naga::ShaderStage::Fragment {
             assert!(info.get_entry_point(i)[handle].is_empty());
@@ -201,4 +201,93 @@ fn non_city_receivers_keep_their_existing_resource_layout() {
             assert!(!props.contains("vt_materials"));
         });
     });
+}
+
+
+#[test]
+fn city_virtual_registration_and_physical_capacity() {
+    let mask = p::BIT_VIRTUAL_TEXTURES | p::BIT_VT_CITY;
+    p::with_mask(mask, || {
+        assert!(enabled());
+        let l = layout();
+        assert_eq!(l.sources.len(), 27);
+        assert_eq!(l.slices, 3);
+        assert_eq!(l.locked(), 162);
+        assert_eq!(l.slots() - l.locked(), 1713);
+        for count in [36, 37, 48, 180] {
+            let mut order = (0..count).map(|i| register(i, count)).collect::<Vec<_>>();
+            order.sort_unstable();
+            assert_eq!(order, (0..count).collect::<Vec<_>>());
+        }
+        let n = cc0::material_layers();
+        assert_eq!(cc0::gpu_material_slices(), n - l.sets() + l.slices);
+        for (kind, layer, def) in cc0::all_sets() {
+            if kind != eo_assets::cc0::SetKind::Material { continue; }
+            if let Some(index) = index(layer) {
+                assert_eq!(l.sources[index], def.id);
+            } else {
+                assert!((layer as usize) < n - l.sets());
+            }
+            if let Some(found) = cc0::layer_of(def.id) {
+                assert_eq!(found, layer);
+            }
+        }
+        for name in ["worn_asphalt", "dirty_concrete", "forest_floor",
+                     "leafy_grass", "concrete_block_wall", "brick_wall_006"] {
+            assert!(index(cc0::layer_of(name).unwrap()).is_some(), "{name}");
+        }
+        for name in ["white_stucco", "Planks010", "red_bricks_04", "concrete_wall_008",
+                     "granite_wall", "blue_metal_plate", "herringbone_pavement",
+                     "park_dirt", "gravel_floor_03"] {
+            assert!(index(cc0::layer_of(name).unwrap()).is_none(), "{name}");
+        }
+        look::with_shader_features(look::ShaderFeatures::NONE, || {
+            validate(look::city_shader_source());
+        });
+    });
+}
+
+#[test]
+fn city_virtual_weighted_eviction_and_shared_ancestor() {
+    let l = CITY_LAYOUT;
+    let mut c = Residency::for_layout(l, 2);
+    let a = vt::page_id(0, 16, 16).unwrap();
+    let b = vt::PAGES + vt::page_id(0, 4, 4).unwrap();
+    let d = 20 * vt::PAGES + vt::page_id(1, 5, 5).unwrap();
+    let mut words = vec![0; l.count() + 2];
+    words[a] = 100;
+    words[b] = 80;
+    c.observe(&words);
+    let slot = c.admit(a).unwrap();
+    c.admit(b).unwrap();
+
+    words[d] = 80;
+    c.observe(&words);
+    assert_eq!(c.admit(d), None);
+    words[d] = 1000;
+    c.observe(&words);
+    assert!(c.wanted.contains(&d));
+    assert!(c.admit(d).is_some());
+    assert_eq!(c.table[b], 0);
+    assert_eq!(c.table[a], slot as u32 + 1);
+    assert_eq!(c.metrics.replacements, 1);
+
+    let mut c = Residency::for_layout(l, 2);
+    let child = vt::page_id(0, 0, 0).unwrap();
+    let sibling = vt::page_id(0, 1, 0).unwrap();
+    let ancestor = parent_page(child).unwrap();
+    assert_eq!(parent_page(sibling), Some(ancestor));
+    words.fill(0);
+    words[child] = 40;
+    words[sibling] = 40;
+    c.observe(&words);
+    assert_eq!(c.weights[ancestor], 80);
+    assert_eq!(c.wanted.last(), Some(&ancestor));
+    c.admit(ancestor).unwrap();
+    c.observe(&words);
+    assert_eq!(c.last[ancestor], c.epoch);
+    assert_eq!(c.weights[ancestor], 80);
+    assert!(c.admit(child).is_some());
+    assert!(c.admit(sibling).is_none());
+    assert_ne!(c.table[ancestor], 0);
 }
