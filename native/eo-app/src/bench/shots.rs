@@ -2004,6 +2004,10 @@ pub fn shoot(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, 
     let result = io.converge_and_write(&cam, &png, capture_fig);
     io.renderer.photo_mode.set(None);
     let (taa, fig) = result?;
+    // Read the same pass/actor counters as play before restoring the scene.
+    // This records attachment and uploads, not pixel visibility or frame time.
+    let rendering = (std::env::var_os("EO_METAL_FRAME_TIMES").as_deref() == Some(std::ffi::OsStr::new("1")))
+        .then(|| crate::flags::rendering_status(io.renderer));
     if taa["converged"] != json!(true) {
         notes.push(format!("the temporal resolve did not converge in {} frames (RMS {})", taa["frames"], taa["rms_8bit"]));
     }
@@ -2106,6 +2110,9 @@ pub fn shoot(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, 
     }
     m.insert("settle".into(), settle);
     m.insert("taa".into(), taa);
+    if let Some(status) = rendering {
+        m.insert("rendering_at_shot_end".into(), status);
+    }
     m.insert("blocked_view".into(), json!(blocked));
     m.insert("eye_inside_building".into(), json!(inside));
     if let Some(c) = io.renderer.ocean_life.get().and_then(|o| o.fish_census()) {

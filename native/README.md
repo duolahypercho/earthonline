@@ -3949,6 +3949,9 @@ GPU readback. With Metal frame timing enabled, it also records each frame
 after warmup. `objects_drawn_per_frame` now includes opaque glass and both
 near-volume lists, which older reports omitted. These are objects selected
 for city lists before draw bounds. Separate cluster commands are excluded.
+With the same variable set, `--shots` records `rendering_at_shot_end` beside
+each capture. Check attached passes and actor uploads there, then inspect
+the image for visibility. A still capture cannot verify frame time.
 
 In `--bench` the extra check charges each CPU frame plus the larger of the
 command buffer union and the existing cull-to-post time. Missing timings fail
