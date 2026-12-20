@@ -456,6 +456,7 @@ impl ClusterDraw {
         json!({
             "camera": r.catalog.enabled(), "resident_sources": r.catalog.len(),
             "camera_feedback_bytes": self.camera_bytes(),
+            "camera_fallback": self.camera_fallback,
             "static_objects": self.static_objects, "static_clusters": self.static_clusters,
             "static_pages": self.static_pages, "static_cache": self.static_cache,
             "banks": if self.kit_config.is_some() { BANKS } else { 0 },

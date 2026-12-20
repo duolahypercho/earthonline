@@ -134,7 +134,7 @@ impl Coverage {
                 "opaque_pre_vertex_eligibility": describe(objects, &opaque),
                 "opaque_already_cooked": describe(objects, &overlap),
                 "city_index_limit": city_limit,
-                "city_eligible_ranked": ranked.as_ref().map(|ids| describe(objects, ids)),
+                "city_pre_vertex_ranking": ranked.as_ref().map(|ids| describe(objects, ids)),
             })
         });
         let cluster = super::stats(renderer).map(|mut stats| {

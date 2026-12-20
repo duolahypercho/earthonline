@@ -223,6 +223,12 @@ fn camera_kit_banks_widen_only_when_both_copies_fit() {
         assert_eq!(p.shading_delta, Some((kit::BANKS * stride) as u32));
         assert_eq!(p.ib_bytes, limits.max_storage_buffer_binding_size);
     }
+    // A single output still fits just below the two-copy threshold.
+    // This layout must not advertise visibility-buffer shading.
+    limits.max_storage_buffer_binding_size = prefix + 8 * (kit::BANKS * kit::WORDS) as u64 - 4;
+    let narrow = Plan::reserve(&mesh, 0, prefix, &limits).unwrap().unwrap();
+    assert_eq!(narrow.kit_stride as usize, kit::WORDS);
+    assert_eq!(narrow.shading_delta, None);
     mesh.stream_kit.as_mut().unwrap().camera = false;
     let p = Plan::reserve(&mesh, 0, prefix, &limits).unwrap().unwrap();
     assert_eq!(p.kit_stride as usize, kit::WORDS);

@@ -361,6 +361,7 @@ pub struct ClusterDraw {
     group: wgpu::BindGroup,
     lists: Option<counted::CountedLists>,
     pub(crate) kit_config: Option<KitConfig>,
+    camera_fallback: Option<&'static str>,
     metadata: Buffer,
     bank_clusters: usize,
     bank_pages: usize,
@@ -641,6 +642,20 @@ impl ClusterDraw {
             raster::shading::Shading::new(d, r, scene?.objects, &routes, &commands, ib,
                 &feedback, city_counts, delta, (HEADER_WORDS + page_count) as u32)
         });
+        let camera_fallback = if !cooked.stream_kit.as_ref().is_some_and(|k| k.camera) {
+            None
+        } else if !shade {
+            Some("no_matching_shading_range")
+        } else if !camera {
+            Some("feedback_binding_unavailable")
+        } else if shading.is_none() {
+            Some("visibility_or_material_pass_unavailable")
+        } else {
+            None
+        };
+        if let Some(reason) = camera_fallback {
+            eprintln!("city camera discovery unavailable ({reason}), retaining ordinary draws");
+        }
         let camera = camera && shading.is_some();
         if let Some(config) = &mut cooked.stream_kit {
             config.camera = camera;
@@ -804,6 +819,7 @@ impl ClusterDraw {
             group,
             lists,
             kit_config: cooked.stream_kit,
+            camera_fallback,
             metadata: clusters,
             bank_clusters,
             bank_pages,
