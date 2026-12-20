@@ -256,7 +256,11 @@ impl Lighting {
 fn regional_camera(eye: Vec3, ground: Vec3) -> bool {
     let offset = eye - ground;
     let limit = crate::rt_scene::RT_OVERVIEW_SKIP_ALT_M;
-    offset.y.abs() <= limit && offset.x.hypot(offset.z) <= REACH_M - limit
+    // Cook admission is centred on the exact tangent origin. The nearest
+    // sampled vertex can lie several metres to one side of that origin.
+    offset.y.abs() <= limit
+        && eye.x.hypot(eye.z) <= REACH_M - limit
+        && offset.x.hypot(offset.z) <= REACH_M - limit
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -315,6 +319,8 @@ fn regional_range_follows_the_tangent_surface_and_rejects_overviews() {
     assert!(regional_camera(ground + Vec3::Y * 95., ground));
     assert!(!regional_camera(ground + Vec3::Y * 421., ground));
     assert!(!regional_camera(ground - Vec3::X * 350., ground));
+    assert!(!regional_camera(ground + Vec3::X * 346., ground));
+    assert!(regional_camera(Vec3::new(347., ground.y, 0.), ground));
     assert!(!regional_camera(Vec3::splat(f32::NAN), ground));
 }
 
