@@ -11,7 +11,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use glam::Vec3;
-use serde_json::{Value, json};
+use serde_json::json;
 use wgpu::Buffer;
 
 fn words(ctx: &GpuContext, b: &Buffer, offset: u64, count: u32) -> Result<Vec<u32>> {
