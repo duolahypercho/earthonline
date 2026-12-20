@@ -357,7 +357,7 @@ impl super::Device {
                 let label = pipeline_label.unwrap_or_default();
                 if stage.entry_point == "fs_rtg"
                     && (label.starts_with("draw-opaque-rt-") || label.starts_with("vt-control-"))
-                    && std::env::var("EO_LAB_CITY_PROBE").as_deref() == Ok("vt")
+                    && matches!(std::env::var("EO_LAB_CITY_PROBE").as_deref(), Ok("vt" | "vt-null"))
                 {
                     let mut found = false;
                     for (h, var) in module.global_variables.iter() {
