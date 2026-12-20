@@ -165,6 +165,9 @@ pub(super) struct Plan {
     pub triangles: u64,
     pub candidates: u32,
     pub preferred: Option<usize>,
+    pub projected: Option<u32>,
+    pub over_slots: u32,
+    pub over_triangles: u32,
     jobs: [[u32; 12]; SLOTS],
 }
 
@@ -178,7 +181,12 @@ impl Plan {
     fn admit(&mut self, twin: usize, slot: u32, p: &RtPropInstance, base: u32, n: u32, index: u32, count: u32, budget: u64) {
         self.candidates += 1;
         let i = self.picks.len();
-        if i == SLOTS || self.triangles + u64::from(count / 3) > budget {
+        if i == SLOTS {
+            self.over_slots += 1;
+            return;
+        }
+        if self.triangles + u64::from(count / 3) > budget {
+            self.over_triangles += 1;
             return;
         }
         let first_vertex = (i as u32) * VERTICES;
@@ -269,7 +277,10 @@ fn choose(
             plan.admit(twin, slot, p, base, n, first, count, budget);
         }
         if view.is_none() { break; }
-        if !fallback { plan.preferred = Some(plan.picks.len()); }
+        if !fallback {
+            plan.projected = Some(plan.candidates);
+            plan.preferred = Some(plan.picks.len());
+        }
     }
     plan
 }
@@ -277,6 +288,9 @@ fn choose(
 #[derive(Clone, Copy, Default, Debug)]
 pub(super) struct Stats {
     pub preferred: Option<usize>,
+    pub projected: Option<u32>,
+    pub over_slots: u32,
+    pub over_triangles: u32,
     pub bytes: u64,
     pub candidates: u32,
     pub placed: usize,
@@ -287,7 +301,9 @@ impl Stats {
     pub(super) fn json(self) -> Option<serde_json::Value> {
         (self.bytes != 0).then(|| serde_json::json!({
             "eligible":self.candidates, "scheduled":self.placed, "triangles":self.triangles,
-            "scheduled_swept_frustum_estimate":self.preferred,
+            "eligible_swept_frustum_estimate": self.projected,
+            "scheduled_swept_frustum_estimate": self.preferred,
+            "rest_slot_limit": self.over_slots, "rest_triangle_limit": self.over_triangles,
             "buffer_bytes":self.bytes, "blas_slots":SLOTS, "blas_capacity_triangles":SLOTS * TRIANGLES as usize,
             "driver_blas_and_scratch_bytes":serde_json::Value::Null,
         }))
@@ -479,7 +495,11 @@ mod tests {
         let meshes = HashMap::from([(4, (0, 4)), (5, (4, 4))]);
         let rank = |view, budget| choose(&meshes, &leaf, &props, &twins, cam.eye, budget, view);
         let plan = rank(Some(view), 16);
+        assert_eq!(plan.projected, Some(2));
         assert_eq!(plan.preferred, Some(2));
+        assert_eq!(plan.over_slots, 2);
+        assert_eq!(plan.over_triangles, 0);
+        assert_eq!(rank(Some(view), 2).over_triangles as usize, props.len() - 1);
         assert_eq!(plan.picks.len(), SLOTS);
         assert_eq!(plan.candidates as usize, props.len());
         for (slot, twin) in [SLOTS, SLOTS + 1, 0].into_iter().enumerate() {

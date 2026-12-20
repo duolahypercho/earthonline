@@ -3819,6 +3819,9 @@ impl RtScene {
             st.stats.wind.triangles = wind_plan.triangles;
             st.stats.wind.candidates = wind_plan.candidates;
             st.stats.wind.preferred = wind_plan.preferred;
+            st.stats.wind.projected = wind_plan.projected;
+            st.stats.wind.over_slots = wind_plan.over_slots;
+            st.stats.wind.over_triangles = wind_plan.over_triangles;
             // Instance membership and BLAS identity control hard resets. A
             // dynamic-only TLAS rebuild invokes per-segment checks instead.
             if st.lumen_ownership.is_some() && (!st.tlas_live || inst != st.instances
