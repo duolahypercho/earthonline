@@ -38,11 +38,16 @@ fn feed_share() -> f32 {
     std::env::var("EO_LIGHT_FIELD_FEED").ok().and_then(|s| s.parse::<f32>().ok()).map_or(1.0, |v| v.clamp(0.0, 1.0))
 }
 
-pub const RECEIVER_SWITCHES: [&str; 2] = ["--light-field-receivers", "--no-light-field-receivers"];
+const RECEIVERS_ON: &str = "--light-field-receivers";
+const RECEIVERS_OFF: &str = "--no-light-field-receivers";
+pub const RECEIVER_SWITCHES: [&str; 2] = [RECEIVERS_ON, RECEIVERS_OFF];
 
 fn receiver_requested(raw: &[String]) -> bool {
-    raw.iter().rev().find(|arg| RECEIVER_SWITCHES.contains(&arg.as_str()))
-        .is_some_and(|arg| arg == RECEIVER_SWITCHES[0])
+    raw.iter().rev().find_map(|arg| match arg.as_str() {
+        RECEIVERS_ON => Some(true),
+        RECEIVERS_OFF => Some(false),
+        _ => None,
+    }).unwrap_or(false)
 }
 
 fn receiver_active() -> bool {
