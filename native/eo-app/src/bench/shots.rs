@@ -114,6 +114,32 @@ const ONE_CAMERA_MAX_FRAMES: usize = 600;
 const TAA_RMS: f64 = 0.5;
 const TAA_STATIONARY: f64 = 0.1;
 
+/// Counts accumulates the issued bounds *after* interior-volume caps. Use
+/// their shot delta, since the most recent uncapped prediction can be larger.
+fn shot_city_counts(renderer: &Renderer) -> Option<eo_render::counted::Stats> {
+    renderer.counts.as_ref()?.stats().into_iter().find(|s| s.label == "city")
+}
+
+fn shot_bound_sums(start: &[u64], end: &[u64]) -> Option<Vec<u64>> {
+    if start.len() != end.len() {
+        return None;
+    }
+    start.iter().zip(end).map(|(&a, &b)| b.checked_sub(a)).collect()
+}
+
+fn shot_city_receipt(start: &eo_render::counted::Stats, end: &eo_render::counted::Stats) -> Option<Value> {
+    let frames = end.frames.checked_sub(start.frames).filter(|&n| n > 0)?;
+    let sums = shot_bound_sums(&start.encoded, &end.encoded)?;
+    // City lists start with opaque, blend and late. Class pairs follow in counter order.
+    let near = 3 + (eo_render::NEAR_WORD - eo_render::CLASS_WORD) as usize;
+    Some(json!({
+        "frames": frames,
+        "early_general_near": sums.get(near),
+        "early_street_near": sums.get(near + 2),
+        "by_city_list": sums,
+    }))
+}
+
 /// Still frames can be submitted much faster than play. Retire a full ring
 /// before the next draw consumes feedback, independent of the jitter cycle.
 struct ShotFeedback {
@@ -1269,6 +1295,7 @@ impl Io<'_> {
         eo_render::gpu_turn::take_shared()?;
         let pages = self.renderer.look.options.virtual_shadow_maps;
         let clusters = self.renderer.cluster_draw.as_ref();
+        let city = if pages || clusters.is_some() { shot_city_counts(self.renderer) } else { None };
         let missed = clusters.map(|c| c.stats().missed_copies);
         let mut feedback = ShotFeedback::new(pages, clusters.is_some());
         let res = (|| -> Result<(crate::display::Frame, usize, Option<&'static str>, (f64, f64), Vec<(usize, f64, f64)>, Option<f64>, Value)> {
@@ -1351,10 +1378,13 @@ impl Io<'_> {
             "rule": format!("two frames {TAA_STEP} apart (one jitter cycle) under {TAA_RMS} RMS (8-bit), or the last three such differences within {} % of their mean RMS and half of their mean share of channels more than 8 levels apart; at least {TAA_MIN_FRAMES} and at most {TAA_MAX_FRAMES} frames, the camera still", TAA_STATIONARY * 100.0),
         });
         if pages || clusters.is_some() {
+            let bounds = city.zip(shot_city_counts(self.renderer))
+                .and_then(|(start, end)| shot_city_receipt(&start, &end));
             receipt["feedback"] = json!({
                 "batch_limit": feedback.limit, "waits_before_draw": feedback.waits,
                 "cluster_missed_copies": clusters.zip(missed).map(|(c, start)| c.stats().missed_copies - start),
                 "virtual_shadow_maps": self.renderer.virtual_shadow_stats(),
+                "city_bound_sums": bounds,
             });
         }
         Ok((receipt, fig))
@@ -2376,6 +2406,13 @@ mod tests {
     use eo_data::groundscale;
     use eo_data::roof_colours::PlanFrame;
     use eo_landmarks::data::LandmarksJs;
+
+    #[test]
+    fn shot_bounds_preserve_zero_and_reject_missing_or_reset_counts() {
+        assert_eq!(shot_bound_sums(&[12, 8, 4], &[16, 8, 7]), Some(vec![4, 0, 3]));
+        assert_eq!(shot_bound_sums(&[12, 8], &[16]), None);
+        assert_eq!(shot_bound_sums(&[12, 8], &[16, 2]), None);
+    }
 
     #[test]
     fn shot_feedback_reaches_each_image_before_tickets_expire() {
