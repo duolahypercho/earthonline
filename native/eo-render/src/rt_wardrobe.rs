@@ -454,11 +454,15 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
                 a.scale = 1.;
                 a.clip = eo_agents::CLIP_IDLE;
             }
-            for live in [false, true] {
-                if live {
+            // Only the walk phase changes between live frames. The two
+            // keys translate Z by 0 and 0.5 m. The interpolated pose must
+            // miss both the baked distance and the previous live distance.
+            for (phase, distance) in [(None, 3.), (Some(0.5), 2.5), (Some(0.25), 2.75), (Some(0.), 3.)] {
+                let live = phase.is_some();
+                if let Some(phase) = phase {
                     for a in &mut agents {
                         a.speed = 1.;
-                        a.anim = 0.5;
+                        a.anim = phase;
                     }
                 }
                 assert_eq!(gpu.upload(&ctx.queue, &agents), agents.len());
@@ -486,9 +490,8 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
                 ctx.queue.submit([enc.finish()]);
                 let got = crate::read_mapped(ctx, &staging).unwrap();
                 let rows: [[f32; 8]; 24] = bytemuck::pod_read_unaligned(&got);
-                let distance = if live { 2.5 } else { 3. };
                 for (i, row) in rows.iter().enumerate() {
-                    assert!((row[3] - distance).abs() < 0.002, "ray {i}, live={live}: {row:?}");
+                    assert!((row[3] - distance).abs() < 0.002, "ray {i}, phase={phase:?}, expected {distance}: {row:?}");
                     for c in 0..3 {
                         assert!((row[c] - row[c+4]).abs() < 0.0005,
                             "person/cloth albedo {i}, live={live}: {row:?}");

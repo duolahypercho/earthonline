@@ -93,8 +93,14 @@ fn draw_player(ctx: &GpuContext, opts: LookOptions) {
         assert!(gpu.player_trace_sample().unwrap()["camera"].is_null());
         let cam = Camera::new(Vec3::new(0., 1., distance), 0., 0., 16. / 9.);
         r.update(&ctx.queue, &cam);
+        let before = scene.stats();
         let mut enc = ctx.device.create_command_encoder(&Default::default());
         r.encode(&mut enc, &view, None, &targets.depth, None);
+        let after = scene.stats();
+        assert_eq!(after.skin_people, 1);
+        // Other scene builds can share a frame with this skin dispatch.
+        assert!(after.blas_builds > before.blas_builds);
+        assert!(after.tlas_builds > before.tlas_builds);
         let p = scene.selected_skin(1).unwrap();
         assert_eq!((p.agent, p.lod), (1, lod));
         let (rt, v, i) = scene.player_ranges(p.slot);
@@ -140,7 +146,11 @@ fn draw_player(ctx: &GpuContext, opts: LookOptions) {
     let start = draw(0., 2., 0);
     let moved = draw(0.25, 2., 0);
     assert!((moved - start - 0.25).abs() < 1e-5);
-    draw(0.1, gpu.tiers().ped_radius[0] + 1., 1);
+    // Repeat the palette-only change on the ordinary LOD1 skin path.
+    let far = gpu.tiers().ped_radius[0] + 1.;
+    let start = draw(0.1, far, 1);
+    let moved = draw(0.35, far, 1);
+    assert!((moved - start - 0.25).abs() < 1e-5);
     let previous = gpu.player_trace_sample().unwrap();
     assert_eq!(gpu.upload_hero_player(&ctx.queue, &[]), 0);
     assert_eq!(gpu.player_trace_sample().unwrap(), previous);
