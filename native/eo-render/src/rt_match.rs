@@ -184,12 +184,44 @@ pub struct SkinKey {
 /// each level of detail that has a mesh, with per-vertex baked colours (the traced people's bake).
 #[derive(Clone, Debug, Default)]
 pub struct SkinSources {
+    pub(crate) portrait: Option<PortraitMap>,
     /// `(model, lod)` -> the level's range.
     pub keys: HashMap<(u32, u32), SkinKey>,
     pub colors: Vec<u32>,
     /// Per model: its bounding radius (body frame) and whether it is an animal (eo-agents `CLASS_CREATURE`).
     pub radius: Vec<f32>,
     pub creature: Vec<bool>,
+}
+
+/// LOD1 vertices retain the corresponding LOD0 indices through simplification.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PortraitMap {
+    model: u32,
+    base: u32,
+    offset: u32,
+    required: u32,
+}
+
+impl SkinSources {
+    pub(crate) fn map_fitted_actor(&mut self, model: u32, base: u32, vertices: u32, local: &[u32]) {
+        let Some(key) = self.keys.get(&(model, 1)) else { return };
+        // A skin slot starts at the smallest referenced vertex, which
+        // need not be the beginning of the authored mesh.
+        let Some(start) = key.index_shift.checked_neg().and_then(|n| usize::try_from(n).ok()) else { return };
+        let Some(map) = local.get(start..start + key.vcount as usize) else { return };
+        let Some(&last) = map.iter().max() else { return };
+        if last >= vertices || key.vcount > SKIN_MAX_VERTS {
+            return;
+        }
+        let Ok(offset) = u32::try_from(self.colors.len()) else { return };
+        if offset.checked_add(key.vcount).is_none() {
+            return;
+        }
+        // The static colour stream also holds the local source indices,
+        // after every model's baked colours. No per-frame map upload.
+        self.colors.extend_from_slice(map);
+        self.portrait = Some(PortraitMap { model, base, offset, required: last + 1 });
+    }
 }
 
 /// One agent this frame that the slots could pose (agents.rs `upload`, only with the part on).
@@ -282,6 +314,8 @@ impl SkinLayout {
 /// One posed body this frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SkinPick {
+    // (map word offset, dynamic hero vertex base), only for a current live dispatch.
+    live: Option<(u32, u32)>,
     pub slot: u32,
     pub agent: u32,
     pub model: u32,
@@ -290,6 +324,28 @@ pub struct SkinPick {
     pub pos: [f32; 3],
     pub radius: f32,
     pub tint: [f32; 3],
+}
+
+impl SkinPick {
+    /// Number of RT vertices gathered from the current hero skin. Zero for a baked pose.
+    pub fn live_vertex_count(&self) -> u32 {
+        if self.live.is_some() { self.key.vcount } else { 0 }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn live_base(&self) -> Option<u32> {
+        self.live.map(|(_, base)| base)
+    }
+
+    fn use_live_mesh(&mut self, map: PortraitMap, inst: eo_agents::HeroInstanceData) {
+        let [base, count, dst, agent] = inst.mesh_slice;
+        if self.lod == 1 && self.model == map.model && self.agent == agent && base == map.base
+            && inst.pos_scale[..3] == self.pos
+            && count >= map.required && dst.checked_add(count).is_some_and(|end| end <= crate::people_hero::HERO_VERTEX_POOL_CAP)
+        {
+            self.live = Some((map.offset, dst));
+        }
+    }
 }
 
 /// The level the sun shadow map draws a body at (agents_cull.wgsl `ag_tier_by_distance`, a
@@ -338,7 +394,7 @@ pub fn select(eye: Vec3, cands: &[SkinCand], src: &SkinSources, layout: &SkinLay
             }
         }
         if let Some((slot, l, key)) = chosen {
-            picks.push(SkinPick { slot: slot as u32, agent: c.agent, model: c.model, lod: l, key, pos: c.pos, radius: body_r.max(0.5), tint: c.tint });
+            picks.push(SkinPick { live: None, slot: slot as u32, agent: c.agent, model: c.model, lod: l, key, pos: c.pos, radius: body_r.max(0.5), tint: c.tint });
         }
     }
     picks
@@ -360,7 +416,9 @@ pub struct SkJobGpu {
     pub col_off: u32,
     pub out_v: u32,
     pub out_i: u32,
-    pub pad: [u32; 3],
+    pub map_offset: u32,
+    pub hero_base: u32,
+    pub live: u32,
 }
 const _: () = assert!(std::mem::size_of::<SkJobGpu>() == 48);
 
@@ -377,14 +435,33 @@ impl SkJobGpu {
             col_off: p.key.col_off,
             out_v: v as u32,
             out_i: i as u32,
-            pad: [0; 3],
+            map_offset: p.live.map_or(0, |(offset, _)| offset),
+            hero_base: p.live.map_or(0, |(_, base)| base),
+            live: u32::from(p.live.is_some()),
         }
     }
 }
 
 /// The skin pass's source: the agents' types and posing, then the pass.
 pub fn shader_source() -> String {
-    format!("{}\n{}\n{}", crate::wgsl!("agents_types.wgsl"), crate::wgsl!("agents_common.wgsl"), crate::wgsl!("rt_skin.wgsl"))
+    skin_shader(false)
+}
+
+fn skin_shader(live: bool) -> String {
+    let mut src = format!("{}\n{}\n{}", crate::wgsl!("agents_types.wgsl"), crate::wgsl!("agents_common.wgsl"), crate::wgsl!("rt_skin.wgsl"));
+    if !live {
+        let start = src.find("// BEGIN LIVE PORTRAIT").unwrap();
+        let end = src.find("// END LIVE PORTRAIT").unwrap() + "// END LIVE PORTRAIT".len();
+        src.replace_range(start..end, "");
+        src = src.replace("sk_live_pose(", "sk_baked_pose(");
+    }
+    src
+}
+
+fn can_bind_live_skin(limits: &wgpu::Limits, bytes: u64) -> bool {
+    // Four agent inputs and six skin buffers. ag_visible is not read by ag_pose.
+    limits.max_storage_buffers_per_shader_stage >= 10 && limits.max_bindings_per_bind_group >= 6
+        && bytes <= u64::from(limits.max_storage_buffer_binding_size)
 }
 
 /// What the skin pass reads from the agents (agents.rs `AgentsGpu::rt_skin_inputs`).
@@ -397,11 +474,14 @@ pub struct SkinInputs<'a> {
     pub vertices: &'a wgpu::Buffer,
     pub indices: &'a wgpu::Buffer,
     pub sources: &'a SkinSources,
+    pub hero_vertices: Option<&'a wgpu::Buffer>,
 }
 
 /// The skin pass and its slots (made once, when the agents attach to the traced scene).
 pub struct RtSkinGpu {
     pub layout: SkinLayout,
+    agent_buffer: wgpu::Buffer,
+    hero_vertices: Option<wgpu::Buffer>,
     pipeline: wgpu::ComputePipeline,
     bg0: wgpu::BindGroup,
     bg2: wgpu::BindGroup,
@@ -425,18 +505,24 @@ impl RtSkinGpu {
             return None;
         }
         use wgpu::util::DeviceExt;
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rt-skin"), source: wgpu::ShaderSource::Wgsl(shader_source().into()) });
+        let hero_vertices = inp.hero_vertices.filter(|buf| can_bind_live_skin(&device.limits(), buf.size()));
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rt-skin"), source: wgpu::ShaderSource::Wgsl(skin_shader(hero_vertices.is_some()).into()),
+        });
         let cs = wgpu::ShaderStages::COMPUTE;
         let sbuf = |read_only| wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only }, has_dynamic_offset: false, min_binding_size: None };
         let ubuf = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None };
         let e = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: cs, ty, count: None };
+        let mut layout0 = vec![e(0, sbuf(true)), e(1, sbuf(true)), e(2, sbuf(true)), e(3, sbuf(true)), e(4, sbuf(false))];
+        if hero_vertices.is_some() {
+            layout0.push(e(5, sbuf(true)));
+        }
         let bgl0 = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("rt-skin-bgl0"),
-            entries: &[e(0, sbuf(true)), e(1, sbuf(true)), e(2, sbuf(true)), e(3, sbuf(true)), e(4, sbuf(false))],
+            label: Some("rt-skin-bgl0"), entries: &layout0,
         });
         let bgl2 = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("rt-skin-bgl2"),
-            entries: &[e(0, ubuf), e(1, sbuf(true)), e(2, sbuf(true)), e(3, sbuf(true)), e(4, sbuf(true)), e(5, sbuf(true))],
+            entries: &[e(0, ubuf), e(1, sbuf(true)), e(2, sbuf(true)), e(3, sbuf(true)), e(4, sbuf(true))],
         });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("rt-skin-layout"), bind_group_layouts: &[Some(&bgl0), None, Some(&bgl2)], immediate_size: 0 });
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -455,20 +541,20 @@ impl RtSkinGpu {
         });
         let colors: &[u32] = if inp.sources.colors.is_empty() { &[0] } else { &inp.sources.colors };
         let color_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("rt-skin-colours"), contents: bytemuck::cast_slice(colors), usage: wgpu::BufferUsages::STORAGE });
-        // ag_visible is declared by agents_common.wgsl but never read by `ag_pose`.
-        let unused = device.create_buffer(&wgpu::BufferDescriptor { label: Some("rt-skin-unused"), size: 16, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false });
         fn bge(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
             wgpu::BindGroupEntry { binding, resource: buffer.as_entire_binding() }
         }
+        let mut buffers0 = vec![bge(0, &jobs), bge(1, inp.vertices), bge(2, inp.indices), bge(3, &color_buf), bge(4, dyn_buf)];
+        if let Some(buf) = hero_vertices {
+            buffers0.push(bge(5, buf));
+        }
         let bg0 = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("rt-skin-bg0"),
-            layout: &bgl0,
-            entries: &[bge(0, &jobs), bge(1, inp.vertices), bge(2, inp.indices), bge(3, &color_buf), bge(4, dyn_buf)],
+            label: Some("rt-skin-bg0"), layout: &bgl0, entries: &buffers0,
         });
         let bg2 = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("rt-skin-bg2"),
             layout: &bgl2,
-            entries: &[bge(0, inp.params), bge(1, inp.agents), bge(2, inp.models), bge(3, inp.meshes), bge(4, inp.bones), bge(5, &unused)],
+            entries: &[bge(0, inp.params), bge(1, inp.agents), bge(2, inp.models), bge(3, inp.meshes), bge(4, inp.bones)],
         });
         let blas = (0..layout.slots())
             .map(|s| {
@@ -479,7 +565,23 @@ impl RtSkinGpu {
                 )
             })
             .collect();
-        Some(RtSkinGpu { layout, pipeline, bg0, bg2, jobs, blas, color_bytes: color_buf.size() })
+        Some(RtSkinGpu { layout, agent_buffer: inp.agents.clone(), hero_vertices: hero_vertices.cloned(), pipeline, bg0, bg2, jobs, blas, color_bytes: color_buf.size() })
+    }
+
+    /// A lab library swap does not rebind the traced scene. Never combine a
+    /// new actor's upload with the previous library's buffer or index map.
+    pub(crate) fn owns(&self, inputs: &SkinInputs<'_>) -> bool {
+        &self.agent_buffer == inputs.agents
+    }
+
+    pub(crate) fn gather_portrait(&self, agents: &crate::agents::AgentsGpu, picks: &mut [SkinPick]) {
+        let Some(bound) = self.hero_vertices.as_ref() else { return };
+        let Some(hero) = agents.hero().filter(|h| agents.enabled() && h.skinned_vertex_buffer() == bound) else { return };
+        let Some(map) = agents.rt_skin_inputs().and_then(|i| i.sources.portrait) else { return };
+        let Some(inst) = hero.traced_portrait(map.model, map.base) else { return };
+        for pick in picks {
+            pick.use_live_mesh(map, inst);
+        }
     }
 
     /// Poses `picks` into their slots (before the frame's BLAS builds, in the same encoder).
@@ -610,7 +712,7 @@ mod tests {
         keys.insert((0, 2), k(900, 1000));
         keys.insert((1, 0), k(2500, 3000)); // a dog
         keys.insert((2, 1), k(200_000, 300_000)); // too large for a slot
-        SkinSources { keys, colors: vec![], radius: vec![0.9, 0.4, 0.9], creature: vec![false, true, false] }
+        SkinSources { portrait: None, keys, colors: vec![], radius: vec![0.9, 0.4, 0.9], creature: vec![false, true, false] }
     }
 
     #[test]
@@ -655,6 +757,79 @@ mod tests {
         assert_eq!(drawn_lod(true, 2.9, 0.4, ped, cre), Some(0));
         assert_eq!(drawn_lod(true, 11.9, 0.4, ped, cre), Some(1));
         assert_eq!(drawn_lod(true, 12.1, 0.4, ped, cre), None);
+    }
+
+    #[test]
+    fn fitted_lod1_uses_compacted_live_vertices_only_for_the_matching_walker() {
+        let mut src = sources();
+        // The first two vertices aren't referenced. Two UV samples
+        // intentionally reuse a single LOD0 source vertex.
+        src.keys.remove(&(0, 0));
+        let key = src.keys.get_mut(&(0, 1)).unwrap();
+        key.index_shift = -2;
+        key.vcount = 3;
+        key.index_count = 3;
+        src.colors.extend([10, 20, 30]);
+        src.map_fitted_actor(0, 140, 88, &[3, 5, 14, 72, 14]);
+        let map = src.portrait.unwrap();
+        let layout = SkinLayout::plan(&src, SKIN_REGION_WORDS, SKIN_MAX_VERTS);
+        let walker = SkinCand { agent: 32, model: 0, pos: [1., 2., -3.], scale: 1., tint: [1.; 3] };
+        let pick = select(Vec3::ZERO, &[walker], &src, &layout, [6., 34., 145., 240.], [0.; 4])[0];
+        let inst = eo_agents::HeroInstanceData {
+            mesh_slice: [140, 88, 1000, walker.agent], pos_scale: [1., 2., -3., 1.], ..Default::default()
+        };
+        let mut accepted = pick;
+        accepted.use_live_mesh(map, inst);
+        let job = SkJobGpu::new(&accepted, &layout);
+        let start = job.map_offset as usize;
+        assert_eq!(accepted.live_vertex_count(), 3);
+        assert_eq!(job.live, 1);
+        assert_eq!(src.colors[start..start + 3].iter().map(|v| v + job.hero_base).collect::<Vec<_>>(), [1014, 1072, 1014]);
+        assert_eq!(&src.colors[..3], &[10, 20, 30]);
+
+        // A stale selection, a truncated upload or a corrupt destination
+        // must retain the original baked job with no access to hero data.
+        let baked = SkJobGpu::new(&pick, &layout);
+        for slice in [[140, 88, 1000, 1], [10, 88, 1000, 32], [140, 72, 1000, 32], [140, 88, u32::MAX, 32]] {
+            let mut rejected = pick;
+            rejected.use_live_mesh(map, eo_agents::HeroInstanceData { mesh_slice: slice, ..inst });
+            assert_eq!(rejected.live_vertex_count(), 0);
+            assert_eq!(bytemuck::bytes_of(&SkJobGpu::new(&rejected, &layout)), bytemuck::bytes_of(&baked));
+        }
+        for mut stale in [SkinPick { pos: [9.; 3], ..pick }, SkinPick { model: 8, ..pick }, SkinPick { lod: 0, ..pick }] {
+            stale.use_live_mesh(map, inst);
+            assert_eq!(stale.live_vertex_count(), 0);
+        }
+    }
+
+    #[test]
+    fn fitted_skin_rejects_incomplete_and_out_of_bounds_maps() {
+        let mut src = sources();
+        src.keys.get_mut(&(0, 1)).unwrap().vcount = 3;
+        src.map_fitted_actor(0, 5, 60, &[0, 1]);
+        src.map_fitted_actor(0, 5, 60, &[0, 1, 60]);
+        assert!(src.portrait.is_none());
+        assert!(src.colors.is_empty());
+    }
+
+    #[test]
+    fn fitted_skin_respects_device_binding_limits() {
+        let mut limits = wgpu::Limits::default();
+        limits.max_storage_buffers_per_shader_stage = 10;
+        let bytes = u64::from(limits.max_storage_buffer_binding_size);
+        assert!(can_bind_live_skin(&limits, bytes));
+        assert!(!can_bind_live_skin(&limits, bytes + 1));
+        limits.max_storage_buffers_per_shader_stage = 9;
+        assert!(!can_bind_live_skin(&limits, bytes));
+    }
+
+    #[test]
+    fn fitted_skin_shader_validates() {
+        let src = skin_shader(true);
+        let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+        wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("live rt_skin validate: {e:?}"));
     }
 
     #[test]

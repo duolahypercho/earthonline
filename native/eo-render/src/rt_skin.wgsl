@@ -25,9 +25,9 @@ struct SkJob {
     // the slot's first vertex word and first index word in `rt_dyn`
     out_v: u32,
     out_i: u32,
-    pad0: u32,
-    pad1: u32,
-    pad2: u32,
+    map_offset: u32,
+    hero_base: u32,
+    live: u32,
 };
 
 @group(0) @binding(0) var<storage, read> sk_jobs: array<SkJob>;
@@ -37,18 +37,40 @@ struct SkJob {
 @group(0) @binding(3) var<storage, read> sk_col: array<u32>;
 @group(0) @binding(4) var<storage, read_write> sk_out: array<u32>;
 
+fn sk_baked_pose(job: SkJob, k: u32) -> AgPose {
+    let w = (job.src_first + k) * 8u;
+    let p = vec3<f32>(bitcast<f32>(sk_vtx[w]), bitcast<f32>(sk_vtx[w + 1u]), bitcast<f32>(sk_vtx[w + 2u]));
+    let n = unpack4x8snorm(sk_vtx[w + 3u]).xyz;
+    let jw = sk_vtx[w + 5u];
+    let joints = vec4<u32>(jw & 255u, (jw >> 8u) & 255u, (jw >> 16u) & 255u, jw >> 24u);
+    let weights = unpack4x8unorm(sk_vtx[w + 6u]);
+    let pose = ag_pose(job.entry, p, n, joints, weights, sk_vtx[w + 7u]);
+    return pose;
+}
+
+// BEGIN LIVE PORTRAIT
+// HeroSkinnedVertex spans five vec4s. Read only world_thick and normal_root.
+@group(0) @binding(5) var<storage, read> sk_hero: array<vec4<f32>>;
+
+fn sk_live_pose(job: SkJob, k: u32) -> AgPose {
+    if (job.live == 0u) {
+        return sk_baked_pose(job, k);
+    }
+    // Fitted LOD1 retains LOD0 samples, including planted feet and morphs.
+    let src = (job.hero_base + sk_col[job.map_offset + k]) * 5u;
+    var pose: AgPose;
+    pose.world = sk_hero[src].xyz;
+    pose.normal = sk_hero[src + 1u].xyz;
+    return pose;
+}
+// END LIVE PORTRAIT
+
 @compute @workgroup_size(64)
 fn rt_skin(@builtin(global_invocation_id) gid: vec3<u32>) {
     let job = sk_jobs[gid.y];
     let k = gid.x;
     if (k < job.vcount) {
-        let w = (job.src_first + k) * 8u;
-        let p = vec3<f32>(bitcast<f32>(sk_vtx[w]), bitcast<f32>(sk_vtx[w + 1u]), bitcast<f32>(sk_vtx[w + 2u]));
-        let n = unpack4x8snorm(sk_vtx[w + 3u]).xyz;
-        let jw = sk_vtx[w + 5u];
-        let joints = vec4<u32>(jw & 255u, (jw >> 8u) & 255u, (jw >> 16u) & 255u, jw >> 24u);
-        let weights = unpack4x8unorm(sk_vtx[w + 6u]);
-        let pose = ag_pose(job.entry, p, n, joints, weights, sk_vtx[w + 7u]);
+        let pose = sk_live_pose(job, k);
         let o = job.out_v + k * 5u;
         sk_out[o] = bitcast<u32>(pose.world.x);
         sk_out[o + 1u] = bitcast<u32>(pose.world.y);

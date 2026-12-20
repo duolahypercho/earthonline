@@ -1257,6 +1257,9 @@ struct SceneState {
     dyn_geo_cap: usize,
     /// (`--rt-scene-match`) this frame's posed bodies (`skin_people`; empty without it).
     skin_active: Vec<crate::rt_match::SkinPick>,
+    /// A change of ownership between skinned and quantized bodies must
+    /// reach the TLAS before the next ray, even if the last slot emptied.
+    skin_changed: bool,
     /// Latest nearby prop, vehicle & pedestrian snapshots synced from CPU.
     props: Vec<RtPropInstance>,
     agents: Vec<RtAgentInstance>,
@@ -1902,7 +1905,8 @@ impl RtScene {
         let dyn_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rt-dyn-pool"),
             size: dyn_buf_bytes,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::BLAS_INPUT | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::BLAS_INPUT | wgpu::BufferUsages::COPY_DST
+                | if cfg!(test) { wgpu::BufferUsages::COPY_SRC } else { wgpu::BufferUsages::empty() },
             mapped_at_creation: false,
         });
         let tlas = device.create_tlas(&wgpu::CreateTlasDescriptor { label: Some("rt-tlas"), max_instances: MAX_INSTANCES, flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE, update_mode: wgpu::AccelerationStructureUpdateMode::Build });
@@ -2091,6 +2095,7 @@ impl RtScene {
                 leaf: leaf_on.then(|| LeafState { mask_next: LEAF_MASK_HEADER_W as u32, ..Default::default() }),
                 dyn_geo_cap: if skin_on { crate::rt_match::SKIN_GEO_FIRST } else { DYN_GEO_CAP },
                 skin_active: vec![],
+                skin_changed: false,
                 posed: None,
                 props: vec![],
                 agents: vec![],
@@ -2599,6 +2604,14 @@ impl RtScene {
         self.state.lock().unwrap().skin_active.iter().find(|p| p.model == model).copied()
     }
 
+    /// RT byte offset, vertex count and source base for comparing against the live skin.
+    #[cfg(test)]
+    pub(crate) fn live_skin_readback(&self, model: u32) -> Option<(&wgpu::Buffer, u64, u32, u32)> {
+        let pick = self.selected_skin(model)?;
+        let (v, _) = self.skin.get()?.layout.words(pick.slot as usize);
+        Some((&self.dyn_buf, v as u64 * 4, pick.live_vertex_count(), pick.live_base()?))
+    }
+
     fn register_dyn_library(&self, kind: u32, lib: RtDynLibrary) {
         let mut st = self.state.lock().unwrap();
         let mut added = 0usize;
@@ -2833,25 +2846,36 @@ impl RtScene {
             crate::lighting::empty_span(enc, lts, crate::lighting::Q_RT_SKIN, "rt-skin (off)");
             return;
         };
-        let picks = if eye.y > RT_OVERVIEW_SKIP_ALT_M {
+        let mut picks = if !agents.enabled() || eye.y > RT_OVERVIEW_SKIP_ALT_M {
             Vec::new()
         } else {
             let mut cands = Vec::new();
             agents.rt_skin_candidates(&mut cands);
             let t = agents.tiers();
-            let src = agents.rt_skin_inputs().map(|i| i.sources);
+            let src = agents.rt_skin_inputs().filter(|i| skin.owns(i)).map(|i| i.sources);
             src.map_or_else(Vec::new, |src| crate::rt_match::select(eye, &cands, src, &skin.layout, t.ped_radius, t.cre_radius))
         };
+        if !picks.is_empty() && crate::pbr_pipeline::metahuman_trace_pose() {
+            skin.gather_portrait(agents, &mut picks);
+        }
         skin.dispatch(&self.queue, enc, &picks, lts);
         let skip: Vec<u32> = picks.iter().map(|p| p.agent).collect();
         {
             let mut st = self.state.lock().unwrap();
-            if picks.is_empty() && !st.skin_active.is_empty() {
-                st.dyn_dirty = true; // the last posed bodies leave the TLAS
+            if (!agents.enabled() && !st.people.is_empty())
+                || st.skin_active.iter().map(|p| (p.agent, p.model)).ne(picks.iter().map(|p| (p.agent, p.model)))
+            {
+                // Agent indices are local to this upload. Never reuse the
+                // old skip set, or movement thresholds, across a handoff.
+                st.skin_changed = true;
+                st.people_synced_once = false;
+                st.people.clear();
             }
             st.skin_active = picks;
         }
-        self.sync_people_from_except(agents, eye, &skip);
+        if agents.enabled() {
+            self.sync_people_from_except(agents, eye, &skip);
+        }
     }
 
     /// `sync_people_from` without the agents in `skip` (sorted or not; the skin pass's bodies).
@@ -3575,7 +3599,7 @@ impl RtScene {
         let leaf_changed = !static_changed && !st.dyn_dirty && dyn_due && st.leaf.as_ref().is_some_and(|leaf| {
             leaf.selected.len() != st.props.len() || st.props.iter().zip(&leaf.selected).any(|(p, &id)| leaf.select_mesh(p, eye) != id)
         });
-        let rebuild = static_changed || (st.dyn_dirty && dyn_due) || leaf_changed || cache_reentered || fig.changed;
+        let rebuild = static_changed || st.skin_changed || (st.dyn_dirty && dyn_due) || leaf_changed || cache_reentered || fig.changed;
         let mut placed: Vec<DynPlaced> = Vec::new();
         // (`--rt-shadows`) leaf card twins: (model, transform, the placed prop it rides with)
         let mut twins: Vec<(u32, [f32; 12], Option<usize>)> = Vec::new();
@@ -3686,7 +3710,7 @@ impl RtScene {
         let total_inst = inst.len() + placed.len() + skin_n + fig.groups + twins.len();
         // The last blocker can leave the set. Clear the old slots before
         // forgetting their count, so a smaller future TLAS cannot revive them.
-        let tracked = st.posed.is_some() || self.lumen_attached || self.authored_motion.is_some()
+        let tracked = st.skin_changed || st.posed.is_some() || self.lumen_attached || self.authored_motion.is_some()
             || self.surface_cache.is_some() || st.lumen_ownership.is_some();
         let publish = publish_trace_set(rebuild, total_inst, st.tlas_live, tracked);
         if publish {
@@ -3807,6 +3831,7 @@ impl RtScene {
         st.stats.most_triangles_a_frame = st.stats.most_triangles_a_frame.max(built_now);
         if publish {
             st.tlas_live = total_inst > 0;
+            st.skin_changed = false;
             st.dyn_dirty = false;
             st.last_tlas_frame = st.frame_seq;
             let dyn_tris: u64 = placed.iter().map(|p| st.dyn_models[&p.model_key].triangles).sum();

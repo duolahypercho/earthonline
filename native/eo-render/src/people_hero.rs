@@ -736,6 +736,7 @@ struct MeshSplit {
 /// Recorded per-frame draw range for one active hero slot in `hero_skinned_vb`.
 #[derive(Clone, Copy, Debug, Default)]
 struct ActiveHeroDraw {
+    complete_pose: bool,
     inset_center: Option<Vec3>,
     dst_base: i32,
     world_pos: Vec3,
@@ -3319,6 +3320,22 @@ impl PeopleHeroGpu {
             .map(|(slot, inst)| (slot as u32, inst))
     }
 
+    /// Only vertices actually written by this frame's skin dispatch. An
+    /// upload alone can survive a held frame, a disabled pass or a cut.
+    pub(crate) fn traced_portrait(&self, model: u32, base: u32) -> Option<HeroInstanceData> {
+        if self.portrait_passes.load(Ordering::Relaxed) & Self::MORPH == 0 {
+            return None;
+        }
+        let (slot, inst) = self.uploaded_mesh(base)?;
+        let draws = self.active_draws.lock().unwrap();
+        let d = draws.get(slot as usize)?;
+        (d.complete_pose && d.split.model == model && d.split.lod == 0
+            && d.split.base_vertex == base && d.split.vert_count == inst.mesh_slice[1]
+            && d.dst_base as u32 == inst.mesh_slice[2] && d.split.skin_count > 0
+            && inst.mesh_slice[2].checked_add(inst.mesh_slice[1])? <= self.active_verts.load(Ordering::Relaxed))
+            .then_some(inst)
+    }
+
     const PREPARED: u32 = 1;
     const MORPH: u32 = 2;
     const OPAQUE: u32 = 4;
@@ -3510,7 +3527,13 @@ impl PeopleHeroGpu {
             } else {
                 None
             };
+            let pose = inst.rig_info[0] as usize;
+            let complete_pose = split.portrait && pose < HERO_MAX_INSTANCES
+                && inst.rig_info[1] as usize == eo_agents::pose_pool::LIVE_POSE_JOINTS
+                && frame.live_bones.len() >= (pose * HERO_MAX_JOINTS + eo_agents::pose_pool::LIVE_POSE_JOINTS) * 3
+                && (inst.rig_info[3] & HERO_IFLAG_MORPHS == 0 || frame.morph_weights.len() >= offset + HERO_MORPH_WEIGHTS);
             draws.push(ActiveHeroDraw {
+                complete_pose,
                 inset_center,
                 dst_base: cursor as i32,
                 world_pos: Vec3::new(inst.pos_scale[0], inst.pos_scale[1] + 1.0, inst.pos_scale[2]),

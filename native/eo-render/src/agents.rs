@@ -2188,6 +2188,14 @@ fn build_skin_sources(lib: &Library) -> Option<crate::rt_match::SkinSources> {
             src.keys.insert((mid, lod), key);
         }
     }
+    if crate::pbr_pipeline::metahuman_trace_pose()
+        && let Some(cast) = lib.meta.metahuman_actor.as_ref()
+        && let Some(&model) = cast.models.first()
+        && let Some(local) = cast.actor_lod1_sources(model)
+        && let Some(mesh) = lib.meta.hero_models.iter().find(|m| m.model == model)
+    {
+        src.map_fitted_actor(model, mesh.base_vertex, mesh.vertex_count, local);
+    }
     (!src.keys.is_empty()).then_some(src)
 }
 
@@ -3615,6 +3623,7 @@ impl AgentsGpu {
             bones: &self.bones,
             vertices: &self.vbuf,
             indices: &self.ibuf,
+            hero_vertices: sources.portrait.and_then(|_| self.hero()).map(|h| h.skinned_vertex_buffer()),
             sources,
         })
     }
