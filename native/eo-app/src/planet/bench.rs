@@ -16,7 +16,8 @@ use eo_data::{
 };
 use eo_kit::{mesh::Sink, pcg::Geometry, pipeline::RungMesh};
 use eo_landmarks::geometry::{MeshArrays, chamfered_rect_ring};
-use glam::{DQuat, DVec3};
+use eo_player::tuning::capsule;
+use glam::{DMat3, DQuat, DVec3};
 use std::{path::Path, sync::Arc};
 
 pub(super) struct Bench {
@@ -122,7 +123,7 @@ pub(crate) struct Window {
     sites: Box<[Site]>,
     // Same tangent as the published collision island, including sites
     // excluded by spacing or the optional lighting prefix.
-    bounds: Box<[Bounds]>,
+    bounds: Box<[SeatBounds]>,
     indices: [usize; MAX_VISIBLE],
     count: usize,
     limit: usize,
@@ -130,6 +131,50 @@ pub(crate) struct Window {
 
 pub(crate) fn overlaps(a: Bounds, b: Bounds) -> bool {
     (0..3).all(|k| a.min[k] <= b.max[k] && b.min[k] <= a.max[k])
+}
+
+/// A bench's rigid local bounds, in the same tangent as the walker.
+/// Keep the world box as a cheap broad phase, then test the rounded body
+/// against the bench in its own frame.
+pub(crate) struct SeatBounds {
+    world: Bounds,
+    local: Bounds,
+    translation: DVec3,
+    world_to_local: DMat3,
+}
+
+impl SeatBounds {
+    fn new(placement: &Placement, frame: LocalFrame) -> Self {
+        let pose = placement.in_frame(frame);
+        Self {
+            world: pose.bounds,
+            local: placement.local_bounds,
+            translation: DVec3::from_array(pose.translation),
+            world_to_local: DMat3::from_cols_array_2d(&pose.basis).transpose(),
+        }
+    }
+
+    pub(crate) fn contacts(&self, body: Bounds) -> bool {
+        if !overlaps(self.world, body) {
+            return false;
+        }
+        // Walker::contact_bounds_in includes the controller skin, and
+        // extends the bottom by the sole-probe reach if grounded.
+        let r = capsule::RADIUS_M + capsule::CONTROLLER_OFFSET_M;
+        let center = (DVec3::from_array(body.min) + DVec3::from_array(body.max)) * 0.5;
+        let local = |y| {
+            self.world_to_local * (DVec3::new(center.x, y, center.z) - self.translation)
+        };
+        let bottom = local(body.min[1] + r);
+        let top = local(body.max[1] - r);
+        // The line between the sphere centers is vertical in the walker's
+        // frame. In the seat's tangent the endpoint envelope is conservative
+        // under the tiny relative tilt, and exact for parallel up axes.
+        let gap = (DVec3::from_array(self.local.min) - bottom.max(top))
+            .max(bottom.min(top) - DVec3::from_array(self.local.max))
+            .max(DVec3::ZERO);
+        gap.length_squared() <= r * r
+    }
 }
 
 fn present(scene: &eo_render::planet::Scene, placement: &Placement) -> bool {
@@ -147,18 +192,18 @@ pub(crate) fn lost_contact(
     current: &eo_render::planet::Scene,
     next: &eo_render::planet::Scene,
     capsule: Bounds,
-) -> Option<Box<[Bounds]>> {
-    // Keep the precise boxes, never their union. Adjacent supports can
-    // overlap the same capsule even with the required 2.08 m spacing.
+) -> Option<Box<[SeatBounds]>> {
+    // Retain every missing seat separately so the walker can cross
+    // adjacent supports during one continuous contact.
     let missing: Box<[_]> = current.objects.iter().rev().filter_map(|(p, _)| {
         if p.resource.family.as_ref() != FAMILY || p.object.source.as_ref() != "osm/node"
             || present(next, p)
         {
             return None;
         }
-        Some(p.in_frame(current.frame).bounds)
+        Some(SeatBounds::new(p, current.frame))
     }).collect();
-    missing.iter().any(|&b| overlaps(b, capsule)).then_some(missing)
+    missing.iter().any(|b| b.contacts(capsule)).then_some(missing)
 }
 
 fn centre(eye: GeoPos) -> Ecef {
@@ -208,7 +253,7 @@ impl Window {
     /// retire one underfoot. A recook may change the lighting prefix, so
     /// check all surveyed candidates (at most MAX_SURVEY) before queuing.
     pub(crate) fn occupied(&self, clearance: Bounds) -> bool {
-        self.bounds.iter().any(|&b| overlaps(b, clearance))
+        self.bounds.iter().any(|b| b.contacts(clearance))
     }
 
     pub(crate) fn current(&self, eye: GeoPos) -> bool {
@@ -461,14 +506,14 @@ impl Catalog {
             }
         };
         let frame = LocalFrame::at(GeoPos::new(eye.lat(), eye.lon(), 0.).unwrap());
-        sites.bounds = sites.sites.iter().map(|s| placement(s).in_frame(frame).bounds).collect();
+        sites.bounds = sites.sites.iter().map(|s| SeatBounds::new(&placement(s), frame)).collect();
         // A bench can straddle a leaf boundary. Rank an existing contact
         // before owner priority, spacing and both budgets. Only the displayed
         // cut proves residency after cancellation, never the worker cache.
         let mut pinned = [false; MAX_SURVEY];
         if let Some((capsule, scene)) = clearance {
-            for (i, &bounds) in sites.bounds.iter().enumerate() {
-                pinned[i] = overlaps(bounds, capsule) && present(scene, &placement(&sites.sites[i]));
+            for (i, bounds) in sites.bounds.iter().enumerate() {
+                pinned[i] = bounds.contacts(capsule) && present(scene, &placement(&sites.sites[i]));
             }
             if pinned[..sites.sites.len()].contains(&true) {
                 (sites.indices, sites.count) = sites.nearest(sites.origin, limit, &pinned);
@@ -482,7 +527,7 @@ impl Catalog {
             let index = sites.indices[i];
             let placement = placement(&sites.sites[index]);
             if let Some((capsule, _)) = clearance
-                && overlaps(sites.bounds[index], capsule)
+                && sites.bounds[index].contacts(capsule)
                 && !pinned[index]
             {
                 continue;

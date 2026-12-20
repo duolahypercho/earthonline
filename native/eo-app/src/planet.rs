@@ -415,7 +415,7 @@ pub struct Flight {
     eye: Option<GeoPos>,
     grounded: bool,
     walker: Option<Walker>,
-    held_seats: Option<Box<[Bounds]>>,
+    held_seats: Option<Box<[osm::bench::SeatBounds]>>,
     jump_held: bool,
     jump_pressed: bool,
 }
@@ -784,7 +784,7 @@ impl Flight {
                 if CellId::at(walker.position(), DETAIL_LEVEL) != Some(island.owner)
                     && !self.held_seats.as_ref().is_some_and(|seats| {
                         let body = walker.contact_bounds_in(island.ground.frame);
-                        seats.iter().any(|&b| osm::bench::overlaps(b, body))
+                        seats.iter().any(|b| b.contacts(body))
                     })
                 {
                     break;
@@ -944,7 +944,7 @@ impl Flight {
         // crossing from one missing support onto the next.
         if let (Some(seats), Some(w), Some(cut)) = (&self.held_seats, &self.walker, &self.active) {
             let body = w.contact_bounds_in(cut.ground.frame);
-            if seats.iter().any(|&b| osm::bench::overlaps(b, body)) {
+            if seats.iter().any(|b| b.contacts(body)) {
                 return self.commit(p, fly, grid);
             }
         }

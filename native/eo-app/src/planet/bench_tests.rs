@@ -227,6 +227,86 @@ fn planet_furniture_walk_defers_occupied_replacement_and_cancels_return() -> Res
 }
 
 #[test]
+fn planet_furniture_rotated_row_releases_a_clear_walker() -> Result<()> {
+    use std::fs;
+
+    let dir = std::env::temp_dir().join(format!("eo-seat-rotated-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let result = (|| -> Result<()> {
+        let cell = focus(parse_pos("52.5199759,13.4059575,0")?);
+        let center = cell.point([0.5; 2]);
+        let frame = LocalFrame::at(center);
+        let axis = DVec3::new(1., 0., -1.).normalize();
+        let front = DVec3::new(1., 0., 1.).normalize();
+        let point = |x: f64, z: f64| {
+            frame.world((axis * x + front * z).to_array()).geodetic().unwrap()
+        };
+        let path = seat_package(&dir, center, point, |id| match id {
+            1 => point(-1.05, 0.),
+            2 => point(1.05, 0.),
+            _ => point(12. + ((id - 3) % 6) as f64 * 3., 3. + ((id - 3) / 6) as f64 * 3.),
+        }, 135.)?;
+        let start = point(-1.05, 0.03);
+        let opts = Options {
+            on: true, no_cache: true, furniture: true, lumen: true, package: Some(path),
+            start: GeoPos::new(start.lat(), start.lon(), 100.),
+            ..Default::default()
+        };
+        let grid = tests::grid();
+        let mut cook = Cook::new(&opts, None)?;
+        cook.palette = Some(regional_gpu::registry(&grid, &eo_assets::kit::KitLibrary::load()?)?);
+        cook.furniture = false;
+        let empty = cook.cook(start, None, true)?;
+        let empty_scene = empty.scene.clone();
+        cook.furniture = true;
+        let mut fly = FlyMode::default();
+        let mut f = Flight::start_cooked(
+            cook, &opts, GeoFrame::new(Frame::sf(), 1., 1.), &mut fly, &grid,
+        )?;
+        assert!(f.key("KeyT"));
+        tests::settle(&mut f, &mut fly, &grid);
+        let old = f.active().scene.clone();
+        let row: Vec<_> = old.objects.iter().filter(|(p, _)| {
+            p.object.source.as_ref() == "osm/node" && matches!(p.object.key, 1 | 2)
+        }).map(|(p, _)| p.in_frame(old.frame).bounds).collect();
+        assert_eq!(row.len(), 2);
+
+        // A real landing on the seat prevents the mandatory replacement.
+        let w = f.walker.as_ref().unwrap();
+        let feet = w.body.feet();
+        let ground = f.active().ground.clone();
+        assert!(w.body.grounded);
+        assert!((feet.y - ground.support(feet.x, feet.z).unwrap()) > 0.35);
+        let p = w.position();
+        f.install(empty, p, &mut fly, &grid)?;
+        assert!(Arc::ptr_eq(&old, &f.active().scene));
+        assert!(f.held_seats.is_some());
+
+        // Walk parallel to this diagonal row, including the midpoint of
+        // the 2.10 m spacing. The old world boxes overlap the capsule for
+        // the whole route, but the nearest wooden edge is 0.414 m away.
+        let before = fly.eye;
+        for i in -21..=21 {
+            let [x, _, z] = ground.frame.local(point(i as f64 * 0.05, 0.65).ecef());
+            let walker = f.walker.as_mut().unwrap();
+            walker.body.teleport_feet(DVec3::new(x, ground.support(x, z).unwrap(), z));
+            let body = walker.contact_bounds_in(ground.frame);
+            let broad = row.iter().filter(|&&b| osm::bench::overlaps(b, body)).count();
+            assert!(broad >= 1, "world box should overlap at sample {i}");
+            if i == 0 { assert_eq!(broad, 2); }
+            assert!(osm::bench::lost_contact(&old, &empty_scene, body).is_none(), "sample {i}");
+        }
+        fly.eye = f.walker.as_ref().unwrap().eye();
+        f.advance(before, &mut fly, &grid)?;
+        assert!(f.held_seats.is_none());
+        tests::settle(&mut f, &mut fly, &grid);
+        Ok(())
+    })();
+    fs::remove_dir_all(dir)?;
+    result
+}
+
+#[test]
 fn planet_furniture_walk_keeps_support_across_a_full_leaf() -> Result<()> {
     walk_across_leaf(false)
 }
