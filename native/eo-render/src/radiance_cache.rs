@@ -124,6 +124,29 @@ impl MotionRefresh {
 #[cfg(test)]
 mod motion_tests {
     #[test]
+    fn lumen_radiance_cache_motion_receipt_expires_before_another_schedule() {
+        use super::*;
+        let mut state = RcRuntimeState {
+            native: Some(Box::default()),
+            motion: MotionRefresh::for_launch(&[MOTION_REFRESH_SWITCHES[0].into()]),
+            scheduler: ProbeScheduler::new(),
+            adaptive: AdaptiveConvergence::new(),
+            scratch_resets: vec![],
+            scratch_updates: vec![],
+            stats: RadianceCacheStats::default(),
+            converge_frames: 0,
+        };
+        for reason in ["scene unavailable", "world reset"] {
+            state.native.as_mut().unwrap().source.current_revalidation = true;
+            state.motion.cells = 64;
+            state.invalidate(reason);
+            assert!(state.motion.enabled);
+            assert_eq!(state.motion.cells, 0);
+            assert!(!state.native.as_ref().unwrap().source.current_revalidation);
+        }
+    }
+
+    #[test]
     fn lumen_radiance_cache_motion_refresh_keeps_sweep_and_current_owners() {
         use super::*;
         use std::collections::BTreeSet;
@@ -1274,6 +1297,7 @@ struct RcRuntimeState {
 
 impl RcRuntimeState {
     fn invalidate(&mut self, reason: &'static str) {
+        self.motion.cells = 0;
         if let Some(grid) = &mut self.native {
             grid.invalidate();
             grid.source.reset(reason, grid.frames + 1);
