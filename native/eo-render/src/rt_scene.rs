@@ -1391,6 +1391,7 @@ pub(crate) fn selected_scene() -> String {
 pub fn module_source(pass: &str) -> String {
     // (`--supermarket`, `--interior-pbr`, `--rt-refine`, `--unified-reflect`) their blocks (`// sf:`) with their code compiled in.
     let mut pass_sel = crate::look::sf_select(pass);
+    crate::rt_gi::lumen::scene::regional_queries(&mut pass_sel);
     if pass_sel.contains("/* lrc:visibility */") {
         pass_sel=pass_sel.replace("/* lrc:visibility */ return false;", r#"
         let delta=probe-origin;

@@ -718,6 +718,30 @@ impl SurfaceCache {
     }
 }
 
+/// Specialize only the unbounded lighting rays in the reviewed ports.
+/// Visibility between known endpoints (including probe relocation and
+/// card capture) still needs the full segment. Keep the original reach
+/// for the light response and use identical limits for probe validation.
+pub(crate) fn regional_queries(pass: &mut String) {
+    fn redirect(pass: &mut String, call: &str, args: &str) {
+        assert_eq!(pass.matches(call).count(), 1, "unexpected Lumen ray binding for {call}");
+        *pass = pass.replacen(call, &format!("rt_secondary_hit_ex({args})"), 1);
+    }
+
+    if pass.contains("fn lr_trace(") {
+        redirect(pass, "rt_hit(o,d,.001,reach)", "o,d,.001,reach,false,0.");
+    }
+    if pass.contains("fn lrc_relocate(") {
+        for args in [
+            "o,d,0.,limit,false,limit+1.",
+            "o,d,0.,rc.frame_rot.w,true,0.",
+            "origin,lrc_ray(i),0.,reach,false,reach+1.",
+        ] {
+            redirect(pass, &format!("rt_hit_ex({args})"), args);
+        }
+    }
+}
+
 pub(crate) fn shader(earth: String, pass: &str) -> String {
     let capture = pass.contains("fn lc_capture(");
     let trace = pass.contains("fn lr_trace(");

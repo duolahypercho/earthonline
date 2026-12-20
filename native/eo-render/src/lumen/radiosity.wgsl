@@ -114,11 +114,7 @@ fn lr_trace(@builtin(global_invocation_id) id: vec3u) {
         let o = lr_position(id.z,coord,t.lit_depth.w) + n * .001;
         let d = lr_direction(n,id.xy % 4u,lr_texel_center(id.xy / 4u));
         let reach = bitcast<f32>(lc.settings.w);
-        // Preserve the card's reach key even at the edge of the regional
-        // scene. Empty intervals follow the ordinary sky miss below.
-        let limit = rt_secondary_reach(o,d,reach);
-        var h: RtHit;
-        if (limit > .001) { h = rt_hit(o,d,.001,limit); }
+        let h = rt_hit(o,d,.001,reach);
         if (h.hit) {
             var prior = vec3f(0.);
             let hit = lc_projected(h,o + h.t * d,0.,reach,&prior);

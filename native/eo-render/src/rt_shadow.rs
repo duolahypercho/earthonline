@@ -635,6 +635,46 @@ fn furnace(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) gr
     }
 
     #[test]
+    fn regional_secondary_gpu_traces_lighting_without_crossing_missing_geometry() {
+        let scene = crate::wgsl!("rt_scene.wgsl");
+        let mut src = wgsl_functions(&[
+            (crate::wgsl!("look_common.wgsl"), "lk_regional_view"),
+            (scene, "rt_secondary_reach"),
+            (scene, "rt_secondary_hit_ex"),
+        ]);
+        // A blocker 269 m away sits one metre beyond the supported disk
+        // when tracing from x=500. Also exercise the no-query rim case.
+        src += r#"
+struct Camera { lx: array<vec4f, 1> }
+var<private> look: Camera;
+struct RtHit { hit: bool, t: f32, n: vec3f, flags: u32 }
+fn rt_hit_ex(o: vec3f, d: vec3f, near: f32, far: f32, back: bool, cutoff: f32) -> RtHit {
+    let hit = near < 269. && far >= 269.;
+    return RtHit(hit, min(269., far), vec3f(1., 0., 0.), select(1u, 2u, back && cutoff == 0.));
+}
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    look.lx[0].x = bitcast<f32>(select(0x3f800000u, 0x3f800100u, id.y == 1u));
+    let d = vec3f(1., 0., 0.);
+    let o = vec3f(select(498., 500., id.x == 1u), 812., 0.);
+    let h = rt_secondary_hit_ex(o, d, 0., 760., true, 0.);
+    let rim = rt_secondary_hit_ex(vec3f(768., 812., 0.), d, .001, 760., false, 761.);
+    let i = 2u * (2u * id.y + id.x);
+    results[i] = vec4f(select(0., 1., h.hit), h.t, h.n.y, f32(h.flags));
+    results[i+1u] = vec4f(select(0., 1., rim.hit), rim.t, rim.n.y, f32(rim.flags));
+}
+"#;
+        let Some(rows) = crate::metal_energy_tests::read_grid(src, 2, 2) else { return };
+        let supported = [1., 269., 0., 2., 1., 269., 0., 1.];
+        assert_eq!(rows[0], supported);
+        assert_eq!(rows[1], supported);
+        assert_eq!(rows[2], [1., 269., 0., 2., 0., 0., 1., 0.]);
+        let edge = [0., 268., 0., 2., 0., 0., 1., 0.];
+        assert!(rows[3].iter().zip(edge).all(|(x, y)| (*x - y).abs() < 0.001), "{rows:?}");
+    }
+
+    #[test]
     fn regional_secondary_gpu_keeps_supported_blockers_and_raster_fallback() {
         let flags = crate::look::ShaderFeatures { source_lighting: true, ..crate::look::ShaderFeatures::NONE };
         let scene = crate::look::with_shader_features(flags, || crate::look::sf_select(crate::wgsl!("rt_scene.wgsl")));

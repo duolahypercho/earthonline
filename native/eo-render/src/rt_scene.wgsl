@@ -1944,6 +1944,20 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
     return r;
 }
 
+// Incident lighting is supported only on the contiguous part of this ray
+// inside the regional acceleration structure. Return the same miss state
+// as a completed trace, including the distance and the up-facing normal.
+fn rt_secondary_hit_ex(o: vec3f, d: vec3f, tmin: f32, reach: f32, stop_on_bf: bool, distance_only_before: f32) -> RtHit {
+    let limit = rt_secondary_reach(o, d, reach);
+    if (limit <= tmin) {
+        var miss: RtHit;
+        miss.t = limit;
+        miss.n = vec3f(0., 1., 0.);
+        return miss;
+    }
+    return rt_hit_ex(o, d, tmin, limit, stop_on_bf, distance_only_before);
+}
+
 // Standard nearest-hit trace (constant-folds `stop_on_bf = false` out cleanly).
 fn rt_hit(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32) -> RtHit {
     return rt_hit_ex(o, d, tmin, tmax, false, 0.0);
