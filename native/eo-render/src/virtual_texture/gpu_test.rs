@@ -612,8 +612,10 @@ fn virtual_texture_gpu_batched_bc_uploads_preserve_physical_tiles() -> anyhow::R
     let mut pages = Vec::new();
     for segment in 0..2 * SHARED_SLICES {
         let grid = if segment < SHARED_SLICES { GRID } else { MIP_GRID };
-        // Reversed pair, row break, separated adjacent pair, and a slice break
-        // (including the mip transition). Eight pages also hit the batch limit.
+        // A full batch and one more in the same row. Then a reversed
+        // pair, row break, separated adjacent pair, and a slice break
+        // (including the mip transition).
+        pages.extend((0..9).map(|x| page(segment, 3 * grid + x)));
         pages.extend([
             page(segment, 2),
             page(segment, 1),
@@ -697,6 +699,9 @@ fn virtual_texture_gpu_batched_bc_uploads_preserve_physical_tiles() -> anyhow::R
     }
     batch.flush(q, &textures, base);
     assert!(batch.writes < (pages.len() * textures.len()) as u32);
+    // Each segment has nine uploaded runs, including two next to each
+    // other at the batch limit. Each run must write all three maps.
+    assert_eq!(batch.writes, (9 * 2 * SHARED_SLICES * textures.len()) as u32);
 
     // Read only the tested pages and guards, in raw compressed block rows.
     let stride = row_bytes.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize);
