@@ -2268,6 +2268,7 @@ Display, world, capture, streaming & hardware:\n\
     eo_street::options::set_real_switchbacks_from_args(raw);
     eo_render::optics_pbr::set_from_args(raw);
     eo_render::pbr_pipeline::set_from_args(raw);
+    eo_render::virtual_texture::set_upload_budget(a.upload_budget);
     // (`--hybrid-rooms`) Tier A instanced 3D rooms & near-rung kit glass partition.
     eo_render::hybrid_rooms::set_enabled(a.look.hybrid_rooms);
     // (`--light-balance`, off by default; bundled with `--photoreal` unless `--no-light-balance`) indirect light of the right amount and kind.

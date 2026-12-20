@@ -36,9 +36,15 @@ fn pom_project(p: vec3f, px: vec3f, py: vec3f, dx: vec2f, dy: vec2f) -> vec2f {
     return (dx * dot(cross(p, py), axis) + dy * dot(cross(px, p), axis)) / d;
 }
 
+fn pom_read(tex: texture_2d_array<f32>, smp: sampler, layer: i32, uv: vec2f,
+            dx: vec2f, dy: vec2f, channel: u32) -> f32 {
+    // VT_HEIGHT_SAMPLE
+    return textureSampleGrad(tex, smp, uv, layer, dx, dy)[channel];
+}
+
 fn pom_height(tex: texture_2d_array<f32>, smp: sampler, layer: i32, uv: vec2f,
               dx: vec2f, dy: vec2f, channel: u32, span: vec2f, fill: f32) -> f32 {
-    let raw = textureSampleGrad(tex, smp, uv, layer, dx, dy)[channel];
+    let raw = pom_read(tex, smp, layer, uv, dx, dy, channel);
     return max(fill, clamp((raw - span.x) / max(span.y - span.x, .02), 0., 1.));
 }
 
@@ -68,7 +74,7 @@ fn pom_shadow(tex: texture_2d_array<f32>, smp: sampler, layer: i32, hit: PomHit,
               dx: vec2f, dy: vec2f, channel: u32, sun_delta: vec2f, nl: f32, w: f32) {
     if (hit.depth > .04 && nl > .06 && w > .01) {
         let climb = hit.depth * .5;
-        let h = textureSampleGrad(tex, smp, hit.uv + sun_delta * climb, layer, dx, dy)[channel];
+        let h = pom_read(tex, smp, layer, hit.uv + sun_delta * climb, dx, dy, channel);
         let occ = clamp((h + climb - 1.) * 2.7, 0., 1.);
         pom_sun_visibility = min(pom_sun_visibility, 1. - occ * w * smoothstep(.06, .24, nl));
     }

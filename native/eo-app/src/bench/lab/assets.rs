@@ -241,6 +241,8 @@ impl Assets {
         let mut warnings = vec![];
         let live_why = if !renderer.cc0.is_on() {
             Some("the CC0 sets are not on in this game (still loading, or off)")
+        } else if eo_render::virtual_texture::enabled() {
+            Some("virtual texture packs use immutable verified pages for this launch")
         } else if eo_render::pbr_pipeline::texture_stream() {
             Some("with --texture-stream the sets move between pool slots, which this swap does not follow")
         } else {

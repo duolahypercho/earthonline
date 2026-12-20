@@ -4272,6 +4272,7 @@ fn sf_select_full(
         "AGE_MODEL" => crate::pbr_pipeline::age_model() && weather_fx_floor,
         "TEXTURE_STREAM" => crate::pbr_pipeline::texture_stream() && weather_fx_floor,
         "TEXTURE_STREAM_ALL" => crate::pbr_pipeline::texture_stream(),
+        "VIRTUAL_TEXTURES" => crate::virtual_texture::enabled(),
         "FAR_SURFACE" => crate::pbr_pipeline::far_surface(),
         "MATERIAL_PARALLAX" => crate::pbr_pipeline::material_parallax(),
         "SURFACE_RELIEF" => crate::pbr_pipeline::surface_relief() && weather_fx_floor,
@@ -5864,6 +5865,14 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
             world_decals_mask,
         )
     });
+    if crate::virtual_texture::enabled() {
+        // Keep the material array's runtime length and all existing readers.
+        // Only city shaders bind this writable prefix. In particular the park
+        // and glTF relief paths use their ordinary channel numbers (0..3).
+        s = s.replace("cc0_mats", "vt_materials.entries")
+            .replace("// VT_HEIGHT_SAMPLE", "if (channel == 4u) { return cc0_sample_rhm(uv, layer, dx, dy).z; }");
+        s.push_str(&crate::virtual_texture::shader());
+    }
     if weather_fx_floor && (shader_features().water_profiles || shader_features().water_waves) {
         s.push_str(&eo_water::profiles::wgsl_constants());
         if shader_features().water_waves {

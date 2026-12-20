@@ -1474,12 +1474,15 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
             let cam = (seg.camera)(cam_i, path_frames);
             renderer.observe_view(&cam, Some(path_t0 + cam_i as f64 * FRAME_PERIOD_S)); // camera time
             // Streaming on the render thread: queue arrivals, write <= the upload budget.
-            let pf = if streams {
+            let mut pf = if streams {
                 models.set_camera(cam.eye);
                 models.pump(&ctx, &renderer, &world, cam.eye)?
             } else {
                 Default::default()
             };
+            if !streams && !props.on {
+                pf.bytes = renderer.cc0.pump_virtual(&ctx.queue, args.upload_budget).0;
+            }
             // with the realtime drive the simulation advances by the wall time of the last frame.
             let sim_dt = if realtime { starts.len().checked_sub(2).map(|k| (t0 - starts[k]).as_secs_f64()).unwrap_or(FRAME_PERIOD_S).min(0.1) } else { FRAME_PERIOD_S };
             if props.on {
@@ -1487,7 +1490,8 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
                 hitch::timed(hitch::Phase::PropsPump, || props.pump(&ctx, &renderer, &mut models.uploads, cam.eye, Some(agents.sim_time), sim_dt)); // timed
                 if !streams {
                     let _s = hitch::span(hitch::Phase::Uploads); // timed
-                    let _ = models.uploads.pump(&renderer, &ctx.queue);
+                    let (uploads, _) = models.uploads.pump(&renderer, &ctx.queue);
+                    if eo_render::virtual_texture::enabled() { pf.bytes = uploads.bytes; }
                 }
                 agents.parked = hitch::timed(hitch::Phase::ParkedAgents, || props.parked_agents(agents.lib.as_deref(), cam.eye).to_vec()); // timed
             }
@@ -2561,6 +2565,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         "hlod_gpu_bytes": renderer.hlod.get().map(|h| serde_json::json!({ "vertex": h.bytes[0], "index": h.bytes[1], "pages": h.bytes[2], "tables": h.bytes[3] })), // hlod
         "props": props.report(renderer.props.get().map(|p| p.bytes)), // props
         "cc0": models.cc0.as_ref().map(|c| c.report()), // cc0
+        "virtual_texturing": renderer.cc0.virtual_report(),
         "streaming": {
             "bytes_uploaded_total": ms.bytes_uploaded, "largest_upload_in_one_frame_bytes": ms.max_pump_bytes,
             "longest_render_thread_pump_ms": ms.max_pump_ms, "upload_budget_bytes_per_frame": args.upload_budget,

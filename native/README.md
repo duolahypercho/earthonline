@@ -1885,6 +1885,19 @@ affect the numbers.
 
 ### Kill switches
 
+* `--virtual-texturing` opts into feedback-driven 4K CC0 pages for
+  `WoodSiding009`, `WoodSiding011`, `brick_wall_006` and `yellow_bricks`.
+  `--no-virtual-texturing` restores full layers (default). Requires the CC0
+  pack, BC textures, writable fragment storage and room for one page and
+  table after the kit upload reserve. At 2K or with `--texture-stream`
+  the existing path takes precedence. Missing scans keep the kit fallback.
+  The renderer shares one physical slice across the four scans and pins
+  mips 5–10. A miss samples a resident ancestor. The page reader checks
+  all three maps together before upload, using up to 1 MiB of the remaining
+  frame budget. `--no-virtual-texturing-cache` rebuilds the page packs in
+  `<cache>/cc0/vt`. Bench, shot and rendering status report
+  `virtual_texturing` with sample counts, misses, residency and upload costs.
+
 * The offscreen `pcg_buildings` example can compare the regional PCG
   planner with the original SF planner. See its [example-specific
   command line](eo-render/examples/pcg_buildings.rs) and

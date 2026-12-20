@@ -246,6 +246,7 @@ impl Renderer {
         } else if scene.is_none() {
             return;
         }
+        self.cc0.retire_virtual_interest();
         self.look.sky.invalidate_region();
         self.invalidate_lumen_region();
         let Some(scene) = scene else {

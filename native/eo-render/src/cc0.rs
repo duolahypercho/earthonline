@@ -30,6 +30,7 @@ use crate::landmarks::{
     SURFACE_SEAWALL, SURFACE_SHIFT,
 };
 use eo_assets::cc0 as ac;
+use crate::virtual_texture as vt;
 use std::sync::{OnceLock, RwLock};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
@@ -459,7 +460,8 @@ pub fn uv4k_base_layer() -> usize {
 pub fn uv4k_layer_of(name: &str) -> Option<u32> {
     let list = UV4K_MATERIALS.read().ok()?;
     let idx = list.iter().position(|n| n == name)?;
-    Some((uv4k_base_layer() + idx) as u32)
+    let base = uv4k_base_layer();
+    Some(vt::register(base + idx, base + list.len()) as u32)
 }
 
 /// Material array layers: the shared sets, then the terrain's when on, then set A's loaded ones,
@@ -494,6 +496,8 @@ pub fn stream_pool_slots() -> usize {
 pub fn gpu_material_slices() -> usize {
     if crate::pbr_pipeline::texture_stream() {
         (stream_tail_slices() + stream_pool_slots()).min(material_layers())
+    } else if vt::enabled() {
+        material_layers() - vt::SETS + 1
     } else {
         material_layers()
     }
@@ -615,6 +619,14 @@ pub fn all_sets() -> Vec<(ac::SetKind, u32, ac::SetDef)> {
     v.extend(station_loaded().enumerate().map(|(k, d)| (ac::SetKind::Material, (base + k) as u32, *d)));
     let base = base + station_loaded().count();
     v.extend(gas_station_loaded().enumerate().map(|(k, d)| (ac::SetKind::Material, (base + k) as u32, *d)));
+    if vt::enabled() {
+        let count = material_layers();
+        for (kind, layer, _) in &mut v {
+            if *kind == ac::SetKind::Material {
+                *layer = vt::register(*layer as usize, count) as u32;
+            }
+        }
+    }
     v
 }
 
@@ -633,6 +645,11 @@ fn layer_of_for(id: &str, set_a: u32, station_on: bool) -> Option<u32> {
 /// A material set's layer: the shared sets, then set A's, stations', gas station's (the terrain's
 /// are drawn by the terrain pass alone).
 pub fn layer_of(id: &str) -> Option<u32> {
+    let i = source_layer(id)?;
+    Some(if vt::enabled() { vt::register(i as usize, material_layers()) as u32 } else { i })
+}
+
+fn source_layer(id: &str) -> Option<u32> {
     let (set_a, station_on) = (set_a_uses(), station_sets_on());
     if let Some(l) = layer_of_for(id, set_a, station_on) {
         return Some(l);
@@ -1572,7 +1589,9 @@ pub fn wgsl_constants(scoring_m: f32) -> String {
     ] {
         s.push_str(&format!("const CC0_RUN_{k}: u32 = {v}u;\n"));
     }
+    let count = material_layers();
     for (i, d) in ac::MATERIAL_SETS.iter().enumerate() {
+        let i = vt::register(i, count);
         s.push_str(&format!("const CC0_L_{}: i32 = {i};\n", d.id.to_uppercase()));
     }
     for (i, d) in ac::DECAL_SETS.iter().enumerate() {
@@ -1580,7 +1599,7 @@ pub fn wgsl_constants(scoring_m: f32) -> String {
     }
     for (k, d) in TERRAIN_SETS.iter().enumerate() {
         // (a layer index past the arrays when the terrain's sets are off: never sampled then, GG3_MATERIALS false)
-        s.push_str(&format!("const CC0_L_{}: i32 = {};\n", d.id.to_uppercase(), ac::MATERIAL_SETS.len() + k));
+        s.push_str(&format!("const CC0_L_{}: i32 = {};\n", d.id.to_uppercase(), vt::register(ac::MATERIAL_SETS.len() + k, count)));
     }
     // (set A) a loaded set's layer; a set not loaded is -1, read only by code its use compiles in
     if set_a_uses() != 0 {
@@ -1815,6 +1834,7 @@ pub fn scoring_pitch_m() -> f32 {
 
 /// What `attach` allocates (once).
 struct Res {
+    vt: Option<vt::Gpu>,
     mat: [wgpu::Texture; 3],
     decal: [wgpu::Texture; 3],
     mats: wgpu::Buffer,
@@ -1840,6 +1860,8 @@ pub struct Cc0Gpu {
     placeholder: wgpu::Texture,
     /// Bound in the tables' and the decal grid's place until `attach`.
     dummy: wgpu::Buffer,
+    // A writable placeholder must not alias the read-only CC0 bindings.
+    vt_dummy: Option<wgpu::Buffer>,
     res: OnceLock<Res>,
     pub sampler: wgpu::Sampler,
     /// Requested switches (`RUN_*` without `RUN_ON`).
@@ -1895,6 +1917,7 @@ impl Cc0Gpu {
         Self {
             placeholder: placeholder(d, "cc0-placeholder"),
             dummy: storage(d, "cc0-dummy", 16),
+            vt_dummy: vt::enabled().then(|| storage(d, "cc0-vt-dummy", vt::BYTES + 16)),
             res: OnceLock::new(),
             sampler,
             options: AtomicU32::new(0),
@@ -1907,7 +1930,7 @@ impl Cc0Gpu {
         let p = || array_view(&self.placeholder);
         let Some(r) = self.res.get() else {
             let b = || self.dummy.clone();
-            return Bind { mat: [p(), p(), p()], decal: [p(), p(), p()], mats: b(), layers: b(), grid: b(), decals: b() };
+            return Bind { mat: [p(), p(), p()], decal: [p(), p(), p()], mats: self.vt_dummy.clone().unwrap_or_else(b), layers: b(), grid: b(), decals: b() };
         };
         let on = self.on.load(Ordering::Relaxed);
         let v = |t: &wgpu::Texture| if on { array_view(t) } else { p() };
@@ -1923,6 +1946,37 @@ impl Cc0Gpu {
 
     pub fn attached(&self) -> bool {
         self.res.get().is_some()
+    }
+
+    pub fn install_virtual(&self, index: usize, pack: eo_assets::virtual_texture::Pack) {
+        self.res.get().and_then(|r| r.vt.as_ref()).expect("VT attachment").install(index, pack);
+    }
+
+    pub fn virtual_ready(&self) -> bool {
+        self.res.get().and_then(|r| r.vt.as_ref()).is_none_or(vt::Gpu::ready)
+    }
+
+    pub(crate) fn active_vt(&self) -> Option<&vt::Gpu> {
+        self.res.get()?.vt.as_ref().filter(|_| self.is_on())
+    }
+
+    pub fn virtual_report(&self) -> serde_json::Value {
+        serde_json::json!({
+            "requested":crate::pbr_pipeline::virtual_texturing(), "compiled":vt::enabled(),
+            "active":self.active_vt().is_some(),
+            "cache":self.res.get().and_then(|r| r.vt.as_ref()).map(vt::Gpu::report)
+        })
+    }
+
+    pub fn retire_virtual_interest(&self) {
+        if let Some(vt) = self.active_vt() { vt.retire(); }
+    }
+
+    /// Called once per upload pump, or directly by fixed-scene capture frames
+    /// that intentionally freeze all other world uploads.
+    pub fn pump_virtual(&self, q: &wgpu::Queue, budget: u64) -> (u64, u32) {
+        let Some(r) = self.res.get() else { return (0, 0) };
+        r.vt.as_ref().map_or((0, 0), |vt| vt.pump(q, &r.mat, budget))
     }
 
     /// The switches the frame uniform carries: the options, plus `RUN_ON` once ready.
@@ -1994,15 +2048,19 @@ impl Cc0Gpu {
         // the street life's own cells after the grid, with its level on (none by default)
         let life = crate::street_life::level() > 0;
         let grid_vec4 = GRID_VEC4 + if life { LIFE_GRID_VEC4 } else { 0 };
+        let prefix = if vt::enabled() { vt::BYTES } else { 0 };
+        let buffer = storage(d, "cc0-mats", mats + prefix);
         let r = Res {
+            vt: vt::enabled().then(|| vt::Gpu::new(d, mat_slices as u32 - 1, buffer.clone())),
             mat,
             decal,
-            mats: storage(d, "cc0-mats", mats),
+            mats: buffer,
             layers: storage(d, "cc0-layers", layers),
             grid: storage(d, "cc0-grid", grid_vec4 * 16),
             decals: storage(d, "cc0-decals", DECAL_VEC4 * 16),
         };
         let bytes = 3 * (array_bytes(mat_res, mat_slices) + array_bytes(ac::DECAL_RES, dec_layers)) + mats + layers + grid_vec4 * 16 + DECAL_VEC4 * 16;
+        let bytes = bytes + if vt::enabled() { vt::OVERHEAD + vt::BYTES + 16 } else { 0 };
         if self.res.set(r).is_err() {
             return 0;
         }
@@ -2089,8 +2147,9 @@ impl Cc0Gpu {
     /// Write both tables and switch the sets on (the caller rebinds group 0: `Renderer::cc0_finish`).
     pub fn finish(&self, q: &wgpu::Queue, mats: &[[f32; 4]], layers: &[[f32; 4]]) {
         let Some(r) = self.res.get() else { return };
-        if (mats.len() * 16) as u64 <= r.mats.size() {
-            q.write_buffer(&r.mats, 0, bytemuck::cast_slice(mats));
+        let offset = if r.vt.is_some() { vt::BYTES } else { 0 };
+        if offset + (mats.len() * 16) as u64 <= r.mats.size() {
+            q.write_buffer(&r.mats, offset, bytemuck::cast_slice(mats));
         }
         if (layers.len() * 16) as u64 <= r.layers.size() {
             q.write_buffer(&r.layers, 0, bytemuck::cast_slice(layers));
