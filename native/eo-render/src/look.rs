@@ -5210,6 +5210,12 @@ pub fn city_shader_source_probe() -> String {
             "LK_STREAKS",
         ],
     )
+    // Every face upload in probe.rs and people_hero_probe.rs sets the
+    // probe-pass bit and clears its own cube lookup. Fold those two
+    // invariants in the face module only. On Metal, deferring the branch
+    // to the GPU also compiles the entire player-view lighting path here.
+    .replace("frame.copy_step.z", "(1.0)")
+    .replace("frame.probe_info.w", "(0.0)")
 }
 
 /// The comment in `look_light.wgsl` replaced by `city_shader_source_blend_rt`.
