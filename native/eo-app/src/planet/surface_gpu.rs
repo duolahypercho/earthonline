@@ -261,6 +261,13 @@ fn compare_shared(
         assert_eq!(b["fallback"], false);
     }
     assert_eq!(resolved["cache"]["failed"], 0, "{resolved}");
+    let transfers = &resolved["cache"]["transfers"];
+    let writes = transfers["texture_writes"].as_u64().unwrap();
+    let uploaded = resolved["cache"]["uploaded_pages"].as_u64().unwrap();
+    assert!(writes > 0 && writes <= 3 * uploaded);
+    if transfers["fill_frames"].as_u64().unwrap() > 0 {
+        assert!(writes < 3 * uploaded, "no adjacent transfers coalesced: {transfers}");
+    }
     assert_eq!(resolved["cache"]["atlas_mip1_slots"], 576);
     let need = resolved["cache"]["last_fine_demand"].as_u64().unwrap();
     let got = resolved["cache"]["resident_fine"].as_u64().unwrap();
@@ -1207,8 +1214,8 @@ fn survey_frame_for_scans(
             }
             anyhow::ensure!(
                 frames < 96 && started.elapsed() < Duration::from_secs(20),
-                "regional VT did not resolve after {frames} frames, {feedback:?}, {} total misses",
-                current["cache"]["misses"]
+                "regional VT did not resolve after {frames} frames, {feedback:?}, {} total misses, {}",
+                current["cache"]["misses"], after["transfers"]
             );
         } else if frames == 3 {
             break;
