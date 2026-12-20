@@ -156,7 +156,7 @@ pub fn log_window(event: &str, width: u32, height: u32, scale_factor: f64, msaa:
 pub struct FrameGuard {
     active: bool,
     gpu_ts: bool,
-    frame_id: u64,
+    pub(crate) frame_id: u64,
     start: Instant,
     c0: u64,
     present_wait_ms: f64,
@@ -179,6 +179,8 @@ pub struct LivePerfTracker {
 
 struct TrackerInner {
     last_frame_start: Option<Instant>,
+    // Summary vectors are drained before a live status request can read them.
+    last_cpu: Option<(u64, f64, f64, f64)>,
     last_eye: Option<Vec3>,
     last_summary: Instant,
     last_hitch_sec: Instant,
@@ -211,8 +213,9 @@ impl LivePerfTracker {
             json!({"frame": sample.frame_id, "total_ms": sample.total_ms,
                    "serial_ms": sample.serial_sum_ms, "passes_ms": passes, "lumen_ms": lumen})
         });
-        json!({"frame": self.frame_id, "cpu_work_ms": t.cpu_ms.last(),
-               "wall_ms": t.wall_ms.last(), "present_wait_ms": t.present_ms.last(), "gpu": gpu})
+        let cpu = t.last_cpu.filter(|s| s.0 == self.frame_id);
+        json!({"frame": self.frame_id, "cpu_work_ms": cpu.map(|s| s.1),
+               "wall_ms": cpu.map(|s| s.2), "present_wait_ms": cpu.map(|s| s.3), "gpu": gpu})
     }
 
     fn build_inner() -> TrackerInner {
@@ -220,6 +223,7 @@ impl LivePerfTracker {
         let now = Instant::now();
         TrackerInner {
             last_frame_start: None,
+            last_cpu: None,
             last_eye: None,
             last_summary: now,
             last_hitch_sec: now,
@@ -383,6 +387,7 @@ impl LivePerfTracker {
         let cam_step_m = t.last_eye.map_or(0.0, |p| p.distance(eye));
         t.last_eye = Some(eye);
 
+        t.last_cpu = Some((fg.frame_id, cpu_work_ms, wall_ms, fg.present_wait_ms));
         t.wall_ms.push(wall_ms);
         t.present_ms.push(fg.present_wait_ms);
         t.cpu_ms.push(cpu_work_ms);

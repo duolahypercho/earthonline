@@ -30,6 +30,35 @@ fn play(flags: &[&str]) -> (Args, PlayGlobals) {
 }
 
 #[test]
+fn high_market_controls_parse_in_bench_and_play() {
+    use eo_render::pbr_pipeline::BIT_VIRTUAL_TEXTURES;
+    let shared = "--play-look --quality high --width 1920 --height 1080 --no-dynamic-res --render-scale 1 \
+        --photoreal-trees --fig-assembly --nanite-pages --nanite-lod --fig-trace --fig-visible-normals \
+        --rt-scene-match --foliage-velocity --lumen --lumen-radiance-cache --material-parallax --weather marine \
+        --weather-fx --taa --time-of-day 13.5 --crowd --human-generator --human-body --metahuman-actor \
+        --strand-hair --strand-depth-order --people-eye-chart --people-inset-shadows --cc0-res 4096 \
+        --no-texture-stream --no-rt-shadows --no-dof --no-hdr";
+    for (vt, vsm) in [(true, true), (false, true), (true, false), (false, false)] {
+        let mut flags: Vec<_> = shared.split_whitespace().collect();
+        flags.push(if vt { "--virtual-texturing" } else { "--no-virtual-texturing" });
+        flags.push(if vsm { "--virtual-shadow-maps" } else { "--no-virtual-shadow-maps" });
+        let (player, globals) = play(&[&flags[..], &["--planet", "--spawn", "2080.21,-1716.04,-1.723"]].concat());
+        flags.extend(["--bench", "--pace", "none", "--segments", "pose-market"]);
+        let bench = main_parse(&flags);
+        assert!(bench.bench);
+        for (args, g) in [(&player, &globals), (&bench, bench.play_globals.as_ref().unwrap())] {
+            assert_eq!((args.width, args.height, args.msaa), (1920, 1080, 1));
+            assert_eq!(args.quality.name(), "high");
+            assert!(!args.hdr && !args.look.sky.dof && args.look.sky.drs_target_fps == 0.0);
+            assert_eq!(args.look.sky.render_scale, 1.0);
+            assert_eq!(args.look.virtual_shadow_maps, vsm);
+            assert_eq!(g.pbr_pipeline_mask.unwrap() & BIT_VIRTUAL_TEXTURES != 0, vt);
+            assert!(args.metahuman_actor.is_some());
+        }
+    }
+}
+
+#[test]
 fn ordinary_play_stays_sharp_and_deliberate_focus_is_opt_in() {
     for (flags, expected) in [
         (&[][..], false),

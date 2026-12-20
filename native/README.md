@@ -2446,6 +2446,7 @@ take effect on the next launch. An absent file uses normal defaults.
 | `EO_LOOK_DEBUG`, `EO_AO_DEBUG` | Radiance probe read-back term (`10..18`, decoded with `eo_look::probe::decode_level`) and raw linear raster channels `19..25` with `--light-samples` |
 | `EO_VM_CACHE_IDLE_S` | macOS VM block cache idle eviction wait in seconds (default 10; `0` disables idle unmapping) |
 | `EO_DEVLOGS`, `EO_DEVLOGS_FILTER` | DevLogs mode, as `--devlogs` and `--devlogs-filter`: `1`/`true`/`on`/`stderr` for stderr alone, any other value a log file path, `0`/`off` off |
+| `EO_METAL_FRAME_TIMES` | Set to `1` on macOS to time render-thread submissions. In `--bench`, each segment records `metal_submissions` and `rendering_at_path_end`. In `--play`, enable the performance log's `draws` tag to record delayed `metal_frame` rows. [Timing scope](#metal-frame-timing) |
 | `EO_PERF_LOG`, `EO_PERF_TAGS`, `EO_PERF_HITCH_MS`, `EO_PERF_INTERVAL_MS` | The performance log, as `--perf-log` and its switches (the same values as `EO_DEVLOGS`); a command-line switch wins |
 | `EO_PIPELINE_THREADS` | How many worker threads build Metal pipelines at start-up (default 12, eo-render `pipeline_threads.rs`); `0` builds them where they are created, as `--no-pipeline-threads` |
 | `EO_GPU_GATE_HOLD_SETTLE` | `1`/`true`: hold the `EO_GPU_GATE` lock across inter-segment bench streaming settles, as before; unset (default): release the gate between paths so CPU/streaming settles overlap and take the gate only for RT builds and measured drawing |
@@ -3917,6 +3918,34 @@ Check it with:
 Timings are only meaningful on an otherwise idle machine: no build, no other
 GPU program. A change that costs frame time should say how much, per bench
 path, from matched runs with and without it (use the kill switches).
+
+### Metal frame timing
+
+`EO_METAL_FRAME_TIMES=1` collects the GPU intervals of Metal command buffers
+submitted through wgpu on the render thread. This includes uploads and posed
+geometry builds submitted before the main encoder. `union_ms` counts overlaps
+once. `earlier_ms` is the part submitted before the final submit and is already
+included. `span_ms` also includes the gaps. Work submitted independently on
+another thread or directly through a platform API falls outside this scope.
+
+In `--bench` the extra check charges each CPU frame plus the larger of the
+command buffer union and the existing cull-to-post time. Missing timings fail
+the extra check. `--check-max` enforces it on every path and `--check-budget`
+enforces the median on standard paths. The original pass measurements and
+checks remain available. This mode keeps the first attempt at every segment
+and disables contention retries. Save the raw results and compare fresh runs.
+
+In `--play` the `[PERF:DRAWS] metal_frame` records identify the redraw that
+submitted the work. `wall_ms` and `active_ms` cover the interval to the next
+successful redraw, including player input and simulation. The attempt counter
+advances even for redraws that abort before rendering. Reject intervals that
+include aborted attempts or gaps in attempts or frame IDs. Enable the GPU
+and hitch log tags for pass attribution by frame ID. `present_gpu_ms` reports the
+separate presentation buffer, which can include display waits. Completion of
+that buffer does not guarantee the drawable actually appeared on screen. Use consecutive frames with the requested
+render size, fixed scale, full renderer and the intended content visible.
+Leave extra redraws after the measured range for asynchronous reads. A
+missing GPU sample stays null. The recorder adds no GPU waits.
 
 ### Earth Engine live editing and shared performance over MCP
 

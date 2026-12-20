@@ -5240,6 +5240,8 @@ mod window {
         }
 
         fn redraw(&mut self, el: &ActiveEventLoop) {
+            #[cfg(target_os = "macos")]
+            let profile = crate::bench::submissions::play::Redraw::begin();
             self.run_tap_script(el);
             let photo_on = self.photo.as_ref().is_some_and(|p| p.on);
             // The same handler as window events and --tap-script. Forward is
@@ -6126,6 +6128,8 @@ mod window {
                 }
             }
             g.perf.record_render_work(&g.renderer, &fg);
+            #[cfg(target_os = "macos")]
+            let offscreen = surf.is_none();
             if let Some(surface) = surf {
                 g.window.pre_present_notify();
                 g.ctx.queue.present(surface);
@@ -6137,6 +6141,10 @@ mod window {
                     el.exit();
                     return;
                 }
+            }
+            #[cfg(target_os = "macos")]
+            if let Some(profile) = profile {
+                profile.finish(fg.frame_id, &g.renderer, &cam, (g.config.width, g.config.height), offscreen);
             }
             g.perf.frame_end(&g.renderer, cam.eye, fg);
             #[cfg(unix)]

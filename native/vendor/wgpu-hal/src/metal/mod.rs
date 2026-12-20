@@ -25,6 +25,9 @@ mod command;
 mod conv;
 mod device;
 mod library_from_metallib;
+// Earth Online change: optional profiling of the render thread's submissions.
+#[cfg(target_os = "macos")]
+pub mod frame_timing;
 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): pipelines built on worker threads.
 mod pipeline_reuse;
 mod pipeline_threads;
@@ -692,6 +695,9 @@ impl crate::Queue for Queue {
         (signal_fence, signal_value): (&Fence, crate::FenceValue),
     ) -> Result<(), crate::DeviceError> {
         autoreleasepool(|_| {
+            // Earth Online change: group the following buffers by submit.
+            #[cfg(target_os = "macos")]
+            frame_timing::begin_submit();
             // Drain caller-staged waits onto a dedicated command buffer
             // committed before the user CBs.
             //
@@ -737,6 +743,8 @@ impl crate::Queue for Queue {
                             .fetch_add(1, atomic::Ordering::AcqRel);
                         wait_cb.encodeSignalEvent_value(relay.event.as_ref(), release);
                     }
+                    #[cfg(target_os = "macos")]
+                    frame_timing::observe(&wait_cb);
                     wait_cb.commit();
                 }
             }
@@ -788,7 +796,10 @@ impl crate::Queue for Queue {
                 }
             };
 
+            // Earth Online change: observe the buffers before commit.
             for cmd_buffer in command_buffers {
+                #[cfg(target_os = "macos")]
+                frame_timing::observe(&cmd_buffer.raw);
                 cmd_buffer.raw.commit();
                 // One command buffer per `end_encoding` call moves from the
                 // "created but not yet submitted" bucket into the submitted
@@ -801,6 +812,8 @@ impl crate::Queue for Queue {
             }
 
             if let Some(raw) = extra_command_buffer {
+                #[cfg(target_os = "macos")]
+                frame_timing::observe(&raw);
                 raw.commit();
             }
             Ok(())
@@ -822,6 +835,9 @@ impl crate::Queue for Queue {
                 command_buffer.presentDrawable(&texture.drawable);
             }
 
+            // Earth Online change: presentation is timed separately.
+            #[cfg(target_os = "macos")]
+            frame_timing::observe_present(&command_buffer);
             command_buffer.commit();
 
             if texture.present_with_transaction {
