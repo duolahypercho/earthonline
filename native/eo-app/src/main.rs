@@ -350,6 +350,7 @@ pub struct Args {
     pub player_dna: Option<String>,
     /// One private fitted adult attached to an existing walker at startup.
     pub metahuman_actor: Option<quality::ActorSource>,
+    pub metahuman_fit: Option<quality::ActorSource>,
     /// (`--supermarket`; off by default: no tier, `--play` or `--play-look` turns it on) the
     /// walkable Bay Market at 182 2nd Street (supermarket.rs): its shell, fixtures and goods
     /// with UV0-mapped maps, its practicals, sliding doors and collision, the street props
@@ -782,6 +783,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
         crows: false, // `--crows`
         animal_sounds: true, // `--no-animal-sounds`
         metahuman_actor: None,
+        metahuman_fit: None,
         player_dna: None, // `--player-dna`
         supermarket: false, // `--supermarket`
         gas_station: false, // `--gas-station`
@@ -2041,6 +2043,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --human-training / --no-human-training  Show the fitted cast in training gear or everyday clothing.\n\
     --human-body / --no-human-body  Use fitted proportions and clothing with --human-generator. Off by default.\n\
     --shared-skeleton / --no-shared-skeleton  Put the --human-generator cast on the crowd's own skeletons and move it with the crowd's clips and walks (needs external/people, people-motions and people-styles). Off by default.\n\
+    --metahuman-fit [DIR]     Apply matching rest measurements to --metahuman-actor (DIR or EO_METAHUMAN_FIT). Off by default.\n\
     --metahuman-actor [DIR]   One fitted walker with --human-generator --human-body. DIR defaults to EO_METAHUMAN_ACTOR or external/metahuman-actor.\n\
     --human-generator [SEED]    Generate a cast with individual outfits (default seed 42). --no-human-generator restores the previous cast. --no-human-generator-cache forces a fresh cook.\n\
     --player-dna [ID]    People from the digital-human pack (external/human-dna), the player one of them; ID a preset or seed (off in all presets)\n\

@@ -1581,6 +1581,8 @@ fn glass_draw_end(meshes: &[eo_agents::GpuMesh]) -> u32 {
 pub struct PortraitRegistration {
     pub name: String,
     pub manifest_sha256: String,
+    pub fit_sha256: Option<String>,
+    pub stature_m: Option<f32>,
     pub model: u32,
     pub base_vertex: u32,
     pub vertices: u32,
@@ -3519,6 +3521,8 @@ impl AgentsGpu {
                 Some(Box::new(PortraitRegistration {
                     name: cast.names.first()?.clone(),
                     manifest_sha256: cast.manifest_sha256.clone(),
+                    fit_sha256: cast.fit_sha256.clone(),
+                    stature_m: cast.stature_m,
                     model,
                     base_vertex: mesh.base_vertex,
                     vertices: mesh.vertex_count,

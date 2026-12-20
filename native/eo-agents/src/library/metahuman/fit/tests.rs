@@ -54,6 +54,37 @@ fn metahuman_fit_preserves_generator_and_routes_all_tiers() {
         for mesh in model.meshes {
             assert_eq!(lib.meshes[mesh as usize].pad[..2],[model.skeleton,55]);
         }
+        // Compare the actual indexed skin and garment including joint weights.
+        let surfaces = |level: usize| {
+            let m = lib.meshes[model.meshes[level] as usize];
+            let indices = &lib.indices[m.first_index as usize..][..m.index_count as usize];
+            let mut tris = Vec::new();
+            for tri in indices.chunks_exact(3) {
+                let vertices = [0,1,2].map(|i| lib.vertices[m.base_vertex as usize + tri[i] as usize]);
+                if vertices.iter().all(|v| matches!(crate::vertex_role(v.tag),
+                    crate::M_ROLE_BODY_SKIN | crate::M_ROLE_CLOTH)) {
+                    let mut posed = vertices.map(|v| (v.pos.map(f32::to_bits), v.joints, v.weights));
+                    posed.sort();
+                    tris.push(posed);
+                }
+            }
+            tris.sort();
+            tris
+        };
+        let near = surfaces(1);
+        assert!(!near.is_empty());
+        for level in [2,3] {
+            let distant = surfaces(level);
+            assert!(distant == near, "LOD {level} changed fitted surfaces ({} vs {})", distant.len(), near.len());
+        }
+        let m = lib.meshes[model.meshes[0] as usize];
+        let drawn = lib.indices[m.first_index as usize..][..m.index_count as usize].iter()
+            .map(|&i| lib.vertices[m.base_vertex as usize + i as usize]);
+        let sole = drawn.clone().filter(|v| crate::vertex_role(v.tag) == crate::M_ROLE_CLOTH)
+            .map(|v| v.pos[1]).fold(f32::INFINITY, f32::min);
+        let crown = drawn.filter(|v| crate::vertex_role(v.tag) == crate::M_ROLE_FACE_SKIN)
+            .map(|v| v.pos[1]).fold(f32::NEG_INFINITY, f32::max);
+        assert!((cast.stature_m.unwrap() - (crown - sole)).abs() < 0.001);
         let hero = lib.meta.hero_models.iter().find(|h| h.model==id).unwrap();
         for (p,eye) in [(bind[7],hero.eye_left),(bind[8],hero.eye_right)] {
             assert!(Vec3::from(p).distance(Vec3::from_slice(&eye)) < 0.005);

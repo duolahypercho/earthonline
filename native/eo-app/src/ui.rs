@@ -625,11 +625,13 @@ fn apply_play_tier(sw: &crate::quality::Switches, a: &mut Args) {
     let npc = a.npc;
     let player_dna = a.player_dna.take();
     let crowd = a.metahuman_actor.take();
+    let fit = a.metahuman_fit.take();
     let interiors = (a.look.interior_volumes, a.look.station_patina, a.look.station_gi);
     sw.apply(a);
     a.npc = npc;
     a.player_dna = player_dna;
     a.metahuman_actor = crowd;
+    a.metahuman_fit = fit;
     (a.look.interior_volumes, a.look.station_patina, a.look.station_gi) = interiors;
 }
 
@@ -1392,6 +1394,7 @@ fn default_args() -> Args {
         crows: false,
         animal_sounds: true,
         metahuman_actor: None,
+        metahuman_fit: None,
         player_dna: None,
         supermarket: false,
         gas_station: false, // `--gas-station`

@@ -3258,6 +3258,7 @@ pub(crate) struct LibraryRecipe {
     opts: AgentOpts,
     player_spec: Option<String>,
     metahuman_actor: Option<crate::quality::ActorSource>,
+    metahuman_fit: Option<crate::quality::ActorSource>,
     test_character: Option<eo_agents::test_characters::Selection>,
     coupe: Option<eo_agents::library::local_coupe::LocalCoupe>,
     rail_ground: Ground,
@@ -3274,6 +3275,7 @@ impl LibraryRecipe {
     fn load(&self, replaced: &std::collections::BTreeMap<String, std::path::PathBuf>, footprints: Option<&Arc<FootprintSlot>>) -> Result<Loaded> {
         // (`--people-contact`) the people's contact anchors, made at load (never cached);
         // (`--people-capsules`) their body capsules in their place.
+        anyhow::ensure!(self.metahuman_fit.is_none() || self.metahuman_actor.is_some(), "--metahuman-fit requires --metahuman-actor");
         Library::load_replacing(&self.repo, self.cache.as_deref(), &self.people, self.cook, replaced).and_then(|mut lib| {
             if let Some(seed) = self.opts.npc.human_generator {
                 let preset = self.player_spec.as_deref().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
@@ -3288,7 +3290,13 @@ impl LibraryRecipe {
                 anyhow::ensure!(lib.generator.is_some(),
                     "--metahuman-actor needs the fitted 55-joint library. Supply --human-generator --human-body.");
                 let root = source.checked_root(&self.repo)?;
-                lib = lib.with_metahuman_actor(&root).map_err(|err| anyhow::anyhow!("--metahuman-actor {}: {err:#}", root.display()))?;
+                lib = if let Some(profile) = &self.metahuman_fit {
+                    let dir = profile.fit_root(&self.repo)?;
+                    lib.with_metahuman_fit(&root, &dir)
+                        .map_err(|err| anyhow::anyhow!("--metahuman-fit {} for {}: {err:#}", dir.display(), root.display()))?
+                } else {
+                    lib.with_metahuman_actor(&root).map_err(|err| anyhow::anyhow!("--metahuman-actor {}: {err:#}", root.display()))?
+                };
             }
             let traffic_models = TrafficModels::load(&lib)?;
             let report = match scale_report_from_library(&lib, &traffic_models.catalog) {
@@ -3614,7 +3622,7 @@ impl AgentRuntime {
             // (`--car-damage`) the cars' dent weights (their cages), drawn by agents_dents.wgsl
             car_damage: eo_player::damage::car_damage(),
         };
-        let recipe = LibraryRecipe { repo, cache, people, cook, opts, player_spec, metahuman_actor: args.metahuman_actor.clone(), test_character, coupe, rail_ground: rt.ground.clone() };
+        let recipe = LibraryRecipe { repo, cache, people, cook, opts, player_spec, metahuman_actor: args.metahuman_actor.clone(), metahuman_fit: args.metahuman_fit.clone(), test_character, coupe, rail_ground: rt.ground.clone() };
         rt.recipe = Some(recipe.clone());
         let footprints_slot = rt.model_footprints.clone();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -6357,6 +6365,7 @@ mod tests {
             opts: AgentOpts { npc, ..Default::default() },
             player_spec: args.player_dna,
             metahuman_actor: args.metahuman_actor,
+            metahuman_fit: args.metahuman_fit,
             test_character: None,
             coupe: None,
             rail_ground: Ground::Flat,

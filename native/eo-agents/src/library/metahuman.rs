@@ -814,6 +814,7 @@ fn smaller(
     budget: usize,
     tolerance: f32,
     extra: &[HeroVertexExtra],
+    preserve_fit: bool,
 ) -> Result<CookedTier> {
     ensure!(
         extra.is_empty() || extra.len() == src.vertices.len(),
@@ -859,13 +860,18 @@ fn smaller(
         attrs.extend(v.normal[..3].iter().map(|&a| f32::from(a) / 127.0));
         attrs.extend(v.uv.map(|a| f32::from(a) / 65535.0));
     }
+    // Keep the fitted clothes and underlying skin paired after the first
+    // reduction. Independent collapses pierce the shirt and shorts in motion.
+    let locked: Vec<_> = src.vertices.iter().map(|v| preserve_fit &&
+        matches!(crate::vertex_role(v.tag), crate::M_ROLE_BODY_SKIN | crate::M_ROLE_CLOTH)
+    ).collect();
     let reduced = meshopt::simplify_with_attributes_and_locks(
         &indices,
         &vertices,
         &attrs,
         &[0.002, 0.002, 0.002, 0.02, 0.02],
         5 * std::mem::size_of::<f32>(),
-        &vec![false; src.vertices.len()],
+        &locked,
         (budget * 3).min(indices.len()),
         tolerance,
         meshopt::SimplifyOptions::empty(),
@@ -1186,7 +1192,7 @@ impl Library {
             // The hat and hair affect culling but never the resident's
             // stature. For collections, use the shared crown and shoe sole
             // regardless of the order in which looks are registered.
-            let stature = if assembly.is_some() {
+            let stature = if assembly.is_some() || fit.is_some() {
                 let mut crown = f32::NEG_INFINITY;
                 let mut sole = f32::INFINITY;
                 for vertex in &lod.vertices {
@@ -1195,7 +1201,7 @@ impl Library {
                             crown = crown.max(vertex.pos[1])
                         }
                         crate::M_ROLE_CLOTH
-                            if vertex.uv[0] >= 32768 && (16384..32768).contains(&vertex.uv[1]) =>
+                            if fit.is_some() || (vertex.uv[0] >= 32768 && (16384..32768).contains(&vertex.uv[1])) =>
                         {
                             sole = sole.min(vertex.pos[1])
                         }
@@ -1233,7 +1239,7 @@ impl Library {
                         } else {
                             &[]
                         };
-                        smaller(&lod, budget, tolerance, extra)?
+                        smaller(&lod, budget, tolerance, extra, fit.is_some() && level >= 2)?
                     };
                 }
                 ensure!(
@@ -1531,14 +1537,14 @@ mod validation_tests {
         for v in &mut extra[3..] {
             v.attrs = [crate::HERO_GROOM_FLYAWAY, 127, 128, 0x86];
         }
-        let baseline = smaller(src, 20, 0.0, &[]).unwrap();
-        let legacy = smaller(src, 20, 0.0, &extra).unwrap();
+        let baseline = smaller(src, 20, 0.0, &[], false).unwrap();
+        let legacy = smaller(src, 20, 0.0, &extra, false).unwrap();
         assert_eq!(baseline.indices, legacy.indices);
         assert_eq!(legacy.indices.len(), 6);
         for v in &mut extra[..3] {
             v.attrs[0] = 0xfd;
         }
-        let reduced = smaller(src, 20, 0.0, &extra).unwrap();
+        let reduced = smaller(src, 20, 0.0, &extra, false).unwrap();
         assert_eq!(reduced.indices.len(), 3);
         assert_eq!(reduced.vertices.len(), 3);
         assert!(reduced.vertices.iter().all(|v| v.pos[2] == 0.0));

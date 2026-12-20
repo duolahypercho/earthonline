@@ -122,6 +122,15 @@ impl ActorSource {
         }
     }
 
+    pub fn fit_root(&self, repo: &std::path::Path) -> Result<std::path::PathBuf> {
+        let set = eo_data::external::Set { env: "EO_METAHUMAN_FIT", dir: "metahuman-fit" };
+        match self {
+            Self::Directory(path) => Ok(path.clone()),
+            Self::External => set.resolve(std::env::var_os(set.env), eo_data::external::default_enabled().then_some(repo))
+                .ok_or_else(|| anyhow!("--metahuman-fit requires DIR or EO_METAHUMAN_FIT with --no-external")),
+        }
+    }
+
     pub fn checked_root(&self, repo: &std::path::Path) -> Result<std::path::PathBuf> {
         let var = std::env::var_os(eo_data::external::METAHUMAN_ACTOR.env);
         let root = self.resolve_with(var, eo_data::external::default_enabled().then_some(repo))?;
@@ -769,6 +778,7 @@ pub struct Switches {
     portrait_dof: Option<bool>,
     player_dna: Option<(bool, Option<String>)>,
     metahuman_actor: Option<ActorSource>,
+    metahuman_fit: Option<ActorSource>,
     human_generator: Option<u64>,
     human_body: eo_agents::humans::BodyStyle,
     human_sculpt: bool,
@@ -1614,20 +1624,26 @@ impl Switches {
                 self.tunnels = Some(flag == "--tunnels");
                 0
             }
-            "--metahuman-actor" => {
+            "--metahuman-actor" | "--metahuman-fit" => {
+                let target = if flag == "--metahuman-fit" { &mut self.metahuman_fit } else { &mut self.metahuman_actor };
                 if let Some(path) = next.filter(|s| !s.starts_with("--")) {
                     if path.trim().is_empty() {
-                        bail!("--metahuman-actor expects a nonempty directory");
+                        bail!("{flag} expects a nonempty directory");
                     }
-                    self.metahuman_actor = Some(ActorSource::Directory(path.into()));
+                    *target = Some(ActorSource::Directory(path.into()));
                     1
                 } else {
-                    self.metahuman_actor = Some(ActorSource::External);
+                    *target = Some(ActorSource::External);
                     0
                 }
             }
+            "--no-metahuman-fit" => {
+                self.metahuman_fit = None;
+                0
+            }
             "--no-metahuman-actor" => {
                 self.metahuman_actor = None;
+                self.metahuman_fit = None;
                 0
             }
             "--human-generator" => {
@@ -2146,6 +2162,7 @@ impl Switches {
         a.npc.daily = daily;
         a.npc.no_dogs = no_dogs;
         a.metahuman_actor = self.metahuman_actor.clone();
+        a.metahuman_fit = self.metahuman_fit.clone();
         a.npc.human_generator = self.human_generator;
         if self.human_generator.is_some() {
             a.npc.human_body = self.human_body.with_sculpt(self.human_sculpt).with_closeup(self.human_closeup);
@@ -3260,6 +3277,21 @@ mod tests {
         assert_eq!(parse(&["--metahuman-actor", "explicit", "--metahuman-actor"]).metahuman_actor, Some(ActorSource::External));
         assert_eq!(parse(&["--metahuman-actor", "--metahuman-actor", "explicit"]).metahuman_actor,
                    Some(ActorSource::Directory("explicit".into())));
+    }
+
+    #[test]
+    fn metahuman_fit_is_independent_and_reversible() {
+        let args = parse(&["--metahuman-fit", "measurements", "--metahuman-actor", "source"]);
+        assert_eq!(args.metahuman_fit, Some(ActorSource::Directory("measurements".into())));
+        assert_eq!(args.metahuman_actor, Some(ActorSource::Directory("source".into())));
+        let base = ["--metahuman-actor", "--metahuman-fit"];
+        assert_eq!(parse(&base).metahuman_fit, Some(ActorSource::External));
+        for off in ["--no-metahuman-fit", "--no-metahuman-actor"] {
+            let a = parse(&[base[0], base[1], off]);
+            assert!(a.metahuman_fit.is_none());
+            assert_eq!(a.metahuman_actor.is_some(), off == "--no-metahuman-fit");
+        }
+        assert!(crate::parse_args_from(&["--metahuman-fit".into(), " ".into()]).is_err());
     }
 
     #[test]

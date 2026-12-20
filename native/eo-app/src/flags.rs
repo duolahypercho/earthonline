@@ -53,6 +53,7 @@ fn portrait_status(renderer: &eo_render::Renderer, agents: &eo_render::agents::A
     });
     Some(json!({
         "name":p.name, "manifest_sha256":p.manifest_sha256, "model":p.model,
+        "fit_sha256": p.fit_sha256, "stature_m": p.stature_m,
         "base_vertex":p.base_vertex, "vertices":p.vertices, "agents_enabled":agents.enabled(),
         "idle_proxy_registered":renderer.rt_scene().is_some_and(|s| agents.model_ray_tracing(s, p.model)),
         "trace_source_vertices_lod0_lod1":p.trace_skin_vertices,
@@ -116,6 +117,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     look.sky = renderer.look.sky.options();
     let compiled = eo_render::look::shader_features();
     let mut registered = crate::switch_census::play_switch_pairs();
+    registered.insert(("--metahuman-fit".into(), "--no-metahuman-fit".into()));
     registered.insert(("--virtual-texturing".into(), "--no-virtual-texturing".into()));
     registered.insert(("--vt-split-feedback".into(), "--no-vt-split-feedback".into()));
     registered.insert(("--virtual-texturing-cache".into(), "--no-virtual-texturing-cache".into()));
