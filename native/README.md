@@ -4004,6 +4004,8 @@ Independent Earth Online code uses [Apache-2.0](../LICENSE).
 The [eo-kit PCG grammar](eo-kit/LICENSE.md) contains Modified Code under the
 [Unreal Engine EULA](eo-kit/src/grammar/LICENSE.txt), as do the Nanite,
 foliage assembly and Lumen adaptations in the [renderer licence map](eo-render/LICENSE.md).
+The [agent licence map](eo-agents/LICENSE.md) and renderer licence map
+also cover the MetaHuman collection and material adaptations.
 The data and assets
 the program reads keep their own licences, and the Rust dependencies are
 permissively licensed; both are listed in

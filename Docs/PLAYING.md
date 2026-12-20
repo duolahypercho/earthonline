@@ -220,8 +220,9 @@ Include what the terminal printed and your operating system and GPU.
 ## Licences
 
 Earth Online's independent code is Apache-2.0 licensed. Its adapted Nanite,
-foliage assembly, Lumen and PCG grammar code uses the Unreal Engine EULA as explained
-in the renderer and building grammar licence maps included with the game.
+foliage assembly, Lumen, PCG grammar and MetaHuman code uses the Unreal Engine
+EULA as explained in the renderer, building grammar and agent licence maps
+included with the game.
 The OpenStreetMap-derived files are © OpenStreetMap contributors under the Open Database License 1.0,
 and the other data, models, textures and fonts keep their own terms.
 `README.md`, `LICENSE`, `NOTICE`, `LICENSES/` and `THIRD_PARTY_NOTICES.md` in this
