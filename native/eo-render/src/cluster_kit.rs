@@ -362,7 +362,8 @@ impl Roster {
                 })
                 .map(|(&id, _)| id)
                 .unwrap();
-            self.candidates.remove(&victim);
+            let (owner, candidate) = self.candidates.remove(&victim).unwrap();
+            self.catalog.keep_evicted(victim, owner, candidate);
         }
     }
 
@@ -522,6 +523,7 @@ impl ClusterDraw {
         json!({
             "camera": r.catalog.enabled(), "resident_sources": r.catalog.len(),
             "camera_feedback_bytes": self.camera_bytes(),
+            "kit_returns": r.catalog.return_stats(),
             "camera_fallback": self.camera_fallback,
             "static_objects": self.static_objects, "static_clusters": self.static_clusters,
             "static_pages": self.static_pages, "static_cache": self.static_cache,
@@ -756,8 +758,8 @@ impl ClusterDraw {
             bytemuck::cast_slice(&data[..self.bank_clusters]),
         );
         queue.write_buffer(&self.routes, u64::from(id) * 4, bytemuck::bytes_of(&1u32));
-        s.kit.active[bank] = Some(id);
-        s.kit.born[bank] = s.stats.submitted_serial + 1;
+        let serial = s.stats.submitted_serial + 1;
+        s.kit.activate(bank, id, serial);
         if kit {
             s.stats.kit_coarse_bytes += (mesh.coarse_indices.len() * 4) as u64;
             s.stats.kit_cache_hits += u64::from(mesh.cache_hit);

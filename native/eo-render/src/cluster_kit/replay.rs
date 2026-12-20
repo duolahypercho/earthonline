@@ -384,7 +384,46 @@ impl Upload {
 struct Resident {
     owner: u32,
     first_serial: u64,
+    last_owned: u64,
     source: Option<Source>,
+}
+
+// Only a paged Kit that already owned a bank can displace an older
+// return. Never retain GPU slots or change normal admission priority.
+const RETURN_ENTRIES: usize = 2 * BANKS;
+const RETURN_BYTES: usize = 8 << 20;
+
+struct SavedKit {
+    id: u32,
+    owner: u32,
+    first_serial: u64,
+    last_owned: u64,
+    bytes: usize,
+    candidate: Candidate,
+}
+
+// Charge reserved capacity, including unused words in each page.
+// Shared worker cooks never own packet buffers or a config.
+fn cook_bytes(c: &Candidate) -> Option<usize> {
+    fn allocated<T>(v: &Vec<T>) -> usize {
+        size_of::<T>() * v.capacity()
+    }
+    let m = &c.mesh;
+    if !m.shared || m.pages.is_empty() || m.packets.capacity() != 0 || m.stream_kit.is_some() {
+        return None;
+    }
+    Some(
+        size_of::<Cooked>()
+            + 2 * size_of::<usize>() // Arc counters
+            + allocated(&c.materials)
+            + allocated(&m.clusters)
+            + allocated(&m.coarse_indices)
+            + allocated(&m.object_ids)
+            + allocated(&m.extra_vertices)
+            + allocated(&m.pages)
+            + m.pages.iter().map(allocated).sum::<usize>()
+            + m.cache_id.as_ref().map_or(0, String::capacity),
+    )
 }
 
 #[derive(Default)]
@@ -398,9 +437,90 @@ pub(super) struct Catalog {
     recent: Vec<u32>,
     cursor: usize,
     serial: u64,
+    saved: Vec<SavedKit>,
+    restored: u64,
+    dropped: u64,
 }
 
 impl Catalog {
+    fn saved_bytes(&self) -> usize {
+        self.saved.capacity() * size_of::<SavedKit>()
+            + self.saved.iter().map(|item| item.bytes).sum::<usize>()
+    }
+
+    pub(super) fn return_stats(&self) -> serde_json::Value {
+        serde_json::json!({
+            "entries": self.saved.len(), "bytes": self.saved_bytes(),
+            "max_entries": RETURN_ENTRIES, "max_bytes": RETURN_BYTES,
+            "restored": self.restored, "dropped": self.dropped,
+        })
+    }
+
+    pub(super) fn keep_evicted(&mut self, id: u32, owner: u32, candidate: Candidate) {
+        if !self.enabled() || candidate.kind != ObjectKind::Kit {
+            return;
+        }
+        let Some(r) = self.resident.get(&id) else { return };
+        if r.owner != owner || r.last_owned == 0 || r.last_owned < r.first_serial
+            || !r.source.as_ref().is_some_and(|s| s.kind == ObjectKind::Kit)
+        {
+            return;
+        }
+        let Some(bytes) = cook_bytes(&candidate) else { return };
+        if self.saved.capacity() == 0 {
+            self.saved.reserve_exact(RETURN_ENTRIES);
+        }
+        let mut used = self.saved_bytes();
+        if self.saved.len() == RETURN_ENTRIES || used + bytes > RETURN_BYTES {
+            // Never evict a partial set for a cook that still cannot fit.
+            let mut available = RETURN_BYTES - used;
+            let mut older = false;
+            for item in &self.saved {
+                if (item.last_owned, item.id) < (r.last_owned, id) {
+                    older = true;
+                    available += item.bytes;
+                }
+            }
+            if !older || available < bytes {
+                self.dropped += 1;
+                return;
+            }
+        }
+        while self.saved.len() == RETURN_ENTRIES || used + bytes > RETURN_BYTES {
+            let (oldest, _) = self.saved.iter().enumerate()
+                .min_by_key(|(_, item)| (item.last_owned, item.id)).unwrap();
+            self.dropped += 1;
+            used -= self.saved.swap_remove(oldest).bytes;
+        }
+        self.saved.push(SavedKit {
+            id, owner, first_serial: r.first_serial, last_owned: r.last_owned, bytes, candidate,
+        });
+    }
+
+    // A source is rediscovered only after fresh cull feedback. The worker
+    // already rebased its synthesized corners for this exact reservation.
+    fn rediscovered(&mut self, id: u32) -> (u32, Candidate) {
+        let r = &self.resident[&id];
+        if let Some(at) = self.saved.iter().position(|item| item.id == id) {
+            let item = self.saved.swap_remove(at);
+            if item.owner == r.owner && item.first_serial == r.first_serial
+                && item.last_owned == r.last_owned
+            {
+                self.restored += 1;
+                return (r.owner, item.candidate);
+            }
+            self.dropped += 1;
+        }
+        (r.owner, r.source.as_ref().unwrap().candidate(id))
+    }
+
+    fn remove_range(&mut self, range: std::ops::Range<u32>) {
+        self.saved.retain(|item| !range.contains(&item.id));
+        while let Some((&id, _)) = self.resident.range(range.clone()).next() {
+            self.resident.remove(&id);
+        }
+    }
+
     pub(super) fn len(&self) -> usize {
         self.resident.len()
     }
@@ -431,12 +551,14 @@ impl Catalog {
         self.resident.entry(id).or_insert(Resident {
             owner,
             first_serial,
+            last_owned: 0,
             source,
         });
     }
 
     #[cfg(test)]
     pub(super) fn remove_tile(&mut self, tile: u32) {
+        self.saved.retain(|item| item.owner != tile);
         self.resident.retain(|_, s| {
             s.owner != tile
                 || s.source
@@ -451,6 +573,14 @@ impl Roster {
         let mut r = Self::new(pinned);
         r.catalog.bits.resize(words, 0);
         r
+    }
+
+    pub(super) fn activate(&mut self, bank: usize, id: u32, serial: u64) {
+        self.active[bank] = Some(id);
+        self.born[bank] = serial;
+        if let Some(r) = self.catalog.resident.get_mut(&id) {
+            r.last_owned = serial;
+        }
     }
 
     pub(in crate::cluster_draw) fn retire_camera(&mut self) {
@@ -509,9 +639,8 @@ impl Roster {
             })
             .min();
         if let Some((_, _, id)) = nearest {
-            let resident = &self.catalog.resident[&id];
-            let c = resident.source.as_ref().unwrap().candidate(id);
-            self.offer(id, resident.owner, c);
+            let (owner, c) = self.catalog.rediscovered(id);
+            self.offer(id, owner, c);
         }
     }
 }
@@ -697,10 +826,7 @@ impl ClusterDraw {
             }
         }
         s.kit.candidates.retain(|id, _| !range.contains(id));
-        let catalog = &mut s.kit.catalog;
-        while let Some((&id, _)) = catalog.resident.range(range.clone()).next() {
-            catalog.resident.remove(&id);
-        }
+        s.kit.catalog.remove_range(range);
     }
 
     #[cfg(test)]
@@ -729,6 +855,127 @@ mod tests {
                 })
             })
             .collect()
+    }
+
+    // Same four source faces and one coarse triangle as the GPU cull test.
+    fn paged_kit() -> (Source, Candidate) {
+        let source = Source::read(ObjectKind::Kit, 40, &vertices(), &[0, 1, 2].repeat(4)).unwrap();
+        let mut c = source.candidate(0);
+        c.vertex_count = 3;
+        let mesh = Arc::get_mut(&mut c.mesh).unwrap();
+        mesh.pages.push(std::mem::replace(&mut mesh.coarse_indices, vec![0, 1, 2]));
+        mesh.clusters[0].coarse_count = 3;
+        mesh.clusters[0].fine_count = 12;
+        mesh.clusters[0].page = 0;
+        mesh.clusters[0].error_m = 0.16;
+        (source, c)
+    }
+
+    fn turn_away() -> Roster {
+        let mut r = Roster::with_camera(&[], 3);
+        let (source, c) = paged_kit();
+        r.view(&Camera::new(Vec3::ZERO, 0., 0., 1.));
+        r.catalog.register(64, 7, 1, Some(source));
+        r.offer(64, 7, c);
+        r.feedback(1, &[0, 0, 1]);
+        assert_eq!(r.next(), Some((0, 64)));
+        r.activate(0, 64, 2);
+
+        r.view(&Camera::new(Vec3::ZERO, std::f32::consts::PI, 0., 1.));
+        let mut v = vertices();
+        for p in &mut v { p.pos[2] = 3.; }
+        let other = Source::read(ObjectKind::Model, 4, &v, &[0, 1, 2].repeat(4)).unwrap();
+        r.feedback(2, &[u32::MAX, u32::MAX, 0]);
+        for id in 0..OFFERS as u32 {
+            r.offer(id, id, other.candidate(id));
+            if id < BANKS as u32 {
+                let (bank, next) = r.next().unwrap();
+                r.activate(bank, next, 3 + u64::from(id));
+            }
+        }
+        assert!(!r.active.contains(&Some(64)));
+        assert!(!r.candidates.contains_key(&64));
+        assert_eq!(r.catalog.saved.len(), 1);
+        r
+    }
+
+    #[test]
+    fn camera_replay_kit_return_restores_pages_after_a_full_turn_and_park() {
+        let mut r = turn_away();
+        r.retire_camera();
+        r.view(&Camera::new(Vec3::ZERO, 0., 0., 1.));
+        r.rediscover();
+        assert_eq!(r.next(), None);
+        r.feedback(20, &[0, 0, 1]);
+        r.rediscover();
+        assert_eq!(r.next().unwrap().1, 64);
+        let (owner, c) = &r.candidates[&64];
+        assert_eq!((*owner, c.object, c.vertex_count), (7, 0, 3));
+        assert_eq!(c.materials, [42]);
+        assert_eq!(c.mesh.pages[0], [0, 3, 6, 9]);
+        assert_eq!(c.mesh.clusters[0].fine_count, 12);
+        assert!(c.mesh.clusters[0].error_m > 0.);
+        assert!(r.catalog.saved.is_empty());
+        assert_eq!(r.catalog.restored, 1);
+    }
+
+    #[test]
+    fn camera_replay_kit_return_retires_reused_ranges_and_rejects_old_feedback() {
+        for tile in [7, 8] {
+            let mut r = turn_away();
+            r.catalog.remove_range(64..65);
+            assert!(r.catalog.saved.is_empty());
+            let replacement = Source::read(ObjectKind::Kit, 70, &vertices(), &[0, 1, 2].repeat(4)).unwrap();
+            r.catalog.register(64, tile, 21, Some(replacement));
+            r.view(&Camera::new(Vec3::ZERO, 0., 0., 1.));
+            r.feedback(20, &[0, 0, 1]);
+            r.rediscover();
+            assert_eq!(r.next(), None);
+            r.feedback(21, &[0, 0, 1]);
+            r.rediscover();
+            assert_eq!(r.next().unwrap().1, 64);
+            let (owner, c) = &r.candidates[&64];
+            assert_eq!(*owner, tile);
+            assert!(c.mesh.pages.is_empty());
+            assert_eq!(c.materials, [72]);
+            assert_eq!(r.catalog.restored, 0);
+        }
+    }
+
+    #[test]
+    fn camera_replay_kit_return_bounds_count_and_spare_capacity() {
+        let mut r = Roster::with_camera(&[], 2);
+        for id in 0..=RETURN_ENTRIES as u32 {
+            let (source, c) = paged_kit();
+            r.catalog.register(id, 7, 1, Some(source));
+            r.activate(0, id, u64::from(id) + 1);
+            r.active[0] = None;
+            r.catalog.keep_evicted(id, 7, c);
+        }
+        assert_eq!(r.catalog.saved.len(), RETURN_ENTRIES);
+        assert_eq!(r.catalog.dropped, 1);
+        assert!(r.catalog.rediscovered(0).1.mesh.pages.is_empty());
+        assert!(!r.catalog.rediscovered(1).1.mesh.pages.is_empty());
+        r.catalog.remove_tile(7);
+        assert!(r.catalog.saved.is_empty());
+
+        for id in 0..4 {
+            let (source, mut c) = paged_kit();
+            r.catalog.register(id, 9, 40, Some(source));
+            if id > 0 {
+                r.activate(0, id, 40 + u64::from(id));
+                r.active[0] = None;
+            }
+            // Maintain the same logical face count but charge all spare capacity.
+            let page = &mut Arc::get_mut(&mut c.mesh).unwrap().pages[0];
+            page.reserve_exact(if id == 3 { RETURN_BYTES / 4 } else { RETURN_BYTES / 8 });
+            r.catalog.keep_evicted(id, 9, c);
+            assert!(r.catalog.saved_bytes() <= RETURN_BYTES);
+            if id == 0 { assert!(r.catalog.saved.is_empty()); }
+        }
+        assert_eq!(r.catalog.saved.len(), 1);
+        assert_eq!(r.catalog.saved[0].id, 2);
+        assert_eq!(r.catalog.dropped, 3);
     }
 
     #[test]
