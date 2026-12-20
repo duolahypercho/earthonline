@@ -75,7 +75,18 @@ fn city_candidate(world: &World, id: usize, o: &scene::GpuObject) -> bool {
 
 fn rank_where(
     objects: &[scene::GpuObject], eye: [f32; 2], index_limit: usize,
+    accept: impl FnMut(usize, &scene::GpuObject) -> bool,
+) -> Vec<u32> {
+    rank_checked(objects, eye, index_limit, MAX_PARENTS, accept, |_| true)
+}
+
+// Limit both heap size and vertex work when all near models have moving
+// vertices. A rejected candidate never consumes the final cook budget.
+const CITY_RESERVE: usize = 4;
+fn rank_checked(
+    objects: &[scene::GpuObject], eye: [f32; 2], index_limit: usize, shortlist: usize,
     mut accept: impl FnMut(usize, &scene::GpuObject) -> bool,
+    mut supported: impl FnMut(&scene::GpuObject) -> bool,
 ) -> Vec<u32> {
     let center = cell_center(eye);
     let mut ranked = std::collections::BinaryHeap::new();
@@ -112,18 +123,25 @@ fn rank_where(
             std::cmp::Reverse(o.index_count),
             id as u32,
         ));
-        if ranked.len() > MAX_PARENTS {
+        if ranked.len() > shortlist {
             ranked.pop();
         }
     }
     let mut left = index_limit;
+    let mut scan = MAX_INDICES * CITY_RESERVE;
     ranked
         .into_sorted_vec()
         .into_iter()
         .filter_map(|(_, _, size, id)| {
-            left = left.checked_sub(size.0 as usize)?;
+            let next = left.checked_sub(size.0 as usize)?;
+            scan = scan.checked_sub(size.0 as usize)?;
+            if !supported(&objects[id as usize]) {
+                return None;
+            }
+            left = next;
             Some(id)
         })
+        .take(MAX_PARENTS)
         .collect()
 }
 
@@ -180,7 +198,11 @@ pub(crate) fn prepare(
     let city_limit = city.then(|| eo_render::cluster_draw::city_index_capacity(&limits, city_indices))
         .flatten().map(|n| n.min(MAX_INDICES as u64) as usize);
     let mut ids = match city_limit {
-        Some(n) => rank_where(&s.objects, eye, n, |id, o| city_candidate(world, id, o)),
+        Some(n) => rank_checked(
+            &s.objects, eye, n, MAX_PARENTS * CITY_RESERVE,
+            |id, o| city_candidate(world, id, o),
+            |o| cluster_geometry::rigid_source_supported(&s.vertices, &s.indices, o),
+        ),
         None => candidates(&s.objects, eye),
     };
     // Keep the unfiltered shortlist as a diagnostic baseline. With a
@@ -601,6 +623,34 @@ mod tests {
         assert_eq!(ranked(60), [n + 1]);
         assert_eq!(ranked(12), [n + 2]);
         assert!(ranked(0).is_empty());
+    }
+
+    #[test]
+    fn city_ranking_backfills_shader_motion_and_bad_ranges_before_cooking() {
+        let plain = scene::Vertex { pos: [0.; 3], normal: 0, color: 0 };
+        let vertices = [
+            scene::Vertex { normal: 26 << 24, ..plain },
+            scene::Vertex { pos: [144., 144., 144.], ..plain },
+            scene::Vertex { pos: [145., 144., 144.], ..plain },
+            scene::Vertex { pos: [144., 145., 144.], ..plain },
+            scene::Vertex { pos: [144., 144., 145.], ..plain },
+        ];
+        let indices = [0, 1, 2, 0, 2, 3, 0, 3, 1, 1, 3, 2];
+        let row = GpuObject::new(ObjectKind::Model, [128.; 3], [129.; 3], 0, 12, 0);
+        let mut entries = vec![row; MAX_PARENTS + 1];
+        entries.push(GpuObject { first_index: u32::MAX, ..row });
+        entries.push(GpuObject { base_vertex: -1, ..row });
+        let id = entries.len() as u32;
+        entries.push(GpuObject { min: [144.; 3], max: [145.; 3], base_vertex: 1, ..row });
+        let selected = rank_checked(
+            &entries, [128.; 2], 12, MAX_PARENTS * CITY_RESERVE,
+            |_, _| true, |o| cluster_geometry::rigid_source_supported(&vertices, &indices, o),
+        );
+        assert_eq!(selected, [id]);
+        let cooked = cluster_geometry::cook_nanite_cached(
+            &vertices, &indices, &entries, &selected, None, &[],
+        ).unwrap();
+        assert_eq!(cooked.object_ids, selected);
     }
 
     #[test]

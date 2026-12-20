@@ -213,34 +213,37 @@ fn select<'a>(
     ids: &[u32],
 ) -> Vec<Part<'a>> {
     let mut seen = HashSet::new();
-    ids.iter()
-        .copied()
-        .filter_map(|id| {
-            let object = objects.get(id as usize)?;
-            if object.kind & BLEND_BIT != 0
-                || object.index_count < 12
-                || object.index_count % 3 != 0
-                || !seen.insert(id)
-            {
-                return None;
-            }
-            let end = object.first_index.checked_add(object.index_count)?;
-            let indices = indices.get(object.first_index as usize..end as usize)?;
-            for &index in indices {
-                let v = vertices.get(index.checked_add_signed(object.base_vertex)? as usize)?;
-                if !v.pos.iter().all(|x| x.is_finite()) {
-                    return None;
-                }
-            }
-            Some(Part {
-                packed_uv0: false,
-                id,
-                object,
-                vertices,
-                indices,
-            })
-        })
+    ids.iter().copied().filter(|&id| seen.insert(id))
+        .filter_map(|id| checked_part(vertices, indices, objects.get(id as usize)?, id))
         .collect()
+}
+
+fn checked_part<'a>(
+    vertices: &'a [Vertex], indices: &'a [u32], object: &'a GpuObject, id: u32,
+) -> Option<Part<'a>> {
+    if object.kind & BLEND_BIT != 0 || object.index_count < 12 || object.index_count % 3 != 0 {
+        return None;
+    }
+    let end = object.first_index.checked_add(object.index_count)?;
+    let indices = indices.get(object.first_index as usize..end as usize)?;
+    for &index in indices {
+        let v = vertices.get(index.checked_add_signed(object.base_vertex)? as usize)?;
+        if !v.pos.iter().all(|x| x.is_finite()) {
+            return None;
+        }
+    }
+    Some(Part { packed_uv0: false, id, object, vertices, indices })
+}
+
+fn rigid_parent(part: &Part<'_>) -> bool {
+    !part.indices.iter().any(|&index|
+        submission::moves_in_shader(part.object.object_kind(), &part.vertex(index)))
+}
+
+/// Validate one candidate before it takes a slot in the static group cook.
+/// Material overrides and loader-owned animation still belong to the caller.
+pub fn rigid_source_supported(vertices: &[Vertex], indices: &[u32], object: &GpuObject) -> bool {
+    checked_part(vertices, indices, object, 0).as_ref().is_some_and(rigid_parent)
 }
 
 // Interleave ten bits per axis. Sorting by centroid gives neighbouring
@@ -1128,8 +1131,7 @@ pub fn cook_nanite_cached(
 ) -> Result<Cooked> {
     let rigid: Vec<_> = select(vertices, indices, objects, object_ids)
         .into_iter()
-        .filter(|part| !part.indices.iter().any(|&index|
-            submission::moves_in_shader(part.object.object_kind(), &part.vertex(index))))
+        .filter(rigid_parent)
         .map(|part| part.id)
         .collect();
     cook_rigid(vertices, indices, objects, &rigid, cache_dir, uv0_objects, true, true)
