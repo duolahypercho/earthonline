@@ -15,7 +15,9 @@
 @group(0) @binding(18) var cc0_normal: texture_2d_array<f32>;
 @group(0) @binding(19) var cc0_rhm: texture_2d_array<f32>;
 @group(0) @binding(20) var cc0_samp: sampler;
+// sf:!VIRTUAL_TEXTURES+
 @group(0) @binding(21) var<storage, read> cc0_mats: array<vec4<f32>>;
+// sf:end
 @group(0) @binding(22) var<storage, read> cc0_layers: array<vec4<f32>>;
 @group(0) @binding(23) var cc0_dalbedo: texture_2d_array<f32>;
 @group(0) @binding(24) var cc0_dnormal: texture_2d_array<f32>;
@@ -118,6 +120,9 @@ fn cc0_tap_raw(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32) -> Cc0Ta
     let gs = cc0_grad_scale();
     let sgx = gx * gs;
     let sgy = gy * gs;
+// sf:VIRTUAL_TEXTURES+
+    if (vt_layer(layer)) { return vt_tap(uv, sgx, sgy, layer); }
+// sf:end
 // sf:TEXTURE_STREAM+
     let slot_w = cc0_layers[u32(layer) * 3u + 1u].w;
     if (slot_w >= 0.5) {
@@ -162,6 +167,9 @@ fn cc0_tap_raw(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32) -> Cc0Ta
 }
 
 fn cc0_sample_albedo(uv: vec2<f32>, layer: i32, gx: vec2<f32>, gy: vec2<f32>) -> vec4<f32> {
+// sf:VIRTUAL_TEXTURES+
+    if (vt_layer(layer)) { return vt_map(cc0_albedo, vt_pair(layer, uv, vt_filter(gx, gy))); }
+// sf:end
 // sf:TEXTURE_STREAM+
     let slot_w = cc0_layers[u32(layer) * 3u + 1u].w;
     if (slot_w >= 0.5) {
@@ -179,6 +187,9 @@ fn cc0_sample_albedo(uv: vec2<f32>, layer: i32, gx: vec2<f32>, gy: vec2<f32>) ->
 }
 
 fn cc0_sample_normal(uv: vec2<f32>, layer: i32, gx: vec2<f32>, gy: vec2<f32>) -> vec4<f32> {
+// sf:VIRTUAL_TEXTURES+
+    if (vt_layer(layer)) { return vt_map(cc0_normal, vt_pair(layer, uv, vt_filter(gx, gy))); }
+// sf:end
 // sf:TEXTURE_STREAM+
     let slot_w = cc0_layers[u32(layer) * 3u + 1u].w;
     if (slot_w >= 0.5) {
@@ -196,6 +207,9 @@ fn cc0_sample_normal(uv: vec2<f32>, layer: i32, gx: vec2<f32>, gy: vec2<f32>) ->
 }
 
 fn cc0_sample_rhm(uv: vec2<f32>, layer: i32, gx: vec2<f32>, gy: vec2<f32>) -> vec4<f32> {
+// sf:VIRTUAL_TEXTURES+
+    if (vt_layer(layer)) { return vt_map(cc0_rhm, vt_pair(layer, uv, vt_filter(gx, gy))); }
+// sf:end
 // sf:TEXTURE_STREAM+
     let slot_w = cc0_layers[u32(layer) * 3u + 1u].w;
     if (slot_w >= 0.5) {
@@ -213,6 +227,9 @@ fn cc0_sample_rhm(uv: vec2<f32>, layer: i32, gx: vec2<f32>, gy: vec2<f32>) -> ve
 }
 
 fn cc0_sample_albedo_level(uv: vec2<f32>, layer: i32, level: f32) -> vec4<f32> {
+// sf:VIRTUAL_TEXTURES+
+    if (vt_layer(layer)) { return vt_map(cc0_albedo, vt_pair(layer, uv, VtFilter(clamp(level, 0., f32(VT_LAST)), vec2f(0.), 1u))); }
+// sf:end
 // sf:TEXTURE_STREAM+
     let slot_w = cc0_layers[u32(layer) * 3u + 1u].w;
     if (slot_w >= 0.5) {
@@ -228,6 +245,9 @@ fn cc0_sample_albedo_level(uv: vec2<f32>, layer: i32, level: f32) -> vec4<f32> {
 }
 
 fn cc0_sample_rhm_level(uv: vec2<f32>, layer: i32, level: f32) -> vec4<f32> {
+// sf:VIRTUAL_TEXTURES+
+    if (vt_layer(layer)) { return vt_map(cc0_rhm, vt_pair(layer, uv, VtFilter(clamp(level, 0., f32(VT_LAST)), vec2f(0.), 1u))); }
+// sf:end
 // sf:TEXTURE_STREAM+
     let slot_w = cc0_layers[u32(layer) * 3u + 1u].w;
     if (slot_w >= 0.5) {
@@ -759,6 +779,12 @@ fn cc0_relief_uv(world: vec3f, px: vec3f, py: vec3f, uv: vec2f, dx: vec2f, dy: v
                  layer: i32, metres: f32, bounded: bool) -> vec2f {
     if (metres <= 0. || !cc0_on(CC0_RUN_POM) || layer < 0) { return uv; }
     if (!bounded && cc0_scan_depth(layer) <= 0.) { return uv; }
+// sf:MATERIAL_PARALLAX&VIRTUAL_TEXTURES+
+    if (vt_layer(layer)) {
+        return pom_surface(cc0_rhm, cc0_samp, layer, 4u, uv, dx, dy, px, py,
+                           frame.cam_pos.xyz - world, look.key_dir.xyz, metres, bounded);
+    }
+// sf:MATERIAL_PARALLAX+
     return pom_surface(cc0_rhm, cc0_samp, cc0_pom_slot(layer), 2u, uv, dx, dy, px, py,
                        frame.cam_pos.xyz - world, look.key_dir.xyz, metres, bounded);
 }

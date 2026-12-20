@@ -7,6 +7,23 @@ fn raw(flags: &[&str]) -> Vec<String> {
     flags.iter().map(|s| (*s).to_string()).collect()
 }
 
+#[test]
+fn virtual_texturing_requires_an_explicit_launch_and_respects_rollback() {
+    use eo_render::pbr_pipeline::{BIT_VIRTUAL_TEXTURES, BIT_REBUILD_VT, PLAY_DEFAULT_MASK};
+    for (flags, extra) in [
+        (vec![], 0),
+        (vec!["--virtual-texturing"], BIT_VIRTUAL_TEXTURES),
+        (vec!["--virtual-texturing", "--no-virtual-texturing-cache"], BIT_VIRTUAL_TEXTURES | BIT_REBUILD_VT),
+        (vec!["--virtual-texturing", "--no-virtual-texturing"], 0),
+    ] {
+        let (_, g) = play(&flags);
+        let mut shot = vec!["--play-look"];
+        shot.extend(flags);
+        assert_eq!(g.pbr_pipeline_mask, Some(PLAY_DEFAULT_MASK | extra));
+        assert_eq!(main_parse(&shot).play_globals.unwrap().pbr_pipeline_mask, g.pbr_pipeline_mask);
+    }
+}
+
 fn play(flags: &[&str]) -> (Args, PlayGlobals) {
     let (a, _, g) = parse_full(&raw(&[&["--play"], flags].concat())).unwrap();
     (a, g)

@@ -1,0 +1,80 @@
+[
+  {
+    "name": "clapboard-near",
+    "geo_eye": {
+      "lat": 37.758281079,
+      "lon": -122.434672841,
+      "height_m": 1.7,
+      "heading": 86.1843,
+      "pitch": 6.8755,
+      "fov": 54
+    },
+    "weather": "clear",
+    "time_of_day": 14
+  },
+  {
+    "name": "clapboard-oblique",
+    "geo_eye": {
+      "lat": 37.758299166,
+      "lon": -122.434676251,
+      "height_m": 1.7,
+      "heading": 118.0293,
+      "pitch": 6.8755,
+      "fov": 54
+    },
+    "weather": "clear",
+    "time_of_day": 14
+  },
+  {
+    "name": "clapboard-across",
+    "geo_eye": {
+      "lat": 37.758274025,
+      "lon": -122.43480468,
+      "height_m": 1.7,
+      "heading": 86.1843,
+      "pitch": 5.7296,
+      "fov": 54
+    },
+    "weather": "clear",
+    "time_of_day": 14
+  },
+  {
+    "name": "siding",
+    "geo_eye": {
+      "lat": 37.758580697,
+      "lon": -122.434734669,
+      "height_m": 1.7,
+      "heading": 86.9234,
+      "pitch": 5.7296,
+      "fov": 54
+    },
+    "weather": "clear",
+    "time_of_day": 14
+  },
+  {
+    "name": "stucco-control",
+    "geo_eye": {
+      "lat": 37.758663266,
+      "lon": -122.43474092,
+      "height_m": 1.7,
+      "heading": 86.2301,
+      "pitch": 5.7296,
+      "fov": 54
+    },
+    "weather": "clear",
+    "time_of_day": 14
+  },
+  {
+    "name": "clapboard-reentry",
+    "geo_eye": {
+      "lat": 37.758281079,
+      "lon": -122.434672841,
+      "height_m": 1.7,
+      "heading": 86.1843,
+      "pitch": 6.8755,
+      "fov": 54
+    },
+    "weather": "clear",
+    "time_of_day": 14
+  }
+]

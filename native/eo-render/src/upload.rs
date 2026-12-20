@@ -218,10 +218,17 @@ impl UploadQueue {
     /// larger than the budget went out in one pump).
     /// Returns the stats and the tags of jobs completed this call.
     pub fn pump(&mut self, renderer: &Renderer, queue: &wgpu::Queue) -> (PumpStats, Vec<u64>) {
-        if !self.ring {
-            return self.pump_direct(renderer, queue);
-        }
-        self.pump_staged(renderer, queue)
+        let (mut stats, done) = if self.ring {
+            self.pump_staged(renderer, queue)
+        } else {
+            self.pump_direct(renderer, queue)
+        };
+        let (bytes, writes) = renderer.cc0.pump_virtual(queue, self.budget.saturating_sub(stats.bytes));
+        stats.bytes += bytes;
+        stats.writes += writes;
+        self.total_bytes += bytes;
+        self.max_bytes_in_a_pump = self.max_bytes_in_a_pump.max(stats.bytes);
+        (stats, done)
     }
 
     /// The bulk writes with `queue.write_buffer` on this thread (before hitch2; `--no-upload-ring`).

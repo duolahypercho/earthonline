@@ -78,6 +78,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     json!({
         "lumen":lumen,
         "virtual_shadow_maps":renderer.virtual_shadow_stats(),
+        "virtual_texturing":renderer.cc0.virtual_report(),
         "planet": renderer.planet_scene().map(|scene| json!({
             "objects":scene.objects.len(), "triangles":scene.triangles(), "geometry_bytes":scene.bytes()
         })),
@@ -114,6 +115,8 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     look.sky = renderer.look.sky.options();
     let compiled = eo_render::look::shader_features();
     let mut registered = crate::switch_census::play_switch_pairs();
+    registered.insert(("--virtual-texturing".into(), "--no-virtual-texturing".into()));
+    registered.insert(("--virtual-texturing-cache".into(), "--no-virtual-texturing-cache".into()));
     registered.extend(lumen::pairs().map(|[on, off]| (on.to_owned(), off.to_owned())));
     let mut options = serde_json::Map::new();
     let booleans = LOOK_OPTIONS.iter().map(|(name, get)| (*name, get(&look), None));

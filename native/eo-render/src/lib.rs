@@ -45,6 +45,7 @@ mod virtual_shadow;
 pub mod micro_shadow; // (`--micro-shadow`) the material occlusion's shadow over the key light
 pub mod surface_ranges; // (SU1) the surface validator: drawn pavement albedos against measured classes
 pub mod cc0; // the CC0 scanned sets
+pub mod virtual_texture;
 pub mod cc0_decals; // street wear decals
 pub mod devlog; // unified runtime DevLogs mode (`--devlogs` / `EO_DEVLOGS` / F9 / UI toggle)
 pub mod drs; // (`--dynamic-res`) zero-allocation closed-loop dynamic resolution controller
@@ -540,6 +541,7 @@ impl GpuContext {
         // the far layer's facade pages are BC3 with it too (RGBA8 otherwise).
         // the CC0 sets are uploaded block-compressed when the adapter samples BC.
         let bc = adapter_features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
+        virtual_texture::set_supported(bc && down.flags.contains(wgpu::DownlevelFlags::FRAGMENT_WRITABLE_STORAGE));
         if bc {
             wanted |= wgpu::Features::TEXTURE_COMPRESSION_BC;
         }
@@ -1902,7 +1904,7 @@ impl Renderer {
                 tex_entry(18),
                 tex_entry(19),
                 wgpu::BindGroupLayoutEntry { binding: 20, visibility: fs, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
-                buf_entry(21, fs, storage(true)),
+                buf_entry(21, fs, storage(!virtual_texture::enabled())),
                 buf_entry(22, fs, storage(true)),
                 tex_entry(23),
                 tex_entry(24),
@@ -3906,6 +3908,7 @@ impl Renderer {
     }
 
     fn update_with(&self, queue: &wgpu::Queue, cam: &Camera, occlusion: bool) {
+        if let Some(vt) = self.cc0.active_vt() { vt.stamp(queue); }
         // (`--dynamic-res`) Publish this frame's quantized active sub-rect before any pass
         // reads `look.render_size()`, jitter, `LookUniform::drs_cur`, `skyu.drs`, or MIP bias.
         let drs_active = if self.look.drs_active() {
@@ -5776,6 +5779,7 @@ impl Renderer {
             let issued = self.main_lists.as_ref().zip(city_bounds.as_ref().map(|b| b.as_slice()));
             c.encode_copies_with_limits(enc, issued);
         }
+        if let Some(vt) = self.cc0.active_vt() { vt.record(enc); }
         if let Some(m) = fb.filter(|m| m.frame > 0) {
             // the bounded lists' counters, read back a frame or two later (never waited for).
             let mut sources: Vec<(&wgpu::Buffer, u64, u64)> = vec![

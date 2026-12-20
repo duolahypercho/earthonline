@@ -1245,6 +1245,7 @@ impl Io<'_> {
                 eo_render::lab_smoke::Smoke::new(&self.ctx.device, self.color.format(), &self.targets.depth, self.args.msaa));
             let img = loop {
                 for _ in 0..TAA_STEP {
+                    self.renderer.cc0.pump_virtual(&self.ctx.queue, self.args.upload_budget);
                     draw(self.ctx, self.renderer, self.attach, self.resolve, &self.targets.depth, cam);
                     frames += 1;
                 }
@@ -1301,6 +1302,7 @@ impl Io<'_> {
         img.write(png)?;
         Ok((json!({
             "scene_light": scene_light,
+            "virtual_texturing": self.renderer.cc0.virtual_report(),
             "meter_gap_ev": meter_gap,
             "frames": frames, "fixed_frames": fixed, "converged": converged.is_some(), "by": converged, "rms_8bit": last.0, "share_over_8_levels": last.1,
             "trace_frame_rms_share": trace.iter().map(|t| json!([t.0, (t.1 * 1e3).round() / 1e3, (t.2 * 1e6).round() / 1e6])).collect::<Vec<_>>(),

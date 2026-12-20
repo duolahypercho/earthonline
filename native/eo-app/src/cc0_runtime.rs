@@ -172,7 +172,11 @@ pub struct Cc0Stats {
     pub stream_monolithic_bytes: u64,
 }
 
-type Arrival = (ac::SetKind, u32, Result<ac::CookedSet, String>);
+enum Payload {
+    Full(ac::CookedSet),
+    Virtual(eo_assets::virtual_texture::Pack),
+}
+type Arrival = (ac::SetKind, u32, Result<Payload, String>);
 
 pub struct Cc0Runtime {
     rx: Receiver<Arrival>,
@@ -429,6 +433,7 @@ impl Cc0Runtime {
         let (tx, rx) = std::sync::mpsc::sync_channel::<Arrival>(2);
         let next = Arc::new(AtomicUsize::new(0));
         let root = ac::root().unwrap_or_default();
+        let rebuild = eo_render::pbr_pipeline::rebuild_vt();
         // A few threads: from the cache a set is a read and a digest (0.1-0.2 s), and
         // only two are queued at a time; more only crowded the boot (a 20 ms pump
         // was measured with twelve) without bringing the sets in sooner. (A first cook,
@@ -445,8 +450,11 @@ impl Cc0Runtime {
                         let Some(item) = items.get(i) else { break };
                         match item {
                             CookItem::Cc0(kind, layer, def) => {
-                                let r = ac::load_cached(&root, def, cache.as_deref())
-                                    .map_err(|e| format!("{}: {e:#}", def.id));
+                                let r = if *kind == ac::SetKind::Material && eo_render::virtual_texture::index(*layer).is_some() {
+                                    eo_assets::virtual_texture::load_scan(&root, def, cache.as_deref(), rebuild).map(Payload::Virtual)
+                                } else {
+                                    ac::load_cached(&root, def, cache.as_deref()).map(Payload::Full)
+                                }.map_err(|e| format!("{}: {e:#}", def.id));
                                 if tx.send((*kind, *layer, r)).is_err() {
                                     break;
                                 }
@@ -454,7 +462,7 @@ impl Cc0Runtime {
                             CookItem::Detail(layer, slot) => {
                                 let r = ac::cook_detail_cached(&root, *slot, cache.as_deref())
                                     .map_err(|e| format!("detail-{slot}: {e:#}"));
-                                if tx.send((ac::SetKind::Decal, *layer, r)).is_err() { break; }
+                                if tx.send((ac::SetKind::Decal, *layer, r.map(Payload::Full))).is_err() { break; }
                             }
                             CookItem::Uv4kAsset(layer, spec) => {
                                 let res = ac::cook_uv4k_cached(
@@ -485,7 +493,7 @@ impl Cc0Runtime {
                                     },
                                 )
                                 .map_err(|e| format!("{}: {e:#}", spec.material_key));
-                                if tx.send((ac::SetKind::Material, *layer, res)).is_err() {
+                                if tx.send((ac::SetKind::Material, *layer, res.map(Payload::Full))).is_err() {
                                     break;
                                 }
                             }
@@ -509,7 +517,7 @@ impl Cc0Runtime {
                                             } else {
                                                 set.as_ref().expect("cooked set available").clone()
                                             };
-                                            if tx.send((ac::SetKind::Material, layer, Ok(payload))).is_err() {
+                                            if tx.send((ac::SetKind::Material, layer, Ok(Payload::Full(payload)))).is_err() {
                                                 break;
                                             }
                                         }
@@ -574,7 +582,19 @@ impl Cc0Runtime {
                 self.stats.all_received_at_ms = Some(self.at_ms());
             }
             match r {
-                Ok(mut set) => {
+                Ok(Payload::Virtual(pack)) => {
+                    if pack.cached { self.stats.from_cache += 1; } else { self.stats.cooked += 1; }
+                    self.stats.longest_set_ms = self.stats.longest_set_ms.max(pack.ms);
+                    self.stats.gpu_block_bytes += pack.tail.iter().map(|p| p.len() as u64).sum::<u64>();
+                    let [r,g,b,mean_rough,mean_ao,mean_height,u,v] = pack.means;
+                    self.mats[layer as usize] = rc::LayerInfo {
+                        mean_rgb: [r,g,b], mean_rough, mean_ao, mean_height, size_m: [u,v],
+                    };
+                    eprintln!("startup: virtual texture {} {} {:.2} ms", layer, if pack.cached { "cached" } else { "cooked" }, pack.ms);
+                    renderer.cc0.install_virtual(eo_render::virtual_texture::index(layer).unwrap(), pack);
+                    self.uploaded += 1;
+                }
+                Ok(Payload::Full(mut set)) => {
                     if set.from_cache {
                         self.stats.from_cache += 1;
                     } else {
@@ -617,7 +637,7 @@ impl Cc0Runtime {
                 }
             }
         }
-        if self.uploaded == self.total {
+        if self.uploaded == self.total && renderer.cc0.virtual_ready() {
             if let Some(km) = kit_means {
                 let (mats, mapped) = rc::material_table(materials, km, &self.mats);
                 let layers = rc::layer_table_with_residency(&self.mats, &self.decals, self.residency.as_ref());
