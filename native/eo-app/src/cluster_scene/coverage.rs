@@ -273,11 +273,20 @@ fn city_probe_plan(
             let y1 = openings.iter().map(|o| o.y1).fold(f64::NEG_INFINITY, f64::max);
             let (x, z) = edge.basis.at(edge.length * 0.5, 0.);
             let target_y = (y0 + y1) * 0.5;
-            let look_at = [x, target_y, z];
-            let camera = |distance, y| {
-                let (x, z) = edge.basis.at(edge.length * 0.5, distance);
-                json!({"eye": [x, y, z], "look_at": look_at})
+            // A wall midpoint often hits a pier or a floor slab. Aim both
+            // close views through a punched opening near the wall centre.
+            let aperture = openings.iter().copied().min_by(|a, b| {
+                let d = |s: f64, y: f64| (s - edge.length).hypot(y - 2. * target_y);
+                d(a.s0 + a.s1, a.y0 + a.y1).total_cmp(&d(b.s0 + b.s1, b.y0 + b.y1))
+            })?;
+            let s = (aperture.s0 + aperture.s1) * 0.5;
+            let y = (aperture.y0 + aperture.y1) * 0.5;
+            let (ax, az) = edge.basis.at(s, 0.);
+            let close_camera = |offset: f64| {
+                let (ex, ez) = edge.basis.at((s + offset).clamp(0., edge.length), 3.2);
+                json!({"eye": [ex, y + 0.3, ez], "look_at": [ax, y, az]})
             };
+            let (ux, uz) = edge.basis.at(edge.length * 0.5, (edge.length * 0.85).clamp(8., 24.));
             Some(json!({
                 "edge_index": edge.index,
                 "role": edge.role,
@@ -286,8 +295,10 @@ fn city_probe_plan(
                 "outward_xz": edge.basis.n,
                 "opening_count": openings.len(),
                 "opening_y_range_m": [y0, y1],
-                "upper_camera": camera((edge.length * 0.85).clamp(8., 24.), y1 + 2.),
-                "close_camera": camera(3.2, target_y + 0.3),
+                "upper_camera": {"eye": [ux, y1 + 2., uz], "look_at": [x, target_y, z]},
+                "opening": {"id": aperture.id, "s": [aperture.s0, aperture.s1], "y": [aperture.y0, aperture.y1]},
+                "close_camera": close_camera(0.),
+                "oblique_camera": close_camera(if s < edge.length * 0.5 { 2. } else { -2. }),
             }))
         })
         .collect();
@@ -447,6 +458,10 @@ mod tests {
             assert_eq!(edges.len() as u64, detailed["city_infill_coverage"]["edges"].as_u64().unwrap());
             for edge in edges {
                 let point = |field: &str, coordinate: usize| edge["close_camera"][field][coordinate].as_f64().unwrap();
+                let y = &edge["opening"]["y"];
+                assert!(y[0].as_f64().unwrap() < point("look_at", 1) && point("look_at", 1) < y[1].as_f64().unwrap());
+                assert_eq!(edge["close_camera"]["look_at"], edge["oblique_camera"]["look_at"]);
+                assert_ne!(edge["close_camera"]["eye"], edge["oblique_camera"]["eye"]);
                 let dx = point("eye", 0) - point("look_at", 0);
                 let dz = point("eye", 2) - point("look_at", 2);
                 assert!((dx.hypot(dz) - 3.2).abs() < 1e-6);
