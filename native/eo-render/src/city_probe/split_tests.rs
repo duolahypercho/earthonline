@@ -4,6 +4,19 @@ use std::collections::HashSet;
 use wgpu::naga;
 
 #[test]
+fn partial_keeps_street_near_on_original_over_complete_abba_cycles() {
+    let counters = [0, 28, 20, 30, 22, 24, 26];
+    for frame in 0..384 {
+        let expected = [0, 119, 119, 0][(frame / 24 % 4) as usize];
+        assert_eq!(super::abba(frame), expected);
+        for word in counters {
+            let split = super::abba(frame) & (1 << lane(word)) != 0;
+            assert_eq!(split, expected != 0 && word != 30);
+        }
+    }
+}
+
+#[test]
 fn active_copy_cycle_is_a_null_then_each_early_list_then_all() {
     for cycle in 0..3 {
         let ids = (0..9).map(|i| cycle * 72 + 8 * i).collect::<Vec<_>>();

@@ -147,3 +147,71 @@ fn compare(mapped: &[u8], before: &[u8], real: &[u8]) -> Option<Value> {
         "columns":["lane","word","original","partial"],"rows":rows}),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn set(bytes: &mut [u8], i: usize, n: u32) {
+        bytes[i..i + 4].copy_from_slice(&n.to_le_bytes());
+    }
+
+    #[test]
+    fn attribution_rejects_redistribution_even_when_shared_counts_match() {
+        let n = BYTES as usize;
+        let c = FEEDBACK_BYTES as usize;
+        let mut before = vec![0; n];
+        set(&mut before, 0, 7);
+        let mut real = before.clone();
+        set(&mut real, 0, 12);
+        set(&mut real, c - 8, 5);
+        let mut data = vec![0; 2 * LANES * n];
+        for (k, count) in [(0, 2), (1, 3), (LANES, 2), (LANES + 1, 3)] {
+            set(&mut data, k * n, count);
+            set(&mut data, k * n + c - 8, count);
+        }
+        let result = compare(&data, &before, &real).unwrap();
+        assert_eq!(result["equal"], true);
+        assert_eq!(result["sha256"].as_array().unwrap().len(), 14);
+        for (k, count) in [(LANES, 3), (LANES + 1, 2)] {
+            set(&mut data, k * n, count);
+            set(&mut data, k * n + c - 8, count);
+        }
+        let result = compare(&data, &before, &real).unwrap();
+        assert_eq!(result["mismatched_sums"], 0);
+        assert_eq!(result["same_classes"], false);
+        assert_eq!(result["equal"], false);
+    }
+
+    #[test]
+    fn attribution_checks_each_miss_reserved_word_table_padding_length_and_overflow() {
+        let n = BYTES as usize;
+        let c = FEEDBACK_BYTES as usize;
+        let mut before = vec![0; n];
+        let mut real = vec![0; n];
+        let mut data = vec![0; 2 * LANES * n];
+        assert!(compare(&data[1..], &before, &real).is_none());
+        for i in [c - 8, c - 4, c, n - 1] {
+            for k in [0, LANES] {
+                data[k * n + i] = 1;
+            }
+            real[i] = 1;
+            let result = compare(&data, &before, &real).unwrap();
+            assert_eq!(result["equal"], false);
+            assert_eq!(result[if i < c { "misses_ok" } else { "table_ok" }], false);
+            real[i] = 0;
+            for k in [0, LANES] {
+                data[k * n + i] = 0;
+            }
+        }
+        set(&mut before, 0, u32::MAX);
+        set(&mut real, c - 8, 1);
+        for k in [0, LANES] {
+            set(&mut data, k * n, 1);
+            set(&mut data, k * n + c - 8, 1);
+        }
+        let result = compare(&data, &before, &real).unwrap();
+        assert_eq!(result["mismatched_sums"], 1);
+        assert_eq!(result["equal"], false);
+    }
+}
