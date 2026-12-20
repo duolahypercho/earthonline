@@ -1345,6 +1345,17 @@ impl LivePosePool {
                     ..Default::default()
                 },
             };
+            // Ambient records may omit the citizen ID between social events.
+            // Keep blink and eye jitter on the social record seed for the
+            // same fitted walker without changing the target coordinates.
+            if rest.is_some() && !is_seated && car_transfer.is_none()
+                && let Some(rich) = req.rich
+                && rich.car_access == CarAccessPhase::None
+                && rich.citizen_id == eo_sim::output::ID_NONE
+                && rich.walker_id < eo_sim::life::RESIDENT_WALKER_ID_BASE
+            {
+                facial_in.citizen_id = u64::from(rich.walker_id);
+            }
             facial_in.head_yaw_rad = total_head_yaw;
             facial_in.walking_speed = req.agent.speed;
             // Conversation's lip motion only where it can be read (gone past 6 m from the eye): further
