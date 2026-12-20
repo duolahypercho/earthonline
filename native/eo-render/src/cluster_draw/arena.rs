@@ -15,6 +15,7 @@ pub(crate) struct Plan {
     detail: u32,
     output: u32,
     kit_output: u32,
+    kit_stride: u32,
     shading_delta: Option<u32>,
     pub vb_bytes: u64,
     pub ib_bytes: u64,
@@ -40,8 +41,26 @@ impl Plan {
             .sum();
         let output = ib.next_multiple_of(u64::from(limits.min_storage_buffer_offset_alignment));
         let kit_output = output / 4 + static_words;
-        let mut end = kit_output + (banks * kit::WORDS) as u64;
         let camera = mesh.stream_kit.as_ref().is_some_and(|k| k.camera);
+        // Exact source faces take one pinned word, but expand into three
+        // indices in both camera ranges. Widen only those ranges, never
+        // the page pool or the fallback and packet buffers. If either
+        // copy would not fit, retain the original camera capacity.
+        let wide = output / 4 + 2 * (static_words + (banks * kit::CAMERA_WORDS) as u64);
+        let kit_stride = if camera
+            && mesh.shared
+            && (mesh.page_report.nanite_groups || mesh.clusters.is_empty())
+            && wide <= u32::MAX as u64
+            && 4 * wide
+                <= limits
+                    .max_buffer_size
+                    .min(limits.max_storage_buffer_binding_size)
+        {
+            kit::CAMERA_WORDS
+        } else {
+            kit::WORDS
+        };
+        let mut end = kit_output + (banks * kit_stride) as u64;
         let shade_words = if camera {
             end - output / 4
         } else {
@@ -85,6 +104,7 @@ impl Plan {
             detail: detail as u32,
             output: (output / 4) as u32,
             kit_output: kit_output as u32,
+            kit_stride: kit_stride as u32,
             shading_delta,
             vb_bytes: vertices * VERTEX,
             ib_bytes: end * 4,
@@ -116,7 +136,10 @@ impl Arena {
         self.plan.output
     }
     pub(super) fn kit_output(&self, bank: usize) -> u32 {
-        self.plan.kit_output + (bank * kit::WORDS) as u32
+        self.plan.kit_output + bank as u32 * self.plan.kit_stride
+    }
+    pub(super) fn kit_stride(&self) -> u32 {
+        self.plan.kit_stride
     }
     pub(super) fn shading(&self) -> Option<(&Buffer, u32)> {
         Some((&self.indices, self.plan.shading_delta?))
@@ -177,4 +200,30 @@ impl Arena {
         }
         data.len() as u64
     }
+}
+
+#[cfg(test)]
+#[test]
+fn camera_kit_banks_widen_only_when_both_copies_fit() {
+    let mut mesh = Cooked {
+        shared: true,
+        stream_kit: Some(crate::cluster_geometry::KitConfig {
+            camera: true,
+            storage: crate::cluster_geometry::Storage::Shared,
+            cache_dir: None,
+        }),
+        ..Default::default()
+    };
+    let mut limits = wgpu::Limits::default();
+    let prefix = u64::from(limits.min_storage_buffer_offset_alignment);
+    for stride in [kit::WORDS, kit::CAMERA_WORDS] {
+        limits.max_storage_buffer_binding_size = prefix + 8 * (kit::BANKS * stride) as u64;
+        let p = Plan::reserve(&mesh, 0, prefix, &limits).unwrap().unwrap();
+        assert_eq!(p.kit_stride as usize, stride);
+        assert_eq!(p.shading_delta, Some((kit::BANKS * stride) as u32));
+        assert_eq!(p.ib_bytes, limits.max_storage_buffer_binding_size);
+    }
+    mesh.stream_kit.as_mut().unwrap().camera = false;
+    let p = Plan::reserve(&mesh, 0, prefix, &limits).unwrap().unwrap();
+    assert_eq!(p.kit_stride as usize, kit::WORDS);
 }

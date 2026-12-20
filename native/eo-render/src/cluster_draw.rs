@@ -85,6 +85,10 @@ pub(crate) fn cull_source(src: &str, active: bool, paged: bool) -> std::borrow::
             return;
         }"#,
             );
+        src.push_str(&format!(
+            "const KIT_CAMERA_WORDS: u32 = {}u;\nconst CAMERA_WORDS: u32 = {}u;\n",
+            kit::CAMERA_WORDS, kit::WORDS
+        ));
         src.push_str(r#"
 @group(0) @binding(12) var<storage, read_write> cluster_route: array<atomic<u32>>;
 fn virtual_draw(i: u32, o: Object, slot: u32, first: u32, count: u32) -> bool {
@@ -94,7 +98,8 @@ fn virtual_draw(i: u32, o: Object, slot: u32, first: u32, count: u32) -> bool {
     // Only the camera stream allocates this suffix. Include unassigned
     // draws so turning back can rediscover an already resident part.
     let feedback = 2u * params.object_count + i / 32u;
-    if (feedback < arrayLength(&cluster_route) && count >= 12u && count <= 49152u &&
+    let limit = select(CAMERA_WORDS, KIT_CAMERA_WORDS, o.kind == 5u);
+    if (feedback < arrayLength(&cluster_route) && count >= 12u && count <= limit &&
         (o.kind == 0u || o.kind == 4u || o.kind == 5u)) {
         atomicOr(&cluster_route[feedback], 1u << (i % 32u));
     }

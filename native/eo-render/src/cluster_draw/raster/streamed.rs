@@ -13,7 +13,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-const PER_BANK: usize = 256;
+const PER_BANK: usize = crate::cluster_draw::kit::CAMERA_WORDS / (3 * 128);
 pub(super) const MAX_SLOTS: usize = BANKS * PER_BANK;
 
 pub(in crate::cluster_draw) struct Streamed {

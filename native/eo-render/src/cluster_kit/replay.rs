@@ -4,7 +4,7 @@
 use super::*;
 use crate::{
     cluster_geometry::submission::moves_in_shader,
-    kit::{GROUP_KIND_CLAIMED, KitSet},
+    kit::{GROUP_KIND_CLAIMED, KitSet, PackBuilding},
     scene::{LOD_ALWAYS, LOD_FAR, LOD_KIT_BOX, LOD_NEAR},
 };
 
@@ -23,7 +23,8 @@ pub(super) struct Source {
     max: Vec3,
     blocks: Box<[Block]>,
     // Usually empty. Interleaved palettes can require a new triangle
-    // order even when the geometry uses only two materials.
+    // order even when the geometry uses only two materials. Store face
+    // numbers so even the widest replay fits u16.
     permutation: Box<[u16]>,
 }
 
@@ -32,7 +33,22 @@ impl Source {
         if !(12..=WORDS).contains(&indices.len()) || indices.len() % 3 != 0 {
             return None;
         }
-        Self::ordered(kind, material, vertices, indices, Box::default())
+        Self::ordered(kind, material, vertices, indices, None, Box::default())
+    }
+
+    fn near(b: &PackBuilding, palette: u32, vertices: &[Vertex], indices: &[u32]) -> Option<Self> {
+        if !(12..=CAMERA_WORDS).contains(&indices.len()) || indices.len() % 3 != 0 {
+            return None;
+        }
+        let door = door(b)?;
+        Self::ordered(
+            ObjectKind::Kit,
+            palette,
+            vertices,
+            indices,
+            door,
+            Box::default(),
+        )
     }
 
     fn ordered(
@@ -40,6 +56,7 @@ impl Source {
         material: u32,
         vertices: &[Vertex],
         indices: &[u32],
+        door: Option<&PackBuilding>,
         permutation: Box<[u16]>,
     ) -> Option<Self> {
         let mut blocks = Vec::<Block>::new();
@@ -52,24 +69,28 @@ impl Source {
                 Some(material)
             }
         };
+        // The raster splits a longer exact run into 128-face slots.
+        // Group pairs only for large parents, keeping the same node pool.
+        let run = if indices.len() > WORDS { 2 } else { 1 };
+        let limit = (run * CLUSTER_TRIANGLES * 3) as u32;
         for tri in 0..indices.len() / 3 {
-            let first = permutation.get(tri).map_or(3 * tri, |&i| usize::from(i));
+            let first = 3 * permutation.get(tri).map_or(tri, |&i| usize::from(i));
             let face = &indices[first..first + 3];
             let m = id(vertices.get(face[0] as usize)?)?;
             if blocks
                 .last()
-                .is_none_or(|b| b.material != m || b.count >= (CLUSTER_TRIANGLES * 3) as u32)
+                .is_none_or(|b| b.material != m || b.count >= limit)
             {
                 if blocks.len() == CLUSTERS && kind == ObjectKind::Kit && permutation.is_empty() {
                     // One bounded worker retry. The face offsets stay
                     // relative to the immutable source index range.
-                    const { assert!(WORDS <= u16::MAX as usize) };
-                    let mut order = (0..indices.len() as u16).step_by(3).collect::<Vec<_>>();
+                    const { assert!(CAMERA_WORDS / 3 <= u16::MAX as usize) };
+                    let mut order = (0..(indices.len() / 3) as u16).collect::<Vec<_>>();
                     order.sort_unstable_by_key(|&i| {
-                        let v = vertices.get(indices[usize::from(i)] as usize);
+                        let v = vertices.get(indices[3 * usize::from(i)] as usize);
                         (v.map(|v| v.color >> 24), i)
                     });
-                    return Self::ordered(kind, material, vertices, indices, order.into());
+                    return Self::ordered(kind, material, vertices, indices, door, order.into());
                 }
                 if blocks.len() >= CLUSTERS + GROUPS {
                     return None;
@@ -93,7 +114,26 @@ impl Source {
                 min = p.min(min);
                 max = p.max(max);
             }
+            // Door motion overwrites the original vertices in place.
+            // The closed pose cannot cull the swing. Keep the same bounds
+            // as the authoritative city draw and no leaf cone or reduction.
+            if let Some(b) = door
+                && face.iter().any(|&i| moving(b, i))
+            {
+                block.min = b.min;
+                block.max = b.max;
+                min = b.min.into();
+                max = b.max.into();
+            }
             block.count += 3;
+        }
+        if blocks
+            .iter()
+            .map(|b| b.count.div_ceil((3 * CLUSTER_TRIANGLES) as u32))
+            .sum::<u32>() as usize
+            > CAMERA_WORDS / (3 * CLUSTER_TRIANGLES)
+        {
+            return None;
         }
         Some(Self {
             kind,
@@ -108,29 +148,40 @@ impl Source {
         self.blocks.iter().all(|b| opaque(b.material))
     }
 
-    fn candidate(&self, id: u32) -> Candidate {
-        let mut mesh = Cooked {
-            shared: true,
-            object_ids: vec![0],
-            ..Default::default()
-        };
+    pub(super) fn draw_count(&self) -> u32 {
+        self.blocks.iter().map(|b| b.count).sum()
+    }
+
+    fn append(&self, mesh: &mut Cooked, start: u32) {
+        let first = mesh.coarse_indices.len() as u32;
         let mut count = 0;
         for b in &self.blocks {
             mesh.clusters.push(Cluster {
                 min: b.min,
                 max: b.max,
                 page: MISSING,
-                coarse_first: count / 3,
+                coarse_first: first + count / 3,
                 coarse_count: b.count,
                 ..Cluster::zeroed()
             });
             count += b.count;
         }
-        mesh.coarse_indices = if self.permutation.is_empty() {
-            (0..count).step_by(3).collect()
+        if self.permutation.is_empty() {
+            mesh.coarse_indices
+                .extend((start..start + count).step_by(3));
         } else {
-            self.permutation.iter().copied().map(u32::from).collect()
+            mesh.coarse_indices
+                .extend(self.permutation.iter().map(|&i| start + 3 * u32::from(i)));
+        }
+    }
+
+    fn candidate(&self, id: u32) -> Candidate {
+        let mut mesh = Cooked {
+            shared: true,
+            object_ids: vec![0],
+            ..Default::default()
         };
+        self.append(&mut mesh, 0);
         Candidate {
             object: id,
             kind: self.kind,
@@ -142,6 +193,63 @@ impl Source {
             mesh: Arc::new(mesh),
         }
     }
+}
+
+fn door(b: &PackBuilding) -> Option<Option<&PackBuilding>> {
+    if b.door_count == 0 {
+        return Some(None);
+    }
+    let (lo, hi) = (Vec3::from(b.min), Vec3::from(b.max));
+    (b.door_first.checked_add(b.door_count)? <= b.vertex_count
+        && lo.is_finite()
+        && hi.is_finite()
+        && lo.cmple(hi).all())
+    .then_some(Some(b))
+}
+
+fn moving(b: &PackBuilding, index: u32) -> bool {
+    index.wrapping_sub(b.door_first) < b.door_count
+}
+
+/// Cook the fixed prefix, then pin every remaining triangle to the same
+/// scene object. The suffix can include rooms, interleaved fixed faces and
+/// multiple moving ranges. All offsets remain relative to the whole draw.
+pub(super) fn cook_near(
+    b: &PackBuilding,
+    vertices: &[Vertex],
+    indices: &[u32],
+    palette: u32,
+    config: &KitConfig,
+) -> Option<Cooked> {
+    let door = door(b)?;
+    let mut n = indices.len();
+    if n > WORDS {
+        // A replay tail needs one pinned word per face. Leave headroom
+        // for material rounding, hierarchy nodes and synthesized corners.
+        n = WORDS / 4;
+    }
+    if door.is_some()
+        && let Some(first) = indices[..n].iter().position(|&i| moving(b, i))
+    {
+        n = first - first % 3;
+    }
+    let parent = GpuObject::new(ObjectKind::Kit, b.min, b.max, 0, n as u32, 0);
+    let mut mesh = cook_kit_cached(vertices, &indices[..n], parent, config).ok()?;
+    if mesh.object_ids != [0] || !mesh.shared {
+        return None;
+    }
+    if n < indices.len() {
+        Source::ordered(
+            ObjectKind::Kit,
+            palette,
+            vertices,
+            &indices[n..],
+            door,
+            Box::default(),
+        )?
+        .append(&mut mesh, n as u32);
+    }
+    Some(mesh)
 }
 
 #[derive(Default)]
@@ -170,10 +278,27 @@ impl Upload {
                 .and_then(|group| set.groups.get(group as usize))
                 .is_some_and(|g| g.kind != GROUP_KIND_CLAIMED)
         };
-        upload.candidates = prepare_filtered(a, config, view, set.palette_base, &eligible);
         if config.camera {
-            upload.sources = Self::sources(a, set.palette_base, eligible);
+            upload.sources = Self::sources(a, set.palette_base, &eligible);
+            upload.sources.retain(|(_, s)| {
+                s.opaque(|m| {
+                    m.checked_sub(set.palette_base).is_some_and(|i| {
+                        (i as usize) < set.palette.len()
+                            && set.palette_glass.get(i as usize) != Some(&true)
+                    })
+                })
+            });
+            // Reserve the worker's four cooks for validated sources.
+            upload.candidates = prepare_filtered(a, config, view, set.palette_base, |_, object| {
+                upload
+                    .sources
+                    .binary_search_by_key(&object, |(id, _)| *id)
+                    .is_ok()
+            });
             upload.check_palette(set.palette_base, set.palette.len());
+        } else {
+            upload.candidates =
+                prepare_filtered(a, config, view, set.palette_base, |b, _| eligible(b));
         }
         if config.storage != crate::cluster_geometry::Storage::Packets {
             pack_corners(a, &mut upload.candidates);
@@ -219,7 +344,7 @@ impl Upload {
                 .saturating_sub(b.tier_a_index_count)
                 .saturating_sub(glass);
             if eligible(b.building)
-                && b.door_count == 0
+                && (a.pack.rung == RUNG_NEAR || b.door_count == 0)
                 && count > 0
                 && let Some(v) = vertices
                     .get(b.vertex_start as usize..)
@@ -227,7 +352,11 @@ impl Upload {
                 && let Some(i) = indices
                     .get(b.index_start as usize..)
                     .and_then(|i| i.get(..count as usize))
-                && let Some(source) = Source::read(ObjectKind::Kit, palette, v, i)
+                && let Some(source) = (if a.pack.rung == RUNG_NEAR {
+                    Source::near(b, palette, v, i)
+                } else {
+                    Source::read(ObjectKind::Kit, palette, v, i)
+                })
             {
                 result.push((object, source));
             }
@@ -261,8 +390,8 @@ struct Resident {
 #[derive(Default)]
 pub(super) struct Catalog {
     // Object IDs live only as long as the allocator's range. Records
-    // are at most 176 x 32 bytes per source, plus at most 16,384 u16
-    // offsets for a kit range that overflows its original palette order.
+    // are at most 176 x 32 bytes per source, plus at most 32,768 u16
+    // face numbers for an interleaved kit palette.
     resident: BTreeMap<u32, Resident>,
     pending: BTreeMap<u32, Vec<(u32, Source)>>,
     bits: Vec<u32>,
@@ -661,6 +790,189 @@ mod tests {
         r.rediscover();
         assert_eq!(r.next(), Some((0, 64)));
         assert_eq!(r.candidates[&64].1.materials, [1000]);
+    }
+
+    #[test]
+    fn camera_kit_door_keeps_one_owner_for_pages_swing_and_exact_fallback() {
+        use crate::authored::GpuLodGroup;
+        use crate::cluster_geometry::{Storage, hierarchy, shared};
+        let mut pack = Pack {
+            rung: RUNG_NEAR,
+            ..Default::default()
+        };
+        let mut fixed = Vec::new();
+        for y in 0..=16 {
+            for x in 0..=16 {
+                let i = y * 17 + x;
+                pack.vertices.push(Vertex {
+                    pos: [x as f32 * 0.05, y as f32 * 0.05, -3.],
+                    normal: i + 1,
+                    color: 2 << 24,
+                });
+                if x < 16 && y < 16 {
+                    fixed.extend([i, i + 1, i + 18, i, i + 18, i + 17]);
+                }
+            }
+        }
+        let leaf = pack.vertices.len() as u32;
+        pack.vertices.extend(vertices());
+        let mut b = PackBuilding {
+            min: [-2., -1., -4.],
+            max: [2., 2., -2.],
+            vertex_count: pack.vertices.len() as u32,
+            door_first: u32::MAX,
+            door_count: 3,
+            index_count: fixed.len() as u32,
+            ..Default::default()
+        };
+        // Even thirty-two earlier bad leaf spans plus an authored claim
+        // cannot consume the worker's bounded shortlist.
+        for id in 0..=32 {
+            b.building = id;
+            b.index_start = pack.indices.len() as u32;
+            if id == 32 {
+                b.door_first = leaf;
+            }
+            pack.indices.extend_from_slice(&fixed);
+            pack.buildings.push(b.clone());
+        }
+        b.building = 33;
+        b.index_start = pack.indices.len() as u32;
+        pack.indices.extend_from_slice(&fixed);
+        let glass = [leaf + 3, leaf + 4, leaf + 5];
+        let tail = [0, leaf, 1, 0, 1, 2, leaf + 1, 1, leaf + 2];
+        pack.indices.extend(glass);
+        pack.indices.extend(tail);
+        pack.indices.extend(glass);
+        let start = b.index_start + b.index_count;
+        b.splits = vec![
+            (b.index_start, b.index_count, 2),
+            (start, 3, 7),
+            (start + 3, 9, 2),
+        ];
+        b.index_count += 15;
+        b.tier_a_index_count = 3;
+        pack.buildings.push(b.clone());
+        pack.buildings.push(PackBuilding {
+            building: 34,
+            vertex_count: leaf,
+            index_start: pack.indices.len() as u32,
+            index_count: 12,
+            ..Default::default()
+        });
+        pack.indices.extend([0, 1, 2].repeat(4));
+        let mut set = KitSet {
+            tiles: vec![],
+            tile_of_key: Default::default(),
+            building_group: (0..35).collect(),
+            group_base: 0,
+            groups: vec![GpuLodGroup::zeroed(); 35],
+            base_y: vec![],
+            palette_base: 40,
+            palette: vec![String::new(); 8],
+            palette_index: Default::default(),
+            palette_glass: vec![false; 8],
+            buildings: 35,
+            excluded: 0,
+            streets: None,
+        };
+        set.palette_glass[7] = true;
+        set.groups[32].kind = GROUP_KIND_CLAIMED;
+        let mut a = PackArrival {
+            pack,
+            source: PackSource::Cooked,
+            ms: 0.,
+            stats: Default::default(),
+            vbytes: vec![],
+            ibytes: vec![],
+            nv: 0,
+            ni: 0,
+            opaque_glass_counts: vec![],
+        }
+        .into_upload_for_glass(Some(&set.palette_glass));
+        let original = (a.vbytes.clone(), a.ibytes.clone());
+        let mut config = KitConfig {
+            camera: false,
+            storage: Storage::Shared,
+            cache_dir: None,
+        };
+        assert!(Upload::build(&mut a, Some(&config), None, &set).is_empty());
+        config.camera = true;
+        let mut upload = Upload::build(&mut a, Some(&config), None, &set);
+        assert_eq!(
+            upload.sources.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            [33, 36]
+        );
+        assert_eq!(upload.candidates.len(), 1);
+        let c = &upload.candidates[0];
+        assert_eq!(c.object, 33);
+        assert!(c.materials.iter().all(|&m| m == 42));
+        let mesh = &c.mesh;
+        assert!(!mesh.pages.is_empty());
+        assert!(hierarchy::valid(
+            &mesh.clusters,
+            mesh.coarse_indices.len(),
+            &mesh.pages,
+            true
+        ));
+        let mut covered = Vec::new();
+        for cluster in mesh.clusters.iter().filter(|c| c.children == 0) {
+            let faces = shared::faces(mesh, cluster);
+            if faces.iter().any(|&i| i as usize >= fixed.len()) {
+                assert_eq!(cluster.page, MISSING);
+                assert_eq!((cluster.parent, cluster.source_or_cone), (0, 0));
+                assert_eq!((cluster.min, cluster.max), (b.min, b.max));
+            }
+            covered.extend_from_slice(faces);
+        }
+        covered.sort_unstable();
+        let expected = (0..b.index_count - 6).step_by(3).collect::<Vec<_>>();
+        assert_eq!(covered, expected);
+        let indices: &[u32] = bytemuck::cast_slice(&a.ibytes);
+        let at = start as usize;
+        assert_eq!(indices[at..at + 9], tail);
+        assert_eq!(indices[at + 9..at + 15], glass.repeat(2));
+        assert!(upload.discard_corners(&mut a));
+        assert_eq!(
+            upload.sources[0].1.candidate(33).mesh.coarse_indices,
+            expected
+        );
+        assert_eq!((a.vbytes, a.ibytes), original);
+    }
+
+    #[test]
+    fn camera_kit_large_source_preserves_each_offset_across_the_u16_word_boundary() {
+        let v = vertices();
+        let mut i = [0, 1, 2, 3, 4, 5].repeat(CAMERA_WORDS / 6);
+        let b = PackBuilding {
+            vertex_count: v.len() as u32,
+            door_first: 3,
+            door_count: 3,
+            min: [-2., -2., -4.],
+            max: [2., 2., -2.],
+            ..Default::default()
+        };
+        let source = Source::near(&b, 40, &v, &i).unwrap();
+        let exact = source.candidate(1);
+        let mut seen = Vec::new();
+        for (c, &m) in exact.mesh.clusters.iter().zip(&exact.materials) {
+            for &at in crate::cluster_geometry::shared::faces(&exact.mesh, c) {
+                assert_eq!(m, 40 + (v[i[at as usize] as usize].color >> 24));
+                if m == 47 {
+                    assert_eq!((c.min, c.max), (b.min, b.max));
+                }
+                seen.push(at);
+            }
+        }
+        seen.sort_unstable();
+        assert_eq!(
+            seen,
+            (0..CAMERA_WORDS as u32).step_by(3).collect::<Vec<_>>()
+        );
+        assert_eq!(source.draw_count() as usize, CAMERA_WORDS);
+        assert!(exact.mesh.coarse_indices.len() <= WORDS);
+        i.extend([0, 1, 2]);
+        assert!(Source::near(&b, 40, &v, &i).is_none());
     }
 
     #[test]

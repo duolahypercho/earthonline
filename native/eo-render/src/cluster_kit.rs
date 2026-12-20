@@ -1,7 +1,7 @@
 //! Bounded extension of the static draw for buildings that arrive after
 //! launch. Worker output is local to a building. Only the resident callback
-//! knows the live object offset. No moving leaf, glass split or room range
-//! participates in the replacement.
+//! knows the live object offset. Glass and Tier A stay separate. Moving
+//! door faces always read the original live vertices, never a reduction.
 use super::{Camera, Cluster, ClusterDraw, ClusterSample, Cooked, KitConfig, Stream, Zeroable};
 use crate::{
     cluster_geometry::{CLUSTER_TRIANGLES, MISSING, PAGE_INDICES, cook_kit_cached},
@@ -20,6 +20,9 @@ pub(crate) use replay::Upload;
 pub(super) const BANKS: usize = 16;
 pub(super) const CLUSTERS: usize = 128;
 pub(super) const WORDS: usize = CLUSTERS * CLUSTER_TRIANGLES * 3;
+// Two 128-face visibility slots per exact node. The immutable pinned
+// buffer stays at WORDS. Only the camera's expanded index tails can grow.
+pub(super) const CAMERA_WORDS: usize = 2 * WORDS;
 pub(super) const PAGES: usize = CLUSTERS.div_ceil(PAGE_INDICES / (3 * CLUSTER_TRIANGLES));
 // At most one group per four leaves and one per pair of groups.
 // Each group can require at most one new page. Physical slots stay fixed.
@@ -81,7 +84,7 @@ pub(crate) fn prepare_pack(
     view: Option<&crate::view_detail::ViewCone>,
     palette_base: u32,
 ) -> Vec<Candidate> {
-    prepare_filtered(a, config, view, palette_base, |_| true)
+    prepare_filtered(a, config, view, palette_base, |_, _| true)
 }
 
 fn prepare_filtered(
@@ -89,7 +92,7 @@ fn prepare_filtered(
     config: &KitConfig,
     view: Option<&crate::view_detail::ViewCone>,
     palette_base: u32,
-    eligible: impl Fn(u32) -> bool,
+    eligible: impl Fn(u32, u32) -> bool,
 ) -> Vec<Candidate> {
     if a.pack.rung != RUNG_NEAR {
         return Vec::new();
@@ -100,6 +103,8 @@ fn prepare_filtered(
     ) else {
         return Vec::new();
     };
+    let camera = config.camera && config.storage == crate::cluster_geometry::Storage::Shared;
+    let limit = if camera { CAMERA_WORDS } else { WORDS };
     let mut offsets = Vec::with_capacity(PER_TILE);
     let mut object = 0;
     for (bi, b) in a.pack.buildings.iter().enumerate() {
@@ -108,9 +113,9 @@ fn prepare_filtered(
             .index_count
             .saturating_sub(b.tier_a_index_count)
             .saturating_sub(glass);
-        if b.door_count == 0
-            && eligible(b.building)
-            && (CLUSTER_TRIANGLES * 3 * 2..=WORDS).contains(&(count as usize))
+        if (camera || b.door_count == 0)
+            && eligible(b.building, object)
+            && (CLUSTER_TRIANGLES * 3 * 2..=limit).contains(&(count as usize))
         {
             let key = (
                 priority(view, b.min.into(), b.max.into()),
@@ -138,8 +143,12 @@ fn prepare_filtered(
             let i = indices
                 .get(b.index_start as usize..)?
                 .get(..size.0 as usize)?;
-            let parent = GpuObject::new(ObjectKind::Kit, b.min, b.max, 0, size.0, 0);
-            let mesh = cook_kit_cached(v, i, parent, config).ok()?;
+            let mesh = if camera {
+                replay::cook_near(b, v, i, palette_base, config)?
+            } else {
+                let parent = GpuObject::new(ObjectKind::Kit, b.min, b.max, 0, size.0, 0);
+                cook_kit_cached(v, i, parent, config).ok()?
+            };
             let (nodes, pages) =
                 capacity(config.storage != crate::cluster_geometry::Storage::Indices);
             if mesh.object_ids != [0]
@@ -473,8 +482,9 @@ impl ClusterDraw {
         let first = stream.stats.submitted_serial + 1;
         let r = &mut stream.kit;
         if let Some(dynamic) = self.raster.as_ref().and_then(|r| r.dynamic()) {
+            let limit = self.arena.as_ref().map_or(WORDS as u32, |a| a.kit_stride());
             for (offset, source) in upload.sources {
-                if offset < count && source.opaque(|m| dynamic.opaque(m)) {
+                if offset < count && source.draw_count() <= limit && source.opaque(|m| dynamic.opaque(m)) {
                     r.catalog.register(base + offset, tile, first, Some(source));
                 }
             }
@@ -485,7 +495,12 @@ impl ClusterDraw {
                     .raster
                     .as_ref()
                     .and_then(|r| r.dynamic())
-                    .is_some_and(|d| !d.accepts(&c))
+                    .is_some_and(|d| {
+                        let limit = self.arena.as_ref().map_or(WORDS as u32, |a| a.kit_stride());
+                        !d.accepts(&c)
+                            || c.mesh.clusters.iter().filter(|c| c.parent == 0)
+                                .map(Cluster::original_count).sum::<u32>() > limit
+                    })
             {
                 continue;
             }

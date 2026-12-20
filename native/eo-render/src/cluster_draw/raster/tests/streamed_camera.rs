@@ -196,6 +196,49 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
     for (pixel, offset) in [(64, 3), (65, 5)] {
         indices.extend(face(&mut vertices, pixel, offset, new_kit_base));
     }
+
+    // A cooked static prefix followed by an animated door and a fixed
+    // interior face. Both the prefix and the door's rest pose are outside
+    // the cull frustum. Only the parent can bound the swinging face.
+    let door_base = vertices.len() as u32;
+    let door_first = indices.len() as u32;
+    let mut local = Vec::new();
+    let mut faces = face(&mut local, 0, 1, 0).repeat(CLUSTER_TRIANGLES * 2);
+    faces.extend(face(&mut local, 65, 5, 0));
+    for v in &mut local {
+        v.pos[0] += 10.;
+    }
+    faces.extend(face(&mut local, 64, 3, 0));
+    let door_count = faces.len() as u32;
+    let hi = [12., 1., -4.];
+    vertices.extend_from_slice(&local);
+    indices.extend_from_slice(&faces);
+    let arrival = crate::kit::PackArrival {
+        pack: crate::kit::Pack {
+            rung: crate::kit::RUNG_NEAR,
+            buildings: vec![crate::kit::PackBuilding {
+                min: BOUNDS.0,
+                max: hi,
+                vertex_count: local.len() as u32,
+                index_count: door_count,
+                door_first: 3,
+                door_count: 3,
+                ..Default::default()
+            }],
+            vertices: local,
+            indices: faces,
+            ..Default::default()
+        },
+        source: crate::kit::PackSource::Cooked,
+        ms: 0.,
+        stats: Default::default(),
+        vbytes: vec![],
+        ibytes: vec![],
+        nv: 0,
+        ni: 0,
+        opaque_glass_counts: vec![],
+    }
+    .into_upload();
     let model_base = vertices.len() as u32;
     let model_first = indices.len() as u32;
     indices.extend(face(&mut vertices, 0, 0, model_base));
@@ -262,7 +305,10 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
         })
     };
     let rw = Usage::STORAGE | Usage::COPY_DST | Usage::COPY_SRC;
-    let vb = buffer(bytemuck::cast_slice(&vertices), Usage::VERTEX);
+    let vb = buffer(
+        bytemuck::cast_slice(&vertices),
+        Usage::VERTEX | Usage::COPY_DST,
+    );
     let ib = d.create_buffer(&wgpu::BufferDescriptor {
         label: None,
         size: plan.ib_bytes,
@@ -336,6 +382,7 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
     let mut cam = Camera::new(Vec3::ZERO, 0., 0., 1.);
     cam.fov_y_deg = 90.;
     let serial = Cell::new(0);
+    let door_pixel = Cell::new(65);
 
     let frame = |phase: &str, kit_count: usize, exact: bool| {
         serial.set(serial.get() + 1);
@@ -470,7 +517,7 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
             } else if kit_count == KIT_FACES && pixel < KIT_FACES as u32 {
                 kit_visible += 1;
                 [KIT, 100 + pixel]
-            } else if kit_count == 2 && matches!(pixel, 64 | 65) {
+            } else if matches!(kit_count, 2 | 4) && (pixel == 64 || pixel == door_pixel.get()) {
                 kit_visible += 1;
                 [KIT, if pixel == 64 { 183 } else { 185 }]
             } else {
@@ -545,4 +592,35 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
     frame("retire model", 2, false);
     pass.remove_kit(q, 29);
     frame("all banks retired", 0, false);
+
+    let mut moving = object(
+        ObjectKind::Kit,
+        door_first,
+        door_count,
+        door_base as i32,
+        180,
+    );
+    moving.max = hi;
+    q.write_buffer(
+        &ob,
+        u64::from(KIT) * size_of::<GpuObject>() as u64,
+        bytemuck::bytes_of(&moving),
+    );
+    let cooked = kit::prepare_pack(&arrival, pass.kit_config.as_ref().unwrap(), None, 180);
+    assert_eq!(cooked.len(), 1);
+    assert!(cooked[0].mesh.extra_vertices.is_empty());
+    pass.offer_kit(30, KIT, 1, cooked);
+    for pixel in [65, 66, 65] {
+        let mut live = Vec::new();
+        face(&mut live, pixel, 5, 0);
+        door_pixel.set(pixel);
+        q.write_buffer(
+            &vb,
+            u64::from(door_base + 3) * size_of::<Vertex>() as u64,
+            bytemuck::cast_slice(&live),
+        );
+        frame("swing with live source positions", 4, false);
+    }
+    pass.remove_kit(q, 30);
+    frame("retire moving kit", 0, false);
 }
