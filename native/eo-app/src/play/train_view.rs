@@ -24,6 +24,8 @@ pub(super) struct Ride {
     mode: u8,
     yaw: f64,
     pitch: f64,
+    last_camera: Option<Vec3>,
+    switched: bool,
 }
 
 impl Ride {
@@ -61,9 +63,22 @@ impl Ride {
             KeyCode::Home => (),
             _ => return false,
         }
+        self.switched = true;
         self.yaw = 0.;
         self.pitch = 0.;
         true
+    }
+
+    // A train may start rendering long after the key press. A platform
+    // camera also jumps automatically at station changes. Match the
+    // renderer's 25 m history discontinuity for this rail-only view.
+    pub fn camera_cut(&mut self, eye: Option<Vec3>) -> bool {
+        let switched = std::mem::take(&mut self.switched);
+        match (std::mem::replace(&mut self.last_camera, eye), eye) {
+            (Some(old), Some(next)) => switched || old.distance_squared(next) > 25. * 25.,
+            (None, None) => false,
+            _ => true,
+        }
     }
 
     pub fn pose(&self, network: &crate::trains::Network, time: f64) -> Option<(Vec3, Vec3)> {
@@ -89,6 +104,22 @@ impl Ride {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rail_camera_cut_follows_presented_poses_and_station_changes() {
+        let mut ride = Ride::new(None);
+        assert!(ride.key(TOGGLE));
+        assert!(!ride.camera_cut(None));
+        assert!(ride.camera_cut(Some(Vec3::ZERO)));
+        assert!(!ride.camera_cut(Some(Vec3::X)));
+        assert!(ride.key(KeyCode::KeyV));
+        assert!(ride.camera_cut(Some(Vec3::X)));
+        assert!(!ride.camera_cut(Some(Vec3::X)));
+        assert!(ride.camera_cut(Some(Vec3::X * 300.)));
+        assert!(!ride.camera_cut(Some(Vec3::X * 301.)));
+        assert!(ride.camera_cut(None));
+        assert!(!ride.camera_cut(None));
+    }
 
     #[test]
     fn train_platform_light_is_opt_in_and_respects_overrides() {

@@ -4923,9 +4923,6 @@ mod window {
                         && !matches!(code, KeyCode::BracketLeft | KeyCode::BracketRight | KeyCode::Backslash | KeyCode::KeyK)
                     {
                         if !repeat && self.ride.key(code) {
-                            if let Some(g) = &self.gfx {
-                                g.renderer.cc0.retire_virtual_interest();
-                            }
                             self.clear_play_input();
                         }
                         return;
@@ -5752,6 +5749,9 @@ mod window {
                     if let Some(p) = &mut self.planet
                         && let Err(err) = p.advance(before, fl, &self.world.elevation) {
                         eprintln!("planet flight stopped, returning to SF: {err:#}");
+                        if g.renderer.planet_scene().is_none() {
+                            g.renderer.cc0.retire_virtual_interest();
+                        }
                         fl.leave();
                         self.planet = None;
                     }
@@ -5830,8 +5830,21 @@ mod window {
             #[cfg(not(unix))]
             let editor_panel: Option<eo_ui::photo::PhotoPanel> = None;
             let tv = frame_texture.create_view(&Default::default());
-            // A jump within one scene can keep every GPU buffer. Retire
-            // the old view before the upload pump accepts its pending reads.
+            // Publish the scene before models.pump can consume old VT reads.
+            // The local streamers still use the SF pose until renderer.update.
+            let remote = self.fly.as_ref().filter(|fl| fl.on)
+                .and_then(|fl| self.planet.as_ref()?.view(fl, aspect as f32));
+            let remote_camera = if let Some((eye, scene, space)) = remote {
+                g.renderer.set_planet(&g.ctx, Some(scene), space);
+                Some(eye)
+            } else {
+                g.renderer.set_planet(&g.ctx, None, false);
+                None
+            };
+            if self.ride.camera_cut(g.agents.rail_view_time.map(|_| cam.eye)) {
+                g.renderer.cc0.retire_virtual_interest();
+            }
+            // A jump within one scene can keep every GPU buffer.
             if self.planet.as_mut().is_some_and(|p| p.take_camera_cut()) {
                 if remote_visible {
                     g.renderer.invalidate_planet_history();
@@ -5986,13 +5999,8 @@ mod window {
                 let following = !photo_on && !fly_on && !self.ride.active && boarding.is_none() && transfer.is_none()
                     && g.agents.lib.is_some() && !self.player.is_swimming(&self.cw);
                 self.walking_lens.apply_focus(&g.renderer, &self.player, &view, following);
-                let remote = self.fly.as_ref().filter(|fl| fl.on)
-                    .and_then(|fl| self.planet.as_ref()?.view(fl, aspect as f32));
-                if let Some((eye, scene, space)) = remote {
+                if let Some(eye) = remote_camera {
                     cam = eye;
-                    g.renderer.set_planet(&g.ctx, Some(scene), space);
-                } else {
-                    g.renderer.set_planet(&g.ctx, None, false);
                 }
                 g.renderer.update(&g.ctx.queue, &cam);
             });
@@ -6482,8 +6490,11 @@ mod window {
             if fl.on {
                 if let Some(p) = &mut self.planet { p.city_view(); }
                 fl.leave();
-                // Includes a successful fly landing and a map pin in flight.
-                g.renderer.cc0.retire_virtual_interest();
+                // A regional return cuts at set_planet. A city landing or
+                // map pin in flight can keep that same renderer scene.
+                if g.renderer.planet_scene().is_none() {
+                    g.renderer.cc0.retire_virtual_interest();
+                }
             } else {
                 let aspect = g.config.width as f64 / g.config.height.max(1) as f64;
                 let pos = self.player.position(&self.cw);
