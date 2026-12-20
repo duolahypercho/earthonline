@@ -163,9 +163,13 @@ pub(crate) fn receiver(raw: &str) -> std::borrow::Cow<'_, str> {
     }
     let mut s = raw.replace("// lp:cache-resolve", RESOLVE_TAP);
     s.push('\n');
+    append_resolver(&mut s);
+    std::borrow::Cow::Owned(s)
+}
+
+fn append_resolver(s: &mut String) {
     let resolver = crate::wgsl!("radiance_resolve.wgsl");
     s.push_str(resolver);
-    std::borrow::Cow::Owned(s)
 }
 
 /// A static replacement invalidates the entire field, including same-sized
@@ -440,7 +444,8 @@ fn native_directional_sky_contributes_once() {
     // A constant dome separates hemisphere (1/4) and sky (1/2). A cached
     // ray sees both. Also exercise a different cached sky in the full-field
     // rig, a partly enclosed miss, a surface hit and incomplete coverage.
-    let resolver = crate::wgsl!("radiance_resolve.wgsl");
+    let mut resolver = String::new();
+    append_resolver(&mut resolver);
     let apply = &resolver[resolver.find("fn lrc_apply(").unwrap()..];
     let apply = &apply[..apply.find("\n}").unwrap() + 2];
     for field in [false, true] {
