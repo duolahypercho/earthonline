@@ -331,6 +331,8 @@ pub struct Flight {
     // receiver so cancellation drops ready and future cuts even off camera.
     done: Receiver<()>,
     reply: Option<Receiver<Result<Cut>>>,
+    // The worker may have a different fitted cut from the visible one.
+    worker_has_cut: bool,
     active: Option<Cut>,
     arrivals: Vec<(GeoPos, Revision)>,
     pending: Option<GeoPos>,
@@ -506,6 +508,7 @@ impl Flight {
             tx,
             done,
             reply: None,
+            worker_has_cut: active.is_some(),
             active,
             arrivals,
             pending: None,
@@ -533,12 +536,20 @@ impl Flight {
         std::mem::take(&mut self.camera_cut)
     }
 
-    pub fn city_view(&mut self) {
-        let cancelled = self.reply.take().is_some();
-        if self.active.take().is_some() || cancelled {
+    fn retire_worker(&mut self) {
+        self.reply = None;
+        // One retirement per submitted cut. At most a previous retirement,
+        // one build and its retirement can be queued. FIFO makes the next
+        // visit reopen the survey even if the visible camera never moved.
+        if std::mem::take(&mut self.worker_has_cut) {
             // A disconnected worker already dropped its fitted resources.
             let _ = self.tx.try_send(Command::Retire);
         }
+    }
+
+    pub fn city_view(&mut self) {
+        self.active = None;
+        self.retire_worker();
         self.camera_cut = false;
         self.jump = None;
         self.jumping = false;
@@ -575,7 +586,9 @@ impl Flight {
                 if self.grounded {
                     self.leave_walk();
                     self.jump = None;
-                    self.reply = None;
+                    if self.pending.is_some() {
+                        self.retire_worker();
+                    }
                     self.jumping = false;
                 } else {
                     self.grounded = true;
@@ -735,6 +748,7 @@ impl Flight {
                 reply,
             })
             .context("planet worker unavailable")?;
+        self.worker_has_cut = true;
         self.pending = Some(p);
         self.reply = Some(rx);
         Ok(())
@@ -742,14 +756,18 @@ impl Flight {
 
     fn finish(&mut self, fly: &mut FlyMode, grid: &ElevationGrid) -> Result<bool> {
         let p = self.pending.take().context("unrequested planet reply")?;
-        if let Some(reply) = self.reply.take()
-            && self.jump.is_none()
-        {
-            let next = reply.try_recv().context("missing planet cut")??;
-            self.install(next, p, fly, grid)?;
-            return Ok(true);
+        if self.jump.is_some() {
+            // A newer jump can reuse the displayed cut without another cook.
+            // The superseded destination must still release its fitted models.
+            self.retire_worker();
+            return Ok(false);
         }
-        Ok(false)
+        let Some(reply) = self.reply.take() else {
+            return Ok(false);
+        };
+        let next = reply.try_recv().context("missing planet cut")??;
+        self.install(next, p, fly, grid)?;
+        Ok(true)
     }
 
     /// Called with the before/after positions from the ordinary flight

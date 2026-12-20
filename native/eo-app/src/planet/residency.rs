@@ -524,11 +524,10 @@ fn planet_residency_cancel_drops_ready_and_late_cuts_without_advancing() -> Resu
     Ok(())
 }
 
-#[test]
-fn planet_residency_same_origin_keys_pin_disjoint_surveys() -> Result<()> {
+fn with_split_canberra(label: &str, check: impl FnOnce([PathBuf; 2]) -> Result<()>) -> Result<()> {
     use std::fs;
-    tests::with_canberra("overlap", |original| {
-        let dir = std::env::temp_dir().join(format!("eo-overlap-{}", std::process::id()));
+    tests::with_canberra(label, |original| {
+        let dir = std::env::temp_dir().join(format!("eo-{label}-{}", std::process::id()));
         fs::create_dir(&dir)?;
         let result = (|| -> Result<()> {
             // Two subsets of the same licensed survey, with the original
@@ -543,46 +542,147 @@ fn planet_residency_same_origin_keys_pin_disjoint_surveys() -> Result<()> {
                 fs::write(path, serde_json::to_vec(&part)?)?;
                 fs::copy(original.with_extension("json"), path.with_extension("json"))?;
             }
-            let opts = route_options(&paths[0], &paths[1], false)?;
-            let grid = tests::grid();
-            let mut fly = FlyMode::default();
-            let mut flight = Flight::start(
-                &opts,
-                None,
-                GeoFrame::new(Frame::sf(), 1., 1.),
-                &mut fly,
-                &grid,
-            )?;
-            assert_eq!(flight.arrivals[0].0, flight.arrivals[1].0);
-            let root = DataPaths::discover()?.repo_root;
-            for (key, slot) in [("Digit6", 0), ("Digit7", 1), ("Digit6", 0)] {
-                let expected = Package::open(&root, &paths[slot])?;
-                let old = flight.active.as_ref().map(|c| Arc::downgrade(&c.scene));
-                fly.yaw = 1.1;
-                fly.pitch = 0.15;
-                let pose = (fly.eye, fly.yaw, fly.pitch);
-                assert!(flight.key(key));
-                flight.advance(fly.eye, &mut fly, &grid)?;
-                assert!(flight.pending.is_some());
-                assert_eq!(pose, (fly.eye, fly.yaw, fly.pitch));
-                tests::settle(&mut flight, &mut fly, &grid);
-                assert_eq!((fly.yaw, fly.pitch), (0., -0.35));
-                assert!(old.is_none_or(|scene| scene.upgrade().is_none()));
-                let cut = flight.active();
-                assert_eq!(cut.package_revision, Some(expected.revision));
-                assert!(cut.scene.previous.is_none() && cut.island.is_none());
-                assert_eq!(cut.scene.objects.len(), 2);
-                for (site, _) in &cut.scene.objects {
-                    assert!(expected.members(site.owner()).any(|id| id == &site.object));
-                }
-                assert!(flight.key("KeyT"));
-                tests::settle(&mut flight, &mut fly, &grid);
-                assert!(flight.walker.is_some() && flight.active().island.is_some());
-                assert_eq!(flight.active().package_revision, Some(expected.revision));
-            }
-            Ok(())
+            check(paths)
         })();
         fs::remove_dir_all(dir)?;
         result
+    })
+}
+
+#[test]
+fn planet_residency_same_origin_keys_pin_disjoint_surveys() -> Result<()> {
+    with_split_canberra("overlap", |paths| {
+        let opts = route_options(&paths[0], &paths[1], false)?;
+        let grid = tests::grid();
+        let mut fly = FlyMode::default();
+        let mut flight = Flight::start(
+            &opts,
+            None,
+            GeoFrame::new(Frame::sf(), 1., 1.),
+            &mut fly,
+            &grid,
+        )?;
+        assert_eq!(flight.arrivals[0].0, flight.arrivals[1].0);
+        let root = DataPaths::discover()?.repo_root;
+        for (key, slot) in [("Digit6", 0), ("Digit7", 1), ("Digit6", 0)] {
+            let expected = Package::open(&root, &paths[slot])?;
+            let old = flight.active.as_ref().map(|c| Arc::downgrade(&c.scene));
+            fly.yaw = 1.1;
+            fly.pitch = 0.15;
+            let pose = (fly.eye, fly.yaw, fly.pitch);
+            assert!(flight.key(key));
+            flight.advance(fly.eye, &mut fly, &grid)?;
+            assert!(flight.pending.is_some());
+            assert_eq!(pose, (fly.eye, fly.yaw, fly.pitch));
+            tests::settle(&mut flight, &mut fly, &grid);
+            assert_eq!((fly.yaw, fly.pitch), (0., -0.35));
+            assert!(old.is_none_or(|scene| scene.upgrade().is_none()));
+            let cut = flight.active();
+            assert_eq!(cut.package_revision, Some(expected.revision));
+            assert!(cut.scene.previous.is_none() && cut.island.is_none());
+            assert_eq!(cut.scene.objects.len(), 2);
+            for (site, _) in &cut.scene.objects {
+                assert!(expected.members(site.owner()).any(|id| id == &site.object));
+            }
+            assert!(flight.key("KeyT"));
+            tests::settle(&mut flight, &mut fly, &grid);
+            assert!(flight.walker.is_some() && flight.active().island.is_some());
+            assert_eq!(flight.active().package_revision, Some(expected.revision));
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn planet_residency_rechecks_cancelled_destination_after_same_cell_return() -> Result<()> {
+    use std::{fs, time::Duration};
+    with_split_canberra("revisit", |paths| {
+        let opts = route_options(&paths[0], &paths[1], false)?;
+        let grid = tests::grid();
+        let mut fly = FlyMode::default();
+        let mut flight = Flight::start(
+            &opts,
+            None,
+            GeoFrame::new(Frame::sf(), 1., 1.),
+            &mut fly,
+            &grid,
+        )?;
+        let wait = Duration::from_secs(10);
+        let sibling = paths[1].with_extension("json");
+        let source = fs::read(&sibling)?;
+        // The second survey and its pins must be valid before cancellation.
+        assert!(flight.key("Digit7"));
+        tests::settle(&mut flight, &mut fly, &grid);
+        let second = flight
+            .active()
+            .package_revision
+            .context("missing second survey")?;
+
+        for ready in [true, false] {
+            assert!(flight.key("Digit6"));
+            tests::settle(&mut flight, &mut fly, &grid);
+            assert!(flight.key("KeyT"));
+            tests::settle(&mut flight, &mut fly, &grid);
+            let displayed = flight.active().scene.clone();
+            let ground = flight.active().ground.clone();
+            assert_ne!(flight.active().package_revision, Some(second));
+            assert!(flight.walker.is_some());
+
+            assert!(flight.key("Digit7"));
+            flight.advance(fly.eye, &mut fly, &grid)?;
+            if ready {
+                // The worker has replaced its catalog and sent the new cut.
+                flight.done.recv_timeout(wait)?;
+            }
+            assert!(flight.key("Digit6"));
+            if !ready {
+                flight.done.recv_timeout(wait)?;
+            }
+            assert!(!flight.finish(&mut fly, &grid)?);
+            flight.advance(fly.eye, &mut fly, &grid)?;
+            assert!(flight.pending.is_none() && Arc::ptr_eq(&displayed, &flight.active().scene));
+
+            // Walk on the retained island without another cook that could
+            // accidentally mask the discarded survey remaining resident.
+            assert!(flight.key("KeyT"));
+            flight.advance(fly.eye, &mut fly, &grid)?;
+            assert!(flight.pending.is_none());
+            let feet = flight
+                .walker
+                .as_ref()
+                .context("retained landing")?
+                .position()
+                .ecef();
+            let before = fly.eye;
+            flight.navigate(&mut fly, &HashSet::from(["KeyW".to_owned()]), 8);
+            flight.advance(before, &mut fly, &grid)?;
+            assert!(flight.pending.is_none() && Arc::ptr_eq(&ground, &flight.active().ground));
+            let walker = flight.walker.as_ref().context("lost walker")?;
+            assert!(walker.position().ecef().distance(feet) > 0.1);
+            assert!(walker.eye().distance(fly.eye) < 0.001);
+
+            let changed = if ready { &sibling } else { &paths[1] };
+            let original = fs::read(changed)?;
+            let mut stale = original.clone();
+            stale.push(b' ');
+            fs::write(changed, stale)?;
+            assert!(flight.key("Digit7"));
+            flight.advance(fly.eye, &mut fly, &grid)?;
+            flight.done.recv_timeout(wait)?;
+            let err = flight.finish(&mut fly, &grid).unwrap_err();
+            let reason = if ready {
+                "digest mismatch"
+            } else {
+                "manifest changed after indexing"
+            };
+            assert!(err.root_cause().to_string().contains(reason), "{err:#}");
+            assert!(Arc::ptr_eq(&displayed, &flight.active().scene));
+            fs::write(changed, original)?;
+            assert!(flight.key("Digit7"));
+            tests::settle(&mut flight, &mut fly, &grid);
+            assert_eq!(flight.active().package_revision, Some(second));
+        }
+        assert_eq!(fs::read(sibling)?, source);
+        Ok(())
     })
 }
