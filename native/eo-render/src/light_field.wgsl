@@ -110,7 +110,7 @@ fn lf_feed(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let n = lf_normal(px, c.xyz);
-    let e = lf_irradiance(c.xyz + lf.cam.xyz, n, normalize(-c.xyz));
+    let e = rc_sample_irradiance(c.xyz + lf.cam.xyz, n, normalize(-c.xyz));
     let w = clamp(e.a, 0.0, 1.0) * lf.params.x;
     // lf-proof: lf_record(hp, c.w, e.a, w);
     if (w <= 0.0) {

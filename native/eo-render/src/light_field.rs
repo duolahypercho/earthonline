@@ -64,13 +64,16 @@ pub fn shader_source() -> String {
 }
 
 fn compose(guard: bool) -> String {
-    let sample = if guard {
-        "return lrc_surface_irradiance(p,n,v,lf_receiver_start());"
-    } else {
-        "return rc_sample_irradiance(p,n,v);"
-    };
-    let pass = format!("{}\nfn lf_irradiance(p:vec3f,n:vec3f,v:vec3f)->vec4f {{ {sample} }}\n{}",
-        crate::radiance_cache::sample_wgsl_at(2), crate::wgsl!("light_field.wgsl"));
+    let mut cache = crate::radiance_cache::sample_wgsl_at(2);
+    if guard {
+        // Only the forward receiver's visibility segment leaves the
+        // reconstructed surface. Interpolation, moments, and other
+        // consumers (including water) keep their original coordinates.
+        let call = "lrc_connected(world,pos)";
+        assert_eq!(cache.matches(call).count(), 1, "forward cache visibility");
+        cache = cache.replace(call, "lrc_connected(world+normal*lf_receiver_start(),pos)");
+    }
+    let pass = format!("{cache}\n{}", crate::wgsl!("light_field.wgsl"));
     crate::rt_scene::module_source(&pass)
 }
 
@@ -342,7 +345,7 @@ mod tests {
         });
         validate(&source, "guarded forward field");
         let mut src = String::new();
-        for name in ["lrc_edge", "lrc_corner", "lrc_weight", "lrc_weighted_visibility", "lf_receiver_start", "lrc_surface_cascade"] {
+        for name in ["lrc_edge", "lrc_corner", "lrc_weight", "lrc_weighted_visibility", "lf_receiver_start", "rc_eval_cascade"] {
             let body = &source[source.find(&format!("fn {name}(")).unwrap()..];
             src.push_str(&body[..body.find("\n}").unwrap() + 2]);
             src.push('\n');
@@ -380,9 +383,9 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
     rc_probe_state[0].published.w = 1.;
     let i = 2u * (id.y * 2u + id.x);
     shutter = false;
-    results[i] = lrc_surface_cascade(0u, world, n, n, lf_receiver_start());
+    results[i] = rc_eval_cascade(0u, world, n, n);
     shutter = true;
-    results[i + 1u] = lrc_surface_cascade(0u, world, n, n, lf_receiver_start());
+    results[i + 1u] = rc_eval_cascade(0u, world, n, n);
 }
 "#;
         let Some(samples) = crate::metal_energy_tests::read_grid(src, 2, 6) else { return; };
