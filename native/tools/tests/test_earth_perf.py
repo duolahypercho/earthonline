@@ -444,6 +444,17 @@ class Performance(unittest.TestCase):
         self.assertEqual(self.call("benchmark.status", job=job)["progress"], "worker interrupted")
         self.assertEqual(self.call("benchmark.status", job=other["id"])["state"], "failed")
 
+    def test_saved_native_report_counts_the_pump_once(self):
+        path = self.home / "measured"
+        path.mkdir()
+        seg = {"name": "drive", "cpu_encode_submit_ms": {"min": 2.0}, "cpu_streaming_pump_ms": {"min": 0.5},
+               "budget": {"frame_total_ms": {"median": 5.0, "p95": 6.0, "max": 7.0},
+                          "frame_total_definition": "wall interval (no timestamps)"}}
+        raw = {"settings": {}, "adapter": {}, "look": {}, "segments": [seg]}
+        (path / "bench-sample.json").write_text(json.dumps(raw))
+        sample = reports.load(path)
+        self.assertEqual(reports.bench_ab.cpu_ms(sample["segments"][0]), seg["cpu_encode_submit_ms"]["min"])
+
     def test_mismatched_and_noisy_runs(self):
         def fixture(side, i):
             path = self.home / f"{side}-{i}"

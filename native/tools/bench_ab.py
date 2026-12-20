@@ -9,8 +9,8 @@ on one computer that wait never ends. Two numbers per bench path hold up under l
           minus the previous pass's end), median per pass. They add up to the GPU frame,
           the water + glass, sky, AO and probe passes included. (`used_split_ms_median`
           leaves those out; `frame_ms_cull_begin_to_post_end` carries CPU submit gaps.)
-  CPU     the minimum of the render thread's encode + submit plus the minimum of the
-          streaming pump: load stretches the median, rarely the fastest frame.
+  CPU     the fastest measured render-thread frame, including the streaming pump,
+          encode, submit and any charged submission work.
 
 The noise is measured, not assumed: with two or more runs a side, a path's noise is the
 largest spread between runs of one side, never less than a floor measured between runs of
@@ -82,6 +82,14 @@ def gpu_ms(seg: dict) -> float | None:
 
 def cpu_ms(seg: dict) -> float:
     enc = seg["cpu_encode_submit_ms"]["min"]
+    # Native bench.rs times t0..t2, starting before streaming. The separate
+    # pump distribution describes part of that same interval. Only the
+    # split-only report format lacks the native frame definition.
+    definition = seg.get("budget", {}).get("frame_total_definition")
+    if definition is not None:
+        if definition == "wall interval (no timestamps)" or definition.startswith("CPU (streaming pump + encode + submit)"):
+            return enc
+        raise ValueError(f"Unknown benchmark CPU timing definition: {definition!r}")
     pump = (seg.get("cpu_streaming_pump_ms") or {}).get("min", 0.0)
     return enc + pump
 
