@@ -4,11 +4,11 @@
  "rule": 2,
  "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
  "counts": {
-  "features": 1366,
-  "names": 2258,
+  "features": 1370,
+  "names": 2266,
   "kill_only": 321,
   "opt_in_only": 153,
-  "both_forms": 892,
+  "both_forms": 896,
   "play_look_on": 272,
   "refused": 37,
   "other_program": 20,
@@ -23,9 +23,9 @@
   "CH": 49,
   "DA": 2,
   "EN": 6,
-  "GA": 377,
+  "GA": 379,
   "LF": 19,
-  "LI": 157,
+  "LI": 159,
   "ON": 8,
   "PF": 58,
   "PH": 2,
@@ -16249,6 +16249,48 @@
    "status": []
   },
   {
+   "feature": "grove-ovate",
+   "on": "--grove-ovate",
+   "off": "--no-grove-ovate",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/models.rs",
+    "native/eo-app/src/net.rs",
+    "native/eo-app/src/play.rs",
+    "native/eo-app/src/switches.rs",
+    "native/eo-app/src/ui.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-20",
+   "added_commit": "b6e83110",
+   "parser": {
+    "--grove-ovate": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-grove-ovate": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "grove-transmission",
    "on": "--grove-transmission",
    "off": "--no-grove-transmission",
@@ -21624,6 +21666,7 @@
     "eo-app"
    ],
    "files": [
+    "native/eo-app/src/flags.rs",
     "native/eo-app/src/main.rs",
     "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
@@ -21648,6 +21691,42 @@
      "play": "accepted",
      "net": "accepted",
      "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "light-field-receivers",
+   "on": "--light-field-receivers",
+   "off": "--no-light-field-receivers",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "name",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/light_field.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-20",
+   "added_commit": "6b29d10e",
+   "parser": {
+    "--light-field-receivers": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-light-field-receivers": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -22458,6 +22537,42 @@
      "ui": "accepted"
     },
     "--no-lumen": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "lumen-motion-refresh",
+   "on": "--lumen-motion-refresh",
+   "off": "--no-lumen-motion-refresh",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "crate",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/radiance_cache.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-20",
+   "added_commit": "6b29d10e",
+   "parser": {
+    "--lumen-motion-refresh": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-lumen-motion-refresh": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
@@ -30508,6 +30623,43 @@
    "added_commit": "ef506b68",
    "parser": {
     "--no-planet-cache": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "planet-cover",
+   "on": "--planet-cover",
+   "off": "--no-planet-cover",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-app/src/play.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-20",
+   "added_commit": "5bc629e6",
+   "parser": {
+    "--planet-cover": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-planet-cover": {
      "main": "unknown",
      "main_play_look": "unknown",
      "play": "accepted",
