@@ -1,8 +1,10 @@
 //! Copy an existing early visibility result and the VT counters on either
-//! side of that same draw. No extra cull, draw, clear, queue submit or wait.
+//! side of that same draw. No extra cull, draw, queue submit or wait.
 //! A static raster winner need not own the final surface: ordinary geometry
 //! can be nearer, exact depth ties can occur, and the late pass is separate.
+//! Optional early face keys resolve actual material ownership at this stage.
 mod issued;
+use super::shaded;
 use crate::{Renderer, cluster_draw::VisibilityView, virtual_texture as vt};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -52,6 +54,10 @@ pub(super) struct Capture {
 }
 
 impl Capture {
+    pub(super) fn can_measure_faces(&self) -> bool {
+        self.view.is_some() && self.owner_plan.is_ok()
+    }
+
     pub(super) fn begin(r: &Renderer, enc: &mut wgpu::CommandEncoder) -> Option<Self> {
         if r.planet.is_some() {
             return None;
@@ -158,11 +164,14 @@ impl Capture {
             let images = s.buf.slice(..).get_mapped_range().ok()?;
             let depth = images.get(s.surfaces.first()?.clone())?;
             let pixels = &raw[..PIXEL_BYTES as usize];
+            let face_keys = if s.formats.last() == Some(&(shaded::NAME, shaded::FORMAT)) {
+                Some(images.get(s.surfaces.last()?.clone())?)
+            } else { None };
             if let (Ok(plan), Some(owners)) = (&self.owner_plan, owner_data) {
                 measured = issued::Sample {
                     slots: &v.slots, objects: s.objects, geometry,
                     commands: images.get(..s.geometry_bytes)?, plan, owners, pixels, depth,
-                }.measure();
+                }.measure_with_keys(face_keys);
             }
             let mut summary = decode(pixels, depth, s.objects, |hit| v.decode(hit))?;
             if summary["state"] == "winner_limit_exceeded" {

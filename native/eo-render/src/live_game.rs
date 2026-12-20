@@ -33,6 +33,7 @@ pub fn enabled() -> bool {
 pub(crate) struct CityRecipe {
     pub layout: PipelineLayout,
     pub visibility_layout: Option<PipelineLayout>,
+    pub shaded: Option<crate::city_probe::shaded::Builder>,
     pub sample_count: u32,
     pub debug_ids: bool,
     pub rt_targets: Vec<wgpu::TextureFormat>,
@@ -110,10 +111,10 @@ impl CityRecipe {
 
     /// One city pipeline (the start-up build's `make_with_layout`).
     pub fn pipeline(&self, d: &wgpu::Device, layout: &PipelineLayout, module: &ShaderModule, label: &str, blend: bool, rt: bool) -> RenderPipeline {
-        self.pipeline_for(d, layout, module, label, blend, rt, false)
+        self.pipeline_for(d, layout, module, label, blend, rt, false, false)
     }
 
-    fn pipeline_for(&self, d: &wgpu::Device, layout: &PipelineLayout, module: &ShaderModule, label: &str, blend: bool, rt: bool, feedback: bool) -> RenderPipeline {
+    fn pipeline_for(&self, d: &wgpu::Device, layout: &PipelineLayout, module: &ShaderModule, label: &str, blend: bool, rt: bool, feedback: bool, face_keys: bool) -> RenderPipeline {
         let color = wgpu::ColorTargetState {
             format: look::HDR_FORMAT, // the city renders HDR; post writes the output format
             blend: blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
@@ -129,6 +130,13 @@ impl CityRecipe {
         let mut targets_rt: Vec<_> = std::iter::once(Some(color.clone()))
             .chain(self.rt_targets.iter().map(|&format| Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })))
             .collect();
+        if face_keys {
+            targets_rt.push(Some(wgpu::ColorTargetState {
+                format: crate::city_probe::shaded::FORMAT,
+                blend: None,
+                write_mask: wgpu::ColorWrites::RED,
+            }));
+        }
         if feedback {
             assert!(rt && !blend && self.sample_count == 1 && !self.debug_ids);
             for t in targets_rt.iter_mut().flatten() { t.write_mask = wgpu::ColorWrites::empty(); }
@@ -215,6 +223,22 @@ impl CityRecipe {
         if !probe { perf_log::log_shader(label, &csrc, ct0.elapsed().as_secs_f64() * 1e3); }
         let rt_pipe = self.rt_live.then(|| {
             let rt0 = std::time::Instant::now();
+            let build = |module: &ShaderModule, src: &str| {
+                let p = self.pipeline_for(d, layout, module, rt_label, false, true, feedback, false);
+                if let Some(builder) = &self.shaded {
+                    builder.register(&p, || {
+                        // Keep the feedback-only shader's empty output and all
+                        // its zero target masks. Only the reader stores keys.
+                        let label = format!("face-keys-{rt_label}");
+                        let tagged = (!feedback).then(|| {
+                            let src = crate::city_probe::shaded::source(src, 1 + self.rt_targets.len(), visibility.is_some());
+                            crate::pipeline_threads::module(d, Some(&label), &src)
+                        });
+                        self.pipeline_for(d, layout, tagged.as_ref().unwrap_or(module), &label, false, true, feedback, true)
+                    });
+                }
+                p
+            };
             // When hardware compute `rt_reflect` replaces opaque reflections (`!light_balance`),
             // strip the unreachable Hi-Z fragment SSR from `fs_rtg` (AGX register pressure),
             // keeping `CITY_GENERAL` park-lake SSR, `CITY_SPECIAL` interior SSR and the covered
@@ -233,7 +257,7 @@ impl CityRecipe {
                     crate::virtual_texture::specialization::check_control(&rt_csrc, probe, feedback);
                 }
                 let rt_mod = crate::pipeline_threads::module(&d, Some(rt_label), &rt_csrc);
-                let p = self.pipeline_for(d, layout, &rt_mod, rt_label, false, true, feedback);
+                let p = build(&rt_mod, &rt_csrc);
                 perf_log::log_shader(rt_label, &rt_csrc, rt0.elapsed().as_secs_f64() * 1e3);
                 p
             } else {
@@ -241,7 +265,7 @@ impl CityRecipe {
                     crate::virtual_texture::specialization::check_control(&csrc, probe, feedback);
                 }
                 let module = module.unwrap_or_else(|| crate::pipeline_threads::module(d, Some(rt_label), &csrc));
-                let p = self.pipeline_for(d, layout, &module, rt_label, false, true, feedback);
+                let p = build(&module, &csrc);
                 perf_log::log_shader(rt_label, &csrc, rt0.elapsed().as_secs_f64() * 1e3);
                 p
             }

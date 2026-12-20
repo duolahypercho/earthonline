@@ -1152,6 +1152,7 @@ pub struct Renderer {
     pub lit_fog: lit_fog::LitFogGpu,
     lighting_ts: lighting::LightingTimer,
     city_probe: Option<city_probe::Pending>,
+    city_shaded: Option<city_probe::shaded::Pipelines>,
     /// (empty unless `--split-finish`) the workers that finish an armed
     /// frame's parts (split_finish.rs, `attach_split_finish`).
     split_finish: std::sync::OnceLock<split_finish::FinishPool>,
@@ -2057,6 +2058,7 @@ impl Renderer {
         }
         // (`EO_LIVE_GAME=1`) the recipe is also how a watched source rebuilds the classes.
         let strip_frag_ssr_rt = rt_live && rt_refl_on && !crate::light_balance::enabled();
+        let rt_targets = rt_composite::gbuffer_layout_full(rt_gi_or_rc || rt_features.path_trace || rt_features.pt_restir_di, rt_refl_flag, rt_shad_on, compact_ab, rt_features.pt_restir_di).into_iter().map(|(_, format)| format).collect::<Vec<_>>();
         let city_recipe = live_game::CityRecipe {
             layout: draw_layout.clone(),
             visibility_layout: cluster_draw.as_ref().and_then(|c| c.material_layout()).map(|ownership| {
@@ -2068,7 +2070,13 @@ impl Renderer {
             }),
             sample_count: init.sample_count,
             debug_ids: init.debug_ids,
-            rt_targets: rt_composite::gbuffer_layout_full(rt_gi_or_rc || rt_features.path_trace || rt_features.pt_restir_di, rt_refl_flag, rt_shad_on, compact_ab, rt_features.pt_restir_di).into_iter().map(|(_, format)| format).collect(),
+            shaded: if classes && rt_live && init.sample_count == 1 && !init.debug_ids
+                && ctx.info.backend == wgpu::Backend::Metal
+                && cluster_draw.as_ref().and_then(|c| c.material_layout()).is_some()
+            {
+                city_probe::shaded::Builder::new(d, &rt_targets)
+            } else { None },
+            rt_targets,
             features: city_features,
             street_gltf: city_features.pbr.has(brdf::PbrFeatures::MAPS)
                 && live_game::street_uses_gltf(init.objects, init.materials),
@@ -2466,6 +2474,8 @@ impl Renderer {
         let vt_control = if vt_class_path && city_probe::vt_control() {
             city_recipe.vt_pipelines(d, init.materials, city_probe::vt_split())
         } else { None };
+        let city_shaded = city_recipe.shaded.as_ref().and_then(|builder| builder.finish(d));
+        if city_shaded.is_some() { bytes.textures += city_probe::shaded::BYTES; }
         let live_game = live_game::enabled().then(|| live_game::LiveGame::new(city_recipe, init.materials));
         let mut renderer = Self {
             object_count,
@@ -2598,6 +2608,7 @@ impl Renderer {
             light_shadow: light_shadow::LightShadowGpu::new(d),
             lit_fog: lit_fog::LitFogGpu::new(d),
             lighting_ts: Default::default(),
+            city_shaded,
             city_probe: (city_probe::enabled() && ctx.info.backend == wgpu::Backend::Metal
                 && ctx.adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::DEPTH_TEXTURE_AND_BUFFER_COPIES))
                 .then(Default::default),
@@ -4960,6 +4971,10 @@ impl Renderer {
                     }));
                 }
             }
+            let shaded = probe.as_ref().and_then(|p| p.shaded(self));
+            if let Some(keys) = shaded {
+                attachments.push(Some(keys.attachment()));
+            }
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some(match (part, late) {
                     (CityPart::Rest, _) => "city-rest",
@@ -5228,6 +5243,9 @@ impl Renderer {
                 } else if let Some(mask) = probe.as_ref().and_then(|p| p.draw_mask(control.is_some())) {
                     self.vt_control.as_ref().unwrap().pair(self.class_rt_pipelines.as_ref().unwrap(), mask, counter)
                 } else { (pipeline, None) };
+                let (pipeline, writer) = if let Some(keys) = shaded {
+                    (keys.for_draw(pipeline), writer.map(|p| keys.for_draw(p)))
+                } else { (pipeline, writer) };
                 pass.set_pipeline(writer.unwrap_or_else(|| preview.map_or(pipeline, |v| v.city(pipeline))));
                 if self.compact {
                     // the emulation's list for the count word: opaque 0, transparent 1, late opaque 10,

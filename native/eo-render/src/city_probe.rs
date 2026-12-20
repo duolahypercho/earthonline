@@ -13,6 +13,8 @@
 //! run only on flagged pairs. Exclude copies and their later poll frames.
 //! With coverage + COPY=1, snapshot static raster and VT ownership
 //! using the existing early draw. Regional and inactive data remain absent.
+//! EO_LAB_CITY_PROBE_SHADED=1 adds a face-key attachment on those sampled
+//! draws. It records the final early opaque city surface before late cull.
 //! Separate render passes can change tile traffic, hidden-surface rejection,
 //! overlap and VT feedback. Their nested spans are never production timings.
 
@@ -25,6 +27,7 @@ mod attribution;
 mod coverage;
 mod demand;
 mod geometry;
+pub(crate) mod shaded;
 pub(crate) mod split;
 mod surface_delta;
 #[cfg(test)]
@@ -563,6 +566,7 @@ struct Snapshot {
     // Depth first, then HDR and G-buffer in actual attachment order.
     surfaces: Vec<std::ops::Range<usize>>,
     formats: Vec<(&'static str, wgpu::TextureFormat)>,
+    omitted_gbuffer_targets: usize,
     state: std::sync::Arc<std::sync::atomic::AtomicU8>,
 }
 
@@ -619,14 +623,24 @@ impl Snapshot {
         } else {
             0
         };
-        if total.checked_add(reserved)?
-            > r.look
-                .device
-                .limits()
-                .max_buffer_size
-                .min(128 * 1024 * 1024)
-        {
-            return None;
+        let limit = r.look.device.limits().max_buffer_size.min(128 * 1024 * 1024)
+            .checked_sub(reserved)?;
+        let tagged = r.city_shaded.as_ref().is_some_and(|p| {
+            targets.last().is_some_and(|(texture, ..)| p.owns(texture))
+        });
+        let mut omitted_gbuffer_targets = 0;
+        if total > limit {
+            if !tagged {
+                return None;
+            }
+            let mut keys = targets.pop()?;
+            (total, omitted_gbuffer_targets) = shaded::fit_snapshot(
+                total, limit,
+                targets.get(2..)?.iter().rev().map(|(_, _, _, range)| range.end - range.start),
+            )?;
+            targets.truncate(targets.len() - omitted_gbuffer_targets);
+            keys.3 = targets.last()?.3.end..total;
+            targets.push(keys);
         }
         let buf = r.look.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("city-probe-snapshot"),
@@ -667,6 +681,7 @@ impl Snapshot {
             let name = match surfaces.len() {
                 0 => "depth",
                 1 => "HDR",
+                _ if tagged && texture.format() == shaded::FORMAT => shaded::NAME,
                 _ => {
                     use crate::rt_composite::GSlot::*;
                     [(A, "A"), (B, "B"), (N, "N"), (C, "C"), (D, "D"), (K, "K")]
@@ -697,6 +712,7 @@ impl Snapshot {
             geometry_bytes: geometry as usize,
             surfaces,
             formats,
+            omitted_gbuffer_targets,
             state,
         })
     }
@@ -738,7 +754,7 @@ impl Snapshot {
         let Ok(view) = self.buf.slice(..).get_mapped_range() else {
             return json!({"state":"range_failed"});
         };
-        let hashes = self
+        let mut hashes = self
             .surfaces
             .iter()
             .map(|range| {
@@ -749,8 +765,20 @@ impl Snapshot {
             })
             .collect::<Vec<_>>();
         let geometry = geometry::describe(lanes, self.objects, &view[..self.geometry_bytes]);
-        json!({"state":if geometry.is_some() {"ok"} else {"geometry_failed"},
-                "bytes":view.len(), "depth_sha256":hashes[0],"color_sha256":hashes[1..],"geometry":geometry})
+        let tagged = self.formats.last() == Some(&(shaded::NAME, shaded::FORMAT));
+        let key_digest = tagged.then(|| hashes.pop().unwrap());
+        let mut result = json!({"state":if geometry.is_some() {"ok"} else {"geometry_failed"},
+                "bytes":view.len(), "depth_sha256":hashes[0],"color_sha256":hashes[1..],"geometry":geometry});
+        if shaded::requested() {
+            result["early_face_keys"] = json!({
+                "captured":tagged, "sha256":key_digest,
+                "attachment_bytes": tagged.then_some(shaded::BYTES),
+                "omitted_gbuffer_copies":self.omitted_gbuffer_targets,
+                "color_targets":self.formats.iter().skip(1).take(hashes.len()-1)
+                    .map(|(name, _)| name).collect::<Vec<_>>(),
+            });
+        }
+        result
     }
 }
 

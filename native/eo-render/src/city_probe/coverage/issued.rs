@@ -1,6 +1,8 @@
 //! Join the early pass's live object/argument bytes with *issued* owner
 //! keys before comparing reversed depth. Sampled JSON row limits do not
 //! affect this join. A D32 match cannot decide equal-depth overdraw.
+//! Only the optional material attachment can establish which draw stored
+//! this early surface, including on exact ties against ordinary geometry.
 use super::{EXTENT, MAX_OWNER_BYTES};
 use crate::{
     COUNTER_WORDS, DRAW_ARGS_BYTES,
@@ -98,6 +100,7 @@ struct Parent {
 #[derive(Default)]
 struct Faces {
     group: usize,
+    lane: Option<usize>,
     issued: u128,
     seen: u128,
 }
@@ -111,17 +114,24 @@ struct Counts {
     zero_equal: usize,
     closer: usize,
     farther: usize,
+    shaded: usize,
+    shaded_depth_matches: usize,
 }
 
 impl Counts {
-    fn report(&self) -> Value {
-        json!({
+    fn report(&self, measured: bool) -> Value {
+        let mut result = json!({
             "issued_draws":self.draws, "issued_faces":self.faces,
             "issued_winner_pixels":self.equal + self.closer + self.farther,
             "depth_matched_pixels":self.equal, "zero_depth_matches":self.zero_equal,
             "occluded_pixels":self.closer, "camera_farther_pixels":self.farther,
             "unissued_winner_pixels":self.unissued
-        })
+        });
+        if measured {
+            result["final_shaded_pixels"] = json!(self.shaded);
+            result["shaded_depth_matches"] = json!(self.shaded_depth_matches);
+        }
+        result
     }
 }
 
@@ -137,7 +147,12 @@ pub(super) struct Sample<'a> {
 }
 
 impl Sample<'_> {
+    #[cfg(test)]
     pub(super) fn measure(&self) -> Check<Value> {
+        self.measure_with_keys(None)
+    }
+
+    pub(super) fn measure_with_keys(&self, keys: Option<&[u8]>) -> Check<Value> {
         let scene = self.plan.scene;
         let data = self.owners;
         if data.len() as u64 != self.plan.bytes || scene > self.objects {
@@ -221,7 +236,9 @@ impl Sample<'_> {
             .collect::<Vec<_>>();
         let mut totals = Counts::default();
         let lanes = self.geometry["lanes"].as_array().ok_or("missing_lanes")?;
-        for lane in lanes {
+        let mut lane_counts = Vec::with_capacity(lanes.len());
+        for (lane_id, lane) in lanes.iter().enumerate() {
+            let mut issued = Counts::default();
             let number = |name: &str| {
                 lane[name]
                     .as_u64()
@@ -276,11 +293,10 @@ impl Sample<'_> {
                     return Err("invalid_virtualized_command");
                 }
                 p.issued = count;
-                let group = &mut groups[p.group].2;
-                group.draws += 1;
-                group.faces += count;
-                totals.draws += 1;
-                totals.faces += count;
+                for c in [&mut totals, &mut groups[p.group].2, &mut issued] {
+                    c.draws += 1;
+                    c.faces += count;
+                }
                 for i in p.first..p.first + count {
                     let key = word(data, i)?;
                     let at = (key >> 8).checked_sub(1).ok_or("empty_face_key")? as usize;
@@ -298,8 +314,10 @@ impl Sample<'_> {
                         return Err("duplicate_issued_face");
                     }
                     faces[at].issued |= mask;
+                    faces[at].lane = Some(lane_id);
                 }
             }
+            lane_counts.push(issued);
         }
         if !lists.is_empty() {
             return Err("unexpected_command_tail");
@@ -308,9 +326,24 @@ impl Sample<'_> {
         if self.pixels.len() % 8 != 0 || self.pixels.len() != self.depth.len() * 2 {
             return Err("bad_depth_extent");
         }
+        if keys.is_some_and(|data| data.len() != self.depth.len()) {
+            return Err("bad_shaded_extent");
+        }
         let mut clear = 0usize;
-        for (raw, z) in self.pixels.chunks_exact(8).zip(self.depth.chunks_exact(4)) {
+        for (pixel, (raw, z)) in self
+            .pixels
+            .chunks_exact(8)
+            .zip(self.depth.chunks_exact(4))
+            .enumerate()
+        {
+            let shaded_key = match keys {
+                Some(data) => word(data, pixel)?,
+                None => 0,
+            };
             if raw == [0; 8] {
+                if shaded_key != 0 {
+                    return Err("shaded_without_raster");
+                }
                 clear += 1;
                 continue;
             }
@@ -324,6 +357,19 @@ impl Sample<'_> {
             }
             let mask = 1u128 << (key & 127);
             f.seen |= mask;
+            if shaded_key != 0 {
+                if shaded_key != key || f.issued & mask == 0 || camera == 0. {
+                    return Err("invalid_shaded_face");
+                }
+                let lane = f.lane.ok_or("shaded_without_lane")?;
+                if !matches!(lanes[lane]["word"].as_u64(), Some(0 | 28 | 22)) {
+                    return Err("shaded_outside_ownership_lane");
+                }
+                for c in [&mut totals, &mut groups[f.group].2, &mut lane_counts[lane]] {
+                    c.shaded += 1;
+                    c.shaded_depth_matches += usize::from(camera.to_bits() == raster.to_bits());
+                }
+            }
             for c in [&mut totals, &mut groups[f.group].2] {
                 if f.issued & mask == 0 {
                     c.unissued += 1;
@@ -345,7 +391,7 @@ impl Sample<'_> {
         let rows = groups
             .into_iter()
             .map(|(kind, lod, c)| {
-                let mut row = c.report();
+                let mut row = c.report(keys.is_some());
                 row["kind"] = json!(kind);
                 row["lod_role"] = json!(lod);
                 row["name"] = json!(match kind {
@@ -358,14 +404,23 @@ impl Sample<'_> {
                 row
             })
             .collect::<Vec<_>>();
-        Ok(json!({
+        let mut result = json!({
             "state":"measured", "scope":"early_opaque_city", "by_kind_role":rows,
-            "totals":totals.report(), "clear_pixels":clear, "pixels":self.pixels.len()/8,
+            "totals":totals.report(keys.is_some()), "clear_pixels":clear, "pixels":self.pixels.len()/8,
             "owner_prefix":if self.plan.sparse.is_some(){"slot_parents"}else{"full_scene"},
             "command_row_export_truncated": self.geometry["coverage"]["overflow"],
-            "uses_raw_indirect_commands":true, "final_shaded_pixels":Value::Null,
-            "equal_depth_ties_unresolved":totals.equal!=0, "late_pass_included":false
-        }))
+            "uses_raw_indirect_commands":true, "final_shaded_pixels":keys.map(|_| totals.shaded),
+            "equal_depth_ties_unresolved":keys.is_none() && totals.equal!=0, "late_pass_included":false
+        });
+        if keys.is_some() {
+            result["pixel_source"] = json!("early_opaque_city_material_r32uint");
+            result["by_lane"] = json!(lanes.iter().zip(lane_counts).map(|(lane,c)| json!({
+                "name":lane["name"], "word":lane["word"],
+                "issued_draws":c.draws, "issued_faces":c.faces,
+                "final_shaded_pixels":c.shaded, "shaded_depth_matches":c.shaded_depth_matches,
+            })).collect::<Vec<_>>());
+        }
+        Ok(result)
     }
 }
 
@@ -528,5 +583,54 @@ mod tests {
         assert_eq!(plan.bytes, 16 + 3 * 512);
         assert!(CopyPlan::new(scene, &slots, MAX_OWNER_BYTES).is_err());
         assert!(CopyPlan::new(scene, &vec![[6, 5, 9, 0]; 8192], u64::MAX).is_err());
+    }
+
+    #[test]
+    fn material_keys_resolve_equal_depth_per_lane_and_kind() {
+        let mut kit = GpuObject::new(ObjectKind::Kit, [0.; 3], [1.; 3], 0, 3, 0);
+        kit.lod_role = LOD_KIT_MID;
+        let landmark = GpuObject::new(ObjectKind::Landmark, [0.; 3], [1.; 3], 3, 3, 0);
+        let slots = [[0, kit.material, 0, 0], [1, landmark.material, 1, 0]];
+        let plan = CopyPlan::new(2, &slots, 1040).unwrap();
+        let mut owners = [0u32; 260];
+        owners[..5].copy_from_slice(&[2, 1920, 4, 132, 256]);
+        owners[132] = 512;
+        let mut args = bytes(&[kit, landmark], &[[3, 1, 100, 0, 0], [3, 1, 103, 0, 1]]);
+        for (word, count) in [(0, 0u32), (28, 1), (22, 1)] {
+            args[4 * word..4 * word + 4].copy_from_slice(&count.to_le_bytes());
+        }
+        let mut geometry = report(1);
+        geometry["lanes"] = json!([
+            {"word":28,"name":"general_near","counter":1,"issued_slots":1,"nonempty_after_counter":0},
+            {"word":22,"name":"landmark","counter":1,"issued_slots":1,"nonempty_after_counter":0},
+        ]);
+        let hit = |id: u32| [id, 0.5f32.to_bits()];
+        let pixels = [hit(256), hit(256), hit(512), hit(512), hit(513), [0, 0]];
+        let depth = [0.5f32, 0.5, 0.5, 0.75, 0.5, 0.];
+        let sample = Sample {
+            slots: &slots,
+            objects: 2,
+            plan: &plan,
+            geometry: &geometry,
+            commands: &args,
+            owners: bytemuck::cast_slice(&owners),
+            pixels: bytemuck::cast_slice(&pixels),
+            depth: bytemuck::cast_slice(&depth),
+        };
+        let measure = |keys: &[u32]| sample.measure_with_keys(Some(bytemuck::cast_slice(keys)));
+        let result = measure(&[0, 256, 512, 0, 0, 0]).unwrap();
+        assert_eq!(result["totals"]["depth_matched_pixels"], 3);
+        assert_eq!(result["final_shaded_pixels"], 2);
+        assert_eq!(result["equal_depth_ties_unresolved"], false);
+        for i in 0..2 {
+            assert_eq!(result["by_lane"][i]["final_shaded_pixels"], 1);
+            assert_eq!(result["by_kind_role"][i]["final_shaded_pixels"], 1);
+        }
+        let stock = measure(&[0; 6]).unwrap();
+        assert_eq!(stock["final_shaded_pixels"], 0);
+        assert_eq!(measure(&[0; 5]), Err("bad_shaded_extent"));
+        assert_eq!(measure(&[512, 0, 0, 0, 0, 0]), Err("invalid_shaded_face"));
+        assert_eq!(measure(&[0, 0, 0, 0, 513, 0]), Err("invalid_shaded_face"));
+        assert_eq!(measure(&[0, 0, 0, 0, 0, 256]), Err("shaded_without_raster"));
     }
 }
