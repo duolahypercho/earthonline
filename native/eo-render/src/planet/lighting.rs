@@ -272,7 +272,7 @@ pub(super) fn shader_source() -> String {
     shader.push_str(&crate::look::sf_select(
         &crate::rt_composite::receiver_wgsl("PlanetV", "planet_receiver(in)"),
     ));
-    shader.push_str(crate::wgsl!("planet/lighting.wgsl"));
+    shader.push_str(crate::wgsl!("lighting.wgsl"));
     shader
 }
 
