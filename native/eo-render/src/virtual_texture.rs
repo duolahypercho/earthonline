@@ -490,6 +490,9 @@ struct Worker {
     generation: Arc<AtomicU64>,
     send: mpsc::SyncSender<Request>,
     receive: mpsc::Receiver<Read>,
+    // A single FIFO reader acknowledges every accepted request. Keep old
+    // reads charged to the same cap until their results have been dropped.
+    retiring: usize,
 }
 
 impl Worker {
@@ -503,12 +506,10 @@ impl Worker {
             .spawn(move || {
                 crate::hitch::worker_started();
                 while let Ok(request) = jobs.recv() {
-                    if request.generation != active.load(Ordering::Acquire) {
-                        continue;
-                    }
                     let t = Instant::now();
                     let pack = &packs[request.id / vt::PAGES];
-                    let data = (pack.key == request.key)
+                    let data = (request.generation == active.load(Ordering::Acquire)
+                        && pack.key == request.key)
                         .then(|| pack.read(request.id % vt::PAGES).ok())
                         .flatten();
                     if results
@@ -528,6 +529,40 @@ impl Worker {
             generation,
             send,
             receive,
+            retiring: 0,
+        }
+    }
+
+    fn retire(&mut self, generation: u64, outstanding: &mut usize) {
+        self.generation.store(generation, Ordering::Release);
+        self.retiring += std::mem::take(outstanding);
+    }
+
+    // Cancelled requests precede all current results, including when cuts
+    // overlap. Drain them without spending a page or replacement allowance.
+    fn drain_retired(&mut self, cache: &mut Residency) {
+        while self.retiring > 0 {
+            let Ok(read) = self.receive.try_recv() else { break };
+            debug_assert_ne!(read.request.generation, cache.generation);
+            self.retiring -= 1;
+            cache.metrics.stale += 1;
+        }
+    }
+
+    fn dispatch(&self, cache: &mut Residency, keys: &[Key], outstanding: &mut usize) {
+        while self.retiring + *outstanding < cache.layout.read_limit() {
+            let Some(&id) = cache.wanted.last() else { break };
+            let req = Request {
+                id,
+                key: keys[id / vt::PAGES],
+                generation: cache.generation,
+            };
+            if self.send.try_send(req).is_err() {
+                break;
+            }
+            cache.wanted.pop();
+            cache.pending[id] = true;
+            *outstanding += 1;
         }
     }
 }
@@ -584,9 +619,9 @@ impl Residency {
         self.wanted.clear();
     }
 
-    fn fill_budget(&self, bytes: u64, idle_us: u128, pins_ready: bool, reads: usize) -> (u64, u128) {
+    fn fill_budget(&self, bytes: u64, idle_us: u128, can_fill: bool, reads: usize) -> (u64, u128) {
         let ordinary = (bytes.min(MAX_UPLOAD), PUMP_US);
-        if !self.layout.extra_level || !pins_ready || idle_us <= PUMP_US
+        if !self.layout.extra_level || !can_fill || idle_us <= PUMP_US
             || bytes <= MAX_UPLOAD || reads <= IN_FLIGHT / 2
         {
             return ordinary;
@@ -856,12 +891,10 @@ impl Gpu {
 
     pub fn retire(&self) {
         let mut s = self.stream.lock().unwrap();
-        s.cache.retire();
-        s.outstanding = 0;
-        if let Some(worker) = &s.reader {
-            worker
-                .generation
-                .store(s.cache.generation, Ordering::Release);
+        let Stream { cache, outstanding, reader, .. } = &mut *s;
+        cache.retire();
+        if let Some(worker) = reader {
+            worker.retire(cache.generation, outstanding);
         }
     }
 
@@ -950,6 +983,7 @@ impl Gpu {
         });
         report["transfers"] = serde_json::json!({
             "texture_writes":m.texture_writes,"reader_empty":m.reader_empty,
+            "retiring_reads":s.reader.as_ref().map_or(0, |worker| worker.retiring),
             "fill_frames":m.fill_frames,"fill_feedback_us":m.fill_feedback_us,
             "fill_total_us":m.fill_total_us,"batch_scratch_bytes":s.batch.row.capacity(),
         });
@@ -1080,7 +1114,12 @@ impl Stream {
                 }
             },
         );
-        let (budget, time_us) = cache.fill_budget(budget, idle_us, self.tail.is_empty(), self.outstanding);
+        if let Some(worker) = &mut self.reader {
+            worker.drain_retired(cache);
+        }
+        let can_fill = self.tail.is_empty()
+            && self.reader.as_ref().is_some_and(|worker| worker.retiring == 0);
+        let (budget, time_us) = cache.fill_budget(budget, idle_us, can_fill, self.outstanding);
         let batch_fill = budget > MAX_UPLOAD;
         if batch_fill {
             cache.metrics.fill_frames += 1;
@@ -1101,6 +1140,7 @@ impl Stream {
                 cache.metrics.coarse += 1;
             } else {
                 let Some(worker) = &self.reader else { break };
+                if worker.retiring != 0 { break; }
                 let Ok(read) = worker.receive.try_recv() else {
                     if self.outstanding != 0 { cache.metrics.reader_empty += 1; }
                     break;
@@ -1147,19 +1187,7 @@ impl Stream {
             bytes = table_bytes + count as u64 * vt::PAGE_BYTES as u64;
         }
         if let Some(worker) = &self.reader {
-            while self.outstanding < layout.read_limit() {
-                let Some(id) = cache.wanted.pop() else { break };
-                let req = Request {
-                    id,
-                    key: self.keys[id / vt::PAGES],
-                    generation: cache.generation,
-                };
-                if worker.send.try_send(req).is_err() {
-                    break;
-                }
-                cache.pending[id] = true;
-                self.outstanding += 1;
-            }
+            worker.dispatch(cache, &self.keys, &mut self.outstanding);
         }
         let us = t.elapsed().as_micros() as u64;
         let m = &mut cache.metrics;

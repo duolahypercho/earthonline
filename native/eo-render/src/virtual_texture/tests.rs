@@ -400,6 +400,113 @@ fn shared_city_vt_fill_respects_other_work_and_configured_limits() {
     assert_eq!(cache.fill_budget(4 << 20, 1000, true, 48), normal);
 }
 
+fn stalled_reader(limit: usize) -> (Worker, mpsc::Receiver<Request>, mpsc::SyncSender<Read>) {
+    let (send, jobs) = mpsc::sync_channel(limit);
+    let (results, receive) = mpsc::sync_channel(limit);
+    let worker = Worker {
+        generation: Arc::new(AtomicU64::new(0)),
+        send,
+        receive,
+        retiring: 0,
+    };
+    (worker, jobs, results)
+}
+
+#[test]
+fn cut_retry_preserves_the_highest_unsent_request_without_another_view() {
+    let mut cache = Residency::for_layout(PILOT_LAYOUT, 2);
+    let (worker, jobs, _results) = stalled_reader(1);
+    let keys = [[9; 32]; SETS];
+    let mut outstanding = 0;
+    let mut words = vec![0; COUNT + 2];
+    words[0] = 9;
+    words[1] = 20;
+    cache.observe(&words);
+    worker.dispatch(&mut cache, &keys, &mut outstanding);
+    assert_eq!(outstanding, 1);
+    assert!(!cache.pending[0]);
+    assert_eq!(jobs.try_recv().unwrap().id, 1);
+    worker.dispatch(&mut cache, &keys, &mut outstanding);
+    assert_eq!(jobs.try_recv().unwrap().id, 0);
+    assert!(cache.pending[0] && cache.pending[1]);
+    assert_eq!(outstanding, 2);
+}
+
+#[test]
+fn shared_city_vt_overlapping_cuts_keep_one_reader_cap_and_reclaim_cold_slots() {
+    let shared = Layout { sources: test_shared_sources(), slices: 4, extra_level: true };
+    let mut cache = Residency::for_layout(shared, 64);
+    let limit = shared.read_limit();
+    let (mut worker, jobs, results) = stalled_reader(limit);
+    let keys = vec![[3; 32]; shared.sets()];
+    let mut outstanding = 0;
+    let mut words = vec![0; shared.count() + 2];
+    cache.table[vt::FINE] = 1;
+    words[..64].fill(1);
+    cache.observe(&words);
+    for id in 0..64 { cache.admit(id).unwrap(); }
+    let resident = cache.table.clone();
+
+    // The next view can reuse all 64 physical slots. Stall the reader
+    // until it holds a full set of requests, then cut twice while it drains.
+    let reply = |payload: bool| {
+        let request = jobs.try_recv().unwrap();
+        let data = payload.then(|| vec![7; vt::PAGE_BYTES]);
+        assert!(results.try_send(Read { request, data, us: 0 }).is_ok());
+    };
+    for (first, released) in [(64, limit), (192, 8), (320, 0)] {
+        cache.retire();
+        worker.retire(cache.generation, &mut outstanding);
+        words.fill(0);
+        words[first..first + 128].fill(1);
+        cache.observe(&words);
+        worker.dispatch(&mut cache, &keys, &mut outstanding);
+        if first == 192 {
+            assert_eq!(outstanding, 0);
+            for n in 0..8 { reply(n == 0); }
+            worker.drain_retired(&mut cache);
+            worker.dispatch(&mut cache, &keys, &mut outstanding);
+        }
+        assert_eq!(outstanding, released);
+        assert_eq!(outstanding + worker.retiring, limit);
+        assert_eq!(cache.pending.iter().filter(|&&p| p).count(), released);
+        if released < limit {
+            assert_eq!(cache.fill_budget(4 << 20, 1000, true, outstanding).0, MAX_UPLOAD);
+        }
+    }
+    let top = *cache.wanted.last().unwrap();
+    for _ in 0..limit { reply(false); }
+    worker.drain_retired(&mut cache);
+    assert_eq!(cache.metrics.stale, (limit + 8) as u64);
+    assert_eq!(cache.metrics.failed, 0);
+    assert_eq!(cache.table, resident);
+    assert_eq!(worker.retiring, 0);
+
+    // No new GPU feedback. The first request must belong to the last cut.
+    worker.dispatch(&mut cache, &keys, &mut outstanding);
+    assert_eq!(outstanding, limit);
+    let request = jobs.try_recv().unwrap();
+    assert_eq!(request.generation, cache.generation);
+    assert_eq!(request.id, top);
+    assert_eq!(cache.fill_budget(4 << 20, 1000, true, outstanding).0, SHARED_FILL_BYTES);
+    let slot = cache.admit(request.id).unwrap();
+    assert_eq!(cache.table[request.id], slot as u32 + 1);
+    assert_eq!(cache.table[vt::FINE], 1);
+    assert_eq!((cache.metrics.evictions, cache.metrics.replacements), (1, 0));
+}
+
+#[test]
+fn cut_reader_acknowledges_even_a_request_cancelled_before_io() {
+    let pack = vt::unavailable_scan(&eo_assets::cc0::MATERIAL_SETS[0]);
+    let request = Request { id: 0, key: pack.key, generation: 0 };
+    let worker = Worker::new(vec![pack], 1);
+    worker.generation.store(1, Ordering::Release);
+    assert!(worker.send.try_send(request).is_ok());
+    let receipt = worker.receive.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+    assert_eq!((receipt.request.id, receipt.request.generation), (0, 0));
+    assert!(receipt.data.is_none());
+}
+
 #[test]
 fn shared_city_vt_cut_reclaims_only_unneeded_slots_at_fill_rate() {
     let shared = Layout { sources: test_shared_sources(), slices: 4, extra_level: true };

@@ -4923,6 +4923,9 @@ mod window {
                         && !matches!(code, KeyCode::BracketLeft | KeyCode::BracketRight | KeyCode::Backslash | KeyCode::KeyK)
                     {
                         if !repeat && self.ride.key(code) {
+                            if let Some(g) = &self.gfx {
+                                g.renderer.cc0.retire_virtual_interest();
+                            }
                             self.clear_play_input();
                         }
                         return;
@@ -5827,6 +5830,15 @@ mod window {
             #[cfg(not(unix))]
             let editor_panel: Option<eo_ui::photo::PhotoPanel> = None;
             let tv = frame_texture.create_view(&Default::default());
+            // A jump within one scene can keep every GPU buffer. Retire
+            // the old view before the upload pump accepts its pending reads.
+            if self.planet.as_mut().is_some_and(|p| p.take_camera_cut()) {
+                if remote_visible {
+                    g.renderer.invalidate_planet_history();
+                } else {
+                    g.renderer.cc0.retire_virtual_interest();
+                }
+            }
             g.models.set_camera(cam.eye);
             if let Err(e) = g.models.pump(&g.ctx, &g.renderer, &self.world, &cam) {
                 eprintln!("model streaming: {e:#}");
@@ -5974,9 +5986,6 @@ mod window {
                 let following = !photo_on && !fly_on && !self.ride.active && boarding.is_none() && transfer.is_none()
                     && g.agents.lib.is_some() && !self.player.is_swimming(&self.cw);
                 self.walking_lens.apply_focus(&g.renderer, &self.player, &view, following);
-                if self.planet.as_mut().is_some_and(|p| p.take_camera_cut()) {
-                    g.renderer.invalidate_planet_history();
-                }
                 let remote = self.fly.as_ref().filter(|fl| fl.on)
                     .and_then(|fl| self.planet.as_ref()?.view(fl, aspect as f32));
                 if let Some((eye, scene, space)) = remote {
@@ -6430,6 +6439,8 @@ mod window {
             crate::fly::teleport(&mut self.player, &mut self.cw, feet, yaw);
             if self.fly.as_ref().is_some_and(|f| f.on) {
                 self.toggle_fly();
+            } else if let Some(g) = &self.gfx {
+                g.renderer.cc0.retire_virtual_interest();
             }
             let street = crate::fly::nearest_street(&self.world.city, feet.x, feet.z).unwrap_or("unnamed road");
             eprintln!("teleport: map pin ({x:.1}, {z:.1}) landed at {feet:.2} near {street}");
@@ -6450,6 +6461,7 @@ mod window {
                     g.renderer.look.set_time_of_day(h); // the game's hour again
                 }
                 g.renderer.photo_mode.set(None);
+                g.renderer.cc0.retire_virtual_interest();
             } else {
                 let aspect = g.config.width as f64 / g.config.height.max(1) as f64;
                 // the game's view (respecting F5 1st/3rd person and station ceiling bounds) and its hour.
@@ -6470,6 +6482,8 @@ mod window {
             if fl.on {
                 if let Some(p) = &mut self.planet { p.city_view(); }
                 fl.leave();
+                // Includes a successful fly landing and a map pin in flight.
+                g.renderer.cc0.retire_virtual_interest();
             } else {
                 let aspect = g.config.width as f64 / g.config.height.max(1) as f64;
                 let pos = self.player.position(&self.cw);

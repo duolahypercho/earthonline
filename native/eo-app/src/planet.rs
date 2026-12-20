@@ -938,7 +938,12 @@ impl Flight {
             p
         };
         if Self::is_city(&self.city, p, grid) {
-            return self.commit(p, fly, grid);
+            // SF to SF has no renderer scene change. Publish the jump
+            // after city_view clears any superseded regional camera cut.
+            let city_jump = self.jumping && self.eye.is_none();
+            self.commit(p, fly, grid)?;
+            self.camera_cut |= city_jump;
+            return Ok(());
         }
         // One failed replacement per continuous contact, including a
         // crossing from one missing support onto the next.
@@ -1027,6 +1032,38 @@ pub(crate) mod tests {
                 settle(f, fl, grid);
             }
         }
+    }
+
+    #[test]
+    fn planet_same_city_jump_cuts_once_at_publication() -> Result<()> {
+        let grid = grid();
+        let mut fly = FlyMode::default();
+        let sf = Frame::sf();
+        let options = Options {
+            on: true,
+            no_cache: true,
+            start: GeoPos::new(sf.center_lat, sf.center_lon, 700.),
+            ..Default::default()
+        };
+        let mut flight = Flight::start(
+            &options, None, GeoFrame::new(sf, 1., 1.), &mut fly, &grid,
+        )?;
+        let origin = fly.eye;
+        for dx in [80., 80., -80.] {
+            let before = fly.eye;
+            fly.eye.x += dx;
+            flight.advance(before, &mut fly, &grid)?;
+            assert!(flight.view(&fly, 1.).is_none());
+            assert!(!flight.take_camera_cut());
+        }
+        assert!(flight.key("Digit5"));
+        assert!(!flight.take_camera_cut());
+        flight.advance(fly.eye, &mut fly, &grid)?;
+        assert!(fly.eye.distance(origin) < 0.01);
+        assert!(flight.view(&fly, 1.).is_none());
+        assert!(flight.take_camera_cut());
+        assert!(!flight.take_camera_cut());
+        Ok(())
     }
 
     #[test]
