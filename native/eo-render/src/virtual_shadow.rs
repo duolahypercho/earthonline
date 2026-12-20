@@ -624,11 +624,12 @@ mod tests {
         let mut old = ticket(state.begin_frame(Some(old_view)), old_view);
         old.written[0] = old.frame;
         state.generation[0] = old.frame;
-        state.begin_frame(Some(old_view));
+        let mut last = ticket(state.begin_frame(Some(old_view)), old_view);
+        last.written[1] = last.frame;
         state.receive(old, &votes(22, 0));
         assert_eq!(state.confirmed[0], old.frame);
         assert_eq!(state.hints().unwrap().votes[36], 22);
-        state.pending = Some(old);
+        state.pending = Some(last);
 
         let fresh = ticket(state.begin_frame(Some(new_view)), new_view);
         assert_eq!(fresh.origin, old.origin);
@@ -637,6 +638,11 @@ mod tests {
         assert_eq!(state.generation, [0; SLOTS]);
         assert!(state.hints().is_none());
         state.begin_frame(Some(new_view));
+        // The serial adjacent to the new view must also be retired.
+        state.receive(last, &votes(33, 1));
+        assert!(state.hints().is_none());
+        assert_eq!(state.confirmed, [0; SLOTS]);
+        assert_eq!(state.overflow, 0);
         state.receive(old, &votes(99, 1));
         assert!(state.hints().is_none());
         assert_eq!(state.overflow, 0);
