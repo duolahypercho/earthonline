@@ -515,7 +515,9 @@ pub(super) fn compare(
         renderer.set_planet(ctx, None, false);
     }
     if let Some(paths) = std::env::var_os("EO_PLANET_PATHS") {
-        compare_surveyed_path(ctx, renderer, palette, Path::new(&paths), width, height)?;
+        compare_surveyed_path(
+            ctx, renderer, palette, Path::new(&paths), width, height, &mut uploads,
+        )?;
     }
     Ok(())
 }
@@ -527,6 +529,7 @@ fn compare_surveyed_path(
     package: &Path,
     width: u32,
     height: u32,
+    uploads: &mut UploadQueue,
 ) -> Result<()> {
     // Canberra OSM way 545136855: its first surveyed segment is an explicit
     // one-metre concrete footway, away from the package's building footprints.
@@ -599,10 +602,24 @@ fn compare_surveyed_path(
     camera.fov_y_deg = 54.;
 
     renderer.cc0.set_options(cc0::RUN_DEFAULT);
+    let mut cold = None;
     let mut capture = |scene: &Arc<Scene>, enabled: bool, label: &str| {
         renderer.set_planet(ctx, None, false);
         renderer.set_planet(ctx, Some(scene), false);
-        let image = survey_frame(ctx, renderer, &camera, width, height, label)?;
+        if enabled {
+            // Reclaim readback slots from retired cuts. Keep this cut installed
+            // from the pinned reference through the resolved capture.
+            let _ = uploads.pump(renderer, &ctx.queue);
+            cold = Some(survey_frame(
+                ctx, renderer, &camera, width, height, "path-concrete-cold", None,
+            )?);
+            let _ = uploads.pump(renderer, &ctx.queue);
+            let (samples, fine, misses) = concrete_feedback(renderer)?;
+            assert!(samples > 0 && fine == 0 && misses > 0, "expected cold concrete demand");
+        }
+        let image = survey_frame(
+            ctx, renderer, &camera, width, height, label, enabled.then_some(&mut *uploads),
+        )?;
         let surface = renderer.planet_surface_status().context("path ground draw")?;
         assert_eq!(surface["paths_bound"], enabled, "{surface}");
         assert_eq!(surface["ground_ready"], true, "{surface}");
@@ -637,12 +654,15 @@ fn compare_surveyed_path(
     let before = capture(&off.scene, false, "path-concrete-before")?;
     let detail = capture(&on.scene, true, "path-concrete-on")?;
     let restored = capture(&off.scene, false, "path-concrete-restored")?;
+    let cold = cold.context("missing pinned concrete reference")?;
+    assert!(cold.depth == detail.depth, "page refinement moved the rasterized surface");
     assert!(before.depth == detail.depth, "path altered the rasterized surface");
     assert!(before.depth == restored.depth, "rollback moved the rasterized surface");
 
     let inv = camera.view_proj_rel().inverse();
     let mut core = [0usize; 6];
     let mut core_changed = [0usize; 6];
+    let mut edges = [0usize; 2];
     let mut color_changed = 0;
     let mut outside = 0;
     let mut leaked = 0;
@@ -676,6 +696,12 @@ fn compare_surveyed_path(
             let bin = ((forward + 1.5) / 0.5) as usize;
             core[bin] += 1;
             core_changed[bin] += usize::from(changed && !noisy);
+            // Compare adjacent normal texels well inside the surveyed edge.
+            if (i + 1) % width as usize != 0 {
+                for (count, shot) in edges.iter_mut().zip([&cold, &detail]) {
+                    *count += usize::from(SeaPatch::different(shot.normal[i], shot.normal[i + 1]));
+                }
+            }
             let j = i * 4;
             let max_delta = |image: &SurveyFrame| {
                 (0..3).map(|c| before.color[j + c].abs_diff(image.color[j + c]))
@@ -696,6 +722,8 @@ fn compare_surveyed_path(
     for (total, changed) in core.iter().copied().zip(core_changed) {
         assert!(total > 20 && changed > total / 5, "missing continuous path finish");
     }
+    eprintln!("concrete core normal edges, pinned {} resolved {}", edges[0], edges[1]);
+    assert!(edges[1] > edges[0], "fine pages failed to sharpen the path");
     assert!(color_changed > core.iter().sum::<usize>() / 10, "no visible path");
     assert!(outside > before.depth.len() / 2, "missing adjacent ground");
     assert!(leaked <= outside / 1000, "path finish painted beyond its surveyed width");
@@ -714,6 +742,21 @@ struct SurveyFrame {
     normal: Vec<u32>,
 }
 
+// The per-scan miss estimate uses the CPU table at collection time. Use
+// actual GPU misses across the entire frame to certify the resolved draw.
+fn concrete_feedback(renderer: &Renderer) -> Result<(u64, u64, u64)> {
+    let vt = renderer.cc0.virtual_report();
+    let cache = &vt["cache"];
+    let scan = cache["scans"].as_array().unwrap().iter()
+        .find(|scan| scan["source"] == "concrete_floor_worn_001")
+        .context("concrete feedback")?;
+    Ok((
+        scan["samples"].as_u64().unwrap(),
+        scan["resident_fine"].as_u64().unwrap(),
+        cache["misses"].as_u64().unwrap(),
+    ))
+}
+
 fn survey_frame(
     ctx: &GpuContext,
     renderer: &mut Renderer,
@@ -721,6 +764,7 @@ fn survey_frame(
     width: u32,
     height: u32,
     label: &str,
+    mut warm: Option<&mut UploadQueue>,
 ) -> Result<SurveyFrame> {
     let size = wgpu::Extent3d {
         width,
@@ -746,12 +790,34 @@ fn survey_frame(
     renderer.look.sky.set_clock(20., 0.);
     renderer.look.sky.snap_adaptation();
 
-    for _ in 0..3 {
+    let started = Instant::now();
+    let mut frames = 0;
+    loop {
+        frames += 1;
         renderer.update(&ctx.queue, camera);
         assert_eq!(renderer.look.sky.jitter(), [0.; 2]);
         let mut encoder = ctx.device.create_command_encoder(&Default::default());
         renderer.encode(&mut encoder, &color, None, &depth, None);
         ctx.queue.submit([encoder.finish()]);
+        if let Some(uploads) = warm.as_deref_mut() {
+            ctx.device.poll(wgpu::PollType::wait_indefinitely())?;
+            let (previous, _, previous_misses) = concrete_feedback(renderer)?;
+            let _ = uploads.pump(renderer, &ctx.queue);
+            let (samples, fine, misses) = concrete_feedback(renderer)?;
+            if frames >= 3 && samples > previous && fine > 0 && misses == previous_misses {
+                eprintln!(
+                    "concrete resolved in {frames} frames, {fine} pages, {} votes, zero misses",
+                    samples - previous
+                );
+                break;
+            }
+            anyhow::ensure!(
+                frames < 96 && started.elapsed() < Duration::from_secs(20),
+                "path VT did not resolve after {frames} frames, {samples} votes, {fine} pages, {misses} misses"
+            );
+        } else if frames == 3 {
+            break;
+        }
     }
 
     let z = renderer.scene_depth(&depth);
