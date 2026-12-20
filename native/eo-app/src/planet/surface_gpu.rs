@@ -15,6 +15,10 @@ impl Drop for Restore {
 #[test]
 fn planet_regional_surface_uses_city_4k_and_traced_water() -> Result<()> {
     let Some(cache) = std::env::var_os("EO_PLANET_TEST_CC0") else {
+        anyhow::ensure!(
+            std::env::var_os("EO_PLANET_PATHS").is_none(),
+            "EO_PLANET_PATHS requires EO_PLANET_TEST_CC0"
+        );
         eprintln!("SKIP optional isolated city and regional CC0 pack absent");
         return Ok(());
     };
@@ -510,7 +514,300 @@ pub(super) fn compare(
         verify_difference(name, width, height, &baseline, &on, &restored);
         renderer.set_planet(ctx, None, false);
     }
+    if let Some(paths) = std::env::var_os("EO_PLANET_PATHS") {
+        compare_surveyed_path(ctx, renderer, palette, Path::new(&paths), width, height)?;
+    }
     Ok(())
+}
+
+fn compare_surveyed_path(
+    ctx: &GpuContext,
+    renderer: &mut Renderer,
+    palette: (Arc<KitSet>, Arc<AuthoredSet>),
+    package: &Path,
+    width: u32,
+    height: u32,
+) -> Result<()> {
+    // Canberra OSM way 545136855: its first surveyed segment is an explicit
+    // one-metre concrete footway, away from the package's building footprints.
+    const WAY: u64 = 545136855;
+    let mut opts = tests::region_options(package, false, "-35.2785718,149.1181677,806")?;
+    opts.lumen = true;
+    opts.surface_detail = true;
+    let mut cook = Cook::new(&opts, None)?;
+    cook.palette = Some(palette);
+    let survey = cook
+        .package
+        .as_ref()
+        .and_then(|p| p.osm.as_ref())
+        .context("expected surveyed paths package")?
+        .frame()?;
+    let way = cook
+        .osm
+        .as_ref()
+        .context("OSM catalog")?
+        .footways()
+        .iter()
+        .find(|w| w.key == WAY)
+        .context("Canberra concrete footway missing from pinned source")?;
+    assert!(way.ground);
+    assert_eq!(way.surface.as_deref(), Some("concrete"));
+    assert_eq!(way.width_m, Some(1.));
+    let a = glam::DVec2::from_array(way.points[0]);
+    let b = glam::DVec2::from_array(way.points[1]);
+    let middle = (a + b) * 0.5;
+    let along = (b - a).normalize();
+    assert!((b - a).length() > 30.);
+    let centre = survey
+        .world([middle.x, 0., middle.y])
+        .geodetic()
+        .context("surveyed path position")?;
+    let position = GeoPos::new(centre.lat(), centre.lon(), 806.).unwrap();
+
+    cook.footways = false;
+    let off = cook.build(position, None)?;
+    cook.footways = true;
+    let on = cook.build(position, None)?;
+    assert!(off.scene.surveyed_paths().is_empty());
+    assert!(on.scene.surveyed_paths().contains(&WAY));
+    assert_eq!(on.scene.triangles(), off.scene.triangles());
+    assert_eq!(on.scene.objects.len(), off.scene.objects.len());
+    assert_eq!(on.scene.buildings.objects.len(), off.scene.buildings.objects.len());
+
+    let frame = off.scene.frame;
+    let [x, _, z] = frame.local(
+        GeoPos::new(centre.lat(), centre.lon(), 0.).unwrap().ecef(),
+    );
+    let floor = off.ground.support(x, z).context("surveyed path ground")?;
+    // Check both along and across the actual footway, including its verges.
+    let [dx, _, dz] = survey.rotate_into(frame, [along.x, 0., along.y]);
+    for forward in [-1.5, 0., 1.5] {
+        for across in [-1., 0., 1.] {
+            let px = x + dx * forward - dz * across;
+            let pz = z + dz * forward + dx * across;
+            let h0 = off.ground.support(px, pz).context("legacy walk support")?;
+            let h1 = on.ground.support(px, pz).context("surveyed walk support")?;
+            assert!((h0 - h1).abs() < 0.001);
+        }
+    }
+    let mut camera = Camera::new(
+        glam::Vec3::new(x as f32, floor as f32 + 4., z as f32),
+        (dx.atan2(-dz)) as f32,
+        -1.52,
+        width as f32 / height as f32,
+    );
+    camera.fov_y_deg = 54.;
+
+    renderer.cc0.set_options(cc0::RUN_DEFAULT);
+    let mut capture = |scene: &Arc<Scene>, enabled: bool, label: &str| {
+        renderer.set_planet(ctx, None, false);
+        renderer.set_planet(ctx, Some(scene), false);
+        let image = survey_frame(ctx, renderer, &camera, width, height, label)?;
+        let surface = renderer.planet_surface_status().context("path ground draw")?;
+        assert_eq!(surface["paths_bound"], enabled, "{surface}");
+        assert_eq!(surface["ground_ready"], true, "{surface}");
+        assert_eq!(surface["scan_resolution"], 4096);
+        assert_eq!(surface["early_ground"], false);
+        assert!(surface["traced_submissions"].as_u64().unwrap() > 0);
+        if enabled {
+            let scans = surface["surveyed_paths"]["scans"].as_array().unwrap();
+            let concrete = scans.iter()
+                .find(|scan| scan["name"] == "concrete_floor_worn_001")
+                .context("concrete scan in surveyed paths")?;
+            assert_eq!(concrete["backing"]["ready"], true, "{concrete}");
+            // Virtual scans keep only the guaranteed 128px tile in the
+            // residency receipt. Establish the actual 4K pack identity and
+            // its real pinned mips separately from that receipt.
+            assert_eq!(concrete["backing"]["source"], "virtual", "{concrete}");
+            let vt = renderer.cc0.virtual_report();
+            assert_eq!(vt["active"], true);
+            let pack = vt["cache"]["scans"].as_array().unwrap().iter()
+                .find(|scan| scan["source"] == "concrete_floor_worn_001")
+                .context("concrete 4K pack")?;
+            assert_eq!(pack["pageable"], true, "{pack}");
+            assert_eq!(pack["fallback"], false);
+            assert_eq!(
+                pack["pinned"].as_u64().unwrap(),
+                eo_assets::virtual_texture::PINNED as u64
+            );
+        }
+        Ok::<_, anyhow::Error>(image)
+    };
+
+    let before = capture(&off.scene, false, "path-concrete-before")?;
+    let detail = capture(&on.scene, true, "path-concrete-on")?;
+    let restored = capture(&off.scene, false, "path-concrete-restored")?;
+    assert!(before.depth == detail.depth, "path altered the rasterized surface");
+    assert!(before.depth == restored.depth, "rollback moved the rasterized surface");
+
+    let inv = camera.view_proj_rel().inverse();
+    let mut core = [0usize; 6];
+    let mut core_changed = [0usize; 6];
+    let mut color_changed = 0;
+    let mut outside = 0;
+    let mut leaked = 0;
+    let mut rollback = 0;
+    for (i, depth) in before.depth.iter().copied().enumerate() {
+        assert!(depth.is_finite() && depth > 0.);
+        assert_eq!(before.normal[i] >> 30, 2, "expected opaque ground receiver");
+        assert_eq!(detail.normal[i] >> 30, 2);
+        assert_eq!(restored.normal[i] >> 30, 2);
+        let screen_x = (i as u32 % width) as f32 + 0.5;
+        let screen_y = (i as u32 / width) as f32 + 0.5;
+        let point = camera.eye + inv.project_point3(glam::vec3(
+            2. * screen_x / width as f32 - 1.,
+            1. - 2. * screen_y / height as f32,
+            depth,
+        ));
+        // Independently recover the ground's geodetic position from the
+        // real depth, then project that position at sea level as the source
+        // catalog does. Exclude a margin around the feathered edge.
+        let ground = frame.world(point.as_dvec3().to_array())
+            .geodetic().context("survey pixel position")?;
+        let sea = GeoPos::new(ground.lat(), ground.lon(), 0.).unwrap();
+        let [east, _, south] = survey.local(sea.ecef());
+        let delta = glam::DVec2::new(east, south) - middle;
+        let across = delta.perp_dot(along).abs();
+        let forward = delta.dot(along);
+        let changed = SeaPatch::different(before.normal[i], detail.normal[i]);
+        let noisy = SeaPatch::different(before.normal[i], restored.normal[i]);
+        rollback += usize::from(noisy);
+        if across < 0.35 && (-1.5..1.5).contains(&forward) {
+            let bin = ((forward + 1.5) / 0.5) as usize;
+            core[bin] += 1;
+            core_changed[bin] += usize::from(changed && !noisy);
+            let j = i * 4;
+            let max_delta = |image: &SurveyFrame| {
+                (0..3).map(|c| before.color[j + c].abs_diff(image.color[j + c]))
+                    .max().unwrap()
+            };
+            color_changed += usize::from(max_delta(&detail) > max_delta(&restored).saturating_add(3));
+        } else if across > 0.75 {
+            outside += 1;
+            leaked += usize::from(changed && !noisy);
+        }
+    }
+
+    eprintln!(
+        "surveyed path {WAY}: core normal changes {core_changed:?}/{core:?},\
+         {color_changed} core color changes above rollback noise,\
+         {leaked}/{outside} outside normal changes, {rollback} rollback normal changes"
+    );
+    for (total, changed) in core.iter().copied().zip(core_changed) {
+        assert!(total > 20 && changed > total / 5, "missing continuous path finish");
+    }
+    assert!(color_changed > core.iter().sum::<usize>() / 10, "no visible path");
+    assert!(outside > before.depth.len() / 2, "missing adjacent ground");
+    assert!(leaked <= outside / 1000, "path finish painted beyond its surveyed width");
+    assert!(rollback <= before.depth.len() / 1000, "path normals did not roll back");
+    renderer.set_planet(ctx, None, false);
+    Ok(())
+}
+
+// Hold camera, time and profile across the ordinary (non-ID) draw. The
+// raster depth identifies the measured terrain coordinates independently of
+// the path shader; the normal attachment isolates its local material effect
+// from secondary lighting and post-processing.
+struct SurveyFrame {
+    color: Vec<u8>,
+    depth: Vec<f32>,
+    normal: Vec<u32>,
+}
+
+fn survey_frame(
+    ctx: &GpuContext,
+    renderer: &mut Renderer,
+    camera: &Camera,
+    width: u32,
+    height: u32,
+    label: &str,
+) -> Result<SurveyFrame> {
+    let size = wgpu::Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
+    };
+    let target = |format| {
+        ctx.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size,
+            format,
+            dimension: wgpu::TextureDimension::D2,
+            mip_level_count: 1,
+            sample_count: 1,
+            view_formats: &[],
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::TEXTURE_BINDING,
+        })
+    };
+    let color = target(FORMAT).create_view(&Default::default());
+    let depth = target(eo_render::DEPTH_FORMAT).create_view(&Default::default());
+    renderer.look.sky.set_clock(20., 0.);
+    renderer.look.sky.snap_adaptation();
+
+    for _ in 0..3 {
+        renderer.update(&ctx.queue, camera);
+        assert_eq!(renderer.look.sky.jitter(), [0.; 2]);
+        let mut encoder = ctx.device.create_command_encoder(&Default::default());
+        renderer.encode(&mut encoder, &color, None, &depth, None);
+        ctx.queue.submit([encoder.finish()]);
+    }
+
+    let z = renderer.scene_depth(&depth);
+    assert_eq!(z.texture().size(), size);
+    let stride = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let buffer = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("surveyed path depth"),
+        size: u64::from(stride) * u64::from(height),
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let depth_texture = z.texture();
+    let mut source = depth_texture.as_image_copy();
+    source.aspect = wgpu::TextureAspect::DepthOnly;
+    let mut encoder = ctx.device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        source,
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(stride),
+                rows_per_image: Some(height),
+            },
+        },
+        size,
+    );
+    ctx.queue.submit([encoder.finish()]);
+    let depth = eo_render::read_mapped(ctx, &buffer)?
+        .chunks_exact(stride as usize)
+        .flat_map(|r| r[..(width * 4) as usize].chunks_exact(4))
+        .map(|p| f32::from_le_bytes(p.try_into().unwrap()))
+        .collect();
+
+    let view = renderer.rt_composite()
+        .and_then(|rt| rt.view(eo_render::rt_composite::GSlot::N))
+        .context("surveyed path normal attachment")?;
+    assert_eq!(view.texture().size(), size);
+    assert_eq!(view.texture().format(), wgpu::TextureFormat::Rgb10a2Unorm);
+    let normal = read_plane(ctx, &view, 4)?
+        .chunks_exact(4)
+        .map(|p| u32::from_le_bytes(p.try_into().unwrap()))
+        .collect();
+    let rgba = read_plane(ctx, &color, 4)?;
+    if let Some(dir) = std::env::var_os("EO_PLANET_TEST_FRAMES") {
+        std::fs::create_dir_all(&dir)?;
+        let file = std::fs::File::create(Path::new(&dir).join(format!("{label}.png")))?;
+        let mut png = png::Encoder::new(file, width, height);
+        png.set_color(png::ColorType::Rgba);
+        png.write_header()?.write_image_data(&rgba)?;
+    }
+    Ok(SurveyFrame {
+        color: rgba,
+        depth,
+        normal,
+    })
 }
 
 fn verify_difference(
