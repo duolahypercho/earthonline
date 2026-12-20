@@ -1861,6 +1861,67 @@ pub struct Bind {
     pub decals: wgpu::Buffer,
 }
 
+/// The backing for a logical material layer after the CC0 tables are published.
+/// Virtual layers report their guaranteed pinned resolution; fine pages may
+/// arrive or be evicted independently.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LayerSource {
+    #[default]
+    Unavailable,
+    Full,
+    StreamTail,
+    Virtual,
+    VirtualPinnedOnly,
+    Neutral,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LayerStatus {
+    pub source: LayerSource,
+    /// Guaranteed resolution in pixels of the real source. Neutral fallback
+    /// and missing layers have no real source resolution.
+    pub resolution: Option<u32>,
+}
+
+impl LayerStatus {
+    pub fn full(resolution: u32) -> Self {
+        Self { source: LayerSource::Full, resolution: Some(resolution) }
+    }
+
+    pub fn stream_tail(full_resolution: u32) -> Self {
+        Self {
+            source: LayerSource::StreamTail,
+            resolution: Some(full_resolution / STREAM_TAIL_GRID as u32),
+        }
+    }
+
+    pub fn virtual_pack(pack: &eo_assets::virtual_texture::Pack) -> Self {
+        if pack.fallback {
+            return Self { source: LayerSource::Neutral, resolution: None };
+        }
+        Self {
+            source: if pack.pageable() { LayerSource::Virtual } else { LayerSource::VirtualPinnedOnly },
+            resolution: Some(eo_assets::virtual_texture::TILE as u32),
+        }
+    }
+
+    pub fn ready(self) -> bool {
+        self.resolution.is_some()
+    }
+
+    pub fn json(self) -> serde_json::Value {
+        let source = match self.source {
+            LayerSource::Unavailable => "unavailable",
+            LayerSource::Full => "full",
+            LayerSource::StreamTail => "stream_tail",
+            LayerSource::Virtual => "virtual",
+            LayerSource::VirtualPinnedOnly => "virtual_pinned_only",
+            LayerSource::Neutral => "neutral",
+        };
+        serde_json::json!({"source": source, "resolution": self.resolution, "ready": self.ready()})
+    }
+}
+
 pub struct Cc0Gpu {
     /// Bound in the arrays' place until every layer is written: an array bound
     /// before its layers are written would be zero-filled by wgpu at its first
@@ -1876,6 +1937,8 @@ pub struct Cc0Gpu {
     options: AtomicU32,
     /// Every layer resident and the tables written.
     on: AtomicBool,
+    /// Actual source backing at the upload-complete table publication.
+    material_status: OnceLock<Vec<LayerStatus>>,
     /// VRAM allocated by `attach` (bytes).
     pub bytes: AtomicU64,
 }
@@ -1930,6 +1993,7 @@ impl Cc0Gpu {
             sampler,
             options: AtomicU32::new(0),
             on: AtomicBool::new(false),
+            material_status: OnceLock::new(),
             bytes: AtomicU64::new(0),
         }
     }
@@ -2009,6 +2073,22 @@ impl Cc0Gpu {
 
     pub fn is_on(&self) -> bool {
         self.on.load(Ordering::Relaxed)
+    }
+
+    /// Publish the source backing after the runtime has completed its uploads
+    /// and switched on the material table. A legacy finish-only caller has no
+    /// residency report.
+    pub fn publish_material_layer_status(&self, layers: Vec<LayerStatus>) {
+        if self.is_on() {
+            let _ = self.material_status.set(layers);
+        }
+    }
+
+    /// Source backing for a logical registered material layer. Before
+    /// publication (including failed startup), the result is unavailable.
+    pub fn material_layer_status(&self, layer: u32) -> LayerStatus {
+        self.material_status.get().and_then(|layers| layers.get(layer as usize))
+            .copied().unwrap_or_default()
     }
 
     /// Array `k` (0-2 the material maps, 3-5 the decal maps), once attached:
@@ -2236,6 +2316,27 @@ pub fn set_writes(kind: ac::SetKind, layer: u32, set: &mut ac::CookedSet) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn material_layer_status_reports_guaranteed_source_resolution() {
+        let missing = LayerStatus::default();
+        assert!(!missing.ready());
+        assert_eq!(missing.json()["source"], "unavailable");
+        assert!(missing.json()["resolution"].is_null());
+
+        let full = LayerStatus::full(4096);
+        let tail = LayerStatus::stream_tail(4096);
+        assert!(full.ready() && tail.ready());
+        assert_eq!(full.json()["resolution"], 4096);
+        assert_eq!(tail.json()["resolution"], 512);
+        assert_eq!(LayerStatus::stream_tail(2048).resolution, Some(256));
+
+        let pack = eo_assets::virtual_texture::unavailable_scan(&ac::MATERIAL_SETS[0]);
+        let neutral = LayerStatus::virtual_pack(&pack);
+        assert_eq!(neutral.source, LayerSource::Neutral);
+        assert!(!neutral.ready());
+        assert!(neutral.resolution.is_none());
+    }
 
     #[test]
     fn scoring_pitch_reads_the_standards_table() {

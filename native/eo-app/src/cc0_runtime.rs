@@ -231,6 +231,45 @@ impl Cc0Stats {
 }
 type Arrival = (ac::SetKind, u32, Result<Payload, String>);
 
+/// Material-layer receipts for the one CC0 startup publication. At most two
+/// full uploads can be outstanding alongside the immediate tail writes.
+struct MaterialUploads {
+    layers: Vec<rc::LayerStatus>,
+    pending: Vec<(u32, u32)>, // logical layer, cooked resolution
+}
+
+impl MaterialUploads {
+    fn new(layers: usize) -> Self {
+        Self {
+            layers: vec![rc::LayerStatus::default(); layers],
+            pending: Vec::with_capacity(2),
+        }
+    }
+
+    fn complete(&mut self, tag: u64) {
+        let Some(index) = self.pending.iter().position(|&(layer, _)| tag == (TAG_CC0 | layer as u64)) else {
+            return;
+        };
+        let (layer, resolution) = self.pending.swap_remove(index);
+        self.layers[layer as usize] = rc::LayerStatus::full(resolution);
+    }
+
+    fn take_published(&mut self, residency: Option<&rc::StreamResidency>) -> Vec<rc::LayerStatus> {
+        let mut layers = std::mem::take(&mut self.layers);
+        if let Some(residency) = residency {
+            // The queue may finish an upload after the pool has already
+            // assigned that slice to a different layer. Only the final table
+            // determines which completed full uploads are sampled.
+            for (layer, status) in layers.iter_mut().enumerate() {
+                if status.source == rc::LayerSource::Full && residency.slot_of[layer].is_none() {
+                    *status = rc::LayerStatus::stream_tail(status.resolution.unwrap());
+                }
+            }
+        }
+        layers
+    }
+}
+
 pub struct Cc0Runtime {
     rx: Receiver<Arrival>,
     total: usize,
@@ -240,6 +279,7 @@ pub struct Cc0Runtime {
     mats: Vec<rc::LayerInfo>,
     decals: Vec<rc::LayerInfo>,
     residency: Option<rc::StreamResidency>,
+    material_uploads: MaterialUploads,
     finished: bool,
     failed: bool,
     started: Instant,
@@ -623,6 +663,7 @@ impl Cc0Runtime {
             mats: vec![Default::default(); rc::material_layers()],
             decals: vec![Default::default(); rc::decal_layers()],
             residency,
+            material_uploads: MaterialUploads::new(rc::material_layers()),
             finished: false,
             failed: false,
             started,
@@ -670,6 +711,7 @@ impl Cc0Runtime {
                         mean_rgb: [r,g,b], mean_rough, mean_ao, mean_height, size_m: [u,v],
                     };
                     eprintln!("startup: virtual texture {layer} {origin} {:.2} ms ({id})", pack.ms);
+                    self.material_uploads.layers[layer as usize] = rc::LayerStatus::virtual_pack(&pack);
                     renderer.cc0.install_virtual(eo_render::virtual_texture::index(layer).unwrap(), pack);
                     self.uploaded += 1;
                 }
@@ -685,22 +727,25 @@ impl Cc0Runtime {
                         ac::SetKind::Material => layer as u64,
                         ac::SetKind::Decal => 512 + layer as u64,
                     };
-                    if let (ac::SetKind::Material, Some(res)) = (kind, self.residency.as_mut()) {
+                    let destination = if let (ac::SetKind::Material, Some(res)) = (kind, self.residency.as_mut()) {
                         // Always write the 512 px..4 px mip tail into the resident 8x8 tail atlas slice.
                         renderer.cc0_write_stream_tail(queue, layer as usize, &set);
+                        self.material_uploads.layers[layer as usize] = rc::LayerStatus::stream_tail(set.res);
                         let prio = rc::stream_layer_priority(layer as usize);
-                        if let Some(gpu_slice) = res.request(layer as usize, prio) {
-                            let writes = rc::set_writes(kind, gpu_slice as u32, &mut set);
-                            uploads.push(Job::new(TAG_CC0 | idx, writes, vec![]));
-                            self.in_queue += 1;
-                        } else {
-                            // Tail-only layer: already resident in slice `layer / 64`, no 4K upload needed!
-                            self.uploaded += 1;
-                        }
+                        res.request(layer as usize, prio).map(|slice| slice as u32)
                     } else {
-                        let writes = rc::set_writes(kind, layer, &mut set);
+                        Some(layer)
+                    };
+                    if let Some(gpu_layer) = destination {
+                        if kind == ac::SetKind::Material {
+                            self.material_uploads.pending.push((layer, set.res));
+                        }
+                        let writes = rc::set_writes(kind, gpu_layer, &mut set);
                         uploads.push(Job::new(TAG_CC0 | idx, writes, vec![]));
                         self.in_queue += 1;
+                    } else {
+                        // Tail-only layer: already resident in slice `layer / 64`, no 4K upload needed.
+                        self.uploaded += 1;
                     }
                 }
                 Err(e) => {
@@ -711,7 +756,7 @@ impl Cc0Runtime {
                 }
             }
         }
-        if self.uploaded == self.total && renderer.cc0.virtual_ready() {
+        if self.uploaded == self.total && self.material_uploads.pending.is_empty() && renderer.cc0.virtual_ready() {
             if let Some(km) = kit_means {
                 let (mats, mapped) = rc::material_table(materials, km, &self.mats);
                 let layers = rc::layer_table_with_residency(&self.mats, &self.decals, self.residency.as_ref());
@@ -729,6 +774,9 @@ impl Cc0Runtime {
                     );
                 }
                 renderer.cc0_finish(queue, &mats, &layers);
+                renderer.cc0.publish_material_layer_status(
+                    self.material_uploads.take_published(self.residency.as_ref()),
+                );
                 self.stats.materials_mapped = mapped;
                 // (SU2 audit) which materials draw no scan, and why
                 let cov = rc::coverage(materials, &mats);
@@ -778,6 +826,7 @@ impl Cc0Runtime {
     pub fn after_pump(&mut self, done: &[u64]) {
         for &t in done {
             if t & TAG_CC0 != 0 && t >> 58 == 0 {
+                self.material_uploads.complete(t);
                 self.uploaded += 1;
                 self.in_queue = self.in_queue.saturating_sub(1);
             }
@@ -811,6 +860,40 @@ impl Cc0Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn material_upload_status_requires_the_matching_completion() {
+        let mut uploads = MaterialUploads::new(3);
+        uploads.pending.push((1, 2048));
+        uploads.complete(TAG_CC0 | 512); // decal completion
+        uploads.complete(TAG_CC0 | 2); // different material
+        assert_eq!(uploads.layers, vec![rc::LayerStatus::default(); 3]);
+        uploads.complete(TAG_CC0 | 1);
+        assert!(uploads.pending.is_empty());
+        let layers = uploads.take_published(None);
+        assert_eq!(layers[1], rc::LayerStatus::full(2048));
+        assert!(!layers[0].ready() && !layers[2].ready());
+    }
+
+    #[test]
+    fn material_upload_status_downgrades_evicted_full_uploads() {
+        let mut uploads = MaterialUploads::new(3);
+        let mut residency = rc::StreamResidency::new(3, 1, 1);
+        let slot = residency.request(0, 40).unwrap();
+        uploads.layers[0] = rc::LayerStatus::stream_tail(4096);
+        uploads.pending.push((0, 4096));
+        assert_eq!(residency.request(1, u32::MAX), Some(slot));
+        uploads.layers[1] = rc::LayerStatus::stream_tail(4096);
+        uploads.pending.push((1, 4096));
+
+        // The first completion arrives after its slot has been reassigned.
+        uploads.complete(TAG_CC0);
+        uploads.complete(TAG_CC0 | 1);
+        let layers = uploads.take_published(Some(&residency));
+        assert_eq!(layers[0], rc::LayerStatus::stream_tail(4096));
+        assert_eq!(layers[1], rc::LayerStatus::full(4096));
+        assert!(!layers[2].ready());
+    }
 
     #[test]
     fn neutral_materials_are_not_counted_as_cooked_or_cached_scans() {
