@@ -53,45 +53,41 @@ fn combined_play_options() -> Result<()> {
     Ok(())
 }
 
-// The selected SF pages cover a larger area than the spawn camera sees.
-// Aim both comparison frames directly at a full-size face of an admitted
-// object. The material raster is two-sided and uses building-local indices.
+// Play transfers the index and vertex streams to the renderer. The culling
+// bounds persist, so point both comparison frames at a large admitted parent
+// that is independent of the model streamer if one is available.
 fn survey_camera(
     scene: &eo_render::scene::Scene,
     slots: &[[u32; 4]],
     aspect: f32,
 ) -> Result<Camera> {
-    let mut seen = std::collections::HashSet::new();
-    let mut largest = 0.;
-    let mut target = None;
-    for &[id, ..] in slots {
-        if !seen.insert(id) {
-            continue;
-        }
-        let o = &scene.objects[id as usize];
-        let range = o.first_index as usize..(o.first_index + o.index_count) as usize;
-        for tri in scene.indices[range].chunks_exact(3) {
-            let [a, b, c] = [0, 1, 2].map(|i| {
-                let index = tri[i].checked_add_signed(o.base_vertex).unwrap();
-                Vec3::from_array(scene.vertices[index as usize].pos)
-            });
-            let cross = (b - a).cross(c - a);
-            let area = cross.length();
-            if area > largest {
-                largest = area;
-                let n = cross.normalize();
-                target = Some((id, (a + b + c) / 3., if n.y < 0. { -n } else { n }));
-            }
-        }
-    }
-    let (id, center, normal) = target.context("empty Nanite face set")?;
-    let dir = -(normal + Vec3::new(0.12, 0.18, 0.09)).normalize();
-    let eye = center - dir * largest.sqrt().clamp(3., 25.);
-    eprintln!(
-        "target SF object {id} of {} routed objects, eye {eye:?}, face {center:?}",
-        seen.len()
+    use eo_render::scene::{LOD_ALWAYS, LOD_LANDMARK_NEAR};
+    let (id, o) = slots
+        .iter()
+        .map(|slot| (slot[0], &scene.objects[slot[0] as usize]))
+        .max_by_key(|(_, o)| {
+            let size = Vec3::from(o.max) - Vec3::from(o.min);
+            (
+                matches!(o.lod_role, LOD_ALWAYS | LOD_LANDMARK_NEAR),
+                (size.x * size.y).to_bits(),
+            )
+        })
+        .context("empty Nanite slot table")?;
+    let size = Vec3::from(o.max) - Vec3::from(o.min);
+    let center = (Vec3::from(o.min) + Vec3::from(o.max)) * 0.5;
+    let eye = Vec3::new(
+        center.x,
+        center.y,
+        o.max[2] + 1.3 * size.x.max(size.y).max(1.),
     );
-    Ok(Camera::new(eye, dir.x.atan2(-dir.z), dir.y.asin(), aspect))
+    eprintln!(
+        "target SF object {id} role {} eye {eye:?} bounds {:?}..{:?}",
+        o.lod_role, o.min, o.max
+    );
+    Ok(Camera {
+        fov_y_deg: 52.,
+        ..Camera::new(eye, 0., 0., aspect)
+    })
 }
 
 #[test]
