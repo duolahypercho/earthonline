@@ -321,6 +321,12 @@ fn pr_leaf_disp_at(
     return disp;
 }
 
+// Tagged grove triangles follow the opaque prop projection. Both bark and
+// blades use a shared attachment weight, without independent card sway.
+fn pr_vel_grove(model: u32, flags: u32) -> bool {
+    return model == PR_TREE && pr_surface_tag(flags) == PR_TAG_FOLIAGE;
+}
+
 @vertex
 fn prop_vel_vs(
     @location(0) src_pos: vec3<f32>,
@@ -415,7 +421,7 @@ fn prop_vel_vs(
 
     var out: PrVelOut;
     out.clip = frame.view_proj * vec4<f32>(cur_world, 1.0);
-    if (PR_NANITE_FOLIAGE && SF_Z_STABILIZE && is_leaf) {
+    if (PR_NANITE_FOLIAGE && SF_Z_STABILIZE && (is_leaf || pr_vel_grove(inst.model, mflags))) {
         let slot = zstab_hash(bitcast<u32>(i32(round(inst.pos.x * 100.0))),
                               bitcast<u32>(i32(round(inst.pos.y * 100.0))),
                               bitcast<u32>(i32(round(inst.pos.z * 100.0))),

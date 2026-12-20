@@ -278,3 +278,21 @@ fn selected(@builtin(global_invocation_id) gid: vec3u) {
         }
     }
 }
+
+#[test]
+fn full_site_rolls_back_in_two_descriptor_writes_without_geometry() {
+    let (mut site, original) = shrub_rows();
+    let mut objects = original.clone();
+    for selected in [[true, true], [false, false]] {
+        let mut owner_bytes = 0;
+        let mut owner_writes = 0;
+        assert!(site.publish(&selected, |first, rows| {
+            owner_bytes += std::mem::size_of_val(rows);
+            owner_writes += 1;
+            objects[first..first + rows.len()].copy_from_slice(rows);
+        }));
+        assert_eq!(owner_bytes, std::mem::size_of_val(original.as_slice()));
+        assert_eq!(owner_writes, 2);
+    }
+    assert_eq!(objects, original);
+}

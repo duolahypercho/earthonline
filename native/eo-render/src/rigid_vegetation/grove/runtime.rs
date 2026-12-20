@@ -189,6 +189,7 @@ impl Arena {
                 demand: vec![Demand::default(); n],
                 draws: Vec::with_capacity(MAX_SLOTS),
                 copies: 0,
+                traffic: Traffic::default(),
                 changes: 0,
                 issued: [0; 4],
                 worker_lost: false,
@@ -221,6 +222,14 @@ pub(crate) struct Runtime {
     inner: Mutex<State>,
 }
 
+#[derive(Default)]
+struct Traffic {
+    payload_bytes: usize,
+    payload_writes: usize,
+    owner_bytes: usize,
+    owner_writes: usize,
+}
+
 struct State {
     stream: Stream,
     sources: Sources,
@@ -234,6 +243,7 @@ struct State {
     demand: Vec<Demand>,
     draws: Vec<Draw>,
     copies: u64,
+    traffic: Traffic,
     changes: u64,
     issued: [usize; 4],
     worker_lost: bool,
@@ -267,6 +277,7 @@ impl Runtime {
         let mut state = self.inner.lock().unwrap();
         state.serial += 1;
         state.issued.fill(0);
+        state.traffic = Traffic::default();
         match state.receive.try_recv() {
             Ok(done) => {
                 state.stream.accept(done);
@@ -314,15 +325,13 @@ impl Runtime {
         {
             return (false, false);
         }
-        // The site descriptors can never wait behind a geometry copy:
-        // reverting a stale pair takes precedence over starting a fill.
-        bytes = bytes.saturating_sub(2 * state.demand.len() * size_of::<GpuObject>());
-        writes = writes.saturating_sub(2 * state.sources.sites.len());
+        // Use only the remaining population geometry budget. Owner rows
+        // have a separate fixed reservation so rollback can never stall.
         let serial = state.serial;
         let done = self.completed.load(Ordering::Acquire);
         let vbase = state.vertices * 32;
         let ibase = state.indices * 4;
-        let remaining = bytes;
+        let (available_bytes, available_writes) = (bytes, writes);
         let State { stream, demand, .. } = &mut *state;
         let mut frame = stream.advance(serial, done, demand, &mut bytes, &mut writes, |span| {
             let (destination, start, data) = match span {
@@ -335,7 +344,10 @@ impl Runtime {
             queue.write_buffer(destination, start as u64, data);
             true
         });
-        state.copies += (remaining - bytes) as u64;
+        let written = available_bytes - bytes;
+        state.traffic.payload_bytes = written;
+        state.traffic.payload_writes = available_writes - writes;
+        state.copies += written as u64;
         if let Some(job) = frame.job.take() {
             match state.submit.try_send(job) {
                 Err(std::sync::mpsc::TrySendError::Full(j)) => {
@@ -352,6 +364,7 @@ impl Runtime {
             stream,
             sources,
             selected,
+            traffic,
             previous,
             draws,
             demand,
@@ -388,10 +401,14 @@ impl Runtime {
         for site in &mut sources.sites {
             changed |= site.publish(&selected[start..], |index, rows| {
                 let offset = index * size_of::<GpuObject>();
+                traffic.owner_bytes += std::mem::size_of_val(rows);
+                traffic.owner_writes += 1;
                 queue.write_buffer(masks, offset as u64, bytemuck::cast_slice(rows));
             });
             start += site.plants.len();
         }
+        debug_assert!(traffic.owner_bytes <= 2 * selected.len() * size_of::<GpuObject>());
+        debug_assert!(traffic.owner_writes <= 2 * sources.sites.len());
         if changed {
             state.changes += 1;
             if let Some(maps) = &look.virtual_maps {
@@ -474,6 +491,14 @@ impl Runtime {
             "pending": stream.pending.is_some(), "worker_lost": state.worker_lost,
             "failed_cooks": stream.failed.iter().filter(|f| **f).count(),
             "handoff_frames": state.changes, "uploaded_bytes": state.copies,
+            "uploads": {
+                "geometry_bytes": state.traffic.payload_bytes,
+                "geometry_writes": state.traffic.payload_writes,
+                "descriptor_bytes": state.traffic.owner_bytes,
+                "descriptor_writes": state.traffic.owner_writes,
+                "descriptor_budget_bytes": 2 * state.selected.len() * size_of::<GpuObject>(),
+                "descriptor_budget_writes": 2 * state.sources.sites.len(),
+            },
         })
     }
 }

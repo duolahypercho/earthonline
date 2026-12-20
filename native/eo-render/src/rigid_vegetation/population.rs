@@ -8,6 +8,7 @@ use crate::props_lib::{GpuPropMesh as Mesh, GpuPropModel as Model, PropLibrary};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::mem::size_of;
 use std::sync::Mutex;
 use wgpu::{Buffer, CommandEncoder, Device, Queue};
 
@@ -301,8 +302,26 @@ struct Sample {
     resident: Vec<bool>,
 }
 
+/// Geometry and descriptors have separate hard limits. A full transfer can
+/// replace one old mesh and install its successor. Neither descriptor may be
+/// deferred, even if the new index span consumes the entire geometry budget.
+#[derive(Clone, Copy, Default)]
+struct Transfers {
+    bytes: usize,
+    writes: usize,
+    descriptors: usize,
+}
+
+impl Transfers {
+    fn remaining(self) -> (usize, usize) {
+        debug_assert!(self.descriptors <= 2 * self.writes);
+        (MAX_WORDS * 4 - self.bytes, MAX_TRANSFERS - self.writes)
+    }
+}
+
 struct Feedback {
     state: State,
+    transfers: Transfers,
     read: crate::bounds::Feedback<Sample>,
     serial: u64,
     eye: [f32; 3],
@@ -316,6 +335,7 @@ impl Population {
         Self {
             inner: Mutex::new(Feedback {
                 state,
+                transfers: Transfers::default(),
                 read: crate::bounds::Feedback::new(device, count_bytes),
                 serial: 0,
                 eye: [0.; 3],
@@ -334,6 +354,16 @@ impl Population {
         let data = self.inner.lock().unwrap();
         let mut out = data.state.stats.clone();
         out["update_serial"] = json!(data.serial);
+        let t = data.transfers;
+        out["uploads"] = json!({
+            "shared_geometry_budget_bytes": MAX_WORDS * 4,
+            "shared_geometry_budget_writes": MAX_TRANSFERS,
+            "population_index_bytes": t.bytes, "population_index_writes": t.writes,
+            "descriptor_bytes": t.descriptors * size_of::<Mesh>(),
+            "descriptor_writes": t.descriptors,
+            "descriptor_budget_bytes": 2 * MAX_TRANSFERS * size_of::<Mesh>(),
+            "descriptor_budget_writes": 2 * MAX_TRANSFERS
+        });
         out
     }
 
@@ -363,10 +393,8 @@ impl Population {
         eye: [f32; 3],
         refreshed: u32,
     ) -> (usize, usize) {
-        // Charge actual writes, including evictions and mesh descriptors,
-        // before lending the remaining capacity to low grove uploads.
-        let mut left = (MAX_WORDS * 4, MAX_TRANSFERS);
         let mut data = self.inner.lock().unwrap();
+        data.transfers = Transfers::default();
         data.serial += 1;
         data.eye = eye;
         data.refreshed = refreshed;
@@ -382,16 +410,13 @@ impl Population {
             },
         );
         let Some((sample, counts)) = latest else {
-            return left;
+            return data.transfers.remaining();
         };
         data.last = sample.serial;
-        data.state
+        data.transfers = data
+            .state
             .advance_sample(&counts, &sample.resident, |id, mesh, words| {
-                left.0 = left.0.saturating_sub(std::mem::size_of::<Mesh>());
-                left.1 = left.1.saturating_sub(1);
                 if let Some(indices) = words {
-                    left.0 = left.0.saturating_sub(std::mem::size_of_val(indices));
-                    left.1 = left.1.saturating_sub(1);
                     queue.write_buffer(
                         ibuf,
                         u64::from(mesh.first) * 4,
@@ -411,7 +436,7 @@ impl Population {
         if sample.refreshed & 1 == 0 {
             report["c0_casters"] = Value::Null;
         }
-        left
+        data.transfers.remaining()
     }
 }
 
@@ -422,21 +447,34 @@ impl State {
     }
 
     #[cfg(test)]
-    fn advance(&mut self, counts: &[u32], publish: impl FnMut(usize, Mesh, Option<&[u32]>)) {
+    fn advance(
+        &mut self,
+        counts: &[u32],
+        publish: impl FnMut(usize, Mesh, Option<&[u32]>),
+    ) -> Transfers {
         let mut resident = vec![true; self.class.len()];
         for pool in &self.pools {
             for (g, slot) in pool.groups.iter().zip(pool.table.slots()) {
                 resident[g.id] = *slot != MISSING;
             }
         }
-        self.advance_sample(counts, &resident, publish);
+        self.advance_sample(counts, &resident, publish)
     }
     fn advance_sample(
         &mut self,
         counts: &[u32],
         resident: &[bool],
         mut publish: impl FnMut(usize, Mesh, Option<&[u32]>),
-    ) {
+    ) -> Transfers {
+        let mut issued = Transfers::default();
+        let mut emit = |id, mesh, words: Option<&[u32]>| {
+            issued.descriptors += 1;
+            if let Some(indices) = words {
+                issued.writes += 1;
+                issued.bytes += std::mem::size_of_val(indices);
+            }
+            publish(id, mesh, words);
+        };
         let n = self.class.len();
         let mut camera = [0u32; 3];
         let mut c0 = [0u32; 3];
@@ -478,11 +516,11 @@ impl State {
                 let current = upload.page as usize;
                 if let Some(old) = pool.owners[slot].replace(current) {
                     let prev = &pool.groups[old];
-                    publish(prev.id, prev.parent, None);
+                    emit(prev.id, prev.parent, None);
                     self.evictions += 1;
                 }
                 let g = &pool.groups[current];
-                publish(
+                emit(
                     g.id,
                     at(g.source, pool.first + slot * pool.stride),
                     Some(&g.indices),
@@ -499,5 +537,6 @@ impl State {
             "requested_page_misses_total":self.misses,"evicted_groups_total":self.evictions,
             "upload_bytes_total":self.uploads
         });
+        issued
     }
 }

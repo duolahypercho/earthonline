@@ -217,3 +217,57 @@ fn nanite_foliage_shared_mesh_requires_an_unambiguous_parent() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn grove_payload_and_population_evictions_obey_independent_caps() {
+    let slots = MAX_TRANSFERS;
+    let n = 2 * slots;
+    let stride = MAX_WORDS / slots;
+    let words = stride / 3 * 3;
+    let groups = (0..n)
+        .map(|id| Detail {
+            id,
+            source: Mesh {
+                count: words as u32,
+                ..Mesh::default()
+            },
+            parent: Mesh::default(),
+            indices: vec![id as u32; words],
+            pages: 1,
+        })
+        .collect();
+    let mut state = State {
+        pools: vec![Pool {
+            first: 0,
+            stride,
+            groups,
+            plan: Streaming::new(n, []).unwrap(),
+            table: Residency::new(n, slots),
+            owners: vec![None; slots],
+        }],
+        class: vec![Some(Class::Shrub); n],
+        stats: json!({}),
+        uploads: 0,
+        evictions: 0,
+        misses: 0,
+        frames: 0,
+    };
+    // First fill every slot, then force one eviction per incoming group.
+    for pass in 0..2 {
+        let mut counts = vec![0; n * 6];
+        counts[pass * slots..(pass + 1) * slots].fill(1);
+        let mut actual = (0, 0, 0);
+        let traffic = state.advance(&counts, |_, _, indices| {
+            if let Some(indices) = indices {
+                actual.0 += std::mem::size_of_val(indices);
+                actual.1 += 1;
+            }
+            actual.2 += 1;
+        });
+        assert_eq!(actual, (traffic.bytes, traffic.writes, traffic.descriptors));
+        assert_eq!(traffic.descriptors, (pass + 1) * slots);
+        assert_eq!(traffic.remaining(), (4 * (MAX_WORDS - slots * words), 0));
+    }
+    let quiet = state.advance(&vec![0; n * 6], |_, _, _| panic!("unrequested upload"));
+    assert_eq!(quiet.remaining(), (4 * MAX_WORDS, MAX_TRANSFERS));
+}

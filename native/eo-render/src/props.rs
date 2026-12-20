@@ -5063,10 +5063,12 @@ struct TvIn {
     prev_vp: mat4x4<f32>,
     inst: PrInstance,
     pos: vec4<f32>,
-    uv: vec4<f32>,
+    uv: vec2<f32>,
+    blade_flags: u32,
+    wood_flags: u32,
 };
 @group(0) @binding(16) var<storage, read> tv: TvIn;
-@group(0) @binding(17) var<storage, read_write> tv_out: array<vec4<f32>, 8>;
+@group(0) @binding(17) var<storage, read_write> tv_out: array<vec4<f32>, 12>;
 fn tv_position(u: PrParams, weight: f32) -> vec3<f32> {
     return tv.pos.xyz + pr_leaf_disp_at(tv.inst, tv.pos.xyz, tv.uv.xy, weight, weight > 0.0,
         u.lens.z, u.wind.xy, u.wind.z, u.wire.w, 0.0, true);
@@ -5094,6 +5096,24 @@ fn tv_main() {
     tv_out[5] = tv_velocity(c, d, 0.0);
     tv_out[6] = tv_velocity(a, paused, 1.0);
     tv_out[7] = vec4<f32>(a - paused, 0.0);
+
+    // A grove blade root and its woody support share position and weight
+    // but have different UVs. Compare the actual color/sun transform with
+    // the previous pose reconstructed by the velocity pass.
+    let blade = (tv.blade_flags & PR_LEAF) != 0u;
+    let wood = (tv.wood_flags & PR_LEAF) != 0u;
+    let root = pr_world_leaf(tv.inst, tv.pos.xyz, tv.uv, tv.pos.w, blade);
+    let support = pr_world_leaf(tv.inst, tv.pos.xyz, vec2f(0.9), tv.pos.w, wood);
+    let cur = pr_leaf_disp_at(tv.inst, tv.pos.xyz, tv.uv, tv.pos.w, blade,
+        pr.lens.z, pr.wind.xy, pr.wind.z, pr.wire.w, 0., true);
+    pr = tv.last;
+    let prev = pr_leaf_disp_at(tv.inst, tv.pos.xyz, tv.uv, tv.pos.w, blade,
+        pr.lens.z, pr.wind.xy, pr.wind.z, pr.wire.w, 0., true);
+    let old = pr_world_leaf(tv.inst, tv.pos.xyz, tv.uv, tv.pos.w, blade);
+    tv_out[8] = vec4f(root, select(0., 1., pr_vel_grove(tv.inst.model, tv.blade_flags)));
+    tv_out[9] = vec4f(support, select(0., 1., pr_vel_grove(tv.inst.model, tv.wood_flags)));
+    tv_out[10] = vec4f(root + (prev - cur), select(0., 1., pr_vel_grove(tv.inst.model, 0u)));
+    tv_out[11] = vec4f(old, select(0., 1., pr_vel_grove(PR_PALM, tv.blade_flags)));
 }
 "#;
         // the weather wind of a storm (`weather_wind_params`: amplitude, direction, speed 0..1)
@@ -5117,10 +5137,14 @@ fn tv_main() {
         bytes.extend_from_slice(bytemuck::cast_slice(&prev_vp.to_cols_array()));
         bytes.extend_from_slice(bytemuck::bytes_of(&inst));
         bytes.extend_from_slice(bytemuck::cast_slice(&vpos.to_array()));
-        bytes.extend_from_slice(bytemuck::cast_slice(&[0.3f32, 0.2, 0.0, 0.0]));
+        bytes.extend_from_slice(bytemuck::cast_slice(&[0.3f32, 0.2]));
+        let mut grove = Vec::new();
+        crate::rigid_vegetation::grove::Materials::register(&mut grove, true);
+        // Atlas blade and generic wood exercise both material families.
+        bytes.extend_from_slice(bytemuck::cast_slice(&[grove[3].flags, grove[0].flags]));
         let input = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: &bytes, usage: wgpu::BufferUsages::STORAGE });
-        let out = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: 128, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
-        let read = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: 128, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let out = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: 192, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
+        let read = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: 192, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let module = crate::pipeline_threads::module(&d, None, &src);
         let pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: None, layout: None, module: &module, entry_point: Some("tv_main"), compilation_options: Default::default(), cache: None });
         let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -5135,7 +5159,7 @@ fn tv_main() {
             pass.set_bind_group(0, &bg, &[]);
             pass.dispatch_workgroups(1, 1, 1);
         }
-        enc.copy_buffer_to_buffer(&out, 0, &read, 0, 128);
+        enc.copy_buffer_to_buffer(&out, 0, &read, 0, 192);
         ctx.queue.submit([enc.finish()]);
         let raw = crate::read_mapped(&ctx, &read).unwrap();
         let o: &[[f32; 4]] = bytemuck::cast_slice(&raw);
@@ -5165,6 +5189,10 @@ fn tv_main() {
         assert!((still_want * px).length() > 1.0, "the camera moved between the frames");
         // a paused clock (last uniform = this frame's): no motion of its own
         assert_eq!(v3(7), Vec3::ZERO);
+        assert_eq!([o[8][3], o[9][3], o[10][3], o[11][3]], [1., 1., 0., 0.]);
+        assert_eq!(v3(8), v3(9), "the blade separated from its support");
+        assert!(v3(8).distance(v3(11)) > 1e-4, "no wind on the attached blade");
+        assert!(v3(10).distance(v3(11)) < 1e-5, "grove velocity reconstructed a different previous pose");
         let paused = glam::Vec2::new(o[6][0], o[6][1]);
         assert!((paused - camera_only).abs().max_element() < 1e-5, "paused {paused} != camera motion {camera_only}");
     }
