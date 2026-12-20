@@ -194,8 +194,13 @@ impl Cook {
     fn walk_island(&self, ground: Arc<PlanetGround>, focus: CellId) -> WalkIsland {
         let frame = ground.frame;
         let mut solids = MeshSolids::new();
+        let mut support_span = 0_f64;
         for exterior in &self.models {
             let pose = exterior.placement.in_frame(frame);
+            if exterior.placement.resource.family.as_ref() == osm::bench::FAMILY {
+                let b = pose.bounds;
+                support_span = support_span.max((b.max[0] - b.min[0]).hypot(b.max[2] - b.min[2]));
+            }
             let origin = DVec3::from_array(pose.translation);
             let axes = glam::DMat3::from_cols_array_2d(&pose.basis);
             let xyz: Vec<f32> = exterior
@@ -214,7 +219,7 @@ impl Cook {
                     .map_or(exterior.model.indices.as_slice(), |c| &c.indices),
             );
         }
-        WalkIsland::cook(ground, focus, solids)
+        WalkIsland::cook_with_support(ground, focus, solids, support_span)
     }
 
     fn build(&mut self, p: GeoPos, previous: Option<LocalFrame>) -> Result<Cut> {
@@ -411,6 +416,7 @@ pub struct Flight {
     eye: Option<GeoPos>,
     grounded: bool,
     walker: Option<Walker>,
+    held_seat: Option<Bounds>,
     jump_held: bool,
     jump_pressed: bool,
 }
@@ -590,6 +596,7 @@ impl Flight {
             eye: None,
             grounded: false,
             walker: None,
+            held_seat: None,
             jump_held: false,
             jump_pressed: false,
         };
@@ -632,6 +639,7 @@ impl Flight {
     fn leave_walk(&mut self) {
         self.grounded = false;
         self.walker = None;
+        self.held_seat = None;
         self.jump_held = false;
         self.jump_pressed = false;
     }
@@ -774,7 +782,11 @@ impl Flight {
             for _ in 0..ticks {
                 input.jump = std::mem::take(&mut self.jump_pressed);
                 walker.step(island, fly.yaw, &input);
-                if CellId::at(walker.position(), DETAIL_LEVEL) != Some(island.owner) {
+                if CellId::at(walker.position(), DETAIL_LEVEL) != Some(island.owner)
+                    && !self.held_seat.is_some_and(|b| {
+                        osm::bench::overlaps(b, walker.contact_bounds_in(island.ground.frame))
+                    })
+                {
                     break;
                 }
             }
@@ -789,6 +801,18 @@ impl Flight {
         fly: &mut FlyMode,
         grid: &ElevationGrid,
     ) -> Result<()> {
+        // A mandatory terrain change cannot make the walker lose a support
+        // that the new package or its lighting budget could not retain.
+        if let (Some(w), Some(cut)) = (&self.walker, &self.active)
+            && let Some(bounds) = osm::bench::lost_contact(
+                &cut.scene, &next.scene, w.contact_bounds_in(cut.ground.frame),
+            )
+        {
+            self.held_seat = Some(bounds);
+            self.retire_worker();
+            return self.commit(p, fly, grid);
+        }
+        self.held_seat = None;
         if !self.jumping {
             self.reorient(fly, next.scene.frame);
         }
@@ -819,7 +843,7 @@ impl Flight {
                 // walker has a body to protect, never a flight or first landing.
                 clearance: self.walker.as_ref().zip(self.active.as_ref()).map(|(w, cut)| {
                     let frame = LocalFrame::at(GeoPos::new(p.lat(), p.lon(), 0.).unwrap());
-                    (w.clearance_in(frame), cut.scene.clone())
+                    (w.contact_bounds_in(frame), cut.scene.clone())
                 }),
                 preferred,
                 reply,
@@ -916,6 +940,14 @@ impl Flight {
         if Self::is_city(&self.city, p, grid) {
             return self.commit(p, fly, grid);
         }
+        // One failed replacement per contact, even while moving on the
+        // supported part of the slats beyond the owner boundary.
+        if let (Some(b), Some(w), Some(cut)) = (self.held_seat, &self.walker, &self.active)
+            && osm::bench::overlaps(b, w.contact_bounds_in(cut.ground.frame))
+        {
+            return self.commit(p, fly, grid);
+        }
+        self.held_seat = None;
         let preferred = requested.or_else(|| self.active.as_ref().and_then(|cut| cut.pinned));
         let same = self
             .active
@@ -925,7 +957,7 @@ impl Flight {
             // atomic replacement of scenery and collision as crossing a tile.
             .filter(|c| c.benches.as_ref().is_none_or(|b| {
                 b.current(p) || self.walker.as_ref().is_some_and(|w| {
-                    b.occupied(w.clearance_in(c.ground.frame))
+                    b.occupied(w.contact_bounds_in(c.ground.frame))
                 })
             }));
         if same.is_some_and(|c| !self.grounded || c.island.is_some()) {

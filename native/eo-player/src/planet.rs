@@ -147,6 +147,15 @@ pub struct WalkIsland {
 
 impl WalkIsland {
     pub fn cook(ground: Arc<PlanetGround>, owner: CellId, solids: MeshSolids) -> Self {
+        Self::cook_with_support(ground, owner, solids, 0.)
+    }
+
+    pub fn cook_with_support(
+        ground: Arc<PlanetGround>,
+        owner: CellId,
+        solids: MeshSolids,
+        support_span: f64,
+    ) -> Self {
         assert_eq!(owner.level(), DETAIL_LEVEL);
         let buildings = Arc::new(BuildingSet::empty().with_solids(vec![Arc::new(solids)]));
         let feed = Arc::new(StaticTiles {
@@ -163,7 +172,15 @@ impl WalkIsland {
                 x.hypot(z)
             })
             .fold(0.0, f64::max);
-        world.load_blocking(DVec3::ZERO, radius + 2. * tuning::capsule::RADIUS_M);
+        // A held contact can extend beyond the owner. Cover its horizontal
+        // bounds plus the capsule at both ends before leaving the worker.
+        let margin = if support_span > 0. {
+            let r = tuning::capsule::RADIUS_M + tuning::capsule::CONTROLLER_OFFSET_M;
+            support_span + 2. * r.hypot(r)
+        } else {
+            0.
+        };
+        world.load_blocking(DVec3::ZERO, radius + margin + 2. * tuning::capsule::RADIUS_M);
         Self {
             ground,
             world,
@@ -242,6 +259,17 @@ impl Walker {
             min: [x - radius, y, z - radius],
             max: [x + radius, y + 2. * (self.body.half_extent_y() + skin), z + radius],
         }
+    }
+
+    /// Grounded contact can persist slightly below the skin, including
+    /// a rounded sole on the edge of a slat. Match Character::support_contact.
+    pub fn contact_bounds_in(&self, frame: LocalFrame) -> eo_data::planet::Bounds {
+        let mut bounds = self.clearance_in(frame);
+        if self.body.grounded {
+            bounds.min[1] -= tuning::capsule::CONTROLLER_OFFSET_M
+                + tuning::kerb::GROUND_CONTACT_TOLERANCE_M;
+        }
+        bounds
     }
 
     pub fn rebase(&mut self, island: &WalkIsland) -> bool {

@@ -128,8 +128,33 @@ pub(crate) struct Window {
     limit: usize,
 }
 
-fn overlaps(a: Bounds, b: Bounds) -> bool {
+pub(crate) fn overlaps(a: Bounds, b: Bounds) -> bool {
     (0..3).all(|k| a.min[k] <= b.max[k] && b.min[k] <= a.max[k])
+}
+
+fn present(scene: &eo_render::planet::Scene, placement: &Placement) -> bool {
+    scene.objects.iter().rev().any(|(old, _)| {
+        old.object == placement.object
+            && old.resource == placement.resource
+            && old.anchor == placement.anchor
+            && old.basis == placement.basis
+    })
+}
+
+/// The lighting prefix may admit no furniture at all, or a different
+/// package can own the destination. Keep the old island until contact ends.
+pub(crate) fn lost_contact(
+    current: &eo_render::planet::Scene,
+    next: &eo_render::planet::Scene,
+    capsule: Bounds,
+) -> Option<Bounds> {
+    current.objects.iter().rev().find_map(|(p, _)| {
+        if p.resource.family.as_ref() != FAMILY || p.object.source.as_ref() != "osm/node" {
+            return None;
+        }
+        let bounds = p.in_frame(current.frame).bounds;
+        (overlaps(bounds, capsule) && !present(next, p)).then_some(bounds)
+    })
 }
 
 fn centre(eye: GeoPos) -> Ecef {
@@ -137,10 +162,11 @@ fn centre(eye: GeoPos) -> Ecef {
 }
 
 impl Window {
-    fn nearest(&self, eye: Ecef, limit: usize) -> ([usize; MAX_VISIBLE], usize) {
-        let mut order = [(false, 0u64, 0u64, 0u16); MAX_SURVEY];
+    fn nearest(&self, eye: Ecef, limit: usize, pinned: &[bool]) -> ([usize; MAX_VISIBLE], usize) {
+        let mut order = [(0u8, 0u64, 0u64, 0u16); MAX_SURVEY];
         for (i, s) in self.sites.iter().enumerate() {
-            order[i] = (s.neighbour, s.ground.distance(eye).to_bits(), s.key, i as u16);
+            let priority = if pinned.get(i) == Some(&true) { 0 } else { 1 + s.neighbour as u8 };
+            order[i] = (priority, s.ground.distance(eye).to_bits(), s.key, i as u16);
         }
         let order = &mut order[..self.sites.len()];
         order.sort_unstable();
@@ -185,7 +211,7 @@ impl Window {
         let eye = centre(eye);
         // Avoid an entire regional rebuild for footfall jitter at a bisector.
         if self.origin.distance(eye) < 0.5 { return true; }
-        let (next, n) = self.nearest(eye, self.limit);
+        let (next, n) = self.nearest(eye, self.limit, &[]);
         n == self.count && next[..n].iter().all(|i| self.indices[..n].contains(i))
     }
 }
@@ -216,7 +242,7 @@ fn select(
         count: 0,
         limit,
     };
-    (window.indices, window.count) = window.nearest(window.origin, limit);
+    (window.indices, window.count) = window.nearest(window.origin, limit, &[]);
     window
 }
 
@@ -248,7 +274,7 @@ fn rail(out: &mut Sink, center: [f64; 3], size: [f64; 3], rotation: DQuat) {
 }
 
 const PAINT: [u32; 2] = [0x7d4c32, 0x2b3236];
-const FAMILY: &str = "kit:bench-wood-four";
+pub(crate) const FAMILY: &str = "kit:bench-wood-four";
 
 // Dimensions follow scripts/blender-landmarks/build_city_heroes.py,
 // build_dolores_park_bench. Use its 1.92 m wood profile with no armrests.
@@ -432,23 +458,28 @@ impl Catalog {
         };
         let frame = LocalFrame::at(GeoPos::new(eye.lat(), eye.lon(), 0.).unwrap());
         sites.bounds = sites.sites.iter().map(|s| placement(s).in_frame(frame).bounds).collect();
-        // At a cell boundary we must advance terrain. Remove any conflicting
-        // arrival before lighting and collision see the same ordered prefix.
+        // A bench can straddle a leaf boundary. Rank an existing contact
+        // before owner priority, spacing and both budgets. Only the displayed
+        // cut proves residency after cancellation, never the worker cache.
+        let mut pinned = [false; MAX_SURVEY];
+        if let Some((capsule, scene)) = clearance {
+            for (i, &bounds) in sites.bounds.iter().enumerate() {
+                pinned[i] = overlaps(bounds, capsule) && present(scene, &placement(&sites.sites[i]));
+            }
+            if pinned[..sites.sites.len()].contains(&true) {
+                (sites.indices, sites.count) = sites.nearest(sites.origin, limit, &pinned);
+            }
+        }
+        // Remove conflicting arrivals before lighting and collision see
+        // the same ordered prefix.
         let count = sites.count;
         sites.count = 0;
         for i in 0..count {
             let index = sites.indices[i];
             let placement = placement(&sites.sites[index]);
-            // A cancelled cook can leave different fitted models on the worker.
-            // Only the displayed cut proves that a collider is already present.
-            if let Some((capsule, scene)) = clearance
+            if let Some((capsule, _)) = clearance
                 && overlaps(sites.bounds[index], capsule)
-                && !scene.objects.iter().any(|(old, _)| {
-                    old.object == placement.object
-                        && old.resource == placement.resource
-                        && old.anchor == placement.anchor
-                        && old.basis == placement.basis
-                })
+                && !pinned[index]
             {
                 continue;
             }

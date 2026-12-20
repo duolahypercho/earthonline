@@ -94,11 +94,43 @@ fn planet_furniture_berlin_collision_and_retirement() -> Result<()> {
     Ok(())
 }
 
+fn seat_package(
+    dir: &std::path::Path,
+    center: GeoPos,
+    point: impl Fn(f64, f64) -> GeoPos,
+    site: impl Fn(usize) -> GeoPos,
+    bearing: f64,
+) -> Result<PathBuf> {
+    use serde_json::json;
+    let geometry = [[-6., 20.], [6., 20.], [6., 30.], [-6., 30.], [-6., 20.]]
+        .map(|[x, z]| {
+            let p = point(x, z);
+            json!({"lat":p.lat(),"lon":p.lon()})
+        });
+    let mut elements = vec![json!({
+        "type":"way","id":101, "geometry":geometry,
+        "tags":{"building":"apartments","building:levels":"3"}
+    })];
+    for id in 1..=33 {
+        let p = site(id);
+        elements.push(json!({
+            "type":"node","id":id,"lat":p.lat(),"lon":p.lon(),"tags":{
+                "amenity":"bench","level":"0","addr:floor":"0","seats":"4","access":"yes",
+                "material":"wood","direction":bearing.to_string(),"source":"survey","armrest":"no","backrest":"yes"}
+        }));
+    }
+    let input = dir.join("seats.json");
+    std::fs::write(&input, serde_json::to_vec(&json!({"elements":elements}))?)?;
+    package::cook_recipe(
+        &input, center.lat(), center.lon(), eo_assets::region::OsmProfile::Berlin,
+        false, false, false, true,
+    )
+}
+
 /// Synthetic OSM-format package. At the 32-seat cap only one of the two
 /// end seats fits. A real landing, replacement and cancellation share a cut.
 #[test]
 fn planet_furniture_walk_defers_occupied_replacement_and_cancels_return() -> Result<()> {
-    use serde_json::json;
     use std::fs;
 
     let dir = std::env::temp_dir().join(format!("eo-seat-swap-{}", std::process::id()));
@@ -108,33 +140,11 @@ fn planet_furniture_walk_defers_occupied_replacement_and_cancels_return() -> Res
         let center = cell.point([0.5; 2]);
         let frame = LocalFrame::at(center);
         let point = |x, z| frame.world([x, 0., z]).geodetic().unwrap();
-        let geometry = [[-6., 20.], [6., 20.], [6., 30.], [-6., 30.], [-6., 20.]]
-            .map(|[x, z]| {
-                let p = point(x, z);
-                json!({"lat":p.lat(),"lon":p.lon()})
-            });
-        let mut elements = vec![json!({
-            "type":"way","id":101, "geometry":geometry,
-            "tags":{"building":"apartments","building:levels":"3"}
-        })];
-        for id in 1..=33 {
-            let p = match id {
-                1 => point(-15., 0.),
-                2 => point(15., 0.),
-                _ => point(((id - 3) % 6) as f64 * 3. - 7.5, ((id - 3) / 6) as f64 * 3. - 7.5),
-            };
-            elements.push(json!({
-                "type":"node","id":id,"lat":p.lat(),"lon":p.lon(),"tags":{
-                    "amenity":"bench","level":"0","addr:floor":"0","seats":"4","access":"yes",
-                    "material":"wood","direction":"0","source":"survey","armrest":"no","backrest":"yes"}
-            }));
-        }
-        let input = dir.join("seats.json");
-        fs::write(&input, serde_json::to_vec(&json!({"elements":elements}))?)?;
-        let path = package::cook_recipe(
-            &input, center.lat(), center.lon(), eo_assets::region::OsmProfile::Berlin,
-            false, false, false, true,
-        )?;
+        let path = seat_package(&dir, center, point, |id| match id {
+            1 => point(-15., 0.),
+            2 => point(15., 0.),
+            _ => point(((id - 3) % 6) as f64 * 3. - 7.5, ((id - 3) / 6) as f64 * 3. - 7.5),
+        }, 0.)?;
         let start = point(-15., 2.);
         let opts = Options {
             on: true, no_cache: true, furniture: true, lumen: true, package: Some(path),
@@ -210,6 +220,118 @@ fn planet_furniture_walk_defers_occupied_replacement_and_cancels_return() -> Res
         assert!(f.pending.is_none() && f.walker.is_none());
         assert!(Arc::ptr_eq(&current, &f.active().scene));
         check(f.active(), Some(2));
+        Ok(())
+    })();
+    fs::remove_dir_all(dir)?;
+    result
+}
+
+#[test]
+fn planet_furniture_walk_keeps_support_across_a_full_leaf() -> Result<()> {
+    use std::{collections::HashSet, fs};
+
+    let dir = std::env::temp_dir().join(format!("eo-seat-seam-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let result = (|| -> Result<()> {
+        let from = focus(parse_pos("52.5199759,13.4059575,0")?);
+        let to = from.across(Edge::MaxU).0;
+        let edge = from.point([1., 0.5]);
+        let frame = LocalFrame::at(edge);
+        // Aim the slats across the seam, with 25 cm between the survey
+        // node and the leaf edge. Land on the front slat clear of the back.
+        let local = |uv| DVec3::from_array(frame.local(from.point(uv).ecef()));
+        let tangent = local([1., 0.51]) - local([1., 0.49]);
+        let mut dir_x = tangent.cross(DVec3::Y).normalize();
+        if dir_x.dot(local([0.5; 2])) > 0. { dir_x = -dir_x; }
+        let front = DVec3::new(dir_x.z, 0., -dir_x.x);
+        let point = |x: f64, z: f64| frame.world((dir_x * x + front * z).to_array()).geodetic().unwrap();
+        let bearing = dir_x.z.atan2(dir_x.x).to_degrees().rem_euclid(360.);
+        let path = seat_package(&dir, edge, point, |id| {
+            if id == 1 { return point(-0.25, 0.); }
+            let p = point(5. + ((id - 2) % 4) as f64 * 3., ((id - 2) / 4) as f64 * 3. - 10.5);
+            assert_eq!(focus(p), to);
+            p
+        }, bearing)?;
+        let start = point(-0.25, 0.2);
+        assert_eq!(focus(start), from);
+        let opts = Options {
+            on: true, no_cache: true, furniture: true, lumen: true, package: Some(path),
+            start: GeoPos::new(start.lat(), start.lon(), 100.),
+            ..Default::default()
+        };
+        let grid = tests::grid();
+        let mut cook = Cook::new(&opts, None)?;
+        cook.palette = Some(regional_gpu::registry(&grid, &eo_assets::kit::KitLibrary::load()?)?);
+        // Save a real building-only cut for a return that cannot admit any
+        // optional furniture. Its collision and trace lists agree.
+        cook.furniture = false;
+        let empty = cook.cook(start, None, true)?;
+        assert_eq!(empty.scene.regional_trace_exteriors(), Some(1));
+        cook.furniture = true;
+        let mut fly = FlyMode::default();
+        let mut f = Flight::start_cooked(
+            cook, &opts, GeoFrame::new(Frame::sf(), 1., 1.), &mut fly, &grid,
+        )?;
+        assert!(f.key("KeyT"));
+        tests::settle(&mut f, &mut fly, &grid);
+        let check = |f: &Flight, owner| {
+            let cut = f.active();
+            let w = f.walker.as_ref().unwrap();
+            assert_eq!(cut.focus, owner);
+            assert_eq!(cut.scene.regional_trace_exteriors(), Some(33));
+            let seat = &cut.scene.objects[1].0; // first optional even if the prefix shrinks to one
+            assert_eq!((seat.object.source.as_ref(), seat.object.key), ("osm/node", 1));
+            assert_eq!(seat.owner(), from);
+            let feet = w.body.feet();
+            let h = seat.in_frame(cut.ground.frame).translation[1] + 0.453;
+            let hit = cut.island.as_ref().unwrap().world.raycast(
+                feet + 0.1 * DVec3::Y, -DVec3::Y, 0.2, layer::WORLD, None,
+            ).unwrap();
+            assert!((hit.point.y - h).abs() < 0.002 && (feet.y - h).abs() < 0.03);
+            assert!(w.body.grounded);
+        };
+        check(&f, from);
+        fly.yaw = dir_x.x.atan2(-dir_x.z);
+        let forward = HashSet::from(["KeyW".to_owned()]);
+        for _ in 0..24 {
+            let before = fly.eye;
+            f.navigate(&mut fly, &forward, 1);
+            f.advance(before, &mut fly, &grid)?;
+            if f.pending.is_some() { break; }
+        }
+        assert!(f.pending.is_some());
+        tests::settle(&mut f, &mut fly, &grid);
+        check(&f, to);
+        // Feed the building-only result at the return seam. A failed
+        // admission must keep the whole old cut, with no busy retries.
+        let back = HashSet::from(["KeyS".to_owned()]);
+        for _ in 0..4 {
+            let before = fly.eye;
+            f.navigate(&mut fly, &back, 1);
+            let p = f.walker.as_ref().unwrap().position();
+            if focus(p) == from {
+                f.install(empty, p, &mut fly, &grid)?;
+                break;
+            }
+            f.advance(before, &mut fly, &grid)?;
+        }
+        assert_eq!(focus(f.walker.as_ref().unwrap().position()), from);
+        for _ in 0..5 {
+            let before = fly.eye;
+            f.navigate(&mut fly, &back, 1);
+            f.advance(before, &mut fly, &grid)?;
+            assert!(f.pending.is_none());
+            check(&f, to);
+        }
+        for _ in 0..100 {
+            let before = fly.eye;
+            f.navigate(&mut fly, &back, 1);
+            f.advance(before, &mut fly, &grid)?;
+            if f.pending.is_some() { break; }
+        }
+        assert!(f.pending.is_some());
+        tests::settle(&mut f, &mut fly, &grid);
+        assert_eq!(f.active().focus, from);
         Ok(())
     })();
     fs::remove_dir_all(dir)?;
