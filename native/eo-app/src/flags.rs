@@ -58,7 +58,7 @@ fn portrait_status(renderer: &eo_render::Renderer, agents: &eo_render::agents::A
         "idle_proxy_registered":renderer.rt_scene().is_some_and(|s| agents.model_ray_tracing(s, p.model)),
         "trace_source_vertices_lod0_lod1":p.trace_skin_vertices,
         "trace_slot_vertex_limit":eo_render::rt_match::SKIN_MAX_VERTS,
-        "trace_skin_dispatch":renderer.rt_scene().and_then(|scene| scene.selected_skin(p.model))
+        "trace_skin_dispatch":renderer.view_rt_scene().and_then(|scene| scene.selected_skin(p.model))
             .map(|pick| json!({"agent_index":pick.agent, "slot":pick.slot, "lod":pick.lod, "vertices":pick.key.vcount})),
         "hero_feature_bits":hero.map(|h| h.features().to_bits()),
         "hero_resource_bytes":hero.map(|h| h.bytes),
@@ -76,6 +76,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
         "metahuman_actor": portrait_status(renderer, agents)
     }));
     let lumen = lumen::state(renderer);
+    let view_trace = renderer.view_rt_scene().is_some() && renderer.trace_camera_supported();
     json!({
         "lumen":lumen,
         "virtual_shadow_maps":renderer.virtual_shadow_stats(),
@@ -87,8 +88,9 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
         })),
         "gpu_passes": {
             "ray_queries":renderer.gpu_device().features().contains(eo_render::wgpu::Features::EXPERIMENTAL_RAY_QUERY),
-            "traced_scene":renderer.rt_scene_live(),
-            "rt_gi":renderer.rt_gi().is_some(),
+            "traced_scene":view_trace,
+            "tlas_live": view_trace && renderer.view_rt_scene().is_some_and(|s|s.live()),
+            "rt_gi":view_trace && renderer.rt_gi().is_some(),
             "lumen_screen_probes":lumen["screen_probes"]["active"],
             "lumen_probe_visibility":lumen["probe_visibility"]["active"],
             "lumen_screen_trace":lumen["screen_trace"]["active"],
@@ -96,14 +98,14 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
             "lumen_radiosity":lumen["radiosity"]["active"],
             "lumen_radiance_cache":lumen["radiance_cache"]["active"],
             "lumen_reflections":lumen["reflections"]["active"],
-            "rt_reflect":renderer.rt_reflect().is_some(),
-            "rt_shadow":renderer.rt_shadow().is_some(),
-            "rt_contact":renderer.rt_contact().is_some(),
-            "radiance_cache":renderer.radiance_cache().is_some(),
-            "sharc":renderer.rt_sharc().is_some(),
-            "path_trace":renderer.rt_path_trace().is_some(),
+            "rt_reflect":view_trace && renderer.rt_reflect().is_some(),
+            "rt_shadow":view_trace && renderer.rt_shadow().is_some(),
+            "rt_contact":view_trace && renderer.rt_contact().is_some(),
+            "radiance_cache":view_trace && renderer.radiance_cache().is_some(),
+            "sharc":view_trace && renderer.rt_sharc().is_some(),
+            "path_trace":view_trace && renderer.rt_path_trace().is_some(),
             "cc0_materials":renderer.cc0.is_on(),
-            "reflection_probes":renderer.probe_grid.active(&renderer.look),
+            "reflection_probes":renderer.planet_scene().is_none() && renderer.probe_grid.active(&renderer.look),
             "registered_interior_volumes":renderer.look.interior_volume_count()
         },
         "agents":agents,
@@ -116,7 +118,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     use serde_json::json;
     let mut look = renderer.look.options;
     look.sky = renderer.look.sky.options();
-    let compiled = eo_render::look::shader_features();
+    let compiled = renderer.look.compiled_features();
     let mut registered = crate::switch_census::play_switch_pairs();
     registered.insert(("--nanite-city".into(), "--no-nanite-city".into()));
     registered.insert(("--nanite-groves".into(), "--no-nanite-groves".into()));
@@ -199,12 +201,14 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         "requested":args.iter().rev().find(|a| matches!(a.as_str(), "--planet-lumen"|"--no-planet-lumen"))
             .is_some_and(|a| a=="--planet-lumen"),
         "requires":["--planet","--lumen","surface detail","ray queries"],
+        "primary_sun":"--rt-shadows",
         "active":renderer.planet_lighting_status().is_some_and(|s|s["live"]==true && s["opaque_submissions"].as_u64().unwrap_or(0)>0)
     });
     status["launch_switches"]["planet-package"] = json!({
         "control":"launch", "switches":["--planet-package","--no-planet-package"],
         "requested":args.iter().any(|a| a=="--planet-package") && !args.iter().any(|a| a=="--no-planet-package"),
-        "requires":["--planet"], "resident_objects":renderer.planet_scene().map_or(0,|s|s.objects.len())
+        "requires":["--planet"], "resident_objects":renderer.planet_scene().map_or(0,|s|s.objects.len()),
+        "package_count":args.iter().filter(|a| a.as_str()=="--planet-package").count()
     });
     status["shader_features"] = json!(shaders);
     if let Some(agents) = renderer.agents.get() {

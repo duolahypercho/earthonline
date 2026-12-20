@@ -176,12 +176,19 @@ fn prerequisites(scene: bool, gi: bool, reflection: bool, f: &eo_render::look::S
 }
 
 pub(super) fn state(r: &Renderer) -> Value {
-    let gi = r.rt_gi();
-    let refl = r.rt_reflect();
-    let scene = r.view_rt_scene();
+    let scene = r.view_rt_scene().filter(|_| r.trace_camera_supported());
+    let gi = scene.and(r.rt_gi());
+    let refl = scene.and(r.rt_reflect());
     let cards = scene.map(|s| s.lumen_surface_cache_stats());
-    let cache = r.radiance_cache();
-    let compiled = eo_render::look::shader_features();
+    let cache = scene.and(r.radiance_cache());
+    let compiled = r.look.compiled_features();
+    let region = r.planet_lighting_status();
+    let count = |pass: &str, frames: Option<u64>| {
+        if let Some(cut) = &region {
+            return frames.and_then(|_| cut["submissions_since_attach"][pass].as_u64());
+        }
+        frames
+    };
     let (can_capture, can_reflect) = prerequisites(scene.is_some(), gi.is_some(), refl.is_some(), &compiled);
     let probes = gi.is_some_and(|g| g.lumen_screen_probes_active());
     let opaque = refl.is_some_and(|p| p.lumen_reflections_active());
@@ -207,19 +214,21 @@ pub(super) fn state(r: &Renderer) -> Value {
         "no RT GI or Lumen reflection pass",
     );
     // Both can be dispatched in a single frame. Preserve separate counts.
-    let a = gi.map(|g| g.stats().screen_trace_frames);
-    let b = refl.map(|p| p.stats().lumen_screen_trace_frames);
+    let a = count("screen_trace_gi", gi.map(|g| g.stats().screen_trace_frames));
+    let b = count("screen_trace_reflections", refl.map(|p| p.stats().lumen_screen_trace_frames));
     trace["gi"] = status(screen, gi.is_some(), gi_screen, a, "opaque RT GI unavailable");
     trace["reflections"] = status(screen, opaque, refl_screen, b, "Lumen reflections unavailable");
     trace["ever_submitted"] = json!(a.or(b).map(|_| a.unwrap_or(0) > 0 || b.unwrap_or(0) > 0));
     let mut reflections = status(rt_reflect::lumen_reflections_enabled(),can_reflect,
-        opaque,refl.map(|p|p.stats().lumen_reflection_frames),"opaque RT reflections unavailable");
+        opaque,count("reflections",refl.map(|p|p.stats().lumen_reflection_frames)),"opaque RT reflections unavailable");
     let reason = if !rt_reflect::lumen_reflections_enabled() {
         Some("Lumen reflections not requested")
     } else if r.sample_count != 1 || r.debug_ids {
         Some("requires single-sample colour rendering")
     } else if !opaque {
         Some("opaque Lumen reflections unavailable")
+    } else if region.is_some() {
+        Some("regional exteriors use the opaque reflection receiver")
     } else if !refl.is_some_and(|p| p.glass_rt()) {
         Some("inline glass unavailable")
     } else {
@@ -240,9 +249,9 @@ pub(super) fn state(r: &Renderer) -> Value {
             "requested_model_ranges":eo_render::rt_scene::traced_model_ranges().len()
         },
         "screen_probes":status(rt_gi::lumen_screen_probes_enabled(),gi.is_some(),probes,
-            gi.map(|g|g.stats().screen_probe_frames),"opaque RT GI unavailable"),
+            count("screen_probes",gi.map(|g|g.stats().screen_probe_frames)),"opaque RT GI unavailable"),
         "probe_visibility":status(rt_gi::lumen_probe_visibility_enabled(),probes,
-            gi.is_some_and(|g|g.lumen_probe_visibility_active()),gi.map(|g|g.stats().probe_visibility_frames),
+            gi.is_some_and(|g|g.lumen_probe_visibility_active()),count("probe_visibility",gi.map(|g|g.stats().probe_visibility_frames)),
             "screen-probe gather unavailable"),
         "screen_trace":trace,
         "surface_cache":status(rt_gi::lumen_surface_cache_enabled(),can_capture,
@@ -255,9 +264,10 @@ pub(super) fn state(r: &Renderer) -> Value {
         "radiance_cache":status(eo_render::radiance_cache::lumen_radiance_cache_enabled(),
             cache.is_some() && gi.is_some() && !r.look.options.lighting.path_trace,
             cache.is_some_and(|c|c.lumen_radiance_cache_active()),
-            cache.map(|c|c.lumen_radiance_cache_frames()),"requires RT GI and a radiance cache without path tracing"),
+            count("radiance_cache",cache.map(|c|c.lumen_radiance_cache_frames())),"requires RT GI and a radiance cache without path tracing"),
         "reflections":reflections,
-        "scope":"Support describes the attached prerequisites. Cumulative submissions count frames in the current renderer. Counts do not establish a visible contribution."
+        "counter_scope": if region.is_some() {"resident regional cut"} else {"renderer lifetime"},
+        "scope":"Support describes the attached prerequisites. Submissions do not establish a visible contribution."
     })
 }
 
