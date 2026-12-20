@@ -163,7 +163,9 @@ pub struct CineUniform {
     /// hour's saturation in the scene (`wb_preset_sat`); zero without the feature.
     pub cam7: [f32; 4],
     /// (`--camera-print`) x the toe's slope in the deep shadows (`print_toe`), y its
-    /// curve's constant (`toe_offset_at`); z (`--sunlit-meter`) the hour's day share
+    /// curve's constant (`toe_offset_at`); with the hyper camera's
+    /// `--shade-exposure`, y is the outdoor daylight shadow recovery weight.
+    /// z (`--sunlit-meter`) the hour's day share
     /// the sunlit hold applies at; w (`--shade-balance`) the day share the shade's balance
     /// applies at. Zero without the features.
     pub cam8: [f32; 4],
@@ -2783,7 +2785,7 @@ pub fn shader_source() -> String {
                 if features.hyper_tonemap {
                     camera.push_str("\n");
                     camera.push_str(crate::wgsl!("scene_response.wgsl"));
-                    camera.push_str(crate::wgsl!("hyper_tonemap.wgsl"));
+                    camera.push_str(&crate::look::sf_select(crate::wgsl!("hyper_tonemap.wgsl")));
                 }
                 camera
             }
@@ -3382,14 +3384,23 @@ impl CineGpu {
             // it on `grade.w` (the photographic AgX weight) stays 0, so `--photo-tonemap`'s curve is off.
             photo_tonemap_terms(&mut u, sun_alt_deg, overcast);
         }
-        if camera && bits & CAM_BIT_SHADE_EXPOSURE != 0 {
+        let shade_exposure = camera && bits & CAM_BIT_SHADE_EXPOSURE != 0;
+        let shade_indoor = if shade_exposure {
             let indoor = lift_car_w.max(f64::from(garage_indoor))
                 .max(f64::from(station_indoor))
                 .max(f64::from(bore_awareness(bore_depth_m)));
             u.apply_shade_exposure(sun_alt_deg, indoor, overcast);
-        }
+            Some(indoor)
+        } else {
+            None
+        };
         if camera && station_indoor > 0.0 {
             u.apply_station_indoor(station_indoor);
+        }
+        if let Some(indoor) = shade_indoor {
+            if crate::look::shader_features().hyper_tonemap && !crate::one_camera::enabled() {
+                u.apply_hyper_shade_exposure(sun_alt_deg, indoor);
+            }
         }
         if camera && eo_look::light_truth::light_truth().true_dark {
             true_dark_camera(&mut u);

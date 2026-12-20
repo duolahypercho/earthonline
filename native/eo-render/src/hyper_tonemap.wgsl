@@ -78,6 +78,27 @@ fn cam_hyper_tonemap(x0: vec3<f32>, day: f32) -> vec3<f32> {
     return cam_hyper_color_render(base, day);
 }
 
+// sf:HYPER_SHADE_EXPOSURE+
+// Retain the luminance contrast recorded by an exposed daylight sensor below
+// middle grey. A single display-linear gain preserves the graded hue. The
+// grey anchor and the highlight shoulder are unchanged, and there is no
+// spatially varying exposure or additive black floor.
+fn cam_hyper_shade_response(graded: vec3<f32>, exposed: vec3<f32>, weight: f32) -> vec3<f32> {
+    let e = dot(exposed, CAM_LW);
+    let y = dot(graded, CAM_LW);
+    // A bright saturated source can have low Rec.709 luminance. Fade the
+    // recovery over the full range to reference white to protect HDR sources.
+    let exposed_peak = max(exposed.r, max(exposed.g, exposed.b));
+    if (weight <= 0.0 || e <= 0.0 || e >= 0.18 || exposed_peak >= 1.0 || y <= 0.0) {
+        return graded;
+    }
+    let reference_y = e * (HYPER_MID_GREY / 0.18);
+    let recovery = max(reference_y - y, 0.0) * weight
+        * (1.0 - smoothstep(0.09, 0.18, e)) * (1.0 - smoothstep(0.18, 1.0, exposed_peak));
+    let peak = max(graded.r, max(graded.g, graded.b));
+    return graded * min(1.0 + recovery / y, 1.0 / peak);
+}
+// sf:end
 /// Physical ISO-coupled luminance-only sensor noise on exposed scene-linear light:
 /// clean at base ISO in daylight (~0.38 code values at middle grey), rising naturally
 /// with ISO gain at twilight/night; chromaticity preserved, zero colored film-grain blotches.
@@ -230,7 +251,11 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
 
     // 8. One display transform for the resolved HDR scene and optical effects.
     let day = cam_daylight(look.sun.y);
+// sf:HYPER_SHADE_EXPOSURE-
     var d = to_srgb(cam_hyper_tonemap(x, day));
+// sf:HYPER_SHADE_EXPOSURE+
+    var d = to_srgb(cam_hyper_shade_response(cam_hyper_tonemap(x, day), x, cine.cam8.y));
+// sf:end
 
     // 9. Triangular display dither (+-1 step of 8-bit) to prevent dark-toe and sky banding.
     d = display_dither(d, pos);
