@@ -85,7 +85,12 @@ pub(super) fn report(before: &[u8], probe: &[u8], real: &[u8]) -> Option<Value> 
     counters_ok &= outside == [0; 3]
         && u64::from(misses[0]) <= (0..N).map(|i| u64::from(word(before, i))).sum::<u64>();
     let equal = probe == real && same_table && valid && counters_ok;
-    let sha256 = [before, probe, real].map(|d| format!("{:x}", Sha256::digest(d)));
+    let sha256 = [before, probe, real].map(|d| {
+        Sha256::digest(d)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    });
     Some(
         json!({"equal":equal,"counters_ok":counters_ok,"table_equal":same_table,
         "valid_table":valid,"unequal_pages":unequal,"outside":outside,"misses":misses,
