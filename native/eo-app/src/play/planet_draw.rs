@@ -58,6 +58,15 @@ fn combined_play_options() -> Result<()> {
 /// shared preview. It provides no evidence about rendered pixels.
 #[test]
 fn combined_high_launch_contract() -> Result<()> {
+    verify_high_route(false)
+}
+
+#[test]
+fn combined_high_graded_launch_contract() -> Result<()> {
+    verify_high_route(true)
+}
+
+fn verify_high_route(graded: bool) -> Result<()> {
     let Some((args, opts)) = launch()? else {
         return Ok(());
     };
@@ -99,13 +108,25 @@ fn combined_high_launch_contract() -> Result<()> {
     let route = &opts.planet;
     ensure!(route.lumen && route.surface_detail && !route.package_off);
     ensure!(!route.more_packages.is_empty());
-    if raw.iter().any(|s| s == "--planet-footways") {
-        ensure!(route.footways);
+    if let Some(on) = crate::last_switch_in(&raw, "planet-footways") {
+        ensure!(route.footways == on);
+    }
+    if let Some(on) = crate::last_switch_in(&raw, "planet-furniture") {
+        ensure!(route.furniture == on);
+    }
+    if graded {
+        ensure!(route.footways && route.furniture);
+        ensure!(crate::grove_transmission_requested(&args, &raw));
+        ensure!(args.npc.carry_grip && args.npc.props);
     }
     let mut furniture_pinned = false;
     for path in route.package.iter().chain(&route.more_packages) {
         let source = eo_assets::region::Package::open(&repo, path)?.osm.context("no regional survey")?;
         furniture_pinned |= source.furniture_sha256.is_some();
+        if graded {
+            ensure!(source.graded_roofs.is_some(), "missing terrain bounds in {}", path.display());
+            ensure!(source.furniture_sha256.is_some(), "unverified bench recipe in {}", path.display());
+        }
         ensure!(source.neighborhood, "missing neighborhood cook in {}", path.display());
         ensure!(!route.footways || source.footways, "missing footway cook in {}", path.display());
     }
