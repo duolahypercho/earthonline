@@ -804,6 +804,123 @@ mod tests {
     }
 
     #[test]
+    fn rigid_camera_landmark_selection_requires_same_frame_material_winners() {
+        use crate::{
+            cluster_draw::kit::CapturedBank,
+            cluster_geometry::{Cluster, MISSING},
+            scene::{LOD_ALWAYS, LOD_LANDMARK_FAR, LOD_LANDMARK_NEAR},
+        };
+        use bytemuck::Zeroable;
+
+        let mut mark = GpuObject::new(ObjectKind::Landmark, [0.; 3], [1.; 3], 0, 12, 0);
+        let slots = [[1, mark.material, 40, 0]];
+        let plan = CopyPlan::new(2, &slots, u64::MAX).unwrap();
+        let mut owners = [0u32; 4 + 128];
+        owners[..5].copy_from_slice(&[2, 1920, 0, 4, 256]);
+        let z = 0.5f32;
+        let pixels = [[256u32, z.to_bits()]; 3];
+        let depths = [z; 3];
+        let keys = [256u32, 256, 0];
+        let lane_word = 22;
+        let mut geometry = report(1);
+        geometry["lanes"] = json!([
+            {"word":lane_word,"name":"landmark","counter":1,"issued_slots":1,"nonempty_after_counter":0}
+        ]);
+        let mut roster = json!({
+            "camera":true, "capture_serial":6, "static_clusters":40, "bank_clusters":176, "banks":1,
+            "active":[{"bank":0,"object":1,"source":"Landmark","clusters":1,"pages":0,
+                      "tile":1,"first_serial":4}]
+        });
+        let mut bank = CapturedBank {
+            object: 1, first_serial: 4, serial: 6, cluster_base: 40, exact_replay: true,
+            clusters: vec![Cluster {
+                page: MISSING, coarse_count: 12, ..Cluster::zeroed()
+            }].into(),
+            slots: Box::default(),
+        };
+        let read = |o: GpuObject, r: &Value, b: &CapturedBank, keys: &[u32]| {
+            let mut args = bytes(&[o; 2], &[[3, 1, 100, 0, 1]]);
+            args[..4].fill(0);
+            args[4 * lane_word..4 * (lane_word + 1)].copy_from_slice(&1u32.to_le_bytes());
+            Sample {
+                slots: &slots,
+                objects: 2,
+                plan: &plan,
+                geometry: &geometry,
+                commands: &args,
+                owners: bytemuck::cast_slice(&owners),
+                pixels: bytemuck::cast_slice(&pixels),
+                depth: bytemuck::cast_slice(&depths),
+            }
+            .measure_with_keys(Some(bytemuck::cast_slice(keys)), Some(r), std::slice::from_ref(b))
+            .unwrap()
+        };
+        for role in [LOD_ALWAYS, LOD_LANDMARK_NEAR] {
+            mark.lod_role = role;
+            let hit = read(mark, &roster, &bank, &keys);
+            let row = &hit["by_object"][0];
+            let source = &row["cluster_source"];
+            assert_eq!(row["object_id"], 1);
+            assert_eq!(row["kind"], ObjectKind::Landmark as u32);
+            assert_eq!(row["word"], lane_word);
+            assert_eq!(row["final_shaded_pixels"], 2);
+            assert_eq!(source["path"], "camera_bank");
+            assert_eq!(source["selection"]["serial"], 6);
+            assert_eq!(source["selection"]["exact_replay_pixels"], 2);
+            assert_eq!(source["selection"]["fine_page_pixels"], 0);
+            assert_eq!(hit["object_export"]["unresolved_exported_sources"], 0);
+            assert_eq!(hit["object_export"]["shaded_camera_bank_objects"], 1);
+            assert_eq!(hit["object_export"]["unavailable_camera_selection_objects"], 0);
+        }
+
+        // An issued winner can lose every material pixel. Registration
+        // alone does not establish selection or shading.
+        let stock = read(mark, &roster, &bank, &[0; 3]);
+        assert_eq!(stock["by_object"][0]["issued_winner_pixels"], 3);
+        assert_eq!(stock["final_shaded_pixels"], 0);
+        assert!(stock["by_object"][0]["cluster_source"]["selection"].is_null());
+        assert_eq!(stock["object_export"]["shaded_camera_bank_objects"], 0);
+
+        // A stale generation cannot relabel the already-issued draw.
+        bank.serial = 5;
+        let stale = read(mark, &roster, &bank, &keys);
+        assert_eq!(stale["final_shaded_pixels"], 2);
+        assert!(stale["by_object"][0]["cluster_source"]["selection"].is_null());
+        assert_eq!(stale["object_export"]["unavailable_camera_selection_shaded_pixels"], 2);
+        bank.serial = 6;
+        bank.exact_replay = false;
+        let not_replay = read(mark, &roster, &bank, &keys);
+        assert!(not_replay["by_object"][0]["cluster_source"]["selection"].is_null());
+        assert_eq!(not_replay["object_export"]["unavailable_camera_selection_objects"], 1);
+        bank.exact_replay = true;
+
+        for (field, bad) in [
+            ("source", json!("Model")),
+            ("object", json!(0)),
+            ("tile", json!(0)),
+            ("pages", json!(1)),
+        ] {
+            let current = std::mem::replace(&mut roster["active"][0][field], bad);
+            let mismatched = read(mark, &roster, &bank, &keys);
+            assert_eq!(mismatched["final_shaded_pixels"], 2);
+            assert_eq!(mismatched["by_object"][0]["cluster_source"]["path"], "unavailable");
+            assert_eq!(mismatched["object_export"]["unresolved_exported_sources"], 1);
+            roster["active"][0][field] = current;
+        }
+        for unsupported in [
+            GpuObject { lod_role: LOD_LANDMARK_FAR, ..mark },
+            GpuObject { far_first_index: 1, ..mark },
+            GpuObject { kind: ObjectKind::LandmarkNoShadow as u32, ..mark },
+        ] {
+            let rejected = read(unsupported, &roster, &bank, &keys);
+            assert_eq!(
+                rejected["by_object"][0]["cluster_source"]["reason"], "invalid_camera_kind"
+            );
+            assert_eq!(rejected["object_export"]["unresolved_exported_sources"], 1);
+        }
+    }
+
+    #[test]
     fn one_ulp_nearer_is_still_shaded_and_object_rows_follow_current_banks() {
         // Indirect order, slot ID and GPU object ID intentionally disagree.
         let part = |kind, role, first| {

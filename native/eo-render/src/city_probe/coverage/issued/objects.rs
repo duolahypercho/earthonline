@@ -110,7 +110,7 @@ fn selection(bank: &CapturedBank, p: &Parent, capture_serial: u64) -> Option<Val
 // The origin of the cluster range is independent of the source object's
 // arena. In particular, a static footprint can enter a camera bank.
 fn origin(
-    roster: Option<&Value>, banks: &[CapturedBank], id: u32, kind: u32, p: &Parent,
+    roster: Option<&Value>, banks: &[CapturedBank], id: u32, o: &GpuObject, p: &Parent,
 ) -> Check<Value> {
     let r = roster.ok_or("missing_roster")?;
     let prefix = r["static_clusters"]
@@ -140,17 +140,26 @@ fn origin(
         .iter()
         .filter(|a| a["bank"] == bank || a["object"] == id);
     let a = owners.next().ok_or("inactive_bank")?;
-    let label = match kind {
+    let label = match o.kind {
         k if k == ObjectKind::Building as u32 => "Building",
         k if k == ObjectKind::Model as u32 => "Model",
         k if k == ObjectKind::Kit as u32 => "Kit",
+        // The city discovery path admits only its rigid landmark rows.
+        // Grove owners have a separate residency and ordinary draw contract.
+        k if k == ObjectKind::Landmark as u32
+            && matches!(o.lod_role, scene::LOD_ALWAYS | scene::LOD_LANDMARK_NEAR)
+            && !crate::rigid_vegetation::grove::is_source(o) => "Landmark",
         _ => return Err("invalid_camera_kind"),
     };
+    let landmark = label == "Landmark";
     let n = a["clusters"].as_u64().ok_or("missing_cluster_count")?;
     if owners.next().is_some()
         || a["object"] != id
         || a["bank"] != bank
         || a["source"] != label
+        // Rigid landmarks are exact source replays keyed by their own
+        // object ID. They never allocate a fine-page range.
+        || (landmark && (a["tile"] != id || a["pages"] != 0))
         || n > stride
         || last - prefix - bank * stride >= n
     {
@@ -160,6 +169,7 @@ fn origin(
         b.object == id && a["first_serial"] == b.first_serial
             && u64::from(b.cluster_base) == prefix + bank * stride
             && b.clusters.len() as u64 == n && a["pages"] == b.slots.len() as u64
+            && (!landmark || b.exact_replay)
     }).and_then(|b| selection(b, p, r["capture_serial"].as_u64()?));
     // The roster's tile field is an owner key, not necessarily a map tile.
     Ok(json!({
@@ -196,7 +206,7 @@ pub(super) fn export(
         let bytes = objects.get(start..start + stride).ok_or("missing_object")?;
         let o =
             bytemuck::try_pod_read_unaligned::<GpuObject>(bytes).map_err(|_| "invalid_object")?;
-        let source = origin(roster, banks, id, o.object_kind(), p).unwrap_or_else(|reason| {
+        let source = origin(roster, banks, id, &o, p).unwrap_or_else(|reason| {
             unresolved += 1;
             json!({"path":"unavailable","reason":reason})
         });
@@ -259,8 +269,9 @@ fn bank_selection_requires_an_issued_witness_and_matching_generation() {
     };
     let roster = json!({"camera":true, "capture_serial":6, "banks":1, "static_clusters":17, "bank_clusters":176,
         "active":[{"bank":0,"object":7,"source":"Kit","clusters":1,"pages":1,"first_serial":4}]});
+    let kit = GpuObject::new(ObjectKind::Kit, [0.; 3], [1.; 3], 0, 12, 0);
     let read = |b: &CapturedBank, p: &Parent| {
-        origin(Some(&roster), std::slice::from_ref(b), 7, ObjectKind::Kit as u32, p)
+        origin(Some(&roster), std::slice::from_ref(b), 7, &kit, p)
             .unwrap()["selection"].clone()
     };
     assert_eq!(read(&bank, &p)["ambiguous_pixels"], 9);
