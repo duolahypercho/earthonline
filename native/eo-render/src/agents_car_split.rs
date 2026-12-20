@@ -69,6 +69,10 @@ impl Kinds {
     pub const BLEND: u32 = 1 << 4;
     /// Not `F_BLEND`.
     pub const OPAQUE: u32 = 1 << 5;
+    /// Layer tags in the mesh materials, independent of the player's finish.
+    pub const ATLAS: u32 = 1 << 6;
+    pub const OPTICS: u32 = 1 << 7;
+    pub const COVER: u32 = 1 << 8;
     /// Role `r` (0..15) at bit `ROLES + r`.
     pub const ROLES: u32 = 16;
     pub const NONE: Kinds = Kinds(0);
@@ -78,6 +82,12 @@ impl Kinds {
         let role = (m.flags >> ROLE_SHIFT) & 15;
         let glassy = matches!(role, ROLE_GLASS | ROLE_GLASS_TINT | ROLE_LENS) || m.layer == -5;
         let mut k = 1 << (Self::ROLES + role);
+        k |= match m.layer {
+            -2 => Self::ATLAS,
+            -3 | -4 => Self::OPTICS,
+            -5 => Self::COVER,
+            _ => 0,
+        };
         if m.flags & M_PAINT != 0 {
             k |= Self::PAINT;
         }

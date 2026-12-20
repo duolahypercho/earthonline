@@ -361,6 +361,30 @@ const CAR_DI_LAMP: &str = r#"if (ag_trace_diffuse && li.kind != 5u && li.kind !=
                 diffuse = vec3f(0.);
             }"#;
 
+// The MRT fragment already carries every output through the cluster loop.
+// Avoid an additional divergent branch for each local light. Inputs here
+// are plain values, so all comparisons can be evaluated unconditionally.
+const CAR_DI_LAMP_SPLIT: &str = r#"let traced_lamp = all(vec3u(li.kind) != vec3u(5u, 6u, 10u));
+            diffuse = select(diffuse, vec3f(0.), all(vec3<bool>(ag_trace_diffuse, traced_lamp, li.range > 0.1)));"#;
+
+/// Specialize just the opaque receiver under --car-split. No palette
+/// override changes layer, and invalid mesh references keep every kind.
+/// Rotor and caliper textures remain available independently of the atlas.
+fn split_car_receiver_source(mut src: String, kinds: car_split::Kinds) -> String {
+    use car_split::Kinds;
+    for (name, bit) in [
+        ("AG_RCV_ATLAS", Kinds::ATLAS),
+        ("AG_RCV_OPTICS", Kinds::OPTICS),
+        ("AG_RCV_COVER", Kinds::COVER),
+    ] {
+        if !kinds.has(bit) {
+            src = src.replacen(&format!("const {name}: bool = true;"), &format!("const {name}: bool = false;"), 1);
+        }
+    }
+    src.replacen("const AG_RCV_SINGLE_WHEEL: bool = false;", "const AG_RCV_SINGLE_WHEEL: bool = true;", 1)
+        .replacen(CAR_DI_LAMP, CAR_DI_LAMP_SPLIT, 1)
+}
+
 /// The forward shader is shared with glass and untraced frames. Only
 /// specialize the opaque receiver. A blocked lamp returns zero DI, so
 /// ownership depends on coverage, never on the irradiance sample.
@@ -3127,7 +3151,10 @@ impl AgentsGpu {
                         // Keep station shading out of this pipeline if every train is
                         // drawn in the separate range after the first person mesh.
                         let (input, shade) = crate::car_wear::receiver_entry(); // (`--car-wear`) the masks in `fs_rtg` too
-                        let src = rail_variant(car_receiver_source(cars, input, shade), car_rail);
+                        let mut src = rail_variant(car_receiver_source(cars, input, shade), car_rail);
+                        if car_split_src.is_some() {
+                            src = split_car_receiver_source(src, car_kinds.0);
+                        }
                         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
                             label: Some(draw_module_label()),
                             source: wgpu::ShaderSource::Wgsl(src.into()),
@@ -5234,8 +5261,59 @@ mod tests {
                 if !restir_di {
                     assert!(receiver == crate::rt_composite::receiver_source(&opaque, "AgOut", "ag_shade(in)"));
                 }
+                // An unknown material retains every layer but still uses the split light loop.
+                let split = super::split_car_receiver_source(receiver, super::car_split::Kinds::ALL);
+                crate::cache_visibility_test::validate(&split);
+                assert_eq!(split.matches(super::CAR_DI_LAMP_SPLIT).count(), usize::from(restir_di && !pt_restir_di));
             });
         }
+    }
+
+    #[test]
+    fn car_receiver_split_keeps_the_opaque_material_layers() {
+        use super::car_split::{Kinds, specialise};
+        use crate::look::{ShaderFeatures, with_shader_features};
+        use eo_agents::{AgentMaterial, M_HEAD, M_PAINT, vehicles::{M_ROLE_SHIFT, ROLE_BRAKE, ROLE_WHEEL}};
+        use wgpu::naga;
+
+        let material = |layer, flags| Kinds::of(&AgentMaterial { layer, flags, ..Default::default() });
+        let fleet = material(-1, M_PAINT).union(material(-1, M_HEAD))
+            .union(material(-1, ROLE_WHEEL << M_ROLE_SHIFT))
+            .union(material(-1, ROLE_BRAKE << M_ROLE_SHIFT));
+        let f = ShaderFeatures {
+            car_materials: true, car_finish: true, physical_materials: true, rt_gi: true,
+            rt_reflect: true, rt_shadows: true, restir_di: true, garage_lights: true,
+            pt_restir_di: false, path_trace: false, pt_specular: false, restir_gi: false, sharc: false,
+            interior_volumes: false, supermarket: false, interior_pbr: false, ..ShaderFeatures::ALL
+        };
+        with_shader_features(f, || {
+            let cars = super::physical_materials_test_source().replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 1u;", 1);
+            for (kinds, layers) in [
+                (fleet, [false, false, false]),
+                (fleet.union(material(-2, M_PAINT)), [true, false, false]),
+                (fleet.union(material(-3, M_HEAD)), [false, true, false]),
+                (fleet.union(material(-4, M_HEAD)), [false, true, false]),
+                (fleet.union(material(-5, 0)), [false, false, true]),
+                (Kinds::ALL, [true, true, true]),
+            ] {
+                let (opaque, _) = specialise(&cars, kinds).expect("opaque vehicle specialization");
+                let receiver = super::car_receiver_source(&opaque, "AgOut", "ag_shade(in)");
+                let split = super::split_car_receiver_source(super::rail_variant(receiver, false), kinds);
+                crate::cache_visibility_test::validate(&split);
+                // Check the effective specialization after composing the real shader.
+                let module = naga::front::wgsl::parse_str(&split).unwrap();
+                for (name, value) in [
+                    ("AG_RCV_ATLAS", layers[0]), ("AG_RCV_OPTICS", layers[1]), ("AG_RCV_COVER", layers[2]),
+                    ("AG_RCV_SINGLE_WHEEL", true), ("AG_FAM_OPAQUE", true),
+                ] {
+                    let (_, c) = module.constants.iter().find(|(_, c)| c.name.as_deref() == Some(name))
+                        .unwrap_or_else(|| panic!("missing {name}"));
+                    assert!(matches!(module.global_expressions[c.init],
+                        naga::Expression::Literal(naga::Literal::Bool(lit)) if lit == value),
+                        "{kinds:?}: {name}");
+                }
+            }
+        });
     }
 
     #[test]
@@ -5244,6 +5322,7 @@ mod tests {
         let coverage = with_shader_features(ShaderFeatures { garage_lights: true, ..ShaderFeatures::NONE },
             || crate::look::sf_select(super::CAR_DI_COVERAGE));
         let lamp = super::CAR_DI_LAMP;
+        let split_lamp = super::CAR_DI_LAMP_SPLIT;
         // Run the actual coverage and per-light gates with unit raster
         // irradiance. Only cases 0 and 1 have a traced lamp, visible or blocked.
         let probe = format!(r#"
@@ -5272,13 +5351,17 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
     {lamp}
     let resolved = diffuse + select(vec3f(0.), pigment, i == 0u);
     results[2u * i] = vec4f(resolved, 1.);
-    results[2u * i + 1u] = vec4f(0.);
+    diffuse = pigment;
+    {split_lamp}
+    let split_resolved = diffuse + select(vec3f(0.), pigment, i == 0u);
+    results[2u * i + 1u] = vec4f(split_resolved, 1.);
 }}
 "#);
         let Some(rows) = crate::metal_energy_tests::read_grid(probe, 11, 1) else { return };
         for (i, row) in rows.iter().enumerate() {
             let expected = if i == 1 { [0.; 3] } else { [0.25, 0.5, 0.75] };
             assert_eq!(row[..3], expected, "lamp case {i}");
+            assert_eq!(row[4..7], expected, "split lamp case {i}");
         }
     }
 
