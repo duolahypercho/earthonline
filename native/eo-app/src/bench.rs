@@ -705,7 +705,7 @@ fn optics_json(look: &eo_render::look::LookOptions, rt_live: bool, photo_dof: Op
     let f = eo_render::look::shader_features();
     // The cinematic camera retains its legacy gather without the dedicated DoF pass.
     let dof = photo_dof.unwrap_or_else(|| f.dof || crate::photo::dof_enabled());
-    json!({
+    let mut optics = json!({
         "anamorphic": {
             "asked": look.anamorphic,
             "live": f.anamorphic,
@@ -747,14 +747,15 @@ fn optics_json(look: &eo_render::look::LookOptions, rt_live: bool, photo_dof: Op
             "tree_tone": f.tree_tone,
             "hyper_tonemap": f.hyper_tonemap,
             "natural_grade": f.natural_grade,
-            "neutral_sun_key": f.neutral_sun_key,
             "scene_tonemap": f.scene_tonemap,
             "radiance_cache": f.radiance_cache,
             "dynamic_lighting": f.dynamic_lighting && f.radiance_cache,
             "light_field": f.light_field, // (`--light-field`: live only with ray queries, the gather and the cache, models.rs)
             "global_patina": f.global_patina,
         },
-    })
+    });
+    optics["shader_features"]["neutral_sun_key"] = json!(f.neutral_sun_key);
+    optics
 }
 
 const CAVEAT: &str = "Slice renderer only: the game's Blender-built building exteriors (hash-verified GLBs, kit materials baked as the JS bakes them), the kit (archetype) buildings planned by a Rust port of the JS planner (near rung 0, mid rung 2, footprint boxes far), extruded footprints for anything not yet streamed, (slice 4) the street surface ported from the JS street-surface-v2 (carriageway, gutters, kerbs, kerb ramps, footways, frontage, banks, junction pads, corner returns, lane paint, crosswalks, limit lines) near and flat strips far, buildings on their street-front floor with a foundation skirt, 8 m terrain with a coarse far level, a sea plane; the JS game's light rig, analytic sky, distance fog, 3 sun shadow cascades, HDR + ACES + grade (eo-look). No AO, bloom, clouds, interiors, landmarks, pedestrian-only paths and plazas, street furniture, vegetation or physics; (agents) the simulated cars and people (eo-sim, the JS game's traffic bodies and the Rocketbox people) are drawn unless --no-agents. This is NOT the game's frame time.";
