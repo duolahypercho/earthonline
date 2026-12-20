@@ -963,11 +963,24 @@ impl ClusterDraw {
         self.shading.as_ref().map(|s| s.camera())
     }
 
+    /// Whether this view binds the camera's filtered face ownership.
+    /// None means ordinary two-group pipelines with no visibility layout.
+    pub fn material_visibility_active(&self) -> Option<bool> {
+        self.shading.as_ref().map(|s| s.camera() != s.ownership.empty)
+    }
+
     /// Consume visibility before the matching camera draw. A failed or
     /// unavailable attachment leaves the original assembled draw intact.
     pub(crate) fn submit_visible(&self, enc: &mut wgpu::CommandEncoder, draw: &wgpu::BindGroup,
             renderer: &crate::Renderer, size: (u32, u32), last: bool, issued: Option<[u32; 16]>) {
         let Some(raster) = &self.raster else { return };
+        // Regional draws have their own object namespace and no SF pages.
+        // Drop the previous camera binding even for debug ID views, which
+        // otherwise rasterize the city on the last pass without issued lists.
+        if renderer.planet.is_some() {
+            if let Some(shading) = &self.shading { shading.bypass(); }
+            return;
+        }
         if issued.is_none() && let Some(shading) = &self.shading { shading.bypass(); }
         if (issued.is_none() || self.shading.is_none()) && (!last || !renderer.debug_ids) { return; }
         let d = &renderer.look.device;

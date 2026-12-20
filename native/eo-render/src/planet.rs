@@ -188,6 +188,7 @@ impl Draw {
         pass: &mut wgpu::RenderPass<'_>,
         renderer: &Renderer,
         opaque: &wgpu::RenderPipeline,
+        ownership: Option<&wgpu::BindGroup>,
     ) {
         pass.set_pipeline(&self.pipeline);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
@@ -201,10 +202,17 @@ impl Draw {
         let glass = renderer
             .class_pipelines
             .as_ref()
-            .and_then(|cp| cp.glass.as_ref())
-            .unwrap_or(opaque);
-        for (glazing, pipeline) in [(false, opaque), (true, glass)] {
-            pass.set_pipeline(pipeline);
+            .and_then(|cp| cp.glass.as_ref());
+        // General and unsplit pipelines still expect the ownership layout
+        // when no faces are virtualized. submit_visible has selected the
+        // unfiltered camera binding for this view. Split glass uses only 0/1.
+        for (glazing, dedicated) in [(false, None), (true, glass)] {
+            pass.set_pipeline(dedicated.unwrap_or(opaque));
+            if dedicated.is_none()
+                && let Some(group) = ownership
+            {
+                pass.set_bind_group(2, group, &[]);
+            }
             for (id, object) in self._scene.buildings.objects.iter().enumerate() {
                 if crate::kit::is_glass_part(object) == glazing {
                     let id = id as u32;
