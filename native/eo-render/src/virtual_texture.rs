@@ -387,6 +387,13 @@ impl Gpu {
         enc.clear_buffer(&self.buffer, 0, Some(FEEDBACK_BYTES));
     }
 
+    /// Actual installed pack identities for paired active feedback trials.
+    pub(crate) fn probe_keys(&self) -> [String; SETS] {
+        self.stream.lock().unwrap().keys.map(|key| {
+            key.iter().map(|b| format!("{b:02x}")).collect()
+        })
+    }
+
     pub fn report(&self) -> serde_json::Value {
         let s = self.stream.lock().unwrap();
         let m = &s.cache.metrics;

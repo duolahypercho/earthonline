@@ -41,10 +41,10 @@ impl Encoding {
         }
     }
 
-    fn finite_delta(self, channel: usize, a: u32, b: u32) -> (f64, u64) {
+    fn finite_delta(self, channel: usize, a: u32, b: u32) -> (f64, u32) {
         // Monotonic finite float codes, with both signed zeros at rank zero.
         let rank = |bits, sign: u32| {
-            let magnitude = i64::from(bits & (sign - 1));
+            let magnitude = (bits & (sign - 1)) as i32;
             if bits & sign == 0 {
                 magnitude
             } else {
@@ -67,16 +67,131 @@ impl Encoding {
                 )
             }
             _ => {
-                let steps = u64::from(a.abs_diff(b));
-                let max = match self {
-                    Self::Packed10 if channel == 3 => 3.,
-                    Self::Packed10 => 1023.,
-                    _ => 255.,
-                };
-                (steps as f64 / max, steps)
+                let steps = a.abs_diff(b);
+                (f64::from(steps) / self.unorm_max(channel), steps)
             }
         }
     }
+
+    fn unorm_max(self, channel: usize) -> f64 {
+        match self {
+            Self::Packed10 if channel == 3 => 3.,
+            Self::Packed10 => 1023.,
+            _ => 255.,
+        }
+    }
+}
+
+// One channel and metric at a time. A fully different 1080p attachment can
+// require at most 15.83 MiB for one f64 ordering key vector, or 7.91 MiB for u32.
+// Larger inputs or allocation failures use exact radix selection in fixed space.
+const MAX_PERCENTILE_VALUES: usize = 1920 * 1080;
+
+fn nearest_ranks(count: usize) -> [usize; 3] {
+    [50, 95, 99].map(|p| ((count as u128 * p).div_ceil(100) - 1) as usize)
+}
+
+fn radix_percentiles<T, I>(count: usize, bytes: usize, samples: impl Fn() -> I) -> Option<[u64; 3]>
+where
+    T: Into<u64>,
+    I: Iterator<Item = T>,
+{
+    if count == 0 {
+        return None;
+    }
+    let mut ranks = nearest_ranks(count);
+    let mut prefixes = [0u64; 3];
+    for byte in (0..bytes).rev() {
+        let shift = byte * 8;
+        let mask = u64::MAX.checked_shl((shift + 8) as u32).unwrap_or(0);
+        let mut bins = [[0usize; 256]; 3];
+        let mut observed = 0usize;
+        for sample in samples() {
+            let key = sample.into();
+            let bucket = ((key >> shift) & 255) as usize;
+            observed += 1;
+            for i in 0..3 {
+                if key & mask == prefixes[i] {
+                    bins[i][bucket] += 1;
+                }
+            }
+        }
+        if observed != count {
+            return None;
+        }
+        for i in 0..3 {
+            let bucket = bins[i].iter().position(|&n| {
+                if ranks[i] < n {
+                    true
+                } else {
+                    ranks[i] -= n;
+                    false
+                }
+            })?;
+            prefixes[i] |= (bucket as u64) << shift;
+        }
+    }
+    Some(prefixes)
+}
+
+fn select_percentiles<T, I>(count: usize, bytes: usize, samples: impl Fn() -> I) -> Option<[u64; 3]>
+where
+    T: Copy + Ord + Into<u64>,
+    I: Iterator<Item = T>,
+{
+    if count == 0 {
+        return None;
+    }
+    let mut values = Vec::<T>::new();
+    if count <= MAX_PERCENTILE_VALUES && values.try_reserve_exact(count).is_ok() {
+        let mut iter = samples();
+        values.extend(iter.by_ref().take(count));
+        if values.len() != count || iter.next().is_some() {
+            return None;
+        }
+        return Some(nearest_ranks(count).map(|rank| (*values.select_nth_unstable(rank).1).into()));
+    }
+    radix_percentiles(count, bytes, samples)
+}
+
+fn channel_percentiles(
+    encoding: Encoding,
+    index: usize,
+    stride: usize,
+    reference: &[u8],
+    control: &[u8],
+    count: usize,
+) -> Option<(Value, Value)> {
+    if count == 0 {
+        return Some((Value::Null, Value::Null));
+    }
+    // Same binary and finite predicate as Channel::observe. Include a signed
+    // zero mismatch in both distributions, with zero absolute and ULP distance.
+    let samples = || {
+        reference
+            .chunks_exact(stride)
+            .zip(control.chunks_exact(stride))
+            .filter_map(move |(a, b)| {
+                let a = encoding.decode(a)[index];
+                let b = encoding.decode(b)[index];
+                (a != b && encoding.finite(a) && encoding.finite(b))
+                    .then(|| encoding.finite_delta(index, a, b))
+            })
+    };
+    let steps = select_percentiles(count, 4, || samples().map(|(_, step)| step))?;
+    let absolute = match encoding {
+        // Positive finite f64 bit patterns order exactly like their numbers.
+        // Retain existing f64 subtraction, even for a tiny half next to a large half.
+        Encoding::Half | Encoding::Depth => {
+            select_percentiles(count, 8, || samples().map(|(abs, _)| abs.to_bits()))?
+                .map(f64::from_bits)
+        }
+        _ => steps.map(|n| n as f64 / encoding.unorm_max(index)),
+    };
+    Some((
+        json!({"p50":absolute[0], "p95":absolute[1], "p99":absolute[2]}),
+        json!({"p50":steps[0], "p95":steps[1], "p99":steps[2]}),
+    ))
 }
 
 #[derive(Default)]
@@ -88,8 +203,9 @@ struct Channel {
     both_nonfinite: u64,
     differing_nonfinite: u64,
     max_abs: f64,
-    max_steps: u64,
+    max_steps: u32,
     abs_at: Option<[u32; 2]>,
+    abs_codes: Option<[u32; 2]>,
     steps_at: Option<[u32; 2]>,
 }
 
@@ -113,6 +229,7 @@ impl Channel {
         if self.abs_at.is_none() || abs > self.max_abs {
             self.max_abs = abs;
             self.abs_at = Some(at);
+            self.abs_codes = Some([a, b]);
         }
         if self.steps_at.is_none() || steps > self.max_steps {
             self.max_steps = steps;
@@ -120,7 +237,7 @@ impl Channel {
         }
     }
 
-    fn report(&self, encoding: Encoding) -> Value {
+    fn report(&self, encoding: Encoding, absolute: Value, step_percentiles: Value) -> Value {
         let mut value = json!({
             "differing":self.differing,
             "both_finite":self.both_finite,
@@ -128,15 +245,24 @@ impl Channel {
             "control_nonfinite":self.control_nonfinite,
             "both_nonfinite":self.both_nonfinite,
             "differing_nonfinite":self.differing_nonfinite,
+            "finite_differences":self.differing - self.differing_nonfinite,
+            "finite_abs_percentiles":absolute,
             "max_finite_abs":(self.both_finite != 0).then_some(self.max_abs),
             "max_finite_abs_at":self.abs_at,
+            "max_finite_abs_reference_code":self.abs_codes.map(|codes| codes[0]),
+            "max_finite_abs_control_code":self.abs_codes.map(|codes| codes[1]),
         });
-        let (steps, position) = match encoding {
-            Encoding::Half | Encoding::Depth => ("max_ulp", "max_ulp_at"),
-            _ => ("max_integer_steps", "max_integer_steps_at"),
+        let (steps, position, percentiles) = match encoding {
+            Encoding::Half | Encoding::Depth => ("max_ulp", "max_ulp_at", "ulp_percentiles"),
+            _ => (
+                "max_integer_steps",
+                "max_integer_steps_at",
+                "integer_step_percentiles",
+            ),
         };
         value[steps] = json!((self.both_finite != 0).then_some(self.max_steps));
         value[position] = json!(self.steps_at);
+        value[percentiles] = step_percentiles;
         value
     }
 }
@@ -205,8 +331,14 @@ pub(super) fn compare(
     let reports = names
         .iter()
         .zip(channels)
-        .map(|(&name, stats)| (name.to_owned(), stats.report(encoding)))
-        .collect::<serde_json::Map<_, _>>();
+        .enumerate()
+        .map(|(index, (&name, stats))| {
+            let count = usize::try_from(stats.differing - stats.differing_nonfinite).ok()?;
+            let (absolute, steps) =
+                channel_percentiles(encoding, index, stride, reference, control, count)?;
+            Some((name.to_owned(), stats.report(encoding, absolute, steps)))
+        })
+        .collect::<Option<serde_json::Map<_, _>>>()?;
     Some(json!({
         "format":format!("{format:?}"), "width":width, "height":height,
         "texels":u64::from(width)*u64::from(height), "identical":differing_texels == 0,

@@ -5,6 +5,8 @@
 //! With EO_LAB_CITY_PROBE=vt, alternate original frames and an additional
 //! early no-feedback draw before the original, only while the scans are off.
 //! "vt-null" runs that same protocol with the original pipeline twice.
+//! "vt-split" compares separate request and shading draws only after VT
+//! activates. It copies every eighth frame to cover each mask in turn.
 //! Separate render passes can change tile traffic, hidden-surface rejection,
 //! overlap and VT feedback. Their nested spans are never production timings.
 
@@ -13,7 +15,9 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::sync::{Mutex, OnceLock};
 
+mod demand;
 mod geometry;
+pub(crate) mod split;
 mod surface_delta;
 pub(crate) mod variant;
 mod vt_prefix;
@@ -29,11 +33,12 @@ enum Mode {
     Cycle,
     Vt,
     VtNull,
+    VtSplit,
 }
 
 impl Mode {
     fn vt(self) -> bool {
-        matches!(self, Self::Vt | Self::VtNull)
+        matches!(self, Self::Vt | Self::VtNull | Self::VtSplit)
     }
 }
 
@@ -46,12 +51,17 @@ fn setting() -> Option<Mode> {
         Ok("cycle") => Some(Mode::Cycle),
         Ok("vt") => Some(Mode::Vt),
         Ok("vt-null") => Some(Mode::VtNull),
+        Ok("vt-split") => Some(Mode::VtSplit),
         _ => None,
     })
 }
 
 pub(super) fn vt_control() -> bool {
-    setting() == Some(Mode::Vt) && crate::virtual_texture::enabled()
+    matches!(setting(), Some(Mode::Vt | Mode::VtSplit)) && crate::virtual_texture::enabled()
+}
+
+pub(super) fn vt_split() -> bool {
+    setting() == Some(Mode::VtSplit) && crate::virtual_texture::enabled()
 }
 
 pub(super) fn vt_null() -> bool {
@@ -89,6 +99,7 @@ pub(super) struct Frame {
 
 struct Comparison {
     samples: vt_prefix::Samples,
+    writers: Vec<usize>,
     lanes: Vec<Lane>,
     snapshot: Option<Snapshot>,
 }
@@ -151,15 +162,28 @@ impl Frame {
         matches!(self.mode, Mode::Split | Mode::Timed)
     }
 
+    pub(super) fn split_mask(&self) -> Option<u8> {
+        (self.mode == Mode::VtSplit && self.vt.is_some()).then(|| split::mask(self.id))
+    }
+
+    fn wants_copy(&self) -> bool {
+        if self.mode == Mode::VtSplit {
+            copies() && self.vt.is_some() && self.id % 8 == 0
+        } else {
+            copies() && self.id % 32 == 16 && (!self.mode.vt() || self.vt.is_some())
+        }
+    }
+
     pub(super) fn start_control(&mut self, r: &Renderer, enc: &mut wgpu::CommandEncoder) -> bool {
         if !self.mode.vt() || self.id % 2 != 0 || self.vt.is_some() {
             return false;
         }
-        let Some(samples) = vt_prefix::Samples::begin(r, enc, self.mode == Mode::VtNull) else {
+        let Some(samples) = vt_prefix::Samples::begin(r, enc, self.mode) else {
             return false;
         };
         self.vt = Some(Comparison {
             samples,
+            writers: vec![],
             lanes: vec![],
             snapshot: None,
         });
@@ -212,6 +236,19 @@ impl Frame {
         });
     }
 
+    pub(super) fn record_writer(&mut self) {
+        let word = self
+            .lanes
+            .last()
+            .expect("feedback draw lacks a matching list")
+            .word;
+        self.vt
+            .as_mut()
+            .expect("feedback draw was not armed")
+            .writers
+            .push(word);
+    }
+
     // The early render only reads these three buffers. Copy after the last
     // draw and before HZB/late cull, while they still name the same objects.
     pub(super) fn capture(
@@ -229,7 +266,7 @@ impl Frame {
                 vt.samples.end_real(enc);
             }
         }
-        if copies() && self.id % 32 == 16 && (!self.mode.vt() || self.vt.is_some()) {
+        if self.wants_copy() {
             self.snapshot = Snapshot::capture(r, enc, depth.texture(), colors, &self.lanes);
         }
         if control {
@@ -265,7 +302,7 @@ impl Frame {
                 json!({"list":l.name, "word":l.word, "issued_slots":l.bound, "interval_ms":span})
             })
             .collect::<Vec<_>>();
-        let wanted = copies() && self.id % 32 == 16 && (!self.mode.vt() || self.vt.is_some());
+        let wanted = self.wants_copy();
         let copy = wanted.then(|| {
             self.snapshot.as_ref().map_or_else(
                 || json!({"state":"unsupported"}),
@@ -285,7 +322,7 @@ impl Frame {
                 .flatten();
             let gap_ms = control_ms.map(|_| (start as i128 - b as i128) as f64 * period_ns / 1e6);
             json!({"extra_ms":control_ms,"gap_to_city_ms":gap_ms,"lists_match":vt.lanes==self.lanes,
-                "feedback":vt.samples.report(),"copy_match":match_copy,"differences":differences,
+                "split_mask":self.split_mask(),"writer_words":vt.writers,"feedback":vt.samples.report(),"copy_match":match_copy,"differences":differences,
                 "extra_copy":if match_copy==Some(false){other}else{None}})
         });
         let complete = valid

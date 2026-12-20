@@ -16,10 +16,86 @@ pub(crate) fn no_feedback(source: String) -> String {
     source.replacen(WRITES, "", 1)
 }
 
-pub(crate) fn check_control(source: &str, no_write: bool) {
-    if no_write {
+/// The writer evaluates the original material branches and derivatives. Change
+/// only the terminal lighting call and G-buffer export. In particular, keep the
+/// same entry arguments, Nanite ownership test, discard sites and rtg_init.
+pub(crate) fn feedback_only(mut source: String) -> String {
+    let (module, info) = validated(&source);
+    let (light, _) = module
+        .functions
+        .iter()
+        .find(|(_, f)| f.name.as_deref() == Some("look_light"))
+        .expect("city lighting");
+    let uses = &info[light];
+    assert!(!uses.may_kill, "lighting can discard");
+    for (h, v) in module.global_variables.iter() {
+        if v.binding.is_some() {
+            assert!(
+                !uses[h].intersects(naga::valid::GlobalUse::WRITE | naga::valid::GlobalUse::ATOMIC),
+                "lighting writes shared state"
+            );
+        }
+    }
+    // Prove that the sole terminal lighting call cannot issue VT requests.
+    // Its private outputs and return value are only used to export color.
+    let terminal = "let lit = look_light(s, m, v, in.world, n_light, in.object);";
+    assert_eq!(source.matches(terminal).count(), 1);
+    source = source.replacen(terminal, "let lit = vec4f(0.);", 1);
+    let start = source.find("fn fs_rtg(").expect("city fragment");
+    let target = " -> RtgOut {";
+    let at = start + source[start..].find(target).expect("RT outputs");
+    assert!(!source[start..at].contains('{'));
+    source.replace_range(at..at + target.len(), " {");
+    let export = "let shaded = shade(in);\n    return rtg_pack(shaded);";
+    assert_eq!(source.matches(export).count(), 1);
+    let at = start + source[start..].find(export).expect("RT entry exports");
+    source.replace_range(at..at + export.len(), "_ = shade(in);");
+    source
+}
+
+fn validated(source: &str) -> (naga::Module, naga::valid::ModuleInfo) {
+    let module = naga::front::wgsl::parse_str(source).expect("city probe WGSL");
+    let info = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .expect("city probe validation");
+    (module, info)
+}
+
+fn verify_feedback(source: &str) {
+    // Also validate a copy with both counter increments removed, to reject
+    // any other storage effects without modifying the submitted writer.
+    verify_original(source);
+    let (module, info) = validated(source);
+    let (i, entry) = module
+        .entry_points
+        .iter()
+        .enumerate()
+        .find(|(_, e)| e.name == "fs_rtg")
+        .expect("city fragment");
+    assert!(
+        entry.function.result.is_none(),
+        "writer exports an attachment"
+    );
+    let (h, _) = module
+        .global_variables
+        .iter()
+        .find(|(_, g)| g.name.as_deref() == Some("vt_materials"))
+        .expect("VT prefix");
+    assert!(
+        info.get_entry_point(i)[h].contains(naga::valid::GlobalUse::WRITE),
+        "feedback missing"
+    );
+}
+
+pub(crate) fn check_control(source: &str, probe: bool, feedback: bool) {
+    if feedback {
+        verify_feedback(source);
+    } else if probe {
         verify(source);
-    } else if super::vt_null() {
+    } else if super::vt_null() || super::vt_split() {
         verify_original(source);
     }
 }
@@ -33,13 +109,7 @@ fn verify_original(source: &str) {
 // This extra draw reuses the real targets before the production clears.
 // No vertex or fragment stage in the control may write a shared resource.
 pub(crate) fn verify(source: &str) {
-    let module = naga::front::wgsl::parse_str(source).expect("city probe WGSL");
-    let info = naga::valid::Validator::new(
-        naga::valid::ValidationFlags::all(),
-        naga::valid::Capabilities::all(),
-    )
-    .validate(&module)
-    .expect("city probe validation");
+    let (module, info) = validated(source);
     let binding = module
         .global_variables
         .iter()

@@ -1019,7 +1019,7 @@ pub struct Renderer {
     /// (`CityClasses` + `--rt-gi`/`--rt-reflect`/`--glass-rt`/`--rt-shadows`) matching class
     /// pipelines writing the traced passes' G-buffer, avoiding monolithic uber-shader draws when RT is active.
     class_rt_pipelines: Option<ClassPipelines>,
-    vt_control: Option<ClassPipelines>,
+    vt_control: Option<city_probe::split::Control>,
     /// (`EO_LIVE_GAME=1`) the class recipe and the installed real-frame reload, if any.
     live_game: Option<live_game::LiveGame>,
     /// (the resident lab, `EO_LAB_DIR`) the city's class pipelines' builder, kept (lab.rs).
@@ -5151,7 +5151,13 @@ impl Renderer {
                 if let Some(visibility) = &ownership && !std::ptr::eq(pipeline, active_blend) {
                     pass.set_bind_group(2, visibility, &[]);
                 }
-                pass.set_pipeline(preview.map_or(pipeline, |v| v.city(pipeline)));
+                // The active comparison uses the exact original handles on
+                // every unselected list. Never substitute a live reload or a
+                // production pass. Only the bounded early pass is admitted.
+                let (pipeline, writer) = if control.is_some() && let Some(mask) = probe.as_ref().and_then(|p| p.split_mask()) {
+                    self.vt_control.as_ref().unwrap().pair(self.class_rt_pipelines.as_ref().unwrap(), mask, counter)
+                } else { (pipeline, None) };
+                pass.set_pipeline(writer.unwrap_or_else(|| preview.map_or(pipeline, |v| v.city(pipeline))));
                 if self.compact {
                     // the emulation's list for the count word: opaque 0, transparent 1, late opaque 10,
                     // the classes' from CLASS_WORD (the bounded draws, which keep the classes together:
@@ -5160,6 +5166,14 @@ impl Renderer {
                     let bound = fb.map(|m| m.city[[0, 2, 1][list.min(2)]]).or_else(|| city_bounds.as_ref().map(|b| b[list]));
                     if let Some(p) = probe.as_deref_mut() {
                         p.record(counter, offset, bound.expect("probe requires bounded draws").min(self.object_count));
+                    }
+                    if writer.is_some() {
+                        // Issue feedback first against the pre-class depth.
+                        // The writer cannot change any color or depth target.
+                        // The subsequent reader alone produces the image.
+                        probe.as_deref_mut().expect("active split trial").record_writer();
+                        draw_compacted(&mut pass, bound, self.main_lists.as_ref(), list, &self.draw_buf, offset, &self.counter_buf, counter, self.object_count);
+                        pass.set_pipeline(pipeline);
                     }
                     draw_compacted(&mut pass, bound, self.main_lists.as_ref(), list, &self.draw_buf, offset, &self.counter_buf, counter, self.object_count);
                 } else {
@@ -5234,13 +5248,13 @@ impl Renderer {
             c.submit_visible(enc, &draw_bg, self, active_size, !occlusion, issued);
         }
         if occlusion {
-            // The control cannot write storage. The null trial uses the
-            // original pipelines and restores the sole writable prefix.
-            // Production clears all attachments before HZB and late culling.
+            // Both the original-vs-original and active split trials restore
+            // the writable prefix. Production clears all attachments before
+            // HZB, late culling and any consumer of the camera framebuffer.
             let control = if self.city_probe.is_some() && city_probe::vt_null() {
                 self.class_rt_pipelines.as_ref()
-            } else { self.vt_control.as_ref() };
-            if let Some(control) = control && !self.cc0.is_on() && self.cc0.attached() {
+            } else { self.vt_control.as_ref().map(|c| &c.read) };
+            if let Some(control) = control && self.cc0.is_on() == city_probe::vt_split() && self.cc0.attached() {
                 city_pass(enc, false, false, first, ts.map(|(q, b)| (q, b + 2)), None, Some(control));
             }
             city_pass(enc, false, false, first, ts.map(|(q, b)| (q, b + 2)), None, None);

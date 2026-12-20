@@ -1,4 +1,8 @@
-use crate::{Renderer, virtual_texture::FEEDBACK_BYTES};
+use super::Mode;
+use crate::{
+    Renderer,
+    virtual_texture::{BYTES, FEEDBACK_BYTES},
+};
 use serde_json::{Value, json};
 use std::sync::{
     Arc,
@@ -11,39 +15,50 @@ pub(super) struct Samples {
     backup: Option<wgpu::Buffer>,
     state: Arc<AtomicU8>,
     eligibility: Value,
+    active: bool,
+    stride: u64,
 }
 
 impl Samples {
-    pub(super) fn begin(
-        r: &Renderer,
-        enc: &mut wgpu::CommandEncoder,
-        restore: bool,
-    ) -> Option<Self> {
-        let eligibility = r.cc0.virtual_report();
-        if r.cc0.is_on()
-            || r.cc0.run_bits() != 0
+    pub(super) fn begin(r: &Renderer, enc: &mut wgpu::CommandEncoder, mode: Mode) -> Option<Self> {
+        let mut eligibility = r.cc0.virtual_report();
+        let active = mode == Mode::VtSplit;
+        let restore = active || mode == Mode::VtNull;
+        if r.cc0.is_on() != active
+            || (r.cc0.run_bits() != 0) != active
             || eligibility["requested"].as_bool() != Some(true)
             || eligibility["compiled"].as_bool() != Some(true)
-            || eligibility["active"].as_bool() != Some(false)
-            || [
-                "views_read",
-                "samples",
-                "hits",
-                "misses",
-                "pending",
-                "pressure",
-                "resident_fine",
-            ]
-            .iter()
-            .any(|key| eligibility["cache"][*key].as_u64() != Some(0))
+            || eligibility["active"].as_bool() != Some(active)
+            || (!active
+                && [
+                    "views_read",
+                    "samples",
+                    "hits",
+                    "misses",
+                    "pending",
+                    "pressure",
+                    "resident_fine",
+                ]
+                .iter()
+                .any(|key| eligibility["cache"][*key].as_u64() != Some(0)))
         {
             return None;
         }
         let (source, _) = r.cc0.table_buffers()?;
-        let total = FEEDBACK_BYTES.checked_mul(3)?;
+        if active {
+            let vt = r.cc0.active_vt()?;
+            if &vt.buffer != source || !vt.ready() {
+                return None;
+            }
+            eligibility["pack_keys"] = json!(vt.probe_keys());
+        }
+        // The active experiment captures the complete page table as well
+        // as the counter prefix. Also verify the rollback before production.
+        let stride = if active { BYTES } else { FEEDBACK_BYTES };
+        let total = stride.checked_mul(if active { 4 } else { 3 })?;
         if FEEDBACK_BYTES < 8
             || FEEDBACK_BYTES % 4 != 0
-            || source.size() < FEEDBACK_BYTES
+            || source.size() < stride
             || !source.usage().contains(wgpu::BufferUsages::COPY_SRC)
             || (restore && !source.usage().contains(wgpu::BufferUsages::COPY_DST))
             || total > r.look.device.limits().max_buffer_size
@@ -56,8 +71,8 @@ impl Samples {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        enc.copy_buffer_to_buffer(source, 0, &staging, 0, FEEDBACK_BYTES);
-        // The null control is intentionally the real writable pipeline.
+        enc.copy_buffer_to_buffer(source, 0, &staging, 0, stride);
+        // The null and active comparisons intentionally write real counters.
         // Keep a private GPU copy for exact rollback before production.
         let backup = restore.then(|| {
             let b = r.look.device.create_buffer(&wgpu::BufferDescriptor {
@@ -75,6 +90,8 @@ impl Samples {
             staging,
             state: Arc::new(AtomicU8::new(0)),
             eligibility,
+            active,
+            stride,
         })
     }
 
@@ -85,17 +102,19 @@ impl Samples {
             .is_err()
         {
             self.state.store(5, Ordering::Release);
-            return;
         }
-        enc.copy_buffer_to_buffer(
-            &self.source,
-            0,
-            &self.staging,
-            FEEDBACK_BYTES,
-            FEEDBACK_BYTES,
-        );
+        enc.copy_buffer_to_buffer(&self.source, 0, &self.staging, self.stride, self.stride);
         if let Some(backup) = &self.backup {
             enc.copy_buffer_to_buffer(backup, 0, &self.source, 0, FEEDBACK_BYTES);
+            if self.active {
+                enc.copy_buffer_to_buffer(
+                    &self.source,
+                    0,
+                    &self.staging,
+                    2 * self.stride,
+                    self.stride,
+                );
+            }
         }
     }
 
@@ -112,8 +131,8 @@ impl Samples {
             &self.source,
             0,
             &self.staging,
-            2 * FEEDBACK_BYTES,
-            FEEDBACK_BYTES,
+            (if self.active { 3 } else { 2 }) * self.stride,
+            self.stride,
         );
         let state = self.state.clone();
         enc.map_buffer_on_submit(&self.staging, wgpu::MapMode::Read, .., move |result| {
@@ -142,6 +161,21 @@ impl Samples {
         let Ok(view) = self.staging.slice(..).get_mapped_range() else {
             return fail("range_failed");
         };
+        if self.active {
+            let n = self.stride as usize;
+            if view.len() != 4 * n {
+                return fail("length_failed");
+            }
+            let restored = self.backup.is_some() && view[..n] == view[2 * n..3 * n];
+            let Some(demand) = super::demand::report(&view[..n], &view[n..2 * n], &view[3 * n..])
+            else {
+                return fail("invalid_demand");
+            };
+            let equal = view[n..2 * n] == view[3 * n..] && demand["equal"].as_bool() == Some(true);
+            return json!({"eligibility":self.eligibility,"restored":restored,"equal":equal,
+                "prefix_bytes":FEEDBACK_BYTES,"stride":self.stride,"demand":demand,
+                "state": if restored && equal {"paired"} else {"feedback_mismatch"}});
+        }
         let n = FEEDBACK_BYTES as usize;
         if view.len() != 3 * n {
             return fail("length_failed");

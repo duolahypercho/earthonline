@@ -84,6 +84,9 @@ fn mapped_model_street_routing_preserves_extension_records() {
     assert!(!street_uses_gltf(&[object(ObjectKind::Street)], &[m]));
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Variant { Original, NoWrite, Feedback }
+
 impl CityRecipe {
     /// The glass's pipelines, (`--glass-rt`) the traced one first over `rt` (its layout, and
     /// whether the park's bindings are stripped from its source), then the plain blend.
@@ -107,6 +110,10 @@ impl CityRecipe {
 
     /// One city pipeline (the start-up build's `make_with_layout`).
     pub fn pipeline(&self, d: &wgpu::Device, layout: &PipelineLayout, module: &ShaderModule, label: &str, blend: bool, rt: bool) -> RenderPipeline {
+        self.pipeline_for(d, layout, module, label, blend, rt, false)
+    }
+
+    fn pipeline_for(&self, d: &wgpu::Device, layout: &PipelineLayout, module: &ShaderModule, label: &str, blend: bool, rt: bool, feedback: bool) -> RenderPipeline {
         let color = wgpu::ColorTargetState {
             format: look::HDR_FORMAT, // the city renders HDR; post writes the output format
             blend: blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
@@ -119,9 +126,13 @@ impl CityRecipe {
         };
         let targets_ids = [Some(color.clone()), Some(ids)];
         // the traced passes' G-buffer beside the colour (rt_composite.rs `use_wgsl`).
-        let targets_rt: Vec<_> = std::iter::once(Some(color.clone()))
+        let mut targets_rt: Vec<_> = std::iter::once(Some(color.clone()))
             .chain(self.rt_targets.iter().map(|&format| Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })))
             .collect();
+        if feedback {
+            assert!(rt && !blend && self.sample_count == 1 && !self.debug_ids);
+            for t in targets_rt.iter_mut().flatten() { t.write_mask = wgpu::ColorWrites::empty(); }
+        }
         let targets = [Some(color)];
         d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
@@ -145,7 +156,7 @@ impl CityRecipe {
             },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: crate::DEPTH_FORMAT,
-                depth_write_enabled: Some(!blend),
+                depth_write_enabled: Some(!blend && !feedback),
                 depth_compare: Some(if blend { wgpu::CompareFunction::GreaterEqual } else { wgpu::CompareFunction::Greater }),
                 stencil: Default::default(),
                 bias: Default::default(),
@@ -163,7 +174,9 @@ impl CityRecipe {
     }
 
     /// One class and (with the traced passes) its G-buffer twin.
-    fn class(&self, d: &wgpu::Device, materials: &[crate::GpuMaterial], class: u32, label: &str, rt_label: &str, free: bool, probe: bool) -> (RenderPipeline, Option<RenderPipeline>) {
+    fn class(&self, d: &wgpu::Device, materials: &[crate::GpuMaterial], class: u32, label: &str, rt_label: &str, free: bool, variant: Variant) -> (RenderPipeline, Option<RenderPipeline>) {
+        let probe = variant != Variant::Original;
+        let feedback = variant == Variant::Feedback;
         let ct0 = std::time::Instant::now();
         let mut class_features = self.features;
         // Do not inline a whole unrelated map and extension evaluator
@@ -191,7 +204,11 @@ impl CityRecipe {
         let csrc = if visibility.is_some() {
             crate::cluster_draw::raster::ownership::source(csrc)
         } else { csrc };
-        let csrc = if probe { crate::city_probe::variant::no_feedback(csrc) } else { csrc };
+        let csrc = match variant {
+            Variant::Original => csrc,
+            Variant::NoWrite => crate::city_probe::variant::no_feedback(csrc),
+            Variant::Feedback => crate::city_probe::variant::feedback_only(csrc),
+        };
         // Only the G-buffer pipeline is used by the extra diagnostic pass.
         let module = (!probe).then(|| crate::pipeline_threads::module(d, Some(label), &csrc));
         let pipe = module.as_ref().map(|m| self.pipeline(d, layout, m, label, false, false));
@@ -212,15 +229,15 @@ impl CityRecipe {
                 if class != look::CITY_GENERAL {
                     rt_csrc = rt_csrc.replacen("const LK_FRAG_SSR_ANY: bool = true;", "const LK_FRAG_SSR_ANY: bool = false;", 1);
                 }
-                crate::city_probe::variant::check_control(&rt_csrc, probe);
+                crate::city_probe::variant::check_control(&rt_csrc, probe, feedback);
                 let rt_mod = crate::pipeline_threads::module(&d, Some(rt_label), &rt_csrc);
-                let p = self.pipeline(d, layout, &rt_mod, rt_label, false, true);
+                let p = self.pipeline_for(d, layout, &rt_mod, rt_label, false, true, feedback);
                 perf_log::log_shader(rt_label, &rt_csrc, rt0.elapsed().as_secs_f64() * 1e3);
                 p
             } else {
-                crate::city_probe::variant::check_control(&csrc, probe);
+                crate::city_probe::variant::check_control(&csrc, probe, feedback);
                 let module = module.unwrap_or_else(|| crate::pipeline_threads::module(d, Some(rt_label), &csrc));
-                let p = self.pipeline(d, layout, &module, rt_label, false, true);
+                let p = self.pipeline_for(d, layout, &module, rt_label, false, true, feedback);
                 perf_log::log_shader(rt_label, &csrc, rt0.elapsed().as_secs_f64() * 1e3);
                 p
             }
@@ -232,21 +249,27 @@ impl CityRecipe {
     /// The city's class pipelines, ordered longest-compile-first
     /// (landmark -> special -> glass -> general -> street), and their traced twins.
     pub fn classes(&self, d: &wgpu::Device, materials: &[crate::GpuMaterial]) -> (ClassPipelines, Option<ClassPipelines>) {
-        self.build_classes(d, materials, false)
+        self.build_classes(d, materials, Variant::Original)
     }
 
-    pub(crate) fn vt_control(&self, d: &wgpu::Device, materials: &[crate::GpuMaterial]) -> Option<ClassPipelines> {
-        self.rt_live.then(|| self.build_classes(d, materials, true).1).flatten()
+    pub(crate) fn vt_control(&self, d: &wgpu::Device, materials: &[crate::GpuMaterial]) -> Option<crate::city_probe::split::Control> {
+        if !self.rt_live { return None; }
+        let read = self.build_classes(d, materials, Variant::NoWrite).1?;
+        let feedback = if crate::city_probe::vt_split() {
+            Some(self.build_classes(d, materials, Variant::Feedback).1?)
+        } else { None };
+        Some(crate::city_probe::split::Control { read, feedback })
     }
 
-    fn build_classes(&self, d: &wgpu::Device, materials: &[crate::GpuMaterial], probe: bool) -> (ClassPipelines, Option<ClassPipelines>) {
+    fn build_classes(&self, d: &wgpu::Device, materials: &[crate::GpuMaterial], variant: Variant) -> (ClassPipelines, Option<ClassPipelines>) {
         let build = |class, label, rt_label: &str, free| {
             let control_label;
-            let rt_label = if probe {
-                control_label = format!("vt-control-{rt_label}");
+            let rt_label = if variant != Variant::Original {
+                let purpose = if variant == Variant::Feedback { "feedback" } else { "control" };
+                control_label = format!("vt-{purpose}-{rt_label}");
                 &control_label
             } else { rt_label };
-            self.class(d, materials, class, label, rt_label, free, probe)
+            self.class(d, materials, class, label, rt_label, free, variant)
         };
         let (landmark, rt_landmark) = build(look::CITY_LANDMARK, "draw-opaque-landmark", "draw-opaque-rt-landmark", false);
         let (special, rt_special) = if self.special_active {
