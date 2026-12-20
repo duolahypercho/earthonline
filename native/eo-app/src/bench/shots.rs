@@ -113,6 +113,39 @@ const TAA_MAX_FRAMES: usize = 320;
 const ONE_CAMERA_MAX_FRAMES: usize = 600;
 const TAA_RMS: f64 = 0.5;
 const TAA_STATIONARY: f64 = 0.1;
+
+/// Still frames can be submitted much faster than play. Retire a full ring
+/// before the next draw consumes feedback, independent of the jitter cycle.
+struct ShotFeedback {
+    limit: usize,
+    pending: usize,
+    waits: usize,
+}
+
+impl ShotFeedback {
+    fn new(pages: bool, clusters: bool) -> Self {
+        let mut limit = usize::MAX;
+        if pages {
+            limit = eo_render::bounds::FEEDBACK_SLOTS;
+        }
+        if clusters {
+            limit = limit.min(eo_render::cluster_draw::FEEDBACK_SLOTS);
+        }
+        // Settle may have left copies outstanding in either ring.
+        Self { limit, pending: if pages || clusters { limit } else { 0 }, waits: 0 }
+    }
+
+    fn before_draw(&mut self) -> bool {
+        let wait = self.pending == self.limit;
+        if wait {
+            self.pending = 0;
+            self.waits += 1;
+        }
+        self.pending += 1;
+        wait
+    }
+}
+
 /// A geodetic shot's far plane when neither the shot nor `--far` gives one:
 /// the whole city and the bay (the game camera's 4200 m would cut a view
 /// across the city short).
@@ -1234,6 +1267,10 @@ impl Io<'_> {
         // Shared GPU lease only around the shot's GPU render/convergence frames (zero lock
         // during CPU world load and streaming settle; multiple captures still run in parallel).
         eo_render::gpu_turn::take_shared()?;
+        let pages = self.renderer.look.options.virtual_shadow_maps;
+        let clusters = self.renderer.cluster_draw.as_ref();
+        let missed = clusters.map(|c| c.stats().missed_copies);
+        let mut feedback = ShotFeedback::new(pages, clusters.is_some());
         let res = (|| -> Result<(crate::display::Frame, usize, Option<&'static str>, (f64, f64), Vec<(usize, f64, f64)>, Option<f64>, Value)> {
             let mut frames = 0;
             let mut prev: Option<Vec<u8>> = None;
@@ -1245,6 +1282,10 @@ impl Io<'_> {
                 eo_render::lab_smoke::Smoke::new(&self.ctx.device, self.color.format(), &self.targets.depth, self.args.msaa));
             let img = loop {
                 for _ in 0..TAA_STEP {
+                    if feedback.before_draw() {
+                        self.ctx.device.poll(wgpu::PollType::wait_indefinitely())
+                            .map_err(|e| anyhow!("retire shot feedback before frame {}: {e}", frames + 1))?;
+                    }
                     self.renderer.cc0.pump_virtual(&self.ctx.queue, self.args.upload_budget);
                     draw(self.ctx, self.renderer, self.attach, self.resolve, &self.targets.depth, cam);
                     frames += 1;
@@ -1259,6 +1300,7 @@ impl Io<'_> {
                     self.ctx.queue.submit([enc.finish()]);
                 }
                 let img = crate::display::Frame::read(self.ctx, self.color)?;
+                feedback.pending = 0; // The image read also completed all queued copies.
                 if let Some(p) = &prev {
                     last = difference(p, &img.rgba);
                     trace.push((frames, last.0, last.1));
@@ -1300,14 +1342,22 @@ impl Io<'_> {
         let (img, frames, converged, last, trace, meter_gap, scene_light) = res?;
         rel?;
         img.write(png)?;
-        Ok((json!({
+        let mut receipt = json!({
             "scene_light": scene_light,
             "virtual_texturing": self.renderer.cc0.virtual_report(),
             "meter_gap_ev": meter_gap,
             "frames": frames, "fixed_frames": fixed, "converged": converged.is_some(), "by": converged, "rms_8bit": last.0, "share_over_8_levels": last.1,
             "trace_frame_rms_share": trace.iter().map(|t| json!([t.0, (t.1 * 1e3).round() / 1e3, (t.2 * 1e6).round() / 1e6])).collect::<Vec<_>>(),
             "rule": format!("two frames {TAA_STEP} apart (one jitter cycle) under {TAA_RMS} RMS (8-bit), or the last three such differences within {} % of their mean RMS and half of their mean share of channels more than 8 levels apart; at least {TAA_MIN_FRAMES} and at most {TAA_MAX_FRAMES} frames, the camera still", TAA_STATIONARY * 100.0),
-        }), fig))
+        });
+        if pages || clusters.is_some() {
+            receipt["feedback"] = json!({
+                "batch_limit": feedback.limit, "waits_before_draw": feedback.waits,
+                "cluster_missed_copies": clusters.zip(missed).map(|(c, start)| c.stats().missed_copies - start),
+                "virtual_shadow_maps": self.renderer.virtual_shadow_stats(),
+            });
+        }
+        Ok((receipt, fig))
     }
 }
 
@@ -2326,6 +2376,33 @@ mod tests {
     use eo_data::groundscale;
     use eo_data::roof_colours::PlanFrame;
     use eo_landmarks::data::LandmarksJs;
+
+    #[test]
+    fn shot_feedback_reaches_each_image_before_tickets_expire() {
+        // Worst case: a callback only runs at an explicit wait or an image read.
+        for (pages, clusters) in [(true, true), (true, false), (false, true), (false, false)] {
+            let mut feedback = ShotFeedback::new(pages, clusters);
+            let mut complete = 0;
+            for frame in 1..=ONE_CAMERA_MAX_FRAMES {
+                if feedback.before_draw() {
+                    complete = frame - 1;
+                }
+                if clusters {
+                    assert!(frame - complete <= eo_render::cluster_draw::FEEDBACK_SLOTS);
+                }
+                if frame >= TAA_MIN_FRAMES && frame % TAA_STEP == 0 {
+                    if pages {
+                        assert!(complete > 0 && frame - complete <= eo_render::bounds::FEEDBACK_SLOTS);
+                    }
+                    complete = frame;
+                    feedback.pending = 0;
+                }
+            }
+            if !pages && !clusters {
+                assert_eq!(feedback.waits, 0);
+            }
+        }
+    }
 
     #[test]
     fn fig_receipt_requires_live_owner_pose_and_materials() {

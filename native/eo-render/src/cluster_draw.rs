@@ -265,6 +265,9 @@ struct Projection {
 const FREE: u8 = 0;
 const PENDING: u8 = 1;
 const READY: u8 = 2;
+/// Number of outstanding cluster feedback copies the renderer can retain.
+pub const FEEDBACK_SLOTS: usize = 3;
+
 struct Readback {
     buf: Buffer,
     state: Arc<AtomicU8>,
@@ -274,7 +277,7 @@ struct Readback {
 struct Stream {
     residency: Residency,
     stats: ClusterStats,
-    reads: [Readback; 3],
+    reads: [Readback; FEEDBACK_SLOTS],
     snapshot: Vec<ClusterSample>,
     samples: Vec<ClusterSample>,
     pages: Vec<Vec<u32>>,
