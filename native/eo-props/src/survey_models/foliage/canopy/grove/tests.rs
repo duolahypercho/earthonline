@@ -86,6 +86,12 @@ fn sites() -> Result<Vec<(&'static str, Vec<(usize, Tree)>)>> {
             expected
         );
         let landmark = grove::landmark4_with(site, c, &original, &trees, &height_at).unwrap();
+        let spans = grove::low_sources(site, &trees, &landmark).expect("unaltered landmark split");
+        assert_eq!(spans.len(), original.len());
+        for src in &spans {
+            assert_eq!(trees[src.ordinal].at, src.tree.at);
+            assert_eq!(trees[src.ordinal].seed, src.tree.seed);
+        }
         checks::legacy(
             &landmark,
             &original,
@@ -179,5 +185,94 @@ fn census() -> Result<()> {
         "max inward gap={worst:.4} CPU raw mesh bytes={bytes} projected leaf coverage min/median/max={:.4}/{:.4}/{:.4}",
         coverage[0], coverage[106], coverage[212]
     );
+    Ok(())
+}
+
+#[test]
+fn attached_sources() -> Result<()> {
+    let mut cook = GroveCook::default();
+    let mut tally = [[0usize; 5]; 2];
+    let mut projected = [vec![], vec![]];
+    for (_, trees) in sites()? {
+        for (ordinal, t) in trees {
+            let fit = cook
+                .cook(&t)
+                .map_err(|e| anyhow::anyhow!("{ordinal} {}: {e}", t.species.name))?;
+            let mesh = &fit.mesh;
+            let wood = mesh.user.wood_vertex_count as usize;
+            let (n, verts) = match fit.kind {
+                GroveKind::Tea => (0, 7),
+                GroveKind::Understory => (1, 4),
+            };
+            let x = &mut tally[n];
+            x[0] += 1;
+            x[1] += fit.joints.len();
+            x[2] = x[2].max(mesh.positions.len());
+            x[3] = x[3].max(mesh.indices.len());
+            x[4] += mesh.positions.len() * 32 + mesh.indices.len() * 4;
+            assert_eq!(wood + verts * fit.joints.len(), mesh.positions.len());
+            let mut used = vec![false; wood];
+            for tri in mesh.indices[..3 * mesh.user.wood_triangles as usize].chunks_exact(3) {
+                for &v in tri {
+                    used[v as usize] = true;
+                }
+            }
+            for (j, a) in fit.joints.iter().enumerate() {
+                assert!(used[a.support as usize]);
+                assert_eq!(a.root as usize, wood + j * verts);
+                assert_eq!(
+                    mesh.positions[a.root as usize].map(f32::to_bits),
+                    mesh.positions[a.support as usize].map(f32::to_bits)
+                );
+            }
+            for tri in mesh.indices.chunks_exact(3) {
+                let p = |k: usize| mesh.positions[tri[k] as usize];
+                let v = cross(sub(p(1), p(0)), sub(p(2), p(0)));
+                assert!(dot(v, v) > 1e-16, "degenerate {ordinal}");
+            }
+            let mut crown = MeshArrays::new("crown");
+            grove::crown4(&mut crown, &t, &grove::icosphere(1), 3);
+            let mut cursor = 0;
+            for (l, lobe) in crown.positions.chunks_exact(3 * 42).enumerate() {
+                let b = Bounds::from(
+                    &lobe
+                        .chunks_exact(3)
+                        .map(|p| local(&t, p))
+                        .collect::<Vec<_>>(),
+                );
+                let start = cursor;
+                for j in 0..122 {
+                    cursor += if n == 1 {
+                        12
+                    } else {
+                        7 + (variation((u64::from(t.seed) << 32) | ((122 * l + j) as u64), 0)[3]
+                            * 2.98) as usize
+                    };
+                }
+                let blades = &mesh.positions[wood + start * verts..wood + cursor * verts];
+                assert!(blades.iter().all(|&p| b.contains(p)));
+                let fit_b = Bounds::from(blades);
+                for k in 0..3 {
+                    let gap =
+                        (fit_b.lo[k] - b.lo[k]).max(b.hi[k] - fit_b.hi[k]) / (b.hi[k] - b.lo[k]);
+                    assert!(gap < 0.025, "{ordinal} {gap}");
+                }
+            }
+            for (coverage, spill) in checks::coverage(&t, mesh) {
+                projected[n].push(coverage);
+                assert!(
+                    coverage > 0.45 && spill < 0.08,
+                    "{ordinal} {coverage} {spill}"
+                );
+            }
+        }
+    }
+    for c in &mut projected {
+        c.sort_by(f32::total_cmp);
+        eprintln!("attached coverage min={} median={}", c[0], c[c.len() / 2]);
+        assert!(c[c.len() / 2] > 0.70);
+    }
+    eprintln!("grove totals {tally:?}");
+    assert_eq!([tally[0][0], tally[1][0]], [71, 234]);
     Ok(())
 }

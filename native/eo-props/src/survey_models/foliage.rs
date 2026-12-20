@@ -6,7 +6,7 @@
 use super::*;
 
 mod box_lods;
-mod canopy;
+pub(super) mod canopy;
 
 const DATA: &[u8] = include_bytes!("../../data/survey-foliage-v1.json.gz");
 pub(super) const NOTICE: &str = include_str!("../../data/survey-foliage-v1.json.NOTICE.txt");

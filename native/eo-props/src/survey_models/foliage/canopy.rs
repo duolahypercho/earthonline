@@ -4,11 +4,9 @@
 use super::*;
 
 pub(super) mod box_tree;
-#[cfg(test)]
-mod grove;
+pub(in crate::survey_models) mod grove;
 
 const SHOOTS: usize = 540;
-#[cfg(test)]
 const BLADE_VERTS: usize = 7;
 
 #[derive(Clone, Copy)]

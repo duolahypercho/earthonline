@@ -15,6 +15,7 @@ use std::sync::{
 mod box_wood;
 pub mod collection;
 mod foliage;
+pub use foliage::canopy::grove::{Attachment, GroveCook, GroveFit, GroveKind};
 pub mod leaf_shapes; // (`--leaf-shapes`) what a close blade polygon draws
 
 pub const WIDTH: f32 = 6.;

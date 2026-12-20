@@ -1,4 +1,4 @@
-//! CPU experiment only. A grove supplies the trunk, extent, tint and seed.
+//! Optional low forms. A grove supplies the trunk, extent, tint and seed.
 //! The species catalogue supplies local sprigs, never street-space anchors.
 use super::*;
 use eo_landmarks::{
@@ -6,8 +6,13 @@ use eo_landmarks::{
     grove::{self, Tree},
 };
 
+mod fit;
+#[cfg(test)]
 mod handoff;
+#[cfg(test)]
 mod tests;
+mod understory;
+pub use fit::{Attachment, GroveCook, GroveFit, GroveKind};
 
 const KEY: &str = "Leptospermum laevigatum";
 
@@ -25,7 +30,9 @@ fn tea_sprigs() -> Result<TeaSprigs> {
         .rows
         .binary_search(&row)
         .map_err(|_| anyhow::anyhow!("missing tea growth"))?;
-    let crown = super::super::load(meta)?.swap_remove(slot);
+    let mut crowns = super::super::load(meta)?;
+    ensure!(slot < crowns.len(), "missing tea sprig slot");
+    let crown = crowns.swap_remove(slot);
     ensure!(
         crown.row == row
             && !crown.sprigs.is_empty()
@@ -74,6 +81,8 @@ impl Bounds {
 
 struct Shoot {
     stem: Twig,
+    anchor: usize,
+    terminal: usize,
     tint: V,
     lobe: Bounds,
 }
@@ -140,12 +149,26 @@ fn limb(mesh: &mut EzMesh, bark: AtlasRect, from: V, to: V, radii: V) -> V {
     mix(joint, to, 0.8)
 }
 
-fn low_tea(t: &Tree, TeaSprigs(crown): &TeaSprigs) -> Result<EzMesh> {
-    let tea = grove::TEA_TREE;
+#[cfg(test)]
+fn low_tea(t: &Tree, tea: &TeaSprigs) -> Result<EzMesh> {
+    let (mut mesh, shoots) = scaffold(t, Some(tea))?;
+    for shoot in &shoots {
+        shoot.leaves(&mut mesh, &tea.0)?;
+    }
+    mesh.user.leaf_triangles = mesh.triangles() as u32 - mesh.user.wood_triangles;
+    Ok(mesh)
+}
+
+fn scaffold(t: &Tree, recipe: Option<&TeaSprigs>) -> Result<(EzMesh, Vec<Shoot>)> {
+    let tea = if recipe.is_some() {
+        grove::TEA_TREE
+    } else {
+        grove::UNDERSTORY
+    };
     let s = t.species;
     ensure!(
         s.name == tea.name
-            && s.form == tea.form
+            && s.form == tea.form && s.crown_foot==tea.crown_foot && s.flat==tea.flat
             && s.lumps == tea.lumps
             && s.crown_foot4 == tea.crown_foot4
             && s.foliage == tea.foliage
@@ -155,8 +178,9 @@ fn low_tea(t: &Tree, TeaSprigs(crown): &TeaSprigs) -> Result<EzMesh> {
             && t.at.iter().all(|v| (*v as f32).is_finite())
             // plant4 can shorten a tea tree to the summit limit before
             // substituting understory. Width still uses its original share.
-            && (s.height_m[0]*0.6..=s.height_m[1]*1.15).contains(&t.height)
-            && (s.width_share[0]*0.85..=s.width_share[1]*1.15).contains(&(2.*t.radius/t.height)),
+            && t.height.is_finite() && t.radius.is_finite() && t.height>0. && t.radius>0.
+            && (recipe.is_none() || ((s.height_m[0]*0.6..=s.height_m[1]*1.15).contains(&t.height)
+            && (s.width_share[0]*0.85..=s.width_share[1]*1.15).contains(&(2.*t.radius/t.height)))),
         "unsupported grove source"
     );
     let mut trunk = MeshArrays::new("trunk");
@@ -164,7 +188,11 @@ fn low_tea(t: &Tree, TeaSprigs(crown): &TeaSprigs) -> Result<EzMesh> {
     let sphere = grove::icosphere(1);
     let mut near = MeshArrays::new("crown");
     grove::crown4(&mut near, t, &sphere, s.lumps);
-    let bark = EzData::get()?.bark;
+    let bark = if recipe.is_some() {
+        EzData::get()?.bark
+    } else {
+        understory::plain()
+    };
     let mut mesh = EzMesh::default();
     mesh.user.seed = t.seed;
     mesh.user.height_m = t.height;
@@ -233,8 +261,13 @@ fn low_tea(t: &Tree, TeaSprigs(crown): &TeaSprigs) -> Result<EzMesh> {
         for (p, i) in samples {
             let seed = (u64::from(t.seed) << 32) | shoots.len() as u64;
             let roll = variation(seed, 0);
-            let sprig =
-                &crown.sprigs[(roll[0] * crown.sprigs.len() as f32) as usize % crown.sprigs.len()];
+            let (normal, variant) = if let Some(TeaSprigs(crown)) = recipe {
+                let sprig = &crown.sprigs
+                    [(roll[0] * crown.sprigs.len() as f32) as usize % crown.sprigs.len()];
+                (unit(read(&sprig[6..])), sprig[9] as usize)
+            } else {
+                (unit([roll[0] - 0.5, roll[2] - 0.5, roll[3] - 0.5]), 0)
+            };
             let tip = mix(centre, p, 0.96);
             let alignment = |(dir, _): &(V, V)| dot(*dir, sub(tip, centre));
             let support = branches
@@ -247,22 +280,30 @@ fn low_tea(t: &Tree, TeaSprigs(crown): &TeaSprigs) -> Result<EzMesh> {
                 joint: mix(centre, tip, 0.45 + 0.16 * roll[1]),
                 tip,
                 outward: unit(sub(tip, centre)),
-                normal: unit(read(&sprig[6..])),
-                variant: sprig[9] as usize,
+                normal,
+                variant,
                 seed,
             };
-            stem.stem(&mut mesh, bark);
+            let anchor = if recipe.is_some() {
+                let anchor = mesh.positions.len() + 3;
+                stem.stem(&mut mesh, bark);
+                anchor
+            } else {
+                understory::stem_rings(&mut mesh, stem, bark)
+            };
             let tint = rgb(&near.colors[3 * (k * vertices.len() + i)..]);
-            shoots.push(Shoot { stem, tint, lobe });
+            shoots.push(Shoot {
+                stem,
+                tint,
+                lobe,
+                anchor,
+                terminal: mesh.indices.len() - 18,
+            });
         }
     }
     let bark_tint = mesh.colors[0];
     mesh.colors[trunk_end..].fill(bark_tint);
     mesh.user.wood_vertex_count = mesh.positions.len() as u32;
     mesh.user.wood_triangles = mesh.triangles() as u32;
-    for shoot in &shoots {
-        shoot.leaves(&mut mesh, crown)?;
-    }
-    mesh.user.leaf_triangles = mesh.triangles() as u32 - mesh.user.wood_triangles;
-    Ok(mesh)
+    Ok((mesh, shoots))
 }

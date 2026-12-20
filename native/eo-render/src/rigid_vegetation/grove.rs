@@ -1,0 +1,403 @@
+//! CPU side of the optional grove handoff. The owning scene supplies the
+//! current near-group decision and the union of camera and C0 requests.
+//! There is no geometry store here. Each physical slot addresses two
+//! reserved tails in the existing prop buffers. Only one cook can be pending.
+//! An empty result always leaves the complete landmark batch in charge.
+use crate::cluster_geometry::{MISSING, Residency, nanite_pages::streaming::Streaming};
+use eo_landmarks::grove::LowSource;
+use eo_props::survey_models::GroveCook;
+pub use pack::Materials;
+use pack::Packed;
+mod pack;
+#[cfg(test)]
+mod tests;
+
+const UNIT: usize = 16384;
+// The largest measured attached tea fit is 27,325 vertices and 85,584 indices.
+const VERTICES: usize = 54 * UNIT / 32;
+const INDICES: usize = 21 * UNIT / 4;
+const MAX_COPY: usize = 24 * UNIT;
+pub const SLOT_BYTES: usize = VERTICES * 32 + INDICES * 4;
+pub const VERTEX_BYTES: usize = VERTICES * 32;
+
+#[derive(Clone, Copy, Default)]
+pub struct Demand {
+    /// Zero for far, rollback or failed view/material/pose admission.
+    /// Nonzero priorities are for the same source in the same frame.
+    pub camera: u16,
+    pub c0: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pair {
+    pub slot: usize,
+    pub generation: u64,
+    pub indices: u32,
+}
+
+#[derive(Default)]
+struct Slot {
+    /// Last submission reading or writing this slot, including partial writes.
+    last: u64,
+    ready: Option<Pair>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Ticket {
+    source: usize,
+    slot: usize,
+    generation: u64,
+    epoch: u64,
+}
+
+/// Submit every issued job exactly once, even if the source leaves the view.
+#[must_use]
+pub struct Job {
+    ticket: Ticket,
+    source: LowSource,
+    materials: Materials,
+}
+pub struct Completion {
+    ticket: Ticket,
+    source: LowSource,
+    mesh: Option<Packed>,
+    retry: bool,
+}
+
+impl Job {
+    /// Release a worker reservation if the queue cannot accept it.
+    pub fn decline(self) -> Completion {
+        Completion {
+            ticket: self.ticket,
+            source: self.source,
+            mesh: None,
+            retry: true,
+        }
+    }
+
+    /// Run on the existing cook worker. The render thread never loads assets.
+    pub fn cook(self, worker: &mut GroveCook) -> Completion {
+        let mesh = worker
+            .cook(&self.source.tree)
+            .ok()
+            .and_then(|fit| Packed::new(fit, self.materials));
+        Completion {
+            ticket: self.ticket,
+            source: self.source,
+            mesh,
+            retry: false,
+        }
+    }
+}
+
+struct Pending {
+    ticket: Ticket,
+    mesh: Option<Packed>,
+    written: usize,
+}
+
+/// One queue-ordered copy, in bytes relative to the matching reserved tail.
+pub enum CopySpan<'a> {
+    Vertices { offset: usize, bytes: &'a [u8] },
+    Indices { offset: usize, bytes: &'a [u8] },
+}
+
+pub struct Frame {
+    /// Apply each Some as a single edit to both original spans and both
+    /// consumers. None retains the original trunk, crown, and their caster.
+    /// No previous frame's selection may be reused.
+    pairs: Vec<Option<Pair>>,
+    serial: u64,
+    epoch: u64,
+    pub job: Option<Job>,
+}
+
+pub struct Stream {
+    sources: Vec<LowSource>,
+    materials: Materials,
+    table: Residency,
+    plan: Streaming,
+    slots: Vec<Slot>,
+    failed: Vec<bool>,
+    pending: Option<Pending>,
+    worker: Option<Ticket>,
+    serial: u64,
+    epoch: u64,
+}
+
+impl Stream {
+    /// A new scene or material table must use a fresh epoch. The previous
+    /// tails must have retired before reuse. Charge one fill and one retirement
+    /// against the physical slot count. The caller checks both binding limits.
+    pub fn new(
+        sources: Vec<LowSource>,
+        materials: Materials,
+        slots: usize,
+        epoch: u64,
+    ) -> Option<Self> {
+        let n = sources.len();
+        if n == 0 || slots < 3 || slots.checked_mul(SLOT_BYTES)? > isize::MAX as usize {
+            return None;
+        }
+        let mut keys = std::collections::HashSet::new();
+        if !sources.iter().all(|s| keys.insert((s.site, s.ordinal))) {
+            return None;
+        }
+        let plan = Streaming::new(n, [])?;
+        Some(Self {
+            sources,
+            materials,
+            table: Residency::new(n, slots),
+            plan,
+            slots: (0..slots.min(n + 2)).map(|_| Slot::default()).collect(),
+            failed: vec![false; n],
+            worker: None,
+            pending: None,
+            serial: 0,
+            epoch,
+        })
+    }
+
+    /// Resolve both near index spans together, immediately before submission.
+    /// The consumer supplies independent current camera and sun acceptance
+    /// (including a valid physical cull), after pose and page validation.
+    /// On None the unchanged original ranges remain authoritative.
+    pub fn replacement(
+        &self,
+        frame: &Frame,
+        index: usize,
+        camera_ready: bool,
+        c0_ready: bool,
+    ) -> Option<(&LowSource, Pair)> {
+        if !camera_ready || !c0_ready || frame.epoch != self.epoch || frame.serial != self.serial {
+            return None;
+        }
+        let pair = (*frame.pairs.get(index)?)?;
+        if self.table.slots()[index] as usize != pair.slot
+            || self.slots[pair.slot].ready != Some(pair)
+        {
+            return None;
+        }
+        Some((&self.sources[index], pair))
+    }
+
+    pub fn sources(&self) -> &[LowSource] {
+        &self.sources
+    }
+
+    /// Ignore a cancelled worker result, including a completion from a
+    /// prior scene with matching ordinals. Failed cooks stay on the parent.
+    pub fn accept(&mut self, result: Completion) -> bool {
+        if self.worker != Some(result.ticket) {
+            return false;
+        }
+        self.worker = None;
+        let Some(p) = self.pending.as_mut() else {
+            return false;
+        };
+        if result.ticket != p.ticket || p.mesh.is_some() {
+            return false;
+        }
+        let i = p.ticket.source;
+        let s = &self.sources[i];
+        let r = result.source;
+        if (
+            s.site,
+            s.ordinal,
+            s.tree.seed,
+            s.tree.at,
+            s.tree.height,
+            s.tree.radius,
+            s.tree.species.name,
+        ) != (
+            r.site,
+            r.ordinal,
+            r.tree.seed,
+            r.tree.at,
+            r.tree.height,
+            r.tree.radius,
+            r.tree.species.name,
+        ) {
+            self.cancel();
+            return false;
+        }
+        if result.mesh.is_none() {
+            self.failed[i] = !result.retry;
+            self.cancel();
+        } else {
+            p.mesh = result.mesh;
+        }
+        true
+    }
+
+    fn cancel(&mut self) {
+        if let Some(p) = self.pending.take() {
+            let i = p.ticket.source;
+            self.table.invalidate(i..i + 1);
+        }
+    }
+
+    /// Residual bytes and writes come from the population upload budget
+    /// after descriptor reservations. A true callback means ordered on the
+    /// same queue before this serial's consumers. Return false to roll back.
+    pub fn advance(
+        &mut self,
+        serial: u64,
+        completed: u64,
+        demand: &[Demand],
+        bytes: &mut usize,
+        writes: &mut usize,
+        mut copy: impl FnMut(CopySpan<'_>) -> bool,
+    ) -> Frame {
+        let n = self.sources.len();
+        let mut frame = Frame {
+            pairs: vec![None; n],
+            serial,
+            epoch: self.epoch,
+            job: None,
+        };
+        if serial <= self.serial || completed >= serial || demand.len() != n {
+            return frame;
+        }
+        self.serial = serial;
+        let mut priority: Vec<_> = demand
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                if self.failed[i] {
+                    0
+                } else {
+                    u32::from(d.camera.max(d.c0))
+                }
+            })
+            .collect();
+        let mut selected: Vec<_> = (0..n).filter(|&i| priority[i] > 0).collect();
+        selected.sort_unstable_by_key(|&i| {
+            (
+                std::cmp::Reverse(priority[i]),
+                self.table.slots()[i] == MISSING,
+                i,
+            )
+        });
+        selected.truncate(self.slots.len() - 2);
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| !selected.contains(&p.ticket.source))
+        {
+            self.cancel();
+        }
+        let mut requests: Vec<u32> = selected.iter().map(|&i| i as u32).collect();
+        // In-flight sources must stay pinned even after leaving both views.
+        for (i, &slot) in self.table.slots().iter().enumerate() {
+            if slot != MISSING && self.slots[slot as usize].last > completed {
+                priority[i] = priority[i].max(1);
+                requests.push(i as u32);
+            }
+        }
+        // A cancelled partial upload is no longer in the table. Do not
+        // schedule another fill until that unowned range has retired.
+        let waiting = self
+            .slots
+            .iter()
+            .any(|s| s.ready.is_none() && s.last > completed);
+        let budget = usize::from(
+            !waiting
+                && self.pending.is_none()
+                && self.worker.is_none()
+                && *writes > 0
+                && *bytes >= 4,
+        );
+        for upload in self
+            .plan
+            .update(&mut self.table, &requests, &priority, budget)
+        {
+            let source = upload.page as usize;
+            let slot = upload.slot as usize;
+            let ticket = Ticket {
+                source,
+                slot,
+                generation: serial,
+                epoch: self.epoch,
+            };
+            self.slots[slot].ready = None;
+            self.pending = Some(Pending {
+                ticket,
+                mesh: None,
+                written: 0,
+            });
+            self.worker = Some(ticket);
+            frame.job = Some(Job {
+                ticket,
+                source: self.sources[source].clone(),
+                materials: self.materials,
+            });
+        }
+        self.transfer(serial, bytes, writes, &mut copy);
+        for i in selected {
+            let slot = self.table.slots()[i];
+            if slot == MISSING {
+                continue;
+            }
+            let physical = &mut self.slots[slot as usize];
+            if let Some(pair) = physical.ready {
+                physical.last = serial;
+                frame.pairs[i] = Some(pair);
+            }
+        }
+        frame
+    }
+    fn transfer(
+        &mut self,
+        serial: u64,
+        bytes: &mut usize,
+        writes: &mut usize,
+        copy: &mut impl FnMut(CopySpan<'_>) -> bool,
+    ) {
+        if let Some(p) = self.pending.as_mut()
+            && let Some(m) = &p.mesh
+        {
+            let slot = p.ticket.slot;
+            let v = bytemuck::cast_slice::<_, u8>(&m.vertices);
+            let ix = bytemuck::cast_slice::<_, u8>(&m.indices);
+            let mut left = MAX_COPY.min(*bytes) / 4 * 4;
+            while p.written < v.len() + ix.len() && left > 0 && *writes > 0 {
+                let (buf, at, is_v) = if p.written < v.len() {
+                    (v, p.written, true)
+                } else {
+                    (ix, p.written - v.len(), false)
+                };
+                let len = left.min(buf.len() - at);
+                let data = &buf[at..at + len];
+                let span = if is_v {
+                    CopySpan::Vertices {
+                        offset: slot * VERTEX_BYTES + at,
+                        bytes: data,
+                    }
+                } else {
+                    CopySpan::Indices {
+                        offset: slot * INDICES * 4 + at,
+                        bytes: data,
+                    }
+                };
+                if !copy(span) {
+                    self.cancel();
+                    return;
+                }
+                self.slots[slot].last = serial;
+                p.written += len;
+                left -= len;
+                *bytes -= len;
+                *writes -= 1;
+            }
+            if p.written == v.len() + ix.len() {
+                self.slots[slot].ready = Some(Pair {
+                    slot,
+                    generation: p.ticket.generation,
+                    indices: m.indices.len() as u32,
+                });
+                self.pending = None;
+            }
+        }
+    }
+}
