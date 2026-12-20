@@ -3561,6 +3561,11 @@ impl PropsGpu {
     pub fn foliage_diagnostics(&self) -> Option<serde_json::Value> {
         self.foliage.as_ref().map(|f| {
             let mut report = f.diagnostics();
+            let current = self.vel_state.lock().expect("prop velocity lock").last;
+            report["wind"] = serde_json::json!(current.map(|(eye, p)| serde_json::json!({
+                "eye": eye.to_array(), "clock_s": p.t, "active": p.wind_enabled,
+                "speed_norm": p.wind_speed_norm, "amplitude": p.wind_amp, "direction": p.wind_dir,
+            })));
             if let Some(grove) = &self.grove {
                 report["groves"] = grove.diagnostics();
             } else if grove::enabled() {
@@ -3625,6 +3630,11 @@ impl PropsGpu {
     /// the clock the wind runs on (the simulation's, seconds).
     pub fn set_time(&self, seconds: f64) {
         self.time_bits.store((seconds.rem_euclid(3600.0) as f32).to_bits(), Ordering::Relaxed);
+    }
+
+    /// Authored or simulated prop time before the weather clock fallback.
+    pub fn time_seconds(&self) -> f32 {
+        f32::from_bits(self.time_bits.load(Ordering::Relaxed))
     }
 
     /// the wire constants (`STREET_OVERHEAD`).
@@ -3823,7 +3833,7 @@ impl PropsGpu {
                 _ => feat &= !F_PLANT_CAST,
             }
         }
-        let mut t = f32::from_bits(self.time_bits.load(Ordering::Relaxed));
+        let mut t = self.time_seconds();
         let w = self.wire_look;
         // Default: a light westerly (the bay breeze), amplitude 6 cm at the crown of a 1x tree.
         // Under `--weather-fx`, wind direction, gusting sway amplitude and normalized speed follow

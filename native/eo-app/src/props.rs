@@ -2817,6 +2817,10 @@ impl PropsRuntime {
         self.clock = t;
     }
 
+    pub(crate) fn clock(&self) -> f64 {
+        self.clock
+    }
+
     pub fn parked_spec(&self, name: &str) -> Option<&eo_props::data::VehicleSpec> {
         self.world.as_ref()?.js.spec(name)
     }

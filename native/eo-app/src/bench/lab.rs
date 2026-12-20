@@ -915,8 +915,16 @@ fn serve(io: &mut Io, lab: &mut Lab, file: &Path) -> Result<bool> {
             let _ = std::fs::remove_dir_all(&out);
             std::fs::create_dir_all(&out)?;
             eo_render::lab::take_asked();
+            // The live simulation can feed a different phase from the
+            // elapsed prop clock. Keep both across clips, shots and errors.
+            let host_clock = io.props.clock();
+            let gpu_clock = io.renderer.props.get().map(|p| p.time_seconds());
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_job(io, lab, &job, &out)))
                 .unwrap_or_else(|p| Err(anyhow!("panic: {}", p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default())));
+            io.props.set_clock(host_clock);
+            if let Some(p) = io.renderer.props.get() {
+                p.set_time(gpu_clock.map(f64::from).unwrap_or(host_clock));
+            }
             // the engine's own assets, and the GPU turn back between jobs, whatever happened.
             let keep = job.keep_new.then_some(&job.new.cars).filter(|_| r.is_ok());
             let restored = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1674,6 +1682,11 @@ fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path) -> Result<Value> {
             apply_side(io, lab, side, true)?;
             let dir = out.join(format!("{kind}-{tag}"));
             let mode = if kind == "clip" { super::shots::Mode::Clip(file.clone()) } else { super::shots::Mode::File(file.clone()) };
+            // Match a fresh still on both sides. Settle pumps zero dt and
+            // weather wind follows world_time_s only at the zero epoch.
+            if kind == "shots" {
+                io.props.set_clock(0.0);
+            }
             super::shots::run(&mut shots_io(io), mode, &dir)?;
             evidence.push(json!({ "kind": kind, "side": tag, "dir": dir }));
         }
