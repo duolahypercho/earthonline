@@ -305,12 +305,26 @@ pub(super) fn compare(
     width: u32,
     height: u32,
 ) -> Result<()> {
+    let mut opts = tests::region_options(campus, false, "-35.278,149.1186,806")?;
+    opts.lumen = true;
+    opts.surface_detail = true;
+    let mut cook = Cook::new(&opts, None)?;
+    cook.palette = Some(palette.clone());
+    let cold = cook.build(opts.start.unwrap(), None)?;
+    renderer.set_planet(ctx, Some(&cold.scene), false);
+    let pair = cold.scene.direct_ground_layers().context("direct regional pair")?;
     let started = Instant::now();
     assert!(ctx.bc && renderer.attach_cc0(ctx) > 0);
     renderer.cc0.set_options(cc0::RUN_DEFAULT);
     let mut runtime =
-        crate::cc0_runtime::Cc0Runtime::start(Some(cache.to_owned()), started, vec![]);
+        crate::cc0_runtime::Cc0Runtime::start(Some(cache.to_owned()), started, vec![], Some(pair));
+    let mut completed = Vec::new();
+    let mut early = None;
     let mut uploads = UploadQueue::new(32 << 20);
+    // Calibrate a cold upload backlog with a completion fence. Wait for both
+    // priority jobs to arrive so the fence can never drain before their enqueue.
+    const CITY_FENCE: u64 = 1;
+    uploads.push(eo_render::upload::Job::new(CITY_FENCE, vec![], vec![]));
     while !runtime.settled() {
         anyhow::ensure!(
             started.elapsed() < Duration::from_secs(40),
@@ -324,8 +338,48 @@ pub(super) fn compare(
             &palette.1.materials,
             Some(means),
         );
+        if completed.is_empty() && uploads.pending() < 3 {
+            std::thread::yield_now();
+            continue;
+        }
         let (stats, done) = uploads.pump(renderer, &ctx.queue);
         runtime.after_pump(&done);
+        if early.is_none() {
+            completed.extend_from_slice(&done);
+            let surface = renderer.planet_surface_status().unwrap();
+            if completed.len() < 2 {
+                assert_eq!(surface["ground_ready"], false);
+            } else if surface["ground_ready"] == true {
+                for layer in pair {
+                    assert!(completed[..2].contains(&(crate::cc0_runtime::TAG_CC0 | u64::from(layer))));
+                }
+                assert_eq!(surface["early_ground"], true);
+                assert_eq!(surface["scan_resolution"], 4096);
+                assert_eq!(renderer.cc0.run_bits(), 0);
+                assert_eq!(renderer.cc0.virtual_report()["active"], false);
+                let y = cold.ground.support(-84., 72.).context("missing cold surface")?;
+                let mut cam = Camera::new(
+                    glam::Vec3::new(-84., y as f32 + 3., 72.),
+                    0.42, -1.12, width as f32 / height as f32,
+                );
+                cam.fov_y_deg = 54.;
+                let mut capture = |mask: bool, label: &str| -> Result<Vec<u8>> {
+                    renderer.cc0.set_options(if mask {
+                        cc0::RUN_DEFAULT & !cc0::RUN_GROUND
+                    } else {
+                        cc0::RUN_DEFAULT
+                    });
+                    assert_eq!(renderer.planet_surface_status().unwrap()["ground_ready"], !mask);
+                    draw(ctx, renderer, &cam, width, height, 3, label)
+                };
+                let before = capture(true, "cold-masked-before")?;
+                let on = capture(false, "cold-ground")?;
+                let after = capture(true, "cold-masked-after")?;
+                verify_difference("cold regional maps", width, height, &before, &on, &after);
+                renderer.cc0.set_options(cc0::RUN_DEFAULT);
+                early = Some((cam, on, before, after));
+            }
+        }
         if stats.bytes > 0 {
             ctx.queue.submit([]);
             ctx.device.poll(wgpu::PollType::wait_indefinitely())?;
@@ -333,6 +387,24 @@ pub(super) fn compare(
             std::thread::yield_now();
         }
     }
+    let (cam, cold_draw, before, after) = early.context("ground never became ready before the city")?;
+    // Keep this cut attached from the first cold upload through the full
+    // publish. Reinstalling it would hide a missed bind-group refresh.
+    let ready = draw(ctx, renderer, &cam, width, height, 3, "city-ground")?;
+    verify_difference("finished regional maps", width, height, &before, &ready, &after);
+    let difference = |a: &[u8], b: &[u8]| {
+        a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(a, b)| {
+            (0..3).any(|c| a[c].abs_diff(b[c]) > 3)
+        }).count()
+    };
+    let drift = difference(&cold_draw, &ready);
+    let noise = difference(&before, &after);
+    eprintln!("regional cold to full: {drift} changed pixels, {noise} rollback changes");
+    assert!(drift <= noise, "the early pair must sample the same layers and UVs as the city");
+    let surface = renderer.planet_surface_status().unwrap();
+    assert_eq!(surface["early_ground"], false);
+    assert_eq!(surface["ground_ready"], true);
+    renderer.set_planet(ctx, None, false);
     let report = runtime.report();
     assert_eq!(report["all_sources_loaded"], true, "{report}");
     let vt = renderer.cc0.virtual_report();

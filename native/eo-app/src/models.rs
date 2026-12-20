@@ -1834,6 +1834,7 @@ pub struct ModelRuntime {
     /// the kit map layers' mean colours (what the CC0 scans are scaled to).
     kit_means: Option<Vec<[f32; 3]>>,
     cc0_cache: Option<std::path::PathBuf>,
+    pub(crate) ground_priority: Option<[u32; 2]>,
     /// Tiles covered by `StreetSet` (those tiles pack world decals inside `cc0_decals::place`);
     /// world-decal-only tiles (e.g. over-water bridge main spans) stream via `world_decal_slots`.
     street_tile_keys: std::collections::HashSet<(i32, i32)>,
@@ -2091,6 +2092,7 @@ impl ModelRuntime {
             cc0: None,
             kit_means: None,
             cc0_cache: cache_dir(args),
+            ground_priority: None,
             street_tile_keys,
             world_decal_slots: [None; eo_render::cc0::SLOTS as usize],
             stucco_house_light_base,
@@ -2396,7 +2398,9 @@ impl ModelRuntime {
                         .map(crate::cc0_runtime::Uv4kSpec::Glb),
                 );
             }
-            self.cc0 = Some(crate::cc0_runtime::Cc0Runtime::start(self.cc0_cache.clone(), self.started, uv4k));
+            self.cc0 = Some(crate::cc0_runtime::Cc0Runtime::start(self.cc0_cache.clone(), self.started, uv4k,
+                self.ground_priority.filter(|_| renderer.cc0.options() & eo_render::cc0::RUN_GROUND != 0),
+            ));
         }
         if let Some(c) = &mut self.cc0 {
             // Without a kit bake there is no kit layer to match (an empty list).

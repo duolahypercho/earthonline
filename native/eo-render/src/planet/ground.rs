@@ -55,6 +55,13 @@ pub(super) struct Surface {
 }
 
 impl Scene {
+    /// Stream-pool slices can be evicted before the final table arrives.
+    pub fn direct_ground_layers(&self) -> Option<[u32; 2]> {
+        self.surface.as_ref()?;
+        if crate::pbr_pipeline::texture_stream() { return None; }
+        layers().filter(|[soil, gravel]| *gravel == *soil + 1)
+    }
+
     /// Call on the worker with the same cut as Scene::new. Orbital views
     /// and legacy exterior triangles keep the far-shore colour path.
     pub fn with_surface_detail(mut self, stream: &Stream) -> Self {
@@ -153,21 +160,59 @@ fn layers() -> Option<[u32; 2]> {
 }
 
 impl Renderer {
+    /// The city still sees RUN_ON clear until every material and pin is ready.
+    pub(crate) fn frame_cc0_bits(&self) -> u32 {
+        if self.planet.as_ref().is_some_and(|p| p.surface.is_some())
+            && self.cc0.early_ground.load(Ordering::Relaxed) != 0
+        {
+            self.cc0.options() & cc0::RUN_GROUND
+        } else {
+            self.cc0.run_bits()
+        }
+    }
+
+    pub fn cancel_early_ground(&self) {
+        if self.cc0.early_ground.swap(0, Ordering::Relaxed) != 0 {
+            self.rebuild_draw_bgs(&self.look.device);
+        }
+    }
+
+    pub fn publish_early_ground(&self, queue: &wgpu::Queue, mats: &[cc0::LayerInfo], receipts: &[cc0::LayerStatus]) {
+        if self.cc0.early_ground.load(Ordering::Relaxed) != 0 || self.cc0.is_on()
+            || self.cc0.options() & cc0::RUN_GROUND == 0 { return; }
+        let Some(draw) = self.planet.as_ref().filter(|d| d.surface.is_some()) else { return };
+        let Some(pair) = draw._scene.direct_ground_layers() else { return };
+        let full = cc0::LayerStatus::full(eo_assets::cc0::material_res());
+        if !pair.iter().all(|&l| receipts.get(l as usize) == Some(&full)) { return; }
+        let Some((_, table)) = self.cc0.table_buffers() else { return };
+        let base = pair[0] as usize;
+        let rows = cc0::layer_table(&mats[base..base+2], &[]);
+        queue.write_buffer(table, (base * cc0::LAYER_VEC4 * 16) as u64, bytemuck::cast_slice(&rows));
+        self.cc0.early_ground.store(pair[0] + 1, Ordering::Relaxed);
+        self.rebuild_draw_bgs(&self.look.device);
+    }
+
     /// Counts describe the submitted cut, not pixel visibility.
     pub fn planet_surface_status(&self) -> Option<serde_json::Value> {
         let draw = self.planet.as_ref()?;
         let surface = draw._scene.surface.as_ref();
         let active = draw.surface.is_some();
         let scans = layers();
-        let backing = scans.map(|pair| pair.map(|l| self.cc0.material_layer_status(l)));
+        let early = !self.cc0.is_on() && self.cc0.early_ground.load(Ordering::Relaxed) != 0;
+        let backing = scans.map(|pair| if early {
+            [cc0::LayerStatus::full(eo_assets::cc0::material_res()); 2]
+        } else {
+            pair.map(|l| self.cc0.material_layer_status(l))
+        });
         // Array width includes the stream pool and tail atlas. A real
         // material can have only its tail, or no uploaded source at all.
         let res = backing.and_then(|[a, b]| Some(a.resolution?.min(b.resolution?)));
-        let ready = active && res.is_some() && self.cc0.run_bits() & cc0::RUN_GROUND != 0;
+        let ready = active && res.is_some() && self.frame_cc0_bits() & cc0::RUN_GROUND != 0;
         Some(serde_json::json!({
             "requested": surface.is_some(),
             "active": active,
             "ground_ready": ready,
+            "early_ground": active && early,
             "scan_resolution": res,
             "scan_backing": backing.map(|pair| pair.map(cc0::LayerStatus::json)),
             "source": SCANS,

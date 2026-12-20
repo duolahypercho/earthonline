@@ -5749,7 +5749,13 @@ mod window {
                 }
                 // Keep SF streamers and the local audio listener in their own
                 // coordinates. Install a remote camera only at submission.
-                remote_visible = fl.on && self.planet.as_ref().and_then(|p| p.view(fl, aspect as f32)).is_some();
+                let remote = self.planet.as_ref().and_then(|p| p.view(fl, aspect as f32));
+                remote_visible = fl.on && remote.is_some();
+                if g.models.cc0.is_none() {
+                    g.models.ground_priority = remote
+                        .filter(|(_, _, space)| fl.on && !*space)
+                        .and_then(|(_, scene, _)| scene.direct_ground_layers());
+                }
                 if fl.on && !remote_visible {
                     cam = fl.camera(aspect as f32, self.args.far);
                 }

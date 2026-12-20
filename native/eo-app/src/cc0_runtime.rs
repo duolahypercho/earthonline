@@ -272,6 +272,7 @@ impl MaterialUploads {
 
 pub struct Cc0Runtime {
     rx: Receiver<Arrival>,
+    first: Option<Receiver<Arrival>>,
     total: usize,
     received: usize,
     uploaded: usize,
@@ -439,6 +440,7 @@ impl Cc0Runtime {
         cache: Option<std::path::PathBuf>,
         started: Instant,
         uv4k_specs: Vec<Uv4kSpec>,
+        ground: Option<[u32; 2]>,
     ) -> Self {
         enum CookItem {
             Cc0(ac::SetKind, u32, ac::SetDef),
@@ -452,8 +454,17 @@ impl Cc0Runtime {
                 spec: GlbUv4kSpec,
             },
         }
-        let mut items: Vec<CookItem> = rc::all_sets()
-            .into_iter()
+        let mut sets = rc::all_sets();
+        // The same jobs and worker limit. Hand the first two results directly
+        // to the pump, so a faster unrelated worker cannot take either slot.
+        let priority = ground.filter(|pair| pair.iter().all(|l| {
+            sets.iter().any(|(k, layer, _)| *k == ac::SetKind::Material && layer == l)
+        }));
+        if let Some(pair) = priority {
+            sets.sort_by_key(|(k, layer, _)| *k != ac::SetKind::Material || !pair.contains(layer));
+        }
+        let (front, first) = std::sync::mpsc::sync_channel::<Arrival>(0);
+        let mut items: Vec<CookItem> = sets.into_iter()
             .map(|(k, l, d)| CookItem::Cc0(k, l, d))
             .collect();
         if eo_render::pbr_pipeline::detail_layer() {
@@ -537,6 +548,7 @@ impl Cc0Runtime {
         // without the cache, takes a few minutes on six.)
         let threads = (std::thread::available_parallelism().map(|p| p.get()).unwrap_or(4) / 4).clamp(2, 6);
         for _ in 0..threads {
+            let front = front.clone();
             let (tx, next, items, root, cache) = (tx.clone(), next.clone(), items.clone(), root.clone(), cache.clone());
             std::thread::Builder::new()
                 .name("eo-cc0-cook".into())
@@ -561,7 +573,8 @@ impl Cc0Runtime {
                                 } else {
                                     ac::load_cached(&root, def, cache.as_deref()).map(Payload::Full)
                                 }.map_err(|e| format!("{}: {e:#}", def.id));
-                                if tx.send((*kind, *layer, r)).is_err() {
+                                let sender = if priority.is_some() && i < 2 { &front } else { &tx };
+                                if sender.send((*kind, *layer, r)).is_err() {
                                     break;
                                 }
                             }
@@ -656,6 +669,7 @@ impl Cc0Runtime {
         let monolithic_bytes = 3 * rc::array_bytes(ac::material_res(), rc::material_layers());
         Self {
             rx,
+            first: priority.map(|_| first),
             total,
             received: 0,
             uploaded: 0,
@@ -684,14 +698,37 @@ impl Cc0Runtime {
         self.started.elapsed().as_secs_f64() * 1e3
     }
 
+    fn stop_cooks(&mut self, renderer: &Renderer, error: String) {
+        // Workers can be parked in either bounded send. The failed runtime
+        // remains attached for its report, so release both receivers now.
+        self.first = None;
+        self.rx = std::sync::mpsc::channel().1;
+        renderer.cancel_early_ground();
+        eprintln!("cc0: {error}; the CC0 sets stay off and the renderer keeps its own materials");
+        self.stats.failed.push(error);
+        self.failed = true;
+    }
+
     /// Queue arrived sets (two in the queue at most); write the tables once all are on the GPU.
     pub fn pump(&mut self, renderer: &Renderer, queue: &wgpu::Queue, uploads: &mut UploadQueue, materials: &MaterialTable, kit_means: Option<&[[f32; 3]]>) {
         if self.finished || self.failed {
             return;
         }
-        while self.in_queue < 2 {
-            let Ok((kind, layer, r)) = self.rx.try_recv() else { break };
+        while self.in_queue < 2 && self.received < self.total {
+            let ground = self.first.is_some();
+            let rx = self.first.as_ref().unwrap_or(&self.rx);
+            let (kind, layer, r) = match rx.try_recv() {
+                Ok(arrival) => arrival,
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.stop_cooks(renderer, "CC0 workers closed before all scans arrived".into());
+                    return;
+                }
+            };
             self.received += 1;
+            if self.received == 2 {
+                self.first = None;
+            }
             if self.stats.first_set_at_ms.is_none() {
                 self.stats.first_set_at_ms = Some(self.at_ms());
             }
@@ -741,7 +778,11 @@ impl Cc0Runtime {
                             self.material_uploads.pending.push((layer, set.res));
                         }
                         let writes = rc::set_writes(kind, gpu_layer, &mut set);
-                        uploads.push(Job::new(TAG_CC0 | idx, writes, vec![]));
+                        if ground {
+                            uploads.push_ground_scan(TAG_CC0 | idx, writes);
+                        } else {
+                            uploads.push(Job::new(TAG_CC0 | idx, writes, vec![]));
+                        }
                         self.in_queue += 1;
                     } else {
                         // Tail-only layer: already resident in slice `layer / 64`, no 4K upload needed.
@@ -749,13 +790,12 @@ impl Cc0Runtime {
                     }
                 }
                 Err(e) => {
-                    eprintln!("cc0: {e}; the CC0 sets stay off and the renderer keeps its own materials");
-                    self.stats.failed.push(e);
-                    self.failed = true;
+                    self.stop_cooks(renderer, e);
                     return;
                 }
             }
         }
+        renderer.publish_early_ground(queue, &self.mats, &self.material_uploads.layers);
         if self.uploaded == self.total && self.material_uploads.pending.is_empty() && renderer.cc0.virtual_ready() {
             if let Some(km) = kit_means {
                 let (mats, mapped) = rc::material_table(materials, km, &self.mats);

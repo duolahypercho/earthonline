@@ -1939,6 +1939,8 @@ pub struct Cc0Gpu {
     on: AtomicBool,
     /// Actual source backing at the upload-complete table publication.
     material_status: OnceLock<Vec<LayerStatus>>,
+    /// One plus the first of two completed, adjacent direct layers.
+    pub(crate) early_ground: AtomicU32,
     /// VRAM allocated by `attach` (bytes).
     pub bytes: AtomicU64,
 }
@@ -1994,6 +1996,7 @@ impl Cc0Gpu {
             options: AtomicU32::new(0),
             on: AtomicBool::new(false),
             material_status: OnceLock::new(),
+            early_ground: AtomicU32::new(0),
             bytes: AtomicU64::new(0),
         }
     }
@@ -2007,7 +2010,17 @@ impl Cc0Gpu {
         let on = self.on.load(Ordering::Relaxed);
         let v = |t: &wgpu::Texture| if on { array_view(t) } else { p() };
         Bind {
-            mat: [v(&r.mat[0]), v(&r.mat[1]), v(&r.mat[2])],
+            // Exposing the entire unwritten array here would force wgpu
+            // to zero every remaining layer. Decals stay on the placeholder.
+            mat: match (on, self.early_ground.load(Ordering::Relaxed)) {
+                (false, start @ 1..) => r.mat.each_ref().map(|tex| tex.create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::D2Array),
+                    base_array_layer: start - 1,
+                    array_layer_count: Some(2),
+                    ..Default::default()
+                })),
+                _ => [v(&r.mat[0]), v(&r.mat[1]), v(&r.mat[2])],
+            },
             decal: [v(&r.decal[0]), v(&r.decal[1]), v(&r.decal[2])],
             mats: r.mats.clone(),
             layers: r.layers.clone(),
@@ -2249,6 +2262,7 @@ impl Cc0Gpu {
             q.write_buffer(&r.layers, 0, bytemuck::cast_slice(layers));
         }
         self.on.store(true, Ordering::Relaxed);
+        self.early_ground.store(0, Ordering::Relaxed);
     }
 
     /// Clear the slot headers (at attach: before any tile writes one).

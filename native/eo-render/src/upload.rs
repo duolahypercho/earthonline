@@ -151,14 +151,30 @@ impl UploadQueue {
         self
     }
 
-    pub fn push(&mut self, mut job: Job) {
+    pub fn push(&mut self, job: Job) {
+        self.enqueue(job, false);
+    }
+
+    /// Only the two independent direct terrain layers of a regional cold start
+    /// may pass the city backlog. They have no finish writes or other users
+    /// until both tags complete. Existing jobs keep their relative order.
+    pub fn push_ground_scan(&mut self, tag: u64, writes: Vec<Write>) {
+        debug_assert!(writes.iter().all(|w| matches!(w.target, Target::Cc0Texture { .. })));
+        self.enqueue(Job::new(tag, writes, vec![]), true);
+    }
+
+    fn enqueue(&mut self, mut job: Job, ground: bool) {
         // An empty vertex or index range has no bytes to transfer. Leaving it
         // at the head makes both upload paths wait forever for a first word.
         // Keep the job itself: its finish writes and completion tag still matter.
         job.bulk.retain(|w| !w.data.bytes().is_empty());
         job.id = self.next_id;
         self.next_id += 1;
-        self.jobs.push_back(job);
+        if ground {
+            self.jobs.push_front(job);
+        } else {
+            self.jobs.push_back(job);
+        }
     }
 
     /// Jobs not finished (queued, or with bulk bytes still on their way to the GPU).

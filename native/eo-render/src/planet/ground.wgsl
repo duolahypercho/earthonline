@@ -88,7 +88,9 @@ fn ground_patch(p: vec2f, dx: vec2f, dy: vec2f, layer: i32, axis: u32) -> Ground
             let radius = max(1e-5, max(length(gx), length(gy)) * cc0_grad_scale());
             weight *= smoothstep(radius, 2. * radius, min(edge.x, edge.y));
         }
-        let tap = cc0_tap_raw(uv, gx, gy, layer);
+        // Table rows stay logical. Only the two-layer startup view is rebased.
+        let physical_layer = select(layer, layer - GROUND_SOIL, cc0_run() == CC0_RUN_GROUND);
+        let tap = cc0_tap_raw(uv, gx, gy, physical_layer);
         let nz = sqrt(max(1. - dot(tap.n, tap.n), 0.04));
         // The +Y OpenGL map is already image-up. Undo the chart rotation
         // on its slopes, with the V flip applied only to the texture lookup.
@@ -231,7 +233,8 @@ fn ground_shade(v: GroundV) -> GroundLight {
     // side of the walking cutoff. Legacy exteriors carry a negative sentinel.
     let wet = 1. - smoothstep(0., GROUND_DRY_M, v.height_m);
     let coarse_env = look.ambient.w * look.env_class.w;
-    let ready = GROUND_SOIL >= 0 && cc0_on(CC0_RUN_GROUND);
+    let early = textureNumLayers(cc0_albedo) == 2u && cc0_run() == CC0_RUN_GROUND;
+    let ready = GROUND_SOIL >= 0 && (early || cc0_on(CC0_RUN_GROUND));
     let amount = 1. - smoothstep(512., 1536., distance_m);
     if (v.height_m < 0. || amount <= 0. || (!ready && wet <= 0.)) {
         let response = v.albedo / FS_PI;
