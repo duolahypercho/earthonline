@@ -145,6 +145,7 @@ impl Redraw {
     pub fn finish(
         mut self,
         id: u64,
+        presented_frame: u64,
         renderer: &Renderer,
         camera: &Camera,
         output: (u32, u32),
@@ -158,7 +159,10 @@ impl Redraw {
             detail.boundary("after_redraw_to_next_completed_start", Clock::now());
             detail
         });
-        let data = json!({"attempt":self.attempt, "frame":id, "offscreen":offscreen, "output":output,
+        // Performance attempts can advance before surface acquisition. Live
+        // status and readback use the successful presentation counter instead.
+        let data = json!({"attempt":self.attempt, "frame":id, "presented_frame":presented_frame,
+            "offscreen":offscreen, "output":output,
             "render_size":renderer.look.render_size(), "drs_scale":renderer.drs_scale(),
             "eye":camera.eye.to_array(), "forward":camera.forward().to_array(),
             "redraw_to_end_ms":self.start.elapsed().as_secs_f64() * 1000.});

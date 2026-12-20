@@ -6267,7 +6267,10 @@ mod window {
             detail!("profile_finalize");
             #[cfg(target_os = "macos")]
             if let Some(profile) = profile {
-                profile.finish(fg.frame_id, &g.renderer, &cam, (g.config.width, g.config.height), offscreen);
+                profile.finish(
+                    fg.frame_id, self.counters.presented_frames, &g.renderer, &cam,
+                    (g.config.width, g.config.height), offscreen,
+                );
             }
             g.perf.frame_end(&g.renderer, cam.eye, fg);
             if field_sample {
