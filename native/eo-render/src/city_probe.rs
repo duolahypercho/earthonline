@@ -668,6 +668,14 @@ pub(super) fn capture_late_routes(
     f.late_routes = Some(routes::Late::capture(r, enc, &f.lanes, lanes, budget));
 }
 
+/// Candidate shot or scheduled coverage sample, independent of face-key output.
+pub(super) fn grass_requested(r: &Renderer) -> bool {
+    r.city_probe.as_ref().is_some_and(|pending| {
+        coverage_enabled() && pending.lock().unwrap().as_ref()
+            .is_some_and(|f| f.mode == Mode::Coverage && f.wants_copy())
+    })
+}
+
 pub(super) fn shot_depth_requested(r: &Renderer) -> bool {
     r.city_shaded.is_some() && r.city_probe.as_ref().is_some_and(|pending| {
         pending.lock().unwrap().as_ref().is_some_and(|f| {

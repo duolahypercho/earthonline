@@ -175,16 +175,16 @@ struct ShotFeedback {
 }
 
 impl ShotFeedback {
-    fn new(pages: bool, clusters: bool) -> Self {
+    fn new(pages: bool, clusters: bool, grass: bool) -> Self {
         let mut limit = usize::MAX;
-        if pages {
+        if pages || grass {
             limit = eo_render::bounds::FEEDBACK_SLOTS;
         }
         if clusters {
             limit = limit.min(eo_render::cluster_draw::FEEDBACK_SLOTS);
         }
-        // Settle may have left copies outstanding in either ring.
-        Self { limit, pending: if pages || clusters { limit } else { 0 }, waits: 0 }
+        // Settle may have left copies outstanding in any of the rings.
+        Self { limit, pending: if pages || clusters || grass { limit } else { 0 }, waits: 0 }
     }
 
     fn before_draw(&mut self) -> bool {
@@ -1347,7 +1347,10 @@ impl Io<'_> {
         let clusters = self.renderer.cluster_draw.as_ref();
         let city = if pages || clusters.is_some() { shot_city_counts(self.renderer) } else { None };
         let missed = clusters.map(|c| c.stats().missed_copies);
-        let mut feedback = ShotFeedback::new(pages, clusters.is_some());
+        let grass = self.renderer.planet_scene().is_none()
+            && eo_render::rigid_vegetation::foliage_enabled()
+            && self.renderer.groundcover.has_grass_feedback();
+        let mut feedback = ShotFeedback::new(pages, clusters.is_some(), grass);
         let mut water_gi = None;
         let mut forward_feed = None;
         let observe_lumen = eo_render::rt_scene::lumen_evidence::enabled();
@@ -1531,11 +1534,12 @@ impl Io<'_> {
         if let Some(sample) = sample {
             receipt["city_probe"] = sample.report();
         }
-        if pages || clusters.is_some() {
+        if pages || clusters.is_some() || grass {
             let bounds = city.zip(shot_city_counts(self.renderer))
                 .and_then(|(start, end)| shot_city_receipt(&start, &end));
             receipt["feedback"] = json!({
                 "batch_limit": feedback.limit, "waits_before_draw": feedback.waits,
+                "grass_feedback": grass,
                 "cluster_missed_copies": clusters.zip(missed).map(|(c, start)| c.stats().missed_copies - start),
                 "virtual_shadow_maps": self.renderer.virtual_shadow_stats(),
                 "city_bound_sums": bounds,
@@ -2339,7 +2343,9 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
     }
     let mut m = common.clone();
     capture_stats(io, &mut m);
-    if eo_render::rigid_vegetation::foliage_enabled() {
+    // Regional draws skip the city foliage update. The last city camera may
+    // still have stamped copies pending, even after the regional image read.
+    if io.renderer.planet_scene().is_none() && eo_render::rigid_vegetation::foliage_enabled() {
         m.insert("nanite_foliage".into(), serde_json::json!({
             "props": io.renderer.props.get().and_then(|p| p.foliage_diagnostics()),
             "grass": io.renderer.groundcover.foliage_diagnostics(&io.renderer.look)
@@ -2693,8 +2699,11 @@ mod tests {
     #[test]
     fn shot_feedback_reaches_each_image_before_tickets_expire() {
         // Worst case: a callback only runs at an explicit wait or an image read.
-        for (pages, clusters) in [(true, true), (true, false), (false, true), (false, false)] {
-            let mut feedback = ShotFeedback::new(pages, clusters);
+        for (pages, clusters, grass) in [
+            (true, true, false), (true, false, false), (false, true, false), (false, false, false),
+            (true, true, true), (true, false, true), (false, true, true), (false, false, true),
+        ] {
+            let mut feedback = ShotFeedback::new(pages, clusters, grass);
             let mut complete = 0;
             for frame in 1..=ONE_CAMERA_MAX_FRAMES {
                 if feedback.before_draw() {
@@ -2703,16 +2712,21 @@ mod tests {
                 if clusters {
                     assert!(frame - complete <= eo_render::cluster_draw::FEEDBACK_SLOTS);
                 }
+                if grass {
+                    assert!(frame - complete <= eo_render::bounds::FEEDBACK_SLOTS);
+                }
                 if frame >= TAA_MIN_FRAMES && frame % TAA_STEP == 0 {
-                    if pages {
+                    if pages || grass {
                         assert!(complete > 0 && frame - complete <= eo_render::bounds::FEEDBACK_SLOTS);
                     }
                     complete = frame;
                     feedback.pending = 0;
                 }
             }
-            if !pages && !clusters {
+            if !pages && !clusters && !grass {
                 assert_eq!(feedback.waits, 0);
+            } else if grass && !clusters {
+                assert_eq!(feedback.limit, eo_render::bounds::FEEDBACK_SLOTS);
             }
         }
     }

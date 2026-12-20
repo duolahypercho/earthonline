@@ -3227,9 +3227,13 @@ impl LawnBladesGpu {
         queue.write_buffer(&self.frame, 0, bytemuck::bytes_of(&f));
     }
 
-    pub(crate) fn encode_grass_feedback(&self, enc: &mut wgpu::CommandEncoder) {
+    pub(crate) fn has_grass_feedback(&self) -> bool {
+        self.pages.is_some()
+    }
+
+    pub(crate) fn encode_grass_feedback(&self, enc: &mut wgpu::CommandEncoder, visibility: Option<&wgpu::Buffer>) {
         if let Some(pages) = &self.pages && self.active.load(Ordering::Relaxed) {
-            pages.feedback(enc);
+            pages.feedback(enc, visibility);
         }
     }
 

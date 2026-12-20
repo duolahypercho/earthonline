@@ -25,6 +25,157 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 pub use rock::{CAST_DISTANCE_M, MAX_DISTANCE_M, MIN_PX, drawn_rocks};
 
+/// Local to one sampled encode. Each family gets one binary visibility result
+/// from its normal colour draw after depth testing and alpha discard. A later
+/// draw may still cover those samples. Sward can include a thatch floor.
+/// No final pixel count, blade motion or shadow visibility is inferred.
+pub(crate) struct GrassSample {
+    pub(crate) queries: wgpu::QuerySet,
+    resolved: wgpu::Buffer,
+    issued: std::cell::Cell<u8>,
+}
+
+impl GrassSample {
+    const LAWN: u32 = 0;
+    const SWARD: u32 = 1;
+
+    pub(crate) fn new(device: &wgpu::Device) -> Self {
+        let label = Some("grass visibility");
+        Self {
+            queries: device.create_query_set(&wgpu::QuerySetDescriptor {
+                label, ty: wgpu::QueryType::Occlusion, count: 2,
+            }),
+            resolved: device.create_buffer(&wgpu::BufferDescriptor {
+                label, size: 8, mapped_at_creation: false,
+                usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+            }),
+            issued: std::cell::Cell::new(0),
+        }
+    }
+
+    fn draw(
+        &self, slot: u32, pass: &mut wgpu::RenderPass<'_>,
+        draw: impl FnOnce(&mut wgpu::RenderPass<'_>) -> bool,
+    ) -> bool {
+        pass.begin_occlusion_query(slot);
+        let active = draw(pass);
+        pass.end_occlusion_query();
+        if active {
+            self.issued.set(self.issued.get() | (1 << slot));
+        }
+        active
+    }
+
+    // Resolve immediately before each family's copy. Reusing offset zero
+    // keeps both resolves aligned and ordered in the same command encoder.
+    fn resolve(&self, enc: &mut wgpu::CommandEncoder, slot: u32) -> Option<&wgpu::Buffer> {
+        if self.issued.get() & (1 << slot) == 0 {
+            return None;
+        }
+        enc.resolve_query_set(&self.queries, slot..slot + 1, &self.resolved, 0);
+        Some(&self.resolved)
+    }
+}
+
+#[test]
+fn nanite_grass_visibility_gpu_keeps_the_two_depth_results_separate() {
+    use crate::{GpuContext, GpuOptions};
+    use wgpu::BufferUsages as U;
+    let opts = GpuOptions::default();
+    let ctx = match GpuContext::new(GpuContext::create_instance(&opts), None, opts) {
+        Ok(ctx) => ctx,
+        Err(e) if e.to_string().contains("no GPU adapter") => {
+            eprintln!("grass visibility GPU test skipped: {e}");
+            return;
+        }
+        Err(e) => panic!("{e:#}"),
+    };
+    let d = &ctx.device;
+    let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(r#"
+            @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+                let p = array(vec2f(-1.,-1.), vec2f(3.,-1.), vec2f(-1.,3.));
+                return vec4f(p[i], 0.5, 1.);
+            }
+            @fragment fn discard_all_fs() { discard; }
+        "#.into()),
+    });
+    let make = |discarded: bool| d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: None, layout: None,
+        vertex: wgpu::VertexState {
+            module: &module, entry_point: Some("vs"),
+            compilation_options: Default::default(), buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: crate::DEPTH_FORMAT, depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Greater),
+            stencil: Default::default(), bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        fragment: discarded.then_some(wgpu::FragmentState {
+            module: &module, entry_point: Some("discard_all_fs"),
+            compilation_options: Default::default(), targets: &[],
+        }),
+        multiview_mask: None, cache: None,
+    });
+    let pipeline = make(false);
+    let rejected = make(true);
+    let depth = d.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d { width: 8, height: 8, depth_or_array_layers: 1 },
+        mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+        format: crate::DEPTH_FORMAT, usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    }).create_view(&Default::default());
+    // Equal Z occludes the second draw unless the first discards every
+    // fragment. In that case the first must produce neither a hit nor depth.
+    for (order, discard_first) in [
+        ([GrassSample::LAWN, GrassSample::SWARD], false),
+        ([GrassSample::SWARD, GrassSample::LAWN], false),
+        ([GrassSample::LAWN, GrassSample::SWARD], true),
+    ] {
+        let sample = GrassSample::new(d);
+        let mut enc = d.create_command_encoder(&Default::default());
+        assert!(sample.resolve(&mut enc, order[0]).is_none());
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None, color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth, stencil_ops: None,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.), store: wgpu::StoreOp::Store,
+                    }),
+                }),
+                occlusion_query_set: Some(&sample.queries),
+                timestamp_writes: None, multiview_mask: None,
+            });
+            for slot in order {
+                pass.set_pipeline(if discard_first && slot == order[0] { &rejected } else { &pipeline });
+                sample.draw(slot, &mut pass, |p| {
+                    p.draw(0..3, 0..1);
+                    true
+                });
+            }
+        }
+        let read = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size: 16, usage: U::COPY_DST | U::MAP_READ, mapped_at_creation: false,
+        });
+        for slot in [GrassSample::LAWN, GrassSample::SWARD] {
+            let value = sample.resolve(&mut enc, slot).unwrap();
+            enc.copy_buffer_to_buffer(value, 0, &read, 8 * u64::from(slot), 8);
+        }
+        ctx.queue.submit([enc.finish()]);
+        let words = crate::read_mapped(&ctx, &read).unwrap();
+        assert_eq!(words.len(), 16);
+        let winner = if discard_first { order[1] } else { order[0] };
+        for (slot, bytes) in words.chunks_exact(8).enumerate() {
+            assert_eq!(u64::from_ne_bytes(bytes.try_into().unwrap()) != 0, slot as u32 == winner);
+        }
+    }
+}
+
 /// The ground cover's renderer state.
 #[derive(Default)]
 pub struct GroundCover {
@@ -302,6 +453,12 @@ impl GroundCover {
         }
     }
 
+    /// Whether a city still can submit grass feedback during convergence.
+    pub fn has_grass_feedback(&self) -> bool {
+        self.lawn().is_some_and(|l| l.has_grass_feedback())
+            || self.sward().is_some_and(|s| s.has_grass_feedback())
+    }
+
     pub fn foliage_diagnostics(&self, look: &LookGpu) -> serde_json::Value {
         if look.sky.city_visibility().0.no_sky_portal { return serde_json::json!({"hidden": true}); }
         serde_json::json!({
@@ -310,12 +467,14 @@ impl GroundCover {
         })
     }
 
-    pub(crate) fn encode_grass_feedback(&self, enc: &mut wgpu::CommandEncoder) {
+    pub(crate) fn encode_grass_feedback(&self, enc: &mut wgpu::CommandEncoder, sample: Option<&GrassSample>) {
         if let Some(l) = self.lawn() {
-            l.encode_grass_feedback(enc);
+            let visibility = sample.and_then(|g| g.resolve(enc, GrassSample::LAWN));
+            l.encode_grass_feedback(enc, visibility);
         }
         if let Some(s) = self.sward() {
-            s.encode_grass_feedback(enc);
+            let visibility = sample.and_then(|g| g.resolve(enc, GrassSample::SWARD));
+            s.encode_grass_feedback(enc, visibility);
         }
     }
 
@@ -365,16 +524,28 @@ impl GroundCover {
     /// In the city pass after the street props. Returns true when it bound
     /// buffers of its own, so the caller rebinds the city's.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) -> bool {
+        self.draw_sampled(pass, look, None)
+    }
+
+    pub(crate) fn draw_sampled(
+        &self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, sample: Option<&GrassSample>,
+    ) -> bool {
         let mut drew = false;
         if let Some(r) = self.rock() {
             r.draw(pass, look);
             drew = true;
         }
         if let Some(l) = self.lawn() {
-            drew |= l.draw(pass, look);
+            drew |= match sample {
+                Some(g) => g.draw(GrassSample::LAWN, pass, |p| l.draw(p, look)),
+                None => l.draw(pass, look),
+            };
         }
         if let Some(s) = self.sward() {
-            drew |= s.draw(pass, look);
+            drew |= match sample {
+                Some(g) => g.draw(GrassSample::SWARD, pass, |p| s.draw(p, look)),
+                None => s.draw(pass, look),
+            };
         }
         drew
     }

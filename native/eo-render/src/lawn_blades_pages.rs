@@ -463,7 +463,7 @@ impl GrassPages {
             .iter()
             .map(|b| b.size())
             .sum::<u64>()
-            + feedback::BYTES;
+            + feedback::bytes();
         eprintln!(
             "grass {shape:?}: Nanite root {} faces, page {} faces, {} placements max, {} bytes",
             page.root_count / 3,
@@ -521,8 +521,8 @@ impl GrassPages {
         self.feedback.diagnostics(active, self.shape[1], self.bytes)
     }
 
-    pub fn feedback(&self, enc: &mut wgpu::CommandEncoder) {
-        self.feedback.copy(enc, &self.cuts);
+    pub fn feedback(&self, enc: &mut wgpu::CommandEncoder, visibility: Option<&wgpu::Buffer>) {
+        self.feedback.copy(enc, &self.cuts, visibility);
     }
 
     pub fn reset_camera(&self, enc: &mut wgpu::CommandEncoder) {

@@ -4972,6 +4972,10 @@ impl Renderer {
         // (`--scale-card`) a bench reads the scene depth back after the frame.
         let rest_skip = if rt.is_some() { lab::toggle_u32("rest_skip", 0) } else { 0 };
         let post_rest_probe = city_probe::shot_depth_requested(self);
+        let grass_sample = (city_probe::grass_requested(self) && city_view
+            && !ug.no_sky_portal && !self.debug_ids && rest_skip == 0 && rest_meas == 0
+            && rigid_vegetation::foliage_enabled() && self.groundcover.has_grass_feedback())
+            .then(|| groundcover::GrassSample::new(&self.look.device));
         let instance_votes = city_probe::instance_votes::begin(self, enc);
         let keep_depth = keep_depth || post_rest_probe || self.keep_depth_readback.load(std::sync::atomic::Ordering::Relaxed);
         let draw_bg = self.draw_bg.lock().unwrap()[self.probe.front().0].clone(); // the front cube's
@@ -5017,6 +5021,10 @@ impl Renderer {
             // Reuse the real early/late lists and camera for private raster previews.
             // No second cull, simulation tick, temporal write or shared target.
             let preview = replay.map(|(_, version)| version);
+            // The ground draw lives in the last city pass (after RT when present).
+            // Private replays and early instrumentation never own this sample.
+            let grass = grass_sample.as_ref().filter(|_| last && part != CityPart::Opaque
+                && replay.is_none() && control.is_none());
             let ownership = self.cluster_draw.as_ref().and_then(|c| c.material_bindings());
             let (color, active_depth, resolve) = match replay {
                 Some((t, _)) => (&t.color, &t.depth, t.resolve.as_ref()),
@@ -5112,7 +5120,7 @@ impl Renderer {
                     stencil_ops: None,
                 }),
                 timestamp_writes: tw,
-                occlusion_query_set: None,
+                occlusion_query_set: grass.map(|g| &g.queries),
                 multiview_mask: None,
             });
             if drs_subrect {
@@ -5220,7 +5228,7 @@ impl Renderer {
                             stencil_ops: None,
                         }),
                         timestamp_writes: p.timestamps(i + 1 == lists.len()),
-                        occlusion_query_set: None,
+                        occlusion_query_set: grass.map(|g| &g.queries),
                         multiview_mask: None,
                     });
                     pass.set_bind_group(0, &draw_bg, &[]);
@@ -5267,7 +5275,7 @@ impl Renderer {
                         pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
                         pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
                     }
-                    if !ug.no_sky_portal && on(4) && self.groundcover.draw(&mut pass, &self.look) {
+                    if !ug.no_sky_portal && on(4) && self.groundcover.draw_sampled(&mut pass, &self.look, grass) {
                         // the ground cover after the props; the city buffers again if it bound its own.
                         pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
                         pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
@@ -5778,7 +5786,7 @@ impl Renderer {
             lighting::empty_span(enc, lts, lighting::Q_CITY_REST, "city rest (in the city pass)");
         }
         if city_view && !ug.no_sky_portal && rest_meas & 4 == 0 && rigid_vegetation::foliage_enabled() {
-            self.groundcover.encode_grass_feedback(enc);
+            self.groundcover.encode_grass_feedback(enc, grass_sample.as_ref());
         }
         if let Some(a) = self.agents.get().filter(|_| city_view) {
             if drs_subrect {
