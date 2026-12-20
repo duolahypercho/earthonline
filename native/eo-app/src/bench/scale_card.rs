@@ -1833,7 +1833,7 @@ fn depth_frames(io: &mut Io, cam: &Camera, focus: [f64; 3], bodies: &[GpuAgent])
     io.renderer.set_keep_depth(true);
     let one = |io: &mut Io, list: &[GpuAgent]| -> Result<Depth> {
         io.agents.extras = list.to_vec();
-        io.hold_agents(focus);
+        io.hold_agents(focus, cam);
         // the frame phase the stills start at: the two frames share their sub-pixel jitter
         io.renderer.look.align_frame_phase(super::CAPTURE_PHASE_PERIOD);
         super::draw(io.ctx, io.renderer, io.attach, io.resolve, &io.targets.depth, cam);

@@ -366,7 +366,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
     // Set the requested pose before temporal history is warmed. Frame
     // indices then drive the same display-time override as still cameras.
     io.agents.rail_view_time = c.rail_time;
-    let agents = io.place_agents(focus);
+    let agents = io.place_agents(focus, &cam0);
     io.agents.set_fauna_player(None);
     let settle = io.settle(&cam0, timeout)?;
     let track_models: Option<(Option<u32>, Option<u32>)> = c.track_creature.as_deref().and_then(|which| {
@@ -516,7 +516,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
             io.props.pump(io.ctx, io.renderer, &mut io.models.uploads, cam.eye, Some(io.agents.sim_time), 1.0 / 60.0);
             io.agents.parked = io.props.parked_agents(io.agents.lib.as_deref(), cam.eye).to_vec();
         }
-        io.agents.pump(io.ctx, io.renderer, crate::agents::AgentRuntime::focus_of(cam.eye, cam.forward()), 1.0 / 60.0);
+        io.agents.pump_for_view(io.ctx, io.renderer, crate::agents::AgentRuntime::focus_of(cam.eye, cam.forward()), 1.0 / 60.0, Some(&cam));
         if let Some(wt) = io.renderer.water.get() {
             wt.set_time(WATER_CLOCK_S + i as f64 / 60.0);
         }

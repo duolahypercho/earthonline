@@ -1063,7 +1063,7 @@ impl Io<'_> {
     /// The traffic and people rebuilt round `focus` from the simulation's
     /// seeded warm-up (nothing posted while it loads), stepped `AGENT_STEPS`
     /// frames, then held until the instance list stops changing.
-    pub fn place_agents(&mut self, focus: [f64; 3]) -> Value {
+    pub fn place_agents(&mut self, focus: [f64; 3], cam: &Camera) -> Value {
         if !self.agents.opts.on {
             return json!({ "on": false });
         }
@@ -1074,7 +1074,7 @@ impl Io<'_> {
         self.agents.set_start_hour(self.renderer.look.time_of_day());
         self.agents.restart_sim(self.world, focus, self.agents.opts.density);
         while !self.agents.ready() && t.elapsed().as_secs_f64() < 300.0 {
-            self.agents.pump(self.ctx, self.renderer, focus, 0.0);
+            self.agents.pump_for_view(self.ctx, self.renderer, focus, 0.0, Some(cam));
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         if !self.agents.ready() {
@@ -1091,12 +1091,12 @@ impl Io<'_> {
         let lock = capture_lock();
         let mut feed_late = 0;
         for _ in 0..AGENT_STEPS {
-            self.agents.pump(self.ctx, self.renderer, focus, FRAME_S);
-            if lock && !self.feed_step(focus) {
+            self.agents.pump_for_view(self.ctx, self.renderer, focus, FRAME_S, Some(cam));
+            if lock && !self.feed_step(focus, cam) {
                 feed_late += 1;
             }
         }
-        self.hold_agents(focus);
+        self.hold_agents(focus, cam);
         let snap = self.agents.snapshot();
         let lib = self.agents.lib.clone();
         let class = |a: &GpuAgent| lib.as_ref().and_then(|l| l.models.get(a.model as usize)).map(|m| m.class);
@@ -1129,14 +1129,14 @@ impl Io<'_> {
 
     /// (`--capture-lock`) Pump with dt 0 until the feed has built the step just posted and its
     /// build is taken. False when it has not within `LOCK_FEED_WAIT_S`.
-    fn feed_step(&mut self, focus: [f64; 3]) -> bool {
+    fn feed_step(&mut self, focus: [f64; 3], cam: &Camera) -> bool {
         let t = Instant::now();
         while !self.agents.feed_caught_up() {
             if t.elapsed().as_secs_f64() > LOCK_FEED_WAIT_S {
                 return false;
             }
             std::thread::sleep(std::time::Duration::from_micros(200));
-            self.agents.pump(self.ctx, self.renderer, focus, 0.0);
+            self.agents.pump_for_view(self.ctx, self.renderer, focus, 0.0, Some(cam));
         }
         true
     }
@@ -1181,11 +1181,11 @@ impl Io<'_> {
     }
 
     /// Pump with dt 0 until the instance list stops changing (the feed caught up).
-    pub(crate) fn hold_agents(&mut self, focus: [f64; 3]) {
+    pub(crate) fn hold_agents(&mut self, focus: [f64; 3], cam: &Camera) {
         let mut last: Vec<GpuAgent> = vec![];
         let mut same = 0;
         for _ in 0..400 {
-            self.agents.pump(self.ctx, self.renderer, focus, 0.0);
+            self.agents.pump_for_view(self.ctx, self.renderer, focus, 0.0, Some(cam));
             std::thread::sleep(std::time::Duration::from_millis(10));
             let now = self.agents.snapshot();
             if !now.is_empty() && now == last {
@@ -1985,12 +1985,12 @@ pub fn shoot(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, 
     }
     // each shot meters afresh (its clock is stopped: an exposure carried from the last shot never adapts).
     io.renderer.look.sky.snap_adaptation();
-    let agents = io.place_agents(shot.focus);
+    let agents = io.place_agents(shot.focus, &cam);
     let custom_sim_time = shot.info.get("input").and_then(|i| i.get("agent_sim_time_s")).and_then(Value::as_f64);
     io.agents.rail_view_time = custom_sim_time;
     if let Some(t_s) = custom_sim_time {
         io.agents.sim_time = t_s;
-        io.agents.pump(io.ctx, io.renderer, shot.focus, 0.0);
+        io.agents.pump_for_view(io.ctx, io.renderer, shot.focus, 0.0, Some(&cam));
         crate::subway_life::sync_capture_faregates(
             &io.ctx.queue,
             io.renderer,

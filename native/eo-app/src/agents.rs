@@ -697,13 +697,20 @@ pub fn resolve_player_dna_input(lib: &Library, spec: Option<&str>, default_prese
     }
 }
 
-/// (`--npc-hero`) The camera and the air the live poses and the faces read: the drawn camera,
-/// unless it is another place's (a capture places its people before it draws its own camera),
-/// then the focus at eye height.
-fn hero_feed_context(renderer: &Renderer, focus: [f64; 3], last_hour: f64, player: Option<eo_agents::feed::PlayerHeroInput>, collection: bool) -> eo_agents::feed::FeedContext {
+/// A capture seeds the crowd before its first draw. Use the incoming view
+/// for casting, even on a turn in place. Never carry it into the next shot.
+fn portrait_camera(incoming: Option<&eo_render::camera::Camera>, drawn: Option<(glam::Mat4, Vec3, Vec3, f32)>, focus: [f64; 3]) -> Option<(glam::Mat4, Vec3)> {
+    if let Some(cam) = incoming {
+        return Some((cam.view_proj(), cam.eye));
+    }
+    drawn.filter(|(_, e, _, _)| (f64::from(e.x) - focus[0]).hypot(f64::from(e.z) - focus[1]) < 40.0)
+        .map(|(vp, eye, ..)| (vp, eye))
+}
+
+fn hero_feed_context(renderer: &Renderer, focus: [f64; 3], last_hour: f64, player: Option<eo_agents::feed::PlayerHeroInput>, collection: bool, incoming: Option<&eo_render::camera::Camera>) -> eo_agents::feed::FeedContext {
     let w = renderer.look.sky.weather();
-    let camera = renderer.look.current_camera().filter(|(_, e, _, _)| (f64::from(e.x) - focus[0]).hypot(f64::from(e.z) - focus[1]) < 40.0);
-    let eye = camera.map(|(_, eye, _, _)| eye);
+    let camera = portrait_camera(incoming.filter(|_| collection), renderer.look.current_camera(), focus);
+    let eye = camera.map(|(_, eye)| eye);
     // the focus's ground height is found by the feed's thread (`cam_on_ground`).
     let cam_pos = eye.map_or([focus[0] as f32, 0.0, focus[1] as f32], |e| e.to_array());
     let sun = if (6.5..19.0).contains(&last_hour) { (w.profile.brightness as f32).clamp(0.2, 1.0) } else { 0.05 };
@@ -4374,6 +4381,10 @@ impl AgentRuntime {
 
     /// Once a frame on the render thread, before `Renderer::update`.
     pub fn pump(&mut self, ctx: &GpuContext, renderer: &Renderer, focus: [f64; 3], dt: f64) -> AgentFrameStats {
+        self.pump_for_view(ctx, renderer, focus, dt, None)
+    }
+
+    pub(crate) fn pump_for_view(&mut self, ctx: &GpuContext, renderer: &Renderer, focus: [f64; 3], dt: f64, incoming: Option<&eo_render::camera::Camera>) -> AgentFrameStats {
         let t0 = Instant::now();
         let mut st = AgentFrameStats::default();
         if let Some(rx) = &self.lib_rx {
@@ -4506,7 +4517,7 @@ impl AgentRuntime {
         let collection = self.lib.as_ref().and_then(|l| l.meta.metahuman_actor.as_ref()).is_some_and(|c| c.uses_collection());
         let needs_context = self.opts.npc.any_hero() || collection;
         let (last_hour, player) = (self.last_hour, self.player_hero_input.clone());
-        let feed_ctx = || needs_context.then(|| hero_feed_context(renderer, focus, last_hour, player.clone(), collection));
+        let feed_ctx = || needs_context.then(|| hero_feed_context(renderer, focus, last_hour, player.clone(), collection, incoming));
         if let Some(sim) = &mut self.sim {
             if let Some(obs) = self.traffic_observations.take() {
                 sim.set_traffic_observations(obs);
@@ -6328,6 +6339,26 @@ mod steer_follow_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn metahuman_capture_uses_current_frustum_before_the_first_draw() {
+        use eo_render::camera::{Camera, frustum_planes};
+        let eye = Vec3::new(1200., 1.65, -800.);
+        let cam = Camera::new(eye, 0., 0., 16./9.);
+        let focus = AgentRuntime::focus_of(eye, cam.forward());
+        for prev in [None, Some(eye), Some(Vec3::ZERO)] {
+            let stale = prev.map(|p| {
+                let old = Camera::new(p, std::f32::consts::PI, 0., 16./9.);
+                (old.view_proj(), p, old.forward(), old.fov_y_deg)
+            });
+            let (vp, e) = portrait_camera(Some(&cam), stale, focus).unwrap();
+            assert_eq!(e, eye);
+            let inside = |p: Vec3| frustum_planes(vp).iter().all(|n| n.truncate().dot(p) + n.w >= 0.);
+            assert!(inside(eye + cam.forward() * 4.));
+            assert!(!inside(eye - cam.forward() * 4.));
+            assert_eq!(portrait_camera(None, stale, focus).is_some(), prev == Some(eye));
+        }
+    }
 
     #[test]
     fn metahuman_actor_play_preserves_the_cast_and_binds_one_walker() {

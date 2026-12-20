@@ -633,7 +633,7 @@ fn traversal(io: &mut Io, dir: &Path, timeout: f64) -> Result<()> {
     let cam0 = cam_at(0);
     eprintln!("scene-cards: card8-traversal: {frames} frames at 60 Hz, {length:.0} m at {speed} m/s from ({:.0}, {:.0}), {} tile crossings, writing every {every}", cam0.eye.x, cam0.eye.z, crossings.len());
     io.set_look(DAY_H, WeatherMode::Preset(Kind::Clear));
-    let agents = io.place_agents(focus_of(&cam0));
+    let agents = io.place_agents(focus_of(&cam0), &cam0);
     let settle = io.settle(&cam0, timeout)?;
     for _ in 0..48 {
         draw(io.ctx, io.renderer, io.attach, io.resolve, &io.targets.depth, &cam0);
@@ -680,7 +680,7 @@ fn traversal(io: &mut Io, dir: &Path, timeout: f64) -> Result<()> {
             io.props.pump(io.ctx, io.renderer, &mut io.models.uploads, cam.eye, Some(io.agents.sim_time), 1.0 / 60.0);
             io.agents.parked = io.props.parked_agents(io.agents.lib.as_deref(), cam.eye).to_vec();
         }
-        io.agents.pump(io.ctx, io.renderer, focus_of(&cam), 1.0 / 60.0);
+        io.agents.pump_for_view(io.ctx, io.renderer, focus_of(&cam), 1.0 / 60.0, Some(&cam));
         if let Some(wt) = io.renderer.water.get() {
             wt.set_time(WATER_CLOCK_S + i as f64 / 60.0);
         }

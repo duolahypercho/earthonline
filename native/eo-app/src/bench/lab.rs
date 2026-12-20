@@ -789,7 +789,7 @@ impl Host {
             io.agents.restart_sim(world, focus, io.agents.opts.density);
             let t = Instant::now();
             while !io.agents.ready() && t.elapsed().as_secs_f64() < 60.0 {
-                io.agents.pump(ctx, io.renderer, focus, 0.0);
+                io.agents.pump_for_view(ctx, io.renderer, focus, 0.0, Some(here));
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
         }
@@ -1161,7 +1161,7 @@ fn time_path(io: &mut Io, seg: &Segment, job: &Job) -> Result<PathRun> {
         }
         io.agents.driver_eye = Some(cam.eye);
         // the simulation held (dt 0): both sides draw the same traffic and people.
-        io.agents.pump(ctx, io.renderer, AgentRuntime::focus_of(cam.eye, cam.forward()), 0.0);
+        io.agents.pump_for_view(ctx, io.renderer, AgentRuntime::focus_of(cam.eye, cam.forward()), 0.0, Some(&cam));
         if let Some(w) = io.renderer.water.get() {
             w.set_time(i as f64 * FRAME_PERIOD_S);
         }
@@ -1282,7 +1282,7 @@ fn capture_side(io: &mut Io, lab: &mut Lab, side: &Side, cam: &Camera, frames: u
         lab.loading.insert(png.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default());
     }
     if let Some(f) = place {
-        place_agents(io, f);
+        place_agents(io, f, cam);
     }
     hold_traffic(io, cam);
     // A draw list whose count outgrew its bound leaves objects out for a frame or more (the reflection
@@ -1335,8 +1335,8 @@ fn shots_io<'a>(io: &'a mut Io) -> super::shots::Io<'a> {
 }
 
 /// The traffic and people rebuilt round `focus` from the simulation's seed (shots.rs `place_agents`).
-fn place_agents(io: &mut Io, focus: [f64; 3]) -> Value {
-    shots_io(io).place_agents(focus)
+fn place_agents(io: &mut Io, focus: [f64; 3], cam: &Camera) -> Value {
+    shots_io(io).place_agents(focus, cam)
 }
 
 /// The parked cars, the traffic and the people round `cam`, all there and standing still (the
@@ -1349,7 +1349,7 @@ fn hold_traffic(io: &mut Io, cam: &Camera) {
     let focus = AgentRuntime::focus_of(cam.eye, cam.forward());
     let (mut last, mut same) = (vec![], 0);
     for i in 0..400 {
-        io.agents.pump(io.ctx, io.renderer, focus, 0.0);
+        io.agents.pump_for_view(io.ctx, io.renderer, focus, 0.0, Some(cam));
         std::thread::sleep(std::time::Duration::from_millis(5));
         let now = io.agents.snapshot();
         same = if now == last { same + 1 } else { 0 };
@@ -1402,7 +1402,7 @@ fn capture_camera(io: &mut Io, job: &Job, c: &Cap) -> (Camera, Option<[f64; 3]>,
     if !c.place_agents {
         return (cam, None, json!(null));
     }
-    let placed = place_agents(io, focus);
+    let placed = place_agents(io, focus, &cam);
     let mut aimed = json!(null);
     if let Some(dist) = c.aim_car {
         let lib = io.agents.lib.clone();
