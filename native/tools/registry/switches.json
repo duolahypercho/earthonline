@@ -30163,11 +30163,13 @@
    "stream_by": "name",
    "crates": [
     "eo-app",
-    "eo-landmarks"
+    "eo-landmarks",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/switches.rs",
-    "native/eo-landmarks/src/vegetation.rs"
+    "native/eo-landmarks/src/vegetation.rs",
+    "native/eo-render/src/rigid_vegetation/caster.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -30201,11 +30203,13 @@
    "stream_by": "name",
    "crates": [
     "eo-app",
-    "eo-landmarks"
+    "eo-landmarks",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/switches.rs",
-    "native/eo-landmarks/src/vegetation.rs"
+    "native/eo-landmarks/src/vegetation.rs",
+    "native/eo-render/src/rigid_vegetation/caster.rs"
    ],
    "read": true,
    "read_by": "direct",
