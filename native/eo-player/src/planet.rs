@@ -232,6 +232,18 @@ impl Walker {
             .unwrap()
     }
 
+    /// Bounds of the live capsule after rebasing onto this tangent. Include
+    /// the same controller skin above and below the segment as at its sides.
+    pub fn clearance_in(&self, frame: LocalFrame) -> eo_data::planet::Bounds {
+        let [x, y, z] = frame.local(self.frame.world(self.body.feet().to_array()));
+        let skin = tuning::capsule::CONTROLLER_OFFSET_M;
+        let radius = tuning::capsule::RADIUS_M + skin;
+        eo_data::planet::Bounds {
+            min: [x - radius, y, z - radius],
+            max: [x + radius, y + 2. * (self.body.half_extent_y() + skin), z + radius],
+        }
+    }
+
     pub fn rebase(&mut self, island: &WalkIsland) -> bool {
         let next = island.ground.frame;
         let [x, y, z] = next.local(self.frame.world(self.body.feet().to_array()));
@@ -318,7 +330,14 @@ fn planet_walk_preserves_a_jump_across_a_leaf() {
                 .frame
                 .rotate_into(next.ground.frame, [yaw.sin(), 0., -yaw.cos()]);
             yaw = x.atan2(-z);
+            let bounds = walker.clearance_in(next.ground.frame);
             assert!(walker.rebase(&next));
+            let feet = walker.body.feet();
+            let radius = tuning::capsule::RADIUS_M + tuning::capsule::CONTROLLER_OFFSET_M;
+            let half = walker.body.half_extent_y() + tuning::capsule::CONTROLLER_OFFSET_M;
+            let span = DVec3::new(radius, half, radius);
+            assert!(DVec3::from_array(bounds.min).distance(feet + DVec3::Y * half - span) < 1e-6);
+            assert!(DVec3::from_array(bounds.max).distance(feet + DVec3::Y * half + span) < 1e-6);
             assert_eq!(walker.body.vertical_velocity, speed);
             assert!(walker.position().ecef().distance(p.ecef()) < 1e-5);
             island = next;

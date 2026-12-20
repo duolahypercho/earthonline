@@ -222,7 +222,7 @@ impl Cook {
     }
 
     fn cook(&mut self, p: GeoPos, previous: Option<LocalFrame>, walking: bool) -> Result<Cut> {
-        self.cook_for(p, previous, walking, None)
+        self.cook_for(p, previous, walking, None, None)
     }
 
     fn cook_for(
@@ -231,6 +231,7 @@ impl Cook {
         previous: Option<LocalFrame>,
         walking: bool,
         preferred: Option<Revision>,
+        clearance: Option<(Bounds, Arc<Scene>)>,
     ) -> Result<Cut> {
         let focus = focus(p);
         let start = std::time::Instant::now();
@@ -275,7 +276,10 @@ impl Cook {
                     && ["wood-siding", "painted-steel"].iter().all(|&k| kit.palette_index.contains_key(k))
                 {
                     let required = models.len();
-                    benches = catalog.append_benches(&self.stream, p, pin, self.cache.as_deref(), &self.models, &mut models)?;
+                    benches = catalog.append_benches(
+                        &self.stream, p, pin, self.cache.as_deref(), &self.models, &mut models,
+                        clearance.as_ref().map(|(b, scene)| (*b, scene.as_ref())),
+                    )?;
                     optional = models.len() - required;
                 }
             }
@@ -370,6 +374,7 @@ enum Command {
     Retire,
     Build {
         work: Work,
+        clearance: Option<(Bounds, Arc<Scene>)>,
         preferred: Option<Revision>,
         reply: SyncSender<Result<Cut>>,
     },
@@ -510,6 +515,7 @@ impl Flight {
                     while let Ok(command) = commands.recv() {
                         let Command::Build {
                             work,
+                            clearance,
                             preferred,
                             reply,
                         } = command
@@ -520,7 +526,7 @@ impl Flight {
                         };
                         let result = match work {
                             Work::Replace(p, previous, walk) => {
-                                cook.cook_for(p, previous, walk, preferred)
+                                cook.cook_for(p, previous, walk, preferred, clearance)
                             }
                             Work::Land {
                                 target,
@@ -548,7 +554,7 @@ impl Flight {
                                         benches,
                                     })
                                 } else {
-                                    cook.cook_for(target, Some(ground.frame), true, preferred)
+                                    cook.cook_for(target, Some(ground.frame), true, preferred, clearance)
                                 }
                             }
                         };
@@ -809,6 +815,12 @@ impl Flight {
         self.tx
             .try_send(Command::Build {
                 work,
+                // Navigation pauses while this cut is pending. Only an actual
+                // walker has a body to protect, never a flight or first landing.
+                clearance: self.walker.as_ref().zip(self.active.as_ref()).map(|(w, cut)| {
+                    let frame = LocalFrame::at(GeoPos::new(p.lat(), p.lon(), 0.).unwrap());
+                    (w.clearance_in(frame), cut.scene.clone())
+                }),
                 preferred,
                 reply,
             })
@@ -911,7 +923,11 @@ impl Flight {
             .filter(|c| c.focus == focus(p) && requested.is_none_or(|pin| c.pinned == Some(pin)))
             // Crossing a distance boundary in a crowded cell needs the same
             // atomic replacement of scenery and collision as crossing a tile.
-            .filter(|c| c.benches.as_ref().is_none_or(|b| b.current(p)));
+            .filter(|c| c.benches.as_ref().is_none_or(|b| {
+                b.current(p) || self.walker.as_ref().is_some_and(|w| {
+                    b.occupied(w.clearance_in(c.ground.frame))
+                })
+            }));
         if same.is_some_and(|c| !self.grounded || c.island.is_some()) {
             self.camera_cut |= self.jumping;
             return self.commit(p, fly, grid);

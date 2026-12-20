@@ -120,9 +120,16 @@ struct Site {
 pub(crate) struct Window {
     origin: Ecef,
     sites: Box<[Site]>,
+    // Same tangent as the published collision island, including sites
+    // excluded by spacing or the optional lighting prefix.
+    bounds: Box<[Bounds]>,
     indices: [usize; MAX_VISIBLE],
     count: usize,
     limit: usize,
+}
+
+fn overlaps(a: Bounds, b: Bounds) -> bool {
+    (0..3).all(|k| a.min[k] <= b.max[k] && b.min[k] <= a.max[k])
 }
 
 fn centre(eye: GeoPos) -> Ecef {
@@ -151,6 +158,7 @@ impl Window {
         (picked, n)
     }
 
+    #[cfg(test)]
     fn chosen(&self) -> impl Iterator<Item = &Site> {
         self.indices[..self.count].iter().map(|&i| &self.sites[i])
     }
@@ -161,7 +169,16 @@ impl Window {
         assert!(n <= self.count);
         if n < self.count { self.limit = n; }
         self.count = n;
-        (n > 0 && n < self.sites.len()).then(|| Arc::new(self))
+        // A crossing may have deferred every seat near the walker. Keep
+        // watching that window unless the actual lighting cap was zero.
+        (self.limit > 0 && n < self.sites.len()).then(|| Arc::new(self))
+    }
+
+    /// Hold this cut while a swap could put a bench into the capsule or
+    /// retire one underfoot. A recook may change the lighting prefix, so
+    /// check all surveyed candidates (at most MAX_SURVEY) before queuing.
+    pub(crate) fn occupied(&self, clearance: Bounds) -> bool {
+        self.bounds.iter().any(|&b| overlaps(b, clearance))
     }
 
     pub(crate) fn current(&self, eye: GeoPos) -> bool {
@@ -183,6 +200,7 @@ fn select(
     let focus = CellId::at(eye, DETAIL_LEVEL);
     let mut window = Window {
         origin: centre(eye),
+        bounds: Box::default(),
         sites: benches.iter().enumerate().filter_map(|(index, b)| {
             let anchor = b.anchor(geoid, &sample)?;
             Some(Site {
@@ -356,6 +374,7 @@ impl Catalog {
         cache_dir: Option<&Path>,
         previous: &[Exterior],
         models: &mut Vec<Exterior>,
+        clearance: Option<(Bounds, &eo_render::planet::Scene)>,
     ) -> Result<Option<Window>> {
         let limit = budget(
             models.len(),
@@ -364,7 +383,7 @@ impl Catalog {
         if limit == 0 || self.benches.is_empty() {
             return Ok(None);
         }
-        let sites = select(&self.benches, eye, limit, stream.store().geoid_m(), |p| {
+        let mut sites = select(&self.benches, eye, limit, stream.store().geoid_m(), |p| {
             stream.detail_surface(p)?.geodetic().map(|p| p.height())
         });
         if sites.count == 0 {
@@ -393,23 +412,48 @@ impl Catalog {
             };
             (m, collision, resource)
         };
-        for site in sites.chosen() {
+        let source: Arc<str> = "osm/node".into();
+        let placement = |site: &Site| {
             let b = &self.benches[site.index];
-            let anchor = site.anchor;
-            let placement = Placement {
+            Placement {
                 object: ObjectId {
-                    source: "osm/node".into(),
+                    source: source.clone(),
                     key: b.key,
                 },
                 resource: resource.clone(),
                 survey: Some(b.survey),
-                anchor,
+                anchor: site.anchor,
                 basis: b.basis,
                 local_bounds: Bounds {
                     min: model.min.map(f64::from),
                     max: model.max.map(f64::from),
                 },
-            };
+            }
+        };
+        let frame = LocalFrame::at(GeoPos::new(eye.lat(), eye.lon(), 0.).unwrap());
+        sites.bounds = sites.sites.iter().map(|s| placement(s).in_frame(frame).bounds).collect();
+        // At a cell boundary we must advance terrain. Remove any conflicting
+        // arrival before lighting and collision see the same ordered prefix.
+        let count = sites.count;
+        sites.count = 0;
+        for i in 0..count {
+            let index = sites.indices[i];
+            let placement = placement(&sites.sites[index]);
+            // A cancelled cook can leave different fitted models on the worker.
+            // Only the displayed cut proves that a collider is already present.
+            if let Some((capsule, scene)) = clearance
+                && overlaps(sites.bounds[index], capsule)
+                && !scene.objects.iter().any(|(old, _)| {
+                    old.object == placement.object
+                        && old.resource == placement.resource
+                        && old.anchor == placement.anchor
+                        && old.basis == placement.basis
+                })
+            {
+                continue;
+            }
+            sites.indices[sites.count] = index;
+            sites.count += 1;
             models.push(Exterior::rigid(placement, model.clone(), collision.clone()));
         }
         Ok(Some(sites))
