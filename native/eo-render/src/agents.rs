@@ -383,6 +383,9 @@ fn car_lamps_first(src: &str, garage: bool) -> Option<String> {
     }
     let start = src.find("\nfn look_light(")?;
     let (body, _) = src[start..].split_once("\n}\n")?;
+    if garage != body.contains("    let gl_e = select(") {
+        return None;
+    }
     let at = |marker: &str| body.find(marker).map(|i| start + i);
     let insert = at("    let kind = objects[object].kind")?;
     let ao = at("    var ao4 = vec4<f32>(")?..at("    var ao_d = vec3<f32>(ao);")?;
@@ -5291,6 +5294,104 @@ mod tests {
                     assert!(receiver == crate::rt_composite::receiver_source(&opaque, "AgOut", "ag_shade(in)"));
                 }
             });
+        }
+    }
+
+    #[test]
+    fn car_receiver_lamp_order_permutations() {
+        use super::car_split::{Kinds, specialise};
+        use crate::look::{ShaderFeatures, with_shader_features};
+        let fleet = Kinds::of(&eo_agents::AgentMaterial { flags: eo_agents::M_PAINT | eo_agents::M_HEAD, ..Default::default() });
+        for garage_lights in [false, true] {
+            let f = ShaderFeatures {
+                car_materials: true, car_finish: true, car_wet: true, physical_materials: true, garage_lights,
+                rt_gi: true, rt_reflect: true, rt_shadows: true, restir_di: true, glass_rt: true,
+                pt_restir_di: false, interior_volumes: false, supermarket: false, interior_pbr: false,
+                ..ShaderFeatures::ALL
+            };
+            with_shader_features(f, || {
+                let cars = super::physical_materials_test_source().replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 1u;", 1);
+                let (opaque, _) = specialise(&cars, fleet).unwrap();
+                for module in [&cars, &opaque] {
+                    let original = crate::rt_composite::receiver_source(module, "AgOut", "ag_shade(in)")
+                        .replacen("// CAR_DI_COVERAGE", crate::look::sf_select(super::CAR_DI_COVERAGE).trim_end(), 1)
+                        .replacen("// CAR_DI_LAMP", super::CAR_DI_LAMP, 1)
+                        + "\nvar<private> ag_trace_diffuse: bool;\n";
+                    let receiver = super::car_receiver_source(module, "AgOut", "ag_shade(in)");
+                    crate::cache_visibility_test::validate(&receiver);
+                    assert!(receiver != original, "expected early lamps, garage={garage_lights}");
+                    for guard in ["SF_GLASS_RT", "SF_INTERIOR_VOLUMES", "SF_RESTIR_DI"] {
+                        let guarded = original.replacen(&format!("const {guard}: bool = false;"), &format!("const {guard}: bool = true;"), 1);
+                        assert!(super::car_lamps_first(&guarded, garage_lights).is_none(), "{guard}");
+                    }
+                    assert!(super::car_lamps_first(&original, !garage_lights).is_none());
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn car_receiver_early_lamps_preserve_debug_and_diffuse_ownership() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        let f = ShaderFeatures {
+            car_materials: true, car_finish: true, garage_lights: true, physical_materials: true,
+            rt_gi: true, rt_reflect: true, rt_shadows: true, restir_di: true,
+            ..ShaderFeatures::NONE
+        };
+        let receiver = with_shader_features(f, || {
+            let cars = super::physical_materials_test_source().replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 1u;", 1);
+            super::car_receiver_source(&cars, "AgOut", "ag_shade(in)")
+        });
+        let (_, light) = receiver.split_once("\nfn look_light(").unwrap();
+        let setup = &light[light.find("    var rough_loc = rough;").unwrap()..light.find("    let kind = objects[object].kind").unwrap()];
+        let lamp = super::CAR_DI_LAMP;
+        // Run the scheduled block with one lamp. Its side effect exposes
+        // a duplicate evaluation or a missed AO diagnostic bypass.
+        let probe = format!(r#"
+struct Frame {{ copy_step: vec3f }}
+struct Look {{ ao_params: vec3f }}
+struct Material {{ flags: u32 }}
+struct Light {{ kind: u32, range: f32 }}
+const F_THIN_GLASS = 1u;
+const GL_ENCLOSURE = true;
+var<private> ag_trace_diffuse: bool;
+var<private> calls: f32;
+fn sky_local_lights_ao(world: vec3f, n: vec3f, v: vec3f, pigment: vec3f, f0: vec3f, rough: f32, ao: f32) -> vec3f {{
+    calls += 1.;
+    let li = Light(u32(world.x), world.y);
+    var diffuse = pigment;
+    {lamp}
+    return vec3f(diffuse.x, rough, ao);
+}}
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {{
+    let i = id.x;
+    let frame = Frame(vec3f(select(0., 1., i == 1u)));
+    let look = Look(vec3f(select(select(0., 1., i == 2u), 10., i == 3u)));
+    let glass = i == 4u;
+    let m = Material(F_THIN_GLASS);
+    let gl_e = select(1., 0.5, i == 5u);
+    let world = vec3f(select(0., 5., i == 6u), select(4., 0.1, i == 7u), 0.);
+    let n = vec3f(0., 1., 0.);
+    let v = n;
+    let f0 = vec3f(0.04);
+    let diffuse = vec3f(0.25);
+    let rough = 0.5;
+    let ao = 0.75;
+    {setup}
+    results[2u * i] = vec4f(local_lit, calls);
+    results[2u * i + 1u] = vec4f(0.);
+}}
+"#);
+        let Some(rows) = crate::metal_energy_tests::read_grid(probe, 8, 1) else { return };
+        for (i, row) in rows.iter().enumerate() {
+            let expected = match i {
+                0 => [0., 0.5, 0.75, 1.], // traced diffuse, raster specular
+                2 => [0.; 4], // AO only
+                _ => [0.25, 0.5, 0.75, 1.],
+            };
+            assert_eq!(row[..4], expected, "lamp case {i}");
         }
     }
 
