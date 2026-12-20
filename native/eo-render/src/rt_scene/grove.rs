@@ -103,83 +103,100 @@ impl Layout {
     fn admit(self, snapshot: &Snapshot, demand: &[Demand], pairs: &mut [Option<Pair>],
         clean: impl Fn(usize, Pair) -> Option<usize>,
     ) -> Admission {
-        let mut a = Admission::default();
+        let mut unavailable = 0;
         let mut requests = Vec::new();
-        let mut used = Vec::new();
-        let mut left = snapshot.allowance.min(self.triangles);
+        let allowance = snapshot.allowance.min(self.triangles);
         for (i, entry) in pairs.iter_mut().enumerate() {
             let Some(p) = *entry else { continue };
             if !snapshot.ready.get(i).copied().unwrap_or(false) {
                 *entry = None;
-                a.deferred += 1;
+                unavailable += 1;
             } else {
                 let at = clean(i, p);
-                if let Some(start) = at {
-                    used.push((start, start + words(p), i));
-                }
                 requests.push((i, p, at));
             }
         }
-        used.sort_unstable();
         let priority = |i: usize| demand[i].camera.max(demand[i].c0);
         requests.sort_unstable_by_key(|&(i, _, at)| (Reverse(priority(i)), at.is_none(), i));
-        let unavailable = a.deferred;
-        let mut fragmented = false;
-        for (rank, &(i, pair, at)) in requests.iter().enumerate() {
-            if at.is_some() && used.iter().any(|&(_, _, owner)| owner == i) {
-                a.vertices[pair.slot] = at;
-                continue;
+        // Compare in demand order. Fitting a later request must never
+        // displace an earlier camera owner merely to save a clean caster.
+        let wins = |candidate: &Admission, current: &Admission| {
+            for &(_, p, _) in &requests {
+                let a = candidate.vertices[p.slot].is_some();
+                let b = current.vertices[p.slot].is_some();
+                if a != b { return a; }
             }
-            let cost = u64::from(pair.indices / 3);
-            if cost > left {
-                pairs[i] = None;
-                a.deferred += 1;
-                continue;
-            }
-            let count = words(pair);
-            let gap = |used: &[(usize, usize, usize)], minimum| {
-                let mut start = self.data.next_multiple_of(VERTEX);
-                for &(lo, hi, owner) in used {
-                    if priority(owner) < minimum { continue; }
-                    if start + count <= lo { break; }
-                    start = hi.next_multiple_of(VERTEX);
+            false
+        };
+        let place = |relocate: bool| {
+            let mut a = Admission { deferred: unavailable, ..Default::default() };
+            let mut used: Vec<_> = requests.iter().filter_map(|&(i, p, at)| {
+                at.map(|start| (start, start + words(p), i))
+            }).collect();
+            used.sort_unstable();
+            let mut left = allowance;
+            let mut changed = false;
+            let mut fragmented = false;
+            for (rank, &(i, pair, at)) in requests.iter().enumerate() {
+                if at.is_some() && used.iter().any(|&(_, _, owner)| owner == i) {
+                    a.vertices[pair.slot] = at;
+                    continue;
                 }
-                (start + count <= self.end).then_some(start)
-            };
-            // Moving an affordable earlier owner can preserve a clean sun
-            // caster whose own rebuild would exceed the remaining allowance.
-            // Displace overlapping lower-priority reservations only as a last
-            // resort. They still get a chance to rebuild later in this pass.
-            let placement = gap(&used, 0).map(|at| (at, 0)).or_else(|| {
-                self.relocate(&mut used, &requests[..rank], &mut a, count, left - cost)
-            }).or_else(|| gap(&used, priority(i)).map(|at| (at, 0)));
-            if let Some((start, relocation)) = placement {
-                used.retain(|&(lo, hi, _)| hi <= start || lo >= start + count);
-                used.insert(used.partition_point(|&(v, _, _)| v < start), (start, start + count, i));
-                a.vertices[pair.slot] = Some(start);
-                left -= cost + relocation;
-            } else {
-                fragmented |= used.iter().any(|&(lo, _, _)| lo > self.data);
-                pairs[i] = None;
-                a.deferred += 1;
+                let cost = u64::from(pair.indices / 3);
+                if cost > left {
+                    a.deferred += 1;
+                    continue;
+                }
+                let count = words(pair);
+                let gap = |used: &[(usize, usize, usize)], minimum| {
+                    let mut start = self.data.next_multiple_of(VERTEX);
+                    for &(lo, hi, owner) in used {
+                        if priority(owner) < minimum { continue; }
+                        if start + count <= lo { break; }
+                        start = hi.next_multiple_of(VERTEX);
+                    }
+                    (start + count <= self.end).then_some(start)
+                };
+                // Moving an affordable earlier owner can preserve a clean sun
+                // caster whose own rebuild would exceed the remaining allowance.
+                // Displace overlapping lower-priority reservations only as a last
+                // resort. They still get a chance to rebuild later in this pass.
+                let placement = gap(&used, 0).map(|at| (at, 0)).or_else(|| {
+                    if !relocate { return None; }
+                    let moved = self.relocate(&mut used, &requests[..rank], &mut a, count, left - cost);
+                    changed |= moved.is_some();
+                    moved
+                }).or_else(|| gap(&used, priority(i)).map(|at| (at, 0)));
+                if let Some((start, relocation)) = placement {
+                    used.retain(|&(lo, hi, _)| hi <= start || lo >= start + count);
+                    used.insert(used.partition_point(|&(v, _, _)| v < start), (start, start + count, i));
+                    a.vertices[pair.slot] = Some(start);
+                    left -= cost + relocation;
+                } else {
+                    fragmented |= used.iter().any(|&(lo, _, _)| lo > self.data);
+                    a.deferred += 1;
+                }
             }
+            (a, changed, fragmented)
+        };
+        let (mut best, moved, mut fragmented) = place(true);
+        if moved && best.deferred != unavailable {
+            // Rebuilding a retained mesh can spend the final triangles
+            // needed by another new owner. Compare the displacement path
+            // only when a relocation coincides with a denied request.
+            let (other, _, split) = place(false);
+            if wins(&other, &best) { best = other; }
+            fragmented |= split;
         }
         if fragmented && requests.iter().any(|r| r.2.is_some()) {
-            // A small retained plant can split the ray pool into two gaps.
-            // Try one compact layout. Every relocation needs a fresh build,
-            // and no previously admitted higher priority owner may be lost.
+            // Compaction must also pay for every address that changes.
             let mut packed = Admission { deferred: unavailable, ..Default::default() };
-            let mut remaining = snapshot.allowance.min(self.triangles);
+            let mut remaining = allowance;
             let mut next = self.data.next_multiple_of(VERTEX);
-            let mut improved = false;
-            for &(i, pair, old) in &requests {
+            for &(_, pair, old) in &requests {
                 let end = next + words(pair);
                 let rebuild = if old == Some(next) { 0 } else { u64::from(pair.indices / 3) };
                 let fits = rebuild <= remaining && end <= self.end;
-                if !improved && fits != pairs[i].is_some() {
-                    if !fits { return a; }
-                    improved = true;
-                }
                 if fits {
                     packed.vertices[pair.slot] = Some(next);
                     next = end.next_multiple_of(VERTEX);
@@ -188,14 +205,12 @@ impl Layout {
                     packed.deferred += 1;
                 }
             }
-            if improved {
-                for &(i, pair, _) in &requests {
-                    pairs[i] = packed.vertices[pair.slot].map(|_| pair);
-                }
-                return packed;
-            }
+            if wins(&packed, &best) { best = packed; }
         }
-        a
+        for (i, pair, _) in requests {
+            if best.vertices[pair.slot].is_none() { pairs[i] = None; }
+        }
+        best
     }
 }
 

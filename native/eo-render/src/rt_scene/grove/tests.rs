@@ -203,6 +203,19 @@ fn grove_rt_relocates_before_displacing_an_expensive_clean_caster() {
         let retained = layout.admit(&quiet, &demand, &mut pairs, |_, p| plan.vertices[p.slot]);
         assert_eq!(retained.vertices, plan.vertices);
     }
+
+    // Charging the same 2k move would deny this extra camera-visible
+    // plant. Keeping the old position frees its build budget instead.
+    let extra = Pair { slot: 4, ..first };
+    let mut pairs = [Some(first), Some(sun), Some(eye), Some(extra)];
+    let demand = [demand[0], demand[1], demand[2], Demand { camera: 16_400, c0: 0 }];
+    let request = Snapshot { allowance: 12_000, ready: vec![true; 4], ..Default::default() };
+    let plan = layout.admit(&request, &demand, &mut pairs, |i, _| old.get(i).copied().flatten());
+    assert_eq!(pairs, [Some(first), None, Some(eye), Some(extra)]);
+    assert_eq!(plan.deferred, 1);
+    assert_eq!(plan.vertices[first.slot], old[0]);
+    assert_eq!(plan.vertices[eye.slot], Some(head + 130_000));
+    assert_eq!(plan.vertices[extra.slot], Some(head));
 }
 
 #[test]
