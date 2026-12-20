@@ -158,23 +158,28 @@ fn combined_play_reentry() -> Result<()> {
         view_formats: &[],
     });
     let output = color.create_view(&Default::default());
+    let pixels_bytes = u64::from(W * H * 4);
+    let city_bytes = r.counter_buffer().size();
     let read = ctx.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("combined planet readback"),
-        size: u64::from(W * H * 4),
+        size: pixels_bytes + city_bytes + 4,
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
     let [x, z] = crate::bench::spawn();
     let mut city = Camera::new(Vec3::new(x, 125., z + 95.), 0., -0.85, aspect);
     let mut sf = None;
+    let mut sf_casters = false;
     for (label, regional) in [
         ("first", true),
         ("locate", false),
         ("sf", false),
         ("region", true),
+        ("region-still", true),
         ("return", false),
     ] {
         let scope = ctx.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let before = r.cluster_draw.as_ref().unwrap().stats();
         r.set_planet(&ctx, regional.then_some(scene), false);
         r.update(&ctx.queue, if regional { &remote } else { &city });
         let mut enc = ctx.device.create_command_encoder(&Default::default());
@@ -197,11 +202,52 @@ fn combined_play_reentry() -> Result<()> {
             },
             extent,
         );
+        enc.copy_buffer_to_buffer(r.counter_buffer(), 0, &read, pixels_bytes, city_bytes);
+        enc.copy_buffer_to_buffer(
+            r.look.shadow_counter_buffer(),
+            0,
+            &read,
+            pixels_bytes + city_bytes,
+            4,
+        );
         ctx.queue.submit([enc.finish()]);
         if let Some(error) = pollster::block_on(scope.pop()) {
             anyhow::bail!("{label}: {error}");
         }
-        let rgba = eo_render::read_mapped(&ctx, &read)?;
+        let bytes = eo_render::read_mapped(&ctx, &read)?;
+        let (rgba, counts) = bytes.split_at(pixels_bytes as usize);
+        let (city_counts, c0) = counts.split_at(city_bytes as usize);
+        let casters = u32::from_le_bytes(c0.try_into().unwrap());
+        let mask = r.look.encoded_shadow_mask();
+        if regional {
+            // Even a still capture while parked must leave the last real
+            // camera's in-flight demand for the returning SF view.
+            draw.capture_feedback(&ctx);
+            let after = draw.stats();
+            ensure!(
+                after.submitted_serial == before.submitted_serial
+                    && after.consumed_serial == before.consumed_serial
+                    && after.missed_copies == before.missed_copies
+                    && after.kit_switches == before.kit_switches
+                    && after.uploaded_bytes == before.uploaded_bytes
+                    && after.evicted_pages == before.evicted_pages
+                    && after.resident_pages == before.resident_pages,
+                "{label} advanced the parked city stream"
+            );
+            ensure!(city_counts.iter().all(|&b| b == 0) && mask == 0 && casters == 0);
+            ensure!(r.virtual_shadow_stats()["active"] == false);
+            ensure!(draw.visibility().is_none() && draw.snapshot().is_empty());
+            ensure!(after.visible == 0 && after.nanite.shading_triangles == 0);
+        } else {
+            let after = draw.stats();
+            ensure!(after.submitted_serial == before.submitted_serial + 1);
+            ensure!(after.consumed_serial == before.submitted_serial);
+            if label == "sf" {
+                sf_casters = mask & 1 != 0 && casters > 0;
+            } else if label == "return" && sf_casters {
+                ensure!(mask & 1 != 0 && casters > 0, "lost SF near casters on return");
+            }
+        }
         let pixels = rgba.chunks_exact(4).filter(|c| c[..3] != [0; 3]).count();
         ensure!(pixels > 100, "empty {label}");
         eprintln!(

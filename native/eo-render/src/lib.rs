@@ -3968,8 +3968,13 @@ impl Renderer {
             let (sun_dir, sun_col, amb_col) = self.look.decal_light();
             md.update_frame(queue, cam.view_proj(), cam.eye, sun_dir, sun_col, amb_col);
         }
+        let city_view = self.planet.is_none();
         if let Some(c) = &self.cluster_draw {
-            c.update(queue, cam, self.look.render_size().1);
+            if city_view {
+                c.update(queue, cam, self.look.render_size().1);
+            } else {
+                c.park();
+            }
         }
         let (prev_ug, ug) = if self.planet.is_some() {
             self.look.sky.outside_city()
@@ -3983,7 +3988,14 @@ impl Renderer {
         if self.planet.is_none() && !self.compact && let Some(w) = self.water.get() {
             w.locate_fallback_dive(cam, inland.is_some());
         }
-        if let Some(c) = &self.counts {
+        if !city_view {
+            // A regional eye is in a different tangent frame. Freeze city bounds
+            // and recover them once from the returning SF camera, even if the
+            // two local eye positions happen to be identical.
+            if let Some(c) = &self.counts && self.last_view.lock().unwrap().take().is_some() {
+                c.force_full();
+            }
+        } else if let Some(c) = &self.counts {
             // a cut (the camera moved CUT_M or turned past CUT_COS since the last
             // update): recover bounds for the new view while read-backs catch up.
             // Also recover when leaving `no_sky_portal` (underground roof cut lifted).
@@ -4025,9 +4037,11 @@ impl Renderer {
                 self.probe.recapture_if_overflowed();
             }
         }
-        self.observe_view(cam, None); // the streamers' view (unjittered)
+        if city_view {
+            self.observe_view(cam, None); // the streamers' view (unjittered)
+        }
         // (the bounded draws) the guards' ring margins follow the camera's speed (bounds.rs).
-        let ring_margin = if self.bounded {
+        let ring_margin = if city_view && self.bounded {
             let speed = {
                 let mut b = self.draw_bounds.lock().unwrap();
                 let step = b.motion.0.map(|e| e.distance(cam.eye)).unwrap_or(0.0);
@@ -4299,7 +4313,7 @@ impl Renderer {
         {
             hp.defer_this_frame();
         }
-        if self.bounded {
+        if city_view && self.bounded {
             self.plan_bounds(queue, cam, occlusion, ring_margin);
         }
         if let Some(a) = self.agents.get() {
@@ -4308,11 +4322,11 @@ impl Renderer {
             a.update(queue, cam, &self.look, 0.0); // agents
             a.update_hero(queue, cam, &self.look, self.look.sky.world_time()); // (`--npc-hero`) the heroes, on the world's clock
         }
-        if let Some(p) = self.props.get() {
+        if city_view && let Some(p) = self.props.get() {
             p.set_cc0_run(self.cc0.run_bits()); // the tree basins' soil scan
             p.update_with_suppress(queue, cam, &self.look, occlusion && self.compact, ug.no_sky_portal); // props
         }
-        if !ug.no_sky_portal {
+        if city_view && !ug.no_sky_portal {
             self.groundcover.update(queue, cam, &self.look, occlusion && self.compact, self.structures.get().map(|s| s.world()));
             if let Some(hr) = &self.hybrid_rooms {
                 hr.update(queue, vp, cam.eye);
@@ -4350,7 +4364,7 @@ impl Renderer {
         if self.probe_grid.active(&self.look) {
             self.probe.set_counted_active(self.probe_grid.draws_this_frame());
         }
-        if let Some(counts) = &self.counts {
+        if city_view && let Some(counts) = &self.counts {
             counts.prepare_recovery(queue, |enc| {
                 // Without the depth test the city's opaque count bounds both
                 // partitions, even if all visibility changes in this frame.
@@ -4373,7 +4387,9 @@ impl Renderer {
             // the frame's shadow-cull uniform back where the recovery wrote its own
             self.look.restore_shadow_cull(queue);
         }
-        queue.write_buffer(&self.cull_params_buf, 0, bytemuck::bytes_of(&params));
+        if city_view {
+            queue.write_buffer(&self.cull_params_buf, 0, bytemuck::bytes_of(&params));
+        }
     }
 
     /// the bounded lists' read-back and this frame's bounds (once a frame, after
@@ -4475,7 +4491,7 @@ impl Renderer {
     /// the count emulation's read-back bounds or one slot per object; before
     /// the first plan, nothing: every bound 0).
     pub fn frame_bounds(&self) -> Option<FrameBounds> {
-        if !self.bounded {
+        if !self.bounded || self.planet.is_some() {
             return None;
         }
         Some(self.draw_bounds.lock().unwrap().now.unwrap_or_default())
@@ -4525,9 +4541,16 @@ impl Renderer {
     }
 
     fn encode_cull(&self, enc: &mut wgpu::CommandEncoder, occlusion: bool, ts: Option<(&wgpu::QuerySet, u32)>) {
+        enc.clear_buffer(&self.counter_buf, 0, None);
+        if self.planet.is_some() {
+            // The city cull itself writes the cluster routes and demand bitmap.
+            // Keep both intact until the next city selection, including when
+            // the last city's diagnostic copy could not get a staging slot.
+            lighting::empty_span(enc, ts, 0, "lod+cull (regional view)");
+            return;
+        }
         if let Some(c) = &self.cluster_draw { c.clear(enc); }
         let ug = self.look.sky.underground_frame();
-        enc.clear_buffer(&self.counter_buf, 0, None);
         // (the bounded draws: the far layer's and the distant trees' bounds; a list not planned draws nothing)
         let fb = self.frame_bounds();
         let hlod = self.hlod.get().filter(|_| !ug.no_sky_portal); // hlod
@@ -4644,7 +4667,8 @@ impl Renderer {
         }
         let (ug, far_lamps_live) = self.look.sky.city_visibility();
         let far_lights = self.hlod_lights.get().filter(|_| far_lamps_live);
-        if let Some(c) = &self.counts {
+        let city_view = self.planet.is_none();
+        if city_view && let Some(c) = &self.counts {
             if self.last_view.lock().unwrap().is_some_and(|(_, seen_w, seen_a)| seen_w != self.vis_writes() + self.occlusion.resets() || seen_a != self.vis_added()) {
                 c.relax(); // written since the update: no motion-aware bound this frame
             }
@@ -4842,7 +4866,6 @@ impl Renderer {
         }
         let active_blend = if use_blend_rt { self.blend_rt_pipeline.as_ref().unwrap() } else { &self.blend_pipeline };
         // the bridges' wire members over the resolved frame (single-sample depth only), not in the glass pass.
-        let city_view = self.planet.is_none();
         let wire_overlay = city_view && !ug.no_sky_portal && !self.debug_ids && depth.texture().sample_count() == 1 && self.landmarks.get().is_some_and(|l| l.overlay());
         // (`--taa-polish`) draw unjittered tent-CDF street + bridge wires onto non-history `post_hdr`
         // AFTER `sky-resolve` and BEFORE DoF / Motion Blur / `sky-bloom` (never touching `t.hist[parity]`).
@@ -5426,8 +5449,8 @@ impl Renderer {
                 }
             }
         }
-        if let Some(c) = &self.cluster_draw { c.feedback(enc); }
-        if rest_meas & 2 == 0 && let Some(p) = self.props.get() {
+        if city_view && let Some(c) = &self.cluster_draw { c.feedback(enc); }
+        if city_view && rest_meas & 2 == 0 && let Some(p) = self.props.get() {
             p.foliage_feedback(enc);
         }
         self.request_virtual_pages(enc, active_depth, drs_active_size.unwrap_or(render_size), lts);
@@ -5976,7 +5999,7 @@ impl Renderer {
         }
         self.look.set_post_hdr_override(None);
         if let Some(m) = samples { m.capture(enc, "display", output); }
-        if let Some(c) = &self.counts {
+        if city_view && let Some(c) = &self.counts {
             let issued = self.main_lists.as_ref().zip(city_bounds.as_ref().map(|b| b.as_slice()));
             c.encode_copies_with_limits(enc, issued);
         }
@@ -6006,6 +6029,9 @@ impl Renderer {
     /// Run only the LOD + cull passes for `cam` and read back what they wrote.
     /// For tests and diagnostics; blocks.
     pub fn cull_readback(&self, ctx: &GpuContext, cam: &Camera) -> Result<CullReadback> {
+        if self.planet.is_some() {
+            return Err(anyhow!("city cull is parked during a regional view"));
+        }
         self.update_with(&ctx.queue, cam, false); // the frustum + LOD reference
         let mut enc = ctx.device.create_command_encoder(&Default::default());
         if let Some(c) = &self.counts {

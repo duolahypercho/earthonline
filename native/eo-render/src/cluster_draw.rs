@@ -256,6 +256,25 @@ pub struct ClusterStats {
     pub evicted_pages: u64,
 }
 
+impl ClusterStats {
+    fn read_selection(&mut self, words: &[u32]) {
+        self.visible = words[15];
+        self.fine = words[16];
+        self.coarse = self.visible - self.fine;
+        self.fallback = words[17];
+        self.triangles = words[18];
+        self.max_error_millipx = (f32::from_bits(words[19]) * 1000.0).round() as u32;
+        self.kit_visible = words[20];
+        self.kit_fine = words[21];
+        self.kit_triangles = words[22];
+        self.kit_source_triangles = words[23];
+        self.kit_parent_triangles = words[24];
+        self.groups_drawn = words[25];
+        self.groups_refined = words[26];
+        self.source_triangles = words[27];
+    }
+}
+
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
 struct Projection {
@@ -283,6 +302,7 @@ struct Readback {
     bytes: u64,
 }
 struct Stream {
+    parked: bool,
     residency: Residency,
     stats: ClusterStats,
     reads: [Readback; FEEDBACK_SLOTS],
@@ -725,6 +745,7 @@ impl ClusterDraw {
         };
         cooked.pages.resize_with(page_count, Vec::new);
         let stream = Mutex::new(Stream {
+            parked: false,
             residency: Residency::new(page_count, slot_count),
             stats,
             reads,
@@ -772,6 +793,23 @@ impl ClusterDraw {
         })
     }
 
+    /// Keep the resident banks, serials and staging ring. A regional camera
+    /// has no selections in this namespace, even if its local eye is near SF.
+    pub(crate) fn park(&self) {
+        let mut stream = self.stream.lock().unwrap();
+        if stream.parked {
+            return;
+        }
+        stream.parked = true;
+        stream.snapshot.clear();
+        let s = &mut stream.stats;
+        s.nanite.read(&[0; traversal::FEEDBACK]);
+        s.read_selection(&[0; HEADER_WORDS]);
+        s.requested_pages = 0;
+        s.missing_pages = 0;
+        s.uploaded_pages = 0;
+    }
+
     /// After reading a still or clip frame, before encoding the next one.
     /// Gameplay never waits on staging. Its saturated ring can drop the
     /// final copy of a capture, even after every submitted command finished.
@@ -779,6 +817,9 @@ impl ClusterDraw {
     pub fn capture_feedback(&self, ctx: &GpuContext) {
         if self.diagnostics.load(Ordering::Relaxed) {
             let mut stream = self.stream.lock().unwrap();
+            if stream.parked {
+                return;
+            }
             let serial = stream.stats.submitted_serial;
             let ready = |r: &Readback| r.state.load(Ordering::Acquire) == READY;
             if serial > stream.stats.consumed_serial
@@ -810,6 +851,12 @@ impl ClusterDraw {
     /// Late readbacks may arrive out of order. Never undo more recent demand.
     pub fn take_feedback(&self, queue: &wgpu::Queue) {
         let mut stream = self.stream.lock().unwrap();
+        if !stream.parked {
+            self.consume_ready(queue, &mut stream);
+        }
+    }
+
+    fn consume_ready(&self, queue: &wgpu::Queue, stream: &mut Stream) {
         let next = stream
             .reads
             .iter()
@@ -937,28 +984,19 @@ impl ClusterDraw {
         stats.evicted_pages +=
             (stats.resident_pages + uploads.len() as u32).saturating_sub(resident as u32) as u64;
         stats.resident_pages = resident as u32;
-        stats.kit_visible = words[20];
-        stats.kit_fine = words[21];
-        stats.kit_triangles = words[22];
-        stats.kit_source_triangles = words[23];
-        stats.kit_parent_triangles = words[24];
-        stats.groups_drawn = words[25];
-        stats.groups_refined = words[26];
-        stats.source_triangles = words[27];
+        stats.read_selection(words);
         stats.peak_resident_pages = stats.peak_resident_pages.max(stats.resident_pages);
         stats.requested_pages = requests.len() as u32;
         stats.missing_pages = missing as u32;
         stats.uploaded_pages = uploads.len() as u32;
-        stats.visible = words[15];
-        stats.fine = words[16];
-        stats.coarse = words[15] - words[16];
-        stats.fallback = words[17];
-        stats.triangles = words[18];
-        stats.max_error_millipx = (f32::from_bits(words[19]) * 1000.0).round() as u32;
     }
 
     pub fn update(&self, queue: &wgpu::Queue, cam: &Camera, height_px: u32) {
-        self.take_feedback(queue);
+        {
+            let mut stream = self.stream.lock().unwrap();
+            stream.parked = false;
+            self.consume_ready(queue, &mut stream);
+        }
         if self.kit_config.is_some() {
             self.advance_kit(queue, cam);
         }
@@ -1044,6 +1082,9 @@ impl ClusterDraw {
 
     /// Most recent opaque static visibility on a supported single-sample camera.
     pub fn visibility(&self) -> Option<VisibilityView> {
+        if self.stream.lock().unwrap().parked {
+            return None;
+        }
         self.raster.as_ref()?.view()
     }
 
