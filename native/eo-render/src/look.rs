@@ -761,6 +761,8 @@ pub struct LookOptions {
     pub rt_shadows: bool,
     /// Trace alpha-tested leaf cards in primary sun rays.
     pub rt_leaf_shadows: bool,
+    /// Pose nearby primary sun leaf meshes with their current prop wind.
+    pub rt_wind_leaf_shadows: bool,
     /// Mark wind motion for temporal reuse without smearing it in motion blur.
     pub foliage_velocity: bool,
     /// (`--turf-sward` / `--no-turf-sward`; off by default, in every tier and the play look)
@@ -1292,6 +1294,7 @@ impl Default for LookOptions {
             hybrid_rooms: false,
             rt_shadows: false,
             rt_leaf_shadows: false,
+            rt_wind_leaf_shadows: false,
             foliage_velocity: false,
             turf_sward: false,
             natural_ground: false,
@@ -2718,6 +2721,8 @@ pub struct ShaderFeatures {
     pub rt_shadows: bool,
     /// Trace alpha-tested leaf cards in primary sun rays.
     pub rt_leaf_shadows: bool,
+    /// Pose nearby primary sun leaf meshes with their current prop wind.
+    pub rt_wind_leaf_shadows: bool,
     /// Mark wind motion for temporal reuse without smearing it in motion blur.
     pub foliage_velocity: bool,
     /// (`--turf-sward`) the lawn sward's material (turf_sward.wgsl, `// sf:TURF_SWARD+`, with
@@ -3073,6 +3078,7 @@ impl ShaderFeatures {
         hybrid_rooms: false,
         rt_shadows: false,
         rt_leaf_shadows: false,
+        rt_wind_leaf_shadows: false,
         foliage_velocity: false,
         turf_sward: false,
         natural_ground: false,
@@ -3218,6 +3224,7 @@ impl ShaderFeatures {
         hybrid_rooms: false,
         rt_shadows: false,
         rt_leaf_shadows: false,
+        rt_wind_leaf_shadows: false,
         foliage_velocity: false,
         turf_sward: false,
         natural_ground: false,
@@ -3423,6 +3430,7 @@ impl ShaderFeatures {
             hybrid_rooms: o.hybrid_rooms,
             rt_shadows: o.rt_shadows,
             rt_leaf_shadows: o.rt_shadows && o.rt_leaf_shadows,
+            rt_wind_leaf_shadows: o.rt_shadows && o.rt_leaf_shadows && o.rt_wind_leaf_shadows,
             foliage_velocity: o.foliage_velocity,
             turf_sward: o.turf_sward,
             natural_ground: o.natural_ground,
@@ -3715,6 +3723,7 @@ impl ShaderFeatures {
         l.hybrid_rooms &= self.hybrid_rooms;
         l.rt_shadows &= self.rt_shadows;
         l.rt_leaf_shadows &= self.rt_leaf_shadows && l.rt_shadows;
+        l.rt_wind_leaf_shadows &= self.rt_wind_leaf_shadows && l.rt_leaf_shadows;
         l.foliage_velocity &= self.foliage_velocity;
         l.natural_ground &= self.natural_ground;
         l.natural_grass &= self.natural_grass;

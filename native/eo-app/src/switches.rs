@@ -297,6 +297,9 @@ pub const SWITCHES: &[Switch] = &[
     row("--rt-leaf-shadows", "--no-rt-leaf-shadows", C::Args, L::Leaves, false, false, "eo-render rt_leaf.rs and rt_scene.wgsl", "alpha-tested crown shadows with --rt-shadows")
         .probe(|a, _| Some(a.look.rt_leaf_shadows))
         .calls(&["set_leaf_library("]),
+    row("--rt-wind-leaf-shadows", "--no-rt-wind-leaf-shadows", C::Args, L::Leaves, false, false, "eo-render rt_scene/wind.rs", "pose nearby traced cards with --rt-shadows --rt-leaf-shadows and prop wind")
+        .probe(|a, _| Some(a.look.rt_wind_leaf_shadows))
+        .calls(&["sync_props_with_leaf_slots("]),
     row("--leaf-fall", "--no-leaf-fall", C::Args, L::Query, false, true, "eo-render props::set_leaf_fall (main.rs)", "a leaf now and then falls from a street tree near the camera (props_leaf_fall.wgsl)")
         .probe(|a, _| Some(a.props2.leaf_fall))
         .calls(&["set_leaf_fall(", "leaf_fall("]),

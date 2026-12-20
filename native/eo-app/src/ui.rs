@@ -951,6 +951,7 @@ impl Flags {
                 "--pane-grid" | "--no-pane-grid" => args.look.pane_grid = s == "--pane-grid",
                 "--bounce-color" | "--no-bounce-color" => args.look.bounce_color = s == "--bounce-color",
                 "--rt-leaf-shadows" | "--no-rt-leaf-shadows" => args.look.rt_leaf_shadows = s == "--rt-leaf-shadows",
+                "--rt-wind-leaf-shadows" | "--no-rt-wind-leaf-shadows" => args.look.rt_wind_leaf_shadows = s == "--rt-wind-leaf-shadows",
                 "--foliage-velocity" | "--no-foliage-velocity" => args.look.foliage_velocity = s == "--foliage-velocity",
                 "--deck-sun" => args.look.sky.deck_sun = true,
                 "--no-deck-sun" => args.look.sky.deck_sun = false,

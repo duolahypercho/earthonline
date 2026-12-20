@@ -3631,6 +3631,7 @@ impl Renderer {
             }
             if let (Some(s), Some(ll)) = (&self.rt_scene, p.take_rt_leaf_library()) {
                 s.set_leaf_library(&ll);
+                if p.traced_wind_ready() { s.bind_wind_source(p.instance_buffer(), p.traced_wind_bytes()); }
             }
             if let (Some(s), Some(input)) = (&self.rt_scene, p.take_posed_trace()) {
                 s.set_posed_fig(input);
@@ -3668,6 +3669,7 @@ impl Renderer {
             }
             if let (Some(s), Some(ll)) = (&self.rt_scene, p.take_rt_leaf_library()) {
                 s.set_leaf_library(&ll);
+                if p.traced_wind_ready() { s.bind_wind_source(p.instance_buffer(), p.traced_wind_bytes()); }
             }
             if let (Some(s), Some(input)) = (&self.rt_scene, p.take_posed_trace()) {
                 s.set_posed_fig(input);

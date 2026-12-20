@@ -93,6 +93,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     json!({
         "lumen":lumen,
         "virtual_shadow_maps":renderer.virtual_shadow_stats(),
+        "wind_leaf_shadows":renderer.view_rt_scene().filter(|_| view_trace).and_then(|s| s.wind_leaf_stats()),
         "virtual_texturing":renderer.cc0.virtual_report(),
         "vt_split_feedback":renderer.vt_split_status(),
         "planet": renderer.planet_scene().map(|scene| json!({

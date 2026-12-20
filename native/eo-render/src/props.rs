@@ -159,6 +159,16 @@ struct PrParams {
     extra: [u32; 4],
 }
 
+#[cfg(test)]
+pub(crate) fn wind_probe_params() -> Vec<u8> {
+    let mut params = PrParams::zeroed();
+    params.counts[0] = 1;
+    params.mode[2] = F_WIND;
+    params.lens[2] = 1.;
+    params.wind = [1., 0., 0.6, 0.];
+    bytemuck::bytes_of(&params).to_vec()
+}
+
 /// draw.wgsl's `Frame`.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -2232,6 +2242,7 @@ pub struct PropsGpu {
     /// (`--rt-shadows`, rt_leaf.rs) every drawn crown's leaf cards for `RtScene::set_leaf_library`,
     /// taken once (None without `--rt-shadows` or RT).
     rt_leaf: Mutex<Option<crate::rt_leaf::RtLeafLibrary>>,
+    rt_wind: Option<crate::rt_scene::wind::Gpu>,
     posed_trace: Mutex<Option<crate::rt_scene::posed::Input>>,
     /// Number of bound 4K/2K BC7 hero-prop PBR layers (`pr.extra.w`; `0` when `--no-photoreal` or stand-in).
     hero_layers: u32,
@@ -2707,7 +2718,9 @@ impl PropsGpu {
             (init("prop-vertices", vbytes, vusage), init("prop-indices", ibytes, iusage), None)
         });
         let rt_lib = rt_on.then(|| lib.build_rt_library());
-        let rt_leaf = (rt_on && crate::rt_leaf::enabled()).then(|| crate::rt_leaf::build(lib));
+        let mut wind = (rt_on && crate::look::shader_features().rt_wind_leaf_shadows)
+            .then(crate::rt_scene::wind::Catalog::default);
+        let rt_leaf = (rt_on && crate::rt_leaf::enabled()).then(|| crate::rt_leaf::build_with_wind(lib, wind.as_mut()));
         let meshes = init("prop-meshes", bytemuck::cast_slice(packed.as_ref().map_or(&lib.meshes, |p| &p.meshes)), U::STORAGE | dynamic);
         let models = init("prop-models", bytemuck::cast_slice(packed.as_ref().map_or(&lib.models, |p| &p.models)), U::STORAGE);
         let foliage = packed.map(|p| Population::new(d, p.stream));
@@ -3296,6 +3309,7 @@ impl PropsGpu {
         let LabPropMore { cull_s, cull_c, shadow: [shadow, shadow_cut, shadow_sloped, shadow_cut_sloped], wire_cull: [wire_cull_s, wire_cull_c], wire: wire_pipe, wire_overlay: wire_overlay_pipe, leaf_fall: lf_pipe, .. } = build_more();
         let leaf_fall = leaf_fall_parts.zip(lf_pipe).map(|((buf, bg, _), pipe)| LeafFall { pipe, buf, bg, trees: AtomicU32::new(0) });
         let lab_more: Option<Box<dyn Fn() -> LabPropMore + Send + Sync>> = crate::lab::enabled().then(|| Box::new(build_more) as _);
+        let rt_wind = wind.and_then(|c| c.upload(d, &prop_types, &params_s, &instances, &vbuf));
         let bytes = [
             &vbuf, &ibuf, &meshes, &models, &materials, &faces, &lens, &objects, &instances, &lamps, &params_s, &params_c, &frame, &records, &visible, &counts, &cmds, &list_counts, &stats, &wires, &wire_vis, &wire_args, &lights, &light_count,
         ]
@@ -3309,7 +3323,8 @@ impl PropsGpu {
             + b_hero
             + foliage.as_ref().map_or(0, Population::bytes)
             + grove.as_ref().map_or(0, |g| g.bytes)
-            + brick_raster.as_ref().map_or(0, |r| r.extras_bytes());
+            + brick_raster.as_ref().map_or(0, |r| r.extras_bytes())
+            + rt_wind.as_ref().map_or(0, |r| r.bytes);
         // (lighting) what the lamp and headlight shadow maps draw the props with.
         let casters = crate::light_shadow::Casters { vertices: vbuf.clone(), indices: ibuf.clone(), instances: instances.clone(), models: models.clone(), meshes: meshes.clone(), data_bgl: data_bgl.clone(), data_bg: data_bg.clone() };
         let mut max_street_reach_m = 0.0f32;
@@ -3435,6 +3450,7 @@ impl PropsGpu {
             dome: lib.dome,
             rt_lib,
             rt_leaf: Mutex::new(rt_leaf),
+            rt_wind,
             posed_trace: Mutex::new(posed_trace),
             hero_layers,
             device: d.clone(),
@@ -3583,6 +3599,20 @@ impl PropsGpu {
     /// the shader features (`F_*` bits; `--no-props2` clears them all).
     pub fn set_features(&self, f: u32) {
         self.features.store(f, Ordering::Relaxed);
+    }
+
+    pub(crate) fn traced_wind_bytes(&self) -> u64 {
+        self.rt_wind.as_ref().map_or(0, |gpu| gpu.bytes)
+    }
+
+    pub fn traced_wind_ready(&self) -> bool {
+        self.rt_wind.is_some()
+    }
+
+    pub(crate) fn traced_wind(&self) -> Option<(&wgpu::Buffer, &crate::rt_scene::wind::Gpu)> {
+        self.rt_wind.as_ref().filter(|_| self.enabled() && self.high_water() != 0
+            && (self.shadow_in_range.load(Ordering::Relaxed) || self.cam_in_range.load(Ordering::Relaxed))
+            && self.features.load(Ordering::Relaxed) & F_WIND != 0).map(|gpu| (&self.instances, gpu))
     }
 
     /// The model whose instances are sheared onto the ground's plane by the gradient in their

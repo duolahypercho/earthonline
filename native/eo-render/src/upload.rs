@@ -189,6 +189,11 @@ impl UploadQueue {
         self.jobs.iter().any(|job| job.tag == tag)
     }
 
+    /// Use one snapshot when checking many residents before the next pump.
+    pub fn pending_tags(&self) -> impl Iterator<Item = u64> + '_ {
+        self.jobs.iter().map(|job| job.tag)
+    }
+
     pub fn pending_bytes(&self) -> u64 {
         self.jobs.iter().map(|j| j.bytes()).sum()
     }

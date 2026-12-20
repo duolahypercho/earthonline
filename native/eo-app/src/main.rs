@@ -1179,6 +1179,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // every glass path on one pane model (off everywhere; eo-render `LookOptions::pane_grid`)
             "--pane-grid" | "--no-pane-grid" => a.look.pane_grid = s == "--pane-grid",
             "--rt-leaf-shadows" | "--no-rt-leaf-shadows" => a.look.rt_leaf_shadows = s == "--rt-leaf-shadows",
+            "--rt-wind-leaf-shadows" | "--no-rt-wind-leaf-shadows" => a.look.rt_wind_leaf_shadows = s == "--rt-wind-leaf-shadows",
             "--foliage-velocity" | "--no-foliage-velocity" => a.look.foliage_velocity = s == "--foliage-velocity",
             // the night's windows: a lit shop's room at its window's own luminance, and homes lit
             // by the room near and far (off unless asked, the play look included; eo-render
@@ -2136,6 +2137,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --adaptive-glass     Share rays on flat, distant windows with --glass-rt (--no-adaptive-glass to disable)\n\
     --rt-shadows         Primary hardware RT sun shadows (full-scene contact shadows & soft penumbrae; off in all presets)\n\
     --rt-leaf-shadows    With --rt-shadows, trace leaf cards at the alpha cutoff (--no-rt-leaf-shadows restores proxies)\n\
+    --rt-wind-leaf-shadows  Pose nearby traced cards with --rt-shadows --rt-leaf-shadows and prop wind (--no-rt-wind-leaf-shadows restores traced cards)\n\
     --foliage-velocity   Reproject swaying foliage in TAA while keeping camera-only blur (--no-foliage-velocity restores the default)\n\
     --car-rt             Ray-traced reflections on near cars' paint lacquer, glass & chrome (on in --play/--play-look with --car-rt-maps; opt-in in quality tiers; --no-car-rt: off)\n\
     --bus-sign           The city bus's front destination sign as a 16 x 160 LED matrix showing the photographed bus's route (49) from the Muni feed (opt-in; off: the model's own lettering, as before)\n\
@@ -5610,6 +5612,24 @@ mod tests {
         assert_eq!(super::last_switch_in(&line(&["--play-look", "--night-sky"]), "night-sky"), Some(true));
         assert_eq!(super::last_switch_in(&line(&["--night-sky", "--no-night-sky"]), "night-sky"), Some(false));
         assert_eq!(super::last_switch_in(&line(&["--no-night-sky", "--night-sky"]), "night-sky"), Some(true));
+    }
+
+    #[test]
+    fn rt_wind_leaf_shadows_require_both_traced_passes() {
+        let flags = |args: &[&str]| {
+            let args = args.iter().map(|&s| s.into()).collect::<Vec<_>>();
+            let look = super::parse_args_from(&args).unwrap().look;
+            eo_render::look::ShaderFeatures::of(&look, false, false, false).rt_wind_leaf_shadows
+        };
+        let on = "--rt-wind-leaf-shadows";
+        let off = "--no-rt-wind-leaf-shadows";
+        let sun = "--rt-shadows";
+        let leaves = "--rt-leaf-shadows";
+        assert!(!flags(&["--play-look", sun, leaves]));
+        assert!(!flags(&[on, leaves]));
+        assert!(!flags(&[on, sun]));
+        assert!(flags(&[sun, leaves, off, on]));
+        assert!(!flags(&[sun, leaves, on, off]));
     }
 
     #[test]

@@ -1173,6 +1173,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             // every glass path on one pane model (off everywhere; eo-render `LookOptions::pane_grid`)
             "--pane-grid" | "--no-pane-grid" => a.look.pane_grid = s == "--pane-grid",
             "--rt-leaf-shadows" | "--no-rt-leaf-shadows" => a.look.rt_leaf_shadows = s == "--rt-leaf-shadows",
+            "--rt-wind-leaf-shadows" | "--no-rt-wind-leaf-shadows" => a.look.rt_wind_leaf_shadows = s == "--rt-wind-leaf-shadows",
             "--foliage-velocity" | "--no-foliage-velocity" => a.look.foliage_velocity = s == "--foliage-velocity",
             // the night's windows (off unless asked, not in the play look; eo-render
             // `LookOptions::shop_luminance`, `LookOptions::lit_windows`)

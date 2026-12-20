@@ -1003,12 +1003,49 @@ impl RtFigUpload {
     }
 }
 
+/// Only a submitted tile exposes ordinary PropInstances to the wind pass.
+/// Dropping a resident slot drops both the pending tag and its arena addresses.
+struct WindUpload {
+    pending: Option<u64>,
+    slots: Vec<u32>,
+}
+
+impl WindUpload {
+    fn snapshot(uploads: &UploadQueue, tags: &mut HashSet<u64>) {
+        tags.clear();
+        tags.extend(uploads.pending_tags().filter(|tag| tag & TAG_PROPS != 0));
+    }
+
+    fn settle(&mut self, tags: &HashSet<u64>) -> bool {
+        if self.pending.is_some_and(|tag| !tags.contains(&tag)) {
+            self.pending = None;
+            return true;
+        }
+        false
+    }
+
+    fn slot(&self, i: usize) -> u32 {
+        if self.pending.is_some() { u32::MAX } else { self.slots[i] }
+    }
+}
+
 fn tile_rt_instances(
     instances: &[GpuPropInstance],
     key: Key,
     ring: u8,
     at: u32,
     posed_fig: Option<u32>,
+) -> (Vec<eo_render::rt_scene::RtPropInstance>, Option<Box<RtFigUpload>>) {
+    tile_rt_sources(instances, key, ring, at, posed_fig, None)
+}
+
+fn tile_rt_sources(
+    instances: &[GpuPropInstance],
+    key: Key,
+    ring: u8,
+    at: u32,
+    posed_fig: Option<u32>,
+    mut slots: Option<&mut Vec<u32>>,
 ) -> (Vec<eo_render::rt_scene::RtPropInstance>, Option<Box<RtFigUpload>>) {
     let mut fig: Option<Box<RtFigUpload>> = None;
     let props = instances
@@ -1031,6 +1068,11 @@ fn tile_rt_instances(
             };
             let instance = eo_render::rt_scene::RtPropInstance { pos: p.pos, yaw: p.yaw, scale: p.scale, model: p.model, variant: p.variant, color };
             if !selected {
+                if let Some(out) = slots.as_mut() {
+                    // Only a card twin can use an arena address. Other props retain
+                    // the normal RT motion tolerances even when wind is enabled.
+                    out.push(if eo_render::props_lib::is_rt_tree_model(p.model) { at + i as u32 } else { u32::MAX });
+                }
                 return Some(instance);
             }
             // The posed model is exclusive to one surveyed close instance. Never
@@ -1100,6 +1142,7 @@ enum Slot {
         /// (`--rt-reflect`, `--glass-rt`, `--rt-gi`, `--rt-shadows`) nearby trees & major street props cached for `RtScene::sync_props`.
         rt_props: Vec<eo_render::rt_scene::RtPropInstance>,
         rt_fig: Option<Box<RtFigUpload>>,
+        wind: Option<Box<WindUpload>>,
         /// (`--leaf-fall`) the tile's trees the leaves fall from.
         fall: Arc<Vec<eo_render::props::FallTree>>,
     },
@@ -1230,6 +1273,8 @@ pub struct PropsRuntime {
     rt_last_eye: Option<Vec3>,
     rt_last_fig: Option<RtFigOwner>,
     rt_scratch: Vec<eo_render::rt_scene::RtPropInstance>,
+    rt_wind_slots: Vec<u32>,
+    rt_wind_tags: HashSet<u64>,
     /// Moored boats (`boat_block`) and rear-yard fences/items (`yards.block`) cached for `RtScene::sync_props`.
     rt_boats: Vec<eo_render::rt_scene::RtPropInstance>,
     rt_yards: Vec<eo_render::rt_scene::RtPropInstance>,
@@ -1307,6 +1352,8 @@ impl PropsRuntime {
             rt_last_eye: None,
             rt_last_fig: None,
             rt_scratch: Vec::new(),
+            rt_wind_slots: Vec::new(),
+            rt_wind_tags: HashSet::new(),
             rt_boats: Vec::new(),
             rt_yards: Vec::new(),
         };
@@ -2410,7 +2457,10 @@ impl PropsRuntime {
                     self.lamp_src.insert(ch, live);
                     lamps.push(ch);
                 }
-                let (rt_props, rt_fig) = if renderer.rt_scene_live() {
+                let mut wind_slots = Vec::new();
+                let (rt_props, rt_fig) = if renderer.rt_scene_live() && gpu.traced_wind_ready() {
+                    tile_rt_sources(&pack.instances, pack.key, pack.ring, at, posed_fig, Some(&mut wind_slots))
+                } else if renderer.rt_scene_live() {
                     tile_rt_instances(&pack.instances, pack.key, pack.ring, at, posed_fig)
                 } else {
                     (Vec::new(), None)
@@ -2433,13 +2483,18 @@ impl PropsRuntime {
                     writes.push(Write { target: Target::PropLights, offset: lat as u64 * 64, data: Data::Bytes(bytemuck::cast_slice(&pack.lights).to_vec()) });
                 }
                 eo_render::hitch::mark(eo_render::hitch::Mark::PropsTileQueued, 1);
+                let mut wind = None;
                 if !writes.is_empty() || !finish.is_empty() {
                     let ring_tag = match pack.ring {
                         RING_FINE => TAG_FINE,
                         RING_MID => TAG_MID,
                         _ => 0,
                     };
-                    let job = Job::new(TAG_PROPS | ring_tag | tag_of(pack.key), writes, finish);
+                    let tag = TAG_PROPS | ring_tag | tag_of(pack.key);
+                    if wind_slots.iter().any(|&slot| slot != u32::MAX) {
+                        wind = Some(Box::new(WindUpload { pending: Some(tag), slots: wind_slots }));
+                    }
+                    let job = Job::new(tag, writes, finish);
                     self.stats.bytes_queued += job.bytes();
                     uploads.push(job);
                 }
@@ -2450,7 +2505,7 @@ impl PropsRuntime {
                 }
                 if pack.ring > 0 { &mut self.rings[pack.ring as usize - 1].slots } else { &mut self.slots }.insert(
                     pack.key,
-                    Slot::Resident { at, n, lamps, parked: Arc::new(pack.parked), counts: pack.counts, wire_at: wat, wire_n: wn, light_at: lat, light_n: ln, extra: pack.extra_counts, bounds, wire_bounds, rt_props, rt_fig, fall: Arc::new(pack.fall) },
+                    Slot::Resident { at, n, lamps, parked: Arc::new(pack.parked), counts: pack.counts, wire_at: wat, wire_n: wn, light_at: lat, light_n: ln, extra: pack.extra_counts, bounds, wire_bounds, rt_props, rt_fig, wind, fall: Arc::new(pack.fall) },
                 );
                 if pack.ring == 0 {
                     self.tiles_dirty = true;
@@ -2470,11 +2525,19 @@ impl PropsRuntime {
         if self.yards.block.1 > 0 {
             end = end.max(self.yards.block.0 + self.yards.block.1);
         }
-        // Check just the one upload alongside the existing resident-range walk.
+        // Snapshot the queue once, only while at least one tile is waiting.
+        let mut wind_scanned = false;
         let mut fig_tiles = 0;
         let mut fig_owner = None;
         for s in self.slots.values_mut().chain(self.rings.iter_mut().flat_map(|r| r.slots.values_mut())) {
-            if let Slot::Resident { at, n, wire_at, wire_n, light_at, light_n, bounds, wire_bounds, rt_fig, .. } = s {
+            if let Slot::Resident { at, n, wire_at, wire_n, light_at, light_n, bounds, wire_bounds, rt_fig, wind, .. } = s {
+                if let Some(w) = wind && w.pending.is_some() {
+                    if !wind_scanned {
+                        WindUpload::snapshot(uploads, &mut self.rt_wind_tags);
+                        wind_scanned = true;
+                    }
+                    self.rt_props_dirty |= w.settle(&self.rt_wind_tags);
+                }
                 if let Some(fig) = rt_fig {
                     fig_tiles += 1;
                     fig_owner = fig.live(uploads, eye);
@@ -2593,12 +2656,17 @@ impl PropsRuntime {
             let moved = self.boat_motion.as_ref().is_some_and(|boats| boats.update_ray_poses(&mut self.rt_boats, refresh));
             if refresh || moved {
                 self.rt_scratch.clear();
+                self.rt_wind_slots.clear();
+                let pose_wind = gpu.traced_wind_ready();
                 let r2 = eo_render::rt_scene::RT_PROP_RADIUS_M * eo_render::rt_scene::RT_PROP_RADIUS_M;
                 for s in self.slots.values().chain(self.rings.iter().flat_map(|r| r.slots.values())) {
-                    if let Slot::Resident { rt_props, .. } = s {
-                        for p in rt_props {
+                    if let Slot::Resident { rt_props, wind, .. } = s {
+                        for (i, p) in rt_props.iter().enumerate() {
                             if (Vec3::from(p.pos) - eye).length_squared() <= r2 {
                                 self.rt_scratch.push(*p);
+                                if pose_wind {
+                                    self.rt_wind_slots.push(wind.as_ref().map_or(u32::MAX, |w| w.slot(i)));
+                                }
                             }
                         }
                     }
@@ -2611,7 +2679,11 @@ impl PropsRuntime {
                 if let Some((_, instance)) = owner {
                     self.rt_scratch.push(instance);
                 }
-                if posed_fig.is_some() || self.rt_last_fig.is_some() {
+                if pose_wind {
+                    // Boats, fences and the dedicated fig never borrow a wind slot.
+                    self.rt_wind_slots.resize(self.rt_scratch.len(), u32::MAX);
+                    scene.sync_props_with_leaf_slots(eye, &self.rt_scratch, owner, &self.rt_wind_slots);
+                } else if posed_fig.is_some() || self.rt_last_fig.is_some() {
                     scene.sync_props_with_fig(eye, &self.rt_scratch, owner);
                 } else {
                     scene.sync_props(eye, &self.rt_scratch);
@@ -4516,6 +4588,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rt_wind_leaf_shadows_keep_original_tiles_and_wait_for_their_own_ring() {
+        let model = lib2::arbor_models::ARBOR_BASE;
+        let tree = GpuPropInstance { model, scale: [1.; 3], ..Default::default() };
+        let src = [GpuPropInstance { model: lib2::vegetation_models::V_GRASS, ..tree }, tree,
+            GpuPropInstance { model: Model::Palm as u32, ..tree }];
+        let mut slots = vec![];
+        let key = (7, 6);
+        let (props, _) = tile_rt_sources(&src, key, RING_MID, 17, Some(model), Some(&mut slots));
+        assert_eq!(props.len(), 1);
+        assert_eq!(slots, [19]);
+        let tag = TAG_PROPS | TAG_MID | tag_of(key);
+        let mut wind = WindUpload { pending: Some(tag), slots };
+        let mut q = UploadQueue::new(4096);
+        q.push(Job::new(tag, vec![], vec![]));
+        let mut tags = HashSet::new();
+        WindUpload::snapshot(&q, &mut tags);
+        assert!(!wind.settle(&tags));
+        assert_eq!(wind.slot(0), u32::MAX);
+        let mut other = UploadQueue::new(4096);
+        other.push(Job::new(TAG_PROPS | TAG_FINE | tag_of(key), vec![], vec![]));
+        WindUpload::snapshot(&other, &mut tags);
+        assert!(wind.settle(&tags));
+        assert_eq!(wind.slot(0), 19);
+        assert!(!wind.settle(&tags));
+        let mut fine = WindUpload { pending: Some(TAG_PROPS | TAG_FINE | tag_of(key)), slots: vec![93] };
+        assert!(!fine.settle(&tags));
+        assert_eq!(fine.slot(0), u32::MAX);
+    }
+
+    #[test]
     fn rt_fig_uses_original_arena_index_and_exact_uploaded_tree() {
         let key = (-13, 27);
         let model = lib2::arbor_models::ARBOR_BASE;
@@ -4651,7 +4753,7 @@ mod tests {
         assert!(fall_season(0, 360.0) > 1.5 && fall_season(0, 5.0) < fall_season(0, 360.0));
         let tree = |x: f32, z: f32| eo_render::props::FallTree { pos: [x, 0.0, z], height: 10.0, crown_r: 3.0, rate: 0.05, kind: 0.0, ..Default::default() };
         let mut slots: HashMap<Key, Slot> = HashMap::new();
-        let resident = |fall: Vec<eo_render::props::FallTree>| Slot::Resident { at: 0, n: 0, lamps: vec![], parked: Arc::new(vec![]), counts: HashMap::new(), wire_at: 0, wire_n: 0, light_at: 0, light_n: 0, extra: HashMap::new(), bounds: None, wire_bounds: None, rt_props: vec![], rt_fig: None, fall: Arc::new(fall) };
+        let resident = |fall: Vec<eo_render::props::FallTree>| Slot::Resident { at: 0, n: 0, lamps: vec![], parked: Arc::new(vec![]), counts: HashMap::new(), wire_at: 0, wire_n: 0, light_at: 0, light_n: 0, extra: HashMap::new(), bounds: None, wire_bounds: None, rt_props: vec![], rt_fig: None, wind: None, fall: Arc::new(fall) };
         let mut many: Vec<_> = (0..100).map(|i| tree(1.0 + (i % 10) as f32 * 4.0, 1.0 + (i / 10) as f32 * 4.0)).collect();
         many.push(tree(120.0, 1.0)); // past the reach
         slots.insert((0, 0), resident(many));

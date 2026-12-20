@@ -271,6 +271,10 @@ fn casts_near(m: &crate::props_lib::GpuPropModel) -> bool {
 /// ([`RtLeafPick`]), its cards split by mask (crown cores left out) and, for a crown traced whole,
 /// its opaque wood as one always-opaque part.
 pub fn build(lib: &PropLibrary) -> RtLeafLibrary {
+    build_with_wind(lib, None)
+}
+
+pub(crate) fn build_with_wind(lib: &PropLibrary, mut wind: Option<&mut crate::rt_scene::wind::Catalog>) -> RtLeafLibrary {
     use std::collections::HashMap;
     let cov = crate::props::coverage_layers(lib);
     let mut masks: Vec<RtLeafMask> = Vec::new();
@@ -296,7 +300,7 @@ pub fn build(lib: &PropLibrary) -> RtLeafLibrary {
                 any |= ok;
                 continue;
             }
-            let ok = lib.meshes.get(mesh as usize).and_then(|gm| cut_model(lib, *gm, mesh, kind, &cov, &mut masks, &mut mask_of)).map(|lm| models.push(lm)).is_some();
+            let ok = lib.meshes.get(mesh as usize).and_then(|gm| cut_model(lib, *gm, mesh, kind, &cov, &mut masks, &mut mask_of, wind.as_deref_mut())).map(|lm| models.push(lm)).is_some();
             built.insert(mesh, ok);
             any |= ok;
         }
@@ -317,6 +321,7 @@ fn cut_model(
     cov: &[usize],
     masks: &mut Vec<RtLeafMask>,
     mask_of: &mut std::collections::HashMap<MaskKey, u32>,
+    wind: Option<&mut crate::rt_scene::wind::Catalog>,
 ) -> Option<RtLeafModel> {
     use std::collections::HashMap;
     if gm.cut_count < 3 && kind == Twin::Cards {
@@ -376,6 +381,9 @@ fn cut_model(
         }
         add(gm.cut_first, gm.cut_count, true, masks, mask_of);
         let parts: Vec<RtLeafPart> = by_mask.into_iter().filter(|(_, ix)| ix.len() >= 3).map(|(mask, indices)| RtLeafPart { indices, mask }).collect();
+        if kind == Twin::Cards && let Some(wind) = wind {
+            wind.register(lib, mesh, &remap, &parts);
+        }
         (!parts.is_empty()).then_some(RtLeafModel { mesh, vertices, parts })
     }
 }
@@ -429,22 +437,15 @@ mod tests {
     /// and, with `cards`, its leaf card (a quad at 4 m over x, z in -1..1; u = (x + 1) / 2, its
     /// mask's left half opaque, its right half clear). None without hardware ray queries.
     fn trace_through_a_card(cards: bool, origins: &[[f32; 3]]) -> Option<Vec<[f32; 4]>> {
+        trace_with_wind(cards, origins, None)
+    }
+
+    fn trace_with_wind(cards: bool, origins: &[[f32; 3]], wind: Option<crate::rt_scene::wind::Probe>) -> Option<Vec<[f32; 4]>> {
         use crate::rt_scene::{RT_DYN_PART_FOLIAGE, RT_DYN_VTAG_FOLIAGE, RtDynLibrary, RtDynModel, RtPropInstance, RtScene, RtSceneInit};
         use wgpu::util::DeviceExt;
-        struct ResetRtWanted(bool);
-        impl Drop for ResetRtWanted {
-            fn drop(&mut self) {
-                crate::rt_scene::set_wanted(self.0);
-            }
-        }
-        let _guard = ResetRtWanted(crate::rt_scene::wanted());
-        crate::rt_scene::set_wanted(true);
-        let ctx = crate::GpuContext::new(wgpu::Instance::default(), None, crate::GpuOptions::default()).ok()?;
-        if !ctx.ray_query {
-            return None;
-        }
+        let ctx = crate::rt_scene::test_context()?;
         const MODEL: u32 = 7;
-        let f = crate::look::ShaderFeatures { rt_shadows: true, rt_leaf_shadows: true, ..crate::look::ShaderFeatures::NONE };
+        let f = crate::look::ShaderFeatures { rt_shadows: true, rt_leaf_shadows: true, rt_wind_leaf_shadows: wind.is_some(), ..crate::look::ShaderFeatures::NONE };
         Some(crate::look::with_shader_features(f, || {
             let d = &ctx.device;
             let scope = d.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -479,6 +480,9 @@ mod tests {
                 let mut enc = d.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
                 scene.update(&mut enc, eye);
                 ctx.queue.submit([enc.finish()]);
+            }
+            if let Some(probe) = wind {
+                crate::rt_scene::wind::pose_probe(&scene, quad(4., 1.), probe);
             }
             assert!(scene.live(), "the test scene's TLAS is built");
             assert_eq!(scene.stats().leaf_instances, usize::from(cards), "one card twin with the cards");
@@ -562,6 +566,26 @@ mod tests {
             assert!(close(w[0], 1.0), "without cards ray {i} takes the traced sun: {w:?}");
         }
         assert!(close(without[0][2], 1.0) && close(without[1][2], 1.0) && close(without[2][2], 1.0), "without cards the stand-in hands the texel to the shadow map: {without:?}");
+    }
+
+    #[test]
+    fn rt_wind_leaf_shadows_move_the_card_and_retire_it_without_moving_the_proxy() {
+        use crate::rt_scene::wind::Probe;
+        // With the classic wind at t=1, the vertices move 0.37..0.50 m east.
+        let rays = [[-0.8, 0., 0.], [0.18, 0., 0.], [0.8, 0., 0.]];
+        let Some(moving) = trace_with_wind(true, &rays, Some(Probe::Moving)) else {
+            eprintln!("no hardware ray queries: skipped");
+            return;
+        };
+        let retired = trace_with_wind(true, &rays, Some(Probe::Retired)).unwrap();
+        let reused = trace_with_wind(true, &rays, Some(Probe::Reused)).unwrap();
+        assert_eq!([moving[0][0], moving[1][0], moving[2][0]], [1., 0., 1.], "{moving:?}");
+        assert_eq!([retired[0][0], retired[1][0], retired[2][0]], [0., 1., 1.], "{retired:?}");
+        assert_eq!([reused[0][0], reused[1][0], reused[2][0]], [0., 1., 1.], "same transform, different variant: {reused:?}");
+        for ray in moving.iter().chain(&retired).chain(&reused) {
+            assert_eq!(ray[2], 0., "ray must see the leaf path, never a mapped proxy");
+            assert!((ray[3] - 5.).abs() < 1e-3, "secondary ray must see its original proxy");
+        }
     }
 
     #[test]
