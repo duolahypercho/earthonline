@@ -201,6 +201,12 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     let mut status = rendering_status(renderer);
     status["options"] = json!(options);
     status["launch_switches"] = json!(launch_switches);
+    status["launch_switches"]["water-gi"] = json!({
+        "control":"launch", "switches":["--water-gi","--no-water-gi"],
+        "requested":look.water_features & eo_render::water::FEAT_WATER_GI != 0,
+        "requires":["Bay water","--lumen-radiance-cache","--radiance-cache","--rt-gi","ray queries"],
+        "active":renderer.planet_scene().is_none() && renderer.water.get().is_some_and(|w| w.water_gi_active())
+    });
     // Flight allocates a worker, collision provider and a far-shore pipeline.
     // Expose it even before the next coordinated switch census.
     status["launch_switches"]["pcg-city-infill"] = json!({

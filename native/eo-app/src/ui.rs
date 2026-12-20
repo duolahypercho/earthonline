@@ -899,6 +899,8 @@ impl Flags {
                 "--water-waves" | "--no-water-waves" => args.look.water_waves = s == "--water-waves",
                 "--wave-optics" | "--no-wave-optics" => args.look.wave_optics = s == "--wave-optics",
                 "--liquid-micro" | "--no-liquid-micro" => args.look.liquid_micro = s == "--liquid-micro",
+                "--water-gi" => args.look.water_features |= eo_render::water::FEAT_WATER_GI,
+                "--no-water-gi" => args.look.water_features &= !eo_render::water::FEAT_WATER_GI,
                 "--water-bubbles" => args.look.water_features |= eo_render::water::FEAT_BUBBLES,
                 "--no-water-bubbles" => args.look.water_features &= !eo_render::water::FEAT_BUBBLES,
                 "--aerial-ocean" => args.look.water_features |= eo_render::water::FEAT_AERIAL_OCEAN,

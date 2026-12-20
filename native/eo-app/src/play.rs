@@ -1120,6 +1120,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--water-waves" | "--no-water-waves" => a.look.water_waves = s == "--water-waves",
             "--wave-optics" | "--no-wave-optics" => a.look.wave_optics = s == "--wave-optics",
             "--liquid-micro" | "--no-liquid-micro" => a.look.liquid_micro = s == "--liquid-micro",
+            "--water-gi" => a.look.water_features |= eo_render::water::FEAT_WATER_GI,
+            "--no-water-gi" => a.look.water_features &= !eo_render::water::FEAT_WATER_GI,
             "--water-bubbles" => a.look.water_features |= eo_render::water::FEAT_BUBBLES,
             "--no-water-bubbles" => a.look.water_features &= !eo_render::water::FEAT_BUBBLES,
             "--aerial-ocean" => a.look.water_features |= eo_render::water::FEAT_AERIAL_OCEAN,

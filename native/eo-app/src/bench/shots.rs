@@ -1325,6 +1325,7 @@ impl Io<'_> {
         let city = if pages || clusters.is_some() { shot_city_counts(self.renderer) } else { None };
         let missed = clusters.map(|c| c.stats().missed_copies);
         let mut feedback = ShotFeedback::new(pages, clusters.is_some());
+        let mut water_gi = None;
         let probe = Renderer::city_coverage_requested();
         let car_probe = self.renderer.agents.get().filter(|_| {
             std::env::var_os("EO_METAL_FRAME_TIMES").as_deref() == Some(std::ffi::OsStr::new("1"))
@@ -1420,6 +1421,13 @@ impl Io<'_> {
                 car_receipt = Some(car_receiver_receipt(car_slots, &commands)?);
             }
             // (`--scene-light-capture`, CA0; nothing when off) the frame's scene light beside it.
+            // Read the current field for the winning candidate while we still
+            // hold the device. Its valid tiles are not visible pixel counts.
+            if self.renderer.look.options.water_features & eo_render::water::FEAT_WATER_GI != 0 {
+                if let Some(water) = self.renderer.water.get() {
+                    water_gi = Some(water.water_gi_report(self.ctx)?);
+                }
+            }
             let scene_light = super::write_scene_light(self.ctx, self.renderer, png)?;
             Ok((img, frames, converged, last, trace, meter_gap, scene_light))
         })();
@@ -1437,6 +1445,9 @@ impl Io<'_> {
             "trace_frame_rms_share": trace.iter().map(|t| json!([t.0, (t.1 * 1e3).round() / 1e3, (t.2 * 1e6).round() / 1e6])).collect::<Vec<_>>(),
             "rule": format!("two frames {TAA_STEP} apart (one jitter cycle) under {TAA_RMS} RMS (8-bit), or the last three such differences within {} % of their mean RMS and half of their mean share of channels more than 8 levels apart; at least {TAA_MIN_FRAMES} and at most {TAA_MAX_FRAMES} frames, the camera still", TAA_STATIONARY * 100.0),
         });
+        if let Some(field) = water_gi {
+            receipt["water_gi"] = field;
+        }
         if let Some(car) = car_receipt {
             receipt["car_receiver"] = car;
         }

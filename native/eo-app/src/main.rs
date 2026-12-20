@@ -1400,6 +1400,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // previous procedural foam & surf lace (eo-render FEAT_FOAM_LACE)
             "--no-water-foam-lace" => a.look.water_features &= !eo_render::water::FEAT_FOAM_LACE,
             // aerial & multi-weather ocean cinematography (eo-render FEAT_AERIAL_OCEAN)
+            "--water-gi" => a.look.water_features |= eo_render::water::FEAT_WATER_GI,
+            "--no-water-gi" => a.look.water_features &= !eo_render::water::FEAT_WATER_GI,
             "--water-bubbles" => a.look.water_features |= eo_render::water::FEAT_BUBBLES,
             "--no-water-bubbles" => a.look.water_features &= !eo_render::water::FEAT_BUBBLES,
             "--aerial-ocean" => a.look.water_features |= eo_render::water::FEAT_AERIAL_OCEAN,
@@ -2016,6 +2018,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --no-water-profiles  Restore the original marine and lake optics (default)\n\
     --clear-water        Resolve calm lake reflections and remove camera grain across the frame\n\
     --no-clear-water     Restore the original reflection filtering and camera grain (default)\n\
+    --water-gi           Receive cache irradiance on Bay water and foam (--no-water-gi by default)\n\
     --water-waves        Inland wind waves, reflected light and depth-dependent clarity\n\
     --no-water-waves     Restore the previous inland surface (default)\n\
     --no-lake-gusts     Restore the previous inland ripple pattern under --wave-optics (--lake-gusts re-enables gusts)\n\
@@ -6063,6 +6066,27 @@ mod tests {
             assert_eq!(off.look.water_features, base & !bit);
             assert_eq!(on.look.water_features, base | bit);
             assert!(off.look.wave_optics && on.look.wave_optics);
+        }
+    }
+
+    #[test]
+    fn water_gi_is_opt_in_and_only_changes_the_requested_receiver() {
+        use eo_render::water::FEAT_WATER_GI;
+        crate::ui::census_parse("--water-gi").unwrap();
+        crate::ui::census_parse("--no-water-gi").unwrap();
+        let profiles: &[&[&str]] = &[&[], &["--play-look", "--quality", "high", "--water-bubbles"]];
+        for profile in profiles {
+            let parse = |switches: &[&str]| {
+                let mut raw: Vec<_> = profile.iter().chain(switches).map(|s| s.to_string()).collect();
+                let capture = super::parse_args_from(&raw).unwrap();
+                raw.insert(0, "--play".into());
+                let play = crate::play::parse_play_for_test(&raw).unwrap();
+                [capture.look.water_features, play.look.water_features]
+            };
+            let base = parse(&[]);
+            assert!(base.iter().all(|bits| bits & FEAT_WATER_GI == 0));
+            assert_eq!(parse(&["--water-gi", "--no-water-gi"]), base);
+            assert_eq!(parse(&["--no-water-gi", "--water-gi"]), base.map(|bits| bits | FEAT_WATER_GI));
         }
     }
 
