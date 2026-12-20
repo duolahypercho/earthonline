@@ -4,11 +4,11 @@
  "rule": 2,
  "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
  "counts": {
-  "features": 1344,
-  "names": 2214,
+  "features": 1345,
+  "names": 2216,
   "kill_only": 321,
   "opt_in_only": 153,
-  "both_forms": 870,
+  "both_forms": 871,
   "play_look_on": 272,
   "refused": 37,
   "other_program": 20,
@@ -34,7 +34,7 @@
   "ST": 64,
   "SU": 24,
   "TE": 50,
-  "VG": 112,
+  "VG": 113,
   "VH": 62,
   "WA": 75
  },
@@ -24369,6 +24369,47 @@
    "status": []
   },
   {
+   "feature": "nanite-foliage",
+   "on": "--nanite-foliage",
+   "off": "--no-nanite-foliage",
+   "form": "both",
+   "stream": "VG",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/cluster_scene.rs",
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/net.rs",
+    "native/eo-app/src/play.rs",
+    "native/eo-app/src/switches.rs",
+    "native/eo-app/src/ui.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-20",
+   "added_commit": "7d4932a2",
+   "parser": {
+    "--nanite-foliage": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-nanite-foliage": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "nanite-lod",
    "on": "--nanite-lod",
    "off": "--no-nanite-lod",
@@ -24384,6 +24425,7 @@
     "native/eo-app/src/main.rs",
     "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
+    "native/eo-app/src/ui.rs",
     "native/eo-render/src/rt_match.rs"
    ],
    "read": true,
@@ -24397,14 +24439,14 @@
      "main_play_look": "accepted",
      "play": "accepted",
      "net": "accepted",
-     "ui": "unknown"
+     "ui": "accepted"
     },
     "--no-nanite-lod": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
      "net": "accepted",
-     "ui": "unknown"
+     "ui": "accepted"
     }
    },
    "status": []
@@ -24425,6 +24467,7 @@
     "native/eo-app/src/main.rs",
     "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
+    "native/eo-app/src/ui.rs",
     "native/eo-render/src/rt_match.rs"
    ],
    "read": true,
@@ -24438,14 +24481,14 @@
      "main_play_look": "accepted",
      "play": "accepted",
      "net": "accepted",
-     "ui": "unknown"
+     "ui": "accepted"
     },
     "--no-nanite-pages": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
      "net": "accepted",
-     "ui": "unknown"
+     "ui": "accepted"
     }
    },
    "status": []
@@ -35939,6 +35982,7 @@
     "native/eo-app/src/main.rs",
     "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
+    "native/eo-app/src/ui.rs",
     "native/eo-render/src/rt_match.rs"
    ],
    "read": true,
@@ -35952,14 +35996,14 @@
      "main_play_look": "accepted",
      "play": "accepted",
      "net": "accepted",
-     "ui": "unknown"
+     "ui": "accepted"
     },
     "--no-shared-geometry": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
      "net": "accepted",
-     "ui": "unknown"
+     "ui": "accepted"
     }
    },
    "status": []
@@ -44456,6 +44500,7 @@
     "native/eo-app/src/main.rs",
     "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
+    "native/eo-app/src/ui.rs",
     "native/eo-render/src/rt_match.rs"
    ],
    "read": true,
@@ -44469,14 +44514,14 @@
      "main_play_look": "accepted",
      "play": "accepted",
      "net": "accepted",
-     "ui": "unknown"
+     "ui": "accepted"
     },
     "--no-virtual-geometry": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
      "net": "accepted",
-     "ui": "unknown"
+     "ui": "accepted"
     }
    },
    "status": []

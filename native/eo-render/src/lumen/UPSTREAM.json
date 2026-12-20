@@ -197,8 +197,8 @@
         "review_sha256": "a0e40d281c190e14c693058f3df8e062ab8bc4f281fa553a818203169d036972"
       },
       "native/eo-app/src/main.rs": {
-        "added_lines": 22,
-        "integrated_sha256": "3280527f1b2c3fb180975f156b282fb7b2057e4c3db37135e23b86080210fd49",
+        "added_lines": 23,
+        "integrated_sha256": "977b39981151666e69f3f218734415c19bfeaefed4b374ac6617e71898248be0",
         "removed_lines": 2,
         "review_sha256": "42d63281c134b872086afaa2ac49369e959650b8a51f93f617f0839e0d8cfe27"
       },
@@ -215,8 +215,8 @@
         "review_sha256": "5e27840c726571ed732417f97974ebcb281fb0993458ce99fb15e2b14bd2285b"
       },
       "native/eo-app/src/ui.rs": {
-        "added_lines": 29,
-        "integrated_sha256": "c4ffaaf6bcb8137fc18839e12216b67aceddc4aca77b4c8ea343be832ced4f7d",
+        "added_lines": 34,
+        "integrated_sha256": "26f0ee367306b961a15c428defb4f8e14b3d33dcc7346747f7732eacde13b89f",
         "removed_lines": 5,
         "review_sha256": "8b55f5c66018c5bbb69024ac31167511e4891465e34ae79c67261bd158279e92"
       },
@@ -314,12 +314,12 @@
     "files": {
       "native/eo-app/src/flags.rs": "d7deb4b1be42e15c93b27d0ea910cbdcb8c7a6bd7f4d9294a21f2202711f236c",
       "native/eo-app/src/flags/lumen.rs": "0059bd473638ef5faf80bd2324c474718cad92107becfd184e5e6f5434c62165",
-      "native/eo-app/src/main.rs": "3280527f1b2c3fb180975f156b282fb7b2057e4c3db37135e23b86080210fd49",
+      "native/eo-app/src/main.rs": "977b39981151666e69f3f218734415c19bfeaefed4b374ac6617e71898248be0",
       "native/eo-app/src/models.rs": "e5f7c42c1c39bff8161dfd12a6044a6734e173468218180978e1c55d1733ceaf",
       "native/eo-app/src/net.rs": "9cf6773242b3b3ee984632fda63b173f5ed12156acd62eb1d03100379a0b6ea9",
       "native/eo-app/src/perf_log.rs": "024f9eca1b3a71b998bab73b9790c27b7fb25c5174b87e427b66b05f91f8a276",
       "native/eo-app/src/play.rs": "9771f95818930c3a4eae340f5b9fa5acaf3621b0153f3fc5e5c9d5cec3a534bc",
-      "native/eo-app/src/ui.rs": "c4ffaaf6bcb8137fc18839e12216b67aceddc4aca77b4c8ea343be832ced4f7d",
+      "native/eo-app/src/ui.rs": "26f0ee367306b961a15c428defb4f8e14b3d33dcc7346747f7732eacde13b89f",
       "native/eo-assets/src/kit.rs": "fd904f23db04128bb3ebd855fcc986597ca525adf6f8f2afc1b18314e06610b7",
       "native/eo-render/src/authored.rs": "3c9a5e80e7c6be01b228a6e7714090a177c8eb48adf30b8da91596459b13a0db",
       "native/eo-render/src/kit.rs": "8df0a84e09d8c0c09a94150ba5db15cbbbdcaf2cdf75554a0456dd59bf3e4087",
@@ -487,7 +487,7 @@
     },
     "review_base": "ecd872e1701f24e21d5ce2d2178ff7b7757e0538",
     "review_component_sha256": "3bcaf7d93d5e70ebdf590e043882efda094014b37627af7d035d30a75d96b405",
-    "revision": "f779b4eccaa651e528993a65b647e440d0ce0db9",
+    "revision": "7d4932a2f7689e73badadbf52183fc322f46d9f2",
     "scope": "The 48 Earth source, control and fixture files in the reviewed Lumen patch. Hashes cover complete files at the integration revision. Integrated file hashes do not reclassify upstream code, credit text or other workstreams. Shared package files are outside this list."
   },
   "inputs": {
