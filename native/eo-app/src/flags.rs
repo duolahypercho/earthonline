@@ -61,10 +61,15 @@ fn portrait_status(renderer: &eo_render::Renderer, agents: &eo_render::agents::A
         "idle_proxy_registered":renderer.rt_scene().is_some_and(|s| agents.model_ray_tracing(s, p.model)),
         "trace_source_vertices_lod0_lod1":p.trace_skin_vertices,
         "trace_slot_vertex_limit":eo_render::rt_match::SKIN_MAX_VERTS,
+        "trace_pose_requested": eo_render::pbr_pipeline::metahuman_trace_pose(),
         "trace_skin_dispatch":renderer.view_rt_scene()
             .filter(|_| renderer.planet_scene().is_none() && renderer.trace_camera_supported())
             .and_then(|scene| scene.selected_skin(p.model))
-            .map(|pick| json!({"agent_index":pick.agent, "slot":pick.slot, "lod":pick.lod, "vertices":pick.key.vcount})),
+            .map(|pick| json!({
+                "agent_index":pick.agent, "slot":pick.slot, "lod":pick.lod, "vertices":pick.key.vcount,
+                "live_vertices":pick.live_vertex_count(),
+                "pose_source":if pick.live_vertex_count() > 0 { "live_hero" } else { "baked_clip" }
+            })),
         "hero_feature_bits":hero.map(|h| h.features().to_bits()),
         "hero_resource_bytes":hero.map(|h| h.bytes),
         "in_city_view":renderer.planet_scene().is_none(),

@@ -83,6 +83,7 @@ fn combined_high_launch_contract() -> Result<()> {
     use eo_render::pbr_pipeline as p;
     ensure!(p::virtual_texturing() && p::vt_city() && !p::texture_stream());
     ensure!(p::vt_split_feedback() && p::periodic_road_detail());
+    ensure!(p::metahuman_trace_pose() && eo_render::rt_match::skin());
     ensure!(agent.live_pose && agent.morphs && agent.eyes && agent.hd_head);
     ensure!(agent.strand_hair && agent.strand_depth_order && agent.inset_shadows);
     args.metahuman_actor.context("no cast")?.checked_root(&repo)?;
