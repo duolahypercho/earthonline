@@ -1062,6 +1062,7 @@ impl Flags {
                 "--virtual-geometry" | "--no-virtual-geometry" | "--shared-geometry" | "--no-shared-geometry"
                 | "--nanite-pages" | "--no-nanite-pages" | "--nanite-lod" | "--no-nanite-lod"
                 | "--nanite-foliage" | "--no-nanite-foliage"
+                | "--grove-trees" | "--no-grove-trees"
                 | "--nanite-groves" | "--no-nanite-groves"
                 | "--grove-transmission" | "--no-grove-transmission"
                 | "--nanite-city" | "--no-nanite-city" => {}

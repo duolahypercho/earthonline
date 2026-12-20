@@ -392,6 +392,10 @@ mod tests {
             "--no-nanite-city",
             "--nanite-foliage",
             "--no-nanite-foliage",
+            "--grove-trees",
+            "--no-grove-trees",
+            "--nanite-groves",
+            "--no-nanite-groves",
             "--grove-transmission",
             "--no-grove-transmission",
         ] {
