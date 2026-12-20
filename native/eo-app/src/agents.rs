@@ -2909,6 +2909,7 @@ pub struct AgentRuntime {
     interp_drawn: Vec<GpuAgent>,
     /// (`--npc-hero`) the feed's latest near-field hero output (None without it).
     last_hero: Option<Arc<eo_agents::HeroFrameOutput>>,
+    last_portrait_log: Option<(f64, Option<u64>, bool, bool)>,
     /// (`--npc-hero`) the hero renderer holds `last_hero`'s frame: a pump with no new one
     /// writes only the list (the heroes' bones and weights are as they were).
     hero_on_gpu: bool,
@@ -3503,6 +3504,7 @@ impl AgentRuntime {
             interp: Default::default(),
             interp_drawn: Vec::new(),
             last_hero: None,
+            last_portrait_log: None,
             hero_on_gpu: false,
             player_hero_input: None,
             player_dna: None,
@@ -4490,6 +4492,7 @@ impl AgentRuntime {
                 match self.make_feeder(lib.clone()) {
                     Ok(f) => {
                         self.feed = Some(FeedThread::start(f));
+                        self.last_portrait_log = None;
                         // a new feed counts its posts from 0
                         self.feed_posted = 0;
                         self.feed_taken = 0;
@@ -4593,9 +4596,11 @@ impl AgentRuntime {
         if clock_read {
             self.follow_clock(renderer);
         }
+        let mut portrait_feed = None;
         if let Some(feed) = &self.feed {
             let (out, ms) = feed.take_with_walkers();
             if let Some((mut o, seq)) = out {
+                portrait_feed = o.portrait.map(|p| (o.time, p));
                 self.feed_taken = seq;
                 let plazas = self.plazas.lock().unwrap().clone();
                 for (zones, margin, elevated_only) in [
@@ -4868,7 +4873,10 @@ impl AgentRuntime {
                     &self.scratch
                 };
                 // (`--npc-hero`) with the heroes when the list keeps the feed's order (no person hidden).
-                let hero = self.last_hero.as_deref().filter(|h| !h.instances.is_empty() && !self.hide_people && self.hide_near.is_empty() && !lens_clear_on && self.stolen_sim_vehicles.is_empty());
+                let ordered = !self.hide_people && self.hide_near.is_empty() && !lens_clear_on
+                    && self.stolen_sim_vehicles.is_empty();
+                let city = matches!(view, AgentView::City(_));
+                let hero = self.last_hero.as_deref().filter(|h| city && ordered && !h.instances.is_empty());
                 st.uploaded = match hero {
                     // no new hero frame: the list alone, as without the hero (a capture's people
                     // step on the pumps' timing).
@@ -4889,6 +4897,44 @@ impl AgentRuntime {
                         g.upload(&ctx.queue, list)
                     }
                 };
+                // A feed selection and an accepted upload are different events.
+                // The renderer reports encoded passes later, after submission.
+                if let Some((time, p)) = portrait_feed
+                    && eo_render::devlog::channel_on(eo_render::devlog::Channel::Sim)
+                    && let Some(actor) = g.portrait()
+                {
+                    use serde_json::json;
+                    let city = city && g.enabled();
+                    let posed = self.last_hero.as_ref().is_some_and(|h| h.instances.iter().any(|i|
+                        i.mesh_slice[0] == actor.base_vertex && Some(i.mesh_slice[3] as usize) == p.agent_index));
+                    let upload = g.hero().filter(|_| city && posed).and_then(|h| h.uploaded_mesh(actor.base_vertex))
+                        .filter(|(_, i)| Some(i.mesh_slice[3] as usize) == p.agent_index);
+                    if self.last_portrait_log.is_none_or(|(last, id, active, accepted)| {
+                        !(0.0..1.0).contains(&(time - last)) || (id, active, accepted) != (p.walker_id, city, upload.is_some())
+                    }) {
+                        self.last_portrait_log = Some((time, p.walker_id, city, upload.is_some()));
+                        let walker = p.agent_index.and_then(|i| self.last.as_ref()?.get(i));
+                        let final_feet = p.agent_index.filter(|_| ordered).and_then(|i| list.get(i)).map(|a| a.pos);
+                        let rejection = if !city { Some("inactive_camera") }
+                            else if !ordered { Some("filtered_list") }
+                            else if p.walker_id.is_none() { Some("no_binding") }
+                            else if p.agent_index.is_none() { Some("absent") }
+                            else if !posed { Some("not_posed") }
+                            else if upload.is_none() { Some("not_uploaded") }
+                            else { None };
+                        let accepted = upload.and_then(|(slot, inst)| {
+                            let draws = g.hero()?.portrait_draws();
+                            let row = draws.as_array()?.iter().find(|r| r["slot"] == slot && r["model"] == actor.model)?;
+                            Some(json!({"slot":slot, "lod":row["lod"], "position_scale":inst.pos_scale}))
+                        });
+                        eo_render::devlog::info(eo_render::devlog::Channel::Sim, &format!("portrait {}", json!({
+                            "feed_seq":self.feed_taken, "time_s":time, "model":actor.model, "city":city,
+                            "search":p, "walkers":self.walker_slots.len(), "feet_m":walker.map(|a| a.pos),
+                            "alpha":walker.map(|a| a.color >> 24), "posed":posed, "upload":accepted,
+                            "post_contact_feet_m":final_feet, "reason":rejection,
+                        })));
+                    }
+                }
                 // (`--car-damage`) the dented ones of the cars just uploaded (each frame: the upload forgets them)
                 if let Some(dents) = self.lib.as_ref().and_then(|l| l.dents.as_ref()).filter(|_| g.dents_on()) {
                     g.set_dents(&ctx.queue, &self.dent_cars.draws(dents, list, focus));
@@ -6565,6 +6611,17 @@ mod tests {
                 }
             }
         }
+        let camera = on.context.cam_planes.take().unwrap();
+        for parked in [true, false] {
+            on.context.cam_planes = (!parked).then_some(camera);
+            frame.time += 1. / 15.;
+            let mut agents = vec![];
+            on.build(&frame, &mut agents);
+            let walker = on.walker_slots.iter().find(|s| s.id == 4).unwrap();
+            assert_eq!(agents[walker.index].model, model);
+            let posed = on.hero_output.instances.iter().any(|i| i.mesh_slice[0] == base_vertex);
+            assert_eq!(posed, !parked, "only the active city view owns a live portrait slot");
+        }
     }
 
     #[test]
@@ -6928,6 +6985,7 @@ mod tests {
             interp: Default::default(),
             interp_drawn: Vec::new(),
             last_hero: None,
+            last_portrait_log: None,
             hero_on_gpu: false,
             player_hero_input: None,
             player_dna: None,
