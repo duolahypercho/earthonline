@@ -2929,7 +2929,7 @@ pub struct AgentRuntime {
     interp_drawn: Vec<GpuAgent>,
     /// (`--npc-hero`) the feed's latest near-field hero output (None without it).
     last_hero: Option<Arc<eo_agents::HeroFrameOutput>>,
-    last_portrait_log: Option<(f64, Option<u64>, bool, bool)>,
+    last_portrait_log: Option<(f64, PortraitLogState)>,
     /// (`--npc-hero`) the hero renderer holds `last_hero`'s frame: a pump with no new one
     /// writes only the list (the heroes' bones and weights are as they were).
     hero_on_gpu: bool,
@@ -3107,6 +3107,219 @@ pub(crate) fn parked_id(instance: &GpuAgent) -> u64 {
 // hashes and the player's own (including adopted) car keys survive the replacement.
 fn ambient_vehicle_key(key: u64) -> bool {
     key < eo_player::damage::PLAYER_KEY || key >> 32 == 1 << 31
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PortraitHeldState {
+    kind: eo_sim::output::HeldPropKind,
+    hand: &'static str,
+    grip_eligible: bool,
+    // None, zero, partial, or full contribution. Continuous float changes
+    // retain the normal one-second throttle.
+    origin_state: Option<u8>,
+    transition_settled: Option<bool>,
+}
+
+impl PortraitHeldState {
+    fn new(emitted: eo_agents::feed::PortraitHeld) -> Self {
+        let e = emitted.emission;
+        Self {
+            kind: emitted.item.kind,
+            hand: e.hand,
+            grip_eligible: e.grip_eligible,
+            origin_state: e.origin_weight.map(|w| if w == 0. { 0 } else if w == 1. { 2 } else { 1 }),
+            transition_settled: e.transition_settled,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PortraitLogState {
+    walker_id: Option<u64>,
+    city: bool,
+    uploaded: bool,
+    pose_status: &'static str,
+    held_status: &'static str,
+    held: Option<PortraitHeldState>,
+}
+
+fn portrait_log_due(previous: Option<(f64, PortraitLogState)>, time: f64, state: PortraitLogState) -> bool {
+    previous.is_none_or(|(last, previous)| !(0.0..1.0).contains(&(time - last)) || previous != state)
+}
+
+type PortraitHandRows = [[[f32; 4]; 3]; 2];
+
+fn valid_portrait_skin_matrix(rows: [[f32; 4]; 3]) -> bool {
+    use glam::Vec4;
+    let matrix = rows.map(Vec4::from_array);
+    let axes = matrix.map(|r| r.truncate());
+    matrix.iter().all(|r| r.is_finite())
+        && axes.iter().all(|a| (a.length_squared() - 1.).abs() <= 0.001)
+        && (axes[0].cross(axes[1]).dot(axes[2]) - 1.).abs() <= 0.001
+}
+
+/// Accept only the complete, matching upload witness and a known on-camera
+/// body and head. Frustum eligibility is conservative, without depth results.
+fn portrait_hand_rows(
+    row: Option<&serde_json::Value>, slot: u32, inst: &eo_agents::HeroInstanceData, model: u32,
+) -> Result<PortraitHandRows, &'static str> {
+    use serde_json::json;
+    let row = row.ok_or("missing_draw_row")?;
+    if row["slot"] != slot || row["model"] != model || row["lod"] != 0
+        || row["agent_index"] != inst.mesh_slice[3] || row["pose_slot"] != inst.rig_info[0]
+        || row["joints"] != inst.rig_info[1] || row["mesh_slice"] != json!(inst.mesh_slice)
+        || row["position_scale"] != json!(inst.pos_scale)
+        || inst.rig_info[1] as usize != eo_agents::pose_pool::LIVE_POSE_JOINTS
+        || inst.rig_info[0] as usize >= eo_agents::HERO_MAX_SLOTS
+        || !inst.pos_scale.iter().all(|v| v.is_finite()) || inst.pos_scale[3] <= 0.
+        || !glam::Quat::from_array(inst.rot).is_normalized()
+    {
+        return Err("draw_row_mismatch");
+    }
+    if row["complete_pose"] != true {
+        return Err("incomplete_pose");
+    }
+    match row["pose_status"].as_str() {
+        Some("complete") => {}
+        Some("velocity_mirror_unavailable") => return Err("velocity_mirror_unavailable"),
+        Some("pose_mismatch") => return Err("pose_mismatch"),
+        _ => return Err("unknown_pose_status"),
+    }
+    let pose = row["pose_upload"].as_object().ok_or("missing_pose_upload")?;
+    let rows: PortraitHandRows = serde_json::from_value(
+        pose.get("hand_skin_rows").ok_or("missing_hand_rows")?.clone()
+    ).map_err(|_| "invalid_hand_rows")?;
+    if !rows.into_iter().all(valid_portrait_skin_matrix) {
+        return Err("invalid_hand_rows");
+    }
+    match (row["body_in_frustum"].as_bool(), row["head_in_frustum"].as_bool()) {
+        (Some(true), Some(true)) => Ok(rows),
+        (Some(false), _) | (_, Some(false)) => Err("outside_frustum"),
+        _ => Err("unknown_frustum"),
+    }
+}
+
+/// Reconstruct the fitted joint from the actual skin rows using the same
+/// rest-point, instance-scale and world-transform convention as the pose pool.
+fn portrait_uploaded_wrist(
+    hand: &str, rows: &PortraitHandRows, bind: &[[f32; 3]], hero: &eo_agents::HeroInstanceData,
+) -> Option<(usize, Vec3)> {
+    use eo_agents::pose_pool::{J_L_HAND, J_R_HAND, LIVE_POSE_JOINTS};
+    use glam::{Quat, Vec4};
+    let (index, joint) = match hand {
+        "left" => (0, J_L_HAND),
+        "right" => (1, J_R_HAND),
+        _ => return None,
+    };
+    if hero.rig_info[1] as usize != LIVE_POSE_JOINTS || bind.len() != LIVE_POSE_JOINTS {
+        return None;
+    }
+    let scale = hero.pos_scale[3];
+    let q = Quat::from_array(hero.rot);
+    if !scale.is_finite() || scale <= 0. || !q.is_normalized() {
+        return None;
+    }
+    let point = Vec3::from(bind[joint]).extend(1.);
+    // The live palette uses rigid skin matrices. Reject degenerate or
+    // malformed rows even when their particular rest-point happens to match.
+    if !point.is_finite() || !valid_portrait_skin_matrix(rows[index]) {
+        return None;
+    }
+    let matrix = rows[index].map(Vec4::from_array);
+    let local = Vec3::new(matrix[0].dot(point), matrix[1].dot(point), matrix[2].dot(point));
+    let wrist = Vec3::from_slice(&hero.pos_scale) + q * (local * scale);
+    wrist.is_finite().then_some((joint, wrist))
+}
+
+/// Validate the same publication's actual hand-socket item against the
+/// prefix written to the GPU. Pose/attachment checks describe submitted
+/// records and do not establish prop visibility or finger clearance.
+fn portrait_held(
+    p: &eo_agents::feed::PortraitFeed, slots: &[eo_agents::feed::WalkerSlot],
+    lib: &Library, source: &[GpuAgent], uploaded: &[GpuAgent],
+    model: u32, hero: &eo_agents::HeroInstanceData, bind: &[[f32; 3]], hand_rows: &PortraitHandRows,
+) -> Option<serde_json::Value> {
+    use eo_sim::output::HeldPropKind;
+    use glam::Quat;
+    let emitted = p.held?;
+    let owner = slots.get(emitted.owner_slot)?;
+    let i = p.agent_index?;
+    let held = owner.held?;
+    let item = emitted.item;
+    let emission = emitted.emission;
+    if owner.id != p.walker_id? || owner.index != i || hero.mesh_slice[3] as usize != i
+        || held.index == i || !held.live || !item.live
+        || held.kind != item.kind || held.index != item.index
+        || held.kind == HeldPropKind::ShoppingCart
+    {
+        return None;
+    }
+    let slot = eo_agents::props::prop_slot(held.kind)?;
+    let expected = *lib.meta.handheld_prop_models.get(slot)?;
+    let role = lib.meta.model_names.get(expected as usize)?;
+    let measured = lib.meta.carry_grip_requested && lib.meta.carry_grip[slot]
+        && matches!(held.kind, HeldPropKind::GroceryBag | HeldPropKind::CoffeeCup);
+    let weight = emission.origin_weight;
+    if role != eo_agents::props::prop_model_name(held.kind)
+        || emission.grip_eligible != measured
+        || !matches!(emission.hand, "right" | "left")
+        || (matches!(held.kind, HeldPropKind::GroceryBag | HeldPropKind::CoffeeCup) && emission.hand != "right")
+        || weight.is_some() != emission.transition_settled.is_some()
+        || weight.is_some_and(|w| !measured || !(0.0..=1.0).contains(&w))
+    {
+        return None;
+    }
+    let first = source.get(i)?;
+    let prop = source.get(held.index)?;
+    let body = uploaded.get(i)?;
+    let final_prop = uploaded.get(held.index)?;
+    if first.model != model || body.model != model || expected == eo_agents::NO_MESH
+        || prop.model != expected || final_prop.model != expected
+        || first.scale != body.scale || prop.scale != 1. || final_prop.scale != 1.
+        || hero.pos_scale != [body.pos[0], body.pos[1], body.pos[2], body.scale]
+        || body.color >> 24 == 0 || final_prop.color >> 24 != body.color >> 24
+    {
+        return None;
+    }
+
+    // The feed's item and wrist use the original owner's frame. The app
+    // can translate the body and item around obstacles before storing
+    // source, then rotate and translate them again for physics. Validate
+    // both corrections against the emission, allowing city-space rounding.
+    let rotations = [first.rot, prop.rot, hero.rot, body.rot, final_prop.rot, emission.item_owner_rot]
+        .map(Quat::from_array);
+    if !rotations.iter().all(|q| q.is_normalized()) {
+        return None;
+    }
+    let [start, prop_before, end, current, actual, item_local_rot] = rotations;
+    let item_local = Vec3::from(emission.item_owner_m);
+    let before_error_m = (Vec3::from(first.pos) + start * item_local).distance(Vec3::from(prop.pos));
+    let error_m = (Vec3::from(body.pos) + end * item_local).distance(Vec3::from(final_prop.pos));
+    let emitted_wrist = Vec3::from(body.pos) + end * Vec3::from(emission.wrist_owner_m);
+    let (joint, wrist) = portrait_uploaded_wrist(emission.hand, hand_rows, bind, hero)?;
+    let wrist_error_m = wrist.distance(emitted_wrist);
+    if !wrist_error_m.is_finite() || wrist_error_m > 0.002
+        || !before_error_m.is_finite() || before_error_m > 0.002
+        || !error_m.is_finite() || error_m > 0.002 || end.dot(current).abs() < 0.999999
+        || (start * item_local_rot).dot(prop_before).abs() < 0.999999
+        || (end * item_local_rot).dot(actual).abs() < 0.999999
+    {
+        return None;
+    }
+
+    Some(serde_json::json!({
+        "walker_id":owner.id, "agent_index":i, "prop_index":held.index,
+        "kind":format!("{:?}", held.kind), "model":expected, "role":role, "live":held.live,
+        "active_hand":emission.hand, "socket_wrist_m":wrist.to_array(),
+        "wrist_joint":joint, "emitted_wrist_m":emitted_wrist.to_array(), "wrist_pose_error_m":wrist_error_m,
+        "socket_to_item_m":wrist.distance(Vec3::from(final_prop.pos)),
+        "grip_eligible":measured, "carry_grip":measured, "origin_weight":weight,
+        "transition_settled":emission.transition_settled,
+        "grip_applied":measured && weight.is_some_and(|w| w > 0.),
+        "owner_rot_xyzw":hero.rot, "position_m":final_prop.pos, "rot_xyzw":final_prop.rot,
+        "scale":final_prop.scale, "attachment_error_m":error_m,
+        "source_attachment_error_m":before_error_m,
+    }))
 }
 
 fn apply_walker_poses(agents: &mut [GpuAgent], slots: &[eo_agents::feed::WalkerSlot],
@@ -5018,10 +5231,34 @@ impl AgentRuntime {
                         i.mesh_slice[0] == actor.base_vertex && Some(i.mesh_slice[3] as usize) == p.agent_index));
                     let upload = g.hero().filter(|_| city && posed).and_then(|h| h.uploaded_mesh(actor.base_vertex))
                         .filter(|(_, i)| Some(i.mesh_slice[3] as usize) == p.agent_index);
-                    if self.last_portrait_log.is_none_or(|(last, id, active, accepted)| {
-                        !(0.0..1.0).contains(&(time - last)) || (id, active, accepted) != (p.walker_id, city, upload.is_some())
-                    }) {
-                        self.last_portrait_log = Some((time, p.walker_id, city, upload.is_some()));
+                    let draws = upload.and_then(|_| g.hero().map(|h| h.portrait_draws()));
+                    let row = upload.and_then(|(slot, _)| draws.as_ref()?.as_array()?.iter().find(|r| r["slot"] == slot));
+                    let pose = upload.ok_or("not_uploaded")
+                        .and_then(|(slot, inst)| portrait_hand_rows(row, slot, &inst, actor.model));
+                    let pose_status = match &pose { Ok(_) => "complete_in_frustum", Err(reason) => *reason };
+                    let lib = self.lib.as_deref();
+                    let bind = lib.and_then(|l| l.meta.metahuman_actor.as_ref()?.actor_bind(actor.model));
+                    let held = upload.and_then(|(_, inst)| {
+                        if !ordered || actor.fit_sha256.is_none() {
+                            return None;
+                        }
+                        portrait_held(&p, &self.walker_slots, lib?,
+                            self.last.as_deref()?, &list[..st.uploaded], actor.model, &inst, bind?, pose.as_ref().ok()?)
+                    });
+                    let held_status = if p.held.is_none() { "no_emitted_handheld" }
+                        else if !ordered { "filtered_list" }
+                        else if actor.fit_sha256.is_none() || bind.is_none() { "fitted_bind_unavailable" }
+                        else if pose.is_err() { pose_status }
+                        else if held.is_none() { "attachment_or_wrist_mismatch" }
+                        else { "verified" };
+                    let state = PortraitLogState {
+                        walker_id: p.walker_id, city, uploaded: upload.is_some(), pose_status, held_status,
+                        // A pickup, release, change of hand, or completed grip transition
+                        // is logged immediately, but only if the actual item was uploaded.
+                        held: held.as_ref().and(p.held).map(PortraitHeldState::new),
+                    };
+                    if portrait_log_due(self.last_portrait_log, time, state) {
+                        self.last_portrait_log = Some((time, state));
                         let walker = p.agent_index.and_then(|i| self.last.as_ref()?.get(i));
                         let final_feet = p.agent_index.filter(|_| ordered).and_then(|i| list.get(i)).map(|a| a.pos);
                         let rejection = if !city { Some("inactive_camera") }
@@ -5031,16 +5268,24 @@ impl AgentRuntime {
                             else if !posed { Some("not_posed") }
                             else if upload.is_none() { Some("not_uploaded") }
                             else { None };
-                        let accepted = upload.and_then(|(slot, inst)| {
-                            let draws = g.hero()?.portrait_draws();
-                            let row = draws.as_array()?.iter().find(|r| r["slot"] == slot && r["model"] == actor.model)?;
-                            Some(json!({"slot":slot, "lod":row["lod"], "position_scale":inst.pos_scale}))
+                        let accepted = upload.map(|(slot, inst)| {
+                            let face = row.filter(|_| pose.is_ok());
+                            json!({
+                                "slot":slot, "lod":row.map(|r| &r["lod"]), "position_scale":inst.pos_scale,
+                                "agent_index":inst.mesh_slice[3], "pose_slot":inst.rig_info[0],
+                                "body_in_frustum":row.map(|r| &r["body_in_frustum"]),
+                                "head_in_frustum":row.map(|r| &r["head_in_frustum"]),
+                                "pose_status":pose_status, "pose_upload":face.map(|r| &r["pose_upload"]),
+                                "blink":face.map(|_| inst.eye_target[3]), "physiology":face.map(|_| inst.physiology),
+                                "held_status":held_status, "held":held,
+                            })
                         });
                         eo_render::devlog::info(eo_render::devlog::Channel::Sim, &format!("portrait {}", json!({
                             "feed_seq":self.feed_taken, "time_s":time, "model":actor.model, "city":city,
                             "search":p, "walkers":self.walker_slots.len(), "feet_m":walker.map(|a| a.pos),
                             "alpha":walker.map(|a| a.color >> 24), "posed":posed, "upload":accepted,
                             "post_contact_feet_m":final_feet, "reason":rejection,
+                            "pose_status":pose_status, "held_status":held_status,
                         })));
                     }
                 }
@@ -6982,6 +7227,221 @@ mod tests {
         filter_carriers(&mut dents::DentCars::default(), &[body, hidden, cup, other], &mut out,
             &[slot(1, 4), slot(3, 5)], &[0, 2], |a| a.pos[0] > 0.);
         assert_eq!(out, [body, cup]);
+    }
+
+    #[test]
+    fn portrait_held_requires_the_same_walker_hand_item_and_published_transform() {
+        use eo_agents::feed::{HeldSlot, PortraitFeed, PortraitHeld, WalkerSlot};
+        use eo_agents::props::HandheldEmission;
+        use eo_player::people_contact::WalkerPose;
+        use eo_sim::output::HeldPropKind;
+        use glam::Quat;
+        let mut lib = Library::default();
+        let kind = HeldPropKind::GroceryBag;
+        let slot = eo_agents::props::prop_slot(kind).unwrap();
+        lib.meta.handheld_prop_models = vec![eo_agents::NO_MESH; eo_agents::props::HANDHELD_PROP_COUNT];
+        lib.meta.handheld_prop_models[slot] = 17;
+        lib.meta.model_names = vec![String::new(); 18];
+        lib.meta.model_names[17] = eo_agents::props::prop_model_name(kind).into();
+        lib.meta.carry_grip_requested = true;
+        lib.meta.carry_grip[slot] = true;
+        let item = HeldSlot { index: 2, kind, live: true };
+        let owner = WalkerSlot {
+            id: (1 << 32) + 7, index: 1, action: None, feet: [2048., 1., -1700.],
+            held: Some(item), style: 0, phase: 0., stride_m: 1.,
+        };
+        lib.models.resize_with(59, eo_agents::GpuModel::default);
+        lib.models[58].class = eo_agents::CLASS_PERSON;
+        let body = GpuAgent {
+            model: 58, scale: 0.85, color: u32::MAX, pos: owner.feet,
+            rot: Quat::from_rotation_y(0.3).to_array(), ..Default::default()
+        };
+        let bag = GpuAgent {
+            model: 17, pos: [2048.3, 2.1, -1699.8], flags: eo_agents::AGENT_PLAYER, scale: 1., ..body
+        };
+        let wrist_world = Vec3::new(2048.3, 2.2, -1699.8);
+        let origin = Vec3::from(body.pos);
+        let owner_inverse = Quat::from_array(body.rot).inverse();
+        let emission = HandheldEmission {
+            hand: "right", wrist_owner_m: (owner_inverse * (wrist_world - origin)).to_array(),
+            item_owner_m: (owner_inverse * (Vec3::from(bag.pos) - origin)).to_array(),
+            item_owner_rot: Quat::IDENTITY.to_array(), grip_eligible: true,
+            origin_weight: Some(1.), transition_settled: Some(true),
+        };
+        use eo_agents::pose_pool::{J_R_HAND, LIVE_POSE_JOINTS};
+        let mut bind = [[0.; 3]; LIVE_POSE_JOINTS];
+        bind[J_R_HAND] = [0.12, 0.9, 0.17];
+        let hand_spin = Quat::from_rotation_z(0.35);
+        let posed_wrist = owner_inverse * (wrist_world - origin) / body.scale;
+        let translation = posed_wrist - hand_spin * Vec3::from(bind[J_R_HAND]);
+        let skin = glam::Mat4::from_rotation_translation(hand_spin, translation).transpose().to_cols_array_2d();
+        let hand_rows = [
+            [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]],
+            [skin[0], skin[1], skin[2]],
+        ];
+        let emitted = PortraitHeld { owner_slot: 0, item, emission };
+        let p = PortraitFeed {
+            walker_id: Some(owner.id), agent_index: Some(owner.index), held: Some(emitted), ..Default::default()
+        };
+
+        // This is the real post-feed obstacle clamp. It moves the owner and
+        // attachment before AgentRuntime stores source and updates the hero root.
+        let zone = SubwayOpeningZone::from_ring(vec![
+            [2047.5, -1700.5], [2048.5, -1700.5], [2048.5, -1699.5], [2047.5, -1699.5],
+        ]).unwrap();
+        let mut source = Arc::new(vec![bag, body, bag]);
+        let mut owners = [owner];
+        let mut feed_hero = Some(Arc::new(eo_agents::HeroFrameOutput {
+            instances: vec![eo_agents::HeroInstanceData {
+                pos_scale: [body.pos[0], body.pos[1], body.pos[2], body.scale],
+                rot: body.rot, mesh_slice: [0, 0, 0, 1],
+                rig_info: [3, LIVE_POSE_JOINTS as u32, 0, 0], ..Default::default()
+            }],
+            ..Default::default()
+        }));
+        clamp_fed_output_with_zones(&mut source, &mut owners, &mut feed_hero, Some(&lib), &Ground::Flat, &[zone], 0.35);
+        let owner = owners[0];
+        assert_ne!(source[1].pos, body.pos);
+        assert_eq!(source[1].pos, owner.feet);
+        let fed_hero = feed_hero.as_ref().unwrap();
+        let clamped = portrait_held(&p, &owners, &lib, &source, &source, body.model,
+            &fed_hero.instances[0], &bind, &hand_rows).unwrap();
+        let clamp_delta = Vec3::from(source[1].pos) - origin;
+        let clamped_wrist: [f32; 3] = serde_json::from_value(clamped["socket_wrist_m"].clone()).unwrap();
+        assert!(Vec3::from(clamped_wrist).distance(wrist_world + clamp_delta) < 0.002);
+
+        let pose = WalkerPose {
+            model: body.model, route_feet: source[1].pos, feet: [2049., 1.2, -1699.],
+            rotation: Quat::from_rotation_y(-0.8).to_array(), walking_speed: 0.2, phase: 0.24,
+        };
+        let mut list = source.as_ref().clone();
+        apply_walker_poses(&mut list, &owners, &[(owner.id, pose)].into_iter().collect(), None);
+        let hero = patch_hero_with_physical_walkers(fed_hero, &list).instances[0];
+        let check = |p, owner, list: &[GpuAgent], lib: &Library| {
+            portrait_held(&p, &[owner], lib, &source, list, body.model, &hero, &bind, &hand_rows)
+        };
+        let receipt = check(p, owner, &list, &lib).unwrap();
+        assert_eq!(receipt["walker_id"], owner.id);
+        assert_eq!(receipt["prop_index"], 2);
+        assert_eq!(receipt["position_m"], serde_json::json!(list[2].pos));
+        assert_eq!(receipt["active_hand"], "right");
+        assert_eq!(receipt["wrist_joint"], J_R_HAND);
+        assert!(receipt["wrist_pose_error_m"].as_f64().unwrap() <= 0.002);
+        assert_eq!(receipt["role"], "prop-grocery-bag");
+        assert_eq!(receipt["grip_eligible"], true);
+        assert_eq!(receipt["origin_weight"], 1.);
+        assert_eq!(receipt["transition_settled"], true);
+        assert_eq!(receipt["grip_applied"], true);
+        let turn = Quat::from_array(pose.rotation) * owner_inverse;
+        let expected_wrist = Vec3::from(pose.feet) + turn * (wrist_world - origin);
+        let logged_wrist: [f32; 3] = serde_json::from_value(receipt["socket_wrist_m"].clone()).unwrap();
+        assert!(Vec3::from(logged_wrist).distance(expected_wrist) < 0.002);
+        assert!((receipt["socket_to_item_m"].as_f64().unwrap() - f64::from(wrist_world.distance(Vec3::from(bag.pos)))).abs() < 0.002);
+        // A pre-clamp item accidentally left behind must also fail even
+        // when the final body and the item are otherwise a valid pair.
+        let mut stale_source = source.as_ref().clone();
+        stale_source[2] = bag;
+        assert!(portrait_held(&p, &owners, &lib, &stale_source, &list, body.model, &hero, &bind, &hand_rows).is_none());
+        let mut stale_rows = hand_rows;
+        stale_rows[1][1][3] += 0.04;
+        assert!(portrait_held(&p, &owners, &lib, &source, &list, body.model, &hero, &bind, &stale_rows).is_none());
+        let mut invalid_rows = hand_rows;
+        invalid_rows[1][0][0] = f32::NAN;
+        assert!(portrait_held(&p, &owners, &lib, &source, &list, body.model, &hero, &bind, &invalid_rows).is_none());
+        invalid_rows[1] = [[0.; 4]; 3];
+        assert!(portrait_held(&p, &owners, &lib, &source, &list, body.model, &hero, &bind, &invalid_rows).is_none());
+        assert!(portrait_held(&p, &owners, &lib, &source, &list, body.model, &hero, &bind[..J_R_HAND], &hand_rows).is_none());
+        let release = PortraitFeed { held: None, ..p };
+        assert!(check(release, owner, &list, &lib).is_none());
+        assert!(check(p, WalkerSlot { held: None, ..owner }, &list, &lib).is_none());
+        assert!(check(p, WalkerSlot { id: 7, ..owner }, &list, &lib).is_none());
+        assert!(check(p, owner, &list[..2], &lib).is_none());
+        let other = HeldSlot { index: 0, ..item };
+        assert!(check(p, WalkerSlot { held: Some(other), ..owner }, &list, &lib).is_none());
+        let cart = HeldSlot { kind: HeldPropKind::ShoppingCart, ..item };
+        assert!(check(PortraitFeed { held: Some(PortraitHeld { item: cart, ..emitted }), ..p },
+            WalkerSlot { held: Some(cart), ..owner }, &list, &lib).is_none());
+        for wrong in [bag, GpuAgent { model: 18, ..list[2] }, GpuAgent { rot: body.rot, ..list[2] }] {
+            assert!(check(p, owner, &[bag, list[1], wrong], &lib).is_none());
+        }
+        let with_emission = |emission| PortraitFeed { held: Some(PortraitHeld { emission, ..emitted }), ..p };
+        let mut forged_wrist = emission;
+        forged_wrist.wrist_owner_m[0] += 0.03;
+        assert!(check(with_emission(forged_wrist), owner, &list, &lib).is_none());
+        assert!(check(with_emission(HandheldEmission { hand: "left", ..emission }), owner, &list, &lib).is_none());
+        for origin_weight in [None, Some(0.)] {
+            let q = with_emission(HandheldEmission {
+                origin_weight, transition_settled: origin_weight.map(|_| true), ..emission
+            });
+            assert_eq!(check(q, owner, &list, &lib).unwrap()["grip_applied"], false);
+        }
+        // The periodic log must also publish a short pickup/release or a
+        // settling grip without waiting a full second.
+        let state = |p: PortraitFeed| PortraitLogState {
+            walker_id: p.walker_id, city: true, uploaded: true, pose_status: "complete_in_frustum",
+            held_status: if p.held.is_some() { "verified" } else { "no_emitted_handheld" },
+            held: check(p, owner, &list, &lib).and(p.held).map(PortraitHeldState::new),
+        };
+        let released = state(release);
+        let settled = state(p);
+        let in_transition = with_emission(HandheldEmission { transition_settled: Some(false), ..emission });
+        let transitioning = check(in_transition, owner, &list, &lib).unwrap();
+        assert_eq!(transitioning["grip_applied"], true);
+        assert_eq!(transitioning["transition_settled"], false);
+        let pickup = state(in_transition);
+        assert!(portrait_log_due(Some((1., released)), 1.01, pickup));
+        assert!(!portrait_log_due(Some((1.01, pickup)), 1.10, pickup));
+        assert!(portrait_log_due(Some((1.01, pickup)), 1.26, settled));
+        assert!(portrait_log_due(Some((1.26, settled)), 1.30, released));
+        lib.meta.carry_grip[slot] = false;
+        assert!(check(p, owner, &list, &lib).is_none());
+        let fallback = with_emission(HandheldEmission {
+            grip_eligible: false, origin_weight: None, transition_settled: None, ..emission
+        });
+        assert_eq!(check(fallback, owner, &list, &lib).unwrap()["grip_applied"], false);
+        lib.meta.model_names[17] = "wrong-role".into();
+        assert!(check(fallback, owner, &list, &lib).is_none());
+    }
+
+    #[test]
+    fn portrait_hand_rows_require_the_complete_matching_visible_upload() {
+        use eo_agents::pose_pool::LIVE_POSE_JOINTS;
+        use serde_json::json;
+        let inst = eo_agents::HeroInstanceData {
+            pos_scale: [10., 2., -12., 0.85], rot: glam::Quat::IDENTITY.to_array(),
+            rig_info: [3, LIVE_POSE_JOINTS as u32, 0, 0], mesh_slice: [42, 573, 0, 7],
+            ..Default::default()
+        };
+        let matrix = [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]];
+        let rows = [matrix, matrix];
+        let zero_matrix = [[0.0_f32; 4]; 3];
+        let row = json!({
+            "slot":1, "model":58, "lod":0, "agent_index":7, "pose_slot":3,
+            "joints":LIVE_POSE_JOINTS, "mesh_slice":inst.mesh_slice, "position_scale":inst.pos_scale,
+            "complete_pose":true, "pose_status":"complete", "body_in_frustum":true, "head_in_frustum":true,
+            "pose_upload":{"hand_skin_rows": rows},
+        });
+        let check = |row: Option<&serde_json::Value>| portrait_hand_rows(row, 1, &inst, 58);
+        assert_eq!(check(Some(&row)), Ok(rows));
+        assert_eq!(check(None), Err("missing_draw_row"));
+        for (key, value, reason) in [
+            ("model", json!(51), "draw_row_mismatch"), ("pose_slot", json!(0), "draw_row_mismatch"),
+            ("agent_index", json!(8), "draw_row_mismatch"), ("lod", json!(1), "draw_row_mismatch"),
+            ("mesh_slice", json!([42, 573, 1, 7]), "draw_row_mismatch"),
+            ("complete_pose", json!(false), "incomplete_pose"),
+            ("pose_status", json!("velocity_mirror_unavailable"), "velocity_mirror_unavailable"),
+            ("pose_status", json!("pose_mismatch"), "pose_mismatch"),
+            ("pose_upload", serde_json::Value::Null, "missing_pose_upload"),
+            ("pose_upload", json!({}), "missing_hand_rows"),
+            ("pose_upload", json!({"hand_skin_rows":[matrix]}), "invalid_hand_rows"),
+            ("pose_upload", json!({"hand_skin_rows":[matrix, zero_matrix]}), "invalid_hand_rows"),
+            ("body_in_frustum", json!(false), "outside_frustum"),
+            ("head_in_frustum", serde_json::Value::Null, "unknown_frustum"),
+        ] {
+            let mut wrong = row.clone();
+            wrong[key] = value;
+            assert_eq!(check(Some(&wrong)), Err(reason), "{key}");
+        }
     }
 
     #[test]

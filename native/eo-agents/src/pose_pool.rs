@@ -1442,13 +1442,15 @@ impl LivePosePool {
                     }
                     (end, weight)
                 });
-                carry::transition(&mut slot_state.carry, &mut pose, bind, carry, time, crowd);
+                let transition_settled =
+                    carry::transition(&mut slot_state.carry, &mut pose, bind, carry, time, crowd);
                 origin.map(|(kind, offset)| {
                     let local = pose.pos[J_R_HAND] + pose.dq[J_R_HAND] * offset;
                     crate::props::GripContact {
                         kind,
                         position: world_pos + world_rot * (local * scale),
                         handoff,
+                        transition_settled,
                     }
                 })
             } else {

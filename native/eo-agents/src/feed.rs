@@ -1710,6 +1710,17 @@ pub struct PortraitFeed {
     pub heads_in_view: usize,
     pub nearest: Option<PortraitWalker>,
     pub nearest_in_view: Option<PortraitWalker>,
+    /// The selected walker's actual emitted hand socket in this feed.
+    /// The app reports it only after verifying the accepted upload.
+    #[serde(skip)]
+    pub held: Option<PortraitHeld>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PortraitHeld {
+    pub owner_slot: usize,
+    pub item: HeldSlot,
+    pub emission: crate::props::HandheldEmission,
 }
 
 #[derive(Clone, Copy, Debug, serde::Serialize)]
@@ -3341,8 +3352,15 @@ impl Feeder {
                 let hero = posed.get(&i);
                 let hands = hero.map(EvaluatedHero::live_hands);
                 let grip = hero.and_then(|h| h.carry_origin);
-                if let Some(prop) = crate::props::emit_with_grip(&lib, &npc, kind, hands.as_ref(), npc.pos[1], grip) {
-                    self.walker_slots[owner].held = Some(HeldSlot { index: out.len(), kind, live: hands.is_some() });
+                if let Some((prop, emission)) = crate::props::emit_with_grip_receipt(&lib, &npc, kind, hands.as_ref(), npc.pos[1], grip) {
+                    let item = HeldSlot { index: out.len(), kind, live: hands.is_some() };
+                    self.walker_slots[owner].held = Some(item);
+                    if let Some(p) = &mut self.portrait
+                        && p.agent_index == Some(i) && p.walker_id == Some(self.walker_slots[owner].id)
+                        && let Some(emission) = emission
+                    {
+                        p.held = Some(PortraitHeld { owner_slot: owner, item, emission });
+                    }
                     out.push(prop);
                 }
             }
@@ -4164,6 +4182,90 @@ mod generated_people_tests {
             lib.meta.family_heights.push(1.87);
         }
         lib
+    }
+
+    #[test]
+    fn portrait_receipt_follows_fitted_bag_pickup_release_and_rolling_cart() {
+        let Some(fit) = std::env::var_os("EO_METAHUMAN_FIT") else {
+            eprintln!("skipping optional fitted actor receipt");
+            return;
+        };
+        let actor = std::env::var_os("EO_METAHUMAN_ACTOR").expect("fitted source actor");
+        let repo = eo_data::DataPaths::discover().unwrap().repo_root;
+        let mut lib = Library::default();
+        lib.generator = Some(Generator::new(42));
+        crate::humans::bake(&mut lib, false, true);
+        lib.models.push(crate::GpuModel { class: crate::CLASS_PERSON, joints: 55, ..Default::default() });
+        lib.meshes.push(crate::GpuMesh { pad: [0, 55, 0], ..Default::default() });
+        lib.meta.people_models.push(0);
+        lib.meta.motion.person_group.push(0);
+        lib.meta.family_heights.push(1.75);
+        lib.meta.model_names.push("base".into());
+        lib.install_runtime_models(&repo, crate::library::CookOptions {
+            handheld_props: true, carry_grip: true, ..Default::default()
+        });
+        let lib = lib.with_metahuman_fit(actor.as_ref(), fit.as_ref()).unwrap();
+        let model = lib.meta.metahuman_actor.as_ref().unwrap().models[0];
+        let bag = HeldPropKind::GroceryBag;
+        let bag_slot = crate::props::prop_slot(bag).unwrap();
+        let bag_model = lib.meta.handheld_prop_models[bag_slot];
+        assert!(lib.meta.carry_grip[bag_slot]);
+        let cart = HeldPropKind::ShoppingCart;
+        let cart_model = lib.meta.handheld_prop_models[crate::props::prop_slot(cart).unwrap()];
+        let mut feed = Feeder::new(Arc::new(lib), Ground::Flat, None, 42).unwrap();
+        feed.hero.live_pose = true;
+        feed.hero.max_live_slots = 1;
+        feed.hero.live_radius_m = 16.;
+        feed.life.handheld_props = true;
+        feed.corridor_life = false;
+        feed.context.cam_pos = [0., 1.65, 0.];
+        feed.context.cam_planes = Some([glam::Vec4::new(0., 0., -1., 0.); 6]);
+        let mut region = AgentBuffer::default();
+        region.walkers.push(AgentInstance {
+            id: 7, kind: KIND_WALKER_BASE, pos: [0., 0., -2.], ..Default::default()
+        });
+        region.npc_rich.push(NpcRichState { walker_id: 7, citizen_id: 7, ..Default::default() });
+        let mut frame = Frame { regions: vec![region], ..Default::default() };
+        for (stage, kind) in [HeldPropKind::None, bag, HeldPropKind::None, cart].into_iter().enumerate() {
+            frame.regions[0].npc_rich[0].held_prop = kind;
+            for step in 0..19 {
+                frame.time = (19 * stage + step) as f64 / 60.;
+                let mut out = Vec::new();
+                feed.build(&frame, &mut out);
+                let p = feed.portrait.unwrap();
+                let i = p.agent_index.unwrap();
+                assert_eq!(p.walker_id, Some(7));
+                assert_eq!(out[i].model, model);
+                assert!(feed.hero_output.instances.iter().any(|inst| inst.mesh_slice[3] as usize == i));
+                match kind {
+                    HeldPropKind::GroceryBag => {
+                        let held = p.held.unwrap();
+                        assert_eq!(held.item.kind, bag);
+                        assert_eq!(out[held.item.index].model, bag_model);
+                        assert!(held.item.live && held.emission.grip_eligible);
+                        assert_eq!(held.emission.hand, "right");
+                        assert_eq!(held.emission.origin_weight, Some(1.));
+                        if step == 0 {
+                            assert_eq!(held.emission.transition_settled, Some(false));
+                        } else if step == 18 {
+                            assert_eq!(held.emission.transition_settled, Some(true));
+                        }
+                    }
+                    HeldPropKind::ShoppingCart => {
+                        let cart_item = feed.walker_slots[0].held.unwrap();
+                        assert_eq!(cart_item.kind, cart);
+                        assert_eq!(out[cart_item.index].model, cart_model);
+                        assert!(p.held.is_none(), "rolling cart has no handheld socket");
+                        assert!(out.iter().all(|r| r.model != bag_model));
+                    }
+                    _ => {
+                        assert!(p.held.is_none());
+                        assert!(feed.walker_slots[0].held.is_none());
+                        assert!(out.iter().all(|r| r.model != bag_model && r.model != cart_model));
+                    }
+                }
+            }
+        }
     }
 
     #[test]

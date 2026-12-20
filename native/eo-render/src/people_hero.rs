@@ -654,6 +654,9 @@ impl PrevHeroState {
             "bone_sha256": sha256_hex(bytemuck::cast_slice(bones)),
             "morph_sha256": weights,
             "hand_relative": [relative(J_L_HAND), relative(J_R_HAND)],
+            // Exact rows from the live-palette upload mirror; these are skin
+            // transforms, so apply them to the fitted rest joints.
+            "hand_skin_rows": [&bones[J_L_HAND * 3..J_L_HAND * 3 + 3], &bones[J_R_HAND * 3..J_R_HAND * 3 + 3]],
             "foot_relative": [relative(J_L_FOOT), relative(J_R_FOOT)],
         }))
     }
@@ -3429,6 +3432,10 @@ impl PeopleHeroGpu {
             let inset = inset_base == Some(d.dst_base);
             let pose = self.velocity.as_ref().filter(|_| d.complete_pose)
                 .and_then(|v| v.state.lock().unwrap().portrait_pose(slot as usize, &inst));
+            let pose_status = if !d.complete_pose { "incomplete_pose" }
+                else if self.velocity.is_none() { "velocity_mirror_unavailable" }
+                else if pose.is_none() { "pose_mismatch" }
+                else { "complete" };
             rows.push(json!({
                 "agent_index": inst.mesh_slice[3], "model": d.split.model, "lod": d.split.lod,
                 "slot": slot, "pose_slot": inst.rig_info[0], "joints": inst.rig_info[1],
@@ -3437,7 +3444,7 @@ impl PeopleHeroGpu {
                 "head_world_m": d.inset_center.map(|c| c.to_array()),
                 "head_distance_m": d.inset_center.map(|c| c.distance(eye)),
                 "inset_selected": inset, "scheduled_strands": scheduled,
-                "pose_upload": pose,
+                "complete_pose": d.complete_pose, "pose_status": pose_status, "pose_upload": pose,
                 "encoded": {
                     "morph_skin": passes & Self::MORPH != 0,
                     "skin_cloth_indices": if opaque { d.split.skin_count } else { 0 },
@@ -4497,10 +4504,14 @@ mod portrait_tests {
         state.cur_live_bones[hand + 1] = [1., 0., 0., 0.];
         let walking = state.portrait_pose(1, &inst).unwrap();
         assert_eq!(walking["hand_relative"][0][0][1], -1.0);
+        assert_eq!(walking["hand_skin_rows"][0], serde_json::json!(&state.cur_live_bones[hand..hand+3]));
+        let right = start + eo_agents::pose_pool::J_R_HAND * 3;
+        assert_eq!(walking["hand_skin_rows"][1], serde_json::json!(&state.cur_live_bones[right..right+3]));
         state.cur_live_bones[hand][1] = 1.0;
         state.cur_live_bones[hand + 1][0] = -1.0;
         let reverse = state.portrait_pose(1, &inst).unwrap();
         assert_ne!(walking["hand_relative"], reverse["hand_relative"]);
+        assert_ne!(walking["hand_skin_rows"], reverse["hand_skin_rows"]);
         state.cur_live_bones[hand][1] = -1.0;
         state.cur_live_bones[hand + 1][0] = 1.0;
         assert_ne!(walking["bone_sha256"], a["bone_sha256"]);
@@ -4534,6 +4545,9 @@ mod portrait_tests {
         state.cur_morph_weights[HERO_MORPH_WEIGHTS + 17] = f32::NAN;
         assert!(state.portrait_pose(1, &inst).is_none());
         state.cur_morph_weights[HERO_MORPH_WEIGHTS + 17] = 0.0;
+        state.cur_live_bones[hand][0] = f32::NAN;
+        assert!(state.portrait_pose(1, &inst).is_none());
+        state.cur_live_bones[hand][0] = 0.;
         state.cur_live_bones.pop();
         assert!(state.portrait_pose(1, &inst).is_none());
     }

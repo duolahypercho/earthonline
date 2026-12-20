@@ -59,7 +59,7 @@ pub(super) fn crowd_progress(
 pub(super) fn transition(
     state: &mut Option<Box<Transition>>, pose: &mut BipPose, bind: &[[f32; 3]],
     kind: Option<HeldPropKind>, time: f64, crowd: f32,
-) {
+) -> bool {
     let t = state.get_or_insert_with(|| Box::new(Transition { kind, crowd, last: Arm::read(pose), from: None }));
     t.crowd = crowd;
     if t.kind != kind {
@@ -75,6 +75,7 @@ pub(super) fn transition(
         }
     }
     t.last = Arm::read(pose);
+    t.from.is_none()
 }
 
 // A finger flexes in a plane at a fixed lateral coordinate x. At every

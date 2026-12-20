@@ -546,6 +546,25 @@ pub(crate) struct GripContact {
     pub position: Vec3,
     /// The baked arm on the live shoulder, and the live contribution.
     pub handoff: Option<(HandSocketWorld, f32)>,
+    /// True once the published arm has completed its pickup/swap transition.
+    pub transition_settled: bool,
+}
+
+/// The actual socket and origin contribution used when emitting a handheld item.
+#[derive(Clone, Copy, Debug)]
+pub struct HandheldEmission {
+    pub hand: &'static str,
+    /// Wrist in owner-oriented metres at emission, before the app's obstacle clamp.
+    pub wrist_owner_m: [f32; 3],
+    /// Item transform in that same owner frame for checking subsequent root corrections.
+    pub item_owner_m: [f32; 3],
+    pub item_owner_rot: [f32; 4],
+    pub grip_eligible: bool,
+    /// The emitted origin's solved contribution (zero at the baked boundary).
+    /// None means the ordinary hand socket was used.
+    pub origin_weight: Option<f32>,
+    /// The temporal arm blend is independent of the origin's live weight.
+    pub transition_settled: Option<bool>,
 }
 
 /// A live grip is the prop origin solved against the final hand in the same
@@ -558,6 +577,18 @@ pub(crate) fn emit_with_grip(
     ground_y: f32,
     solution: Option<GripContact>,
 ) -> Option<GpuAgent> {
+    emit_with_grip_receipt(lib, npc, kind, live, ground_y, solution).map(|(prop, _)| prop)
+}
+
+/// The rolling cart has no hand socket and therefore no handheld receipt.
+pub(crate) fn emit_with_grip_receipt(
+    lib: &Library,
+    npc: &GpuAgent,
+    kind: HeldPropKind,
+    live: Option<&LiveHands>,
+    ground_y: f32,
+    solution: Option<GripContact>,
+) -> Option<(GpuAgent, Option<HandheldEmission>)> {
     let slot = prop_slot(kind)?;
     let model = *lib.meta.handheld_prop_models.get(slot).filter(|&&m| m != crate::NO_MESH)?;
     let npc_rot = Quat::from_array(npc.rot).normalize();
@@ -573,7 +604,7 @@ pub(crate) fn emit_with_grip(
     if kind == HeldPropKind::ShoppingCart {
         // Rolling cart sits directly on the floor ahead of the NPC's torso along walking heading.
         let pos = Vec3::new(npc.pos[0], ground_y, npc.pos[2]) + npc_fwd * (0.44 * npc.scale);
-        return Some(GpuAgent {
+        return Some((GpuAgent {
             pos: pos.to_array(),
             model,
             rot: yaw_rot.to_array(),
@@ -585,7 +616,7 @@ pub(crate) fn emit_with_grip(
             scale: 1.0,
             clip_phase: 0.0,
             clip: 0,
-        });
+        }, None));
     }
 
     let left_socket = || -> Option<HandSocketWorld> {
@@ -621,8 +652,8 @@ pub(crate) fn emit_with_grip(
     let right_socket = || live.map(|h| h.right).or_else(baked_right);
 
     let s = npc.scale;
-    let hand: HandSocketWorld = if kind == HeldPropKind::ShoppingBasket {
-        left_socket()?
+    let (hand, active_hand) = if kind == HeldPropKind::ShoppingBasket {
+        (left_socket()?, "left")
     } else if kind == HeldPropKind::Phone {
         // Phone animations vary by take: some raise the left hand to the left ear,
         // others raise the right hand, and texting lifts both hands in front of the torso.
@@ -630,24 +661,26 @@ pub(crate) fn emit_with_grip(
         match (left_socket(), right_socket()) {
             (Some(l), Some(r)) => {
                 if l.wrist.y > r.wrist.y + 0.10 * s {
-                    l
+                    (l, "left")
                 } else {
-                    r
+                    (r, "right")
                 }
             }
-            (None, Some(r)) => r,
-            (Some(l), None) => l,
+            (None, Some(r)) => (r, "right"),
+            (Some(l), None) => (l, "left"),
             (None, None) => return None,
         }
     } else {
-        right_socket()?
+        (right_socket()?, "right")
     };
 
     let grip = hand.wrist + hand.fingers * (0.055 * s) + hand.palm_normal * (0.022 * s);
     let side_yaw = yaw_rot * Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
     let hook_grip = hand.wrist + hand.fingers * (0.105 * s) + hand.palm_normal * (0.024 * s);
     let bag_grip = hand.wrist + hand.fingers * (0.056 * s) + hand.palm_normal * (0.022 * s);
-    let solved = solution.filter(|g| g.kind == kind && live.is_some() && lib.meta.carry_grip[slot]);
+    let measured_grip = matches!(kind, HeldPropKind::GroceryBag | HeldPropKind::CoffeeCup)
+        && lib.meta.carry_grip[slot];
+    let solved = solution.filter(|g| g.kind == kind && live.is_some() && measured_grip);
     // The arm already moved towards the baked pose. Blend the two grip
     // offsets on that one final wrist. Only the small difference between
     // the baked arm on the live shoulder and the crowd's row-sampled
@@ -722,7 +755,20 @@ pub(crate) fn emit_with_grip(
         HeldPropKind::None | HeldPropKind::ShoppingCart => unreachable!(),
     };
 
-    Some(GpuAgent {
+    // These values come from the same branch as place() above. A selected
+    // hand or a requested grip alone cannot establish the measured origin.
+    let owner_origin = Vec3::from(npc.pos);
+    let owner_inverse = npc_rot.inverse();
+    let emission = HandheldEmission {
+        hand: active_hand,
+        wrist_owner_m: (owner_inverse * (hand.wrist - owner_origin)).to_array(),
+        item_owner_m: (owner_inverse * (pos - owner_origin)).to_array(),
+        item_owner_rot: (owner_inverse * rot).normalize().to_array(),
+        grip_eligible: lib.meta.carry_grip_requested && measured_grip,
+        origin_weight: solved.map(|g| g.handoff.map_or(1., |(_, weight)| weight)),
+        transition_settled: solved.map(|g| g.transition_settled),
+    };
+    Some((GpuAgent {
         pos: pos.to_array(),
         model,
         rot: rot.to_array(),
@@ -734,7 +780,7 @@ pub(crate) fn emit_with_grip(
         scale: 1.0,
         clip_phase: 0.0,
         clip: 0,
-    })
+    }, Some(emission)))
 }
 
 #[cfg(test)]
