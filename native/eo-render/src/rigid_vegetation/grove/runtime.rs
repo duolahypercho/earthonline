@@ -197,7 +197,7 @@ impl Arena {
             worker: Mutex::new(Some(Worker {
                 jobs,
                 results,
-                cook: GroveCook::default(),
+                cook: GroveCook::with_ovate_blades(self.sources.ovate_blades),
             })),
             inner: Mutex::new(State {
                 stream: self.stream,
@@ -570,7 +570,25 @@ impl Runtime {
             .count();
         let stream = &state.stream;
         let [camera, sun, pages, velocity] = state.issued;
+        // Report only submitted owners, excluding empty and parked frames.
+        let mut blades_camera = Vec::new();
+        let mut blades_sun = Vec::new();
+        let mut blades_pages = Vec::new();
+        if !state.parked && state.sources.ovate_blades {
+            for d in &state.draws {
+                if stream.sources[d.source as usize].tree.species.name != eo_landmarks::grove::UNDERSTORY.name {
+                    continue;
+                }
+                if camera > 0 && d.camera { blades_camera.push(d.source); }
+                if sun > 0 && d.c0 { blades_sun.push(d.source); }
+                if pages > 0 && d.c0 { blades_pages.push(d.source); }
+            }
+        }
         serde_json::json!({
+            "ovate_blades": state.sources.ovate_blades,
+            "ovate_camera_sources": blades_camera,
+            "ovate_c0_sources": blades_sun,
+            "ovate_page_sources": blades_pages,
             "sources": stream.sources.len(), "serial": state.serial,
             "completed_serial": self.completed.load(Ordering::Acquire),
             "slots": stream.slots.len(), "geometry_bytes": stream.slots.len() * SLOT_BYTES,

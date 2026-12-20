@@ -39,9 +39,11 @@ pub(super) struct Packed {
 }
 impl Packed {
     pub(super) fn new(fit: GroveFit, mats: Materials) -> Option<Self> {
-        let (ids, along): (_, &[f32]) = match fit.kind {
-            GroveKind::Tea => (mats.tea?, &[0., 0.25, 0.625, 1., 0.625, 0.25, 0.5]),
-            GroveKind::Understory => (mats.generic, &[0., 0.5, 1., 0.5]),
+        let (ids, stride) = match (fit.kind, fit.ovate_blades) {
+            (GroveKind::Tea, false) => (mats.tea?, 7),
+            (GroveKind::Tea, true) => return None,
+            (GroveKind::Understory, false) => (mats.generic, 4),
+            (GroveKind::Understory, true) => (mats.generic, 6),
         };
         let mesh = fit.mesh;
         if mesh.positions.len() > VERTICES || mesh.indices.len() > INDICES {
@@ -50,13 +52,13 @@ impl Packed {
         let mut b = Builder::default();
         crate::props_lib2::tree_mesh_bark(&mut b, &mesh, ids[0], ids[1], f32::INFINITY);
         let wood = mesh.user.wood_vertex_count as usize;
-        if wood + along.len() * fit.joints.len() != b.v.len() {
+        if wood + stride * fit.joints.len() != b.v.len() {
             return None;
         }
         for (j, joint) in fit.joints.into_iter().enumerate() {
             let support = joint.support as usize;
             let root = joint.root as usize;
-            if root != wood + j * along.len()
+            if root != wood + j * stride
                 || support >= wood
                 || b.v[support].pos != b.v[root].pos
             {
@@ -65,7 +67,16 @@ impl Packed {
             let bits = b.v[support].pad;
             let w = f32::from_bits(bits);
             // This fraction is measured before atlas placement and V flip.
-            for (v, &u) in b.v[root..root + along.len()].iter_mut().zip(along) {
+            // Understory UVs use the entire unit square. Their longitudinal
+            // coordinate follows the actual bud and shoulder of this shoot.
+            for (k, v) in b.v[root..root + stride].iter_mut().enumerate() {
+                let u = match fit.kind {
+                    GroveKind::Tea => [0., 0.25, 0.625, 1., 0.625, 0.25, 0.5][k],
+                    GroveKind::Understory => mesh.uvs[root + k][1],
+                };
+                if !(0.0..=1.0).contains(&u) || (k == 0 && u != 0.) {
+                    return None;
+                }
                 v.pad = if u == 0. {
                     bits
                 } else {

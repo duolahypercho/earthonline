@@ -16,6 +16,9 @@ pub struct Attachment {
 
 pub struct GroveFit {
     pub kind: GroveKind,
+    /// Only true for six-vertex understory. Its unflipped UV.y is the
+    /// longitudinal wind weight from the attachment (0) to the tip (1).
+    pub ovate_blades: bool,
     pub mesh: EzMesh,
     pub joints: Vec<Attachment>,
 }
@@ -25,9 +28,18 @@ pub struct GroveFit {
 #[derive(Default)]
 pub struct GroveCook {
     tea: Option<TeaSprigs>,
+    ovate_blades: bool,
 }
 
 impl GroveCook {
+    /// Select once per worker. Tea always uses the original species sprigs.
+    pub fn with_ovate_blades(enabled: bool) -> Self {
+        Self {
+            ovate_blades: enabled,
+            ..Self::default()
+        }
+    }
+
     pub fn cook(&mut self, t: &Tree) -> Result<GroveFit> {
         let (kind, recipe) = if t.species.name == grove::TEA_TREE.name {
             if self.tea.is_none() {
@@ -41,7 +53,8 @@ impl GroveCook {
             );
             (GroveKind::Understory, None)
         };
-        let (mut mesh, shoots) = scaffold(t, recipe)?;
+        let ovate_blades = self.ovate_blades && kind == GroveKind::Understory;
+        let (mut mesh, shoots) = scaffold(t, recipe, ovate_blades)?;
         let mut joints = Vec::new();
         if let Some(TeaSprigs(crown)) = recipe {
             let mut strips = Vec::with_capacity(shoots.len());
@@ -74,7 +87,11 @@ impl GroveCook {
             }
         } else {
             for shoot in &shoots {
-                understory::leaves(shoot, &mut mesh, &mut joints)?;
+                if ovate_blades {
+                    understory::ovate(shoot, &mut mesh, &mut joints)?;
+                } else {
+                    understory::leaves(shoot, &mut mesh, &mut joints)?;
+                }
             }
         }
         mesh.user.leaf_triangles = mesh.triangles() as u32 - mesh.user.wood_triangles;
@@ -82,7 +99,12 @@ impl GroveCook {
             !joints.is_empty() && mesh.positions.iter().flatten().all(|x| x.is_finite()),
             "empty or invalid grove fit"
         );
-        Ok(GroveFit { kind, mesh, joints })
+        Ok(GroveFit {
+            kind,
+            ovate_blades,
+            mesh,
+            joints,
+        })
     }
 }
 

@@ -1406,7 +1406,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     if let Some(l) = &world.landmarks {
         // the wire members round and depth-true with the landmark decks (`--no-landmark-access`: as before).
         eo_render::landmarks::ROUND_WIRES.store(args.landmark_access, std::sync::atomic::Ordering::Relaxed);
-        r.attach_grove_sources(l, &objects);
+        r.attach_grove_sources(l, &objects, crate::last_switch("grove-ovate") == Some(true));
         r.bytes.vertex += r.attach_landmark_wires(ctx, &l.wire_vertices, &l.wire_indices); // the wire members
     }
     // the sea over the terrain grid's extent (where the flat sea quad was).

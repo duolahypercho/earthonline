@@ -190,7 +190,15 @@ fn census() -> Result<()> {
 
 #[test]
 fn attached_sources() -> Result<()> {
-    let mut cook = GroveCook::default();
+    check_attached_sources(GroveCook::default(), false)
+}
+
+#[test]
+fn ovate_attached_sources() -> Result<()> {
+    check_attached_sources(GroveCook::with_ovate_blades(true), true)
+}
+
+fn check_attached_sources(mut cook: GroveCook, enabled: bool) -> Result<()> {
     let mut tally = [[0usize; 5]; 2];
     let mut projected = [vec![], vec![]];
     for (_, trees) in sites()? {
@@ -200,8 +208,11 @@ fn attached_sources() -> Result<()> {
                 .map_err(|e| anyhow::anyhow!("{ordinal} {}: {e}", t.species.name))?;
             let mesh = &fit.mesh;
             let wood = mesh.user.wood_vertex_count as usize;
+            let ovate = enabled && t.species.name == UNDERSTORY.name;
+            assert_eq!(fit.ovate_blades, ovate);
             let (n, verts) = match fit.kind {
                 GroveKind::Tea => (0, 7),
+                GroveKind::Understory if ovate => (1, 6),
                 GroveKind::Understory => (1, 4),
             };
             let x = &mut tally[n];
@@ -242,7 +253,9 @@ fn attached_sources() -> Result<()> {
                 );
                 let start = cursor;
                 for j in 0..122 {
-                    cursor += if n == 1 {
+                    cursor += if ovate {
+                        8
+                    } else if n == 1 {
                         12
                     } else {
                         7 + (variation((u64::from(t.seed) << 32) | ((122 * l + j) as u64), 0)[3]
@@ -274,5 +287,97 @@ fn attached_sources() -> Result<()> {
     }
     eprintln!("grove totals {tally:?}");
     assert_eq!([tally[0][0], tally[1][0]], [71, 234]);
+    Ok(())
+}
+
+fn identical_fit(a: &GroveFit, b: &GroveFit) {
+    assert_eq!(a.kind, b.kind);
+    assert_eq!(a.ovate_blades, b.ovate_blades);
+    assert_eq!(a.joints, b.joints);
+    assert_eq!(a.mesh.user, b.mesh.user);
+    assert_eq!(a.mesh.indices, b.mesh.indices);
+    assert_eq!(a.mesh.part, b.mesh.part);
+    assert_eq!(a.mesh.positions, b.mesh.positions);
+    assert_eq!(a.mesh.normals, b.mesh.normals);
+    assert_eq!(a.mesh.colors, b.mesh.colors);
+    assert_eq!(a.mesh.uvs, b.mesh.uvs);
+}
+
+#[test]
+fn ovate_wings_and_wind_coordinates() -> Result<()> {
+    let tree = Tree {
+        at: [0.; 3],
+        height: 3.5,
+        radius: 2.2,
+        species: UNDERSTORY,
+        seed: 795_339_225,
+    };
+    let mut cook = GroveCook::with_ovate_blades(true);
+    let fit = cook.cook(&tree)?;
+    let old = GroveCook::default().cook(&tree)?;
+    identical_fit(&old, &GroveCook::with_ovate_blades(false).cook(&tree)?);
+    let tea = Tree {
+        species: TEA_TREE,
+        ..tree
+    };
+    identical_fit(&GroveCook::default().cook(&tea)?, &cook.cook(&tea)?);
+    identical_fit(&fit, &cook.cook(&tree)?);
+
+    let m = &fit.mesh;
+    assert_eq!(
+        (old.mesh.positions.len(), old.mesh.indices.len()),
+        (23_433, 54_144)
+    );
+    assert_eq!((m.positions.len(), m.indices.len()), (22_335, 56_340));
+    assert_eq!(m.triangles(), old.mesh.triangles() + 732);
+    let triangles = &m.indices[m.user.wood_triangles as usize * 3..];
+    assert_eq!(fit.joints.len(), 8 * 366);
+    assert_eq!(triangles.len(), fit.joints.len() * 12);
+    let mut supports = std::collections::HashSet::new();
+    let mut shoulders = [
+        std::collections::HashSet::new(),
+        std::collections::HashSet::new(),
+    ];
+    for (joint, faces) in fit.joints.iter().zip(triangles.chunks_exact(12)) {
+        assert!(supports.insert(joint.support));
+        let i = joint.root as usize;
+        let p = &m.positions[i..i + 6];
+        let uv = &m.uvs[i..i + 6];
+        let n = m.normals[i];
+        let axis = sub(p[3], p[0]);
+        let wing = cross(n, axis);
+        let l2 = dot(axis, axis);
+        assert_eq!((uv[0], uv[3]), ([0.5, 0.], [0.5, 1.]));
+        for (j, sign) in [(1, -1.), (2, -1.), (4, 1.), (5, 1.)] {
+            let offset = sub(p[j], p[0]);
+            let reach = dot(offset, axis) / l2;
+            let side = sign * dot(offset, wing) / l2;
+            // Each shoulder must turn the silhouette. Inserting extra
+            // vertices into straight diamond edges leaves a zero turn.
+            let incoming = sub(p[j], p[j - 1]);
+            let outgoing = sub(p[(j + 1) % 6], p[j]);
+            assert!(dot(cross(incoming, outgoing), n) > 0.01 * l2);
+            assert!(side > 0.5 * reach.min(1. - reach));
+            assert!(dot(offset, n) < 0.);
+            assert!((reach - uv[j][1]).abs() < 1e-4);
+            assert!(uv[j].iter().all(|&v| (0.0..=1.0).contains(&v)));
+        }
+        for (bins, j) in shoulders.iter_mut().zip([1, 2]) {
+            bins.insert((uv[j][1] * 100.) as u32);
+        }
+        for tri in faces.chunks_exact(3) {
+            let [a, b, c] = [tri[0], tri[1], tri[2]].map(|v| v as usize - i);
+            let area = (uv[b][0] - uv[a][0]) * (uv[c][1] - uv[a][1])
+                - (uv[c][0] - uv[a][0]) * (uv[b][1] - uv[a][1]);
+            assert!(area.abs() > 1e-5);
+            let face = cross(sub(p[b], p[a]), sub(p[c], p[a]));
+            for k in [a, b, c] {
+                let normal = m.normals[i + k];
+                assert!((dot(normal, normal) - 1.).abs() < 1e-4);
+                assert!(dot(normal, face) > 0.);
+            }
+        }
+    }
+    assert!(shoulders.iter().all(|bins| bins.len() >= 8));
     Ok(())
 }

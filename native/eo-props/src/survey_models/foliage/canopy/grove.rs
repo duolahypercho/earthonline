@@ -151,7 +151,7 @@ fn limb(mesh: &mut EzMesh, bark: AtlasRect, from: V, to: V, radii: V) -> V {
 
 #[cfg(test)]
 fn low_tea(t: &Tree, tea: &TeaSprigs) -> Result<EzMesh> {
-    let (mut mesh, shoots) = scaffold(t, Some(tea))?;
+    let (mut mesh, shoots) = scaffold(t, Some(tea), false)?;
     for shoot in &shoots {
         shoot.leaves(&mut mesh, &tea.0)?;
     }
@@ -159,7 +159,11 @@ fn low_tea(t: &Tree, tea: &TeaSprigs) -> Result<EzMesh> {
     Ok(mesh)
 }
 
-fn scaffold(t: &Tree, recipe: Option<&TeaSprigs>) -> Result<(EzMesh, Vec<Shoot>)> {
+fn scaffold(
+    t: &Tree,
+    recipe: Option<&TeaSprigs>,
+    ovate_blades: bool,
+) -> Result<(EzMesh, Vec<Shoot>)> {
     let tea = if recipe.is_some() {
         grove::TEA_TREE
     } else {
@@ -289,7 +293,7 @@ fn scaffold(t: &Tree, recipe: Option<&TeaSprigs>) -> Result<(EzMesh, Vec<Shoot>)
                 stem.stem(&mut mesh, bark);
                 anchor
             } else {
-                understory::stem_rings(&mut mesh, stem, bark)
+                understory::stem_rings(&mut mesh, stem, bark, ovate_blades)
             };
             let tint = rgb(&near.colors[3 * (k * vertices.len() + i)..]);
             shoots.push(Shoot {

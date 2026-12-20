@@ -215,13 +215,14 @@ pub(super) struct View<'a> {
 #[derive(Clone)]
 pub(crate) struct Sources {
     pub(super) sites: Vec<Site>,
+    pub(super) ovate_blades: bool,
     pub(super) objects: wgpu::Buffer,
     pub(super) trace: Option<crate::rt_scene::grove::Bank>,
 }
 
 impl crate::Renderer {
     /// Only the exact owner table for this city may receive changing masks.
-    pub fn attach_grove_sources(&mut self, landmarks: &LandmarkStatic, objects: &[GpuObject]) {
+    pub fn attach_grove_sources(&mut self, landmarks: &LandmarkStatic, objects: &[GpuObject], ovate_blades: bool) {
         if !super::enabled()
             || self.debug_ids
             || self.multiplier > 1
@@ -257,6 +258,7 @@ impl crate::Renderer {
         self.grove_sources = Some(Sources {
             trace,
             sites: landmarks.grove_sites.clone(),
+            ovate_blades,
             objects: self.object_buf.clone(),
         });
     }

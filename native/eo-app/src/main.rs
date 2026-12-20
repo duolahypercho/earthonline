@@ -1744,6 +1744,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             | "--nanite-foliage" | "--no-nanite-foliage"
             | "--nanite-groves" | "--no-nanite-groves"
             | "--grove-transmission" | "--no-grove-transmission"
+            | "--grove-ovate" | "--no-grove-ovate"
             | "--nanite-city" | "--no-nanite-city" => {}
             "--light-field" | "--no-light-field" => {} // quality.rs `apply_light_field`
             "--cluster-cache" | "--no-cluster-cache" | "--cluster-view" | "--no-cluster-view" => {}
@@ -2084,6 +2085,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --nanite-pages       Repack static shared pages at launch (off by default, --no-nanite-pages restores the original layout)\n\
     --nanite-city        Admit visible kit, streamed models, city buildings and rigid landmarks with --nanite-pages --nanite-lod (default --no-nanite-city)\n\
     --nanite-groves      Stream low grove plants with --nanite-foliage and --grove-trees (default --no-nanite-groves)\n\
+    --grove-ovate         Use folded ovate understory blades with --nanite-groves (default --no-grove-ovate)\n\
     --grove-transmission  Transmit light through modeled blades with --nanite-groves and --foliage-light (default --no-grove-transmission)\n\
     --nanite-foliage     Page native plant models and lawn topology with --nanite-pages --nanite-lod (default --no-nanite-foliage)\n\
     --nanite-lod         Select rigid detail by projected sphere with --nanite-pages (default --no-nanite-lod)\n\
@@ -3125,6 +3127,10 @@ fn groves_requested(args: &Args, raw: &[String]) -> bool {
         && last_switch_in(raw, "nanite-groves") == Some(true)
         && args.play_globals.as_ref().and_then(|g| g.grove_trees)
             .unwrap_or_else(|| props::grove_trees::from_args(raw))
+}
+
+fn grove_ovate_requested(args: &Args, raw: &[String]) -> bool {
+    last_switch_in(raw, "grove-ovate") == Some(true) && groves_requested(args, raw)
 }
 
 fn grove_transmission_requested(args: &Args, raw: &[String]) -> bool {

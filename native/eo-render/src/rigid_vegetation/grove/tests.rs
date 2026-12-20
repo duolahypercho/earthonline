@@ -65,6 +65,44 @@ fn step(s: &mut Stream, serial: u64, d: [Demand; 3]) -> Frame {
     )
 }
 #[test]
+fn ovate_geometry_publishes_with_root_weights_and_one_shared_slot() {
+    let mut s = stream(7, false);
+    let mut cook = GroveCook::with_ovate_blades(true);
+    let tree = &s.sources()[1].tree;
+    let fit = cook.cook(tree).unwrap();
+    assert!(fit.ovate_blades);
+    let uv = fit.mesh.uvs.clone();
+    let joints = fit.joints.clone();
+    let packed = Packed::new(fit, s.materials).unwrap();
+    assert_eq!(packed.vertices.len(), 23433 - 1098);
+    assert_eq!(packed.indices.len(), 54144 + 732 * 3);
+    for joint in joints {
+        let root = joint.root as usize;
+        let support = packed.vertices[joint.support as usize];
+        let leaf = &packed.vertices[root..root + 6];
+        assert_eq!(leaf[0].pos, support.pos);
+        assert_eq!(leaf[0].pad, support.pad);
+        let start = f32::from_bits(support.pad);
+        for (k, v) in leaf.iter().enumerate() {
+            let w = f32::from_bits(v.pad);
+            assert!((w - (start + (1. - start) * 0.4 * uv[root + k][1])).abs() <= 1e-6);
+        }
+    }
+    let mut bad = cook.cook(tree).unwrap();
+    bad.ovate_blades = false;
+    assert!(Packed::new(bad, s.materials).is_none());
+
+    for serial in 1..=5 {
+        let f = step(&mut s, serial, [OFF, Demand { camera: 2, c0: 1 }, OFF]);
+        if let Some(job) = f.job {
+            assert_eq!(serial, 1);
+            assert!(s.accept(job.cook(&mut cook)));
+        }
+        assert_eq!(f.pairs[1].is_some(), serial >= 4);
+    }
+}
+
+#[test]
 fn resident_pair_or_original() {
     let mut s = stream(1, true);
     let mut cook = GroveCook::default();

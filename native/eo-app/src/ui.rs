@@ -1065,6 +1065,7 @@ impl Flags {
                 | "--grove-trees" | "--no-grove-trees"
                 | "--nanite-groves" | "--no-nanite-groves"
                 | "--grove-transmission" | "--no-grove-transmission"
+                | "--grove-ovate" | "--no-grove-ovate"
                 | "--nanite-city" | "--no-nanite-city" => {}
                 s if args.props2.parse_flag(s) => {}
                 // read by main's `groundscale_flags`.

@@ -207,6 +207,8 @@ pub const SWITCHES: &[Switch] = &[
         .probe(|a, _| Some(a.props2.tree_basins)),
     row("--nanite-groves", "--no-nanite-groves", C::Args, L::Leaves, false, false, "eo-render rigid_vegetation::grove", "page paired low grove plants with --nanite-foliage and --grove-trees")
         .probe(|a, raw| Some(crate::groves_requested(a, raw))),
+    row("--grove-ovate", "--no-grove-ovate", C::Args, L::Leaves, false, false, "eo-props GroveCook::with_ovate_blades", "folded understory leaves on resident low plants with --nanite-groves")
+        .probe(|a, raw| Some(crate::grove_ovate_requested(a, raw))),
     row("--grove-transmission", "--no-grove-transmission", C::Args, L::Leaves, false, false, "eo-render props_draw.wgsl pr_grove_sun", "two-sided light through modeled blades with --nanite-groves and --foliage-light")
         .probe(|a, raw| Some(crate::grove_transmission_requested(a, raw))),
     row("--nanite-foliage", "--no-nanite-foliage", C::Args, L::Leaves, false, false, "eo-render rigid_vegetation", "native vegetation pages and projected detail with --nanite-pages --nanite-lod")
@@ -900,13 +902,16 @@ mod tests {
     fn form(row: &Switch, name: &str) -> Vec<String> {
         let mut v = vec![name.to_string()];
         // Exercise both forms against an eligible scene so the off probe tests rollback.
+        if row.on == "--grove-ovate" {
+            v.push("--nanite-groves".to_string());
+        }
         if row.on == "--grove-transmission" {
             v.extend(["--nanite-groves".to_string(), "--foliage-light".to_string()]);
         }
-        if matches!(row.on, "--nanite-groves" | "--grove-transmission") {
+        if matches!(row.on, "--nanite-groves" | "--grove-transmission" | "--grove-ovate") {
             v.extend(["--grove-trees".to_string(), "--nanite-foliage".to_string()]);
         }
-        if matches!(row.on, "--nanite-foliage" | "--nanite-groves" | "--grove-transmission") {
+        if matches!(row.on, "--nanite-foliage" | "--nanite-groves" | "--grove-transmission" | "--grove-ovate") {
             v.extend(["--nanite-pages".to_string(), "--nanite-lod".to_string()]);
         }
         if name == row.on && let Some(x) = row.value {

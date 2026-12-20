@@ -137,6 +137,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     look.sky = renderer.look.sky.options();
     let compiled = renderer.look.compiled_features();
     let mut registered = crate::switch_census::play_switch_pairs();
+    registered.insert(("--grove-ovate".into(), "--no-grove-ovate".into()));
     registered.insert(("--grove-transmission".into(), "--no-grove-transmission".into()));
     registered.insert(("--nanite-city".into(), "--no-nanite-city".into()));
     registered.insert(("--nanite-groves".into(), "--no-nanite-groves".into()));
@@ -205,6 +206,8 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     let mut status = rendering_status(renderer);
     status["options"] = json!(options);
     status["launch_switches"] = json!(launch_switches);
+    status["launch_switches"]["grove-ovate"]["requires"] =
+        json!(["--nanite-groves", "resident understory"]);
     status["launch_switches"]["grove-transmission"]["requires"] =
         json!(["--nanite-groves", "--foliage-light", "resident modeled blades"]);
     status["launch_switches"]["grove-transmission"]["specialized"] =
