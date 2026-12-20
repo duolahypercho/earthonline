@@ -4,11 +4,11 @@
  "rule": 2,
  "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
  "counts": {
-  "features": 1342,
-  "names": 2210,
+  "features": 1344,
+  "names": 2214,
   "kill_only": 321,
   "opt_in_only": 153,
-  "both_forms": 868,
+  "both_forms": 870,
   "play_look_on": 273,
   "refused": 37,
   "other_program": 20,
@@ -23,11 +23,11 @@
   "CH": 48,
   "DA": 2,
   "EN": 6,
-  "GA": 361,
+  "GA": 362,
   "LF": 19,
   "LI": 156,
   "ON": 8,
-  "PF": 57,
+  "PF": 58,
   "PH": 2,
   "PR": 5,
   "SK": 54,
@@ -44510,6 +44510,82 @@
      "ui": "accepted"
     },
     "--no-virtual-shadow-maps": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "virtual-texturing",
+   "on": "--virtual-texturing",
+   "off": "--no-virtual-texturing",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app",
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-render/src/pbr_pipeline.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-20",
+   "added_commit": "0ae1cf05",
+   "parser": {
+    "--virtual-texturing": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-virtual-texturing": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "virtual-texturing-cache",
+   "on": "--virtual-texturing-cache",
+   "off": "--no-virtual-texturing-cache",
+   "form": "both",
+   "stream": "PF",
+   "stream_by": "name",
+   "crates": [
+    "eo-app",
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-render/src/pbr_pipeline.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-20",
+   "added_commit": "0ae1cf05",
+   "parser": {
+    "--virtual-texturing-cache": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-virtual-texturing-cache": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
