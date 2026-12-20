@@ -971,3 +971,57 @@ fn virtual_shadow_maps_move_the_vehicle_shadow_on_the_upload_frame() {
         assert!((at(&gone, 2.7) - at(&empty, 2.7)).abs() < 0.05 * at(&empty, 2.7));
     });
 }
+
+/// A narrow roof beam casts across a bus. The camera looks down and the
+/// beam is overhead. With no city receiver, a changed pixel must belong to
+/// the vehicle. The normal pipeline, material and pose stay fixed throughout.
+#[test]
+fn virtual_shadow_maps_compact_receivers_light_the_vehicle_itself() {
+    use eo_render::look::{LookOptions, ShaderFeatures, with_shader_features};
+    let ctx = ctx();
+    let lib = library();
+    let features = LookOptions { virtual_shadow_maps: true, vsm_compact_receivers: true, ao: false, ..Default::default() };
+    with_shader_features(ShaderFeatures::of(&features, false, false, false), || {
+        let (mut v, mut i, mut o) = (vec![], vec![], vec![]);
+        slab(&mut v, &mut i, &mut o);
+        let min = Vec3::new(-0.4, 9.4, -8.);
+        let max = Vec3::new(0.4, 9.6, 8.);
+        for vertex in &mut v {
+            let [x, y, z] = vertex.pos;
+            vertex.pos = [
+                if x < 0. { min.x } else { max.x },
+                if y < 0. { min.y } else { max.y },
+                if z < 0. { min.z } else { max.z },
+            ];
+        }
+        o[0] = GpuObject::new(ObjectKind::Building, min.to_array(), max.to_array(), 0, 36, 0);
+        let mut r = Renderer::from_parts(&ctx, &v, &i, &o, wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
+        r.attach_agents(&ctx, &lib).unwrap();
+        let off = LookOptions { sky: r.look.options.sky, virtual_shadow_maps: false, ..features };
+        let on = LookOptions { virtual_shadow_maps: true, ..off };
+        r.look.set_options(&ctx.device, off);
+        r.look.set_time_of_day(12.);
+        let sun = Vec3::from(r.look.frame().key_dir.map(|v| v as f32));
+        let center = Vec3::Y * 6.5 - sun * (6.5 / sun.y);
+        let cam = Camera::new(center + Vec3::new(0., 6., 3.5), 0., -0.76, W as f32 / H as f32);
+        let agents = r.agents.get().unwrap();
+        assert_eq!(agents.compact_pipeline_reason(), None);
+        agents.upload(&ctx.queue, &[car(&lib, "cityBus", center, std::f32::consts::FRAC_PI_2)]);
+        let draw = |r: &Renderer| render(&ctx, r, &cam, 1);
+        let baseline = draw(&r);
+        r.look.set_options(&ctx.device, on);
+        assert!(draw(&r) == baseline, "cold frame diverged from the cascade");
+        let resident = draw(&r);
+        assert!(draw(&r) == resident, "stationary vehicle lighting drifted");
+        let stats = r.virtual_shadow_stats();
+        let samples = &stats["depth_samples"];
+        for field in ["fine", "static_depth", "posed_depth"] {
+            assert!(samples[field].as_u64().unwrap() > 0, "{field}: {stats}");
+        }
+        let changed = resident.iter().zip(&baseline).filter(|(a, b)| (*a - *b).abs() > 0.001).count();
+        eprintln!("vehicle shadow changed {changed} HDR pixels, {stats}");
+        assert!(changed > 0, "the vehicle never received a page");
+        r.look.set_options(&ctx.device, off);
+        assert!(draw(&r) == baseline, "page rollback changed vehicle lighting");
+    });
+}

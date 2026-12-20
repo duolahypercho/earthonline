@@ -1102,6 +1102,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-shadows" => a.look.shadows = false,
             "--stable-car-shadows" | "--no-stable-car-shadows" => a.look.stable_car_shadows = s == "--stable-car-shadows",
             "--virtual-shadow-maps" | "--no-virtual-shadow-maps" => a.look.virtual_shadow_maps = s == "--virtual-shadow-maps",
+            "--vsm-compact-receivers" | "--no-vsm-compact-receivers" => a.look.vsm_compact_receivers = s == "--vsm-compact-receivers",
             "--wheel-finish" | "--no-wheel-finish" => a.look.wheel_finish = s == "--wheel-finish",
             "--rotor-pbr" | "--no-rotor-pbr" => a.look.rotor_pbr = s == "--rotor-pbr",
             "--caliper-pbr" | "--no-caliper-pbr" => a.look.caliper_pbr = s == "--caliper-pbr",
@@ -2172,7 +2173,7 @@ Display, world, capture, streaming & hardware:\n\
   --cc0-4k --no-cc0-4k --cc0-res 2048|4096 --rough-mips --no-rough-mips --no-cc0\n\
   --no-rt-near-streets --no-street-asphalt-4k --no-street-sharp --no-street-bank-pbr --no-street-near-zone --no-smooth-carriageway\n\
   --ground-scale F --height-scale F --people-scale F --vehicle-scale F --low-camera|--default-camera\n\
-  --no-models --no-kit --no-streets --no-props --no-agents --no-landmarks --no-water --no-farshore --no-sky --no-shadows --stable-car-shadows|--no-stable-car-shadows --virtual-shadow-maps|--no-virtual-shadow-maps --no-audio --audio-null\n\
+  --no-models --no-kit --no-streets --no-props --no-agents --no-landmarks --no-water --no-farshore --no-sky --no-shadows --stable-car-shadows|--no-stable-car-shadows --virtual-shadow-maps|--no-virtual-shadow-maps --vsm-compact-receivers|--no-vsm-compact-receivers --no-audio --audio-null\n\
   --no-occlusion --occlusion-check --no-view-detail --no-upload-ring --no-submit-pacing --no-thread-priority --no-indirect-count --no-count-emulation --bounded-draws|--no-bounded-draws\n\
   --play --test-character ID [--test-clip NAME] [--car-door-animation] [--no-test-character]"
                 );
@@ -5912,6 +5913,11 @@ mod tests {
         assert!(!args(&["--play-look"]).look.virtual_shadow_maps);
         assert!(args(&["--play-look", "--virtual-shadow-maps"]).look.virtual_shadow_maps);
         assert!(!args(&["--virtual-shadow-maps", "--no-virtual-shadow-maps"]).look.virtual_shadow_maps);
+        let active = |line: &[&str]| eo_render::look::ShaderFeatures::of(&args(line).look, false, false, false).vsm_compact_receivers;
+        assert!(!active(&["--play-look", "--virtual-shadow-maps"]));
+        assert!(!active(&["--play-look", "--vsm-compact-receivers"]));
+        assert!(active(&["--virtual-shadow-maps", "--vsm-compact-receivers"]));
+        assert!(!active(&["--virtual-shadow-maps", "--vsm-compact-receivers", "--no-vsm-compact-receivers"]));
     }
 
     #[test]

@@ -223,10 +223,19 @@ fn virtual_shadow_maps_light_receivers_reuse_expire_and_roll_back() {
         assert_eq!(stats["active"], true, "{stats}");
         assert_eq!(stats["atlas_bytes"], 8 * 1024 * 1024);
         assert!(stats["covered"].as_u64().unwrap() > 0 && stats["mapped"].as_u64().unwrap() <= 8);
+        // This receipt came from the cold submission, not today's loaded table.
+        let cold = &stats["depth_samples"];
+        assert!(cold["candidates"].as_u64().unwrap() > 0, "{stats}");
+        assert_eq!(cold["mapped"], 0, "{stats}");
         assert!(active != baseline, "resident depth never reached ordinary lighting");
         let warm = draw(&r);
         assert!(active == warm, "a still shadow moved on a cache hit");
         let stats = r.virtual_shadow_stats();
+        let samples = &stats["depth_samples"];
+        let hits = samples["mapped"].as_u64().unwrap();
+        assert!(hits > 0 && hits <= samples["candidates"].as_u64().unwrap(), "{stats}");
+        assert!(samples["static_depth"].as_u64().unwrap() > 0, "{stats}");
+        assert_eq!(samples["posed_depth"], 0, "{stats}");
         assert_eq!(stats["static_redraws"], 0, "{stats}");
         assert_eq!(stats["posed_redraws"], stats["mapped"]);
         r.note_vis_write();
@@ -235,7 +244,9 @@ fn virtual_shadow_maps_light_receivers_reuse_expire_and_roll_back() {
         assert_eq!(stats["static_redraws"], stats["mapped"]);
         render_view(&ctx, &r, 1, None, camera());
         assert_eq!(r.virtual_shadow_stats()["active"], false);
+        assert!(r.virtual_shadow_stats()["depth_samples"].is_null());
         assert!(draw(&r) == baseline, "a cut exposed an old page");
+        assert!(r.virtual_shadow_stats()["depth_samples"].is_null());
         r.look.set_options(&ctx.device, off);
         assert!(draw(&r) == baseline, "rollback changed the original HDR view");
         assert_eq!(r.virtual_shadow_stats()["allocated"], false);
@@ -282,6 +293,11 @@ fn virtual_shadow_maps_reject_overflow_before_readback() {
         let st = r.virtual_shadow_stats();
         assert_eq!(st["active"], true, "{st}");
         assert_eq!(st["last_overflow_pages"], st["mapped"], "{st}");
+        let samples = &st["depth_samples"];
+        assert!(samples["overflow"].as_u64().unwrap() > 0, "{st}");
+        assert_eq!(samples["mapped"], 0, "{st}");
+        assert_eq!(samples["static_depth"], 0, "{st}");
+        assert_eq!(samples["posed_depth"], 0, "{st}");
         assert_eq!(st["static_redraws"], st["mapped"], "{st}");
     });
 }

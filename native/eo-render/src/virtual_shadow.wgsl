@@ -2,7 +2,12 @@
 // uses the same world-aligned cells as the next frame's lookup.
 @group(0) @binding(0) var<uniform> receiver: Look;
 @group(0) @binding(1) var camera_depth: texture_depth_2d;
-@group(0) @binding(2) var<storage, read_write> requests: array<atomic<u32>, 128>;
+struct Requests {
+    votes: array<atomic<u32>, 128>,
+    samples: array<atomic<u32>, 32>,
+}
+@group(0) @binding(2) var<storage, read_write> requests: Requests;
+@group(0) @binding(3) var page_depth: texture_depth_2d;
 
 @compute @workgroup_size(8, 8)
 fn request_pages(@builtin(global_invocation_id) tid: vec3u) {
@@ -18,16 +23,47 @@ fn request_pages(@builtin(global_invocation_id) tid: vec3u) {
     if (dist > 18.) { return; }
     let p = rel + receiver.cam_pos.xyz;
     let xy = vec2f(dot(p, receiver.lx[60].xyz), dot(p, receiver.lx[61].xyz));
+    // Check the table that was actually drawn in this submission. This
+    // sample has no surface normal or material. It can establish mapped
+    // depth coverage, not the final biased PCF or traced sun visibility.
+    let vd = dot(rel, receiver.cam_fwd.xyz);
+    let clip = receiver.cascade_vp[0] * vec4f(p, 1.);
+    let guard = 8. / f32(textureDimensions(page_depth).x);
+    let candidate = receiver.key_dir.w > 0. && vd >= 0. && vd <= receiver.cascade_split.x
+        && dist < 18. && all(abs(clip.xy) <= vec2f(1. - guard)) && clip.z > 0. && clip.z < 1.;
+    let tile_px = receiver.lx[59].x;
+    let interior = tile_px - 8.;
+    var sample_mask = 0u;
     for (var level = 0u; level < 2u; level++) {
         let far = level == 1u;
         if ((far && dist < 7.) || (!far && dist >= 9.)) { continue; }
         let span = select(receiver.lx[59].z, receiver.lx[59].w, far);
         let origin = select(receiver.lx[62].xy, receiver.lx[62].zw, far);
-        let cell = floor(xy / span) - origin;
-        if (all(cell >= vec2f(0.)) && all(cell < vec2f(8.))) {
-            atomicAdd(&requests[select(0u, 64u, far) + u32(cell.x) + 8u * u32(cell.y)], 1u);
+        let grid = xy / span;
+        let cell = floor(grid) - origin;
+        if (any(cell < vec2f(0.)) || any(cell >= vec2f(8.))) { continue; }
+        let i = level * 64u + u32(cell.x) + 8u * u32(cell.y);
+        atomicAdd(&requests.votes[i], 1u);
+        if (!candidate || span / interior >= receiver.cascade_bias[0].z) { continue; }
+        let word = u32(receiver.lx[63u + i / 16u][i / 4u % 4u]);
+        let address = (word >> ((i % 4u) * 4u)) & 15u;
+        if (address == 0u) { continue; }
+        let slot = address - 1u;
+        if ((bitcast<u32>(receiver.lx[59].y) & (1u << slot)) != 0u) {
+            sample_mask |= 16u;
+            continue;
+        }
+        sample_mask |= 1u << level;
+        let tile = vec2f(f32(slot % 4u), f32(slot / 4u)) * tile_px;
+        let uv = fract(grid);
+        let at = tile + vec2f(4.) + vec2f(uv.x, 1. - uv.y) * interior;
+        if (textureLoad(page_depth, vec2i(at), 0) < 1.) { sample_mask |= 4u; }
+        if (textureLoad(page_depth, vec2i(at + vec2f(0., 2. * tile_px)), 0) < 1.) {
+            sample_mask |= 8u;
         }
     }
+    // Count a screen sample once, including the two-level blend band.
+    if (candidate) { atomicAdd(&requests.samples[sample_mask], 1u); }
 }
 
 // A scissored far-plane draw clears only one tile, leaving other pages intact.

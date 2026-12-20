@@ -1103,6 +1103,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-blender-camera" => a.look.blender_camera = false,
             "--stable-car-shadows" | "--no-stable-car-shadows" => a.look.stable_car_shadows = s == "--stable-car-shadows",
             "--virtual-shadow-maps" | "--no-virtual-shadow-maps" => a.look.virtual_shadow_maps = s == "--virtual-shadow-maps",
+            "--vsm-compact-receivers" | "--no-vsm-compact-receivers" => a.look.vsm_compact_receivers = s == "--vsm-compact-receivers",
             "--wheel-finish" | "--no-wheel-finish" => a.look.wheel_finish = s == "--wheel-finish",
             "--rotor-pbr" | "--no-rotor-pbr" => a.look.rotor_pbr = s == "--rotor-pbr",
             "--caliper-pbr" | "--no-caliper-pbr" => a.look.caliper_pbr = s == "--caliper-pbr",
@@ -9502,6 +9503,9 @@ mod play_defaults_tests {
         assert!(!requested(&["--play"]));
         assert!(requested(&["--play", "--virtual-shadow-maps"]));
         assert!(!requested(&["--play", "--bench", "--virtual-shadow-maps", "--no-virtual-shadow-maps"]));
+        let compact = |flags: &[&str]| parse_full(&raw(flags)).unwrap().0.look.vsm_compact_receivers;
+        assert!(compact(&["--play", "--virtual-shadow-maps", "--vsm-compact-receivers"]));
+        assert!(!compact(&["--play", "--bench", "--vsm-compact-receivers", "--no-vsm-compact-receivers"]));
     }
 
     #[test]

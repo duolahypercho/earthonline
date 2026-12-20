@@ -12,7 +12,11 @@ use std::sync::{
 
 const COMMANDS: u32 = 512;
 const BIN_BYTES: u64 = 48;
-const REQUEST_BYTES: u64 = CELLS as u64 * 4;
+// Receiver histogram indexed by fine, coarse, static depth, posed depth,
+// and overflow bits. The same 8x8 sample can qualify at both levels.
+const SAMPLE_BINS: usize = 32;
+const REQUEST_WORDS: usize = CELLS + SAMPLE_BINS;
+const REQUEST_BYTES: u64 = REQUEST_WORDS as u64 * 4;
 pub(crate) const VIEW_COUNT: u64 = SLOTS as u64;
 pub(crate) const TABLE_ROWS: usize = residency::ROWS;
 const TABLE_OFFSET: u64 = (look::LOOK_LX_OFFSET + 16 * look::LX_VSM) as u64;
@@ -43,13 +47,44 @@ struct Ticket {
     written: [u64; SLOTS],
 }
 
+#[derive(Clone, Copy)]
+struct Receipt {
+    ticket: Ticket,
+    votes: [u32; CELLS],
+    samples: [u32; SAMPLE_BINS],
+}
+
+impl Receipt {
+    fn depth_samples(&self) -> serde_json::Value {
+        let count = |mask: usize| -> u32 {
+            self.samples
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| i & mask != 0)
+                .map(|(_, n)| *n)
+                .sum()
+        };
+        serde_json::json!({
+            "frame": self.ticket.frame,
+            "stride": 8,
+            "candidates": self.samples.iter().sum::<u32>(),
+            "mapped": count(3),
+            "fine": count(1),
+            "coarse": count(2),
+            "static_depth": count(4),
+            "posed_depth": count(8),
+            "overflow": count(16),
+        })
+    }
+}
+
 struct State {
     frame: u64,
     current: Option<Frame>,
     previous: Option<Frame>,
     cache: Cache,
     feedback: bounds::Feedback<Ticket>,
-    last: Option<(Ticket, [u32; CELLS])>,
+    last: Option<Receipt>,
     cutoff: u64,
     generation: [u64; SLOTS],
     confirmed: [u64; SLOTS],
@@ -63,6 +98,7 @@ impl State {
         self.cutoff = self.frame;
         self.cache = Cache::default();
         self.last = None;
+        self.stats = serde_json::json!({"active":false});
         self.pending = None;
         self.confirmed.fill(0);
         self.overflow = 0;
@@ -295,25 +331,29 @@ impl Renderer {
         feedback.collect(
             |t| t.frame,
             |t, words| {
-                if t.frame <= *cutoff || last.as_ref().is_some_and(|(old, _)| t.frame <= old.frame)
+                if t.frame <= *cutoff || last.as_ref().is_some_and(|old| t.frame <= old.ticket.frame)
                 {
                     return;
                 }
-                *overflow = words[CELLS + SLOTS] & 0xff;
+                *overflow = words[REQUEST_WORDS + SLOTS] & 0xff;
                 for (slot, (dst, src)) in confirmed.iter_mut().zip(t.written).enumerate() {
                     if *overflow & (1 << slot) == 0 {
                         *dst = (*dst).max(src);
                     }
                 }
-                *last = Some((t, words[..CELLS].try_into().unwrap()));
+                *last = Some(Receipt {
+                    ticket: t,
+                    votes: words[..CELLS].try_into().unwrap(),
+                    samples: words[CELLS..REQUEST_WORDS].try_into().unwrap(),
+                });
             },
         );
         // Votes are hints only. Stop requesting from a stalled readback.
         let hints = st
             .last
-            .filter(|(t, _)| serial - t.frame <= bounds::FEEDBACK_SLOTS as u64);
+            .filter(|r| serial - r.ticket.frame <= bounds::FEEDBACK_SLOTS as u64);
         let (origin, counts) = hints
-            .map(|(t, c)| (t.origin, c))
+            .map(|r| (r.ticket.origin, r.votes))
             .unwrap_or((frame.origin(), [0; CELLS]));
         let mut plan = st.cache.plan(
             frame,
@@ -351,7 +391,8 @@ impl Renderer {
         let redraws = plan.pages.iter().filter(|p| p.redraw).count();
         st.stats = serde_json::json!({"active":!plan.pages.is_empty(),"requested":plan.requests,"mapped":plan.pages.len(),
             "static_redraws":redraws,"posed_redraws":plan.pages.len(),"evicted":plan.evictions,
-            "receivers":plan.receivers,"covered":plan.covered,"feedback_age":hints.map(|(t,_)|serial-t.frame),
+            "receivers":plan.receivers,"covered":plan.covered,"feedback_age":hints.map(|r|serial-r.ticket.frame),
+            "depth_samples":hints.as_ref().map(Receipt::depth_samples),
             "last_overflow_pages":st.overflow.count_ones(),"prepare_us":start.elapsed().as_micros() as u64});
         drop(st);
         enc.clear_buffer(&maps.bins, 0, None);
@@ -507,6 +548,10 @@ impl Renderer {
                         binding: 2,
                         resource: maps.counts.as_entire_binding(),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(&self.look.shadow_layer_views()[3]),
+                    },
                 ],
             });
         enc.clear_buffer(&maps.counts, 0, None);
@@ -549,6 +594,64 @@ mod tests {
             .validate(&module)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
         }
+    }
+
+    #[test]
+    fn virtual_shadow_maps_compact_receivers_validate_with_local_shadows() {
+        for enabled in [false, true] {
+            let mut options = look::LookOptions {
+                virtual_shadow_maps: enabled,
+                vsm_compact_receivers: true,
+                soft_shadows: true,
+                ..Default::default()
+            };
+            options.lighting.light_shadows = 1;
+            options.lighting.headlight_shadows = 8;
+            let features = look::ShaderFeatures::of(&options, false, false, false);
+            assert_eq!(features.vsm_compact_receivers, enabled);
+            look::with_shader_features(features, || {
+                for src in [
+                    crate::agents::physical_materials_test_source(),
+                    crate::props::prop_draw_source(),
+                    look::city_shader_source(),
+                ] {
+                    let module = naga::front::wgsl::parse_str(&src)
+                        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                    naga::valid::Validator::new(
+                        naga::valid::ValidationFlags::all(),
+                        naga::valid::Capabilities::all(),
+                    )
+                    .validate(&module)
+                    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn virtual_shadow_maps_count_unique_samples_in_the_blend_band() {
+        let mut samples = [0; SAMPLE_BINS];
+        samples[0] = 3; // no mapping
+        samples[3 | 4 | 8] = 6; // both levels and both depth halves
+        samples[1 | 16] = 2; // fine mapped, coarse rejected
+        samples[16] = 4; // overflow only
+        let receipt = Receipt {
+            ticket: Ticket {
+                frame: 3,
+                origin: [[0; 2]; 2],
+                written: [0; SLOTS],
+            },
+            votes: [0; CELLS],
+            samples,
+        };
+        let stats = receipt.depth_samples();
+        assert_eq!(stats["candidates"], 15);
+        assert_eq!(stats["mapped"], 8);
+        assert_eq!(stats["fine"], 8);
+        assert_eq!(stats["coarse"], 6);
+        assert_eq!(stats["overflow"], 6);
+        assert_eq!(stats["static_depth"], 6);
+        assert_eq!(stats["posed_depth"], 6);
     }
 
     #[test]

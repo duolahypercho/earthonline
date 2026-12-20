@@ -529,6 +529,8 @@ pub struct LookOptions {
     pub stable_car_shadows: bool,
     /// Launch-only near directional pages. Keep the cascades for misses.
     pub virtual_shadow_maps: bool,
+    /// Launch-only fine sun pages for specialized object receivers.
+    pub vsm_compact_receivers: bool,
     /// Smooth clearcoat and shadow normals on the private coupe atlas only.
     pub coupe_reflections: bool,
     /// Use the textured coupe's metallic base coat beneath its clear lacquer.
@@ -1245,6 +1247,7 @@ impl Default for LookOptions {
             shadow_slope_bias: false,
             stable_car_shadows: true,
             virtual_shadow_maps: false,
+            vsm_compact_receivers: false,
             coupe_reflections: false,
             coupe_metallic: false,
             coupe_lens_glass: false,
@@ -2944,6 +2947,8 @@ pub struct ShaderFeatures {
     /// Use a stable sampling phase and consistent cascade transitions.
     pub stable_shadows: bool,
     pub virtual_shadow_maps: bool,
+    /// Launch-only fine sun pages for specialized object receivers.
+    pub vsm_compact_receivers: bool,
     /// Keep the daytime highlight knee above middle grey in shade-dominated frames.
     pub daylight_highlights: bool,
     /// (`--shade-tone`) open shade at street-photo contrast in the photographic camera's display.
@@ -3142,6 +3147,7 @@ impl ShaderFeatures {
         bore_probe: false,
         stable_shadows: false,
         virtual_shadow_maps: false,
+        vsm_compact_receivers: false,
         daylight_highlights: false,
         shade_tone: false,
         tree_tone: false,
@@ -3286,6 +3292,7 @@ impl ShaderFeatures {
         bore_probe: false,
         stable_shadows: false,
         virtual_shadow_maps: false,
+        vsm_compact_receivers: false,
         daylight_highlights: false,
         shade_tone: false,
         tree_tone: false,
@@ -3495,6 +3502,7 @@ impl ShaderFeatures {
             bore_probe: (18..=25).contains(&(probe_channel().round() as i32)),
             stable_shadows: false,
             virtual_shadow_maps: o.virtual_shadow_maps,
+            vsm_compact_receivers: o.virtual_shadow_maps && o.vsm_compact_receivers,
             daylight_highlights: false,
             shade_tone: false,
             tree_tone: false,
@@ -4275,7 +4283,8 @@ fn sf_select_full(
         "BORE_PROBE" => f.bore_probe,
         "STABLE_SHADOWS" => f.stable_shadows,
         "VIRTUAL_SHADOW_MAPS" => f.virtual_shadow_maps,
-        "VSM_PAGE_FIRST" => f.virtual_shadow_maps && vsm_page_first,
+        "VSM_PAGE_FIRST" => f.virtual_shadow_maps && vsm_page_first && !f.vsm_compact_receivers,
+        "VSM_COMPACT_RECEIVERS" => f.virtual_shadow_maps && f.vsm_compact_receivers,
         "DAYLIGHT_HIGHLIGHTS" => f.daylight_highlights,
         "SHADE_TONE" => f.shade_tone,
         "TREE_TONE" => f.tree_tone,
@@ -5875,11 +5884,10 @@ pub fn props_city_base_source() -> String {
         + &crate::garage_lights::consts_wgsl(); // (`--garage-lights`) the constants sky_light.wgsl's garage blocks read (the city's come with the rooms')
     // Street props (trees, signs, lamps) sit outdoors and `prop-cutout` stands at Apple's Metal
     // compiler limit: fold `GL_ENCLOSURE` out so `gl_enclosure_info` is dead-code-eliminated.
-    // Adding the page lookup to prop-cutout interrupts AGXMetalG17X
-    // compilation. Only the prop receiver keeps CSM. Its current posed
-    // caster still writes the page used by the street and building shaders.
+    // The two-level lookup interrupts AGXMetalG17X compilation of prop-cutout.
+    // Keep CSM there unless the one-level specialization is requested.
     let mut features = shader_features();
-    if cfg!(target_os = "macos") { features.virtual_shadow_maps = false; }
+    features.virtual_shadow_maps &= !cfg!(target_os = "macos") || features.vsm_compact_receivers;
     let props = with_shader_features(features, || props_city_source(sf_select_with(&raw, false, false)));
     props.replacen("const GL_ENCLOSURE: bool = true;", "const GL_ENCLOSURE: bool = false;", 1)
 }
@@ -5906,12 +5914,11 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
     let mut features = shader_features();
     features.natural_grass &= terrain && features.nature & NATURE_TURF != 0;
     features.clump_sward &= terrain && features.nature & NATURE_TURF != 0;
-    // Only city receivers bind the virtual texture table. On Metal,
-    // specialized object receivers also retain the cascade lookup to keep
-    // their shaders within the compiler limit. Their shadow casters still
-    // participate in the virtual pages.
+    // Only city receivers bind the virtual texture table. They keep both
+    // sun page levels regardless of the specialized object shader choice.
     let virtual_textures = single_probe && crate::virtual_texture::enabled();
-    if !single_probe && cfg!(target_os = "macos") { features.virtual_shadow_maps = false; }
+    features.vsm_compact_receivers &= !single_probe;
+    features.virtual_shadow_maps &= single_probe || !cfg!(target_os = "macos") || features.vsm_compact_receivers;
     let mut s = with_shader_features(features, || {
         sf_select_full(
             &city_shader_parts_ex(ambient, shadow, single_probe, house_varyings, streetscape_varyings, park_pbr4k),

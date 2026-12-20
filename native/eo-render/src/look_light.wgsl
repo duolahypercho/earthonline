@@ -911,7 +911,20 @@ fn lk_shadow_ex(world: vec3<f32>, ng: vec3<f32>, soft: bool) -> f32 {
         vis = mix(pages, vis, lk_smooth(16., 18., distance_m));
     }
 // sf:end
-// sf:VIRTUAL_SHADOW_MAPS&!VSM_PAGE_FIRST+
+// sf:VSM_COMPACT_RECEIVERS+
+    // A single level keeps the object shaders small. Hand off to the
+    // ordinary cascade over the full fine/coarse transition band.
+    if (!probe && c == 0 && look.lx[59].x > 0. && vd >= 0.) {
+        let distance_m = distance(world, look.cam_pos.xyz);
+        if (distance_m < 9.) {
+            let fine = lk_virtual_page(world, ng, soft && LK_SHADOW_SOFT, 0u);
+            if (fine >= 0.) {
+                vis = mix(fine, vis, lk_smooth(7., 9., distance_m));
+            }
+        }
+    }
+// sf:end
+// sf:VIRTUAL_SHADOW_MAPS&!VSM_PAGE_FIRST&!VSM_COMPACT_RECEIVERS+
     if (!probe && c == 0 && look.lx[59].x > 0.) {
         let distance_m = distance(world, look.cam_pos.xyz);
         if (distance_m < 18. && vd >= 0.) {
