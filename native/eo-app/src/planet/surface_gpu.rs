@@ -392,6 +392,13 @@ pub(super) fn compare(
             if tag == "detail" {
                 assert_eq!(surface["ground_ready"], true, "{surface}");
                 assert_eq!(surface["scan_resolution"], 4096);
+                let scans = surface["scan_backing"].as_array().unwrap();
+                assert_eq!(scans.len(), 2);
+                for scan in scans {
+                    assert_eq!(scan["source"], "full");
+                    assert_eq!(scan["resolution"], 4096);
+                    assert_eq!(scan["ready"], true);
+                }
                 assert!(surface["traced_submissions"].as_u64().unwrap() > 0);
                 assert_eq!(surface["surface_bytes"], surface["surface_gpu_bytes"]);
                 if ocean {

@@ -159,13 +159,17 @@ impl Renderer {
         let surface = draw._scene.surface.as_ref();
         let active = draw.surface.is_some();
         let scans = layers();
-        let ready = active && scans.is_some() && self.cc0.run_bits() & cc0::RUN_GROUND != 0;
-        let res = self.cc0.array(0).map(wgpu::Texture::width);
+        let backing = scans.map(|pair| pair.map(|l| self.cc0.material_layer_status(l)));
+        // Array width includes the stream pool and tail atlas. A real
+        // material can have only its tail, or no uploaded source at all.
+        let res = backing.and_then(|[a, b]| Some(a.resolution?.min(b.resolution?)));
+        let ready = active && res.is_some() && self.cc0.run_bits() & cc0::RUN_GROUND != 0;
         Some(serde_json::json!({
             "requested": surface.is_some(),
             "active": active,
             "ground_ready": ready,
             "scan_resolution": res,
+            "scan_backing": backing.map(|pair| pair.map(cc0::LayerStatus::json)),
             "source": SCANS,
             "layers": scans,
             "streamed_pool": crate::pbr_pipeline::texture_stream(),
