@@ -1,6 +1,7 @@
 //! EO_LUMEN_EVIDENCE=1 enables diagnostic shader hooks and the still-shot
 //! readback. The extra atomics make this unsuitable for timing measurements.
 use super::RtScene;
+mod submissions;
 use crate::{GpuContext, Renderer, rt_gi::lumen::scene::COUNTER_BYTES};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
@@ -160,23 +161,33 @@ pub struct Candidate<'a> {
     frame: usize,
     before: Option<Stamp>,
     after: Option<Stamp>,
+    before_draw: submissions::Snapshot,
+    after_draw: submissions::Snapshot,
 }
 
 impl<'a> Candidate<'a> {
     pub fn sample(renderer: &'a Renderer, frame: usize, draw: impl FnOnce()) -> Self {
         let before = stamp(renderer);
+        let before_draw = submissions::Snapshot::capture(renderer);
         during_draw(renderer.view_rt_scene().map(std::ptr::from_ref), draw);
-        Self { renderer, frame, before, after: stamp(renderer) }
+        Self { renderer, frame, before, after: stamp(renderer), before_draw,
+            after_draw: submissions::Snapshot::capture(renderer) }
     }
 
     /// Called only after the winning draw has submitted the full frame,
     /// while the shot still owns the device and before any other view.
     pub fn read(self, ctx: &GpuContext, saved: usize) -> Result<Value> {
-        ensure!(self.frame == saved && self.after == stamp(self.renderer),
+        ensure!(self.frame == saved && self.after == stamp(self.renderer)
+            && self.after_draw == submissions::Snapshot::capture(self.renderer),
             "Lumen evidence does not belong to saved frame {saved}");
-        let state = status(self.before, self.after);
+        let state = if self.before_draw.same_view(self.after_draw) {
+            status(self.before, self.after)
+        } else {
+            "view_changed"
+        };
         let mut out = json!({
             "shot_frame": saved, "status": state, "regional": self.renderer.planet_scene().is_some(),
+            "draw_submissions": self.before_draw.report(self.after_draw, saved),
             "scope": "Single draw. Card matches include cache updates. Directional sums precede clipping and compositing. No visible pixel attribution.",
         });
         if state != "recorded" {
