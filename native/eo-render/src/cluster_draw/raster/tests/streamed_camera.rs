@@ -521,7 +521,13 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
 
     pass.offer_kit(11, KIT, 1, vec![kit_mesh(100, &offsets)]);
     let (first, old_hit) = frame("kit alone", KIT_FACES, false);
-    pass.queue_model(MODEL, &[model], &vertices, &indices, 0);
+    pass.queue_model(
+        MODEL,
+        &[model],
+        &vertices[model_base as usize..],
+        &indices,
+        0,
+    );
     frame("model pending", KIT_FACES, false);
     pass.model_resident(MODEL);
     frame("mixed 65 slots", KIT_FACES, true);

@@ -2,6 +2,7 @@
 //! side of that same draw. No extra cull, draw, clear, queue submit or wait.
 //! A static raster winner need not own the final surface: ordinary geometry
 //! can be nearer, exact depth ties can occur, and the late pass is separate.
+mod issued;
 use crate::{Renderer, cluster_draw::VisibilityView, virtual_texture as vt};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -43,8 +44,7 @@ pub(super) fn sample(frame: u64) -> bool {
 pub(super) struct Capture {
     view: Option<VisibilityView>,
     material_bound: Option<bool>,
-    owner_bytes: usize,
-    owner_objects: u32,
+    owner_plan: Result<issued::CopyPlan, &'static str>,
     source: Option<wgpu::Buffer>,
     vt: Value,
     buffer: wgpu::Buffer,
@@ -68,15 +68,13 @@ impl Capture {
             });
         // The dynamic arena reserves spare suffix capacity. Only the
         // current slots and the fixed scene prefix belong to this frame.
-        let ownership = draw.and_then(|c| {
-            let (b, scene) = c.coverage_ownership()?;
-            let used = 4 * (2 + u64::from(scene) + view.as_ref()?.slots.len() as u64 * 128);
-            ((8..=MAX_OWNER_BYTES).contains(&used)
-                && used <= b.size()
-                && b.usage().contains(wgpu::BufferUsages::COPY_SRC))
-                .then_some((b, scene, used))
-        });
-        let owner_bytes = ownership.map_or(0, |(_, _, used)| used);
+        let ownership = draw.and_then(|c| c.coverage_ownership());
+        let owner_plan = match (ownership, &view) {
+            (Some((b, scene)), Some(v)) if b.usage().contains(wgpu::BufferUsages::COPY_SRC) =>
+                issued::CopyPlan::new(scene, &v.slots, b.size()),
+            _ => Err("owner_or_visibility_unavailable"),
+        };
+        let owner_bytes = owner_plan.as_ref().map_or(0, |plan| plan.bytes);
         let mut vt = r.cc0.virtual_report();
         let source = r.cc0.active_vt().filter(|a| a.ready()).and_then(|a| {
             let (src, _) = r.cc0.table_buffers()?;
@@ -104,8 +102,8 @@ impl Capture {
         if let Some(v) = &view {
             enc.copy_buffer_to_buffer(&v.pixels, 0, &buffer, 0, PIXEL_BYTES);
         }
-        if let Some((b, _, _)) = ownership {
-            enc.copy_buffer_to_buffer(b, 0, &buffer, PIXEL_BYTES, owner_bytes);
+        if let (Some((b, _)), Ok(plan)) = (ownership, &owner_plan) {
+            plan.copy(enc, b, &buffer, PIXEL_BYTES);
         }
         if let Some(src) = &source {
             enc.copy_buffer_to_buffer(src, 0, &buffer, size - 2 * vt::layout().bytes(), vt::layout().bytes());
@@ -113,8 +111,7 @@ impl Capture {
         Some(Self {
             view,
             material_bound,
-            owner_bytes: owner_bytes as usize,
-            owner_objects: ownership.map_or(0, |(_, n, _)| n),
+            owner_plan,
             source,
             vt,
             buffer,
@@ -147,6 +144,9 @@ impl Capture {
             let after = &raw[len - vt::layout().bytes() as usize..];
             demand(before, after)
         });
+        let owner_bytes = self.owner_plan.as_ref().map_or(0, |plan| plan.bytes as usize);
+        let owner_data = raw.get(PIXEL_BYTES as usize..PIXEL_BYTES as usize + owner_bytes);
+        let mut measured = Err(self.owner_plan.as_ref().err().copied().unwrap_or("missing_snapshot_or_depth"));
         let mut keys = std::collections::BTreeSet::new();
         let winners = self.view.as_ref().and_then(|v| {
             let s = snapshot?;
@@ -158,6 +158,12 @@ impl Capture {
             let images = s.buf.slice(..).get_mapped_range().ok()?;
             let depth = images.get(s.surfaces.first()?.clone())?;
             let pixels = &raw[..PIXEL_BYTES as usize];
+            if let (Ok(plan), Some(owners)) = (&self.owner_plan, owner_data) {
+                measured = issued::Sample {
+                    slots: &v.slots, objects: s.objects, geometry,
+                    commands: images.get(..s.geometry_bytes)?, plan, owners, pixels, depth,
+                }.measure();
+            }
             let mut summary = decode(pixels, depth, s.objects, |hit| v.decode(hit))?;
             if summary["state"] == "winner_limit_exceeded" {
                 return Some(summary);
@@ -170,15 +176,24 @@ impl Capture {
             Some(summary)
         });
         let ownership = self.view.as_ref().and_then(|v| {
-            let bytes = raw.get(PIXEL_BYTES as usize..PIXEL_BYTES as usize + self.owner_bytes)?;
-            owners(bytes, &v.slots, self.owner_objects, geometry, &keys)
+            let plan = self.owner_plan.as_ref().ok()?;
+            if plan.sparse.is_some() || !winners.as_ref()?["rows"].is_array() {
+                return None;
+            }
+            owners(owner_data?, &v.slots, plan.scene, geometry, &keys)
         });
+        // The legacy evidence keeps its full-prefix and row-limit contracts.
+        // Aggregate evidence can succeed independently under either pressure.
+        let virtualized = measured.unwrap_or_else(|reason| json!({
+            "state":"unavailable", "reason":reason, "final_shaded_pixels":Value::Null
+        }));
         let complete = winners.as_ref().is_some_and(|v| v["rows"].is_array())
             && requests.is_some()
             && ownership.is_some();
         json!({"state":if complete{"sampled"}else{"incomplete"},
             "readback_bytes":raw.len(),"material_visibility_bound":self.material_bound,
-            "owner_readback_bytes": self.owner_bytes, "early_material_routes":ownership,
+            "owner_readback_bytes": owner_bytes, "early_material_routes":ownership,
+            "early_virtualized":virtualized,
             "max_winner_keys":MAX_KEYS, "max_ownership_bytes":MAX_OWNER_BYTES,
             "static_early_visibility":winners,"vt_before":self.vt,"early_requests":requests})
     }

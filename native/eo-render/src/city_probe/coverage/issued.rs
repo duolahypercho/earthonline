@@ -1,0 +1,532 @@
+//! Join the early pass's live object/argument bytes with *issued* owner
+//! keys before comparing reversed depth. Sampled JSON row limits do not
+//! affect this join. A D32 match cannot decide equal-depth overdraw.
+use super::{EXTENT, MAX_OWNER_BYTES};
+use crate::{
+    COUNTER_WORDS, DRAW_ARGS_BYTES,
+    scene::{GpuObject, ObjectKind},
+};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+type Check<T> = Result<T, &'static str>;
+
+pub(super) struct CopyPlan {
+    pub(super) bytes: u64,
+    pub(super) scene: u32,
+    pub(super) sparse: Option<Vec<u32>>,
+}
+
+impl CopyPlan {
+    pub(super) fn new(scene: u32, slots: &[[u32; 4]], source_bytes: u64) -> Check<Self> {
+        let suffix = slots.len() as u64 * 128 * 4;
+        let size = 8 + u64::from(scene) * 4 + suffix;
+        if scene == 0 || size > source_bytes || slots.iter().any(|s| s[0] >= scene) {
+            return Err("invalid_owner_arena");
+        }
+        if size <= MAX_OWNER_BYTES {
+            return Ok(Self {
+                bytes: size,
+                scene,
+                sparse: None,
+            });
+        }
+        // At most 128 startup parents plus 16 streamed banks today.
+        // Copy only participating pointers if the city prefix would
+        // exhaust the budget. Preserve the complete live face suffix.
+        let mut ids: Vec<_> = slots.iter().map(|s| s[0]).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let bytes = 8 + ids.len() as u64 * 4 + suffix;
+        if ids.len() > 256 || bytes > MAX_OWNER_BYTES {
+            return Err("owner_copy_limit");
+        }
+        Ok(Self {
+            bytes,
+            scene,
+            sparse: Some(ids),
+        })
+    }
+
+    pub(super) fn copy(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        src: &wgpu::Buffer,
+        dest: &wgpu::Buffer,
+        offset: u64,
+    ) {
+        let Some(ids) = &self.sparse else {
+            enc.copy_buffer_to_buffer(src, 0, dest, offset, self.bytes);
+            return;
+        };
+        enc.copy_buffer_to_buffer(src, 0, dest, offset, 8);
+        for (i, &id) in ids.iter().enumerate() {
+            enc.copy_buffer_to_buffer(
+                src,
+                8 + 4 * u64::from(id),
+                dest,
+                offset + 8 + 4 * i as u64,
+                4,
+            );
+        }
+        let start = 8 + 4 * ids.len() as u64;
+        if start < self.bytes {
+            enc.copy_buffer_to_buffer(
+                src,
+                8 + 4 * u64::from(self.scene),
+                dest,
+                offset + start,
+                self.bytes - start,
+            );
+        }
+    }
+}
+
+fn word(src: &[u8], i: usize) -> Check<u32> {
+    let bytes = src.get(4 * i..4 * i + 4).ok_or("owner_word_missing")?;
+    Ok(u32::from_le_bytes(bytes.try_into().unwrap()))
+}
+
+#[derive(Default)]
+struct Parent {
+    capacity: usize,
+    first: usize,
+    group: usize,
+    issued: usize,
+}
+
+#[derive(Default)]
+struct Faces {
+    group: usize,
+    issued: u128,
+    seen: u128,
+}
+
+#[derive(Default)]
+struct Counts {
+    draws: usize,
+    faces: usize,
+    unissued: usize,
+    equal: usize,
+    zero_equal: usize,
+    closer: usize,
+    farther: usize,
+}
+
+impl Counts {
+    fn report(&self) -> Value {
+        json!({
+            "issued_draws":self.draws, "issued_faces":self.faces,
+            "issued_winner_pixels":self.equal + self.closer + self.farther,
+            "depth_matched_pixels":self.equal, "zero_depth_matches":self.zero_equal,
+            "occluded_pixels":self.closer, "camera_farther_pixels":self.farther,
+            "unissued_winner_pixels":self.unissued
+        })
+    }
+}
+
+pub(super) struct Sample<'a> {
+    pub(super) slots: &'a [[u32; 4]],
+    pub(super) objects: u32,
+    pub(super) geometry: &'a Value,
+    pub(super) commands: &'a [u8],
+    pub(super) plan: &'a CopyPlan,
+    pub(super) owners: &'a [u8],
+    pub(super) pixels: &'a [u8],
+    pub(super) depth: &'a [u8],
+}
+
+impl Sample<'_> {
+    pub(super) fn measure(&self) -> Check<Value> {
+        let scene = self.plan.scene;
+        let data = self.owners;
+        if data.len() as u64 != self.plan.bytes || scene > self.objects {
+            return Err("incomplete_owner_readback");
+        }
+        if [word(data, 0)?, word(data, 1)?] == [0, 0] {
+            return Err("visibility_bypassed");
+        }
+        if [word(data, 0)?, word(data, 1)?] != [scene, EXTENT.0] {
+            return Err("invalid_owner_header");
+        }
+        if self.geometry["counter_above_bound"] != 0 {
+            return Err("indirect_limit_exceeded");
+        }
+
+        let (counters, rest) = self
+            .commands
+            .split_at_checked(COUNTER_WORDS * 4)
+            .ok_or("missing_counters")?;
+        let stride = size_of::<GpuObject>();
+        let (objects, mut lists) = rest
+            .split_at_checked(self.objects as usize * stride)
+            .ok_or("missing_object_table")?;
+        let mut parents = BTreeMap::<u32, Parent>::new();
+        for slot in self.slots {
+            parents.entry(slot[0]).or_default().capacity += 128;
+        }
+        let prefix = self.plan.sparse.as_ref().map_or(scene as usize, Vec::len);
+        let mut logical = 2 + scene as usize;
+        let mut physical = 2 + prefix;
+        let mut routed = 0;
+        let mut groups = Vec::<(u32, u32, Counts)>::new();
+        for (ordinal, (&id, p)) in parents.iter_mut().enumerate() {
+            let pointer = if let Some(ids) = &self.plan.sparse {
+                if ids.get(ordinal) != Some(&id) {
+                    return Err("bad_sparse_pointer");
+                }
+                ordinal
+            } else {
+                id as usize
+            };
+            let first = word(data, 2 + pointer)? as usize;
+            if first != 0 {
+                if first != logical {
+                    return Err("wrong_owner_range");
+                }
+                p.first = physical;
+                routed += 1;
+            }
+            let at = id as usize * stride;
+            let o = bytemuck::try_pod_read_unaligned::<GpuObject>(
+                objects.get(at..at + stride).ok_or("missing_object")?,
+            )
+            .map_err(|_| "invalid_object")?;
+            p.group = groups
+                .iter()
+                .position(|(kind, lod, _)| (*kind, *lod) == (o.object_kind(), o.lod_role))
+                .unwrap_or_else(|| {
+                    groups.push((o.object_kind(), o.lod_role, Counts::default()));
+                    groups.len() - 1
+                });
+            logical += p.capacity;
+            physical += p.capacity;
+        }
+        if physical * 4 != data.len()
+            || data[8..8 + prefix * 4]
+                .chunks_exact(4)
+                .filter(|b| *b != [0; 4])
+                .count()
+                != routed
+        {
+            return Err("orphan_owner_pointer");
+        }
+        let mut faces = self
+            .slots
+            .iter()
+            .map(|slot| Faces {
+                group: parents[&slot[0]].group,
+                ..Default::default()
+            })
+            .collect::<Vec<_>>();
+        let mut totals = Counts::default();
+        let lanes = self.geometry["lanes"].as_array().ok_or("missing_lanes")?;
+        for lane in lanes {
+            let number = |name: &str| {
+                lane[name]
+                    .as_u64()
+                    .and_then(|v| usize::try_from(v).ok())
+                    .ok_or("invalid_lane")
+            };
+            let bound = number("issued_slots")?;
+            let counter = word(counters, number("word")?)? as usize;
+            if counter > bound
+                || bound > self.objects as usize
+                || counter != number("counter")?
+                || lane["nonempty_after_counter"] != 0
+            {
+                return Err("unreliable_indirect_count");
+            }
+            let (commands, tail) = lists
+                .split_at_checked(bound * DRAW_ARGS_BYTES as usize)
+                .ok_or("short_command_list")?;
+            lists = tail;
+            for raw in commands
+                .chunks_exact(DRAW_ARGS_BYTES as usize)
+                .take(counter)
+            {
+                let [n, instances, first, base, id] =
+                    bytemuck::try_pod_read_unaligned::<[u32; 5]>(raw)
+                        .map_err(|_| "invalid_command")?;
+                if n == 0 || instances == 0 {
+                    continue;
+                }
+                let Some(p) = parents.get_mut(&id).filter(|p| p.first != 0) else {
+                    // Stock opaque draws can share a kind and even an object
+                    // with the roster. A current nonzero pointer is mandatory.
+                    continue;
+                };
+                let at = id as usize * stride;
+                let o = bytemuck::try_pod_read_unaligned::<GpuObject>(&objects[at..at + stride])
+                    .map_err(|_| "invalid_object")?;
+                let count = (n / 3) as usize;
+                if p.issued != 0
+                    || instances != 1
+                    || n % 3 != 0
+                    || n > o.index_count
+                    || count > p.capacity
+                    || o.copy != 0
+                    || o.kind != o.object_kind()
+                    || base as i32 != o.base_vertex
+                    || first
+                        < o.first_index
+                            .checked_add(o.index_count)
+                            .ok_or("source_range_overflow")?
+                {
+                    return Err("invalid_virtualized_command");
+                }
+                p.issued = count;
+                let group = &mut groups[p.group].2;
+                group.draws += 1;
+                group.faces += count;
+                totals.draws += 1;
+                totals.faces += count;
+                for i in p.first..p.first + count {
+                    let key = word(data, i)?;
+                    let at = (key >> 8).checked_sub(1).ok_or("empty_face_key")? as usize;
+                    let slot = self.slots.get(at).ok_or("invalid_slot")?;
+                    let material_ok = if o.kind == ObjectKind::Kit as u32 {
+                        slot[1].checked_sub(o.material).is_some_and(|m| m <= 255)
+                    } else {
+                        slot[1] == o.material
+                    };
+                    if slot[0] != id || !material_ok || key & 255 >= 128 {
+                        return Err("mismatched_face_owner");
+                    }
+                    let mask = 1u128 << (key & 127);
+                    if faces[at].issued & mask != 0 {
+                        return Err("duplicate_issued_face");
+                    }
+                    faces[at].issued |= mask;
+                }
+            }
+        }
+        if !lists.is_empty() {
+            return Err("unexpected_command_tail");
+        }
+
+        if self.pixels.len() % 8 != 0 || self.pixels.len() != self.depth.len() * 2 {
+            return Err("bad_depth_extent");
+        }
+        let mut clear = 0usize;
+        for (raw, z) in self.pixels.chunks_exact(8).zip(self.depth.chunks_exact(4)) {
+            if raw == [0; 8] {
+                clear += 1;
+                continue;
+            }
+            let key = u32::from_le_bytes(raw[..4].try_into().unwrap());
+            let at = (key >> 8).checked_sub(1).ok_or("bad_pixel_slot")? as usize;
+            let f = faces.get_mut(at).ok_or("bad_pixel_slot")?;
+            let raster = f32::from_le_bytes(raw[4..].try_into().unwrap());
+            let camera = f32::from_le_bytes(z.try_into().unwrap());
+            if key & 255 >= 128 || !(0.0..=1.).contains(&raster) || !(0.0..=1.).contains(&camera) {
+                return Err("invalid_pixel");
+            }
+            let mask = 1u128 << (key & 127);
+            f.seen |= mask;
+            for c in [&mut totals, &mut groups[f.group].2] {
+                if f.issued & mask == 0 {
+                    c.unissued += 1;
+                } else if camera.to_bits() == raster.to_bits() {
+                    c.equal += 1;
+                    c.zero_equal += usize::from(camera == 0.);
+                } else if camera > raster {
+                    // Reversed Z. Larger D32 is nearer the eye.
+                    c.closer += 1;
+                } else {
+                    c.farther += 1;
+                }
+            }
+        }
+        if faces.iter().any(|f| f.issued & !f.seen != 0) {
+            return Err("issued_face_without_winner");
+        }
+        groups.sort_unstable_by_key(|(kind, lod, _)| (*kind, *lod));
+        let rows = groups
+            .into_iter()
+            .map(|(kind, lod, c)| {
+                let mut row = c.report();
+                row["kind"] = json!(kind);
+                row["lod_role"] = json!(lod);
+                row["name"] = json!(match kind {
+                    x if x == ObjectKind::Kit as u32 => "kit",
+                    x if x == ObjectKind::Building as u32 => "building",
+                    x if x == ObjectKind::Model as u32 => "model",
+                    x if x == ObjectKind::Landmark as u32 => "landmark",
+                    _ => "other",
+                });
+                row
+            })
+            .collect::<Vec<_>>();
+        Ok(json!({
+            "state":"measured", "scope":"early_opaque_city", "by_kind_role":rows,
+            "totals":totals.report(), "clear_pixels":clear, "pixels":self.pixels.len()/8,
+            "owner_prefix":if self.plan.sparse.is_some(){"slot_parents"}else{"full_scene"},
+            "command_row_export_truncated": self.geometry["coverage"]["overflow"],
+            "uses_raw_indirect_commands":true, "final_shaded_pixels":Value::Null,
+            "equal_depth_ties_unresolved":totals.equal!=0, "late_pass_included":false
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::LOD_KIT_MID;
+
+    fn bytes(o: &[GpuObject], draws: &[[u32; 5]]) -> Vec<u8> {
+        let mut counters = [0u32; COUNTER_WORDS];
+        counters[0] = draws.len() as u32;
+        let mut out = bytemuck::cast_slice(&counters).to_vec();
+        out.extend_from_slice(bytemuck::cast_slice(o));
+        out.extend_from_slice(bytemuck::cast_slice(draws));
+        out
+    }
+
+    fn report(n: usize) -> Value {
+        json!({
+            "counter_above_bound":0,
+            "coverage":{"overflow":n>4096},
+            "lanes":[{"word":0,"counter":n,"issued_slots":n,"nonempty_after_counter":0}],
+        })
+    }
+
+    #[test]
+    fn issued_coverage_excludes_stock_draws_and_distinguishes_reverse_depth() {
+        let mut kit = GpuObject::new(ObjectKind::Kit, [0.; 3], [1.; 3], 40, 30, -1);
+        kit.lod_role = LOD_KIT_MID;
+        kit.material = 700;
+        let ordinary = GpuObject::new(ObjectKind::Building, [0.; 3], [1.; 3], 10, 3, 0);
+        let slots = [[1, 702, 12, 0], [0, 0, 3, 0]];
+        let plan = CopyPlan::new(2, &slots, 1040).unwrap();
+        let mut owners = vec![0u32; 4 + 256];
+        owners[..4].copy_from_slice(&[2, 1920, 0, 132]);
+        owners[4] = 512; // stale data for an ordinary draw
+        owners[132] = 256;
+        let pixel = |key: u32| [key, 0.5f32.to_bits()];
+        let pixels = [pixel(256), pixel(256), pixel(256), pixel(512), [0, 0]];
+        let depth = [0.5f32, 0.8, 0.4, 0.5, 0.];
+        let args = bytes(
+            &[ordinary, kit],
+            &[[3, 1, 10, 0, 0], [3, 1, 100, (-1i32) as u32, 1]],
+        );
+        let geometry = report(2);
+        let measure = |owner: &[u32]| {
+            Sample {
+                plan: &plan,
+                owners: bytemuck::cast_slice(owner),
+                slots: &slots,
+                objects: 2,
+                geometry: &geometry,
+                commands: &args,
+                pixels: bytemuck::cast_slice(&pixels),
+                depth: bytemuck::cast_slice(&depth),
+            }
+            .measure()
+        };
+        let value = measure(&owners).unwrap();
+        let rows = &value["by_kind_role"];
+        assert_eq!(rows[0]["name"], "building");
+        assert_eq!(rows[0]["issued_winner_pixels"], 0);
+        assert_eq!(rows[0]["unissued_winner_pixels"], 1);
+        assert_eq!(rows[1]["name"], "kit");
+        assert_eq!(rows[1]["lod_role"], LOD_KIT_MID);
+        assert_eq!(rows[1]["depth_matched_pixels"], 1);
+        assert_eq!(rows[1]["occluded_pixels"], 1);
+        assert_eq!(rows[1]["camera_farther_pixels"], 1);
+        assert_eq!(value["totals"]["issued_winner_pixels"], 3);
+        assert_eq!(value["equal_depth_ties_unresolved"], true);
+        assert!(value["final_shaded_pixels"].is_null());
+        owners[132] = 512;
+        assert_eq!(measure(&owners), Err("mismatched_face_owner"));
+        owners[132] = 257;
+        assert_eq!(measure(&owners), Err("issued_face_without_winner"));
+        owners[..2].fill(0);
+        assert_eq!(measure(&owners), Err("visibility_bypassed"));
+    }
+
+    #[test]
+    fn issued_coverage_survives_winner_and_command_export_limits() {
+        let n = 4097u32;
+        let slots = (0..n.div_ceil(128))
+            .map(|i| [1, 0, i, 0])
+            .collect::<Vec<_>>();
+        let plan = CopyPlan::new(2, &slots, u64::MAX).unwrap();
+        let mut owners = vec![0u32; plan.bytes as usize / 4];
+        owners[..4].copy_from_slice(&[2, 1920, 0, 4]);
+        let pixels = (0..n)
+            .map(|i| {
+                let key = ((i / 128 + 1) << 8) | i % 128;
+                owners[4 + i as usize] = key;
+                [key, 0.5f32.to_bits()]
+            })
+            .collect::<Vec<_>>();
+        let depths = vec![0.5f32; pixels.len()];
+        let model = GpuObject::new(ObjectKind::Model, [0.; 3], [1.; 3], 0, 3 * n, 0);
+        let mut draws = vec![[3, 1, 0, 0, 0]; 4096];
+        draws.push([3 * n, 1, 3 * n, 0, 1]);
+        let object_count = draws.len() as u32;
+        let args = bytes(&vec![model; object_count as usize], &draws);
+        let geometry = report(draws.len());
+        let value = Sample {
+            plan: &plan,
+            owners: bytemuck::cast_slice(&owners),
+            slots: &slots,
+            objects: object_count,
+            geometry: &geometry,
+            commands: &args,
+            pixels: bytemuck::cast_slice(&pixels),
+            depth: bytemuck::cast_slice(&depths),
+        }
+        .measure()
+        .unwrap();
+        assert_eq!(value["command_row_export_truncated"], true);
+        assert_eq!(value["totals"]["issued_draws"], 1);
+        assert_eq!(value["totals"]["issued_faces"], n);
+        assert_eq!(value["totals"]["depth_matched_pixels"], n);
+        assert_eq!(value["by_kind_role"][0]["name"], "model");
+    }
+
+    #[test]
+    fn issued_coverage_sparse_face_words_remain_in_the_gpu_namespace() {
+        let o = GpuObject::new(ObjectKind::Model, [0.; 3], [1.; 3], 0, 3, 0);
+        let args = bytes(&[o; 20], &[[3, 1, 70, 0, 19]]);
+        let plan = CopyPlan {
+            scene: 20,
+            bytes: (3 + 128) * 4,
+            sparse: Some(vec![19]),
+        };
+        let slots = [[19, o.material, 14, 0]];
+        let mut owners = [0u32; 131];
+        owners[..4].copy_from_slice(&[20, 1920, 22, 256]);
+        let geometry = report(1);
+        let data = |words: &[u32]| {
+            Sample {
+                slots: &slots,
+                objects: 20,
+                plan: &plan,
+                commands: &args,
+                geometry: &geometry,
+                owners: bytemuck::cast_slice(words),
+                pixels: bytemuck::cast_slice(&[256u32, 0]),
+                depth: &[0; 4],
+            }
+            .measure()
+        };
+        assert_eq!(data(&owners).unwrap()["totals"]["zero_depth_matches"], 1);
+        owners[2] = 3;
+        assert_eq!(data(&owners), Err("wrong_owner_range"));
+    }
+
+    #[test]
+    fn issued_coverage_sparse_prefix_has_a_fixed_copy_ceiling() {
+        let max = MAX_OWNER_BYTES / 4;
+        let scene = max as u32;
+        let slots = [[scene - 1, 3, 0, 0], [6, 5, 9, 0], [6, 5, 10, 0]];
+        let plan = CopyPlan::new(scene, &slots, MAX_OWNER_BYTES + 8 + 3 * 512).unwrap();
+        assert_eq!(plan.sparse, Some(vec![6, scene - 1]));
+        assert_eq!(plan.bytes, 16 + 3 * 512);
+        assert!(CopyPlan::new(scene, &slots, MAX_OWNER_BYTES).is_err());
+        assert!(CopyPlan::new(scene, &vec![[6, 5, 9, 0]; 8192], u64::MAX).is_err());
+    }
+}
