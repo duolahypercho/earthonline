@@ -213,6 +213,7 @@ mod tests {
     #[test]
     fn hyper_shade_exposure_specializes_only_the_display_shader() {
         use crate::look::{ShaderFeatures, with_shader_features};
+        use wgpu::naga;
         let base = ShaderFeatures {
             cinematic: true,
             camera: true,
