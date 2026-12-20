@@ -370,6 +370,15 @@ The [regional cook](eo-app/examples/planet_package.rs) also accepts a
 bounded OSM API JSON map. Select `berlin` (default) or `canberra` after
 the coordinates. Append `neighborhood` after that name to cook the
 additional facade detail into a distinct, revision-checked package.
+Append `footways` to keep path, cycleway and footway surveys from the
+same pinned source. Use `--planet-footways --planet-surface-detail`
+to show measured, on-grade widths in the active building package. Only
+asphalt, concrete, paving stones and gravel with available shared CC0
+maps replace the ground finish. Existing terrain supplies collision,
+depth and lighting. The grid is bounded to 4,096 segments and 65,536 cell
+references. An oversized grid leaves the original ground in place.
+`--no-planet-footways` restores that finish and unbinds the spatial index.
+
 Keep the attributed
 [Berlin extract](https://api.openstreetmap.org/api/0.6/map.json?bbox=13.40480,52.51910,13.40640,52.52060)
 and its source notice together outside Git. For the surveyed fixture use
@@ -2265,6 +2274,7 @@ online, and crate-level kill switches.
 | Planetary flight (`--play --planet`) | `--no-planet`, `--no-planet-cache` |
 | Regional exteriors (`--play --planet --planet-package FILE`) | `--no-planet-package` |
 | Regional ground and sea (`--planet-surface-detail`) | `--no-planet-surface-detail` |
+| Surveyed regional paths (`--planet-footways`) | `--no-planet-footways` |
 | Regional lighting (`--planet-lumen`) | `--no-planet-lumen` |
 | Secondary kit walls (`--pcg-city-infill`) | `--no-pcg-city-infill` |
 | Compact sun receivers (`--vsm-compact-receivers`) | `--no-vsm-compact-receivers` |

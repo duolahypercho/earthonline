@@ -82,10 +82,11 @@ fn on_grade(tags: &Tags) -> bool {
 // Accept an explicit width in metres (OSM's default unit), feet, or feet
 // and inches. Approximate, conditional, ranged or lane widths stay unknown.
 fn width(tags: &Tags) -> Option<f64> {
-    let source = tag(tags, "source:width").unwrap_or("").to_ascii_lowercase();
-    if source.contains("estim")
-        || source.contains("guess")
-        || source.contains("assum")
+    let estimated = ["source:width", "width:source"].into_iter().any(|key| {
+        let source = tag(tags, key).unwrap_or("").to_ascii_lowercase();
+        ["estim", "guess", "assum", "approx"].iter().any(|word| source.contains(word))
+    });
+    if estimated
         || tag(tags, "width:estimated").is_some_and(|value| value != "no")
         || tag(tags, "width:conditional").is_some()
     {

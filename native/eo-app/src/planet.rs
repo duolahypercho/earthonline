@@ -46,6 +46,7 @@ pub struct Options {
     pub package_off: bool,
     pub lumen: bool,
     pub surface_detail: bool,
+    pub footways: bool,
 }
 
 impl Options {
@@ -103,6 +104,7 @@ struct Cut {
 struct Cook {
     lumen: bool,
     surface_detail: bool,
+    footways: bool,
     stream: Stream,
     package: Option<Package>,
     route: Option<route::Route>,
@@ -114,6 +116,24 @@ struct Cook {
         Arc<eo_render::authored::AuthoredSet>,
     )>,
     cache: Option<PathBuf>,
+}
+
+/// Only the on-grade part of the selected package can share terrain depth,
+/// ray hits and collision. A centreline alone does not specify a path width.
+fn regional_path(w: &osm::Footway) -> Option<eo_render::planet::SurveyedPath<'_>> {
+    use eo_render::planet::{PathFinish, SurveyedPath};
+    let width_m = w.width_m?;
+    if !w.ground || !(0.1..=32.).contains(&width_m) {
+        return None;
+    }
+    let finish = match w.surface.as_deref()? {
+        "asphalt" => PathFinish::Asphalt,
+        "concrete" => PathFinish::Concrete,
+        "paving_stones" => PathFinish::Pavers,
+        "gravel" => PathFinish::Gravel,
+        _ => return None,
+    };
+    Some(SurveyedPath { key: w.key, points: &w.points, width_m, finish })
 }
 
 impl Cook {
@@ -145,6 +165,7 @@ impl Cook {
         Ok(Self {
             lumen: options.lumen,
             surface_detail: options.surface_detail,
+            footways: options.footways,
             stream,
             package,
             route,
@@ -255,7 +276,21 @@ impl Cook {
         });
         let scene = Scene::new(&self.stream, frame, previous, &self.models, palette)?;
         let scene = if self.surface_detail && focus.level() == DETAIL_LEVEL {
-            scene.with_surface_detail(&self.stream)
+            let detailed = scene.with_surface_detail(&self.stream);
+            if self.footways && !self.models.is_empty()
+                && let Some(catalog) = &self.osm
+                && let Some(source) = self.package.as_ref().and_then(|p| p.osm.as_ref())
+            {
+                let paths = catalog.footways().iter().filter_map(regional_path).collect::<Vec<_>>();
+                let expected = paths.len();
+                let detailed = detailed.with_surveyed_paths(source.frame()?, paths);
+                if detailed.surveyed_paths().len() != expected {
+                    eprintln!("planet: {expected} measured paths could not fit the regional grid");
+                }
+                detailed
+            } else {
+                detailed
+            }
         } else {
             scene
         };
