@@ -2449,9 +2449,9 @@ pub struct KitRuntime {
     /// requests and cancellations not yet applied to `pending`.
     outbox: crate::hitch::Outbox<(u32, u8)>,
     camera: Arc<Mutex<Vec3>>,
-    rx: Receiver<(PackArrival, Vec<crate::cluster_draw::kit::Candidate>)>,
+    rx: Receiver<(PackArrival, crate::cluster_draw::kit::Upload)>,
     cluster_config: Arc<std::sync::OnceLock<crate::cluster_geometry::KitConfig>>,
-    cluster_pending: HashMap<u32, Vec<crate::cluster_draw::kit::Candidate>>,
+    cluster_pending: HashMap<(u32, u8), crate::cluster_draw::kit::Upload>,
     stop: Arc<AtomicBool>,
     in_flight: Arc<AtomicUsize>,
     threads: Vec<std::thread::JoinHandle<()>>,
@@ -2730,15 +2730,9 @@ impl KitRuntime {
                     };
                     let mut arrival = load_pack(&ctx, tile, rung)
                         .into_upload_for_glass(worker_split_glass.then_some(ctx.set.palette_glass.as_slice()));
-                    let mut clusters = match cluster_config.get() {
-                        Some(config) if rung == RUNG_NEAR && !split_materials =>
-                            crate::cluster_draw::kit::prepare_pack(&arrival, config, cluster_view.as_ref(), ctx.set.palette_base),
-                        _ => Vec::new(),
-                    };
-                    // Only independent vertex packets already contain the new hard-edge corners.
-                    if !cluster_config.get().is_some_and(|c| c.storage == crate::cluster_geometry::Storage::Packets) {
-                        crate::cluster_draw::kit::pack_corners(&mut arrival, &mut clusters);
-                    }
+                    let clusters = crate::cluster_draw::kit::Upload::build(
+                        &mut arrival, cluster_config.get().filter(|_| !split_materials), cluster_view.as_ref(), &ctx.set,
+                    );
                     let sent = tx.send((arrival, clusters));
                     in_flight.fetch_sub(1, Ordering::SeqCst);
                     if sent.is_err() {
@@ -2945,8 +2939,8 @@ impl KitRuntime {
                     Some(Slot::Uploading(a)) => {
                         self.free(a);
                         self.rt_pending.remove(&k);
+                        self.cluster_pending.remove(&k);
                         if k.1 == RUNG_NEAR {
-                            self.cluster_pending.remove(&k.0);
                             self.rooms_pending.remove(&k.0);
                         }
                         self.stats.packs_dropped_unneeded += 1;
@@ -2975,7 +2969,7 @@ impl KitRuntime {
         });
         self.outbox.flush(&self.pending); // try_lock only
         // Arrivals: allocate and queue the upload.
-        while let Ok((mut a, candidates)) = self.rx.try_recv() {
+        while let Ok((mut a, mut candidates)) = self.rx.try_recv() {
             crate::hitch::count(crate::hitch::Event::Arrival, 1); // hitch
             self.stats.worker_ms += a.ms;
             match a.source {
@@ -3002,13 +2996,20 @@ impl KitRuntime {
                     continue;
                 }
             };
-            let size = self.upload_size(&a);
-            match self.admit(key.1, size, reserved) {
+            let mut size = self.upload_size(&a);
+            let mut ranges = self.admit(key.1, size, reserved);
+            // A replacement must never turn a fitting source pack into
+            // a permanent deferral. admit already returned any reservation.
+            if ranges.is_none() && candidates.discard_corners(&mut a) {
+                size = self.upload_size(&a);
+                ranges = self.admit(key.1, size, None);
+            }
+            match ranges {
                 Some(alloc) => {
                     let job = self.make_job(&mut a, alloc, renderer.rt_scene());
                     self.slots.insert(key, Slot::Uploading(alloc));
                     if !candidates.is_empty() {
-                        self.cluster_pending.insert(key.0, candidates);
+                        self.cluster_pending.insert(key, candidates);
                     }
                     uploads.push(job);
                 }
@@ -3323,8 +3324,10 @@ impl KitRuntime {
     fn evict(&mut self, renderer: &crate::Renderer, queue: &wgpu::Queue, key: (u32, u8), a: Alloc) {
         crate::hitch::count(crate::hitch::Event::Eviction, 1); // hitch
         renderer.rt_remove(crate::rt_scene::RtKey::Kit(key.0, key.1)); // (`--rt-gi`) out of the traced set this frame
+        if let Some(c) = &renderer.cluster_draw {
+            c.remove_kit_range(queue, self.arena.object_base + a.object, a.objects);
+        }
         if key.1 == RUNG_NEAR {
-            if let Some(c) = &renderer.cluster_draw { c.remove_kit(queue, key.0); }
             self.rooms_pending.remove(&key.0);
             renderer.evict_hybrid_rooms(queue, key.0);
             self.doors_pending.remove(&key.0);
@@ -3406,12 +3409,12 @@ impl KitRuntime {
             {
                 scene.add_prepared(crate::rt_scene::RtKey::Kit(key.0, key.1), g, mn, mx, plan);
             }
+            if let Some(candidates) = self.cluster_pending.remove(&key)
+                && let Some(c) = &renderer.cluster_draw
+            {
+                c.offer_upload(key.0, self.arena.object_base + a.object, a.objects, candidates);
+            }
             if key.1 == RUNG_NEAR {
-                if let Some(candidates) = self.cluster_pending.remove(&key.0) {
-                    if let Some(c) = &renderer.cluster_draw {
-                        c.offer_kit(key.0, self.arena.object_base + a.object, a.objects, candidates);
-                    }
-                }
                 if let Some(spans) = self.doors_pending.remove(&key.0) {
                     self.doors_by_tile.insert(key.0, spans.iter().map(|d| d.0).collect());
                     self.doors.extend(spans);

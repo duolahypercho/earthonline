@@ -77,6 +77,10 @@ fn blocks(c: &super::Cluster) -> usize {
 }
 
 impl Raster {
+    pub(in crate::cluster_draw) fn disable_streamed(&mut self) {
+        self.streamed = None;
+    }
+
     pub(in crate::cluster_draw) fn dynamic(&self) -> Option<&Streamed> {
         self.streamed.as_ref()
     }

@@ -89,7 +89,7 @@ pub fn opaque_material(
 
 /// Moving escalator vertices are reposed by draw.wgsl after the static
 /// hierarchy was built. Their authored bounds cannot cull that motion.
-pub(super) fn moves_in_shader(kind: u32, v: &Vertex) -> bool {
+pub(crate) fn moves_in_shader(kind: u32, v: &Vertex) -> bool {
     let tag = (v.normal >> 24) as i8;
     (kind == ObjectKind::Model as u32 && tag == 26)
         || (kind == ObjectKind::Landmark as u32 && tag == crate::escalators::ESC_TAG_BYTE)

@@ -2264,7 +2264,7 @@ impl ModelRuntime {
                         let base_v = self.bases.models.vertex + av;
                         let base_i = self.bases.models.index + ai;
                         let base_o = self.bases.models.object + b.slot.object_offset;
-                        if let Some(draw) = &renderer.cluster_draw { draw.queue_model(base_o, &up.objects); }
+                        if let Some(draw) = &renderer.cluster_draw { draw.queue_model(base_o, &up.objects, &up.vertices, &up.indices, base_i); }
                         let vs = std::mem::size_of::<Vertex>() as u64;
                         let os = std::mem::size_of::<GpuObject>() as u64;
                         let job = Job::new(

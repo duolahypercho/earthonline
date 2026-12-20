@@ -51,7 +51,9 @@ fn nanite_cut(scales: vec2f, lod_scale: f32, parent_error: f32, min_error: f32) 
 }
 
 fn evaluate_lod(id: u32, c: Cluster) -> LodDecision {
-    if (id >= projection.sample_info.z) { return earth_lod(c); }
+    if (id >= projection.sample_info.z && (projection.page_and_cull & 0x40000u) == 0u) {
+        return earth_lod(c);
+    }
     let center = (c.lo + c.hi) * 0.5 - clip.eye.xyz;
     let scales = projected_edge_scales(center, length(c.hi - c.lo) * 0.5,
                                        projection.forward, projection.near_m);

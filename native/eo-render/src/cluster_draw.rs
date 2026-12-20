@@ -66,7 +66,7 @@ pub(crate) fn cull_source(src: &str, active: bool, paged: bool) -> std::borrow::
         src = src
             .replace(
                 "// CLUSTER_RESET",
-                "if (cluster_route[i] > 1u) { cluster_route[i] = 1u; }",
+                "if (atomicLoad(&cluster_route[i]) > 1u) { atomicStore(&cluster_route[i], 1u); }",
             )
             .replace(
                 "// VIRTUAL_DRAW",
@@ -86,15 +86,23 @@ pub(crate) fn cull_source(src: &str, active: bool, paged: bool) -> std::borrow::
         }"#,
             );
         src.push_str(r#"
-@group(0) @binding(12) var<storage, read_write> cluster_route: array<u32>;
+@group(0) @binding(12) var<storage, read_write> cluster_route: array<atomic<u32>>;
 fn virtual_draw(i: u32, o: Object, slot: u32, first: u32, count: u32) -> bool {
-    if (cluster_route[i] == 0u || first != o.first_index || count != o.index_count || (o.kind & BLEND_BIT) != 0u) {
+    if (first != o.first_index || count != o.index_count || (o.kind & BLEND_BIT) != 0u) {
         return false;
     }
+    // Only the camera stream allocates this suffix. Include unassigned
+    // draws so turning back can rediscover an already resident part.
+    let feedback = 2u * params.object_count + i / 32u;
+    if (feedback < arrayLength(&cluster_route) && count >= 12u && count <= 49152u &&
+        (o.kind == 0u || o.kind == 4u || o.kind == 5u)) {
+        atomicOr(&cluster_route[feedback], 1u << (i % 32u));
+    }
+    if (atomicLoad(&cluster_route[i]) == 0u) { return false; }
     // Keep the city's exact list, material and instance. The next dispatch
     // fills only index_count and the reserved range for this object.
-    write_cmd(slot, 0u, 1u, cluster_route[params.object_count + i], 0, i);
-    cluster_route[i] = 2u + slot;
+    write_cmd(slot, 0u, 1u, atomicLoad(&cluster_route[params.object_count + i]), 0, i);
+    atomicStore(&cluster_route[i], 2u + slot);
     count_drawn(o, 0u);
     return true;
 }
@@ -401,7 +409,13 @@ impl ClusterDraw {
             banks * kit::WORDS + slot_count * PAGE_INDICES);
         let packed = prepared.streaming.is_some();
         let shade = arena.as_ref().and_then(arena::Arena::shading).is_some();
-        let camera = shade && cooked.stream_kit.as_ref().is_some_and(|k| k.camera);
+        // One bit per scene slot and the same suffix on each readback.
+        // Preserve the original layout when there is no room for the bits.
+        let bitmap_bytes = object_count.div_ceil(32) * 4;
+        let camera = shade && paged && cooked.shared
+            && cooked.stream_kit.as_ref().is_some_and(|k| k.camera)
+            && object_count * 8 + bitmap_bytes <= d.limits().max_buffer_size
+                .min(d.limits().max_storage_buffer_binding_size as u64);
         let raster = scene.filter(|s| (prepared.hierarchy.is_some() || camera && static_clusters == 0)
                 && (s.debug_ids || shade))
             .and_then(|init| raster::Raster::new(ctx, init, &cooked.clusters,
@@ -511,7 +525,14 @@ impl ClusterDraw {
                 usage: Usage::STORAGE | Usage::COPY_DST | readback,
             })
         };
-        let routes = init("cluster routes", bytemuck::cast_slice(&mask));
+        if camera && raster.is_some() {
+            mask.resize(mask.len() + (bitmap_bytes / 4) as usize, 0);
+        }
+        let routes = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("cluster routes"),
+            contents: bytemuck::cast_slice(&mask),
+            usage: Usage::STORAGE | Usage::COPY_DST | Usage::COPY_SRC,
+        });
         let clusters = init("geometry clusters", bytemuck::cast_slice(&cooked.clusters));
         let slots = init(
             "resident cluster pages",
@@ -564,10 +585,14 @@ impl ClusterDraw {
             raster::shading::Shading::new(d, r, scene?.objects, &routes, &commands, ib,
                 &feedback, city_counts, delta, (HEADER_WORDS + page_count) as u32)
         });
+        let camera = camera && shading.is_some();
         if let Some(config) = &mut cooked.stream_kit {
-            config.camera &= shading.is_some();
+            config.camera = camera;
         }
-        let raster = raster.filter(|_| shading.is_some() || scene.is_some_and(|s| s.debug_ids));
+        let mut raster = raster.filter(|_| shading.is_some() || scene.is_some_and(|s| s.debug_ids));
+        if !camera && let Some(r) = &mut raster {
+            r.disable_streamed();
+        }
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cluster selection"),
             source: wgpu::ShaderSource::Wgsl(
@@ -658,7 +683,7 @@ impl ClusterDraw {
         let reads = std::array::from_fn(|_| Readback {
             buf: buffer(
                 "cluster readback",
-                feedback_bytes,
+                feedback_bytes + if camera { bitmap_bytes } else { 0 },
                 Usage::COPY_DST | Usage::MAP_READ,
             ),
             state: Arc::new(AtomicU8::new(FREE)),
@@ -701,7 +726,7 @@ impl ClusterDraw {
             stats,
             reads,
             snapshot: Vec::new(),
-            kit: kit::Roster::new(&cooked.object_ids),
+            kit: kit::Roster::with_camera(&cooked.object_ids, if camera { bitmap_bytes as usize / 4 } else { 0 }),
             samples,
             pages: cooked.pages,
             vertices,
@@ -813,6 +838,10 @@ impl ClusterDraw {
             return;
         };
         stream.stats.consumed_serial = serial;
+        let (words, bits) = words.split_at(words.len() - (self.camera_bytes() / 4) as usize);
+        if !bits.is_empty() {
+            stream.kit.feedback(serial, bits);
+        }
         let (priority, rest) = words[HEADER_WORDS..].split_at(self.page_count);
         let (counters, samples) = rest.split_at(self.counter_words);
         if !counters.is_empty() {
@@ -938,7 +967,8 @@ impl ClusterDraw {
             pool_first: self.pool_first,
             page_and_cull: PAGE_INDICES as u32
                 | (u32::from(crate::pbr_pipeline::cluster_hzb()) << 16)
-                | (u32::from(crate::pbr_pipeline::screen_cull()) << 17),
+                | (u32::from(crate::pbr_pipeline::screen_cull()) << 17)
+                | (u32::from(self.camera_bytes() != 0) << 18),
             sample_info: [
                 if self.diagnostics.load(Ordering::Relaxed) {
                     self.sample_stride
@@ -1014,8 +1044,19 @@ impl ClusterDraw {
         self.raster.as_ref()?.view()
     }
 
+    fn camera_bytes(&self) -> u64 {
+        if self.kit_config.as_ref().is_some_and(|c| c.camera) {
+            self.object_count.div_ceil(32) * 4
+        } else {
+            0
+        }
+    }
+
     // Clear once for both culls. A late pass writes to distinct regions.
     pub fn clear(&self, enc: &mut wgpu::CommandEncoder) {
+        if self.camera_bytes() != 0 {
+            enc.clear_buffer(&self.routes, self.object_count * 8, None);
+        }
         enc.clear_buffer(&self.feedback, 0, None);
         if let Some(r) = &self.raster { r.clear(enc); }
         // Count emulation clears each registered list to its draw bound.
@@ -1093,6 +1134,11 @@ impl ClusterDraw {
             ((HEADER_WORDS + self.page_count + self.counter_words) * 4) as u64
         };
         enc.copy_buffer_to_buffer(&self.feedback, 0, &r.buf, 0, r.bytes);
+        let bytes = self.camera_bytes();
+        if bytes != 0 {
+            enc.copy_buffer_to_buffer(&self.routes, self.object_count * 8, &r.buf, r.bytes, bytes);
+            r.bytes += bytes;
+        }
         let state = Arc::clone(&r.state);
         enc.map_buffer_on_submit(&r.buf, wgpu::MapMode::Read, ..r.bytes, move |res| {
             state.store(if res.is_ok() { READY } else { FREE }, Ordering::Release);

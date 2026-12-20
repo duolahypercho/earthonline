@@ -12,6 +12,11 @@ use glam::Vec3;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+#[path = "cluster_kit/replay.rs"]
+mod replay;
+use replay::Catalog;
+pub(crate) use replay::Upload;
+
 pub(super) const BANKS: usize = 16;
 pub(super) const CLUSTERS: usize = 128;
 pub(super) const WORDS: usize = CLUSTERS * CLUSTER_TRIANGLES * 3;
@@ -69,11 +74,22 @@ fn prepare(
     prepare_pack(a, config, view, 0)
 }
 
+#[cfg(test)]
 pub(crate) fn prepare_pack(
     a: &PackArrival,
     config: &KitConfig,
     view: Option<&crate::view_detail::ViewCone>,
     palette_base: u32,
+) -> Vec<Candidate> {
+    prepare_filtered(a, config, view, palette_base, |_| true)
+}
+
+fn prepare_filtered(
+    a: &PackArrival,
+    config: &KitConfig,
+    view: Option<&crate::view_detail::ViewCone>,
+    palette_base: u32,
+    eligible: impl Fn(u32) -> bool,
 ) -> Vec<Candidate> {
     if a.pack.rung != RUNG_NEAR {
         return Vec::new();
@@ -92,7 +108,10 @@ pub(crate) fn prepare_pack(
             .index_count
             .saturating_sub(b.tier_a_index_count)
             .saturating_sub(glass);
-        if b.door_count == 0 && (CLUSTER_TRIANGLES * 3 * 2..=WORDS).contains(&(count as usize)) {
+        if b.door_count == 0
+            && eligible(b.building)
+            && (CLUSTER_TRIANGLES * 3 * 2..=WORDS).contains(&(count as usize))
+        {
             let key = (
                 priority(view, b.min.into(), b.max.into()),
                 std::cmp::Reverse(count),
@@ -236,7 +255,7 @@ pub(crate) fn pack_corners(a: &mut PackArrival, candidates: &mut [Candidate]) {
 
 #[derive(Default)]
 pub(super) struct Roster {
-    // Only resident near tiles, keyed by the live GPU object address.
+    // A bounded shortlist keyed by live GPU object address.
     candidates: BTreeMap<u32, (u32, Candidate)>,
     active: [Option<u32>; BANKS],
     // Feedback from a previous owner cannot fault in pages or identify
@@ -245,8 +264,7 @@ pub(super) struct Roster {
     eye: Vec3,
     planes: [glam::Vec4; 6],
     pub(super) pinned: BTreeSet<u32>,
-    cursor: usize,
-    pending: BTreeMap<u32, Vec<(u32, GpuObject)>>,
+    catalog: Catalog,
     dirty: bool,
 }
 
@@ -268,7 +286,7 @@ impl Roster {
                 .candidates
                 .iter()
                 .filter(|&(id, _)| !self.active.contains(&Some(*id)))
-                .max_by_key(|(id, (_, c))| (c.score(self), **id))
+                .max_by_key(|(id, (_, c))| (!self.catalog.visible(**id), c.score(self), **id))
                 .map(|(&id, _)| id)
                 .unwrap();
             self.candidates.remove(&victim);
@@ -280,12 +298,19 @@ impl Roster {
     }
 
     fn next(&self) -> Option<(usize, u32)> {
-        let score = |id: u32| self.candidates[&id].1.score(self);
+        let score = |id: u32| {
+            let (outside, distance) = self.candidates[&id].1.score(self);
+            (outside || !self.catalog.visible(id), distance)
+        };
         let candidate = self
             .candidates
             .keys()
             .copied()
-            .filter(|&id| !self.active.contains(&Some(id)))
+            .filter(|&id| {
+                !self.active.contains(&Some(id))
+                    && self.catalog.visible(id)
+                    && (!self.catalog.enabled() || !score(id).0)
+            })
             .min_by_key(|&id| (score(id), id))?;
         if let Some(bank) = self.active.iter().position(Option::is_none) {
             return Some((bank, candidate));
@@ -353,117 +378,6 @@ fn exact(id: u32, kind: ObjectKind, o: &GpuObject) -> Option<Candidate> {
 }
 
 impl ClusterDraw {
-    /// Walk only a bounded strip of the existing immutable object metadata
-    /// per streaming tick. Do not retain or recook the city's CPU vertex data.
-    pub fn discover_buildings(&self, objects: &[GpuObject], eye: Vec3) {
-        let Some(dynamic) = self.raster.as_ref().and_then(|r| r.dynamic()) else {
-            return;
-        };
-        let mut s = self.stream.lock().unwrap();
-        let r = &mut s.kit;
-        r.eye = eye;
-        let start = r.cursor.min(objects.len());
-        let end = (start + 8192).min(objects.len());
-        r.cursor = if end == objects.len() { 0 } else { end };
-        let mut nearest = std::collections::BinaryHeap::new();
-        for (offset, o) in objects[start..end].iter().enumerate() {
-            if o.kind != ObjectKind::Building as u32
-                || o.lod_role != crate::scene::LOD_ALWAYS
-                || o.index_count < 12
-                || o.index_count as usize > WORDS
-            {
-                continue;
-            }
-            let id = (start + offset) as u32;
-            let (lo, hi) = (Vec3::from(o.min), Vec3::from(o.max));
-            if !lo.cmple(hi).all() || !crate::camera::aabb_visible(&r.planes, lo, hi) {
-                continue;
-            }
-            let distance = eye.distance_squared(eye.clamp(lo, hi));
-            if distance > 512.0 * 512.0 || r.pinned.contains(&id) || r.candidates.contains_key(&id)
-            {
-                continue;
-            }
-            nearest.push((distance.to_bits(), id));
-            if nearest.len() > PER_TILE {
-                nearest.pop();
-            }
-        }
-        for (_, id) in nearest {
-            if (id as u64) < self.object_count
-                && let Some(c) = exact(id, ObjectKind::Building, &objects[id as usize])
-                && dynamic.accepts(&c)
-            {
-                r.offer(id, id, c);
-            }
-        }
-    }
-
-    /// Keep only candidate descriptors until the upload queue publishes
-    /// the matching object and ready word. The model streamer has at most
-    /// four outstanding uploads and fixed object IDs per model.
-    pub fn queue_model(&self, base: u32, objects: &[GpuObject]) {
-        let Some(dynamic) = self.raster.as_ref().and_then(|r| r.dynamic()) else {
-            return;
-        };
-        let mut stream = self.stream.lock().unwrap();
-        let r = &mut stream.kit;
-        if r.pending.len() >= 4 || u64::from(base) + objects.len() as u64 > self.object_count {
-            return;
-        }
-        let mut parts = objects
-            .iter()
-            .enumerate()
-            .filter(|(_, o)| {
-                o.kind == ObjectKind::Model as u32
-                    && o.lod_role == crate::scene::LOD_NEAR
-                    && (12..=WORDS).contains(&(o.index_count as usize))
-                    && dynamic.opaque(o.material)
-            })
-            .map(|(i, o)| (base + i as u32, *o))
-            .collect::<Vec<_>>();
-        parts.sort_unstable_by_key(|(id, o)| (std::cmp::Reverse(o.index_count), *id));
-        parts.truncate(PER_TILE);
-        r.pending.insert(base, parts);
-    }
-
-    pub fn model_resident(&self, base: u32) {
-        let Some(dynamic) = self.raster.as_ref().and_then(|r| r.dynamic()) else {
-            return;
-        };
-        let mut stream = self.stream.lock().unwrap();
-        let r = &mut stream.kit;
-        let Some(parts) = r.pending.remove(&base) else {
-            return;
-        };
-        for (id, o) in parts {
-            if let Some(c) = exact(id, ObjectKind::Model, &o)
-                && dynamic.accepts(&c)
-            {
-                r.offer(id, base, c);
-            }
-        }
-    }
-
-    pub fn remove_model(&self, queue: &wgpu::Queue, base: u32) {
-        if !self.kit_config.as_ref().is_some_and(|k| k.camera) {
-            return;
-        }
-        let mut s = self.stream.lock().unwrap();
-        s.kit.pending.remove(&base);
-        for (bank, id) in s.kit.active.into_iter().enumerate() {
-            if id.is_some_and(|id| {
-                let (owner, c) = &s.kit.candidates[&id];
-                *owner == base && c.kind == ObjectKind::Model
-            }) {
-                self.detach(queue, &mut s, bank);
-            }
-        }
-        s.kit
-            .candidates
-            .retain(|_, (owner, c)| c.kind != ObjectKind::Model || *owner != base);
-    }
-
     /// Bind dynamic GPU IDs to immutable bake records for independent
     /// replay. The bank layout is fixed even while the active counts vary.
     pub fn roster(&self) -> serde_json::Value {
@@ -480,6 +394,8 @@ impl ClusterDraw {
             }))
         }).collect();
         json!({
+            "camera": r.catalog.enabled(), "resident_sources": r.catalog.len(),
+            "camera_feedback_bytes": self.camera_bytes(),
             "static_objects": self.static_objects, "static_clusters": self.static_clusters,
             "static_pages": self.static_pages, "static_cache": self.static_cache,
             "banks": if self.kit_config.is_some() { BANKS } else { 0 },
@@ -489,13 +405,34 @@ impl ClusterDraw {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn offer_kit(&self, tile: u32, base: u32, count: u32, candidates: Vec<Candidate>) {
+        self.offer_upload(
+            tile,
+            base,
+            count,
+            Upload {
+                candidates,
+                ..Default::default()
+            },
+        );
+    }
+
+    pub(crate) fn offer_upload(&self, tile: u32, base: u32, count: u32, upload: Upload) {
         if self.kit_config.is_none() || u64::from(base) + u64::from(count) > self.object_count {
             return;
         }
         let mut stream = self.stream.lock().unwrap();
+        let first = stream.stats.submitted_serial + 1;
         let r = &mut stream.kit;
-        for c in candidates {
+        if let Some(dynamic) = self.raster.as_ref().and_then(|r| r.dynamic()) {
+            for (offset, source) in upload.sources {
+                if offset < count && source.opaque(|m| dynamic.opaque(m)) {
+                    r.catalog.register(base + offset, tile, first, Some(source));
+                }
+            }
+        }
+        for c in upload.candidates {
             if c.object >= count
                 || self
                     .raster
@@ -506,15 +443,20 @@ impl ClusterDraw {
                 continue;
             }
             let id = base + c.object;
+            if r.catalog.enabled() {
+                r.catalog.register(id, tile, first, None);
+            }
             r.offer(id, tile, c);
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn remove_kit(&self, queue: &wgpu::Queue, tile: u32) {
         if self.kit_config.is_none() {
             return;
         }
         let mut s = self.stream.lock().unwrap();
+        s.kit.catalog.remove_tile(tile);
         for (bank, active) in s.kit.active.into_iter().enumerate() {
             if active.is_some_and(|id| {
                 let (owner, c) = &s.kit.candidates[&id];
@@ -599,6 +541,7 @@ impl ClusterDraw {
             }
             .view_proj(),
         );
+        s.kit.rediscover();
         if let Some((bank, id)) = s.kit.next() {
             self.admit(queue, &mut s, bank, id);
         }
