@@ -330,9 +330,20 @@ existing far-shore pass. The source is [NOAA relief](../public/data/planet/)
 with optional Bay terrain and the SF survey. The half-degree source cannot
 supply street detail. Negative heights display as still sea, including low
 inland basins. The pilot uses a hard scene cut and resets temporal history.
-Remote movement is a local navigation session. City traffic, dynamic
-water, ray-traced lighting, driving and networked avatar travel remain
-limited to the SF scene.
+Remote movement is a local navigation session. City traffic, the dynamic
+Bay water simulation, driving and networked avatar travel stay in SF.
+
+At low altitude, `--planet-surface-detail` adds slope-dependent soil and
+gravel from the shared 4K CC0 library and a sky reflection on the sea.
+The terrain keeps its coarse relief when scans are unavailable.
+Use `--no-planet-surface-detail` to restore the plain surface.
+
+On a ray-query device, use `--planet-lumen --lumen --rt-gi --rt-reflect`
+with `--lumen-radiance-cache --rt-shadows` for local GI, reflections and sun
+visibility. The renderer builds a bounded acceleration structure for
+the resident surface and buildings. A cut retires the previous region
+and its lighting history. Coarse flight and unavailable lighting data
+use the raster fallback. `--no-planet-lumen` disables the regional path.
 `--no-planet` or `--no-fly-mode` disables it. `--no-planet-cache` skips
 planetary disk caching. The
 [combined integration checklist](../Docs/COMBINED-INTEGRATION-CHECKLIST.md)
@@ -356,8 +367,10 @@ exact older model hashes. Those and v1 Blender models retain whole-mesh
 collision. Interiors and interactive doors are absent.
 
 The [regional cook](eo-app/examples/planet_package.rs) also accepts a
-bounded OSM API JSON map. The optional last argument selects `berlin`
-(the original default) or `canberra`. Keep the attributed
+bounded OSM API JSON map. Select `berlin` (default) or `canberra` after
+the coordinates. Append `neighborhood` after that name to cook the
+additional facade detail into a distinct, revision-checked package.
+Keep the attributed
 [Berlin extract](https://api.openstreetmap.org/api/0.6/map.json?bbox=13.40480,52.51910,13.40640,52.52060)
 and its source notice together outside Git. For the surveyed fixture use
 the tangent origin below. From `native/`, the first command writes
@@ -380,8 +393,13 @@ cargo run --release -p eo-app --example planet_package -- target/campus/canberra
 ./target/release/eo-app --play --planet --planet-at -35.278,149.1186,895 --planet-package target/campus/canberra.region
 ```
 
-One package is mounted at a time. The camera starts above the coarse
-relief. Only the sports centre has a tagged storey count. Missing heights,
+For a route, pass two to four `--planet-package FILE` arguments. Each
+stop needs a distinct version 2 OSM survey and its local extract.
+Keys 6 through 9 jump to the stops in order. `--no-planet-package`
+disables all of them regardless of argument order.
+
+The camera starts above the coarse relief. Only the sports centre in
+the Canberra example has a tagged storey count. Missing heights,
 brick finishes and window spacing use procedural estimates. The extract
 does not supply streets, detailed elevation or imagery. At detail level
 the stream includes diagonal neighbours across parent boundaries to keep
@@ -392,8 +410,9 @@ world's kit palette. The shared kit atlas and available CC0 maps use the
 producer's indexed metre UV0 on opaque regional groups. Their coordinates,
 gradients and normal-map basis follow the building across cuts. Material slots
 and scene indices are local to that draw. Stable identity comes from the
-source, way ID and group, with both model and producer revisions. Remote
-draws do not activate cluster pages or register ray-tracing geometry.
+source, way ID and group, with both model and producer revisions.
+Remote draws use the regional mesh stream. Regional ray queries use
+the same published geometry when `--planet-lumen` is active.
 Each resident building has a local facade record at its terrain anchor.
 Glass uses the ordinary glass material. Remote packages lack baked room
 dimensions so the frame omits procedural interiors. Secondary effects such
@@ -1898,9 +1917,12 @@ affect the numbers.
   `<cache>/cc0/vt`. Bench, shot and rendering status report
   `virtual_texturing` with sample counts, misses, residency and upload costs.
 * `--virtual-texturing-city` extends `--virtual-texturing` to the base
-  scans sampled exclusively by the city material path. Shared prop and
-  character scans stay on their original 4K layers. The city pool reserves
-  coarse ancestors before admitting fine pages. `--no-virtual-texturing-city`
+  scans used only by the city material path. The three atlas layers cover
+  27 scans, including asphalt, pavers, walls, roofs, grass and sand. The
+  pool pins 162 coarse pages before admitting finer ones. Weighted feedback
+  prioritizes frequent requests and protects the ancestors serving misses.
+  Shared prop and character scans retain their original 4K layers.
+  `--no-virtual-texturing-city`
   returns to the four facade scans. Both modes require `--virtual-texturing`.
 * `--vt-split-feedback` opts into a separate feedback draw for six early
   opaque city lists on the full-size Metal G-buffer path. It needs
@@ -1913,6 +1935,13 @@ affect the numbers.
   The live `vt_split_feedback` counters distinguish a request from actual
   split submissions.
 
+* `--pcg-city-infill` adds upper-floor window bays to exposed blank
+  secondary walls on eligible two- to eight-storey SF kit buildings.
+  The planner checks neighbour clearance and retains the original floor
+  stack, entrances, existing openings and kit materials. The launch
+  switch selects a separate cook cache. `--no-pcg-city-infill` restores
+  the standard kit. The regional cooker uses its own `neighborhood`
+  argument.
 * The offscreen `pcg_buildings` example can compare the regional PCG
   planner with the original SF planner. See its [example-specific
   command line](eo-render/examples/pcg_buildings.rs) and
@@ -1980,7 +2009,8 @@ the selection in `transport_fast`.
 | `--calibrate-reflectance` / `--no-calibrate-reflectance` | Roll off dark and bright diffuse pigments into the linear 0.03–0.85 range. |
 | `--exposure-rolloff` / `--no-exposure-rolloff` | Protect broad highlights and map luminance with a hue-preserving shoulder in the cinematic camera with `--hyper-tonemap`. The one-camera meter keeps its own exposure. |
 | `--gi-leak-guard` / `--no-gi-leak-guard` | Test two points between a surface and its screen-space light sample for intervening geometry. |
-| `--virtual-shadow-maps` / `--no-virtual-shadow-maps` | Launch-only, off in all profiles. Single-sample readable depth and a shadow map of at least 2048 px enable up to eight pairs of near sun pages. Current opaque depth requests 6 m and 12 m pages for the next available frame. Cold, missed, unrefreshed and projected foliage point views retain cascades. On macOS, agent, prop and groundcover-rock materials receive cascades to stay within the Metal shader compiler limit. They still cast into the pages sampled by city surfaces, including roads and buildings. The extra Depth16 layer costs 18 MiB at 3072 px. Local lamp and headlight maps stay independent. Primary traced sun visibility can replace raster visibility. Use `--no-rt-shadows` on both sides to isolate raster quality. The city cull accepts 512 commands per page. Overflow uses the cascade immediately. Bench timers are `vsm_requests`, `vsm_cull` and `vsm_depth`. |
+| `--virtual-shadow-maps` / `--no-virtual-shadow-maps` | Launch-only, off in all profiles. Single-sample readable depth and a shadow map of at least 2048 px enable up to eight pairs of near sun pages. Current opaque depth requests 6 m and 12 m pages for the next available frame. Cold, missed, unrefreshed and projected foliage point views retain cascades. On macOS, agent, prop and groundcover-rock materials normally receive cascades to stay within the Metal shader compiler limit. They still cast into the pages sampled by city surfaces, including roads and buildings. The extra Depth16 layer costs 18 MiB at 3072 px. Local lamp and headlight maps stay independent. Primary traced sun visibility can replace raster visibility. Use `--no-rt-shadows` on both sides to isolate raster quality. The city cull accepts 512 commands per page. Overflow uses the cascade immediately. Bench timers are `vsm_requests`, `vsm_cull` and `vsm_depth`. |
+| `--vsm-compact-receivers` / `--no-vsm-compact-receivers` | Launch-only. With `--virtual-shadow-maps`, eligible object shaders sample a single fine sun page, fading to cascades between 7 and 9 m. Missing pages keep the cascade. City surfaces still use both page levels. Portrait skin keeps its own cascade and optional inset shadow. Lamp and headlight projections remain separate from the sun atlas. |
 | `--contact-hardening` / `--no-contact-hardening` | Resolve the solar disc from the nearest blocker, down to one bilinear comparison at contact. Requires `--soft-shadows`. |
 | `--gi-color-bleed` / `--no-gi-color-bleed` | Use gathered light and local diffuse reflectance to estimate the colour of successive cavity bounces. |
 | `--marine-scattering` / `--no-marine-scattering` | Mix aerosol and atmospheric scattering by optical depth and integrate the marine layer with `--marine-fog`. |
@@ -2231,6 +2261,10 @@ online, and crate-level kill switches.
 | Fly mode (`--play`) | `--no-fly-mode` |
 | Planetary flight (`--play --planet`) | `--no-planet`, `--no-planet-cache` |
 | Regional exteriors (`--play --planet --planet-package FILE`) | `--no-planet-package` |
+| Regional ground and sea (`--planet-surface-detail`) | `--no-planet-surface-detail` |
+| Regional lighting (`--planet-lumen`) | `--no-planet-lumen` |
+| Secondary kit walls (`--pcg-city-infill`) | `--no-pcg-city-infill` |
+| Compact sun receivers (`--vsm-compact-receivers`) | `--no-vsm-compact-receivers` |
 | Map teleport (`--play`) | `--no-map-teleport` |
 | The map's places (the pause map's pins of the landmarks and a fuel station, `--play`, `--ui`, `--capture-ui`) | `--no-map-places` (the map's other marks as they are; `--no-map-pois` leaves out every mark) |
 | The map's rail lines (every running way of BART, the Muni Metro, the streetcars, the cable cars and Caltrain, each line in its colour, `sf-rail-lines.json`) | `--no-map-rail-lines` (only the tunnel ways of `sf-rail-tunnels.json`, with `--subway`, BART's blue and the rest the Muni's red, as before) |
