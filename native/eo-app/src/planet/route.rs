@@ -81,11 +81,11 @@ impl Route {
         Ok(Self { root, stops })
     }
 
-    pub(super) fn arrivals(&self) -> Vec<GeoPos> {
-        self.stops.iter().map(|s| s.arrival).collect()
+    pub(super) fn arrivals(&self) -> Vec<(GeoPos, Revision)> {
+        self.stops.iter().map(|s| (s.arrival, s.revision)).collect()
     }
 
-    fn nearest(&self, cell: CellId, stream: &Stream) -> Option<&Stop> {
+    fn nearest(&self, cell: CellId, stream: &Stream, preferred: Option<Revision>) -> Option<&Stop> {
         if cell.level() != DETAIL_LEVEL {
             return None;
         }
@@ -95,7 +95,15 @@ impl Route {
         self.stops
             .iter()
             .filter(|s| s.owners.iter().any(|id| stream.patches().contains_key(id)))
-            .min_by_key(|s| (s.origin.distance(eye).to_bits(), s.revision))
+            // An explicit key owns overlapping leaves until its last site leaves
+            // the cut. Crossing out of coverage restores geographic selection.
+            .min_by_key(|s| {
+                (
+                    Some(s.revision) != preferred,
+                    s.origin.distance(eye).to_bits(),
+                    s.revision,
+                )
+            })
     }
 }
 
@@ -110,11 +118,15 @@ impl Cook {
 
     /// Reopen the pinned manifest on entry, then verify its sibling extract.
     /// A source changed while away must never inherit stale meshes or collision.
-    pub(super) fn select_region(&mut self, cell: CellId) -> Result<bool> {
+    pub(super) fn select_region(
+        &mut self,
+        cell: CellId,
+        preferred: Option<Revision>,
+    ) -> Result<bool> {
         let Some(route) = &self.route else {
             return Ok(false);
         };
-        let next = route.nearest(cell, &self.stream);
+        let next = route.nearest(cell, &self.stream, preferred);
         if next.map(|s| s.revision) == self.package.as_ref().map(|p| p.revision) {
             return Ok(false);
         }

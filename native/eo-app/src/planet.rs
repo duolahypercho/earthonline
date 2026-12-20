@@ -88,9 +88,12 @@ fn focus(p: GeoPos) -> CellId {
     CellId::at(p, level).unwrap()
 }
 
+type Revision = [u8; 32];
+
 struct Cut {
     focus: CellId,
-    package_revision: Option<[u8; 32]>,
+    package_revision: Option<Revision>,
+    pinned: Option<Revision>,
     scene: Arc<Scene>,
     ground: Arc<PlanetGround>,
     island: Option<WalkIsland>,
@@ -189,6 +192,16 @@ impl Cook {
     }
 
     fn cook(&mut self, p: GeoPos, previous: Option<LocalFrame>, walking: bool) -> Result<Cut> {
+        self.cook_for(p, previous, walking, None)
+    }
+
+    fn cook_for(
+        &mut self,
+        p: GeoPos,
+        previous: Option<LocalFrame>,
+        walking: bool,
+        preferred: Option<Revision>,
+    ) -> Result<Cut> {
         let focus = focus(p);
         let start = std::time::Instant::now();
         let delta = self.stream.pump(p, focus, 1280)?;
@@ -200,7 +213,7 @@ impl Cook {
         let ground = Arc::new(PlanetGround::new(&self.stream, frame));
         #[cfg(test)]
         let surface = start.elapsed();
-        let previous = if self.select_region(focus)? {
+        let previous = if self.select_region(focus, preferred)? {
             None
         } else {
             previous
@@ -266,9 +279,11 @@ impl Cook {
             scene.bytes(),
             start.elapsed().as_secs_f64() * 1000.
         );
+        let package_revision = self.package_revision();
         Ok(Cut {
             focus,
-            package_revision: self.package_revision(),
+            package_revision,
+            pinned: preferred.filter(|r| Some(*r) == package_revision),
             scene,
             ground,
             island,
@@ -281,8 +296,16 @@ fn orbit() -> GeoPos {
     GeoPos::new(sf.center_lat, sf.center_lon, 18_000_000.).unwrap()
 }
 
-enum Work {
+enum Command {
     Retire,
+    Build {
+        work: Work,
+        preferred: Option<Revision>,
+        reply: SyncSender<Result<Cut>>,
+    },
+}
+
+enum Work {
     Replace(GeoPos, Option<LocalFrame>, bool),
     Land {
         target: GeoPos,
@@ -295,15 +318,18 @@ pub struct Flight {
     city: GeoFrame,
     // A single outstanding request. Keep rendering the previous cut and
     // its matching eye until the next is ready, even on a polar jump.
-    tx: SyncSender<Work>,
-    rx: Receiver<Result<Cut>>,
+    tx: SyncSender<Command>,
+    // Completion carries no scene. The request owns a separate one-shot
+    // receiver so cancellation drops ready and future cuts even off camera.
+    done: Receiver<()>,
+    reply: Option<Receiver<Result<Cut>>>,
     active: Option<Cut>,
-    arrivals: Vec<GeoPos>,
+    arrivals: Vec<(GeoPos, Revision)>,
     pending: Option<GeoPos>,
-    cancelled: bool,
     jumping: bool,
     camera_cut: bool,
     jump: Option<GeoPos>,
+    jump_revision: Option<Revision>,
     eye: Option<GeoPos>,
     grounded: bool,
     walker: Option<Walker>,
@@ -395,7 +421,7 @@ impl Flight {
         // One outstanding cook can be flanked by a return to SF on either
         // side. Retirement never waits for a response or does I/O on the host.
         let (tx, commands) = mpsc::sync_channel(3);
-        let (send, rx) = mpsc::sync_channel(1);
+        let (finished, done) = mpsc::sync_channel(1);
         // A cancelled replacement may have changed the worker's fitted
         // models without ever becoming the displayed cut. Match the exact
         // surface allocation, not the cell ID. A weak token pins no tiles.
@@ -408,14 +434,21 @@ impl Flight {
             .name("planet-cook".into())
             .spawn(move || {
                 eo_render::rt_gi::with_lumen_surface_cache(cards, || {
-                    while let Ok(work) = commands.recv() {
+                    while let Ok(command) = commands.recv() {
+                        let Command::Build {
+                            work,
+                            preferred,
+                            reply,
+                        } = command
+                        else {
+                            cook.retire();
+                            fitted = Default::default();
+                            continue;
+                        };
                         let result = match work {
-                            Work::Retire => {
-                                cook.retire();
-                                fitted = Default::default();
-                                continue;
+                            Work::Replace(p, previous, walk) => {
+                                cook.cook_for(p, previous, walk, preferred)
                             }
-                            Work::Replace(p, previous, walk) => cook.cook(p, previous, walk),
                             Work::Land {
                                 target,
                                 scene,
@@ -434,12 +467,13 @@ impl Flight {
                                     Ok(Cut {
                                         focus,
                                         package_revision: cook.package_revision(),
+                                        pinned: preferred,
                                         scene,
                                         ground,
                                         island: Some(island),
                                     })
                                 } else {
-                                    cook.cook(target, Some(ground.frame), true)
+                                    cook.cook_for(target, Some(ground.frame), true, preferred)
                                 }
                             }
                         };
@@ -447,7 +481,11 @@ impl Flight {
                             .as_ref()
                             .map(|c| Arc::downgrade(&c.ground))
                             .unwrap_or_default();
-                        if send.send(result).is_err() {
+                        // A cancelled destination has no receiver. Drop its cut
+                        // here and keep serving the current flight.
+                        let _ = reply.send(result);
+                        drop(reply);
+                        if finished.send(()).is_err() {
                             break;
                         }
                     }
@@ -458,14 +496,15 @@ impl Flight {
         let mut flight = Self {
             city,
             tx,
-            rx,
+            done,
+            reply: None,
             active,
             arrivals,
             pending: None,
-            cancelled: false,
             jumping: false,
             camera_cut: false,
             jump: None,
+            jump_revision: None,
             eye: None,
             grounded: false,
             walker: None,
@@ -487,13 +526,15 @@ impl Flight {
     }
 
     pub fn city_view(&mut self) {
-        if self.active.take().is_some() || (self.pending.is_some() && !self.cancelled) {
+        let cancelled = self.reply.take().is_some();
+        if self.active.take().is_some() || cancelled {
             // A disconnected worker already dropped its fitted resources.
-            let _ = self.tx.try_send(Work::Retire);
+            let _ = self.tx.try_send(Command::Retire);
         }
         self.camera_cut = false;
         self.jump = None;
-        self.cancelled = self.pending.is_some();
+        self.jumping = false;
+        self.jump_revision = None;
         self.eye = None;
         self.leave_walk();
     }
@@ -506,6 +547,7 @@ impl Flight {
     }
 
     pub fn key(&mut self, key: &str) -> bool {
+        let mut requested = None;
         let p = match key {
             "Digit1" => orbit(),
             "Digit2" => GeoPos::new(27.35, 86.925, 7200.).unwrap(),
@@ -514,16 +556,19 @@ impl Flight {
             "Digit5" => GeoPos::new(Frame::sf().center_lat, Frame::sf().center_lon, 700.).unwrap(),
             "Digit6" | "Digit7" | "Digit8" | "Digit9" => {
                 let slot = (key.as_bytes()[5] - b'6') as usize;
-                let Some(&arrival) = self.arrivals.get(slot) else {
+                let Some(&(arrival, revision)) = self.arrivals.get(slot) else {
                     return false;
                 };
+                requested = Some(revision);
                 arrival
             }
             "KeyT" if self.eye.is_some() => {
+                self.jump_revision = None;
                 if self.grounded {
                     self.leave_walk();
                     self.jump = None;
-                    self.cancelled = self.pending.is_some();
+                    self.reply = None;
+                    self.jumping = false;
                 } else {
                     self.grounded = true;
                     let p = self.eye.unwrap();
@@ -534,6 +579,7 @@ impl Flight {
             _ => return false,
         };
         self.leave_walk();
+        self.jump_revision = requested;
         self.jump = Some(p);
         true
     }
@@ -544,6 +590,24 @@ impl Flight {
     }
 
     fn commit(&mut self, p: GeoPos, fly: &mut FlyMode, grid: &ElevationGrid) -> Result<()> {
+        let jumping = std::mem::take(&mut self.jumping);
+        self.commit_eye(p, fly, grid)?;
+        // The destination orientation belongs to the replacement camera.
+        // Keep displaying the old pose while the worker is cooking.
+        if jumping {
+            fly.pitch = if p.height() > 12000. {
+                -1.5
+            } else if p.height() > 3000. {
+                -0.13
+            } else {
+                -0.35
+            };
+            fly.yaw = 0.;
+        }
+        Ok(())
+    }
+
+    fn commit_eye(&mut self, p: GeoPos, fly: &mut FlyMode, grid: &ElevationGrid) -> Result<()> {
         if Self::is_city(&self.city, p, grid) {
             fly.eye = DVec3::from_array(p.to_game(&self.city, Some(grid), 0.).p);
             fly.eye.y = fly
@@ -653,6 +717,33 @@ impl Flight {
         self.commit(p, fly, grid)
     }
 
+    fn request(&mut self, p: GeoPos, work: Work, preferred: Option<Revision>) -> Result<()> {
+        ensure!(self.pending.is_none(), "planet worker already busy");
+        let (reply, rx) = mpsc::sync_channel(1);
+        self.tx
+            .try_send(Command::Build {
+                work,
+                preferred,
+                reply,
+            })
+            .context("planet worker unavailable")?;
+        self.pending = Some(p);
+        self.reply = Some(rx);
+        Ok(())
+    }
+
+    fn finish(&mut self, fly: &mut FlyMode, grid: &ElevationGrid) -> Result<bool> {
+        let p = self.pending.take().context("unrequested planet reply")?;
+        if let Some(reply) = self.reply.take()
+            && self.jump.is_none()
+        {
+            let next = reply.try_recv().context("missing planet cut")??;
+            self.install(next, p, fly, grid)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     /// Called with the before/after positions from the ordinary flight
     /// controller. Re-express motion at each new tangent, never the SF body.
     pub fn advance(
@@ -665,17 +756,16 @@ impl Flight {
         fly.eye = before;
         // A direct return to SF must cancel the pending generation even if
         // its reply is already waiting and no remote cut was ever displayed.
-        if let Some(p) = self.pending
+        if self.pending.is_some()
             && !self
                 .jump
                 .is_some_and(|j| Self::is_city(&self.city, j, grid))
         {
-            let in_city = self.cancelled && self.eye.is_none() && self.jump.is_none();
-            match self.rx.try_recv() {
-                Ok(next) => {
-                    self.pending = None;
-                    if !self.cancelled && self.jump.is_none() {
-                        return self.install(next?, p, fly, grid);
+            let in_city = self.reply.is_none() && self.eye.is_none() && self.jump.is_none();
+            match self.done.try_recv() {
+                Ok(()) => {
+                    if self.finish(fly, grid)? {
+                        return Ok(());
                     }
                 }
                 Err(mpsc::TryRecvError::Empty) if in_city => {}
@@ -684,15 +774,8 @@ impl Flight {
             }
         }
         self.jumping = self.jump.is_some();
+        let requested = self.jump_revision.take();
         let p = if let Some(p) = self.jump.take() {
-            fly.pitch = if p.height() > 12000. {
-                -1.5
-            } else if p.height() > 3000. {
-                -0.13
-            } else {
-                -0.35
-            };
-            fly.yaw = 0.;
             p
         } else if let Some(p) = self.eye {
             if delta == DVec3::ZERO {
@@ -730,7 +813,11 @@ impl Flight {
         if Self::is_city(&self.city, p, grid) {
             return self.commit(p, fly, grid);
         }
-        let same = self.active.as_ref().filter(|c| c.focus == focus(p));
+        let preferred = requested.or_else(|| self.active.as_ref().and_then(|cut| cut.pinned));
+        let same = self
+            .active
+            .as_ref()
+            .filter(|c| c.focus == focus(p) && requested.is_none_or(|pin| c.pinned == Some(pin)));
         if same.is_some_and(|c| !self.grounded || c.island.is_some()) {
             self.camera_cut |= self.jumping;
             return self.commit(p, fly, grid);
@@ -754,12 +841,7 @@ impl Flight {
                     .map(|c| c.scene.frame);
                 Work::Replace(p, previous, self.grounded)
             };
-        self.tx
-            .try_send(work)
-            .context("planet worker unavailable")?;
-        self.pending = Some(p);
-        self.cancelled = false;
-        Ok(())
+        self.request(p, work, preferred)
     }
 
     fn reorient(&self, fly: &mut FlyMode, next: LocalFrame) {
@@ -792,12 +874,14 @@ pub(crate) mod tests {
     pub(crate) fn settle(f: &mut Flight, fl: &mut FlyMode, grid: &ElevationGrid) {
         let before = fl.eye;
         f.advance(before, fl, grid).unwrap();
-        if let Some(p) = f.pending.take() {
-            let next =
-                f.rx.recv_timeout(std::time::Duration::from_secs(10))
-                    .unwrap()
-                    .unwrap();
-            f.install(next, p, fl, grid).unwrap();
+        if f.pending.is_some() {
+            f.done
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap();
+            f.finish(fl, grid).unwrap();
+            if f.jump.is_some() {
+                settle(f, fl, grid);
+            }
         }
     }
 

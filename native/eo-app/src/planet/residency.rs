@@ -123,13 +123,16 @@ fn planet_residency_transitions() -> Result<()> {
         // Drop that response without publishing it. Its fitted records are
         // empty, so landing must rebuild for the still visible package.
         let old = flight.active().scene.clone();
+        flight.request(
+            orbit(),
+            Work::Replace(orbit(), Some(old.frame), false),
+            None,
+        )?;
         flight
-            .tx
-            .try_send(Work::Replace(orbit(), Some(old.frame), false))
-            .unwrap();
-        let cancelled = flight
-            .rx
-            .recv_timeout(std::time::Duration::from_secs(10))??;
+            .done
+            .recv_timeout(std::time::Duration::from_secs(10))?;
+        let cancelled = flight.reply.take().unwrap().try_recv()??;
+        flight.pending = None;
         assert!(cancelled.scene.objects.is_empty());
         drop(cancelled);
         assert!(flight.key("KeyT"));
@@ -162,8 +165,10 @@ fn planet_residency_prioritizes_sf_over_cancelled_work() -> Result<()> {
         &grid,
     )?;
     // Hold the response rather than relying on a timing race with the worker.
-    let (send, delayed) = mpsc::sync_channel(1);
-    f.rx = delayed;
+    let (finished, delayed) = mpsc::sync_channel(1);
+    f.done = delayed;
+    let (send, reply) = mpsc::sync_channel(1);
+    f.reply = Some(reply);
     let remote = parse_pos("0,179.99,20")?;
     f.pending = Some(remote);
     assert!(f.key("Digit5"));
@@ -175,13 +180,16 @@ fn planet_residency_prioritizes_sf_over_cancelled_work() -> Result<()> {
     fly.eye.x += 1.;
     f.advance(before, &mut fly, &grid)?;
     assert_eq!(fly.eye.x, before.x + 1.);
-    send.send(Err(anyhow::anyhow!("cancelled load"))).unwrap();
+    assert!(send.send(Err(anyhow::anyhow!("cancelled load"))).is_err());
+    finished.send(()).unwrap();
     f.advance(fly.eye, &mut fly, &grid)?;
     assert!(f.pending.is_none() && f.view(&fly, 1.).is_none());
     // A fault in the desired generation must still reach the player.
     f.pending = Some(remote);
-    f.cancelled = false;
+    let (send, reply) = mpsc::sync_channel(1);
+    f.reply = Some(reply);
     send.send(Err(anyhow::anyhow!("active load"))).unwrap();
+    finished.send(()).unwrap();
     assert_eq!(
         f.advance(fly.eye, &mut fly, &grid).unwrap_err().to_string(),
         "active load"
@@ -387,7 +395,7 @@ fn planet_residency_multi_flight_collision_and_return() -> Result<()> {
     assert!(flight.pending.is_some());
     assert!(flight.key("Digit5"));
     flight.advance(fly.eye, &mut fly, &grid)?;
-    assert!(flight.active.is_none() && flight.cancelled);
+    assert!(flight.active.is_none() && flight.pending.is_some() && flight.reply.is_none());
     assert!(flight.view(&fly, 1.).is_none());
     Ok(())
 }
@@ -435,6 +443,143 @@ fn planet_residency_multi_pins_sources_through_eviction() -> Result<()> {
             let away = cook.build(orbit(), Some(ready.scene.frame))?;
             assert!(away.scene.objects.is_empty() && away.package_revision.is_none());
             assert!(cook.models.is_empty() && cook.package.is_none() && cook.osm.is_none());
+            Ok(())
+        })();
+        fs::remove_dir_all(dir)?;
+        result
+    })
+}
+
+#[test]
+fn planet_residency_cancel_drops_ready_and_late_cuts_without_advancing() -> Result<()> {
+    let grid = tests::grid();
+    let opts = Options {
+        on: true,
+        no_cache: true,
+        ..Default::default()
+    };
+    let mut cook = Cook::new(&opts, None)?;
+    for ready in [true, false] {
+        let mut fly = FlyMode::default();
+        let mut flight = Flight::start(
+            &opts,
+            None,
+            GeoFrame::new(Frame::sf(), 1., 1.),
+            &mut fly,
+            &grid,
+        )?;
+        // Hold either side of publication deterministically, using the actual
+        // request channel and a real terrain, scene and collision island.
+        let (tx, commands) = mpsc::sync_channel(3);
+        flight.tx = tx;
+        let (finished, done) = mpsc::sync_channel(1);
+        flight.done = done;
+        fly.yaw = 1.2;
+        fly.pitch = 0.25;
+        let pose = (fly.eye, fly.yaw, fly.pitch);
+        let displayed = Arc::downgrade(&flight.active().scene);
+        assert!(flight.key("Digit2"));
+        flight.advance(fly.eye, &mut fly, &grid)?;
+        let Command::Build {
+            work: Work::Replace(target, _, _),
+            reply,
+            ..
+        } = commands.try_recv()?
+        else {
+            anyhow::bail!("expected a replacement");
+        };
+        flight.advance(fly.eye, &mut fly, &grid)?;
+        assert_eq!(pose, (fly.eye, fly.yaw, fly.pitch));
+        assert!(Arc::ptr_eq(
+            &displayed.upgrade().unwrap(),
+            &flight.active().scene
+        ));
+        let replacement = cook.cook(target, None, true)?;
+        assert!(replacement.island.is_some());
+        let scene = Arc::downgrade(&replacement.scene);
+        let ground = Arc::downgrade(&replacement.ground);
+        let publish = move || {
+            let delivered = reply.send(Ok(replacement)).is_ok();
+            drop(reply);
+            finished.send(()).unwrap();
+            delivered
+        };
+        if ready {
+            assert!(publish());
+            flight.city_view();
+            fly.leave();
+        } else {
+            flight.city_view();
+            fly.leave();
+            assert!(!publish());
+        }
+        // A parked player never calls advance again. Even a full result slot
+        // must release both the old presentation and the unpublished island.
+        assert!(!fly.on && flight.active.is_none());
+        assert_eq!((pose.1, pose.2), (fly.yaw, fly.pitch));
+        assert!(displayed.upgrade().is_none());
+        assert!(scene.upgrade().is_none() && ground.upgrade().is_none());
+        assert!(matches!(commands.try_recv(), Ok(Command::Retire)));
+    }
+    Ok(())
+}
+
+#[test]
+fn planet_residency_same_origin_keys_pin_disjoint_surveys() -> Result<()> {
+    use std::fs;
+    tests::with_canberra("overlap", |original| {
+        let dir = std::env::temp_dir().join(format!("eo-overlap-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        let result = (|| -> Result<()> {
+            // Two subsets of the same licensed survey, with the original
+            // extract, recipe, producer pins and identical tangent origin.
+            let manifest: serde_json::Value = serde_json::from_slice(&fs::read(original)?)?;
+            let placements = manifest["placements"].as_array().unwrap();
+            assert_eq!(placements.len(), 4);
+            let paths = [dir.join("west.region"), dir.join("east.region")];
+            for (path, rows) in paths.iter().zip(placements.chunks_exact(2)) {
+                let mut part = manifest.clone();
+                part["placements"] = rows.to_vec().into();
+                fs::write(path, serde_json::to_vec(&part)?)?;
+                fs::copy(original.with_extension("json"), path.with_extension("json"))?;
+            }
+            let opts = route_options(&paths[0], &paths[1], false)?;
+            let grid = tests::grid();
+            let mut fly = FlyMode::default();
+            let mut flight = Flight::start(
+                &opts,
+                None,
+                GeoFrame::new(Frame::sf(), 1., 1.),
+                &mut fly,
+                &grid,
+            )?;
+            assert_eq!(flight.arrivals[0].0, flight.arrivals[1].0);
+            let root = DataPaths::discover()?.repo_root;
+            for (key, slot) in [("Digit6", 0), ("Digit7", 1), ("Digit6", 0)] {
+                let expected = Package::open(&root, &paths[slot])?;
+                let old = flight.active.as_ref().map(|c| Arc::downgrade(&c.scene));
+                fly.yaw = 1.1;
+                fly.pitch = 0.15;
+                let pose = (fly.eye, fly.yaw, fly.pitch);
+                assert!(flight.key(key));
+                flight.advance(fly.eye, &mut fly, &grid)?;
+                assert!(flight.pending.is_some());
+                assert_eq!(pose, (fly.eye, fly.yaw, fly.pitch));
+                tests::settle(&mut flight, &mut fly, &grid);
+                assert_eq!((fly.yaw, fly.pitch), (0., -0.35));
+                assert!(old.is_none_or(|scene| scene.upgrade().is_none()));
+                let cut = flight.active();
+                assert_eq!(cut.package_revision, Some(expected.revision));
+                assert!(cut.scene.previous.is_none() && cut.island.is_none());
+                assert_eq!(cut.scene.objects.len(), 2);
+                for (site, _) in &cut.scene.objects {
+                    assert!(expected.members(site.owner()).any(|id| id == &site.object));
+                }
+                assert!(flight.key("KeyT"));
+                tests::settle(&mut flight, &mut fly, &grid);
+                assert!(flight.walker.is_some() && flight.active().island.is_some());
+                assert_eq!(flight.active().package_revision, Some(expected.revision));
+            }
             Ok(())
         })();
         fs::remove_dir_all(dir)?;

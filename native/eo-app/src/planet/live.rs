@@ -19,7 +19,7 @@ impl Flight {
     pub(crate) fn live_view(&self, fly: &FlyMode) -> View {
         if !fly.on {
             View::Player
-        } else if self.jump.is_some() || (self.pending.is_some() && !self.cancelled) {
+        } else if self.jump.is_some() || self.reply.is_some() {
             View::Streaming
         } else if self.eye.is_none() {
             View::City
