@@ -2,6 +2,7 @@
 //! These tests do not establish visibility in a player camera.
 use super::{MAIN, PRE, asset, draw, p, runtime};
 use crate::{agents, city_probe::instance_votes::Receiver, look, props};
+use eo_farshore::half::f16;
 use wgpu::naga::{self, valid::GlobalUse};
 
 const CITY: u32 = p::BIT_VIRTUAL_TEXTURES | p::BIT_VT_CITY;
@@ -131,8 +132,9 @@ fn shared_city_vt_instances_use_the_city_table_only_on_admission() {
 }
 
 fn synthetic_shader() -> String {
-    // One direct slice below four atlas slices. All three maps use the
-    // same address. The second triangle and third row never cast votes.
+    // One direct slice below four atlas slices. A and B are adjacent
+    // charts. The last two rows (B's tail, then a second point on A)
+    // and the discarded triangle never cast votes.
     let count = runtime::layout().sets();
     let pre = PRE.replace("=4u;", &format!("={}u;", count + 1));
     let (head, _) = MAIN.split_once("fn sample_chart(").unwrap();
@@ -142,13 +144,17 @@ fn synthetic_shader() -> String {
 @fragment fn fs_rtg(input: Raster) -> Out {
     let pixel = vec2u(input.clip.xy);
     if (pixel.x >= VT_SET_COUNT) { discard; }
+    let charts = array<vec2f, 4>(vec2f(664.,1240.), vec2f(792.,1240.),
+                                 vec2f(792.,1240.), vec2f(728.,1208.));
+    let uv = charts[pixel.y] / VT_SIDE;
+    let step_uv = select(0., 32., pixel.y == 2u) / VT_SIDE;
     var value: Cc0Tap;
     let repeats = select(1u, 10u, pixel.y == 1u);
     for (var n = 0u; n < repeats; n++) {
-        value = vt_tap(vec2f(0.), vec2f(0.), vec2f(0.), i32(pixel.x + 1u));
+        value = vt_tap(uv, vec2f(step_uv,0.), vec2f(0.,step_uv), i32(pixel.x + 1u));
     }
     if (input.surface == 1u) { discard; }
-    if (pixel.y != 2u) { vt_commit(); }
+    if (pixel.y < 2u) { vt_commit(); }
     return Out(value.alb, vec4f(value.n, value.rough, value.ao), vec4f(value.h, value.metal, 0., 1.));
 }
 "#
@@ -185,6 +191,89 @@ fn shared_city_vt_instance_shader_validates() {
     });
 }
 
+// Downsample the physical texture by 32 so a tile plus guards still
+// occupies exactly five texels. Keep the production 4K lookup constants.
+// Every channel gets a separate, exactly representable half-float range.
+const SIDE: usize = 128;
+const WIDTH: usize = 64;
+const CHARTS: [[usize; 2]; 4] = [[664, 1240], [792, 1240], [792, 1240], [728, 1208]];
+
+fn pattern(map: usize, slice: usize, x: usize, y: usize) -> [f32; 4] {
+    let signals = [x + 13 * slice, y + 7 * slice, slice, x + 3 * y + 5 * slice];
+    std::array::from_fn(|ch| ((4 * map + ch) * SIDE + signals[ch] % SIDE) as f32 / 2048.)
+}
+
+fn maps(device: &wgpu::Device, queue: &wgpu::Queue, slices: usize) -> [wgpu::TextureView; 3] {
+    let size = wgpu::Extent3d {
+        width: SIDE as u32,
+        height: SIDE as u32,
+        depth_or_array_layers: 1 + slices as u32,
+    };
+    std::array::from_fn(|map| {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(["VT albedo", "VT normal", "VT RHM"][map]),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let mut data = Vec::with_capacity((1 + slices) * SIDE * SIDE);
+        for slice in 0..=slices {
+            for y in 0..SIDE {
+                for x in 0..SIDE {
+                    data.push(pattern(map, slice, x, y).map(|v| f16::from_f32(v).to_bits()));
+                }
+            }
+        }
+        queue.write_texture(
+            texture.as_image_copy(),
+            bytemuck::cast_slice(&data),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(size.width * 8),
+                rows_per_image: Some(size.height),
+            },
+            size,
+        );
+        texture.create_view(&Default::default())
+    })
+}
+
+fn assert_tap(image: &[u8], scan: usize, row: usize, slot: usize, mip: usize) {
+    // The CPU oracle starts from the intended physical tile and the
+    // unwrapped source coordinates. It never decodes the GPU page table.
+    let slice = 1 + slot / runtime::SLOTS;
+    let local = slot % runtime::SLOTS;
+    let texel = |tile: usize, pos: usize| {
+        let at = tile * asset::PITCH + asset::BORDER + ((pos >> mip) % asset::TILE);
+        at * SIDE / asset::SIDE
+    };
+    let [u, v] = CHARTS[row];
+    let x = texel(local % runtime::GRID, u);
+    let y = texel(local / runtime::GRID, v);
+    let [alb, normal, rhm] = [0, 1, 2].map(|map| pattern(map, slice, x, y));
+    let expected = [
+        alb,
+        [normal[0] * 2. - 1., normal[1] * 2. - 1., rhm[0], rhm[1]],
+        [rhm[2], rhm[3], 0., 1.],
+    ];
+    for (plane, channels) in expected.into_iter().enumerate() {
+        let start = ((plane * CHARTS.len() + row) * WIDTH + scan) * 8;
+        for (ch, value) in channels.into_iter().enumerate() {
+            let at = start + 2 * ch;
+            let actual = f16::from_bits(u16::from_le_bytes([image[at], image[at + 1]]));
+            assert_eq!(
+                actual.to_f32(),
+                value,
+                "scan {scan}, row {row}, slot {slot}, mip {mip}, attachment {plane}, channel {ch}"
+            );
+        }
+    }
+}
+
 #[test]
 fn shared_city_vt_gpu_instance_slices_fallback_and_vote_limit() -> anyhow::Result<()> {
     if std::env::var_os("EO_VT_TEST_CACHE").is_none() {
@@ -197,43 +286,36 @@ fn shared_city_vt_gpu_instance_slices_fallback_and_vote_limit() -> anyhow::Resul
     p::with_mask(CITY, || {
         runtime::with_shared_city_test(|| {
             let layout = runtime::layout();
-            assert!(runtime::shared_city() && layout.sets() >= 36 && layout.sets() <= 64);
-            let size = wgpu::Extent3d {
-                width: 1,
-                height: 1,
-                depth_or_array_layers: 1 + layout.slices as u32,
-            };
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("VT distinct physical slices"),
-                size,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
-            let colors: Vec<_> = (0..size.depth_or_array_layers)
-                .flat_map(|i| [0, 1, 2, 3].map(|bit| if i & (1 << bit) != 0 { 255u8 } else { 0 }))
-                .collect();
-            queue.write_texture(
-                texture.as_image_copy(),
-                &colors,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(4),
-                    rows_per_image: Some(1),
-                },
-                size,
-            );
-            let views = std::array::from_fn(|_| texture.create_view(&Default::default()));
+            assert!(runtime::shared_city() && (36..=WIDTH).contains(&layout.sets()));
+            assert_eq!(layout.slices, 4);
+            let views = maps(device, queue, layout.slices);
             let sampler = device.create_sampler(&Default::default());
             let mut words = vec![0u32; (layout.bytes() / 4) as usize + 4];
             let table = (layout.feedback() / 4) as usize;
+            let a = asset::page_id(0, 5, 9).unwrap();
+            let b = asset::page_id(0, 6, 9).unwrap();
+            // Nonzero rows and columns in each physical slice, well
+            // beyond the pinned prefix. B stays resident beside A. Remove
+            // A on alternating groups of four scans.
+            let pair = |i: usize| {
+                let group = i / layout.slices;
+                let slot = i % layout.slices * runtime::SLOTS
+                    + (17 + group / 8) * runtime::GRID
+                    + 3
+                    + 2 * (group % 8);
+                assert!(slot >= layout.locked() && slot + 1 < layout.slots());
+                (slot, group % 2 != 0)
+            };
             for i in 0..layout.sets() {
-                let offset = if i % 2 == 0 { 0 } else { asset::FINE };
-                let slot = (i % layout.slices) * runtime::SLOTS + i;
-                words[table + i * asset::PAGES + offset] = (slot + 1) as u32;
+                let (slot, missing) = pair(i);
+                let scan = table + i * asset::PAGES;
+                if !missing {
+                    words[scan + a] = (slot + 1) as u32;
+                }
+                words[scan + b] = (slot + 2) as u32;
+                for pin in 0..asset::PINNED {
+                    words[scan + asset::FINE + pin] = (1 + i * asset::PINNED + pin) as u32;
+                }
             }
             let original = words.clone();
             let (image, requests) = draw(
@@ -244,28 +326,24 @@ fn shared_city_vt_gpu_instance_slices_fallback_and_vote_limit() -> anyhow::Resul
                 bytemuck::cast_slice(&words),
                 &synthetic_shader(),
                 false,
-                64,
-                3,
+                WIDTH as u32,
+                CHARTS.len() as u32,
             );
             for i in 0..layout.sets() {
-                // One vote, then a bounded eight votes, then a read-only tap.
-                words[i * asset::PAGES] = 9;
-                if i % 2 != 0 {
-                    words[layout.count()] += 9;
-                }
-                let slice = 1 + i % layout.slices;
-                for row in 0..3 {
-                    let pixel = (64 * row + i) * 8;
-                    for ch in 0..4 {
-                        let index = pixel + ch * 2;
-                        let half = u16::from_le_bytes([image[index], image[index + 1]]);
-                        assert_eq!(
-                            half,
-                            if slice & (1 << ch) == 0 { 0 } else { 0x3c00 },
-                            "scan {i}, row {row}"
-                        );
-                    }
-                }
+                let (slot, missing) = pair(i);
+                let tail = i * asset::PINNED;
+                words[i * asset::PAGES + a] = 1;
+                words[i * asset::PAGES + b] = 8;
+                words[layout.count()] += u32::from(missing);
+                let (left, level) = if missing {
+                    (tail, asset::TAIL)
+                } else {
+                    (slot, 0)
+                };
+                assert_tap(&image, i, 0, left, level);
+                assert_tap(&image, i, 1, slot + 1, 0);
+                assert_tap(&image, i, 2, tail, asset::TAIL);
+                assert_tap(&image, i, 3, left, level);
             }
             let got: Vec<u32> = bytemuck::pod_collect_to_vec(&requests);
             assert_eq!(got.len(), words.len());
@@ -291,8 +369,8 @@ fn shared_city_vt_gpu_instance_slices_fallback_and_vote_limit() -> anyhow::Resul
                     bytemuck::cast_slice(&initial),
                     &receiver.instrument(synthetic_shader()),
                     false,
-                    64,
-                    3,
+                    WIDTH as u32,
+                    CHARTS.len() as u32,
                 );
                 assert_eq!(colors, image);
                 let mut reference = words.clone();
