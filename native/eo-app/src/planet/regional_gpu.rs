@@ -365,7 +365,7 @@ fn planet_registered_regions_gpu() -> Result<()> {
             &grid,
         )?;
         let placement = &flight
-            .active
+            .active()
             .scene
             .objects
             .iter()
@@ -373,7 +373,8 @@ fn planet_registered_regions_gpu() -> Result<()> {
             .context("fixture missing target way")?
             .0;
         let mut dir =
-            DVec3::from_array(placement.in_frame(flight.active.scene.frame).translation) - fly.eye;
+            DVec3::from_array(placement.in_frame(flight.active().scene.frame).translation)
+                - fly.eye;
         dir.y += (placement.local_bounds.max[1] + placement.local_bounds.min[1]) * 0.5;
         fly.yaw = dir.x.atan2(-dir.z);
         fly.pitch = dir.y.atan2(dir.x.hypot(dir.z));
@@ -419,11 +420,11 @@ fn planet_registered_regions_gpu() -> Result<()> {
         if name == "campus" {
             // Keep the optical pose in ECEF while the worker changes cells.
             let old = scene.frame;
-            let initial = flight.active.focus;
+            let initial = flight.active().focus;
             flight.jump = Some(across_campus(start.height()));
             tests::settle(&mut flight, &mut fly, &grid);
-            let moved = &flight.active.scene;
-            assert_ne!(initial, flight.active.focus);
+            let moved = &flight.active().scene;
+            assert_ne!(initial, flight.active().focus);
             let mut fixed = cam;
             let eye = old.world(cam.eye.as_dvec3().to_array());
             fixed.eye = DVec3::from_array(moved.frame.local(eye)).as_vec3();
@@ -479,7 +480,7 @@ fn planet_registered_regions_gpu() -> Result<()> {
         assert!(retired.upgrade().is_none());
         flight.jump = Some(start);
         tests::settle(&mut flight, &mut fly, &grid);
-        let back = &flight.active.scene;
+        let back = &flight.active().scene;
         assert_eq!(expected, keys(back));
         assert_eq!(uv0, back.buildings.uv0);
         let again = capture(&ctx, &mut renderer, back, &cam, &format!("{name}-return"))?;

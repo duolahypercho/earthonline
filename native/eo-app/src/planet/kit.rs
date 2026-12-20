@@ -321,12 +321,30 @@ fn planet_pcg_v2_roofs_and_residency() -> Result<()> {
             )
         })
         .collect();
+    // The same non-OSM PCG records must use the registered palette once
+    // the host supplies it, without changing the fitted collision geometry.
+    cook.palette = Some(super::regional_gpu::registry(
+        &super::tests::grid(),
+        &eo_assets::kit::KitLibrary::load()?,
+    )?);
     let warm = cook.cook(
         GeoPos::new(27.35003, 86.925, 0.).unwrap(),
         Some(cut.scene.frame),
         true,
     )?;
     assert_eq!(warm.scene.objects.len(), 3);
+    assert_eq!(warm.scene.buildings.indices.len() / 3, count);
+    assert_eq!(warm.scene.buildings.producer_revisions.len(), 3);
+    assert_eq!(
+        warm.scene.buildings.uv0.len(),
+        warm.scene.buildings.vertices.len()
+    );
+    for (i, site) in cook.models.iter().enumerate() {
+        assert_eq!(
+            warm.scene.buildings.producer_revisions[i],
+            site.collision.as_ref().unwrap().producer_revision
+        );
+    }
     for (id, resource, anchor, model, collision, revision) in &tracked {
         let resident = cook
             .models

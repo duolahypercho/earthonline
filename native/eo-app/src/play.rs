@@ -1248,7 +1248,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-planet" => o.planet.off = true,
             "--no-planet-cache" => o.planet.no_cache = true,
             "--planet-at" => o.planet.start = Some(crate::planet::parse_pos(&val()?)?),
-            "--planet-package" => o.planet.package = Some(val()?.into()),
+            "--planet-package" => o.planet.add_package(val()?.into()),
             "--no-planet-package" => o.planet.package_off = true,
             "--no-fly-mode" | "--no-map-teleport" => {} // read by fly.rs
             "--no-rocketbox" => a.rocketbox = false, // people

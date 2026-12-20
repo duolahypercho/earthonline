@@ -35,11 +35,18 @@ impl Flight {
     pub(crate) fn live_status(&self, fly: &FlyMode) -> Value {
         let mut result = json!({"view":self.live_view(fly)});
         if fly.on
-            && let Some(eye) = self.eye
+            && let (Some(eye), Some(cut)) = (self.eye, self.active.as_ref())
         {
             let llh = |p: GeoPos| [p.lat(), p.lon(), p.height()];
-            result["cell"] = json!(format!("{:016x}", self.active.focus.raw()));
-            result["objects"] = json!(self.active.scene.objects.len());
+            result["cell"] = json!(format!("{:016x}", cut.focus.raw()));
+            result["objects"] = json!(cut.scene.objects.len());
+            result["kit_groups"] = json!(cut.scene.buildings.objects.len());
+            result["collision"] = json!(cut.island.is_some());
+            result["package_revision"] = json!(cut.package_revision.map(|hash| {
+                hash.iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>()
+            }));
             result["eye_llh"] = json!(llh(eye));
             result["feet_llh"] = json!(self.walker.as_ref().map(|w| llh(w.position())));
         }

@@ -15,6 +15,7 @@ mod pcg_cost;
 mod regional_gpu;
 #[cfg(test)]
 mod residency;
+mod route;
 use crate::fly::FlyMode;
 use anyhow::{Context, Result, ensure};
 use eo_assets::region::{Exterior, Package};
@@ -41,11 +42,20 @@ pub struct Options {
     pub no_cache: bool,
     pub start: Option<GeoPos>,
     pub package: Option<PathBuf>,
+    pub(crate) more_packages: Vec<PathBuf>,
     pub package_off: bool,
     pub lumen: bool,
 }
 
 impl Options {
+    pub(crate) fn add_package(&mut self, file: PathBuf) {
+        if self.package.is_none() {
+            self.package = Some(file);
+        } else {
+            self.more_packages.push(file);
+        }
+    }
+
     pub fn enabled(&self, fly: bool) -> bool {
         self.on && !self.off && fly
     }
@@ -80,6 +90,7 @@ fn focus(p: GeoPos) -> CellId {
 
 struct Cut {
     focus: CellId,
+    package_revision: Option<[u8; 32]>,
     scene: Arc<Scene>,
     ground: Arc<PlanetGround>,
     island: Option<WalkIsland>,
@@ -89,6 +100,7 @@ struct Cook {
     lumen: bool,
     stream: Stream,
     package: Option<Package>,
+    route: Option<route::Route>,
     models: Vec<Exterior>,
     builder: Option<kit::Builder>,
     osm: Option<osm::Catalog>,
@@ -107,8 +119,14 @@ impl Cook {
             None => Arc::new(eo_farshore::planet::terrain(&paths, None)?),
         };
         let cache = (!options.no_cache).then(eo_data::native_cache_dir);
+        let route = (!options.package_off && !options.more_packages.is_empty())
+            .then(|| route::Route::open(options, paths.repo_root.clone(), &terrain))
+            .transpose()?;
         let stream = Stream::globe(TileStore::new(terrain, cache.as_deref()))?;
-        let path = options.package.as_deref().filter(|_| !options.package_off);
+        let path = options
+            .package
+            .as_deref()
+            .filter(|_| !options.package_off && route.is_none());
         let package = path
             .map(|p| Package::open(&paths.repo_root, p))
             .transpose()?;
@@ -123,12 +141,20 @@ impl Cook {
             lumen: options.lumen,
             stream,
             package,
+            route,
             models: vec![],
             builder: None,
             palette: None,
             osm,
             cache,
         })
+    }
+
+    fn package_revision(&self) -> Option<[u8; 32]> {
+        self.package
+            .as_ref()
+            .filter(|_| !self.models.is_empty())
+            .map(|p| p.revision)
     }
 
     // Use exactly the fitted vertices and frame that supplied this draw.
@@ -174,6 +200,11 @@ impl Cook {
         let ground = Arc::new(PlanetGround::new(&self.stream, frame));
         #[cfg(test)]
         let surface = start.elapsed();
+        let previous = if self.select_region(focus)? {
+            None
+        } else {
+            previous
+        };
         if let Some(pkg) = &self.package {
             let mut models = pkg.resolve_generated(
                 &self.stream,
@@ -196,10 +227,16 @@ impl Cook {
         }
         #[cfg(test)]
         let fitted = start.elapsed();
-        let palette = self
-            .palette
-            .as_ref()
-            .map(|(k, a)| (k.as_ref(), &a.materials));
+        // Only native PCG records carry the indexed UVs, paint groups and
+        // producer identity required by the kit draw. Preserve v1/legacy previews.
+        let palette = self.palette.as_ref().and_then(|(kit, authored)| {
+            if self.models.iter().all(|e| e.collision.is_some()) {
+                Some((kit.as_ref(), &authored.materials))
+            } else {
+                eprintln!("planet legacy or mixed package: exterior preview, no kit groups");
+                None
+            }
+        });
         let scene = Scene::new(&self.stream, frame, previous, &self.models, palette)?;
         let scene = Arc::new(if self.lumen && focus.level() == DETAIL_LEVEL {
             scene.with_regional_lighting()
@@ -231,6 +268,7 @@ impl Cook {
         );
         Ok(Cut {
             focus,
+            package_revision: self.package_revision(),
             scene,
             ground,
             island,
@@ -244,6 +282,7 @@ fn orbit() -> GeoPos {
 }
 
 enum Work {
+    Retire,
     Replace(GeoPos, Option<LocalFrame>, bool),
     Land {
         target: GeoPos,
@@ -258,7 +297,8 @@ pub struct Flight {
     // its matching eye until the next is ready, even on a polar jump.
     tx: SyncSender<Work>,
     rx: Receiver<Result<Cut>>,
-    active: Cut,
+    active: Option<Cut>,
+    arrivals: Vec<GeoPos>,
     pending: Option<GeoPos>,
     cancelled: bool,
     jumping: bool,
@@ -279,12 +319,17 @@ impl Flight {
         fly: &mut FlyMode,
     ) -> Result<Self> {
         let mut cook = Cook::new(options, Some(terrain))?;
-        if cook.osm.is_some() {
+        let needs_kit = cook.package.as_ref().is_some_and(Package::needs_kit);
+        if cook.route.is_some() || needs_kit {
             cook.palette = world
                 .kit
                 .as_ref()
                 .map(|k| (k.clone(), world.authored.clone()));
-        } else if cook.package.as_ref().is_some_and(|p| p.needs_kit()) {
+            if cook.palette.is_none() {
+                eprintln!("planet kit unavailable: using exterior preview");
+            }
+        }
+        if needs_kit && cook.osm.is_none() {
             // Only a package that references procedural buildings needs the
             // existing planner at startup. Give its original result back to
             // the city renderer even when the solids tee is disabled.
@@ -339,53 +384,74 @@ impl Flight {
         grid: &ElevationGrid,
     ) -> Result<Self> {
         let p = options.start.unwrap_or_else(orbit);
-        let active = cook.build(p, None)?;
-        let (tx, commands) = mpsc::sync_channel(1);
+        let arrivals = cook
+            .route
+            .as_ref()
+            .map(route::Route::arrivals)
+            .unwrap_or_default();
+        let active = (!Self::is_city(&city, p, grid))
+            .then(|| cook.build(p, None))
+            .transpose()?;
+        // One outstanding cook can be flanked by a return to SF on either
+        // side. Retirement never waits for a response or does I/O on the host.
+        let (tx, commands) = mpsc::sync_channel(3);
         let (send, rx) = mpsc::sync_channel(1);
         // A cancelled replacement may have changed the worker's fitted
         // models without ever becoming the displayed cut. Match the exact
         // surface allocation, not the cell ID. A weak token pins no tiles.
-        let mut fitted = Arc::downgrade(&active.ground);
+        let mut fitted = active
+            .as_ref()
+            .map(|cut| Arc::downgrade(&cut.ground))
+            .unwrap_or_default();
+        let cards = eo_render::rt_gi::lumen_surface_cache_enabled();
         std::thread::Builder::new()
             .name("planet-cook".into())
             .spawn(move || {
-                while let Ok(work) = commands.recv() {
-                    let result = match work {
-                        Work::Replace(p, previous, walk) => cook.cook(p, previous, walk),
-                        Work::Land {
-                            target,
-                            scene,
-                            ground,
-                        } => {
-                            if fitted.ptr_eq(&Arc::downgrade(&ground)) {
-                                let start = std::time::Instant::now();
-                                let focus = focus(target);
-                                let island = cook.walk_island(ground.clone(), focus);
-                                eprintln!(
-                                    "planet {:016x} reused {} bytes, collision {:.3} ms worker",
-                                    focus.raw(),
-                                    scene.bytes(),
-                                    start.elapsed().as_secs_f64() * 1000.
-                                );
-                                Ok(Cut {
-                                    focus,
-                                    scene,
-                                    ground,
-                                    island: Some(island),
-                                })
-                            } else {
-                                cook.cook(target, Some(ground.frame), true)
+                eo_render::rt_gi::with_lumen_surface_cache(cards, || {
+                    while let Ok(work) = commands.recv() {
+                        let result = match work {
+                            Work::Retire => {
+                                cook.retire();
+                                fitted = Default::default();
+                                continue;
                             }
+                            Work::Replace(p, previous, walk) => cook.cook(p, previous, walk),
+                            Work::Land {
+                                target,
+                                scene,
+                                ground,
+                            } => {
+                                if fitted.ptr_eq(&Arc::downgrade(&ground)) {
+                                    let start = std::time::Instant::now();
+                                    let focus = focus(target);
+                                    let island = cook.walk_island(ground.clone(), focus);
+                                    eprintln!(
+                                        "planet {:016x} reused {} bytes, collision {:.3} ms worker",
+                                        focus.raw(),
+                                        scene.bytes(),
+                                        start.elapsed().as_secs_f64() * 1000.
+                                    );
+                                    Ok(Cut {
+                                        focus,
+                                        package_revision: cook.package_revision(),
+                                        scene,
+                                        ground,
+                                        island: Some(island),
+                                    })
+                                } else {
+                                    cook.cook(target, Some(ground.frame), true)
+                                }
+                            }
+                        };
+                        fitted = result
+                            .as_ref()
+                            .map(|c| Arc::downgrade(&c.ground))
+                            .unwrap_or_default();
+                        if send.send(result).is_err() {
+                            break;
                         }
-                    };
-                    fitted = result
-                        .as_ref()
-                        .map(|c| Arc::downgrade(&c.ground))
-                        .unwrap_or_default();
-                    if send.send(result).is_err() {
-                        break;
                     }
-                }
+                })
             })?;
         fly.on = true;
         fly.pitch = if p.height() > 12000. { -1.5 } else { -0.35 };
@@ -394,6 +460,7 @@ impl Flight {
             tx,
             rx,
             active,
+            arrivals,
             pending: None,
             cancelled: false,
             jumping: false,
@@ -409,12 +476,21 @@ impl Flight {
         Ok(flight)
     }
 
+    #[cfg(test)]
+    fn active(&self) -> &Cut {
+        self.active.as_ref().expect("expected a remote view")
+    }
+
     // Consume once at camera submission, even if a jump skipped a frame.
     pub(crate) fn take_camera_cut(&mut self) -> bool {
         std::mem::take(&mut self.camera_cut)
     }
 
     pub fn city_view(&mut self) {
+        if self.active.take().is_some() || (self.pending.is_some() && !self.cancelled) {
+            // A disconnected worker already dropped its fitted resources.
+            let _ = self.tx.try_send(Work::Retire);
+        }
         self.camera_cut = false;
         self.jump = None;
         self.cancelled = self.pending.is_some();
@@ -436,6 +512,13 @@ impl Flight {
             "Digit3" => GeoPos::new(0., 179.9999, 60.).unwrap(),
             "Digit4" => GeoPos::new(89.9999, 0., 60.).unwrap(),
             "Digit5" => GeoPos::new(Frame::sf().center_lat, Frame::sf().center_lon, 700.).unwrap(),
+            "Digit6" | "Digit7" | "Digit8" | "Digit9" => {
+                let slot = (key.as_bytes()[5] - b'6') as usize;
+                let Some(&arrival) = self.arrivals.get(slot) else {
+                    return false;
+                };
+                arrival
+            }
             "KeyT" if self.eye.is_some() => {
                 if self.grounded {
                     self.leave_walk();
@@ -455,13 +538,13 @@ impl Flight {
         true
     }
 
-    fn is_city(&self, p: GeoPos, grid: &ElevationGrid) -> bool {
-        let [x, z] = self.city.plan_xz(p.lat(), p.lon());
+    fn is_city(city: &GeoFrame, p: GeoPos, grid: &ElevationGrid) -> bool {
+        let [x, z] = city.plan_xz(p.lat(), p.lon());
         p.height() < 3500. && grid.sample(x, z).is_some()
     }
 
     fn commit(&mut self, p: GeoPos, fly: &mut FlyMode, grid: &ElevationGrid) -> Result<()> {
-        if self.is_city(p, grid) {
+        if Self::is_city(&self.city, p, grid) {
             fly.eye = DVec3::from_array(p.to_game(&self.city, Some(grid), 0.).p);
             fly.eye.y = fly
                 .eye
@@ -470,9 +553,10 @@ impl Flight {
             self.city_view();
             return Ok(());
         }
-        let frame = self.active.ground.frame;
+        let active = self.active.as_ref().context("missing remote surface")?;
+        let frame = active.ground.frame;
         if self.grounded
-            && let Some(island) = &self.active.island
+            && let Some(island) = &active.island
         {
             if self.walker.is_none() {
                 self.walker = island.land(p);
@@ -484,9 +568,8 @@ impl Flight {
             }
         }
         let [x, mut y, z] = frame.local(p.ecef());
-        if self.active.focus.level() == DETAIL_LEVEL {
-            let floor = self
-                .active
+        if active.focus.level() == DETAIL_LEVEL {
+            let floor = active
                 .ground
                 .support(x, z)
                 .context("no resident ground under flight")?;
@@ -517,7 +600,7 @@ impl Flight {
         let Some(walker) = &mut self.walker else {
             return;
         };
-        let Some(island) = &self.active.island else {
+        let Some(island) = self.active.as_ref().and_then(|c| c.island.as_ref()) else {
             return;
         };
         let jump = held.contains("Space");
@@ -561,8 +644,12 @@ impl Flight {
                 "no receiving collision surface"
             );
         }
-        self.camera_cut |= self.jumping && Arc::ptr_eq(&next.scene, &self.active.scene);
-        self.active = next;
+        self.camera_cut |= self.jumping
+            && self
+                .active
+                .as_ref()
+                .is_some_and(|a| Arc::ptr_eq(&next.scene, &a.scene));
+        self.active = Some(next);
         self.commit(p, fly, grid)
     }
 
@@ -576,10 +663,13 @@ impl Flight {
     ) -> Result<()> {
         let delta = fly.eye - before;
         fly.eye = before;
-        if let Some(p) = self.pending {
-            // The SF world is already resident. A jump back, and subsequent
-            // movement inside SF, need not wait for a discarded remote cook.
-            let returning = self.jump.is_some_and(|j| self.is_city(j, grid));
+        // A direct return to SF must cancel the pending generation even if
+        // its reply is already waiting and no remote cut was ever displayed.
+        if let Some(p) = self.pending
+            && !self
+                .jump
+                .is_some_and(|j| Self::is_city(&self.city, j, grid))
+        {
             let in_city = self.cancelled && self.eye.is_none() && self.jump.is_none();
             match self.rx.try_recv() {
                 Ok(next) => {
@@ -588,7 +678,7 @@ impl Flight {
                         return self.install(next?, p, fly, grid);
                     }
                 }
-                Err(mpsc::TryRecvError::Empty) if returning || in_city => {}
+                Err(mpsc::TryRecvError::Empty) if in_city => {}
                 Err(mpsc::TryRecvError::Empty) => return Ok(()),
                 Err(mpsc::TryRecvError::Disconnected) => anyhow::bail!("planet worker stopped"),
             }
@@ -610,7 +700,12 @@ impl Flight {
             }
             let range = (p.height() - 10_000.).max(0.);
             let step = delta * (1. + range / 100.);
-            let frame = self.active.ground.frame;
+            let frame = self
+                .active
+                .as_ref()
+                .context("missing remote frame")?
+                .ground
+                .frame;
             let mut at = frame
                 .world((before + step).to_array())
                 .geodetic()
@@ -626,17 +721,17 @@ impl Flight {
             let to = before + delta;
             let p = GeoPos::from_game(&self.city, to.to_array(), Some(grid), 0.)
                 .context("city position")?;
-            if self.is_city(p, grid) {
+            if Self::is_city(&self.city, p, grid) {
                 fly.eye = to;
                 return Ok(());
             }
             p
         };
-        if self.is_city(p, grid) {
+        if Self::is_city(&self.city, p, grid) {
             return self.commit(p, fly, grid);
         }
-        let same = self.active.focus == focus(p);
-        if same && (!self.grounded || self.active.island.is_some()) {
+        let same = self.active.as_ref().filter(|c| c.focus == focus(p));
+        if same.is_some_and(|c| !self.grounded || c.island.is_some()) {
             self.camera_cut |= self.jumping;
             return self.commit(p, fly, grid);
         }
@@ -644,15 +739,21 @@ impl Flight {
             // Reached the SF boundary while the single worker was draining.
             return Ok(());
         }
-        let work = if same && self.grounded && self.active.focus.level() == DETAIL_LEVEL {
-            Work::Land {
-                target: p,
-                scene: self.active.scene.clone(),
-                ground: self.active.ground.clone(),
-            }
-        } else {
-            Work::Replace(p, self.eye.map(|_| self.active.scene.frame), self.grounded)
-        };
+        let work =
+            if let Some(cut) = same.filter(|c| self.grounded && c.focus.level() == DETAIL_LEVEL) {
+                Work::Land {
+                    target: p,
+                    scene: cut.scene.clone(),
+                    ground: cut.ground.clone(),
+                }
+            } else {
+                let previous = self
+                    .active
+                    .as_ref()
+                    .filter(|_| !self.jumping)
+                    .map(|c| c.scene.frame);
+                Work::Replace(p, previous, self.grounded)
+            };
         self.tx
             .try_send(work)
             .context("planet worker unavailable")?;
@@ -662,10 +763,8 @@ impl Flight {
     }
 
     fn reorient(&self, fly: &mut FlyMode, next: LocalFrame) {
-        if self.eye.is_none() {
-            return;
-        }
-        let old = self.active.scene.frame;
+        let Some(active) = &self.active else { return };
+        let old = active.scene.frame;
         let [x, _, z] = old.rotate_into(next, [fly.yaw.sin(), 0., -fly.yaw.cos()]);
         fly.yaw = x.atan2(-z);
     }
@@ -674,7 +773,7 @@ impl Flight {
         let eye = self.eye?;
         let mut cam = fly.camera(aspect, 80_000_000.);
         cam.near = if eye.height() > 100_000. { 100. } else { 0.1 };
-        Some((cam, &self.active.scene, eye.height() > 100_000.))
+        Some((cam, &self.active.as_ref()?.scene, eye.height() > 100_000.))
     }
 }
 
@@ -731,7 +830,7 @@ pub(crate) mod tests {
             assert!(f.key("KeyT"));
             settle(&mut f, &mut fl, &grid);
             assert!(
-                (fl.eye.y - f.active.ground.support(fl.eye.x, fl.eye.z).unwrap() - 1.7).abs()
+                (fl.eye.y - f.active().ground.support(fl.eye.x, fl.eye.z).unwrap() - 1.7).abs()
                     < 1e-6
             );
         }
@@ -1106,7 +1205,7 @@ pub(crate) mod tests {
         assert_eq!(scene.buildings.indices.len() / 3, triangles);
         check_registered(
             scene,
-            &flight.active.ground,
+            &flight.active().ground,
             &world,
             &path,
             position == CANBERRA,
@@ -1122,7 +1221,7 @@ pub(crate) mod tests {
         );
         assert!(flight.key("KeyT"));
         settle(&mut flight, &mut fly, &world.elevation);
-        assert!(Arc::ptr_eq(&initial_scene, &flight.active.scene));
+        assert!(Arc::ptr_eq(&initial_scene, &flight.active().scene));
         assert!(flight.take_camera_cut());
         assert!(!flight.take_camera_cut());
         let feet = flight
@@ -1131,9 +1230,9 @@ pub(crate) mod tests {
             .context("regional landing")?
             .position()
             .ecef();
-        let [lx, ly, lz] = flight.active.ground.frame.local(feet);
+        let [lx, ly, lz] = flight.active().ground.frame.local(feet);
         let support = flight
-            .active
+            .active()
             .ground
             .support(lx, lz)
             .context("regional ground")?;
@@ -1164,7 +1263,7 @@ pub(crate) mod tests {
             .objects
             .iter()
             .map(|(p, _)| p)
-            .find(|p| p.owner() != flight.active.focus)
+            .find(|p| p.owner() != flight.active().focus)
             .context("fixture needs another detail cell")?;
         flight.jump = GeoPos::new(
             receiving.anchor.lat(),
@@ -1172,13 +1271,13 @@ pub(crate) mod tests {
             start.height(),
         );
         settle(&mut flight, &mut fly, &world.elevation);
-        let rebased = &flight.active.scene;
-        assert_eq!(flight.active.focus, receiving.owner());
-        assert_ne!(flight.active.focus, focus(start));
+        let rebased = &flight.active().scene;
+        assert_eq!(flight.active().focus, receiving.owner());
+        assert_ne!(flight.active().focus, focus(start));
         eprintln!(
             "rebase {:016x} to {:016x}, shift {:.3} m",
             focus(start).raw(),
-            flight.active.focus.raw(),
+            flight.active().focus.raw(),
             rebased
                 .frame
                 .world([0.; 3])
@@ -1581,9 +1680,9 @@ pub(crate) mod tests {
                 assert!(control.osm.is_none() && control.package.is_none());
                 let c = control.build(options.start.unwrap(), None)?;
                 assert!(c.scene.objects.is_empty());
-                assert_eq!(flight.active.scene.objects.len(), 3);
+                assert_eq!(flight.active().scene.objects.len(), 3);
                 assert_eq!(
-                    flight.active.scene.triangles(),
+                    flight.active().scene.triangles(),
                     c.scene.triangles() + triangles
                 );
                 empty = Some(c.scene);
@@ -1599,8 +1698,8 @@ pub(crate) mod tests {
                     None,
                 )?;
                 empty = Some(control.build(p, None)?.scene);
-                assert_eq!(flight.active.scene.objects.len(), 3);
-                let objects = &flight.active.scene.objects;
+                assert_eq!(flight.active().scene.objects.len(), 3);
+                let objects = &flight.active().scene.objects;
                 assert!(objects.iter().any(|(b, _)| b.anchor.lon() < 0.));
                 assert!(objects.iter().any(|(b, _)| b.anchor.lon() > 0.));
                 assert_eq!(
@@ -1608,14 +1707,14 @@ pub(crate) mod tests {
                     triangles
                 );
                 assert_eq!(
-                    flight.active.scene.triangles(),
+                    flight.active().scene.triangles(),
                     empty.as_ref().unwrap().triangles() + triangles
                 );
                 flight.commit(GeoPos::new(0., 179.9999, 30.).unwrap(), &mut fly, &grid)?;
                 fly.pitch = -0.22;
             }
             if !pcg && name == "exterior" {
-                assert_eq!(flight.active.scene.objects.len(), 1);
+                assert_eq!(flight.active().scene.objects.len(), 1);
                 flight.commit(GeoPos::new(0., 179.9999, 9.).unwrap(), &mut fly, &grid)?;
                 fly.pitch = -0.12;
             }

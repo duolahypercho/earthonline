@@ -28,7 +28,7 @@ fn planet_residency_transitions() -> Result<()> {
         let here = options.start.unwrap();
         let owner = focus(here);
         let near = flight
-            .active
+            .active()
             .scene
             .objects
             .iter()
@@ -39,18 +39,22 @@ fn planet_residency_transitions() -> Result<()> {
         let near = GeoPos::new(near.lat(), near.lon(), here.height()).unwrap();
         let held = HashSet::from(["KeyW".to_string()]);
         for cycle in 0..3 {
-            assert_eq!(flight.active.focus, owner);
-            let scene = flight.active.scene.clone();
-            let ground = Arc::downgrade(&flight.active.ground);
+            assert_eq!(flight.active().focus, owner);
+            let scene = flight.active().scene.clone();
+            let ground = Arc::downgrade(&flight.active().ground);
             assert_eq!(scene.objects.len(), sites);
             let start = Instant::now();
             assert!(flight.key("KeyT"));
             tests::settle(&mut flight, &mut fly, &grid);
             let landing = start.elapsed();
-            let swapped = !Arc::ptr_eq(&scene, &flight.active.scene);
+            let swapped = !Arc::ptr_eq(&scene, &flight.active().scene);
             assert!(!swapped && flight.take_camera_cut());
             assert!(!flight.take_camera_cut());
-            let island = flight.active.island.as_ref().context("missing collision")?;
+            let island = flight
+                .active()
+                .island
+                .as_ref()
+                .context("missing collision")?;
             assert!(Arc::ptr_eq(&ground.upgrade().unwrap(), &island.ground));
             assert!(flight.walker.is_some());
             let body = flight.walker.as_ref().unwrap().position().ecef();
@@ -65,7 +69,7 @@ fn planet_residency_transitions() -> Result<()> {
                 assert!(eye.distance(cam.eye.as_dvec3()) < 0.001);
                 assert_eq!(
                     scene.frame.world([0.; 3]),
-                    flight.active.ground.frame.world([0.; 3])
+                    flight.active().ground.frame.world([0.; 3])
                 );
             }
             let walking = start.elapsed();
@@ -82,22 +86,23 @@ fn planet_residency_transitions() -> Result<()> {
             flight.jump = Some(near);
             tests::settle(&mut flight, &mut fly, &grid);
             let boundary = start.elapsed();
-            assert_ne!(flight.active.focus, owner);
-            assert_eq!(flight.active.scene.objects.len(), sites);
-            assert!(flight.active.island.is_none());
+            assert_ne!(flight.active().focus, owner);
+            assert_eq!(flight.active().scene.objects.len(), sites);
+            assert!(flight.active().island.is_none());
             assert!(ground.upgrade().is_none());
             assert!(!flight.take_camera_cut());
             let start = Instant::now();
             assert!(flight.key("Digit4"));
             tests::settle(&mut flight, &mut fly, &grid);
             let away = start.elapsed();
-            assert!(flight.active.scene.objects.is_empty());
+            assert!(flight.active().scene.objects.is_empty());
             let start = Instant::now();
             flight.jump = Some(here);
             tests::settle(&mut flight, &mut fly, &grid);
             let reenter = start.elapsed();
-            assert_eq!(flight.active.scene.objects.len(), sites);
-            for ((a, range), (b, other)) in scene.objects.iter().zip(&flight.active.scene.objects) {
+            assert_eq!(flight.active().scene.objects.len(), sites);
+            for ((a, range), (b, other)) in scene.objects.iter().zip(&flight.active().scene.objects)
+            {
                 assert_eq!(
                     (a.anchor, &a.object, &a.resource, range),
                     (b.anchor, &b.object, &b.resource, other)
@@ -117,7 +122,7 @@ fn planet_residency_transitions() -> Result<()> {
         // A replacement can complete on the worker after cancellation.
         // Drop that response without publishing it. Its fitted records are
         // empty, so landing must rebuild for the still visible package.
-        let old = flight.active.scene.clone();
+        let old = flight.active().scene.clone();
         flight
             .tx
             .try_send(Work::Replace(orbit(), Some(old.frame), false))
@@ -129,8 +134,8 @@ fn planet_residency_transitions() -> Result<()> {
         drop(cancelled);
         assert!(flight.key("KeyT"));
         tests::settle(&mut flight, &mut fly, &grid);
-        assert!(!Arc::ptr_eq(&old, &flight.active.scene));
-        assert_eq!(flight.active.scene.objects.len(), sites);
+        assert!(!Arc::ptr_eq(&old, &flight.active().scene));
+        assert_eq!(flight.active().scene.objects.len(), sites);
         assert!(flight.walker.is_some());
         let start = Instant::now();
         assert!(flight.key("Digit5"));
@@ -210,4 +215,229 @@ fn planet_residency_offline_package_controls() -> Result<()> {
     assert!(!disabled.enabled(true) && !Options::default().enabled(true));
     assert!(!requested.enabled(false));
     Ok(())
+}
+
+fn route_options(a: &std::path::Path, b: &std::path::Path, off: bool) -> Result<Options> {
+    let sf = Frame::sf();
+    let start = format!("{},{},700", sf.center_lat, sf.center_lon);
+    let mut line = vec![
+        "--play",
+        "--planet",
+        "--planet-at",
+        &start,
+        "--no-planet-cache",
+        "--planet-package",
+        a.to_str().unwrap(),
+        "--planet-package",
+        b.to_str().unwrap(),
+    ];
+    if off {
+        line.insert(1, "--no-planet-package");
+    }
+    crate::play::planet_options_for_test(&line.into_iter().map(String::from).collect::<Vec<_>>())
+}
+
+#[test]
+fn planet_residency_multi_rejects_ambiguous_packages_and_honors_rollback() -> Result<()> {
+    tests::with_canberra("route", |path| {
+        let terrain = Arc::new(eo_farshore::planet::terrain(&DataPaths::discover()?, None)?);
+        let duplicate = route_options(path, path, false)?;
+        assert!(
+            matches!(Cook::new(&duplicate, Some(terrain.clone())), Err(e) if e.to_string().contains("duplicate regional identity"))
+        );
+        let mut too_many = duplicate;
+        for _ in 0..3 {
+            too_many.add_package(path.to_owned());
+        }
+        assert!(
+            matches!(Cook::new(&too_many, Some(terrain.clone())), Err(e) if e.to_string().contains("at most four"))
+        );
+        let absent = path.with_extension("missing.region");
+        assert!(Cook::new(&route_options(path, &absent, false)?, Some(terrain.clone())).is_err());
+        let off = route_options(&absent, path, true)?;
+        let mut bare = Cook::new(&off, Some(terrain))?;
+        assert!(bare.route.is_none() && bare.package.is_none() && bare.osm.is_none());
+        assert!(
+            bare.build(parse_pos("-35.278,149.1186,895")?, None)?
+                .scene
+                .objects
+                .is_empty()
+        );
+        Ok(())
+    })
+}
+
+#[test]
+fn planet_residency_multi_flight_collision_and_return() -> Result<()> {
+    use eo_player::world::layer;
+    let (Some(campus), Some(berlin)) = (
+        std::env::var_os("EO_PLANET_CANBERRA").map(PathBuf::from),
+        std::env::var_os("EO_PLANET_BERLIN").map(PathBuf::from),
+    ) else {
+        eprintln!("SKIP optional Canberra and Berlin regional route");
+        return Ok(());
+    };
+    let opts = route_options(&campus, &berlin, false)?;
+    let grid = tests::grid();
+    let mut cook = Cook::new(&opts, None)?;
+    assert!(cook.package.is_none() && cook.osm.is_none() && cook.models.is_empty());
+    cook.palette = Some(regional_gpu::registry(
+        &grid,
+        &eo_assets::kit::KitLibrary::load()?,
+    )?);
+    let mut fly = FlyMode::default();
+    let mut flight = Flight::start_cooked(
+        cook,
+        &opts,
+        GeoFrame::new(Frame::sf(), 1., 1.),
+        &mut fly,
+        &grid,
+    )?;
+    assert!(flight.active.is_none() && !flight.key("Digit8"));
+    let mut campus_resources = None;
+    for (key, path, sites) in [
+        ("Digit6", &campus, 4),
+        ("Digit7", &berlin, 3),
+        ("Digit6", &campus, 4),
+    ] {
+        let retired = flight
+            .active
+            .as_ref()
+            .map(|c| (Arc::downgrade(&c.scene), Arc::downgrade(&c.ground)));
+        assert!(flight.key(key));
+        tests::settle(&mut flight, &mut fly, &grid);
+        if let Some((old_scene, old_ground)) = retired {
+            assert!(old_scene.upgrade().is_none() && old_ground.upgrade().is_none());
+        }
+        let pkg = Package::open(&DataPaths::discover()?.repo_root, path)?;
+        let cut = flight.active();
+        assert_eq!(cut.package_revision, Some(pkg.revision));
+        assert!(cut.island.is_none() && cut.scene.previous.is_none());
+        assert_eq!(cut.scene.objects.len(), sites);
+        assert_eq!(cut.scene.buildings.producer_revisions.len(), sites);
+        assert!(!cut.scene.buildings.objects.is_empty());
+        let resources = cut
+            .scene
+            .objects
+            .iter()
+            .map(|(p, _)| {
+                assert!(pkg.members(p.owner()).any(|id| id == &p.object));
+                (p.object.clone(), p.resource.clone(), p.anchor)
+            })
+            .collect::<Vec<_>>();
+        if key == "Digit6" {
+            let identity = (resources, cut.scene.buildings.producer_revisions.clone());
+            if let Some(first) = &campus_resources {
+                assert_eq!(&identity, first);
+            } else {
+                campus_resources = Some(identity);
+            }
+        }
+        let scene = Arc::downgrade(&cut.scene);
+        assert!(flight.key("KeyT"));
+        tests::settle(&mut flight, &mut fly, &grid);
+        let cut = flight.active();
+        let island = cut.island.as_ref().context("regional collision")?;
+        assert!(flight.walker.is_some() && Arc::ptr_eq(&island.ground, &cut.ground));
+        assert!(Arc::ptr_eq(&scene.upgrade().unwrap(), &cut.scene));
+        assert_eq!(cut.package_revision, Some(pkg.revision));
+        let roofs = cut
+            .scene
+            .objects
+            .iter()
+            .filter(|(site, _)| {
+                let pose = site.in_frame(cut.scene.frame);
+                let [x, y, z] = pose.translation;
+                let top = pose.bounds.max[1];
+                island
+                    .world
+                    .raycast(
+                        DVec3::new(x, top + 1., z),
+                        -DVec3::Y,
+                        top + 2. - y,
+                        layer::WORLD,
+                        None,
+                    )
+                    .is_some_and(|hit| hit.point.y > y + 1. && hit.point.y <= top + 0.002)
+            })
+            .count();
+        assert!(roofs > 0, "no regional roof contact for {key}");
+        eprintln!(
+            "regional {key} sites={sites} groups={} roofs={roofs} bytes={}",
+            cut.scene.buildings.objects.len(),
+            cut.scene.bytes()
+        );
+    }
+    let old = Arc::downgrade(&flight.active().scene);
+    let collision = Arc::downgrade(&flight.active().ground);
+    assert!(flight.key("Digit5"));
+    tests::settle(&mut flight, &mut fly, &grid);
+    assert!(flight.active.is_none() && flight.walker.is_none() && flight.view(&fly, 1.).is_none());
+    assert!(old.upgrade().is_none() && collision.upgrade().is_none());
+    // The next request may already be queued behind retirement.
+    assert!(flight.key("Digit7"));
+    tests::settle(&mut flight, &mut fly, &grid);
+    assert_eq!(flight.active().scene.objects.len(), 3);
+
+    // Cancel an in-flight departure from SF before any remote scene is installed.
+    assert!(flight.key("Digit5"));
+    tests::settle(&mut flight, &mut fly, &grid);
+    assert!(flight.key("Digit6"));
+    flight.advance(fly.eye, &mut fly, &grid)?;
+    assert!(flight.pending.is_some());
+    assert!(flight.key("Digit5"));
+    flight.advance(fly.eye, &mut fly, &grid)?;
+    assert!(flight.active.is_none() && flight.cancelled);
+    assert!(flight.view(&fly, 1.).is_none());
+    Ok(())
+}
+
+#[test]
+fn planet_residency_multi_pins_sources_through_eviction() -> Result<()> {
+    use std::fs;
+    let Some(berlin) = std::env::var_os("EO_PLANET_BERLIN").map(PathBuf::from) else {
+        eprintln!("SKIP optional Berlin regional route");
+        return Ok(());
+    };
+    tests::with_canberra("pins", |original| {
+        let dir = std::env::temp_dir().join(format!("eo-region-pins-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        let result = (|| -> Result<()> {
+            let local = dir.join("campus.region");
+            let source = local.with_extension("json");
+            fs::copy(original, &local)?;
+            let mut bytes = fs::read(original.with_extension("json"))?;
+            bytes.push(b' ');
+            fs::write(&source, &bytes)?;
+            // A distant survey does not enter the parser at startup. Its
+            // digest is mandatory before any geometry or contact is published.
+            let mut cook = Cook::new(&route_options(&berlin, &local, false)?, None)?;
+            let first = cook.build(parse_pos("52.51994,13.405,100")?, None)?;
+            let model = Arc::downgrade(&cook.models[0].model);
+            let collision = Arc::downgrade(cook.models[0].collision.as_ref().unwrap());
+            let here = parse_pos("-35.278,149.1186,895")?;
+            assert!(matches!(cook.build(here, Some(first.scene.frame)),
+                Err(e) if e.root_cause().to_string().contains("digest mismatch")));
+            assert!(model.upgrade().is_none() && collision.upgrade().is_none());
+            assert!(cook.models.is_empty() && cook.package.is_none() && cook.osm.is_none());
+
+            bytes.pop();
+            fs::write(source, bytes)?;
+            let mut manifest = fs::read(original)?;
+            manifest.push(b' ');
+            fs::write(&local, manifest)?;
+            assert!(matches!(cook.build(here, None),
+                Err(e) if e.to_string().contains("manifest changed after indexing")));
+            fs::copy(original, &local)?;
+            let ready = cook.build(here, Some(first.scene.frame))?;
+            assert_eq!(ready.scene.objects.len(), 4);
+            assert!(ready.scene.previous.is_none());
+            let away = cook.build(orbit(), Some(ready.scene.frame))?;
+            assert!(away.scene.objects.is_empty() && away.package_revision.is_none());
+            assert!(cook.models.is_empty() && cook.package.is_none() && cook.osm.is_none());
+            Ok(())
+        })();
+        fs::remove_dir_all(dir)?;
+        result
+    })
 }

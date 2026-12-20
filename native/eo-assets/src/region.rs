@@ -2,7 +2,6 @@
 //! span arbitrary faces. Coordinates, never file order, determine ownership.
 //! Do not open paths or URLs from an authored package.
 mod foundation;
-pub use foundation::foundation_height;
 use crate::{
     cache,
     glb::CookedModel,
@@ -10,6 +9,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use eo_data::planet::*;
+pub use foundation::foundation_height;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -240,6 +240,13 @@ impl Package {
 
     pub fn members(&self, cell: CellId) -> impl Iterator<Item = &ObjectId> {
         self.sites.get(&cell).into_iter().flatten().map(|s| &s.id)
+    }
+
+    /// Verified manifest metadata for routing before a survey or mesh is loaded.
+    pub fn site_index(&self) -> impl Iterator<Item = (CellId, &ObjectId, GeoPos)> {
+        self.sites
+            .iter()
+            .flat_map(|(&owner, sites)| sites.iter().map(move |s| (owner, &s.id, s.anchor)))
     }
 
     /// Called on the stream worker. Only load models for current leaves,

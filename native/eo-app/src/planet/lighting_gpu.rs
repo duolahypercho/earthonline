@@ -82,7 +82,7 @@ fn exercise(ctx: &GpuContext, campus: &Path, berlin: &Path) -> Result<()> {
             &mut fly,
             &grid,
         )?;
-        let scene = &flight.active.scene;
+        let scene = &flight.active().scene;
         let placement = &scene
             .objects
             .iter()

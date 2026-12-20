@@ -10,7 +10,7 @@ use eo_kit::{
     pipeline::KitWorld,
     street::{OcclusionIndex, StreetIndex},
 };
-use std::{collections::HashSet, io::Read, path::Path};
+use std::{collections::HashSet, fs::File, io::Read, path::Path};
 
 pub(super) struct Catalog {
     city: KitCity,
@@ -18,17 +18,28 @@ pub(super) struct Catalog {
     elevated: HashSet<u64>,
 }
 
+const LIMIT: u64 = 16 * 1024 * 1024;
+
+// A route can check the local prerequisite without reading distant payloads.
+pub(super) fn source_file(path: &Path) -> Result<File> {
+    ensure!(
+        path.extension().is_some_and(|ext| ext == "region"),
+        "expected a .region manifest"
+    );
+    let source = path.with_extension("json");
+    let file = File::open(&source).with_context(|| format!("OSM source {}", source.display()))?;
+    let info = file.metadata()?;
+    ensure!(
+        info.is_file() && (1..=LIMIT).contains(&info.len()),
+        "OSM source size"
+    );
+    Ok(file)
+}
+
 impl Catalog {
     pub(super) fn open(path: &Path, meta: &OsmSource) -> Result<Self> {
-        ensure!(
-            path.extension().is_some_and(|ext| ext == "region"),
-            "expected a .region manifest"
-        );
         let mut bytes = Vec::new();
-        const LIMIT: u64 = 16 * 1024 * 1024;
-        std::fs::File::open(path.with_extension("json"))?
-            .take(LIMIT + 1)
-            .read_to_end(&mut bytes)?;
+        source_file(path)?.take(LIMIT + 1).read_to_end(&mut bytes)?;
         ensure!(
             bytes.len() <= LIMIT as usize && eo_assets::glb::sha256_hex(&bytes) == meta.sha256,
             "OSM source size or digest mismatch"
