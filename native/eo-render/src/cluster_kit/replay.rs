@@ -737,7 +737,7 @@ mod tests {
             table.note_rigid(i);
         }
         let mut row = GpuObject::new(ObjectKind::Landmark, [0.; 3], [1.; 3], 0, 12, 0);
-        let accepted = |id, o| static_kind(id, o, Some(&table));
+        let accepted = |id, o: &GpuObject| static_kind(id, o, Some(&table));
         assert_eq!(accepted(2, &row), Some(ObjectKind::Landmark));
         assert_eq!(accepted(5, &row), Some(ObjectKind::Landmark));
         for i in [3, 4, 6, 9, u32::MAX] {
