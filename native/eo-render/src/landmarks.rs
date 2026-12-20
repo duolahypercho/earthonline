@@ -256,6 +256,7 @@ pub struct WireVertex {
 /// What the scene build added, for the renderer.
 #[derive(Default)]
 pub struct LandmarkStatic {
+    pub(crate) grove_sites: Vec<crate::rigid_vegetation::grove::Site>,
     pub group_base: u32,
     pub groups: Vec<GpuLodGroup>,
     pub wire_vertices: Vec<WireVertex>,
@@ -781,7 +782,12 @@ pub fn append_with_water_profiles(
     // Every static mesh's plan cells, cut over a few threads (most of the
     // work: the wall's relief), then pushed below in this same order.
     let mut meshes: Vec<&eo_landmarks::Frozen> = Vec::new();
-    for l in &set.landmarks {
+    let mut plant_spans = HashMap::new();
+    let mut groves = HashMap::new();
+    for (li, l) in set.landmarks.iter().enumerate() {
+        if let Some(site) = crate::rigid_vegetation::grove::Site::prepare(set, l, meshes.len(), &mut plant_spans) {
+            groves.insert(li, site);
+        }
         meshes.extend(l.draws.iter().filter(|d| !d.material.wire).map(|d| &d.mesh));
     }
     if set.wall_material.is_some() {
@@ -818,7 +824,7 @@ pub fn append_with_water_profiles(
         meshes.push(&tg.mesh);
     }
     let t = std::time::Instant::now();
-    let chunks = chunk_meshes(&meshes);
+    let chunks = chunk_meshes_split(&meshes, &plant_spans);
     out.append_ms[0] = t.elapsed().as_secs_f64() * 1e3;
     // Grow the scene's arrays once (they hold the whole city: each doubling copies it).
     let t = std::time::Instant::now();
@@ -843,6 +849,7 @@ pub fn append_with_water_profiles(
         out.groups.push(GpuLodGroup { center: c.to_array(), radius: h.x, ready: h.y.to_bits(), detailed: 0, kind: GROUP_KIND, level: h.z.to_bits() });
         out.boxes.push((l.id.clone(), l.box_min, l.box_max));
         let features = eo_landmarks::suspension::features();
+        let mut grove = groves.remove(&li);
         for d in &l.draws {
             let mut gm = material(&d.material, l.anchor, true);
             mark_modeled_facade(&mut gm, &l.id, d.role, &d.key, modeled_facades);
@@ -902,7 +909,14 @@ pub fn append_with_water_profiles(
                 Role::Far => out.far_triangles += tris,
                 Role::Always => out.always_triangles += tris,
             }
+            let start = scene.objects.len();
             out.objects += push_chunks(scene, draw_chunks, kind, role, group, mat);
+            if let Some(site) = &mut grove {
+                site.record(&d.key, start, &mut scene.objects[start..]);
+            }
+        }
+        if let Some(site) = grove {
+            out.grove_sites.push(site);
         }
     }
     // The shore edge: one group per wall chunk (the set's near rule on its
@@ -1421,6 +1435,13 @@ pub struct Chunk {
 
 /// `chunk_mesh` of every mesh, over a few threads; in the meshes' order.
 pub fn chunk_meshes(meshes: &[&eo_landmarks::Frozen]) -> Vec<Vec<Chunk>> {
+    chunk_meshes_split(meshes, &HashMap::new())
+}
+
+fn chunk_meshes_split(
+    meshes: &[&eo_landmarks::Frozen],
+    plant_spans: &HashMap<usize, Vec<std::ops::Range<usize>>>,
+) -> Vec<Vec<Chunk>> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 8);
     let next = AtomicUsize::new(0);
@@ -1434,7 +1455,11 @@ pub fn chunk_meshes(meshes: &[&eo_landmarks::Frozen]) -> Vec<Vec<Chunk>> {
                         if i >= meshes.len() {
                             break;
                         }
-                        mine.push((i, chunk_mesh(meshes[i])));
+                        let chunks = match plant_spans.get(&i) {
+                            Some(spans) => chunk_plantings(meshes[i], spans),
+                            None => chunk_mesh(meshes[i]),
+                        };
+                        mine.push((i, chunks));
                     }
                     mine
                 })
@@ -1578,7 +1603,20 @@ fn chunk_mesh_with_finishes(m: &eo_landmarks::Frozen, wheel_wear: bool, markings
         });
         e.extend_from_slice(t);
     }
-    let mut out = Vec::with_capacity(order.len());
+    pack_chunks(m, order.iter().map(|key| cells[key].as_slice()), finishes, gate)
+}
+
+pub(crate) fn chunk_plantings(m: &eo_landmarks::Frozen, spans: &[std::ops::Range<usize>]) -> Vec<Chunk> {
+    pack_chunks(m, spans.iter().map(|span| &m.indices[span.clone()]), None, None)
+}
+
+fn pack_chunks<'a>(
+    m: &eo_landmarks::Frozen,
+    groups: impl ExactSizeIterator<Item = &'a [u32]>,
+    finishes: Option<Vec<u8>>,
+    gate: Option<(eo_landmarks::golden_gate::Site, f64, u32)>,
+) -> Vec<Chunk> {
+    let mut out = Vec::with_capacity(groups.len());
     let mut remap = vec![u32::MAX; m.vertices()];
     // Most meshes carry a handful of colours: pack each once.
     let mut packed: Vec<([f32; 3], u32)> = Vec::new();
@@ -1591,8 +1629,7 @@ fn chunk_mesh_with_finishes(m: &eo_landmarks::Frozen, wheel_wear: bool, markings
         packed.push((key, p));
         p
     };
-    for key in order {
-        let tris = &cells[&key];
+    for tris in groups {
         let mut verts: Vec<Vertex> = Vec::new();
         let mut used: Vec<u32> = Vec::new();
         let mut idx: Vec<u32> = Vec::with_capacity(tris.len());

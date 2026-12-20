@@ -372,6 +372,10 @@ fn lod_select(i: u32, o: Object) -> vec3<u32> {
     } else if (o.lod_role == LOD_LANDMARK_NEAR || o.lod_role == LOD_LANDMARK_FAR) {
         // the near draws or the far item, by the group's switch.
         visible = (groups[o.lod_group].detailed == 1u) == (o.lod_role == LOD_LANDMARK_NEAR);
+        // A complete low grove pair owns the two original near ranges this frame.
+        if (o.lod_role == LOD_LANDMARK_NEAR && o.far_first_index == 2u) {
+            visible = false;
+        }
     } else if (o.lod_role == 12u) {
         if (distance(params.cam.xyz, clamp(params.cam.xyz, o.min, o.max)) > 120.) {
             first = o.far_first_index;

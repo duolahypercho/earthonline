@@ -39,6 +39,7 @@
 use crate::camera::{Camera, frustum_planes};
 use crate::look::LookGpu;
 use crate::props_lib::PropLibrary;
+use crate::rigid_vegetation::grove;
 use crate::{DEPTH_FORMAT, DRAW_ARGS_BYTES, GpuContext, IDS_FORMAT};
 use anyhow::{Result, anyhow};
 use bytemuck::{Pod, Zeroable};
@@ -1870,6 +1871,7 @@ pub fn signal_light_wgsl() -> String {
 pub struct PropsInit {
     /// First unused identity after all city object slots, including streamed arenas.
     pub first_prop_id: u32,
+    pub(crate) grove_sources: Option<grove::Sources>,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub main_bgl: wgpu::BindGroupLayout,
@@ -1965,7 +1967,7 @@ pub struct ResidentPropBounds {
     pub wires: Option<PropRegion>,
 }
 
-fn prop_aabb_in_planes(min: [f32; 3], max: [f32; 3], planes: &[[f32; 4]; 6]) -> bool {
+pub(crate) fn prop_aabb_in_planes(min: [f32; 3], max: [f32; 3], planes: &[[f32; 4]; 6]) -> bool {
     for pl in planes {
         if pl[0] * pl[0] + pl[1] * pl[1] + pl[2] * pl[2] <= 1e-24 {
             continue;
@@ -1980,14 +1982,14 @@ fn prop_aabb_in_planes(min: [f32; 3], max: [f32; 3], planes: &[[f32; 4]; 6]) -> 
     true
 }
 
-fn prop_aabb_dist(eye: glam::Vec3, min: [f32; 3], max: [f32; 3]) -> f32 {
+pub(crate) fn prop_aabb_dist(eye: glam::Vec3, min: [f32; 3], max: [f32; 3]) -> f32 {
     let cx = eye.x.clamp(min[0], max[0]);
     let cy = eye.y.clamp(min[1], max[1]);
     let cz = eye.z.clamp(min[2], max[2]);
     eye.distance(glam::Vec3::new(cx, cy, cz))
 }
 
-fn cascade_planes_from_vp(m: &[[f32; 4]; 4]) -> [[f32; 4]; 6] {
+pub(crate) fn cascade_planes_from_vp(m: &[[f32; 4]; 4]) -> [[f32; 4]; 6] {
     let r0 = [m[0][0], m[1][0], m[2][0], m[3][0]];
     let r1 = [m[0][1], m[1][1], m[2][1], m[3][1]];
     let r2 = [m[0][2], m[1][2], m[2][2], m[3][2]];
@@ -2092,6 +2094,7 @@ pub struct PropsGpu {
     ibuf: wgpu::Buffer,
     foliage: Option<crate::rigid_vegetation::population::Population>,
     foliage_failure: Option<String>,
+    grove: Option<grove::Runtime>,
     instances: wgpu::Buffer,
     lamps: wgpu::Buffer,
     fig_poses: Option<crate::rigid_vegetation::draw::Poses>,
@@ -2612,7 +2615,6 @@ impl PropsGpu {
         // and as BLAS input when hardware RT is enabled)
         let rt_on = crate::rt_scene::wanted() && d.features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
         let blas_input = if rt_on { U::BLAS_INPUT } else { U::empty() };
-        let vbuf = init("prop-vertices", bytemuck::cast_slice(&lib.vertices), U::VERTEX | U::STORAGE | blas_input);
         use crate::rigid_vegetation::population::{Population, Prepared};
         let (packed, foliage_failure) = if crate::rigid_vegetation::foliage_enabled() {
             match Prepared::cook(lib, &d.limits()) {
@@ -2625,13 +2627,32 @@ impl PropsGpu {
         } else { (None, None) };
         let dynamic = if packed.is_some() { U::COPY_DST } else { U::empty() };
         let index_words = packed.as_ref().map_or(&lib.indices, |p| &p.indices);
-        let ibuf = init("prop-indices", bytemuck::cast_slice(index_words), U::INDEX | U::STORAGE | blas_input | dynamic);
+        let big_ok = !lib.big_layers.is_empty()
+            && lib.big_layers.iter().all(|l| l.len() == (crate::props_lib::BIG_RES as usize).pow(2) * 4);
+        let vbytes = bytemuck::cast_slice(&lib.vertices);
+        let ibytes = bytemuck::cast_slice(index_words);
+        let vusage = U::VERTEX | U::STORAGE | blas_input;
+        let iusage = U::INDEX | U::STORAGE | blas_input | dynamic;
+        let grove_buffers = pi.grove_sources.as_ref().filter(|_| packed.is_some()).and_then(|sources| {
+            let arena = grove::Arena::prepare(sources, lib, index_words.len(), big_ok, &d.limits())?;
+            let (vtail, itail) = arena.tails();
+            let v = grove::Arena::buffer(d, "prop-vertices", vbytes, vtail, vusage)?;
+            let i = grove::Arena::buffer(d, "prop-indices", ibytes, itail, iusage)?;
+            Some((v, i, Some(arena)))
+        });
+        let (vbuf, ibuf, grove_arena) = grove_buffers.unwrap_or_else(|| {
+            if pi.grove_sources.is_some() {
+                eprintln!("startup: grove arena admission failed, retaining original near draws");
+            }
+            (init("prop-vertices", vbytes, vusage), init("prop-indices", ibytes, iusage), None)
+        });
         let rt_lib = rt_on.then(|| lib.build_rt_library());
         let rt_leaf = (rt_on && crate::rt_leaf::enabled()).then(|| crate::rt_leaf::build(lib));
         let meshes = init("prop-meshes", bytemuck::cast_slice(packed.as_ref().map_or(&lib.meshes, |p| &p.meshes)), U::STORAGE | dynamic);
         let models = init("prop-models", bytemuck::cast_slice(packed.as_ref().map_or(&lib.models, |p| &p.models)), U::STORAGE);
         let foliage = packed.map(|p| Population::new(d, p.stream));
-        let materials = init("prop-materials", bytemuck::cast_slice(&lib.materials), U::STORAGE);
+        let material_rows = grove_arena.as_ref().map_or(&lib.materials, |g| &g.materials);
+        let materials = init("prop-materials", bytemuck::cast_slice(material_rows), U::STORAGE);
         let faces = init("prop-faces", bytemuck::cast_slice(&lib.faces), U::STORAGE);
         let lens = init("prop-lens", bytemuck::cast_slice(&lib.lens), U::UNIFORM);
         let objects = init("prop-object", &[0u8; 64], U::STORAGE);
@@ -2675,7 +2696,6 @@ impl PropsGpu {
         // Restore coverage only for the vegetation atlases, including on a warm library load.
         let big: Vec<&[u8]> = lib.big_layers.iter().map(|l| l.as_slice()).collect();
         let fallback = crate::props_lib::flat_layer([255; 4], 4);
-        let big_ok = !big.is_empty() && big.iter().all(|l| l.len() == (crate::props_lib::BIG_RES as usize).pow(2) * 4);
         let (t_big, b3) = if big_ok {
             use crate::props_lib2::survey_models;
             let coverage: &[usize] = if survey_models::has_sprays(&lib.big_layers, &lib.materials) { &[0, survey_models::SPRAY_LAYER] } else { &[0] };
@@ -2756,7 +2776,10 @@ impl PropsGpu {
         let ti = lib.models.iter().any(|m| m.cast[2] != 0);
         let capacity = offsets_capacity(mesh_count, eo_props::survey_models::natural_leaves(), d.limits().max_compute_workgroup_storage_size);
         let (offsets, offsets_groups) = if capacity.is_some() { ("offsets", PROP_CULL_VIEWS) } else { ("offsets_large", 1) };
-        let pr_facts = pr_types_facts(Some(lib));
+        let mut pr_facts = pr_types_facts(Some(lib));
+        for m in &material_rows[lib.materials.len()..] {
+            pr_facts.opaque_flags |= m.flags;
+        }
         let prop_types = pr_types_src_from(pr_facts);
 
         let (hero_views, hero_layers, b_hero) = hero_bc7_arrays(d, q, lib);
@@ -2793,13 +2816,13 @@ impl PropsGpu {
             ],
         });
         let (av, nv, ov, bv) = (view(&t_alb), view(&t_nor), view(&t_orm), view(&t_big));
-        let data_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+        let bind_data = |placements: &wgpu::Buffer, ids: &wgpu::Buffer| d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("prop-data-bg"),
             layout: &data_bgl,
             entries: &[
                 bge(0, &params_s),
-                bge(1, &instances),
-                bge(2, &visible),
+                bge(1, placements),
+                bge(2, ids),
                 bge(3, &lamps),
                 bge(4, &faces),
                 bge(5, &lens),
@@ -2812,6 +2835,8 @@ impl PropsGpu {
                 wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(&hero_views[2]) },
             ],
         });
+        let data_bg = bind_data(&instances, &visible);
+        let grove = grove_arena.map(|arena| arena.bind(d, bind_data));
         let draw_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("prop-draw-bgl"),
             entries: &[
@@ -3252,6 +3277,7 @@ impl PropsGpu {
             + b3
             + b_hero
             + foliage.as_ref().map_or(0, Population::bytes)
+            + grove.as_ref().map_or(0, |g| g.bytes)
             + brick_raster.as_ref().map_or(0, |r| r.extras_bytes());
         // (lighting) what the lamp and headlight shadow maps draw the props with.
         let casters = crate::light_shadow::Casters { vertices: vbuf.clone(), indices: ibuf.clone(), instances: instances.clone(), models: models.clone(), meshes: meshes.clone(), data_bgl: data_bgl.clone(), data_bg: data_bg.clone() };
@@ -3319,6 +3345,7 @@ impl PropsGpu {
             ibuf,
             foliage,
             foliage_failure,
+            grove,
             instances,
             lamps,
             fig_poses,
@@ -3472,13 +3499,28 @@ impl PropsGpu {
     /// Isolated source-view diagnostics, without changing render selection.
     #[doc(hidden)]
     pub(crate) fn foliage_feedback(&self, enc: &mut wgpu::CommandEncoder) {
+        if let Some(grove) = &self.grove {
+            grove.retire(enc);
+        }
         if self.active.load(Ordering::Relaxed) && let Some(f) = &self.foliage {
             f.feedback(enc, &self.counts);
         }
     }
 
+    pub fn take_grove_worker(&self) -> Option<grove::Worker> {
+        self.grove.as_ref()?.take_worker()
+    }
+
     pub fn foliage_diagnostics(&self) -> Option<serde_json::Value> {
-        self.foliage.as_ref().map(|f| f.diagnostics()).or_else(|| {
+        self.foliage.as_ref().map(|f| {
+            let mut report = f.diagnostics();
+            if let Some(grove) = &self.grove {
+                report["groves"] = grove.diagnostics();
+            } else if grove::enabled() {
+                report["groves"] = serde_json::json!({"fallback": "original landmark draws"});
+            }
+            report
+        }).or_else(|| {
             self.foliage_failure.as_ref().map(|why| serde_json::json!({"fallback":why}))
         })
     }
@@ -3603,6 +3645,9 @@ impl PropsGpu {
     /// when the camera is deep inside an enclosed underground station (`--no-underground-cull`).
     pub fn update_with_suppress(&self, queue: &wgpu::Queue, cam: &Camera, look: &LookGpu, occlusion: bool, suppress: bool) {
         if suppress {
+            if let Some(grove) = &self.grove {
+                grove.update(queue, &self.vbuf, &self.ibuf, cam, look, false, (0, 0));
+            }
             // Settling can prepare the TLAS before the next cull pass. A
             // suppressed exterior must never offer the last outdoor pose.
             if let Some(raster) = &self.brick_raster {
@@ -3623,8 +3668,13 @@ impl PropsGpu {
             }
             return;
         }
+        let mut grove_draws = (false, false);
         if let Some(f) = &self.foliage {
-            f.update(queue, &self.ibuf, &self.casters.meshes, cam.eye.to_array(), look.encoded_shadow_mask());
+            let left = f.update(queue, &self.ibuf, &self.casters.meshes, cam.eye.to_array(), look.encoded_shadow_mask());
+            if let Some(grove) = &self.grove {
+                grove_draws = grove.update(queue, &self.vbuf, &self.ibuf, cam, look,
+                    self.enabled() && self.high_water() > 0, left);
+            }
         }
         let vp = cam.view_proj();
         let planes = frustum_planes(vp).map(|p| p.to_array());
@@ -3663,6 +3713,8 @@ impl PropsGpu {
                 (sc || yc || bc, ss || ys || bs, w_in, close_boats)
             }
         };
+        let cam_in = cam_in || grove_draws.0;
+        let shadow_in = shadow_in || grove_draws.1;
         self.cam_in_range.store(cam_in, Ordering::Relaxed);
         self.close_boats_in_range.store(close_boats, Ordering::Relaxed);
         self.shadow_in_range.store(shadow_in, Ordering::Relaxed);
@@ -3923,6 +3975,10 @@ impl PropsGpu {
         pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
         let v = 1 + c as u64;
         pass.set_pipeline(if look.options.z_stabilize { &self.shadow_sloped } else { &self.shadow });
+        if c == 0 && let Some(grove) = &self.grove {
+            let consumer = if view == 0 { grove::Consumer::Sun } else { grove::Consumer::Page };
+            grove.draw(pass, consumer, &self.data_bg);
+        }
         self.draw_list(pass, v * 2);
         pass.set_pipeline(if look.options.z_stabilize { &self.shadow_cut_sloped } else { &self.shadow_cut });
         self.draw_list(pass, v * 2 + 1);
@@ -3931,6 +3987,13 @@ impl PropsGpu {
     /// One compacted command list (props2): count-driven where the device can,
     /// else bounded by the count emulation (Metal).
     fn draw_list(&self, pass: &mut wgpu::RenderPass<'_>, list: u64) {
+        if list == 0 && let Some(grove) = &self.grove {
+            grove.draw(pass, grove::Consumer::Camera, &self.data_bg);
+        }
+        self.draw_population(pass, list);
+    }
+
+    fn draw_population(&self, pass: &mut wgpu::RenderPass<'_>, list: u64) {
         if matches!(list, 0 | 2) && let Some(raster) = &self.brick_raster {
             raster.draw(pass, &self.cmds, &self.vbuf, list == 2);
         }
@@ -4271,7 +4334,10 @@ impl PropsGpu {
         pass.set_vertex_buffer(0, self.vbuf.slice(..));
         pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
         pass.set_pipeline(&vel.opaque);
-        self.draw_list(pass, 0);
+        if let Some(grove) = &self.grove {
+            grove.draw(pass, grove::Consumer::Velocity, &self.data_bg);
+        }
+        self.draw_population(pass, 0);
         pass.set_pipeline(&vel.cutout);
         self.draw_list(pass, 1);
         pass.set_pipeline(&vel.opaque_fade);

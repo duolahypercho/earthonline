@@ -8,9 +8,41 @@ use eo_landmarks::grove::LowSource;
 use eo_props::survey_models::GroveCook;
 pub use pack::Materials;
 use pack::Packed;
+mod owners;
 mod pack;
+mod runtime;
+pub(crate) use owners::{Site, Sources};
+pub use runtime::Worker;
+pub(crate) use runtime::{Arena, Consumer, Runtime};
 #[cfg(test)]
 mod tests;
+
+static ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Launch-only. Original object splits and prop buffer capacities must agree.
+pub fn set_enabled(on: bool) {
+    ENABLED.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn enabled() -> bool {
+    ENABLED.load(std::sync::atomic::Ordering::Relaxed)
+        && super::foliage_enabled()
+        && eo_landmarks::grove::grove_trees_on()
+}
+
+// A near landmark has no far range. Its separate far draw stays untouched.
+// The unused first-index word stores the ownership of these two near parts.
+const ORIGINAL: u32 = 1;
+const REPLACED: u32 = 2;
+
+/// These near owners already have a page stream. Static cluster cooks must
+/// leave them in the ordinary landmark cull so a pair can stand down together.
+pub fn is_source(o: &crate::scene::GpuObject) -> bool {
+    o.lod_role == crate::scene::LOD_LANDMARK_NEAR
+        && o.object_kind() == crate::scene::ObjectKind::Landmark as u32
+        && matches!(o.far_first_index, ORIGINAL | REPLACED)
+        && o.far_index_count == 0
+}
 
 const UNIT: usize = 16384;
 // The largest measured attached tea fit is 27,325 vertices and 85,584 indices.

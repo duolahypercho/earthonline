@@ -66,6 +66,7 @@ fn rank_candidates(
     let mut ranked = std::collections::BinaryHeap::new();
     for (id, o) in objects.iter().enumerate() {
         if o.copy != 0
+            || eo_render::rigid_vegetation::grove::is_source(o)
             || o.kind & scene::BLEND_BIT != 0
             || o.index_count < 12
             || o.index_count as usize > MAX_INDICES

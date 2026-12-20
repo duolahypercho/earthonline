@@ -116,7 +116,7 @@ fn route(
             )
     };
     // High kind bits include the blend flag and special vertex encodings.
-    if !p.rigid || !supported || kind != o.kind || o.copy != 0 || o.index_count < 12 {
+    if crate::rigid_vegetation::grove::is_source(o) || !p.rigid || !supported || kind != o.kind || o.copy != 0 || o.index_count < 12 {
         return Ok(Route::Ordinary);
     }
     if o.index_count % 3 != 0 {

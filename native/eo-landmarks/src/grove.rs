@@ -555,6 +555,17 @@ pub fn city_near(repo_root: &std::path::Path, centres: &[([f64; 2], f64)], lane_
 /// Every grove, on the drawn ground `height_at` (the scaled plan: a grove
 /// is ground cover, so it is planted where the scaled greens are).
 pub fn build_all(repo_root: &std::path::Path, height_at: &(dyn Fn(f64, f64) -> Option<f64> + Sync), ca: &eo_data::CaStandards) -> Result<(Vec<Landmark>, Vec<LandmarkLight>)> {
+    build_with_plantings(repo_root, height_at, ca, &mut Vec::new())
+}
+
+// Retain the original ordering on this scene only. The renderer verifies
+// the remaining meshes against these exact plantings before it splits them.
+pub(crate) fn build_with_plantings(
+    repo_root: &std::path::Path,
+    height_at: &(dyn Fn(f64, f64) -> Option<f64> + Sync),
+    ca: &eo_data::CaStandards,
+    plantings: &mut Vec<(Site, Vec<Tree>)>,
+) -> Result<(Vec<Landmark>, Vec<LandmarkLight>)> {
     let js = crate::LandmarksJs::get();
     let s = eo_data::groundscale::scale();
     let centres: Vec<([f64; 2], f64)> = SITES
@@ -607,6 +618,9 @@ pub fn build_all(repo_root: &std::path::Path, height_at: &(dyn Fn(f64, f64) -> O
                 landmark4(site, *c, &trees, height_at)
             };
             if let Some(l) = built {
+                if as_models {
+                    plantings.push((*site, trees));
+                }
                 out.push(l);
             }
             if site.landmark == "coit-tower" {

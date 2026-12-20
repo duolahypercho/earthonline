@@ -1,0 +1,487 @@
+//! The two tails extend the existing prop vertex and index arenas. A complete
+//! slot draws through the same color, receiver, velocity and caster pipelines.
+//! Scalar owner edits and all tail fills are ordered ahead of both culls.
+use super::owners::{Sources, View};
+use super::{
+    Completion, CopySpan, Demand, INDICES, Job, Materials, Pair, SLOT_BYTES, Stream, VERTEX_BYTES,
+    VERTICES,
+};
+use crate::{
+    camera::{Camera, GAME_FOV_Y_DEG, frustum_planes},
+    look::LookGpu,
+    props::{GpuPropInstance, INSTANCE_CAPACITY, cascade_planes_from_vp},
+    props_lib::{PropLibrary, PropMaterial},
+    scene::GpuObject,
+};
+use eo_props::survey_models::GroveCook;
+use std::{
+    mem::size_of,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+        mpsc::{Receiver, SyncSender, sync_channel},
+    },
+};
+use wgpu::{Buffer, Device, Queue, util::DeviceExt};
+
+// Peak of 34 overlapping camera and C0 requests in the two park sweeps
+// plus a filling and a retiring slot. Shrink to device limits before upload.
+const MAX_SLOTS: usize = 36;
+static EPOCH: AtomicU64 = AtomicU64::new(1);
+
+fn slots(vertices: usize, indices: usize, limit: usize) -> Option<usize> {
+    let v = limit.checked_sub(vertices.checked_mul(32)?)? / VERTEX_BYTES;
+    let i = limit.checked_sub(indices.checked_mul(4)?)? / (INDICES * 4);
+    let n = MAX_SLOTS.min(v).min(i);
+    (n >= 3).then_some(n)
+}
+
+#[test]
+fn tails_obey_both_bindings_and_reserve_in_flight_space() {
+    let limit = 64 * 1024 * 1024;
+    let spare = (limit - 3 * VERTEX_BYTES) / 32;
+    assert_eq!(slots(spare, 0, limit), Some(3));
+    assert!(slots(spare + 1, 0, limit).is_none());
+    let words = (limit - 3 * INDICES * 4) / 4;
+    assert_eq!(slots(0, words, limit), Some(3));
+    assert!(slots(0, words + 1, limit).is_none());
+    assert_eq!(slots(0, 0, limit), Some(MAX_SLOTS));
+    assert!(slots(usize::MAX, 0, limit).is_none());
+}
+
+pub(crate) struct Arena {
+    sources: Sources,
+    stream: Stream,
+    pub materials: Vec<PropMaterial>,
+    vertices: usize,
+    indices: usize,
+}
+
+impl Arena {
+    pub(crate) fn prepare(
+        sources: &Sources,
+        lib: &PropLibrary,
+        indices: usize,
+        big_ok: bool,
+        limits: &wgpu::Limits,
+    ) -> Option<Self> {
+        let limit = limits
+            .max_buffer_size
+            .min(u64::from(limits.max_storage_buffer_binding_size)) as usize;
+        let vertices = lib.vertices.len();
+        let capacity = slots(vertices, indices, limit)?;
+        let plants: Vec<_> = sources
+            .sites
+            .iter()
+            .flat_map(|s| s.plants.iter().cloned())
+            .collect();
+        if plants.len() > INSTANCE_CAPACITY as usize {
+            return None;
+        }
+        // Both warm and cold libraries record the verified atlas. The 4 px
+        // stand-in and a flat white image fail admission even if layer 0 exists.
+        let atlas = big_ok
+            && lib
+                .sources
+                .iter()
+                .any(|s| s.starts_with("vegetation atlas: "))
+            && lib.big_layers.first()?.chunks_exact(4).any(|p| p[3] != 255);
+        let mut materials = lib.materials.clone();
+        let ids = Materials::register(&mut materials, atlas);
+        if std::mem::size_of_val(materials.as_slice()) > limit {
+            return None;
+        }
+        let stream = Stream::new(plants, ids, capacity, EPOCH.fetch_add(1, Ordering::Relaxed))?;
+        eprintln!(
+            "startup: grove pairs {} sources, {} slots, {} bytes, tea atlas {atlas}",
+            stream.sources.len(),
+            stream.slots.len(),
+            stream.slots.len() * SLOT_BYTES
+        );
+        Some(Self {
+            sources: sources.clone(),
+            stream,
+            vertices,
+            indices,
+            materials,
+        })
+    }
+
+    pub(crate) fn tails(&self) -> (usize, usize) {
+        let n = self.stream.slots.len();
+        (n * VERTEX_BYTES, n * INDICES * 4)
+    }
+
+    /// One mapped prefix copy. No staging allocation or CPU mirror of the tails.
+    pub(crate) fn buffer(
+        d: &Device,
+        label: &str,
+        data: &[u8],
+        tail: usize,
+        usage: wgpu::BufferUsages,
+    ) -> Option<Buffer> {
+        let buffer = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: (data.len() + tail) as u64,
+            usage: usage | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: true,
+        });
+        if !data.is_empty() {
+            let mut target = buffer.slice(..).get_mapped_range_mut().ok()?;
+            target.slice(..data.len()).copy_from_slice(data);
+        }
+        buffer.unmap();
+        Some(buffer)
+    }
+
+    pub(crate) fn bind(
+        self,
+        d: &Device,
+        bind: impl FnOnce(&Buffer, &Buffer) -> wgpu::BindGroup,
+    ) -> Runtime {
+        // Stable per-source IDs in their own group-2 view. The prop cull
+        // already uses every bit of its 17-bit placement address space.
+        let instances: Vec<_> = self
+            .stream
+            .sources
+            .iter()
+            .map(|s| GpuPropInstance {
+                model: eo_props::Model::Tree as u32,
+                pos: s.tree.at.map(|x| x as f32),
+                scale: [1.; 3],
+                variant: s.tree.seed & 255,
+                ..GpuPropInstance::default()
+            })
+            .collect();
+        let ids: Vec<_> = (0..instances.len() as u32).collect();
+        let storage = |label, contents: &[u8]| {
+            d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents,
+                usage: wgpu::BufferUsages::STORAGE,
+            })
+        };
+        let positions = storage("grove placements", bytemuck::cast_slice(&instances));
+        let visible = storage("grove source ids", bytemuck::cast_slice(&ids));
+        let bytes = positions.size() + visible.size();
+        let (submit, jobs) = sync_channel(1);
+        let (results, receive) = sync_channel(1);
+        let n = self.stream.sources.len();
+        Runtime {
+            data: bind(&positions, &visible),
+            bytes,
+            completed: Arc::default(),
+            worker: Mutex::new(Some(Worker {
+                jobs,
+                results,
+                cook: GroveCook::default(),
+            })),
+            inner: Mutex::new(State {
+                stream: self.stream,
+                sources: self.sources,
+                vertices: self.vertices,
+                indices: self.indices,
+                serial: 0,
+                submit,
+                receive,
+                previous: vec![None; n],
+                selected: vec![false; n],
+                demand: vec![Demand::default(); n],
+                draws: Vec::with_capacity(MAX_SLOTS),
+                copies: 0,
+                changes: 0,
+                issued: [0; 4],
+                worker_lost: false,
+            }),
+        }
+    }
+}
+
+/// Owned by one existing prop tile worker. No device references, no blocking
+/// receive, and at most one request between two ordinary tile decisions.
+pub struct Worker {
+    jobs: Receiver<Job>,
+    results: SyncSender<Completion>,
+    cook: GroveCook,
+}
+
+impl Worker {
+    pub fn try_cook(&mut self) {
+        if let Ok(job) = self.jobs.try_recv() {
+            let _ = self.results.try_send(job.cook(&mut self.cook));
+        }
+    }
+}
+
+pub(crate) struct Runtime {
+    data: wgpu::BindGroup,
+    pub bytes: u64,
+    completed: Arc<AtomicU64>,
+    worker: Mutex<Option<Worker>>,
+    inner: Mutex<State>,
+}
+
+struct State {
+    stream: Stream,
+    sources: Sources,
+    vertices: usize,
+    indices: usize,
+    serial: u64,
+    submit: SyncSender<Job>,
+    receive: Receiver<Completion>,
+    previous: Vec<Option<Pair>>,
+    selected: Vec<bool>,
+    demand: Vec<Demand>,
+    draws: Vec<Draw>,
+    copies: u64,
+    changes: u64,
+    issued: [usize; 4],
+    worker_lost: bool,
+}
+
+struct Draw {
+    source: u32,
+    first: u32,
+    base: i32,
+    count: u32,
+    camera: bool,
+    c0: bool,
+    history: bool,
+}
+
+impl Runtime {
+    pub(crate) fn take_worker(&self) -> Option<Worker> {
+        self.worker.lock().unwrap().take()
+    }
+
+    pub(crate) fn update(
+        &self,
+        queue: &Queue,
+        vertices: &Buffer,
+        indices: &Buffer,
+        camera: &Camera,
+        look: &LookGpu,
+        allowed: bool,
+        (mut bytes, mut writes): (usize, usize),
+    ) -> (bool, bool) {
+        let mut state = self.inner.lock().unwrap();
+        state.serial += 1;
+        state.issued.fill(0);
+        match state.receive.try_recv() {
+            Ok(done) => {
+                state.stream.accept(done);
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => state.worker_lost = true,
+            _ => {}
+        }
+
+        // A staggered or frozen C0 cannot own a new pair. Do not start any
+        // handoff in that mode. Night without a sun pass needs only the eye.
+        let c0 = look.shadows_on();
+        let paired = !c0
+            || (look.options.stable_car_shadows
+                && crate::look::one_cascade().is_none()
+                && look.encoded_shadow_mask() & 1 != 0);
+        let ready = allowed
+            && !state.worker_lost
+            && paired
+            && super::enabled()
+            && crate::lab::toggle_u32("rest_meas", 0) & 2 == 0;
+        state.demand.fill(Demand::default());
+        if ready {
+            let rules = &eo_landmarks::LandmarksJs::get().rules;
+            let view = View {
+                camera,
+                enter: (rules.near_m - rules.hysteresis_m) as f32 - 0.01,
+                planes: frustum_planes(camera.view_proj()).map(|p| p.to_array()),
+                c0: c0.then(|| cascade_planes_from_vp(&look.shadow_cascade_vps()[0])),
+                focal: (GAME_FOV_Y_DEG * 0.5).to_radians().tan() * look.drs_active_size().1 as f32
+                    / (1080. * (camera.fov_y_deg * 0.5).to_radians().tan()),
+            };
+            let State {
+                sources, demand, ..
+            } = &mut *state;
+            let mut start = 0;
+            for site in &sources.sites {
+                site.demand(&view, &mut demand[start..]);
+                start += site.plants.len();
+            }
+        }
+
+        if state.draws.is_empty()
+            && state.stream.pending.is_none()
+            && !state.demand.iter().any(|d| d.camera != 0 || d.c0 != 0)
+        {
+            return (false, false);
+        }
+        // The site descriptors can never wait behind a geometry copy:
+        // reverting a stale pair takes precedence over starting a fill.
+        bytes = bytes.saturating_sub(2 * state.demand.len() * size_of::<GpuObject>());
+        writes = writes.saturating_sub(2 * state.sources.sites.len());
+        let serial = state.serial;
+        let done = self.completed.load(Ordering::Acquire);
+        let vbase = state.vertices * 32;
+        let ibase = state.indices * 4;
+        let remaining = bytes;
+        let State { stream, demand, .. } = &mut *state;
+        let mut frame = stream.advance(serial, done, demand, &mut bytes, &mut writes, |span| {
+            let (destination, start, data) = match span {
+                CopySpan::Vertices { offset, bytes } => (vertices, vbase + offset, bytes),
+                CopySpan::Indices { offset, bytes } => (indices, ibase + offset, bytes),
+            };
+            if (start + data.len()) as u64 > destination.size() {
+                return false;
+            }
+            queue.write_buffer(destination, start as u64, data);
+            true
+        });
+        state.copies += (remaining - bytes) as u64;
+        if let Some(job) = frame.job.take() {
+            match state.submit.try_send(job) {
+                Err(std::sync::mpsc::TrySendError::Full(j)) => {
+                    state.stream.accept(j.decline());
+                }
+                Err(std::sync::mpsc::TrySendError::Disconnected(j)) => {
+                    state.worker_lost = true;
+                    state.stream.accept(j.decline());
+                }
+                Ok(()) => {}
+            }
+        }
+        let State {
+            stream,
+            sources,
+            selected,
+            previous,
+            draws,
+            demand,
+            ..
+        } = &mut *state;
+        draws.clear();
+        selected.fill(false);
+        let mut camera_on = false;
+        let mut c0_on = false;
+        for (i, d) in demand.iter().enumerate() {
+            let Some((_, pair)) = stream.replacement(&frame, i, ready, paired) else {
+                previous[i] = None;
+                continue;
+            };
+            let camera = d.camera != 0;
+            let sun = d.c0 != 0;
+            selected[i] = true;
+            camera_on |= camera;
+            c0_on |= sun;
+            draws.push(Draw {
+                source: i as u32,
+                first: (ibase / 4 + pair.slot * INDICES) as u32,
+                base: (vbase / 32 + pair.slot * VERTICES) as i32,
+                count: pair.indices,
+                camera,
+                c0: sun,
+                history: previous[i] == Some(pair),
+            });
+            previous[i] = camera.then_some(pair);
+        }
+        let mut start = 0;
+        let mut changed = false;
+        let masks = &sources.objects;
+        for site in &mut sources.sites {
+            changed |= site.publish(&selected[start..], |index, rows| {
+                let offset = index * size_of::<GpuObject>();
+                queue.write_buffer(masks, offset as u64, bytemuck::cast_slice(rows));
+            });
+            start += site.plants.len();
+        }
+        if changed {
+            state.changes += 1;
+            if let Some(maps) = &look.virtual_maps {
+                maps.source_changed();
+            }
+        }
+        (camera_on, c0_on)
+    }
+
+    // The callback belongs to the encoder that actually reads these pages,
+    // even when the queue held several uploads before the first draw.
+    pub(crate) fn retire(&self, enc: &mut wgpu::CommandEncoder) {
+        let state = self.inner.lock().unwrap();
+        if state.draws.is_empty()
+            && !state
+                .stream
+                .slots
+                .iter()
+                .any(|s| s.last > self.completed.load(Ordering::Relaxed))
+        {
+            return;
+        }
+        let serial = state.serial;
+        let done = self.completed.clone();
+        enc.on_submitted_work_done(move || {
+            done.fetch_max(serial, Ordering::Release);
+        });
+    }
+
+    pub(crate) fn draw(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        consumer: Consumer,
+        ordinary: &wgpu::BindGroup,
+    ) {
+        let mut state = self.inner.lock().unwrap();
+        let mut issued = 0;
+        for draw in &state.draws {
+            let active = match consumer {
+                Consumer::Camera => draw.camera,
+                Consumer::Velocity => draw.camera && draw.history,
+                Consumer::Sun | Consumer::Page => draw.c0,
+            };
+            if !active {
+                continue;
+            }
+            if issued == 0 {
+                pass.set_bind_group(2, &self.data, &[]);
+            }
+            pass.draw_indexed(
+                draw.first..draw.first + draw.count,
+                draw.base,
+                draw.source..draw.source + 1,
+            );
+            issued += 1;
+        }
+        if issued != 0 {
+            pass.set_bind_group(2, ordinary, &[]);
+        }
+        state.issued[consumer as usize] += issued;
+    }
+
+    pub(crate) fn diagnostics(&self) -> serde_json::Value {
+        let state = self.inner.lock().unwrap();
+        let requested = state
+            .demand
+            .iter()
+            .filter(|d| d.camera != 0 || d.c0 != 0)
+            .count();
+        let stream = &state.stream;
+        let [camera, sun, pages, velocity] = state.issued;
+        serde_json::json!({
+            "sources": stream.sources.len(), "serial": state.serial,
+            "completed_serial": self.completed.load(Ordering::Acquire),
+            "slots": stream.slots.len(), "geometry_bytes": stream.slots.len() * SLOT_BYTES,
+            "camera_draws": camera, "c0_draws": sun, "virtual_page_draws": pages, "velocity_draws": velocity,
+            "requested": requested, "original_fallback": requested - state.draws.len(),
+            "resident": stream.slots.iter().filter(|s| s.ready.is_some()).count(),
+            "active_pairs": state.draws.len(),
+            "pending": stream.pending.is_some(), "worker_lost": state.worker_lost,
+            "failed_cooks": stream.failed.iter().filter(|f| **f).count(),
+            "handoff_frames": state.changes, "uploaded_bytes": state.copies,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Consumer {
+    Camera,
+    Sun,
+    Page,
+    Velocity,
+}

@@ -86,6 +86,8 @@ pub struct Landmark {
 
 #[derive(Clone, Debug, Default)]
 pub struct LandmarkSet {
+    /// Full planting ordinals paired with the original grove-v2 draws.
+    pub grove_plantings: Vec<(crate::grove::Site, Vec<crate::grove::Tree>)>,
     pub landmarks: Vec<Landmark>,
     /// The bridges' night lights (lights.rs).
     pub lights: Vec<LandmarkLight>,
@@ -792,11 +794,12 @@ impl LandmarkSet {
         if opts.buildings {
             ids.extend(crate::towers::BUILDING_IDS);
         }
+        let mut grove_plantings = Vec::new();
         let (built, skyline, inland_water_built) = std::thread::scope(|s| {
             // the named skyline towers (skyline.rs) beside the landmarks.
             let sky = opts.skyline.then(|| s.spawn(|| crate::skyline::build_all(repo_root, height_at)));
             // the groves round Coit and Sutro towers (grove.rs; `--no-grove`).
-            let grove = (opts.buildings && crate::grove::grove_on()).then(|| s.spawn(|| crate::grove::build_all(repo_root, height_at, ca)));
+            let grove = (opts.buildings && crate::grove::grove_on()).then(|| s.spawn(|| crate::grove::build_with_plantings(repo_root, height_at, ca, &mut grove_plantings)));
             // citywide inland water bodies (inland_water.rs; `--no-citywide-lakes`).
             let iw = opts.citywide_lakes.then(|| {
                 s.spawn(|| -> Result<(crate::inland_water::InlandWater, Vec<Structure>)> {
@@ -1106,6 +1109,7 @@ impl LandmarkSet {
             None => None,
         };
         Ok(Self {
+            grove_plantings,
             landmarks,
             lights,
             tower_lights,

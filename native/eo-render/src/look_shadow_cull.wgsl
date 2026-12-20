@@ -168,6 +168,9 @@ fn shadow_cull(@builtin(global_invocation_id) gid: vec3<u32>) {
         caster = base_caster && kind == 9u && o.lod_role == 10u && groups[o.lod_group].detailed == 1u;
         mid_caster = caster;
         far_caster = caster;
+        // The same grove owner supplies C0 and posed sun pages. More
+        // distant cascades retain their original low-frequency geometry.
+        caster = caster && o.far_first_index != 2u;
     } else if (o.lod_role == 15u) {
         // Park AAA GLB props: hero meshes (`far_index_count != 0`) cast into cascade 0 only
         // within their visibility distance (`far_first_index`), avoiding millions of sub-texel

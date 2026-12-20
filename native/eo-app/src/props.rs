@@ -1847,7 +1847,8 @@ impl PropsRuntime {
         rt
     }
 
-    fn start_workers(&mut self, world: Arc<PropsWorld>, source: Arc<eo_sim::native::NativeSource>, facts: LibFacts) {
+    fn start_workers(&mut self, world: Arc<PropsWorld>, source: Arc<eo_sim::native::NativeSource>, facts: LibFacts,
+        mut grove: Option<eo_render::rigid_vegetation::grove::Worker>) {
         let (tx, rx): (Sender<(TilePack, u32)>, Receiver<(TilePack, u32)>) = std::sync::mpsc::channel();
         let junctions: Arc<Mutex<HashMap<eo_sim::TileKey, Arc<Vec<Arc<SignalJunction>>>>>> = Arc::new(Mutex::new(HashMap::new()));
         let p2 = self.p2;
@@ -1856,9 +1857,13 @@ impl PropsRuntime {
                 (tx.clone(), self.pending.clone(), self.camera.clone(), self.stop.clone(), self.in_flight.clone(), world.clone(), source.clone(), junctions.clone(), facts.clone());
             let view = self.view.clone();
             let ring_pending = [self.rings[0].pending.clone(), self.rings[1].pending.clone()];
+            let mut grove = grove.take();
             self.threads.push(std::thread::spawn(move || {
                 eo_render::hitch::worker_started(); // below the render thread
                 while !stop.load(Ordering::Relaxed) {
+                    if let Some(worker) = &mut grove {
+                        worker.try_cook();
+                    }
                     let next = {
                         let c = *cam.lock().unwrap();
                         let v = *view.lock().unwrap();
@@ -2140,7 +2145,8 @@ impl PropsRuntime {
                             .as_array()
                             .map(|arr| arr.iter().map(|r| (r["radius"].as_f64().unwrap_or(0.0), r["maxVehicles"].as_u64().unwrap_or(0) as usize)).collect())
                             .unwrap_or_default();
-                        self.start_workers(world.clone(), source.clone(), facts);
+                        let grove = renderer.props.get().and_then(|gpu| gpu.take_grove_worker());
+                        self.start_workers(world.clone(), source.clone(), facts, grove);
                         self.world = Some(world);
                         self.source = Some(source);
                         self.stats.ready_ms = Some(self.started.elapsed().as_secs_f64() * 1e3);

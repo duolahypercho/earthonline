@@ -362,7 +362,10 @@ impl Population {
         meshes: &Buffer,
         eye: [f32; 3],
         refreshed: u32,
-    ) {
+    ) -> (usize, usize) {
+        // Charge actual writes, including evictions and mesh descriptors,
+        // before lending the remaining capacity to low grove uploads.
+        let mut left = (MAX_WORDS * 4, MAX_TRANSFERS);
         let mut data = self.inner.lock().unwrap();
         data.serial += 1;
         data.eye = eye;
@@ -379,12 +382,16 @@ impl Population {
             },
         );
         let Some((sample, counts)) = latest else {
-            return;
+            return left;
         };
         data.last = sample.serial;
         data.state
             .advance_sample(&counts, &sample.resident, |id, mesh, words| {
+                left.0 = left.0.saturating_sub(std::mem::size_of::<Mesh>());
+                left.1 = left.1.saturating_sub(1);
                 if let Some(indices) = words {
+                    left.0 = left.0.saturating_sub(std::mem::size_of_val(indices));
+                    left.1 = left.1.saturating_sub(1);
                     queue.write_buffer(
                         ibuf,
                         u64::from(mesh.first) * 4,
@@ -404,6 +411,7 @@ impl Population {
         if sample.refreshed & 1 == 0 {
             report["c0_casters"] = Value::Null;
         }
+        left
     }
 }
 

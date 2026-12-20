@@ -1102,6 +1102,7 @@ pub struct Renderer {
     pub agents: std::sync::OnceLock<agents::AgentsGpu>,
     /// static street props (signals, signs, trees, pads), attached once their library is cooked.
     pub props: std::sync::OnceLock<props::PropsGpu>,
+    grove_sources: Option<rigid_vegetation::grove::Sources>,
     /// the ground vegetation and hill rock near the camera (`groundcover`; nothing attached draws nothing).
     pub groundcover: groundcover::GroundCover,
     /// bytes written through `write` since the last `update` (the
@@ -2570,6 +2571,7 @@ impl Renderer {
             street_radii: street::DEFAULT_STREET_RADII,
             agents: std::sync::OnceLock::new(), // agents
             props: std::sync::OnceLock::new(),  // props
+            grove_sources: None,
             groundcover,
             frame_upload_bytes: std::sync::atomic::AtomicU64::new(0),
             ocean_life: std::sync::OnceLock::new(),
@@ -3601,6 +3603,7 @@ impl Renderer {
     pub fn props_init(&self, ctx: &GpuContext) -> props::PropsInit {
         props::PropsInit {
             first_prop_id: self.object_count,
+            grove_sources: self.grove_sources.clone(),
             rt_receivers: self.rt_receivers,
             device: ctx.device.clone(),
             queue: ctx.queue.clone(),
