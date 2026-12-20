@@ -1627,6 +1627,7 @@ pub struct AgentsGpu {
     pub(crate) preview_variant: (bool, bool),
     enabled: AtomicBool,
     active: AtomicBool,
+    sampled_car_slots: std::sync::OnceLock<AtomicU32>,
     count: AtomicU32,
     pub mesh_count: u32,
     glass_end: u32,
@@ -3473,6 +3474,7 @@ impl AgentsGpu {
         Ok(Self {
             enabled: AtomicBool::new(true),
             active: AtomicBool::new(false),
+            sampled_car_slots: std::sync::OnceLock::new(),
             count: AtomicU32::new(0),
             mesh_count,
             glass_end: glass_draw_end(&lib.meshes),
@@ -4519,6 +4521,18 @@ impl AgentsGpu {
         pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
         let vehicles =self.people_pipes.as_ref().map_or(self.mesh_count, |(k, _, _)| *k);
         pass.multi_draw_indexed_indirect(&self.cmds, 0, vehicles);
+        if let Some(slots) = self.sampled_car_slots.get() {
+            slots.store(vehicles, Ordering::Relaxed);
+        }
+    }
+
+    /// The camera's opaque command prefix actually encoded by this draw.
+    /// One owner draws the still. A missing receiver or fallback records zero.
+    pub fn sample_car_receiver(&self, draw: impl FnOnce()) -> u32 {
+        let slots = self.sampled_car_slots.get_or_init(|| AtomicU32::new(0));
+        slots.store(0, Ordering::Relaxed);
+        draw();
+        slots.load(Ordering::Relaxed)
     }
 
     /// A library with interleaved people and vehicles keeps the ordinary draw.

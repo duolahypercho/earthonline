@@ -140,6 +140,24 @@ fn shot_city_receipt(start: &eo_render::counted::Stats, end: &eo_render::counted
     }))
 }
 
+// The submitted opaque prefix for the saved frame. These are cull results
+// before fragment discard, depth testing and any later draws.
+fn car_receiver_receipt(slots: u32, commands: &[[u32; 5]]) -> Result<Value> {
+    let prefix = commands.get(..slots as usize).ok_or_else(|| anyhow!("truncated car command list"))?;
+    let mut meshes = Vec::new();
+    let (mut instances, mut triangles) = (0u64, 0u64);
+    for (mesh, &[count, n, ..]) in prefix.iter().enumerate() {
+        if count == 0 || n == 0 { continue; }
+        meshes.push(mesh);
+        instances += u64::from(n);
+        triangles += u64::from(count / 3) * u64::from(n);
+    }
+    Ok(json!({
+        "encoded_slots": slots, "nonempty_draws": meshes.len(), "mesh_ids": meshes,
+        "mesh_instances": instances, "indexed_triangles": triangles
+    }))
+}
+
 // A still can first converge at its second read. Fixed captures can
 // only end on the requested step. Never draw an extra frame for a probe.
 fn shot_candidate(frame: usize, fixed: Option<usize>) -> bool {
@@ -1308,6 +1326,10 @@ impl Io<'_> {
         let missed = clusters.map(|c| c.stats().missed_copies);
         let mut feedback = ShotFeedback::new(pages, clusters.is_some());
         let probe = Renderer::city_coverage_requested();
+        let car_probe = self.renderer.agents.get().filter(|_| {
+            std::env::var_os("EO_METAL_FRAME_TIMES").as_deref() == Some(std::ffi::OsStr::new("1"))
+        });
+        let mut car_receipt = None;
         let mut sample = None;
         let res = (|| -> Result<(crate::display::Frame, usize, Option<&'static str>, (f64, f64), Vec<(usize, f64, f64)>, Option<f64>, Value)> {
             let mut frames = 0;
@@ -1318,6 +1340,7 @@ impl Io<'_> {
             let mut meter_gap: Option<f64> = None;
             let smoke = (self.args.shader_lab && self.args.lab_smoke).then(||
                 eo_render::lab_smoke::Smoke::new(&self.ctx.device, self.color.format(), &self.targets.depth, self.args.msaa));
+            let mut car_slots = 0;
             let img = loop {
                 for _ in 0..TAA_STEP {
                     if feedback.before_draw() {
@@ -1331,8 +1354,16 @@ impl Io<'_> {
                     if let Some(cluster) = clusters.filter(|_| self.renderer.planet_scene().is_none()) {
                         cluster.discover_buildings(&self.world.scene.objects, cam.eye);
                     }
-                    let render = || draw(self.ctx, self.renderer, self.attach, self.resolve, &self.targets.depth, cam);
-                    if probe && shot_candidate(frames + 1, fixed) {
+                    let candidate = shot_candidate(frames + 1, fixed);
+                    let mut render = || {
+                        let scene = || draw(self.ctx, self.renderer, self.attach, self.resolve, &self.targets.depth, cam);
+                        if let Some(a) = car_probe.filter(|_| candidate) {
+                            car_slots = a.sample_car_receiver(scene);
+                        } else {
+                            scene();
+                        }
+                    };
+                    if probe && candidate {
                         sample = Some(self.renderer.sample_shot_city((frames + 1) as u64, render));
                     } else {
                         render();
@@ -1382,6 +1413,12 @@ impl Io<'_> {
                 sample = None; // This candidate did not produce the saved image.
                 prev = Some(img.rgba);
             };
+            // Read only after the saved image drained the queue, under
+            // the same GPU lease and before any other camera can cull.
+            if let Some(a) = car_probe {
+                let commands = if car_slots == 0 { Vec::new() } else { a.commands_readback(self.ctx)? };
+                car_receipt = Some(car_receiver_receipt(car_slots, &commands)?);
+            }
             // (`--scene-light-capture`, CA0; nothing when off) the frame's scene light beside it.
             let scene_light = super::write_scene_light(self.ctx, self.renderer, png)?;
             Ok((img, frames, converged, last, trace, meter_gap, scene_light))
@@ -1400,6 +1437,9 @@ impl Io<'_> {
             "trace_frame_rms_share": trace.iter().map(|t| json!([t.0, (t.1 * 1e3).round() / 1e3, (t.2 * 1e6).round() / 1e6])).collect::<Vec<_>>(),
             "rule": format!("two frames {TAA_STEP} apart (one jitter cycle) under {TAA_RMS} RMS (8-bit), or the last three such differences within {} % of their mean RMS and half of their mean share of channels more than 8 levels apart; at least {TAA_MIN_FRAMES} and at most {TAA_MAX_FRAMES} frames, the camera still", TAA_STATIONARY * 100.0),
         });
+        if let Some(car) = car_receipt {
+            receipt["car_receiver"] = car;
+        }
         if let Some(sample) = sample {
             receipt["city_probe"] = sample.report();
         }
@@ -2461,6 +2501,17 @@ mod tests {
     use eo_data::groundscale;
     use eo_data::roof_colours::PlanFrame;
     use eo_landmarks::data::LandmarksJs;
+
+    #[test]
+    fn car_receiver_receipt_counts_only_submitted_opaque_draws() {
+        let commands = [[9, 2, 0, 0, 0], [0, 5, 0, 0, 0], [6, 0, 0, 0, 0], [12, 3, 0, 0, 0]];
+        let car = car_receiver_receipt(3, &commands).unwrap();
+        assert_eq!(car["mesh_ids"], json!([0]));
+        assert_eq!(car["mesh_instances"], 2);
+        assert_eq!(car["indexed_triangles"], 6);
+        assert_eq!(car_receiver_receipt(0, &commands).unwrap()["nonempty_draws"], 0);
+        assert!(car_receiver_receipt(5, &commands).is_err());
+    }
 
     #[test]
     fn shot_capture_covers_all_possible_final_images() {
