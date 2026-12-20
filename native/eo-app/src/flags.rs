@@ -132,6 +132,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--nanite-city".into(), "--no-nanite-city".into()));
     registered.insert(("--nanite-groves".into(), "--no-nanite-groves".into()));
     registered.insert(("--metahuman-fit".into(), "--no-metahuman-fit".into()));
+    registered.insert(("--metahuman-trace-pose".into(), "--no-metahuman-trace-pose".into()));
     registered.insert(("--virtual-texturing".into(), "--no-virtual-texturing".into()));
     registered.insert(("--virtual-texturing-city".into(), "--no-virtual-texturing-city".into()));
     registered.insert(("--vt-split-feedback".into(), "--no-vt-split-feedback".into()));
