@@ -167,6 +167,8 @@ pub mod rt_path_trace; // opt-in multi-bounce path tracer (`--path-trace` / `--r
 pub mod rt_reflect; // ray-traced reflections (`--rt-reflect`)
 pub mod rt_restir_di; // NVIDIA ReSTIR DI direct local-light resampling (`--restir-di` / `--realtime-pt`)
 pub mod rt_leaf; // (`--rt-shadows`) every drawn crown's alpha-tested leaf cards for the traced sun shadow
+#[cfg(all(test, target_os = "macos"))]
+mod rt_actor_tests;
 pub mod rt_scene; // the traced scene every ray-traced pass shares (`--rt-gi`, `--rt-reflect`, `--rt-shadows`)
 pub mod rt_shadow; // primary hardware ray-traced sun shadows (`--rt-shadows`)
 pub mod rt_sharc; // NVIDIA SHaRC world-space Spatial Hash Radiance Cache (`--sharc` / `--realtime-pt`)
