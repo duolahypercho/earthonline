@@ -1,5 +1,7 @@
 //! The selected lamp tile after rasterization. The only dynamic caster is
 //! one cooked understory. Compare a whole draw with its two disjoint parts.
+//! The test binds the packed grove directly. Live descriptor publication
+//! and the ordinary props attachment are separate play checks.
 use super::super::*;
 use crate::{
     GpuContext, GpuOptions, Renderer,
@@ -167,11 +169,14 @@ fn moving_lamp_resolves_swaying_grove_blades() {
     };
     let scope = ctx.device.push_error_scope(wgpu::ErrorFilter::Validation);
     let lighting = LightingOptions { light_shadows: 1, light_shadow_moving: true, ..LightingOptions::OFF };
-    with_shader_features(ShaderFeatures { lx_bits: lighting.mask(), ..ShaderFeatures::NONE }, || {
-        measure(&ctx, lighting);
-    });
+    let draw = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        with_shader_features(ShaderFeatures { lx_bits: lighting.mask(), ..ShaderFeatures::NONE }, || {
+            measure(&ctx, lighting);
+        });
+    }));
     let err = pollster::block_on(scope.pop());
     assert!(err.is_none(), "validation error: {err:?}");
+    if let Err(cause) = draw { std::panic::resume_unwind(cause); }
 }
 
 fn measure(ctx: &GpuContext, lighting: LightingOptions) {
@@ -263,13 +268,21 @@ fn measure(ctx: &GpuContext, lighting: LightingOptions) {
         assert!(wood.iter().any(|&z| z < u16::MAX));
         assert!(wins >= 64, "only {wins} texels see a blade ahead of the wood");
         let center = x as f64 / wins as f64;
-        eprintln!("grove lamp time {t}s, blade wins {wins}, mean column {center:.2}");
-        (whole, center)
+        let rows = blades.iter().enumerate().filter(|(_, z)| **z < u16::MAX);
+        let (sum, count) = rows.fold((0usize, 0usize), |(sum, n), (i, _)| {
+            (sum + i % TILE_PX as usize, n + 1)
+        });
+        assert!(count >= wins);
+        let blade_x = sum as f64 / count as f64;
+        eprintln!("grove lamp time {t}s, blade wins {wins}, mean {center:.2}, blade-only {count} at {blade_x:.2}");
+        (whole, center, blades, blade_x)
     };
     // Seed 11 at z=-20 drives opposite gusts along +X and -X. Require
     // visible motion in the expected direction and exact recovery.
-    let (a, right) = pose(0.);
-    let (b, left) = pose(4.);
+    let (a, right, blades_a, x0) = pose(0.);
+    let (b, left, blades_b, x4) = pose(4.);
+    assert!(blades_a != blades_b, "blade-only depth did not move");
+    assert!(x0 > x4 + 1., "blade-only columns {x0} and {x4}");
     assert!(right > left + 1., "blade centers {right} and {left}");
     assert!(a != b, "gusts did not move the full shadow");
     assert!(a == read(0., 0..plant.count), "wind pose did not repeat");
