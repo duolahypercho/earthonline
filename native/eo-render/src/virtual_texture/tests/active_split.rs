@@ -355,6 +355,21 @@ fn four_real_packs_compare_feedback_and_outputs() {
     assert_eq!(ctx.info.backend, wgpu::Backend::Metal);
     let (device, queue) = (&ctx.device, &ctx.queue);
     let src = shader();
+    // Reconstruct each channel through the independent single-map filter.
+    // This chart includes anisotropic footprints, negative UVs and fractional
+    // LODs, where integer-level fetches alone cannot establish equivalence.
+    let separate = src.replace("let t=vt_tap(uv,dx,dy,layer);", r#"
+        let f = vt_filter(dx,dy);
+        let lo = vt_lookup(layer,uv,u32(f.lod));
+        var hi = lo;
+        if (fract(f.lod) > 0.) { hi = vt_lookup(layer,uv,u32(ceil(f.lod))); }
+        let pair = VtPair(lo,hi,f);
+        let a = vt_map(cc0_albedo,pair);
+        let n = vt_map(cc0_normal,pair).xy * 2. - 1.;
+        let r = vt_map(cc0_rhm,pair);
+        let t = Cc0Tap(a,n,r.x,r.y,r.z,r.w);
+    "#);
+    assert_ne!(src, separate, "independent chart was not installed");
     let mut failures = vec![];
     let mut previous = None;
     for fine in [0, 8, runtime::SLOTS - runtime::LOCKED] {
@@ -378,6 +393,11 @@ fn four_real_packs_compare_feedback_and_outputs() {
         } else {
             (render(false), render(true))
         };
+        let (reference, requests) = draw(
+            device, queue, &a.views, &a.sampler, &bytes, &separate, false, 256, 256,
+        );
+        assert!(reference == image, "single-map and shared footprints differ at {fine} fine pages");
+        assert!(requests == feedback, "single-map and shared feedback differ at {fine} fine pages");
         let pixels = 256 * 256;
         assert_eq!(image.len(), 28 * pixels);
         assert!(
