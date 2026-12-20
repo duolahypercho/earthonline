@@ -366,6 +366,22 @@ impl Upload {
         result
     }
 
+    #[cfg(test)]
+    pub(in crate::cluster_draw) fn test_resident(
+        kind: ObjectKind,
+        material: u32,
+        vertices: &[Vertex],
+        indices: &[u32],
+        cook: impl FnOnce(Candidate) -> Option<Candidate>,
+    ) -> Self {
+        let source = Source::read(kind, material, vertices, indices).unwrap();
+        Self {
+            candidates: cook(source.candidate(0)).into_iter().collect(),
+            sources: vec![(0, source)],
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.sources.is_empty() && self.candidates.is_empty()
     }

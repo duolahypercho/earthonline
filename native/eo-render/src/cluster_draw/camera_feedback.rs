@@ -4,7 +4,7 @@ use crate::{
     COUNTER_WORDS, CullParams, RendererInit,
     authored::{GpuLodGroup, GpuMaterial},
     cluster_draw::*,
-    cluster_geometry::Storage,
+    cluster_geometry::{MISSING, Storage},
     scene::{BLEND_BIT, GpuObject, LOD_KIT_BOX, LOD_KIT_NEAR, LOD_NEAR, ObjectKind, Vertex},
 };
 use bytemuck::Zeroable;
@@ -13,6 +13,15 @@ use wgpu::util::DeviceExt;
 
 #[test]
 fn nanite_camera_gpu_cull_turns_and_rejects_stale_feedback() {
+    camera_gpu_cull(false);
+}
+
+#[test]
+fn nanite_camera_gpu_paged_kit_returns_after_shortlist_eviction() {
+    camera_gpu_cull(true);
+}
+
+fn camera_gpu_cull(pressure: bool) {
     let opts = crate::GpuOptions::default();
     let ctx = match GpuContext::new(GpuContext::create_instance(&opts), None, opts) {
         Ok(ctx) => ctx,
@@ -37,7 +46,9 @@ fn nanite_camera_gpu_cull_turns_and_rejects_stale_feedback() {
 
     // Cross two bitmap words and a cull workgroup. The three opaque
     // parents occupy disjoint ranges. A fourth blend draw never qualifies.
-    const N: usize = 67;
+    const PRESSURE_FIRST: usize = 67;
+    const PRESSURE_COUNT: usize = 64;
+    const N: usize = PRESSURE_FIRST + PRESSURE_COUNT;
     const KIT: usize = 31;
     const MODEL: usize = 32;
     const BOX: usize = 65;
@@ -93,12 +104,16 @@ fn nanite_camera_gpu_cull_turns_and_rejects_stale_feedback() {
     assert_eq!(wide.index_count, 98_304);
     indices.extend([0, 128, 129 * 128]);
 
+    // ID reuse must change both the material and the source indices.
+    let replacement_first = indices.len() as u32;
+    indices.extend([0, 1, 2].repeat(4));
+
     let mut group = GpuLodGroup {
         ready: 1,
         detailed: 1,
         ..GpuLodGroup::zeroed()
     };
-    let materials = [GpuMaterial::vertex_colour()];
+    let materials = [GpuMaterial::vertex_colour(); 2];
     let init = RendererInit {
         vertices: &vertices,
         indices: &indices,
@@ -151,7 +166,7 @@ fn nanite_camera_gpu_cull_turns_and_rejects_stale_feedback() {
     });
     q.write_buffer(&ib, 0, bytemuck::cast_slice(&indices));
     let vb = buffer(bytemuck::cast_slice(&vertices), Usage::VERTEX);
-    let ob = buffer(bytemuck::cast_slice(&objects), Usage::STORAGE | Usage::COPY_DST);
+    let ob = buffer(bytemuck::cast_slice(&objects), rw);
     let params = buffer(
         bytemuck::bytes_of(&CullParams::zeroed()),
         Usage::UNIFORM | Usage::COPY_DST,
@@ -257,11 +272,7 @@ fn nanite_camera_gpu_cull_turns_and_rejects_stale_feedback() {
     // 0.8 px, while the projected sphere exceeds 1 px. Only the latter
     // requests the fine page in an otherwise empty startup cell.
     let o = objects[KIT];
-    draw.offer_kit(
-        12,
-        KIT as u32,
-        1,
-        vec![kit::Candidate {
+    let paged = kit::Candidate {
             object: 0,
             kind: ObjectKind::Kit,
             materials: vec![0],
@@ -285,8 +296,19 @@ fn nanite_camera_gpu_cull_turns_and_rejects_stale_feedback() {
                 }],
                 ..Default::default()
             }),
-        }],
-    );
+    };
+    if pressure {
+        draw.offer_upload(
+            12,
+            KIT as u32,
+            1,
+            kit::Upload::test_resident(
+                ObjectKind::Kit, o.material, &vertices[..4], &indices[..12], |_| Some(paged),
+            ),
+        );
+    } else {
+        draw.offer_kit(12, KIT as u32, 1, vec![paged]);
+    }
     let install_model = || {
         draw.queue_model(
             MODEL as u32,
@@ -427,6 +449,201 @@ fn nanite_camera_gpu_cull_turns_and_rejects_stale_feedback() {
     assert_eq!(warm.kit_switches, resident.kit_switches);
     assert_eq!(warm.uploaded_bytes, resident.uploaded_bytes);
     assert_eq!(warm.evicted_pages, resident.evicted_pages);
+    if pressure {
+        let mut row = objects[MODEL];
+        row.lod_role = crate::scene::LOD_ALWAYS;
+        row.lod_group = crate::scene::NO_GROUP;
+        // Each distractor is an independent live parent of the same immutable
+        // fixture geometry. Camera feedback must arrive from the city cull.
+        q.write_buffer(
+            &ob,
+            (PRESSURE_FIRST * size_of::<GpuObject>()) as u64,
+            bytemuck::cast_slice(&[row; PRESSURE_COUNT]),
+        );
+        let offer = |id: usize| {
+            draw.offer_upload(
+                id as u32,
+                id as u32,
+                1,
+                kit::Upload::test_resident(
+                    ObjectKind::Model, row.material, &vertices[4..8], &indices[12..24], Some,
+                ),
+            );
+        };
+        let back = || {
+            let mut cam = Camera::new(Vec3::ZERO, std::f32::consts::PI, 0., 1.);
+            cam.fov_y_deg = 90.;
+            q.write_buffer(
+                &params,
+                0,
+                bytemuck::bytes_of(&CullParams {
+                    planes: crate::frustum_planes(cam.view_proj()).map(|v| v.to_array()),
+                    view_proj: cam.view_proj().to_cols_array_2d(),
+                    object_count: N as u32,
+                    compact: 1,
+                    group_count: 1,
+                    blend_base: N as u32,
+                    ..CullParams::zeroed()
+                }),
+            );
+            draw.update(q, &cam, 100);
+            let mut enc = d.create_command_encoder(&Default::default());
+            draw.clear(&mut enc);
+            enc.clear_buffer(&counts, 0, None);
+            enc.clear_buffer(&commands, 0, None);
+            {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&cull);
+                pass.set_bind_group(0, &bg, &[]);
+                pass.dispatch_workgroups((N as u32).div_ceil(64), 1, 1);
+                draw.encode(&mut pass);
+            }
+            draw.feedback(&mut enc);
+            enc.copy_buffer_to_buffer(&draw.routes, 0, &staging, 0, draw.routes.size());
+            q.submit([enc.finish()]);
+            let words: Vec<u32> =
+                bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &staging).unwrap());
+            draw.take_feedback(q);
+            let mut bits = [0u32; N.div_ceil(32)];
+            for id in std::iter::once(MODEL).chain(PRESSURE_FIRST..N) {
+                bits[id / 32] |= 1 << (id % 32);
+            }
+            assert_eq!(&words[2 * N..2 * N + bits.len()], &bits, "turned GPU cull");
+            assert_ne!(words[KIT], 2, "offscreen Kit must never contribute");
+            assert_eq!(draw.stats().consumed_serial, draw.stats().submitted_serial);
+            words[KIT]
+        };
+        let saved = || draw.roster()["kit_returns"].clone();
+        let page_state = |bank: usize| {
+            let offset = ((draw.static_pages + bank * draw.bank_pages) * 4) as u64;
+            let probe = d.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 4,
+                usage: Usage::COPY_DST | Usage::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut enc = d.create_command_encoder(&Default::default());
+            enc.copy_buffer_to_buffer(&draw.slots, offset, &probe, 0, 4);
+            q.submit([enc.finish()]);
+            let bytes = crate::read_mapped(&ctx, &probe).unwrap();
+            u32::from_le_bytes(bytes[..4].try_into().unwrap())
+        };
+        let active_bank = || {
+            draw.roster()["active"].as_array().unwrap().iter()
+                .find(|item| item["object"] == KIT)
+                .map(|item| item["bank"].as_u64().unwrap() as usize)
+        };
+        let verify_page = || {
+            let bank = active_bank().expect("Kit bank must be active");
+            let slot = page_state(bank);
+            assert!(slot < draw.stats().slots, "current GPU physical page");
+            let (_, captured) = draw.coverage_roster();
+            let data = captured.iter().find(|item| item.object == KIT as u32).unwrap();
+            assert!(!data.exact_replay);
+            assert_eq!(&*data.slots, &[slot]);
+            assert_eq!(data.clusters[0].fine_count, 12);
+            let header = size_of::<Cluster>() as u64;
+            let probe = d.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: header + 16 + size_of::<GpuObject>() as u64,
+                usage: Usage::COPY_DST | Usage::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut enc = d.create_command_encoder(&Default::default());
+            enc.copy_buffer_to_buffer(
+                &draw.metadata, u64::from(data.cluster_base) * header, &probe, 0, header,
+            );
+            let first = draw.pool_first + slot * PAGE_INDICES as u32;
+            enc.copy_buffer_to_buffer(&draw.indices, u64::from(first) * 4, &probe, header, 16);
+            enc.copy_buffer_to_buffer(
+                &ob, (KIT * size_of::<GpuObject>()) as u64, &probe,
+                header + 16, size_of::<GpuObject>() as u64,
+            );
+            q.submit([enc.finish()]);
+            let bytes = crate::read_mapped(&ctx, &probe).unwrap();
+            let current: Cluster = bytemuck::pod_read_unaligned(&bytes[..header as usize]);
+            assert_eq!(current.object_id, KIT as u32);
+            assert_eq!(current.page as usize, draw.static_pages + bank * draw.bank_pages);
+            assert_eq!(current.fine_count, 12);
+            let payload: Vec<u32> =
+                bytemuck::pod_collect_to_vec(&bytes[header as usize..header as usize + 16]);
+            let current_object: GpuObject =
+                bytemuck::pod_read_unaligned(&bytes[header as usize + 16..]);
+            assert_eq!((current_object.lod_group, current_object.lod_role), (0, LOD_KIT_NEAR));
+            assert_eq!(payload, [0, 3, 6, 9], "actual resident page face offsets");
+            (bank, data.first_serial)
+        };
+
+        let (before_bank, before_serial) = verify_page();
+        let pixels = KitPixels::new(&ctx, &draw, &ob, &vb, &ib);
+        // Install before the following selection, then resolve its actual GPU cut.
+        frame(KIT, true, 12);
+        pixels.check(&ctx, &draw, KIT as u32, 0, true, 12);
+
+        let turn_and_evict = || {
+            back();
+            for id in PRESSURE_FIRST..PRESSURE_FIRST + kit::BANKS {
+                offer(id);
+            }
+            for _ in 0..=kit::BANKS {
+                back();
+            }
+            assert!(active_bank().is_none(), "camera turn displaced the original bank");
+            for id in PRESSURE_FIRST..N {
+                offer(id);
+            }
+            assert_eq!(back(), 0, "old Kit must be an ordinary draw");
+            assert_eq!(saved()["entries"], 1, "shortlist actually evicted a previously owned Kit");
+        };
+        turn_and_evict();
+        assert_eq!(page_state(before_bank), MISSING, "old physical lease must be invalidated");
+        draw.park();
+        let parked = draw.stats();
+        frame(KIT, false, 12);
+        assert_eq!(draw.stats().kit_switches, parked.kit_switches);
+        assert_eq!(saved()["restored"], 0, "no restoration from pre-return votes");
+        let fallback = frame(KIT, true, 3);
+        assert_eq!((fallback.fallback, fallback.uploaded_pages), (1, 1));
+        assert_eq!(saved()["restored"], 1);
+        pixels.check(&ctx, &draw, KIT as u32, 0, false, 3);
+        assert_eq!(frame(KIT, true, 12).fine, 1);
+        let (_, returned_serial) = verify_page();
+        assert!(returned_serial > before_serial, "fresh bank ownership");
+        pixels.check(&ctx, &draw, KIT as u32, 0, true, 12);
+
+        // Produce a real old-generation A vote with no active bank, then
+        // release the reservation before the next advance_kit call.
+        turn_and_evict();
+        frame(KIT, false, 12);
+        assert_eq!(saved()["entries"], 1);
+        draw.remove_kit_range(q, KIT as u32, 1);
+        assert_eq!(saved()["entries"], 0);
+        let replacement = GpuObject {
+            first_index: replacement_first,
+            material: 1,
+            ..objects[KIT]
+        };
+        q.write_buffer(
+            &ob,
+            (KIT * size_of::<GpuObject>()) as u64,
+            bytemuck::bytes_of(&replacement),
+        );
+        draw.offer_upload(
+            12, KIT as u32, 1,
+            kit::Upload::test_resident(
+                ObjectKind::Kit, 1, &vertices[..4],
+                &indices[replacement_first as usize..], |_| None,
+            ),
+        );
+        check(KIT, replacement, false, 12, true);
+        assert!(active_bank().is_none(), "old-generation GPU vote admitted replacement");
+        let stats = check(KIT, replacement, true, 12, true);
+        assert_eq!((stats.fine, stats.uploaded_pages), (0, 0));
+        assert_eq!(saved()["restored"], 1, "replacement must use its own exact recipe");
+        assert_eq!(page_state(active_bank().unwrap()), MISSING);
+        pixels.check(&ctx, &draw, KIT as u32, 1, false, 12);
+        return;
+    }
     frame(MODEL, false, 12);
     frame(MODEL, true, 12);
     draw.remove_model(q, MODEL as u32);
@@ -468,4 +685,147 @@ fn nanite_camera_gpu_cull_turns_and_rejects_stale_feedback() {
     q.write_buffer(&ob, (WIDE_MARK * size_of::<GpuObject>()) as u64, bytemuck::bytes_of(&wide_mark));
     check(WIDE_MARK, wide_mark, false, wide_mark.index_count, true);
     check(WIDE_MARK, wide_mark, true, wide_mark.index_count, true);
+}
+
+// Analytical fixture projection; real hardware raster and GPU material
+// resolve consume the live city row, selected cut and assembled indices.
+const KIT_PIXEL_PROJECTION: &str = r#"
+struct Object {
+    lo: vec3f, index_count: u32,
+    hi: vec3f, first_index: u32,
+    base_vertex: i32, kind: u32, copy: u32, material: u32,
+    lod: vec4u,
+}
+@group(0) @binding(0) var<storage, read> objects: array<Object>;
+struct VOut {
+    @builtin(position) clip: vec4f,
+    @location(4) @interpolate(flat) object: u32,
+    @location(5) @interpolate(flat) material: u32,
+}
+@vertex
+fn vs(@location(0) pos: vec3f, @location(1) color: u32,
+      @builtin(instance_index) inst: u32,) -> VOut {
+    let o = objects[inst];
+    var out: VOut;
+    out.clip = vec4f(pos.x * 0.4, pos.y * 0.8, 0.5, 1.);
+    out.object = inst;
+    out.material = o.material + (color >> 24u);
+    return out;
+}
+"#;
+
+struct KitPixels {
+    scene: wgpu::BindGroup,
+    empty: wgpu::BindGroup,
+    vb: wgpu::Buffer,
+    ib: wgpu::Buffer,
+}
+
+impl KitPixels {
+    fn new(
+        ctx: &GpuContext, draw: &ClusterDraw, ob: &wgpu::Buffer,
+        vb: &wgpu::Buffer, ib: &wgpu::Buffer,
+    ) -> Self {
+        let d = &ctx.device;
+        let city = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let scene = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &city,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: ob.as_entire_binding() }],
+        });
+        let light = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[],
+        });
+        let empty = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &light,
+            entries: &[],
+        });
+        draw.raster.as_ref().unwrap().install(
+            d, &city, &light, KIT_PIXEL_PROJECTION,
+            &[
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0,
+                },
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Uint32, offset: 16, shader_location: 1,
+                },
+            ],
+        );
+        Self { scene, empty, vb: vb.clone(), ib: ib.clone() }
+    }
+
+    fn check(
+        &self, ctx: &GpuContext, draw: &ClusterDraw, id: u32, material: u32,
+        both: bool, index_count: u32,
+    ) {
+        const SIZE: u32 = 8;
+        const PITCH: u32 = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        const PLANE: u64 = (SIZE * PITCH) as u64;
+        const RAW: u64 = (SIZE * SIZE * 8) as u64;
+        let d = &ctx.device;
+        let raster = draw.raster.as_ref().unwrap();
+        let mut enc = d.create_command_encoder(&Default::default());
+        raster.encode_with(
+            d, &mut enc, &self.scene, |p| p.set_bind_group(1, &self.empty, &[]),
+            &self.vb, &self.ib, (SIZE, SIZE),
+        );
+        let view = raster.view().unwrap();
+        let probe = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: PLANE + RAW + view.slots.len() as u64 * DRAW_ARGS_BYTES,
+            usage: Usage::COPY_DST | Usage::MAP_READ,
+            mapped_at_creation: false,
+        });
+        enc.copy_texture_to_buffer(
+            view.ids.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &probe,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0, bytes_per_row: Some(PITCH), rows_per_image: Some(SIZE),
+                },
+            },
+            wgpu::Extent3d { width: SIZE, height: SIZE, depth_or_array_layers: 1 },
+        );
+        enc.copy_buffer_to_buffer(&view.pixels, 0, &probe, PLANE, RAW);
+        enc.copy_buffer_to_buffer(
+            &view.commands, view.command_offset, &probe, PLANE + RAW,
+            view.slots.len() as u64 * DRAW_ARGS_BYTES,
+        );
+        ctx.queue.submit([enc.finish()]);
+        let words: Vec<u32> =
+            bytemuck::pod_collect_to_vec(&crate::read_mapped(ctx, &probe).unwrap());
+        for (x, y, hit) in [(0, 0, false), (5, 5, true), (2, 2, both)] {
+            let at = (y * (PITCH / 4) + x * 2) as usize;
+            let raw = (PLANE / 4) as usize + (y * SIZE * 2 + x * 2) as usize;
+            let pixel = [words[raw], words[raw + 1]];
+            if hit {
+                assert_eq!(&words[at..at + 2], &[id, material], "GPU material winner");
+                let (record, primitive, _) = view.decode(pixel).unwrap();
+                assert_eq!(&record[..2], &[id, material]);
+                let (slot, _, _) =
+                    crate::cluster_geometry::nanite_pages::visibility::unpack(pixel).unwrap();
+                let at = ((PLANE + RAW) / 4) as usize + slot as usize * 5;
+                let cmd = &words[at..at + 5];
+                assert_eq!((cmd[0], cmd[1], cmd[3], cmd[4]), (index_count, 1, 0, slot));
+                assert!(primitive < cmd[0] / 3, "winner must lie in its current GPU slot");
+            } else {
+                assert_eq!(&words[at..at + 2], &[u32::MAX; 2], "clear GPU material pixel");
+                assert!(view.decode(pixel).is_none());
+            }
+        }
+    }
 }
