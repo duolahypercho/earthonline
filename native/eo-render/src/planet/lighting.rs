@@ -342,7 +342,7 @@ impl Renderer {
     /// mountainous region instead tests against the nearest cooked surface.
     pub fn trace_camera_supported(&self) -> bool {
         let Some((_, eye, _, _)) = self.look.current_camera() else {
-            return true;
+            return false;
         };
         match &self.planet {
             None => eye.y <= crate::rt_scene::RT_OVERVIEW_SKIP_ALT_M,
@@ -380,6 +380,8 @@ impl Renderer {
             Some("incompatible city light transport")
         } else if draw.trace.is_none() {
             Some("requires ray queries, Lumen screen probes and an opaque composite")
+        } else if self.look.current_camera().is_none() {
+            Some("waiting for the regional camera")
         } else if !in_range {
             Some("camera outside the supported regional surface range")
         } else if !live {

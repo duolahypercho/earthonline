@@ -5622,6 +5622,12 @@ impl Renderer {
             city_pass(enc, true, true, CityPart::Rest, lts.map(|(q, b)| (q, b + lighting::Q_CITY_REST)), None, None);
         } else {
             if let Some(depths) = &self.lumen_depths { depths.invalidate(); }
+            // The same terrain cut can straddle trace range. Re-entering at
+            // the previous pose must not revive a pre-gap shadow history.
+            if self.planet.is_some() && view_scene.is_some() {
+                if let Some(shadow) = &self.rt_shadow { shadow.invalidate_region(); }
+                if let Some(contact) = &self.rt_contact { contact.restart(); }
+            }
             lighting::empty_span(enc, lts, lighting::Q_RT_SHARC, "rt-sharc (off)");
             lighting::empty_span(enc, lts, lighting::Q_RT_PRE_VEL, "rt-pre-vel (off)");
             lighting::empty_span(enc, lts, lighting::Q_RT_RESTIR_DI, "rt-restir-di (off)");

@@ -176,7 +176,8 @@ fn prerequisites(scene: bool, gi: bool, reflection: bool, f: &eo_render::look::S
 }
 
 pub(super) fn state(r: &Renderer) -> Value {
-    let scene = r.view_rt_scene().filter(|_| r.trace_camera_supported());
+    let attached = r.view_rt_scene();
+    let scene = attached.filter(|s| r.trace_camera_supported() && s.live());
     let gi = scene.and(r.rt_gi());
     let refl = scene.and(r.rt_reflect());
     let cards = scene.map(|s| s.lumen_surface_cache_stats());
@@ -240,11 +241,13 @@ pub(super) fn state(r: &Renderer) -> Value {
     });
     json!({
         "history": r.lumen_history_report(),
-        "radiance_coverage": cache.filter(|c| c.lumen_radiance_cache_active()).map(|c| c.lumen_radiance_cache_report()),
+        "radiance_coverage": cache.filter(|c| c.lumen_radiance_cache_active()
+            && count("radiance_cache",Some(c.lumen_radiance_cache_frames())).is_some_and(|n| n > 0))
+            .map(|c| c.lumen_radiance_cache_report()),
         "trace_authored":{
             "configured":r.look.options.trace_authored,
             "compiled":compiled.trace_authored,
-            "scene_attached":scene.is_some(),
+            "scene_attached":attached.is_some(),
             "tlas_live":scene.is_some_and(|s| s.live()),
             "requested_model_ranges":eo_render::rt_scene::traced_model_ranges().len()
         },
