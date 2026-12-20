@@ -275,21 +275,13 @@ fn planet_canberra_kit_rebase() -> Result<()> {
     })
 }
 
-#[test]
-fn planet_registered_regions_gpu() -> Result<()> {
-    let (Some(campus), Some(berlin)) = (
-        std::env::var_os("EO_PLANET_CANBERRA"),
-        std::env::var_os("EO_PLANET_BERLIN"),
-    ) else {
-        eprintln!("optional Canberra and Berlin package pair absent");
-        return Ok(());
-    };
-    let grid = tests::grid();
-    let lib = KitLibrary::load()?;
-    let (set, authored) = registry(&grid, &lib)?;
+fn registered_renderer(
+    ctx: &GpuContext,
+    lib: &KitLibrary,
+    authored: &AuthoredSet,
+    debug_ids: bool,
+) -> Result<Renderer> {
     let table = &authored.materials;
-    let opts = GpuOptions::default();
-    let ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts)?;
     let base = GpuObject::new(ObjectKind::Terrain, [-1.; 3], [1.; 3], 0, 3, 0);
     let vertices = [[-1., 0., -1.], [1., 0., -1.], [0., 0., 1.]].map(|pos| Vertex {
         pos,
@@ -297,7 +289,7 @@ fn planet_registered_regions_gpu() -> Result<()> {
         color: u32::MAX,
     });
     let mut renderer = Renderer::from_init(
-        &ctx,
+        ctx,
         &RendererInit {
             vertices: &vertices,
             indices: &[0, 2, 1],
@@ -313,12 +305,12 @@ fn planet_registered_regions_gpu() -> Result<()> {
             color_format: FORMAT,
             sample_count: 1,
             multiplier: 1,
-            debug_ids: true,
+            debug_ids,
             blend_first_object: 1,
         },
     )?;
     let maps = maps::bake_all(
-        &lib,
+        lib,
         &table.layers,
         maps::HIGH_RES,
         Some(&eo_assets::default_cache_dir()),
@@ -334,6 +326,27 @@ fn planet_registered_regions_gpu() -> Result<()> {
     sky.render_scale = 1.;
     renderer.look.set_sky_options(sky);
     renderer.look.set_time_of_day(13.);
+    Ok(renderer)
+}
+
+#[path = "lighting_gpu.rs"]
+mod lighting_gpu;
+
+#[test]
+fn planet_registered_regions_gpu() -> Result<()> {
+    let (Some(campus), Some(berlin)) = (
+        std::env::var_os("EO_PLANET_CANBERRA"),
+        std::env::var_os("EO_PLANET_BERLIN"),
+    ) else {
+        eprintln!("optional Canberra and Berlin package pair absent");
+        return Ok(());
+    };
+    let grid = tests::grid();
+    let lib = KitLibrary::load()?;
+    let (set, authored) = registry(&grid, &lib)?;
+    let opts = GpuOptions::default();
+    let ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts)?;
+    let mut renderer = registered_renderer(&ctx, &lib, &authored, true)?;
     for (name, file, pos, way, triangles) in [
         ("campus", campus, "-35.278,149.1186,806", 37526820, 66086),
         ("berlin", berlin, "52.51994,13.405,100", 1571120657, 111624),
