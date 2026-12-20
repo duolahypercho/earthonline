@@ -175,6 +175,8 @@ pub struct Cc0Stats {
     pub sets: usize,
     pub from_cache: usize,
     pub cooked: usize,
+    pub neutral_scans: Vec<&'static str>,
+    pub neutral_detail: Vec<&'static str>,
     pub longest_set_ms: f64,
     pub first_set_at_ms: Option<f64>,
     pub all_received_at_ms: Option<f64>,
@@ -193,7 +195,31 @@ pub struct Cc0Stats {
 
 enum Payload {
     Full(ac::CookedSet),
-    Virtual(eo_assets::virtual_texture::Pack),
+    Virtual(&'static str, eo_assets::virtual_texture::Pack),
+    NeutralDetail(&'static str, ac::CookedSet),
+}
+
+impl Cc0Stats {
+    /// Routing to a material slot is independent of the payload it received.
+    fn received(&mut self, item: &Payload) -> &'static str {
+        match item {
+            Payload::Virtual(id, pack) if pack.fallback => self.neutral_scans.push(id),
+            Payload::NeutralDetail(id, _) => self.neutral_detail.push(id),
+            Payload::Virtual(_, pack) => return self.loaded(pack.cached),
+            Payload::Full(set) => return self.loaded(set.from_cache),
+        }
+        "neutral"
+    }
+
+    fn loaded(&mut self, cached: bool) -> &'static str {
+        if cached {
+            self.from_cache += 1;
+            "cached"
+        } else {
+            self.cooked += 1;
+            "cooked"
+        }
+    }
 }
 type Arrival = (ac::SetKind, u32, Result<Payload, String>);
 
@@ -477,9 +503,9 @@ impl Cc0Runtime {
                                                 eprintln!("vt: {} unavailable, using neutral pinned fallback: {err:#}", def.id);
                                                 eo_assets::virtual_texture::unavailable_scan(def)
                                             });
-                                        Ok(Payload::Virtual(pack))
+                                        Ok(Payload::Virtual(def.id, pack))
                                     } else {
-                                        eo_assets::virtual_texture::load_scan(&root, def, cache.as_deref(), rebuild).map(Payload::Virtual)
+                                        eo_assets::virtual_texture::load_scan(&root, def, cache.as_deref(), rebuild).map(|p| Payload::Virtual(def.id, p))
                                     }
                                 } else {
                                     ac::load_cached(&root, def, cache.as_deref()).map(Payload::Full)
@@ -490,14 +516,15 @@ impl Cc0Runtime {
                             }
                             CookItem::Detail(layer, slot) => {
                                 let r = ac::cook_detail_cached_with_options(&root, *slot, cache.as_deref(), periodic)
+                                    .map(Payload::Full)
                                     .or_else(|err| {
                                         if eo_render::virtual_texture::city_source(ac::DETAIL_SOURCES[*slot]) {
                                             eprintln!("vt: detail-{} unavailable, using neutral detail fallback: {err:#}", slot);
-                                            Ok(eo_assets::virtual_texture::unavailable_detail(*slot))
+                                            Ok(Payload::NeutralDetail(ac::DETAIL_SOURCES[*slot], eo_assets::virtual_texture::unavailable_detail(*slot)))
                                         } else { Err(err) }
                                     })
                                     .map_err(|e| format!("detail-{slot}: {e:#}"));
-                                if tx.send((ac::SetKind::Decal, *layer, r.map(Payload::Full))).is_err() { break; }
+                                if tx.send((ac::SetKind::Decal, *layer, r)).is_err() { break; }
                             }
                             CookItem::Uv4kAsset(layer, spec) => {
                                 let res = ac::cook_uv4k_cached(
@@ -616,25 +643,23 @@ impl Cc0Runtime {
             if self.received == self.total {
                 self.stats.all_received_at_ms = Some(self.at_ms());
             }
+            if let Ok(Payload::NeutralDetail(id, _)) = &r {
+                renderer.cc0.note_virtual_detail_fallback(id);
+            }
+            let origin = r.as_ref().map(|payload| self.stats.received(payload)).unwrap_or("error");
             match r {
-                Ok(Payload::Virtual(pack)) => {
-                    if pack.cached { self.stats.from_cache += 1; } else { self.stats.cooked += 1; }
+                Ok(Payload::Virtual(id, pack)) => {
                     self.stats.longest_set_ms = self.stats.longest_set_ms.max(pack.ms);
                     self.stats.gpu_block_bytes += pack.tail.iter().map(|p| p.len() as u64).sum::<u64>();
                     let [r,g,b,mean_rough,mean_ao,mean_height,u,v] = pack.means;
                     self.mats[layer as usize] = rc::LayerInfo {
                         mean_rgb: [r,g,b], mean_rough, mean_ao, mean_height, size_m: [u,v],
                     };
-                    eprintln!("startup: virtual texture {} {} {:.2} ms", layer, if pack.cached { "cached" } else { "cooked" }, pack.ms);
+                    eprintln!("startup: virtual texture {layer} {origin} {:.2} ms ({id})", pack.ms);
                     renderer.cc0.install_virtual(eo_render::virtual_texture::index(layer).unwrap(), pack);
                     self.uploaded += 1;
                 }
-                Ok(Payload::Full(mut set)) => {
-                    if set.from_cache {
-                        self.stats.from_cache += 1;
-                    } else {
-                        self.stats.cooked += 1;
-                    }
+                Ok(Payload::Full(mut set) | Payload::NeutralDetail(_, mut set)) => {
                     self.stats.longest_set_ms = self.stats.longest_set_ms.max(set.ms);
                     self.stats.gpu_block_bytes += set.bytes();
                     let info = rc::LayerInfo::from_set(&set);
@@ -722,12 +747,14 @@ impl Cc0Runtime {
                     self.at_ms(),
                 );
                 eprintln!(
-                    "cc0: {} sets at {} px on the GPU ({} from the cache, {} cooked; {:.1} MB of BC blocks), {mapped} materials draw a scan; ready {:.0} ms after process start",
+                    "cc0: {} sets at {} px on the GPU ({} from the cache, {} cooked; {:.1} MB of BC blocks), {mapped} material routes, {} neutral scans, {} neutral detail layers, ready {:.0} ms after process start",
                     self.total,
                     ac::material_res(),
                     self.stats.from_cache,
                     self.stats.cooked,
                     self.stats.gpu_block_bytes as f64 / 1e6,
+                    self.stats.neutral_scans.len(),
+                    self.stats.neutral_detail.len(),
                     self.at_ms()
                 );
             }
@@ -755,6 +782,8 @@ impl Cc0Runtime {
             "process_start_to_first_set_ms": s.first_set_at_ms, "process_start_to_all_sets_ms": s.all_received_at_ms,
             "process_start_to_on_ms": s.ready_at_ms, "failed": s.failed, "gpu_block_bytes": s.gpu_block_bytes,
             "materials_mapped": s.materials_mapped, "coverage": s.coverage, "on": self.finished,
+            "neutral_scans":s.neutral_scans, "neutral_detail":s.neutral_detail,
+            "all_sources_loaded":self.finished && s.neutral_scans.is_empty() && s.neutral_detail.is_empty() && s.failed.is_empty(),
             "texture_stream": s.stream_on, "stream_pool_slots": s.stream_pool_slots,
             "stream_resident_4k": s.stream_resident_4k, "stream_monolithic_bytes": s.stream_monolithic_bytes,
         })
@@ -764,6 +793,20 @@ impl Cc0Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn neutral_materials_are_not_counted_as_cooked_or_cached_scans() {
+        use eo_assets::virtual_texture::{unavailable_detail, unavailable_scan};
+        let mut stats = Cc0Stats::default();
+        let def = &ac::MATERIAL_SETS[0];
+        let item = Payload::Virtual(def.id, unavailable_scan(def));
+        assert_eq!(stats.received(&item), "neutral");
+        let detail = Payload::NeutralDetail(ac::DETAIL_SOURCES[0], unavailable_detail(0));
+        assert_eq!(stats.received(&detail), "neutral");
+        assert_eq!((stats.cooked, stats.from_cache), (0, 0));
+        assert_eq!(stats.neutral_scans, [def.id]);
+        assert_eq!(stats.neutral_detail, [ac::DETAIL_SOURCES[0]]);
+    }
 
     #[test]
     fn clump_sward_uv4k_specs_loads_and_verifies_4k_provenance() {

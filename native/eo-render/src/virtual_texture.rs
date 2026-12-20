@@ -482,6 +482,7 @@ struct Stream {
     keys: Vec<Key>,
     pageable: Vec<bool>,
     fallback: Vec<bool>,
+    neutral_detail: Vec<&'static str>,
     packs: Vec<Option<Pack>>,
     tail: Vec<(usize, Vec<u8>)>,
     reader: Option<Worker>,
@@ -502,12 +503,21 @@ impl Gpu {
                 keys: vec![[0; 32]; layout.sets()],
                 pageable: vec![false; layout.sets()],
                 fallback: vec![false; layout.sets()],
+                neutral_detail: Vec::new(),
                 packs: (0..layout.sets()).map(|_| None).collect(),
                 tail: vec![],
                 reader: None,
                 outstanding: 0,
                 slice,
             }),
+        }
+    }
+
+    pub fn note_detail_fallback(&self, id: &'static str) {
+        let mut stream = self.stream.lock().unwrap();
+        if !stream.neutral_detail.contains(&id) {
+            stream.neutral_detail.push(id);
+            stream.neutral_detail.sort_unstable();
         }
     }
 
@@ -596,6 +606,7 @@ impl Gpu {
         }).collect();
         serde_json::json!({
             "sources":layout.sources, "scans":scans,
+            "detail_fallback_sources":s.neutral_detail,
             "fallback_sources":layout.sources.iter().enumerate().filter_map(|(i, name)| s.fallback[i].then_some(*name)).collect::<Vec<_>>(), "atlas_slices":layout.slices, "generation":s.cache.generation, "frames":m.frames, "views_read":s.cache.epoch,
             "samples":m.samples, "hits":m.hits, "misses":m.misses,"pressure":m.pressure,
             "physical_bytes":3*crate::cc0::array_bytes(vt::SIDE as u32,layout.slices),"table_and_feedback_bytes":layout.overhead(),

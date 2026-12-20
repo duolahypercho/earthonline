@@ -1960,6 +1960,12 @@ impl Cc0Gpu {
         self.res.get().and_then(|r| r.vt.as_ref()).expect("VT attachment").install(index, pack);
     }
 
+    pub fn note_virtual_detail_fallback(&self, id: &'static str) {
+        if let Some(vt) = self.res.get().and_then(|r| r.vt.as_ref()) {
+            vt.note_detail_fallback(id);
+        }
+    }
+
     pub fn virtual_ready(&self) -> bool {
         self.res.get().and_then(|r| r.vt.as_ref()).is_none_or(vt::Gpu::ready)
     }
