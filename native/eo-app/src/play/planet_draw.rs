@@ -75,6 +75,10 @@ fn combined_high_launch_contract() -> Result<()> {
         ensure!(requested, "{member} is missing from the launch");
     }
     ensure!(look.rt_shadows && look.virtual_shadow_maps && look.vsm_compact_receivers);
+    if raw.iter().any(|s| s == "--rt-wind-leaf-shadows") {
+        let compiled = eo_render::look::ShaderFeatures::of(look, false, false, false);
+        ensure!(look.rt_leaf_shadows && compiled.rt_wind_leaf_shadows);
+    }
     ensure!(lighting.light_shadows > 0 && lighting.headlight_shadows > 0);
     ensure!(look.light_field && look.radiance_cache && look.dynamic_lighting);
     ensure!(look.rt_refine && look.rt_local_lights && lighting.ambient_volume > 0);
@@ -95,8 +99,12 @@ fn combined_high_launch_contract() -> Result<()> {
     let route = &opts.planet;
     ensure!(route.lumen && route.surface_detail && !route.package_off);
     ensure!(!route.more_packages.is_empty());
+    if raw.iter().any(|s| s == "--planet-footways") {
+        ensure!(route.footways);
+    }
     for path in route.package.iter().chain(&route.more_packages) {
-        ensure!(eo_assets::region::Package::open(&repo, path)?.osm.is_some());
+        let source = eo_assets::region::Package::open(&repo, path)?.osm.context("no regional survey")?;
+        ensure!(source.neighborhood, "missing neighborhood cook in {}", path.display());
     }
     eprintln!("High launch parsed, {} regional packages", route.more_packages.len() + 1);
     Ok(())
