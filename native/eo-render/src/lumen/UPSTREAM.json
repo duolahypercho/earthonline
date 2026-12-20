@@ -28,7 +28,7 @@
           "find": "lumen_probe_visibility_enabled()",
           "line": 2307,
           "path": "native/eo-render/src/lib.rs",
-          "sha256": "cd5c66c5ed4f9665432cfb7d877c725ea8d5a97c476a99d96090fa11ec993d1f"
+          "sha256": "4f98911e2a90367c5f274727f2036374acabf35b3cee1c3a4dcced2077e8896d"
         }
       ],
       "off": "--no-lumen-probe-visibility",
@@ -153,7 +153,7 @@
           "find": "lumen_screen_trace_active()",
           "line": 2612,
           "path": "native/eo-render/src/lib.rs",
-          "sha256": "cd5c66c5ed4f9665432cfb7d877c725ea8d5a97c476a99d96090fa11ec993d1f"
+          "sha256": "4f98911e2a90367c5f274727f2036374acabf35b3cee1c3a4dcced2077e8896d"
         }
       ],
       "off": "--no-lumen-screen-trace",
@@ -202,6 +202,12 @@
         "removed_lines": 3,
         "review_sha256": "42d63281c134b872086afaa2ac49369e959650b8a51f93f617f0839e0d8cfe27"
       },
+      "native/eo-app/src/models.rs": {
+        "added_lines": 22,
+        "integrated_sha256": "0193805e919c68ee5a0016962dab31738350a292e536bbc310fba5cc13b9db42",
+        "removed_lines": 2,
+        "review_sha256": "e5f7c42c1c39bff8161dfd12a6044a6734e173468218180978e1c55d1733ceaf"
+      },
       "native/eo-app/src/net.rs": {
         "added_lines": 18,
         "integrated_sha256": "d0851badabe448274f47f60ab58e6122638b8b1e879e80fbc9ed9bfaa0f6f1ce",
@@ -215,8 +221,8 @@
         "review_sha256": "024f9eca1b3a71b998bab73b9790c27b7fb25c5174b87e427b66b05f91f8a276"
       },
       "native/eo-app/src/play.rs": {
-        "added_lines": 108,
-        "integrated_sha256": "86e648b2a228ed76aba520da1bc09be884ce5bfaca7948036ebcb41a5ea2074c",
+        "added_lines": 111,
+        "integrated_sha256": "423e28ef39580b85b4e59cde4525c7d7021fa4e331d6017582bd64b8b942a368",
         "removed_lines": 7,
         "review_sha256": "5e27840c726571ed732417f97974ebcb281fb0993458ce99fb15e2b14bd2285b"
       },
@@ -239,8 +245,8 @@
         "review_sha256": "152c776ede855e5b5d71b4cb2a3be9e9a9c0339a420355f8fa4d0fa7bf1de924"
       },
       "native/eo-render/src/lib.rs": {
-        "added_lines": 249,
-        "integrated_sha256": "cd5c66c5ed4f9665432cfb7d877c725ea8d5a97c476a99d96090fa11ec993d1f",
+        "added_lines": 250,
+        "integrated_sha256": "4f98911e2a90367c5f274727f2036374acabf35b3cee1c3a4dcced2077e8896d",
         "removed_lines": 33,
         "review_sha256": "c3fa1498643a034a0ab6c5866c861773eade69623a4b3b4cc102834a683efdab"
       },
@@ -327,16 +333,16 @@
       "native/eo-app/src/flags.rs": "41990c152c078536909a300b24d6fb48242d803bfe930a7255aff9d92b4b9c2a",
       "native/eo-app/src/flags/lumen.rs": "0059bd473638ef5faf80bd2324c474718cad92107becfd184e5e6f5434c62165",
       "native/eo-app/src/main.rs": "e7e7149350fd8292399c5ed56292eea49745c6d410b88d22c5e881c97b2d802e",
-      "native/eo-app/src/models.rs": "e5f7c42c1c39bff8161dfd12a6044a6734e173468218180978e1c55d1733ceaf",
+      "native/eo-app/src/models.rs": "0193805e919c68ee5a0016962dab31738350a292e536bbc310fba5cc13b9db42",
       "native/eo-app/src/net.rs": "d0851badabe448274f47f60ab58e6122638b8b1e879e80fbc9ed9bfaa0f6f1ce",
       "native/eo-app/src/perf_log.rs": "70b654025a2f1ed05105a0027aaaf113d1b1b7c9e15d29b444236c399bbc207a",
-      "native/eo-app/src/play.rs": "86e648b2a228ed76aba520da1bc09be884ce5bfaca7948036ebcb41a5ea2074c",
+      "native/eo-app/src/play.rs": "423e28ef39580b85b4e59cde4525c7d7021fa4e331d6017582bd64b8b942a368",
       "native/eo-app/src/ui.rs": "01fa7f16ecdf12da4c688c8cef36ead06776b32a1af3dfce4e567ed31190da8f",
       "native/eo-assets/src/kit.rs": "fd904f23db04128bb3ebd855fcc986597ca525adf6f8f2afc1b18314e06610b7",
       "native/eo-render/src/authored.rs": "3c9a5e80e7c6be01b228a6e7714090a177c8eb48adf30b8da91596459b13a0db",
       "native/eo-render/src/kit.rs": "8df0a84e09d8c0c09a94150ba5db15cbbbdcaf2cdf75554a0456dd59bf3e4087",
       "native/eo-render/src/lab.rs": "f1ad48fa9dbeecfb80aa7f82cc8da0cf8dd5686b072c034bc33ff68f75cce2a5",
-      "native/eo-render/src/lib.rs": "cd5c66c5ed4f9665432cfb7d877c725ea8d5a97c476a99d96090fa11ec993d1f",
+      "native/eo-render/src/lib.rs": "4f98911e2a90367c5f274727f2036374acabf35b3cee1c3a4dcced2077e8896d",
       "native/eo-render/src/lighting.rs": "43dcb6244aa7396dd1404005778b4a28672a440cd37c0614082242bc69ceaa7f",
       "native/eo-render/src/look.rs": "f7c02e1187e1dc70595d21417af6fd006c220d206a7681da6c0e12f67b900455",
       "native/eo-render/src/look_light.wgsl": "49771c56a808c9e87d2e49e7aaa509a1b7e15de5a479970b0ab9dbbd88839d34",
@@ -499,7 +505,7 @@
     },
     "review_base": "ecd872e1701f24e21d5ce2d2178ff7b7757e0538",
     "review_component_sha256": "3bcaf7d93d5e70ebdf590e043882efda094014b37627af7d035d30a75d96b405",
-    "revision": "fd46e024f7b6826b97eee94e15ed7a97ebb13296",
+    "revision": "629e54d8699972ba248d6f31fe065fd182b48a8d",
     "scope": "The 48 Earth source, control and fixture files in the reviewed Lumen patch. Hashes cover complete files at the integration revision. Integrated file hashes do not reclassify upstream code, credit text or other workstreams. Shared package files are outside this list."
   },
   "inputs": {
