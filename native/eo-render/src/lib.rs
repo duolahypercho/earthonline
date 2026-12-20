@@ -38,6 +38,7 @@ pub mod interior_meter;
 pub mod interior_volumes;
 pub mod clouds; // the cloud noise, blue noise and cloud-shadow map
 mod city_draws;
+mod city_probe;
 pub mod counted; // the count-driven draws where MULTI_DRAW_INDIRECT_COUNT is missing (Metal)
 pub mod brdf; // (`--ms-ggx`) the surface model's multiple-scattering term (SU1)
 pub mod geom_polish; // (`--edge-round`, `--organic-warp`) global rounded-edge bevel & organic surface imperfection shaders
@@ -1018,6 +1019,8 @@ pub struct Renderer {
     /// (`CityClasses` + `--rt-gi`/`--rt-reflect`/`--glass-rt`/`--rt-shadows`) matching class
     /// pipelines writing the traced passes' G-buffer, avoiding monolithic uber-shader draws when RT is active.
     class_rt_pipelines: Option<ClassPipelines>,
+    vt_control: Option<virtual_texture::split::Pipelines>,
+    vt_split: Option<virtual_texture::split::Active>,
     /// (`EO_LIVE_GAME=1`) the class recipe and the installed real-frame reload, if any.
     live_game: Option<live_game::LiveGame>,
     /// (the resident lab, `EO_LAB_DIR`) the city's class pipelines' builder, kept (lab.rs).
@@ -1147,6 +1150,7 @@ pub struct Renderer {
     pub light_shadow: light_shadow::LightShadowGpu,
     pub lit_fog: lit_fog::LitFogGpu,
     lighting_ts: lighting::LightingTimer,
+    city_probe: Option<city_probe::Pending>,
     /// (empty unless `--split-finish`) the workers that finish an armed
     /// frame's parts (split_finish.rs, `attach_split_finish`).
     split_finish: std::sync::OnceLock<split_finish::FinishPool>,
@@ -1281,6 +1285,7 @@ fn make_draw_bg(
     probe_sampler: &wgpu::Sampler,
     probe_sh: &wgpu::Buffer,
     cc0: &cc0::Cc0Gpu, // cc0
+    counter_clone: Option<&wgpu::Buffer>,
     signs: &wgpu::TextureView, // the shop signs' lettering (stage S1)
     aerial: &wgpu::TextureView, // the open ground's colour from the aerial survey (`--no-aerial-ground`)
     rooms: &wgpu::TextureView, // 24-room interior parallax texture array (rooms.rs)
@@ -1322,7 +1327,7 @@ fn make_draw_bg(
             wgpu::BindGroupEntry { binding: 18, resource: wgpu::BindingResource::TextureView(&cb.mat[1]) },
             wgpu::BindGroupEntry { binding: 19, resource: wgpu::BindingResource::TextureView(&cb.mat[2]) },
             wgpu::BindGroupEntry { binding: 20, resource: wgpu::BindingResource::Sampler(&cc0.sampler) },
-            wgpu::BindGroupEntry { binding: 21, resource: cb.mats.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 21, resource: counter_clone.unwrap_or(&cb.mats).as_entire_binding() },
             wgpu::BindGroupEntry { binding: 22, resource: cb.layers.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 23, resource: wgpu::BindingResource::TextureView(&cb.decal[0]) },
             wgpu::BindGroupEntry { binding: 24, resource: wgpu::BindingResource::TextureView(&cb.decal[1]) },
@@ -2245,8 +2250,8 @@ impl Renderer {
         });
         let yard_gpu = yards::YardGroundGpu::new(d); // the rear yards' ground (`--yard-detail`)
         let street_sem_gpu = street::StreetSemGpu::new(d); // per-vertex streetscape semantics (`--streetscape-look`)
-        let draw_bg = [0, 1].map(|f| make_draw_bg(d, &draw_bgl, &frame_buf, &object_buf, &material_buf, [&albedo_tex, &normal_tex, &orm_tex], &sampler, [&street_albedo, &street_nra], &street_sampler, &facade_gpu, &probe_gpu.cube_views[f], &probe_gpu.sampler, &probe_gpu.lobe_buf, &cc0_gpu, &sign_gpu.view, &aerial_gpu.view, &rooms_gpu.view, rooms_gpu.nrd_view(), Some(&yard_gpu.buf), street_sem_gpu.buffer(), park_margins.as_ref(), park_aerial.as_ref(), park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref()));
-        let probe_bg = [0, 1].map(|f| make_draw_bg(d, &draw_bgl, &probe_gpu.frame_buf, &object_buf, &material_buf, [&albedo_tex, &normal_tex, &orm_tex], &sampler, [&street_albedo, &street_nra], &street_sampler, &facade_gpu, &probe_gpu.cube_views[f], &probe_gpu.sampler, &probe_gpu.lobe_buf, &cc0_gpu, &sign_gpu.view, &aerial_gpu.view, &rooms_gpu.view, rooms_gpu.nrd_view(), Some(&yard_gpu.buf), street_sem_gpu.buffer(), park_margins.as_ref(), park_aerial.as_ref(), park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref()));
+        let draw_bg = [0, 1].map(|f| make_draw_bg(d, &draw_bgl, &frame_buf, &object_buf, &material_buf, [&albedo_tex, &normal_tex, &orm_tex], &sampler, [&street_albedo, &street_nra], &street_sampler, &facade_gpu, &probe_gpu.cube_views[f], &probe_gpu.sampler, &probe_gpu.lobe_buf, &cc0_gpu, None, &sign_gpu.view, &aerial_gpu.view, &rooms_gpu.view, rooms_gpu.nrd_view(), Some(&yard_gpu.buf), street_sem_gpu.buffer(), park_margins.as_ref(), park_aerial.as_ref(), park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref()));
+        let probe_bg = [0, 1].map(|f| make_draw_bg(d, &draw_bgl, &probe_gpu.frame_buf, &object_buf, &material_buf, [&albedo_tex, &normal_tex, &orm_tex], &sampler, [&street_albedo, &street_nra], &street_sampler, &facade_gpu, &probe_gpu.cube_views[f], &probe_gpu.sampler, &probe_gpu.lobe_buf, &cc0_gpu, None, &sign_gpu.view, &aerial_gpu.view, &rooms_gpu.view, rooms_gpu.nrd_view(), Some(&yard_gpu.buf), street_sem_gpu.buffer(), park_margins.as_ref(), park_aerial.as_ref(), park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref()));
         // (`--npc-hero`) the hero probe, made only with it.
         let (hero_probe, hero_probe_draw_bgs) = if people_hero::hero_features().hero_probe {
             let hp = people_hero_probe::HeroProbeGpu::new(
@@ -2265,7 +2270,7 @@ impl Renderer {
             );
             let bgs = [0, 1].map(|f| {
                 std::array::from_fn(|face| {
-                    make_draw_bg(d, &draw_bgl, &hp.frame_bufs[face], &object_buf, &material_buf, [&albedo_tex, &normal_tex, &orm_tex], &sampler, [&street_albedo, &street_nra], &street_sampler, &facade_gpu, &probe_gpu.cube_views[f], &probe_gpu.sampler, &probe_gpu.lobe_buf, &cc0_gpu, &sign_gpu.view, &aerial_gpu.view, &rooms_gpu.view, rooms_gpu.nrd_view(), Some(&yard_gpu.buf), street_sem_gpu.buffer(), park_margins.as_ref(), park_aerial.as_ref(), park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref())
+                    make_draw_bg(d, &draw_bgl, &hp.frame_bufs[face], &object_buf, &material_buf, [&albedo_tex, &normal_tex, &orm_tex], &sampler, [&street_albedo, &street_nra], &street_sampler, &facade_gpu, &probe_gpu.cube_views[f], &probe_gpu.sampler, &probe_gpu.lobe_buf, &cc0_gpu, None, &sign_gpu.view, &aerial_gpu.view, &rooms_gpu.view, rooms_gpu.nrd_view(), Some(&yard_gpu.buf), street_sem_gpu.buffer(), park_margins.as_ref(), park_aerial.as_ref(), park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref())
                 })
             });
             (Some(hp), Some(std::sync::Mutex::new(bgs)))
@@ -2328,7 +2333,7 @@ impl Renderer {
                     &probe_gpu.cube_views[f],
                     &probe_gpu.sampler,
                     &probe_gpu.lobe_buf,
-                    &cc0_gpu,
+                    &cc0_gpu, None,
                     &sign_gpu.view,
                     &aerial_gpu.view,
                     &rooms_gpu.view,
@@ -2447,6 +2452,19 @@ impl Renderer {
             }
             bytes.textures += liquid_gpu.bytes;
         }
+        let vt_class_path = classes && init.sample_count == 1 && !init.debug_ids
+            && ctx.info.backend == wgpu::Backend::Metal;
+        let vt_split = if vt_class_path && pbr_pipeline::vt_split_feedback()
+            && !city_probe::enabled() && virtual_texture::enabled()
+            && city_recipe.volume_classes && city_recipe.special_active && city_recipe.glass_active
+            && let Some(original) = class_rt_pipelines.as_ref()
+        {
+            city_recipe.vt_pipelines(d, init.materials, true)
+                .and_then(|pipes| virtual_texture::split::Active::new(original, pipes))
+        } else { None };
+        let vt_control = if vt_class_path && city_probe::vt_control() {
+            city_recipe.vt_pipelines(d, init.materials, city_probe::vt_split())
+        } else { None };
         let live_game = live_game::enabled().then(|| live_game::LiveGame::new(city_recipe, init.materials));
         let mut renderer = Self {
             object_count,
@@ -2506,6 +2524,8 @@ impl Renderer {
             class_pipelines,
             volume_classes,
             class_rt_pipelines,
+            vt_control,
+            vt_split,
             live_game,
             lab_city,
             lab_traced: None,
@@ -2576,6 +2596,9 @@ impl Renderer {
             light_shadow: light_shadow::LightShadowGpu::new(d),
             lit_fog: lit_fog::LitFogGpu::new(d),
             lighting_ts: Default::default(),
+            city_probe: (city_probe::enabled() && ctx.info.backend == wgpu::Backend::Metal
+                && ctx.adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::DEPTH_TEXTURE_AND_BUFFER_COPIES))
+                .then(Default::default),
             split_finish: std::sync::OnceLock::new(),
             structures: std::sync::OnceLock::new(),
             queue: ctx.queue.clone(),
@@ -3746,11 +3769,15 @@ impl Renderer {
 
     /// Bind the same kit maps, palettes and probes for either object buffer.
     fn city_draw_bindings(&self, device: &wgpu::Device, objects: &wgpu::Buffer, facade: &facade::FacadeGpu) -> [wgpu::BindGroup; 2] {
+        self.camera_material_bindings(device, objects, facade, None)
+    }
+
+    fn camera_material_bindings(&self, device: &wgpu::Device, objects: &wgpu::Buffer, facade: &facade::FacadeGpu, counter_clone: Option<&wgpu::Buffer>) -> [wgpu::BindGroup; 2] {
         let st = self.street_textures.lock().unwrap();
         let kit = [&self.kit_textures[0], &self.kit_textures[1], &self.kit_textures[2]];
         let station_signs_view = self.station_signs.as_ref().map(|(_, v)| v);
         let gltf_maps = &self.gltf_maps;
-        [0, 1].map(|f| make_draw_bg(device, &self.draw_bgl, &self.frame_buf, objects, &self._material_buf, kit, &self.kit_sampler, [&st[0], &st[1]], &self.street_sampler, facade, &self.probe.cube_views[f], &self.probe.sampler, &self.probe.lobe_buf, &self.cc0, &self.signs.view, &self.aerial.view, &self.rooms.view, self.rooms.nrd_view(), Some(&self.yards.buf), self.street_sem.buffer(), self.park_margins.as_ref(), self.park_aerial.as_ref(), self.park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref()))
+        [0, 1].map(|f| make_draw_bg(device, &self.draw_bgl, &self.frame_buf, objects, &self._material_buf, kit, &self.kit_sampler, [&st[0], &st[1]], &self.street_sampler, facade, &self.probe.cube_views[f], &self.probe.sampler, &self.probe.lobe_buf, &self.cc0, counter_clone, &self.signs.view, &self.aerial.view, &self.rooms.view, self.rooms.nrd_view(), Some(&self.yards.buf), self.street_sem.buffer(), self.park_margins.as_ref(), self.park_aerial.as_ref(), self.park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref()))
     }
 
     /// rebuild group 0 of the city pass and of the probe face pass
@@ -3767,7 +3794,7 @@ impl Renderer {
         let kit = [&self.kit_textures[0], &self.kit_textures[1], &self.kit_textures[2]];
         let station_signs_view = self.station_signs.as_ref().map(|(_, v)| v);
         let gltf_maps = &self.gltf_maps;
-        let pbg = [0, 1].map(|f| make_draw_bg(device, &self.draw_bgl, &self.probe.frame_buf, &self.object_buf, &self._material_buf, kit, &self.kit_sampler, [&st[0], &st[1]], &self.street_sampler, &self.facade, &self.probe.cube_views[f], &self.probe.sampler, &self.probe.lobe_buf, &self.cc0, &self.signs.view, &self.aerial.view, &self.rooms.view, self.rooms.nrd_view(), Some(&self.yards.buf), self.street_sem.buffer(), self.park_margins.as_ref(), self.park_aerial.as_ref(), self.park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref()));
+        let pbg = [0, 1].map(|f| make_draw_bg(device, &self.draw_bgl, &self.probe.frame_buf, &self.object_buf, &self._material_buf, kit, &self.kit_sampler, [&st[0], &st[1]], &self.street_sampler, &self.facade, &self.probe.cube_views[f], &self.probe.sampler, &self.probe.lobe_buf, &self.cc0, None, &self.signs.view, &self.aerial.view, &self.rooms.view, self.rooms.nrd_view(), Some(&self.yards.buf), self.street_sem.buffer(), self.park_margins.as_ref(), self.park_aerial.as_ref(), self.park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref()));
         *self.draw_bg.lock().unwrap() = bg;
         if let (Some(bgl), Some(slot)) = (&self.blend_rt_draw_bgl, &self.blend_rt_draw_bg) {
             let brt = [0, 1].map(|f| {
@@ -3785,7 +3812,7 @@ impl Renderer {
                     &self.probe.cube_views[f],
                     &self.probe.sampler,
                     &self.probe.lobe_buf,
-                    &self.cc0,
+                    &self.cc0, None,
                     &self.signs.view,
                     &self.aerial.view,
                     &self.rooms.view,
@@ -3806,7 +3833,7 @@ impl Renderer {
         if let (Some(hp), Some(hp_bgs)) = (&self.hero_probe, &self.hero_probe_draw_bgs) {
             let bgs = [0, 1].map(|f| {
                 std::array::from_fn(|face| {
-                    make_draw_bg(device, &self.draw_bgl, &hp.frame_bufs[face], &self.object_buf, &self._material_buf, kit, &self.kit_sampler, [&st[0], &st[1]], &self.street_sampler, &self.facade, &self.probe.cube_views[f], &self.probe.sampler, &self.probe.lobe_buf, &self.cc0, &self.signs.view, &self.aerial.view, &self.rooms.view, self.rooms.nrd_view(), Some(&self.yards.buf), self.street_sem.buffer(), self.park_margins.as_ref(), self.park_aerial.as_ref(), self.park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref())
+                    make_draw_bg(device, &self.draw_bgl, &hp.frame_bufs[face], &self.object_buf, &self._material_buf, kit, &self.kit_sampler, [&st[0], &st[1]], &self.street_sampler, &self.facade, &self.probe.cube_views[f], &self.probe.sampler, &self.probe.lobe_buf, &self.cc0, None, &self.signs.view, &self.aerial.view, &self.rooms.view, self.rooms.nrd_view(), Some(&self.yards.buf), self.street_sem.buffer(), self.park_margins.as_ref(), self.park_aerial.as_ref(), self.park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref())
                 })
             });
             *hp_bgs.lock().unwrap() = bgs;
@@ -4593,6 +4620,9 @@ impl Renderer {
         ts: Option<(&wgpu::QuerySet, u32)>,
         previews: &[reload::Output],
     ) {
+        if let Some(split) = &self.vt_split {
+            split.begin_frame();
+        }
         // Isolated draws need neither the city's cull nor its render
         // targets. Issue before city work to reduce GPU pipeline overlap.
         for preview in previews {
@@ -4836,7 +4866,7 @@ impl Renderer {
             Rest,
         }
         // (`tsw`: the timestamp set and the slot of the pass's begin; its end is the next.)
-        let city_pass = |enc: &mut wgpu::CommandEncoder, late: bool, last: bool, part: CityPart, tsw: Option<(&wgpu::QuerySet, u32)>, replay: Option<(&reload::Targets, &reload::Version)>| {
+        let city_pass = |enc: &mut wgpu::CommandEncoder, late: bool, last: bool, part: CityPart, tsw: Option<(&wgpu::QuerySet, u32)>, replay: Option<(&reload::Targets, &reload::Version)>, control: Option<&ClassPipelines>| {
             // Reuse the real early/late lists and camera for private raster previews.
             // No second cull, simulation tick, temporal write or shared target.
             let preview = replay.map(|(_, version)| version);
@@ -4851,7 +4881,32 @@ impl Renderer {
             let active_blend = if replay.is_some() { &self.blend_pipeline } else { active_blend };
             let opaque_city = if replay.is_some() { self.opaque_pipeline.as_ref().unwrap_or(opaque_city) } else { opaque_city };
             let car_rt_bg = car_rt_bg.filter(|_| replay.is_none());
-            let tw = tsw.map(|(q, slot)| wgpu::RenderPassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(slot), end_of_pass_write_index: Some(slot + 1) });
+            // Only the real full-size early G-buffer pass. The ownership layout
+            // implies Nanite is drawing through the same city command arena.
+            let full_early = || {
+                part == CityPart::Opaque && !late && !last && occlusion && self.compact && self.sample_count == 1
+                    && self.planet.is_none() && self.class_rt_pipelines.is_some() && !self.debug_ids
+                    && drs_active_size.is_none() && scaled_depth.is_none()
+                    && replay.is_none() && previews.is_empty() && live_city.is_none()
+                    && !drs_subrect && city_bounds.is_some()
+                    && (self.cluster_draw.is_none() || ownership.is_some())
+            };
+            let mut pending = self.city_probe.as_ref().filter(|_| {
+                full_early() && active_size == (1920, 1080) && lab::toggle_u32("city_skip", 0) == 0
+            }).map(|p| p.lock().unwrap());
+            let mut probe = pending.as_mut().and_then(|p| p.as_mut()).filter(|p| p.matches(tsw));
+            let mut tw = tsw.map(|(q, slot)| wgpu::RenderPassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(slot), end_of_pass_write_index: Some(slot + 1) });
+            if control.is_some() {
+                let Some(p) = probe.as_deref_mut() else { return };
+                if !p.start_control(self, enc) { return; }
+                tw = (!p.isolated_original()).then(|| p.control_timestamps());
+            } else if let Some(p) = probe.as_deref_mut() {
+                p.arm_abba(self);
+                if p.split() {
+                    // The early class path always has general, street and landmark.
+                    tw = p.timestamps(false);
+                }
+            }
             let mut attachments = vec![Some(wgpu::RenderPassColorAttachment {
                 view: color,
                 depth_slice: None,
@@ -4940,7 +4995,7 @@ impl Renderer {
             // (for both the standard 1-MRT path and the traced passes' G-buffer path).
             let classes = match part {
                 CityPart::All => live_city.map(|c| &c.0).or(self.class_pipelines.as_ref()),
-                CityPart::Opaque => live_city.map_or(self.class_rt_pipelines.as_ref(), |c| c.1.as_ref()),
+                CityPart::Opaque => control.or_else(|| live_city.map_or(self.class_rt_pipelines.as_ref(), |c| c.1.as_ref())),
                 CityPart::Rest => None,
             };
             // (perf lab `city_skip`) a bit per class list left out, to time it by subtraction:
@@ -4980,12 +5035,41 @@ impl Renderer {
                     _ => lists.push((pipeline, offset, counter)),
                 }
             }
+            let feedback = self.vt_split.as_ref().filter(|split| {
+                control.is_none() && full_early() && city_skip == 0
+                    // Retaining builders in the managed host is safe. Only
+                    // the unchanged pipelines from this renderer are eligible.
+                    && split.matches(&lists) && pbr_pipeline::vt_split_feedback() && virtual_texture::enabled()
+                    && self.cc0.run_bits() != 0 && self.cc0.active_vt().is_some_and(|vt| vt.ready())
+            });
             // (perf lab `rest_skip`) a bit per draw group of the rest pass, left out to time it by
             // subtraction: 0 far layer, 1 far trees, 2 props, 3 ocean life, 4 ground cover,
             // 5 agents, 6 hybrid rooms, 7 far shore, 8 mesh decals, 9 sky. 0 (default): all drawn.
             let skip = if part == CityPart::Rest { lab::toggle_u32("rest_skip", 0) } else { 0 };
             let on = |bit: u32| skip & (1 << bit) == 0;
-            for &(pipeline, offset, counter) in &lists {
+            for (i, &(pipeline, offset, counter)) in lists.iter().enumerate() {
+                if i > 0 && let Some(p) = probe.as_ref().filter(|p| p.split()) {
+                    drop(pass);
+                    for attachment in attachments.iter_mut().flatten() {
+                        attachment.ops.load = wgpu::LoadOp::Load;
+                    }
+                    pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("city-probe-resume"),
+                        color_attachments: &attachments,
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: active_depth,
+                            depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                            stencil_ops: None,
+                        }),
+                        timestamp_writes: p.timestamps(i + 1 == lists.len()),
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    pass.set_bind_group(0, &draw_bg, &[]);
+                    self.look.bind_main(&mut pass);
+                    pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
+                    pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+                }
                 if std::ptr::eq(pipeline, active_blend) {
                     if !ug.no_sky_portal
                         && on(0)
@@ -5102,13 +5186,41 @@ impl Renderer {
                 if let Some(visibility) = &ownership && !std::ptr::eq(pipeline, active_blend) {
                     pass.set_bind_group(2, visibility, &[]);
                 }
-                pass.set_pipeline(preview.map_or(pipeline, |v| v.city(pipeline)));
+                // The active comparison uses the exact original handles on
+                // every unselected list. Never substitute a live reload or a
+                // production pass. Only the bounded early pass is admitted.
+                if control.is_some() && let Some(private) = probe.as_ref().and_then(|p| p.private_group(counter)) {
+                    pass.set_bind_group(0, private, &[]);
+                }
+                let (pipeline, writer) = if let Some(split) = feedback {
+                    split.pipelines.pair(self.class_rt_pipelines.as_ref().unwrap(), virtual_texture::split::PARTIAL, counter)
+                } else if let Some(mask) = probe.as_ref().and_then(|p| p.draw_mask(control.is_some())) {
+                    self.vt_control.as_ref().unwrap().pair(self.class_rt_pipelines.as_ref().unwrap(), mask, counter)
+                } else { (pipeline, None) };
+                pass.set_pipeline(writer.unwrap_or_else(|| preview.map_or(pipeline, |v| v.city(pipeline))));
                 if self.compact {
                     // the emulation's list for the count word: opaque 0, transparent 1, late opaque 10,
                     // the classes' from CLASS_WORD (the bounded draws, which keep the classes together:
                     // early / only opaque, glass, late opaque).
                     let list = match counter / 4 { 0 => 0, 1 => 1, 10 => 2, w => 3 + (w - CLASS_WORD as u64) as usize };
                     let bound = fb.map(|m| m.city[[0, 2, 1][list.min(2)]]).or_else(|| city_bounds.as_ref().map(|b| b[list]));
+                    if let Some(p) = probe.as_deref_mut() {
+                        p.record(counter, offset, bound.expect("probe requires bounded draws").min(self.object_count));
+                    }
+                    if writer.is_some() {
+                        // Issue feedback first against the pre-class depth.
+                        // The writer cannot change any color or depth target.
+                        // The subsequent reader alone produces the image.
+                        if let Some(split) = feedback {
+                            if bound.is_some_and(|n| n.min(self.object_count) > 0) {
+                                split.record(counter);
+                            }
+                        } else {
+                            probe.as_deref_mut().expect("active split trial").record_writer();
+                        }
+                        draw_compacted(&mut pass, bound, self.main_lists.as_ref(), list, &self.draw_buf, offset, &self.counter_buf, counter, self.object_count);
+                        pass.set_pipeline(pipeline);
+                    }
                     draw_compacted(&mut pass, bound, self.main_lists.as_ref(), list, &self.draw_buf, offset, &self.counter_buf, counter, self.object_count);
                 } else {
                     let k = (offset != 0) as usize;
@@ -5155,6 +5267,10 @@ impl Renderer {
                     }
                 }
             }
+            if let Some(p) = probe {
+                drop(pass);
+                p.capture(self, enc, active_depth, &attachments, control.is_some());
+            }
         };
         // Previews can replay the same lists with different geometry.
         // Only filter draws when visibility describes every consumer.
@@ -5178,7 +5294,21 @@ impl Renderer {
             c.submit_visible(enc, &draw_bg, self, active_size, !occlusion, issued);
         }
         if occlusion {
-            city_pass(enc, false, false, first, ts.map(|(q, b)| (q, b + 2)), None);
+            // Both the original-vs-original and active split trials restore
+            // the writable prefix. Production clears all attachments before
+            // HZB, late culling and any consumer of the camera framebuffer.
+            let control = if self.city_probe.is_some() && city_probe::vt_null() {
+                self.class_rt_pipelines.as_ref()
+            } else { self.vt_control.as_ref().map(|c| &c.read) };
+            if let Some(control) = control && self.cc0.is_on() == city_probe::vt_split() && self.cc0.attached() {
+                city_pass(enc, false, false, first, ts.map(|(q, b)| (q, b + 2)), None, Some(control));
+                if city_probe::vt_partial() {
+                    // An attribution frame uses two private class passes. The
+                    // ordinary global comparison declines this second call.
+                    city_pass(enc, false, false, first, ts.map(|(q, b)| (q, b + 2)), None, Some(control));
+                }
+            }
+            city_pass(enc, false, false, first, ts.map(|(q, b)| (q, b + 2)), None, None);
             {
                 if look::shader_features().drs {
                     self.occlusion.set_active_size(&self.queue, active_depth, active_size);
@@ -5227,9 +5357,9 @@ impl Renderer {
             if let Some(c) = &self.cluster_draw {
                 c.submit_visible(enc, &draw_bg, self, active_size, true, issued);
             }
-            city_pass(enc, true, rt.is_none(), first, ts.map(|(q, b)| (q, b + Q_LATE_DRAW)), None);
+            city_pass(enc, true, rt.is_none(), first, ts.map(|(q, b)| (q, b + Q_LATE_DRAW)), None, None);
         } else {
-            city_pass(enc, false, rt.is_none(), first, ts.map(|(q, b)| (q, b + 2)), None);
+            city_pass(enc, false, rt.is_none(), first, ts.map(|(q, b)| (q, b + 2)), None, None);
             // The occlusion slots are still written (empty passes), so every
             // query a frame resolves is defined.
             if let Some((q, b)) = ts {
@@ -5434,7 +5564,7 @@ impl Renderer {
                     comp.capture_cache_half(enc, m);
                 }
             }
-            city_pass(enc, true, true, CityPart::Rest, lts.map(|(q, b)| (q, b + lighting::Q_CITY_REST)), None);
+            city_pass(enc, true, true, CityPart::Rest, lts.map(|(q, b)| (q, b + lighting::Q_CITY_REST)), None, None);
         } else {
             if let Some(depths) = &self.lumen_depths { depths.invalidate(); }
             lighting::empty_span(enc, lts, lighting::Q_RT_SHARC, "rt-sharc (off)");
@@ -5776,9 +5906,9 @@ impl Renderer {
             preview.encode(self, enc, &self.look.post_source_view(&hdr), out_size, |enc, target, version, timing| {
                 let replay = Some((target, version));
                 if occlusion {
-                    city_pass(enc, false, false, CityPart::All, timing, replay);
+                    city_pass(enc, false, false, CityPart::All, timing, replay, None);
                 }
-                city_pass(enc, occlusion, true, CityPart::All, timing.map(|(q, i)| (q, i + if occlusion { 2 } else { 0 })), replay);
+                city_pass(enc, occlusion, true, CityPart::All, timing.map(|(q, i)| (q, i + if occlusion { 2 } else { 0 })), replay, None);
                 occlusion
             });
         }
@@ -6081,6 +6211,11 @@ impl Targets {
         let mk = |format, label| {
             // the depth target is read by the pyramid build.
             let usage = if format == DEPTH_FORMAT { wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING } else { wgpu::TextureUsages::RENDER_ATTACHMENT };
+            let usage = if format == DEPTH_FORMAT && sample_count == 1 && (w, h) == (1920, 1080)
+                && city_probe::copies() && device.adapter_info().backend == wgpu::Backend::Metal
+            {
+                usage | wgpu::TextureUsages::COPY_SRC
+            } else { usage };
             device
                 .create_texture(&wgpu::TextureDescriptor {
                     label: Some(label),

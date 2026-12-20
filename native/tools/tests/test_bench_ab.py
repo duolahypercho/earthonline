@@ -81,6 +81,25 @@ class BenchAb(unittest.TestCase):
     def test_cpu_is_encode_min_plus_pump_min(self):
         self.assertAlmostEqual(bench_ab.cpu_ms(seg("a", {"city": 1}, 1.5, pump_min=0.25)), 1.75)
 
+    def test_native_cpu_minimum_already_includes_streaming(self):
+        # The fastest pump can belong to a different frame. Neither pump
+        # minimum should change the cost of a complete CPU frame.
+        def native(pump):
+            s = seg("drive", {"city": 1}, 1.5, pump_min=pump)
+            s["budget"]["frame_total_definition"] = (
+                "CPU (streaming pump + encode + submit) + GPU cull-begin..draw-end, summed per frame")
+            return run("drive", [s])
+
+        a, b = native(0.1), native(0.8)
+        cpu = bench_ab.compare([a, a], [b, b])["segments"][0]["cpu"]
+        self.assertEqual((cpu["base"], cpu["new"]), (1.5, 1.5))
+
+    def test_unknown_cpu_definition_cannot_silently_change_the_cost(self):
+        s = seg("drive", {"city": 1}, 1.5)
+        s["budget"]["frame_total_definition"] = "unrecognized timing"
+        with self.assertRaisesRegex(ValueError, "CPU timing"):
+            bench_ab.cpu_ms(s)
+
     def test_cost_beyond_measured_noise(self):
         base = [run("a1", [seg("p", {"city": 3.0, "water_and_glass": 1.0}, 1.5)]),
                 run("a2", [seg("p", {"city": 3.1, "water_and_glass": 1.0}, 1.6)])]

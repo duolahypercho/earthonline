@@ -5250,6 +5250,14 @@ mod window {
         }
 
         fn redraw(&mut self, el: &ActiveEventLoop) {
+            #[cfg(target_os = "macos")]
+            let profile = crate::bench::submissions::play::Redraw::begin();
+            macro_rules! detail {
+                ($phase:expr) => {{
+                    #[cfg(target_os = "macos")]
+                    if let Some(p) = &profile { p.detail_boundary($phase); }
+                }};
+            }
             self.run_tap_script(el);
             let photo_on = self.photo.as_ref().is_some_and(|p| p.on);
             // The same handler as window events and --tap-script. Forward is
@@ -5295,6 +5303,7 @@ mod window {
             let aspect = self.gfx.as_ref().map(|g| g.config.width as f64 / g.config.height.max(1) as f64).unwrap_or(16.0 / 9.0);
             let tick_before = self.player.ticks;
             // Player: input, fixed steps, collision streaming, camera.
+            detail!("player");
             let t0 = Instant::now();
             // photo mode and Pause menu freeze the player's input and the local world.
             let frozen = photo_on || self.paused;
@@ -5639,6 +5648,7 @@ mod window {
                 }
                 view.body_visible = true;
             }
+            detail!("timer_poll_and_frame_begin");
             let ms = t0.elapsed().as_secs_f64() * 1e3;
             self.player_ms_max = self.player_ms_max.max(ms);
             self.player_ms_sum += ms;
@@ -5647,6 +5657,7 @@ mod window {
             if let Some(gpu_ms) = g.perf.take_last_gpu_ms() {
                 g.renderer.observe_drs_gpu_ms(gpu_ms);
             }
+            detail!("camera_view_and_display");
             if !photo_on && !fly_on && self.player.mode == Mode::OnFoot && self.player.lift.is_none() && !self.player.in_lift_cab(&self.cw) {
                 let house_drop = self.house_interact.as_ref().map_or(0.0, |h| h.camera_drop_m());
                 if house_drop > 1e-4 {
@@ -5735,9 +5746,11 @@ mod window {
             }
             crate::ocean_habitat::dive_lens(&self.world, &mut cam);
             g.display.update(&g.ctx, &g.surface, &mut g.renderer, g.ui.as_mut());
+            detail!(if g.offscreen.is_none() { "surface_acquire" } else { "offscreen_target_select" });
             let t_acq = Instant::now();
             let acquired = g.offscreen.is_none().then(|| g.pacer.around(&g.ctx.device, &g.ctx.queue, || g.surface.get_current_texture()).0);
             g.perf.note_present_wait(&mut fg, t_acq.elapsed().as_secs_f64() * 1e3);
+            detail!("frame_inputs_and_streaming");
             let surf = match acquired {
                 Some(wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t)) => Some(t),
                 None => None,
@@ -5789,9 +5802,11 @@ mod window {
             if let Some(h) = self.cw.harbour.as_ref() {
                 g.props.set_boat_physics(h.poses(&self.cw.physics), |i| h.is_unmoored(i));
             }
+            detail!("props_pump");
             eo_render::hitch::timed(eo_render::hitch::Phase::PropsPump, || {
                 g.props.pump(&g.ctx, &g.renderer, &mut g.models.uploads, cam.eye, Some(g.agents.sim_time), wdt);
             });
+            detail!("agents_prepare");
             g.props.set_occupied_stalls(g.agents.occupied_stalls()); // (`--npc-life`; empty without it)
             g.agents.parked = eo_render::hitch::timed(eo_render::hitch::Phase::ParkedAgents, || {
                 g.props.parked_agents(g.agents.lib.as_deref(), cam.eye).to_vec()
@@ -5847,9 +5862,11 @@ mod window {
                 };
                 g.agents.set_extra_people(extra);
             }
+            detail!("agents_pump");
             eo_render::hitch::timed(eo_render::hitch::Phase::Agents, || {
                 g.agents.pump(&g.ctx, &g.renderer, focus, wdt);
             });
+            detail!("post_agents_and_water");
             g.agents.fit_player_vehicles(&mut g.visual, &mut self.player, &mut self.cw);
             if let Some(ocean) = g.renderer.ocean_life.get() {
                 // (`--fish-flight`) the fish give way to the swimmer's body, not the camera behind it.
@@ -5904,6 +5921,7 @@ mod window {
             {
                 g.renderer.write_vertices(&g.ctx.queue, at, &v);
             }
+            detail!("camera_update");
             eo_render::hitch::timed(eo_render::hitch::Phase::CameraUpdate, || {
                 if let Some(water) = g.renderer.water.get() {
                     water.set_transport(self.cw.water_motion.as_ref().and_then(|m| m.window.as_deref()), cam.eye);
@@ -5921,6 +5939,9 @@ mod window {
                 }
                 g.renderer.update(&g.ctx.queue, &cam);
             });
+            detail!("encoder_setup");
+            #[cfg(target_os = "macos")]
+            if let Some(p) = &profile { p.capture().begin_encoder(); }
             let mut enc = g.ctx.device.create_command_encoder(&Default::default());
             let (attach, resolve) = match &g.targets.msaa {
                 Some(m) => (m, Some(&tv)),
@@ -5932,10 +5953,12 @@ mod window {
             let previews = [];
             {
                 let ts = g.perf.gpu_ts_begin(&g.renderer, &fg);
+                detail!("encode");
                 eo_render::hitch::timed(eo_render::hitch::Phase::Encode, || {
                     g.renderer.arm_split_finish(); // (`--split-finish`; off: nothing) its parts finish on workers
                     g.renderer.encode_with_previews(&mut enc, attach, resolve, &g.targets.depth, None, ts, &previews);
                 });
+                detail!("post_encode_ui_audio_capture");
             }
             g.perf.gpu_ts_resolve(&mut enc, &g.renderer);
             if !photo_on && !fly_on && !self.paused {
@@ -6118,10 +6141,17 @@ mod window {
             g.audio.frame(audio_in); // audio
             #[cfg(unix)]
             if let Some(live) = &mut self.live { live.capture(&g.ctx.device, &mut enc, frame_texture); }
+            detail!("finish");
             let cbs = eo_render::hitch::timed(eo_render::hitch::Phase::Finish, || g.renderer.finish_frame(enc)); // (and the parts' workers)
+            detail!("submit");
+            #[cfg(target_os = "macos")]
+            if let Some(p) = &profile { p.capture().begin_main_submit(); }
             let submitted = eo_render::hitch::timed(eo_render::hitch::Phase::Submit, || {
                 eo_render::pace::submit(&g.ctx.queue, cbs) // counted
             });
+            detail!("post_submit");
+            #[cfg(target_os = "macos")]
+            if let Some(p) = &profile { p.capture().end_main_submit(); }
             if std::mem::take(&mut self.grab_frame) {
                 // (`--tap-script`) the frame the player sees, HUD and all, as presented
                 let dir = self.args.out_dir.clone().unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../bench-out"));
@@ -6136,17 +6166,26 @@ mod window {
                 }
             }
             g.perf.record_render_work(&g.renderer, &fg);
+            #[cfg(target_os = "macos")]
+            let offscreen = surf.is_none();
             if let Some(surface) = surf {
+                detail!("present");
                 g.window.pre_present_notify();
                 g.ctx.queue.present(surface);
             } else {
                 // No swapchain to bound queued frames. Retire the submission
                 // before reusing this output and service map callbacks.
+                detail!("offscreen_gpu_wait");
                 if let Err(e) = g.ctx.device.poll(wgpu::PollType::Wait { submission_index: Some(submitted), timeout: None }) {
                     eprintln!("offscreen GPU submission failed: {e}");
                     el.exit();
                     return;
                 }
+            }
+            detail!("profile_finalize");
+            #[cfg(target_os = "macos")]
+            if let Some(profile) = profile {
+                profile.finish(fg.frame_id, &g.renderer, &cam, (g.config.width, g.config.height), offscreen);
             }
             g.perf.frame_end(&g.renderer, cam.eye, fg);
             #[cfg(unix)]

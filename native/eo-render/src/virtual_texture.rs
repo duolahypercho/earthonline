@@ -12,6 +12,9 @@ use std::{
     time::Instant,
 };
 
+pub(crate) mod specialization;
+pub(crate) mod split;
+
 const PILOT: [&str; 4] = [
     "WoodSiding009",
     "WoodSiding011",
@@ -26,7 +29,7 @@ const SLOTS: usize = GRID * GRID;
 const LOCKED: usize = SETS * vt::PINNED;
 const IN_FLIGHT: usize = 24;
 const MAX_UPLOAD: u64 = 1 << 20;
-const FEEDBACK_BYTES: u64 = TABLE_BYTES + 8;
+pub(crate) const FEEDBACK_BYTES: u64 = TABLE_BYTES + 8;
 pub(crate) const BYTES: u64 = (TABLE_BYTES + FEEDBACK_BYTES).next_multiple_of(16);
 pub(crate) const OVERHEAD: u64 =
     BYTES + (FEEDBACK_BYTES + 16) * crate::bounds::FEEDBACK_SLOTS as u64 + 16;
@@ -385,6 +388,13 @@ impl Gpu {
             (frame, generation),
         );
         enc.clear_buffer(&self.buffer, 0, Some(FEEDBACK_BYTES));
+    }
+
+    /// Actual installed pack identities for paired active feedback trials.
+    pub(crate) fn probe_keys(&self) -> [String; SETS] {
+        self.stream.lock().unwrap().keys.map(|key| {
+            key.iter().map(|b| format!("{b:02x}")).collect()
+        })
     }
 
     pub fn report(&self) -> serde_json::Value {

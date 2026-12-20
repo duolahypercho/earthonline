@@ -2195,7 +2195,7 @@ const WD_ALL: u32 = WD_STATION | WD_PLAZA | WD_LANDMARK;
 
 pub fn city_shader_source_far() -> String {
     fold_const_false(
-        city_shader_source_variant_ex(crate::ambient::ShaderLevels::Plane, ShadowLevels::Far, true, false, false, false, false, 0, false),
+        city_shader_source_variant_ex(crate::ambient::ShaderLevels::Plane, ShadowLevels::Far, true, false, false, false, false, 0, false, false),
         &[
             "SF_HOUSE",
             "SF_STRUCTURES",
@@ -2270,7 +2270,7 @@ pub fn city_shader_source_far() -> String {
 /// house, vehicle, structure and seabed features wires never reach.
 pub fn city_shader_source_wire() -> String {
     fold_const_false(
-        city_shader_source_variant_ex(crate::ambient::ShaderLevels::Full, ShadowLevels::Full, true, false, false, false, false, 0, false),
+        city_shader_source_variant_ex(crate::ambient::ShaderLevels::Full, ShadowLevels::Full, true, false, false, false, false, 0, false, false),
         &[
             "SF_HOUSE",
             "SF_STRUCTURES",
@@ -4021,11 +4021,11 @@ fn night_gain(on: bool, f: &LookFrame) -> f32 {
 /// at the edge of what Apple's compiler takes (the props' cut-out) compiles as
 /// before, and with a bit in it holds its code alone, not the code it replaces.
 pub fn sf_select(src: &str) -> String {
-    sf_select_full(src, true, true, true, true, false, WD_ALL, false)
+    sf_select_full(src, true, true, true, true, false, WD_ALL, false, false)
 }
 
 fn sf_select_with(src: &str, weather_fx_floor: bool, aaa_buildings: bool) -> String {
-    sf_select_full(src, weather_fx_floor, aaa_buildings, true, weather_fx_floor, false, if weather_fx_floor { WD_ALL } else { 0 }, false)
+    sf_select_full(src, weather_fx_floor, aaa_buildings, true, weather_fx_floor, false, if weather_fx_floor { WD_ALL } else { 0 }, false, false)
 }
 
 fn sf_select_full(
@@ -4037,6 +4037,7 @@ fn sf_select_full(
     tag_iv_for_props: bool,
     world_decals_mask: u32,
     virtual_textures: bool,
+    vsm_page_first: bool,
 ) -> String {
     let f = shader_features();
     let on = |name: &str, iv_on: bool| match name {
@@ -4264,6 +4265,7 @@ fn sf_select_full(
         "BORE_PROBE" => f.bore_probe,
         "STABLE_SHADOWS" => f.stable_shadows,
         "VIRTUAL_SHADOW_MAPS" => f.virtual_shadow_maps,
+        "VSM_PAGE_FIRST" => f.virtual_shadow_maps && vsm_page_first,
         "DAYLIGHT_HIGHLIGHTS" => f.daylight_highlights,
         "SHADE_TONE" => f.shade_tone,
         "TREE_TONE" => f.tree_tone,
@@ -4803,6 +4805,13 @@ pub fn city_shader_source_class_split(class: u32, glass_split: bool) -> String {
 
 /// `city_shader_source_class_split` with `--landmark-trim` (`landmark_trim`) given.
 fn city_class_source(class: u32, glass_split: bool, landmark_trim: bool) -> String {
+    let page_first = shader_features().virtual_shadow_maps && crate::lab::toggle_u32("vsm_page_first", 0) == 1;
+    city_class_receiver(class, glass_split, landmark_trim, page_first)
+}
+
+// Only opaque class lists participate in the experiment. Wire, blend,
+// probe, prop and agent pipelines retain their original specialization.
+fn city_class_receiver(class: u32, glass_split: bool, landmark_trim: bool, page_first: bool) -> String {
     let f = shader_features();
     let house_v = match class {
         CITY_STREET | CITY_LANDMARK | CITY_GENERAL | CITY_GLASS => false,
@@ -4827,7 +4836,7 @@ fn city_class_source(class: u32, glass_split: bool, landmark_trim: bool) -> Stri
         _ => WD_ALL,
     };
     let terrain = matches!(class, 0 | CITY_GENERAL);
-    let src = city_shader_source_variant_ex(crate::ambient::ShaderLevels::Full, ShadowLevels::Full, true, house_v, streetscape_v, park_aaa_mask, park_pbr4k, wd_mask, terrain);
+    let src = city_shader_source_variant_ex(crate::ambient::ShaderLevels::Full, ShadowLevels::Full, true, house_v, streetscape_v, park_aaa_mask, park_pbr4k, wd_mask, terrain, page_first);
     debug_assert_eq!(src.matches(CITY_CLASS_ALL_WGSL).count(), 1);
     let s = src.replacen(CITY_CLASS_ALL_WGSL, &format!("const CITY_CLASS: u32 = {class}u; // (look.rs city_shader_source_class)\n"), 1);
     match class {
@@ -5077,7 +5086,7 @@ fn city_class_source(class: u32, glass_split: bool, landmark_trim: bool) -> Stri
 pub fn city_shader_source_blend() -> String {
     let f = shader_features();
     fold_const_false(
-        city_shader_source_variant_ex(crate::ambient::ShaderLevels::Full, ShadowLevels::Full, true, f.house, false, false, false, 0, false),
+        city_shader_source_variant_ex(crate::ambient::ShaderLevels::Full, ShadowLevels::Full, true, f.house, false, false, false, 0, false, false),
         &[
             "SF_STREET_PBR",
             "SF_STREET_WEAR",
@@ -5146,7 +5155,7 @@ pub fn city_shader_source_probe() -> String {
     // Omit `PARK_AAA` (`discard`) and 4K park PBR arrays from 128 px cubemap probe faces so the
     // combined `CITY_ALL` probe shader stays well under Apple AGX's Metal compiler IR limit.
     fold_const_false(
-        city_shader_source_variant_ex(crate::ambient::ShaderLevels::Full, ShadowLevels::Full, true, false, false, false, false, 0, false),
+        city_shader_source_variant_ex(crate::ambient::ShaderLevels::Full, ShadowLevels::Full, true, false, false, false, false, 0, false, false),
         &[
             // Strictly dead when `frame.copy_step.z > 0.5` or skipped by `probe_cull.wgsl`:
             "SF_SOFT_SHADOWS",
@@ -5313,6 +5322,7 @@ pub fn city_shader_source_blend_rt(rt_scene_group2_wgsl: &str) -> String {
             false,
             false,
             0,
+            false,
             false,
         ),
         &[
@@ -5868,10 +5878,10 @@ pub fn city_shader_source_variant_probes(ambient: crate::ambient::ShaderLevels, 
     let streetscape_on = single_probe && shadow != ShadowLevels::Far && (f.street & (STREETSCAPE_LOOK | REAL_SWITCHBACKS) != 0);
     let terrain = single_probe && shadow != ShadowLevels::Far;
     let wd_mask = if terrain { WD_ALL } else { 0 };
-    city_shader_source_variant_ex(ambient, shadow, single_probe, f.house && terrain, streetscape_on, single_probe, terrain, wd_mask, terrain)
+    city_shader_source_variant_ex(ambient, shadow, single_probe, f.house && terrain, streetscape_on, single_probe, terrain, wd_mask, terrain, false)
 }
 
-fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLevels, single_probe: bool, house_varyings: bool, streetscape_varyings: bool, park_aaa_mask: bool, park_pbr4k: bool, world_decals_mask: u32, terrain: bool) -> String {
+fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLevels, single_probe: bool, house_varyings: bool, streetscape_varyings: bool, park_aaa_mask: bool, park_pbr4k: bool, world_decals_mask: u32, terrain: bool, vsm_page_first: bool) -> String {
     // The far layer (`ShadowLevels::Far`: hlod-draw, hlod-trees, hlod-lights) lies past
     // street-level puddle/rain-ring range and stands at Apple's shader compiler's limit.
     // `single_probe` is true for city & far-layer building shaders and false for props/agents,
@@ -5901,6 +5911,7 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
             !single_probe && interior_volumes,
             world_decals_mask,
             virtual_textures,
+            vsm_page_first,
         )
     });
     if virtual_textures {
@@ -10741,6 +10752,38 @@ mod rt_shadows_tests {
     }
 
     #[test]
+    fn virtual_shadow_page_first_city_receivers_validate() {
+        use crate::pbr_pipeline as p;
+        let mask = p::PLAY_DEFAULT_MASK | p::BIT_VIRTUAL_TEXTURES | p::BIT_MATERIAL_PARALLAX;
+        with_shader_features(ShaderFeatures::NONE, || {
+            let baseline = city_class_receiver(CITY_GENERAL, false, false, false);
+            assert!(city_class_receiver(CITY_GENERAL, false, false, true) == baseline,
+                "the experiment must be inert without virtual pages");
+        });
+        for (rt, pbr) in [(false, 0), (true, mask)] {
+            p::with_mask(pbr, || {
+                let features = ShaderFeatures {
+                    virtual_shadow_maps: true,
+                    rt_gi: rt,
+                    rt_reflect: rt,
+                    rt_shadows: false,
+                    ..ShaderFeatures::ALL
+                };
+                with_shader_features(features, || {
+                    for class in [CITY_GENERAL, CITY_STREET, CITY_LANDMARK, CITY_SPECIAL, CITY_GLASS] {
+                        let legacy = city_class_receiver(class, true, false, false);
+                        let trial = city_class_receiver(class, true, false, true);
+                        assert!(legacy != trial, "missing virtual page receiver specialization for class {class}");
+                        for src in [&legacy, &trial] {
+                            validate("city virtual shadow receiver", src);
+                        }
+                    }
+                });
+            });
+        }
+    }
+
+    #[test]
     fn rt_shadows_combos_validate_and_fold_out_of_far_props_agents_and_blend() {
         for (rt_gi, rt_reflect, glass_rt, aaa) in [
             (false, false, false, 0u32),
@@ -11083,9 +11126,9 @@ mod rt_shadows_tests {
         });
         let f_pr = ShaderFeatures { photoreal: true, ..ShaderFeatures::NONE };
         with_shader_features(f_pr, || {
-            let full = sf_select_full(sample, true, true, true, true, false, WD_ALL, false);
+            let full = sf_select_full(sample, true, true, true, true, false, WD_ALL, false, false);
             assert!(full.contains('A') && !full.contains('B') && full.contains('C'), "city on: {full}");
-            let lean = sf_select_full(sample, false, false, true, false, false, 0, false);
+            let lean = sf_select_full(sample, false, false, true, false, false, 0, false, false);
             assert!(lean.contains('A') && !lean.contains('B') && !lean.contains('C'), "props/agents/far strip PHOTOREAL_CITY: {lean}");
         });
 
@@ -11136,9 +11179,9 @@ mod rt_shadows_tests {
         });
         let f_mv = ShaderFeatures { motion_vectors: true, ..ShaderFeatures::NONE };
         with_shader_features(f_mv, || {
-            let full = sf_select_full(sample, true, true, true, true, false, WD_ALL, false);
+            let full = sf_select_full(sample, true, true, true, true, false, WD_ALL, false, false);
             assert!(full.contains("MV_ON") && !full.contains("MV_OFF"), "on: {full}");
-            let lean = sf_select_full(sample, false, false, true, false, false, 0, false);
+            let lean = sf_select_full(sample, false, false, true, false, false, 0, false, false);
             assert!(!lean.contains("MV_ON") && lean.contains("MV_OFF"), "props/agents/far strip MOTION_VECTORS: {lean}");
             for (label, src) in [
                 ("props base", props_city_base_source()),

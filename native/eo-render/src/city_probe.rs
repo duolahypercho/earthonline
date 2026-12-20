@@ -1,0 +1,654 @@
+//! Optional live High early city diagnostic. No class omissions or extra culls.
+//! EO_LAB_CITY_PROBE=unsplit|split|timed or cycle (32 frames per mode).
+//! EO_LAB_CITY_PROBE_COPY=1 also snapshots commands and early attachments
+//! every 32nd frame. Exclude the copy and its later CPU poll from timings.
+//! With EO_LAB_CITY_PROBE=vt, alternate original frames and an additional
+//! early no-feedback draw before the original, only while the scans are off.
+//! "vt-null" runs that same protocol with the original pipeline twice.
+//! "vt-split" compares separate request and shading draws only after VT
+//! activates. It copies every eighth frame to cover each mask in turn.
+//! Separate render passes can change tile traffic, hidden-surface rejection,
+//! overlap and VT feedback. Their nested spans are never production timings.
+
+use crate::{COUNTER_WORDS, DRAW_ARGS_BYTES, QUERIES_PER_FRAME, Renderer, scene::GpuObject};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::sync::{Mutex, OnceLock};
+
+mod attribution;
+mod demand;
+mod geometry;
+pub(crate) mod split;
+mod surface_delta;
+#[cfg(test)]
+pub(crate) use crate::virtual_texture::specialization as variant;
+mod vt_prefix;
+
+// Up to seven class lists. The two outside endpoints remain city queries 2 and 3.
+pub(super) const MAX_Q: u32 = QUERIES_PER_FRAME + 2 * (7 - 1);
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Mode {
+    Unsplit,
+    Split,
+    Timed,
+    Cycle,
+    Vt,
+    VtNull,
+    VtSplit,
+    VtPartial,
+    VtAbba,
+}
+
+impl Mode {
+    fn vt(self) -> bool {
+        matches!(
+            self,
+            Self::Vt | Self::VtNull | Self::VtSplit | Self::VtPartial | Self::VtAbba
+        )
+    }
+}
+
+fn setting() -> Option<Mode> {
+    static SETTING: OnceLock<Option<Mode>> = OnceLock::new();
+    *SETTING.get_or_init(|| match std::env::var("EO_LAB_CITY_PROBE").as_deref() {
+        Ok("unsplit") => Some(Mode::Unsplit),
+        Ok("split") => Some(Mode::Split),
+        Ok("timed") => Some(Mode::Timed),
+        Ok("cycle") => Some(Mode::Cycle),
+        Ok("vt") => Some(Mode::Vt),
+        Ok("vt-null") => Some(Mode::VtNull),
+        Ok("vt-split") => Some(Mode::VtSplit),
+        Ok("vt-partial") => Some(Mode::VtPartial),
+        Ok("vt-abba") => Some(Mode::VtAbba),
+        _ => None,
+    })
+}
+
+pub(super) fn vt_control() -> bool {
+    matches!(
+        setting(),
+        Some(Mode::Vt | Mode::VtSplit | Mode::VtPartial | Mode::VtAbba)
+    ) && crate::virtual_texture::enabled()
+}
+
+pub(super) fn vt_split() -> bool {
+    matches!(
+        setting(),
+        Some(Mode::VtSplit | Mode::VtPartial | Mode::VtAbba)
+    ) && crate::virtual_texture::enabled()
+}
+
+pub(super) fn vt_partial() -> bool {
+    setting() == Some(Mode::VtPartial)
+}
+
+pub(super) fn vt_null() -> bool {
+    setting() == Some(Mode::VtNull) && crate::virtual_texture::enabled()
+}
+
+pub(super) fn copies() -> bool {
+    static COPY: OnceLock<bool> = OnceLock::new();
+    enabled() && *COPY.get_or_init(|| std::env::var("EO_LAB_CITY_PROBE_COPY").as_deref() == Ok("1"))
+}
+
+pub(super) fn enabled() -> bool {
+    setting().is_some()
+}
+
+pub(super) type Pending = Mutex<Option<Frame>>;
+
+#[derive(PartialEq, Eq)]
+struct Lane {
+    name: &'static str,
+    word: usize,
+    offset: u64,
+    bound: u32,
+}
+
+pub(super) struct Frame {
+    id: u64,
+    set: wgpu::QuerySet,
+    base: u32,
+    mode: Mode,
+    lanes: Vec<Lane>,
+    snapshot: Option<Snapshot>,
+    vt: Option<Comparison>,
+    abba: Option<u8>,
+    actual_writers: Vec<usize>,
+}
+
+struct Comparison {
+    samples: vt_prefix::Samples,
+    attribution: Option<attribution::Attribution>,
+    writers: Vec<usize>,
+    lanes: Vec<Lane>,
+    snapshot: Option<Snapshot>,
+}
+
+pub(super) fn arm(renderer: &Renderer, set: &wgpu::QuerySet, base: u32, id: u64) {
+    if let (Some(pending), Some(mode)) = (&renderer.city_probe, setting()) {
+        let mode = if mode == Mode::Cycle {
+            [Mode::Unsplit, Mode::Split, Mode::Timed][(id / 32 % 3) as usize]
+        } else {
+            mode
+        };
+        *pending.lock().unwrap() = Some(Frame {
+            id,
+            set: set.clone(),
+            base,
+            mode,
+            lanes: Vec::with_capacity(7),
+            snapshot: None,
+            vt: None,
+            abba: None,
+            actual_writers: vec![],
+        });
+    }
+}
+
+pub(super) fn take(renderer: &Renderer, set: &wgpu::QuerySet, base: u32, id: u64) -> Option<Frame> {
+    renderer
+        .city_probe
+        .as_ref()?
+        .lock()
+        .unwrap()
+        .take()
+        .filter(|f| f.id == id && f.set == *set && f.base == base && !f.lanes.is_empty())
+}
+
+fn endpoints(i: u32, last: bool) -> [u32; 2] {
+    let next = QUERIES_PER_FRAME + 2 * i;
+    [
+        if i == 0 { 2 } else { next - 1 },
+        if last { 3 } else { next },
+    ]
+}
+
+impl Frame {
+    pub(super) fn matches(&self, ts: Option<(&wgpu::QuerySet, u32)>) -> bool {
+        self.lanes.is_empty()
+            && ts.is_some_and(|(set, start)| self.set == *set && self.base + 2 == start)
+    }
+
+    pub(super) fn count(&self) -> u32 {
+        QUERIES_PER_FRAME
+            + if self.vt.is_some() {
+                2
+            } else if self.mode == Mode::Timed {
+                2 * self.lanes.len().saturating_sub(1) as u32
+            } else {
+                0
+            }
+    }
+
+    pub(super) fn split(&self) -> bool {
+        matches!(self.mode, Mode::Split | Mode::Timed)
+    }
+
+    pub(super) fn split_mask(&self) -> Option<u8> {
+        self.vt.as_ref()?;
+        match self.mode {
+            Mode::VtSplit => Some(split::mask(self.id)),
+            Mode::VtPartial => Some(if self.isolated_original() {
+                0
+            } else {
+                split::PARTIAL
+            }),
+            _ => None,
+        }
+    }
+
+    pub(super) fn isolated_original(&self) -> bool {
+        self.vt
+            .as_ref()
+            .and_then(|v| v.attribution.as_ref())
+            .is_some_and(|v| v.first.is_none())
+    }
+
+    pub(super) fn private_group(&self, counter: u64) -> Option<&wgpu::BindGroup> {
+        Some(self.vt.as_ref()?.attribution.as_ref()?.group(counter))
+    }
+
+    pub(super) fn arm_abba(&mut self, r: &Renderer) {
+        if self.mode == Mode::VtAbba
+            && !copies()
+            && r.vt_control.is_some()
+            && r.cc0.run_bits() != 0
+            && r.cc0.active_vt().is_some_and(|v| v.ready())
+        {
+            self.abba = Some(split::abba(self.id));
+        }
+    }
+
+    pub(super) fn draw_mask(&self, control: bool) -> Option<u8> {
+        if control {
+            self.split_mask()
+        } else {
+            self.abba
+        }
+    }
+
+    fn wants_copy(&self) -> bool {
+        if matches!(self.mode, Mode::VtSplit | Mode::VtPartial) {
+            copies() && self.vt.is_some() && self.id % 8 == 0
+        } else {
+            copies() && self.id % 32 == 16 && (!self.mode.vt() || self.vt.is_some())
+        }
+    }
+
+    pub(super) fn start_control(&mut self, r: &Renderer, enc: &mut wgpu::CommandEncoder) -> bool {
+        if self.mode == Mode::VtPartial {
+            if let Some(vt) = &self.vt {
+                return vt.attribution.as_ref().is_some_and(|a| a.first.is_some())
+                    && vt.lanes.is_empty();
+            }
+            if !copies() || self.id % 8 != 0 {
+                return false;
+            }
+        }
+        if !self.mode.vt() || self.mode == Mode::VtAbba || self.id % 2 != 0 || self.vt.is_some() {
+            return false;
+        }
+        let Some(samples) = vt_prefix::Samples::begin(r, enc, self.mode) else {
+            return false;
+        };
+        let attribution = if self.mode == Mode::VtPartial && self.id % 16 == 0 {
+            let Some(proof) = attribution::Attribution::new(r, enc) else {
+                return false;
+            };
+            Some(proof)
+        } else {
+            None
+        };
+        self.vt = Some(Comparison {
+            samples,
+            attribution,
+            writers: vec![],
+            lanes: vec![],
+            snapshot: None,
+        });
+        true
+    }
+
+    pub(super) fn control_timestamps(&self) -> wgpu::RenderPassTimestampWrites<'_> {
+        let q = self.base + QUERIES_PER_FRAME;
+        wgpu::RenderPassTimestampWrites {
+            query_set: &self.set,
+            beginning_of_pass_write_index: Some(q),
+            end_of_pass_write_index: Some(q + 1),
+        }
+    }
+
+    pub(super) fn timestamps(&self, last: bool) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+        if self.mode == Mode::Split && !self.lanes.is_empty() && !last {
+            return None;
+        }
+        let [a, b] = if self.mode == Mode::Timed {
+            endpoints(self.lanes.len() as u32, last)
+        } else {
+            [2, 3]
+        };
+        Some(wgpu::RenderPassTimestampWrites {
+            query_set: &self.set,
+            beginning_of_pass_write_index: (self.mode == Mode::Timed || self.lanes.is_empty())
+                .then_some(self.base + a),
+            end_of_pass_write_index: (self.mode == Mode::Timed || last).then_some(self.base + b),
+        })
+    }
+
+    pub(super) fn record(&mut self, counter: u64, offset: u64, bound: u32) {
+        let word = (counter / 4) as usize;
+        let name = match word {
+            0 => "general",
+            28 => "general_near",
+            20 => "street",
+            30 => "street_near",
+            22 => "landmark",
+            24 => "special",
+            26 => "opaque_glass",
+            _ => unreachable!("unexpected early opaque counter {word}"),
+        };
+        self.lanes.push(Lane {
+            name,
+            word,
+            offset,
+            bound,
+        });
+    }
+
+    pub(super) fn record_writer(&mut self) {
+        let word = self
+            .lanes
+            .last()
+            .expect("feedback draw lacks a matching list")
+            .word;
+        if self.abba.is_some() {
+            self.actual_writers.push(word);
+            return;
+        }
+        self.vt
+            .as_mut()
+            .expect("feedback draw was not armed")
+            .writers
+            .push(word);
+    }
+
+    // The early render only reads these three buffers. Copy after the last
+    // draw and before HZB/late cull, while they still name the same objects.
+    pub(super) fn capture(
+        &mut self,
+        r: &Renderer,
+        enc: &mut wgpu::CommandEncoder,
+        depth: &wgpu::TextureView,
+        colors: &[Option<wgpu::RenderPassColorAttachment<'_>>],
+        control: bool,
+    ) {
+        if control && let Some(a) = self.vt.as_mut().and_then(|v| v.attribution.as_mut()) {
+            a.collect(enc);
+            if a.first.is_none() {
+                let copy = Snapshot::capture(r, enc, depth.texture(), colors, &self.lanes);
+                a.first = Some((std::mem::take(&mut self.lanes), copy));
+                return;
+            }
+        }
+        if let Some(vt) = &self.vt {
+            if control {
+                vt.samples.end_probe(enc);
+            } else {
+                vt.samples.end_real(enc);
+            }
+        }
+        if self.wants_copy() {
+            self.snapshot = Snapshot::capture(r, enc, depth.texture(), colors, &self.lanes);
+        }
+        if control {
+            let vt = self.vt.as_mut().expect("control was armed");
+            vt.lanes = std::mem::take(&mut self.lanes);
+            vt.snapshot = self.snapshot.take();
+        }
+    }
+
+    pub(super) fn report(&self, ts: &[u64], period_ns: f64, drained_at: u64) {
+        let [start, end] = [ts[2], ts[3]];
+        let valid = ts[0] != 0
+            && start >= ts[0]
+            && end >= start
+            && (end - ts[0]) as f64 * period_ns <= 1.0e10;
+        let spans = self
+            .lanes
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let span = (self.mode == Mode::Timed && valid)
+                    .then(|| {
+                        let [a, b] =
+                            endpoints(i as u32, i + 1 == self.lanes.len()).map(|q| ts[q as usize]);
+                        (a >= start && a <= b && b <= end).then(|| {
+                            [
+                                (a - start) as f64 * period_ns / 1e6,
+                                (b - start) as f64 * period_ns / 1e6,
+                            ]
+                        })
+                    })
+                    .flatten();
+                json!({"list":l.name, "word":l.word, "issued_slots":l.bound, "interval_ms":span})
+            })
+            .collect::<Vec<_>>();
+        let wanted = self.wants_copy();
+        let copy = wanted.then(|| {
+            self.snapshot.as_ref().map_or_else(
+                || json!({"state":"unsupported"}),
+                |s| s.describe(&self.lanes),
+            )
+        });
+        let paired = self.vt.as_ref().map(|vt| {
+            let a = ts[QUERIES_PER_FRAME as usize];
+            let b = ts[QUERIES_PER_FRAME as usize + 1];
+            let control_ms = (valid && a >= ts[0] && b > a && b <= end)
+                .then(|| (b - a) as f64 * period_ns / 1e6);
+            let other = vt.snapshot.as_ref().map(|s| s.describe(&vt.lanes));
+            let match_copy =
+                wanted.then(|| other.as_ref().is_some_and(|d| d["state"] == "ok") && other == copy);
+            let differences = wanted
+                .then(|| self.snapshot.as_ref()?.differences(vt.snapshot.as_ref()?))
+                .flatten();
+            let calibration=vt.attribution.as_ref().map(|a|{
+                let first=a.first.as_ref();
+                let c=first.and_then(|(lanes,s)|s.as_ref().map(|snapshot|snapshot.describe(lanes)));
+                let exact=c.as_ref().is_some_and(|s|s["state"]=="ok") && c==copy;
+                json!({"lists_match":first.is_some_and(|(l,_)|l==&self.lanes),"copy_match":exact,"failed_copy":if exact {None}else{c}})
+            });
+            let gap_ms = control_ms.map(|_| (start as i128 - b as i128) as f64 * period_ns / 1e6);
+            json!({"extra_ms":control_ms,"gap_to_city_ms":gap_ms,"lists_match":vt.lanes==self.lanes,
+                "split_mask":self.split_mask(),"writer_words":vt.writers,"calibration":calibration,"feedback":vt.samples.report(vt.attribution.as_ref()),"copy_match":match_copy,"differences":differences,
+                "extra_copy":if match_copy==Some(false){other}else{None}})
+        });
+        let complete = valid
+            && end > start
+            && paired.as_ref().is_none_or(|v| v["extra_ms"].is_number())
+            && (self.mode != Mode::Timed || spans.iter().all(|l| !l["interval_ms"].is_null()));
+        eprintln!(
+            "[CITY_PROBE] {}",
+            json!({
+                "frame":self.id, "mode":format!("{:?}", self.mode), "last_begin_before_poll":drained_at,
+                "early_ms":valid.then(|| (end-start) as f64 * period_ns / 1e6),
+                "timing_complete":complete, "queries":self.count(), "vt_control":paired,
+                "abba_mask":self.abba,"actual_writer_words":self.actual_writers,"lists":spans, "copy_requested":wanted, "copy":copy,
+            })
+        );
+    }
+}
+
+struct Snapshot {
+    buf: wgpu::Buffer,
+    objects: u32,
+    geometry_bytes: usize,
+    // Depth first, then HDR and G-buffer in actual attachment order.
+    surfaces: Vec<std::ops::Range<usize>>,
+    formats: Vec<(&'static str, wgpu::TextureFormat)>,
+    state: std::sync::Arc<std::sync::atomic::AtomicU8>,
+}
+
+impl Snapshot {
+    fn capture(
+        r: &Renderer,
+        enc: &mut wgpu::CommandEncoder,
+        depth: &wgpu::Texture,
+        colors: &[Option<wgpu::RenderPassColorAttachment<'_>>],
+        lanes: &[Lane],
+    ) -> Option<Self> {
+        if r.object_count == 0 || depth.format() != crate::DEPTH_FORMAT {
+            return None;
+        }
+        let counters = (COUNTER_WORDS * 4) as u64;
+        let objects = u64::from(r.object_count) * size_of::<GpuObject>() as u64;
+        if counters > r.counter_buf.size() || objects > r.object_buf.size() {
+            return None;
+        }
+        let mut geometry = counters + objects;
+        for lane in lanes {
+            let bytes = u64::from(lane.bound) * DRAW_ARGS_BYTES;
+            if lane.offset.checked_add(bytes)? > r.draw_buf.size() {
+                return None;
+            }
+            geometry = geometry.checked_add(bytes)?;
+        }
+        let mut total = geometry.next_multiple_of(u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT));
+        let mut targets = Vec::new();
+        for tex in std::iter::once(depth).chain(colors.iter().flatten().map(|c| c.view.texture())) {
+            let size = tex.size();
+            if !tex.usage().contains(wgpu::TextureUsages::COPY_SRC)
+                || tex.sample_count() != 1
+                || (size.width, size.height, size.depth_or_array_layers) != (1920, 1080, 1)
+            {
+                return None;
+            }
+            let aspect = if tex.format() == crate::DEPTH_FORMAT {
+                wgpu::TextureAspect::DepthOnly
+            } else {
+                wgpu::TextureAspect::All
+            };
+            let row = size.width * tex.format().block_copy_size(Some(aspect))?;
+            if row % wgpu::COPY_BYTES_PER_ROW_ALIGNMENT != 0 {
+                return None;
+            }
+            let start = total;
+            total = total.checked_add(u64::from(row) * u64::from(size.height))?;
+            targets.push((tex, aspect, row, start..total));
+        }
+        if total
+            > r.look
+                .device
+                .limits()
+                .max_buffer_size
+                .min(128 * 1024 * 1024)
+        {
+            return None;
+        }
+        let buf = r.look.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("city-probe-snapshot"),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            size: total,
+            mapped_at_creation: false,
+        });
+        enc.copy_buffer_to_buffer(&r.counter_buf, 0, &buf, 0, counters);
+        enc.copy_buffer_to_buffer(&r.object_buf, 0, &buf, counters, objects);
+        let mut pos = counters + objects;
+        for l in lanes {
+            let bytes = u64::from(l.bound) * DRAW_ARGS_BYTES;
+            if bytes > 0 {
+                enc.copy_buffer_to_buffer(&r.draw_buf, l.offset, &buf, pos, bytes);
+            }
+            pos += bytes;
+        }
+        let mut surfaces = Vec::new();
+        let mut formats = Vec::new();
+        for (texture, aspect, row, range) in targets {
+            enc.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buf,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: range.start,
+                        bytes_per_row: Some(row),
+                        rows_per_image: Some(texture.height()),
+                    },
+                },
+                texture.size(),
+            );
+            let name = match surfaces.len() {
+                0 => "depth",
+                1 => "HDR",
+                _ => {
+                    use crate::rt_composite::GSlot::*;
+                    [(A, "A"), (B, "B"), (N, "N"), (C, "C"), (D, "D"), (K, "K")]
+                        .into_iter()
+                        .find(|(slot, _)| {
+                            r.rt_composite
+                                .as_ref()
+                                .and_then(|c| c.view(*slot))
+                                .is_some_and(|v| v.texture() == texture)
+                        })
+                        .map_or("unidentified", |(_, name)| name)
+                }
+            };
+            formats.push((name, texture.format()));
+            surfaces.push(range.start as usize..range.end as usize);
+        }
+        let state = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let status = state.clone();
+        enc.map_buffer_on_submit(&buf, wgpu::MapMode::Read, .., move |r| {
+            status.store(
+                if r.is_ok() { 1 } else { 2 },
+                std::sync::atomic::Ordering::Release,
+            );
+        });
+        Some(Self {
+            buf,
+            objects: r.object_count,
+            geometry_bytes: geometry as usize,
+            surfaces,
+            formats,
+            state,
+        })
+    }
+
+    // Numeric diagnostics never change the exact draw or digest gate.
+    fn differences(&self, control: &Self) -> Option<Vec<serde_json::Value>> {
+        use std::sync::atomic::Ordering;
+        if self.state.load(Ordering::Acquire) != 1
+            || control.state.load(Ordering::Acquire) != 1
+            || self.formats != control.formats
+            || self.surfaces != control.surfaces
+        {
+            return None;
+        }
+        let reference = self.buf.slice(..).get_mapped_range().ok()?;
+        let extra = control.buf.slice(..).get_mapped_range().ok()?;
+        self.formats
+            .iter()
+            .zip(&self.surfaces)
+            .map(|(&(name, format), range)| {
+                let stats = surface_delta::compare(
+                    format,
+                    1920,
+                    &reference[range.clone()],
+                    &extra[range.clone()],
+                )?;
+                Some(json!({"name":name,"format":format!("{format:?}"),"stats":stats}))
+            })
+            .collect()
+    }
+
+    // The live timer already defers its own readback. Do not wait on a probe.
+    fn describe(&self, lanes: &[Lane]) -> serde_json::Value {
+        match self.state.load(std::sync::atomic::Ordering::Acquire) {
+            0 => return json!({"state":"pending_at_poll"}),
+            1 => {}
+            _ => return json!({"state":"map_failed"}),
+        }
+        let Ok(view) = self.buf.slice(..).get_mapped_range() else {
+            return json!({"state":"range_failed"});
+        };
+        let hashes = self
+            .surfaces
+            .iter()
+            .map(|range| {
+                Sha256::digest(&view[range.clone()])
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>();
+        let geometry = geometry::describe(lanes, self.objects, &view[..self.geometry_bytes]);
+        json!({"state":if geometry.is_some() {"ok"} else {"geometry_failed"},
+                "bytes":view.len(), "depth_sha256":hashes[0],"color_sha256":hashes[1..],"geometry":geometry})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_ranges_cover_only_live_queries_once() {
+        for count in 3..=7 {
+            let mut queries = (0..count)
+                .flat_map(|i| endpoints(i, i + 1 == count))
+                .collect::<Vec<_>>();
+            assert_eq!(queries.remove(0), 2);
+            assert_eq!(queries.pop(), Some(3));
+            assert_eq!(
+                queries,
+                (QUERIES_PER_FRAME..QUERIES_PER_FRAME + 2 * (count - 1)).collect::<Vec<_>>()
+            );
+            assert!(queries.iter().all(|&q| q < MAX_Q));
+        }
+    }
+}

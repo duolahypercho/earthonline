@@ -862,6 +862,21 @@ fn lk_shadow_ex(world: vec3<f32>, ng: vec3<f32>, soft: bool) -> f32 {
         c = 2;
     }
     var vis = 0.0;
+// sf:VSM_PAGE_FIRST+
+    // Keep the original cascade value wherever either mix can use it.
+    // In particular, a coarse-only mix with weight one can still round
+    // differently if the compiler lowers it to a + (b - a) * t.
+    var fine = -1.;
+    var coarse = -1.;
+    var distance_m = 18.;
+    if (!probe && c == 0 && look.lx[59].x > 0. && vd >= 0.) {
+        distance_m = distance(world, look.cam_pos.xyz);
+        if (distance_m < 9.) { fine = lk_virtual_page(world, ng, soft, 0u); }
+        if (distance_m >= 7. && distance_m < 18.) { coarse = lk_virtual_page(world, ng, soft, 1u); }
+    }
+    let page_only = fine >= 0. && (distance_m <= 7. || coarse >= 0.);
+    if (!page_only) {
+// sf:end
     // (the agents' module, LK_SUN_PRE, keeps the penumbra's branch uniform: with the
     // resolve test in it Apple's compiler aborted their opaque pipeline again, r2i2)
     // When `SF_RT_SHADOWS` is compiled on, hardware RT shadows replace primary opaque
@@ -887,7 +902,16 @@ fn lk_shadow_ex(world: vec3<f32>, ng: vec3<f32>, soft: bool) -> f32 {
             }
         }
     }
-// sf:VIRTUAL_SHADOW_MAPS+
+// sf:VSM_PAGE_FIRST+
+    }
+    if (distance_m < 18.) {
+        let a = select(vis, fine, fine >= 0.);
+        let b = select(vis, coarse, coarse >= 0.);
+        let pages = mix(a, b, lk_smooth(7., 9., distance_m));
+        vis = mix(pages, vis, lk_smooth(16., 18., distance_m));
+    }
+// sf:end
+// sf:VIRTUAL_SHADOW_MAPS&!VSM_PAGE_FIRST+
     if (!probe && c == 0 && look.lx[59].x > 0.) {
         let distance_m = distance(world, look.cam_pos.xyz);
         if (distance_m < 18. && vd >= 0.) {

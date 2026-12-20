@@ -344,6 +344,7 @@ fn lumen_tick_mask(before: LumenCounts, after: LumenCounts) -> [bool; LUMEN_N] {
     std::array::from_fn(|i| after[i] > before[i])
 }
 
+use crate::city_probe;
 const MAIN_Q: u32 = QUERIES_PER_FRAME;
 const LIGHT_Q: u32 = lighting::QUERIES_PER_FRAME;
 const MAX_LIGHT_Q: u32 = LIGHT_Q + lighting::LUMEN_QUERY_COUNT;
@@ -354,6 +355,8 @@ const LIGHT_BYTES: u64 = MAX_LIGHT_Q as u64 * 8;
 const LIGHT_RESOLVE_OFFSET: u64 = MAIN_BYTES.div_ceil(QUERY_RESOLVE_ALIGN) * QUERY_RESOLVE_ALIGN;
 const SLOT_BUF_BYTES: u64 =
     LIGHT_RESOLVE_OFFSET + LIGHT_BYTES.div_ceil(QUERY_RESOLVE_ALIGN) * QUERY_RESOLVE_ALIGN;
+// The optional inner city endpoints fit before the existing aligned lighting data.
+const _: () = assert!(city_probe::MAX_Q as u64 * 8 <= LIGHT_RESOLVE_OFFSET);
 const RING_SLOTS: usize = 8;
 
 const STATE_FREE: u8 = 0;
@@ -389,6 +392,150 @@ pub const SERIAL_PASSES: [(&str, u32); 21] = [
     ("scene_meter", Q_SCENE_METER),
     ("post", look::Q_POST),
 ];
+
+const MAX_FRAME_MS: f64 = 10_000.0;
+// Allow small negative overlap before the cull timestamp, as the legacy timer does.
+const MIN_OVERLAP_MS: f64 = -1.0;
+
+fn timeline_anchor(ts: &[u64]) -> Option<(u64, f64)> {
+    if ts[0] != 0 {
+        Some((ts[0], MIN_OVERLAP_MS))
+    } else {
+        let first = SERIAL_PASSES
+            .iter()
+            .flat_map(|&(_, q)| [ts[q as usize], ts[q as usize + 1]])
+            .filter(|&t| t != 0)
+            .min()?;
+        Some((first, 0.0))
+    }
+}
+
+fn frame_detail_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    tag_on(Tag::Draws)
+        && *ENABLED.get_or_init(|| {
+            std::env::var("EO_LAB_FRAME_DETAIL").as_deref() == Ok("1")
+                && std::env::var("EO_METAL_FRAME_TIMES").as_deref() == Ok("1")
+        })
+}
+
+fn emit_frame_detail(report: serde_json::Value) {
+    // The matching metal_frame receipt uses this same uncapped sink and frame ID.
+    emit(Tag::Draws, &format!("gpu_frame_detail {report}"));
+}
+
+fn frame_detail_miss(frame_id: u64, status: &str) {
+    if frame_detail_enabled() {
+        emit_frame_detail(serde_json::json!({"frame": frame_id, "status": status}));
+    }
+}
+
+fn detail_endpoint(
+    tick: Option<u64>,
+    anchor: Option<(u64, f64)>,
+    period_ns: f64,
+) -> (Option<f64>, &'static str) {
+    let Some(tick) = tick else { return (None, "unresolved") };
+    if tick == 0 {
+        // poll() already rejected zero and unchanged samples from previous use of this slot.
+        return (None, "missing_or_stale");
+    }
+    let Some((anchor, min_ms)) = anchor else { return (None, "no_anchor") };
+    let ms = (tick.wrapping_sub(anchor) as i64) as f64 * period_ns / 1e6;
+    if !ms.is_finite() || !(min_ms..=MAX_FRAME_MS).contains(&ms) {
+        return (None, "outside_frame");
+    }
+    (Some(ms), "measured")
+}
+
+fn detail_range(
+    ts: &[u64],
+    q: u32,
+    anchor: Option<(u64, f64)>,
+    period_ns: f64,
+    unavailable: Option<&'static str>,
+) -> serde_json::Value {
+    use serde_json::json;
+    if let Some(reason) = unavailable {
+        return json!({"begin_ms": null, "end_ms": null, "duration_ms": null,
+            "begin_status": reason, "end_status": reason, "status": reason});
+    }
+    let (begin, begin_status) = detail_endpoint(ts.get(q as usize).copied(), anchor, period_ns);
+    let (end, end_status) = detail_endpoint(ts.get(q as usize + 1).copied(), anchor, period_ns);
+    let (duration, status) = match (begin, end) {
+        (Some(_), Some(_)) => {
+            // Compute the duration from ticks using the legacy timer's direct-span convention.
+            let ticks = ts[q as usize + 1].wrapping_sub(ts[q as usize]) as i64;
+            if ticks >= 0 {
+                (Some(ticks as f64 * period_ns / 1e6), "measured")
+            } else {
+                (None, "reversed")
+            }
+        }
+        _ => (None, "invalid_endpoint"),
+    };
+    json!({"begin_ms": begin, "end_ms": end, "duration_ms": duration,
+        "begin_status": begin_status, "end_status": end_status, "status": status})
+}
+
+/// Describe the already-resolved and stale-filtered query pairs, all on the same clock.
+/// The signed gaps are endpoint differences, and may be negative because passes overlap.
+fn frame_detail(
+    period_ns: f64,
+    frame_id: u64,
+    last_begin: u64,
+    ts: &[u64],
+    lx: &[u64],
+    probes: Option<[bool; LUMEN_N]>,
+    legacy: Option<&GpuFrameSample>,
+) -> serde_json::Value {
+    use serde_json::{Map, Value, json};
+    let anchor = timeline_anchor(ts);
+    let ranges = |passes: &[(&str, u32)], times: &[u64]| -> Map<String, Value> {
+        passes.iter().map(|&(name, q)| {
+            (name.to_owned(), detail_range(times, q, anchor, period_ns, None))
+        }).collect()
+    };
+    let main = ranges(&SERIAL_PASSES, ts);
+    let lighting = ranges(&lighting::PASSES, lx);
+    let lumen: Map<String, Value> = lighting::LUMEN_PASSES.iter().map(|&(name, q)| {
+        let unavailable = match probes {
+            None => Some("not_enabled"),
+            Some(mask) if !mask[(q / 2) as usize] => Some("not_dispatched"),
+            _ => None,
+        };
+        (name.to_owned(), detail_range(lx, LIGHT_Q + q, anchor, period_ns, unavailable))
+    }).collect();
+    let gap = |from: Option<&Value>, to: Option<&Value>| -> Option<f64> {
+        let from = from?;
+        let to = to?;
+        from["duration_ms"].as_f64()?;
+        to["duration_ms"].as_f64()?;
+        Some(to["begin_ms"].as_f64()? - from["end_ms"].as_f64()?)
+    };
+    let mut gaps = Map::new();
+    for pair in SERIAL_PASSES.windows(2) {
+        let (from, to) = (pair[0].0, pair[1].0);
+        gaps.insert(format!("{from}_end_to_{to}_begin"), json!(gap(main.get(from), main.get(to))));
+    }
+    // This interval contains the optional scene copy and PPR work (and may overlap).
+    // Keep it as a signed gap, as in the bench's FFT-to-draw boundary calculation.
+    gaps.insert("water_fft_end_to_water_and_glass_begin".into(),
+        json!(gap(main.get("water_fft"), main.get("water_and_glass"))));
+    gaps.insert("late_city_end_to_city_rest_begin".into(),
+        json!(gap(main.get("late_city"), lighting.get("city_rest"))));
+    gaps.insert("city_rest_end_to_water_fft_begin".into(),
+        json!(gap(lighting.get("city_rest"), main.get("water_fft"))));
+    let anchor_source = anchor.map(|_| if ts[0] != 0 { "cull_begin" } else { "earliest_main" });
+    json!({
+        "frame": frame_id, "readback_after_frame_begin": last_begin, "status": "resolved",
+        "legacy_valid": legacy.is_some(), "legacy_total_ms": legacy.map(|s| s.total_ms),
+        "legacy_serial_sum_ms": legacy.map(|s| s.serial_sum_ms), "legacy_gap_ms": legacy.map(|s| s.gap_ms),
+        "anchor_ticks": anchor.map(|(tick, _)| tick),
+        "anchor_source": anchor_source, "timestamp_period_ns": period_ns,
+        "main": main, "lighting": lighting, "lumen": lumen, "gaps_ms": gaps
+    })
+}
 
 /// Decoded GPU timings for one completed frame.
 #[derive(Clone, Debug)]
@@ -470,7 +617,8 @@ struct TimerSlot {
     read_buf: wgpu::Buffer,
     state: Arc<AtomicU8>,
     frame_id: u64,
-    prev_main: [u64; MAIN_Q as usize],
+    prev_main: [u64; city_probe::MAX_Q as usize],
+    city: Option<city_probe::Frame>,
     light_count: u32,
     probes_before: Option<LumenCounts>,
     probes_written: [bool; LUMEN_N],
@@ -492,6 +640,8 @@ pub struct LiveGpuTimer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     main_qs: wgpu::QuerySet,
+    main_stride: u32,
+    last_begin: u64,
     light_qs: wgpu::QuerySet,
     light_stride: u32,
     probe_queries: u32,
@@ -513,10 +663,11 @@ impl LiveGpuTimer {
         if !(period_ns.is_finite() && period_ns > 0.0) {
             return None;
         }
+        let main_stride = if city_probe::enabled() { city_probe::MAX_Q } else { MAIN_Q };
         let main_qs = device.create_query_set(&wgpu::QuerySetDescriptor {
             label: Some("perf-live-ts-main"),
             ty: wgpu::QueryType::Timestamp,
-            count: MAIN_Q * RING_SLOTS as u32,
+            count: main_stride * RING_SLOTS as u32,
         });
         let probe_queries = if crate::rt_gi::lumen_screen_probes_enabled()
             || crate::rt_gi::lumen_surface_cache_enabled()
@@ -553,7 +704,8 @@ impl LiveGpuTimer {
                 read_buf,
                 state: Arc::new(AtomicU8::new(STATE_FREE)),
                 frame_id: 0,
-                prev_main: [0u64; MAIN_Q as usize],
+                prev_main: [0u64; city_probe::MAX_Q as usize],
+                city: None,
                 light_count: LIGHT_Q,
                 probes_before: None,
                 probes_written: [false; LUMEN_N],
@@ -564,6 +716,8 @@ impl LiveGpuTimer {
             device: device.clone(),
             queue: queue.clone(),
             main_qs,
+            main_stride,
+            last_begin: 0,
             light_qs,
             light_stride,
             probe_queries,
@@ -578,14 +732,17 @@ impl LiveGpuTimer {
 
     /// Acquire a free query-set slot for this frame. Never blocks.
     pub fn begin_frame(&mut self, renderer: &Renderer, frame_id: u64) -> Option<(&wgpu::QuerySet, u32)> {
+        self.last_begin = frame_id;
         // Recover cleanly if a previous frame abandoned its command encoder before `after_submit`.
         if let Some(prev) = self.active.take() {
-            let _ = self.slots[prev].state.compare_exchange(
+            if self.slots[prev].state.compare_exchange(
                 STATE_ENCODED,
                 STATE_FREE,
                 Ordering::AcqRel,
                 Ordering::Acquire,
-            );
+            ).is_ok() {
+                frame_detail_miss(self.slots[prev].frame_id, "abandoned");
+            }
         }
         for prev in self.pending_maps.drain(..) {
             let _ = self.slots[prev].state.compare_exchange(
@@ -601,7 +758,11 @@ impl LiveGpuTimer {
             .map(|off| (self.next_slot + off) % n)
             .find(|&i| self.slots[i].state.load(Ordering::Acquire) == STATE_FREE);
         let Some(i) = idx else {
+            if self.main_stride > MAIN_Q {
+                eprintln!("[CITY_PROBE_MISS] frame={frame_id} reason=no_slot");
+            }
             self.skipped_frames += 1;
+            frame_detail_miss(frame_id, "no_slot");
             renderer.set_lighting_timestamps(None);
             return None;
         };
@@ -615,7 +776,11 @@ impl LiveGpuTimer {
         renderer.lighting_ts.set_live(self.light_qs.clone(), base, slot.probes_before.is_some());
         slot.light_count = LIGHT_Q;
         self.active = Some(i);
-        Some((&self.main_qs, i as u32 * MAIN_Q))
+        let main_base = i as u32 * self.main_stride;
+        if self.main_stride > MAIN_Q {
+            city_probe::arm(renderer, &self.main_qs, main_base, frame_id);
+        }
+        Some((&self.main_qs, main_base))
     }
 
     /// Resolve and copy any previously completed (`STATE_GPU_DONE`) slots into
@@ -629,6 +794,12 @@ impl LiveGpuTimer {
         // Store submission evidence alongside the slot before asynchronous readback.
         if let Some(i) = self.active {
             let slot = &mut self.slots[i];
+            if self.main_stride > MAIN_Q {
+                slot.city = city_probe::take(renderer, &self.main_qs, i as u32 * self.main_stride, slot.frame_id);
+                if slot.city.is_none() && renderer.planet.is_none() {
+                    eprintln!("[CITY_PROBE_MISS] frame={} reason=ineligible", slot.frame_id);
+                }
+            }
             if let Some(before) = slot.probes_before {
                 slot.probes_written = lumen_tick_mask(before, lumen_counts(renderer));
                 if slot.probes_written.contains(&true) {
@@ -649,9 +820,10 @@ impl LiveGpuTimer {
             if slot.state.load(Ordering::Acquire) != STATE_GPU_DONE {
                 continue;
             }
-            let main_base = i as u32 * MAIN_Q;
+            let main_base = i as u32 * self.main_stride;
+            let count = slot.city.as_ref().map_or(MAIN_Q, city_probe::Frame::count);
             let light_base = i as u32 * self.light_stride;
-            enc.resolve_query_set(&self.main_qs, main_base..main_base + MAIN_Q, &slot.resolve_buf, 0);
+            enc.resolve_query_set(&self.main_qs, main_base..main_base + count, &slot.resolve_buf, 0);
             enc.resolve_query_set(
                 &self.light_qs,
                 light_base..light_base + slot.light_count,
@@ -695,14 +867,15 @@ impl LiveGpuTimer {
             match slot.state.load(Ordering::Acquire) {
                 STATE_READY => {
                     if let Ok(view) = slot.read_buf.slice(..).get_mapped_range() {
-                        let raw_main: &[u64] = bytemuck::cast_slice(&view[..(MAIN_Q as usize * 8)]);
+                        let count = slot.city.as_ref().map_or(MAIN_Q, city_probe::Frame::count) as usize;
+                        let raw_main: &[u64] = bytemuck::cast_slice(&view[..count * 8]);
                         let lx_start = LIGHT_RESOLVE_OFFSET as usize;
                         let raw_lx: &[u64] = bytemuck::cast_slice(&view[lx_start..lx_start + slot.light_count as usize * 8]);
                         // Metal does not clear MTLCounterSampleBuffer entries between
                         // reuses; any query whose value is unchanged from the slot's
                         // prior frame was not written this frame.
-                        let mut clean_main = [0u64; MAIN_Q as usize];
-                        for j in 0..MAIN_Q as usize {
+                        let mut clean_main = [0u64; city_probe::MAX_Q as usize];
+                        for j in 0..count {
                             let v = raw_main[j];
                             if v != 0 && v != slot.prev_main[j] {
                                 clean_main[j] = v;
@@ -715,17 +888,36 @@ impl LiveGpuTimer {
                                 clean_lx[j] = v;
                             }
                         }
-                        slot.prev_main.copy_from_slice(raw_main);
+                        slot.prev_main[..count].copy_from_slice(raw_main);
+                        if let Some(city) = slot.city.take() {
+                            city.report(&clean_main[..count], period_ns, self.last_begin);
+                        }
                         slot.prev_lx[..raw_lx.len()].copy_from_slice(raw_lx);
                         let probes = slot.probes_before.is_some() && slot.light_count > LIGHT_Q;
-                        if let Some(sample) = Self::decode_ranges(period_ns, slot.frame_id, &clean_main, &clean_lx[..raw_lx.len()], probes.then_some(slot.probes_written)) {
+                        let ts = &clean_main[..MAIN_Q as usize];
+                        let lx = &clean_lx[..raw_lx.len()];
+                        let sample = Self::decode_ranges(period_ns, slot.frame_id, ts, lx, probes.then_some(slot.probes_written));
+                        if frame_detail_enabled() {
+                            emit_frame_detail(frame_detail(period_ns, slot.frame_id, self.last_begin, ts, lx,
+                                slot.probes_before.is_some().then_some(slot.probes_written), sample.as_ref()));
+                        }
+                        if let Some(sample) = sample {
                             out.push(sample);
+                        }
+                    } else {
+                        frame_detail_miss(slot.frame_id, "timer_range");
+                        if slot.city.take().is_some() {
+                            eprintln!("[CITY_PROBE_MISS] frame={} reason=timer_range", slot.frame_id);
                         }
                     }
                     slot.read_buf.unmap();
                     slot.state.store(STATE_FREE, Ordering::Release);
                 }
                 STATE_FAILED => {
+                    frame_detail_miss(slot.frame_id, "timer_map");
+                    if slot.city.take().is_some() {
+                        eprintln!("[CITY_PROBE_MISS] frame={} reason=timer_map", slot.frame_id);
+                    }
                     slot.state.store(STATE_FREE, Ordering::Release);
                 }
                 _ => {}
@@ -741,12 +933,6 @@ impl LiveGpuTimer {
     }
 
     fn decode_ranges(period_ns: f64, frame_id: u64, ts: &[u64], lx: &[u64], probes: Option<[bool; LUMEN_N]>) -> Option<GpuFrameSample> {
-        const MAX_FRAME_MS: f64 = 10_000.0;
-        // Allow small negative overlap (up to 1 ms) when an adjacent compute pass
-        // like shadow_cull dispatches slightly ahead of cull on Apple TBDR, while
-        // still rejecting stale timestamps left from an earlier frame.
-        const MIN_OVERLAP_MS: f64 = -1.0;
-
         let ms = |a: u64, b: u64| {
             let d = b.wrapping_sub(a) as i64;
             if d > 0 { d as f64 * period_ns / 1e6 } else { 0.0 }
@@ -755,16 +941,7 @@ impl LiveGpuTimer {
 
         // Anchor the frame on ts[0] (cull begin); if ts[0] was unwritten (0), fall
         // back to the earliest non-zero pass timestamp in SERIAL_PASSES.
-        let (anchor, min_delta_ms) = if ts[0] != 0 {
-            (ts[0], MIN_OVERLAP_MS)
-        } else {
-            let first = SERIAL_PASSES
-                .iter()
-                .flat_map(|&(_, q)| [ts[q as usize], ts[q as usize + 1]])
-                .filter(|&t| t != 0)
-                .min()?;
-            (first, 0.0)
-        };
+        let (anchor, min_delta_ms) = timeline_anchor(ts)?;
         let in_frame = |t: u64| -> bool {
             if t == 0 {
                 return false;
@@ -1003,6 +1180,86 @@ fn shade() -> vec4<f32> {
         assert_eq!(ranges(&ranged, all).lumen_ms[0], None);
         ranged[first + 1] = 0;
         assert_eq!(ranges(&ranged, all).lumen_ms[0], None);
+    }
+
+    #[test]
+    fn frame_detail_joins_existing_queries_by_frame_and_keeps_signed_gaps() {
+        let mut ts = [0; MAIN_Q as usize];
+        let mut lx = [0; MAX_LIGHT_Q as usize];
+        // 1 us per tick, with overlapping FFT / PPR / draw and an earlier shadow start.
+        for (q, begin, end) in [
+            (0, 100_000, 100_100),
+            (look::Q_SHADOW_CULL, 99_900, 101_000),
+            (Q_LATE_DRAW, 102_000, 103_000),
+            (Q_WATER_FFT, 105_000, 107_000),
+            (Q_WATER_PPR, 106_000, 108_000),
+            (Q_WATER, 107_500, 111_000),
+            (look::Q_POST, 112_000, 113_000),
+        ] {
+            ts[q as usize..q as usize + 2].copy_from_slice(&[begin, end]);
+        }
+        lx[lighting::Q_CITY_REST as usize..lighting::Q_CITY_REST as usize + 2]
+            .copy_from_slice(&[103_500, 105_500]);
+        let q = (LIGHT_Q + lighting::Q_LUMEN_TRACE) as usize;
+        lx[q..q + 2].copy_from_slice(&[104_000, 104_500]);
+        let q = (LIGHT_Q + lighting::Q_LUMEN_CARDS) as usize;
+        lx[q..q + 2].copy_from_slice(&[104_500, 105_000]); // inactive filler pair
+        let mut probes = [false; LUMEN_N];
+        probes[0] = true;
+
+        let legacy = LiveGpuTimer::decode_ranges(1_000.0, 42, &ts, &lx, Some(probes)).unwrap();
+        let report = frame_detail(1_000.0, 42, 44, &ts, &lx, Some(probes), Some(&legacy));
+        assert_eq!(report["frame"], 42);
+        assert_eq!(report["readback_after_frame_begin"], 44);
+        assert_eq!(report["anchor_source"], "cull_begin");
+        assert_eq!(report["legacy_total_ms"].as_f64(), Some(legacy.total_ms));
+        assert_eq!(report["legacy_serial_sum_ms"].as_f64(), Some(legacy.serial_sum_ms));
+        assert_eq!(report["main"].as_object().unwrap().len(), SERIAL_PASSES.len());
+        assert_eq!(report["lighting"].as_object().unwrap().len(), lighting::PASSES.len());
+        assert_eq!(report["lumen"].as_object().unwrap().len(), lighting::LUMEN_PASSES.len());
+        let close = |value: &serde_json::Value, expected: f64| {
+            assert!((value.as_f64().unwrap() - expected).abs() < 1e-9);
+        };
+        close(&report["main"]["shadow_cull"]["begin_ms"], -0.1);
+        close(&report["main"]["water_and_glass"]["duration_ms"], legacy.water_ms());
+        close(&report["lighting"]["city_rest"]["begin_ms"], 3.5);
+        close(&report["gaps_ms"]["water_fft_end_to_water_ppr_begin"], -1.0);
+        close(&report["gaps_ms"]["water_ppr_end_to_water_and_glass_begin"], -0.5);
+        close(&report["gaps_ms"]["water_fft_end_to_water_and_glass_begin"], 0.5);
+        close(&report["gaps_ms"]["city_rest_end_to_water_fft_begin"], -0.5);
+        close(&report["lumen"]["lumen_trace"]["duration_ms"], 0.5);
+        assert_eq!(report["lumen"]["lumen_cards"]["status"], "not_dispatched");
+        assert!(report["lumen"]["lumen_cards"]["duration_ms"].is_null());
+    }
+
+    #[test]
+    fn frame_detail_preserves_missing_unresolved_outside_and_reversed_endpoints() {
+        let mut ts = [0; MAIN_Q as usize];
+        let mut lx = [0; LIGHT_Q as usize];
+        // No cull start. The first nonzero main sample anchors the detail receipt.
+        ts[Q_WATER_FFT as usize] = 20_000;
+        ts[Q_WATER_FFT as usize + 1] = 19_000; // reversed, fallback anchor at 19_000
+        ts[Q_WATER_PPR as usize] = 20_500; // missing end
+        ts[Q_WATER as usize..Q_WATER as usize + 2].copy_from_slice(&[21_000, 11_000_000]);
+        lx[lighting::Q_CITY_REST as usize..lighting::Q_CITY_REST as usize + 2]
+            .copy_from_slice(&[18_000, 18_900]); // before the fallback anchor
+        let mut mask = [false; LUMEN_N];
+        mask[0] = true;
+        let report = frame_detail(1_000.0, 123, 124, &ts, &lx, Some(mask), None);
+        assert_eq!(report["legacy_valid"], false);
+        assert!(report["legacy_total_ms"].is_null());
+        assert_eq!(report["anchor_source"], "earliest_main");
+        assert_eq!(report["main"]["water_fft"]["status"], "reversed");
+        assert_eq!(report["main"]["water_ppr"]["begin_status"], "measured");
+        assert_eq!(report["main"]["water_ppr"]["end_status"], "missing_or_stale");
+        assert_eq!(report["main"]["water_and_glass"]["end_status"], "outside_frame");
+        assert_eq!(report["lighting"]["city_rest"]["begin_status"], "outside_frame");
+        assert!(report["gaps_ms"]["water_fft_end_to_water_ppr_begin"].is_null());
+        assert_eq!(report["lumen"]["lumen_trace"]["begin_status"], "unresolved");
+        let empty = frame_detail(1_000.0, 125, 126, &[0; MAIN_Q as usize], &lx, None, None);
+        assert!(empty["anchor_ticks"].is_null());
+        assert_eq!(empty["lighting"]["city_rest"]["begin_status"], "no_anchor");
+        assert_eq!(empty["lumen"]["lumen_trace"]["status"], "not_enabled");
     }
 
     #[test]

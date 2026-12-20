@@ -436,6 +436,7 @@ features = [
     "MTLCaptureManager",
     "MTLCaptureScope",
     "MTLCommandBuffer",
+    "objc2-core-foundation",
     "MTLCommandEncoder",
     "MTLCommandQueue",
     "MTLComputeCommandEncoder",

@@ -79,6 +79,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
         "lumen":lumen,
         "virtual_shadow_maps":renderer.virtual_shadow_stats(),
         "virtual_texturing":renderer.cc0.virtual_report(),
+        "vt_split_feedback":renderer.vt_split_status(),
         "planet": renderer.planet_scene().map(|scene| json!({
             "objects":scene.objects.len(), "triangles":scene.triangles(), "geometry_bytes":scene.bytes()
         })),
@@ -116,6 +117,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     let compiled = eo_render::look::shader_features();
     let mut registered = crate::switch_census::play_switch_pairs();
     registered.insert(("--virtual-texturing".into(), "--no-virtual-texturing".into()));
+    registered.insert(("--vt-split-feedback".into(), "--no-vt-split-feedback".into()));
     registered.insert(("--virtual-texturing-cache".into(), "--no-virtual-texturing-cache".into()));
     registered.extend(lumen::pairs().map(|[on, off]| (on.to_owned(), off.to_owned())));
     let mut options = serde_json::Map::new();

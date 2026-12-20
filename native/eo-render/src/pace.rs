@@ -18,6 +18,9 @@
 //! only moves the real spike earlier than predicted: the hunt then meets it
 //! sooner, or the frame that makes it shows it and the phase is fixed again.
 
+#[cfg(target_os = "macos")]
+pub use wgpu_hal::metal::frame_timing;
+
 use std::sync::Mutex;
 use std::time::Instant;
 

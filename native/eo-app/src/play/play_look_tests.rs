@@ -8,6 +8,27 @@ fn raw(flags: &[&str]) -> Vec<String> {
 }
 
 #[test]
+fn vt_split_feedback_is_independent_and_last_switch_wins() {
+    use eo_render::pbr_pipeline::{BIT_VIRTUAL_TEXTURES as VT, BIT_VT_SPLIT_FEEDBACK as SPLIT, PLAY_DEFAULT_MASK};
+    assert_eq!(PLAY_DEFAULT_MASK & (VT | SPLIT), 0);
+    for (flags, extra) in [
+        (vec![], 0),
+        (vec!["--vt-split-feedback"], SPLIT),
+        (vec!["--virtual-texturing", "--vt-split-feedback"], VT | SPLIT),
+        (vec!["--virtual-texturing", "--vt-split-feedback", "--no-vt-split-feedback"], VT),
+        (vec!["--no-vt-split-feedback", "--vt-split-feedback", "--no-virtual-texturing"], SPLIT),
+    ] {
+        let (_, g) = play(&flags);
+        let mut shot = vec!["--play-look"];
+        shot.extend(flags);
+        assert_eq!(g.pbr_pipeline_mask, Some(PLAY_DEFAULT_MASK | extra));
+        assert_eq!(main_parse(&shot).play_globals.unwrap().pbr_pipeline_mask, g.pbr_pipeline_mask);
+        shot.push("--bench");
+        assert_eq!(main_parse(&shot).play_globals.unwrap().pbr_pipeline_mask, g.pbr_pipeline_mask);
+    }
+}
+
+#[test]
 fn virtual_texturing_requires_an_explicit_launch_and_respects_rollback() {
     use eo_render::pbr_pipeline::{BIT_VIRTUAL_TEXTURES, BIT_REBUILD_VT, PLAY_DEFAULT_MASK};
     for (flags, extra) in [
@@ -27,6 +48,35 @@ fn virtual_texturing_requires_an_explicit_launch_and_respects_rollback() {
 fn play(flags: &[&str]) -> (Args, PlayGlobals) {
     let (a, _, g) = parse_full(&raw(&[&["--play"], flags].concat())).unwrap();
     (a, g)
+}
+
+#[test]
+fn high_market_controls_parse_in_bench_and_play() {
+    use eo_render::pbr_pipeline::BIT_VIRTUAL_TEXTURES;
+    let shared = "--play-look --quality high --width 1920 --height 1080 --no-dynamic-res --render-scale 1 \
+        --photoreal-trees --fig-assembly --nanite-pages --nanite-lod --fig-trace --fig-visible-normals \
+        --rt-scene-match --foliage-velocity --lumen --lumen-radiance-cache --material-parallax --weather marine \
+        --weather-fx --taa --time-of-day 13.5 --crowd --human-generator --human-body --metahuman-actor \
+        --strand-hair --strand-depth-order --people-eye-chart --people-inset-shadows --cc0-res 4096 \
+        --no-texture-stream --no-rt-shadows --no-dof --no-hdr";
+    for (vt, vsm) in [(true, true), (false, true), (true, false), (false, false)] {
+        let mut flags: Vec<_> = shared.split_whitespace().collect();
+        flags.push(if vt { "--virtual-texturing" } else { "--no-virtual-texturing" });
+        flags.push(if vsm { "--virtual-shadow-maps" } else { "--no-virtual-shadow-maps" });
+        let (player, globals) = play(&[&flags[..], &["--planet", "--spawn", "2080.21,-1716.04,-1.723"]].concat());
+        flags.extend(["--bench", "--pace", "none", "--segments", "pose-market"]);
+        let bench = main_parse(&flags);
+        assert!(bench.bench);
+        for (args, g) in [(&player, &globals), (&bench, bench.play_globals.as_ref().unwrap())] {
+            assert_eq!((args.width, args.height, args.msaa), (1920, 1080, 1));
+            assert_eq!(args.quality.name(), "high");
+            assert!(!args.hdr && !args.look.sky.dof && args.look.sky.drs_target_fps == 0.0);
+            assert_eq!(args.look.sky.render_scale, 1.0);
+            assert_eq!(args.look.virtual_shadow_maps, vsm);
+            assert_eq!(g.pbr_pipeline_mask.unwrap() & BIT_VIRTUAL_TEXTURES != 0, vt);
+            assert!(args.metahuman_actor.is_some());
+        }
+    }
 }
 
 #[test]

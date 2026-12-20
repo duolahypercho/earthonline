@@ -128,6 +128,9 @@ pub(crate) fn look_at(eye: Vec3, at: Vec3, far: f32, aspect: f32, fov: f32) -> C
     Camera { far, fov_y_deg: fov, ..Camera::new(eye, yaw_of(d), pitch, aspect) }
 }
 
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod submissions;
+mod city_lists;
 mod fig_bench; // explicit approach and zoom over tree 190157
 pub(crate) mod fix3_shots;
 pub(crate) mod landmarks_bench; // landmarks
@@ -1239,6 +1242,10 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     let mut seg_reports = vec![];
     let mut budget_failures: Vec<String> = vec![];
     let mut max_failures: Vec<String> = vec![]; // hitch
+    let measure_submissions = std::env::var_os("EO_METAL_FRAME_TIMES").as_deref() == Some(std::ffi::OsStr::new("1"));
+    if measure_submissions && !cfg!(target_os = "macos") {
+        anyhow::bail!("EO_METAL_FRAME_TIMES requires macOS and Metal");
+    }
     let play_1080 = args.play_globals.is_some() && (w, h) == (1920, 1080);
     let (budget_ms, budget_source) = frame_budget(args.quality, play_1080, args.budget_ms);
     let budget_note = format!("[quality {}, budget {budget_ms} ms from {budget_source}]", args.quality.name());
@@ -1412,6 +1419,8 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
                 })
                 .collect()
         });
+        #[cfg(target_os = "macos")]
+        let mut metal = measure_submissions.then(submissions::Recorder::default);
         let mut drs_scales: Vec<f64> = Vec::new();
         let seg_start = Instant::now();
         for i in 0..total {
@@ -1435,6 +1444,8 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
             // absorb it (`eo_render::pace`). A prepay the GPU did not outlast
             // (the wait after it under PREPAY_FREE_WAIT_MS) is charged to this
             // frame's CPU time.
+            #[cfg(target_os = "macos")]
+            let metal_frame = metal.as_ref().map(|_| eo_render::pace::frame_timing::Capture::begin());
             let tpre = Instant::now();
             let prepay = if args.perf.submit_pacing && i >= 2 { eo_render::pace::prepay(&ctx.device, &ctx.queue, idle_ms) } else { Default::default() };
             let prepay_ms = tpre.elapsed().as_secs_f64() * 1e3;
@@ -1444,6 +1455,10 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
                 ctx.device
                     .poll(wgpu::PollType::Wait { submission_index: Some(subs[i - 2].clone()), timeout: None })
                     .map_err(|e| if DEVICE_LOST.load(std::sync::atomic::Ordering::Relaxed) { anyhow!("[{}] the GPU device was lost before frame {i} (see the line above): {e}", seg.name) } else { anyhow!("{e}") })?;
+            }
+            #[cfg(target_os = "macos")]
+            if i >= 2 && let Some(recorder) = &mut metal {
+                recorder.poll();
             }
             if let Some(slots) = drs_ring.as_mut() {
                 let _ = ctx.device.poll(wgpu::PollType::Poll);
@@ -1510,6 +1525,8 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
             }
             hitch::timed(hitch::Phase::CameraUpdate, || renderer.update(&ctx.queue, &cam));
             let enc_span = hitch::span(hitch::Phase::Encode);
+            #[cfg(target_os = "macos")]
+            if let Some(p) = &metal_frame { p.begin_encoder(); }
             let mut enc = ctx.device.create_command_encoder(&Default::default());
             let slot = (!qsets.is_empty()).then(|| (i / TS_FRAMES) % ring);
             let ts = slot.map(|k| (&qsets[k], QUERIES_PER_FRAME * (i % TS_FRAMES) as u32));
@@ -1558,7 +1575,11 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
             }
             let cmds = hitch::timed(hitch::Phase::Finish, || renderer.finish_frame(enc)); // (and the parts' workers)
             let t1 = Instant::now();
+            #[cfg(target_os = "macos")]
+            if let Some(p) = &metal_frame { p.begin_main_submit(); }
             subs.push(hitch::timed(hitch::Phase::Submit, || eo_render::pace::submit(&ctx.queue, cmds))); // counted
+            #[cfg(target_os = "macos")]
+            if let Some(p) = &metal_frame { p.end_main_submit(); }
             if let (Some(slots), Some(idx)) = (drs_ring.as_mut(), drs_pending_slot) {
                 slots[idx].state.store(1, std::sync::atomic::Ordering::Release);
                 let st = std::sync::Arc::clone(&slots[idx].state);
@@ -1571,6 +1592,10 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
             }
             let t2 = Instant::now();
             let c1 = hitch::thread_cycles();
+            #[cfg(target_os = "macos")]
+            if let (Some(recorder), Some(frame)) = (&mut metal, metal_frame) {
+                recorder.submit(frame);
+            }
             traces.push(FrameRecord { trace: hitch::take(), on_cpu_ms: hitch::on_cpu_ms(c0, c1), wait_ms, alloc, prepay: (prepay, prepay_ms, charged_ms) }); // + prepay
             pump_ms.push((tp - t0).as_secs_f64() * 1e3);
             pump_bytes.push(pf.bytes as f64);
@@ -1663,7 +1688,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         let stats: Vec<u32> = eo_render::scene::cast_u32(&stats_bytes);
         let word = |i: usize, k: usize| stats[i * COUNTER_WORDS + k] as f64;
         let range = args.warmup..total;
-        let drawn_objects: Vec<f64> = range.clone().map(|i| word(i, 0) + word(i, 1) + word(i, 10) + (0..6).map(|k| word(i, eo_render::CLASS_WORD as usize + k)).sum::<f64>()).collect(); // + late opaque, + the city's classes
+        let (drawn_objects, city_counts) = city_lists::report(&stats, range.clone(), measure_submissions);
         // what the frustum + LOD pass would draw, and the early pass's share.
         let frustum_objects: Vec<f64> = range.clone().map(|i| word(i, 11)).collect();
         let frustum_tris: Vec<f64> = range.clone().map(|i| word(i, 12)).collect();
@@ -2119,7 +2144,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
             "shortest_wait_after_taken_spike_ms": if min_wait_after.is_finite() { json!(min_wait_after) } else { json!(null) },
             "prepays_charged_to_their_frame": charged,
         });
-        if attempt < max_contention_retries {
+        if !measure_submissions && attempt < max_contention_retries {
             let finite_gpu: Vec<f64> = gpu_total_ms.iter().copied().filter(|g| g.is_finite()).collect();
             let gpu_p10 = percentile(&finite_gpu, 10.0);
             let gpu_p50 = percentile(&finite_gpu, 50.0);
@@ -2249,6 +2274,31 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         report["water"]["underwater_habitats"] = args.underwater_habitats.into();
         report["water"]["dive_exposure"] = args.look.dive_exposure.into();
         report["view_detail"] = vd_json; // outside the json! above: its recursion limit
+        report["city_cull_lists"] = city_counts;
+        #[cfg(target_os = "macos")]
+        if let Some(recorder) = metal {
+            let (mut timings, worst) = recorder.finish(warmup, cpu_meas, &gpu_total_ms);
+            for (k, row) in timings["frames"].as_array_mut().unwrap().iter_mut().enumerate() {
+                row["cpu_pump_ms"] = json!(pump_m[k]);
+                row["upload_bytes"] = json!(pump_b[k]);
+                row["wall_interval_ms"] = json!(interval_ms[k]);
+                row["active_ms"] = json!(traces[k + warmup].on_cpu_ms);
+            }
+            let median = worst.and_then(|_| timings["frame_total_ms"]["median"].as_f64());
+            timings["budget_ms"] = json!(budget_ms);
+            timings["max_verdict"] = json!(worst.map_or("FAIL", verdict));
+            timings["median_verdict"] = json!(median.map_or("FAIL", verdict));
+            report["rendering_at_path_end"] = crate::flags::rendering_status(&renderer);
+            report["metal_submissions"] = timings;
+            if STANDARD_SEGMENTS.contains(&seg.name) && median.is_none_or(|v| v >= budget_ms) {
+                budget_failures.push(format!("{} incomplete or over budget including Metal submissions", seg.name));
+            }
+            match worst {
+                None => max_failures.push(format!("{} incomplete Metal submission timings", seg.name)),
+                Some(ms) if ms >= budget_ms => max_failures.push(format!("{} including Metal submissions MAX {ms:.3} ms", seg.name)),
+                Some(_) => {}
+            }
+        }
         if args.look.virtual_shadow_maps {
             report["virtual_shadow_maps"] = renderer.virtual_shadow_stats();
         }
@@ -2622,6 +2672,13 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         // every path's worst frame against the budget (enforced with --check-max).
         "max_check": { "budget_ms": budget_ms, "enforced": args.perf.check_max, "failures": max_failures },
     });
+    if measure_submissions {
+        let paths = &seg_reports;
+        let complete = !paths.is_empty() && paths.iter().all(|p| p["metal_submissions"]["complete"] == true);
+        let pass = complete && paths.iter().all(|p| p["metal_submissions"]["max_verdict"] == "PASS");
+        out["metal_submission_check"] = json!({"complete": complete, "max_verdict": if pass { "PASS" } else { "FAIL" },
+            "budget_ms":budget_ms, "paths":paths.len(), "enforced":args.perf.check_max});
+    }
     println!(
         "\nadapter: {} ({:?})\nVRAM (renderer allocations): {:.1} MB (vertex {:.1}, index {:.1}, objects {:.1}, textures {:.1}); allocator report: {}\nsystem memory: working set {:.0} MB (peak {:.0} MB)\nstreaming: {:.1} MB uploaded, largest frame {:.2} MB (budget {:.2} MB), longest pump {:.2} ms\nload: first frame {:.0} ms; first path settled {:.0} ms\n{}",
         info.name,

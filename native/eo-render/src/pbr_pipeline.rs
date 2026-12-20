@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 pub const BIT_VIRTUAL_TEXTURES: u32 = 1 << 23;
 pub const BIT_REBUILD_VT: u32 = 1 << 24;
+pub const BIT_VT_SPLIT_FEEDBACK: u32 = 1 << 26;
 pub const BIT_MATERIAL_PARALLAX: u32 = 1 << 22;
 pub const BIT_STANDING_WATER: u32 = 1 << 21;
 pub const BIT_WET_OPTICS: u32 = 1 << 20;
@@ -39,7 +40,8 @@ pub const BIT_TAG_MATERIALS: u32 = 1 << 17;
 pub const DEFAULT_TEXTURE_POOL_MB: u32 = 768;
 
 /// Every on/off switch owned by this module (paired with its bit for `switch_registry.py`).
-pub const SWITCH_BITS: [(&str, &str, u32); 24] = [
+pub const SWITCH_BITS: [(&str, &str, u32); 25] = [
+    ("--vt-split-feedback", "--no-vt-split-feedback", BIT_VT_SPLIT_FEEDBACK),
     ("--virtual-texturing", "--no-virtual-texturing", BIT_VIRTUAL_TEXTURES),
     ("--material-parallax", "--no-material-parallax", BIT_MATERIAL_PARALLAX),
     ("--standing-water", "--no-standing-water", BIT_STANDING_WATER),
@@ -105,7 +107,8 @@ pub const PLAY_DEFAULT_MASK: u32 = BIT_ONE_BRDF
     | BIT_TAG_MATERIALS;
 
 /// Flat switch list accepted by `eo-app` parsers (`main.rs`, `play.rs`, `ui.rs`, `net.rs`).
-pub const SWITCHES: [&str; 50] = [
+pub const SWITCHES: [&str; 52] = [
+    "--vt-split-feedback", "--no-vt-split-feedback",
     "--virtual-texturing", "--no-virtual-texturing",
     "--virtual-texturing-cache", "--no-virtual-texturing-cache",
     "--material-parallax", "--no-material-parallax",
@@ -271,6 +274,7 @@ pub fn detail_layer() -> bool { has(BIT_DETAIL_LAYER) }
 pub fn age_model() -> bool { has(BIT_AGE_MODEL) }
 pub fn texture_stream() -> bool { has(BIT_TEXTURE_STREAM) }
 pub fn virtual_texturing() -> bool { has(BIT_VIRTUAL_TEXTURES) }
+pub fn vt_split_feedback() -> bool { has(BIT_VT_SPLIT_FEEDBACK) }
 pub fn rebuild_vt() -> bool { has(BIT_REBUILD_VT) }
 pub fn far_surface() -> bool { has(BIT_FAR_SURFACE) }
 pub fn surface_relief() -> bool { has(BIT_SURFACE_RELIEF) }
@@ -299,6 +303,7 @@ pub fn report_json() -> serde_json::Value {
         "age_model": age_model(),
         "texture_stream": texture_stream(),
         "virtual_texturing": virtual_texturing(),
+        "vt_split_feedback_requested": vt_split_feedback(),
         "texture_pool_mb": texture_pool_mb(),
         "far_surface": far_surface(),
         "surface_relief": surface_relief(),

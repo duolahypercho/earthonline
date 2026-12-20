@@ -14,7 +14,7 @@ workspace uses it in place of the crates.io release through
 
 ## What was changed
 
-Three changes, all in the Metal backend: the shader compile options, so that
+The Metal backend changes include shader compile options so that
 one shader module can be compiled in Metal's relaxed math mode instead of
 Apple's default, fast math (below), pipelines built on worker threads, and
 (off unless asked for) unchanged pipelines kept for the resident lab (the next
@@ -33,6 +33,23 @@ Each changed place carries an "Earth Online change" comment. Not functional:
 `src/vulkan/descriptor.rs` was converted from CRLF to LF line endings (the
 repository's text files are LF), and the registry's `.cargo-ok` marker file was
 not copied.
+
+## Optional frame timing
+
+`src/metal/frame_timing.rs` and the hooks in `src/metal/mod.rs` retain the
+current render thread's submitted command buffers during a profiling scope.
+The caller reads the GPU start and end times after completion, then releases
+the handles. Presentation has its own buffer. The `objc2-core-foundation`
+feature on the existing `objc2-metal` dependency exposes those timestamp
+accessors. The observer inserts no GPU commands, waits or completion handlers.
+
+With `EO_LAB_CITY_PROBE=vt`, `vt-null`, `vt-split`, `vt-partial` or `vt-abba`, `src/metal/device.rs` logs the declared and
+actual resource access for the city G-buffer fragment's virtual texture
+binding, plus the presence of a Metal const qualifier, atomics and explicit
+early fragment tests. The split trial also counts material lookup, derivative,
+lighting, ownership and discard symbols and reports the fragment result type.
+The diagnostic observes the emitted MSL without
+changing the shader or the compile options.
 
 ## Why
 

@@ -41,7 +41,8 @@ def load(folder: Path) -> dict:
         segments.append(dict(name=seg["name"], route=route, gpu_serial_ms=seg.get("gpu_serial_ms"),
                              cpu_encode_submit_ms=seg["cpu_encode_submit_ms"],
                              cpu_streaming_pump_ms=seg.get("cpu_streaming_pump_ms"),
-                             budget=dict(frame_total_ms=total, budget_ms=seg["budget"].get("budget_ms"))))
+                             budget=dict(frame_total_ms=total, budget_ms=seg["budget"].get("budget_ms"),
+                                         frame_total_definition=seg["budget"].get("frame_total_definition"))))
     return dict(_path=folder.name, settings=raw["settings"], adapter=raw["adapter"], look=raw["look"],
                 segments=segments, memory={k: raw.get("vram_bytes", {}).get(k) for k in MEMORY})
 
