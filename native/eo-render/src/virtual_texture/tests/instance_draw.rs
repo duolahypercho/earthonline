@@ -131,6 +131,44 @@ fn shared_city_vt_instances_use_the_city_table_only_on_admission() {
     });
 }
 
+#[test]
+fn shared_city_vt_specialized_leaf_modules_keep_their_own_layouts() {
+    let features = look::ShaderFeatures {
+        virtual_shadow_maps: true,
+        vsm_compact_receivers: true,
+        rt_shadows: true,
+        rt_gi: true,
+        rt_reflect: true,
+        ..look::ShaderFeatures::ALL
+    };
+    look::with_shader_features(features, || {
+        let run = |shared| {
+            assert_eq!(runtime::shared_city(), shared);
+            // Leaf color uses the instance transforms and lighting header but
+            // has no binding for the city's writable feedback table.
+            for mode in [0, 1] {
+                check(
+                    &props::leaf_pbr_source_for(mode),
+                    &[
+                        "prop_fs_leaf_pbr",
+                        "prop_fs_leaf_pbr_fade",
+                        "prop_fs_leaf_pbr_ids",
+                        "prop_fs_leaf_pbr_fade_ids",
+                    ],
+                    false,
+                );
+            }
+            check(&props::leaf_fall_source(), &["lf_fs", "lf_fs_ids"], false);
+        };
+        p::with_mask(CITY | p::BIT_TAG_MATERIALS, || run(false));
+        for features in [0, p::BIT_SMOOTH_UV | p::BIT_TAG_MATERIALS | p::BIT_VT_EXPANDED_SOURCES] {
+            p::with_mask(CITY | p::BIT_VT_SPLIT_FEEDBACK | features, || {
+                runtime::with_shared_city_test(|| run(true));
+            });
+        }
+    });
+}
+
 fn synthetic_shader() -> String {
     // One direct slice below four atlas slices. A and B are adjacent
     // charts. The tail, a second point on A and the discarded triangle
