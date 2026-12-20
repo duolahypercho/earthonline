@@ -610,7 +610,7 @@ impl PrevHeroState {
     // pose slot. Weight rows follow the compacted visible draw list.
     fn portrait_pose(&self, slot: usize, inst: &HeroInstanceData) -> Option<serde_json::Value> {
         use eo_agents::pose_pool::{J_L_FOOT, J_L_HAND, J_PELVIS, J_R_FOOT, J_R_HAND, LIVE_POSE_JOINTS};
-        use sha2::{Digest, Sha256};
+        use eo_assets::glb::sha256_hex;
         let pose = inst.rig_info[0] as usize;
         if self.cur_instances.get(slot)? != inst || pose >= HERO_MAX_INSTANCES
             || inst.rig_info[1] as usize != LIVE_POSE_JOINTS
@@ -629,7 +629,7 @@ impl PrevHeroState {
             if !values.iter().all(|x| x.is_finite()) {
                 return None;
             }
-            Some(format!("{:x}", Sha256::digest(bytemuck::cast_slice::<_, u8>(values))))
+            Some(sha256_hex(bytemuck::cast_slice(values)))
         } else {
             None
         };
@@ -651,7 +651,7 @@ impl PrevHeroState {
             local
         };
         Some(serde_json::json!({
-            "bone_sha256": format!("{:x}", Sha256::digest(bytemuck::cast_slice::<_, u8>(bones))),
+            "bone_sha256": sha256_hex(bytemuck::cast_slice(bones)),
             "morph_sha256": weights,
             "hand_relative": [relative(J_L_HAND), relative(J_R_HAND)],
             "foot_relative": [relative(J_L_FOOT), relative(J_R_FOOT)],
