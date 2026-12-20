@@ -209,6 +209,78 @@ fn check_holes(ctx: &GpuContext, r: &Renderer, lib: &PropLibrary) {
     assert_eq!(leaks, 0);
 }
 
+// Feedback describes the mesh bound at submission. Consuming a cold
+// sample installs its indices for the next draw, never retroactively.
+// Keep the original five A draws, but map each before the next update.
+fn resident_a(
+    ctx: &GpuContext,
+    r: &Renderer,
+    cam: &Camera,
+    lib: &PropLibrary,
+    model: u32,
+    lane: usize,
+) -> Sample {
+    let props = r.props.get().unwrap();
+    let [near, mid, _, close] = lib.models[model as usize].meshes;
+    assert_eq!(close, NONE);
+    let triangles = |id: u32| {
+        let mesh = lib.meshes[id as usize];
+        assert_eq!(mesh.glass_count, 0);
+        assert_eq!(mesh.pad & 0x2000_0000, 0, "unexpected leaf repeats");
+        (mesh.count + mesh.cut_count) / 3
+    };
+    let detail = triangles(near);
+    let parent = triangles(mid);
+    assert!(detail > 0 && parent > 0);
+    if model == V_SHRUB {
+        assert_ne!(parent, detail, "cannot distinguish shrub parent");
+    }
+    let start = props.foliage_diagnostics().unwrap();
+    let floor = start["update_serial"].as_u64().unwrap();
+    let uploaded = start["feedback"]["upload_bytes_total"]
+        .as_u64()
+        .unwrap_or(0);
+    let mut previous = [0u32; 4];
+    for draw in 1..=5 {
+        let image = sample(ctx, r, cam, 1., 1);
+        let counts = props.stats_readback(ctx).unwrap();
+        let info = props.foliage_diagnostics().unwrap();
+        let serial = floor + draw;
+        let fb = &info["feedback"];
+        eprintln!(
+            "model={model} draw={draw} update={} counts={:?} detail={detail} parent={parent} feedback={fb}",
+            info["update_serial"],
+            &counts[..4],
+        );
+        assert_eq!(info["update_serial"], serial);
+        assert_ne!(r.look.encoded_shadow_mask() & 1, 0);
+        assert_eq!((counts[0], counts[2]), (1, 1));
+        if draw > 1 {
+            assert_eq!(fb["submitted_serial"], serial - 1);
+            assert_eq!(fb["eye"], serde_json::json!(cam.eye.to_array()));
+            assert_ne!(fb["refreshed_cascades"].as_u64().unwrap() & 1, 0);
+            assert_eq!(fb["camera_instances"][lane], 1);
+            assert_eq!(fb["c0_casters"][lane], 1);
+            let cold = fb["camera_parent_fallback"][lane].as_u64().unwrap();
+            assert!(cold <= 1);
+            let issued = if cold == 1 {
+                assert_eq!(draw, 2, "repeated fallback after synchronous upload");
+                assert_eq!(fb["upload_bytes_total"], uploaded + u64::from(detail) * 12);
+                parent
+            } else {
+                detail
+            };
+            assert_eq!(previous, [1, issued, 1, issued], "recorded camera/C0");
+            assert_eq!(counts[..4], [1, detail, 1, detail], "current camera/C0");
+        }
+        if draw == 5 {
+            return image;
+        }
+        previous.copy_from_slice(&counts[..4]);
+    }
+    unreachable!()
+}
+
 fn check_receivers(ctx: &GpuContext, paged: bool, virtual_maps: bool) {
     eo_render::rigid_vegetation::set_foliage_enabled(paged);
     let opts = LookOptions {
@@ -249,7 +321,19 @@ fn check_receivers(ctx: &GpuContext, paged: bool, virtual_maps: bool) {
             eprintln!("paged={paged} vsm={virtual_maps} model={model} bare_slab={slab}");
             assert!(slab > 1000, "missing bare receiver depth");
             props.set_enabled(true);
-            let a = sample(ctx, &r, &cam, 1., 5);
+            let a = if paged {
+                let a = resident_a(ctx, &r, &cam, &lib, model, lane);
+                let visible =
+                    a.z.iter()
+                        .zip(&base.z)
+                        .filter(|(z, ground)| z > ground)
+                        .count();
+                eprintln!("model={model} visible_depth_pixels={visible}");
+                assert!(visible > 0, "resident plant did not cover the slab");
+                a
+            } else {
+                sample(ctx, &r, &cam, 1., 5)
+            };
             let (_, texel) = r.look.cascade_summary()[0];
             let threshold = lib2::plant_cast_h0(texel, r.look.frame().model.sun.altitude_deg);
             assert!(height > threshold && threshold > 0.);
