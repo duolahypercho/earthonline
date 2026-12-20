@@ -470,6 +470,8 @@ struct Metrics {
     reader_empty: u64,
     page_budget_misses: u64,
     page_deadline_misses: u64,
+    feedback_recorded: u64,
+    feedback_ring_full: u64,
     pump_us: u64,
     max_us: u64,
     reads_us: u64,
@@ -958,6 +960,7 @@ impl Gpu {
 
     pub fn retire(&self) {
         let mut s = self.stream.lock().unwrap();
+        s.last_feedback = 0;
         let Stream { cache, outstanding, reader, .. } = &mut *s;
         cache.retire();
         if let Some(worker) = reader {
@@ -1005,12 +1008,16 @@ impl Gpu {
         let frame = s.frame;
         let generation = s.cache.generation;
         let feedback_bytes = s.cache.layout.feedback();
-        s.feedback.record(
+        if s.feedback.record(
             enc,
             frame,
             &[(&self.buffer, feedback_bytes, 0)],
             (frame, generation),
-        );
+        ) {
+            s.cache.metrics.feedback_recorded += 1;
+        } else {
+            s.cache.metrics.feedback_ring_full += 1;
+        }
         enc.clear_buffer(&self.buffer, 0, Some(feedback_bytes));
     }
 
@@ -1053,6 +1060,12 @@ impl Gpu {
             "evictions":m.evictions,"weighted_replacements":m.replacements, "stale":m.stale,"failed":m.failed,
             "upload_bytes":m.bytes,"uploaded_pages":m.uploads,"max_upload_bytes":m.peak,
             "pump_us":m.pump_us,"max_pump_us":m.max_us
+        });
+        // The VT stamp advances independently of the presentation clock.
+        // Recording a copy does not mean that its map was accepted.
+        report["feedback"] = serde_json::json!({
+            "frame":s.frame, "recorded":m.feedback_recorded, "ring_full":m.feedback_ring_full,
+            "last_observed":(s.last_feedback != 0).then_some(s.last_feedback),
         });
         report["transfers"] = serde_json::json!({
             "texture_writes":m.texture_writes,"reader_empty":m.reader_empty,

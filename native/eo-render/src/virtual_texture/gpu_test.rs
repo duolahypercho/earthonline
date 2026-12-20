@@ -552,6 +552,28 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
     let stats = state.report();
     eprintln!("VT GPU {stats}");
     assert_eq!(stats["evictions"], 4);
+    let feedback = &stats["feedback"];
+    assert_eq!(feedback["ring_full"], 0);
+    assert_eq!(feedback["recorded"], 7);
+    assert_eq!(feedback["last_observed"], 7);
+    state.retire();
+    assert!(state.report()["feedback"]["last_observed"].is_null());
+    // Complete maps but withhold consumption until one frame exceeds
+    // capacity. A refused copy is neither a hit nor a current observation.
+    let slots = crate::bounds::FEEDBACK_SLOTS as u64;
+    for _ in 0..=slots { draw(0., 0., 0.); }
+    let filled = &state.report()["feedback"];
+    assert_eq!(filled["frame"], 8 + slots);
+    assert_eq!(filled["recorded"], 7 + slots);
+    assert_eq!(filled["ring_full"], 1);
+    assert!(filled["last_observed"].is_null());
+    state.pump(q, &textures, MAX_UPLOAD, regular());
+    assert_eq!(state.report()["feedback"]["last_observed"], 7 + slots);
+    draw(0., 0., 0.);
+    state.pump(q, &textures, MAX_UPLOAD, regular());
+    let resumed = &state.report()["feedback"];
+    assert_eq!(resumed["last_observed"], 9 + slots);
+    assert_eq!(resumed["ring_full"], 1);
     assert!(stats["hits"].as_u64().unwrap() > 0 && stats["misses"].as_u64().unwrap() > 0);
     Ok(())
 }
