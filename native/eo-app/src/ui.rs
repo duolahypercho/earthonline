@@ -1058,7 +1058,8 @@ impl Flags {
                 // World creation reads these launch-only switches from the same argument list.
                 "--virtual-geometry" | "--no-virtual-geometry" | "--shared-geometry" | "--no-shared-geometry"
                 | "--nanite-pages" | "--no-nanite-pages" | "--nanite-lod" | "--no-nanite-lod"
-                | "--nanite-foliage" | "--no-nanite-foliage" => {}
+                | "--nanite-foliage" | "--no-nanite-foliage"
+                | "--nanite-groves" | "--no-nanite-groves" => {}
                 s if args.props2.parse_flag(s) => {}
                 // read by main's `groundscale_flags`.
                 "--ground-scale" | "--height-scale" | "--people-scale" | "--vehicle-scale" => {

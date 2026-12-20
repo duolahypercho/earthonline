@@ -1737,7 +1737,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--dynamic-lighting" | "--no-dynamic-lighting" | "--cluster-geometry" | "--no-cluster-geometry" => {}
             "--virtual-geometry" | "--no-virtual-geometry" | "--shared-geometry" | "--no-shared-geometry" => {}
             "--nanite-pages" | "--no-nanite-pages" | "--nanite-lod" | "--no-nanite-lod"
-            | "--nanite-foliage" | "--no-nanite-foliage" => {}
+            | "--nanite-foliage" | "--no-nanite-foliage"
+            | "--nanite-groves" | "--no-nanite-groves" => {}
             "--light-field" | "--no-light-field" => {} // quality.rs `apply_light_field`
             "--cluster-cache" | "--no-cluster-cache" | "--cluster-view" | "--no-cluster-view" => {}
             "--light-samples" | "--no-light-samples" => {}
@@ -2074,6 +2075,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --virtual-geometry   Stream detail for opaque objects (on in play, --play-look and multiplayer windows)\n\
     --shared-geometry    Reuse city vertices and faces for virtual draws (default with virtual geometry)\n\
     --nanite-pages       Repack static shared pages at launch (off by default, --no-nanite-pages restores the original layout)\n\
+    --nanite-groves      Stream low grove plants with --nanite-foliage and --grove-trees (default --no-nanite-groves)\n\
     --nanite-foliage     Page native plant models and lawn topology with --nanite-pages --nanite-lod (default --no-nanite-foliage)\n\
     --nanite-lod         Select rigid detail by projected sphere with --nanite-pages (default --no-nanite-lod)\n\
     --no-shared-geometry Store independent virtual vertex and index packets for comparison\n\
@@ -3105,6 +3107,13 @@ pub fn load_world(args: &Args) -> Result<World> {
 #[cfg(test)]
 static WORLD_BUILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+fn groves_requested(args: &Args, raw: &[String]) -> bool {
+    cluster_scene::foliage_requested(args, raw)
+        && last_switch_in(raw, "nanite-groves") == Some(true)
+        && args.play_globals.as_ref().and_then(|g| g.grove_trees)
+            .unwrap_or_else(|| props::grove_trees::from_args(raw))
+}
+
 /// The tree list's switches, before any list is loaded (the props, the corridor palms, the
 /// far tree cards), so every one reads the same list: (`--inventory-trees`) the inventory's
 /// trees the exported list lacks.
@@ -3118,6 +3127,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     let mut laps = startup::Laps::new();
     let launch = std::env::args().skip(1).collect::<Vec<_>>();
     eo_render::rigid_vegetation::set_foliage_enabled(cluster_scene::foliage_requested(args, &launch));
+    eo_render::rigid_vegetation::grove::set_enabled(groves_requested(args, &launch));
     let palm_leaflets = args.palm_leaflets;
     // (`--palm-leaf-albedo`, opt-in) the corridor palms' leaflets at their measured reflectance.
     eo_landmarks::features::set_palm_leaf_albedo(args.props2.palm_leaf_albedo);

@@ -205,6 +205,8 @@ pub const SWITCHES: &[Switch] = &[
     row("--tree-basins", "--no-tree-basins", C::Tier, L::Tier, true, true, "eo-props basins::set_tree_basins (eo-app props.rs)", "the street trees' basins (on in every tier)")
         .group("--no-street-trees")
         .probe(|a, _| Some(a.props2.tree_basins)),
+    row("--nanite-groves", "--no-nanite-groves", C::Args, L::Leaves, false, false, "eo-render rigid_vegetation::grove", "page paired low grove plants with --nanite-foliage and --grove-trees")
+        .probe(|a, raw| Some(crate::groves_requested(a, raw))),
     row("--nanite-foliage", "--no-nanite-foliage", C::Args, L::Leaves, false, false, "eo-render rigid_vegetation", "native vegetation pages and projected detail with --nanite-pages --nanite-lod")
         .probe(|a, raw| Some(crate::cluster_scene::foliage_requested(a, raw))),
     row("--fig-assembly", "--no-fig-assembly", C::Args, L::Leaves, false, false, "eo-app props/fig.rs", "optional posed fig at DataSF TreeID 190157, with distant bricks when Nanite pages and LOD are enabled")
@@ -893,7 +895,10 @@ mod tests {
     fn form(row: &Switch, name: &str) -> Vec<String> {
         let mut v = vec![name.to_string()];
         // Exercise both forms against an eligible scene so the off probe tests rollback.
-        if row.on == "--nanite-foliage" {
+        if row.on == "--nanite-groves" {
+            v.extend(["--grove-trees".to_string(), "--nanite-foliage".to_string()]);
+        }
+        if matches!(row.on, "--nanite-foliage" | "--nanite-groves") {
             v.extend(["--nanite-pages".to_string(), "--nanite-lod".to_string()]);
         }
         if name == row.on && let Some(x) = row.value {
