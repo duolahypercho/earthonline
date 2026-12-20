@@ -171,3 +171,30 @@ fn shared_city_bindings_and_metal_translation() {
         },
     );
 }
+
+#[test]
+fn non_city_receivers_keep_their_existing_resource_layout() {
+    p::with_mask(p::BIT_VIRTUAL_TEXTURES, || {
+        let features = look::ShaderFeatures {
+            virtual_shadow_maps: true,
+            ..look::ShaderFeatures::ALL
+        };
+        look::with_shader_features(features, || {
+            let city = look::city_shader_source();
+            assert!(city.contains("vt_materials"));
+            assert!(city.contains("fn lk_virtual_page"));
+            for shadow in [look::ShadowLevels::Near, look::ShadowLevels::Full] {
+                let src = look::city_shader_source_variant_probes(
+                    crate::ambient::ShaderLevels::Full, shadow, false,
+                );
+                assert!(!src.contains("vt_materials"));
+                assert!(src.contains("cc0_mats"));
+                if cfg!(target_os = "macos") {
+                    assert!(!src.contains("fn lk_virtual_page"));
+                }
+            }
+            let props = look::props_city_base_source();
+            assert!(!props.contains("vt_materials"));
+        });
+    });
+}

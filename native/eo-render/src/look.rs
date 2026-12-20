@@ -4008,11 +4008,11 @@ fn night_gain(on: bool, f: &LookFrame) -> f32 {
 /// at the edge of what Apple's compiler takes (the props' cut-out) compiles as
 /// before, and with a bit in it holds its code alone, not the code it replaces.
 pub fn sf_select(src: &str) -> String {
-    sf_select_full(src, true, true, true, true, false, WD_ALL)
+    sf_select_full(src, true, true, true, true, false, WD_ALL, false)
 }
 
 fn sf_select_with(src: &str, weather_fx_floor: bool, aaa_buildings: bool) -> String {
-    sf_select_full(src, weather_fx_floor, aaa_buildings, true, weather_fx_floor, false, if weather_fx_floor { WD_ALL } else { 0 })
+    sf_select_full(src, weather_fx_floor, aaa_buildings, true, weather_fx_floor, false, if weather_fx_floor { WD_ALL } else { 0 }, false)
 }
 
 fn sf_select_full(
@@ -4023,6 +4023,7 @@ fn sf_select_full(
     interior_volumes: bool,
     tag_iv_for_props: bool,
     world_decals_mask: u32,
+    virtual_textures: bool,
 ) -> String {
     let f = shader_features();
     let on = |name: &str, iv_on: bool| match name {
@@ -4282,7 +4283,7 @@ fn sf_select_full(
         "AGE_MODEL" => crate::pbr_pipeline::age_model() && weather_fx_floor,
         "TEXTURE_STREAM" => crate::pbr_pipeline::texture_stream() && weather_fx_floor,
         "TEXTURE_STREAM_ALL" => crate::pbr_pipeline::texture_stream(),
-        "VIRTUAL_TEXTURES" => crate::virtual_texture::enabled(),
+        "VIRTUAL_TEXTURES" => virtual_textures,
         "FAR_SURFACE" => crate::pbr_pipeline::far_surface(),
         "MATERIAL_PARALLAX" => crate::pbr_pipeline::material_parallax(),
         "SURFACE_RELIEF" => crate::pbr_pipeline::surface_relief() && weather_fx_floor,
@@ -5869,6 +5870,12 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
     let mut features = shader_features();
     features.natural_grass &= terrain && features.nature & NATURE_TURF != 0;
     features.clump_sward &= terrain && features.nature & NATURE_TURF != 0;
+    // Only city receivers bind the virtual texture table. On Metal,
+    // specialized object receivers also retain the cascade lookup to keep
+    // their shaders within the compiler limit. Their shadow casters still
+    // participate in the virtual pages.
+    let virtual_textures = single_probe && crate::virtual_texture::enabled();
+    if !single_probe && cfg!(target_os = "macos") { features.virtual_shadow_maps = false; }
     let mut s = with_shader_features(features, || {
         sf_select_full(
             &city_shader_parts_ex(ambient, shadow, single_probe, house_varyings, streetscape_varyings, park_pbr4k),
@@ -5878,9 +5885,10 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
             interior_volumes,
             !single_probe && interior_volumes,
             world_decals_mask,
+            virtual_textures,
         )
     });
-    if crate::virtual_texture::enabled() {
+    if virtual_textures {
         // Keep the material array's runtime length and all existing readers.
         // Only city shaders bind this writable prefix. In particular the park
         // and glTF relief paths use their ordinary channel numbers (0..3).
@@ -11016,9 +11024,9 @@ mod rt_shadows_tests {
         });
         let f_pr = ShaderFeatures { photoreal: true, ..ShaderFeatures::NONE };
         with_shader_features(f_pr, || {
-            let full = sf_select_full(sample, true, true, true, true, false, WD_ALL);
+            let full = sf_select_full(sample, true, true, true, true, false, WD_ALL, false);
             assert!(full.contains('A') && !full.contains('B') && full.contains('C'), "city on: {full}");
-            let lean = sf_select_full(sample, false, false, true, false, false, 0);
+            let lean = sf_select_full(sample, false, false, true, false, false, 0, false);
             assert!(lean.contains('A') && !lean.contains('B') && !lean.contains('C'), "props/agents/far strip PHOTOREAL_CITY: {lean}");
         });
 
@@ -11069,9 +11077,9 @@ mod rt_shadows_tests {
         });
         let f_mv = ShaderFeatures { motion_vectors: true, ..ShaderFeatures::NONE };
         with_shader_features(f_mv, || {
-            let full = sf_select_full(sample, true, true, true, true, false, WD_ALL);
+            let full = sf_select_full(sample, true, true, true, true, false, WD_ALL, false);
             assert!(full.contains("MV_ON") && !full.contains("MV_OFF"), "on: {full}");
-            let lean = sf_select_full(sample, false, false, true, false, false, 0);
+            let lean = sf_select_full(sample, false, false, true, false, false, 0, false);
             assert!(!lean.contains("MV_ON") && lean.contains("MV_OFF"), "props/agents/far strip MOTION_VECTORS: {lean}");
             for (label, src) in [
                 ("props base", props_city_base_source()),
