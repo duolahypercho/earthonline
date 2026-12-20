@@ -14,12 +14,16 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 mod collection;
+mod fit;
 mod scalp;
 
 #[derive(Debug, Clone)]
 pub struct Installed {
     /// Fingerprint of the exact local cast, including the hashes of its components.
     pub manifest_sha256: String,
+    pub fit_sha256: Option<String>,
+    pub stature_m: Option<f32>,
+    rest: Option<Box<crate::pose_pool::actor_retarget::ActorRest>>,
     pub models: Vec<u32>,
     pub names: Vec<String>,
     pub first_pool: usize,
@@ -30,6 +34,16 @@ pub struct Installed {
 }
 
 impl Installed {
+    pub(crate) fn rest(&self, model: u32) -> Option<&crate::pose_pool::actor_retarget::ActorRest> {
+        self.rest.as_deref().filter(|_| self.models.first() == Some(&model))
+    }
+
+    /// Return a bind only for the explicitly fitted actor. The generator's
+    /// cache and all other models continue using their original motion groups.
+    pub fn actor_bind(&self, model: u32) -> Option<&[[f32; 3]]> {
+        self.rest(model).map(|r| r.bind.as_slice())
+    }
+
     /// Draw m5 attenuation first and the m7 wet margin second, in source order.
     pub fn eye_overlay(&self, mesh: u32) -> &[u32] {
         self.eye_overlays.get(&mesh).map_or(&[], Vec::as_slice)
@@ -966,16 +980,22 @@ impl Library {
     /// Install the licensed portrait without registering it as an avatar,
     /// wardrobe family or simulation participant. Only the feed assigns it.
     pub fn with_metahuman_actor(self, root: &Path) -> Result<Self> {
-        self.assemble_local(root, true)
+        self.assemble_local(root, true, None)
+    }
+
+    /// Install a matching source-rest overlay without replacing an avatar,
+    /// editing the generator cache or weakening the original bind check.
+    pub fn with_metahuman_fit(self, root: &Path, profile: &Path) -> Result<Self> {
+        self.assemble_local(root, true, Some(profile))
     }
 
     #[cfg(test)]
     fn with_metahuman_crowd(self, root: &Path) -> Result<Self> {
-        self.assemble_local(root, false)
+        self.assemble_local(root, false, None)
     }
 
     /// Install after cache load. Consuming self prevents observing a partial cast.
-    fn assemble_local(self, root: &Path, single: bool) -> Result<Self> {
+    fn assemble_local(self, root: &Path, single: bool, profile: Option<&Path>) -> Result<Self> {
         let manifest = read_limited(&root.join("cast.json"), 256 << 10)?;
         let cast: Cast = serde_json::from_slice(&manifest).context("MetaHuman cast.json")?;
         let targets = cast.actors.len();
@@ -1043,6 +1063,9 @@ impl Library {
         };
         let mut installed = Installed {
             manifest_sha256: hex_digest(&manifest),
+            fit_sha256: None,
+            stature_m: None,
+            rest: None,
             first_pool,
             models: Vec::new(),
             names: Vec::new(),
@@ -1052,6 +1075,7 @@ impl Library {
         // Load each target once. Every assembled variant references the same
         // atlas, material table, and HD layer, including across distant LODs.
         let mut shared = Vec::with_capacity(targets);
+        let mut fit = None;
         for (slot, actor) in cast.actors.iter().enumerate() {
             ensure!(
                 !cast.actors[..slot].iter().any(|a| a.name == actor.name),
@@ -1070,6 +1094,10 @@ impl Library {
                 collection.verify_fit(slot, &provenance["styles"])?;
             }
             verify_licenses(cast_root, &provenance)?;
+            if let Some(dir) = profile {
+                ensure!(single && count == 1 && slot == 0, "fit requires one actor");
+                fit = Some(fit::Fit::read(dir, &installed.manifest_sha256, &cast.pivots, &provenance)?);
+            }
             let groom = if assembly.is_some() {
                 scalp::read(actor, &root, &provenance)?.map(|groom| {
                     let id = builder.lib.strand_grooms.len();
@@ -1124,7 +1152,7 @@ impl Library {
                     .with_context(|| format!("{} {name}", actor.name))
             };
             let mesh = if let Some(registry) = &assembly {
-                registry.decode(slot, actor, &root)?
+                registry.decode(slot, actor, &root, fit.as_ref())?
             } else {
                 read_mesh("mesh.eom")?
             };
@@ -1134,6 +1162,11 @@ impl Library {
                 assembly.is_some() && actor.hero.as_ref().is_some_and(|hero| hero.body_res > 0),
             )?;
             if let Some(id) = groom {
+                if let Some(fit) = &fit {
+                    let g = &mut builder.lib.strand_grooms[id];
+                    g.aabb_min = (Vec3::from(g.aabb_min) + fit.rest.head_offset).to_array();
+                    g.aabb_max = (Vec3::from(g.aabb_max) + fit.rest.head_offset).to_array();
+                }
                 scalp::check_attachment(&mesh, &builder.lib.strand_grooms[id])?;
             }
             let authored = ["mesh1.eom", "mesh2.eom", "mesh3.eom"];
@@ -1178,6 +1211,14 @@ impl Library {
                 hi.y - lo.y.min(0.0)
             };
             let mut gpu = old;
+            if single {
+                installed.stature_m = Some(stature);
+            }
+            if let Some(fit) = &fit {
+                ensure!(n == 0, "authored LODs require matched rest surfaces");
+                gpu.skeleton = fit.rest.bake(&mut builder.lib, old.skeleton, &cast.pivots, &lod.vertices)?;
+            }
+            let skeleton = gpu.skeleton;
             for (level, dst) in gpu.meshes.iter_mut().enumerate() {
                 if level > 0 {
                     lod = if n == 3 {
@@ -1212,7 +1253,7 @@ impl Library {
                 *dst = builder.tier_with_hero(
                     &lod,
                     u32::MAX,
-                    old.skeleton,
+                    skeleton,
                     old.joints,
                     (level == 0 && animated).then_some(mesh.extra.as_slice()),
                     (level == 0 && animated).then_some(&mesh.morphs),
@@ -1303,6 +1344,13 @@ impl Library {
                     meta.eye_left = actor.eyes[0];
                     meta.eye_right = actor.eyes[1];
                     meta.head_center = actor.head_center;
+                    if let Some(fit) = &fit {
+                        for anchor in [&mut meta.head_center, &mut meta.eye_left, &mut meta.eye_right] {
+                            for (v,d) in anchor.iter_mut().zip(fit.rest.head_offset.to_array()) {
+                                *v += d;
+                            }
+                        }
+                    }
                 }
                 lib.meta.hero_models.push(meta);
             }
@@ -1317,6 +1365,11 @@ impl Library {
             ensure!(installed.eye_overlays.len() == 1 && builder.lib.strand_grooms.iter().any(|g| g.flags & 2 != 0),
                 "missing optical overlays or measured scalp");
             eprintln!("MetaHuman actor manifest {}", installed.manifest_sha256);
+        }
+        if let Some(fit) = fit {
+            eprintln!("MetaHuman fit {} on {}. Source spacing, 55 joints",fit.digest,installed.names[0]);
+            installed.fit_sha256 = Some(fit.digest);
+            installed.rest = Some(Box::new(fit.rest));
         }
         installed.appearances = assembly;
         builder.lib.meta.metahuman_actor = Some(installed);

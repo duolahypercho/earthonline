@@ -9,6 +9,8 @@
 //!
 //! Distant NPCs (>22 m) remain on the zero-CPU-cost baked joint table.
 
+pub(crate) mod actor_retarget;
+
 use crate::human_dna::CitizenDna;
 use crate::library::Library;
 use crate::morphs::{FacialController, FacialInput, FacialOutput};
@@ -350,8 +352,32 @@ fn sample_baked_frame(lib: &Library, base: usize, joints: usize, frame: usize, b
     out
 }
 
+/// Each row table has one matching rest. A generator bind cannot be
+/// multiplied by a different actor's matrices, even at identical phase.
+fn actor_rest(lib: &Library, model: u32) -> Option<&actor_retarget::ActorRest> {
+    lib.meta.metahuman_actor.as_ref()?.rest(model)
+}
+
+fn blend_sample(p: &mut BipPose, b: &BipPose, t: f32, bind: &[[f32; 3]], rest: Option<&actor_retarget::ActorRest>) {
+    if let Some(rest) = rest {
+        // Extreme transient targets can lie outside the reach of both legs.
+        // Prefer a valid angular blend to a discontinuous step in that case.
+        if let Ok(mixed) = rest.blend(p, b, t) {
+            *p = mixed;
+            return;
+        }
+    }
+    p.blend_uniform(b, bind, t);
+}
+
 /// Sample a fractional phase inside clip slot `slot` (0=walk, 1..3=standing) from `Library::bones`.
 pub fn sample_baked_slot(lib: &Library, base: usize, joints: usize, slot: usize, phase: f32, bind: &[[f32; 3]]) -> BipPose {
+    let rest = lib.meta.metahuman_actor.as_ref().and_then(|c| {
+        let id = *c.models.first()?;
+        let model = lib.models.get(id as usize)?;
+        c.rest(id).filter(|_| model.skeleton as usize == base)
+    });
+    let bind = rest.map_or(bind, |r| r.bind.as_slice());
     let slot = slot.min(3);
     let cn = lib.meta.clip_frames[slot].max(1) as usize;
     let cb = lib.meta.clip_base[slot] as usize;
@@ -362,7 +388,7 @@ pub fn sample_baked_slot(lib: &Library, base: usize, joints: usize, slot: usize,
     let mut p0 = sample_baked_frame(lib, base, joints, f0, bind);
     if t > 1e-4 {
         let p1 = sample_baked_frame(lib, base, joints, f1, bind);
-        p0.blend_uniform(&p1, bind, t);
+        blend_sample(&mut p0, &p1, t, bind, rest);
     }
     p0
 }
@@ -387,7 +413,8 @@ pub fn sample_agent_base_pose(lib: &Library, a: &GpuAgent, bind: &[[f32; 3]]) ->
     } else {
         let mut stand = sample_baked_slot(lib, base, joints, a.clip as usize, a.clip_phase, bind);
         let walk = sample_baked_slot(lib, base, joints, 0, a.anim, bind);
-        stand.blend_uniform(&walk, bind, ww);
+        let rest = actor_rest(lib, a.model);
+        blend_sample(&mut stand, &walk, ww, rest.map_or(bind, |r| r.bind.as_slice()), rest);
         Some(stand)
     }
 }
@@ -949,6 +976,7 @@ pub fn build_car_transfer_pose(
 /// Persistent per-NPC animation/facial/IK state held inside `LivePosePool`.
 #[derive(Clone, Debug)]
 struct LiveSlotState {
+    fitted: bool,
     last_pose: BipPose,
     blend_from: BipPose,
     blend_elapsed: f32,
@@ -1083,7 +1111,10 @@ impl LivePosePool {
             let group_idx = person_idx
                 .and_then(|pi| lib.meta.motion.person_group.get(pi).copied())
                 .unwrap_or(0) as usize;
-            let Some(bind) = lib.meta.motion.group_bind.get(group_idx).filter(|b| b.len() >= LIVE_POSE_JOINTS) else {
+            let rest = actor_rest(lib, req.agent.model);
+            let Some(bind) = rest.map(|r| r.bind.as_slice())
+                .or_else(|| lib.meta.motion.group_bind.get(group_idx).map(Vec::as_slice))
+                .filter(|b| b.len() >= LIVE_POSE_JOINTS) else {
                 continue;
             };
 
@@ -1121,14 +1152,21 @@ impl LivePosePool {
                                 HeldPropKind::ShoppingBasket => mask_left_arm(),
                                 _ => mask_right_arm(),
                             };
+                            let toes = [base.pos[J_L_TOE], base.pos[J_R_TOE]];
                             base.blend_masked(&stand_prop, bind, &mask, 0.0);
+                            if rest.is_some() {
+                                [base.pos[J_L_TOE], base.pos[J_R_TOE]] = toes;
+                            }
                         }
                         apply_prop_upper_body_layer_with_bind(&mut base, Some(bind), held, req.agent.speed);
                     }
                     // Normalize every free hand (both hands when `HeldPropKind::None`, or the free hand
                     // opposite a single-handed prop) so Rocketbox clips never splay fingers like claws
                     // or twist hanging wrists backward.
+                    // A retargeted hand carries its own measured finger axes
+                    // and free-arm clearance through the clip.
                     match held {
+                        _ if rest.is_some() => {}
                         HeldPropKind::None => {
                             normalize_relaxed_hand(&mut base, bind, false);
                             normalize_relaxed_hand(&mut base, bind, true);
@@ -1160,7 +1198,11 @@ impl LivePosePool {
             };
             let forward = world_rot * Vec3::Z;
             let yaw = forward.x.atan2(forward.z);
+            if self.states.get(&req.citizen_key).is_some_and(|s| s.fitted != rest.is_some()) {
+                self.states.remove(&req.citizen_key);
+            }
             let slot_state = self.states.entry(req.citizen_key).or_insert_with(|| LiveSlotState {
+                fitted: rest.is_some(),
                 last_pose: pose.clone(),
                 blend_from: pose.clone(),
                 blend_elapsed: 1.0,
@@ -1188,7 +1230,7 @@ impl LivePosePool {
                     let u = (slot_state.blend_elapsed / slot_state.blend_duration).clamp(0.0, 1.0);
                     let w = u * u * (3.0 - 2.0 * u);
                     let mut blended = slot_state.blend_from.clone();
-                    blended.blend_uniform(&pose, bind, w);
+                    blend_sample(&mut blended, &pose, w, bind, rest);
                     pose = blended;
                 }
             } else {

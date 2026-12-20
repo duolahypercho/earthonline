@@ -289,7 +289,7 @@ impl Registry {
         }
     }
 
-    pub(super) fn decode(&self, slot: usize, actor: &Actor, root: &Path) -> Result<Mesh> {
+    pub(super) fn decode(&self, slot: usize, actor: &Actor, root: &Path, fit: Option<&super::fit::Fit>) -> Result<Mesh> {
         let entry = self.entries.get(slot).context("unregistered appearance")?;
         // Verify even an unequipped alternative once when installing a subset.
         if !self.entries[..slot]
@@ -311,13 +311,16 @@ impl Registry {
         let mut meshes = Vec::with_capacity(entry.parts.len());
         for &part in &entry.parts {
             let file = PARTS[part];
-            let bytes = actor
+            let mut bytes = actor
                 .read(root, file, remaining)
                 .with_context(|| format!("{} {file}", entry.name))?;
             remaining = remaining
                 .checked_sub(bytes.len())
                 .context("assembled mesh too large")?;
             geometry::check_slot(part, &bytes).with_context(|| format!("{} {file}", entry.name))?;
+            if let Some(fit) = fit {
+                fit.apply(part, &mut bytes).with_context(|| format!("source rest for {file}"))?;
+            }
             meshes.push(bytes);
         }
         let bytes = geometry::join(&meshes)?;
