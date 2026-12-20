@@ -3866,9 +3866,11 @@ impl PropsGpu {
     /// A skipped prepass must not replay a point command from the last
     /// camera or leave a selection marker for a late camera cull.
     pub(crate) fn discard_brick_selection(&self, enc: &mut wgpu::CommandEncoder) {
+        self.active.store(false, Ordering::Relaxed);
+        self.wires_active.store(false, Ordering::Relaxed);
+        enc.clear_buffer(&self.stats, 0, None);
         if let Some(raster) = &self.brick_raster {
             raster.invalidate();
-            enc.clear_buffer(&self.stats, 0, None);
             raster.encode(enc, &self.cmds, None);
         }
     }

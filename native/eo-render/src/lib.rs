@@ -4192,19 +4192,26 @@ impl Renderer {
         let yield_on = self.facade_flags.load(std::sync::atomic::Ordering::Relaxed) & facade::RUN_PROBE_YIELD != 0;
         self.look.set_transfer(if frame.probe_info[3] > 0.5 && yield_on { self.probe.stats().transfer } else { None });
         // the lighting additions' CPU side, before the look's uniform takes their `lx` rows.
-        self.ambient.update(self, queue, cam);
-        self.light_shadow.update(self, queue); // the lamp and headlight shadow maps' atlas and parameters (lighting)
-        if !ug.no_sky_portal {
-            self.far_shadow.update(self, queue, cam, frame.copy_step[0]); // the far sun shadow map's tile and rows (lighting)
+        // Regional coordinates are relative to a different tangent origin.
+        // Never move an SF volume, shadow window or exposure zone to that eye.
+        if city_view {
+            self.ambient.update(self, queue, cam);
+            self.light_shadow.update(self, queue);
+            if !ug.no_sky_portal {
+                self.far_shadow.update(self, queue, cam, frame.copy_step[0]);
+            }
         }
-        if let Some(s) = self.structures.get().filter(|s| s.has_bores()) {
+        if let Some(s) = self.structures.get().filter(|s| city_view && s.has_bores()) {
             let bore = s.eye_bore_depth(cam.eye);
             self.look.sky.set_bore(bore, true); // a tunnel's bore (`--tunnels`): its exposure and lamps
             self.look.set_bore_depth(bore);
         } else {
             self.look.set_bore_depth(None);
+            if !city_view { self.look.sky.set_bore(None, false); }
         }
-        if let Some(w) = self.water.get() {
+        if !city_view {
+            self.look.sky.set_dive(false);
+        } else if let Some(w) = self.water.get() {
             // (water-look, `--dive-meter`) under the water the exposure is the dive's own meter's (sky.rs `set_dive`)
             let submerged = || inland.map_or_else(
                 || w.eye_submerged(cam, mapped_ocean.as_ref().map(|v| v.wet)),
@@ -4212,10 +4219,10 @@ impl Renderer {
             );
             self.look.sky.set_dive(water::uw_fx_on(water::UW_FX_METER) && submerged());
         }
-        self.look.set_garage_indoor(garage_lights::eye_indoor_share([cam.eye.x, cam.eye.y, cam.eye.z]));
+        self.look.set_garage_indoor(if city_view { garage_lights::eye_indoor_share(cam.eye.to_array()) } else { 0. });
         // (`--npc-hero` under the camera model) the portrait focus on the nearest hero's eyes.
         if look::shader_features().portrait_dof {
-            self.look.set_portrait_dof_auto(self.agents.get().and_then(|a| a.nearest_hero_eye_dist(cam.eye)).map(people_hero::portrait_dof_params));
+            self.look.set_portrait_dof_auto(self.agents.get().filter(|_| city_view).and_then(|a| a.nearest_hero_eye_dist(cam.eye)).map(people_hero::portrait_dof_params));
         }
         // (`--real-tide`, WA2) the still water's level from the tide station's harmonics at the
         // clock's instant, before anything this frame reads the sea's level (liquid, sea, surf)
@@ -4230,13 +4237,13 @@ impl Renderer {
             let swell_hs = self.water.get().and_then(|w| w.plan()).map(|p| p.state.swell.hs as f32).unwrap_or(1.8);
             let clock = self.water_clock().max(self.look.sky.world_time());
             let boat_impulses = self.water.get().map(|w| w.hull_impulses()).unwrap_or_default();
-            let micro = self.look.options.liquid_micro && look::shader_features().liquid_micro;
+            let micro = city_view && self.look.options.liquid_micro && look::shader_features().liquid_micro;
             let fill = (micro && rain > 0.0 && pbr_pipeline::standing_water()).then(|| self.look.sky.inlet_fill(&wx));
             self.liquid.configure_micro(micro, fill);
             let lq_rows = self.liquid.update(
                 queue,
                 cam,
-                self.look.options.liquid_physics && look::shader_features().liquid_physics,
+                city_view && self.look.options.liquid_physics && look::shader_features().liquid_physics,
                 clock,
                 storm,
                 rain,
@@ -4265,12 +4272,12 @@ impl Renderer {
         // also suppressed inside moving finished lift cars so static-world reprojection never smears the cab, and
         // when standing right in front of an open lift doorway so half-res near-DoF never blurs the doorway frame).
         let photo_active = self.photo_mode.active();
-        let lift_eye_w = crate::lift_car::eye_weight(cam.eye).0;
-        let lift_door_w = crate::lift_car::near_doorway_weight(cam.eye);
+        let lift_eye_w = if city_view { crate::lift_car::eye_weight(cam.eye).0 } else { 0. };
+        let lift_door_w = if city_view { crate::lift_car::near_doorway_weight(cam.eye) } else { 0. };
         if let Some(dof) = &self.dof {
             let nightness = eo_sky::night::nightness(self.look.frame().model.sun.altitude_deg) as f32;
             let enabled = !photo_active && self.look.options.sky.dof && lift_door_w <= 0.15;
-            let indoor_crisp = self.look.options.house_cycles_pbr
+            let indoor_crisp = city_view && self.look.options.house_cycles_pbr
                 && self.look.in_interior_volume([cam.eye.x as f32, cam.eye.y as f32, cam.eye.z as f32]);
             dof.update(queue, cam, out_size, nightness, dof::DofParams { enabled, nightness, indoor_crisp, ..Default::default() });
         }
@@ -4699,7 +4706,11 @@ impl Renderer {
         } else {
             self.far_shadow.encode(enc, self, lts); // the far sun shadow map (lighting)
         }
-        self.ambient.encode(enc, &self.look, lts); // the ambient volume's uploads (lighting)
+        if city_view {
+            self.ambient.encode(enc, &self.look, lts);
+        } else {
+            lighting::empty_span(enc, lts, lighting::Q_AMBIENT_UPLOAD, "city ambient (regional view)");
+        }
         // TEMP (rest track, measurement only): `rest_meas` bits leave parts of the frame out.
         let rest_meas = lab::toggle_u32("rest_meas", 0);
         if let Some(a) = self.agents.get().filter(|_| self.planet.is_none() && rest_meas & 1 == 0) {

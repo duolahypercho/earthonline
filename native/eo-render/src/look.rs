@@ -8583,7 +8583,7 @@ impl LookGpu {
         drop(st);
         // the sky passes' uniform (unjittered camera) and the exposure, adapted.
         let out_size = self.post.lock().unwrap().as_ref().map(|t| t.size).unwrap_or((1920, 1080));
-        let station_fixed = self.sky.station_full_exposure(cam.eye);
+        let station_fixed = !regional && self.sky.station_full_exposure(cam.eye);
         self.station_fixed_exposure.store(station_fixed, std::sync::atomic::Ordering::Relaxed);
         let exposure = match terms {
             Some(t) => {
@@ -8926,7 +8926,7 @@ impl LookGpu {
             u.lx[LX_FINISH_WEATHER][0] = sky.wet_override.unwrap_or(t.weather.wetness as f32).clamp(0.0, 1.0);
         }
         u.lx[LX_FINISH_WEATHER][1] = transport as f32;
-        let garage_indoor = *self.garage_indoor.lock().unwrap();
+        let garage_indoor = if regional { 0. } else { *self.garage_indoor.lock().unwrap() };
         populate_occluder_lx(&mut u, self.sky.options().phys_sky);
         if self.compiled.sky_transport && u.hemi_sky[3] > 0.0
             && let (Some(d), Some(t)) = (daylight.as_deref(), terms)
@@ -9049,16 +9049,18 @@ impl LookGpu {
             let (lamps, dome) = terms.map(|t| (t.lamps_on, t.weather.profile.brightness)).unwrap_or((0.0, 1.0));
             let photo = (self.options.photo_finish > 0).then(|| crate::photo::params(self.options.photo_finish, frame_index, out_size, cam, m.sun.altitude_deg, lamps, dome));
             let overcast = terms.map(|t| t.weather.profile.overcast).unwrap_or(0.0);
-            let bore_depth_m = *self.bore_depth_m.lock().unwrap();
+            let bore_depth_m = if regional { None } else { *self.bore_depth_m.lock().unwrap() };
             let sky_o = self.sky.options();
             static CLI_NO_DOF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
             let cli_no_dof = *CLI_NO_DOF.get_or_init(|| std::env::args().any(|a| a == "--no-dof"));
             let allow_legacy_dof = !cli_no_dof && !sky_o.dof && !self.compiled.dof;
-            let lift_car_w = crate::lift_car::eye_weight(cam.eye).0;
-            let station_indoor = if self.options.station_patina { self.sky.station_weight(cam.eye) as f32 } else { 0.0 };
+            let lift_car_w = if regional { 0. } else { crate::lift_car::eye_weight(cam.eye).0 };
+            let station_indoor = if !regional && self.options.station_patina { self.sky.station_weight(cam.eye) as f32 } else { 0.0 };
             // (`--npc-hero`) the portrait focus: a caller's lock, else the nearest hero's eyes.
             if shader_features().portrait_dof {
-                c.set_portrait_dof(self.portrait_dof_override.lock().unwrap().or(*self.portrait_dof_auto.lock().unwrap()));
+                c.set_portrait_dof(if regional { None } else {
+                    self.portrait_dof_override.lock().unwrap().or(*self.portrait_dof_auto.lock().unwrap())
+                });
             }
             c.write_with_options(
                 queue,

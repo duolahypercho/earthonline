@@ -3616,7 +3616,8 @@ impl SkyGpu {
             (d, zone, t, full)
         });
         let mut meter_had_reading = false;
-        let station_fixed = s.station.is_some_and(|z| z.weight(cam.eye) >= 1.0);
+        let station = s.station.filter(|_| !regional);
+        let station_fixed = station.is_some_and(|z| z.weight(cam.eye) >= 1.0);
         if station_fixed {
             // Deep inside `StationZone`, `z.target()` discards `ordinary` completely:
             // clear any stale cut snap so climbing back up to street level never stalls.
@@ -3678,7 +3679,9 @@ impl SkyGpu {
             // (the dome estimate's correction only: the scene meter above reads the room in the frame,
             // as it does the house's rooms; the house's interior meter below is 1 away from the house).
             let e = cam.eye;
-            let room = crate::deck_rooms::classify([e.x as f64, e.y as f64, e.z as f64], &dirs.iter().map(|d| d.0).collect::<Vec<_>>());
+            let room = if regional { None } else {
+                crate::deck_rooms::classify([e.x as f64, e.y as f64, e.z as f64], &dirs.iter().map(|d| d.0).collect::<Vec<_>>())
+            };
             let room_dirs = room.map(|k| dirs.iter().zip(k).map(|(d, k)| (d.0, d.1, k)).collect::<Vec<_>>());
             let sky_meter = match daylight.filter(|d| d.weight > 0.0) {
                 // the physical daylight's sky and card where it lights the frame (by its weight)
@@ -3711,7 +3714,7 @@ impl SkyGpu {
             };
             // the playable house's interior meter (eo-app `--house-photo`): the light the
             // view takes in through the house's glazing, while the eye is inside it.
-            let gain = s.interior_meter.as_ref().map_or(1.0, |m| m.scene_gain(cam, f, &terms.weather, &dirs, sky_meter, terms.exposure_target));
+            let gain = s.interior_meter.as_ref().filter(|_| !regional).map_or(1.0, |m| m.scene_gain(cam, f, &terms.weather, &dirs, sky_meter, terms.exposure_target));
             sky_meter * (1. + (gain - 1.) * (1. - terms.nightness))
         } else {
             1.0
@@ -3731,13 +3734,15 @@ impl SkyGpu {
             }
         }
         // (`--subway-art`) under the street in a station: its own exposure, the meter giving way down the stairs.
-        if let Some(z) = &s.station {
+        if let Some(z) = &station {
             ordinary = z.target(cam.eye, ordinary);
         }
         // inside a lift car: the camera adapts to the car's own light (lift_car.rs; none without a finished car)
-        ordinary = crate::lift_car::exposure_target(cam.eye, ordinary, terms.lamp_units_per_lux);
+        if !regional {
+            ordinary = crate::lift_car::exposure_target(cam.eye, ordinary, terms.lamp_units_per_lux);
+        }
         // the playable house's site camera (`--house-site-camera`): its registered exposure near the house.
-        let target = s.exterior_camera.as_ref().filter(|_| o.meter).map_or(ordinary, |camera| {
+        let target = s.exterior_camera.as_ref().filter(|_| !regional && o.meter).map_or(ordinary, |camera| {
             let daylight = (1.-terms.nightness)*(1.-terms.weather.profile.overcast);
             camera.target(cam.eye, ordinary, daylight.clamp(0.,1.))
         });
@@ -4027,10 +4032,10 @@ impl SkyGpu {
         let threshold = if cine { eo_look::cinematic::grade::CINE_BLOOM_THRESHOLD_X / exposure.max(1e-3) } else if photo { eo_look::tone::PHOTO_BLOOM_THRESHOLD_X / exposure.max(1e-3) } else { 2.101 / exposure.max(1e-3) };
         // The fitted source camera has no glare compositor. Its response is
         // calibrated independently of the city's exterior lens.
-        let lens_weight = if source_lens {
+        let lens_weight = if !regional && source_lens {
             s.interior_meter.as_ref().map_or(0., |m| m.ground_floor_lens(cam.eye))
         } else { 0. };
-        let porch_lens = s.exterior_camera.as_ref().map_or(0., |c| c.porch_lens(cam.eye));
+        let porch_lens = s.exterior_camera.as_ref().filter(|_| !regional).map_or(0., |c| c.porch_lens(cam.eye));
         let glare = if o.bloom { 1. - lens_weight.max(porch_lens) } else { 0. };
         s.frame_bloom = glare > 0.;
         let (strength, radius) = (0.26, 0.22);
@@ -4065,7 +4070,7 @@ impl SkyGpu {
             let day_g = eo_sky::night::key_on_ground(f) * eff_beam + eo_sky::night::ground_fill(f, eo_sky::night::SIDEWALK_ENV);
             let day_k = 0.022 * (0.45 + 0.55 * day_g).max(0.75);
             let night_k = lamp_k * 0.48;
-            let st_w = s.station.as_ref().map_or(0.0, |z| z.weight(cam.eye) as f64);
+            let st_w = station.as_ref().map_or(0.0, |z| z.weight(cam.eye) as f64);
             let nt = terms.lamps_on.clamp(0.0, 1.0);
             let base_k = day_k * (1.0 - nt) + night_k * nt;
             let st_k = 0.028;
