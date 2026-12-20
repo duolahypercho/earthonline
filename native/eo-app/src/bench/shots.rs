@@ -140,6 +140,12 @@ fn shot_city_receipt(start: &eo_render::counted::Stats, end: &eo_render::counted
     }))
 }
 
+// A still can first converge at its second read. Fixed captures can
+// only end on the requested step. Never draw an extra frame for a probe.
+fn shot_candidate(frame: usize, fixed: Option<usize>) -> bool {
+    fixed.map_or(frame >= TAA_MIN_FRAMES + TAA_STEP && frame % TAA_STEP == 0, |end| frame == end)
+}
+
 /// Still frames can be submitted much faster than play. Retire a full ring
 /// before the next draw consumes feedback, independent of the jitter cycle.
 struct ShotFeedback {
@@ -1298,6 +1304,8 @@ impl Io<'_> {
         let city = if pages || clusters.is_some() { shot_city_counts(self.renderer) } else { None };
         let missed = clusters.map(|c| c.stats().missed_copies);
         let mut feedback = ShotFeedback::new(pages, clusters.is_some());
+        let probe = Renderer::city_coverage_requested();
+        let mut sample = None;
         let res = (|| -> Result<(crate::display::Frame, usize, Option<&'static str>, (f64, f64), Vec<(usize, f64, f64)>, Option<f64>, Value)> {
             let mut frames = 0;
             let mut prev: Option<Vec<u8>> = None;
@@ -1314,7 +1322,12 @@ impl Io<'_> {
                             .map_err(|e| anyhow!("retire shot feedback before frame {}: {e}", frames + 1))?;
                     }
                     self.renderer.cc0.pump_virtual(&self.ctx.queue, self.args.upload_budget);
-                    draw(self.ctx, self.renderer, self.attach, self.resolve, &self.targets.depth, cam);
+                    let render = || draw(self.ctx, self.renderer, self.attach, self.resolve, &self.targets.depth, cam);
+                    if probe && shot_candidate(frames + 1, fixed) {
+                        sample = Some(self.renderer.sample_shot_city((frames + 1) as u64, render));
+                    } else {
+                        render();
+                    }
                     frames += 1;
                 }
                 if frames < TAA_MIN_FRAMES {
@@ -1357,6 +1370,7 @@ impl Io<'_> {
                 if frames >= fixed.unwrap_or(if one_camera { ONE_CAMERA_MAX_FRAMES } else { TAA_MAX_FRAMES }) {
                     break img;
                 }
+                sample = None; // This candidate did not produce the saved image.
                 prev = Some(img.rgba);
             };
             // (`--scene-light-capture`, CA0; nothing when off) the frame's scene light beside it.
@@ -1377,6 +1391,9 @@ impl Io<'_> {
             "trace_frame_rms_share": trace.iter().map(|t| json!([t.0, (t.1 * 1e3).round() / 1e3, (t.2 * 1e6).round() / 1e6])).collect::<Vec<_>>(),
             "rule": format!("two frames {TAA_STEP} apart (one jitter cycle) under {TAA_RMS} RMS (8-bit), or the last three such differences within {} % of their mean RMS and half of their mean share of channels more than 8 levels apart; at least {TAA_MIN_FRAMES} and at most {TAA_MAX_FRAMES} frames, the camera still", TAA_STATIONARY * 100.0),
         });
+        if let Some(sample) = sample {
+            receipt["city_probe"] = sample.report();
+        }
         if pages || clusters.is_some() {
             let bounds = city.zip(shot_city_counts(self.renderer))
                 .and_then(|(start, end)| shot_city_receipt(&start, &end));
@@ -2406,6 +2423,18 @@ mod tests {
     use eo_data::groundscale;
     use eo_data::roof_colours::PlanFrame;
     use eo_landmarks::data::LandmarksJs;
+
+    #[test]
+    fn shot_capture_covers_all_possible_final_images() {
+        for end in [TAA_MAX_FRAMES, ONE_CAMERA_MAX_FRAMES] {
+            let candidates: Vec<_> = (1..=end).filter(|&n| shot_candidate(n, None)).collect();
+            assert_eq!(candidates, (TAA_MIN_FRAMES..=end).step_by(TAA_STEP).skip(1).collect::<Vec<_>>());
+            for fixed in candidates {
+                let copies = (1..=end).filter(|&n| shot_candidate(n, Some(fixed))).collect::<Vec<_>>();
+                assert_eq!(copies, [fixed]);
+            }
+        }
+    }
 
     #[test]
     fn shot_bounds_preserve_zero_and_reject_missing_or_reset_counts() {

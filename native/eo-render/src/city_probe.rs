@@ -15,6 +15,8 @@
 //! using the existing early draw. Regional and inactive data remain absent.
 //! EO_LAB_CITY_PROBE_SHADED=1 adds a face-key attachment on those sampled
 //! draws. It records the final early opaque city surface before late cull.
+//! A still reserves the same untimed capture for a candidate convergence
+//! frame. Only the frame read back into the resulting image is reported.
 //! Separate render passes can change tile traffic, hidden-surface rejection,
 //! overlap and VT feedback. Their nested spans are never production timings.
 
@@ -140,7 +142,8 @@ struct Lane {
 
 pub(super) struct Frame {
     id: u64,
-    set: wgpu::QuerySet,
+    // Timed play frames own an exact query range. Stills never borrow one.
+    set: Option<wgpu::QuerySet>,
     base: u32,
     mode: Mode,
     lanes: Vec<Lane>,
@@ -167,18 +170,7 @@ pub(super) fn arm(renderer: &Renderer, set: &wgpu::QuerySet, base: u32, id: u64)
         } else {
             mode
         };
-        *pending.lock().unwrap() = Some(Frame {
-            id,
-            set: set.clone(),
-            base,
-            mode,
-            lanes: Vec::with_capacity(7),
-            snapshot: None,
-            vt: None,
-            abba: None,
-            actual_writers: vec![],
-            coverage: None,
-        });
+        *pending.lock().unwrap() = Some(Frame::new(id, Some(set.clone()), base, mode));
     }
 }
 
@@ -189,7 +181,7 @@ pub(super) fn take(renderer: &Renderer, set: &wgpu::QuerySet, base: u32, id: u64
         .lock()
         .unwrap()
         .take()
-        .filter(|f| f.id == id && f.set == *set && f.base == base && !f.lanes.is_empty())
+        .filter(|f| f.id == id && f.set.as_ref() == Some(set) && f.base == base && !f.lanes.is_empty())
 }
 
 fn endpoints(i: u32, last: bool) -> [u32; 2] {
@@ -201,9 +193,27 @@ fn endpoints(i: u32, last: bool) -> [u32; 2] {
 }
 
 impl Frame {
+    fn new(id: u64, set: Option<wgpu::QuerySet>, base: u32, mode: Mode) -> Self {
+        Self {
+            id,
+            set,
+            base,
+            mode,
+            lanes: Vec::with_capacity(7),
+            snapshot: None,
+            vt: None,
+            abba: None,
+            actual_writers: vec![],
+            coverage: None,
+        }
+    }
+
     pub(super) fn matches(&self, ts: Option<(&wgpu::QuerySet, u32)>) -> bool {
-        self.lanes.is_empty()
-            && ts.is_some_and(|(set, start)| self.set == *set && self.base + 2 == start)
+        self.lanes.is_empty() && match (&self.set, ts) {
+            (Some(wanted), Some((set, start))) => wanted == set && self.base + 2 == start,
+            (None, None) => self.mode == Mode::Coverage,
+            _ => false,
+        }
     }
 
     pub(super) fn count(&self) -> u32 {
@@ -293,7 +303,7 @@ impl Frame {
 
     fn wants_copy(&self) -> bool {
         if self.mode == Mode::Coverage {
-            return coverage_enabled() && coverage::sample(self.id);
+            return coverage_enabled() && (self.set.is_none() || coverage::sample(self.id));
         }
         if self.mode == Mode::VtWriterCost {
             return self.trial().is_some_and(|t| t.copy);
@@ -356,7 +366,7 @@ impl Frame {
                 0
             };
         wgpu::RenderPassTimestampWrites {
-            query_set: &self.set,
+            query_set: self.set.as_ref().expect("control frames have timestamps"),
             beginning_of_pass_write_index: Some(q),
             end_of_pass_write_index: Some(q + 1),
         }
@@ -372,7 +382,7 @@ impl Frame {
             [2, 3]
         };
         Some(wgpu::RenderPassTimestampWrites {
-            query_set: &self.set,
+            query_set: self.set.as_ref()?,
             beginning_of_pass_write_index: (self.mode == Mode::Timed || self.lanes.is_empty())
                 .then_some(self.base + a),
             end_of_pass_write_index: (self.mode == Mode::Timed || last).then_some(self.base + b),
@@ -461,6 +471,20 @@ impl Frame {
         }
     }
 
+    fn describe_copy(&self) -> serde_json::Value {
+        let mut data = self.snapshot.as_ref().map_or_else(
+            || json!({"state":"unsupported"}),
+            |s| s.describe(&self.lanes),
+        );
+        if self.mode == Mode::Coverage {
+            data["coverage"] = self.coverage.as_ref().map_or_else(
+                || json!({"state":"unavailable"}),
+                |c| c.report(self.snapshot.as_ref(), &data["geometry"]),
+            );
+        }
+        data
+    }
+
     pub(super) fn report(&self, ts: &[u64], period_ns: f64, drained_at: u64) {
         let [start, end] = [ts[2], ts[3]];
         let valid = ts[0] != 0
@@ -488,19 +512,7 @@ impl Frame {
             })
             .collect::<Vec<_>>();
         let wanted = self.wants_copy();
-        let copy = wanted.then(|| {
-            let mut data = self.snapshot.as_ref().map_or_else(
-                || json!({"state":"unsupported"}),
-                |s| s.describe(&self.lanes),
-            );
-            if self.mode == Mode::Coverage {
-                data["coverage"] = self.coverage.as_ref().map_or_else(
-                    || json!({"state":"unavailable"}),
-                    |c| c.report(self.snapshot.as_ref(), &data["geometry"]),
-                );
-            }
-            data
-        });
+        let copy = wanted.then(|| self.describe_copy());
         let paired = self.vt.as_ref().map(|vt| {
             let a = ts[QUERIES_PER_FRAME as usize];
             let b = ts[QUERIES_PER_FRAME as usize + 1];
@@ -556,6 +568,43 @@ impl Frame {
                 "abba_mask":self.abba,"actual_writer_words":self.actual_writers,"lists":spans, "copy_requested":wanted, "copy":copy,
             })
         );
+    }
+}
+
+/// Untimed copy of one candidate still. Consume only after its image
+/// read has drained the mapped buffers. Dropping other candidates is cheap.
+pub struct ShotCoverage(Option<Frame>);
+
+impl ShotCoverage {
+    pub fn report(self) -> serde_json::Value {
+        let Some(frame) = self.0 else {
+            return json!({"state":"unavailable"});
+        };
+        json!({
+            "scope": "shot_early_opaque",
+            "shot_frame": frame.id,
+            "copy": frame.describe_copy(),
+        })
+    }
+}
+
+impl Renderer {
+    /// Record the normal draw once, in the absence of a live timing slot.
+    /// The renderer is driven by a single owner throughout the draw.
+    pub fn sample_shot_city(&self, shot_frame: u64, draw: impl FnOnce()) -> ShotCoverage {
+        let slot = self.city_probe.as_ref().filter(|_| coverage_enabled()).filter(|pending| {
+            let mut slot = pending.lock().unwrap();
+            if slot.is_some() {
+                return false;
+            }
+            *slot = Some(Frame::new(shot_frame, None, 0, Mode::Coverage));
+            true
+        });
+        draw();
+        let captured = slot.and_then(|pending| {
+            pending.lock().unwrap().take_if(|f| f.set.is_none() && f.id == shot_frame)
+        });
+        ShotCoverage(captured.filter(|f| !f.lanes.is_empty()))
     }
 }
 
@@ -785,6 +834,21 @@ impl Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shot_accepts_one_untimed_pass_and_preserves_its_ordinal() {
+        let mut shot = Frame::new(72, None, 0, Mode::Coverage);
+        assert!(shot.matches(None));
+        shot.record(0, 0, 1);
+        assert!(!shot.matches(None));
+        assert!(shot.timestamps(true).is_none());
+        let result = ShotCoverage(Some(shot)).report();
+        assert_eq!(result["shot_frame"], 72);
+        assert_eq!(result["copy"]["state"], "unsupported");
+        assert_eq!(result["copy"]["coverage"]["state"], "unavailable");
+        assert!(!Frame::new(72, None, 0, Mode::Timed).matches(None));
+        assert_eq!(ShotCoverage(None).report()["state"], "unavailable");
+    }
 
     #[test]
     fn nested_ranges_cover_only_live_queries_once() {

@@ -39,6 +39,7 @@ pub mod interior_volumes;
 pub mod clouds; // the cloud noise, blue noise and cloud-shadow map
 mod city_draws;
 mod city_probe;
+pub use city_probe::ShotCoverage;
 pub mod counted; // the count-driven draws where MULTI_DRAW_INDIRECT_COUNT is missing (Metal)
 pub mod brdf; // (`--ms-ggx`) the surface model's multiple-scattering term (SU1)
 pub mod geom_polish; // (`--edge-round`, `--organic-warp`) global rounded-edge bevel & organic surface imperfection shaders
