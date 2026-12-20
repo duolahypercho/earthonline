@@ -435,16 +435,7 @@ pub fn velocity_wgsl() -> String {
 
 /// The blades' draw shader: the city source (with turf_sward.wgsl, the switch being on) and the pass.
 pub fn draw_wgsl() -> String {
-    // Outdoor turf sward blades never enter parking garages; strip `GARAGE_LIGHTS` before WGSL/MSL compilation.
-    let mut sf = crate::look::shader_features();
-    sf.garage_lights = false;
-    // No terrain shading in this pass. Only the sward floor needs the
-    // grass field, supplied separately from the lighting module.
-    sf.natural_grass = false;
-    let lighting = crate::look::with_shader_features(sf, || {
-        crate::look::city_shader_source_variant_probes(crate::ambient::ShaderLevels::Plane, crate::look::ShadowLevels::Near, false)
-    })
-    .replacen("const SF_REF_LOOKDEV: bool = true;", "const SF_REF_LOOKDEV: bool = false;", 1);
+    let lighting = super::blade_lighting(crate::look::shader_features());
     format!("{lighting}\n{}{}", super::grass_compute_source(), crate::look::sf_select(crate::wgsl!("lawn_blades_sward_draw.wgsl")))
 }
 

@@ -363,9 +363,11 @@ fn sw_shade(in: SwOut, front: bool) -> vec4<f32> {
     let l = look.key_dir.xyz;
     let c = ts_canopy_light(select(alb * pr.leaf_gain, alb, is_floor), nb, v, l, t, tp);
 
+    // The directional key also needs the unbiased map value at low sun.
+    lk_sun_pre = lk_shadow(in.world, n_terr);
     var s_vis = 0.0;
     if (l.y > 0.02) {
-        s_vis = lk_shadow(in.world, n_terr) * sky_cloud_transmittance(in.world);
+        s_vis = lk_sun_pre * sky_cloud_transmittance(in.world);
     }
     // the blade's own leaf albedo (the preset's colours are the canopy's aggregate)
     let leaf = select(alb * pr.leaf_gain, alb * 1.12, is_floor);

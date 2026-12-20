@@ -2381,24 +2381,32 @@ fn lb_hzb_blocked(root: vec3<f32>, dist: f32) -> bool {{\n\
     )
 }
 
-pub fn draw_wgsl() -> String {
-    // Park lawn blades sit outdoors and `lb-draw` stands near Apple's Metal compiler limit:
-    // strip `GARAGE_LIGHTS` blocks completely before WGSL/MSL compilation and fold `SF_REF_LOOKDEV` off.
-    let clump = clump_sward_enabled();
-    let mut sf = crate::look::shader_features();
+/// Both blade materials feed the same world position and terrain normal
+/// to their transmission term and to look_light. Share one shadow lookup.
+/// Near uses the tent filter, so precomputing does not change the PCSS
+/// resolution policy of full city and agent shaders. These frame uniforms
+/// have no probe, even while the city's cube map is being refreshed.
+fn blade_lighting(mut sf: crate::look::ShaderFeatures) -> String {
     sf.garage_lights = false;
-    // No terrain shading in this pass. Only the sward floor needs the
-    // grass field, supplied separately from the lighting module.
     sf.natural_grass = false;
-    sf.clump_sward = false;
-    let lighting = crate::look::with_shader_features(sf, || {
+    crate::look::with_shader_features(sf, || {
         crate::look::city_shader_source_variant_probes(
             crate::ambient::ShaderLevels::Plane,
             crate::look::ShadowLevels::Near,
             false,
         )
     })
-    .replacen("const SF_REF_LOOKDEV: bool = true;", "const SF_REF_LOOKDEV: bool = false;", 1);
+    .replacen("const SF_REF_LOOKDEV: bool = true;", "const SF_REF_LOOKDEV: bool = false;", 1)
+    .replacen("const LK_SUN_PRE: bool = false;", "const LK_SUN_PRE: bool = true;", 1)
+    .replace("frame.copy_step.z", "(0.0)")
+    .replace("frame.probe_info.w", "(0.0)")
+}
+
+pub fn draw_wgsl() -> String {
+    let clump = clump_sward_enabled();
+    let mut sf = crate::look::shader_features();
+    sf.clump_sward = false;
+    let lighting = blade_lighting(sf);
     let corridor_grass = corridor_grass_blades();
     if clump {
         format!(

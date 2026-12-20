@@ -2405,7 +2405,7 @@ pub fn shadow_wgsl(levels: ShadowLevels) -> String {
         // (`--soft-shadows`) the penumbra's search and filter in the full variant only: the
         // props' cut-out pipeline stands at the edge of what Apple's compiler takes, and with
         // them failed (XPC_ERROR_CONNECTION_INTERRUPTED, measured); props keep the tent.
-        // LK_SUN_PRE (look_light.wgsl `lk_sun_pre`): false here; the agents' module turns it on.
+        // LK_SUN_PRE (look_light.wgsl `lk_sun_pre`): agents and lawn blades turn it on.
         levels == ShadowLevels::Full
     )
 }

@@ -913,9 +913,11 @@ fn lb_shade(in: LbOut, front: bool) -> vec4<f32> {
     // soft shaded-slope AO (zero dark hatch ticks!), and dual-lobe sunlit translucency + satin sheen.
     let sun_l = look.key_dir.xyz;
     let high_sun_pr = smoothstep(0.45, 0.72, sun_l.y);
+    // The directional key also needs the unbiased map value at low sun.
+    lk_sun_pre = lk_shadow(in.world, n_terr);
     var s_vis = 0.0;
     if (sun_l.y > 0.02) {
-        s_vis = lk_shadow(in.world, n_terr) * sky_cloud_transmittance(in.world);
+        s_vis = lk_sun_pre * sky_cloud_transmittance(in.world);
     }
 
     // Darker lush grass & moisture rings around palm/tree trunk bases, under canopies,

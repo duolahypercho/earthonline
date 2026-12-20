@@ -1256,8 +1256,8 @@ var<private> lk_satin_wheel: bool;
 var<private> lk_coupe_lacquer: bool;
 
 // (`--soft-shadows`) the sun's visibility looked up before the shading
-// (LK_SUN_PRE, look.rs `shadow_wgsl`: on only in the agents' module, whose
-// fragment sets it first thing, agents_draw.wgsl `ag_shade`). Inside the key's
+// (LK_SUN_PRE, look.rs `shadow_wgsl`: set by agents before shading and
+// by lawn blades before evaluating their transmission). Inside the key's
 // branch below, with the cars' materials, the penumbra made Apple's compiler
 // abort (an LLVM fatal error in its instruction emission, MTLCompilerService);
 // looked up where little else is live it builds.
