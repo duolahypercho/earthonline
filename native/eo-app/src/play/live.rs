@@ -135,6 +135,8 @@ pub(super) struct Session {
     stats: Value,
     player: Value,
     control: Option<control::Control>,
+    look_frame: Option<control::LookFrame>,
+    look_hour: Option<f64>,
     vehicles: Vec<(eo_player::vehicle::VehicleModel, editor::Object)>,
     activated: usize,
     city_lights: Option<u32>,
@@ -241,6 +243,8 @@ impl Session {
             stats: Value::Null,
             player: Value::Null,
             control: None,
+            look_frame: None,
+            look_hour: None,
             vehicles: Vec::new(),
             activated: 0,
             city_lights: None,
@@ -381,6 +385,7 @@ impl Session {
                 "delete":"set object.<id> to null","instances":"visual, session only, up to 512","change_limit":128,
                 "activation":"earth_activate transfers one stock-size sedan, sedanLuxe, deliveryVan or compactHatch to gameplay for the rest of this run. Walk up and press F to drive.",
                 "play":"earth_play accepts forward and right inputs (-1..1), turn (degrees/s, positive left), duration_ms up to 1000. Local input takes priority. With --planet and the fly camera active, input.planet accepts land/fly/sf/player or a mounted region1 through region4 with duration_ms 0, walk for 1-1000 ms while walking, or look for 1-1000 ms while flying or walking with turn (left positive) and/or pitch (up positive), each +/-180 degrees/s.",
+                "player_look":"Offscreen hosts only. For a stationary on-foot turn, send only look_frame from your latest status, turn (nonzero, +/-180 degrees/s), and duration_ms (1-1000). Scheduling permits one automatic hour update. Daylight continues during the pulse. Wait for a fresh look_frame before the next pulse.",
                 "recording":{"enabled":self.enabled,"step_enabled":self.recording.allow_step,
                 "sources":if self.previews.is_some(){vec!["preview","window"]}else{vec!["window"]},
                 "fps":60,"max_seconds":30,"format":"H.264 MP4, no audio","flow":"earth_record_start then earth_record_status, earth_record_frame for review. Step mode affects shared play timing."},
@@ -482,7 +487,12 @@ impl Session {
                             "resume simulation before moving"
                         );
                         let input = changes.as_ref().context("provide movement")?;
-                        self.move_player(actor, revision, input, planet_view)?;
+                        if input.contains_key("look_frame") {
+                            self.turn_player(actor, revision, input, camera, planet_view)?;
+                        } else {
+                            self.move_player(actor, revision, input, planet_view)?;
+                        }
+                        self.look_frame = None;
                         input.clone()
                     }
                     Action::Activate => {
@@ -556,11 +566,18 @@ impl Session {
         if frozen {
             self.control = None;
         }
-        if first.is_some() {
+        if first.is_some() || self.player_looking() {
             self.player = json!({"feet":player.position(cw).to_array(),"mode":format!("{:?}",player.mode),
                 "vehicles":player.vehicles.len(),"yaw":player.yaw,"pitch":player.pitch,"activated":self.activated,
                 "first_person":first_person,"temporary_view":temporary_view,
                 "swimming":player.is_swimming(cw),"in_lift":player.lift.is_some() || player.in_lift_cab(cw)});
+        }
+        // Only the agents pump between begin() and presented() advances the
+        // smooth hour. A different hour before the next pump is a manual change.
+        if (self.look_frame.is_some() || self.player_looking())
+            && (frozen || temporary_view || self.look_hour != Some(renderer.look.time_of_day()))
+        {
+            self.cancel_player_look();
         }
         if first.is_some()
             || !self.drawer.keys.is_empty()
@@ -760,6 +777,7 @@ impl Session {
                 receipt
             });
         }
+        self.present_player_look(frame, cam, &renderer.look);
         for mut p in self.pending.drain(..) {
             // The flight worker may have installed a new cut before begin(),
             // while the renderer still owned the previous cut. Sample after

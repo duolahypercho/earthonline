@@ -317,6 +317,22 @@ an `input` object with `duration_ms` up to 1000, optional `forward` and
 `right` axes from -1 to 1, and `turn` in degrees per second. One session
 controls the player at a time. Local input takes priority.
 
+For a stationary on-foot turn on an **offscreen edit host**, read the
+latest `earth_status` in the same session. Send its `revision`, a fresh request
+ID and exactly `{"look_frame":42,"turn":60,"duration_ms":500}`, replacing
+42 with the returned `look_frame`. This single-use offer expires after four
+frames or two seconds. A newer status batch replaces it. Scheduling accepts
+at most one automatic hour update while the view and player remain unchanged.
+During the pulse the simulation can continue advancing daylight across frames.
+
+Use a nonzero rate up to 180 degrees/s in either direction for 1–1000 ms.
+The duration is a maximum. A late redraw can shorten or miss the pulse.
+Local input, focus loss, a mode change or an edit cancels it. Wait for a
+fresh `look_frame` and a settled player and camera before another turn.
+While your turn is the latest accepted write, status includes its request
+ID in `last_look_request` for your session. This confirms scheduling only.
+Check player yaw and the presented camera to verify actual movement.
+
 #### Planetary flight check
 
 On a supervised **edit** host already in [planetary flight](../../README.md#controls)

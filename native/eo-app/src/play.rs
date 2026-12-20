@@ -4787,6 +4787,10 @@ mod window {
 
         // Clear both the latest frame and taps waiting for a physics step.
         fn clear_play_input(&mut self) {
+            #[cfg(unix)]
+            if let Some(live) = &mut self.live {
+                live.cancel_player_look();
+            }
             self.raw.direction_pressed = false;
             self.raw.held.clear();
             self.raw.down_since.clear();
@@ -6636,6 +6640,14 @@ mod window {
         }
 
         fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+            // Buttons and wheel may be consumed before the action map sees them.
+            #[cfg(unix)]
+            if matches!(&event, WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. }
+                | WindowEvent::CursorMoved { .. } | WindowEvent::KeyboardInput { .. })
+                && let Some(live) = &mut self.live
+            {
+                live.cancel_player_look();
+            }
             match event {
                 WindowEvent::CloseRequested => el.exit(),
                 WindowEvent::Resized(s) => {
@@ -6745,6 +6757,10 @@ mod window {
         fn device_event(&mut self, _el: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
             if let DeviceEvent::MouseMotion { delta } = event {
                 if self.looking {
+                    #[cfg(unix)]
+                    if delta != (0., 0.) && let Some(live) = &mut self.live {
+                        live.cancel_player_look();
+                    }
                     self.raw.mouse_dx += delta.0;
                     self.raw.mouse_dy += delta.1;
                 }

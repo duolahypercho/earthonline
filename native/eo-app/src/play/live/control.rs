@@ -96,6 +96,67 @@ pub(super) struct Control {
     motion: Motion,
     until: Instant,
     sampled: Instant,
+    look_version: Option<u64>,
+}
+
+// Status offers only a turn, tied to the clients who saw that exact frame.
+// One batch holds at most 40 requests. A newer offer supersedes the last.
+pub(super) struct LookFrame {
+    actors: Vec<String>,
+    frame: u64,
+    at: Instant,
+    revision: String,
+    camera: Camera,
+    player: Value,
+}
+
+impl LookFrame {
+    fn fresh(&self, last: u64, now: Instant) -> bool {
+        last.saturating_sub(self.frame) < 4 && now.duration_since(self.at) < Duration::from_secs(2)
+    }
+
+    fn unchanged(&self, camera: &Camera, player: &Value) -> bool {
+        let c = &self.camera;
+        self.player == *player
+            && c.eye == camera.eye
+            && c.yaw == camera.yaw
+            && c.pitch == camera.pitch
+            && c.roll == camera.roll
+            && c.aspect == camera.aspect
+            && c.fov_y_deg == camera.fov_y_deg
+    }
+
+    fn schedule(
+        &self,
+        slot: &mut Option<Control>,
+        actor: &str,
+        revision: &str,
+        args: &Patch,
+        scene: &Scene,
+        now: Instant,
+    ) -> Result<()> {
+        ensure!(
+            self.actors.iter().any(|a| a == actor)
+                && args.get("look_frame").and_then(Value::as_u64) == Some(self.frame)
+                && self.revision == revision
+                && (revision == scene.revision() || previous_hour(scene, revision)),
+            "stale scene revision"
+        );
+        ensure!(
+            args.len() == 3
+                && args.get("turn").and_then(Value::as_f64).is_some_and(|v| v != 0.)
+                && args.get("duration_ms").and_then(Value::as_u64).is_some_and(|v| v > 0),
+            "provide only look_frame, nonzero turn and positive duration_ms"
+        );
+        ensure!(slot.is_none(), "player already controlled");
+        let mut turn = args.clone();
+        turn.remove("look_frame");
+        Control::schedule(slot, actor, &turn, None, 0, now)?;
+        if let Some(c) = slot {
+            c.look_version = Some(scene.version);
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn driveable(body: &str) -> Option<VehicleModel> {
@@ -165,9 +226,55 @@ impl Control {
             owner: actor.to_owned(),
             until: now + Duration::from_millis(lifetime_ms),
             sampled: now,
+            look_version: None,
             motion,
         });
         Ok(())
+    }
+
+    fn player_input(
+        slot: &mut Option<Self>,
+        offer: &mut Option<LookFrame>,
+        mut frame: InputFrame,
+        dt: f64,
+        blocked: bool,
+        now: Instant,
+    ) -> InputFrame {
+        let local = blocked
+            || !frame.pressed.is_empty()
+            || frame.move_magnitude > 0.
+            || frame.look_yaw != 0.
+            || frame.look_pitch != 0.
+            || frame.throttle > 0.
+            || frame.brake > 0.
+            || frame.steer != 0.;
+        let tap = !frame.just_pressed.is_empty();
+        if local || tap {
+            *offer = None;
+        }
+        if let Some(c) = slot {
+            if c.motion.planet.is_some() {
+                return frame; // consumed only by the planetary camera
+            }
+            if local || c.until <= now || (tap && c.look_version.is_some()) {
+                *slot = None;
+            } else if c.look_version.is_some() {
+                let elapsed = now.saturating_duration_since(c.sampled).as_secs_f64();
+                c.sampled = now;
+                frame.look_yaw = c.motion.turn.to_radians() * dt.min(elapsed);
+            } else {
+                let m = &c.motion;
+                let mag = m.right.hypot(m.forward);
+                frame.move_magnitude = mag.min(1.);
+                frame.move_x = m.right / mag.max(1.);
+                frame.move_y = m.forward / mag.max(1.);
+                frame.look_yaw = m.turn.to_radians() * dt;
+                frame.throttle = m.forward.max(0.);
+                frame.brake = (-m.forward).max(0.);
+                frame.steer = -m.right;
+            }
+        }
+        frame
     }
 
     fn planet_input(
@@ -203,18 +310,136 @@ fn current_input(scene: &Scene, revision: &str, args: &Patch) -> bool {
     if scene.revision() == revision {
         return true;
     }
-    args.get("planet").is_some_and(Value::is_string)
-        && scene.version > 0
+    args.get("planet").is_some_and(Value::is_string) && previous_hour(scene, revision)
+}
+
+fn previous_hour(scene: &Scene, revision: &str) -> bool {
+    scene.version > 0
         && revision == format!("{}-{}", scene.launch, scene.version - 1)
-        && scene.events.back().is_some_and(|last| {
-            last["id"] == scene.version
-                && last["actor"] == "game"
-                && last["kind"] == "external"
-                && last["fields"] == json!(["hour"])
-        })
+        && game_hour(scene)
+}
+
+fn game_hour(scene: &Scene) -> bool {
+    scene.events.back().is_some_and(|last| {
+        last["id"] == scene.version
+            && last["actor"] == "game"
+            && last["kind"] == "external"
+            && last["fields"] == json!(["hour"])
+    })
 }
 
 impl Session {
+    pub(super) fn player_looking(&self) -> bool {
+        self.control.as_ref().is_some_and(|c| c.look_version.is_some())
+    }
+
+    pub(in crate::play) fn cancel_player_look(&mut self) {
+        self.look_frame = None;
+        if self.player_looking() {
+            self.control = None;
+        }
+    }
+
+    fn look_allowed(&self) -> bool {
+        self.offscreen
+            && self.enabled
+            && !self.paused()
+            && self.resume.is_none()
+            && !self.recording.has_pending()
+            && self.drawer.page(&self.scene).is_none()
+            && self.player["mode"] == "OnFoot"
+            && self.player["temporary_view"] == false
+            && self.player["in_lift"] == false
+            && self.player["swimming"] == false
+    }
+
+    pub(super) fn present_player_look(&mut self, frame: u64, cam: &Camera, look: &LookGpu) {
+        if self.look_frame.is_none() && !self.player_looking() && self.pending.is_empty() {
+            return;
+        }
+        if !self.look_allowed() {
+            self.cancel_player_look();
+            return;
+        }
+        if let Some(version) = self.control.as_mut().and_then(|c| c.look_version.as_mut()) {
+            if *version != self.scene.version {
+                if *version + 1 != self.scene.version || !game_hour(&self.scene) {
+                    self.cancel_player_look();
+                    return;
+                }
+                *version = self.scene.version;
+            }
+        }
+        let now = Instant::now();
+        if self.look_frame.as_ref().is_some_and(|f| {
+            !f.fresh(frame, now) || !f.unchanged(cam, &self.player)
+        }) {
+            self.look_frame = None;
+        }
+        if !self.pending.is_empty() {
+            let revision = self.scene.revision();
+            let mut actors = Vec::new();
+            for p in &mut self.pending {
+                if let Command::Status { actor } = &p.request.command
+                    && p.data["editable"] == true
+                    && p.data["revision"].as_str() == Some(revision.as_str())
+                {
+                    // A lost reply can be reconciled without retrying a pulse.
+                    // Any later write by any session supersedes this receipt.
+                    if let Some((owner, id, _, reply)) = self.seen.back()
+                        && owner == actor
+                        && reply["change"].is_null()
+                        && reply["applied"].get("look_frame").is_some()
+                    {
+                        p.data["last_look_request"] = json!(id);
+                    }
+                    if self.control.is_none() {
+                        actors.push(actor.clone());
+                        p.data["look_frame"] = json!(frame);
+                    }
+                }
+            }
+            if !actors.is_empty() {
+                self.look_frame = Some(LookFrame {
+                    actors,
+                    frame,
+                    at: now,
+                    revision,
+                    camera: *cam,
+                    player: self.player.clone(),
+                });
+            }
+        }
+        if self.look_frame.is_some() || self.player_looking() {
+            self.look_hour = Some(look.time_of_day());
+        }
+    }
+
+    pub(super) fn turn_player(
+        &mut self,
+        actor: &str,
+        revision: &str,
+        args: &Patch,
+        camera: &Camera,
+        planet: Option<(View, usize)>,
+    ) -> Result<()> {
+        let now = Instant::now();
+        let offer = self.look_frame.as_ref().context("stale scene revision")?;
+        let mut camera = *camera;
+        // The same editor lens override is applied after this command batch.
+        if let Some(fov) = self.scene.values.get("fov").and_then(Value::as_f64) {
+            camera.fov_y_deg = fov as f32;
+        }
+        ensure!(
+            self.look_allowed()
+                && planet.is_none_or(|(v, _)| v == View::Player)
+                && offer.fresh(self.frame, now)
+                && offer.unchanged(&camera, &self.player),
+            "player view changed"
+        );
+        offer.schedule(&mut self.control, actor, revision, args, &self.scene, now)
+    }
+
     pub(super) fn move_player(
         &mut self,
         actor: &str,
@@ -259,38 +484,21 @@ impl Session {
 
     pub(in crate::play) fn input(
         &mut self,
-        mut frame: InputFrame,
+        frame: InputFrame,
         dt: f64,
         blocked: bool,
     ) -> InputFrame {
-        if let Some(c) = &self.control {
-            if c.motion.planet.is_some() {
-                return frame; // consumed only by the planetary camera
-            }
-            if blocked
-                || c.until <= Instant::now()
-                || !frame.pressed.is_empty()
-                || frame.move_magnitude > 0.
-                || frame.look_yaw != 0.
-                || frame.look_pitch != 0.
-                || frame.throttle > 0.
-                || frame.brake > 0.
-                || frame.steer != 0.
-            {
-                self.control = None;
-            } else {
-                let m = &c.motion;
-                let mag = m.right.hypot(m.forward);
-                frame.move_magnitude = mag.min(1.);
-                frame.move_x = m.right / mag.max(1.);
-                frame.move_y = m.forward / mag.max(1.);
-                frame.look_yaw = m.turn.to_radians() * dt;
-                frame.throttle = m.forward.max(0.);
-                frame.brake = (-m.forward).max(0.);
-                frame.steer = -m.right;
-            }
+        if self.control.is_none() && self.look_frame.is_none() {
+            return frame;
         }
-        frame
+        Control::player_input(
+            &mut self.control,
+            &mut self.look_frame,
+            frame,
+            dt,
+            blocked,
+            Instant::now(),
+        )
     }
 
     pub(super) fn activate(&mut self, actor: &str, revision: &str, key: &str) -> Result<()> {
@@ -464,6 +672,144 @@ mod tests {
         Control::schedule(&mut slot, "pilot", &look(0., 30., 500), view, 0, now)?;
         assert!(Control::planet_input(&mut slot, Some(View::Streaming), now).is_none());
         assert!(slot.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn player_live_look_binds_one_actor_frame_revision_and_unmoved_camera() -> Result<()> {
+        let mut scene = Scene::new("host".into());
+        scene.version = 2;
+        let now = Instant::now();
+        let camera = Camera::new(glam::Vec3::ZERO, 0., 0., 1.);
+        let player = json!({"yaw":0., "first_person":false});
+        let f = LookFrame {
+            frame: 12,
+            actors: vec!["a".into()],
+            at: now,
+            revision: scene.revision(),
+            camera,
+            player: player.clone(),
+        };
+        assert!(f.fresh(15, now));
+        assert!(!f.fresh(16, now));
+        assert!(!f.fresh(12, now + Duration::from_secs(2)));
+        assert!(f.unchanged(&camera, &player));
+        assert!(!f.unchanged(&Camera { pitch: 0.1, ..camera }, &player));
+        assert!(!f.unchanged(&camera, &json!({"yaw":0., "first_person":true})));
+
+        let cmd: Patch = serde_json::from_value(json!({
+            "look_frame":12, "turn":90, "duration_ms":500
+        }))?;
+        let mut slot = None;
+        f.schedule(&mut slot, "a", "host-2", &cmd, &scene, now)?;
+        assert_eq!(slot.take().unwrap().look_version, Some(2));
+        scene.version = 3;
+        scene.events.push_back(json!({"id":3,"actor":"game","kind":"external","fields":["hour"]}));
+        assert!(!current_input(&scene, "host-2", &cmd));
+        for (actor, rev) in [("b","host-2"), ("a","other-2"), ("a","host-3"), ("a","host-1")] {
+            assert!(f.schedule(&mut slot, actor, rev, &cmd, &scene, now).is_err());
+        }
+        for (k, v) in [
+            ("look_frame", json!(11)), ("look_frame", Value::Null),
+            ("duration_ms", json!(0)), ("duration_ms", json!(1001)),
+            ("turn", json!(0)), ("turn", json!(181)), ("pitch", json!(0)),
+            ("planet", json!("look")), ("forward", json!(0)), ("right", json!(1)),
+        ] {
+            let mut invalid = cmd.clone();
+            invalid.insert(k.into(), v);
+            assert!(f.schedule(&mut slot, "a", "host-2", &invalid, &scene, now).is_err());
+            assert!(slot.is_none());
+        }
+        f.schedule(&mut slot, "a", "host-2", &cmd, &scene, now)?;
+        assert_eq!(slot.as_ref().unwrap().look_version, Some(3));
+        assert!(Control::schedule(&mut slot, "b", &input("land", 0), Some(View::Flight), 0, now).is_err());
+        assert!(f.schedule(&mut slot, "a", "host-2", &cmd, &scene, now).is_err());
+        slot = None;
+        for event in [
+            json!({"id":3,"actor":"a","kind":"edit","fields":["hour"]}),
+            json!({"id":3,"actor":"game","kind":"external","fields":["hour","weather"]}),
+            json!({"id":2,"actor":"game","kind":"external","fields":["hour"]}),
+        ] {
+            *scene.events.back_mut().unwrap() = event;
+            assert!(f.schedule(&mut slot, "a", "host-2", &cmd, &scene, now).is_err());
+        }
+        scene.version = 4;
+        scene.events.push_back(json!({"id":4,"actor":"game","kind":"external","fields":["hour"]}));
+        assert!(f.schedule(&mut slot, "a", "host-2", &cmd, &scene, now).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn player_live_look_consumes_only_its_time_and_cancels_on_taps() -> Result<()> {
+        use eo_player::input::Action::WalkForward;
+
+        let start = Instant::now();
+        let scene = Scene::new("host".into());
+        let offer = || LookFrame {
+            frame: 12,
+            actors: vec!["a".into()],
+            at: start,
+            revision: scene.revision(),
+            camera: Camera::new(glam::Vec3::ZERO, 0., 0., 1.),
+            player: json!({"yaw":0.}),
+        };
+        let command = serde_json::from_value(json!({
+            "look_frame":12, "turn":90, "duration_ms":500
+        }))?;
+        let pulse = || -> Result<Option<Control>> {
+            let mut slot = None;
+            offer().schedule(&mut slot, "a", "host-0", &command, &scene, start)?;
+            Ok(slot)
+        };
+        let sample = |slot: &mut Option<Control>, ms, frame| {
+            Control::player_input(
+                slot,
+                &mut None,
+                frame,
+                0.1,
+                false,
+                start + Duration::from_millis(ms),
+            )
+        };
+        let mut slot = pulse()?;
+        let first = sample(&mut slot, 10, InputFrame::default());
+        assert!((first.look_yaw.to_degrees() - 0.9).abs() < 1e-10);
+        assert_eq!((first.look_pitch, first.move_magnitude, first.throttle), (0., 0., 0.));
+        let late = sample(&mut slot, 260, InputFrame::default());
+        assert!((late.look_yaw.to_degrees() - 9.).abs() < 1e-10);
+        assert_eq!(sample(&mut slot, 500, InputFrame::default()).look_yaw, 0.);
+        assert!(slot.is_none());
+        let mut stalled = pulse()?;
+        assert_eq!(sample(&mut stalled, 510, InputFrame::default()).look_yaw, 0.);
+        assert!(stalled.is_none());
+
+        let mut tap = InputFrame::default();
+        tap.just_pressed.insert(WalkForward);
+        let mut slot = pulse()?;
+        let local = sample(&mut slot, 20, tap.clone());
+        assert!(local.tapped(WalkForward) && slot.is_none());
+        assert_eq!(local.look_yaw, 0.);
+        let mut pending = Some(offer());
+        Control::player_input(&mut None, &mut pending, tap.clone(), 0.1, false, start);
+        assert!(pending.is_none());
+
+        let mut slot = pulse()?;
+        let mouse = InputFrame { look_yaw: -0.1, ..Default::default() };
+        assert_eq!(sample(&mut slot, 20, mouse).look_yaw, -0.1);
+        assert!(slot.is_none());
+        let mut slot = pulse()?;
+        Control::player_input(&mut slot, &mut None, InputFrame::default(), 0.1, true, start);
+        assert!(slot.is_none());
+
+        // Legacy movement still uses the full dt and preserves a latched tap.
+        let regular = serde_json::from_value(json!({
+            "turn":90, "forward":0.5, "duration_ms":500
+        }))?;
+        Control::schedule(&mut slot, "a", &regular, None, 0, start)?;
+        let old = sample(&mut slot, 10, tap);
+        assert!(slot.is_some() && old.tapped(WalkForward));
+        assert_eq!((old.move_y, old.throttle), (0.5, 0.5));
+        assert!((old.look_yaw.to_degrees() - 9.).abs() < 1e-10);
         Ok(())
     }
 
