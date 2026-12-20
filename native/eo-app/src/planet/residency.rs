@@ -41,12 +41,17 @@ fn planet_residency_transitions() -> Result<()> {
         for cycle in 0..3 {
             assert_eq!(flight.active.focus, owner);
             let scene = flight.active.scene.clone();
+            let ground = Arc::downgrade(&flight.active.ground);
             assert_eq!(scene.objects.len(), sites);
             let start = Instant::now();
             assert!(flight.key("KeyT"));
             tests::settle(&mut flight, &mut fly, &grid);
             let landing = start.elapsed();
             let swapped = !Arc::ptr_eq(&scene, &flight.active.scene);
+            assert!(!swapped && flight.take_camera_cut());
+            assert!(!flight.take_camera_cut());
+            let island = flight.active.island.as_ref().context("missing collision")?;
+            assert!(Arc::ptr_eq(&ground.upgrade().unwrap(), &island.ground));
             assert!(flight.walker.is_some());
             let body = flight.walker.as_ref().unwrap().position().ecef();
             let start = Instant::now();
@@ -80,6 +85,8 @@ fn planet_residency_transitions() -> Result<()> {
             assert_ne!(flight.active.focus, owner);
             assert_eq!(flight.active.scene.objects.len(), sites);
             assert!(flight.active.island.is_none());
+            assert!(ground.upgrade().is_none());
+            assert!(!flight.take_camera_cut());
             let start = Instant::now();
             assert!(flight.key("Digit4"));
             tests::settle(&mut flight, &mut fly, &grid);
@@ -107,6 +114,24 @@ fn planet_residency_transitions() -> Result<()> {
                 scene.bytes(),
             );
         }
+        // A replacement can complete on the worker after cancellation.
+        // Drop that response without publishing it. Its fitted records are
+        // empty, so landing must rebuild for the still visible package.
+        let old = flight.active.scene.clone();
+        flight
+            .tx
+            .try_send(Work::Replace(orbit(), Some(old.frame), false))
+            .unwrap();
+        let cancelled = flight
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(10))??;
+        assert!(cancelled.scene.objects.is_empty());
+        drop(cancelled);
+        assert!(flight.key("KeyT"));
+        tests::settle(&mut flight, &mut fly, &grid);
+        assert!(!Arc::ptr_eq(&old, &flight.active.scene));
+        assert_eq!(flight.active.scene.objects.len(), sites);
+        assert!(flight.walker.is_some());
         let start = Instant::now();
         assert!(flight.key("Digit5"));
         tests::settle(&mut flight, &mut fly, &grid);

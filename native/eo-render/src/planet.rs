@@ -287,6 +287,13 @@ impl Renderer {
         self.planet.as_ref().map(|draw| draw._scene.as_ref())
     }
 
+    /// A discontinuous camera move can keep the same resident buffers.
+    /// Invalidate history on the first draw in the new view either way.
+    pub fn invalidate_planet_history(&self) {
+        self.look.sky.invalidate_region();
+        self.invalidate_lumen_region();
+    }
+
     pub fn set_planet(
         &mut self,
         ctx: &GpuContext,
@@ -301,8 +308,7 @@ impl Renderer {
         } else if scene.is_none() {
             return;
         }
-        self.look.sky.invalidate_region();
-        self.invalidate_lumen_region();
+        self.invalidate_planet_history();
         let Some(scene) = scene else {
             self.planet = None;
             return;
