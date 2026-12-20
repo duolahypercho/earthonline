@@ -319,10 +319,10 @@ fn all_fit(demands: &[(u32, u32, u32)]) -> bool {
     true
 }
 
-fn nearest_scalp(jobs: &[HeroStrandInstance], catalog: &[GroomMeta], heads: &[Option<Vec3>], eye: Vec3) -> Option<usize> {
+fn nearest_scalp(jobs: &[HeroStrandInstance], catalog: &[GroomMeta], visible_heads: &[Option<Vec3>], eye: Vec3) -> Option<usize> {
     jobs.iter().enumerate().filter_map(|(i, job)| {
         let g = catalog.get(job.groom_id as usize)?;
-        let head = (*heads.get(job.hero_slot as usize)?)?;
+        let head = (*visible_heads.get(job.hero_slot as usize)?)?;
         let distance = eye.distance_squared(head);
         (g.measured && g.strand_count > 0 && distance < 16.).then_some((i, distance))
     }).min_by(|a,b| a.1.total_cmp(&b.1)).map(|(i,_)| i)
@@ -908,6 +908,8 @@ impl PeopleStrandsGpu {
     }
 
     /// Build per-frame distance-thinned fair-share strand jobs, DOM light frustum, and uniforms.
+    /// Each compact slot supplies the live world-space head centre only
+    /// when its scaled head sphere intersects this camera's frustum.
     #[allow(clippy::too_many_arguments)]
     pub fn prepare_frame(
         &self,
@@ -921,7 +923,7 @@ impl PeopleStrandsGpu {
         hero_instances: &[HeroInstanceData],
         hero_dst_bases: &[u32],
         strand_instances: &[HeroStrandInstance],
-        heads: &[Option<Vec3>],
+        visible_heads: &[Option<Vec3>],
     ) {
         let cat = self.catalog.lock().unwrap();
         let mut st = self.state.lock().unwrap();
@@ -950,7 +952,7 @@ impl PeopleStrandsGpu {
         }
         let mut pending: Vec<PendingJob> = Vec::with_capacity(strand_instances.len().min(STRAND_MAX_JOBS));
         let mut demands: Vec<(u32, u32, u32)> = Vec::with_capacity(strand_instances.len().min(STRAND_MAX_JOBS));
-        let selected = nearest_scalp(strand_instances, &cat.grooms, heads, cam.eye);
+        let selected = nearest_scalp(strand_instances, &cat.grooms, visible_heads, cam.eye);
         for (index, &si) in strand_instances.iter().enumerate() {
             if pending.len() >= STRAND_MAX_JOBS {
                 break;
@@ -967,7 +969,7 @@ impl PeopleStrandsGpu {
             }
             let scale = inst.pos_scale[3].max(0.25);
             let head_pos = if g.measured {
-                heads[slot].unwrap() // validated by nearest_scalp
+                visible_heads[slot].unwrap() // validated by nearest_scalp
             } else {
                 Vec3::from_slice(&inst.pos_scale[0..3]) + Vec3::new(0.0, 1.58 * scale, 0.0)
             };
@@ -1294,6 +1296,32 @@ mod measured_tests {
         assert_eq!(nearest_scalp(&jobs, &[scalp], &[None, None], Vec3::ZERO), None);
         assert_eq!(nearest_scalp(&jobs, &[GroomMeta { measured: false, ..scalp }], &heads, Vec3::ZERO), None);
         assert_eq!(nearest_scalp(&jobs, &[GroomMeta { strand_count: 0, ..scalp }], &heads, Vec3::ZERO), None);
+    }
+
+    #[test]
+    fn measured_scalp_rejects_closer_hidden_heads_but_keeps_partial_silhouettes() {
+        use crate::people_hero::visible_portrait_head;
+        let cam = Camera::new(Vec3::new(128., 1.6, -47.), 0.8, 0., 1.);
+        let planes = crate::camera::frustum_planes(cam.view_proj());
+        let scalp = GroomMeta {
+            measured: true, kind: STRAND_KIND_SCALP, strand_count: 111789,
+            verts_per_strand: 16, strand_offset: 0, vert_offset: 0, default_color_lin: [0.; 3],
+        };
+        let jobs = [0, 1].map(|hero_slot| HeroStrandInstance { hero_slot, ..Default::default() });
+        let front = cam.eye + cam.forward() * 3.;
+        let pick = |view, near, radius| {
+            let heads = [visible_portrait_head(view, near, radius), visible_portrait_head(view, front, 0.25)];
+            nearest_scalp(&jobs, &[scalp], &heads, cam.eye)
+        };
+        let behind = cam.eye - cam.forward();
+        assert_eq!(pick(Some(&planes), behind, 0.25), Some(1));
+        assert_eq!(pick(None, behind, 0.25), None);
+        // Place the near centre exactly 18 cm beyond the right plane.
+        // A 25 cm head overlaps, a half-scale one lies fully outside.
+        let edge = cam.eye + cam.forward() + cam.right() * (0.5 * cam.fov_y_deg.to_radians()).tan();
+        let near = edge - planes[1].truncate() * 0.18;
+        assert_eq!(pick(Some(&planes), near, 0.25), Some(0));
+        assert_eq!(pick(Some(&planes), near, 0.125), Some(1));
     }
 
     #[test]

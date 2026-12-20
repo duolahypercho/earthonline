@@ -58,20 +58,12 @@ fn select(view: View, draws: &[ActiveHeroDraw]) -> Option<(ActiveHeroDraw, Unifo
     let mut nearest = REACH;
     let mut selected = None;
     for (slot, d) in draws.iter().enumerate() {
-        let Some(center) = d.inset_center else {
+        let Some(center) = d.visible_head(Some(&view.planes)) else {
             continue;
         };
         let distance = view.eye.distance(center);
-        let radius = d.split.head_origin[3] * d.scale;
-        if d.split.skin_count == 0
-            || !distance.is_finite()
-            || distance >= nearest
-            || !(0.05..=1.0).contains(&radius)
-            || view
-                .planes
-                .iter()
-                .any(|p| p.dot(center.extend(1.0)) < -radius)
-        {
+        let radius = d.head_radius();
+        if d.split.skin_count == 0 || !distance.is_finite() || distance >= nearest {
             continue;
         }
         nearest = distance;

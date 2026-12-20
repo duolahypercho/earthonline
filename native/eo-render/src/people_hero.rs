@@ -745,6 +745,31 @@ struct ActiveHeroDraw {
     split: MeshSplit,
 }
 
+/// The live eye midpoint and scaled head radius are in world metres.
+/// Keep partial silhouettes at the edge. Without a camera the ordinary
+/// hair and cascade paths retain ownership.
+pub(crate) fn visible_portrait_head(
+    planes: Option<&[glam::Vec4; 6]>,
+    center: Vec3,
+    radius: f32,
+) -> Option<Vec3> {
+    let planes = planes?;
+    ((0.05..=1.0).contains(&radius)
+        && center.is_finite()
+        && planes.iter().all(|p| p.dot(center.extend(1.0)) >= -radius))
+        .then_some(center)
+}
+
+impl ActiveHeroDraw {
+    fn head_radius(&self) -> f32 {
+        self.split.head_origin[3] * self.scale
+    }
+
+    fn visible_head(&self, planes: Option<&[glam::Vec4; 6]>) -> Option<Vec3> {
+        visible_portrait_head(planes, self.inset_center?, self.head_radius())
+    }
+}
+
 /// Screen-sized SSSS intermediate targets (lazily created/resized ONLY when `sss` is enabled).
 #[allow(dead_code)]
 struct SsssTargets {
@@ -3323,9 +3348,7 @@ impl PeopleHeroGpu {
             let body = planes.as_ref().map(|p| {
                 eo_agents::pose_pool::hero_view_distance(eye, Some(p), feet, d.scale, f32::INFINITY).is_some()
             });
-            let head = d.inset_center.zip(planes.as_ref()).map(|(c, p)| {
-                p.iter().all(|plane| plane.dot(c.extend(1.0)) >= -d.split.head_origin[3] * d.scale)
-            });
+            let head = d.inset_center.zip(planes.as_ref()).map(|_| d.visible_head(planes.as_ref()).is_some());
             let scheduled: u32 = jobs.iter().filter(|(id, _)| *id == slot).map(|(_, n)| *n).sum();
             let opaque = passes & Self::OPAQUE != 0;
             let inset = inset_base == Some(d.dst_base);
@@ -3675,8 +3698,11 @@ impl PeopleHeroGpu {
             // The resolved hair overlay uses native single-sample depth.
             // MSAA and ID passes retain the complete original proxy.
             if self.sample_count == 1 && !self.debug_ids && self.features.hair_hq {
+                // A body can overlap the camera while the head is fully
+                // behind it. Recheck on camera updates even on held poses.
+                let planes = *self.cam_planes.lock().unwrap();
                 for (head, d) in heads.iter_mut().zip(self.active_draws.lock().unwrap().iter()) {
-                    *head = d.inset_center;
+                    *head = d.visible_head(planes.as_ref());
                 }
             }
             strands.prepare_frame(queue, cam, key_dir, wind_xy_gust, t_mod, dt_sec, screen_wh, &insts, &bases, &sinsts, &heads);
