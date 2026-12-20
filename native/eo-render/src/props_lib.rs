@@ -36,6 +36,63 @@ fn atlas_digest_note(path: &Path, bytes: &[u8]) -> Option<String> {
     let got: String = sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
     (got != want).then(|| format!("vegetation atlas {}: sha256 {got} is not its provenance's {want} (regenerate the provenance with its script)", path.display()))
 }
+
+/// A white substitute turns every card into an opaque polygon in colour,
+/// depth and traced shadows. Keep the shipped PNG as the one recovery
+/// source. Both paths must match the same provenance before decoding.
+fn foliage_atlas<'a>(path: &Path, disk: std::result::Result<&'a [u8], &std::io::Error>) -> Result<(&'a [u8], Option<String>)> {
+    const NAME: &str = "ez-vegetation-atlas-v1.png";
+    const BUILTIN: &[u8] = include_bytes!("../../../public/assets/vegetation/ez-vegetation-atlas-v1.png");
+    if path.file_name().and_then(|n| n.to_str()) != Some(NAME) || provenance_atlas_digest(NAME).is_none() {
+        bail!("unregistered vegetation atlas {}", path.display());
+    }
+    let warning = match disk {
+        Ok(bytes) => match atlas_digest_note(path, bytes) {
+            None => return Ok((bytes, None)),
+            Some(note) => note,
+        },
+        Err(err) => format!("vegetation atlas {}: {err}", path.display()),
+    };
+    if let Some(note) = atlas_digest_note(path, BUILTIN) {
+        bail!("built-in {note}");
+    }
+    Ok((BUILTIN, Some(format!("{warning}, using the verified built-in copy"))))
+}
+
+/// Crown tints, bark cells and the uploaded atlas must use the same copy.
+pub(crate) fn read_vegetation_atlas(path: &Path, report: impl FnOnce(String)) -> Result<(usize, usize, Vec<u8>)> {
+    let disk = std::fs::read(path);
+    if crate::rigid_vegetation::foliage_enabled() {
+        let (bytes, warning) = foliage_atlas(path, disk.as_deref())?;
+        if let Some(note) = warning {
+            report(note);
+        }
+        return decode_png(bytes);
+    }
+    let bytes = disk?;
+    if let Some(note) = atlas_digest_note(path, &bytes) {
+        report(note);
+    }
+    decode_png(&bytes)
+}
+
+#[cfg(test)]
+#[test]
+fn foliage_cutout_recovers_the_verified_atlas_only() {
+    let path = Path::new("ez-vegetation-atlas-v1.png");
+    let (bytes, missing) = foliage_atlas(path, Err(&std::io::ErrorKind::NotFound.into())).unwrap();
+    assert!(missing.is_some());
+    let (recovered, corrupt) = foliage_atlas(path, Ok(b"invalid")).unwrap();
+    assert!(corrupt.is_some());
+    assert_eq!(recovered, bytes);
+    assert_eq!(foliage_atlas(path, Ok(bytes)).unwrap(), (bytes, None));
+    assert!(foliage_atlas(Path::new("another.png"), Ok(bytes)).is_err());
+    let (width, height, rgba) = decode_png(bytes).unwrap();
+    assert_eq!((width, height), (BIG_RES as usize, BIG_RES as usize));
+    let alpha = || rgba.chunks_exact(4).map(|p| p[3]);
+    assert!(alpha().any(|a| a == 0) && alpha().any(|a| a == 255));
+}
+
 /// Texture size of the albedo array: the GLB maps are 512 px (two are 1024 x 512). // props2
 pub const ALBEDO_RES: u32 = 512;
 /// Normal / ORM arrays. // props2
@@ -1190,6 +1247,9 @@ impl PropLibrary {
         // the procedural furniture kinds (and whether they draw: `--no-furniture-models`).
         h.update(include_bytes!("props_lib2/furniture_models.rs"));
         h.update(include_bytes!("props_lib2/vegetation_models.rs"));
+        if crate::rigid_vegetation::foliage_enabled() {
+            h.update(b"foliage-clump-blades-v1");
+        }
         h.update(include_bytes!("props_lib2/park_botanical_atlas.rs"));
         // the vegetation atlas (big layer 0, cooked into the library): its provenance's digest
         // and the export's entry naming it, so a new atlas re-keys the library.
@@ -1581,18 +1641,22 @@ impl PropLibrary {
         // Vegetation atlas (albedo + alpha) at its own 2048 px: big layer 0. // props2
         let atlas = &js.consts["vegetationAtlas"];
         let atlas_path = repo.join("public").join(atlas["url"].as_str().unwrap_or("assets/vegetation/ez-vegetation-atlas-v1.png"));
-        let atlas_bytes = std::fs::read(&atlas_path).map_err(anyhow::Error::from);
-        if let Some(note) = atlas_bytes.as_ref().ok().and_then(|b| atlas_digest_note(&atlas_path, b)) {
+        let mut source = atlas_path.display().to_string();
+        let decoded = read_vegetation_atlas(&atlas_path, |note| {
             missing.push(note);
-        }
-        let atlas_ok = match atlas_bytes.and_then(|b| decode_png(&b)) {
+            if crate::rigid_vegetation::foliage_enabled() {
+                source = format!("built-in {source}");
+            }
+        });
+        let atlas_ok = match decoded {
             Ok((w, h, rgba)) => {
                 let mut l = if w == BIG_RES as usize && h == BIG_RES as usize { rgba } else { resample(w, h, &rgba, 4, BIG_RES) };
                 dilate_colour(&mut l, BIG_RES as usize, 16); // no pale fringes in the mips
                 big_layers.push(l);
-                sources.push(format!("vegetation atlas: {}", atlas_path.display()));
+                sources.push(format!("vegetation atlas: {source}"));
                 true
             }
+            Err(e) if crate::rigid_vegetation::foliage_enabled() => return Err(e),
             Err(e) => {
                 missing.push(format!("vegetation atlas {} ({e:#}): trees draw untextured", atlas_path.display()));
                 big_layers.push(flat_layer([255; 4], BIG_RES));

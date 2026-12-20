@@ -858,7 +858,18 @@ fn ls_cull_props(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let pm = ls_pr_meshes[mesh];
     let c = inst.pos + ls_pr_rot(inst.yaw, m.center * inst.scale);
-    let rad = m.radius * max(max(inst.scale.x, inst.scale.y), inst.scale.z);
+    var rad = m.radius * max(max(inst.scale.x, inst.scale.y), inst.scale.z);
+    if ((m.casts.y & 0x80000000u) != 0u) {
+        // The lamp cull has no wind uniform. Bound the shared pose at
+        // weather_wind_params' maximum amplitude (0.07 + 0.50 + 0.08).
+        // The vertex pass below still uses the current wind, even at rest.
+        let sy = max(inst.scale.y, 0.7);
+        let amp = 0.65 * inst.scale.y;
+        // Include the street palm's 1.3 weight and 1.32 gain. The wind
+        // front peaks at 1.54 along and 0.52 across, plus leaf flutter.
+        let travel = 3.8 * amp;
+        rad += travel + travel * travel / 5.0 + 0.24 * amp + 0.16 * sy + 0.05;
+    }
     for (var r = 0u; r < LS_REDRAWS; r = r + 1u) {
         if (!ls_redraw_used(r) || !ls_sphere_in(r, c, rad)) {
             continue;

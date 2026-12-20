@@ -35,6 +35,14 @@ fn lawn_vs(
     @builtin(vertex_index) vi: u32,
     @builtin(instance_index) ii: u32,
 ) -> LbOut {
+    return grass_live(vi, ii);
+}
+
+fn grass_live(vi: u32, ii: u32) -> LbOut {
+    return grass_pose(vi, ii, frame.cam_pos.xyz, skyu.wet.w, skyu.wind);
+}
+
+fn grass_pose(vi: u32, ii: u32, grass_eye: vec3f, grass_clock: f32, grass_wind: vec4f) -> LbOut {
     var out: LbOut;
     if (ii >= arrayLength(&lb_tufts)) {
         out.clip = vec4<f32>(0.0, 0.0, 2.0, 1.0);
@@ -92,7 +100,7 @@ fn lawn_vs(
 
     let p = root.xz;
     let q = lb_warp(p);
-    let dist = distance(root, frame.cam_pos.xyz);
+    let dist = distance(root, grass_eye);
     let palace_cut = palace_lawn_weight(root.xz);
     let arcade_lawn = PALACE_LAWN_LAYERS && palace_cut > 0.0 && palace_east(root.xz) < 0.5;
     var shoulder = 0.0;
@@ -234,7 +242,7 @@ fn lawn_vs(
     let lay = vec3<f32>(growth.x, 0.0, growth.y);
     let flow_vec = (lay - up * dot(up, lay)) * (2.0 * growth.z - 1.0);
 // sf:end
-    let wind_t = skyu.wet.w;
+    let wind_t = grass_clock;
     var wind_wave = sin(wind_t * 2.1 + dot(p, vec2<f32>(0.42, 0.29)) + s0 * 2.0) * 0.015;
     if (LB_CORRIDOR_GRASS) {
         // Traveling coastal hillside breeze gust (frozen cleanly in --shots when wind_t is static).
@@ -311,7 +319,7 @@ fn lawn_vs(
     var width_dir = normalize(cross(up, lean_dir));
 
     // View-angle twist prevents razor-thin edge-on blades and sub-pixel TAA shimmer.
-    let to_cam = normalize(frame.cam_pos.xyz - root_blade);
+    let to_cam = normalize(grass_eye - root_blade);
     let cam_horiz = to_cam - up * dot(to_cam, up);
     let ch_len = length(cam_horiz);
     if (ch_len > 1e-4) {
@@ -701,6 +709,28 @@ fn lawn_vs(
     return out;
 }
 
+fn grass_cut(blade: vec4f, extra: vec4f) -> bool {
+    if (!LB_LAWN_PHOTOREAL) { return false; }
+    let t = clamp(blade.x, 0.0, 1.0);
+    if (blade.w >= 9.5) {
+        let x = t * 2.0 - 1.0;
+        return abs(x) > 0.96 || abs(extra.x) > (1.0 - x * x) * (1.0 - 0.14 * x) * 0.92;
+    }
+    if (blade.w < 6.5 || blade.w >= 8.5 || t <= 0.77) { return false; }
+    let uv = vec2f(extra.x, (t - 0.89) / 0.11);
+    let ang_fl = atan2(uv.y, uv.x);
+    let b_seed = blade.z;
+    var radius: f32;
+    if (blade.w < 7.5) {
+        radius = 0.78 + 0.17 * cos(ang_fl * 13.0 + b_seed * 6.2831853) + 0.06 * sin(ang_fl * 23.0 - b_seed * 9.0);
+    } else if (b_seed < 0.72) {
+        radius = 0.72 + 0.22 * abs(cos(ang_fl * 4.5 + b_seed * 6.2831853));
+    } else {
+        radius = 0.78 + 0.14 * cos(ang_fl * 17.0 + b_seed * 11.0);
+    }
+    return length(uv) > radius;
+}
+
 fn lb_shade(in: LbOut, front: bool) -> vec4<f32> {
     let v = normalize(frame.cam_pos.xyz - in.world);
     let n_terr = normalize(in.n_terr);
@@ -902,7 +932,7 @@ fn lb_shade(in: LbOut, front: bool) -> vec4<f32> {
     var rough: f32;
     var shade_n: vec3<f32>;
     var rib_4k = 0.5;
-    var fl_alpha = 1.0;
+    let fl_alpha = select(1.0, 0.0, grass_cut(in.blade, in.extra));
     var fl_trans = vec3<f32>(0.0);
 
     if (is_flower) {
@@ -933,10 +963,6 @@ fn lb_shade(in: LbOut, front: bool) -> vec4<f32> {
         // overcast wildflowers untouched when `sun_contrast_pr == 0`) so petals never glow neon.
         let fl_cast_sh = (1.0 - s_vis) * sun_contrast_pr;
         if (is_dandelion_pr) {
-            let shape_r = 0.78 + 0.17 * cos(ang_fl * 13.0 + b_seed * 6.2831853) + 0.06 * sin(ang_fl * 23.0 - b_seed * 9.0);
-            if (r_fl > shape_r) {
-                fl_alpha = 0.0;
-            }
             let ray = 0.86 + 0.22 * cos(ang_fl * 13.0 + b_seed * 6.2831853);
             let core_k = 1.0 - smoothstep(0.16, 0.44, r_fl);
             // Rich warm natural golden-amber dandelion petals (not pale lemon-white):
@@ -948,10 +974,6 @@ fn lb_shade(in: LbOut, front: bool) -> vec4<f32> {
             shade_n = normalize(mix(n_terr, n_blade, 0.35));
             fl_trans = look.key.xyz * (sun_vis_fl * 0.32 / LK_PI) * (alb * vec3<f32>(1.15, 0.96, 0.30));
         } else if (b_seed < 0.72) {
-            let shape_r = 0.72 + 0.22 * abs(cos(ang_fl * 4.5 + b_seed * 6.2831853));
-            if (r_fl > shape_r) {
-                fl_alpha = 0.0;
-            }
             let core_k = 1.0 - smoothstep(0.18, 0.36, r_fl);
             let groove = 0.90 + 0.14 * abs(cos(ang_fl * 4.5 + b_seed * 6.2831853));
             let ivory = mix(vec3<f32>(0.50, 0.49, 0.43), vec3<f32>(0.58, 0.56, 0.49), b_seed) * groove;
@@ -962,10 +984,6 @@ fn lb_shade(in: LbOut, front: bool) -> vec4<f32> {
             shade_n = normalize(mix(n_terr, n_blade, 0.35));
             fl_trans = look.key.xyz * (sun_vis_fl * 0.28 / LK_PI) * alb;
         } else {
-            let shape_r = 0.78 + 0.14 * cos(ang_fl * 17.0 + b_seed * 11.0);
-            if (r_fl > shape_r) {
-                fl_alpha = 0.0;
-            }
             let core_k = 1.0 - smoothstep(0.14, 0.30, r_fl);
             let lacy = 0.86 + 0.20 * sin(r_fl * 22.0 + ang_fl * 9.0);
             let puff = vec3<f32>(0.46, 0.45, 0.40) * lacy;
@@ -984,9 +1002,6 @@ fn lb_shade(in: LbOut, front: bool) -> vec4<f32> {
         let ux_l = t_v * 2.0 - 1.0;
         let uy_l = side_u;
         let env_l = (1.0 - ux_l * ux_l) * (1.0 - 0.14 * ux_l) * 0.92;
-        if (abs(ux_l) > 0.96 || abs(uy_l) > env_l) {
-            fl_alpha = 0.0;
-        }
         let pick_l = fract(b_seed * 17.31);
         var lc = vec3<f32>(0.195, 0.108, 0.038); // dried russet-brown
         if (pick_l < 0.30) {

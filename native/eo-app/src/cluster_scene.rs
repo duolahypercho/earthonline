@@ -34,6 +34,16 @@ impl Geometry {
     }
 }
 
+pub(crate) fn foliage_requested(args: &Args, raw: &[String]) -> bool {
+    args.multiply == 1
+        && args.geometry == Geometry::Virtual
+        && crate::last_switch_in(raw, "nanite-foliage") == Some(true)
+        && crate::last_switch_in(raw, "nanite-pages") == Some(true)
+        && crate::last_switch_in(raw, "nanite-lod") == Some(true)
+        && crate::last_switch_in(raw, "shared-geometry") != Some(false)
+        && crate::last_switch_in(raw, "virtual-geometry") != Some(false)
+}
+
 const MAX_PARENTS: usize = 128;
 const MAX_INDICES: usize = 1_200_000;
 const CELL_M: f32 = 256.0;
@@ -281,6 +291,25 @@ mod tests {
     use scene::GpuObject;
 
     #[test]
+    fn nanite_foliage_respects_all_launch_gates() {
+        let requested = |flags: &[&str]| {
+            let args: Vec<String> = flags.iter().map(|s| s.to_string()).collect();
+            let parsed = crate::parse_args_from(&args).unwrap();
+            super::foliage_requested(&parsed, &args)
+        };
+        let mut on = vec!["--bench", "--nanite-pages", "--nanite-lod", "--nanite-foliage"];
+        assert!(requested(&on));
+        for gate in ["--no-nanite-pages", "--no-nanite-lod", "--no-nanite-foliage",
+            "--no-shared-geometry", "--no-virtual-geometry", "--cluster-geometry"] {
+            on.push(gate);
+            assert!(!requested(&on), "{gate}");
+            on.pop();
+        }
+        on.pop();
+        assert!(!requested(&on));
+    }
+
+    #[test]
     fn virtual_geometry_switches_are_available_for_all_camera_modes() {
         for flag in [
             "--virtual-geometry",
@@ -291,9 +320,12 @@ mod tests {
             "--no-nanite-pages",
             "--nanite-lod",
             "--no-nanite-lod",
+            "--nanite-foliage",
+            "--no-nanite-foliage",
         ] {
             crate::parse_args_from(&["--bench".into(), flag.into()]).unwrap();
             crate::parse_args_from(&["--play-look".into(), flag.into()]).unwrap();
+            crate::ui::parse_args(&["--ui".into(), flag.into()]).unwrap();
             crate::play::parse_full_for_test(&["--play".into(), flag.into()]).unwrap();
             crate::net::parse_connect_for_test(&["--connect".into(), "local".into(), flag.into()])
                 .unwrap();

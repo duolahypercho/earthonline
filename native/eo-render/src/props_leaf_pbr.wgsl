@@ -101,13 +101,18 @@ fn pr_lp_through(t: vec3<f32>, n: vec3<f32>, v: vec3<f32>, world: vec3<f32>, sh:
     return t * (e + irr * ao) / LK_PI;
 }
 
-fn pr_leaf_pbr(in: PrOut, front: bool) -> vec4<f32> {
+fn pr_leaf_pbr(in: PrOut, front: bool, fade: bool) -> vec4<f32> {
 // sf:PROP_FAR+
     lk_far_vertex = in.far_sun; // (`--prop-far-shadow`)
 // sf:end
     var m = materials[in.material];
-    let duvx = dpdx(in.uv);
-    let duvy = dpdy(in.uv);
+    var duvx = dpdx(in.uv);
+    var duvy = dpdy(in.uv);
+    if (PR_NANITE_FOLIAGE) {
+        let k = pr_card_filter(duvx, duvy, false);
+        duvx *= k;
+        duvy *= k;
+    }
     let dpx = dpdx(in.world);
     let dpy = dpdy(in.world);
 // sf:MIP_BIAS-
@@ -130,8 +135,8 @@ fn pr_leaf_pbr(in: PrOut, front: bool) -> vec4<f32> {
 // sf:MIP_BIAS+
     let a = textureSampleGrad(kit_albedo, kit_sampler, in.uv, m.layer, gdux * LP_ALPHA_K, gduy * LP_ALPHA_K).a;
 // sf:end
-    let face = abs(dot(normalize(cross(dpx, dpy)), normalize(frame.cam_pos.xyz - in.world)));
-    let cov = clamp((a - pr.lens.y) / max(fwidth(a), 1e-3) + 0.5, 0.0, 1.0) * smoothstep(LP_EDGE_FACE.x, LP_EDGE_FACE.y, face);
+    let cov = pr_arbor_coverage(a, dpx, dpy, frame.cam_pos.xyz - in.world, LP_EDGE_FACE);
+    if (PR_NANITE_FOLIAGE && fade) { pr_fade_test(in); }
     if (cov <= pr_dither(floor(in.clip.xy) + vec2<f32>(5.588238 * look.post2.w))) {
         discard;
     }
@@ -339,28 +344,28 @@ fn pr_leaf_pbr(in: PrOut, front: bool) -> vec4<f32> {
 
 @fragment
 fn prop_fs_leaf_pbr(in: PrOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    return pr_leaf_pbr(in, front);
+    return pr_leaf_pbr(in, front, false);
 }
 
 @fragment
 fn prop_fs_leaf_pbr_fade(in: PrOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    pr_fade_test(in);
-    return pr_leaf_pbr(in, front);
+    if (!PR_NANITE_FOLIAGE) { pr_fade_test(in); }
+    return pr_leaf_pbr(in, front, true);
 }
 
 @fragment
 fn prop_fs_leaf_pbr_ids(in: PrOut, @builtin(front_facing) front: bool) -> PrIdsOut {
     var out: PrIdsOut;
-    out.color = pr_leaf_pbr(in, front);
+    out.color = pr_leaf_pbr(in, front, false);
     out.ids = vec2<u32>(0xfffffffdu, in.material);
     return out;
 }
 
 @fragment
 fn prop_fs_leaf_pbr_fade_ids(in: PrOut, @builtin(front_facing) front: bool) -> PrIdsOut {
-    pr_fade_test(in);
+    if (!PR_NANITE_FOLIAGE) { pr_fade_test(in); }
     var out: PrIdsOut;
-    out.color = pr_leaf_pbr(in, front);
+    out.color = pr_leaf_pbr(in, front, true);
     out.ids = vec2<u32>(0xfffffffdu, in.material);
     return out;
 }

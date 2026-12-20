@@ -2436,7 +2436,7 @@ pub(crate) const TREE_NEAR_M: f32 = 70.0;
 pub(crate) fn atlas_cell_means(repo: &std::path::Path, js: &JsProps, alpha_test: f32) -> Option<std::collections::HashMap<String, [f32; 3]>> {
     let atlas = &js.consts["vegetationAtlas"];
     let path = repo.join("public").join(atlas["url"].as_str().unwrap_or("assets/vegetation/ez-vegetation-atlas-v1.png"));
-    let img = std::fs::read(&path).map_err(anyhow::Error::from).and_then(|b| decode_png(&b));
+    let img = crate::props_lib::read_vegetation_atlas(&path, |_| {});
     let (Ok(d), Ok((w, h, rgba))) = (eo_props::eztree::EzData::get(), img) else { return None };
     let mut leaf_mean = std::collections::HashMap::new();
     for (name, c) in &d.cells {

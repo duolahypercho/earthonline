@@ -36,6 +36,8 @@
 //! and restores the previous output; default `medium` tier has `NATURE_TURF == 0`
 //! so it stays untouched.
 
+#[path = "lawn_blades_pages.rs"]
+mod pages;
 #[path = "lawn_blades_sward.rs"]
 pub mod sward; // (`--turf-sward`) the mown sward over the mapped lawns, and the lawn material's reuse API
 #[path = "lawn_blades_cache.rs"]
@@ -2647,6 +2649,7 @@ pub struct LawnBladesGpu {
     sample_count: u32,
     debug_ids: bool,
     vel: std::sync::OnceLock<Option<wgpu::RenderPipeline>>,
+    pages: Option<pages::GrassPages>,
     camera_late: AtomicBool,
     active: AtomicBool,
 }
@@ -2930,6 +2933,9 @@ impl LawnBladesGpu {
             bind_group_layouts: &[Some(&draw_bgl), Some(main_bgl), Some(&data_bgl)],
             immediate_size: 0,
         });
+        let shape = if clump_sward { pages::Shape::Clump } else { pages::Shape::Tuft(photoreal_blades()) };
+        let pages = pages::GrassPages::new(d, shape, &tufts_buf, &args, &draw_bgl, main_bgl, &data_bgl, &hzb_bgl, sample_count == 1 && !debug_ids);
+        let paged = pages.is_some();
         // (the resident lab keeps this builder to build the draw again from other shaders)
         let build_draw = {
             let (d, draw_layout) = (d.clone(), draw_layout.clone());
@@ -2937,7 +2943,7 @@ impl LawnBladesGpu {
         let d = &d;
         let draw_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("lawn_blades_draw.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(draw_wgsl().into()),
+            source: wgpu::ShaderSource::Wgsl(if paged { shape.source(draw_wgsl()) } else { draw_wgsl() }.into()),
         });
         let color = wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
         let ids = wgpu::ColorTargetState { format: IDS_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
@@ -2949,9 +2955,9 @@ impl LawnBladesGpu {
             layout: Some(&draw_layout),
             vertex: wgpu::VertexState {
                 module: &draw_mod,
-                entry_point: Some("lawn_vs"),
+                entry_point: Some(if paged { "grass_page_vs" } else { "lawn_vs" }),
                 compilation_options: Default::default(),
-                buffers: &[],
+                buffers: &pages::vertex_buffers(paged),
             },
             primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -2982,7 +2988,8 @@ impl LawnBladesGpu {
             .sum::<u64>();
 
         Self {
-            bytes,
+            bytes: bytes + pages.as_ref().map_or(0, |p| p.bytes),
+            pages,
             raster: Arc::new(LawnRaster::new(data)),
             grid_buf,
             verts_buf,
@@ -3125,14 +3132,16 @@ impl LawnBladesGpu {
         }
     }
 
-    pub fn update(&self, queue: &wgpu::Queue, cam: &Camera, occlusion: bool, impulses: &[crate::liquid::LiquidImpulse]) {
+    pub fn update(&self, queue: &wgpu::Queue, cam: &Camera, look: &LookGpu, occlusion: bool, impulses: &[crate::liquid::LiquidImpulse]) {
         if !self.raster.has_lawn_near(cam.eye.x, cam.eye.z) {
+            if let Some(p) = &self.pages { p.leave(); }
             self.active.store(false, Ordering::Relaxed);
             return;
         }
         self.active.store(true, Ordering::Relaxed);
         self.camera_late.store(occlusion, Ordering::Relaxed);
 
+        let mut bend = LbBendU::zeroed();
         if self.clump_sward {
             let mut near: Vec<(f32, [f32; 4])> = impulses
                 .iter()
@@ -3148,13 +3157,22 @@ impl LawnBladesGpu {
                 near.sort_by(|a, b| a.0.total_cmp(&b.0));
                 near.truncate(MAX_BEND_IMPULSES);
             }
-            let mut bend = LbBendU { meta: [near.len() as f32, 0.068, 0.0, 0.0], impulses: [[0.0; 4]; MAX_BEND_IMPULSES] };
+            bend = LbBendU { meta: [near.len() as f32, 0.068, 0.0, 0.0], impulses: [[0.0; 4]; MAX_BEND_IMPULSES] };
             for (slot, (_, v)) in bend.impulses.iter_mut().zip(near.into_iter()) {
                 *slot = v;
             }
             queue.write_buffer(&self.bend_buf, 0, bytemuck::bytes_of(&bend));
         }
 
+        if let Some(p) = &self.pages {
+            let (wind, gust) = crate::sky::clock_wind(&look.sky.options(), &look.sky.weather());
+            p.update(queue, cam, look, pages::Motion {
+                eye: cam.eye.extend(1.0).to_array(),
+                wind: [wind[0] as f32, wind[1] as f32, gust as f32, 0.0],
+                clock: [(look.sky.world_time() % 3600.0) as f32, 0.0, 0.0, 0.0],
+                bend,
+            });
+        }
         let vp = cam.view_proj();
         let r0_cx = (cam.eye.x / RING0_PITCH_M).floor() as i32 - RING0_HALF_CELLS;
         let r0_cz = (cam.eye.z / RING0_PITCH_M).floor() as i32 - RING0_HALF_CELLS;
@@ -3173,7 +3191,11 @@ impl LawnBladesGpu {
             [-1, -1, -1, 0]
         };
         let p = LbParams {
-            planes: frustum_planes(vp).map(|v| v.to_array()),
+            planes: if self.pages.is_some() && look.sun_shadow_active() {
+                pages::caster_planes(cam, look.shadow_refresh().2, 0.36)
+            } else {
+                frustum_planes(vp).map(|v| v.to_array())
+            },
             cam: [cam.eye.x, cam.eye.y, cam.eye.z, 0.0],
             view_proj: vp.to_cols_array_2d(),
             grid_origin: [self.raster.origin_x, self.raster.origin_z, self.raster.chunk_m, self.raster.step_m],
@@ -3197,12 +3219,51 @@ impl LawnBladesGpu {
         queue.write_buffer(&self.frame, 0, bytemuck::bytes_of(&f));
     }
 
+    pub(crate) fn encode_grass_feedback(&self, enc: &mut wgpu::CommandEncoder) {
+        if let Some(pages) = &self.pages && self.active.load(Ordering::Relaxed) {
+            pages.feedback(enc);
+        }
+    }
+
+    pub(crate) fn foliage_diagnostics(&self) -> Option<serde_json::Value> {
+        let pages = self.pages.as_ref()?;
+        let mut stats = pages.diagnostics(self.active.load(Ordering::Relaxed));
+        if self.clump_sward {
+            stats["pbr_ready"] = serde_json::json!(self.pbr_layers[3].load(Ordering::Acquire) != 0);
+            stats["pbr_layers"] = serde_json::json!(self.pbr_layers[..3].iter().map(|l| l.load(Ordering::Relaxed)).collect::<Vec<_>>());
+        }
+        Some(stats)
+    }
+
+    pub(crate) fn encode_grass_pre(&self, enc: &mut wgpu::CommandEncoder) {
+        if let Some(pages) = &self.pages && self.active.load(Ordering::Relaxed) {
+            self.encode_roots(enc);
+            pages.select(enc);
+        }
+    }
+
+    pub(crate) fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>, cascade: usize, view: usize, look: &LookGpu) {
+        if cascade == 0 && self.active.load(Ordering::Relaxed) && let Some(pages) = &self.pages {
+            pages.shadow(pass, view, look, &self.draw_bg, &self.data_bg);
+        }
+    }
+
     pub fn encode_pre(&self, enc: &mut wgpu::CommandEncoder) {
+        if let Some(pages) = &self.pages {
+            if self.active.load(Ordering::Relaxed) && self.camera_late.load(Ordering::Relaxed) {
+                pages.reset_camera(enc);
+            }
+        } else {
+            self.encode_roots(enc);
+        }
+    }
+
+    fn encode_roots(&self, enc: &mut wgpu::CommandEncoder) {
         if !self.active.load(Ordering::Relaxed) {
             return;
         }
         enc.clear_buffer(&self.args, 4, Some(4)); // only instance_count changes
-        if !self.camera_late.load(Ordering::Relaxed) {
+        if self.pages.is_some() || !self.camera_late.load(Ordering::Relaxed) {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("lb-cull-plain"),
                 timestamp_writes: None,
@@ -3217,6 +3278,9 @@ impl LawnBladesGpu {
     pub fn cull_camera(&self, pass: &mut wgpu::ComputePass<'_>, hzb_bg: &wgpu::BindGroup) {
         if !self.active.load(Ordering::Relaxed) || !self.camera_late.load(Ordering::Relaxed) {
             return;
+        }
+        if let Some(pages) = &self.pages {
+            return pages.camera(pass, hzb_bg);
         }
         pass.set_pipeline(&self.cull_hzb);
         let bg = self.cull_bg_cc0.get().unwrap_or(&self.cull_bg);
@@ -3233,8 +3297,12 @@ impl LawnBladesGpu {
         pass.set_bind_group(0, &self.draw_bg, &[]);
         look.bind_main(pass);
         pass.set_bind_group(2, &self.data_bg, &[]);
-        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
-        pass.draw_indexed_indirect(&self.args, 0);
+        if let Some(pages) = &self.pages {
+            pages.draw(pass);
+        } else {
+            pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
+            pass.draw_indexed_indirect(&self.args, 0);
+        }
         true
     }
 
@@ -3281,8 +3349,11 @@ impl LawnBladesGpu {
     /// Inside the `sky-velocity` pass (Rg16Float, read-only city depth): emit screen-space motion
     /// vectors for wind-animated 3D manicured lawn grass blades.
     pub fn draw_velocity(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
-        if self.clump_sward || !self.active.load(Ordering::Relaxed) || self.sample_count != 1 || self.debug_ids {
+        if (self.clump_sward && self.pages.is_none()) || !self.active.load(Ordering::Relaxed) || self.sample_count != 1 || self.debug_ids {
             return;
+        }
+        if let Some(pages) = &self.pages {
+            return pages.velocity(pass, look, &self.draw_bg, &self.data_bg);
         }
         let Some(pipe) = self.vel.get_or_init(|| self.init_velocity()).as_ref() else {
             return;

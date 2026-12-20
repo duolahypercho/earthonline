@@ -1677,7 +1677,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             // the underwater light and effects (eo-render water.rs reads them)
             "--dynamic-lighting" | "--no-dynamic-lighting" | "--cluster-geometry" | "--no-cluster-geometry" => {}
             "--virtual-geometry" | "--no-virtual-geometry" | "--shared-geometry" | "--no-shared-geometry" => {}
-            "--nanite-pages" | "--no-nanite-pages" | "--nanite-lod" | "--no-nanite-lod" => {}
+            "--nanite-pages" | "--no-nanite-pages" | "--nanite-lod" | "--no-nanite-lod"
+            | "--nanite-foliage" | "--no-nanite-foliage" => {}
             "--light-field" | "--no-light-field" => {} // quality.rs `apply_light_field`
             "--cluster-cache" | "--no-cluster-cache" | "--cluster-view" | "--no-cluster-view" => {}
             "--light-samples" | "--no-light-samples" => {}

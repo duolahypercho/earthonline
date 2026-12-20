@@ -678,7 +678,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             // the underwater light and effects (render-only, eo-render `water::UNDERWATER_FX_*` reads them)
             "--dynamic-lighting" | "--no-dynamic-lighting" | "--cluster-geometry" | "--no-cluster-geometry" => {}
             "--virtual-geometry" | "--no-virtual-geometry" | "--shared-geometry" | "--no-shared-geometry" => {}
-            "--nanite-pages" | "--no-nanite-pages" | "--nanite-lod" | "--no-nanite-lod" => {}
+            "--nanite-pages" | "--no-nanite-pages" | "--nanite-lod" | "--no-nanite-lod"
+            | "--nanite-foliage" | "--no-nanite-foliage" => {}
             "--light-field" | "--no-light-field" => {} // render-only (quality.rs `apply_light_field`)
             "--cluster-cache" | "--no-cluster-cache" | "--cluster-view" | "--no-cluster-view" => {}
             "--civic-entrance" | "--no-civic-entrance"

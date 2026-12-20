@@ -149,7 +149,7 @@ fn pr_lod_of(m: PrModel, d: f32) -> u32 {
 
 // Use identical, projection-aware thresholds for classify and scatter.
 // Only the Brisbane box model (casts.w == 2) has the four matching tiers.
-fn pr_eye_model(inst: PrInstance) -> PrModel {
+fn pr_eye_model(inst: PrInstance, sphere: PrSphere) -> PrModel {
     var m = pr_models[inst.model];
     if (PR_BOX_MODEL != PR_NONE && inst.model == PR_BOX_MODEL && m.casts.w == 2u) {
         let coverage = box_projection(pr.view_proj, inst.scale);
@@ -160,6 +160,32 @@ fn pr_eye_model(inst: PrInstance) -> PrModel {
 // ti:end
         m.lod.z = clamp(8.0 * coverage, 5.5, 18.0);
         m.lod.x = clamp(40.0 * coverage, 26.0, m.lod.y * 0.84);
+    }
+    if (PR_NANITE_FOLIAGE && (m.casts.y & 0x80000000u) != 0u && inst.model != PR_BOX_MODEL) {
+        // Preserve the artist's level edges at the reference camera. Use the
+        // sphere's projected tangents to extend detail off axis and on zoom.
+        // The terminal boundary still belongs to the distant patch.
+        let vp = pr.view_proj;
+        let forward = vec3f(vp[0].w, vp[1].w, vp[2].w);
+        let delta = sphere.c - pr.cam.xyz;
+        // Reverse depth puts the near plane at w-z. Its signed distance
+        // from the eye is negative. cam.w is focal pixels / reference focal pixels.
+        let near = max(-dot(pr.planes[5], vec4f(pr.cam.xyz, 1.0)), 0.001);
+        let scales = projected_edge_scales(delta, sphere.r, forward, near);
+        let size = max(max(inst.scale.x, inst.scale.y), inst.scale.z) * pr_veg_scale(inst);
+        let d = max(length(delta) - sphere.r, 0.0);
+        let range = max(m.lod.x, max(m.lod.y, m.lod.z));
+        let relative = pr.cam.w * size;
+        if (scales.y > 0.0 && range > 0.0 && nanite_cut(scales, relative, range, 0.0)) {
+            let factor = clamp(relative * max(d, 0.01) / max(scales.x, 0.01), 1.0, 4.0);
+// ti:off+
+            m.lod.y = min(m.lod.y * factor, m.lod.w);
+// ti:on+
+            if (m.casts.z == 0u) { m.lod.y = min(m.lod.y * factor, m.lod.w); }
+// ti:end
+            m.lod.x = min(m.lod.x * factor, select(m.lod.w, m.lod.y * (1.0 - PR_FADE_BAND), m.lod.y > 0.0));
+            m.lod.z = min(m.lod.z * factor, m.lod.x * (1.0 - PR_FADE_BAND));
+        }
     }
     return m;
 }
@@ -254,18 +280,28 @@ fn classify(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (is_wild_shrub && inst.pos.x > 2692.0 && inst.pos.x < 2878.0 && inst.pos.z > -2486.0 && inst.pos.z < -2238.0) {
         return;
     }
-    let m = pr_eye_model(inst);
     if (pr_veg_scale(inst) <= 0.0) {
         return; // thinned out at this distance (vegetation)
     }
-    var s = pr_sphere(inst, m);
+    var s = pr_sphere(inst, pr_models[inst.model]);
     let d = max(distance(s.c, pr.cam.xyz) - s.r, 0.0);
+    if (d * pr_reach(inst) >= pr_models[inst.model].lod.w) {
+        return;
+    }
+    let m = pr_eye_model(inst, s);
+    let population = PR_NANITE_FOLIAGE && (m.casts.y & 0x80000000u) != 0u;
+    // Wind displaces the shadow and camera equally. Keep the unexpanded
+    // distance for the fade computation shared with scatter.
+    if (population && (pr.mode.z & PR_F_WIND) != 0u) {
+        let sy = max(inst.scale.y, 0.7);
+        let amp = pr.wind.z * sy;
+        let horizontal = 2.7 * amp;
+        let weather = horizontal + horizontal * horizontal / 5.0 + 0.14 * amp + 0.16 * sy + 0.05;
+        s.r += select(0.061 * sy, weather, (pr.mode.z & PR_F_WEATHER_WIND) != 0u);
+    }
     // Only the camera and caster frustum receive this conservative motion margin.
     if (PR_FIG && (m.casts.y & 0x40000000u) != 0u) {
         s.r += f32((m.casts.y >> 8u) & 65535u) * 0.001 * max(inst.scale.x, max(inst.scale.y, inst.scale.z));
-    }
-    if (d * pr_reach(inst) >= m.lod.w) {
-        return;
     }
     let dl = pr_lod_dist(inst, d);
     let lod = pr_lod_of(m, dl);
@@ -350,7 +386,10 @@ fn classify(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (c == 0u && (fine_cut || brick_cut)) {
             pr_cmds[arrayLength(&pr_cmds) - 11u] = 1u;
         }
-        let mesh = select(ordinary, m.meshes.w, c == 0u && m.meshes.w != PR_NONE && ((dl < m.lod.z && close_shadow) || fine_cut || brick_cut));
+        var mesh = select(ordinary, m.meshes.w, c == 0u && m.meshes.w != PR_NONE && ((dl < m.lod.z && close_shadow) || fine_cut || brick_cut));
+        if (population && c == 0u) {
+            mesh = pr_mesh_at(m, pr_camera_lod_of(m, dl));
+        }
         if (mesh != PR_NONE) {
             pr_records[i * PR_VIEWS + 1u + c] = pr_take(1u + c, mesh);
         }
@@ -599,8 +638,8 @@ fn scatter(@builtin(global_invocation_id) gid: vec3<u32>) {
     if ((pr.mode.x & 48u) != 0u && (pr_records[i * PR_VIEWS + 4u] != PR_NONE)) {
         // the fade (0..255) rides the visible word.
         let inst = pr_instances[i];
-        let m = pr_eye_model(inst);
-        let s = pr_sphere(inst, m);
+        let s = pr_sphere(inst, pr_models[inst.model]);
+        let m = pr_eye_model(inst, s);
         let d = max(distance(s.c, pr.cam.xyz) - s.r, 0.0);
         let dl = pr_lod_dist(inst, d);
         fade_word = pr_fade(m, pr_camera_lod_of(m, dl), dl).x << 17u;

@@ -158,17 +158,7 @@ fn pr_vs_core(pos: vec3<f32>, normal: vec4<f32>, uv: vec2<f32>, color: vec4<f32>
     let inst = pr_instances[idx];
     let mflags = pr_materials[material].flags;
     let is_leaf = (mflags & PR_LEAF) != 0u || ((mflags & (PR_PARK_BOT | PR_CUT)) == (PR_PARK_BOT | PR_CUT));
-    var vpos = pos;
-    if (PR_VERGE_LIFE && inst.model == PR_VERGE_BASE + 6u) {
-        // Uniform height taper into sunlit turf plane (24..56 m) with gentle late thinning (>34 m)
-        // so distant lawns blend seamlessly without sparse mid-range speckles.
-        let cam_d = distance(inst.pos, pr.cam.xyz);
-        let keep = mix(1.0, 0.24, clamp((cam_d - 34.0) / 30.0, 0.0, 1.0));
-        let thin_k = 1.0 - smoothstep(keep, keep + 0.12, inst.slope);
-        let far_fade = 1.0 - smoothstep(24.0, 56.0, cam_d);
-        let lh = thin_k * far_fade;
-        vpos = vec3<f32>(pos.x * mix(0.45, 1.0, lh), pos.y * lh, pos.z * mix(0.45, 1.0, lh));
-    }
+    let vpos = pr_verge_vertex(inst, pos);
     let world = pr_world_leaf(inst, vpos, uv, sway, is_leaf);
     var out: PrOut;
     if (SF_Z_STABILIZE) {
@@ -2835,12 +2825,26 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
     let gc_pnx = dpdx(in.normal);
     let gc_pny = dpdy(in.normal);
     let gc_prop_s2 = select(0.0, min(0.5 * (dot(gc_pnx, gc_pnx) + dot(gc_pny, gc_pny)), 0.18), SF_GAME_CINEMATIC);
+// pc:on+
+    // Preserve the fragment quad until position, normal and UV gradients
+    // have been taken. A discarded neighbour can otherwise poison the
+    // material footprint. A nonzero fade word denotes either fade list.
+    if (PR_NANITE_FOLIAGE && allow_cut) {
+        pr_cut(in);
+        if (in.fade.x > 0.0) { pr_fade_test(in); }
+    }
+// pc:end
     let is_park_bot = (m.flags & PR_PARK_BOT) != 0u;
     let is_park_leaf = (allow_cut || PR_OPAQUE_PARK_LEAF) && is_park_bot && (m.flags & PR_CUT) != 0u;
     let is_park_bark = is_park_bot && !is_park_leaf;
     var uv_s = in.uv;
     var dux = duvx;
     var duy = duvy;
+    if (PR_NANITE_FOLIAGE && allow_cut && ((m.flags & PR_LEAF) != 0u || is_park_leaf)) {
+        let k = pr_card_filter(duvx, duvy, (m.flags & PR_BIG) != 0u);
+        dux *= k;
+        duy *= k;
+    }
     if (is_park_bark && inst.model >= PR_VEG_BASE + PR_VEG_SPECIMEN && inst.model < PR_VEG_BASE + PR_VEG_SPECIMEN_END) {
         let sp_b = inst.model - (PR_VEG_BASE + PR_VEG_SPECIMEN);
         if (sp_b < 32u && ((PR_VEG_PALM_MASK >> sp_b) & 1u) != 0u) {
@@ -3398,7 +3402,9 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         s.albedo = s.albedo * srgb_decode(unpack4x8unorm(inst.lamp).rgb) * 4.0;
     }
     let tip_word = inst.lamp >> 24u;
-    if (inst.model >= PR_VEG_BASE + PR_VEG_GRASS && inst.model < PR_VEG_BASE + PR_VEG_ROCK && (m.flags & PR_TEX) != 0u && inst.lamp != 0u && tip_word != 255u) {
+    let clump_tip = inst.model >= PR_VEG_BASE + PR_VEG_GRASS && inst.model < PR_VEG_BASE + PR_VEG_ROCK && inst.lamp != 0u && tip_word != 255u;
+    let blade_tip = clump_tip && (m.flags & (PR_MEADOW | PR_MEADOW_LIVE)) == (PR_MEADOW | PR_MEADOW_LIVE);
+    if (blade_tip || (clump_tip && (m.flags & PR_TEX) != 0u)) {
         // the meadow's blades (eo_landmarks::vegetation::meadow_tip; 255, every instance
         // before it and with --no-grass-color-variety, skips this): near the eye each blade
         // column of each card its own value (+-14 %) and cast, and the top of the cell (the
@@ -3407,10 +3413,16 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         // INFERRED from the species' flower colour words) faded out by 30 m so a far
         // meadow is not speckled.
         let dist = distance(in.world, frame.cam_pos.xyz);
-        let near = 1.0 - smoothstep(6.0, 25.0, dist);
-        let h = pr_hash3(vec3<f32>(floor(in.uv.x * 48.0), floor(in.local.x * 5.0) + 37.0, floor(in.local.z * 5.0) + 11.0));
-        s.albedo = s.albedo * mix(vec3<f32>(1.0), vec3<f32>(0.86 + 0.28 * h) * vec3<f32>(1.0 + 0.1 * (h - 0.5), 1.0, 1.0 - 0.16 * (h - 0.5)), near);
-        let up = clamp((0.248 - in.uv.y) / 0.246, 0.0, 1.0);
+        var up = in.uv.y;
+        if (blade_tip) {
+            // Blade colour variation is per strand. Its UV runs root to tip.
+            s.albedo = in.color * srgb_decode(unpack4x8unorm(inst.lamp).rgb) * 4.0;
+        } else {
+            let near = 1.0 - smoothstep(6.0, 25.0, dist);
+            let h = pr_hash3(vec3<f32>(floor(in.uv.x * 48.0), floor(in.local.x * 5.0) + 37.0, floor(in.local.z * 5.0) + 11.0));
+            s.albedo = s.albedo * mix(vec3<f32>(1.0), vec3<f32>(0.86 + 0.28 * h) * vec3<f32>(1.0 + 0.1 * (h - 0.5), 1.0, 1.0 - 0.16 * (h - 0.5)), near);
+            up = clamp((0.248 - in.uv.y) / 0.246, 0.0, 1.0);
+        }
         let kind = tip_word >> 6u;
         let amount = f32(tip_word & 63u) / 62.0;
         var tip_col = s.albedo * vec3<f32>(1.4, 1.3, 1.1);
@@ -3434,7 +3446,9 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
     if ((m.flags & PR_MEADOW) != 0u) {
         let dist = distance(in.world, frame.cam_pos.xyz);
         var live = in.color;
-        if ((m.flags & PR_MEADOW_LIVE) != 0u && inst.lamp != 0u) {
+        if (blade_tip) {
+            live = s.albedo;
+        } else if ((m.flags & PR_MEADOW_LIVE) != 0u && inst.lamp != 0u) {
             // the patch's cure (eo_landmarks::vegetation::meadow_patch_tint), sRGB x 4.
             live = live * srgb_decode(unpack4x8unorm(inst.lamp).rgb) * 4.0;
         }
@@ -5204,55 +5218,21 @@ fn pr_cut(in: PrOut) {
         if (tile.z > 0.0) {
             a = textureSampleLevel(pr_big, kit_sampler, pr_face_uv(tile, in.local), 1, 0.0).a;
         }
-    } else if ((m.flags & PR_BIG) != 0u) {
-        let vm = pr_instances[in.inst].model;
+    } else {
+        let vm = inst.model;
 // lsh:on+
-        // (`--leaf-shapes`) a survey tree's blade polygon: its kind's leaves, cut here
         if (pr_lsh_cut(in.uv, duvx, duvy, in.clip.xy, m.flags, m.layer, vm)) {
             return;
         }
 // lsh:end
-        if (pr_is_veg(vm)) {
-            // the vegetation's cards (leaf sprigs, grass blades): alpha from a
-            // sharper level (a quarter of the footprint, two mips finer) so thin
-            // blades keep their coverage instead of thinning to their base; the
-            // temporal resolve smooths the finer edge. The ground cover (grass,
-            // tufts, flowers) goes back to the footprint's own level from 10 m
-            // to 40 m, so its far blades soften and fade into the ground tone
-            // instead of standing as sharp strokes.
-            var k = 0.25;
-            if (vm >= PR_VEG_BASE + PR_VEG_GRASS && vm < PR_VEG_BASE + PR_VEG_ROCK) {
-                k = mix(0.25, 1.0, smoothstep(10.0, 40.0, distance(in.world, pr.cam.xyz)));
-            }
 // sf:MIP_BIAS-
-            a = textureSampleGrad(pr_big, kit_sampler, in.uv, m.layer, duvx * k, duvy * k).a;
-        } else {
-            a = textureSampleGrad(pr_big, kit_sampler, in.uv, m.layer, duvx, duvy).a;
-        }
-    } else if ((m.flags & PR_PARK_BOT) != 0u) {
-        // Sharpen alpha lookup by 1 mip (`0.5`, matching `props_leaf_pbr.wgsl`) alongside
-        // coverage-preserving mips so fine palm fingers & lance leaves stay crisp from 1 m to 250 m.
-        a = textureSampleGrad(kit_albedo, kit_sampler, in.uv, m.layer, duvx * 0.5, duvy * 0.5).a;
-    } else {
-        a = textureSampleGrad(kit_albedo, kit_sampler, in.uv, m.layer, duvx, duvy).a;
-    }
+        let bias = 1.0;
 // sf:MIP_BIAS+
-            let gs_c = taau_grad_scale();
-            a = textureSampleGrad(pr_big, kit_sampler, in.uv, m.layer, duvx * (k * gs_c), duvy * (k * gs_c)).a;
-        } else {
-            let gs_c = taau_grad_scale();
-            a = textureSampleGrad(pr_big, kit_sampler, in.uv, m.layer, duvx * gs_c, duvy * gs_c).a;
-        }
-    } else if ((m.flags & PR_PARK_BOT) != 0u) {
-        // Sharpen alpha lookup by 1 mip (`0.5`, matching `props_leaf_pbr.wgsl`) alongside
-        // coverage-preserving mips so fine palm fingers & lance leaves stay crisp from 1 m to 250 m.
-        let gs_c = taau_grad_scale() * 0.5;
-        a = textureSampleGrad(kit_albedo, kit_sampler, in.uv, m.layer, duvx * gs_c, duvy * gs_c).a;
-    } else {
-        let gs_c = taau_grad_scale();
-        a = textureSampleGrad(kit_albedo, kit_sampler, in.uv, m.layer, duvx * gs_c, duvy * gs_c).a;
-    }
+        let bias = taau_grad_scale();
 // sf:end
+        a = pr_mask_alpha(pr_big, kit_albedo, kit_sampler, m.layer, in.uv, duvx, duvy, vm, in.world,
+            (m.flags & PR_BIG) != 0u, (m.flags & PR_PARK_BOT) != 0u, (m.flags & PR_LEAF) != 0u, bias);
+    }
     if (a < pr.lens.y) {
         discard;
     }
@@ -5260,7 +5240,7 @@ fn pr_cut(in: PrOut) {
 
 @fragment
 fn prop_fs_cut(in: PrOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    pr_cut(in);
+    if (!PR_NANITE_FOLIAGE) { pr_cut(in); }
     return pr_shade(in, front, true);
 }
 // pc:end
@@ -5276,8 +5256,8 @@ fn prop_fs_fade(in: PrOut, @builtin(front_facing) front: bool) -> @location(0) v
 // pc:on+
 @fragment
 fn prop_fs_cut_fade(in: PrOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    pr_fade_test(in);
-    pr_cut(in);
+    if (!PR_NANITE_FOLIAGE) { pr_fade_test(in); }
+    if (!PR_NANITE_FOLIAGE) { pr_cut(in); }
     return pr_shade(in, front, true);
 }
 // pc:end
@@ -5314,7 +5294,7 @@ fn prop_fs_marine_glass_ids(in: PrOut) -> PrIdsOut {
 // pc:on+
 @fragment
 fn prop_fs_cut_ids(in: PrOut, @builtin(front_facing) front: bool) -> PrIdsOut {
-    pr_cut(in);
+    if (!PR_NANITE_FOLIAGE) { pr_cut(in); }
     var out: PrIdsOut;
     out.color = pr_shade(in, front, true);
     out.ids = vec2<u32>(0xfffffffdu, in.material);
@@ -5344,8 +5324,8 @@ fn prop_fs_fade_ids(in: PrOut, @builtin(front_facing) front: bool) -> PrIdsOut {
 // pc:on+
 @fragment
 fn prop_fs_cut_fade_ids(in: PrOut, @builtin(front_facing) front: bool) -> PrIdsOut {
-    pr_fade_test(in);
-    pr_cut(in);
+    if (!PR_NANITE_FOLIAGE) { pr_fade_test(in); }
+    if (!PR_NANITE_FOLIAGE) { pr_cut(in); }
     var out: PrIdsOut;
     out.color = pr_shade(in, front, true);
     out.ids = vec2<u32>(0xfffffffdu, in.material);

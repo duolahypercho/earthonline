@@ -60,6 +60,7 @@ mod people_hero;
 mod photo_finish;
 mod probe_counts;
 mod probe_grid;
+mod foliage_cutout;
 mod props;
 mod props_mesh_budget;
 mod dynamic_light;

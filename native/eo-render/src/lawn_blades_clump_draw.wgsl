@@ -50,6 +50,14 @@ fn lawn_vs(
     @builtin(vertex_index) vi: u32,
     @builtin(instance_index) ii: u32,
 ) -> LbOut {
+    return grass_live(vi, ii);
+}
+
+fn grass_live(vi: u32, ii: u32) -> LbOut {
+    return grass_pose(vi, ii, frame.cam_pos.xyz, skyu.wet.w, skyu.wind, lb_bend);
+}
+
+fn grass_pose(vi: u32, ii: u32, grass_eye: vec3f, grass_clock: f32, grass_wind: vec4f, bend_state: LbBendU) -> LbOut {
     if (ii >= arrayLength(&lb_tufts)) {
         return cs_off();
     }
@@ -110,7 +118,7 @@ fn lawn_vs(
     let s2 = fract(t_seed * 47.83 + bf * 0.1917);
     let s3 = fract(t_seed * 71.39 + bf * 0.4331);
 
-    let dist = distance(root, frame.cam_pos.xyz);
+    let dist = distance(root, grass_eye);
     let fade_far = smoothstep(13.0, 32.0, dist);
 
     // TAA-safe deterministic distance thinning with coverage-preserving width scaling.
@@ -203,7 +211,7 @@ fn lawn_vs(
     var width_dir = normalize(cross(up, lean_dir));
 
     // Gentle edge-on compensation keeps slender 4 mm blades temporally stable under TAA.
-    let to_cam = normalize(frame.cam_pos.xyz - root_blade);
+    let to_cam = normalize(grass_eye - root_blade);
     let cam_horiz = to_cam - up * dot(to_cam, up);
     let ch_len = length(cam_horiz);
     if (ch_len > 1e-4) {
@@ -338,15 +346,15 @@ fn lawn_vs(
     } else if (blade_kind >= 0.5) {
         wind_stiff = 0.85;
     }
-    let wind_amp = lb_bend.params.y * wind_stiff * clamp(h / 0.085, 0.35, 1.65);
-    let w2 = cs_wind(root.xz, t_seed * 6.2831853 + bf * 0.73, skyu.wet.w, wind_amp, skyu.wind);
+    let wind_amp = bend_state.params.y * wind_stiff * clamp(h / 0.085, 0.35, 1.65);
+    let w2 = cs_wind(root.xz, t_seed * 6.2831853 + bf * 0.73, grass_clock, wind_amp, grass_wind);
     var disp_xz = w2;
     var flatten = 0.0;
 
     // Live player / NPC / vehicle radial grass parting (`params.x == 0` in stills -> 0 iterations).
-    let bend_n = min(u32(lb_bend.params.x + 0.5), 16u);
+    let bend_n = min(u32(bend_state.params.x + 0.5), 16u);
     for (var bi = 0u; bi < bend_n; bi = bi + 1u) {
-        let imp = lb_bend.impulses[bi];
+        let imp = bend_state.impulses[bi];
         if (abs(root.y - imp.y) > 1.8) {
             continue;
         }
@@ -444,32 +452,13 @@ fn lawn_vs(
     return out;
 }
 
-fn lb_shade(in: LbOut, front: bool) -> vec4<f32> {
-    let v = normalize(frame.cam_pos.xyz - in.world);
-    let n_terr = normalize(in.n_terr);
-    var n_blade = normalize(in.n_blade);
-    if (!front) {
-        n_blade = -n_blade;
-    }
-
-    let t_v = clamp(in.blade.x, 0.0, 1.0);
-    let lush_ring = clamp(in.blade.y, 0.0, 1.0);
-    let b_seed = in.blade.z;
-    let kind = in.blade.w;
-    let is_straw = kind >= 0.5 && kind < 1.5;
-    let is_thatch = kind >= 1.5 && kind < 2.5;
-    let is_dandelion = kind >= 2.5 && kind < 3.5;
-    let is_clover = kind >= 3.5 && kind < 4.5;
-    let is_rosette = is_dandelion || is_clover;
-    let is_dry = is_straw || is_thatch || kind >= 4.5;
-
-    let side_u = in.extra.x;
-    let crown_r = in.extra.y;
-    let fade_far = in.extra.z;
-    let sun_lean_dot = in.extra.w;
-    let flush_edge_w = in.edge_info.x;
-    let wall_k = in.edge_info.y;
-
+fn grass_margin(blade: vec4f, extra: vec4f) -> vec2f {
+    let t_v = clamp(blade.x, 0.0, 1.0);
+    let b_seed = blade.z;
+    let is_dandelion = blade.w >= 2.5 && blade.w < 3.5;
+    let is_clover = blade.w >= 3.5 && blade.w < 4.5;
+    let side_u = extra.x;
+    let fade_far = extra.z;
     // Analytical botanical leaf-margin cutouts (alpha < 0.5 -> discard in `lawn_fs` / `lawn_fs_ids`):
     // - Dandelion / cat's-ear (`kind == 3`): backward-pointing serrated sawtooth lobes + wavy curl.
     // - Creeping clover (`kind == 4`): 3 distinct rounded shamrock leaflets on one low pad.
@@ -501,6 +490,42 @@ fn lb_shade(in: LbOut, front: bool) -> vec4<f32> {
         }
         leaf_ripple = sin(p_c.x * 4.5) * 0.16;
     }
+    return vec2f(cut_alpha, leaf_ripple);
+}
+
+fn grass_cut(blade: vec4f, extra: vec4f) -> bool {
+    return grass_margin(blade, extra).x < 0.5;
+}
+
+fn lb_shade(in: LbOut, front: bool) -> vec4<f32> {
+    let v = normalize(frame.cam_pos.xyz - in.world);
+    let n_terr = normalize(in.n_terr);
+    var n_blade = normalize(in.n_blade);
+    if (!front) {
+        n_blade = -n_blade;
+    }
+
+    let t_v = clamp(in.blade.x, 0.0, 1.0);
+    let lush_ring = clamp(in.blade.y, 0.0, 1.0);
+    let b_seed = in.blade.z;
+    let kind = in.blade.w;
+    let is_straw = kind >= 0.5 && kind < 1.5;
+    let is_thatch = kind >= 1.5 && kind < 2.5;
+    let is_dandelion = kind >= 2.5 && kind < 3.5;
+    let is_clover = kind >= 3.5 && kind < 4.5;
+    let is_rosette = is_dandelion || is_clover;
+    let is_dry = is_straw || is_thatch || kind >= 4.5;
+
+    let side_u = in.extra.x;
+    let crown_r = in.extra.y;
+    let fade_far = in.extra.z;
+    let sun_lean_dot = in.extra.w;
+    let flush_edge_w = in.edge_info.x;
+    let wall_k = in.edge_info.y;
+
+    let margin = grass_margin(in.blade, in.extra);
+    let leaf_ripple = margin.y;
+    let cut_alpha = margin.x;
     if (cut_alpha < 0.5) {
         return vec4<f32>(0.0, 0.0, 0.0, 0.0);
     }
