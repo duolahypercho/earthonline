@@ -45,6 +45,7 @@ pub(super) fn sample(frame: u64) -> bool {
 
 pub(super) struct Capture {
     view: Option<VisibilityView>,
+    roster: Option<Value>,
     material_bound: Option<bool>,
     owner_plan: Result<issued::CopyPlan, &'static str>,
     source: Option<wgpu::Buffer>,
@@ -81,6 +82,10 @@ impl Capture {
             _ => Err("owner_or_visibility_unavailable"),
         };
         let owner_bytes = owner_plan.as_ref().map_or(0, |plan| plan.bytes);
+        // The same camera may have replaced a bank by the time the GPU
+        // readback drains. Pair this immutable slot table with its roster.
+        let roster = draw.filter(|_| owner_plan.is_ok() && r.city_shaded.is_some())
+            .map(|c| c.roster());
         let mut vt = r.cc0.virtual_report();
         let source = r.cc0.active_vt().filter(|a| a.ready()).and_then(|a| {
             let (src, _) = r.cc0.table_buffers()?;
@@ -116,6 +121,7 @@ impl Capture {
         }
         Some(Self {
             view,
+            roster,
             material_bound,
             owner_plan,
             source,
@@ -171,7 +177,7 @@ impl Capture {
                 measured = issued::Sample {
                     slots: &v.slots, objects: s.objects, geometry,
                     commands: images.get(..s.geometry_bytes)?, plan, owners, pixels, depth,
-                }.measure_with_keys(face_keys);
+                }.measure_with_keys(face_keys, self.roster.as_ref());
             }
             let mut summary = decode(pixels, depth, s.objects, |hit| v.decode(hit))?;
             if summary["state"] == "winner_limit_exceeded" {

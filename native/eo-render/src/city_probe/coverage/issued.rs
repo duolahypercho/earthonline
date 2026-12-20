@@ -11,6 +11,8 @@ use crate::{
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+mod objects;
+
 type Check<T> = Result<T, &'static str>;
 
 pub(super) struct CopyPlan {
@@ -94,13 +96,15 @@ struct Parent {
     capacity: usize,
     first: usize,
     group: usize,
-    issued: usize,
+    ordinal: usize,
+    lane: Option<usize>,
+    cluster_min: u32,
+    cluster_max: u32,
 }
 
 #[derive(Default)]
 struct Faces {
-    group: usize,
-    lane: Option<usize>,
+    parent: usize,
     issued: u128,
     seen: u128,
 }
@@ -119,17 +123,41 @@ struct Counts {
 }
 
 impl Counts {
+    fn issued_pixels(&self) -> usize {
+        self.equal + self.closer + self.farther
+    }
+
+    fn add(&mut self, other: &Self) {
+        self.draws += other.draws;
+        self.faces += other.faces;
+        self.unissued += other.unissued;
+        self.equal += other.equal;
+        self.zero_equal += other.zero_equal;
+        self.closer += other.closer;
+        self.farther += other.farther;
+        self.shaded += other.shaded;
+        self.shaded_depth_matches += other.shaded_depth_matches;
+    }
+
     fn report(&self, measured: bool) -> Value {
         let mut result = json!({
             "issued_draws":self.draws, "issued_faces":self.faces,
-            "issued_winner_pixels":self.equal + self.closer + self.farther,
+            "issued_winner_pixels":self.issued_pixels(),
             "depth_matched_pixels":self.equal, "zero_depth_matches":self.zero_equal,
-            "occluded_pixels":self.closer, "camera_farther_pixels":self.farther,
+            "camera_farther_pixels":self.farther,
             "unissued_winner_pixels":self.unissued
         });
         if measured {
+            // Raster and material D32 can differ even for the same surface.
+            // Only the key decides whether the issued winner was shaded.
+            result["camera_nearer_pixels"] = json!(self.closer);
             result["final_shaded_pixels"] = json!(self.shaded);
+            result["issued_minus_shaded_pixels"] = json!(self.issued_pixels() - self.shaded);
             result["shaded_depth_matches"] = json!(self.shaded_depth_matches);
+            result["shaded_depth_mismatches"] = json!(self.shaded - self.shaded_depth_matches);
+        } else {
+            // Legacy name for the depth-only comparison, before key capture.
+            result["occluded_pixels"] = json!(self.closer);
         }
         result
     }
@@ -149,10 +177,14 @@ pub(super) struct Sample<'a> {
 impl Sample<'_> {
     #[cfg(test)]
     pub(super) fn measure(&self) -> Check<Value> {
-        self.measure_with_keys(None)
+        self.measure_with_keys(None, None)
     }
 
-    pub(super) fn measure_with_keys(&self, keys: Option<&[u8]>) -> Check<Value> {
+    pub(super) fn measure_with_keys(
+        &self,
+        keys: Option<&[u8]>,
+        roster: Option<&Value>,
+    ) -> Check<Value> {
         let scene = self.plan.scene;
         let data = self.owners;
         if data.len() as u64 != self.plan.bytes || scene > self.objects {
@@ -178,7 +210,13 @@ impl Sample<'_> {
             .ok_or("missing_object_table")?;
         let mut parents = BTreeMap::<u32, Parent>::new();
         for slot in self.slots {
-            parents.entry(slot[0]).or_default().capacity += 128;
+            let p = parents.entry(slot[0]).or_insert_with(|| Parent {
+                cluster_min: slot[2],
+                ..Default::default()
+            });
+            p.capacity += 128;
+            p.cluster_min = p.cluster_min.min(slot[2]);
+            p.cluster_max = p.cluster_max.max(slot[2]);
         }
         let prefix = self.plan.sparse.as_ref().map_or(scene as usize, Vec::len);
         let mut logical = 2 + scene as usize;
@@ -186,6 +224,7 @@ impl Sample<'_> {
         let mut routed = 0;
         let mut groups = Vec::<(u32, u32, Counts)>::new();
         for (ordinal, (&id, p)) in parents.iter_mut().enumerate() {
+            p.ordinal = ordinal;
             let pointer = if let Some(ids) = &self.plan.sparse {
                 if ids.get(ordinal) != Some(&id) {
                     return Err("bad_sparse_pointer");
@@ -230,15 +269,15 @@ impl Sample<'_> {
             .slots
             .iter()
             .map(|slot| Faces {
-                group: parents[&slot[0]].group,
+                parent: parents[&slot[0]].ordinal,
                 ..Default::default()
             })
             .collect::<Vec<_>>();
-        let mut totals = Counts::default();
+        // Dense counters keep the full-resolution walk free of object-map
+        // lookups. Reduce them to totals only after validating every key.
+        let mut counts: Vec<Counts> = parents.values().map(|_| Counts::default()).collect();
         let lanes = self.geometry["lanes"].as_array().ok_or("missing_lanes")?;
-        let mut lane_counts = Vec::with_capacity(lanes.len());
         for (lane_id, lane) in lanes.iter().enumerate() {
-            let mut issued = Counts::default();
             let number = |name: &str| {
                 lane[name]
                     .as_u64()
@@ -277,7 +316,7 @@ impl Sample<'_> {
                 let o = bytemuck::try_pod_read_unaligned::<GpuObject>(&objects[at..at + stride])
                     .map_err(|_| "invalid_object")?;
                 let count = (n / 3) as usize;
-                if p.issued != 0
+                if p.lane.is_some()
                     || instances != 1
                     || n % 3 != 0
                     || n > o.index_count
@@ -292,11 +331,9 @@ impl Sample<'_> {
                 {
                     return Err("invalid_virtualized_command");
                 }
-                p.issued = count;
-                for c in [&mut totals, &mut groups[p.group].2, &mut issued] {
-                    c.draws += 1;
-                    c.faces += count;
-                }
+                p.lane = Some(lane_id);
+                counts[p.ordinal].draws = 1;
+                counts[p.ordinal].faces = count;
                 for i in p.first..p.first + count {
                     let key = word(data, i)?;
                     let at = (key >> 8).checked_sub(1).ok_or("empty_face_key")? as usize;
@@ -314,10 +351,8 @@ impl Sample<'_> {
                         return Err("duplicate_issued_face");
                     }
                     faces[at].issued |= mask;
-                    faces[at].lane = Some(lane_id);
                 }
             }
-            lane_counts.push(issued);
         }
         if !lists.is_empty() {
             return Err("unexpected_command_tail");
@@ -357,35 +392,43 @@ impl Sample<'_> {
             }
             let mask = 1u128 << (key & 127);
             f.seen |= mask;
+            let c = &mut counts[f.parent];
             if shaded_key != 0 {
                 if shaded_key != key || f.issued & mask == 0 || camera == 0. {
                     return Err("invalid_shaded_face");
                 }
-                let lane = f.lane.ok_or("shaded_without_lane")?;
-                if !matches!(lanes[lane]["word"].as_u64(), Some(0 | 28 | 22)) {
-                    return Err("shaded_outside_ownership_lane");
-                }
-                for c in [&mut totals, &mut groups[f.group].2, &mut lane_counts[lane]] {
-                    c.shaded += 1;
-                    c.shaded_depth_matches += usize::from(camera.to_bits() == raster.to_bits());
-                }
+                c.shaded += 1;
+                c.shaded_depth_matches += usize::from(camera.to_bits() == raster.to_bits());
             }
-            for c in [&mut totals, &mut groups[f.group].2] {
-                if f.issued & mask == 0 {
-                    c.unissued += 1;
-                } else if camera.to_bits() == raster.to_bits() {
-                    c.equal += 1;
-                    c.zero_equal += usize::from(camera == 0.);
-                } else if camera > raster {
-                    // Reversed Z. Larger D32 is nearer the eye.
-                    c.closer += 1;
-                } else {
-                    c.farther += 1;
-                }
+            if f.issued & mask == 0 {
+                c.unissued += 1;
+            } else if camera.to_bits() == raster.to_bits() {
+                c.equal += 1;
+                c.zero_equal += usize::from(camera == 0.);
+            } else if camera > raster {
+                // Reversed Z. Larger D32 is nearer the eye.
+                c.closer += 1;
+            } else {
+                c.farther += 1;
             }
         }
         if faces.iter().any(|f| f.issued & !f.seen != 0) {
             return Err("issued_face_without_winner");
+        }
+        let mut totals = Counts::default();
+        let mut lane_counts: Vec<_> = lanes.iter().map(|_| Counts::default()).collect();
+        for p in parents.values() {
+            let c = &counts[p.ordinal];
+            if let Some(lane) = p.lane {
+                if c.shaded != 0 && !matches!(lanes[lane]["word"].as_u64(), Some(0 | 28 | 22)) {
+                    return Err("shaded_outside_ownership_lane");
+                }
+                lane_counts[lane].add(c);
+            } else if c.shaded != 0 {
+                return Err("shaded_without_lane");
+            }
+            totals.add(c);
+            groups[p.group].2.add(c);
         }
         groups.sort_unstable_by_key(|(kind, lod, _)| (*kind, *lod));
         let rows = groups
@@ -414,11 +457,17 @@ impl Sample<'_> {
         });
         if keys.is_some() {
             result["pixel_source"] = json!("early_opaque_city_material_r32uint");
+            result["depth_comparison"] = json!("independent_reversed_d32_histogram");
+            result["issued_minus_shaded_pixels"] = json!(totals.issued_pixels() - totals.shaded);
             result["by_lane"] = json!(lanes.iter().zip(lane_counts).map(|(lane,c)| json!({
                 "name":lane["name"], "word":lane["word"],
                 "issued_draws":c.draws, "issued_faces":c.faces,
+                "issued_winner_pixels":c.issued_pixels(),
+                "issued_minus_shaded_pixels":c.issued_pixels()-c.shaded,
                 "final_shaded_pixels":c.shaded, "shaded_depth_matches":c.shaded_depth_matches,
+                "shaded_depth_mismatches":c.shaded-c.shaded_depth_matches,
             })).collect::<Vec<_>>());
+            objects::export(&mut result, &parents, &counts, objects, lanes, roster)?;
         }
         Ok(result)
     }
@@ -617,7 +666,8 @@ mod tests {
             pixels: bytemuck::cast_slice(&pixels),
             depth: bytemuck::cast_slice(&depth),
         };
-        let measure = |keys: &[u32]| sample.measure_with_keys(Some(bytemuck::cast_slice(keys)));
+        let measure =
+            |keys: &[u32]| sample.measure_with_keys(Some(bytemuck::cast_slice(keys)), None);
         let result = measure(&[0, 256, 512, 0, 0, 0]).unwrap();
         assert_eq!(result["totals"]["depth_matched_pixels"], 3);
         assert_eq!(result["final_shaded_pixels"], 2);
@@ -632,5 +682,102 @@ mod tests {
         assert_eq!(measure(&[512, 0, 0, 0, 0, 0]), Err("invalid_shaded_face"));
         assert_eq!(measure(&[0, 0, 0, 0, 513, 0]), Err("invalid_shaded_face"));
         assert_eq!(measure(&[0, 0, 0, 0, 0, 256]), Err("shaded_without_raster"));
+    }
+
+    #[test]
+    fn one_ulp_nearer_is_still_shaded_and_object_rows_follow_current_banks() {
+        // Indirect order, slot ID and GPU object ID intentionally disagree.
+        let part = |kind, role, first| {
+            let mut o = GpuObject::new(kind, [0.; 3], [1.; 3], first, 6, 0);
+            o.lod_role = role;
+            o.lod_group = 31;
+            o.material = 90;
+            o
+        };
+        let objects = [
+            part(ObjectKind::Building, crate::scene::LOD_KIT_BOX, 0),
+            part(ObjectKind::Kit, LOD_KIT_MID, 6),
+            part(ObjectKind::Kit, crate::scene::LOD_KIT_NEAR, 12),
+        ];
+        let args = bytes(
+            &objects,
+            &[[3, 1, 100, 0, 1], [6, 1, 103, 0, 2], [3, 1, 109, 0, 0]],
+        );
+        let slots = [
+            [2, 91, 148, 0],
+            [1, 92, 20, 0],
+            [0, 90, 8, 0],
+            [2, 93, 149, 0],
+        ];
+        let plan = CopyPlan::new(3, &slots, u64::MAX).unwrap();
+        let mut owners = [0u32; 5 + 4 * 128];
+        owners[..6].copy_from_slice(&[3, 1920, 5, 133, 261, 768]);
+        owners[133] = 512;
+        owners[261..263].copy_from_slice(&[256, 1024]);
+        let z = 0.5f32;
+        let pixels = [256u32, 256, 512, 768, 1024].map(|id| [id, z.to_bits()]);
+        let depths = [f32::from_bits(z.to_bits() + 1), z, z, z, z];
+        let keys = [256u32, 0, 512, 0, 1024];
+        let geometry = report(3);
+        let sample = Sample {
+            slots: &slots,
+            objects: 3,
+            plan: &plan,
+            geometry: &geometry,
+            commands: &args,
+            owners: bytemuck::cast_slice(&owners),
+            pixels: bytemuck::cast_slice(&pixels),
+            depth: bytemuck::cast_slice(&depths),
+        };
+        let legacy = sample.measure().unwrap();
+        assert_eq!(legacy["totals"]["occluded_pixels"], 1);
+        assert!(legacy.get("by_object").is_none());
+        let mut roster = json!({
+            "static_clusters":20, "bank_clusters":128, "banks":2, "camera":true,
+            "active":[
+                {"bank":0,"object":1,"source":"Kit","clusters":1,"first_serial":7,"tile":87},
+                {"bank":1,"object":2,"source":"Kit","clusters":2,"first_serial":9,"tile":99}
+            ]
+        });
+        let read = |roster: &Value| {
+            sample
+                .measure_with_keys(Some(bytemuck::cast_slice(&keys)), Some(roster))
+                .unwrap()
+        };
+        let result = read(&roster);
+        for row in [&result["totals"], &result["by_lane"][0]] {
+            assert_eq!(row["issued_winner_pixels"], 5);
+            assert_eq!(row["final_shaded_pixels"], 3);
+            assert_eq!(row["issued_minus_shaded_pixels"], 2);
+            assert_eq!(row["shaded_depth_mismatches"], 1);
+            assert!(row.get("occluded_pixels").is_none());
+        }
+        assert_eq!(result["totals"]["camera_nearer_pixels"], 1);
+        let rows = &result["by_object"];
+        for (n, (id, name)) in [(2, "kit_near"), (1, "kit_mid"), (0, "kit_box")]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(rows[n]["object_id"], id);
+            assert_eq!(rows[n]["role"], name);
+            assert_eq!(rows[n]["lod_group"], 31);
+            assert_eq!(rows[n]["final_shaded_pixels"], id);
+            assert_eq!(rows[n]["object_sha256"].as_str().unwrap().len(), 64);
+        }
+        assert_eq!(rows[0]["cluster_source"]["path"], "camera_bank");
+        assert_eq!(rows[0]["cluster_source"]["bank"], 1);
+        assert_eq!(rows[0]["cluster_source"]["first_serial"], 9);
+        assert_eq!(rows[0]["issued_minus_shaded_pixels"], 1);
+        assert_eq!(rows[2]["cluster_source"]["path"], "static");
+        assert_eq!(result["object_export"]["unresolved_exported_sources"], 0);
+        // A new bank owner cannot relabel an earlier GPU result.
+        roster["active"][1]["object"] = json!(77);
+        let stale = read(&roster);
+        assert_eq!(
+            stale["by_object"][0]["cluster_source"]["path"],
+            "unavailable"
+        );
+        assert_eq!(stale["object_export"]["unresolved_exported_sources"], 1);
+        assert_eq!(stale["final_shaded_pixels"], 3);
     }
 }
