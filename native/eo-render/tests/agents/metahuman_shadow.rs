@@ -417,6 +417,16 @@ fn fitted_portrait_pixels_follow_expression_groom_and_inset() {
         let control = make(false);
         portrait(&ctx, &control, &cam);
         let cascade = submit(&control, &frame);
+        if let Some(dir) = std::env::var_os("EO_PORTRAIT_TEST_FRAMES") {
+            std::fs::create_dir_all(&dir).unwrap();
+            for (tag, pic) in [("empty", &empty), ("neutral", &neutral), ("smile", &smile),
+                ("scalp", &hair), ("restored", &restored), ("cascade", &cascade)] {
+                let file = std::fs::File::create(Path::new(&dir).join(format!("{tag}.png"))).unwrap();
+                let mut png = png::Encoder::new(file, PW, PH);
+                png.set_color(png::ColorType::Rgba);
+                png.write_header().unwrap().write_image_data(bytemuck::cast_slice(&pic.rgba)).unwrap();
+            }
+        }
         let vp = cam.view_proj();
         let inverse = vp.inverse();
         let lod = lib.meshes[mesh.lod0_mesh as usize];
