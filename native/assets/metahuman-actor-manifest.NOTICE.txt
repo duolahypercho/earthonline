@@ -1,0 +1,37 @@
+Reference 02 is an optional, locally cooked test character. Only the
+provenance and verification data in metahuman-actor-manifest.json belong
+in Git. The game and setup-assets.py never download this pack.
+
+Unreal Engine, Copyright 1998-2026 Epic Games, Inc. All rights reserved.
+The manifest records the source paths, revisions and SHA-256 hashes.
+The applicable Epic agreement is in eo-agents/LICENSES/UnrealEngine-5.9.txt
+under native/. The local UE GitDependencies inputs, the Oodle decoder,
+the assembled files and their derivatives have separate source terms.
+Keep them out of the code bundle and public downloads.
+
+The offline DNA bridge uses MIT OpenRigLogic, Copyright (c) 2026 Epic Games,
+Inc. The Humanoit catalog and converter reference use MIT, Copyright (c)
+2026 Avetis Zakharyan and Humanoit contributors. See THIRD_PARTY_NOTICES.md
+for the exact upstream references and required notices. The runtime does
+not contain the offline adapter or SDK.
+
+To check the specific reference pack from the repository root, run
+
+    python3 native/tools/metahuman_manifest.py --pack DIR
+
+The command verifies cast.json, its 15 component files and the agreement.
+Omit --pack to use EO_METAHUMAN_ACTOR or external/metahuman-actor. A valid
+different cook intentionally does not match this reference.
+
+To regenerate, run the separate cooker's verify_portrait.py against the
+original inputs and binaries, without capture arguments. Use its JSON
+output, the cooker's scripts/metahuman directory and its full revision.
+
+    python3 native/tools/metahuman_manifest.py --pack DIR \
+        --inventory INVENTORY.json --cooker SCRIPTS_DIR --revision COMMIT
+
+For the supervised game use --human-generator --human-body
+--metahuman-actor DIR. Use --strand-hair --strand-depth-order
+--people-eye-chart --people-inset-shadows for the close-up comparison.
+Confirm the loaded SHA-256 and the live pose via the actor diagnostics
+described in native/README.md. The ordinary cast remains the default.

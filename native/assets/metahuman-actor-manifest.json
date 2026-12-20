@@ -1,0 +1,1069 @@
+{
+  "schema": 1,
+  "generator": "native/tools/metahuman_manifest.py",
+  "name": "Reference 02",
+  "optional": true,
+  "automatic_download": false,
+  "install": {
+    "relative_dir": "external/metahuman-actor",
+    "environment": "EO_METAHUMAN_ACTOR",
+    "switch": "--metahuman-actor",
+    "disable": "--no-metahuman-actor"
+  },
+  "provenance": {
+    "asset_scope": "Private local cook from UE 5.9 reference DNA and PCA. No Creator-authored export.",
+    "attribution": "Unreal Engine, Copyright 1998-2026 Epic Games, Inc. All rights reserved.",
+    "terms": "native/eo-agents/LICENSES/UnrealEngine-5.9.txt",
+    "terms_sha256": "f3335b8899e7f2498fb3a632e83914f4765073acdbe580432befd52575826134",
+    "notices": "THIRD_PARTY_NOTICES.md",
+    "distribution": "Metadata only. No grant to redistribute character files or the offline Oodle decoder.",
+    "identity": 2,
+    "seed": 42,
+    "bind_joints": 55,
+    "clips": [
+      "idle",
+      "sit",
+      "walk"
+    ],
+    "head": "SKM_Face with regional PCA. chr_0060 1K neutral tone, 4K masks, 2K noise, tiled 1K microdetail.",
+    "body": "SKM_Body fitted with body_model.dna. Earth Online 55-joint bind and motion.",
+    "face": "Iris001_01, Iris_A, EyeSclera, EyeEdge, eye occlusion and teeth materials.",
+    "groom": "Hair_S_CurlyFade, Eyebrows_M_Natural and Eyelashes_S_Fine. Earth Online hair colour.",
+    "wardrobe": "Epic BodyShapeB default shirt and shorts. Earth Online shoes using the garment fabric.",
+    "decoder": "liboo2coremac64.2.9.16.dylib is an offline tool only."
+  },
+  "gitdeps": {
+    "origin": "https://github.com/UnrealEngine/UnrealEngine",
+    "revision": "6f69c116a96f7664f770d8b5cb6e05ca9cc33a09",
+    "manifest": "Engine/Build/Commit.gitdeps.xml",
+    "manifest_sha256": "0f805bf7657f34d6b6ef2eb4c1b118b03413420ae754968ce562464944f9117e",
+    "inputs": [
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Body/IdentityTemplate/body_model.dna",
+        "bytes": 65123071,
+        "sha256": "a3e2041d6b3f283de63a81a0473788213cdf1074090c51e88dd7ba56c33e4803",
+        "blob": "45ddad8eba557ab1b6b387eeee505426f2dba65e",
+        "pack": "a84d72e4d8316775c1ee851d8e0263ccff66f1a3"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Face/IdentityTemplate/rig_calibration_models/geo_and_bindpose.pca",
+        "bytes": 40811857,
+        "sha256": "e6ab11ccd00be644d51b5234bebcb6fa62cdb34e5b6b91925c66a63db3c3ed2e",
+        "blob": "760b2f59c8a8cb5494a4a58f149a63c6438bdd48",
+        "pack": "a856a1ac6195f2bb746130b163c49066a28ab535"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Common/Material_Functions/MF_blendNormals.uasset",
+        "bytes": 12513,
+        "sha256": "ad870763099ae4a7d5a1de027f42745612a281192b602f17084486c9386eecf9",
+        "blob": "08818ed8c4ac8a2061bb086bdb5ef857f782e18b",
+        "pack": "ba980f0d7e5b650212db313f5eaf9e3fa0a5e65a"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Common/Material_Functions/MF_normalStrength.uasset",
+        "bytes": 5580,
+        "sha256": "8608578ad05bfff955243b4cf3d91d8033a3527074ea7d12c6b00137071f0d15",
+        "blob": "f57361fa3a24dcd11ac84552d499caefb8629a66",
+        "pack": "ba980f0d7e5b650212db313f5eaf9e3fa0a5e65a"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Common/Material_Functions/MF_ruler.uasset",
+        "bytes": 7087,
+        "sha256": "aaf0f9ff9a4b4d2d2b4dd832b4efd06b274bb87170cc77dd10364fbf4913e59d",
+        "blob": "5606613da7a6ff095fea70f9df08c98b6a4d907a",
+        "pack": "ba980f0d7e5b650212db313f5eaf9e3fa0a5e65a"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Eye/Materials/MI_eye_occlusion_unified.uasset",
+        "bytes": 17048,
+        "sha256": "c959d188bf83136f17f0a4ed964edb61e20ae4b2e7d11151fe3768e66ef975e0",
+        "blob": "aaeee531d3079f4adf8db6d95e2452ff12de40a3",
+        "pack": "ba980f0d7e5b650212db313f5eaf9e3fa0a5e65a"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Eye/Materials/M_eye_occlusion_unified.uasset",
+        "bytes": 101307,
+        "sha256": "edceba177508639333e5a3849e14412dce718cf7226cf2f3bae321110b13fe73",
+        "blob": "82d637744bc05a2c80b402a22940cbef24ad4730",
+        "pack": "ba980f0d7e5b650212db313f5eaf9e3fa0a5e65a"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Eye/Textures/Iris/T_Iris_A_N.uasset",
+        "bytes": 5967346,
+        "sha256": "8396abb81d641abbcef685c0f31f010f7067baee895f0ea1b211c3a385ce2d8c",
+        "blob": "fcf2e5453e9270c4f56449cfa5bc3df8d4e56b50",
+        "pack": "4dd1592441ed49e7839870d5f85ee46ec12ba1ea"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Eye/Textures/T_EyeEdge_Masks.uasset",
+        "bytes": 223547,
+        "sha256": "1d44d7332b1e267bbc6270c6315411344afa2ad96e9b6ae0e47887a042910f31",
+        "blob": "eff7a7a2f999f0d71822772abfdfbd3cea2bec6b",
+        "pack": "86065b45ef9a44612a9c565bc73ad173ea8c42cc"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Eye/Textures/T_EyeMidPlaneDisplacement.uasset",
+        "bytes": 1108267,
+        "sha256": "76a5f29d19ea9f97696b4f495341b9e864163f6d3f86da5b006d4f819d4c8145",
+        "blob": "c2cea2a5b71245c9149ecb7305758aa1df46bb97",
+        "pack": "07cadfc56c92ccd5e28fe6d66572af1e2d1b7131"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Eye/Textures/T_EyeSclera_D.uasset",
+        "bytes": 3952830,
+        "sha256": "a5765507ff8707d292b344acdcddf1c627653f875da098574ee08268e866681d",
+        "blob": "586b359992ab519fa0a9c00d7fe34887f20cf7e1",
+        "pack": "438e29ae636b6e5974b9fe2920506835a80ece79"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Eye/Textures/T_EyeSclera_N.uasset",
+        "bytes": 15317430,
+        "sha256": "19eaee148e0cd42d0d1998c6a0dd8e9d5051dac116e4c55b5eeff5f6e348b7e8",
+        "blob": "95afd7211a0a08d6234c3bf713f2745a24db031d",
+        "pack": "59105f47bdf1297eec863f6673a599d8dcbefc4f"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Eye/Textures/T_Iris001_01_D.uasset",
+        "bytes": 1425722,
+        "sha256": "f1a457a51fe453a4805415ccb3ec52bf4f959bea5da2b62e5489890e673f25c0",
+        "blob": "b3df78335c4f531a7d26115de61c6fd5d90a01b4",
+        "pack": "2d3e53450428e52b8ba3fd8c6b4ade3856438f15"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Skin/Material_Functions/MF_skin_cavity.uasset",
+        "bytes": 64668,
+        "sha256": "4a841d2bd80dc49e0cbfff10cb0ed6cd12e683c7775fd4d0097239134e93b013",
+        "blob": "0ca81e8cc7a48d6fc6cb26a439d4b35257f72053",
+        "pack": "25ba6946b9aef8de1d370d2d57ebc6d83ada94e4"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Skin/Material_Functions/MF_skin_globalAdjustments.uasset",
+        "bytes": 44555,
+        "sha256": "6f81174dd95ec3afda747109785c8a94ad1b5f977e392fe2dd06b07c1a68bccf",
+        "blob": "27043eaa61004b3c96ade914880d6d9420a36859",
+        "pack": "ec99cf532f151842f91ebe36c3fa011719b21842"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Skin/Material_Functions/MF_skin_microSkinDetails.uasset",
+        "bytes": 55224,
+        "sha256": "452b1828909822f8026cd7ed81627dce1e6fb3c56f34992cfd6a50ebabb73d38",
+        "blob": "adcf7d7ef065a931e1199edbecb192007c2a4b70",
+        "pack": "25ba6946b9aef8de1d370d2d57ebc6d83ada94e4"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Skin/Material_Functions/MF_skin_regionAdjustments.uasset",
+        "bytes": 85917,
+        "sha256": "9fa22ade8c13d7a928871177a03100ecbdf0b3232cfa8476283fbb0af721ef33",
+        "blob": "733e670b0858358a51698191fa9163237879c85e",
+        "pack": "a62fae7236436c4511319dd5cc137b173a60f32c"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Skin/Material_Functions/MF_skin_regionMasks.uasset",
+        "bytes": 117580,
+        "sha256": "2dd952fec280a69f8689e2185036a8c653d6cfcac5ff4470c43e6b2ab8ca3f51",
+        "blob": "fd36a03d979b19ba2361df41a941f442e4a1168a",
+        "pack": "5e2f1fce700277bb8c5ff942ad5065092f191ad3"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Skin/Material_Functions/MF_skin_region_roughness.uasset",
+        "bytes": 350522,
+        "sha256": "0adfbfa2e1ab454fc190fae15796520daa362dbef027e7ce1b55113cca1ad4e5",
+        "blob": "d7c066b8ee1e18ab1f4498a084fb85e037c82b38",
+        "pack": "eba3c905fb6473bce4ce064c964c1204b1bc50a6"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Skin/Material_Functions/MF_skin_region_specular.uasset",
+        "bytes": 217074,
+        "sha256": "2265462fcdd41b04bdb62c9b2c3c6c3ef4d86c5f398c9e8287e2df66db2581f8",
+        "blob": "8c3513a84141ca659128f8166493769450f55e3b",
+        "pack": "8e949532a5d7545c0f84a8d845d61d3acbd81fad"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Skin/Materials/MI_skin_unified_MH_preset_Baked.uasset",
+        "bytes": 106228,
+        "sha256": "1b6f1672f148311a4863fed58a4318ee77c72496728903cef2381068cc555108",
+        "blob": "41a827fc927a91e634e4ada5fbecbcfda644c7f8",
+        "pack": "238298ccc6d4474c0d8ab4b1e6e349029f820210"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Skin/Materials/M_skin_unified.uasset",
+        "bytes": 158157,
+        "sha256": "b9766c47b61d933340f614ea008a6e812d99f6e9896f675ff6893dd759008386",
+        "blob": "9482f322896e0584525f942daea27acd08b816eb",
+        "pack": "25ba6946b9aef8de1d370d2d57ebc6d83ada94e4"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Skin/Materials/SSP_skin_unified.uasset",
+        "bytes": 2107,
+        "sha256": "a8d740f5647a44b1528066a2d75a4f005415840e667d87a669c1eabab4a8b32e",
+        "blob": "70d1760de7b76e5875670ea970957d7fb46e3a79",
+        "pack": "ec99cf532f151842f91ebe36c3fa011719b21842"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Skin/Textures/Skin_Regions/Regular/T_region_body_A_1.uasset",
+        "bytes": 4064709,
+        "sha256": "f6a14b737f3ba18a8e4ded1521cf409e4edfd5eea24a36d7bace3a2384f046cd",
+        "blob": "9c1337e6ceb527d45fa99b4fe1ad8848b2a5b6c1",
+        "pack": "b89fb5013cb7ec0ab54bd8469cc35dc9c9c0227a"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Skin/Textures/Skin_Regions/Regular/T_region_body_B_1.uasset",
+        "bytes": 709525,
+        "sha256": "da9e2b2e9239c84d269eb23cfcff7965e8274f6a95cecb87f0a0a51598592e0c",
+        "blob": "109516c000e58f8b920bedc7c487d44df59d5565",
+        "pack": "940ef08854725471913bf05f50f5ff67083909ea"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Skin/Textures/Skin_Regions/Regular/T_region_face_A_1.uasset",
+        "bytes": 1322536,
+        "sha256": "60f96f3009235f752384be7a7cfdec3c11ec0a2a576a8453fe4380534f804ec9",
+        "blob": "bafc15d085a7775d1e9987ed811987be090b080f",
+        "pack": "721e68e28208e88a783f37df44dcacce587d43da"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Skin/Textures/Skin_Regions/Regular/T_region_face_B_1.uasset",
+        "bytes": 1386687,
+        "sha256": "3cb925efa07fb263a0b4f7f110892bf87d74abb885dbc9b8e0ab38f6aa192412",
+        "blob": "e896c7b08b09c783b89d65c789ff4b11b5207075",
+        "pack": "f2c5154243f1ef8bda4ab86fc973a06c4a05c855"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Skin/Textures/Skin_Regions/Regular/T_region_face_C_1.uasset",
+        "bytes": 239503,
+        "sha256": "714455284a781d509472909f99e4432baf4e722a9fe192aa96c1c61ad1c59052",
+        "blob": "a5f2f3358d27b815f661980925995a1e6bf27831",
+        "pack": "ebd26569840a5b35a8ef84fdcdd921582624edfd"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Skin/Textures/Skin_Regions/Regular/T_region_face_D_1.uasset",
+        "bytes": 443871,
+        "sha256": "752756c7a49409a081a2ca41591aa4f8e29b2e29cf889b690b2e3bde4b222ead",
+        "blob": "8ab7cf4223c3d3ff01b828d76c8040287c26cce8",
+        "pack": "9bae64e2e2fa5289dde32c63b006d05d98b06a5e"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Skin/Textures/Skin_Regions/Regular/T_region_face_E_1.uasset",
+        "bytes": 547922,
+        "sha256": "d03b910c18fd87d62ae9e2704c2d977e8d69cff20996d171c83d34402b514cfe",
+        "blob": "7e3351b08543fab53ad31f221890a9044919f6ae",
+        "pack": "721e68e28208e88a783f37df44dcacce587d43da"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Skin/Textures/Skin_Regions/Regular/T_region_face_F_1.uasset",
+        "bytes": 143507,
+        "sha256": "dbb6a64137034fd1a4e112ac9cc8d241991a9c5208b623b782bb9d81bed3c809",
+        "blob": "4c4f7fa21c7a390e31a51026fbea553fa1dd2eb3",
+        "pack": "1afbcec9ce42ade88dcb1192f2cebd0e9e65ddbd"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Skin/Textures/Skin_Regions/Regular/T_region_face_G_1.uasset",
+        "bytes": 1994790,
+        "sha256": "99c733e17ad10480715c40ea99c35fb65b14caed1915532083c37166bc46761d",
+        "blob": "17ca378cea13d40b2014f0687948b736826c894e",
+        "pack": "ed58a8d15e7ea66ed9fe2b38aed5e2fe6720d34d"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Skin/Textures/Skin_Regions/Regular/T_region_face_H_1.uasset",
+        "bytes": 981376,
+        "sha256": "6660b6fb5c704c9ff06fe5583c0d9ee81784f8b8288c04588b9909c8b0d51b3f",
+        "blob": "1d2d334ac9106f938134a2fd4aa48e0d7b24ec8a",
+        "pack": "49d9357aac4076edd401c14029965924a93c295e"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Skin/Textures/Skin_Regions/Regular/T_region_noises_1.uasset",
+        "bytes": 8441274,
+        "sha256": "d304cf1629032c7e58b09d4aa6e4808ac04811106f01cb81e7d423b675492b81",
+        "blob": "21061fd3f765e78d0c0f5dc1db3a4ba8d664c269",
+        "pack": "b8ca009b16850c6cc709162023804904e37950fd"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Skin/Textures/T_SkinMicroNormal.uasset",
+        "bytes": 2540410,
+        "sha256": "bd4f66e95e54be21efb5dc5c20a9390b4996cf2e5b94fa219ae76d5131060815",
+        "blob": "7564f51f15605e5c5e93596cc7552073dbd6f4e1",
+        "pack": "dd7cf6582f30d181bc44efcaecee6fc8bd5f8966"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Skin/Textures/T_SkinMicroNormal_cavity.uasset",
+        "bytes": 2786133,
+        "sha256": "fa91e2e0519fdf8f1e7cbdbc77a0f4d3ee5a4bc92f3294d34093167af5d04d58",
+        "blob": "17353429ca4033e8dbfd8453bafccf3f3cec3bd3",
+        "pack": "bab612973afdcbd2e67c1fae089e53923a671bd0"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Teeth/Textures/T_Teeth_BaseColor.uasset",
+        "bytes": 4502949,
+        "sha256": "a7d31a7a7fb51044e0f4300bb28cb46386953bb2d604eab8a373368574ff9ff7",
+        "blob": "d84edb252434c0f47f85453351ad15d8938a8129",
+        "pack": "667f8842fa71d41234abb1241c70097db82b7817"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Teeth/Textures/T_Teeth_Masks_001.uasset",
+        "bytes": 2270159,
+        "sha256": "b7600cf75f5857e31338ef25790faf240bd2b10290cbb8f1aa8bf9e0a7aa4aaf",
+        "blob": "1f7413a3e0b24a237dbb4d1121d2df7e85b29235",
+        "pack": "0efb1a66a8fd6689541f6b0a66fd1be15ba1d30c"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Teeth/Textures/T_Teeth_Masks_002.uasset",
+        "bytes": 393179,
+        "sha256": "170a12cc2781a17e0afd79e26a4ba6a6bc32ece65d65d4704183c4130e1103e7",
+        "blob": "92f7ed3d4f515160fe846eb5d35c177023909365",
+        "pack": "dd114b4e46a08b853fc718d7946e5cf2409374e4"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Teeth/Textures/T_Teeth_Normal.uasset",
+        "bytes": 3040167,
+        "sha256": "07c3ff20a03e0283da800c0d9e8ccf914a891a3df057f811a2c6544e9a8bd277",
+        "blob": "933f7cad3dd450242f327bbdceed25d8d99fec06",
+        "pack": "24bb84f9413154a41df058820f794f3e13d550bf"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Optional/BodyTextures/SurfaceDetail/T_Chr0005_Body_N.uasset",
+        "bytes": 5583246,
+        "sha256": "028f726802745e51c334d4a52132f169a7138c10479b95de9e59cce62ca712ac",
+        "blob": "720a8392ba6faa52e025df423c352515907ec39d",
+        "pack": "fca776551a746a9ae16a5a2c794ba8c6c2490443"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Optional/BodyTextures/T_Skin_V1_Body_BC.uasset",
+        "bytes": 6390123,
+        "sha256": "2c263cd395baab5eecad169c117bdcef70031d534fd4fa93ab508f54dcc2785c",
+        "blob": "69da7c9e44c8b5a1e1d4a71bbb77b5c7b2794ab7",
+        "pack": "4c51781aefeee86cd615af8f5e5ea833bf2b119f"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Optional/Clothing/Common/Materials/Textures/Clothing/Micros/micro_knit_front_N.uasset",
+        "bytes": 5429416,
+        "sha256": "eaf2e53f00edf94353eef0101717977fd897ff6ecadfb7f8ad3ccb2f486c63f1",
+        "blob": "5dcf4f36b7944b5ae4c8b1f489439500deb8f98e",
+        "pack": "2354872c3c0073e5e8af1e34e8fcaaedfbe5aab8"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Optional/Clothing/DefaultGarment/ClothAssets/bodyShapeB/Meshes/DG_bodyShapeB_LOD0.uasset",
+        "bytes": 1018027,
+        "sha256": "651211849cbf1ea2c8d9bcf522b9adfe1a61f2c2f10dea694d0fd86b47b42c89",
+        "blob": "82df4c519051eaaeac34d1f555ebead94977eb9e",
+        "pack": "f493084734125873bb216262e0a5887ac8c6b017"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Optional/Clothing/DefaultGarment/ClothAssets/bodyShapeB/Meshes/bodyShapeB_CombinedSkelMesh.uasset",
+        "bytes": 17830599,
+        "sha256": "4853fb50bad0ea7af54ce8ab7afb5dc4a6ab98b4837c392582e614143a5fc6e7",
+        "blob": "5e4bcbe710b29f16c972d072e4e8eae9a2de2fff",
+        "pack": "309eb74388924fa778ecc0ab83d6ec401b9dfce8"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Optional/Clothing/DefaultGarment/ClothAssets/bodyShapeB/Textures/DG_bodyShapeB_BodyMask.uasset",
+        "bytes": 140054,
+        "sha256": "484a39210445f916d708142aa80797e4f38a5cb47106732068264845aea07c46",
+        "blob": "c8028388e8a3b36a4046f3a981369adf507a6c7c",
+        "pack": "0f6f63c07d4c7485f7dc90e608e6b160c548c6c5"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Optional/Clothing/DefaultGarment/ClothAssets/bodyShapeB/Textures/DG_bodyShapeB_Shirt_AO.uasset",
+        "bytes": 2949411,
+        "sha256": "f437118b7c1b49b646c99a2ad75e81def8865a17fff4a9e886bbf3668f15f226",
+        "blob": "546809570f7d8d1da4a5edcc57b62ba074f4423b",
+        "pack": "6d6622f54b601d5f3b1633311c149a98fad151e7"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Optional/Clothing/DefaultGarment/ClothAssets/bodyShapeB/Textures/DG_bodyShapeB_Shirt_Mask.uasset",
+        "bytes": 2476255,
+        "sha256": "c6913f52ec291d38dba7e3eacf9a2ff849e2bd5fa5bf3e140828f9da96cfc8e4",
+        "blob": "f5e6ec1faf94c89260972cbd193645c79e519afd",
+        "pack": "0f4e8c199074121f1df618c5e1de7dfb76039cbe"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Optional/Clothing/DefaultGarment/ClothAssets/bodyShapeB/Textures/DG_bodyShapeB_Shirt_Normal.uasset",
+        "bytes": 7970867,
+        "sha256": "f29b3fed167a01f1011fc04c2d286b5495f8e70e526cb3c1088f40b8956cdee3",
+        "blob": "8b3ad6caf97ec844041c78651aa2ae1a741bab28",
+        "pack": "60b21aec9ea7cd9e6a7cd4db21e9e7cc21edf440"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Optional/Clothing/DefaultGarment/ClothAssets/bodyShapeB/Textures/DG_bodyShapeB_Shirt_StitchMask.uasset",
+        "bytes": 77126,
+        "sha256": "c6a1c741c6f476d7c00b56c2a66317fac049ded18139f9d9697a6c4c8b30b790",
+        "blob": "f0d72ea91b4a5efd9d58f76a888018f5107624fc",
+        "pack": "0f6f63c07d4c7485f7dc90e608e6b160c548c6c5"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Optional/Clothing/DefaultGarment/ClothAssets/bodyShapeB/Textures/DG_bodyShapeB_Short_AO.uasset",
+        "bytes": 2809366,
+        "sha256": "2deb28be17b8466ddc9e1b824f32a6db6ea6cfee3bbec4bb7fcef485d7747360",
+        "blob": "3cb299ae9938e11b58e433249354e54c99b17104",
+        "pack": "bf5f8c558136db702d68a317a1eea7f10fc8cb2f"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Optional/Clothing/DefaultGarment/ClothAssets/bodyShapeB/Textures/DG_bodyShapeB_Short_Mask.uasset",
+        "bytes": 1910772,
+        "sha256": "c64f9eea2d048ee38b340a79b901e32c919f66fb63a11f5c0551970771af4ace",
+        "blob": "91f36f1ca914b3ed31e68d6cf73c7ebeef091460",
+        "pack": "17568ad113d1aba040c9c5c9ca5a5100ff5118f9"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Optional/Clothing/DefaultGarment/ClothAssets/bodyShapeB/Textures/DG_bodyShapeB_Short_Normal.uasset",
+        "bytes": 6822536,
+        "sha256": "e5ecb427cae84b25176e243f1604b0c25311f05b3831ef0edcfbf618887c1d77",
+        "blob": "69b79cc4145ce91a4c42d7b7dc67c4d167160797",
+        "pack": "ea82d6e9f0be9280e4efcc7472e0087bcd51e29b"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Optional/Clothing/DefaultGarment/ClothAssets/bodyShapeB/Textures/DG_bodyShapeB_Short_StitchMask.uasset",
+        "bytes": 75091,
+        "sha256": "e742e602de70dccf5301cd319a1dd62f6a23e96c249838900dbea099f4473a50",
+        "blob": "aa61fef497e6747b9da0b82c6a299c9023a71388",
+        "pack": "0f6f63c07d4c7485f7dc90e608e6b160c548c6c5"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Optional/Grooms/GroomAssets/Eyebrows/Eyebrows_M_Natural/Eyebrows_M_Natural.uasset",
+        "bytes": 98420,
+        "sha256": "a60cf5199937c6301c36eb806a8776a2921a2d70e7d0e70bd4ab60848d552f39",
+        "blob": "01a919653b2b486ad05bc593592d2e051145dd0a",
+        "pack": "9800aa50d674860fa1cc9097bf990a5023184ba6"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Optional/Grooms/GroomAssets/Eyelashes/Eyelashes_S_Fine/Eyelashes_S_Fine.uasset",
+        "bytes": 128490,
+        "sha256": "41205cbe3a202194e450ea8d8258c5942b584c353e4abf8a1798fcb12b070263",
+        "blob": "395d987dc753e304db5ea8bd7e99771ce873c779",
+        "pack": "66a74198755f1101eb1fce05df69e9e3296fd6ff"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Optional/Grooms/GroomAssets/Hair/Hair_S_CurlyFade/Hair_S_CurlyFade.uasset",
+        "bytes": 31052883,
+        "sha256": "a46c971e9799570362ebe791725c5701f560bf4df8cda7bd10ed53e5c222d04c",
+        "blob": "124ff130b98101b6a9339c5a2b9eb796c9a6b4c6",
+        "pack": "2e0a2e555c34a2336c94d9742866afe2136e79bc"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Optional/TextureSynthesis/TS-1.3-F_UE_res-1024_nchr-153/compressed.ar",
+        "bytes": 985090422,
+        "sha256": "4dd902667fcdd9bdc61d72e1882ea78e7950f0ffd3f04449010f2ea9ccf07fbe",
+        "blob": "b48b8126c996efb79957517b56947ddf21d01ec9",
+        "pack": "6c53c43acdca78276bd3128601362cdef2cc1833"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Optional/TextureSynthesis/TS-1.3-F_UE_res-1024_nchr-153/texture_attributes.json",
+        "bytes": 1656,
+        "sha256": "247a65fed4784e2c78f7efd693dea99d575726b4e5415892c612716efdbdebea",
+        "blob": "66538bd606ffc0c2173ec6e04d6425d8ba26fbec",
+        "pack": "aa6c065d626caed44b107c6e18352f3033351dbe"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Optional/TextureSynthesis/TS-1.3-F_UE_res-1024_nchr-153/ts_params.json",
+        "bytes": 1174878,
+        "sha256": "fbb6a3ce6843f2999afaec51ddb83b1558cb0d56ef90ea6ceb60e5181c8105c3",
+        "blob": "3de7b28202f579587492649bc6a0f3806d99f397",
+        "pack": "961b66e82979d7857f2d3c70796c1b35bf0e0828"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCoreTechLib/Content/ArchetypeDNA/SKM_Body.dna",
+        "bytes": 4192480,
+        "sha256": "3aa0a207939d214f463ceb5de08dc6134fe34925dcf5b8fdf0d0e703da235bff",
+        "blob": "ba32b5653ff4ad08b0ed69562ffc52158bb85aa2",
+        "pack": "ebd7857a9505f76f81c728e1f0bc5b73b5766032"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCoreTechLib/Content/ArchetypeDNA/SKM_Face.dna",
+        "bytes": 11200323,
+        "sha256": "9c4f1ded0eeb836e10d4735cab106a4be78117c408e0905de132a633d4d8d773",
+        "blob": "bc67f5dc406d4407999acbdb66477b10e0fbed90",
+        "pack": "e489ecea513642fc59c00204abbbec162e06e737"
+      },
+      {
+        "path": "Engine/Source/Runtime/OodleDataCompression/Sdks/2.9.16/lib/Mac/liboo2coremac64.2.9.16.dylib",
+        "bytes": 1206880,
+        "sha256": "47269bc3c9f7ef7948775be2c018ce674d1ab8a8526b6935e9d1033b0b47e8b7",
+        "blob": "0e4977814d267d56293fba70fb0a14ab82bf4c91",
+        "pack": "5c593314bca2615530837f03e2ad1485ef64bc58"
+      }
+    ],
+    "graph_references": [
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Common/Material_Functions/MF_normalRotator.uasset",
+        "bytes": 15102,
+        "sha256": "a41d2176675bc019af692d0654a4cab21a1c1dc7df862c28aa1e186c410681d7",
+        "blob": "54e79dd3814971b9e802c194b92876264e0ba1df",
+        "pack": "ba980f0d7e5b650212db313f5eaf9e3fa0a5e65a"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Common/Material_Functions/MF_normalStrength.uasset",
+        "bytes": 5580,
+        "sha256": "8608578ad05bfff955243b4cf3d91d8033a3527074ea7d12c6b00137071f0d15",
+        "blob": "f57361fa3a24dcd11ac84552d499caefb8629a66",
+        "pack": "ba980f0d7e5b650212db313f5eaf9e3fa0a5e65a"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Eye/Material_Functions/MF_circularMask.uasset",
+        "bytes": 10923,
+        "sha256": "44831515532f1c3a1af0a507e038eb6ae71bb48e697ec5a39a0658ad1151f75f",
+        "blob": "15e504c2f36040141e6d160b9d04669f34f785ec",
+        "pack": "ba980f0d7e5b650212db313f5eaf9e3fa0a5e65a"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Eye/Material_Functions/MF_pupilScale.uasset",
+        "bytes": 28725,
+        "sha256": "b52a523032108866dc39c2094c428b12136f0ae18ba78e12ebee9ca19e2fb7bb",
+        "blob": "345594f07a93187dc7c91d737a27b7b84221a00b",
+        "pack": "ba980f0d7e5b650212db313f5eaf9e3fa0a5e65a"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Eye/Material_Functions/MF_refractedUVs.uasset",
+        "bytes": 42590,
+        "sha256": "39cfb3a123d4c9ee184c3096e09ebaa8dd2c3b7a119d5afd57c7ca8d92573fb4",
+        "blob": "1cc7f0a248b9689e397c301260bfd46171de9ac4",
+        "pack": "ba980f0d7e5b650212db313f5eaf9e3fa0a5e65a"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Eye/Materials/MI_eye_eyeball_unified.uasset",
+        "bytes": 20861,
+        "sha256": "9d7f4f25dd07e4e3470b83f3cb4fedd14da3de6a35b25603552fc836cd572ecd",
+        "blob": "6f32499e1152f2670aec85aaffc3501d3fe2597f",
+        "pack": "ba980f0d7e5b650212db313f5eaf9e3fa0a5e65a"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Eye/Materials/MI_eye_eyeball_unified_MH_preset.uasset",
+        "bytes": 1694,
+        "sha256": "66403026709661ed7a9847d4a4df8291a762d9425d4690aeb34159c8712a4232",
+        "blob": "c2571010a106259a48e5ec7fefade7823dd52463",
+        "pack": "a1222063de9049d3d0b604cc7ee587c058867613"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Eye/Materials/MI_eye_eyeball_unified_MH_preset_left.uasset",
+        "bytes": 39044,
+        "sha256": "0ad13be56854f7ffa92cc0c2503c90932509835f8f2002f4910e1656472207bc",
+        "blob": "fa7c6a7e03c0049eca3f855009cfb2beee8ab9b8",
+        "pack": "d41f9b295cc0f04e21850398582c55195f6195b2"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Eye/Materials/MI_eye_eyeball_unified_MH_preset_left_right.uasset",
+        "bytes": 7402,
+        "sha256": "ab7019f62c2a938a7cb19da26d8d4b9555627489471f04e86ced6d9a77ef3162",
+        "blob": "d93f2e673d38af2f4fc35b022a83dd8fc2deb7aa",
+        "pack": "ba980f0d7e5b650212db313f5eaf9e3fa0a5e65a"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Eye/Materials/M_eye_eyeball_unified.uasset",
+        "bytes": 400761,
+        "sha256": "e1130d9b0b6c77100f895f0cffee62cf43cbd06d7a8a9e9b514eaea06345c1a3",
+        "blob": "56849565c6f93a97897a25e79b56959ac9149700",
+        "pack": "51a68c69f1333be47cf5cf807b0ed8c77f8267f6"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Hair/Material_Functions/MF_hair_perRegionSwitch.uasset",
+        "bytes": 20323,
+        "sha256": "b2a102d9db6b398a3ff0fb675376cb1a22563e9842c29ef6409e713f8b39f94e",
+        "blob": "17b84886e62c106bcf529308cb1dc512488f90b4",
+        "pack": "ba980f0d7e5b650212db313f5eaf9e3fa0a5e65a"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Hair/Material_Functions/MF_hair_rootTipSwitch.uasset",
+        "bytes": 9137,
+        "sha256": "0d96260e484d95646e6743af2940ff29c95ef9a996a8ead2a130f9943da4ec8f",
+        "blob": "06fa86918a3c5c40c3d723010ff0edbe5a80b07f",
+        "pack": "ba980f0d7e5b650212db313f5eaf9e3fa0a5e65a"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Hair/Materials/MI_hair_unified.uasset",
+        "bytes": 2776,
+        "sha256": "6bcc738b8b4fffceafff6d572cb48c6e15fae2d12a999a26d962b8a970af2540",
+        "blob": "f0714f9168b40e11ddc1e83a5d8a5215da71d194",
+        "pack": "ba980f0d7e5b650212db313f5eaf9e3fa0a5e65a"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Lookdev_UHM/Hair/Materials/M_hair_unified.uasset",
+        "bytes": 502637,
+        "sha256": "17b864323a0e5b7a0a91ac63bbebbac9c6ab66d3c09ea45bce759108f1d0af2d",
+        "blob": "8ba5d341f31c8e8ce457a8f5f8391c0aaf503a39",
+        "pack": "44124fc991b3caf8f34e1995e7bf135fabf29441"
+      }
+    ]
+  },
+  "engine": {
+    "origin": "https://github.com/UnrealEngine/UnrealEngine",
+    "release": "5.9.0-release",
+    "revision": "3eff67728f3af055923319b71972e86b39cc77bd",
+    "source_references": [
+      {
+        "path": "Engine/Build/Build.version",
+        "bytes": 180,
+        "sha256": "6356cdf48c7e2aed685fbff175dd0cb96e97ddaa2a43d3bb75f5f31b951d3c06"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCrowd/Source/MetaHumanCrowd/Private/Mass/MetaHumanMassCrowdVisualizationTrait.cpp",
+        "bytes": 6239,
+        "sha256": "3ead7dd3087448f392d2eca3deffb841bea2ddbc737ab935c39f0ca6c0298441"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCrowd/Source/MetaHumanCrowd/Private/Mass/MetaHumanMassIdentityInitializer.cpp",
+        "bytes": 5848,
+        "sha256": "0e4296c450f375c7e8472aa0075efbb9612a9c9be4b5fb0583061767b3d47d62"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCrowd/Source/MetaHumanCrowd/Private/Mass/MetaHumanMassRepresentationSubsystem.cpp",
+        "bytes": 19152,
+        "sha256": "0798ed616fb8e4fa573a466dbbb8216bdde9259b557bbef3c5bfe937609eff8c"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCrowd/Source/MetaHumanCrowd/Private/Mass/MetaHumanMassSharedAnimTrackPool.cpp",
+        "bytes": 10268,
+        "sha256": "664ab39237c6af255d811f8454941c452c5c0b00cbb3c8e623c2979a71ca4503"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCrowd/Source/MetaHumanCrowd/Private/Mass/MetaHumanMassSimpleAnimationProcessor.cpp",
+        "bytes": 3638,
+        "sha256": "ee04daa4e6265dff28ec4352b5b263c55a0bc7107867cbf6dc01de6c672aa821"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCrowd/Source/MetaHumanCrowd/Private/MetaHumanCrowdPipeline.cpp",
+        "bytes": 48158,
+        "sha256": "2ddc49af54ec5a7499281200b65ad3ceefe65ace5499e724e5e199a2a2c81fc9"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCrowd/Source/MetaHumanCrowdEditor/Private/MetaHumanCrowdEditorPipeline.cpp",
+        "bytes": 107078,
+        "sha256": "cd12f705494c523e1d5dd5e1c433f5f319e601069b54824e9d0aa241fa679a6f"
+      },
+      {
+        "path": "Engine/Plugins/Runtime/MassGameplay/Source/MassLOD/Public/MassLODCalculator.h",
+        "bytes": 42643,
+        "sha256": "0cb75f9de1175efcdb312ac80a4b8d644b52e95d788d0457a04f505afbbba166"
+      },
+      {
+        "path": "Engine/Shaders/Private/BRDF.ush",
+        "bytes": 32219,
+        "sha256": "c5942bcc2244dabb2356ce2a951c0ee9180b985d9e0a9256eb3acf0b60f8af35"
+      },
+      {
+        "path": "Engine/Shaders/Private/DeferredShadingCommon.ush",
+        "bytes": 51569,
+        "sha256": "27151b4508bba1da49e860b62f8f72a2f1e5bdee0b0800369901b9e01190d3d3"
+      },
+      {
+        "path": "Engine/Shaders/Private/HairBsdf.ush",
+        "bytes": 12605,
+        "sha256": "4d62a387174087695fdeb884f79e49e06131c67b67efdd1567670f6d64d8f75f"
+      },
+      {
+        "path": "Engine/Shaders/Private/HairShadingCommon.ush",
+        "bytes": 3316,
+        "sha256": "d4a95df77bb2b79dd799317fbdb54a920bb10055bcaf028f579636d33eeb37e8"
+      },
+      {
+        "path": "Engine/Shaders/Private/HairStrands/HairStrandsEnvironmentLighting.usf",
+        "bytes": 39263,
+        "sha256": "6142cdc99b1d6350b2e3c84909fae7c5e20111bfa6f086da0f23cbaa1954efd1"
+      },
+      {
+        "path": "Engine/Shaders/Private/HairStrands/HairStrandsTangent.usf",
+        "bytes": 3803,
+        "sha256": "2af632d8732c859408235203ecc951792b89af6fc562168cdeff11550e3051f2"
+      },
+      {
+        "path": "Engine/Shaders/Private/ReflectionEnvironmentPixelShader.usf",
+        "bytes": 28325,
+        "sha256": "0f3eff4e6c7bdb6f1c9e4af91c9ec0f5d31492bcf62e71d9db94e1d1849faff9"
+      },
+      {
+        "path": "Engine/Shaders/Private/ReflectionEnvironmentShared.ush",
+        "bytes": 13795,
+        "sha256": "aaca101c48789ce2962a064dc4a99ed47831182d5c3150eebfa2af3622b26f35"
+      },
+      {
+        "path": "Engine/Shaders/Private/ShadingModels.ush",
+        "bytes": 45894,
+        "sha256": "1df4e566b4d2d4df0c7ac665ca84b8680fd83536e60f69a96207ee2572974dc8"
+      },
+      {
+        "path": "Engine/Shaders/Private/Substrate/SubstrateEvaluation.ush",
+        "bytes": 96161,
+        "sha256": "704362c1bdd6a2898db82576b4e4af7cca1ea69e7f5c9af251c149666e464587"
+      },
+      {
+        "path": "Engine/Shaders/Private/SubsurfaceProfileCommon.ush",
+        "bytes": 8404,
+        "sha256": "cb9735362aede0db8c72a4ced961054cce1912751ac8d908bd0ef2fafb6b9e6e"
+      },
+      {
+        "path": "Engine/Shaders/Private/TransmissionCommon.ush",
+        "bytes": 2869,
+        "sha256": "290541c9dfcc2ea177501954b97e23b38773131ad25739e9abf8806c6ae60146"
+      },
+      {
+        "path": "Engine/Source/Runtime/Engine/Private/Rendering/BurleyNormalizedSSS.cpp",
+        "bytes": 8985,
+        "sha256": "fcfac4872f99d6a27f8f411fb98cae5dcd53011b03bd0981c70e0fe94869935f"
+      },
+      {
+        "path": "Engine/Source/Runtime/Engine/Private/Rendering/SubsurfaceProfile.cpp",
+        "bytes": 36046,
+        "sha256": "358a17d6ebe7dc5b98b9384d29504dcd91e10c1969c969d8c329f6c254dd1810"
+      },
+      {
+        "path": "LICENSE.txt",
+        "bytes": 39274,
+        "sha256": "f3335b8899e7f2498fb3a632e83914f4765073acdbe580432befd52575826134"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCoreTechLib/Source/MetaHumanCoreTechLib/Private/MetaHumanFaceTextureSynthesizer.cpp",
+        "bytes": 22113,
+        "sha256": "b98a5617effa5f10f378225d411d0e70f4b5418f48f11d680adcdef3ed471cbc"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCoreTechLib/Source/MetaHumanCoreTechLib/Private/MetaHumanTextureSynthesisModelData.cpp",
+        "bytes": 9447,
+        "sha256": "67158c1e74c3f2daba948d50a5ebf896d72eca7603cea186212b325eb8f24e2c"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCoreTechLib/Source/MetaHumanCoreTechLib/Private/texture_synthesis/src/sl_model.cpp",
+        "bytes": 3637,
+        "sha256": "507d9f131f52656e6a40cbe7ce18d96ef1d00dccdb16029665ecc1f06cb75914"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCoreTechLib/Source/MetaHumanCoreTechLib/Private/texture_synthesis/src/texture_model.cpp",
+        "bytes": 24069,
+        "sha256": "23cf7602bf0a2e3448a2abbd308bc6218c75bceb235740fe8ed099afe0b30849"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCoreTechLib/Source/MetaHumanCoreTechLib/Private/texture_synthesis/src/ts_types.cpp",
+        "bytes": 4207,
+        "sha256": "6254d187631991a43cc3c29ba842bbba3bfedc3c8abde1ff80e1542fa16cc230"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCoreTechLib/Source/MetaHumanCoreTechLib/Private/texture_synthesis/src/ts_utils.cpp",
+        "bytes": 6953,
+        "sha256": "ed2bd60e3f9efcbc868f133c5c937e20f3a0d8e572fe781309cc37dd077fce7e"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCoreTechLib/Source/MetaHumanCoreTechLib/Private/texture_synthesis/include/ts/ResizeHelper.h",
+        "bytes": 1998,
+        "sha256": "739e493aa05c71be98460b7c83f21b53b5b37b3bb97bfe45700475b7331f9f41"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCoreTechLib/Source/MetaHumanCoreTechLib/Private/texture_synthesis/include/ts/pca.h",
+        "bytes": 1326,
+        "sha256": "369c6d47ab1d307826f334563073913943e32388583916780ae9708deddebc51"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCoreTechLib/Source/MetaHumanCoreTechLib/Private/texture_synthesis/include/ts/sl_model.h",
+        "bytes": 1684,
+        "sha256": "e9fc4ec27ee6a55c959fd5c8e7a78808f0d68e054e217bf47c58e3dfe34ad132"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCoreTechLib/Source/MetaHumanCoreTechLib/Private/texture_synthesis/include/ts/texture_model.h",
+        "bytes": 4147,
+        "sha256": "031ca7135f1f3401c40277e5e56a45c29f33d52046f34b6d20dd83ec30423a41"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCoreTechLib/Source/MetaHumanCoreTechLib/Private/texture_synthesis/include/ts/utils/ts_utils.h",
+        "bytes": 10307,
+        "sha256": "1000727de18ebe5e44be593f3d91698566dbaf10da1ad076e4cf31cb25b3a67b"
+      },
+      {
+        "path": "Engine/Plugins/MetaHuman/MetaHumanCoreTechLib/Source/MetaHumanCoreTechLib/Private/texture_synthesis/src/ResizeHelper.cpp",
+        "bytes": 7048,
+        "sha256": "b07e702f01a69c6c6b46e2840b2c9c9128ae034558695259487d409b38ab3f89"
+      }
+    ]
+  },
+  "riglogic": {
+    "origin": "https://github.com/EpicGames/OpenRigLogic",
+    "revision": "d3d329bbd6992ac38adc1c1b24203ceb998f75c0",
+    "attribution": "Copyright (c) 2026 Epic Games, Inc.",
+    "license": "MIT",
+    "license_sha256": "6b05b9b4c54ec4a7723061dbaf4652240a2197642aae899c0162a38f00abd18f",
+    "archive_sha256": "ea8482ec4b070f661db6ed07a54ee02d6597270be608126400cd3e93dadb1d5f"
+  },
+  "catalog": {
+    "origin": "https://github.com/azakhary/humanoit",
+    "revision": "29ef3b4d429ff6211194d36fe369158e784d0e1c",
+    "path": "services/character-pins.json",
+    "converter_reference": "services/character-head/convert.py",
+    "attribution": "Copyright (c) 2026 Avetis Zakharyan and Humanoit contributors",
+    "code_license": "MIT"
+  },
+  "offline": {
+    "revision": "1cdfdbc5a688678ec76aaea8d746c5b0053fd745",
+    "source_dir": "scripts/metahuman",
+    "sources": [
+      {
+        "path": "CMakeLists.txt",
+        "bytes": 901,
+        "sha256": "5c99756c5f3159e068fe5027f1d6974490f142c4e0fa988faeba03312ae842fb"
+      },
+      {
+        "path": "archetype.py",
+        "bytes": 6310,
+        "sha256": "cdc2376a11dd65ebddaeb9efb96ddc4ef41afd2dc6067336a2e7b80ff4f9d08a"
+      },
+      {
+        "path": "bind_hand.py",
+        "bytes": 4249,
+        "sha256": "d378cb9aa2fcbcbbd8a51d728de8d698ccdc8514ef8250714106154765d52b19"
+      },
+      {
+        "path": "bind_shoulder.py",
+        "bytes": 3291,
+        "sha256": "d026680376f284b58ca0b0059a7d3c9cd5a4e87499f5fc0290ae4a4031ddb684"
+      },
+      {
+        "path": "body.py",
+        "bytes": 11302,
+        "sha256": "68738fbf31e0d2b786e50288dcffcedb324035844ebdcaaaa476c7cd0cd3aa60"
+      },
+      {
+        "path": "build.py",
+        "bytes": 12216,
+        "sha256": "b14753d47a9d169cd48dd595a705656d0a14a21ff7352a1e8d33dcdee5960384"
+      },
+      {
+        "path": "build_portrait.py",
+        "bytes": 16495,
+        "sha256": "0d6140ac19cc7e36a9cf65bab013a094528700587c0c616128be72eae09cce0e"
+      },
+      {
+        "path": "collar.py",
+        "bytes": 5247,
+        "sha256": "3859e238c38ba6509fd3f3d9ee25ee09fbfc322b9827fe6ba6776fb7e1465602"
+      },
+      {
+        "path": "complexion.py",
+        "bytes": 10581,
+        "sha256": "5fd15180a8c3f6c943d6bc0b3bc9decdec6451e0c7712184b3518de3eff84f14"
+      },
+      {
+        "path": "contact.py",
+        "bytes": 5332,
+        "sha256": "f7989a7f0a7df20a8d54799b53da65a91a5ab9cc987ef5c370e7854291d31e5f"
+      },
+      {
+        "path": "cook.py",
+        "bytes": 14348,
+        "sha256": "0e54f4c4f0ec5ac56ddcf1da92f7f33ef057ecd2d5f7c8aab84328c028d36449"
+      },
+      {
+        "path": "correctives.py",
+        "bytes": 6754,
+        "sha256": "82f5bab28d044422630fba6bbee6534a4abd9351e18da14276c59bd2cbbbd04a"
+      },
+      {
+        "path": "crowd_portrait.py",
+        "bytes": 7501,
+        "sha256": "71747957235643bd62037f0f97401071072f6b2271eec9f12ddb237ce5c45f25"
+      },
+      {
+        "path": "dress.py",
+        "bytes": 7979,
+        "sha256": "36a9f533810bebc42554ebf4a783c4b3143029aee1f3b22a02150b69f06f8538"
+      },
+      {
+        "path": "fabric.py",
+        "bytes": 4481,
+        "sha256": "e253676aadd3426c55d14e9bcc14e72a77d33a171f0019422ec509ee3f86de65"
+      },
+      {
+        "path": "fit.py",
+        "bytes": 6925,
+        "sha256": "803c7cd42cc75a226c649deb574c864c9c850e47d7877e96ff8515074d080fce"
+      },
+      {
+        "path": "garment-sources.json",
+        "bytes": 4439,
+        "sha256": "cb6ee6efbdd5cdbea8b84df58281d06c11090110c82fdd0861912e6997fd0dca"
+      },
+      {
+        "path": "garment.py",
+        "bytes": 14760,
+        "sha256": "d1a7e95874590b18641e1840b4830a8e0c8e0d391eb047ad7ec4b78f8faa831d"
+      },
+      {
+        "path": "garment_sources.py",
+        "bytes": 4157,
+        "sha256": "3d96a24c58b35ce39ee7f03954f7ec75f29db195d37eef59b5bae22838846438"
+      },
+      {
+        "path": "groom.py",
+        "bytes": 27662,
+        "sha256": "af06aab8950a4fac983e1e6427c0be80c8455a1d084e44bc0dc96302d78002f5"
+      },
+      {
+        "path": "head_thickness.py",
+        "bytes": 6259,
+        "sha256": "29cb576227e1cdcbbf447beab0a154d6ee2ce1f9a5246f91e157545902312878"
+      },
+      {
+        "path": "identities.py",
+        "bytes": 14841,
+        "sha256": "e0636aae37edcafb799f5c7b7d6959dd6f4df59921e3a72e54631a615ca362e3"
+      },
+      {
+        "path": "materials.lock.json",
+        "bytes": 16469,
+        "sha256": "cba1ce73a56d00ec5e4e22886f36683bf010b242190209301286a54e2be1ac37"
+      },
+      {
+        "path": "parts.py",
+        "bytes": 5616,
+        "sha256": "c334df5347b7cd7ea04e94b7dfab368016a5221938c90e9f3dc65157b5824b3a"
+      },
+      {
+        "path": "portrait.lock.json",
+        "bytes": 37093,
+        "sha256": "b68c598956c71d770c949f68e6a8770c338ec994a495d2ddfc9582f84b86bca5"
+      },
+      {
+        "path": "portrait.py",
+        "bytes": 17354,
+        "sha256": "523fd398c84b452d2bbf95de081c10cebef79f7b5c7ab4f25911c00d9fb225d5"
+      },
+      {
+        "path": "portrait_maps.py",
+        "bytes": 16448,
+        "sha256": "cfed25e500480c4ec94fb2f64cf5c827754f8d23cffb114e1dafda6b68a2ec56"
+      },
+      {
+        "path": "portrait_sources.py",
+        "bytes": 8101,
+        "sha256": "10998ea1ab9ad42936a8ac407871bc17ed19e12dba640a0eeebdeba70fb642c7"
+      },
+      {
+        "path": "regions.py",
+        "bytes": 3745,
+        "sha256": "0ef1ed19759ac6bdcd80f48fc3b12357a68c84402eedb53c718d1497320a37a8"
+      },
+      {
+        "path": "rig.cpp",
+        "bytes": 11561,
+        "sha256": "bff3aae8816dccab9f225f3ac16044bc300ed58ad3794e2d142d59a41b8e93fe"
+      },
+      {
+        "path": "rig.py",
+        "bytes": 10553,
+        "sha256": "e94c1be14a8ce4d8150fa26cfe71903aa7f0bdab0bece3ae6813dc7deabe8412"
+      },
+      {
+        "path": "scalp.py",
+        "bytes": 10122,
+        "sha256": "a477b9d2ff48f34dcd662b680d3f8f7339b72817c662da14a7eb06488c535682"
+      },
+      {
+        "path": "source_bulk.py",
+        "bytes": 5774,
+        "sha256": "17cb3724a0bbbee9e46bc012f90664adff6abaf1152a9100c382f0d7b018f53e"
+      },
+      {
+        "path": "surface.py",
+        "bytes": 9495,
+        "sha256": "ba550b5223a28f29fb0dc246162883788fe4e29e0e78015fabde2e09cf62b44e"
+      },
+      {
+        "path": "verify_portrait.py",
+        "bytes": 14645,
+        "sha256": "3ef0133504699c52d7573cb2a413030e9ba939ef86794fe881728b2558fb3ed5"
+      },
+      {
+        "path": "visibility.py",
+        "bytes": 4428,
+        "sha256": "b2c96de217c335434df5f2b867b7dcc6278204f1da0491ba5f35b49aa4a890f1"
+      },
+      {
+        "path": "wardrobe.py",
+        "bytes": 29747,
+        "sha256": "24e87e70d0f8cfe6bfe3dab89adcce55c92e210c8e0d8bead23ab966a30b3949"
+      }
+    ],
+    "verified_inventory_sha256": "e989ba905720dae0297be9f089092ff8baa246104324e031b9e7e6c45bf0bcd3",
+    "motion_sha256": "621e77d1c3c3e7561d6b2eac7edbb43d33b89742369baa68205e22a566d2eff0",
+    "compressor_sha256": "9ea99fc3f0f741606275a81d907e624ac3e57256014205450692d58fa1cf8594",
+    "adapter_sha256": "ccfe58a3b46c4e58ca842f5551199cf4ef3163671f7e3c9a4c2fd917bc7362ce"
+  },
+  "outputs": [
+    {
+      "path": "cast.json",
+      "bytes": 7396,
+      "sha256": "bfb38ca141f68b75483786463f8e5fc3ed51ef41f62c27d918248dbb3989188d"
+    },
+    {
+      "path": "licenses/f3335b8899e7f2498fb3a632e83914f4765073acdbe580432befd52575826134.txt",
+      "bytes": 39274,
+      "sha256": "f3335b8899e7f2498fb3a632e83914f4765073acdbe580432befd52575826134"
+    },
+    {
+      "path": "1/body.bc3",
+      "bytes": 5592400,
+      "sha256": "05c7430f0f108a5f1fd04e2f2e3c4b4b89cc846effca4ca4ca736317d2fc8e20"
+    },
+    {
+      "path": "1/body.bc5",
+      "bytes": 5592400,
+      "sha256": "ad172aa2de5d4303b693ee8ddd267d54dc8223992d82b8ba2213377189cd23e0"
+    },
+    {
+      "path": "1/body.eom",
+      "bytes": 1427832,
+      "sha256": "bcf03cf30aee47796cf80c743defd112be3d1e68687f15586675677f0040b331"
+    },
+    {
+      "path": "1/crowd.rgba",
+      "bytes": 786432,
+      "sha256": "0bd01134f11cffb1be43afd6be3dff97434719e9f5eb529e4f5d17da729b6254"
+    },
+    {
+      "path": "1/hair.eom",
+      "bytes": 6689492,
+      "sha256": "942e6af47e886ee734894a602282842ed4c03055a7f7199715c7627593fc1c76"
+    },
+    {
+      "path": "1/hair_alt.eom",
+      "bytes": 6689492,
+      "sha256": "942e6af47e886ee734894a602282842ed4c03055a7f7199715c7627593fc1c76"
+    },
+    {
+      "path": "1/head.bc3",
+      "bytes": 22369616,
+      "sha256": "7d4f173746935c52dc86431342310d1d28f6ab12ee5873cdeae466516150b1d3"
+    },
+    {
+      "path": "1/head.bc5",
+      "bytes": 22369616,
+      "sha256": "43ceaa4f6782c17ecc05f3071d83ab7890df64ee7c41fde17eaaf582f4c7a035"
+    },
+    {
+      "path": "1/head.eom",
+      "bytes": 12879812,
+      "sha256": "c17c8da5c232c437c768b5764209b30369bad87f3a6532f0b00d50a238412f7b"
+    },
+    {
+      "path": "1/outfit.eom",
+      "bytes": 1015404,
+      "sha256": "db0bb3aa608ff853e55a204ef652ee2356741f80cb705ddda29e1acc89c3dd56"
+    },
+    {
+      "path": "1/outfit_alt.eom",
+      "bytes": 1015404,
+      "sha256": "db0bb3aa608ff853e55a204ef652ee2356741f80cb705ddda29e1acc89c3dd56"
+    },
+    {
+      "path": "1/provenance.json",
+      "bytes": 105235,
+      "sha256": "dd5a5b599dfafa23a34d1eaad22f76d9e2aca7971c2666a73c531675e85475a2"
+    },
+    {
+      "path": "1/scalp.eohair",
+      "bytes": 32195304,
+      "sha256": "77fdf213a9aac3801db87d610243513860a6c6e913a24b85ab91cd7a64be5809"
+    },
+    {
+      "path": "1/shoes.eom",
+      "bytes": 103248,
+      "sha256": "47ea9e85d2f734d0825b0be129549c37b105a5d6da9ae2fb5a096ec4bc27544e"
+    },
+    {
+      "path": "1/skin.bc3",
+      "bytes": 22369616,
+      "sha256": "d3abbeb33d3751745485509cbffb015d7ef5aaf6395df92655a8b26896afbda2"
+    }
+  ]
+}
