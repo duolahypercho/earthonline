@@ -320,6 +320,35 @@ const PACK_HYBRID_MAGIC: &[u8; 4] = b"HR02";
 const PACK_DOOR_MAGIC: &[u8; 4] = b"DR01";
 
 impl Pack {
+    // A cook may skip unplanned buildings, but preserves tile order. Refuse
+    // duplicate or foreign IDs before they can claim another tile's live door.
+    fn matches_tile(&self, tile: &KitTile) -> bool {
+        let mut ids = tile.buildings.iter();
+        self.buildings.iter().all(|b| ids.any(|&id| id == b.building))
+    }
+
+    // Door offsets are local to a single building. A valid digest alone cannot
+    // prove ownership, and a later cluster cook may append vertices to the pack.
+    fn check_doors(&self, source_vertices: u32) -> Result<(), String> {
+        if !self.buildings.iter().any(|b| b.door_count != 0) {
+            return Ok(());
+        }
+        if self.rung != RUNG_NEAR {
+            return Err("door outside the near rung".into());
+        }
+        let mut end = 0;
+        for b in &self.buildings {
+            let owner = b.vertex_start.checked_add(b.vertex_count);
+            if b.vertex_start < end || owner.is_none_or(|v| v > source_vertices)
+                || (b.door_count > 0 && b.door_first.checked_add(b.door_count).is_none_or(|v| v > b.vertex_count))
+            {
+                return Err(format!("invalid door or vertex range for building {}", b.building));
+            }
+            end = b.vertex_start + b.vertex_count;
+        }
+        Ok(())
+    }
+
     pub fn bytes(&self) -> usize {
         self.vertices.len() * std::mem::size_of::<Vertex>() + self.indices.len() * 4
     }
@@ -419,7 +448,7 @@ impl Pack {
             return Err("cache version".into());
         }
         let tile = u();
-        let rung = u() as u8;
+        let rung = u8::try_from(u()).map_err(|_| "invalid kit rung")?;
         let nv = u() as usize;
         let ni = u() as usize;
         let nb = u() as usize;
@@ -523,7 +552,9 @@ impl Pack {
         if at != body.len() {
             return Err("trailing bytes".into());
         }
-        Ok(Pack { tile, rung, vertices, indices, buildings, rooms })
+        let pack = Pack { tile, rung, vertices, indices, buildings, rooms };
+        pack.check_doors(nv as u32)?;
+        Ok(pack)
     }
 }
 
@@ -2162,6 +2193,28 @@ pub struct PackArrival {
 }
 
 impl PackArrival {
+    // Stage every leaf before publishing any. The GPU range and the source
+    // bytes must describe the same pack, including on a corner-free retry.
+    fn door_spans(&self, source_vertices: u32, arena: KitArena, alloc: Alloc) -> Result<Vec<(u32, DoorSpan)>, String> {
+        self.pack.check_doors(source_vertices)?;
+        let size = std::mem::size_of::<Vertex>();
+        if source_vertices > self.nv || self.nv != alloc.vertices
+            || (self.nv as usize).checked_mul(size) != Some(self.vbytes.len())
+            || alloc.vertex.checked_add(self.nv).is_none_or(|v| v > arena.vertex_capacity || arena.vertex_base.checked_add(v).is_none())
+        {
+            return Err("invalid kit vertex allocation or upload length".into());
+        }
+        let mut spans = Vec::new();
+        for b in self.pack.buildings.iter().filter(|b| b.door_count > 0) {
+            let offset = b.vertex_start + b.door_first;
+            let bytes = self.vbytes.get(offset as usize * size..(offset + b.door_count) as usize * size)
+                .ok_or("door outside upload bytes")?;
+            let first = u64::from(arena.vertex_base + alloc.vertex + offset);
+            spans.push((b.building, DoorSpan { first, closed: bytemuck::pod_collect_to_vec(bytes) }));
+        }
+        Ok(spans)
+    }
+
     /// Partition each building's opaque indices into `[non-glass | glass]` on the
     /// worker thread when `CITY_GLASS` is active (`palette_glass.is_some()`), then
     /// move geometry into upload bytes. Disk cache `.eokt` files stay untouched and
@@ -2249,10 +2302,12 @@ pub fn load_pack(ctx: &CookContext, tile: u32, rung: u8) -> PackArrival {
     let t = &ctx.set.tiles[tile as usize];
     if let Some(dir) = &ctx.cache_dir {
         if let Ok(bytes) = std::fs::read(cache_path(dir, &ctx.inputs_key, t, rung)) {
-            if let Ok(pack) = Pack::decode(&bytes) {
-                if pack.tile == tile && pack.rung == rung {
+            match Pack::decode(&bytes) {
+                Ok(pack) if pack.tile == tile && pack.rung == rung && pack.matches_tile(t) => {
                     return PackArrival { pack, source: PackSource::Cache, ms: t0.elapsed().as_secs_f64() * 1e3, stats: CookStats::default(), vbytes: vec![], ibytes: vec![], nv: 0, ni: 0, opaque_glass_counts: vec![] };
                 }
+                Ok(_) => eprintln!("kit {tile}/{rung}: wrong cached tile, rung or building order, recooking"),
+                Err(e) => eprintln!("kit {tile}/{rung}: invalid cache ({e}), recooking"),
             }
         }
     }
@@ -2371,6 +2426,9 @@ enum Slot {
     Resident(Alloc),
     /// The pack's vertex, index and object counts. Discard the geometry.
     Deferred([u32; 3]),
+    // Failed validation. Leave the stand-in visible, never report settled,
+    // and allow a fresh request when the tile leaves and re-enters demand.
+    Rejected,
 }
 
 /// the near packs' part of the kit arena (`split_near`): ranges
@@ -2449,7 +2507,7 @@ pub struct KitRuntime {
     /// requests and cancellations not yet applied to `pending`.
     outbox: crate::hitch::Outbox<(u32, u8)>,
     camera: Arc<Mutex<Vec3>>,
-    rx: Receiver<(PackArrival, crate::cluster_draw::kit::Upload)>,
+    rx: Receiver<(PackArrival, crate::cluster_draw::kit::Upload, u32)>,
     cluster_config: Arc<std::sync::OnceLock<crate::cluster_geometry::KitConfig>>,
     cluster_pending: HashMap<(u32, u8), crate::cluster_draw::kit::Upload>,
     stop: Arc<AtomicBool>,
@@ -2560,6 +2618,73 @@ mod pressure_tests {
             half_h: 0.6, t: 0., hold_s: 0., blind: false,
         };
         (rt, cone)
+    }
+
+    #[test]
+    fn kit_door_guard_rejects_bad_owners_even_with_a_valid_digest() {
+        let mut pack = Pack {
+            rung: RUNG_NEAR,
+            vertices: (0..6).map(|color| Vertex { pos: [0.; 3], normal: 0, color }).collect(),
+            buildings: vec![
+                PackBuilding { vertex_count: 3, door_first: 1, door_count: 2, ..Default::default() },
+                PackBuilding { building: 1, vertex_start: 3, vertex_count: 3, ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(Pack::decode(&pack.encode()).unwrap(), pack);
+        for (first, count, owner) in [(2, 2, 3), (u32::MAX, 2, 3), (2, 2, 4)] {
+            let mut bad = pack.clone();
+            let b = &mut bad.buildings[0];
+            (b.door_first, b.door_count, b.vertex_count) = (first, count, owner);
+            assert!(Pack::decode(&bad.encode()).is_err());
+        }
+        let tile = KitTile { key: (0, 0), buildings: vec![0, 9, 1], group_first: 0, min: [0.; 2], max: [1.; 2] };
+        assert!(pack.matches_tile(&tile));
+        for id in [0, 7] {
+            pack.buildings[1].building = id;
+            assert!(!pack.matches_tile(&tile));
+        }
+        pack.buildings[1].building = 1;
+        pack.rung = RUNG_MID;
+        assert!(Pack::decode(&pack.encode()).is_err());
+    }
+
+    #[test]
+    fn kit_door_guard_stages_only_source_vertices_and_retires_before_reuse() {
+        let (mut rt, _) = fixture(&[-10.]);
+        rt.arena.vertex_base = 100;
+        let held = rt.alloc_ranges(false, [2, 0, 0]).unwrap();
+        let alloc = rt.alloc_ranges(true, [6, 0, 0]).unwrap();
+        let mut a = PackArrival {
+            pack: Pack {
+                rung: RUNG_NEAR,
+                vertices: (0..6).map(|color| Vertex { pos: [0.; 3], normal: 0, color }).collect(),
+                buildings: vec![PackBuilding {
+                    vertex_start: 1, vertex_count: 4, door_first: 1, door_count: 2, ..Default::default()
+                }],
+                ..Default::default()
+            },
+            source: PackSource::Cooked, ms: 0., stats: Default::default(),
+            vbytes: vec![], ibytes: vec![], nv: 0, ni: 0, opaque_glass_counts: vec![],
+        }.into_upload();
+        let spans = a.door_spans(5, rt.arena, alloc).unwrap();
+        assert_eq!(spans[0].1.first, 104);
+        assert_eq!(spans[0].1.closed.iter().map(|v| v.color).collect::<Vec<_>>(), [2, 3]);
+        a.pack.buildings[0].vertex_count = 5;
+        a.pack.buildings[0].door_first = 3; // last vertex is a synthesized corner
+        assert!(a.door_spans(5, rt.arena, alloc).is_err());
+        assert!(rt.doors_pending.is_empty());
+        a.pack.buildings[0].vertex_count = 4;
+        a.pack.buildings[0].door_first = 1;
+        a.vbytes.pop();
+        assert!(a.door_spans(5, rt.arena, alloc).is_err());
+        assert!(rt.make_job(&mut a, 5, alloc, None).is_err());
+        rt.doors_pending.insert(0, spans);
+        rt.cancel_upload((0, RUNG_MID), held);
+        assert!(rt.doors_pending.contains_key(&0));
+        rt.cancel_upload((0, RUNG_NEAR), alloc);
+        assert!(rt.doors_pending.is_empty());
+        assert!(rt.alloc_ranges(true, [12; 3]).is_some());
     }
 
     #[test]
@@ -2730,10 +2855,11 @@ impl KitRuntime {
                     };
                     let mut arrival = load_pack(&ctx, tile, rung)
                         .into_upload_for_glass(worker_split_glass.then_some(ctx.set.palette_glass.as_slice()));
+                    let source_vertices = arrival.nv;
                     let clusters = crate::cluster_draw::kit::Upload::build(
                         &mut arrival, cluster_config.get().filter(|_| !split_materials), cluster_view.as_ref(), &ctx.set,
                     );
-                    let sent = tx.send((arrival, clusters));
+                    let sent = tx.send((arrival, clusters, source_vertices));
                     in_flight.fetch_sub(1, Ordering::SeqCst);
                     if sent.is_err() {
                         break;
@@ -2937,12 +3063,7 @@ impl KitRuntime {
                     }
                     Some(Slot::Reserved(a)) => self.free(a),
                     Some(Slot::Uploading(a)) => {
-                        self.free(a);
-                        self.rt_pending.remove(&k);
-                        self.cluster_pending.remove(&k);
-                        if k.1 == RUNG_NEAR {
-                            self.rooms_pending.remove(&k.0);
-                        }
+                        self.cancel_upload(k, a);
                         self.stats.packs_dropped_unneeded += 1;
                     }
                     _ => {}
@@ -2969,7 +3090,7 @@ impl KitRuntime {
         });
         self.outbox.flush(&self.pending); // try_lock only
         // Arrivals: allocate and queue the upload.
-        while let Ok((mut a, mut candidates)) = self.rx.try_recv() {
+        while let Ok((mut a, mut candidates, source_vertices)) = self.rx.try_recv() {
             crate::hitch::count(crate::hitch::Event::Arrival, 1); // hitch
             self.stats.worker_ms += a.ms;
             match a.source {
@@ -3006,7 +3127,16 @@ impl KitRuntime {
             }
             match ranges {
                 Some(alloc) => {
-                    let job = self.make_job(&mut a, alloc, renderer.rt_scene());
+                    let job = match self.make_job(&mut a, source_vertices, alloc, renderer.rt_scene()) {
+                        Ok(job) => job,
+                        Err(e) => {
+                            eprintln!("kit {key:?}: upload rejected ({e})");
+                            self.cancel_upload(key, alloc);
+                            self.slots.insert(key, Slot::Rejected);
+                            crate::upload::bury(Box::new(a));
+                            continue;
+                        }
+                    };
                     self.slots.insert(key, Slot::Uploading(alloc));
                     if !candidates.is_empty() {
                         self.cluster_pending.insert(key, candidates);
@@ -3096,6 +3226,16 @@ impl KitRuntime {
         self.alloc_ranges(rung == RUNG_NEAR, size)
     }
 
+    fn cancel_upload(&mut self, key: (u32, u8), a: Alloc) {
+        self.rt_pending.remove(&key);
+        self.cluster_pending.remove(&key);
+        if key.1 == RUNG_NEAR {
+            self.rooms_pending.remove(&key.0);
+            self.doors_pending.remove(&key.0);
+        }
+        self.free(a);
+    }
+
     fn free(&mut self, a: Alloc) {
         // back to the part it came from; a deferred pack may now fit.
         match (&mut self.near_pool, a.near_pool) {
@@ -3153,26 +3293,15 @@ impl KitRuntime {
         [a.nv, a.ni, objects_needed]
     }
 
-    fn make_job(&mut self, a: &mut PackArrival, alloc: Alloc, ray_scene: Option<&crate::rt_scene::RtScene>) -> Job {
+    fn make_job(&mut self, a: &mut PackArrival, source_vertices: u32, alloc: Alloc, ray_scene: Option<&crate::rt_scene::RtScene>) -> Result<Job, String> {
         let pack = &a.pack;
         let Alloc { vertex: v, index: i, object: o, objects: objects_needed, .. } = alloc;
-        // (`--enterable-houses`) the near pack's door leaves, live once it is resident
-        if pack.rung == RUNG_NEAR {
-            let spans: Vec<(u32, DoorSpan)> = pack
-                .buildings
-                .iter()
-                .filter(|b| b.door_count > 0)
-                .map(|b| {
-                    // the geometry is already in the upload bytes (`PackArrival::into_upload`)
-                    let size = std::mem::size_of::<Vertex>();
-                    let at = (b.vertex_start + b.door_first) as usize * size;
-                    let closed: Vec<Vertex> = bytemuck::pod_collect_to_vec(&a.vbytes[at..at + b.door_count as usize * size]);
-                    (b.building, DoorSpan { first: (self.arena.vertex_base + v + b.vertex_start + b.door_first) as u64, closed })
-                })
-                .collect();
-            if !spans.is_empty() {
-                self.doors_pending.insert(pack.tile, spans);
+        let spans = a.door_spans(source_vertices, self.arena, alloc)?;
+        if !spans.is_empty() {
+            if self.set.tiles.get(pack.tile as usize).is_none_or(|tile| !pack.matches_tile(tile)) {
+                return Err("door outside owning tile".into());
             }
+            self.doors_pending.insert(pack.tile, spans);
         }
         let ar = self.arena;
         let role = if pack.rung == RUNG_NEAR { LOD_KIT_NEAR } else { LOD_KIT_MID };
@@ -3286,14 +3415,14 @@ impl KitRuntime {
             }
             finals.push(Write { target: Target::Age, offset: g0 as u64 * 16, data: Data::Bytes(bytemuck::cast_slice(&ages).to_vec()) });
         }
-        Job::new(
+        Ok(Job::new(
             tag_of(pack.tile, pack.rung),
             vec![
                 Write { target: Target::Vertex, offset: (ar.vertex_base + v) as u64 * vsize, data: Data::Bytes(std::mem::take(&mut a.vbytes)) },
                 Write { target: Target::Index, offset: (ar.index_base + i) as u64 * 4, data: Data::Bytes(std::mem::take(&mut a.ibytes)) },
             ],
             finals,
-        )
+        ))
     }
 
     /// Write the tile's groups from the mirror (ready bits changed).
