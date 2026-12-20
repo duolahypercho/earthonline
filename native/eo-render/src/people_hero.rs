@@ -3631,6 +3631,15 @@ impl PeopleHeroGpu {
         n
     }
 
+    pub(super) fn retire_simulation(&self, queue: &wgpu::Queue) {
+        // Publish no claims or jobs and invalidate the previous instance
+        // match even for a replacement portrait in exactly the same slot.
+        self.upload_frame(queue, HeroFrameUpload::default());
+        if let Some(strands) = &self.strands {
+            strands.retire_simulation();
+        }
+    }
+
     /// Update per-frame camera/time uniforms (kept for direct standalone tests without LookGpu).
     pub fn update(&self, queue: &wgpu::Queue, cam: &Camera, seconds: f64) {
         self.update_inner(queue, cam, Vec3::new(0.35, 0.85, 0.35), [0.0; 3], 1080, [0.; 2], seconds);
@@ -4983,6 +4992,30 @@ mod velocity_tests {
                         tele[0].abs() < 1e-3 && tele[1].abs() < 1e-3,
                         "Teleported hero (> 6 m) must emit 0 velocity, got {tele:?}"
                     );
+
+                    // Same camera, mesh and ID within 6 m. No intervening
+                    // draw of an empty scene to clear the old velocity.
+                    ag.retire_simulation(&ctx.queue);
+                    let nearby = mk_inst([0.65, 0.0, -10.5], 10, 0);
+                    assert_eq!(
+                        ag.upload_heroes(&ctx.queue, HeroFrameUpload { instances: &[nearby], morph_weights: &w_f0, live_bones: &b_f0, strand_instances: &[] }),
+                        1
+                    );
+                    let replacement = step_and_read_vel(&r, ag);
+                    let fresh = sample_at(&replacement, Vec3::new(0.65, 1.6, -10.5));
+                    assert!(fresh[0].abs() < 1e-3 && fresh[1].abs() < 1e-3, "replacement motion {fresh:?}");
+
+                    // A blank velocity attachment would also read zero. Move
+                    // the new owner once and require the actual rigid vector.
+                    let moved = mk_inst([0.35, 0.0, -10.5], 10, 0);
+                    assert_eq!(
+                        ag.upload_heroes(&ctx.queue, HeroFrameUpload { instances: &[moved], morph_weights: &w_f0, live_bones: &b_f0, strand_instances: &[] }),
+                        1
+                    );
+                    let point = Vec3::new(0.35, 1.6, -10.5);
+                    let expected = project_uv(point)[0] - project_uv(Vec3::new(0.65, 1.6, -10.5))[0];
+                    let motion = sample_at(&step_and_read_vel(&r, ag), point);
+                    assert!(expected.abs() > 0.005 && (motion[0] - expected).abs() < 2e-3, "new owner {motion:?}, expected {expected}");
                 },
             );
         });

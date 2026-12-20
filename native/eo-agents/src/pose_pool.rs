@@ -1038,6 +1038,7 @@ impl EvaluatedHero {
 #[derive(Default)]
 pub struct LivePosePool {
     states: HashMap<u64, LiveSlotState>,
+    portrait_interrupted: bool,
     pub max_slots: usize,
 }
 
@@ -1045,8 +1046,13 @@ impl LivePosePool {
     pub fn new(max_slots: usize) -> Self {
         Self {
             states: HashMap::new(),
+            portrait_interrupted: false,
             max_slots: max_slots.clamp(1, HERO_MAX_SLOTS),
         }
+    }
+
+    pub(crate) fn interrupt_portrait(&mut self) {
+        self.portrait_interrupted = true;
     }
 
     /// Remove stale slot states not seen for > 4 s.
@@ -1074,8 +1080,9 @@ impl LivePosePool {
         // Otherwise nearer walkers behind the camera can exhaust the pose
         // budget before the renderer even sees the selected character.
         // Keep real distances for speech/LOD and all other requests in order.
-        if let Some(model) = lib.meta.metahuman_actor.as_ref().and_then(|c| c.models.first())
-            && let Some(i) = order.iter().position(|&i| requests[i].agent.model == *model)
+        let portrait_model = lib.meta.metahuman_actor.as_ref().and_then(|c| c.models.first().copied());
+        if let Some(model) = portrait_model
+            && let Some(i) = order.iter().position(|&i| requests[i].agent.model == model)
         {
             order[..=i].rotate_right(1);
         }
@@ -1198,7 +1205,10 @@ impl LivePosePool {
             };
             let forward = world_rot * Vec3::Z;
             let yaw = forward.x.atan2(forward.z);
-            if self.states.get(&req.citizen_key).is_some_and(|s| s.fitted != rest.is_some()) {
+            let portrait = portrait_model == Some(req.agent.model);
+            // Honour the same expiry as prune even for small pools.
+            if self.states.get(&req.citizen_key).is_some_and(|s| s.fitted != rest.is_some()
+                || portrait && !(0.0..4.0).contains(&(time - s.last_time))) {
                 self.states.remove(&req.citizen_key);
             }
             let slot_state = self.states.entry(req.citizen_key).or_insert_with(|| LiveSlotState {
@@ -1217,7 +1227,21 @@ impl LivePosePool {
                 hair_inertia: Vec3::ZERO,
                 last_time: time,
             });
-            let dt = (time - slot_state.last_time).clamp(1e-4, 0.1) as f32;
+            let elapsed = time - slot_state.last_time;
+            if portrait {
+                // Match the feed's 0.5 s reappearance boundary even when
+                // mailbox coalescing skipped every intervening frame.
+                if std::mem::take(&mut self.portrait_interrupted) || elapsed > 0.5 {
+                    slot_state.prev_world_pos = world_pos;
+                    slot_state.prev_yaw = yaw;
+                    slot_state.hair_inertia = Vec3::ZERO;
+                }
+                if elapsed > 0.5 {
+                    slot_state.blend_elapsed = slot_state.blend_duration;
+                    slot_state.last_state_key = state_key;
+                }
+            }
+            let dt = elapsed.clamp(1e-4, 0.1) as f32;
             if req.pose_override.is_none() {
                 if slot_state.last_state_key != state_key {
                     slot_state.blend_from = slot_state.last_pose.clone();

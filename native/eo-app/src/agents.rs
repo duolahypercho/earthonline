@@ -2900,6 +2900,8 @@ pub struct AgentRuntime {
     physical_walkers: std::collections::HashMap<u64, eo_player::people_contact::WalkerPose>,
     physical_dogs: std::collections::HashMap<u64, eo_player::dog_contact::DogPose>,
     posed_agents: Vec<GpuAgent>,
+    reset_traffic: bool,
+    reset_gpu_history: bool,
     reset_walkers: bool,
     reset_dogs: bool,
     last: Option<Arc<Vec<GpuAgent>>>,
@@ -3498,6 +3500,8 @@ impl AgentRuntime {
             physical_walkers: Default::default(),
             physical_dogs: Default::default(),
             posed_agents: Vec::new(),
+            reset_traffic: false,
+            reset_gpu_history: false,
             reset_walkers: false,
             reset_dogs: false,
             last: None,
@@ -3691,12 +3695,26 @@ impl AgentRuntime {
         &self.occupied_stalls
     }
 
-    /// (Re)build the simulation around `focus` at a population density.
-    pub fn restart_sim(&mut self, world: &World, focus: [f64; 3], density: u32) {
-        retire_sim(self.sim.take());
-        self.feed = None;
-        self.feed_failed = false;
+    /// A new simulation can immediately reuse every ambient ID. Retire
+    /// the whole publication before posting or drawing any of its frames.
+    fn retire_publication(&mut self) {
+        self.last_portrait_log = None;
+        if let Some(feed) = &self.feed {
+            feed.replace_world();
+        }
         self.last = None;
+        self.interp_drawn.clear();
+        self.posed_agents.clear();
+        self.scratch.clear();
+        self.dog_sounds.clear();
+        self.drivers.clear();
+        self.driver_pose = None;
+        self.exiting_driver = None;
+        self.stolen_sim_vehicles.clear();
+        self.occupied_stalls.clear();
+        self.damage_marks.clear();
+        self.reset_traffic = true;
+        self.reset_gpu_history = true;
         self.interp.clear();
         self.last_hero = None;
         self.hero_on_gpu = false;
@@ -3711,6 +3729,14 @@ impl AgentRuntime {
         self.reset_dogs = true;
         self.last_steps = 0;
         self.last_corridor_steps = 0;
+    }
+
+    /// (Re)build the simulation around `focus` at a population density.
+    pub fn restart_sim(&mut self, world: &World, focus: [f64; 3], density: u32) {
+        retire_sim(self.sim.take());
+        self.feed = None;
+        self.feed_failed = false;
+        self.retire_publication();
         self.sim_ready_ms = None;
         self.opts.density = density;
         self.corridor_hour = None;
@@ -3937,6 +3963,11 @@ impl AgentRuntime {
     /// Drive the local physics bodies from the same fleet snapshots sent to the feed.
     fn sync_traffic_bodies(&mut self, bodies: &mut TrafficBodies, cw: &mut eo_player::CollisionWorld, near: glam::DVec3, speed: f64, weather: eo_player::WeatherPhysics, physical: bool, props: Option<&crate::props::PropsRuntime>) {
         use eo_player::traffic_contact::{ContactTraffic, TrafficTarget};
+        // The first replacement feed can arrive before physics next runs.
+        // Release old bodies before matching even identical IDs and models.
+        if std::mem::take(&mut self.reset_traffic) {
+            ContactTraffic::sync(cw, bodies, near, speed, weather, []);
+        }
         let (Some(sim), Some(lib), Some(models)) = (self.sim.as_mut().filter(|_| self.opts.on && self.last.is_some()), self.lib.as_deref(), self.traffic_models.as_ref()) else {
             ContactTraffic::sync(cw, bodies, near, speed, weather, []);
             return;
@@ -4300,6 +4331,8 @@ impl AgentRuntime {
     /// The contact-physics traffic and walkers to draw this frame; `alpha` (`Player::step_alpha`,
     /// None with `--no-player-interp`) draws the driven cars between their last two physics steps.
     pub fn publish_physical_poses(&mut self, cw: &eo_player::CollisionWorld, alpha: Option<f64>) {
+        // A paused scene can publish without syncing bodies first.
+        if self.reset_traffic { return; }
         self.physical_traffic.clear();
         self.physical_traffic.extend(cw.contact_traffic.poses_at(cw, alpha).map(|(id, p, r, v)| (id, (p, r, v))));
         let observations = map_traffic_observations(
@@ -4511,6 +4544,9 @@ impl AgentRuntime {
         }
         let gpu = renderer.agents.get();
         if let Some(g) = gpu {
+            if std::mem::take(&mut self.reset_gpu_history) {
+                g.retire_simulation(&ctx.queue);
+            }
             g.set_enabled(self.opts.on);
         }
         let mut clock_read = false; // smooth time
@@ -4551,7 +4587,7 @@ impl AgentRuntime {
             self.sim_time = fr.time;
             clock_read = true;
             // a new frame: the regions or the corridor layer stepped (it keeps its own count).
-            if fr.steps != self.last_steps || fr.corridor_steps != self.last_corridor_steps {
+            if self.cut_post == Some(0) || fr.steps != self.last_steps || fr.corridor_steps != self.last_corridor_steps {
                 self.last_steps = fr.steps;
                 self.last_corridor_steps = fr.corridor_steps;
                 if self.opts.npc.vehicles {
@@ -4626,10 +4662,6 @@ impl AgentRuntime {
                 self.last_hero = o.hero; // (`--npc-hero`)
                 self.hero_on_gpu = false;
                 if self.cut_post.is_some_and(|p| p > 0 && seq >= p) {
-                    self.physical_walkers.clear();
-                    self.physical_dogs.clear();
-                    self.reset_walkers = true;
-                    self.reset_dogs = true;
                     self.cut_post = None; // `--crowd`: the cut's street is what is drawn
                 }
             }
@@ -4975,7 +5007,7 @@ impl AgentRuntime {
                         if let Some(src) = self.source.clone() {
                             self.fauna = w.fauna.as_ref().map(|p| p.handle());
                             retire_sim(self.sim.replace(start_async(w, src, self.life_shared.clone(), self.opts.npc.vehicles)));
-                            self.last_steps = 0;
+                            self.retire_publication();
                             self.cut_post = Some(0); // the next post is the cut's first frame
                             self.cuts += 1;
                         }
@@ -6614,6 +6646,7 @@ mod tests {
         let camera = on.context.cam_planes.take().unwrap();
         for parked in [true, false] {
             on.context.cam_planes = (!parked).then_some(camera);
+            frame.regions[0].walkers.iter_mut().find(|w| w.id == 4).unwrap().pos[0] += 0.25;
             frame.time += 1. / 15.;
             let mut agents = vec![];
             on.build(&frame, &mut agents);
@@ -6621,7 +6654,32 @@ mod tests {
             assert_eq!(agents[walker.index].model, model);
             let posed = on.hero_output.instances.iter().any(|i| i.mesh_slice[0] == base_vertex);
             assert_eq!(posed, !parked, "only the active city view owns a live portrait slot");
+            if !parked {
+                let actor = on.hero_output.instances.iter().find(|i| i.mesh_slice[0] == base_vertex).unwrap();
+                assert_eq!(actor.hair_dynamics[0], 0., "no velocity from pre-park feet");
+            }
         }
+        // No intervening parked post. A coalesced gap still breaks the
+        // velocity baseline, even with the ordinary fade disabled.
+        on.life.npc_fade = false;
+        frame.time += 0.75;
+        frame.regions[0].walkers.iter_mut().find(|w| w.id == 4).unwrap().pos[0] += 0.5;
+        on.build(&frame, &mut vec![]);
+        let returned = on.hero_output.instances.iter().find(|i| i.mesh_slice[0] == base_vertex).unwrap();
+        assert_eq!(returned.hair_dynamics[0], 0., "no velocity across a coalesced gap");
+
+        // Same time, same region and reused IDs, but a replacement
+        // simulation. Walker 5 is now nearest. Old 4 has no claim.
+        let context = on.context.clone();
+        let feed = FeedThread::start(on);
+        feed.replace_world();
+        frame.regions[0].walkers.retain(|w| matches!(w.id, 4 | 5));
+        frame.regions[0].npc_rich.clear();
+        let new_owner = frame.regions[0].walkers.iter().position(|w| w.id == 5).unwrap();
+        feed.post_with_context(frame, Default::default(), Some(context));
+        let agents = feed.wait_output(2.).expect("new simulation");
+        assert_eq!(agents.iter().filter(|a| a.model == model).count(), 1);
+        assert_eq!(agents[new_owner].model, model);
     }
 
     #[test]
@@ -6937,9 +6995,8 @@ mod tests {
         assert!(edges.iter().all(|e| e.storeys >= 1.0 && !(e.shops && e.night)));
     }
 
-    #[test]
-    fn startup_failed_detects_terminal_loader_and_feed_failures() {
-        let make_rt = |on: bool, remote_mode: bool| AgentRuntime {
+    fn make_rt(on: bool, remote_mode: bool) -> AgentRuntime {
+        AgentRuntime {
             opts: AgentOpts { on, ..Default::default() },
             walk_map: None,
             remote_visits: None,
@@ -6979,6 +7036,8 @@ mod tests {
             physical_walkers: Default::default(),
             physical_dogs: Default::default(),
             posed_agents: Vec::new(),
+            reset_traffic: false,
+            reset_gpu_history: false,
             reset_walkers: false,
             reset_dogs: false,
             last: None,
@@ -7042,8 +7101,36 @@ mod tests {
             npc_interact: false,
             stolen_sim_vehicles: std::collections::HashSet::new(),
             recipe: None,
-        };
+        }
+    }
 
+    #[test]
+    fn replacement_retires_the_draw_and_contact_inputs_before_the_next_post() {
+        let mut rt = make_rt(true, false);
+        let a = GpuAgent::default();
+        rt.last = Some(Arc::new(vec![a, a]));
+        rt.last_hero = Some(Arc::default());
+        rt.hero_on_gpu = true;
+        rt.posed_agents.push(a);
+        rt.interp_drawn.push(a);
+        rt.walker_slots.push(eo_agents::feed::WalkerSlot {
+            id: 3, index: 0, action: None, feet: a.pos, style: 0, phase: 0., stride_m: 1.,
+        });
+        rt.vehicle_slots.push(eo_agents::feed::VehicleSlot { id: 7, index: 1 });
+        rt.physical_traffic.insert(7, (a.pos, a.rot, a.speed));
+        rt.traffic_observations = Some(vec![]);
+        rt.stolen_sim_vehicles.insert(7);
+        rt.retire_publication();
+        assert!(rt.last.is_none() && rt.last_hero.is_none() && !rt.hero_on_gpu);
+        assert!(rt.posed_agents.is_empty() && rt.interp_drawn.is_empty());
+        assert!(rt.walker_slots.is_empty() && rt.vehicle_slots.is_empty());
+        assert!(rt.physical_traffic.is_empty() && rt.traffic_observations.is_none());
+        assert!(rt.stolen_sim_vehicles.is_empty());
+        assert!(rt.reset_traffic && rt.reset_walkers && rt.reset_dogs && rt.reset_gpu_history);
+    }
+
+    #[test]
+    fn startup_failed_detects_terminal_loader_and_feed_failures() {
         // Disabled runtime is immediately ready and never failed.
         let off = make_rt(false, false);
         assert!(off.ready() && !off.startup_failed());

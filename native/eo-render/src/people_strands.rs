@@ -390,12 +390,29 @@ struct CatalogBuffers {
     draw_bg: wgpu::BindGroup,
 }
 
+#[derive(Default)]
 struct FrameState {
     total_strands: u32,
     active_draws: Vec<ActiveDraw>,
     dom_active: bool,
     frame_index: u32,
     last_cam: Option<Vec3>,
+    snap_pending: bool,
+}
+
+impl FrameState {
+    fn prepare_camera(&mut self, eye: Vec3) -> bool {
+        self.snap_pending |= self.last_cam.is_none_or(|p| p.distance(eye) > 8.0);
+        self.last_cam = Some(eye);
+        self.snap_pending
+    }
+
+    // Empty or unencoded preparations must not consume a pending snap.
+    fn begin_dispatch(&mut self) -> Option<(u32, bool, Vec<ActiveDraw>)> {
+        if self.total_strands == 0 { return None; }
+        self.snap_pending = false;
+        Some((self.total_strands, self.dom_active, self.active_draws.clone()))
+    }
 }
 
 pub struct PeopleStrandsGpu {
@@ -752,7 +769,7 @@ impl PeopleStrandsGpu {
             ag_indices_buf: ag_indices_buf.clone(),
             hero_instances_buf: hero_instances_buf.clone(),
             catalog: Mutex::new(empty_cat),
-            state: Mutex::new(FrameState { total_strands: 0, active_draws: Vec::new(), dom_active: false, frame_index: 0, last_cam: None }),
+            state: Mutex::new(FrameState::default()),
         }
     }
 
@@ -907,6 +924,10 @@ impl PeopleStrandsGpu {
         self.state.lock().unwrap().active_draws.iter().map(|d| (d.hero_slot, d.active_strands)).collect()
     }
 
+    pub(super) fn retire_simulation(&self) {
+        *self.state.lock().unwrap() = FrameState::default();
+    }
+
     /// Build per-frame distance-thinned fair-share strand jobs, DOM light frustum, and uniforms.
     /// Each compact slot supplies the live world-space head centre only
     /// when its scaled head sphere intersects this camera's frustum.
@@ -929,8 +950,7 @@ impl PeopleStrandsGpu {
         let cat = self.catalog.lock().unwrap();
         let mut st = self.state.lock().unwrap();
         st.frame_index = st.frame_index.wrapping_add(1);
-        let reset_snap = st.last_cam.is_none_or(|p| p.distance(cam.eye) > 8.0);
-        st.last_cam = Some(cam.eye);
+        let reset_snap = st.prepare_camera(cam.eye);
         st.active_draws.clear();
         st.total_strands = 0;
         st.dom_active = false;
@@ -1129,13 +1149,9 @@ impl PeopleStrandsGpu {
 
     /// Encode compute strand skinning/sway + 256x256 4-layer Deep Opacity Map pass.
     pub fn encode_sim_and_dom(&self, enc: &mut wgpu::CommandEncoder) {
-        let (total_strands, dom_active, draws) = {
-            let st = self.state.lock().unwrap();
-            (st.total_strands, st.dom_active, st.active_draws.clone())
-        };
-        if total_strands == 0 {
+        let Some((total_strands, dom_active, draws)) = self.state.lock().unwrap().begin_dispatch() else {
             return;
-        }
+        };
         {
             let cat = self.catalog.lock().unwrap();
             let mut cpass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("hero-strands-sim"), timestamp_writes: None });
@@ -1268,6 +1284,24 @@ impl PeopleStrandsGpu {
 #[cfg(test)]
 mod measured_tests {
     use super::*;
+
+    #[test]
+    fn stationary_cut_snaps_only_on_the_first_active_strand_dispatch() {
+        let eye = Vec3::new(7., 1.6, -5.);
+        let mut st = FrameState::default();
+        assert!(st.prepare_camera(eye));
+        st.total_strands = 1;
+        assert!(st.begin_dispatch().is_some());
+        assert!(!st.prepare_camera(eye));
+        st = FrameState::default();
+        assert!(st.prepare_camera(eye));
+        assert!(st.begin_dispatch().is_none());
+        assert!(st.prepare_camera(eye));
+        st.total_strands = 1;
+        assert!(st.prepare_camera(eye));
+        assert!(st.begin_dispatch().is_some());
+        assert!(!st.prepare_camera(eye));
+    }
 
     #[test]
     fn measured_scalp_bytes_replace_the_empty_catalog() {

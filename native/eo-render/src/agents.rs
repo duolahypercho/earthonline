@@ -3838,6 +3838,15 @@ impl AgentsGpu {
         self.dents.is_some()
     }
 
+    /// A replacement simulation may reuse the same models, IDs and poses
+    /// before the next draw. Clear draw lists and both velocity trackers.
+    pub fn retire_simulation(&self, queue: &wgpu::Queue) {
+        self.upload(queue, &[]);
+        if let Some(hero) = &self.hero {
+            hero.retire_simulation(queue);
+        }
+    }
+
     /// This frame's agents (at most `AGENT_CAPACITY`; the rest are dropped).
     pub fn upload(&self, queue: &wgpu::Queue, agents: &[GpuAgent]) -> usize {
         let n = agents.len().min(AGENT_CAPACITY as usize);

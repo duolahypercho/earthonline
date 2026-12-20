@@ -1408,7 +1408,7 @@ fn bird_loop(m: &crate::creatures::CreatureMeta, clip: eo_sim::fauna::BirdClip) 
 }
 
 pub struct Feeder {
-    /// The selected simulation walker survives reordering, cuts and culling.
+    /// The selected walker survives camera changes and culling within one simulation.
     portrait: Option<PortraitFeed>,
     portrait_slots: Vec<usize>,
     pub walk_map: Option<Arc<eo_sim::navigation::WalkMap>>,
@@ -2452,6 +2452,20 @@ impl Feeder {
         }
     }
 
+    // Ambient IDs start over in a replacement world. Keep immutable scene
+    // data and the expensive lazy carriageway index on this worker.
+    fn reset_world(&mut self) {
+        self.portrait = None;
+        self.pose_pool = LivePosePool::new(HERO_MAX_SLOTS);
+        self.walkers.clear();
+        self.cars.clear();
+        self.dogs.clear();
+        self.last_feet.clear();
+        self.last_origin = None;
+        self.last_build_time = None;
+        self.context = FeedContext::default();
+    }
+
     /// Build the instances of one simulation frame (appended to `out`).
     pub fn build(&mut self, frame: &Frame, out: &mut Vec<GpuAgent>) {
         self.walker_slots.clear();
@@ -3284,6 +3298,13 @@ impl Feeder {
                 posed = self.pose_live(&lib, frame, out, &pending, cam_ref);
             }
         }
+        // Even an empty feed can interrupt a live pose without changing
+        // the binding. Keep facial and clip state across brief misses.
+        if let Some(p) = self.portrait
+            && p.walker_id.is_some() && p.agent_index.is_none_or(|i| !posed.contains_key(&i))
+        {
+            self.pose_pool.interrupt_portrait();
+        }
         // (`--npc-life`) the residents' handheld props, in the baked pose's hands
         // (`--npc-hero`: in the live pose's, after its IK, for a person posed live).
         if !held.is_empty() && !lib.meta.handheld_prop_models.is_empty() {
@@ -3546,6 +3567,9 @@ pub struct FeedOutput {
 struct FeedMail {
     input: Option<(Frame, TrafficPoses, Option<glam::Vec3>, Option<FeedContext>)>,
     output: Option<FeedOutput>,
+    // Only the single worker consumes this flag, when taking the next
+    // input. Coalescing posts cannot lose the world boundary.
+    reset_pending: bool,
     build_ms: f64,
     moved: usize,
     shutdown: bool,
@@ -3555,7 +3579,11 @@ struct FeedMail {
 }
 
 impl FeedThread {
-    pub fn start(mut feeder: Feeder) -> Self {
+    pub fn start(feeder: Feeder) -> Self {
+        Self::start_with(feeder, |_| {})
+    }
+
+    fn start_with(mut feeder: Feeder, mut on_take: impl FnMut(u64) + Send + 'static) -> Self {
         let shared: Arc<(Mutex<FeedMail>, Condvar)> = Arc::new((Mutex::new(FeedMail::default()), Condvar::new()));
         let s = shared.clone();
         let thread = std::thread::Builder::new()
@@ -3563,7 +3591,7 @@ impl FeedThread {
             .spawn(move || {
                 let mut buf: Vec<GpuAgent> = vec![];
                 loop {
-                    let ((frame, physical, eye, context), seq) = {
+                    let ((frame, physical, eye, context), seq, reset) = {
                         let mut m = s.0.lock().unwrap();
                         while m.input.is_none() && !m.shutdown {
                             m = s.1.wait(m).unwrap();
@@ -3571,8 +3599,12 @@ impl FeedThread {
                         if m.shutdown {
                             return;
                         }
-                        (m.input.take().unwrap(), m.posted)
+                        (m.input.take().unwrap(), m.posted, std::mem::take(&mut m.reset_pending))
                     };
+                    on_take(seq);
+                    if reset {
+                        feeder.reset_world();
+                    }
                     buf.clear();
                     feeder.physical = physical;
                     feeder.driver_eye = eye;
@@ -3582,6 +3614,9 @@ impl FeedThread {
                     feeder.build(&frame, &mut buf);
                     let hero = (feeder.hero.live_pose && !feeder.hero_output.instances.is_empty()).then(|| Arc::new(std::mem::take(&mut feeder.hero_output)));
                     let mut m = s.0.lock().unwrap();
+                    if m.reset_pending {
+                        continue; // the world changed while this frame was building
+                    }
                     m.output = Some(FeedOutput {
                         portrait: feeder.portrait,
                         agents: Arc::new(buf.clone()),
@@ -3601,6 +3636,15 @@ impl FeedThread {
             })
             .expect("spawn agent feed thread");
         Self { shared, thread: Some(thread) }
+    }
+
+    /// Discard queued work and completed results from the retired simulation.
+    /// Preserve post numbering and let the worker reset before its next build.
+    pub fn replace_world(&self) {
+        let mut m = self.shared.0.lock().unwrap();
+        m.input = None;
+        m.output = None;
+        m.reset_pending = true;
     }
 
     /// Hand over a frame; returns its post number (`take_seq`).
@@ -4096,6 +4140,54 @@ mod generated_people_tests {
         feed.portrait_slots.push(1);
         feed.context.cam_planes = None;
         assert_eq!(feed.select_portrait(&bodies, eye).agent_index, Some(1));
+    }
+
+    #[test]
+    fn replacement_drops_old_mail_and_starts_reused_ids_like_a_fresh_feed() {
+        let lib = Arc::new(library());
+        let make = || {
+            let mut f = Feeder::new(lib.clone(), Ground::Flat, None, 42).unwrap();
+            f.life.npc_fade = true;
+            f
+        };
+        let walker = |id, x| AgentInstance { id, kind: KIND_WALKER_BASE, pos: [x, 0., -4.], ..Default::default() };
+        let mut old = Frame {
+            time: 10.,
+            regions: vec![AgentBuffer { walkers: vec![walker(1, 0.)], ..Default::default() }],
+            ..Default::default()
+        };
+        let mut previous = make();
+        previous.build(&old, &mut vec![]);
+        // Block a real build after it has left the mailbox. The middle
+        // world is superseded before the worker can take its first post.
+        let (took, taken) = std::sync::mpsc::channel();
+        let (release, proceed) = std::sync::mpsc::channel();
+        let timeout = std::time::Duration::from_secs(2);
+        let feed = FeedThread::start_with(previous, move |seq| {
+            took.send(seq).unwrap();
+            proceed.recv_timeout(timeout).unwrap();
+        });
+        let first = feed.post(old.clone());
+        assert_eq!(taken.recv_timeout(timeout).unwrap(), first);
+        feed.replace_world();
+        assert_eq!(feed.post(old.clone()), first + 1);
+        feed.replace_world();
+        // No jump in time or origin. The fresh world reuses 1, changes
+        // its heading and introduces 2, already visible at full alpha.
+        old.time += 0.05;
+        old.regions[0].walkers[0].heading = 1.;
+        old.regions[0].walkers.push(walker(2, 3.));
+        let mut fresh = vec![];
+        make().build(&old, &mut fresh);
+        assert_eq!(fresh.len(), 2);
+        assert_eq!(fresh[1].color >> 24, 255);
+        assert_eq!(feed.post(old), first + 2);
+        release.send(()).unwrap();
+        assert_eq!(taken.recv_timeout(timeout).unwrap(), first + 2);
+        assert!(feed.take_seq().0.is_none(), "retired build escaped");
+        release.send(()).unwrap();
+        let drawn = feed.wait_output(2.).expect("replacement frame");
+        assert_eq!(drawn.as_slice(), fresh.as_slice());
     }
 
     #[test]
