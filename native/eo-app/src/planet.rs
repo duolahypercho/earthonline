@@ -698,7 +698,7 @@ impl Flight {
     fn commit(&mut self, p: GeoPos, fly: &mut FlyMode, grid: &ElevationGrid) -> Result<()> {
         let jumping = std::mem::take(&mut self.jumping);
         self.commit_eye(p, fly, grid)?;
-        self.camera_cut |= jumping;
+        self.camera_cut |= jumping && self.eye.is_none();
         // The destination orientation belongs to the replacement camera.
         // Keep displaying the old pose while the worker is cooking.
         if jumping {
@@ -832,8 +832,15 @@ impl Flight {
                 "no receiving collision surface"
             );
         }
+        // Replacing a renderer scene already invalidates its histories.
+        // Report only jumps within the same resource, and keep any cut
+        // still awaiting publication from an earlier skipped frame.
+        let reused = self.jumping && self.active.as_ref()
+            .is_some_and(|a| Arc::ptr_eq(&next.scene, &a.scene));
         self.active = Some(next);
-        self.commit(p, fly, grid)
+        self.commit(p, fly, grid)?;
+        self.camera_cut |= reused;
+        Ok(())
     }
 
     fn request(&mut self, p: GeoPos, work: Work, preferred: Option<Revision>) -> Result<()> {
@@ -965,7 +972,10 @@ impl Flight {
                 })
             }));
         if same.is_some_and(|c| !self.grounded || c.island.is_some()) {
-            return self.commit(p, fly, grid);
+            let jump = self.jumping;
+            self.commit(p, fly, grid)?;
+            self.camera_cut |= jump;
+            return Ok(());
         }
         if self.pending.is_some() {
             // Reached the SF boundary while the single worker was draining.
