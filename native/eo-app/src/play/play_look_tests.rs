@@ -30,6 +30,27 @@ fn play(flags: &[&str]) -> (Args, PlayGlobals) {
 }
 
 #[test]
+fn ordinary_play_stays_sharp_and_deliberate_focus_is_opt_in() {
+    for (flags, expected) in [
+        (&[][..], false),
+        (&["--quality", "high"][..], false),
+        (&["--dof"][..], true),
+        (&["--portrait-dof"][..], true),
+        (&["--portrait-dof", "--no-dof"][..], false),
+        (&["--dof", "--no-dof"][..], false),
+    ] {
+        let shot = crate::parse_args_from(&raw(&[&["--play-look"][..], flags].concat())).unwrap();
+        assert_eq!(play(flags).0.look.sky.dof, expected, "{flags:?}");
+        assert_eq!(shot.look.sky.dof, expected, "{flags:?}");
+    }
+    // The walking-camera focus switch is read by the play parser, not the
+    // separate scene-card/capture parser.
+    assert!(play(&["--player-focus"]).0.look.sky.dof);
+    assert!(!play(&["--player-focus", "--no-dof"]).0.look.sky.dof);
+    assert!(play_look_default_table().iter().any(|(on, _, default)| on == "--dof" && !default));
+}
+
+#[test]
 fn tree_collection_and_street_pack_are_independent() {
     for (flags, expected) in [
         (&[][..], (false, false)),
