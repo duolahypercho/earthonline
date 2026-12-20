@@ -160,11 +160,11 @@ struct PrParams {
 }
 
 #[cfg(test)]
-pub(crate) fn wind_probe_params() -> Vec<u8> {
+pub(crate) fn wind_probe_params(seconds: f32, count: u32) -> Vec<u8> {
     let mut params = PrParams::zeroed();
-    params.counts[0] = 1;
+    params.counts[0] = count;
     params.mode[2] = F_WIND;
-    params.lens[2] = 1.;
+    params.lens[2] = seconds;
     params.wind = [1., 0., 0.6, 0.];
     bytemuck::bytes_of(&params).to_vec()
 }

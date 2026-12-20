@@ -217,6 +217,8 @@ impl Stats {
 #[cfg(test)]
 pub(crate) enum Probe {
     Moving,
+    NextGust,
+    OtherArena,
     Retired,
     Reused,
 }
@@ -234,13 +236,16 @@ pub(crate) fn pose_probe(scene: &super::RtScene, points: [[f32; 3]; 4], probe: P
         raw.variant ^= 1;
     }
     let vertices = points.map(|pos| PropVertex { pos, pad: 1f32.to_bits(), ..Default::default() });
-    let params = upload(&crate::props::wind_probe_params(), wgpu::BufferUsages::UNIFORM);
-    let vi = upload(bytemuck::bytes_of(&raw), wgpu::BufferUsages::STORAGE);
+    // Slot zero is empty. An accidental use of the twin index misses the tree.
+    let arena = [crate::props::EMPTY, raw];
+    let uniforms = |seconds| crate::props::wind_probe_params(seconds, arena.len() as u32);
+    let params = upload(&uniforms(1.), wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+    let vi = upload(bytemuck::cast_slice(&arena), wgpu::BufferUsages::STORAGE);
     let vv = upload(bytemuck::cast_slice(&vertices), wgpu::BufferUsages::STORAGE);
     let catalog = Catalog { remap: (0..4).map(|i| i | LEAF).collect(), meshes: HashMap::from([(0, (0, 4))]) };
     let gpu = catalog.upload(d, &crate::props::pr_types_src(), &params, &vi, &vv).unwrap();
     scene.bind_wind_source(&vi, gpu.bytes);
-    scene.sync_props_with_leaf_slots(Vec3::ZERO, &[p], None, &[0]);
+    scene.sync_props_with_leaf_slots(Vec3::ZERO, &[p], None, &[1]);
     let mut enc = d.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
     {
         let mut st = scene.state.lock().unwrap();
@@ -252,11 +257,39 @@ pub(crate) fn pose_probe(scene: &super::RtScene, points: [[f32; 3]; 4], probe: P
         assert!(!gpu.in_range(leaf, &[p], Vec3::ZERO, 1));
         assert!(!gpu.in_range(leaf, &[p], Vec3::X * 32., 2));
         // A full TLAS can omit a selected mesh despite a valid mask and slot.
+        let admitted = leaf.wind_twins.clone();
         record_twins(leaf, &[]);
         assert!(!gpu.in_range(leaf, &[p], Vec3::ZERO, 2));
-        record_twins(leaf, &[(0, 0, Some(0))]);
+        leaf.wind_twins = admitted;
     }
     scene.queue.submit([enc.finish()]);
+    // Same snapshot and model throughout. Neither resync nor forced settling
+    // may hide a missing BLAS refresh, retirement or camera-only wakeup.
+    let advance = |eye, expected| {
+        let mut enc = d.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        {
+            let mut st = scene.state.lock().unwrap();
+            st.frame_seq += 1;
+            assert!(!st.dyn_dirty);
+            scene.update_scene(&mut st, &mut enc, eye, 2, false, Some((&vi, &gpu)));
+            assert_eq!(st.stats.wind.placed, expected);
+        }
+        scene.queue.submit([enc.finish()]);
+    };
+    if matches!(probe, Probe::Moving) {
+        advance(Vec3::X * (DISTANCE_M + 1.), 0);
+        advance(Vec3::ZERO, 1);
+    }
+    if matches!(probe, Probe::NextGust) {
+        scene.queue.write_buffer(&params, 0, &uniforms(5.));
+        advance(Vec3::ZERO, 1);
+    }
+    if matches!(probe, Probe::OtherArena) {
+        // Identical bytes at the same slot of a different arena confer no ownership.
+        let other = upload(bytemuck::cast_slice(&arena), wgpu::BufferUsages::STORAGE);
+        scene.bind_wind_source(&other, gpu.bytes);
+        advance(Vec3::ZERO, 0);
+    }
     if matches!(probe, Probe::Retired) {
         let mut enc = d.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         scene.update(&mut enc, Vec3::ZERO);

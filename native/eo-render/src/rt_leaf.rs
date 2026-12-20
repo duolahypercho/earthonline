@@ -455,7 +455,7 @@ mod tests {
             let vbuf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&verts), usage });
             let ibuf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&idx), usage });
             let mbuf = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: 256, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false });
-            let lbuf = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: 4096, usage: wgpu::BufferUsages::UNIFORM, mapped_at_creation: false });
+            let lbuf = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: crate::look::LOOK_UNIFORM_BYTES as u64, usage: wgpu::BufferUsages::UNIFORM, mapped_at_creation: false });
             let scene = RtScene::new(d, &ctx.queue, RtSceneInit { vertex_buf: &vbuf, index_buf: &ibuf, material_buf: &mbuf, look_buf: &lbuf, kit_albedo_view: None, kit_normal_view: None, kit_orm_view: None, kit_layers: 1 });
             // the stand-in: a foliage quad at 5 m
             let foliage = u32::from_le_bytes([60, 90, 40, RT_DYN_VTAG_FOLIAGE]);
@@ -582,7 +582,15 @@ mod tests {
         assert_eq!([moving[0][0], moving[1][0], moving[2][0]], [1., 0., 1.], "{moving:?}");
         assert_eq!([retired[0][0], retired[1][0], retired[2][0]], [0., 1., 1.], "{retired:?}");
         assert_eq!([reused[0][0], reused[1][0], reused[2][0]], [0., 1., 1.], "same transform, different variant: {reused:?}");
-        for ray in moving.iter().chain(&retired).chain(&reused) {
+        let other = trace_with_wind(true, &rays, Some(Probe::OtherArena)).unwrap();
+        assert_eq!(other, retired, "a different arena must restore the rest card");
+        // At t=5 the same slot moves 0.45..0.58 m west. The first ray
+        // misses both the initial and rest card. The second now passes through.
+        let west = [[-1.2, 0., 0.], [-0.22, 0., 0.]];
+        let next = trace_with_wind(true, &west, Some(Probe::NextGust)).unwrap();
+        assert_eq!([next[0][0], next[1][0]], [0., 1.], "stationary eye, opposite gust: {next:?}");
+        assert!((3.96..3.99).contains(&next[0][1]), "leaf droop must move the blocker: {next:?}");
+        for ray in moving.iter().chain(&retired).chain(&reused).chain(&other).chain(&next) {
             assert_eq!(ray[2], 0., "ray must see the leaf path, never a mapped proxy");
             assert!((ray[3] - 5.).abs() < 1e-3, "secondary ray must see its original proxy");
         }
