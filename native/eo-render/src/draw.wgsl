@@ -5042,17 +5042,28 @@ fn shade(in: VOut) -> vec4<f32> {
         let pbr_fr = fa_frame(n);
         let pbr_dist = length(frame.cam_pos.xyz - in.world);
         let pbr_seed = fract(sin(f32(in.object) * 12.9898) * 43758.5453);
+// sf:KIT_WALL_DATUM+
+        let kit_wall = pbr_kind == 5u && (m.flags & F_VERTEX_COLOUR) == 0u
+            && abs(n.y) < 0.55 && pbr_ob.lod_group < arrayLength(&fa_ages);
+        var floor_y = pbr_ob.min.y;
+        if (kit_wall) {
+            floor_y = fa_drivers(fa_ages[pbr_ob.lod_group]).base_y;
+        }
+        let levels = wall_levels(floor_y, kit_wall, in.world.xz + n.xz * 0.45);
+// sf:KIT_WALL_DATUM-
         var pbr_base_y = pbr_ob.min.y;
         if (amb_on()) {
             pbr_base_y = max(pbr_base_y, amb_plane(in.world.xz + n.xz * 0.45).z);
         }
+        let levels = vec2f(pbr_base_y);
+// sf:end
 // sf:AGE_MODEL+
         let pbr_h = st_noise(vec2<f32>(dot(in.world, pbr_fr.t) * 6.5, in.world.y * 6.5));
-        age_apply(&s, in.world, n, dpx, dpy, pbr_h, 0.5, pbr_base_y, pbr_seed, true);
+        age_apply(&s, in.world, n, dpx, dpy, pbr_h, 0.5, levels, pbr_seed, true);
 // sf:end
 // sf:TRIM_SHEETS+
         if (s.metal < 0.35) {
-            trim_sheet_apply_wall(&s, in.world, n, pbr_fr, dpx, dpy, pbr_base_y, pbr_ob.max.y, pbr_dist);
+            trim_sheet_apply_wall(&s, in.world, n, pbr_fr, dpx, dpy, levels.x, pbr_ob.max.y, pbr_dist);
         }
 // sf:end
     }

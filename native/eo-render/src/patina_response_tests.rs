@@ -56,6 +56,56 @@ fn wgsl_fn(src: &str, name: &str) -> String {
 }
 
 #[test]
+fn kit_wall_datum_scanned_drips_follow_floor_and_fade_on_skirt_gpu() {
+    let cc0 = crate::wgsl!("cc0.wgsl");
+    let src = wgsl_fn(cc0, "kit_wall_levels")
+        + &wgsl_fn(cc0, "wall_drip_band")
+        + r#"
+@group(0) @binding(0) var<storage, read_write> samples: array<vec4f, 3>;
+@compute @workgroup_size(3)
+fn check_patina(@builtin(local_invocation_index) i: u32) {
+    let ground = array<f32, 3>(17., 20., 22.);
+    let levels = kit_wall_levels(20., ground[i], true);
+    samples[i] = vec4f(wall_drip_band(23.65 - levels.x), wall_drip_band(25.65 - levels.x),
+                       wall_drip_band(16.35 - levels.x), max(22.1 - levels.y, 0.));
+}
+"#;
+    let Some(samples) = probe(src, 3) else { return };
+    for (row, above_ground) in samples.iter().zip([5.1, 2.1, 0.1]) {
+        assert!(row[0] > 0.88 && row[1] == 0.);
+        assert_eq!(row[2], 0., "drip repeated down foundation");
+        assert!((row[3] - above_ground).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn kit_wall_datum_ground_contact_and_storey_height_gpu() {
+    let age = crate::wgsl!("age_model.wgsl");
+    let src = wgsl_fn(crate::wgsl!("cc0.wgsl"), "kit_wall_levels")
+        + &wgsl_fn(age, "age_wall_heights")
+        + &wgsl_fn(age, "age_moss_falloff")
+        + r#"
+@group(0) @binding(0) var<storage, read_write> samples: array<vec4f, 5>;
+@compute @workgroup_size(5)
+fn check_patina(@builtin(local_invocation_index) i: u32) {
+    let terrain = array<f32, 5>(17., 20., 22., 17., -80.);
+    let level = kit_wall_levels(20., terrain[i], i != 3u);
+    let a = age_wall_heights(24., level);
+    let b = age_wall_heights(19., level);
+    samples[i] = vec4f(a, age_moss_falloff(b.y), age_moss_falloff(age_wall_heights(terrain[i], level).y));
+}
+"#;
+    let Some(samples) = probe(src, 5) else { return };
+    for (row, above_ground) in samples.iter().zip([7., 4., 2., 4., 4.]) {
+        assert_eq!(row[0], 4.);
+        assert_eq!(row[1], above_ground);
+        assert!((row[3] - 1.).abs() < 1e-5);
+    }
+    assert!(samples[0][2] < 0.01, "exposed skirt two metres above ground is damp");
+    assert!(samples[1][2] > 0.99);
+}
+
+#[test]
 fn palace_earth_bed_keeps_green_in_the_blades() {
     let turf = crate::wgsl!("palace_turf.wgsl");
     let luma = crate::wgsl!("cc0.wgsl").lines().find(|l| l.starts_with("const CC0_LUMA:")).unwrap();

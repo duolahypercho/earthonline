@@ -1698,6 +1698,16 @@ pub fn common_json(io: &Io, mode: &str) -> Map<String, Value> {
     m.insert("command_line".into(), json!(std::env::args().collect::<Vec<_>>()));
     m.insert("width".into(), json!(io.color.width()));
     m.insert("height".into(), json!(io.color.height()));
+    // Runtime state for the near city shader. Does not attest a particular pixel.
+    m.insert("wall_materials".into(), json!({
+        "kit_wall_datum": eo_render::pbr_pipeline::kit_wall_datum(),
+        "trim_sheets": eo_render::pbr_pipeline::trim_sheets(),
+        "decals_by_cause": eo_render::pbr_pipeline::decals_by_cause(),
+        "age_model": eo_render::pbr_pipeline::age_model(),
+        "facade_patina": io.renderer.look.compiled_features().facade_patina,
+        "detail_layer": eo_render::pbr_pipeline::detail_layer(),
+        "cc0_run_bits": io.renderer.cc0.run_bits(),
+    }));
     m.insert("switches".into(), switches_json(io.args));
     // (`--camera-colour`) whether the camera's colour rendering drew this run, and its values.
     m.insert("camera_colour".into(), eo_render::camera_colour::record());

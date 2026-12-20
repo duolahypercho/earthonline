@@ -43,6 +43,14 @@ fn age_curvature(ng: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>, h: f32, mean_h: 
 }
 
 // Apply unified height-blended weathering + curvature edge wear + damp moss/grime to a Surface.
+fn age_moss_falloff(clearance: f32) -> f32 {
+    return exp(-clearance * 2.4);
+}
+
+fn age_wall_heights(y: f32, levels: vec2f) -> vec2f {
+    return max(vec2f(y) - levels, vec2f(0.));
+}
+
 fn age_apply(
     s: ptr<function, Surface>,
     world: vec3<f32>,
@@ -51,7 +59,7 @@ fn age_apply(
     dpy: vec3<f32>,
     h: f32,
     mean_h: f32,
-    base_y: f32,
+    levels: vec2f,
     seed: f32,
     is_painted: bool,
 ) {
@@ -66,7 +74,8 @@ fn age_apply(
     let shade_damp = 1.0 - sun_dose;
     let up_mask = smoothstep(0.42, 0.90, ng.y);
     let wall_mask = 1.0 - abs(ng.y);
-    let local_y = max(world.y - base_y, 0.0);
+    let heights = age_wall_heights(world.y, levels);
+    let local_y = heights.y;
 
     // 2. Geometric curvature (dpdx(ng)) for true architectural corners/bevels;
     //    texture height `h` ONLY modulates fine micro-variation inside physical weather zones
@@ -86,8 +95,8 @@ fn age_apply(
     //    - Broad vertical soot-to-sunlit height gradient (slightly warmer/weathered lower storeys)
     let wall_u = select(world.x, world.z, abs(ng.x) > abs(ng.z));
     let broad_var = age_noise2(vec2<f32>(wall_u * 0.07, world.y * 0.05) + vec2<f32>(seed * 5.3, seed * 2.7));
-    let storey_idx = floor(local_y / 3.65);
-    let storey_v = fract(local_y / 3.65);
+    let storey_idx = floor(heights.x / 3.65);
+    let storey_v = fract(heights.x / 3.65);
     // High-frequency vertical streak channels (stretched 14:1 vertically so they read strictly as gravity water drips)
     let st_a = age_noise2(vec2<f32>(wall_u * 4.8 + seed * 11.1, storey_idx * 3.7 + world.y * 0.12));
     let st_b = age_noise2(vec2<f32>(wall_u * 14.5 + seed * 4.3, storey_idx * 7.1 + world.y * 0.22));
@@ -101,7 +110,7 @@ fn age_apply(
     // Lower-storey street pollution patina gradient (subtle overall warmth/aging near street level)
     let street_patina = exp(-local_y * 0.14) * wall_mask * (0.65 + 0.35 * broad_var);
     // Authentic SF coastal moss strictly at damp shaded sidewalk base (< 0.85 m) & upward ledges
-    let base_moss = exp(-local_y * 2.4) * smoothstep(0.36, 0.82, st_b * 0.55 + st_c * 0.45) * (0.40 + 0.60 * shade_damp) * wall_mask;
+    let base_moss = age_moss_falloff(local_y) * smoothstep(0.36, 0.82, st_b * 0.55 + st_c * 0.45) * (0.40 + 0.60 * shade_damp) * wall_mask;
     let ledge_moss = up_mask * smoothstep(0.35, 0.82, broad_var * 0.55 + st_b * 0.45) * (0.40 + 0.60 * shade_damp);
 
     // 4. Smooth height-modulated 3-layer material blend (substrate <-> sun-weathered coat <-> runoff/splash/moss).

@@ -4324,6 +4324,7 @@ fn sf_select_full(
         "SCAN_COLOUR" => crate::pbr_pipeline::scan_colour() && weather_fx_floor,
         "HEX_TILING" => crate::pbr_pipeline::hex_tiling() && weather_fx_floor,
         "DETAIL_LAYER" => crate::pbr_pipeline::detail_layer() && weather_fx_floor,
+        "KIT_WALL_DATUM" => crate::pbr_pipeline::kit_wall_datum() && weather_fx_floor,
         "AGE_MODEL" => crate::pbr_pipeline::age_model() && weather_fx_floor,
         "TEXTURE_STREAM" => crate::pbr_pipeline::texture_stream() && weather_fx_floor,
         "TEXTURE_STREAM_ALL" => crate::pbr_pipeline::texture_stream(),

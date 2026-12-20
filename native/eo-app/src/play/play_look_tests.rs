@@ -27,6 +27,22 @@ fn rt_wardrobe_keeps_the_play_and_shot_rollback_in_sync() {
 }
 
 #[test]
+fn kit_wall_datum_matches_shots_and_play() {
+    use eo_render::pbr_pipeline::{self as p, BIT_KIT_WALL_DATUM as BIT};
+    let on = "--kit-wall-datum";
+    let off = "--no-kit-wall-datum";
+    for (flags, enabled) in [(vec![], false), (vec![on], true), (vec![on, off], false), (vec![off, on], true)] {
+        let (_, g) = play(&flags);
+        let mut shot = vec!["--play-look"];
+        shot.extend(flags);
+        let mask = g.pbr_pipeline_mask.unwrap();
+        assert_eq!(mask & !BIT, p::PLAY_DEFAULT_MASK);
+        assert_eq!(p::with_mask(mask, p::kit_wall_datum), enabled);
+        assert_eq!(main_parse(&shot).play_globals.unwrap().pbr_pipeline_mask, Some(mask));
+    }
+}
+
+#[test]
 fn metahuman_trace_pose_keeps_the_play_and_shot_rollback_in_sync() {
     use eo_render::pbr_pipeline::{self as p, BIT_METAHUMAN_TRACE_POSE as POSE, PLAY_DEFAULT_MASK};
     let on = "--metahuman-trace-pose";

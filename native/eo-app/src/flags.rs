@@ -149,6 +149,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--npc-carry-grip".into(), "--no-npc-carry-grip".into()));
     registered.insert(("--rt-wardrobe".into(), "--no-rt-wardrobe".into()));
     registered.insert(("--metahuman-trace-pose".into(), "--no-metahuman-trace-pose".into()));
+    registered.insert(("--kit-wall-datum".into(), "--no-kit-wall-datum".into()));
     registered.insert(("--virtual-texturing".into(), "--no-virtual-texturing".into()));
     registered.insert(("--virtual-texturing-city".into(), "--no-virtual-texturing-city".into()));
     registered.insert(("--vt-expanded-sources".into(), "--no-vt-expanded-sources".into()));

@@ -9,6 +9,7 @@
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+pub const BIT_KIT_WALL_DATUM: u32 = 1 << 31;
 pub const BIT_VIRTUAL_TEXTURES: u32 = 1 << 23;
 pub const BIT_REBUILD_VT: u32 = 1 << 24;
 pub const BIT_PERIODIC_ROAD_DETAIL: u32 = 1 << 25;
@@ -45,7 +46,8 @@ pub const BIT_TAG_MATERIALS: u32 = 1 << 17;
 pub const DEFAULT_TEXTURE_POOL_MB: u32 = 768;
 
 /// Every on/off switch owned by this module (paired with its bit for `switch_registry.py`).
-pub const SWITCH_BITS: [(&str, &str, u32); 30] = [
+pub const SWITCH_BITS: [(&str, &str, u32); 31] = [
+    ("--kit-wall-datum", "--no-kit-wall-datum", BIT_KIT_WALL_DATUM),
     ("--rt-wardrobe", "--no-rt-wardrobe", BIT_RT_WARDROBE),
     ("--vt-expanded-sources", "--no-vt-expanded-sources", BIT_VT_EXPANDED_SOURCES),
     ("--metahuman-trace-pose", "--no-metahuman-trace-pose", BIT_METAHUMAN_TRACE_POSE),
@@ -117,7 +119,8 @@ pub const PLAY_DEFAULT_MASK: u32 = BIT_ONE_BRDF
     | BIT_TAG_MATERIALS;
 
 /// Flat switch list accepted by `eo-app` parsers (`main.rs`, `play.rs`, `ui.rs`, `net.rs`).
-pub const SWITCHES: [&str; 62] = [
+pub const SWITCHES: [&str; 64] = [
+    "--kit-wall-datum", "--no-kit-wall-datum",
     "--rt-wardrobe", "--no-rt-wardrobe",
     "--vt-expanded-sources", "--no-vt-expanded-sources",
     "--metahuman-trace-pose", "--no-metahuman-trace-pose",
@@ -287,6 +290,7 @@ pub fn scan_colour() -> bool { has(BIT_SCAN_COLOUR) }
 pub fn hex_tiling() -> bool { has(BIT_HEX_TILING) }
 pub fn detail_layer() -> bool { has(BIT_DETAIL_LAYER) }
 pub fn periodic_road_detail() -> bool { detail_layer() && has(BIT_PERIODIC_ROAD_DETAIL) }
+pub fn kit_wall_datum() -> bool { has(BIT_KIT_WALL_DATUM) && (age_model() || trim_sheets() || decals_by_cause()) }
 pub fn age_model() -> bool { has(BIT_AGE_MODEL) }
 pub fn texture_stream() -> bool { has(BIT_TEXTURE_STREAM) }
 pub fn virtual_texturing() -> bool { has(BIT_VIRTUAL_TEXTURES) }
@@ -321,6 +325,7 @@ pub fn report_json() -> serde_json::Value {
         "hex_tiling": hex_tiling(),
         "detail_layer": detail_layer(),
         "periodic_road_detail": periodic_road_detail(),
+        "kit_wall_datum": kit_wall_datum(),
         "age_model": age_model(),
         "texture_stream": texture_stream(),
         "virtual_texturing": virtual_texturing(),
@@ -418,6 +423,29 @@ mod tests {
         }
         #[cfg(not(target_os = "macos"))]
         let _ = info;
+    }
+
+    #[test]
+    fn kit_wall_datum_city_variants() {
+        use crate::look::{self, ShaderFeatures};
+        let on = "--kit-wall-datum";
+        let off = "--no-kit-wall-datum";
+        let bit = BIT_KIT_WALL_DATUM;
+        assert_eq!(bit & PLAY_DEFAULT_MASK, 0);
+        assert_eq!(mask_from_args(&[off, on]), bit);
+        assert_eq!(mask_from_args(&[on, off]), 0);
+        assert!(!with_mask(bit, kit_wall_datum));
+        let features = ShaderFeatures { facade_patina: true, ..ShaderFeatures::ALL };
+        look::with_shader_features(features, || {
+            let city = |mask| with_mask(mask, || look::city_shader_source_class(look::CITY_GENERAL));
+            let base = PLAY_DEFAULT_MASK | BIT_VIRTUAL_TEXTURES;
+            assert_eq!(city(base), city(base | mask_from_args(&[on, off])));
+            assert_ne!(city(base), city(base | bit));
+            for mask in [BIT_AGE_MODEL, BIT_TRIM_SHEETS, BIT_DECALS_BY_CAUSE, base] {
+                assert!(with_mask(mask | bit, kit_wall_datum));
+                validate("kit-wall-datum", &city(mask | bit));
+            }
+        });
     }
 
     #[test]

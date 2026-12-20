@@ -882,6 +882,35 @@ fn cc0_frame_normal(fr: FaFrame, tn: vec2<f32>, strength: f32) -> vec3<f32> {
 
 // ---- walls, roofs, the open spaces' paving ------------------------------------
 
+// sf:KIT_WALL_DATUM+
+// x is the level floor for courses and runoff. y is the outside ground for damp.
+// Reject implausible ground samples using the same span as facade_age.wgsl.
+fn kit_wall_levels(floor_y: f32, ground_y: f32, valid: bool) -> vec2f {
+    return vec2f(floor_y, select(floor_y, ground_y, valid && abs(ground_y - floor_y) < 12.0));
+}
+
+fn wall_levels(base_y: f32, is_kit_wall: bool, xz: vec2f) -> vec2f {
+    if (!amb_on()) {
+        return vec2f(base_y);
+    }
+    let ground = amb_plane(xz).z;
+    if (!is_kit_wall) {
+        return vec2f(max(base_y, ground));
+    }
+    let cell = (xz - look.lx[11].xy) / AMB_PLANE_CELL_M;
+    return kit_wall_levels(base_y, ground, all(cell >= vec2f(0.)) && all(cell <= vec2f(f32(AMB_PLANE_TEXELS))));
+}
+// sf:end
+
+// sf:KIT_WALL_DATUM&DECALS_BY_CAUSE+
+// Keep the leakage strip on its floor. Fade its bottom over the existing 0.35 m
+// offset so that it neither repeats nor stretches down the foundation skirt.
+fn wall_drip_band(h: f32) -> f32 {
+    let phase = fract((h + 0.35) / 3.65) * 3.65;
+    return smoothstep(-0.35, 0., h) * (1.0 - smoothstep(0.0, 1.85, phase));
+}
+// sf:end
+
 // A material with a scan (`cc0_mats[mi]`): albedo, roughness, occlusion,
 // normal from the scan on the directional face frame. Returns false when the
 // material has none (it then draws as before). `vertex_colour`: the material's
@@ -1310,6 +1339,9 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
 // sf:SURFACE_RELIEF&!MATERIAL_PARALLAX+
     alb = alb * mix(1.0, pom_sh, 0.92);
 // sf:end
+// sf:KIT_WALL_DATUM+
+    let kit_wall = kind == 5u && !vertex_colour && abs(n.y) < 0.55 && (m.flags & (F_GLASS | F_BLEND | F_STREET)) == 0u;
+// sf:end
 // sf:DECALS_BY_CAUSE+
     // (`--decals-by-cause`, Priority 6 / SU3) Cause-driven architectural wall drips, doorway
     // plinth splash & real scanned leaking streaks (`CC0_D_LEAKING001` / `CC0_D_SURFACEIMPERFECTIONS008`).
@@ -1318,15 +1350,23 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     let dc_urban_bldg = (kind == 0u || kind == 4u || kind == 5u || lm_kind(m.flags) == 7u) && abs(n.y) < 0.35;
     if (dc_urban_bldg && dist < 110.0 && cc0_on(CC0_RUN_DECALS)) {
         let dc_u = dot(world, fr.t);
+// sf:DECALS_BY_CAUSE&KIT_WALL_DATUM+
+        let dc_levels = wall_levels(select(ob.min.y, kit_base_y, kit_wall), kit_wall, world.xz + n.xz * 0.45);
+        let dc_ly = max(world.y - dc_levels.y, 0.0);
+        let drip_band = wall_drip_band(select(dc_ly, world.y - dc_levels.x, kit_wall));
+// sf:DECALS_BY_CAUSE&!KIT_WALL_DATUM+
         var dc_base_y = ob.min.y;
         if (amb_on()) {
             dc_base_y = max(dc_base_y, amb_plane(world.xz + n.xz * 0.45).z);
         }
         let dc_ly = max(world.y - dc_base_y, 0.0);
+// sf:DECALS_BY_CAUSE+
         let dc_fade = 1.0 - smoothstep(65.0, 110.0, dist);
         let drip_cell = floor(dc_u / 1.85);
         let drip_r = fract(sin(drip_cell * 78.233 + seed * 19.1) * 43758.5453);
+// sf:DECALS_BY_CAUSE&!KIT_WALL_DATUM+
         let drip_band = 1.0 - smoothstep(0.0, 1.85, fract((dc_ly + 0.35) / 3.65) * 3.65);
+// sf:DECALS_BY_CAUSE+
         if (drip_r > 0.18 && drip_band > 0.02) {
             let duv = vec2<f32>(fract(dc_u / 1.35 + drip_r), clamp(1.0 - drip_band, 0.02, 0.98));
             let dl = cc0_dtap(duv, vec2<f32>(0.002, 0.0), vec2<f32>(0.0, 0.002), CC0_D_LEAKING001);
@@ -2710,19 +2750,24 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         && (layer == CC0_L_WOOD_TEXTURED_CONCRETE || layer == CC0_L_CONCRETE_WALL_008 || layer == CC0_L_DIRTY_CONCRETE || layer == CC0_L_CONCRETE_FLOOR_WORN_001)) {
         cc0_promenade_scoring(s, world, n, dpx, dpy);
     }
+// sf:KIT_WALL_DATUM+
+    let levels = wall_levels(bldg_base_y, kit_wall, world.xz + n.xz * 0.45);
+// sf:KIT_WALL_DATUM-
     var age_base_y = bldg_base_y;
     if (amb_on()) {
         age_base_y = max(age_base_y, amb_plane(world.xz + n.xz * 0.45).z);
     }
+    let levels = vec2f(age_base_y);
+// sf:end
     let is_urban_bldg = (kind == 0u || kind == 4u || kind == 5u || lm_kind(m.flags) == 7u);
 // sf:AGE_MODEL+
     if (is_urban_bldg) {
-        age_apply(s, world, n, dpx, dpy, t.h, lx.z, age_base_y, seed, mode == CC0_MODE_PAINTED);
+        age_apply(s, world, n, dpx, dpy, t.h, lx.z, levels, seed, mode == CC0_MODE_PAINTED);
     }
 // sf:end
 // sf:TRIM_SHEETS+
     if (is_urban_bldg && (*s).metal < 0.35 && abs(n.y) < 0.55) {
-        trim_sheet_apply_wall(s, world, n, fr, dpx, dpy, age_base_y, ob.max.y, dist);
+        trim_sheet_apply_wall(s, world, n, fr, dpx, dpy, levels.x, ob.max.y, dist);
     }
 // sf:end
 // sf:FAR_SURFACE+
