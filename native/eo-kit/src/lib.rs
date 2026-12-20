@@ -79,6 +79,7 @@ pub fn rules_cache_tag() -> String {
         archetypes::victorian_row::clad_basement_cache_tag().to_string(),
         if chinatown_enabled() { "chinatown".into() } else { String::new() },
         fillmore_geary_buildings::cache_tag(),
+        pcg::city_infill::cache_tag().to_string(),
     ]
     .into_iter()
     .filter(|t| !t.is_empty())

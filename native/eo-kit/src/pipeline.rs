@@ -353,7 +353,7 @@ pub fn resolve_frame(rec: &LoadedRecord, c: &Classified, world: &KitWorld, self_
     Some((frame, front, returns))
 }
 
-fn is_blind_elevation(entry: &J) -> bool {
+pub(crate) fn is_blind_elevation(entry: &J) -> bool {
     match entry {
         J::Null => true,
         J::String(s) => s == "blind",
@@ -691,6 +691,7 @@ pub fn plan_building(rec: &LoadedRecord, world: &KitWorld, self_id: u32, base_y:
     if !garage {
         crate::shop_ground::prepare_spec(&mut spec, &frame, &c, Some(&world.occlusion), self_id);
     }
+    let city_infill = crate::pcg::city_infill::prepare(&mut spec, rec, &c, &frame, world, self_id);
     // (frontage design v2, 6.2) the elevation finds the building's fit by the
     // record's key; only a building planned with a fit gets the key, so every
     // other spec is as before
@@ -730,6 +731,9 @@ pub fn plan_building(rec: &LoadedRecord, world: &KitWorld, self_id: u32, base_y:
     }
     if fg_custom {
         crate::fillmore_geary_buildings::apply(&mut plan, &frame);
+    }
+    if let Some(infill) = city_infill {
+        infill.record(&mut plan);
     }
     Some(Planned { classified: c, frame, front, street_returns, spec: spec0, plan })
 }

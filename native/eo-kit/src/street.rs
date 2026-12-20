@@ -267,6 +267,44 @@ impl OcclusionIndex {
         self.shapes.len()
     }
 
+    /// Conservative ground-plan clearance for a strip outside an elevation.
+    /// Reject any footprint whose bounds in the edge's own basis enter the
+    /// strip, including a thin neighbour between the usual party-wall probes.
+    pub(crate) fn strip_clear(&self, edge: &Edge, s0: f64, s1: f64, depth: f64, self_id: u32) -> bool {
+        let corners = [(s0, 0.0), (s1, 0.0), (s1, depth), (s0, depth)].map(|(s, w)| edge.basis.at(s, w));
+        let min_x = corners.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
+        let max_x = corners.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
+        let min_z = corners.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+        let max_z = corners.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
+        let mut seen = std::collections::HashSet::new();
+        for x in (min_x / OCCLUSION_CELL).floor() as i64..=(max_x / OCCLUSION_CELL).floor() as i64 {
+            for z in (min_z / OCCLUSION_CELL).floor() as i64..=(max_z / OCCLUSION_CELL).floor() as i64 {
+                let Some(list) = self.cells.get(&(x, z)) else { continue };
+                for &k in list {
+                    let shape = &self.shapes[k as usize];
+                    if shape.id == self_id || !seen.insert(k) || shape.max_x < min_x || shape.min_x > max_x || shape.max_z < min_z || shape.min_z > max_z {
+                        continue;
+                    }
+                    let (mut near, mut far, mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+                    for p in &shape.polygon {
+                        let dx = p.x - edge.start.x;
+                        let dz = p.z - edge.start.z;
+                        let s = dx * edge.u.x + dz * edge.u.z;
+                        let w = dx * edge.n.x + dz * edge.n.z;
+                        lo = lo.min(s);
+                        hi = hi.max(s);
+                        near = near.min(w);
+                        far = far.max(w);
+                    }
+                    if lo <= s1 && hi >= s0 && near <= depth && far >= 0.0 {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
     fn cell(&self, x: f64, z: f64) -> Option<&Vec<u32>> {
         self.cells.get(&((x / OCCLUSION_CELL).floor() as i64, (z / OCCLUSION_CELL).floor() as i64))
     }

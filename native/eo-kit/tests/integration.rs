@@ -1,5 +1,6 @@
 mod clutter;
 mod pcg;
+mod pcg_neighborhood;
 mod determinism;
 mod front_doors;
 mod frontage_datum;

@@ -3,8 +3,11 @@
 //! street fronts and party walls, cuts openings and emits its material groups.
 
 mod geometry;
+pub(crate) mod city_infill;
 pub(crate) mod package;
+mod region_detail;
 mod roof;
+pub use city_infill::{CityInfillCoverage, city_infill_coverage, city_infill_enabled, set_city_infill, with_city_infill};
 pub use geometry::{Geometry, PartRange, cook};
 pub use package::cook_package;
 
@@ -64,6 +67,7 @@ pub struct Site {
     bottom: f64,
     levels: Option<usize>,
     sf: bool,
+    neighborhood: bool,
 }
 
 fn finish(tag: &str) -> Option<&'static str> {
@@ -179,7 +183,21 @@ pub fn record(
         bottom,
         levels,
         sf: local.is_some(),
+        neighborhood: false,
     }));
+    Ok(rec)
+}
+
+/// Explicit recipe for newly authored digest-pinned regional packages.
+/// Existing packages keep the original `record` producer and geometry.
+pub fn record_with_neighborhood(
+    feature: Footprint,
+    profile: Profile,
+    local: Option<&LoadedRecord>,
+    survey: Option<BuildingMassing>,
+) -> Result<LoadedRecord, &'static str> {
+    let mut rec = record(feature, profile, local, survey)?;
+    rec.pcg.as_mut().ok_or("missing PCG site")?.neighborhood = true;
     Ok(rec)
 }
 
@@ -219,6 +237,7 @@ impl Site {
     ) -> Option<(Value, Plan)> {
         let f = &self.feature;
         let p = self.profile;
+        let detail = self.neighborhood.then(|| region_detail::Style::for_feature(f, p, c.seed));
         let height = c.height - self.bottom;
         let base = ground + self.bottom;
         if !base.is_finite() {
@@ -274,6 +293,7 @@ impl Site {
         let local = self.sf.then(|| archetypes::spec_for(c.archetype, c, frame));
         let wall = finish(f.tag("building:material"))
             .or_else(|| local.as_ref()?.get("materials")?.get("wall")?.as_str())
+            .or_else(|| detail.as_ref().map(|d| d.wall))
             .unwrap_or(p.wall);
         let roof_mat = finish(f.tag("roof:material")).unwrap_or(if roof.rise > 0. {
             "composition-shingle"
@@ -289,15 +309,23 @@ impl Site {
         if !package::active() && crate::frontage_fit::current(&c.record_id).is_some() {
             spec["frontageKey"] = json!(c.record_id);
         }
+        if let Some(d) = &detail {
+            spec["materials"]["frame"] = json!(d.frame);
+            spec["materials"]["trim"] = json!(d.trim);
+            spec["materials"]["metal"] = json!("painted-steel-mid");
+        }
+        let bay = detail.as_ref().map_or(p.bay, |d| d.bay);
+        let pair_scale = detail.as_ref().map_or(1.45, |d| d.pair_scale);
+        let facade_rule = detail.as_ref().map_or(p.facade_rule, |d| d.rule);
         let modules = [
             Module {
                 symbol: "Window",
-                size: p.bay,
+                size: bay,
                 scalable: true,
             },
             Module {
                 symbol: "Pair",
-                size: p.bay * 1.45,
+                size: bay * pair_scale,
                 scalable: true,
             },
             Module {
@@ -310,15 +338,21 @@ impl Site {
                 size: 3.25,
                 scalable: true,
             },
+            Module {
+                symbol: "Blank",
+                size: bay * 0.85,
+                scalable: true,
+            },
         ];
-        let typical = Grammar::compile(p.facade_rule, &modules).ok()?;
+        let modules = if detail.is_some() { &modules[..] } else { &modules[..4] };
+        let typical = Grammar::compile(facade_rule, modules).ok()?;
         let entrance = Grammar::compile(
             if retail {
                 "Shop*,Entry,Shop*"
             } else {
                 "Window*,Entry,Window*"
             },
-            &modules,
+            modules,
         )
         .ok()?;
         let mut balconies = vec![];
@@ -342,10 +376,14 @@ impl Site {
                     "entrance"
                 } else if span.symbol == "Shop" {
                     "storefront"
+                } else if span.symbol == "Blank" {
+                    "blind"
                 } else {
                     "punched"
                 };
-                let upper = if span.symbol == "Pair" {
+                let upper = if span.symbol == "Blank" {
+                    "blind"
+                } else if span.symbol == "Pair" && detail.is_none() {
                     "ribbon"
                 } else {
                     "punched"
@@ -359,12 +397,15 @@ impl Site {
                         neighbours.cover_top(x, z, self_id)
                     })
                     .reduce(f64::max);
+                // A new package's openings require actual separation across
+                // the whole bay, including neighbours between point probes.
+                let blocked = detail.is_some() && !neighbours.strip_clear(edge, end + span.start, end + span.end, 2.0, self_id);
                 let rows: Vec<_> = floors
                     .spans
                     .iter()
                     .enumerate()
                     .map(|(i, floor)| {
-                        if cover.is_some_and(|h| self.bottom + floor.start < h + 0.3) {
+                        if blocked || cover.is_some_and(|h| self.bottom + floor.start < h + 0.3) {
                             "blind"
                         } else if i == 0 {
                             lower
@@ -373,12 +414,18 @@ impl Site {
                         }
                     })
                     .collect();
-                bays.push(json!({"width":span.end-span.start,"storeys":rows}));
-                if self.sf && front && span.symbol == "Shop" && cover.is_none() {
+                let mut bay = json!({"width":span.end-span.start,"storeys":rows});
+                if let Some(d) = &detail {
+                    let ratio = if span.symbol == "Pair" { d.pair_ratio } else { d.window_ratio };
+                    bay["openingWidth"] = json!((span.end-span.start)*ratio);
+                }
+                bays.push(bay);
+                if self.sf && front && span.symbol == "Shop" && cover.is_none() && !blocked {
                     shopfronts.push(index);
                 }
                 if !edge.party
                     && cover.is_none()
+                    && !blocked
                     && edge.convex_start
                     && edge.convex_end
                     && edge.allowance >= 0.8
@@ -394,6 +441,11 @@ impl Site {
                 "sill":{"height":0.1,"projection":0.09,"overhang":0.08},
                 "reveal":0.22
             });
+            if let Some(d) = &detail {
+                elevation["windowSpec"] = json!({"sillHeight":d.sill,"headClear":0.45,"frameWidth":0.065,"frameDepth":0.095,"mullions":d.divisions,"transoms":0});
+                elevation["sill"] = json!({"height":0.08,"projection":0.06,"overhang":0.06,"profile":"sloped","slot":"trim"});
+                elevation["reveal"] = json!(d.reveal);
+            }
             if front || edge.street_return {
                 elevation["cornice"] = json!({"height":0.23,"projection":0.22,"profile":"stepped"});
                 elevation["base"] = json!({"height":0.34,"projection":0.05});
@@ -423,9 +475,12 @@ impl Site {
             json!({"roofPlant":false,"pitched":roof.rise>0.}),
         );
         plan.extra.insert("pcg".into(),json!({"source":f.source,"key":f.key,"parent":f.parent,"tags":f.tags,
-            "profile":p.name,"heightSource":self.height_source,"styleSource":"inferred-region",
-            "requestedLevels":self.levels,"rule":p.facade_rule,"seed":p.seed,"minimumHeight":self.bottom,
+            "profile":p.name,"heightSource":self.height_source,"styleSource":if detail.is_some(){"inferred-neighborhood"}else{"inferred-region"},
+            "requestedLevels":self.levels,"rule":facade_rule,"seed":p.seed,"minimumHeight":self.bottom,
             "roofSource":roof.source,"form":format!("{:?}",roof.form)}));
+        if let Some(d) = &detail {
+            plan.extra["pcg"]["neighborhoodFamily"] = json!(d.family);
+        }
         if self.levels.is_some_and(|n| n != count) {
             plan.warnings
                 .push(format!("only {count} levels fit below measured eaves"));
