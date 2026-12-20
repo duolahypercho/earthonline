@@ -3944,6 +3944,12 @@ Work submitted independently on another thread or directly through a platform
 API falls outside this scope. Older rows without the boundary marker can
 include the main frame in `earlier_ms` when presentation submits a signal.
 
+The bench's `city_cull_lists` reports early and late counts from the existing
+GPU readback. With Metal frame timing enabled, it also records each frame
+after warmup. `objects_drawn_per_frame` now includes opaque glass and both
+near-volume lists, which older reports omitted. These are objects selected
+for city lists before draw bounds. Separate cluster commands are excluded.
+
 In `--bench` the extra check charges each CPU frame plus the larger of the
 command buffer union and the existing cull-to-post time. Missing timings fail
 the extra check. `--check-max` enforces it on every path and `--check-budget`

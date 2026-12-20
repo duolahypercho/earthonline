@@ -130,6 +130,7 @@ pub(crate) fn look_at(eye: Vec3, at: Vec3, far: f32, aspect: f32, fov: f32) -> C
 
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod submissions;
+mod city_lists;
 mod fig_bench; // explicit approach and zoom over tree 190157
 pub(crate) mod fix3_shots;
 pub(crate) mod landmarks_bench; // landmarks
@@ -1685,7 +1686,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         let stats: Vec<u32> = eo_render::scene::cast_u32(&stats_bytes);
         let word = |i: usize, k: usize| stats[i * COUNTER_WORDS + k] as f64;
         let range = args.warmup..total;
-        let drawn_objects: Vec<f64> = range.clone().map(|i| word(i, 0) + word(i, 1) + word(i, 10) + (0..6).map(|k| word(i, eo_render::CLASS_WORD as usize + k)).sum::<f64>()).collect(); // + late opaque, + the city's classes
+        let (drawn_objects, city_counts) = city_lists::report(&stats, range.clone(), measure_submissions);
         // what the frustum + LOD pass would draw, and the early pass's share.
         let frustum_objects: Vec<f64> = range.clone().map(|i| word(i, 11)).collect();
         let frustum_tris: Vec<f64> = range.clone().map(|i| word(i, 12)).collect();
@@ -2215,6 +2216,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
             "wall_interval_ms_two_frames_in_flight": summary(&interval_ms),
             "gpu": gpu,
             "objects_drawn_per_frame": summary(&drawn_objects),
+            "city_cull_lists": city_counts,
             "transparent_objects_drawn_per_frame": summary(&drawn_blend),
             // without multi-draw-indirect-count: slots the fixed-slot lists issued (draw_ranges) and held, per frame
             "triangles_drawn_per_frame": summary(&drawn_tris),
