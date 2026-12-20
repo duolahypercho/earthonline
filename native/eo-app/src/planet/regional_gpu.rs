@@ -11,6 +11,17 @@ use eo_render::{
 };
 use std::{collections::HashSet, path::Path};
 
+// Shader profiles are process-wide. Keep libtest arguments separate
+// from the options passed to the game renderer.
+fn require_serial_gpu_case(exact: bool) -> Result<()> {
+    let args: Vec<_> = std::env::args().skip(1).take_while(|s| s != "--").collect();
+    anyhow::ensure!(args.iter().any(|s| s == "--test-threads=1"),
+        "isolate the city shader profile");
+    anyhow::ensure!(!exact || args.iter().any(|s| s == "--exact"),
+        "select only the requested regional GPU test");
+    Ok(())
+}
+
 const W: u32 = 512;
 const H: u32 = 384;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;

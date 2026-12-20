@@ -24,10 +24,7 @@ fn planet_regional_surface_uses_city_4k_and_traced_water() -> Result<()> {
     };
     let cache = Path::new(&cache);
     anyhow::ensure!(cache.join("cc0").is_dir(), "expected a prepared CC0 cache");
-    anyhow::ensure!(
-        std::env::args().any(|s| s == "--test-threads=1"),
-        "isolate the city shader profile"
-    );
+    require_serial_gpu_case(false)?;
     let _restore = Restore(pbr::snapshot(), eo_assets::cc0::rough_mips());
     eo_assets::cc0::set_rough_mips(true);
     pbr::set_from_args(&[
@@ -46,9 +43,7 @@ fn planet_regional_surface_uses_expanded_shared_vt() -> Result<()> {
         eprintln!("SKIP optional expanded regional VT fixture absent");
         return Ok(());
     };
-    let args: Vec<_> = std::env::args().collect();
-    assert!(args.iter().any(|s| s == "--exact"));
-    assert!(args.iter().any(|s| s == "--test-threads=1"));
+    require_serial_gpu_case(true)?;
     let paths = std::env::var_os("EO_PLANET_PATHS")
         .context("EO_PLANET_PATHS must name the surveyed Canberra fixture")?;
     let cache = Path::new(&cache);
