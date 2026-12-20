@@ -53,15 +53,24 @@ fn virtual_shadow_maps_move_the_fitted_hero_shadow_on_the_upload_frame() {
     let ctx = ctx();
     let opts = LookOptions { virtual_shadow_maps: true, vsm_compact_receivers: true, ao: false, ..Default::default() };
     let features = HeroPeopleFeatures { live_pose: true, hd_head: true, morphs: true, ..HeroPeopleFeatures::NONE };
-    with_shader_features(ShaderFeatures::of(&opts, false, false, false), || {
+    let shaders = ShaderFeatures { npc_hero: true, ..ShaderFeatures::of(&opts, false, false, false) };
+    with_shader_features(shaders, || {
         with_hero_features(features, || exercise(&ctx, &lib, opts));
     });
+}
+
+fn assert_exclusive_hero(ctx: &GpuContext, r: &Renderer) {
+    // Each indirect list reports pairs of instance and triangle counts.
+    // A crowd clone over the hero could supply both its body and shadow.
+    let stats = r.agents.get().unwrap().stats_readback(ctx).unwrap();
+    assert_eq!([stats[0], stats[2]], [0, 0], "crowd camera or first cascade double-drew the claimed actor");
 }
 
 fn exercise(ctx: &GpuContext, lib: &Library, opts: LookOptions) {
     let model = lib.meta.metahuman_actor.as_ref().unwrap().models[0];
     let mesh = lib.meta.hero_models.iter().find(|h| h.model == model).unwrap();
     let mut r = renderer(ctx, lib);
+    assert_eq!(r.agents.get().unwrap().compact_pipeline_reason(), None);
     let on = LookOptions { sky: r.look.options.sky, ..opts };
     r.look.set_options(&ctx.device, on);
     r.look.set_time_of_day(10.);
@@ -119,7 +128,9 @@ fn exercise(ctx: &GpuContext, lib: &Library, opts: LookOptions) {
         assert_eq!(accepted.rig_info[1], 55);
         assert_eq!(accepted.mesh_slice, [mesh.base_vertex, mesh.vertex_count, 0, 0]);
         assert_eq!(hero.claimed_agent_indices(), [0]);
-        draw(r)
+        let pixels = draw(r);
+        assert_exclusive_hero(ctx, r);
+        pixels
     };
     // The HDR readback completes each submission. On the next draw, check
     // the ticket from that exact frame, including the first empty upload.
@@ -323,7 +334,8 @@ fn fitted_portrait_pixels_follow_expression_groom_and_inset() {
         live_pose: true, hd_head: true, morphs: true, eyes: true, hair_hq: true,
         strand_hair: true, inset_shadows: true, ..HeroPeopleFeatures::NONE
     };
-    with_shader_features(ShaderFeatures::of(&opts, false, false, false), || {
+    let shaders = ShaderFeatures { npc_hero: true, ..ShaderFeatures::of(&opts, false, false, false) };
+    with_shader_features(shaders, || {
         let make = |inset_shadows| with_hero_features(HeroPeopleFeatures { inset_shadows, ..features }, || {
             let mut r = renderer(&ctx, &lib);
             let on = LookOptions { sky: r.look.options.sky, ..opts };
@@ -367,6 +379,7 @@ fn fitted_portrait_pixels_follow_expression_groom_and_inset() {
             let h = agents.hero().unwrap();
             assert_eq!(h.portrait_draws()[0]["encoded"]["skin_cloth_indices"], 0);
             let image = portrait(&ctx, r, &cam);
+            assert_exclusive_hero(&ctx, r);
             let status = h.portrait_draws();
             let draw = &status[0];
             eprintln!("fitted portrait {draw}");
