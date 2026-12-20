@@ -1,0 +1,310 @@
+//! A completed map can belong to an older camera or a retired city view.
+//! Keep its identity with the staging copy, independent of page ownership.
+use super::ClusterStats;
+use serde_json::{Value, json};
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct PresentedFrame {
+    pub frame: u64,
+    /// Live scene launch time (ns since epoch) and edit version, when available.
+    pub revision: Option<(u128, u64)>,
+}
+
+impl PresentedFrame {
+    fn follows(self, previous: Self) -> bool {
+        self.frame > previous.frame
+            && match (self.revision, previous.revision) {
+                (Some((launch, version)), Some((old_launch, old_version))) => {
+                    launch == old_launch && version >= old_version
+                }
+                (None, None) => true,
+                _ => false,
+            }
+    }
+
+    fn revision_string(self) -> Option<String> {
+        self.revision.map(|(launch, version)| format!("{launch:x}-{version}"))
+    }
+}
+
+/// Keep producer flags with the copy through capture recovery. The shading
+/// flag records an encoded dispatch. The GPU's issued-list guard can still
+/// retain the assembled draw, and later surfaces can occlude emitted faces.
+#[derive(Debug, Copy, Clone, Default)]
+pub(super) struct Source {
+    pub(super) frame: Option<PresentedFrame>,
+    pub(super) shading_active: bool,
+    pub(super) traversal: bool,
+    pub(super) packed: bool,
+}
+
+#[derive(Debug, Copy, Clone)]
+struct Sample {
+    serial: u64,
+    slot: usize,
+    origin: Source,
+}
+
+#[derive(Debug, Default, Copy, Clone)]
+pub(super) struct Feedback {
+    counters: bool,
+    pub(super) submitted: Source,
+    skipped: bool,
+    // A presentation clock change retires evidence only, never GPU demand.
+    after: u64,
+    sample: Option<Sample>,
+}
+
+impl Feedback {
+    pub(super) fn new(counters: bool) -> Self {
+        Self { counters, ..Default::default() }
+    }
+}
+
+impl ClusterStats {
+    pub(super) fn retire_feedback(&mut self) {
+        self.retired_through = self.submitted_serial;
+        self.feedback = Feedback {
+            counters: self.feedback.counters,
+            after: self.submitted_serial,
+            ..Default::default()
+        };
+    }
+
+    pub(super) fn submit_feedback(&mut self, origin: Source, skipped: bool) {
+        let f = &mut self.feedback;
+        let continuous = match (origin.frame, f.submitted.frame) {
+            (Some(now), Some(old)) => now.follows(old),
+            (None, None) => true,
+            _ => false,
+        };
+        if !continuous {
+            f.after = self.submitted_serial;
+            f.sample = None;
+        }
+        self.submitted_serial += 1;
+        self.missed_copies += u64::from(skipped);
+        f.submitted = origin;
+        f.skipped = skipped;
+    }
+
+    /// Called only after the range mapped successfully. A retired slot still
+    /// drains the ring but must not publish a sample or update residency.
+    pub(super) fn accept_feedback(
+        &mut self,
+        serial: u64,
+        slot: usize,
+        origin: Source,
+    ) -> bool {
+        if serial <= self.consumed_serial {
+            return false;
+        }
+        self.consumed_serial = serial;
+        if serial <= self.retired_through {
+            return false;
+        }
+        if self.feedback.counters && serial > self.feedback.after {
+            self.feedback.sample = Some(Sample { serial, slot, origin });
+        }
+        true
+    }
+
+    /// Counter storage is shared. Only expose a number for a mapped source
+    /// whose producer ran. Dispatches describe the static forest.
+    pub fn nanite_runtime(&self) -> Value {
+        let mut runtime = self.nanite.json();
+        let f = &self.feedback;
+        let sample = f.sample;
+        let source = sample.and_then(|s| s.origin.frame);
+        let age = source.zip(f.submitted.frame).and_then(|(old, now)| now.frame.checked_sub(old.frame));
+        // If a capture recovered the missing serial it is a valid observation.
+        // Otherwise retain the older identity but suppress its values for a gap.
+        let skipped = f.skipped && sample.is_none_or(|s| s.serial != self.submitted_serial);
+        let measured = sample.filter(|_| !skipped).map(|s| s.origin).unwrap_or_default();
+        if !measured.shading_active {
+            runtime["visibility_input"] = Value::Null;
+            runtime["shading_triangles"] = Value::Null;
+        }
+        if !measured.traversal {
+            for field in ["visited", "candidates", "overflow"] {
+                runtime[field] = Value::Null;
+            }
+        }
+        if !measured.packed {
+            runtime["decoded"] = Value::Null;
+        }
+        runtime["feedback"] = json!({
+            "state": if !f.counters { "unavailable" }
+                else if skipped { "skipped" }
+                else if measured.shading_active || measured.traversal || measured.packed { "measured" }
+                else { "unmeasured" },
+            "source_shading_active": sample.map(|s| s.origin.shading_active),
+            "submitted_serial": self.submitted_serial,
+            "submitted_frame": f.submitted.frame.map(|s| s.frame),
+            "submitted_revision": f.submitted.frame.and_then(PresentedFrame::revision_string),
+            "submitted_copy_skipped": f.skipped,
+            "consumed_serial": self.consumed_serial,
+            "retired_through": self.retired_through,
+            "missed_copies": self.missed_copies,
+            "source_serial": sample.map(|s| s.serial),
+            "source_slot": sample.map(|s| s.slot),
+            "source_frame": source.map(|s| s.frame),
+            "source_revision": source.and_then(PresentedFrame::revision_string),
+            "age_frames": age,
+        });
+        runtime
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stats() -> ClusterStats {
+        let mut stats = ClusterStats::default();
+        stats.feedback.counters = true;
+        stats
+    }
+
+    fn frame(n: u64) -> Source {
+        Source {
+            frame: Some(PresentedFrame { frame: n, revision: Some((0xab, n + 10)) }),
+            shading_active: true,
+            traversal: true,
+            packed: true,
+        }
+    }
+
+    #[test]
+    fn nanite_feedback_bypass_uses_the_mapped_producers() {
+        let mut s = stats();
+        let bypass = Source { shading_active: false, ..frame(1) };
+        s.submit_feedback(bypass, false);
+        s.submit_feedback(frame(2), false);
+        assert!(s.accept_feedback(1, 0, bypass));
+        s.nanite.candidates = 12;
+        s.nanite.decoded = 3;
+        let r = s.nanite_runtime();
+        assert_eq!(r["feedback"]["source_shading_active"], false);
+        assert!(r["visibility_input"].is_null());
+        assert!(r["shading_triangles"].is_null());
+        assert_eq!(r["candidates"], 12);
+        assert_eq!(r["decoded"], 3);
+        let packed = Source { frame: frame(3).frame, packed: true, ..Default::default() };
+        s.submit_feedback(packed, false);
+        assert!(s.accept_feedback(2, 1, frame(2)));
+        let r = s.nanite_runtime();
+        assert_eq!(r["feedback"]["source_shading_active"], true);
+        assert_eq!(r["shading_triangles"], 0);
+        assert!(s.accept_feedback(3, 2, packed));
+        let r = s.nanite_runtime();
+        assert_eq!(r["decoded"], 3);
+        assert!(r["candidates"].is_null());
+        assert!(r["visibility_input"].is_null());
+    }
+
+    #[test]
+    fn nanite_feedback_missing_storage_and_delayed_lab_copy() {
+        let mut unavailable = ClusterStats::default();
+        unavailable.submit_feedback(frame(1), false);
+        assert!(unavailable.accept_feedback(1, 0, frame(1)));
+        let r = unavailable.nanite_runtime();
+        assert_eq!(r["feedback"]["state"], "unavailable");
+        assert!(r["feedback"]["source_shading_active"].is_null());
+        assert!(r["shading_triangles"].is_null());
+        assert!(r["decoded"].is_null());
+        let mut s = stats();
+        let lab = Source { frame: None, ..frame(2) };
+        s.submit_feedback(frame(1), false);
+        s.submit_feedback(lab, false);
+        s.submit_feedback(frame(3), false);
+        assert!(s.accept_feedback(2, 1, lab));
+        let r = s.nanite_runtime();
+        assert!(r["feedback"]["source_serial"].is_null());
+        assert!(r["feedback"]["age_frames"].is_null());
+        assert!(r["candidates"].is_null());
+        assert!(s.accept_feedback(3, 2, frame(3)));
+        assert_eq!(s.nanite_runtime()["feedback"]["source_frame"], 3);
+    }
+
+    #[test]
+    fn nanite_feedback_out_of_order_and_skipped_slot_preserve_origin() {
+        let mut s = stats();
+        s.submit_feedback(frame(41), false);
+        s.submit_feedback(frame(45), false);
+        s.submit_feedback(frame(46), false);
+        s.submit_feedback(frame(49), true);
+        assert!(s.accept_feedback(2, 1, frame(45)));
+        assert!(!s.accept_feedback(1, 0, frame(41)));
+        let r = s.nanite_runtime();
+        assert!(r["shading_triangles"].is_null());
+        assert!(r["candidates"].is_null());
+        let f = &r["feedback"];
+        assert_eq!(f["state"], "skipped");
+        assert_eq!(f["source_frame"], 45);
+        assert_eq!(f["source_slot"], 1);
+        assert_eq!(f["source_serial"], 2);
+        assert_eq!(f["source_revision"], "ab-55");
+        assert_eq!(f["submitted_revision"], "ab-59");
+        assert_eq!(f["submitted_copy_skipped"], true);
+        assert_eq!(f["missed_copies"], 1);
+        assert_eq!(f["age_frames"], 4);
+        // Still capture can recover a skipped serial without advancing the camera.
+        assert!(s.accept_feedback(4, 0, frame(49)));
+        assert!(!s.accept_feedback(3, 2, frame(46)));
+        let recovered = s.nanite_runtime();
+        assert_eq!(recovered["shading_triangles"], 0);
+        let f = &recovered["feedback"];
+        assert_eq!(f["source_serial"], 4);
+        assert_eq!(f["source_slot"], 0);
+        assert_eq!(f["age_frames"], 0);
+    }
+
+    #[test]
+    fn nanite_feedback_park_drains_old_camera_without_claiming_a_zero() {
+        let mut s = stats();
+        s.submit_feedback(frame(1), false);
+        assert!(s.accept_feedback(1, 0, frame(1)));
+        s.submit_feedback(frame(2), false);
+        s.retire_feedback();
+        s.submit_feedback(frame(3019), false);
+        assert!(!s.accept_feedback(2, 1, frame(2)));
+        let r = s.nanite_runtime();
+        assert_eq!(r["feedback"]["consumed_serial"], 2);
+        assert_eq!(r["feedback"]["retired_through"], 2);
+        assert_eq!(r["feedback"]["state"], "unmeasured");
+        assert!(r["feedback"]["age_frames"].is_null());
+        assert!(r["shading_triangles"].is_null());
+        s.submit_feedback(frame(3020), false);
+        assert!(s.accept_feedback(3, 0, frame(3019)));
+        let r = s.nanite_runtime();
+        assert_eq!(r["feedback"]["source_frame"], 3019);
+        assert_eq!(r["feedback"]["age_frames"], 1);
+        assert_eq!(r["shading_triangles"], 0);
+    }
+
+    #[test]
+    fn nanite_feedback_reset_does_not_bridge_clocks_or_invent_a_shot_frame() {
+        for current in [
+            frame(1).frame, frame(9).frame,
+            Some(PresentedFrame { frame: 10, revision: Some((0xcd, 20)) }),
+            Some(PresentedFrame { frame: 10, revision: Some((0xab, 1)) }),
+            None,
+        ] {
+            let current = Source { frame: current, ..frame(1) };
+            let mut s = stats();
+            s.submit_feedback(frame(8), false);
+            assert!(s.accept_feedback(1, 0, frame(8)));
+            s.submit_feedback(frame(9), false);
+            s.submit_feedback(current, false);
+            assert!(s.accept_feedback(2, 1, frame(9)));
+            let r = s.nanite_runtime();
+            assert!(r["feedback"]["source_serial"].is_null());
+            assert!(r["visibility_input"].is_null());
+            assert!(s.accept_feedback(3, 2, current));
+            let r = s.nanite_runtime();
+            assert_eq!(r["feedback"]["source_serial"], 3);
+            assert_eq!(r["feedback"]["age_frames"], json!(current.frame.map(|_| 0)));
+        }
+    }
+}

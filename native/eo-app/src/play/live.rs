@@ -109,6 +109,7 @@ pub(super) struct Session {
     inbox: mpsc::Receiver<Request>,
     enabled: bool,
     scene: Scene,
+    launch_ns: u128,
     pending: Vec<Pending>,
     actors: BTreeMap<String, Instant>,
     drawer: panel::Drawer,
@@ -198,12 +199,7 @@ impl Session {
                     .join(".cache/earth-online/performance")
             });
         let (server, inbox) = bridge::Server::bind(&dir)?;
-        let launch = format!(
-            "{:x}",
-            SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)?
-                .as_nanos()
-        );
+        let launch_ns = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_nanos();
         Ok(Some(Self {
             offscreen: std::env::var("EO_LIVE_OFFSCREEN").as_deref() == Ok("1"),
             recording: record::Recorder::new(
@@ -214,7 +210,8 @@ impl Session {
             _server: server,
             inbox,
             enabled,
-            scene: Scene::new(launch),
+            scene: Scene::new(format!("{launch_ns:x}")),
+            launch_ns,
             pending: vec![],
             actors: BTreeMap::new(),
             drawer: panel::Drawer {
@@ -631,6 +628,10 @@ impl Session {
             look.sky
                 .set_editor_lights(queue, self.city_lights.unwrap(), &lamps);
         }
+    }
+
+    pub(super) fn camera_revision(&self) -> (u128, u64) {
+        (self.launch_ns, self.scene.version)
     }
 
     pub(super) fn paused(&self) -> bool {

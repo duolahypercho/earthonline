@@ -4720,6 +4720,23 @@ impl Renderer {
         ts: Option<(&wgpu::QuerySet, u32)>,
         previews: &[reload::Output],
     ) {
+        self.encode_camera(enc, color, resolve, depth, ids, ts, previews, None);
+    }
+
+    /// Only the presenting owner knows its frame counter and live scene revision.
+    /// Shots, benchmarks and other offscreen callers leave the source unstamped.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_camera(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        color: &wgpu::TextureView,
+        resolve: Option<&wgpu::TextureView>,
+        depth: &wgpu::TextureView,
+        ids: Option<&wgpu::TextureView>,
+        ts: Option<(&wgpu::QuerySet, u32)>,
+        previews: &[reload::Output],
+        origin: Option<cluster_draw::PresentedFrame>,
+    ) {
         if let Some(split) = &self.vt_split {
             split.begin_frame();
         }
@@ -5450,9 +5467,9 @@ impl Renderer {
                 limits
             });
         let first = if rt.is_some() { CityPart::Opaque } else { CityPart::All };
-        if let Some(c) = &self.cluster_draw {
-            c.submit_visible(enc, &draw_bg, self, active_size, !occlusion, issued);
-        }
+        let mut shading_active = self.cluster_draw.as_ref().is_some_and(|c| {
+            c.submit_visible(enc, &draw_bg, self, active_size, !occlusion, issued)
+        });
         if occlusion {
             // Both the original-vs-original and active split trials restore
             // the writable prefix. Production clears all attachments before
@@ -5520,7 +5537,8 @@ impl Renderer {
                 });
             }
             if let Some(c) = &self.cluster_draw {
-                c.submit_visible(enc, &draw_bg, self, active_size, true, issued);
+                // Both phases must run, even if the early phase already dispatched.
+                shading_active |= c.submit_visible(enc, &draw_bg, self, active_size, true, issued);
             }
             city_pass(enc, true, rt.is_none(), first, ts.map(|(q, b)| (q, b + Q_LATE_DRAW)), None, None);
         } else {
@@ -5536,7 +5554,7 @@ impl Renderer {
                 }
             }
         }
-        if city_view && let Some(c) = &self.cluster_draw { c.feedback(enc); }
+        if city_view && let Some(c) = &self.cluster_draw { c.feedback_for(enc, origin, shading_active); }
         if city_view && rest_meas & 2 == 0 && let Some(p) = self.props.get() {
             p.foliage_feedback(enc);
         }

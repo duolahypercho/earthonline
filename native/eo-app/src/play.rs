@@ -6028,7 +6028,17 @@ mod window {
                 detail!("encode");
                 eo_render::hitch::timed(eo_render::hitch::Phase::Encode, || {
                     g.renderer.arm_split_finish(); // (`--split-finish`; off: nothing) its parts finish on workers
-                    g.renderer.encode_with_previews(&mut enc, attach, resolve, &g.targets.depth, None, ts, &previews);
+                    // Same clock as live.presented(), after acquiring the surface and
+                    // applying this frame's edits. GPU timers have a separate clock.
+                    #[cfg(unix)]
+                    let revision = self.live.as_ref().map(|live| live.camera_revision());
+                    #[cfg(not(unix))]
+                    let revision = None;
+                    let origin = eo_render::cluster_draw::PresentedFrame {
+                        frame: self.counters.presented_frames,
+                        revision,
+                    };
+                    g.renderer.encode_camera(&mut enc, attach, resolve, &g.targets.depth, None, ts, &previews, Some(origin));
                 });
                 detail!("post_encode_ui_audio_capture");
             }

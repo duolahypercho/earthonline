@@ -319,7 +319,7 @@ pub(crate) fn page_status(s: &eo_render::cluster_draw::ClusterStats) -> Value {
         "slot_bytes": cluster_geometry::PAGE_INDICES * 4,
         "static_payload_bytes": p.requested.then_some(p.payload_bytes),
         "largest_static_page_bytes": p.requested.then_some(p.peak_payload_bytes),
-        "layout_cache_hit": s.cache_hit, "runtime": s.nanite.json(),
+        "layout_cache_hit": s.cache_hit, "runtime": s.nanite_runtime(),
         "pool_payload_bytes_streamed": s.uploaded_bytes,
     })
 }

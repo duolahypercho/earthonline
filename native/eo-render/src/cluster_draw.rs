@@ -4,6 +4,8 @@
 //! Shared packets hold source face offsets and simplified index triples.
 pub(crate) mod arena;
 pub(crate) mod brick;
+mod feedback;
+pub use feedback::PresentedFrame;
 pub(crate) mod raster;
 pub use raster::VisibilityView;
 mod traversal;
@@ -248,6 +250,8 @@ pub struct ClusterStats {
     pub consumed_serial: u64,
     /// Cumulative selections that could not acquire a free readback.
     pub missed_copies: u64,
+    retired_through: u64,
+    feedback: feedback::Feedback,
     pub objects: u32,
     pub clusters: u32,
     pub pages: u32,
@@ -333,12 +337,11 @@ struct Readback {
     buf: Buffer,
     state: Arc<AtomicU8>,
     serial: u64,
+    origin: feedback::Source,
     bytes: u64,
 }
 struct Stream {
     parked: bool,
-    // Draining a mapped copy and accepting its camera demand are separate.
-    retired_through: u64,
     residency: Residency,
     stats: ClusterStats,
     reads: [Readback; FEEDBACK_SLOTS],
@@ -764,6 +767,7 @@ impl ClusterDraw {
             ),
             state: Arc::new(AtomicU8::new(FREE)),
             serial: 0,
+            origin: feedback::Source::default(),
             bytes: 0,
         });
         let vertex_capacity_bytes = arena.as_ref().map_or(0, arena::Arena::vertex_bytes);
@@ -771,6 +775,7 @@ impl ClusterDraw {
         let stats = ClusterStats {
             page_report: cooked.page_report,
             nanite: prepared.stats,
+            feedback: feedback::Feedback::new(counter_words != 0),
             shared_geometry: cooked.shared,
             vertex_capacity_bytes,
             pinned_vertex_bytes,
@@ -799,7 +804,6 @@ impl ClusterDraw {
         cooked.pages.resize_with(page_count, Vec::new);
         let stream = Mutex::new(Stream {
             parked: false,
-            retired_through: 0,
             residency: Residency::new(page_count, slot_count),
             stats,
             reads,
@@ -856,7 +860,7 @@ impl ClusterDraw {
             return;
         }
         stream.parked = true;
-        stream.retired_through = stream.stats.submitted_serial;
+        stream.stats.retire_feedback();
         stream.kit.retire_camera();
         stream.snapshot.clear();
         let s = &mut stream.stats;
@@ -879,12 +883,13 @@ impl ClusterDraw {
             }
             let serial = stream.stats.submitted_serial;
             let ready = |r: &Readback| r.state.load(Ordering::Acquire) == READY;
-            if serial > stream.retired_through
+            if serial > stream.stats.retired_through
                 && serial > stream.stats.consumed_serial
                 && !stream.reads.iter().any(|r| r.serial == serial && ready(r))
             {
                 // Reuse an older staging slot. Do not process its demand or
                 // advance the serial, pages or camera a second time.
+                let origin = stream.stats.feedback.submitted;
                 if let Some(slot) = stream
                     .reads
                     .iter_mut()
@@ -894,7 +899,7 @@ impl ClusterDraw {
                         slot.buf.unmap();
                     }
                     let mut enc = ctx.device.create_command_encoder(&Default::default());
-                    self.copy_feedback(&mut enc, slot, serial);
+                    self.copy_feedback(&mut enc, slot, serial, origin);
                     ctx.queue.submit([enc.finish()]);
                 }
                 // A device or map failure leaves the serial stale and is
@@ -932,8 +937,8 @@ impl ClusterDraw {
         {
             // A late map still retires the copy. Only post-return culls can
             // publish visibility, wake a bank or change page residency.
-            stream.stats.consumed_serial = serial;
-            (serial > stream.retired_through).then(|| bytemuck::pod_collect_to_vec::<u8, u32>(&view))
+            stream.stats.accept_feedback(serial, next, slot.origin)
+                .then(|| bytemuck::pod_collect_to_vec::<u8, u32>(&view))
         } else {
             None
         };
@@ -1118,24 +1123,25 @@ impl ClusterDraw {
     /// Consume visibility before the matching camera draw. A failed or
     /// unavailable attachment leaves the original assembled draw intact.
     pub(crate) fn submit_visible(&self, enc: &mut wgpu::CommandEncoder, draw: &wgpu::BindGroup,
-            renderer: &crate::Renderer, size: (u32, u32), last: bool, issued: Option<[u32; 16]>) {
-        let Some(raster) = &self.raster else { return };
+            renderer: &crate::Renderer, size: (u32, u32), last: bool, issued: Option<[u32; 16]>) -> bool {
+        let Some(raster) = &self.raster else { return false };
         // Regional draws have their own object namespace and no SF pages.
         // Drop the previous camera binding even for debug ID views, which
         // otherwise rasterize the city on the last pass without issued lists.
         if renderer.planet.is_some() {
             if let Some(shading) = &self.shading { shading.bypass(); }
-            return;
+            return false;
         }
         if issued.is_none() && let Some(shading) = &self.shading { shading.bypass(); }
-        if (issued.is_none() || self.shading.is_none()) && (!last || !renderer.debug_ids) { return; }
+        if (issued.is_none() || self.shading.is_none()) && (!last || !renderer.debug_ids) { return false; }
         let d = &renderer.look.device;
         raster.encode(d, enc, draw, &renderer.look, &renderer.vertex_buf, &renderer.index_buf, size);
         if let (Some(shading), Some(bounds), Some(view)) = (&self.shading, issued, raster.view()) {
             shading.encode(d, enc, &view, bounds);
-        } else if let Some(shading) = &self.shading {
-            shading.bypass();
+            return true;
         }
+        if let Some(shading) = &self.shading { shading.bypass(); }
+        false
     }
 
     /// Most recent opaque static visibility on a supported single-sample camera.
@@ -1214,21 +1220,39 @@ impl ClusterDraw {
         pass.set_index_buffer(original.slice(..), wgpu::IndexFormat::Uint32);
     }
     pub fn feedback(&self, enc: &mut wgpu::CommandEncoder) {
-        let mut stream = self.stream.lock().unwrap();
-        stream.stats.submitted_serial += 1;
-        let serial = stream.stats.submitted_serial;
-        let Some(r) = stream
-            .reads
-            .iter_mut()
-            .find(|r| r.state.load(Ordering::Acquire) == FREE)
-        else {
-            stream.stats.missed_copies += 1;
-            return;
-        };
-        self.copy_feedback(enc, r, serial);
+        self.feedback_for(enc, None, false);
     }
-    fn copy_feedback(&self, enc: &mut wgpu::CommandEncoder, r: &mut Readback, serial: u64) {
+
+    pub(crate) fn feedback_for(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        frame: Option<PresentedFrame>,
+        shading_active: bool,
+    ) {
+        let origin = feedback::Source {
+            frame,
+            shading_active,
+            traversal: self.traversal.is_some(),
+            packed: self.streaming.is_some(),
+        };
+        let mut stream = self.stream.lock().unwrap();
+        let slot = stream.reads.iter().position(|r| r.state.load(Ordering::Acquire) == FREE);
+        stream.stats.submit_feedback(origin, slot.is_none());
+        let serial = stream.stats.submitted_serial;
+        if let Some(i) = slot {
+            self.copy_feedback(enc, &mut stream.reads[i], serial, origin);
+        }
+    }
+
+    fn copy_feedback(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        r: &mut Readback,
+        serial: u64,
+        origin: feedback::Source,
+    ) {
         r.serial = serial;
+        r.origin = origin;
         r.state.store(PENDING, Ordering::Release);
         r.bytes = if self.diagnostics.load(Ordering::Relaxed) {
             self.feedback.size()

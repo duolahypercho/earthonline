@@ -127,7 +127,8 @@ fn nanite_native_sparse_frontiers_and_compressed_draws() {
         None,
     )
     .unwrap();
-    let run = |active: bool| {
+    const RETURN_FRAME: u64 = 3050;
+    let run = |active: bool, frame: u64| {
         draw.update(&ctx.queue, &cam, 256);
         let routes: Vec<_> = (0..OBJECTS as u32)
             .map(|id| if active { id + 2 } else { 1 })
@@ -148,15 +149,41 @@ fn nanite_native_sparse_frontiers_and_compressed_draws() {
             let mut pass = enc.begin_compute_pass(&Default::default());
             draw.encode(&mut pass);
         }
-        draw.feedback(&mut enc);
+        draw.feedback_for(&mut enc, Some(PresentedFrame {
+            frame,
+            revision: Some((0xab, frame + 7)),
+        }), false);
         enc.copy_buffer_to_buffer(&ib, 0, &read, 0, read.size());
         ctx.queue.submit([enc.finish()]);
         let all: Vec<u32> = bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &read).unwrap());
-        draw.take_feedback(&ctx.queue);
+        if frame == RETURN_FRAME {
+            // The image is available, but no city update has consumed its feedback.
+            let pending = draw.stats().nanite_runtime();
+            assert_eq!(pending["feedback"]["state"], "unmeasured");
+            assert_eq!(pending["feedback"]["submitted_frame"], frame);
+            assert!(pending["feedback"]["source_serial"].is_null());
+            assert!(pending["candidates"].is_null());
+            draw.update(&ctx.queue, &cam, 256);
+        } else {
+            draw.take_feedback(&ctx.queue);
+        }
         assert_eq!(&all[..source.len()], &source);
-        (draw.stats(), all[first as usize..].to_vec())
+        let stats = draw.stats();
+        let runtime = stats.nanite_runtime();
+        let sample = &runtime["feedback"];
+        assert_eq!(sample["source_serial"], stats.submitted_serial);
+        assert_eq!(sample["source_frame"], frame);
+        assert_eq!(sample["source_revision"], format!("ab-{}", frame + 7));
+        assert!(sample["source_slot"].as_u64().is_some_and(|slot| slot < FEEDBACK_SLOTS as u64));
+        assert_eq!(sample["age_frames"], 0);
+        assert_eq!(runtime["candidates"], stats.nanite.candidates);
+        assert_eq!(runtime["decoded"], stats.nanite.decoded);
+        assert_eq!(sample["source_shading_active"], false);
+        assert!(runtime["visibility_input"].is_null());
+        assert!(runtime["shading_triangles"].is_null());
+        (stats, all[first as usize..].to_vec())
     };
-    let (cold, coarse) = run(true);
+    let (cold, coarse) = run(true, 3019);
     assert_eq!(cold.nanite.fallback, None);
     assert!(cold.nanite.depth > 3 && cold.nanite.dispatches > 1);
     assert_eq!(
@@ -175,7 +202,7 @@ fn nanite_native_sparse_frontiers_and_compressed_draws() {
             "compressed GPU triangle order"
         );
     }
-    let (hidden, blank) = run(false);
+    let (hidden, blank) = run(false, 3020);
     assert_eq!(
         (
             hidden.nanite.candidates,
@@ -185,7 +212,7 @@ fn nanite_native_sparse_frontiers_and_compressed_draws() {
         (0, 0, 0)
     );
     assert!(blank.iter().all(|&word| word == 0));
-    let (near, hot) = run(true);
+    let (near, hot) = run(true, 3031);
     assert_eq!(
         (near.nanite.candidates, near.visible, near.nanite.overflow),
         (total, total, 0)
@@ -207,4 +234,8 @@ fn nanite_native_sparse_frontiers_and_compressed_draws() {
         assert_eq!(sorted(&source[range.clone()]), sorted(&hot[range]));
     }
     eprintln!("cold {:?} resident {:?}", cold.nanite, near.nanite);
+    draw.park();
+    let (returned, _) = run(true, RETURN_FRAME);
+    assert_eq!(returned.nanite.candidates, total);
+    assert_eq!(returned.visible, total);
 }
