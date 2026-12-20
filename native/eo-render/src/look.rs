@@ -6128,7 +6128,9 @@ pub fn volume_free(src: String) -> String {
 
 fn city_shader_parts_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLevels, single_probe: bool, house_varyings: bool, streetscape_on: bool, park_pbr4k: bool) -> String {
     let f = shader_features();
-    let rt_gbuf = f.rt_gi || f.rt_reflect || f.path_trace || f.pt_restir_di || f.restir_di || f.glass_rt || f.rt_shadows;
+    // Vehicle modules keep the PT light-loop fade. Their receiver adds
+    // its own fs_rtg and activates that fade at the specialized entry.
+    let rt_gbuf = f.rt_gi || f.rt_reflect || f.path_trace || (single_probe && f.pt_restir_di) || f.restir_di || f.glass_rt || f.rt_shadows;
     let park_pbr4k_on = f.park_aaa && park_pbr4k && single_probe && shadow != ShadowLevels::Far;
     format!(
         "{}\n{}\n{}\n{}\n{}\n{}\n{}",

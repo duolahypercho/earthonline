@@ -1151,6 +1151,7 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
 // sf:end
         if (e > 0.0) {
             var diffuse = pigment;
+            // CAR_DI_LAMP
             if (transport_enabled(1u)) {
                 diffuse *= lk_diffuse_transmission(f0, rough, dot(n, v), nl_raw);
             }

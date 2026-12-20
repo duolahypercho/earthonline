@@ -85,6 +85,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
         "pipeline": if agents.compact_pipeline_reason().is_some() {"compact"} else {"full"},
         "fallback_reason": agents.compact_pipeline_reason(),
         "rail_reflection_shader": agents.rail_reflection_shader(),
+        "car_receiver_ready": agents.car_receiver_ready(),
         "metahuman_actor": portrait_status(renderer, agents)
     }));
     let lumen = lumen::state(renderer);
@@ -104,6 +105,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
             "traced_scene":view_trace,
             "tlas_live": view_trace && renderer.view_rt_scene().is_some_and(|s|s.live()),
             "rt_gi":view_trace && renderer.rt_gi().is_some(),
+            "restir_di":view_trace && renderer.restir_di_active(),
             "lumen_screen_probes":lumen["screen_probes"]["active"],
             "lumen_probe_visibility":lumen["probe_visibility"]["active"],
             "lumen_screen_trace":lumen["screen_trace"]["active"],

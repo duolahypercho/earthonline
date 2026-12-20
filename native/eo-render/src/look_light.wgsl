@@ -4254,6 +4254,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:RESTIR_DI+
     let rdi_diff = select(select(vec3<f32>(0.0), vec3<f32>(2e-4), rough_loc < 0.14 && f0.r < 0.06), diffuse, !SF_RESTIR_DI || rdi_skip);
 // sf:end
+    // CAR_DI_COVERAGE
 // sf:INTERIOR_VOLUMES&!RESTIR_DI+
     var loc_diff = diffuse;
 // sf:INTERIOR_VOLUMES&RESTIR_DI+

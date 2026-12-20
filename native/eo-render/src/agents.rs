@@ -345,6 +345,42 @@ pub use car_split::{car_split, set_car_split};
 pub mod car_paint;
 pub use car_paint::{car_paint_master, set_car_paint_master};
 
+// The same exclusions as rt_composite's vehicle hook. Cars compile
+// without supermarket shading, including when the city has a wash tunnel.
+// Only garage enclosures zero their diffuse response.
+const CAR_DI_COVERAGE: &str = r#"ag_trace_diffuse = !lk_rt_is_glass && !(glass && (m.flags & F_THIN_GLASS) != 0u)
+        && frame.copy_step.z < 0.5 && look.ao_params.z < 9.5;
+// sf:GARAGE_LIGHTS+
+    ag_trace_diffuse = ag_trace_diffuse && !(GL_ENCLOSURE && gl_e < 0.99);
+// sf:end
+"#;
+
+// Same synthetic and short-range exclusions as restir_di.wgsl. The
+// cluster loop has already rejected lamps outside their physical range.
+const CAR_DI_LAMP: &str = r#"if (ag_trace_diffuse && li.kind != 5u && li.kind != 6u && li.kind != 10u && li.range > 0.1) {
+                diffuse = vec3f(0.);
+            }"#;
+
+/// The forward shader is shared with glass and untraced frames. Only
+/// specialize the opaque receiver. A blocked lamp returns zero DI, so
+/// ownership depends on coverage, never on the irradiance sample.
+fn car_receiver_source(cars: &str, input: &str, shade: &str) -> String {
+    let mut src = crate::rt_composite::receiver_source(cars, input, shade);
+    let f = crate::look::shader_features();
+    if f.restir_di && !f.pt_restir_di {
+        let coverage = crate::look::sf_select(CAR_DI_COVERAGE);
+        for (marker, code) in [
+            ("// CAR_DI_COVERAGE", coverage.trim_end()),
+            ("// CAR_DI_LAMP", CAR_DI_LAMP),
+        ] {
+            assert_eq!(src.matches(marker).count(), 1, "expected one vehicle hook {marker}");
+            src = src.replacen(marker, code, 1);
+        }
+        src.push_str("\nvar<private> ag_trace_diffuse: bool;\n");
+    }
+    src
+}
+
 /// (`--car-rt`) Where `car_rt_source` splices the traced reflections into the
 /// cars' module: before the one `look_light` (agents_draw.wgsl `ag_shade`), the
 /// base layer's indirect specular, the lacquer's environment and the base layer's
@@ -3090,7 +3126,7 @@ impl AgentsGpu {
                         // Keep station shading out of this pipeline if every train is
                         // drawn in the separate range after the first person mesh.
                         let (input, shade) = crate::car_wear::receiver_entry(); // (`--car-wear`) the masks in `fs_rtg` too
-                        let src = rail_variant(crate::rt_composite::receiver_source(cars, input, shade), car_rail);
+                        let src = rail_variant(car_receiver_source(cars, input, shade), car_rail);
                         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
                             label: Some(draw_module_label()),
                             source: wgpu::ShaderSource::Wgsl(src.into()),
@@ -3314,6 +3350,7 @@ impl AgentsGpu {
             }
             result => result?,
         };
+        eprintln!("agents: car receiver ready={}, eligible={receive}, restir_di={}, compact={compact}", draws.receiver.is_some(), sf.restir_di);
         let lab_build: Option<LabAgentBuild> = crate::lab::enabled().then(|| (compact, sf, Box::new(build_draws) as _));
         let LabAgentDraws { module: draw_module, cars_src: cars_draw_src, cars_glass_src, opaque, glass, receiver, people_pipes, split_alt, solid_depth, contact, velocity, velocity_glass, people_contact: people_contact_pipe, shadow, shadow_sloped, cull, cull_c, .. } = draws;
         let pipes = AgentPipes { device: d.clone(), module: draw_module, layout: draw_layout, sample_count, debug_ids };
@@ -5139,6 +5176,83 @@ mod tests {
         let raw = car_glass_text(true);
         for (name, _, _) in glass.shader_constants() {
             assert!(raw.contains(&format!("\nconst {name}:")), "{name}: declared in the switch's block");
+        }
+    }
+
+    #[test]
+    fn car_receiver_direct_lighting_permutations() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        // Forward, diffuse DI, compact diffuse buffers, full BRDF DI and
+        // realtime PT. Use the same agent exclusions as the car-only build.
+        for (restir_di, pt_restir_di, path_trace, rt_gi, garage_lights) in [
+            (false, false, false, true, false),
+            (true, false, false, true, true),
+            (true, false, false, false, false),
+            (false, true, false, false, false),
+            (false, true, true, true, true),
+        ] {
+            let f = ShaderFeatures {
+                car_materials: true, car_finish: true, physical_materials: true,
+                rt_gi, rt_reflect: true, rt_shadows: true, restir_di, garage_lights,
+                pt_restir_di, path_trace, pt_specular: path_trace, restir_gi: path_trace,
+                sharc: path_trace, supermarket: true, interior_pbr: true,
+                ..ShaderFeatures::ALL
+            };
+            let cars = with_shader_features(ShaderFeatures { supermarket: false, interior_pbr: false, ..f }, || {
+                super::physical_materials_test_source().replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 1u;", 1)
+            });
+            with_shader_features(f, || {
+                let (opaque, _) = super::car_split::specialise(&cars, super::car_split::Kinds::ALL).unwrap();
+                let receiver = super::car_receiver_source(&opaque, "AgOut", "ag_shade(in)");
+                crate::cache_visibility_test::validate(&receiver);
+                if !restir_di {
+                    assert!(receiver == crate::rt_composite::receiver_source(&opaque, "AgOut", "ag_shade(in)"));
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn car_receiver_diffuse_has_one_source_even_when_lamp_blocked() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        let coverage = with_shader_features(ShaderFeatures { garage_lights: true, ..ShaderFeatures::NONE },
+            || crate::look::sf_select(super::CAR_DI_COVERAGE));
+        let lamp = super::CAR_DI_LAMP;
+        // Run the actual coverage and per-light gates with unit raster
+        // irradiance. Only cases 0 and 1 have a traced lamp, visible or blocked.
+        let probe = format!(r#"
+struct Frame {{ copy_step: vec3f }}
+struct Look {{ ao_params: vec3f }}
+struct Light {{ kind: u32, range: f32 }}
+struct Material {{ flags: u32 }}
+const F_THIN_GLASS = 1u;
+var<private> ag_trace_diffuse: bool;
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {{
+    let i = id.x;
+    let frame = Frame(vec3f(select(0., 1., i == 2u)));
+    let look = Look(vec3f(select(0., 10., i == 3u)));
+    let m = Material(F_THIN_GLASS);
+    let glass = i == 4u;
+    let lk_rt_is_glass = i == 5u;
+    let GL_ENCLOSURE = true;
+    let gl_e = select(1., 0.5, i == 6u);
+    {coverage}
+    let pigment = vec3f(0.25, 0.5, 0.75);
+    var kinds = array(0u, 1u, 0u, 0u, 0u, 0u, 0u, 5u, 6u, 10u, 3u);
+    let li = Light(kinds[i], select(4., 0.1, i == 10u));
+    var diffuse = pigment;
+    {lamp}
+    let resolved = diffuse + select(vec3f(0.), pigment, i == 0u);
+    results[2u * i] = vec4f(resolved, 1.);
+    results[2u * i + 1u] = vec4f(0.);
+}}
+"#);
+        let Some(rows) = crate::metal_energy_tests::read_grid(probe, 11, 1) else { return };
+        for (i, row) in rows.iter().enumerate() {
+            let expected = if i == 1 { [0.; 3] } else { [0.25, 0.5, 0.75] };
+            assert_eq!(row[..3], expected, "lamp case {i}");
         }
     }
 
