@@ -106,7 +106,13 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
 /// with no depth or volume and a live cloud switch with valid TAA history.
 #[test]
 fn regional_water_sky_gpu_first_frame_cut_and_fallback() {
-    use crate::look::{LookGpu, LookInit, ShaderFeatures, with_shader_features};
+    // Keep construction, lazy target allocation and all dispatches in
+    // the same shader variant, including the temporal history warmup.
+    crate::look::with_shader_features(crate::look::ShaderFeatures::NONE, sample_regional_water);
+}
+
+fn sample_regional_water() {
+    use crate::look::{LookGpu, LookInit};
     use crate::sky::SkyOptions;
     use wgpu::{BindingResource as Resource, BufferUsages as Usage};
 
@@ -133,7 +139,7 @@ fn regional_water_sky_gpu_first_frame_cut_and_fallback() {
     let empty = buffer(1024, Usage::STORAGE);
     let output = buffer(32, Usage::COPY_SRC | Usage::STORAGE);
     let read = buffer(32, Usage::COPY_DST | Usage::MAP_READ);
-    let (look, src) = with_shader_features(ShaderFeatures::NONE, || {
+    let (look, src) = {
         let look = LookGpu::new(
             d,
             LookInit {
@@ -186,7 +192,7 @@ fn regional_water_sky_gpu_first_frame_cut_and_fallback() {
 }
 "#);
         (look, src)
-    });
+    };
     let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("regional water sky probe"),
         source: wgpu::ShaderSource::Wgsl(src.into()),
