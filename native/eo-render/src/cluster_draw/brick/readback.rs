@@ -142,6 +142,62 @@ fn verify(f: &Frame, view: &BrickView<'_>, raw: &[u32], sun: bool) -> Result<See
     Ok(seen)
 }
 
+// One four-word receipt followed by camera and C0 draw-indirect commands.
+// A nonzero candidate count alone is insufficient: classify can reject it.
+fn check_commands(points: [u32; 2], calls: &[u32]) -> Result<()> {
+    for i in 0..2 {
+        let call = &calls[4 + i * 4..8 + i * 4];
+        ensure!(points[i] <= PIXELS && calls[i] <= 2 && call[1] <= points[i]);
+        if calls[i] == 2 {
+            ensure!(points[i] > 0 && *call == [3, points[i], 0, 0], "bad point command");
+        } else {
+            ensure!(*call == [0, 0, 0, 0], "stale indirect command");
+        }
+    }
+    Ok(())
+}
+
+fn capture(
+    frame: &Frame,
+    stats: &[u32],
+    calls: &[u32],
+    max_points: u32,
+    samples: impl FnOnce([u32; 2]) -> Result<[Seen; 2]>,
+) -> Result<crate::props::FigBrickCapture> {
+    ensure!(stats.len() == 16 && calls.len() == 12, "missing fig command words");
+    let points = [stats[12], stats[13]];
+    let cuts = [calls[0], calls[1]];
+    let indirect = [calls[5], calls[9]];
+    let checked = check_commands(points, calls);
+    let counters = json!({
+        "frame":frame.serial, "pose":frame.entries.first().map_or(0, |e| e.deformation_key),
+        "error":stats[15], "owner":stats[14], "points":points, "cuts":cuts, "indirect":indirect,
+        "commands_valid":checked.is_ok(),
+        "projected_c0_issued":checked.is_ok() && stats[15] == 0 && (1..0x8000_0000u32).contains(&stats[14])
+            && points[0] > 0 && cuts[1] == 2 && indirect[1] > 0,
+    });
+    let payload = match checked {
+        Err(e) => Some(Err(e)),
+        Ok(()) if points[0] + points[1] > max_points => None,
+        Ok(()) => Some(samples(points).map(|[camera, sun]| {
+            let mut full = counters.clone();
+            full["issued_roles"] = json!(if cuts[0] == 2 { camera.roles } else { [0; 6] });
+            full["issued_sun_roles"] = json!(if cuts[1] == 2 { sun.roles } else { [0; 6] });
+            full["roles"] = json!(camera.roles);
+            full["moving"] = json!(camera.moving);
+            full["max_motion_m"] = json!(camera.motion_max);
+            full["sun_roles"] = json!(sun.roles);
+            full["sun_moving"] = json!(sun.moving);
+            full["triangles"] = json!(camera.triangles.len());
+            full["max_previous_error_m"] = json!(camera.previous_error.max(sun.previous_error));
+            full["pages"] = json!(frame.scene.as_ref().map_or(0, |s| s.packet.page_count()));
+            full["runs"] = json!(frame.entries.len());
+            full
+        })),
+    };
+    Ok(crate::props::FigBrickCapture { counters, payload })
+}
+
 impl Raster {
     pub(crate) fn readback(
         &self,
@@ -149,47 +205,72 @@ impl Raster {
         poses: &Poses,
         cmds: &Buffer,
         stats: &Buffer,
-    ) -> Result<Value> {
+        max_points: u32,
+    ) -> Result<crate::props::FigBrickCapture> {
         let frame = self.state.lock().unwrap();
         let counters = words(ctx, stats, 0, 16)?;
         let calls = words(ctx, cmds, cmds.size() - COMMAND_BYTES, 12)?;
-        let cuts = [calls[0], calls[1]];
-        let indirect = [calls[5], calls[9]];
-        let points = [counters[12], counters[13]];
-        let mut data = [Seen::default(), Seen::default()];
-        for i in 0..2 {
-            let call = &calls[4 + i * 4..8 + i * 4];
-            ensure!(points[i] <= PIXELS && cuts[i] <= 2 && indirect[i] <= points[i]);
-            if cuts[i] == 2 {
-                ensure!(*call == [3, points[i], 0, 0], "bad point command");
-            } else {
-                ensure!(*call == [0, 0, 0, 0], "stale indirect command");
+        capture(&frame, &counters, &calls, max_points, |points| {
+            let mut data = [Seen::default(), Seen::default()];
+            for i in 0..2 {
+                if points[i] > 0 && counters[15] == 0 {
+                    let raw = words(
+                        ctx,
+                        &self.output.buffer,
+                        u64::from(self.output.points[i]) * 4,
+                        points[i] * POINT_WORDS,
+                    )?;
+                    data[i] = poses
+                        .with_bricks(|view| verify(&frame, &view, &raw, i == 1))
+                        .context("pose retired")??;
+                }
             }
-            if points[i] > 0 && counters[15] == 0 {
-                let raw = words(
-                    ctx,
-                    &self.output.buffer,
-                    u64::from(self.output.points[i]) * 4,
-                    points[i] * POINT_WORDS,
-                )?;
-                data[i] = poses
-                    .with_bricks(|view| verify(&frame, &view, &raw, i == 1))
-                    .context("pose retired")??;
-            }
-        }
-        let [camera, sun] = data;
-        Ok(json!({
-            // Generation precedes ordinary frustum, depth and terminal fade tests.
-            // Only issued roles reached a draw. Depth readback measures visibility.
-            "indirect":indirect, "cuts":cuts, "points":points,
-            "issued_roles":if cuts[0] == 2 {camera.roles} else {[0;6]},
-            "issued_sun_roles":if cuts[1] == 2 {sun.roles} else {[0;6]},
-            "roles":camera.roles, "moving":camera.moving, "max_motion_m":camera.motion_max,
-            "sun_roles":sun.roles, "sun_moving":sun.moving, "triangles":camera.triangles.len(),
-            "max_previous_error_m":camera.previous_error.max(sun.previous_error),
-            "pose":frame.entries.first().map_or(0,|e|e.deformation_key),
-            "frame":frame.serial,"error":counters[15],"owner":counters[14],
-            "pages":frame.scene.as_ref().map_or(0, |s|s.packet.page_count()),"runs":frame.entries.len(),
-        }))
+            Ok(data)
+        })
     }
+}
+
+#[test]
+fn fig_receipt_keeps_c0_commands_above_the_shared_limit() -> Result<()> {
+    let mut stats = [0; 16];
+    stats[12..].copy_from_slice(&[4096, 4097, 8, 0]);
+    let mut calls = [2, 2, 0, 0, 3, 4096, 0, 0, 3, 4097, 0, 0];
+    let frame = Frame::default();
+    let large = capture(&frame, &stats, &calls, 8192, |_| panic!("oversized payload"))?;
+    assert!(large.payload.is_none());
+    assert_eq!(large.counters["indirect"], json!([4096, 4097]));
+    assert_eq!(large.counters["cuts"], json!([2, 2]));
+    assert_eq!(large.counters["projected_c0_issued"], true);
+    // The two views can switch independently. A generated but culled C0
+    // population must not inherit the previous frame's projected draw.
+    calls[1] = 0;
+    calls[8..].fill(0);
+    let culled = capture(&frame, &stats, &calls, 8192, |_| panic!("oversized payload"))?;
+    assert_eq!(culled.counters["points"], json!([4096, 4097]));
+    assert_eq!(culled.counters["indirect"], json!([4096, 0]));
+    assert_eq!(culled.counters["projected_c0_issued"], false);
+    stats[13] = 4096;
+    let exact = capture(&frame, &stats, &calls, 8192, |_| Ok(Default::default()))?;
+    assert_eq!(exact.payload.unwrap()?["sun_roles"], json!([0, 0, 0, 0, 0, 0]));
+    Ok(())
+}
+
+#[test]
+fn fig_receipt_rejects_stale_c0_commands_even_when_payload_is_capped() -> Result<()> {
+    let mut stats = [0; 16];
+    stats[12..].copy_from_slice(&[9000, 10, 8, 0]);
+    let mut calls = [0, 1, 0, 0, 0, 0, 0, 0, 3, 10, 0, 0];
+    let read = |stats: &[u32], calls: &[u32]| {
+        capture(&Frame::default(), stats, calls, 8192, |_| panic!("unexpected payload"))
+    };
+    let stale = read(&stats, &calls)?;
+    assert!(stale.payload.unwrap().is_err());
+    assert_eq!(stale.counters["commands_valid"], false);
+    assert_eq!(stale.counters["projected_c0_issued"], false);
+    calls[1] = 2;
+    stats[15] = 1;
+    let failed = read(&stats, &calls)?;
+    assert_eq!(failed.counters["error"], 1);
+    assert_eq!(failed.counters["projected_c0_issued"], false);
+    Ok(())
 }

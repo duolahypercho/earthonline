@@ -1668,31 +1668,41 @@ fn fig_brick_receipt(io: &Io, out: &mut Value) {
         out["brick_skipped"] = json!("no current published brick views");
         return;
     }
-    // The full readback copies and validates 32 words per candidate in both
-    // views. Check the 16 counters first to bound that work to one MiB.
-    const MAX_POINTS: u64 = 8192;
-    match props.stats_readback(io.ctx) {
-        Err(e) => out["brick_error"] = json!(format!("counters: {e:#}")),
-        Ok(v) if v.len() < 16 => out["brick_error"] = json!("missing brick counters"),
-        Ok(v) => {
-            out["brick_counters"] = json!({ "points": &v[12..14], "owner": v[14], "error": v[15] });
-            if v[15] != 0 {
-                out["brick_error"] = json!(format!("GPU error {}", v[15]));
-            } else if v[14] == 0 {
-                out["brick_skipped"] = json!("no selected resident owner");
-            } else if u64::from(v[12]) + u64::from(v[13]) > MAX_POINTS {
-                out["brick_skipped"] = json!("candidate readback exceeds 1 MiB");
-            } else {
-                match props.fig_brick_readback(io.ctx) {
-                    Ok(b) if b["frame"].as_u64() == frame && b["pose"].as_u64() == pose
-                        && b["owner"] == v[14] && b["error"] == 0
-                        && b["points"] == out["brick_counters"]["points"] => out["brick"] = b,
-                    Ok(_) => out["brick_error"] = json!("brick receipt disagrees with final frame"),
-                    Err(e) => out["brick_error"] = json!(format!("{e:#}")),
-                }
-            }
+    // File captures copy the 16 counters and 12 indirect trailer words
+    // together with the frame stamp, even for an oversized pair. Only the
+    // 32-word candidate records count toward the one MiB payload cap.
+    match props.fig_brick_capture(io.ctx, 8192) {
+        Ok(capture) => record_fig_capture(out, capture, frame, pose),
+        Err(e) => out["brick_error"] = json!(format!("commands: {e:#}")),
+    }
+}
+
+fn record_fig_capture(
+    out: &mut Value,
+    capture: eo_render::props::FigBrickCapture,
+    frame: Option<u64>,
+    pose: Option<u64>,
+) {
+    let v = capture.counters;
+    if v["frame"].as_u64() != frame || v["pose"].as_u64() != pose {
+        out["brick_error"] = json!("brick commands disagree with final frame");
+        return;
+    }
+    // Preserve the distinction between an indirect command and verified
+    // sample identities. Only the full receipt can establish a trace match.
+    if v["error"] != 0 {
+        out["brick_error"] = json!(format!("GPU error {}", v["error"]));
+    } else {
+        match capture.payload {
+            Some(Err(e)) => out["brick_error"] = json!(format!("{e:#}")),
+            _ if v["owner"] == 0 => out["brick_skipped"] = json!("no selected resident owner"),
+            None => out["brick_skipped"] = json!("candidate readback exceeds 1 MiB"),
+            Some(Ok(b)) if ["frame", "pose", "owner", "error", "points", "cuts", "indirect"]
+                .iter().all(|&key| b[key] == v[key]) => out["brick"] = b,
+            Some(Ok(_)) => out["brick_error"] = json!("brick receipt disagrees with final frame"),
         }
     }
+    out["brick_counters"] = v;
 }
 
 /// Each traced pass's frame counters now: the frames it encoded, the frames it traced and, for
@@ -2496,6 +2506,24 @@ mod tests {
                 assert_eq!(feedback.waits, 0);
             }
         }
+    }
+
+    #[test]
+    fn fig_receipt_keeps_capped_commands_separate_from_checked_points() {
+        let capture = || eo_render::props::FigBrickCapture {
+            counters: json!({"frame":41, "pose":99, "owner":8, "error":0,
+                "cuts":[2,2], "indirect":[5000,4000], "points":[5000,4000],
+                "commands_valid":true, "projected_c0_issued":true}),
+            payload: None,
+        };
+        let mut out = json!({});
+        record_fig_capture(&mut out, capture(), Some(41), Some(99));
+        assert_eq!(out["brick_counters"]["indirect"], json!([5000, 4000]));
+        assert_eq!(out["brick_counters"]["projected_c0_issued"], true);
+        assert!(out.get("brick_skipped").is_some() && out.get("brick").is_none());
+        let mut stale = json!({});
+        record_fig_capture(&mut stale, capture(), Some(42), Some(99));
+        assert!(stale.get("brick_error").is_some() && stale.get("brick_counters").is_none());
     }
 
     #[test]

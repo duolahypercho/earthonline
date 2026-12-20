@@ -2065,6 +2065,14 @@ impl PropsGpu {
     }
 }
 
+/// File captures always inspect the fixed-size command trailer. Candidate
+/// data may be too large to copy or may fail independent page validation.
+#[doc(hidden)]
+pub struct FigBrickCapture {
+    pub counters: serde_json::Value,
+    pub payload: Option<Result<serde_json::Value>>,
+}
+
 pub struct PropsGpu {
     enabled: AtomicBool,
     active: AtomicBool,
@@ -4484,9 +4492,15 @@ impl PropsGpu {
     /// page generation, resident owner, material and two posed samples.
     #[doc(hidden)]
     pub fn fig_brick_readback(&self, ctx: &GpuContext) -> Result<serde_json::Value> {
+        self.fig_brick_capture(ctx, u32::MAX)?.payload.ok_or_else(|| anyhow!("missing fig payload"))?
+    }
+
+    /// Blocking final-frame diagnostic. The cap covers both views together.
+    #[doc(hidden)]
+    pub fn fig_brick_capture(&self, ctx: &GpuContext, max_points: u32) -> Result<FigBrickCapture> {
         let raster = self.brick_raster.as_ref().ok_or_else(||anyhow!("brick raster inactive"))?;
         let poses = self.fig_poses.as_ref().ok_or_else(||anyhow!("fig not admitted"))?;
-        raster.readback(ctx, poses, &self.cmds, &self.stats)
+        raster.readback(ctx, poses, &self.cmds, &self.stats, max_points)
     }
 
     /// The stats words of the last frame (tests; blocks): per view instances and triangles.
