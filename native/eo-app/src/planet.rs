@@ -49,6 +49,7 @@ pub struct Options {
     pub lumen: bool,
     pub surface_detail: bool,
     pub footways: bool,
+    pub cover: bool,
     pub furniture: bool,
 }
 
@@ -109,6 +110,7 @@ struct Cook {
     lumen: bool,
     surface_detail: bool,
     footways: bool,
+    cover: bool,
     furniture: bool,
     stream: Stream,
     package: Option<Package>,
@@ -161,7 +163,7 @@ impl Cook {
             .map(|p| Package::open(&paths.repo_root, p))
             .transpose()?;
         let osm = match (path, package.as_ref().and_then(|p| p.osm.as_ref())) {
-            (Some(file), Some(source)) => Some(osm::Catalog::open_for(file, source, options.furniture)?),
+            (Some(file), Some(source)) => Some(osm::Catalog::open_for(file, source, options.furniture, options.cover)?),
             _ => None,
         };
         if let Some(p) = &package {
@@ -171,6 +173,7 @@ impl Cook {
             lumen: options.lumen,
             surface_detail: options.surface_detail,
             footways: options.footways,
+            cover: options.cover,
             furniture: options.furniture,
             stream,
             package,
@@ -304,13 +307,31 @@ impl Cook {
         let scene = Scene::new(&self.stream, frame, previous, &self.models, palette)?;
         let scene = if self.surface_detail && focus.level() == DETAIL_LEVEL {
             let detailed = scene.with_surface_detail(&self.stream);
-            if self.footways && !self.models.is_empty()
+            if (self.footways || self.cover) && !self.models.is_empty()
                 && let Some(catalog) = &self.osm
                 && let Some(source) = self.package.as_ref().and_then(|p| p.osm.as_ref())
             {
-                let paths = catalog.footways().iter().filter_map(regional_path).collect::<Vec<_>>();
+                let paths = if self.footways {
+                    catalog.footways().iter().filter_map(regional_path).collect()
+                } else {
+                    Vec::new()
+                };
+                let areas = if self.cover { catalog.asphalt_areas() } else { &[] };
                 let expected = paths.len();
-                let detailed = detailed.with_surveyed_paths(source.frame()?, paths);
+                let masks = if self.cover { catalog.road_masks() } else { &[] };
+                let detailed = detailed.with_surveyed_finishes_and_masks(
+                    source.frame()?,
+                    paths,
+                    areas.iter().map(|a| {
+                        (a.key, a.ring.as_slice(), a.sources.as_slice(), a.inferred)
+                    }).collect(),
+                    masks.iter().map(|m| {
+                        (m.relation, m.way, m.inner, m.ring.as_slice())
+                    }).collect(),
+                );
+                if detailed.surveyed_asphalt_areas().len() != areas.len() {
+                    eprintln!("planet: {} road outlines failed geometry or grid admission", areas.len());
+                }
                 if detailed.surveyed_paths().len() != expected {
                     eprintln!("planet: {expected} measured paths could not fit the regional grid");
                 }

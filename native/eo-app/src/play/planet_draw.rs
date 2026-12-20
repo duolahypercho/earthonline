@@ -109,6 +109,7 @@ fn verify_high_route(graded: bool) -> Result<()> {
     let route = &opts.planet;
     ensure!(route.lumen && route.surface_detail && !route.package_off);
     ensure!(!route.more_packages.is_empty());
+    ensure!(route.cover == crate::last_switch_in(&raw, "planet-cover").unwrap_or(false));
     if let Some(on) = crate::last_switch_in(&raw, "planet-footways") {
         ensure!(route.footways == on);
     }
@@ -129,7 +130,7 @@ fn verify_high_route(graded: bool) -> Result<()> {
             ensure!(source.furniture_sha256.is_some(), "unverified bench recipe in {}", path.display());
         }
         ensure!(source.neighborhood, "missing neighborhood cook in {}", path.display());
-        ensure!(!route.footways || source.footways, "missing footway cook in {}", path.display());
+        ensure!(!(route.footways || route.cover) || source.footways, "missing footway cook in {}", path.display());
     }
     ensure!(!route.furniture || furniture_pinned, "no package with a furniture cook");
     eprintln!("High launch parsed, {} regional packages", route.more_packages.len() + 1);

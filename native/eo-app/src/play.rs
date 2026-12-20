@@ -1252,6 +1252,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--planet" => o.planet.on = true,
             "--planet-lumen" | "--no-planet-lumen" => o.planet.lumen = s == "--planet-lumen",
             "--planet-surface-detail" | "--no-planet-surface-detail" => o.planet.surface_detail = s == "--planet-surface-detail",
+            "--planet-cover" | "--no-planet-cover" => o.planet.cover = s == "--planet-cover",
             "--planet-footways" | "--no-planet-footways" => o.planet.footways = s == "--planet-footways",
             "--planet-furniture" | "--no-planet-furniture" => o.planet.furniture = s == "--planet-furniture",
             "--no-planet" => o.planet.off = true,
@@ -8520,6 +8521,11 @@ mod play_defaults_tests {
         assert!(!live.furniture);
         assert!(read(&["--play","--planet","--no-planet-furniture","--planet-furniture"]).furniture);
         assert!(!read(&["--play","--planet","--planet-furniture","--no-planet-furniture"]).furniture);
+        assert!(!live.cover);
+        assert!(read(&["--play","--planet","--no-planet-cover","--planet-cover"]).cover);
+        assert!(!read(&["--play","--planet","--planet-cover","--no-planet-cover"]).cover);
+        let area = read(&["--play","--planet","--planet-cover","--no-planet-footways"]);
+        assert!(area.cover && !area.footways);
         assert!(!live.footways);
         assert!(read(&["--play","--planet","--no-planet-footways","--planet-footways"]).footways);
         assert!(!read(&["--play","--planet","--planet-footways","--no-planet-footways"]).footways);

@@ -42,9 +42,20 @@ struct Stroke {
     data: [f32; 4],
 }
 
+// Way ID, closed metric outline, supporting OSM centreline IDs, inferred finish.
+type Asphalt<'a> = (u64, &'a [[f64; 2]], &'a [u64], bool);
+
+// Multipolygon relation, member way, inner role and closed metric outline.
+type Exclusion<'a> = (u64, u64, bool, &'a [[f64; 2]]);
+
 pub(super) struct Paths {
     bytes: Vec<u8>,
     ways: Vec<u64>,
+    asphalt: Vec<u64>,
+    inferred: Vec<u64>,
+    masks: Vec<(u64, u64, bool)>,
+    sources: Vec<u64>,
+    offsets: Vec<u32>,
     segments: usize,
     finishes: u32,
 }
@@ -58,13 +69,93 @@ fn projection(from: LocalFrame, survey: LocalFrame) -> [[f32; 4]; 2] {
     })
 }
 
+// A filtered boundary must be an exterior edge, or an exact pair that
+// cancels. Check both directions for containment, T-junctions and split
+// boundaries. Within the 4 km frame one millimetre exceeds f32 rounding
+// on both endpoints, so ambiguous near-matches also decline the overlay.
+fn outside(a: &[[f64; 2]], b: &[[f64; 2]]) -> bool {
+    use glam::DVec2;
+    for edge in a.windows(2) {
+        let p = DVec2::from_array(edge[0]);
+        let q = DVec2::from_array(edge[1]);
+        let mid = (p + q) * 0.5;
+        let mut shared = false;
+        let mut inside = false;
+        for other in b.windows(2) {
+            let c = DVec2::from_array(other[0]);
+            let d = DVec2::from_array(other[1]);
+            if (p == c && q == d) || (p == d && q == c) {
+                shared = true;
+                continue;
+            }
+            let cd = d - c;
+            if p != c && p != d {
+                let t = ((p - c).dot(cd) / cd.length_squared()).clamp(0., 1.);
+                if p.distance_squared(c + cd * t) < 1e-6 {
+                    return false;
+                }
+            }
+            let pq = q - p;
+            if pq.perp_dot(c - p) * pq.perp_dot(d - p) < 0.
+                && cd.perp_dot(p - c) * cd.perp_dot(q - c) < 0.
+            {
+                return false;
+            }
+            if (c.y > mid.y) != (d.y > mid.y) && c.x + cd.x * (mid.y - c.y) / cd.y > mid.x {
+                inside = !inside;
+            }
+        }
+        // With crossings and non-endpoint contacts ruled out, an unmatched
+        // edge's open interval lies entirely on the same side.
+        if !shared && inside {
+            return false;
+        }
+    }
+    true
+}
+
 impl Paths {
-    fn new(
+    #[cfg(test)]
+    fn new(frame: LocalFrame, survey: LocalFrame, paths: Vec<SurveyedPath<'_>>) -> Option<Self> {
+        Self::with_areas(frame, survey, &paths, &[])
+    }
+
+    #[cfg(test)]
+    fn with_areas(
         frame: LocalFrame,
         survey: LocalFrame,
-        mut paths: Vec<SurveyedPath<'_>>,
+        paths: &[SurveyedPath<'_>],
+        areas: &[Asphalt<'_>],
     ) -> Option<Self> {
-        if paths.is_empty() || paths.len() > MAX_SEGMENTS {
+        Self::with_masks(frame, survey, paths, areas, &[])
+    }
+
+    fn with_masks(
+        frame: LocalFrame,
+        survey: LocalFrame,
+        paths: &[SurveyedPath<'_>],
+        areas: &[Asphalt<'_>],
+        exclusions: &[Exclusion<'_>],
+    ) -> Option<Self> {
+        if !areas.is_empty()
+            && let Some(grid) = Self::pack(frame, survey, paths, areas, exclusions)
+        {
+            return Some(grid);
+        }
+        // An invalid or over-budget outline cannot evict measured paths.
+        Self::pack(frame, survey, paths, &[], &[])
+    }
+
+    fn pack(
+        frame: LocalFrame,
+        survey: LocalFrame,
+        paths: &[SurveyedPath<'_>],
+        areas: &[Asphalt<'_>],
+        exclusions: &[Exclusion<'_>],
+    ) -> Option<Self> {
+        if (paths.is_empty() && areas.is_empty())
+            || paths.len() + areas.len() + exclusions.len() > MAX_SEGMENTS
+        {
             return None;
         }
         // Do not carry a projected local map across the globe or the antipode.
@@ -75,7 +166,6 @@ impl Paths {
         {
             return None;
         }
-        paths.sort_unstable_by_key(|p| p.key);
         let mut lo = Vec2::splat(f32::INFINITY);
         let mut hi = Vec2::splat(f32::NEG_INFINITY);
         let mut strokes = Vec::new();
@@ -121,6 +211,130 @@ impl Paths {
                 finishes |= 1 << path.finish as u32;
             }
         }
+        let segments = strokes.len();
+        let mut asphalt = Vec::new();
+        let mut inferred = Vec::new();
+        let mut sources = Vec::new();
+        let mut offsets = Vec::new();
+        let mut edges = std::collections::BTreeMap::new();
+        let mut remaining = MAX_SEGMENTS - segments;
+        for (i, &(key, ring, evidence, infer)) in areas.iter().enumerate() {
+            if key == 0
+                || asphalt.last().is_some_and(|&prev| prev >= key)
+                || ways.binary_search(&key).is_ok()
+                || ring.len() < 4
+                || ring.first() != ring.last()
+                || evidence.is_empty()
+                || evidence.len() > MAX_SEGMENTS - sources.len()
+                || evidence[0] == 0
+                || !evidence.windows(2).all(|w| w[0] < w[1])
+            {
+                return None;
+            }
+            remaining = remaining.checked_sub(ring.len() - 1)?;
+            let twice_area = ring
+                .windows(2)
+                .map(|p| p[0][0] * p[1][1] - p[1][0] * p[0][1])
+                .sum::<f64>();
+            if !twice_area.is_finite() || twice_area.abs() < 1e-6 {
+                return None;
+            }
+            if areas[..i]
+                .iter()
+                .any(|&(_, prev, _, _)| !outside(ring, prev) || !outside(prev, ring))
+            {
+                return None;
+            }
+            // Normalise winding, then cancel shared edges before filtering.
+            // Adjacent outlines must never show a strip of bare soil.
+            for pair in ring.windows(2) {
+                let to_key =
+                    |p: [f64; 2]| p.map(|c| if c == 0. { 0 } else { (c as f32).to_bits() });
+                let a = to_key(pair[0]);
+                let b = to_key(pair[1]);
+                let winding = if twice_area > 0. { 1 } else { -1 };
+                let direction = if a < b { winding } else { -winding };
+                if let Some(prev) = edges.insert((a.min(b), a.max(b)), direction) {
+                    if prev != -direction {
+                        return None;
+                    }
+                    edges.insert((a.min(b), a.max(b)), 0);
+                }
+            }
+            asphalt.push(key);
+            if infer {
+                inferred.push(key);
+            }
+            sources.extend_from_slice(evidence);
+            offsets.push(sources.len() as u32);
+            finishes |= 1 << PathFinish::Asphalt as u32;
+        }
+        let mut boundaries = Vec::new();
+        for ((start, end), winding) in edges {
+            if winding != 0 {
+                boundaries.push((
+                    Vec2::from_array(start.map(f32::from_bits)),
+                    Vec2::from_array(end.map(f32::from_bits)),
+                    winding as f32,
+                    0.,
+                ));
+            }
+        }
+        // Keep the exclusion winding independent of the asphalt winding.
+        // A cutout can extend beyond the road and never creates pavement.
+        let mut masks = Vec::new();
+        let mut relation = None;
+        for &(id, way, inner, ring) in exclusions {
+            if id == 0
+                || way == 0
+                || ring.len() < 4
+                || ring.first() != ring.last()
+                || (inner && relation != Some(id))
+            {
+                return None;
+            }
+            remaining = remaining.checked_sub(ring.len() - 1)?;
+            let twice_area = ring
+                .windows(2)
+                .map(|p| p[0][0] * p[1][1] - p[1][0] * p[0][1])
+                .sum::<f64>();
+            if !twice_area.is_finite() || twice_area.abs() < 1e-6 {
+                return None;
+            }
+            relation = Some(id);
+            masks.push((id, way, inner));
+            let winding = if (twice_area > 0.) != inner { 1. } else { -1. };
+            for edge in ring.windows(2) {
+                boundaries.push((
+                    Vec2::from_array(edge[0].map(|v| v as f32)),
+                    Vec2::from_array(edge[1].map(|v| v as f32)),
+                    winding,
+                    1.,
+                ));
+            }
+        }
+        for (a, b, winding, mask) in boundaries {
+            let l2 = (b - a).length_squared();
+            if !a.is_finite()
+                || !b.is_finite()
+                || a.abs().max(b.abs()).max_element() > 4096.
+                || l2 < 1e-6
+            {
+                return None;
+            }
+            let min = a.min(b) - Vec2::ONE;
+            let max = a.max(b) + Vec2::ONE;
+            lo = lo.min(min);
+            hi = hi.max(max);
+            strokes.push((
+                min,
+                max,
+                Stroke {
+                    ends: [a.x, a.y, b.x, b.y],
+                    data: [0., l2.recip(), mask, winding],
+                },
+            ));
+        }
         if strokes.is_empty() {
             return None;
         }
@@ -133,7 +347,11 @@ impl Paths {
         let mut lists = vec![Vec::new(); SIDE * SIDE];
         let mut total = 0;
         for &(min, max, stroke) in &strokes {
-            let a = cell(min);
+            let mut a = cell(min);
+            // Any cell to the west may cross this edge on its ray to +X.
+            if stroke.data[3] != 0. {
+                a.x = 0;
+            }
             let b = cell(max);
             for y in a.y..=b.y {
                 for x in a.x..=b.x {
@@ -161,13 +379,24 @@ impl Paths {
         Some(Self {
             bytes,
             ways,
-            segments: strokes.len(),
+            segments,
+            asphalt,
+            inferred,
+            masks,
+            sources,
+            offsets,
             finishes,
         })
     }
 
     pub(super) fn bytes(&self) -> usize {
-        self.bytes.len() + size_of_val(&self.ways[..])
+        self.bytes.len()
+            + size_of_val(&self.ways[..])
+            + size_of_val(&self.asphalt[..])
+            + size_of_val(&self.inferred[..])
+            + size_of_val(&self.masks[..])
+            + size_of_val(&self.sources[..])
+            + size_of_val(&self.offsets[..])
     }
 
     pub(super) fn upload(&self, d: &wgpu::Device) -> Option<Bindings> {
@@ -234,6 +463,11 @@ impl Paths {
             .collect::<Vec<_>>();
         serde_json::json!({
             "ways": self.ways, "segments": self.segments,
+            "asphalt_areas": self.asphalt,
+            "asphalt_exclusion_rings": self.masks,
+            "asphalt_inferred_from_centrelines": self.inferred,
+            "asphalt_centreline_ids": self.sources,
+            "asphalt_centreline_ends": self.offsets,
             "grid_bytes": self.bytes.len(), "scans": sources,
         })
     }
@@ -301,12 +535,44 @@ impl Bindings {
 impl Scene {
     /// A cut either publishes a complete bounded grid or keeps its ordinary
     /// ground intact. No second walk or ray surface is introduced.
-    pub fn with_surveyed_paths(mut self, survey: LocalFrame, paths: Vec<SurveyedPath<'_>>) -> Self {
+    pub fn with_surveyed_paths(self, survey: LocalFrame, paths: Vec<SurveyedPath<'_>>) -> Self {
+        self.with_surveyed_finishes(survey, paths, Vec::new())
+    }
+
+    /// Area tuples are ordered by OSM way ID and carry a closed east/south
+    /// outline, the supporting asphalt centreline IDs and a boolean that
+    /// distinguishes a centreline inference from a tagged polygon.
+    pub fn with_surveyed_finishes(
+        self,
+        survey: LocalFrame,
+        paths: Vec<SurveyedPath<'_>>,
+        areas: Vec<(u64, &[[f64; 2]], &[u64], bool)>,
+    ) -> Self {
+        self.with_surveyed_finishes_and_masks(survey, paths, areas, Vec::new())
+    }
+
+    /// Masks are validated by the regional loader. Each relation starts
+    /// with an outer member followed by its disjoint inner rings.
+    pub fn with_surveyed_finishes_and_masks(
+        mut self,
+        survey: LocalFrame,
+        mut paths: Vec<SurveyedPath<'_>>,
+        areas: Vec<(u64, &[[f64; 2]], &[u64], bool)>,
+        masks: Vec<(u64, u64, bool, &[[f64; 2]])>,
+    ) -> Self {
         if let Some(surface) = &mut self.surface {
+            paths.sort_unstable_by_key(|p| p.key);
             surface.paths_requested = paths.len();
-            surface.paths = Paths::new(self.frame, survey, paths);
+            surface.paths = Paths::with_masks(self.frame, survey, &paths, &areas, &masks);
         }
         self
+    }
+
+    pub fn surveyed_asphalt_areas(&self) -> &[u64] {
+        self.surface
+            .as_ref()
+            .and_then(|s| s.paths.as_ref())
+            .map_or(&[], |p| p.asphalt.as_slice())
     }
 
     pub fn surveyed_paths(&self) -> &[u64] {
@@ -369,12 +635,160 @@ mod tests {
             .map(|idx| {
                 let at = 48 + 8 * SIDE * SIDE + idx as usize * 32;
                 let s: Stroke = bytemuck::pod_read_unaligned(&bytes[at..at + 32]);
+                if s.data[3] != 0. {
+                    return f32::NEG_INFINITY;
+                }
                 let [x, y, dx, dy] = s.ends;
                 let d = Vec2::new(dx, dy);
                 let p = point - Vec2::new(x, y);
                 s.data[0] - (p - d * (p.dot(d) * s.data[1]).clamp(0., 1.)).length()
             })
             .fold(f32::NEG_INFINITY, f32::max)
+    }
+
+    #[test]
+    fn surveyed_asphalt_rejects_overlaps_and_partial_shared_edges() {
+        let f = frame(149.1);
+        let square = [[0., 0.], [10., 0.], [10., 10.], [0., 10.], [0., 0.]];
+        let pts = [[-2., 2.], [12., 2.]];
+        let original = Paths::new(f, f, vec![line(1, &pts)]).unwrap();
+        let check = |other: &[[f64; 2]]| {
+            let areas: &[Asphalt<'_>] = &[(4, &square, &[14], true), (5, other, &[15], true)];
+            let grid = Paths::with_areas(f, f, &[line(1, &pts)], areas).unwrap();
+            assert!(grid.asphalt.is_empty());
+            assert_eq!(grid.bytes, original.bytes);
+        };
+        // True crossings with all vertices outside, containment and duplicate.
+        check(&[[-1., 3.], [11., 3.], [11., 6.], [-1., 6.], [-1., 3.]]);
+        check(&[[1., 1.], [2., 1.], [2., 2.], [1., 2.], [1., 1.]]);
+        check(&square);
+        // A partial side, an extra subdivision, a T contact and a chord
+        // through the interior whose endpoints both coincide with corners.
+        check(&[[10., 0.], [15., 0.], [15., 4.], [10., 4.], [10., 0.]]);
+        check(&[
+            [10., 0.],
+            [15., 0.],
+            [15., 10.],
+            [10., 10.],
+            [10., 6.],
+            [10., 0.],
+        ]);
+        check(&[[10., 5.], [15., 0.], [15., 10.], [10., 5.]]);
+        check(&[[0., 0.], [10., 10.], [0., 10.], [0., 0.]]);
+        let next = [[10., 0.], [15., 0.], [15., 10.], [10., 10.], [10., 0.]];
+        let adjacent: &[Asphalt<'_>] = &[(4, &square, &[14], true), (5, &next, &[15], false)];
+        let grid = Paths::with_areas(f, f, &[], adjacent).unwrap();
+        assert_eq!(grid.asphalt, [4, 5]);
+        assert_eq!(grid.inferred, [4]);
+    }
+
+    #[test]
+    fn surveyed_asphalt_subtracts_multipolygons_without_filling_exterior() {
+        let f = frame(149.1);
+        let area = [[0., 0.], [40., 0.], [40., 40.], [0., 40.], [0., 0.]];
+        let outer = [[10., 5.], [50., 5.], [50., 35.], [10., 35.], [10., 5.]];
+        let hole = [[20., 15.], [30., 15.], [30., 25.], [20., 25.], [20., 15.]];
+        let areas: &[Asphalt<'_>] = &[(4, &area, &[14], false)];
+        let masks: &[Exclusion<'_>] = &[(15, 5, false, &outer), (15, 6, true, &hole)];
+        let pts = [[0., 20.], [54., 20.]];
+        let paths = [line(1, &pts)];
+        let grid = Paths::with_masks(f, f, &paths, areas, masks).unwrap();
+        assert_eq!(grid.masks, [(15, 5, false), (15, 6, true)]);
+        let covered = |x: f32| {
+            let bytes = &grid.bytes;
+            let [ox, oy, inv, _]: [f32; 4] = bytemuck::pod_read_unaligned(&bytes[32..48]);
+            let cell = ((Vec2::new(x, 20.) - Vec2::new(ox, oy)) * inv)
+                .floor()
+                .as_uvec2();
+            let addr = 48 + 8 * (cell.y as usize * SIDE + cell.x as usize);
+            let [start, count]: [u32; 2] = bytemuck::pod_read_unaligned(&bytes[addr..addr + 8]);
+            let mut winding = [0.; 2];
+            for i in start..start + count {
+                let at = 48 + 8 * SIDE * SIDE + i as usize * 32;
+                let s: Stroke = bytemuck::pod_read_unaligned(&bytes[at..at + 32]);
+                let [a, b, c, d] = s.ends;
+                if s.data[3] != 0.
+                    && (b > 20.) != (d > 20.)
+                    && a + (c - a) * (20. - b) / (d - b) > x
+                {
+                    winding[s.data[2] as usize] += s.data[3] * (d - b).signum();
+                }
+            }
+            winding[0] != 0. && winding[1] == 0.
+        };
+        assert_eq!(
+            [5., 15., 25., 35., 45.].map(covered),
+            [true, false, true, false, false]
+        );
+        assert!(sample(&grid, Vec2::new(15., 20.)) > 0.99);
+        let baseline = Paths::new(f, f, vec![line(1, &pts)]).unwrap();
+        for invalid in [&masks[1..], &[(15, 5, false, &outer[..4])][..]] {
+            let without = Paths::with_masks(f, f, &paths, areas, invalid).unwrap();
+            assert!(without.asphalt.is_empty() && without.masks.is_empty());
+            assert_eq!(without.bytes, baseline.bytes);
+        }
+    }
+
+    #[test]
+    fn surveyed_asphalt_closes_concave_rings_across_cells_and_preserves_paths() {
+        let f = frame(149.1);
+        let area = [
+            [0., 0.],
+            [40., 0.],
+            [40., 20.],
+            [20., 20.],
+            [20., 40.],
+            [0., 40.],
+            [0., 0.],
+        ];
+        // Opposite source winding. The shared boundary at x=40 disappears.
+        let next = [[40., 0.], [40., 20.], [60., 20.], [60., 0.], [40., 0.]];
+        let pts = [[0., 10.], [65., 10.]];
+        let rings: &[Asphalt<'_>] = &[(4, &area, &[45], true), (5, &next, &[45, 46], true)];
+        let grid = Paths::with_areas(frame(149.102), f, &[line(1, &pts)], rings).unwrap();
+        assert_eq!(grid.ways, [1]);
+        assert_eq!(grid.asphalt, [4, 5]);
+        assert_eq!(grid.segments, 1);
+        assert_eq!(grid.sources, [45, 45, 46]);
+        assert_eq!(grid.offsets, [1, 3]);
+        assert!(sample(&grid, Vec2::new(62., 10.)) > 0.99);
+        let cover = |p: Vec2| {
+            let bytes = grid.bytes.as_slice();
+            let [x, y, inv, _]: [f32; 4] = bytemuck::pod_read_unaligned(&bytes[32..48]);
+            let cell = ((p - Vec2::new(x, y)) * inv).floor().as_uvec2();
+            let start = 48 + 8 * (cell.y as usize * SIDE + cell.x as usize);
+            let [first, n]: [u32; 2] = bytemuck::pod_read_unaligned(&bytes[start..start + 8]);
+            let mut winding = 0;
+            for i in first..first + n {
+                let at = 48 + 8 * SIDE * SIDE + i as usize * 32;
+                let s: Stroke = bytemuck::pod_read_unaligned(&bytes[at..at + 32]);
+                if s.data[3] == 0. {
+                    continue;
+                }
+                let [ax, ay, bx, by] = s.ends;
+                assert!(ax != 40. || bx != 40.);
+                if (ay > p.y) != (by > p.y) && ax + (bx - ax) * (p.y - ay) / (by - ay) > p.x {
+                    winding += s.data[3] as i32 * if by > ay { 1 } else { -1 };
+                }
+            }
+            winding != 0
+        };
+        for x in 1..60 {
+            assert!(cover(Vec2::new(x as f32, 8.)));
+            assert_eq!(cover(Vec2::new(x as f32, 25.)), x < 20);
+        }
+        let unclosed: &[Asphalt<'_>] = &[(4, &area[..6], &[45], true)];
+        let old = Paths::with_areas(f, f, &[line(1, &pts)], unclosed).unwrap();
+        assert_eq!(
+            old.bytes,
+            Paths::new(f, f, vec![line(1, &pts)]).unwrap().bytes
+        );
+        let busy = (0..MAX_PER_CELL)
+            .map(|i| line(i as u64 + 100, &pts))
+            .collect::<Vec<_>>();
+        let full = Paths::with_areas(f, f, &busy, rings).unwrap();
+        assert!(full.asphalt.is_empty());
+        assert_eq!(full.ways.len(), MAX_PER_CELL);
     }
 
     #[test]

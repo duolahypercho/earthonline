@@ -1,10 +1,11 @@
-//! Linear footway records from the same pinned OSM input as the local kit.
+//! Linear footways and surveyed road outlines from the same pinned OSM input as the local kit.
 use super::{Footway, FootwayKind};
 use anyhow::{Context, Result, ensure};
 use eo_data::{
     osm_buildings::Tags,
     planet::{GeoPos, LocalFrame},
 };
+use eo_kit::frame::{P2, polygon_signed_area, signed_distance_to_footprint};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -35,6 +36,34 @@ struct Element {
     #[serde(default)]
     nodes: Vec<u64>,
     geometry: Option<Vec<Point>>,
+}
+
+// Read compact memberships in a second pass only for a requested cover
+// with candidate rings. The ordinary paths/benches reader ignores members.
+#[derive(Deserialize)]
+struct Memberships {
+    elements: Vec<MemberList>,
+}
+#[derive(Deserialize)]
+struct MemberList {
+    #[serde(default)]
+    members: Vec<Member>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum MemberKind {
+    Node,
+    Way,
+    Relation,
+}
+#[derive(Deserialize)]
+struct Member {
+    #[serde(rename = "type")]
+    kind: MemberKind,
+    #[serde(rename = "ref")]
+    id: u64,
+    #[serde(default)]
+    role: String,
 }
 
 fn tag<'a>(tags: &'a Tags, name: &str) -> Option<&'a str> {
@@ -133,6 +162,437 @@ fn project(frame: LocalFrame, point: Point) -> Result<[f64; 2]> {
     Ok([x, z])
 }
 
+// Bound the quadratic intersection checks independently of the path budgets.
+const MAX_ROAD_POINTS: usize = 2048;
+const MAX_RING: usize = 256;
+const MAX_AREAS: usize = 32;
+
+fn touches(a: &[[f64; 2]], b: &[[f64; 2]]) -> bool {
+    let side = |[x, y]: [f64; 2], [u, v]: [f64; 2], [p, q]: [f64; 2]| {
+        (u - x) * (q - y) - (v - y) * (p - x)
+    };
+    (0..2).all(|k| {
+        a[0][k].max(a[1][k]) >= b[0][k].min(b[1][k]) && b[0][k].max(b[1][k]) >= a[0][k].min(a[1][k])
+    }) && side(a[0], a[1], b[0]) * side(a[0], a[1], b[1]) <= 0.
+        && side(b[0], b[1], a[0]) * side(b[0], b[1], a[1]) <= 0.
+}
+
+fn simple(ring: &[[f64; 2]]) -> bool {
+    let n = ring.len() - 1;
+    ring.windows(2).enumerate().all(|(i, edge)| {
+        let [a, b, c] = [ring[i], ring[i + 1], ring[(i + 2) % n]];
+        let u = [a[0] - b[0], a[1] - b[1]];
+        let v = [c[0] - b[0], c[1] - b[1]];
+        // Reject backtracking along the previous segment as well as crossings.
+        u[0].hypot(u[1]) >= 0.01
+            && (u[0] * v[1] != u[1] * v[0] || u[0] * v[0] + u[1] * v[1] <= 0.)
+            && ring
+                .windows(2)
+                .enumerate()
+                .skip(i + 2)
+                .all(|(j, other)| (i == 0 && j == n - 1) || !touches(edge, other))
+    })
+}
+
+struct Outline {
+    ring: Vec<[f64; 2]>,
+    poly: Vec<P2>,
+    area: f64,
+    candidate: bool,
+    inferred: bool,
+}
+
+impl Outline {
+    // Check both directions. An entire shared edge is safe only when the
+    // polygon interiors lie on opposite sides. Otherwise require an exterior
+    // open edge, declining crossings and ambiguous partial contacts.
+    fn outside(&self, other: &Self) -> bool {
+        'edge: for edge in self.ring.windows(2) {
+            let [a, b] = [edge[0], edge[1]];
+            for side in other.ring.windows(2) {
+                if edge == side || (a == side[1] && b == side[0]) {
+                    if (edge == side) == (self.area.signum() == other.area.signum()) {
+                        return false;
+                    }
+                    continue 'edge;
+                }
+                if !side.contains(&a) && !side.contains(&b) && touches(edge, side) {
+                    return false;
+                }
+            }
+            let [x, z] = [0, 1].map(|i| (a[i] + b[i]) * 0.5);
+            if signed_distance_to_footprint(x, z, &other.poly) <= 1e-3 {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+fn motor_road(tags: &Tags) -> bool {
+    let Some(road) = tag(tags, "highway") else {
+        return false;
+    };
+    matches!(
+        road.strip_suffix("_link").unwrap_or(road),
+        "motorway"
+            | "trunk"
+            | "primary"
+            | "secondary"
+            | "tertiary"
+            | "unclassified"
+            | "residential"
+            | "living_street"
+            | "service"
+            | "road"
+            | "track"
+            | "busway"
+            | "bus_guideway"
+            | "escape"
+            | "raceway"
+    ) || active(tags, "motor_vehicle")
+        || active(tags, "motorcar")
+}
+
+fn long_axis(ring: &[[f64; 2]]) -> (usize, f64, f64) {
+    let [mut lo, mut hi] = [ring[0]; 2];
+    for point in ring {
+        for k in 0..2 {
+            lo[k] = lo[k].min(point[k]);
+            hi[k] = hi[k].max(point[k]);
+        }
+    }
+    let k = usize::from(hi[1] - lo[1] > hi[0] - lo[0]);
+    (k, (lo[k] + hi[k]) * 0.5, hi[k] - lo[k])
+}
+
+// Trace only consecutive interior nodes on the original OSM graph. Stubs
+// that happen to cross different stations along a road are not connected.
+#[derive(Default)]
+struct Evidence {
+    links: BTreeMap<u64, Vec<(u64, u64)>>,
+    position: BTreeMap<u64, f64>,
+}
+
+impl Evidence {
+    fn supports(&self, mid: f64, length: f64) -> bool {
+        let mut seen = BTreeSet::new();
+        for &start in self.links.keys() {
+            if !seen.insert(start) {
+                continue;
+            }
+            let mut pending = vec![start];
+            let mut spans = BTreeMap::new();
+            while let Some(node) = pending.pop() {
+                for &(to, way) in &self.links[&node] {
+                    let (lo, hi) = spans
+                        .entry(way)
+                        .or_insert((f64::INFINITY, f64::NEG_INFINITY));
+                    *lo = lo.min(self.position[&node]);
+                    *hi = hi.max(self.position[&node]);
+                    if seen.insert(to) {
+                        pending.push(to);
+                    }
+                }
+            }
+            // A connected chain spanning opposite sides necessarily passes
+            // the middle. Require spatially distinct ways in that chain.
+            if spans.values().any(|&(lo, end)| {
+                lo < mid
+                    && spans
+                        .values()
+                        .any(|&(start, hi)| end <= start && hi > mid && hi - lo >= length * 0.5)
+            }) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+fn read_outline(
+    way: &Element,
+    nodes: &BTreeMap<u64, Point>,
+    frame: LocalFrame,
+    remaining: &mut usize,
+) -> Result<Outline> {
+    ensure!(
+        way.geometry.is_none()
+            && (4..=MAX_RING.min(*remaining)).contains(&way.nodes.len())
+            && way.nodes.first() == way.nodes.last(),
+        "incomplete road outline"
+    );
+    *remaining -= way.nodes.len();
+    let ring = way
+        .nodes
+        .iter()
+        .map(|id| {
+            project(
+                frame,
+                *nodes.get(id).context("missing road outline vertex")?,
+            )
+        })
+        .collect::<Result<Vec<_>>>()?;
+    ensure!(simple(&ring), "non-simple road outline");
+    let poly = ring[..ring.len() - 1]
+        .iter()
+        .map(|&[x, z]| P2::new(x, z))
+        .collect::<Vec<_>>();
+    let area = polygon_signed_area(&poly);
+    ensure!(area.abs() > 1e-6, "degenerate road outline");
+    Ok(Outline {
+        ring,
+        poly,
+        area,
+        candidate: false,
+        inferred: false,
+    })
+}
+
+// Road multipolygons can have entirely untagged member ways. Only a
+// complete simple outer with disjoint, strictly contained holes is supported.
+// A disjoint outer needs no holes, which may lie outside the API extract.
+fn exclusions(
+    elements: &[Element],
+    memberships: &Memberships,
+    nodes: &BTreeMap<u64, Point>,
+    frame: LocalFrame,
+    remaining: &mut usize,
+    admitted: &[&Outline],
+) -> Result<Vec<super::RoadMask>> {
+    let mut masks = Vec::new();
+    let mut ids = BTreeSet::new();
+    for (rel, list) in elements.iter().zip(&memberships.elements) {
+        let t = &rel.tags;
+        if rel.kind != "relation"
+            || !(active(t, "area:highway")
+                || (active(t, "highway")
+                    && (active(t, "area") || tag(t, "type") == Some("multipolygon"))))
+        {
+            continue;
+        }
+        ensure!(
+            tag(t, "type") == Some("multipolygon")
+                && rel.id != 0
+                && ids.insert(rel.id)
+                && ids.len() <= MAX_AREAS,
+            "unsupported road relation"
+        );
+        let mut outers = list.members.iter().filter(|m| m.role == "outer");
+        let outer = outers.next().context("missing road outer")?;
+        ensure!(
+            outers.next().is_none()
+                && list
+                    .members
+                    .iter()
+                    .all(|m| matches!(m.role.as_str(), "inner" | "outer")),
+            "ambiguous road members"
+        );
+        let lookup = |m: &Member| -> Result<&Element> {
+            ensure!(
+                matches!(m.kind, MemberKind::Way) && m.id != 0,
+                "invalid road member"
+            );
+            let mut ways = elements.iter().filter(|e| e.kind == "way" && e.id == m.id);
+            let way = ways.next().context("missing road member")?;
+            ensure!(ways.next().is_none(), "duplicate road member way");
+            Ok(way)
+        };
+        let boundary = read_outline(lookup(outer)?, nodes, frame, remaining)?;
+        if admitted
+            .iter()
+            .all(|r| r.outside(&boundary) && boundary.outside(r))
+        {
+            continue;
+        }
+        ensure!(
+            list.members.len() + masks.len() <= MAX_AREAS,
+            "road mask budget"
+        );
+        let mut holes: Vec<(u64, Outline)> = Vec::new();
+        for member in list.members.iter().filter(|m| m.role != "outer") {
+            let hole = read_outline(lookup(member)?, nodes, frame, remaining)?;
+            let [x, z] = hole.ring[0];
+            let crosses = |other: &Outline| {
+                hole.ring
+                    .windows(2)
+                    .any(|e| other.ring.windows(2).any(|f| touches(e, f)))
+            };
+            ensure!(
+                !crosses(&boundary)
+                    && signed_distance_to_footprint(x, z, &boundary.poly) < -1e-3
+                    && holes
+                        .iter()
+                        .all(|(_, h)| !crosses(h) && h.outside(&hole) && hole.outside(h)),
+                "invalid road hole"
+            );
+            holes.push((member.id, hole));
+        }
+        masks.push(super::RoadMask {
+            relation: rel.id,
+            way: outer.id,
+            inner: false,
+            ring: boundary.ring,
+        });
+        for (way, hole) in holes {
+            masks.push(super::RoadMask {
+                relation: rel.id,
+                way,
+                inner: true,
+                ring: hole.ring,
+            });
+        }
+    }
+    Ok(masks)
+}
+
+// Only accept complete API way references for the road layer. A centreline
+// must have a vertex strictly inside the mapped outline. A conflicting or
+// untagged motor road crossing it vetoes that finish, even between two vertices.
+fn asphalt_areas(
+    bytes: &[u8],
+    elements: &[Element],
+    nodes: &BTreeMap<u64, Point>,
+    frame: LocalFrame,
+) -> Result<super::RoadCover> {
+    let mut rings = BTreeMap::new();
+    let mut lines = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    let mut remaining = MAX_ROAD_POINTS;
+    for way in elements.iter().filter(|e| e.kind == "way") {
+        let t = &way.tags;
+        let area = active(t, "area:highway")
+            || (active(t, "area") && active(t, "highway"))
+            || tag(t, "highway") == Some("traffic_island");
+        if !area && !motor_road(t) {
+            continue;
+        }
+        ensure!(
+            way.id != 0 && seen.insert(way.id),
+            "invalid road way identity"
+        );
+        let eligible =
+            on_grade(t) && !active(t, "man_made") && !t.keys().any(|k| k.starts_with("surface:"));
+        if area {
+            ensure!(rings.len() < MAX_AREAS, "regional road area budget");
+            let mut outline = read_outline(way, nodes, frame, &mut remaining)?;
+            outline.candidate = eligible
+                && tag(t, "area:highway") == Some("primary")
+                && !active(t, "highway")
+                && !active(t, "landuse")
+                && !active(t, "natural")
+                && tag(t, "surface").is_none_or(|s| s == "asphalt");
+            outline.inferred = !t.contains_key("surface");
+            rings.insert(way.id, outline);
+            continue;
+        }
+        ensure!(
+            way.geometry.is_none() && (2..=remaining).contains(&way.nodes.len()),
+            "unsupported road geometry or point budget"
+        );
+        remaining -= way.nodes.len();
+        let points = way
+            .nodes
+            .iter()
+            .map(|id| project(frame, *nodes.get(id).context("missing road node")?))
+            .collect::<Result<Vec<_>>>()?;
+        let asphalt = eligible
+            && tag(t, "surface") == Some("asphalt")
+            && way.nodes.first() != way.nodes.last()
+            && points.windows(2).all(|edge| edge[0] != edge[1]);
+        // Other road classes can veto a finish but never establish it.
+        if !asphalt || tag(t, "highway") == Some("primary") {
+            lines.insert(way.id, (asphalt, points, &way.nodes));
+        }
+    }
+    if !rings.values().any(|r| r.candidate) {
+        return Ok(Default::default());
+    }
+    // A relation can carve holes in a closed way. Keep even disqualified
+    // outlines as blockers so a neighbour cannot paint over their interiors.
+    let memberships = serde_json::from_slice::<Memberships>(bytes)?;
+    for rel in &memberships.elements {
+        for member in &rel.members {
+            if matches!(member.kind, MemberKind::Way)
+                && let Some(r) = rings.get_mut(&member.id)
+            {
+                r.candidate = false;
+            }
+        }
+    }
+    let mut areas = Vec::new();
+    'ring: for (&key, r) in &rings {
+        if !r.candidate
+            || rings
+                .iter()
+                .any(|(&id, other)| id != key && (!r.outside(other) || !other.outside(r)))
+        {
+            continue;
+        }
+        let mut sources = Vec::new();
+        let (k, mid, length) = long_axis(&r.ring);
+        let mut evidence = Evidence::default();
+        for (&id, (asphalt, points, way_nodes)) in &lines {
+            let mut inside = false;
+            let mut previous = false;
+            for (i, &p) in points.iter().enumerate() {
+                let distance = signed_distance_to_footprint(p[0], p[1], &r.poly);
+                if !*asphalt && distance <= 1e-3 {
+                    continue 'ring;
+                }
+                if distance < -1e-3 {
+                    inside = true;
+                    let node = way_nodes[i];
+                    evidence.position.insert(node, p[k]);
+                    if previous
+                        && !r
+                            .ring
+                            .windows(2)
+                            .any(|edge| touches(edge, &points[i - 1..=i]))
+                    {
+                        let from = way_nodes[i - 1];
+                        evidence.links.entry(node).or_default().push((from, id));
+                        evidence.links.entry(from).or_default().push((node, id));
+                    }
+                }
+                previous = distance < -1e-3;
+            }
+            if !*asphalt
+                && points
+                    .windows(2)
+                    .any(|s| r.ring.windows(2).any(|e| touches(s, e)))
+            {
+                continue 'ring;
+            }
+            if inside {
+                sources.push(id);
+            }
+        }
+        if !sources.is_empty() && (!r.inferred || evidence.supports(mid, length)) {
+            areas.push(super::AsphaltArea {
+                key,
+                ring: r.ring.clone(),
+                sources,
+                inferred: r.inferred,
+            });
+        }
+    }
+    let admitted = areas.iter().map(|a| &rings[&a.key]).collect::<Vec<_>>();
+    let masks = if admitted.is_empty() {
+        Vec::new()
+    } else {
+        exclusions(
+            elements,
+            &memberships,
+            nodes,
+            frame,
+            &mut remaining,
+            &admitted,
+        )?
+    };
+    Ok(super::RoadCover { areas, masks })
+}
+
 /// The caller already verifies the sibling extract's size and digest.
 /// Support both OSM API node references and Overpass inline geometry.
 #[cfg(test)]
@@ -140,9 +600,24 @@ fn read(bytes: &[u8], frame: LocalFrame) -> Result<Vec<Footway>> {
     Ok(survey(bytes, frame, true, false)?.0)
 }
 
+#[cfg(test)]
 pub(super) fn survey(
-    bytes: &[u8], frame: LocalFrame, ways: bool, furniture: bool,
+    bytes: &[u8],
+    frame: LocalFrame,
+    ways: bool,
+    furniture: bool,
 ) -> Result<(Vec<Footway>, Vec<super::bench::Bench>)> {
+    let (paths, seats, _) = survey_with_cover(bytes, frame, ways, furniture, false)?;
+    Ok((paths, seats))
+}
+
+pub(super) fn survey_with_cover(
+    bytes: &[u8],
+    frame: LocalFrame,
+    ways: bool,
+    furniture: bool,
+    cover: bool,
+) -> Result<(Vec<Footway>, Vec<super::bench::Bench>, super::RoadCover)> {
     let mut benches = Vec::new();
     let extract: Extract = serde_json::from_slice(bytes)?;
     let mut nodes = BTreeMap::new();
@@ -167,8 +642,16 @@ pub(super) fn survey(
     }
     benches.sort_unstable_by_key(|b| b.key);
     if !ways {
-        return Ok((Vec::new(), benches));
+        return Ok((Vec::new(), benches, Default::default()));
     }
+    let areas = if cover {
+        asphalt_areas(bytes, &extract.elements, &nodes, frame).unwrap_or_else(|err| {
+            eprintln!("planet: skipping optional road outlines: {err}");
+            Default::default()
+        })
+    } else {
+        Default::default()
+    };
     let mut seen = BTreeSet::new();
     let mut paths = Vec::new();
     let mut points_used = 0usize;
@@ -242,13 +725,279 @@ pub(super) fn survey(
         });
     }
     paths.sort_unstable_by_key(|path| path.key);
-    Ok((paths, benches))
+    Ok((paths, benches, areas))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    #[test]
+    fn planet_cover_requires_closed_survey_and_unambiguous_interior() -> Result<()> {
+        let mut features = vec![
+            json!({"type":"way","id":45,"tags":{"area:highway":"primary"},"nodes":[1,2,3,4,1]}),
+            json!({"type":"way","id":19,"tags":{"highway":"primary","surface":"asphalt"},"nodes":[5,6]}),
+        ];
+        for (i, (x, y)) in [(0, 0), (4, 0), (4, 4), (0, 4), (2, 2), (6, 2), (-2, 2)]
+            .into_iter()
+            .enumerate()
+        {
+            features.push(json!({"type":"node","id":i+1,"lat":-35.278+y as f64*1e-4,"lon":149.1186+x as f64*1e-4}));
+        }
+        let read = |v: &[Value], cover| -> Result<_> {
+            let bytes = serde_json::to_vec(&json!({"elements":v}))?;
+            Ok(survey_with_cover(&bytes, frame(), true, false, cover)?
+                .2
+                .areas)
+        };
+        assert!(read(&features, false)?.is_empty());
+        // A transverse segment through the exact middle used to admit a
+        // long outline, even with no evidence towards either end.
+        let mut cross = features.clone();
+        for index in [2, 3] {
+            cross[index]["lat"] = json!(-35.2798);
+        }
+        for index in [4, 5] {
+            cross[index]["lat"] = json!(-35.2758);
+        }
+        assert!(read(&cross, true)?.is_empty());
+        cross.push(json!({"type":"way","id":21,"tags":{"highway":"primary","surface":"asphalt"},"nodes":[7,5]}));
+        assert!(read(&cross, true)?.is_empty());
+
+        // Three disconnected transverse ways at 10%, 50% and 90% cannot
+        // establish one long run, even though their projected span is wide.
+        cross.pop();
+        for (id, lat) in [(8, -35.2794), (10, -35.2762)] {
+            cross.push(json!({"type":"node","id":id,"lat":lat,"lon":149.1188}));
+            cross.push(json!({"type":"node","id":id+1,"lat":lat,"lon":149.1192}));
+            cross.push(json!({"type":"way","id":id+20,"tags":{"highway":"primary","surface":"asphalt"},"nodes":[id,id+1]}));
+        }
+        assert!(read(&cross, true)?.is_empty());
+
+        // Two consecutive mapped ways with separated interior observations.
+        features.push(json!({"type":"node","id":8,"lat":-35.27795,"lon":149.1188}));
+        features.push(json!({"type":"node","id":9,"lat":-35.27765,"lon":149.1188}));
+        features[1]["nodes"] = json!([8, 5]);
+        features.push(json!({"type":"way","id":22,"tags":{"highway":"primary","surface":"asphalt"},"nodes":[5,9]}));
+        let areas = read(&features, true)?;
+        assert_eq!(areas.len(), 1);
+        assert_eq!(areas[0].key, 45);
+        assert_eq!(areas[0].sources, [19, 22]);
+        assert_eq!(areas[0].ring.len(), 5);
+        assert!(areas[0].inferred);
+        let mut short = features.clone();
+        // Extend the supplied outline while retaining the same centreline.
+        // The inference must decline the entire ring, never clip it.
+        for index in [4, 5] {
+            short[index]["lat"] = json!(-35.275);
+        }
+        assert!(read(&short, true)?.is_empty());
+        short[0]["tags"]["surface"] = json!("asphalt");
+        let explicit = read(&short, true)?;
+        assert_eq!(explicit.len(), 1);
+        assert!(!explicit[0].inferred);
+        assert_eq!(explicit[0].ring.len(), 5);
+        assert!(explicit[0].ring[2][1] < -300.);
+        for tags in [
+            json!({"highway":"primary","surface":"asphalt","layer":"1"}),
+            json!({"highway":"primary","surface":"asphalt","tunnel":"yes"}),
+            json!({"highway":"primary","surface":"asphalt","surface:lanes":"gravel|asphalt"}),
+            json!({"highway":"primary"}),
+            json!({"highway":"secondary","surface":"gravel"}),
+            json!({"highway":"tertiary"}),
+            json!({"highway":"secondary_link","surface":"asphalt","surface:lanes":"gravel"}),
+            json!({"highway":"service"}),
+        ] {
+            let mut mixed = features.clone();
+            mixed.push(json!({"type":"way","id":20,"tags":tags,"nodes":[6,7]}));
+            assert!(read(&mixed, true)?.is_empty());
+        }
+        let mut secondary = features.clone();
+        secondary.push(json!({"type":"way","id":20,"tags":{"highway":"secondary","surface":"asphalt"},"nodes":[8,9]}));
+        assert_eq!(read(&secondary, true)?[0].sources, [19, 22]);
+        secondary.last_mut().unwrap()["tags"] = json!({"highway":"secondary"});
+        assert!(read(&secondary, true)?.is_empty());
+
+        for nodes in [
+            json!([1, 2, 3, 4]),
+            json!([1, 3, 2, 4, 1]),
+            json!([1, 2, 1, 4, 1]),
+        ] {
+            let mut invalid = features.clone();
+            invalid[0]["nodes"] = nodes;
+            assert!(read(&invalid, true)?.is_empty());
+        }
+        for (k, v) in [
+            ("surface", "gravel"),
+            ("bridge", "yes"),
+            ("layer", "1"),
+            ("tunnel", "yes"),
+        ] {
+            let mut invalid = features.clone();
+            invalid[1]["tags"][k] = json!(v);
+            assert!(read(&invalid, true)?.is_empty());
+        }
+        let mut boundary = features.clone();
+        boundary.pop();
+        boundary[0]["tags"]["surface"] = json!("asphalt");
+        boundary[1]["nodes"] = json!([1, 2]);
+        assert!(read(&boundary, true)?.is_empty());
+        features.push(json!({"type":"way","id":20,"tags":{"highway":"primary","surface":"gravel"},"nodes":[6,7]}));
+        assert!(read(&features, true)?.is_empty());
+        features.pop();
+        features.push(
+            json!({"type":"relation","id":21,"members":[{"type":"way","ref":45,"role":"outer"}]}),
+        );
+        assert!(read(&features, true)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn planet_cover_respects_excluded_surveys_and_shared_borders() -> Result<()> {
+        let mut features = vec![
+            json!({"type":"way","id":45,"tags":{"area:highway":"primary","surface":"asphalt"},"nodes":[1,2,3,4,1]}),
+            json!({"type":"way","id":19,"tags":{"highway":"primary","surface":"asphalt"},"nodes":[5,6]}),
+        ];
+        for (i, (x, y)) in [
+            (0, 0),
+            (4, 0),
+            (4, 4),
+            (0, 4),
+            (1, 1),
+            (2, 1),
+            (2, 2),
+            (6, 0),
+            (6, 4),
+            (-1, 1),
+            (5, 1),
+            (5, 3),
+            (-1, 3),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            features.push(json!({"type":"node","id":i+1,"lat":-35.278+y as f64*1e-4,"lon":149.1186+x as f64*1e-4}));
+        }
+        for tags in [
+            json!({"area:highway":"primary","surface":"gravel"}),
+            json!({"area:highway":"traffic_island"}),
+        ] {
+            let count = |ids: &[u64]| -> Result<usize> {
+                let mut v = features.clone();
+                v.push(json!({"type":"way","id":46,"tags":tags,"nodes":ids}));
+                let bytes = serde_json::to_vec(&json!({"elements":v}))?;
+                Ok(survey_with_cover(&bytes, frame(), true, false, true)?
+                    .2
+                    .areas
+                    .len())
+            };
+            assert_eq!(count(&[5, 6, 7, 5])?, 0); // containment
+            assert_eq!(count(&[10, 11, 12, 13, 10])?, 0); // exterior endpoints
+            assert_eq!(count(&[1, 2, 3, 1])?, 0); // shared vertices and chord
+            assert_eq!(count(&[1, 4, 3, 2, 1])?, 0); // coincident, reversed
+            assert_eq!(count(&[2, 8, 9, 3, 2])?, 1); // adjacent
+            assert_eq!(count(&[2, 3, 9, 8, 2])?, 1); // adjacent, reversed
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn planet_cover_multipolygon_holes_and_bad_members_keep_linear_paths() -> Result<()> {
+        let mut features = vec![
+            json!({"type":"way","id":45,"tags":{"area:highway":"primary","surface":"asphalt"},"nodes":[1,2,3,4,1]}),
+            json!({"type":"way","id":19,"tags":{"highway":"primary","surface":"asphalt"},"nodes":[5,6]}),
+            json!({"type":"way","id":20,"tags":{"highway":"footway","surface":"gravel","width":"2"},"nodes":[5,6]}),
+            json!({"type":"way","id":21,"nodes":[7,8,9,10,7]}),
+            json!({"type":"way","id":22,"nodes":[11,12,13,11]}),
+            json!({"type":"relation","id":23,"tags":{"type":"multipolygon","area:highway":"cycleway"},"members":[
+                {"type":"way","ref":21,"role":"outer"},{"type":"way","ref":22,"role":"inner"}]}),
+        ];
+        for (i, (x, y)) in [
+            (0, 0),
+            (8, 0),
+            (8, 8),
+            (0, 8),
+            (1, 1),
+            (2, 1),
+            (2, 2),
+            (6, 2),
+            (6, 6),
+            (2, 6),
+            (3, 3),
+            (4, 4),
+            (4, 3),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            features.push(json!({"type":"node","id":i+1,"lat":-35.278+y as f64*1e-4,"lon":149.1186+x as f64*1e-4}));
+        }
+        let read = |v: &[Value]| -> Result<_> {
+            let bytes = serde_json::to_vec(&json!({"elements":v}))?;
+            let (paths, _, cover) = survey_with_cover(&bytes, frame(), true, false, true)?;
+            assert_eq!(paths, survey(&bytes, frame(), true, false)?.0);
+            assert_eq!(paths.len(), 1);
+            Ok(cover)
+        };
+        let cover = read(&features)?;
+        assert_eq!(cover.areas.len(), 1);
+        assert_eq!(cover.masks.len(), 2);
+        assert!(!cover.masks[0].inner && cover.masks[1].inner);
+        for (where_, value) in [
+            ("/5/members/1/ref", json!(999)),
+            ("/5/members/0/role", json!("unknown")),
+            ("/4/nodes", json!([11, 12, 13])),
+            ("/4/nodes", json!([11, 12, 5, 11])),
+            ("/3/nodes", json!([7, 9, 8, 10, 7])),
+        ] {
+            let mut broken = Value::Array(features.clone());
+            *broken.pointer_mut(where_).unwrap() = value;
+            assert!(read(broken.as_array().unwrap())?.areas.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn planet_cover_berlin_primary_witnesses() -> Result<()> {
+        let Some(path) = std::env::var_os("EO_PLANET_BERLIN").map(std::path::PathBuf::from) else {
+            eprintln!("SKIP optional Berlin OSM package absent");
+            return Ok(());
+        };
+        let pkg =
+            eo_assets::region::Package::open(&eo_data::DataPaths::discover()?.repo_root, &path)?;
+        let meta = pkg.osm.as_ref().context("missing Berlin OSM source")?;
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        super::super::source_file(&path)?
+            .take(super::super::LIMIT + 1)
+            .read_to_end(&mut bytes)?;
+        assert_eq!(eo_assets::glb::sha256_hex(&bytes), meta.sha256);
+        let (paths, _, cover) = survey_with_cover(&bytes, meta.frame()?, true, false, true)?;
+        assert_eq!(paths, survey(&bytes, meta.frame()?, true, false)?.0);
+        assert_eq!(
+            cover
+                .masks
+                .iter()
+                .map(|m| (m.relation, m.way, m.inner))
+                .collect::<Vec<_>>(),
+            [
+                (5597954, 375901778, false),
+                (5597954, 375901773, true),
+                (5597954, 375901785, true)
+            ]
+        );
+        let areas = cover.areas;
+        assert_eq!(areas.len(), 1);
+        assert_eq!(areas[0].key, 375901772);
+        assert!(areas[0].inferred);
+        assert_eq!(
+            areas[0].sources,
+            [4790828, 24913523, 72157174, 171826985, 202156994]
+        );
+        assert!(!areas.iter().any(|a| a.key == 375901781));
+        Ok(())
+    }
 
     fn frame() -> LocalFrame {
         LocalFrame::at(GeoPos::new(-35.278, 149.1186, 0.).unwrap())

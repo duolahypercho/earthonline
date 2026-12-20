@@ -37,11 +37,33 @@ pub struct Footway {
     pub tags: osm_buildings::Tags,
 }
 
+/// Closed OSM way and the primary centreline ways supporting its asphalt finish.
+pub(super) struct AsphaltArea {
+    pub key: u64,
+    pub ring: Vec<[f64; 2]>,
+    pub sources: Vec<u64>,
+    pub inferred: bool,
+}
+
+pub(super) struct RoadMask {
+    pub relation: u64,
+    pub way: u64,
+    pub inner: bool,
+    pub ring: Vec<[f64; 2]>,
+}
+
+#[derive(Default)]
+pub(super) struct RoadCover {
+    pub areas: Vec<AsphaltArea>,
+    pub masks: Vec<RoadMask>,
+}
+
 pub(super) struct Catalog {
     city: KitCity,
     models: ModelCook,
     elevated: HashSet<u64>,
     footways: Vec<Footway>,
+    asphalt: RoadCover,
     benches: Vec<bench::Bench>,
 }
 
@@ -73,10 +95,12 @@ fn explicit_part_height(part: &osm_buildings::Footprint) -> bool {
 
 impl Catalog {
     pub(super) fn open(path: &Path, meta: &OsmSource) -> Result<Self> {
-        Self::open_for(path, meta, true)
+        Self::open_for(path, meta, true, false)
     }
 
-    pub(super) fn open_for(path: &Path, meta: &OsmSource, furniture: bool) -> Result<Self> {
+    pub(super) fn open_for(
+        path: &Path, meta: &OsmSource, furniture: bool, cover: bool,
+    ) -> Result<Self> {
         let mut bytes = Vec::new();
         source_file(path)?.take(LIMIT + 1).read_to_end(&mut bytes)?;
         ensure!(
@@ -85,8 +109,8 @@ impl Catalog {
         );
         let frame = meta.frame()?;
         let furniture = furniture && meta.furniture_sha256.is_some();
-        let (footways, mut benches) = if meta.footways || furniture {
-            footways::survey(&bytes, frame, meta.footways, furniture)?
+        let (footways, mut benches, asphalt) = if meta.footways || furniture {
+            footways::survey_with_cover(&bytes, frame, meta.footways, furniture, cover)?
         } else {
             Default::default()
         };
@@ -172,6 +196,7 @@ impl Catalog {
             models: ModelCook::new()?,
             elevated,
             footways,
+            asphalt,
             benches,
         })
     }
@@ -201,6 +226,14 @@ impl Catalog {
             ranges.insert(r.key.parse()?, range);
         }
         Ok(ranges)
+    }
+
+    pub(super) fn asphalt_areas(&self) -> &[AsphaltArea] {
+        &self.asphalt.areas
+    }
+
+    pub(super) fn road_masks(&self) -> &[RoadMask] {
+        &self.asphalt.masks
     }
 
     pub(super) fn footways(&self) -> &[Footway] {

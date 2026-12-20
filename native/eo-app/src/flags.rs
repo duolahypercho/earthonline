@@ -252,7 +252,19 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         "requires":["--planet-surface-detail","resident regional buildings","measured paths","CC0"],
         "active":renderer.planet_surface_status().is_some_and(|s|s["paths_bound"]==true && s["ground_ready"]==true
             && s["early_ground"]==false && s["submissions"].as_u64().unwrap_or(0)>0
+            && s["surveyed_paths"]["ways"].as_array().is_some_and(|ways| !ways.is_empty())
             && s["surveyed_paths"]["scans"].as_array().is_some_and(|rows| rows.iter().any(|r| r["backing"]["resolution"].is_number())))
+    });
+    status["launch_switches"]["planet-cover"] = json!({
+        "control":"launch", "switches":["--planet-cover","--no-planet-cover"],
+        "requested":args.iter().rev().find(|a| matches!(a.as_str(), "--planet-cover"|"--no-planet-cover"))
+            .is_some_and(|a| a=="--planet-cover"),
+        "requires":["--planet-surface-detail","resident regional buildings","footway-enabled survey","mapped areas","CC0 asphalt"],
+        "active":renderer.planet_surface_status().is_some_and(|s|s["paths_bound"]==true && s["ground_ready"]==true
+            && s["early_ground"]==false && s["submissions"].as_u64().unwrap_or(0)>0
+            && s["surveyed_paths"]["asphalt_areas"].as_array().is_some_and(|areas| !areas.is_empty())
+            && s["surveyed_paths"]["scans"].as_array().is_some_and(|rows| rows.iter().any(|r|
+                r["name"]=="clean_asphalt" && r["backing"]["ready"]==true)))
     });
     status["launch_switches"]["planet-furniture"] = json!({
         "control":"launch", "switches":["--planet-furniture","--no-planet-furniture"],

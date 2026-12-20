@@ -384,7 +384,17 @@ asphalt, concrete, paving stones and gravel with available shared CC0
 maps replace the ground finish. Existing terrain supplies collision,
 depth and lighting. The grid is bounded to 4,096 segments and 65,536 cell
 references. An oversized grid leaves the original ground in place.
-`--no-planet-footways` restores that finish and unbinds the spatial index.
+Use `--no-planet-footways` to remove the measured paths.
+
+`--planet-cover` also requires surface detail and a footway-enabled
+regional survey. It fills closed at-grade primary road outlines with the
+shared asphalt scan. Where an outline lacks a surface tag, the cook
+requires compatible tagged primary road centrelines with evidence through
+the interior. It reports the outline IDs and the source of the inferred
+finish in `surveyed_paths`. The Berlin sample uses this inference.
+Missing data, unsupported shapes or a full grid leave the terrain finish
+in place. Measured paths take priority. `--no-planet-cover` removes the
+area finish. With both switches off the grid is unbound.
 
 Append `furniture` to pin the four-seat bench model in the same v2 cook.
 Use `--planet-furniture` to load up to 32 public benches beside resident
@@ -2334,6 +2344,7 @@ online, and crate-level kill switches.
 | Regional exteriors (`--play --planet --planet-package FILE`) | `--no-planet-package` |
 | Regional ground and sea (`--planet-surface-detail`) | `--no-planet-surface-detail` |
 | Surveyed regional paths (`--planet-footways`) | `--no-planet-footways` |
+| Mapped regional road outlines (`--planet-cover`) | `--no-planet-cover` |
 | Surveyed regional benches (`--planet-furniture`) | `--no-planet-furniture` |
 | Regional lighting (`--planet-lumen`) | `--no-planet-lumen` |
 | Secondary kit walls (`--pcg-city-infill`) | `--no-pcg-city-infill` |
