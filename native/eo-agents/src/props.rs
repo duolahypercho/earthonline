@@ -109,21 +109,48 @@ pub fn read_verified_glb(glb_path: &Path) -> Result<Vec<u8>> {
 /// against its companion `*.provenance.json`), falling back to a procedural mesh with
 /// the same origin and physical dimensions if absent or refused.
 pub fn load_prop_body(repo_root: &Path, kind: HeldPropKind) -> CookedBody {
-    load_prop_with_uv(repo_root, kind, false)
+    load_prop_with_uv(repo_root, kind, false).0
 }
 
-pub(crate) fn load_prop_with_uv(repo_root: &Path, kind: HeldPropKind, carry: bool) -> CookedBody {
+/// Return whether the body came from a verified GLB. A procedural
+/// replacement remains drawable, but has no measured contact contract.
+pub(crate) fn load_prop_with_uv(repo_root: &Path, kind: HeldPropKind, carry: bool) -> (CookedBody, bool) {
     let uv = carry && matches!(kind, HeldPropKind::CoffeeCup | HeldPropKind::GroceryBag);
     if let Some(fname) = prop_glb_name(kind) {
         let path = repo_root.join("public/assets/props/handheld").join(fname);
         if path.is_file() {
             match read_verified_glb(&path).and_then(|bytes| cook_static_glb(&bytes, uv)) {
-                Ok(body) => return body,
+                Ok(body) => return (body, true),
                 Err(e) => eprintln!("agents: handheld prop {} refused ({e:#}); using procedural fallback", path.display()),
             }
         }
     }
-    procedural_prop_body(kind)
+    (procedural_prop_body(kind), false)
+}
+
+/// The solver uses the upper sleeve radius from build-handheld-props-v1.py.
+/// A replacement cup must have the same axis, height and contact envelope.
+pub(crate) fn measured_sleeve(body: &CookedBody) -> bool {
+    let Some(sleeve) = body.material_names.iter().position(|m| m == "cup-kraft-sleeve") else {
+        return false;
+    };
+    let mut rims = [0; 2];
+    for vertex in &body.vertices {
+        if (vertex.tag & 0xffff) as usize != sleeve {
+            continue;
+        }
+        let [x, y, z] = vertex.pos;
+        let radius = x.hypot(z);
+        if !(-0.0261..=0.0281).contains(&y) || !(0.0354..=0.0416).contains(&radius) {
+            return false;
+        }
+        for (i, (height, r)) in [(-0.026, 0.0355), (0.028, 0.0415)].into_iter().enumerate() {
+            if (y - height).abs() < 0.0001 && (radius - r).abs() < 0.0001 {
+                rims[i] += 1;
+            }
+        }
+    }
+    rims.into_iter().all(|count| count >= 18)
 }
 
 // The raised paper loops in build-handheld-props-v1.py are centred
@@ -513,6 +540,14 @@ pub fn emit_handheld_prop(
     emit_with_grip(lib, npc, kind, live, ground_y, None)
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GripContact {
+    pub kind: HeldPropKind,
+    pub position: Vec3,
+    /// The baked arm on the live shoulder, and the live contribution.
+    pub handoff: Option<(HandSocketWorld, f32)>,
+}
+
 /// A live grip is the prop origin solved against the final hand in the same
 /// publication. Baked and filtered agents still use their own hand sockets.
 pub(crate) fn emit_with_grip(
@@ -521,7 +556,7 @@ pub(crate) fn emit_with_grip(
     kind: HeldPropKind,
     live: Option<&LiveHands>,
     ground_y: f32,
-    solution: Option<(HeldPropKind, Vec3, f32)>,
+    solution: Option<GripContact>,
 ) -> Option<GpuAgent> {
     let slot = prop_slot(kind)?;
     let model = *lib.meta.handheld_prop_models.get(slot).filter(|&&m| m != crate::NO_MESH)?;
@@ -567,7 +602,12 @@ pub(crate) fn emit_with_grip(
         }
         // A single unfitted actor shares generator zero's verified bind,
         // but is deliberately outside the general population pool.
-        if !lib.meta.carry_grip[slot] || !lib.meta.metahuman_actor.as_ref()?.models.contains(&npc.model) {
+        // The fallback body still needs a socket when the measured grip
+        // was refused, including when both GLBs are absent.
+        if !lib.meta.carry_grip_requested
+            || !matches!(kind, HeldPropKind::GroceryBag | HeldPropKind::CoffeeCup)
+            || !lib.meta.metahuman_actor.as_ref()?.models.contains(&npc.model)
+        {
             return None;
         }
         let bind = lib.meta.motion.group_bind.get(*lib.meta.motion.person_group.first()? as usize)?;
@@ -607,14 +647,16 @@ pub(crate) fn emit_with_grip(
     let side_yaw = yaw_rot * Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
     let hook_grip = hand.wrist + hand.fingers * (0.105 * s) + hand.palm_normal * (0.024 * s);
     let bag_grip = hand.wrist + hand.fingers * (0.056 * s) + hand.palm_normal * (0.022 * s);
-    let solved = solution.filter(|(k, _, _)| *k == kind && live.is_some());
-    // A single upright yaw convention spans live and baked ownership.
-    // Near the admission boundary converge on the actual row-sampled
-    // socket, including the crowd's linear frame interpolation.
+    let solved = solution.filter(|g| g.kind == kind && live.is_some() && lib.meta.carry_grip[slot]);
+    // The arm already moved towards the baked pose. Blend the two grip
+    // offsets on that one final wrist. Only the small difference between
+    // the baked arm on the live shoulder and the crowd's row-sampled
+    // socket remains to close at the cutover.
     let place = |offset: fn(HandSocketWorld, f32) -> Vec3| {
-        let Some((_, p, weight)) = solved else { return offset(hand, s) };
-        if weight >= 1. { return p; }
-        offset(baked_right().unwrap_or(hand), s).lerp(p, weight)
+        let Some(contact) = solved else { return offset(hand, s) };
+        let Some((end, weight)) = contact.handoff else { return contact.position };
+        let residual = baked_right().map_or(Vec3::ZERO, |b| offset(b, s) - offset(end, s));
+        offset(hand, s).lerp(contact.position, weight) + residual * (1. - weight)
     };
     let (pos, rot) = match kind {
         HeldPropKind::Briefcase => {

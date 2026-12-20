@@ -38,15 +38,30 @@ impl Arm {
 #[derive(Clone, Debug)]
 pub(super) struct Transition {
     kind: Option<HeldPropKind>,
+    crowd: f32,
     last: Arm,
     from: Option<(Arm, f64)>,
 }
 
+// Track the 2 m admission band per citizen, before smoothstep. A new
+// citizen starts at the current cutoff. A retained citizen takes at
+// least 320 ms to traverse a full jump. Use publication time so repeated
+// captures do not advance the arm and coalesced updates keep pace.
+pub(super) fn crowd_progress(
+    previous: Option<&Transition>, excluded: Option<f32>, distance: f32, elapsed: f64,
+) -> f32 {
+    let target = excluded.map_or(1., |edge| ((edge - distance) / 2.).clamp(0., 1.));
+    let Some(previous) = previous else { return target };
+    let step = (elapsed / 0.32) as f32;
+    target.clamp(previous.crowd - step, previous.crowd + step)
+}
+
 pub(super) fn transition(
     state: &mut Option<Box<Transition>>, pose: &mut BipPose, bind: &[[f32; 3]],
-    kind: Option<HeldPropKind>, time: f64,
+    kind: Option<HeldPropKind>, time: f64, crowd: f32,
 ) {
-    let t = state.get_or_insert_with(|| Box::new(Transition { kind, last: Arm::read(pose), from: None }));
+    let t = state.get_or_insert_with(|| Box::new(Transition { kind, crowd, last: Arm::read(pose), from: None }));
+    t.crowd = crowd;
     if t.kind != kind {
         t.kind = kind;
         t.from = Some((t.last.clone(), time));
@@ -282,9 +297,14 @@ mod tests {
         }
     }
 
-    fn check_contact(mut lib: Library, model: u32) {
-        let root = eo_data::DataPaths::discover().unwrap().repo_root;
-        lib.install_props_with_grip(&root, true);
+    fn with_runtime_models(mut lib: Library, root: &std::path::Path) -> Library {
+        lib.install_runtime_models(root, crate::library::CookOptions {
+            handheld_props: true, carry_grip: true, ..Default::default()
+        });
+        lib
+    }
+
+    fn check_contact(lib: Library, model: u32) {
         let bind = lib.meta.metahuman_actor.as_ref().and_then(|a| a.actor_bind(model))
             .unwrap_or(&lib.meta.motion.group_bind[0]);
         let mut tick = 0;
@@ -392,6 +412,176 @@ mod tests {
     }
 
     #[test]
+    fn carry_grip_follows_the_wrist_across_radius_and_crowded_slot_cutovers() {
+        use crate::props::HandSocketWorld;
+        let root = eo_data::DataPaths::discover().unwrap().repo_root;
+        let mut lib = crowd(true);
+        lib.install_props_with_grip(&root, true);
+        let agent = GpuAgent {
+            scale: 1., rot: Quat::from_rotation_y(1.3).to_array(),
+            anim: 0.25, speed: 1.3, clip: crate::CLIP_IDLE, ..Default::default()
+        };
+        for kind in [HeldPropKind::CoffeeCup, HeldPropKind::GroceryBag] {
+            let baked = emit_with_grip(&lib, &agent, kind, None, 0., None).unwrap();
+            for edge in [16., 3.25] {
+                let sample = |d: f32| {
+                    let req = LiveHeroRequest { dist_to_cam: d, ..request(&agent) };
+                    let competitor = LiveHeroRequest {
+                        citizen_key: 102, agent_index: 4, dist_to_cam: edge, ..req
+                    };
+                    let requests = [req, competitor];
+                    let count = if edge < 4. { 2 } else { 1 };
+                    // Hold time and clip phase fixed. Move only through the
+                    // camera boundary or the last available hero slot.
+                    let (_, heroes) = LivePosePool::new(1).evaluate_with_attachment(
+                        &lib, &requests[..count], 0., &[(3, kind, 2)], 16., |_, _| 0.,
+                    );
+                    let hero = &heroes[0];
+                    let hands = hero.live_hands();
+                    let item = emit_with_grip(
+                        &lib, &agent, kind, Some(&hands), 0., hero.carry_origin,
+                    ).unwrap();
+                    assert!(Quat::from_array(item.rot).dot(Quat::from_array(baked.rot)).abs() > 0.99999);
+                    (hands.right, Vec3::from(item.pos))
+                };
+                let basis = |h: HandSocketWorld| {
+                    glam::Mat3::from_cols(h.fingers, h.palm_normal, h.lateral)
+                };
+                let (start, a) = sample(edge - 2.);
+                let (end, b) = sample(edge);
+                assert!(b.distance(Vec3::from(baked.pos)) < 0.0005);
+                let grip = basis(start).transpose() * (a - start.wrist);
+                let socket = basis(end).transpose() * (b - end.wrist);
+                for step in 1..20 {
+                    let t = step as f32 / 20.;
+                    let (h, p) = sample(edge - 2. + 2. * t);
+                    let local = basis(h).transpose() * (p - h.wrist);
+                    // With this level, exact-frame walk the only nonlocal
+                    // corrections are the 6 mm vertical loop bias and the
+                    // sub-centimetre breathing/grounding shift.
+                    let near = grip.lerp(socket, t * t * (3. - 2. * t));
+                    assert!(local.distance(near) < 0.012,
+                        "{kind:?} grip left the wrist at {edge} m, step {step}: {local:?} vs {near:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn carry_grip_retained_carrier_tracks_crowd_churn_on_the_publication_clock() {
+        let root = eo_data::DataPaths::discover().unwrap().repo_root;
+        let lib = with_runtime_models(crowd(true), &root);
+        let agent = GpuAgent {
+            scale: 1., rot: Quat::IDENTITY.to_array(), speed: 1.3, anim: 0.25,
+            clip: crate::CLIP_IDLE, ..Default::default()
+        };
+        for kind in [HeldPropKind::CoffeeCup, HeldPropKind::GroceryBag] {
+            let baked = Vec3::from(emit_with_grip(&lib, &agent, kind, None, 0., None).unwrap().pos);
+            let mut pool = LivePosePool::new(1);
+            let mut sample = |citizen_key: u64, crowded: bool, time: f64| {
+                let carrier = LiveHeroRequest { citizen_key, dist_to_cam: 3.24, ..request(&agent) };
+                let competitor = LiveHeroRequest {
+                    citizen_key: 900, agent_index: 4, dist_to_cam: 3.25, ..carrier
+                };
+                let requests = [carrier, competitor];
+                let count = if crowded { 2 } else { 1 };
+                let (_, heroes) = pool.evaluate_with_attachment(
+                    &lib, &requests[..count], time, &[(3, kind, 2)], 16., |_, _| 0.,
+                );
+                let hero = &heroes[0];
+                assert_eq!(hero.instance.mesh_slice[3], 3);
+                let item = emit_with_grip(
+                    &lib, &agent, kind, Some(&hero.live_hands()), 0., hero.carry_origin,
+                ).unwrap();
+                (hero.right_hand, Vec3::from(item.pos))
+            };
+            let mut last = sample(101, true, 0.);
+            assert!(last.1.distance(baked) < 0.001);
+            for (start, crowded) in [(0., false), (0.4, true)] {
+                for i in 0..=24 {
+                    let next = sample(101, crowded, start + i as f64 / 60.);
+                    // The first sample repeats the prior timestamp with
+                    // the other request added or removed.
+                    let max_step = match i { 0 => 0.001, 1 => 0.025, _ => 0.16 };
+                    assert!(last.0.wrist.distance(next.0.wrist) < max_step);
+                    assert!(last.1.distance(next.1) < max_step);
+                    assert!(last.0.fingers.dot(next.0.fingers) > 0.95);
+                    assert!(last.0.palm_normal.dot(next.0.palm_normal) > 0.95);
+                    last = next;
+                }
+                if crowded {
+                    assert!(last.1.distance(baked) < 0.001);
+                } else {
+                    assert!(last.1.distance(baked) > 0.01);
+                }
+            }
+
+            // The same instance index now belongs to a different citizen.
+            // It must start fully live, with no inherited fade or arm pose.
+            assert!(sample(202, false, 0.81).1.distance(baked) > 0.01);
+            assert!(sample(101, true, 0.82).1.distance(baked) < 0.001);
+
+            // A capture jump or rewind discards stale grip state. For a
+            // continuous interval one coalesced publication reaches the
+            // same pose as four short publications at the same final time.
+            assert!(sample(101, false, 4.).1.distance(baked) > 0.01);
+            assert!(sample(101, true, 1.).1.distance(baked) < 0.001);
+            let coarse = sample(101, false, 1.16);
+            assert!(sample(101, true, 1.).1.distance(baked) < 0.001);
+            for i in 1..=4 {
+                last = sample(101, false, 1. + i as f64 * 0.04);
+            }
+            assert!(last.1.distance(coarse.1) < 0.001);
+            assert!(last.0.wrist.distance(coarse.0.wrist) < 0.001);
+            assert!(last.0.fingers.dot(coarse.0.fingers) > 0.999);
+            assert!(last.0.palm_normal.dot(coarse.0.palm_normal) > 0.999);
+        }
+    }
+
+    #[test]
+    fn carry_grip_publishes_the_admitted_arm_before_a_pickup_swap_or_release() {
+        let root = eo_data::DataPaths::discover().unwrap().repo_root;
+        let mut lib = crowd(true);
+        lib.install_props_with_grip(&root, true);
+        let agent = GpuAgent {
+            scale: 1., rot: Quat::IDENTITY.to_array(),
+            clip: crate::CLIP_IDLE, ..Default::default()
+        };
+        for dist_to_cam in [15., 15.5, 16.] {
+            let mut pool = LivePosePool::new(1);
+            let req = LiveHeroRequest { dist_to_cam, ..request(&agent) };
+            let mut previous = None::<crate::props::HandSocketWorld>;
+            let sequence = [
+                None, Some(HeldPropKind::GroceryBag), Some(HeldPropKind::CoffeeCup),
+                None, Some(HeldPropKind::GroceryBag), None,
+            ];
+            for (k, kind) in sequence.into_iter().enumerate() {
+                let held: Vec<_> = kind.into_iter().map(|p| (3, p, 2)).collect();
+                for i in 0..18 {
+                    let (_, heroes) = pool.evaluate_with_attachment(
+                        &lib, &[req], (18 * k + i) as f64 / 60., &held, 16., |_, _| 0.,
+                    );
+                    let hero = &heroes[0];
+                    let h = hero.right_hand;
+                    assert_eq!(hero.carry_origin.map(|g| g.kind), kind);
+                    if let Some(last) = previous {
+                        assert!(last.wrist.distance(h.wrist) < if i == 0 { 0.005 } else { 0.16 });
+                        assert!(last.fingers.dot(h.fingers) > if i == 0 { 0.999 } else { 0.84 });
+                        assert!(last.palm_normal.dot(h.palm_normal) > if i == 0 { 0.999 } else { 0.84 });
+                    }
+                    if let Some(kind) = kind {
+                        let item = emit_with_grip(
+                            &lib, &agent, kind, Some(&hero.live_hands()), 0., hero.carry_origin,
+                        ).unwrap();
+                        assert!(h.wrist.distance(Vec3::from(item.pos)) < 0.14);
+                    }
+                    previous = Some(h);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn carry_grip_pickup_swap_and_release_follow_the_previous_right_arm() {
         let root = eo_data::DataPaths::discover().unwrap().repo_root;
         let mut lib = crowd(true);
@@ -413,7 +603,7 @@ mod tests {
                     &lib, &[request(&agent)], t, &held, 16., |_, _| 0.,
                 );
                 let h = heroes[0].right_hand;
-                assert_eq!(heroes[0].carry_origin.map(|x| x.0), kind);
+                assert_eq!(heroes[0].carry_origin.map(|g| g.kind), kind);
                 if let Some(p) = previous {
                     assert!(p.wrist.distance(h.wrist) < if i == 0 { 0.005 } else { 0.16 });
                     assert!(p.fingers.dot(h.fingers) > if i == 0 { 0.999 } else { 0.84 });
@@ -454,12 +644,40 @@ mod tests {
                 assert_eq!(warm.meta.model_names[id], crate::props::prop_model_name(kind));
                 if enabled {
                     let mesh = warm.meshes[warm.models[id].meshes[0] as usize];
-                    let body = crate::props::load_prop_with_uv(&root, kind, true);
+                    let (body, verified) = crate::props::load_prop_with_uv(&root, kind, true);
+                    assert!(verified);
                     assert!(body.vertices.iter().any(|v| v.uv != [0; 2]));
-                    let vertices = &warm.vertices[mesh.base_vertex as usize..];
-                    for (source, v) in body.vertices.iter().zip(vertices) {
+                    let name = crate::props::prop_glb_name(kind).unwrap();
+                    let path = root.join("public/assets/props/handheld").join(name);
+                    let bytes = crate::props::read_verified_glb(&path).unwrap();
+                    let source = gltf::Gltf::from_slice(&bytes).unwrap();
+                    let mut charts = vec![];
+                    for part in source.meshes() {
+                        for prim in part.primitives() {
+                            let reader = prim.reader(|_| source.blob.as_deref());
+                            for uv in reader.read_tex_coords(0).unwrap().into_f32() {
+                                assert!(uv.into_iter().all(|u| u.is_finite() && (0.0..=1.).contains(&u)));
+                                charts.push(uv.map(|u| (u * 65535.).round() as u16));
+                            }
+                        }
+                    }
+                    assert_eq!(charts.len(), body.vertices.len());
+                    let start = mesh.base_vertex as usize;
+                    let vertices = &warm.vertices[start..start + charts.len()];
+                    for ((source, v), uv) in body.vertices.iter().zip(vertices).zip(charts) {
                         assert_eq!(source.uv, v.uv);
+                        assert_eq!(uv, v.uv);
                         assert_eq!(source.normal, v.normal);
+                    }
+                    let first = mesh.first_index as usize;
+                    let indices = &warm.indices[first..first + mesh.index_count as usize];
+                    assert_eq!(indices.len(), body.triangles as usize * 3);
+                    for tri in indices.chunks_exact(3) {
+                        let uv = |i: usize| vertices[tri[i] as usize].uv.map(i64::from);
+                        let [u, v] = uv(0);
+                        let [a, b] = uv(1);
+                        let [c, d] = uv(2);
+                        assert_ne!((a - u) * (d - v) - (b - v) * (c - u), 0, "{kind:?} {tri:?}");
                     }
                 }
             }
@@ -471,9 +689,60 @@ mod tests {
     }
 
     #[test]
+    fn carry_grip_keeps_unverified_cups_and_bags_on_ordinary_sockets() {
+        use crate::props::{load_prop_with_uv, measured_sleeve};
+        let repo = eo_data::DataPaths::discover().unwrap().repo_root;
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("eo-carry-refused-{}-{nonce}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let dir = root.join("public/assets/props/handheld");
+        std::fs::create_dir_all(&dir).unwrap();
+        // The cup is missing on the first pass and digest-mismatched on
+        // the second. No bag file is present for either pass.
+        for refused in [false, true] {
+            if refused {
+                let source = repo.join("public/assets/props/handheld");
+                let name = "coffee-cup.provenance.json";
+                std::fs::copy(source.join(name), dir.join(name)).unwrap();
+                let mut bytes = std::fs::read(source.join("coffee-cup.glb")).unwrap();
+                bytes[0] ^= 1;
+                std::fs::write(dir.join("coffee-cup.glb"), bytes).unwrap();
+            }
+            let lib = with_runtime_models(crowd(true), &root);
+            assert!(lib.meta.carry_grip_requested);
+            let (cup, verified) = load_prop_with_uv(&root, HeldPropKind::CoffeeCup, true);
+            assert!(!verified && !measured_sleeve(&cup));
+            check_ordinary_sockets(&lib, 0);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn check_ordinary_sockets(lib: &Library, model: u32) {
+        let agent = GpuAgent {
+            model, scale: 1., rot: Quat::IDENTITY.to_array(), clip: crate::CLIP_IDLE, ..Default::default()
+        };
+        for kind in [HeldPropKind::GroceryBag, HeldPropKind::CoffeeCup] {
+            let slot = prop_slot(kind).unwrap();
+            assert!(!lib.meta.carry_grip[slot]);
+            let (_, heroes) = LivePosePool::new(1).evaluate_with_attachment(
+                lib, &[request(&agent)], 0., &[(3, kind, 0)], 16., |_, _| 0.,
+            );
+            let hero = &heroes[0];
+            assert!(hero.carry_origin.is_none());
+            let hands = hero.live_hands();
+            for live in [Some(&hands), None] {
+                let prop = emit_with_grip(lib, &agent, kind, live, 0., hero.carry_origin).unwrap();
+                assert_eq!(prop.model, lib.meta.handheld_prop_models[slot]);
+                assert!(Vec3::from(prop.pos).is_finite());
+            }
+        }
+    }
+
+    #[test]
     fn carry_grip_tracks_emission_through_walk_idle_and_talk() {
         for fitted in [false, true] {
-            check_contact(crowd(fitted), 0);
+            let root = eo_data::DataPaths::discover().unwrap().repo_root;
+            check_contact(with_runtime_models(crowd(fitted), &root), 0);
         }
     }
 
@@ -485,15 +754,25 @@ mod tests {
         };
         let root = std::env::var_os("EO_METAHUMAN_ACTOR").unwrap();
         for fit in [false, true] {
-            let source = crowd(true);
+            // Match eo-app startup. The fitted model is appended after
+            // contact and prop meshes have claimed their actual indices.
+            let repo = eo_data::DataPaths::discover().unwrap().repo_root;
+            let source = with_runtime_models(crowd(true), &repo);
             let lib = if fit {
                 source.with_metahuman_fit(root.as_ref(), dir.as_ref()).unwrap()
             } else {
                 source.with_metahuman_actor(root.as_ref()).unwrap()
             };
             let model = lib.meta.metahuman_actor.as_ref().unwrap().models[0];
+            assert!(lib.meta.handheld_prop_models.iter().all(|&id| id < model));
             check_contact(lib, model);
         }
+        // A single original actor is outside the ordinary person pool.
+        // Missing GLBs still emit both procedural models beyond live range.
+        let absent = std::env::temp_dir().join(format!("eo-carry-missing-{}", std::process::id()));
+        let lib = with_runtime_models(crowd(true), &absent).with_metahuman_actor(root.as_ref()).unwrap();
+        let model = lib.meta.metahuman_actor.as_ref().unwrap().models[0];
+        check_ordinary_sockets(&lib, model);
     }
 
     #[test]

@@ -1038,7 +1038,7 @@ pub struct EvaluatedHero {
     pub facial: FacialOutput,
     pub left_hand: HandSocketWorld,
     pub right_hand: HandSocketWorld,
-    pub(crate) carry_origin: Option<(HeldPropKind, Vec3, f32)>,
+    pub(crate) carry_origin: Option<crate::props::GripContact>,
     pub pelvis_world: Vec3,
     pub dna: Option<CitizenDna>,
 }
@@ -1118,7 +1118,7 @@ impl LivePosePool {
             order[..=i].rotate_right(1);
         }
         let cap = self.max_slots.min(HERO_MAX_SLOTS);
-        let admission = order.get(cap).map_or(live_radius, |&i| requests[i].dist_to_cam.min(live_radius));
+        let first_excluded = order.get(cap).map(|&i| requests[i].dist_to_cam);
         order.truncate(cap);
 
         let mut out = HeroFrameOutput::default();
@@ -1184,8 +1184,6 @@ impl LivePosePool {
                     && crate::props::prop_slot(kind).is_some_and(|i| lib.meta.carry_grip[i])
             });
             let portrait = portrait_model == Some(req.agent.model);
-            let edge = if portrait { live_radius } else { admission };
-            let weight = 1. - smoothstep(edge - 2., edge, req.dist_to_cam);
             let mut baked = None;
             let mut pose = if let Some(ov) = req.pose_override {
                 ov.clone()
@@ -1193,7 +1191,7 @@ impl LivePosePool {
                 build_seated_driver_pose(bind, req.seated_steer_rad, wheel_local)
             } else {
                 let mut base = sample_agent_base_pose(lib, req.agent, bind).unwrap_or_else(|| BipPose::bind(bind));
-                if carry.is_some() && weight < 1. {
+                if carry.is_some() {
                     baked = Some(carry::Arm::read(&base));
                 }
                 if let Some((entering, prog)) = car_transfer {
@@ -1417,18 +1415,41 @@ impl LivePosePool {
                 if !(0.0..=0.5).contains(&elapsed) {
                     slot_state.carry = None;
                 }
+                // A reserved portrait has no competitor. Other walkers can
+                // retain their slot while a different walker enters or leaves
+                // the queue. Never let that event move the arm in one frame.
+                let crowd = if portrait {
+                    1.
+                } else {
+                    carry::crowd_progress(slot_state.carry.as_deref(), first_excluded, req.dist_to_cam, elapsed)
+                };
+                // Keep the real radius exact even during a crowd transition.
+                let radius = ((live_radius - req.dist_to_cam) / 2.).clamp(0., 1.);
+                let weight = smoothstep(0., 1., radius.min(crowd));
                 let origin = carry.map(|kind| {
                     let local = carry::solve(&mut pose, bind, kind, world_rot, scale);
                     let offset = pose.dq[J_R_HAND].inverse() * (local - pose.pos[J_R_HAND]);
                     (kind, offset)
                 });
-                carry::transition(&mut slot_state.carry, &mut pose, bind, carry, time);
-                if let Some(arm) = baked {
-                    arm.mix_into(&mut pose, bind, 1. - weight);
-                }
+                // Admission shapes the target before temporal blending. The
+                // next pickup, swap or release starts on the published arm.
+                let handoff = baked.filter(|_| weight < 1.).map(|arm| {
+                    let solved = carry::Arm::read(&pose);
+                    arm.mix_into(&mut pose, bind, 1.);
+                    let end = pose.hand_socket_world(world_pos, world_rot, scale, true);
+                    if weight > 0. {
+                        solved.mix_into(&mut pose, bind, weight);
+                    }
+                    (end, weight)
+                });
+                carry::transition(&mut slot_state.carry, &mut pose, bind, carry, time, crowd);
                 origin.map(|(kind, offset)| {
                     let local = pose.pos[J_R_HAND] + pose.dq[J_R_HAND] * offset;
-                    (kind, world_pos + world_rot * (local * scale), weight)
+                    crate::props::GripContact {
+                        kind,
+                        position: world_pos + world_rot * (local * scale),
+                        handoff,
+                    }
                 })
             } else {
                 slot_state.carry = None;

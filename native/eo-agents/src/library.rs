@@ -128,6 +128,9 @@ pub struct Meta {
     /// after loading (`Library::install_handheld_props`): not cooked, not cached.
     #[serde(skip)]
     pub handheld_prop_models: Vec<u32>,
+    /// Preserve the single actor's baked socket on a missing or refused prop.
+    #[serde(skip)]
+    pub carry_grip_requested: bool,
     /// Which active prop slots support live grips. Rebuilt after every cache read.
     #[serde(skip)]
     pub carry_grip: [bool; crate::props::HANDHELD_PROP_COUNT],
@@ -1450,18 +1453,23 @@ impl Library {
         if self.meta.handheld_prop_models.len() == crate::props::HANDHELD_PROP_COUNT {
             return;
         }
+        self.meta.carry_grip_requested = carry_grip;
         let mut models = vec![NO_MESH; crate::props::HANDHELD_PROP_COUNT];
         for (slot, &kind) in crate::props::ALL_PROPS.iter().enumerate() {
             if self.meshes.len() >= MAX_MESHES {
                 break;
             }
-            let mut body = crate::props::load_prop_with_uv(repo_root, kind, carry_grip);
+            let (mut body, verified) = crate::props::load_prop_with_uv(repo_root, kind, carry_grip);
             let name = crate::props::prop_model_name(kind);
             if carry_grip {
                 use eo_sim::output::HeldPropKind;
                 self.meta.carry_grip[slot] = match kind {
-                    HeldPropKind::CoffeeCup => true,
-                    HeldPropKind::GroceryBag if crate::props::seat_groceries(&mut body) => true,
+                    HeldPropKind::CoffeeCup if verified && crate::props::measured_sleeve(&body) => true,
+                    HeldPropKind::CoffeeCup => {
+                        eprintln!("agents: no verified sleeve match, keeping the original cup grip");
+                        false
+                    }
+                    HeldPropKind::GroceryBag if verified && crate::props::seat_groceries(&mut body) => true,
                     HeldPropKind::GroceryBag => {
                         eprintln!("agents: no matching paper loops or packing clearance, keeping the original grocery grip");
                         false
