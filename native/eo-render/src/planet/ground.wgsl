@@ -90,7 +90,7 @@ fn ground_patch(p: vec2f, dx: vec2f, dy: vec2f, layer: i32, axis: u32) -> Ground
         }
         // Table rows stay logical. Only the two-layer startup view is rebased.
         let physical_layer = select(layer, layer - GROUND_SOIL, cc0_run() == CC0_RUN_GROUND);
-        let tap = cc0_tap_raw(uv, gx, gy, physical_layer);
+        let tap = ground_tap(uv, gx, gy, physical_layer);
         let nz = sqrt(max(1. - dot(tap.n, tap.n), 0.04));
         // The +Y OpenGL map is already image-up. Undo the chart rotation
         // on its slopes, with the V flip applied only to the texture lookup.

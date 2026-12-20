@@ -64,7 +64,7 @@ impl Scene {
     pub fn direct_ground_layers(&self) -> Option<[u32; 2]> {
         self.surface.as_ref()?;
         if crate::pbr_pipeline::texture_stream() { return None; }
-        layers().filter(|[soil, gravel]| *gravel == *soil + 1)
+        direct_layers()
     }
 
     /// Call on the worker with the same cut as Scene::new. Orbital views
@@ -161,14 +161,17 @@ impl Draw {
     }
 }
 
-// These are ordinary, shared 4K layers even with the current VT registry.
-// Never index an atlas slice as though it held a whole scan.
 fn layers() -> Option<[u32; 2]> {
     let [soil, gravel] = SCANS.map(cc0::layer_of);
-    let pair = [soil?, gravel?];
-    pair.iter()
-        .all(|&l| crate::virtual_texture::index(l).is_none())
-        .then_some(pair)
+    Some([soil?, gravel?])
+}
+
+// The startup view exposes two adjacent physical slices. Virtual layers
+// must wait for the complete page table and all three maps of every pin.
+fn direct_layers() -> Option<[u32; 2]> {
+    layers().filter(|pair| {
+        pair[1] == pair[0] + 1 && pair.iter().all(|&l| crate::virtual_texture::index(l).is_none())
+    })
 }
 
 impl Renderer {
@@ -229,6 +232,8 @@ impl Renderer {
             "scan_backing": backing.map(|pair| pair.map(cc0::LayerStatus::json)),
             "source": SCANS,
             "layers": scans,
+            "virtual_scans": scans.map(|pair| pair.map(|l| crate::virtual_texture::index(l).is_some())),
+            "early_direct_eligible": draw._scene.direct_ground_layers().is_some(),
             "streamed_pool": crate::pbr_pipeline::texture_stream(),
             "surface_bytes": surface.map_or(0, Surface::bytes),
             "surface_gpu_bytes": draw.surface.as_ref().map_or(0, |s| s.mask.size() + s.chart.size() + s.paths.as_ref().map_or(0, paths::Bindings::gpu_bytes)),
@@ -244,9 +249,8 @@ impl Renderer {
         }))
     }
 }
-// Retain the city's Frame layout, mip bias and direct/pool/tail taps. The
-// two ground layers are not virtual page addresses. Only include the
-// functions needed by this pass, without the city object/lighting code.
+// Retain the city's Frame layout, mip bias and direct/pool/tail taps.
+// Only include the functions needed by this pass.
 fn section<'a>(src: &'a str, first: &str, next: &str) -> &'a str {
     let start = src.find(first).expect("shared WGSL declaration");
     src[start..]
@@ -296,6 +300,21 @@ pub(super) fn shader_source(traced: bool, with_paths: bool) -> String {
         shader.push_str(&crate::look::sf_select(src));
         shader.push('\n');
     }
+    // Paths and soil share the same sampler. A cut without any surveyed
+    // paths can still consume virtual layers in the shared city layout.
+    let virtual_scans = crate::virtual_texture::enabled()
+        && (with_paths || layers().is_some_and(|pair| {
+            pair.iter().any(|&l| crate::virtual_texture::index(l).is_some())
+        }));
+    if virtual_scans {
+        shader.push_str(&format!("const CC0_MAT_LAYERS = {}u;\n", cc0::material_layers()));
+        shader.push_str(&crate::virtual_texture::shader());
+    }
+    shader.push_str("\nfn ground_tap(uv: vec2f, dx: vec2f, dy: vec2f, layer: i32) -> Cc0Tap {\n");
+    if virtual_scans {
+        shader.push_str("if (vt_layer(layer)) { return vt_tap(uv, dx * cc0_grad_scale(), dy * cc0_grad_scale(), layer); }\n");
+    }
+    shader.push_str("return cc0_tap_raw(uv, dx, dy, layer);\n}\n");
     let surface = crate::wgsl!("ground.wgsl");
     if with_paths {
         let (before, after) = surface.split_once("// SURVEYED_PATH_FINISH")
@@ -531,6 +550,44 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn shared_city_vt_ground_and_paths_use_the_same_table() {
+        use crate::virtual_texture as vt;
+        pbr::with_mask(pbr::BIT_VIRTUAL_TEXTURES | pbr::BIT_VT_CITY, || {
+            vt::with_shared_city_test(|| {
+                let pair = layers().expect("logical soil and gravel");
+                assert!(direct_layers().is_none());
+                for (layer, name) in pair.into_iter().zip(SCANS) {
+                    let i = vt::index(layer).expect("page-backed ground");
+                    assert_eq!(vt::layout().sources[i], name);
+                }
+                for with_paths in [false, true] {
+                    for traced in [false, true] {
+                        let features = look::ShaderFeatures {
+                            rt_gi: traced, rt_reflect: traced, rt_shadows: traced,
+                            ..look::ShaderFeatures::NONE
+                        };
+                        let src = look::with_shader_features(features, || shader_source(traced, with_paths));
+                        crate::cache_visibility_test::validate(&src);
+                        let m = naga::front::wgsl::parse_str(&src).unwrap();
+                        let info = naga::valid::Validator::new(
+                            naga::valid::ValidationFlags::all(),
+                            naga::valid::Capabilities::all(),
+                        ).validate(&m).unwrap();
+                        let entry = if traced { "fs_rtg" } else { "ground_fs" };
+                        let index = m.entry_points.iter().position(|ep| ep.name == entry).unwrap();
+                        let used = info.get_entry_point(index);
+                        let (table, _) = m.global_variables.iter().find(|(_, var)| {
+                            var.binding.is_some_and(|b| b.group == 0 && b.binding == 21)
+                        }).unwrap();
+                        use naga::valid::GlobalUse;
+                        assert!(used[table].contains(GlobalUse::READ | GlobalUse::WRITE));
+                    }
+                }
+            });
+        });
     }
 
     #[test]

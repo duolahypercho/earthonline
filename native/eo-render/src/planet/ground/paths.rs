@@ -320,19 +320,6 @@ impl Scene {
 pub(super) fn shader() -> String {
     let cells = SIDE * SIDE;
     let mut src = format!("\nconst PATH_SIDE = {SIDE}u;\nconst PATH_CELLS = {cells}u;\n");
-    let vt = crate::virtual_texture::enabled();
-    if vt {
-        src.push_str(&format!(
-            "const CC0_MAT_LAYERS = {}u;\n",
-            cc0::material_layers()
-        ));
-        src.push_str(&crate::virtual_texture::shader());
-    }
-    src.push_str("\nfn path_tap(uv: vec2f, dx: vec2f, dy: vec2f, layer: i32) -> Cc0Tap {\n");
-    if vt {
-        src.push_str("if (vt_layer(layer)) { return vt_tap(uv, dx * cc0_grad_scale(), dy * cc0_grad_scale(), layer); }\n");
-    }
-    src.push_str("return cc0_tap_raw(uv, dx, dy, layer);\n}\n");
     src.push_str(crate::wgsl!("paths.wgsl"));
     src
 }

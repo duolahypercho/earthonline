@@ -52,7 +52,7 @@ fn path_sample(point: vec3f, dx: vec3f, dy: vec3f, height: f32) -> PathSample {
     // bitangent north. Keep the pavers aligned across bends and cell seams.
     let scale = cc0_linv(layer);
     let uv = uv_m * scale;
-    let texel = path_tap(uv, du * scale, dv * scale, layer);
+    let texel = ground_tap(uv, du * scale, dv * scale, layer);
     let misc = cc0_lmisc(layer);
     var detail = 1.;
     if (misc.w < 0.) {
