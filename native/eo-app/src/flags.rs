@@ -84,6 +84,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     let agents = renderer.agents.get().map(|agents| json!({
         "pipeline": if agents.compact_pipeline_reason().is_some() {"compact"} else {"full"},
         "fallback_reason": agents.compact_pipeline_reason(),
+        "rt_wardrobe_upload": agents.rt_wardrobe_upload(),
         "rail_reflection_shader": agents.rail_reflection_shader(),
         "car_receiver_ready": agents.car_receiver_ready(),
         "player_trace_sample": (renderer.planet_scene().is_none() && agents.enabled() && renderer.trace_camera_supported())
@@ -146,6 +147,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--rt-player-lod".into(), "--no-rt-player-lod".into()));
     registered.insert(("--metahuman-fit".into(), "--no-metahuman-fit".into()));
     registered.insert(("--npc-carry-grip".into(), "--no-npc-carry-grip".into()));
+    registered.insert(("--rt-wardrobe".into(), "--no-rt-wardrobe".into()));
     registered.insert(("--metahuman-trace-pose".into(), "--no-metahuman-trace-pose".into()));
     registered.insert(("--virtual-texturing".into(), "--no-virtual-texturing".into()));
     registered.insert(("--virtual-texturing-city".into(), "--no-virtual-texturing-city".into()));
@@ -209,6 +211,8 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     let mut status = rendering_status(renderer);
     status["options"] = json!(options);
     status["launch_switches"] = json!(launch_switches);
+    status["launch_switches"]["rt-wardrobe"]["requires"] =
+        json!("Original generated people and a ray tracing pass on a ray-query adapter");
     status["launch_switches"]["light-field-receivers"]["requires"] =
         json!(["--light-field", "--lumen-radiance-cache", "--radiance-cache", "--rt-gi", "ray queries"]);
     status["launch_switches"]["light-field-receivers"]["specialized"] =

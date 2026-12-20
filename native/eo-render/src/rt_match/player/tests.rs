@@ -12,7 +12,7 @@ pub(super) fn fixture() -> (SkinSources, SkinLayout, Vec<SkinCand>) {
     }
     let layout = SkinLayout::plan(&src, SKIN_REGION_WORDS, SKIN_MAX_VERTS);
     let c = |agent, model, x| SkinCand {
-        agent, model, pos: [x, 0., 0.], scale: 1., tint: [1.; 3],
+        agent, model, pos: [x, 0., 0.], scale: 1., color_flags: [1., 1., 1., 0.],
         player_center: (model == 5).then_some([x, 1., 0.]),
     };
     (src, layout, vec![c(0, 4, 1.), c(1, 5, 2.), c(2, 0, 8.)])

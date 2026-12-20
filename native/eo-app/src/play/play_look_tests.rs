@@ -8,6 +8,25 @@ fn raw(flags: &[&str]) -> Vec<String> {
 }
 
 #[test]
+fn rt_wardrobe_keeps_the_play_and_shot_rollback_in_sync() {
+    use eo_render::pbr_pipeline::{self as p, BIT_RT_WARDROBE as DYE, PLAY_DEFAULT_MASK};
+    let on = "--rt-wardrobe";
+    let off = "--no-rt-wardrobe";
+    assert_eq!(PLAY_DEFAULT_MASK & DYE, 0);
+    for (args, wanted) in [(vec![], false), (vec![on], true), (vec![on, off], false), (vec![off, on], true)] {
+        let (_, globals) = play(&args);
+        let mut shot = vec!["--play-look"];
+        shot.extend(args);
+        let mask = globals.pbr_pipeline_mask.unwrap();
+        assert_eq!(mask & !DYE, PLAY_DEFAULT_MASK);
+        assert_eq!(p::with_mask(mask, p::rt_wardrobe), wanted);
+        assert_eq!(main_parse(&shot).play_globals.unwrap().pbr_pipeline_mask, Some(mask));
+        shot.push("--bench");
+        assert_eq!(main_parse(&shot).play_globals.unwrap().pbr_pipeline_mask, Some(mask));
+    }
+}
+
+#[test]
 fn metahuman_trace_pose_keeps_the_play_and_shot_rollback_in_sync() {
     use eo_render::pbr_pipeline::{self as p, BIT_METAHUMAN_TRACE_POSE as POSE, PLAY_DEFAULT_MASK};
     let on = "--metahuman-trace-pose";

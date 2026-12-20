@@ -686,7 +686,7 @@ fn people_changed_with(prev: &[RtPersonInstance], next: &[RtPersonInstance], mov
     }
     let move2 = move_m * move_m;
     for (a, b) in prev.iter().zip(next) {
-        if a.model != b.model || a.pose != b.pose || (a.scale - b.scale).abs() > 0.02 || a.tint != b.tint {
+        if a.model != b.model || a.pose != b.pose || (a.scale - b.scale).abs() > 0.02 || a.color_flags != b.color_flags {
             return true;
         }
         if (Vec3::from(a.pos) - Vec3::from(b.pos)).length_squared() > move2 {
@@ -795,8 +795,8 @@ pub struct RtPersonInstance {
     pub model: u32,
     /// Quantized pose index `0..RT_PERSON_POSES` (0=idle, 1=walk-L, 2=walk-R, 3=sit, 4=talk/phone).
     pub pose: u32,
-    /// Optional linear RGB clothing/skin tint multiplier (`[1.0; 3]` for neutral).
-    pub tint: [f32; 3],
+    /// Linear RGB multiplier and a 24-bit generated wardrobe code, or zero for ordinary tints.
+    pub color_flags: [f32; 4],
     pub flags: u32,
     /// Its index in the frame's agent buffer (`--rt-scene-match` skips the ones it poses).
     pub agent: u32,
@@ -805,7 +805,7 @@ pub struct RtPersonInstance {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
 struct RtDynInstGpu {
-    /// Linear RGB tint (vehicles: paint; props: variant tint), w = flags-as-f32 (bit 0 braking, bit 1 night lamps).
+    /// Linear RGB tint (vehicles: paint; props: variant tint), w = vehicle flags or an exact 24-bit person wardrobe code.
     color_flags: [f32; 4],
     /// `[geo_base, kind (RT_DYN_KIND_*), extra_flags, pad]`
     meta: [u32; 4],
@@ -1440,6 +1440,9 @@ pub const SCENE_WGSL: crate::shader_src::WgslSrc = crate::shader_src::WgslSrc(||
 
 pub(crate) fn selected_scene() -> String {
     let mut source = crate::look::sf_select(&SCENE_WGSL);
+    if crate::pbr_pipeline::rt_wardrobe() {
+        crate::agents::rt_wardrobe::specialize(&mut source);
+    }
     let eb = rt_emissive_bounce();
     source.push_str(&format!("\nconst RT_EMISSIVE_BOUNCE: bool = {eb};\n"));
     let features = crate::look::shader_features();
@@ -3871,7 +3874,7 @@ impl RtScene {
                 placed.push(DynPlaced {
                     model_key: mk,
                     transform: agent_transform_3x4(pe.pos, pe.rot, pe.scale),
-                    color_flags: [pe.tint[0], pe.tint[1], pe.tint[2], 0.0],
+                    color_flags: pe.color_flags,
                     extra_flags: pe.pose,
                     pos: pe.pos,
                     scale_max: pe.scale.abs(),
@@ -4004,7 +4007,7 @@ impl RtScene {
                     for (j, p) in st.skin_active.iter().enumerate() {
                         let di = placed.len() + j;
                         gpu_insts.push(RtDynInstGpu {
-                            color_flags: [p.tint[0], p.tint[1], p.tint[2], 0.0],
+                            color_flags: p.color_flags,
                             meta: [(crate::rt_match::SKIN_GEO_FIRST + p.slot as usize) as u32, RT_DYN_KIND_PERSON, 0, 0],
                             pos_radius: [p.pos[0], p.pos[1], p.pos[2], p.radius],
                         });
@@ -4947,7 +4950,9 @@ mod tests {
         assert!(!props_changed(&[p0], &[p_tiny]));
         assert!(props_changed(&[p0], &[p_moved]));
 
-        let pe0 = RtPersonInstance { pos: [2.0, 0.0, 4.0], rot: [0.0, 0.0, 0.0, 1.0], scale: 1.0, model: 12, pose: RT_PERSON_POSE_IDLE, tint: [1.0; 3], flags: 0, agent: 0 };
+        let pe0 = RtPersonInstance { pos: [2.0, 0.0, 4.0], rot: [0.0, 0.0, 0.0, 1.0], scale: 1.0, model: 12, pose: RT_PERSON_POSE_IDLE, color_flags: [1., 1., 1., 0.], flags: 0, agent: 0 };
+        let changed_dye = RtPersonInstance { color_flags: [1., 1., 1., 0xefffff as f32], ..pe0 };
+        assert!(people_changed(&[pe0], &[changed_dye]), "wardrobe-only updates must reach the instance buffer");
         let pe_tiny = RtPersonInstance { pos: [2.05, 0.0, 4.05], ..pe0 };
         let pe_moved = RtPersonInstance { pos: [2.30, 0.0, 4.0], ..pe0 };
         let pe_pose = RtPersonInstance { pose: RT_PERSON_POSE_WALK_L, ..pe0 };

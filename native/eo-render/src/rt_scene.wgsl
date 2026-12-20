@@ -1642,8 +1642,10 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
             r = rt_finish(r, interpolated.w, 0.0);
 // sf:end
         } else if (vtag == RT_DYN_VTAG_PERSON || dyn_kind == RT_DYN_KIND_PERSON) {
-            let c1 = rt_srgb(unpack4x8unorm(rt_dyn[RT_DYN_VERT_BASE_W + i1 * 5u + 4u]).rgb);
-            let c2 = rt_srgb(unpack4x8unorm(rt_dyn[RT_DYN_VERT_BASE_W + i2 * 5u + 4u]).rgb);
+            let person1 = rt_dyn[RT_DYN_VERT_BASE_W + i1 * 5u + 4u];
+            let person2 = rt_dyn[RT_DYN_VERT_BASE_W + i2 * 5u + 4u];
+            let c1 = rt_srgb(unpack4x8unorm(person1).rgb);
+            let c2 = rt_srgb(unpack4x8unorm(person2).rgb);
             let skin_cloth = base_rgb * bw0 + c1 * h.barycentrics.x + c2 * h.barycentrics.y;
             r.albedo = clamp(skin_cloth * inst_col, vec3<f32>(0.015), vec3<f32>(0.90));
             r.flags = RT_HF_PERSON;

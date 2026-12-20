@@ -1807,6 +1807,7 @@ pub struct AgentsGpu {
     /// (`--rt-reflect`, `--rt-gi`, `--rt-shadows`, `--glass-rt`) pre-skinned pedestrian models for `RtScene::set_person_library` (None when RT off).
     rt_person_lib: Option<crate::rt_scene::RtDynLibrary>,
     rt_person_models: Vec<bool>,
+    rt_wardrobe: rt_wardrobe::Wardrobe,
     rt_walk_styles: u32,
     rt_sit_ranges: Vec<(u32, f32, f32)>,
     rt_people: Mutex<Vec<crate::rt_scene::RtPersonInstance>>,
@@ -2212,6 +2213,9 @@ fn sample_rgba_srgb(res: u32, rgba: &[u8], uv: [u16; 2]) -> [u8; 3] {
     [rgba[px], rgba[px + 1], rgba[px + 2]]
 }
 
+#[path = "rt_wardrobe.rs"]
+pub(crate) mod rt_wardrobe;
+
 /// One agent vertex's baked sRGB colour for the traced scene: its atlas material's albedo at the
 /// vertex's uv (a compact mip, decoded once a layer into `atlas_cache`), else the material's base
 /// colour, else neutral grey.
@@ -2233,7 +2237,7 @@ fn person_vertex_srgb(lib: &Library, av: &AgentVertex, atlas_cache: &mut std::co
 /// prop) at LOD0 and LOD1, each level its mesh's contiguous vertex range and that range's baked
 /// colours (`person_vertex_srgb`, the traced people's bake). A level whose indices reach far past
 /// its own vertices (not contiguous) is left to the quantized poses. None without any.
-fn build_skin_sources(lib: &Library) -> Option<crate::rt_match::SkinSources> {
+fn build_skin_sources(lib: &Library, wardrobe: &rt_wardrobe::Wardrobe) -> Option<crate::rt_match::SkinSources> {
     use crate::rt_match::{SkinKey, SkinSources};
     use std::collections::{HashMap, HashSet};
     let mut src = SkinSources {
@@ -2277,9 +2281,12 @@ fn build_skin_sources(lib: &Library) -> Option<crate::rt_match::SkinSources> {
                 continue;
             }
             let col_off = src.colors.len() as u32;
+            let generated = wardrobe.mesh_uses_tiles(mesh_i);
             for v in lo..=hi {
-                let rgb = person_vertex_srgb(lib, &lib.vertices[v as usize], &mut atlas_cache);
-                src.colors.push(u32::from_le_bytes([rgb[0], rgb[1], rgb[2], crate::rt_scene::RT_DYN_VTAG_PERSON]));
+                let av = &lib.vertices[v as usize];
+                let rgb = person_vertex_srgb(lib, av, &mut atlas_cache);
+                let tag = rt_wardrobe::vertex_tag(lib, av, generated);
+                src.colors.push(u32::from_le_bytes([rgb[0], rgb[1], rgb[2], tag]));
             }
             let key = SkinKey { src_first: lo, vcount, first_index: gm.first_index, index_count: count as u32, index_shift: gm.base_vertex - lo as i32, col_off };
             by_mesh.insert(mesh_i, key);
@@ -2370,9 +2377,9 @@ fn eval_person_palette(
 /// 5 quantized non-T-pose pre-skinned poses (`idle`, `walk-L`, `walk-R`, `sit`, `talk/phone`)
 /// using the avatar's compact LOD (prefer LOD3 >= 180 indices, else LOD2/1/0) with baked
 /// clothing/skin/hair vertex colors sampled from its albedo atlas.
-fn build_person_rt_library(lib: &Library) -> (Option<crate::rt_scene::RtDynLibrary>, Vec<bool>) {
+fn build_person_rt_library(lib: &Library, wardrobe: &rt_wardrobe::Wardrobe) -> (Option<crate::rt_scene::RtDynLibrary>, Vec<bool>) {
     use crate::rt_scene::{
-        RT_DYN_PART_OPAQUE, RT_DYN_VTAG_PERSON, RT_PERSON_POSE_IDLE, RT_PERSON_POSE_SIT, RT_PERSON_POSE_TALK, RT_PERSON_POSE_WALK_L, RT_PERSON_POSE_WALK_R, RtDynLibrary, RtDynModel,
+        RT_DYN_PART_OPAQUE, RT_PERSON_POSE_IDLE, RT_PERSON_POSE_SIT, RT_PERSON_POSE_TALK, RT_PERSON_POSE_WALK_L, RT_PERSON_POSE_WALK_R, RtDynLibrary, RtDynModel,
         person_rt_model_id,
     };
     use crate::scene::Vertex;
@@ -2463,9 +2470,10 @@ fn build_person_rt_library(lib: &Library) -> (Option<crate::rt_scene::RtDynLibra
             let local = *remap.entry(abs_v as u32).or_insert_with(|| {
                 let av = lib.vertices[abs_v as usize];
                 let rgb = person_vertex_srgb(lib, &av, &mut atlas_cache);
+                let tag = rt_wardrobe::vertex_tag(lib, &av, wardrobe.contains(mid));
                 let idx = src_verts.len() as u32;
                 src_verts.push(av);
-                vert_colors.push(u32::from_le_bytes([rgb[0], rgb[1], rgb[2], RT_DYN_VTAG_PERSON]));
+                vert_colors.push(u32::from_le_bytes([rgb[0], rgb[1], rgb[2], tag]));
                 idx
             });
             local_indices.push(local);
@@ -2616,10 +2624,11 @@ impl AgentsGpu {
         let vbuf = init("agent-vertices", vertex_bytes, U::VERTEX | U::STORAGE | blas_input);
         let ibuf = init("agent-indices", bytemuck::cast_slice(&lib.indices), U::INDEX | U::STORAGE | blas_input);
         let (rt_lib, rt_vehicle_models, rt_rail_doors) = if rt_on { build_vehicle_rt_library(lib) } else { (None, Vec::new(), Vec::new()) };
-        let (rt_person_lib, rt_person_models) = if rt_on { build_person_rt_library(lib) } else { (None, Vec::new()) };
+        let rt_wardrobe = if rt_on { rt_wardrobe::Wardrobe::new(lib) } else { Default::default() };
+        let (rt_person_lib, rt_person_models) = if rt_on { build_person_rt_library(lib, &rt_wardrobe) } else { (None, Vec::new()) };
         let rt_walk_styles = if lib.meta.motion.styled() { lib.meta.motion.styles.len() as u32 } else { 0 };
         let rt_sit_ranges = if rt_on { extract_sit_clip_ranges(lib) } else { Vec::new() };
-        let rt_skin_src = if rt_on && crate::rt_match::skin() { build_skin_sources(lib) } else { None };
+        let rt_skin_src = if rt_on && crate::rt_match::skin() { build_skin_sources(lib, &rt_wardrobe) } else { None };
         let meshes = init("agent-meshes", bytemuck::cast_slice(&lib.meshes), U::STORAGE);
         // (`--car-lamps`) each body's rear lamps in its spare words, for the light gather (agents_lamps.wgsl)
         let models = {
@@ -3651,6 +3660,7 @@ impl AgentsGpu {
             rt_rail_doors,
             rt_vehicles: Mutex::new(Vec::new()),
             rt_person_lib,
+            rt_wardrobe,
             rt_person_models,
             rt_walk_styles,
             rt_sit_ranges,
@@ -3943,6 +3953,16 @@ impl AgentsGpu {
         }
     }
 
+    /// Generated codes in this upload. The scene can still cull these agents before tracing.
+    pub fn rt_wardrobe_upload(&self) -> serde_json::Value {
+        let baked = self.rt_people.lock().unwrap().iter().filter(|p| p.color_flags[3] > 0.).count();
+        let candidates = self.rt_skin_cands.lock().unwrap().iter().filter(|p| p.color_flags[3] > 0.).count();
+        serde_json::json!({
+            "requested": crate::pbr_pipeline::rt_wardrobe(),
+            "baked_candidates": baked, "current_candidates": candidates,
+        })
+    }
+
     /// This frame's agents (at most `AGENT_CAPACITY`; the rest are dropped).
     pub fn upload(&self, queue: &wgpu::Queue, agents: &[GpuAgent]) -> usize {
         let n = agents.len().min(AGENT_CAPACITY as usize);
@@ -4040,7 +4060,7 @@ impl AgentsGpu {
                         scale: a.scale,
                         model: a.model,
                         pose,
-                        tint: rt_person_tint(a.color, a.model, self.portrait.as_ref().map(|p| p.model)),
+                        color_flags: self.rt_wardrobe.color_flags(a.color, a.model, self.portrait.as_ref().map(|p| p.model)),
                         flags: a.flags,
                         agent: agent_i as u32,
                     });
@@ -4053,9 +4073,9 @@ impl AgentsGpu {
             cands.clear();
             for (agent_i, a) in agents[..n].iter().enumerate() {
                 if a.scale > 0.0 && (src.keys.contains_key(&(a.model, 0)) || src.keys.contains_key(&(a.model, 1))) {
-                    let tint = rt_person_tint(a.color, a.model, self.portrait.as_ref().map(|p| p.model));
+                    let color_flags = self.rt_wardrobe.color_flags(a.color, a.model, self.portrait.as_ref().map(|p| p.model));
                     let player_center = src.player.and_then(|p| p.camera_center(a));
-                    cands.push(crate::rt_match::SkinCand { player_center, agent: agent_i as u32, model: a.model, pos: a.pos, scale: a.scale, tint });
+                    cands.push(crate::rt_match::SkinCand { player_center, agent: agent_i as u32, model: a.model, pos: a.pos, scale: a.scale, color_flags });
                 }
             }
             if let Some(probe) = &self.player_probe {
@@ -6172,7 +6192,7 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
         lib.meshes.push(GpuMesh { first_index: 0, index_count: 3, glass_first: 3, glass_count: 0, base_vertex: 0, pad: [0, 1, 0] });
         lib.models.push(GpuModel { meshes: [0, NO_MESH, NO_MESH, NO_MESH], radius: 0.9, class: CLASS_PERSON, skeleton: 0, joints: 1, ..Default::default() });
 
-        let (rt_lib, mask) = super::build_person_rt_library(&lib);
+        let (rt_lib, mask) = super::build_person_rt_library(&lib, &Default::default());
         assert_eq!(mask, vec![true]);
         let rt_lib = rt_lib.expect("person RT library");
         assert_eq!(rt_lib.models.len(), 5);

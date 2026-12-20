@@ -238,8 +238,8 @@ pub struct SkinCand {
     pub model: u32,
     pub pos: [f32; 3],
     pub scale: f32,
-    /// Linear RGB tint (the quantized people's `RtPersonInstance::tint`).
-    pub tint: [f32; 3],
+    /// Linear RGB and optional wardrobe code, as in RtPersonInstance.
+    pub color_flags: [f32; 4],
 }
 
 /// The slots' sizes, fixed when the agents attach (the largest level each slot class takes).
@@ -329,7 +329,7 @@ pub struct SkinPick {
     pub key: SkinKey,
     pub pos: [f32; 3],
     pub radius: f32,
-    pub tint: [f32; 3],
+    pub color_flags: [f32; 4],
 }
 
 impl SkinPick {
@@ -400,7 +400,7 @@ pub fn select(eye: Vec3, cands: &[SkinCand], src: &SkinSources, layout: &SkinLay
             }
         }
         if let Some((slot, l, key)) = chosen {
-            picks.push(SkinPick { live: None, slot: slot as u32, agent: c.agent, model: c.model, lod: l, key, pos: c.pos, radius: body_r.max(0.5), tint: c.tint });
+            picks.push(SkinPick { live: None, slot: slot as u32, agent: c.agent, model: c.model, lod: l, key, pos: c.pos, radius: body_r.max(0.5), color_flags: c.color_flags });
         }
     }
     picks
@@ -742,7 +742,7 @@ mod tests {
         let l = SkinLayout { hero_slots: 1, near_slots: 2, hero_v: 9000, hero_i: 36000, near_v: 3000, near_i: 12000 };
         let ped = [6.0, 34.0, 145.0, 240.0];
         let cre = [1.5, 6.0, 20.0, 60.0];
-        let c = |agent, model, x: f32| SkinCand { player_center: None, agent, model, pos: [x, 0.0, 0.0], scale: 1.0, tint: [1.0; 3] };
+        let c = |agent, model, x: f32| SkinCand { player_center: None, agent, model, pos: [x, 0.0, 0.0], scale: 1.0, color_flags: [1., 1., 1., if model == 0 { agent as f32 } else { 0. }] };
         let cands = [c(5, 0, 20.0), c(1, 0, 2.0), c(2, 0, 3.0), c(3, 1, 4.0), c(4, 0, 50.0), c(6, 2, 1.0)];
         let picks = select(Vec3::ZERO, &cands, &src, &l, ped, cre);
         let got: Vec<(u32, u32, u32)> = picks.iter().map(|p| (p.agent, p.slot, p.lod)).collect();
@@ -750,6 +750,7 @@ mod tests {
         // the hero radius) falls to a near slot at LOD1; the dog at 4 m is past its LOD0 tier
         // (4 * 0.2 / 0.4 = 2 m > 1.5 m) and has no LOD1, so it takes LOD0 in the last near slot;
         // agent 5 finds no slot left; agent 4 is past the skinned band.
+        assert_eq!(picks.iter().map(|p| p.color_flags[3]).collect::<Vec<_>>(), vec![1., 2., 0.]);
         assert_eq!(got, vec![(1, 0, 0), (2, 1, 1), (3, 2, 0)]);
         assert!(select(Vec3::ZERO, &cands, &src, &SkinLayout::default(), ped, cre).is_empty());
     }
@@ -781,7 +782,7 @@ mod tests {
         src.map_fitted_actor(0, 140, 88, &[3, 5, 14, 72, 14]);
         let map = src.portrait.unwrap();
         let layout = SkinLayout::plan(&src, SKIN_REGION_WORDS, SKIN_MAX_VERTS);
-        let walker = SkinCand { player_center: None, agent: 32, model: 0, pos: [1., 2., -3.], scale: 1., tint: [1.; 3] };
+        let walker = SkinCand { player_center: None, agent: 32, model: 0, pos: [1., 2., -3.], scale: 1., color_flags: [1., 1., 1., 0.] };
         let pick = select(Vec3::ZERO, &[walker], &src, &layout, [6., 34., 145., 240.], [0.; 4])[0];
         let inst = eo_agents::HeroInstanceData {
             mesh_slice: [140, 88, 1000, walker.agent], pos_scale: [1., 2., -3., 1.], ..Default::default()
