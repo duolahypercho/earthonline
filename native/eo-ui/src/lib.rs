@@ -1745,7 +1745,7 @@ mod tests {
             ui.focus = Some(row);
             assert_eq!(ui.handle_input(&Input { keys, ..Default::default() }), Some(Event::SettingsChanged));
         };
-        for mode in ["auto", "on", "off"] {
+        for mode in ["on", "off", "auto"] {
             keyboard(&mut ui, Action::PlayerCycle("hdrMode", 0), key::RIGHT);
             assert_eq!(ui.settings.player.hdr_mode, mode);
         }

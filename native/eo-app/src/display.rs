@@ -185,7 +185,7 @@ fn rgb(pixel: &[u8]) -> [f32; 3] {
     })
 }
 
-fn preview(pixel: &[u8]) -> [u8; 4] {
+pub(crate) fn preview(pixel: &[u8]) -> [u8; 4] {
     // Compress luminance, then reduce chroma toward the same gray only
     // where a channel would exceed the PNG gamut. This keeps bright,
     // saturated reflections from getting darker as their energy rises.

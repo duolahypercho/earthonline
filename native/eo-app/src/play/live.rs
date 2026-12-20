@@ -169,6 +169,10 @@ fn resume_pose(path: &std::path::Path) -> Result<ResumePose> {
 }
 
 impl Session {
+    pub(super) fn has_resume_pose(&self) -> bool {
+        self.resume.is_some()
+    }
+
     pub(super) fn timed_test(&self) -> bool {
         self.test_seconds.is_some()
     }

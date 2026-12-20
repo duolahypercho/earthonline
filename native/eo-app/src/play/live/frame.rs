@@ -11,6 +11,7 @@ pub(super) struct Readback {
     width: u32,
     height: u32,
     stride: u32,
+    bytes_per_pixel: u32,
     bgra: bool,
 }
 
@@ -33,13 +34,14 @@ impl Readback {
             tex.usage().contains(wgpu::TextureUsages::COPY_SRC),
             "game surface does not support capture"
         );
-        let bgra = match tex.format().remove_srgb_suffix() {
-            wgpu::TextureFormat::Bgra8Unorm => true,
-            wgpu::TextureFormat::Rgba8Unorm => false,
+        let (bytes_per_pixel, bgra) = match tex.format().remove_srgb_suffix() {
+            wgpu::TextureFormat::Bgra8Unorm => (4, true),
+            wgpu::TextureFormat::Rgba8Unorm => (4, false),
+            crate::display::HDR_FORMAT => (8, false),
             other => anyhow::bail!("unsupported surface format {other:?}"),
         };
         let (width, height) = (tex.width(), tex.height());
-        let stride = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let stride = (width * bytes_per_pixel).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let size = u64::from(stride) * u64::from(height);
         ensure!(
             size <= 64 * 1024 * 1024,
@@ -76,16 +78,32 @@ impl Readback {
             width,
             height,
             stride,
+            bytes_per_pixel,
             bgra,
         })
     }
 
-    /// The encoder consumes the padded rows directly and crops the stride.
+    /// The SDR video encoder consumes padded 8-bit rows. Convert HDR
+    /// captures through the same display preview curve used by stills.
     pub(super) fn stream(self, out: &mut impl std::io::Write, copies: u32) -> Result<wgpu::Buffer> {
         self.ready.recv_timeout(Duration::from_secs(5))??;
         let mapped = self.buffer.slice(..).get_mapped_range()?;
-        for _ in 0..copies {
-            out.write_all(&mapped)?;
+        if self.bytes_per_pixel == 8 {
+            let output_stride = (self.width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) as usize;
+            let mut rgba = vec![0; output_stride * self.height as usize];
+            for (src, dst) in mapped.chunks_exact(self.stride as usize).zip(rgba.chunks_exact_mut(output_stride)) {
+                let pixels = &src[..self.width as usize * 8];
+                for (pixel, out) in pixels.chunks_exact(8).zip(dst.chunks_exact_mut(4)) {
+                    out.copy_from_slice(&crate::display::preview(pixel));
+                }
+            }
+            for _ in 0..copies {
+                out.write_all(&rgba)?;
+            }
+        } else {
+            for _ in 0..copies {
+                out.write_all(&mapped)?;
+            }
         }
         drop(mapped);
         self.buffer.unmap();
@@ -102,12 +120,16 @@ impl Readback {
         for y in 0..h {
             let row = (y * self.height / h) * self.stride;
             for x in 0..w {
-                let i = (row + (x * self.width / w) * 4) as usize;
-                let p = &mapped[i..i + 3];
-                if self.bgra {
-                    rgb.extend_from_slice(&[p[2], p[1], p[0]]);
+                let i = (row + (x * self.width / w) * self.bytes_per_pixel) as usize;
+                if self.bytes_per_pixel == 8 {
+                    rgb.extend_from_slice(&crate::display::preview(&mapped[i..i + 8])[..3]);
                 } else {
-                    rgb.extend_from_slice(p);
+                    let p = &mapped[i..i + 3];
+                    if self.bgra {
+                        rgb.extend_from_slice(&[p[2], p[1], p[0]]);
+                    } else {
+                        rgb.extend_from_slice(p);
+                    }
                 }
             }
         }

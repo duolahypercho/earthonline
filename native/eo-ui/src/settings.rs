@@ -1379,7 +1379,7 @@ impl PlayerSettingsTab {
 
 pub const DISPLAY_MODES: &[&str] = &["fullscreen", "borderless", "windowed"];
 pub const HDR_MODES: &[&str] = &["auto", "on", "off"];
-const DEFAULT_HDR_MODE: &str = "off";
+const DEFAULT_HDR_MODE: &str = "auto";
 /// Slider stops after Auto, from 1 to 16 times SDR white in half-white increments.
 pub(crate) const HDR_PEAK_STEPS: f64 = 31.0;
 pub const FPS_CAPS: &[&str] = &["30", "60", "120", "unlimited"];
@@ -2436,18 +2436,18 @@ mod tests {
     }
 
     #[test]
-    fn hdr_settings_roundtrip_without_changing_legacy_profiles() {
+    fn hdr_settings_default_to_auto_and_preserve_explicit_modes() {
         let path = temp_file("hdr");
         write(&path, &json!({ PLAYER_STORAGE_KEY: { "showCompass": false } }));
         let mut s = Settings::load(&path);
         let startup = StartupSnapshot::from_settings(&s, true);
-        assert_eq!(s.player.hdr_mode, "off");
+        assert_eq!(s.player.hdr_mode, "auto");
         assert_eq!((s.player.hdr_peak, s.player.hdr_paper_white, s.player.hdr_ui_brightness), (0.0, 1.0, 1.0));
         s.player.hdr_peak = 3.5;
         s.player.hdr_paper_white = 1.2;
         s.player.hdr_ui_brightness = 0.65;
         assert!(!s.needs_restart(&startup, true));
-        s.player.hdr_mode = "auto".into();
+        s.player.hdr_mode = "off".into();
         assert!(s.needs_restart(&startup, true));
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path).player, s.player);
@@ -2467,7 +2467,7 @@ mod tests {
             hdr_mode: "unknown".into(), hdr_peak: 400.0, hdr_paper_white: f64::NAN, hdr_ui_brightness: 0.0,
             ..Default::default()
         }.normalize();
-        assert_eq!(pl.hdr_mode, "off");
+        assert_eq!(pl.hdr_mode, "auto");
         assert_eq!((pl.hdr_peak, pl.hdr_paper_white, pl.hdr_ui_brightness), (16.0, 1.0, 0.5));
         let pl = PlayerSettings {
             hdr_peak: f64::INFINITY, hdr_paper_white: 0.0, hdr_ui_brightness: 2.0,
