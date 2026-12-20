@@ -29,6 +29,7 @@ pub(super) struct Lighting {
     indices: Vec<u32>,
     sources: Vec<Source>,
     terrain_triangles: usize,
+    nearest_surface: Option<Vec3>,
     cards: crate::rt_gi::lumen::scene::source::RegionalPlans,
 }
 
@@ -70,6 +71,11 @@ impl Lighting {
         let start = self.vertices.len() as u32;
         let first = self.indices.len() as u32;
         for v in vertices {
+            let p = Vec3::from(v.pos);
+            let xz2 = |p: Vec3| p.x * p.x + p.z * p.z;
+            if self.nearest_surface.is_none_or(|old| xz2(p) < xz2(old)) {
+                self.nearest_surface = Some(p);
+            }
             // Material zero is the renderer's vertex-colour material. The
             // tracer decodes the stored paint with pow(rgb, 2.2).
             let [r, g, b] = v
@@ -247,10 +253,76 @@ impl Lighting {
     }
 }
 
+fn regional_camera(eye: Vec3, ground: Vec3) -> bool {
+    let offset = eye - ground;
+    let limit = crate::rt_scene::RT_OVERVIEW_SKIP_ALT_M;
+    offset.y.abs() <= limit && offset.x.hypot(offset.z) <= REACH_M - limit
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Submissions {
+    probes: u64,
+    visibility: u64,
+    trace: u64,
+    reflect: u64,
+    specular_trace: u64,
+    cache: u64,
+    shadow: u64,
+}
+
+impl Submissions {
+    pub(super) fn snapshot(renderer: &Renderer) -> Self {
+        let gi = renderer.rt_gi().map(|g| g.stats());
+        let refl = renderer.rt_reflect().map(|p| p.stats());
+        Self {
+            probes: gi.as_ref().map_or(0, |g| g.screen_probe_frames),
+            visibility: gi.as_ref().map_or(0, |g| g.probe_visibility_frames),
+            trace: gi.as_ref().map_or(0, |g| g.screen_trace_frames),
+            reflect: refl.as_ref().map_or(0, |p| p.lumen_reflection_frames),
+            specular_trace: refl.as_ref().map_or(0, |p| p.lumen_screen_trace_frames),
+            cache: renderer
+                .radiance_cache()
+                .map_or(0, |c| c.lumen_radiance_cache_frames()),
+            shadow: renderer.rt_shadow().map_or(0, |s| s.stats().traced_frames),
+        }
+    }
+
+    fn since(self, start: Self) -> Self {
+        Self {
+            probes: self.probes.saturating_sub(start.probes),
+            visibility: self.visibility.saturating_sub(start.visibility),
+            trace: self.trace.saturating_sub(start.trace),
+            reflect: self.reflect.saturating_sub(start.reflect),
+            specular_trace: self.specular_trace.saturating_sub(start.specular_trace),
+            cache: self.cache.saturating_sub(start.cache),
+            shadow: self.shadow.saturating_sub(start.shadow),
+        }
+    }
+
+    fn report(self) -> serde_json::Value {
+        serde_json::json!({
+            "screen_probes":self.probes, "probe_visibility":self.visibility,
+            "screen_trace_gi":self.trace, "reflections":self.reflect,
+            "screen_trace_reflections":self.specular_trace,
+            "radiance_cache":self.cache, "sun_shadow":self.shadow
+        })
+    }
+}
+
+#[test]
+fn regional_range_follows_the_tangent_surface_and_rejects_overviews() {
+    let ground = Vec3::new(4., 812., -3.);
+    assert!(regional_camera(ground + Vec3::Y * 95., ground));
+    assert!(!regional_camera(ground + Vec3::Y * 421., ground));
+    assert!(!regional_camera(ground - Vec3::X * 350., ground));
+    assert!(!regional_camera(Vec3::splat(f32::NAN), ground));
+}
+
 impl Scene {
     /// Prepare on the regional worker. A cut is either completely registered
     /// inside the trace radius or remains on the existing forward path.
     pub fn with_regional_lighting(mut self) -> Self {
+        self.lighting_requested = true;
         self.lighting = Lighting::from_cut(&self);
         self
     }
@@ -266,13 +338,69 @@ impl Renderer {
         }
     }
 
+    /// The regular city altitude limit is relative to sea level. A
+    /// mountainous region instead tests against the nearest cooked surface.
+    pub fn trace_camera_supported(&self) -> bool {
+        let Some((_, eye, _, _)) = self.look.current_camera() else {
+            return true;
+        };
+        match &self.planet {
+            None => eye.y <= crate::rt_scene::RT_OVERVIEW_SKIP_ALT_M,
+            Some(draw) => draw
+                ._scene
+                .lighting
+                .as_ref()
+                .and_then(|l| l.nearest_surface)
+                .is_some_and(|ground| regional_camera(eye, ground)),
+        }
+    }
+
     pub fn planet_lighting_status(&self) -> Option<serde_json::Value> {
         let draw = self.planet.as_ref()?;
         let input = draw._scene.lighting.as_ref();
         let stats = draw.trace.as_deref().map(RtScene::stats);
+        let in_range = self.trace_camera_supported();
+        let live = in_range && draw.trace.as_deref().is_some_and(RtScene::live);
+        let reason = if draw.space {
+            Some("orbital view")
+        } else if !draw._scene.lighting_requested {
+            Some("lighting disabled or outside the detail cut")
+        } else if input.is_none() {
+            if draw._scene.objects.len() != draw._scene.buildings.appearances.len() {
+                Some("unregistered or mixed exterior geometry")
+            } else {
+                Some("incomplete trace input or cut over the registration limit")
+            }
+        } else if self.debug_ids || self.sample_count != 1 {
+            Some("requires a single-sample colour target")
+        } else if self.rt_path_trace.is_some()
+            || self.rt_restir_di.is_some()
+            || self.rt_sharc.is_some()
+        {
+            Some("incompatible city light transport")
+        } else if draw.trace.is_none() {
+            Some("requires ray queries, Lumen screen probes and an opaque composite")
+        } else if !in_range {
+            Some("camera outside the supported regional surface range")
+        } else if !live {
+            Some("waiting for resident geometry")
+        } else {
+            None
+        };
+        let submitted = Submissions::snapshot(self).since(draw.trace_start);
+        let primary = self
+            .rt_shadow()
+            .filter(|_| live && self.look.sun_shadow_active());
         Some(serde_json::json!({
-            "attached": draw.trace.is_some(),
-            "live": draw.trace.as_deref().is_some_and(RtScene::live),
+            "requested_for_cut":draw._scene.lighting_requested,
+            "attached": draw.trace.is_some(), "in_range": in_range,
+            "live": live, "fallback_reason":reason,
+            "submissions_since_attach":submitted.report(),
+            "sun_shadow":{
+                "selected":self.rt_shadow().is_some(), "active":primary.is_some() && submitted.shadow > 0,
+                "needs":"--shadows and --rt-shadows with an active daylight key",
+                "configuration":primary.map(|s|s.config.for_view(true).json())
+            },
             "input_bytes": input.map(Lighting::bytes),
             "input_reserved_bytes": input.map(Lighting::reserved_bytes),
             "input_limit_bytes": MAX_INPUT_BYTES,

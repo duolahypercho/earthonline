@@ -7310,6 +7310,12 @@ impl LookGpu {
         self.sun_shadow_active.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// The renderer's specialization, including for pipelines attached
+    /// after the launch thread's scoped feature selection has ended.
+    pub fn compiled_features(&self) -> ShaderFeatures {
+        self.compiled
+    }
+
     /// The stand-ins group 1 bindings 12-18 hold while no feature binds its own.
     /// Live sun direction, sun irradiance, and sky ambient irradiance for auxiliary HDR passes
     /// (e.g., `--decals-by-cause` Mesh Decals) matching `--phys-sky` exposure automatically.

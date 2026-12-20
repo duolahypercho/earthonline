@@ -29,6 +29,7 @@ pub struct Scene {
     pub objects: Vec<(Placement, std::ops::Range<u32>)>,
     pub buildings: Buildings,
     lighting: Option<lighting::Lighting>,
+    lighting_requested: bool,
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
 }
@@ -50,6 +51,7 @@ impl Scene {
             objects: vec![],
             buildings: Buildings::default(),
             lighting: None,
+            lighting_requested: false,
             vertices: Vec::with_capacity(count * SIDE * SIDE),
             indices: Vec::with_capacity(count * INTERVALS * INTERVALS * 6),
         };
@@ -229,6 +231,7 @@ pub(crate) struct Draw {
     trace: Option<Box<crate::rt_scene::RtScene>>,
     trace_pipeline: Option<wgpu::RenderPipeline>,
     trace_frames: std::sync::atomic::AtomicU64,
+    trace_start: lighting::Submissions,
     buildings: Option<BuildingDraw>,
     pipeline: wgpu::RenderPipeline,
     vertices: wgpu::Buffer,
@@ -332,7 +335,7 @@ impl Renderer {
             return;
         };
         let d = &ctx.device;
-        let build_pipeline = |traced: bool| {
+        let build_pipeline = |traced: bool| crate::look::with_shader_features(self.look.compiled_features(), || {
             let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("farshore globe"), bind_group_layouts: &[None,Some(self.look.main_bind_group_layout())], immediate_size: 0
             });
@@ -361,7 +364,7 @@ impl Renderer {
                     targets: if traced { &rt_targets } else if self.debug_ids { &targets } else { &targets[..1] },
                 }), multiview_mask:None,cache:None
             })
-        };
+        });
         let pipeline = self.planet.as_ref().map(|p| p.pipeline.clone())
             .unwrap_or_else(|| build_pipeline(false));
         // A regional TLAS has no parked city's light set, moving actors or
@@ -423,6 +426,7 @@ impl Renderer {
             trace,
             trace_pipeline,
             trace_frames: std::sync::atomic::AtomicU64::new(0),
+            trace_start: lighting::Submissions::snapshot(self),
             buildings,
             pipeline,
             space,

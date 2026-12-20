@@ -4770,11 +4770,8 @@ impl Renderer {
         // camera before the city pass so frames outside RT reach (e.g. high overview where
         // `eye.y > 420 m` or `scene.live()` is false) skip the 4-MRT G-buffer and `CityPart::Rest`
         // split altogether.
-        let rt_alt_ok = self.look.current_camera().is_none_or(|(_, eye, _, _)| eye.y <= 420.0);
-        // Regional detail eligibility is set while cooking the cut. Its
-        // local eye height can exceed the city's 420 m sea-level bound.
         let view_scene = self.view_rt_scene();
-        let rt_eligible = (self.planet.is_some() || rt_alt_ok)
+        let rt_eligible = self.trace_camera_supported()
             && view_scene.is_some()
             && self.rt_composite.is_some()
             && resolve.is_none()
