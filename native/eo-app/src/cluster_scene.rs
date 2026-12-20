@@ -34,14 +34,14 @@ impl Geometry {
     }
 }
 
-pub(crate) fn foliage_requested(args: &Args, flag: impl Fn(&str) -> Option<bool>) -> bool {
+pub(crate) fn foliage_requested(args: &Args, raw: &[String]) -> bool {
     args.multiply == 1
         && args.geometry == Geometry::Virtual
-        && flag("nanite-foliage") == Some(true)
-        && flag("nanite-pages") == Some(true)
-        && flag("nanite-lod") == Some(true)
-        && flag("shared-geometry") != Some(false)
-        && flag("virtual-geometry") != Some(false)
+        && crate::last_switch_in(raw, "nanite-foliage") == Some(true)
+        && crate::last_switch_in(raw, "nanite-pages") == Some(true)
+        && crate::last_switch_in(raw, "nanite-lod") == Some(true)
+        && crate::last_switch_in(raw, "shared-geometry") != Some(false)
+        && crate::last_switch_in(raw, "virtual-geometry") != Some(false)
 }
 
 const MAX_PARENTS: usize = 128;
@@ -295,7 +295,7 @@ mod tests {
         let requested = |flags: &[&str]| {
             let args: Vec<String> = flags.iter().map(|s| s.to_string()).collect();
             let parsed = crate::parse_args_from(&args).unwrap();
-            super::foliage_requested(&parsed, |k| crate::last_switch_in(&args, k))
+            super::foliage_requested(&parsed, &args)
         };
         let mut on = vec!["--bench", "--nanite-pages", "--nanite-lod", "--nanite-foliage"];
         assert!(requested(&on));
@@ -325,6 +325,7 @@ mod tests {
         ] {
             crate::parse_args_from(&["--bench".into(), flag.into()]).unwrap();
             crate::parse_args_from(&["--play-look".into(), flag.into()]).unwrap();
+            crate::ui::parse_args(&["--ui".into(), flag.into()]).unwrap();
             crate::play::parse_full_for_test(&["--play".into(), flag.into()]).unwrap();
             crate::net::parse_connect_for_test(&["--connect".into(), "local".into(), flag.into()])
                 .unwrap();

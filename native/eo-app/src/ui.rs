@@ -827,6 +827,7 @@ impl Flags {
     /// its tier, "Sun shadows" and roads as switches written before the line's.
     fn parse_with(raw: &[String], stored: Option<&eo_ui::settings::Settings>) -> Result<Flags> {
         let mut args = default_args();
+        args.geometry = crate::cluster_scene::Geometry::from_args(raw, false);
         let mut mode = Mode::Window;
         let mut tier = crate::quality::Switches::default(); // `--quality` and the lighting switches
         if let Some(s) = stored {
@@ -1048,6 +1049,10 @@ impl Flags {
                 "--no-landmark-access" => args.landmark_access = false, // the landmark decks
                 "--no-audio" | "--audio-null" => {} // read by audio::AudioRuntime::start
                 "--no-photo-mode" => {} // read by photo.rs (`--no-dof` is handled by quality::Switches + photo.rs)
+                // World creation reads these launch-only switches from the same argument list.
+                "--virtual-geometry" | "--no-virtual-geometry" | "--shared-geometry" | "--no-shared-geometry"
+                | "--nanite-pages" | "--no-nanite-pages" | "--nanite-lod" | "--no-nanite-lod"
+                | "--nanite-foliage" | "--no-nanite-foliage" => {}
                 s if args.props2.parse_flag(s) => {}
                 // read by main's `groundscale_flags`.
                 "--ground-scale" | "--height-scale" | "--people-scale" | "--vehicle-scale" => {

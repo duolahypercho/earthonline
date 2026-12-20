@@ -3106,7 +3106,8 @@ fn set_tree_list_switches(args: &Args) {
 /// the landmarks' meshes are kept for it and the planner's city shared with it.
 fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool) -> Result<World> {
     let mut laps = startup::Laps::new();
-    eo_render::rigid_vegetation::set_foliage_enabled(cluster_scene::foliage_requested(args, last_switch));
+    let launch = std::env::args().skip(1).collect::<Vec<_>>();
+    eo_render::rigid_vegetation::set_foliage_enabled(cluster_scene::foliage_requested(args, &launch));
     let palm_leaflets = args.palm_leaflets;
     // (`--palm-leaf-albedo`, opt-in) the corridor palms' leaflets at their measured reflectance.
     eo_landmarks::features::set_palm_leaf_albedo(args.props2.palm_leaf_albedo);
