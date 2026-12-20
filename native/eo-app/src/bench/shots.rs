@@ -1332,6 +1332,8 @@ impl Io<'_> {
         let mut forward_feed = None;
         let observe_lumen = eo_render::rt_scene::lumen_evidence::enabled();
         let mut lumen_receipt = None;
+        let observe_atlas = self.renderer.light_samples.get().is_some() || eo_render::scene_light::enabled();
+        let mut atlas_receipt = None;
         let probe = Renderer::city_coverage_requested();
         let car_probe = self.renderer.agents.get().filter(|_| {
             std::env::var_os("EO_METAL_FRAME_TIMES").as_deref() == Some(std::ffi::OsStr::new("1"))
@@ -1351,6 +1353,7 @@ impl Io<'_> {
             let mut car_slots = 0;
             let mut skin_sample = None;
             let mut lumen_sample = None;
+            let mut atlas_sample = None;
             let img = loop {
                 for _ in 0..TAA_STEP {
                     if feedback.before_draw() {
@@ -1367,6 +1370,9 @@ impl Io<'_> {
                     let candidate = shot_candidate(frames + 1, fixed);
                     if candidate {
                         self.renderer.prepare_light_field_candidate();
+                        if observe_atlas {
+                            atlas_sample = Some(eo_render::light_shadow::AtlasCandidate::begin(self.renderer, frames + 1));
+                        }
                     }
                     let mut render = || {
                         let mut scene = || {
@@ -1438,10 +1444,15 @@ impl Io<'_> {
                 }
                 sample = None; // This candidate did not produce the saved image.
                 lumen_sample = None;
+                atlas_sample = None;
                 prev = Some(img.rgba);
             };
             // Read only after the saved image drained the queue, under
             // the same GPU lease and before any other camera can cull.
+            if observe_atlas {
+                let atlas = atlas_sample.ok_or_else(|| anyhow!("no local atlas candidate for frame {frames}"))?;
+                atlas_receipt = Some(atlas.read(self.ctx, frames)?);
+            }
             if observe_lumen {
                 let candidate = lumen_sample.ok_or_else(|| anyhow!("no Lumen candidate for frame {frames}"))?;
                 lumen_receipt = Some(candidate.read(self.ctx, frames)?);
@@ -1487,6 +1498,9 @@ impl Io<'_> {
         }
         if let Some(skin) = skin_receipt {
             receipt["portrait_skin"] = skin;
+        }
+        if let Some(atlas) = atlas_receipt {
+            receipt["local_shadow_atlas"] = atlas;
         }
         if let Some(lumen) = lumen_receipt {
             receipt["lumen_evidence"] = lumen;

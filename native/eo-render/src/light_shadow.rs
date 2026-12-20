@@ -711,6 +711,369 @@ impl LightShadowGpu {
     }
 }
 
+/// Instrument only the winning still, once the image read completed. No
+/// extra bindings, counters or writes in the lighting or caster pipelines.
+fn atlas_probe_source() -> String {
+    constants_wgsl() + r#"
+@group(0) @binding(0) var atlas: texture_depth_2d;
+@group(0) @binding(1) var<storage, read> chart: array<vec4f>;
+@group(0) @binding(2) var<storage, read> lists: array<u32>;
+@group(0) @binding(3) var<storage, read> records: array<u32>;
+@group(0) @binding(4) var<storage, read_write> result: array<atomic<u32>>;
+
+// 64 groups of 64 lanes per tile. Count every non-clear texel, record
+// extrema and a position-sensitive checksum for fixed-view repeat tests.
+// In the first eight rows also total the current indirect records by
+// destination tile. Unwritten record tails never supply evidence.
+@compute @workgroup_size(64)
+fn atlas_probe(@builtin(global_invocation_id) id: vec3u) {
+    let tile = id.y;
+    let stride = 4096u;
+    if (tile < LS_LISTS + 2u) {
+        let list = tile;
+        let cap = select(LS_REC_CAP, LS_GROVE_CAP, list >= LS_LISTS);
+        let first = min(list, LS_LISTS) * LS_REC_CAP + (max(list, LS_LISTS) - LS_LISTS) * LS_GROVE_CAP;
+        let k = select(list % 3u, 3u, list >= LS_LISTS);
+        for (var i = id.x; i < min(lists[list * LS_LIST_WORDS], cap); i += stride) {
+            let r = (first + i) * 8u;
+            let p = records[r] * 12u + 4u + 2u * k;
+            atomicAdd(&result[p], 1u);
+            atomicAdd(&result[p + 1u], records[r + 2u]);
+        }
+    }
+    let grid = vec4u(chart[0]);
+    if (tile >= grid.w || chart[5u + 5u * tile].z < 0.5) {
+        return;
+    }
+    let origin = vec2u(tile % grid.x, tile / grid.x) * grid.z;
+    var n = 0u;
+    var lo = 65535u;
+    var hi = 0u;
+    var checksum = 0u;
+    for (var i = id.x; i < grid.z * grid.z; i += stride) {
+        let xy = origin + vec2u(i % grid.z, i / grid.z);
+        let z = u32(round(65535.0 * textureLoad(atlas, vec2i(xy), 0)));
+        if (z == 65535u) { continue; }
+        n += 1u;
+        lo = min(lo, z);
+        hi = max(hi, z);
+        checksum += (i * 2654435761u + 1u) * (65535u - z);
+    }
+    if (n > 0u) {
+        let p = tile * 12u;
+        atomicAdd(&result[p], n);
+        atomicMax(&result[p + 1u], 65535u - lo);
+        atomicMax(&result[p + 2u], hi);
+        atomicAdd(&result[p + 3u], checksum);
+    }
+}
+"#
+}
+
+fn atlas_probe(ctx: &crate::GpuContext, gpu: &Gpu) -> anyhow::Result<Vec<u32>> {
+    use wgpu::BufferUsages as U;
+    let d = &ctx.device;
+    let label = Some("saved local shadow tiles");
+    let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label, source: wgpu::ShaderSource::Wgsl(atlas_probe_source().into()),
+    });
+    let pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label, layout: None, module: &module, entry_point: Some("atlas_probe"),
+        compilation_options: Default::default(), cache: None,
+    });
+    let buf = |size, usage| d.create_buffer(&wgpu::BufferDescriptor {
+        label, size, usage, mapped_at_creation: false,
+    });
+    let bins = buf(gpu.layout.tiles() as u64 * 48, U::STORAGE | U::COPY_SRC);
+    let inputs = [&gpu.frame, &gpu.lists, &gpu.table, &bins];
+    let size = inputs.iter().map(|b| b.size()).sum::<u64>();
+    let read = buf(size, U::COPY_DST | U::MAP_READ);
+    let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+        label, layout: &pipe.get_bind_group_layout(0), entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&gpu.atlas_draw) },
+            wgpu::BindGroupEntry { binding: 1, resource: gpu.table.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 2, resource: gpu.lists.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 3, resource: gpu.recs.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 4, resource: bins.as_entire_binding() },
+        ],
+    });
+    let mut enc = d.create_command_encoder(&Default::default());
+    {
+        let mut pass = enc.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipe);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(64, gpu.layout.tiles().max(ALL_LISTS), 1);
+    }
+    let mut pos = 0;
+    for b in inputs {
+        enc.copy_buffer_to_buffer(b, 0, &read, pos, b.size());
+        pos += b.size();
+    }
+    ctx.queue.submit([enc.finish()]);
+    Ok(bytemuck::pod_collect_to_vec(&crate::read_mapped(ctx, &read)?))
+}
+
+/// Counters bracket one still draw. A retained map from a previous night
+/// or a city visited before a regional cut is never a measurement.
+pub struct AtlasCandidate<'a> {
+    renderer: &'a crate::Renderer,
+    index: usize,
+    before: LightShadowStats,
+}
+
+fn atlas_skip(before: LightShadowStats, after: LightShadowStats, regional: bool) -> Option<&'static str> {
+    if regional {
+        Some("regional_view")
+    } else if after.layout.is_none() {
+        Some("disabled")
+    } else if before.layout != after.layout {
+        Some("layout_changed")
+    } else if after.frames == before.frames && after.skipped.checked_sub(before.skipped) == Some(1) {
+        Some("no_shadow_sources")
+    } else if after.frames.checked_sub(before.frames) != Some(1) || after.skipped != before.skipped {
+        Some("unpaired_pass")
+    } else {
+        None
+    }
+}
+
+impl<'a> AtlasCandidate<'a> {
+    pub fn begin(renderer: &'a crate::Renderer, index: usize) -> Self {
+        Self { renderer, index, before: renderer.light_shadow.stats() }
+    }
+
+    /// After the saved image drains the queue, still under its GPU lease.
+    pub fn read(self, ctx: &crate::GpuContext, saved: usize) -> anyhow::Result<serde_json::Value> {
+        use anyhow::ensure;
+        ensure!(self.index == saved, "local atlas candidate {} for saved frame {saved}", self.index);
+        let shadow = &self.renderer.light_shadow;
+        let guard = shadow.gpu.lock().unwrap();
+        let after = shadow.stats();
+        if let Some(status) = atlas_skip(self.before, after, self.renderer.planet_scene().is_some()) {
+            return Ok(serde_json::json!({"frame": saved, "status": status}));
+        }
+        let gpu = guard.as_ref().ok_or_else(|| anyhow::anyhow!("missing local atlas"))?;
+        ensure!(Some(gpu.layout) == after.layout, "local atlas layout changed");
+        let data = atlas_probe(ctx, gpu)?;
+        let (lights, clusters) = self.renderer.look.sky.lights_readback(ctx)?;
+        let maps_enabled = !shadow.maps_unread.load(std::sync::atomic::Ordering::Relaxed);
+        let mut report = atlas_report(gpu.layout, after.frames as u32, &data, &lights, &clusters, maps_enabled)?;
+        report["frame"] = saved.into();
+        report["city_geometry_bound"] = gpu.city_ok.into();
+        report["grove_descriptors_live"] = gpu.grove_active.into();
+        Ok(report)
+    }
+}
+
+fn atlas_report(
+    l: Layout, expected: u32, data: &[u32], lights: &[crate::sky::GpuLight], clusters: &[Vec<u32>],
+    maps_enabled: bool,
+) -> anyhow::Result<serde_json::Value> {
+    use anyhow::ensure;
+    use glam::Vec3;
+    use serde_json::json;
+    const CLASSES: [&str; 4] = ["city", "props", "agents", "grove"];
+    let n = l.tiles() as usize;
+    let f_words = frame_rows() as usize * 4;
+    let t_words = table_rows() as usize * 4;
+    ensure!(data.len() == f_words + LISTS_WORDS as usize + t_words + 12 * n, "truncated local atlas");
+    let (f, data) = data.split_at(f_words);
+    let (lists, data) = data.split_at(LISTS_WORDS as usize);
+    let (table, bins) = data.split_at(t_words);
+    ensure!(f[5] == expected, "stale local atlas, GPU {} vs submitted {expected}", f[5]);
+    ensure!(f[0] <= LAMP_REDRAWS && f[1] <= l.heads && f[3] <= l.lamps, "invalid local selection");
+    let xyz = |p: &[u32]| [p[0], p[1], p[2]].map(f32::from_bits);
+    let chart: Vec<f32> = table.iter().copied().map(f32::from_bits).collect();
+    ensure!(chart[..4] == [l.cols as f32, l.rows as f32, TILE_PX as f32, n as f32], "atlas extent mismatch");
+    let sel = (2 + REDRAWS + REDRAWS * 6) as usize * 4;
+    // A moving map overrides shading for a selected lamp. Its static
+    // cache entry must still be present, even with no light assigned.
+    let lamps = &f[sel..sel + f[3] as usize * 4];
+    let mut selected = Vec::new();
+    let mut mapped = 0;
+    for (s, p) in lamps.chunks_exact(4).enumerate() {
+        let id = (p[3] != u32::MAX).then_some(p[3]);
+        ensure!(xyz(p).iter().all(|v| v.is_finite())
+            && lamps[..s*4].chunks_exact(4).all(|q| q[..3] != p[..3]), "invalid lamp head");
+        if let Some(i) = id {
+            if mapped < l.moving {
+                ensure!(i == l.lamps + mapped, "wrong moving lamp selection");
+            } else {
+                ensure!(i < l.lamps, "invalid static lamp selection");
+            }
+            ensure!(chart[22 + 20 * i as usize] == 1., "missing selected lamp map");
+            mapped += 1;
+        }
+        selected.push(json!({"head_m": xyz(p), "selected_tile": id}));
+    }
+    ensure!(f[2] <= NEW_MAPS_PER_FRAME && f[0] == f[2] + mapped.min(l.moving),
+        "inconsistent lamp redraw count");
+    let mut beams = Vec::new();
+    let heads = sel + MAX_LAMPS as usize * 4;
+    let pairs = &f[heads..heads + f[1] as usize * 8];
+    for (i, pair) in pairs.chunks_exact(8).enumerate() {
+        let tile = l.lamps + l.moving + i as u32;
+        ensure!([pair[3], pair[7]] == [(tile as f32).to_bits(); 2], "wrong headlamp pair");
+        beams.push(json!({"tile":tile, "positions_m":[xyz(pair), xyz(&pair[4..])]}));
+    }
+    let mut redraws = vec![None; n];
+    for r in (0..f[0]).chain(LAMP_REDRAWS..LAMP_REDRAWS + f[1]) {
+        let rd = &f[8 + 4 * r as usize..];
+        let id = rd[0] as usize;
+        ensure!(id < n && redraws[id].is_none(), "duplicate or invalid local redraw");
+        let mode = if rd[0] < l.lamps { 0 } else if rd[0] < l.lamps + l.moving { 1 } else { 2 };
+        ensure!(rd[1] == mode && (mode == 2) == (r >= LAMP_REDRAWS)
+            && (mode == 0) == (r < f[2]), "wrong local redraw class");
+        if mode == 2 {
+            ensure!(rd[0] == l.lamps + l.moving + (r - LAMP_REDRAWS), "wrong vehicle map");
+        }
+        redraws[id] = Some(rd[2]);
+    }
+
+    // A quarter fraction on a road pool belongs to the gather. Match
+    // visibility's integer tile selection, including duplicate emitters.
+    let mut members = vec![Vec::new(); n];
+    let mut linked = vec![0usize; n];
+    let mut cluster_hits = vec![0usize; lights.len()];
+    for &id in clusters.iter().flatten() {
+        ensure!((id as usize) < lights.len(), "unknown clustered light");
+        cluster_hits[id as usize] += 1;
+    }
+    let mut assigned = [0u32; 2];
+    let mut seen = vec![false; selected.len()];
+    for (i, light) in lights.iter().enumerate() {
+        // Match ls_head_of and ls_pads, including their first-pair rule.
+        let mut beam_side = None;
+        let slot = if light.kind == 1 {
+            pairs.chunks_exact(4).position(|p| {
+                Vec3::from_array(xyz(p)).distance(Vec3::from_array(light.pos)) < 1e-3
+            }).map(|h| {
+                beam_side = Some(h % 2);
+                l.lamps + l.moving + (h / 2) as u32
+            })
+        } else if matches!(light.kind, 0 | 3 | 11) && light.intensity > 0. {
+            let mut head = light.pos;
+            if light.kind == 3 && light.size > 0. { head[1] -= light.size; }
+            lamps.chunks_exact(4).position(|p| p[..3] == head.map(f32::to_bits)).and_then(|s| {
+                seen[s] = true;
+                let id = lamps[s * 4 + 3];
+                (id != u32::MAX).then_some(id)
+            })
+        } else {
+            None
+        };
+        let expected_pad = if maps_enabled { slot.map_or(-1., |id| (id + 1) as f32) } else { -1. };
+        ensure!(light.pad == expected_pad
+            || (matches!(light.kind, 0 | 3) && light.pad == expected_pad + 0.25),
+            "local light {i} at {:?} has pad {} for selected tile {slot:?}", light.pos, light.pad);
+        if light.pad < 1. { continue; }
+        let id = light.pad as usize - 1;
+        assigned[(light.kind == 1) as usize] += 1;
+        linked[id] += usize::from(cluster_hits[i] != 0);
+        let kind = match light.kind {
+            0 => "fallback_lamp", 1 => "low_beam", 3 => "prop_lamp", _ => "interior_practical",
+        };
+        members[id].push(json!({"kind":light.kind, "type":kind, "source_m":light.pos, "range_m":light.range,
+            "beam_index_in_pair":beam_side, "cluster_memberships":cluster_hits[i]}));
+    }
+    ensure!(seen.iter().all(|v| *v), "selected lamp missing from gathered lights");
+    let mut cached_heads = vec![false; selected.len()];
+    let c = CAND_WORD as usize;
+    ensure!(assigned == [lists[c + 1], lists[c + 2]], "local light slots changed after selection");
+    let mut tiles = Vec::new();
+    let mut with_depth = 0;
+    let mut linked_with_depth = 0;
+    let mut summed = [[0u32; 2]; ALL_LISTS as usize];
+    for id in 0..n {
+        let t = &chart[4 + 20 * id..][..20];
+        let b = &bins[id * 12..][..12];
+        let redraw = redraws[id];
+        if t[18] != 1. {
+            ensure!(redraw.is_none() && members[id].is_empty() && b == [0; 12], "invalid tile in use");
+            continue;
+        }
+        let beam = id >= (l.lamps + l.moving) as usize;
+        let cached = id < l.lamps as usize;
+        ensure!(cached || redraw.is_some(), "dynamic tile retained without a redraw");
+        let (near, far) = (t[16], t[17]);
+        ensure!(t.iter().all(|v| v.is_finite()) && far > near && near > 0., "invalid local frustum");
+        let count = b[0];
+        ensure!(count <= TILE_PX * TILE_PX && b[1] <= 65535 && b[2] < 65535, "invalid depth count");
+        let z = |x: u32| near + x as f32 / 65535. * (far - near);
+        let depths = (count > 0).then(|| [z(65535 - b[1]), z(b[2])]);
+        if count != 0 {
+            with_depth += 1;
+            if linked[id] > 0 { linked_with_depth += 1; }
+        }
+        let mut casters = json!({});
+        for (k, class) in CLASSES.iter().enumerate() {
+            let words = [b[4 + 2 * k], b[5 + 2 * k]];
+            let list = if k == 3 { LISTS as usize + beam as usize } else { k + 3 * beam as usize };
+            ensure!(redraw.is_some() || words == [0, 0], "caster on cached tile");
+            ensure!(k != 3 || !cached || words == [0, 0], "grove list on static lamp");
+            for (out, x) in summed[list].iter_mut().zip(words) { *out += x; }
+            if words[0] > 0 {
+                casters[*class] = json!({"records":words[0], "triangles":words[1]});
+            }
+        }
+        if redraw.is_some() {
+            ensure!(count == 0 || b[4..].iter().any(|&v| v != 0), "depth on empty redraw");
+        }
+        // The world-to-view rows are orthonormal. Invert the translation
+        // for the physical lamp head or midpoint between a pair of beams.
+        let origin: [f32; 3] = std::array::from_fn(|j| -(t[j]*t[3] + t[4+j]*t[7] + t[8+j]*t[11]));
+        if beam {
+            let h = id - (l.lamps + l.moving) as usize;
+            let p = &pairs[8 * h..];
+            let mid = 0.5 * (Vec3::from_array(xyz(p)) + Vec3::from_array(xyz(&p[4..])));
+            // The two float32 matrix products lose precision at city-scale coordinates.
+            let tolerance = 1e-3 + 16. * f32::EPSILON * mid.length();
+            ensure!(Vec3::from_array(origin).distance(mid) <= tolerance, "wrong headlamp origin {id}");
+        } else {
+            let s = lamps.chunks_exact(4).position(|p| xyz(p) == origin && p[3] != u32::MAX)
+                .ok_or_else(|| anyhow::anyhow!("tile {id} has no mapped lamp at {origin:?}"))?;
+            let shade = lamps[s * 4 + 3];
+            ensure!(shade == id as u32 || (cached && shade >= l.lamps), "wrong lamp origin {id}");
+            if cached {
+                ensure!(!cached_heads[s], "duplicate static lamp map");
+                cached_heads[s] = true;
+                selected[s]["static_tile"] = id.into();
+            }
+        }
+        tiles.push(json!({
+            "tile": id, "class": if cached { "lamp" } else if beam { "headlight" } else { "moving_lamp" },
+            "origin_m":origin, "axis":&t[8..11], "near_far_m":[near, far], "projection":&t[12..16],
+            "vehicle": if beam { redraw } else { None }, "redrawn":redraw.is_some(),
+            "slot_assignments":members[id], "clustered_assignments":linked[id],
+            "redraw_casters":casters, "nonclear_texels":count, "axial_depth_m":depths, "depth_checksum":b[3],
+        }));
+    }
+    ensure!(cached_heads.iter().filter(|v| **v).count() == mapped as usize, "missing static lamp map");
+    let mut commands = json!({});
+    for (i, totals) in summed.iter().enumerate() {
+        let args = &lists[i * LIST_WORDS as usize..];
+        let cap = if i < LISTS as usize { REC_CAP } else { GROVE_CAP };
+        ensure!(totals == &[args[0].min(cap), args[1]] && args[4] == args[1] * 3
+            && (args[4] == 0 || args[5] == 1), "unmatched local caster list {i}");
+        let key = ["lamp_city", "lamp_props", "lamp_agents", "headlight_city", "headlight_props",
+            "headlight_agents", "moving_lamp_grove", "headlight_grove"][i];
+        commands[key] = json!({"records":totals[0], "overflow":args[0].saturating_sub(cap),
+            "triangles":totals[1], "indirect_vertices":args[4]});
+    }
+    Ok(json!({
+        "status":"measured", "atlas_sequence":f[5], "atlas_px":l.atlas_px(), "tile_px":TILE_PX,
+        "map_assignments_enabled":maps_enabled, "mapped_lamps":mapped,
+        "selected_lamp_count":f[3], "selected_lamps":selected, "headlight_candidates":f[7],
+        "selected_vehicles":f[1], "headlamp_pairs":beams,
+        "lamp_redraws":f[0], "new_lamp_maps":f[2], "headlight_redraws":f[1],
+        "lamp_assignments":assigned[0], "headlamp_assignments":assigned[1],
+        "valid_tiles":tiles.len(), "assigned_tiles":members.iter().filter(|m| !m.is_empty()).count(),
+        "tiles_with_depth":with_depth, "clustered_tiles_with_depth":linked_with_depth,
+        "commands":commands, "tiles":tiles,
+        "scope":"Records are pre-raster. Depth combines all casters. Cluster membership does not establish a pixel lookup."
+    }))
+}
+
 impl Gpu {
     fn new(d: &wgpu::Device, r: &crate::Renderer, layout: Layout) -> Gpu {
         use wgpu::BufferUsages as U;
@@ -1108,14 +1471,36 @@ mod tests {
                         // The disabled gather must clear the old prefix. On
                         // resumption reverse the inputs and require tile reuse.
                         r.look.set_sky_options(SkyOptions { lights: false, ..opts.sky });
+                        let evidence = AtlasCandidate::begin(&r, frame);
                         let (lights, _, cells) = draw();
+                        assert_eq!(evidence.read(&ctx, frame).unwrap()["status"], "no_shadow_sources");
                         assert!(lights.is_empty() && cells.iter().all(Vec::is_empty));
                         assert_eq!(r.light_shadow.stats().frames, 1);
                         r.look.set_sky_options(opts.sky);
                         lamps.reverse();
                     }
                     sky.set_shop_lights(&ctx.queue, &lamps);
+                    let evidence = AtlasCandidate::begin(&r, frame);
                     let (lights, first, cells) = draw();
+                    if frame == 1 {
+                        let proof = evidence.read(&ctx, frame).unwrap();
+                        assert_eq!(proof["status"], "measured");
+                        assert_eq!(proof["lamp_redraws"], 0);
+                        assert_eq!(proof["lamp_assignments"], 2);
+                        let (width, _, pixels) = r.light_shadow.atlas_readback(&ctx).unwrap();
+                        for tile in proof["tiles"].as_array().unwrap() {
+                            let id = tile["tile"].as_u64().unwrap() as u32;
+                            let x = id % (width / TILE_PX) * TILE_PX;
+                            let y = id / (width / TILE_PX) * TILE_PX;
+                            let mut covered = 0;
+                            for row in y..y + TILE_PX {
+                                let i = (row * width + x) as usize;
+                                covered += pixels[i..i + TILE_PX as usize].iter().filter(|&&v| v != u16::MAX).count();
+                            }
+                            assert!(covered > 0, "floor did not cast into practical map");
+                            assert_eq!(tile["nonclear_texels"], covered);
+                        }
+                    }
                     let at = |pos| lights.iter().position(|l| l.pos == pos).expect("missing gathered lamp") as u32;
                     let ids = &cells[cell];
                     let practical = at(target.pos);
@@ -1324,6 +1709,133 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn atlas_evidence_skips_stale_disabled_and_regional_views() {
+        validate("atlas probe", &atlas_probe_source());
+        let l = Layout::of(&LightingOptions { light_shadows: 1, ..LightingOptions::OFF });
+        let a = LightShadowStats { layout: l, frames: 3, ..Default::default() };
+        let b = LightShadowStats { frames: 4, ..a };
+        assert_eq!(atlas_skip(a, b, false), None);
+        assert_eq!(atlas_skip(a, a, false), Some("unpaired_pass"));
+        assert_eq!(atlas_skip(a, b, true), Some("regional_view"));
+        assert_eq!(atlas_skip(a, LightShadowStats { skipped: 1, ..a }, false), Some("no_shadow_sources"));
+        assert_eq!(atlas_skip(a, LightShadowStats::default(), false), Some("disabled"));
+    }
+
+    #[test]
+    fn atlas_evidence_separates_tile_depth_draws_and_cluster_links() {
+        let l = Layout { lamps: 1, moving: 1, heads: 1, cols: 2, rows: 2 };
+        let size = 4 * frame_rows() as usize + LISTS_WORDS as usize + 4 * table_rows() as usize + 36;
+        let mut data = vec![0u32; size];
+        let (f, rest) = data.split_at_mut(4 * frame_rows() as usize);
+        f[..8].copy_from_slice(&[1, 1, 0, 1, 1, 31, 1, 2]);
+        f[8..12].copy_from_slice(&[1, 1, 0, 0]);
+        let h = 8 + 4 * LAMP_REDRAWS as usize;
+        f[h..h+4].copy_from_slice(&[2, 2, 92, 0]);
+        let sel = 4 * (2 + REDRAWS + REDRAWS * 6) as usize;
+        f[sel..sel + 3].copy_from_slice(&[1., 4., 2.].map(f32::to_bits));
+        f[sel + 3] = 1;
+        let heads = sel + 4 * MAX_LAMPS as usize;
+        f[heads..heads + 8].copy_from_slice(&[7., 1., 2., 2., 9., 1., 2., 2.].map(f32::to_bits));
+        let (lists, rest) = rest.split_at_mut(LISTS_WORDS as usize);
+        let (table, bins) = rest.split_at_mut(4 * table_rows() as usize);
+        table[..4].copy_from_slice(&[2., 2., TILE_PX as f32, 3.].map(f32::to_bits));
+        for i in 0..3 {
+            shadow_test_tile(table, i, if i == 2 { 8. } else { 1. }, i == 2);
+        }
+        // Cached tile with depth but no source assignment. Moving lamp
+        // has a grove command, headlight has a slot and an empty map.
+        bins[..4].copy_from_slice(&[42, 500, 65375, 711]);
+        bins[12..16].copy_from_slice(&[13, 600, 65100, 377]);
+        bins[22..24].copy_from_slice(&[1, 123]);
+        let g = (LISTS * LIST_WORDS) as usize;
+        lists[g..g+6].copy_from_slice(&[1, 123, 0, 0, 369, 1]);
+        lists[CAND_WORD as usize + 1..CAND_WORD as usize + 3].copy_from_slice(&[1, 1]);
+        let mut sources = [(3, 2.25, [1., 5., 2.]), (1, 3., [7., 1., 2.])].map(|(kind, pad, pos)| {
+            crate::sky::GpuLight { kind, pad, pos, size: 1., intensity: 5., ..Default::default() }
+        });
+        assert!(atlas_report(l, 32, &data, &sources, &[], true).is_err());
+        let a = atlas_report(l, 31, &data, &sources, &[vec![0, 1]], true).unwrap();
+        assert_eq!(a["selected_lamps"][0]["selected_tile"], 1);
+        assert_eq!(a["selected_lamps"][0]["static_tile"], 0);
+        assert_eq!(a["valid_tiles"], 3);
+        assert_eq!(a["tiles_with_depth"], 2);
+        assert_eq!(a["assigned_tiles"], 2);
+        assert_eq!(a["clustered_tiles_with_depth"], 1);
+        assert_eq!(a["tiles"][0]["redrawn"], false);
+        assert_eq!(a["tiles"][1]["redraw_casters"]["grove"]["triangles"], 123);
+        assert_eq!(a["tiles"][2]["vehicle"], 92);
+        assert!(a["tiles"][2]["axial_depth_m"].is_null());
+        sources[0].pad = 1.25; // the static backup instead of the moving map
+        assert!(atlas_report(l, 31, &data, &sources, &[], true).is_err());
+        sources[0].pad = 2.25;
+        data[4 * frame_rows() as usize + g + 4] = 0;
+        assert!(atlas_report(l, 31, &data, &sources, &[], true).is_err());
+    }
+
+    fn shadow_test_tile(table: &mut [u32], id: usize, x: f32, beam: bool) {
+        let t = &mut table[4 + 20 * id..];
+        let rows = if beam {
+            [1., 0., 0., -x, 0., 1., 0., -1., 0., 0., 1., -2.]
+        } else {
+            [1., 0., 0., -x, 0., 0., 1., -2., 0., -1., 0., 4.]
+        };
+        t[..12].copy_from_slice(&rows.map(f32::to_bits));
+        t[16..20].copy_from_slice(&[0.25, 12., 1., 0.01].map(f32::to_bits));
+    }
+
+    #[test]
+    fn atlas_evidence_rejects_swapped_slots_with_unchanged_counts() {
+        let l = Layout { lamps: 2, moving: 0, heads: 2, cols: 2, rows: 2 };
+        let frame = 4 * frame_rows() as usize;
+        let chart = frame + LISTS_WORDS as usize;
+        let mut data = vec![0u32; chart + 4 * table_rows() as usize + 48];
+        data[..8].copy_from_slice(&[0, 2, 0, 2, 2, 31, 2, 2]);
+        let sel = 4 * (2 + REDRAWS + REDRAWS * 6) as usize;
+        let mut sources = Vec::new();
+        data[chart..chart + 4].copy_from_slice(&[2., 2., TILE_PX as f32, 4.].map(f32::to_bits));
+        for (i, x) in [10f32, 20.].into_iter().enumerate() {
+            let r = 8 + 4 * (LAMP_REDRAWS as usize + i);
+            data[r..r + 4].copy_from_slice(&[2 + i as u32, 2, 90 + i as u32, 0]);
+            let lamp = sel + i * 4;
+            let beam = sel + 4 * MAX_LAMPS as usize + 8 * i;
+            let pad = i as f32 + 1.;
+            let tile = pad + 1.;
+            data[lamp..lamp + 3].copy_from_slice(&[x, 4., 2.].map(f32::to_bits));
+            data[lamp + 3] = i as u32;
+            data[beam..beam + 8].copy_from_slice(
+                &[x - 1., 1., 2., tile, x + 1., 1., 2., tile].map(f32::to_bits));
+            shadow_test_tile(&mut data[chart..], i, x, false);
+            shadow_test_tile(&mut data[chart..], i + 2, x, true);
+            for (kind, pos, pad) in [(11, [x, 4., 2.], pad), (1, [x + 1., 1., 2.], tile + 1.)] {
+                sources.push(crate::sky::GpuLight { kind, pos, pad, intensity: 1., ..Default::default() });
+            }
+        }
+        let counts = frame + CAND_WORD as usize + 1;
+        data[counts..counts + 2].copy_from_slice(&[2, 2]);
+        let read = |data: &[u32], sources: &[crate::sky::GpuLight], on| atlas_report(l, 31, data, sources, &[], on);
+        let result = read(&data, &sources, true).unwrap();
+        assert_eq!(result["tiles"][3]["slot_assignments"][0]["beam_index_in_pair"], 1);
+        for i in 0..2 {
+            let mut wrong = sources.clone();
+            wrong[i].pad += 1.;
+            wrong[i + 2].pad -= 1.;
+            assert!(read(&data, &wrong, true).is_err());
+            let mut wrong = data.clone();
+            let x_offset = chart + 7 + 40 * i;
+            wrong.swap(x_offset, x_offset + 20);
+            assert!(read(&wrong, &sources, true).is_err());
+        }
+        let mut wrong = data.clone();
+        wrong.swap(sel + 3, sel + 7);
+        assert!(read(&wrong, &sources, true).is_err());
+        assert!(read(&data, &sources, false).is_err());
+        for light in &mut sources { light.pad = -1.; }
+        data[counts..counts + 2].fill(0);
+        assert!(read(&data, &sources, true).is_err());
+        assert_eq!(read(&data, &sources, false).unwrap()["assigned_tiles"], 0);
     }
 
     #[test]
