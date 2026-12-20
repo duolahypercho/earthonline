@@ -325,6 +325,97 @@ fn portrait(ctx: &GpuContext, r: &Renderer, cam: &Camera) -> Portrait {
     Portrait { rgba: bytemuck::pod_collect_to_vec(rgba), depth }
 }
 
+fn portrait_tsr_confidence(ctx: &GpuContext, r: &Renderer) -> [Vec<u8>; 2] {
+    let bytes = u64::from(PW * PH * 2);
+    let staging = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("fitted portrait TSR confidence readback"),
+        size: 2 * bytes,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut enc = ctx.device.create_command_encoder(&Default::default());
+    for parity in 0..2 {
+        let view = r.look.sky.tsr_conf_view(parity).expect("TSR confidence target");
+        let tex = view.texture();
+        assert_eq!((tex.width(), tex.height(), tex.format()), (PW, PH, wgpu::TextureFormat::Rg8Unorm));
+        enc.copy_texture_to_buffer(tex.as_image_copy(), wgpu::TexelCopyBufferInfo {
+            buffer: &staging,
+            layout: wgpu::TexelCopyBufferLayout { offset: bytes * parity as u64, bytes_per_row: Some(PW * 2), rows_per_image: Some(PH) },
+        }, tex.size());
+    }
+    ctx.queue.submit([enc.finish()]);
+    let data = read_mapped(ctx, &staging).unwrap();
+    std::array::from_fn(|p| {
+        data[p * bytes as usize..][..bytes as usize].chunks_exact(2).map(|pixel| pixel[0]).collect()
+    })
+}
+
+fn fitted_portrait_pose(
+    lib: &Library, r: &Renderer, mesh: &eo_agents::people::HeroModelMeta,
+) -> (GpuAgent, HeroFrameOutput, Camera, Vec3) {
+    let model = mesh.model;
+    let [x, y, z] = r.look.frame().key_dir.map(|v| v as f32);
+    assert!(y > 0.);
+    let angle = x.atan2(z) + 0.55;
+    let rot = Quat::from_rotation_y(angle);
+    let a = GpuAgent { model, rot: rot.to_array(), scale: 1., color: u32::MAX, clip: CLIP_IDLE, ..Default::default() };
+    let request = LiveHeroRequest {
+        citizen_key: 7, agent_index: 0, agent: &a, rich: None, region_origin: [0.; 2],
+        dist_to_cam: 1.25, seated_wheel_local: None, seated_steer_rad: 0., ev100: 10.,
+        cold_fog: 0., rain_wetness: 0., wind_world: Vec3::ZERO, dna: None,
+        emit_strands: true, pose_override: None,
+    };
+    let (mut frame, _) = LivePosePool::new(1).evaluate(lib, &[request], 0., |_, _| 0.);
+    assert_eq!(frame.instances.len(), 1);
+    assert_eq!(frame.strand_instances.len(), 1);
+    frame.morph_weights.fill(0.);
+    let eyes = (Vec3::from_slice(&mesh.eye_left) + Vec3::from_slice(&mesh.eye_right)) * 0.5;
+    let rows = &frame.live_bones[3 * eo_agents::pose_pool::J_HEAD..];
+    let head = rot * Vec3::from_array(std::array::from_fn(|i| glam::Vec4::from(rows[i]).dot(eyes.extend(1.))));
+    let mut cam = Camera::new(head + rot * Vec3::Z * 1.25, -angle, 0., PW as f32 / PH as f32);
+    cam.fov_y_deg = 32.;
+    (a, frame, cam, head)
+}
+
+fn fitted_portrait_surface_mask(
+    lib: &Library, mesh: &eo_agents::people::HeroModelMeta, cam: &Camera,
+    empty: &Portrait, neutral: &Portrait, skin: &[Vec3], flexed: &[Vec3],
+) -> Vec<u8> {
+    let vp = cam.view_proj();
+    let inverse = vp.inverse();
+    let lod = lib.meshes[mesh.lod0_mesh as usize];
+    let indices = &lib.indices[lod.first_index as usize..][..lod.index_count as usize];
+    let mut mask = vec![0u8; neutral.depth.len()];
+    for &i in indices {
+        let v = &lib.vertices[(mesh.base_vertex + i) as usize];
+        let role = eo_agents::vertex_role(v.tag);
+        let p = skin[i as usize];
+        let bit = match role {
+            eo_agents::M_ROLE_FACE_SKIN => if p.distance(flexed[i as usize]) > 0.001 { 1 | 4 } else { 1 },
+            eo_agents::M_ROLE_BODY_SKIN | eo_agents::M_ROLE_CLOTH => 2,
+            _ => continue,
+        };
+        let ndc = vp.project_point3(p);
+        let u = (ndc.x * 0.5 + 0.5) * PW as f32;
+        let v = (0.5 - ndc.y * 0.5) * PH as f32;
+        if !(0.0..PW as f32).contains(&u) || !(0.0..PH as f32).contains(&v) {
+            continue;
+        }
+        let px = (u as u32 + PW * v as u32) as usize;
+        if neutral.depth[px] <= empty.depth[px] {
+            continue;
+        }
+        let hit = inverse.project_point3(Vec3::new(
+            2. * (u.floor() + 0.5) / PW as f32 - 1.,
+            1. - 2. * (v.floor() + 0.5) / PH as f32, neutral.depth[px],
+        ));
+        if p.distance(hit) < 0.004 {
+            mask[px] |= bit;
+        }
+    }
+    mask
+}
+
 #[test]
 fn fitted_portrait_pixels_follow_expression_groom_and_inset() {
     let Some(lib) = fitted_library() else { return };
@@ -349,30 +440,11 @@ fn fitted_portrait_pixels_follow_expression_groom_and_inset() {
         let r = make(true);
         let model = lib.meta.metahuman_actor.as_ref().unwrap().models[0];
         let mesh = lib.meta.hero_models.iter().find(|m| m.model == model).unwrap();
-        let [x, y, z] = r.look.frame().key_dir.map(|v| v as f32);
-        assert!(y > 0.);
-        let angle = x.atan2(z) + 0.55;
-        let rot = Quat::from_rotation_y(angle);
-        let a = GpuAgent { model, rot: rot.to_array(), scale: 1., color: u32::MAX, clip: CLIP_IDLE, ..Default::default() };
-        let request = LiveHeroRequest {
-            citizen_key: 7, agent_index: 0, agent: &a, rich: None, region_origin: [0.; 2],
-            dist_to_cam: 1.25, seated_wheel_local: None, seated_steer_rad: 0., ev100: 10.,
-            cold_fog: 0., rain_wetness: 0., wind_world: Vec3::ZERO, dna: None,
-            emit_strands: true, pose_override: None,
-        };
-        let (mut frame, _) = LivePosePool::new(1).evaluate(&lib, &[request], 0., |_, _| 0.);
-        assert_eq!(frame.instances.len(), 1);
-        assert_eq!(frame.strand_instances.len(), 1);
+        let (a, mut frame, cam, head) = fitted_portrait_pose(&lib, &r, mesh);
         let groom = std::mem::take(&mut frame.strand_instances);
         let source = &lib.strand_grooms[groom[0].groom_id as usize];
         assert_eq!(source.strands.len(), 111_789);
         assert_eq!(source.attach_tri_count, mesh.face_tri_count);
-        frame.morph_weights.fill(0.);
-        let eyes = (Vec3::from_slice(&mesh.eye_left) + Vec3::from_slice(&mesh.eye_right)) * 0.5;
-        let rows = &frame.live_bones[3 * eo_agents::pose_pool::J_HEAD..];
-        let head = rot * Vec3::from_array(std::array::from_fn(|i| glam::Vec4::from(rows[i]).dot(eyes.extend(1.))));
-        let mut cam = Camera::new(head + rot * Vec3::Z * 1.25, -angle, 0., PW as f32 / PH as f32);
-        cam.fov_y_deg = 32.;
         let submit = |r: &Renderer, frame: &HeroFrameOutput| {
             let agents = r.agents.get().unwrap();
             assert_eq!(agents.upload_hero_output(&ctx.queue, &[a], frame), (1, 1));
@@ -427,38 +499,7 @@ fn fitted_portrait_pixels_follow_expression_groom_and_inset() {
                 png.write_header().unwrap().write_image_data(bytemuck::cast_slice(&pic.rgba)).unwrap();
             }
         }
-        let vp = cam.view_proj();
-        let inverse = vp.inverse();
-        let lod = lib.meshes[mesh.lod0_mesh as usize];
-        let indices = &lib.indices[lod.first_index as usize..][..lod.index_count as usize];
-        let mut mask = vec![0u8; neutral.depth.len()];
-        for &i in indices {
-            let v = &lib.vertices[(mesh.base_vertex + i) as usize];
-            let role = eo_agents::vertex_role(v.tag);
-            let p = skin[i as usize];
-            let bit = match role {
-                eo_agents::M_ROLE_FACE_SKIN => if p.distance(flexed[i as usize]) > 0.001 { 1 | 4 } else { 1 },
-                eo_agents::M_ROLE_BODY_SKIN | eo_agents::M_ROLE_CLOTH => 2,
-                _ => continue,
-            };
-            let ndc = vp.project_point3(p);
-            let u = (ndc.x * 0.5 + 0.5) * PW as f32;
-            let v = (0.5 - ndc.y * 0.5) * PH as f32;
-            if !(0.0..PW as f32).contains(&u) || !(0.0..PH as f32).contains(&v) {
-                continue;
-            }
-            let px = (u as u32 + PW * v as u32) as usize;
-            if neutral.depth[px] <= empty.depth[px] {
-                continue;
-            }
-            let hit = inverse.project_point3(Vec3::new(
-                2. * (u.floor() + 0.5) / PW as f32 - 1.,
-                1. - 2. * (v.floor() + 0.5) / PH as f32, neutral.depth[px],
-            ));
-            if p.distance(hit) < 0.004 {
-                mask[px] |= bit;
-            }
-        }
+        let mask = fitted_portrait_surface_mask(&lib, mesh, &cam, &empty, &neutral, &skin, &flexed);
         let head_radius = mesh.head_center[3];
         let extent_px = 0.5 * PH as f32 * head_radius
             / ((cam.eye.distance(head) - head_radius) * (0.5 * cam.fov_y_deg.to_radians()).tan());
@@ -488,4 +529,209 @@ fn fitted_portrait_pixels_follow_expression_groom_and_inset() {
         eprintln!("fitted portrait pixels: face {face}, body {body}, expression {expression}, scalp over sky {scalp}, inset {inset}");
         assert!(face > 100 && body > 10 && expression > 10 && scalp > 10 && inset > 5);
     });
+}
+
+#[test]
+fn fitted_portrait_ordered_groom_survives_sky_temporal_resolve_and_lens_shift() {
+    use eo_render::sky::SkyOptions;
+
+    let Some(lib) = fitted_library() else { return };
+    let ctx = ctx();
+    // Exercise High native-resolution reconstruction with the atmospheric
+    // sky. Freeze exposure and weather, and omit unrelated screen effects.
+    let sky = SkyOptions {
+        atmosphere: true, spectral_sky: true, taa: true, tsr: true,
+        taa_polish: true, motion_vectors: true, rcas: true,
+        ..SkyOptions::off()
+    };
+    let opts = LookOptions { ao: false, sky, ..Default::default() };
+    let features = HeroPeopleFeatures {
+        live_pose: true, hd_head: true, morphs: true, eyes: true, hair_hq: true,
+        strand_hair: true, strand_depth_order: true, inset_shadows: true,
+        ..HeroPeopleFeatures::NONE
+    };
+    let shaders = ShaderFeatures { npc_hero: true, ..ShaderFeatures::of(&opts, false, false, false) };
+    with_shader_features(shaders, || with_hero_features(features, || {
+        let mut r = renderer(&ctx, &lib);
+        r.look.set_options(&ctx.device, opts);
+        r.look.set_time_of_day(10.);
+        assert!(r.look.sky.options().atmosphere && r.look.sky.options().taa && r.look.sky.options().tsr);
+        assert!(r.look.tsr_active() && r.look.taa_polish_active());
+        let agents = r.agents.get().unwrap();
+        assert_eq!(agents.compact_pipeline_reason(), None);
+        let h = agents.hero().unwrap();
+        let model = lib.meta.metahuman_actor.as_ref().unwrap().models[0];
+        let mesh = lib.meta.hero_models.iter().find(|m| m.model == model).unwrap();
+        let (a, with_hair, mut cam, head) = fitted_portrait_pose(&lib, &r, mesh);
+        let source = &lib.strand_grooms[with_hair.strand_instances[0].groom_id as usize];
+        assert_eq!(source.strands.len(), 111_789);
+        assert_eq!(source.attach_tri_count, mesh.face_tri_count);
+        let mut neutral_frame = with_hair.clone();
+        neutral_frame.strand_instances.clear();
+        let limits = ctx.device.limits();
+        let ordered = limits.max_compute_invocations_per_workgroup >= 256
+            && limits.max_compute_workgroup_size_x >= 256
+            && limits.max_compute_workgroup_storage_size >= 5120;
+        assert_eq!(source.verts_per_strand, 16);
+        assert_ne!(source.flags & 2, 0, "expected the measured scalp");
+        assert!(h.features().strand_hair);
+        assert_eq!(h.features().strand_depth_order, ordered);
+        if !ordered {
+            eprintln!("adapter does not support section depth ordering; testing the unsorted measured fringe");
+        }
+
+        // Move the optical centre by many pixels, keeping the entire close
+        // view on screen. Temporal jitter must be removed without losing
+        // this persistent camera shift.
+        cam.jitter = [0.46, 0.10];
+        portrait(&ctx, &r, &cam);
+        portrait(&ctx, &r, &cam);
+        let matched_samples = std::cell::Cell::new(None);
+        let capture = |check_draw: &dyn Fn()| {
+            // Start every layer with the same fresh sample, then immediately
+            // render its next sample with the shifted camera and history intact.
+            r.look.set_sky_options(SkyOptions { taa: false, ..sky });
+            r.look.set_sky_options(sky);
+            r.look.align_frame_phase(16);
+            r.look.sky.set_clock(0., 0.);
+            let cold = portrait(&ctx, &r, &cam);
+            let cold_sample = r.look.sky.jitter();
+            check_draw();
+            assert!(!r.look.sky.is_reset_frame());
+            assert_eq!(r.look.sky.lighting_state()["history_frames"], 0);
+            let cold_frame = r.look.sky.frame_index();
+            let accumulated = portrait(&ctx, &r, &cam);
+            let accumulated_sample = r.look.sky.jitter();
+            check_draw();
+            assert_eq!(r.look.sky.frame_index(), cold_frame.wrapping_add(1));
+            assert_eq!(r.look.sky.lighting_state()["history_frames"], 1);
+            let samples = [cold_sample, accumulated_sample];
+            for sample in samples {
+                assert_ne!(sample, [0.; 2], "expected a nonzero temporal sample");
+            }
+            assert_ne!(cold_sample, accumulated_sample);
+            if let Some(previous) = matched_samples.replace(Some(samples)) {
+                assert_eq!(samples, previous, "unmatched temporal samples");
+            }
+
+            // Both consecutive draws have overwritten the confidence targets.
+            // One must be the reset frame, the other must accumulate.
+            let confidence = portrait_tsr_confidence(&ctx, &r);
+            let counts = confidence.each_ref().map(|v| v.iter().filter(|&&n| n > 0).count());
+            eprintln!("fitted High TSR confident pixels by parity: {counts:?}");
+            assert_eq!(counts.iter().filter(|&&n| n > 0).count(), 1,
+                "expected one reset and one accumulated TSR frame");
+            let accumulated_confidence = confidence.into_iter().zip(counts)
+                .find(|(_, count)| *count > 0).unwrap().0;
+            ([cold, accumulated], accumulated_confidence)
+        };
+        let skin_samples = std::cell::RefCell::new(Vec::with_capacity(2));
+        let submit = |frame: &HeroFrameOutput, read_skin: bool| {
+            assert_eq!(agents.upload_hero_output(&ctx.queue, &[a], frame), (1, 1));
+            let (slot, accepted) = h.uploaded_mesh(mesh.base_vertex).expect("fitted mesh rejected");
+            assert_eq!(slot, 0);
+            assert_eq!(accepted.rig_info[1], 55);
+            assert_eq!(accepted.mesh_slice, [mesh.base_vertex, mesh.vertex_count, 0, 0]);
+            assert_eq!(h.claimed_agent_indices(), [0]);
+            capture(&|| {
+                assert_exclusive_hero(&ctx, &r);
+                let status = h.portrait_draws();
+                let draw = &status[0];
+                assert_eq!(draw["agent_index"], 0);
+                assert_eq!(draw["lod"], 0);
+                assert_eq!(draw["head_in_frustum"], true);
+                assert_eq!(draw["encoded"]["morph_skin"], true);
+                assert!(draw["encoded"]["skin_cloth_indices"].as_u64().unwrap() > 0);
+                assert!(draw["encoded"]["opaque_eye_indices"].as_u64().unwrap() > 0);
+                assert_eq!(draw["encoded"]["inset_shadow"], true);
+                let measured = !frame.strand_instances.is_empty();
+                assert_eq!(draw["scheduled_strands"], if measured { source.strand_count } else { 0 });
+                assert_eq!(draw["encoded"]["measured_scalp"], measured);
+                assert_eq!(h.strands().unwrap().ordered_sections() > 0, measured && ordered);
+                if read_skin {
+                    skin_samples.borrow_mut().push(skinned_positions(&ctx, &r, mesh.vertex_count));
+                }
+            })
+        };
+        let (empty, _) = capture(&|| {});
+        let (neutral, _) = submit(&neutral_frame, true);
+        let (hair, confidence) = submit(&with_hair, false);
+        let (restored, _) = submit(&neutral_frame, false);
+        let mut common_fringe = 0;
+        let mut first_fringe = vec![false; (PW * PH) as usize];
+        let skin_samples = skin_samples.into_inner();
+        let layers = [empty, neutral, hair, restored];
+        let centre = cam.view_proj().project_point3(head);
+        let cx = (centre.x * 0.5 + 0.5) * PW as f32;
+        let cy = (0.5 - centre.y * 0.5) * PH as f32;
+        let radius = mesh.head_center[3];
+        let extent = 0.5 * PH as f32 * radius
+            / ((cam.eye.distance(head) - radius) * (0.5 * cam.fov_y_deg.to_radians()).tan());
+        for (index, temporal) in matched_samples.get().unwrap().into_iter().enumerate() {
+            let (phase, prefix) = if index == 0 { ("cold", "high") } else { ("accumulated", "high-accumulated") };
+            let [empty, neutral, hair, restored] = layers.each_ref().map(|layer| &layer[index]);
+            if let Some(dir) = std::env::var_os("EO_PORTRAIT_TEST_FRAMES") {
+                std::fs::create_dir_all(&dir).unwrap();
+                for (tag, pic) in [("empty", empty), ("neutral", neutral), ("scalp", hair), ("restored", restored)] {
+                    let file = std::fs::File::create(Path::new(&dir).join(format!("{prefix}-{tag}.png"))).unwrap();
+                    let mut png = png::Encoder::new(file, PW, PH);
+                    png.set_color(png::ColorType::Rgba);
+                    png.write_header().unwrap().write_image_data(bytemuck::cast_slice(&pic.rgba)).unwrap();
+                }
+            }
+            // Depth was drawn at the sample position; color was resolved to the
+            // real optical centre. Identify skin and cloth independently using
+            // the indexed mesh and its GPU-skinned positions.
+            let sampled = Camera { jitter: [cam.jitter[0] + temporal[0], cam.jitter[1] + temporal[1]], ..cam };
+            let skin = &skin_samples[index];
+            let mask = fitted_portrait_surface_mask(&lib, mesh, &sampled, empty, neutral, skin, skin);
+            let (mut face, mut body, mut scalp, mut misplaced) = (0, 0, 0, 0);
+            let mut face_history = 0;
+            for (i, bits) in mask.into_iter().enumerate() {
+                let distance = |a: &Portrait, b: &Portrait| {
+                    a.rgba[i][..3].iter().zip(&b.rgba[i][..3])
+                        .map(|(&a, &b)| i32::from(a.abs_diff(b))).sum::<i32>()
+                };
+                let noise = distance(neutral, restored);
+                if distance(neutral, empty) > noise + 12 {
+                    face += usize::from(bits & 1 != 0);
+                    face_history += usize::from(index == 1 && bits & 1 != 0 && confidence[i] > 0);
+                    body += usize::from(bits & 2 != 0);
+                }
+                if empty.depth[i] != 0. || neutral.depth[i] != 0. || hair.depth[i] != 0. || restored.depth[i] != 0.
+                    || distance(hair, empty) <= distance(neutral, empty).max(distance(restored, empty)) + noise + 12
+                {
+                    continue;
+                }
+                // Over uncovered sky, removing a proxy cannot explain pixels
+                // that move farther from the empty sky than either control.
+                let x = (i as u32 % PW) as f32 + 0.5;
+                let y = (i as u32 / PW) as f32 + 0.5;
+                if (x - cx).abs() <= extent && (0.0..extent).contains(&(cy - y)) {
+                    scalp += 1;
+                    if index == 0 {
+                        first_fringe[i] = true;
+                    } else if first_fringe[i] {
+                        common_fringe += 1;
+                    }
+                }
+                // A lost optical-centre shift puts the fringe near the middle
+                // of the screen. This clear-sky region excludes the real head.
+                if (x - PW as f32 * 0.5).abs() <= extent && (0.0..extent).contains(&(PH as f32 * 0.5 - y))
+                    && (x - cx).abs() > extent + 2.
+                {
+                    misplaced += 1;
+                }
+            }
+            eprintln!("fitted High portrait: {phase}, sample {temporal:?}, ordered {ordered}, face {face}, body {body}, scalp {scalp}, misplaced {misplaced}");
+            assert!(face > 100 && body > 10);
+            assert!(scalp > 10 && misplaced < scalp, "measured fringe missed the shifted, visible scalp");
+            if index == 1 {
+                // Skin resolves through TSR. The measured fringe is composited
+                // afterwards and must stay in place across jitter samples.
+                eprintln!("TSR history on face {face_history}, common fringe {common_fringe}");
+                assert!(face_history > 100 && common_fringe > 10);
+            }
+        }
+    }));
 }
