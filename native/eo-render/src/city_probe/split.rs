@@ -2,6 +2,9 @@
 //! early opaque list. Replay its original commands to test material selection
 //! and per-page demand, including requests from overdraw.
 //! The first group is a null trial. The last tries all lists simultaneously.
+#[cfg(test)]
+#[path = "split_tests.rs"]
+mod tests;
 use crate::ClassPipelines;
 use wgpu::RenderPipeline;
 

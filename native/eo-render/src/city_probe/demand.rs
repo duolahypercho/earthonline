@@ -2,6 +2,9 @@
 //! Record every non-zero page, including requests that missed, with the same
 //! virtual ID used by the page reader. Zero entries are implicit. The capture
 //! carries the four pack keys and their scan order separately.
+#[cfg(test)]
+#[path = "demand_tests.rs"]
+mod tests;
 use crate::virtual_texture::{BYTES, FEEDBACK_BYTES, SETS};
 use eo_assets::virtual_texture as vt;
 use serde_json::{Value, json};
