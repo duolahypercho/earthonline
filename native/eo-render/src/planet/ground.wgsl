@@ -59,6 +59,10 @@ fn ground_scan(p: vec3f, dx: vec3f, dy: vec3f, n: vec3f, layer: i32) -> GroundSc
         result.rough += tap.rough * w;
         result.ao += tap.ao * w;
     }
+    // Use the measured mean to preserve the terrain tint shared by the
+    // coarse cut, the surface cards and ray hits. Mix relative reflectance
+    // only after each scan has been calibrated against its own mean.
+    result.rgb = clamp(result.rgb / max(cc0_lmean(layer).rgb, vec3f(0.001)), vec3f(0.35), vec3f(2.2));
     return result;
 }
 
@@ -107,7 +111,7 @@ fn ground_shade(v: GroundV) -> GroundLight {
         let weight = amount * (1. - wet);
         let slope = transpose(basis) * scan.slope;
         n = normalize(n0 + (slope - n0 * dot(slope, n0)) * weight);
-        albedo = mix(albedo, clamp(scan.rgb, vec3f(0.03), vec3f(0.85)), weight);
+        albedo = mix(albedo, min(albedo * scan.rgb, vec3f(0.85)), weight);
         rough = mix(rough, clamp(scan.rough, 0.65, 0.95), weight);
         ao = mix(ao, scan.ao, weight);
     }

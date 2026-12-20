@@ -170,6 +170,8 @@ impl Renderer {
             "surface_gpu_bytes": draw.surface.as_ref().map_or(0, |s| s.mask.size() + s.chart.size()),
             "terrain_vertices": surface.map_or(0, |s| s.terrain),
             "ocean_vertices": surface.map_or(0, |s| s.ocean),
+            "sea_mask": "Same sea-level approximation as navigation. Includes inland depressions.",
+            "scope": "Active indicates an attached draw. Detail fades from 512 to 1536 metres. Counters do not measure visible pixels.",
             "submissions": draw.surface.as_ref().map_or(0, |s| s.submissions.load(Ordering::Relaxed)),
             "traced_submissions": if active { draw.trace_frames.load(Ordering::Relaxed) } else { 0 },
         }))
@@ -211,7 +213,7 @@ pub(super) fn shader_source(traced: bool) -> String {
         section(cc, "@group(0) @binding(22)", "@group(0) @binding(23)"),
         section(cc, "fn cc0_run(", "struct Cc0View"),
         section(cc, "fn cc0_tap_raw(", "fn cc0_sample_albedo("),
-        section(cc, "fn cc0_linv(", "fn cc0_dmean("),
+        section(cc, "fn cc0_lmean(", "fn cc0_dmean("),
         section(
             crate::wgsl!("../water.wgsl"),
             "fn wo_mean_fresnel(",
