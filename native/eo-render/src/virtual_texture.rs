@@ -463,6 +463,11 @@ struct Metrics {
     failed: u64,
     pressure: u64,
     frames: u64,
+    fill_frames: u64,
+    fill_feedback_us: u64,
+    fill_total_us: u64,
+    texture_writes: u64,
+    reader_empty: u64,
     pump_us: u64,
     max_us: u64,
     reads_us: u64,
@@ -789,6 +794,7 @@ struct Stream {
     packs: Vec<Option<Pack>>,
     tail: Vec<(usize, Vec<u8>)>,
     reader: Option<Worker>,
+    batch: PageBatch,
     outstanding: usize,
     slice: u32,
 }
@@ -810,6 +816,7 @@ impl Gpu {
                 packs: (0..layout.sets()).map(|_| None).collect(),
                 tail: vec![],
                 reader: None,
+                batch: PageBatch::default(),
                 outstanding: 0,
                 slice,
             }),
@@ -920,7 +927,7 @@ impl Gpu {
                 "resident_fine":pages[..vt::FINE].iter().filter(|&&n| n != 0).count(),
                 "pinned":pages[vt::FINE..].iter().filter(|&&n| n != 0).count()})
         }).collect();
-        serde_json::json!({
+        let mut report = serde_json::json!({
             "sources":layout.sources, "scans":scans,
             "detail_fallback_sources":s.neutral_detail,
             "logical_layers":s.slice as usize + layout.sets(), "atlas_base":s.slice,
@@ -940,7 +947,13 @@ impl Gpu {
             "evictions":m.evictions,"weighted_replacements":m.replacements, "stale":m.stale,"failed":m.failed,
             "upload_bytes":m.bytes,"uploaded_pages":m.uploads,"max_upload_bytes":m.peak,
             "pump_us":m.pump_us,"max_pump_us":m.max_us
-        })
+        });
+        report["transfers"] = serde_json::json!({
+            "texture_writes":m.texture_writes,"reader_empty":m.reader_empty,
+            "fill_frames":m.fill_frames,"fill_feedback_us":m.fill_feedback_us,
+            "fill_total_us":m.fill_total_us,"batch_scratch_bytes":s.batch.row.capacity(),
+        });
+        report
     }
 }
 
@@ -960,30 +973,90 @@ fn physical_page(slot: usize) -> (u32, wgpu::Origin3d) {
     })
 }
 
-fn upload(queue: &wgpu::Queue, mat: &[wgpu::Texture; 3], layer: u32, slot: usize, bytes: &[u8]) {
-    let p = vt::PITCH as u32;
-    let (mip_level, mut origin) = physical_page(slot);
+// BC5 and BC7 both store 16 bytes per 4 x 4 block. Each map of one
+// physical page is PITCH/4 compressed rows, including the border blocks.
+const MAP_BYTES: usize = vt::PITCH * vt::PITCH;
+const ROW_BYTES: usize = 4 * vt::PITCH;
+const BATCH_PAGES: usize = 8;
+
+fn write_page_row(
+    q: &wgpu::Queue, texture: &wgpu::Texture, layer: u32, first: usize, count: usize, data: &[u8],
+) {
+    let (mip_level, mut origin) = physical_page(first);
     origin.z += layer;
-    for (tex, data) in mat.iter().zip(bytes.chunks_exact(vt::PITCH.pow(2))) {
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: tex,
-                mip_level,
-                origin,
-                aspect: wgpu::TextureAspect::All,
-            },
-            data,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(p * 4),
-                rows_per_image: None,
-            },
-            wgpu::Extent3d {
-                width: p,
-                height: p,
-                depth_or_array_layers: 1,
-            },
-        );
+    let width = (count * vt::PITCH) as u32;
+    debug_assert_eq!(data.len(), count * MAP_BYTES);
+    debug_assert!(origin.x + width <= (vt::SIDE as u32 >> mip_level));
+    q.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture, mip_level, origin, aspect: wgpu::TextureAspect::All,
+        },
+        data,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0, bytes_per_row: Some(width * 4), rows_per_image: None,
+        },
+        wgpu::Extent3d { width, height: vt::PITCH as u32, depth_or_array_layers: 1 },
+    );
+}
+
+fn upload(queue: &wgpu::Queue, mat: &[wgpu::Texture; 3], layer: u32, slot: usize, bytes: &[u8]) {
+    debug_assert_eq!(bytes.len(), vt::PAGE_BYTES);
+    for (tex, data) in mat.iter().zip(bytes.chunks_exact(MAP_BYTES)) {
+        write_page_row(queue, tex, layer, slot, 1, data);
+    }
+}
+
+/// Hold a short run of admitted pages in publication order. A break in
+/// that sequence, including a slice or mip transition, ends the run.
+#[derive(Default)]
+struct PageBatch {
+    first: usize,
+    pages: Vec<Vec<u8>>,
+    row: Vec<u8>,
+    writes: u32,
+}
+
+impl PageBatch {
+    fn push(
+        &mut self, q: &wgpu::Queue, mat: &[wgpu::Texture; 3], layer: u32,
+        slot: usize, data: Vec<u8>,
+    ) {
+        debug_assert_eq!(data.len(), vt::PAGE_BYTES);
+        if !self.pages.is_empty()
+            && (slot != self.first + self.pages.len() || physical_page(slot).1.x == 0)
+        {
+            self.flush(q, mat, layer);
+        }
+        if self.pages.is_empty() { self.first = slot; }
+        self.pages.push(data);
+        if self.pages.len() == BATCH_PAGES {
+            self.flush(q, mat, layer);
+        }
+    }
+
+    fn flush(&mut self, q: &wgpu::Queue, mat: &[wgpu::Texture; 3], layer: u32) {
+        let count = self.pages.len();
+        if count == 0 { return; }
+        if count == 1 {
+            upload(q, mat, layer, self.first, &self.pages[0]);
+        } else {
+            let stride = count * ROW_BYTES;
+            let size = count * MAP_BYTES;
+            if self.row.is_empty() { self.row.resize(BATCH_PAGES * MAP_BYTES, 0); }
+            for (map, texture) in mat.iter().enumerate() {
+                let rows = &mut self.row[..size];
+                for (x, page) in self.pages.iter().enumerate() {
+                    let start = x * ROW_BYTES;
+                    let src = &page[map * MAP_BYTES..(map + 1) * MAP_BYTES];
+                    for (to, from) in rows.chunks_exact_mut(stride).zip(src.chunks_exact(ROW_BYTES)) {
+                        to[start..start + ROW_BYTES].copy_from_slice(from);
+                    }
+                }
+                write_page_row(q, texture, layer, self.first, count, rows);
+            }
+        }
+        self.pages.clear();
+        self.writes += 3;
     }
 }
 
@@ -1008,6 +1081,11 @@ impl Stream {
             },
         );
         let (budget, time_us) = cache.fill_budget(budget, idle_us, self.tail.is_empty(), self.outstanding);
+        let batch_fill = budget > MAX_UPLOAD;
+        if batch_fill {
+            cache.metrics.fill_frames += 1;
+            cache.metrics.fill_feedback_us += t.elapsed().as_micros() as u64;
+        }
         let mut count = 0u32;
         let layout = cache.layout;
         let table_bytes = layout.table();
@@ -1024,6 +1102,7 @@ impl Stream {
             } else {
                 let Some(worker) = &self.reader else { break };
                 let Ok(read) = worker.receive.try_recv() else {
+                    if self.outstanding != 0 { cache.metrics.reader_empty += 1; }
                     break;
                 };
                 let Request {
@@ -1046,10 +1125,20 @@ impl Stream {
                 let Some(slot) = cache.admit(id) else {
                     continue;
                 };
-                upload(q, mat, self.slice, slot, &data);
+                if batch_fill {
+                    self.batch.push(q, mat, self.slice, slot, data);
+                } else {
+                    upload(q, mat, self.slice, slot, &data);
+                }
             }
             count += 1;
         }
+        let writes = if batch_fill {
+            self.batch.flush(q, mat, self.slice);
+            std::mem::take(&mut self.batch.writes)
+        } else {
+            count * 3
+        };
         let mut bytes = 0;
         if count > 0 {
             // Queue writes are ordered after previous submissions. Publish
@@ -1080,7 +1169,9 @@ impl Stream {
         m.peak = m.peak.max(bytes);
         m.bytes += bytes;
         m.uploads += count as u64;
-        (bytes, count * 3 + u32::from(count > 0))
+        m.texture_writes += u64::from(writes);
+        if batch_fill { m.fill_total_us += us; }
+        (bytes, writes + u32::from(count > 0))
     }
 }
 
