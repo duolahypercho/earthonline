@@ -115,6 +115,7 @@ pub struct Bases {
     pub structures_placement: eo_render::structures::Placement,
     pub stucco_house_light_base: Option<u32>,
     shop_lights: ShopLightRegistration,
+    coverage: Option<crate::cluster_scene::coverage::Coverage>,
 }
 
 /// Slice 4 street arena (near packs): vertices, indices, objects.
@@ -681,6 +682,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         );
     }
     objects.extend(set.placeholder_objects());
+    let models_end = objects.len();
     let mut groups: Vec<GpuLodGroup> = set.groups.clone();
     // the records kept resident far out: the LOD pass measures to a sphere
     // larger by the extra reach, so the model (not the footprint) draws that far.
@@ -706,6 +708,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         };
         objects.extend(std::iter::repeat_n(GpuObject::zeroed_kit(), kit_o as usize));
     }
+    let kit_end = objects.len();
     let mut street = eo_render::street::StreetArena::default();
     if let Some(s) = &world.street {
         assert_eq!(groups.len() as u32, s.group_base);
@@ -722,6 +725,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     }
     // the grade-separated roads' arena after the street's: reserved only with
     // `--structures` and a non-empty world (else zero, and nothing above moves).
+    let street_end = objects.len();
     let structures = crate::structures::arena(world, models.vertex + model_v + kit.vertex_capacity + street.vertex_capacity, models.index + model_i + kit.index_capacity + street.index_capacity, objects.len() as u32);
     objects.extend(std::iter::repeat_n(eo_render::structures::zeroed_object(), structures.object_capacity as usize));
     if let Some(l) = &world.landmarks {
@@ -1084,7 +1088,17 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     }
     eo_render::look::set_shader_features(features);
     let extra_indices = model_i + kit.index_capacity + street.index_capacity + structures.index_capacity;
-    let cluster_set = crate::cluster_scene::prepare(world, args, ctx, extra_indices)?;
+    let coverage_requested = Renderer::city_coverage_requested();
+    let mut startup_coverage = None;
+    let cluster_set = crate::cluster_scene::prepare(
+        world, args, ctx, extra_indices,
+        coverage_requested.then_some(&mut startup_coverage),
+    )?;
+    let coverage = coverage_requested.then(|| crate::cluster_scene::coverage::Coverage::new(
+        startup_coverage,
+        [models.object as usize, models_end, kit_end, street_end, objects.len()],
+        world,
+    ));
     let mut r = Renderer::from_init_with_maps(
         ctx,
         &RendererInit {
@@ -1630,7 +1644,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         world.supermarket.as_ref().map_or(0u32, |sm| supermarket_shop_lights(sm).len() as u32)
     });
     let shop_lights = ShopLightRegistration::new(features.source_lighting, initial_interior_lights);
-    Ok((r, Bases { models, kit, street, model_arena, kit_near, far_layer, structures, structures_placement, stucco_house_light_base, shop_lights }))
+    Ok((r, Bases { models, kit, street, model_arena, kit_near, far_layer, structures, structures_placement, stucco_house_light_base, shop_lights, coverage }))
 }
 
 #[derive(Clone, Debug, Default)]
@@ -2080,6 +2094,12 @@ impl ModelRuntime {
             world_decal_slots: [None; eo_render::cc0::SLOTS as usize],
             stucco_house_light_base,
             shop_lights_generation: 0,
+        }
+    }
+
+    pub(crate) fn report_city_coverage(&self, world: &World, renderer: &Renderer, eye: Vec3, frame_id: u64) {
+        if let Some(coverage) = &self.bases.coverage {
+            coverage.frame(world, renderer, eye, frame_id);
         }
     }
 

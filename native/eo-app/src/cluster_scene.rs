@@ -7,6 +7,8 @@ use eo_render::{
 };
 use serde_json::{Value, json};
 
+pub(crate) mod coverage;
+
 /// One camera geometry path per renderer. Explicit index-only selection
 /// stays available when the play look would otherwise enable vertex pages.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -38,8 +40,19 @@ const MAX_PARENTS: usize = 128;
 const MAX_INDICES: usize = 1_200_000;
 const CELL_M: f32 = 256.0;
 
+fn cell_center(eye: [f32; 2]) -> [f32; 2] {
+    eye.map(|v| ((v / CELL_M).floor() + 0.5) * CELL_M)
+}
+
 fn candidates(objects: &[scene::GpuObject], eye: [f32; 2]) -> Vec<u32> {
-    let center = eye.map(|v| ((v / CELL_M).floor() + 0.5) * CELL_M);
+    rank_candidates(objects, eye, |_| {})
+}
+
+fn rank_candidates(
+    objects: &[scene::GpuObject], eye: [f32; 2],
+    mut observe: impl FnMut(&scene::GpuObject),
+) -> Vec<u32> {
+    let center = cell_center(eye);
     let mut ranked = std::collections::BinaryHeap::new();
     for (id, o) in objects.iter().enumerate() {
         if o.copy != 0
@@ -63,6 +76,7 @@ fn candidates(objects: &[scene::GpuObject], eye: [f32; 2]) -> Vec<u32> {
         if distance > CELL_M * 2.0 || !distance.is_finite() {
             continue;
         }
+        observe(o);
         // Prefer detailed static geometry. Reuse one cook throughout a cell.
         ranked.push((
             !detailed,
@@ -94,11 +108,17 @@ fn opaque_uv0(materials: &eo_render::authored::MaterialTable, id: usize) -> bool
     })
 }
 
-pub fn prepare(
+fn opaque_candidate(o: &scene::GpuObject, rows: &[eo_render::authored::GpuMaterial]) -> bool {
+    o.kind == o.object_kind()
+        && cluster_geometry::submission::opaque_material(rows, o.material as usize).unwrap_or(false)
+}
+
+pub(crate) fn prepare(
     world: &World,
     args: &Args,
     ctx: &eo_render::GpuContext,
     extra_indices: u32,
+    startup_coverage: Option<&mut Option<coverage::Startup>>,
 ) -> anyhow::Result<Option<Cooked>> {
     // A standalone cluster-HZB request still opts an ordinary camera into
     // clustered draws. Never override an explicit disable or multiply a page set.
@@ -121,6 +141,7 @@ pub fn prepare(
         .map_or_else(crate::bench::spawn, |c| [c.eye.x, c.eye.z]);
     let s = &world.scene;
     let mut ids = candidates(&s.objects, eye);
+    let shortlist = startup_coverage.as_ref().map(|_| ids.clone());
     let dir = crate::cache_dir(args)
         .filter(|_| crate::last_switch("cluster-cache") != Some(false))
         .map(|p| p.join("geometry"));
@@ -138,13 +159,7 @@ pub fn prepare(
         if nanite_lod {
             // Alpha-test descriptors can override an otherwise opaque parent.
             // Leave these primitives entirely in their original raster path.
-            ids.retain(|&id| {
-                let o = &s.objects[id as usize];
-                o.kind == o.object_kind()
-                    && cluster_geometry::submission::opaque_material(
-                        &materials.gpu, o.material as usize,
-                    ).unwrap_or(false)
-            });
+            ids.retain(|&id| opaque_candidate(&s.objects[id as usize], &materials.gpu));
         }
         let mapped: Vec<_> = ids
             .iter()
@@ -197,6 +212,15 @@ pub fn prepare(
         eye,
         cooked.clusters.iter().filter(|c| c.children != 0).count()
     );
+    if let (Some(out), Some(shortlist)) = (startup_coverage, shortlist) {
+        *out = Some(coverage::Startup {
+            eye,
+            shortlist,
+            material_filter_applied: nanite_pages && shared && nanite_lod,
+            post_filter: ids,
+            cooked_parents: cooked.object_ids.clone(),
+        });
+    }
     cooked.stream_kit = Some(cluster_geometry::KitConfig {
         cache_dir: dir.map(|p| p.join("kit")),
         storage: if shared {
