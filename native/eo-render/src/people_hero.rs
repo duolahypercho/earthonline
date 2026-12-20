@@ -3741,8 +3741,9 @@ impl PeopleHeroGpu {
                 }
             }
             strands.prepare_frame(queue, cam, key_dir, wind_xy_gust, t_mod, dt_sec, height, temporal, &insts, &bases, &sinsts, &heads);
-            self.portrait_passes.store(Self::PREPARED, Ordering::Relaxed);
         }
+        // Camera, skin and velocity state are shared by strand and proxy grooms.
+        self.portrait_passes.store(Self::PREPARED, Ordering::Relaxed);
     }
 
     /// Stage 1: GPU compute morph + skinning pass (`people_skin_morph.wgsl`), optionally

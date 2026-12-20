@@ -443,7 +443,7 @@ fn fitted_skin_query_measures_only_the_candidate_with_the_current_camera() {
         assert!(sample(&cam).is_none());
         assert_eq!(agents.upload_hero_output(&ctx.queue, &[a], &frame), (1, 1));
         let front = sample(&cam).unwrap();
-        eprintln!("visible skin {front}");
+        eprintln!("visible skin {front}, passes {}", h.portrait_draws());
         assert_eq!(front["skin_visible"], true);
         assert_eq!(front["agent_index"], 0);
         let mut away = cam.clone();
