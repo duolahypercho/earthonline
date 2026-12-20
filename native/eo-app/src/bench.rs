@@ -758,6 +758,7 @@ fn optics_json(look: &eo_render::look::LookOptions, rt_live: bool, photo_dof: Op
         },
     });
     optics["shader_features"]["neutral_sun_key"] = json!(f.neutral_sun_key);
+    optics["shader_features"]["daylight_shoulder"] = json!(f.daylight_shoulder_active());
     optics
 }
 
@@ -2878,6 +2879,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         out["cine_camera"]["shade_balance"] = json!(bit(eo_render::cine_post::CAM_BIT_SHADE_BAL));
         out["cine_camera"]["anamorphic_lens"] = json!(bit(eo_render::cine_post::CAM_BIT_ANAMORPHIC));
         out["cine_camera"]["shade_exposure"] = json!(bit(eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE));
+        out["cine_camera"]["daylight_shoulder"] = json!(bit(eo_render::cine_post::CAM_BIT_DAYLIGHT_SHOULDER));
         out["cine_camera"]["adapt_glare"] = json!(bit(eo_render::cine_post::CAM_BIT_ADAPT_GLARE));
     }
     if renderer.far_shadow.attached() {

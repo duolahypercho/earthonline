@@ -3371,7 +3371,8 @@ impl ShaderFeatures {
             lamp_streaks: o.sky.lamp_streaks,
             camera: o.look.is_cinematic() && o.sky.cine_camera,
             camera_bits: if o.look.is_cinematic() && o.sky.cine_camera {
-                o.sky.cam_bits & (crate::cine_post::CAM_BITS_ALL | crate::cine_post::CAM_BIT_SHADE_EXPOSURE | crate::cine_post::CAM_BIT_ADAPT_GLARE)
+                o.sky.cam_bits & (crate::cine_post::CAM_BITS_ALL | crate::cine_post::CAM_BIT_SHADE_EXPOSURE | crate::cine_post::CAM_BIT_ADAPT_GLARE
+                    | crate::cine_post::CAM_BIT_DAYLIGHT_SHOULDER)
             } else {
                 0
             },
@@ -3528,6 +3529,14 @@ impl ShaderFeatures {
             ground_contact_blend: o.ground_contact_blend,
             micro_shadow: o.micro_shadow,
         }
+    }
+
+    /// The Hyper display curve alone owns the daylight shoulder.
+    pub fn daylight_shoulder_active(&self) -> bool {
+        self.camera && self.hyper_tonemap && !self.scene_tonemap
+            && self.camera_bits & crate::cine_post::CAM_BIT_METER != 0
+            && self.camera_bits & crate::cine_post::CAM_BIT_DAYLIGHT_SHOULDER != 0
+            && !crate::one_camera::enabled()
     }
 
     /// Brushed finishes use the physical material model in every draw path.
@@ -4315,6 +4324,7 @@ fn sf_select_full(
         "TAG_MATERIALS_ALL" => crate::pbr_pipeline::tag_materials(),
         "PHOTO_TONEMAP" => f.photo_tonemap,
         "HYPER_TONEMAP" => f.hyper_tonemap,
+        "HYPER_DAYLIGHT_SHOULDER" => f.daylight_shoulder_active(),
         "HYPER_SHADE_EXPOSURE" => f.hyper_tonemap && f.camera_bits & crate::cine_post::CAM_BIT_SHADE_EXPOSURE != 0,
         "SCENE_TONEMAP" => f.scene_tonemap,
         "STATION_PATINA" => f.station_patina && weather_fx_floor,

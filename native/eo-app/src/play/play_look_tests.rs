@@ -185,6 +185,37 @@ fn ground_transport_matches_play_and_capture_and_respects_overrides() {
 }
 
 #[test]
+fn daylight_shoulder_is_opt_in_and_independent_of_shade_exposure() {
+    use eo_render::{cine_post::CAM_BIT_DAYLIGHT_SHOULDER as BIT, look::ShaderFeatures};
+    let (on, off) = ("--daylight-shoulder", "--no-daylight-shoulder");
+    let features = |a: &Args| ShaderFeatures::of(&a.look, false, false, false);
+    for shade in ["--shade-exposure", "--no-shade-exposure"] {
+        let base = play(&[shade]).0;
+        assert_eq!(base.look.sky.cam_bits & BIT, 0);
+        for flags in [&[shade, on][..], &[shade, off, on]] {
+            let a = play(flags).0;
+            let b = main_parse(&[&["--play-look"], flags].concat());
+            for parsed in [a, b] {
+                assert_eq!(parsed.look.sky.cam_bits, base.look.sky.cam_bits | BIT);
+                assert!(features(&parsed).daylight_shoulder_active());
+            }
+        }
+        // An explicit camera request also enables chroma and anamorphic lens options.
+        let explicit = play(&[shade, "--cine-camera"]).0.look.sky.cam_bits;
+        assert_eq!(play(&[on, shade, "--cine-camera"]).0.look.sky.cam_bits, explicit | BIT);
+        let capture = main_parse(&["--play-look", shade, "--cine-camera"]);
+        assert_eq!(main_parse(&["--play-look", on, shade, "--cine-camera"]).look.sky.cam_bits, capture.look.sky.cam_bits | BIT);
+        let restored = play(&[shade, on, off]).0;
+        assert_eq!(restored.look.sky.cam_bits, base.look.sky.cam_bits);
+        let post = |a: &Args| eo_render::look::with_shader_features(features(a), eo_render::cine_post::shader_source);
+        assert_eq!(post(&base), post(&restored));
+    }
+    for disable in ["--no-cine-camera", "--no-hyper-tonemap", "--no-photo-meter", "--scene-tonemap"] {
+        assert!(!features(&play(&[on, disable]).0).daylight_shoulder_active());
+    }
+}
+
+#[test]
 fn shade_exposure_matches_play_and_capture_and_is_reversible() {
     let opt = eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE;
     let (on, off) = ("--shade-exposure", "--no-shade-exposure");

@@ -565,6 +565,7 @@ pub(crate) fn apply_feature_overrides_with(
                 let keep_opt_in = args.look.sky.cam_bits
                     & (eo_render::cine_post::CAM_BIT_ANAMORPHIC
                         | eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE
+                        | eo_render::cine_post::CAM_BIT_DAYLIGHT_SHOULDER
                         | eo_render::cine_post::CAM_BIT_ADAPT_GLARE);
                 args.look.sky.cam_bits = ALL_CAM_BITS | keep_opt_in;
                 if args.look.photo_finish == 0 {
@@ -999,6 +1000,8 @@ impl Flags {
                 "--no-adapt-glare" => args.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_ADAPT_GLARE,
                 "--shade-exposure" => args.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE,
                 "--no-shade-exposure" => args.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE,
+                "--daylight-shoulder" => args.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_DAYLIGHT_SHOULDER,
+                "--no-daylight-shoulder" => args.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_DAYLIGHT_SHOULDER,
                 "--car-finish" => args.look.car_finish = 1,
                 "--no-car-finish" => args.look.car_finish = 0,
                 "--car-lamps" => args.look.car_lamps = 1,

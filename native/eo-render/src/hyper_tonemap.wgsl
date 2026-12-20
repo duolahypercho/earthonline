@@ -78,6 +78,23 @@ fn cam_hyper_tonemap(x0: vec3<f32>, day: f32) -> vec3<f32> {
     return cam_hyper_color_render(base, day);
 }
 
+// sf:HYPER_DAYLIGHT_SHOULDER+
+// Return some of the meter's lift on a bright diffuse surface. One multiplier
+// preserves graded RGB ratios. Release the correction towards intense peaks
+// in exposed light, before the display curve has compressed them into white.
+fn cam_daylight_shoulder(graded: vec3<f32>, exposed: vec3<f32>, gain: f32) -> vec3<f32> {
+    let y = dot(graded, CAM_LW);
+    let peak = max(exposed.r, max(exposed.g, exposed.b));
+    if (cine.cam8.x <= 0.0 || gain <= 1.0 || y <= 0.125 || peak >= 2.16 || transport_enabled(16u)) {
+        return graded;
+    }
+    let lift = min(log2(gain) / 2.5, 1.0);
+    let body = smoothstep(-3.0, log2(2.0 / 3.0), log2(y));
+    let protect = smoothstep(log2(0.72), log2(2.16), log2(max(peak, 1e-8)));
+    return graded * exp2(-0.85 * cine.cam8.x * lift * body * (1.0 - protect));
+}
+
+// sf:end
 // sf:HYPER_SHADE_EXPOSURE+
 // Retain the luminance contrast recorded by an exposed daylight sensor below
 // middle grey. A single display-linear gain preserves the graded hue. The
@@ -251,10 +268,16 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
 
     // 8. One display transform for the resolved HDR scene and optical effects.
     let day = cam_daylight(look.sun.y);
-// sf:HYPER_SHADE_EXPOSURE-
+// sf:HYPER_SHADE_EXPOSURE|HYPER_DAYLIGHT_SHOULDER-
     var d = to_srgb(cam_hyper_tonemap(x, day));
-// sf:HYPER_SHADE_EXPOSURE+
+// sf:HYPER_SHADE_EXPOSURE&!HYPER_DAYLIGHT_SHOULDER+
     var d = to_srgb(cam_hyper_shade_response(cam_hyper_tonemap(x, day), x, cine.cam8.y));
+// sf:HYPER_DAYLIGHT_SHOULDER+
+    var graded = cam_hyper_tonemap(x, day);
+// sf:HYPER_DAYLIGHT_SHOULDER&HYPER_SHADE_EXPOSURE+
+    graded = cam_hyper_shade_response(graded, x, cine.cam8.y);
+// sf:HYPER_DAYLIGHT_SHOULDER+
+    var d = to_srgb(cam_daylight_shoulder(graded, x, g_exp));
 // sf:end
 
     // 9. Triangular display dither (+-1 step of 8-bit) to prevent dark-toe and sky banding.

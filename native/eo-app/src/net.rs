@@ -471,11 +471,14 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--scene-tonemap" | "--no-scene-tonemap" => a.look.scene_tonemap = s == "--scene-tonemap",
             "--shade-exposure" => a.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE,
             "--no-shade-exposure" => a.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE,
+            "--daylight-shoulder" => a.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_DAYLIGHT_SHOULDER,
+            "--no-daylight-shoulder" => a.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_DAYLIGHT_SHOULDER,
             "--cine-camera" | "--no-cine-camera" => {
                 let on = s == "--cine-camera";
                 a.look.sky.cine_camera = on;
                 let keep = a.look.sky.cam_bits
-                    & (eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE | eo_render::cine_post::CAM_BIT_ADAPT_GLARE);
+                    & (eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE | eo_render::cine_post::CAM_BIT_ADAPT_GLARE
+                       | eo_render::cine_post::CAM_BIT_DAYLIGHT_SHOULDER);
                 a.look.sky.cam_bits = if on { eo_render::cine_post::CAM_BITS_ALL | keep } else { 0 };
             }
             "--anamorphic" | "--no-anamorphic" => a.look.anamorphic = s == "--anamorphic",
@@ -3295,6 +3298,15 @@ mod tests {
     fn online_look(flags: &[&str]) -> eo_render::look::LookOptions {
         let raw: Vec<String> = ["--connect", "local", "--look", "cinematic", "--cine-camera"].iter().chain(flags).map(|s| s.to_string()).collect();
         parse(&raw).unwrap().0.look
+    }
+
+    #[test]
+    fn daylight_shoulder_online_is_opt_in() {
+        let base = online_look(&[]).sky.cam_bits;
+        let on = "--daylight-shoulder";
+        assert_eq!(base & eo_render::cine_post::CAM_BIT_DAYLIGHT_SHOULDER, 0);
+        assert_eq!(online_look(&[on]).sky.cam_bits, base | eo_render::cine_post::CAM_BIT_DAYLIGHT_SHOULDER);
+        assert_eq!(online_look(&[on, "--no-daylight-shoulder"]).sky.cam_bits, base);
     }
 
     #[test]

@@ -165,6 +165,7 @@ pub struct CineUniform {
     /// (`--camera-print`) x the toe's slope in the deep shadows (`print_toe`), y its
     /// curve's constant (`toe_offset_at`); with the hyper camera's
     /// `--shade-exposure`, y is the outdoor daylight shadow recovery weight.
+    /// Hyper does not use the print toe. With `--daylight-shoulder`, x holds its outdoor weight.
     /// z (`--sunlit-meter`) the hour's day share
     /// the sunlit hold applies at; w (`--shade-balance`) the day share the shade's balance
     /// applies at. Zero without the features.
@@ -689,6 +690,7 @@ pub const CAM_SHADE_SLOTS: u64 = 8;
 /// (cine_camera.wgsl `cam_build`): the surfaces' weight, the sunlit weight, and the
 /// sunlit blocks' EV over `CAM_SUNLIT_EV[0]` summed by weight (x 64).
 pub const CAM_SUNLIT_SLOTS: u64 = 3;
+mod daylight_shoulder;
 mod shade_exposure;
 
 /// (`--anamorphic-lens` / `--no-anamorphic-lens`) physically grounded vintage 2x cylindrical
@@ -789,6 +791,8 @@ pub const CAM_BIT_SHADE_EXPOSURE: u32 = 1 << 14;
 /// that smoothly fades to exact zero over ~0.6-1.6 s as the eye adapts). Auto-ON in
 /// `--play` and `--play-look`; kept out of `CAM_BITS_ALL` so plain/`--quality` tiers stay untouched.
 pub const CAM_BIT_ADAPT_GLARE: u32 = 1 << 15;
+/// Opt-in compensation for lifted daylight midtones on the Hyper display path.
+pub const CAM_BIT_DAYLIGHT_SHOULDER: u32 = 1 << 16;
 pub const CAM_BITS_ALL: u32 = CAM_BIT_TONE | CAM_BIT_WB | CAM_BIT_HALATION | CAM_BIT_SHARPEN | CAM_BIT_FLARE | CAM_BIT_RESOLVE | CAM_BIT_PRINT | CAM_BIT_HUE | CAM_BIT_METER | CAM_BIT_CHROMA | CAM_BIT_WB_LUMA | CAM_BIT_SUNLIT | CAM_BIT_SHADE_BAL | CAM_BIT_ANAMORPHIC;
 /// (`--camera-chroma`) the profile's chroma gain about luminance (INFERRED: 0.061 / 0.051,
 /// rounded down so the shaded leaves, 0.025 against 0.027, are not pushed past the photos).
@@ -3401,6 +3405,17 @@ impl CineGpu {
             if crate::look::shader_features().hyper_tonemap && !crate::one_camera::enabled() {
                 u.apply_hyper_shade_exposure(sun_alt_deg, indoor);
             }
+        }
+        if camera && bits & CAM_BIT_DAYLIGHT_SHOULDER != 0 && crate::look::shader_features().daylight_shoulder_active() {
+            // Write after the indoor print-toe adjustments. The meter reads only cam8.zw.
+            let indoor = lift_car_w.max(f64::from(garage_indoor)).max(f64::from(station_indoor))
+                .max(f64::from(bore_awareness(bore_depth_m)));
+            let truth = eo_look::light_truth::light_truth();
+            u.cam8[0] = if truth.true_dark || truth.luminance_view {
+                0.0
+            } else {
+                daylight_shoulder::weight(sun_alt_deg, overcast, indoor)
+            };
         }
         if camera && eo_look::light_truth::light_truth().true_dark {
             true_dark_camera(&mut u);
