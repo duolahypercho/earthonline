@@ -407,13 +407,13 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
             compilation_options: Default::default(), cache: None,
         });
         let output = alloc(144, U::STORAGE | U::COPY_SRC);
-        let readback = alloc(144, U::MAP_READ | U::COPY_DST);
         let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None, layout: &bgl, entries: &[wgpu::BindGroupEntry {
                 binding: 0, resource: output.as_entire_binding(),
             }],
         });
-        let step = |serial, demand: [Demand;2], time: f32, generation, active: [bool;2], expected_builds| -> [[f32;4];9] {
+        let submit = |serial, demand: [Demand;2], time: f32, generation, active: [bool;2], expected_builds| {
+            let readback = alloc(144, U::MAP_READ | U::COPY_DST);
             q.write_buffer(&params, 0, &wind_probe_params(time, 2));
             // A stale generation must fail even if the slot ID is unchanged.
             let mut current = plants;
@@ -447,6 +447,9 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
             }
             enc.copy_buffer_to_buffer(&output, 0, &readback, 0, 144);
             q.submit([enc.finish()]);
+            (serial, generation, active, readback)
+        };
+        let verify = |(serial, generation, active, readback): (u64, u64, [bool; 2], Buffer)| {
             let result: [[f32;4];9] = bytemuck::pod_read_unaligned(&crate::read_mapped(&ctx, &readback).unwrap());
             let slot_one = (RT_DYN_BIT | (gpu.bank.layout.instance(1) / DYN_INST_WORDS) as u32) as f32;
             let third_face = if generation == 10 { [0.,0.,slot_one,slot_one] } else { [1.,1.,-1.,-1.] };
@@ -477,6 +480,9 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
             }
             result
         };
+        let step = |serial, demand, time, generation, active, builds| {
+            verify(submit(serial, demand, time, generation, active, builds))
+        };
         let camera = Demand { camera: 1, c0: 0 };
         let sun = Demand { camera: 0, c0: 1 };
         let off = Demand::default();
@@ -501,5 +507,17 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
         step(11, [camera,sun], 3., 10, [true;2], 1);
         step(12, [camera,sun], 3., 11, [true;2], 1);
         assert_eq!(gpu.report(12)["allocated_blas_slots"], 2);
+
+        // No map or CPU fence between submissions. Every readback must
+        // retain the shape and pose that belonged to its own TLAS.
+        let burst = [10, 11, 8, 10, 9, 8, 10, 9].into_iter().enumerate().map(|(i, generation)| {
+            let builds = if i == 0 { 2 } else { 1 };
+            submit(13 + i as u64, [camera, sun], 1., generation, [true; 2], builds)
+        }).collect::<Vec<_>>();
+        for proof in burst {
+            let expected = if proof.1 == 8 { shifted[0][3] } else { initial[0][3] };
+            let frame = verify(proof);
+            assert!((frame[0][3] - expected).abs() < 0.002);
+        }
     });
 }
