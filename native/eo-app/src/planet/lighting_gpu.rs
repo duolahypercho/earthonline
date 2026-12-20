@@ -32,18 +32,24 @@ fn planet_lumen_one_flight_across_registered_packages() -> Result<()> {
 }
 
 fn check_lighting(test: Check<'_>) -> Result<()> {
-    let (Some(campus), Some(berlin)) = (
-        std::env::var_os("EO_PLANET_CANBERRA"),
-        std::env::var_os("EO_PLANET_BERLIN"),
-    ) else {
+    let surface = matches!(test, Check::Surface(_));
+    let campus = std::env::var_os("EO_PLANET_CANBERRA");
+    let berlin = std::env::var_os("EO_PLANET_BERLIN").map(PathBuf::from);
+    if !surface && (campus.is_none() || berlin.is_none()) {
         eprintln!("SKIP optional Canberra and Berlin package pair absent");
         return Ok(());
-    };
+    }
+    let campus =
+        campus.context("set EO_PLANET_CANBERRA for the isolated regional material check")?;
     let _ray_request = RayRequest(rt_scene::wanted());
     rt_scene::set_wanted(true);
     let opts = GpuOptions::default();
     let ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts)?;
     if !ctx.ray_query {
+        anyhow::ensure!(
+            !surface,
+            "native ray queries required for the regional material check"
+        );
         eprintln!("SKIP no native ray queries");
         return Ok(());
     }
@@ -56,7 +62,7 @@ fn check_lighting(test: Check<'_>) -> Result<()> {
         surface_lighting: true,
         ..look::ShaderFeatures::NONE
     };
-    let run = || exercise(&ctx, Path::new(&campus), Path::new(&berlin), test);
+    let run = || exercise(&ctx, Path::new(&campus), berlin.as_deref(), test);
     let with_refl = || rt_reflect::with_lumen_reflections(true, run);
     let with_cache = || radiance_cache::with_lumen_radiance_cache(true, with_refl);
     let with_bounce = || rt_gi::with_lumen_radiosity(true, with_cache);
@@ -68,7 +74,7 @@ fn check_lighting(test: Check<'_>) -> Result<()> {
     })
 }
 
-fn exercise(ctx: &GpuContext, campus: &Path, berlin: &Path, test: Check<'_>) -> Result<()> {
+fn exercise(ctx: &GpuContext, campus: &Path, berlin: Option<&Path>, test: Check<'_>) -> Result<()> {
     let grid = tests::grid();
     let lib = KitLibrary::load()?;
     let (set, authored) = registry(&grid, &lib)?;
@@ -97,6 +103,7 @@ fn exercise(ctx: &GpuContext, campus: &Path, berlin: &Path, test: Check<'_>) -> 
             height,
         );
     }
+    let berlin = berlin.context("set EO_PLANET_BERLIN for the two-stop route")?;
     if matches!(test, Check::Flight) {
         return fly_route(
             ctx,

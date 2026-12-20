@@ -5,10 +5,11 @@ use super::*;
 use eo_render::{cc0, pbr_pipeline as pbr, upload::UploadQueue};
 use std::time::{Duration, Instant};
 
-struct Restore((u32, u32));
+struct Restore((u32, u32), bool);
 impl Drop for Restore {
     fn drop(&mut self) {
         pbr::restore(self.0);
+        eo_assets::cc0::set_rough_mips(self.1);
     }
 }
 
@@ -24,7 +25,8 @@ fn planet_regional_surface_uses_city_4k_and_traced_water() -> Result<()> {
         std::env::args().any(|s| s == "--test-threads=1"),
         "isolate the city shader profile"
     );
-    let _restore = Restore(pbr::snapshot());
+    let _restore = Restore(pbr::snapshot(), eo_assets::cc0::rough_mips());
+    eo_assets::cc0::set_rough_mips(true);
     pbr::set_from_args(&[
         "--virtual-texturing",
         "--virtual-texturing-city",
@@ -103,6 +105,13 @@ pub(super) fn compare(
         );
         cam.fov_y_deg = 54.;
         let mut view = |scene: &Arc<Scene>, tag: &str| -> Result<Vec<u8>> {
+            renderer.set_planet(ctx, None, false);
+            let masked = tag.starts_with("masked");
+            renderer.cc0.set_options(if masked {
+                cc0::RUN_DEFAULT & !cc0::RUN_GROUND
+            } else {
+                cc0::RUN_DEFAULT
+            });
             renderer.set_planet(ctx, Some(scene), false);
             let image = draw(
                 ctx,
@@ -116,7 +125,10 @@ pub(super) fn compare(
             let lit = renderer.planet_lighting_status().unwrap();
             assert_eq!(lit["live"], true, "{lit}");
             let surface = renderer.planet_surface_status().unwrap();
-            assert_eq!(surface["active"], tag == "detail");
+            assert_eq!(surface["active"], tag == "detail" || masked);
+            if masked {
+                assert_eq!(surface["ground_ready"], false);
+            }
             if tag == "detail" {
                 assert_eq!(surface["ground_ready"], true, "{surface}");
                 assert_eq!(surface["scan_resolution"], 4096);
@@ -145,25 +157,45 @@ pub(super) fn compare(
         cook.surface_detail = true;
         let detail = cook.build(opts.start.unwrap(), None)?;
         assert_eq!(cut.scene.triangles(), detail.scene.triangles());
+        let masked = if !ocean {
+            Some(view(&detail.scene, "masked-before")?)
+        } else {
+            None
+        };
         let on = view(&detail.scene, "detail")?;
-        let restored = view(&cut.scene, "after")?;
-        let mut changed = 0;
-        let mut noise = 0;
-        for ((a, b), c) in baseline
-            .chunks_exact(4)
-            .zip(on.chunks_exact(4))
-            .zip(restored.chunks_exact(4))
-        {
-            let delta = |s: &[u8]| (0..3).map(|i| s[i].abs_diff(a[i])).max().unwrap();
-            let n = delta(c);
-            changed += u32::from(delta(b) > n.saturating_add(3));
-            noise += u32::from(n > 3);
+        if let Some(masked) = masked {
+            let after = view(&detail.scene, "masked-after")?;
+            verify_difference("CC0 ground maps", width, height, &masked, &on, &after);
         }
-        eprintln!(
-            "regional {name} {width}x{height}: {changed} changes above rollback noise, {noise} rollback changes"
-        );
-        assert!(changed > width * height / 20 && changed > noise);
+        let restored = view(&cut.scene, "after")?;
+        verify_difference(name, width, height, &baseline, &on, &restored);
         renderer.set_planet(ctx, None, false);
     }
     Ok(())
+}
+
+fn verify_difference(
+    name: &str,
+    width: u32,
+    height: u32,
+    baseline: &[u8],
+    on: &[u8],
+    restored: &[u8],
+) {
+    let mut changed = 0;
+    let mut noise = 0;
+    for ((a, b), c) in baseline
+        .chunks_exact(4)
+        .zip(on.chunks_exact(4))
+        .zip(restored.chunks_exact(4))
+    {
+        let delta = |s: &[u8]| (0..3).map(|i| s[i].abs_diff(a[i])).max().unwrap();
+        let n = delta(c);
+        changed += u32::from(delta(b) > n.saturating_add(3));
+        noise += u32::from(n > 3);
+    }
+    eprintln!(
+        "regional {name} {width}x{height}: {changed} changes above rollback noise, {noise} rollback changes"
+    );
+    assert!(changed > width * height / 20 && changed > noise);
 }
