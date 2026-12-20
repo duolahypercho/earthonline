@@ -4299,6 +4299,7 @@ fn sf_select_full(
         "TAG_MATERIALS_ALL" => crate::pbr_pipeline::tag_materials(),
         "PHOTO_TONEMAP" => f.photo_tonemap,
         "HYPER_TONEMAP" => f.hyper_tonemap,
+        "HYPER_SHADE_EXPOSURE" => f.hyper_tonemap && f.camera_bits & crate::cine_post::CAM_BIT_SHADE_EXPOSURE != 0,
         "SCENE_TONEMAP" => f.scene_tonemap,
         "STATION_PATINA" => f.station_patina && weather_fx_floor,
         "STATION_PATINA_ALL" => f.station_patina,
