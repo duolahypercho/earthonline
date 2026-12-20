@@ -1,0 +1,542 @@
+//! Exercise the actual shared-bank selection, raster and shading lifecycle.
+use super::*;
+use crate::{
+    COUNTER_WORDS, Camera, CullParams, RendererInit,
+    authored::GpuMaterial,
+    cluster_draw::{ClusterDraw, arena, kit},
+    cluster_geometry::{CLUSTER_TRIANGLES, Cooked, KitConfig, MISSING, Storage},
+    scene::{GpuObject, LOD_NEAR, ObjectKind},
+};
+use bytemuck::Zeroable;
+use glam::Vec3;
+use std::cell::Cell;
+
+const WIDTH: u32 = 13;
+const HEIGHT: u32 = 7;
+const KIT: u32 = 1;
+const MODEL: u32 = 2;
+const KIT_FACES: usize = 63;
+const BOUNDS: ([f32; 3], [f32; 3]) = ([-1., -1., -5.], [1., 1., -4.]);
+const ATTRS: [wgpu::VertexAttribute; 2] = [
+    wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Float32x3,
+        offset: 0,
+        shader_location: 0,
+    },
+    wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Uint32,
+        offset: 16,
+        shader_location: 1,
+    },
+];
+
+// Read the live scene object and the kit's per-vertex material offset.
+// The geometry projects analytically to individual pixel centers.
+const PROJECTION: &str = r#"
+struct Object {
+    lo: vec3f, index_count: u32,
+    hi: vec3f, first_index: u32,
+    base_vertex: i32, kind: u32, copy: u32, material: u32,
+    lod: vec4u,
+}
+@group(0) @binding(0) var<storage, read> objects: array<Object>;
+struct VOut {
+    @builtin(position) clip: vec4f,
+    @location(4) @interpolate(flat) object: u32,
+    @location(5) @interpolate(flat) material: u32,
+}
+@vertex
+fn vs(@location(0) pos: vec3f, @location(1) color: u32,
+      @builtin(instance_index) inst: u32,) -> VOut {
+    let o = objects[inst];
+    var out: VOut;
+    out.clip = vec4f(pos.xy, 0.5, 1.);
+    out.object = inst;
+    out.material = o.material + select(0u, color >> 24u, o.kind == 5u);
+    return out;
+}
+@fragment
+fn fs_ids(in: VOut) -> @location(0) vec2u {
+    return vec2u(in.object, in.material);
+}
+"#;
+
+fn face(vertices: &mut Vec<Vertex>, pixel: u32, offset: u32, base: u32) -> [u32; 3] {
+    let first = vertices.len() as u32 - base;
+    let x = pixel % WIDTH;
+    let y = pixel / WIDTH;
+    for (dx, dy) in [(0.1, 0.1), (0.9, 0.1), (0.5, 0.9)] {
+        vertices.push(Vertex {
+            pos: [
+                2. * (x as f32 + dx) / WIDTH as f32 - 1.,
+                1. - 2. * (y as f32 + dy) / HEIGHT as f32,
+                -4.5,
+            ],
+            normal: 0,
+            color: offset << 24,
+        });
+    }
+    [first, first + 1, first + 2]
+}
+
+fn kit_mesh(base_material: u32, offsets: &[u32]) -> kit::Candidate {
+    let mut mesh = Cooked {
+        shared: true,
+        object_ids: vec![0],
+        ..Default::default()
+    };
+    for i in 0..offsets.len() as u32 {
+        mesh.coarse_indices.push(3 * i);
+        mesh.clusters.push(Cluster {
+            min: BOUNDS.0,
+            max: BOUNDS.1,
+            coarse_first: i,
+            coarse_count: 3,
+            page: MISSING,
+            ..Cluster::zeroed()
+        });
+    }
+    kit::Candidate {
+        object: 0,
+        kind: ObjectKind::Kit,
+        materials: offsets.iter().map(|i| base_material + i).collect(),
+        vertex_start: 0,
+        vertex_count: offsets.len() as u32 * 3,
+        min: BOUNDS.0.into(),
+        max: BOUNDS.1.into(),
+        mesh: Arc::new(mesh),
+    }
+}
+
+fn material_pipeline(
+    d: &wgpu::Device,
+    city: &wgpu::BindGroupLayout,
+    light: &wgpu::BindGroupLayout,
+    shading: &shading::Shading,
+) -> wgpu::RenderPipeline {
+    let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("Streamed city material IDs"),
+        source: wgpu::ShaderSource::Wgsl(ownership::source(PROJECTION.to_owned()).into()),
+    });
+    let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: None,
+        bind_group_layouts: &[Some(city), Some(light), Some(&shading.ownership.layout)],
+        immediate_size: 0,
+    });
+    d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: None,
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs"),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: size_of::<Vertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &ATTRS,
+            })],
+        },
+        primitive: Default::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: crate::DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Greater),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_ids"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: crate::IDS_FORMAT,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+#[test]
+fn nanite_streamed_camera_reuses_banks_on_gpu() {
+    let opts = crate::GpuOptions::default();
+    let ctx = match GpuContext::new(GpuContext::create_instance(&opts), None, opts) {
+        Ok(ctx) => ctx,
+        Err(e) if e.to_string().contains("no GPU adapter") => {
+            eprintln!("SKIP streamed Nanite GPU readback: {e}");
+            return;
+        }
+        Err(e) => panic!("{e}"),
+    };
+    let d = &ctx.device;
+    let q = &ctx.queue;
+    if d.limits().max_storage_buffers_per_shader_stage < 11
+        || !d.features().contains(wgpu::Features::PRIMITIVE_INDEX)
+        || !ctx
+            .adapter
+            .get_downlevel_capabilities()
+            .flags
+            .contains(wgpu::DownlevelFlags::FRAGMENT_WRITABLE_STORAGE)
+    {
+        eprintln!("SKIP streamed Nanite: hardware visibility unavailable");
+        return;
+    }
+
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    let offsets: Vec<_> = (0..KIT_FACES as u32).collect();
+    for &i in &offsets {
+        indices.extend(face(&mut vertices, i, i, 0));
+    }
+    let new_kit_base = vertices.len() as u32;
+    let new_kit_first = indices.len() as u32;
+    for (pixel, offset) in [(64, 3), (65, 5)] {
+        indices.extend(face(&mut vertices, pixel, offset, new_kit_base));
+    }
+    let model_base = vertices.len() as u32;
+    let model_first = indices.len() as u32;
+    indices.extend(face(&mut vertices, 0, 0, model_base));
+    indices.extend(vec![0; (CLUSTER_TRIANGLES - 1) * 3]);
+    indices.extend(face(&mut vertices, 63, 0, model_base));
+
+    let object = |kind, first, count, base, material| {
+        let mut o = GpuObject::new(kind, BOUNDS.0, BOUNDS.1, first, count, base);
+        o.material = material;
+        o.lod_role = LOD_NEAR;
+        o
+    };
+    let old_kit = object(ObjectKind::Kit, 0, KIT_FACES as u32 * 3, 0, 100);
+    let new_kit = object(ObjectKind::Kit, new_kit_first, 6, new_kit_base as i32, 180);
+    let model = object(
+        ObjectKind::Model,
+        model_first,
+        (CLUSTER_TRIANGLES as u32 + 1) * 3,
+        model_base as i32,
+        220,
+    );
+    let objects = [GpuObject::zeroed(), old_kit, model];
+    let materials = [GpuMaterial::vertex_colour(); 256];
+    let init = RendererInit {
+        vertices: &vertices,
+        indices: &indices,
+        objects: &objects,
+        extra_vertices: 0,
+        extra_indices: 0,
+        materials: &materials,
+        groups: &[],
+        hlod_enter_m: 0.,
+        hlod_exit_m: 0.,
+        kit_layers: 0,
+        kit_res: 0,
+        color_format: crate::IDS_FORMAT,
+        sample_count: 1,
+        multiplier: 1,
+        debug_ids: true,
+        blend_first_object: objects.len() as u32,
+    };
+    let cooked = Cooked {
+        stream_kit: Some(KitConfig {
+            camera: true,
+            cache_dir: None,
+            storage: Storage::Shared,
+        }),
+        shared: true,
+        ..Default::default()
+    };
+    let plan = arena::Plan::reserve(
+        &cooked,
+        size_of_val(vertices.as_slice()) as u64,
+        size_of_val(indices.as_slice()) as u64,
+        &d.limits(),
+    )
+    .unwrap()
+    .unwrap();
+    let buffer = |contents: &[u8], usage| {
+        d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents,
+            usage,
+        })
+    };
+    let rw = Usage::STORAGE | Usage::COPY_DST | Usage::COPY_SRC;
+    let vb = buffer(bytemuck::cast_slice(&vertices), Usage::VERTEX);
+    let ib = d.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: plan.ib_bytes,
+        usage: rw | Usage::INDEX,
+        mapped_at_creation: false,
+    });
+    q.write_buffer(&ib, 0, bytemuck::cast_slice(&indices));
+    let ob = buffer(bytemuck::cast_slice(&objects), rw);
+    let params = buffer(bytemuck::bytes_of(&CullParams::zeroed()), Usage::UNIFORM);
+    let counts = buffer(bytemuck::cast_slice(&[0u32; COUNTER_WORDS]), rw);
+    let camera = buffer(
+        bytemuck::cast_slice(&[[0u32; 5]; 3 * 15]),
+        rw | Usage::INDIRECT,
+    );
+    let pass = ClusterDraw::new(
+        &ctx,
+        cooked,
+        &ob,
+        &params,
+        &counts,
+        1,
+        1,
+        1.,
+        None,
+        Some(plan.bind(&vb, &ib, &camera)),
+        Some(&init),
+    )
+    .unwrap();
+    let raster = pass.raster.as_ref().expect("streamed camera raster");
+    let shading = pass.shading.as_ref().expect("streamed camera shading");
+    let city = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: None,
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+    });
+    let scene = d.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &city,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: ob.as_entire_binding(),
+        }],
+    });
+    let light = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: None,
+        entries: &[],
+    });
+    let empty = d.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &light,
+        entries: &[],
+    });
+    raster.install(d, &city, &light, PROJECTION, &ATTRS);
+    let pipeline = material_pipeline(d, &city, &light, shading);
+    let pitch = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let plane = u64::from(pitch * HEIGHT);
+    let staging = d.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 3 * plane + camera.size(),
+        usage: Usage::COPY_DST | Usage::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut cam = Camera::new(Vec3::ZERO, 0., 0., 1.);
+    cam.fov_y_deg = 90.;
+    let serial = Cell::new(0);
+
+    let frame = |phase: &str, kit_count: usize, exact: bool| {
+        serial.set(serial.get() + 1);
+        pass.test_feedback(serial.get(), &[KIT, MODEL]);
+        pass.update(q, &cam, HEIGHT);
+        let roster = pass.roster();
+        let active = roster["active"].as_array().unwrap();
+        assert_eq!(
+            active.len(),
+            usize::from(kit_count > 0) + usize::from(exact),
+            "{phase} roster"
+        );
+        // Inject only the parent cull's visible routes and empty draw ranges.
+        // The actual selection/assembly pipeline writes all triangle commands.
+        let mut routes = [0; 3];
+        let mut draws = [[0u32; 5]; 3 * 15];
+        for item in active {
+            let id = item["object"].as_u64().unwrap() as u32;
+            let bank = item["bank"].as_u64().unwrap() as usize;
+            let first = pass.arena.as_ref().unwrap().kit_output(bank);
+            routes[id as usize] = id + 2;
+            draws[id as usize] = [0, 1, first, 0, id];
+        }
+        let mut membership_read = d.create_command_encoder(&Default::default());
+        membership_read.copy_buffer_to_buffer(&pass.routes, 0, &staging, 0, 12);
+        q.submit([membership_read.finish()]);
+        let membership: Vec<u32> =
+            bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &staging).unwrap());
+        for id in [KIT as usize, MODEL as usize] {
+            assert_eq!(
+                membership[id] > 0,
+                routes[id] > 0,
+                "{phase} parent membership {id}"
+            );
+        }
+        q.write_buffer(&pass.routes, 0, bytemuck::cast_slice(&routes));
+        q.write_buffer(&camera, 0, bytemuck::cast_slice(&draws));
+        q.write_buffer(&counts, 0, bytemuck::cast_slice(&[0u32; COUNTER_WORDS]));
+        let mut enc = d.create_command_encoder(&Default::default());
+        pass.clear(&mut enc);
+        {
+            let mut compute = enc.begin_compute_pass(&Default::default());
+            pass.encode(&mut compute);
+        }
+        raster.encode_with(
+            d,
+            &mut enc,
+            &scene,
+            |p| p.set_bind_group(1, &empty, &[]),
+            &vb,
+            &ib,
+            (WIDTH, HEIGHT),
+        );
+        let view = raster.view().unwrap();
+        assert_eq!(
+            view.slots.len(),
+            kit_count + 2 * usize::from(exact),
+            "{phase} slots"
+        );
+        let copy_ids = |enc: &mut wgpu::CommandEncoder, offset| {
+            enc.copy_texture_to_buffer(
+                view.ids.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &staging,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset,
+                        bytes_per_row: Some(pitch),
+                        rows_per_image: Some(HEIGHT),
+                    },
+                },
+                wgpu::Extent3d {
+                    width: WIDTH,
+                    height: HEIGHT,
+                    depth_or_array_layers: 1,
+                },
+            );
+        };
+        copy_ids(&mut enc, plane);
+        enc.copy_buffer_to_buffer(&view.pixels, 0, &staging, 0, u64::from(WIDTH * HEIGHT * 8));
+        shading.encode(d, &mut enc, &view, [u32::MAX; 16]);
+        {
+            let ids = view.ids.create_view(&Default::default());
+            let depth = view.depth.create_view(&Default::default());
+            let camera_bg = shading.camera();
+            let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Streamed material ownership"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &ids,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: u32::MAX as f64,
+                            g: u32::MAX as f64,
+                            b: 0.,
+                            a: 0.,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            rp.set_pipeline(&pipeline);
+            rp.set_bind_group(0, &scene, &[]);
+            rp.set_bind_group(1, &empty, &[]);
+            rp.set_bind_group(2, &camera_bg, &[]);
+            rp.set_vertex_buffer(0, vb.slice(..));
+            rp.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+            rp.multi_draw_indexed_indirect(&camera, 0, 3);
+        }
+        copy_ids(&mut enc, 2 * plane);
+        enc.copy_buffer_to_buffer(&camera, 0, &staging, 3 * plane, camera.size());
+        q.submit([enc.finish()]);
+        let words: Vec<u32> =
+            bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &staging).unwrap());
+        let mut kit_visible = 0;
+        let mut model_visible = 0;
+        for pixel in 0..WIDTH * HEIGHT {
+            let x = pixel % WIDTH;
+            let y = pixel / WIDTH;
+            let want = if exact && matches!(pixel, 0 | 63) {
+                model_visible += 1;
+                [MODEL, 220]
+            } else if kit_count == KIT_FACES && pixel < KIT_FACES as u32 {
+                kit_visible += 1;
+                [KIT, 100 + pixel]
+            } else if kit_count == 2 && matches!(pixel, 64 | 65) {
+                kit_visible += 1;
+                [KIT, if pixel == 64 { 183 } else { 185 }]
+            } else {
+                [u32::MAX; 2]
+            };
+            let at = (2 * pixel) as usize;
+            let packed = [words[at], words[at + 1]];
+            let decoded = view
+                .decode(packed)
+                .map_or([u32::MAX; 2], |(slot, primitive, _)| {
+                    assert_eq!(primitive, 0, "{phase} primitive at pixel {pixel}");
+                    [slot[0], slot[1]]
+                });
+            assert_eq!(decoded, want, "{phase} visibility record at pixel {pixel}");
+            let at = (plane / 4) as usize + (y * (pitch / 4) + 2 * x) as usize;
+            assert_eq!(
+                &words[at..at + 2],
+                &want,
+                "{phase} visibility export at pixel {pixel}"
+            );
+            let at = at + (plane / 4) as usize;
+            assert_eq!(
+                &words[at..at + 2],
+                &want,
+                "{phase} shaded material at pixel {pixel}"
+            );
+        }
+        let draw_words = &words[(3 * plane / 4) as usize..];
+        for (id, visible) in [(KIT, kit_visible), (MODEL, model_visible)] {
+            let cmd = &draw_words[id as usize * 5..id as usize * 5 + 5];
+            assert_eq!(
+                cmd[0],
+                visible * 3,
+                "{phase} object {id} shaded index count"
+            );
+            if visible > 0 {
+                let delta = pass.arena.as_ref().unwrap().shading().unwrap().1;
+                assert_eq!(
+                    cmd[2],
+                    draws[id as usize][2] + delta,
+                    "{phase} object {id} output range"
+                );
+                assert_eq!(cmd[4], id);
+            }
+        }
+        (view, [words[0], words[1]])
+    };
+
+    pass.offer_kit(11, KIT, 1, vec![kit_mesh(100, &offsets)]);
+    let (first, old_hit) = frame("kit alone", KIT_FACES, false);
+    pass.queue_model(MODEL, &[model], &vertices, &indices, 0);
+    frame("model pending", KIT_FACES, false);
+    pass.model_resident(MODEL);
+    frame("mixed 65 slots", KIT_FACES, true);
+    pass.remove_kit(q, 11);
+    frame("shrink through lane 63", 0, true);
+    q.write_buffer(
+        &ob,
+        u64::from(KIT) * size_of::<GpuObject>() as u64,
+        bytemuck::bytes_of(&new_kit),
+    );
+    pass.offer_kit(29, KIT, 1, vec![kit_mesh(180, &[3, 5])]);
+    frame("reuse kit ID and bank", 2, true);
+    assert_eq!(first.decode(old_hit).unwrap().0[..2], [KIT, 100]);
+    pass.remove_model(q, MODEL);
+    frame("retire model", 2, false);
+    pass.remove_kit(q, 29);
+    frame("all banks retired", 0, false);
+}

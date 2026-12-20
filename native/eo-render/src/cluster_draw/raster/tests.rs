@@ -254,3 +254,5 @@ fn nanite_hardware_visibility_resolves_odd_viewport_on_gpu() {
         eprintln!("SKIP 64-bit Nanite visibility: buffer atomic max unavailable");
     }
 }
+
+mod streamed_camera;
