@@ -9,7 +9,7 @@
   "kill_only": 321,
   "opt_in_only": 153,
   "both_forms": 870,
-  "play_look_on": 273,
+  "play_look_on": 272,
   "refused": 37,
   "other_program": 20,
   "accepted_unread": 29,
@@ -9599,7 +9599,7 @@
    ],
    "read": true,
    "read_by": "direct",
-   "play_look_default": "on",
+   "play_look_default": "off",
    "added": "2026-11-18",
    "added_commit": "cbcac5cd",
    "parser": {
@@ -30629,6 +30629,7 @@
     "eo-app"
    ],
    "files": [
+    "native/eo-app/src/play.rs",
     "native/eo-app/src/quality.rs"
    ],
    "read": true,
