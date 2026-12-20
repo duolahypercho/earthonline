@@ -1195,53 +1195,173 @@ mod tests {
     }
 
 
-    #[test]
-    fn carry_grip_fitted_actor_swap_clearance_on_published_rows() {
+
+    fn fitted_clearance_actor() -> Option<(Library, u32)> {
         let Some(dir) = std::env::var_os("EO_METAHUMAN_FIT") else {
-            eprintln!("skipping optional fitted actor swap clearance");
-            return;
+            eprintln!("skipping optional fitted actor clearance");
+            return None;
         };
         let source = std::env::var_os("EO_METAHUMAN_ACTOR").unwrap();
         let repo = eo_data::DataPaths::discover().unwrap().repo_root;
         let lib = with_runtime_models(crowd(true), &repo)
             .with_metahuman_fit(source.as_ref(), dir.as_ref()).unwrap();
         let model = lib.meta.metahuman_actor.as_ref().unwrap().models[0];
-        let mesh = lib.meshes[lib.models[model as usize].meshes[0] as usize];
-        assert!(lib.meta.carry_grip[prop_slot(HeldPropKind::CoffeeCup).unwrap()]);
-        assert!(lib.meta.carry_grip[prop_slot(HeldPropKind::GroceryBag).unwrap()]);
-        let cup = clearance_pieces(&lib, HeldPropKind::CoffeeCup);
-        let bag = clearance_pieces(&lib, HeldPropKind::GroceryBag);
-        let cup_contacts = contact_surfaces(&cup, HeldPropKind::CoffeeCup);
-        let bag_contacts = contact_surfaces(&bag, HeldPropKind::GroceryBag);
-        let bag_sheets = clearance_sheets(&bag);
+        Some((lib, model))
+    }
 
-        let right_hand = |v: &crate::AgentVertex| {
-            v.joints.into_iter().zip(v.weights)
-                .filter(|(j, _)| (J_R_HAND..=J_R_FINGER4 + 2).contains(&(*j as usize)))
-                .map(|(_, w)| u32::from(w)).sum::<u32>() >= 128
-        };
-        let base = mesh.base_vertex as usize;
-        let vertex = |i: usize| &lib.vertices[base + i];
-        let role = |i: usize| {
-            let extra = u32::from(lib.hero_extra[base + i].attrs[3] & 15);
-            if extra != 0 { extra } else { crate::vertex_role(vertex(i).tag) }
-        };
-        let mut triangles = Vec::new();
-        let mut indices = Vec::new();
-        for tri in lib.indices[mesh.first_index as usize..][..mesh.index_count as usize].chunks_exact(3) {
-            let ids: [usize; 3] = std::array::from_fn(|k| tri[k] as usize);
-            if !ids.iter().all(|&i| matches!(role(i), crate::M_ROLE_BODY_SKIN | crate::M_ROLE_CLOTH)) {
-                continue;
-            }
-            let hand = ids.iter().filter(|&&i| right_hand(vertex(i))).count() >= 2;
-            let hand_skin = hand && ids.iter().all(|&i| role(i) == crate::M_ROLE_BODY_SKIN);
-            triangles.push((ids, usize::from(!hand), hand_skin));
-            indices.extend(ids);
+    struct CarryItemGeometry {
+        pieces: Vec<ClearancePiece>,
+        contacts: Vec<Vec<ContactFace>>,
+        sheets: Vec<ClearanceSheet>,
+        bounds: (Vec3, Vec3),
+    }
+
+    impl CarryItemGeometry {
+        fn new(lib: &Library, kind: HeldPropKind) -> Self {
+            assert!(lib.meta.carry_grip[prop_slot(kind).unwrap()]);
+            let pieces = clearance_pieces(lib, kind);
+            let contacts = contact_surfaces(&pieces, kind);
+            let sheets = clearance_sheets(&pieces);
+            let (lo, hi) = pieces.iter().map(|p| p.bounds)
+                .fold((Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+                    |(lo, hi), (a, b)| (lo.min(a), hi.max(b)));
+            let pad = Vec3::splat(2. * CLEARANCE_TOLERANCE);
+            Self { pieces, contacts, sheets, bounds: (lo - pad, hi + pad) }
         }
-        assert!(triangles.iter().any(|t| t.2) && triangles.iter().any(|t| t.1 == 1));
-        indices.sort_unstable();
-        indices.dedup();
-        let mut skinned = vec![Vec3::ZERO; indices.last().unwrap() + 1];
+    }
+
+    struct CarrySkinGeometry {
+        mesh: GpuMesh,
+        triangles: Vec<([usize; 3], usize, bool, bool)>,
+        indices: Vec<usize>,
+        skinned: Vec<Vec3>,
+    }
+
+    struct CarrySkinProbe {
+        hit: [Option<[usize; 3]>; 2],
+        raw: usize,
+        gaps: Vec<f32>,
+        finger_gaps: Vec<f32>,
+    }
+
+    impl CarrySkinGeometry {
+        fn new(lib: &Library, model: u32) -> Self {
+            let mesh = lib.meshes[lib.models[model as usize].meshes[0] as usize];
+            let at_least_half = |v: &crate::AgentVertex, first: usize| {
+                v.joints.into_iter().zip(v.weights)
+                    .filter(|(j, _)| (first..=J_R_FINGER4 + 2).contains(&(*j as usize)))
+                    .map(|(_, w)| u32::from(w)).sum::<u32>() >= 128
+            };
+            let base = mesh.base_vertex as usize;
+            let vertex = |i: usize| &lib.vertices[base + i];
+            let role = |i: usize| {
+                let extra = u32::from(lib.hero_extra[base + i].attrs[3] & 15);
+                if extra != 0 { extra } else { crate::vertex_role(vertex(i).tag) }
+            };
+            let mut triangles = Vec::new();
+            let mut indices = Vec::new();
+            for tri in lib.indices[mesh.first_index as usize..][..mesh.index_count as usize].chunks_exact(3) {
+                let ids: [usize; 3] = std::array::from_fn(|k| tri[k] as usize);
+                if !ids.iter().all(|&i| matches!(role(i), crate::M_ROLE_BODY_SKIN | crate::M_ROLE_CLOTH)) {
+                    continue;
+                }
+                let hand = ids.iter().filter(|&&i| at_least_half(vertex(i), J_R_HAND)).count() >= 2;
+                let hand_skin = hand && ids.iter().all(|&i| role(i) == crate::M_ROLE_BODY_SKIN);
+                let finger_skin = hand_skin
+                    && ids.iter().filter(|&&i| at_least_half(vertex(i), J_R_FINGER0)).count() >= 2;
+                triangles.push((ids, usize::from(!hand), hand_skin, finger_skin));
+                indices.extend(ids);
+            }
+            assert!(triangles.iter().any(|t| t.2) && triangles.iter().any(|t| t.1 == 1));
+            indices.sort_unstable();
+            indices.dedup();
+            let skinned = vec![Vec3::ZERO; indices.last().unwrap() + 1];
+            Self { mesh, triangles, indices, skinned }
+        }
+
+        fn probe(
+            &mut self, lib: &Library, frame: &crate::HeroFrameOutput, h: &crate::pose_pool::EvaluatedHero,
+            item: &GpuAgent, geometry: &CarryItemGeometry, measure_fingers: bool,
+        ) -> CarrySkinProbe {
+            let instance = h.instance;
+            assert_eq!(instance.mesh_slice[0], self.mesh.base_vertex as u32);
+            assert_eq!(item.scale, 1.);
+            let item_rot = Quat::from_array(item.rot);
+            assert!((item_rot * Vec3::Y).distance(Vec3::Y) < 1e-5);
+            // The fitted actor uses the live palette and no generated DNA
+            // cloth sway. Include any active sparse position morphs.
+            assert!(h.dna.is_none());
+            assert_eq!(instance.rig_info[3] & crate::HERO_FLAG_HUMAN_DNA, 0);
+            assert!((instance.rig_info[0] as usize) < crate::HERO_MAX_SLOTS);
+            assert!(*self.indices.last().unwrap() < instance.mesh_slice[1] as usize);
+            let to_item = item_rot.inverse() * Quat::from_array(instance.rot);
+            let delta = item_rot.inverse() * (Vec3::new(
+                instance.pos_scale[0], instance.pos_scale[1], instance.pos_scale[2],
+            ) - Vec3::from(item.pos));
+            let start = instance.rig_info[0] as usize * crate::HERO_MAX_JOINTS * 3;
+            let morph_start = instance.rig_info[0] as usize * crate::HERO_MORPH_WEIGHTS;
+            let weights = &frame.morph_weights[morph_start..][..crate::HERO_MORPH_WEIGHTS];
+            assert!(weights.iter().all(|w| w.is_finite()));
+            let base = self.mesh.base_vertex as usize;
+            for &i in &self.indices {
+                let v = &lib.vertices[base + i];
+                let p = clearance_morph_position(lib, base + i, weights, instance.rig_info[3]);
+                let total: u32 = v.weights.into_iter().map(u32::from).sum();
+                let local = if total == 0 { p } else {
+                    v.joints.into_iter().zip(v.weights).filter(|(_, w)| *w != 0)
+                        .map(|(joint, w)| {
+                            assert!((joint as u32) < instance.rig_info[1]);
+                            let rows = &frame.live_bones[start + joint as usize * 3..];
+                            Vec3::from_array(std::array::from_fn(|k| Vec4::from(rows[k]).dot(p.extend(1.))))
+                                * (f32::from(w) / total as f32)
+                        }).sum::<Vec3>()
+                };
+                self.skinned[i] = delta + to_item * (instance.pos_scale[3] * local);
+                assert!(self.skinned[i].is_finite());
+            }
+            let mut nearby = Vec::new();
+            let mut hand = Vec::new();
+            let mut fingers = Vec::new();
+            let mut hit = [None; 2];
+            for &(ids, part, hand_skin, finger_skin) in &self.triangles {
+                let tri = ids.map(|i| self.skinned[i]);
+                if hand_skin { hand.push(tri); }
+                if measure_fingers && finger_skin { fingers.push(tri); }
+                if !overlap(geometry.bounds, triangle_bounds(tri)) { continue; }
+                nearby.push((ids, part, tri));
+                if hit[part].is_none() && geometry.pieces.iter().filter(|p| !p.planes.is_empty())
+                    .any(|p| solid_crossing(tri, p)) {
+                    hit[part] = Some(ids);
+                }
+            }
+            let mut raw = 0;
+            for sheet in &geometry.sheets {
+                let (count, crossings) = sheet_crossings(sheet, &nearby);
+                raw += count;
+                for part in 0..2 { hit[part] = hit[part].or(crossings[part]); }
+            }
+            let gaps: Vec<_> = geometry.contacts.iter().map(|surface| closest_hand_gap(&hand, surface)).collect();
+            assert!(gaps.iter().all(|g| g.is_finite()));
+            // Restrict this second witness to triangles weighted mostly to
+            // the fingers (excluding the palm/wrist). It is a rig-based
+            // subset, rather than a geometric fingertip-only mask.
+            let finger_gaps: Vec<_> = if measure_fingers {
+                assert!(!fingers.is_empty(), "no visible finger-weighted skin triangles");
+                geometry.contacts.iter().map(|surface| closest_hand_gap(&fingers, surface)).collect()
+            } else { Vec::new() };
+            assert!(finger_gaps.iter().all(|g| g.is_finite()));
+            CarrySkinProbe { hit, raw, gaps, finger_gaps }
+        }
+    }
+
+    #[test]
+    fn carry_grip_fitted_actor_swap_clearance_on_published_rows() {
+
+        let Some((lib, model)) = fitted_clearance_actor() else { return };
+        let mut skin = CarrySkinGeometry::new(&lib, model);
+        let mesh = skin.mesh;
+        let cup = CarryItemGeometry::new(&lib, HeldPropKind::CoffeeCup);
+        let bag = CarryItemGeometry::new(&lib, HeldPropKind::GroceryBag);
 
         // Counts are ordered [transition, settled] and [right hand, other body].
         let mut hits = [[0; 2]; 2];
@@ -1282,82 +1402,24 @@ mod tests {
                     ).unwrap();
                     assert_eq!(item.model, lib.meta.handheld_prop_models[slot]);
                     assert_eq!(item.scale, 1.);
-                    let (pieces, contacts, sheets, first_contact) = if kind == HeldPropKind::CoffeeCup {
-                        (&cup, &cup_contacts, &[][..], 0)
+
+                    let (geometry, first_contact) = if kind == HeldPropKind::CoffeeCup {
+                        (&cup, 0)
                     } else {
-                        (&bag, &bag_contacts, bag_sheets.as_slice(), 1)
+                        (&bag, 1)
                     };
-                    let item_rot = Quat::from_array(item.rot);
-                    assert!((item_rot * Vec3::Y).distance(Vec3::Y) < 1e-5);
-                    let instance = h.instance;
-                    // The fitted actor uses the live palette and no generated
-                    // DNA cloth sway. Include any active sparse position morphs.
-                    assert!(h.dna.is_none());
-                    assert_eq!(instance.rig_info[3] & crate::HERO_FLAG_HUMAN_DNA, 0);
-                    assert!((instance.rig_info[0] as usize) < crate::HERO_MAX_SLOTS);
-                    assert!(*indices.last().unwrap() < instance.mesh_slice[1] as usize);
-                    let to_item = item_rot.inverse() * Quat::from_array(instance.rot);
-                    let delta = item_rot.inverse() * (Vec3::new(
-                        instance.pos_scale[0], instance.pos_scale[1], instance.pos_scale[2],
-                    ) - Vec3::from(item.pos));
-                    let start = instance.rig_info[0] as usize * crate::HERO_MAX_JOINTS * 3;
-                    let morph_start = instance.rig_info[0] as usize * crate::HERO_MORPH_WEIGHTS;
-                    let weights = &frame.morph_weights[morph_start..][..crate::HERO_MORPH_WEIGHTS];
-                    assert!(weights.iter().all(|w| w.is_finite()));
-                    for &i in &indices {
-                        let v = vertex(i);
-                        let p = clearance_morph_position(&lib, base + i, weights, instance.rig_info[3]);
-                        let total: u32 = v.weights.into_iter().map(u32::from).sum();
-                        let local = if total == 0 { p } else {
-                            v.joints.into_iter().zip(v.weights).filter(|(_, w)| *w != 0)
-                                .map(|(joint, w)| {
-                                    assert!((joint as u32) < instance.rig_info[1]);
-                                    let rows = &frame.live_bones[start + joint as usize * 3..];
-                                    Vec3::from_array(std::array::from_fn(|k| Vec4::from(rows[k]).dot(p.extend(1.))))
-                                        * (f32::from(w) / total as f32)
-                                }).sum::<Vec3>()
-                        };
-                        skinned[i] = delta + to_item * (instance.pos_scale[3] * local);
-                        assert!(skinned[i].is_finite());
-                    }
-                    let (lo, hi) = pieces.iter().map(|p| p.bounds)
-                        .fold((Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
-                            |(lo, hi), (a, b)| (lo.min(a), hi.max(b)));
-                    let pad = Vec3::splat(2. * CLEARANCE_TOLERANCE);
-                    let bounds = (lo - pad, hi + pad);
-                    let mut nearby = Vec::new();
-                    let mut hand = Vec::new();
-                    let mut hit = [None; 2];
-                    for &(ids, part, hand_skin) in &triangles {
-                        let tri = ids.map(|i| skinned[i]);
-                        if hand_skin { hand.push(tri); }
-                        if !overlap(bounds, triangle_bounds(tri)) { continue; }
-                        nearby.push((ids, part, tri));
-                        if hit[part].is_none() && pieces.iter().filter(|p| !p.planes.is_empty())
-                            .any(|p| solid_crossing(tri, p)) {
-                            hit[part] = Some(ids);
-                        }
-                    }
-                    let mut raw_frame = 0;
-                    for sheet in sheets {
-                        let (raw, crossings) = sheet_crossings(sheet, &nearby);
-                        raw_frame += raw;
-                        for part in 0..2 { hit[part] = hit[part].or(crossings[part]); }
-                    }
-                    raw_sheet[phase] += raw_frame;
-                    let mut gaps = Vec::new();
-                    for (i, surface) in contacts.iter().enumerate() {
-                        let gap = closest_hand_gap(&hand, surface);
-                        assert!(gap.is_finite());
+                    let probe = skin.probe(&lib, &frame, h, &item, geometry, false);
+                    raw_sheet[phase] += probe.raw;
+                    for (i, &gap) in probe.gaps.iter().enumerate() {
                         let col = first_contact + i;
                         farthest[phase][col] = farthest[phase][col].max(gap);
                         // 12 mm is a visible separation for these contacts.
                         // Both paper handles must remain within hand reach.
                         detached[phase][col] += usize::from(gap > 0.012);
-                        gaps.push(gap);
                     }
-                    eprintln!("{kind:?} walk={walking} sample={step} settled={} crossings={hit:?} raw_sheet={raw_frame} gap_m={gaps:?}", phase == 1);
-                    for (part, hit) in hit.into_iter().enumerate() {
+                    eprintln!("{kind:?} walk={walking} sample={step} settled={} crossings={:?} raw_sheet={} gap_m={:?}",
+                        phase == 1, probe.hit, probe.raw, probe.gaps);
+                    for (part, hit) in probe.hit.into_iter().enumerate() {
                         hits[phase][part] += usize::from(hit.is_some());
                     }
                 }
@@ -1369,6 +1431,152 @@ mod tests {
         eprintln!("raw paper crossings={raw_sheet:?}; max closest skin gaps_m={farthest:?}; detached frames={detached:?}");
         assert_eq!(hits, [[0; 2]; 2], "clearance crossing frames: {hits:?}; detached: {detached:?}");
         assert_eq!(detached, [[0; 3]; 2], "detached contact frames: {detached:?}; gaps_m: {farthest:?}");
+    }
+
+
+    #[test]
+    fn carry_grip_fitted_actor_stock_cadence_hold_and_release() {
+        let Some((lib, model)) = fitted_clearance_actor() else { return };
+        let mut skin = CarrySkinGeometry::new(&lib, model);
+        let cup = CarryItemGeometry::new(&lib, HeldPropKind::CoffeeCup);
+        let bag = CarryItemGeometry::new(&lib, HeldPropKind::GroceryBag);
+        let walk_seconds = f64::from(lib.meta.clip_seconds[0]);
+        let idle_seconds = f64::from(lib.meta.clip_seconds[crate::CLIP_IDLE as usize]);
+        assert!(walk_seconds.is_finite() && walk_seconds > 0.);
+        assert!(idle_seconds.is_finite() && idle_seconds > 0.);
+        let mut crossings = [0; 2];
+        let mut raw = 0;
+        let mut detached = [0; 3];
+        let mut finger_detached = [0; 3];
+        let mut max_gap = [0.0_f32; 3];
+        let mut max_finger_gap = [0.0_f32; 3];
+        for walking in [false, true] {
+            let period = if walking { walk_seconds } else { idle_seconds };
+            let hold_frames = ((period + 0.36) * 30.).ceil() as usize;
+            let sample_stride = (period * 30. / 12.).ceil().max(1.) as usize;
+            let mut pool = LivePosePool::new(1);
+            let mut tick = 0_u32;
+            let agent_at = |elapsed: f64| GpuAgent {
+                model, pos: [2150., 3., -1761.], rot: Quat::IDENTITY.to_array(), scale: 1., color: u32::MAX,
+                clip: if walking { crate::CLIP_WALK } else { crate::CLIP_IDLE },
+                speed: if walking { 1.3 } else { 0. },
+                anim: lib.meta.motion.walk_anim(0, elapsed / walk_seconds),
+                clip_phase: lib.meta.motion.clip_phase(crate::CLIP_IDLE as usize, 0, elapsed / idle_seconds),
+                ..Default::default()
+            };
+            let used_phase = |a: &GpuAgent| if walking { a.anim } else { a.clip_phase };
+            // Run the pose pool on every 30 Hz animation tick. Sample the
+            // expensive mesh witness at twelve evenly spaced positions per
+            // cycle, plus the first settled frame and both sides of the wrap.
+            for _ in 0..4 {
+                let time = f64::from(tick) / 30.;
+                tick += 1;
+                let agent = agent_at(time);
+                let (_, heroes) = pool.evaluate_with_attachment(
+                    &lib, &[request(&agent)], time, &[], 16., |_, _| 3.,
+                );
+                assert!(heroes[0].carry_origin.is_none());
+            }
+            for kind in [HeldPropKind::CoffeeCup, HeldPropKind::GroceryBag] {
+                let (geometry, first_contact) = if kind == HeldPropKind::CoffeeCup { (&cup, 0) } else { (&bag, 1) };
+                let mut previous_phase: Option<f32> = None;
+                let mut before_wrap = false;
+                let mut after_wrap = false;
+                let mut settled_samples = 0;
+                let mut first: Option<(Vec3, Vec3)> = None;
+                let mut movement = 0.0_f32;
+                let mut held_hand = None;
+                for step in 0..hold_frames {
+                    let time = f64::from(tick) / 30.;
+                    tick += 1;
+                    let agent = agent_at(time);
+                    let (frame, heroes) = pool.evaluate_with_attachment(
+                        &lib, &[request(&agent)], time, &[(3, kind, 2)], 16., |_, _| 3.,
+                    );
+                    let h = &heroes[0];
+                    let origin = h.carry_origin.unwrap();
+                    assert_eq!(origin.kind, kind);
+                    let (item, receipt) = crate::props::emit_with_grip_receipt(
+                        &lib, &agent, kind, Some(&h.live_hands()), 3., h.carry_origin,
+                    ).unwrap();
+                    let receipt = receipt.unwrap();
+                    assert_eq!(receipt.hand, "right");
+                    assert!(receipt.grip_eligible);
+                    assert_eq!(receipt.origin_weight, Some(1.));
+                    assert_eq!(receipt.transition_settled, Some(origin.transition_settled));
+                    assert_eq!(item.model, lib.meta.handheld_prop_models[prop_slot(kind).unwrap()]);
+                    held_hand = Some(h.right_hand);
+                    if !origin.transition_settled {
+                        continue;
+                    }
+                    let phase = used_phase(&agent);
+                    let wrapped = previous_phase.is_some_and(|last| phase < last);
+                    let approaching_wrap = used_phase(&agent_at(f64::from(tick) / 30.)) < phase;
+                    previous_phase = Some(phase);
+                    let (wrist, pelvis) = *first.get_or_insert((h.left_hand.wrist, h.pelvis_world));
+                    movement = movement.max(h.left_hand.wrist.distance(wrist))
+                        .max(h.pelvis_world.distance(pelvis));
+                    if settled_samples != 0 && step % sample_stride != 0
+                        && !wrapped && !approaching_wrap && step + 1 != hold_frames {
+                        continue;
+                    }
+                    before_wrap |= approaching_wrap;
+                    after_wrap |= wrapped;
+                    settled_samples += 1;
+                    let probe = skin.probe(&lib, &frame, h, &item, geometry, true);
+                    raw += probe.raw;
+                    for (part, hit) in probe.hit.into_iter().enumerate() {
+                        crossings[part] += usize::from(hit.is_some());
+                    }
+                    for (i, (&gap, &finger_gap)) in probe.gaps.iter().zip(&probe.finger_gaps).enumerate() {
+                        let col = first_contact + i;
+                        max_gap[col] = max_gap[col].max(gap);
+                        max_finger_gap[col] = max_finger_gap[col].max(finger_gap);
+                        detached[col] += usize::from(gap > 0.012);
+                        finger_detached[col] += usize::from(finger_gap > 0.012);
+                    }
+                    eprintln!("{kind:?} walk={walking} stock_phase={phase:.4} crossings={:?} raw={} hand_gap_m={:?} finger_gap_m={:?}",
+                        probe.hit, probe.raw, probe.gaps, probe.finger_gaps);
+                }
+                assert!(settled_samples >= 8 && before_wrap && after_wrap,
+                    "{kind:?} walk={walking} did not sample both sides of settled stock wrap");
+                assert!(movement > 0.002, "{kind:?} walk={walking} visible free-arm/root movement {movement} m");
+                let held_hand = held_hand.unwrap();
+                for release in 0..13 {
+                    let time = f64::from(tick) / 30.;
+                    tick += 1;
+                    let agent = agent_at(time);
+                    let (_, heroes) = pool.evaluate_with_attachment(
+                        &lib, &[request(&agent)], time, &[], 16., |_, _| 3.,
+                    );
+                    let h = &heroes[0];
+                    assert!(h.carry_origin.is_none());
+                    assert!(emit_with_grip(&lib, &agent, HeldPropKind::None, Some(&h.live_hands()), 3., h.carry_origin).is_none());
+                    if release == 12 {
+                        // The release has had longer than the 240 ms arm
+                        // transition. Compare to a newly evaluated unheld
+                        // actor at the exact same stock phase.
+                        let (_, reference) = LivePosePool::new(1).evaluate_with_attachment(
+                            &lib, &[request(&agent)], time, &[], 16., |_, _| 3.,
+                        );
+                        let free = reference[0].right_hand;
+                        let hand = h.right_hand;
+                        assert!(hand.wrist.distance(free.wrist) < 0.02
+                            && hand.fingers.dot(free.fingers) > 0.97
+                            && hand.palm_normal.dot(free.palm_normal) > 0.97,
+                            "{kind:?} walk={walking} release did not recover free stock hand");
+                        assert!(hand.wrist.distance(held_hand.wrist) > 0.01
+                            || hand.fingers.dot(held_hand.fingers) < 0.99,
+                            "{kind:?} walk={walking} release held pose persisted");
+                    }
+                }
+                eprintln!("{kind:?} walk={walking} settled_samples={settled_samples} free_arm_or_root_range_m={movement}");
+            }
+        }
+        eprintln!("stock clearance crossing frames={crossings:?}; raw paper faces={raw}; max_hand_gap_m={max_gap:?}; max_finger_gap_m={max_finger_gap:?}; detached={detached:?}; finger_detached={finger_detached:?}");
+        assert_eq!(crossings, [0; 2], "stock cadence clearance crossings");
+        assert_eq!(detached, [0; 3], "stock cadence detached hand contacts: {max_gap:?}");
+        assert_eq!(finger_detached, [0; 3], "stock cadence detached finger contacts: {max_finger_gap:?}");
     }
 
     #[test]
