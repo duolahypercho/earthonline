@@ -551,3 +551,222 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
     draw(&table, rough, slots[0] / SLOTS);
     Ok(())
 }
+
+
+/// The production upload batch must preserve the raw BC blocks of each page,
+/// including its gutters, across both physical mips and every slice boundary.
+#[test]
+fn virtual_texture_gpu_batched_bc_uploads_preserve_physical_tiles() -> anyhow::Result<()> {
+    if std::env::var_os("EO_VT_TEST_CACHE").is_none() {
+        eprintln!("SKIP EO_VT_TEST_CACHE not set");
+        return Ok(());
+    }
+    let options = GpuOptions::default();
+    let ctx = GpuContext::new(GpuContext::create_instance(&options), None, options)?;
+    let (d, q) = (&ctx.device, &ctx.queue);
+    if !ctx.bc {
+        eprintln!("SKIP no BC textures");
+        return Ok(());
+    }
+    let base = 1;
+    let pitch = vt::PITCH as u32;
+    let textures = cc0::FORMATS.map(|format| {
+        d.create_texture(&wgpu::TextureDescriptor {
+            label: Some("batched VT BC upload atlas"),
+            size: wgpu::Extent3d {
+                width: vt::SIDE as u32,
+                height: vt::SIDE as u32,
+                depth_or_array_layers: base + SHARED_SLICES as u32,
+            },
+            mip_level_count: 2,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        })
+    });
+    #[derive(Clone, Copy)]
+    struct Page {
+        slot: usize,
+        level: u32,
+        origin: wgpu::Origin3d,
+    }
+    // Construct expected addresses independently of the production slot decoder.
+    let page = |segment: usize, local: usize| {
+        let (level, grid, slice, start) = if segment < SHARED_SLICES {
+            (0, GRID, segment, 0)
+        } else {
+            (1, MIP_GRID, segment - SHARED_SLICES, MIP_START)
+        };
+        Page {
+            slot: start + slice * grid * grid + local,
+            level,
+            origin: wgpu::Origin3d {
+                x: (local % grid) as u32 * pitch,
+                y: (local / grid) as u32 * pitch,
+                z: base + slice as u32,
+            },
+        }
+    };
+    let mut pages = Vec::new();
+    for segment in 0..2 * SHARED_SLICES {
+        let grid = if segment < SHARED_SLICES { GRID } else { MIP_GRID };
+        // Reversed pair, row break, separated adjacent pair, and a slice break
+        // (including the mip transition). Eight pages also hit the batch limit.
+        pages.extend([
+            page(segment, 2),
+            page(segment, 1),
+            page(segment, grid - 1),
+            page(segment, grid),
+            page(segment, 2 * grid + 4),
+            page(segment, 2 * grid + 5),
+            page(segment, grid * grid - 1),
+            page((segment + 1) % (2 * SHARED_SLICES), 0),
+        ]);
+    }
+    let blocks = vt::PITCH / 4;
+    let row_bytes = blocks * 16;
+    let payload = |slot: usize| {
+        let mut data = Vec::with_capacity(vt::PAGE_BYTES);
+        for map in 0..textures.len() {
+            for row in 0..blocks {
+                for column in 0..blocks {
+                    // Distinguish every block by page, map, row, column, and
+                    // byte. The first byte selects a valid BC7 mode.
+                    let mut block = [1; 16];
+                    block[1..5].copy_from_slice(&(slot as u32).to_le_bytes());
+                    block[5..8].copy_from_slice(&[map as u8, row as u8, column as u8]);
+                    for (i, byte) in block[8..].iter_mut().enumerate() {
+                        *byte = (slot + 17 * map + 31 * row + 47 * column + 59 * i) as u8;
+                    }
+                    data.extend_from_slice(&block);
+                }
+            }
+        }
+        data
+    };
+
+    // Protect blocks immediately outside the written pages, including the
+    // unused edge of each array slice and the ordinary layer before the atlas.
+    let mut guards = Vec::new();
+    for p in &pages {
+        let wgpu::Origin3d { x, y, z } = p.origin;
+        let side = (vt::SIDE as u32) >> p.level;
+        let mid = pitch / 2;
+        for (x, y) in [
+            x.checked_sub(4).map(|x| (x, y + mid)),
+            Some((x + pitch, y + mid)),
+            y.checked_sub(4).map(|y| (x + mid, y)),
+            Some((x + mid, y + pitch)),
+        ].into_iter().flatten() {
+            if x < side && y < side && !pages.iter().any(|other| {
+                let o = other.origin;
+                other.level == p.level && o.z == z
+                    && (o.x..o.x + pitch).contains(&x)
+                    && (o.y..o.y + pitch).contains(&y)
+            }) {
+                guards.push((p.level, wgpu::Origin3d { x, y, z }));
+            }
+        }
+    }
+    for level in 0..2 {
+        guards.push((level, wgpu::Origin3d::ZERO));
+    }
+    let guard_bytes = |map: usize| [0x51 + map as u8; 16];
+    let one_block = wgpu::Extent3d { width: 4, height: 4, depth_or_array_layers: 1 };
+    let block_layout = wgpu::TexelCopyBufferLayout {
+        offset: 0, bytes_per_row: None, rows_per_image: None,
+    };
+    for (level, origin) in guards.iter().copied() {
+        for (map, texture) in textures.iter().enumerate() {
+            q.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture, mip_level: level, origin, aspect: wgpu::TextureAspect::All,
+                },
+                &guard_bytes(map),
+                block_layout,
+                one_block,
+            );
+        }
+    }
+
+    let mut batch = PageBatch::default();
+    for p in &pages {
+        batch.push(q, &textures, base, p.slot, payload(p.slot));
+    }
+    batch.flush(q, &textures, base);
+    assert!(batch.writes < (pages.len() * textures.len()) as u32);
+
+    // Read only the tested pages and guards, in raw compressed block rows.
+    let stride = row_bytes.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize);
+    let plane = stride * blocks;
+    let guard_start = pages.len() * textures.len() * plane;
+    let read = d.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("batched VT BC block readback"),
+        size: (guard_start + guards.len() * textures.len() * 16) as u64,
+        usage: U::COPY_DST | U::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut enc = d.create_command_encoder(&Default::default());
+    for (i, p) in pages.iter().enumerate() {
+        for (map, texture) in textures.iter().enumerate() {
+            enc.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture, mip_level: p.level, origin: p.origin, aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &read,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: ((i * textures.len() + map) * plane) as u64,
+                        bytes_per_row: Some(stride as u32),
+                        rows_per_image: Some(blocks as u32),
+                    },
+                },
+                wgpu::Extent3d { width: pitch, height: pitch, depth_or_array_layers: 1 },
+            );
+        }
+    }
+    for (i, (level, origin)) in guards.iter().copied().enumerate() {
+        for (map, texture) in textures.iter().enumerate() {
+            enc.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture, mip_level: level, origin, aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &read,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: (guard_start + (i * textures.len() + map) * 16) as u64,
+                        ..block_layout
+                    },
+                },
+                one_block,
+            );
+        }
+    }
+    q.submit([enc.finish()]);
+    let actual = crate::read_mapped(&ctx, &read)?;
+    for (i, p) in pages.iter().enumerate() {
+        let expected = payload(p.slot);
+        for map in 0..textures.len() {
+            for row in 0..blocks {
+                let src = (map * blocks + row) * row_bytes;
+                let dst = (i * textures.len() + map) * plane + row * stride;
+                assert!(
+                    actual[dst..dst + row_bytes] == expected[src..src + row_bytes],
+                    "slot {}, mip {}, {:?}, map {map}, block row {row}", p.slot, p.level, p.origin,
+                );
+            }
+        }
+    }
+    for (i, (level, origin)) in guards.iter().enumerate() {
+        for map in 0..textures.len() {
+            let start = guard_start + (i * textures.len() + map) * 16;
+            assert_eq!(
+                &actual[start..start + 16], &guard_bytes(map),
+                "overwritten guard mip {level}, {origin:?}, map {map}",
+            );
+        }
+    }
+    Ok(())
+}
