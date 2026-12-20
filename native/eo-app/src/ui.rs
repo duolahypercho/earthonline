@@ -884,6 +884,7 @@ impl Flags {
                 "--no-kit" => args.kit = false,
                 "--no-shadows" => args.look.shadows = false,
                 "--stable-car-shadows" | "--no-stable-car-shadows" => args.look.stable_car_shadows = s == "--stable-car-shadows",
+                "--virtual-shadow-maps" | "--no-virtual-shadow-maps" => args.look.virtual_shadow_maps = s == "--virtual-shadow-maps",
                 "--rail-lighting" | "--no-rail-lighting" => args.look.rail_lighting = s == "--rail-lighting",
                 "--rail-finish" | "--no-rail-finish" => args.look.rail_finish = s == "--rail-finish",
                 "--liquid-physics" | "--no-liquid-physics" => args.look.liquid_physics = s == "--liquid-physics",

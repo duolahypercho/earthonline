@@ -77,6 +77,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     let lumen = lumen::state(renderer);
     json!({
         "lumen":lumen,
+        "virtual_shadow_maps":renderer.virtual_shadow_stats(),
         "planet": renderer.planet_scene().map(|scene| json!({
             "objects":scene.objects.len(), "triangles":scene.triangles(), "geometry_bytes":scene.bytes()
         })),

@@ -513,6 +513,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             // (the corridor's date palm leaflets lit as a measured leaf; opt-in) read by eo_look::light_truth::light_truth
             "--palm-leaf-light" | "--no-palm-leaf-light" => {}
             "--stable-car-shadows" | "--no-stable-car-shadows" => a.look.stable_car_shadows = s == "--stable-car-shadows",
+            "--virtual-shadow-maps" | "--no-virtual-shadow-maps" => a.look.virtual_shadow_maps = s == "--virtual-shadow-maps",
             "--rail-lighting" | "--no-rail-lighting" => a.look.rail_lighting = s == "--rail-lighting",
             "--rail-finish" | "--no-rail-finish" => a.look.rail_finish = s == "--rail-finish",
             "--liquid-physics" | "--no-liquid-physics" => a.look.liquid_physics = s == "--liquid-physics",
