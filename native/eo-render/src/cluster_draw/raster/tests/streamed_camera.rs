@@ -11,8 +11,15 @@ use bytemuck::Zeroable;
 use glam::Vec3;
 use std::cell::Cell;
 
-const WIDTH: u32 = 13;
-const HEIGHT: u32 = 7;
+// Leave one row for the neighboring model, the door's second pose and clear pixels.
+// Every triangle in the wide bank must win its own pixel in both GPU passes.
+const WIDTH: u32 = 256;
+const HEIGHT: u32 = 129;
+const WIDE_FACES: u32 = 32_768;
+const WIDE_WORDS: u32 = WIDE_FACES * 3;
+const WIDE_SLOTS: usize = WIDE_FACES as usize / CLUSTER_TRIANGLES;
+const WIDE_HEAD: u32 = 64;
+const WIDE_LEAF: u32 = WIDE_HEAD + WIDE_FACES - 1;
 const KIT: u32 = 1;
 const MODEL: u32 = 2;
 const KIT_FACES: usize = 63;
@@ -77,6 +84,22 @@ fn face(vertices: &mut Vec<Vertex>, pixel: u32, offset: u32, base: u32) -> [u32;
         });
     }
     [first, first + 1, first + 2]
+}
+
+// Parallel appends may reorder triangles. Check each oriented source triple
+// exactly once in the assembled and material buffers, independently of IDs.
+fn check_wide_indices(words: &[u32], phase: &str) {
+    assert_eq!(words.len(), WIDE_WORDS as usize);
+    let mut seen = vec![false; WIDE_FACES as usize];
+    for tri in words.chunks_exact(3) {
+        let first = tri[0];
+        assert!(first < WIDE_WORDS && first % 3 == 0, "{phase} bad source {tri:?}");
+        assert_eq!(tri, [first, first + 1, first + 2], "{phase} winding");
+        let hit = &mut seen[(first / 3) as usize];
+        assert!(!*hit, "{phase} duplicated triangle {tri:?}");
+        *hit = true;
+    }
+    assert!(seen.into_iter().all(|hit| hit), "{phase} incomplete bank");
 }
 
 fn kit_mesh(base_material: u32, offsets: &[u32]) -> kit::Candidate {
@@ -239,6 +262,42 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
         opaque_glass_counts: vec![],
     }
     .into_upload();
+    // Use the same near-pack worker input as the small moving case. The
+    // irreducible prefix and the live suffix fill the entire 98,304-index
+    // bank. Palette changes fall on pairs of 128-face visibility slots.
+    let wide_base = vertices.len() as u32;
+    let wide_first = indices.len() as u32;
+    let mut wide = crate::kit::Pack {
+        rung: crate::kit::RUNG_NEAR,
+        buildings: vec![crate::kit::PackBuilding {
+            min: BOUNDS.0,
+            max: BOUNDS.1,
+            vertex_count: WIDE_WORDS,
+            index_count: WIDE_WORDS,
+            door_first: WIDE_WORDS - 3,
+            door_count: 3,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    for i in 0..WIDE_FACES {
+        let offset = 1 + (i / 256) % 7;
+        wide.indices.extend(face(&mut wide.vertices, WIDE_HEAD + i, offset, 0));
+    }
+    vertices.extend_from_slice(&wide.vertices);
+    indices.extend_from_slice(&wide.indices);
+    let mut wide_arrival = crate::kit::PackArrival {
+        pack: wide,
+        source: crate::kit::PackSource::Cooked,
+        ms: 0.,
+        stats: Default::default(),
+        vbytes: vec![],
+        ibytes: vec![],
+        nv: 0,
+        ni: 0,
+        opaque_glass_counts: vec![],
+    }
+    .into_upload();
     let model_base = vertices.len() as u32;
     let model_first = indices.len() as u32;
     indices.extend(face(&mut vertices, 0, 0, model_base));
@@ -371,11 +430,14 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
     });
     raster.install(d, &city, &light, PROJECTION, &ATTRS);
     let pipeline = material_pipeline(d, &city, &light, shading);
-    let pitch = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let pitch = (WIDTH * 8).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
     let plane = u64::from(pitch * HEIGHT);
+    let assembled = 3 * plane + camera.size();
+    let bank_bytes = u64::from(WIDE_WORDS) * 4;
+    let shaded = assembled + bank_bytes;
     let staging = d.create_buffer(&wgpu::BufferDescriptor {
         label: None,
-        size: 3 * plane + camera.size(),
+        size: shaded + bank_bytes,
         usage: Usage::COPY_DST | Usage::MAP_READ,
         mapped_at_creation: false,
     });
@@ -385,6 +447,7 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
     let door_pixel = Cell::new(65);
 
     let frame = |phase: &str, kit_count: usize, exact: bool| {
+        let wide = kit_count == WIDE_SLOTS;
         serial.set(serial.get() + 1);
         pass.test_feedback(serial.get(), &[KIT, MODEL]);
         pass.update(q, &cam, HEIGHT);
@@ -407,7 +470,7 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
             draws[id as usize] = [0, 1, first, 0, id];
         }
         let mut membership_read = d.create_command_encoder(&Default::default());
-        membership_read.copy_buffer_to_buffer(&pass.routes, 0, &staging, 0, 12);
+        membership_read.copy_buffer_to_buffer(&pass.routes, 0, &staging, 0, 24);
         q.submit([membership_read.finish()]);
         let membership: Vec<u32> =
             bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &staging).unwrap());
@@ -418,6 +481,15 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
                 "{phase} parent membership {id}"
             );
         }
+        if wide {
+            let start = draws[KIT as usize][2];
+            assert_eq!(membership[3 + KIT as usize], start, "{phase} kit route");
+            if exact {
+                let neighbor = draws[MODEL as usize][2];
+                assert_eq!(membership[3 + MODEL as usize], neighbor, "{phase} model route");
+                assert_eq!(neighbor, start + WIDE_WORDS, "{phase} adjacent bank");
+            }
+        }
         q.write_buffer(&pass.routes, 0, bytemuck::cast_slice(&routes));
         q.write_buffer(&camera, 0, bytemuck::cast_slice(&draws));
         q.write_buffer(&counts, 0, bytemuck::cast_slice(&[0u32; COUNTER_WORDS]));
@@ -426,6 +498,10 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
         {
             let mut compute = enc.begin_compute_pass(&Default::default());
             pass.encode(&mut compute);
+        }
+        let kit_start = u64::from(draws[KIT as usize][2]);
+        if wide {
+            enc.copy_buffer_to_buffer(&ib, 4 * kit_start, &staging, assembled, bank_bytes);
         }
         raster.encode_with(
             d,
@@ -463,6 +539,12 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
         copy_ids(&mut enc, plane);
         enc.copy_buffer_to_buffer(&view.pixels, 0, &staging, 0, u64::from(WIDTH * HEIGHT * 8));
         shading.encode(d, &mut enc, &view, [u32::MAX; 16]);
+        if wide {
+            let delta = pass.arena.as_ref().unwrap().shading().unwrap().1;
+            assert!(delta >= 2 * WIDE_WORDS);
+            let first = kit_start + u64::from(delta);
+            enc.copy_buffer_to_buffer(&ib, 4 * first, &staging, shaded, bank_bytes);
+        }
         {
             let ids = view.ids.create_view(&Default::default());
             let depth = view.depth.create_view(&Default::default());
@@ -506,6 +588,13 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
         q.submit([enc.finish()]);
         let words: Vec<u32> =
             bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &staging).unwrap());
+        if wide {
+            for begin in [assembled, shaded] {
+                let at = (begin / 4) as usize;
+                check_wide_indices(&words[at..at + WIDE_WORDS as usize], phase);
+            }
+        }
+        let mut keys = std::collections::HashSet::new();
         let mut kit_visible = 0;
         let mut model_visible = 0;
         for pixel in 0..WIDTH * HEIGHT {
@@ -514,6 +603,10 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
             let want = if exact && matches!(pixel, 0 | 63) {
                 model_visible += 1;
                 [MODEL, 220]
+            } else if wide && ((WIDE_HEAD..WIDE_LEAF).contains(&pixel) || pixel == door_pixel.get()) {
+                kit_visible += 1;
+                let ordinal = pixel.min(WIDE_LEAF) - WIDE_HEAD;
+                [KIT, 181 + (ordinal / 256) % 7]
             } else if kit_count == KIT_FACES && pixel < KIT_FACES as u32 {
                 kit_visible += 1;
                 [KIT, 100 + pixel]
@@ -528,7 +621,12 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
             let decoded = view
                 .decode(packed)
                 .map_or([u32::MAX; 2], |(slot, primitive, _)| {
-                    assert_eq!(primitive, 0, "{phase} primitive at pixel {pixel}");
+                    if wide && slot[0] == KIT {
+                        assert!(keys.insert((slot[2], slot[3] + primitive)),
+                                "{phase} aliased slot at pixel {pixel}");
+                    } else {
+                        assert_eq!(primitive, 0, "{phase} primitive at pixel {pixel}");
+                    }
                     [slot[0], slot[1]]
                 });
             assert_eq!(decoded, want, "{phase} visibility record at pixel {pixel}");
@@ -544,6 +642,9 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
                 &want,
                 "{phase} shaded material at pixel {pixel}"
             );
+        }
+        if wide {
+            assert_eq!(keys.len(), WIDE_FACES as usize, "{phase} wide visibility");
         }
         let draw_words = &words[(3 * plane / 4) as usize..];
         for (id, visible) in [(KIT, kit_visible), (MODEL, model_visible)] {
@@ -623,4 +724,57 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
     }
     pass.remove_kit(q, 30);
     frame("retire moving kit", 0, false);
+
+    let mut wide_object = object(ObjectKind::Kit, wide_first, WIDE_WORDS, wide_base as i32, 180);
+    wide_object.lod_role = crate::scene::LOD_KIT_NEAR;
+    wide_object.lod_group = 0;
+    q.write_buffer(
+        &ob,
+        u64::from(KIT) * size_of::<GpuObject>() as u64,
+        bytemuck::bytes_of(&wide_object),
+    );
+    let mut group = crate::authored::GpuLodGroup::zeroed();
+    group.kind = crate::kit::GROUP_KIND_KIT;
+    let set = crate::kit::KitSet {
+        tiles: vec![],
+        tile_of_key: Default::default(),
+        building_group: vec![0],
+        group_base: 0,
+        groups: vec![group],
+        base_y: vec![0.],
+        palette_base: 180,
+        palette: vec![String::new(); 8],
+        palette_index: Default::default(),
+        palette_glass: vec![false; 8],
+        buildings: 1,
+        excluded: 0,
+        streets: None,
+    };
+    let upload = kit::Upload::build(&mut wide_arrival, pass.kit_config.as_ref(), None, &set);
+    assert_eq!(wide_arrival.nv, WIDE_WORDS);
+    pass.offer_upload(31, KIT, 1, upload);
+    door_pixel.set(WIDE_LEAF);
+    frame("wide kit at rest", WIDE_SLOTS, false);
+    let (_, banks) = pass.coverage_roster();
+    assert_eq!(banks.len(), 1);
+    assert_eq!(banks[0].object, KIT);
+    assert!(!banks[0].exact_replay, "worker cook fell back to source replay");
+
+    pass.queue_model(MODEL, &[model], &vertices[model_base as usize..], &indices, 0);
+    pass.model_resident(MODEL);
+    for pixel in [WIDE_LEAF + 1, WIDE_LEAF] {
+        let mut live = Vec::new();
+        face(&mut live, pixel, 1 + ((WIDE_FACES - 1) / 256) % 7, 0);
+        door_pixel.set(pixel);
+        q.write_buffer(
+            &vb,
+            u64::from(wide_base + WIDE_WORDS - 3) * size_of::<Vertex>() as u64,
+            bytemuck::cast_slice(&live),
+        );
+        frame("wide moving tail with adjacent model", WIDE_SLOTS, true);
+    }
+    pass.remove_kit_range(q, KIT, 1);
+    frame("retire wide kit without losing neighbor", 0, true);
+    pass.remove_model(q, MODEL);
+    frame("retire neighbor", 0, false);
 }
