@@ -3610,7 +3610,7 @@ impl PeopleHeroGpu {
     }
 
     /// Update per-frame camera, wind, cloth-sway clock, and 3D strand sim/DOM uniforms (`AgentsGpu::update`).
-    pub fn update_with_look(&self, queue: &wgpu::Queue, cam: &Camera, look: &LookGpu, seconds: f64) {
+    pub fn update_with_look(&self, queue: &wgpu::Queue, cam: &Camera, look: &LookGpu, seconds: f64, temporal: [f32; 2]) {
         if let Some(shadow) = &self.inset {
             shadow.update(queue, &self.active_draws.lock().unwrap(), Some((cam, look)));
         }
@@ -3623,7 +3623,6 @@ impl PeopleHeroGpu {
             let s = light.model.sun;
             Vec3::new(s.x as f32, s.y as f32, s.z as f32).normalize_or(Vec3::new(0.35, 0.85, 0.35))
         };
-        let temporal = if self.strands.is_some() { look.sky.jitter() } else { [0.; 2] };
         self.update_inner(queue, cam, key_dir, wind_xy_gust, look.out_size().1, temporal, seconds);
     }
 

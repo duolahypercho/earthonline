@@ -4355,11 +4355,13 @@ impl Renderer {
         if city_view && self.bounded {
             self.plan_bounds(queue, cam, occlusion, ring_margin);
         }
-        if let Some(a) = self.agents.get() {
+        if city_view && let Some(a) = self.agents.get() {
             a.set_camera_late(occlusion && self.compact && fx & facade::RUN_AGENT_HZB != 0); // the camera view against this frame's pyramid
             a.set_cc0_run(self.cc0.run_bits());
             a.update(queue, cam, &self.look, 0.0); // agents
-            a.update_hero(queue, cam, &self.look, self.look.sky.world_time()); // (`--npc-hero`) the heroes, on the world's clock
+            // Forward the sample actually added above. Sky update may have
+            // since changed depth validity for the next frame.
+            a.update_hero(queue, cam, &self.look, self.look.sky.world_time(), temporal);
         }
         if city_view && let Some(p) = self.props.get() {
             p.set_cc0_run(self.cc0.run_bits()); // the tree basins' soil scan

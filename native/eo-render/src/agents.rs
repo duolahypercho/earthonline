@@ -4002,9 +4002,9 @@ impl AgentsGpu {
 
     /// (`--npc-hero`) The hero renderer's frame: its camera, the look's light and the
     /// world's clock (`seconds`: its hair and cloth sway, its blinks), after `update`.
-    pub fn update_hero(&self, queue: &wgpu::Queue, cam: &Camera, look: &LookGpu, seconds: f64) {
+    pub fn update_hero(&self, queue: &wgpu::Queue, cam: &Camera, look: &LookGpu, seconds: f64, temporal: [f32; 2]) {
         if let Some(h) = &self.hero {
-            h.update_with_look(queue, cam, look, seconds);
+            h.update_with_look(queue, cam, look, seconds, temporal);
         }
     }
 
