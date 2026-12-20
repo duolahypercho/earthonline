@@ -11,6 +11,8 @@
 //! private per-class redraws with the true global 119 draw still in place.
 //! Counter/table readbacks are required every pair. Attachment snapshots
 //! run only on flagged pairs. Exclude copies and their later poll frames.
+//! With coverage + COPY=1, snapshot static raster and VT ownership
+//! using the existing early draw. Regional and inactive data remain absent.
 //! Separate render passes can change tile traffic, hidden-surface rejection,
 //! overlap and VT feedback. Their nested spans are never production timings.
 
@@ -20,6 +22,7 @@ use sha2::{Digest, Sha256};
 use std::sync::{Mutex, OnceLock};
 
 mod attribution;
+mod coverage;
 mod demand;
 mod geometry;
 pub(crate) mod split;
@@ -44,6 +47,7 @@ enum Mode {
     VtPartial,
     VtAbba,
     VtWriterCost,
+    Coverage,
 }
 
 impl Mode {
@@ -63,6 +67,7 @@ impl Mode {
 fn setting() -> Option<Mode> {
     static SETTING: OnceLock<Option<Mode>> = OnceLock::new();
     *SETTING.get_or_init(|| match std::env::var("EO_LAB_CITY_PROBE").as_deref() {
+        Ok("coverage") if copy_requested() => Some(Mode::Coverage),
         Ok("unsplit") => Some(Mode::Unsplit),
         Ok("split") => Some(Mode::Split),
         Ok("timed") => Some(Mode::Timed),
@@ -91,6 +96,10 @@ pub(super) fn vt_split() -> bool {
     ) && crate::virtual_texture::enabled()
 }
 
+pub(super) fn coverage_enabled() -> bool {
+    setting() == Some(Mode::Coverage)
+}
+
 pub(super) fn writer_cost() -> bool {
     setting() == Some(Mode::VtWriterCost)
 }
@@ -104,8 +113,12 @@ pub(super) fn vt_null() -> bool {
 }
 
 pub(super) fn copies() -> bool {
+    enabled() && copy_requested()
+}
+
+fn copy_requested() -> bool {
     static COPY: OnceLock<bool> = OnceLock::new();
-    enabled() && *COPY.get_or_init(|| std::env::var("EO_LAB_CITY_PROBE_COPY").as_deref() == Ok("1"))
+    *COPY.get_or_init(|| std::env::var("EO_LAB_CITY_PROBE_COPY").as_deref() == Ok("1"))
 }
 
 pub(super) fn enabled() -> bool {
@@ -132,6 +145,7 @@ pub(super) struct Frame {
     vt: Option<Comparison>,
     abba: Option<u8>,
     actual_writers: Vec<usize>,
+    coverage: Option<coverage::Capture>,
 }
 
 struct Comparison {
@@ -160,6 +174,7 @@ pub(super) fn arm(renderer: &Renderer, set: &wgpu::QuerySet, base: u32, id: u64)
             vt: None,
             abba: None,
             actual_writers: vec![],
+            coverage: None,
         });
     }
 }
@@ -267,7 +282,16 @@ impl Frame {
         }
     }
 
+    pub(super) fn begin_coverage(&mut self, r: &Renderer, enc: &mut wgpu::CommandEncoder) {
+        if self.mode == Mode::Coverage && self.wants_copy() {
+            self.coverage = coverage::Capture::begin(r, enc);
+        }
+    }
+
     fn wants_copy(&self) -> bool {
+        if self.mode == Mode::Coverage {
+            return coverage_enabled() && coverage::sample(self.id);
+        }
         if self.mode == Mode::VtWriterCost {
             return self.trial().is_some_and(|t| t.copy);
         }
@@ -399,6 +423,9 @@ impl Frame {
         colors: &[Option<wgpu::RenderPassColorAttachment<'_>>],
         control: bool,
     ) {
+        if let Some(c) = &self.coverage {
+            c.end(enc);
+        }
         let take_snapshot = self.wants_copy();
         if control
             && let Some(vt) = self.vt.as_mut()
@@ -459,10 +486,17 @@ impl Frame {
             .collect::<Vec<_>>();
         let wanted = self.wants_copy();
         let copy = wanted.then(|| {
-            self.snapshot.as_ref().map_or_else(
+            let mut data = self.snapshot.as_ref().map_or_else(
                 || json!({"state":"unsupported"}),
                 |s| s.describe(&self.lanes),
-            )
+            );
+            if self.mode == Mode::Coverage {
+                data["coverage"] = self.coverage.as_ref().map_or_else(
+                    || json!({"state":"unavailable"}),
+                    |c| c.report(self.snapshot.as_ref(), &data["geometry"]),
+                );
+            }
+            data
         });
         let paired = self.vt.as_ref().map(|vt| {
             let a = ts[QUERIES_PER_FRAME as usize];
@@ -579,7 +613,13 @@ impl Snapshot {
             total = total.checked_add(u64::from(row) * u64::from(size.height))?;
             targets.push((tex, aspect, row, start..total));
         }
-        if total
+        // The optional pixel and feedback copy shares the snapshot budget.
+        let reserved = if coverage_enabled() {
+            coverage::EXTRA_BYTES
+        } else {
+            0
+        };
+        if total.checked_add(reserved)?
             > r.look
                 .device
                 .limits()

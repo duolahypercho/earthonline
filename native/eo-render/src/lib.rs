@@ -2455,7 +2455,7 @@ impl Renderer {
         let vt_class_path = classes && init.sample_count == 1 && !init.debug_ids
             && ctx.info.backend == wgpu::Backend::Metal;
         let vt_split = if vt_class_path && pbr_pipeline::vt_split_feedback()
-            && (!city_probe::enabled() || city_probe::writer_cost()) && virtual_texture::enabled()
+            && (!city_probe::enabled() || city_probe::writer_cost() || city_probe::coverage_enabled()) && virtual_texture::enabled()
             && city_recipe.volume_classes && city_recipe.special_active && city_recipe.glass_active
             && let Some(original) = class_rt_pipelines.as_ref()
         {
@@ -4899,6 +4899,7 @@ impl Renderer {
                 tw = (!p.isolated_original() || city_probe::writer_cost()).then(|| p.control_timestamps());
             } else if let Some(p) = probe.as_deref_mut() {
                 p.arm_abba(self);
+                p.begin_coverage(self, enc);
                 if p.split() {
                     // The early class path always has general, street and landmark.
                     tw = p.timestamps(false);
