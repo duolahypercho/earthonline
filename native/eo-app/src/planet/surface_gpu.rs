@@ -1,6 +1,5 @@
-//! Optional real CC0 runtime, isolated from other process-wide feature profiles.
-//! The test uses the normal reader, upload queue and VT pager, then compares
-//! the same cut with surface detail disabled, enabled and disabled again.
+//! Regional surface rollback and wave-motion tests using the real renderer.
+//! The optional CC0 test also exercises the reader, upload queue and VT pager.
 use super::*;
 use eo_render::{cc0, pbr_pipeline as pbr, upload::UploadQueue};
 use std::time::{Duration, Instant};
@@ -33,6 +32,267 @@ fn planet_regional_surface_uses_city_4k_and_traced_water() -> Result<()> {
         "--vt-split-feedback",
     ]);
     check_lighting(Check::Surface(cache))
+}
+
+/// The shared normal attachment isolates wave motion from cloud, exposure and
+/// GI history. This uses the actual Pacific flight cut and requires no CC0 cook.
+#[test]
+fn planet_pacific_wave_motion_and_rollback() -> Result<()> {
+    let _ray_request = RayRequest(rt_scene::wanted());
+    rt_scene::set_wanted(true);
+    let opts = GpuOptions::default();
+    let ctx = match GpuContext::new(GpuContext::create_instance(&opts), None, opts) {
+        Ok(ctx) => ctx,
+        Err(e) if e.to_string().starts_with("no GPU adapter:") => {
+            eprintln!("SKIP Pacific wave receiver: {e}");
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
+    if !ctx.ray_query {
+        eprintln!("SKIP no native ray queries for Pacific wave receiver");
+        return Ok(());
+    }
+    let features = look::ShaderFeatures {
+        rt_gi: true,
+        rt_reflect: true,
+        physical_materials: true,
+        surface_lighting: true,
+        ..look::ShaderFeatures::NONE
+    };
+    look::with_shader_features(features, || {
+        rt_gi::with_lumen_screen_probes(true, || {
+            rt_reflect::with_lumen_reflections(true, || pacific_motion(&ctx))
+        })
+    })
+}
+
+fn pacific_motion(ctx: &GpuContext) -> Result<()> {
+    let position = parse_pos("0,180,3")?;
+    let opts = Options {
+        on: true,
+        start: Some(position),
+        no_cache: true,
+        lumen: true,
+        ..Default::default()
+    };
+    let grid = tests::grid();
+    let mut cook = Cook::new(&opts, None)?;
+    let legacy = cook.build(position, None)?;
+    cook.surface_detail = true;
+    let mut fly = FlyMode::default();
+    let flight = Flight::start_cooked(
+        cook,
+        &opts,
+        GeoFrame::new(Frame::sf(), 1., 1.),
+        &mut fly,
+        &grid,
+    )?;
+    let cut = flight.active();
+    assert!(cut.scene.objects.is_empty());
+    assert_eq!(legacy.scene.triangles(), cut.scene.triangles());
+    let floor = cut
+        .ground
+        .support(fly.eye.x, fly.eye.z)
+        .context("sea datum")?;
+    let old_floor = legacy
+        .ground
+        .support(fly.eye.x, fly.eye.z)
+        .context("legacy sea datum")?;
+    assert!((floor - old_floor).abs() < 0.001);
+    assert!((1.69..=3.5).contains(&(fly.eye.y - floor)));
+
+    // A parked city fixture, as in the other planet GPU tests. The visible
+    // receiver is the streamed Pacific cut, including regional trace input.
+    let vertices = [[-1., 0., -1.], [1., 0., -1.], [0., 0., 1.]].map(|pos| Vertex {
+        pos,
+        normal: 0,
+        color: u32::MAX,
+    });
+    let base = GpuObject::new(ObjectKind::Terrain, [-1.; 3], [1.; 3], 0, 3, 0);
+    let mut renderer = Renderer::from_parts(ctx, &vertices, &[0, 2, 1], &[base], FORMAT, 1)?;
+    renderer.set_keep_depth(true);
+    let mut lighting = renderer.look.options;
+    lighting.lighting.rt_gi = true;
+    lighting.lighting.rt_reflect = true;
+    lighting.physical_materials = true;
+    renderer.look.set_options(&ctx.device, lighting);
+    let mut sky = renderer.look.sky.options();
+    sky.taa = false;
+    sky.metalfx = false;
+    sky.tsr = false;
+    sky.render_scale = 1.;
+    sky.continuous_weather = false;
+    renderer.look.set_sky_options(sky);
+    renderer.look.set_time_of_day(13.);
+
+    let (width, height) = if std::env::var_os("EO_PLANET_TEST_FRAMES").is_some() {
+        (1920, 1080)
+    } else {
+        (W, H)
+    };
+    let mut cameras = Vec::new();
+    fly.yaw = 0.42;
+    // The central crop of the narrow grazing view is below the horizon and
+    // covers longer waves while the near view also resolves short waves.
+    for (name, pitch, fov) in [("near", -0.52, 54.), ("grazing", -0.12, 16.)] {
+        fly.pitch = pitch;
+        fly.fov_y_deg = fov;
+        let (camera, scene, space) = flight
+            .view(&fly, width as f32 / height as f32)
+            .context("Pacific flight view")?;
+        assert!(!space && Arc::ptr_eq(scene, &cut.scene));
+        cameras.push((name, camera));
+    }
+
+    let sample = |renderer: &mut Renderer, cam: &Camera, time: f64, label: &str| {
+        renderer.look.sky.set_clock(time, 0.);
+        draw(ctx, renderer, cam, width, height, 1, label)?;
+        assert_eq!(renderer.look.sky.world_time(), time);
+        let lit = renderer
+            .planet_lighting_status()
+            .context("regional receiver")?;
+        assert_eq!(lit["live"], true, "{lit}");
+        SeaPatch::read(ctx, renderer, width, height)
+    };
+    const STILL: f64 = 20.;
+    const MOVED: f64 = 20.73;
+
+    renderer.set_planet(ctx, Some(&legacy.scene), false);
+    let mut controls = Vec::new();
+    for (name, cam) in &cameras {
+        let a = sample(&mut renderer, cam, STILL, &format!("waves-{name}-off"))?;
+        let b = sample(
+            &mut renderer,
+            cam,
+            MOVED,
+            &format!("waves-{name}-off-later"),
+        )?;
+        assert!(a.changes(&b) <= a.normals.len() / 100, "legacy sea moved");
+        controls.push(a);
+    }
+
+    renderer.set_planet(ctx, Some(&cut.scene), false);
+    for ((name, cam), control) in cameras.iter().zip(&controls) {
+        let a = sample(&mut renderer, cam, STILL, &format!("waves-{name}-on"))?;
+        let held = sample(&mut renderer, cam, STILL, &format!("waves-{name}-held"))?;
+        let moved = sample(&mut renderer, cam, MOVED, &format!("waves-{name}-later"))?;
+        let rewound = sample(&mut renderer, cam, STILL, &format!("waves-{name}-rewound"))?;
+        let still_noise = a.changes(&held).max(a.changes(&rewound));
+        let motion = a.changes(&moved);
+        let detail = a.changes(control);
+        let spatial = a.spatial_changes();
+        let old_spatial = control.spatial_changes();
+        let count = a.normals.len();
+        eprintln!(
+            "Pacific {name}: {motion}/{count} moving normals, {still_noise} held/rewound changes, \
+             {detail} changed from legacy, {spatial} spatial changes vs {old_spatial} legacy"
+        );
+        assert!(
+            still_noise <= count / 100,
+            "fixed clock or rewind changed the sea"
+        );
+        assert!(
+            motion > count / 20 && motion > 5 * still_noise,
+            "no animated sea"
+        );
+        assert!(
+            detail > count / 20,
+            "waves did not reach the regional receiver"
+        );
+        assert!(
+            spatial > old_spatial + count / 20,
+            "only a uniform surface perturbation"
+        );
+        let status = renderer
+            .planet_surface_status()
+            .context("regional surface")?;
+        assert_eq!(status["active"], true, "{status}");
+        assert!(
+            status["traced_submissions"].as_u64().unwrap() > 0,
+            "{status}"
+        );
+        assert!(status["ocean_vertices"].as_u64().unwrap() > 0, "{status}");
+    }
+
+    renderer.set_planet(ctx, Some(&legacy.scene), false);
+    for ((name, cam), control) in cameras.iter().zip(&controls) {
+        let restored = sample(&mut renderer, cam, STILL, &format!("waves-{name}-restored"))?;
+        assert!(restored.changes(control) <= control.normals.len() / 100);
+    }
+    assert_eq!(renderer.planet_surface_status().unwrap()["active"], false);
+    renderer.set_planet(ctx, None, false);
+    Ok(())
+}
+
+struct SeaPatch {
+    width: usize,
+    normals: Vec<u32>,
+}
+
+impl SeaPatch {
+    fn read(ctx: &GpuContext, renderer: &Renderer, width: u32, height: u32) -> Result<Self> {
+        use eo_render::rt_composite::GSlot;
+        let view = renderer
+            .rt_composite()
+            .and_then(|rt| rt.view(GSlot::N))
+            .context("regional normal attachment")?;
+        let size = view.texture().size();
+        assert_eq!((size.width, size.height), (width, height));
+        assert_eq!(view.texture().format(), wgpu::TextureFormat::Rgb10a2Unorm);
+        let bytes = read_plane(ctx, &view, 4)?;
+        let mut normals = Vec::new();
+        for row in bytes
+            .chunks_exact(width as usize * 4)
+            .skip((height / 4) as usize)
+            .take((height / 2) as usize)
+        {
+            for pixel in row
+                .chunks_exact(4)
+                .skip((width / 4) as usize)
+                .take((width / 2) as usize)
+            {
+                let packed = u32::from_le_bytes(pixel.try_into().unwrap());
+                // Both regional paths write the opaque world tag 0.67
+                // (2 in A2). Reject missing or sky pixels in this crop.
+                assert_eq!(packed >> 30, 2, "no sea receiver in central crop");
+                normals.push(packed);
+            }
+        }
+        assert_eq!(normals.len(), (width * height / 4) as usize);
+        Ok(Self {
+            width: (width / 2) as usize,
+            normals,
+        })
+    }
+
+    fn changes(&self, other: &Self) -> usize {
+        assert_eq!(self.normals.len(), other.normals.len());
+        self.normals
+            .iter()
+            .zip(&other.normals)
+            .filter(|(a, b)| Self::different(**a, **b))
+            .count()
+    }
+
+    fn spatial_changes(&self) -> usize {
+        self.normals
+            .chunks_exact(self.width)
+            .map(|row| {
+                row.iter()
+                    .zip(&row[8..])
+                    .filter(|(a, b)| Self::different(**a, **b))
+                    .count()
+            })
+            .sum()
+    }
+
+    fn different(a: u32, b: u32) -> bool {
+        // Four steps in a 10-bit component exceed quantization noise.
+        [0, 10, 20]
+            .into_iter()
+            .any(|shift| ((a >> shift) & 1023).abs_diff((b >> shift) & 1023) > 4)
+    }
 }
 
 pub(super) fn compare(
