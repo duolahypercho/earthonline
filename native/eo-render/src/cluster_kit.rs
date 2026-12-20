@@ -277,6 +277,42 @@ pub(super) struct Roster {
     dirty: bool,
 }
 
+// A visible model, rigid landmark, shell and generated kit can each win
+// one bank. Spare slots follow distance. No slot is held for absent work.
+fn bank_class(kind: ObjectKind) -> usize {
+    match kind {
+        ObjectKind::Kit => 0,
+        ObjectKind::Model => 1,
+        ObjectKind::Landmark => 2,
+        ObjectKind::Building => 3,
+        _ => unreachable!("unsupported camera bank kind"),
+    }
+}
+
+#[derive(Default)]
+struct BankChoices {
+    free: Option<usize>,
+    visible: [u8; 4],
+    // Farthest eligible owner per class, with offscreen owners first.
+    far: [Option<(bool, u32, u32, usize)>; 4],
+}
+
+impl BankChoices {
+    fn destination(&self, class: usize, (outside, distance): (bool, u32)) -> Option<usize> {
+        if self.free.is_some() { return self.free; }
+        let (old_outside, old_distance, _, bank) = self.far.iter().enumerate()
+            .filter_map(|(k, &row)| {
+                let row = row?;
+                (row.0 || k == class || self.visible[k] > 1).then_some(row)
+            })
+            .max()?;
+        let first = !outside && self.visible[class] == 0;
+        (first || outside < old_outside || (outside == old_outside
+            && f32::from_bits(distance) * 1.25 < f32::from_bits(old_distance)))
+            .then_some(bank)
+    }
+}
+
 impl Roster {
     pub(super) fn new(pinned: &[u32]) -> Self {
         Self {
@@ -291,11 +327,26 @@ impl Roster {
         }
         self.candidates.entry(id).or_insert((owner, c));
         if self.candidates.len() > OFFERS {
+            // Keep the only visible offer of each kind in the bounded
+            // shortlist even if a denser, closer class owns all the banks.
+            let mut count = [0u8; 4];
+            if self.catalog.enabled() {
+                for (&object, (_, c)) in &self.candidates {
+                    if self.catalog.visible(object) && !c.score(self).0 {
+                        count[bank_class(c.kind)] += 1;
+                    }
+                }
+            }
             let victim = self
                 .candidates
                 .iter()
                 .filter(|&(id, _)| !self.active.contains(&Some(*id)))
-                .max_by_key(|(id, (_, c))| (!self.catalog.visible(**id), c.score(self), **id))
+                .max_by_key(|(id, (_, c))| {
+                    let score = c.score(self);
+                    let absent = !self.catalog.visible(**id);
+                    let replaceable = absent || score.0 || count[bank_class(c.kind)] != 1;
+                    (absent, score.0, replaceable, score.1, **id)
+                })
                 .map(|(&id, _)| id)
                 .unwrap();
             self.candidates.remove(&victim);
@@ -306,37 +357,39 @@ impl Roster {
         self.active[bank].is_some() && self.born[bank] <= serial
     }
 
-    fn next(&self) -> Option<(usize, u32)> {
-        let score = |id: u32| {
-            let (outside, distance) = self.candidates[&id].1.score(self);
-            (outside || !self.catalog.visible(id), distance)
-        };
-        let candidate = self
-            .candidates
-            .keys()
-            .copied()
-            .filter(|&id| {
-                !self.active.contains(&Some(id))
-                    && self.catalog.visible(id)
-                    && (!self.catalog.enabled() || !score(id).0)
-            })
-            .min_by_key(|&id| (score(id), id))?;
-        if let Some(bank) = self.active.iter().position(Option::is_none) {
-            return Some((bank, candidate));
+    fn choices(&self) -> BankChoices {
+        let mut choices = BankChoices::default();
+        for (bank, &slot) in self.active.iter().enumerate() {
+            let Some(id) = slot else {
+                choices.free.get_or_insert(bank);
+                continue;
+            };
+            let c = &self.candidates[&id].1;
+            let k = bank_class(c.kind);
+            let (outside, distance) = c.score(self);
+            let absent = outside || !self.catalog.visible(id);
+            choices.visible[k] += u8::from(!absent);
+            choices.far[k] = choices.far[k].max(Some((absent, distance, id, bank)));
         }
-        let (bank, victim) = self
-            .active
-            .iter()
-            .enumerate()
-            .map(|(i, id)| (i, id.unwrap()))
-            .max_by_key(|&(_, id)| (score(id), id))?;
-        // Avoid repeatedly admitting equally distant neighbors while walking.
-        let (new_outside, new_distance) = score(candidate);
-        let (old_outside, old_distance) = score(victim);
-        (new_outside < old_outside
-            || (new_outside == old_outside
-                && f32::from_bits(new_distance) * 1.25 < f32::from_bits(old_distance)))
-        .then_some((bank, candidate))
+        if !self.catalog.enabled() {
+            // The original distance rule still owns non-camera streams.
+            choices.visible.fill(2);
+        }
+        choices
+    }
+
+    fn next(&self) -> Option<(usize, u32)> {
+        let choices = self.choices();
+        self.candidates.iter().filter_map(|(&id, (_, c))| {
+            if self.active.contains(&Some(id)) || !self.catalog.visible(id) {
+                return None;
+            }
+            let score = c.score(self);
+            if self.catalog.enabled() && score.0 { return None; }
+            let k = bank_class(c.kind);
+            let bank = choices.destination(k, score)?;
+            Some((choices.visible[k] != 0, score, id, bank))
+        }).min().map(|(_, _, id, bank)| (bank, id))
     }
 }
 

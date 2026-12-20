@@ -483,18 +483,9 @@ impl Roster {
         }
     }
 
-    fn worth_promoting(&self, distance2: f32) -> bool {
-        self.active.iter().any(|id| {
-            let Some(id) = *id else { return true };
-            let c = &self.candidates[&id].1;
-            let (outside, distance) = c.score(self);
-            !self.catalog.visible(id)
-                || outside
-                || (1. + distance2) * 1.25 < f32::from_bits(distance)
-        })
-    }
-
     pub(super) fn rediscover(&mut self) {
+        if self.catalog.recent.is_empty() { return; }
+        let choices = self.choices();
         let nearest = self
             .catalog
             .recent
@@ -512,12 +503,12 @@ impl Roster {
                 let d = self
                     .eye
                     .distance_squared(self.eye.clamp(source.min, source.max));
-                Some((d.to_bits(), id))
+                let k = bank_class(source.kind);
+                choices.destination(k, (false, (1. + d).to_bits()))?;
+                Some((choices.visible[k] != 0, d.to_bits(), id))
             })
             .min();
-        if let Some((d, id)) = nearest
-            && self.worth_promoting(f32::from_bits(d))
-        {
+        if let Some((_, _, id)) = nearest {
             let resident = &self.catalog.resident[&id];
             let c = resident.source.as_ref().unwrap().candidate(id);
             self.offer(id, resident.owner, c);
@@ -566,6 +557,8 @@ impl ClusterDraw {
         let limit = self.arena.as_ref().map_or(WORDS, |a| a.kit_stride() as usize);
         let r = &mut s.kit;
         r.eye = eye;
+        if r.catalog.recent.is_empty() { return; }
+        let choices = r.choices();
         let nearest = r
             .catalog
             .recent
@@ -587,11 +580,12 @@ impl ClusterDraw {
                     return None;
                 }
                 let d = eye.distance_squared(eye.clamp(lo, hi));
-                Some((d.to_bits(), id, kind))
+                let k = bank_class(kind);
+                choices.destination(k, (false, (1. + d).to_bits()))?;
+                Some((choices.visible[k] != 0, d.to_bits(), id, kind))
             })
-            .min_by_key(|&(d, id, _)| (d, id));
-        if let Some((d, id, kind)) = nearest
-            && r.worth_promoting(f32::from_bits(d))
+            .min_by_key(|&(present, d, id, _)| (present, d, id));
+        if let Some((_, _, id, kind)) = nearest
             && let Some(c) = exact(id, kind, &objects[id as usize])
             && dynamic.accepts(&c)
         {
@@ -732,6 +726,43 @@ mod tests {
                 })
             })
             .collect()
+    }
+
+    #[test]
+    fn camera_replay_dense_class_cannot_starve_visible_sources_or_reserve_absent_ones() {
+        let mut r = Roster::with_camera(&[], 3);
+        r.planes = crate::camera::frustum_planes(Camera::new(Vec3::ZERO, 0., 0., 1.).view_proj());
+        r.feedback(1, &[u32::MAX, u32::MAX, 0b111]);
+        let source = |kind, z| {
+            let mut v = vertices();
+            for p in &mut v { p.pos[2] = z; }
+            Source::read(kind, 7, &v, &[0, 1, 2].repeat(4)).unwrap()
+        };
+        let dense = source(ObjectKind::Landmark, -4.);
+        for id in 0..OFFERS as u32 {
+            r.offer(id, id, dense.candidate(id));
+        }
+        for i in 0..BANKS { r.active[i] = Some(i as u32); }
+        r.catalog.register(64, 1, 1, Some(source(ObjectKind::Kit, -80.)));
+        r.catalog.register(65, 2, 1, Some(source(ObjectKind::Model, -50.)));
+        r.offer(66, 66, source(ObjectKind::Building, -120.).candidate(66));
+        for _ in 0..3 {
+            r.rediscover();
+            let (slot, id) = r.next().expect("a visible class was crowded out");
+            r.active[slot] = Some(id);
+        }
+        for id in [64, 65, 66] { assert!(r.active.contains(&Some(id))); }
+        assert_eq!(r.candidates.len(), OFFERS);
+        assert_eq!(r.next(), None, "equal distances must not churn banks");
+        r.feedback(2, &[u32::MAX, u32::MAX, 0b110]);
+        let (slot, id) = r.next().unwrap();
+        assert_eq!(r.active[slot], Some(64));
+        assert!(id < 64);
+        r.active[slot] = Some(id);
+        assert_eq!(r.next(), None);
+        r.feedback(3, &[u32::MAX, u32::MAX, 0b111]);
+        r.rediscover();
+        assert_eq!(r.next().unwrap().1, 64);
     }
 
     #[test]
