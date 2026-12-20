@@ -2213,6 +2213,13 @@ pub fn shoot(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, 
     }
     m.insert("settle".into(), settle);
     m.insert("taa".into(), taa);
+    // Replan only the selected source IDs once per image. They join the
+    // measured early opaque owners by absolute LOD group in this world.
+    if Renderer::city_coverage_requested()
+        && let Some(rows) = crate::cluster_scene::coverage::city_building_probe(io.world, io.models)
+    {
+        m.insert("kit_sources".into(), rows);
+    }
     if let Some(status) = rendering {
         m.insert("rendering_at_shot_end".into(), status);
     }

@@ -152,6 +152,163 @@ impl Coverage {
     }
 }
 
+/// Resolve selected source buildings to absolute renderer LOD groups and the
+/// real native kit planner inputs. Call once after streaming has settled and
+/// keep the resulting report with the shot receipt. Planning here is bounded
+/// to selected buildings and serves only as diagnostic provenance.
+pub(crate) fn city_building_probe(world: &World, models: &crate::models::ModelRuntime) -> Option<Value> {
+    const MAX_BUILDINGS: usize = 16;
+    let requested = std::env::var("EO_LAB_CITY_PROBE_BUILDINGS").ok()?;
+    let ids: Vec<&str> = requested
+        .split(',')
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .take(MAX_BUILDINGS + 1)
+        .collect();
+    if ids.is_empty() || ids.len() > MAX_BUILDINGS {
+        return Some(json!({
+            "status": "invalid_selection",
+            "max_buildings": MAX_BUILDINGS,
+        }));
+    }
+
+    let (Some(set), Some(runtime)) = (&world.kit, &models.kit) else {
+        return Some(json!({"status": "kit_unavailable"}));
+    };
+    let Some(city) = runtime.kit_city() else {
+        return Some(json!({"status": "kit_city_pending"}));
+    };
+    let rows: Vec<_> = ids
+        .iter()
+        .map(|id| {
+            let key = id.trim_start_matches("sf-building-");
+            let Some(i) = city.records.iter().position(|r| r.key == key) else {
+                return json!({"requested_id": id, "status": "record_missing"});
+            };
+            let rec = &city.records[i];
+            let Some(source) = world.city.buildings.get(i).filter(|b| b.id == rec.key) else {
+                return json!({"requested_id": id, "status": "source_index_mismatch"});
+            };
+            let group = set.building_group.get(i).copied().filter(|&g| g != eo_render::scene::NO_GROUP);
+            let claimed = world.landmark_claims.contains(&rec.key);
+            let group_kind = group
+                .and_then(|g| g.checked_sub(set.group_base))
+                .and_then(|g| set.groups.get(g as usize))
+                .map(|g| g.kind);
+            let tile_index = group.and_then(|g| {
+                let local = g.checked_sub(set.group_base)?;
+                set.tiles.iter().position(|t| {
+                    local >= t.group_first
+                        && t.buildings.get((local - t.group_first) as usize) == Some(&(i as u32))
+                })
+            });
+            let mut row = json!({
+                "status": if group.is_some() && tile_index.is_some() { "mapped" } else { "no_kit_group_or_tile" },
+                "requested_id": id,
+                "id": rec.id,
+                "source_id": source.id,
+                "building_index": i,
+                "lod_group": group,
+                "kit_group_kind": group_kind,
+                "tile_index": tile_index,
+                "tile_key": tile_index.map(|t| set.tiles[t].key),
+                "claimed": claimed || group_kind == Some(eo_render::kit::GROUP_KIND_CLAIMED),
+                "planner_excluded": city.excluded.contains(&i),
+            });
+            if group.is_some() && tile_index.is_some() {
+                if let Some(&fallback_y) = set.base_y.get(i) {
+                    row["plan"] = city_probe_plan(&city, set.streets.as_deref(), i, f64::from(fallback_y));
+                }
+            }
+            row
+        })
+        .collect();
+    Some(json!({
+        "status": "ready",
+        "namespace": "sf",
+        "pcg_city_infill_enabled": eo_kit::pcg::city_infill_enabled(),
+        "rows": rows,
+    }))
+}
+
+fn city_probe_plan(
+    city: &eo_kit::city::KitCity,
+    streets: Option<&eo_street::StreetWorld>,
+    i: usize,
+    fallback_y: f64,
+) -> Value {
+    let floor = streets.map(|sw| eo_render::kit::kit_floor(city, sw, i as u32).0);
+    let base_y = floor.map(|f| f.y).unwrap_or(fallback_y);
+    let Some(planned) = eo_render::kit::plan_kit_building(city, streets, i as u32, base_y) else {
+        return json!({"status": "unplanned", "base_y_m": base_y});
+    };
+    let plan = &planned.plan;
+    let coverage = eo_kit::pcg::city_infill_coverage(plan);
+    let pcg = plan.extra.get("pcgCityInfill");
+    let selected: Vec<_> = pcg
+        .and_then(|v| v["edges"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_u64())
+        .collect();
+    let edges: Vec<_> = planned
+        .frame
+        .edges
+        .iter()
+        .filter(|edge| selected.contains(&(edge.index as u64)))
+        .filter_map(|edge| {
+            let record = plan.edges.iter().find(|e| e.index == edge.index)?;
+            let openings: Vec<_> = record
+                .openings
+                .iter()
+                .filter(|o| o.storey > 0 && o.type_ == "punched")
+                .collect();
+            if openings.is_empty() {
+                return None;
+            }
+            // Opening records already use world y. Use the real edge basis for
+            // candidate camera poses, including a close pose inside the
+            // infill rule's minimum clear depth.
+            let y0 = openings.iter().map(|o| o.y0).fold(f64::INFINITY, f64::min);
+            let y1 = openings.iter().map(|o| o.y1).fold(f64::NEG_INFINITY, f64::max);
+            let (x, z) = edge.basis.at(edge.length * 0.5, 0.);
+            let target_y = (y0 + y1) * 0.5;
+            let look_at = [x, target_y, z];
+            let camera = |distance, y| {
+                let (x, z) = edge.basis.at(edge.length * 0.5, distance);
+                json!({"eye": [x, y, z], "look_at": look_at})
+            };
+            Some(json!({
+                "edge_index": edge.index,
+                "role": edge.role,
+                "length_m": edge.length,
+                "midpoint_xz_m": [x, z],
+                "outward_xz": edge.basis.n,
+                "opening_count": openings.len(),
+                "opening_y_range_m": [y0, y1],
+                "upper_camera": camera((edge.length * 0.85).clamp(8., 24.), y1 + 2.),
+                "close_camera": camera(3.2, target_y + 0.3),
+            }))
+        })
+        .collect();
+    json!({
+        "status": "planned",
+        "plan_id": plan.id,
+        "archetype": planned.classified.archetype,
+        "centroid_xz_m": [planned.frame.centroid.x, planned.frame.centroid.z],
+        "kit_floor": floor.map(|f| json!({"y_m": f.y, "from_front": f.from_front, "clamped": f.clamped})),
+        "base_y_m": plan.base_y,
+        "roof_y_m": plan.base_y + plan.envelope.roof_top,
+        "pcg_city_infill": pcg,
+        "city_infill_coverage": {
+            "edges": coverage.edges,
+            "openings": coverage.openings,
+            "glass_parts": coverage.glass_parts,
+        },
+        "edges": edges,
+    })
+}
+
 /// Lists are bounded by the static selection cap. IDs are scene-array indices,
 /// materials are parent GPU rows, triangles are complete source index triples
 /// before vertex validation, hierarchy or visibility.
@@ -260,5 +417,42 @@ mod tests {
         assert_eq!(report["rows"][0][0], 1);
         assert_eq!(report["rows"][1][0], 0);
         assert_eq!(describe(&[a], &[1])["invalid_object_id"], 1);
+    }
+
+    #[test]
+    fn city_building_probe_selected_sf_camera_hints() {
+        let root = eo_kit::repo_root().unwrap();
+        let paths = eo_data::DataPaths { repo_root: root.clone() };
+        let (source, city) = eo_kit::city::KitCity::load(&root).unwrap();
+        let elevation = eo_data::ElevationGrid::load(&paths).unwrap();
+        for key in ["256062979", "262740297", "286451082"] {
+            let i = city.records.iter().position(|r| r.key == key).unwrap();
+            assert_eq!(source.buildings[i].id, key);
+            let ground_y = source.buildings[i]
+                .ring
+                .iter()
+                .map(|p| elevation.ground(f64::from(p[0]), f64::from(p[1])))
+                .fold(f64::INFINITY, f64::min);
+            // The street-front floor is available in the shot's runtime.
+            // Here the kit's normal no-streets floor supplies a first pose.
+            let detailed = eo_kit::pcg::with_city_infill(true, || city_probe_plan(&city, None, i, ground_y));
+            let stock = eo_kit::pcg::with_city_infill(false, || city_probe_plan(&city, None, i, ground_y));
+            eprintln!("city building camera hints (no-streets floor): {detailed}");
+            assert_eq!(detailed["status"], "planned");
+            assert_eq!(detailed["plan_id"], stock["plan_id"]);
+            assert_eq!(detailed["base_y_m"], stock["base_y_m"]);
+            assert_eq!(stock["city_infill_coverage"]["openings"], 0);
+            assert!(detailed["city_infill_coverage"]["openings"].as_u64().unwrap() > 0, "{key}");
+            let edges = detailed["edges"].as_array().unwrap();
+            assert_eq!(edges.len() as u64, detailed["city_infill_coverage"]["edges"].as_u64().unwrap());
+            for edge in edges {
+                let point = |field: &str, coordinate: usize| edge["close_camera"][field][coordinate].as_f64().unwrap();
+                let dx = point("eye", 0) - point("look_at", 0);
+                let dz = point("eye", 2) - point("look_at", 2);
+                assert!((dx.hypot(dz) - 3.2).abs() < 1e-6);
+                let normal = edge["outward_xz"].as_array().unwrap();
+                assert!(dx * normal[0].as_f64().unwrap() + dz * normal[1].as_f64().unwrap() > 0.0);
+            }
+        }
     }
 }
