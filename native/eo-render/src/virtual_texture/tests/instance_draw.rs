@@ -37,7 +37,7 @@ fn check(source: &str, entries: &[&str], shared: bool) {
         assert_eq!(usage(21).contains(GlobalUse::WRITE), shared, "{name}");
         assert_eq!(usage(21).contains(GlobalUse::READ), shared, "{name}");
         // Admission replaces the probe slot even for entries that cast no votes.
-        if runtime::shared_city() {
+        if shared || runtime::shared_city() {
             assert!(usage(16).is_empty(), "{name} still consumes probe stand-in");
         }
         if shared {
