@@ -962,6 +962,7 @@ impl Flags {
                 "--hyper-tonemap" => args.look.hyper_tonemap = true,
                 "--no-hyper-tonemap" => args.look.hyper_tonemap = false,
                 "--natural-grade" | "--no-natural-grade" => args.look.natural_grade = s == "--natural-grade",
+                "--neutral-sun-key" | "--no-neutral-sun-key" => args.look.neutral_sun_key = s == "--neutral-sun-key",
                 "--scene-tonemap" | "--no-scene-tonemap" => args.look.scene_tonemap = s == "--scene-tonemap",
                 "--lawn-mix" | "--no-lawn-mix" => {}
                 "--lawn-kinds" | "--no-lawn-kinds" => {}
@@ -3135,6 +3136,14 @@ mod tests {
     fn scene_tonemap_in_the_ui_respects_the_last_switch() {
         assert!(args(&["--ui", "--scene-tonemap"], None).look.scene_tonemap);
         assert!(!args(&["--ui", "--scene-tonemap", "--no-scene-tonemap"], None).look.scene_tonemap);
+    }
+
+    #[test]
+    fn neutral_sun_key_in_the_ui_respects_the_last_switch() {
+        assert!(!args(&["--ui"], None).look.neutral_sun_key);
+        assert!(args(&["--ui", "--neutral-sun-key"], None).look.neutral_sun_key);
+        assert!(!args(&["--ui", "--neutral-sun-key", "--no-neutral-sun-key"], None).look.neutral_sun_key);
+        assert!(args(&["--ui", "--no-neutral-sun-key", "--neutral-sun-key"], None).look.neutral_sun_key);
     }
 
     #[test]

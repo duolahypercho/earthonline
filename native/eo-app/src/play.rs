@@ -1186,6 +1186,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--hyper-tonemap" => a.look.hyper_tonemap = true,
             "--no-hyper-tonemap" => a.look.hyper_tonemap = false,
             "--natural-grade" | "--no-natural-grade" => a.look.natural_grade = s == "--natural-grade",
+            "--neutral-sun-key" | "--no-neutral-sun-key" => a.look.neutral_sun_key = s == "--neutral-sun-key",
             "--scene-tonemap" | "--no-scene-tonemap" => a.look.scene_tonemap = s == "--scene-tonemap",
             "--weather" => {
                 let v = val()?;
@@ -8176,6 +8177,26 @@ mod play_defaults_tests {
         parse_full(&raw(&["--play", "--no-chinatown"])).unwrap();
         // A network client must see the solid gate the server simulates.
         assert!(crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--no-chinatown"])).is_err());
+    }
+
+    #[test]
+    fn neutral_sun_key_switch_parses_in_each_mode() {
+        for (flags, expected) in [
+            (vec![], false),
+            (vec!["--neutral-sun-key"], true),
+            (vec!["--neutral-sun-key", "--no-neutral-sun-key"], false),
+            (vec!["--no-neutral-sun-key", "--neutral-sun-key"], true),
+        ] {
+            let mut shots = vec!["--play-look"];
+            shots.extend(&flags);
+            assert_eq!(crate::parse_args_from(&raw(&shots)).unwrap().look.neutral_sun_key, expected);
+            let mut play = vec!["--play"];
+            play.extend(&flags);
+            assert_eq!(parse_full(&raw(&play)).unwrap().0.look.neutral_sun_key, expected);
+            let mut connect = vec!["--connect", "local"];
+            connect.extend(&flags);
+            assert_eq!(crate::net::parse_args_for_test(&raw(&connect)).unwrap().look.neutral_sun_key, expected);
+        }
     }
 
     #[test]

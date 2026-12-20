@@ -1922,6 +1922,22 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         SF_PHOTOREAL,
     );
     var lk_sun_col = look.key.xyz * mix(vec3<f32>(1.0), lk_sun_tint, select(cine_day, ph_day, SF_PHOTOREAL));
+// sf:end
+// sf:WEATHER_FX_FLOOR&NEUTRAL_SUN_KEY+
+    // Fade the duplicate city-only sunlight chroma toward the measured physical
+    // key from 30 to 50 degrees. Keep the original direct-light luminance.
+    let high_sun_share = smoothstep(0.5, 0.76604444, look.sun.y);
+    let clear_share = 1.0 - clamp(look.wx.x, 0.0, 1.0);
+    let neutral_sun_share = lk_phys() * high_sun_share * clear_share;
+    if (neutral_sun_share > 0.0 && select(cine_day, ph_day, SF_PHOTOREAL) > 0.0) {
+        let physical_y = lk_luma(look.key.xyz);
+        if (physical_y > 1e-6) {
+            let physical_key = look.key.xyz * (lk_luma(lk_sun_col) / physical_y);
+            lk_sun_col = mix(lk_sun_col, physical_key, neutral_sun_share);
+        }
+    }
+// sf:end
+// sf:WEATHER_FX_FLOOR+
     var lk_sun_vis_c = 0.0;
 // sf:end
 // sf:WEATHER_FX_FLOOR-

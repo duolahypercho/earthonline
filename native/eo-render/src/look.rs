@@ -800,6 +800,8 @@ pub struct LookOptions {
     /// cinema-lens bloom weighting (`ShaderFeatures::cinematic_shaders`, `SF_CINEMATIC_SHADERS`).
     /// Off: restores the prior output and zero extra shader work on `medium`.
     pub cinematic_shaders: bool,
+    /// Opt-in physical high-sun chromaticity in the near-city direct key.
+    pub neutral_sun_key: bool,
     /// (`--game-cinematic` / `--no-game-cinematic`; opt-in, off in every tier and `--play-look`)
     /// Physically based game cinematography lookdev (`ShaderFeatures::game_cinematic`,
     /// `SF_GAME_CINEMATIC`): removes unmotivated world rim/indigo/veiling-glare lifts, tightens
@@ -1296,6 +1298,7 @@ impl Default for LookOptions {
             street_pbr: false,
             air_lens: false,
             cinematic_shaders: false,
+            neutral_sun_key: false,
             game_cinematic: false,
             rt_contact: false,
             interior_volumes: false,
@@ -2785,6 +2788,8 @@ pub struct ShaderFeatures {
     /// forward-scattered crepuscular shafts, filmic halation/finish, 4K clarity/grain, and
     /// cinema-lens bloom weights. Opt-in (`ALL` and `NONE` leave it false; inert on `medium`).
     pub cinematic_shaders: bool,
+    /// Opt-in physical high-sun chromaticity in the near-city direct key.
+    pub neutral_sun_key: bool,
     /// Physically based game cinematography lookdev (`--game-cinematic`; `SF_GAME_CINEMATIC`,
     /// `// sf:GAME_CINEMATIC+`). Opt-in (`ALL` and `NONE` leave it false; zero cost when off).
     pub game_cinematic: bool,
@@ -3085,6 +3090,7 @@ impl ShaderFeatures {
         canopy_light: false,
         air_lens: false,
         cinematic_shaders: false,
+        neutral_sun_key: false,
         game_cinematic: false,
         true_dark: false,
         palm_leaf_light: false,
@@ -3228,6 +3234,7 @@ impl ShaderFeatures {
         canopy_light: false,
         air_lens: false,
         cinematic_shaders: false,
+        neutral_sun_key: false,
         game_cinematic: false,
         true_dark: false,
         palm_leaf_light: false,
@@ -3430,6 +3437,11 @@ impl ShaderFeatures {
             canopy_light: o.ao && o.canopy_light,
             air_lens: o.look.is_cinematic() && o.air_lens,
             cinematic_shaders: o.look.is_cinematic() && o.cinematic_shaders,
+            neutral_sun_key: o.neutral_sun_key
+                && o.sky.phys_sky
+                && o.sky.weather_fx
+                && o.look.is_cinematic()
+                && (o.cinematic_shaders || o.photoreal),
             game_cinematic: o.game_cinematic,
             true_dark: eo_look::light_truth::light_truth().true_dark,
             palm_leaf_light: eo_look::light_truth::light_truth().palm_leaf_light,
@@ -3710,6 +3722,7 @@ impl ShaderFeatures {
         }
         l.air_lens &= self.air_lens;
         l.cinematic_shaders &= self.cinematic_shaders;
+        l.neutral_sun_key &= self.neutral_sun_key;
         l.game_cinematic &= self.game_cinematic;
         l.rt_contact &= self.rt_contact;
         l.interior_volumes &= self.interior_volumes_active();
@@ -4048,6 +4061,7 @@ fn sf_select_full(
         "VOL_CLOUDS" => f.volumetric_clouds,
         "WEATHER_FX" => f.weather_fx,
         "WEATHER_FX_FLOOR" => f.weather_fx && weather_fx_floor,
+        "NEUTRAL_SUN_KEY" => f.neutral_sun_key,
         "AAA_BUILDINGS" => f.aaa_buildings != 0 && aaa_buildings,
         "AAA_AERIAL" => (f.aaa_buildings & AAA_AERIAL) != 0,
         "AAA_DETAIL" => (f.aaa_buildings & AAA_DETAIL) != 0,
@@ -10902,6 +10916,50 @@ mod rt_shadows_tests {
                 ] {
                     assert_eq!(src.contains("fn gi_visible_bilinear("), gi_visibility, "{name}");
                     assert_eq!(src.contains("gi_visible_bilinear(uv,"), gi_visibility, "{name}");
+                    validate(name, &src);
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn neutral_sun_key_specializes_only_near_city() {
+        let baseline = LookOptions::default();
+        assert!(!ShaderFeatures::of(&baseline, false, false, false).neutral_sun_key);
+        let mut requested = LookOptions {
+            look: eo_look::cinematic::LookProfile::Cinematic,
+            cinematic_shaders: true,
+            neutral_sun_key: true,
+            ..baseline
+        };
+        requested.sky.phys_sky = true;
+        requested.sky.weather_fx = true;
+        assert!(ShaderFeatures::of(&requested, false, false, false).neutral_sun_key);
+        requested.sky.phys_sky = false;
+        assert!(!ShaderFeatures::of(&requested, false, false, false).neutral_sun_key);
+        requested.sky.phys_sky = true;
+        requested.sky.weather_fx = false;
+        assert!(!ShaderFeatures::of(&requested, false, false, false).neutral_sun_key);
+        requested.sky.weather_fx = true;
+        requested.cinematic_shaders = false;
+        assert!(!ShaderFeatures::of(&requested, false, false, false).neutral_sun_key);
+        for neutral_sun_key in [false, true] {
+            let f = ShaderFeatures {
+                neutral_sun_key,
+                phys_sky: true,
+                weather_fx: true,
+                cinematic_shaders: true,
+                ..ShaderFeatures::ALL
+            };
+            with_shader_features(f, || {
+                for (name, src, near) in [
+                    ("city", city_shader_source(), true),
+                    ("street", city_shader_source_class(CITY_STREET), true),
+                    ("props", crate::props::prop_draw_source(), false),
+                    ("agents", crate::agents::agents_city_source(), false),
+                    ("far", city_shader_source_far(), false),
+                ] {
+                    assert_eq!(src.contains("let neutral_sun_share"), neutral_sun_key && near, "{name}");
                     validate(name, &src);
                 }
             });

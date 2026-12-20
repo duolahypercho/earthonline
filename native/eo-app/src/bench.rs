@@ -747,6 +747,7 @@ fn optics_json(look: &eo_render::look::LookOptions, rt_live: bool, photo_dof: Op
             "tree_tone": f.tree_tone,
             "hyper_tonemap": f.hyper_tonemap,
             "natural_grade": f.natural_grade,
+            "neutral_sun_key": f.neutral_sun_key,
             "scene_tonemap": f.scene_tonemap,
             "radiance_cache": f.radiance_cache,
             "dynamic_lighting": f.dynamic_lighting && f.radiance_cache,
