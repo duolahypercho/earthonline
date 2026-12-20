@@ -1454,11 +1454,14 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             }
             "--shade-exposure" => a.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE,
             "--no-shade-exposure" => a.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE,
+            "--daylight-shoulder" => a.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_DAYLIGHT_SHOULDER,
+            "--no-daylight-shoulder" => a.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_DAYLIGHT_SHOULDER,
             "--cine-camera" | "--no-cine-camera" => {
                 let on = s == "--cine-camera";
                 a.look.sky.cine_camera = on;
                 let keep = a.look.sky.cam_bits
-                    & (eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE | eo_render::cine_post::CAM_BIT_ADAPT_GLARE);
+                    & (eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE | eo_render::cine_post::CAM_BIT_ADAPT_GLARE
+                       | eo_render::cine_post::CAM_BIT_DAYLIGHT_SHOULDER);
                 a.look.sky.cam_bits = if on { eo_render::cine_post::CAM_BITS_ALL | keep } else { 0 };
             }
             "--anamorphic" | "--no-anamorphic" => a.look.anamorphic = s == "--anamorphic",
@@ -2270,10 +2273,11 @@ fn play_look_defaults_with(
             }
         }
         // Keep explicitly requested camera options (`--camera-chroma`, `--anamorphic-lens`,
-        // `--shade-exposure`) out of the standard play bundle.
+        // `--shade-exposure` and `--daylight-shoulder`) out of the standard play bundle.
         let opt_in = eo_render::cine_post::CAM_BIT_CHROMA
             | eo_render::cine_post::CAM_BIT_ANAMORPHIC
-            | eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE;
+            | eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE
+            | eo_render::cine_post::CAM_BIT_DAYLIGHT_SHOULDER;
         a.look.sky.cam_bits = cb | (a.look.sky.cam_bits & opt_in);
     } else {
         a.look.sky.cam_bits = 0;

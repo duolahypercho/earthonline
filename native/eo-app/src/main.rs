@@ -1311,11 +1311,14 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // canonical group 24: cinematic camera & photo mode (`--cine-camera` / `--no-cine-camera`)
             "--shade-exposure" => a.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE,
             "--no-shade-exposure" => a.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE,
+            "--daylight-shoulder" => a.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_DAYLIGHT_SHOULDER,
+            "--no-daylight-shoulder" => a.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_DAYLIGHT_SHOULDER,
             "--cine-camera" | "--no-cine-camera" => {
                 let on = s == "--cine-camera";
                 a.look.sky.cine_camera = on;
                 let keep = a.look.sky.cam_bits
-                    & (eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE | eo_render::cine_post::CAM_BIT_ADAPT_GLARE);
+                    & (eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE | eo_render::cine_post::CAM_BIT_ADAPT_GLARE
+                       | eo_render::cine_post::CAM_BIT_DAYLIGHT_SHOULDER);
                 a.look.sky.cam_bits = if on { eo_render::cine_post::CAM_BITS_ALL | keep } else { 0 };
             }
             "--anamorphic" | "--no-anamorphic" => a.look.anamorphic = s == "--anamorphic",
@@ -2077,6 +2080,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --light-field        One runtime indirect-light path from rays, nothing baked per place; turns the ambient volume off (--no-light-field by default)\n\
     --cluster-geometry   Stream fine index pages over pinned coarse geometry (--no-cluster-geometry by default)\n\
     --light-samples      Record linear lighting, camera and display samples at EO_LIGHT_SAMPLES points\n\
+    --daylight-shoulder     Limit bright midtones in clear Hyper daylight (--no-daylight-shoulder restores default)\n\
     --shade-exposure        Retain detail in outdoor daytime shadows (--no-shade-exposure restores default)\n\
     --daylight-highlights   Keep shaded midtones outside highlight expansion (--no-daylight-highlights restores default)\n\
     --shade-tone            Show open shade at street-photo contrast in the day's display (--no-shade-tone restores default)\n\

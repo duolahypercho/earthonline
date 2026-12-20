@@ -49,7 +49,7 @@ fn hyper_daylight_weight(sun_alt_deg: f64, indoor: f64) -> f64 {
 /// determines the target display luminance, anchored at the camera's
 /// middle grey. The taper leaves middle grey and highlights unaffected.
 #[cfg(test)]
-fn hyper_shade_response(graded: [f64; 3], exposed: [f64; 3], weight: f64) -> [f64; 3] {
+pub(super) fn hyper_shade_response(graded: [f64; 3], exposed: [f64; 3], weight: f64) -> [f64; 3] {
     use eo_look::math::{luminance, smoothstep};
     let e = luminance(exposed);
     let y = luminance(graded);
