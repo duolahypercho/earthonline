@@ -28,7 +28,13 @@ fn prepare_verified_packs() {
         for file in source.files.iter().filter(|f| f.role != "archive") {
             let bytes = std::fs::read(root.join(&file.path)).unwrap();
             assert_eq!(bytes.len() as u64, file.bytes);
-            assert_eq!(format!("{:x}", Sha256::digest(&bytes)), file.sha256);
+            assert_eq!(
+                Sha256::digest(&bytes)
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>(),
+                file.sha256
+            );
         }
         let def = ac::MATERIAL_SETS.iter().find(|d| d.id == *name).unwrap();
         let pack = asset::load_scan(&root, def, Some(&cache), false).unwrap();

@@ -106,7 +106,12 @@ fn compare(mapped: &[u8], before: &[u8], real: &[u8]) -> Option<Value> {
     let mut misses_ok = true;
     let sha256 = mapped
         .chunks_exact(n)
-        .map(|d| format!("{:x}", Sha256::digest(d)))
+        .map(|d| {
+            Sha256::digest(d)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        })
         .collect::<Vec<_>>();
     for k in 0..2 * LANES {
         table_ok &= mapped[k * n + c..(k + 1) * n] == before[c..];
