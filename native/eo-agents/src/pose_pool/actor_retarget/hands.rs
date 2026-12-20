@@ -16,6 +16,7 @@ const WRISTS: [usize; 2] = [J_L_HAND, J_R_HAND];
 pub(super) struct Contacts {
     pub(super) palms: [Vec<u32>; 2],
     pub(super) lower: Vec<u32>,
+    pub(super) carrier_leg: Vec<u32>,
     pub(super) slopes: [f32; 2],
 }
 
@@ -25,6 +26,12 @@ impl Contacts {
         for (i, v) in mesh.iter().enumerate() {
             match crate::vertex_role(v.tag) {
                 M_ROLE_BODY_SKIN => {
+                    if v.joints.into_iter().zip(v.weights).any(|(joint, weight)| {
+                        weight > 0 && matches!(usize::from(joint),
+                            crate::pose_pool::J_R_THIGH | crate::pose_pool::J_R_CALF)
+                    }) {
+                        result.carrier_leg.push(i as u32);
+                    }
                     for (side, w) in WRISTS.into_iter().enumerate() {
                         let weight: u16 = v.joints.iter().zip(v.weights)
                             .filter(|(j, _)| (w..w + 16).contains(&usize::from(**j)))
@@ -49,6 +56,28 @@ impl Contacts {
 }
 
 impl ActorRest {
+    pub(super) fn skin_points<'m>(&self, pose: &BipPose, mesh: &'m [AgentVertex]) -> impl Fn(&u32) -> Vec3 + 'm + use<'m> {
+        let skin: [Affine3A; N] = std::array::from_fn(|j| {
+            let q = pose.dq[j];
+            Affine3A::from_rotation_translation(q, pose.pos[j] - q * Vec3::from(self.bind[j]))
+        });
+        move |&i: &u32| {
+            let v = &mesh[i as usize];
+            let rest = Vec3::from(v.pos);
+            if v.weights[0] == 255 {
+                return skin[v.joints[0] as usize].transform_point3(rest);
+            }
+            let mut p = Vec3::ZERO;
+            for (joint, weight) in v.joints.into_iter().zip(v.weights) {
+                if weight != 0 {
+                    p += skin[joint as usize].transform_point3(rest)
+                        * (f32::from(weight) / 255.);
+                }
+            }
+            p
+        }
+    }
+
     pub(in crate::pose_pool) fn clear_hands(
         &self,
         pose: &mut BipPose,
@@ -67,25 +96,7 @@ impl ActorRest {
             ShoppingCart | Phone => return,
             _ => [true, false],
         };
-        let skin: [Affine3A; N] = std::array::from_fn(|j| {
-            let q = pose.dq[j];
-            Affine3A::from_rotation_translation(q, pose.pos[j] - q * Vec3::from(self.bind[j]))
-        });
-        let point = |&i: &u32| {
-            let v = &mesh[i as usize];
-            let rest = Vec3::from(v.pos);
-            if v.weights[0] == 255 {
-                return skin[v.joints[0] as usize].transform_point3(rest);
-            }
-            let mut p = Vec3::ZERO;
-            for (joint, weight) in v.joints.into_iter().zip(v.weights) {
-                if weight != 0 {
-                    p += skin[joint as usize].transform_point3(rest)
-                        * (f32::from(weight) / 255.);
-                }
-            }
-            p
-        };
+        let point = self.skin_points(pose, mesh);
         // Three horizontal supports and a vertical distance in four lanes.
         // The first plane is fitted to this actor's gait. The diagonal
         // planes let a swinging hand pass in front of or behind the hip.
@@ -94,7 +105,7 @@ impl ActorRest {
             Vec4::new(x + self.hands.slopes[side] * p.z, x + p.z, x - p.z, p.y)
         };
         let mut cloth = [Vec4::splat(f32::NEG_INFINITY); 2];
-        for p in self.hands.lower.iter().map(point) {
+        for p in self.hands.lower.iter().map(&point) {
             for side in 0..2 {
                 if free[side] {
                     cloth[side] = cloth[side].max(project(side, p));
@@ -105,7 +116,7 @@ impl ActorRest {
             if !free[side] {
                 continue;
             }
-            let hand = self.hands.palms[side].iter().map(point)
+            let hand = self.hands.palms[side].iter().map(&point)
                 .map(|p| project(side, p))
                 .fold(Vec4::splat(f32::INFINITY), Vec4::min);
             let sign = if side == 0 { 1. } else { -1. };

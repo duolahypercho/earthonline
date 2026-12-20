@@ -3118,6 +3118,7 @@ struct PortraitHeldState {
     // retain the normal one-second throttle.
     origin_state: Option<u8>,
     transition_settled: Option<bool>,
+    transition_candidate: Option<bool>,
 }
 
 impl PortraitHeldState {
@@ -3129,6 +3130,7 @@ impl PortraitHeldState {
             grip_eligible: e.grip_eligible,
             origin_state: e.origin_weight.map(|w| if w == 0. { 0 } else if w == 1. { 2 } else { 1 }),
             transition_settled: e.transition_settled,
+            transition_candidate: e.transition_candidate,
         }
     }
 }
@@ -3265,6 +3267,8 @@ fn portrait_held(
         || !matches!(emission.hand, "right" | "left")
         || (matches!(held.kind, HeldPropKind::GroceryBag | HeldPropKind::CoffeeCup) && emission.hand != "right")
         || weight.is_some() != emission.transition_settled.is_some()
+        || (emission.transition_candidate.is_some()
+            && (emission.transition_settled != Some(false) || !weight.is_some_and(|w| w > 0.)))
         || weight.is_some_and(|w| !measured || !(0.0..=1.0).contains(&w))
     {
         return None;
@@ -3315,6 +3319,7 @@ fn portrait_held(
         "socket_to_item_m":wrist.distance(Vec3::from(final_prop.pos)),
         "grip_eligible":measured, "carry_grip":measured, "origin_weight":weight,
         "transition_settled":emission.transition_settled,
+        "transition_candidate":emission.transition_candidate,
         "grip_applied":measured && weight.is_some_and(|w| w > 0.),
         "owner_rot_xyzw":hero.rot, "position_m":final_prop.pos, "rot_xyzw":final_prop.rot,
         "scale":final_prop.scale, "attachment_error_m":error_m,
@@ -7266,7 +7271,7 @@ mod tests {
             hand: "right", wrist_owner_m: (owner_inverse * (wrist_world - origin)).to_array(),
             item_owner_m: (owner_inverse * (Vec3::from(bag.pos) - origin)).to_array(),
             item_owner_rot: Quat::IDENTITY.to_array(), grip_eligible: true,
-            origin_weight: Some(1.), transition_settled: Some(true),
+            origin_weight: Some(1.), transition_settled: Some(true), transition_candidate: None,
         };
         use eo_agents::pose_pool::{J_R_HAND, LIVE_POSE_JOINTS};
         let mut bind = [[0.; 3]; LIVE_POSE_JOINTS];
@@ -7388,6 +7393,15 @@ mod tests {
         let transitioning = check(in_transition, owner, &list, &lib).unwrap();
         assert_eq!(transitioning["grip_applied"], true);
         assert_eq!(transitioning["transition_settled"], false);
+        assert!(transitioning["transition_candidate"].is_null());
+        for found in [true, false] {
+            let handover = with_emission(HandheldEmission {
+                transition_settled: Some(false), transition_candidate: Some(found), ..emission
+            });
+            assert_eq!(check(handover, owner, &list, &lib).unwrap()["transition_candidate"], found);
+            let stale = with_emission(HandheldEmission { transition_candidate: Some(found), ..emission });
+            assert!(check(stale, owner, &list, &lib).is_none());
+        }
         let pickup = state(in_transition);
         assert!(portrait_log_due(Some((1., released)), 1.01, pickup));
         assert!(!portrait_log_due(Some((1.01, pickup)), 1.10, pickup));

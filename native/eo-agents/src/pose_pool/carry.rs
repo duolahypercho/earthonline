@@ -40,7 +40,29 @@ pub(super) struct Transition {
     kind: Option<HeldPropKind>,
     crowd: f32,
     last: Arm,
-    from: Option<(Arm, f64)>,
+    admission: f32,
+    from: Option<(Arm, f64, f32)>,
+    // Re-evaluating a paused frame, even from a different camera, must
+    // use the preceding publication and never feed itself back.
+    history: [Option<Correction>; 2],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Correction {
+    pub time: f64,
+    pub offset: Vec3,
+    pub shift: f32,
+}
+
+impl Transition {
+    pub(super) fn previous(&self, time: f64) -> Option<Correction> {
+        self.history.into_iter().flatten().find(|c| c.time < time)
+    }
+
+    pub(super) fn publish(&mut self, pose: &BipPose, contact: Correction) {
+        self.history = [Some(contact), self.previous(contact.time)];
+        self.last = Arm::read(pose);
+    }
 }
 
 // Track the 2 m admission band per citizen, before smoothstep. A new
@@ -58,20 +80,63 @@ pub(super) fn crowd_progress(
 
 pub(super) fn transition(
     state: &mut Option<Box<Transition>>, pose: &mut BipPose, bind: &[[f32; 3]],
-    kind: Option<HeldPropKind>, time: f64, crowd: f32,
+    kind: Option<HeldPropKind>, time: f64, crowd: f32, weight: f32, fitted: Option<Vec3>,
 ) -> bool {
-    let t = state.get_or_insert_with(|| Box::new(Transition { kind, crowd, last: Arm::read(pose), from: None }));
+    let t = state.get_or_insert_with(|| Box::new(Transition {
+        kind, crowd, last: Arm::read(pose), admission: weight, from: None, history: [None; 2],
+    }));
     t.crowd = crowd;
     if t.kind != kind {
         t.kind = kind;
-        t.from = Some((t.last.clone(), time));
+        t.history = [None; 2];
+        t.from = Some((t.last.clone(), time, t.admission));
     }
-    if let Some((from, start)) = &t.from {
+    t.admission = weight;
+    if let Some((from, start, previous_weight)) = &t.from {
         let elapsed = (time - start) as f32;
-        if elapsed < 0.24 {
-            from.mix_into(pose, bind, 1. - super::smoothstep(0., 0.24, elapsed));
+        let duration = if fitted.is_some() { 0.30 } else { 0.24 };
+        if elapsed < duration {
+            let t = super::smoothstep(0., duration, elapsed);
+            // The published arm already contains its admission blend.
+            // Fade only the share lost since then, including on a paused
+            // camera cut. Never pull a nearby grip across the baked edge.
+            let keep = if weight < *previous_weight {
+                weight / previous_weight
+            } else { 1. };
+            from.mix_into(pose, bind, (1. - t) * keep);
+            // Leave space for the item to pass the hip. A short shoulder
+            // arc preserves both bone lengths and vanishes at both ends.
+            if let (Some(kind), Some(outward)) = (kind, fitted) && weight > 0. {
+                // Relax the old grip while lifting the new one past the hip.
+                let grasp = Arm::read(pose);
+                super::reset_fingers_to_bind(pose, Some(bind), true);
+                let (u, lat, _) = super::hand_local_basis(pose, true);
+                // When the hand hangs beside the leg, extend the wrist
+                // and open the four fingers to admit both paper handles.
+                let hang = if kind == HeldPropKind::GroceryBag {
+                    super::smoothstep(0.64, 0.94, -u.y) * (1. - t)
+                } else { 0. };
+                let keep = (1. - 4. * t * (1. - t)) * (1. - hang);
+                grasp.mix_into(pose, bind, 1. - (1. - keep) * weight);
+                if hang > 0. {
+                    let angle = hang * weight * u.cross(outward.normalize()).dot(lat);
+                    pose.rotate_subtree(J_R_HAND, Quat::from_axis_angle(lat, 0.24 * angle));
+                    for &base in &DIGITS[1..] {
+                        pose.rotate_subtree(base, Quat::from_axis_angle(lat, 0.28 * angle));
+                    }
+                }
+                let span = pose.pos[J_R_HAND] - pose.pos[J_R_UARM];
+                let half_width = if kind == HeldPropKind::GroceryBag { 0.092 } else { 0.046 };
+                let aim = span + outward * (half_width * (4. * t * (1. - t)));
+                if let (Some(a), Some(b)) = (span.try_normalize(), aim.try_normalize()) {
+                    let delta = Quat::from_rotation_arc(a, b);
+                    pose.rotate_subtree(J_R_UARM, delta);
+                    pose.rotate_subtree(J_R_HAND, delta.inverse());
+                }
+            }
         } else {
             t.from = None;
+            t.history = [None; 2];
         }
     }
     t.last = Arm::read(pose);
@@ -122,6 +187,7 @@ pub(super) fn solve(
     kind: HeldPropKind,
     rotation: Quat,
     scale: f32,
+    fitted: bool,
 ) -> Vec3 {
     let to_body = rotation.inverse();
     let up = to_body * Vec3::Y;
@@ -140,7 +206,10 @@ pub(super) fn solve(
         (-up, inward, palm + 0.018, 0.0275 / scale + PAD)
     } else {
         let along = (forward + 0.46 * inward).normalize();
-        (along, up.cross(along), palm - 0.020, 0.0415 / scale + 0.014)
+        // The wider fitted web needs the sleeve just beyond the middle
+        // knuckle. The stock hand wraps from behind it.
+        let (reach, pad) = if fitted { (palm + 0.014, 0.016) } else { (palm - 0.020, 0.014) };
+        (along, up.cross(along), reach, 0.0415 / scale + pad)
     };
     let lateral = along.cross(normal);
     let (u, _, n) = super::hand_local_basis(pose, true);
@@ -168,7 +237,9 @@ pub(super) fn solve(
     let center = pose.pos[J_R_HAND] + along * reach + normal * depth + lateral * x;
     for base in DIGITS {
         let thumb = base == J_R_FINGER0;
-        let pad = if thumb { 0.0115 } else { PAD };
+        // The fitted proximal thumb web reaches 15 mm from the second
+        // hinge. It must clear the sleeve through the whole walk cycle.
+        let pad = if thumb && fitted && !bag { 0.015 } else if thumb { 0.0115 } else { PAD };
         let mut bend = if thumb {
             if bag { std::f32::consts::FRAC_PI_2 } else { 135.0_f32.to_radians() }
         } else if bag {
@@ -1355,6 +1426,161 @@ mod tests {
     }
 
     #[test]
+    fn carry_grip_fitted_actor_radius_cutover_with_paused_crowd_and_reassignment() {
+        use crate::pose_pool::EvaluatedHero;
+        use crate::props::HandSocketWorld;
+
+        let Some((lib, model)) = fitted_clearance_actor() else { return };
+        let agent = GpuAgent {
+            model, pos: [2150., 3., -1761.], scale: 1.,
+            rot: Quat::from_rotation_y(1.3).to_array(), speed: 1.3,
+            color: u32::MAX, clip: crate::CLIP_WALK,
+            anim: lib.meta.motion.walk_anim(0, 0.37), ..Default::default()
+        };
+        let other = GpuAgent { model: lib.meta.people_models[0], ..agent };
+        assert_ne!(agent.model, other.model);
+        let geometry = CarrySkinGeometry::new(&lib, model);
+        let base = geometry.mesh.base_vertex as usize;
+        let mut hand_vertices: Vec<_> = geometry.triangles.iter()
+            .filter(|t| t.2).flat_map(|t| t.0).collect();
+        hand_vertices.sort_unstable();
+        hand_vertices.dedup();
+        assert!(!hand_vertices.is_empty());
+
+        // The same real right-hand skin vertices, through either published
+        // live rows or the baked rows used at the camera boundary.
+        let surface = |live: Option<(&crate::HeroFrameOutput, &EvaluatedHero)>| {
+            hand_vertices.iter().map(|&i| {
+                let v = &lib.vertices[base + i];
+                let total = v.weights.into_iter().map(u32::from).sum::<u32>();
+                assert!(total > 0);
+                let p = if let Some((frame, h)) = live {
+                    let start = h.instance.rig_info[0] as usize * crate::HERO_MORPH_WEIGHTS;
+                    clearance_morph_position(&lib, base + i,
+                        &frame.morph_weights[start..][..crate::HERO_MORPH_WEIGHTS],
+                        h.instance.rig_info[3])
+                } else { Vec3::from(v.pos) };
+                v.joints.into_iter().zip(v.weights).filter(|(_, w)| *w != 0)
+                    .map(|(j, w)| {
+                        let world = if let Some((frame, h)) = live {
+                            let start = (h.instance.rig_info[0] as usize * crate::HERO_MAX_JOINTS
+                                + j as usize) * 3;
+                            let local = Vec3::from_array(std::array::from_fn(|k| {
+                                Vec4::from(frame.live_bones[start + k]).dot(p.extend(1.))
+                            }));
+                            Vec3::from(agent.pos) + Quat::from_array(agent.rot) * (local * agent.scale)
+                        } else {
+                            crate::rig::point(&lib, &agent, j as usize, p).unwrap()
+                        };
+                        world * (f32::from(w) / total as f32)
+                    }).sum::<Vec3>()
+            }).collect::<Vec<_>>()
+        };
+        struct Sample {
+            hand: HandSocketWorld,
+            skin: Vec<Vec3>,
+            item: Option<GpuAgent>,
+            weight: Option<f32>,
+        }
+        let close = |a: &Sample, b: &Sample, context: &str| {
+            assert!(a.hand.wrist.distance(b.hand.wrist) < 0.005, "{context}: wrist");
+            assert!(a.hand.fingers.dot(b.hand.fingers) > 0.999, "{context}: fingers");
+            assert!(a.hand.palm_normal.dot(b.hand.palm_normal) > 0.999, "{context}: palm");
+            let skin_step = a.skin.iter().zip(&b.skin)
+                .map(|(p, q)| p.distance(*q)).fold(0.0_f32, f32::max);
+            assert!(skin_step < 0.005, "{context}: skin step {skin_step} m");
+            if let (Some(a), Some(b)) = (a.item, b.item) {
+                assert!(Vec3::from(a.pos).distance(Vec3::from(b.pos)) < 0.005, "{context}: item");
+                assert!(Quat::from_array(a.rot).dot(Quat::from_array(b.rot)).abs() > 0.99999);
+            }
+        };
+
+        let sample = |pool: &mut LivePosePool, key, d, crowded, kind: Option<HeldPropKind>, time| {
+            let req = LiveHeroRequest { citizen_key: key, dist_to_cam: d, ..request(&agent) };
+            let competitor = LiveHeroRequest {
+                citizen_key: 900, agent_index: 4, agent: &other, dist_to_cam: 1., ..req
+            };
+            let requests = [req, competitor];
+            let held: Vec<_> = kind.into_iter().map(|p| (3, p, 2)).collect();
+            let (frame, heroes) = pool.evaluate_with_attachment(
+                &lib, &requests[..if crowded { 2 } else { 1 }], time, &held, 16., |_, _| 3.,
+            );
+            assert_eq!(heroes.len(), 1);
+            let h = &heroes[0];
+            assert_eq!(frame.crowd_dedup_indices, vec![3]);
+            assert_eq!(h.instance.mesh_slice[0], base as u32);
+            assert_eq!(h.carry_origin.map(|g| g.kind), kind);
+            let held_kind = kind.unwrap_or(HeldPropKind::None);
+            let emitted = crate::props::emit_with_grip_receipt(
+                &lib, &agent, held_kind, Some(&h.live_hands()), 3., h.carry_origin,
+            );
+            assert_eq!(emitted.is_some(), kind.is_some());
+            let (item, weight) = if let Some((item, receipt)) = emitted {
+                let receipt = receipt.unwrap();
+                assert!(receipt.grip_eligible);
+                assert_eq!(receipt.hand, "right");
+                assert_eq!(item.model, lib.meta.handheld_prop_models[prop_slot(held_kind).unwrap()]);
+                (Some(item), receipt.origin_weight)
+            } else { (None, None) };
+            Sample { hand: h.right_hand, skin: surface(Some((&frame, h))), item, weight }
+        };
+
+        for kind in [HeldPropKind::CoffeeCup, HeldPropKind::GroceryBag] {
+            let held = Some(kind);
+            let (wrist, fingers, palm_normal, lateral) = crate::rig::right_hand(&lib, &agent).unwrap();
+            let baked = Sample {
+                hand: HandSocketWorld { wrist, fingers, palm_normal, lateral },
+                skin: surface(None),
+                item: Some(emit_with_grip(&lib, &agent, kind, None, 3., None).unwrap()),
+                weight: None,
+            };
+            let mut pool = LivePosePool::new(1);
+            let near = sample(&mut pool, 101, 2., false, held, 0.);
+            assert_eq!(near.weight, Some(1.));
+            assert!(near.hand.wrist.distance(baked.hand.wrist) > 0.01);
+            // A closer ordinary walker cannot displace this reserved actor.
+            close(&near, &sample(&mut pool, 101, 2., true, held, 0.), "crowd at pause");
+            let inside = sample(&mut pool, 101, 15.99, true, held, 0.);
+            let weight = inside.weight.unwrap();
+            assert!(weight > 0. && weight < 0.001, "{kind:?}: {weight}");
+            let edge = sample(&mut pool, 101, 16., true, held, 0.);
+            assert_eq!(edge.weight, Some(0.));
+            close(&inside, &edge, "last centimetre to cutover");
+            close(&edge, &baked, "live/baked cutover");
+            close(&inside, &sample(&mut pool, 101, 15.99, false, held, 0.), "paused camera return");
+            close(&near, &sample(&mut pool, 101, 2., false, held, 0.), "paused near return");
+            close(&near, &sample(&mut pool, 101, 2., false, held, 0.), "repeated publication");
+
+            // The old, fully engaged arm must fade with the new grip
+            // when the camera crosses the boundary during the swap.
+            let mut swapping = LivePosePool::new(1);
+            let other = if kind == HeldPropKind::CoffeeCup {
+                HeldPropKind::GroceryBag
+            } else { HeldPropKind::CoffeeCup };
+            sample(&mut swapping, 101, 2., false, Some(other), 0.);
+            sample(&mut swapping, 101, 2., false, held, 0.04);
+            let midway = sample(&mut swapping, 101, 2., false, held, 0.14);
+            let band = sample(&mut swapping, 101, 15.99, false, held, 0.14);
+            let edge = sample(&mut swapping, 101, 16., false, held, 0.14);
+            close(&band, &edge, "last centimetre during swap");
+            close(&edge, &baked, "baked wrist during swap");
+            close(&midway, &sample(&mut swapping, 101, 2., false, held, 0.14), "paused swap return");
+            close(&midway, &sample(&mut swapping, 101, 2., false, held, 0.14), "paused swap repeat");
+
+            let released = sample(&mut pool, 101, 2., false, None, 0.);
+            close(&near, &released, "first release publication");
+            assert!(released.item.is_none());
+            // Same instance index, new citizen, while the old release is pending.
+            let reassigned = sample(&mut pool, 202, 2., true, held, 0.);
+            close(&near, &reassigned, "reassigned slot");
+            assert_eq!(reassigned.weight, Some(1.));
+            let free = sample(&mut pool, 101, 2., false, None, 0.4);
+            let fresh = sample(&mut LivePosePool::new(1), 101, 2., false, None, 0.4);
+            close(&fresh, &free, "settled release");
+        }
+    }
+
+    #[test]
     fn carry_grip_fitted_actor_swap_clearance_on_published_rows() {
 
         let Some((lib, model)) = fitted_clearance_actor() else { return };
@@ -1369,21 +1595,36 @@ mod tests {
         // Contact columns: cup sleeve, negative-Z hook, positive-Z hook.
         let mut farthest = [[0.0_f32; 3]; 2];
         let mut detached = [[0; 3]; 2];
-        for (walking, yaw, bank, scale) in [(false, 0., 0., 1.), (true, 1.7, 0.07, 1.08)] {
+        let mut max_step = [0.0_f32; 2];
+        let mut wrist_step = [0.0_f32; 2];
+        let mut onset = [0.0_f32; 2];
+        let mut item_step = [0.0_f32; 2];
+        let mut sampled = 0;
+        for (walking, yaw, bank, scale, hz, origin) in [
+            (false, 0., 0., 1., 30, 0.83), (true, 1.7, 0.07, 1.08, 30, 0.83),
+            (false, -1.1, -0.035, 0.94, 60, 0.83), (true, 0.2, 0., 1., 60, 0.83),
+            (false, 1.3, -0.07, 0.90, 30, 0.6), (true, -0.5, -0.055, 0.96, 30, 0.38),
+            (true, 2.9, 0.055, 1.10, 60, 0.15), (true, -2., -0.07, 0.94, 60, 0.01),
+        ] {
+            let rate = usize::from(hz == 60);
             let mut pool = LivePosePool::new(1);
             let rot = Quat::from_rotation_y(yaw) * Quat::from_rotation_z(bank);
             let mut tick = 0;
-            for kind in [None, Some(HeldPropKind::CoffeeCup), Some(HeldPropKind::GroceryBag), Some(HeldPropKind::CoffeeCup)] {
+                        let mut last_hand: Option<crate::props::HandSocketWorld> = None;
+            for kind in [None, Some(HeldPropKind::CoffeeCup), Some(HeldPropKind::GroceryBag),
+                Some(HeldPropKind::CoffeeCup), None, Some(HeldPropKind::GroceryBag), None] {
+                let mut last = None;
+                let mut last_item = None;
                 let held: Vec<_> = kind.into_iter().map(|p| (3, p, 2)).collect();
                 let mut phases = [0; 2];
-                for step in 0..if kind.is_some() { 12 } else { 3 } {
-                    let time = tick as f64 / 30.;
+                for step in 0..if kind.is_some() { 12 * hz / 30 } else if tick == 0 { 3 } else { hz / 3 } {
+                    let time = tick as f64 / f64::from(hz);
                     let agent = GpuAgent {
                         model, pos: [2150., 3., -1761.], rot: rot.to_array(), scale, color: u32::MAX,
                         clip: if walking { crate::CLIP_WALK } else { crate::CLIP_IDLE },
                         speed: if walking { 1.3 } else { 0. },
-                        anim: (0.83 + time as f32 * 1.5).fract(),
-                        clip_phase: (0.81 + time as f32 * 0.9).fract(),
+                        anim: (origin + time as f32 * 1.5).fract(),
+                        clip_phase: (origin - 0.02 + time as f32 * 0.9).fract(),
                         ..Default::default()
                     };
                     tick += 1;
@@ -1393,8 +1634,20 @@ mod tests {
                     let h = &heroes[0];
                     assert_eq!(h.instance.mesh_slice[0], mesh.base_vertex as u32);
                     assert_eq!(h.carry_origin.map(|origin| origin.kind), kind);
+                    let hand = h.right_hand;
+                    if let Some(prev) = last_hand {
+                        let step_m = hand.wrist.distance(prev.wrist);
+                        wrist_step[rate] = wrist_step[rate].max(step_m);
+                        if step == 0 { onset[rate] = onset[rate].max(step_m); }
+                        assert!(hand.fingers.dot(prev.fingers) > 0.94);
+                        assert!(hand.palm_normal.dot(prev.palm_normal) > 0.94);
+                    }
+                    last_hand = Some(hand);
                     let Some(kind) = kind else { continue };
-                    let phase = usize::from(h.carry_origin.unwrap().transition_settled);
+                    let grip = h.carry_origin.unwrap();
+                    assert_eq!(grip.transition_candidate, (!grip.transition_settled).then_some(true));
+                    let phase = usize::from(grip.transition_settled);
+                    sampled += 1;
                     phases[phase] += 1;
                     let slot = prop_slot(kind).unwrap();
                     let item = emit_with_grip(
@@ -1408,6 +1661,16 @@ mod tests {
                     } else {
                         (&bag, 1)
                     };
+                    let offset = Vec3::from(item.pos) - h.right_hand.wrist;
+                    if let Some(prior) = last {
+                        max_step[rate] = max_step[rate].max(offset.distance(prior));
+                    }
+                    last = Some(offset);
+                    let at = Vec3::from(item.pos);
+                    if let Some(prev) = last_item {
+                        item_step[rate] = item_step[rate].max(at.distance(prev));
+                    }
+                    last_item = Some(at);
                     let probe = skin.probe(&lib, &frame, h, &item, geometry, false);
                     raw_sheet[phase] += probe.raw;
                     for (i, &gap) in probe.gaps.iter().enumerate() {
@@ -1417,7 +1680,7 @@ mod tests {
                         // Both paper handles must remain within hand reach.
                         detached[phase][col] += usize::from(gap > 0.012);
                     }
-                    eprintln!("{kind:?} walk={walking} sample={step} settled={} crossings={:?} raw_sheet={} gap_m={:?}",
+                    eprintln!("{kind:?} walk={walking} hz={hz} sample={step} settled={} crossings={:?} raw_sheet={} gap_m={:?}",
                         phase == 1, probe.hit, probe.raw, probe.gaps);
                     for (part, hit) in probe.hit.into_iter().enumerate() {
                         hits[phase][part] += usize::from(hit.is_some());
@@ -1428,7 +1691,17 @@ mod tests {
                 }
             }
         }
-        eprintln!("raw paper crossings={raw_sheet:?}; max closest skin gaps_m={farthest:?}; detached frames={detached:?}");
+        eprintln!("{sampled} items [30, 60 Hz] onset {onset:?} wrist {wrist_step:?} item {item_step:?}");
+        // A fast reach can cover 15 cm in 1/30 s. A newly attached item
+        // must not move a resting wrist that far in a single update, or
+        // jump from one side of the palm to the other during the reach.
+        assert!(onset.into_iter().all(|step| step < 0.045));
+        for i in 0..2 {
+            let rate = [30., 60.][i];
+            assert!(wrist_step[i] * rate < 4.5 && item_step[i] * rate < 4.5);
+            assert!(max_step[i] < [0.065, 0.050][i]);
+        }
+        eprintln!("max_step {max_step:?} raw paper crossings={raw_sheet:?}; max closest skin gaps_m={farthest:?}; detached frames={detached:?}");
         assert_eq!(hits, [[0; 2]; 2], "clearance crossing frames: {hits:?}; detached: {detached:?}");
         assert_eq!(detached, [[0; 3]; 2], "detached contact frames: {detached:?}; gaps_m: {farthest:?}");
     }

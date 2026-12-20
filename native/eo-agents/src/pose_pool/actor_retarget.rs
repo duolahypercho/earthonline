@@ -5,6 +5,7 @@
 //! Do not pass the actor bind to a sampler reading the generator's rows.
 
 mod contact;
+mod handover;
 mod hands;
 
 use super::{BipPose, JOINT_PARENT, LIVE_POSE_JOINTS, sample_baked_frame};

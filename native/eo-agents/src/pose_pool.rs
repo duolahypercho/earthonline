@@ -1427,7 +1427,7 @@ impl LivePosePool {
                 let radius = ((live_radius - req.dist_to_cam) / 2.).clamp(0., 1.);
                 let weight = smoothstep(0., 1., radius.min(crowd));
                 let origin = carry.map(|kind| {
-                    let local = carry::solve(&mut pose, bind, kind, world_rot, scale);
+                    let local = carry::solve(&mut pose, bind, kind, world_rot, scale, rest.is_some());
                     let offset = pose.dq[J_R_HAND].inverse() * (local - pose.pos[J_R_HAND]);
                     (kind, offset)
                 });
@@ -1442,15 +1442,31 @@ impl LivePosePool {
                     }
                     (end, weight)
                 });
+                let fitted = rest.map(|_| {
+                    let right = (world_rot * Vec3::Z).cross(Vec3::Y).normalize_or(Vec3::NEG_X);
+                    world_rot.inverse() * right * (weight / scale)
+                });
                 let transition_settled =
-                    carry::transition(&mut slot_state.carry, &mut pose, bind, carry, time, crowd);
+                    carry::transition(&mut slot_state.carry, &mut pose, bind, carry, time, crowd, weight, fitted);
                 origin.map(|(kind, offset)| {
-                    let local = pose.pos[J_R_HAND] + pose.dq[J_R_HAND] * offset;
+                    let mut local = pose.pos[J_R_HAND] + pose.dq[J_R_HAND] * offset;
+                    let mut transition_candidate = None;
+                    if let Some(actor) = rest.filter(|_| !transition_settled && weight > 0.) {
+                        let state = slot_state.carry.as_mut().expect("active carry transition");
+                        let (offset, correction, found) = actor.carry_during_transition(
+                            &mut pose, &lib.vertices[mesh.base_vertex as usize..], kind, world_rot,
+                            scale, local, state.previous(time), time, weight,
+                        );
+                        state.publish(&pose, correction);
+                        transition_candidate = Some(found);
+                        local = offset;
+                    }
                     crate::props::GripContact {
                         kind,
                         position: world_pos + world_rot * (local * scale),
                         handoff,
                         transition_settled,
+                        transition_candidate,
                     }
                 })
             } else {

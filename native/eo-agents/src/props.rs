@@ -548,6 +548,7 @@ pub(crate) struct GripContact {
     pub handoff: Option<(HandSocketWorld, f32)>,
     /// True once the published arm has completed its pickup/swap transition.
     pub transition_settled: bool,
+    pub transition_candidate: Option<bool>,
 }
 
 /// The actual socket and origin contribution used when emitting a handheld item.
@@ -565,6 +566,8 @@ pub struct HandheldEmission {
     pub origin_weight: Option<f32>,
     /// The temporal arm blend is independent of the origin's live weight.
     pub transition_settled: Option<bool>,
+    /// Some only for the fitted pickup search. False means rigid fallback.
+    pub transition_candidate: Option<bool>,
 }
 
 /// A live grip is the prop origin solved against the final hand in the same
@@ -767,6 +770,7 @@ pub(crate) fn emit_with_grip_receipt(
         grip_eligible: lib.meta.carry_grip_requested && measured_grip,
         origin_weight: solved.map(|g| g.handoff.map_or(1., |(_, weight)| weight)),
         transition_settled: solved.map(|g| g.transition_settled),
+        transition_candidate: solved.and_then(|g| g.transition_candidate),
     };
     Some((GpuAgent {
         pos: pos.to_array(),
