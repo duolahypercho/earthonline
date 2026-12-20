@@ -401,7 +401,7 @@ fn prop_fs_cut_fade_depth(in: PrOut) -> @location(0) vec4<f32> {
     src
 }
 
-fn prop_receiver_source(opaque: &str) -> String {
+pub(crate) fn prop_receiver_source(opaque: &str) -> String {
     let mut src = crate::rt_composite::receiver_source(
         opaque,
         "PrOut, @builtin(front_facing) front: bool",

@@ -36,8 +36,11 @@ fn check(source: &str, entries: &[&str], shared: bool) {
         };
         assert_eq!(usage(21).contains(GlobalUse::WRITE), shared, "{name}");
         assert_eq!(usage(21).contains(GlobalUse::READ), shared, "{name}");
-        if shared {
+        // Admission replaces the probe slot even for entries that cast no votes.
+        if runtime::shared_city() {
             assert!(usage(16).is_empty(), "{name} still consumes probe stand-in");
+        }
+        if shared {
             for binding in [18, 19, 22] {
                 assert!(
                     !usage(binding).is_empty(),
@@ -95,10 +98,19 @@ fn shared_city_vt_instances_use_the_city_table_only_on_admission() {
             assert_eq!(runtime::shared_city(), shared);
             let types = props::pr_types_src();
             let opaque = props::prop_draw_source_split(&types, true);
-            check(&opaque, &["prop_fs", "prop_fs_fade"], shared);
+            check(
+                &opaque,
+                &["prop_fs", "prop_fs_fade", "prop_fs_ids", "prop_fs_fade_ids"],
+                shared,
+            );
             check(
                 &props::prop_draw_source_split(&types, false),
-                &["prop_fs_cut", "prop_fs_cut_fade"],
+                &[
+                    "prop_fs_cut",
+                    "prop_fs_cut_fade",
+                    "prop_fs_cut_ids",
+                    "prop_fs_cut_fade_ids",
+                ],
                 shared,
             );
             let mixed = agents::physical_materials_test_source();
@@ -113,21 +125,20 @@ fn shared_city_vt_instances_use_the_city_table_only_on_admission() {
                     &["agent_fs"],
                     true,
                 );
-                let receiver = crate::rt_composite::receiver_source(
-                    &opaque,
-                    "PrOut, @builtin(front_facing) front: bool",
-                    "pr_shade(in, front, false)",
+                check(
+                    &props::prop_receiver_source(&opaque),
+                    &["fs_rtg", "prop_fade_rtg"],
+                    true,
                 );
-                check(&receiver, &["fs_rtg"], true);
             }
         };
         p::with_mask(CITY | p::BIT_TAG_MATERIALS, || run(false));
-        p::with_mask(
-            CITY | p::BIT_TAG_MATERIALS | p::BIT_VT_SPLIT_FEEDBACK,
-            || {
+        let admitted = CITY | p::BIT_TAG_MATERIALS | p::BIT_VT_SPLIT_FEEDBACK;
+        for extra in [0, p::BIT_SMOOTH_UV | p::BIT_VT_EXPANDED_SOURCES] {
+            p::with_mask(admitted | extra, || {
                 runtime::with_shared_city_test(|| run(true));
-            },
-        );
+            });
+        }
     });
 }
 
@@ -144,8 +155,8 @@ fn shared_city_vt_specialized_leaf_modules_keep_their_own_layouts() {
     look::with_shader_features(features, || {
         let run = |shared| {
             assert_eq!(runtime::shared_city(), shared);
-            // Leaf color uses the instance transforms and lighting header but
-            // has no binding for the city's writable feedback table.
+            // Both leaf draws share prop group 0 but use neither the probe
+            // stand-in nor the writable feedback table when VT is admitted.
             for mode in [0, 1] {
                 check(
                     &props::leaf_pbr_source_for(mode),
