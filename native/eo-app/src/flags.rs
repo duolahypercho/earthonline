@@ -91,7 +91,8 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
         "vt_split_feedback":renderer.vt_split_status(),
         "planet": renderer.planet_scene().map(|scene| json!({
             "objects":scene.objects.len(), "triangles":scene.triangles(), "geometry_bytes":scene.bytes(),
-            "lighting":renderer.planet_lighting_status()
+            "lighting":renderer.planet_lighting_status(),
+            "surface":renderer.planet_surface_status()
         })),
         "gpu_passes": {
             "ray_queries":renderer.gpu_device().features().contains(eo_render::wgpu::Features::EXPERIMENTAL_RAY_QUERY),
@@ -210,6 +211,13 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         "requires":["--planet","--lumen","surface detail","ray queries"],
         "primary_sun":"--rt-shadows",
         "active":renderer.planet_lighting_status().is_some_and(|s|s["live"]==true && s["opaque_submissions"].as_u64().unwrap_or(0)>0)
+    });
+    status["launch_switches"]["planet-surface-detail"] = json!({
+        "control":"launch", "switches":["--planet-surface-detail","--no-planet-surface-detail"],
+        "requested":args.iter().rev().find(|a| matches!(a.as_str(), "--planet-surface-detail"|"--no-planet-surface-detail"))
+            .is_some_and(|a| a=="--planet-surface-detail"),
+        "requires":["--planet","surface-level cut","CC0 maps for detailed ground"],
+        "active":renderer.planet_surface_status().is_some_and(|s|s["active"]==true && s["submissions"].as_u64().unwrap_or(0)>0)
     });
     status["launch_switches"]["planet-package"] = json!({
         "control":"launch", "switches":["--planet-package","--no-planet-package"],

@@ -45,6 +45,7 @@ pub struct Options {
     pub(crate) more_packages: Vec<PathBuf>,
     pub package_off: bool,
     pub lumen: bool,
+    pub surface_detail: bool,
 }
 
 impl Options {
@@ -101,6 +102,7 @@ struct Cut {
 
 struct Cook {
     lumen: bool,
+    surface_detail: bool,
     stream: Stream,
     package: Option<Package>,
     route: Option<route::Route>,
@@ -142,6 +144,7 @@ impl Cook {
         }
         Ok(Self {
             lumen: options.lumen,
+            surface_detail: options.surface_detail,
             stream,
             package,
             route,
@@ -251,6 +254,11 @@ impl Cook {
             }
         });
         let scene = Scene::new(&self.stream, frame, previous, &self.models, palette)?;
+        let scene = if self.surface_detail && focus.level() == DETAIL_LEVEL {
+            scene.with_surface_detail(&self.stream)
+        } else {
+            scene
+        };
         let scene = Arc::new(if self.lumen && focus.level() == DETAIL_LEVEL {
             scene.with_regional_lighting()
         } else {
