@@ -1,6 +1,10 @@
 // Planet and far-shore entry points share a module. Only the regional
 // surface reads this binding. The SF heightfield and its FarU stay unused.
 @group(0) @binding(0) var<uniform> frame: Frame;
+// Existing look bindings for the sky-view table and current cloud dome.
+@group(1) @binding(5) var ground_samp: sampler;
+@group(1) @binding(20) var ground_atmo: texture_2d<f32>;
+@group(1) @binding(23) var ground_cloud: texture_2d<f32>;
 
 struct GroundV {
     @builtin(position) clip: vec4f,
@@ -124,12 +128,27 @@ fn ground_scan(p: vec3f, dx: vec3f, dy: vec3f, n: vec3f, layer: i32) -> GroundSc
     return result;
 }
 
+// As in look_light, measured daylight is already in physical radiance
+// units. Fade to the coarse gain as the detailed surface disappears.
+fn ground_gain(coarse: f32, rig: f32, wet: f32, phys: f32, amount: f32) -> f32 {
+    let detail = mix(mix(coarse, rig, wet), 1., phys);
+    return mix(coarse, detail, amount);
+}
+
+// East and south reverse across a pole. Fade their directional influence
+// over the last two detail radii, keeping the full wind-speed budget and
+// the ECEF cross sea inside one radius of the singularity.
+fn ground_spreading(chart_up: vec3f, speed: f32) -> f32 {
+    let pole_m = 6371000. * length(chart_up.xy);
+    return smoothstep(1536., 3072., pole_m) * smoothstep(0., 1.5, speed);
+}
+
 // Wind sea without the city's bathymetry or FFT textures. Each ECEF wave
 // makes an integer number of cycles along a chart period. Spread the
 // directions over the sphere so the tangent projection works at both poles.
 // The result is the normal perturbation in ECEF and remaining slope variance.
 fn ground_waves(p: vec3f, dx: vec3f, dy: vec3f, up: vec3f, view: vec3f,
-                wind: vec3f, amount: f32) -> vec4f {
+                wind: vec3f, chart_up: vec3f, amount: f32) -> vec4f {
     let modes = array<vec3f, 24>(
         vec3f(  1,   2,   -1), vec3f( -3,   -1,    2), vec3f(  2,   -3,   1), vec3f( -1,    3,   4),
         vec3f(  4,  -2,   -5), vec3f( -5,    5,   -2), vec3f(  3,    7,   5), vec3f(  7,   -4,   6),
@@ -139,6 +158,7 @@ fn ground_waves(p: vec3f, dx: vec3f, dy: vec3f, up: vec3f, view: vec3f,
         vec3f(-73,   9,  -93), vec3f( 45, -123,  -40), vec3f(106,   79,  91), vec3f(-91, -126, 110),
     );
     let speed = length(wind);
+    let spreading = ground_spreading(chart_up, speed);
     let direction = wind / max(speed, 0.01);
     let hours = skyu.wet.w / 3600.;
     let chart = fract(p / GROUND_PERIOD_M);
@@ -151,7 +171,7 @@ fn ground_waves(p: vec3f, dx: vec3f, dy: vec3f, up: vec3f, view: vec3f,
         let dir = normalize(k);
         // Cross seas in a calm, cosine spreading with a sustained wind.
         // A reversing mode goes through zero before it changes direction.
-        let spread = mix(1., dot(dir, direction), smoothstep(0., 1.5, speed));
+        let spread = mix(1., dot(dir, direction), spreading);
         let axis = (dir - up * dot(dir, up)) * spread;
         let energy = dot(axis, axis);
         total += energy;
@@ -190,6 +210,8 @@ struct GroundLight {
     response: vec3f,
     reflection: vec3f,
     fresnel: vec3f,
+    env: f32,
+    sea: bool,
 }
 
 fn ground_shade(v: GroundV) -> GroundLight {
@@ -200,12 +222,13 @@ fn ground_shade(v: GroundV) -> GroundLight {
     // Interpolate the still-sea geometry first. Fade only on the water
     // side of the walking cutoff. Legacy exteriors carry a negative sentinel.
     let wet = 1. - smoothstep(0., GROUND_DRY_M, v.height_m);
+    let coarse_env = look.ambient.w * look.env_class.w;
     let ready = GROUND_SOIL >= 0 && cc0_on(CC0_RUN_GROUND);
     let amount = 1. - smoothstep(512., 1536., distance_m);
     if (v.height_m < 0. || amount <= 0. || (!ready && wet <= 0.)) {
         let response = v.albedo / FS_PI;
         return GroundLight(n0, 0.9, response * planet_direct(n0), response * planet_indirect(n0),
-                           response, vec3f(0.), vec3f(0.));
+                           response, vec3f(0.), vec3f(0.), coarse_env, false);
     }
 
     var n = n0;
@@ -242,7 +265,7 @@ fn ground_shade(v: GroundV) -> GroundLight {
     var mss = 0.;
     if (sea > 0.) {
         let wind = v.east * skyu.wind.x + v.south * skyu.wind.y;
-        let waves = ground_waves(v.metres, dx, dy, normalize(basis * n), basis * view, wind, sea);
+        let waves = ground_waves(v.metres, dx, dy, normalize(basis * n), basis * view, wind, v.up, sea);
         n = normalize(n + transpose(basis) * waves.xyz);
         mss = waves.w;
         rough = mix(rough, min(sqrt(sqrt(mss)), 1.), sea);
@@ -262,17 +285,30 @@ fn ground_shade(v: GroundV) -> GroundLight {
     let spec = brdf_f_schlick(dot(view, h), vec3f(f0)) * brdf_d_ggx(nh, rough)
              * brdf_v_smith_ggx(nv, nl, rough) * lk_ms_comp(vec3f(f0), nv, rough);
     let direct = planet_direct(n) * (response + amount * spec);
-    let indirect = planet_indirect(n) * response * ao;
+    // Use the full rig on water and the terrain class on dry soil.
+    let phys = select(0., clamp(look.hemi_sky.w, 0., 1.), SF_PHYS_SKY);
+    let env = ground_gain(coarse_env, look.ambient.w, wet, phys, amount);
+    let hemi = mix(look.hemi_ground.xyz, look.hemi_sky.xyz, n.y * 0.5 + 0.5);
+    let sh = fs_sh(n);
+    let indirect = (hemi + look.ambient.xyz + sh * env) * response * ao;
 
-    // A rough surface sees a wider sky lobe. Keep the exact radiance added
-    // and its multiplier so the deferred composite can replace it once.
+    // Replace the exact raster contribution in the deferred composite.
+    // The sea samples the same sky as a trace miss, without a second lift.
     let r = reflect(-view, n);
-    let rise = sea * 1.3 * sqrt(mss) * (1. - max(r.y, 0.));
-    let sky = lk_sky_dome(vec3f(r.x, max(r.y, 0.004) + rise, r.z));
-    let radiance = mix(sky, fs_sh(n) / FS_PI, rough * rough);
+    var radiance = vec3f(0.);
+    if (sea < 1.) {
+        let sky = lk_sky_dome(vec3f(r.x, max(r.y, 0.004), r.z));
+        radiance = mix(sky, sh / FS_PI, rough * rough) * env;
+    }
+    if (sea > 0.) {
+        let clouds = sky_vol_clouds_on(skyu.cirrus) && sky_on(skyu.flags.x, SKY_CLOUDS);
+        let weather = vec4f(skyu.atmo3.x, max(skyu.cloud0.z, skyu.prev_eye.w), skyu.atmo2.xy);
+        let water = rr_sea_sky(r, rough, env, skyu.atmo4, weather, clouds,
+                               ground_atmo, ground_cloud, ground_samp);
+        radiance = mix(radiance, water, sea);
+    }
     let weight = vec3f(fresnel * ao);
-    let reflection = radiance * weight * (look.ambient.w * look.env_class.w);
-    return GroundLight(n, rough, direct, indirect, response * ao, reflection, weight);
+    return GroundLight(n, rough, direct, indirect, response * ao, radiance * weight, weight, env, sea > 0.);
 }
 
 fn ground_color(s: GroundLight) -> vec4f {

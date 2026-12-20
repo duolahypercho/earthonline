@@ -219,6 +219,11 @@ pub(super) fn shader_source(traced: bool) -> String {
         section(cc, "fn cc0_tap_raw(", "fn cc0_sample_albedo("),
         section(cc, "fn cc0_lmean(", "fn cc0_dmean("),
         section(
+            crate::wgsl!("../rt_reflect.wgsl"),
+            "const RR_SEA_RADIUS",
+            "fn rr_miss_sky(",
+        ),
+        section(
             crate::wgsl!("../water.wgsl"),
             "fn wo_mean_fresnel(",
             "fn wo_beckmann_lambda(",
@@ -236,6 +241,9 @@ pub(super) fn shader_source(traced: bool) -> String {
     }
     shader
 }
+#[cfg(test)]
+mod water_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;

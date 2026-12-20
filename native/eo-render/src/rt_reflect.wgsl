@@ -124,11 +124,65 @@ fn rr_vndf(v: vec3<f32>, n: vec3<f32>, a: f32, u: vec2<f32>) -> vec3<f32> {
     return normalize(tb[0] * ne.x + tb[1] * ne.y + n * ne.z);
 }
 
+// Both the regional raster and the reflection pass use these functions.
+// All ordinary G-buffer writers encode unit directions. At RGB10 precision
+// the length error is at most sqrt(3)/1023. Radii .99 and 1 stay disjoint
+// around squared length .99, without spending alpha or a Fresnel channel.
+const RR_SEA_RADIUS = 0.99;
+fn rr_ground_normal(n: vec3f, sea: bool) -> vec3f {
+    return n * (0.5 * select(1., RR_SEA_RADIUS, sea)) + 0.5;
+}
+
+fn rr_is_sea(raw: vec3f) -> bool {
+    return dot(raw, raw) < RR_SEA_RADIUS;
+}
+
+// The cut is tangent at zero height. Across its 384 m receiver disk
+// a spherical tangent differs from the ellipsoid by < 5e-7 radians,
+// well inside the origin bias even at the end of a 380 m ray.
+fn rr_sea_up(xz: vec2f) -> vec3f {
+    return normalize(vec3f(xz.x, 6371000., xz.y));
+}
+
+fn rr_above_sea(up: vec3f, direction: vec3f) -> bool {
+    return dot(up, direction) > 0.;
+}
+
 // Seamless hemi-octahedral UV matching sky_clouds.wgsl::vc_hemi_oct_decode.
 fn rr_hemi_oct(d: vec3<f32>) -> vec2<f32> {
     let du = normalize(vec3<f32>(d.x, max(d.y, 0.004), d.z));
     let p = du.xz / max(abs(du.x) + abs(du.y) + abs(du.z), 1e-5);
     return vec2<f32>(p.x + p.y, p.x - p.y) * 0.5 + 0.5;
+}
+
+// The same incident radiance on either side of the regional trace fade.
+// The wave slope sets the direction. Keep the solar highlight in the
+// direct BRDF, and use the measured sky at its own scale in daylight.
+fn rr_sea_sky(l: vec3f, rough: f32, env: f32, gain: vec4f, weather: vec4f,
+              clouds: bool, atmosphere: texture_2d<f32>, dome: texture_2d<f32>, samp: sampler) -> vec3f {
+    let up = normalize(vec3f(l.x + 1e-5, max(l.y, 0.004), l.z));
+    let phys = clamp(gain.w, 0., 1.);
+    var sky = lk_sky_sample(up) * env;
+    if (phys > 0.001) {
+        let sun = look.sun.xyz;
+        let raw = textureSampleLevel(atmosphere, samp, at_view_uv(up, sun), 0.).rgb;
+        var calibrated = at_spectral(raw * gain.rgb, 1.);
+// sf:CINEMATIC_REFLECTIONS|OPTICS_PBR_ALL+
+        // Only these reflection variants bind the weather calibration.
+        if (weather.z > 0.5) {
+            calibrated = at_view_color(atmosphere, samp, calibrated, up, sun,
+                                       gain.rgb, weather.x, weather.y, SF_PHOTOREAL);
+        }
+// sf:end
+        sky = mix(sky, calibrated, phys);
+    }
+    if (clouds && look.sun.y > -0.06) {
+        let mip = clamp((rough - 0.03) * 5., 0., 3.);
+        let cr = textureSampleLevel(dome, samp, rr_hemi_oct(up), mip);
+        let comp = sky * (1. - clamp(cr.a, 0., 1.)) + max(cr.rgb, vec3f(0.)) * mix(env, 1., phys);
+        sky = comp * min(1., (lk_luma(sky) * 6.5 + 1e-4) / max(lk_luma(comp), 1e-6));
+    }
+    return sky;
 }
 
 // Physical sky LUT (exact sun_toa radiance scale matching `look_light.wgsl::aaa_sky_with_clouds`)
@@ -985,7 +1039,14 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let v = normalize(-c.xyz);
-    var n = normalize(gn.xyz * 2.0 - 1.0);
+    // N is a direct texel load. Read the regional sea radius before the
+    // shared normalization discards it (planet/ground_receiver.wgsl).
+    let raw_n = gn.xyz * 2.0 - 1.0;
+    let sea = lk_regional_view() && rr_is_sea(raw_n);
+    let world = c.xyz + rr.cam.xyz;
+    var sea_up = vec3f(0., 1., 0.);
+    if (sea) { sea_up = rr_sea_up(world.xz); }
+    var n = normalize(raw_n);
     // lr:opaque let lumen_opaque = gc.a >= 0. && gn.a < RR_GLASS_ALPHA;
     // lr:opaque if (lumen_opaque && lr_trace_share(rough, rr.limits.z) <= 0.) {
     // lr:opaque     textureStore(rr_out_a, hp, vec4f(0.));
@@ -1010,8 +1071,13 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 // sf:end
     if (dot(n, v) < 0.0) {
-        n = -n; // a two-sided face seen from behind
+        // A quantized grazing wave can face away. Flipping it would put
+        // the origin bias under the opaque still-sea triangles.
+        n = select(-n, sea_up, sea);
     }
+    let bias_n = select(n, sea_up, sea);
+    let r_mirror = reflect(-v, n);
+    let mirror_visible = !sea || rr_above_sea(sea_up, r_mirror);
 // sf:INTERIOR_PBR|INTERIOR_VOLUMES_ALL+
     // Interior honed marble/terrazzo floors narrow the VNDF lobe toward the mirror ray so 1 ray/texel
     // crisply resolves overhead fluorescent tubes, signs, and columns.
@@ -1060,7 +1126,7 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     // (`--hybrid-reflect`) Textured SSR first on every glossy/satin opaque surface globally;
     // skip hardware BVH traversal completely when SSR returns a confident on-screen hit.
     var hyb_ssr = RrHybSsrHit(vec3<f32>(0.0), 0.0, rr.fwd.w);
-    if (/* lr:legacy */ rough >= 0.10 && rough <= 0.52) {
+    if (/* lr:legacy */ mirror_visible && rough >= 0.10 && rough <= 0.52) {
         hyb_ssr = rr_hybrid_ssr(c.xyz + rr.cam.xyz, n, v, vd, rough, hp);
     }
     if (hyb_ssr.w >= 0.99) {
@@ -1073,30 +1139,7 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 // sf:end
-    var l = reflect(-v, n);
-    // lr:opaque if (lumen_opaque) {
-    // lr:opaque     let ray = lr_ray(v, n, rough, gid.xy);
-    // lr:opaque     textureStore(lr_write, hp, ray);
-    // lr:opaque     l = ray.xyz;
-    // lr:opaque     // lp:observe inspection_route(16u, gid.xy, 1u);
-    // lr:opaque     // lp:observe inspection_route(select(23u, 22u, rough < LR_MIRROR), gid.xy, 1u);
-    // lr:opaque     // INSPECTOR_REFLECT inspection_path |= 262144u;
-    // lr:opaque     // INSPECTOR_REFLECT if (rough >= LR_MIRROR) { inspection_path |= 8192u; }
-    // lr:screen     if (rr.prev_cam.w > 0.5 && all(textureDimensions(rr_prev_hdr) > vec2u(1u))) {
-    // lr:screen         let origin = lr_screen_origin(px, c, n);
-    // lr:screen         let jitter = lr_noise(gid.xy, u32(rr.cam.w));
-    // lr:screen         // lp:observe inspection_route(17u, gid.xy, 1u);
-    // lr:screen         let screen = lumen_trace_screen(origin, l, rr.fwd.w, jitter);
-    // lr:screen         if (screen.reason == 1u) {
-    // lr:screen             let rgb = lr_limit_ray(max(vec3f(0.), screen.radiance), max(look.key.w, 0.));
-    // lr:screen             // lp:observe inspection_route(18u, gid.xy, 1u);
-    // lr:screen             // INSPECTOR_REFLECT inspection_path |= 524288u; inspection_result(rgb);
-    // lr:screen             textureStore(rr_out_a, hp, vec4f(rgb, screen.distance));
-    // lr:screen             textureStore(rr_out_b, hp, vec4f(n, vd));
-    // lr:screen             return;
-    // lr:screen         }
-    // lr:screen     }
-    // lr:opaque }
+    var l = r_mirror;
 // sf:!INTERIOR_PBR&!INTERIOR_VOLUMES_ALL+
     let lobe = rough;
 // sf:INTERIOR_PBR|INTERIOR_VOLUMES_ALL+
@@ -1116,18 +1159,51 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:end
         let h = rr_vndf(v, n, lobe * lobe, sample_uv);
         let lh = reflect(-v, h);
-        if (dot(lh, n) > 1e-3) {
+        // Keep the mirror fallback when a legacy GGX sample crosses the sea.
+        if (dot(lh, n) > 1e-3 && (!sea || rr_above_sea(sea_up, lh))) {
             l = lh;
         }
     }
-    let world = c.xyz + rr.cam.xyz;
-    let r_mirror = reflect(-v, n);
+    // lr:opaque var ray: vec4f;
+    // lr:opaque if (lumen_opaque) {
+    // lr:opaque     ray = lr_ray(v, n, rough, gid.xy);
+    // lr:opaque     l = ray.xyz;
+    // lr:opaque }
+    // GGX is bounded about the shading normal, not the sea. Reject a
+    // submerged sample before publishing its PDF or tracing on screen
+    // or in the BVH. The composite keeps the raster sky on a missing tap.
+    if (sea && !rr_above_sea(sea_up, l)) {
+        textureStore(rr_out_a, hp, vec4f(0.));
+        textureStore(rr_out_b, hp, vec4f(0., 1., 0., RR_NONE));
+        return;
+    }
+    // lr:opaque if (lumen_opaque) {
+    // lr:opaque     textureStore(lr_write, hp, ray);
+    // lr:opaque     // lp:observe inspection_route(16u, gid.xy, 1u);
+    // lr:opaque     // lp:observe inspection_route(select(23u, 22u, rough < LR_MIRROR), gid.xy, 1u);
+    // lr:opaque     // INSPECTOR_REFLECT inspection_path |= 262144u;
+    // lr:opaque     // INSPECTOR_REFLECT if (rough >= LR_MIRROR) { inspection_path |= 8192u; }
+    // lr:screen     if (rr.prev_cam.w > 0.5 && all(textureDimensions(rr_prev_hdr) > vec2u(1u))) {
+    // lr:screen         let origin = lr_screen_origin(px, c, bias_n);
+    // lr:screen         let jitter = lr_noise(gid.xy, u32(rr.cam.w));
+    // lr:screen         // lp:observe inspection_route(17u, gid.xy, 1u);
+    // lr:screen         let screen = lumen_trace_screen(origin, l, rr.fwd.w, jitter);
+    // lr:screen         if (screen.reason == 1u) {
+    // lr:screen             let rgb = lr_limit_ray(max(vec3f(0.), screen.radiance), max(look.key.w, 0.));
+    // lr:screen             // lp:observe inspection_route(18u, gid.xy, 1u);
+    // lr:screen             // INSPECTOR_REFLECT inspection_path |= 524288u; inspection_result(rgb);
+    // lr:screen             textureStore(rr_out_a, hp, vec4f(rgb, screen.distance));
+    // lr:screen             textureStore(rr_out_b, hp, vec4f(n, vd));
+    // lr:screen             return;
+    // lr:screen         }
+    // lr:screen     }
+    // lr:opaque }
     // Hybrid SSR-first on smooth upward water & wet puddle surfaces: exact 1:1 rasterized trees,
     // branches, bushes, ducks, Conservatory palms & lily pads; falls through seamlessly to RT on
     // misses, sky gaps, and off-screen treetops (skipping BVH trace completely on solid SSR hits).
     var ssr = RrSsrHit(vec3<f32>(0.0), 0.0, rr.fwd.w);
     var trace_reach = rr.fwd.w;
-    if (/* lr:legacy */ n.y > 0.55 && rough <= 0.22) {
+    if (/* lr:legacy */ mirror_visible && n.y > 0.55 && rough <= 0.22) {
         var reach_m = min(rr.fwd.w, 165.0);
 // sf:WAVE_OPTICS&LAKE_REFLECTIONS+
         // The far bank can lie outside the nearby acceleration structure.
@@ -1151,10 +1227,10 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
         t = ssr.t;
     } else {
 // sf:RT_REFINE-
-        let o = world + n * (rr.params.x + rr.params.y * vd);
+        let o = world + bias_n * (rr.params.x + rr.params.y * vd);
 // sf:RT_REFINE+
         // (`--rt-refine`) up close the ray starts nearer the surface
-        let o = world + n * (min(rr.params.x, max(0.003, vd * 0.004)) + rr.params.y * vd);
+        let o = world + bias_n * (min(rr.params.x, max(0.003, vd * 0.004)) + rr.params.y * vd);
 // sf:end
         let hit = rt_hit(o, l, 0.0, trace_reach);
         if (hit.hit) {
@@ -1167,6 +1243,10 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:end
             t = min(hit.t, rr.fwd.w);
             em_hit = (hit.flags & (RT_HF_NEON_SIGN | RT_HF_HEADLIGHT | RT_HF_TAILLIGHT | RT_HF_LAMP_GLOW)) != 0u || lk_luma(hit.emissive) > 0.5;
+        } else if (sea) {
+            let gain = vec4f(rr.atmo_gain.rgb, rr.atmo_gain.a * rr.sky_flags.y);
+            rad = rr_sea_sky(l, rough, gd.a * 4., gain, rr.sky_weather, rr.sky_flags.x > 0.5,
+                             rr_atmo_view, rr_cloud_refl, rr_sky_samp);
         } else {
 // sf:PHYSICAL_MATERIALS&INTERIOR_VOLUMES_ALL+
             // A ray escaping the simplified interior BVH cannot establish outdoor visibility.
