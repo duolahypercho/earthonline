@@ -140,6 +140,9 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
         if let Some(v) = o.npc_hero_gait {
             eo_agents::npc_gait::set_enabled(v);
         }
+        if let Some(on) = crate::last_switch_in(&raw, "foliage-light") {
+            eo_landmarks::features::set_palm_detail(on);
+        }
         crate::props::ground_plants::apply(&args);
         eo_render::optics_pbr::set_from_args(&raw);
         eo_render::pbr_pipeline::set_from_args(&raw);
@@ -683,8 +686,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             s if eo_render::ocean_life::is_env_switch(s) => {}
             // the underwater light and effects (render-only, eo-render `water::UNDERWATER_FX_*` reads them)
             "--dynamic-lighting" | "--no-dynamic-lighting" | "--cluster-geometry" | "--no-cluster-geometry" => {}
-            "--foliage-light" => a.look.nature |= eo_render::look::NATURE_FOLIAGE,
-            "--no-foliage-light" => a.look.nature &= !eo_render::look::NATURE_FOLIAGE,
+            "--foliage-light" => a.look.nature = eo_render::look::NATURE_ALL,
+            "--no-foliage-light" => a.look.nature = 0,
             "--virtual-geometry" | "--no-virtual-geometry" | "--shared-geometry" | "--no-shared-geometry" => {}
             "--nanite-pages" | "--no-nanite-pages" | "--nanite-lod" | "--no-nanite-lod"
             | "--nanite-foliage" | "--no-nanite-foliage"

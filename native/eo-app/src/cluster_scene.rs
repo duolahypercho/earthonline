@@ -404,6 +404,8 @@ mod tests {
             raw.push(switch.into());
             let args = crate::net::parse_args_for_test(&raw).unwrap();
             assert_eq!(crate::grove_transmission_requested(&args, &raw), enabled, "{switch}");
+            let detail = if switch == "--no-foliage-light" { 0 } else { eo_render::look::NATURE_ALL };
+            assert_eq!(args.look.nature, detail, "{switch}");
         }
     }
 
