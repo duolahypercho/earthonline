@@ -11,17 +11,17 @@ struct GroundV {
     @location(4) @interpolate(flat) east: vec3f,
     @location(5) @interpolate(flat) up: vec3f,
     @location(6) @interpolate(flat) south: vec3f,
-    @location(7) water: f32,
+    @location(7) height_m: f32,
 }
 
 @vertex fn ground_vs(@location(0) p: vec3f, @location(1) n: vec3f,
-        @location(2) albedo: vec3f, @location(3) water: f32,
+        @location(2) albedo: vec3f, @location(3) height_m: f32,
         @location(4) east: vec4f, @location(5) up: vec4f, @location(6) south: vec4f) -> GroundV {
     let ray = p - look.cam_pos.xyz;
     let basis = mat3x3f(east.xyz, up.xyz, south.xyz);
     let metres = basis * p + vec3f(east.w, up.w, south.w);
     return GroundV(look.view_proj_rel * vec4f(ray, 1.), n, albedo, ray,
-        metres, east.xyz, up.xyz, south.xyz, water);
+        metres, east.xyz, up.xyz, south.xyz, height_m);
 }
 
 struct GroundScan {
@@ -81,10 +81,12 @@ fn ground_shade(v: GroundV) -> GroundLight {
     let dy = dpdy(v.metres);
     let n0 = normalize(v.normal);
     let distance_m = length(v.eye_ray);
-    let wet = smoothstep(0.25, 0.75, v.water);
+    // Interpolate the still-sea geometry first. Fade only on the water
+    // side of the walking cutoff. Legacy exteriors carry a negative sentinel.
+    let wet = 1. - smoothstep(0., GROUND_DRY_M, v.height_m);
     let ready = GROUND_SOIL >= 0 && cc0_on(CC0_RUN_GROUND);
     let amount = 1. - smoothstep(512., 1536., distance_m);
-    if (v.water < 0. || amount <= 0. || (!ready && wet <= 0.)) {
+    if (v.height_m < 0. || amount <= 0. || (!ready && wet <= 0.)) {
         let response = v.albedo / FS_PI;
         return GroundLight(n0, 0.9, response * planet_direct(n0), response * planet_indirect(n0),
                            response, vec3f(0.), vec3f(0.));

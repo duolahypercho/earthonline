@@ -1,5 +1,5 @@
 //! A detail cut borrows the same CC0 arrays and look as the city draw.
-//! Only the signed relief classification and the chart follow the cut.
+//! Only the surface heights and the chart follow the cut.
 use super::Scene;
 use crate::{Renderer, cc0};
 use eo_data::planet::{DETAIL_LEVEL, INTERVALS, LocalFrame, Patch, Stream};
@@ -27,23 +27,23 @@ fn chart(frame: LocalFrame) -> Chart {
     })
 }
 
-// Match Patch::point on a T-junction. Interpolate coverage, not the
-// classification of the discarded fine sample or a blend of RGB colours.
-fn water_mask(patch: &Patch, x: usize, y: usize) -> f32 {
-    let water = |i, j| {
-        if patch.tile.height_msl(i, j) <= 0. {
-            1.
-        } else {
-            0.
-        }
-    };
+// WalkIsland::dry rejects contact through the first centimetre above the
+// still sea. The active terrain uses zero geoid separation. Interpolating
+// height differs from the ellipsoid height of a chord by its small sag.
+const DRY_M: f32 = 0.01;
+
+// Match Terrain::with_sea_surface before stitching. On a T-junction,
+// Patch::point replaces the fine sample with the coarse chord midpoint.
+// Interpolating the two clamped heights keeps its waterline continuous.
+fn surface_height_m(patch: &Patch, x: usize, y: usize) -> f32 {
+    let height = |i, j| patch.tile.height_msl(i, j).max(0.);
     let [left, right, bottom, top] = patch.coarse_edges;
     if y % 2 == 1 && (x == 0 && left || x == INTERVALS && right) {
-        (water(x, y - 1) + water(x, y + 1)) * 0.5
+        (height(x, y - 1) + height(x, y + 1)) * 0.5
     } else if x % 2 == 1 && (y == 0 && bottom || y == INTERVALS && top) {
-        (water(x - 1, y) + water(x + 1, y)) * 0.5
+        (height(x - 1, y) + height(x + 1, y)) * 0.5
     } else {
-        water(x, y)
+        height(x, y)
     }
 }
 
@@ -73,11 +73,11 @@ impl Scene {
             }
             for y in 0..=INTERVALS {
                 for x in 0..=INTERVALS {
-                    mask.push(water_mask(patch, x, y));
+                    mask.push(surface_height_m(patch, x, y));
                 }
             }
         }
-        let ocean = mask.iter().filter(|&&m| m == 1.).count();
+        let ocean = mask.iter().filter(|&&m| m == 0.).count();
         mask.resize(self.vertices.len(), -1.);
         self.surface = Some(Surface {
             mask: mask.into_boxed_slice(),
@@ -120,7 +120,10 @@ impl Surface {
             })
         };
         Draw {
-            mask: buffer("regional sea mask", bytemuck::cast_slice(&self.mask)),
+            mask: buffer(
+                "regional surface MSL heights",
+                bytemuck::cast_slice(&self.mask),
+            ),
             chart: buffer("regional ECEF chart", bytemuck::bytes_of(&self.chart)),
             submissions: AtomicU64::new(0),
         }
@@ -197,6 +200,7 @@ pub(super) fn shader_source(traced: bool) -> String {
     let f0 = eo_water::optics::fresnel_dielectric(1., eo_water::optics::IOR);
     shader.push_str(&format!(
         "\nconst GROUND_SOIL: i32 = {soil};\nconst GROUND_GRAVEL: i32 = {gravel};
+        const GROUND_DRY_M: f32 = {DRY_M};
         const WO_F0: f32 = {f0};
         const CC0_RUN_ON: u32 = {}u;
         const CC0_RUN_GROUND: u32 = {}u;\n",
@@ -325,14 +329,7 @@ mod tests {
                         assert_eq!(m, (s.mask[cursor - step] + s.mask[cursor + step]) * 0.5);
                         stitched += 1;
                     } else {
-                        assert_eq!(
-                            m,
-                            if patch.tile.height_msl(x, y) <= 0. {
-                                1.
-                            } else {
-                                0.
-                            }
-                        );
+                        assert_eq!(m, patch.tile.height_msl(x, y).max(0.));
                     }
                     cursor += 1;
                 }
@@ -342,6 +339,74 @@ mod tests {
         let far = CellId::at(eye, 3).unwrap();
         assert!(stream.pump(eye, far, 1280)?.settled);
         assert!(scene.with_surface_detail(&stream).surface.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn regional_shore_follows_contact_on_a_steep_stitched_edge() -> anyhow::Result<()> {
+        use eo_data::planet::{Overlay, Region};
+        // At a wet/dry boundary the middle sample would be under water
+        // until the stitch replaces it with a point one metre above it.
+        struct Shore(Ecef);
+        impl Region for Shore {
+            fn name(&self) -> &str {
+                "steep shoreline fixture"
+            }
+            fn revision(&self, _: CellId) -> Option<[u8; 32]> {
+                Some([1; 32])
+            }
+            fn sample(&self, p: GeoPos) -> Option<Overlay> {
+                let land = p.ecef().distance(self.0) < 0.1;
+                Some(Overlay {
+                    height_msl: if land { 2. } else { -8. },
+                    weight: 1.,
+                })
+            }
+        }
+
+        let eye = GeoPos::new(0., 0., 0.).unwrap();
+        let id = CellId::at(eye, DETAIL_LEVEL).unwrap();
+        let mut terrain =
+            Terrain::new(Relief::load(&eo_data::DataPaths::discover()?)?, 0.)?.with_sea_surface();
+        terrain.mount(Shore(id.point([2. / INTERVALS as f64, 0.]).ecef()))?;
+        let patch = Patch {
+            tile: TileStore::new(terrain, None).load(id)?,
+            coarse_edges: [false, false, true, false],
+        };
+        assert!(patch.tile.height_msl(1, 0) < 0.);
+        let [a, mid, b] = [0, 1, 2].map(|x| surface_height_m(&patch, x, 0));
+        assert_eq!([a, mid, b], [0., 1., 2.]);
+
+        // Compare the two fine edges against the coarse edge at the same
+        // positions. Check contact on the 3D chord as WalkIsland::dry does.
+        let p = patch.point(0, 0);
+        let q = patch.point(2, 0);
+        for h in [0., 0.005, 0.009, 0.011, 0.4, 1.6] {
+            let t = h / 2.;
+            let coarse = a + t * (b - a);
+            let fine = if t <= 0.5 {
+                a + 2. * t * (mid - a)
+            } else {
+                mid + (2. * t - 1.) * (b - mid)
+            };
+            assert!((coarse - fine).abs() < 1e-6);
+            let chord = Ecef(std::array::from_fn(|i| {
+                p.0[i] + t as f64 * (q.0[i] - p.0[i])
+            }));
+            let height = chord.geodetic().unwrap().height();
+            assert!((height - fine as f64).abs() < 0.0001);
+            assert_eq!(fine > DRY_M, height > 0.01);
+            // Same one-sided smooth transition as the fragment shader.
+            let x = (fine / DRY_M).clamp(0., 1.);
+            let wet = 1. - x * x * (3. - 2. * x);
+            if h == 0. {
+                assert_eq!(wet, 1.);
+            } else if height > 0.01 {
+                assert_eq!(wet, 0.);
+            } else {
+                assert!(wet > 0. && wet < 1.);
+            }
+        }
         Ok(())
     }
 
