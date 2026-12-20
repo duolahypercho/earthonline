@@ -296,8 +296,14 @@ pub(crate) fn prop_draw_source() -> String {
 #[cfg(test)]
 fn prop_draw_source_with(prop_types: &str) -> String {
     let draw = marker_select(&marker_select(&crate::props_yards::draw_wgsl(), "po", true), "pc", true);
-    format!("{}\n{}\n{}", crate::look::prop_draw_base(), prop_types,
-        signal_light_select(&crate::look::sf_select(&marker_select(&draw, "fig", prop_types.contains("const PR_FIG: bool = true;")))))
+    prop_module(prop_types, &draw, true)
+}
+
+fn prop_module(types: &str, draw: &str, signals: bool) -> String {
+    let body = marker_select(draw, "fig", types.contains("const PR_FIG: bool = true;"));
+    let (header, body) = crate::look::prop_draw_sources(&body);
+    let body = if signals { signal_light_select(&body) } else { body };
+    format!("{header}\n{types}\n{body}")
 }
 
 pub(crate) fn prop_draw_source_split(types: &str, opaque: bool) -> String {
@@ -319,12 +325,7 @@ fn prop_opaque_source_with(prop_types: &str) -> String {
         false, // survey leaf shapes render exclusively in prop-cutout
     );
     let draw = marker_select(&marker_select(&raw, "po", true), "pc", false);
-    format!(
-        "{}\n{}\n{}",
-        crate::look::prop_draw_base(),
-        prop_types,
-        signal_light_select(&crate::look::sf_select(&marker_select(&draw, "fig", prop_types.contains("const PR_FIG: bool = true;"))))
-    )
+    prop_module(prop_types, &draw, true)
 }
 
 /// Lean alpha-cutout prop shader (`prop-cutout`, `prop-cutout-fade`): folds `SF_AGED_SIGNS = false`
@@ -349,12 +350,7 @@ fn prop_cutout_source_with(prop_types: &str) -> String {
             "sl",
             false,
         );
-        format!(
-            "{}\n{}\n{}",
-            crate::look::prop_draw_base(),
-            prop_types,
-            crate::look::sf_select(&marker_select(&draw, "fig", prop_types.contains("const PR_FIG: bool = true;")))
-        )
+        prop_module(prop_types, &draw, false)
     })
 }
 

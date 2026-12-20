@@ -2716,7 +2716,7 @@ fn geom_scan_tap(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, dl: i32, ml: i32, 
         let r = textureSampleGrad(cc0_drhm, cc0_samp, uv, dl, gx, gy);
         return GeomScanTap(dn, r.x - 0.5, r.y, r.z);
     }
-// sf:SMOOTH_UV_ALL&SHARED_CITY_VT+
+// sf:SMOOTH_UV_ALL&VIRTUAL_TEXTURES+
     if (vt_layer(ml)) {
         // Both maps have the same footprint. Walk and vote only once.
         let pair = vt_pair(ml, uv, vt_filter(gx, gy));
@@ -5262,7 +5262,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         c = tree_tone(c, look.key.w, look.sun.y, lk_fog_out);
     }
 // sf:end
-// sf:SHARED_CITY_VT+
+// sf:VIRTUAL_TEXTURES+
     vt_commit();
 // sf:end
     return c;
