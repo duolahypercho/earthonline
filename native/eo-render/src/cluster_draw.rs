@@ -15,11 +15,15 @@ use crate::cluster_geometry::nanite_pages::streaming::Streaming;
 /// The shared shader addresses the source index stream and the camera
 /// output through one binding. Smaller devices can still bind just the
 /// output range and use independent packets.
-pub fn can_share_indices(limits: &wgpu::Limits, city_indices: u64, selected_indices: u64) -> bool {
+pub fn shared_index_capacity(limits: &wgpu::Limits, city_indices: u64) -> Option<u64> {
     let alignment = u64::from(limits.min_storage_buffer_offset_alignment);
-    let start = (city_indices * 4).next_multiple_of(alignment);
-    let output = (selected_indices + (kit::BANKS * kit::WORDS) as u64) * 4;
-    start + output <= limits.max_storage_buffer_binding_size
+    let start = city_indices.checked_mul(4)?.checked_next_multiple_of(alignment)?;
+    let words = limits.max_storage_buffer_binding_size.checked_sub(start)? / 4;
+    words.checked_sub((kit::BANKS * kit::WORDS) as u64)
+}
+
+pub fn can_share_indices(limits: &wgpu::Limits, city_indices: u64, selected_indices: u64) -> bool {
+    shared_index_capacity(limits, city_indices).is_some_and(|n| selected_indices <= n)
 }
 
 #[test]
@@ -30,6 +34,13 @@ fn shared_binding_accounts_for_alignment_and_kit_output() {
     assert!(can_share_indices(&limits, 63, 12));
     assert!(!can_share_indices(&limits, 65, 12));
     assert!(!can_share_indices(&limits, 63, 15));
+    assert_eq!(shared_index_capacity(&limits, 63), Some(12));
+    limits.max_storage_buffer_binding_size += 3;
+    assert_eq!(shared_index_capacity(&limits, 64), Some(12));
+    assert_eq!(shared_index_capacity(&limits, 65), None);
+    assert_eq!(shared_index_capacity(&limits, u64::MAX), None);
+    limits.max_storage_buffer_binding_size -= 51;
+    assert_eq!(shared_index_capacity(&limits, 64), Some(0));
 }
 use crate::cluster_geometry::{Cooked, PAGE_INDICES, Residency};
 use crate::{Camera, DRAW_ARGS_BYTES, GpuContext, counted};

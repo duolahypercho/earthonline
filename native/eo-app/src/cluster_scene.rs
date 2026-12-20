@@ -62,12 +62,20 @@ fn startup_eye(shot: Option<[f32; 2]>, player: Option<[f32; 2]>, city: bool) -> 
 }
 
 fn candidates(objects: &[scene::GpuObject], eye: [f32; 2]) -> Vec<u32> {
-    rank_candidates(objects, eye, |_| {})
+    rank_where(objects, eye, MAX_INDICES, |_, _| true)
 }
 
-fn rank_candidates(
-    objects: &[scene::GpuObject], eye: [f32; 2],
-    mut observe: impl FnMut(&scene::GpuObject),
+fn city_candidate(world: &World, id: usize, o: &scene::GpuObject) -> bool {
+    // Alpha-test overrides and shader-driven animation need the original
+    // draw. Reject both before they can displace a usable rigid parent.
+    opaque_candidate(o, &world.authored.materials.gpu)
+        && (o.object_kind() != ObjectKind::Landmark as u32
+            || world.landmarks.as_deref().is_some_and(|l| l.rigid_row(id)))
+}
+
+fn rank_where(
+    objects: &[scene::GpuObject], eye: [f32; 2], index_limit: usize,
+    mut accept: impl FnMut(usize, &scene::GpuObject) -> bool,
 ) -> Vec<u32> {
     let center = cell_center(eye);
     let mut ranked = std::collections::BinaryHeap::new();
@@ -94,7 +102,9 @@ fn rank_candidates(
         if distance > CELL_M * 2.0 || !distance.is_finite() {
             continue;
         }
-        observe(o);
+        if !accept(id, o) || o.index_count as usize > index_limit {
+            continue;
+        }
         // Prefer detailed static geometry. Reuse one cook throughout a cell.
         ranked.push((
             !detailed,
@@ -106,7 +116,7 @@ fn rank_candidates(
             ranked.pop();
         }
     }
-    let mut left = MAX_INDICES;
+    let mut left = index_limit;
     ranked
         .into_sorted_vec()
         .into_iter()
@@ -165,31 +175,36 @@ pub(crate) fn prepare(
         city,
     );
     let s = &world.scene;
-    let mut ids = candidates(&s.objects, eye);
-    let shortlist = startup_coverage.as_ref().map(|_| ids.clone());
+    let limits = ctx.device.limits();
+    let city_indices = s.indices.len() as u64 + u64::from(extra_indices);
+    let city_limit = city.then(|| eo_render::cluster_draw::shared_index_capacity(&limits, city_indices))
+        .flatten().map(|n| n.min(MAX_INDICES as u64) as usize);
+    let mut ids = match city_limit {
+        Some(n) => rank_where(&s.objects, eye, n, |id, o| city_candidate(world, id, o)),
+        None => candidates(&s.objects, eye),
+    };
+    // Keep the unfiltered shortlist as a diagnostic baseline. With a
+    // city budget, the real ranking can reach past every member of it.
+    let shortlist = startup_coverage.as_ref().map(|_| match city_limit {
+        Some(_) => candidates(&s.objects, eye),
+        None => ids.clone(),
+    });
     let dir = crate::cache_dir(args)
         .filter(|_| crate::last_switch("cluster-cache") != Some(false))
         .map(|p| p.join("geometry"));
     let shared = virtual_geometry
         && crate::last_switch("shared-geometry") != Some(false)
         && eo_render::cluster_draw::can_share_indices(
-            &ctx.device.limits(),
-            s.indices.len() as u64 + u64::from(extra_indices),
+            &limits,
+            city_indices,
             ids.iter()
                 .map(|&id| u64::from(s.objects[id as usize].index_count))
                 .sum(),
         );
     let mut cooked = if nanite_pages && shared {
         let materials = &world.authored.materials;
-        if nanite_lod {
-            // Alpha-test descriptors can override an otherwise opaque parent.
-            // Leave these primitives entirely in their original raster path.
-            ids.retain(|&id| {
-                let o = &s.objects[id as usize];
-                opaque_candidate(o, &materials.gpu)
-                    && (!city || o.object_kind() != ObjectKind::Landmark as u32
-                        || world.landmarks.as_deref().is_some_and(|l| l.rigid_row(id as usize)))
-            });
+        if nanite_lod && !city {
+            ids.retain(|&id| opaque_candidate(&s.objects[id as usize], &materials.gpu));
         }
         let mapped: Vec<_> = ids
             .iter()
@@ -246,6 +261,7 @@ pub(crate) fn prepare(
         *out = Some(coverage::Startup {
             eye,
             shortlist,
+            city_limit,
             material_filter_applied: nanite_pages && shared && nanite_lod,
             post_filter: ids,
             cooked_parents: cooked.object_ids.clone(),
@@ -563,6 +579,26 @@ mod tests {
         assert_eq!(visible(None, Some(park), false), [0]);
         assert_eq!(visible(None, Some([f32::NAN; 2]), true), [0]);
         assert_eq!(visible(None, None, true), [0]);
+    }
+
+    #[test]
+    fn city_ranking_spends_both_limits_only_on_admissible_parents() {
+        // Moving rows fill the old shortlist. Behind them, one rigid
+        // landmark is wider than a camera bank and another fits exactly.
+        let row = GpuObject::new(ObjectKind::Landmark, [120.; 3], [130.; 3], 0, 60, 0);
+        let mut entries = vec![row; MAX_PARENTS];
+        for (x, count) in [(148., 49_155), (188., 60), (208., 12)] {
+            entries.push(GpuObject::new(ObjectKind::Landmark, [x; 3], [x + 3.; 3], 0, count, 0));
+        }
+        let n = MAX_PARENTS as u32;
+        let eye = [128.; 2];
+        let ranked = |words| rank_where(&entries, eye, words, |id, _| id >= MAX_PARENTS);
+        assert!(candidates(&entries, eye).iter().all(|id| *id < n));
+        assert_eq!(ranked(49_155 + 60), [n, n + 1]);
+        assert_eq!(ranked(49_155 + 12), [n, n + 2]);
+        assert_eq!(ranked(60), [n + 1]);
+        assert_eq!(ranked(12), [n + 2]);
+        assert!(ranked(0).is_empty());
     }
 
     #[test]

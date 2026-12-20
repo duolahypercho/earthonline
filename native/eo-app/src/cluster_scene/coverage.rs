@@ -1,5 +1,5 @@
 //! Diagnostic static selection and object namespaces.
-use super::{cell_center, opaque_candidate, rank_candidates};
+use super::{cell_center, city_candidate, opaque_candidate, rank_where};
 use crate::World;
 use eo_render::{Renderer, scene::GpuObject};
 use glam::Vec3;
@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 pub(crate) struct Startup {
     pub(super) eye: [f32; 2],
     pub(super) shortlist: Vec<u32>,
+    pub(super) city_limit: Option<usize>,
     pub(super) material_filter_applied: bool,
     pub(super) post_filter: Vec<u32>,
     pub(super) cooked_parents: Vec<u32>,
@@ -19,6 +20,8 @@ impl Startup {
             "eye_xz_m": self.eye,
             "cell_center_xz_m": cell_center(self.eye),
             "source_shortlist": describe(objects, &self.shortlist),
+            "filter_before_ranking": self.city_limit.is_some(),
+            "city_index_limit": self.city_limit,
             "material_filter_applied": self.material_filter_applied,
             "post_filter": describe(objects, &self.post_filter),
             "cooked_parents": describe(objects, &self.cooked_parents),
@@ -89,7 +92,7 @@ impl Coverage {
             // This is only a bounds/kind/parent estimate. Ranking still
             // applies the real parent and index budgets before opacity.
             let mut nearby = std::collections::BTreeMap::<u32, [u64; 4]>::new();
-            let shortlist = rank_candidates(objects, xz, |o| {
+            let shortlist = rank_where(objects, xz, super::MAX_INDICES, |_, o| {
                 let bin = nearby.entry(o.object_kind()).or_default();
                 let n = u64::from(o.index_count / 3);
                 bin[0] += 1;
@@ -98,6 +101,7 @@ impl Coverage {
                     bin[2] += 1;
                     bin[3] += n;
                 }
+                true
             });
             let opaque: Vec<_> = shortlist
                 .iter()
@@ -111,6 +115,10 @@ impl Coverage {
                 .as_ref()
                 .map(|s| s.cooked_parents.as_slice())
                 .unwrap_or_default();
+            let city_limit = self.startup.as_ref().and_then(|s| s.city_limit);
+            let ranked = city_limit.map(|n| {
+                rank_where(objects, xz, n, |id, o| city_candidate(world, id, o))
+            });
             let overlap: Vec<_> = opaque
                 .iter()
                 .copied()
@@ -125,6 +133,8 @@ impl Coverage {
                 "source_shortlist": describe(objects, &shortlist),
                 "opaque_pre_vertex_eligibility": describe(objects, &opaque),
                 "opaque_already_cooked": describe(objects, &overlap),
+                "city_index_limit": city_limit,
+                "city_eligible_ranked": ranked.as_ref().map(|ids| describe(objects, ids)),
             })
         });
         let cluster = super::stats(renderer).map(|mut stats| {
@@ -392,7 +402,10 @@ mod tests {
         let edge = GpuObject::new(ObjectKind::Landmark, [0.; 3], [1.; 3], 0, 12, 0);
         let objects = vec![edge; super::super::MAX_PARENTS + 5];
         let mut n = 0;
-        let picked = rank_candidates(&objects, [0., 0.], |_| n += 1);
+        let picked = rank_where(&objects, [0., 0.], super::super::MAX_INDICES, |_, _| {
+            n += 1;
+            true
+        });
         assert_eq!(n, objects.len());
         assert_eq!(picked.len(), super::super::MAX_PARENTS);
         assert_eq!(picked, candidates(&objects, [0., 0.]));
