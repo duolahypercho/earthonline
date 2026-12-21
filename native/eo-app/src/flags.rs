@@ -130,6 +130,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
             "tlas_live": view_trace && renderer.view_rt_scene().is_some_and(|s|s.live()),
             "rt_gi":view_trace && renderer.rt_gi().is_some(),
             "restir_di":view_trace && renderer.restir_di_active(),
+            "restir_final_visibility":view_trace && renderer.restir_final_visibility(),
             "lumen_screen_probes":lumen["screen_probes"]["active"],
             "lumen_probe_visibility":lumen["probe_visibility"]["active"],
             "lumen_screen_trace":lumen["screen_trace"]["active"],
@@ -277,6 +278,10 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         json!("source lighting, registered store or service station, local lights, ray queries and a non-PT pipeline. Dedicated fallback needs --interior-pbr");
     status["launch_switches"]["rt-interior-emitters"]["specialized"] =
         json!(compiled.rt_interior_emitters_active());
+    status["launch_switches"]["restir-final-visibility"]["requires"] =
+        json!(["--restir-di", "ray queries", "eligible local lights"]);
+    status["launch_switches"]["restir-final-visibility"]["specialized"] =
+        json!(renderer.restir_final_visibility());
     status["launch_switches"]["rt-map-hold"]["requires"] =
         json!(["--rt-shadows", "city sun shadow map", "ray queries"]);
     status["launch_switches"]["rt-map-hold"]["specialized"] =

@@ -701,8 +701,9 @@ fn restir_spatial(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (out_idx < n_lights && out_p_hat > 1e-8 && w_sum > 0.0) {
         let li = rt_local_lights[out_idx];
         var vis = 1.0;
-        if (from_neighbor) {
-            // Verify visibility for neighbor-adopted light to prevent shadow bleeding on coplanar walls.
+        if (RDI_FINAL_VISIBILITY || from_neighbor) {
+            // A temporal winner or same-index neighbor may survive even when
+            // the initial winner was occluded at this receiver in this frame.
             vis = rdi_visibility_ray(surf.world, surf.n, surf.view_dist, li);
         }
         if (vis > 0.5) {

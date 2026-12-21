@@ -107,9 +107,42 @@ pub struct RestirUniform {
     pub tuning: [f32; 4],
 }
 
+const FINAL_ON: &str = "--restir-final-visibility";
+const FINAL_OFF: &str = "--no-restir-final-visibility";
+pub const FINAL_VISIBILITY_SWITCHES: [&str; 2] = [FINAL_ON, FINAL_OFF];
+
+fn final_requested(args: &[String]) -> bool {
+    args.iter().rev().find_map(|arg| match arg.as_str() {
+        FINAL_ON => Some(true),
+        FINAL_OFF => Some(false),
+        _ => None,
+    }).unwrap_or(false)
+}
+
+fn final_visibility() -> bool {
+    // Same-launch lab comparisons may roll back a requested check. They
+    // cannot create it when the launch configuration excluded it.
+    final_requested(crate::rt_gi::process_args())
+        && (!crate::lab::enabled() || crate::lab::toggle_bool("di_final_visibility", true))
+}
+
+impl crate::Renderer {
+    /// Active specialization of the attached direct illumination pass.
+    pub fn restir_final_visibility(&self) -> bool {
+        self.restir_di.as_ref().is_some_and(|s| s.lock().unwrap().pass.final_visibility)
+    }
+}
+
 /// Composed WGSL compute shader source (prepended with `rt_scene.wgsl` via `rt_scene::module_source`).
 pub fn shader_source() -> String {
-    crate::rt_scene::module_source(crate::wgsl!("restir_di.wgsl"))
+    visibility_source(final_visibility())
+}
+
+fn visibility_source(check: bool) -> String {
+    crate::rt_scene::module_source(&format!(
+        "const RDI_FINAL_VISIBILITY: bool = {check};\n{}",
+        crate::wgsl!("restir_di.wgsl"),
+    ))
 }
 
 type FrameBgKey = (wgpu::Texture, wgpu::Texture, wgpu::Texture, wgpu::Texture);
@@ -166,6 +199,7 @@ fn make_res_buf(device: &wgpu::Device, label: &str, count: u64) -> wgpu::Buffer 
 
 /// Half-resolution ReSTIR DI / MegaLights stochastic many-light shadowing pass.
 pub struct RestirDi {
+    final_visibility: bool,
     uniform_buf: wgpu::Buffer,
     bgl_frame: wgpu::BindGroupLayout,
     bgl_initial: wgpu::BindGroupLayout,
@@ -268,7 +302,8 @@ impl RestirDi {
             &[e(3, tex), e(6, tex), e(7, store(Self::FORMAT))],
         );
 
-        let src = shader_source();
+        let final_visibility = final_visibility();
+        let src = visibility_source(final_visibility);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("restir_di.wgsl"),
             source: wgpu::ShaderSource::Wgsl(src.into()),
@@ -306,6 +341,7 @@ impl RestirDi {
         );
 
         Self {
+            final_visibility,
             uniform_buf,
             bgl_frame,
             bgl_initial,
@@ -721,6 +757,9 @@ pub fn cpu_temporal_merge(
     }
     out
 }
+
+#[cfg(test)]
+mod visibility;
 
 #[cfg(test)]
 mod tests {

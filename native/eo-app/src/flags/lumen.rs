@@ -31,6 +31,7 @@ pub(super) fn pairs() -> impl Iterator<Item = [&'static str; 2]> {
         eo_render::radiance_cache::MOTION_REFRESH_SWITCHES,
         rt_gi::ISOLATED_SWITCHES,
         ["--rt-map-hold", "--no-rt-map-hold"],
+        eo_render::restir_di::FINAL_VISIBILITY_SWITCHES,
     ].into_iter().chain(PAIRS)
 }
 
@@ -299,6 +300,7 @@ mod tests {
             eo_render::radiance_cache::MOTION_REFRESH_SWITCHES,
             rt_gi::ISOLATED_SWITCHES,
             ["--rt-map-hold", "--no-rt-map-hold"],
+            eo_render::restir_di::FINAL_VISIBILITY_SWITCHES,
         ] {
             for flag in pair {
                 assert!(recognizes(flag));
