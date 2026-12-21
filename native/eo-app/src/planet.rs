@@ -692,6 +692,11 @@ impl Flight {
     }
 
     fn leave_walk(&mut self) {
+        // Keep the active draw and ground for flight. A later landing uses
+        // Work::Land to rebuild collision against that exact retained cut.
+        if let Some(cut) = &mut self.active {
+            cut.island = None;
+        }
         self.grounded = false;
         self.walker = None;
         self.held_seats = None;
@@ -1240,7 +1245,25 @@ pub(crate) mod tests {
         }
         let distance = f.walker.as_ref().unwrap().position().ecef().distance(start);
         assert!((1.5..1.7).contains(&distance), "{distance}");
+        let scene = f.active().scene.clone();
+        let eye = fl.eye;
+        let focus = f.active().focus;
+        assert!(f.active().island.is_some());
         assert!(f.key("KeyT") && f.walker.is_none());
+        f.advance(eye, &mut fl, &grid)?;
+        assert_eq!(fl.eye, eye);
+        assert!(f.active().island.is_none());
+        assert!(Arc::ptr_eq(&scene, &f.active().scene));
+        assert!(f.key("KeyT"));
+        settle(&mut f, &mut fl, &grid);
+        let landed = f.walker.as_ref().context("same-cut landing lost ground contact")?;
+        let current = f.active();
+        assert_eq!(current.island.as_ref().unwrap().owner, focus);
+        assert!(Arc::ptr_eq(&scene, &current.scene));
+        assert!(landed.eye().distance(fl.eye) < 1e-6);
+        assert!(landed.position().ecef().distance(start) < 1.71);
+        assert!(f.key("KeyT"));
+        assert!(f.active().island.is_none() && f.walker.is_none());
         Ok(())
     }
 
