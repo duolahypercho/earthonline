@@ -333,7 +333,7 @@ fn rt_people_receiver_wins_native_materials_and_draws_one_opaque_path() {
                 rt_match::with_enabled(true, || crate::rt_scene::with_test_ray_queries(|| {
                     rt_match::player::with_player("--no-rt-player-lod", || {
                         crate::agents::people_receiver::with_setting(enabled, || {
-                            people_receiver_frame(&ctx, opts, enabled)
+                            people_receiver_frame(&ctx, opts, enabled, false)
                         })
                     })
                 }))
@@ -363,17 +363,143 @@ fn rt_people_receiver_wins_native_materials_and_draws_one_opaque_path() {
         "lost the uploaded atlas channel ordering: {:?}", on.diffuse);
 }
 
+#[test]
+#[ignore = "native ray queries, run alone to hold the process-wide people shading switches fixed"]
+fn rt_player_sampled_material_roundtrips_k_without_changing_lit_color_gpu() {
+    let ctx = crate::rt_scene::test_context().expect("material proof needs native ray queries");
+    let cloth_class = if crate::agents::people_shading() || crate::agents::people_lamps() { 2 } else { 0 };
+    let opts = LookOptions {
+        physical_materials: true,
+        lighting: crate::look::LightingOptions {
+            rt_gi: true, rt_reflect: true, ..crate::look::LightingOptions::OFF
+        },
+        rt_shadows: true, restir_di: true, ao: false, ..Default::default()
+    };
+    // Same admitted player receiver and real sun, GI and reflection passes
+    // in both cases. The material witness alone changes.
+    let run = |sample| {
+        with_shader_features(ShaderFeatures::of(&opts, false, false, false), || {
+            with_hero_features(HeroPeopleFeatures::NONE, || {
+                rt_match::with_enabled(true, || crate::rt_scene::with_test_ray_queries(|| {
+                    rt_match::player::with_player("--no-rt-player-lod", || {
+                        crate::agents::people_receiver::with_setting(true, || {
+                            crate::agents::people_receiver::with_material_samples_setting(sample, || {
+                                people_receiver_frame(&ctx, opts, true, true)
+                            })
+                        })
+                    })
+                }))
+            })
+        })
+    };
+    let off = run(false);
+    let on = run(true);
+    assert_eq!(off.paths, [1, 0]);
+    assert_eq!(on.paths, off.paths);
+    assert_eq!(on.depth, off.depth);
+    assert_eq!(on.command, off.command);
+    assert_eq!(on.normal, off.normal);
+    assert_eq!(on.diffuse, off.diffuse);
+    let ordinary = off.material.unwrap();
+    let sampled = on.material.unwrap();
+    assert_eq!(ordinary.body_mask, sampled.body_mask);
+    assert!(ordinary.body_mask.iter().filter(|&&is_body| is_body).count() > 16);
+    let count = ordinary.body_mask.len();
+    for (name, stride, a, b) in [
+        ("HDR", 8, &ordinary.hdr, &sampled.hdr),
+        ("display", 4, &ordinary.display, &sampled.display),
+    ] {
+        assert_eq!((a.len(), b.len()), (count * stride, count * stride));
+        if let Some(i) = a.iter().zip(b).position(|(x, y)| x != y) {
+            panic!("material witness changed {name} pixel {} byte {}: {} vs {}",
+                i / stride, i % stride, a[i], b[i]);
+        }
+    }
+    let read_halves = |bytes: &[u8]| {
+        [0, 2, 4, 6].map(|i| u16::from_le_bytes([bytes[i], bytes[i + 1]]))
+    };
+    // The fixture's authored atlas is constant [190,125,80] sRGB
+    // and AO=173. Allow hardware sRGB conversion rounding by two
+    // 10-bit codes, but require exact integer role and AO packing.
+    let pigment = [190., 125., 80.].map(|c| {
+        (1023. * eo_agents::srgb_to_linear(c / 255.).sqrt()).round() as u16
+    });
+    let mut evaluated_key = 0;
+    let mut visible = 0;
+    let mut tagged = 0;
+    let mut legacy = 0;
+    for (i, &body) in sampled.body_mask.iter().enumerate() {
+        let previous = read_halves(&ordinary.key[i * 8..i * 8 + 8]);
+        let current = read_halves(&sampled.key[i * 8..i * 8 + 8]);
+        if !body {
+            assert_eq!(current, previous, "witness leaked outside person pixel {i}");
+            continue;
+        }
+        assert_eq!(previous, [0; 4], "the original person key target must stay zero");
+        assert!(current.iter().all(|w| (0x8800..=0xc7ff).contains(w)),
+            "material witness missing or changed by render-target conversion at {i}: {current:x?}");
+        let payload = current.map(|w| w - 0x8800);
+        let hdr = read_halves(&sampled.hdr[i * 8..i * 8 + 8]).map(crate::scene_light::f16_to_f32);
+        assert!(hdr[..3].iter().all(|x| x.is_finite()), "invalid body light at {i}");
+        visible += usize::from(hdr[..3].iter().any(|&x| x > 0.) &&
+            sampled.display[i * 4..i * 4 + 3].iter().any(|&x| x != 0));
+        let vertex_role = u32::from(payload[0] >> 10);
+        match vertex_role {
+            eo_agents::M_ROLE_CLOTH => tagged += 1,
+            eo_agents::M_ROLE_NONE => legacy += 1,
+            _ => panic!("unexpected vertex role {vertex_role} at {i}"),
+        }
+        assert_eq!((payload[2] >> 10) & 3, cloth_class, "wrong resolved class at {i}");
+        assert_eq!(payload[1] >> 10, eo_agents::M_ROLE_CLOTH as u16);
+        for c in 0..3 {
+            assert!((payload[c] & 1023).abs_diff(pigment[c]) <= 2,
+                "wrong decoded pigment at pixel {i} channel {c}: {payload:x?}");
+        }
+        assert_eq!(payload[3] >> 6, 173, "wrong packed authored AO at {i}");
+        let key = (payload[2] >> 12) | ((payload[3] & 63) << 2);
+        evaluated_key += usize::from(key != 0);
+    }
+    assert!(visible > 16, "missing actual HDR and display RGB on the receiver");
+    assert!(tagged > 16 && legacy > 16, "lost independently packed vertex or atlas role");
+    assert!(evaluated_key > 0, "no actual evaluated sun-key material witness");
+}
+
+struct MaterialReceiverFixture {
+    body_mask: Vec<bool>,
+    key: Vec<u8>,
+    hdr: Vec<u8>,
+    display: Vec<u8>,
+}
+
 struct ReceiverFixture {
     paths: [u32; 2],
     depth: Vec<u8>,
     command: [u32; 5],
     normal: u32,
     diffuse: [f32; 4],
+    material: Option<MaterialReceiverFixture>,
 }
 
-fn people_receiver_frame(ctx: &GpuContext, opts: LookOptions, enabled: bool) -> ReceiverFixture {
+fn people_receiver_frame(ctx: &GpuContext, opts: LookOptions, enabled: bool, capture_material: bool) -> ReceiverFixture {
     use crate::rt_composite::GSlot;
-    let lib = people_receiver_library();
+    let mut lib = people_receiver_library();
+    if capture_material {
+        // Preserve the same two triangles and material. Only the second
+        // triangle has legacy vertices with no authored role. Both still
+        // use the explicitly tagged cloth atlas, so a swapped or copied
+        // pair of role lanes cannot pass this check.
+        let corners = [3usize, 5, 6].map(|i| {
+            let mut vertex = lib.vertices[i];
+            vertex.tag &= !eo_agents::VERTEX_ROLE_MASK;
+            vertex
+        });
+        lib.vertices.truncate(6);
+        lib.vertices.extend(corners);
+        lib.indices[6..9].copy_from_slice(&[3, 4, 5]);
+        for texel in lib.atlases[0].maps[2].chunks_exact_mut(4) {
+            texel[0] = 173;
+        }
+    }
     assert_eq!(crate::agents::person_mesh_split_with(&lib, true), Some(1));
     let d = &ctx.device;
     let q = &ctx.queue;
@@ -384,7 +510,7 @@ fn people_receiver_frame(ctx: &GpuContext, opts: LookOptions, enabled: bool) -> 
     let mut r = Renderer::from_parts(ctx, &verts, &[0, 1, 2, 2, 3, 0], &[ground], color_format, 1).unwrap();
     r.attach_agents(ctx, &lib).unwrap();
     r.look.set_options(d, LookOptions { sky: r.look.options.sky, ..opts });
-    r.look.set_time_of_day(10.);
+    r.look.set_time_of_day(if capture_material { 12. } else { 10. });
     let gpu = r.agents.get().unwrap();
     assert!(gpu.enabled());
     assert_eq!(gpu.compact_pipeline_reason(), None, "ordinary full agent path unavailable");
@@ -404,7 +530,9 @@ fn people_receiver_frame(ctx: &GpuContext, opts: LookOptions, enabled: bool) -> 
         label: Some(label), size: extent, mip_level_count: 1, sample_count: 1,
         dimension: wgpu::TextureDimension::D2, format, usage, view_formats: &[],
     });
-    let color = texture("people-receiver-output", color_format, wgpu::TextureUsages::RENDER_ATTACHMENT);
+    let color_usage = wgpu::TextureUsages::RENDER_ATTACHMENT
+        | if capture_material { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() };
+    let color = texture("people-receiver-output", color_format, color_usage);
     let depth = texture("people-receiver-final-depth", crate::DEPTH_FORMAT,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC);
     let color_view = color.create_view(&Default::default());
@@ -430,8 +558,13 @@ fn people_receiver_frame(ctx: &GpuContext, opts: LookOptions, enabled: bool) -> 
     assert_eq!(gpu.upload_hero_player(q, &lib.bones[3..]), 96);
     r.update(q, &cam);
     let before = di_frame();
+    let shadow_before = capture_material.then(|| r.rt_shadow().expect("native sun shadow pass").stats().traced_frames);
     let paths = encode();
     assert_eq!(di_frame(), before + 1, "receiver frame must encode DI");
+    if let Some(before) = shadow_before {
+        assert_eq!(r.rt_shadow().unwrap().stats().traced_frames, before + 1,
+            "sample witness must survive an actual primary sun shadow dispatch");
+    }
     assert_eq!(gpu.people_receiver_slots(), u32::from(enabled));
     let scene = r.rt_scene().unwrap();
     assert!(scene.live(), "no live acceleration structure in receiver frame");
@@ -467,6 +600,21 @@ fn people_receiver_frame(ctx: &GpuContext, opts: LookOptions, enabled: bool) -> 
     let depth = copy(scene_depth.texture(), wgpu::TextureAspect::DepthOnly, 4);
     let normals = copy(normal.texture(), wgpu::TextureAspect::All, 4);
     let diffuse = copy(diffuse.texture(), wgpu::TextureAspect::All, 8);
+    let material = capture_material.then(|| {
+        let key = comp.view(GSlot::K).expect("actual sun direct target");
+        let hdr = r.look.hdr_target(W, H);
+        for tex in [key.texture(), hdr.texture()] {
+            assert_eq!((tex.width(), tex.height(), tex.sample_count()), (W, H, 1));
+            assert_eq!(tex.format(), wgpu::TextureFormat::Rgba16Float);
+            assert!(tex.usage().contains(wgpu::TextureUsages::COPY_SRC));
+        }
+        MaterialReceiverFixture {
+            body_mask: normals.chunks_exact(4).map(|p| u32::from_le_bytes(p.try_into().unwrap()) >> 30 == 1).collect(),
+            key: copy(key.texture(), wgpu::TextureAspect::All, 8),
+            hdr: copy(hdr.texture(), wgpu::TextureAspect::All, 8),
+            display: copy(&color, wgpu::TextureAspect::All, 4),
+        }
+    });
     let center = (H as usize / 2) * W as usize + W as usize / 2;
     let z = f32::from_le_bytes(depth[center * 4..center * 4 + 4].try_into().unwrap());
     let projected = cam.view_proj() * Vec3::new(0., 1., 0.).extend(1.);
@@ -516,7 +664,7 @@ fn people_receiver_frame(ctx: &GpuContext, opts: LookOptions, enabled: bool) -> 
     assert_eq!(witness["camera"]["mesh"], 1);
     assert_eq!(witness["camera"]["scatter_entry"], 0);
     assert_eq!(witness["camera"]["indices"], 6);
-    ReceiverFixture { paths, depth, command: commands[1], normal, diffuse }
+    ReceiverFixture { paths, depth, command: commands[1], normal, diffuse, material }
 }
 
 fn run_player(switch: &str, enabled: bool) {

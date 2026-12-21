@@ -17,6 +17,7 @@ fn requested(args: &[String]) -> bool {
 #[cfg(test)]
 thread_local! {
     static SETTING: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    static MATERIAL_SAMPLES_SETTING: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
@@ -26,6 +27,16 @@ pub(crate) fn with_setting<T>(on: bool, f: impl FnOnce() -> T) -> T {
         fn drop(&mut self) { SETTING.set(self.0); }
     }
     let _reset = Reset(SETTING.replace(Some(on)));
+    f()
+}
+
+#[cfg(test)]
+pub(crate) fn with_material_samples_setting<T>(on: bool, f: impl FnOnce() -> T) -> T {
+    struct Reset(Option<bool>);
+    impl Drop for Reset {
+        fn drop(&mut self) { MATERIAL_SAMPLES_SETTING.set(self.0); }
+    }
+    let _reset = Reset(MATERIAL_SAMPLES_SETTING.replace(Some(on)));
     f()
 }
 
@@ -126,13 +137,18 @@ fn source(people: &str, generated: bool) -> anyhow::Result<String> {
     let station = "c = vec4<f32>(mix(c.rgb, diff_c + spec_c + g.m.emissive.rgb, sub_w), c.a);";
     inject(station, &format!("ag_receiver_keep(vec3f(1. - sub_w));\n                {station}"))?;
     src.push_str(MATERIAL_KEEP);
-    if f.rt_shadows && std::env::var("EO_PLAYER_MATERIAL_TAPS").as_deref() == Ok("1")
-        && samples_enabled(crate::rt_gi::process_args())
-        && std::env::var_os("EO_LIGHT_SAMPLES").is_some()
-    {
+    if f.rt_shadows && material_samples_requested() {
         material_samples(&mut src)?;
     }
     Ok(src)
+}
+
+fn material_samples_requested() -> bool {
+    #[cfg(test)]
+    if let Some(on) = MATERIAL_SAMPLES_SETTING.get() { return on; }
+    std::env::var("EO_PLAYER_MATERIAL_TAPS").as_deref() == Ok("1")
+        && samples_enabled(crate::rt_gi::process_args())
+        && std::env::var_os("EO_LIGHT_SAMPLES").is_some()
 }
 
 fn samples_enabled(args: &[String]) -> bool {
