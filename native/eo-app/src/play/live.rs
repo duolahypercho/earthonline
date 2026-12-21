@@ -7,6 +7,7 @@ mod frame;
 mod hot;
 mod panel;
 mod record;
+mod region_clusters;
 #[cfg(test)]
 mod tests;
 
@@ -771,6 +772,23 @@ impl Session {
         }
     }
 
+    pub(super) fn regional_observation_requested(&self) -> bool {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        // At most one recipient for the potentially large command list.
+        self.offscreen && *ENABLED.get_or_init(||
+            std::env::var("EO_PLANET_CLUSTER_EVIDENCE").as_deref() == Ok("1"))
+            && self.pending.iter().filter(|p|
+                matches!(p.request.command, Command::Status { .. } | Command::Frame { .. })
+            ).take(2).count() == 1
+    }
+
+    pub(super) fn capture_region(
+        &self, device: &wgpu::Device, enc: &mut wgpu::CommandEncoder, renderer: &eo_render::Renderer,
+        frame: u64, cam: &Camera, viewport: [u32; 2], planet: (&crate::planet::Flight, &crate::fly::FlyMode),
+    ) -> Result<region_clusters::Readback> {
+        region_clusters::Readback::record(device, enc, renderer, frame, self.scene.revision(), cam, viewport, planet)
+    }
+
     pub(super) fn vehicle_observation_requested(&self) -> bool {
         self.offscreen && self.pending.iter().any(|p| {
             matches!(p.request.command, Command::Status { .. } | Command::Frame { .. })
@@ -863,6 +881,7 @@ impl Session {
         perf: &crate::perf_log::LivePerfTracker,
         renderer: &eo_render::Renderer,
         planet: Option<(&crate::planet::Flight, &crate::fly::FlyMode)>,
+        region_readback: Option<Result<region_clusters::Readback>>,
         vehicle_ground: impl FnOnce() -> Option<Value>,
     ) -> bool {
         self.frame = frame;
@@ -926,6 +945,10 @@ impl Session {
         let ground = (self.vehicle_observation_requested() && renderer.planet_scene().is_none()
             && renderer.agents.get().is_some_and(|g| g.enabled()))
             .then(vehicle_ground).flatten();
+        let region = region_readback.map(|readback| {
+            readback.and_then(|r| r.finish(renderer, frame, &self.scene.revision(), cam, viewport, planet))
+                .unwrap_or_else(|error| json!({"status":"unavailable","reason":error.to_string()}))
+        });
         for mut p in self.pending.drain(..) {
             // The flight worker may have installed a new cut before begin(),
             // while the renderer still owned the previous cut. Sample after
@@ -935,6 +958,12 @@ impl Session {
                     p.data["rendering"] = rendering(self.grove_frames.as_ref());
                     if let Some(receipt) = &ground {
                         p.data["rendering"]["vehicle_ground"] = receipt.clone();
+                    }
+                    if let Some(receipt) = &region {
+                        p.data["rendering"]["regional_clusters_gpu"] = if receipt["status"] != "recorded"
+                            || region_clusters::matches_reply(receipt, &p.data) {
+                            receipt.clone()
+                        } else { json!({"status":"unavailable","reason":"request and submitted regional cut differ"}) };
                     }
                     if matches!(p.request.command, Command::Status { .. })
                         // The RPC may time out. Retain one receipt until the next regional attachment.

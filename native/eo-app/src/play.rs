@@ -6122,6 +6122,11 @@ mod window {
             let previews = self.live.as_mut().map(|live|live.outputs(&g.ctx.device, &tv)).unwrap_or_default();
             #[cfg(not(unix))]
             let previews = [];
+            #[cfg(unix)]
+            let region_requested = surf.is_none() && self.planet.is_some() && self.fly.is_some()
+                && self.live.as_ref().is_some_and(|s| s.regional_observation_requested());
+            #[cfg(not(unix))]
+            let region_requested = false;
             let field_sample = self.forward_field.arm(&g.renderer, !fly_on && !photo_on && !self.paused);
             {
                 let ts = g.perf.gpu_ts_begin(&g.renderer, &fg);
@@ -6130,7 +6135,9 @@ mod window {
                 }
                 detail!("encode");
                 eo_render::hitch::timed(eo_render::hitch::Phase::Encode, || {
-                    g.renderer.arm_split_finish(); // (`--split-finish`; off: nothing) its parts finish on workers
+                    // An explicitly requested command witness needs the selector,
+                    // draw and copy in the same encoder, even under --split-finish.
+                    if !region_requested { g.renderer.arm_split_finish(); }
                     // Same clock as live.presented(), after acquiring the surface and
                     // applying this frame's edits. GPU timers have a separate clock.
                     #[cfg(unix)]
@@ -6331,6 +6338,12 @@ mod window {
             g.audio.frame(audio_in); // audio
             #[cfg(unix)]
             if let Some(live) = &mut self.live { live.capture(&g.ctx.device, &mut enc, frame_texture); }
+            #[cfg(unix)]
+            let region_readback = self.live.as_ref().filter(|_| region_requested).map(|live| {
+                live.capture_region(&g.ctx.device, &mut enc, &g.renderer,
+                    self.counters.presented_frames, &cam, [g.config.width, g.config.height],
+                    self.planet.as_ref().zip(self.fly.as_ref()).expect("requested planetary controller"))
+            });
             detail!("finish");
             let cbs = eo_render::hitch::timed(eo_render::hitch::Phase::Finish, || g.renderer.finish_frame(enc)); // (and the parts' workers)
             detail!("submit");
@@ -6388,6 +6401,7 @@ mod window {
             if self.live.as_mut().is_some_and(|s| s.presented(
                 self.counters.presented_frames, &cam, &g.config, &g.perf, &g.renderer,
                 self.planet.as_ref().zip(self.fly.as_ref()),
+                region_readback,
                 || g.agents.vehicle_ground_evidence(
                     &cam, [g.config.width, g.config.height], &self.cw, &self.player,
                 ),
