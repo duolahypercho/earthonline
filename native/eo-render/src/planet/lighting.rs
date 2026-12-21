@@ -627,7 +627,7 @@ pub(super) fn shader_source() -> String {
         &crate::rt_composite::receiver_wgsl("PlanetV", "planet_receiver(in)"),
     ));
     shader.push_str(crate::wgsl!("lighting.wgsl"));
-    shader
+    crate::rt_composite::finish_receiver(shader)
 }
 
 #[cfg(test)]
@@ -680,6 +680,18 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn regional_receiver_leaves_no_page_request() {
+        use crate::{pbr_pipeline as p, virtual_texture::visible};
+        let f = ShaderFeatures {
+            rt_gi: true, rt_reflect: true, rt_shadows: true, physical_materials: true, radiance_cache: true,
+            ..ShaderFeatures::NONE
+        };
+        p::with_mask(p::BIT_VIRTUAL_TEXTURES | p::BIT_VT_CITY, || {
+            with_shader_features(f, || visible::with(true, || visible::check(&shader_source(), &["fs_rtg"], false)));
+        });
     }
 
     // Exercise CPU cut admission and the production queue rewrite against

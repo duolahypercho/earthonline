@@ -425,7 +425,7 @@ fn car_lamps_first(src: &str, garage: bool) -> Option<String> {
 /// The forward shader is shared with glass and untraced frames. Only
 /// specialize the opaque receiver. A blocked lamp returns zero DI, so
 /// ownership depends on coverage, never on the irradiance sample.
-fn opaque_receiver_source(cars: &str, input: &str, shade: &str) -> String {
+pub(crate) fn opaque_receiver_source(cars: &str, input: &str, shade: &str) -> String {
     let mut src = crate::rt_composite::receiver_source(cars, input, shade);
     let f = crate::look::shader_features();
     if f.restir_di && !f.pt_restir_di {

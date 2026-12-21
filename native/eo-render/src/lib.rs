@@ -1081,6 +1081,9 @@ pub struct Renderer {
     class_rt_pipelines: Option<ClassPipelines>,
     vt_control: Option<virtual_texture::split::Pipelines>,
     vt_split: Option<virtual_texture::split::Active>,
+    /// (`--vt-visible-feedback`) the page requests of the G-buffer pass
+    vt_visible: Option<virtual_texture::visible::Requests>,
+    vt_counting: Option<ClassPipelines>,
     /// (`EO_LIVE_GAME=1`) the class recipe and the installed real-frame reload, if any.
     live_game: Option<live_game::LiveGame>,
     /// (the resident lab, `EO_LAB_DIR`) the city's class pipelines' builder, kept (lab.rs).
@@ -2118,7 +2121,12 @@ impl Renderer {
         }
         // (`EO_LIVE_GAME=1`) the recipe is also how a watched source rebuilds the classes.
         let strip_frag_ssr_rt = rt_live && rt_refl_on && !crate::light_balance::enabled();
-        let rt_targets = rt_composite::gbuffer_layout_full(rt_gi_or_rc || rt_features.path_trace || rt_features.pt_restir_di, rt_refl_flag, rt_shad_on, compact_ab, rt_features.pt_restir_di).into_iter().map(|(_, format)| format).collect::<Vec<_>>();
+        let mut rt_targets = rt_composite::gbuffer_layout_full(rt_gi_or_rc || rt_features.path_trace || rt_features.pt_restir_di, rt_refl_flag, rt_shad_on, compact_ab, rt_features.pt_restir_di).into_iter().map(|(_, format)| format).collect::<Vec<_>>();
+        // (`--vt-visible-feedback`) settled before any pipeline of the G-buffer pass is made
+        let vt_visible = rt_live && virtual_texture::visible::admit(&limits, &rt_targets);
+        anyhow::ensure!(!vt_visible || !city_probe::enabled(),
+            "EO_LAB_CITY_PROBE measures the page counts made in the shaders: use --no-vt-visible-feedback");
+        if vt_visible { rt_targets.push(virtual_texture::visible::FORMAT); }
         let shaded_builder = if classes && rt_live && init.sample_count == 1 && !init.debug_ids
             && ctx.info.backend == wgpu::Backend::Metal
             && cluster_draw.as_ref().and_then(|c| c.material_layout()).is_some()
@@ -2137,6 +2145,8 @@ impl Renderer {
             sample_count: init.sample_count,
             debug_ids: init.debug_ids,
             rt_targets,
+            // The one shader of a city without classes keeps its counters.
+            requests: vt_visible.then_some(classes),
             features: city_features,
             street_gltf: city_features.pbr.has(brdf::PbrFeatures::MAPS)
                 && live_game::street_uses_gltf(init.objects, init.materials),
@@ -2517,7 +2527,7 @@ impl Renderer {
             && ctx.info.backend == wgpu::Backend::Metal;
         city_probe::validate_batch()?;
         city_probe::scalp::validate(vt_class_path)?;
-        let vt_split = if vt_class_path && pbr_pipeline::vt_split_feedback()
+        let vt_split = if vt_class_path && !vt_visible && pbr_pipeline::vt_split_feedback()
             && (!city_probe::enabled() || city_probe::writer_cost() || city_probe::coverage_enabled()) && virtual_texture::enabled()
             && city_recipe.volume_classes && city_recipe.special_active && city_recipe.glass_active
             && let Some(original) = class_rt_pipelines.as_ref()
@@ -2534,6 +2544,11 @@ impl Renderer {
         let vt_control = if vt_class_path && city_probe::vt_control() {
             city_recipe.vt_pipelines(d, init.materials, city_probe::vt_split(), shaded_builder.as_ref())
         } else { None };
+        // (the lab's `vt_visible` 0) the classes as they are without the option, on the same
+        // attachments, so one running game can compare the two
+        let vt_counting = (vt_visible && classes && lab::enabled())
+            .then(|| city_recipe.counting().classes(d, init.materials, None).1).flatten();
+        let vt_visible = vt_visible.then(|| virtual_texture::visible::Requests::new(d));
         let city_shaded = shaded_builder.and_then(|builder| builder.finish(d, None));
         if city_shaded.is_some() { bytes.textures += city_probe::shaded::BYTES; }
         // Lab rebuilds use the same capabilities as the launch set. The
@@ -2544,6 +2559,7 @@ impl Renderer {
             let target = city_shaded.as_ref().map(|set| set.target());
             let split_active = vt_split.is_some();
             let control_writer = vt_control.as_ref().map(|c| c.feedback.is_some());
+            let keep_counting = vt_counting.is_some();
             Box::new(move || {
                 let builder = target.as_ref().map(|_| city_probe::shaded::Builder::empty());
                 let (p, rt) = recipe.classes(&d, &materials, builder.as_ref());
@@ -2555,6 +2571,7 @@ impl Renderer {
                         .expect("lab VT classes do not cover this side's city")
                 });
                 let control = control_writer.map(build_vt);
+                let counting = keep_counting.then(|| recipe.counting().classes(&d, &materials, None).1).flatten();
                 let shaded = builder.map(|b| b.finish(&d, target.clone())
                     .expect("lab side lost its face-key pipelines"));
                 if let Some(keys) = &shaded {
@@ -2562,7 +2579,7 @@ impl Renderer {
                     assert!(keys.covers(rt, split.as_ref()), "incomplete lab face-key pipeline set");
                 }
                 let glass = recipe.blend(&d, blend_features, blend_rt.as_ref().map(|(l, strip)| (l, *strip)));
-                (p, rt, glass, lab::CityVariants { split, control, shaded })
+                (p, rt, glass, lab::CityVariants { split, control, shaded, counting })
             }) as lab::CityBuild
         });
         let live_game = live_game::enabled().then(|| live_game::LiveGame::new(city_recipe, init.materials));
@@ -2613,6 +2630,8 @@ impl Renderer {
             class_rt_pipelines,
             vt_control,
             vt_split,
+            vt_visible,
+            vt_counting,
             live_game,
             lab_city,
             lab_traced: None,
@@ -4969,6 +4988,8 @@ impl Renderer {
             }
             _ => None,
         };
+        // (`--vt-visible-feedback`) one page request a pixel, beside the G-buffer
+        let page_requests = self.vt_visible.as_ref().filter(|_| rt.is_some()).map(|v| (v, v.view(render_size)));
         if let Some(planet) = &self.planet {
             // The same live scene, primary depth and MRT admission as GroundV.
             planet.encode_blades(self, enc, rt.is_some());
@@ -5073,6 +5094,7 @@ impl Renderer {
         // Keep the decision local to this frame, even with a lab replay.
         let people_drawn = std::cell::Cell::new(false);
         if let Some(a) = self.agents.get() { a.begin_people_view(); }
+        let counting = self.vt_counting.as_ref().filter(|_| lab::toggle_u32("vt_visible", 1) == 0);
         let city_pass = |enc: &mut wgpu::CommandEncoder, late: bool, last: bool, part: CityPart, tsw: Option<(&wgpu::QuerySet, u32)>, replay: Option<(&reload::Targets, &reload::Version)>, control: Option<&ClassPipelines>| {
             // Reuse the real early/late lists and camera for private raster previews.
             // No second cull, simulation tick, temporal write or shared target.
@@ -5147,7 +5169,7 @@ impl Renderer {
             }
             if let (CityPart::Opaque, Some((_, _, gb))) = (part, &rt) {
                 // (`--rt-gi`) the G-buffer, cleared by the first opaque pass.
-                for v in gb {
+                for v in gb.iter().chain(page_requests.as_ref().map(|(_, view)| view)) {
                     attachments.push(Some(wgpu::RenderPassColorAttachment {
                         view: v,
                         depth_slice: None,
@@ -5221,7 +5243,7 @@ impl Renderer {
             // (for both the standard 1-MRT path and the traced passes' G-buffer path).
             let classes = match part {
                 CityPart::All => live_city.map(|c| &c.0).or(self.class_pipelines.as_ref()),
-                CityPart::Opaque => control.or_else(|| live_city.map_or(self.class_rt_pipelines.as_ref(), |c| c.1.as_ref())),
+                CityPart::Opaque => control.or(counting).or_else(|| live_city.map_or(self.class_rt_pipelines.as_ref(), |c| c.1.as_ref())),
                 CityPart::Rest => None,
             };
             // (perf lab `city_skip`) a bit per class list left out, to time it by subtraction:
@@ -6246,7 +6268,10 @@ impl Renderer {
             let issued = self.main_lists.as_ref().zip(city_bounds.as_ref().map(|b| b.as_slice()));
             c.encode_copies_with_limits(enc, issued);
         }
-        if let Some(vt) = self.cc0.active_vt() { vt.record(enc); }
+        if let Some(vt) = self.cc0.active_vt() {
+            if let Some((visible, _)) = &page_requests { visible.tally(enc, &vt.buffer); }
+            vt.record(enc);
+        }
         if let Some(m) = fb.filter(|m| m.frame > 0) {
             // the bounded lists' counters, read back a frame or two later (never waited for).
             let mut sources: Vec<(&wgpu::Buffer, u64, u64)> = vec![

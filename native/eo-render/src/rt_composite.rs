@@ -17,6 +17,7 @@
 //! any, the shader text, the layouts and every pass are as before.
 
 use crate::lighting;
+use crate::virtual_texture::visible;
 
 /// A G-buffer value (rt_gi_use.wgsl): `A` the indirect diffuse added and the
 /// environment's class; `B` what multiplies an irradiance, the screen-space
@@ -253,8 +254,14 @@ pub(crate) fn receiver_targets() -> Vec<Option<wgpu::ColorTargetState>> {
     let layout = gbuffer_layout_full(gi || cache, refl, f.rt_shadows, compact_diffuse_gbuf(gi, refl, f), f.pt_restir_di);
     std::iter::once(crate::look::HDR_FORMAT)
         .chain(layout.into_iter().map(|(_, format)| format))
+        .chain(visible::on().then_some(visible::FORMAT))
         .map(|format| Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL }))
         .collect()
+}
+
+/// A finished opaque receiver as its pass draws it (`receiver_targets`).
+pub(crate) fn finish_receiver(src: String) -> String {
+    if visible::on() { visible::source(src) } else { src }
 }
 
 pub(crate) fn receiver_source(src: &str, input: &str, shade: &str) -> String {
@@ -280,7 +287,7 @@ pub(crate) fn receiver_source(src: &str, input: &str, shade: &str) -> String {
         .replacen("const LK_FRAG_SSR_COMPLEX: bool = true;", "const LK_FRAG_SSR_COMPLEX: bool = false;", 1)
         .replacen("const LK_FRAG_SSR_ANY: bool = true;", "const LK_FRAG_SSR_ANY: bool = false;", 1);
     src.push_str(&crate::look::sf_select(&receiver_wgsl(input, shade)));
-    src
+    finish_receiver(src)
 }
 
 fn receiver_lobes(f: crate::look::ShaderFeatures) -> (bool, bool) {

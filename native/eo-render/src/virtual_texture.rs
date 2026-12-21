@@ -14,6 +14,7 @@ use std::{
 
 pub(crate) mod specialization;
 pub(crate) mod split;
+pub mod visible;
 
 const PILOT: [&str; 4] = [
     "WoodSiding009",
@@ -755,21 +756,27 @@ impl Residency {
     }
 
     fn observe(&mut self, words: &[u32]) {
+        self.observe_demand(words, words);
+    }
+
+    /// `seen` is the newest frame's counts, for the report. `words` decides
+    /// what to load and what to keep (`visible::Window`).
+    fn observe_demand(&mut self, seen: &[u32], words: &[u32]) {
         self.epoch += 1;
         let count = self.layout.count();
-        let misses = u64::from(words[count]);
-        let samples = words[..count].iter().map(|&n| u64::from(n)).sum::<u64>();
+        let misses = u64::from(seen[count]);
+        let samples = seen[..count].iter().map(|&n| u64::from(n)).sum::<u64>();
         self.metrics.hits += samples.saturating_sub(misses);
         self.metrics.misses += misses;
         self.metrics.samples += samples;
         self.wanted.clear();
         self.weights.fill(0);
         self.direct.fill(0);
-        for (id, &weight) in words[..count].iter().enumerate() {
+        for (id, (&weight, &new)) in words[..count].iter().zip(&seen[..count]).enumerate() {
             if weight == 0 { continue; }
             let scan = id / vt::PAGES;
-            self.scan_samples[scan] += u64::from(weight);
-            if self.table[id] == 0 { self.scan_misses[scan] += u64::from(weight); }
+            self.scan_samples[scan] += u64::from(new);
+            if self.table[id] == 0 { self.scan_misses[scan] += u64::from(new); }
             if id % vt::PAGES >= vt::FINE { continue; }
             self.last[id] = self.epoch;
             self.weights[id] += u64::from(weight);
@@ -974,6 +981,7 @@ struct Stream {
     frame: u64,
     last_feedback: u64,
     feedback: Feedback<(u64, u64)>,
+    window: Option<visible::Window>,
     cache: Residency,
     keys: Vec<Key>,
     pageable: Vec<bool>,
@@ -996,6 +1004,7 @@ impl Gpu {
                 frame: 0,
                 last_feedback: 0,
                 feedback: Feedback::new(device, layout.feedback()),
+                window: visible::on().then(|| visible::Window::new(layout.feedback() as usize / 4)),
                 cache: Residency::for_layout(layout, layout.slots() - layout.locked()),
                 keys: vec![[0; 32]; layout.sets()],
                 pageable: vec![false; layout.sets()],
@@ -1045,8 +1054,11 @@ impl Gpu {
     pub fn retire(&self) {
         let mut s = self.stream.lock().unwrap();
         s.last_feedback = 0;
-        let Stream { cache, outstanding, reader, .. } = &mut *s;
+        let Stream { cache, outstanding, reader, window, .. } = &mut *s;
         cache.retire();
+        if let Some(window) = window {
+            window.clear();
+        }
         if let Some(worker) = reader {
             worker.retire(cache.generation, outstanding);
         }
@@ -1167,6 +1179,7 @@ impl Gpu {
         report["feedback"] = serde_json::json!({
             "frame":s.frame, "recorded":m.feedback_recorded, "ring_full":m.feedback_ring_full,
             "last_observed":(s.last_feedback != 0).then_some(s.last_feedback),
+            "visible_pixels":s.window.is_some(),
         });
         report["transfers"] = serde_json::json!({
             "texture_writes":m.texture_writes,"reader_empty":m.reader_empty,
@@ -1299,7 +1312,10 @@ impl Stream {
             |(frame, generation), words| {
                 if generation == cache.generation && frame > self.last_feedback {
                     self.last_feedback = frame;
-                    cache.observe(words);
+                    match &mut self.window {
+                        Some(window) => cache.observe_demand(words, window.push(words)),
+                        None => cache.observe(words),
+                    }
                 }
             },
         );

@@ -99,6 +99,23 @@ fn people_receiver_generated_and_plain_permutations_validate() {
 }
 
 #[test]
+fn people_receiver_asks_for_pages_through_its_attachment() {
+    use crate::{pbr_pipeline as p, virtual_texture as vt};
+    p::with_mask(p::BIT_VIRTUAL_TEXTURES | p::BIT_VT_CITY | p::BIT_TAG_MATERIALS, || {
+        vt::with_shared_city_test(|| vt::visible::with(true, || {
+            for (full, restir_di, generated) in [(false, false, false), (true, true, false), (true, true, true)] {
+                let f = profile(full, restir_di);
+                let original = forward(f, generated, full);
+                with_shader_features(f, || {
+                    let receiver = super::source(&original, generated).unwrap();
+                    vt::visible::check(&receiver, &["fs_rtg"], receiver.contains("vt_commit();"));
+                });
+            }
+        }));
+    });
+}
+
+#[test]
 fn people_receiver_sampled_materials_respect_light_sample_rollback() {
     let on = "--light-samples";
     let off = "--no-light-samples";

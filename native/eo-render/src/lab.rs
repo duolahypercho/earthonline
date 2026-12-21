@@ -112,6 +112,7 @@ pub(crate) struct CityVariants {
     pub split: Option<crate::virtual_texture::split::Active>,
     pub control: Option<crate::virtual_texture::split::Pipelines>,
     pub shaded: Option<crate::city_probe::shaded::Pipelines>,
+    pub counting: Option<crate::ClassPipelines>,
 }
 
 /// The glass's pipelines: (`--glass-rt`) the traced one, the plain blend.
@@ -312,6 +313,7 @@ impl crate::Renderer {
                 split: std::mem::replace(&mut self.vt_split, m.variants.split),
                 control: std::mem::replace(&mut self.vt_control, m.variants.control),
                 shaded: std::mem::replace(&mut self.city_shaded, m.variants.shaded),
+                counting: std::mem::replace(&mut self.vt_counting, m.variants.counting),
             },
         };
         CitySet(std::mem::replace(&mut self.class_pipelines, set.0), std::mem::replace(&mut self.class_rt_pipelines, set.1), hlod, lawn, props, agents, look, glass, water, more)
@@ -437,6 +439,8 @@ pub const NOT_REBUILT: &[(&str, &[&str])] = &[
     ("rt_scene/wind/witness.wgsl", &["the wind leaf card recorder"]),
     ("rt_scene/wind/witness/sun.wgsl", &["the compiled primary sun recorder"]),
     ("people_strands/order.wgsl", STRANDS),
+    ("city_probe/scalp/measured.wgsl", STRANDS),
+    ("virtual_texture/visible.wgsl", &["the visible page request tally"]),
     ("lawn_blades_pages.wgsl", &["the paged lawn LOD selector"]),
     ("lawn_blades_shared.wgsl", PAGED_LAWN),
     ("lawn_blades_draw.wgsl", PAGED_LAWN),
@@ -603,6 +607,7 @@ pub const REBUILT_ELSEWHERE: &[&str] = &[
     "lumen/integrate.wgsl",
     "lumen/isolated.wgsl", // guarded receiver gathers
     "virtual_texture/instance_feedback.wgsl", // prop and agent instance feedback
+    "virtual_texture/specialization/batch.wgsl", // the street feedback experiment
     "lumen/probe_visibility.wgsl",
     "lumen/support.wgsl",
     "lumen/radiance_update.wgsl",

@@ -5,10 +5,12 @@ use wgpu::naga;
 
 pub(crate) mod batch;
 
-const WRITES: &str = "        if (mip == level) {
+pub(super) const WRITES: &str = "        if (mip == level) {
             atomicAdd(&vt_materials.counts[id], 1u);
             if (entry == 0u) { atomicAdd(&vt_materials.counts[VT_COUNT], 1u); }
         }";
+/// Props and agents: the request waits for the fragment's own tests.
+pub(super) const REMEMBER: &str = "        if (mip == level) { vt_remember(id, entry); }";
 
 fn specialize_votes(source: String, votes: &str) -> String {
     assert_eq!(
@@ -27,10 +29,7 @@ pub(crate) fn no_feedback(source: String) -> String {
 /// These lists have a final alpha/fade/hole test, so hold their requests
 /// privately until the owning fragment survives.
 pub(crate) fn instance_shader() -> String {
-    let mut src = specialize_votes(
-        super::shader(),
-        "        if (mip == level) { vt_remember(id, entry); }",
-    );
+    let mut src = specialize_votes(super::shader(), REMEMBER);
     src.push_str(crate::wgsl!("instance_feedback.wgsl"));
     src
 }

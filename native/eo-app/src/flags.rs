@@ -124,6 +124,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
         "wind_leaf_shadows":renderer.view_rt_scene().filter(|_| view_trace).and_then(|s| s.wind_leaf_stats()),
         "virtual_texturing":renderer.cc0.virtual_report(),
         "vt_split_feedback":renderer.vt_split_status(),
+        "vt_visible_feedback":renderer.vt_visible_status(),
         "planet": renderer.planet_scene().map(|scene| json!({
             "objects":scene.objects.len(), "triangles":scene.triangles(), "geometry_bytes":scene.bytes(),
             "lighting":renderer.planet_lighting_status(),
@@ -205,6 +206,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--vt-expanded-sources".into(), "--no-vt-expanded-sources".into()));
     registered.insert(("--vt-split-feedback".into(), "--no-vt-split-feedback".into()));
     registered.insert(("--vt-paving-feedback".into(), "--no-vt-paving-feedback".into()));
+    registered.insert(("--vt-visible-feedback".into(), "--no-vt-visible-feedback".into()));
     registered.insert(("--virtual-texturing-cache".into(), "--no-virtual-texturing-cache".into()));
     registered.extend(lumen::pairs().map(|[on, off]| (on.to_owned(), off.to_owned())));
     let mut options = serde_json::Map::new();

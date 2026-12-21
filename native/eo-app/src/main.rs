@@ -1358,6 +1358,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-street-near-ring" => {} // play only (solids.rs `street_near_ring`)
             "--no-hillside-grounding" => {} // eo-street grounding.rs reads it (A/B diagnostic switch)
             s if eo_render::street_render::accepts(s) => {} // read by eo-render street_render.rs (the street render fixes)
+            s if eo_render::virtual_texture::visible::accepts(s) => {} // read by eo-render (virtual_texture/visible.rs)
             "--start-underwater" => a.start_underwater = true,
             "--dive-site" => {
                 let s_site = val()?;
@@ -5534,7 +5535,8 @@ mod tests {
     fn the_street_render_switches_parse_in_every_mode() {
         // (eo-render `street_render::SWITCHES`, read by that crate) the shots, `--play` and `--connect`
         for form in eo_render::street_render::SWITCHES.iter().chain(eo_render::street_render::ASPHALT_DETAIL_SWITCHES)
-            .chain(eo_render::street_render::PAVING_FEEDBACK_SWITCHES) {
+            .chain(eo_render::street_render::PAVING_FEEDBACK_SWITCHES)
+            .chain(&eo_render::virtual_texture::visible::SWITCHES) {
             assert!(super::parse_args_from(&[form.to_string()]).is_ok(), "{form}");
             assert!(super::parse_args_from(&[form.to_string(), "--play-look".into()]).is_ok(), "{form} with --play-look");
             assert!(crate::play::parse_full_for_test(&["--play".into(), form.to_string()]).is_ok(), "{form} with --play");
