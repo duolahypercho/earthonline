@@ -1342,6 +1342,8 @@ impl BayParking {
         let scans = paths["scans"].as_array().context("parking scans")?;
         assert_eq!(scans.len(), 1);
         assert_eq!(scans[0]["name"], "clean_asphalt");
+        assert_eq!(scans[0]["last_bound"], ready);
+        assert_eq!(scans[0]["linear"], false);
         let backing = &scans[0]["backing"];
         assert_eq!(backing["ready"], ready, "{backing}");
         assert_eq!(backing["source"], if ready { "virtual" } else { "unavailable" });
@@ -1389,6 +1391,24 @@ impl BayParking {
         assert_eq!(demand["resident_fine"], 0, "{demand}");
         assert!(cold["cache"]["misses"].as_u64().unwrap() > initial["cache"]["misses"].as_u64().unwrap());
 
+        // The already-submitted asphalt view may start loading fine pages.
+        // Draw a ground-only reference before the next upload and verify
+        // that both frames sampled exactly the same pinned generation.
+        assert!(renderer.set_planet(ctx, Some(&self.off.scene), false));
+        let pinned_off = survey_readback(
+            ctx, renderer, &self.camera, 1920, 1080, &label("pinned-off"), None, &[], 1,
+        )?;
+        let reference = renderer.cc0.virtual_report();
+        assert_eq!(reference["cache"]["generation"], initial["cache"]["generation"]);
+        for name in [SCAN, "park_dirt", "gravel_floor_03"] {
+            for state in [&initial, &cold, &reference] {
+                assert_eq!(feedback_scan(state, name)?["resident_fine"], 0, "{name}");
+            }
+        }
+        assert_eq!(renderer.planet_surface_status().unwrap()["paths_bound"], false);
+        assert!(pinned.depth == pinned_off.depth);
+        assert!(renderer.set_planet(ctx, Some(&self.on.scene), false));
+
         let mut draw = |cut: &Cut, enabled: bool, arm: &str| -> Result<SurveyFrame> {
             assert!(renderer.set_planet(ctx, Some(&cut.scene), false));
             let _ = uploads.pump(renderer, &ctx.queue);
@@ -1423,6 +1443,7 @@ impl BayParking {
         let (mut inside, mut changed, mut colored, mut refined) = (0, 0, 0, 0);
         let (mut outside, mut leaked, mut rollback, mut contact) = (0, 0, 0, 0);
         let (mut near, mut near_effect) = (0, 0);
+        let (mut pinned_inside, mut pinned_outside) = (0, 0);
         let (mut color_rollback, mut color_leak) = (0, 0);
         for y in (0..1080).step_by(4) {
             for x in (0..1920).step_by(4) {
@@ -1448,6 +1469,7 @@ impl BayParking {
                     .context("parking receiver position")?;
                 let [east, _, south] = self.survey.local(GeoPos::new(geo.lat(), geo.lon(), 0.).unwrap().ecef());
                 let d = eo_kit::frame::signed_distance_to_footprint(east, south, &self.ring);
+                let pinned_change = SeaPatch::different(pinned.normal[i], pinned_off.normal[i]);
                 let noise = SeaPatch::different(before.normal[i], restored.normal[i]);
                 let effect = SeaPatch::different(before.normal[i], detail.normal[i]) && !noise;
                 rollback += usize::from(noise);
@@ -1462,10 +1484,12 @@ impl BayParking {
                         near += 1;
                         near_effect += usize::from(effect);
                     }
+                    pinned_inside += usize::from(pinned_change);
                     refined += usize::from(SeaPatch::different(pinned.normal[i], detail.normal[i]));
                     colored += usize::from(delta(&detail) > noise_rgb.saturating_add(3));
                 } else if d > 0.25 {
                     outside += 1;
+                    pinned_outside += usize::from(pinned_change);
                     leaked += usize::from(effect);
                     // Bounce can affect exterior RGB without changing its finish.
                     color_leak += usize::from(delta(&detail) > noise_rgb.saturating_add(8));
@@ -1473,7 +1497,10 @@ impl BayParking {
             }
         }
         eprintln!("Bay Area way {}: normals {changed}/{inside}, color {colored}, fine {refined}, near {near_effect}/{near}, outside {leaked}/{outside} RGB {color_leak}, rollback {rollback}/{contact} RGB {color_rollback}", self.lot);
+        eprintln!("first-view normal changes inside {pinned_inside}, outside {pinned_outside}");
         assert!(contact > 100_000 && inside > 10_000 && outside > 10_000, "missing edge receivers");
+        assert!(pinned_inside > inside / 5, "first view lacks pinned asphalt");
+        assert!(pinned_outside <= outside / 1000, "first view changes terrain beyond the edge");
         assert!(changed > inside / 5 && colored > inside / 10, "parking material missing");
         assert!(near > 1000 && near_effect > near / 5, "parking edge missing its inner finish");
         assert!(color_leak <= outside / 100, "parking RGB spilled outside its ring");
