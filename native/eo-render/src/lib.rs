@@ -2516,6 +2516,7 @@ impl Renderer {
         let vt_class_path = classes && init.sample_count == 1 && !init.debug_ids
             && ctx.info.backend == wgpu::Backend::Metal;
         city_probe::validate_batch()?;
+        city_probe::scalp::validate(vt_class_path)?;
         let vt_split = if vt_class_path && pbr_pipeline::vt_split_feedback()
             && (!city_probe::enabled() || city_probe::writer_cost() || city_probe::coverage_enabled()) && virtual_texture::enabled()
             && city_recipe.volume_classes && city_recipe.special_active && city_recipe.glass_active
@@ -6129,11 +6130,7 @@ impl Renderer {
         }
         // Depth-zero sky has already acquired its atmospheric radiance.
         // Preserve it behind subpixel fibres, before camera and lens effects.
-        city_probe::scalp::observe(self, ts, resolved_scalp.is_some(), |stamps, receipt| {
-            if let Some(hero) = resolved_scalp {
-                hero.draw_resolved_scalp(enc, &self.look, cur_hdr.as_ref().unwrap_or(&hdr), depth, stamps, receipt);
-            }
-        });
+        city_probe::scalp::observe(self, ts, resolved_scalp, enc, cur_hdr.as_ref().unwrap_or(&hdr), depth);
         let resolved_fallback = self.look.resolved_view();
         // Pure-WGSL compute CMAA2 spatial anti-aliasing (after post-resolve wires, before DoF, Motion Blur & bloom).
         if self.look.cmaa2_active() {
@@ -6546,7 +6543,8 @@ impl Targets {
             // the depth target is read by the pyramid build.
             let usage = if format == DEPTH_FORMAT { wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING } else { wgpu::TextureUsages::RENDER_ATTACHMENT };
             let usage = if format == DEPTH_FORMAT && sample_count == 1 && (w, h) == (1920, 1080)
-                && city_probe::copies() && device.adapter_info().backend == wgpu::Backend::Metal
+                && (city_probe::copies() || city_probe::scalp::compares())
+                && device.adapter_info().backend == wgpu::Backend::Metal
             {
                 usage | wgpu::TextureUsages::COPY_SRC
             } else { usage };

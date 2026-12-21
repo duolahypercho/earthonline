@@ -5,15 +5,39 @@ use super::{MAX_Q, Mode, Renderer};
 use serde_json::{Value, json};
 use std::sync::OnceLock;
 
+mod paired;
+pub(crate) mod study;
+
 fn requested() -> bool {
     static ARMED: OnceLock<bool> = OnceLock::new();
     *ARMED.get_or_init(|| std::env::var("EO_LAB_SCALP_TIMES").as_deref() == Ok("1"))
+}
+
+pub(crate) fn compares() -> bool {
+    study::study() == Some(study::Study::Compare)
+}
+
+pub(crate) fn validate(metal_city: bool) -> anyhow::Result<()> {
+    if std::env::var_os("EO_LAB_SCALP_STUDY").is_none() {
+        return Ok(());
+    }
+    anyhow::ensure!(
+        metal_city && study::study().is_some(),
+        "EO_LAB_SCALP_STUDY requires a valid study, Metal city classes, scalp timers, vt-writer-cost and no VT copy or batching"
+    );
+    Ok(())
 }
 
 #[derive(Default)]
 pub(crate) struct Record {
     offset: Option<u32>,
     draws: Vec<Draw>,
+    pub(crate) request: u8,
+    pub(crate) private: bool,
+    pair: Option<Box<paired::Comparison>>,
+    unsupported_pair: bool,
+    stream: Option<wgpu::Buffer>,
+    indices: Option<wgpu::Buffer>,
 }
 
 struct Draw {
@@ -23,6 +47,8 @@ struct Draw {
     ordered: bool,
     vertices: u32,
     instances: u32,
+    applied: u8,
+    live_dom_slot: Option<u32>,
 }
 
 impl Record {
@@ -42,11 +68,29 @@ impl Record {
             ordered,
             vertices,
             instances,
+            applied: 0,
+            live_dom_slot: None,
         });
     }
 
+    pub(crate) fn ordered(
+        &mut self,
+        applied: u8,
+        live_dom_slot: Option<u32>,
+        stream: &wgpu::Buffer,
+        indices: Option<&wgpu::Buffer>,
+    ) {
+        let draw = self.draws.last_mut().expect("submitted ordered draw");
+        draw.applied = applied;
+        draw.live_dom_slot = live_dom_slot;
+        if compares() {
+            self.stream = Some(stream.clone());
+            self.indices = indices.cloned();
+        }
+    }
+
     pub(super) fn count(&self) -> u32 {
-        if self.offset.is_some() { 2 } else { 0 }
+        2 * (u32::from(self.offset.is_some()) + u32::from(self.pair.is_some()))
     }
 
     pub(super) fn report(&self, ts: &[u64], period_ns: f64) -> Value {
@@ -77,6 +121,7 @@ impl Record {
                 json!({
                     "hero_slot":d.slot, "job":d.job, "curves":d.curves, "ordered":d.ordered,
                     "vertices":d.vertices, "instances":d.instances,
+                    "applied":d.applied, "dom_slot":d.live_dom_slot,
                     "vertex_references":u64::from(d.vertices)*u64::from(d.instances),
                 })
             })
@@ -88,24 +133,41 @@ impl Record {
         } else {
             "measured"
         };
+        let trial = self.pair.as_ref().map(|pair| {
+            json!({
+                "private_first": pair.private_first,
+                "contrast": pair.private.report(ts, period_ns),
+                "proof": pair.proof(self),
+            })
+        });
         json!({"status":status,"draws":draws,"first_query":q,
+            "private":self.private, "requested_mask":self.request, "paired":trial,
+            "unsupported_pair":self.unsupported_pair,
             "begin_ms":timing.map(|t|t[0]), "end_ms":timing.map(|t|t[1]), "duration_ms":timing.map(|t|t[2])})
     }
 }
 
-/// Do not issue new passes or change their attachments. Pass timestamps
-/// belong only to the exact pending query range for this frame.
-pub(crate) fn observe<'a>(
+/// A trial owns the same frame and no additional temporal state. In all
+/// cases submit the normal pass exactly once. The private pass has its
+/// own color texture, read-only depth and no portrait counter.
+pub(crate) fn observe(
     renderer: &Renderer,
-    ts: Option<(&'a wgpu::QuerySet, u32)>,
-    present: bool,
-    draw: impl FnOnce(Option<wgpu::RenderPassTimestampWrites<'a>>, Option<&mut Record>),
+    ts: Option<(&wgpu::QuerySet, u32)>,
+    hero: Option<&crate::people_hero::PeopleHeroGpu>,
+    enc: &mut wgpu::CommandEncoder,
+    color: &wgpu::TextureView,
+    depth: &wgpu::TextureView,
 ) {
+    let ordinary = |enc: &mut wgpu::CommandEncoder| {
+        if let Some(hero) = hero {
+            hero.draw_resolved_scalp(enc, &renderer.look, color, depth, None, None);
+        }
+    };
     let (Some(pending), Some((set, base))) = (&renderer.city_probe, ts) else {
-        return draw(None, None);
+        return ordinary(enc);
     };
     if !requested() {
-        return draw(None, None);
+        return ordinary(enc);
     }
     let mut pending = pending.lock().unwrap();
     let Some(frame) = pending.as_mut().filter(|f| {
@@ -115,21 +177,61 @@ pub(crate) fn observe<'a>(
             && f.scalp.is_none()
             && matches!(f.mode, Mode::VtWriterCost | Mode::Unsplit)
     }) else {
-        return draw(None, None);
+        return ordinary(enc);
+    };
+    let Some(hero) = hero else {
+        frame.scalp = Some(Record::default());
+        return;
     };
     let start = frame.count();
-    assert!(start + 2 <= MAX_Q);
-    let mut record = Record::default();
-    let stamps = present.then(|| {
-        record.offset = Some(start);
-        wgpu::RenderPassTimestampWrites {
-            query_set: set,
-            beginning_of_pass_write_index: Some(base + start),
-            end_of_pass_write_index: Some(base + start + 1),
-        }
+    let (mask, contrast) = study::study().map_or((0, None), |s| s.plan(frame.id));
+    let mut real = Record {
+        request: mask,
+        ..Default::default()
+    };
+    let mut comparison = contrast.and_then(|(request, private_first)| {
+        let private = Record {
+            request,
+            private: true,
+            ..Default::default()
+        };
+        paired::Comparison::prepare(
+            &renderer.look.device,
+            enc,
+            color,
+            depth,
+            private,
+            private_first,
+        )
     });
-    draw(stamps, Some(&mut record));
-    frame.scalp = Some(record);
+    real.unsupported_pair = contrast.is_some() && comparison.is_none();
+    let mut next = start;
+    let mut issue =
+        |enc: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, rec: &mut Record| {
+            assert!(next + 2 <= MAX_Q);
+            rec.offset = Some(next);
+            let stamps = wgpu::RenderPassTimestampWrites {
+                query_set: set,
+                beginning_of_pass_write_index: Some(base + next),
+                end_of_pass_write_index: Some(base + next + 1),
+            };
+            next += 2;
+            hero.draw_resolved_scalp(enc, &renderer.look, target, depth, Some(stamps), Some(rec));
+        };
+    if let Some((pair, dst)) = &mut comparison {
+        if pair.private_first {
+            issue(enc, dst, &mut pair.private);
+        }
+    }
+    issue(enc, color, &mut real);
+    if let Some((mut pair, dst)) = comparison {
+        if !pair.private_first {
+            issue(enc, &dst, &mut pair.private);
+        }
+        pair.finish(enc, color, &dst, depth, &real);
+        real.pair = Some(Box::new(pair));
+    }
+    frame.scalp = Some(real);
 }
 
 #[cfg(test)]

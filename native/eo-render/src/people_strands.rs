@@ -382,6 +382,12 @@ pub fn draw_shader_source(features: HeroPeopleFeatures, debug_ids: bool) -> Stri
     format!("{header}{body}\n{ids}")
 }
 
+fn measured_shader_source(features: HeroPeopleFeatures, debug_ids: bool) -> String {
+    let mut source = draw_shader_source(features, debug_ids);
+    source.push_str(crate::wgsl!("city_probe/scalp/measured.wgsl"));
+    source
+}
+
 struct CatalogBuffers {
     strands: wgpu::Buffer,
     control_verts: wgpu::Buffer,
@@ -395,6 +401,8 @@ struct FrameState {
     total_strands: u32,
     active_draws: Vec<ActiveDraw>,
     dom_active: bool,
+    // Exact measured slot in the DOM uniform written by this preparation.
+    measured_dom_slot: Option<u32>,
     frame_index: u32,
     last_cam: Option<Vec3>,
     snap_pending: bool,
@@ -427,6 +435,7 @@ pub struct PeopleStrandsGpu {
     fringe_pipe: wgpu::RenderPipeline,
     resolved_pipe: Option<wgpu::RenderPipeline>,
     ordered: Option<(order::Order, wgpu::RenderPipeline)>,
+    scalp_study: Option<crate::city_probe::scalp::study::Resources>,
     core_ids_pipe: Option<wgpu::RenderPipeline>,
     fringe_ids_pipe: Option<wgpu::RenderPipeline>,
 
@@ -682,7 +691,7 @@ impl PeopleStrandsGpu {
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &wgpu::vertex_attr_array![0 => Uint32],
         })];
-        let make_draw_pipe = |label: &str, fs: &str, blend: Option<wgpu::BlendState>, depth_write: bool, cmp: wgpu::CompareFunction, ids: bool, resolved: bool, ordered: bool| {
+        let make_draw_pipe = |label: &str, fragment: &wgpu::ShaderModule, fs: &str, blend: Option<wgpu::BlendState>, depth_write: bool, cmp: wgpu::CompareFunction, ids: bool, resolved: bool, ordered: bool| {
             // After resolve alpha stores camera distance. Blended hair
             // affects radiance only, never the focus metadata.
             let write_mask = if resolved { wgpu::ColorWrites::COLOR } else { wgpu::ColorWrites::ALL };
@@ -708,21 +717,32 @@ impl PeopleStrandsGpu {
                     bias: Default::default(),
                 }),
                 multisample: wgpu::MultisampleState { count: sample_count, ..Default::default() },
-                fragment: Some(wgpu::FragmentState { module: &draw_mod, entry_point: Some(fs), compilation_options: Default::default(), targets: &targets }),
+                fragment: Some(wgpu::FragmentState { module: fragment, entry_point: Some(fs), compilation_options: Default::default(), targets: &targets }),
                 multiview_mask: None,
                 cache: None,
             })
         };
-        let core_pipe = make_draw_pipe("hero-strands-core", "strand_core_fs", None, true, wgpu::CompareFunction::Greater, false, false, false);
-        let fringe_pipe = make_draw_pipe("hero-strands-fringe", "strand_fringe_fs", Some(wgpu::BlendState::ALPHA_BLENDING), false, wgpu::CompareFunction::GreaterEqual, false, false, false);
-        let core_ids_pipe = debug_ids.then(|| make_draw_pipe("hero-strands-core-ids", "strand_core_fs_ids", None, true, wgpu::CompareFunction::Greater, true, false, false));
-        let fringe_ids_pipe = debug_ids.then(|| make_draw_pipe("hero-strands-fringe-ids", "strand_fringe_fs_ids", Some(wgpu::BlendState::ALPHA_BLENDING), false, wgpu::CompareFunction::GreaterEqual, true, false, false));
-        let measured = |label: &str, ordered| make_draw_pipe(label, "strand_fringe_fs", Some(wgpu::BlendState::ALPHA_BLENDING),
+        let core_pipe = make_draw_pipe("hero-strands-core", &draw_mod, "strand_core_fs", None, true, wgpu::CompareFunction::Greater, false, false, false);
+        let fringe_pipe = make_draw_pipe("hero-strands-fringe", &draw_mod, "strand_fringe_fs", Some(wgpu::BlendState::ALPHA_BLENDING), false, wgpu::CompareFunction::GreaterEqual, false, false, false);
+        let core_ids_pipe = debug_ids.then(|| make_draw_pipe("hero-strands-core-ids", &draw_mod, "strand_core_fs_ids", None, true, wgpu::CompareFunction::Greater, true, false, false));
+        let fringe_ids_pipe = debug_ids.then(|| make_draw_pipe("hero-strands-fringe-ids", &draw_mod, "strand_fringe_fs_ids", Some(wgpu::BlendState::ALPHA_BLENDING), false, wgpu::CompareFunction::GreaterEqual, true, false, false));
+        let measured = |label: &str, ordered| make_draw_pipe(label, &draw_mod, "strand_fringe_fs", Some(wgpu::BlendState::ALPHA_BLENDING),
             false, wgpu::CompareFunction::GreaterEqual, false, true, ordered);
         let resolved_pipe = measured_scalp.then(|| measured("hero-strands-resolved", false));
         let ordered = (measured_scalp && features.strand_depth_order).then(|| {
             let pipe = measured("hero-strands-ordered", true);
             (order::Order::new(d, &live_verts_buf), pipe)
+        });
+        let scalp_study = ordered.as_ref().and_then(|_| {
+            crate::city_probe::scalp::study::Resources::create(d, || {
+                let fragment = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("measured scalp trial"),
+                    source: wgpu::ShaderSource::Wgsl(measured_shader_source(features, debug_ids).into()),
+                });
+                make_draw_pipe("hero-strands-measured-study", &fragment, "strand_measured_fs",
+                    Some(wgpu::BlendState::ALPHA_BLENDING), false,
+                    wgpu::CompareFunction::GreaterEqual, false, true, true)
+            })
         });
 
         let empty_cat = Self::build_catalog_buffers(
@@ -753,6 +773,7 @@ impl PeopleStrandsGpu {
             fringe_pipe,
             resolved_pipe,
             ordered,
+            scalp_study,
             core_ids_pipe,
             fringe_ids_pipe,
             sim_u_buf,
@@ -907,6 +928,7 @@ impl PeopleStrandsGpu {
         let cat = self.catalog.lock().unwrap();
         strand_resource_bytes(cat.strands.size(), cat.control_verts.size())
             + self.ordered.as_ref().map_or(0, |(order, _)| order.bytes())
+            + self.scalp_study.as_ref().map_or(0, |s| s.indices.size())
     }
 
     /// Measured sections scheduled for the resolved fringe in the current frame.
@@ -954,6 +976,7 @@ impl PeopleStrandsGpu {
         st.active_draws.clear();
         st.total_strands = 0;
         st.dom_active = false;
+        st.measured_dom_slot = None;
 
         if strand_instances.is_empty() || cat.grooms.is_empty() || hero_instances.is_empty() {
             q.write_buffer(&self.dom_u_buf, 0, bytemuck::bytes_of(&HeroStrandDomUniform::default()));
@@ -1142,6 +1165,7 @@ impl PeopleStrandsGpu {
             };
             q.write_buffer(&self.dom_u_buf, 0, bytemuck::bytes_of(&dom_u));
             st.dom_active = true;
+            st.measured_dom_slot = scalp_slot.map(|slot| slot as u32);
         } else {
             q.write_buffer(&self.dom_u_buf, 0, bytemuck::bytes_of(&HeroStrandDomUniform::default()));
         }
@@ -1241,8 +1265,12 @@ impl PeopleStrandsGpu {
         &self, pass: &mut wgpu::RenderPass<'_>, hero_bg: &wgpu::BindGroup, look: &LookGpu,
         mut receipt: Option<&mut crate::city_probe::scalp::Record>,
     ) {
+        use crate::city_probe::scalp::study::{eligible, INDEX, SHADER};
         let Some(resolved) = self.resolved_pipe.as_ref() else { return };
-        let draws = self.state.lock().unwrap().active_draws.clone();
+        let (draws, live_dom) = {
+            let st = self.state.lock().unwrap();
+            (st.active_draws.clone(), st.measured_dom_slot)
+        };
         let cat = self.catalog.lock().unwrap();
         pass.set_pipeline(resolved);
         pass.set_bind_group(0, hero_bg, &[]);
@@ -1250,12 +1278,23 @@ impl PeopleStrandsGpu {
         pass.set_bind_group(2, &cat.draw_bg, &[]);
         for d in draws.iter().filter(|d| d.measured) {
             if d.ordered && let Some((order, pipe)) = &self.ordered {
-                pass.set_pipeline(pipe);
+                let flags = receipt.as_ref().map_or(0, |r| eligible(r.request, d.hero_slot, live_dom));
+                let trial = self.scalp_study.as_ref().filter(|_| flags != 0);
+                let fragment = trial.filter(|_| flags & SHADER != 0);
+                let indices = trial.filter(|_| flags & INDEX != 0).map(|s| &s.indices);
+                pass.set_pipeline(fragment.map_or(pipe, |s| &s.shader));
                 pass.set_vertex_buffer(0, order.stream.slice(..));
                 let instances = d.active_strands * order::SECTIONS;
-                pass.draw(0..24, 0..instances);
+                if let Some(buf) = indices {
+                    pass.set_index_buffer(buf.slice(..), wgpu::IndexFormat::Uint16);
+                    pass.draw_indexed(0..24, 0, 0..instances);
+                } else {
+                    pass.draw(0..24, 0..instances);
+                }
                 if let Some(r) = receipt.as_deref_mut() {
                     r.issued(d.hero_slot, d.job_idx, d.active_strands, true, 24, instances);
+                    let applied = u8::from(indices.is_some()) * INDEX | u8::from(fragment.is_some()) * SHADER;
+                    r.ordered(applied, live_dom, &order.stream, indices);
                 }
                 continue;
             }
@@ -1294,6 +1333,30 @@ impl PeopleStrandsGpu {
 #[cfg(test)]
 mod measured_tests {
     use super::*;
+
+    #[test]
+    fn measured_scalp_specialized_fragment_validates() {
+        for features in [HeroPeopleFeatures::NONE, HeroPeopleFeatures::ALL] {
+            for debug_ids in [false, true] {
+                let src = measured_shader_source(features, debug_ids);
+                let module = wgpu::naga::front::wgsl::parse_str(&src)
+                    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                let usage = wgpu::naga::valid::Validator::new(
+                    wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all(),
+                ).validate(&module).unwrap();
+                let entry = |name| module.entry_points.iter().position(|p| {
+                    p.stage == wgpu::naga::ShaderStage::Fragment && p.name == name
+                }).unwrap();
+                let original = usage.get_entry_point(entry("strand_fringe_fs"));
+                let measured = usage.get_entry_point(entry("strand_measured_fs"));
+                for (id, var) in module.global_variables.iter() {
+                    if var.binding.is_some() {
+                        assert!(original[id].contains(measured[id]), "new resource access {:?}", var.name);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn stationary_cut_snaps_only_on_the_first_active_strand_dispatch() {

@@ -4170,8 +4170,11 @@ impl PeopleHeroGpu {
             }),
             ..Default::default()
         });
+        let private = receipt.as_ref().is_some_and(|r| r.private);
         strands.draw_resolved(&mut pass, &self.draw_bg.lock().unwrap(), look, receipt);
-        self.portrait_passes.fetch_or(Self::SCALP, Ordering::Relaxed);
+        if !private {
+            self.portrait_passes.fetch_or(Self::SCALP, Ordering::Relaxed);
+        }
     }
 
     /// Inside the `sky-velocity` pass (`Rg16Float`, read-only city depth): emit exact screen-space
