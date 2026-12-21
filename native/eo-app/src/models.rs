@@ -2585,7 +2585,7 @@ impl ModelRuntime {
     pub(crate) fn prefetch_materials_pump(
         &mut self, ctx: &GpuContext, renderer: &Renderer, world: &World,
     ) -> Result<PumpStats> {
-        let material_tag = |tag| tag == TAG_TEXTURES
+        let material_tag = |tag: u64| tag == TAG_TEXTURES
             || (tag & crate::cc0_runtime::TAG_CC0 != 0 && tag >> 58 == 0);
         anyhow::ensure!(self.uploads.pending_tags().all(material_tag), "material prefetch found a non-material upload");
         self.poll_kit_maps(renderer, true)?;
