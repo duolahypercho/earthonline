@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 mod objects;
+mod stable;
 
 type Check<T> = Result<T, &'static str>;
 
@@ -532,6 +533,10 @@ impl Sample<'_> {
                 Err(reason) => json!({"state":"unavailable", "reason":reason}),
             };
             objects::export(&mut result, &parents, &counts, objects, lanes, roster, banks, later.is_ok())?;
+            if let (Some(keys), Ok(_)) = (keys, later) {
+                let extra = stable::describe(&result, keys, self.slots, banks);
+                result["replay_identity"] = json!(extra);
+            }
         }
         Ok(result)
     }
@@ -833,6 +838,7 @@ mod tests {
         });
         let mut bank = CapturedBank {
             object: 1, first_serial: 4, serial: 6, cluster_base: 40, exact_replay: true,
+            exact_order: crate::cluster_draw::kit::ReplayOrder::capture(&[0, 3, 6, 9]),
             clusters: vec![Cluster {
                 page: MISSING, coarse_count: 12, ..Cluster::zeroed()
             }].into(),
@@ -889,10 +895,12 @@ mod tests {
         assert_eq!(stale["object_export"]["unavailable_camera_selection_shaded_pixels"], 2);
         bank.serial = 6;
         bank.exact_replay = false;
+        bank.exact_order = None;
         let not_replay = read(mark, &roster, &bank, &keys);
         assert!(not_replay["by_object"][0]["cluster_source"]["selection"].is_null());
         assert_eq!(not_replay["object_export"]["unavailable_camera_selection_objects"], 1);
         bank.exact_replay = true;
+        bank.exact_order = crate::cluster_draw::kit::ReplayOrder::capture(&[0, 3, 6, 9]);
 
         for (field, bad) in [
             ("source", json!("Model")),
@@ -1017,6 +1025,7 @@ mod tests {
         use bytemuck::Zeroable;
         let bank = crate::cluster_draw::kit::CapturedBank {
             object: 2, first_serial: 9, serial: 10, cluster_base: 148, exact_replay: true,
+            exact_order: crate::cluster_draw::kit::ReplayOrder::capture(&[0, 3]),
             clusters: vec![crate::cluster_geometry::Cluster {
                 page: crate::cluster_geometry::MISSING, coarse_count: 3,
                 ..crate::cluster_geometry::Cluster::zeroed()

@@ -534,12 +534,52 @@ fn exact(id: u32, kind: ObjectKind, o: &GpuObject) -> Option<Candidate> {
 /// and the CPU mirror of the page table, never a geometry payload or lease.
 pub(crate) struct CapturedBank {
     pub object: u32,
+    // Frozen only for coverage evidence. Missing or malformed replay data
+    // invalidates the supplemental identity, never the original issued join.
+    pub exact_order: Option<ReplayOrder>,
     pub first_serial: u64,
     pub serial: u64,
     pub cluster_base: u32,
     pub exact_replay: bool,
     pub clusters: Box<[Cluster]>,
     pub slots: Box<[u32]>,
+}
+
+/// Source::ordered may regroup faces by material. A visibility ordinal is
+/// meaningful only together with this exact sequence of source index offsets.
+#[derive(Clone, Copy)]
+pub(crate) struct ReplayOrder {
+    pub triangles: u32,
+    pub sha256: [u8; 32],
+}
+
+impl ReplayOrder {
+    pub(crate) const MAX_TRIANGLES: usize = CAMERA_WORDS / 3;
+
+    pub(crate) fn capture(offsets: &[u32]) -> Option<Self> {
+        use sha2::{Digest, Sha256};
+        if offsets.is_empty() || offsets.len() > Self::MAX_TRIANGLES { return None; }
+        // Each whole-triangle source offset must occur exactly once. This
+        // bounded bitset is temporary, no copy of the source list is retained.
+        let mut seen = [0u64; Self::MAX_TRIANGLES.div_ceil(64)];
+        for &offset in offsets {
+            let i = (offset / 3) as usize;
+            if offset % 3 != 0 || i >= offsets.len() { return None; }
+            let bit = 1u64 << (i % 64);
+            if seen[i / 64] & bit != 0 { return None; }
+            seen[i / 64] |= bit;
+        }
+        // Hash the actual upload order as little-endian u32 values.
+        #[cfg(target_endian = "little")]
+        let digest = Sha256::digest(bytemuck::cast_slice::<u32, u8>(offsets));
+        #[cfg(target_endian = "big")]
+        let digest = {
+            let mut hash = Sha256::new();
+            for offset in offsets { hash.update(offset.to_le_bytes()); }
+            hash.finalize()
+        };
+        Some(Self { triangles: offsets.len() as u32, sha256: digest.into() })
+    }
 }
 
 /// Frozen CPU addresses used by the camera material pass. A bank may be
@@ -624,13 +664,15 @@ impl ClusterDraw {
             {
                 return None;
             }
+            // Only source replay has no cooked vertex range.
+            let exact_replay = parent.vertex_count == 0 && mesh.pages.is_empty();
             Some(CapturedBank {
                 object,
                 first_serial: r.born[bank],
                 serial: capture_serial?,
                 cluster_base: (self.static_clusters + bank * self.bank_clusters) as u32,
-                // Only source replay has no cooked vertex range.
-                exact_replay: parent.vertex_count == 0 && mesh.pages.is_empty(),
+                exact_replay,
+                exact_order: if exact_replay { ReplayOrder::capture(&mesh.coarse_indices) } else { None },
                 clusters: mesh.clusters.as_slice().into(),
                 slots: slots.into(),
             })

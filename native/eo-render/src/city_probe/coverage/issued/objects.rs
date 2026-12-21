@@ -256,7 +256,7 @@ fn bank_selection_requires_an_issued_witness_and_matching_generation() {
     use bytemuck::Zeroable;
 
     let mut bank = CapturedBank {
-        object: 7, first_serial: 4, serial: 6, cluster_base: 17, exact_replay: false,
+        object: 7, first_serial: 4, serial: 6, cluster_base: 17, exact_replay: false, exact_order: None,
         clusters: vec![Cluster {
             coarse_count: 6, fine_count: 12, page: 0, error_m: 0.5, ..Cluster::zeroed()
         }].into(),
@@ -297,6 +297,7 @@ fn bank_selection_requires_an_issued_witness_and_matching_generation() {
     bank.clusters[0].fine_count = 0;
     bank.slots = Box::default();
     bank.exact_replay = true;
+    bank.exact_order = crate::cluster_draw::kit::ReplayOrder::capture(&[0, 3, 6, 9]);
     assert_eq!(selection(&bank, &p, 6).unwrap()["exact_replay_pixels"], 9);
     p.shaded_slots.clear();
     assert!(selection(&bank, &p, 6).is_none());
@@ -314,7 +315,7 @@ fn camera_selection_needs_both_ancestor_pages_and_a_root() {
     let group = Cluster { page: 1, children: 2, parent: 3, error_m: 1., ..leaf };
     let root = Cluster { page: 2, parent: 0, error_m: 2., ..group };
     let mut bank = CapturedBank {
-        object: 7, first_serial: 4, serial: 6, cluster_base: 17, exact_replay: false,
+        object: 7, first_serial: 4, serial: 6, cluster_base: 17, exact_replay: false, exact_order: None,
         clusters: vec![leaf, group, root].into(),
         slots: vec![3, 7, 11].into(),
     };
