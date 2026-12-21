@@ -48,7 +48,9 @@ pub const RECEIVER_SWITCHES: [&str; 2] = [RECEIVERS_ON, RECEIVERS_OFF];
 const POSED_ON: &str = "--light-field-posed-receivers";
 const POSED_OFF: &str = "--no-light-field-posed-receivers";
 pub const POSED_SWITCHES: [&str; 2] = [POSED_ON, POSED_OFF];
-pub const COVERAGE_SWITCHES: [&str; 2] = ["--light-field-pose-coverage", "--no-light-field-pose-coverage"];
+const POSE_COVERAGE_ON: &str = "--light-field-pose-coverage";
+const POSE_COVERAGE_OFF: &str = "--no-light-field-pose-coverage";
+pub const COVERAGE_SWITCHES: [&str; 2] = [POSE_COVERAGE_ON, POSE_COVERAGE_OFF];
 const RAW_BLEND: &str = "let w = clamp(e.a, 0.0, 1.0) * lf.params.x;";
 const POSED_BLEND: &str =
     "let w = clamp(select(e.a, max(e.a, lf_pose_confidence), lf.params.z > 0.5 && lf_pose_used && e.a > 0.), 0., 1.) * lf.params.x;";

@@ -38,8 +38,11 @@ pub(super) fn specialize(mut src: String) -> String {
 }
 
 pub(super) fn coverage_active(posed: bool, args: &[String]) -> bool {
-    let [on, off] = super::COVERAGE_SWITCHES;
-    posed && args.iter().rev().find(|s| *s == on || *s == off).is_some_and(|s| s == on)
+    posed && args.iter().rev().find_map(|arg| match arg.as_str() {
+        super::POSE_COVERAGE_ON => Some(true),
+        super::POSE_COVERAGE_OFF => Some(false),
+        _ => None,
+    }).unwrap_or(false)
 }
 
 // Keep the common cache, cascade blend and query termination unchanged.
