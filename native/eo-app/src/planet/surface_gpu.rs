@@ -3,6 +3,7 @@
 use super::*;
 use eo_render::{cc0, pbr_pipeline as pbr, upload::UploadQueue};
 use std::time::{Duration, Instant};
+use wgpu::util::DeviceExt;
 
 struct Restore((u32, u32), bool);
 impl Drop for Restore {
@@ -83,14 +84,29 @@ fn planet_regional_bay_parking_uses_expanded_shared_vt() -> Result<()> {
     expanded_shared_vt(Path::new(&cache), Path::new(&package), SharedCase::Parking, false)
 }
 
+/// A dedicated exact test invocation; the ordinary raster parking test keeps
+/// its own unchanged profile and feedback/resolution assertions.
+#[test]
+fn planet_regional_bay_parking_secondary_material_hits() -> Result<()> {
+    if std::env::var("EO_PLANET_TEST_BAY_TRACE").as_deref() != Ok("1") {
+        eprintln!("SKIP optional isolated Bay Area secondary ray fixture");
+        return Ok(());
+    }
+    let cache = std::env::var_os("EO_PLANET_TEST_SHARED_VT").context("prepared shared VT fixture")?;
+    let package = std::env::var_os("EO_PLANET_BAY_PARKING").context("Bay parking package")?;
+    expanded_shared_vt(Path::new(&cache), Path::new(&package), SharedCase::ParkingTrace, false)
+}
+
 #[derive(Clone, Copy)]
 enum SharedCase {
     Paths,
     Asphalt,
     Parking,
+    ParkingTrace,
 }
 
 fn expanded_shared_vt(cache: &Path, package: &Path, case: SharedCase, measured: bool) -> Result<()> {
+    let started = Instant::now();
     require_serial_gpu_case(true)?;
     anyhow::ensure!(cache.join("cc0").is_dir(), "expected a prepared CC0 cache");
     let _restore = Restore(pbr::snapshot(), eo_assets::cc0::rough_mips());
@@ -115,6 +131,7 @@ fn expanded_shared_vt(cache: &Path, package: &Path, case: SharedCase, measured: 
     eo_render::virtual_texture::freeze_city_sources_with_shared(authored.materials.gpu.len())?;
     let features = look::ShaderFeatures {
         planet_ground_albedo: measured,
+        planet_trace_finishes: matches!(case, SharedCase::ParkingTrace),
         rt_gi: true,
         rt_reflect: true,
         rt_shadows: true,
@@ -143,7 +160,7 @@ fn expanded_shared_vt(cache: &Path, package: &Path, case: SharedCase, measured: 
         };
         compare_shared(
             &ctx, &mut renderer, (set, authored.clone()), &means,
-            cache, package, width, height, case, measured,
+            cache, package, width, height, case, measured, started,
         )
     };
     let with_refl = || rt_reflect::with_lumen_reflections(true, run);
@@ -174,6 +191,7 @@ fn compare_shared(
     height: u32,
     case: SharedCase,
     measured: bool,
+    started: Instant,
 ) -> Result<()> {
     use eo_assets::{cc0::Cc0Manifest, virtual_texture as vt};
     assert_eq!(renderer.look.compiled_features().planet_ground_albedo, measured,
@@ -182,7 +200,7 @@ fn compare_shared(
     // resident source receipt describe different parts of the same contract.
     let finish = match case {
         SharedCase::Paths => "concrete_floor_worn_001",
-        SharedCase::Asphalt | SharedCase::Parking => "clean_asphalt",
+        SharedCase::Asphalt | SharedCase::Parking | SharedCase::ParkingTrace => "clean_asphalt",
     };
     for name in REGIONAL_SCANS.into_iter().chain([finish]) {
         let asset = Cc0Manifest::get().asset(name).context("missing scan provenance")?;
@@ -195,6 +213,12 @@ fn compare_shared(
         }
         eprintln!("shared regional source {name}: {} {}", asset.page, asset.licence);
         assert!(eo_render::virtual_texture::city_source(name), "{name} was not admitted");
+    }
+
+    if matches!(case, SharedCase::ParkingTrace) {
+        assert!(!measured, "isolate surveyed secondary finish from base trace repaint");
+        assert!(renderer.look.compiled_features().planet_trace_finishes);
+        return compare_parking_trace(ctx, renderer, palette, means, cache, package, started);
     }
 
     // Twin Peaks has surveyed slopes in the planetary detail cut and no
@@ -1234,6 +1258,280 @@ fn compare_surveyed_path(
     Ok(())
 }
 
+
+// Read the actual regional scene's ray-query material and an independent
+// committed geometry intersection. No synthetic triangle or raster proxy
+// can satisfy this check. The case uses the shader's dielectric hit ABI.
+const PARKING_RAYS: &str = r#"
+@group(1) @binding(0) var<storage, read> parking_rays: array<vec4f>;
+@group(1) @binding(1) var<storage, read_write> parking_hits: array<vec4u>;
+@compute @workgroup_size(32)
+fn parking_probe(@builtin(global_invocation_id) id: vec3u) {
+    if (id.x >= arrayLength(&parking_rays)) { return; }
+    let i = id.x * 5u;
+    let o = parking_rays[id.x].xyz;
+    let d = vec3f(0., -1., 0.);
+    parking_hits[i] = vec4u(0xffffffffu);
+    for (var j = 1u; j < 5u; j++) { parking_hits[i + j] = vec4u(0u); }
+    var rq: ray_query;
+    rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, RT_MASK_SCENE, 0.001, 6., o, d));
+    while (rayQueryProceed(&rq)) {}
+    let raw = rayQueryGetCommittedIntersection(&rq);
+    if (raw.kind != RAY_QUERY_INTERSECTION_TRIANGLE || (raw.instance_custom_data & RT_DYN_BIT) != 0u) { return; }
+    let g = rt_geos[raw.instance_custom_data + raw.geometry_index];
+    parking_hits[i] = vec4u(raw.instance_custom_data, raw.geometry_index, raw.primitive_index, g.kind & 255u);
+    parking_hits[i + 1u] = vec4u(g.base_vertex, g.first_index, g.material, select(0u, 1u, lk_regional_view()));
+    let h = rt_hit_ex(o, d, 0.001, 6., false, 0.);
+    parking_hits[i + 2u] = bitcast<vec4u>(vec4f(h.albedo, h.rough));
+    parking_hits[i + 3u] = bitcast<vec4u>(vec4f(h.n, h.t));
+    parking_hits[i + 4u] = vec4u(bitcast<u32>(raw.t), h.flags, bitcast<u32>(h.metal), select(0u, 1u, h.hit));
+}
+"#;
+
+type ParkingHit = [u32; 20];
+
+struct ParkingRayProbe {
+    pipeline: wgpu::ComputePipeline,
+    group: wgpu::BindGroup,
+    out: wgpu::Buffer,
+    read: wgpu::Buffer,
+    count: u32,
+}
+
+impl ParkingRayProbe {
+    fn new(ctx: &GpuContext, renderer: &Renderer, rays: &[[f32; 4]]) -> Result<Self> {
+        let scene = renderer.view_rt_scene().context("regional ray scene not attached")?;
+        let d = &ctx.device;
+        let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("surveyed parking ray queries"),
+            entries: &[true, false].map(|read_only| wgpu::BindGroupLayoutEntry {
+                binding: u32::from(!read_only),
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }),
+        });
+        let pipeline_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(scene.bind_group_layout()), Some(&layout)],
+            immediate_size: 0,
+        });
+        let src = rt_scene::module_source(PARKING_RAYS);
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("real regional parking material queries"),
+            source: wgpu::ShaderSource::Wgsl(src.into()),
+        });
+        let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None, layout: Some(&pipeline_layout), module: &module,
+            entry_point: Some("parking_probe"), compilation_options: Default::default(), cache: None,
+        });
+        let input = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None, contents: bytemuck::cast_slice(rays), usage: wgpu::BufferUsages::STORAGE,
+        });
+        let size = (rays.len() * size_of::<ParkingHit>()) as u64;
+        let buffer = |usage| d.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size, usage, mapped_at_creation: false,
+        });
+        let out = buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+        let read = buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+        let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None, layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: input.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: out.as_entire_binding() },
+            ],
+        });
+        Ok(Self { pipeline, group, out, read, count: rays.len() as u32 })
+    }
+
+    fn read(&self, ctx: &GpuContext, renderer: &Renderer) -> Result<Vec<ParkingHit>> {
+        let scene = renderer.view_rt_scene().context("current regional ray scene")?;
+        assert!(scene.live());
+        let mut enc = ctx.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, scene.bind_group(), &[]);
+            pass.set_bind_group(1, &self.group, &[]);
+            pass.dispatch_workgroups(self.count.div_ceil(32), 1, 1);
+        }
+        enc.copy_buffer_to_buffer(&self.out, 0, &self.read, 0, self.out.size());
+        ctx.queue.submit([enc.finish()]);
+        let hits: Vec<ParkingHit> = bytemuck::pod_collect_to_vec(&eo_render::read_mapped(ctx, &self.read)?);
+        assert_eq!(hits.len(), self.count as usize);
+        Ok(hits)
+    }
+}
+
+fn parking_ground_hit(hit: &ParkingHit) -> bool {
+    let f = |i| f32::from_bits(hit[i]);
+    hit[3] == ObjectKind::Terrain as u32 && hit[6] == 0 && hit[7] == 1 && hit[19] == 1
+        && (f(16) - 3.).abs() < 0.02 && (f(15) - f(16)).abs() < 1e-5
+        && f(18) == 0. && f(13) > 0.
+        && hit[8..17].iter().all(|v| f32::from_bits(*v).is_finite())
+}
+
+fn parking_finish(hit: &ParkingHit) -> [f32; 4] {
+    std::array::from_fn(|i| f32::from_bits(hit[8 + i]))
+}
+
+fn same_parking_hit(a: &ParkingHit, b: &ParkingHit) {
+    assert!(parking_ground_hit(a) && parking_ground_hit(b), "lost terrain hit: {a:?} {b:?}");
+    // A replacement TLAS can allocate different instance slots. Its actual
+    // triangle, packed terrain range and committed world-space depth must agree.
+    assert_eq!(&a[1..8], &b[1..8], "survey changed the intersected geometry");
+    assert_eq!(a[17..], b[17..], "survey changed flags/metal/hit");
+    for i in 12..=16 {
+        assert!((f32::from_bits(a[i]) - f32::from_bits(b[i])).abs() < 1e-5,
+            "survey changed the hit depth or normal at channel {i}");
+    }
+}
+
+fn compare_parking_trace(
+    ctx: &GpuContext, renderer: &mut Renderer, palette: (Arc<KitSet>, Arc<AuthoredSet>),
+    means: &[[f32; 3]], cache: &Path, package: &Path, started: Instant,
+) -> Result<()> {
+    let limit = || -> Result<()> {
+        anyhow::ensure!(started.elapsed() < Duration::from_secs(55), "parking ray test exceeded its device slot");
+        Ok(())
+    };
+    let bay = BayParking::prepare(package, palette.clone())?;
+    // Independently classify a dense set of vertical ground rays near the
+    // source edge. Hold their origins across every cut and residency change.
+    let mut rays = Vec::new();
+    let mut interiors = Vec::new();
+    for j in -6..=6 {
+        for i in -6..=6 {
+            let x = f64::from(bay.camera.eye.x) + (f64::from(i) + 0.23) * 0.36;
+            let z = f64::from(bay.camera.eye.z) + (f64::from(j) - 0.17) * 0.36;
+            let floor = bay.off.ground.support(x, z).context("parking ray ground support")?;
+            assert!((floor - bay.on.ground.support(x, z).context("same parking support")?).abs() < 0.001);
+            let geo = bay.off.scene.frame.world([x, floor, z]).geodetic().context("parking ray oracle")?;
+            let [e, _, s] = bay.survey.local(GeoPos::new(geo.lat(), geo.lon(), 0.).unwrap().ecef());
+            let distance = eo_kit::frame::signed_distance_to_footprint(e, s, &bay.ring);
+            if distance.abs() < 0.35 || geo.height() < 0.05 { continue; }
+            rays.push([x as f32, (floor + 3.) as f32, z as f32, 0.]);
+            interiors.push(distance < 0.);
+        }
+    }
+    assert!(rays.len() >= 20);
+    assert!(renderer.set_planet(ctx, Some(&bay.off.scene), false));
+    assert!(renderer.attach_cc0(ctx) > 0);
+    renderer.cc0.set_options(cc0::RUN_DEFAULT);
+    let probe = ParkingRayProbe::new(ctx, renderer, &rays)?;
+    let draw = |renderer: &mut Renderer, label: &str, attached: bool, active: bool, changes: u64| -> Result<(Vec<ParkingHit>, serde_json::Value)> {
+        limit()?;
+        survey_readback(ctx, renderer, &bay.camera, 320, 180, label, None, &[], 1)?;
+        let lighting = renderer.planet_lighting_status().context("current regional lighting")?;
+        let status = lighting["trace_finishes"].clone();
+        assert_eq!(lighting["live"], true, "{label}: {lighting}");
+        assert_eq!(status["requested"], true);
+        assert_eq!(status["attached"], attached, "{label}: {status}");
+        assert_eq!(status["active"], active, "{label}: {status}");
+        if attached {
+            assert_eq!(status["updates"], changes, "{label}: {status}");
+            assert_eq!(status["published_scans"].as_array().unwrap().len(), usize::from(active));
+            if active {
+                assert!(status["traced_submissions_since_refresh"].as_u64().unwrap() > 0);
+                assert!(status["secondary_pass_submissions_since_refresh"].as_u64().unwrap() > 0);
+            }
+        }
+        Ok((probe.read(ctx, renderer)?, status))
+    };
+
+    let (cold, _) = draw(renderer, "parking-ray-unpublished-off", false, false, 0)?;
+    let ground: Vec<_> = cold.iter().enumerate().filter_map(|(i, h)| parking_ground_hit(h).then_some(i)).collect();
+    let inside = ground.iter().filter(|&&i| interiors[i]).count();
+    let outside = ground.len() - inside;
+    assert!(inside >= 8 && outside >= 8, "missing dry surveyed terrain rays {inside}/{outside}");
+    let equivalent = |hits: &[ParkingHit]| {
+        for &i in &ground {
+            same_parking_hit(&cold[i], &hits[i]);
+            assert_eq!(parking_finish(&cold[i]), parking_finish(&hits[i]), "unexpected material at ray {i}");
+        }
+    };
+    assert!(renderer.set_planet(ctx, Some(&bay.on.scene), false));
+    let (unpublished, _) = draw(renderer, "parking-ray-unpublished-on", true, false, 0)?;
+    bay.check_binding(renderer, false)?;
+    equivalent(&unpublished);
+
+    let mut runtime = crate::cc0_runtime::Cc0Runtime::start(
+        Some(cache.to_owned()), Instant::now(), vec![], bay.on.scene.direct_ground_layers(),
+    );
+    let mut uploads = UploadQueue::new(32 << 20);
+    while !runtime.settled() {
+        limit()?;
+        runtime.pump(renderer, &ctx.queue, &mut uploads, &palette.1.materials, Some(means));
+        let (stats, done) = uploads.pump(renderer, &ctx.queue);
+        runtime.after_pump(&done);
+        if stats.bytes != 0 {
+            ctx.queue.submit([]);
+            ctx.device.poll(wgpu::PollType::wait_indefinitely())?;
+        } else { std::thread::yield_now(); }
+    }
+    assert_eq!(runtime.report()["all_sources_loaded"], true);
+    let vt = renderer.cc0.virtual_report();
+    assert_eq!(vt["registration"]["shared_active"], true);
+    let asphalt = feedback_scan(&vt, "clean_asphalt")?;
+    assert_eq!(asphalt["fallback"], false);
+    assert_eq!(asphalt["pageable"], true);
+    assert_eq!(asphalt["pinned"], eo_assets::virtual_texture::PINNED as u64);
+    // Publication has arrived at the renderer, but no new frame has used it.
+    assert_eq!(renderer.planet_lighting_status().unwrap()["trace_finishes"]["active"], false);
+    assert!(!renderer.set_planet(ctx, Some(&bay.on.scene), false));
+    let (mapped, status) = draw(renderer, "parking-ray-published-on", true, true, 1)?;
+    bay.check_binding(renderer, true)?;
+    let scan = &status["published_scans"][0];
+    assert_eq!(scan["name"], "clean_asphalt");
+    let expected: [f32; 4] = serde_json::from_value(scan["linear_rgb_and_roughness"].clone())?;
+    let mut changed = 0;
+    let mut rough_changed = 0;
+    for &i in &ground {
+        same_parking_hit(&cold[i], &mapped[i]);
+        let old = parking_finish(&cold[i]);
+        let new = parking_finish(&mapped[i]);
+        if interiors[i] {
+            for (a, b) in new.into_iter().zip(expected) {
+                assert!((a - b).abs() < 1e-5, "wrong mapped scan at ray {i}: {new:?} vs {expected:?}");
+            }
+            changed += usize::from((0..3).any(|c| (new[c] - old[c]).abs() > 1e-4));
+            rough_changed += usize::from((new[3] - old[3]).abs() > 1e-5);
+        } else {
+            assert_eq!(new, old, "surveyed material escaped its source ring at ray {i}");
+        }
+    }
+    assert!(changed > inside / 2, "mapped albedo did not change on the surveyed receivers");
+    if (expected[3] - 0.9).abs() > 1e-5 {
+        assert_eq!(rough_changed, inside, "mapped dielectric roughness did not reach the hit");
+    }
+    eprintln!("parking way {}: actual terrain hits inside {inside}, outside {outside}, changed RGB {changed}, roughness {rough_changed}, mean {expected:?}", bay.lot);
+
+    renderer.cc0.set_options(cc0::RUN_DEFAULT & !cc0::RUN_GROUND);
+    let (masked, _) = draw(renderer, "parking-ray-ground-off", true, false, 2)?;
+    equivalent(&masked);
+    renderer.cc0.set_options(cc0::RUN_DEFAULT);
+    let matches_mapped = |hits: &[ParkingHit]| {
+        for &i in &ground {
+            same_parking_hit(&mapped[i], &hits[i]);
+            assert_eq!(parking_finish(&mapped[i]), parking_finish(&hits[i]));
+        }
+    };
+    let (again, _) = draw(renderer, "parking-ray-ground-on", true, true, 3)?;
+    matches_mapped(&again);
+
+    assert!(renderer.set_planet(ctx, Some(&bay.off.scene), false));
+    let (retired, _) = draw(renderer, "parking-ray-cut-retired", false, false, 0)?;
+    equivalent(&retired);
+    assert!(renderer.set_planet(ctx, Some(&bay.on.scene), false));
+    let (fresh, _) = draw(renderer, "parking-ray-cut-fresh", true, true, 1)?;
+    matches_mapped(&fresh);
+    renderer.set_planet(ctx, None, false);
+    limit()
+}
 
 struct BayParking {
     off: Cut,
