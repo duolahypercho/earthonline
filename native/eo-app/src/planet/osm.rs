@@ -45,6 +45,13 @@ pub(super) struct AsphaltArea {
     pub inferred: bool,
 }
 
+/// Closed, independently surveyed asphalt lot. The source is this way
+/// itself. Coordinates are X/Z metres in OsmSource::frame().
+pub(super) struct ParkingArea {
+    pub key: u64,
+    pub ring: Vec<[f64; 2]>,
+}
+
 pub(super) struct RoadMask {
     pub relation: u64,
     pub way: u64,
@@ -64,6 +71,7 @@ pub(super) struct Catalog {
     elevated: HashSet<u64>,
     footways: Vec<Footway>,
     asphalt: RoadCover,
+    parking: Vec<ParkingArea>,
     benches: Vec<bench::Bench>,
 }
 
@@ -93,6 +101,45 @@ fn explicit_part_height(part: &osm_buildings::Footprint) -> bool {
     }
 }
 
+// San Bruno and South San Francisco surveys only. These selective node and way extracts omit parent
+// relations. The ordinary manifest hash authenticates the sibling bytes
+// but cannot establish that an arbitrary closed outer is safe to fill.
+// The Bay Area surface inventory separately screened the pinned snapshot's
+// known area memberships and nearby exclusions. Restrict that evidence
+// to these exact source frames and complete (way, closed point count)
+// lists. A general importer needs producer-side exclusion evidence.
+fn audited_parking(meta: &OsmSource) -> Option<&'static [(u64, usize)]> {
+    if !meta.footways || !matches!(meta.profile, OsmProfile::BayArea) {
+        return None;
+    }
+    let origin = [meta.lat, meta.lon];
+    match meta.sha256.as_str() {
+        "111fff17db9f0dc9335d039b5349509005732ee116f896493d5f072baabad237"
+            if origin == [37.6261, -122.4118] =>
+        {
+            Some(&[(43676145, 5), (1257062590, 10), (1330449916, 7)])
+        }
+        "aac9e6cc8d7282aaddfe420458defa3b4245c1967f18083228994fcd9df509cd"
+            if origin == [37.6549, -122.4122] =>
+        {
+            Some(&[(366411792, 26)])
+        }
+        _ => None,
+    }
+}
+
+fn checked_parking(
+    lots: Vec<ParkingArea>,
+    expected: &[(u64, usize)],
+) -> Vec<ParkingArea> {
+    if lots.iter().map(|p| (p.key, p.ring.len())).eq(expected.iter().copied()) {
+        lots
+    } else {
+        eprintln!("planet: skipping incomplete or changed parking survey");
+        Vec::new()
+    }
+}
+
 impl Catalog {
     pub(super) fn open(path: &Path, meta: &OsmSource) -> Result<Self> {
         Self::open_for(path, meta, true, false)
@@ -100,6 +147,12 @@ impl Catalog {
 
     pub(super) fn open_for(
         path: &Path, meta: &OsmSource, furniture: bool, cover: bool,
+    ) -> Result<Self> {
+        Self::open_for_surveys(path, meta, furniture, cover, false)
+    }
+
+    pub(super) fn open_for_surveys(
+        path: &Path, meta: &OsmSource, furniture: bool, cover: bool, parking: bool,
     ) -> Result<Self> {
         let mut bytes = Vec::new();
         source_file(path)?.take(LIMIT + 1).read_to_end(&mut bytes)?;
@@ -109,8 +162,20 @@ impl Catalog {
         );
         let frame = meta.frame()?;
         let furniture = furniture && meta.furniture_sha256.is_some();
-        let (footways, mut benches, asphalt) = if meta.footways || furniture {
-            footways::survey_with_cover(&bytes, frame, meta.footways, furniture, cover)?
+        // Select only after verifying the exact bytes consumed below.
+        let pilot = if parking { audited_parking(meta) } else { None };
+        if parking && pilot.is_none() {
+            eprintln!("planet: parking unavailable outside the two audited Bay Area footway surveys");
+        }
+        let (footways, mut benches, asphalt, parking) = if let Some(expected) = pilot {
+            let (paths, seats, roads, lots) = footways::survey_with_parking(
+                &bytes, frame, meta.footways, furniture, cover, true,
+            )?;
+            (paths, seats, roads, checked_parking(lots, expected))
+        } else if meta.footways || furniture {
+            let (paths, seats, roads) =
+                footways::survey_with_cover(&bytes, frame, meta.footways, furniture, cover)?;
+            (paths, seats, roads, Vec::new())
         } else {
             Default::default()
         };
@@ -199,6 +264,7 @@ impl Catalog {
             elevated,
             footways,
             asphalt,
+            parking,
             benches,
         })
     }
@@ -232,6 +298,10 @@ impl Catalog {
 
     pub(super) fn asphalt_areas(&self) -> &[AsphaltArea] {
         &self.asphalt.areas
+    }
+
+    pub(super) fn parking_areas(&self) -> &[ParkingArea] {
+        &self.parking
     }
 
     pub(super) fn road_masks(&self) -> &[RoadMask] {
@@ -356,4 +426,57 @@ fn graded_roof_eligibility_precedes_osm_outline_inheritance() {
     assert_eq!(measured, vec![3]);
     assert_eq!(parts.len(), 2);
     assert_eq!(parts[0].tag("building:levels"), "13");
+}
+
+#[cfg(test)]
+mod parking_approval {
+    use super::*;
+
+    #[test]
+    fn planet_parking_requires_matching_producer_survey_and_origin() {
+        let mut source = OsmSource {
+            lat: 37.6261,
+            lon: -122.4118,
+            sha256: "111fff17db9f0dc9335d039b5349509005732ee116f896493d5f072baabad237".into(),
+            profile: OsmProfile::BayArea,
+            neighborhood: true,
+            graded_roofs: None,
+            footways: true,
+            furniture_sha256: None,
+        };
+        assert_eq!(audited_parking(&source).unwrap(), &[(43676145, 5), (1257062590, 10), (1330449916, 7)]);
+        source.lat = f64::from_bits(source.lat.to_bits() + 1);
+        assert!(audited_parking(&source).is_none());
+        source.lat = 37.6261;
+        source.lon = -122.4122;
+        assert!(audited_parking(&source).is_none());
+        source.lat = 37.6549;
+        assert!(audited_parking(&source).is_none());
+        source.sha256 = "aac9e6cc8d7282aaddfe420458defa3b4245c1967f18083228994fcd9df509cd".into();
+        assert_eq!(audited_parking(&source).unwrap(), &[(366411792, 26)]);
+        source.profile = OsmProfile::Berlin;
+        assert!(audited_parking(&source).is_none());
+        source.profile = OsmProfile::BayArea;
+        source.footways = false;
+        assert!(audited_parking(&source).is_none());
+        source.footways = true;
+        source.sha256.replace_range(0..1, "b");
+        assert!(audited_parking(&source).is_none());
+    }
+
+    #[test]
+    fn planet_parking_never_publishes_reordered_or_partial_eligibility() {
+        let lot = |key, count| ParkingArea { key, ring: vec![[0., 0.]; count] };
+        let expected = &[(7, 4), (9, 5)];
+        assert_eq!(checked_parking(vec![lot(7, 4), lot(9, 5)], expected).len(), 2);
+        for lots in [
+            vec![lot(7, 4)],
+            vec![lot(7, 4), lot(9, 4)],
+            vec![lot(7, 4), lot(10, 5)],
+            vec![lot(9, 5), lot(7, 4)],
+            vec![lot(7, 4), lot(9, 5), lot(10, 4)],
+        ] {
+            assert!(checked_parking(lots, expected).is_empty());
+        }
+    }
 }

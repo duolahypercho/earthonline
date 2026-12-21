@@ -349,6 +349,131 @@ fn read_outline(
     })
 }
 
+// Surface parking is a direct survey. In particular it supplies neither a
+// centreline nor a road width. Other parking forms and ambiguous grades need
+// different geometry. Accept only the small set of understood qualifiers.
+fn explicit_lot(t: &Tags) -> bool {
+    tag(t, "amenity") == Some("parking")
+        && tag(t, "parking") == Some("surface")
+        && tag(t, "surface") == Some("asphalt")
+        && t.iter().all(|(k, v)| match k.as_str() {
+            "amenity" | "parking" | "surface" => true,
+            "area" => v == "yes",
+            "level" | "layer" => matches!(v.as_str(), "0" | "0.0"),
+            "location" => matches!(v.as_str(), "surface" | "outdoor"),
+            "covered" | "bridge" | "tunnel" | "indoor" => v == "no",
+            "name" | "source" | "operator" | "access" | "fee" | "capacity" => v.len() <= 1024,
+            _ => false,
+        })
+}
+
+// Reject contacts too. Unlike adjoining road outlines, two independent
+// surveys have no shared-edge contract. Test nesting in either direction.
+fn lot_conflict(a: &Outline, b: &Outline) -> bool {
+    let near = |s: &Outline, t: &Outline| {
+        s.ring.iter().any(|&[x, z]| signed_distance_to_footprint(x, z, &t.poly) <= 0.001)
+    };
+    near(a, b) || near(b, a)
+        || a.ring.windows(2).any(|e| b.ring.windows(2).any(|f| touches(e, f)))
+}
+
+fn parking_areas(
+    bytes: &[u8],
+    elements: &[Element],
+    nodes: &BTreeMap<u64, Point>,
+    frame: LocalFrame,
+    road_count: usize,
+) -> Result<Vec<super::ParkingArea>> {
+    if !elements.iter().any(|e| e.kind == "way" && explicit_lot(&e.tags)) {
+        return Ok(Vec::new());
+    }
+    // Only Catalog can establish the producer evidence for omitted
+    // relations. Validate all supplied context separately. Nested relations
+    // cannot be resolved by this simple-ring survey, even with a valid ID.
+    let memberships: Memberships = serde_json::from_slice(bytes)?;
+    let mut relations = BTreeSet::new();
+    let mut members = BTreeSet::new();
+    let mut boundaries = BTreeSet::new();
+    let mut capacity = MAX_POINTS;
+    for (e, list) in elements.iter().zip(&memberships.elements) {
+        if e.kind != "relation" {
+            ensure!(list.members.is_empty(), "members outside a survey relation");
+            continue;
+        }
+        ensure!(
+            e.id != 0 && relations.insert(e.id) && !list.members.is_empty(),
+            "duplicate, invalid or empty survey relation"
+        );
+        capacity = capacity.checked_sub(list.members.len()).context("parking relation budget")?;
+        // A route can use open ways. Its membership still vetoes a parking
+        // candidate, but does not turn an unrelated line into an area.
+        let route = tag(&e.tags, "type") == Some("route")
+            && !active(&e.tags, "area")
+            && !active(&e.tags, "area:highway")
+            && !active(&e.tags, "building")
+            && !active(&e.tags, "building:part")
+            && tag(&e.tags, "amenity") != Some("parking")
+            && !list.members.iter().any(|m| matches!(m.role.as_str(), "outer" | "inner"));
+        for member in &list.members {
+            ensure!(member.id != 0, "invalid survey relation member");
+            match member.kind {
+                MemberKind::Way => {
+                    members.insert(member.id);
+                    if !route {
+                        boundaries.insert(member.id);
+                    }
+                }
+                MemberKind::Node if route => {}
+                _ => anyhow::bail!("unsupported parking exclusion dependency"),
+            }
+        }
+    }
+    let mut seen = BTreeSet::new();
+    let mut rings = BTreeMap::new();
+    let mut remaining = MAX_ROAD_POINTS;
+    let mut lots = road_count;
+    for way in elements.iter().filter(|e| e.kind == "way") {
+        ensure!(way.id != 0 && seen.insert(way.id), "invalid or duplicate survey way");
+        ensure!(seen.len() <= MAX_POINTS, "parking context budget");
+        let t = &way.tags;
+        let parking = tag(t, "amenity") == Some("parking");
+        if parking {
+            lots += 1;
+            ensure!(lots <= MAX_AREAS, "parking area budget");
+        }
+        // Check neighbouring closed ways too, including buildings, untagged
+        // holes and rejected parking rings. No clipping or filling conflicts.
+        let inline_ring = way.geometry.as_ref().is_some_and(|g| {
+            g.len() >= 3 && g[0].lat == g[g.len() - 1].lat && g[0].lon == g[g.len() - 1].lon
+        });
+        if !parking && !boundaries.contains(&way.id) && !inline_ring && !active(t, "area:highway")
+            && !active(t, "building") && !active(t, "building:part")
+            && !active(t, "area") && !active(t, "water") && !active(t, "waterway")
+            && !matches!(tag(t, "natural"), Some("water" | "wetland"))
+            && !(way.nodes.len() >= 4 && way.nodes.first() == way.nodes.last())
+        {
+            continue;
+        }
+        ensure!(!way.nodes.contains(&0), "invalid parking context node");
+        let mut ring = read_outline(way, nodes, frame, &mut remaining)?;
+        ring.candidate = explicit_lot(t) && !members.contains(&way.id);
+        rings.insert(way.id, ring);
+    }
+    ensure!(boundaries.is_subset(&seen), "incomplete parking context relation");
+    Ok(rings.iter().filter_map(|(&key, r)| {
+        if !r.candidate || rings.iter().any(|(&id, other)| id != key && lot_conflict(r, other)) {
+            return None;
+        }
+        // The grid stores f32 endpoints. Decline even a valid f64 outline
+        // if conversion would collapse an edge or introduce a crossing.
+        let packed = r.ring.iter().map(|p| p.map(|v| v as f32 as f64)).collect::<Vec<_>>();
+        if !simple(&packed) {
+            return None;
+        }
+        Some(super::ParkingArea { key, ring: r.ring.clone() })
+    }).collect())
+}
+
 // Road multipolygons can have entirely untagged member ways. Only a
 // complete simple outer with disjoint, strictly contained holes is supported.
 // A disjoint outer needs no holes, which may lie outside the API extract.
@@ -618,6 +743,18 @@ pub(super) fn survey_with_cover(
     furniture: bool,
     cover: bool,
 ) -> Result<(Vec<Footway>, Vec<super::bench::Bench>, super::RoadCover)> {
+    let (paths, seats, areas, _) = survey_with_parking(bytes, frame, ways, furniture, cover, false)?;
+    Ok((paths, seats, areas))
+}
+
+pub(super) fn survey_with_parking(
+    bytes: &[u8],
+    frame: LocalFrame,
+    ways: bool,
+    furniture: bool,
+    cover: bool,
+    parking: bool,
+) -> Result<(Vec<Footway>, Vec<super::bench::Bench>, super::RoadCover, Vec<super::ParkingArea>)> {
     let mut benches = Vec::new();
     let extract: Extract = serde_json::from_slice(bytes)?;
     let mut nodes = BTreeMap::new();
@@ -642,7 +779,7 @@ pub(super) fn survey_with_cover(
     }
     benches.sort_unstable_by_key(|b| b.key);
     if !ways {
-        return Ok((Vec::new(), benches, Default::default()));
+        return Ok((Vec::new(), benches, Default::default(), Vec::new()));
     }
     let areas = if cover {
         asphalt_areas(bytes, &extract.elements, &nodes, frame).unwrap_or_else(|err| {
@@ -651,6 +788,14 @@ pub(super) fn survey_with_cover(
         })
     } else {
         Default::default()
+    };
+    let lots = if parking {
+        parking_areas(bytes, &extract.elements, &nodes, frame, areas.areas.len()).unwrap_or_else(|err| {
+            eprintln!("planet: skipping optional parking survey: {err}");
+            Vec::new()
+        })
+    } else {
+        Vec::new()
     };
     let mut seen = BTreeSet::new();
     let mut paths = Vec::new();
@@ -725,13 +870,207 @@ pub(super) fn survey_with_cover(
         });
     }
     paths.sort_unstable_by_key(|path| path.key);
-    Ok((paths, benches, areas))
+    Ok((paths, benches, areas, lots))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    fn lot_fixture() -> Vec<Value> {
+        let mut e = vec![
+            json!({"type":"way","id":70,"nodes":[1,2,3,4,1],
+                "tags":{"amenity":"parking","parking":"surface","surface":"asphalt",
+                        "covered":"no","area":"yes","layer":"0","level":"0"}}),
+            json!({"type":"way","id":71,"nodes":[5,6],
+                "tags":{"highway":"footway","surface":"concrete","width":"1.5"}}),
+            json!({"type":"way","id":72,"nodes":[11,12,13,14,11],
+                "tags":{"area:highway":"primary","surface":"asphalt"}}),
+            json!({"type":"way","id":73,"nodes":[15,16],
+                "tags":{"highway":"primary","surface":"asphalt"}}),
+        ];
+        for (i, (x, y)) in [
+            (0,0), (4,0), (4,4), (0,4), (-1,-2), (3,-2), (1,1), (3,1), (3,3), (1,3),
+            (6,0), (10,0), (10,4), (6,4), (7,2), (9,2),
+        ].into_iter().enumerate() {
+            e.push(json!({"type":"node","id":i+1,"lat":-35.278 + y as f64*1e-4,"lon":149.1186 + x as f64*1e-4}));
+        }
+        e
+    }
+
+    #[test]
+    fn planet_parking_requires_a_separate_ground_asphalt_survey() -> Result<()> {
+        let input = lot_fixture();
+        let bytes = serde_json::to_vec(&json!({"elements":input}))?;
+        let (base, _, roads, off) = survey_with_parking(&bytes, frame(), true, false, true, false)?;
+        assert!(off.is_empty());
+        assert_eq!(roads.areas[0].sources, [73]);
+        assert!(survey_with_parking(&bytes, frame(), false, false, true, true)?.3.is_empty());
+        for cover in [false, true] {
+            let (paths, _, roads, lots) = survey_with_parking(&bytes, frame(), true, false, cover, true)?;
+            assert_eq!(paths, base);
+            assert_eq!(roads.areas.len(), usize::from(cover));
+            assert_eq!(lots.len(), 1);
+            let lot = &lots[0];
+            assert_eq!(lot.key, 70);
+            assert_eq!(lot.ring.len(), 5);
+            assert_eq!(lot.ring.first(), lot.ring.last());
+            // Local metres at the package origin, east positive, north negative.
+            assert!(lot.ring[0][0].hypot(lot.ring[0][1]) < 0.001);
+            assert!((36.0..37.0).contains(&lot.ring[1][0]));
+            assert!((-45.0..-44.0).contains(&lot.ring[3][1]));
+        }
+        let reject = |e: &[Value]| -> Result<()> {
+            let b = serde_json::to_vec(&json!({"elements":e}))?;
+            let (paths, _, roads, lots) = survey_with_parking(&b, frame(), true, false, true, true)?;
+            assert!(lots.is_empty());
+            assert_eq!(paths, base);
+            assert_eq!(roads.areas.len(), 1);
+            assert_eq!(roads.areas[0].key, 72);
+            assert_eq!(roads.areas[0].sources, [73]);
+            Ok(())
+        };
+        for (key, value) in [
+            ("surface", "paved"), ("parking", "multi-storey"), ("parking", "underground"),
+            ("bridge", "yes"), ("layer", "-1"), ("level", "0;1"), ("covered", "yes"),
+            ("highway", "residential"), ("surface:conditional", "gravel"), ("area", "no"),
+        ] {
+            let mut e = input.clone();
+            e[0]["tags"][key] = json!(value);
+            // A contradictory road tag also affects the road importer, so
+            // check that isolated case without a separate road survey.
+            if key == "highway" {
+                let b = serde_json::to_vec(&json!({"elements":e}))?;
+                assert!(survey_with_parking(&b, frame(), true, false, false, true)?.3.is_empty());
+            } else {
+                reject(&e)?;
+            }
+        }
+        for key in ["amenity", "surface", "parking"] {
+            let mut e = input.clone();
+            e[0]["tags"].as_object_mut().unwrap().remove(key);
+            reject(&e)?;
+        }
+        for ids in [json!([]), json!([1,2,3,4]), json!([1,2,3,999,1]),
+                    json!([1,3,2,4,1]), json!([1,2,2,3,1]), json!(vec![1; MAX_RING + 1])] {
+            let mut e = input.clone();
+            e[0]["nodes"] = ids;
+            reject(&e)?;
+        }
+        let mut far = input.clone();
+        far[4]["lat"] = json!(-35.1);
+        reject(&far)?;
+        for member in ["inner", "outer", ""] {
+            let mut e = input.clone();
+            e.push(json!({"type":"relation","id":90,"tags":{"type":"multipolygon"},
+                "members":[{"type":"way","ref":70,"role":member}]}));
+            reject(&e)?;
+        }
+        for ids in [json!([7,8,9,10,7]), json!([3,4,7,3]), json!([7,11,14,10,7])] {
+            let mut e = input.clone();
+            e.push(json!({"type":"way","id":80,"nodes":ids,"tags":{"building":"yes"}}));
+            reject(&e)?;
+        }
+        let mut e = input.clone();
+        e.push(input[0].clone());
+        reject(&e)?;
+        Ok(())
+    }
+
+    #[test]
+    fn planet_parking_separates_route_lines_and_requires_complete_boundaries() -> Result<()> {
+        let read = |extra: Vec<Value>| -> Result<Vec<u64>> {
+            let mut input = lot_fixture();
+            input.extend(extra);
+            let bytes = serde_json::to_vec(&json!({"elements":input}))?;
+            let (paths, _, roads, lots) = survey_with_parking(&bytes, frame(), true, false, true, true)?;
+            assert_eq!(paths.iter().map(|p| p.key).collect::<Vec<_>>(), [71]);
+            assert_eq!(roads.areas.len(), 1);
+            assert_eq!(roads.areas[0].sources, [73]);
+            Ok(lots.iter().map(|p| p.key).collect())
+        };
+        let route = json!({"type":"relation","id":90,"tags":{"type":"route","route":"foot"},
+            "members":[{"type":"way","ref":71,"role":""}]});
+        assert_eq!(read(vec![route.clone()])?, [70]);
+        assert!(read(vec![route.clone(), route.clone()])?.is_empty());
+        let mut linked = route.clone();
+        linked["members"][0]["ref"] = json!(70);
+        assert!(read(vec![linked])?.is_empty());
+        let mut boundary = route;
+        boundary["members"][0]["role"] = json!("outer");
+        assert!(read(vec![boundary])?.is_empty());
+        for kind in ["relation", "way"] {
+            let incomplete = json!({"type":"relation","id":90,"tags":{"type":"multipolygon"},
+                "members":[{"type":kind,"ref":999,"role":"outer"}]});
+            assert!(read(vec![incomplete])?.is_empty());
+        }
+        // A closed untagged inline hole must be seen even without node IDs.
+        let inline = json!({"type":"way","id":80,"geometry":[
+            {"lat":-35.2779,"lon":149.1187},{"lat":-35.2779,"lon":149.1188},
+            {"lat":-35.2778,"lon":149.1188},{"lat":-35.2779,"lon":149.1187}]});
+        assert!(read(vec![inline])?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn planet_parking_budget_never_truncates_the_source() -> Result<()> {
+        let mut e = Vec::new();
+        for lot in 0..=MAX_AREAS {
+            let id = 1 + 4 * lot;
+            for (j, (x, y)) in [(0,0), (1,0), (1,1), (0,1)].into_iter().enumerate() {
+                e.push(json!({"type":"node","id":id+j,"lat":-35.278 + y as f64*1e-4,
+                              "lon":149.1186 + (2*lot+x) as f64*1e-4}));
+            }
+            e.push(json!({"type":"way","id":300-lot,"nodes":[id,id+1,id+2,id+3,id],
+                "tags":{"amenity":"parking","parking":"surface","surface":"asphalt"}}));
+            if lot + 1 >= MAX_AREAS {
+                let b = serde_json::to_vec(&json!({"elements":e}))?;
+                let lots = survey_with_parking(&b, frame(), true, false, false, true)?.3;
+                if lot + 1 == MAX_AREAS {
+                    assert_eq!(lots.len(), MAX_AREAS);
+                    assert!(lots.windows(2).all(|w| w[0].key < w[1].key));
+                } else {
+                    assert!(lots.is_empty());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn planet_parking_verified_bay_package() -> Result<()> {
+        let Some(path) = std::env::var_os("EO_PLANET_BAY_PARKING").map(std::path::PathBuf::from) else {
+            eprintln!("SKIP optional Bay parking OSM package absent");
+            return Ok(());
+        };
+        let pkg = eo_assets::region::Package::open(&eo_data::DataPaths::discover()?.repo_root, &path)?;
+        let meta = pkg.osm.as_ref().context("missing Bay OSM survey")?;
+        let (origin, count, expected): (_, usize, &[(u64, usize)]) = match meta.sha256.as_str() {
+            "111fff17db9f0dc9335d039b5349509005732ee116f896493d5f072baabad237" =>
+                ([37.6261, -122.4118], 90, &[(43676145, 5), (1257062590, 10), (1330449916, 7)]),
+            "aac9e6cc8d7282aaddfe420458defa3b4245c1967f18083228994fcd9df509cd" =>
+                ([37.6549, -122.4122], 87, &[(366411792, 26)]),
+            _ => anyhow::bail!("unexpected Bay parking source"),
+        };
+        assert_eq!([meta.lat, meta.lon], origin);
+        let off = super::super::Catalog::open_for(&path, meta, true, true)?;
+        // The pilot must never substitute its own pin for the package's
+        // native digest check, even when the requested feature is active.
+        let mut wrong = serde_json::from_value::<eo_assets::region::OsmSource>(serde_json::to_value(meta)?)?;
+        wrong.sha256 = "0".repeat(64);
+        let error = super::super::Catalog::open_for_surveys(&path, &wrong, true, true, true)
+            .err().context("accepted wrong native survey digest")?;
+        assert!(error.to_string().contains("OSM source size or digest mismatch"));
+        let on = super::super::Catalog::open_for_surveys(&path, meta, true, true, true)?;
+        assert!(off.parking_areas().is_empty());
+        assert_eq!(on.keys().count(), count);
+        assert_eq!(off.keys().collect::<BTreeSet<_>>(), on.keys().collect::<BTreeSet<_>>());
+        assert_eq!(on.footways(), off.footways());
+        assert!(on.asphalt_areas().is_empty());
+        assert_eq!(on.parking_areas().iter().map(|p| (p.key, p.ring.len())).collect::<Vec<_>>(), expected);
+        Ok(())
+    }
 
     #[test]
     fn planet_cover_requires_closed_survey_and_unambiguous_interior() -> Result<()> {
