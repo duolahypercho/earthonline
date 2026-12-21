@@ -48,7 +48,7 @@ fn ls_none() -> LsOut {
 
 /// The record holding triangle `tri` of the list (the last whose first triangle is at or before it).
 fn ls_find(tri: u32) -> u32 {
-    let n = min(ls_list[0], LS_REC_CAP);
+    let n = min(ls_list[0], arrayLength(&ls_recs));
     var lo = 0u;
     var hi = max(n, 1u) - 1u;
     loop {

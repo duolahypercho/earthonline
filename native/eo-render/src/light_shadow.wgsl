@@ -782,17 +782,6 @@ fn ls_redraw_used(r: u32) -> bool {
     return r - LS_LAMP_REDRAWS < ls_frame.head.y;
 }
 
-fn ls_record_base(list: u32) -> u32 {
-    if (list < LS_LISTS) {
-        return list * LS_REC_CAP;
-    }
-    return LS_LISTS * LS_REC_CAP + (list - LS_LISTS) * LS_GROVE_CAP;
-}
-
-fn ls_record_cap(list: u32) -> u32 {
-    return select(LS_REC_CAP, LS_GROVE_CAP, list >= LS_LISTS);
-}
-
 fn ls_append(list: u32, rec: LsRec) {
     let slot = atomicAdd(&ls_lists[list * LS_LIST_WORDS], 1u);
     if (slot < ls_record_cap(list)) {

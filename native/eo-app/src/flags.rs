@@ -302,6 +302,13 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         json!(["--lumen-reflections", "opaque RT reflection resolve"]);
     status["launch_switches"]["lumen-reflection-hemisphere"]["specialized"] =
         json!(renderer.rt_reflect().is_some_and(|r| r.lumen_hemisphere_active()));
+    status["launch_switches"]["light-shadow-lamp-props-capacity"]["requires"] =
+        json!(["mapped lamp shadows", "storage for 16384 prop records"]);
+    let prop_capacity = renderer.light_shadow.stats().lamp_props_capacity;
+    status["launch_switches"]["light-shadow-lamp-props-capacity"]["specialized"] =
+        json!(prop_capacity == 16384);
+    status["launch_switches"]["light-shadow-lamp-props-capacity"]["installed_records"] =
+        json!(prop_capacity);
     status["launch_switches"]["rt-map-hold"]["requires"] =
         json!(["--rt-shadows", "city sun shadow map", "ray queries"]);
     status["launch_switches"]["rt-map-hold"]["specialized"] =
