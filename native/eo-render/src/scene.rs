@@ -154,6 +154,36 @@ impl GpuObject {
     pub fn object_kind(&self) -> u32 {
         self.kind & 0xff
     }
+
+    /// Reconstruct unbiased camera depth for the exact Kit object that won
+    /// the ordinary indexed draw. Probe, shadow and other draw paths cannot
+    /// use this conversion. Pass the compiled camera shader setting.
+    pub fn kit_camera_depth(&self, raw: f32, stabilized: bool) -> Option<f32> {
+        if self.object_kind() != ObjectKind::Kit as u32 || !(raw > 0. && raw <= 1.) {
+            return None;
+        }
+        if !stabilized {
+            return Some(raw);
+        }
+        // draw.wgsl hashes the uploaded palette base and the bounds in
+        // centimetres. The resolved per-pixel material is a different ID.
+        let mut h = ((self.material << 8) ^ self.object_kind()).wrapping_mul(2_654_435_761);
+        for (axis, multiplier) in [73_856_093, 19_349_663, 83_492_791].into_iter().enumerate() {
+            let cm = ((self.min[axis] + self.max[axis]) * 50.).round_ties_even();
+            if !cm.is_finite() || !(-2147483648.0..2147483648.0).contains(&cm) {
+                return None;
+            }
+            h ^= (cm as i32 as u32).wrapping_mul(multiplier);
+        }
+        for _ in 0..2 {
+            h = (h ^ (h >> 16)).wrapping_mul(0x045d_9f3b);
+        }
+        h ^= h >> 16;
+        let slot = if self.kind & 256 != 0 { 0 } else { 1 + h % 31 };
+        // look_common.wgsl::zstab_project, rank five in an eight-rank range.
+        let depth = raw / (1.0 - (3.0 * 4.5e-5 + slot as f32 * 1.2e-6));
+        (depth <= 1.0).then_some(depth)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
