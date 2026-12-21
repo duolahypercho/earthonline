@@ -174,9 +174,11 @@ impl Readback {
 
 /// Check the CPU Flight stamp already carried by the pending Status/Frame.
 /// Do not attach device evidence to a request from a different route.
-pub(super) fn matches_reply(report: &Value, reply: &Value) -> bool {
+pub(super) fn matches_reply(report: &Value, reply: &Value, input_active: bool) -> bool {
     let planet = &reply["planet"];
-    report["presented_revision"].is_string()
+    // Play actions can enter this batch after Status without a scene edit.
+    planet["input_active"].as_bool() == Some(input_active)
+        && report["presented_revision"].is_string()
         && report["presented_revision"] == reply["revision"]
         && ["view","cell","package_revision","eye_llh","feet_llh"].iter()
         .all(|&k| report["planet"][k] == planet[k])
@@ -190,14 +192,15 @@ mod tests {
     #[test]
     fn regional_live_readback_rejects_an_intervening_edit() {
         let mut reply = json!({
-            "revision":"a-4", "planet":{"view":"player"}, "rendering":{"planet":null}
+            "revision":"a-4", "planet":{"view":"player","input_active":false}, "rendering":{"planet":null}
         });
         let mut report = json!({"planet":{"view":"player"}, "cluster_status":null, "presented_revision":"a-5"});
-        assert!(!matches_reply(&report, &reply));
+        assert!(!matches_reply(&report, &reply, false));
         reply["revision"] = json!("a-5");
-        assert!(matches_reply(&report, &reply));
+        assert!(matches_reply(&report, &reply, false));
+        assert!(!matches_reply(&report, &reply, true));
         report["planet"]["view"] = json!("streaming");
-        assert!(!matches_reply(&report, &reply));
+        assert!(!matches_reply(&report, &reply, false));
     }
 
     fn bytes(words: &[u32]) -> Vec<u8> {

@@ -945,6 +945,7 @@ impl Session {
         let ground = (self.vehicle_observation_requested() && renderer.planet_scene().is_none()
             && renderer.agents.get().is_some_and(|g| g.enabled()))
             .then(vehicle_ground).flatten();
+        let planet_input_active = region_readback.is_some() && self.planet_input_active();
         let region = region_readback.map(|readback| {
             readback.and_then(|r| r.finish(renderer, frame, &self.scene.revision(), cam, viewport, planet))
                 .unwrap_or_else(|error| json!({"status":"unavailable","reason":error.to_string()}))
@@ -961,7 +962,7 @@ impl Session {
                     }
                     if let Some(receipt) = &region {
                         p.data["rendering"]["regional_clusters_gpu"] = if receipt["status"] != "recorded"
-                            || region_clusters::matches_reply(receipt, &p.data) {
+                            || region_clusters::matches_reply(receipt, &p.data, planet_input_active) {
                             receipt.clone()
                         } else { json!({"status":"unavailable","reason":"request and submitted regional cut differ"}) };
                     }
