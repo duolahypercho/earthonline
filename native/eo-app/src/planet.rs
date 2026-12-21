@@ -694,11 +694,6 @@ impl Flight {
     }
 
     fn leave_walk(&mut self) {
-        // Keep the active draw and ground for flight. A later landing uses
-        // Work::Land to rebuild collision against that exact retained cut.
-        if let Some(cut) = &mut self.active {
-            cut.island = None;
-        }
         self.grounded = false;
         self.walker = None;
         self.held_seats = None;
@@ -725,6 +720,12 @@ impl Flight {
             "KeyT" if self.eye.is_some() => {
                 self.jump_revision = None;
                 if self.grounded {
+                    // A settled takeoff relinquishes collision but keeps the
+                    // draw and ground. A cancelled replacement must leave the
+                    // previously committed island usable, including its seats.
+                    if self.pending.is_none() && let Some(cut) = &mut self.active {
+                        cut.island = None;
+                    }
                     self.leave_walk();
                     self.jump = None;
                     if self.pending.is_some() {

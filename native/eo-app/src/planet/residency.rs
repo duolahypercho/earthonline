@@ -550,6 +550,156 @@ fn with_split_canberra(label: &str, check: impl FnOnce([PathBuf; 2]) -> Result<(
 }
 
 #[test]
+fn planet_residency_pending_land_cancels_on_takeoff_and_sf_return() -> Result<()> {
+    with_split_canberra("land-cancel", |paths| {
+        let opts = route_options(&paths[0], &paths[1], false)?;
+        let grid = tests::grid();
+        let data = DataPaths::discover()?;
+        let terrain = Arc::new(eo_farshore::planet::terrain(&data, None)?);
+        let root = data.repo_root;
+        let first = Package::open(&root, &paths[0])?;
+        let second = Package::open(&root, &paths[1])?;
+        assert_ne!(first.revision, second.revision);
+        for (city, ready) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut fly = FlyMode::default();
+            let mut f = Flight::start(
+                &opts,
+                Some(terrain.clone()),
+                GeoFrame::new(Frame::sf(), 1., 1.),
+                &mut fly,
+                &grid,
+            )?;
+            assert_eq!(f.arrivals[0].0, f.arrivals[1].0);
+            assert!(f.key("Digit6"));
+            tests::settle(&mut f, &mut fly, &grid);
+            let cut = f.active();
+            assert_eq!(cut.package_revision, Some(first.revision));
+            assert!(cut.island.is_none() && f.walker.is_none());
+            let old_scene = Arc::downgrade(&cut.scene);
+            let old_ground = Arc::downgrade(&cut.ground);
+            let owner = cut.focus;
+            let pose = (fly.eye, fly.yaw, fly.pitch);
+
+            // Hold the actual landing request on either side of cancellation.
+            // The real worker fits the island and publishes its normal done
+            // event. Relay only the one-shot result so we can inspect it.
+            let (tx, commands) = mpsc::sync_channel(3);
+            let worker = std::mem::replace(&mut f.tx, tx);
+            assert!(f.key("KeyT"));
+            f.advance(fly.eye, &mut fly, &grid)?;
+            assert!(f.pending.is_some() && f.reply.is_some());
+            let Command::Build { work, clearance, preferred, reply } = commands.try_recv()? else {
+                anyhow::bail!("missing landing request");
+            };
+            assert!(matches!(&work, Work::Land { .. }));
+            assert_eq!(preferred, Some(first.revision));
+            let publish = || -> Result<bool> {
+                let (relay, result) = mpsc::sync_channel(1);
+                worker.try_send(Command::Build { work, clearance, preferred, reply: relay })
+                    .map_err(|_| anyhow::anyhow!("landing worker unavailable"))?;
+                let landed = result.recv_timeout(std::time::Duration::from_secs(10))??;
+                let island = landed.island.as_ref().context("cancel test needs a real island")?;
+                assert_eq!(island.owner, owner);
+                assert_eq!(landed.package_revision, Some(first.revision));
+                assert!(Arc::ptr_eq(&island.ground, &old_ground.upgrade().unwrap()));
+                assert!(Arc::ptr_eq(&landed.scene, &old_scene.upgrade().unwrap()));
+                Ok(reply.send(Ok(landed)).is_ok())
+            };
+            let delayed = if ready {
+                assert!(publish()?);
+                None
+            } else {
+                Some(publish)
+            };
+            assert!(f.key(if city { "Digit5" } else { "KeyT" }));
+            if city {
+                f.advance(fly.eye, &mut fly, &grid)?;
+                assert!(f.active.is_none() && f.view(&fly, 1.).is_none());
+                assert!(f.take_camera_cut() && !f.take_camera_cut());
+                #[cfg(unix)]
+                {
+                    let status = f.live_status(&fly);
+                    assert_eq!(status["view"], "city");
+                    for key in ["cell", "collision", "contact", "resident_geometry", "package_revision"] {
+                        assert!(status.get(key).is_none(), "{key}");
+                    }
+                }
+            } else {
+                assert_eq!(pose, (fly.eye, fly.yaw, fly.pitch));
+                assert!(Arc::ptr_eq(&old_scene.upgrade().unwrap(), &f.active().scene));
+                assert!(f.active().island.is_none());
+                #[cfg(unix)]
+                {
+                    let status = f.live_status(&fly);
+                    assert_eq!(status["view"], "flight");
+                    assert_eq!(status["collision"], false);
+                    assert!(status["contact"].is_null());
+                }
+            }
+            assert!(f.pending.is_some() && f.reply.is_none() && !f.grounded && f.walker.is_none());
+            let retire = commands.try_recv()?;
+            assert!(matches!(&retire, Command::Retire));
+            // Re-enter before the old completion drains. SF visits the other
+            // package at exactly the same origin. Takeoff re-lands in place.
+            assert!(f.key(if city { "Digit7" } else { "KeyT" }));
+            if let Some(publish) = delayed {
+                let before = fly.eye;
+                f.advance(before, &mut fly, &grid)?;
+                assert!(f.pending.is_some() && f.jump.is_some() && f.walker.is_none());
+                assert_eq!(fly.eye, before);
+                assert!(!publish()?);
+            }
+            // Preserve FIFO: the cancelled build precedes retirement.
+            worker.try_send(retire).map_err(|_| anyhow::anyhow!("retirement unavailable"))?;
+            assert!(matches!(commands.try_recv(), Err(mpsc::TryRecvError::Empty)));
+            f.tx = worker;
+            if city {
+                assert!(old_scene.upgrade().is_none() && old_ground.upgrade().is_none());
+            }
+            tests::settle(&mut f, &mut fly, &grid);
+            if city {
+                assert_eq!(f.active().package_revision, Some(second.revision));
+                assert!(f.active().island.is_none() && f.walker.is_none());
+                assert!(f.key("KeyT"));
+                tests::settle(&mut f, &mut fly, &grid);
+            }
+            let expected = if city { &second } else { &first };
+            let current = f.active();
+            assert_eq!(current.package_revision, Some(expected.revision));
+            assert_eq!(current.pinned, Some(expected.revision));
+            assert_eq!(current.focus, owner);
+            assert_eq!(current.scene.objects.len(), 2);
+            for (site, _) in &current.scene.objects {
+                assert!(expected.members(site.owner()).any(|id| id == &site.object));
+            }
+            let island = current.island.as_ref().context("re-entry lost collision")?;
+            assert!(Arc::ptr_eq(&island.ground, &current.ground));
+            assert_eq!(island.owner, owner);
+            assert!(f.pending.is_none() && f.reply.is_none() && f.grounded);
+            assert!(f.walker.as_ref().context("re-entry lost walker")?.eye().distance(fly.eye) < 1e-6);
+            #[cfg(unix)]
+            {
+                let status = f.live_status(&fly);
+                assert_eq!(status["view"], "walking");
+                assert_eq!(status["collision"], true);
+                assert_eq!(status["contact"]["cell"], status["cell"]);
+                assert_eq!(status["contact"]["grounded"], true);
+            }
+            let last_scene = Arc::downgrade(&current.scene);
+            let last_ground = Arc::downgrade(&current.ground);
+            f.city_view();
+            fly.leave();
+            assert!(last_scene.upgrade().is_none() && last_ground.upgrade().is_none());
+            assert!(old_scene.upgrade().is_none() && old_ground.upgrade().is_none());
+            assert!(f.active.is_none() && f.walker.is_none() && !f.grounded);
+            #[cfg(unix)]
+            assert_eq!(f.live_view(&fly), live::View::Player);
+        }
+        Ok(())
+    })
+}
+
+#[test]
 fn planet_residency_same_origin_keys_pin_disjoint_surveys() -> Result<()> {
     with_split_canberra("overlap", |paths| {
         let opts = route_options(&paths[0], &paths[1], false)?;
