@@ -174,7 +174,12 @@ impl Comparison {
         let d = &bytes[3 * HDR..4 * HDR];
         let z = &bytes[4 * HDR..4 * HDR + DEPTH];
         let u = &bytes[4 * HDR + DEPTH..SORTED];
-        let hash = |data: &[u8]| format!("{:x}", Sha256::digest(data));
+        let hash = |data: &[u8]| {
+            Sha256::digest(data)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        };
         let mut result = compare(a, b, c, d, z, u);
         result["status"] = json!("read");
         result["sha256"] = json!({
