@@ -4958,6 +4958,10 @@ impl Renderer {
             }
             _ => None,
         };
+        if let Some(planet) = &self.planet {
+            // The same live scene, primary depth and MRT admission as GroundV.
+            planet.encode_blades(self, enc, rt.is_some());
+        }
         // A view can satisfy the attachment checks but lose its final
         // resident instance during update. Do not bridge that visibility gap.
         if rt_eligible && rt.is_none() {
@@ -5166,7 +5170,11 @@ impl Renderer {
                 if part != CityPart::Rest {
                     planet.encode(&mut pass, self, opaque_city, ownership.as_ref(), part == CityPart::Opaque, regional_clusters);
                 }
-                if !planet.space && part != CityPart::Opaque { self.look.draw_sky(&mut pass); }
+                if part == CityPart::Opaque {
+                    if let Some(blades) = planet.blades() { blades.draw(&mut pass, &self.look); }
+                } else if !planet.space {
+                    self.look.draw_sky(&mut pass);
+                }
                 return;
             }
             pass.set_bind_group(0, &draw_bg, &[]);

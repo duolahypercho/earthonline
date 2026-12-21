@@ -254,6 +254,14 @@ pub(crate) struct Draw {
 }
 
 impl Draw {
+    pub(super) fn encode_blades(&self, r: &Renderer, enc: &mut wgpu::CommandEncoder, traced: bool) {
+        if let Some(s) = &self.surface { s.encode_blades(&self._scene, r, enc, traced); }
+    }
+
+    pub(super) fn blades(&self) -> Option<&crate::lawn_blades::regional::Blades> {
+        self.surface.as_ref()?.blades()
+    }
+
     pub(super) fn refresh_bindings(&self, renderer: &Renderer, device: &wgpu::Device) {
         if let Some(draw) = &self.buildings {
             *draw.facade.detail.lock().unwrap() = renderer.facade.detail.lock().unwrap().clone();
@@ -319,6 +327,19 @@ impl Draw {
 }
 
 impl Renderer {
+    /// Cut-local commands only. The caller supplies the submission/cut identity.
+    pub fn planet_blade_status(&self) -> Option<serde_json::Value> {
+        Some(self.planet.as_ref()?.blades()?.status())
+    }
+
+    /// After encode_camera, on the same encoder and before another camera.
+    pub fn copy_planet_blade_evidence(
+        &self, enc: &mut wgpu::CommandEncoder, dst: &wgpu::Buffer, offset: u64,
+    ) -> bool {
+        self.planet.as_ref().and_then(Draw::blades)
+            .is_some_and(|b| b.copy_draw_evidence(enc, dst, offset))
+    }
+
     pub fn planet_scene(&self) -> Option<&Scene> {
         self.planet.as_ref().map(|draw| draw._scene.as_ref())
     }
@@ -369,7 +390,7 @@ impl Renderer {
             clusters.park();
         }
         let d = &ctx.device;
-        let surface = scene.surface.as_ref().filter(|_| !space).map(|s| s.upload(d));
+        let mut surface = scene.surface.as_ref().filter(|_| !space).map(|s| s.upload(d));
         let detail = surface.is_some();
         let paths = surface.as_ref().and_then(|s| s.paths.as_ref());
         let sward = surface.as_ref().and_then(|s| s.sward_layers);
@@ -441,6 +462,11 @@ impl Renderer {
             .map(|(light, city)| Box::new(light.upload(self, ctx, city, surface.as_ref(), &scene)));
         let trace_pipeline = trace.as_ref().map(|_| reusable
             .and_then(|p| p.trace_pipeline.clone()).unwrap_or_else(|| build_pipeline(true)));
+        if trace.is_some()
+            && let (Some(dst), Some(old)) = (surface.as_mut(), reusable.and_then(|p| p.surface.as_ref()))
+        {
+            dst.reuse_blade_pipelines(old);
+        }
         let buffer = |contents, usage| {
             d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("resident globe"),

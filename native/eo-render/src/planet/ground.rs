@@ -174,6 +174,8 @@ pub(super) struct Draw {
     pending_scans: AtomicBool,
     bound_scans: AtomicBool,
     pub(super) sward_layers: Option<[u32; 2]>,
+    blades: OnceLock<Option<Box<crate::lawn_blades::regional::Blades>>>,
+    blade_pipes: Option<crate::lawn_blades::regional::Pipelines>,
     pending_turf: AtomicBool,
     bound_turf: AtomicBool,
     // Bound to this draw, never to the shared worker Scene or a reusable pipeline.
@@ -210,6 +212,8 @@ impl Surface {
         Draw {
             paths,
             sward_layers,
+            blades: OnceLock::new(),
+            blade_pipes: None,
             pending_turf: AtomicBool::new(false),
             bound_turf: AtomicBool::new(false),
             mask: buffer(
@@ -230,6 +234,42 @@ impl Surface {
 }
 
 impl Draw {
+    pub(super) fn reuse_blade_pipelines(&mut self, old: &Self) {
+        // Only immutable pipelines survive cut replacement. No old tables,
+        // arguments, chart coordinates, wind bindings or counters carry over.
+        self.blade_pipes = old.blades().map(|b| b.pipes.clone())
+            .or_else(|| old.blade_pipes.clone());
+    }
+
+    pub(super) fn blades(&self) -> Option<&crate::lawn_blades::regional::Blades> {
+        self.blades.get()?.as_deref()
+    }
+
+    pub(super) fn encode_blades(&self, scene: &Scene, r: &Renderer, enc: &mut wgpu::CommandEncoder, traced: bool) {
+        use crate::lawn_blades::regional::Blades;
+        if let Some(b) = self.blades() { b.retire(); }
+        let Some(ids) = self.sward_layers else { return };
+        if !traced || !self.pending_turf.load(Ordering::Relaxed)
+            || !Blades::available(r, ids) { return; }
+        let Some(paths) = self.paths.as_ref() else { return };
+        let Some((vp, eye, _, _)) = r.look.current_camera() else { return };
+        let Some((axes, bounds)) = scene.surface.as_ref()
+            .and_then(|s| s.paths.as_ref()).and_then(paths::Paths::blade_region) else { return };
+        if !Blades::near(eye, axes, bounds) { return; }
+        let blades = self.blades.get_or_init(|| {
+            crate::look::with_shader_features(r.look.compiled_features(), || {
+                if !Blades::supported() { return None; }
+                let support = paths::terrain_support(scene)?;
+                Blades::new(r, self.blade_pipes.as_ref(), ids, paths.query_buffer(),
+                    &support.bytes, support.axes, support.bounds, support.height, paths::blade_shader).map(Box::new)
+            })
+        });
+        if let Some(b) = blades {
+            b.update(r, &r.queue, vp, eye, true);
+            b.encode(enc);
+        }
+    }
+
     // Return the effective raster mode. A failed stage leaves the previous
     // bytes installed. Suppress stale measured trace data on rollback and
     // avoid retrying the same failed request each frame.
@@ -432,10 +472,13 @@ impl Renderer {
             "early_direct_eligible": draw._scene.direct_ground_layers().is_some(),
             "streamed_pool": crate::pbr_pipeline::texture_stream(),
             "surface_bytes": surface.map_or(0, Surface::bytes),
-            "surface_gpu_bytes": draw.surface.as_ref().map_or(0, |s| s.mask.size() + s.chart.size() + s.paths.as_ref().map_or(0, paths::Bindings::gpu_bytes)),
+            "surface_gpu_bytes": draw.surface.as_ref().map_or(0, |s| s.mask.size() + s.chart.size()
+                + s.paths.as_ref().map_or(0, paths::Bindings::gpu_bytes)
+                + s.blades().map_or(0,|b| b.bytes)),
             "path_candidates": surface.map_or(0, |s| s.paths_requested),
             "turf": draw.surface.as_ref().and_then(|s| s.sward_layers.map(|ids| {
                 serde_json::json!({
+                    "blades": s.blades().map(|b| b.status()),
                     "layers": ids, "source": SWARD,
                     "backing": ids.map(|id| self.cc0.material_layer_status(id).json()),
                     "clump_sward": self.look.compiled_features().clump_sward,

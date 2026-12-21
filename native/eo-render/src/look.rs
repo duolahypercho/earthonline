@@ -4117,6 +4117,22 @@ fn sf_select_full(
     virtual_textures: bool,
     vsm_page_first: bool,
 ) -> String {
+    sf_select_receiver(src, weather_fx_floor, aaa_buildings, park_aaa_mask, interior_volumes,
+        tag_iv_for_props, world_decals_mask, virtual_textures, vsm_page_first, false)
+}
+
+fn sf_select_receiver(
+    src: &str,
+    weather_fx_floor: bool,
+    aaa_buildings: bool,
+    park_aaa_mask: bool,
+    interior_volumes: bool,
+    tag_iv_for_props: bool,
+    world_decals_mask: u32,
+    virtual_textures: bool,
+    vsm_page_first: bool,
+    regional_lawn: bool,
+) -> String {
     let f = shader_features();
     let on = |name: &str, iv_on: bool| match name {
         "FOLIAGE" => f.nature & NATURE_FOLIAGE != 0,
@@ -4209,7 +4225,7 @@ fn sf_select_full(
         // (`--hybrid-rooms`) Stage 2 Hybrid Interiors (city near/blend pipelines only)
         "HYBRID_ROOMS" => f.hybrid_rooms && weather_fx_floor,
         // (`--rt-shadows`) Primary hardware RT sun shadows (GSlot::K export in city near pipelines; full pass in rt_shadow/rt_composite)
-        "RT_SHADOWS" => f.rt_shadows && weather_fx_floor,
+        "RT_SHADOWS" => f.rt_shadows && (weather_fx_floor || regional_lawn),
         "RT_SHADOWS_ALL" => f.rt_shadows,
         "RT_LEAF_SHADOWS" => f.rt_shadows && f.rt_leaf_shadows,
         "FOLIAGE_VEL" => f.foliage_velocity,
@@ -6005,7 +6021,14 @@ pub fn city_shader_source_variant_probes(ambient: crate::ambient::ShaderLevels, 
 // Other analytic-sky users (lawns, rocks, preview models) have independent
 // layouts. Only the agent library shares the instance table with props.
 #[derive(Clone, Copy, PartialEq)]
-enum CityReceiver { City, Agents, Other }
+enum CityReceiver { City, Agents, Other, RegionalLawn }
+
+// This receiver has the blade layout, not the city's terrain, decals or
+// street features. Keep the primary sun export in its existing lighting hook.
+pub(crate) fn regional_lawn_source() -> String {
+    city_shader_source_variant_ex(crate::ambient::ShaderLevels::Plane, ShadowLevels::Near,
+        CityReceiver::RegionalLawn, false, false, false, false, 0, false, false)
+}
 
 pub(crate) fn agent_shader_source(ambient: crate::ambient::ShaderLevels, shadow: ShadowLevels) -> String {
     city_shader_source_variant_ex(ambient, shadow, CityReceiver::Agents, false, false, false, false, 0, false, false)
@@ -6029,12 +6052,12 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
     let virtual_textures = match receiver {
         CityReceiver::City => crate::virtual_texture::enabled(),
         CityReceiver::Agents => crate::virtual_texture::shared_city(),
-        CityReceiver::Other => false,
+        CityReceiver::Other | CityReceiver::RegionalLawn => false,
     };
     features.vsm_compact_receivers &= !single_probe;
     features.virtual_shadow_maps &= single_probe || !cfg!(target_os = "macos") || features.vsm_compact_receivers;
     let mut s = with_shader_features(features, || {
-        sf_select_full(
+        sf_select_receiver(
             &city_shader_parts_ex(ambient, shadow, single_probe, house_varyings, streetscape_varyings, park_pbr4k),
             weather_fx_floor,
             single_probe,
@@ -6044,6 +6067,7 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
             world_decals_mask,
             virtual_textures,
             vsm_page_first,
+            receiver == CityReceiver::RegionalLawn,
         )
     });
     if virtual_textures {
@@ -6114,7 +6138,7 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
                 "SF_WINDOW_SUNLIGHT",
                 "SF_GLASS_RT",
                 "SF_HYBRID_ROOMS",
-                "SF_RT_SHADOWS",
+                if receiver == CityReceiver::RegionalLawn { "" } else { "SF_RT_SHADOWS" },
                 "SF_TAA_POLISH",
                 "SF_TAAU",
                 "SF_RCAS",

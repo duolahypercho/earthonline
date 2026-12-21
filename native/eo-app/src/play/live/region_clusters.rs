@@ -2,12 +2,78 @@
 use super::{Camera, Value, json, Result, Context, ensure, wgpu};
 use crate::{fly::FlyMode, planet::Flight};
 use eo_render::Renderer;
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, OnceLock, Weak};
 
 const HEADER_WORDS: usize = 28;
 const COMMAND_WORDS: usize = 5;
 const LEAF_CAP: usize = 32_768;
 const HEADER_BYTES: u64 = (HEADER_WORDS * 4) as u64;
+const BLADE_BYTES: u64 = (COMMAND_WORDS * 4) as u64;
+
+#[derive(Clone, Copy)]
+pub(super) struct Requests {
+    clusters: bool,
+    blades: bool,
+}
+
+impl Requests {
+    pub(super) fn any(self) -> bool { self.clusters || self.blades }
+}
+
+pub(super) fn requests() -> Requests {
+    static ENABLED: OnceLock<Requests> = OnceLock::new();
+    *ENABLED.get_or_init(|| Requests {
+        clusters: std::env::var("EO_PLANET_CLUSTER_EVIDENCE").as_deref() == Ok("1"),
+        blades: std::env::var("EO_PLANET_BLADE_EVIDENCE").as_deref() == Ok("1"),
+    })
+}
+
+pub(super) struct Reports {
+    pub(super) clusters: Option<Value>,
+    pub(super) blades: Option<Value>,
+}
+
+impl Reports {
+    pub(super) fn unavailable(requests: Requests, error: anyhow::Error) -> Self {
+        let report = || json!({"status":"unavailable","reason":error.to_string()});
+        Self { clusters: requests.clusters.then(report), blades: requests.blades.then(report) }
+    }
+}
+
+#[derive(PartialEq)]
+struct BladeStamp {
+    status: Option<Value>,
+    turf: Value,
+    source: Value,
+}
+
+impl BladeStamp {
+    fn read(renderer: &Renderer) -> Self {
+        let surface = json!(renderer.planet_surface_status());
+        Self {
+            status: renderer.planet_blade_status(),
+            turf: surface["turf"].clone(),
+            source: surface["surveyed_paths"]["turf_grid"].clone(),
+        }
+    }
+    fn encoded(&self) -> bool {
+        self.status.as_ref().is_some_and(|s| s["last_draw_encoded"] == true)
+    }
+}
+
+struct BladeCopy {
+    stamp: BladeStamp,
+    copied: bool,
+}
+
+fn same_scene<T>(a: Option<&Weak<T>>, b: Option<&Weak<T>>) -> bool {
+    match (a,b) {
+        (Some(a),Some(b)) => a.ptr_eq(b) && a.strong_count() > 0,
+        (None,None) => true,
+        _ => false,
+    }
+}
+
 
 pub(in crate::play) struct Readback {
     buffer: wgpu::Buffer,
@@ -16,22 +82,28 @@ pub(in crate::play) struct Readback {
     revision: String,
     camera: Value,
     sampled: Value,
+    sampled_matrix: glam::Mat4,
     viewport: [u32; 2],
     planet: Value,
+    scene: Option<Weak<eo_render::planet::Scene>>,
     status: Option<Value>,
     copied: bool,
-    leaves: usize,
+    leaves: Option<usize>,
+    cluster_bytes: u64,
+    blade: Option<BladeCopy>,
 }
 
 fn camera_json(cam: &Camera) -> Value {
     json!({"eye_m":cam.eye.to_array(),"forward":cam.forward().to_array(),"fov_y_deg":cam.fov_y_deg})
 }
 
-fn cut(renderer: &Renderer, planet: (&Flight, &FlyMode), cam: &Camera) -> Result<Value> {
+fn cut(renderer: &Renderer, planet: (&Flight, &FlyMode), cam: &Camera)
+    -> Result<(Value, Option<Weak<eo_render::planet::Scene>>)> {
+
     let (flight, fly) = planet;
     let record = flight.live_status(fly);
     let view = fly.on.then(|| flight.view(fly, cam.aspect)).flatten();
-    match (view, renderer.planet_scene()) {
+    let scene = match (view, renderer.planet_scene()) {
         (Some((actual, scene, false)), Some(attached)) => {
             ensure!(std::ptr::eq(scene.as_ref(), attached) && actual.view_proj() == cam.view_proj()
                 && actual.eye == cam.eye && actual.forward() == cam.forward()
@@ -40,13 +112,17 @@ fn cut(renderer: &Renderer, planet: (&Flight, &FlyMode), cam: &Camera) -> Result
             ensure!(matches!(record["view"].as_str(), Some("flight" | "walking"))
                 && record["cell"].is_string() && record["package_revision"].is_string(),
                 "regional cut has not settled");
+            Some(Arc::downgrade(scene))
         }
-        (None, None) => ensure!(matches!(record["view"].as_str(), Some("city" | "player")),
-            "SF return has not settled"),
+        (None, None) => {
+            ensure!(matches!(record["view"].as_str(), Some("city" | "player")),
+                "SF return has not settled");
+            None
+        }
         _ => anyhow::bail!("no matching surface-level regional or SF camera"),
-    }
-    Ok(json!({"view":record["view"],"cell":record["cell"],"package_revision":record["package_revision"],
-        "eye_llh":record["eye_llh"],"feet_llh":record["feet_llh"]}))
+    };
+    Ok((json!({"view":record["view"],"cell":record["cell"],"package_revision":record["package_revision"],
+        "eye_llh":record["eye_llh"],"feet_llh":record["feet_llh"]}), scene))
 }
 
 fn bytes_for(leaves: usize) -> Option<u64> {
@@ -55,6 +131,35 @@ fn bytes_for(leaves: usize) -> Option<u64> {
 
 fn submission_bytes(leaves: usize) -> Option<u64> {
     bytes_for(leaves).map(|bytes| bytes + (bytes - HEADER_BYTES))
+}
+
+// The only blade indirect command is DrawIndexedIndirectArgs, exactly
+// 20 bytes. Keep a non-draw distinct from a submitted command with no roots.
+fn decode_blades(bytes: &[u8], copied: bool, stamp: &BladeStamp) -> Result<Value> {
+    ensure!(bytes.len() as u64 == BLADE_BYTES, "regional blade argument size mismatch");
+    let encoded = stamp.encoded();
+    ensure!(encoded == copied, "regional blade copy disagrees with draw");
+    if !copied {
+        ensure!(bytes.iter().all(|&b| b == 0), "unwritten regional blade receipt is nonzero");
+        return Ok(json!({"draw_state":"not_encoded", "instance_count":null, "active":false}));
+    }
+    let status = stamp.status.as_ref().context("regional blade draw status missing")?;
+    let count = status["index_count"].as_u64().context("regional blade index count missing")?;
+    let cap = status["candidates_max"].as_u64().context("regional blade candidate limit missing")?;
+    let generation = status["indirect_commands"].as_u64().context("regional blade draw generation missing")?;
+    ensure!(count > 0 && count % 3 == 0 && count <= u64::from(u32::MAX) &&
+        cap > 0 && cap <= u64::from(u32::MAX) && generation > 0,
+        "invalid regional blade draw contract");
+    let words: Vec<u32> = bytes.chunks_exact(4)
+        .map(|w| u32::from_le_bytes(w.try_into().unwrap())).collect();
+    ensure!(u64::from(words[0]) == count && u64::from(words[1]) <= cap &&
+        words[2..] == [0,0,0], "regional blade command differs from encoded layout");
+    Ok(json!({
+        "draw_state":if words[1] == 0 {"encoded_empty"} else {"encoded_nonempty"},
+        "instance_count":words[1], "active":words[1] > 0,
+        "draw_generation":generation, "words":words, "words_le_hex":command_hex(bytes),
+        "readback_sha256":eo_data::tables::sha256_hex(bytes)
+    }))
 }
 
 /// The first array preserves the selector's per-leaf evidence. The second
@@ -135,92 +240,167 @@ impl Readback {
     pub(super) fn record(
         device: &wgpu::Device, enc: &mut wgpu::CommandEncoder, renderer: &Renderer,
         frame: u64, revision: String, cam: &Camera, viewport: [u32; 2], planet: (&Flight, &FlyMode),
+        requests: Requests,
     ) -> Result<Self> {
         // MetalFX can finish and replace the opaque encoder even when
         // worker splitting is off. Do not certify that as one submission.
-        ensure!(!renderer.look.sky.options().metalfx,
+        ensure!(requests.any() && !renderer.look.sky.options().metalfx,
             "regional command readback requires a single encoder without MetalFX");
-        let planet = cut(renderer, planet, cam)?;
+        let (planet, scene) = cut(renderer, planet, cam)?;
         let jitter = renderer.look.sky.jitter();
         let sampled = Camera { jitter:[cam.jitter[0]+jitter[0],cam.jitter[1]+jitter[1]], ..*cam };
-        ensure!(renderer.look.current_camera() == Some((sampled.view_proj(), cam.eye,
+        let sampled_matrix = sampled.view_proj();
+        ensure!(renderer.look.current_camera() == Some((sampled_matrix, cam.eye,
             cam.forward(), cam.fov_y_deg.to_radians())), "regional sampled camera changed");
         let status = renderer.planet_cluster_status();
-        let leaves = status.as_ref().filter(|s| s["attached"] == true)
-            .map_or(Ok(0), |s| {
-                let n = s["leaves"].as_u64().context("missing regional leaf count")?;
-                usize::try_from(n).context("regional leaf count overflow")
-            })?;
-        let size = submission_bytes(leaves).context("regional readback leaf cap")?;
-        ensure!(renderer.planet_cluster_evidence_bytes(true) == (leaves > 0).then_some(size)
-            && size <= device.limits().max_buffer_size, "regional evidence allocation mismatch");
+        let (leaves, cluster_bytes) = if requests.clusters {
+            let leaves = status.as_ref().filter(|s| s["attached"] == true)
+                .map_or(Ok(0), |s| {
+                    let n = s["leaves"].as_u64().context("missing regional leaf count")?;
+                    usize::try_from(n).context("regional leaf count overflow")
+                })?;
+            let size = submission_bytes(leaves).context("regional readback leaf cap")?;
+            ensure!(renderer.planet_cluster_evidence_bytes(true) == (leaves > 0).then_some(size),
+                "regional evidence allocation mismatch");
+            (Some(leaves), size)
+        } else {
+            (None, 0)
+        };
+        let stamp = requests.blades.then(|| BladeStamp::read(renderer));
+        if let Some(stamp) = &stamp {
+            ensure!(stamp.turf["blades"] == json!(stamp.status), "regional blade status disagrees with surface");
+            if stamp.encoded() {
+                ensure!(stamp.turf["last_bound"] == true &&
+                    stamp.source["source_sha256"].as_str().is_some_and(|h|
+                        h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())) &&
+                    stamp.source["areas"].as_array().is_some_and(|a| !a.is_empty()),
+                    "regional blade draw lacks the actual surveyed turf surface");
+            }
+        }
+        let blade_bytes = if stamp.is_some() { BLADE_BYTES } else { 0 };
+        let size = cluster_bytes.checked_add(blade_bytes).context("regional evidence size overflow")?;
+        ensure!(size != 0 && size <= device.limits().max_buffer_size, "regional evidence allocation mismatch");
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("offscreen regional selector receipt"), size,
+            label: Some("offscreen regional evidence receipt"), size,
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         enc.clear_buffer(&buffer, 0, None);
-        let copied = renderer.copy_planet_cluster_evidence(enc, &buffer, 0, true);
-        ensure!(copied == status.as_ref().is_some_and(|s| s["active"] == true),
+        let copied = requests.clusters && renderer.copy_planet_cluster_evidence(enc, &buffer, 0, true);
+        ensure!(!requests.clusters || copied == status.as_ref().is_some_and(|s| s["active"] == true),
             "regional copy disagrees with encoded selection");
+        let blade = if let Some(stamp) = stamp {
+            let copied = renderer.copy_planet_blade_evidence(enc,&buffer,cluster_bytes);
+            ensure!(copied == stamp.encoded(), "regional blade copy disagrees with draw");
+            Some(BladeCopy { stamp,copied })
+        } else { None };
         let (send, ready) = mpsc::channel();
         enc.map_buffer_on_submit(&buffer, wgpu::MapMode::Read, .., move |result| {
             let _ = send.send(result);
         });
         Ok(Self { buffer, ready, frame, revision, camera:camera_json(cam),
-            sampled:json!({"jitter":sampled.jitter,"view_proj":sampled.view_proj().to_cols_array()}),
-            viewport, planet, status, copied, leaves })
+            sampled:json!({"jitter":sampled.jitter,"view_proj":sampled_matrix.to_cols_array()}),
+            sampled_matrix, viewport, planet, scene, status, copied, leaves, cluster_bytes, blade })
     }
 
     // Called only after the existing offscreen submission-specific GPU wait.
     pub(super) fn finish(
         self, renderer: &Renderer, frame: u64, revision: &str, cam: &Camera,
         viewport: [u32; 2], planet: Option<(&Flight, &FlyMode)>,
-    ) -> Result<Value> {
-        let end_cut = cut(renderer, planet.context("regional controller disappeared")?, cam)?;
+    ) -> Result<Reports> {
+        let (end_cut, end_scene) = cut(renderer, planet.context("regional controller disappeared")?, cam)?;
         ensure!(self.frame == frame && self.revision == revision && self.camera == camera_json(cam)
             && self.viewport == viewport && self.planet == end_cut
-            && self.status == renderer.planet_cluster_status(),
+            && same_scene(self.scene.as_ref(),end_scene.as_ref())
+            && self.status == renderer.planet_cluster_status()
+            && renderer.look.current_camera() == Some((self.sampled_matrix,cam.eye,cam.forward(),cam.fov_y_deg.to_radians())),
             "regional readback belongs to a different presented frame");
+        if let Some(blade) = &self.blade {
+            ensure!(blade.stamp == BladeStamp::read(renderer),
+                "regional blade draw or turf changed before readback");
+        }
         self.ready.try_recv().context("regional map callback not completed by submission wait")??;
         let mapped = self.buffer.slice(..).get_mapped_range()?;
-        let leaves = self.leaves;
-        let decoded = decode_submission(&mapped, self.copied, leaves);
+        let end = self.cluster_bytes as usize;
+        let (cluster_words, blade_words) = mapped.split_at(end);
+        let cluster = self.leaves.map(|leaves| decode_submission(cluster_words,self.copied,leaves));
+        let blade = self.blade.as_ref().map(|b| decode_blades(blade_words,b.copied,&b.stamp));
         drop(mapped);
         self.buffer.unmap();
-        let mut report = decoded?;
-        report["schema"] = json!("regional-selector-readback-v2");
-        report["status"] = json!("recorded");
-        report["presented_frame"] = json!(frame);
-        report["presented_revision"] = json!(revision);
-        report["camera"] = self.camera;
-        report["sampled_camera"] = self.sampled;
-        report["viewport"] = json!(viewport);
-        report["cell"] = self.planet["cell"].clone();
-        report["package_revision"] = self.planet["package_revision"].clone();
-        report["planet"] = self.planet;
-        report["cluster_status"] = json!(self.status);
-        report["buffer_bytes"] = json!(self.buffer.size());
-        report["command_slots"] = json!(leaves);
-        report["same_encoder"] = json!(true);
-        report["submitted"] = json!(true);
-        report["copy_attempted"] = json!(true);
-        report["copied"] = json!(self.copied);
-        Ok(report)
+        let common = |report: &mut Value| {
+            report["status"] = json!("recorded");
+            report["presented_frame"] = json!(frame);
+            report["presented_revision"] = json!(revision);
+            report["camera"] = self.camera.clone();
+            report["sampled_camera"] = self.sampled.clone();
+            report["viewport"] = json!(viewport);
+            stamp_cut(report, &self.planet);
+            report["same_encoder"] = json!(true);
+            report["submitted"] = json!(true);
+            report["copy_attempted"] = json!(true);
+        };
+        let unavailable = |e: anyhow::Error| json!({"status":"unavailable","reason":e.to_string()});
+        let clusters = cluster.map(|result| {
+            let mut report = match result { Ok(report) => report, Err(e) => return unavailable(e) };
+            common(&mut report);
+            report["schema"] = json!("regional-selector-readback-v2");
+            report["cluster_status"] = json!(self.status);
+            report["buffer_bytes"] = json!(self.cluster_bytes);
+            report["command_slots"] = json!(self.leaves.unwrap());
+            report["copied"] = json!(self.copied);
+            report
+        });
+        let blades = blade.map(|result| {
+            let mut report = match result { Ok(report) => report, Err(e) => return unavailable(e) };
+            let b = self.blade.unwrap();
+            common(&mut report);
+            report["schema"] = json!("regional-blade-readback-v1");
+            report["blade_status"] = json!(b.stamp.status);
+            report["turf"] = b.stamp.turf;
+            report["source"] = b.stamp.source;
+            report["buffer_bytes"] = json!(BLADE_BYTES);
+            report["copied"] = json!(b.copied);
+            report["cut_identity_checked"] = json!(true);
+            report["scope"] = json!("Same-submission indirect instance count. Does not establish winning blade pixels, material appearance, shadow visibility, or motion.");
+            report
+        });
+        Ok(Reports { clusters,blades })
     }
+}
+
+// Preserve the selector v2 cut identity both at the top level and in the
+// complete flight snapshot. Blade and geometry copies share the same stamp.
+fn stamp_cut(report: &mut Value, planet: &Value) {
+    report["cell"] = planet["cell"].clone();
+    report["package_revision"] = planet["package_revision"].clone();
+    report["planet"] = planet.clone();
 }
 
 /// Check the CPU Flight stamp already carried by the pending Status/Frame.
 /// Do not attach device evidence to a request from a different route.
-pub(super) fn matches_reply(report: &Value, reply: &Value, input_active: bool) -> bool {
+fn matches_cut_reply(report: &Value, reply: &Value, input_active: bool) -> bool {
     let planet = &reply["planet"];
     // Play actions can enter this batch after Status without a scene edit.
     planet["input_active"].as_bool() == Some(input_active)
         && report["presented_revision"].is_string()
         && report["presented_revision"] == reply["revision"]
+        && report["cell"] == planet["cell"]
+        && report["package_revision"] == planet["package_revision"]
         && ["view","cell","package_revision","eye_llh","feet_llh"].iter()
         .all(|&k| report["planet"][k] == planet[k])
+}
+
+pub(super) fn matches_reply(report: &Value, reply: &Value, input_active: bool) -> bool {
+    matches_cut_reply(report,reply,input_active)
         && report["cluster_status"] == reply["rendering"]["planet"]["clusters"]
+}
+
+pub(super) fn matches_blade_reply(report: &Value, reply: &Value, input_active: bool) -> bool {
+    let surface = &reply["rendering"]["planet"]["surface"];
+    matches_cut_reply(report,reply,input_active) && report["cut_identity_checked"] == true
+        && report["turf"] == surface["turf"]
+        && report["blade_status"] == surface["turf"]["blades"]
+        && report["source"] == surface["surveyed_paths"]["turf_grid"]
 }
 
 #[cfg(test)]
@@ -239,6 +419,77 @@ mod tests {
         assert!(!matches_reply(&report, &reply, true));
         report["planet"]["view"] = json!("streaming");
         assert!(!matches_reply(&report, &reply, false));
+    }
+
+    #[test]
+    fn regional_blade_evidence_distinguishes_empty_detached_and_current_draw() {
+        let empty = BladeStamp { status:None,turf:Value::Null,source:Value::Null };
+        let ready = BladeStamp {
+            status:Some(json!({"index_count":60,"candidates_max":50176,"indirect_commands":17,"last_draw_encoded":true})),
+            turf:Value::Null,source:Value::Null,
+        };
+        let zero = bytes(&[0;5]);
+        let absent = decode_blades(&zero,false,&empty).unwrap();
+        assert_eq!(absent["draw_state"],"not_encoded");
+        assert!(absent["instance_count"].is_null());
+        assert!(decode_blades(&zero,true,&empty).is_err());
+        assert!(decode_blades(&zero,false,&ready).is_err());
+        let none = decode_blades(&bytes(&[60,0,0,0,0]),true,&ready).unwrap();
+        assert_eq!(none["draw_state"],"encoded_empty");
+        assert_eq!(none["active"],false);
+        let actual = decode_blades(&bytes(&[60,23,0,0,0]),true,&ready).unwrap();
+        assert_eq!(actual["instance_count"],23);
+        assert_eq!(actual["draw_generation"],17);
+        assert_eq!(actual["active"],true);
+        for bad in [[0,23,0,0,0],[60,50177,0,0,0],[60,23,1,0,0],[60,23,0,u32::MAX,0],[60,23,0,0,1]] {
+            assert!(decode_blades(&bytes(&bad),true,&ready).is_err());
+        }
+        assert!(decode_blades(&bytes(&[60,23,0,0,0]),false,&empty).is_err());
+        assert!(decode_blades(&zero[..16],false,&empty).is_err());
+    }
+
+    #[test]
+    fn regional_blades_require_same_live_cut_and_rpc_receipt() {
+        let a = Arc::new(7);
+        let b = Arc::new(7);
+        let first = Arc::downgrade(&a);
+        let next = Arc::downgrade(&b);
+        assert!(same_scene(Some(&first),Some(&Arc::downgrade(&a))));
+        assert!(!same_scene(Some(&first),Some(&next)));
+        assert!(!same_scene(Some(&first),None));
+        drop(a);
+        assert!(!same_scene(Some(&first),Some(&first)));
+
+        let source = json!({"source_sha256":"a","areas":[17]});
+        let blade = json!({"indirect_commands":3,"last_draw_encoded":true});
+        let turf = json!({"last_bound":true,"blades":blade});
+        let planet = json!({"view":"walking","cell":"123","package_revision":"r",
+            "eye_llh":[1,2,3],"feet_llh":[1,2,1],"input_active":false});
+        let mut report = json!({"presented_revision":"a-5",
+            "source":source,"turf":turf,"blade_status":blade,"cut_identity_checked":true});
+        stamp_cut(&mut report, &planet);
+        assert_eq!(report["cell"], "123");
+        assert_eq!(report["package_revision"], "r");
+        let mut reply = json!({"revision":"a-5","planet":planet,"rendering":{"planet":{"surface":{
+            "surveyed_paths":{"turf_grid":source},"turf":turf}}}});
+        assert!(matches_blade_reply(&report,&reply,false));
+        let mut cluster = json!({"presented_revision":"a-5","cluster_status":{"runs":7}});
+        stamp_cut(&mut cluster, &planet);
+        reply["rendering"]["planet"]["clusters"] = json!({"runs":7});
+        assert!(matches_reply(&cluster,&reply,false));
+        for key in ["cell", "package_revision"] {
+            let mut other = report.clone();
+            other[key] = json!("previous");
+            let mut previous = cluster.clone();
+            previous[key] = other[key].clone();
+            assert!(!matches_reply(&previous,&reply,false));
+            assert!(!matches_blade_reply(&other,&reply,false));
+        }
+        reply["rendering"]["planet"]["surface"]["turf"]["blades"]["indirect_commands"] = json!(4);
+        assert!(!matches_blade_reply(&report,&reply,false));
+        reply["rendering"]["planet"]["surface"]["turf"] = turf;
+        reply["rendering"]["planet"]["surface"]["surveyed_paths"]["turf_grid"]["areas"] = json!([18]);
+        assert!(!matches_blade_reply(&report,&reply,false));
     }
 
     fn bytes(words: &[u32]) -> Vec<u8> {

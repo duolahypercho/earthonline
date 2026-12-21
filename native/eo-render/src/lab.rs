@@ -460,6 +460,7 @@ pub const NOT_REBUILT: &[(&str, &[&str])] = &[
     ("planet/ground/paths.wgsl", REGION),
     ("planet/ground/paths_query.wgsl", REGION),
     ("planet/ground/paths_table.wgsl", REGION),
+    ("planet/ground/regional_roots.wgsl", REGION),
     ("planet/ground/paths/trace.wgsl", &["regional path trace inputs"]),
     // the city's material (look.rs `city_shader_source`)
     ("draw.wgsl", CITY),

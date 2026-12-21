@@ -435,7 +435,7 @@ pub fn velocity_wgsl() -> String {
 
 /// The blades' draw shader: the city source (with turf_sward.wgsl, the switch being on) and the pass.
 pub fn draw_wgsl() -> String {
-    let lighting = super::blade_lighting(crate::look::shader_features());
+    let lighting = super::blade_lighting(crate::look::shader_features(), false);
     format!("{lighting}\n{}{}", super::grass_compute_source(), crate::look::sf_select(crate::wgsl!("lawn_blades_sward_draw.wgsl")))
 }
 

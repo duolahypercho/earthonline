@@ -2386,10 +2386,11 @@ fn lb_hzb_blocked(root: vec3<f32>, dist: f32) -> bool {{\n\
 /// Near uses the tent filter, so precomputing does not change the PCSS
 /// resolution policy of full city and agent shaders. These frame uniforms
 /// have no probe, even while the city's cube map is being refreshed.
-fn blade_lighting(mut sf: crate::look::ShaderFeatures) -> String {
+fn blade_lighting(mut sf: crate::look::ShaderFeatures, regional: bool) -> String {
     sf.garage_lights = false;
     sf.natural_grass = false;
     crate::look::with_shader_features(sf, || {
+        if regional { return crate::look::regional_lawn_source(); }
         crate::look::city_shader_source_variant_probes(
             crate::ambient::ShaderLevels::Plane,
             crate::look::ShadowLevels::Near,
@@ -2403,11 +2404,15 @@ fn blade_lighting(mut sf: crate::look::ShaderFeatures) -> String {
 }
 
 pub fn draw_wgsl() -> String {
+    draw_for(false)
+}
+
+fn draw_for(regional: bool) -> String {
     let clump = clump_sward_enabled();
     let mut sf = crate::look::shader_features();
     sf.clump_sward = false;
-    let lighting = blade_lighting(sf);
-    let corridor_grass = corridor_grass_blades();
+    let lighting = blade_lighting(sf, regional);
+    let corridor_grass = !regional && corridor_grass_blades();
     if clump {
         format!(
             "{lighting}\nconst LB_CORRIDOR_GRASS: bool = {corridor_grass};\n{}\n{}{}",
@@ -2662,6 +2667,172 @@ pub struct LawnBladesGpu {
     active: AtomicBool,
 }
 
+// Shared with the cut-local planetary view. Binding zero is always a
+// terrain object. Never take object zero from a parked city draw.
+pub(crate) mod regional;
+
+struct DrawSetup {
+    probe_view: wgpu::TextureView,
+    probe_sampler: wgpu::Sampler,
+    draw_bg: wgpu::BindGroup,
+    data_bg: wgpu::BindGroup,
+    draw_layout: wgpu::PipelineLayout,
+    draw_bgl: wgpu::BindGroupLayout,
+    data_bgl: wgpu::BindGroupLayout,
+    storage: u64,
+}
+
+fn draw_setup(
+    d: &wgpu::Device, main_bgl: &wgpu::BindGroupLayout, frame: &wgpu::Buffer,
+    tufts_buf: &wgpu::Buffer, bend_buf: &wgpu::Buffer, clump_sward: bool,
+) -> DrawSetup {
+    use wgpu::BufferUsages as U;
+    let init = |label: &str, bytes: &[u8], usage: U| {
+        d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: bytes, usage })
+    };
+    let empty = |label: &str, size: u64, usage: U| {
+        d.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false })
+    };
+    // Stand-in objects[0] has kind = ObjectKind::Terrain so look_light never treats blades as a building roof.
+    let stand_in_obj = GpuObject::new(ObjectKind::Terrain, [0.0; 3], [0.0; 3], 0, 0, 0);
+    let objects_buf = init("lb-object", bytemuck::bytes_of(&stand_in_obj), U::STORAGE);
+    let materials_buf = init("lb-material", &[0u8; 64], U::STORAGE);
+    let probe_stand_in = d.create_texture(&wgpu::TextureDescriptor {
+        label: Some("lb-probe-stand-in"),
+        size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 6 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let probe_view = probe_stand_in.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    });
+    let probe_sampler = d.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("lb-probe-sampler"),
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        ..Default::default()
+    });
+    let probe_sh = empty("lb-probe-sh", 160, U::STORAGE);
+
+    let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
+    let ubuf = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None };
+    let sbuf = |read_only| wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only }, has_dynamic_offset: false, min_binding_size: None };
+    fn bge(binding: u32, b: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
+        wgpu::BindGroupEntry { binding, resource: b.as_entire_binding() }
+    }
+    let vf = wgpu::ShaderStages::VERTEX_FRAGMENT;
+    let fs = wgpu::ShaderStages::FRAGMENT;
+    let tex_arr = |binding, vis| {
+        entry(binding, vis, wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2Array,
+            multisampled: false,
+        })
+    };
+    let draw_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("lb-draw-bgl"),
+        entries: &[
+            entry(0, vf, ubuf),
+            entry(1, vf, sbuf(true)),
+            entry(2, fs, sbuf(true)),
+            tex_arr(14, fs),
+            entry(15, fs, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+            entry(16, fs, sbuf(true)),
+        ],
+    });
+    let draw_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("lb-draw-bg"),
+        layout: &draw_bgl,
+        entries: &[
+            bge(0, frame),
+            bge(1, &objects_buf),
+            bge(2, &materials_buf),
+            wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(&probe_view) },
+            wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::Sampler(&probe_sampler) },
+            bge(16, &probe_sh),
+        ],
+    });
+    let data_entries_clump = [
+        entry(0, wgpu::ShaderStages::VERTEX, sbuf(true)),
+        entry(1, wgpu::ShaderStages::VERTEX, ubuf),
+    ];
+    let data_entries_legacy = [entry(0, wgpu::ShaderStages::VERTEX, sbuf(true))];
+    let data_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("lb-data-bgl"),
+        entries: if clump_sward { &data_entries_clump } else { &data_entries_legacy },
+    });
+    let data_bg_entries_clump = [bge(0, tufts_buf), bge(1, bend_buf)];
+    let data_bg_entries_legacy = [bge(0, tufts_buf)];
+    let data_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("lb-data-bg"),
+        layout: &data_bgl,
+        entries: if clump_sward { &data_bg_entries_clump } else { &data_bg_entries_legacy },
+    });
+
+    let draw_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("lb-draw"),
+        bind_group_layouts: &[Some(&draw_bgl), Some(main_bgl), Some(&data_bgl)],
+        immediate_size: 0,
+    });
+    DrawSetup { probe_view, probe_sampler, draw_bg, data_bg, draw_layout, draw_bgl, data_bgl,
+        storage: objects_buf.size() + materials_buf.size() + probe_sh.size() }
+}
+
+fn blade_pipeline(
+    d: &wgpu::Device, draw_layout: &wgpu::PipelineLayout, shape: pages::Shape,
+    paged: bool, sample_count: u32, debug_ids: bool,
+    receiver: Option<(String, Vec<Option<wgpu::ColorTargetState>>)>,
+) -> impl Fn() -> wgpu::RenderPipeline + Send + Sync + 'static + use<> {
+    let (d, draw_layout) = (d.clone(), draw_layout.clone());
+    move || {
+        let d = &d;
+        let draw_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("lawn_blades_draw.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(match &receiver {
+                Some((src, _)) => std::borrow::Cow::Borrowed(src.as_str()),
+                None => (if paged { shape.source(draw_wgsl()) } else { draw_wgsl() }).into(),
+            }),
+        });
+        let color = wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
+        let ids = wgpu::ColorTargetState { format: IDS_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
+        let targets_ids = [Some(color.clone()), Some(ids)];
+        let targets = [Some(color)];
+        let fs_entry = if receiver.is_some() { "lawn_rtg" } else if debug_ids { "lawn_fs_ids" } else { "lawn_fs" };
+        d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("lb-draw"),
+            layout: Some(&draw_layout),
+            vertex: wgpu::VertexState {
+                module: &draw_mod,
+                entry_point: Some(if paged { "grass_page_vs" } else { "lawn_vs" }),
+                compilation_options: Default::default(),
+                buffers: &pages::vertex_buffers(paged),
+            },
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Greater),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState { count: sample_count, ..Default::default() },
+            fragment: Some(wgpu::FragmentState {
+                module: &draw_mod,
+                entry_point: Some(fs_entry),
+                compilation_options: Default::default(),
+                targets: if let Some((_, rt)) = &receiver { rt } else if debug_ids { &targets_ids } else { &targets },
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+}
+
 impl LawnBladesGpu {
     /// (the lab) The draw pipeline built again from the shader sources in force.
     pub fn lab_draw_build(&self) -> Option<wgpu::RenderPipeline> {
@@ -2763,32 +2934,6 @@ impl LawnBladesGpu {
         let bend_init = LbBendU { meta: [0.0, 0.068, 0.0, 0.0], impulses: [[0.0; 4]; MAX_BEND_IMPULSES] };
         let bend_buf = init("lb-bend", bytemuck::bytes_of(&bend_init), U::UNIFORM | U::COPY_DST);
 
-        // Stand-in objects[0] has kind = ObjectKind::Terrain so look_light never treats blades as a building roof.
-        let stand_in_obj = GpuObject::new(ObjectKind::Terrain, [0.0; 3], [0.0; 3], 0, 0, 0);
-        let objects_buf = init("lb-object", bytemuck::bytes_of(&stand_in_obj), U::STORAGE);
-        let materials_buf = init("lb-material", &[0u8; 64], U::STORAGE);
-        let probe_stand_in = d.create_texture(&wgpu::TextureDescriptor {
-            label: Some("lb-probe-stand-in"),
-            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 6 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let probe_view = probe_stand_in.create_view(&wgpu::TextureViewDescriptor {
-            dimension: Some(wgpu::TextureViewDimension::D2Array),
-            ..Default::default()
-        });
-        let probe_sampler = d.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("lb-probe-sampler"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-        let probe_sh = empty("lb-probe-sh", 160, U::STORAGE);
-
         let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
         let ubuf = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None };
         let sbuf = |read_only| wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only }, has_dynamic_offset: false, min_binding_size: None };
@@ -2796,8 +2941,6 @@ impl LawnBladesGpu {
             wgpu::BindGroupEntry { binding, resource: b.as_entire_binding() }
         }
         let cs = wgpu::ShaderStages::COMPUTE;
-        let vf = wgpu::ShaderStages::VERTEX_FRAGMENT;
-        let fs = wgpu::ShaderStages::FRAGMENT;
 
         let mut cull_entries = vec![
             entry(0, cs, ubuf),
@@ -2832,6 +2975,11 @@ impl LawnBladesGpu {
                 entry(1, cs, ubuf),
             ],
         });
+        // These placeholders belong to both city bind groups until the
+        // shared sward plates are ready. Keep a single view and sampler.
+        let DrawSetup { probe_view, probe_sampler, draw_bg, data_bg, draw_layout,
+            draw_bgl, data_bgl, storage } =
+            draw_setup(d, main_bgl, &frame, &tufts_buf, &bend_buf, clump_sward);
         let mut cull_bg_entries = vec![
             bge(0, &params),
             bge(1, &grid_buf),
@@ -2889,111 +3037,18 @@ impl LawnBladesGpu {
             cache: None,
         });
 
-        let tex_arr = |binding, vis| {
-            entry(binding, vis, wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                view_dimension: wgpu::TextureViewDimension::D2Array,
-                multisampled: false,
-            })
-        };
-        let draw_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("lb-draw-bgl"),
-            entries: &[
-                entry(0, vf, ubuf),
-                entry(1, vf, sbuf(true)),
-                entry(2, fs, sbuf(true)),
-                tex_arr(14, fs),
-                entry(15, fs, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
-                entry(16, fs, sbuf(true)),
-            ],
-        });
-        let draw_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("lb-draw-bg"),
-            layout: &draw_bgl,
-            entries: &[
-                bge(0, &frame),
-                bge(1, &objects_buf),
-                bge(2, &materials_buf),
-                wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(&probe_view) },
-                wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::Sampler(&probe_sampler) },
-                bge(16, &probe_sh),
-            ],
-        });
-        let data_entries_clump = [
-            entry(0, wgpu::ShaderStages::VERTEX, sbuf(true)),
-            entry(1, wgpu::ShaderStages::VERTEX, ubuf),
-        ];
-        let data_entries_legacy = [entry(0, wgpu::ShaderStages::VERTEX, sbuf(true))];
-        let data_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("lb-data-bgl"),
-            entries: if clump_sward { &data_entries_clump } else { &data_entries_legacy },
-        });
-        let data_bg_entries_clump = [bge(0, &tufts_buf), bge(1, &bend_buf)];
-        let data_bg_entries_legacy = [bge(0, &tufts_buf)];
-        let data_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("lb-data-bg"),
-            layout: &data_bgl,
-            entries: if clump_sward { &data_bg_entries_clump } else { &data_bg_entries_legacy },
-        });
-
-        let draw_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("lb-draw"),
-            bind_group_layouts: &[Some(&draw_bgl), Some(main_bgl), Some(&data_bgl)],
-            immediate_size: 0,
-        });
         let shape = if clump_sward { pages::Shape::Clump } else { pages::Shape::Tuft(photoreal_blades()) };
         let pages = pages::GrassPages::new(d, shape, &tufts_buf, &args, &draw_bgl, main_bgl, &data_bgl, &hzb_bgl, sample_count == 1 && !debug_ids);
         let paged = pages.is_some();
         // (the resident lab keeps this builder to build the draw again from other shaders)
-        let build_draw = {
-            let (d, draw_layout) = (d.clone(), draw_layout.clone());
-            move || {
-        let d = &d;
-        let draw_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("lawn_blades_draw.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(if paged { shape.source(draw_wgsl()) } else { draw_wgsl() }.into()),
-        });
-        let color = wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
-        let ids = wgpu::ColorTargetState { format: IDS_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
-        let targets_ids = [Some(color.clone()), Some(ids)];
-        let targets = [Some(color)];
-        let fs_entry = if debug_ids { "lawn_fs_ids" } else { "lawn_fs" };
-            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("lb-draw"),
-            layout: Some(&draw_layout),
-            vertex: wgpu::VertexState {
-                module: &draw_mod,
-                entry_point: Some(if paged { "grass_page_vs" } else { "lawn_vs" }),
-                compilation_options: Default::default(),
-                buffers: &pages::vertex_buffers(paged),
-            },
-            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Greater),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: wgpu::MultisampleState { count: sample_count, ..Default::default() },
-            fragment: Some(wgpu::FragmentState {
-                module: &draw_mod,
-                entry_point: Some(fs_entry),
-                compilation_options: Default::default(),
-                targets: if debug_ids { &targets_ids } else { &targets },
-            }),
-            multiview_mask: None,
-            cache: None,
-        })
-            }
-        };
+        let build_draw = blade_pipeline(d,&draw_layout,shape,paged,sample_count,debug_ids,None);
         let draw_pipe = build_draw();
         let lab_draw: Option<Box<dyn Fn() -> wgpu::RenderPipeline + Send + Sync>> = crate::lab::enabled().then(|| Box::new(build_draw) as _);
 
-        let bytes = [&grid_buf, &verts_buf, &mask_buf, &ov_slots_buf, &ov_data_buf, &wall_mask_buf, &trees_buf, &tufts_buf, &indices, &args, &params, &frame, &bend_buf, &objects_buf, &materials_buf, &probe_sh]
+        let bytes = [&grid_buf, &verts_buf, &mask_buf, &ov_slots_buf, &ov_data_buf, &wall_mask_buf, &trees_buf, &tufts_buf, &indices, &args, &params, &frame, &bend_buf]
             .iter()
             .map(|b| b.size())
-            .sum::<u64>();
+            .sum::<u64>() + storage;
 
         Self {
             bytes: bytes + pages.as_ref().map_or(0, |p| p.bytes),

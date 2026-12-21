@@ -76,6 +76,179 @@ struct TurfAdmission {
     ordinary_grid: Option<Vec<u8>>,
 }
 
+// A small, cut-owned spatial index into the exact stitched terrain
+// triangles, grouped by the existing path cells. An unsupported or overly
+// dense cut keeps the surveyed PBR and allocates no geometry on the GPU.
+const PER_BIN: usize = 96;
+const FACE_REFS: usize = 32_768;
+type Face = [[f32; 4]; 3];
+
+pub(in crate::planet) struct Support {
+    pub bytes: Box<[u8]>,
+    pub height: [f32; 2],
+    pub axes: [[f32; 4]; 2],
+    pub bounds: [Vec2; 2],
+}
+
+fn blade_bins(
+    rows: impl Iterator<Item = Face>, axes: [[f32; 4]; 2],
+    grid: [f32; 4], bounds: [Vec2; 2],
+) -> Option<Support> {
+    let project = |[x,y,z,h]: [f32; 4]| {
+        let p = glam::Vec4::new(x,y,z,1.);
+        Vec2::from_array(axes.map(|axis| p.dot(glam::Vec4::from_array(axis)))) / (1. + h/6371000.)
+    };
+    let bin = |p: Vec2| ((p - Vec2::new(grid[0],grid[1]))*grid[2])
+        .clamp(Vec2::ZERO, Vec2::splat((SIDE-1) as f32)).as_uvec2();
+    let mut min_y = f32::INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    let mut lists: Vec<Vec<Face>> = vec![vec![]; SIDE*SIDE];
+    let mut count = 0;
+    for face in rows {
+        // Reject the far side of the globe, which has the same tangent
+        // projection. This near field only supports local, dry detail.
+        if !face.iter().flatten().all(|p| p.is_finite()) { return None; }
+        if face.iter().any(|p| p[1].abs() > 32_768.) || face.iter().all(|p| p[3] <= super::DRY_M) { continue; }
+        let [a,b,c] = face.map(project);
+        let lo = a.min(b).min(c) - Vec2::splat(0.02);
+        let hi = a.max(b).max(c) + Vec2::splat(0.02);
+        if lo.cmpgt(bounds[1]).any() || hi.cmplt(bounds[0]).any() { continue; }
+        for p in face {
+            min_y = min_y.min(p[1]);
+            max_y = max_y.max(p[1]);
+        }
+        let first = bin(lo.max(bounds[0]));
+        let last = bin(hi.min(bounds[1]));
+        for z in first.y..=last.y {
+            for x in first.x..=last.x {
+                let list = &mut lists[z as usize*SIDE + x as usize];
+                if list.len() >= PER_BIN || count >= FACE_REFS { return None; }
+                list.push(face);
+                count += 1;
+            }
+        }
+    }
+    if count == 0 { return None; }
+    let mut bytes = Vec::with_capacity(SIDE*SIDE*8 + count*size_of::<Face>());
+    let mut start = 0u32;
+    for list in &lists {
+        let n = list.len() as u32;
+        bytes.extend_from_slice(bytemuck::bytes_of(&[start,n]));
+        start += n;
+    }
+    for list in lists { bytes.extend_from_slice(bytemuck::cast_slice(&list)); }
+    Some(Support { bytes: bytes.into_boxed_slice(), height: [min_y,max_y], axes, bounds })
+}
+
+fn turf_bounds(turf: &SurveyedTurf<'_>) -> [Vec2; 2] {
+    let mut lo = Vec2::splat(f32::INFINITY);
+    let mut hi = Vec2::splat(f32::NEG_INFINITY);
+    for &(_,ring) in &turf.areas {
+        for &p in ring {
+            let v = Vec2::from_array(p.map(|x| x as f32));
+            lo = lo.min(v);
+            hi = hi.max(v);
+        }
+    }
+    [lo, hi]
+}
+
+impl Paths {
+    pub(super) fn blade_region(&self) -> Option<([[f32; 4]; 2], [Vec2; 2])> {
+        if self.turf.as_ref()?.areas.is_empty() || self.bytes.len() < 48 { return None; }
+        Some((bytemuck::pod_read_unaligned(&self.bytes[..32]), self.blade_bounds?))
+    }
+}
+
+// Uploaded only for the first supported, traced view close to an admitted
+// lawn. No terrain pass on the regional worker and no delayed pack data.
+pub(super) fn terrain_support(scene: &Scene) -> Option<Support> {
+    let surface = scene.surface.as_ref()?;
+    let paths = surface.paths.as_ref()?;
+    let (axes, bounds) = paths.blade_region()?;
+    let grid = bytemuck::pod_read_unaligned(&paths.bytes[32..48]);
+    let n = eo_data::planet::INTERVALS;
+    let count = surface.terrain / (n+1).pow(2) * n*n*6;
+    // Scene::new writes terrain first, followed by legacy exteriors and
+    // the separate indexed buildings. Never root on an exterior roof.
+    let rows = scene.indices.get(..count)?.chunks_exact(3).map(|tri| {
+        std::array::from_fn(|i| {
+            let k = tri[i] as usize;
+            if k >= surface.terrain { return [f32::NAN; 4]; }
+            let [x,y,z] = scene.vertices[k].pos;
+            [x,y,z,surface.mask[k]]
+        })
+    });
+    blade_bins(rows,axes,grid,bounds)
+}
+
+pub(in crate::planet) fn blade_shader() -> Option<String> {
+    let city = crate::lawn_blades::cull_plain_wgsl();
+    // Share the city's PBR classifier, species, pigment packing, and
+    // LbTuft ABI. Its SF chunk mask, palms and urban cull never dispatch.
+    let (functions,_) = city.split_once("fn lb_unpack_snorm8(")?;
+    let needle = "let p = pos_h.xz;";
+    if functions.matches(needle).count() != 1 { return None; }
+    let mut code = format!("const TURF_DRY_M: f32 = {};\nvar<private> turf_uv: vec2f;\n",super::DRY_M);
+    code.push_str(&functions.replace(needle,"let p = turf_uv;")
+        .replace("const LB_CORRIDOR_GRASS: bool = true;", "const LB_CORRIDOR_GRASS: bool = false;")
+        .replace("if (w_slope_g > 0.01 && !lb_is_median(p)) {", "if (false) {"));
+    code.push_str(&query_shader());
+    code.push_str(crate::wgsl!("paths_table.wgsl"));
+    code.push_str(&crate::look::sf_select(crate::wgsl!("regional_roots.wgsl")));
+    Some(code)
+}
+
+#[cfg(test)]
+#[test]
+fn regional_blades_bins_keep_real_stitched_faces_and_decline_overload() {
+    let axes = [[1.,0.,0.,0.],[0.,0.,1.,0.]];
+    let grid = [0.,0.,0.125,1.];
+    let bounds = [Vec2::ZERO,Vec2::splat(24.)];
+    let make = |a: Vec<Face>| blade_bins(a.into_iter(),axes,grid,bounds);
+    let face = [[1.,5.,1.,411.],[14.,6.,1.,412.],[1.,7.,9.,413.]];
+    let sea = face.map(|[x,y,z,_]| [x,y,z,0.]);
+    let roof = face.map(|[x,y,z,_]| [x,y,z,-1.]);
+    assert!(make(vec![sea,roof]).is_none());
+    assert!(make(vec![face;PER_BIN+1]).is_none());
+    assert!(make(vec![face.map(|mut p| { p[0] += 50.; p })]).is_none());
+    assert!(make(vec![face.map(|mut p| { p[0] = f32::NAN; p })]).is_none());
+    let bins = make(vec![sea,face,roof]).unwrap();
+    assert_eq!(bins.height,[5.,7.]);
+    assert_eq!(bins.bytes.len(),8*SIDE*SIDE + 4*size_of::<Face>());
+    for (row,i) in [0,1,SIDE,SIDE+1].into_iter().enumerate() {
+        assert_eq!(bytemuck::pod_read_unaligned::<[u32;2]>(&bins.bytes[i*8..i*8+8]),[row as u32,1]);
+        let start = 8*SIDE*SIDE + row*size_of::<Face>();
+        assert_eq!(bytemuck::pod_read_unaligned::<Face>(&bins.bytes[start..start+size_of::<Face>()]),face);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn regional_blades_root_shader_validates_both_species_inputs() {
+    use wgpu::naga;
+    for natural_grass in [false,true] {
+        let sf = crate::look::ShaderFeatures {
+            clump_sward:true, natural_grass, nature:crate::look::NATURE_TURF,
+            ..crate::look::ShaderFeatures::NONE
+        };
+        crate::look::with_shader_features(sf,|| {
+            let src = blade_shader().unwrap();
+            let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}",e.emit_to_string(&src)));
+            let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(),naga::valid::Capabilities::all())
+                .validate(&module).unwrap_or_else(|e| panic!("{}",e.emit_to_string(&src)));
+            assert_eq!(module.entry_points.len(),1);
+            let main = info.get_entry_point(0);
+            let mut used = module.global_variables.iter().filter_map(|(h,v)| {
+                if main[h].is_empty() { return None; }
+                v.binding.as_ref().map(|b|(b.group,b.binding))
+            }).collect::<Vec<_>>();
+            used.sort_unstable();
+            assert_eq!(used, [0,4,5,10,11,12,13,14].map(|b|(0,b)));
+        });
+    }
+}
+
 pub(super) struct Paths {
     bytes: Vec<u8>,
     ways: Vec<u64>,
@@ -89,6 +262,7 @@ pub(super) struct Paths {
     finishes: u32,
     linear_finishes: u32,
     turf: Option<TurfAdmission>,
+    blade_bounds: Option<[Vec2; 2]>,
 }
 
 fn projection(from: LocalFrame, survey: LocalFrame) -> [[f32; 4]; 2] {
@@ -642,6 +816,7 @@ impl Paths {
             finishes,
             linear_finishes,
             turf,
+            blade_bounds: None,
         })
     }
 
@@ -901,7 +1076,7 @@ impl Scene {
     }
 
     /// Optional positive turf on the same terrain and survey chart; no
-    /// extra geometry. The caller supplies an authenticated source and a
+    /// blade roots beyond its positive coverage. The caller supplies an authenticated source and a
     /// conservative extent. Existing surveyed material priorities prevail.
     pub fn with_surveyed_turf(
         mut self,
@@ -918,6 +1093,9 @@ impl Scene {
             surface.paths = Paths::with_turf(
                 self.frame, survey, &paths, &areas, &masks, &parking, &turf,
             );
+        }
+        if let Some(paths) = self.surface.as_mut().and_then(|s| s.paths.as_mut()).filter(|p| p.has_turf()) {
+            paths.blade_bounds = Some(turf_bounds(&turf));
         }
         self
     }

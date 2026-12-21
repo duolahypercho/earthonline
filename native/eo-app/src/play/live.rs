@@ -782,10 +782,9 @@ impl Session {
     }
 
     pub(super) fn regional_observation_requested(&self) -> bool {
-        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        // At most one recipient for the potentially large command list.
-        self.offscreen && *ENABLED.get_or_init(||
-            std::env::var("EO_PLANET_CLUSTER_EVIDENCE").as_deref() == Ok("1"))
+        // At most one eligible recipient. Either evidence arm reuses the
+        // existing offscreen single-encoder and submission wait.
+        self.offscreen && region_clusters::requests().any()
             && self.pending.iter().filter(|p|
                 matches!(p.request.command, Command::Status { .. } | Command::Frame { .. })
             ).take(2).count() == 1
@@ -795,7 +794,8 @@ impl Session {
         &self, device: &wgpu::Device, enc: &mut wgpu::CommandEncoder, renderer: &eo_render::Renderer,
         frame: u64, cam: &Camera, viewport: [u32; 2], planet: (&crate::planet::Flight, &crate::fly::FlyMode),
     ) -> Result<region_clusters::Readback> {
-        region_clusters::Readback::record(device, enc, renderer, frame, self.scene.revision(), cam, viewport, planet)
+        region_clusters::Readback::record(device, enc, renderer, frame, self.scene.revision(), cam, viewport,
+            planet, region_clusters::requests())
     }
 
     pub(super) fn vehicle_observation_requested(&self) -> bool {
@@ -965,7 +965,7 @@ impl Session {
         let planet_input_active = region_readback.is_some() && self.planet_input_active();
         let region = region_readback.map(|readback| {
             readback.and_then(|r| r.finish(renderer, frame, &self.scene.revision(), cam, viewport, planet))
-                .unwrap_or_else(|error| json!({"status":"unavailable","reason":error.to_string()}))
+                .unwrap_or_else(|error| region_clusters::Reports::unavailable(region_clusters::requests(),error))
         });
         for mut p in self.pending.drain(..) {
             // The flight worker may have installed a new cut before begin(),
@@ -977,11 +977,19 @@ impl Session {
                     if let Some(receipt) = &ground {
                         p.data["rendering"]["vehicle_ground"] = receipt.clone();
                     }
-                    if let Some(receipt) = &region {
-                        p.data["rendering"]["regional_clusters_gpu"] = if receipt["status"] != "recorded"
-                            || region_clusters::matches_reply(receipt, &p.data, planet_input_active) {
-                            receipt.clone()
-                        } else { json!({"status":"unavailable","reason":"request and submitted regional cut differ"}) };
+                    if let Some(region) = &region {
+                        if let Some(receipt) = &region.clusters {
+                            p.data["rendering"]["regional_clusters_gpu"] = if receipt["status"] != "recorded"
+                                || region_clusters::matches_reply(receipt, &p.data, planet_input_active) {
+                                receipt.clone()
+                            } else { json!({"status":"unavailable","reason":"request and submitted regional cut differ"}) };
+                        }
+                        if let Some(receipt) = &region.blades {
+                            p.data["rendering"]["regional_blades_gpu"] = if receipt["status"] != "recorded"
+                                || region_clusters::matches_blade_reply(receipt, &p.data, planet_input_active) {
+                                receipt.clone()
+                            } else { json!({"status":"unavailable","reason":"request and submitted regional blade cut differ"}) };
+                        }
                     }
                     if matches!(p.request.command, Command::Status { .. })
                         // The RPC may time out. Retain one receipt until the next regional attachment.

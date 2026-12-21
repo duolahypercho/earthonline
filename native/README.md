@@ -464,6 +464,15 @@ is active, a ray uses the same mask with a linear mean of the two plates.
 If that mask does not fit, the ground keeps its prior finish too.
 `--no-planet-turf` restores the earlier ground and ray behavior.
 
+Nearby blades also require direct 4096 px sward plates, active regional
+tracing and the shared lawn and foliage controls. They use the same
+verified survey boundaries and receive traced light in the opaque pass.
+The ground stays in place where blades are unavailable. Individual blades
+do not enter the regional caster build or provide motion vectors.
+`--no-lawn-blades` retains the ground finish. With offscreen
+`EO_PLANET_BLADE_EVIDENCE=1`, inspect `rendering.regional_blades_gpu`
+for the submitted instance count. Use the frame to check actual visibility.
+
 Append `furniture` to pin the four-seat bench model in the same v2 cook.
 Use `--planet-furniture` to load up to 32 public benches beside resident
 buildings, within the existing regional mesh and trace limits. The
