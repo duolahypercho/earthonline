@@ -1229,6 +1229,17 @@ fn w_scene_uv(uv: vec2<f32>) -> vec2<f32> {
 }
 // sf:end
 
+// The resolved frame is a finite image. A reprojected hit inside the
+// outer half texel still has a bilinear neighbour across the edge, and
+// the short mirror smear can extend farther. Keep the old sampler on
+// rollback. Only the image uses the clamp, never the periodic sky maps.
+fn w_mirror_history(uv: vec2f) -> vec3f {
+    if (W_REPROJECT) {
+        return textureSampleLevel(sky_prev, w_clamp, uv, 0.0).rgb;
+    }
+    return textureSampleLevel(sky_prev, sky_rep, uv, 0.0).rgb;
+}
+
 // w_depth belongs to wu.view_proj. Only the resolved colour in sky_prev
 // belongs to skyu.prev_vp. A direction behind either eye has no sample.
 fn w_clip_uv(c: vec4<f32>) -> vec2<f32> {
@@ -1295,7 +1306,7 @@ fn w_drawn_sky(d: vec3<f32>, dome: vec3<f32>) -> vec3<f32> {
     if (!fs_far && !(w_scene_depth(current_uv) > 1e8)) {
         return w_sky_ratio(d, dome, current_uv, c.w > 1e-4);
     }
-    var drawn = textureSampleLevel(sky_prev, sky_rep, uv, 0.0).rgb;
+    var drawn = w_mirror_history(uv);
     drawn = drawn * min(1.0, (lk_luma(dome) * 3.0 + 1e-4) / max(lk_luma(drawn), 1e-6));
     if (e == 1.0) {
         return drawn;
@@ -1325,7 +1336,7 @@ fn fs_far_mirror(r: vec3<f32>, dome: vec3<f32>) -> vec3<f32> {
     if (dz <= 0.0 || dz >= 1e-12) {
         return dome;
     }
-    return mix(dome, textureSampleLevel(sky_prev, sky_rep, uv, 0.0).rgb, 0.65);
+    return mix(dome, w_mirror_history(uv), 0.65);
 }
 
 // (brdf) the land standing in the mirror past the reflection march: whatever
@@ -1358,7 +1369,7 @@ fn fs_far_mirror2(r: vec3<f32>, dome: vec3<f32>, view_dist: f32) -> vec3<f32> {
         return dome; // sky there
     }
     let beyond = wg_smooth(view_dist * 1.5, view_dist * 3.0, sd);
-    return mix(dome, textureSampleLevel(sky_prev, sky_rep, uv, 0.0).rgb, 0.85 * beyond * e);
+    return mix(dome, w_mirror_history(uv), 0.85 * beyond * e);
 }
 
 // the dome for a direction off the last frame, carried by what the sky
@@ -1394,7 +1405,7 @@ fn w_sky_ratio(d: vec3<f32>, dome: vec3<f32>, uv: vec2<f32>, ahead: bool) -> vec
                 return dome;
             }
         }
-        var s = textureSampleLevel(sky_prev, sky_rep, prev, 0.0).rgb;
+        var s = w_mirror_history(prev);
         s = s * min(1.0, (lk_luma(dome_c) * 3.0 + 1e-4) / max(lk_luma(s), 1e-6));
         drawn_c = drawn_c + s * (1.0 / 3.0);
     }
@@ -2231,7 +2242,7 @@ fn w_ppr_colour(uv: vec2<f32>) -> vec3<f32> {
     if (skyu.flags.x != 0u && skyu.taa.y > 0.5) {
         let pu = w_prev_uv(uv);
         if (all(pu > vec2<f32>(0.0)) && all(pu < vec2<f32>(1.0))) {
-            return textureSampleLevel(sky_prev, sky_rep, pu, 0.0).rgb;
+            return w_mirror_history(pu);
         }
     }
     return textureSampleLevel(w_scene, w_clamp, w_scene_uv(uv), 0.0).rgb;
@@ -4739,11 +4750,11 @@ fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
         if (skyu.flags.x != 0u && skyu.taa.y > 0.5) {
             let pu = w_prev_uv(u);
             if (all(pu > vec2<f32>(0.0)) && all(pu < vec2<f32>(1.0))) {
-                tap = textureSampleLevel(sky_prev, sky_rep, pu, 0.0).rgb * 0.4
-                    + textureSampleLevel(sky_prev, sky_rep, pu - vec2<f32>(0.0, sm * 0.5), 0.0).rgb * 0.25
-                    + textureSampleLevel(sky_prev, sky_rep, pu - vec2<f32>(0.0, sm), 0.0).rgb * 0.2
-                    + textureSampleLevel(sky_prev, sky_rep, pu - vec2<f32>(0.0, sm * 1.5), 0.0).rgb * 0.1
-                    + textureSampleLevel(sky_prev, sky_rep, pu - vec2<f32>(0.0, sm * 2.0), 0.0).rgb * 0.05;
+                tap = w_mirror_history(pu) * 0.4
+                    + w_mirror_history(pu - vec2<f32>(0.0, sm * 0.5)) * 0.25
+                    + w_mirror_history(pu - vec2<f32>(0.0, sm)) * 0.2
+                    + w_mirror_history(pu - vec2<f32>(0.0, sm * 1.5)) * 0.1
+                    + w_mirror_history(pu - vec2<f32>(0.0, sm * 2.0)) * 0.05;
             }
         }
         let scene = min(max(tap, vec3<f32>(0.0)), max(s.sky * WS_SCENE_CEIL, vec3<f32>(WS_SCENE_CEIL_FLOOR)));
@@ -4837,7 +4848,7 @@ fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
                 if (W_REPROJECT && !w_uv_valid(pu)) {
                     continue;
                 }
-                c = textureSampleLevel(sky_prev, sky_rep, clamp(pu, vec2<f32>(0.001), vec2<f32>(0.999)), 0.0).rgb;
+                c = w_mirror_history(clamp(pu, vec2<f32>(0.001), vec2<f32>(0.999)));
                 lum = lk_luma(c) * ex;
                 let above_sea = d_tap <= 1e-7 || p_tap.y > wu.grid.z + 0.65;
                 if (!above_sea && lum < thr * 1.15) {
@@ -4875,7 +4886,7 @@ fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
                 if (W_REPROJECT && !w_uv_valid(pu)) {
                     continue;
                 }
-                c = textureSampleLevel(sky_prev, sky_rep, clamp(pu, vec2<f32>(0.001), vec2<f32>(0.999)), 0.0).rgb;
+                c = w_mirror_history(clamp(pu, vec2<f32>(0.001), vec2<f32>(0.999)));
                 lum = lk_luma(c) * ex;
             }
 // sf:AAA_BUILDINGS-

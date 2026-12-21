@@ -3041,6 +3041,103 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires GPU"]
+    fn water_reprojection_gpu_history_edges_and_rollback() {
+        let opts = crate::GpuOptions::default();
+        let ctx = crate::GpuContext::new(crate::GpuContext::create_instance(&opts), None, opts)
+            .expect("water history edge test requires a GPU adapter");
+        let d = &ctx.device;
+        // Exercise real projected-colour and smear sampling. Shift the same
+        // valid projected hit to a quarter texel inside each opposite edge.
+        // The history has red on the right and green on the bottom.
+        let water = crate::wgsl!("water.wgsl");
+        let history = &water[water.find("fn w_mirror_history(").unwrap()..water.find("fn w_clip_uv(").unwrap()];
+        let projected = &water[water.find("fn w_ppr_colour(").unwrap()..water.find("fn w_ppr_reflect(").unwrap()];
+        let src = String::from(r#"
+struct Inputs { flags: vec4u, taa: vec4f }
+var<private> skyu: Inputs;
+var<private> W_REPROJECT: bool;
+@group(0) @binding(0) var<storage, read_write> probes: array<vec2f, 10>;
+@group(0) @binding(1) var sky_prev: texture_2d<f32>;
+@group(0) @binding(2) var sky_rep: sampler;
+@group(0) @binding(3) var w_clamp: sampler;
+@group(0) @binding(4) var w_scene: texture_2d<f32>;
+fn w_prev_uv(uv: vec2f) -> vec2f { return uv; }
+fn w_scene_uv(uv: vec2f) -> vec2f { return vec2f(.75,.25); }
+"#) + history + projected + r#"
+@compute @workgroup_size(1)
+fn edges(@builtin(global_invocation_id) id: vec3u) {
+    W_REPROJECT = id.x == 1u;
+    skyu.flags = vec4u(1u);
+    skyu.taa = vec4f(1.0);
+    let i = 5u * id.x;
+    probes[i] = w_ppr_colour(vec2f(.125)).rg;
+    probes[i+1u] = w_ppr_colour(vec2f(.875)).rg;
+    probes[i+2u] = w_ppr_colour(vec2f(.5)).rg;
+    probes[i+3u] = w_mirror_history(vec2f(.25, -.125)).rg;
+    probes[i+4u] = w_ppr_colour(vec2f(-.125, .25)).rg;
+}
+"#;
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("water history edges"), source: wgpu::ShaderSource::Wgsl(src.into()),
+        });
+        let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None, layout: None, module: &module, entry_point: Some("edges"), compilation_options: Default::default(), cache: None,
+        });
+        let size = wgpu::Extent3d { width: 2, height: 2, depth_or_array_layers: 1 };
+        let tex = d.create_texture(&wgpu::TextureDescriptor {
+            label: None, size, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, view_formats: &[],
+        });
+        ctx.queue.write_texture(
+            tex.as_image_copy(),
+            &[0,0,0,255, 255,0,0,255, 0,255,0,255, 255,255,0,255],
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(8), rows_per_image: Some(2) },
+            size,
+        );
+        let view = tex.create_view(&Default::default());
+        let sampler = |mode| d.create_sampler(&wgpu::SamplerDescriptor {
+            address_mode_u: mode, address_mode_v: mode, address_mode_w: mode,
+            mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear, ..Default::default()
+        });
+        let repeat = sampler(wgpu::AddressMode::Repeat);
+        let clamp = sampler(wgpu::AddressMode::ClampToEdge);
+        let bytes = 10 * 8;
+        let buffer = |usage| d.create_buffer(&wgpu::BufferDescriptor { label: None, size: bytes, usage, mapped_at_creation: false });
+        let out = buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+        let read = buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+        let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None, layout: &pipeline.get_bind_group_layout(0), entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: out.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&repeat) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&clamp) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&view) },
+            ],
+        });
+        let mut enc = d.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(2, 1, 1);
+        }
+        enc.copy_buffer_to_buffer(&out, 0, &read, 0, bytes);
+        ctx.queue.submit([enc.finish()]);
+        let got: Vec<[f32; 2]> = bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &read).unwrap());
+        let expected = [
+            [0.25;2], [0.75;2], [0.5;2], [0.,0.75], [1.,0.],
+            [0.;2], [1.;2], [0.5;2], [0.;2], [1.,0.],
+        ];
+        assert_eq!(got.len(), expected.len());
+        for (i,(p,q)) in got.iter().zip(expected).enumerate() {
+            assert!((p[0]-q[0]).abs() < 0.005 && (p[1]-q[1]).abs() < 0.005, "tap {i}: {p:?} vs {q:?}");
+        }
+    }
+
+    #[test]
     fn water_reprojection_gpu_distinguishes_current_depth_and_previous_colour() {
         let opts = crate::GpuOptions::default();
         let ctx = match crate::GpuContext::new(crate::GpuContext::create_instance(&opts), None, opts) {

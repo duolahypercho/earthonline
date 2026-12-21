@@ -958,11 +958,11 @@ fn fs_surf(i: SurfOut) -> @location(0) vec4<f32> {
         if (skyu.flags.x != 0u && skyu.taa.y > 0.5) {
             let pu = w_prev_uv(u);
             if (all(pu > vec2<f32>(0.0)) && all(pu < vec2<f32>(1.0))) {
-                tap = textureSampleLevel(sky_prev, sky_rep, pu, 0.0).rgb * 0.4
-                    + textureSampleLevel(sky_prev, sky_rep, pu - vec2<f32>(0.0, sm * 0.5), 0.0).rgb * 0.25
-                    + textureSampleLevel(sky_prev, sky_rep, pu - vec2<f32>(0.0, sm), 0.0).rgb * 0.2
-                    + textureSampleLevel(sky_prev, sky_rep, pu - vec2<f32>(0.0, sm * 1.5), 0.0).rgb * 0.1
-                    + textureSampleLevel(sky_prev, sky_rep, pu - vec2<f32>(0.0, sm * 2.0), 0.0).rgb * 0.05;
+                tap = w_mirror_history(pu) * 0.4
+                    + w_mirror_history(pu - vec2<f32>(0.0, sm * 0.5)) * 0.25
+                    + w_mirror_history(pu - vec2<f32>(0.0, sm)) * 0.2
+                    + w_mirror_history(pu - vec2<f32>(0.0, sm * 1.5)) * 0.1
+                    + w_mirror_history(pu - vec2<f32>(0.0, sm * 2.0)) * 0.05;
             }
         }
         let scene = min(max(tap, vec3<f32>(0.0)), max(s.sky * WS_SCENE_CEIL, vec3<f32>(WS_SCENE_CEIL_FLOOR)));

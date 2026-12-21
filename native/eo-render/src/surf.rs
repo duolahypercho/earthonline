@@ -512,6 +512,28 @@ mod tests {
     }
 
     #[test]
+    fn surf_mirror_sampler_validates_both_reprojection_modes() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        use wgpu::naga;
+
+        // Use the normal composed surf module, with both values of its
+        // launch-time history specialization and both feature projections.
+        let current = format!("const W_REPROJECT: bool = {};", crate::water::water_reprojection_from_args());
+        for features in [ShaderFeatures::NONE, ShaderFeatures::ALL] {
+            let src = with_shader_features(features, shader_source);
+            assert_eq!(src.matches(&current).count(), 1);
+            for enabled in [false, true] {
+                let src = src.replacen(&current, &format!("const W_REPROJECT: bool = {enabled};"), 1);
+                let module = naga::front::wgsl::parse_str(&src)
+                    .unwrap_or_else(|e| panic!("surf history {enabled}: {}", e.emit_to_string(&src)));
+                naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                    .validate(&module)
+                    .unwrap_or_else(|e| panic!("surf history {enabled}: {}", e.emit_to_string(&src)));
+            }
+        }
+    }
+
+    #[test]
     fn columns_cover_the_strip_and_crowd_at_the_camera() {
         let n = 1001;
         let points: Vec<[f64; 2]> = (0..n).map(|i| [0.0, i as f64 * eo_water::surf_strip::SAMPLE_M]).collect();

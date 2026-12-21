@@ -61,7 +61,7 @@ pub(super) fn source(base: &str) -> Option<String> {
         Some(())
     };
     insert("fn w_ppr_colour(", STATE)?;
-    insert("return textureSampleLevel(sky_prev, sky_rep, pu, 0.0).rgb;", "wp_colour = 8u;")?;
+    insert("return w_mirror_history(pu);", "wp_colour = 8u;")?;
     insert("return textureSampleLevel(w_scene, w_clamp, w_scene_uv(uv), 0.0).rgb;", "wp_colour = 4u;")?;
     // Four-tap projection. Every admitted kernel weight is positive.
     insert("let t0 = length(w_px_world(s0) - world);", "wp_direct |= wp_projected(vec2i(frag), s0);")?;
