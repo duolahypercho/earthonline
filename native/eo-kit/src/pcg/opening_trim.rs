@@ -26,15 +26,53 @@ const ORIGIN_BITS: u32 = 20;
 const TAG: u32 = 0xa000_0000;
 
 // The planner reserves a +fenestrated wall finish for the far envelope
-// even on buildings with no painted wall in either physical rung. Only
-// reject paint on *used* parts. A synthetic window grid has no authoritative
-// OpeningRecord and the palette no longer distinguishes its material twin.
+// even on buildings with no painted wall in either physical rung. Inspect
+// only the applied finishes, including malformed variants of the tag.
 fn painted_wall(plan: &Plan, part: &Part) -> bool {
     part.fenestration.is_some()
         || part.slot.starts_with("fenestrated:")
         || plan.material(&part.slot).is_some_and(|m| {
             m.split('@').next().is_some_and(|name| name.ends_with(pipeline::FENESTRATED_SUFFIX))
         })
+}
+
+// The near and mid kit palettes resolve the synthetic wall finish to its
+// base scan. Accept only the planner's complete one-band-per-storey blind
+// returns. An inferred opening, partial strip or shared infill edge would
+// make this building-wide course mask ambiguous.
+fn blind_return(plan: &Plan, part: &Part, infill: &[serde_json::Value]) -> Option<(usize, u32)> {
+    let edge = part.edge?;
+    let index = usize::try_from(part.storey?).ok()?;
+    let floor = plan.storeys.get(index)?;
+    let band = part.fenestration.as_ref()?;
+    let registered = plan.extra.get("fenestratedEdges")?.as_array()?;
+    if index == 0 || floor.index != index || !part.is_box()
+        || part.kind != "wall" || part.slot != crate::lod::FENESTRATED_WALL_SLOT
+        || !part.w0.is_finite() || !part.w1.is_finite() || part.w0 == part.w1
+        || infill.iter().any(|i| i.as_u64() == Some(edge as u64))
+        || registered.iter().filter(|i| i.as_u64() == Some(edge as u64)).count() != 1
+    {
+        return None;
+    }
+    let mut matches = plan.edges.iter().filter(|e| e.index == edge);
+    let record = matches.next()?;
+    let length = record.length;
+    let material = plan.material(&part.slot)?.split('@').next()?;
+    let expected = pipeline::fenestrated_material_name(plan.material("wall")?)?;
+    let near = |a: f64, b: f64| (a - b).abs() <= 1e-6;
+    let bays = crate::js::js_round(length / pipeline::PAINTED_FENESTRATION_BAY_M).max(1.);
+    if matches.next().is_some() || !record.openings.is_empty()
+        || !(length > 0. && length.is_finite() && floor.y1 > floor.y0)
+        || expected != material || band.storeys.is_some()
+        || band.v != [index as f64, (index + 1) as f64]
+        || !near(band.u[0], 0.) || !near(band.u[1], bays)
+        || !near(part.s0, 0.) || !near(part.s1, length)
+        || !near(part.y0, plan.base_y + floor.y0)
+        || !near(part.y1, plan.base_y + floor.y1)
+    {
+        return None;
+    }
+    Some((edge, 1 << (index - 1)))
 }
 
 fn has_fitted_infill(plan: &Plan) -> bool {
@@ -65,9 +103,13 @@ fn has_fitted_infill(plan: &Plan) -> bool {
         }
     }
     let mut fitted = std::collections::BTreeSet::new();
+    let mut painted = std::collections::BTreeMap::new();
     for p in &plan.parts {
         if painted_wall(plan, p) {
-            return false;
+            let Some((edge, bit)) = blind_return(plan, p, edges) else { return false };
+            let mask = painted.entry(edge).or_insert(0u32);
+            if *mask & bit != 0 { return false; }
+            *mask |= bit;
         }
         if p.kind == "glass"
             && let Some(id) = p.meta.get("opening").and_then(|v| v.as_str())
@@ -79,7 +121,19 @@ fn has_fitted_infill(plan: &Plan) -> bool {
             return false;
         }
     }
+    if let Some(declared) = plan.extra.get("fenestratedEdges") {
+        let Some(indices) = declared.as_array() else { return false };
+        if indices.len() != painted.len() { return false; }
+    }
+    let complete = (1u32 << (plan.storeys.len() - 1)) - 1;
     fitted.len() == wanted.len()
+        && painted.values().all(|&mask| mask == complete)
+        && (painted.is_empty() || !plan.parts.iter().any(|p| {
+            p.edge.is_some_and(|e| painted.contains_key(&e))
+                && (pipeline::is_opening_part(p) || matches!(p.slot.as_str(), "glass" | "door" | "frame")
+                    || plan.material(&p.slot).is_some_and(|name|
+                        pipeline::kit_spec_is_glass(pipeline::base_material_name(name)) == Some(true)))
+        }))
 }
 
 /// Eligible trim centre heights in metres for the building probe. These are

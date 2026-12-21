@@ -52,7 +52,7 @@ pub(crate) fn cache_tag() -> &'static str {
 
 fn cache_tag_for(city: bool, trim: bool) -> &'static str {
     if city && trim {
-        "pcg-city-infill-v2|pcg-opening-trim-v3"
+        "pcg-city-infill-v2|pcg-opening-trim-v4"
     } else if city {
         "pcg-city-infill-v2"
     } else {
@@ -535,6 +535,51 @@ mod tests {
         plan.parts.pop();
         plan.extra.remove("pcgCityInfill");
         assert_eq!(stamp(&plan, age), age);
+    }
+
+    #[test]
+    fn pcg_opening_trim_preserves_verified_blind_returns_only() {
+        use crate::appearance::{building_appearance, pack_appearance, sill_rhythm};
+        use crate::pcg::opening_trim::stamp;
+        let (mut plan, frame, selected) = eight_storey_plan(10., vec![3.2; 8]);
+        let (first, pitch) = sill_rhythm(&plan);
+        let appearance = building_appearance("sf-building-42", &Classified::default(), 1972.);
+        let age = pack_appearance(&appearance, plan.base_y, [0., 0.], first, pitch);
+        let tagged = stamp(&plan, age);
+        assert_ne!(tagged, age);
+        plan.materials.insert("wall".into(), "painted-stucco".into());
+        let painted = crate::pipeline::fenestrate_blind_walls(
+            &mut plan, &frame, &OcclusionIndex::build([]), 0, 25.6,
+        );
+        assert!(!painted.is_empty() && painted.iter().all(|e| !selected.contains(e)));
+        plan.extra.insert("fenestratedEdges".into(), json!(painted));
+        let band = plan.parts.iter().position(|p| p.fenestration.is_some()).unwrap();
+        assert_eq!(stamp(&plan, age), tagged, "a registered blank return hid the fitted side");
+        let reject = |alter: fn(&mut Plan, usize)| {
+            let mut other = plan.clone();
+            alter(&mut other, band);
+            assert_eq!(stamp(&other, age), age);
+        };
+        reject(|p, i| { p.parts.remove(i); });
+        reject(|p, i| p.parts.push(p.parts[i].clone()));
+        reject(|p, i| p.parts[i].fenestration.as_mut().unwrap().u[1] = f64::NAN);
+        reject(|p, i| p.parts[i].fenestration.as_mut().unwrap().v[0] += 0.3);
+        reject(|p, i| p.parts[i].y0 -= 0.35);
+        reject(|p, i| p.parts[i].s1 -= 0.35);
+        reject(|p, i| p.parts[i].w0 = f64::INFINITY);
+        reject(|p, i| {
+            let e = p.parts[i].edge;
+            p.parts.retain(|part| part.edge != e || part.fenestration.is_none());
+        });
+        reject(|p, i| {
+            p.extra.get_mut("pcgCityInfill").unwrap()["edges"][0] = json!(p.parts[i].edge);
+        });
+        reject(|p, _| { p.extra.remove("fenestratedEdges"); });
+        reject(|p, i| {
+            let mut pane = p.parts.iter().find(|v| v.kind == "glass").unwrap().clone();
+            pane.edge = p.parts[i].edge;
+            p.parts.push(pane);
+        });
     }
 
     #[test]
