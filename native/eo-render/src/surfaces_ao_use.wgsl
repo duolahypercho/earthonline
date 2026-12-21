@@ -7,6 +7,34 @@
 @group(1) @binding(4) var lk_ao_z: texture_2d<f32>;
 @group(1) @binding(5) var lk_ao_samp: sampler;
 
+// sf:LF_PHASE_CORRECT+
+// AO, screen-space GI and the forward field all produce sample h at
+// full pixel 2*h, centred at 2*h+0.5. Reprojection is in the previous
+// full camera's normalized coordinates. Return normalized *active* AO UV
+// so the existing DRS path can still map it into its physical allocation.
+// The AO target's own producer stamp is authoritative even when the
+// current camera no longer uses DRS. Legacy DRS lanes may be zero or
+// clamped to the new output size during a transition. The allocation is
+// only a bound, never a reason to sample an inactive rectangle.
+fn lf_phase_extent(full_size: vec2f, alloc: vec2u) -> vec2i {
+    if (!all(full_size >= vec2f(1.)) || !all(full_size == floor(full_size))
+        || !all(full_size <= 2. * vec2f(alloc) + vec2f(1.))) {
+        return vec2i(0);
+    }
+    let half_size = vec2i(max(floor(full_size * 0.5), vec2f(1.)));
+    if (any(half_size > vec2i(alloc))) { return vec2i(0); }
+    return half_size;
+}
+
+fn lf_phase_uv(uv: vec2f, full_size: vec2f, half_size: vec2f) -> vec2f {
+    let expected_half = max(floor(full_size * 0.5), vec2f(1.));
+    if (!all(full_size >= vec2f(1.)) || !all(full_size == floor(full_size)) || !all(expected_half == half_size)) {
+        return uv;
+    }
+    return clamp((uv * full_size * 0.5 + vec2f(0.25)) / half_size, vec2f(0.), vec2f(1.));
+}
+// sf:end
+
 /// rgb: the bounce (cosine-weighted fraction x radiance of what hides it),
 /// a: sky visibility. (0, 0, 0, 1) where nothing usable was recorded.
 fn ao_fetch(world: vec3<f32>) -> vec4<f32> {
@@ -18,15 +46,34 @@ fn ao_fetch(world: vec3<f32>) -> vec4<f32> {
     if (clip.w <= 1e-4) {
         return none;
     }
+// sf:LF_PHASE_CORRECT-
     let uv = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+// sf:LF_PHASE_CORRECT+
+    var uv = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+// sf:end
     if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) {
         return none;
     }
-// sf:DRS-
+// sf:!DRS&!LF_PHASE_CORRECT+
     let dims = vec2<i32>(textureDimensions(lk_ao_z));
-// sf:DRS+
+// sf:DRS&!LF_PHASE_CORRECT+
     let alloc_d = textureDimensions(lk_ao_z);
     let dims = drs_ao_dims(alloc_d);
+// sf:end
+// sf:LF_PHASE_CORRECT+
+    let alloc_d = textureDimensions(lk_ao_z);
+    let producer_full = vec2f(look.ao_cam.w, look.ao_fwd.w);
+    let dims = lf_phase_extent(producer_full, alloc_d);
+    if (any(dims <= vec2i(0))) { return none; }
+// sf:end
+// sf:!DRS&LF_PHASE_CORRECT+
+    // Without DRS the AO producer writes its entire allocation.
+    if (any(dims != vec2i(alloc_d))) { return none; }
+// sf:end
+// sf:LF_PHASE_CORRECT+
+    uv = lf_phase_uv(uv, producer_full, vec2f(dims));
+// sf:end
+// sf:DRS+
     let active_f = vec2<f32>(dims);
     let alloc_f = max(vec2<f32>(alloc_d), vec2<f32>(1.0));
     let uv_c = min(drs_clamp_uv(uv, active_f, alloc_f), max(active_f - vec2<f32>(0.501), vec2<f32>(0.0)) / alloc_f);

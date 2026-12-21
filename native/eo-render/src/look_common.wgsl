@@ -65,6 +65,7 @@ struct Look {
     // (view-projection, eye, forward), and x = result usable (1/0),
     // y = 1 / focal length in full-resolution pixels.
     ao_vp: mat4x4<f32>,
+    // xyz prior AO camera, w prior full W/H when LF phase alignment is active.
     ao_cam: vec4<f32>,
     ao_fwd: vec4<f32>,
     ao_params: vec4<f32>,

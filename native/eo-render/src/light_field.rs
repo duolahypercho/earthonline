@@ -16,6 +16,8 @@
 //! Without the switch the pass is not made: the frame and its cost are today's.
 
 mod evidence;
+#[cfg(test)]
+mod sampling;
 mod support;
 
 use crate::rt_scene::RtScene;
@@ -42,6 +44,7 @@ fn feed_share() -> f32 {
 const RECEIVERS_ON: &str = "--light-field-receivers";
 const RECEIVERS_OFF: &str = "--no-light-field-receivers";
 pub const RECEIVER_SWITCHES: [&str; 2] = [RECEIVERS_ON, RECEIVERS_OFF];
+pub const PHASE_SWITCHES: [&str; 2] = ["--lf-phase-correct", "--no-lf-phase-correct"];
 
 fn receiver_requested(raw: &[String]) -> bool {
     raw.iter().rev().find_map(|arg| match arg.as_str() {
@@ -408,6 +411,104 @@ mod tests {
         assert!(!receiver_requested(&["--light-field".into()]));
         assert!(!receiver_requested(&[a.into(),b.into()]));
         assert!(receiver_requested(&[b.into(),a.into()]));
+    }
+
+
+    #[test]
+    fn light_field_phase_alignment_requires_the_explicit_compiled_route() {
+        assert!(!ShaderFeatures::NONE.lf_phase_correct_active());
+        assert!(!ShaderFeatures::ALL.lf_phase_correct_active());
+        let mut active = on(false, true);
+        assert!(!active.lf_phase_correct_active());
+        active.lf_phase_correct = true;
+        assert!(active.lf_phase_correct_active());
+        let raw = crate::wgsl!("surfaces_ao_use.wgsl");
+        for drs in [false, true] {
+            active.drs = drs;
+            with_shader_features(active, || {
+                let source = crate::look::sf_select(raw);
+                assert!(source.contains("uv = lf_phase_uv("));
+            });
+        }
+        active.path_trace = true;
+        assert!(!active.lf_phase_correct_active());
+        with_shader_features(active, || {
+            let source = crate::look::sf_select(raw);
+            assert!(!source.contains("fn lf_phase_uv("));
+            assert!(!source.contains("uv = lf_phase_uv("));
+        });
+    }
+
+    #[test]
+    fn light_field_phase_gpu_matches_even_odd_previous_receiver_centres() {
+        let features = ShaderFeatures { lf_phase_correct: true, ..on(false, true) };
+        let source = with_shader_features(features, || {
+            crate::look::sf_select(crate::wgsl!("surfaces_ao_use.wgsl"))
+        });
+        // Compile the exact helper used by every forward AO consumer.
+        let at = source.find("fn lf_phase_uv(").unwrap();
+        let end = source[at..].find("\n}\n").unwrap() + at + 3;
+        let src = format!("{}\n{}", &source[at..end], r#"
+@group(0) @binding(0) var<storage, read_write> result: array<vec4f>;
+@compute @workgroup_size(1) fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    var full_size = vec2f(1920., 1080.);
+    var half_size = vec2f(960., 540.);
+    var pixel_center = vec2f(640.5, 360.5);
+    switch(id.x) {
+        case 1u: {
+            full_size = vec2f(1919., 1079.);
+            half_size = vec2f(959., 539.);
+        }
+        case 2u: {
+            full_size = vec2f(1919., 1079.);
+            half_size = vec2f(959., 539.);
+            pixel_center = vec2f(1918.5, 1078.5);
+        }
+        case 3u: {
+            // Previous dynamic sub-rect, fractional projected pixel after a
+            // camera move. Current viewport dimensions are deliberately absent.
+            full_size = vec2f(1279., 719.);
+            half_size = vec2f(639., 359.);
+            pixel_center = vec2f(501., 320.25);
+        }
+        case 4u: {
+            // Different allocation than the producer metadata: legacy fallback.
+            half_size = vec2f(959., 539.);
+        }
+        case 5u: {
+            full_size = vec2f(1.);
+            half_size = vec2f(1.);
+            pixel_center = vec2f(0.5);
+        }
+        default: {}
+    }
+    let raw = pixel_center / full_size;
+    let corrected = lf_phase_uv(raw, full_size, half_size);
+    let p = corrected * half_size - 0.5;
+    let legacy = raw * half_size - 0.5;
+    let f = fract(p);
+    result[2u * id.x] = vec4f(p, legacy);
+    result[2u * id.x + 1u] = vec4f((1. - f.x) * (1. - f.y), f.x * (1. - f.y), (1. - f.x) * f.y, f.x * f.y);
+}
+"#);
+        // No adapter skips only the readback; source must validate everywhere.
+        validate(&src, "LF receiver phase arithmetic");
+        let Some(rows) = crate::metal_energy_tests::read_grid(src, 6, 1) else { return; };
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-4;
+        for (index, expected) in [
+            (0usize, [320., 180.]), (1, [320., 180.]), (2, [958.5, 538.5]),
+            (3, [250.25, 159.875]), (5, [0., 0.]),
+        ] {
+            assert!(rows[index][..2].iter().zip(expected).all(|(&a, b)| close(a, b)), "{:?}", rows[index]);
+        }
+        assert!(close(rows[0][2], 319.75) && close(rows[0][3], 179.75));
+        // At an exact receiver centre floating-point rounding can place
+        // floor(p) on either adjacent texel. In both cases one weight is one.
+        for row in &rows[..2] {
+            assert!(close(row[4..].iter().copied().fold(0., f32::max), 1.));
+        }
+        assert!(close(rows[4][0], rows[4][2]) && close(rows[4][1], rows[4][3]));
+        assert!(rows.iter().all(|row| close(row[4..].iter().sum(), 1.)));
     }
 
     // Run the production forward cache interpolation against analytical

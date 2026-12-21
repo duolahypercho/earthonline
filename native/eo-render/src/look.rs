@@ -1545,7 +1545,8 @@ struct State {
     cur_cam: Option<(glam::Mat4, glam::Vec3, glam::Vec3, f32)>,
     transport: crate::transport::Selection,
     /// the camera the occlusion result now in the texture was made with.
-    ao_made: Option<(glam::Mat4, glam::Vec3, glam::Vec3)>,
+    // Camera and full-resolution producer extent for the same AO target.
+    ao_made: Option<(glam::Mat4, glam::Vec3, glam::Vec3, (u32, u32))>,
     /// the weather and night terms of `frame`, and the weather they were built for.
     terms: Option<eo_sky::SkyTerms>,
     /// the weather's key and the clear sky's (eo-sky `clouds::sky_key`: the live calendar's date, the
@@ -3022,6 +3023,9 @@ pub struct ShaderFeatures {
     /// (`--light-field`; `// sf:LIGHT_FIELD+`) the one runtime indirect-light path: set by eo-app
     /// models.rs only with ray queries, `rt_gi` and the radiance cache (`of` leaves it false).
     pub light_field: bool,
+    /// Align previous-frame AO reprojection to its actual top-left receiver
+    /// lattice (`--lf-phase-correct`, explicit and off by default).
+    pub lf_phase_correct: bool,
     /// Global material-class surface patina & stair wear (`--global-patina`; `SF_GLOBAL_PATINA`,
     /// `// sf:GLOBAL_PATINA+`, `// sf:GLOBAL_PATINA_ALL+`). Opt-in (`ALL` and `NONE` leave it false).
     pub global_patina: bool,
@@ -3193,6 +3197,7 @@ impl ShaderFeatures {
         underwater_gi_atten: false,
         dynamic_lighting: false,
         light_field: false,
+        lf_phase_correct: false,
         global_patina: false,
         ms_ggx: false,
         pbr: crate::brdf::PbrFeatures(0),
@@ -3344,6 +3349,7 @@ impl ShaderFeatures {
         underwater_gi_atten: false,
         dynamic_lighting: false,
         light_field: false,
+        lf_phase_correct: false,
         global_patina: false,
         ms_ggx: false,
         pbr: crate::brdf::PbrFeatures(0),
@@ -3560,6 +3566,7 @@ impl ShaderFeatures {
             underwater_gi_atten: o.underwater_gi_atten,
             dynamic_lighting: o.dynamic_lighting,
             light_field: false,
+            lf_phase_correct: false,
             global_patina: o.global_patina,
             ms_ggx: o.ms_ggx,
             pbr: o.pbr,
@@ -3584,6 +3591,11 @@ impl ShaderFeatures {
     /// Brushed finishes use the physical material model in every draw path.
     pub fn brushed_metal_active(&self) -> bool {
         self.physical_materials && self.brushed_metal
+    }
+
+    /// Align the forward AO receiver to its producer's actual sampling lattice.
+    pub fn lf_phase_correct_active(&self) -> bool {
+        self.lf_phase_correct && self.light_field && self.rt_gi && self.radiance_cache && !self.path_trace
     }
 
     /// Whether multi-volume interior lighting (`// sf:INTERIOR_VOLUMES`,
@@ -4401,6 +4413,7 @@ fn sf_select_full(
         "DYNAMIC_LIGHTING" => f.dynamic_lighting && f.radiance_cache,
         "REFLECTION_BOUNCE" => crate::rt_scene::reflection_bounce(f),
         "LIGHT_FIELD" => f.light_field && f.rt_gi && f.radiance_cache,
+        "LF_PHASE_CORRECT" => f.lf_phase_correct_active(),
         "GLOBAL_PATINA" => f.global_patina && weather_fx_floor,
         "GLOBAL_PATINA_ALL" => f.global_patina,
         // (`--ground-contact-blend`) the scanned rock's ground-contact band (ground_contact.rs)
@@ -7588,17 +7601,21 @@ impl LookGpu {
             enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("ao (off)"), timestamp_writes: tw });
             return;
         }
-        let alloc_size = ((dt.width() / 2).max(1), (dt.height() / 2).max(1));
-        let dispatch_size = if self.compiled.drs && self.sky.options().drs_target_fps > 0.0 {
+        let alloc_full = (dt.width(), dt.height());
+        let alloc_size = ((alloc_full.0 / 2).max(1), (alloc_full.1 / 2).max(1));
+        // Keep the actual full extent alongside the producer camera. The
+        // half-size allocation does not identify an odd full extent.
+        let producer_full = if self.compiled.drs && self.sky.options().drs_target_fps > 0.0 {
             let cur = self.drs_sizes.lock().unwrap().0;
             if cur.0 > 0 && cur.1 > 0 {
-                ((cur.0.min(dt.width()) / 2).max(1), (cur.1.min(dt.height()) / 2).max(1))
+                (cur.0.min(dt.width()), cur.1.min(dt.height()))
             } else {
-                alloc_size
+                alloc_full
             }
         } else {
-            alloc_size
+            alloc_full
         };
+        let dispatch_size = ((producer_full.0 / 2).max(1), (producer_full.1 / 2).max(1));
         let mut created = false;
         let mut ao = self.ao.lock().unwrap();
         if ao.as_ref().map(|t| t.size) != Some(alloc_size) {
@@ -7698,7 +7715,7 @@ impl LookGpu {
                 self.drs_sizes.lock().unwrap().1 = dispatch_size;
             }
             let mut st = self.state.lock().unwrap();
-            st.ao_made = st.cur_cam.map(|(vp, eye, fwd, _)| (vp, eye, fwd));
+            st.ao_made = st.cur_cam.map(|(vp, eye, fwd, _)| (vp, eye, fwd, producer_full));
             return;
         }
         let ht = hdr.texture();
@@ -7743,7 +7760,7 @@ impl LookGpu {
             self.drs_sizes.lock().unwrap().1 = dispatch_size;
         }
         let mut st = self.state.lock().unwrap();
-        st.ao_made = st.cur_cam.map(|(vp, eye, fwd, _)| (vp, eye, fwd));
+        st.ao_made = st.cur_cam.map(|(vp, eye, fwd, _)| (vp, eye, fwd, producer_full));
     }
 
     /// (`--screen-reflect`, the reflect track) the occlusion pass's half-resolution
@@ -8925,8 +8942,12 @@ impl LookGpu {
             shadow_tint: v4(look.finish_shadow_tint, self.display_headroom as f64),
             highlight_tint: v4(look.finish_highlight_tint, f64::from(self.options.blender_camera)),
             ao_vp: ao_made.map(|m| m.0.to_cols_array_2d()).unwrap_or([[0.0; 4]; 4]),
-            ao_cam: ao_made.map(|m| m.1.extend(1.0).to_array()).unwrap_or([0.0; 4]),
-            ao_fwd: ao_made.map(|m| m.2.extend(0.0).to_array()).unwrap_or([0.0; 4]),
+            ao_cam: ao_made.map(|m| m.1.extend(
+                if self.compiled.lf_phase_correct_active() { m.3.0 as f32 } else { 1.0 }
+            ).to_array()).unwrap_or([0.0; 4]),
+            ao_fwd: ao_made.map(|m| m.2.extend(
+                if self.compiled.lf_phase_correct_active() { m.3.1 as f32 } else { 0.0 }
+            ).to_array()).unwrap_or([0.0; 4]),
             ao_params: [
                 if ao_made.is_some() { 1.0 } else { 0.0 },
                 1.0 / focal_px,

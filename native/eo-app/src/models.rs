@@ -623,6 +623,7 @@ fn resolve_ray_features(args: &Args, features: &mut eo_render::look::ShaderFeatu
     // (quality.rs `apply_light_field` asks for both); the path tracer, a reference, takes the
     // gather's place and keeps its own composite, so the light field is off beside it.
     features.light_field = args.look.light_field && features.rt_gi && features.radiance_cache && !features.path_trace;
+    features.lf_phase_correct = crate::last_switch("lf-phase-correct").unwrap_or(false);
     // (`--contact-visibility`) live only where its traced pass can be made (eo-render
     // rt_contact.rs): over a traced scene on a device with ray queries (the play look's traced
     // reflections make one). Elsewhere off, the frame as before, so the sidecar reports what ran.

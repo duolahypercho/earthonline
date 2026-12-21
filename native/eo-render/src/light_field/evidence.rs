@@ -101,6 +101,7 @@ impl Renderer {
         let mut report = json!({
             "status":state.skipped.unwrap_or("recorded"), "feed_share":field.share,
             "feed_dispatches":state.frames, "receiver_guard":field.receiver_guard,
+            "forward_phase_correct":self.look.compiled_features().lf_phase_correct_active(),
             "lumen_cache":self.radiance_cache().is_some_and(|cache| cache.lumen_radiance_cache_active()),
         });
         if let Some(reason) = field.support_unavailable {
