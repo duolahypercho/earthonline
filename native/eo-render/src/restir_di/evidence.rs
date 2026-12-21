@@ -234,10 +234,15 @@ impl<'a> Shot<'a> {
             "scope":"Encoded inputs and temporal outputs. No stable emitter ID, spatial winner or visibility result."
         });
         meta["ordered_proposals"] = json!(ordered);
+        meta["split_direct"] = json!(locked.pass.split_direct);
         if ordered {
             meta["schema"] = json!("restir-shot-v2");
             meta["records"] = json!("LE RestirUniform[192 bytes], RtWaterParams.lights[16 bytes], raw_count u32, n=min(raw_count,1024) raw GpuLight[64 bytes], n rank-to-raw u32. Trailing sampled frames then UV order: initial + temporal DiReservoir[32 bytes each], light_idx is rank or u32::MAX.");
             meta["rank_key"] = json!("unsigned LE words 0..14 lexicographic, then raw index, ignoring pad");
+            if locked.pass.split_direct {
+                meta["schema"] = json!("restir-shot-v3");
+                meta["records"] = json!("Same ranked frame prefix as v2. Split record (32 bytes LE) has residual rank u32 or MAX, residual sum Y f32, M u32, dominant rank f32, residual target Y f32, receiver world xyz f32. M=0 is empty.");
+            }
         }
         drop(locked);
         Ok((meta, data))

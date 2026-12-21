@@ -164,6 +164,19 @@ fn ordered_proposals() -> bool {
         && (!crate::lab::enabled() || crate::lab::toggle_bool("di_ordered_proposals", true))
 }
 
+pub const SPLIT_DIRECT_SWITCHES: [&str; 2] = ["--restir-split-direct", "--no-restir-split-direct"];
+
+fn split_requested(args: &[String]) -> bool {
+    args.iter().rev().find_map(|arg| {
+        SPLIT_DIRECT_SWITCHES.contains(&arg.as_str()).then_some(arg == SPLIT_DIRECT_SWITCHES[0])
+    }).unwrap_or(false)
+}
+
+fn split_enabled(visibility: bool, ordered: bool) -> bool {
+    visibility && ordered && split_requested(crate::rt_gi::process_args())
+        && (!crate::lab::enabled() || crate::lab::toggle_bool("di_split_direct", true))
+}
+
 fn order_supported(limits: &wgpu::Limits) -> bool {
     // Worst case: 11 scene storage buffers (including both interiors
     // and the surface cache), one permutation and three temporal buffers.
@@ -232,6 +245,10 @@ impl crate::Renderer {
         self.restir_di.as_ref().is_some_and(|s| s.lock().unwrap().pass.proposal_order.is_some())
     }
 
+    pub fn restir_split_direct(&self) -> bool {
+        self.restir_di.as_ref().is_some_and(|s| s.lock().unwrap().pass.split_direct)
+    }
+
     /// Active specialization of the attached direct illumination pass.
     pub fn restir_final_visibility(&self) -> bool {
         self.restir_di.as_ref().is_some_and(|s| s.lock().unwrap().pass.final_visibility)
@@ -240,15 +257,18 @@ impl crate::Renderer {
 
 /// Composed WGSL compute shader source (prepended with `rt_scene.wgsl` via `rt_scene::module_source`).
 pub fn shader_source() -> String {
-    specialized_source(final_visibility(), ordered_proposals())
+    let visible = final_visibility();
+    let ordered = ordered_proposals();
+    specialized_source(visible, ordered, split_enabled(visible, ordered))
 }
 
 #[cfg(test)]
 fn visibility_source(check: bool) -> String {
-    specialized_source(check, false)
+    specialized_source(check, false, false)
 }
 
-fn specialized_source(check: bool, ordered: bool) -> String {
+fn specialized_source(check: bool, ordered: bool, split: bool) -> String {
+    assert!(!split || (ordered && check));
     // Exclude the optional binding and workgroup memory from the legacy
     // module entirely. The active pipeline requires the order entry point.
     let src: &str = &crate::wgsl!("restir_di.wgsl");
@@ -266,7 +286,12 @@ fn rdi_rank_history_matches(i: u32) -> bool {{ return true; }}
     } else {
         src
     };
-    crate::rt_scene::module_source(&format!("const RDI_FINAL_VISIBILITY: bool = {check};\n{body}"))
+    // Only the split layout reads two banks during spatial reuse.
+    let bank = if split { "rdi_res_in_b" } else { "rdi_res_in_a" };
+    crate::rt_scene::module_source(&format!(
+        "const RDI_FINAL_VISIBILITY: bool = {check};\nconst RDI_SPLIT_DIRECT: bool = {split};\n{body}\n\
+        fn rdi_spatial_donor(i: u32) -> DiReservoir {{ return {bank}[i]; }}\n"
+    ))
 }
 
 type FrameBgKey = (wgpu::Texture, wgpu::Texture, wgpu::Texture, wgpu::Texture);
@@ -324,6 +349,7 @@ fn make_res_buf(device: &wgpu::Device, label: &str, count: u64) -> wgpu::Buffer 
 /// Half-resolution ReSTIR DI / MegaLights stochastic many-light shadowing pass.
 pub struct RestirDi {
     final_visibility: bool,
+    split_direct: bool,
     recorder: Option<Box<evidence::Recorder>>,
     uniform_buf: wgpu::Buffer,
     bgl_frame: wgpu::BindGroupLayout,
@@ -422,17 +448,21 @@ impl RestirDi {
             "restir-di-bgl-temporal",
             &[e(0, sbuf_ro), e(1, sbuf_ro), e(2, sbuf_rw), e(3, tex), e(4, tex)],
         );
+        let final_visibility = final_visibility();
+        let split_direct = split_enabled(final_visibility, ordered);
+        let spatial_entries = [
+            e(0, sbuf_ro), e(3, tex), e(7, store(Self::FORMAT)), e(1, sbuf_ro),
+        ];
         let bgl_spatial = bgl(
             "restir-di-bgl-spatial",
-            &[e(0, sbuf_ro), e(3, tex), e(7, store(Self::FORMAT))],
+            &spatial_entries[..3 + usize::from(split_direct)],
         );
         let bgl_bilateral = bgl(
             "restir-di-bgl-bilateral",
             &[e(3, tex), e(6, tex), e(7, store(Self::FORMAT))],
         );
 
-        let final_visibility = final_visibility();
-        let src = specialized_source(final_visibility, ordered);
+        let src = specialized_source(final_visibility, ordered, split_direct);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("restir_di.wgsl"),
             source: wgpu::ShaderSource::Wgsl(src.into()),
@@ -477,10 +507,12 @@ impl RestirDi {
             &bgl_temporal,
             &bgl_spatial,
             &bgl_bilateral,
+            split_direct,
         );
 
         Self {
             final_visibility,
+            split_direct,
             recorder: None,
             uniform_buf,
             bgl_frame,
@@ -508,6 +540,7 @@ impl RestirDi {
         bgl_temporal: &wgpu::BindGroupLayout,
         bgl_spatial: &wgpu::BindGroupLayout,
         bgl_bilateral: &wgpu::BindGroupLayout,
+        split_direct: bool,
     ) -> Targets {
         let full_size = (width.max(1), height.max(1));
         let half_size = ((full_size.0 / 2).max(1), (full_size.1 / 2).max(1));
@@ -556,15 +589,13 @@ impl RestirDi {
             )
         });
         let bg_spatial = [0, 1].map(|p| {
-            bg(
-                "restir-di-bg-spatial",
-                bgl_spatial,
-                &[
-                    be(0, res_hist[p].as_entire_binding()),
-                    be(3, T(&surf[p])),
-                    be(7, T(&rad_raw)),
-                ],
-            )
+            let entries = [
+                be(0, res_hist[p].as_entire_binding()),
+                be(3, T(&surf[p])),
+                be(7, T(&rad_raw)),
+                be(1, res_init.as_entire_binding()),
+            ];
+            bg("restir-di-bg-spatial", bgl_spatial, &entries[..3 + usize::from(split_direct)])
         });
         let bg_bilateral = [0, 1].map(|p| {
             bg(
@@ -609,6 +640,7 @@ impl RestirDi {
             &self.bgl_temporal,
             &self.bgl_spatial,
             &self.bgl_bilateral,
+            self.split_direct,
         );
         self.frame_bg = None;
         self.has_history = false;
@@ -906,6 +938,8 @@ pub fn cpu_temporal_merge(
 
 #[cfg(test)]
 mod ordered;
+#[cfg(test)]
+mod splitlight;
 #[cfg(test)]
 mod visibility;
 

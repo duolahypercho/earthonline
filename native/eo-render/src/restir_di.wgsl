@@ -430,6 +430,99 @@ fn rdi_visibility_ray(world: vec3<f32>, n: vec3<f32>, view_dist: f32, li: RtLoca
     return select(1.0, 0.0, h.kind == RAY_QUERY_INTERSECTION_TRIANGLE);
 }
 
+// The split specialization integrates the strongest emitter separately.
+// Use the existing eight words, including in the ping-pong history. A live
+// record stores [residual rank or MAX, residual luminance sum, M, leading
+// rank as an exact float, residual target, receiver world.xyz]. M=0 alone
+// means empty. A single emitter is valid even though no residual was drawn.
+fn rdi_split_draw(s: RdiSurface, count: u32, px: vec2u) -> DiReservoir {
+    let overflow = count > RDI_TILE_MAX_LIGHTS;
+    let n = select(count, rdi_light_count(), overflow);
+    var best = RDI_INVALID_LIGHT;
+    var peak = 0.;
+    var pick = RDI_INVALID_LIGHT;
+    var target_y = 0.;
+    var sum_y = 0.;
+    var rng = rdi_seed(px, rdi.params.x, 1u);
+    // An overflowing list is only a prefix. Use the bounded scene
+    // roster instead. The evaluator tests the range and surface cosine.
+    for (var k = 0u; k < n; k++) {
+        var rank = k;
+        if (!overflow) { rank = rdi_tile_at(k); }
+        // The diffuse albedo factor is common to all lights and cancels.
+        var y = lk_luma(rdi_eval_irradiance(s.world, s.n, rdi_light_at(rank)));
+        if (y > peak) {
+            let old = best;
+            let prev = peak;
+            best = rank;
+            peak = y;
+            rank = old;
+            y = prev;
+        }
+        // A displaced leader enters exactly once. The winner is drawn
+        // with probability Y_i / sum_y, before any visibility test.
+        if (y > 0.) {
+            sum_y += y;
+            let u = rdi_next_f32(&rng);
+            if (pick == RDI_INVALID_LIGHT || u * sum_y < y) {
+                pick = rank;
+                target_y = y;
+            }
+        }
+    }
+    if (best == RDI_INVALID_LIGHT) { return rdi_empty_reservoir(); }
+    return DiReservoir(pick, sum_y, max(1u, rdi.params.y), f32(best), target_y,
+        s.world.x, s.world.y, s.world.z);
+}
+
+// Independence Metropolis step on the residual distribution. X was
+// sampled at this surface and Y at the donor. The forward and reverse
+// proposal normalizers cancel. A lamp newly in range, in a changed cone,
+// or behind a different dominant lamp cannot inherit a donor's energy.
+fn rdi_split_reuse(here: DiReservoir, donor: DiReservoir, n: vec3f, other_n: vec3f,
+                   history: bool, random: vec2f) -> DiReservoir {
+    let x = here.light_idx;
+    let y = donor.light_idx;
+    let count = rdi_light_count();
+    if (here.m == 0u || donor.m == 0u || here.weight_sum <= 0. || donor.weight_sum <= 0.) {
+        return here;
+    }
+    // Proposal frequency cannot depend on which residual happened to win.
+    let m = min(donor.m, rdi.params.z);
+    let total = here.m + m;
+    var changed = here;
+    changed.m = min(total, rdi.params.z);
+    if (x >= count || y >= count || x == y || random.x * f32(total) >= f32(m)
+            || x == u32(donor.w) || y == u32(here.w)) { return changed; }
+    if (history && !(rdi_rank_history_matches(x) && rdi_rank_history_matches(y))) { return changed; }
+    let world = vec3f(here.light_pos_x, here.light_pos_y, here.light_pos_z);
+    let there = vec3f(donor.light_pos_x, donor.light_pos_y, donor.light_pos_z);
+    let py = lk_luma(rdi_eval_irradiance(world, n, rdi_light_at(y)));
+    let qx = lk_luma(rdi_eval_irradiance(there, other_n, rdi_light_at(x)));
+    if (random.y * (here.p_hat * donor.p_hat) < py * qx) {
+        changed.light_idx = y;
+        changed.p_hat = py;
+    }
+    return changed;
+}
+
+fn rdi_split_light(s: RdiSurface, r: DiReservoir) -> vec3f {
+    let count = rdi_light_count();
+    if (r.m == 0u || u32(r.w) >= count) { return vec3f(0.); }
+    let lead = rdi_light_at(u32(r.w));
+    var rgb = rdi_eval_irradiance(s.world, s.n, lead)
+        * rdi_visibility_ray(s.world, s.n, s.view_dist, lead);
+    if (r.light_idx < count && r.p_hat > 0.) {
+        let pick = rdi_light_at(r.light_idx);
+        // Divide before scaling. The sampled chromaticity has unit Y,
+        // so even a weak donor cannot exceed the receiver's total Y.
+        let unit = rdi_eval_irradiance(s.world, s.n, pick) / r.p_hat;
+        rgb += (unit * r.weight_sum) * rdi_visibility_ray(s.world, s.n, s.view_dist, pick);
+    }
+    return rgb;
+}
+
+
 // ---------------------------------------------------------------------------
 // Pass 1: Workgroup Tile Light Culling + Initial RIS + 1 RT Shadow Ray
 // ---------------------------------------------------------------------------
@@ -510,6 +603,11 @@ fn restir_initial(
     let tile_count = atomicLoad(&rdi_tile_count);
     if (tile_count == 0u) {
         rdi_res_out[idx] = rdi_empty_reservoir();
+        return;
+    }
+
+    if (RDI_SPLIT_DIRECT) {
+        rdi_res_out[idx] = rdi_split_draw(surf, tile_count, gid.xy);
         return;
     }
 
@@ -631,6 +729,14 @@ fn restir_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     let prev_idx = rdi_flat_idx(vec2<u32>(prev_hp));
+    if (RDI_SPLIT_DIRECT) {
+        var step_rng = rdi_seed(gid.xy, rdi.params.x, 2u);
+        let u = rdi_next_f32(&step_rng);
+        let v = rdi_next_f32(&step_rng);
+        rdi_res_out[idx] = rdi_split_reuse(cur_res, rdi_res_in_b[prev_idx],
+            surf.n, g_prev.xyz, true, vec2f(u, v));
+        return;
+    }
     var prev_res = rdi_res_in_b[prev_idx];
     let max_m = max(rdi.params.z, 1u);
     prev_res.m = min(prev_res.m, max_m);
@@ -757,6 +863,8 @@ fn restir_spatial(@builtin(global_invocation_id) gid: vec3<u32>) {
     var nb_p_at_0 = array<f32, 3>(0.0, 0.0, 0.0);
     var nb_ok = array<bool, 3>(false, false, false);
     var m_total = f32(r0.m);
+    var split_center = r0;
+    var proposed = array<u32, 3>(idx0, idx0, idx0);
 
     for (var k = 0u; k < nb_count_max; k = k + 1u) {
         let off = vec2<i32>(round(rdi_r2_disk(k, jitter) * radius));
@@ -773,7 +881,19 @@ fn restir_spatial(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (rel_depth > rdi.tuning.y || ndot < rdi.tuning.z) {
             continue;
         }
-        let rq = rdi_res_in_a[rdi_flat_idx(vec2<u32>(q))];
+        let neighbor = rdi_flat_idx(vec2<u32>(q));
+        // Use the current frame's independent draw, never a second copy
+        // of a reprojected sample. Do not propose the same pixel twice.
+        let rq = rdi_spatial_donor(neighbor);
+        if (RDI_SPLIT_DIRECT) {
+            if (neighbor != proposed[0] && neighbor != proposed[1]) {
+                proposed[k] = neighbor;
+                let u = rdi_next_f32(&rng);
+                let v = rdi_next_f32(&rng);
+                split_center = rdi_split_reuse(split_center, rq, surf.n, gq.xyz, false, vec2f(u, v));
+            }
+            continue;
+        }
         if (rq.m == 0u) {
             continue;
         }
@@ -783,6 +903,16 @@ fn restir_spatial(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (rq.light_idx < n_lights && rq.w > 0.0) {
             nb_p_at_0[k] = rdi_eval_p_hat(surf.world, surf.n, surf.albedo_luma, rdi_light_at(rq.light_idx));
         }
+    }
+
+    if (RDI_SPLIT_DIRECT) {
+        let current = max(rdi_split_light(surf, split_center), vec3f(0.));
+        // Fit finite HDR values to the common half-float target, retaining hue.
+        let peak = max(current.r, max(current.g, current.b));
+        let scale = 65504. / max(peak, 65504.);
+        let ratio = f32(split_center.m) / max(f32(rdi.params.z), 1.);
+        textureStore(rdi_rad_out, hp, vec4f(current * scale, clamp(ratio, 0., 1.)));
+        return;
     }
 
     // Unbiased spatial MIS combination across center + accepted neighbors.

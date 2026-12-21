@@ -138,6 +138,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
             "restir_di":view_trace && renderer.restir_di_active(),
             "restir_final_visibility":view_trace && renderer.restir_final_visibility(),
             "restir_ordered_proposals":view_trace && renderer.restir_ordered_proposals(),
+            "restir_split_direct":view_trace && renderer.restir_split_direct(),
             "lumen_screen_probes":lumen["screen_probes"]["active"],
             "lumen_probe_visibility":lumen["probe_visibility"]["active"],
             "lumen_screen_trace":lumen["screen_trace"]["active"],
@@ -298,6 +299,10 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         json!(["--restir-di", "ray queries", "eligible local lights", "rank buffer support"]);
     status["launch_switches"]["restir-ordered-proposals"]["specialized"] =
         json!(renderer.restir_ordered_proposals());
+    status["launch_switches"]["restir-split-direct"]["requires"] =
+        json!(["--restir-ordered-proposals", "--restir-final-visibility"]);
+    status["launch_switches"]["restir-split-direct"]["specialized"] =
+        json!(renderer.restir_split_direct());
     status["launch_switches"]["lumen-reflection-hemisphere"]["requires"] =
         json!(["--lumen-reflections", "opaque RT reflection resolve"]);
     status["launch_switches"]["lumen-reflection-hemisphere"]["specialized"] =

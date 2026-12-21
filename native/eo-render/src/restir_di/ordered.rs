@@ -47,6 +47,10 @@ fn ordered_proposals_history_rejects_both_sky_recut_frames_and_active_extent_cha
 
 #[test]
 fn ordered_proposals_respect_opt_in_and_storage_limits() {
+    let [on, off] = SPLIT_DIRECT_SWITCHES.map(String::from);
+    assert!(!split_requested(&[]));
+    assert!(!split_requested(&[on.clone(), off.clone()]));
+    assert!(split_requested(&[off, on]));
     let [on, off] = ORDERED_PROPOSAL_SWITCHES;
     let enabled = |args: &[&str]| order_requested(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
     assert!(!enabled(&["--lumen", "--restir-di", FINAL_ON]));
@@ -65,7 +69,7 @@ fn ordered_proposals_respect_opt_in_and_storage_limits() {
 }
 
 fn production(base: ShaderFeatures, visibility: bool, order: bool) -> String {
-    with_shader_features(ShaderFeatures { restir_di: true, ..base }, || specialized_source(visibility, order))
+    with_shader_features(ShaderFeatures { restir_di: true, ..base }, || specialized_source(visibility, order, false))
 }
 
 #[test]
