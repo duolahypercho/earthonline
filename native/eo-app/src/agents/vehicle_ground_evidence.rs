@@ -106,6 +106,77 @@ fn player_index(id: u64) -> Option<usize> {
     (index < key).then(|| usize::try_from(index).ok()).flatten()
 }
 
+// These are bits and angles in one accepted instance. Shader conditions,
+// actuator overrides, visibility and lighting are independent of this sample.
+fn uploaded_motion(agent: &GpuAgent) -> Value {
+    use eo_sim::output as flags;
+    let has = |bit: u16| agent.flags & u32::from(bit) != 0;
+    json!({
+        "wheel_spin_rad": agent.anim, "speed_mps": agent.speed,
+        "brake_flag": has(flags::FLAG_BRAKING),
+        "headlamps_flag": has(flags::FLAG_HEADLAMPS),
+        "reverse_flag": has(flags::FLAG_REVERSE),
+        "turn_left_flag": has(flags::FLAG_TURN_LEFT),
+        "turn_right_flag": has(flags::FLAG_TURN_RIGHT),
+        "blink_on_flag": agent.flags & eo_agents::AGENT_BLINK_ON != 0,
+        "emergency_strobe_flag": has(flags::FLAG_EMERGENCY_STROBE)
+    })
+}
+
+const WHEELS: [&str; 4] = ["FL", "FR", "RL", "RR"];
+
+// Sample the controller's last completed wheel solve. The physics contacts
+// can lead the interpolated mesh. Never use the visual radius or a nearby
+// surface estimate to fill in an absent controller hit.
+fn controller_wheels(
+    car: &eo_player::vehicle::Vehicle, cw: &CollisionWorld,
+    vp: &glam::Mat4, eye: Vec3, size: [u32; 2],
+) -> Option<Vec<Value>> {
+    let wheels = car.controller.wheels();
+    if wheels.len() != WHEELS.len() { return None; }
+    Some(wheels.iter().zip(WHEELS).map(|(w, label)| {
+        let hit = w.raycast_info();
+        let point = Vec3::from_array(hit.contact_point_ws.to_array());
+        let normal = hit.contact_normal_ws;
+        let contact = (hit.is_in_contact && point.is_finite() && normal.is_finite()).then(|| {
+            json!({
+                "point_m": point.to_array(), "normal": normal.to_array(),
+                "tile_resident": cw.is_resident(point.x.into(), point.z.into()),
+                "projection": project(vp, eye, size, point)
+            })
+        });
+        json!({
+            "wheel": label, "steer_rad": w.steering, "rotation_rad": w.rotation,
+            "hit": hit.is_in_contact, "contact": contact
+        })
+    }).collect())
+}
+
+// Called only after an unambiguous source join. The player flag alone
+// includes unoccupied owned cars. Compare against the renderer-time pose,
+// while reporting the separate current, uninterpolated chassis below.
+fn player_motion(
+    id: u64, agent: &GpuAgent, player: &Player, cw: &CollisionWorld,
+    vp: &glam::Mat4, eye: Vec3, size: [u32; 2],
+) -> Option<Value> {
+    let index = player_index(id)?;
+    let car = player.vehicles.get(index)?;
+    let driver = player.mode == eo_player::Mode::Driving(index);
+    let drawn = player.drawn_vehicle_datum(index, cw).as_vec3().to_array();
+    let (_, rot) = player.drawn_vehicle_pose(index, cw);
+    let drawn_match = agent.pos.map(f32::to_bits) == drawn.map(f32::to_bits)
+        && agent.rot.map(f32::to_bits) == rot.to_array().map(|v| (v as f32).to_bits());
+    // Keep the expanded readout bounded to the starter and current car.
+    let wheels = if index == 0 || driver {
+        controller_wheels(car, cw, vp, eye, size)
+    } else { None };
+    Some(json!({
+        "vehicle_index": index, "active_driver": driver, "drawn_pose_match": drawn_match,
+        "speed_mps": car.forward_speed(cw), "brake": car.controls.brake,
+        "handbrake": car.controls.handbrake, "controller_wheels": wheels
+    }))
+}
+
 impl Evidence {
     pub(super) fn clear(&mut self) {
         self.rows.clear();
@@ -181,7 +252,8 @@ impl Evidence {
                     let (_, rot) = car.pose(cw);
                     Some(json!({
                         "datum_m":car.datum(cw).to_array(), "rotation":rot.to_array(),
-                        "wheels_in_contact":car.wheels_in_contact(), "chassis_contacts":contacts(car.collider)
+                        "wheels_in_contact":car.wheels_in_contact(), "chassis_contacts":contacts(car.collider),
+                    "player_motion":player_motion(s.id, agent, player, cw, &vp, cam.eye, viewport)
                     }))
                 } else {
                     let (_, pos, rot, speed) = cw.contact_traffic.poses(cw).find(|(id, ..)| *id == s.id)?;
@@ -195,6 +267,7 @@ impl Evidence {
                 "upload_index":row.index, "model":agent.model, "name":lib.meta.model_names.get(agent.model as usize),
                 "paint":format!("{:08x}", agent.color), "flags":agent.flags, "scale":agent.scale,
                 "datum_m":agent.pos, "rotation":agent.rot, "steer_rad":agent.steer,
+                "uploaded_motion":uploaded_motion(agent),
                 "distance_m":row.distance2.sqrt(), "datum_in_view":row.datum_in_view, "identity_match_count":row.matches,
                 "upload_pose_match_count":row.upload_matches,
                 "source":row.source.map(|s| json!({"kind":s.kind,"id_hex":format!("{:016x}", s.id),
@@ -214,6 +287,7 @@ impl Evidence {
         json!({
             "source":"accepted_cpu_upload", "projection":"source_camera_without_temporal_jitter",
             "support":"surface_below_estimate", "physical_current_sample":"post_upload",
+            "post_upload_player_tick":player.ticks,
             "upload_recorded":self.eye.is_some(), "capture_eye_m":self.eye.map(|eye| eye.to_array()),
             "projected_eye_m":cam.eye.to_array(), "forward":cam.forward().to_array(), "viewport":viewport,
             "fov_y_deg":cam.fov_y_deg, "upload_count":self.upload_count,
@@ -279,11 +353,11 @@ fn wheel_rows(agent: &GpuAgent, model: &GpuModel, vp: &glam::Mat4, eye: Vec3, si
         let ground_y = cw.surface_below(r.x, r.z, r.y + 0.30);
         let ground = glam::DVec3::new(r.x, ground_y, r.z).as_vec3();
         if !ground.is_finite() { return None; }
-        let wheel = ["FL","FR","RL","RR"][i];
+        let wheel = WHEELS[i];
         rows.push(json!({
             "wheel":wheel, "pivot_m":center.to_array(),"radius_m":radius,
             "estimated_tread_bottom_m":rim.to_array(),"support_point_m":ground.to_array(),
-            "signed_tread_support_gap_m":r.y - ground_y,
+            "signed_tread_support_gap_m":r.y - ground_y, "support_tile_resident":cw.is_resident(r.x, r.z),
             "pivot_projection":project(vp, eye, size, center),
             "tread_projection":project(vp, eye, size, rim),
             "support_projection":project(vp, eye, size, ground)
@@ -353,6 +427,109 @@ mod tests {
         assert!(picked[0].source.is_none());
         bind(&mut picked, &pose, Source { kind:"player_vehicle", id:key, reference:pose.pos }, &physical);
         assert!(picked[0].source.is_none() && picked[0].matches == 2);
+    }
+
+    #[test]
+    fn vehicle_receipt_motion_preserves_signed_upload_and_distinct_signal_bits() {
+        use eo_sim::output as flags;
+        let agent = GpuAgent {
+            anim: 5.75, speed: -3.25,
+            flags: eo_agents::AGENT_PLAYER | eo_agents::AGENT_BLINK_ON
+                | u32::from(flags::FLAG_REVERSE | flags::FLAG_TURN_LEFT | flags::FLAG_BRAKING),
+            ..Default::default()
+        };
+        let motion = uploaded_motion(&agent);
+        assert_eq!(motion["speed_mps"], -3.25);
+        assert_eq!(motion["wheel_spin_rad"], 5.75);
+        assert_eq!(motion["brake_flag"], true);
+        assert_eq!(motion["reverse_flag"], true);
+        assert_eq!(motion["turn_left_flag"], true);
+        assert_eq!(motion["turn_right_flag"], false);
+        assert_eq!(motion["blink_on_flag"], true);
+        assert_eq!(motion["headlamps_flag"], false);
+        let other = uploaded_motion(&GpuAgent {
+            flags: u32::from(flags::FLAG_HEADLAMPS | flags::FLAG_TURN_RIGHT | flags::FLAG_EMERGENCY_STROBE),
+            ..agent
+        });
+        assert_eq!(other["headlamps_flag"], true);
+        assert_eq!(other["turn_right_flag"], true);
+        assert_eq!(other["blink_on_flag"], false);
+        assert_eq!(other["brake_flag"], false);
+        assert_eq!(other["emergency_strobe_flag"], true);
+    }
+
+    #[test]
+    fn vehicle_receipt_links_the_driver_and_solved_contacts_to_the_accepted_row() {
+        use glam::DVec3;
+        use std::sync::Arc;
+
+        struct Flat;
+        impl eo_player::GroundProvider for Flat {
+            fn ground_y(&self, _: f64, _: f64) -> f64 { 0. }
+        }
+        let mut cw = CollisionWorld::new(Arc::new(Flat), Arc::new(eo_player::BuildingSet::empty()), 1);
+        let origin = DVec3::new(32., 0., 32.);
+        cw.load_blocking(origin, 40.);
+        let mut player = Player::new(origin - DVec3::X * 5., 0.);
+        let starter = player.spawn_vehicle(&mut cw, 42., 32., 0.);
+        let driven = player.spawn_vehicle(&mut cw, 32., 32., 0.);
+        player.enter_vehicle(driven);
+        for _ in 0..75 {
+            player.fixed_step(&mut cw, &Default::default());
+        }
+        let mut lib = Library::default();
+        // A model without authored wheel pivots still has real controller hits.
+        lib.models.push(GpuModel { class: CLASS_VEHICLE, ..Default::default() });
+        let mut agent = GpuAgent {
+            model: 0, scale: 1., flags: eo_agents::AGENT_PLAYER, anim: 0.25,
+            pos: player.drawn_vehicle_datum(driven, &cw).as_vec3().to_array(),
+            rot: player.drawn_vehicle_pose(driven, &cw).1.to_array().map(|v| v as f32),
+            ..Default::default()
+        };
+        let camera = Camera::new(Vec3::new(32., 2., 42.), 0., -0.15, 16. / 9.);
+        let mut evidence = Evidence::default();
+        let key = eo_player::damage::PLAYER_KEY + driven as u64;
+        let sample = |evidence: &mut Evidence, player: &Player, row: GpuAgent, id: u64| {
+            evidence.clear();
+            evidence.capture(&[row], &lib, &camera, Sources {
+                base: &[], moving: &[], parked: &[], extras: &[row],
+                owned: &[(id, 0, row.model)], physical: &TrafficPoses::default(),
+            });
+            evidence.report(&lib, &camera, [1920, 1080], &cw, player)
+        };
+        let result = sample(&mut evidence, &player, agent, key);
+        assert_eq!(result["post_upload_player_tick"], player.ticks);
+        let car = &result["cars"][0];
+        assert_eq!(car["uploaded_motion"]["wheel_spin_rad"], 0.25);
+        assert!(car["wheels"].is_null());
+        let physical = &car["physical_current"];
+        assert_eq!(physical["wheels_in_contact"], 4);
+        let motion = &physical["player_motion"];
+        assert_eq!(motion["vehicle_index"], driven);
+        assert_eq!(motion["active_driver"], true);
+        assert_eq!(motion["drawn_pose_match"], true);
+        for (i, label) in WHEELS.iter().enumerate() {
+            let wheel = &motion["controller_wheels"][i];
+            assert_eq!(wheel["wheel"], *label);
+            assert_eq!(wheel["hit"], true);
+            assert_eq!(wheel["contact"]["tile_resident"], true);
+            assert!(wheel["contact"]["normal"][1].as_f64().unwrap() > 0.99);
+            assert_eq!(wheel["contact"]["projection"]["in_view"], true);
+        }
+        // Equal player flag, different driver. A stale datum also fails its
+        // own pose check independently of the player's current mode.
+        player.enter_vehicle(starter);
+        agent.pos[0] += 1.;
+        let old = sample(&mut evidence, &player, agent, key);
+        let motion = &old["cars"][0]["physical_current"]["player_motion"];
+        assert_eq!(motion["active_driver"], false);
+        assert_eq!(motion["drawn_pose_match"], false);
+        let unknown = sample(&mut evidence, &player, agent, 7);
+        assert!(unknown["cars"][0]["physical_current"].is_null());
+        evidence.clear();
+        let empty = evidence.report(&lib, &camera, [1920, 1080], &cw, &player);
+        assert_eq!(empty["upload_recorded"], false);
+        assert!(empty["cars"].as_array().unwrap().is_empty());
     }
 
     #[test]
