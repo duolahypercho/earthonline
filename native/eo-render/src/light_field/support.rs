@@ -1,5 +1,6 @@
 //! Bounded, opt-in provenance from the actual forward cache gather.
-//! One invocation owns each sampled record. No ray or gather is repeated.
+//! One invocation owns each sampled record. The optional exit probe
+//! adds only camera and continuation queries on those same records.
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use crate::rt_scene::RtScene;
@@ -10,7 +11,87 @@ const CASCADE_WORDS: usize = 8;
 const TAP_WORDS: usize = 19;
 const TAP_BASE: usize = HEAD + 3 * CASCADE_WORDS;
 const ROW_WORDS: usize = TAP_BASE + 24 * TAP_WORDS;
-pub(super) const BYTES: u64 = (MAX * ROW_WORDS * 4) as u64;
+const BASE_WORDS: usize = MAX * ROW_WORDS;
+const EXIT_KEY: usize = 20;
+const EXIT_HEAD: usize = 44;
+const EXIT_TAP: usize = 16;
+const EXIT_ROW: usize = EXIT_HEAD + 24 * EXIT_TAP;
+pub(super) const BYTES: u64 = ((BASE_WORDS + MAX * EXIT_ROW) * 4) as u64;
+
+// Only consulted for an already enabled support probe. Freeze the source
+// permutation and control interpretation together, even across a resize.
+fn exit_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("EO_LF_EXIT_PROBE").as_deref() == Ok("1"))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ExitKey([u32; EXIT_KEY]);
+
+impl ExitKey {
+    // Consume the current TLAS publication captured by RtScene at encode.
+    // A player camera selection, upgrade request or person kind alone is
+    // insufficient. Both mesh sources can supply the ordinary player.
+    fn from_submission(p: &Value) -> Option<Self> {
+        use crate::rt_scene::{DYN_INST_CAP, MAX_INSTANCES, RT_DYN_KIND_PERSON,
+            decode_dyn_custom_data, encode_dyn_custom_data};
+        let source = match p["subject_origin"].as_str()? {
+            "ordinary_agent_mesh" => 1,
+            "live_palette" => 2,
+            _ => return None,
+        };
+        let rt = p["rt_scene_frame"].as_u64()?;
+        let stamp = &p["stamp"];
+        let stamps = [rt, stamp["epoch"].as_u64()?, stamp["frame"].as_u64()?,
+            stamp["upload"].as_u64()?, stamp["palette_upload"].as_u64()?];
+        if rt != p["last_tlas_frame"].as_u64()? || stamps[..4].contains(&0)
+            || (source == 2 && stamps[4] == 0) { return None; }
+
+        let t = &p["trace"];
+        let field = |k: &str| u32::try_from(t[k].as_u64()?).ok();
+        let agent = field("agent_index")?;
+        let model = field("model")?;
+        let lod = field("lod")?;
+        let slot = field("slot")?;
+        let instance = field("instance_index")?;
+        let custom = field("instance_custom_data")?;
+        let dynamic = decode_dyn_custom_data(custom)?;
+        let geo = field("geo_base")?;
+        let triangles = field("triangles")?;
+        let indices = field("indices")?;
+        let first = field("first_index")?;
+        let vertices = field("vertices")?;
+        let picks = p["picks"].as_array()?;
+        let position = t["position"].as_array()?;
+        if picks.len() > crate::rt_match::SKIN_SLOTS || !picks.contains(t)
+            || picks.iter().filter(|q| q["agent_index"] == t["agent_index"]
+                || q["instance_index"] == t["instance_index"] || q["slot"] == t["slot"]
+                || q["instance_custom_data"] == t["instance_custom_data"]).count() != 1
+            || ["agent_index", "model", "position"].iter().any(|&k| p["player"][k] != t[k])
+            || position.len() != 3 || !position.iter().all(|x| x.as_f64().is_some_and(f64::is_finite))
+            || lod > 1 || slot as usize >= crate::rt_match::SKIN_SLOTS
+            || geo as usize != crate::rt_match::SKIN_GEO_FIRST + slot as usize
+            || field("kind")? != RT_DYN_KIND_PERSON || field("geometry_index")? != 0
+            || field("live_hero_vertices")? != 0 || instance >= MAX_INSTANCES
+            || dynamic as usize >= DYN_INST_CAP || custom != encode_dyn_custom_data(dynamic)
+            || instance < dynamic || triangles == 0 || triangles.checked_mul(3)? != indices
+            || first.checked_add(indices).is_none() || vertices == 0
+            || u64::from(vertices) * 5 + u64::from(indices) > crate::rt_match::SKIN_REGION_WORDS as u64 {
+            return None;
+        }
+        let mut key = [0; EXIT_KEY];
+        key[..10].copy_from_slice(&[instance, custom, geo, triangles, source, agent, model, lod, first, vertices]);
+        for (pair, stamp) in key[10..].chunks_exact_mut(2).zip(stamps) {
+            pair.copy_from_slice(&[stamp as u32, (stamp >> 32) as u32]);
+        }
+        Some(Self(key))
+    }
+
+    fn owns(&self, hit: &[u32]) -> bool {
+        hit[0] == 1 && hit[2] == self.0[0] && hit[3] == self.0[1] && hit[4] == 0
+            && hit[5] < self.0[3] && hit[6] == self.0[2] && hit[7] == crate::rt_scene::RT_DYN_KIND_PERSON
+    }
+}
 
 pub(super) fn enabled(record: bool) -> bool {
     record && std::env::var("EO_LF_SUPPORT_SAMPLES").as_deref() == Ok("1")
@@ -22,6 +103,7 @@ pub(super) fn unsupported(native: bool, limits: &wgpu::Limits) -> Option<&'stati
     if limits.max_storage_buffers_per_shader_stage < 13
         || limits.max_uniform_buffers_per_shader_stage < 6
         || limits.max_bindings_per_bind_group < 7
+        || limits.max_buffer_size < BYTES
         || u64::from(limits.max_storage_buffer_binding_size) < BYTES
         || u64::from(limits.max_uniform_buffer_binding_size) < std::mem::size_of::<Control>() as u64 {
         return Some("device cannot bind probe buffers");
@@ -72,9 +154,21 @@ impl Buffers {
             control.bounds[3] = control.bounds[3].max(xy[1]);
             control.points[i][..2].copy_from_slice(xy);
         }
+        let player = scene.player_skin_witness();
+        let exit = exit_enabled();
+        if exit {
+            control.bounds[1] = 1;
+            if let Some(key) = player.as_ref().and_then(ExitKey::from_submission) {
+                control.bounds[1] = 2;
+                // Only xy participates in addressing a selected producer.
+                for (point, pair) in control.points.iter_mut().zip(key.0.chunks_exact(2)) {
+                    point[2..].copy_from_slice(pair);
+                }
+            }
+        }
         queue.write_buffer(&self.control, 0, bytemuck::bytes_of(&control));
         enc.clear_buffer(&self.output, 0, None);
-        Samples { uv, unique, indices, player: scene.player_skin_witness() }
+        Samples { uv, unique, indices, player, exit }
     }
 }
 
@@ -99,6 +193,7 @@ pub(super) struct Samples {
     unique: Vec<[u32; 2]>,
     indices: Vec<usize>,
     player: Option<Value>,
+    exit: bool,
 }
 
 fn number(word: u32) -> Result<f32> {
@@ -111,15 +206,98 @@ fn xyz(words: &[u32]) -> Result<[f32; 3]> {
     Ok([number(words[0])?, number(words[1])?, number(words[2])?])
 }
 
+fn exit_cosine(bits: u32) -> Result<f32> {
+    let x = number(bits)?;
+    ensure!(x.abs() <= 1.001, "invalid LF exit cosine");
+    Ok(x)
+}
+
+fn exit_projection(words: &[u32], player: bool, winding: Option<f32>) -> Result<Value> {
+    let level = words[6];
+    ensure!(level <= 2 && (level != 0) == (player && winding.is_some()), "LF exit normal owner mismatch");
+    let mut out = json!({"player_hit":player, "receiver_dot_ray":exit_cosine(words[1])?});
+    if level != 0 {
+        out["winding_dot_receiver"] = json!(exit_cosine(words[2])?);
+        out["winding_dot_ray"] = json!(winding);
+    }
+    if level == 2 {
+        out["posed_dot_receiver"] = json!(exit_cosine(words[3])?);
+        out["posed_dot_ray"] = json!(exit_cosine(words[4])?);
+        out["winding_dot_posed"] = json!(exit_cosine(words[5])?);
+    }
+    Ok(out)
+}
+
+fn exit_hit(key: ExitKey, hit: &[u32], start: f32, span: f32) -> Result<Value> {
+    let t = number(hit[1])?;
+    ensure!(if hit[0] == 0 { t == 0. } else { start <= t && t <= span }, "LF exit outside queried segment");
+    Ok(match hit[0] {
+        0 => Value::Null,
+        1 => json!({"kind":"triangle","t_m":t,"instance_index":hit[2],"instance_custom_data":hit[3],
+            "geometry_index":hit[4],"primitive_index":hit[5],"geo_base":hit[6],
+            "dynamic_kind":hit[7],"player_hit":key.owns(hit)}),
+        2 => json!({"kind":"analytic-water","t_m":t}),
+        _ => anyhow::bail!("unknown LF exit hit"),
+    })
+}
+
+fn exit_camera(key: ExitKey, side: &[u32], surface: bool) -> Result<Value> {
+    let span = number(side[27])?;
+    let camera = &side[28..EXIT_HEAD];
+    ensure!(camera[0] <= 1 && span >= 0. && span <= 0.05 && (camera[0] == 1) == (span > 1e-5)
+        && (surface || camera[0] == 0), "invalid LF exit camera ray");
+    if camera[0] == 0 { return Ok(Value::Null); }
+    let hit = &camera[8..];
+    let winding = if camera[6] != 0 { Some(exit_cosine(camera[7])?) } else { None };
+    let mut out = exit_projection(camera, key.owns(hit), winding)?;
+    out["origin"] = json!(xyz(&side[24..27])?);
+    out["span_m"] = json!(span);
+    out["hit"] = exit_hit(key, hit, 1e-5, span)?;
+    Ok(out)
+}
+
+fn exit_ray(key: ExitKey, tr: &[u32], extra: &[u32]) -> Result<Value> {
+    let actor = key.owns(&[tr[10],tr[8],tr[11],tr[12],tr[13],tr[14],tr[15],tr[16]]);
+    let winding = if tr[18] == 1 { Some(exit_cosine(tr[17])?) } else { None };
+    let mut out = exit_projection(extra, actor, winding)?;
+    let t = number(tr[8])?;
+    let span = number(tr[7])?;
+    let start = f32::from_bits(t.to_bits().wrapping_add(1));
+    let outgoing = actor && t > 0. && t <= 0.05 && exit_cosine(extra[1])? > 0. && start < span;
+    ensure!(extra[0] == if outgoing { 2 } else { 1 }, "LF exit retry disagreement");
+    if outgoing {
+        ensure!(extra[7] == start.to_bits(), "LF exit skipped a segment");
+        let h = &extra[8..];
+        let second = exit_hit(key, h, start, span)?;
+        out["continuation"] = json!({"start_m":start, "hit":second,
+            "same_primitive":key.owns(h) && h[5] == tr[14]});
+    }
+    Ok(out)
+}
+
+fn exit_side<'a>(side: &'a [u32], owner: Option<ExitKey>, frame: u32, xy: [u32; 2])
+    -> Result<Option<(ExitKey, &'a [u32])>> {
+    let mode = if owner.is_some() { 2 } else { 1 };
+    ensure!(side[..4] == [frame, xy[0], xy[1], mode], "stale LF exit pixel");
+    let Some(key) = owner else { return Ok(None) };
+    ensure!(side[4..4 + EXIT_KEY] == key.0, "stale LF exit owner or epoch");
+    Ok(Some((key, side)))
+}
+
 impl Samples {
     pub fn report(&self, bytes: &[u8], frame: u32, uv: &[[f32; 2]], producer: &Value) -> Result<Value> {
         ensure!(self.uv.as_slice() == uv && bytes.len() == BYTES as usize, "LF support coordinates or buffer changed");
         let words: Vec<u32> = bytes.chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect();
+        let owner = self.player.as_ref().filter(|_| self.exit).and_then(ExitKey::from_submission);
         let mut rows = Vec::new();
         for (i, xy) in self.unique.iter().enumerate() {
             let row = &words[i * ROW_WORDS..(i + 1) * ROW_WORDS];
             ensure!(row[0] == 1 + (frame & 0xffffff) && row[13] == frame && row[1..3] == xy[..],
                     "stale LF support sample at {xy:?}");
+            let exit = if self.exit {
+                let b = BASE_WORDS + i * EXIT_ROW;
+                exit_side(&words[b..b + EXIT_ROW], owner, frame, *xy)?
+            } else { None };
             let status = row[3];
             ensure!(matches!(status, 1 | 2), "missing LF support receiver");
             let depth = number(row[4])?;
@@ -173,12 +351,21 @@ impl Samples {
                         2 => json!({"kind":"analytic-water","t_m":t}),
                         _ => unreachable!(),
                     };
-                    taps.push(json!({
+                    let mut tap_report = json!({
                         "corner": tap, "toroidal_slot": &tr[1..4], "stage": stage,
                         "published_flag": number(tr[4])?, "trilinear_weight": number(tr[5])?,
                         "admitted_weight": number(tr[6])?, "query": query,
                         "span_m": span, "blocker": blocker,
-                    }));
+                    });
+                    if let Some((key, side)) = exit {
+                        let b = EXIT_HEAD + (c * 8 + tap) * EXIT_TAP;
+                        if query == 1 {
+                            tap_report["exit_probe"] = exit_ray(key, tr, &side[b..b + EXIT_TAP])?;
+                        } else {
+                            ensure!(side[b] == 0, "unexpected LF exit query");
+                        }
+                    }
+                    taps.push(tap_report);
                 }
                 let cp = counts[1..].iter().sum::<u32>();
                 let cc = counts[2..].iter().sum::<u32>();
@@ -194,14 +381,18 @@ impl Samples {
                 }));
             }
             if status == 1 { ensure!(cascades.iter().all(|c| c["stage"] == "unvisited"), "sky sampled cache"); }
-            rows.push(json!({
+            let mut sample = json!({
                 "ao_pixel":xy,"depth_pixel":[2 * xy[0], 2 * xy[1]],
                 "stage":if status == 1 {"sky"} else {"gather"},
                 "reverse_z":depth,"world":if status == 1 {None} else {Some(xyz(&row[5..8])?)},
                 "normal":if status == 1 {None} else {Some(xyz(&row[8..11])?)},
                 "confidence":confidence,"weight":weight,"published":published,"connected":connected,
                 "admitted":admitted,"cascades":cascades,
-            }));
+            });
+            if let Some((key, side)) = exit {
+                sample["exit_camera"] = exit_camera(key, side, status == 2)?;
+            }
+            rows.push(sample);
         }
         let parent = producer["samples"].as_array().ok_or_else(|| anyhow::anyhow!("missing LF producer samples"))?;
         ensure!(parent.len() == self.indices.len(), "LF support parent sample count changed");
@@ -215,11 +406,20 @@ impl Samples {
             row["uv"] = json!(self.uv[i]);
             samples.push(row);
         }
-        Ok(json!({
+        let mut report = json!({
             "scope":"Actual forward-cache gather; blocker identities are TLAS custom data, not raster ownership. Winding dot is geometric triangle orientation for person hits; it does not prove receiver self-exit.",
             "cache_frame":frame,"player_skin_witness":self.player,"unique_pixels":self.unique.len(),
             "status":if self.uv.is_empty() {"no_samples"} else {"recorded"},"samples":samples,
-        }))
+        });
+        if self.exit {
+            report["exit_probe"] = json!({
+                "status":if self.uv.is_empty() {"no_samples"} else if owner.is_none() {"no_current_regular_trace"} else {"recorded"},
+                "subject_origin":self.player.as_ref().map(|p| &p["subject_origin"]),
+                "near_m":0.05,
+                "scope":"Current submitted TLAS player only. Outgoing is relative to the depth normal. No raster identity, self-exit, or temporal acceptance inferred.",
+            });
+        }
+        Ok(report)
     }
 }
 
@@ -232,7 +432,11 @@ fn one(s: &mut String, old: &str, new: &str) {
 
 /// Decorate only this assembled diagnostic shader, after the original scene
 /// source has expanded the existing visibility ray. No shared consumer changes.
-pub(super) fn shader_source(mut s: String, guard: bool) -> String {
+pub(super) fn shader_source(s: String, guard: bool) -> String {
+    compose_support(s, guard, exit_enabled())
+}
+
+fn compose_support(mut s: String, guard: bool, exit: bool) -> String {
     one(&mut s, "// lc:member", "lf_support_owner: vec4u, lf_support_extra: vec4u, lf_support_facing_valid: bool,");
     one(&mut s, "// lc:owner", r#"
     if (lf_support_row != LF_SUPPORT_NO) {
@@ -287,7 +491,38 @@ pub(super) fn shader_source(mut s: String, guard: bool) -> String {
     one(&mut s, "let w = clamp(e.a, 0.0, 1.0) * lf.params.x;",
         "let w = clamp(e.a, 0.0, 1.0) * lf.params.x; lf_support_finish(e.a,w);");
     s.push('\n');
-    s.push_str(DIAG_WGSL);
+    let (support, side) = DIAG_WGSL.split_once("// lf-exit: opt-in sidecar").unwrap();
+    s.push_str(support);
+    if exit {
+        one(&mut s, "lf_support_facing_valid: bool,",
+            "lf_support_facing_valid: bool, lf_exit_align: vec4f, lf_exit_smooth: bool,");
+        one(&mut s, "lf_support_row = i * LF_SUPPORT_ROW_WORDS;",
+            "lf_support_row = i * LF_SUPPORT_ROW_WORDS; lf_exit_begin(i, hp);");
+        one(&mut s, "r.lf_support_facing_valid = true;", r#"r.lf_support_facing_valid = true;
+                    if (lf_exit_player(r)) {
+                        let ng = geom * inverseSqrt(n2);
+                        r.lf_exit_align.x = dot(ng, lf_exit_n);
+                        let a = h.barycentrics;
+                        let vn = lf_exit_vn(vb + rt_dyn[ia]) * (1. - a.x - a.y)
+                            + lf_exit_vn(vb + rt_dyn[ia + 1u]) * a.x
+                            + lf_exit_vn(vb + rt_dyn[ia + 2u]) * a.y;
+                        if (dot(vn, vn) > 1e-4) {
+                            let ns = rt_dynamic_normal(vn, h.object_to_world, h.world_to_object, kind);
+                            let ns2 = dot(ns, ns);
+                            if (ns2 > 1e-12) {
+                                let posed = ns * inverseSqrt(ns2);
+                                r.lf_exit_align = vec4f(r.lf_exit_align.x, dot(posed, lf_exit_n), dot(posed, d), dot(ng, posed));
+                                r.lf_exit_smooth = true;
+                            }
+                        }
+                    }"#);
+        let bias = if guard { "lf_receiver_start()" } else { "0." };
+        one(&mut s, "lf_support_surface(c.xyz + lf.cam.xyz,n);",
+            &format!("lf_support_surface(c.xyz + lf.cam.xyz,n); lf_exit_surface(c.xyz + lf.cam.xyz,n,{bias});"));
+        one(&mut s, "lf_support_ray(span, blocker);",
+            "lf_support_ray(span, blocker); lf_exit_ray(origin,delta/span,span,blocker);");
+        s.push_str(side);
+    }
     s
 }
 
@@ -303,21 +538,26 @@ mod tests {
         assert_eq!(unique, [[0, 0], [1, 1], [3, 1]]);
         assert_eq!(map, [0, 1, 1, 2]);
         assert_eq!(std::mem::size_of::<Control>(), 528);
-        assert_eq!(BYTES, 63_488);
+        assert_eq!(BASE_WORDS * 4, 63_488);
+        assert_eq!(BYTES, 118_272);
         assert_eq!(crate::radiance_cache::CASCADES, 3);
         let mut l = wgpu::Limits::default();
         l.max_storage_buffers_per_shader_stage = 13;
         l.max_uniform_buffers_per_shader_stage = 6;
         assert!(unsupported(false, &l).is_some());
         assert!(unsupported(true, &l).is_none());
+        let original = l.max_storage_buffer_binding_size;
+        l.max_storage_buffer_binding_size = BYTES as u32 - 1;
+        assert!(unsupported(true, &l).is_some());
+        l.max_storage_buffer_binding_size = original;
         l.max_storage_buffers_per_shader_stage = 12;
         assert!(unsupported(true, &l).is_some());
     }
 
     #[test]
     fn support_receipt_checks_stamps_and_distinguishes_visibility() {
-        let samples = Samples { uv: vec![[0.5, 0.5]], unique: vec![[8, 4]], indices: vec![0], player: None };
-        let mut words = vec![0u32; MAX * ROW_WORDS];
+        let samples = Samples { uv: vec![[0.5, 0.5]], unique: vec![[8, 4]], indices: vec![0], player: None, exit: false };
+        let mut words = vec![0u32; BYTES as usize / 4];
         words[0] = 8;
         words[1..3].copy_from_slice(&[8, 4]);
         words[3] = 2;
@@ -348,7 +588,143 @@ mod tests {
         assert_eq!(r["samples"][0]["admitted"], 1);
         assert_eq!(r["samples"][0]["cascades"][0]["taps"][1]["blocker"]["instance_index"], 123);
         assert!(samples.report(&bytes(&words), 8, &[[0.5,0.5]], &producer).is_err());
+        assert!(r.get("exit_probe").is_none());
         words[blocked + 10] = 0;
         assert!(samples.report(&bytes(&words), 7, &[[0.5,0.5]], &producer).is_err());
+    }
+
+    fn player(origin: &str) -> Value {
+        let model = if origin == "live_palette" { 59 } else { 21 };
+        let t = json!({
+            "agent_index":4, "model":model, "position":[1.,2.,3.],
+            "slot":5, "lod":1, "vertices":60, "first_index":120, "indices":90,
+            "triangles":30, "live_hero_vertices":0, "instance_index":123,
+            "instance_custom_data":crate::rt_scene::encode_dyn_custom_data(42),
+            "geo_base":crate::rt_match::SKIN_GEO_FIRST + 5,
+            "kind":crate::rt_scene::RT_DYN_KIND_PERSON, "geometry_index":0,
+        });
+        json!({
+            "subject_origin":origin, "trace":t, "picks":[t],
+            "player":{"agent_index":4,"model":model,"position":[1.,2.,3.]},
+            "rt_scene_frame":77,"last_tlas_frame":77,
+            "stamp":{"epoch":(1u64 << 33) + 17, "frame":65,"upload":8,"palette_upload":2},
+        })
+    }
+
+    #[test]
+    fn exit_requires_current_unique_regular_trace_and_complete_upload_stamp() {
+        let mut ordinary = player("ordinary_agent_mesh");
+        ordinary["stamp"]["palette_upload"] = json!(0);
+        let key = ExitKey::from_submission(&ordinary).unwrap();
+        let live = player("live_palette");
+        let live_key = ExitKey::from_submission(&live).unwrap();
+        assert_ne!(key, live_key);
+        let mut side = [0; EXIT_ROW];
+        side[..4].copy_from_slice(&[90, 11, 21, 2]);
+        side[4..4 + EXIT_KEY].copy_from_slice(&key.0);
+        let decode = |k| exit_side(&side, Some(k), 90, [11, 21]).is_ok();
+        assert!(decode(key));
+        assert!(!decode(live_key));
+        for k in ["epoch","frame","upload","palette_upload"] {
+            let mut next = ordinary.clone();
+            next["stamp"][k] = json!(ordinary["stamp"][k].as_u64().unwrap() + (1u64 << 32));
+            assert!(!decode(ExitKey::from_submission(&next).unwrap()));
+        }
+        for (k, v) in [("subject_origin",json!("hero_claimed")), ("last_tlas_frame",json!(76)),
+            ("picks",json!([ordinary["trace"],ordinary["trace"]])), ("trace",Value::Null)] {
+            let mut bad = ordinary.clone();
+            bad[k] = v;
+            assert!(ExitKey::from_submission(&bad).is_none());
+        }
+        for (k, v) in [("model",99), ("geometry_index",1), ("slot",32), ("live_hero_vertices",60),
+            ("instance_custom_data",42), ("instance_index",8192), ("triangles",31)] {
+            let mut bad = ordinary.clone();
+            bad["trace"][k] = json!(v);
+            bad["picks"][0][k] = json!(v);
+            assert!(ExitKey::from_submission(&bad).is_none());
+        }
+    }
+
+    #[test]
+    fn exit_preserves_intervening_hits_and_rejects_wrong_or_retired_owners() {
+        let key = ExitKey::from_submission(&player("live_palette")).unwrap();
+        let mut tr = [0; TAP_WORDS];
+        let t = 0.002f32.to_bits();
+        let unit = 1f32.to_bits();
+        let person = crate::rt_scene::RT_DYN_KIND_PERSON;
+        tr[7..].copy_from_slice(&[unit,t,1,1,key.0[0],key.0[1],0,2,key.0[2],person,unit,1]);
+        let mut extra = [0; EXIT_TAP];
+        extra[..8].copy_from_slice(&[2,unit,unit,unit,unit,unit,2,t + 1]);
+        let clear = exit_ray(key, &tr, &extra).unwrap();
+        assert!(clear["continuation"]["hit"].is_null());
+        assert_eq!(clear["player_hit"], true);
+        // A different part of the same arm or a real adjacent occluder
+        // remains visible even a single representable step from hit one.
+        extra[8..].copy_from_slice(&[1,t + 1,key.0[0],key.0[1],0,3,key.0[2],person]);
+        let arm = exit_ray(key, &tr, &extra).unwrap();
+        assert_eq!(arm["continuation"]["hit"]["player_hit"], true);
+        assert_eq!(arm["continuation"]["same_primitive"], false);
+        extra[10] += 1;
+        assert_eq!(exit_ray(key, &tr, &extra).unwrap()["continuation"]["hit"]["player_hit"], false);
+        extra[9] = t;
+        assert!(exit_ray(key, &tr, &extra).is_err());
+        extra[9] = t + 1;
+        for field in 11..=16 {
+            let mut other = tr;
+            other[field] = u32::MAX;
+            assert!(exit_ray(key, &other, &extra).is_err());
+        }
+        extra[1] = (-1f32).to_bits();
+        assert!(exit_ray(key, &tr, &extra).is_err());
+        extra[0] = 1;
+        assert!(exit_ray(key, &tr, &extra).unwrap().get("continuation").is_none());
+    }
+
+    #[test]
+    fn exit_camera_records_a_real_occluder_and_an_exact_player_gap_separately() {
+        let key = ExitKey::from_submission(&player("ordinary_agent_mesh")).unwrap();
+        let mut side = [0; EXIT_HEAD];
+        let unit = 1f32.to_bits();
+        let gap = 0.005f32.to_bits();
+        side[27] = 0.05f32.to_bits();
+        side[28..36].copy_from_slice(&[1,unit,unit,unit,unit,unit,2,unit]);
+        side[36..].copy_from_slice(&[1,gap,key.0[0],key.0[1],0,0,key.0[2],crate::rt_scene::RT_DYN_KIND_PERSON]);
+        let shell = exit_camera(key, &side, true).unwrap();
+        assert_eq!(shell["player_hit"], true);
+        assert_eq!(shell["hit"]["t_m"], json!(0.005f32));
+        assert!(exit_camera(key, &side, false).is_err());
+        side[38] += 1;
+        assert!(exit_camera(key, &side, true).is_err());
+        side[34] = 0;
+        assert_eq!(exit_camera(key, &side, true).unwrap()["player_hit"], false);
+        side[37] = 0.06f32.to_bits();
+        assert!(exit_camera(key, &side, true).is_err());
+    }
+
+    #[test]
+    fn exit_support_validates_guarded_and_original_origins() {
+        use crate::look::{with_shader_features, ShaderFeatures};
+        use wgpu::naga;
+        let features = ShaderFeatures { rt_shadows:true, rt_gi:true, radiance_cache:true, light_field:true,
+            dynamic_lighting:true, rt_refine:true, source_lighting:true, interior_pbr:true,
+            physical_materials:true, rt_reflect:true, rt_interior_emitters:true, ..ShaderFeatures::NONE };
+        crate::radiance_cache::with_lumen_radiance_cache(true, || {
+            with_shader_features(features, || {
+                for guard in [false, true] {
+                    let plain = super::super::compose(guard).replace("// lf-proof: ", "");
+                    let src = compose_support(plain, guard, true);
+                    let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                    let _info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(),
+                        naga::valid::Capabilities::all()).validate(&module).unwrap();
+                    #[cfg(target_os = "macos")]
+                    {
+                        let options = naga::back::msl::Options { lang_version:(2,4), ..Default::default() };
+                        let (_, result) = naga::back::msl::write_string(&module, &_info, &options, &Default::default()).unwrap();
+                        let entry = module.entry_points.iter().position(|e| e.name == "lf_feed").unwrap();
+                        assert!(result.entry_point_names[entry].is_ok());
+                    }
+                }
+            })
+        });
     }
 }
