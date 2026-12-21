@@ -29,6 +29,7 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 // Both debug IDs are cleared to u32::MAX over terrain and sky.
 struct FrameReadback {
     rgba: Vec<u8>,
+    hdr: Vec<u64>,
     ids: Vec<(u32, u32)>,
     depth: Vec<f32>,
 }
@@ -65,7 +66,7 @@ fn capture(
     let plane = u64::from(W * H * 4);
     let buffer = ctx.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
-        size: plane * 4,
+        size: plane * 6,
         usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
@@ -82,7 +83,12 @@ fn capture(
         Some(&ids.create_view(&Default::default())),
         None,
     );
-    for (t, offset, bpp) in [(&color, 0, 4), (&ids, plane, 8), (&depth, 3 * plane, 4)] {
+    let hdr = renderer.look.hdr_target(W, H);
+    assert_eq!(hdr.texture().format(), eo_render::look::HDR_FORMAT);
+    for (t, offset, bpp) in [
+        (&color, 0, 4), (&ids, plane, 8), (&depth, 3 * plane, 4),
+        (hdr.texture(), 4 * plane, 8),
+    ] {
         let mut src = t.as_image_copy();
         if offset == 3 * plane {
             src.aspect = wgpu::TextureAspect::DepthOnly;
@@ -103,7 +109,8 @@ fn capture(
     ctx.queue.submit([encoder.finish()]);
     let bytes = eo_render::read_mapped(ctx, &buffer)?;
     let (rgba, data) = bytes.split_at(plane as usize);
-    let (ids, depth) = data.split_at(2 * plane as usize);
+    let (ids, data) = data.split_at(2 * plane as usize);
+    let (depth, hdr) = data.split_at(plane as usize);
     if let Some(dir) = std::env::var_os("EO_PLANET_TEST_FRAMES") {
         std::fs::create_dir_all(&dir)?;
         let file = std::fs::File::create(Path::new(&dir).join(format!("{label}.png")))?;
@@ -113,6 +120,7 @@ fn capture(
     }
     Ok(FrameReadback {
         rgba: rgba.to_vec(),
+        hdr: bytemuck::pod_collect_to_vec(hdr),
         ids: ids
             .chunks_exact(8)
             .map(|b| {

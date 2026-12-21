@@ -222,6 +222,7 @@ fn compare(
     // isolates the material branch. Separate tests cover shader specialization.
     // Cross the two previous-frame inputs with both present-frame inputs.
     // Only the current row may differ when testing direct material ownership.
+    let _ = read(renderer, "membrane-warm", code, code)?;
     let first = read(renderer, "membrane-on", code, code)?;
     let baseline = read(renderer, "membrane-row-off", code, off)?;
     let repeat = read(renderer, "membrane-return", code, code)?;
@@ -238,6 +239,8 @@ fn compare(
         assert!(first.ids == other.ids, "membrane material changed object or material ID");
         assert!(first.depth == other.depth, "membrane material changed depth");
     }
+    assert!(first.rgba == repeat.rgba && first.hdr == repeat.hdr, "repeat changed native roof lighting");
+    assert!(masked.hdr == masked_off.hdr, "masked row affected linear radiance");
     // Resolve same-draw triangles using the actual reverse-Z sample. Require
     // a strict interior point and coplanarity before counting any response.
     let inv = camera.view_proj_rel().inverse();
@@ -247,11 +250,28 @@ fn compare(
     };
     let (mut interior, mut reached, mut noise, mut spill, mut masked_changes) = (0, 0, 0, 0, 0);
     let (mut prior_only, mut fresh_spill, mut fresh_reached) = (0, 0, 0);
+    let (mut held, mut unexplained, mut hdr_spill, mut peak) = (0, 0, 0, 0);
     for (i, &(id, mat)) in first.ids.iter().enumerate() {
         let introduced = rgb(i, &fresh, &control) > 2;
         if mat != face.material {
             if introduced { fresh_spill += 1; }
-            if rgb(i, &first, &fresh) > 2 { prior_only += 1; }
+            // Off-material linear radiance must be bit-identical with a common
+            // predecessor. Account for every changed neighbour in the fully
+            // held comparison using both independent previous-row toggles.
+            if first.hdr[i] != baseline.hdr[i] || fresh.hdr[i] != control.hdr[i] {
+                hdr_spill += 1;
+            }
+            if rgb(i, &first, &control) > 2 && rgb(i, &repeat, &control) > 2 {
+                held += 1;
+                peak = peak.max(rgb(i, &first, &control));
+                if rgb(i, &first, &fresh) > 2 && rgb(i, &baseline, &control) > 2
+                    && first.hdr[i] != fresh.hdr[i] && baseline.hdr[i] != control.hdr[i]
+                {
+                    prior_only += 1;
+                } else {
+                    unexplained += 1;
+                }
+            }
         }
         let changed = rgb(i, &first, &baseline) > 2 && rgb(i, &repeat, &baseline) > 2;
         if rgb(i, &masked, &masked_off) > 2 { masked_changes += 1; }
@@ -273,6 +293,8 @@ fn compare(
     }
     eprintln!("opaque raster draw {} inside={interior} changed={reached} repeat={noise} spill={spill} walls_off={masked_changes}", face.draw);
     eprintln!("first-frame roof pixels={fresh_reached} spill={fresh_spill} previous-only neighbours={prior_only}");
+    eprintln!("held neighbours={held} peak={peak} unexplained={unexplained} direct HDR spill={hdr_spill}");
+    assert_eq!((unexplained, hdr_spill), (0, 0));
     assert_eq!(fresh_spill, 0);
     assert!(fresh_reached > 8 && fresh_reached > 5 * noise);
     assert!(interior > 100 && reached > 8 && reached > 5 * noise);
