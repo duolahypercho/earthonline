@@ -14,6 +14,7 @@ const BYTES: u64 = (SIDE * PITCH) as u64;
 // inputs + composite, scene, resolved and display. Cache-only omits GI.
 const MAX_LAYERS: usize = 16;
 mod gi;
+pub(crate) mod ao;
 const STATE: u64 = 256;
 
 struct Layer {
@@ -28,6 +29,7 @@ struct Frame {
     camera: bool,
     serial: u64,
     gi: Option<gi::Capture>,
+    ao: Box<[Option<ao::Producer>; 2]>,
 }
 pub struct Samples {
     uv: Vec<[f32; 2]>,
@@ -133,7 +135,7 @@ impl Samples {
         );
         let buffer = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("linear lighting samples"),
-            size: STATE + BYTES * uv.len() as u64 * MAX_LAYERS as u64,
+            size: STATE + (BYTES * MAX_LAYERS as u64 + ao::EXTRA_PER_POINT) * uv.len() as u64,
             usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -149,6 +151,8 @@ impl Samples {
         f.gi = None;
         f.camera = false;
         f.serial += 1;
+        let slot = (f.serial & 1) as usize;
+        f.ao[slot] = None;
     }
     pub(crate) fn camera(&self, enc: &mut wgpu::CommandEncoder, state: &wgpu::Buffer) {
         enc.copy_buffer_to_buffer(state, 0, &self.buffer, 0, crate::cine_post::CAM_STATE_BYTES);
@@ -279,6 +283,7 @@ impl Samples {
         if let Some(gi) = &f.gi {
             result["gi_route"] = gi.read(&f.layers, &self.uv, &bytes)?;
         }
+        result["ao_producers"] = ao::report(&f, &self.uv, &bytes);
         Ok(result)
     }
 }

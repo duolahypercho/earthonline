@@ -7593,13 +7593,21 @@ impl LookGpu {
     /// city pass (needs the depth it drew, stored, and the HDR it lit).
     /// Records an empty pass (for the timestamps) when it cannot run.
     pub fn encode_ao(&self, enc: &mut wgpu::CommandEncoder, depth: &wgpu::TextureView, hdr: &wgpu::TextureView, ts: Option<(&wgpu::QuerySet, u32)>) {
+        let _ = self.encode_ao_observed(enc, depth, hdr, ts, false);
+    }
+
+    // Return the producer actually dispatched, including the station GI override.
+    pub(crate) fn encode_ao_observed(
+        &self, enc: &mut wgpu::CommandEncoder, depth: &wgpu::TextureView,
+        hdr: &wgpu::TextureView, ts: crate::lighting::Ts<'_>, sampled: bool,
+    ) -> Option<(bool, (u32, u32))> {
         let tw = ts.map(|(q, b)| wgpu::ComputePassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(b + Q_AO), end_of_pass_write_index: Some(b + Q_AO + 1) });
         let dt = depth.texture();
         let usable = self.options.ao && dt.sample_count() == 1 && dt.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING) && dt.format() == crate::DEPTH_FORMAT;
         if !usable {
             self.state.lock().unwrap().ao_made = None;
             enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("ao (off)"), timestamp_writes: tw });
-            return;
+            return None;
         }
         let alloc_full = (dt.width(), dt.height());
         let alloc_size = ((alloc_full.0 / 2).max(1), (alloc_full.1 / 2).max(1));
@@ -7618,12 +7626,15 @@ impl LookGpu {
         let dispatch_size = ((producer_full.0 / 2).max(1), (producer_full.1 / 2).max(1));
         let mut created = false;
         let mut ao = self.ao.lock().unwrap();
-        if ao.as_ref().map(|t| t.size) != Some(alloc_size) {
+        if ao.as_ref().map(|t| t.size) != Some(alloc_size)
+            || (sampled && ao.as_ref().is_some_and(|t| [&t.ao_view, &t.z_view].iter()
+                .any(|v| !v.texture().usage().contains(wgpu::TextureUsages::COPY_SRC))))
+        {
             // (`--screen-gi`) the view depth is copied into the history: its target can be a copy's source.
-            let z_extra = if self.ao_gi.is_some() { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() };
+            let z_extra = if sampled || self.ao_gi.is_some() { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() };
             // (`--rt-contact`, `--contact-visibility`) rt_contact.rs copies the occlusion before it folds the traced term in.
             // (`--light-field`) light_field.rs copies it before it writes the cache's light in.
-            let ao_extra = if self.options.rt_contact || self.compiled.contact_visibility || self.compiled.light_field { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() };
+            let ao_extra = if sampled || self.options.rt_contact || self.compiled.contact_visibility || self.compiled.light_field { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() };
             let ao_view = ao_texture_with(&self.device, AO_FORMAT, alloc_size, ao_extra);
             let z_view = ao_texture_with(&self.device, AO_Z_FORMAT, alloc_size, z_extra);
             let gi = self.ao_gi.as_ref().map(|p| {
@@ -7716,7 +7727,7 @@ impl LookGpu {
             }
             let mut st = self.state.lock().unwrap();
             st.ao_made = st.cur_cam.map(|(vp, eye, fwd, _)| (vp, eye, fwd, producer_full));
-            return;
+            return Some((true, producer_full));
         }
         let ht = hdr.texture();
         if t.bind.as_ref().is_none_or(|(d, h, _)| d != dt || h != ht) {
@@ -7761,6 +7772,7 @@ impl LookGpu {
         }
         let mut st = self.state.lock().unwrap();
         st.ao_made = st.cur_cam.map(|(vp, eye, fwd, _)| (vp, eye, fwd, producer_full));
+        Some((false, producer_full))
     }
 
     /// (`--screen-reflect`, the reflect track) the occlusion pass's half-resolution

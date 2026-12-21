@@ -5914,7 +5914,8 @@ impl Renderer {
         }
         self.cut_frame(enc); // (split finish) the water and the wires finish on a worker
         if let Some(m) = samples { m.capture(enc, "scene", &hdr); }
-        self.look.encode_ao(enc, active_depth, &hdr, ts); // surfaces
+        let ao_source = self.look.encode_ao_observed(enc, active_depth, &hdr, ts, samples.is_some());
+        let ao_layers = samples.and_then(|m| m.begin_ao(enc, self, ao_source?));
         if let (Some(f), Some(rc), Some((scene, _, _))) = (&self.light_field, &self.radiance_cache, &rt) {
             f.encode_active(enc, scene, rc.sample_bind_group(), &self.look, active_depth, drs_active_size, lts); // (`--light-field`) the cache into the occlusion target
         } else {
@@ -5923,9 +5924,11 @@ impl Renderer {
             }
             lighting::empty_span(enc, lts, lighting::Q_LIGHT_FIELD, "light-field-feed (off)");
         }
+        if let Some(a) = &ao_layers { a.after_field(enc); }
         if let (Some(c), Some((scene, _, _))) = (&self.rt_contact, &rt) {
             c.encode(enc, scene, &self.look, active_depth); // (`--rt-contact`) the traced near field into the occlusion target
         }
+        if let Some(a) = ao_layers { a.finish(enc, self); }
         // Staged HDR chain:
         //   sky_resolve -> [taau depth upsample] -> [post-resolve non-history wire overlay]
         //   -> DoF -> Motion Blur -> cine_camera adapt -> sky_bloom (with cam_state sync)
