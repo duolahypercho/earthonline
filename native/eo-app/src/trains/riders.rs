@@ -37,6 +37,7 @@ const POSES: [Family; 9] = [
     Family::Idle,
 ];
 
+#[derive(Clone)]
 struct Actor {
     model: u32,
     scale: f32,
@@ -59,6 +60,9 @@ struct Place {
 
 pub(super) struct Roster {
     cast: Vec<Actor>,
+    // reserve() trims the active list as cells load. Start each independent
+    // camera from the original set, even after the live camera has travelled.
+    station_seed: Vec<Place>,
     embarcadero: Vec<Place>,
     nearby: Vec<Place>,
     exchanges: Vec<Exchange>,
@@ -68,6 +72,7 @@ pub(super) struct Roster {
 
 // Read the scheduled calls once. Looking up the current stop from absolute
 // display time keeps reactions identical on a seek, a still or a camera cut.
+#[derive(Clone)]
 struct StopTimes {
     calls: Vec<(f64, f32)>,
     dwell: f64,
@@ -513,7 +518,20 @@ impl Roster {
                 walk: 0.,
             });
         }
+        roster.station_seed = roster.embarcadero.clone();
         Some(roster)
+    }
+
+    pub(super) fn for_shot(&self) -> Self {
+        Self {
+            cast: self.cast.clone(),
+            station_seed: self.station_seed.clone(),
+            embarcadero: self.station_seed.clone(),
+            nearby: vec![],
+            exchanges: vec![],
+            gestures: self.gestures,
+            services: self.services.clone(),
+        }
     }
 
     fn cast(lib: &Library) -> Option<Self> {
@@ -541,6 +559,7 @@ impl Roster {
             .collect();
         (!cast.is_empty()).then_some(Self {
             cast,
+            station_seed: vec![],
             embarcadero: vec![],
             nearby: vec![],
             exchanges: vec![],
@@ -1458,10 +1477,10 @@ mod tests {
         )
         .unwrap();
         let mut roster = Roster::cast(&lib).unwrap();
-        roster.assign_with(&mut network.lines, |level, p| emb.lane_clear(level, p));
+        roster.assign_with(std::sync::Arc::get_mut(&mut network.lines).unwrap(), |level, p| emb.lane_clear(level, p));
         let mut waiting = vec![];
         let mut services = std::collections::HashSet::new();
-        for line in &network.lines {
+        for line in network.lines.iter() {
             for lane in line.exchanges.iter().flatten() {
                 let station = &line.r.stops[lane.stop].name;
                 services.insert((line.r.line.as_str(), station.as_str()));
@@ -1486,6 +1505,64 @@ mod tests {
         ] {
             assert!(services.contains(&pair), "missing {pair:?} in {services:?}");
         }
+
+        // Use one of the assigned Embarcadero exchange
+        // lanes to exercise reserve() on a known obstructed waiting place.
+        // This catches inheriting the live roster's progressively pruned
+        // copy of the station seed even if camera sections are reset.
+        let lane = network.lines.iter()
+            .filter(|line| line.r.line == "BART")
+            .find_map(|line| line.exchanges.iter().flatten()
+                .find(|lane| line.r.stops[lane.stop].name == "Embarcadero").copied())
+            .expect("no real BART Embarcadero exchange");
+        let blocked = Place {
+            pos: lane.origin + lane.rot * Vec3::new(lane.side * (lane.edge + SETBACK), 0., 0.),
+            rot: lane.rot,
+            light: STATION,
+            key: 1,
+            action: Wait,
+            walk: 0.,
+        };
+        let clear = Place {
+            pos: blocked.pos + Vec3::Y * 100.,
+            key: 2,
+            ..blocked
+        };
+        assert!(lane.blocks(blocked), "selected waiting place must overlap actual lane");
+        assert!(network.lines.iter().flat_map(|line| line.exchanges.iter().flatten())
+            .all(|lane| !lane.blocks(clear)), "control place touched by an exchange");
+        roster.station_seed = vec![blocked, clear];
+        roster.embarcadero = roster.station_seed.clone();
+        let station = super::super::cell(lane.origin.x as f64, lane.origin.z as f64);
+        let empty = super::super::cell(50000., 50000.);
+        let keys = |r: &Roster| r.embarcadero.iter().map(|p| p.key).collect::<Vec<_>>();
+        let exchange_keys = |r: &Roster| r.exchanges.iter().map(|e| e.key).collect::<Vec<_>>();
+        roster.reserve(station, &network.lines);
+        assert_eq!(keys(&roster), [clear.key], "live reserve must prune blocked station place");
+        let live_exchanges = exchange_keys(&roster);
+        assert!(live_exchanges.contains(&lane.key), "real lane was not reserved");
+        network.riders = Some(roster);
+
+        let mut shot = network.for_shot();
+        let shot_roster = shot.riders.as_mut().unwrap();
+        assert_eq!(keys(shot_roster), [blocked.key, clear.key], "fork lost original station seed");
+        assert!(shot_roster.exchanges.is_empty() && shot_roster.nearby.is_empty());
+        shot_roster.reserve(empty, &shot.lines);
+        assert!(shot_roster.exchanges.is_empty());
+        assert_eq!(keys(shot_roster), [blocked.key, clear.key]);
+        assert_eq!(keys(network.riders.as_ref().unwrap()), [clear.key]);
+        assert_eq!(exchange_keys(network.riders.as_ref().unwrap()), live_exchanges);
+
+        // Moving the shot into the same real station independently reserves
+        // the same lane; moving out only clears the shot's exchanges.
+        shot_roster.reserve(station, &shot.lines);
+        assert_eq!(keys(shot_roster), [clear.key]);
+        assert_eq!(exchange_keys(shot_roster), live_exchanges);
+        shot_roster.reserve(empty, &shot.lines);
+        assert!(shot_roster.exchanges.is_empty());
+        assert_eq!(exchange_keys(network.riders.as_ref().unwrap()), live_exchanges);
+        assert_eq!(keys(network.riders.as_ref().unwrap()), [clear.key]);
+        assert_eq!(keys(network.for_shot().riders.as_ref().unwrap()), [blocked.key, clear.key]);
     }
 
     #[test]
@@ -1510,7 +1587,7 @@ mod tests {
         )
         .unwrap();
         let mut roster = Roster::cast(&lib).unwrap();
-        roster.assign_with(&mut network.lines, |_, _| true);
+        roster.assign_with(std::sync::Arc::get_mut(&mut network.lines).unwrap(), |_, _| true);
         network.riders = Some(roster);
 
         for name in ["16th Street Mission", "San Francisco 4th & King Street"] {
@@ -1535,6 +1612,17 @@ mod tests {
                 assert!(draw([50000., 50000., 0.], 137.).0.is_empty());
                 assert_eq!(crossing, draw([x, z, 0.], 137.), "{name} from {dx}");
             }
+            let paused = draw([x, z, 0.], 137.);
+            let mut shot = network.for_shot();
+            let mut still = vec![];
+            shot.append([x, z, 0.], 137., &mut still, Some(&lib));
+            assert_eq!(paused.0, still, "missing trains or riders at {name}");
+            still.clear();
+            shot.append([50000., 50000., 0.], 226., &mut still, Some(&lib));
+            assert!(still.is_empty());
+            assert_eq!(network.riders.as_ref().unwrap().nearby.len(), paused.1);
+            network.append([x, z, 0.], 137., &mut still, Some(&lib));
+            assert_eq!(paused.0, still, "shot displaced the paused train at {name}");
         }
     }
 

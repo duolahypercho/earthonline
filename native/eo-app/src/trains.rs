@@ -14,7 +14,7 @@ use glam::{DVec3, Quat, Vec3};
 use std::{
     collections::{HashMap, HashSet, hash_map::Entry},
     path::Path,
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
     time::Instant,
 };
 
@@ -492,17 +492,17 @@ impl Line {
 }
 
 pub struct Network {
-    lines: Vec<Line>,
+    lines: Arc<[Line]>,
     // Only compact references to source ways live in the index. Retain a
     // bounded neighbourhood of transforms while the camera stays in a tile.
-    tiles: HashMap<Cell, Vec<(usize, usize)>>,
+    tiles: Arc<HashMap<Cell, Vec<(usize, usize)>>>,
     current: Option<Cell>,
     nearby: Vec<GpuAgent>,
     // Per way in the current neighbourhood, its range in `nearby`.
     // None for ways whose rider places must be rebuilt before reservation.
     sections: HashMap<(usize, usize), Option<std::ops::Range<usize>>>,
     entrances: Vec<GpuAgent>,
-    terminal: Vec<eo_landmarks::trains::TerminalIsland>,
+    terminal: Arc<[eo_landmarks::trains::TerminalIsland]>,
     has_tracks: bool,
     patina: bool,
     riders: Option<riders::Roster>,
@@ -529,7 +529,7 @@ impl Network {
             switch("central-subway"),
         )?;
         if switch("rail-terminal") {
-            network.terminal = eo_landmarks::trains::terminal_islands()?;
+            network.terminal = eo_landmarks::trains::terminal_islands()?.into();
         }
         if switch("rail-entrances") {
             network.place_entrances(&wells)?;
@@ -737,17 +737,34 @@ impl Network {
             lines.iter().map(|l| l.r.stops.len()).sum::<usize>()
         );
         Ok(Self {
-            lines,
-            tiles,
+            lines: lines.into(),
+            tiles: Arc::new(tiles),
             current: None,
             nearby: vec![],
             sections: HashMap::new(),
             entrances: vec![],
-            terminal: vec![],
+            terminal: Arc::default(),
             has_tracks: false,
             patina: switch("train-patina"),
             riders,
         })
+    }
+
+    /// A seek can cross town. Rebuild visibility and reservations at its
+    /// first cell without moving the paused game's riders or reloading art.
+    pub(crate) fn for_shot(&self) -> Self {
+        Self {
+            lines: self.lines.clone(),
+            tiles: self.tiles.clone(),
+            current: None,
+            nearby: vec![],
+            sections: HashMap::new(),
+            entrances: self.entrances.clone(),
+            terminal: self.terminal.clone(),
+            has_tracks: false,
+            patina: self.patina,
+            riders: self.riders.as_ref().map(riders::Roster::for_shot),
+        }
     }
 
     fn refresh(&mut self, c: Cell) {
@@ -991,7 +1008,7 @@ mod tests {
             false,
         )
         .unwrap();
-        for line in &train.lines {
+        for line in train.lines.iter() {
             if line.r.line == "BART" {
                 let header =
                     lib.materials[(line.destination & 0xffffff) as usize].params[3] as usize;

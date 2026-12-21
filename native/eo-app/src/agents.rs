@@ -3978,6 +3978,9 @@ impl AgentRuntime {
             world, args, self.opts, false, self.life_shared.parked_start.clone(), Some(self),
         ));
         job.lib = self.lib.clone();
+        // Share the timetable and cooked models, never the live platform
+        // reservations, attachments or currently visible rail sections.
+        job.trains = self.trains.as_ref().map(crate::trains::Network::for_shot);
         // Share the bounded worker only. Each side predicts from its own focus.
         job.footing = self.footing.as_ref().map(|p| p.for_shot());
         job.lib_ready_ms = self.lib_ready_ms;
@@ -3995,9 +3998,6 @@ impl AgentRuntime {
     }
 
     fn check_shot_publication(&self) -> Result<()> {
-        // A train network owns mutable rider places and reservations. It
-        // cannot be shared with a camera seek or omitted from the shot.
-        anyhow::ensure!(self.trains.is_none(), "shot_agents cannot borrow a live rail network");
         anyhow::ensure!(!self.cut_pending() && self.last.is_some() && self.feed_posted != 0
             && self.feed_posted == self.feed_taken && !self.reset_traffic,
             "shot_agents requires published local traffic without a pending cut or feed");
