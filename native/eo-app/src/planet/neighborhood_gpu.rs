@@ -223,6 +223,51 @@ struct Witness {
     point: DVec3,
 }
 
+fn intersect(eye: DVec3, dir: DVec3, [a, v1, v2]: [DVec3; 3]) -> Option<(f64, f64)> {
+    let (ab, ac) = (v1 - a, v2 - a);
+    let h = dir.cross(ac);
+    let det = ab.dot(h);
+    if det.abs() < 1e-12 { return None; }
+    let offset = eye - a;
+    let u = offset.dot(h) / det;
+    let q = offset.cross(ab);
+    let v = dir.dot(q) / det;
+    let margin = u.min(v).min(1. - u - v);
+    let t = ac.dot(q) / det;
+    Some((t, margin))
+}
+
+// The draw ID covers only one material part. Before asking physics to
+// distinguish *one* triangle, independently reject any other cooked solid
+// in the entire removal ray, even a coincident face with different indices.
+fn competing_solid(
+    cut: &Cut, cook: &Cook, witness: &Witness, point: DVec3, dir: DVec3,
+) -> Option<(usize, usize, f64)> {
+    for (owner, site) in cook.models.iter().enumerate() {
+        let pose = site.placement.in_frame(cut.ground.frame);
+        let origin = DVec3::from_array(pose.translation);
+        let axes = glam::DMat3::from_cols_array_2d(&pose.basis);
+        let positions = site.positions();
+        // Match the f32 insertion boundary of Cook::walk_island.
+        let vertex = |index: u32| {
+            let local = glam::Vec3::from_array(positions[index as usize]).as_dvec3();
+            (origin + axes * local).as_vec3().as_dvec3()
+        };
+        let indices = site.collision.as_deref()
+            .map_or(site.model.indices.as_slice(), |c| &c.indices);
+        for (row, tri) in indices.chunks_exact(3).enumerate() {
+            if (owner, row) == (witness.owner, witness.collision_triangle) { continue; }
+            let vertices = [0, 1, 2].map(|k| vertex(tri[k]));
+            if let Some((t, margin)) = intersect(point, dir, vertices)
+                && margin >= -1e-8 && (-0.1..=2. * CONTACT_M).contains(&t)
+            {
+                return Some((owner, row, t));
+            }
+        }
+    }
+    None
+}
+
 // Debug IDs select a material part, not a triangle. Intersect its exact
 // signed-base draw at the pixel center. Exclude edges, grazing incidence,
 // multiple possible winners and any closer surface of the same part.
@@ -244,18 +289,9 @@ fn indexed_witness(
     let mut winner = None;
     for (row, tri) in indices.chunks_exact(3).enumerate() {
         let [a, v1, v2] = [0, 1, 2].map(|k| glam::Vec3::from_array(vertex(tri[k]).pos).as_dvec3());
-        let (ab, ac) = (v1 - a, v2 - a);
-        let h = dir.cross(ac);
-        let det = ab.dot(h);
-        if det.abs() < 1e-12 { continue; }
-        let offset = eye - a;
-        let u = offset.dot(h) / det;
-        let q = offset.cross(ab);
-        let v = dir.dot(q) / det;
-        let margin = u.min(v).min(1. - u - v);
-        let t = ac.dot(q) / det;
+        let Some((t, margin)) = intersect(eye, dir, [a, v1, v2]) else { continue; };
         if margin < -1e-8 || t <= 0. || t > depth_m + CONTACT_M { continue; }
-        let normal = ab.cross(ac).normalize();
+        let normal = (v1 - a).cross(v2 - a).normalize();
         if winner.is_some() || margin < 0.01 || normal.dot(dir).abs() < 0.1
             || (t - depth_m).abs() >= CONTACT_M
         {
@@ -372,6 +408,11 @@ fn visible_contact(f: &Fixture, frame: &FrameReadback, bare: &FrameReadback,
         let Some(w) = indexed_witness(cut, cook, id, material, origin, dir, local.as_dvec3().length())
             else { continue; };
         visited[2] += 1;
+        if let Some((owner, row, offset)) = competing_solid(cut, cook, &w, point, dir) {
+            eprintln!("{} draw {id} pixel {x},{y} solid {}/{} overlaps {owner}/{row} at {offset:.6}m",
+                f.profile, w.owner, w.collision_triangle);
+            continue;
+        }
         if let Some(hit) = island.world.raycast(point - dir*0.1, dir, 0.2, layer::WORLD, None)
             && island.world.collider_kind(hit.collider) == "drawn_solid_mesh"
             && hit.point.distance(point) < CONTACT_M
