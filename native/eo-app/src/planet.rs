@@ -37,6 +37,15 @@ use std::{
     },
 };
 
+#[cfg(test)]
+pub(crate) fn surveyed_lots(
+    file: &std::path::Path,
+    source: &eo_assets::region::OsmSource,
+) -> Result<usize> {
+    let catalog = osm::Catalog::open_for_surveys(file, source, false, false, true)?;
+    Ok(catalog.parking_areas().len())
+}
+
 #[derive(Default)]
 pub struct Options {
     pub on: bool,
@@ -50,6 +59,7 @@ pub struct Options {
     pub surface_detail: bool,
     pub footways: bool,
     pub cover: bool,
+    pub parking: bool,
     pub furniture: bool,
 }
 
@@ -111,6 +121,7 @@ struct Cook {
     surface_detail: bool,
     footways: bool,
     cover: bool,
+    parking: bool,
     furniture: bool,
     stream: Stream,
     package: Option<Package>,
@@ -163,7 +174,7 @@ impl Cook {
             .map(|p| Package::open(&paths.repo_root, p))
             .transpose()?;
         let osm = match (path, package.as_ref().and_then(|p| p.osm.as_ref())) {
-            (Some(file), Some(source)) => Some(osm::Catalog::open_for(file, source, options.furniture, options.cover)?),
+            (Some(file), Some(source)) => Some(osm::Catalog::open_for_surveys(file, source, options.furniture, options.cover, options.parking)?),
             _ => None,
         };
         if let Some(p) = &package {
@@ -174,6 +185,7 @@ impl Cook {
             surface_detail: options.surface_detail,
             footways: options.footways,
             cover: options.cover,
+            parking: options.parking,
             furniture: options.furniture,
             stream,
             package,
@@ -307,7 +319,7 @@ impl Cook {
         let scene = Scene::new(&self.stream, frame, previous, &self.models, palette)?;
         let scene = if self.surface_detail && focus.level() == DETAIL_LEVEL {
             let detailed = scene.with_surface_detail(&self.stream);
-            if (self.footways || self.cover) && !self.models.is_empty()
+            if (self.footways || self.cover || self.parking) && !self.models.is_empty()
                 && let Some(catalog) = &self.osm
                 && let Some(source) = self.package.as_ref().and_then(|p| p.osm.as_ref())
             {
@@ -319,7 +331,8 @@ impl Cook {
                 let areas = if self.cover { catalog.asphalt_areas() } else { &[] };
                 let expected = paths.len();
                 let masks = if self.cover { catalog.road_masks() } else { &[] };
-                let detailed = detailed.with_surveyed_finishes_and_masks(
+                let lots = if self.parking { catalog.parking_areas() } else { &[] };
+                let detailed = detailed.with_surveyed_finishes_masks_and_parking(
                     source.frame()?,
                     paths,
                     areas.iter().map(|a| {
@@ -328,7 +341,11 @@ impl Cook {
                     masks.iter().map(|m| {
                         (m.relation, m.way, m.inner, m.ring.as_slice())
                     }).collect(),
+                    lots.iter().map(|a| (a.key, a.ring.as_slice())).collect(),
                 );
+                if detailed.surveyed_asphalt_parking().len() != lots.len() {
+                    eprintln!("planet: {} surveyed parking areas failed geometry or grid admission", lots.len());
+                }
                 if detailed.surveyed_asphalt_areas().len() != areas.len() {
                     eprintln!("planet: {} road outlines failed geometry or grid admission", areas.len());
                 }

@@ -110,6 +110,7 @@ fn verify_high_route(graded: bool) -> Result<()> {
     ensure!(route.lumen && route.surface_detail && !route.package_off);
     ensure!(!route.more_packages.is_empty());
     ensure!(route.cover == crate::last_switch_in(&raw, "planet-cover").unwrap_or(false));
+    ensure!(route.parking == crate::last_switch_in(&raw, "planet-parking").unwrap_or(false));
     if let Some(on) = crate::last_switch_in(&raw, "planet-footways") {
         ensure!(route.footways == on);
     }
@@ -122,9 +123,13 @@ fn verify_high_route(graded: bool) -> Result<()> {
         ensure!(args.npc.carry_grip && args.npc.props);
     }
     let mut furniture_pinned = false;
+    let mut parking_lots = 0;
     for path in route.package.iter().chain(&route.more_packages) {
         let source = eo_assets::region::Package::open(&repo, path)?.osm.context("no regional survey")?;
         furniture_pinned |= source.furniture_sha256.is_some();
+        if route.parking {
+            parking_lots += crate::planet::surveyed_lots(path, &source)?;
+        }
         if graded {
             ensure!(source.graded_roofs.is_some(), "missing terrain bounds in {}", path.display());
             ensure!(source.furniture_sha256.is_some(), "unverified bench recipe in {}", path.display());
@@ -133,6 +138,7 @@ fn verify_high_route(graded: bool) -> Result<()> {
         ensure!(!(route.footways || route.cover) || source.footways, "missing footway cook in {}", path.display());
     }
     ensure!(!route.furniture || furniture_pinned, "no package with a furniture cook");
+    ensure!(!route.parking || parking_lots > 0, "no verified parking surveys on this route");
     eprintln!("High launch parsed, {} regional packages", route.more_packages.len() + 1);
     Ok(())
 }

@@ -406,7 +406,18 @@ the interior. It reports the outline IDs and the source of the inferred
 finish in `surveyed_paths`. The Berlin sample uses this inference.
 Missing data, unsupported shapes or a full grid leave the terrain finish
 in place. Measured paths take priority. `--no-planet-cover` removes the
-area finish. With both switches off the grid is unbound.
+road finish.
+
+`--planet-parking` adds surveyed surface lots to the same regional
+grid. The initial surveys cover South San Francisco and San Bruno. The
+package must contain the verified source extract, use the `footways`
+recipe and have resident buildings. Enable `--planet-surface-detail`
+and supply the shared asphalt scan. The survey must identify closed,
+at-grade asphalt parking. The renderer reports admitted way IDs under
+`surveyed_paths.asphalt_parking`. It keeps the terrain height and
+collision mesh. Existing roads and paths have priority on overflow.
+`--no-planet-parking` restores the previous finish. With all three
+survey switches off, the grid is unbound.
 
 Append `furniture` to pin the four-seat bench model in the same v2 cook.
 Use `--planet-furniture` to load up to 32 public benches beside resident
@@ -2372,6 +2383,7 @@ online, and crate-level kill switches.
 | Regional soil and rock colour (`--planet-ground-albedo`) | `--no-planet-ground-albedo` |
 | Surveyed regional paths (`--planet-footways`) | `--no-planet-footways` |
 | Mapped regional road outlines (`--planet-cover`) | `--no-planet-cover` |
+| Surveyed regional asphalt parking (`--planet-parking`) | `--no-planet-parking` |
 | Surveyed regional benches (`--planet-furniture`) | `--no-planet-furniture` |
 | Regional lighting (`--planet-lumen`) | `--no-planet-lumen` |
 | Secondary kit walls (`--pcg-city-infill`) | `--no-pcg-city-infill` |

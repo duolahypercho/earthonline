@@ -293,7 +293,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
             .is_some_and(|a| a=="--planet-footways"),
         "requires":["--planet-surface-detail","resident regional buildings","measured paths","CC0"],
         "active":renderer.planet_surface_status().is_some_and(|s|s["paths_bound"]==true && s["ground_ready"]==true
-            && s["early_ground"]==false && s["submissions"].as_u64().unwrap_or(0)>0
+            && s["early_ground"]==false && s["last_bound_scans"]==true
             && s["surveyed_paths"]["ways"].as_array().is_some_and(|ways| !ways.is_empty())
             && s["surveyed_paths"]["scans"].as_array().is_some_and(|rows| rows.iter().any(|r| r["backing"]["resolution"].is_number())))
     });
@@ -303,8 +303,18 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
             .is_some_and(|a| a=="--planet-cover"),
         "requires":["--planet-surface-detail","resident regional buildings","footway-enabled survey","mapped areas","CC0 asphalt"],
         "active":renderer.planet_surface_status().is_some_and(|s|s["paths_bound"]==true && s["ground_ready"]==true
-            && s["early_ground"]==false && s["submissions"].as_u64().unwrap_or(0)>0
+            && s["early_ground"]==false && s["last_bound_scans"]==true
             && s["surveyed_paths"]["asphalt_areas"].as_array().is_some_and(|areas| !areas.is_empty())
+            && s["surveyed_paths"]["scans"].as_array().is_some_and(|rows| rows.iter().any(|r|
+                r["name"]=="clean_asphalt" && r["backing"]["ready"]==true)))
+    });
+    status["launch_switches"]["planet-parking"] = json!({
+        "control":"launch", "switches":["--planet-parking","--no-planet-parking"],
+        "requested":crate::last_switch_in(&args, "planet-parking").unwrap_or(false),
+        "requires":["--planet-surface-detail","resident regional buildings","verified parking survey","CC0 asphalt"],
+        "active":renderer.planet_surface_status().is_some_and(|s|s["paths_bound"]==true && s["ground_ready"]==true
+            && s["early_ground"]==false && s["last_bound_scans"]==true
+            && s["surveyed_paths"]["asphalt_parking"].as_array().is_some_and(|lots| !lots.is_empty())
             && s["surveyed_paths"]["scans"].as_array().is_some_and(|rows| rows.iter().any(|r|
                 r["name"]=="clean_asphalt" && r["backing"]["ready"]==true)))
     });
